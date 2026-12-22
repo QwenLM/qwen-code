@@ -121,6 +121,7 @@ describe('strict-pr-verifier', () => {
     'commands/channel/channel-registry',
     'commands/channel/config-utils',
     'commands/channel/observed-contact-store',
+    'commands/channel/runtime',
     'config/config',
     'services/web-shell-brand',
   ])(

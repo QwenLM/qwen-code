@@ -51,6 +51,7 @@ const QUICK_FILTER_OPTIONS: readonly GitHubPrQuickFilter[] = [
   'all',
   'mine',
   'attention',
+  'ready_to_merge',
   'draft',
   'watching',
 ];
@@ -82,6 +83,8 @@ export function GitHubPrsFilterBar({
         return counts.all;
       case 'attention':
         return counts.attention;
+      case 'ready_to_merge':
+        return counts.readyToMerge;
       case 'draft':
         return counts.draft;
       case 'watching':
@@ -180,7 +183,12 @@ export function GitHubPrsFilterBar({
         aria-label={t('workspacePrsS2.filterGroupLabel')}
       >
         {QUICK_FILTER_OPTIONS.map((filter) => {
-          if (filter === 'draft' && stateFilter !== 'open') return null;
+          if (
+            (filter === 'draft' || filter === 'ready_to_merge') &&
+            stateFilter !== 'open'
+          ) {
+            return null;
+          }
           const active = quickFilter === filter;
           const count = chipCount(filter);
           return (

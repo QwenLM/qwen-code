@@ -12,6 +12,188 @@ are listed; nightly and preview pre-releases are intentionally omitted.
 > [GitHub Releases](https://github.com/QwenLM/qwen-code/releases). Do not edit it
 > by hand — run `npm run changelog` to regenerate.
 
+## [0.31.0](https://github.com/QwenLM/qwen-code/releases/tag/v0.31.0) - 2026-12-22
+
+### Highlights
+
+- qwen serve --managed now supports optional MySQL 8+ databases via --managed-db-url and related flags or environment variables, with embedded H2 still the default. ([#21277](https://github.com/QwenLM/qwen-code/pull/21277))
+- qwen channel managed now loads enabled extension channel plugins and falls back to their managed adapter factory, adding Aone and Microsoft Teams support. ([#21597](https://github.com/QwenLM/qwen-code/pull/21597))
+- Managed Agent broker coordination now runs blocking work on virtual threads, and local runtime readers are virtualized to remove the 64-worker cap and probe starvation. ([#21534](https://github.com/QwenLM/qwen-code/pull/21534))
+- Adds a full-text session content search endpoint with Web Shell snippets, plus CLI capability parity and an updated OpenAPI contract. ([#21418](https://github.com/QwenLM/qwen-code/pull/21418))
+- In AUTO approval mode, tools reading paths outside the active workspace now require manual confirmation, hide always-allow, and are declined in non-interactive runs. ([#21673](https://github.com/QwenLM/qwen-code/pull/21673))
+- Adds an SSE read-idle watchdog and weak-network recovery so stalled streams reconnect with Last-Event-ID, while heartbeat-only streams avoid false timeouts. ([#21606](https://github.com/QwenLM/qwen-code/pull/21606))
+
+### Breaking Changes
+
+No known breaking changes.
+
+### Complete Change List
+
+#### Features
+
+- qwen serve --managed now supports optional MySQL 8+ databases via --managed-db-url and related flags or environment variables, with embedded H2 still the default. ([#21277](https://github.com/QwenLM/qwen-code/pull/21277)) by @wenshao
+- qwen channel managed now loads enabled extension channel plugins and falls back to their managed adapter factory, adding Aone and Microsoft Teams support. ([#21597](https://github.com/QwenLM/qwen-code/pull/21597)) by @wenshao
+- Rename the current chat directly from its header by clicking the title; Enter or clicking away saves, Escape cancels, and blank or unchanged titles are ignored. ([#21675](https://github.com/QwenLM/qwen-code/pull/21675)) by @callmeYe
+- Follow-up suggestions now appear in a compact ranked group, and the shell can offer deterministic subtask drafts. ([#21088](https://github.com/QwenLM/qwen-code/pull/21088)) by @wenshao
+- Adds a full-text session content search endpoint with Web Shell snippets, plus CLI capability parity and an updated OpenAPI contract. ([#21418](https://github.com/QwenLM/qwen-code/pull/21418)) by @wenshao
+- Adds a managed Weixin (WeChat iLink Bot) adapter on the shared channel driver, with no new external dependencies and unchanged legacy daemon behavior. ([#21578](https://github.com/QwenLM/qwen-code/pull/21578)) by @wenshao
+- Adds an experimental, default-off MCP events feature in the interactive TUI, letting the model list, subscribe to, and read server events as background tasks. ([#21630](https://github.com/QwenLM/qwen-code/pull/21630)) by @qqqys
+- feat(serve): support cross-workspace session references by UUID ([#21688](https://github.com/QwenLM/qwen-code/pull/21688)) by @callmeYe
+- Lets you drag saved sessions from the Web Shell sidebar into a compatible composer to append a removable session reference, including in split view. ([#21677](https://github.com/QwenLM/qwen-code/pull/21677)) by @callmeYe
+- feat(inbox): add opt-in Layer 0 background autopilot for merged session archiving ([#21585](https://github.com/QwenLM/qwen-code/pull/21585)) by @wenshao
+- Adds a workspace-scoped session context GET and TypeScript SDK methods to read session context and artifacts, including persisted model and approval mode for finished sessions. ([#21686](https://github.com/QwenLM/qwen-code/pull/21686)) by @yiliang114
+- feat(web-shell): search sessions across workspaces in the @ picker ([#21698](https://github.com/QwenLM/qwen-code/pull/21698)) by @callmeYe
+- Core session history conversion now prepares portable transcripts for local replay, preserving titles, model context, tool results, compaction, and skipped-file reasons. ([#21711](https://github.com/QwenLM/qwen-code/pull/21711)) by @qqqys
+- feat(cli): add Korean UI language support ([#21735](https://github.com/QwenLM/qwen-code/pull/21735)) by @callmeYe
+- feat(cli): add Russian as a display translation target ([#21744](https://github.com/QwenLM/qwen-code/pull/21744)) by @callmeYe
+- Desktop turn headers now show labeled icons and inline token metrics on a single line, letting readers scan turn activity and usage without hovering while mobile stays unchanged. ([#21734](https://github.com/QwenLM/qwen-code/pull/21734)) by @wenshao
+- Web Shell now precompresses static assets and negotiates encodings, and slow-network boot shows a non-terminal loading notice instead of failing while the bundle downloads. ([#21605](https://github.com/QwenLM/qwen-code/pull/21605)) by @wenshao
+- Drag sidebar sessions onto workspace headers to move them, with parent moves carrying unarchived descendants and failed moves opening the picker to retry. ([#21732](https://github.com/QwenLM/qwen-code/pull/21732)) by @callmeYe
+- Adds DingTalk Workspace (DWS) as a managed channel adapter on the shared channel driver, with ledger-backed delivery, chunking, idempotency, and failure classification. ([#21592](https://github.com/QwenLM/qwen-code/pull/21592)) by @wenshao
+- Adds an SSE read-idle watchdog and weak-network recovery so stalled streams reconnect with Last-Event-ID, while heartbeat-only streams avoid false timeouts. ([#21606](https://github.com/QwenLM/qwen-code/pull/21606)) by @wenshao
+- Decouples the managed runtime manifest from the CLI version, adds compatible offline fallback, and introduces --reset-local-storage for qwen serve --managed recovery. ([#21678](https://github.com/QwenLM/qwen-code/pull/21678)) by @wenshao
+- Mobile workspace rows now show an inline new-session button, letting users start a session in a specific workspace with one tap. ([#21797](https://github.com/QwenLM/qwen-code/pull/21797)) by @wenshao
+- Managed Agent telemetry adds v2 bucket output-speed accumulators and an authoritative promptCount, matching Local Daemon metrics without extra writes. ([#21300](https://github.com/QwenLM/qwen-code/pull/21300)) by @wenshao
+- Shell mode is now discoverable via a Run command entry with the ! shortcut, gated on daemon capability, and hides incompatible composer options while active. ([#20556](https://github.com/QwenLM/qwen-code/pull/20556)) by @wenshao
+- Official releases now build, verify, and publish the Managed runtime JAR and checksum atomically, with a pre-cut gate health check blocking unsafe releases. ([#21679](https://github.com/QwenLM/qwen-code/pull/21679)) by @wenshao
+- With Settings → UI → Show Model Channels enabled, the model picker shows channel fingerprints, editable local aliases, and passive health stats without probing or failover. ([#20720](https://github.com/QwenLM/qwen-code/pull/20720)) by @wenshao
+- External workspace workers now create missing validated relative working subdirectories on demand, refusing symlinks, non-directory ancestors, and replaced mount roots. ([#21804](https://github.com/QwenLM/qwen-code/pull/21804)) by @yiliang114
+- Adds workspace-scoped read-only HTTP routes and TypeScript SDK methods to read session goal state, attachment lists, and attachment content without restoring the session. ([#21811](https://github.com/QwenLM/qwen-code/pull/21811)) by @yiliang114
+- Adds Managed local MySQL 8+ parity to qwen daemon lifecycle, including database flags, backend status reporting, and safe pre-stop compatibility checks. ([#21659](https://github.com/QwenLM/qwen-code/pull/21659)) by @wenshao
+- Context compactions now appear in the Managed Agent Trajectory panel as an assistant row, with the Context trend marked by a compression point using before/after token counts. ([#21643](https://github.com/QwenLM/qwen-code/pull/21643)) by @wenshao
+- PR triage now surfaces verification failures, and Watch Fleet adds batch merge with a confirmation dialog and serial merge progress. ([#21429](https://github.com/QwenLM/qwen-code/pull/21429)) by @wenshao
+- Adds a managed GitLab channel adapter built on the shared channel architecture, with a shared GitLab protocol layer and native-fetch REST v4 client. ([#21582](https://github.com/QwenLM/qwen-code/pull/21582)) by @wenshao
+- feat(managed-agent): allow disabling Turn and Tool phase timing persistence independently of OpenTelemetry ([#21739](https://github.com/QwenLM/qwen-code/pull/21739)) by @doudouOUC
+- feat(managed-agent): let older builds start on compatible newer schemas ([#21738](https://github.com/QwenLM/qwen-code/pull/21738)) by @doudouOUC
+- Adds built-in Spanish (es-ES) CLI UI language support with locale auto-detection and /language ui selection. ([#21776](https://github.com/QwenLM/qwen-code/pull/21776)) by @callmeYe
+- Lets the first chat turn in Qwen Code Desktop create a new local project folder or register an existing one as a workspace without leaving the conversation. ([#21726](https://github.com/QwenLM/qwen-code/pull/21726)) by @yiliang114
+- Adds Japanese (ja) as a display translation target, showing replies and thoughts in Japanese while keeping stored and copied text in the original language. ([#21772](https://github.com/QwenLM/qwen-code/pull/21772)) by @callmeYe
+- Enables downloading a versioned ZIP of an idle active session's manifest and native history from a trusted local workspace, with a preview entry for the SDK. ([#21712](https://github.com/QwenLM/qwen-code/pull/21712)) by @qqqys
+- Extends the managed agent object store with multipart upload lifecycle operations and object byte-length queries, implemented for Aliyun OSS. ([#21841](https://github.com/QwenLM/qwen-code/pull/21841)) by @doudouOUC
+
+#### Bug Fixes
+
+- Warm worker pool refill is now atomic, pre-warm failures are logged and metered, and post-close acquire refusal is directly asserted. ([#21645](https://github.com/QwenLM/qwen-code/pull/21645)) by @wenshao
+- Add to chat in the PR right panel now decides whether to prepend a line break from the text before the caret or selection start, not the draft end. ([#21655](https://github.com/QwenLM/qwen-code/pull/21655)) by @wenshao
+- The mobile sidebar drawer now gives titles and PR metadata more room by trimming redundant icons and tags while keeping 40 × 40 px tap targets. ([#21653](https://github.com/QwenLM/qwen-code/pull/21653)) by @wenshao
+- macOS CLI tests now force file-backed secret storage and separate case-variant sidecar paths, fixing deterministic nightly failures. ([#21669](https://github.com/QwenLM/qwen-code/pull/21669)) by @yiliang114
+- The Windows standalone installer now extracts archives via the .NET compression API, and preview tests no longer hang on PowerShell stdin. ([#21670](https://github.com/QwenLM/qwen-code/pull/21670)) by @yiliang114
+- Preserves tool-output recovery metadata during microcompaction and stops successful web fetches from pointing recovery at the raw page instead of the generated summary. ([#18045](https://github.com/QwenLM/qwen-code/pull/18045)) by @Barzabel
+- Gemini 3.x and 4.x image models now take their output cap from the bundled catalog (4,096 for Gemini 3.1 Flash-Lite Image) or a 32,000 default, while text and live models keep 64K. ([#21666](https://github.com/QwenLM/qwen-code/pull/21666)) by @Shizoqua
+- Stalled-tool detection now counts unchanged-read cache placeholders as redundant read rounds, escalating to a warning, forced compaction, and a tool-less final request. ([#21671](https://github.com/QwenLM/qwen-code/pull/21671)) by @yiliang114
+- Bounds warm pool probe waits, makes the backoff witness robust to partial spawn batches, and keeps retire queue overflow from blocking the calling thread. ([#21657](https://github.com/QwenLM/qwen-code/pull/21657)) by @wenshao
+- In AUTO approval mode, tools reading paths outside the active workspace now require manual confirmation, hide always-allow, and are declined in non-interactive runs. ([#21673](https://github.com/QwenLM/qwen-code/pull/21673)) by @yiliang114
+- Registers the EditFile permission alias so EditFile(...) rules match, and normalizes hostnames by lowercasing and stripping a trailing root dot. ([#21674](https://github.com/QwenLM/qwen-code/pull/21674)) by @yiliang114
+- Expanding or collapsing a completed turn's steps now keeps the summary in place, with details appearing below and only the chevron animating, respecting reduced-motion settings. ([#21684](https://github.com/QwenLM/qwen-code/pull/21684)) by @callmeYe
+- fix(serve): close solo-session tail mount recheck and verify coverage gaps ([#21683](https://github.com/QwenLM/qwen-code/pull/21683)) by @wenshao
+- Closes MCP Events review follow-ups so subagents and teammates never inherit the Events extension and subscription notices are handled correctly. ([#21705](https://github.com/QwenLM/qwen-code/pull/21705)) by @qqqys
+- Fixes the Web Shell PR watch flow so an HTTP 409 error is no longer silently dropped and the watch bar stays mounted to report it. ([#21635](https://github.com/QwenLM/qwen-code/pull/21635)) by @wenshao
+- Addresses all 43 post-merge DingTalk OAuth review items, including startup config symmetry, scope control-character timing, and faster test teardown. ([#21546](https://github.com/QwenLM/qwen-code/pull/21546)) by @wenshao
+- Async command Hooks now report running only after their process owner starts, waiting on status, cancel, and retry instead of answering at 250 ms. ([#21724](https://github.com/QwenLM/qwen-code/pull/21724)) by @doudouOUC
+- Managed-agent workspace guard locks are now serialized to prevent deadlocks, and the managed artifact read permit timeout test is stabilized. ([#21730](https://github.com/QwenLM/qwen-code/pull/21730)) by @yiliang114
+- When a Streamable HTTP MCP server rejects the 2026-07-28 probe with -32022 and advertises a supported 2025 version, Qwen Code retries once with the legacy handshake. ([#21682](https://github.com/QwenLM/qwen-code/pull/21682)) by @yiliang114
+- Web Shell welcome and follow-up suggestion buttons now show the full label and description immediately on hover or keyboard focus, with Escape dismissing the tooltip. ([#21728](https://github.com/QwenLM/qwen-code/pull/21728)) by @callmeYe
+- Legacy Managed servers now paginate scoped and unassigned-only searches up to five pages, deduplicate hits, report truncation, and normalize whitespace in query matching. ([#21704](https://github.com/QwenLM/qwen-code/pull/21704)) by @wenshao
+- Stabilizes Managed runtime release verification by waiting for WebSocket close callbacks, extending timeouts, and guarding Managed schema immutability. ([#21667](https://github.com/QwenLM/qwen-code/pull/21667)) by @wenshao
+- Sending messages in long embedded chats now triggers far less style recalculation, keeping the composer responsive when the sidebar is hidden or mobile composer is absent. ([#21743](https://github.com/QwenLM/qwen-code/pull/21743)) by @callmeYe
+- fix(managed-agent): validate commit credentials before transaction and align commit tests ([#21737](https://github.com/QwenLM/qwen-code/pull/21737)) by @doudouOUC
+- The CLI loading indicator now stays visible from tool batch handoff through tool preparation, avoiding a brief idle prompt during slow PreToolUse hooks. ([#20384](https://github.com/QwenLM/qwen-code/pull/20384)) by @yang0228
+- Ephemeral fork review now preserves TMPDIR across sudo re-exec, fixing the TMPDIR unbound variable failure in the review step. ([#21762](https://github.com/QwenLM/qwen-code/pull/21762)) by @yiliang114
+- fix: preserve session ownership when workspace paths share a chat directory ([#21741](https://github.com/QwenLM/qwen-code/pull/21741)) by @callmeYe
+- fix(serve): recover standalone sessions across OverlayFS inode changes ([#21714](https://github.com/QwenLM/qwen-code/pull/21714)) by @Derick-DD
+- fix(desktop): use the bundled CLI for ACP children and flag missing entries in preflight ([#21754](https://github.com/QwenLM/qwen-code/pull/21754)) by @liuxuely0626
+- fix(ci): preflight shared release preparation runners ([#21758](https://github.com/QwenLM/qwen-code/pull/21758)) by @yiliang114
+- Zed users can now answer multiple-choice questions via ACP forms, with a permission-card fallback offering one button per choice plus Cancel when forms are unsupported or fail. ([#21134](https://github.com/QwenLM/qwen-code/pull/21134)) by @lancy69
+- fix(serve,web-shell): bind pre-compression context per call and complete autofixPr card reset and RU tier ([#21559](https://github.com/QwenLM/qwen-code/pull/21559)) by @wenshao
+- fix(web-shell): address PR #21577 live shell row review followups ([#21736](https://github.com/QwenLM/qwen-code/pull/21736)) by @wenshao
+- Expandable live shell groups now show a dimmed expansion chevron when collapsed, and expanded waiting cards use tighter 8px gaps with a compact waiting placeholder. ([#21239](https://github.com/QwenLM/qwen-code/pull/21239)) by @wenshao
+- fix(web-shell): omit worktree gitCwd when opening PR decision console ([#21689](https://github.com/QwenLM/qwen-code/pull/21689)) by @wenshao
+- Restores ownership of runner-local lock entries before self-hosted Docker and Java SDK cache write-back, preventing Permission denied failures while preserving inodes. ([#21747](https://github.com/QwenLM/qwen-code/pull/21747)) by @yiliang114
+- Hardens warm worker pool follow-up tests so slow runners and paused workers no longer cause false passes or failures in saturation and partial-batch checks. ([#21720](https://github.com/QwenLM/qwen-code/pull/21720)) by @wenshao
+- Fixes disposable MySQL startup in CI by allocating the port after initialization and retrying with a fresh port on bind collisions. ([#21798](https://github.com/QwenLM/qwen-code/pull/21798)) by @yiliang114
+- MCP retries now treat 401 and 403 as auth errors only as whole numbers, so refused connections to ports like 14013 or 14030 are retried again. ([#21779](https://github.com/QwenLM/qwen-code/pull/21779)) by @Shizoqua
+- Image-proxy fetches now authenticate with Bearer tokens and honor proxy environment variables, fixing 401 failures and 502 errors behind a proxy. ([#21692](https://github.com/QwenLM/qwen-code/pull/21692)) by @wenshao
+- fix(web-shell): preserve scroll position and reduce layout work on send in long chats ([#21756](https://github.com/QwenLM/qwen-code/pull/21756)) by @yiliang114
+- fix(permissions): normalize path-qualified shell commands and enforce Read deny on @-references ([#21787](https://github.com/QwenLM/qwen-code/pull/21787)) by @yiliang114
+- Enabling auto-merge on approved PRs now handles unstable and ready merge states instead of failing with a status error. ([#21541](https://github.com/QwenLM/qwen-code/pull/21541)) by @wenshao
+- Fixes the mistyped actions/setup-java SHA pin in the release workflow and adds a regression test to keep the pin aligned. ([#21816](https://github.com/QwenLM/qwen-code/pull/21816)) by @yiliang114
+- Fixes mobile sidebar label precedence so the concurrent spinner no longer shows "Running" when a background name should win, and pins the behavior with tests. ([#21751](https://github.com/QwenLM/qwen-code/pull/21751)) by @wenshao
+- Fixes the managed context worker build by importing normalizeWorkspaceRelativePath and resolves web-shell browser regression test failures. ([#21819](https://github.com/QwenLM/qwen-code/pull/21819)) by @yiliang114
+- Inbox autopilot suppression checks now use a lazily rebuilt index for constant-time lookups, and confirmed undo writes to disk once after trimming tombstones. ([#21790](https://github.com/QwenLM/qwen-code/pull/21790)) by @wenshao
+- Exports the shared extension asset key pruner, verifies its production wiring, and strengthens the ignore refresh test to preserve nanosecond-exact mtimes. ([#21801](https://github.com/QwenLM/qwen-code/pull/21801)) by @wenshao
+- Release preparation now falls back to a local Git diff when the GitHub compare API hits its 300-file cap, instead of failing the Managed Agent gate check. ([#21824](https://github.com/QwenLM/qwen-code/pull/21824)) by @yiliang114
+- Activation renewal now waits for in-flight Hosted commit batches and blocks new batches until it completes, settling lost-reply batches and reporting unsettled outcomes for retry. ([#21806](https://github.com/QwenLM/qwen-code/pull/21806)) by @doudouOUC
+- Clears Web Shell production dependency audit findings by updating PapaParse to 5.7.2 and the HTML adapter to hast-util-from-html 2.1.0 with parse5 8.1.1. ([#21842](https://github.com/QwenLM/qwen-code/pull/21842)) by @yiliang114
+
+#### Performance
+
+- Managed Agent broker coordination now runs blocking work on virtual threads, and local runtime readers are virtualized to remove the 64-worker cap and probe starvation. ([#21534](https://github.com/QwenLM/qwen-code/pull/21534)) by @wenshao
+- Optimizes managed worker sibling checks and tool executor memory, flattening shared-workspace read latency to 2.01–3.20 ms and releasing settled payloads. ([#21532](https://github.com/QwenLM/qwen-code/pull/21532)) by @wenshao
+- Managed sessions now use a dedicated history-to-stream handoff path, reducing session/load latency and repeated reads during active streaming. ([#21562](https://github.com/QwenLM/qwen-code/pull/21562)) by @doudouOUC
+- Skips redundant active Turn database reads during dispatch when the attachment gate cannot refuse the input, reducing control-plane queries. ([#21694](https://github.com/QwenLM/qwen-code/pull/21694)) by @doudouOUC
+- Reduces SQL statements per Session journal commit by caching per-event record reads and locking existing resources with a single read. ([#21693](https://github.com/QwenLM/qwen-code/pull/21693)) by @doudouOUC
+- Caches managed worker tool sets with a bounded LRU, reads the process group ID from /proc/self/stat, and extends HTTP keep-alive between model turns. ([#21533](https://github.com/QwenLM/qwen-code/pull/21533)) by @wenshao
+- Deduplicates startup attestation RPCs, merges SSH readiness waits, and shortens ready polling to speed up managed agent cold provisioning. ([#21536](https://github.com/QwenLM/qwen-code/pull/21536)) by @wenshao
+- Adds opt-in Spring Boot 3.5 AOT startup for the managed-local profile, automatically activated by qwen serve --managed when the AOT build is present. ([#21589](https://github.com/QwenLM/qwen-code/pull/21589)) by @wenshao
+- perf(managed-agent): externalize oversized managed messages directly to OSS ([#21563](https://github.com/QwenLM/qwen-code/pull/21563)) by @doudouOUC
+- perf(managed-agent): re-acquire established writers without the tenant guards ([#21696](https://github.com/QwenLM/qwen-code/pull/21696)) by @doudouOUC
+- Public Turn admission now performs two fewer database reads: the accepted response reads the Turn command directly, and fresh inputs skip re-reading the worktree before dispatch. ([#21702](https://github.com/QwenLM/qwen-code/pull/21702)) by @doudouOUC
+- Model initialization now shares one subscription catalog snapshot, avoiding repeated credential file reads on startup, reload, and empty-registry checks. ([#21710](https://github.com/QwenLM/qwen-code/pull/21710)) by @wenshao
+- Turn dispatch now performs one fewer database read and one fewer statement per Turn by relying on the claim's existing worktree check and a bare locking read. ([#21731](https://github.com/QwenLM/qwen-code/pull/21731)) by @doudouOUC
+- Hosted journal commits that are followed only by local work are now batched with the next commit into one Store transaction, reducing HTTP requests and database transactions. ([#21748](https://github.com/QwenLM/qwen-code/pull/21748)) by @doudouOUC
+- Unchanged live session lists now reuse a cached fingerprint, avoiding repeated sorting, projection, serialization, and hashing on conditional reads. ([#21727](https://github.com/QwenLM/qwen-code/pull/21727)) by @wenshao
+- Session-scan prebuilt binaries now cover x64-darwin and x64-win32, with parity checks and Rust hot-path and ignore-handling improvements. ([#21410](https://github.com/QwenLM/qwen-code/pull/21410)) by @wenshao
+- Reuses converted OpenAI tool parameter schemas across turns, cutting per-turn conversion overhead in large 200-tool sessions. ([#21718](https://github.com/QwenLM/qwen-code/pull/21718)) by @wenshao
+- Lazy-loads optional managed worker subsystems and decouples full Config, shrinking the initial bundle by 87.5% and speeding cold import 4.9×. ([#21535](https://github.com/QwenLM/qwen-code/pull/21535)) by @wenshao
+- Web Shell streaming text updates now reuse incremental projections instead of rescanning the full transcript, cutting per-tick work on long conversations. ([#21740](https://github.com/QwenLM/qwen-code/pull/21740)) by @wenshao
+
+#### Documentation
+
+- Serve design docs now state that block M needs only block H's allowlist entries and announce the move one day ahead, with English and Chinese updated together. ([#21788](https://github.com/QwenLM/qwen-code/pull/21788)) by @qqqys
+- Corrects the autofixPr locale-tier documentation to state that settings-list automation keys ship only for Simplified Chinese and Russian, not Traditional Chinese. ([#21813](https://github.com/QwenLM/qwen-code/pull/21813)) by @wenshao
+- Syncs the English and Chinese Managed Server Runtime atomic release design docs with the landed 300-file compare fallback and manual-only workflow cleanup. ([#21837](https://github.com/QwenLM/qwen-code/pull/21837)) by @wenshao
+- Contributor docs now require real runtime screenshots for Web Shell and TUI PRs by default, preferring Before/After comparisons, without committing evidence images. ([#21836](https://github.com/QwenLM/qwen-code/pull/21836)) by @wenshao
+
+#### Internal Changes
+
+- Reorganizes the ACP bridge source into five domain subdirectories with collocated tests while keeping all published package export subpaths unchanged. ([#21642](https://github.com/QwenLM/qwen-code/pull/21642)) by @yiliang114
+- Automatic hosted fork reviews now run only for trusted same-repo and verified maintainer forks, with hosted review runs capped at a 90-minute timeout and 75-minute budget. ([#21676](https://github.com/QwenLM/qwen-code/pull/21676)) by @yiliang114
+- The daemon now takes the managed npm lease and prunes old versions through the host self-update interface, shrinking the serve boundary allowlist from 10 to 9 entries. ([#21672](https://github.com/QwenLM/qwen-code/pull/21672)) by @qqqys
+- Retires the legacy Zed extension and makes the ACP Registry the recommended way to install Qwen Code in Zed, with migration guidance for existing users. ([#21690](https://github.com/QwenLM/qwen-code/pull/21690)) by @yiliang114
+- Moves four channel modules into the serve package with re-exports at their old paths, shrinking the serve boundary allowlist by four entries with no behavior change. ([#21681](https://github.com/QwenLM/qwen-code/pull/21681)) by @qqqys
+- Hardens the managed-agent coordination scheduler tests with race and non-reentrancy regression pins and refreshed comments. ([#21685](https://github.com/QwenLM/qwen-code/pull/21685)) by @wenshao
+- Updates the Web Shell accessibility font-scaling E2E test to match the renameable header title button, restoring the passing baseline check. ([#21725](https://github.com/QwenLM/qwen-code/pull/21725)) by @wenshao
+- The serve boundary check now requires the serve package and scans the CLI serve directory only if it exists, matching the planned daemon move. ([#21722](https://github.com/QwenLM/qwen-code/pull/21722)) by @qqqys
+- Skill discovery tests now cover generated directory boundaries and an independent Chinese report-publishing query, documenting which guarantees CI enforces. ([#21697](https://github.com/QwenLM/qwen-code/pull/21697)) by @wenshao
+- test(serve): run serve's tests under the CLI's test setup ([#21721](https://github.com/QwenLM/qwen-code/pull/21721)) by @qqqys
+- ci(review): route external fork reviews to the disposable ephemeral ECS pool ([#21680](https://github.com/QwenLM/qwen-code/pull/21680)) by @yiliang114
+- Adds dedicated code-owner rules for Managed Agent database migrations and schema immutability guard scripts and workflows, leaving existing owners unchanged. ([#21755](https://github.com/QwenLM/qwen-code/pull/21755)) by @yiliang114
+- Release Docker integration tests now stream disk and inode samples during CLI and interactive suites, and hosted approval tests wait for real approval resolution before blocking. ([#21699](https://github.com/QwenLM/qwen-code/pull/21699)) by @yiliang114
+- chore(codeowners): add @qqqys to GitHub automation and unblock release package.json bumps ([#21767](https://github.com/QwenLM/qwen-code/pull/21767)) by @yiliang114
+- The coordination scheduler cancellation race test now uses a monotonic nanosecond spin-wait for microsecond jitter, avoiding Windows timer rounding that caused CI timeouts. ([#21764](https://github.com/QwenLM/qwen-code/pull/21764)) by @doudouOUC
+- Moves routine Live Host macOS CI and native worktree smoke jobs to staggered overnight runs, with a morning check reporting missing nightlies. ([#21753](https://github.com/QwenLM/qwen-code/pull/21753)) by @yiliang114
+- Removes the unused ECS release-host runner routing so credentialed release publishing and upload jobs run directly on GitHub-hosted runners. ([#21765](https://github.com/QwenLM/qwen-code/pull/21765)) by @yiliang114
+- Extends the daemon process.env guard test to scan packages/serve/src, documenting each of the 24 files that read the environment. ([#21759](https://github.com/QwenLM/qwen-code/pull/21759)) by @qqqys
+- Adds tests pinning unscoped and no-cursor overflow truncation behavior for the legacy Managed session search fallback. ([#21768](https://github.com/QwenLM/qwen-code/pull/21768)) by @wenshao
+- chore(codeowners): add @yiliang114 and @qqqys to release and security workflows ([#21795](https://github.com/QwenLM/qwen-code/pull/21795)) by @yiliang114
+- Refactors the JDBC managed workspace registry by extracting eligibility evaluation and transactional workspace selection into internal collaborators, with no public API changes. ([#21777](https://github.com/QwenLM/qwen-code/pull/21777)) by @wenshao
+- Isolates CI credentials by moving PR verification pre-flight into an ephemeral hosted workflow and splitting patrol identity resolution into a dedicated check. ([#21716](https://github.com/QwenLM/qwen-code/pull/21716)) by @yiliang114
+- Adds web-shell tests covering managed search cache invalidation on content and role updates, ensuring stale cached results are no longer returned. ([#21760](https://github.com/QwenLM/qwen-code/pull/21760)) by @wenshao
+- Test-only hardening makes the collapsed Shell line-count and live-group chevron checks fail on real regressions instead of passing vacuously. ([#21796](https://github.com/QwenLM/qwen-code/pull/21796)) by @wenshao
+- The channel runtime moved into the serve package with a re-export at the old path, so CLI channel commands keep working unchanged. ([#21770](https://github.com/QwenLM/qwen-code/pull/21770)) by @qqqys
+- DingTalk OAuth tests now share one fake HTTP harness, and the English and Chinese design docs reflect the merged feature and follow-up status. ([#21789](https://github.com/QwenLM/qwen-code/pull/21789)) by @wenshao
+- Adds a regression test pinning the 32 MiB cumulative reassembly cap on persisted context-compaction candidates. ([#21833](https://github.com/QwenLM/qwen-code/pull/21833)) by @wenshao
+- The standalone Managed server runtime workflow now runs only via manual dispatch, requiring the default branch and rejecting invalid release tags instead of skipping silently. ([#21835](https://github.com/QwenLM/qwen-code/pull/21835)) by @wenshao
+- Adds tests covering scene route resolution and partial snapshots across model reloads, verifying the new assertions catch regressions when routes or snapshots are dropped. ([#21832](https://github.com/QwenLM/qwen-code/pull/21832)) by @wenshao
+- Removes the daemon's dependency on the serve command module by relocating the browser opener and moving option-parity tests to the command's own tests. ([#21778](https://github.com/QwenLM/qwen-code/pull/21778)) by @qqqys
+
+### New Contributors
+
+- @Derick-DD made their first contribution in [#21714](https://github.com/QwenLM/qwen-code/pull/21714)
+- @lancy69 made their first contribution in [#21134](https://github.com/QwenLM/qwen-code/pull/21134)
+
+**Full Changelog**: https://github.com/QwenLM/qwen-code/compare/v0.30.9...v0.31.0
+
 ## [0.30.9](https://github.com/QwenLM/qwen-code/releases/tag/v0.30.9) - 2026-12-20
 
 ### Highlights
