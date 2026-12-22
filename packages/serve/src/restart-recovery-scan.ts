@@ -65,7 +65,6 @@ export function isAutoContinuableInterruption(
 }
 
 function isUnplannedLossTerminal(record: PromptLedgerTerminalRecord): boolean {
-  if (isPlannedRestartInterruption(record.code)) return false;
   if (
     record.code === 'workspace_removed' ||
     record.code === 'trust_reconfigured'
@@ -315,12 +314,6 @@ export function evaluateRestartRecoveryEntries(
       unplannedRecoveredPromptIds.clear();
       pendingUnplannedTerminalPromptId = undefined;
     } else if (isUnplannedLossTerminal(entry)) {
-      if (
-        pendingUnplannedTerminalPromptId !== undefined &&
-        pendingUnplannedTerminalPromptId !== entry.promptId
-      ) {
-        unplannedRecoveredPromptIds.add(pendingUnplannedTerminalPromptId);
-      }
       pendingUnplannedTerminalPromptId = entry.promptId;
     } else {
       unplannedRecoveredPromptIds.clear();

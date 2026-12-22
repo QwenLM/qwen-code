@@ -710,6 +710,96 @@ describe('evaluateRestartRecoveryEntries crash-loop and metadata invariants', ()
     ]);
     expect(singleCrashQueued.unplannedRecoveryCount).toBe(0);
     expect(singleCrashQueued.autoContinueCircuitBroken).toBe(false);
+
+    for (let queued = 1; queued <= 6; queued += 1) {
+      const batch = [
+        ...Array.from({ length: queued }, (_, i) => ({
+          v: 1 as const,
+          promptId: `qc${i}`,
+          state: 'in_flight' as const,
+          at: NOW - 10_000 + i * 10,
+        })),
+        ...Array.from({ length: queued }, (_, i) => ({
+          v: 1 as const,
+          promptId: `qc${i}`,
+          terminal: 'error' as const,
+          code: 'channel_closed',
+          at: NOW - 5_000 + i * 10,
+        })),
+      ];
+      const swept = evaluateRestartRecoveryEntries(batch);
+      expect(swept.unplannedRecoveryCount).toBe(0);
+      expect(swept.autoContinueCircuitBroken).toBe(false);
+    }
+
+    const mixedSiblingBatch = evaluateRestartRecoveryEntries([
+      { v: 1, promptId: 'm1', state: 'in_flight', at: NOW - 7_000 },
+      { v: 1, promptId: 'm2', state: 'in_flight', at: NOW - 6_900 },
+      {
+        v: 1,
+        promptId: 'm1',
+        terminal: 'error',
+        code: 'channel_closed',
+        at: NOW - 6_000,
+      },
+      {
+        v: 1,
+        promptId: 'm2',
+        terminal: 'error',
+        code: 'channel_closed',
+        at: NOW - 5_900,
+      },
+      {
+        v: 1,
+        kind: 'auto_continue_attempt',
+        promptId: 'm2',
+        cause: 'channel_closed',
+        attempt: 1,
+        at: NOW - 5_000,
+      },
+      { v: 1, promptId: 'm3', state: 'in_flight', at: NOW - 4_000 },
+      {
+        v: 1,
+        promptId: 'm3',
+        terminal: 'error',
+        code: 'daemon_lost',
+        at: NOW - 3_000,
+      },
+    ]);
+    expect(mixedSiblingBatch.unplannedRecoveryCount).toBe(1);
+    expect(mixedSiblingBatch.autoContinueCircuitBroken).toBe(false);
+  });
+
+  it('does not count planned auto-continue attempts toward the crash budget', () => {
+    const details = evaluateRestartRecoveryEntries([
+      { v: 1, promptId: 'p1', state: 'in_flight', at: NOW - 8_000 },
+      {
+        v: 1,
+        promptId: 'p1',
+        terminal: 'error',
+        code: 'daemon_shutdown',
+        at: NOW - 7_000,
+      },
+      {
+        v: 1,
+        kind: 'auto_continue_attempt',
+        promptId: 'p1',
+        cause: 'daemon_shutdown',
+        attempt: 0,
+        at: NOW - 6_900,
+      },
+      { v: 1, promptId: 'p2', state: 'in_flight', at: NOW - 6_000 },
+      {
+        v: 1,
+        promptId: 'p2',
+        terminal: 'error',
+        code: 'daemon_lost',
+        at: NOW - 5_000,
+      },
+      { v: 1, promptId: 'p3', state: 'in_flight', at: NOW - 4_000 },
+    ]);
+    expect(details.unplannedRecoveryCount).toBe(1);
+    expect(details.autoContinueCircuitBroken).toBe(false);
   });
 
   it('resets crash-loop count on normal completion and settles when a continuation is user-cancelled', () => {

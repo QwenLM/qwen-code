@@ -84,7 +84,7 @@
   - 人工忽略：时间戳不早于最新 prompt 记录的 `kind === 'recovery_dismissed'`
 - **非计划进程丢失累加（按不重复 `promptId` 集合计数，确保单次崩溃中多条排队消息不会误触发熔断）**：
   - 非计划原因的 `auto_continue_attempt`（`cause !== 'daemon_shutdown'`）
-  - `code === 'daemon_lost'`、`code === 'channel_closed'` 或非 `daemon_shutdown` 的 `terminal === 'interrupted'` 随后紧跟新尝试
+  - `code === 'daemon_lost'`、`code === 'channel_closed'` 或非 `daemon_shutdown` 的 `terminal === 'interrupted'` 随后紧跟新尝试（同一次崩溃批次为多条排队 prompt 冲刷出的兄弟终态只合并为一次待定丢失，不会彼此累加）
 - **熔断阈值（`MAX_UNPLANNED_AUTO_CONTINUATIONS = 3`）**：
   - 计划内重启（`daemon_shutdown`）：清零先前崩溃计数，以 `attempt: 0` 发起自动续跑，不消耗崩溃配额。
   - 非计划中断（`in_flight` / `daemon_lost` / `channel_closed` / `interrupted`）：

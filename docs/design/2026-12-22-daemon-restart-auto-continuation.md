@@ -84,7 +84,7 @@ Extend `packages/acp-bridge/src/replay/prompt-ledger.ts` with backward-compatibl
   - `kind === 'recovery_dismissed'` at or after the latest prompt record
 - **Unplanned process losses** (tracked as distinct prior `promptId`s in `unplannedRecoveryCount` so mid-turn queued prompts lost in a single crash never double-count):
   - An unplanned `auto_continue_attempt` (`cause !== 'daemon_shutdown'`)
-  - A `terminal` with `code === 'daemon_lost'`, `code === 'channel_closed'`, or non-`daemon_shutdown` `terminal === 'interrupted'` followed by a subsequent prompt attempt
+  - A `terminal` with `code === 'daemon_lost'`, `code === 'channel_closed'`, or non-`daemon_shutdown` `terminal === 'interrupted'` followed by a subsequent prompt attempt (sibling terminals flushed for multiple queued prompts in the same crash batch collapse to one pending loss and are never counted against each other)
 - **Circuit-breaker rule (`MAX_UNPLANNED_AUTO_CONTINUATIONS = 3`)**:
   - Planned restart (`daemon_shutdown`): `unplannedRecoveryCount` resets to `0`; auto-continue proceeds with `attempt: 0` (does not consume crash budget).
   - Unplanned interruption (`in_flight` / `daemon_lost` / `channel_closed` / `interrupted`):

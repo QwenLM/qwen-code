@@ -478,6 +478,76 @@ describe('RestartRecoveryAutoContinueController', () => {
     expect(details.unplannedRecoveryCount).toBe(3);
   });
 
+  it('counts a flushed channel_closed queued-prompt batch as one crash at attempt 1', async () => {
+    const h = createHarness();
+    const records: PromptLedgerRecord[] = [];
+    for (let i = 1; i <= 4; i += 1) {
+      records.push({
+        v: 1,
+        promptId: `q${i}`,
+        state: 'in_flight',
+        at: NOW - 9_000 + i * 100,
+      });
+    }
+    for (let i = 1; i <= 4; i += 1) {
+      records.push({
+        v: 1,
+        promptId: `q${i}`,
+        terminal: 'error',
+        code: 'channel_closed',
+        at: NOW - 5_000 + i * 100,
+      });
+    }
+    const ledgerPath = h.seedSession(SESSION_1, records, {
+      records: [makeUserRecord('q4', NOW - 4_500)],
+    });
+
+    const summary = await h.controller.runWorkspaceNow(h.workspaceCwd);
+    expect(summary.outcomes).toHaveLength(1);
+    expect(summary.outcomes[0]).toMatchObject({
+      action: 'continued',
+      reason: 'unplanned_crash',
+      attempt: 1,
+    });
+    expect(h.continuedCalls).toHaveLength(1);
+    const details = await readRestartRecoveryDetails(ledgerPath);
+    expect(details.unplannedRecoveryCount).toBe(1);
+    expect(details.autoContinueCircuitBroken).toBe(false);
+  });
+
+  it('skips when awaiting user input appears between restore and write-ahead', async () => {
+    const h = createHarness();
+    const ledgerPath = h.seedSession(SESSION_1, [
+      { v: 1, promptId: 'p1', state: 'in_flight', at: NOW - 4_000 },
+    ]);
+    vi.mocked(h.runtime.bridge.getSessionContextStatus).mockImplementation(
+      async () => {
+        appendPromptLedgerAwaitingUserInput(ledgerPath, {
+          promptId: 'p1',
+          pending: true,
+          at: NOW - 500,
+        });
+        return {
+          recovery: {
+            kind: 'interrupted_prompt',
+            canContinue: true,
+            requiresUserConfirmation: false,
+          },
+        } as never;
+      },
+    );
+
+    const summary = await h.controller.runWorkspaceNow(h.workspaceCwd);
+    expect(summary.outcomes[0]).toMatchObject({
+      action: 'skipped',
+      reason: 'awaiting_user_input',
+    });
+    expect(h.continuedCalls).toHaveLength(0);
+    const details = await readRestartRecoveryDetails(ledgerPath);
+    expect(details.awaitingUserInput).toBe(true);
+    expect(details.autoContinueAlreadyAttempted).toBe(false);
+  });
+
   it('resets crash-loop counter on planned daemon_shutdown and dismissal', async () => {
     const h = createHarness();
     const ledgerPath = h.seedSession(SESSION_1, [
