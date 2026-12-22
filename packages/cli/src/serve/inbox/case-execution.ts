@@ -264,10 +264,12 @@ export function createInboxCaseExecution(deps: InboxExecutionDeps) {
     const journal = store.journal(c.id);
     const snapshot = deps.snapshot(c);
     check(snapshot);
+    const archiveReview = c.state === 'pending' && !!journal.verified;
     const result = inspectCaseResult(
       c,
       snapshot,
       journal.intents.flatMap((i) => i.threads ?? []),
+      { allowReady: archiveReview },
     );
     check(result?.current);
     const policy = matchInboxPolicies(
@@ -400,6 +402,7 @@ export function createInboxCaseExecution(deps: InboxExecutionDeps) {
         facts: snapshot.facts,
         prSignals: result.evidence.signals,
         eligible,
+        archiveReview: c.state === 'pending' && !!journal.verified,
         verifiedComplete: result.passed,
         archiveEligible: selected.kind === 'archive_eligible',
         target:
@@ -839,50 +842,25 @@ export function createInboxCaseExecution(deps: InboxExecutionDeps) {
     const isReadOnlyDiagnosis =
       action === 'dispatch_playbook' &&
       intent.playbookId === RESTRICTED_READONLY_PLAYBOOK_ID;
+    const merged =
+      snapshot.facts.length > 0 &&
+      snapshot.facts.every((fact) => fact.event.kind === 'pr_merged_cleanup');
     const result = inspectCaseResult(
       c,
       snapshot,
       journal.intents.flatMap((i) => i.threads ?? []),
     );
+    if (!result) return;
     if (
       isReadOnlyDiagnosis &&
+      !merged &&
       intent.head &&
       snapshot.head !== intent.head &&
-      !(result?.current && result.passed)
+      !(result.current && result.passed)
     ) {
-      if (result) store.staleReadOnlyDiagnosis(id, c.revision, intent.head);
+      store.staleReadOnlyDiagnosis(id, c.revision, intent.head);
       return;
     }
-    const acceptable = (value: {
-      pending: boolean;
-      current: boolean;
-      evidence: { signals: readonly string[] };
-    }) =>
-      !value.pending ||
-      (isReadOnlyDiagnosis &&
-        value.current &&
-        value.evidence.signals.some((signal) =>
-          [
-            'failingCi',
-            'conflict',
-            'changesRequested',
-            'unresolvedThreads',
-          ].includes(signal),
-        ));
-    if (!result || !acceptable(result)) return;
-    const latest = deps.snapshot(c);
-    if (!latest || latest.head !== snapshot.head) return;
-    const current = inspectCaseResult(
-      c,
-      latest,
-      journal.intents.flatMap((i) => i.threads ?? []),
-    );
-    if (
-      !current ||
-      !acceptable(current) ||
-      JSON.stringify(current.evidence) !== JSON.stringify(result.evidence)
-    )
-      return;
     let readOnlyProof:
       | { sessionId: string; promptId: string; turnId: string }
       | undefined;
@@ -911,6 +889,53 @@ export function createInboxCaseExecution(deps: InboxExecutionDeps) {
       };
       readOnlyHead = intent.head ?? snapshot.head;
     }
+    if (isReadOnlyDiagnosis && merged) {
+      if (!result.current || !readOnlyProof) return;
+      const latest = deps.snapshot(c);
+      if (!latest || latest.head !== snapshot.head) return;
+      const current = inspectCaseResult(
+        c,
+        latest,
+        journal.intents.flatMap((i) => i.threads ?? []),
+      );
+      if (
+        !current?.current ||
+        JSON.stringify(current.evidence) !== JSON.stringify(result.evidence)
+      )
+        return;
+      hold(c, 'pr_merged_before_verification');
+      return;
+    }
+    const acceptable = (value: {
+      pending: boolean;
+      current: boolean;
+      evidence: { signals: readonly string[] };
+    }) =>
+      !value.pending ||
+      (isReadOnlyDiagnosis &&
+        value.current &&
+        value.evidence.signals.some((signal) =>
+          [
+            'failingCi',
+            'conflict',
+            'changesRequested',
+            'unresolvedThreads',
+          ].includes(signal),
+        ));
+    if (!acceptable(result)) return;
+    const latest = deps.snapshot(c);
+    if (!latest || latest.head !== snapshot.head) return;
+    const current = inspectCaseResult(
+      c,
+      latest,
+      journal.intents.flatMap((i) => i.threads ?? []),
+    );
+    if (
+      !current ||
+      !acceptable(current) ||
+      JSON.stringify(current.evidence) !== JSON.stringify(result.evidence)
+    )
+      return;
     if (isReadOnlyDiagnosis && readOnlyProof && !result.passed) {
       const rt = runtime(c.workspaceId);
       const workspace = rt ? await readWorkspaceHead(rt) : undefined;
@@ -947,6 +972,7 @@ export function createInboxCaseExecution(deps: InboxExecutionDeps) {
       else store.replan(id, c.revision);
       return;
     }
+    const archivePolicy = matchInboxPolicies(settings, snapshot.facts);
     if (
       settings.session.archive === 'on_completion' &&
       c.attempts < settings.limits.maxAttemptsPerCase &&
@@ -954,7 +980,8 @@ export function createInboxCaseExecution(deps: InboxExecutionDeps) {
         (i) => i.action === 'create_session' && i.receipt?.sessionId === target,
       ) &&
       result.current &&
-      matchInboxPolicies(settings, snapshot.facts)?.allows('archive_session')
+      !!archivePolicy?.policyIds.length &&
+      archivePolicy.allows('archive_session')
     ) {
       if (journal.verified?.head !== snapshot.head)
         c = store.verified(id, c.revision, snapshot.head);

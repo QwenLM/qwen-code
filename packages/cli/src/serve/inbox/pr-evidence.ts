@@ -155,6 +155,9 @@ export function createInboxPrEvidence(deps: Dependencies) {
       return;
     const rows = [];
     const resultPhase = c.state === 'running' || c.state === 'verifying';
+    const archiveReview =
+      c.state === 'pending' && !!store.journal(c.id).verified;
+    const allowReady = resultPhase || archiveReview;
     for (const ref of refs) {
       const found = events.filter((e) => e.id === ref.id);
       const event = found[0];
@@ -162,7 +165,8 @@ export function createInboxPrEvidence(deps: Dependencies) {
         found.length !== 1 ||
         !event ||
         (event.kind !== 'pr_attention' &&
-          !(resultPhase && event.kind === 'pr_ready_to_merge')) ||
+          !(allowReady && event.kind === 'pr_ready_to_merge') &&
+          !(resultPhase && event.kind === 'pr_merged_cleanup')) ||
         event.workspaceId !== c.workspaceId ||
         event.version !== ref.version
       )
@@ -176,7 +180,7 @@ export function createInboxPrEvidence(deps: Dependencies) {
           row.source.repository,
           row.source.pr,
         ]) !== c.correlationKey ||
-        !row.pr.activity?.headSha ||
+        (event.kind !== 'pr_merged_cleanup' && !row.pr.activity?.headSha) ||
         (event.kind === 'pr_attention' && !row.fact.prSignals?.length)
       )
         return;
@@ -255,8 +259,14 @@ export function createInboxPrEvidence(deps: Dependencies) {
     } = rows[0]!;
     const journal = store.journal(id);
     const last = journal.intents.at(-1);
-    const tracking = c.state === 'running' || c.state === 'verifying';
+    const resultPhase = c.state === 'running' || c.state === 'verifying';
+    const archiveReview = c.state === 'pending' && !!journal.verified;
+    const tracking = resultPhase;
     const receipt = tracking ? last?.receipt : undefined;
+    const mergedMode =
+      resultPhase &&
+      rows.length > 0 &&
+      rows.every((r) => r.fact.event.kind === 'pr_merged_cleanup');
     if (
       tracking &&
       (!receipt?.turnId ||
@@ -304,6 +314,7 @@ export function createInboxPrEvidence(deps: Dependencies) {
       stage,
       created ? sessionId : undefined,
       receipt?.turnId,
+      c.eventRefs.map((r) => [r.id, r.version]),
     ]);
     if ((nextRead.get(key) ?? 0) > Date.now()) return false;
     const view = await inspectPrSources(
@@ -326,9 +337,10 @@ export function createInboxPrEvidence(deps: Dependencies) {
         matches.some(
           (p) =>
             p.state === 'closed' ||
-            p.state === 'merged' ||
+            (p.state === 'merged' && !mergedMode) ||
             (p.activity?.headSha &&
-              p.activity.headSha !== row.pr.activity?.headSha),
+              row.pr.activity?.headSha &&
+              p.activity.headSha !== row.pr.activity.headSha),
         )
       )
         return false;
@@ -362,23 +374,46 @@ export function createInboxPrEvidence(deps: Dependencies) {
     const start = Date.now();
     if (nextRead.size >= 60 || (nextRead.get(key) ?? 0) > start) return false;
     nextRead.set(key, start + 300000);
-    const remote = await readInboxPullRequest(rt, repository, number, signal);
-    if (!remote || remote.head !== pr.activity?.headSha || !current())
+    const targets = journal.intents.flatMap((i) => i.threads ?? []);
+    const mergedHead = mergedMode
+      ? (rows[0]!.pr.activity?.headSha ?? last?.head ?? '')
+      : undefined;
+    const base = mergedMode
+      ? {
+          workspaceId,
+          repository,
+          number,
+          head: mergedHead!,
+          checksHead: mergedHead!,
+          checks: 'pending' as const,
+          conflict: false,
+          behind: false,
+          changesRequested: false,
+          threads: [...new Set(targets)].map((id) => ({
+            id,
+            resolved: false,
+          })),
+          complete: true,
+        }
+      : await readInboxPullRequest(rt, repository, number, signal);
+    if (
+      !base ||
+      (!mergedMode && base.head !== pr.activity?.headSha) ||
+      !current()
+    )
       return false;
     const facts = rows.map(({ fact }) => ({
       ...fact,
       evidence: { ...fact.evidence!, state: 'idle' as const, watching: false },
     }));
     const snapshot = {
-      ...remote,
+      ...base,
       facts,
       coveredRefs: facts.map(({ event: { id, version } }) => ({ id, version })),
     };
-    const inspected = inspectCaseResult(
-      c,
-      snapshot,
-      journal.intents.flatMap((i) => i.threads ?? []),
-    );
+    const inspected = inspectCaseResult(c, snapshot, targets, {
+      allowReady: archiveReview,
+    });
     if (!inspected?.current) return false;
     samples.set(id, {
       expires: start + 30000,

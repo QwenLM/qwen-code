@@ -341,7 +341,11 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
         if (store.get(c.id).case.revision !== c.revision) continue;
         const last = store.journal(c.id).intents.at(-1);
         const scheduling = c.state === 'pending' || c.state === 'ready';
-        if (last && (!last.receipt || last.action === 'archive_session')) {
+        if (
+          last &&
+          ((!last.receipt && !last.failure) ||
+            last.action === 'archive_session')
+        ) {
           await execution.reconcile(c.id);
           if (closing() || service.current().revision !== revision) continue;
           let after;
@@ -352,7 +356,11 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
           }
           if (after.revision !== c.revision && after.state === 'running')
             dirty = true;
-          if (!scheduling || !last.receipt || after.revision !== c.revision)
+          if (
+            !scheduling ||
+            (!last.receipt && !last.failure) ||
+            after.revision !== c.revision
+          )
             continue;
         }
         if (scheduling && !adapters.refresh) continue;

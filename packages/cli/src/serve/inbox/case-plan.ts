@@ -75,6 +75,7 @@ export interface InboxCasePlanInput {
   };
   verifiedComplete?: boolean;
   archiveEligible?: boolean;
+  archiveReview?: boolean;
   trustedProject: (workspaceId: string) => TrustedInboxProject | undefined;
   model: (id: string) => InboxModelRoute | undefined;
   signal: AbortSignal;
@@ -142,6 +143,10 @@ export async function planInboxCase(input: InboxCasePlanInput) {
   for (const fact of facts) {
     const { event, evidence } = fact;
     const pr = currentPr(fact);
+    const reviewReady =
+      input.archiveReview === true &&
+      event.kind === 'pr_ready_to_merge' &&
+      (policy.policyIds?.length ?? 0) > 0;
     if (
       event.workspaceId !== workspaceId ||
       !eventRefs.some(
@@ -150,7 +155,7 @@ export async function planInboxCase(input: InboxCasePlanInput) {
       !event.sessionId ||
       evidence?.workspaceId !== workspaceId ||
       evidence.sessionId !== event.sessionId ||
-      isHardBlockerEvent(event, evidence, pr) ||
+      (isHardBlockerEvent(event, evidence, pr) && !reviewReady) ||
       evidence.state !== 'idle' ||
       effectiveWatching(event, evidence, pr) !== false ||
       (event.kind === 'pr_attention' && !pr?.signal)

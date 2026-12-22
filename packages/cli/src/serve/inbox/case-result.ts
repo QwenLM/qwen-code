@@ -33,6 +33,7 @@ export function inspectCaseResult(
   c: InboxCase,
   snapshot: InboxPrSnapshot,
   targets: readonly string[],
+  options?: { allowReady?: boolean },
 ) {
   const {
     workspaceId,
@@ -92,13 +93,18 @@ export function inspectCaseResult(
       const p = currentPr(fact);
       const trackingReady =
         event.kind === 'pr_ready_to_merge' &&
+        (['running', 'verifying'].includes(c.state) ||
+          options?.allowReady === true);
+      const trackingMerged =
+        event.kind === 'pr_merged_cleanup' &&
         ['running', 'verifying'].includes(c.state);
+      const trackingEvent = trackingReady || trackingMerged;
       return (
         event.workspaceId === workspaceId &&
         p?.number === number &&
         p.role === 'create' &&
         canonicalPrUrlKey(p.url ?? '') === pr.url &&
-        (!isHardBlockerEvent(event, evidence, p) || trackingReady) &&
+        (!isHardBlockerEvent(event, evidence, p) || trackingEvent) &&
         evidence?.state === 'idle' &&
         effectiveWatching(event, evidence, p) === false &&
         (event.kind === 'pr_attention' ||
