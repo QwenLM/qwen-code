@@ -251,7 +251,7 @@ async function openPullRequests(repo, gh, modules, mainFiles) {
 
 // One verdict per PR that adds a migration, whose file list is cut short, or
 // whose head already carries this status — which may need clearing.
-function evaluate(modules, mainFiles, prs) {
+export function evaluate(modules, mainFiles, prs) {
   const onMain = new Set(mainFiles);
   const newestVersion = mainFiles
     .map(versionOf)
@@ -289,7 +289,9 @@ function evaluate(modules, mainFiles, prs) {
           .map(versionOf),
       ),
     ].filter(
-      (version) => compareMigrationVersions(version, newestVersion) <= 0,
+      (version) =>
+        newestVersion !== undefined &&
+        compareMigrationVersions(version, newestVersion) <= 0,
     );
     return {
       pr,

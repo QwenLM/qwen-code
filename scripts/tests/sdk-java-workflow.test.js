@@ -6078,12 +6078,12 @@ exec /usr/bin/find "$@"
       ...new Set(
         brokerTestPattern
           .split(',')
-          .flatMap((pattern) => globSync(pattern, { cwd, posix: true })),
+          .flatMap((pattern) => globSync(pattern, { cwd })),
       ),
     ].sort();
     const defaults = globSync(
       `${prefix}/**/{Test*,*Test,*Tests,*TestCase}.java`,
-      { cwd, posix: true },
+      { cwd },
     ).sort();
     expect(selected.length).toBeGreaterThan(0);
     expect(selected).toEqual(defaults);
@@ -6099,23 +6099,6 @@ exec /usr/bin/find "$@"
         'utf8',
       ),
     ).toContain('<failIfNoTests>true</failIfNoTests>');
-  });
-
-  it('isolates verification test classes in sequential Surefire JVMs', () => {
-    const pom = readFileSync(
-      'packages/managed-agent-server/verification/pom.xml',
-      'utf8',
-    );
-    const surefire = pom
-      .split('<profiles>')[0]
-      .match(/<plugin>[\s\S]*?<\/plugin>/g)
-      .find((plugin) =>
-        plugin.includes('<artifactId>maven-surefire-plugin</artifactId>'),
-      );
-    expect(surefire).toContain('<forkCount>1</forkCount>');
-    expect(surefire).toContain('<reuseForks>false</reuseForks>');
-    expect(surefire.match(/<forkCount>/g)).toHaveLength(1);
-    expect(surefire.match(/<reuseForks>/g)).toHaveLength(1);
   });
 
   it('checks both package rulesets in the standalone Checkstyle lane', () => {

@@ -20,6 +20,7 @@ import { promisify } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   STATUS_CONTEXT,
+  evaluate,
   mainMigrations,
   run,
 } from '../check-flyway-open-prs.js';
@@ -650,6 +651,22 @@ describe('check-flyway-open-prs', () => {
       }),
     ).rejects.toThrow('timeout');
     expect(fake.posts()).toEqual([]);
+  });
+
+  it('skips ordering but still detects duplicates with no published versions', () => {
+    const [first, duplicate] = evaluate(
+      MODULES,
+      [],
+      [
+        pr(1, [sql('V1__first.sql')]),
+        pr(2, [sql('V1__first.sql'), java('V01_0__duplicate.java')]),
+      ],
+    );
+    expect(first).toMatchObject({ outOfOrder: [], collisions: [] });
+    expect(duplicate).toMatchObject({
+      outOfOrder: [],
+      collisions: [{ version: '1' }],
+    });
   });
 
   it('refuses to compare against an empty or missing main tree', () => {

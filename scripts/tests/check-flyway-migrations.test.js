@@ -263,6 +263,33 @@ describe('check-flyway-migrations', () => {
     expect(result.output).toContain('could not read migration baseline');
   });
 
+  it('keeps global ordering independent of a managed-schema reset override', () => {
+    const schema = 'persistence/src/main/resources/db/managed-schema';
+    const base = join(root, 'base', schema);
+    const head = join(root, 'server', schema);
+    for (const dir of [base, head]) {
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, 'V1__managed_schema.sql'), 'original');
+      writeFileSync(join(dir, 'V7__shipped.sql'), '');
+    }
+    snapshot();
+    writeFileSync(join(head, 'V1__managed_schema.sql'), 'reset');
+    unlinkSync(join(head, 'V7__shipped.sql'));
+    expect(check('server').status).toBe(0);
+
+    writeFileSync(join(head, 'V2__replacement.sql'), '');
+    const override = spawnSync(process.execPath, [
+      join(dirname(script), 'check-immutable-managed-schema.js'),
+      '--allow-breaking-reset',
+      base,
+      head,
+    ]);
+    expect(override.status).toBe(0);
+    const result = check('server');
+    expect(result.status).toBe(1);
+    expect(result.output).toContain('V2 is not above V7');
+  });
+
   it('ordering allows the first migration when the baseline contains none', () => {
     module('server', { sql: ['README.md'] });
     snapshot();

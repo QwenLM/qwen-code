@@ -407,6 +407,18 @@ already prove a failure. A head that already
 carries the status is re-evaluated even after it stops adding a migration, so
 a stale failure is cleared (#13742).
 
+The `breaking-managed-schema-reset` label overrides only the separate PR
+immutability check for `db/managed-schema`. It allows a maintainer to reset
+the schema at the existing `V1__managed_schema.sql` path and remove later
+migrations. A changed V1 still needs a matching runtime checksum pin
+(`ManagedSchema.FROZEN_V1_SHA256`) and the reset requires release notes.
+The PR, merge queue and latest-main checks still enforce global
+uniqueness and ordering across all scanned locations, including `db/migration`.
+For example, if the base reaches V7, adding a replacement V2 under a new
+filename in the reset PR still fails. Either use V8 or higher in that PR,
+or merge the reset first and number subsequent migrations above the highest
+version remaining on `main`.
+
 ## 5. Tests
 
 - **Contract test.** The scenario archives an active Session (`409`), closes
