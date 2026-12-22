@@ -98,7 +98,7 @@ After V2-D and V2-E2, the production Inbox Agent daemon could fork and bind an i
 
 ## Constraints and Risks
 
-- **File size ratchet**: All five oversized legacy files remain untouched; `scripts/ts-file-size-ratchet.mjs` passes with exit code `0` against the stacked base `efdd141c95a7` and the main merge base `b9536f40d57d`.
+- **File size ratchet**: All five oversized legacy files remain untouched; `scripts/ts-file-size-ratchet.mjs` passes with exit code `0` against the stacked base `c209194ead8d` and the main merge base `b9536f40d57d`.
 - **Per-case attempt budget**: `store.ingest` intentionally does not reset `attempts`, so `create_session` + `diagnose_pr_readonly` consumes 2 attempts (matching the default `maxAttemptsPerCase: 2`). Re-diagnosing a subsequent commit on the same case requires `maxAttemptsPerCase >= 3`.
 - **Workspace checkout requirement**: Read-only diagnosis requires the workspace's actual `git rev-parse HEAD` to equal the PR head at dispatch and again before recording; a mismatched or unreadable checkout holds as `awaiting_user` with `workspace_head_mismatch` / `workspace_head_unavailable` and writes no dedup marker.
 - **Verified terminal failures vs unknown turns**: Only a persisted `terminal=error|cancelled` row is recorded as `dispatch_failed` and releases the workspace task slot; `in_flight` / missing-receipt turns remain `receipt_unknown` and continue to occupy capacity until resolved manually.
