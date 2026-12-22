@@ -533,6 +533,55 @@ describe('WeChat remote OAuth login, callback, redaction, and persistence', () =
         expectUserInfoCalled: false,
       },
       {
+        name: 'token HTTP 500 rejected',
+        serverOptions: { tokenStatus: 500 },
+        expectedError: 'provider_error',
+        expectUserInfoCalled: false,
+      },
+      {
+        name: 'token malformed blank unionid fails closed',
+        serverOptions: {
+          tokenBody: {
+            access_token: 'wx-tok',
+            openid: 'wx-open-alice-1',
+            unionid: '   ',
+          },
+        },
+        expectedError: 'provider_error',
+        expectUserInfoCalled: false,
+      },
+      {
+        name: 'userinfo HTTP 500 rejected',
+        serverOptions: { userStatus: 500 },
+        expectedError: 'provider_error',
+        expectUserInfoCalled: true,
+      },
+      {
+        name: 'userinfo snapshot account rejected',
+        serverOptions: {
+          userBody: {
+            openid: 'wx-open-alice-1',
+            unionid: 'wx-union-alice-1',
+            is_snapshotuser: 1,
+            nickname: 'Snapshot',
+          },
+        },
+        expectedError: 'not_authorized',
+        expectUserInfoCalled: true,
+      },
+      {
+        name: 'userinfo non-string unionid fails closed',
+        serverOptions: {
+          userBody: {
+            openid: 'wx-open-alice-1',
+            unionid: 123456,
+            nickname: 'Bad UnionId',
+          },
+        },
+        expectedError: 'provider_error',
+        expectUserInfoCalled: true,
+      },
+      {
         name: 'token string errcode "0" rejected fail-closed',
         serverOptions: {
           tokenBody: {
@@ -653,6 +702,7 @@ describe('WeChat remote OAuth login, callback, redaction, and persistence', () =
         name: s.name,
         userInfoCalled: s.expectUserInfoCalled,
       });
+      expect(warnings.join('\n')).not.toContain('wx-app-secret');
       if (s.expectWarnContains) {
         expect(warnings.some((w) => w.includes(s.expectWarnContains!))).toBe(
           true,
