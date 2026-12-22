@@ -194,15 +194,14 @@ import {
   deleteSessionGoalSidecar,
   moveSessionGoalSidecar,
 } from './session-goal-sidecar.js';
+import { moveOptionalSessionSidecars } from './session-sidecar-move.js';
 import {
   copyForkAttributionSidecar,
-  moveSessionAttributionSidecar,
   readSessionAttributionSidecarAsync,
   removeSessionAttributionSidecar,
   sessionAttributionSidecarPath,
 } from './session-attribution-sidecar.js';
 import {
-  moveSessionTelemetrySidecar,
   removeSessionTelemetrySidecar,
   sessionTelemetrySidecarPath,
 } from './session-telemetry-sidecar.js';
@@ -246,31 +245,26 @@ import {
 } from './session-branch-sidecar.js';
 import {
   copySessionCwdSidecar,
-  moveSessionCwdSidecar,
   readSessionCwdSidecar,
   removeSessionCwdSidecar,
   sessionCwdSidecarPath,
   writeSessionCwdSidecar,
 } from './session-cwd-sidecar.js';
 import {
-  moveSessionArtifactSummarySidecar,
   readSessionArtifactSummarySidecar,
   removeSessionArtifactSummarySidecar,
   sessionArtifactSummarySidecarPath,
   writeSessionArtifactSummarySidecar,
 } from './session-artifact-summary-sidecar.js';
 import {
-  moveSessionPromptTimeSidecar,
   removeSessionPromptTimeSidecar,
   sessionPromptTimeSidecarPath,
 } from './session-prompt-time-sidecar.js';
 import {
-  moveSessionFollowupSidecar,
   removeSessionFollowupSidecar,
   sessionFollowupSidecarPath,
 } from './session-followup-sidecar.js';
 import {
-  moveSessionBookmarksForSession,
   reconcileSessionBookmarksSidecar,
   removeSessionBookmarksSidecar,
   sessionBookmarksSidecarPath,
@@ -593,6 +587,8 @@ export interface UnarchiveSessionsOptions {
 }
 
 export interface SessionServiceOptions {
+  /** Verified legacy sidecar names keyed by canonical source path for archive moves. */
+  sourceSidecarNames?: ReadonlyMap<string, string>;
   onWarning?: (message: string) => void;
   runtimeBaseDir?: string;
   worktreeRoot?: string;
@@ -1023,6 +1019,7 @@ async function copyFileHistoryBackupsToStaging(
  * File location: ~/.qwen/tmp/<project_id>/chats/
  */
 export class SessionService {
+  private readonly sourceSidecarNames?: ReadonlyMap<string, string>;
   private readonly storage: Storage;
   private readonly projectHash: string;
   private readonly projectRoot: string;
@@ -1036,6 +1033,7 @@ export class SessionService {
   private sessionGoalChangedCallback?: (sessionId: string) => void;
 
   constructor(cwd: string, options: SessionServiceOptions = {}) {
+    this.sourceSidecarNames = options.sourceSidecarNames;
     this.storage = new Storage(cwd, options.runtimeBaseDir);
     this.projectRoot = cwd;
     this.projectHash = getProjectHash(cwd);
@@ -1211,6 +1209,14 @@ export class SessionService {
     return sessionTitleSidecarPath(this.getChatsDirForState(state), sessionId);
   }
 
+  private sourceSidecarPath(file: string): string {
+    const actual = this.sourceSidecarNames?.get(file);
+    if (!actual) return file;
+    if (actual.toLowerCase() !== path.basename(file))
+      throw new Error('Invalid sidecar name');
+    return path.join(path.dirname(file), actual);
+  }
+
   private getSessionBranchSidecarPathForState(
     sessionId: string,
     state: SessionArchiveState,
@@ -1228,7 +1234,9 @@ export class SessionService {
     state: SessionArchiveState,
   ): SessionTitleSidecar | undefined {
     return readSessionTitleSidecar(
-      this.getSessionTitleSidecarPathForState(sessionId, state),
+      this.sourceSidecarPath(
+        this.getSessionTitleSidecarPathForState(sessionId, state),
+      ),
     );
   }
 
@@ -2451,7 +2459,9 @@ export class SessionService {
       // ownership fence runs inside the lock at each mutation, and a
       // split pair is merged there (see moveSessionPrSidecar).
       await moveSessionPrSidecar(
-        from.getPrSessionPathForState(sessionId, sourceState),
+        from.sourceSidecarPath(
+          from.getPrSessionPathForState(sessionId, sourceState),
+        ),
         to.getPrSessionPathForState(sessionId, destinationState),
         assertCleanupOwned,
       );
@@ -2465,7 +2475,9 @@ export class SessionService {
     try {
       assertCleanupOwned?.();
       await moveSessionGoalSidecar(
-        from.getGoalSessionPathForState(sessionId, sourceState),
+        from.sourceSidecarPath(
+          from.getGoalSessionPathForState(sessionId, sourceState),
+        ),
         to.getGoalSessionPathForState(sessionId, destinationState),
       );
     } catch (error) {
@@ -2485,7 +2497,7 @@ export class SessionService {
     try {
       assertCleanupOwned?.();
       this.moveLedgerSidecar(
-        sourceLedger,
+        from.sourceSidecarPath(sourceLedger),
         destinationLedger,
         action === 'unarchive' ? 'unarchive' : 'archive',
         assertCleanupOwned,
@@ -2497,81 +2509,18 @@ export class SessionService {
         `${action}Sessions: failed to move prompt ledger for ${sessionId} from ${sourceLedger} to ${destinationLedger}: ${error}`,
       );
     }
-    const moveOptionalSidecar = (label: string, move: () => void): void => {
-      try {
-        assertCleanupOwned?.();
-        move();
-      } catch (error) {
-        assertCleanupOwned?.();
+    moveOptionalSessionSidecars({
+      sessionId,
+      sourceDir: from.getChatsDirForState(sourceState),
+      targetDir: to.getChatsDirForState(destinationState),
+      sourcePath: (file) => from.sourceSidecarPath(file),
+      rewriteCwd: action === 'move' ? to.getProjectRoot() : undefined,
+      assertCleanupOwned,
+      onError: (label, error) =>
         this.warn(
           `${action}Sessions: failed to move ${label} for ${sessionId}: ${error}`,
-        );
-      }
-    };
-    const srcChatsDir = from.getChatsDirForState(sourceState);
-    const dstChatsDir = to.getChatsDirForState(destinationState);
-    moveOptionalSidecar('title sidecar', () =>
-      moveSessionTitleSidecar(
-        from.getSessionTitleSidecarPathForState(sessionId, sourceState),
-        to.getSessionTitleSidecarPathForState(sessionId, destinationState),
-      ),
-    );
-    moveOptionalSidecar('recency', () =>
-      moveSessionBranchSidecar(
-        sessionRecencyPath(srcChatsDir, sessionId),
-        sessionRecencyPath(dstChatsDir, sessionId),
-      ),
-    );
-    moveOptionalSidecar('branch sidecar', () =>
-      moveSessionBranchSidecar(
-        from.getSessionBranchSidecarPathForState(sessionId, sourceState),
-        to.getSessionBranchSidecarPathForState(sessionId, destinationState),
-      ),
-    );
-    moveOptionalSidecar('artifact summary sidecar', () =>
-      moveSessionArtifactSummarySidecar(
-        from.getArtifactSummaryPathForState(sessionId, sourceState),
-        to.getArtifactSummaryPathForState(sessionId, destinationState),
-      ),
-    );
-    moveOptionalSidecar('prompt-time sidecar', () =>
-      moveSessionPromptTimeSidecar(
-        from.getPromptTimeSidecarPathForState(sessionId, sourceState),
-        to.getPromptTimeSidecarPathForState(sessionId, destinationState),
-      ),
-    );
-    moveOptionalSidecar('attribution sidecar', () =>
-      moveSessionAttributionSidecar(
-        sessionAttributionSidecarPath(srcChatsDir, sessionId),
-        sessionAttributionSidecarPath(dstChatsDir, sessionId),
-      ),
-    );
-    moveOptionalSidecar('telemetry sidecar', () =>
-      moveSessionTelemetrySidecar(
-        sessionTelemetrySidecarPath(srcChatsDir, sessionId),
-        sessionTelemetrySidecarPath(dstChatsDir, sessionId),
-      ),
-    );
-    moveOptionalSidecar('cwd sidecar', () =>
-      moveSessionCwdSidecar(
-        sessionCwdSidecarPath(srcChatsDir, sessionId),
-        sessionCwdSidecarPath(dstChatsDir, sessionId),
-        action === 'move' ? to.getProjectRoot() : undefined,
-      ),
-    );
-    moveOptionalSidecar('followup sidecar', () =>
-      moveSessionFollowupSidecar(
-        sessionFollowupSidecarPath(srcChatsDir, sessionId),
-        sessionFollowupSidecarPath(dstChatsDir, sessionId),
-      ),
-    );
-    moveOptionalSidecar('bookmarks sidecar', () =>
-      moveSessionBookmarksForSession(
-        from.getChatsDirForState(sourceState),
-        to.getChatsDirForState(destinationState),
-        sessionId,
-      ),
-    );
+        ),
+    });
   }
 
   private sessionFileMoveError(
@@ -6018,11 +5967,10 @@ export class SessionService {
    * move so the two don't read as one entry. A collision-free title is left
    * untouched.
    */
-  private async retitleIfCollidesWithActive(
+  private async prepareUnarchiveTitle(
     sessionId: string,
     archivedFilePath: string,
-    assertArchiveLockHeld: () => void,
-  ): Promise<void> {
+  ): Promise<(() => void) | undefined> {
     // The archived row can be named only by its sidecar after a transcript
     // rebuild; the collision check must see that name too, or unarchiving
     // leaves two rows reading the same.
@@ -6045,13 +5993,11 @@ export class SessionService {
     if (!activeTitles.has(normalizedTitle)) return;
     const baseName = normalizeDerivedBranchTitle(currentTitle) ?? currentTitle;
     const uniqueTitle = await computeUniqueBranchTitle(baseName, this);
-    await this.renameSessionInternal(
+    return this.prepareSessionTitleWrite(
+      archivedFilePath,
       sessionId,
       uniqueTitle,
       'auto',
-      'archived',
-      undefined,
-      assertArchiveLockHeld,
     );
   }
 
@@ -6175,15 +6121,21 @@ export class SessionService {
         const sourcePath = this.getSessionFilePath(sessionId, 'archived');
         const targetPath = this.getSessionFilePath(sessionId, 'active');
         fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+        // Resolve the title before the final validation. From here through
+        // rename the only permitted transcript change is our own title append.
+        const writeTitle = await this.prepareUnarchiveTitle(
+          sessionId,
+          sourcePath,
+        );
         await options.assertStorageUnchanged?.();
         options.assertCanMutate?.();
         this.assertMaintainableSessionUnchanged(sessionId, snapshot);
-        await this.retitleIfCollidesWithActive(
-          sessionId,
-          sourcePath,
-          lock.assertHeld,
-        );
         lock.assertHeld();
+        if (writeTitle) {
+          writeTitle();
+          options.assertCanMutate?.();
+          lock.assertHeld();
+        }
         advanceSessionArchiveGeneration(activePath);
         try {
           fs.renameSync(sourcePath, targetPath);
@@ -6340,6 +6292,70 @@ export class SessionService {
     }
   }
 
+  private async prepareSessionTitleWrite(
+    filePath: string,
+    sessionId: string,
+    title: string,
+    titleSource: TitleSource,
+  ): Promise<(() => void) | undefined> {
+    // Verify the file exists and belongs to this project
+    const records = await jsonl.readLines<ChatRecord>(filePath, 1);
+    if (records.length === 0) {
+      return undefined;
+    }
+
+    if (
+      !(await this.sessionBelongsToCurrentProject(sessionId, records[0].cwd))
+    ) {
+      return undefined;
+    }
+
+    // An owner record alone refuses too: a Managed create that stops before
+    // its header leaves one, and the next Managed open completes that
+    // create only while the transcript holds nothing but owner records.
+    if (isManagedExecutionTranscriptSync(filePath)) {
+      throw new SessionExecutionEngineError(
+        sessionId,
+        'belongs to managed, rename must go through its session authority',
+      );
+    }
+
+    // Read the last record's UUID so the custom_title record is properly
+    // chained into the parent history.  reconstructHistory() walks from the
+    // tail record upward via parentUuid; a null parentUuid would sever the
+    // chain and cause the session to appear empty on next load.
+    const lastUuid = this.readLastRecordUuid(filePath);
+
+    // Append a custom_title system record. `renameSession` is the
+    // fallback path when no live recording service is attached (e.g., from
+    // Web Shell or the VS Code extension). Callers pass `titleSource='auto'`
+    // only when the title came from the auto-generator; defaults to
+    // 'manual' for explicit user renames.
+    const titleRecord: ChatRecord = {
+      uuid: randomUUID(),
+      parentUuid: lastUuid,
+      sessionId,
+      timestamp: new Date().toISOString(),
+      type: 'system',
+      subtype: 'custom_title',
+      cwd: records[0].cwd,
+      version: records[0].version,
+      systemPayload: { customTitle: title, titleSource },
+    };
+    return () => {
+      jsonl.writeLineSync(filePath, titleRecord);
+      // This fallback path has no live recording service to mirror the write
+      // into the list-label sidecar, so persist it here as well.
+      writeSessionTitleSidecar(
+        this.sourceSidecarPath(
+          sessionTitleSidecarPath(path.dirname(filePath), sessionId),
+        ),
+        title,
+        titleSource,
+      );
+    };
+  }
+
   private async renameSessionInternal(
     sessionId: string,
     title: string,
@@ -6372,64 +6388,20 @@ export class SessionService {
       this.getSessionFilePath(sessionId, archiveState);
 
     try {
-      // Verify the file exists and belongs to this project
-      const records = await jsonl.readLines<ChatRecord>(filePath, 1);
-      if (records.length === 0) {
-        return false;
-      }
-
-      if (
-        !(await this.sessionBelongsToCurrentProject(sessionId, records[0].cwd))
-      ) {
-        return false;
-      }
-
-      // An owner record alone refuses too: a Managed create that stops before
-      // its header leaves one, and the next Managed open completes that
-      // create only while the transcript holds nothing but owner records.
-      if (isManagedExecutionTranscriptSync(filePath)) {
-        throw new SessionExecutionEngineError(
-          sessionId,
-          'belongs to managed, rename must go through its session authority',
-        );
-      }
-
-      // Read the last record's UUID so the custom_title record is properly
-      // chained into the parent history.  reconstructHistory() walks from the
-      // tail record upward via parentUuid; a null parentUuid would sever the
-      // chain and cause the session to appear empty on next load.
-      const lastUuid = this.readLastRecordUuid(filePath);
-
-      // Append a custom_title system record. `renameSession` is the
-      // fallback path when no live recording service is attached (e.g., from
-      // Web Shell or the VS Code extension). Callers pass `titleSource='auto'`
-      // only when the title came from the auto-generator; defaults to
-      // 'manual' for explicit user renames.
-      const titleRecord: ChatRecord = {
-        uuid: randomUUID(),
-        parentUuid: lastUuid,
+      const writeTitle = await this.prepareSessionTitleWrite(
+        filePath,
         sessionId,
-        timestamp: new Date().toISOString(),
-        type: 'system',
-        subtype: 'custom_title',
-        cwd: records[0].cwd,
-        version: records[0].version,
-        systemPayload: { customTitle: title, titleSource },
-      };
+        title,
+        titleSource,
+      );
+      if (!writeTitle) return false;
       await lifecycleOptions?.assertStorageUnchanged?.();
       lifecycleOptions?.assertCanMutate?.();
       assertArchiveLockHeld?.();
       if (physicalSnapshot) {
         this.assertMaintainableSessionUnchanged(sessionId, physicalSnapshot);
       }
-      jsonl.writeLineSync(filePath, titleRecord);
-      // This fallback path has no live recording service to mirror the write
-      // into the list-label sidecar, so persist it here as well.
-      writeSessionTitleSidecar(
-        sessionTitleSidecarPath(path.dirname(filePath), sessionId),
-        title,
-        titleSource,
-      );
+      writeTitle();
       return true;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') {

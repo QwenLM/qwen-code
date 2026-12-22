@@ -20,6 +20,7 @@ import fs, {
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Storage } from '../config/storage.js';
 import type { ChatRecord } from './chatRecordingService.js';
 import { writeRuntimeStatus } from '../utils/runtimeStatus.js';
 import {
@@ -989,9 +990,7 @@ describe('SessionService.moveSessionToProject', () => {
           getModel: () => 'test',
           getAuthType: () => 'test',
           getApprovalMode: () => 'default',
-          storage: {
-            getProjectDir: () => path.dirname(path.dirname(stalePath)),
-          },
+          storage: new Storage(staleService.getProjectRoot(), runtimeBaseDir),
         } as unknown as ConstructorParameters<typeof ChatRecordingService>[0],
         undefined,
         false,

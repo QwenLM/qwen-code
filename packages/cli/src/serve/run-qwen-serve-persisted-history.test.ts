@@ -14,6 +14,7 @@ import type { HttpAcpBridge } from '@qwen-code/acp-bridge/bridgeTypes';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import * as coreTelemetryConfig from '@qwen-code/qwen-code-core/telemetry/config.js';
 import * as trustPolicy from '@qwen-code/serve/support/config/daemon-trust-policy.js';
+import { DAEMON_DISCOVERY_VERSION } from './daemon-discovery.js';
 import { runQwenServe, type RunHandle } from './run-qwen-serve.js';
 import {
   WorkspaceRegistrationStore,
@@ -82,7 +83,7 @@ function writeCompletedSession(
   return file;
 }
 
-describe('runQwenServe persistedHistory runtimeOutputDir alignment', () => {
+describe('runQwenServe persistedHistory runtimeOutputDir and discovery alignment', () => {
   let rootDir: string;
   let qwenHome: string;
   let primaryDir: string;
@@ -172,7 +173,7 @@ describe('runQwenServe persistedHistory runtimeOutputDir alignment', () => {
       },
     );
 
-  it('supports H1 reads with user-level advanced.runtimeOutputDir', async () => {
+  it('supports H1 reads and H2 archive with user-level advanced.runtimeOutputDir and checks both discovery directories', async () => {
     const customRuntimeDir = path.join(rootDir, 'custom-runtime');
     fs.mkdirSync(customRuntimeDir, { recursive: true });
     fs.writeFileSync(
@@ -233,6 +234,97 @@ describe('runQwenServe persistedHistory runtimeOutputDir alignment', () => {
       { headers: authHeaders },
     );
     expect(transcriptRes.status).toBe(200);
+
+    // Another Serve using default discovery dir (QWEN_HOME/daemon) blocks H2 maintenance.
+    const homeDiscoveryDir = path.join(qwenHome, 'daemon');
+    fs.mkdirSync(homeDiscoveryDir, { recursive: true });
+    const homeDiscoveryFile = path.join(homeDiscoveryDir, 'daemon-41239.json');
+    const nestedDiscovery = JSON.stringify({
+      v: DAEMON_DISCOVERY_VERSION,
+      pid: process.pid,
+      port: 41239,
+      hostname: os.hostname(),
+      url: 'http://127.0.0.1:41239',
+      startedAt: '2026-12-22T00:00:00.000Z',
+      auth: 'bearer',
+      primaryWorkspace: primaryDir,
+      workspaces: [primaryDir, path.join(secondaryDir, 'nested')],
+    });
+    fs.writeFileSync(homeDiscoveryFile, nestedDiscovery);
+
+    const blockedByHome = await fetch(
+      `${handle.url}/workspaces/${secondaryId}/sessions/unarchive`,
+      {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({ sessionIds: [archivedId] }),
+      },
+    );
+    expect(blockedByHome.status).toBe(200);
+    expect(await blockedByHome.json()).toMatchObject({
+      unarchived: [],
+      errors: [{ sessionId: archivedId }],
+    });
+    fs.unlinkSync(homeDiscoveryFile);
+
+    // Another Serve using QWEN_RUNTIME_DIR=customRuntimeDir (customRuntimeDir/daemon) also blocks H2.
+    const runtimeDiscoveryDir = path.join(customRuntimeDir, 'daemon');
+    fs.mkdirSync(runtimeDiscoveryDir, { recursive: true });
+    const runtimeDiscoveryFile = path.join(
+      runtimeDiscoveryDir,
+      'daemon-41240.json',
+    );
+    fs.writeFileSync(runtimeDiscoveryFile, nestedDiscovery);
+
+    const blockedByRuntime = await fetch(
+      `${handle.url}/workspaces/${secondaryId}/sessions/unarchive`,
+      {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({ sessionIds: [archivedId] }),
+      },
+    );
+    expect(blockedByRuntime.status).toBe(200);
+    expect(await blockedByRuntime.json()).toMatchObject({
+      unarchived: [],
+      errors: [{ sessionId: archivedId }],
+    });
+    fs.unlinkSync(runtimeDiscoveryFile);
+
+    // With both discovery directories clear, H2 unarchive -> read -> archive succeeds.
+    const unarchiveRes = await fetch(
+      `${handle.url}/workspaces/${secondaryId}/sessions/unarchive`,
+      {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({ sessionIds: [archivedId] }),
+      },
+    );
+    expect(unarchiveRes.status).toBe(200);
+    expect(await unarchiveRes.json()).toMatchObject({
+      unarchived: [archivedId],
+      errors: [],
+    });
+
+    const restoredTranscript = await fetch(
+      `${handle.url}/workspaces/${secondaryId}/session/${archivedId}/transcript`,
+      { headers: authHeaders },
+    );
+    expect(restoredTranscript.status).toBe(200);
+
+    const rearchiveRes = await fetch(
+      `${handle.url}/workspaces/${secondaryId}/sessions/archive`,
+      {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({ sessionIds: [archivedId] }),
+      },
+    );
+    expect(rearchiveRes.status).toBe(200);
+    expect(await rearchiveRes.json()).toMatchObject({
+      archived: [archivedId],
+      errors: [],
+    });
     expect(fs.existsSync(secondaryDir)).toBe(false);
   });
 

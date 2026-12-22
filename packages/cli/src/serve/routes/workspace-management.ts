@@ -32,6 +32,7 @@ import {
   type WorkspaceRegistry,
   type WorkspaceRuntime,
 } from '../workspace-registry.js';
+import { DaemonDrainingError } from '../server/session-archive.js';
 import { getWorkspaceRuntimeCoordinatorIfSupported } from '../workspace-runtime-coordinator.js';
 import { isInternalWorkspaceRuntime } from '../workspace-runtime-visibility.js';
 import type { AcpHttpHandle } from '../acp-http/index.js';
@@ -2980,7 +2981,10 @@ export function registerWorkspaceManagementRoutes(
   );
 
   return {
-    historyUnavailable: (cwd) => sealed || inFlight.has(cwd),
+    historyUnavailable: (cwd) => {
+      if (sealed) throw new DaemonDrainingError();
+      return inFlight.has(cwd);
+    },
     previewDesktopProject(input) {
       if (sealed || !workspaceRegistrationStore || !createWorkspaceRuntime) {
         throw new Error('Desktop project registration is not available.');
