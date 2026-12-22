@@ -5,15 +5,34 @@
  */
 
 import {
+  ManagedDwsAdapter,
+  createManagedDwsDeps,
+  dwsSettings,
+} from '@qwen-code/channel-dws';
+import {
   ManagedFeishuAdapter,
   createManagedFeishuDeps,
   feishuSettings,
 } from '@qwen-code/channel-feishu';
 import {
+  ManagedGitlabAdapter,
+  createManagedGitlabDeps,
+} from '@qwen-code/channel-gitlab';
+import {
   ManagedQqAdapter,
   createManagedQqDeps,
   qqSettings,
 } from '@qwen-code/channel-qqbot';
+import {
+  ManagedTelegramAdapter,
+  createManagedTelegramDeps,
+  telegramSettings,
+} from '@qwen-code/channel-telegram';
+import {
+  ManagedWeixinAdapter,
+  createManagedWeixinDeps,
+  weixinSettings,
+} from '@qwen-code/channel-weixin';
 import { loadSettings } from '../../config/settings.js';
 import { getPlugin } from './channel-registry.js';
 import {
@@ -25,7 +44,7 @@ import { managedDingtalkSpec } from './managed-dingtalk.js';
 import { managedEmailSpec } from './managed-email.js';
 import { managedGithubSpec } from './managed-github.js';
 import { managedWecomSpec } from './managed-wecom.js';
-import { resolveProxyUrl } from './proxy.js';
+import { createScopedProxyFetch, resolveProxyUrl } from './proxy.js';
 import type { ParsedChannel } from './runtime.js';
 
 const managedFeishuSpec: ManagedChannelCommandSpec = {
@@ -55,6 +74,35 @@ const managedFeishuSpec: ManagedChannelCommandSpec = {
   },
 };
 
+const managedWeixinSpec: ManagedChannelCommandSpec = {
+  command: 'managed-weixin <name>',
+  adapterType: 'weixin',
+  label: 'Weixin',
+  nameDescribe: 'The configured Weixin channel to run on the managed path',
+  cwdDescribe:
+    'Local workspace for channel config resolution and managed state scoping',
+  createAdapter: (channel, controlPlane, cwd) => {
+    const settings = loadSettings(cwd);
+    const proxy = resolveProxyUrl(
+      undefined,
+      settings.merged.proxy as string | undefined,
+    );
+    const resolved = weixinSettings(channel.config);
+    return new ManagedWeixinAdapter({
+      name: channel.name,
+      cwd: channel.config.cwd,
+      config: channel.config,
+      settings: resolved,
+      controlPlane,
+      deps: createManagedWeixinDeps({
+        baseUrl: resolved.baseUrl,
+        token: resolved.token,
+        ...(proxy ? { fetchImpl: createScopedProxyFetch(proxy) } : {}),
+      }),
+    });
+  },
+};
+
 const managedQqSpec: ManagedChannelCommandSpec = {
   command: 'managed-qq <name>',
   adapterType: 'qq',
@@ -75,6 +123,87 @@ const managedQqSpec: ManagedChannelCommandSpec = {
   },
 };
 
+const managedGitlabSpec: ManagedChannelCommandSpec = {
+  command: 'managed-gitlab <name>',
+  adapterType: 'gitlab',
+  label: 'GitLab',
+  nameDescribe: 'The configured GitLab channel to run on the managed path',
+  cwdDescribe:
+    'Local workspace for channel config resolution and managed state scoping',
+  createAdapter: (channel, controlPlane, cwd) => {
+    const settings = loadSettings(cwd);
+    const proxy = resolveProxyUrl(
+      undefined,
+      settings.merged.proxy as string | undefined,
+    );
+    return new ManagedGitlabAdapter({
+      name: channel.name,
+      cwd: channel.config.cwd,
+      config: channel.config,
+      rawConfig: channel.rawConfig,
+      controlPlane,
+      deps: createManagedGitlabDeps(
+        proxy
+          ? {
+              createFetch: async () => ({
+                fetch: createScopedProxyFetch(proxy),
+              }),
+            }
+          : undefined,
+      ),
+    });
+  },
+};
+
+const managedDwsSpec: ManagedChannelCommandSpec = {
+  command: 'managed-dws <name>',
+  adapterType: 'dws',
+  label: 'DWS',
+  nameDescribe: 'The configured DWS channel to run on the managed path',
+  cwdDescribe:
+    'Local workspace for channel config resolution and managed state scoping',
+  createAdapter: (channel, controlPlane) => {
+    const settings = dwsSettings(channel.config);
+    return new ManagedDwsAdapter({
+      name: channel.name,
+      cwd: channel.config.cwd,
+      config: channel.config,
+      controlPlane,
+      deps: createManagedDwsDeps({
+        executable: settings.executable,
+        profile: settings.profile,
+      }),
+    });
+  },
+};
+
+const managedTelegramSpec: ManagedChannelCommandSpec = {
+  command: 'managed-telegram <name>',
+  adapterType: 'telegram',
+  label: 'Telegram',
+  nameDescribe: 'The configured Telegram channel to run on the managed path',
+  cwdDescribe:
+    'Local workspace for channel config resolution and managed state scoping',
+  createAdapter: (channel, controlPlane, cwd) => {
+    const settings = loadSettings(cwd);
+    const proxy = resolveProxyUrl(
+      undefined,
+      settings.merged.proxy as string | undefined,
+    );
+    const credentials = telegramSettings(channel.config);
+    return new ManagedTelegramAdapter({
+      name: channel.name,
+      cwd: channel.config.cwd,
+      config: channel.config,
+      controlPlane,
+      deps: createManagedTelegramDeps({
+        token: credentials.token,
+        proxyUrl: proxy,
+      }),
+    });
+  },
+};
+
 // Adding a platform to the managed path is one entry here: the dispatcher resolves
 // the configured channel type against these specs, so no new per-platform command
 // file is needed.
@@ -84,7 +213,11 @@ const specs: readonly ManagedChannelCommandSpec[] = [
   managedGithubSpec,
   managedWecomSpec,
   managedFeishuSpec,
+  managedWeixinSpec,
   managedQqSpec,
+  managedGitlabSpec,
+  managedDwsSpec,
+  managedTelegramSpec,
 ];
 
 async function resolveExtensionAdapter(

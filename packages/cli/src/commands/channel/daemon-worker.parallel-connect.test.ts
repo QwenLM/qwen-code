@@ -116,11 +116,11 @@ vi.mock('@qwen-code/settings/config/settings.js', () => ({
   loadSettings: mockLoadSettings,
 }));
 
-vi.mock('./proxy.js', () => ({
+vi.mock('@qwen-code/serve/support/commands/channel/proxy.js', () => ({
   resolveProxyUrl: mockResolveProxyUrl,
 }));
 
-vi.mock('./runtime.js', () => ({
+vi.mock('@qwen-code/serve/support/commands/channel/runtime.js', () => ({
   createChannel: mockCreateChannel,
   daemonChannelLoopPath: mockDaemonChannelLoopPath,
   daemonChannelStateDir: mockDaemonChannelStateDir,

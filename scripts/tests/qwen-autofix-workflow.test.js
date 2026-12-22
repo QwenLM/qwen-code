@@ -1338,9 +1338,7 @@ describe('qwen-autofix workflow', () => {
         wfName: 'Qwen Autofix',
       }),
     ).toEqual({ reran: true, continued: true });
-    // Spawn-heavy: each run() forks bash + a stubbed gh. The default 5s per-test
-    // budget is tight for this many cases, so give it a comfortable margin.
-  }, 20000);
+  });
 
   it('keeps a still-red check visible, but only once per head', () => {
     // A red check is a STATE, not the instant it turned red. Counting only

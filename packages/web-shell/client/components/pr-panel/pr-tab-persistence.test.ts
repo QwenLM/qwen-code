@@ -23,7 +23,7 @@ describe('pr-tab-persistence', () => {
     prUrl: 'https://github.com/QwenLM/qwen-code/pull/21419',
   };
 
-  it('builds deterministic ids and parses valid minimal & optional fields while dropping initialFragment', () => {
+  it('builds deterministic ids and parses valid minimal & optional fields while dropping transient fields', () => {
     expect(makePrTabId(21419, '  qwenlm/QWEN-CODE  ')).toBe(
       'pr:qwenlm/qwen-code#21419',
     );
@@ -78,10 +78,10 @@ describe('pr-tab-persistence', () => {
         repo: 'QwenLM/qwen-code',
         prState,
         initialSection: 'changes',
-        gitCwd: '/repo/wt',
-        gitSessionId: 's-1',
       });
       expect(parsed?.initialFragment).toBeUndefined();
+      expect('gitCwd' in (parsed ?? {})).toBe(false);
+      expect('gitSessionId' in (parsed ?? {})).toBe(false);
     }
   });
 
@@ -133,12 +133,16 @@ describe('pr-tab-persistence', () => {
       initialSection: 'summary',
       initialFragment: 'discussion_r999',
       navigationSeq: 3,
+    };
+    const serialized = serializePersistedPrTab({
+      ...tab,
       gitCwd: '/repo/wt',
       gitSessionId: 's-9',
-    };
-    const serialized = serializePersistedPrTab(tab);
+    } as PrPanelTabData);
     expect('initialFragment' in serialized).toBe(false);
     expect('navigationSeq' in serialized).toBe(false);
+    expect('gitCwd' in serialized).toBe(false);
+    expect('gitSessionId' in serialized).toBe(false);
     expect(
       parsePersistedPrTab(
         JSON.parse(JSON.stringify(serialized)) as Record<string, unknown>,

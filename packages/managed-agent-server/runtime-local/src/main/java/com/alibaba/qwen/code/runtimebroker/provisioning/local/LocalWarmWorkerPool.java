@@ -72,6 +72,7 @@ public final class LocalWarmWorkerPool implements AutoCloseable {
     private final Deque<WarmWorker> ready = new ArrayDeque<>();
     private final Set<Process> spawning = new HashSet<>();
     private final Set<Process> retiring = new HashSet<>();
+    private final Deque<Process> overflowRetiring = new ArrayDeque<>();
     private final Thread exitHook;
     private int inFlight;
     private long spawnFailureCount;
@@ -120,10 +121,13 @@ public final class LocalWarmWorkerPool implements AutoCloseable {
         this.standbyTimeout = standbyTimeout;
         this.failureBackoffNanos = failureBackoff.toNanos();
         this.nanoClock = Objects.requireNonNull(nanoClock, "nanoClock");
-        // Standby handshake reads a blocking pipe (FileInputStream.read) and retirement
-        // calls Process.waitFor; both occupy/pin JDK 21 virtual-thread carriers. Use
-        // bounded daemon platform pools with core timeout so idle pools hold zero threads
-        // and hung workers can never starve unrelated virtual threads.
+        // Standby handshakes block on Process.PipeInputStream (FileInputStream.read),
+        // which pins a JDK 21 virtual-thread carrier inside Blocker.begin()/end() and
+        // triggers ForkJoinPool compensation up to jdk.virtualThreadScheduler.maxPoolSize.
+        // Using bounded daemon platform pools with core timeout caps each I/O pool at
+        // poolSize threads (worst case ~2x poolSize + 2 including the timer and exit
+        // hook), keeps idle pools at zero threads, and isolates blocking worker I/O
+        // from the JVM's virtual-thread scheduler.
         this.refillExecutor = boundedPlatformPool("runtime-warm-pool-", poolSize, poolSize);
         this.retireExecutor = boundedPlatformPool(
                 "runtime-warm-pool-retire-", poolSize, Math.max(poolSize * 2, 8));
@@ -303,6 +307,7 @@ public final class LocalWarmWorkerPool implements AutoCloseable {
         spawning.clear();
         drained.addAll(retiring);
         retiring.clear();
+        overflowRetiring.clear();
         return drained;
     }
 
@@ -310,13 +315,14 @@ public final class LocalWarmWorkerPool implements AutoCloseable {
         return now - worker.readyNanos() >= idleTtlNanos;
     }
 
-    private void evictExpiredAndDead() {
+    void evictExpiredAndDead() {
         List<Process> evicted = null;
+        List<Process> overflowToForceKill = null;
         int evictedCount = 0;
         long now = nanoClock.getAsLong();
         lifecycle.lock();
         try {
-            if (closed || ready.isEmpty()) {
+            if (closed || (ready.isEmpty() && overflowRetiring.isEmpty())) {
                 return;
             }
             int size = ready.size();
@@ -336,8 +342,39 @@ public final class LocalWarmWorkerPool implements AutoCloseable {
                     evictedCount++;
                 }
             }
+            while (!overflowRetiring.isEmpty()) {
+                Process overflow = overflowRetiring.pollFirst();
+                if (overflow.isAlive()) {
+                    if (overflowToForceKill == null) {
+                        overflowToForceKill = new ArrayList<>();
+                    }
+                    overflowToForceKill.add(overflow);
+                } else {
+                    retiring.remove(overflow);
+                }
+            }
         } finally {
             lifecycle.unlock();
+        }
+        if (overflowToForceKill != null) {
+            // Already received SIGTERM when the rejected retire path overflowed the
+            // bounded executor; force-kill directly instead of re-queueing behind
+            // multi-second grace waits. Keep tracking until exit is confirmed.
+            for (Process process : overflowToForceKill) {
+                if (process.isAlive()) {
+                    process.destroyForcibly();
+                }
+                lifecycle.lock();
+                try {
+                    if (!process.isAlive()) {
+                        retiring.remove(process);
+                    } else if (!closed) {
+                        overflowRetiring.addLast(process);
+                    }
+                } finally {
+                    lifecycle.unlock();
+                }
+            }
         }
         if (evicted != null) {
             retireAsync(evicted);
@@ -676,26 +713,43 @@ public final class LocalWarmWorkerPool implements AutoCloseable {
     private void retireAsync(List<Process> processes) {
         for (Process process : processes) {
             try {
-                retireExecutor.execute(() -> {
-                    try {
-                        destroyAndReap(process);
-                    } finally {
-                        lifecycle.lock();
-                        try {
-                            retiring.remove(process);
-                        } finally {
-                            lifecycle.unlock();
-                        }
-                    }
-                });
+                retireExecutor.execute(() -> retireWorker(process));
             } catch (RejectedExecutionException rejected) {
-                destroyAndReap(process);
+                // Never block acquire() or the single-threaded scheduler in waitFor().
+                // Signal exit non-blockingly and let the next periodic sweep force-kill
+                // any survivor (or close()), while keeping it tracked until exit.
+                closeQuietly(process.getOutputStream());
+                if (process.isAlive()) {
+                    process.destroy();
+                }
+                boolean poolClosed;
                 lifecycle.lock();
                 try {
-                    retiring.remove(process);
+                    poolClosed = closed;
+                    if (poolClosed || !process.isAlive()) {
+                        retiring.remove(process);
+                    } else {
+                        overflowRetiring.addLast(process);
+                    }
                 } finally {
                     lifecycle.unlock();
                 }
+                if (poolClosed && process.isAlive()) {
+                    process.destroyForcibly();
+                }
+            }
+        }
+    }
+
+    private void retireWorker(Process process) {
+        try {
+            destroyAndReap(process);
+        } finally {
+            lifecycle.lock();
+            try {
+                retiring.remove(process);
+            } finally {
+                lifecycle.unlock();
             }
         }
     }

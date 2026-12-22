@@ -389,6 +389,8 @@ type ChatEditorTestProps = {
       isCurrentDraft?: (options?: {
         allowSessionAssignment?: boolean;
       }) => boolean;
+      shellMode?: boolean;
+      continuationCommand?: { text: string; referenceId: string };
     },
   ) => boolean | void;
   onCancel?: () => void;
@@ -652,6 +654,7 @@ const {
   const qualifiedSetVisionBridgeSettings = vi.fn();
   const runtimeStop = vi.fn();
   const workspaceClient = {
+    workspaceJsonRequest: vi.fn(),
     getRestartRecoveries: vi.fn(),
     continueRestartRecoveries: vi.fn(),
     dismissRestartRecoveries: vi.fn(),
@@ -1090,7 +1093,6 @@ const {
         | undefined,
       streamingState: 'idle' as StreamingState,
       sessionHasActivePrompt: false,
-      renderStreamingTrailing: false,
       blocks: [] as unknown[],
       liveBlocks: undefined as unknown[] | undefined,
       snapshotCallOptions: [] as Array<
@@ -1244,6 +1246,9 @@ const {
         typeof import('../components/channels/ChannelsManagerPage').ChannelsManagerPage
       > | null,
       onOpenGitPrs: undefined as ((workspaceCwd: string) => void) | undefined,
+      openPrConsole: undefined as
+        | import('../components/SessionPrBadge').OpenPrConsoleHandler
+        | undefined,
       onOpenWorkspaceManagement: undefined as
         | ((
             target:
@@ -2145,6 +2150,9 @@ vi.mock('../components/ChatEditor', async () => {
                 const submitted = testState.chatEditorShellMode
                   ? `!${testState.prompt}`
                   : testState.prompt;
+                const shellMetadata = testState.chatEditorShellMode
+                  ? { shellMode: true }
+                  : undefined;
                 if (testState.inputAnnotations) {
                   props.onSubmit(
                     submitted,
@@ -2153,11 +2161,18 @@ vi.mock('../components/ChatEditor', async () => {
                     editorCommit,
                     {
                       inputAnnotations: testState.inputAnnotations,
+                      ...shellMetadata,
                     },
                   );
                   return;
                 }
-                props.onSubmit(submitted, undefined, undefined, editorCommit);
+                props.onSubmit(
+                  submitted,
+                  undefined,
+                  undefined,
+                  editorCommit,
+                  shellMetadata,
+                );
               },
               type: 'button',
             },
@@ -2392,6 +2407,7 @@ vi.mock('../components/messages/SettingsMessage', async () => {
           'modelFallbacks',
           'advisorModel',
           'imageModel',
+          'videoModel',
         ].flatMap((key) =>
           (['user', 'workspace'] as const).map((scope) =>
             React.createElement(
@@ -2536,6 +2552,7 @@ vi.mock('../components/dialogs/ModelDialog', async () => {
                 (m) => m.id !== '' && !m.disabled,
               )?.id;
               const id =
+                props.mode === 'video' ||
                 props.mode === 'image' ||
                 props.mode === 'advisor' ||
                 props.mode === 'compaction' ||
@@ -2601,12 +2618,13 @@ vi.mock('../components/dialogs/GitDiffDialog', async () => {
   return {
     GitDiffDialog: () =>
       React.createElement(DialogShell, null, 'changes dialog'),
-    GitDiffContent: (props: { gitCwd?: string }) =>
+    GitDiffContent: (props: { gitCwd?: string; gitSessionId?: string }) =>
       React.createElement(
         'div',
         {
           'data-testid': 'git-diff-content',
           'data-git-cwd': props.gitCwd ?? '',
+          'data-git-session-id': props.gitSessionId ?? '',
         },
         'changes dialog',
       ),
@@ -2646,6 +2664,7 @@ vi.mock('../components/sidebar/WebShellSidebar', async (importOriginal) => {
   const autofixContext = await import(
     '../components/autofixPr/AutofixPrContext'
   );
+  const prConsoleContext = await import('../components/SessionPrBadge');
   const actual =
     await importOriginal<
       typeof import('../components/sidebar/WebShellSidebar')
@@ -2734,6 +2753,7 @@ vi.mock('../components/sidebar/WebShellSidebar', async (importOriginal) => {
       // The real menu is not rendered here, so capture the context App provides
       // to let tests drive the production in-session dispatch and its catch.
       testState.autofixCtx = autofixContext.useAutofixPrOptional();
+      testState.openPrConsole = prConsoleContext.usePrConsoleOpener();
       // Expose the Daemon Status / Session Overview openers so tests can
       // exercise those activePanel branches (neither has a slash command).
       return React.createElement(
@@ -3288,7 +3308,6 @@ vi.doMock('../components/StreamingStatus', async () => {
       hasActivePrompt,
       backgroundLabel,
       backgroundKind,
-      trailing,
       onCancel,
       cancelArmed,
     }: {
@@ -3296,7 +3315,6 @@ vi.doMock('../components/StreamingStatus', async () => {
       hasActivePrompt?: boolean;
       backgroundLabel?: string;
       backgroundKind?: string;
-      trailing?: import('react').ReactNode;
       onCancel?: () => void;
       cancelArmed?: boolean;
     }) =>
@@ -3316,7 +3334,6 @@ vi.doMock('../components/StreamingStatus', async () => {
           onClick: onCancel,
           disabled: !onCancel,
         }),
-        testState.renderStreamingTrailing ? trailing : null,
       ),
   };
 });
@@ -4697,6 +4714,7 @@ beforeEach(() => {
     .mockReset()
     .mockResolvedValue({ enabled: false, install: { state: 'missing' } });
   approvalModesProbe.setting = undefined;
+  mockWorkspace.client.workspaceJsonRequest.mockReset();
   mockWorkspace.client.workspaceByCwd.mockReset();
   mockWorkspace.client.workspaceByCwd.mockImplementation(() => ({
     modelConfigurations: vi.fn().mockResolvedValue({ models: [] }),
@@ -4884,7 +4902,6 @@ beforeEach(() => {
   testState.promptImages = undefined;
   testState.streamingState = 'idle';
   testState.sessionHasActivePrompt = false;
-  testState.renderStreamingTrailing = false;
   testState.blocks = [];
   testState.liveBlocks = undefined;
   testState.snapshotCallOptions = [];
@@ -4931,6 +4948,7 @@ beforeEach(() => {
   testState.latestPluginManagerProps = null;
   testState.latestChannelsManagerProps = null;
   testState.onOpenGitPrs = undefined;
+  testState.openPrConsole = undefined;
   testState.onOpenWorkspaceManagement = undefined;
   testState.latestToolApprovalKeyboardActive = null;
   testState.toolApprovalKeyboardActiveHistory = [];

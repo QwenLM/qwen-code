@@ -169,7 +169,7 @@ export const SERVE_STATUS_EXT_METHODS = {
 export {
   MODEL_ROUTE_HEALTH_NOTIFICATION_METHOD,
   parseModelRouteHealthNotification,
-} from './model-route-health-notification.js';
+} from './session/model-route-health-notification.js';
 
 /**
  * The client capability (`clientCapabilities._meta`) naming the Mod row
@@ -375,6 +375,7 @@ export const SERVE_CONTROL_EXT_METHODS = {
   createSubSession: 'qwen/control/create-sub-session',
   querySubSessions: 'qwen/control/query-sub-sessions',
   cancelSubSessionQuery: 'qwen/control/cancel-sub-session-query',
+  sessionReference: 'qwen/control/session-reference',
   updateAutofixWatch: 'qwen/control/autofix-watch/update',
   createCurrentSessionScheduledTask:
     'qwen/control/scheduled-task/create-current',
@@ -418,10 +419,19 @@ export type ServeMcpTransport =
   | 'sdk'
   | 'unknown';
 
+export type ServeMcpTransportState = 'live' | 'standby';
+
 export interface ServeWorkspaceMcpServerStatus extends ServeStatusCell {
   kind: 'mcp_server';
   name: string;
   mcpStatus?: ServeMcpServerRuntimeStatus;
+  /**
+   * Whether a connected server currently holds a live backing transport
+   * (`'live'`) or is a lazily registered bundled declaration with no running
+   * subprocess (`'standby'`). Present on new daemons whenever `mcpStatus` is
+   * `'connected'`; absent on older daemons or when not connected.
+   */
+  transportState?: ServeMcpTransportState;
   transport: ServeMcpTransport;
   disabled: boolean;
   hasOAuthTokens?: boolean;
@@ -436,7 +446,8 @@ export interface ServeWorkspaceMcpServerStatus extends ServeStatusCell {
     | 'project_mcp_json'
     | 'system_settings'
     | 'extension'
-    | 'runtime';
+    | 'runtime'
+    | 'bundled';
   removable?: boolean;
   config?: {
     command?: string;
@@ -696,6 +707,7 @@ export interface ServeWorkspaceProviderCurrent {
 }
 
 export interface ServeWorkspaceProviderModel {
+  channelKey?: string;
   configurationKey?: string;
   /** Registry-effective purpose of this route (first registration wins). */
   purpose?: 'chat' | 'fast' | 'vision' | 'image' | 'voice' | 'realtime';
@@ -1034,7 +1046,8 @@ export interface ServeSessionMonitorTaskStatus {
   exitCode?: number;
   error?: string;
   ownerAgentId?: string;
-  toolUseId?: string;
+  toolUseId?: string /** Set when the task is an MCP event subscription, not a shell command. */;
+  source?: { type: 'mcp_events'; server: string; event: string };
 }
 
 export interface ServeWorkflowPhaseVisit {
@@ -2112,7 +2125,7 @@ export function createIdleWorkspaceProvidersStatus(
  * tests, embedded callers that don't need daemon-host cells). Single
  * construction site so future optional-field additions to
  * `ServeWorkspaceEnvStatus` only need updating in one place — the
- * production builder in `cli/src/serve/env-snapshot.ts buildEnvStatusFromProcess`
+ * production builder in `serve/src/env-snapshot.ts buildEnvStatusFromProcess`
  * and this helper would otherwise diverge silently (TS won't flag a
  * missing optional field).
  *

@@ -15,6 +15,7 @@ import {
   type WorkspaceFilter,
 } from './SessionSortMenu';
 import { useDaemonAvailability } from '../../daemon/availability-context.js';
+import { useSidebarSessionDrag } from './useSidebarSessionDrag';
 import {
   classifySessionBackgroundState,
   getSidebarBackgroundTagVariant,
@@ -239,7 +240,11 @@ import {
   type SessionPrWorkspaceScope,
 } from './session-pr-refresh';
 import { useSessionPrActionsFactory } from './session-pr-actions';
-import { isLocalDaemon, isPageOriginDaemon } from '../../config/daemon';
+import {
+  getDaemonBaseUrl,
+  isLocalDaemon,
+  isPageOriginDaemon,
+} from '../../config/daemon';
 import { sessionMatchesSource as matchesSessionSource } from './sessionSearch';
 import { SessionSearchDialog } from './SessionSearchDialog';
 import { useLivePresence } from '../../live/live-presence';
@@ -1291,8 +1296,12 @@ function SidebarSessionSurface({
             ) {
               event.preventDefault();
             } else if (
-              interactionOpenRef.current &&
-              originalEvent.type === 'focusin'
+              originalEvent.type === 'focusin' &&
+              (interactionOpenRef.current ||
+                // A hover-opened preview must survive focus moving elsewhere
+                // (for example a page focusing its first control); the
+                // pointer leaving the surface is what dismisses it.
+                (pointerOpenRef.current && !focusInsideSurfaceRef.current))
             ) {
               event.preventDefault();
             } else {
@@ -2572,8 +2581,11 @@ export function WebShellSidebar({
     };
   }, []);
   useEffect(() => {
-    if (!searchOpen) onSearchQueryChange?.('');
-  }, [onSearchQueryChange, searchOpen]);
+    setSearchOpen(false);
+  }, [sectionView]);
+  useEffect(() => {
+    if (!searchOpen || sectionView) onSearchQueryChange?.('');
+  }, [onSearchQueryChange, searchOpen, sectionView]);
   const [completedUnreadIds, setCompletedUnreadIds] = useState<Set<string>>(
     () => new Set(),
   );
@@ -3178,8 +3190,6 @@ export function WebShellSidebar({
               workspaceCwd:
                 nonEmptyCwd(getSessionWorkspaceCwd(session)) ??
                 session.workspaceCwd,
-              gitCwd: session.worktree?.path,
-              gitSessionId: session.worktree ? session.sessionId : undefined,
             })
         : undefined,
     [getSessionWorkspaceCwd, openPrConsole],
@@ -4643,6 +4653,7 @@ export function WebShellSidebar({
 
   const moveFollowState = {
     navigation: useWebShellNavigation(),
+    currentSessionId,
     currentSessionIdentity,
     handleLoadSession,
     lockedWorkspaceCwd,
@@ -4658,19 +4669,16 @@ export function WebShellSidebar({
       const {
         client,
         navigation,
+        currentSessionId: startingId,
         currentSessionIdentity: startingIdentity,
       } = moveFollowStateRef.current;
-      const sourceIdentity = getIdentityForSession(session);
-      const wasCurrent = startingIdentity === sourceIdentity;
-      const source = workspaces.find((entry) => entry.cwd === sourceCwd);
-      const recordMove = source
-        ? navigation?.trackSessionMove(
-            sessionId,
-            source.primary ? undefined : source.id,
-          )
-        : undefined;
-      const releaseSource = wasCurrent
-        ? navigation?.holdSessionForMove(sessionId)
+      const daemon = getDaemonBaseUrl();
+      // The daemon can close an open descendant before reporting which IDs moved.
+      const openInSource =
+        startingId &&
+        startingIdentity === getSessionIdentity(startingId, sourceCwd);
+      const releaseSource = openInSource
+        ? navigation?.holdSessionForMove(startingId)
         : undefined;
       setMoveSubmitting(true);
       setMoveError(undefined);
@@ -4681,25 +4689,31 @@ export function WebShellSidebar({
         });
         setMoveCandidate(null);
         const current = moveFollowStateRef.current;
-        if (recordMove && current.client === client) {
-          const target = workspaces.find(
-            (entry) => entry.cwd === result.workspaceCwd,
-          );
-          if (target) recordMove(target.primary ? undefined : target.id);
+        if (current.client !== client || getDaemonBaseUrl() !== daemon) return;
+        const movedIds = result.movedSessionIds ?? [sessionId];
+        const source = workspaces.find((entry) => entry.cwd === sourceCwd);
+        const target = workspaces.find(
+          (entry) => entry.cwd === result.workspaceCwd,
+        );
+        if (navigation && source && target) {
+          const from = source.primary ? undefined : source.id;
+          const to = target.primary ? undefined : target.id;
+          for (const id of movedIds) {
+            navigation.trackSessionMove(id, from)(to);
+          }
         }
-        // The daemon can clear the source attachment before the move response.
         if (
-          wasCurrent &&
+          openInSource &&
+          movedIds.includes(startingId) &&
           sidebarMountedRef.current &&
           !current.lockedWorkspaceCwd &&
-          current.client === client &&
           current.navigation?.historyRevision === navigation?.historyRevision &&
-          (current.currentSessionIdentity === sourceIdentity ||
-            current.currentSessionIdentity === null) &&
+          (current.currentSessionIdentity === startingIdentity ||
+            !current.currentSessionId) &&
           (releaseSource === undefined || releaseSource(true))
         ) {
           current.handleLoadSession(
-            sessionId,
+            startingId,
             result.workspaceCwd,
             undefined,
             releaseSource ? 'replace' : undefined,
@@ -4707,6 +4721,7 @@ export function WebShellSidebar({
         }
       } catch (err) {
         const body = (err as { body?: { code?: unknown } } | null)?.body;
+        setMoveCandidate(session);
         setMoveError(
           body?.code === 'session_busy'
             ? t('sidebar.moveRunningDisabled')
@@ -4725,12 +4740,17 @@ export function WebShellSidebar({
     },
     [
       bumpWorkspaceReload,
-      getIdentityForSession,
       getSessionWorkspaceCwd,
       sessionCatalogController,
       t,
       workspaces,
     ],
+  );
+
+  const { sessionDragProps, workspaceDropProps } = useSidebarSessionDrag(
+    workspaceFeatures?.includes('session_references') === true,
+    getMoveTargets,
+    submitMove,
   );
 
   const owner = livePresence?.coordinator;
@@ -6969,7 +6989,7 @@ export function WebShellSidebar({
         items.push({
           id: 'move',
           label: t('sidebar.moveToWorkspace'),
-          disabled: busy || running,
+          disabled: busy || running || moveSubmitting,
           disabledTitle: running ? t('sidebar.moveRunningDisabled') : undefined,
           opensDialog: true,
           onSelect: () => {
@@ -7120,6 +7140,7 @@ export function WebShellSidebar({
       menuGroups,
       menuGroupsWorkspaceCwd,
       getMoveTargets,
+      moveSubmitting,
       canMutateSessionMetadata,
       handleBindPrFromMenu,
       buildAutofixMenuActions,
@@ -7544,7 +7565,7 @@ export function WebShellSidebar({
         statusIconKind,
         showUnread,
         secondaryStatusBadge,
-        dotLabel,
+        dotLabel: statusLabel,
       } = deriveSidebarRowStatus(session, completedUnread, liveStarting, t);
       const bgStatus = classifySessionBackgroundState(session);
       const bgTagVariant = getSidebarBackgroundTagVariant({
@@ -7556,8 +7577,23 @@ export function WebShellSidebar({
         ),
         liveStarting,
       });
-      // The tag next to the title already names background work; keeping main's
-      // background-kind secondary pill too would label the same row twice.
+      const backgroundIconOnly =
+        mobileOpen && bgTagVariant === 'background-only';
+      const trailingTag = backgroundIconOnly ? null : bgTagVariant;
+      // Branch 1 drops the trailing tag entirely, so the leading icon must
+      // carry the full background name or the state would go unnamed.
+      // Branch 2 keeps a trailing icon that already names background work;
+      // repeating it in the leading spinner's name would announce it twice.
+      // Retry and unread labels still win over the plain running name.
+      const dotLabel = backgroundIconOnly
+        ? t('bgStatus.sidebar.bgOnlyAria')
+        : mobileOpen &&
+            trailingTag === 'concurrent' &&
+            !retryingBadge &&
+            !showUnread
+          ? t('sidebar.running')
+          : statusLabel;
+      // Either the leading icon or the trailing tag already names background work.
       const rowSecondaryStatusBadge =
         bgTagVariant && secondaryStatusBadge?.kind === 'background'
           ? undefined
@@ -7626,7 +7662,7 @@ export function WebShellSidebar({
       // stack badges move to the second line, leaving only the tree toggle and
       // background tag adjacent to the slot.
       const reserveActionsWidth =
-        Boolean(bgTagVariant) ||
+        Boolean(trailingTag) ||
         (details
           ? Boolean(tree && tree.childCount > 0)
           : hasPrBadge ||
@@ -7641,8 +7677,14 @@ export function WebShellSidebar({
           scheduledTaskMarker,
           worktreeLabel,
         });
+      const canMove = actions.some(
+        (item) => item.id === 'move' && !item.disabled,
+      );
       return withDetails(
         <SessionRowContainer
+          {...(!isEditing &&
+            !detailsReadOnly &&
+            sessionDragProps(session, canMove))}
           // Always allow touch long-press on actionable rows (useLongPress
           // ignores mouse pointers) so hybrid-pointer iPads with an attached
           // trackpad still get long-press when tapped by hand.
@@ -7729,7 +7771,12 @@ export function WebShellSidebar({
                 className={styles.sessionTreeToggle}
                 dotClassName={styles.sessionTreeCountBadgeDot}
               />
-              {bgTagVariant && <SessionBackgroundTag variant={bgTagVariant} />}
+              {trailingTag && (
+                <SessionBackgroundTag
+                  variant={trailingTag}
+                  iconOnly={Boolean(mobileOpen)}
+                />
+              )}
               <SessionRowMeta
                 details={details}
                 useActionSheet={useActionSheet}
@@ -7947,6 +7994,7 @@ export function WebShellSidebar({
     },
     [
       buildSessionActions,
+      sessionDragProps,
       editingRecent,
       selectionMode,
       refreshSelectedSession,
@@ -7992,6 +8040,7 @@ export function WebShellSidebar({
       sessionActionItems,
       inlineActionItems,
       isTouchActions,
+      mobileOpen,
       useActionSheet,
       isUltraNarrowHost,
       actionSheetTarget?.identity,
@@ -9176,8 +9225,7 @@ export function WebShellSidebar({
     }
     openNavigation(onOpenSettings);
   };
-  const railHealthStripContext =
-    (homeHidden || sectionView) && !homePreviewOpen;
+  const railHealthStripContext = homeHidden || sectionView;
   const overloadInRail = overloadPaused && railHealthStripContext;
   const diskInRail = sidebarResources.hasRailAlert && railHealthStripContext;
   const railHealthStripCount = railHealthStripContext
@@ -9564,14 +9612,18 @@ export function WebShellSidebar({
           activeManagedWorkspaceId={searchManagedSnapshot?.activeWorkspaceId}
           managedLoading={searchManagedSnapshot?.searchLoading}
           managedFailed={searchManagedSnapshot?.searchFailed}
+          managedTruncated={searchManagedSnapshot?.searchTruncated}
           onRetryManaged={searchManagedSnapshot?.onRetrySearch}
+          onManagedSearchScopeChange={
+            searchManagedSnapshot?.onSearchScopeChange
+          }
           additionalContent={
             managedWorkspaces && !sectionView && !managedSidebarSnapshot ? (
               <div ref={setManagedSearchSlot} />
             ) : undefined
           }
           onQueryChange={(query) => {
-            onSearchQueryChange?.(query);
+            onSearchQueryChange?.(sectionView ? '' : query);
           }}
           onClose={() => {
             setSearchOpen(false);
@@ -10101,7 +10153,18 @@ export function WebShellSidebar({
                 }
               },
             }}
-            healthStrips={renderHealthStrips(true)}
+            healthStrips={
+              // Keep Home under the pointer while the warning moves into its preview.
+              homePreviewOpen
+                ? Array.from({ length: railHealthStripCount }, (_, index) => (
+                    <span
+                      key={index}
+                      className={cx(styles.overloadStrip, 'invisible')}
+                      aria-hidden="true"
+                    />
+                  ))
+                : renderHealthStrips(true)
+            }
             overloadInRail={overloadInRail}
             diskInRail={diskInRail}
             healthStripCount={railHealthStripCount}
@@ -10851,6 +10914,11 @@ export function WebShellSidebar({
                                 : undefined
                             }
                             temporarilyCollapsed={workspaceDrag !== null}
+                            sessionDropProps={
+                              !selectionMode && !moveSubmitting
+                                ? workspaceDropProps(ws.cwd)
+                                : undefined
+                            }
                             dragHandleProps={
                               !selectionMode &&
                               !lockedWorkspaceCwd &&
@@ -11296,6 +11364,7 @@ export function WebShellSidebar({
                                     const showInlineNewTask =
                                       ws.trusted &&
                                       (!isTouchActions ||
+                                        !isUltraNarrowHost ||
                                         !showWorkspaceMenu ||
                                         !effectiveMenuActions.newSession);
                                     const touchGitSummary = gitStatus

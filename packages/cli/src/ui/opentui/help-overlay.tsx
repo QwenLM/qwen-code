@@ -236,7 +236,7 @@ export function HelpOverlay(props: {
                         ? 'screen-reader-selected-tab'
                         : 'screen-reader-unselected-tab'
                     }
-                    fg={active ? '#000000' : C.text}
+                    fg={active ? C.hover : C.text}
                     bg={active ? C.accent : undefined}
                   >
                     {` ${t(label)} `}

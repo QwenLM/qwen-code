@@ -1342,9 +1342,9 @@ describe('MessageList — turn collapse (DOM)', () => {
         { compactMode },
       );
       const summary = c.querySelector<HTMLElement>('[data-turn-execution]')!;
-      expect(summary.getAttribute('data-turn-execution-mode')).toBe('prose');
+      expect(summary.getAttribute('data-turn-execution-mode')).toBe('labeled');
       const readStat = summary.querySelector('[data-turn-stat="readFiles"]')!;
-      expect(readStat.textContent).toBe('Read files 2 times');
+      expect(readStat.textContent).toBe('2 reads');
       expect(readStat.getAttribute('aria-label')).toBe('2 file reads');
       expect(c.textContent).not.toContain('3 tool calls');
       const assertAnswerVisible = () => {
@@ -4734,15 +4734,14 @@ describe('MessageList — turn collapse (DOM)', () => {
     ]);
     const summaries = c.querySelectorAll('[data-turn-execution]');
     expect(summaries).toHaveLength(1);
-    expect(summaries[0].getAttribute('data-turn-execution-mode')).toBe('prose');
+    expect(summaries[0].getAttribute('data-turn-execution-mode')).toBe(
+      'labeled',
+    );
     expect(summaries[0].querySelector('.text-destructive')).toBeNull();
     const statLabels = [
       ...summaries[0].querySelectorAll('[data-turn-stat]'),
     ].map((el) => `${el.getAttribute('aria-label')}:${el.textContent}`);
-    expect(statLabels).toEqual([
-      '3 file edits:3 file edits',
-      '1 file read:1 file read',
-    ]);
+    expect(statLabels).toEqual(['3 file edits:3 edits', '1 file read:1 read']);
   });
 
   it('renders collapse metrics in the standalone turn row', () => {
@@ -4764,13 +4763,18 @@ describe('MessageList — turn collapse (DOM)', () => {
     ]);
     const text = c.textContent ?? '';
     const execution = c.querySelector('[data-turn-execution]')!;
-    expect(execution.getAttribute('data-turn-execution-mode')).toBe('prose');
+    expect(execution.getAttribute('data-turn-execution-mode')).toBe('labeled');
     const readStat = execution.querySelector('[data-turn-stat="readFiles"]')!;
-    expect(readStat.textContent).toBe('Read files 1 time');
+    expect(readStat.textContent).toBe('1 read');
     expect(readStat.getAttribute('aria-label')).toBe('1 file read');
+    expect(c.querySelector('[data-turn-token-metric]')?.textContent).toBe(
+      '↑3.1k (90%) ↓5.1k',
+    );
     expect(c.querySelector('[data-turn-duration]')?.textContent).toBe('13s');
     expect(toggleRow(c, 'u1').firstElementChild).toBe(queryToggle(c, 'u1'));
-    expect(text).not.toMatch(/Processed|1 tool call|↑3\.1k|1 thought|1 step/);
+    expect(text).not.toMatch(
+      /Processed|1 tool call|2\.8k cached|1 thought|1 step/,
+    );
     const tooltipText = readDesktopTurnTooltip(c);
     expect(tooltipText).toContain('1 file read');
     expect(tooltipText).toContain('13s');
@@ -4832,8 +4836,11 @@ describe('MessageList — turn collapse (DOM)', () => {
     ]);
     const text = c.textContent ?? '';
     expect(queryToggle(c, 'u1')).toBeNull();
-    expect(text).toContain('Processed 1s');
-    expect(text).not.toContain('↑1.2k ↓45');
+    expect(text).toContain('Processed');
+    expect(c.querySelector('[data-turn-token-metric]')?.textContent).toBe(
+      '↑1.2k ↓45',
+    );
+    expect(c.querySelector('[data-turn-duration]')?.textContent).toBe('1s');
     expect(text).not.toContain('step');
     expect(readDesktopTurnTooltip(c)).toContain('↑1.2k ↓45');
   });
@@ -4981,7 +4988,8 @@ describe('MessageList — turn collapse (DOM)', () => {
       isResponding: true,
     });
     expect(queryToggle(c, 'u1')).toBeNull();
-    expect(c.textContent).toContain('Processing 3s');
+    expect(c.textContent).toContain('Processing');
+    expect(c.querySelector('[data-turn-duration]')?.textContent).toBe('3s');
   });
 
   it('folds streaming thinking into the tool summary while it runs', () => {
@@ -7215,7 +7223,7 @@ describe('MessageList — turn collapse (DOM)', () => {
       rerenderMessages(c, nextTranscript, { sessionKey: nextSessionKey });
       expect(scrollTop).toBe(1200);
 
-      // Content can grow before its next render. An old animation timer
+      // Content can grow before its next render. A stale follow check
       // must not interpret that geometry as a new user reading pause.
       scrollHeight = 2400;
       act(() => vi.advanceTimersByTime(500));
@@ -7891,8 +7899,6 @@ describe('MessageList — turn collapse (DOM)', () => {
     click(toggle(c, 'u1'));
     scrollHeight = 1200;
     await nextFrame();
-    await nextFrame();
-    await act(() => new Promise<void>((resolve) => setTimeout(resolve, 230)));
     await nextFrame();
 
     expect(onCanScrollToBottomChange).toHaveBeenLastCalledWith(true);

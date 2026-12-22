@@ -7,6 +7,13 @@
 // Chinese translations for Qwen Code CLI
 
 export default {
+  Usage: '用量',
+  Account: '账号',
+  'Subscription plan': '套餐类型',
+  'Remaining credits': '剩余额度',
+  'Credits exhausted': '额度已耗尽',
+  'Estimated weekly reset': '预计周额度重置时间',
+  'Weekly reset': '周额度重置时间',
   user: '用户',
   assistant: '助手',
   thinking: '思考',
@@ -302,6 +309,8 @@ export default {
   'toolDisplayName.ExitWorktree': '退出 Worktree',
   'toolDisplayName.Workflow': '工作流',
   'toolDisplayName.ReadMcpResource': '读取 MCP 资源',
+  'toolDisplayName.McpEvents': '查看 MCP 事件',
+  'toolDisplayName.SubscribeMcpEvent': '订阅 MCP 事件',
   'toolDisplayName.ImageGen': '图像生成',
   'toolDisplayName.DownsampleImage': '降采样图像',
   'toolDisplayName.DownscaleVideo': '降采样视频',
@@ -1657,8 +1666,8 @@ export default {
     '切换此会话的模型（--fast 可设置建议模型，--voice 可设置语音转写模型，[model-id] 可立即切换）',
   'Switch the model for this session (--fast for suggestion model, --voice for voice transcription model, --vision for the vision bridge model, --project to persist to project settings, --global to persist to user settings, [model-id] to switch immediately, or [model-id] [prompt] to run a one-off prompt on another model; the inline prompt is sent verbatim without @file expansion).':
     '切换此会话的模型（--fast 建议模型，--voice 语音转写模型，--vision 视觉桥接模型，--project 持久化到项目设置，--global 持久化到用户设置，[model-id] 立即切换，或用 [model-id] [prompt] 在另一个模型上运行一次性提示；内联提示按原文发送，不展开 @file）',
-  'Switch the model for this session (--fast for suggestion model, --voice for voice transcription model, --vision for the vision bridge model, --compaction for chat compression model, --image for the image generation model, --project to persist to project settings, --global to persist to user settings, [model-id] to switch immediately, or [model-id] [prompt] to run a one-off prompt on another model; the inline prompt is sent verbatim without @file expansion).':
-    '切换此会话的模型（--fast 建议模型，--voice 语音转写模型，--vision 视觉桥接模型，--compaction 聊天压缩模型，--image 图像生成模型，--project 持久化到项目设置，--global 持久化到用户设置，[model-id] 立即切换，或用 [model-id] [prompt] 在另一个模型上运行一次性提示；内联提示按原文发送，不展开 @file）',
+  'Switch the model for this session (--fast for suggestion model, --voice for voice transcription model, --vision for the vision bridge model, --compaction for chat compression model, --image for the image generation model, --video for the video generation model, --project to persist to project settings, --global to persist to user settings, [model-id] to switch immediately, or [model-id] [prompt] to run a one-off prompt on another model; the inline prompt is sent verbatim without @file expansion).':
+    '切换此会话的模型（--fast 建议模型，--voice 语音转写模型，--vision 视觉桥接模型，--compaction 聊天压缩模型，--image 图像生成模型，--video 视频生成模型，--project 持久化到项目设置，--global 持久化到用户设置，[model-id] 立即切换，或用 [model-id] [prompt] 在另一个模型上运行一次性提示；内联提示按原文发送，不展开 @file）',
   "Inline one-shot override isn't supported in this mode — run '/model {{model}}' first, then send your prompt.":
     "此模式不支持内联一次性覆盖——请先运行 '/model {{model}}'，再发送你的提示。",
   "Inline one-shot override can't switch providers. '{{model}}' belongs to a different provider — run '/model {{model}}' first, then send your prompt.":
@@ -1680,6 +1689,13 @@ export default {
     '将模型选择持久化到用户设置（全局）',
   'Select Fast Model': '选择快速模型',
   'Select Vision Model': '选择视觉模型',
+  'Video API': '视频 API',
+  'Video Model': '视频生成模型',
+  'Select Video Model': '选择视频生成模型',
+  'Selected video model is unavailable.': '所选视频生成模型不可用。',
+  'Set the model used to generate videos': '设置用于生成视频的模型',
+  'Choose a unique video route with /model --video. Set videoOnly, videoProtocol, an HTTPS baseUrl and envKey in modelProviders.':
+    '请先在 modelProviders 中配置 videoOnly、videoProtocol、HTTPS baseUrl 和 envKey，再使用 /model --video 选择唯一的视频模型。',
   'Select Image Model': '选择图像模型',
   'Select Compaction Model': '选择压缩模型',
   'Select Voice Model': '选择语音模型',
@@ -2501,8 +2517,9 @@ export default {
   '(Use ↑ ↓ arrows to navigate, Enter to select, Ctrl+C to exit)\n':
     '(使用 ↑ ↓ 箭头导航，Enter 选择，Ctrl+C 退出)\n',
   'Switch to plan mode or exit plan mode': '切换到计划模式或退出计划模式',
-  'Set how hard reasoning-capable models think ({{tiers}}); mapped and clamped per provider.':
-    '设置具备推理能力的模型思考的强度（{{tiers}}）；按各提供方进行映射与钳制。',
+  'Set the reasoning effort for the current model.': '设置当前模型的思考强度。',
+  'The current model does not expose reasoning effort tiers.':
+    '当前模型不支持选择思考强度。',
   'Choose the output style that shapes how responses are written ({{styles}}, or a custom style name).':
     '选择用于塑造回答表达方式的输出风格（{{styles}}，或自定义风格名称）。',
   'It is saved but does not apply while this workspace is untrusted.':

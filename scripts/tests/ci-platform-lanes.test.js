@@ -1427,6 +1427,7 @@ describe('post-merge push lane', () => {
     // base ref grafts the very commit LINT_BASE_SHA names: `merge-base` then
     // has no ancestry to walk and lint-scope falls back to a full scan.
     for (const refetch of [
+      'Check managed-schema migrations are immutable',
       'Check the API contract version advances',
       'Report test growth',
       'Check test file size',
@@ -2399,8 +2400,10 @@ describe('GitHub helper tests', () => {
     // setup-node and install steps are gated on all three profiles (full,
     // docs_only, github_ci_only) to provide the lockfile's Prettier, but the
     // fast lane consumes nothing from that install, so every
-    // suite it lists must import node: builtins only. These 12 suites import
-    // the `yaml` npm package; letting the fast lane run the full list made an
+    // suite it lists must import node: builtins only. Eleven of the suites
+    // below import the `yaml` npm package, and `e2e-build.test.mjs` stays in
+    // the full-profile battery for its `HELPER_TMPDIR` routing under #15965;
+    // letting the fast lane run the full list made an
     // ECS-updater-only fork PR fail closed with ERR_MODULE_NOT_FOUND on a
     // fresh hosted runner (#10548 review R6-1). The full-profile helper step
     // still runs every suite after `npm ci`, and a push to main always
@@ -2413,7 +2416,7 @@ describe('GitHub helper tests', () => {
     for (const suite of depFreeSuites) {
       expect(fullSuites, suite).toContain(suite);
     }
-    const yamlSuites = [
+    const fullOnlySuites = [
       '.github/scripts/classify-release-notes.test.mjs',
       '.github/scripts/resolve-sandbox-image.test.mjs',
       '.github/scripts/web-shell-visuals-publish.test.mjs',
@@ -2427,7 +2430,7 @@ describe('GitHub helper tests', () => {
       '.github/scripts/e2e-build.test.mjs',
       '.github/scripts/ecs-runner/review-scratch-cleanup.test.mjs',
     ];
-    for (const suite of yamlSuites) {
+    for (const suite of fullOnlySuites) {
       expect(depFreeSuites, suite).not.toContain(suite);
       expect(fullSuites, suite).toContain(suite);
     }

@@ -10,6 +10,7 @@ import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ToolExecutionPhaseDiagnostics;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ToolPhaseTimings;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.TurnPhaseDiagnostics;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.TurnPhaseDiagnosticsPage;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.TurnPhaseTimingCollector;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.TurnPhaseTimings;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.RuntimeWarmer;
@@ -33,6 +34,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 
 import java.time.Clock;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -127,9 +129,58 @@ class PhaseTimingsPersistenceAndControlPlaneTest {
 
         assertThat(store.listTurnPhaseDiagnostics("tenant-a", created.sessionId()))
                 .containsExactly(found);
+        assertThat(store.listTurnPhaseDiagnosticsPage("tenant-a", created.sessionId(), null, 10))
+                .contains(new TurnPhaseDiagnosticsPage(List.of(found), false));
+        assertThat(store.listTurnPhaseDiagnosticsPage(
+                "tenant-a", created.sessionId(), created.turnId(), 10))
+                .contains(new TurnPhaseDiagnosticsPage(List.of(), false));
+        assertThat(store.listTurnPhaseDiagnosticsPage(
+                "tenant-a", created.sessionId(), "non-existent", 10))
+                .isEmpty();
+        assertThat(store.findTurnPhaseDiagnosticsByTurnIds(
+                "tenant-a", created.sessionId(), List.of(created.turnId(), "missing-turn")))
+                .containsExactly(found);
         assertThat(store.findTurnPhaseDiagnosticsByPromptIds(
                 "tenant-a", created.sessionId(), List.of(found.promptId(), "missing-prompt")))
                 .containsExactly(found);
+    }
+
+    @Test
+    void findTurnPhaseDiagnosticsByTurnIdsKeepsGlobalOrderAcrossMultiChunkBatches() {
+        JdbcDataSource source = newH2("turn-phase-timings-multi-chunk");
+        ManagedSchema.initialize(source);
+        JdbcTemplate jdbc = new JdbcTemplate(source);
+        ObjectMapper mapper = new ObjectMapper();
+        ManagedAgentStore store = new ManagedAgentStore(
+                jdbc, mapper, Clock.systemUTC(), events -> {},
+                new JdbcManagedWorkspaceRegistry(jdbc),
+                new ManagedAgentProperties(), mock(HarnessRules.class), null,
+                new JdbcManagedSessionSkills(jdbc, mapper, new RequestDigests(), null),
+                null, null, null, null, null, null, null, null, null);
+
+        String sessionId = "sess-multi-chunk";
+        jdbc.update("INSERT INTO ma_session (tenant_id,session_id,agent_id,status,"
+                        + "approval_mode,gmt_create,gmt_modified) VALUES ('tenant-a',?,'agent','ACTIVE','manual',0,0)",
+                sessionId);
+        List<String> requested = new ArrayList<>();
+        // Request newest-first across >200 items so chunk 2 contains earlier gmt_create rows.
+        for (int i = 205; i >= 1; i--) {
+            String turnId = String.format("turn-%03d", i);
+            long createdAt = (i >= 100 && i <= 104) ? 5000L : 1000L + i * 10L;
+            jdbc.update("INSERT INTO ma_turn (tenant_id,session_id,turn_id,prompt_id,"
+                            + "input_json,payload_digest,status,gmt_create,gmt_modified,version)"
+                            + " VALUES ('tenant-a',?,?,?,'[]','sha256:" + "a".repeat(64)
+                            + "','COMPLETED',?,?,1)",
+                    sessionId, turnId, "prompt-" + turnId, createdAt, createdAt);
+            requested.add(turnId);
+        }
+        requested.add("turn-001 ");
+
+        List<TurnPhaseDiagnostics> batch =
+                store.findTurnPhaseDiagnosticsByTurnIds("tenant-a", sessionId, requested);
+        List<TurnPhaseDiagnostics> all = store.listTurnPhaseDiagnostics("tenant-a", sessionId);
+        assertThat(batch).containsExactlyElementsOf(all);
+        assertThat(batch).hasSize(205);
     }
 
     @Test
