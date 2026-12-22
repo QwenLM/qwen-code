@@ -19,6 +19,7 @@ type Scope = 'workspace' | 'user';
 type RoutedModelWriteKey =
   | 'visionModel'
   | 'visionBridgeTimeoutMs'
+  | 'videoModel'
   | 'imageModel'
   | 'fastModel'
   | 'compactionModel';
@@ -88,6 +89,7 @@ export function useVoiceModelSettingReset(params: {
         (sessionIsStandalone &&
           (key === 'visionModel' ||
             key === 'imageModel' ||
+            key === 'videoModel' ||
             key === 'fastModel' ||
             key === 'compactionModel'))
       ) {
@@ -110,6 +112,7 @@ export function useVoiceModelSettingReset(params: {
     (scope: Scope, key: string, value: unknown) =>
       isVisionBridgeSetting(key) ||
       key === 'imageModel' ||
+      key === 'videoModel' ||
       key === 'fastModel' ||
       key === 'compactionModel'
         ? writeModelSetting(scope, key as RoutedModelWriteKey, value)
@@ -136,6 +139,7 @@ export function useVoiceModelSettingReset(params: {
     (scope: Scope, key: string) =>
       isVisionBridgeSetting(key) ||
       key === 'imageModel' ||
+      key === 'videoModel' ||
       key === 'fastModel' ||
       key === 'compactionModel' ||
       key === 'voiceModel'

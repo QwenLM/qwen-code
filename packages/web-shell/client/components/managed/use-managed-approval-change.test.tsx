@@ -419,7 +419,14 @@ describe('useManagedApprovalChange', () => {
   });
 
   it('persists rule changes and retries the original policy after a lost reply', async () => {
-    const permissionRules = { allow: ['Read'], ask: [], deny: ['Bash(rm *)'] };
+    const permissionRules = {
+      allow: Array.from(
+        { length: 35 },
+        (_, i) => `Bash(example-cli read ${i + 1})`,
+      ),
+      ask: [],
+      deny: ['Bash(rm *)'],
+    };
     vi.mocked(provider.approvalChange!.queryOptions).mockResolvedValue({
       ...options,
       permissionRulesSupported: true,

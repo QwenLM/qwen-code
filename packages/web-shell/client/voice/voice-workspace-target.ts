@@ -337,6 +337,7 @@ export async function unsetTargetedModelSetting(params: {
   key:
     | 'visionModel'
     | 'visionBridgeTimeoutMs'
+    | 'videoModel'
     | 'imageModel'
     | 'fastModel'
     | 'compactionModel'
@@ -383,6 +384,7 @@ export async function unsetTargetedModelSetting(params: {
     (sessionIsStandalone &&
       (key === 'visionModel' ||
         key === 'imageModel' ||
+        key === 'videoModel' ||
         key === 'fastModel' ||
         key === 'compactionModel'))
   ) {

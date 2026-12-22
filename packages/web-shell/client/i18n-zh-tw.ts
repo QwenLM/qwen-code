@@ -437,7 +437,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'managed.permissionRules.description':
     '規則僅屬於當前會話，空閒時可編輯。拒絕優先，顯式詢問始終需要人工確認，包括 YOLO 模式。',
   'managed.permissionRules.syntax':
-    '每行一條：Read、Bash(git status*)、WebFetch(domain:example.com) 或 mcp__server__tool。暫不支援路徑規則；每類最多 32 條，合計 64 條。',
+    '每行一條：Read、Bash(git status*)、WebFetch(domain:example.com) 或 mcp__server__tool。暫不支援路徑規則；允許最多 64 條，詢問與拒絕各最多 32 條，合計 64 條。',
   'managed.permissionRules.allow': '允許',
   'managed.permissionRules.ask': '每次詢問',
   'managed.permissionRules.deny': '拒絕',
@@ -3095,8 +3095,6 @@ export const ZH_TW: Record<string, MessageValue> = {
   'sidebar.sessionPrRefreshingFor': (v) =>
     `正在重新整理 PR #${v?.['number'] ?? ''}`,
   'sidebar.sessionPrRefreshFailed': '重新整理失敗，仍顯示上一份快照。',
-  'sidebar.sessionPrActionsMenu': 'PR 操作',
-  'sidebar.sessionPrActionsMenuFor': (v) => `PR #${v?.['number'] ?? ''} 操作`,
   'sidebar.sessionPrUpdateBranch': '更新分支',
   'sidebar.sessionPrUpdatingBranch': '正在更新…',
   'sidebar.sessionPrUpdateBranchFor': (v) =>
@@ -3110,7 +3108,6 @@ export const ZH_TW: Record<string, MessageValue> = {
     '在 GitHub 上合併目標分支會觸發新一輪 CI，並可能依儲存庫規則使現有核准失效。',
   'sidebar.sessionPrUpdateBranchConfirmAction': '確認更新',
   'sidebar.sessionPrDismissReview': '解除修改要求…',
-  'sidebar.sessionPrDismissReviewMenu': '解除修改要求…',
   'sidebar.sessionPrDismissReviewTitle': (v) =>
     `解除 PR #${v?.['number'] ?? ''} 的修改要求`,
   'sidebar.sessionPrDismissReviewDesc':
@@ -4020,6 +4017,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'mcp.restartEntries': (v) =>
     `已重啟 ${v?.name ?? ''} 的 ${v?.restarted ?? 0}/${v?.total ?? 0} 個條目${v?.failedReasons ? `（失敗：${v.failedReasons}）` : ''}`,
   'mcp.source': '來源',
+  'mcp.source.bundled': '內建',
   'mcp.source.extension': '擴充',
   'mcp.source.project': '專案 MCP（.mcp.json）',
   'mcp.source.workspace': '工作區設定',
@@ -4032,6 +4030,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'mcp.status.needsApproval': '待審批',
   'mcp.status.rejected': '已拒絕',
   'mcp.status.connected': '已連線',
+  'mcp.status.standby': '待命',
   'mcp.status.connecting': '連線中',
   'mcp.status.disconnected': '未連線',
   'mcp.status.disconnectedTitle': '已斷開',
@@ -4283,6 +4282,14 @@ export const ZH_TW: Record<string, MessageValue> = {
   'auth.purpose.chat': '對話',
   'auth.purpose.chatHint':
     '將此提供商用於對話。配置包含當前模型時會保留當前選擇。',
+  'auth.purpose.video': '影片生成',
+  'auth.purpose.videoHint': '選擇此 HTTPS 端點支援的影片生成協定。',
+  'auth.videoProtocol': '影片協定',
+  'auth.videoBaseUrl.dashscope-video':
+    '請填寫 API 基礎網址，例如 https://example.com/api/v1。系統會自動加上影片生成路徑（video-synthesis）。',
+  'auth.videoBaseUrl.openai-videos':
+    '請填寫 API 基礎網址，例如 https://example.com/v1，無需填寫結尾的 /videos。',
+  'model.setVideo': '設定影片生成模型',
   'auth.purpose.image': '生圖',
   'auth.purpose.voice': '語音轉寫',
   'auth.purpose.realtime': '實時語音',
@@ -4888,37 +4895,6 @@ export const ZH_TW: Record<string, MessageValue> = {
   },
   'stream.tokensEstimate':
     '估算的輸出 token，按流式字元折算，含工具參數與子代理用量。',
-  'waitingGame.title': 'Juust Relax',
-  'waitingGame.activityTitle': '問答熱度',
-  'waitingGame.usageTitle': 'Token 消耗',
-  'waitingGame.openActivity': '開啟任務熱度',
-  'waitingGame.startGame': '隨機開始遊戲',
-  'waitingGame.backToHeatmap': '返回熱力圖',
-  'waitingGame.heatmap': '熱力圖',
-  'waitingGame.tokens': '消耗',
-  'waitingGame.heatmapTooltip': (v) =>
-    `${v?.time ?? ''} · ${v?.count ?? 0} 條問答`,
-  'waitingGame.jumpToMessage': '點選定位',
-  'waitingGame.tokenTotal': '總 Token',
-  'waitingGame.tokenInput': '輸入',
-  'waitingGame.tokenOutput': '輸出',
-  'waitingGame.tokenCached': '快取',
-  'waitingGame.tokenContext': '上下文',
-  'waitingGame.tokenEmpty': '暫無 Token 資料',
-  'waitingGame.snakeControls': '方向鍵 / WASD 轉向 · 空格暫停 · Esc 收起',
-  'waitingGame.collapse': '收起',
-  'waitingGame.region': '等待小遊戲',
-  'waitingGame.score': (v) => `得分 ${v?.score ?? 0}`,
-  'waitingGame.best': (v) => `最高 ${v?.score ?? 0}`,
-  'waitingGame.controls':
-    '↑↓ 移動 · → 加速 · ← 旋轉 · 空格 暫停/繼續 · 滿列消除 +50',
-  'waitingGame.paused': '已暫停',
-  'waitingGame.pausedHint': '按空格繼續',
-  'waitingGame.gameOver': '遊戲結束',
-  'waitingGame.restart': '再來一局',
-  'waitingGame.cleared': (v) => `消除 ${v?.count ?? 0} 列 · +${v?.score ?? 0}`,
-  'waitingGame.mute': '關閉遊戲音效',
-  'waitingGame.unmute': '開啟遊戲音效',
   'stream.tokens': (v) => `${v?.count ?? 0} tok`,
   'theme.current': (v) => `當前：${v?.theme ?? ''}`,
   'theme.auto': '自動',
@@ -6751,6 +6727,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'settings.models.windowHint':
     '留空根據模型 ID 自動推斷。已有會話需重啟後使用新視窗大小。',
   'settings.models.windowSaved': '已儲存，重啟已有會話後生效。',
+  'settings.models.externalChangeNotice':
+    '此設定已在其他位置更新。你的修改已保留，儲存前請核對。',
   'settings.models.saved': '已儲存',
   'settings.label.advisorModel': '顧問模型',
   'settings.label.serve.newSessionModel': '新主工作階段模型',
@@ -6765,6 +6743,9 @@ export const ZH_TW: Record<string, MessageValue> = {
   'settings.option.serve.newSessionModel.unavailable': '管道不可用，請重新選擇',
   'settings.option.serve.subSessionModel.unavailable': '管道不可用，請重新選擇',
   'settings.label.compactionModel': '壓縮模型',
+  'settings.label.videoModel': '影片生成模型',
+  'settings.description.videoModel':
+    '選擇已設定影片協定和 API 金鑰的影片生成模型。',
   'settings.label.imageModel': '生圖模型',
   'settings.label.voiceModel': '語音轉寫模型',
   'settings.description.advisorModel': '用於複查近期對話進展，預設使用主模型。',
@@ -6855,6 +6836,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'settings.models.title': '模型',
   'settings.models.sessionDefaults': '工作階段預設模型',
   'settings.models.auxiliary': '輔助模型',
+  'settings.models.media': '多媒體',
   'settings.models.advanced': '進階設定',
   'settings.models.refresh': '重新整理',
   'settings.models.refreshModels': '重新整理模型列表',
@@ -6890,6 +6872,9 @@ export const ZH_TW: Record<string, MessageValue> = {
     `上下文視窗上限為 ${v?.tokens ?? ''} tokens，留空繼承。`,
   'settings.models.credentialEnv': '金鑰環境變數',
   'settings.models.add': '+ 增加模型',
+  'settings.models.addRole': (v) => `新增${v?.role ?? ''}`,
+  'settings.models.saveAndUse': '儲存並使用',
+  'settings.models.chooseSaved': '已儲存，請從清單中選擇要使用的模型。',
   'settings.models.addDisabled': '宿主已禁用新增模型。',
   'settings.models.providerConfiguration': '供應商設定',
   'settings.models.providerWarningsTitle': '供應商設定警告',
@@ -6913,6 +6898,10 @@ export const ZH_TW: Record<string, MessageValue> = {
   'settings.models.scope': '作用域',
   'settings.models.invalidBaseUrl':
     '請輸入不含憑證、查詢參數或片段的 http(s) 網址。',
+  'settings.models.envKeyTooLong': '環境變數名稱不能超過 128 個字元。',
+  'settings.models.savedReference': '沿用已儲存的金鑰參照',
+  'settings.models.workspaceEndpoint':
+    '此位址缺少工作空間 ID，請在地域前加上工作空間 ID。',
   'settings.models.invalidEnvKey':
     '請使用以字母或底線開頭的環境變數名稱（僅限 A-Z、0-9、_）。',
   'settings.models.invalidVoiceWireApi':
@@ -7740,13 +7729,13 @@ export const ZH_TW: Record<string, MessageValue> = {
   ...TURN_BOOKMARKS_MESSAGES_ZH_TW,
   ...CARE_MODE_MESSAGES_ZH_TW,
   'appearance.title': '外觀',
-  'appearance.shared': '預設明暗模式',
-  'appearance.sharedHint': 'CLI 和未單獨選擇顏色模式的瀏覽器共用。',
+  'appearance.shared': 'CLI 明暗模式',
+  'appearance.sharedHint': '用於終端機。目前瀏覽器的明暗模式會單獨儲存。',
   'appearance.mode': '顏色模式',
   'appearance.system': '跟隨系統',
   'appearance.light': '淺色',
   'appearance.dark': '深色',
-  'appearance.inherited': '沿用預設明暗模式',
+  'appearance.inherited': '跟隨系統',
   'appearance.current': '目前模式',
   'appearance.theme': '主題',
   'appearance.themeHint': '選擇預設，再調整顏色和字型。',
@@ -7776,7 +7765,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'appearance.mono': '等寬',
   'appearance.advanced': '進階',
   'appearance.reset': '還原目前主題',
-  'appearance.inherit': '沿用預設明暗模式',
+  'appearance.inherit': '恢復跟隨系統',
   'appearance.care': '關懷模式已增強對比度，關閉後還原所選顏色。',
   ...DAEMON_OPS_MESSAGES_ZH_TW,
   ...LOCAL_WORKSPACE_MANAGED_IMPORT_MESSAGES_ZH_TW,

@@ -1093,7 +1093,6 @@ const {
         | undefined,
       streamingState: 'idle' as StreamingState,
       sessionHasActivePrompt: false,
-      renderStreamingTrailing: false,
       blocks: [] as unknown[],
       liveBlocks: undefined as unknown[] | undefined,
       snapshotCallOptions: [] as Array<
@@ -2408,6 +2407,7 @@ vi.mock('../components/messages/SettingsMessage', async () => {
           'modelFallbacks',
           'advisorModel',
           'imageModel',
+          'videoModel',
         ].flatMap((key) =>
           (['user', 'workspace'] as const).map((scope) =>
             React.createElement(
@@ -2552,6 +2552,7 @@ vi.mock('../components/dialogs/ModelDialog', async () => {
                 (m) => m.id !== '' && !m.disabled,
               )?.id;
               const id =
+                props.mode === 'video' ||
                 props.mode === 'image' ||
                 props.mode === 'advisor' ||
                 props.mode === 'compaction' ||
@@ -3307,7 +3308,6 @@ vi.doMock('../components/StreamingStatus', async () => {
       hasActivePrompt,
       backgroundLabel,
       backgroundKind,
-      trailing,
       onCancel,
       cancelArmed,
     }: {
@@ -3315,7 +3315,6 @@ vi.doMock('../components/StreamingStatus', async () => {
       hasActivePrompt?: boolean;
       backgroundLabel?: string;
       backgroundKind?: string;
-      trailing?: import('react').ReactNode;
       onCancel?: () => void;
       cancelArmed?: boolean;
     }) =>
@@ -3335,7 +3334,6 @@ vi.doMock('../components/StreamingStatus', async () => {
           onClick: onCancel,
           disabled: !onCancel,
         }),
-        testState.renderStreamingTrailing ? trailing : null,
       ),
   };
 });
@@ -4904,7 +4902,6 @@ beforeEach(() => {
   testState.promptImages = undefined;
   testState.streamingState = 'idle';
   testState.sessionHasActivePrompt = false;
-  testState.renderStreamingTrailing = false;
   testState.blocks = [];
   testState.liveBlocks = undefined;
   testState.snapshotCallOptions = [];

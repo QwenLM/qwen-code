@@ -24,6 +24,10 @@ import {
   buildSubscriptionModelProviders,
   getSubscriptionModelConfig,
 } from '@qwen-code/serve/support/config/subscription-model-persistence.js';
+import {
+  isVideoModelConfiguration,
+  listVideoGenerationModels,
+} from '@qwen-code/qwen-code-core/models/video-generation-capability.js';
 import { isImageGenerationCapable } from '@qwen-code/qwen-code-core/models/image-generation-capability.js';
 import type { ProviderModelConfig } from '@qwen-code/qwen-code-core';
 import {
@@ -164,6 +168,7 @@ export function getModelConfigurationKey(
 export function isConversationModelConfiguration(model: ProviderModelConfig) {
   return (
     model.subscriptionChatModel !== false &&
+    !model.videoOnly &&
     !model.imageOnly &&
     !model.voiceOnly &&
     !model.fastOnly &&
@@ -187,6 +192,7 @@ export function isImageModelConfiguration(
     !isImageGenerationCapable(model) ||
     model.fastOnly ||
     model.voiceOnly ||
+    model.videoOnly ||
     model.realtimeOnly ||
     !model.baseUrl ||
     typeof model.envKey !== 'string' ||
@@ -277,72 +283,46 @@ export function listModelConfigurations(loaded: LoadedSettings) {
             ? model.generationConfig.contextWindowSize
             : undefined,
         canEditContextWindow: uniqueRoute,
-        purpose: getModelConfigurationPurpose(model),
+        purpose: model.videoOnly
+          ? ('video' as const)
+          : getModelConfigurationPurpose(model),
         ...(imageModel ? { imageModel } : {}),
+        ...(model.videoOnly ? { videoProtocol: model.videoProtocol } : {}),
+        ...(uniqueRoute && isVideoModelConfiguration(model, authType)
+          ? { videoModel: authType + ':' + model.id + '\0' + model.baseUrl }
+          : {}),
         ...(advisorModel ? { advisorModel } : {}),
       };
     });
 }
 
-export function updateModelContextWindow(
+function getSubscriptionGenerationModels(
   loaded: LoadedSettings,
-  key: string,
-  contextWindowSize: number | null,
-  assertGenerationOpen?: () => void,
-): 'user' | 'workspace' | undefined {
-  const match = findModelConfiguration(loaded, key);
-  if (!match) return undefined;
-  if (
-    getModelConfigurationKey(
-      loaded,
-      match.authType,
-      match.model.id,
-      match.model.baseUrl,
-    ) !== key
-  )
-    return undefined;
-  const { scope, provider, index } = match;
-  const providers =
-    loaded.forScope(scope).originalSettings.modelProviders ?? {};
-  const model = providers[provider]![index]!;
-  const generationConfig = { ...model.generationConfig };
-  if (contextWindowSize === null) delete generationConfig.contextWindowSize;
-  else generationConfig.contextWindowSize = contextWindowSize;
-  const updated: ProviderModelConfig = { ...model, generationConfig };
-  if (Object.keys(generationConfig).length === 0)
-    delete updated.generationConfig;
-  loaded.setValue(
-    scope,
-    'modelProviders',
-    {
-      ...providers,
-      [provider]: providers[provider]!.map((entry, i) =>
-        i === index ? updated : entry,
-      ),
-    },
-    assertGenerationOpen,
-    { throwOnWriteFailure: true },
-  );
-  return scope === SettingScope.Workspace ? 'workspace' : 'user';
-}
-
-function getSubscriptionImageModels(loaded: LoadedSettings) {
-  const scenes = readCachedSubscriptionCatalog()?.scenes;
-  const registry = new ModelRegistry(
+  scene: 'image' | 'video',
+) {
+  const models = new ModelRegistry(
     loaded.merged.modelProviders,
     loaded.merged.providerProtocol,
-  );
-  const discovered = new Set(scenes?.image?.map(({ id }) => id));
-  return registry
-    .getModelsForAuthType(AuthType.QWEN_SUBSCRIPTION)
-    .filter(
+  ).getModelsForAuthType(AuthType.QWEN_SUBSCRIPTION);
+  if (scene === 'video') {
+    const videos = new Set(listVideoGenerationModels().map(({ id }) => id));
+    return models.filter(
       (model) =>
-        (!scenes || discovered.has(model.id)) &&
-        isImageModelConfiguration(
-          getSubscriptionModelConfig(model)!,
-          model.authType,
-        ),
+        videos.has(model.id) &&
+        model.subscriptionScenes?.includes('video') &&
+        model.baseUrl === QWEN_SUBSCRIPTION_BASE_URL,
     );
+  }
+  const scenes = readCachedSubscriptionCatalog()?.scenes;
+  const images = new Set(scenes?.image?.map(({ id }) => id));
+  return models.filter(
+    (model) =>
+      (!scenes || images.has(model.id)) &&
+      isImageModelConfiguration(
+        getSubscriptionModelConfig(model)!,
+        model.authType,
+      ),
+  );
 }
 
 export function listImageModelConfigurations(
@@ -355,32 +335,64 @@ export function listImageModelConfigurations(
   );
   if (!includeSubscription || !new QwenSubscriptionSession().isSignedIn())
     return configured;
-  const subscription = getSubscriptionImageModels(loaded).map((model) => ({
+  const subscription = getSubscriptionGenerationModels(loaded, 'image').map(
+    (model) => ({
+      key: `${model.authType}:${model.id}`,
+      authType: model.authType,
+      modelId: model.id,
+      name: model.label,
+      baseUrl: model.baseUrl,
+      channelKey: modelChannelKey(
+        model.authType,
+        model.id,
+        model.baseUrl,
+        undefined,
+      ),
+      contextWindowSize: model.contextWindowSize,
+      canEditContextWindow: false,
+      purpose: 'image' as const,
+      imageModel: `${model.authType}:${model.id}`,
+    }),
+  );
+  return [...subscription, ...configured];
+}
+
+export function listVideoModelConfigurations(
+  loaded: LoadedSettings,
+  includeSubscription = true,
+) {
+  const configured = listModelConfigurations(loaded).filter(
+    (model) =>
+      model.videoModel && model.authType !== AuthType.QWEN_SUBSCRIPTION,
+  );
+  if (!includeSubscription) return configured;
+  const subscription = listVideoGenerationModels().map((model) => ({
     key: `${model.authType}:${model.id}`,
     authType: model.authType,
     modelId: model.id,
     name: model.label,
     baseUrl: model.baseUrl,
+    canEditContextWindow: false,
     channelKey: modelChannelKey(
       model.authType,
       model.id,
       model.baseUrl,
       undefined,
     ),
-    contextWindowSize: model.contextWindowSize,
-    canEditContextWindow: false,
-    purpose: 'image' as const,
-    imageModel: `${model.authType}:${model.id}`,
+    purpose: 'video' as const,
+    videoProtocol: model.videoProtocol,
+    videoModel: `${model.authType}:${model.id}`,
   }));
   return [...subscription, ...configured];
 }
 
-export function buildImageModelSettingsWrites(
+export function buildGenerationModelSettingsWrites(
   loaded: LoadedSettings,
   scope: SettingScope,
   value: unknown,
+  key: 'imageModel' | 'videoModel' = 'imageModel',
 ) {
-  const writes = [{ scope, key: 'imageModel', value }];
+  const writes = [{ scope, key, value }];
   if (
     typeof value !== 'string' ||
     !value.startsWith(`${AuthType.QWEN_SUBSCRIPTION}:`)
@@ -403,9 +415,10 @@ export function buildImageModelSettingsWrites(
       401,
       SUBSCRIPTION_SIGN_IN_REQUIRED_MESSAGE,
     );
-  const model = getSubscriptionImageModels(loaded).find(
-    (model) => `${model.authType}:${model.id}` === value,
-  );
+  const model = getSubscriptionGenerationModels(
+    loaded,
+    key === 'videoModel' ? 'video' : 'image',
+  ).find((model) => `${model.authType}:${model.id}` === value);
   if (!model) throw new Error(SUBSCRIPTION_MODELS_UNAVAILABLE);
   return [
     {

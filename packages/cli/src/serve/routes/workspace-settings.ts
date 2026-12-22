@@ -144,6 +144,7 @@ const WEB_SHELL_SETTINGS = new Set([
   'serve.maxSessions',
   'voiceModel',
   'imageModel',
+  'videoModel',
   'advisorModel',
   'compactionModel',
   'visionBridgeTimeoutMs',

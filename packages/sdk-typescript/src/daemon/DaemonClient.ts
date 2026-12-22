@@ -1479,25 +1479,28 @@ export class DaemonClient {
     );
   }
 
-  /** @internal Native streaming responses bypass ACP translation. */
+  /** @internal Native streaming and multipart requests bypass ACP translation. */
   workspaceSessionRequest<T>(
     selector: string,
     path: string,
-    signal: AbortSignal | undefined,
+    opts: {
+      headers: Record<string, string>;
+      body?: FormData;
+      signal?: AbortSignal;
+    },
     consume: (response: Response) => Promise<T>,
   ): Promise<T> {
+    const method = opts.body === undefined ? 'GET' : 'POST';
     return this.fetchWithTimeout(
       `${this.baseUrl}/workspaces/${selector}${path}`,
-      {
-        method: 'GET',
-        headers: this.headers({ Accept: 'application/zip' }),
-        signal,
-      },
+      { ...opts, method, headers: this.headers(opts.headers) },
       async (response) => {
         if (!response.ok) {
           throw await this.failOnError(
             response,
-            'GET /workspaces/:workspace/session/:id/bundle',
+            method === 'GET'
+              ? 'GET /workspaces/:workspace/session/:id/bundle'
+              : 'POST /workspaces/:workspace/session-imports',
           );
         }
         return consume(response);
@@ -6789,8 +6792,14 @@ export class DaemonClient {
     return modelConfigRequests.updatePrimaryModelPrefs(this, patch);
   }
 
-  async modelConfigurations(): Promise<{ models: DaemonModelConfiguration[] }> {
-    return this.jsonRequest('/workspace/models', 'GET /workspace/models');
+  async modelConfigurations(scene?: 'video'): Promise<{
+    models: DaemonModelConfiguration[];
+    modelCatalogWarning?: string;
+  }> {
+    return this.jsonRequest(
+      scene === 'video' ? '/workspace/models?scene=video' : '/workspace/models',
+      'GET /workspace/models',
+    );
   }
 
   /** @internal */
@@ -9601,8 +9610,14 @@ export class WorkspaceDaemonClient extends WorkspaceSessionHistory {
     return this.get('/image-models', 'GET /workspaces/:workspace/image-models');
   }
 
-  modelConfigurations(): Promise<{ models: DaemonModelConfiguration[] }> {
-    return this.get('/models', 'GET /workspaces/:workspace/models');
+  modelConfigurations(scene?: 'video'): Promise<{
+    models: DaemonModelConfiguration[];
+    modelCatalogWarning?: string;
+  }> {
+    return this.get(
+      scene === 'video' ? '/models?scene=video' : '/models',
+      'GET /workspaces/:workspace/models',
+    );
   }
 
   updateModelConfiguration(

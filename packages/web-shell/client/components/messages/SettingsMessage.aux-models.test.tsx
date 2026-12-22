@@ -135,6 +135,53 @@ function renderModelPanel(
 }
 
 describe('SettingsMessage auxiliary models and reasoningEffort', () => {
+  it('groups media after other auxiliary models and keeps each scoped picker', () => {
+    const onSubDialog = vi.fn();
+    const container = renderModelPanel(
+      [
+        makeModelSetting('voiceModel', 'Voice Model', ''),
+        makeModelSetting('fastModel', 'Fast Model', ''),
+        makeModelSetting('imageModel', 'Image Model', ''),
+        makeModelSetting('compactionModel', 'Compaction Model', ''),
+        makeModelSetting('videoModel', 'Video Model', ''),
+      ],
+      {
+        initialScope: 'workspace',
+        modelManagementSectionProps: makeModelManagement(),
+        onSubDialog,
+      },
+    );
+    const fields = Array.from(
+      container.querySelectorAll<HTMLElement>(
+        '[data-slot="field"], [data-slot="field-separator"]',
+      ),
+    );
+    expect(
+      fields.map((field) =>
+        (
+          field.querySelector('[data-slot="field-label"] > span') ?? field
+        ).textContent?.trim(),
+      ),
+    ).toEqual([
+      'Fast Model',
+      'Compaction Model',
+      'Multimedia',
+      'Voice Model',
+      'Image Model',
+      'Video Model',
+    ]);
+    act(() => {
+      for (const field of fields) field.querySelector('button')?.click();
+    });
+    expect(onSubDialog.mock.calls).toEqual([
+      ['fastModel', 'workspace'],
+      ['compactionModel', 'workspace'],
+      ['voiceModel', 'workspace'],
+      ['imageModel', 'workspace'],
+      ['videoModel', 'workspace'],
+    ]);
+  });
+
   it('renders empty advisorModel and imageModel as Disabled while keeping empty compactionModel as Use main model', () => {
     const container = renderModelPanel([
       makeModelSetting('advisorModel', 'Advisor Model', '', {
