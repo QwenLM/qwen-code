@@ -287,8 +287,9 @@ describe('precompressed static asset negotiation', () => {
     expect(symFallback.headers['content-encoding']).toBeUndefined();
     expect(symFallback.text).toBe(jsText);
 
-    // In-root companion symlink must ALSO be rejected via lstat (isPathInside
-    // alone would allow it); pins the lstat.isSymbolicLink() check.
+    // In-root companion symlink must ALSO be rejected: lstat (not stat) sees
+    // the link, so the regular-file check rejects it even though realpath
+    // stays inside the root.
     await writeFile(
       path.join(directory, 'assets', 'inroot-sym-abc12345.js'),
       jsText,

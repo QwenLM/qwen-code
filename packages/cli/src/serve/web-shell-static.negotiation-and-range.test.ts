@@ -315,6 +315,52 @@ describe('web-shell-static RFC 9110 negotiation, bare /assets redirect, and Rang
     }
   });
 
+  it('ignores a matching weak ETag If-Range and keeps compressed negotiation with identity;q=0', async () => {
+    const expectedManaged = htmlText.replace(
+      /<\/head>/iu,
+      '<meta name="qwen-managed-app" content="true"></head>',
+    );
+    const expectedAsset = 'export const answer = 42;\n'.repeat(20);
+    await writeFile(
+      path.join(directory, 'assets', 'index-abc12345.js.br'),
+      brotliCompressSync(Buffer.from(expectedAsset)),
+    );
+
+    for (const [label, targetApp, targetPath, expected] of [
+      ['static', app, '/', htmlText],
+      ['managed', managedApp, '/', expectedManaged],
+      ['asset', app, '/assets/index-abc12345.js', expectedAsset],
+    ] as const) {
+      const identity = await rawHttpRequest(targetApp, 'GET', targetPath, {
+        'Accept-Encoding': 'identity',
+      });
+      const etag = String(identity.headers['etag']);
+      expect({ label, etag: etag.startsWith('W/') }).toEqual({
+        label,
+        etag: true,
+      });
+
+      const res = await rawHttpRequest(targetApp, 'GET', targetPath, {
+        'Accept-Encoding': 'br, identity;q=0',
+        Range: 'bytes=1-5',
+        'If-Range': etag,
+      });
+      expect({
+        label,
+        status: res.status,
+        ce: res.headers['content-encoding'],
+        contentRange: res.headers['content-range'],
+        body: brotliDecompressSync(res.body).toString('utf8'),
+      }).toEqual({
+        label,
+        status: 200,
+        ce: 'br',
+        contentRange: undefined,
+        body: expected,
+      });
+    }
+  });
+
   it('fails closed on empty and malformed If-Range values instead of letting send slice a range', async () => {
     const full = await rawHttpRequest(app, 'GET', '/assets/index-abc12345.js', {
       'Accept-Encoding': 'identity',
@@ -358,26 +404,27 @@ describe('web-shell-static RFC 9110 negotiation, bare /assets redirect, and Rang
     const assetLastModified = String(assetInitial.headers['last-modified']);
     expect(assetLastModified).toBeTruthy();
 
-    for (const [label, targetPath, expected, ifRangeDate] of [
-      ['asset', '/assets/index-abc12345.js', expectedAsset, assetLastModified],
-    ] as const) {
-      const res = await rawHttpRequest(app, 'GET', targetPath, {
+    const assetRes = await rawHttpRequest(
+      app,
+      'GET',
+      '/assets/index-abc12345.js',
+      {
         'Accept-Encoding': 'identity',
         Range: 'bytes=0-5',
-        'If-Range': ifRangeDate,
-      });
-      expect({
-        label,
-        status: res.status,
-        contentRange: res.headers['content-range'],
-        body: res.body.toString('utf8'),
-      }).toEqual({
-        label,
-        status: 200,
-        contentRange: undefined,
-        body: expected,
-      });
-    }
+        'If-Range': assetLastModified,
+      },
+    );
+    expect({
+      label: 'asset',
+      status: assetRes.status,
+      contentRange: assetRes.headers['content-range'],
+      body: assetRes.body.toString('utf8'),
+    }).toEqual({
+      label: 'asset',
+      status: 200,
+      contentRange: undefined,
+      body: expectedAsset,
+    });
 
     const indexInitial = await rawHttpRequest(app, 'GET', '/', {
       'Accept-Encoding': 'identity',

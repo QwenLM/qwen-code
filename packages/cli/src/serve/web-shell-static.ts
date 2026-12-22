@@ -307,9 +307,10 @@ async function sendNegotiatedStaticFile(
 
   if (res.headersSent || res.writableEnded) return;
   const negotiation = negotiateStaticEncoding(req.headers['accept-encoding']);
-  // Fail closed in parity with managed HTML: any If-Range (weak, strong
-  // mismatching, empty, or malformed) disables Range processing so the full
-  // negotiated representation is returned instead of slicing or answering 406.
+  // Fail closed in parity with managed HTML: any If-Range (weak or strong,
+  // matching or mismatching, HTTP-date, empty, or malformed) disables Range
+  // processing so the full negotiated representation is returned instead of
+  // slicing or answering 406.
   const hasRange = req.headers.range !== undefined;
   const ignoreIfRange = hasRange && req.headers['if-range'] !== undefined;
   const applyRange = hasRange && !ignoreIfRange;
