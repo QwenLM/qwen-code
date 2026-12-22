@@ -1,4 +1,4 @@
--- Managed Agent schema V9: per-session and per-turn reasoning effort selection,
+-- Managed Agent schema V10: per-session and per-turn reasoning effort selection,
 -- plus a non-secret capability flag for explicit Session model configurations
 -- that specify generation_config.reasoning_effort.
 

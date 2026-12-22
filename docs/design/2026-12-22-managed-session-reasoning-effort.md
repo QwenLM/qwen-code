@@ -98,8 +98,8 @@ Neither path can request a per-Session reasoning effort tier:
 
 ### 3. Persistence, Turn snapshots, and resume
 
-- Add incremental Flyway migration `V9__session_reasoning_effort.sql` (without
-  modifying shipped `V1`–`V8` migrations):
+- Add incremental Flyway migration `V10__session_reasoning_effort.sql` (without
+  modifying shipped `V1`–`V9` migrations):
   - `ma_session.reasoning_effort VARCHAR(16)` with check constraint tying a
     non-null canonical tier to `model_id IS NOT NULL AND model_revision >= 1`.
   - `ma_session.is_model_config_reasoning TINYINT UNSIGNED NOT NULL DEFAULT 0`
@@ -179,8 +179,8 @@ Neither path can request a per-Session reasoning effort tier:
   `modelSelection.reasoningEffort` ship together in the Hosted Harness, so one
   feature token cleanly fences older Harnesses on both paths while keeping
   omitted-effort traffic 100% backwards-compatible.
-- **Incremental `V9` migration and `is_model_config_reasoning` flag**:
-  Preserves shipped `V1`–`V8` Flyway immutability and lets `serves()` filter
+- **Incremental `V10` migration and `is_model_config_reasoning` flag**:
+  Preserves shipped `V1`–`V9` Flyway immutability and lets `serves()` filter
   older Harnesses in O(1) without decrypting `model_config_ciphertext`.
 
 ## Constraints and risks
