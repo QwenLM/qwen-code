@@ -365,6 +365,10 @@ export const CONDITIONAL_SERVE_FEATURES: ReadonlyMap<
     (toggles) => toggles.workspaceRuntimeAvailable === true,
   ],
   [
+    'workspace_skill_files',
+    (toggles) => toggles.workspaceRuntimeAvailable === true,
+  ],
+  [
     'workspace_local_open',
     (toggles) => toggles.localPathOpenAvailable === true,
   ],
@@ -484,6 +488,7 @@ const EXECUTION_SANDBOX_SUPPRESSED_FEATURES: ReadonlySet<ServeFeature> =
     'workspace_skills_config_runtime',
     'skill_archive_install',
     'skill_zip_file_source',
+    'workspace_skill_files',
   ]);
 
 function applyExecutionSandboxFeatureToggles(

@@ -673,7 +673,8 @@ describe('createServeApp', () => {
           feature === 'workspace_runtime' ||
           feature === 'workspace_skills_config_runtime' ||
           feature === 'skill_archive_install' ||
-          feature === 'skill_zip_file_source'
+          feature === 'skill_zip_file_source' ||
+          feature === 'workspace_skill_files'
         ) {
           expect(predicate({ workspaceRuntimeAvailable: true })).toBe(true);
           expect(predicate({ workspaceRuntimeAvailable: false })).toBe(false);

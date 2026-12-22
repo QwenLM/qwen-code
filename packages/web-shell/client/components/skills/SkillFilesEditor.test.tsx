@@ -1,0 +1,376 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+// @vitest-environment jsdom
+
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type {
+  DaemonSkillFileContent,
+  DaemonSkillFilesResult,
+  DaemonSkillSourceRefreshResult,
+  DaemonWorkspaceSkillStatus,
+} from '@qwen-code/sdk/daemon';
+import { I18nProvider } from '../../i18n';
+import { SkillCreateDialog } from './SkillCreateDialog';
+import { SkillFilesEditor } from './SkillFilesEditor';
+import { SkillRefreshDialog } from './SkillRefreshDialog';
+
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+
+let container: HTMLDivElement;
+let root: Root;
+
+function setInputValue(
+  element: HTMLInputElement | HTMLTextAreaElement,
+  value: string,
+): void {
+  const proto =
+    element instanceof HTMLTextAreaElement
+      ? HTMLTextAreaElement.prototype
+      : HTMLInputElement.prototype;
+  const descriptor = Object.getOwnPropertyDescriptor(proto, 'value');
+  descriptor?.set?.call(element, value);
+  element.dispatchEvent(new Event('input', { bubbles: true }));
+  element.dispatchEvent(new Event('change', { bubbles: true }));
+}
+
+function findButton(label: string, scope: ParentNode = document.body) {
+  return Array.from(scope.querySelectorAll('button')).find(
+    (button) => button.textContent?.trim() === label,
+  );
+}
+
+async function flush(): Promise<void> {
+  await act(async () => {
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+}
+
+beforeEach(() => {
+  container = document.createElement('div');
+  document.body.appendChild(container);
+  root = createRoot(container);
+});
+
+afterEach(async () => {
+  await act(async () => {
+    root.unmount();
+  });
+  container.remove();
+  vi.restoreAllMocks();
+});
+
+const writableSkill: DaemonWorkspaceSkillStatus = {
+  kind: 'skill',
+  status: 'ok',
+  name: 'demo-skill',
+  description: 'Demo',
+  level: 'project',
+  modelInvocable: true,
+};
+
+const bundledSkill: DaemonWorkspaceSkillStatus = {
+  kind: 'skill',
+  status: 'ok',
+  name: 'builtin-skill',
+  description: 'Builtin',
+  level: 'bundled',
+  modelInvocable: true,
+};
+
+describe('SkillFilesEditor', () => {
+  it('renders a read-only file tree and editor for bundled skills', async () => {
+    const listFiles = vi.fn().mockResolvedValue({
+      skillName: 'builtin-skill',
+      level: 'bundled',
+      writable: false,
+      files: [{ path: 'SKILL.md', size: 24 }],
+    } satisfies DaemonSkillFilesResult);
+    const readFile = vi.fn().mockResolvedValue({
+      skillName: 'builtin-skill',
+      path: 'SKILL.md',
+      content: '---\nname: builtin-skill\ndescription: Builtin\n---\n',
+      size: 48,
+      writable: false,
+    } satisfies DaemonSkillFileContent);
+
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <SkillFilesEditor
+            skill={bundledSkill}
+            refreshNonce={0}
+            listFiles={listFiles}
+            readFile={readFile}
+            writeFile={vi.fn()}
+            deleteFile={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+    await flush();
+
+    expect(container.textContent).toContain('Read-only');
+    expect(findButton('New file', container)).toBeUndefined();
+    expect(findButton('Save', container)).toBeUndefined();
+    const textarea = container.querySelector<HTMLTextAreaElement>(
+      '[data-testid="skill-file-editor-textarea"]',
+    );
+    expect(textarea).not.toBeNull();
+    expect(textarea!.readOnly).toBe(true);
+    expect(textarea!.value).toContain('builtin-skill');
+  });
+
+  it('edits, saves, guards unsaved switches, creates, and deletes companion files', async () => {
+    const listFiles = vi.fn().mockResolvedValue({
+      skillName: 'demo-skill',
+      level: 'project',
+      scope: 'workspace',
+      writable: true,
+      files: [
+        { path: 'SKILL.md', size: 50 },
+        { path: 'references/guide.md', size: 12 },
+      ],
+    } satisfies DaemonSkillFilesResult);
+    const readFile = vi
+      .fn()
+      .mockImplementation(async (_name: string, filePath: string) => ({
+        skillName: 'demo-skill',
+        path: filePath,
+        content:
+          filePath === 'SKILL.md'
+            ? '---\nname: demo-skill\ndescription: Demo\n---\n\nInitial\n'
+            : '# Guide\n',
+        size: 32,
+        writable: true,
+      }));
+    const writeFile = vi
+      .fn()
+      .mockImplementation(
+        async (_name: string, req: { path: string; content: string }) => ({
+          skillName: 'demo-skill',
+          scope: 'workspace' as const,
+          path: req.path,
+          size: req.content.length,
+          created: req.path === 'scripts/run.sh',
+        }),
+      );
+    const deleteFile = vi.fn().mockResolvedValue({
+      skillName: 'demo-skill',
+      scope: 'workspace' as const,
+      path: 'references/guide.md',
+      deleted: true as const,
+    });
+    const onDirtyChange = vi.fn();
+    const onManifestSaved = vi.fn();
+
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <SkillFilesEditor
+            skill={writableSkill}
+            refreshNonce={0}
+            listFiles={listFiles}
+            readFile={readFile}
+            writeFile={writeFile}
+            deleteFile={deleteFile}
+            onDirtyChange={onDirtyChange}
+            onManifestSaved={onManifestSaved}
+          />
+        </I18nProvider>,
+      );
+    });
+    await flush();
+
+    // Edit SKILL.md -> becomes dirty
+    const textarea = container.querySelector<HTMLTextAreaElement>(
+      '[data-testid="skill-file-editor-textarea"]',
+    )!;
+    await act(async () => {
+      setInputValue(
+        textarea,
+        '---\nname: demo-skill\ndescription: Demo\n---\n\nEdited\n',
+      );
+    });
+    expect(onDirtyChange).toHaveBeenLastCalledWith(true);
+
+    // Switching files while dirty triggers confirmation dialog
+    const guideBtn = container.querySelector<HTMLButtonElement>(
+      '[data-skill-file-path="references/guide.md"]',
+    )!;
+    await act(async () => {
+      guideBtn.click();
+    });
+    expect(document.body.textContent).toContain('Discard unsaved changes?');
+    await act(async () => {
+      findButton('Keep editing')!.click();
+    });
+    expect(readFile).toHaveBeenCalledTimes(1);
+
+    // Save SKILL.md
+    await act(async () => {
+      findButton('Save', container)!.click();
+    });
+    await flush();
+    expect(writeFile).toHaveBeenCalledWith('demo-skill', {
+      scope: 'workspace',
+      path: 'SKILL.md',
+      content: '---\nname: demo-skill\ndescription: Demo\n---\n\nEdited\n',
+    });
+    expect(onManifestSaved).toHaveBeenCalledTimes(1);
+    expect(onDirtyChange).toHaveBeenLastCalledWith(false);
+
+    // Create a new companion file (invalid path rejected first)
+    await act(async () => {
+      findButton('New file', container)!.click();
+    });
+    const newInput = container.querySelector<HTMLInputElement>(
+      'input[aria-label="New file"]',
+    )!;
+    await act(async () => {
+      setInputValue(newInput, '../escape.md');
+    });
+    await act(async () => {
+      findButton('Add', container)!.click();
+    });
+    expect(container.textContent).toContain('relative file path');
+
+    await act(async () => {
+      setInputValue(newInput, 'scripts/run.sh');
+    });
+    await act(async () => {
+      findButton('Add', container)!.click();
+    });
+    await flush();
+    expect(writeFile).toHaveBeenLastCalledWith('demo-skill', {
+      scope: 'workspace',
+      path: 'scripts/run.sh',
+      content: '',
+    });
+
+    // Delete companion file with confirmation dialog
+    const deleteGuideBtn = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Delete file: references/guide.md"]',
+    )!;
+    await act(async () => {
+      deleteGuideBtn.click();
+    });
+    expect(document.body.textContent).toContain('Delete file?');
+    const confirmDelete = Array.from(document.body.querySelectorAll('button'))
+      .filter((btn) => btn.textContent?.trim() === 'Delete file')
+      .at(-1)!;
+    await act(async () => {
+      confirmDelete.click();
+    });
+    await flush();
+    expect(deleteFile).toHaveBeenCalledWith(
+      'demo-skill',
+      'references/guide.md',
+      'workspace',
+    );
+  });
+});
+
+describe('SkillCreateDialog & SkillRefreshDialog', () => {
+  it('validates inputs and creates a new skill via SkillCreateDialog', async () => {
+    const onCreate = vi.fn().mockResolvedValue({
+      skillName: 'code-audit',
+      scope: 'workspace',
+    });
+    const onOpenChange = vi.fn();
+
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <SkillCreateDialog
+            open
+            onOpenChange={onOpenChange}
+            onCreate={onCreate}
+          />
+        </I18nProvider>,
+      );
+    });
+
+    const submit = findButton('Create skill')!;
+    await act(async () => {
+      submit.click();
+    });
+    expect(document.body.textContent).toContain('Enter the skill name.');
+
+    const inputs = document.body.querySelectorAll('input');
+    await act(async () => {
+      setInputValue(inputs[0]!, 'code-audit');
+      setInputValue(inputs[1]!, 'Audits code for bugs');
+    });
+    await act(async () => {
+      submit.click();
+    });
+    await flush();
+
+    expect(onCreate).toHaveBeenCalledWith({
+      name: 'code-audit',
+      description: 'Audits code for bugs',
+      scope: 'workspace',
+    });
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+  });
+
+  it('shows unsaved warning and displays diff summary in SkillRefreshDialog', async () => {
+    const refreshResult: DaemonSkillSourceRefreshResult = {
+      skillName: 'remote-skill',
+      scope: 'workspace',
+      source: {
+        type: 'github',
+        url: 'https://github.com/org/repo/blob/main/skills/remote/SKILL.md',
+        installedAt: '2026-12-20T00:00:00.000Z',
+        refreshedAt: '2026-12-22T01:00:00.000Z',
+      },
+      changes: {
+        added: ['scripts/new.sh'],
+        updated: ['SKILL.md'],
+        removed: ['old.md'],
+        unchanged: 2,
+      },
+    };
+    const onRefresh = vi.fn().mockResolvedValue(refreshResult);
+
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <SkillRefreshDialog
+            open
+            onOpenChange={vi.fn()}
+            skillName="remote-skill"
+            source={{
+              type: 'github',
+              url: 'https://github.com/org/repo/blob/main/skills/remote/SKILL.md',
+              installedAt: '2026-12-20T00:00:00.000Z',
+            }}
+            hasUnsavedChanges
+            onRefresh={onRefresh}
+          />
+        </I18nProvider>,
+      );
+    });
+
+    expect(document.body.textContent).toContain('unsaved edits');
+    await act(async () => {
+      findButton('Refresh now')!.click();
+    });
+    await flush();
+
+    expect(onRefresh).toHaveBeenCalledTimes(1);
+    expect(document.body.textContent).toContain(
+      '1 added, 1 updated, 1 removed, 2 unchanged',
+    );
+    expect(document.body.textContent).toContain('+ scripts/new.sh');
+    expect(document.body.textContent).toContain('~ SKILL.md');
+    expect(document.body.textContent).toContain('- old.md');
+  });
+});

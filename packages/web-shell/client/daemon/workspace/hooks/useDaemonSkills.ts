@@ -7,6 +7,9 @@
 import { useDaemonAvailability } from '../../availability-context.js';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type {
+  DaemonSkillCreateRequest,
+  DaemonSkillFileWriteRequest,
+  DaemonSkillFilesReadOptions,
   DaemonSkillInstallRequest,
   DaemonSkillArchiveInstallRequest,
   DaemonSkillScope,
@@ -229,6 +232,87 @@ export function useDaemonSkills(options: DaemonSkillsOptions = {}) {
     : undefined;
   useWorkspaceEventReload(version, reloadConfig, config.data !== undefined);
   useWorkspaceEventReload(version, reloadRuntime, runtime.data !== undefined);
+  const skillFilesAvailable =
+    capabilities?.features.includes('workspace_skill_files') === true;
+  const resolveSkillFilesReadClient = useCallback(() => {
+    if (!skillFilesAvailable) {
+      throw new Error('Skill file management is unavailable.');
+    }
+    if (workspaceClient) {
+      return workspaceClient.workspaceConfigSkillFiles();
+    }
+    if (requestedWorkspaceCwd !== undefined) {
+      throw new Error('Workspace is unavailable.');
+    }
+    return client.workspaceConfigSkillFiles();
+  }, [client, requestedWorkspaceCwd, skillFilesAvailable, workspaceClient]);
+  const resolveSkillFilesWriteClient = useCallback(
+    (scope: DaemonSkillScope) => {
+      if (!skillFilesAvailable) {
+        throw new Error('Skill file management is unavailable.');
+      }
+      if (scope === 'global') {
+        return client.workspaceConfigSkillFiles();
+      }
+      if (!workspaceClient) {
+        throw new Error('Workspace is unavailable.');
+      }
+      return workspaceClient.workspaceConfigSkillFiles();
+    },
+    [client, skillFilesAvailable, workspaceClient],
+  );
+  const listFiles = useCallback(
+    (skillName: string, opts?: DaemonSkillFilesReadOptions) =>
+      resolveSkillFilesReadClient().listFiles(skillName, opts),
+    [resolveSkillFilesReadClient],
+  );
+  const readFile = useCallback(
+    (skillName: string, filePath: string, opts?: DaemonSkillFilesReadOptions) =>
+      resolveSkillFilesReadClient().readFile(skillName, filePath, opts),
+    [resolveSkillFilesReadClient],
+  );
+  const create = useCallback(
+    async (request: DaemonSkillCreateRequest) => {
+      const result = await resolveSkillFilesWriteClient(request.scope).create(
+        request,
+      );
+      await ensureRuntime();
+      return result;
+    },
+    [ensureRuntime, resolveSkillFilesWriteClient],
+  );
+  const writeFile = useCallback(
+    async (skillName: string, request: DaemonSkillFileWriteRequest) => {
+      const result = await resolveSkillFilesWriteClient(
+        request.scope,
+      ).writeFile(skillName, request);
+      await ensureRuntime();
+      return result;
+    },
+    [ensureRuntime, resolveSkillFilesWriteClient],
+  );
+  const deleteFile = useCallback(
+    async (skillName: string, filePath: string, scope: DaemonSkillScope) => {
+      const result = await resolveSkillFilesWriteClient(scope).deleteFile(
+        skillName,
+        filePath,
+        scope,
+      );
+      await ensureRuntime();
+      return result;
+    },
+    [ensureRuntime, resolveSkillFilesWriteClient],
+  );
+  const refreshFromSource = useCallback(
+    async (skillName: string, scope: DaemonSkillScope) => {
+      const result = await resolveSkillFilesWriteClient(
+        scope,
+      ).refreshFromSource(skillName, scope);
+      await ensureRuntime();
+      return result;
+    },
+    [ensureRuntime, resolveSkillFilesWriteClient],
+  );
   return {
     data: config.data ?? runtime.data,
     status: config.data ?? runtime.data,
@@ -325,5 +409,11 @@ export function useDaemonSkills(options: DaemonSkillsOptions = {}) {
       await ensureRuntime();
       return result;
     },
+    listFiles,
+    readFile,
+    create,
+    writeFile,
+    deleteFile,
+    refreshFromSource,
   };
 }

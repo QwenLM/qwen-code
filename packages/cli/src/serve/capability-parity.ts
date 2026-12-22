@@ -434,6 +434,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   skill_zip_file_source: NO_MANAGED_EQUIVALENT(
     'no Managed daemon-local Skill ZIP source or receipt route',
   ),
+  workspace_skill_files: NO_MANAGED_EQUIVALENT(
+    'no Managed inline Skill file editor, creation, or source refresh route',
+  ),
   web_shell_brand: {
     standing: 'managed',
     evidence: 'docs:packages/web-shell/README.md',

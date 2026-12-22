@@ -1,4 +1,5 @@
 import {
+  useCallback,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -10,6 +11,7 @@ import {
   AlertCircleIcon,
   ArrowLeftIcon,
   EllipsisVerticalIcon,
+  FilePlus2Icon,
   PlayIcon,
   PlusIcon,
   RefreshCwIcon,
@@ -23,7 +25,13 @@ import {
   type DaemonWorkspaceSkillStatus,
 } from '@qwen-code/web-shell/daemon-react-sdk';
 import { useI18n } from '../../i18n';
-import type { DaemonSkillMutationResult } from '@qwen-code/sdk/daemon';
+import type {
+  DaemonSkillCreateRequest,
+  DaemonSkillMutationResult,
+  DaemonSkillScope,
+  DaemonSkillSourceMetadata,
+  DaemonSkillSourceRefreshResult,
+} from '@qwen-code/sdk/daemon';
 import {
   filterSkills,
   preserveSkillSelection,
@@ -85,7 +93,10 @@ import {
   TooltipTrigger,
 } from '../ui/tooltip';
 import type { EmbeddedManagerPage } from '../plugins/manager-page';
+import { SkillCreateDialog } from './SkillCreateDialog';
+import { SkillFilesEditor } from './SkillFilesEditor';
 import { SkillInstallDialog } from './SkillInstallDialog';
+import { SkillRefreshDialog } from './SkillRefreshDialog';
 import styles from './SkillsManagerPage.module.css';
 
 interface SkillsManagerPageProps {
@@ -190,6 +201,12 @@ export function SkillsManagerPage({
     installArchive,
     lookupInstallAttempt,
     remove,
+    listFiles,
+    readFile,
+    create,
+    writeFile,
+    deleteFile,
+    refreshFromSource,
   } = useSkills({ autoLoad: true, workspaceCwd });
   const canToggleSkills =
     workspace.capabilities?.features.includes(
@@ -198,6 +215,8 @@ export function SkillsManagerPage({
   const canManageSkills =
     workspace.capabilities?.features.includes('workspace_skill_manage') ===
     true;
+  const canEditSkillFiles =
+    workspace.capabilities?.features.includes('workspace_skill_files') === true;
   const [query, setQuery] = useState('');
   const [levelFilter, setLevelFilter] = useState<SkillLevelFilter>('all');
   const [statusFilter, setStatusFilter] =
@@ -205,7 +224,20 @@ export function SkillsManagerPage({
   const [selectedName, setSelectedName] = useState<string | null>(null);
   const [busySkill, setBusySkill] = useState<string | null>(null);
   const [installOpen, setInstallOpen] = useState(false);
+  const [createOpen, setCreateOpen] = useState(false);
+  const [refreshOpen, setRefreshOpen] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
+  const [editorDirty, setEditorDirty] = useState(false);
+  const [editorRefreshNonce, setEditorRefreshNonce] = useState(0);
+  const [skillSourceInfo, setSkillSourceInfo] = useState<{
+    writable: boolean;
+    scope?: DaemonSkillScope;
+    source?: DaemonSkillSourceMetadata;
+  } | null>(null);
+  const [pendingLeaveAction, setPendingLeaveAction] = useState<
+    'list' | 'close' | 'embedded-back' | null
+  >(null);
+  const pendingCreatedSkillRef = useRef<string | null>(null);
   const [listNotice, setListNotice] = useState<string | null>(null);
   const [installWarning, setInstallWarning] = useState<string | null>(null);
   const [notice, setNotice] = useState<{
@@ -232,6 +264,12 @@ export function SkillsManagerPage({
     setBusySkill(null);
     setListNotice(null);
     setInstallWarning(null);
+    setEditorDirty(false);
+    setSkillSourceInfo(null);
+    setCreateOpen(false);
+    setRefreshOpen(false);
+    setPendingLeaveAction(null);
+    pendingCreatedSkillRef.current = null;
     return () => {
       archiveScope.active = false;
       toggleScopeEpoch.current += 1;
@@ -262,12 +300,43 @@ export function SkillsManagerPage({
   ];
 
   useEffect(() => {
+    const pendingCreated = pendingCreatedSkillRef.current;
+    if (
+      pendingCreated &&
+      displayedSkills.some((skill) => skill.name === pendingCreated)
+    ) {
+      pendingCreatedSkillRef.current = null;
+      setSelectedName(pendingCreated);
+      return;
+    }
     setSelectedName((name) => preserveSkillSelection(name, displayedSkills));
   }, [displayedSkills]);
 
   useEffect(() => {
+    setSkillSourceInfo(null);
+    setRefreshOpen(false);
+    setEditorDirty(false);
+    setPendingLeaveAction(null);
+  }, [selectedSkill?.name, selectedSkill?.level]);
+
+  useEffect(() => {
     void ensureRuntime();
   }, [ensureRuntime]);
+
+  const handleSourceLoaded = useCallback(
+    (info: {
+      writable: boolean;
+      scope?: DaemonSkillScope;
+      source?: DaemonSkillSourceMetadata;
+    }) => {
+      setSkillSourceInfo(info);
+    },
+    [],
+  );
+
+  const handleManifestSaved = useCallback(() => {
+    void reloadConfig().catch(() => undefined);
+  }, [reloadConfig]);
 
   useEffect(() => {
     embedded?.onDetailChange(Boolean(selectedSkill));
@@ -326,6 +395,38 @@ export function SkillsManagerPage({
     await reloadConfig().catch(() => undefined);
   }
 
+  async function createSkill(
+    request: DaemonSkillCreateRequest,
+  ): Promise<DaemonSkillMutationResult> {
+    setListNotice(null);
+    setInstallWarning(null);
+    const result = await create(request);
+    pendingCreatedSkillRef.current = result.skillName;
+    setListNotice(t('skills.create.succeeded', { name: result.skillName }));
+    const refreshed = await reloadConfig().catch(() => undefined);
+    if (refreshed?.skills.some((skill) => skill.name === result.skillName)) {
+      pendingCreatedSkillRef.current = null;
+      setSelectedName(result.skillName);
+    }
+    return result;
+  }
+
+  async function refreshSelectedSkillFromSource(): Promise<DaemonSkillSourceRefreshResult> {
+    if (!selectedSkill || !skillSourceInfo?.scope) {
+      throw new Error(t('skills.refresh.failed'));
+    }
+    const result = await refreshFromSource(
+      selectedSkill.name,
+      skillSourceInfo.scope,
+    );
+    setSkillSourceInfo((prev) =>
+      prev ? { ...prev, source: result.source } : prev,
+    );
+    setEditorRefreshNonce((value) => value + 1);
+    void reloadConfig().catch(() => undefined);
+    return result;
+  }
+
   async function completeArchiveInstall(
     result: DaemonSkillMutationResult,
   ): Promise<void> {
@@ -377,6 +478,26 @@ export function SkillsManagerPage({
     void reload();
   }
 
+  function requestNavigation(action: 'list' | 'close' | 'embedded-back'): void {
+    if (selectedSkill && editorDirty) {
+      setPendingLeaveAction(action);
+      return;
+    }
+    executeNavigation(action);
+  }
+
+  function executeNavigation(action: 'list' | 'close' | 'embedded-back'): void {
+    setEditorDirty(false);
+    if (action === 'list') {
+      returnToList();
+      embedded?.onDetailChange(false);
+    } else if (action === 'close') {
+      onClose();
+    } else if (action === 'embedded-back') {
+      embedded?.onBack?.();
+    }
+  }
+
   const toggleNotice =
     notice && (!selectedSkill || notice.skillName === selectedSkill.name) ? (
       <ManagementNotice
@@ -396,7 +517,7 @@ export function SkillsManagerPage({
           <Button
             variant="ghost"
             size="icon"
-            onClick={onClose}
+            onClick={() => requestNavigation('close')}
             aria-label={t('common.back')}
           >
             <ArrowLeftIcon className="rtl:-scale-x-100" />
@@ -405,7 +526,7 @@ export function SkillsManagerPage({
         <BreadcrumbItem>
           {selectedSkill ? (
             <BreadcrumbLink asChild>
-              <button type="button" onClick={returnToList}>
+              <button type="button" onClick={() => requestNavigation('list')}>
                 {t('skills.title')}
               </button>
             </BreadcrumbLink>
@@ -432,7 +553,7 @@ export function SkillsManagerPage({
                 <Button
                   variant="ghost"
                   size="icon"
-                  onClick={embedded.onBack}
+                  onClick={() => requestNavigation('embedded-back')}
                   aria-label={t('common.back')}
                 >
                   <ArrowLeftIcon className="rtl:-scale-x-100" />
@@ -441,13 +562,7 @@ export function SkillsManagerPage({
             ) : null}
             <BreadcrumbItem>
               <BreadcrumbLink asChild>
-                <button
-                  type="button"
-                  onClick={() => {
-                    returnToList();
-                    embedded.onDetailChange(false);
-                  }}
-                >
+                <button type="button" onClick={() => requestNavigation('list')}>
                   {t('skills.title')}
                 </button>
               </BreadcrumbLink>
@@ -495,6 +610,18 @@ export function SkillsManagerPage({
                 ) : null}
               </div>
             </div>
+            {canEditSkillFiles &&
+            skillSourceInfo?.writable &&
+            skillSourceInfo.source?.type === 'github' ? (
+              <Button
+                variant="outline"
+                disabled={busySkill !== null}
+                onClick={() => setRefreshOpen(true)}
+              >
+                <RefreshCwIcon data-icon="inline-start" />
+                {t('skills.refresh.action')}
+              </Button>
+            ) : null}
             <Button
               disabled={
                 selectedSkill.status === 'disabled' || !targetsActiveWorkspace
@@ -615,6 +742,66 @@ export function SkillsManagerPage({
               ) : null}
             </CardContent>
           </Card>
+
+          {canEditSkillFiles ? (
+            <SkillFilesEditor
+              skill={selectedSkill}
+              refreshNonce={editorRefreshNonce}
+              listFiles={listFiles}
+              readFile={readFile}
+              writeFile={writeFile}
+              deleteFile={deleteFile}
+              onSourceLoaded={handleSourceLoaded}
+              onDirtyChange={setEditorDirty}
+              onManifestSaved={handleManifestSaved}
+            />
+          ) : null}
+
+          {skillSourceInfo?.writable &&
+          skillSourceInfo.source?.type === 'github' ? (
+            <SkillRefreshDialog
+              open={refreshOpen}
+              onOpenChange={setRefreshOpen}
+              skillName={selectedSkill.name}
+              source={skillSourceInfo.source}
+              hasUnsavedChanges={editorDirty}
+              onRefresh={refreshSelectedSkillFromSource}
+            />
+          ) : null}
+
+          <AlertDialog
+            open={pendingLeaveAction !== null}
+            onOpenChange={(open) => {
+              if (!open) setPendingLeaveAction(null);
+            }}
+          >
+            <AlertDialogContent>
+              <AlertDialogHeader>
+                <AlertDialogTitle>
+                  {t('skills.files.unsavedTitle')}
+                </AlertDialogTitle>
+                <AlertDialogDescription>
+                  {t('skills.files.unsavedDescription')}
+                </AlertDialogDescription>
+              </AlertDialogHeader>
+              <AlertDialogFooter>
+                <AlertDialogCancel>
+                  {t('skills.files.unsavedStay')}
+                </AlertDialogCancel>
+                <AlertDialogAction
+                  variant="destructive"
+                  onClick={() => {
+                    const action = pendingLeaveAction;
+                    setPendingLeaveAction(null);
+                    if (action) executeNavigation(action);
+                  }}
+                >
+                  {t('skills.files.unsavedDiscard')}
+                </AlertDialogAction>
+              </AlertDialogFooter>
+            </AlertDialogContent>
+          </AlertDialog>
+
           <AlertDialog
             open={deleteOpen}
             onOpenChange={(open) => {
@@ -684,6 +871,12 @@ export function SkillsManagerPage({
               )}
               {t('common.refresh')}
             </Button>
+            {canManageSkills && canEditSkillFiles ? (
+              <Button variant="outline" onClick={() => setCreateOpen(true)}>
+                <FilePlus2Icon data-icon="inline-start" />
+                {t('skills.create.action')}
+              </Button>
+            ) : null}
             {canManageSkills ? (
               <Button onClick={() => setInstallOpen(true)}>
                 <PlusIcon data-icon="inline-start" />
@@ -861,6 +1054,11 @@ export function SkillsManagerPage({
           </Empty>
         )}
       </div>
+      <SkillCreateDialog
+        open={createOpen}
+        onOpenChange={setCreateOpen}
+        onCreate={createSkill}
+      />
       <SkillInstallDialog
         open={installOpen}
         onOpenChange={setInstallOpen}

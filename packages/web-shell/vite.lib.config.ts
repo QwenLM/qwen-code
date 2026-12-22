@@ -570,6 +570,10 @@ export const TRANSCRIPT_STUBS = new Map(
       './client/components/dialogs/workspace-prs-s4-messages.transcript-stub.ts',
     ],
     [
+      './client/components/skills/skill-editor-messages.ts',
+      './client/components/skills/skill-editor-messages.transcript-stub.ts',
+    ],
+    [
       './client/components/pr-panel/pr-panel-messages.ts',
       './client/components/pr-panel/pr-panel-messages.transcript-stub.ts',
     ],
