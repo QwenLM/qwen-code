@@ -78,6 +78,26 @@ export interface DaemonTransportSubscribeOptions {
    * `0` or `undefined` = no connect timeout.
    */
   connectTimeoutMs?: number;
+  /**
+   * Read-idle watchdog threshold in ms for SSE streams. When zero bytes
+   * (including `: heartbeat` comments) arrive within this window, the
+   * transport cancels the stalled reader and throws
+   * `DaemonSseIdleTimeoutError`. Pass `0` to disable; omitted uses the
+   * transport default (`DEFAULT_SSE_READ_IDLE_TIMEOUT_MS`, 45s).
+   */
+  sseReadIdleTimeoutMs?: number;
+  /**
+   * Invoked whenever non-empty bytes arrive on the underlying event stream
+   * (including `: heartbeat` comments).
+   */
+  onActivity?: () => void;
+  /**
+   * Minimum wire-activity timestamp (epoch ms) required for a shared
+   * multiplexed SSE connection to be reused. If the current physical mux
+   * stream has not received bytes at or after this timestamp, the multiplexer
+   * aborts it and opens one fresh shared stream for reconnecting subscribers.
+   */
+  minStreamActivityAt?: number;
 }
 
 /** Transport type discriminant. */

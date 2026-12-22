@@ -15,10 +15,79 @@ import {
   flush,
   deferred,
 } from './test/app-fixture';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
 
 describe('App Welcome optimistic user message', () => {
+  it('clears the welcome composer before createSession resolves while showing the optimistic bubble', async () => {
+    mockConnection.sessionId = undefined;
+    const createGate = deferred<{ sessionId: string }>();
+    mockSessionActions.createSession.mockImplementationOnce(
+      () => createGate.promise,
+    );
+    renderApp();
+    await flush();
+    testState.prompt = 'hello before create';
+    const commit = vi.fn(() => {
+      testState.prompt = '';
+    });
+
+    act(() => {
+      testState.latestChatEditorProps?.onSubmit(
+        'hello before create',
+        undefined,
+        undefined,
+        commit,
+      );
+    });
+    await flush();
+
+    expect(
+      (testState.latestMessageListProps?.messages ?? []).some(
+        (m) => m.role === 'user' && m.content === 'hello before create',
+      ),
+    ).toBe(true);
+    expect(commit).toHaveBeenCalledOnce();
+    expect(testState.prompt).toBe('');
+
+    await act(async () => {
+      createGate.resolve({ sessionId: 'session-created' });
+      await flush();
+    });
+  });
+
+  it('restores the welcome draft when createSession fails after the optimistic commit', async () => {
+    mockConnection.sessionId = undefined;
+    const createGate = deferred<{ sessionId: string }>();
+    mockSessionActions.createSession.mockImplementationOnce(
+      () => createGate.promise,
+    );
+    renderApp();
+    await flush();
+    const commit = vi.fn(() => {
+      testState.prompt = '';
+    });
+
+    act(() => {
+      testState.latestChatEditorProps?.onSubmit(
+        'hello restored',
+        undefined,
+        undefined,
+        commit,
+      );
+    });
+    await flush();
+    expect(commit).toHaveBeenCalledOnce();
+    expect(testState.prompt).toBe('');
+
+    await act(async () => {
+      createGate.reject(new Error('create failed'));
+      await flush();
+    });
+
+    expect(testState.prompt).toBe('hello restored');
+  });
+
   it('renders an optimistic user bubble before createSession resolves and clears it on failure', async () => {
     mockConnection.sessionId = undefined;
     const createGate = deferred<{ sessionId: string }>();

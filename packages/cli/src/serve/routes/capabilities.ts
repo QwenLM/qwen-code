@@ -9,6 +9,8 @@ import { lstatSync } from 'node:fs';
 import { constants as zlibConstants, gzipSync } from 'node:zlib';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import type { Application } from 'express';
+import { bundleLimits } from '../session-portability/bundle.js';
+import { getShellConfiguration } from '@qwen-code/qwen-code-core/utils/shell-utils.js';
 import type { AcpSessionBridge } from '../acp-session-bridge.js';
 import {
   getServeProtocolVersions,
@@ -35,9 +37,10 @@ import {
   type ServeOptions,
 } from '../types.js';
 import { MAX_SESSION_LIVE_STATE_BATCH_WORKSPACES } from '../workspace-route-runtime.js';
-import type {
-  WorkspaceRegistry,
-  WorkspaceRuntime,
+import {
+  canSearchSessionReferences,
+  type WorkspaceRegistry,
+  type WorkspaceRuntime,
 } from '../workspace-registry.js';
 
 interface RegisterCapabilitiesRoutesDeps {
@@ -55,7 +58,9 @@ interface RegisterCapabilitiesRoutesDeps {
   sessionRestoreTimeoutMs: number;
   languageCodes: string[];
   daemonEnv: Readonly<NodeJS.ProcessEnv>;
-  agentCollaborationEnabledFor?: (workspaceCwd: string) => boolean;
+  agentCollaborationEnabledFor?: ((workspaceCwd: string) => boolean) & {
+    forPass?: () => (workspaceCwd: string) => boolean;
+  };
   hostedHarness?: HostedHarnessCapabilities;
 }
 
@@ -124,6 +129,11 @@ export function registerCapabilitiesRoutes(
     );
     const permissionPolicy =
       activePrimary?.bridge.permissionPolicy ?? deps.permissionPolicy;
+    const agentCollaborationEnabledFor =
+      agentCollaborationFeature && deps.agentCollaborationEnabledFor
+        ? (deps.agentCollaborationEnabledFor.forPass?.() ??
+          deps.agentCollaborationEnabledFor)
+        : undefined;
     const workspaceSnapshots = entries.map((entry) => {
       const activeRuntime =
         entry.state === 'active' ? entry.current?.runtime : undefined;
@@ -133,9 +143,10 @@ export function registerCapabilitiesRoutes(
         ssh: entry.current?.runtime.routeFileSystemFactory.sshWorkspace,
         trusted,
         workspaceGeneration: activeRuntime?.generationGuard?.id,
+        crossWorkspaceSessionReferences: canSearchSessionReferences(entry),
         agentCollaborationEnabled: agentCollaborationFeature
           ? trusted &&
-            deps.agentCollaborationEnabledFor?.(entry.workspaceCwd) === true
+            agentCollaborationEnabledFor?.(entry.workspaceCwd) === true
           : undefined,
         workflowsEnabled: workflowsEnabledForRuntime(
           activeRuntime,
@@ -148,6 +159,7 @@ export function registerCapabilitiesRoutes(
       };
     });
 
+    const shell = getShellConfiguration().shell;
     let firstTaskAvailable = false;
     if (
       checkFirstTask &&
@@ -174,6 +186,7 @@ export function registerCapabilitiesRoutes(
       deps.workspaceRegistry.revision ?? null,
       features,
       permissionPolicy ?? null,
+      shell,
       workspaceSnapshots.map((snapshot) => [
         snapshot.entry.workspaceId,
         snapshot.entry.workspaceCwd,
@@ -182,6 +195,7 @@ export function registerCapabilitiesRoutes(
         snapshot.entry.primary,
         snapshot.trusted,
         snapshot.workspaceGeneration ?? null,
+        snapshot.crossWorkspaceSessionReferences,
         snapshot.agentCollaborationEnabled ?? null,
         snapshot.workflowsEnabled,
         runtimeRemoval ? snapshot.entry.removable : null,
@@ -199,6 +213,7 @@ export function registerCapabilitiesRoutes(
         ...(deps.qwenCodeVersion
           ? { qwenCodeVersion: deps.qwenCodeVersion }
           : {}),
+        shell,
         mode: deps.mode,
         features,
         sessionLiveStatePollIntervalMs,
@@ -214,6 +229,9 @@ export function registerCapabilitiesRoutes(
           permission: permissionPolicy,
         },
         limits: {
+          ...(features.includes('workspace_session_bundle_export_v1')
+            ? bundleLimits
+            : {}),
           maxRegisteredWorkspaces: deps.maxRegisteredWorkspaces,
           ...(deps.maxChannelControlWorkspaces !== undefined
             ? { maxChannelControlWorkspaces: deps.maxChannelControlWorkspaces }
@@ -265,6 +283,9 @@ export function registerCapabilitiesRoutes(
           trusted: snapshot.trusted,
           ...(snapshot.workspaceGeneration
             ? { workspaceGeneration: snapshot.workspaceGeneration }
+            : {}),
+          ...(snapshot.crossWorkspaceSessionReferences
+            ? { crossWorkspaceSessionReferences: true }
             : {}),
           ...(snapshot.agentCollaborationEnabled !== undefined
             ? { agentCollaborationEnabled: snapshot.agentCollaborationEnabled }

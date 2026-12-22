@@ -49,6 +49,7 @@
  * for retry like a restart failure.
  */
 
+import { aotBundleDir } from '@qwen-code/qwen-code-core/utils/bundlePaths.js';
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import { getErrorMessage } from '@qwen-code/qwen-code-core/utils/errors.js';
@@ -631,7 +632,13 @@ export function buildSessionSendServer(
   // not need it.
   return {
     command: process.execPath,
-    args: [...execArgv, cliEntry, 'agents', 'session-send-mcp', '--url', url],
+    args: [
+      ...(aotBundleDir() ? [] : [...execArgv, cliEntry]),
+      'agents',
+      'session-send-mcp',
+      '--url',
+      url,
+    ],
     env: { QWEN_SESSION_SEND_TOKEN: token },
   };
 }

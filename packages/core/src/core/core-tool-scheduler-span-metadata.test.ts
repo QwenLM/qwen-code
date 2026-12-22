@@ -548,6 +548,113 @@ describe('CoreToolScheduler tool span correlation and metadata', () => {
     },
   );
 
+  it.each([
+    [
+      'an approval',
+      ToolConfirmationOutcome.ProceedOnce,
+      undefined,
+      'proceed_once',
+      'user',
+    ],
+    ['a refusal', ToolConfirmationOutcome.Cancel, undefined, 'cancel', 'user'],
+    [
+      'an expired request',
+      ToolConfirmationOutcome.Cancel,
+      'expired',
+      'expired',
+      'system',
+    ],
+    [
+      'a withdrawn request',
+      ToolConfirmationOutcome.Cancel,
+      'aborted',
+      'aborted',
+      'system',
+    ],
+    [
+      'a failed request',
+      ToolConfirmationOutcome.Cancel,
+      'error',
+      'error',
+      'system',
+    ],
+  ] as const)(
+    'records %s from a host that answers confirmations itself',
+    async (_answer, outcome, cancelReason, decision, source) => {
+      const tool = new MockTool({
+        name: 'host_confirm_tool',
+        getDefaultPermission: async () => 'ask',
+        getConfirmationDetails: vi.fn().mockResolvedValue({
+          type: 'info',
+          title: 'Confirm',
+          prompt: 'Allow?',
+          onConfirm: vi.fn().mockResolvedValue(undefined),
+        }),
+        execute: vi.fn().mockResolvedValue({
+          llmContent: 'done',
+          returnDisplay: 'done',
+        }),
+      });
+      const controller = new AbortController();
+      let answered = false;
+      let finishBatch!: () => void;
+      const done = new Promise<void>((resolve) => {
+        finishBatch = resolve;
+      });
+      const scheduler = new CoreToolScheduler({
+        config: createSchedulerConfig({
+          tools: new Map([[tool.name, tool]]),
+          approvalMode: ApprovalMode.DEFAULT,
+        }),
+        confirmationSource: 'user',
+        getPreferredEditor: () => undefined,
+        onEditorClose: () => {},
+        onToolCallsUpdate: (calls: ToolCall[]) => {
+          const waiting = calls.find((c) => c.status === 'awaiting_approval');
+          if (waiting?.status !== 'awaiting_approval' || answered) return;
+          answered = true;
+          // As ACP's adapter answers: later, stopping the batch before a Cancel.
+          setTimeout(() => {
+            if (outcome === ToolConfirmationOutcome.Cancel) controller.abort();
+            void waiting.confirmationDetails.onConfirm(
+              outcome,
+              cancelReason && { cancelReason },
+            );
+          });
+        },
+        onAllToolCallsComplete: async () => {
+          finishBatch();
+        },
+      });
+
+      await scheduler.schedule(
+        {
+          callId: 'call-host-confirm',
+          name: tool.name,
+          args: {},
+          isClientInitiated: false,
+          prompt_id: 'prompt-host-confirm-1',
+        },
+        controller.signal,
+      );
+      await done;
+
+      const blockedSpan = mockSpans.find(
+        (s) => s.name === 'qwen-code.tool.blocked_on_user',
+      );
+      const toolSpan = mockSpans.find((s) => s.name === 'qwen-code.tool');
+      expect(blockedSpan?.attributes).toMatchObject({ decision, source });
+      expect(toolSpan?.ended).toBe(true);
+      expect(toolSpan?.attributes).toMatchObject({
+        'tool.approval.outcome': decision,
+        'tool.approval.source': source,
+        ...(outcome === ToolConfirmationOutcome.Cancel
+          ? { 'tool.failure_kind': 'cancelled', success: false }
+          : { success: true }),
+      });
+    },
+  );
+
   it('records hook approval source for PreToolUse block and PermissionRequest allow/deny', async () => {
     const tool = new MockTool({
       name: 'hooked_tool',

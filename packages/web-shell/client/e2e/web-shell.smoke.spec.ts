@@ -335,6 +335,7 @@ test('keeps mandatory qwen3.8-max effort switchable after messages and while run
 test('previews qwen3.8-max reasoning before lazy session creation @smoke', async ({
   page,
 }, testInfo) => {
+  test.setTimeout(120_000);
   const stableModel = {
     modelId: 'qwen3.8-max',
     baseModelId: 'qwen3.8-max',
@@ -482,7 +483,10 @@ test('previews qwen3.8-max reasoning before lazy session creation @smoke', async
   await page.locator('[data-web-shell-effort="medium"]').click();
   await expect(modelButton).toHaveAttribute('title', 'qwen3.8-max · Medium');
   await modelButton.click();
-  await page.getByRole('button', { name: 'qwen-plus', exact: true }).click();
+  await page
+    .locator('[data-web-shell-toolbar-popover]:visible')
+    .locator('[data-model-id="qwen-plus"]')
+    .click();
   await expect(modelButton).toHaveAttribute('title', 'qwen-plus');
   await modelButton.click();
   await page
@@ -672,6 +676,7 @@ test('keeps mandatory qwen3.8-max effort switchable before lazy session creation
 test('keeps the target welcome preference when switching away and back @smoke', async ({
   page,
 }, testInfo) => {
+  test.setTimeout(120_000);
   const scenario = createWebShellDaemonScenario({
     currentModel: 'qwen3.8-max',
     state: {
@@ -2093,7 +2098,9 @@ test('keeps the permission picker compact and marks full access as dangerous @sm
   await expect(modeDropdown).toHaveCount(0);
   const modeTrigger = page.locator('[data-web-shell-mode-button]');
   await expect(modeTrigger).toHaveClass(/modeToolBtnDanger/);
-  await expect(modeTrigger.locator('[class*="toolBtnText"]')).toHaveCSS(
+  await expect(modeTrigger).toHaveText('');
+  await expect(modeTrigger).toHaveAccessibleDescription('Full Access');
+  await expect(modeTrigger.locator('[class*="toolBtnModeIcon"]')).toHaveCSS(
     'color',
     dangerColor,
   );

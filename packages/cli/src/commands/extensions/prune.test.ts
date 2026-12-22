@@ -27,7 +27,7 @@ vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   writeStderrLine: mockWriteStderrLine,
 }));
 
-vi.mock('../../i18n/index.js', () => ({
+vi.mock('@qwen-code/serve/support/i18n/index.js', () => ({
   t: (key: string, params?: Record<string, string>) =>
     params
       ? key.replace(/\{\{(\w+)\}\}/g, (match, name) => params[name] ?? match)

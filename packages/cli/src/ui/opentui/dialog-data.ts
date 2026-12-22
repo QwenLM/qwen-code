@@ -1099,8 +1099,8 @@ export interface McpActionResult {
  * Real server actions for the OpenTUI MCP dialog (audit 01 G-6 / 05 G-13),
  * mirroring MCPManagementDialog's handlers: enable/disable via the
  * extension-scoped flag or the user/workspace `mcp.excluded` lists,
- * reconnect via re-discovery, clear-auth via the token storage + disconnect,
- * approve via the gated-approval store, and authenticate via the real
+ * reconnect via re-discovery, clear-auth via best-effort token revocation and
+ * disconnect, approve via the gated-approval store, and authenticate via the real
  * MCPOAuthProvider (auth URL surfaced through the returned message).
  */
 export async function applyMcpServerAction(
@@ -1120,8 +1120,15 @@ export async function applyMcpServerAction(
         return { message: `Reconnecting '${server.name}'…`, changed: true };
       }
       case 'clear-auth': {
-        const tokenStorage = new MCPOAuthTokenStorage();
-        await tokenStorage.deleteCredentials(server.name);
+        const rawConfig = (config.getMcpServers?.() ?? {})[server.name] as
+          | { oauth?: MCPServerConfig['oauth']; url?: string; httpUrl?: string }
+          | undefined;
+        const authProvider = new MCPOAuthProvider(new MCPOAuthTokenStorage());
+        await authProvider.revokeAndClearCredentials(
+          server.name,
+          rawConfig?.oauth,
+          rawConfig?.httpUrl || rawConfig?.url,
+        );
         if (toolRegistry) {
           await toolRegistry.disconnectServer(server.name);
         }

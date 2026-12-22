@@ -117,6 +117,42 @@ describe('detached session memory-pressure reclamation', () => {
     );
   });
 
+  it('triggers on sampled child RSS when the daemon root is comfortable', async () => {
+    const release = vi.fn(async () => {});
+    const triggered = reclaimDetachedSessionsUnderMemoryPressure({
+      memoryPressureMode: 'observe',
+      availableMemoryMb: 100,
+      rssBytes: 5 * 1024 * 1024,
+      heapUsedBytes: 0,
+      availableMemorySource: 'constrained',
+      children: {
+        rssBytes: 80 * 1024 * 1024,
+        sampled: 2,
+        activeAcpChildren: 3,
+      },
+      runtimes: [runtime(release)],
+      onError: () => {},
+    });
+    await Promise.resolve();
+    expect(triggered).toBe(true);
+    expect(release).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the root-only verdict when no child sample is provided', () => {
+    const release = vi.fn(async () => {});
+    expect(
+      reclaimDetachedSessionsUnderMemoryPressure({
+        memoryPressureMode: 'observe',
+        availableMemoryMb: 100,
+        rssBytes: 5 * 1024 * 1024,
+        heapUsedBytes: 0,
+        runtimes: [runtime(release)],
+        onError: () => {},
+      }),
+    ).toBe(false);
+    expect(release).not.toHaveBeenCalled();
+  });
+
   it('ignores older bridges without the optional reclamation method', () => {
     expect(() =>
       reclaimDetachedSessionsUnderMemoryPressure({

@@ -7,10 +7,6 @@ on:
       - '.github/ci-base-images.json'
       - '.github/scripts/sync-ci-base-images.mjs'
       - '.github/workflows/sync-ci-base-images.yml'
-  # Weekly verification that mirrored digests remain intact in GHCR; no-op when
-  # every pinned manifest already matches.
-  schedule:
-    - cron: '23 4 * * 1'
   workflow_dispatch:
     inputs:
       image:

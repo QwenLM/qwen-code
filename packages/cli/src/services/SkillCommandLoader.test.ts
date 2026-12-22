@@ -14,28 +14,13 @@ import { existsSync, mkdtempSync, rmSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CommandKind, type CommandContext } from '../ui/commands/types.js';
-import {
-  buildSkillLlmContent,
-  type Config,
-  type SkillConfig,
-} from '@qwen-code/qwen-code-core';
+import type { Config, SkillConfig } from '@qwen-code/qwen-code-core';
+import { buildSkillLlmContent } from '@qwen-code/qwen-code-core/tools/skill-utils.js';
 
 const recordAutoSkillUsageMock = vi.hoisted(() => vi.fn());
-vi.mock('@qwen-code/qwen-code-core', async () => {
-  const { applySkillSideEffects, buildSkillLlmContent } = await import(
-    '@qwen-code/qwen-code-core/tools/skill-utils.js'
-  );
-  return {
-    ...(await import('@qwen-code/qwen-code-core/utils/partUtils.js')),
-    applySkillSideEffects,
-    buildSkillLlmContent,
-    ...(await import('@qwen-code/qwen-code-core/utils/debugLogger.js')),
-    ...(await import(
-      '@qwen-code/qwen-code-core/skills/turn-skill-snapshot.js'
-    )),
-    recordAutoSkillUsage: recordAutoSkillUsageMock,
-  };
-});
+vi.mock('@qwen-code/qwen-code-core/skills/skill-curator.js', () => ({
+  recordAutoSkillUsage: recordAutoSkillUsageMock,
+}));
 
 function makeSkill(overrides: Partial<SkillConfig> = {}): SkillConfig {
   return {

@@ -173,7 +173,7 @@ export async function runManagedRuntimeBootstrapWorker(
     record.boot,
     undefined,
     new ManagedShellPublisherRegistry(),
-    false,
+    undefined,
     runtime,
   );
   if (await closing()) {
@@ -181,10 +181,19 @@ export async function runManagedRuntimeBootstrapWorker(
     throw new Error('Runtime startup was fenced by retirement.');
   }
   await writeSshPrivateJson(path.join(directory, 'ready.json'), worker.ready);
+  let onInterrupt: (() => void) | undefined;
   const interrupted = new Promise<void>((resolve) => {
-    process.once('SIGINT', resolve);
-    process.once('SIGTERM', resolve);
+    onInterrupt = () => resolve();
+    process.on('SIGINT', onInterrupt);
+    process.on('SIGTERM', onInterrupt);
   });
-  await Promise.race([runtime.finished, interrupted]);
-  await worker.close();
+  try {
+    await Promise.race([runtime.finished, interrupted]);
+    await worker.close();
+  } finally {
+    if (onInterrupt) {
+      process.off('SIGINT', onInterrupt);
+      process.off('SIGTERM', onInterrupt);
+    }
+  }
 }

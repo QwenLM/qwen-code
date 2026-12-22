@@ -296,6 +296,7 @@ export interface SessionPromptAdmissionInput {
   idempotencyKey?: string;
   requestDeadlineMs?: number;
   clientId?: string;
+  localDesktopRequest?: true;
   delivery?: ReturnType<typeof parseChannelDelivery>;
   signal?: AbortSignal;
   /**
@@ -309,6 +310,7 @@ export interface SessionPromptAdmissionInput {
   skillPromptHash?: string;
   extensionGeneration?: number;
   onPromptAdmitted?: () => void;
+  onTurnFailed?: (outcome?: 'cancelled' | 'failed') => void;
 }
 
 export type SessionPromptAdmission = {
@@ -438,6 +440,11 @@ export function admitSessionPrompt(
         ...(clientId !== undefined ? { clientId } : {}),
         promptId,
         userPrompt: true,
+        ...(input.localDesktopRequest &&
+        !classification.requestedChannelPrompt &&
+        !delivery
+          ? { localDesktopRequest: true as const }
+          : {}),
         ...(input.turnSkillLease
           ? { turnSkillLease: input.turnSkillLease }
           : {}),
@@ -510,10 +517,10 @@ export function admitSessionPrompt(
     });
   }
 
-  // A `/review` or `/verify-pr` prompt binds the PR to this session as
-  // soon as the turn is admitted, instead of waiting for an on-demand
-  // backfill sweep. Off the prompt path: a failed bind never affects
-  // the turn.
+  // A `/review`, `/verify-pr`, or `/autofix-pr` prompt binds the PR to this
+  // session as soon as the turn is admitted, instead of waiting for an
+  // on-demand backfill sweep. Off the prompt path: a failed bind never
+  // affects the turn.
   if (
     runtime.trusted &&
     !classification.channelPrompt &&
@@ -568,9 +575,20 @@ export function admitSessionPrompt(
     }
   }
 
+  const failTurn = (outcome?: 'cancelled' | 'failed') => {
+    if (
+      idempotencyKey !== undefined &&
+      (!promptAdmitted || input.onTurnFailed)
+    ) {
+      forgetPromptIdempotencyKey(receiptScope, idempotencyKey, promptId);
+    }
+    input.onTurnFailed?.(outcome);
+  };
   const settled = promptPromise
     .then(
-      () => {
+      (result) => {
+        if (input.onTurnFailed && result?.stopReason === 'cancelled')
+          failTurn('cancelled');
         if (daemonLog) {
           daemonLog.info('prompt turn completed', {
             sessionId,
@@ -585,7 +603,8 @@ export function admitSessionPrompt(
         // it). The remembered key must be removed, or a retry would
         // dedupe into a phantom admission and silently lose the
         // event. Turn failures (the prompt WAS admitted) keep their
-        // key. Every reachable pre-admission check in the bridge now
+        // key unless a repair opts into retry via onTurnFailed.
+        // Every reachable pre-admission check in the bridge now
         // throws synchronously (the reserved standalone
         // working-directory check included), so the route answers
         // non-202 before the relay can consume a phantom acceptance;
@@ -593,9 +612,7 @@ export function admitSessionPrompt(
         // still rejects deferred, where the CURRENT delivery is
         // already consumed by the caller and only subsequent retries
         // can be protected.
-        if (idempotencyKey !== undefined && !promptAdmitted) {
-          forgetPromptIdempotencyKey(receiptScope, idempotencyKey, promptId);
-        }
+        failTurn('failed');
         if (daemonLog) {
           daemonLog.warn(
             `prompt turn failed: ${describePromptTurnFailure(err)}`,

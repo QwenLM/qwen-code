@@ -794,7 +794,7 @@ test('switching to simple mode exits Shell before sending the retained draft @sm
   );
   await composer.getByTestId('composer-add-menu-trigger').tap();
   const drawer = page.locator('[data-web-shell-mobile-add-menu]');
-  await drawer.getByRole('button', { name: 'Shell mode', exact: true }).tap();
+  await drawer.getByRole('button', { name: 'Run command', exact: true }).tap();
   await expect(drawer).toBeHidden();
   await expect(textarea).toHaveAttribute(
     'placeholder',
@@ -1196,6 +1196,9 @@ test('keeps voice controls reachable on an extra-narrow touch viewport @smoke', 
         getUserMedia: () => new Promise(() => undefined),
       },
     });
+  });
+  await page.routeWebSocket(/\/voice\/stream(?:\?|$)/, (ws) => {
+    ws.send(JSON.stringify({ type: 'ready' }));
   });
   const scenario = createWebShellDaemonScenario({
     capabilities: {
@@ -2687,13 +2690,13 @@ test('mobile Shell entry closes the drawer and returns editor focus @smoke', asy
   const textarea = page.locator(COMPOSER_TEXTAREA);
   await textarea.fill('keep draft');
   await page.getByRole('button', { name: 'Add to message', exact: true }).tap();
-  await page.getByRole('button', { name: 'Shell mode', exact: true }).tap();
+  await page.getByRole('button', { name: 'Run command', exact: true }).tap();
   await expect(textarea).toBeFocused();
   await expect(textarea).toHaveValue('keep draft');
   await expect(
     page
       .locator('[data-web-shell-mobile-editing-actions]')
-      .getByRole('button', { name: 'Exit Shell', exact: true }),
+      .getByRole('button', { name: 'Exit shell mode', exact: true }),
   ).toHaveCount(0);
   await page.getByRole('button', { name: 'Add to message', exact: true }).tap();
   const drawer = page.locator('[data-web-shell-mobile-add-menu]');
@@ -2703,7 +2706,9 @@ test('mobile Shell entry closes the drawer and returns editor focus @smoke', asy
   await expect(
     drawer.getByRole('button', { name: 'Skills', exact: true }),
   ).toHaveCount(0);
-  await drawer.getByRole('button', { name: 'Exit Shell', exact: true }).tap();
+  await drawer
+    .getByRole('button', { name: 'Exit shell mode', exact: true })
+    .tap();
   await expect(textarea).toBeFocused();
   await expect(textarea).toHaveValue('keep draft');
   expect(daemon.promptRequests()).toHaveLength(0);
@@ -2718,17 +2723,17 @@ for (const width of [240, 360]) {
     const daemon = await installScenario(page, scenario, testInfo);
     await gotoSession(page, scenario, daemon);
     const textarea = page.locator(COMPOSER_TEXTAREA);
-    await textarea.fill('!pwd');
+    await textarea.fill('pwd');
     await page
       .getByRole('button', { name: 'Add to message', exact: true })
       .tap();
-    await page.getByRole('button', { name: 'Shell mode', exact: true }).tap();
+    await page.getByRole('button', { name: 'Run command', exact: true }).tap();
     const actions = page.locator('[data-web-shell-mobile-editing-actions]');
     await expect(page.locator('[data-web-shell-mobile-add-menu]')).toHaveCount(
       0,
     );
     await expect(
-      actions.getByRole('button', { name: 'Exit Shell', exact: true }),
+      actions.getByRole('button', { name: 'Exit shell mode', exact: true }),
     ).toHaveCount(0);
 
     const buttons = actions.getByRole('button');
@@ -2765,9 +2770,11 @@ for (const width of [240, 360]) {
       .getByRole('button', { name: 'Add to message', exact: true })
       .tap();
     const drawer = page.getByRole('dialog', { name: 'Add to message' });
-    await drawer.getByRole('button', { name: 'Exit Shell', exact: true }).tap();
+    await drawer
+      .getByRole('button', { name: 'Exit shell mode', exact: true })
+      .tap();
     await expect(textarea).toBeFocused();
-    await expect(textarea).toHaveValue('!pwd');
+    await expect(textarea).toHaveValue('pwd');
 
     // The trailing Expand editor action is directly tappable without scrolling
     // the editing row horizontally on a 240px viewport.
@@ -3409,7 +3416,7 @@ test('collapsed mobile composer shows attachment draft dot, suspends during appr
   }
 });
 
-test('shows approval mode and model labels on a dedicated row in narrow new-session viewports without affecting existing sessions @smoke', async ({
+test('shows the approval icon and model label on a dedicated row in narrow new-session viewports without affecting existing sessions @smoke', async ({
   page,
 }, testInfo) => {
   await page.setViewportSize({ width: 390, height: 844 });
@@ -3489,7 +3496,8 @@ test('shows approval mode and model labels on a dedicated row in narrow new-sess
   await expect(controlsRow).toBeVisible();
   await expect(page.locator('[data-web-shell-mode-button]')).toHaveCount(1);
   await expect(page.locator('[data-web-shell-model-button]')).toHaveCount(1);
-  await expect(modeButton).toContainText('完全访问权限');
+  await expect(modeButton).toHaveAccessibleDescription('完全访问权限');
+  await expect(modeButton).toHaveText('');
   await expect(modelButton).toContainText('qwen3.5-plus · 高');
 
   // The relocated approval-mode trigger must still be live, not just painted.
@@ -3507,18 +3515,21 @@ test('shows approval mode and model labels on a dedicated row in narrow new-sess
     'button:not([data-web-shell-mode-sheet-done])',
   );
   await expect.poll(() => modeSheetOptions.count()).toBeGreaterThan(1);
-  const labelBefore = (await modeButton.innerText()).trim();
+  const icon = modeButton.locator('[style*="--mode-icon-url"]');
+  const before = await icon.getAttribute('style');
   await modeSheetOptions.filter({ hasNotText: '完全访问权限' }).first().tap();
   await expect(modeSheet).toHaveCount(0);
-  await expect(modeButton).not.toContainText('完全访问权限');
-  expect((await modeButton.innerText()).trim()).not.toBe(labelBefore);
+  await expect(modeButton).not.toHaveAccessibleDescription('完全访问权限');
+  await expect(icon).toBeVisible();
+  expect(await icon.getAttribute('style')).not.toBe(before);
   // Restore the fixture's mode so the geometry and screenshot cells below keep
   // measuring the same shape.
   await modeButton.tap();
   await expect(modeSheet).toBeVisible();
   await modeSheetOptions.filter({ hasText: '完全访问权限' }).first().tap();
   await expect(modeSheet).toHaveCount(0);
-  await expect(modeButton).toContainText('完全访问权限');
+  await expect(modeButton).toHaveAccessibleDescription('完全访问权限');
+  await expect(modeButton).toHaveText('');
   // The trigger must still reopen after a selection while the editor holds
   // focus — the row-specific dead-control shape found on a live daemon.
   await page.locator('[data-web-shell-composer] textarea').focus();
@@ -3536,8 +3547,8 @@ test('shows approval mode and model labels on a dedicated row in narrow new-sess
       sendButton.boundingBox(),
     ]);
     const textMetrics = await controlsRow.evaluate((row) => {
-      const modeText = row.querySelector<HTMLElement>(
-        '[data-web-shell-mode-button] span:nth-of-type(2)',
+      const modeIcon = row.querySelector<HTMLElement>(
+        '[data-web-shell-mode-button] [style*="--mode-icon-url"]',
       );
       const modelText = row.querySelector<HTMLElement>(
         '[data-web-shell-model-button] span:nth-of-type(2)',
@@ -3556,7 +3567,7 @@ test('shows approval mode and model labels on a dedicated row in narrow new-sess
         rowClientWidth: row.clientWidth,
         rowScrollWidth: row.scrollWidth,
         pageScrollWidth: document.documentElement.scrollWidth,
-        modeText: metric(modeText),
+        modeIcon: metric(modeIcon),
         modelText: metric(modelText),
       };
     });
@@ -3576,9 +3587,9 @@ test('shows approval mode and model labels on a dedicated row in narrow new-sess
   expect(initial.rowBox!.y + initial.rowBox!.height).toBeLessThanOrEqual(
     initial.addBox!.y + 1,
   );
-  expect(initial.textMetrics.modeText!.width).toBeGreaterThan(0);
+  expect(initial.textMetrics.modeIcon!.width).toBeGreaterThan(0);
   expect(initial.textMetrics.modelText!.width).toBeGreaterThan(0);
-  expect(initial.textMetrics.modeText!.display).toBe('block');
+  expect(initial.modeBox!.width).toBe(44);
   expect(initial.textMetrics.modelText!.display).toBe('block');
   expect(initial.textMetrics.rowScrollWidth).toBeLessThanOrEqual(
     initial.textMetrics.rowClientWidth + 1,
@@ -3608,8 +3619,8 @@ test('shows approval mode and model labels on a dedicated row in narrow new-sess
   expect(
     Math.abs(withLongModel.modeBox!.y - withLongModel.modelBox!.y),
   ).toBeLessThanOrEqual(1);
-  expect(withLongModel.textMetrics.modeText!.scrollWidth).toBeLessThanOrEqual(
-    withLongModel.textMetrics.modeText!.clientWidth + 1,
+  expect(withLongModel.textMetrics.modeIcon!.scrollWidth).toBeLessThanOrEqual(
+    withLongModel.textMetrics.modeIcon!.clientWidth + 1,
   );
   expect(withLongModel.textMetrics.modelText!.textOverflow).toBe('ellipsis');
   expect(withLongModel.textMetrics.modelText!.scrollWidth).toBeGreaterThan(
@@ -3634,7 +3645,7 @@ test('shows approval mode and model labels on a dedicated row in narrow new-sess
   await page.setViewportSize({ width: 375, height: 667 });
   const se = await measureGeometry();
   expect(Math.abs(se.modeBox!.y - se.modelBox!.y)).toBeLessThanOrEqual(1);
-  expect(se.textMetrics.modeText!.width).toBeGreaterThan(0);
+  expect(se.textMetrics.modeIcon!.width).toBeGreaterThan(0);
   expect(se.textMetrics.modelText!.width).toBeGreaterThan(0);
   expect(se.textMetrics.pageScrollWidth).toBeLessThanOrEqual(375);
 

@@ -58,6 +58,11 @@ import {
   writeSessionGoalSidecar,
 } from './session-goal-sidecar.js';
 import { writeFencedSessionAttributionSidecar } from './session-attribution-sidecar.js';
+import {
+  appendFencedSessionTelemetrySidecarRecord,
+  mergeTelemetryRecordsIntoMessages,
+  pruneSessionTelemetrySidecar,
+} from './session-telemetry-sidecar.js';
 import type {
   GoalStateRecordPayloadV2,
   GoalTurnPermit,
@@ -194,6 +199,11 @@ vi.mock('./session-attribution-sidecar.js', async (importOriginal) => ({
   >()),
   writeFencedSessionAttributionSidecar: vi.fn(() => Promise.resolve()),
 }));
+vi.mock('./session-telemetry-sidecar.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./session-telemetry-sidecar.js')>()),
+  appendFencedSessionTelemetrySidecarRecord: vi.fn(() => Promise.resolve()),
+  pruneSessionTelemetrySidecar: vi.fn(() => Promise.resolve(false)),
+}));
 
 const boundaryObserveMock = vi.hoisted(() =>
   vi.fn((_observation: ToolResultBoundaryObservation) => false),
@@ -219,6 +229,8 @@ describe('ChatRecordingService', () => {
     uuidCounter = 0;
     boundaryObserveMock.mockClear();
     vi.mocked(writeFencedSessionAttributionSidecar).mockClear();
+    vi.mocked(appendFencedSessionTelemetrySidecarRecord).mockClear();
+    vi.mocked(pruneSessionTelemetrySidecar).mockClear();
     // System-instruction recording is opt-in via
     // general.systemInstructionRecording; this suite's mock config leaves it
     // off, so no instruction record is appended.
@@ -229,6 +241,7 @@ describe('ChatRecordingService', () => {
       getProjectRoot: returns('/test/project/root'),
       getCliVersion: returns('1.0.0'),
       storage: {
+        getRuntimeBaseDir: returns('/test/project/root/.gemini'),
         getProjectTempDir: returns('/test/project/root/.gemini/tmp/hash'),
         getProjectDir: returns(
           '/test/project/root/.gemini/projects/test-project',
@@ -1891,11 +1904,18 @@ describe('ChatRecordingService', () => {
         };
         svc.recordUiTelemetryEvent(hook);
         user('remove', undefined, undefined, 'p2');
-        const records = await flushedAll();
+        const mainRecords = await flushedAll();
+        const telemetryRecords = vi
+          .mocked(appendFencedSessionTelemetrySidecarRecord)
+          .mock.calls.map((call) => call[1]);
+        const records = mergeTelemetryRecordsIntoMessages(
+          mainRecords,
+          telemetryRecords,
+        );
         if (mode === 'full restore') svc.rebuildTurnBoundaries(records);
         if (mode === 'selective restore') {
           svc = new ChatRecordingService(mockConfig, undefined, false, {
-            lastCompletedUuid: records.at(-1)!.uuid,
+            lastCompletedUuid: mainRecords.at(-1)!.uuid,
             ...collectSessionTurnState(records, 'test-session-id'),
           });
         }
@@ -1906,6 +1926,9 @@ describe('ChatRecordingService', () => {
         ).toBe(before.uuid);
         if (mode !== 'selective restore') {
           const count = writes().length;
+          const telemetryCount = vi.mocked(
+            appendFencedSessionTelemetrySidecarRecord,
+          ).mock.calls.length;
           svc.recordUiTelemetryEvent({
             ...hook,
             phase: 'ended',
@@ -1915,6 +1938,9 @@ describe('ChatRecordingService', () => {
           });
           await svc.flush();
           expect(writes()).toHaveLength(count);
+          expect(
+            vi.mocked(appendFencedSessionTelemetrySidecarRecord).mock.calls,
+          ).toHaveLength(telemetryCount);
         }
       },
     );

@@ -2,7 +2,12 @@
 import './styles/globals.css';
 import React from 'react';
 import { scheduleServiceWorkerRegistration } from './pwa-registration.js';
-import { StandaloneContext } from './config/standalone';
+import { PromptLinkContext, StandaloneContext } from './config/standalone';
+import {
+  listenForPromptLinks,
+  type ParsedPromptLink,
+  takePromptLink,
+} from './utils/prompt-link';
 import {
   ALL_CHAT_HEADER_ITEMS,
   type WebShellChatHeaderItem,
@@ -31,6 +36,10 @@ import {
 } from './ManagedStandaloneApp';
 import { RootErrorFallback } from './components/RootErrorFallback';
 import { WorkspaceSessionProvider } from './components/WorkspaceSessionProvider';
+import {
+  ImageProxyContext,
+  type ImageProxyConfig,
+} from './components/messages/image-proxy-auth';
 import {
   getDaemonBaseUrl,
   getDaemonToken,
@@ -214,16 +223,29 @@ function FocusedDaemonWorkspaceProvider({
   useFanoutUrlSync();
   const { activeOrigin, activeToken } = useDaemonTarget();
   const bootOrigin = DAEMON_BASE_URL || window.location.origin;
+  const pageOrigin = window.location.origin;
+  const pageOriginToken =
+    getDaemonToken(pageOrigin) ??
+    (bootOrigin === pageOrigin ? bootToken : undefined);
+  const pageImageProxy = useMemo<ImageProxyConfig>(
+    () => ({
+      baseUrl: pageOrigin,
+      token: pageOriginToken,
+    }),
+    [pageOrigin, pageOriginToken],
+  );
   return (
-    <DaemonWorkspaceProvider
-      key={activeOrigin}
-      baseUrl={activeOrigin}
-      token={
-        activeToken ?? (activeOrigin === bootOrigin ? bootToken : undefined)
-      }
-    >
-      {children}
-    </DaemonWorkspaceProvider>
+    <ImageProxyContext.Provider value={pageImageProxy}>
+      <DaemonWorkspaceProvider
+        key={activeOrigin}
+        baseUrl={activeOrigin}
+        token={
+          activeToken ?? (activeOrigin === bootOrigin ? bootToken : undefined)
+        }
+      >
+        {children}
+      </DaemonWorkspaceProvider>
+    </ImageProxyContext.Provider>
   );
 }
 
@@ -460,6 +482,56 @@ export function StandaloneApp({
   );
 }
 
+export function resolvePromptLinkBoot(
+  takeLink: () => ParsedPromptLink | undefined,
+  {
+    managedApp,
+    requestedDaemonTarget,
+  }: {
+    managedApp: boolean;
+    requestedDaemonTarget: string;
+  },
+): {
+  initialPromptLink?: ParsedPromptLink;
+  promptLinksEnabled: boolean;
+} {
+  const promptLinksEnabled = !managedApp && !requestedDaemonTarget;
+  const promptLink = managedApp ? undefined : takeLink();
+  return {
+    initialPromptLink: promptLinksEnabled ? promptLink : undefined,
+    promptLinksEnabled,
+  };
+}
+
+export function LocalStandaloneApp({
+  token,
+  initialPromptLink,
+  promptLinksEnabled,
+}: {
+  token?: string;
+  initialPromptLink?: ParsedPromptLink;
+  promptLinksEnabled: boolean;
+}) {
+  const [link, setLink] = useState(initialPromptLink);
+  useEffect(
+    () =>
+      listenForPromptLinks(
+        (nextLink) => setLink(nextLink),
+        () => promptLinksEnabled,
+      ),
+    [promptLinksEnabled],
+  );
+  const pendingLink = useMemo(
+    () => (link ? { link, dismiss: () => setLink(undefined) } : null),
+    [link],
+  );
+  return (
+    <PromptLinkContext.Provider value={pendingLink}>
+      <StandaloneApp daemonToken={token} />
+    </PromptLinkContext.Provider>
+  );
+}
+
 async function main() {
   if (MANAGED_APP) {
     const url = new URL(window.location.href);
@@ -468,6 +540,10 @@ async function main() {
     window.history.replaceState(window.history.state, '', url);
   }
   const baseUrl = DAEMON_BASE_URL || window.location.origin;
+  const promptLinkBoot = resolvePromptLinkBoot(takePromptLink, {
+    managedApp: MANAGED_APP,
+    requestedDaemonTarget: REQUESTED_DAEMON_TARGET,
+  });
   const storedToken = INVALID_DAEMON_TARGET
     ? undefined
     : getDaemonToken(baseUrl);
@@ -540,7 +616,11 @@ async function main() {
               )}
             </ManagedStandaloneApp>
           ) : (
-            <StandaloneApp daemonToken={token} />
+            <LocalStandaloneApp
+              token={token}
+              initialPromptLink={promptLinkBoot.initialPromptLink}
+              promptLinksEnabled={promptLinkBoot.promptLinksEnabled}
+            />
           )
         }
       </StandaloneAuth>

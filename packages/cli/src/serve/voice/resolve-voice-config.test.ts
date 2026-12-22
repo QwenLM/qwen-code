@@ -25,7 +25,7 @@ vi.mock('@qwen-code/serve/support/utils/modelConfigUtils.js', () => ({
   resolveCliGenerationConfig: mocks.resolveCliGenerationConfig,
 }));
 
-vi.mock('../../services/voice-transcriber.js', () => ({
+vi.mock('@qwen-code/serve/support/services/voice-transcriber.js', () => ({
   resolveVoiceTranscriptionConfig: mocks.resolveVoiceTranscriptionConfig,
   isStreamingVoiceModel: mocks.isStreamingVoiceModel,
 }));

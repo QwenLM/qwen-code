@@ -66,6 +66,8 @@ export const ToolNames = {
   TOOL_CALL: 'tool_call',
   TOOL_SEARCH: 'tool_search',
   READ_MCP_RESOURCE: 'read_mcp_resource',
+  MCP_EVENTS: 'mcp_events',
+  SUBSCRIBE_MCP_EVENT: 'subscribe_mcp_event',
   ADVISOR: 'advisor',
   ENTER_WORKTREE: 'enter_worktree',
   EXIT_WORKTREE: 'exit_worktree',
@@ -99,6 +101,8 @@ export const ToolNames = {
   DISPLAY_IMAGE: 'display_image',
   PRUNE_TOOL_RESULT: 'prune_tool_result',
 } as const;
+
+export const CREATE_PROJECT_TOOL_NAME = 'create_project';
 
 /**
  * The only tools an agent-host session declares and runs. The Host is
@@ -165,6 +169,8 @@ export const ToolDisplayNames = {
   TOOL_CALL: 'ToolCall',
   TOOL_SEARCH: 'ToolSearch',
   READ_MCP_RESOURCE: 'ReadMcpResource',
+  MCP_EVENTS: 'McpEvents',
+  SUBSCRIBE_MCP_EVENT: 'SubscribeMcpEvent',
   ADVISOR: 'Advisor',
   ENTER_WORKTREE: 'EnterWorktree',
   EXIT_WORKTREE: 'ExitWorktree',

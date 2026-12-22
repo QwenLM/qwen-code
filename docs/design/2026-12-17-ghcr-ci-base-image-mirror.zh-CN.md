@@ -61,7 +61,7 @@ PR `#20979` 通过摘要锁定与公共镜像源回退（`mirror.gcr.io`、`publ
 - 复制完成后，脚本分别校验 GHCR 上的 tag 与规范 `repo@digest` 引用，确认 SHA-256
   严格等于 `digest`。
 - `.github/workflows/sync-ci-base-images.yml` 仅在 `QwenLM/qwen-code` 的
-  `ubuntu-latest` 上运行，支持 `main` 分支变更自动触发、每周定时巡检以及带
+  `ubuntu-latest` 上运行，支持 `main` 分支上清单、同步脚本或工作流变更时自动触发，以及带
   `image` / `dry_run` 参数的 `workflow_dispatch`。
 
 ### 3. GHCR 优先与规范 `repo@digest` 拉取
@@ -92,10 +92,10 @@ PR `#20979` 通过摘要锁定与公共镜像源回退（`mirror.gcr.io`、`publ
 
 ### 第二阶段（后续 PR —— 切换无回退消费方）
 
-确认 GHCR 匿名拉取就绪后：
+确认 GHCR 匿名拉取就绪后，移除每周定时同步，保留手动触发以便修复。
 
-1. 将 `.github/workflows/qwen-code-pr-review.yml` 的 fork 容器镜像、`Dockerfile`
-   的 `FROM` 基础镜像及 `.github/workflows/desktop-release.yml` 的 Fedora 容器镜像
+1. 将 `.github/workflows/qwen-code-pr-review.yml` 的 fork 容器镜像、Issue 跟进容器、
+   `Dockerfile` 的两个阶段以及桌面版构建和 RPM 验证使用的 Fedora 镜像
    切换为 `ghcr.io/qwenlm/qwen-code-mirror/<repo>@<digest>`。
 2. 实测国内 ECS 到 `ghcr.io` 的拉取稳定性后，再评估纯 ECS 车道
    （`pnpm-store.yml`、`verify-maven-repo.yml`、`qwen-triage.yml`）是否迁移或继续

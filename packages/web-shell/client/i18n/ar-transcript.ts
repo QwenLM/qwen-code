@@ -457,6 +457,7 @@ export const AR_TRANSCRIPT_MESSAGES: Record<string, ArMessageValue> = {
   'background.details': 'عرض التفاصيل',
   'background.source': 'المصدر',
   'background.pending': 'في انتظار المعالجة',
+  'background.pendingCompact': 'قيد الانتظار',
   'background.rounds.shell': (v) =>
     `${v?.count ?? 0} جولات أمر صدفة في الخلفية`,
   'background.rounds.monitor': (v) => `${v?.count ?? 0} جولات مراقبة`,
@@ -618,6 +619,7 @@ export const AR_TRANSCRIPT_MESSAGES: Record<string, ArMessageValue> = {
   'mcp.startingNote':
     'ملاحظة: قد يستغرق البدء الأول وقتاً أطول. سيتم تحديث توفر الأدوات تلقائياً.',
   'mcp.source': 'المصدر',
+  'mcp.source.bundled': 'مدمج',
   'mcp.source.extension': 'الإضافة',
   'mcp.source.project': 'MCP المشروع (.mcp.json)',
   'mcp.source.workspace': 'إعدادات مساحة العمل',
@@ -629,6 +631,7 @@ export const AR_TRANSCRIPT_MESSAGES: Record<string, ArMessageValue> = {
   'mcp.status.needsApproval': 'يتطلب موافقة',
   'mcp.status.rejected': 'مرفوض',
   'mcp.status.connected': 'متصل',
+  'mcp.status.standby': 'في وضع الاستعداد',
   'mcp.status.disconnectedTitle': 'غير متصل',
   'mcp.status.disabled': 'معطّل',
   'mcp.status.starting': 'جارٍ البدء... (قد يستغرق البدء الأول وقتاً أطول)',

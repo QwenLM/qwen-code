@@ -6,8 +6,9 @@
 
 import type { DiagnosticsSessionFilter } from './daemon-ops/daemon-ops-model';
 import type { DaemonMetricsGroupId } from './daemon-metrics-groups';
+import { MANAGED_LOCAL_ISSUE_CODES } from '../managed/managed-local-ops-diagnostics';
 
-export type DaemonOverviewSection = 'runtime' | 'memory';
+export type DaemonOverviewSection = 'runtime' | 'memory' | 'managed-local';
 export type DaemonDiagnosticsSection = 'sessions' | 'logs' | 'workspace';
 
 export type DaemonIssueNavigationTarget =
@@ -134,6 +135,15 @@ const NAVIGATION_BY_ISSUE_CODE: Readonly<
     target: { tab: 'overview', section: 'runtime' },
     actionKey: 'daemon.issue.action.runtime',
   },
+  ...Object.fromEntries(
+    MANAGED_LOCAL_ISSUE_CODES.map((code) => [
+      code,
+      {
+        target: { tab: 'overview', section: 'managed-local' } as const,
+        actionKey: 'managedLocalOps.issue.inspect',
+      },
+    ]),
+  ),
 };
 
 // Channel worker codes keep the existing ChannelRecoveryAction retry button

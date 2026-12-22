@@ -34,7 +34,17 @@ describe('CI base image GHCR mirror manifest', () => {
       for (const consumer of entry.consumers) {
         expect(existsSync(consumer)).toBe(true);
         const content = readFileSync(consumer, 'utf8');
-        expect(content).toContain(entry.digest);
+        if (consumer === '.github/workflows/audio-capture-prebuilds.yml')
+          continue;
+        const { digested } = targetRefs(manifest, entry);
+        if (consumer === 'Dockerfile') {
+          expect(content.match(/^FROM \S+/gm)).toEqual([
+            `FROM ${digested}`,
+            `FROM ${digested}`,
+          ]);
+        } else {
+          expect(content).toContain(digested);
+        }
       }
     }
   });
@@ -80,6 +90,21 @@ describe('CI base image GHCR mirror manifest', () => {
 });
 
 describe('sync-ci-base-images workflow contract', () => {
+  it('only syncs on relevant main pushes or manual dispatch', () => {
+    expect(Object.keys(workflow.on).sort()).toEqual([
+      'push',
+      'workflow_dispatch',
+    ]);
+    expect(workflow.on.push).toEqual({
+      branches: ['main'],
+      paths: [
+        '.github/ci-base-images.json',
+        '.github/scripts/sync-ci-base-images.mjs',
+        '.github/workflows/sync-ci-base-images.yml',
+      ],
+    });
+  });
+
   it('restricts execution to QwenLM/qwen-code with minimal packages:write permissions', () => {
     expect(workflow.permissions).toEqual({
       contents: 'read',

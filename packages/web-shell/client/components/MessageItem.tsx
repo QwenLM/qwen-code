@@ -52,6 +52,7 @@ import type {
   DaemonAssistantMessage,
 } from '../adapters/messageTypes';
 import { isTurnCallsPrompt, useOpenTurnCalls } from '../turnCallsContext';
+import { useMessageBookmarkAction } from './MessageBookmarkButton';
 import { HookStatistics } from './messages/HookStatistics';
 import type { HookStatisticsTurn } from './messages/hook-statistics-context';
 
@@ -220,12 +221,19 @@ export const MessageItem = memo(function MessageItem({
   const questionAnswer = questionTool
     ? getQuestionAnswerResult(questionTool)
     : null;
+  const answerTimestamp = questionAnswer
+    ? (questionTool?.answerTimestamp ?? questionTool?.endTime)
+    : undefined;
   const isUserStyled =
     !!questionAnswer ||
     message.role === 'user' ||
     (message.role === 'system' &&
       message.source === 'mid_turn_message_injected');
   const openTurnCalls = useOpenTurnCalls();
+  const bookmarkAction = useMessageBookmarkAction(
+    message,
+    !sendFailed && !editingUserMessage,
+  );
   const body = ((): ReactElement | null => {
     switch (message.role) {
       case 'user':
@@ -258,6 +266,7 @@ export const MessageItem = memo(function MessageItem({
             messageId={message.id}
             sessionKey={sessionKey}
             sourceRecordIds={message.sourceRecordIds}
+            segmentId={message.segmentId}
             hookTurn={hookTurn}
             content={message.content}
             author={message.author}
@@ -473,7 +482,7 @@ export const MessageItem = memo(function MessageItem({
       : undefined;
   return (
     <MessageTimestamp
-      timestamp={message.timestamp}
+      timestamp={answerTimestamp ?? message.timestamp}
       hideTimestamp={
         message.role === 'system' &&
         (message.source === 'background_task_completed' ||
@@ -500,6 +509,7 @@ export const MessageItem = memo(function MessageItem({
           : undefined
       }
       turnCallsTitle={t('turnCalls.open')}
+      trailingAction={bookmarkAction}
     >
       {selectableSafeBody}
     </MessageTimestamp>
@@ -779,6 +789,7 @@ function areToolCallsEqual(
     prev.kind === next.kind &&
     prev.startTime === next.startTime &&
     prev.endTime === next.endTime &&
+    prev.answerTimestamp === next.answerTimestamp &&
     prev.subContent === next.subContent &&
     stableJson(prev.args) === stableJson(next.args) &&
     stableJson(prev.rawOutput) === stableJson(next.rawOutput) &&

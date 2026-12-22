@@ -10,6 +10,7 @@ import {
   memoryBudgetRangeError,
 } from '@qwen-code/acp-bridge/daemonMemoryBudget';
 import { resolveMaxSessionsPerChild } from '@qwen-code/acp-bridge/channelSharding';
+import { resolveMaxDetachedRetainedSessions } from '@qwen-code/acp-bridge/sessionAttachTuning';
 import { normalizeMaxRingBytes } from '@qwen-code/acp-bridge/eventBus';
 import {
   normalizeCompactedReplayMaxBytes,
@@ -52,11 +53,13 @@ export interface ServeTuningOptions {
   promptDeadlineMs?: number;
   writerIdleTimeoutMs?: number;
   channelIdleTimeoutMs?: number;
+  idleAcpReclaimAfterMs?: number;
   initializeTimeoutMs?: number;
   sessionRestoreTimeoutMs?: number;
   sessionReapIntervalMs?: number;
   sessionIdleTimeoutMs?: number;
   sessionPromptSettledCloseGraceMs?: number;
+  maxDetachedRetainedSessions?: number;
   maxSessionsPerChild?: number;
   permissionResponseTimeoutMs?: number;
 }
@@ -316,6 +319,13 @@ export function validateServeTuningBounds(options: ServeTuningOptions): void {
       );
     }
   }
+  if (options.idleAcpReclaimAfterMs !== undefined) {
+    if (!isNonNegativeIntegerMs(options.idleAcpReclaimAfterMs)) {
+      throw new TypeError(
+        `Invalid idleAcpReclaimAfterMs: ${options.idleAcpReclaimAfterMs}. Must be a non-negative integer (milliseconds, 0 = disabled).`,
+      );
+    }
+  }
   if (options.sessionReapIntervalMs !== undefined) {
     if (!isNonNegativeIntegerMs(options.sessionReapIntervalMs)) {
       throw new TypeError(
@@ -336,6 +346,9 @@ export function validateServeTuningBounds(options: ServeTuningOptions): void {
         `Invalid sessionPromptSettledCloseGraceMs: ${options.sessionPromptSettledCloseGraceMs}. Must be a non-negative integer (milliseconds, 0 = disabled).`,
       );
     }
+  }
+  if (options.maxDetachedRetainedSessions !== undefined) {
+    resolveMaxDetachedRetainedSessions(options.maxDetachedRetainedSessions);
   }
   if (options.maxSessionsPerChild !== undefined) {
     resolveMaxSessionsPerChild(options.maxSessionsPerChild);

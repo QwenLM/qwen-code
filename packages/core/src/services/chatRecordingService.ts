@@ -33,10 +33,7 @@ import {
   findDeletedLegacyAgentLaunchIds,
   type RootAgentToolOwnerResolver,
 } from '../agents/agent-transcript.js';
-import {
-  getAgentLaunchPromptId,
-  getCurrentAgentId,
-} from '../agents/runtime/agent-context.js';
+import { getCurrentAgentId } from '../agents/runtime/agent-context.js';
 import { ApprovalMode } from '../config/approval-mode.js';
 import path from 'node:path';
 import fs from 'node:fs';
@@ -95,6 +92,11 @@ import {
   writeFencedSessionAttributionSidecar,
 } from './session-attribution-sidecar.js';
 import {
+  appendFencedSessionTelemetrySidecarRecord,
+  pruneSessionTelemetrySidecar,
+  sessionTelemetrySidecarPath,
+} from './session-telemetry-sidecar.js';
+import {
   addPromptUuidToBloom,
   createPromptUuidBloom,
   decodePromptUuidBloom,
@@ -121,7 +123,7 @@ import type {
 import type { Status } from '../core/coreToolScheduler.js';
 import type { AgentResultDisplay, FileDiff } from '../tools/tools.js';
 import type { UiEvent } from '../telemetry/uiTelemetry.js';
-import { slimUiTelemetryEventForPersistence } from './ui-telemetry-persistence-slim.js';
+import { buildUiTelemetryPayload } from './chat-recording-telemetry.js';
 import type {
   FileHistorySnapshot,
   SerializedFileHistorySnapshot,
@@ -131,6 +133,11 @@ import type {
   SessionArtifactEventRecordPayload,
   SessionArtifactSnapshotRecordPayload,
 } from './session-artifact-persistence.js';
+import {
+  assertLegacyHistoryCurrent,
+  replaceTranscriptAfterDeletion,
+  type LegacyArchiveGeneration,
+} from './chat-recording-deletion-fence.js';
 import {
   acquireSessionArchiveWriteLock,
   assertSessionArchiveGeneration,
@@ -167,7 +174,6 @@ import {
   messageGroupsSnapshot,
   MessageGroupDeletionError,
   parseMessageGroupTranscript,
-  rootOwnedTelemetrySubagentId,
   telemetryRecordIdentity,
   type DeleteMessageGroupsRequest,
   type DeleteMessageGroupsResult,
@@ -486,6 +492,14 @@ export class ManagedSessionRecordRefusedError extends Error {
   }
 }
 
+interface OmittedArtifactsRecordPayload {
+  omittedArtifacts: Array<{
+    title: string;
+    artifactId: string;
+    reason: string;
+  }>;
+}
+
 export interface ChatRecord extends TelemetryDeletionIds {
   /** Daemon admission identity, distinct from CLI file-history prompt IDs. */
   daemonPromptId?: string;
@@ -668,6 +682,7 @@ export interface ChatRecord extends TelemetryDeletionIds {
     | NotificationRecordPayload
     | BackgroundNotificationDeliveryRecordPayload
     | UserPromptRecordPayload
+    | OmittedArtifactsRecordPayload
     | MidTurnUserMessageRecordPayload
     | RewindRecordPayload
     | AgentBootstrapRecordPayload
@@ -1258,6 +1273,7 @@ interface StrictRecordAppendOptions {
   expectedBranchGeneration?: number;
   afterWrite?: (legacyConversationFile?: string) => void;
   projectPromptTitle?: boolean;
+  telemetrySidecar?: boolean;
 }
 
 interface BufferedRecordAppend {
@@ -1367,11 +1383,7 @@ export class ChatRecordingService {
   private prefixExpectedMtimeMs: number | undefined;
   private prefixBloomNeedsResize = false;
   private rejectedSidecarSignature: string | undefined;
-  private legacyArchiveGeneration?: {
-    filePath: string;
-    value?: string;
-    readIdentity?: SessionArchiveReadIdentity;
-  };
+  private legacyArchiveGeneration?: LegacyArchiveGeneration;
   private pendingPromptTitleProjections = 0;
   /** Session identity pinned by `pinSessionIdentity` at rotation time. */
   private pinnedSessionId: string | undefined;
@@ -2597,7 +2609,10 @@ export class ChatRecordingService {
       return;
     }
     this.clearPrefixUuidBloom();
-    this.rebuildTurnBoundaries(sessionData.conversation.messages);
+    this.rebuildTurnBoundaries(
+      sessionData.conversation.messages,
+      sessionData.lastCompletedUuid,
+    );
     // Tracked separately from `userDisplayTextsForTitle`: that buffer keeps
     // only the newest 20 prompts, so its head is not the session's first turn.
     let firstPromptText: string | undefined;
@@ -2930,10 +2945,13 @@ export class ChatRecordingService {
           );
           try {
             lock.assertHeld();
-            assertSessionArchiveGeneration(
+            // A different recorder may have promoted since we opened. The
+            // promotion validates its transcript under this same archive lock.
+            await assertLegacyHistoryCurrent(
+              this.config.storage.getRuntimeBaseDir(),
+              record.sessionId,
               legacyConversationFile,
-              generation?.value,
-              generation?.readIdentity,
+              generation,
             );
             const prep = this.preparePrefixStateBeforeWrite(
               record,
@@ -3016,6 +3034,10 @@ export class ChatRecordingService {
     }
     if (this.topologyFence) {
       this.topologyFence.buffered.push({ record, options });
+      return;
+    }
+    if (options?.telemetrySidecar) {
+      this.enqueueUiTelemetrySidecar(record);
       return;
     }
     const legacyConversationFile = this.writerLeaseRequired
@@ -3484,10 +3506,7 @@ export class ChatRecordingService {
             deletionAnchor.deletedTelemetryAgentLaunchIds = legacyIds;
         }
         const updated = `${records.map((record) => JSON.stringify(record)).join('\n')}\n`;
-        await lease.replaceTranscript(
-          updated,
-          createHash('sha256').update(text).digest('hex'),
-        );
+        await replaceTranscriptAfterDeletion(lease, text, updated);
         for (const id of [
           ...result.removedApiPromptIds,
           ...result.deletedPromptIds,
@@ -3498,6 +3517,13 @@ export class ChatRecordingService {
         for (const id of deletionAnchor.deletedTelemetryAgentLaunchIds ?? []) {
           this.deletedTelemetryAgentLaunchIds.add(id);
         }
+        await pruneSessionTelemetrySidecar(
+          sessionTelemetrySidecarPath(
+            path.dirname(lease.transcriptPath),
+            this.getSessionId(),
+          ),
+          (record) => this.isDeletedTelemetry(record),
+        );
         const active = prepareTranscriptRecords(records)
           .records as ChatRecord[];
         this.rebuildTurnBoundaries(active);
@@ -3578,6 +3604,19 @@ export class ChatRecordingService {
       () => undefined,
     );
     return pending;
+  }
+
+  // Reject a known stale turn before model or tool execution. A concurrent
+  // mutation after admission is still checked under the append lock.
+  async assertLegacyTurnCurrent(): Promise<void> {
+    const generation = this.legacyArchiveGeneration;
+    if (this.writerLeaseRequired || this.binding || !generation) return;
+    await assertLegacyHistoryCurrent(
+      this.config.storage.getRuntimeBaseDir(),
+      this.getSessionId(),
+      generation.filePath,
+      generation,
+    );
   }
 
   async assertCanStartTurn(): Promise<void> {
@@ -3665,9 +3704,11 @@ export class ChatRecordingService {
           stopFailure = error;
         }
         await lease?.sealForHandoff(managedSink.commitProof());
-      } else if (this.handoffRequested) {
+      } else if (this.handoffRequested && this.writerLeaseRequired) {
         await lease?.sealForHandoff();
       } else {
+        // A legacy recorder borrows ownership for deletion. Its default
+        // successor starts without a lease, so finish with an ordinary release.
         await lease?.release();
       }
       this.binding = undefined;
@@ -5047,36 +5088,17 @@ export class ChatRecordingService {
   /**
    * Records a UI telemetry event for replaying metrics on resume.
    */
-  recordUiTelemetryEvent(
-    uiEvent:
-      | UiEvent
-      | RequestLifecycleRecord
-      | ToolLifecycleRecord
-      | HookLifecycleRecord,
-  ): void {
+  recordUiTelemetryEvent(uiEvent: UiTelemetryRecordPayload['uiEvent']): void {
     try {
-      const subagentId = rootOwnedTelemetrySubagentId(uiEvent);
-      const launchPromptId = subagentId
-        ? getAgentLaunchPromptId(this.getSessionId())
-        : undefined;
-      const rootOwner =
-        subagentId && !launchPromptId
-          ? this.rootAgentToolOwners()(subagentId)
-          : undefined;
-      const rootAgentPromptId = launchPromptId ?? rootOwner?.promptId;
-      const rootAgentToolUseId = rootOwner?.callId;
       const record: ChatRecord = {
         ...this.createBaseRecord('system'),
         type: 'system',
         subtype: 'ui_telemetry',
-        systemPayload: {
-          uiEvent: slimUiTelemetryEventForPersistence(uiEvent),
-          ...(rootAgentPromptId ? { rootAgentPromptId } : {}),
-          ...(rootAgentToolUseId ? { rootAgentToolUseId } : {}),
-          ...(rootOwner?.legacyLaunchId
-            ? { rootAgentLegacyLaunchId: rootOwner.legacyLaunchId }
-            : {}),
-        } satisfies UiTelemetryRecordPayload,
+        systemPayload: buildUiTelemetryPayload(
+          uiEvent,
+          this.getSessionId(),
+          (agentId) => this.rootAgentToolOwners()(agentId),
+        ),
       };
       if (
         uiEvent['event.name'] === 'hook_lifecycle' &&
@@ -5096,10 +5118,40 @@ export class ChatRecordingService {
           );
         }
       }
-      this.appendRecord(record);
+      this.appendRecord(record, { telemetrySidecar: !this.managedSink });
     } catch (error) {
       debugLogger.error('Error saving ui telemetry record:', error);
     }
+  }
+
+  private enqueueUiTelemetrySidecar(record: ChatRecord): void {
+    const lease = this.binding?.lease;
+    if (this.writerLeaseRequired && !lease) {
+      this.enterWriteFailure(
+        new SessionWriterUnavailableError(),
+        record.sessionId,
+      );
+      return;
+    }
+    const base = lease?.transcriptPath;
+    const dir = base ? path.dirname(base) : this.ensureChatsDir();
+    const file = sessionTelemetrySidecarPath(dir, this.getSessionId());
+    const gen = lease ? undefined : this.captureLegacyArchiveGeneration();
+    this.idleTrimState.recordAppended(record, this.turnParentUuids.length);
+    this.operationTail = this.operationTail.then(async () => {
+      if (this.writeFailure) return;
+      try {
+        await appendFencedSessionTelemetrySidecarRecord(
+          file,
+          record,
+          lease,
+          gen,
+        );
+      } catch (error) {
+        this.enterWriteFailure(error, record.sessionId);
+        debugLogger.error('Error saving ui telemetry sidecar:', error);
+      }
+    });
   }
 
   getRewindTurnIndex(promptId: string): number {
@@ -5276,7 +5328,10 @@ export class ChatRecordingService {
    * the resumed session have correct boundary data. Also updates
    * `lastRecordUuid` to the last record in the chain.
    */
-  rebuildTurnBoundaries(messages: ChatRecord[]): void {
+  rebuildTurnBoundaries(
+    messages: ChatRecord[],
+    lastRecordUuidOverride?: string | null,
+  ): void {
     this.resetExternalRecordIndex();
     this.clearPrefixUuidBloom();
     const turns = collectSessionTurnState(messages, this.getSessionId());
@@ -5299,11 +5354,21 @@ export class ChatRecordingService {
     this.advanceBranch();
     this.pendingBranchToolCalls = collectPendingBranchToolCalls(messages);
 
-    // Ensure lastRecordUuid points to the end of the reconstructed chain.
-    if (messages.length > 0) {
-      this.lastRecordUuid = messages[messages.length - 1].uuid;
+    // Merged sidecar events can follow the persisted main-transcript leaf.
+    if (lastRecordUuidOverride || messages.length > 0) {
+      this.lastRecordUuid = lastRecordUuidOverride || messages.at(-1)!.uuid;
       this.lastPersistedRecordUuid = this.lastRecordUuid;
     }
+  }
+
+  getActiveTranscriptPath(): string | undefined {
+    return (
+      this.binding?.lease.transcriptPath ??
+      this.cachedConversationFile ??
+      (this.config?.storage
+        ? path.join(this.ensureChatsDir(), `${this.getSessionId()}.jsonl`)
+        : undefined)
+    );
   }
 
   getIdleHibernationInfo(): ChatRecordingIdleHibernationInfo {
@@ -5431,6 +5496,7 @@ export class ChatRecordingService {
     customTitle: string,
     titleSource: TitleSource,
     sessionId: string,
+    explicitRename?: boolean,
   ) => void;
 
   setTitleRecordedCallback(
@@ -5439,6 +5505,7 @@ export class ChatRecordingService {
           customTitle: string,
           titleSource: TitleSource,
           sessionId: string,
+          explicitRename?: boolean,
         ) => void)
       | undefined,
   ): void {
@@ -5455,6 +5522,7 @@ export class ChatRecordingService {
         customTitle: string,
         titleSource: TitleSource,
         sessionId: string,
+        explicitRename?: boolean,
       ) => void)
     | undefined {
     return this.titleRecordedCallback;
@@ -5467,13 +5535,22 @@ export class ChatRecordingService {
    * @param customTitle The title text.
    * @param titleSource Where the title came from — defaults to `'manual'`
    *   so existing `/rename` call sites keep their behavior unchanged.
+   * @param options.explicitRename Whether a user action drove this write (so an
+   *   `'auto'` source still outranks a manual name on the wire). Defaults to
+   *   true; background agent titles pass false.
    * @returns true once the record is written, false on any I/O failure.
    */
   async recordCustomTitle(
     customTitle: string,
     titleSource: TitleSource = 'manual',
+    options?: { explicitRename?: boolean },
   ): Promise<boolean> {
-    return this.persistExplicitTitle(customTitle, titleSource);
+    return this.persistExplicitTitle(
+      customTitle,
+      titleSource,
+      true,
+      options?.explicitRename ?? true,
+    );
   }
 
   async recordInitialTitle(customTitle: string): Promise<boolean> {
@@ -5483,18 +5560,24 @@ export class ChatRecordingService {
       .getSessionTitleInfo(this.getSessionId());
     if (onDisk.title) return false;
     // The daemon publishes after checking for a concurrent manual rename.
-    return this.persistExplicitTitle(customTitle, 'auto', false);
+    return this.persistExplicitTitle(customTitle, 'auto', false, false);
   }
 
   private async persistExplicitTitle(
     customTitle: string,
     titleSource: TitleSource,
     notify = true,
+    explicitRename = true,
   ): Promise<boolean> {
     this.pendingExplicitTitleWrites++;
     this.autoTitleController?.abort();
     try {
-      return await this.persistCustomTitle(customTitle, titleSource, notify);
+      return await this.persistCustomTitle(
+        customTitle,
+        titleSource,
+        notify,
+        explicitRename,
+      );
     } finally {
       this.pendingExplicitTitleWrites--;
     }
@@ -5504,6 +5587,7 @@ export class ChatRecordingService {
     customTitle: string,
     titleSource: TitleSource,
     notify = true,
+    explicitRename = false,
   ): Promise<boolean> {
     this.pendingTitleWrites++;
     let persisted = false;
@@ -5526,11 +5610,20 @@ export class ChatRecordingService {
       this.currentTitleSource = titleSource;
       if (notify) {
         try {
-          this.titleRecordedCallback?.(
-            customTitle,
-            titleSource,
-            record.sessionId,
-          );
+          if (explicitRename && titleSource === 'auto') {
+            this.titleRecordedCallback?.(
+              customTitle,
+              titleSource,
+              record.sessionId,
+              true,
+            );
+          } else {
+            this.titleRecordedCallback?.(
+              customTitle,
+              titleSource,
+              record.sessionId,
+            );
+          }
         } catch {
           // Observer errors must never break title recording.
         }

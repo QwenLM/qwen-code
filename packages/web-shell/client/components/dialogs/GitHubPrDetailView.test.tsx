@@ -9,6 +9,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import type {
+  DaemonGitHubPrDecisionResponse,
   DaemonGitHubPullRequest,
   DaemonGitHubPullRequestFiles,
 } from '@qwen-code/sdk/daemon';
@@ -18,16 +19,32 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
 type TauriWindow = { __TAURI__?: { core?: { invoke?: unknown } } };
 
-const { workspaceGitHubPullRequestFiles, workspaceClient } = vi.hoisted(() => {
+const {
+  workspaceGitHubPullRequestFiles,
+  workspaceJsonRequest,
+  workspaceMockState,
+  workspaceClient,
+} = vi.hoisted(() => {
   const workspaceGitHubPullRequestFiles = vi.fn();
+  const workspaceJsonRequest = vi.fn();
+  const workspaceMockState = { features: [] as string[] };
   const workspaceClient = {
     workspaceByCwd: () => ({ workspaceGitHubPullRequestFiles }),
+    workspaceJsonRequest,
   };
-  return { workspaceGitHubPullRequestFiles, workspaceClient };
+  return {
+    workspaceGitHubPullRequestFiles,
+    workspaceJsonRequest,
+    workspaceMockState,
+    workspaceClient,
+  };
 });
 
 vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
-  useWorkspace: () => ({ client: workspaceClient }),
+  useWorkspace: () => ({
+    client: workspaceClient,
+    capabilities: { features: workspaceMockState.features },
+  }),
 }));
 
 const { GitHubPrDetailView } = await import('./GitHubPrDetailView');
@@ -90,8 +107,6 @@ function mount(
   props: {
     pr?: DaemonGitHubPullRequest;
     language?: WebShellLanguage;
-    gitCwd?: string;
-    gitSessionId?: string;
     onBack?: () => void;
     extraActions?: React.ReactNode;
     extraSections?: React.ReactNode;
@@ -107,8 +122,6 @@ function mount(
         <GitHubPrDetailView
           pr={props.pr ?? samplePr()}
           workspaceCwd="/repo"
-          gitCwd={props.gitCwd}
-          gitSessionId={props.gitSessionId}
           now={NOW_SECONDS}
           onBack={onBack}
           extraActions={props.extraActions}
@@ -130,6 +143,7 @@ afterEach(() => {
   act(() => root.unmount());
   container.remove();
   delete (window as TauriWindow).__TAURI__;
+  workspaceMockState.features = [];
   vi.clearAllMocks();
 });
 
@@ -138,16 +152,13 @@ describe('GitHubPrDetailView', () => {
     workspaceGitHubPullRequestFiles.mockResolvedValue(
       filesPayload({ hiddenCount: 12 }),
     );
-    const { onBack } = mount({
-      gitCwd: '/repo/.qwen/worktrees/wt-1',
-      gitSessionId: 'sess-1',
-    });
+    const { onBack } = mount();
     await flush();
 
     expect(workspaceGitHubPullRequestFiles).toHaveBeenCalledWith(
       108,
-      '/repo/.qwen/worktrees/wt-1',
-      'sess-1',
+      undefined,
+      undefined,
     );
     const text = container.textContent ?? '';
     expect(text).toContain('#108');
@@ -392,5 +403,95 @@ describe('GitHubPrDetailView', () => {
     expect(invoke).toHaveBeenCalledWith('plugin:opener|open_url', {
       url: 'https://github.com/o/r/pull/108',
     });
+  });
+
+  it('syncs the PR state badge from live decision updates after close', async () => {
+    const decisionResponse = (
+      state: 'open' | 'closed',
+    ): DaemonGitHubPrDecisionResponse => ({
+      v: 1,
+      workspaceCwd: '/repo',
+      fetchedAt: NOW_SECONDS * 1000,
+      decision: {
+        viewerPermission: 'maintain',
+        number: 108,
+        url: 'https://github.com/o/r/pull/108',
+        title: 'Close me',
+        state,
+        isDraft: false,
+        author: 'octocat',
+        headSha: 'abcdef1234567890abcdef1234567890abcdef12',
+        headRefName: 'feat/pr-detail-drawer',
+        baseRefName: 'main',
+        labels: [],
+        mergeable: 'mergeable',
+        mergeStateStatus: 'blocked',
+        allowedMergeMethods: ['squash'],
+        autoMergeAllowed: true,
+        autoMergeRequest: null,
+        checks: {
+          items: [],
+          overall: 'passing',
+          passingCount: 0,
+          failingCount: 0,
+          pendingCount: 0,
+          skippedCount: 0,
+          totalCount: 0,
+        },
+        reviewDecision: null,
+        approvedBy: [],
+        approvedByTotal: 0,
+        blockingReviews: [],
+        unresolvedReviewThreads: 0,
+        recentComments: [],
+      },
+      automationReports: [],
+    });
+    workspaceGitHubPullRequestFiles.mockResolvedValue(
+      filesPayload({ files: [], additions: 0, deletions: 0 }),
+    );
+    workspaceMockState.features = [
+      'workspace_github_pr_decision',
+      'workspace_github_pr_actions',
+    ];
+    workspaceJsonRequest
+      .mockResolvedValueOnce(decisionResponse('open'))
+      .mockResolvedValueOnce({
+        action: 'close',
+        state: 'closed',
+        isDraft: false,
+      })
+      .mockResolvedValueOnce(decisionResponse('closed'));
+    mount();
+    await flush();
+    await flush();
+
+    expect(
+      container.querySelector('[data-testid="pr-detail-state"]')?.textContent,
+    ).toBe('Open');
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="pr-decision-close-btn"]',
+        )!
+        .click();
+    });
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="pr-decision-close-confirm-btn"]',
+        )!
+        .click();
+      await Promise.resolve();
+    });
+    await flush();
+    await flush();
+
+    expect(
+      container.querySelector('[data-testid="pr-detail-state"]')?.textContent,
+    ).toBe('Closed');
+    expect(
+      container.querySelector('[data-testid="pr-decision-reopen-btn"]'),
+    ).not.toBeNull();
   });
 });

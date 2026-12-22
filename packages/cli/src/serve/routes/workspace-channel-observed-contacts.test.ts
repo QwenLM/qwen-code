@@ -10,8 +10,8 @@ import * as path from 'node:path';
 import express from 'express';
 import request from 'supertest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { daemonObservedContactsPath } from '../../commands/channel/runtime.js';
-import { ObservedChannelContactStore } from '../../commands/channel/observed-contact-store.js';
+import { daemonObservedContactsPath } from '@qwen-code/serve/support/commands/channel/runtime.js';
+import { ObservedChannelContactStore } from '@qwen-code/serve/support/commands/channel/observed-contact-store.js';
 import {
   createWorkspaceGenerationGuard,
   createWorkspaceRegistry,

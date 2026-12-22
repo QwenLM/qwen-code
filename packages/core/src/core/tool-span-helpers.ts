@@ -11,6 +11,7 @@ import { ToolErrorType, thrownToolErrorType } from '../tools/tool-error.js';
 import {
   ToolConfirmationOutcome,
   type AnyDeclarativeTool,
+  type ToolConfirmationPayload,
 } from '../tools/tools.js';
 import { DiscoveredMCPTool } from '../tools/mcp-tool.js';
 import { PLAN_MODE_ENTRY_SIBLING_SKIP_MESSAGE } from './plan-mode-entry-policy.js';
@@ -30,6 +31,7 @@ import {
   type ToolApprovalOutcome,
   type ToolApprovalSource,
   type ToolBlockedDecision,
+  type ToolBlockedSource,
 } from '../telemetry/session-tracing.js';
 
 export const TOOL_SPAN_STATUS_PRE_HOOK_BLOCKED =
@@ -133,6 +135,26 @@ export function mapConfirmationOutcomeToBlockedDecision(
     outcome === ToolConfirmationOutcome.RestorePrevious
     ? 'proceed_once'
     : 'proceed_always';
+}
+
+/**
+ * The decision and source for a call cancelled while it awaited approval.
+ * An explicit Cancel takes precedence over a concurrent global abort, so
+ * dashboards counting `decision: 'aborted'` aren't polluted by benign user
+ * actions that race with shutdown. A Cancel the user did not choose is
+ * recorded by its reason, from the system.
+ */
+export function mapCancelToBlockedDecision(
+  outcome: ToolConfirmationOutcome,
+  cancelReason: ToolConfirmationPayload['cancelReason'],
+  source: ToolBlockedSource,
+): { decision: ToolBlockedDecision; source: ToolBlockedSource } {
+  if (outcome !== ToolConfirmationOutcome.Cancel) {
+    return { decision: 'aborted', source: 'system' };
+  }
+  return cancelReason
+    ? { decision: cancelReason, source: 'system' }
+    : { decision: 'cancel', source };
 }
 
 export function buildSchedulerToolSpanAttrs(

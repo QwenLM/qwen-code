@@ -2,7 +2,7 @@
 
 [English](pr-watch-state-machine.md) | [简体中文](pr-watch-state-machine.zh-CN.md)
 
-- **状态**：实施中（切片 1–3）
+- **状态**：已实施（切片 1–3，PR #20947）
 - **日期**：2026-12-16
 - **范围**：daemon 原生 PR watch 状态机演进的切片 1–3（`packages/core/src/utils/github-prs.ts`、`packages/settings/src/config/serve-settings.ts`、`packages/cli/src/serve/server/pr-watch-*.ts`、`packages/cli/src/serve/server/autofix-central-driver.ts`）。
 
@@ -30,7 +30,7 @@
   - 在 `packages/core/src/utils/github-prs.ts` 中将 `ACTION_REQUIRED` 移出 `FAILING_CHECK_RUN_CONCLUSIONS`，同时保持 `CANCELLED` 与 `STALE` 忽略（保留 qwen-code 并发组取消不算 CI 失败的既定契约）。
   - 在 `GitHubPullRequestView` 上补充规范化 `checkEntries`、`awaitingApprovalChecks`、`isCrossRepository`、`headRepositoryOwner`、`mergeQueueRemoval`，并在评论活动查询中携带 `reviewDecision`。
   - 仅对 `github.com` 查询 `isRequired(pullRequestNumber: N)` 与 `REMOVED_FROM_MERGE_QUEUE_EVENT`，对 GHES 宿主自动省略以保持兼容。
-  - 新增按需 REST 补全函数 `fetchGitHubWorkflowRunSupplements`，补抓开放跨仓 fork PR 的审批 runs（非限流失败时注入 `placeholder: true` 防误判）以及未起 job 的未完成 workflow runs。
+  - 新增按需 REST 补全函数 `fetchGitHubWorkflowRunSupplements`，补抓开放跨仓 fork PR 的审批 runs 以及未起 job 的未完成 workflow runs，两半查询在非限流失败时均注入 `placeholder: true` 做 fail-closed 防误判。
   - 在 `PR_TRANSITION_TYPES` 中增加可选事件类型（`checks_passed`、`checks_awaiting_approval`、`no_checks`、`merge_queue_removed`），默认订阅集合保持为空；并确保 `AutofixCentralDriver` 不为 `checks_awaiting_approval`、`checks_passed` 或 `no_checks` 发起修复回合。
 - **切片 3（25 PR 批量 GraphQL 指纹与读计划）**：
   - 在 `packages/core/src/utils/github-prs.ts` 中新增 `fetchGitHubPullRequestWatchFingerprintsBatch`（`GITHUB_PR_WATCH_FINGERPRINT_BATCH_SIZE = 25`），拆分 `status` 与 `remarks` 指纹，旧 GHES 缺失字段时优雅返回 `{ kind: 'unsupported' }` 并回退。
@@ -54,7 +54,7 @@
 - **检查失败不变量**：只有 `status === 'failure'`（`FAILURE`、`TIMED_OUT`、`STARTUP_FAILURE`、StatusContext `FAILURE`/`ERROR`）触发 `checks-failed`；`cancelled`、`skipped`、`neutral` 永不触发失败。
 - **审批挂起隔离**：`action-required` 不算失败，只要对应 workflow run 未完成就保持 `passedNow = false`，且每个 head 最多播报一次 `checks-awaiting-approval`（`approvalAnnounced`）。跨仓审批查询失败时写入 `placeholder: true` 触发 `unread = true`，阻止误报 `checks-passed`、`no-checks` 或提前退出基线。
 - **Required 与 Advisory 分档**：存在 `required === true` 检查时以 required 集合为 gate；required 全过且无审批挂起时发一次 `checks-passed { required: true }`，并将仍 pending 的 advisory 记入 `owedChecks`；等 `owedChecks` 全部落定后补发一次 `checks-passed { required: false }`，此后 advisory 抖动不再唤醒。
-- **15 分钟 `no-checks` 计时**：新 watch 或 `headMoved` 时若无检查则启动 `checksAwaitedSince`，一旦见到真实检查清为 `null`。满 `PR_WATCH_NO_CHECKS_MS`（15 分钟）且 `!unread` 且 `checksAlwaysReport === true` 时触发一次 `no-checks`，并置 `checksPending = false`。
+- **15 分钟 `no-checks` 计时**：新 watch、`headMoved` 或继承 `checksAwaitedSince: null` 重开 watch 且无检查时启动 `checksAwaitedSince`，一旦见到真实检查清为 `null`。满 `PR_WATCH_NO_CHECKS_MS`（15 分钟）且 `!unread` 时，若 `checksAlwaysReport === true`，仅在退出基线后触发一次 `no-checks` 并清零时钟（仍处 `checksBaseline` 被抑制时保留时钟供下一拍触发）；若 `checksAlwaysReport !== true` 则清零时钟，避免不支持该能力的宿主永久停在 pending。
 - **评论事件延后**：评论水位、同秒去重、自评论过滤、编辑跟踪和纯评论唤醒熔断不属于切片 1–3，将与评论管线一起在切片 4–5 落地，本轮不持久化也不执行死代码。
 - **Merge Queue 踢出**：忽略 `reason === 'merged'`；首读（`mergeQueueRemovalId === undefined`）过滤早于 `Math.floor(Date.parse(startedAt) / 1000) * 1000` 的历史事件；空读记 `null` 基线；此后按 `id` 去重。
 
