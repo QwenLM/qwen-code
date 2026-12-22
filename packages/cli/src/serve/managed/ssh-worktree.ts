@@ -615,6 +615,14 @@ async function inspectDirIdentity(dirPath: string): Promise<TargetIdentity> {
   };
 }
 
+// Birth time is part of the anchor: a deleted-and-recreated directory can be
+// handed the very same device/inode, so dev:ino alone does not pin it.
+async function directoryIdentity(dir: string): Promise<string> {
+  const stat = await fs.stat(dir, { bigint: true });
+  const birth = (stat.birthtimeNs || stat.ctimeNs || 0n) / 1_000_000n;
+  return `${stat.dev}:${stat.ino}:${birth}`;
+}
+
 function asString(value: unknown, field: string): string {
   if (typeof value !== 'string' || value.trim().length === 0) {
     throw new SshWorktreeError(
@@ -799,8 +807,7 @@ async function verifyTarget(
     );
   }
 
-  const commonStat = await fs.stat(commonDir, { bigint: true });
-  if (`${commonStat.dev}:${commonStat.ino}` !== plan.commonIdentity) {
+  if ((await directoryIdentity(commonDir)) !== plan.commonIdentity) {
     throw new SshWorktreeError(
       'worktree_identity_conflict',
       'Original Git common directory identity changed.',
@@ -872,7 +879,21 @@ async function computeCleanupBlocker(
     return 'worktree_identity_conflict';
   }
   if (!verified.exists || !verified.target || !verified.gitdir) {
-    return null;
+    const registered = await runGit(
+      canonicalRoot,
+      [
+        `--git-dir=${plan.commonDirectory}`,
+        'worktree',
+        'list',
+        '--porcelain',
+        '-z',
+      ],
+      false,
+    );
+    const targetPath = resolveContainedPath(canonicalRoot, plan.worktreeRoot);
+    return registered.split('\0').includes(`worktree ${targetPath}`)
+      ? 'worktree_registration_incomplete'
+      : null;
   }
   try {
     await requireCompletion(canonicalRoot, plan, verified);
@@ -1011,8 +1032,7 @@ export async function executeSshWorktreeOperation(
       );
     }
     await requireSafeConfig(repoTop, commonDir);
-    const commonStat = await fs.stat(commonDir, { bigint: true });
-    const commonIdentity = `${commonStat.dev}:${commonStat.ino}`;
+    const commonIdentity = await directoryIdentity(commonDir);
 
     const ref = baseRef ?? 'HEAD';
     let commit: string;
@@ -1139,6 +1159,22 @@ export async function executeSshWorktreeOperation(
           'The completed worktree is missing; its record was preserved.',
         );
       }
+      const repoCommonRaw = await runGit(repoTopReal, [
+        'rev-parse',
+        '--git-common-dir',
+      ]);
+      const repoCommonDir = await fs.realpath(
+        path.resolve(repoTopReal, repoCommonRaw),
+      );
+      if (
+        repoCommonDir !== planCommonDir ||
+        (await directoryIdentity(repoCommonDir)) !== plan.commonIdentity
+      ) {
+        throw new SshWorktreeError(
+          'worktree_identity_conflict',
+          'The source Git repository changed.',
+        );
+      }
       const existingBranch = await runGit(repoDir, [
         'for-each-ref',
         '--format=%(refname)',
@@ -1211,20 +1247,12 @@ export async function executeSshWorktreeOperation(
       return { removed: false, blocker };
     }
     const targetDir = resolveContainedPath(canonicalRoot, plan.worktreeRoot);
-    try {
-      await fs.lstat(targetDir);
-      await runGit(repoDir, ['worktree', 'remove', '--', targetDir]);
-    } catch (error) {
-      if (error instanceof SshWorktreeError) {
-        throw error;
-      }
-      // Target already absent; prune stale metadata below.
+    if (!(await existsNoFollow(targetDir))) {
+      return { removed: true };
     }
-    try {
-      await runGit(repoDir, ['worktree', 'prune']);
-    } catch {
-      // Best-effort prune.
-    }
+    // No `worktree prune`: it is repository-wide and would drop other
+    // sessions' registrations. A dangling registration is reported instead.
+    await runGit(repoDir, ['worktree', 'remove', '--', targetDir]);
     return { removed: true };
   }
 

@@ -673,4 +673,128 @@ describe('managed-ssh-worktree', () => {
       }),
     ).rejects.toMatchObject({ code: 'worktree_layout_unsupported' });
   });
+
+  it('refuses prepare after the source repository is replaced, creating nothing', async () => {
+    const { repoDir, rootsDir, headCommit, baseRequest } =
+      await setupRegisteredRepo('qwen-ssh-reinit-');
+    const source = await executeSshBootstrap({
+      ...baseRequest,
+      operation: 'worktree-source',
+      cwdRelative: 'repo',
+    });
+    const planFor = (id: string) => ({
+      worktreeId: id,
+      worktreeRoot: `.qwen-managed-worktrees/${id}`,
+      cwdRelative: `.qwen-managed-worktrees/${id}`,
+      repositoryRelative: source['repositoryRelative'],
+      sourceOffset: source['offset'],
+      commonDirectory: source['commonDirectory'],
+      commonIdentity: source['commonIdentity'],
+      baseCommit: headCommit,
+      branch: `worktree-managed-${id}`,
+    });
+    const expectNothingCreated = async (id: string) => {
+      await expect(
+        fs.lstat(path.join(rootsDir, '.qwen-managed-worktrees', id)),
+      ).rejects.toThrow();
+      expect(
+        git(repoDir, [
+          'for-each-ref',
+          '--format=%(refname)',
+          `refs/heads/worktree-managed-${id}`,
+        ]),
+      ).toBe('');
+      expect(git(repoDir, ['worktree', 'list', '--porcelain'])).not.toContain(
+        id,
+      );
+    };
+
+    // A replacement repository that still holds the allocated commit: without
+    // the source anchor the checkout would land in the wrong repository.
+    const cloneDir = path.join(rootsDir, 'clone');
+    git(rootsDir, ['clone', '-q', repoDir, cloneDir]);
+    await fs.rm(path.join(repoDir, '.git'), { recursive: true, force: true });
+    await fs.rename(path.join(cloneDir, '.git'), path.join(repoDir, '.git'));
+    await expect(
+      executeSshBootstrap({
+        ...baseRequest,
+        operation: 'worktree-prepare',
+        plan: planFor('wt_replaced_0001'),
+      }),
+    ).rejects.toMatchObject({ code: 'worktree_identity_conflict' });
+    await expectNothingCreated('wt_replaced_0001');
+
+    // Re-init at the same path can be handed the very same device/inode, so the
+    // anchor must include birth time (local fileKey:creationTime parity).
+    await fs.rm(path.join(repoDir, '.git'), { recursive: true, force: true });
+    git(repoDir, ['init', '-b', 'main']);
+    await fs.writeFile(path.join(repoDir, 'README.md'), 'reinit\n', 'utf8');
+    git(repoDir, ['add', 'README.md']);
+    git(repoDir, ['commit', '-m', 'reinit']);
+    await expect(
+      executeSshBootstrap({
+        ...baseRequest,
+        operation: 'worktree-prepare',
+        plan: planFor('wt_reinit_0002'),
+      }),
+    ).rejects.toMatchObject({ code: 'worktree_identity_conflict' });
+    await expectNothingCreated('wt_reinit_0002');
+  });
+
+  it('reports a dangling registration and never prunes other sessions worktrees', async () => {
+    const { repoDir, headCommit, baseRequest } =
+      await setupRegisteredRepo('qwen-ssh-dangling-');
+    const source = await executeSshBootstrap({
+      ...baseRequest,
+      operation: 'worktree-source',
+      cwdRelative: 'repo',
+    });
+    const plans = [1, 2].map((i) => ({
+      worktreeId: `wt_dangling_000${i}`,
+      worktreeRoot: `.qwen-managed-worktrees/wt_dangling_000${i}`,
+      cwdRelative: `.qwen-managed-worktrees/wt_dangling_000${i}`,
+      repositoryRelative: source['repositoryRelative'],
+      sourceOffset: source['offset'],
+      commonDirectory: source['commonDirectory'],
+      commonIdentity: source['commonIdentity'],
+      baseCommit: headCommit,
+      branch: `worktree-managed-wt_dangling_000${i}`,
+    }));
+    const prepared = await Promise.all(
+      plans.map((plan) =>
+        executeSshBootstrap({
+          ...baseRequest,
+          operation: 'worktree-prepare',
+          plan,
+        }),
+      ),
+    );
+    for (const res of prepared) {
+      await fs.rm((res['target'] as { canonicalPath: string }).canonicalPath, {
+        recursive: true,
+        force: true,
+      });
+    }
+
+    const blocker = await executeSshBootstrap({
+      ...baseRequest,
+      operation: 'worktree-cleanup-blocker',
+      plan: plans[0],
+      savedIdentity: prepared[0],
+    });
+    expect(blocker['blocker']).toBe('worktree_registration_incomplete');
+    const cleanup = await executeSshBootstrap({
+      ...baseRequest,
+      operation: 'worktree-cleanup',
+      plan: plans[0],
+      savedIdentity: prepared[0],
+    });
+    expect(cleanup['removed']).toBe(false);
+    expect(cleanup['blocker']).toBe('worktree_registration_incomplete');
+
+    // Both registrations survive: cleanup must not prune repository-wide.
+    const listed = git(repoDir, ['worktree', 'list', '--porcelain']);
+    expect(listed).toContain('wt_dangling_0001');
+    expect(listed).toContain('wt_dangling_0002');
+  });
 });
