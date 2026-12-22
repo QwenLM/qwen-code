@@ -514,8 +514,9 @@ export function createInboxCaseExecution(deps: InboxExecutionDeps) {
               workspaceId,
               action,
               target,
-              action === 'dispatch_playbook' ? d.playbookId : undefined,
-              { reserved: options?.reserved === true },
+              action === 'dispatch_playbook'
+                ? d.playbookId
+                : { reserved: options?.reserved === true },
             ) === true &&
             typeof restricted.lookup === 'function',
         );
