@@ -1448,6 +1448,34 @@ describe('LlmClient Goal admission', () => {
     ]);
   });
 
+  it('passes structured quota to the host before pausing a failed Goal', async () => {
+    const { client, runtime } = setupGoalClient();
+    const subscriptionQuota = {
+      type: 'subscription_quota' as const,
+      memberType: 'plus',
+      resetAt: 1800000000,
+    };
+    turnMocks.run.mockReturnValueOnce(
+      streamOf({
+        type: LlmEventType.Error,
+        value: {
+          error: {
+            message: 'credits exhausted',
+            status: 402,
+            subscriptionQuota,
+          },
+        },
+      }),
+    );
+    const getInterruptedGoalPauseReason = vi.fn(() => 'host reason');
+    await drain(goalTurn(client, 'work', { getInterruptedGoalPauseReason }));
+    expect(getInterruptedGoalPauseReason).toHaveBeenCalledWith({
+      failure: 'credits exhausted',
+      subscriptionQuota,
+    });
+    expectPaused(runtime, 'host reason');
+  });
+
   it('uses the host reason when an interrupted Goal send releases its permit', async () => {
     const { client, runtime } = setupGoalClient();
     const setupError = new Error('model setup exploded');

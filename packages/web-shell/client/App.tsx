@@ -17827,7 +17827,7 @@ export function App({
     const retryableTurnError =
       lastTurnError &&
       lastTurnError.kind === 'error' &&
-      isRetryableTurnErrorKind(lastTurnError.errorKind)
+      isRetryableTurnErrorKind(lastTurnError.errorKind, lastTurnError.code)
         ? lastTurnError
         : undefined;
     if (retryableTurnError) {
@@ -24992,7 +24992,10 @@ export function App({
             if (
               nextTurnError &&
               nextTurnError.kind === 'error' &&
-              isRetryableTurnErrorKind(nextTurnError.errorKind)
+              isRetryableTurnErrorKind(
+                nextTurnError.errorKind,
+                nextTurnError.code,
+              )
             ) {
               rearmFailedTurnErrorRetry(
                 nextTurnError,

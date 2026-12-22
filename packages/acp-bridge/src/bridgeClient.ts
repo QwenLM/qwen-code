@@ -20,6 +20,10 @@ import type {
   WriteTextFileResponse,
 } from '@agentclientprotocol/sdk';
 import { RequestError } from '@agentclientprotocol/sdk';
+import {
+  formatSubscriptionQuotaDisplay,
+  readSubscriptionQuotaDisplay,
+} from '@qwen-code/qwen-code-core/utils/subscription-quota.js';
 import { APPROVAL_MODES } from '@qwen-code/qwen-code-core/config/approval-mode.js';
 import { MAX_CRON_GATE_CHARS } from '@qwen-code/qwen-code-core/services/cron-gate.js';
 import {
@@ -3425,7 +3429,7 @@ export class BridgeClient implements Client {
       // A malformed Goal terminal must not pin future loads to live replay
       // or strand the queue when its turn_complete cannot be published.
       if (source === 'goal' && !retiringGoal) {
-        if (turnId !== entry.goalTurnId) return;
+        if (!entry.goalTurnActive || turnId !== entry.goalTurnId) return;
         clearGoalTurn(entry, this.mediator);
         this.onAutomaticTurnEnded?.(sessionId);
       }
@@ -3448,6 +3452,25 @@ export class BridgeClient implements Client {
         }
         if (retiringGoal) delete entry.retiringGoalTurnId;
         clearSessionRetryStatus(entry);
+        // Goal recovery uses goal/resume, never the ordinary prompt retry.
+        const subscriptionQuota = readSubscriptionQuotaDisplay(
+          params['subscriptionQuota'],
+        );
+        const message = formatSubscriptionQuotaDisplay(subscriptionQuota);
+        if (subscriptionQuota && message) {
+          entry.events.publish({
+            type: 'turn_error',
+            promptId,
+            data: {
+              sessionId,
+              promptId,
+              message,
+              subscriptionQuota,
+              code: 'goal_subscription_quota',
+            },
+          });
+          return;
+        }
         entry.events.publish({
           type: 'turn_complete',
           promptId,
