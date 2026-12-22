@@ -285,6 +285,33 @@ describe('McpTransportPool', () => {
     vi.restoreAllMocks();
   });
 
+  it('declares MCP Events on a shared connection only while they are active', async () => {
+    mockMcpSuccess();
+    const cfg = new MCPServerConfig('node');
+    const active = {
+      ...cliConfig,
+      mcpEvents: true,
+      getExperimentalZedIntegration: () => true,
+    } as unknown as Config;
+    const on = await acquire(
+      new McpTransportPool(active, mkPoolOptions()),
+      'srv',
+      cfg,
+      's1',
+      mkSessionRegistries(),
+    );
+    const off = await acquire(
+      mkPool(),
+      'srv',
+      cfg,
+      's2',
+      mkSessionRegistries(),
+    );
+
+    expect(on.client.getEvents()?.connectionId).toBeDefined();
+    expect(off.client.getEvents()).toBeUndefined();
+  });
+
   it('repairs only the calling App session pooled fingerprint without replay', async () => {
     vi.useRealTimers();
     function serverClient() {

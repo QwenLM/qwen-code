@@ -17,6 +17,10 @@ import {
   preloadRestoredSessionTimeline,
 } from './live-session-timeline.js';
 import {
+  createLiveSummaryVersionTracker,
+  type LiveSummaryVersionTracker,
+} from './live-summary-tracking.js';
+import {
   applySessionStartupConfig,
   assertStartupPlanModeApplied,
   confirmStartupAutomaticMemory,
@@ -56,6 +60,7 @@ import {
   type SessionTitleSuggestionDeps,
 } from './session-title-suggestion.js';
 import { randomUUID } from 'node:crypto';
+import * as desktopProject from '../desktop-project-permission.js';
 import { forwardPrompt } from '../channel/channel-connection.js';
 import * as modelSwitch from './model-switch-guard.js';
 import * as path from 'node:path';
@@ -1109,6 +1114,7 @@ interface SessionEntry {
   retryAllowed: boolean;
   /** Prompt id whose `prompt_cancelled` event has already been broadcast. */
   cancelBroadcastPromptId?: string;
+  activeDesktopProjectPrompt?: true;
   /** Whether an id-less idle cancellation has already been broadcast. */
   cancelBroadcastWithoutPrompt?: boolean;
   /**
@@ -2770,6 +2776,16 @@ export function createSessionControlPlane(
   const markSessionCatalogChanged = (): void => {
     sessionCatalogRevision += 1;
   };
+  const liveSummary: LiveSummaryVersionTracker<SessionEntry> =
+    createLiveSummaryVersionTracker<SessionEntry>({
+      generation: sessionCatalogGeneration,
+      boundWorkspace: opts.boundWorkspace,
+      canonicalizeWorkspace,
+      getEntries: (): Iterable<SessionEntry> => byId.values(),
+      getActiveWorkIntervalMs: (e) =>
+        channelInfoForEntry(e)?.harness.activeWork?.intervalMs,
+      staleIntervals: ACTIVE_WORK_STALE_INTERVALS,
+    });
   const emitSessionLifecycle = (event: BridgeSessionLifecycleEvent): void => {
     // Membership marks advance through this single choke point — every
     // bridge map insertion, deletion, and clear emits here after the
@@ -3723,6 +3739,7 @@ export function createSessionControlPlane(
     entry.events.setEventDetailMode('full');
     delete entry.activePromptId;
     delete entry.activePromptOriginatorClientId;
+    delete entry.activeDesktopProjectPrompt;
     if (entry.promptActive) {
       entry.promptActive = false;
       activePromptCounter--;
@@ -4478,7 +4495,7 @@ export function createSessionControlPlane(
     );
   }
 
-  const byId = new Map<string, SessionEntry>();
+  const byId: Map<string, SessionEntry> = liveSummary.createNotifyingMap();
   const { sessionReaper, capacityEviction } = createSessionIdleControls({
     maxSessions,
     sharedSessionReaper: opts.sharedSessionReaper,
@@ -4915,6 +4932,10 @@ export function createSessionControlPlane(
         entry.sessionId,
         clientId,
       );
+      permissionMediator.cancelDesktopProjectApprovalsForClient?.(
+        entry.sessionId,
+        clientId,
+      );
     }
   };
 
@@ -5228,6 +5249,7 @@ export function createSessionControlPlane(
       },
       opts.onUpdateAutofixWatch,
       opts.onSessionReference,
+      opts.previewDesktopProject,
     );
     const connection = harness.createConnection(client, channel);
     // Add to `aliveChannels` + register the `channel.exited` handler
@@ -5262,7 +5284,7 @@ export function createSessionControlPlane(
       connection,
       client,
       sessionIds,
-      pendingRestoreIds: new Set(),
+      pendingRestoreIds: liveSummary.createNotifyingSet<string>(),
       sessionSpawnsInFlight: 0,
       workspaceMcpDiscoveryInFlight: false,
       workspaceMcpDiscoveryRequested: false,
@@ -5285,6 +5307,7 @@ export function createSessionControlPlane(
   }
 
   function beforeChannelExit(info: ChannelInfo): void {
+    liveSummary.markChanged();
     if (info.workspaceMcpDiscoveryTimer) {
       clearTimeout(info.workspaceMcpDiscoveryTimer);
       info.workspaceMcpDiscoveryTimer = undefined;
@@ -5442,6 +5465,7 @@ export function createSessionControlPlane(
     initialRuntimeEpoch,
     runtimeEpochSource,
     delegateReadTextFileToClient,
+    desktopProject: Boolean(opts.previewDesktopProject),
     ...(stagingEnabled
       ? { getSameHostStaging: () => staging.getCapability() }
       : {}),
@@ -7376,6 +7400,11 @@ export function createSessionControlPlane(
     originatorClientId: string | undefined,
   ): void => {
     entry.currentApprovalMode = payload.next;
+    if (payload.next === 'plan') {
+      permissionMediator.cancelDesktopProjectApprovalsForSession?.(
+        entry.sessionId,
+      );
+    }
     entry.planExecutionMode =
       payload.next === 'plan' ? payload.planExecutionMode : undefined;
     syncRestoreStateApprovalMode(entry, payload.next, entry.planExecutionMode);
@@ -7549,7 +7578,7 @@ export function createSessionControlPlane(
             ? (service.initializeSessionRecencyAt(sessionId, createdAt) ??
               createdAt)
             : service.readSessionRecencyAt(sessionId)));
-    const entry: SessionEntry = {
+    const rawEntry: SessionEntry = {
       sessionId,
       workspaceCwd,
       effectiveCwd: options.effectiveCwd ?? workspaceCwd,
@@ -7577,6 +7606,7 @@ export function createSessionControlPlane(
         ...(opts.resolveWorktreeRoot !== undefined
           ? { worktreeRoot: opts.resolveWorktreeRoot }
           : {}),
+        onCountChange: liveSummary.markChanged,
       }),
       artifactWorkspaceCwd: workspaceCwd,
       artifactWorkspaceReady: !isReservedStandaloneSessionSourceType(
@@ -7613,8 +7643,8 @@ export function createSessionControlPlane(
       modelPublishGeneration: 0,
       approvalModePublishGeneration: 0,
       pendingPermissionIds: new Set(),
-      pendingInteractions: new Map(),
-      clientIds: new Map(),
+      pendingInteractions: liveSummary.createNotifyingMap(),
+      clientIds: liveSummary.createCountMap(),
       clientLastSeenAt: new Map(),
       attachCount: 0,
       attachRefs: new Map(),
@@ -7637,6 +7667,7 @@ export function createSessionControlPlane(
         ? { workspaceChangeFence: ci.workspaceChangeFence }
         : {}),
     };
+    const entry = liveSummary.trackEntry(rawEntry);
     if (isReservedStandaloneSessionSourceType(options.sourceType)) {
       entry.prepareArtifactWorkspace = () =>
         prepareStandaloneArtifactWorkspace(entry);
@@ -8670,7 +8701,8 @@ export function createSessionControlPlane(
       requestedClientId !== undefined &&
       options.suppressRestorePrompt !== true
     ) {
-      entry.deferredRestoreAskUserQuestionPrompts ??= new Map();
+      entry.deferredRestoreAskUserQuestionPrompts ??=
+        liveSummary.createCountMap();
       entry.deferredRestoreAskUserQuestionPrompts.set(
         registeredClientId,
         requestedClientId,
@@ -12385,6 +12417,12 @@ export function createSessionControlPlane(
                 entry.promptActive = true;
                 statusCache.onPromptStart(entry.events);
                 entry.activePromptId = pendingEntry.promptId;
+                desktopProject.resolveDesktopProjectPromptEligibility(
+                  entry,
+                  opts.previewDesktopProject,
+                  context,
+                  isPromotedMidTurn || isContinue || requestedRetry,
+                );
                 entry.artifacts.resolveTurnOrder(pendingEntry.promptId);
                 delete entry.cancelBroadcastWithoutPrompt;
                 clearSessionRetryStatus(entry);
@@ -13121,6 +13159,7 @@ export function createSessionControlPlane(
         optionId,
         receivedAtMs: Date.now(),
         fromLoopback: context?.fromLoopback ?? false,
+        ...desktopProject.desktopVoteContext(context),
         ...(voterMetadata ? { metadata: voterMetadata } : {}),
       });
       switch (outcome.kind) {
@@ -13792,6 +13831,7 @@ export function createSessionControlPlane(
           ...(opts.resolveWorktreeRoot !== undefined
             ? { worktreeRoot: opts.resolveWorktreeRoot }
             : {}),
+          onCountChange: liveSummary.markChanged,
         });
         const pending = entry.pendingArtifactRestore;
         if (pending) {
@@ -14588,6 +14628,8 @@ export function createSessionControlPlane(
 
     getSessionCatalogVersion,
 
+    getLiveSessionSummaryVersion: liveSummary.getVersion,
+
     markSessionCatalogChanged,
 
     getSessionSummary(sessionId) {
@@ -15283,7 +15325,7 @@ export function createSessionControlPlane(
       assertSessionResetNotPending(sessionId);
       signal.throwIfAborted();
       const callId = `mcp-app-${randomUUID()}`;
-      const calls = (entry.mcpAppCalls ??= new Map());
+      const calls = (entry.mcpAppCalls ??= liveSummary.createCountMap());
       const cancel = () => {
         calls.delete(callId);
         permissionMediator.cancelForPrompt(sessionId, callId);

@@ -478,6 +478,7 @@ const EXECUTION_SANDBOX_SUPPRESSED_FEATURES: ReadonlySet<ServeFeature> =
   new Set<ServeFeature>([
     'session_pr_actions',
     'session_pr_merge',
+    'workspace_session_bundle_export_v1',
     'multi_workspace_session_rewind',
     'workspace_qualified_memory',
     'workspace_skills_config_runtime',
