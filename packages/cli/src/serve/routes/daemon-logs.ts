@@ -58,7 +58,7 @@ const BEARER_OR_BASIC_RE = /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{6,}/gi;
 const URL_USERINFO_RE =
   /(?<![A-Za-z0-9+.-])([a-z][a-z0-9+.-]{0,31}:\/\/)([^:@/\s]*):([^@/\s]+)@/gi;
 const AUTH_HEADER_QUOTED_RE = new RegExp(
-  `(["']?(?:proxy-)?authorization["']?\\s*[:=]\\s*(?:(?:Bearer|Basic|Token|Digest)\\s+)?)${ESCAPED_QUOTED_VALUE}`,
+  `(["']?(?:proxy-)?authorization["']?\\s*[:=]\\s*(?:(?:Bearer|Basic|Token|Digest)\\s+)?(?:[^\\s"'\\r\\n]+[ \\t]+)*)${ESCAPED_QUOTED_VALUE}`,
   'gi',
 );
 const DIGEST_AUTH_RE =
@@ -611,7 +611,10 @@ function findUnquotedCookieHeaderEnd(
       continue;
     }
     if (ch === '=') {
-      inKey = false;
+      if (inKey) {
+        if (keyChars > 0 && keyPendingSpace) spacedKey = true;
+        inKey = false;
+      }
       segmentHasEquals = true;
       i += 1;
       continue;
@@ -665,9 +668,56 @@ function hasSpacedCookieHeaderPair(
   end: number,
 ): boolean {
   if (end <= start) return false;
-  return /(?:^|;)[ \t]*[^\s,;="'&}\]]+(?:[ \t]+[^\s,;="'&}\]]+)+(?=[ \t]*=)/.test(
+  return /(?:^|;)[ \t]*(?:[^\s,;="'&}\]]+(?:[ \t]+[^\s,;="'&}\]]+)+[ \t]*=|[^\s,;="'&}\]]+[ \t]+=)/.test(
     line.slice(start, end),
   );
+}
+
+// A later `;` only means the unquoted Cookie value continues when it lies
+// outside plain/escaped quote spans and is followed by another `name=` pair
+// (e.g. `Cookie: a=foo bar=baz; session=…`); semicolons inside quoted message
+// fields or plain trailing text must not swallow later log fields.
+function findLastCookieContinuationSemicolon(
+  line: string,
+  escapedTokens: EscapedQuoteToken[],
+): number {
+  let inPlainQuote: string | null = null;
+  let openEscaped: EscapedQuoteToken | null = null;
+  let last = -1;
+  let tokenIndex = 0;
+  const pairAfter = /[ \t]*[A-Za-z_][A-Za-z0-9_.-]*=/y;
+  for (let i = 0; i < line.length; i += 1) {
+    const token = escapedTokens[tokenIndex];
+    if (token && token.start === i) {
+      if (openEscaped === null) {
+        openEscaped = token;
+      } else if (
+        token.run === openEscaped.run &&
+        token.unicode === openEscaped.unicode &&
+        token.char === openEscaped.char
+      ) {
+        openEscaped = null;
+      }
+      i = token.end - 1;
+      tokenIndex += 1;
+      continue;
+    }
+    if (openEscaped !== null) continue;
+    const ch = line[i];
+    if (inPlainQuote !== null) {
+      if (isUnescapedQuote(line, i, inPlainQuote)) inPlainQuote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      if (isUnescapedQuote(line, i, ch)) inPlainQuote = ch;
+      continue;
+    }
+    if (ch === ';') {
+      pairAfter.lastIndex = i + 1;
+      if (pairAfter.test(line)) last = i;
+    }
+  }
+  return last;
 }
 
 // A Cookie/Set-Cookie header value written through JSON.stringify spells its
@@ -708,7 +758,10 @@ function redactEscapedCookieHeaders(line: string): string {
     } else {
       hasBackslash ??= line.includes('\\');
       escapedTokens ??= hasBackslash ? collectEscapedQuoteTokens(line) : [];
-      lastSemicolon ??= line.lastIndexOf(';');
+      lastSemicolon ??= findLastCookieContinuationSemicolon(
+        line,
+        escapedTokens,
+      );
       const direct = findUnquotedCookieHeaderEnd(
         line,
         end,

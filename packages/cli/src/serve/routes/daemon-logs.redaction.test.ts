@@ -190,6 +190,38 @@ describe('daemon log redaction escape boundaries', () => {
     expect(reviewShapesOut).toContain('Bearer "[REDACTED]"');
     expect(reviewShapesOut).toContain('Token "[REDACTED]"');
     expect(reviewShapesOut).toContain('Basic "[REDACTED]"');
+    const preservedSemicolonOut = [
+      String.raw`Cookie: sid=cookieSemicolonSecret status=502 message="upstream failed; retrying"`,
+      String.raw`Cookie: a=1; b=2 status=200 message="ok; done"`,
+      String.raw`Cookie: sid=cookieNoteSemicolonSecret note="x; y" status=502`,
+      String.raw`Cookie: sid=cookieFailedSemicolonSecret status=502 failed; retrying`,
+    ]
+      .map((line) => redactDaemonLogText(line))
+      .join('\n');
+    for (const secret of [
+      'cookieSemicolonSecret',
+      'cookieNoteSemicolonSecret',
+      'cookieFailedSemicolonSecret',
+    ]) {
+      expect(preservedSemicolonOut).not.toContain(secret);
+    }
+    expect(preservedSemicolonOut).toContain(
+      'status=502 message="upstream failed; retrying"',
+    );
+    expect(preservedSemicolonOut).toContain('status=200 message="ok; done"');
+    expect(preservedSemicolonOut).toContain('note="x; y" status=502');
+    expect(preservedSemicolonOut).toContain('failed; retrying');
+    const spaceBeforeEqCookie = redactDaemonLogText(
+      'Cookie: sid =spaceBeforeEqCookieValue; session=spaceBeforeEqSessionSecret',
+    );
+    expect(spaceBeforeEqCookie).not.toContain('spaceBeforeEqCookieValue');
+    expect(spaceBeforeEqCookie).not.toContain('spaceBeforeEqSessionSecret');
+    expect(spaceBeforeEqCookie).toContain('Cookie: [REDACTED]');
+    const authExtraTokenQuoted = redactDaemonLogText(
+      String.raw`authorization: Bearer extraAuthToken "quotedAfterTokenAuthSecret"`,
+    );
+    expect(authExtraTokenQuoted).not.toContain('quotedAfterTokenAuthSecret');
+    expect(authExtraTokenQuoted).toContain('"[REDACTED]"');
     const multiCookie = redactDaemonLogText(
       String.raw`note="Cookie: sid=1" headers="Cookie: a=\"secondCookieSecret\"" status=502`,
     );

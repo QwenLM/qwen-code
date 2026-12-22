@@ -1113,6 +1113,7 @@ describe('registerDaemonLogsRoutes', () => {
       String.raw`headers="Cookie: sid=fixture" note="host=\"billing.example\"" status=502 header example`,
       'Cookie: a=1 x= '.repeat(8000),
       `Cookie: ${'a '.repeat(2000)}z=1`,
+      'Cookie: sid=abc message="ok; done" status=502 '.repeat(3000),
       `token=${'a'.repeat(50_000)}`,
       `"api_key":${' '.repeat(50_000)}"val"`,
       `{"password":"${'a\\"'.repeat(15_000)}end"}`,
