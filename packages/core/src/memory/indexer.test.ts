@@ -100,6 +100,55 @@ describe('managed auto-memory indexer', () => {
     },
   );
 
+  describe('team index grouping by description', () => {
+    const doc = (relativePath: string, description: string) => ({
+      scope: 'team' as const,
+      type: 'reference' as const,
+      relativePath,
+      filePath: `/tmp/${relativePath}`,
+      filename: path.basename(relativePath),
+      title: 'Topic — title',
+      description,
+      category: 'uncategorized' as const,
+      keywords: [],
+      usageScenarios: [],
+      body: '',
+      mtimeMs: 0,
+    });
+    const entryCount = (...descriptions: string[]) =>
+      buildTeamAutoMemoryIndex(
+        descriptions.map((description, i) => doc(`notes/${i}.md`, description)),
+      )
+        .split('\n')
+        .filter((line) => line.startsWith('- ')).length;
+
+    it.each(['。', '、', '，', '！', '？', '）', '】', '」'])(
+      'groups descriptions that differ only by a trailing %j',
+      (mark) => {
+        const index = buildTeamAutoMemoryIndex([
+          doc('notes/a.md', `部署前检查清单${mark}`),
+          doc('notes/b.md', '部署前检查清单'),
+        ]);
+        const entries = index
+          .split('\n')
+          .filter((line) => line.startsWith('- '));
+
+        expect(entries).toHaveLength(1);
+        expect(alsoTargets(entries[0])).toEqual(['notes/b.md']);
+      },
+    );
+
+    it('keeps grouping descriptions that differ only by an ASCII mark', () => {
+      expect(entryCount('Deployment checklist.', 'Deployment checklist')).toBe(
+        1,
+      );
+    });
+
+    it('keeps descriptions apart when the words differ', () => {
+      expect(entryCount('部署前检查清单。', '部署前检查事项')).toBe(2);
+    });
+  });
+
   it('does not create a missing compatibility root while rebuilding', async () => {
     const missingRoot = path.join(tempDir, 'missing-memory-root');
 

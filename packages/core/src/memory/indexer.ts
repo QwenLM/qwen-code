@@ -496,15 +496,16 @@ export function buildManagedAutoMemoryIndex(
 
 /**
  * Normalize a description for dedup grouping: lowercase, collapse whitespace,
- * strip trailing punctuation. Conservative (normalized-exact, not fuzzy) so two
- * genuinely different facts are never silently merged.
+ * strip trailing punctuation — the ASCII marks and the CJK and full-width marks
+ * that end a sentence the same way. Conservative (normalized-exact, not fuzzy)
+ * so two genuinely different facts are never silently merged.
  */
 function normalizeDescription(description: string): string {
   return description
     .toLowerCase()
     .replace(/\s+/g, ' ')
     .trim()
-    .replace(/[.,;:!?)\]}'"`]+$/g, '')
+    .replace(/[.,;:!?)\]}'"`。，、；：！？）］｝」』】]+$/g, '')
     .trim();
 }
 
