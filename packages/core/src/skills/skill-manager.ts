@@ -1476,7 +1476,7 @@ export class SkillManager {
       );
       await observe?.(skillManifest);
       try {
-        await fs.access(skillManifest);
+        await fs.access(skillManifest, fsSync.constants.R_OK);
       } catch (error) {
         if (!(isNodeError(error) && error.code === 'ENOENT')) {
           const skillError = new SkillError(

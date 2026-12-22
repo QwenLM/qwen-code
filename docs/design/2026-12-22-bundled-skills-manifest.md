@@ -108,10 +108,11 @@ Generation rules:
    (`<dirName>/SKILL.md`), valid skill name, non-blank description, valid
    optional fields (`allowedTools`, `model`, `hooks`, boolean flags, `paths`,
    finite `priority`), no duplicate `dirName`, and valid error codes/paths.
-3. For each manifest entry, observe and `fs.access` its `SKILL.md` path. Missing
-   files (`ENOENT`) are silently skipped like directory discovery; other access
-   errors record a `FILE_ERROR` in `parseErrors`, notify `onDiscoveryError`, and
-   skip the entry so completeness flags match directory scanning.
+3. For each manifest entry, observe and `fs.access(..., R_OK)` its `SKILL.md` path.
+   Missing files (`ENOENT`) are silently skipped like directory discovery;
+   unreadable files or other access errors record a `FILE_ERROR` in
+   `parseErrors`, notify `onDiscoveryError`, and skip the entry so completeness
+   flags match directory scanning.
 4. Replay manifest `parseErrors` with runtime-bound paths, log entry `warnings`,
    and materialize `SkillConfig` objects without reading bodies or parsing YAML.
 
@@ -119,6 +120,14 @@ When the manifest is absent, malformed, version-mismatched, or structurally
 invalid, discovery falls back seamlessly to the original directory scan. In
 development mode (running from TypeScript source without a generated manifest),
 directory scanning is always used.
+
+Installed content integrity trade-off: manifest discovery intentionally never
+reads `SKILL.md` content, so a present, readable file whose frontmatter later
+becomes corrupt is still listed from the manifest with clean discovery flags
+until a body read occurs; sync and async loaders then throw a typed `SkillError`
+and record `parseErrors` (cleared after successful recovery). Directory-scan
+fallback parses content during discovery and omits such corrupt files there.
+This trade-off is required to preserve zero-body-read cold discovery.
 
 ## Lazy Body Loading, Error Semantics, and Cache Isolation
 
@@ -170,8 +179,10 @@ Materialized bundled skills expose `body` through a lazy accessor backed by a
   frontmatter field, `HookEventName`, or `HookOnFailure` value must update
   `scripts/copy_bundle_assets.js`,
   `packages/core/src/skills/bundled-skills-manifest.ts`, and parity fixtures.
-- Existence validation performs one `fs.access` and cache observation per entry
-  during manifest discovery; it never reads `SKILL.md` bodies.
+- Existence/readability validation performs one `fs.access(..., R_OK)` and cache
+  observation per entry during manifest discovery; it never reads `SKILL.md`
+  bodies. See the installed content integrity trade-off above for corrupt
+  frontmatter handling.
 - Whole-CLI startup acceptance metrics for #21701 are deferred and tracked in
   the parent issue rather than claimed by this slice.
 

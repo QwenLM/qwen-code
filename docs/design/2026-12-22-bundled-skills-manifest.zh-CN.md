@@ -101,16 +101,22 @@ Manifest 体积很小（当前内置集合约 6.6 KiB），结构为：
    的 `relativeFilePath`（`<dirName>/SKILL.md`）、合法 skill 名称、非空描述、合法
    可选项（`allowedTools`、`model`、`hooks`、布尔标志、`paths`、有限 `priority`）、
    无重复 `dirName`，以及合法的错误码与路径。
-3. 对每个 manifest 条目观察并 `fs.access` 其 `SKILL.md` 路径。缺失文件（`ENOENT`）
-   与目录扫描一致地静默跳过；其他 access 错误会记录 `FILE_ERROR` 到
-   `parseErrors`、通知 `onDiscoveryError` 并跳过该条目，使完整性标志与目录扫描保持
-   一致。
+3. 对每个 manifest 条目观察并 `fs.access(..., R_OK)` 其 `SKILL.md` 路径。缺失文件
+   （`ENOENT`）与目录扫描一致地静默跳过；不可读文件或其他 access 错误会记录
+   `FILE_ERROR` 到 `parseErrors`、通知 `onDiscoveryError` 并跳过该条目，使完整性
+   标志与目录扫描保持一致。
 4. 按运行时绑定路径重放 manifest 的 `parseErrors`、记录条目 `warnings`，并在不读
    正文、不做 YAML 解析的情况下物化 `SkillConfig` 对象。
 
 当 manifest 缺失、内容损坏、版本不匹配或结构非法时，发现流程无感回退到原有目录
 扫描。在开发源码模式（直接从 TypeScript 源码运行且无生成 manifest）下，始终使用
 目录扫描。
+
+安装态内容完整性权衡：manifest 发现阶段有意绝不读取 `SKILL.md` 正文，因此一个存在
+且可读、但 frontmatter 事后损坏的文件仍会按 manifest 元数据以干净的发现标志列出，
+直到发生正文读取；此时同步/异步加载器会抛出类型化 `SkillError` 并记录 `parseErrors`
+（后续成功恢复后清除）。目录扫描回退路径会在发现阶段解析内容并直接剔除此类损坏文件。
+该权衡是保持冷发现零正文读取所必需的。
 
 ## 懒加载正文、错误语义与缓存隔离
 
@@ -150,8 +156,9 @@ Manifest 体积很小（当前内置集合约 6.6 KiB），结构为：
   `HookEventName` 或 `HookOnFailure` 取值时，需同步更新
   `scripts/copy_bundle_assets.js`、
   `packages/core/src/skills/bundled-skills-manifest.ts` 与一致性夹具。
-- 存在性校验会在 manifest 发现阶段为每个条目执行一次 `fs.access` 与缓存观察，但
-  绝不读取 `SKILL.md` 正文。
+- 存在性/可读性校验会在 manifest 发现阶段为每个条目执行一次 `fs.access(..., R_OK)`
+  与缓存观察，但绝不读取 `SKILL.md` 正文；损坏 frontmatter 的处理见上方“安装态内容
+  完整性权衡”。
 - #21701 的整 CLI 启动验收指标在本切片延迟，并由父 issue 跟踪，而非由本切片宣称。
 
 ## 验证计划与验收标准

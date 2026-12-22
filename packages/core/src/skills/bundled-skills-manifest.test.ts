@@ -30,10 +30,12 @@ import { sessionIdContext } from '../utils/sessionIdContext.js';
 const spies = vi.hoisted(() => ({
   readFile: vi.fn(),
   readdir: vi.fn(),
+  access: vi.fn(),
   parseYaml: vi.fn(),
   debugWarn: vi.fn(),
   realReadFile: undefined as typeof import('fs/promises').readFile | undefined,
   realReaddir: undefined as typeof import('fs/promises').readdir | undefined,
+  realAccess: undefined as typeof import('fs/promises').access | undefined,
   realParseYaml: undefined as
     | typeof import('../utils/yaml-parser.js').parse
     | undefined,
@@ -47,13 +49,16 @@ vi.mock('fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('fs/promises')>();
   spies.realReadFile = actual.readFile;
   spies.realReaddir = actual.readdir;
+  spies.realAccess = actual.access;
   spies.readFile.mockImplementation(actual.readFile);
   spies.readdir.mockImplementation(actual.readdir);
+  spies.access.mockImplementation(actual.access);
   return {
     ...actual,
     default: actual,
     readFile: spies.readFile,
     readdir: spies.readdir,
+    access: spies.access,
   };
 });
 
@@ -88,10 +93,12 @@ vi.mock('../utils/debugLogger.js', async (importOriginal) => {
 function resetSpies(): void {
   spies.readFile.mockReset();
   spies.readdir.mockReset();
+  spies.access.mockReset();
   spies.parseYaml.mockReset();
   spies.debugWarn.mockReset();
   spies.readFile.mockImplementation(spies.realReadFile!);
   spies.readdir.mockImplementation(spies.realReaddir!);
+  spies.access.mockImplementation(spies.realAccess!);
   spies.parseYaml.mockImplementation(spies.realParseYaml!);
 }
 
@@ -1269,6 +1276,80 @@ describe('SkillManager bundled manifest integration', () => {
     expect(manager.hasDiscoveryErrors()).toBe(false);
     expect(manager.hasDiscoveryReadErrors()).toBe(false);
     expect(manager.getParseErrors().size).toBe(0);
+  });
+
+  it('drops unreadable manifest entries as FILE_ERROR like directory discovery', async () => {
+    writeSkill(
+      bundledDir,
+      'readable-skill',
+      '---\nname: readable-skill\ndescription: Readable\n---\n\nReadable body.\n',
+    );
+    writeSkill(
+      bundledDir,
+      'unreadable-skill',
+      '---\nname: unreadable-skill\ndescription: Unreadable\n---\n\nUnreadable body.\n',
+    );
+    const { manager } = createManager({
+      disabledSkillLevels: ['project', 'user', 'extension'],
+    });
+    writeManifestForDir(bundledDir, manager);
+    const unreadablePath = path.join(
+      bundledDir,
+      'unreadable-skill',
+      'SKILL.md',
+    );
+    spies.access.mockImplementation(
+      async (filePath: unknown, ...args: unknown[]) => {
+        if (String(filePath) === unreadablePath) {
+          throw Object.assign(new Error('EACCES: permission denied'), {
+            code: 'EACCES',
+          });
+        }
+        return (spies.realAccess as (...a: unknown[]) => Promise<void>)(
+          filePath,
+          ...args,
+        );
+      },
+    );
+
+    const skills = await manager.listSkills({ level: 'bundled', force: true });
+    expect(skills.map((s) => s.name)).toEqual(['readable-skill']);
+    expect(manager.hasDiscoveryErrors()).toBe(true);
+    expect(manager.hasDiscoveryReadErrors()).toBe(true);
+    expect(manager.getParseErrors().get(unreadablePath)?.code).toBe(
+      SkillErrorCode.FILE_ERROR,
+    );
+  });
+
+  it('publishes readable manifest entries without reading content and surfaces corrupt content lazily', async () => {
+    writeSkill(
+      bundledDir,
+      'corrupt-present',
+      '---\nname: corrupt-present\ndescription: Corrupt\n---\n\nCorrupt body.\n',
+    );
+    const { manager } = createManager({
+      disabledSkillLevels: ['project', 'user', 'extension'],
+    });
+    writeManifestForDir(bundledDir, manager);
+    const filePath = path.join(bundledDir, 'corrupt-present', 'SKILL.md');
+    fsSync.writeFileSync(
+      filePath,
+      'corrupt content without frontmatter',
+      'utf8',
+    );
+
+    readFileSpy.mockClear();
+    const skills = await manager.listSkills({ level: 'bundled', force: true });
+    expect(skills.map((s) => s.name)).toEqual(['corrupt-present']);
+    expect(manager.hasDiscoveryErrors()).toBe(false);
+    expect(manager.hasDiscoveryReadErrors()).toBe(false);
+    expect(manager.getParseErrors().size).toBe(0);
+    expect(readFileSpy).toHaveBeenCalledTimes(1);
+
+    expect(await manager.loadSkill('corrupt-present', 'bundled')).toBeNull();
+    expect(manager.getParseErrors().get(filePath)?.code).toBe(
+      SkillErrorCode.PARSE_ERROR,
+    );
   });
 
   it('surfaces manifest warnings when loading bundled skills', async () => {
