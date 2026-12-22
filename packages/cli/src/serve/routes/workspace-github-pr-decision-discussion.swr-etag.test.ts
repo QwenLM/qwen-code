@@ -119,12 +119,14 @@ function makeRuntime(
   workspaceCwd: string,
   options: {
     generationGuard?: ReturnType<typeof createWorkspaceGenerationGuard>;
+    workspaceId?: string;
+    primary?: boolean;
   } = {},
 ): WorkspaceRuntime {
   return {
-    workspaceId: 'primary',
+    workspaceId: options.workspaceId ?? 'primary',
     workspaceCwd,
-    primary: true,
+    primary: options.primary ?? true,
     trusted: true,
     generationGuard: options.generationGuard,
     env: { mode: 'parent-process', overlayKeys: [], effectiveEnv: {} },
@@ -186,7 +188,9 @@ describe('decision & discussion SWR caches + weak ETag / 304 routes', () => {
     const staleA = await cache.getOrLoad('/w', 'o/r', 42, loader);
     const staleB = await cache.getOrLoad('/w', 'o/r', 42, loader);
     expect(staleA.result).toEqual(v1);
+    expect(staleA.stale).toBe(true);
     expect(staleB.result).toEqual(v1);
+    expect(staleB.stale).toBe(true);
     await Promise.resolve();
     expect(loader).toHaveBeenCalledTimes(2);
 
@@ -430,6 +434,18 @@ describe('decision & discussion SWR caches + weak ETag / 304 routes', () => {
       expect(fetchWorkspaceDecision).toHaveBeenCalledTimes(2),
     );
 
+    // A second stale request joins the in-flight background refresh and must
+    // still be marked stale so it cannot fetch reports for the newer head.
+    const staleWhileRefreshing = await request(app).get(
+      '/workspaces/primary/github/prs/42/decision',
+    );
+    expect(staleWhileRefreshing.status).toBe(200);
+    expect(staleWhileRefreshing.body.decision.headSha).toBe('a'.repeat(40));
+    expect(staleWhileRefreshing.body.automationReports).toEqual([
+      { tag: 'reports-A' },
+    ]);
+    expect(fetchAutomationReports).toHaveBeenCalledTimes(1);
+
     now = 41_000;
     resolveBg({ kind: 'ok', decision: decisionB });
     await new Promise((r) => setTimeout(r, 15));
@@ -440,5 +456,73 @@ describe('decision & discussion SWR caches + weak ETag / 304 routes', () => {
     expect(refreshed.body.decision.headSha).toBe('b'.repeat(40));
     expect(refreshed.body.automationReports).toEqual([{ tag: 'reports-B' }]);
     expect(fetchAutomationReports).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not share memoized automation reports across sibling workspaces with distinct rules', async () => {
+    const repoRoot = path.join(tmpDir, 'repo');
+    const subA = path.join(repoRoot, 'a');
+    const subB = path.join(repoRoot, 'b');
+    fs.mkdirSync(path.join(repoRoot, '.git'), { recursive: true });
+    fs.mkdirSync(subA, { recursive: true });
+    fs.mkdirSync(subB, { recursive: true });
+
+    let now = 5_000;
+    let resolveBg!: (v: FetchGitHubPullRequestDecisionResult) => void;
+    const decision = sampleDecision({ headSha: 'a'.repeat(40) });
+    const fetchWorkspaceDecision = vi
+      .fn()
+      .mockResolvedValueOnce({ kind: 'ok' as const, decision })
+      .mockImplementationOnce(
+        () =>
+          new Promise<FetchGitHubPullRequestDecisionResult>((resolve) => {
+            resolveBg = resolve;
+          }),
+      );
+    const fetchAutomationReports = vi.fn(
+      async (_d: unknown, runtime: WorkspaceRuntime) => ({
+        reports: [
+          { tag: runtime.workspaceCwd === subA ? 'reports-A' : 'reports-B' },
+        ],
+      }),
+    );
+
+    const app = express();
+    registerWorkspaceGitHubPrDecisionRoutes(app, {
+      workspaceRegistry: createWorkspaceRegistry([
+        makeRuntime(subA, { workspaceId: 'primary' }),
+        makeRuntime(subB, { workspaceId: 'secondary', primary: false }),
+      ]),
+      sendBridgeError,
+      isAllowedHost: async () => true,
+      fetchWorkspaceDecision: fetchWorkspaceDecision as never,
+      fetchAutomationReports: fetchAutomationReports as never,
+      cacheTtlMs: 30_000,
+      cacheStaleTtlMs: 300_000,
+      now: () => now,
+    });
+
+    const first = await request(app).get(
+      '/workspaces/primary/github/prs/42/decision',
+    );
+    expect(first.status).toBe(200);
+    expect(first.body.automationReports).toEqual([{ tag: 'reports-A' }]);
+    expect(fetchAutomationReports).toHaveBeenCalledTimes(1);
+
+    now = 40_000;
+    const staleA = await request(app).get(
+      '/workspaces/primary/github/prs/42/decision',
+    );
+    expect(staleA.status).toBe(200);
+    expect(staleA.body.automationReports).toEqual([{ tag: 'reports-A' }]);
+
+    const staleB = await request(app).get(
+      '/workspaces/secondary/github/prs/42/decision',
+    );
+    expect(staleB.status).toBe(200);
+    expect(staleB.body.decision.headSha).toBe('a'.repeat(40));
+    expect(staleB.body.automationReports).toBeUndefined();
+    expect(fetchAutomationReports).toHaveBeenCalledTimes(1);
+
+    resolveBg({ kind: 'ok', decision });
   });
 });

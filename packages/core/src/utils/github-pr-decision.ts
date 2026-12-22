@@ -39,6 +39,7 @@ import {
 import {
   extractRepositoryIsFork,
   resolveCanonicalPullRequestUrl,
+  resolveDecisionPullRequestNumber,
   resolveDirectDecisionTarget,
 } from './github-pr-local-repo.js';
 import type { SessionPrMergeStateStatus } from '../services/session-pr-service.js';
@@ -1724,12 +1725,17 @@ export function parseGitHubPullRequestDecisionGraphQl(
     : undefined;
   const rawContexts = isRecord(rollup) ? rollup['contexts'] : undefined;
 
-  const number = positiveSafeInteger(pullRequest['number']) ?? target.number;
+  const resolvedNumber = resolveDecisionPullRequestNumber(
+    positiveSafeInteger(pullRequest['number']),
+    target.number,
+  );
+  if (resolvedNumber.kind === 'error') return resolvedNumber;
+  const number = resolvedNumber.number;
   const effectiveCanonicalUrl = resolveCanonicalPullRequestUrl(
     canonicalUrl,
     target.host,
     typeof pullRequest['url'] === 'string' ? pullRequest['url'] : undefined,
-    number,
+    target.number,
   );
   const effectiveLocation = buildPrLocation(effectiveCanonicalUrl) ?? location;
   const checks = buildChecksDetail(rawContexts, effectiveLocation);

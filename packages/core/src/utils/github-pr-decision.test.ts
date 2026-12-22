@@ -1654,6 +1654,20 @@ describe('github-pr-decision', () => {
       });
       expect(parseDecision(wrongNumber, PR_URL).url).toBe(PR_URL);
     });
+
+    it('refuses a payload for a different PR even when its URL matches its own number', () => {
+      const wrongBoth = decisionPayload({
+        pullRequest: {
+          number: 43,
+          url: 'https://github.com/QwenLM/qwen-code/pull/43',
+        },
+      });
+      expect(parseGitHubPullRequestDecisionGraphQl(wrongBoth, PR_URL)).toEqual({
+        kind: 'error',
+        reason: 'failed',
+        message: 'GitHub resolved a different pull request number.',
+      });
+    });
   });
 
   describe('fetchGitHubPullRequestDecision', () => {

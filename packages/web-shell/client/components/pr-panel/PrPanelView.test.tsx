@@ -157,6 +157,14 @@ describe('PrPanelView', () => {
 
     await clickId('pr-panel-refresh');
     expect(workspaceGitHubPullRequestFiles).toHaveBeenCalledTimes(2);
+    expect(workspaceGitHubPullRequestFiles).toHaveBeenNthCalledWith(
+      2,
+      108,
+      undefined,
+      undefined,
+      'org/repo',
+      true,
+    );
   });
 
   it('expands checks (filtering unsafe URLs), renders automation report add-to-chat, and copies PR link', async () => {

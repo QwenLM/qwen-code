@@ -342,7 +342,13 @@ export function createWorkspacePrDecisionCache(
           return subscribe(key, existing, getOptions?.signal);
         }
         const cached = readCachedState(key);
-        if (cached) return Promise.resolve(cached.outcome);
+        if (cached) {
+          return Promise.resolve(
+            cached.state === 'stale'
+              ? { ...cached.outcome, stale: true }
+              : cached.outcome,
+          );
+        }
         return subscribe(key, existing, getOptions?.signal);
       }
       if (!refresh) {
@@ -455,11 +461,12 @@ export function registerWorkspaceGitHubPrDecisionRoutes(
   const automationMemo = new Map<string, AutomationMemoEntry>();
   const automationMemoKey = (
     scopeKey: string,
+    workspaceCwd: string,
     repo: string | undefined,
     prNumber: number,
     outcome: WorkspacePrDecisionCachedOutcome,
   ): string =>
-    `${scopeKey}\u0000${repo ?? ''}\u0000${prNumber}\u0000${outcome.fetchedAt}\u0000${
+    `${scopeKey}\u0000${workspaceCwd}\u0000${repo ?? ''}\u0000${prNumber}\u0000${outcome.fetchedAt}\u0000${
       outcome.result.kind === 'ok'
         ? (outcome.result.decision.headSha ?? '')
         : ''
@@ -632,7 +639,13 @@ export function registerWorkspaceGitHubPrDecisionRoutes(
         let automationReportWarnings: string[] | undefined;
         let automationReportsError: string | undefined;
         if (deps.fetchAutomationReports) {
-          const memoKey = automationMemoKey(scopeKey, repo, prNumber, outcome);
+          const memoKey = automationMemoKey(
+            scopeKey,
+            runtime.workspaceCwd,
+            repo,
+            prNumber,
+            outcome,
+          );
           const servingStale = outcome.stale === true && !refresh;
           if (servingStale) {
             const memo = automationMemo.get(memoKey);

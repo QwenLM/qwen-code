@@ -530,6 +530,22 @@ export function resolveCanonicalPullRequestUrl(
   return payloadCanonicalUrl;
 }
 
+export function resolveDecisionPullRequestNumber(
+  payloadNumber: number | undefined,
+  requestedNumber: number,
+):
+  | { kind: 'ok'; number: number }
+  | { kind: 'error'; reason: 'failed'; message: string } {
+  if (payloadNumber !== undefined && payloadNumber !== requestedNumber) {
+    return {
+      kind: 'error',
+      reason: 'failed',
+      message: 'GitHub resolved a different pull request number.',
+    };
+  }
+  return { kind: 'ok', number: payloadNumber ?? requestedNumber };
+}
+
 export function extractRepositoryIsFork(rawJson: string): boolean {
   let parsed: unknown;
   try {
