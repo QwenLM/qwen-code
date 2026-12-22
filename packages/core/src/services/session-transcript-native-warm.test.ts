@@ -528,6 +528,40 @@ describe.skipIf(!resolveSessionScanner() || isRustTranscriptSelectDisabled())(
       ]);
     });
 
+    it('resumes native paging after an appended index exceeds the cache budget', async () => {
+      const sid = '21840000-0000-4000-8000-000000000017';
+      const lines = makeTranscriptLines(sid, 64);
+      const filePath = await writeTranscript(sid, lines.slice(0, 24));
+      await reader.readRestoreProjection(sid, {
+        replay: { kind: 'recent', limit: 6, hideInheritedHistory: false },
+      });
+      await flushColdNativeIndexWarmsForTest();
+      const { byteSize } = getSessionTranscriptIndexCacheStatsForTest();
+      setSessionTranscriptIndexCacheMaxBytesForTest(byteSize);
+      setSessionTranscriptIndexCacheOversizedMaxBytesForTest(byteSize);
+      await fs.appendFile(filePath, lines.slice(24).join('\n') + '\n');
+
+      const builds: TranscriptIndexBuildModeEvent[] = [];
+      const selects: NativeTranscriptSelectModeEvent[] = [];
+      setSessionTranscriptIndexBuildModeHookForTest((e) => builds.push(e));
+      setNativeTranscriptSelectModeHookForTest((e) => selects.push(e));
+
+      const page = await reader.readPage(sid, {
+        direction: 'backward',
+        limit: 6,
+      });
+      const next = await reader.readPage(sid, {
+        cursor: encodeSessionTranscriptCursor(
+          page.nextCursorState!,
+          workspaceDir,
+        ),
+        limit: 6,
+      });
+      expect(next.records.at(-1)?.uuid).toBe('r-0057');
+      expect(builds.map((e) => e.mode)).toEqual(['incremental']);
+      expect(selects).toHaveLength(1);
+    });
+
     it('caches repeated pages again after transient heap pressure clears', async () => {
       const sid = '21840000-0000-4000-8000-000000000009';
       await writeTranscript(sid, makeTranscriptLines(sid, 30));

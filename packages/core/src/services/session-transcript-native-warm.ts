@@ -87,6 +87,14 @@ function isColdNativeAccessSuppressed(key: string, now: number): boolean {
   return true;
 }
 
+export function isColdNativeSelectAccessSuppressed(
+  filePath: string,
+  fileIdentity: ColdNativeFileIdentity,
+  now = Date.now(),
+): boolean {
+  return isColdNativeAccessSuppressed(makeFileKey(filePath, fileIdentity), now);
+}
+
 export function hasColdNativeSelectAccess(
   filePath: string,
   fileIdentity: ColdNativeFileIdentity,
@@ -281,10 +289,7 @@ export function noteColdNativeRestoreAndWarm(
   ) => Promise<unknown>,
 ): void {
   if (
-    isColdNativeAccessSuppressed(
-      makeFileKey(target.filePath, target.fileIdentity),
-      Date.now(),
-    )
+    isColdNativeSelectAccessSuppressed(target.filePath, target.fileIdentity)
   ) {
     return;
   }

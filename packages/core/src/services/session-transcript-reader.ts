@@ -292,6 +292,7 @@ import {
 } from './session-transcript-build-semaphore.js';
 import {
   hasColdNativeSelectAccess,
+  isColdNativeSelectAccessSuppressed,
   noteColdNativeAdmissionRefusal,
   noteColdNativeIndexRefusal,
   noteColdNativeRestoreAndWarm,
@@ -3307,6 +3308,9 @@ async function canUseColdNativeSelect(
   ) {
     return false;
   }
+  // A prefix would keep rebuilding the same rejected index after an append.
+  if (isColdNativeSelectAccessSuppressed(filePath, fileIdentity, now))
+    return true;
   if (findExtendableBaseIndex(filePath, fileIdentity, snapshotSize, now))
     return false;
   if (
