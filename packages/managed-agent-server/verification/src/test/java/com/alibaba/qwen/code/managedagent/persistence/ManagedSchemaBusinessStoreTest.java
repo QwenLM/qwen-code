@@ -400,11 +400,11 @@ public class ManagedSchemaBusinessStoreTest {
     }
 
     @Test
-    void schedulePagesMatchExactUnicodeCaseTrailingSpaceAndSentinelIdentities() {
+    void schedulePagesMatchExactUnicodeCaseInteriorSpaceAndSentinelIdentities() {
         String scopedTenant = tenant.substring(0, 26) + "-identity";
         List<String> tenants = List.of(scopedTenant, scopedTenant + ":", scopedTenant + "_",
                 scopedTenant.toUpperCase(java.util.Locale.ROOT));
-        List<String> roots = List.of("工作区", "工作区 ", "工作区!", "Workspace", "workspace");
+        List<String> roots = List.of("工作区", "工作 区", "工作区!", "Workspace", "workspace");
         JdbcAutomationLedgerStore automation = new JdbcAutomationLedgerStore(jdbc);
         for (int tenantIndex = 0; tenantIndex < tenants.size(); tenantIndex++) {
             String ownerTenant = tenants.get(tenantIndex);

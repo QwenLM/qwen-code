@@ -17,7 +17,7 @@ import {
 import type { ChatRecord } from '@qwen-code/qwen-code-core/services/chatRecordingService.js';
 import type { Request, Response } from 'express';
 import { randomUUID } from 'node:crypto';
-import { sanitizeDaemonLogLine } from '../../utils/stdioHelpers.js';
+import { sanitizeDaemonLogLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import type { HostedRecoveryDeclineReason } from '../hosted-runtime-recovery.js';
 import type { HostedRefusalReason } from '../hosted-tool-approval.js';
 import { markAccessLogError } from '../server/access-log.js';

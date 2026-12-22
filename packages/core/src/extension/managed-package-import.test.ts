@@ -652,6 +652,47 @@ describe('Managed MCP recipe validation', () => {
       env: { TOKEN: 'super-secret-value' },
     });
   });
+
+  it('hydrates raw compiled contributions immutably matching full compilation', async () => {
+    const root = path.join(temporary, 'hydrate-match');
+    await fs.mkdir(root, { recursive: true });
+    await fs.writeFile(
+      path.join(root, 'qwen-extension.json'),
+      JSON.stringify({
+        name: 'hydrate-match',
+        version: '1.0.0',
+        settings: [{ name: 'Token', envVar: 'API_TOKEN', sensitive: true }],
+        mcpServers: {
+          helper: {
+            command: 'node',
+            args: ['${extensionPath}/server.mjs', '${workspacePath}'],
+            env: { TOKEN: '${API_TOKEN}' },
+          },
+        },
+      }),
+    );
+    const {
+      compileManagedExtensionPackage,
+      hydrateManagedPackageContributions,
+    } = await import('./managed-package.js');
+    const raw = await compileManagedExtensionPackage(root, {
+      target,
+      resolveRecipes: false,
+    });
+    const rawSnapshot = structuredClone(raw.contributions);
+    const full = await compileManagedExtensionPackage(root, {
+      target,
+      workspaceDirectory: '/work/demo',
+      environment: { API_TOKEN: 'secret-token' },
+    });
+    const hydrated = hydrateManagedPackageContributions(raw.contributions, {
+      extensionPath: root,
+      workspaceDirectory: '/work/demo',
+      environment: { API_TOKEN: 'secret-token' },
+    });
+    expect(hydrated).toEqual(full.contributions);
+    expect(raw.contributions).toEqual(rawSnapshot);
+  });
 });
 
 it('redacts literal env/header values when inspecting an existing archive', async () => {

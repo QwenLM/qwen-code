@@ -1192,8 +1192,10 @@ export async function classifyGitIndexLockFailure(
 
 export async function prepareTemporaryIndexCopy(
   cwd: string,
+  options?: { knownIndexPath?: string },
 ): Promise<TemporaryIndexCopyResult> {
-  const sourceIndexPath = await resolveGitIndexPath(cwd);
+  const sourceIndexPath =
+    options?.knownIndexPath || (await resolveGitIndexPath(cwd));
   if (!sourceIndexPath) return { kind: 'fallback' };
   const sourceLockPath = `${sourceIndexPath}.lock`;
 
@@ -1251,14 +1253,18 @@ export async function prepareTemporaryIndexCopy(
 export async function captureStashCreateSafe(
   cwd: string,
   errors: SimpleGitOptions['errors'],
+  options?: { knownIndexPath?: string; knownRepoTop?: string | null },
 ): Promise<{
   stashCommit: string;
   captureError: string | null;
   gitLock: WorktreeGitLockDetails | null;
 }> {
-  const prep = await prepareTemporaryIndexCopy(cwd);
+  const prep = await prepareTemporaryIndexCopy(cwd, options);
   if (prep.kind === 'locked') {
-    const repoTop = await resolveGitRepoTopLevel(cwd);
+    const repoTop =
+      options?.knownRepoTop !== undefined
+        ? options.knownRepoTop
+        : await resolveGitRepoTopLevel(cwd);
     const gitLock = (await inspectGitIndexLock(prep.lockPath, {
       repoTop,
       treatMissingAsTransientLive: true,

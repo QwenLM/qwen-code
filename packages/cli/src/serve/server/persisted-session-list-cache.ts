@@ -697,7 +697,6 @@ export class PersistedSessionListCache {
       !slot?.value ||
       slot.inFlight !== undefined ||
       slot.inFlightRefresh !== undefined ||
-      slot.softRevalidation !== undefined ||
       (slot.dirtyFiles !== undefined && slot.dirtyFiles.size > 0) ||
       slot.value.lightweightDirStat?.pendingDirReconcile === true ||
       slot.value.unwatchedState?.pendingDirReconcile === true
@@ -705,11 +704,22 @@ export class PersistedSessionListCache {
       return undefined;
     }
     const now = Date.now();
-    if (
-      this.isValueHardExpired(slot, slot.value, now) ||
-      this.isSoftRevalidationDue(slot, slot.value, now)
-    ) {
+    if (this.isValueHardExpired(slot, slot.value, now)) {
       return undefined;
+    }
+    if (this.isSoftRevalidationDue(slot, slot.value, now)) {
+      if (
+        this.isUnwatchedSoftFingerprint(slot, slot.value) ||
+        !this.isSoftWatched(slot, slot.value)
+      ) {
+        return undefined;
+      }
+      this.triggerBackgroundSoftRevalidation(
+        this.key(scope),
+        slot,
+        slot.value,
+        slot.generation,
+      );
     }
     const unwatchedSoft = this.isUnwatchedSoftFingerprint(slot, slot.value);
     return {
@@ -737,7 +747,6 @@ export class PersistedSessionListCache {
       !slot?.value ||
       slot.inFlight !== undefined ||
       slot.inFlightRefresh !== undefined ||
-      slot.softRevalidation !== undefined ||
       (slot.dirtyFiles !== undefined && slot.dirtyFiles.size > 0)
     ) {
       return undefined;
@@ -746,9 +755,15 @@ export class PersistedSessionListCache {
     const generation = slot.generation;
     const now = Date.now();
     const isUnwatchedSoft = this.isUnwatchedSoftFingerprint(slot, value);
+    const softRevalidationDue = this.isSoftRevalidationDue(slot, value, now);
+    const softRevalidationServable =
+      value.lightweightWatcherMode &&
+      value.lightweightDirStat !== undefined &&
+      slot.watcher !== undefined &&
+      value.watchDir === watchDir;
     if (
       this.isValueHardExpired(slot, value, now) ||
-      (!isUnwatchedSoft && this.isSoftRevalidationDue(slot, value, now)) ||
+      (!isUnwatchedSoft && softRevalidationDue && !softRevalidationServable) ||
       value.watchDir !== watchDir ||
       value.dirMissingAtScan
     ) {
@@ -756,6 +771,9 @@ export class PersistedSessionListCache {
     }
     if (this.isSoftWatched(slot, value)) {
       value.lastAccessedAt = now;
+    }
+    if (softRevalidationDue && softRevalidationServable) {
+      this.triggerBackgroundSoftRevalidation(key, slot, value, generation);
     }
     if (
       value.lightweightWatcherMode &&
@@ -2628,6 +2646,190 @@ export class PersistedSessionListCache {
     };
   }
 
+  private startSoftRevalidationProbe(
+    slot: CacheSlot,
+    value: CachedSnapshot,
+    generation: number,
+  ): InFlightSoftRevalidation {
+    const tracked = value.lightweightDirStat!;
+    const watchDir = value.watchDir!;
+    const existing = slot.softRevalidation;
+    if (
+      existing &&
+      !existing.settled &&
+      !existing.controller.signal.aborted &&
+      existing.generation === generation &&
+      existing.value === value
+    ) {
+      return existing;
+    }
+    const controller = new AbortController();
+    const started: InFlightSoftRevalidation = {
+      generation,
+      value,
+      invalidated: false,
+      applied: false,
+      controller,
+      waiterCount: 0,
+      settled: false,
+      promise: undefined as unknown as Promise<SoftRevalidationProbeResult>,
+    };
+    started.promise = Promise.resolve()
+      .then(async (): Promise<SoftRevalidationProbeResult> => {
+        controller.signal.throwIfAborted();
+        return probeSoftRevalidationDrift({
+          watchDir,
+          tracked,
+          shouldInvalidateFilename: this.shouldInvalidateFilename,
+          coarseClockTickMs: COARSE_FS_CLOCK_TICK_MS,
+          maxIncrementalDirtyFiles: MAX_INCREMENTAL_DIRTY_FILES,
+          snapshotCompletedAt: value.completedAt,
+          storageMetaById: value.snapshot.storageMetaById,
+          prevSoftStamps: value.softRevalidateStamps,
+          signal: controller.signal,
+        });
+      })
+      .catch((error: unknown): SoftRevalidationProbeResult => {
+        if (started.invalidated) {
+          return { kind: 'full_rescan' };
+        }
+        throw error;
+      })
+      .finally(() => {
+        started.settled = true;
+        if (slot.softRevalidation === started) {
+          slot.softRevalidation = undefined;
+        }
+      });
+    slot.softRevalidation = started;
+    return started;
+  }
+
+  private applySoftRevalidationProbe(
+    key: string,
+    slot: CacheSlot,
+    value: CachedSnapshot,
+    generation: number,
+    active: InFlightSoftRevalidation,
+    probe: Exclude<
+      SoftRevalidationProbeResult,
+      { kind: 'dir_replaced' } | { kind: 'full_rescan' }
+    >,
+  ): 'clean' | 'dirty' | 'gone' {
+    if (
+      this.slots.get(key) !== slot ||
+      slot.value !== value ||
+      slot.generation !== generation ||
+      !this.isSoftWatched(slot, value)
+    ) {
+      return 'gone';
+    }
+    if (!active.applied) {
+      if (probe.kind === 'incremental') {
+        const existingDirty = slot.dirtyFiles;
+        let combinedSize = existingDirty?.size ?? 0;
+        for (const dirtyName of probe.dirtyFiles) {
+          if (!existingDirty?.has(dirtyName)) {
+            combinedSize += 1;
+            if (combinedSize > MAX_INCREMENTAL_DIRTY_FILES) {
+              return 'gone';
+            }
+          }
+        }
+        slot.dirtyFiles ??= new Set<string>();
+        for (const dirtyName of probe.dirtyFiles) {
+          slot.dirtyFiles.add(dirtyName);
+        }
+      }
+      active.applied = true;
+      const tracked = value.lightweightDirStat!;
+      tracked.dirMtimeMs = probe.dirMtimeMs;
+      tracked.dirCtimeMs = probe.dirCtimeMs;
+      tracked.knownRelevantNames = probe.knownRelevantNames;
+      tracked.pendingDirReconcile = false;
+      value.softRevalidateStamps = probe.stamps;
+      value.lastRevalidatedAt = Date.now();
+    }
+    return slot.dirtyFiles !== undefined && slot.dirtyFiles.size > 0
+      ? 'dirty'
+      : 'clean';
+  }
+
+  private triggerBackgroundSoftRevalidation(
+    key: string,
+    slot: CacheSlot,
+    value: CachedSnapshot,
+    generation: number,
+  ): void {
+    if (
+      !value.lightweightWatcherMode ||
+      value.lightweightDirStat === undefined ||
+      value.watchDir === undefined ||
+      !this.isSoftWatched(slot, value)
+    ) {
+      return;
+    }
+    const existing = slot.softRevalidation;
+    if (
+      existing &&
+      !existing.settled &&
+      !existing.controller.signal.aborted &&
+      existing.generation === generation &&
+      existing.value === value
+    ) {
+      return;
+    }
+    const active = this.startSoftRevalidationProbe(slot, value, generation);
+    // Pin a background waiter so an aborting foreground caller that joins this
+    // in-flight probe cannot cancel it and evict a healthy cache slot.
+    active.waiterCount += 1;
+    void active.promise
+      .then(
+        (probe) => {
+          if (
+            this.slots.get(key) !== slot ||
+            slot.value !== value ||
+            slot.generation !== generation
+          ) {
+            return;
+          }
+          if (probe.kind === 'dir_replaced') {
+            this.closeWatcher(slot);
+            this.removeValue(slot);
+            return;
+          }
+          if (probe.kind === 'full_rescan') {
+            this.removeValue(slot);
+            return;
+          }
+          if (
+            this.applySoftRevalidationProbe(
+              key,
+              slot,
+              value,
+              generation,
+              active,
+              probe,
+            ) === 'gone'
+          ) {
+            this.removeValue(slot);
+          }
+        },
+        () => {
+          if (
+            this.slots.get(key) === slot &&
+            slot.value === value &&
+            slot.generation === generation
+          ) {
+            this.removeValue(slot);
+          }
+        },
+      )
+      .finally(() => {
+        active.waiterCount = Math.max(0, active.waiterCount - 1);
+      });
+  }
+
   private async revalidateSoftWatchedLightweightValue(
     key: string,
     slot: CacheSlot,
@@ -2645,56 +2847,7 @@ export class PersistedSessionListCache {
     ) {
       return undefined;
     }
-    let soft = slot.softRevalidation;
-    if (
-      !soft ||
-      soft.settled ||
-      soft.controller.signal.aborted ||
-      soft.generation !== generation ||
-      soft.value !== value
-    ) {
-      const controller = new AbortController();
-      const started: InFlightSoftRevalidation = {
-        generation,
-        value,
-        invalidated: false,
-        applied: false,
-        controller,
-        waiterCount: 0,
-        settled: false,
-        promise: undefined as unknown as Promise<SoftRevalidationProbeResult>,
-      };
-      started.promise = Promise.resolve()
-        .then(async (): Promise<SoftRevalidationProbeResult> => {
-          controller.signal.throwIfAborted();
-          return probeSoftRevalidationDrift({
-            watchDir,
-            tracked,
-            shouldInvalidateFilename: this.shouldInvalidateFilename,
-            coarseClockTickMs: COARSE_FS_CLOCK_TICK_MS,
-            maxIncrementalDirtyFiles: MAX_INCREMENTAL_DIRTY_FILES,
-            snapshotCompletedAt: value.completedAt,
-            storageMetaById: value.snapshot.storageMetaById,
-            prevSoftStamps: value.softRevalidateStamps,
-            signal: controller.signal,
-          });
-        })
-        .catch((error: unknown): SoftRevalidationProbeResult => {
-          if (started.invalidated) {
-            return { kind: 'full_rescan' };
-          }
-          throw error;
-        })
-        .finally(() => {
-          started.settled = true;
-          if (slot.softRevalidation === started) {
-            slot.softRevalidation = undefined;
-          }
-        });
-      slot.softRevalidation = started;
-      soft = started;
-    }
-    const active = soft;
+    const active = this.startSoftRevalidationProbe(slot, value, generation);
     const probe = await waitForSessionListLoad(active, options.signal, () => {
       if (slot.softRevalidation === active) {
         slot.softRevalidation = undefined;
@@ -2716,38 +2869,27 @@ export class PersistedSessionListCache {
     if (probe.kind === 'full_rescan') {
       return undefined;
     }
-    if (!active.applied) {
-      if (probe.kind === 'incremental') {
-        if (options.refreshFiles === undefined) {
-          return undefined;
-        }
-        const existingDirty = slot.dirtyFiles;
-        let combinedSize = existingDirty?.size ?? 0;
-        for (const dirtyName of probe.dirtyFiles) {
-          if (!existingDirty?.has(dirtyName)) {
-            combinedSize += 1;
-            if (combinedSize > MAX_INCREMENTAL_DIRTY_FILES) {
-              return undefined;
-            }
-          }
-        }
-        slot.dirtyFiles ??= new Set<string>();
-        for (const dirtyName of probe.dirtyFiles) {
-          slot.dirtyFiles.add(dirtyName);
-        }
-      }
-      active.applied = true;
-      const refreshedNow = Date.now();
-      tracked.dirMtimeMs = probe.dirMtimeMs;
-      tracked.dirCtimeMs = probe.dirCtimeMs;
-      tracked.knownRelevantNames = probe.knownRelevantNames;
-      tracked.pendingDirReconcile = false;
-      value.softRevalidateStamps = probe.stamps;
-      value.lastRevalidatedAt = refreshedNow;
+    if (
+      !active.applied &&
+      probe.kind === 'incremental' &&
+      options.refreshFiles === undefined
+    ) {
+      return undefined;
+    }
+    const outcome = this.applySoftRevalidationProbe(
+      key,
+      slot,
+      value,
+      generation,
+      active,
+      probe,
+    );
+    if (outcome === 'gone') {
+      return undefined;
     }
     if (
-      this.hasActiveIncrementalRefresh(slot, value, generation) ||
-      (slot.dirtyFiles !== undefined && slot.dirtyFiles.size > 0)
+      outcome === 'dirty' ||
+      this.hasActiveIncrementalRefresh(slot, value, generation)
     ) {
       if (options.refreshFiles === undefined) {
         return undefined;

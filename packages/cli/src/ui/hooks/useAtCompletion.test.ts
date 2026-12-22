@@ -15,10 +15,10 @@ import type {
   FileSystemStructure,
 } from '@qwen-code/qwen-code-core';
 import {
-  FileSearchFactory,
   createTmpDir,
   cleanupTmpDir,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/test-utils/file-system-test-helpers.js';
+import { FileSearchFactory } from '@qwen-code/qwen-code-core/utils/filesearch/fileSearch.js';
 import { useState } from 'react';
 import type { Suggestion } from '../components/SuggestionsDisplay.js';
 

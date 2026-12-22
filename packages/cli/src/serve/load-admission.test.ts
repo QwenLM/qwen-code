@@ -251,6 +251,19 @@ describe('createLoadAdmissionMonitor', () => {
     monitor.dispose();
   });
 
+  it('rounds wire scalar readings to protect the health payload byte budget', () => {
+    const monitor = makeMonitor();
+    signals = {
+      loadRatio: 0.28846153846153844,
+      eventLoopLagP99Ms: 123.45678901234567,
+    };
+    tick(1);
+    const snapshot = monitor.snapshot();
+    expect(snapshot.loadRatio).toBe(0.288);
+    expect(snapshot.eventLoopLagP99Ms).toBe(123.5);
+    monitor.dispose();
+  });
+
   it('stops sampling after dispose and tolerates double dispose', () => {
     const monitor = makeMonitor();
     tick(1);

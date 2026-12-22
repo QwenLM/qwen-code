@@ -15,13 +15,13 @@ import type {
 } from '@qwen-code/acp-bridge/bridgeTypes';
 import { runQwenServe } from './run-qwen-serve.js';
 import * as serverModule from './server.js';
-import * as settingsRuntime from '../config/settings.js';
+import * as settingsRuntime from '@qwen-code/settings/config/settings.js';
 import { resetServeFastPathHomeEnvBootstrapForTesting } from './fast-path-settings.js';
 import type {
   ChannelWorkerSnapshot,
   CreateChannelWorkerSupervisorOptions,
 } from './channel-worker-supervisor.js';
-import type { ServiceInfo } from '../commands/channel/pidfile.js';
+import type { ServiceInfo } from '@qwen-code/serve/support/commands/channel/pidfile.js';
 
 // Topic sibling of run-qwen-serve.test.ts for the deferred `serve.channels`
 // restore: readiness decoupling, control-lane ordering and shutdown while a

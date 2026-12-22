@@ -11,12 +11,31 @@ import type { Duplex } from 'node:stream';
 import express from 'express';
 import type { Application, ErrorRequestHandler } from 'express';
 import { isLoopbackAddress } from './loopback-binds.js';
+import { mountManagedLocalAssetsBridgeRoutes } from './managed-local-assets-bridge.js';
+
+export interface ManagedLocalOpsRuntimeInfo {
+  cliVersion?: string;
+  javaVersion?: string;
+  javaSource?: 'bundled' | 'system';
+  serverSha256Prefix?: string;
+  approvalMode?: string;
+  modelCount?: number;
+  defaultModelId?: string;
+  mcpManifestActive?: boolean;
+  hookManifestActive?: boolean;
+}
 
 export interface ManagedLocalOpsRuntimeContext {
   startedAt: string;
   javaPid?: number;
   harnessPid?: number;
+  internalUrl?: string;
+  databaseEngine?: 'h2' | 'mysql';
+  databaseTarget?: string;
+  databasePasswordProtected?: boolean;
+  harnessToken?: string;
   redactedSecrets?: readonly string[];
+  runtimeInfo?: ManagedLocalOpsRuntimeInfo;
 }
 
 export interface ManagedLocalWebOptions {
@@ -27,12 +46,14 @@ export interface ManagedLocalWebOptions {
   productScope: string;
   agentId: string;
   managedOnly?: boolean;
+  approvalMode?: 'default' | 'auto-edit';
+  dataDirectory?: string;
+  resolveTrustedWorkspaceCwd?: (cwd: string) => string | null;
   modelPresets?: ReadonlyArray<{
     agentId: string;
     label: string;
     modelId?: string;
   }>;
-  dataDirectory?: string;
   localOps?: ManagedLocalOpsRuntimeContext;
 }
 
@@ -45,11 +66,16 @@ const TERMINAL_REQUEST_HEADERS = [
   'sec-websocket-version',
   'sec-websocket-protocol',
   'sec-websocket-extensions',
+  'traceparent',
+  'tracestate',
+  'x-request-id',
 ];
 const TERMINAL_RESPONSE_HEADERS = [
   'sec-websocket-accept',
   'sec-websocket-protocol',
   'sec-websocket-extensions',
+  'x-request-id',
+  'x-trace-id',
 ];
 
 export function isManagedTerminalUpgradePath(rawPath: string): boolean {
@@ -230,6 +256,8 @@ const RESPONSE_HEADERS = [
   'retry-after',
   'acp-connection-id',
   'x-accel-buffering',
+  'x-request-id',
+  'x-trace-id',
   'x-qwen-request-id',
   'x-qwen-idempotent-replay',
 ];
@@ -239,7 +267,32 @@ const ACP_REQUEST_HEADERS = [
   'last-event-id',
 ];
 const ARTIFACT_CONTENT =
-  /^\/v1\/agents\/sessions\/[^/?]+\/artifacts\/[^/?]+\/content$/u;
+  /^\/v1\/agents\/sessions\/(?!\.\.?\/)[^/?]+\/artifacts\/(?!\.\.?\/)[^/?]+\/content$/u;
+const DELIVERABLE_CONTENT =
+  /^\/v1\/agents\/sessions\/(?!\.\.?\/)[^/?]+\/deliverables\/(?!\.\.?\/)[^/?]+\/content$/u;
+const HOOK_CATALOG =
+  /^\/v1\/agents\/sessions\/(?!\.\.?\/)[^/?]+\/hook-catalog$/u;
+
+function hasSafePathSegments(rawPath: string): boolean {
+  for (const segment of rawPath.split('/')) {
+    if (!segment) continue;
+    let decoded: string;
+    try {
+      decoded = decodeURIComponent(segment);
+    } catch {
+      return false;
+    }
+    if (
+      decoded === '.' ||
+      decoded === '..' ||
+      decoded.includes('/') ||
+      decoded.includes('\\')
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
 
 export function parseManagedLocalJavaUrl(javaUrl: string): URL {
   const java = new URL(javaUrl);
@@ -262,6 +315,7 @@ export function mountManagedLocalWeb(
   options: ManagedLocalWebOptions,
 ): void {
   const java = parseManagedLocalJavaUrl(options.javaUrl);
+  const localOpsAvailable = Boolean(options.localOps && options.dataDirectory);
   app.get('/managed/boot', (_req, res) => {
     res.set('Cache-Control', 'no-store').json({
       mode: 'managed',
@@ -270,13 +324,27 @@ export function mountManagedLocalWeb(
       enableWorkspaceBinding: true,
       modelPresets: options.modelPresets,
       ...(options.managedOnly ? { managedOnly: true } : {}),
+      ...(localOpsAvailable ? { localOpsAvailable: true } : {}),
     });
   });
+  if (options.dataDirectory) {
+    mountManagedLocalAssetsBridgeRoutes(app, {
+      dataDirectory: options.dataDirectory,
+      tenantId: options.tenantId,
+      resolveTrustedWorkspaceCwd: options.resolveTrustedWorkspaceCwd,
+    });
+  }
   // Standalone Managed gateways own `/acp` directly; dual-path `qwen serve --managed`
   // keeps `/acp` for the local daemon and exposes Managed ACP at `/managed/acp`.
   const acpMountPath = options.managedOnly ? '/acp' : '/managed/acp';
   app.use(
-    [acpMountPath, '/api/agent/web-shell/v1', ARTIFACT_CONTENT],
+    [
+      acpMountPath,
+      '/api/agent/web-shell/v1',
+      ARTIFACT_CONTENT,
+      DELIVERABLE_CONTENT,
+      HOOK_CATALOG,
+    ],
     express.raw({ type: () => true, limit: 10 * 1024 * 1024, inflate: false }),
     (req, res) => {
       const queryIndex = req.originalUrl.indexOf('?');
@@ -289,13 +357,16 @@ export function mountManagedLocalWeb(
           req.method === 'GET' ||
           req.method === 'DELETE');
       if (
+        !hasSafePathSegments(rawPath) ||
         !(
           isAcp ||
           /^\/api\/agent\/web-shell\/v1\/[a-z0-9_-]+(?:\/[a-z0-9_-]+)*\/?$/iu.test(
             rawPath,
           ) ||
           ((req.method === 'GET' || req.method === 'HEAD') &&
-            ARTIFACT_CONTENT.test(rawPath))
+            (ARTIFACT_CONTENT.test(rawPath) ||
+              DELIVERABLE_CONTENT.test(rawPath))) ||
+          (req.method === 'GET' && HOOK_CATALOG.test(rawPath))
         )
       ) {
         res.status(404).json({ error: 'not_found' });
@@ -326,7 +397,16 @@ export function mountManagedLocalWeb(
         }),
         'content-length': String(body.byteLength),
       };
-      for (const name of ['content-type', 'accept', 'if-match', 'range']) {
+      for (const name of [
+        'content-type',
+        'accept',
+        'if-match',
+        'if-range',
+        'range',
+        'traceparent',
+        'tracestate',
+        'x-request-id',
+      ]) {
         const value = req.get(name);
         if (value !== undefined) headers[name] = value;
       }
@@ -366,6 +446,7 @@ export function mountManagedLocalWeb(
       '/v1/agents',
       '/internal/managed-session-store',
       '/internal/runtime-broker',
+      '/internal/managed-channels',
     ],
     (_req, res) => {
       res.status(404).json({ error: 'not_found' });

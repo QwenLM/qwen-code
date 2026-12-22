@@ -214,6 +214,25 @@ it('resumes transcript, SSE and ingest after a previous writer streamed the answ
     server.closeAllConnections();
     await server[Symbol.asyncDispose]();
   }
+  // `record` alone is cursor-only and deferred until a public event or the
+  // heartbeat is due; settle the Turn so `/events/push` sends immediately and
+  // exercises the `cursor_mismatch` replay from `start + 1`.
+  await replacement.sink.write({
+    uuid: randomUUID(),
+    parentUuid: messageId,
+    sessionId,
+    timestamp: new Date().toISOString(),
+    cwd: root,
+    version: 'test',
+    type: 'system',
+    subtype: 'turn_result',
+    systemPayload: {
+      promptId,
+      state: 'completed',
+      stopReason: 'end_turn',
+      endedAt: Date.now(),
+    },
+  });
   ingestEvents.mockRejectedValueOnce(
     new ManagedSessionStoreHttpError(
       409,
@@ -234,11 +253,20 @@ it('resumes transcript, SSE and ingest after a previous writer streamed the answ
     })
     .expect(202);
   await vi.waitFor(() => expect(ingestEvents).toHaveBeenCalledTimes(2));
-  expect(ingestEvents.mock.calls[0]![0].events).toEqual([record]);
+  expect(ingestEvents.mock.calls[0]![0].events).toHaveLength(2);
+  expect(ingestEvents.mock.calls[0]![0].events[0]).toEqual(record);
+  expect(ingestEvents.mock.calls[0]![0].events[1]).toMatchObject({
+    type: 'turn_complete',
+    promptId,
+  });
   const replay = ingestEvents.mock.calls[1]![0];
   expect(replay.afterSequence).toBe(start + 1);
   expect(replay.events[0]).toMatchObject(chunk('world'));
-  expect(replay.events.at(-1)).toEqual(record);
+  expect(replay.events.at(-2)).toEqual(record);
+  expect(replay.events.at(-1)).toMatchObject({
+    type: 'turn_complete',
+    promptId,
+  });
   expect(range).not.toHaveBeenCalled();
   // The index must remember the first delta, not the latest: a continuation
   // after the first chunk still proves the message streamed before a commit.

@@ -60,6 +60,17 @@ export function summarizeTrajectory(trajectory: Trajectory): TrajectorySummary {
     missingTimingCount: 0,
   };
   for (const [index, row] of trajectory.rows.entries()) {
+    if (row.kind === 'phase') {
+      if (
+        Number.isFinite(row.timing.startedAt) &&
+        row.timing.startedAt > 0 &&
+        Number.isFinite(row.timing.durationMs) &&
+        row.timing.durationMs >= 0
+      ) {
+        summary.plottedCount++;
+      }
+      continue;
+    }
     if (row.kind !== 'request' && row.kind !== 'tool') continue;
     const name = row.kind === 'request' ? row.model : row.block.toolName;
     const id =
@@ -129,6 +140,7 @@ export function summarizeTrajectory(trajectory: Trajectory): TrajectorySummary {
     summary.activeMs = timeline.activeMs;
     const until = { requestActiveMs: 0, toolActiveMs: 0 };
     for (const span of timeline.spans) {
+      if (span.row.kind !== 'request' && span.row.kind !== 'tool') continue;
       const field = span.lane === 1 ? 'toolActiveMs' : 'requestActiveMs';
       const start = Math.max(span.start, until[field]);
       summary[field] = (summary[field] ?? 0) + Math.max(0, span.end - start);
@@ -140,4 +152,39 @@ export function summarizeTrajectory(trajectory: Trajectory): TrajectorySummary {
     ranking.splice(5);
   }
   return summary;
+}
+
+export interface TrajectorySummarySupplement {
+  readonly mainRequestMs?: number;
+  readonly requestCount?: number;
+  readonly requestFailures?: number;
+  readonly tokens?: NonNullable<TrajectorySummary['tokens']>;
+}
+
+export function applyTrajectorySummarySupplement(
+  base: TrajectorySummary,
+  supplement: TrajectorySummarySupplement | undefined,
+  enabled: boolean,
+): TrajectorySummary {
+  if (!enabled || !supplement) return base;
+  const useAggregateRequests =
+    supplement.requestCount !== undefined &&
+    supplement.requestCount > base.requestCount;
+  return {
+    ...base,
+    ...(useAggregateRequests
+      ? {
+          requestCount: supplement.requestCount!,
+          ...(supplement.mainRequestMs !== undefined
+            ? { mainRequestMs: supplement.mainRequestMs }
+            : {}),
+          ...(supplement.requestFailures !== undefined
+            ? { requestFailures: supplement.requestFailures }
+            : {}),
+        }
+      : {}),
+    ...(base.tokens === undefined && supplement.tokens !== undefined
+      ? { tokens: supplement.tokens }
+      : {}),
+  };
 }

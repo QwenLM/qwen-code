@@ -154,7 +154,7 @@ Settings I/O failure, such as malformed JSON, falls back to defaults. `InvalidPo
 
 `run-qwen-serve.ts` intentionally throws instead of falling back in these cases:
 
-A non-loopback bind with NO token source at all is not a refusal: the daemon generates an ephemeral 128-bit bearer (16 random bytes, 22 base64url characters), prints it once at startup, and rotates it on every restart (see the remote quickstart in `docs/users/qwen-serve.md`). Loopback spellings never generate. The `--open-with-auth` generator is separate and larger — 32 bytes, a 256-bit bearer — and only runs on loopback.
+A non-loopback bind with NO token source at all is not a refusal: the daemon generates an ephemeral 128-bit bearer (16 random bytes, 22 base64url characters), prints it once at startup, and rotates it on every restart (see `docs/users/qwen-serve-security.md`). Loopback spellings never generate. The `--open-with-auth` generator is separate and larger — 32 bytes, a 256-bit bearer — and only runs on loopback.
 
 Every token guard below reads the **resolved** token, i.e. after that generation step. That is what makes the `--require-auth` and `--allow-origin` refusals loopback-only: on a non-loopback bind a generated bearer is already in place.
 

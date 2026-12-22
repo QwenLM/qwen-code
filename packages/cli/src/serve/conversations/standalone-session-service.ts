@@ -9,6 +9,7 @@ import {
   isSessionStartupConfigError,
   parseSessionStartupConfig,
   type SessionStartupConfig,
+  SessionStartupConfigError,
 } from '@qwen-code/acp-bridge/sessionStartupConfig';
 import { createHash, randomUUID } from 'node:crypto';
 import fsPromises from 'node:fs/promises';
@@ -81,7 +82,9 @@ import {
   type LoadableConversationSession,
 } from '@qwen-code/serve/support/runtime/live-session-source.js';
 import {
+  assertExactConversationRootIdentity,
   ConversationDirectoryIdentityError,
+  type ConversationRootIdentity,
   isSameConversationPath,
   type ConversationDirectoryIdentity,
 } from '@qwen-code/serve/support/utils/conversation-directory-identity.js';
@@ -113,7 +116,11 @@ import {
 import { hydrateSessionDisplayName } from '../server/session-display-name.js';
 import type { WorkspaceRuntime } from '../workspace-registry.js';
 import type { ConversationWorkspace } from './conversation-workspace.js';
-import { ConversationRuntimeOwnershipError } from './conversation-runtime-errors.js';
+import {
+  ConversationRuntimeOwnershipError,
+  conversationRootCompromisedError,
+} from './conversation-runtime-errors.js';
+import { OverlayDirectoryPin } from '@qwen-code/serve/support/utils/overlay-directory-pin.js';
 import {
   StandaloneDeletionJournalError,
   type StandaloneDeletionJournal,
@@ -202,6 +209,7 @@ export interface CreateStandaloneSessionRequest {
   sessionId: string;
   modelServiceId?: string;
   approvalMode?: ApprovalMode;
+  automaticMemory?: 'default' | 'off';
 }
 
 export interface CreateStandaloneChildSessionRequest
@@ -293,7 +301,13 @@ export type StandaloneSessionLookup =
   | StandaloneSessionCreating;
 
 export interface ListStandaloneSessionsOptions {
-  sortBy?: 'updatedAt' | 'lastUserPromptAt' | 'recencyAt' | 'createdAt';
+  sortBy?:
+    | 'updatedAt'
+    | 'lastUserPromptAt'
+    | 'recencyAt'
+    | 'createdAt'
+    | 'archivedAt'
+    | 'alphabetical';
   cursor?: string;
   size?: number;
   archiveState?: SessionArchiveState;
@@ -340,7 +354,7 @@ export interface StandaloneSessionServiceOptions {
    * both export surfaces bucket identically.
    */
   exportChannel?: string;
-  ensureRuntime(): Promise<WorkspaceRuntime>;
+  ensureRuntime(resident?: WorkspaceRuntime): Promise<WorkspaceRuntime>;
   assertRuntimeCurrent(runtime: WorkspaceRuntime): void;
   quarantineRuntime(runtime: WorkspaceRuntime): Promise<void>;
   runRuntimeActivity<T>(
@@ -384,6 +398,7 @@ interface DirectoryState {
   agentBound?: {
     eventEpoch: string;
     released: boolean;
+    pin?: OverlayDirectoryPin;
   };
 }
 
@@ -614,6 +629,7 @@ function toStandaloneSummary(
     clientCount: 0,
     hasActivePrompt: false,
     isArchived,
+    ...(item.archivedAt !== undefined ? { archivedAt: item.archivedAt } : {}),
   };
 }
 
@@ -719,8 +735,83 @@ export class StandaloneSessionService {
     Partial<Record<ConditionalDegradationStage, number>>
   >();
   private terminal = false;
+  private rootBinding?: {
+    runtime: WorkspaceRuntime;
+    identity: ConversationRootIdentity;
+    pin?: OverlayDirectoryPin;
+  };
 
   constructor(private readonly options: StandaloneSessionServiceOptions) {}
+
+  private async pinRoot(runtime: WorkspaceRuntime): Promise<void> {
+    const identity = await this.options.workspace.assertExactRoot(
+      runtime.workspaceCwd,
+    );
+    if (this.rootBinding || this.terminal) return;
+    const pin = await OverlayDirectoryPin.capture(
+      identity.canonicalRoot,
+      identity,
+    );
+    if (this.rootBinding || this.terminal) pin?.close();
+    else this.rootBinding = { runtime, identity, pin };
+  }
+
+  // Never publish an observed inode into the shared Live boot promise. Only
+  // the runtime that established this pin can use it for a standalone request.
+  private async access(allowRecovery: boolean): Promise<{
+    runtime: WorkspaceRuntime;
+    recoveredRoot?: ConversationRootIdentity;
+  }> {
+    const binding = allowRecovery && this.rootBinding;
+    if (binding && binding.pin) {
+      const inode = await binding.pin.changedInode();
+      if (inode !== undefined) {
+        const runtime = await this.options.ensureRuntime(binding.runtime);
+        if (runtime !== binding.runtime || this.rootBinding !== binding) {
+          throw conversationRootCompromisedError();
+        }
+        return { runtime, recoveredRoot: { ...binding.identity, inode } };
+      }
+    }
+    return { runtime: await this.options.ensureRuntime() };
+  }
+
+  private async assertAccessRoot(
+    runtime: WorkspaceRuntime,
+    recoveredRoot?: ConversationRootIdentity,
+  ): Promise<void> {
+    if (!recoveredRoot) return this.pinRoot(runtime);
+    try {
+      await assertExactConversationRootIdentity(
+        recoveredRoot,
+        runtime.workspaceCwd,
+      );
+    } catch (error) {
+      throw conversationRootCompromisedError(error);
+    }
+  }
+
+  private setDirectoryState(id: string, state?: DirectoryState): void {
+    this.directoryStates.get(id)?.agentBound?.pin?.close();
+    if (state) this.directoryStates.set(id, state);
+    else this.directoryStates.delete(id);
+  }
+
+  releaseDirectoryPin(rawSessionId: string, bridge?: AcpSessionBridge): void {
+    if (bridge && this.rootBinding?.runtime.bridge !== bridge) return;
+    const id = normalizeSessionIdForLookup(rawSessionId);
+    const state = this.directoryStates.get(id);
+    if (state?.agentBound) this.setDirectoryState(id, { pinned: state.pinned });
+  }
+
+  disposeDirectoryPins(): void {
+    this.terminal = true;
+    this.rootBinding?.pin?.close();
+    this.rootBinding = undefined;
+    for (const state of this.directoryStates.values())
+      state.agentBound?.pin?.close();
+    this.directoryStates.clear();
+  }
 
   private listCacheFor(runtime: WorkspaceRuntime): StandaloneListCaches {
     let cache = this.listCaches.get(runtime);
@@ -833,11 +924,13 @@ export class StandaloneSessionService {
     if (creating) {
       throw serviceError('standalone_session_not_found', sessionId);
     }
-    const runtime = await this.options.ensureRuntime();
+    const { runtime, recoveredRoot } = await this.access(
+      requiredScope === 'top-level',
+    );
     try {
       return await this.options.runRuntimeActivity(runtime, async () => {
         this.options.assertRuntimeCurrent(runtime);
-        await this.options.workspace.assertExactRoot(runtime.workspaceCwd);
+        await this.assertAccessRoot(runtime, recoveredRoot);
         this.options.assertRuntimeCurrent(runtime);
         return this.options.lifecycle.runSharedMany([sessionId], async () => {
           this.options.assertRuntimeCurrent(runtime);
@@ -956,10 +1049,10 @@ export class StandaloneSessionService {
   private runListOperation<T>(
     operation: (runtime: WorkspaceRuntime) => Promise<T>,
   ): Promise<T> {
-    return this.options.ensureRuntime().then((runtime) =>
+    return this.access(true).then(({ runtime, recoveredRoot }) =>
       this.options.runRuntimeActivity(runtime, async () => {
         this.options.assertRuntimeCurrent(runtime);
-        await this.options.workspace.assertExactRoot(runtime.workspaceCwd);
+        await this.assertAccessRoot(runtime, recoveredRoot);
         this.options.assertRuntimeCurrent(runtime);
         return operation(runtime);
       }),
@@ -1771,10 +1864,12 @@ export class StandaloneSessionService {
   async assertCwdReadyUnderShared(
     expectedRuntime: WorkspaceRuntime,
     rawSessionId: string,
+    allowRecovery = false,
+    recoveredRoot?: ConversationRootIdentity,
   ): Promise<string> {
     const { sessionId } = parseRequiredSessionId(rawSessionId);
     this.options.assertRuntimeCurrent(expectedRuntime);
-    await this.options.workspace.assertExactRoot(expectedRuntime.workspaceCwd);
+    await this.assertAccessRoot(expectedRuntime, recoveredRoot);
     this.options.assertRuntimeCurrent(expectedRuntime);
     const durable = await this.assertActiveStandaloneSession(
       expectedRuntime,
@@ -1784,7 +1879,12 @@ export class StandaloneSessionService {
     );
     const state = this.directoryStates.get(sessionId);
     if (!state) throw serviceError('working_directory_missing', sessionId);
-    await this.assertPinnedDirectory(sessionId, state.pinned);
+    await this.assertPinnedDirectory(
+      sessionId,
+      state.pinned,
+      allowRecovery,
+      recoveredRoot,
+    );
     this.options.assertRuntimeCurrent(expectedRuntime);
     const summary = expectedRuntime.bridge.getSessionSummary(sessionId);
     if (
@@ -1820,14 +1920,20 @@ export class StandaloneSessionService {
       canonicalSessionId: string,
       onPromptAdmitted: () => void,
     ) => Promise<T>,
+    allowRecovery = false,
   ): Promise<T> {
     const { sessionId } = parseRequiredSessionId(rawSessionId);
-    const runtime = await this.options.ensureRuntime();
+    const { runtime, recoveredRoot } = await this.access(allowRecovery);
     let result!: Promise<T>;
     await this.options.runRuntimeActivity(runtime, async () => {
       this.options.assertRuntimeCurrent(runtime);
       await this.options.lifecycle.runSharedMany([sessionId], async () => {
-        await this.assertCwdReadyUnderShared(runtime, sessionId);
+        await this.assertCwdReadyUnderShared(
+          runtime,
+          sessionId,
+          allowRecovery,
+          recoveredRoot,
+        );
         let resolveAdmission!: () => void;
         const admission = new Promise<void>((resolve) => {
           resolveAdmission = resolve;
@@ -1852,13 +1958,19 @@ export class StandaloneSessionService {
       runtime: WorkspaceRuntime,
       canonicalSessionId: string,
     ) => Promise<T>,
+    allowRecovery = false,
   ): Promise<T> {
     const { sessionId } = parseRequiredSessionId(rawSessionId);
-    const runtime = await this.options.ensureRuntime();
+    const { runtime, recoveredRoot } = await this.access(allowRecovery);
     return this.options.runRuntimeActivity(runtime, async () => {
       this.options.assertRuntimeCurrent(runtime);
       return this.options.lifecycle.runSharedMany([sessionId], async () => {
-        await this.assertCwdReadyUnderShared(runtime, sessionId);
+        await this.assertCwdReadyUnderShared(
+          runtime,
+          sessionId,
+          allowRecovery,
+          recoveredRoot,
+        );
         this.options.assertRuntimeCurrent(runtime);
         const result = await dispatch(runtime, sessionId);
         this.options.assertRuntimeCurrent(runtime);
@@ -2183,7 +2295,7 @@ export class StandaloneSessionService {
           cleanupPending = true;
         }
       }
-      this.directoryStates.delete(sessionId);
+      this.setDirectoryState(sessionId);
       runtime.bridge.markSessionCatalogChanged();
       this.invalidateListCaches(runtime);
       if (cleanupPending) {
@@ -2613,10 +2725,7 @@ export class StandaloneSessionService {
     } catch (error) {
       if (!(error instanceof SessionNotFoundError)) throw error;
     }
-    const directory = this.directoryStates.get(sessionId);
-    if (directory) {
-      this.directoryStates.set(sessionId, { pinned: directory.pinned });
-    }
+    this.releaseDirectoryPin(sessionId);
   }
 
   private batchError(sessionId: string, error: unknown): StandaloneBatchError {
@@ -3179,7 +3288,7 @@ export class StandaloneSessionService {
             cleanupPending = true;
           }
         }
-        this.directoryStates.delete(sessionId);
+        this.setDirectoryState(sessionId);
         runtime.bridge.markSessionCatalogChanged();
         this.invalidateListCaches(runtime);
         return cleanupPending ? 'cleanupPending' : 'removed';
@@ -3228,14 +3337,16 @@ export class StandaloneSessionService {
     requiredScope: 'top-level' | 'any' = 'top-level',
   ): Promise<RestoredStandaloneSession> {
     const { sessionId } = parseRequiredSessionId(rawSessionId);
-    const runtime = await this.options.ensureRuntime();
+    const { runtime, recoveredRoot } = await this.access(
+      requiredScope === 'top-level',
+    );
     let reservation: { release(): void } | undefined;
     try {
       return await this.options.runRuntimeActivity(runtime, async () => {
         this.options.assertRuntimeCurrent(runtime);
-        await this.options.workspace.assertExactRoot(runtime.workspaceCwd);
+        await this.assertAccessRoot(runtime, recoveredRoot);
         this.options.assertRuntimeCurrent(runtime);
-        await this.reconcilePendingDeletions(runtime);
+        if (!recoveredRoot) await this.reconcilePendingDeletions(runtime);
         this.options.assertRuntimeCurrent(runtime);
         reservation = this.options.requestedSessionIdAdmission.reserveRestore(
           sessionId,
@@ -3249,7 +3360,17 @@ export class StandaloneSessionService {
         return this.options.lifecycle.runExclusiveAfterShared(
           sessionId,
           async () => {
-            await this.reconcileDeletionUnderExclusive(runtime, sessionId);
+            if (recoveredRoot) {
+              if (await this.options.deletionJournal.hasRecord(sessionId)) {
+                throw serviceError(
+                  'standalone_session_conflict',
+                  sessionId,
+                  true,
+                );
+              }
+            } else {
+              await this.reconcileDeletionUnderExclusive(runtime, sessionId);
+            }
             const durable = await this.assertActiveStandaloneSession(
               runtime,
               sessionId,
@@ -3321,6 +3442,8 @@ export class StandaloneSessionService {
             const prepared = await this.prepareRestoreDirectory(
               runtime,
               sessionId,
+              requiredScope === 'top-level',
+              recoveredRoot,
               async () => {
                 if (!existing) return;
                 if (existing.hasActivePrompt || existing.clientCount > 0) {
@@ -3451,7 +3574,12 @@ export class StandaloneSessionService {
               );
             if (canReuse) {
               try {
-                await this.assertPinnedDirectory(sessionId, prepared.identity);
+                await this.assertPinnedDirectory(
+                  sessionId,
+                  prepared.identity,
+                  requiredScope === 'top-level',
+                  recoveredRoot,
+                );
               } catch (error) {
                 await this.discardRestoreResult(runtime, sessionId, restored);
                 throw error;
@@ -3467,6 +3595,8 @@ export class StandaloneSessionService {
                   runtime,
                   sessionId,
                   prepared.identity,
+                  undefined,
+                  recoveredRoot,
                 );
                 restored.currentCwd = prepared.identity.canonicalPath;
               } catch (error) {
@@ -3610,7 +3740,7 @@ export class StandaloneSessionService {
       attempt.diagnostic.workspaceId = runtime.workspaceId;
       return await this.options.runRuntimeActivity(runtime, async () => {
         this.options.assertRuntimeCurrent(runtime);
-        await this.options.workspace.assertExactRoot(runtime.workspaceCwd);
+        await this.pinRoot(runtime);
         this.options.assertRuntimeCurrent(runtime);
         await this.reconcilePendingDeletions(runtime);
         this.options.assertRuntimeCurrent(runtime);
@@ -3815,7 +3945,7 @@ export class StandaloneSessionService {
     const prepared =
       await this.options.workspace.prepareStandaloneDirectory(sessionId);
     this.options.assertRuntimeCurrent(runtime);
-    this.directoryStates.set(sessionId, { pinned: prepared.identity });
+    this.setDirectoryState(sessionId, { pinned: prepared.identity });
 
     attempt.diagnostic.phase = 'spawn_pre_dispatch';
     attempt.diagnostic.dispatchState = 'unknown';
@@ -3830,6 +3960,9 @@ export class StandaloneSessionService {
           : {}),
         ...(request.approvalMode !== undefined
           ? { approvalMode: request.approvalMode }
+          : {}),
+        ...(request.automaticMemory !== undefined
+          ? { automaticMemory: request.automaticMemory }
           : {}),
       });
     } catch (error) {
@@ -3966,6 +4099,18 @@ export class StandaloneSessionService {
                 startupPreparationFailed = isSessionStartupConfigError(error);
                 throw error;
               });
+              if (
+                parentSessionId &&
+                startupConfigApplied.modelServiceId !==
+                  startupConfig.modelServiceId
+              ) {
+                startupPreparationFailed = true;
+                throw new SessionStartupConfigError(
+                  'startup_config_rejected',
+                  'The sub-session did not confirm the inherited model.',
+                  sessionId,
+                );
+              }
               this.assertRuntimeCurrentOrQuarantine(runtime);
               session = {
                 ...session,
@@ -4044,6 +4189,7 @@ export class StandaloneSessionService {
     sessionId: string,
     pinned: ConversationDirectoryIdentity,
     beforeRelease?: () => Promise<void>,
+    recoveredRoot?: ConversationRootIdentity,
   ): Promise<void> {
     const expectation = toBridgeExpectation(sessionId, pinned);
     const changed = await runtime.bridge.changeSessionCwd(sessionId, {
@@ -4056,7 +4202,7 @@ export class StandaloneSessionService {
     if (!isSameConversationPath(changed.newCwd, pinned.canonicalPath)) {
       throw serviceError('working_directory_compromised', sessionId);
     }
-    await this.assertPinnedDirectory(sessionId, pinned);
+    await this.assertPinnedDirectory(sessionId, pinned, false, recoveredRoot);
     this.assertRuntimeCurrentOrQuarantine(runtime);
     const eventEpoch = runtime.bridge.getSessionEventEpoch(sessionId);
     this.assertRuntimeCurrentOrQuarantine(runtime);
@@ -4093,12 +4239,12 @@ export class StandaloneSessionService {
       }
     }
     this.assertRuntimeCurrentOrQuarantine(runtime);
-    await this.assertPinnedDirectory(sessionId, pinned);
+    await this.assertPinnedDirectory(sessionId, pinned, false, recoveredRoot);
     this.assertRuntimeCurrentOrQuarantine(runtime);
     if (runtime.bridge.getSessionEventEpoch(sessionId) !== eventEpoch) {
       this.beginTerminalQuarantine(runtime);
     }
-    this.directoryStates.set(sessionId, {
+    this.setDirectoryState(sessionId, {
       pinned,
       agentBound: { eventEpoch, released: false },
     });
@@ -4134,28 +4280,91 @@ export class StandaloneSessionService {
             retryError,
           );
         }
-        this.directoryStates.set(sessionId, { pinned });
+        this.setDirectoryState(sessionId, { pinned });
         this.beginTerminalQuarantine(runtime, error);
       }
     }
     this.assertRuntimeCurrentOrQuarantine(runtime);
     if (runtime.bridge.getSessionEventEpoch(sessionId) !== eventEpoch) {
-      this.directoryStates.set(sessionId, { pinned });
+      this.setDirectoryState(sessionId, { pinned });
       this.beginTerminalQuarantine(runtime);
     }
-    this.directoryStates.set(sessionId, {
-      pinned,
+    // A cold load during drift bound ACP to the current observation. The
+    // daemon keeps its original root so a return to that inode works too.
+    const bound: DirectoryState = {
+      pinned:
+        recoveredRoot && this.rootBinding
+          ? { ...pinned, root: this.rootBinding.identity }
+          : pinned,
       agentBound: { eventEpoch, released: true },
-    });
+    };
+    this.setDirectoryState(sessionId, bound);
+    const pin = await OverlayDirectoryPin.capture(pinned.canonicalPath, pinned);
+    if (this.directoryStates.get(sessionId) !== bound || !bound.agentBound) {
+      pin?.close();
+      throw serviceError('working_directory_missing', sessionId);
+    }
+    bound.agentBound.pin = pin;
+  }
+
+  private async inspectBinding(
+    sessionId: string,
+    expected: ConversationDirectoryIdentity | undefined,
+    allowRecovery: boolean,
+    recoveredRoot?: ConversationRootIdentity,
+  ) {
+    const state = this.directoryStates.get(sessionId);
+    const inode =
+      allowRecovery && state?.pinned === expected && state?.agentBound?.released
+        ? await state.agentBound.pin?.changedInode()
+        : undefined;
+    if (
+      (inode || recoveredRoot) &&
+      (await this.options.deletionJournal.hasRecord(sessionId))
+    ) {
+      throw serviceError('standalone_session_conflict', sessionId, true);
+    }
+    const observed =
+      expected && (inode || recoveredRoot)
+        ? {
+            ...expected,
+            inode: inode ?? expected.inode,
+            root: recoveredRoot
+              ? { ...expected.root, inode: recoveredRoot.inode }
+              : expected.root,
+          }
+        : expected;
+    const result = recoveredRoot
+      ? await this.options.workspace.inspectStandaloneDirectory(
+          sessionId,
+          observed,
+          recoveredRoot.inode,
+        )
+      : await this.options.workspace.inspectStandaloneDirectory(
+          sessionId,
+          observed,
+        );
+    // Keep the released binding (including its embedded root) stable. Only the
+    // path checks in this operation may use the independently verified numbers.
+    if (result.status === 'ready' && expected && observed !== expected) {
+      if (this.directoryStates.get(sessionId) !== state)
+        throw serviceError('working_directory_compromised', sessionId);
+      return { status: 'ready' as const, identity: expected };
+    }
+    return result;
   }
 
   private async assertPinnedDirectory(
     sessionId: string,
     pinned: ConversationDirectoryIdentity,
+    allowRecovery: boolean,
+    recoveredRoot?: ConversationRootIdentity,
   ): Promise<void> {
-    const inspected = await this.options.workspace.inspectStandaloneDirectory(
+    const inspected = await this.inspectBinding(
       sessionId,
       pinned,
+      allowRecovery,
+      recoveredRoot,
     );
     if (inspected.status === 'missing') {
       throw serviceError('working_directory_missing', sessionId);
@@ -4241,7 +4450,7 @@ export class StandaloneSessionService {
     if (!state) return undefined;
     const bound = state.agentBound;
     if (!bound) {
-      this.directoryStates.delete(sessionId);
+      this.setDirectoryState(sessionId);
       return undefined;
     }
     let eventEpoch: string;
@@ -4249,13 +4458,13 @@ export class StandaloneSessionService {
       eventEpoch = runtime.bridge.getSessionEventEpoch(sessionId);
     } catch (error) {
       if (error instanceof SessionNotFoundError) {
-        this.directoryStates.delete(sessionId);
+        this.setDirectoryState(sessionId);
         return undefined;
       }
       throw error;
     }
     if (eventEpoch !== bound.eventEpoch) {
-      this.directoryStates.delete(sessionId);
+      this.setDirectoryState(sessionId);
       return undefined;
     }
     return state.pinned;
@@ -4264,23 +4473,29 @@ export class StandaloneSessionService {
   private async prepareRestoreDirectory(
     runtime: WorkspaceRuntime,
     sessionId: string,
+    allowRecovery: boolean,
+    recoveredRoot?: ConversationRootIdentity,
     beforeRecreate?: () => Promise<void>,
   ): Promise<PreparedRestoreDirectory> {
     const expected = this.effectiveDirectoryPin(runtime, sessionId);
-    const inspected = await this.options.workspace.inspectStandaloneDirectory(
+    const inspected = await this.inspectBinding(
       sessionId,
       expected,
+      allowRecovery,
+      recoveredRoot,
     );
     if (inspected.status === 'compromised') {
       throw serviceError('working_directory_compromised', sessionId);
     }
     if (inspected.status === 'ready') {
       if (!this.directoryStates.get(sessionId)) {
-        this.directoryStates.set(sessionId, { pinned: inspected.identity });
+        this.setDirectoryState(sessionId, { pinned: inspected.identity });
       }
       return { identity: inspected.identity, state: 'ready' };
     }
 
+    if (recoveredRoot)
+      throw serviceError('working_directory_missing', sessionId);
     await beforeRecreate?.();
     const ensured = await this.options.workspace.ensureStandaloneDirectory(
       sessionId,
@@ -4289,7 +4504,7 @@ export class StandaloneSessionService {
     if (ensured.status === 'compromised') {
       throw serviceError('working_directory_compromised', sessionId);
     }
-    this.directoryStates.set(sessionId, { pinned: ensured.identity });
+    this.setDirectoryState(sessionId, { pinned: ensured.identity });
     return { identity: ensured.identity, state: 'recreated' };
   }
 
@@ -4312,8 +4527,7 @@ export class StandaloneSessionService {
     sessionId: string,
     session: BridgeRestoredSession,
   ): Promise<void> {
-    const state = this.directoryStates.get(sessionId);
-    if (state) this.directoryStates.set(sessionId, { pinned: state.pinned });
+    this.releaseDirectoryPin(sessionId);
     try {
       this.options.assertRuntimeCurrent(runtime);
       if (session.attached) {
@@ -4459,7 +4673,7 @@ export class StandaloneSessionService {
         `Could not discard the rolled-back standalone directory for ${sessionId}: ${error instanceof Error ? error.message : String(error)}`,
       );
     }
-    this.directoryStates.delete(sessionId);
+    this.setDirectoryState(sessionId);
   }
 
   private async closeOwnedSessionOrQuarantine(

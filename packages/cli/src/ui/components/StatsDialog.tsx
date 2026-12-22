@@ -18,6 +18,7 @@ import {
 import { uiTelemetryService } from '@qwen-code/qwen-code-core/telemetry/uiTelemetry.js';
 import type { TimeRange } from '@qwen-code/qwen-code-core/services/usageHistoryService.js';
 import { useSessionStats } from '../contexts/SessionContext.js';
+import { formatContextStats } from '../utils/computeStats.js';
 import { useConfig } from '../contexts/ConfigContext.js';
 import { t } from '../../i18n/index.js';
 import {
@@ -154,13 +155,15 @@ export const StatsDialog: React.FC<StatsDialogProps> = ({
   useEffect(() => {
     let stale = false;
     setLoading(true);
+    const usageProjectRoot =
+      config.storage?.getProjectRoot?.() ?? config.getProjectRoot();
     const liveRecord = buildCurrentSessionRecord(
       stats.sessionId,
       uiTelemetryService.getRunStartTime(),
-      config.getProjectRoot(),
+      usageProjectRoot,
       uiTelemetryService.getLiveMetrics(),
     );
-    loadStatsData(range, liveRecord, stats.sessionId, config.getProjectRoot())
+    loadStatsData(range, liveRecord, stats.sessionId, usageProjectRoot)
       .then((d) => {
         if (!stale) {
           setData(d);
@@ -258,6 +261,11 @@ export const StatsDialog: React.FC<StatsDialogProps> = ({
             }
           />
 
+          {activeTab === 'session' && (
+            <Text color={theme.text.secondary}>
+              {formatContextStats(config)}
+            </Text>
+          )}
           <Box marginTop={1}>
             {activeTab === 'session' && <SessionTab />}
             {activeTab !== 'session' && loading && (

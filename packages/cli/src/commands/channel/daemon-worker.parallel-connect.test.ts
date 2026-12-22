@@ -106,13 +106,13 @@ vi.mock('@qwen-code/acp-bridge/workspacePaths', () => ({
   canonicalizeWorkspace: mockCanonicalizeWorkspace,
 }));
 
-vi.mock('../../utils/stdioHelpers.js', () => ({
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   writeStderrLine: mockWriteStderrLine,
   writeStderrLineSafe: mockWriteStderrLineSafe,
   writeStdoutLine: mockWriteStdoutLine,
 }));
 
-vi.mock('../../config/settings.js', () => ({
+vi.mock('@qwen-code/settings/config/settings.js', () => ({
   loadSettings: mockLoadSettings,
 }));
 
@@ -120,7 +120,7 @@ vi.mock('./proxy.js', () => ({
   resolveProxyUrl: mockResolveProxyUrl,
 }));
 
-vi.mock('./runtime.js', () => ({
+vi.mock('@qwen-code/serve/support/commands/channel/runtime.js', () => ({
   createChannel: mockCreateChannel,
   daemonChannelLoopPath: mockDaemonChannelLoopPath,
   daemonChannelStateDir: mockDaemonChannelStateDir,

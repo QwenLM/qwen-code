@@ -44,10 +44,17 @@ export interface WorkspaceRuntime {
   displayName?: string;
   readonly primary: boolean;
   readonly trusted: boolean;
+  /** The runtime bridge has a cross-workspace session reference handler. */
+  readonly crossWorkspaceSessionReferences?: boolean;
   /** Managed scratch trust is granted by daemon-owned path provenance. */
   readonly provenance?: WorkspaceRuntimeProvenance;
   /** Whether this runtime may be removed without restarting the daemon. */
   readonly removable?: boolean;
+  /**
+   * Membership in the daemon startup set: always the primary (including the
+   * implicit cwd primary), plus every `--workspace` secondary.
+   */
+  readonly startup?: boolean;
   /** Persistent registration ids that restore this runtime on daemon startup. */
   registrationIds?: string[];
   readonly env: WorkspaceRuntimeEnvMetadata;
@@ -57,6 +64,12 @@ export interface WorkspaceRuntime {
   readonly clientMcpSenderRegistry: ClientMcpSenderRegistry;
   readonly generationGuard?: WorkspaceGenerationGuard;
   readonly trustMaterialization?: string;
+  /**
+   * Resolves once startup background branch-worktree preparation recovery has
+   * settled for this workspace generation. Branch/worktree operations await
+   * this barrier before creating, restoring, or sweeping worktrees.
+   */
+  waitForBranchWorktreeRecovery?: () => Promise<void>;
   runtimeCoordinator?: WorkspaceRuntimeCoordinator;
 }
 
@@ -150,6 +163,7 @@ export interface WorkspaceEntry {
   displayName?: string;
   readonly primary: boolean;
   readonly removable: boolean;
+  readonly startup?: boolean;
   readonly internal: boolean;
   registrationIds: readonly string[];
   lastGenerationId: number;
@@ -308,6 +322,29 @@ export function getActiveWorkspaceRuntime(
     : undefined;
 }
 
+export function getSessionReferenceGeneration(
+  entry: WorkspaceEntry,
+): string | undefined {
+  const runtime = getActiveWorkspaceRuntime(entry);
+  if (
+    runtime?.trusted &&
+    !entry.internal &&
+    !isInternalWorkspaceRuntime(runtime) &&
+    !runtime.routeFileSystemFactory.sshWorkspace &&
+    runtime.provenance !== 'managed-scratch'
+  ) {
+    return entry.current?.guard.id;
+  }
+  return undefined;
+}
+
+export function canSearchSessionReferences(entry: WorkspaceEntry): boolean {
+  return (
+    entry.current?.runtime.crossWorkspaceSessionReferences === true &&
+    getSessionReferenceGeneration(entry) !== undefined
+  );
+}
+
 export function createWorkspaceRegistry(
   inputRuntimes: readonly WorkspaceRuntime[],
   options: WorkspaceRegistryOptions = {},
@@ -338,6 +375,7 @@ export function createWorkspaceRegistry(
       : {}),
     primary: runtime.primary,
     removable: runtime.removable === true,
+    startup: runtime.startup === true,
     internal: isInternalWorkspaceRuntime(runtime),
     registrationIds: Object.freeze([...(runtime.registrationIds ?? [])]),
     lastGenerationId: generationId,

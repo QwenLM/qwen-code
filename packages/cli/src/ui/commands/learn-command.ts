@@ -5,13 +5,13 @@
  */
 
 import {
-  AuthType,
   buildLearnSkillPrompt,
   buildLearnVideoSkillRequest,
-  expandHomeDir,
   parseLearnVideoInput,
-  readPathFromWorkspace,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/memory/learn-skill-agent.js';
+import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
+import { readPathFromWorkspace } from '@qwen-code/qwen-code-core/utils/pathReader.js';
+import { expandHomeDir } from '@qwen-code/qwen-code-core/utils/paths.js';
 import type { Part } from '@google/genai';
 import { t } from '../../i18n/index.js';
 import type {

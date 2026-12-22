@@ -20,13 +20,13 @@ import {
   type ManagedContextBoot,
 } from './managed-context-envelope.js';
 import { isCanonicalDecimalText } from './managed-workspace-binding.js';
+export {
+  MANAGED_CSI_ACK_PATH,
+  MANAGED_CSI_ATTEST_PATH,
+  MANAGED_CSI_DRAIN_PATH,
+} from './managed-runtime-route-definitions.js';
 
 export const MANAGED_CSI_PROTOCOL = 'managed-csi/1';
-export const MANAGED_CSI_ATTEST_PATH =
-  '/internal/managed-runtime/csi/v1/attest';
-export const MANAGED_CSI_DRAIN_PATH = '/internal/managed-runtime/csi/v1/drain';
-export const MANAGED_CSI_ACK_PATH =
-  '/internal/managed-runtime/csi/v1/acknowledge';
 export const MANAGED_CSI_WORKER_ACK_PROTOCOL =
   'managed-csi-original-worker-ack/1';
 export const MANAGED_CSI_ACK_LIMIT_BYTES = 16 * 1024;

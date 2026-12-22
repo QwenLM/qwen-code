@@ -11,6 +11,7 @@ import {
   isFullyQualifiedPath,
   resolveConfigPathLite,
 } from '@qwen-code/settings/config/storage-paths-lite.js';
+import type { WorkspaceRegistry } from './workspace-registry.js';
 
 export const DAEMON_DISCOVERY_VERSION = 1;
 
@@ -20,6 +21,10 @@ const RECORD_SUFFIX = '.json';
 
 export type DaemonDiscoveryAuth = 'none' | 'bearer';
 
+export type DaemonDiscoveryManagedLocalApprovalMode = 'default' | 'auto-edit';
+
+export type DaemonDiscoveryManagedLocalDatabaseEngine = 'h2' | 'mysql';
+
 /**
  * Non-secret metadata marking a fused `qwen serve --managed` front door.
  * Must never carry tokens, signing keys, or runtime credentials.
@@ -27,6 +32,20 @@ export type DaemonDiscoveryAuth = 'none' | 'bearer';
 export interface DaemonDiscoveryManagedLocal {
   enabled: true;
   dataDirectory?: string;
+  approvalMode?: DaemonDiscoveryManagedLocalApprovalMode;
+  managedOnly?: boolean;
+  databaseEngine?: DaemonDiscoveryManagedLocalDatabaseEngine;
+  databaseTarget?: string;
+  databasePasswordProtected?: boolean;
+}
+
+export interface BuildDaemonDiscoveryManagedLocalInput {
+  dataDirectory?: string;
+  approvalMode?: DaemonDiscoveryManagedLocalApprovalMode;
+  managedOnly?: boolean;
+  databaseEngine?: DaemonDiscoveryManagedLocalDatabaseEngine;
+  databaseTarget?: string;
+  databasePasswordProtected?: boolean;
 }
 
 /**
@@ -229,6 +248,83 @@ function isValidAbsoluteDirPath(value: unknown): value is string {
   );
 }
 
+const ALLOWED_MANAGED_LOCAL_KEYS = new Set([
+  'enabled',
+  'dataDirectory',
+  'approvalMode',
+  'managedOnly',
+  'databaseEngine',
+  'databaseTarget',
+  'databasePasswordProtected',
+]);
+
+const SANITIZED_MYSQL_TARGET_PREFIXES = ['mysql://', 'mysql+srv://'] as const;
+
+export function isValidManagedLocalDatabaseTarget(
+  value: unknown,
+): value is string {
+  if (typeof value !== 'string' || value.length === 0) {
+    return false;
+  }
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x20 || (code >= 0x7f && code <= 0x9f)) {
+      return false;
+    }
+  }
+  const prefix = SANITIZED_MYSQL_TARGET_PREFIXES.find((candidate) =>
+    value.startsWith(candidate),
+  );
+  if (!prefix) {
+    return false;
+  }
+  const rest = value.slice(prefix.length);
+  if (rest.includes('?') || rest.includes('#')) {
+    return false;
+  }
+  const slashIndex = rest.indexOf('/');
+  if (slashIndex <= 0) {
+    return false;
+  }
+  const authority = rest.slice(0, slashIndex);
+  const catalog = rest.slice(slashIndex + 1);
+  if (
+    authority.includes('@') ||
+    catalog.length === 0 ||
+    catalog.includes('/')
+  ) {
+    return false;
+  }
+  return true;
+}
+
+export function buildDaemonDiscoveryManagedLocal(
+  input: BuildDaemonDiscoveryManagedLocalInput,
+): DaemonDiscoveryManagedLocal {
+  const mysqlValid =
+    input.databaseEngine === 'mysql' &&
+    isValidManagedLocalDatabaseTarget(input.databaseTarget);
+  return {
+    enabled: true,
+    ...(input.dataDirectory ? { dataDirectory: input.dataDirectory } : {}),
+    ...(input.approvalMode !== undefined
+      ? { approvalMode: input.approvalMode }
+      : {}),
+    ...(input.managedOnly === true ? { managedOnly: true } : {}),
+    ...(input.databaseEngine === 'h2'
+      ? { databaseEngine: 'h2' as const }
+      : mysqlValid
+        ? {
+            databaseEngine: 'mysql' as const,
+            databaseTarget: input.databaseTarget!,
+            ...(input.databasePasswordProtected === true
+              ? { databasePasswordProtected: true }
+              : {}),
+          }
+        : {}),
+  };
+}
+
 function isValidManagedLocal(
   value: unknown,
 ): value is DaemonDiscoveryManagedLocal {
@@ -237,7 +333,7 @@ function isValidManagedLocal(
   }
   const obj = value as Record<string, unknown>;
   for (const key of Object.keys(obj)) {
-    if (key !== 'enabled' && key !== 'dataDirectory') return false;
+    if (!ALLOWED_MANAGED_LOCAL_KEYS.has(key)) return false;
   }
   if (obj['enabled'] !== true) return false;
   if (
@@ -245,6 +341,40 @@ function isValidManagedLocal(
     !isValidAbsoluteDirPath(obj['dataDirectory'])
   ) {
     return false;
+  }
+  if (
+    obj['approvalMode'] !== undefined &&
+    obj['approvalMode'] !== 'default' &&
+    obj['approvalMode'] !== 'auto-edit'
+  ) {
+    return false;
+  }
+  if (
+    obj['managedOnly'] !== undefined &&
+    typeof obj['managedOnly'] !== 'boolean'
+  ) {
+    return false;
+  }
+  const engine = obj['databaseEngine'];
+  if (engine !== undefined && engine !== 'h2' && engine !== 'mysql') {
+    return false;
+  }
+  const target = obj['databaseTarget'];
+  if (engine === 'mysql') {
+    if (!isValidManagedLocalDatabaseTarget(target)) {
+      return false;
+    }
+  } else if (target !== undefined) {
+    return false;
+  }
+  const passwordProtected = obj['databasePasswordProtected'];
+  if (passwordProtected !== undefined) {
+    if (typeof passwordProtected !== 'boolean') {
+      return false;
+    }
+    if (engine !== 'mysql') {
+      return false;
+    }
   }
   return true;
 }
@@ -339,6 +469,141 @@ export function writeDaemonDiscovery(
     throw error;
   }
   return target;
+}
+
+/**
+ * Atomically refresh the workspace lists in a live discovery record after a
+ * runtime addition or removal. Removing a startup workspace also drops it from
+ * `startupWorkspaces` so `qwen daemon restart` does not resurrect it; adding a
+ * dynamic workspace updates only `workspaces`.
+ */
+export function updateDaemonDiscoveryWorkspaces(
+  record: DaemonDiscoveryRecord,
+  workspaces: readonly string[],
+  options: {
+    removedWorkspace?: string;
+    removedStartupWorkspaces?: ReadonlySet<string>;
+    dir?: string;
+    onError?: (error: unknown) => void;
+  } = {},
+): DaemonDiscoveryRecord {
+  const nextWorkspaces =
+    workspaces.length > 0 ? [...workspaces] : [record.primaryWorkspace];
+  // Intersect with the freshly computed membership on every sync, not just on a
+  // removal: a previous removal's write may have failed, so its path must not
+  // survive in `startupWorkspaces` (or return when the path is re-added
+  // dynamically). `removedStartupWorkspaces` carries the tracker's ledger of
+  // paths removed during this daemon's lifetime.
+  const nextStartupWorkspaces = record.startupWorkspaces?.filter(
+    (cwd) =>
+      cwd !== options.removedWorkspace &&
+      !options.removedStartupWorkspaces?.has(cwd) &&
+      nextWorkspaces.includes(cwd),
+  );
+  const nextRecord: DaemonDiscoveryRecord = {
+    ...record,
+    workspaces: nextWorkspaces,
+    ...(nextStartupWorkspaces !== undefined
+      ? {
+          startupWorkspaces:
+            nextStartupWorkspaces.length > 0
+              ? nextStartupWorkspaces
+              : [record.primaryWorkspace],
+        }
+      : {}),
+  };
+  try {
+    writeDaemonDiscovery(nextRecord, options.dir);
+    return nextRecord;
+  } catch {
+    // One retry: a removal is usually the last mutation before a restart, so a
+    // transient write failure must not leave the removed path in the replay set.
+    try {
+      writeDaemonDiscovery(nextRecord, options.dir);
+      return nextRecord;
+    } catch (retryError) {
+      if (options.onError) {
+        options.onError(retryError);
+        return record;
+      }
+      throw retryError;
+    }
+  }
+}
+
+/**
+ * Workspace paths to record for a live daemon. Reads registry membership via
+ * `listEntries()` (registered, including draining) rather than `list()` (active
+ * only): a sync triggered while another workspace drains must not drop that
+ * workspace, because its removal can still roll back before the commit point.
+ */
+export function discoveryWorkspaceCwds(
+  registry: Pick<WorkspaceRegistry, 'listEntries'>,
+  exclude?: string,
+): string[] {
+  return registry
+    .listEntries()
+    .map((entry) => entry.workspaceCwd)
+    .filter((cwd) => cwd !== exclude);
+}
+
+export interface DaemonDiscoveryTracker {
+  publish(record: DaemonDiscoveryRecord): string;
+  /** Returns false when the record could not be written after one retry. */
+  syncWorkspaces(
+    workspaces: readonly string[],
+    removedWorkspace?: string,
+  ): boolean;
+  remove(): void;
+}
+
+export function createDaemonDiscoveryTracker(options: {
+  getPort: () => number;
+  onSyncError?: (error: unknown) => void;
+  dir?: string;
+}): DaemonDiscoveryTracker {
+  let recordPath: string | undefined;
+  let published: DaemonDiscoveryRecord | undefined;
+  const removedStartupPaths = new Set<string>();
+  return {
+    publish(record) {
+      recordPath = writeDaemonDiscovery(record, options.dir);
+      published = record;
+      return recordPath;
+    },
+    syncWorkspaces(workspaces, removedWorkspace) {
+      // No record published (hosted-harness, or already shut down): nothing to
+      // write, and nothing to warn about.
+      if (!recordPath || !published) return true;
+      if (removedWorkspace !== undefined) {
+        removedStartupPaths.add(removedWorkspace);
+      }
+      const next = updateDaemonDiscoveryWorkspaces(published, workspaces, {
+        removedWorkspace,
+        removedStartupWorkspaces: removedStartupPaths,
+        dir: options.dir,
+        onError: options.onSyncError,
+      });
+      const written = next !== published;
+      published = next;
+      return written;
+    },
+    remove() {
+      if (!recordPath) return;
+      recordPath = undefined;
+      published = undefined;
+      try {
+        const port = options.getPort();
+        removeDaemonDiscovery(port, {
+          dir: options.dir,
+          expectedPid: process.pid,
+        });
+        removeDaemonToken(port, process.pid, options.dir);
+      } catch {
+        // Best-effort: a stale record is pruned by `qwen daemon status`.
+      }
+    },
+  };
 }
 
 export function readDaemonDiscoveries(

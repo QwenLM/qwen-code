@@ -23,10 +23,15 @@ const { stderrLines, changeLinkMock } = vi.hoisted(() => ({
   changeLinkMock: vi.fn(),
 }));
 
-vi.mock('../../utils/stdioHelpers.js', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../../utils/stdioHelpers.js')>()),
-  writeStderrLine: (line: string) => stderrLines.push(line),
-}));
+vi.mock(
+  '@qwen-code/serve/support/utils/stdioHelpers.js',
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import('@qwen-code/serve/support/utils/stdioHelpers.js')
+    >()),
+    writeStderrLine: (line: string) => stderrLines.push(line),
+  }),
+);
 
 vi.mock('./pr-link-lifecycle.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./pr-link-lifecycle.js')>()),

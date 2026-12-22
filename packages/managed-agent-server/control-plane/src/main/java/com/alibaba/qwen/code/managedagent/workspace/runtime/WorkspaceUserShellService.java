@@ -23,11 +23,14 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
 /** Runs a WebShell composer command under the existing user-terminal authority. */
-public final class WorkspaceUserShellService {
+public final class WorkspaceUserShellService implements AutoCloseable {
     private static final String WORKER_PATH = "/internal/managed-runtime/v3/user-shell";
     private static final String PROCESS_SUFFIX = ":process";
     private static final int MAX_WORKER_BODY_BYTES = 128 * 1024;
@@ -40,19 +43,31 @@ public final class WorkspaceUserShellService {
     private final WorkspaceTerminalRelayService terminal;
     private final ObjectMapper json;
     private final HttpClient http;
+    private final boolean ownsHttpClient;
+    private final ExecutorService readExecutor;
+    private final boolean ownsReadExecutor;
 
     public WorkspaceUserShellService(ManagedAgentService sessions, RuntimeBrokerOperations broker,
             WorkspaceTerminalRelayService terminal, ObjectMapper json) {
-        this(sessions, broker, terminal, json, defaultHttpClient());
+        this(sessions, broker, terminal, json, null, null);
     }
 
     public WorkspaceUserShellService(ManagedAgentService sessions, RuntimeBrokerOperations broker,
             WorkspaceTerminalRelayService terminal, ObjectMapper json, HttpClient http) {
+        this(sessions, broker, terminal, json, http, null);
+    }
+
+    public WorkspaceUserShellService(ManagedAgentService sessions, RuntimeBrokerOperations broker,
+            WorkspaceTerminalRelayService terminal, ObjectMapper json, HttpClient http,
+            ExecutorService readExecutor) {
         this.sessions = sessions;
         this.broker = broker;
         this.terminal = terminal;
         this.json = json;
+        this.ownsHttpClient = http == null;
         this.http = http == null ? defaultHttpClient() : http;
+        this.ownsReadExecutor = readExecutor == null;
+        this.readExecutor = readExecutor == null ? defaultReadExecutor() : readExecutor;
     }
 
     private static HttpClient defaultHttpClient() {
@@ -60,6 +75,21 @@ public final class WorkspaceUserShellService {
                 // A cleartext HTTP/2 upgrade would enter the worker's WebSocket handler.
                 .version(HttpClient.Version.HTTP_1_1)
                 .connectTimeout(Duration.ofSeconds(5)).build();
+    }
+
+    private static ExecutorService defaultReadExecutor() {
+        return Executors.newThreadPerTaskExecutor(
+                Thread.ofVirtual().name("managed-user-shell-read-", 0).factory());
+    }
+
+    @Override
+    public void close() {
+        if (ownsHttpClient) {
+            http.close();
+        }
+        if (ownsReadExecutor) {
+            readExecutor.shutdownNow();
+        }
     }
 
     public UserShellCommandResult execute(String tenantId, String actorId,
@@ -115,11 +145,13 @@ public final class WorkspaceUserShellService {
             var settledAndReleased = settlement.thenCompose(process -> process != null && process.isTerminal()
                     ? broker.release(sessionId, runtimeSessionId, false, null)
                     : CompletableFuture.completedFuture(false)).exceptionally(error -> false);
-            if (recorded) {
-                // A recorded command outcome is already durable. Release the hold
-                // best-effort when the Broker observes the process terminal; an
-                // observe failure leaves the hold unsettled, so the next composer
-                // command is refused rather than assuming the process died.
+            if (recorded || !dispatched) {
+                // A recorded command outcome is already durable, and an undispatched
+                // hold must finish abandoning before returning so immediate retries do
+                // not falsely observe a stale cmd-* hold. Release the hold best-effort
+                // when the Broker observes the process terminal; an observe failure
+                // leaves the hold unsettled so the next composer command is refused
+                // rather than assuming the process died.
                 settledAndReleased.toCompletableFuture()
                         .orTimeout(SETTLE_TIMEOUT.toMillis(), TimeUnit.MILLISECONDS)
                         .exceptionally(error -> null).join();
@@ -151,7 +183,7 @@ public final class WorkspaceUserShellService {
             }
             byte[] body;
             try (InputStream bodyStream = response.body()) {
-                body = readBounded(bodyStream, MAX_WORKER_BODY_BYTES, BODY_READ_TIMEOUT);
+                body = readBounded(bodyStream, MAX_WORKER_BODY_BYTES, BODY_READ_TIMEOUT, readExecutor);
             }
             if (body == null) {
                 throw unavailable("The Session worker did not return a shell result.");
@@ -193,25 +225,33 @@ public final class WorkspaceUserShellService {
     }
 
     static byte[] readBounded(InputStream in, int limit, Duration deadline) throws IOException {
-        CompletableFuture<byte[]> read = CompletableFuture.supplyAsync(() -> {
-            try {
-                return readBounded(in, limit);
-            } catch (IOException error) {
-                throw new CompletionException(error);
-            }
-        });
+        ExecutorService executor = defaultReadExecutor();
+        try {
+            return readBounded(in, limit, deadline, executor);
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
+    static byte[] readBounded(InputStream in, int limit, Duration deadline, ExecutorService executor)
+            throws IOException {
+        Future<byte[]> read = executor.submit(() -> readBounded(in, limit));
         try {
             return read.get(deadline.toMillis(), TimeUnit.MILLISECONDS);
         } catch (InterruptedException interrupted) {
+            read.cancel(true);
+            closeQuietly(in);
             Thread.currentThread().interrupt();
             throw new IOException("Interrupted while reading the worker response", interrupted);
         } catch (ExecutionException error) {
             Throwable cause = error.getCause();
-            if (cause instanceof CompletionException completion && completion.getCause() instanceof IOException io) {
+            if (cause instanceof IOException io) {
                 throw io;
             }
             throw new IOException("Failed to read the worker response", cause);
         } catch (TimeoutException timeout) {
+            read.cancel(true);
+            closeQuietly(in);
             throw new IOException("Timed out reading the worker response", timeout);
         }
     }

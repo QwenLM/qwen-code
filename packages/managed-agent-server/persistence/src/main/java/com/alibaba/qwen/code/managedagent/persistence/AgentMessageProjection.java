@@ -110,34 +110,12 @@ final class AgentMessageProjection {
         boolean numericBoundary = afterSequence > 0 && StringUtils.isBlank(cursor);
         List<MessageSize> candidates = MessagePageCandidates.find(jdbc, tenantId, sessionId,
                 position, numericBoundary, afterSequence, limit);
-        long bytes = 0;
-        List<MessageSize> selected = new ArrayList<>();
-        for (MessageSize candidate : candidates) {
-            if (selected.size() == limit || bytes + candidate.bytes() > MESSAGE_PAGE_BYTES) {
-                if (selected.isEmpty()) {
-                    throw messagePageTooLarge();
-                }
-                break;
-            }
-            if (candidate.bytes() < 0) {
-                throw new IllegalStateException("Message byte length is invalid.");
-            }
-            bytes += candidate.bytes();
-            selected.add(candidate);
-        }
+        List<MessageSize> selected = MessagePageCandidates.select(candidates, limit);
         if (selected.isEmpty()) {
             return new StoreModels.MessagePage(List.of(), List.of(), false, null, covered, position.through());
         }
-        List<Object> arguments = new ArrayList<>(List.of(tenantId, sessionId));
-        selected.forEach(item -> arguments.add(item.id()));
-        // Bodies are fetched only after the metadata-only lookahead has selected a bounded page.
-        List<ItemRecord> rows = List.copyOf(jdbc.query(
-                "SELECT " + ManagedSchemaProjection.MESSAGE.columns() + " FROM ma_message WHERE tenant_id = ?"
-                        + " AND session_id = ? AND item_id IN (" + AgentStoreRows.placeholders(selected.size())
-                        + ") ORDER BY first_sequence ASC, item_id ASC", itemMapper, arguments.toArray()));
-        if (rows.size() != selected.size() || rows.stream().anyMatch(item -> item.lastSequence() > covered)) {
-            throw new IllegalStateException("Message projection differs from its progress.");
-        }
+        List<ItemRecord> rows = MessagePageCandidates.rows(jdbc, itemMapper, tenantId, sessionId, selected, covered);
+        long bytes = selected.stream().mapToLong(MessageSize::bytes).sum();
         List<EventRecord> events = backward ? messageTurnEvents(tenantId, sessionId, rows, covered, bytes) : List.of();
         boolean more = selected.size() < candidates.size();
         MessageSize last = selected.getLast();
@@ -486,8 +464,7 @@ final class AgentMessageProjection {
         while (iterator.hasNext()) {
             var entry = iterator.next();
             ProjectedItem item = entry.getValue();
-            List<ItemPartRecord> retained = item.parts;
-            if (retained.isEmpty()) {
+            if (item.isEmpty()) {
                 if (item.exists) {
                     if (item.bodyResourceRef != null) {
                         String ownerRef = ManagedIdentityRefs.ref(
@@ -511,14 +488,10 @@ final class AgentMessageProjection {
                 iterator.remove();
                 continue;
             }
-            long first =
-                    retained.stream().mapToLong(ItemPartRecord::firstSequence).min().orElseThrow();
-            long last =
-                    retained.stream().mapToLong(ItemPartRecord::lastSequence).max().orElseThrow();
-            long created =
-                    retained.stream().mapToLong(ItemPartRecord::createdAt).min().orElseThrow();
-            long updated =
-                    retained.stream().mapToLong(ItemPartRecord::updatedAt).max().orElseThrow();
+            long first = item.minFirstSequence();
+            long last = item.maxLastSequence();
+            long created = item.minCreatedAt();
+            long updated = item.maxUpdatedAt();
             String status = "in_progress";
             if (terminal != null) {
                 last = Math.max(last, terminal.sequence());
@@ -547,6 +520,10 @@ final class AgentMessageProjection {
             case "user_shell.completed" -> {
                 flushPending(event.tenantId(), event.sessionId(), projectedParts);
                 UserShellAdmission.materializeUserShellCompleted(this, event);
+            }
+            case "context.compacted" -> {
+                flushPending(event.tenantId(), event.sessionId(), projectedParts);
+                ContextCompactionProjection.materialize(this, event);
             }
             case "item.output_text.delta" -> materializeText(event,
                     "output_text", projectedParts);
@@ -583,7 +560,7 @@ final class AgentMessageProjection {
             Map<String, Object> block = input.get(index);
             String text = string(block.get("text"));
             if (text == null) {
-                text = workflowLaunchSummary(block);
+                text = WorkflowLaunchSummary.text(block);
             }
             if (text == null) {
                 continue;
@@ -592,28 +569,6 @@ final class AgentMessageProjection {
                     "part_" + ("item.input.added".equals(event.type()) ? itemId : event.turnId()) + "_input_" + index,
                     "input_text", text, projectedParts);
         }
-    }
-
-    /**
-     * A workflow child's first turn carries one {@code workflow_launch} block and no text (#13803
-     * K1): the message names the launch pin exactly as the daemon journal does ({@code
-     * workflowLaunchSummaryText} in hosted-workflow-turn.ts), so both projections of the turn
-     * agree. The block itself is never given a text key — the daemon parser requires its closed key
-     * set.
-     */
-    static String workflowLaunchSummary(Map<String, Object> block) {
-        if (!"workflow_launch".equals(block.get("type"))
-                || !(block.get("definition") instanceof Map<?, ?> pin)) {
-            return null;
-        }
-        String id = string(pin.get("definitionId"));
-        String digest = string(pin.get("definitionDigest"));
-        if (id == null || digest == null
-                || !(pin.get("definitionRevision") instanceof Number revision)) {
-            return null;
-        }
-        return "<workflow " + id + "@" + revision.longValue() + " sha256:"
-                + digest.substring(0, Math.min(16, digest.length())) + ">";
     }
 
     void materializeText(EventRecord event, String partType, Map<String, ProjectedItem> projectedParts) {
@@ -631,10 +586,13 @@ final class AgentMessageProjection {
         // (#13300 R3-3, symmetric with the write-side identity lookup).
         ProjectedItem item = projectedParts.computeIfAbsent(itemId,
                 key -> loadProjectedItem(event.tenantId(), event.sessionId(), key));
-        String partId = event.contentPartId() != null ? event.contentPartId() : item.parts.stream()
-                .filter(part -> partType.equals(part.type()))
-                .map(ItemPartRecord::partId).findFirst().orElseGet(() ->
-                        EventIdentity.textPartId(event.turnId(), partType, event.sequence()));
+        String partId = event.contentPartId();
+        if (partId == null) {
+            partId = item.firstPartIdOfType(partType);
+            if (partId == null) {
+                partId = EventIdentity.textPartId(event.turnId(), partType, event.sequence());
+            }
+        }
         item.recordTextDelta(event);
         appendPart(event, itemId, partId, partType, text, projectedParts);
     }
@@ -719,7 +677,8 @@ final class AgentMessageProjection {
                             + " gmt_modified) VALUES (?, ?, ?, ?, ?, ?, ?, ?, '[]',"
                             + " ?, ?, ?, ?)",
                     event.tenantId(), event.sessionId(), itemId,
-                    "user_shell".equals(type) ? "" : event.turnId(), type, role, status,
+                    ("user_shell".equals(type) || "context_compaction".equals(type))
+                            ? "" : event.turnId(), type, role, status,
                     storeRows.writeJson(attributes), event.sequence(), event.sequence(),
                     event.createdAt(), event.createdAt());
         }
@@ -737,26 +696,9 @@ final class AgentMessageProjection {
 
     void changePart(EventRecord event, String itemId, String partId,
             String type, String text, boolean append, Map<String, ProjectedItem> projectedParts) {
-        List<ItemPartRecord> parts = projectedParts.computeIfAbsent(itemId,
-                key -> loadProjectedItem(event.tenantId(), event.sessionId(), key)).parts;
-        int index = -1;
-        for (int current = 0; current < parts.size(); current++) {
-            if (partId.equals(parts.get(current).partId())) {
-                index = current;
-                break;
-            }
-        }
-        ItemPartRecord old = index < 0 ? null : parts.get(index);
-        ItemPartRecord next = new ItemPartRecord(partId, type,
-                append && old != null ? old.text() + text : text,
-                old == null ? event.sequence() : old.firstSequence(), event.sequence(),
-                old == null ? event.createdAt() : old.createdAt(), event.createdAt(),
-                old == null ? 1 : old.revision() + 1);
-        if (index < 0) {
-            parts.add(next);
-        } else {
-            parts.set(index, next);
-        }
+        projectedParts.computeIfAbsent(itemId,
+                key -> loadProjectedItem(event.tenantId(), event.sessionId(), key))
+                .changePart(event, partId, type, text, append);
     }
 
     private void flushPending(String tenantId, String sessionId, Map<String, ProjectedItem> projectedParts) {

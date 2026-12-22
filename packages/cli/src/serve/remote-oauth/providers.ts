@@ -11,14 +11,22 @@ import {
   type JsonWebKey as NodeJsonWebKey,
   type KeyObject,
 } from 'node:crypto';
+import { normalizeProxyUrl } from '@qwen-code/qwen-code-core/utils/proxyUtils.js';
+import { loadUndici } from '@qwen-code/serve/support/utils/load-undici.js';
 import { isLoopbackHostname } from './config.js';
-import type {
-  RemoteOAuthErrorCode,
-  ResolvedGitHubOAuthProvider,
-  ResolvedOidcOAuthProvider,
-  ResolvedRemoteOAuthProvider,
-  VerifiedOAuthIdentity,
+import {
+  buildDingTalkAuthorizationUrl,
+  exchangeDingTalkCode,
+} from './dingtalk.js';
+import {
+  RemoteOAuthFlowError,
+  type ResolvedGitHubOAuthProvider,
+  type ResolvedOidcOAuthProvider,
+  type ResolvedRemoteOAuthProvider,
+  type VerifiedOAuthIdentity,
 } from './types.js';
+
+export { RemoteOAuthFlowError };
 
 const OUTBOUND_TIMEOUT_MS = 10_000;
 const MAX_OUTBOUND_RESPONSE_BYTES = 1024 * 1024;
@@ -28,16 +36,6 @@ const MIN_JWKS_FORCE_REFRESH_INTERVAL_MS = 30_000;
 const MAX_JWKS_KEYS = 64;
 const MAX_ID_TOKEN_LENGTH = 16_384;
 const JWT_CLOCK_SKEW_SECONDS = 60;
-
-export class RemoteOAuthFlowError extends Error {
-  readonly code: RemoteOAuthErrorCode;
-
-  constructor(code: RemoteOAuthErrorCode, message: string) {
-    super(message);
-    this.name = 'RemoteOAuthFlowError';
-    this.code = code;
-  }
-}
 
 interface OidcDiscoveryDocument {
   issuer: string;
@@ -191,6 +189,155 @@ function decodeBase64UrlJson(
 export interface RemoteOAuthProviderClientOptions {
   fetchImpl?: typeof globalThis.fetch;
   now?: () => number;
+  env?: Readonly<NodeJS.ProcessEnv>;
+}
+
+function readProxyEnv(
+  env: Readonly<NodeJS.ProcessEnv>,
+  lowerKey: 'http_proxy' | 'https_proxy',
+  upperKey: 'HTTP_PROXY' | 'HTTPS_PROXY',
+): string | undefined {
+  const raw = env[lowerKey] ?? env[upperKey];
+  if (raw === undefined) return undefined;
+  const trimmed = raw.trim();
+  return trimmed === '' ? undefined : trimmed;
+}
+
+function proxyForProtocol(
+  env: Readonly<NodeJS.ProcessEnv>,
+  protocol: string,
+): string | undefined {
+  const httpProxy = readProxyEnv(env, 'http_proxy', 'HTTP_PROXY');
+  if (protocol === 'http:') {
+    return httpProxy;
+  }
+  if (protocol === 'https:') {
+    return readProxyEnv(env, 'https_proxy', 'HTTPS_PROXY') ?? httpProxy;
+  }
+  return undefined;
+}
+
+function requestUrlOf(
+  input: Parameters<typeof globalThis.fetch>[0],
+): URL | undefined {
+  try {
+    if (typeof input === 'string') return new URL(input);
+    if (input instanceof URL) return input;
+    if (typeof input === 'object' && input !== null && 'url' in input) {
+      const url = (input as { url?: unknown }).url;
+      if (typeof url === 'string') return new URL(url);
+    }
+  } catch {
+    // Unparseable inputs fall through to the direct fetch path.
+  }
+  return undefined;
+}
+
+function stripIpv6Brackets(hostname: string): string {
+  return hostname.startsWith('[') && hostname.endsWith(']')
+    ? hostname.slice(1, -1)
+    : hostname;
+}
+
+function isExcludedByNoProxy(url: URL, noProxy: string): boolean {
+  const value = noProxy.trim();
+  if (value === '') return false;
+  if (value === '*') return true;
+  const hostname = stripIpv6Brackets(url.hostname.toLowerCase());
+  const port = url.port
+    ? Number.parseInt(url.port, 10)
+    : url.protocol === 'https:'
+      ? 443
+      : url.protocol === 'http:'
+        ? 80
+        : 0;
+  for (const token of value.split(/[,\s]+/)) {
+    if (token === '') continue;
+    let hostToken = token;
+    let entryPort = 0;
+    const bracketed = /^(\[[^\]]+\])(?::(\d+))?$/.exec(token);
+    if (bracketed) {
+      hostToken = bracketed[1]!;
+      entryPort = bracketed[2] ? Number.parseInt(bracketed[2], 10) : 0;
+    } else if (token.indexOf(':') === token.lastIndexOf(':')) {
+      // Only a plain `host:port` carries a single colon. IPv6 literals have
+      // two or more colons and only take a port when bracketed (`[::1]:8443`).
+      const match = /^(.+):(\d+)$/.exec(token);
+      if (match) {
+        hostToken = match[1]!;
+        entryPort = Number.parseInt(match[2]!, 10);
+      }
+    }
+    const entryHost = stripIpv6Brackets(hostToken)
+      .replace(/^\*?\./, '')
+      .toLowerCase();
+    if (entryPort && entryPort !== port) continue;
+    if (hostname === entryHost || hostname.endsWith(`.${entryHost}`)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function createOutboundFetch(
+  env: Readonly<NodeJS.ProcessEnv>,
+  fetchImpl: typeof globalThis.fetch | undefined,
+): typeof globalThis.fetch {
+  if (fetchImpl !== undefined) return fetchImpl;
+  if (
+    readProxyEnv(env, 'http_proxy', 'HTTP_PROXY') === undefined &&
+    readProxyEnv(env, 'https_proxy', 'HTTPS_PROXY') === undefined
+  ) {
+    return globalThis.fetch.bind(globalThis);
+  }
+  const directFetch = globalThis.fetch.bind(globalThis);
+  const noProxy = env['no_proxy'] ?? env['NO_PROXY'] ?? '';
+  const dispatchers = new Map<
+    string,
+    Promise<{
+      undici: Awaited<ReturnType<typeof loadUndici>>;
+      dispatcher: import('undici').Dispatcher;
+    }>
+  >();
+  const loadProxyDispatcher = (proxyUrl: string) => {
+    let pending = dispatchers.get(proxyUrl);
+    if (!pending) {
+      pending = (async () => {
+        const undici = await loadUndici();
+        return {
+          undici,
+          dispatcher: new undici.EnvHttpProxyAgent({
+            httpProxy: proxyUrl,
+            httpsProxy: '',
+            noProxy: '',
+          }),
+        };
+      })();
+      dispatchers.set(proxyUrl, pending);
+    }
+    return pending;
+  };
+  const proxiedFetch: typeof globalThis.fetch = async (input, init) => {
+    const target = requestUrlOf(input);
+    if (!target || isExcludedByNoProxy(target, noProxy)) {
+      return directFetch(input, init);
+    }
+    const rawProxy = proxyForProtocol(env, target.protocol);
+    if (!rawProxy) {
+      return directFetch(input, init);
+    }
+    // normalizeProxyUrl returns undefined only for empty input, which
+    // readProxyEnv already filtered out; SOCKS proxies throw here and surface
+    // through #fetchJson's provider_error wrap.
+    const proxyUrl = normalizeProxyUrl(rawProxy)!;
+    const { undici, dispatcher } = await loadProxyDispatcher(proxyUrl);
+    const response = await undici.fetch(
+      input as Parameters<typeof undici.fetch>[0],
+      { ...init, dispatcher } as Parameters<typeof undici.fetch>[1],
+    );
+    return response as unknown as Response;
+  };
+  return proxiedFetch;
 }
 
 export class RemoteOAuthProviderClient {
@@ -203,7 +350,7 @@ export class RemoteOAuthProviderClient {
   readonly #jwksCache = new Map<string, CachedEntry<JwkEntry[]>>();
 
   constructor(options: RemoteOAuthProviderClientOptions = {}) {
-    this.#fetch = options.fetchImpl ?? globalThis.fetch.bind(globalThis);
+    this.#fetch = createOutboundFetch(options.env ?? {}, options.fetchImpl);
     this.#now = options.now ?? (() => Date.now());
   }
 
@@ -224,6 +371,13 @@ export class RemoteOAuthProviderClient {
       url.searchParams.set('code_challenge', codeChallenge);
       url.searchParams.set('code_challenge_method', 'S256');
       return url.toString();
+    }
+    if (provider.type === 'dingtalk') {
+      return buildDingTalkAuthorizationUrl({
+        provider,
+        redirectUri,
+        state,
+      });
     }
 
     const discovery = await this.#getOidcDiscovery(provider);
@@ -253,6 +407,13 @@ export class RemoteOAuthProviderClient {
         params.redirectUri,
         params.codeVerifier,
       );
+    }
+    if (params.provider.type === 'dingtalk') {
+      return exchangeDingTalkCode({
+        provider: params.provider,
+        code: params.code,
+        fetchJson: (url, init, label) => this.#fetchJson(url, init, label),
+      });
     }
     return this.#exchangeOidc(
       params.provider,

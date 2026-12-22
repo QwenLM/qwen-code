@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { SESSION_MODEL_PERSIST_DEFAULT_META_KEY } from '@qwen-code/acp-bridge/bridgeTypes';
 import express, { type RequestHandler } from 'express';
 import request from 'supertest';
 import { describe, expect, it, vi } from 'vitest';
@@ -12,6 +13,10 @@ import {
   SessionNotFoundError,
   type AcpSessionBridge,
 } from '../acp-session-bridge.js';
+import { AutofixConcurrencyGate } from '../server/autofix-concurrency-gate.js';
+import { AutofixCentralDriver } from '../server/autofix-central-driver.js';
+import { PrRepairModelRouter } from '../server/pr-repair-model-router.js';
+import { DEFAULT_AUTOFIX_PR_REPAIR_CONFIG } from '../server/pr-watch-config.js';
 import { sendBridgeError } from '../server/error-response.js';
 import { SessionArchiveCoordinator } from '../server/session-archive.js';
 import {
@@ -25,6 +30,7 @@ import {
   parseAutofixPrUrl,
   registerAutofixPrSessionStartRoutes,
   SlidingStartDedupeStore,
+  type RegisterAutofixPrSessionStartRoutesDeps,
 } from './autofix-pr-session-start.js';
 
 const SESSION_A = '11111111-1111-4111-8111-111111111111';
@@ -40,9 +46,11 @@ function makeRuntime(opts: {
   liveSessionIds?: string[];
   generationGuard?: WorkspaceGenerationGuard;
   sendPromptImpl?: AcpSessionBridge['sendPrompt'];
+  setSessionModelImpl?: AcpSessionBridge['setSessionModel'];
 }): {
   runtime: WorkspaceRuntime;
   sendPrompt: ReturnType<typeof vi.fn>;
+  setSessionModel: ReturnType<typeof vi.fn>;
 } {
   const liveSet = new Set(opts.liveSessionIds ?? []);
   const sendPrompt = vi.fn(
@@ -52,6 +60,7 @@ function makeRuntime(opts: {
         return { stopReason: 'end_turn' as const };
       }),
   );
+  const setSessionModel = vi.fn(opts.setSessionModelImpl ?? (async () => ({})));
   const bridge = {
     getSessionSummary: vi.fn((id: string) => {
       if (!liveSet.has(id)) throw new SessionNotFoundError(id);
@@ -61,6 +70,7 @@ function makeRuntime(opts: {
     getSessionLastEventId: vi.fn(() => 7),
     getSessionEventEpoch: vi.fn(() => 'epoch-1'),
     sendPrompt,
+    setSessionModel,
   } as unknown as AcpSessionBridge;
 
   const runtime = {
@@ -73,15 +83,19 @@ function makeRuntime(opts: {
     generationGuard: opts.generationGuard ?? createWorkspaceGenerationGuard(),
   } as unknown as WorkspaceRuntime;
 
-  return { runtime, sendPrompt };
+  return { runtime, sendPrompt, setSessionModel };
 }
 
 function makeApp(
   runtimes: WorkspaceRuntime[],
   extra: {
+    strictSupported?: () => boolean;
     dedupeWindowMs?: number;
     now?: () => number;
     dedupeStore?: SlidingStartDedupeStore;
+    gate?: AutofixConcurrencyGate;
+    repairModelRouter?: PrRepairModelRouter;
+    applySessionModel?: RegisterAutofixPrSessionStartRoutesDeps['applySessionModel'];
   } = {},
 ) {
   const app = express();
@@ -225,10 +239,38 @@ describe('POST /workspaces/:workspace/sessions/:sessionId/autofix-pr/start & /se
     // Both enqueued on secondary runtime; primary runtime was never touched.
     expect(secondary.sendPrompt).toHaveBeenCalledTimes(2);
     expect(primary.sendPrompt).not.toHaveBeenCalled();
-    // The exact commands handed to the session bridge (not just the response).
-    expect(sentPromptTexts(secondary.sendPrompt)).toEqual([
-      '/autofix-pr https://github.com/o/r/pull/101 --auto-workspace --watch --autonomous',
-      '/autofix-pr https://github.com/o/r/pull/102 --watch --audit-on-start -- focus on CI',
+    // The exact commands handed to the session bridge (order between two
+    // concurrent PR locks is intentionally unspecified).
+    expect(sentPromptTexts(secondary.sendPrompt).sort()).toEqual(
+      [
+        '/autofix-pr https://github.com/o/r/pull/101 --auto-workspace --watch --autonomous',
+        '/autofix-pr https://github.com/o/r/pull/102 --watch --audit-on-start -- focus on CI',
+      ].sort(),
+    );
+  });
+
+  it('queues Strict independently of autonomy and rejects non-booleans', async () => {
+    const rt = makeRuntime({
+      workspaceId: 'ws-a',
+      workspaceCwd: '/repo/a',
+      primary: true,
+      trusted: true,
+      liveSessionIds: [SESSION_A],
+    });
+    let supported = false;
+    const { app } = makeApp([rt.runtime], { strictSupported: () => supported });
+    const start = (strict: unknown) =>
+      request(app).post(`/sessions/${SESSION_A}/autofix-pr/start`).send({
+        prUrl: 'https://github.com/o/r/pull/77',
+        strict,
+        instructions: 'check CI',
+      });
+    await start('true').expect(400);
+    await start(true).expect(501);
+    supported = true;
+    await start(true).expect(200);
+    expect(sentPromptTexts(rt.sendPrompt)).toEqual([
+      '/autofix-pr https://github.com/o/r/pull/77 --auto-workspace --watch --strict -- check CI',
     ]);
   });
 
@@ -251,6 +293,231 @@ describe('POST /workspaces/:workspace/sessions/:sessionId/autofix-pr/start & /se
     expect(sentPromptTexts(rt.sendPrompt)).toEqual([
       '/autofix-pr https://github.com/o/r/pull/77 --auto-workspace --watch',
     ]);
+  });
+
+  it('fences a long start across routes and drains changes once against the latest head', async () => {
+    let now = Date.now();
+    let task: string | undefined;
+    const gate = new AutofixConcurrencyGate({
+      leaseTimeoutMs: 10,
+      registeredOwner: () =>
+        task
+          ? {
+              task,
+              scheduler: 'central',
+              workspaceId: 'ws-a',
+              sessionId: SESSION_A,
+            }
+          : undefined,
+    });
+    const rt = makeRuntime({
+      workspaceId: 'ws-a',
+      workspaceCwd: '/repo/a',
+      primary: true,
+      trusted: true,
+      liveSessionIds: [SESSION_A, SESSION_B],
+    });
+    let finish!: () => void;
+    rt.sendPrompt.mockReturnValueOnce(
+      new Promise<void>((resolve) => {
+        finish = resolve;
+      }),
+    );
+    const { app } = makeApp([rt.runtime], { gate, now: () => now });
+    const prUrl = 'https://github.com/O/R/pull/55';
+    const recipient = {
+      sessionId: SESSION_A,
+      workspaceCwd: '/repo/a',
+      url: prUrl,
+    };
+    let settleBatch!: () => void;
+    const settled = new Promise<void>((resolve) => {
+      settleBatch = resolve;
+    });
+    const deliverPrompt = vi.fn(async (_input: { promptText: string }) => ({
+      deduplicated: false,
+      settled,
+    }));
+    const driver = new AutofixCentralDriver({
+      gate,
+      config: {
+        centralDriver: true,
+        maxConcurrentRounds: 2,
+        onMerged: 'notify_only',
+        deleteMergedBranch: false,
+      },
+      resolveWorkspaceRuntime: () => ({ kind: 'ok', runtime: rt.runtime }),
+      isSessionLive: () => true,
+      wakeSession: async () => ({ kind: 'gone' }),
+      deliverPrompt,
+    });
+    const state = {
+      pr: { host: 'github.com', repo: 'o/r', number: 55 },
+      state: 'open' as const,
+      headSha: 'a',
+      unresolvedReviewThreads: 1,
+      observedAt: new Date(now).toISOString(),
+    };
+    await driver.handlePrWatchState({ state, recipient, pending: [] });
+    const route = `/sessions/${SESSION_A}/autofix-pr/start`;
+    const first = await request(app).post(route).send({ prUrl }).expect(200);
+    expect(first.body).not.toHaveProperty('registered');
+    now += 3 * 60 * 60 * 1000;
+    await vi.waitFor(() => expect(gate.getSnapshot().running).toHaveLength(0));
+    const repeat = await request(app)
+      .post(`/workspaces/ws-a${route}`)
+      .set('Idempotency-Key', 'another')
+      .send({ prUrl })
+      .expect(200);
+    expect(repeat.body).toMatchObject({
+      deduplicated: true,
+      promptId: first.body.promptId,
+    });
+    await request(app)
+      .post(route)
+      .send({ prUrl, autonomous: true })
+      .expect(409);
+    await request(app)
+      .post(`/sessions/${SESSION_B}/autofix-pr/start`)
+      .send({ prUrl: 'https://www.github.com/o/r/pull/55' })
+      .expect(409);
+    expect(rt.sendPrompt).toHaveBeenCalledTimes(1);
+    const pending = ['b', 'c'].map((headSha) => ({
+      type: 'head_change' as const,
+      key: `head:${headSha}`,
+      summary: `new ${headSha}`,
+      headSha,
+      detectedAt: state.observedAt,
+    }));
+    const observe = () =>
+      driver.handlePrWatchState({
+        recipient,
+        state: { ...state, headSha: 'c', unresolvedReviewThreads: 3 },
+        pending,
+      });
+    task = 'aaaaaaaaaaaa';
+    expect((await observe()).deferredPendingKeys.size).toBe(2);
+    expect(deliverPrompt).not.toHaveBeenCalled();
+    finish();
+    await new Promise((resolve) => setImmediate(resolve));
+    gate.pause();
+    await observe();
+    expect(gate.getSnapshot().queued).toHaveLength(1);
+    task = 'bbbbbbbbbbbb';
+    gate.resume();
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(deliverPrompt).not.toHaveBeenCalled();
+    await observe();
+    await vi.waitFor(() => expect(deliverPrompt).toHaveBeenCalledTimes(1));
+    const text = deliverPrompt.mock.calls[0]![0].promptText;
+    expect(text).toContain('Head SHA: c');
+    expect(text).toContain('new b');
+    expect(text).toContain('new c');
+    expect(text).toContain('unresolvedReviewThreads=1->3');
+    await new Promise((resolve) => setImmediate(resolve));
+    expect((await observe()).deferredPendingKeys.size).toBe(2);
+    settleBatch();
+    await new Promise((resolve) => setImmediate(resolve));
+    expect((await observe()).handledPendingKeys).toEqual(
+      new Set(['head:b', 'head:c']),
+    );
+    expect(deliverPrompt).toHaveBeenCalledTimes(1);
+    driver.dispose();
+  });
+
+  it('honors registration ownership and releases failed and cancelled starts for immediate retry', async () => {
+    const rt = makeRuntime({
+      workspaceId: 'ws-a',
+      workspaceCwd: '/repo/a',
+      primary: true,
+      trusted: true,
+      liveSessionIds: [SESSION_A],
+    });
+    const owner = {
+      workspaceId: 'ws-b',
+      sessionId: SESSION_A,
+      task: 'aaaaaaaaaaaa',
+      scheduler: 'cron' as const,
+    };
+    let expired = false;
+    const { app } = makeApp([rt.runtime], {
+      gate: new AutofixConcurrencyGate({
+        registeredOwner: (key) =>
+          !expired && key === 'github.com/o/r#55' ? owner : undefined,
+      }),
+    });
+    const start = () =>
+      request(app)
+        .post(`/sessions/${SESSION_A}/autofix-pr/start`)
+        .set('Idempotency-Key', 'same-retry')
+        .send({ prUrl: 'https://github.com/o/r/pull/55' });
+    await start().expect(409);
+    owner.workspaceId = 'ws-a';
+    await start().expect(409);
+    expect(rt.sendPrompt).not.toHaveBeenCalled();
+    expired = true;
+    rt.sendPrompt
+      .mockRejectedValueOnce(new Error('failed'))
+      .mockResolvedValueOnce({ stopReason: 'cancelled' });
+    for (let i = 0; i < 3; i++)
+      expect((await start().expect(200)).body.deduplicated).toBeUndefined();
+    expect(rt.sendPrompt).toHaveBeenCalledTimes(3);
+  });
+
+  it('blocks central driver on native-owned PRs while keeping legacy non-native PRs deliverable', async () => {
+    const rt = makeRuntime({
+      workspaceId: 'ws-a',
+      workspaceCwd: '/repo/a',
+      primary: true,
+      trusted: true,
+      liveSessionIds: [SESSION_A],
+    });
+    let nativeOwned = true;
+    const gate = new AutofixConcurrencyGate({
+      registeredOwner: (key) =>
+        nativeOwned && key === 'github.com/o/r#55'
+          ? {
+              workspaceId: 'ws-a',
+              sessionId: SESSION_A,
+              task: 'aaaaaaaaaaaa',
+              scheduler: 'native',
+            }
+          : undefined,
+    });
+    const deliverPrompt = vi.fn(async () => ({ deduplicated: false }));
+    const driver = new AutofixCentralDriver({
+      gate,
+      config: {
+        centralDriver: true,
+        maxConcurrentRounds: 2,
+        onMerged: 'notify_only',
+        deleteMergedBranch: false,
+      },
+      resolveWorkspaceRuntime: () => ({ kind: 'ok', runtime: rt.runtime }),
+      isSessionLive: () => true,
+      wakeSession: async () => ({ kind: 'gone' }),
+      deliverPrompt,
+    });
+    const event = {
+      prKey: 'github.com/o/r#55',
+      prNumber: 55,
+      prUrl: 'https://github.com/o/r/pull/55',
+      host: 'github.com',
+      repo: 'o/r',
+      sessionId: SESSION_A,
+      workspaceCwd: '/repo/a',
+      reason: 'ci_failure' as const,
+      summary: 'CI failed',
+      fingerprint: 'fp-1',
+      detectedAt: new Date().toISOString(),
+    };
+    expect(driver.submitEvent(event)).toEqual({ status: 'disabled' });
+    expect(deliverPrompt).not.toHaveBeenCalled();
+
+    nativeOwned = false;
+    expect(driver.submitEvent(event).status).toBe('started');
+    await vi.waitFor(() => expect(deliverPrompt).toHaveBeenCalledTimes(1));
+    driver.dispose();
   });
 
   it('deduplicates rapid duplicate clicks within sliding window and re-admits after window expires', async () => {
@@ -363,28 +630,25 @@ describe('POST /workspaces/:workspace/sessions/:sessionId/autofix-pr/start & /se
     expect(rt.sendPrompt).toHaveBeenCalledTimes(4);
   });
 
+  const rt = (
+    id: string,
+    liveSessionIds: string[],
+    over: Partial<Parameters<typeof makeRuntime>[0]> = {},
+  ) =>
+    makeRuntime({
+      workspaceId: id,
+      workspaceCwd: `/repo/${id}`,
+      primary: false,
+      trusted: true,
+      liveSessionIds,
+      ...over,
+    });
+
   it('enforces strict zod schema, prNumber match, and workspace trust/ownership/generation boundaries without primary fallback', async () => {
-    const primary = makeRuntime({
-      workspaceId: 'ws-primary',
-      workspaceCwd: '/repo/primary',
-      primary: true,
-      trusted: true,
-      liveSessionIds: [SESSION_A],
-    });
-    const untrusted = makeRuntime({
-      workspaceId: 'ws-untrusted',
-      workspaceCwd: '/repo/untrusted',
-      primary: false,
-      trusted: false,
-      liveSessionIds: [SESSION_B],
-    });
+    const primary = rt('ws-primary', [SESSION_A], { primary: true });
+    const untrusted = rt('ws-untrusted', [SESSION_B], { trusted: false });
     const guard = createWorkspaceGenerationGuard();
-    const closing = makeRuntime({
-      workspaceId: 'ws-closing',
-      workspaceCwd: '/repo/closing',
-      primary: false,
-      trusted: true,
-      liveSessionIds: ['44444444-4444-4444-8444-444444444444'],
+    const closing = rt('ws-closing', ['44444444-4444-4444-8444-444444444444'], {
       generationGuard: guard,
     });
     const { app, registry } = makeApp([
@@ -392,71 +656,75 @@ describe('POST /workspaces/:workspace/sessions/:sessionId/autofix-pr/start & /se
       untrusted.runtime,
       closing.runtime,
     ]);
+    const pr1 = { prUrl: 'https://github.com/o/r/pull/1' };
+    const post = (path: string, body: Record<string, unknown> = pr1) =>
+      request(app).post(path).send(body);
 
-    // Strict zod rejects unknown keys.
-    const extraField = await request(app)
-      .post(`/workspaces/ws-primary/sessions/${SESSION_A}/autofix-pr/start`)
-      .send({ prUrl: 'https://github.com/o/r/pull/1', forcePush: true });
-    expect(extraField.status).toBe(400);
+    expect(
+      (
+        await post(
+          `/workspaces/ws-primary/sessions/${SESSION_A}/autofix-pr/start`,
+          {
+            ...pr1,
+            forcePush: true,
+          },
+        )
+      ).status,
+    ).toBe(400);
+    const mismatch = await post(
+      `/workspaces/ws-primary/sessions/${SESSION_A}/autofix-pr/start`,
+      { ...pr1, prNumber: 2 },
+    );
+    expect([mismatch.status, mismatch.body.code]).toEqual([
+      400,
+      'pr_number_mismatch',
+    ]);
+    expect(
+      (
+        await post(
+          `/workspaces/ws-untrusted/sessions/${SESSION_B}/autofix-pr/start`,
+        )
+      ).status,
+    ).toBe(403);
+    expect(
+      (
+        await post(
+          `/workspaces/ws-closing/sessions/${SESSION_A}/autofix-pr/start`,
+        )
+      ).status,
+    ).toBe(409);
+    expect(
+      (
+        await post(
+          `/workspaces/ws-closing/sessions/${SESSION_MISSING}/autofix-pr/start`,
+        )
+      ).status,
+    ).toBe(404);
+    expect(
+      (await post(`/sessions/${SESSION_MISSING}/autofix-pr/start`)).status,
+    ).toBe(404);
 
-    // Mismatched prNumber rejected.
-    const mismatch = await request(app)
-      .post(`/workspaces/ws-primary/sessions/${SESSION_A}/autofix-pr/start`)
-      .send({ prUrl: 'https://github.com/o/r/pull/1', prNumber: 2 });
-    expect(mismatch.status).toBe(400);
-    expect(mismatch.body.code).toBe('pr_number_mismatch');
-
-    // Untrusted workspace rejected with 403.
-    const untrustedRes = await request(app)
-      .post(`/workspaces/ws-untrusted/sessions/${SESSION_B}/autofix-pr/start`)
-      .send({ prUrl: 'https://github.com/o/r/pull/1' });
-    expect(untrustedRes.status).toBe(403);
-
-    // Cross-workspace session ownership conflict rejected with 409 (never routes to primary).
-    const conflict = await request(app)
-      .post(`/workspaces/ws-closing/sessions/${SESSION_A}/autofix-pr/start`)
-      .send({ prUrl: 'https://github.com/o/r/pull/1' });
-    expect(conflict.status).toBe(409);
-
-    // Missing session in selected workspace returns 404 (never falls back to primary).
-    const notFound = await request(app)
-      .post(
-        `/workspaces/ws-closing/sessions/${SESSION_MISSING}/autofix-pr/start`,
-      )
-      .send({ prUrl: 'https://github.com/o/r/pull/1' });
-    expect(notFound.status).toBe(404);
-
-    // Unqualified /sessions/:id also never falls back to primary for unknown session.
-    const notFoundUnqualified = await request(app)
-      .post(`/sessions/${SESSION_MISSING}/autofix-pr/start`)
-      .send({ prUrl: 'https://github.com/o/r/pull/1' });
-    expect(notFoundUnqualified.status).toBe(404);
-
-    // Closed generation fails with 503 workspace_runtime_unavailable.
     guard.close();
-    const closedGen = await request(app)
-      .post(
-        '/workspaces/ws-closing/sessions/44444444-4444-4444-8444-444444444444/autofix-pr/start',
-      )
-      .send({ prUrl: 'https://github.com/o/r/pull/1' });
-    expect(closedGen.status).toBe(503);
+    expect(
+      (
+        await post(
+          '/workspaces/ws-closing/sessions/44444444-4444-4444-8444-444444444444/autofix-pr/start',
+        )
+      ).status,
+    ).toBe(503);
 
-    // Draining workspace fails with 503.
-    const secondary2 = makeRuntime({
-      workspaceId: 'ws-draining',
-      workspaceCwd: '/repo/draining',
-      primary: false,
-      trusted: true,
-      liveSessionIds: ['55555555-5555-4555-8555-555555555555'],
-    });
+    const secondary2 = rt('ws-draining', [
+      '55555555-5555-4555-8555-555555555555',
+    ]);
     registry.add(secondary2.runtime);
     registry.beginDrain(secondary2.runtime);
-    const drainingRes = await request(app)
-      .post(
-        '/workspaces/ws-draining/sessions/55555555-5555-4555-8555-555555555555/autofix-pr/start',
-      )
-      .send({ prUrl: 'https://github.com/o/r/pull/1' });
-    expect(drainingRes.status).toBe(503);
+    expect(
+      (
+        await post(
+          '/workspaces/ws-draining/sessions/55555555-5555-4555-8555-555555555555/autofix-pr/start',
+        )
+      ).status,
+    ).toBe(503);
 
     expect(primary.sendPrompt).not.toHaveBeenCalled();
     expect(untrusted.sendPrompt).not.toHaveBeenCalled();
@@ -465,67 +733,42 @@ describe('POST /workspaces/:workspace/sessions/:sessionId/autofix-pr/start & /se
   });
 
   it('rejects internal/standalone sessions with 400 unsupported_action', async () => {
-    const primary = makeRuntime({
-      workspaceId: 'ws-primary',
-      workspaceCwd: '/repo/primary',
-      primary: true,
-      trusted: true,
-      liveSessionIds: [],
-    });
-    const standalone = makeRuntime({
-      workspaceId: 'ws-internal',
+    const primary = rt('ws-primary', [], { primary: true });
+    const standalone = rt('ws-internal', [SESSION_A], {
       workspaceCwd: '/internal/conversations',
-      primary: false,
-      trusted: true,
       provenance: 'live-conversation',
-      liveSessionIds: [SESSION_A],
     });
-    const { app } = makeApp([primary.runtime, standalone.runtime]);
-
-    const res = await request(app)
+    const res = await request(
+      makeApp([primary.runtime, standalone.runtime]).app,
+    )
       .post(`/sessions/${SESSION_A}/autofix-pr/start`)
       .send({ prUrl: 'https://github.com/o/r/pull/9' });
-    expect(res.status).toBe(400);
-    expect(res.body.code).toBe('unsupported_action');
+    expect([res.status, res.body.code]).toEqual([400, 'unsupported_action']);
     expect(standalone.sendPrompt).not.toHaveBeenCalled();
   });
 
   it('returns 503 when another workspace runtime holding the same live session is draining', async () => {
-    const selected = makeRuntime({
-      workspaceId: 'ws-sel',
-      workspaceCwd: '/repo/sel',
-      primary: true,
-      trusted: true,
-      liveSessionIds: [SESSION_A],
-    });
-    const draining = makeRuntime({
-      workspaceId: 'ws-drain',
-      workspaceCwd: '/repo/drain',
-      primary: false,
-      trusted: true,
-      liveSessionIds: [SESSION_A],
-    });
+    const selected = rt('ws-sel', [SESSION_A], { primary: true });
+    const draining = rt('ws-drain', [SESSION_A]);
     const { app, registry } = makeApp([selected.runtime, draining.runtime]);
     expect(registry.beginDrain(draining.runtime)).toBe(true);
     const res = await request(app)
       .post(`/workspaces/ws-sel/sessions/${SESSION_A}/autofix-pr/start`)
       .send({ prUrl: 'https://github.com/o/r/pull/1' });
-    expect(res.status).toBe(503);
-    expect(res.body.code).toBe('workspace_runtime_unavailable');
+    expect([res.status, res.body.code]).toEqual([
+      503,
+      'workspace_runtime_unavailable',
+    ]);
     expect(selected.sendPrompt).not.toHaveBeenCalled();
     expect(draining.sendPrompt).not.toHaveBeenCalled();
   });
 
   it('enforces workspace trust on the unqualified live-session-owner route', async () => {
-    const untrustedPrimary = makeRuntime({
-      workspaceId: 'ws-primary',
-      workspaceCwd: '/repo/primary',
+    const untrustedPrimary = rt('ws-primary', [SESSION_B], {
       primary: true,
       trusted: false,
-      liveSessionIds: [SESSION_B],
     });
-    const { app } = makeApp([untrustedPrimary.runtime]);
-    const res = await request(app)
+    const res = await request(makeApp([untrustedPrimary.runtime]).app)
       .post(`/sessions/${SESSION_B}/autofix-pr/start`)
       .send({ prUrl: 'https://github.com/o/r/pull/1' });
     expect(res.status).toBe(403);
@@ -533,50 +776,204 @@ describe('POST /workspaces/:workspace/sessions/:sessionId/autofix-pr/start & /se
   });
 
   it('rejects ambiguous live session owner with 500 ambiguous_session_owner and invalid sessionId/headers with 400', async () => {
-    const ws1 = makeRuntime({
-      workspaceId: 'ws-1',
-      workspaceCwd: '/repo/1',
-      primary: true,
-      trusted: true,
-      liveSessionIds: [SESSION_A],
-    });
-    const ws2 = makeRuntime({
-      workspaceId: 'ws-2',
-      workspaceCwd: '/repo/2',
-      primary: false,
-      trusted: true,
-      liveSessionIds: [SESSION_A],
-    });
+    const ws1 = rt('ws-1', [SESSION_A], { primary: true });
+    const ws2 = rt('ws-2', [SESSION_A]);
     const { app } = makeApp([ws1.runtime, ws2.runtime]);
 
     const ambiguous = await request(app)
       .post(`/workspaces/ws-1/sessions/${SESSION_A}/autofix-pr/start`)
       .send({ prUrl: 'https://github.com/o/r/pull/1' });
-    expect(ambiguous.status).toBe(500);
-    expect(ambiguous.body.code).toBe('ambiguous_session_owner');
+    expect([ambiguous.status, ambiguous.body.code]).toEqual([
+      500,
+      'ambiguous_session_owner',
+    ]);
 
     const badSession = await request(app)
       .post('/workspaces/ws-1/sessions/not-a-valid-id!!/autofix-pr/start')
       .send({ prUrl: 'https://github.com/o/r/pull/1' });
-    expect(badSession.status).toBe(400);
-    expect(badSession.body.code).toBe('invalid_session_id');
+    expect([badSession.status, badSession.body.code]).toEqual([
+      400,
+      'invalid_session_id',
+    ]);
 
-    const wsSingle = makeRuntime({
-      workspaceId: 'ws-solo',
-      workspaceCwd: '/repo/solo',
+    const wsSingle = rt('ws-solo', [SESSION_B], { primary: true });
+    const badKey = await request(makeApp([wsSingle.runtime]).app)
+      .post(`/workspaces/ws-solo/sessions/${SESSION_B}/autofix-pr/start`)
+      .set('Idempotency-Key', '   ')
+      .send({ prUrl: 'https://github.com/o/r/pull/1' });
+    expect([badKey.status, badKey.body.code]).toEqual([
+      400,
+      'invalid_idempotency_key',
+    ]);
+    expect(ws1.sendPrompt).not.toHaveBeenCalled();
+    expect(ws2.sendPrompt).not.toHaveBeenCalled();
+    expect(wsSingle.sendPrompt).not.toHaveBeenCalled();
+  });
+
+  it('validates optional modelServiceId, switches session model transiently before sendPrompt, and rolls back on failure', async () => {
+    const order: string[] = [];
+    const ws = makeRuntime({
+      workspaceId: 'ws-model',
+      workspaceCwd: '/tmp/ws-model',
+      primary: true,
+      trusted: true,
+      liveSessionIds: [SESSION_A],
+      setSessionModelImpl: async (_sid, req) => {
+        order.push(`set:${req.modelId}`);
+        expect(req._meta?.[SESSION_MODEL_PERSIST_DEFAULT_META_KEY]).toBe(false);
+        return {};
+      },
+      sendPromptImpl: async (_sid, _req, _sig, opts) => {
+        order.push('sendPrompt');
+        opts?.onPromptAdmitted?.();
+        return { stopReason: 'end_turn' as const };
+      },
+    });
+    const { app } = makeApp([ws.runtime]);
+    const url = `/workspaces/ws-model/sessions/${SESSION_A}/autofix-pr/start`;
+
+    // Rejects invalid modelServiceId variants with 400 before touching bridge.
+    for (const bad of [
+      '',
+      '   ',
+      '\nlead(a)',
+      'bad\u0007id',
+      'x'.repeat(257),
+      42,
+    ]) {
+      const res = await request(app)
+        .post(url)
+        .send({ prUrl: 'https://github.com/o/r/pull/1', modelServiceId: bad });
+      expect([res.status, res.body.code]).toEqual([
+        400,
+        'invalid_autofix_pr_start_body',
+      ]);
+    }
+    expect(ws.setSessionModel).not.toHaveBeenCalled();
+    expect(ws.sendPrompt).not.toHaveBeenCalled();
+
+    // Valid modelServiceId trims and applies transient switch before sendPrompt.
+    const ok = await request(app).post(url).send({
+      prUrl: 'https://github.com/o/r/pull/1',
+      modelServiceId: '  deepseek-flash(ch-a)  ',
+    });
+    expect(ok.status).toBe(200);
+    expect(ok.body.modelServiceId).toBe('deepseek-flash(ch-a)');
+    expect(order).toEqual(['set:deepseek-flash(ch-a)', 'sendPrompt']);
+
+    // Omitted modelServiceId with unconfigured repair pool is a pure no-op.
+    order.length = 0;
+    const noOp = await request(app)
+      .post(url)
+      .send({ prUrl: 'https://github.com/o/r/pull/2' });
+    expect(noOp.status).toBe(200);
+    expect(noOp.body.modelServiceId).toBeUndefined();
+    expect(order).toEqual(['sendPrompt']);
+
+    // Failed applySessionModel blocks sendPrompt and rolls back dedupe for retry.
+    const applySessionModel = vi
+      .fn()
+      .mockResolvedValueOnce({
+        applied: false as const,
+        reason: 'rate_limited',
+        message: '429 rate limited',
+      })
+      .mockResolvedValueOnce({
+        applied: true as const,
+        modelServiceId: 'deepseek-flash(ch-b)',
+      });
+    const ws2 = makeRuntime({
+      workspaceId: 'ws-retry',
+      workspaceCwd: '/tmp/ws-retry',
       primary: true,
       trusted: true,
       liveSessionIds: [SESSION_B],
     });
-    const soloApp = makeApp([wsSingle.runtime]).app;
-    const badKey = await request(soloApp)
-      .post(`/workspaces/ws-solo/sessions/${SESSION_B}/autofix-pr/start`)
-      .set('Idempotency-Key', '   ')
-      .send({ prUrl: 'https://github.com/o/r/pull/1' });
-    expect(badKey.status).toBe(400);
-    expect(badKey.body.code).toBe('invalid_idempotency_key');
-    expect(ws1.sendPrompt).not.toHaveBeenCalled();
+    const retryApp = makeApp([ws2.runtime], { applySessionModel }).app;
+    const retryUrl = `/workspaces/ws-retry/sessions/${SESSION_B}/autofix-pr/start`;
+    const first = await request(retryApp).post(retryUrl).send({
+      prUrl: 'https://github.com/o/r/pull/3',
+      modelServiceId: 'deepseek-flash(ch-a)',
+    });
+    expect([first.status, first.body.code, first.body.reason]).toEqual([
+      429,
+      'model_switch_failed',
+      'rate_limited',
+    ]);
     expect(ws2.sendPrompt).not.toHaveBeenCalled();
-    expect(wsSingle.sendPrompt).not.toHaveBeenCalled();
+
+    const retried = await request(retryApp).post(retryUrl).send({
+      prUrl: 'https://github.com/o/r/pull/3',
+      modelServiceId: 'deepseek-flash(ch-a)',
+    });
+    expect(retried.status).toBe(200);
+    expect(retried.body.modelServiceId).toBe('deepseek-flash(ch-b)');
+    expect(ws2.sendPrompt).toHaveBeenCalledTimes(1);
+
+    // Configured repairModelRouter applies default pool when modelServiceId is omitted.
+    const router = new PrRepairModelRouter({
+      ...DEFAULT_AUTOFIX_PR_REPAIR_CONFIG,
+      modelServiceId: 'deepseek-flash(pool-1)',
+    });
+    const ws3 = makeRuntime({
+      workspaceId: 'ws-pool',
+      workspaceCwd: '/tmp/ws-pool',
+      primary: true,
+      trusted: true,
+      liveSessionIds: [SESSION_A],
+    });
+    const poolApp = makeApp([ws3.runtime], { repairModelRouter: router }).app;
+    const poolRes = await request(poolApp)
+      .post(`/workspaces/ws-pool/sessions/${SESSION_A}/autofix-pr/start`)
+      .send({ prUrl: 'https://github.com/o/r/pull/4' });
+    expect(poolRes.status).toBe(200);
+    expect(poolRes.body.modelServiceId).toBe('deepseek-flash(pool-1)');
+    expect(ws3.setSessionModel).toHaveBeenCalledTimes(1);
+
+    // Concurrent click while applySessionModel is in-flight returns 409 busy
+    // instead of racing ahead to sendPrompt before model switch completes.
+    let releaseSwitch!: () => void;
+    let markSwitchEntered!: () => void;
+    const switchPending = new Promise<void>((resolve) => {
+      releaseSwitch = resolve;
+    });
+    const switchStarted = new Promise<void>((resolve) => {
+      markSwitchEntered = resolve;
+    });
+    const ws4 = makeRuntime({
+      workspaceId: 'ws-race',
+      workspaceCwd: '/tmp/ws-race',
+      primary: true,
+      trusted: true,
+      liveSessionIds: [SESSION_A],
+    });
+    const raceApp = makeApp([ws4.runtime], {
+      applySessionModel: async () => {
+        markSwitchEntered();
+        await switchPending;
+        return { applied: true, modelServiceId: 'deepseek-flash(ch-a)' };
+      },
+    }).app;
+    const raceUrl = `/workspaces/ws-race/sessions/${SESSION_A}/autofix-pr/start`;
+    const firstReq = request(raceApp)
+      .post(raceUrl)
+      .send({
+        prUrl: 'https://git.internal.example/o/r/pull/5',
+        modelServiceId: 'deepseek-flash(ch-a)',
+      })
+      .then((r) => r);
+    await switchStarted;
+    const secondReq = await request(raceApp).post(raceUrl).send({
+      prUrl: 'https://git.internal.example/o/r/pull/5',
+      modelServiceId: 'deepseek-flash(ch-a)',
+    });
+    expect([secondReq.status, secondReq.body.code]).toEqual([
+      409,
+      'autofix_pr_busy',
+    ]);
+    expect(ws4.sendPrompt).not.toHaveBeenCalled();
+    releaseSwitch();
+    expect((await firstReq).status).toBe(200);
+    expect(ws4.sendPrompt).toHaveBeenCalledTimes(1);
   });
 });

@@ -17,16 +17,8 @@ import {
   ManagedMonitorError,
   type ManagedMonitorRuntime,
 } from './managed-monitor-runtime.js';
-
-export const MANAGED_MONITOR_WORKER_ROUTE = Object.freeze({
-  key: 'monitor',
-  method: 'POST',
-  path: MANAGED_MONITOR_ROUTE,
-  protocolVersion: 1,
-  requestBodyLimitBytes: 16 * 1024,
-  responseBodyLimitBytes: 64 * 1024,
-  cacheControl: 'no-store',
-} as const);
+import { MANAGED_MONITOR_WORKER_ROUTE } from './managed-runtime-route-definitions.js';
+export { MANAGED_MONITOR_WORKER_ROUTE };
 
 export function registerManagedMonitorRoutes(
   app: Application,

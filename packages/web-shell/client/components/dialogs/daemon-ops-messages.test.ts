@@ -19,7 +19,9 @@ const STUB =
   './client/components/dialogs/daemon-ops-messages.transcript-stub.ts';
 
 function transcriptStubPairs(): string[][] {
-  const source = readFileSync(CONFIG_PATH, 'utf8').replace(/^\s*\/\/.*$/gm, '');
+  const source = readFileSync(CONFIG_PATH, 'utf8')
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/\/\/.*$/gm, '');
   const start = source.indexOf('const TRANSCRIPT_STUBS = new Map(');
   if (start < 0) throw new Error('TRANSCRIPT_STUBS map not found');
   const end = source.indexOf('\n);', start);

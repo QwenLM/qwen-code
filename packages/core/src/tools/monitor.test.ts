@@ -778,6 +778,7 @@ describe('MonitorTool', () => {
       );
       const id = data.fields['task_id'];
       expect(monitorRegistry.get(id)?.status).toBe('running');
+      expect(monitorRegistry.get(id)?.cwd).toBe('/test/dir');
       const config = Object.assign(mockConfig, {
         getBackgroundTaskRegistry: () => new Map(),
         getBackgroundShellRegistry: () => new Map(),

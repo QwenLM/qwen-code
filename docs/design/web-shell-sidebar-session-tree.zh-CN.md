@@ -66,6 +66,21 @@ task、隔离的定时任务派发）。每个派生会话都是一个完整的�
 搜索会强制展开命中的父会话：子会话命中而父会话也在过滤结果中时，无论持久化的展开状态
 如何都展示其子行，保证命中行不会藏在收起的父行后面。
 
+搜索期间手动收起被强制展开的父行只对当前命中集生效：该收起只对**未持久展开**的父行生效，
+命中集变化就重新强制展开，搜索结束后即失效；收起意图的点击绝不会把父会话**加入**持久展开
+集合。若父行此前已被持久展开，该点击只删除其既有条目；即使其子会话当前正在打开、但被过滤在
+搜索命中集之外，搜索结束后也仍保持收起。这次人工收起会持续抑制当前子会话的自动展开，直到切换
+活动会话。未持久展开的父行被纯搜索强制展开后只记录当前命中集的收起状态，不会写入会话级 dismiss；
+命中集变化或搜索结束时该状态失效。搜索结束后，若当前打开的子会话及其父行都在未过滤树中，父行
+可以恢复自动展开；其它未持久展开的父行则回到默认收起状态。
+
+有活动会话时，会话级 dismiss 按活动会话保存父行 ID 集合，而非单个槽位。无论在搜索内外，收起
+一个已持久展开的父行都只加入其 ID，不覆盖此前其它父行的收起意图；用户重新展开某父行时仅删除
+该 ID。切换活动会话时清空该集合。
+
+当前主侧栏的会话搜索由独立对话框承载，没有生产宿主向 `WorkspaceSection` 传入
+`searchQuery`，因此这条搜索态契约目前由 `useSessionTree` 及其单测承载。
+
 ## 设计决策与理由
 
 **在渲染层建树，不改 daemon。** 分页数据已携带族谱字段，daemon 的列表契约在每条路径
@@ -185,6 +200,28 @@ task、隔离的定时任务派发）。每个派生会话都是一个完整的�
   `peekSessionCatalogSummary` 解析，支持跨工作区已缓存目录查找），并在桌面
   `SessionDetailsTooltip` 与移动端 `SessionActionSheet` 共用的 `SessionDetailsContent` 中
   展示父会话（可点击跳转）与子会话数量。
+- **父会话缓存查找按 sessionId 索引。** `SessionCatalogStore.peekSessionSummary` 不再为每次
+  查找读取各分页内的会话列表：store 维护按 sessionId 的索引，并在每次 peek 时按快照对象
+  身份自校验——任何替换快照或增删条目的代码路径都会自动使其失效，无需维护版本号。单次
+  peek 对分页内的会话行读取数为 0，但仍要遍历**每个缓存分页条目**各做一次条目身份与快照
+  身份比较来验证索引新鲜度，因此开销与缓存分页条目数成线性，与条目内的会话总数无关。
+- **工作区事实统一由单一辅助函数推导。** `resolveParentNavigationWorkspaceFacts` 在
+  `SessionTreeControls.tsx` 内按同一份完整工作区清单（含 `kind: 'live'`）、连接/workspace
+  capability 与当前 cwd 计算 `workspaceCatalogAdvertised` 和 `primaryWorkspaceCwd`，供聊天
+  顶栏、侧栏与总览面板共同调用。各 caller 仍负责自己的来源：顶栏与侧栏的父导航界面使用当前
+  workspace 的完整清单，总览则为其自身 scope 与动作保留 connection-first 清单；共用推导不意味着
+  所有入口都改读 connection capability 目录。侧栏与总览各有保留原辅助函数、只记录其调用的真实挂载
+  测试；聊天顶栏路径由 App 的真实挂载测试断言传给 `useHeaderParentSession` 的原始 workspace 与
+  connection 上下文，该 hook 的 raw-context 解析由指向本辅助函数的用例覆盖。任一处回退为私有推导
+  必须使对应测试变红。除既有的 `client/utils/inputHistoryTypes.test.ts` 与
+  `client/components/dialogs/daemon-status-export.freshness.test.ts` 外，
+  `tsconfig.type-tests.json` 显式纳入五个聚焦夹具：
+  `SessionTreeControls.header-scope.test.tsx`、`useSessionTree.search-dismissal.test.tsx`、
+  `SessionTreeControls.caller-wiring.test.tsx`、
+  `SessionTreeControls.connection-cwd-fallback.test.tsx` 与
+  `SessionTreeControls.parent-catalog.test.tsx`。`AppSessionPrHeader.test.tsx` 有意不纳入：它导入的
+  共享 `app-fixture.tsx` 带有与本变更无关的历史 transcript、模型、分栏及对话框 mock 类型错误。
+  App 调用方以真实挂载测试和运行时私有推导变异见证，不声称其完整夹具已通过类型检查。
 
 ### 补充验收标准
 
@@ -195,6 +232,16 @@ task、隔离的定时任务派发）。每个派生会话都是一个完整的�
 - 等待审批、等待输入或报错的未置顶子会话进入 Activity 提醒；空闲/运行/未读的未置顶子会话
   维持原有过滤行为。
 - 打开子会话时侧栏自动展开其父节点且不写入持久展开存储，用户仍可手动收起。
+- 收起意图的点击从不把父会话加入持久展开集合：纯因搜索强制的父行只在当前命中集内收起，
+  命中集变化后重新强制展开、搜索结束后失效；此前已被持久展开的父行只失去该既有条目。即使
+  其子会话正在打开但未进入搜索命中集，搜索结束后也仍保持收起。纯搜索收起不会延续为会话级
+  dismiss；若当前打开的子会话及其未持久展开的父行都在未过滤树中，父行可以恢复自动展开。
+- 预览内的父行展开时，全选批次包含其已展开的子会话，且不包含 `Show more` 之后的根会话，
+  覆盖主侧栏独立的 `sessionsOverride` 选择路径。
+- 重复的父会话缓存查找对分页内的会话行读取数为 0，只按缓存分页条目数遍历校验索引；
+  快照被替换后返回最新行，未变更工作区的缓存行仍保持正确查找；保留清理淘汰条目时先释放旧索引，
+  之后的查找不再返回该条目的会话；
+  某工作区首次缓存后也能正确解析父会话。
 - 查看子会话时，`ChatContextHeader` 展示可点击的父会话面包屑（会话详情与移动端操作抽屉
   同步展示父子信息），点击即可返回父会话。
 - 移动端抽屉中 `.sessionTreeToggle` 具备放大后的触控热区，且不与状态点或标题重叠。
@@ -214,14 +261,44 @@ advertise 工作区目录中」的父会话，因为它的守卫只在目录里�
   这样保留了「未 advertise 目录的主工作区」场景，而不是把可达的父会话藏起来。
 - 其余情况 scope 必须是 `primary`、`locked` 或 `restricted`；`untrusted` 始终拒绝。
 
-顶栏通过已 advertise 的工作区清单套用同一规则：已知条目必须 trusted，未 advertise 的 cwd
-必须等于当前连接的工作区。被拒绝的父会话仍展示其名称（或本地化的通用「父会话」兜底文案），
-让族谱信息保持可读，只是不提供导航。
+在 `unknown` 下，如果已匹配到当前子会话摘要，则顶栏用该子会话自身 cwd 判定当前工作区，
+优先于连接 cwd。未缓存父会话继承该 cwd 之前，顶栏先通过与详情面相同的 scope resolver 归一化；
+空 cwd 因而沿用详情面的当前 primary scope，而不是留下不可导航的空目标。details 的 `readOnly`
+是独立的禁用动作条件，不是父会话工作区自身的可信判定。父会话归属另外区分“真实缓存记录”与
+“子会话 cwd 兜底”：restricted 工作区里，尚未解析出父会话记录时保留通用族谱文案，但不提供
+打开动作，直到真实父会话归属已知；明确的 primary/current-workspace 与无 catalog client 的
+详情后备场景，在顶栏和详情面都保留原有语义。
+
+顶栏订阅整个目录提交的页面变化，而不只是当前工作区或当前会话属性。这是被动通知，不会为每个
+父会话新增请求，也不会启动轮询。即便新页面属于另一个工作区，初次渲染后才到达的真实父摘要也会
+更新顶栏名称与导航归属。订阅与组件外部存储生命周期一致，store 销毁会一并释放新增页面监听器。已提交页面的
+计数仅用于使顶栏的缓存解析失效，不替代 peek 索引自身的条目身份与快照身份校验。
+
+顶栏不再内联重实现这条规则：它与详情面共用同一个 `resolveSessionPrWorkspaceScope` 与
+`canOpenParentWorkspace`，并使用同一份完整工作区清单（含 `kind: 'live'` 条目）以及相同的
+`workspaceCatalogAdvertised` / `primaryWorkspaceCwd` 事实。因此受信任 `live` 工作区中的父会话、
+以及无目录 daemon 上 primary 工作区中的父会话，在顶栏与详情面上得到一致的导航判定。被拒绝
+的父会话仍展示其名称（或本地化的通用「父会话」兜底文案），让族谱信息保持可读，只是不提供
+导航。
 
 ### 补充验收标准
 
 - 侧栏锁定在工作区 A 时，顶栏面包屑与详情/操作抽屉的父会话行都不提供跳转到工作区 B 的
   导航，而 A 内的父会话在两个界面都仍可导航。
 - 未受信任的父会话工作区在两个界面都被拒绝。
+- 受信任 `kind: 'live'` 工作区中的父会话，以及无目录 daemon 上 primary 工作区中的父会话
+  （即使子会话位于另一个 cwd），在顶栏与详情面上同样可导航。
 - 未 advertise 工作区中的父会话被拒绝，除非它就是当前连接的工作区；未 advertise 目录的
   主工作区保留父会话导航。
+- 子会话位于 restricted 工作区且父会话记录尚未解析时，顶栏与详情面保留族谱文案，但不再把
+  子 cwd 当作可打开的父会话后备目标。任意工作区提交包含真实父记录的页面后，挂载中的顶栏
+  会同步显示真实父会话名称和归属工作区。
+- 顶栏的目录订阅不自动触发目录获取。已提交的后续页面才使相应 memo 失效，普通重渲染和 inline
+  回调引用变化不会使缓存查找反复执行，卸载后的监听器也不会再收到页面更新。
+- 无目录 daemon 的子会话摘要 cwd 为空时，未缓存父会话在顶栏与详情面都归一化到相同的
+  primary 导航目标。
+- 可选的当前 summary 未到达、但目录中带有有效 lineage 的 child 存在时，挂载真实生产 hook 会把
+  `connection.workspaceCwd` 传给 resolver，为未缓存父会话保留该 cwd。SDK 子会话摘要仍要求
+  `workspaceCwd` 必需；这不是伪造缺失该字段的记录。
+- 真实会话行悬停详情浮层会把空 cwd 归一化并显示为当前 primary。真实侧栏 `Session details`
+  对话框也会把未缓存父会话导航到该 primary，无需伪造父会话摘要。
