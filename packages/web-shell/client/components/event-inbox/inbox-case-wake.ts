@@ -585,10 +585,6 @@ function sameWakeEntry(left: CaseWakeEntry, right: CaseWakeEntry): boolean {
   );
 }
 
-export function hasCaseWakeEntries(): boolean {
-  return Object.keys(syncCaseWakeCache()).length > 0;
-}
-
 export function hasPendingCaseWakes(
   items: readonly Pick<DaemonInboxCase, 'workspaceId' | 'id'>[],
 ): boolean {

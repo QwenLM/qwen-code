@@ -6,7 +6,8 @@
 
 import { useCallback, useSyncExternalStore } from 'react';
 import type { DaemonClient, DaemonInboxCase } from '@qwen-code/sdk/daemon';
-import { hasCaseWakeEntries, hasPendingCaseWakes } from './inbox-case-wake';
+import { hasPendingCaseWakes } from './inbox-case-wake';
+
 export interface InboxDecisionSnapshot {
   cases: readonly DaemonInboxCase[];
   available: boolean;
@@ -70,10 +71,12 @@ class DecisionStore {
     if (typeof window === 'undefined' || this.pollTimer !== undefined) return;
     this.pollTimer = window.setInterval(() => {
       if (!this.listeners.size) return;
-      const hasPending = this.snapshot.available
-        ? hasPendingCaseWakes(this.snapshot.cases)
-        : hasCaseWakeEntries();
-      if (!hasPending) return;
+      if (
+        !this.snapshot.available ||
+        !hasPendingCaseWakes(this.snapshot.cases)
+      ) {
+        return;
+      }
       this.refresh();
     }, WAKE_REFRESH_INTERVAL_MS);
   }

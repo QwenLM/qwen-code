@@ -111,8 +111,7 @@ import { InboxRecovery } from './InboxRecovery';
 import { InboxViews, type Bucket } from './InboxScheduler';
 import {
   resolveInboxDecisionScope,
-  useCaseWakeContext,
-  useEventInboxAttention,
+  useEventInboxAttentionWithWakeContext,
 } from './event-inbox-attention';
 import { useInboxDecisionSnapshot } from './use-inbox-decision-snapshot';
 import { useAutofixPrOptional } from '../autofixPr/AutofixPrContext';
@@ -1010,14 +1009,16 @@ export function EventInboxPanel({
     () => [...sessionsByIdentity.values()],
     [sessionsByIdentity],
   );
-  const manualAttention = useEventInboxAttention({
-    client: workspace.client,
-    enabled: showingAgent,
-    workspaceCwds: pollableLiveStateWorkspaceCwds,
-    sessions: manualAttentionSessions,
-    daemonIssues,
-    prWatchNeedsHumanCount: prWatchSummary?.needsHumanCount ?? 0,
-  });
+  const { attention: manualAttention, wakeContext } =
+    useEventInboxAttentionWithWakeContext({
+      client: workspace.client,
+      enabled: showingAgent,
+      workspaces: registeredWorkspaces,
+      workspaceCwds: pollableLiveStateWorkspaceCwds,
+      sessions: manualAttentionSessions,
+      daemonIssues,
+      prWatchNeedsHumanCount: prWatchSummary?.needsHumanCount ?? 0,
+    });
   const alerts = useMemo(
     () =>
       showingAgent
@@ -1036,13 +1037,6 @@ export function EventInboxPanel({
         : [],
     [showingAgent, watches],
   );
-  const wakeContext = useCaseWakeContext({
-    client: workspace.client,
-    enabled: showingAgent,
-    workspaces: registeredWorkspaces,
-    workspaceCwds: pollableLiveStateWorkspaceCwds,
-    sessions: manualAttentionSessions,
-  });
   const showSideOverlay = isNarrow && selectedItem !== undefined;
   const narrowOverlayRef = useRef<HTMLDivElement>(null);
   const restoreOverlayFocus = useRef<HTMLElement | null>(null);
