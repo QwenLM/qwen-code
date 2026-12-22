@@ -3854,12 +3854,15 @@ describe('qwen-autofix workflow', () => {
   it('kills qwen subprocess descendants on timeout', () => {
     withRunnerDir((dir) => {
       writeFileSync(join(dir, 'feedback.md'), 'feedback\n');
+      // The descendant and stub live far longer than the outer spawnSync
+      // timeout, so a missed descendant kill still times out (and fails the
+      // test), while the wide timeout absorbs contended-runner startup.
       const stub = writeQwenStub(dir, [
         "import { spawn } from 'node:child_process';",
-        "spawn(process.execPath, ['-e', 'setTimeout(() => {}, 3000)'], {",
+        "spawn(process.execPath, ['-e', 'setTimeout(() => {}, 15000)'], {",
         "  stdio: ['ignore', 'inherit', 'inherit'],",
         '});',
-        'setTimeout(() => process.exit(0), 3000);',
+        'setTimeout(() => process.exit(0), 15000);',
       ]);
 
       const result = spawnSync(
@@ -3880,7 +3883,7 @@ describe('qwen-autofix workflow', () => {
         {
           encoding: 'utf8',
           env: { ...process.env, QWEN_TIMEOUT_MS: '100' },
-          timeout: 2000,
+          timeout: 8000,
         },
       );
 

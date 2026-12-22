@@ -15,12 +15,12 @@ import {
   MAX_RING_MAX_BYTES,
 } from '@qwen-code/acp-bridge/eventBus';
 import {
-  maybeOpenWebShellBrowser,
   serveCommand,
   validateHostedHarnessPullFlags,
   validateManagedLocalFlags,
   validateManagedWebFlags,
 } from './serve.js';
+import { maybeOpenWebShellBrowser } from '../serve/web-shell-browser.js';
 
 const mockOpenBrowserSecurely = vi.hoisted(() => vi.fn());
 const mockShouldLaunchBrowser = vi.hoisted(() => vi.fn(() => true));

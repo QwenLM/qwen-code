@@ -1036,7 +1036,8 @@ export interface ServeSessionMonitorTaskStatus {
   exitCode?: number;
   error?: string;
   ownerAgentId?: string;
-  toolUseId?: string;
+  toolUseId?: string /** Set when the task is an MCP event subscription, not a shell command. */;
+  source?: { type: 'mcp_events'; server: string; event: string };
 }
 
 export interface ServeWorkflowPhaseVisit {

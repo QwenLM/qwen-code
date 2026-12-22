@@ -106,7 +106,7 @@ A transaction may already carry several events of one command. The final output 
 - Before any other Store request of the Session, the held transactions are sent first, through the batch route even when there is only one. Three requests are exceptions, because their server handlers read no journal state:
   - `memory:query` checks the writer id and generation (`authorizeOrdinary`) and checks the input against `ma_user_message` or `ma_turn`.
   - `user-messages:claim` reads and updates `ma_user_message`, `ma_turn` and `ma_session.context_revision`. It still sends the held transactions first when one of them commits a queued user message, because that journal commit is what marks the message consumed.
-  - `writers:renew` extends the lease and answers the head. The Harness compares that head with its durable grant, which held transactions do not move.
+  - `writers:renew` extends the lease and answers the head. A plain lease renewal keeps the head the Harness already holds. An activation renewal compares the head with its durable grant: held transactions do not move that grant, but a batch on its way does. So an activation renewal waits for a batch on its way and holds back new batches until it answers. A batch sent outside the authority whose outcome is unknown is settled first (#21802).
 - A batch on its way is never overtaken. A new commit, and every request that would send held transactions, first waits for it. The prototype's first run failed without this: a request sent the held transactions while a commit was being built on top of them, so that commit extended a head the Store did not have yet.
 - While an earlier append's outcome is unknown, held transactions wait for its settlement (§4.5).
 - A batch carries at most 8 transactions and stays within the existing request size limit. A commit that would exceed either limit sends the held transactions first.
@@ -122,7 +122,7 @@ A transaction may already carry several events of one command. The final output 
 Rules for a hold site:
 
 - Hold only on the success path, where the same code path reaches a commit before any model request, tool execution or hook dispatch. A failure path commits as today.
-- Hold only the result of the last call that the tool turn runs one at a time, after every other call of the batch has finished (#7). A result committed while other calls still run is never held.
+- Hold only the result of the last call that the tool turn runs one at a time, after every other call of the batch has finished, and only when the next commit is the following model attempt (#7). Results committed while other calls still run, and calls followed by a non-batchable checkpoint or file-history commit (Runtime Broker tools, foreground child runs, session commands, and batches with file backups), are not held.
 - #6 refuses to plan unless the assistant message is committed. That still holds: #5 and #6 land in the same database transaction, in order.
 - The flagged call sites are: the hosted model attempt's output (`managed-hook-activation.ts`, #0 and #4); `commitAssistant` and the queued-message commit (`hosted-harness-session/turn.ts`, #1 and #2); the tool turn's assistant message and its last sequential tool result (`hosted-workspace-tool-turn.ts`, #5 and #7).
 - The Runtime Broker client runs a hook before each request, and the tool turn sets it to send the Session's held transactions (§4.2).
