@@ -62,3 +62,57 @@ it('passes accepted AOT packager options and extracts standaloneArchiveName', ()
   expect(probe.status).not.toBe(0);
   expect(probe.stderr).not.toContain('Unknown option:');
 });
+
+it('builds and qualifies a native linux-arm64 candidate on ubuntu-24.04-arm', () => {
+  const arm64Job = workflow.jobs.candidate_arm64;
+  expect(arm64Job).toBeDefined();
+  expect(arm64Job['runs-on']).toBe('ubuntu-24.04-arm');
+  expect(arm64Job.if).toBe(
+    "github.ref == 'refs/heads/main' && (github.event_name != 'schedule' || github.repository == 'QwenLM/qwen-code')",
+  );
+
+  const arm64Steps = arm64Job.steps;
+  const pkgStep = arm64Steps.find(
+    (step) => step.name === 'Package and exercise a clean installation',
+  );
+  expect(pkgStep).toBeDefined();
+  const expectedArchive = standaloneArchiveName('linux-arm64', 'bun', true);
+  expect(pkgStep.run).toContain('@oven/bun-linux-aarch64@1.5.0');
+  expect(pkgStep.run).toContain(
+    'node scripts/create-standalone-package.js --runtime bun --bun-aot --target linux-arm64',
+  );
+  expect(pkgStep.run).toContain('sha256sum -c SHA256SUMS');
+  expect(pkgStep.run).toContain(`tar xzf ${expectedArchive} `);
+  expect(pkgStep.run).toContain(
+    '[ "$candidate_version" = "$expected_version" ]',
+  );
+  expect(pkgStep.run).toContain('installed-acp.mjs');
+  expect(pkgStep.run).toContain('--single-process | tee replay.jsonl');
+
+  const uploadStep = arm64Steps.at(-1);
+  expect(uploadStep.uses).toMatch(/^actions\/upload-artifact@/);
+  expect(uploadStep.with.name).toBe('qwen-code-linux-arm64-bun-aot-candidate');
+  expect(uploadStep.with.overwrite).toBe(true);
+
+  const packager = fileURLToPath(
+    new URL('../create-standalone-package.js', import.meta.url),
+  );
+  const probe = spawnSync(
+    process.execPath,
+    [
+      packager,
+      '--runtime',
+      'bun',
+      '--bun-aot',
+      '--target',
+      'linux-arm64',
+      '--node-archive',
+      '/tmp/does-not-exist-bun.tgz',
+      '--out-dir',
+      '/tmp/qwen-probe-out',
+    ],
+    { encoding: 'utf8', timeout: 15_000 },
+  );
+  expect(probe.status).not.toBe(0);
+  expect(probe.stderr).not.toContain('Unknown option:');
+});

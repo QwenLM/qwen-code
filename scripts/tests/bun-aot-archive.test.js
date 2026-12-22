@@ -20,6 +20,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, expect, it } from 'vitest';
 import {
+  AOT_INTEGRITY,
   OPENTUI_COMMON_ASSETS,
   copyOpenTuiAddon,
   pruneAotCliOnlyChunks,
@@ -60,6 +61,26 @@ it('keeps the AOT archive separate from both existing channels', () => {
   expect(standaloneArchiveName('linux-x64', 'bun', true)).toBe(
     'qwen-code-linux-x64-bun-aot-preview.tar.gz',
   );
+  expect(standaloneArchiveName('linux-arm64')).toBe(
+    'qwen-code-linux-arm64.tar.gz',
+  );
+  expect(standaloneArchiveName('linux-arm64', 'bun')).toBe(
+    'qwen-code-linux-arm64-opentui-preview.tar.gz',
+  );
+  expect(standaloneArchiveName('linux-arm64', 'bun', true)).toBe(
+    'qwen-code-linux-arm64-bun-aot-preview.tar.gz',
+  );
+});
+
+it('pins sha512 integrity digests for linux-x64, linux-arm64, and darwin-arm64 AOT tarballs', () => {
+  expect([...AOT_INTEGRITY.keys()]).toEqual([
+    'linux-x64',
+    'linux-arm64',
+    'darwin-arm64',
+  ]);
+  for (const digest of AOT_INTEGRITY.values()) {
+    expect(digest).toMatch(/^[A-Za-z0-9+/]{86}==$/);
+  }
 });
 
 it('rejects unsupported AOT targets before unpacking a runtime', () => {
@@ -268,6 +289,12 @@ it('omits macOS Seatbelt sandbox profiles on non-darwin targets only', () => {
     shouldCopyDistEntryForTarget(
       'sandbox-macos-permissive-open.sb',
       'linux-x64',
+    ),
+  ).toBe(false);
+  expect(
+    shouldCopyDistEntryForTarget(
+      'sandbox-macos-permissive-open.sb',
+      'linux-arm64',
     ),
   ).toBe(false);
   expect(
