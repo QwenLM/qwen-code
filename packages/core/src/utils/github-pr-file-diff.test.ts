@@ -17,7 +17,6 @@ import {
   GITHUB_PR_FILE_DIFF_PAGE_SIZE,
   GITHUB_PR_FILE_DIFF_PATH_MAX,
   fetchGitHubPullRequestFilesPage,
-  fetchWorkspaceGitHubPullRequestFileDiff,
   hasHeadShaConflict,
   isValidGitHubPrFilePath,
   parseGitHubPullRequestFilesPageRest,
@@ -265,12 +264,15 @@ describe('parseGitHubPullRequestFilesPageRest', () => {
       })),
     );
     const p1 = parseGitHubPullRequestFilesPageRest(fullPage, 1);
-    expect(p1.kind === 'ok' && p1.page.hasMore).toBe(true);
+    expect(p1).toMatchObject({ kind: 'ok', page: { page: 1, hasMore: true } });
     const pMax = parseGitHubPullRequestFilesPageRest(
       fullPage,
       GITHUB_PR_FILE_DIFF_MAX_PAGES,
     );
-    expect(pMax.kind === 'ok' && pMax.page.hasMore).toBe(false);
+    expect(pMax).toMatchObject({
+      kind: 'ok',
+      page: { page: GITHUB_PR_FILE_DIFF_MAX_PAGES, hasMore: false },
+    });
 
     expect(
       parseGitHubPullRequestFilesPageRest('{"not":"array"}', 1),
@@ -279,6 +281,77 @@ describe('parseGitHubPullRequestFilesPageRest', () => {
       kind: 'error',
       reason: 'failed',
     });
+  });
+
+  it('skips malformed entries, invalid paths, and invalid previous paths while normalizing status and fallback counts', () => {
+    const raw = JSON.stringify([
+      null,
+      'not-an-object',
+      {
+        filename: '../escape.ts',
+        status: 'modified',
+        additions: 1,
+        deletions: 0,
+        changes: 1,
+        patch: '@@ -1 +1 @@\n+escape',
+      },
+      {
+        filename: '/absolute.ts',
+        status: 'modified',
+        additions: 1,
+        deletions: 0,
+        changes: 1,
+        patch: '@@ -1 +1 @@\n+abs',
+      },
+      {
+        filename: 'src\\windows.ts',
+        status: 'modified',
+        additions: 1,
+        deletions: 0,
+        changes: 1,
+        patch: '@@ -1 +1 @@\n+win',
+      },
+      {
+        filename: 'src/ok.ts',
+        previous_filename: '../old.ts',
+        status: 'weird',
+        additions: 3,
+        deletions: 2,
+        changes: 'not-a-number',
+        patch: '@@ -1 +1 @@\n+ok',
+      },
+      {
+        filename: 'src/numeric.ts',
+        status: 'modified',
+        additions: 4,
+        deletions: 1,
+        changes: -3,
+        patch: '@@ -1 +1 @@\n+numeric',
+      },
+    ]);
+
+    const res = parseGitHubPullRequestFilesPageRest(raw, 1);
+    expect(res.kind).toBe('ok');
+    if (res.kind !== 'ok') return;
+
+    expect(res.page.files).toEqual([
+      {
+        path: 'src/ok.ts',
+        status: 'modified',
+        additions: 3,
+        deletions: 2,
+        changes: 5,
+        patch: '@@ -1 +1 @@\n+ok',
+      },
+      {
+        path: 'src/numeric.ts',
+        status: 'modified',
+        additions: 4,
+        deletions: 1,
+        changes: 5,
+        patch: '@@ -1 +1 @@\n+numeric',
+      },
+    ]);
   });
 
   it('flags inconsistent blob commit SHAs across non-removed entries', () => {
@@ -307,197 +380,7 @@ describe('parseGitHubPullRequestFilesPageRest', () => {
   });
 });
 
-describe('resolveWorkspacePullRequestHead & fetchWorkspaceGitHubPullRequestFileDiff', () => {
-  it('resolves headRefOid and scans across pages until the requested file is found', async () => {
-    mockExecOnce({
-      stdout: JSON.stringify({
-        number: 42,
-        url: PR_URL,
-        headRefOid: HEAD_SHA.toUpperCase(),
-      }),
-    });
-    mockExecOnce({
-      stdout: JSON.stringify(
-        Array.from({ length: GITHUB_PR_FILE_DIFF_PAGE_SIZE }, (_, i) => ({
-          filename: `src/page1-${i}.ts`,
-          status: 'modified',
-          additions: 1,
-          deletions: 0,
-          changes: 1,
-          patch: '@@ -1 +1 @@\n+1',
-          blob_url: `https://github.com/QwenLM/qwen-code/blob/${HEAD_SHA}/src/page1-${i}.ts`,
-        })),
-      ),
-    });
-    mockExecOnce({
-      stdout: JSON.stringify([
-        {
-          filename: 'src/target.ts',
-          status: 'added',
-          additions: 3,
-          deletions: 0,
-          changes: 3,
-          patch: '@@ -0,0 +1,3 @@\n+one\n+two\n+three',
-          blob_url: `https://github.com/QwenLM/qwen-code/blob/${HEAD_SHA}/src/target.ts`,
-        },
-      ]),
-    });
-
-    const res = await fetchWorkspaceGitHubPullRequestFileDiff(
-      repoDir,
-      42,
-      'src/target.ts',
-      { repo: 'QwenLM/qwen-code' },
-    );
-
-    expect(res).toEqual({
-      kind: 'ok',
-      prUrl: PR_URL,
-      prHost: 'github.com',
-      headSha: HEAD_SHA,
-      file: {
-        path: 'src/target.ts',
-        status: 'added',
-        additions: 3,
-        deletions: 0,
-        changes: 3,
-        patch: '@@ -0,0 +1,3 @@\n+one\n+two\n+three',
-        blobUrl: `https://github.com/QwenLM/qwen-code/blob/${HEAD_SHA}/src/target.ts`,
-      },
-    });
-    expect(vi.mocked(execFile)).toHaveBeenCalledTimes(3);
-    expect(lastExecCall().args).toContain(
-      'repos/QwenLM/qwen-code/pulls/42/files?per_page=100&page=2',
-    );
-  });
-
-  it('vetoes disallowed hosts before spawning any REST files call', async () => {
-    mockExecOnce({
-      stdout: JSON.stringify({
-        number: 42,
-        url: 'https://ghe.example.com/org/repo/pull/42',
-        headRefOid: HEAD_SHA,
-      }),
-    });
-
-    const res = await fetchWorkspaceGitHubPullRequestFileDiff(
-      repoDir,
-      42,
-      'src/a.ts',
-      {
-        repo: 'ghe.example.com/org/repo',
-        isResolvedHostAllowed: async () => false,
-      },
-    );
-
-    expect(res).toEqual({
-      kind: 'error',
-      reason: 'invalid_input',
-      message: 'pull request host is not configured for this workspace',
-    });
-    expect(vi.mocked(execFile)).toHaveBeenCalledTimes(1);
-  });
-
-  it('reports head_mismatch when REST blob commit SHA diverges from resolved headRefOid', async () => {
-    mockExecOnce({
-      stdout: JSON.stringify({
-        number: 42,
-        url: PR_URL,
-        headRefOid: HEAD_SHA,
-      }),
-    });
-    mockExecOnce({
-      stdout: JSON.stringify([
-        {
-          filename: 'src/a.ts',
-          status: 'modified',
-          additions: 1,
-          deletions: 0,
-          changes: 1,
-          patch: '@@ -1 +1 @@\n+x',
-          blob_url: `https://github.com/QwenLM/qwen-code/blob/${OTHER_SHA}/src/a.ts`,
-        },
-      ]),
-    });
-
-    const res = await fetchWorkspaceGitHubPullRequestFileDiff(
-      repoDir,
-      42,
-      'src/a.ts',
-    );
-    expect(res).toMatchObject({ kind: 'error', reason: 'head_mismatch' });
-  });
-
-  it('returns not_found when path does not exist in PR files and fails on invalid path without spawning gh', async () => {
-    const bad = await fetchWorkspaceGitHubPullRequestFileDiff(
-      repoDir,
-      42,
-      '../escape',
-    );
-    expect(bad).toMatchObject({ kind: 'error', reason: 'invalid_input' });
-    expect(vi.mocked(execFile)).not.toHaveBeenCalled();
-
-    mockExecOnce({
-      stdout: JSON.stringify({
-        number: 42,
-        url: PR_URL,
-        headRefOid: HEAD_SHA,
-      }),
-    });
-    mockExecOnce({ stdout: JSON.stringify([]) });
-    mockExecOnce({
-      stdout: JSON.stringify({
-        number: 42,
-        url: PR_URL,
-        headRefOid: HEAD_SHA,
-      }),
-    });
-
-    const missing = await fetchWorkspaceGitHubPullRequestFileDiff(
-      repoDir,
-      42,
-      'src/missing.ts',
-    );
-    expect(missing).toMatchObject({ kind: 'error', reason: 'not_found' });
-  });
-
-  it('re-verifies headRefOid on removed-only pages and reports head_mismatch when head moved', async () => {
-    mockExecOnce({
-      stdout: JSON.stringify({
-        number: 42,
-        url: PR_URL,
-        headRefOid: HEAD_SHA,
-      }),
-    });
-    mockExecOnce({
-      stdout: JSON.stringify([
-        {
-          filename: 'src/deleted.ts',
-          status: 'removed',
-          additions: 0,
-          deletions: 4,
-          changes: 4,
-          patch: '@@ -1,4 +0,0 @@\n-a\n-b\n-c\n-d',
-          blob_url: `https://github.com/QwenLM/qwen-code/blob/${HEAD_SHA}/src%2Fdeleted.ts`,
-        },
-      ]),
-    });
-    mockExecOnce({
-      stdout: JSON.stringify({
-        number: 42,
-        url: PR_URL,
-        headRefOid: OTHER_SHA,
-      }),
-    });
-
-    const res = await fetchWorkspaceGitHubPullRequestFileDiff(
-      repoDir,
-      42,
-      'src/deleted.ts',
-    );
-    expect(res).toMatchObject({ kind: 'error', reason: 'head_mismatch' });
-  });
-
+describe('resolveWorkspacePullRequestHead & fetchGitHubPullRequestFilesPage', () => {
   it('allows explicit repo in a non-git directory and rejects missing repo without git root', async () => {
     const nonGitDir = path.join(tempDir, 'plain');
     fs.mkdirSync(nonGitDir, { recursive: true });
