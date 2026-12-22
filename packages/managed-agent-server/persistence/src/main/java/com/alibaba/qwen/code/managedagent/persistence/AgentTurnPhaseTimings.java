@@ -24,14 +24,21 @@ final class AgentTurnPhaseTimings {
     private static final int MAX_MERGE_ATTEMPTS = 3;
 
     private final JdbcTemplate jdbc;
+    private final boolean persistenceEnabled;
 
     AgentTurnPhaseTimings(JdbcTemplate jdbc) {
+        this(jdbc, true);
+    }
+
+    AgentTurnPhaseTimings(JdbcTemplate jdbc, boolean persistenceEnabled) {
         this.jdbc = Objects.requireNonNull(jdbc, "jdbc is required");
+        this.persistenceEnabled = persistenceEnabled;
     }
 
     void mergeTurnPhaseTimings(String tenantId, String sessionId, String turnId,
             TurnPhaseTimings delta) {
-        if (tenantId == null || tenantId.isBlank()
+        if (!persistenceEnabled
+                || tenantId == null || tenantId.isBlank()
                 || sessionId == null || sessionId.isBlank()
                 || turnId == null || turnId.isBlank()
                 || delta == null || delta.isEmpty()) {

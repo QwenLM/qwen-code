@@ -2283,7 +2283,10 @@ export class McpClientManager {
   /** The MCP Events clients of this session's servers, by server name. */
   getEventsClients(): Map<string, McpEventsConnection> {
     const clients = new Map<string, McpEventsConnection>();
-    for (const [name, client] of this.clients) {
+    const pooled = [...this.pooledConnections].map(
+      ([name, handle]) => [name, handle.client] as const,
+    );
+    for (const [name, client] of [...this.clients, ...pooled]) {
       const events = client.getEvents();
       if (events) clients.set(name, events);
     }

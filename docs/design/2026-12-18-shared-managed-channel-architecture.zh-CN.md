@@ -2,7 +2,7 @@
 
 [English](2026-12-18-shared-managed-channel-architecture.md) | [简体中文](2026-12-18-shared-managed-channel-architecture.zh-CN.md)
 
-状态：已实现（第一阶段——通用账本存储、通用 Managed 通道驱动、WeCom/DingTalk 共享协议层抽离及统一 `qwen channel managed <name>` CLI 分发入口；第二阶段——`ManagedGithubAdapter` 与 `ManagedEmailAdapter` 迁移至 `ManagedChannelDriver`、驱动默认参数收敛及 `github-protocol.ts` 共享协议层抽离；第三阶段切片 1——`feishu` 作为首个原生基于三层共用基座的新增平台完成接入，通过 `feishu-protocol.ts`、`ManagedLedgerStore`、`ManagedChannelDriver` 与统一 CLI 分发器接入，无需独立分平台命令文件；第三阶段切片 2——`weixin` 零新增依赖接入同一三层共用基座，通过 `weixin-protocol.ts`、单次无重试 `getUpdatesOnce`/`sendMessageOnce`、`ManagedWeixinStateStore`、`ManagedWeixinAdapter` 与统一 CLI 分发器完成交付；第三阶段切片 3——`qq`（`packages/channels/qqbot`）以零新增外部依赖的方式原生接入同一套三层共用基座，通过 `qq-protocol.ts`、`ManagedLedgerStore`、`ManagedChannelDriver` 与统一 CLI 分发器接入；第三阶段切片 4——扩展插件通道通过 `ChannelPlugin.createManagedAdapter` 与统一分发器的动态扩展适配器解析完成接入；第三阶段切片 5——`dws`（DingTalk Workspace）以零新增外部依赖的方式接入同一套三层共用基座，通过 `dws-protocol.ts`、`DwsClient`、`ManagedLedgerStore`、`ManagedChannelDriver` 与统一 CLI 分发器接入；第三阶段切片 6——`gitlab` 基于同一零新增依赖的三层共用基座完成接入，通过 `gitlab-protocol.ts`、`ManagedLedgerStore`、`acquireManagedChannelLock`、`ManagedChannelDriver` 与统一 CLI 分发器接入；第三阶段切片 7——`telegram` 原生基于三层共用基座完成接入，通过 `telegram-protocol.ts`、`ManagedLedgerStore`、`ManagedChannelDriver` 与统一 CLI 分发器接入）。
+状态：已实现（第一阶段——通用账本存储、通用 Managed 通道驱动、WeCom/DingTalk 共享协议层抽离及统一 `qwen channel managed <name>` CLI 分发入口；第二阶段——`ManagedGithubAdapter` 与 `ManagedEmailAdapter` 迁移至 `ManagedChannelDriver`、驱动默认参数收敛及 `github-protocol.ts` 共享协议层抽离；第三阶段切片 1——`feishu` 作为首个原生基于三层共用基座的新增平台完成接入，通过 `feishu-protocol.ts`、`ManagedLedgerStore`、`ManagedChannelDriver` 与统一 CLI 分发器接入，无需独立分平台命令文件；第三阶段切片 2——`weixin` 零新增依赖接入同一三层共用基座，通过 `weixin-protocol.ts`、单次无重试 `getUpdatesOnce`/`sendMessageOnce`、`ManagedWeixinStateStore`、`ManagedWeixinAdapter` 与统一 CLI 分发器完成交付；第三阶段切片 3——`qq`（`packages/channels/qqbot`）以零新增外部依赖的方式原生接入同一套三层共用基座，通过 `qq-protocol.ts`、`ManagedLedgerStore`、`ManagedChannelDriver` 与统一 CLI 分发器接入；第三阶段切片 4——扩展插件通道通过 `ChannelPlugin.createManagedAdapter` 与统一分发器的动态扩展适配器解析完成接入；第三阶段切片 5——`dws`（DingTalk Workspace）以零新增外部依赖的方式接入同一套三层共用基座，通过 `dws-protocol.ts`、`DwsClient`、`ManagedLedgerStore`、`ManagedChannelDriver` 与统一 CLI 分发器接入；第三阶段切片 6——`gitlab` 基于同一零新增依赖的三层共用基座完成接入，通过 `gitlab-protocol.ts`、`ManagedLedgerStore`、`acquireManagedChannelLock`、`ManagedChannelDriver` 与统一 CLI 分发器接入；第三阶段切片 7——`telegram` 原生基于三层共用基座完成接入，通过 `telegram-protocol.ts`、`ManagedLedgerStore`、`ManagedChannelDriver` 与统一 CLI 分发器接入）；第四阶段——单机本地模式 `qwen serve --managed --channel <name | all>` 复用 `qwen channel managed <name>` 运行时与本地 Java 控制面的持久化独立内部回环监听端口完成通道监督）。
 
 ## 问题
 
@@ -70,12 +70,17 @@ Legacy Daemon 路径（`ChannelBase`）与生产 Managed Agent H5 路径的编�
   - 包 barrel 只 re-export 各平台包真实消费的符号；内部批量上限、回执分类器与结构化记录类型保持模块内可见。
   - 已覆盖全部 12 个已启用 Managed 适配器：`ManagedWecomAdapter`、`ManagedDingtalkAdapter`、`ManagedGithubAdapter`、`ManagedFeishuAdapter`、`ManagedWeixinAdapter`（沿用收敛后的磁盘韧性默认策略并叠加 `containTransientOrphanRefusal: true`、`latchRegistrationErrors: true` 与 `claimBatchSize: 1`，每次仅领取并发送一条投递，发送中途遇 `-14` 会话过期绝不遗留已领取未发送的投递；在自有账本中原子持久化 `get_updates_buf` 游标与有界 `contextTokens` 映射且绝不触碰 Legacy `cursor.txt` 或模块级 Map，同样无需新建分平台 CLI 命令文件）、`ManagedGitlabAdapter`、`ManagedQqAdapter` 与 `ManagedDwsAdapter`（三者均沿用收敛后的磁盘韧性默认策略并叠加 `containTransientOrphanRefusal: true` 与 `latchRegistrationErrors: true`，无需新建分平台 CLI 命令文件）、`ManagedTelegramAdapter`（沿用相同收敛默认值，另实现 `pending` 与 `lastUpdateId` 原子落盘及写盘失败回滚、服务端时间锚定游标过期、非敏感 bot 身份定键，同样无需新建分平台 CLI 命令文件）、`ManagedEmailAdapter`（注册、停摆重臂、出站拉取/发送、孤儿回执重放与共享拒绝/策略分类器；Email 保留基于 IMAP 重建事件的 `submit`/`resubmitPending` 与 `uidValidity` epoch 循环）、`ManagedAoneAdapter`（a1 评论轮询、逐 repo 基线/游标持久化、提示词模板元数据、write-once 评论创建与 Legacy `groupPolicy`/`groups` 发送人规则）以及 `ManagedTeamsAdapter`（SDK 认证 webhook 入站仅在落盘后 ACK、`ConversationReference` 回复快照、私聊/群策略分离与经 Microsoft SDK 的分块回复）。
 
-### Layer 3：统一 CLI 分发入口
+### Layer 3：统一 CLI 分发入口与单机本地监督
 
 - `packages/cli/src/commands/channel/managed-channel-command.ts` 将 `adapterType` 放宽为 `string` 并新增 `createManagedChannelDispatcherCommand`。
 - `packages/cli/src/commands/channel/managed.ts` 暴露 `qwen channel managed <name>`，根据已配置通道的 `channel.config.type` 动态路由至对应适配器规格。
 - 既有分平台命令（`managed-email`、`managed-dingtalk`、`managed-github`、`managed-wecom`）保持完全兼容，并与统一入口共享同一份 spec 对象。
 - 扩展插件通道路由通过 `ChannelPlugin` 上可选的 `createManagedAdapter(context)` 方法暴露（`ManagedChannelAdapterContext` / `ManagedChannelRuntime` 定义在 `@qwen-code/channel-base`）。统一分发器先按解析出的工作区加载已启用的扩展通道插件（`loadChannelsFromExtensions(cwd)`），对内置 spec 未覆盖的通道类型回退调用已加载插件的 `createManagedAdapter`，传入通道名、解析后的工作区 `cwd`、解析后的 `config`、`rawConfig`、平台无关的 `ManagedChannelControlPlane` 与解析后的出口 `proxy`。`aone` 与 `msteams` 已加入 Managed 适配器门控，并在各自扩展包内通过 `createManagedAdapter` 提供 Managed 适配器；扩展适配器继续复用 `@qwen-code/channel-base` 的 `ManagedLedgerStore`、`ManagedChannelDriver` 与 `acquireManagedChannelLock`，无需新增 CLI 包依赖或内置命令文件。
+- 单机本地模式 `qwen serve --managed --channel <name | all>`（同时支持默认 `--managed` 与 `--managed --managed-only`）直接监督每个选中通道对应的 `qwen channel managed <name>` 子进程，而不再退回 best-effort `ChannelBase` 桥接：
+  - 在拉起 Java/Harness 之前 fail-fast 预检通道配置与 Managed 支持（已启用内置适配器或提供 `createManagedAdapter` 的已加载扩展），对未知或不支持类型（如纯出站 `generic-webhook`）直接报错拒绝。
+  - 按需在 `state.json` 中持久化独立回环 `internalPort`（`requireInternalPort: true`，向后兼容既有 `state.json`），确保 `qwen.managed-agent.channels.enabled=true` 与 `qwen.managed-agent.internal-server.port` 跨重启保持稳定（维持 `HttpManagedChannelControlPlane.destinationKey` 与持久化通道账本不漂移），并将全部 `/internal/**` 消费方（Session Store、Hosted Harness、Runtime Broker、本地运维状态探针与 Managed 通道）统一路由至 `http://127.0.0.1:${internalPort}`，同时在公开入口阻断 `/internal/managed-channels`。
+  - 通过 `/api/agent/web-shell/v1/workspaces/create`（`localPath`）将每个通道的规范目录绑定至对应的 Managed Workspace，仅缓存成功导入的规范目录：显式配置通道 `cwd` 或 `--workspace` 时不可导入即 fail-closed 报错；仅在两者均未显式提供（或 `--managed-only` 且通道未配 `cwd`）时为该通道回退至默认 Managed Workspace，回退结果不会泄漏给指向同一目录的其他通道。
+  - 绝不向传统 Local Daemon 透传 `channelSelection`（单所有权不变量）；对通道子进程环境剥离数据库与控制面凭据同时保留用户 `QWEN_HOME`；当配置的通道名不符合 Managed 通道 ID 规则（`[A-Za-z0-9._:@+-]{1,128}`）时，为子进程传入由通道名确定性派生的 `--channel-id`，同时保留原通道名用于配置查找与就绪输出；启动期等待每个通道子进程的就绪标记，就绪后崩溃按有界退避重启；关停时先于 Harness 与 Java 终止通道子进程，确保每个适配器优雅调用 `/disconnect`。
 
 ## 约束与不变量
 
@@ -93,4 +98,4 @@ Legacy Daemon 路径（`ChannelBase`）与生产 Managed Agent H5 路径的编�
 ## 后续工作
 
 1. 已无待接入的平台包：`gitlab` 与 `telegram` 是最后两个，全部已启用适配器现均运行在 `ManagedChannelDriver` 之上并由 `qwen channel managed <name>` 分发；`generic-webhook` 为纯出站通道，应留在双向 Managed 运行时之外。
-2. 针对单机本地模式 `qwen serve --managed`，评估接入 best-effort `ManagedChannelBridge` 或与 `channel-worker` 监督器融合的方案。
+2. （已在第四阶段实现）单机本地模式 `qwen serve --managed --channel <name | all>` 现直接监督 `qwen channel managed <name>` 子进程对接本地 Java 控制面独立内部回环监听端口，完整保留持久化台账 H5 契约而无需退回 best-effort `ChannelBase` 桥接。

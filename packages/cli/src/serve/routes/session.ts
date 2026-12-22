@@ -211,6 +211,7 @@ import {
 } from './restore-request-fields.js';
 import {
   parseClientIdHeader,
+  isLocalDesktopRequest,
   parseOptionalWorkspaceCwd,
   requireSessionId,
   safeBody,
@@ -7375,6 +7376,7 @@ export function registerSessionRoutes(
                   idempotencyKey,
                   requestDeadlineMs,
                   clientId,
+                  localDesktopRequest: isLocalDesktopRequest(req),
                   delivery,
                   signal: abort.signal,
                   onPromptId: (promptId) =>
