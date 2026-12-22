@@ -88,6 +88,8 @@ export interface RunWatchFleetBatchMergeOptions {
   method?: DaemonSessionPrMergeMethod;
   allowAutoMergeFallback?: boolean;
   signal?: AbortSignal;
+  /** Already-merged PRs from earlier attempts (retry) for sibling conflict attribution. */
+  previouslyMergedTargets?: readonly BatchMergeTarget[];
   /** Re-checked before starting each item and before every write (merge / auto-merge). */
   resolveBlockingReason?: (target: BatchMergeTarget) => string | undefined;
   onItemUpdate?: (
@@ -324,7 +326,9 @@ export async function runWatchFleetBatchMerge(
     status: 'pending',
   }));
 
-  const mergedTargets: BatchMergeTarget[] = [];
+  const mergedTargets: BatchMergeTarget[] = [
+    ...(options.previouslyMergedTargets ?? []),
+  ];
 
   const emit = (index: number, next: BatchMergeItemResult) => {
     if (next.status === 'merged') mergedTargets.push(next.target);

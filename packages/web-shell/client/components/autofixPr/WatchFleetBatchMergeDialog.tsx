@@ -254,10 +254,14 @@ export function WatchFleetBatchMergeDialog({
     });
 
     try {
+      const previouslyMergedTargets = displayResults
+        .filter((item) => item.status === 'merged')
+        .map((item) => item.target);
       await runWatchFleetBatchMerge(runTargets, effectiveClient, {
         method,
         allowAutoMergeFallback,
         signal: controller.signal,
+        previouslyMergedTargets,
         resolveBlockingReason: (target) => {
           const liveMap = liveClassifiedRef.current;
           if (!liveMap) return undefined;

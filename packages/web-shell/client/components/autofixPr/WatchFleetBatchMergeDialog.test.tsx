@@ -476,6 +476,16 @@ describe('WatchFleetBatchMergeDialog', () => {
       )?.textContent,
     ).toContain('#72');
 
+    // Retrying the failed sibling keeps attribution to the sibling merged earlier.
+    await click('batch-merge-retry-failed');
+    await flush();
+    expect(itemStatus(71)).toBe('failed');
+    expect(
+      document.body.querySelector(
+        '[data-testid="batch-merge-cascade-cause-71"]',
+      )?.textContent,
+    ).toContain('#70');
+
     await click('batch-merge-cascade-refresh');
     expect(onRefresh).toHaveBeenCalledTimes(1);
 
