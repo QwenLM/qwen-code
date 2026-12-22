@@ -37,6 +37,7 @@ import { parseSessionGenerationEvent } from './sessionGenerationEvent.js';
 import * as modelConfigRequests from './model-configuration-requests.js';
 import type * as Cleanup from './cleanup-types.js';
 import * as InboxAgent from './inbox-agent.js';
+import * as SessionCompact from './session-compact.js';
 import * as Supervisor from './session-supervisor.js';
 import type {
   DaemonSessionTitleSuggestionOptions,
@@ -4487,6 +4488,16 @@ export class DaemonClient {
     clientId?: string,
   ): Promise<DaemonRestoredSession> {
     return this.restoreSession('resume', sessionId, req, clientId);
+  }
+
+  /** Losslessly compact a closed persisted session transcript via `POST /session/:id/compact`. */
+  compactSession(
+    sessionId: string,
+    options?: SessionCompact.DaemonSessionCompactOptions,
+  ): Promise<SessionCompact.DaemonSessionCompactResult> {
+    return this.jsonRequest(
+      ...SessionCompact.buildSessionCompactRequest(sessionId, options),
+    );
   }
 
   /**
@@ -10696,6 +10707,17 @@ export class WorkspaceDaemonClient extends WorkspaceSessionHistory {
       `/workspaces/${this.workspaceSelector}/session/${urlEncode(sessionId)}/title/suggest`,
       'POST /workspaces/:workspace/session/:id/title/suggest',
       opts,
+    );
+  }
+
+  /** Losslessly compact a closed persisted session transcript in this workspace. */
+  compactSession(
+    sessionId: string,
+    options?: SessionCompact.DaemonWorkspaceSessionCompactOptions,
+  ): Promise<SessionCompact.DaemonSessionCompactResult> {
+    return this.client.workspaceJsonRequest(
+      this.workspaceSelector,
+      ...SessionCompact.buildWorkspaceSessionCompactRequest(sessionId, options),
     );
   }
 

@@ -14,6 +14,13 @@ import type {
   DaemonWorkspaceCapability,
 } from '@qwen-code/sdk/daemon';
 import {
+  resolveDaemonPrActionCompactSession,
+  withPrActionPrecompress,
+  type DaemonCompactCapableClient,
+  type PrActionPrecompressResult,
+  type RunPrActionPrecompressInput,
+} from '../../utils/pr-action-precompress';
+import {
   SESSION_PR_REFRESH_FEATURE,
   createSessionPrRefreshAction,
   resolveSessionPrWorkspaceScope,
@@ -38,6 +45,46 @@ export interface SessionPrMergeHandlers {
   ) => Promise<DaemonSessionPrDisableAutoMergeResult>;
 }
 
+export type SessionPrFixActionKind = 'conflict' | 'ci' | 'comments' | 'fix';
+
+export interface SessionPrFixActionRequest {
+  readonly kind: SessionPrFixActionKind;
+  readonly prompt: string;
+}
+
+export interface SessionPrFixActionResult {
+  readonly dispatched: true;
+  readonly precompress?: PrActionPrecompressResult;
+}
+
+export type SessionPrPrecompressContext = Omit<
+  RunPrActionPrecompressInput,
+  'sessionId' | 'workspaceCwd'
+>;
+
+export type SessionPrPrecompressResolver =
+  | SessionPrPrecompressContext
+  | ((
+      pr: DaemonSessionPrInfo,
+      request: SessionPrFixActionRequest,
+    ) =>
+      | SessionPrPrecompressContext
+      | undefined
+      | Promise<SessionPrPrecompressContext | undefined>);
+
+export type SessionPrDispatchFixPromptFn = (
+  prompt: string,
+  context: {
+    readonly sessionId: string;
+    readonly workspaceCwd: string;
+    readonly pr: DaemonSessionPrInfo;
+    readonly kind: SessionPrFixActionKind;
+  },
+) => Promise<unknown> | unknown;
+
+export type SessionPrActionsClient = Pick<DaemonClient, 'workspaceByCwd'> &
+  Partial<DaemonCompactCapableClient>;
+
 export interface SessionPrActionHandlers {
   updateBranch?: (
     pr: DaemonSessionPrInfo,
@@ -51,6 +98,10 @@ export interface SessionPrActionHandlers {
     message: string,
   ) => Promise<DaemonSessionPrDismissReviewResult>;
   merge?: SessionPrMergeHandlers;
+  dispatchFixAction?: (
+    pr: DaemonSessionPrInfo,
+    request: SessionPrFixActionRequest,
+  ) => Promise<SessionPrFixActionResult>;
 }
 
 export function canPerformSessionPrActions(pr: DaemonSessionPrInfo): boolean {
@@ -95,11 +146,13 @@ export function extractPrActionErrorMessage(error: unknown): string {
 
 interface SessionPrActionsOptions {
   scope: SessionPrWorkspaceScope;
-  client: Pick<DaemonClient, 'workspaceByCwd'>;
+  client: SessionPrActionsClient;
   sessionPrActionsEnabled: boolean;
   sessionPrMergeEnabled?: boolean;
   standalone: boolean;
   refreshWorkspace: (cwd: string) => Promise<void> | void;
+  dispatchFixPrompt?: SessionPrDispatchFixPromptFn;
+  precompress?: SessionPrPrecompressResolver;
 }
 
 export function createSessionPrActions(
@@ -109,9 +162,11 @@ export function createSessionPrActions(
   const { scope } = options;
   const actionsEnabled = options.sessionPrActionsEnabled;
   const mergeEnabled = options.sessionPrMergeEnabled === true;
+  const dispatchFixPrompt = options.dispatchFixPrompt;
+  const canDispatchFix = typeof dispatchFixPrompt === 'function';
   if (
     options.standalone ||
-    (!actionsEnabled && !mergeEnabled) ||
+    (!actionsEnabled && !mergeEnabled && !canDispatchFix) ||
     !scope.cwd.trim() ||
     (scope.kind !== 'primary' &&
       scope.kind !== 'locked' &&
@@ -129,6 +184,49 @@ export function createSessionPrActions(
     }
   };
   const handlers: SessionPrActionHandlers = {};
+  if (canDispatchFix) {
+    handlers.dispatchFixAction = async (pr, request) => {
+      let precompressResult: PrActionPrecompressResult | undefined;
+      const runWithPrecompress = withPrActionPrecompress(
+        async (
+          targetPr: DaemonSessionPrInfo,
+          req: SessionPrFixActionRequest,
+        ): Promise<SessionPrFixActionResult> => {
+          await dispatchFixPrompt(req.prompt, {
+            sessionId,
+            workspaceCwd: cwd,
+            pr: targetPr,
+            kind: req.kind,
+          });
+          return {
+            dispatched: true,
+            ...(precompressResult ? { precompress: precompressResult } : {}),
+          };
+        },
+        {
+          precompress: async (targetPr, req) => {
+            const ctx =
+              typeof options.precompress === 'function'
+                ? await options.precompress(targetPr, req)
+                : options.precompress;
+            if (!ctx) return undefined;
+            return {
+              ...ctx,
+              sessionId,
+              workspaceCwd: cwd,
+              compactSession:
+                ctx.compactSession ??
+                resolveDaemonPrActionCompactSession(options.client, cwd),
+            };
+          },
+          onPrecompressResult: (result) => {
+            precompressResult = result;
+          },
+        },
+      );
+      return await runWithPrecompress(pr, request);
+    };
+  }
   if (actionsEnabled) {
     handlers.updateBranch = async (pr) => {
       try {
@@ -202,8 +300,10 @@ export function createSessionPrWorkspaceBindings(options: {
   primaryWorkspaceCwd?: string;
   features?: readonly string[];
   standalone?: boolean;
-  client: Pick<DaemonClient, 'workspaceByCwd'>;
+  client: SessionPrActionsClient;
   refreshWorkspace: (cwd: string) => Promise<void> | void;
+  dispatchFixPrompt?: SessionPrDispatchFixPromptFn;
+  precompress?: SessionPrPrecompressResolver;
 }): {
   scope: SessionPrWorkspaceScope;
   onRefreshPr?: (pr: DaemonSessionPrInfo) => Promise<DaemonSessionPrInfo>;
@@ -238,6 +338,8 @@ export function createSessionPrWorkspaceBindings(options: {
           options.features?.includes(SESSION_PR_MERGE_FEATURE) === true,
         standalone,
         refreshWorkspace: options.refreshWorkspace,
+        dispatchFixPrompt: options.dispatchFixPrompt,
+        precompress: options.precompress,
       },
       options.sessionId,
     ),
@@ -249,8 +351,10 @@ export function createSessionPrActionsFactory<
 >(options: {
   resolveScope: (session: TSession) => SessionPrWorkspaceScope;
   features?: readonly string[];
-  client: Pick<DaemonClient, 'workspaceByCwd'>;
+  client: SessionPrActionsClient;
   refreshWorkspace: (cwd: string) => Promise<void> | void;
+  dispatchFixPrompt?: SessionPrDispatchFixPromptFn;
+  precompress?: SessionPrPrecompressResolver;
 }) {
   const sessionPrActionsEnabled =
     options.features?.includes(SESSION_PR_ACTIONS_FEATURE) === true;
@@ -265,6 +369,8 @@ export function createSessionPrActionsFactory<
         sessionPrMergeEnabled,
         standalone: Boolean(extra.standalone),
         refreshWorkspace: options.refreshWorkspace,
+        dispatchFixPrompt: options.dispatchFixPrompt,
+        precompress: options.precompress,
       },
       session.sessionId,
     );
@@ -275,10 +381,19 @@ export function useSessionPrActionsFactory<
 >(options: {
   resolveScope: (session: TSession) => SessionPrWorkspaceScope;
   features?: readonly string[];
-  client: Pick<DaemonClient, 'workspaceByCwd'>;
+  client: SessionPrActionsClient;
   refreshWorkspace: (cwd: string) => Promise<void> | void;
+  dispatchFixPrompt?: SessionPrDispatchFixPromptFn;
+  precompress?: SessionPrPrecompressResolver;
 }) {
-  const { resolveScope, features, client, refreshWorkspace } = options;
+  const {
+    resolveScope,
+    features,
+    client,
+    refreshWorkspace,
+    dispatchFixPrompt,
+    precompress,
+  } = options;
   return useMemo(
     () =>
       createSessionPrActionsFactory<TSession>({
@@ -286,7 +401,16 @@ export function useSessionPrActionsFactory<
         features,
         client,
         refreshWorkspace,
+        dispatchFixPrompt,
+        precompress,
       }),
-    [resolveScope, features, client, refreshWorkspace],
+    [
+      resolveScope,
+      features,
+      client,
+      refreshWorkspace,
+      dispatchFixPrompt,
+      precompress,
+    ],
   );
 }
