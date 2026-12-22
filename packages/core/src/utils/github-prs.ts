@@ -509,7 +509,7 @@ export const MAX_PR_LIST_SEARCH_LENGTH = 256;
 export type GitHubPullRequestListState = 'open' | 'closed' | 'merged' | 'all';
 
 const GH_PR_LIST_FIELDS =
-  'number,title,url,author,headRefName,baseRefName,isDraft,reviewDecision,statusCheckRollup,updatedAt,state';
+  'number,title,url,author,headRefName,baseRefName,headRefOid,mergeable,isDraft,reviewDecision,statusCheckRollup,updatedAt,state';
 
 const GH_PR_LIST_FIELDS_SLIM = 'number,url,headRefName,baseRefName,state';
 
@@ -538,6 +538,8 @@ export interface GitHubPullRequest {
    * when gh reports none (a deleted base, or a field set that predates it).
    */
   baseRefName?: string;
+  headSha?: string;
+  mergeable?: 'mergeable' | 'conflicting' | 'unknown';
   state: GitHubPullRequestState;
   reviewDecision: GitHubPullRequestReviewDecision | null;
   /** Aggregated CI rollup — the raw per-check array stays on the daemon. */
@@ -1098,6 +1100,8 @@ interface GhPrListEntry {
   author?: { login?: string } | null;
   headRefName?: string;
   baseRefName?: string;
+  headRefOid?: string;
+  mergeable?: unknown;
   isDraft?: boolean;
   state?: string;
   reviewDecision?: string | null;
@@ -1122,6 +1126,20 @@ function mapEntry(entry: GhPrListEntry): GitHubPullRequest | null {
       state = entry.isDraft ? 'draft' : 'open';
       break;
   }
+  const headSha =
+    typeof entry.headRefOid === 'string' && entry.headRefOid.trim() !== ''
+      ? entry.headRefOid.trim()
+      : undefined;
+  const rawMergeable =
+    typeof entry.mergeable === 'string' ? entry.mergeable.toUpperCase() : '';
+  const mergeable: GitHubPullRequest['mergeable'] =
+    rawMergeable === 'MERGEABLE'
+      ? 'mergeable'
+      : rawMergeable === 'CONFLICTING'
+        ? 'conflicting'
+        : rawMergeable === 'UNKNOWN'
+          ? 'unknown'
+          : undefined;
   return {
     number: entry.number,
     title: entry.title ?? '',
@@ -1129,6 +1147,8 @@ function mapEntry(entry: GhPrListEntry): GitHubPullRequest | null {
     author: entry.author?.login ?? '',
     headRefName: entry.headRefName ?? '',
     ...(entry.baseRefName ? { baseRefName: entry.baseRefName } : {}),
+    ...(headSha ? { headSha } : {}),
+    ...(mergeable ? { mergeable } : {}),
     state,
     reviewDecision: mapReviewDecision(entry.reviewDecision),
     checks: aggregateChecks(entry.statusCheckRollup),
@@ -4027,22 +4047,22 @@ const GH_PR_COMMENT_ACTIVITY_BATCH_FRAGMENT = `fragment PrCommentActivityFields 
 ${GH_PR_COMMENT_ACTIVITY_FIELDS}
 }`;
 
-const MAX_RECENT_COMMENT_CANDIDATES = 50;
-
 export interface GitHubPullRequestCommentActivity {
   /** GitHub's review decision for the PR; `null` when reported as no decision. */
   reviewDecision?: GitHubPullRequestReviewDecision | null;
   latestComment?: SessionPrCommentActivity;
   /**
-   * Bounded recent comment metadata (oldest→newest, at most 50) so callers can
-   * select the newest actionable comment when the latest is bot/self noise.
+   * Every comment candidate in the bounded query window (oldest→newest) so
+   * callers can select the newest actionable comment when the latest is
+   * bot/self noise. Slicing this further would let a burst of noise inside the
+   * window hide an older human comment once the baseline moves past it.
    */
   recentComments?: SessionPrCommentActivity[];
   /** Latest sandboxed verification summary parsed from the recent issue-comment window. */
   verification?: SessionPrVerification;
   /** Unresolved submitted inline review threads in the last-100 window (0 when all resolved). */
   unresolvedReviewThreads?: number;
-  /** True when unresolvedReviewThreads > 0 and earlier review threads exist outside the window. */
+  /** True whenever earlier review threads exist outside the window, so the count is a lower bound (possibly 0). */
   unresolvedReviewThreadsTruncated?: true;
   /** True whenever earlier review threads exist outside the last-100 window, even if all visible threads are resolved. */
   reviewThreadsHasPreviousPage?: true;
@@ -4156,9 +4176,7 @@ function parseGhPrCommentActivityRecord(
         ...(excerpt !== undefined ? { excerpt } : {}),
       }
     : undefined;
-  const recentComments = candidates
-    .slice(-MAX_RECENT_COMMENT_CANDIDATES)
-    .map((candidate) => candidate.comment);
+  const recentComments = candidates.map((candidate) => candidate.comment);
   const verification = parseSandboxedVerificationFromComments(
     issueCommentNodes.filter(
       (node): node is PrCommentInsightInput =>
@@ -4208,9 +4226,7 @@ function parseGhPrCommentActivityRecord(
         (pageInfo as Record<string, unknown>)['hasPreviousPage'] === true
       ) {
         reviewThreadsHasPreviousPage = true;
-        if (count > 0) {
-          unresolvedReviewThreadsTruncated = true;
-        }
+        unresolvedReviewThreadsTruncated = true;
       }
     }
   }

@@ -127,6 +127,8 @@ export type {
   DaemonAutofixPrWatch,
   DaemonAutofixPrWatchBatchEntry,
   DaemonAutofixPrWatchList,
+  DaemonPrWatchDiagnosticEntry,
+  DaemonPrWatchDiagnosticsSnapshot,
   DaemonScheduledTask,
   DaemonScheduledTaskGateStatus,
   DaemonScheduledTaskRun,

@@ -3025,7 +3025,7 @@ for (const theme of THEMES) {
         models.getByText('Qwen Test', { exact: true }),
       ).toBeVisible();
       await expect(
-        models.getByRole('radio', { name: 'Qwen Test · Default' }),
+        models.getByRole('radio', { name: 'Qwen Test · Current' }),
       ).toBeChecked();
       await expect(
         models.getByRole('button', { name: '+ Add Model', exact: true }),

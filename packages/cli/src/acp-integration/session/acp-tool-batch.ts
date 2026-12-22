@@ -33,6 +33,8 @@ import {
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import {
   DAEMON_PERMISSION_CANCEL_REASON_META_KEY,
+  DESKTOP_PROJECT_RESULT_META_KEY,
+  CREATE_PROJECT_TOOL_NAME,
   USER_CANCEL_ABORT_REASON,
 } from '@qwen-code/acp-bridge/bridgeTypes';
 import {
@@ -66,12 +68,14 @@ import type { MessageEmitter } from './emitters/MessageEmitter.js';
 import {
   buildPermissionRequestContent,
   interactionMetaFields,
+  permissionFailureHint,
   resolvePermissionOutcome,
   toPermissionOptions,
   type PermissionPersistencePolicy,
 } from './permissionUtils.js';
 import {
   createElicitationWithAbort,
+  hasStructuredQuestionsCapability,
   type ElicitationRequester,
   shouldUseFormElicitationForAskUser,
   tryAskUserQuestionViaElicitation,
@@ -370,10 +374,14 @@ export async function runAcpToolBatch(
     const todoPlanApproval = isExitPlanMode
       ? host.todoPlanApproval()
       : undefined;
+    const structuredQuestions = hasStructuredQuestionsCapability(
+      host.ctx.clientCapabilities,
+    );
     const permissionOptions = toPermissionOptions(
       details,
       false,
       host.permissionPersistencePolicy,
+      structuredQuestions,
     );
     const offeredOptions = permissionOptions.map((option) => ({ ...option }));
     const params: RequestPermissionRequest = {
@@ -383,7 +391,7 @@ export async function runAcpToolBatch(
         toolCallId: request.callId,
         status: 'pending',
         title: invocation.getDescription(),
-        content: buildPermissionRequestContent(details),
+        content: buildPermissionRequestContent(details, structuredQuestions),
         locations: invocation.toolLocations(),
         kind: host.toolCallEmitter.mapToolKind(tool.kind, request.name),
         rawInput: request.args,
@@ -436,8 +444,11 @@ export async function runAcpToolBatch(
           answers?: Record<string, string>;
           expectedPlanExecutionMode?: string;
         };
-        outcome = resolvePermissionOutcome(output, offeredOptions);
-        resolvedAnswers = output.answers;
+        ({ outcome, answers: resolvedAnswers } = resolvePermissionOutcome(
+          output,
+          offeredOptions,
+          details,
+        ));
         expectedPlanExecutionMode = output.expectedPlanExecutionMode;
         responseMeta = output._meta;
       }
@@ -457,7 +468,7 @@ export async function runAcpToolBatch(
           ? 'The host could not present plan-exit approval. Plan mode remains active; use the host mode selector or /plan exit to leave plan mode.'
           : `Permission request failed for "${request.name}": ${
               error instanceof Error ? error.message : String(error)
-            }`,
+            }${permissionFailureHint(error)}`,
         'error',
       );
       return;
@@ -501,6 +512,9 @@ export async function runAcpToolBatch(
     state.todoPlanApproval = todoPlanApproval;
     const payload: ToolConfirmationPayload = {
       answers: resolvedAnswers,
+      ...(request.name === CREATE_PROJECT_TOOL_NAME
+        ? { hostResult: responseMeta?.[DESKTOP_PROJECT_RESULT_META_KEY] }
+        : {}),
       ...(expectedPlanExecutionMode !== undefined
         ? { expectedPlanExecutionMode }
         : {}),
@@ -916,12 +930,7 @@ export async function runAcpToolBatch(
         results: kept,
       };
     }
-    if (
-      !signal.aborted ||
-      config.isEventBusAgentLoopEnabled?.('acp') !== true
-    ) {
-      await Promise.all(approvals);
-    }
+    if (!signal.aborted) await Promise.all(approvals);
     await emissions;
     const preserved = preservedQuestionCallIds([...results.values()]);
     for (const response of batch.responses ?? []) {
@@ -1015,8 +1024,8 @@ function emitDuplicate(
 
 /**
  * Start a model round on the shared agent loop for an ACP session, configuring
- * event-bus kernel opt-in, streaming read-only tool dispatch, and cancellation
- * settlement policy for local vs managed runtimes.
+ * streaming read-only tool dispatch and the cancellation settlement policy for
+ * local vs managed runtimes.
  */
 export function startAcpSharedLoopRound(options: {
   config: Config;
@@ -1033,7 +1042,6 @@ export function startAcpSharedLoopRound(options: {
     // Cancellation intent must settle before ACP decides whether an
     // interrupted question batch belongs in the durable transcript.
     deferRecording: options.config.getRestoreAskUserQuestion?.() === true,
-    useEventBus: options.config.isEventBusAgentLoopEnabled?.('acp') === true,
     streamingToolDispatch: !options.hasModToolHooks && isLocalEngine,
     // The next prompt waits for this one, so a cancelled batch's
     // tools must stop first; a Managed session waits for its Runtime.

@@ -17,7 +17,7 @@ export const SERVE_OAUTH_SETTING_SCHEMA = {
   requiresRestart: true,
   default: undefined as Record<string, unknown> | undefined,
   description:
-    'Built-in third-party OAuth (GitHub and standard OIDC) login for qwen serve. ' +
+    'Built-in third-party OAuth (GitHub, standard OIDC, and DingTalk) login for qwen serve. ' +
     'Honored from user, system, and system-defaults settings only — a workspace ' +
     'settings file must not enable OAuth, point at another issuer, or alter the ' +
     'identity allowlist. Can also be supplied via --oauth-config or ' +

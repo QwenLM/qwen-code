@@ -19,6 +19,7 @@ import { TRAJECTORY_FILTER_MESSAGES_ZH } from './trajectory/filter-messages.js';
 import { TRAJECTORY_WINDOW_MESSAGES_ZH } from './trajectory/window-messages.js';
 import { VOICE_MESSAGES_ZH } from './voice/messages.js';
 import { LIVE_MESSAGES_ZH } from './live/messages.js';
+import { SHELL_MODE_MESSAGES_ZH } from './components/composer/shell-mode-messages.js';
 import { MCP_APP_MESSAGES_ZH } from './mcp-app/messages.js';
 import { COLLAB_MESSAGES_ZH } from './components/workspace-agents/messages.js';
 import { SETTINGS_MESSAGES_ZH } from './settings/messages.js';
@@ -33,6 +34,8 @@ import { MANAGED_DELIVERABLES_MESSAGES_ZH } from './components/managed/managed-d
 import { ARCHIVED_SESSIONS_MESSAGES_ZH } from './components/sidebar/archived-sessions-messages.js';
 import { PR_ATTENTION_MESSAGES_ZH } from './components/sidebar/pr-attention-messages.js';
 import { SESSION_STACK_MESSAGES_ZH } from './components/sidebar/session-stack-lifecycle-messages.js';
+import { BACKGROUND_STATUS_MESSAGES_ZH } from './components/background-status-messages.js';
+import { REMOTE_ACCESS_APPROVAL_MESSAGES_ZH } from './components/remote-access-approval-messages.js';
 import { WORKSPACE_PAGINATION_MESSAGES_ZH } from './components/sidebar/workspace-pagination-messages.js';
 import { DAEMON_STATUS_CONTROLS_MESSAGES_ZH } from './components/dialogs/daemon-status-controls-messages.js';
 import { OAUTH_SESSION_MESSAGES_ZH } from './components/oauth-session-messages.js';
@@ -51,6 +54,7 @@ import { WORKSPACE_PRS_S1_MESSAGES_ZH } from './components/dialogs/workspace-prs
 import { WORKSPACE_PRS_S2_MESSAGES_ZH } from './components/dialogs/workspace-prs-s2-messages.js';
 import { WORKSPACE_PRS_S3_MESSAGES_ZH } from './components/dialogs/workspace-prs-s3-messages.js';
 import { WORKSPACE_PRS_S4_MESSAGES_ZH } from './components/dialogs/workspace-prs-s4-messages.js';
+import { PR_PANEL_MESSAGES_ZH } from './components/pr-panel/pr-panel-messages.js';
 import { WATCH_FLEET_MESSAGES_ZH } from './components/autofixPr/watch-fleet-messages.js';
 import { WATCH_FIX_CHECK_MESSAGES_ZH } from './components/watch-fix-check-messages.js';
 import { MANAGED_LOCAL_OPS_MESSAGES_ZH } from './components/managed/managed-local-ops-messages.js';
@@ -221,6 +225,12 @@ export const ZH: Messages = {
   'remoteAccess.http':
     'HTTP 未加密，请在可信网络使用；HTTPS 页面需要连接 HTTPS 入口。',
   'remoteAccess.encrypted': '该入口使用 HTTPS，客户端需信任其证书。',
+  'remoteAccess.certificateSubject': '主体',
+  'remoteAccess.certificateIssuer': '签发者',
+  'remoteAccess.certificateFingerprint': 'SHA-256 指纹',
+  'remoteAccess.certificateValidTo': '有效期至',
+  'remoteAccess.certificateTrust':
+    '私有 CA 证书需在浏览器所在机器信任签发根 CA（例如 mkcert 的 rootCA.pem），或直接打开一次该地址接受证书，或用受信任的 HTTPS 代理前置 daemon。',
   'remoteAccess.advanced': '高级连接设置',
   'remoteAccess.port': '端口（留空沿用当前服务器端口）',
   'remoteAccess.origins': '额外页面来源（每行一个）',
@@ -229,6 +239,11 @@ export const ZH: Messages = {
   'remoteAccess.apply': '应用来源',
   'remoteAccess.copied': '已复制。',
   'remoteAccess.copyFailed': '复制失败，请显示并选中内容后手动复制。',
+  'remoteAccess.rejectedOrigins': '被拒绝的页面来源',
+  'remoteAccess.rejectedOriginsHint':
+    '允许来源会应用新的来源白名单，现有远程连接将断开。',
+  'remoteAccess.rejectedOriginCount': (v) => `已拦截 ${v?.count ?? 0} 次`,
+  'remoteAccess.allowOrigin': '允许',
 
   'capacityChoice.persistenceUnconfirmed':
     '无法确认最后一轮被中断内容是否已保存。',
@@ -290,6 +305,7 @@ export const ZH: Messages = {
   'footnotes.next': '下一条引用',
   'footnotes.citations': (v) => `${v?.count ?? 0} 个引用`,
   'daemon.connection.paused': '无法连接服务，自动刷新已暂停，正在尝试恢复。',
+  'daemon.connection.offline': '当前网络已离线，恢复连接后将自动重连。',
   'daemon.connection.authRequired':
     '服务认证失败，请检查凭证；自动刷新已暂停。',
   'daemon.connection.unavailable': '无法连接服务。',
@@ -328,6 +344,7 @@ export const ZH: Messages = {
   'managed.more': '加载更多',
   'managed.titleSearch': '搜索会话标题',
   'managed.titleSearchPlaceholder': '按标题筛选…',
+  'managed.searchTruncated': '仅显示最先命中的结果，请输入更具体的关键词。',
   'managed.prompt': '向托管 Agent 发送消息',
   'managed.queue.title': '待发消息',
   'managed.queue.paused': '已暂停',
@@ -474,7 +491,7 @@ export const ZH: Messages = {
   'managed.permissionRules.description':
     '规则仅属于当前会话，空闲时可编辑。拒绝优先，显式询问始终需要人工确认，包括 YOLO 模式。',
   'managed.permissionRules.syntax':
-    '每行一条：Read、Bash(git status*)、WebFetch(domain:example.com) 或 mcp__server__tool。暂不支持路径规则；每类最多 32 条，合计 64 条。',
+    '每行一条：Read、Bash(git status*)、WebFetch(domain:example.com) 或 mcp__server__tool。暂不支持路径规则；允许最多 64 条，询问与拒绝各最多 32 条，合计 64 条。',
   'managed.permissionRules.allow': '允许',
   'managed.permissionRules.ask': '每次询问',
   'managed.permissionRules.deny': '拒绝',
@@ -881,6 +898,8 @@ export const ZH: Messages = {
   'toolName.list_sub_sessions': '列出子会话',
   'toolName.wait_sub_sessions': '等待子会话',
   'toolName.read_mcp_resource': '读取 MCP 资源',
+  'toolName.mcp_events': '查看 MCP 事件',
+  'toolName.subscribe_mcp_event': '订阅 MCP 事件',
   'toolName.artifact': '制品',
   'toolName.record_artifact': '记录制品',
   'toolName.record_source': '记录来源',
@@ -1832,6 +1851,9 @@ export const ZH: Messages = {
     '服务或代理拒绝了请求（HTTP 403），请检查访问规则、Host 策略和允许的页面来源。',
   'daemon.connection.mixedContent':
     '当前 HTTPS 页面无法连接远端 HTTP 服务，请使用远端服务的 HTTPS 地址。',
+  'daemon.connection.copyOrigin': '复制页面来源',
+  'daemon.connection.copyOriginCopied': '已复制',
+  'daemon.connection.copyOriginFailed': '复制失败，请手动复制。',
   'daemon.connection.setup': '远程连接如何配置',
   'daemon.connection.pageOrigin': '当前页面来源',
   'daemon.connection.setupCommand':
@@ -2630,6 +2652,25 @@ export const ZH: Messages = {
     '实时页面：从历史消息打开链接，也会显示当前内容，不是当时保存的版本。',
   'webPreview.invalidUrl':
     '请使用独立开发服务器的 HTTP/HTTPS 地址，主机名或 IPv4 均可，且不含登录凭据。不能预览 Web Shell 或 daemon 地址。',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : ({
+        'webPreview.inspect': '点选元素',
+        'webPreview.inspectHint':
+          '点击预览中的任意元素，将其选择器和 HTML 带入对话',
+        'webPreview.inspectLoopbackOnly':
+          '点选元素仅支持本地回环开发服务器（localhost / 127.0.0.1）',
+        'webPreview.inspectActive':
+          '点选模式已开启——点击元素即可带入对话（Shift+点击可连续选择，Esc 退出）。',
+        'webPreview.diagnostics': '控制台',
+        'webPreview.diagnosticsHint': '捕获此预览页面的控制台错误与运行时异常',
+        'webPreview.diagnosticsEmpty': '暂未捕获到控制台警告或运行时错误。',
+        'webPreview.sendDiagnostics': '发送到对话',
+        'webPreview.clearDiagnostics': '清空诊断日志',
+        'webPreview.bridgeFailed': '无法启动本地预览审查桥接。',
+        'webPreview.stopCapture': '停止捕获',
+        'webPreview.stopCaptureHint': '撤销审查桥接会话，恢复直连预览',
+      } satisfies Messages)),
   'terminal.title': '终端',
   'terminal.open': '打开终端',
   'terminal.notice.exited': (v) => `进程已退出，退出码 ${v?.exitCode ?? '?'}`,
@@ -2980,6 +3021,10 @@ export const ZH: Messages = {
   'sidebar.untitledSession': '未命名会话',
   'user.sentFrom': (v) => `来自 ${v?.workspace ?? ''} · ${v?.session ?? ''}`,
   'user.sentTo': (v) => `发给 ${v?.workspace ?? ''} · ${v?.session ?? ''}`,
+  'user.sentFromParent': (v) => `父会话 · ${v?.session ?? ''}`,
+  'user.sentFromParentWorkspace': (v) =>
+    `父会话 · ${v?.workspace ?? ''} · ${v?.session ?? ''}`,
+  'user.sentFromByPerson': '真人转发',
   'sidebar.projectFallback': '工作区',
   'sidebar.sessionsOverview': '会话总览',
   'sidebar.splitView': '分屏',
@@ -3103,6 +3148,8 @@ export const ZH: Messages = {
   'sidebar.sessionPr': (v) => `合并请求 #${v?.number ?? ''}`,
   'sidebar.sessionPrMultiple': (v) =>
     `合并请求 #${v?.number ?? ''}（共 ${v?.count ?? 0} 个）`,
+  'sidebar.sessionPrOpenExternal': (v) =>
+    `在 GitHub 上打开拉取请求 #${v?.number ?? ''}`,
   'sidebar.sessionGoal': (v) =>
     `目标：${v?.status ?? ''} — ${v?.objective ?? ''}`,
   'sidebar.sessionPrStateMerged': '已合入',
@@ -3175,6 +3222,12 @@ export const ZH: Messages = {
   'queue.cleared': '队列已清空。',
   'queue.deleteTip': '移出队列',
   'queue.editTip': '移出队列并将内容放回输入框',
+  'queue.shellEdit': '编辑 Shell 命令',
+  'queue.shellEditTip': '移出队列并填回输入框',
+  'queue.shellDelete': '移除 Shell 命令',
+  'queue.shellDeleteTip': '移除这条排队中的 Shell 命令',
+  'shellHistory.quickLabel': '最近的 Shell 命令',
+  'shellHistory.quickHint': '点击填回输入框以编辑',
   'queue.submitting': '提交中...',
   'queue.midTurnQueued': '排队中...',
   'queue.serverQueued': '服务器排队中...',
@@ -3889,6 +3942,7 @@ export const ZH: Messages = {
   'mcp.restartEntries': (v) =>
     `已重启 ${v?.['name'] ?? ''} 的 ${v?.restarted ?? 0}/${v?.total ?? 0} 个条目${v?.failedReasons ? `（失败：${v.failedReasons}）` : ''}`,
   'mcp.source': '来源',
+  'mcp.source.bundled': '内置',
   'mcp.source.extension': '扩展',
   'mcp.source.project': '项目 MCP（.mcp.json）',
   'mcp.source.workspace': '工作区设置',
@@ -3901,6 +3955,7 @@ export const ZH: Messages = {
   'mcp.status.needsApproval': '待审批',
   'mcp.status.rejected': '已拒绝',
   'mcp.status.connected': '已连接',
+  'mcp.status.standby': '待命',
   'mcp.status.connecting': '连接中',
   'mcp.status.disconnected': '未连接',
   'mcp.status.disconnectedTitle': '已断开',
@@ -4133,6 +4188,14 @@ export const ZH: Messages = {
   'model.pin': '收藏模型',
   'model.unpin': '取消收藏',
   'model.section': '模型',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'model.alias': '本地别名',
+        'model.samples': '样本不足',
+        'model.success': '成功率',
+        'model.ttft': (v) => `平均首 token ${v?.['ms']} 毫秒`,
+      }),
   'model.search': '搜索模型',
   'reasoning.options': '选项',
   'reasoning.thinking': '深度思考',
@@ -4152,6 +4215,18 @@ export const ZH: Messages = {
   'auth.purpose.chat': '对话',
   'auth.purpose.chatHint':
     '将此提供商用于对话。配置包含当前模型时会保留当前选择。',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'auth.purpose.video': '视频生成',
+        'auth.purpose.videoHint': '选择此 HTTPS 端点支持的视频生成协议。',
+        'auth.videoProtocol': '视频协议',
+        'auth.videoBaseUrl.dashscope-video':
+          '填写 API 基础地址，例如 https://example.com/api/v1。系统会自动拼接视频生成路径（video-synthesis）。',
+        'auth.videoBaseUrl.openai-videos':
+          '填写 API 基础地址，例如 https://example.com/v1，无需填写末尾的 /videos。',
+        'model.setVideo': '设置视频生成模型',
+      }),
   'auth.purpose.image': '生图',
   'auth.purpose.voice': '语音转写',
   'auth.purpose.realtime': '实时语音',
@@ -4531,37 +4606,6 @@ export const ZH: Messages = {
   },
   'stream.tokensEstimate':
     '估算的输出 token，按流式字符折算，含工具参数与子代理用量。',
-  'waitingGame.title': 'Juust Relax',
-  'waitingGame.activityTitle': '问答热度',
-  'waitingGame.usageTitle': 'Token 消耗',
-  'waitingGame.openActivity': '打开任务热度',
-  'waitingGame.startGame': '随机开始游戏',
-  'waitingGame.backToHeatmap': '返回热力图',
-  'waitingGame.heatmap': '热力图',
-  'waitingGame.tokens': '消耗',
-  'waitingGame.heatmapTooltip': (v) =>
-    `${v?.time ?? ''} · ${v?.count ?? 0} 条问答`,
-  'waitingGame.jumpToMessage': '点击定位',
-  'waitingGame.tokenTotal': '总 Token',
-  'waitingGame.tokenInput': '输入',
-  'waitingGame.tokenOutput': '输出',
-  'waitingGame.tokenCached': '缓存',
-  'waitingGame.tokenContext': '上下文',
-  'waitingGame.tokenEmpty': '暂无 Token 数据',
-  'waitingGame.snakeControls': '方向键 / WASD 转向 · 空格暂停 · Esc 收起',
-  'waitingGame.collapse': '收起',
-  'waitingGame.region': '等待小游戏',
-  'waitingGame.score': (v) => `得分 ${v?.score ?? 0}`,
-  'waitingGame.best': (v) => `最高 ${v?.score ?? 0}`,
-  'waitingGame.controls':
-    '↑↓ 移动 · → 加速 · ← 旋转 · 空格 暂停/继续 · 满列消除 +50',
-  'waitingGame.paused': '已暂停',
-  'waitingGame.pausedHint': '按空格继续',
-  'waitingGame.gameOver': '游戏结束',
-  'waitingGame.restart': '再来一局',
-  'waitingGame.cleared': (v) => `消除 ${v?.count ?? 0} 列 · +${v?.score ?? 0}`,
-  'waitingGame.mute': '关闭游戏音效',
-  'waitingGame.unmute': '开启游戏音效',
   'stream.tokens': (v) => `${v?.count ?? 0} tok`,
   'theme.current': (v) => `当前：${v?.theme ?? ''}`,
   'theme.auto': '自动',
@@ -4786,6 +4830,7 @@ export const ZH: Messages = {
   'tasks.paused': '已暂停',
   'tasks.kind.shell': 'Shell',
   'tasks.kind.monitor': '监控',
+  'tasks.kind.mcpEvents': 'MCP 事件',
   'tasks.kind.workflow': '工作流',
   'workflow.graph.waiting': '等待第一个 Agent 调度…',
   'workflow.graph.notRecorded': '这次运行没有保存执行图。',
@@ -4985,6 +5030,59 @@ export const ZH: Messages = {
       ? `正在执行 ${v?.count ?? 0} 个工具：${v?.name ?? '工具'}`
       : `正在执行 ${v?.name ?? '工具'}`,
   'toolGroup.runningPrefix': '正在执行',
+  'toolSummary.explicitFailed': (v) => {
+    const action = String(v?.action ?? '操作');
+    return action.endsWith('失败') ? action : `${action}失败`;
+  },
+  'toolSummary.explicitCancelled': (v) => `已取消${v?.action ?? '操作'}`,
+  'toolSummary.mcp.running': (v) => `正在调用 ${v?.tool ?? '工具'}`,
+  'toolSummary.mcp.completed': (v) => `已调用 ${v?.tool ?? '工具'}`,
+  'toolSummary.mcp.failed': (v) => `调用 ${v?.tool ?? '工具'} 失败`,
+  'toolSummary.mcp.cancelled': (v) => `已取消调用 ${v?.tool ?? '工具'}`,
+  'toolSummary.browser.open.running': (v) =>
+    v?.target ? `正在打开 ${v.target}` : '正在打开页面',
+  'toolSummary.browser.open.completed': (v) =>
+    v?.target ? `已打开 ${v.target}` : '已打开页面',
+  'toolSummary.browser.open.failed': (v) =>
+    v?.target ? `打开 ${v.target} 失败` : '打开页面失败',
+  'toolSummary.browser.open.cancelled': (v) =>
+    v?.target ? `已取消打开 ${v.target}` : '已取消打开页面',
+  'toolSummary.browser.script.running': '正在执行页面脚本',
+  'toolSummary.browser.script.completed': '已执行页面脚本',
+  'toolSummary.browser.script.failed': '执行页面脚本失败',
+  'toolSummary.browser.script.cancelled': '已取消执行页面脚本',
+  'toolSummary.browser.click.running': '正在点击页面元素',
+  'toolSummary.browser.click.completed': '已点击页面元素',
+  'toolSummary.browser.click.failed': '点击页面元素失败',
+  'toolSummary.browser.click.cancelled': '已取消点击页面元素',
+  'toolSummary.browser.fill.running': '正在填写页面内容',
+  'toolSummary.browser.fill.completed': '已填写页面内容',
+  'toolSummary.browser.fill.failed': '填写页面内容失败',
+  'toolSummary.browser.fill.cancelled': '已取消填写页面内容',
+  'toolSummary.browser.screenshot.running': '正在截取页面画面',
+  'toolSummary.browser.screenshot.completed': '已截取页面画面',
+  'toolSummary.browser.screenshot.failed': '截取页面画面失败',
+  'toolSummary.browser.screenshot.cancelled': '已取消截取页面画面',
+  'toolSummary.browser.snapshot.running': '正在获取页面快照',
+  'toolSummary.browser.snapshot.completed': '已获取页面快照',
+  'toolSummary.browser.snapshot.failed': '获取页面快照失败',
+  'toolSummary.browser.snapshot.cancelled': '已取消获取页面快照',
+  'toolSummary.browser.wait.running': '正在等待页面响应',
+  'toolSummary.browser.wait.completed': '已完成页面等待',
+  'toolSummary.browser.wait.failed': '等待页面响应失败',
+  'toolSummary.browser.wait.cancelled': '已取消等待页面响应',
+  'toolSummary.browser.close.running': '正在关闭页面',
+  'toolSummary.browser.close.completed': '已关闭页面',
+  'toolSummary.browser.close.failed': '关闭页面失败',
+  'toolSummary.browser.close.cancelled': '已取消关闭页面',
+  'toolSummary.browser.listPages.running': '正在查看页面列表',
+  'toolSummary.browser.listPages.completed': '已查看页面列表',
+  'toolSummary.browser.listPages.failed': '查看页面列表失败',
+  'toolSummary.browser.listPages.cancelled': '已取消查看页面列表',
+  'toolSummary.browser.selectPage.running': '正在切换页面',
+  'toolSummary.browser.selectPage.completed': '已切换页面',
+  'toolSummary.browser.selectPage.failed': '切换页面失败',
+  'toolSummary.browser.selectPage.cancelled': '已取消切换页面',
   'thinking.expand': '展开思考',
   'thinking.collapse': '收起思考',
   'thinking.running': (v) => `正在思考${v?.duration ? ` ${v.duration}` : ''}`,
@@ -5732,6 +5830,7 @@ export const ZH: Messages = {
   ...READ_ALOUD_MESSAGES_ZH,
   ...MCP_APP_MESSAGES_ZH,
   ...VOICE_MESSAGES_ZH,
+  ...SHELL_MODE_MESSAGES_ZH,
   ...LIVE_MESSAGES_ZH,
   ...COLLAB_MESSAGES_ZH,
   ...SETTINGS_MESSAGES_ZH,
@@ -5750,6 +5849,12 @@ export const ZH: Messages = {
   ...ARCHIVED_SESSIONS_MESSAGES_ZH,
   ...PR_ATTENTION_MESSAGES_ZH,
   ...SESSION_STACK_MESSAGES_ZH,
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : BACKGROUND_STATUS_MESSAGES_ZH),
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : REMOTE_ACCESS_APPROVAL_MESSAGES_ZH),
   ...WORKSPACE_PAGINATION_MESSAGES_ZH,
   ...DAEMON_STATUS_CONTROLS_MESSAGES_ZH,
   ...OAUTH_SESSION_MESSAGES_ZH,
@@ -5768,6 +5873,7 @@ export const ZH: Messages = {
   ...WORKSPACE_PRS_S2_MESSAGES_ZH,
   ...WORKSPACE_PRS_S3_MESSAGES_ZH,
   ...WORKSPACE_PRS_S4_MESSAGES_ZH,
+  ...PR_PANEL_MESSAGES_ZH,
   ...WATCH_FLEET_MESSAGES_ZH,
   ...WATCH_FIX_CHECK_MESSAGES_ZH,
   ...MANAGED_LOCAL_OPS_MESSAGES_ZH,

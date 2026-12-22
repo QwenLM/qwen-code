@@ -56,6 +56,7 @@ import { WorkspaceSessionsSkeleton } from './WorkspaceSessionsSkeleton';
 import { shouldShowWorkspaceSessionsSkeleton } from './sidebar-workspace-priority';
 import { sessionSortStamp, type SessionSort } from './SessionSortMenu';
 import { orderSessionFamilies } from './session-family-time';
+import { useSidebarOrderFreeze } from './use-sidebar-order-freeze';
 import { SessionGroupSection } from './SessionGroupSection';
 import { SessionDetailsTooltip } from './SessionDetailsTooltip';
 import {
@@ -188,6 +189,10 @@ interface WorkspaceSectionProps {
   expanded?: boolean;
   expansionRequest?: { expanded: boolean };
   temporarilyCollapsed?: boolean;
+  sessionDropProps?: Pick<
+    HTMLAttributes<HTMLDivElement>,
+    'onDragOver' | 'onDragLeave' | 'onDrop'
+  >;
   dragHandleProps?: Pick<
     HTMLAttributes<HTMLButtonElement>,
     'draggable' | 'onDragStart' | 'onDragEnd'
@@ -363,6 +368,7 @@ export function WorkspaceSection({
   expanded: controlledExpanded,
   expansionRequest,
   temporarilyCollapsed = false,
+  sessionDropProps,
   dragHandleProps,
   autoExpandKey,
   forceAutoExpand = false,
@@ -961,7 +967,7 @@ export function WorkspaceSection({
         .map((session) => mapSession?.(session) ?? session),
     [mapSession, sessions],
   );
-  const searchedSessions = useMemo(() => {
+  const rawSearchedSessions = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
     if (!query) return orderSessionFamilies(scopedSessions, sortBy);
     const localMatches = scopedSessions.filter((session) => {
@@ -993,6 +999,11 @@ export function WorkspaceSection({
     sourceType,
     sortBy,
   ]);
+  const { orderedSessions: searchedSessions, anchorRef: sessionListRef } =
+    useSidebarOrderFreeze(rawSearchedSessions, {
+      resetKey: `${workspace.cwd}\0${sourceType ?? ''}\0${sortBy ?? ''}\0${reloadToken}`,
+      disabled: searchActive || sortBy === 'createdAt' || !renderSessions,
+    });
   const stackPageSessions = useMemo(() => {
     const ids = new Set(scopedSessions.map((session) => session.sessionId));
     const extras = searchedSessions.filter(
@@ -1584,6 +1595,7 @@ export function WorkspaceSection({
       renderHeader={renderHeader ?? renderDefaultHeader}
       headerActions={headerActionsNode}
       headerRowProps={{
+        ...sessionDropProps,
         className: [
           isTouchActions && styles.headerRowTouch,
           renderSessions && headerSticky && styles.stickyHeader,
@@ -1615,6 +1627,7 @@ export function WorkspaceSection({
       wrapHeader={wrapHeader}
       renderBody={renderSessions}
       bodyHidden={temporarilyCollapsed}
+      listRef={sessionListRef}
       listScope={
         searchActive || temporarilyCollapsed ? null : `${sourceType}:${sortBy}`
       }
