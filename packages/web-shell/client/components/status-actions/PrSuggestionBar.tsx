@@ -9,9 +9,14 @@ import {
   ClockIcon,
   EyeIcon,
   GitPullRequestIcon,
+  LoaderCircleIcon,
   XIcon,
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
+import {
+  WEB_SHELL_LANGUAGES,
+  type WebShellLanguage,
+} from '../../i18n-language';
 import type { PrSuggestionKind } from '../../utils/pr-suggestions';
 import { cn } from '../../lib/utils';
 import { Button } from '../ui/button';
@@ -21,7 +26,12 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from '../ui/dropdown-menu';
-import type { PrMessages } from './pr-messages';
+import {
+  formatPrConflictBarSummary,
+  prConflictResolvingLabel,
+  type PrConflictBarSummary,
+} from './pr-conflict-bar-state';
+import { prMessages, type PrMessages } from './pr-messages';
 
 export interface PrSuggestionBarAction {
   readonly kind: PrSuggestionKind;
@@ -36,6 +46,9 @@ export interface PrSuggestionBarProps {
   readonly stale: boolean;
   readonly disabled?: boolean;
   readonly text: PrMessages;
+  readonly language?: WebShellLanguage;
+  readonly conflictSummary?: PrConflictBarSummary;
+  readonly resolvingConflict?: boolean;
   readonly actions: readonly PrSuggestionBarAction[];
   readonly onFill: (action: PrSuggestionBarAction) => boolean;
   readonly onInspect?: (button: HTMLButtonElement) => void;
@@ -47,12 +60,24 @@ export interface PrSuggestionBarProps {
   readonly onDismiss: () => void;
 }
 
+function inferLanguageFromMessages(
+  text: PrMessages,
+): WebShellLanguage | undefined {
+  for (const candidate of WEB_SHELL_LANGUAGES) {
+    if (prMessages[candidate] === text) return candidate;
+  }
+  return undefined;
+}
+
 export function PrSuggestionBar({
   prNumber,
   reasonSummary,
   stale,
   disabled = false,
   text,
+  language,
+  conflictSummary,
+  resolvingConflict = false,
   actions,
   onFill,
   onInspect,
@@ -80,6 +105,13 @@ export function PrSuggestionBar({
     setLocalWatchError(null);
   }, [prNumber, reasonSummary]);
 
+  const effectiveLanguage = language ?? inferLanguageFromMessages(text) ?? 'en';
+  const formattedConflictSummary = formatPrConflictBarSummary(
+    conflictSummary,
+    effectiveLanguage,
+  );
+  const resolvingLabel = prConflictResolvingLabel(effectiveLanguage);
+
   const analyzeAction = actions.find((action) => action.kind === 'analyze');
   const deepAction = actions.find((action) => action.kind === 'deep');
   const primaryAction = actions.find(
@@ -87,6 +119,7 @@ export function PrSuggestionBar({
   );
 
   const isSplitFix = Boolean(primaryAction && deepAction);
+  const primaryActionDisabled = disabled || resolvingConflict;
   const isWatchBusy = watchBusy || startingWatch;
   const isWatchUnavailable = Boolean(watchDisabledReason);
   const watchDisabled = disabled || isWatchBusy || isWatchUnavailable;
@@ -99,6 +132,12 @@ export function PrSuggestionBar({
     : isWatchBusy
       ? text.bar.startingWatch
       : `PR #${prNumber}: ${effectiveWatchLabel}`;
+
+  const handleFillAction = (action: PrSuggestionBarAction) => {
+    if (disabled) return;
+    if (resolvingConflict && action.kind !== 'analyze') return;
+    onFill(action);
+  };
 
   const handleWatch = () => {
     if (!onWatch || watchDisabled || startingWatchRef.current) return;
@@ -119,9 +158,12 @@ export function PrSuggestionBar({
       });
   };
 
+  const fullSummary = formattedConflictSummary
+    ? `${reasonSummary} · ${formattedConflictSummary}`
+    : reasonSummary;
   const summaryTitle = stale
-    ? `${reasonSummary} · ${text.bar.staleHint}`
-    : `${reasonSummary} · ${text.bar.inspectPr}`;
+    ? `${fullSummary} · ${text.bar.staleHint}`
+    : `${fullSummary} · ${text.bar.inspectPr}`;
 
   const summaryContent = (
     <>
@@ -141,19 +183,68 @@ export function PrSuggestionBar({
       <span data-web-shell-pr-suggestion-reason="" className="min-w-0 truncate">
         {reasonSummary}
       </span>
+      {formattedConflictSummary && (
+        <>
+          <span aria-hidden="true" className="shrink-0 opacity-50">
+            ·
+          </span>
+          <span
+            data-web-shell-pr-suggestion-conflict-summary=""
+            className="min-w-0 truncate tabular-nums text-muted-foreground/85"
+          >
+            {formattedConflictSummary}
+          </span>
+        </>
+      )}
+      {resolvingConflict && !primaryAction && (
+        <>
+          <span aria-hidden="true" className="shrink-0 opacity-50">
+            ·
+          </span>
+          <span
+            role="status"
+            data-web-shell-pr-suggestion-resolving=""
+            className="inline-flex shrink-0 items-center gap-1 text-muted-foreground"
+          >
+            <LoaderCircleIcon
+              className="size-3 shrink-0 animate-spin"
+              aria-hidden="true"
+            />
+            <span>{resolvingLabel}</span>
+          </span>
+        </>
+      )}
       {stale && (
         <ClockIcon className="size-3 shrink-0 opacity-65" aria-hidden="true" />
       )}
     </>
   );
 
+  const primaryButtonLabel = resolvingConflict
+    ? resolvingLabel
+    : primaryAction?.label;
+
+  const primaryButtonContent = resolvingConflict ? (
+    <>
+      <LoaderCircleIcon
+        className="size-3 shrink-0 animate-spin"
+        aria-hidden="true"
+      />
+      <span>{resolvingLabel}</span>
+    </>
+  ) : (
+    primaryAction?.shortLabel
+  );
+
   return (
     <div
       role="group"
-      aria-label={`PR #${prNumber}: ${reasonSummary}`}
+      aria-label={`PR #${prNumber}: ${fullSummary}`}
+      aria-busy={resolvingConflict ? 'true' : undefined}
       data-web-shell-pr-suggestion-bar=""
       data-pr-number={prNumber}
       data-stale={stale ? 'true' : undefined}
+      data-resolving-conflict={resolvingConflict ? 'true' : undefined}
       className={cn(
         'mb-1.5 flex min-w-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 rounded-lg border border-border/70 bg-muted/35 px-2.5 py-1 text-xs text-muted-foreground transition-colors',
         stale && 'border-dashed opacity-85',
@@ -164,7 +255,7 @@ export function PrSuggestionBar({
           type="button"
           data-web-shell-pr-suggestion-summary=""
           className="flex min-w-[min(100%,11rem)] flex-1 cursor-pointer items-center gap-1.5 overflow-hidden rounded-md border-0 bg-transparent px-0.5 py-0.5 text-start text-xs text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 pointer-coarse:min-h-[44px]"
-          aria-label={`PR #${prNumber}: ${reasonSummary} — ${text.bar.inspectPr}`}
+          aria-label={`PR #${prNumber}: ${fullSummary} — ${text.bar.inspectPr}`}
           title={summaryTitle}
           onMouseDown={(event) => event.preventDefault()}
           onClick={(event) => {
@@ -177,7 +268,7 @@ export function PrSuggestionBar({
       ) : (
         <div
           data-web-shell-pr-suggestion-summary=""
-          title={stale ? text.bar.staleHint : reasonSummary}
+          title={stale ? text.bar.staleHint : fullSummary}
           className="flex min-w-[min(100%,11rem)] flex-1 items-center gap-1.5 overflow-hidden py-0.5"
         >
           {summaryContent}
@@ -198,7 +289,7 @@ export function PrSuggestionBar({
             onMouseDown={(event) => event.preventDefault()}
             onClick={(event) => {
               event.stopPropagation();
-              onFill(analyzeAction);
+              handleFillAction(analyzeAction);
             }}
           >
             {analyzeAction.shortLabel}
@@ -211,18 +302,21 @@ export function PrSuggestionBar({
               type="button"
               variant="outline"
               size="xs"
-              disabled={disabled}
-              title={primaryAction.label}
-              aria-label={`PR #${prNumber}: ${primaryAction.label}`}
+              disabled={primaryActionDisabled}
+              title={primaryButtonLabel}
+              aria-label={`PR #${prNumber}: ${primaryButtonLabel}`}
               data-web-shell-pr-suggestion-action={primaryAction.kind}
+              data-web-shell-pr-suggestion-resolving={
+                resolvingConflict ? '' : undefined
+              }
               className="rounded-e-none border-e-0 font-medium text-foreground pointer-coarse:min-h-[44px]"
               onMouseDown={(event) => event.preventDefault()}
               onClick={(event) => {
                 event.stopPropagation();
-                onFill(primaryAction);
+                handleFillAction(primaryAction);
               }}
             >
-              {primaryAction.shortLabel}
+              {primaryButtonContent}
             </Button>
             <DropdownMenu modal={false}>
               <DropdownMenuTrigger asChild>
@@ -230,7 +324,7 @@ export function PrSuggestionBar({
                   type="button"
                   variant="outline"
                   size="icon-xs"
-                  disabled={disabled}
+                  disabled={primaryActionDisabled}
                   title={text.bar.moreOptions}
                   aria-label={text.bar.moreOptions}
                   data-web-shell-pr-suggestion-more=""
@@ -248,7 +342,7 @@ export function PrSuggestionBar({
                   if (pending) {
                     pendingMenuActionRef.current = null;
                     event.preventDefault();
-                    onFill(pending);
+                    handleFillAction(pending);
                   }
                 }}
               >
@@ -276,18 +370,21 @@ export function PrSuggestionBar({
             type="button"
             variant="outline"
             size="xs"
-            disabled={disabled}
-            title={primaryAction.label}
-            aria-label={`PR #${prNumber}: ${primaryAction.label}`}
+            disabled={primaryActionDisabled}
+            title={primaryButtonLabel}
+            aria-label={`PR #${prNumber}: ${primaryButtonLabel}`}
             data-web-shell-pr-suggestion-action={primaryAction.kind}
+            data-web-shell-pr-suggestion-resolving={
+              resolvingConflict ? '' : undefined
+            }
             className="font-medium text-foreground pointer-coarse:min-h-[44px]"
             onMouseDown={(event) => event.preventDefault()}
             onClick={(event) => {
               event.stopPropagation();
-              onFill(primaryAction);
+              handleFillAction(primaryAction);
             }}
           >
-            {primaryAction.shortLabel}
+            {primaryButtonContent}
           </Button>
         ) : null}
 
