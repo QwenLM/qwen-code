@@ -592,18 +592,23 @@ function stageTargetVendorBinaries(root, runtimeLibDir, runtimeTarget) {
   );
   const declaredTools = declaresPlatforms
     ? sourceReleaseModule.NATIVE_PLATFORM_SPECS.find(
-        (entry) => entry.id === runtimeTarget,
+        (entry) => entry?.id === runtimeTarget,
       )?.requiredTools
     : undefined;
-  // Every desktop target ships at least one vendored tool, so an empty list is
-  // contradictory data rather than a declaration that nothing is required.
+  // Every desktop target ships at least one tool this script stages, so an
+  // empty list — or one naming only tools it does not know — is contradictory
+  // data rather than a usable declaration.
   const hasExplicitDeclaration =
-    Array.isArray(declaredTools) && declaredTools.length > 0;
+    Array.isArray(declaredTools) &&
+    VENDOR_TOOLS.some(({ tool }) => declaredTools.includes(tool));
   // Early releases (e.g. v0.29.4) load release-packages.mjs without exporting
   // NATIVE_PLATFORM_SPECS at all; their tool set is the pre-S3 table pinned
-  // here. A present but malformed export is a broken matrix, not an early one.
+  // here. Every such release still exports other symbols, so a module with no
+  // exports at all is truncated data, and a malformed export is a broken
+  // matrix — neither is an early release.
   const earlyRelease =
     sourceReleaseModule !== null &&
+    Object.keys(sourceReleaseModule).length > 0 &&
     !Object.hasOwn(sourceReleaseModule, 'NATIVE_PLATFORM_SPECS');
   // A matrix that is present but yields no usable declaration for this target —
   // an unloadable module, a non-array export, or an entry without a usable
