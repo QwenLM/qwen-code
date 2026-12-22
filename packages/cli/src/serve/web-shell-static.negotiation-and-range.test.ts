@@ -250,46 +250,101 @@ describe('web-shell-static RFC 9110 negotiation, bare /assets redirect, and Rang
     }
   });
 
-  it('restores full-body compression negotiation on managed HTML when If-Range ignores Range, even with identity;q=0', async () => {
+  it('restores full-body compression negotiation on static and managed HTML when If-Range ignores Range, even with identity;q=0', async () => {
     const expectedManaged = htmlText.replace(
       /<\/head>/iu,
       '<meta name="qwen-managed-app" content="true"></head>',
     );
 
-    const brRes = await rawHttpRequest(managedApp, 'GET', '/', {
-      'Accept-Encoding': 'br, identity;q=0',
-      Range: 'bytes=1-5',
-      'If-Range': '"old-version"',
-    });
-    expect(brRes.status).toBe(200);
-    expect(brRes.headers['content-encoding']).toBe('br');
-    expect(brRes.headers['content-length']).toBe(String(brRes.body.byteLength));
-    expect(brotliDecompressSync(brRes.body).toString('utf8')).toBe(
-      expectedManaged,
-    );
+    for (const [label, targetApp, expectedBody] of [
+      ['static', app, htmlText],
+      ['managed', managedApp, expectedManaged],
+    ] as const) {
+      const brRes = await rawHttpRequest(targetApp, 'GET', '/', {
+        'Accept-Encoding': 'br, identity;q=0',
+        Range: 'bytes=1-5',
+        'If-Range': '"old-version"',
+      });
+      expect({
+        label,
+        status: brRes.status,
+        ce: brRes.headers['content-encoding'],
+        body: brotliDecompressSync(brRes.body).toString('utf8'),
+      }).toEqual({
+        label,
+        status: 200,
+        ce: 'br',
+        body: expectedBody,
+      });
 
-    const gzRes = await rawHttpRequest(managedApp, 'GET', '/', {
-      'Accept-Encoding': 'gzip, identity;q=0',
-      Range: 'bytes=1-5',
-      'If-Range': '"old-version"',
-    });
-    expect(gzRes.status).toBe(200);
-    expect(gzRes.headers['content-encoding']).toBe('gzip');
-    expect(gzRes.headers['content-length']).toBe(String(gzRes.body.byteLength));
-    expect(gunzipSync(gzRes.body).toString('utf8')).toBe(expectedManaged);
+      const gzRes = await rawHttpRequest(targetApp, 'GET', '/', {
+        'Accept-Encoding': 'gzip, identity;q=0',
+        Range: 'bytes=1-5',
+        'If-Range': '"old-version"',
+      });
+      expect({
+        label,
+        status: gzRes.status,
+        ce: gzRes.headers['content-encoding'],
+        body: gunzipSync(gzRes.body).toString('utf8'),
+      }).toEqual({
+        label,
+        status: 200,
+        ce: 'gzip',
+        body: expectedBody,
+      });
 
-    // Without If-Range, applying Range requires identity and must still 406.
-    const rangeBr406 = await rawHttpRequest(managedApp, 'GET', '/', {
-      'Accept-Encoding': 'br, identity;q=0',
-      Range: 'bytes=1-5',
-    });
-    expect(rangeBr406.status).toBe(406);
+      // Without If-Range, applying Range requires identity and must still 406.
+      const rangeBr406 = await rawHttpRequest(targetApp, 'GET', '/', {
+        'Accept-Encoding': 'br, identity;q=0',
+        Range: 'bytes=1-5',
+      });
+      expect({ label, status: rangeBr406.status }).toEqual({
+        label,
+        status: 406,
+      });
 
-    const rangeGz406 = await rawHttpRequest(managedApp, 'GET', '/', {
-      'Accept-Encoding': 'gzip, identity;q=0',
-      Range: 'bytes=1-5',
+      const rangeGz406 = await rawHttpRequest(targetApp, 'GET', '/', {
+        'Accept-Encoding': 'gzip, identity;q=0',
+        Range: 'bytes=1-5',
+      });
+      expect({ label, status: rangeGz406.status }).toEqual({
+        label,
+        status: 406,
+      });
+    }
+  });
+
+  it('fails closed on empty and malformed If-Range values instead of letting send slice a range', async () => {
+    const full = await rawHttpRequest(app, 'GET', '/assets/index-abc12345.js', {
+      'Accept-Encoding': 'identity',
     });
-    expect(rangeGz406.status).toBe(406);
+    const expectedAsset = 'export const answer = 42;\n'.repeat(20);
+    const etag = String(full.headers['etag']);
+
+    for (const malformed of ['', `xW/${etag}`, 'not-a-validator']) {
+      const res = await rawHttpRequest(
+        app,
+        'GET',
+        '/assets/index-abc12345.js',
+        {
+          'Accept-Encoding': 'identity',
+          Range: 'bytes=0-5',
+          'If-Range': malformed,
+        },
+      );
+      expect({
+        malformed,
+        status: res.status,
+        contentRange: res.headers['content-range'],
+        body: res.body.toString('utf8'),
+      }).toEqual({
+        malformed,
+        status: 200,
+        contentRange: undefined,
+        body: expectedAsset,
+      });
+    }
   });
 
   it('preserves 4xx protocol errors from send on /assets (416 Range, 412 If-Match)', async () => {

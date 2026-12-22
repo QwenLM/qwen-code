@@ -252,11 +252,6 @@ interface NegotiatedStaticFileOptions {
   onSendError: (err: SendFileError) => void;
 }
 
-function hasWeakIfRangeHeader(header: string | string[] | undefined): boolean {
-  const raw = Array.isArray(header) ? header[0] : header;
-  return typeof raw === 'string' && /^\s*W\//u.test(raw);
-}
-
 async function sendNegotiatedStaticFile(
   req: Request,
   res: Response,
@@ -312,14 +307,13 @@ async function sendNegotiatedStaticFile(
 
   if (res.headersSent || res.writableEnded) return;
   const negotiation = negotiateStaticEncoding(req.headers['accept-encoding']);
-  // RFC 9110 §13.1.5 requires strong comparison for If-Range; Express `send`
-  // matches weak ETags via substring lookup, so disable Range processing when
-  // the request supplies a weak If-Range validator.
-  const ignoreWeakIfRange =
-    req.headers.range !== undefined &&
-    hasWeakIfRangeHeader(req.headers['if-range']);
-  const applyRange = req.headers.range !== undefined && !ignoreWeakIfRange;
-  const identitySendOptions = ignoreWeakIfRange
+  // Fail closed in parity with managed HTML: any If-Range (weak, strong
+  // mismatching, empty, or malformed) disables Range processing so the full
+  // negotiated representation is returned instead of slicing or answering 406.
+  const hasRange = req.headers.range !== undefined;
+  const ignoreIfRange = hasRange && req.headers['if-range'] !== undefined;
+  const applyRange = hasRange && !ignoreIfRange;
+  const identitySendOptions = ignoreIfRange
     ? { cacheControl: false, dotfiles: 'allow' as const, acceptRanges: false }
     : { cacheControl: false, dotfiles: 'allow' as const };
   options.beforeSend?.();

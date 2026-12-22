@@ -43,7 +43,7 @@
 
 ### 1. 构建期静态资产预压缩
 
-- 新增 `packages/web-shell/static-compression-build.ts`，导出 `staticCompression()`、`compressStaticAssets()`、`isCompressibleAssetPath()`、`COMPRESSIBLE_EXTENSIONS`、`MIN_COMPRESS_BYTES = 1024` 与 `DEFAULT_BROTLI_QUALITY = 6`。
+- 新增 `packages/web-shell/static-compression-build.ts`，导出 `staticCompression()`、`compressStaticAssets()`、`isCompressibleAssetPath()`、`COMPRESSIBLE_EXTENSIONS`、`COMPANION_SUFFIXES`（`{ br: '.br', gzip: '.gz' }`）、`MIN_COMPRESS_BYTES = 1024` 与 `DEFAULT_BROTLI_QUALITY = 6`。
 - 仅在 `packages/web-shell/vite.config.ts` 的 `command === 'build'` 分支接入 `staticCompression()`（且插件同时声明 `apply: 'build'` 并校验 `config.build.write !== false`），对 Vite dev server、preview 及 `vite.lib.config.ts` 库构建零影响。
 - 在 `closeBundle()` 中使用 `readdir(..., { withFileTypes: true })` 递归遍历 `dist/`（跳过符号链接与非普通文件），使用 Node 内置 `node:zlib` 压缩满足白名单后缀（`.js`、`.mjs`、`.css`、`.html`、`.svg`、`.json`、`.webmanifest`、`.wasm`）且 `>= 1024` 字节的产物：
   - Brotli：`BROTLI_PARAM_QUALITY = 6`、`BROTLI_PARAM_SIZE_HINT = raw.byteLength`，文本后缀使用 `BROTLI_MODE_TEXT`，`.wasm` 使用 `BROTLI_MODE_GENERIC`。
@@ -66,7 +66,7 @@
     - 当 `identity` 被显式拒绝（`identity;q=0` 或 `*;q=0`）且无可用压缩表示时返回 `406 Not Acceptable`（携带 `Vary: Accept-Encoding`）。
     - 压缩响应保留原始资源的 `Content-Type`（通过 `res.type(path.extname(filePath))` 或路由声明的 PWA MIME）、`Cache-Control` 与全部安全头。
     - 为不同编码表示生成独立弱 ETag（`W/"<size-hex>-<mtime-hex>-br"`、`W/"<size-hex>-<mtime-hex>-gzip"`，identity 无后缀），避免 identity validator 误命中 `br`/`gzip` 的 `If-None-Match`。
-    - 通过 `res.sendFile(..., { acceptRanges: false, etag: false })` 统一流式发送并原生支持 `304` 与 `HEAD`；遇到 `Range` 请求头时跳过预压缩、以 identity 响应保持 `206 Partial Content` 字节偏移语义正确。
+    - 通过 `res.sendFile(...)` 统一流式发送并原生支持 `304` 与 `HEAD`；仅在存在 `req.headers.range` **且无** `req.headers['if-range']` 时跳过预压缩、以 identity 保持普通 `206 Partial Content` 字节偏移；任何存在的 `If-Range`（弱、强不匹配、空串或畸形）均与托管 HTML 一致 fail-closed（`acceptRanges: false`），返回完整协商表示（可接受时 `200` 带 `Content-Encoding`）。
     - 若伴随文件发送出错且响应头尚未发送，先清除 `Content-Encoding`、`ETag` 与 `Cache-Control`，并在 `ENOENT` 竞态下自动回退发送原始文件（若客户端拒绝 `identity` 则返回 `406`）。
   - `managedApp === true` 动态 HTML 分支：按源 `index.html` 全文内容作为缓存键，在内存中缓存注入 `<meta name="qwen-managed-app" content="true">` 后的原始 Buffer 及其 Brotli/Gzip Buffer，配独立编码弱 ETag（`W/"<sha256-16>-br|gzip"`）、`Vary: Accept-Encoding`、`304`、`HEAD`、无可用表示且拒绝 `identity` 时的 `406`，以及 `Range` 跳过压缩（先判 `req.fresh` → `304`，因仅提供弱 ETag 按 RFC 9110 §13.1.5 遇 `If-Range` 忽略 Range 返回 `200` 全文，有效单段 Range 返回 `206`，越界 Range 返回 `416`——静态 `index.html` 则沿用 `sendFile` 基线错误回调映射为 `500`），绝不误发静态 `index.html.br`。
 
@@ -93,7 +93,7 @@
 
 - **构建耗时**：对 `packages/web-shell/dist/` 下 399 个符合条件的产物并发执行 Brotli q6 + Gzip level 9（最多 8 并发 worker）仅在约 2.7 分钟的 `web-shell` 生产构建中增加数秒；dev server 启动零影响（仅 `command === 'build'` 挂载）。
 - **磁盘与发布包体占用**：`packages/web-shell/dist/assets/` 下新增 `.br`（`7.38 MiB`）+ `.gz`（`8.34 MiB`）伴随文件合计约 `15.7 MiB`，会随 `dist/web-shell/` 进入 npm CLI 分发包（原生工具已拆入可选平台包）。对于桌面端 `--host-runtime` 打包（`scripts/prepare-package.js` 中 `npmDistribution: false`，需在 `dist/vendor` 保留跨平台原生二进制），`prepare-package.js` 会裁剪 `dist/web-shell/**/*.br`、保留 `.gz` 与原文件，在 161 MiB 解包上限下释放约 `7.4 MiB` 余量，同时保证本机 localhost 与局域网纯 HTTP 客户端均可命中预压缩。`@qwen-code/web-shell` 独立 npm 库包的 `package.json` `files` 仅含 `NOTICES.txt`、`dist/*.js` 和 `dist/types`，且 `vite.lib.config.ts` 不加载 `staticCompression()`，发布面零污染。
-- **`Vary`、缓存与 `Range`**：所有支持协商的资源一律返回 `Vary: Accept-Encoding`（含 `identity`），防止共享缓存跨编码串用；带 `Range` 头的请求绕过预压缩以保证 `206 Partial Content` 字节区间与原始文件一致。
+- **`Vary`、缓存与 `Range`**：所有支持协商的资源一律返回 `Vary: Accept-Encoding`（含 `identity`），防止共享缓存跨编码串用；不带 `If-Range` 的普通 `Range` 请求绕过预压缩以保证 `206 Partial Content` 字节区间与原始文件一致；任何存在的 `If-Range`（弱、强不匹配、空串或畸形）均与托管 HTML 一致 fail-closed（`acceptRanges: false`），返回完整协商表示，而非切片或在拒绝 identity 时误返 `406`。
 - **路径与符号链接安全**：直访 `.br`/`.gz`、dotfile、`..`、空字节与反斜杠一律返回 `404`；通过 `lstat` 拒绝伴随文件符号链接，并通过 `realpath` 校验原文件与伴随文件均不逃逸 `rootDir`。发送伴随文件失败时在写错误响应前清除 `Content-Encoding`、`ETag` 与 `Cache-Control`，避免 `500` 纯文本响应被误标为 `br` 或被缓存为 `immutable`。
 - **`managedApp` 动态 HTML**：`managedApp` 依赖动态注入 `<meta name="qwen-managed-app" content="true">`，直接发送静态 `index.html.br` 会丢失该标记；按源 HTML 内容精确缓存压缩后 Buffer 既保证语义完整又支持文件热更新自动失效。
 
@@ -102,7 +102,7 @@
 ### 验收标准
 
 1. `npm run build --workspace=@qwen-code/web-shell` 为所有 `>= 1024 B` 且压缩后严格更小的白名单文件生成 `.br` 与 `.gz` 伴随文件，跳过 `< 1024 B`、图片/字体、符号链接及库构建产物，并通过 `node packages/web-shell/scripts/verify-publish-artifacts.mjs`。
-2. `mountWebShellAssets` 严格按 RFC 9110 协商 `br` > `gzip` > `identity`，保留原始 `Content-Type` / `Cache-Control` / 安全头，发送 `Vary: Accept-Encoding`，在 `200`/`304`/`HEAD` 下区分不同编码 `ETag`，`Range` 透传 identity，直访 `.br`/`.gz` 与路径/符号链接逃逸返回 `404`，`managedApp` 动态注入在压缩下完好保留。
+2. `mountWebShellAssets` 严格按 RFC 9110 协商 `br` > `gzip` > `identity`，保留原始 `Content-Type` / `Cache-Control` / 安全头，发送 `Vary: Accept-Encoding`，在 `200`/`304`/`HEAD` 下区分不同编码 `ETag`，仅在无 `If-Range` 的普通 `Range` 下透传 identity（任何存在的 `If-Range` 与托管 HTML 一致 fail-closed 返回完整协商表示），直访 `.br`/`.gz` 与路径/符号链接逃逸返回 `404`，`managedApp` 动态注入在压缩下完好保留。
 3. 在真实弱网下，before 基线在第 15 秒触发终端 `[data-boot-fallback]` 失败面板；after 在同等带宽下于 15 秒内完成挂载，或在更慢弱网下于 15 秒仅展示 `[data-boot-slow="slow"]` 并在主 bundle 下载完成后自动挂载清除提示；离线场景于 15 秒展示 `[data-boot-slow="offline"]`，恢复在线后切至 `online-recovered` 并最终顺利挂载。
 
 ### 已验证结果（真实打包 daemon 与 Chromium A/B 实测）
