@@ -68,4 +68,8 @@ export const commandMetadata = {
     describe:
       'Inspect tool confinement, verify it, or run one confined command',
   },
+  worker: {
+    command: 'worker <command>',
+    describe: 'Connect this machine as a Personal NAT Worker',
+  },
 } as const;
