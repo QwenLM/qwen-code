@@ -19,6 +19,7 @@ export const RU_PART6: Record<
   'tasks.paused': 'На паузе',
   'tasks.kind.shell': 'Shell',
   'tasks.kind.monitor': 'Монитор',
+  'tasks.kind.mcpEvents': 'События MCP',
   'tasks.kind.workflow': 'Рабочий процесс',
   'workflow.graph.waiting': 'Ожидание первого запуска агента…',
   'workflow.graph.notRecorded':
