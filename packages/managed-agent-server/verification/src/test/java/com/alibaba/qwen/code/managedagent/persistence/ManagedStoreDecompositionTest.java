@@ -161,6 +161,7 @@ class ManagedStoreDecompositionTest {
                 appendPublicEventIfAbsent/7::REQUIRED:DEFAULT:false appendPublicEventsIfAbsent/3::REQUIRED:DEFAULT:false appendLiveSessionEventIfAbsent/5::REQUIRED:DEFAULT:false findLastVisibleStatusBeforeDelete/2:-
                 mergeTurnPhaseTimings/4:-
                 turnPhaseTimings/0:- storeRows/0:- findTurnPhaseDiagnostics/3:- listTurnPhaseDiagnostics/2:-
+                listTurnPhaseDiagnosticsPage/4:- findTurnPhaseDiagnosticsByTurnIds/3:-
                 findTurnPhaseDiagnosticsByPromptIds/3:-
                 requireSession/2:- readBinding/1:- insertSessionCommand/9::REQUIRED:DEFAULT:false
                 actionParkingMetrics/0:-
@@ -246,7 +247,8 @@ class ManagedStoreDecompositionTest {
                 "findOperation/3:-", "findTurnCommandOperation/3:-", "findDeliverableOperations/1:-",
                 "turnPhaseTimings/0:-", "storeRows/0:-", "renewTurn/5:-", "releaseTurnLease/4:-",
                 "markSubmissionAttempted/4:-", "findTurnPhaseDiagnostics/3:-",
-                "listTurnPhaseDiagnostics/2:-", "findTurnPhaseDiagnosticsByPromptIds/3:-"));
+                "listTurnPhaseDiagnostics/2:-", "listTurnPhaseDiagnosticsPage/4:-",
+                "findTurnPhaseDiagnosticsByTurnIds/3:-", "findTurnPhaseDiagnosticsByPromptIds/3:-"));
     }
 
     private static List<String> entryPopulation(Class<?> type) {

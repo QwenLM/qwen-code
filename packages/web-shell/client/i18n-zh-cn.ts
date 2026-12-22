@@ -4217,6 +4217,18 @@ export const ZH: Messages = {
   'auth.purpose.chat': '对话',
   'auth.purpose.chatHint':
     '将此提供商用于对话。配置包含当前模型时会保留当前选择。',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'auth.purpose.video': '视频生成',
+        'auth.purpose.videoHint': '选择此 HTTPS 端点支持的视频生成协议。',
+        'auth.videoProtocol': '视频协议',
+        'auth.videoBaseUrl.dashscope-video':
+          '填写 API 基础地址，例如 https://example.com/api/v1。系统会自动拼接视频生成路径（video-synthesis）。',
+        'auth.videoBaseUrl.openai-videos':
+          '填写 API 基础地址，例如 https://example.com/v1，无需填写末尾的 /videos。',
+        'model.setVideo': '设置视频生成模型',
+      }),
   'auth.purpose.image': '生图',
   'auth.purpose.voice': '语音转写',
   'auth.purpose.realtime': '实时语音',
