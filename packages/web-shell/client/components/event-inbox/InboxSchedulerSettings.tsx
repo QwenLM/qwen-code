@@ -43,6 +43,11 @@ const panel = 'grid min-w-0 gap-2 rounded-md border p-2';
 function replace<T>(items: T[], index: number, value: T) {
   return items.map((item, i) => (i === index ? value : item));
 }
+function relativePath(path: string) {
+  return (
+    !/^(?:[a-z]:|[/\\])/i.test(path) && !path.split(/[/\\]/).includes('..')
+  );
+}
 
 export function InboxSchedulerSettings(props: Props) {
   return <Editor key={props.view.revision} {...props} />;
@@ -168,18 +173,27 @@ function Editor({ view, busy, canPreview, onEdit, onSave, onPreview }: Props) {
     Number.isSafeInteger(session.archiveDelayMinutes) &&
     session.archiveDelayMinutes >= 0 &&
     Object.values(limits).every((n) => Number.isSafeInteger(n) && n > 0) &&
-    knowledge.every(
-      (k) => available(k.workspaceId) && ('text' in k ? k.text : k.path).trim(),
-    ) &&
+    knowledge.every((k) => {
+      if (!available(k.workspaceId)) return false;
+      return 'text' in k
+        ? k.text.trim().length > 0
+        : k.path.trim().length > 0 && relativePath(k.path);
+    }) &&
     new Set(policies.map((p) => p.id)).size === policies.length &&
-    policies.every(
-      (p) =>
+    policies.every((p) => {
+      const kinds = p.eventKinds.map((id) => id.trim()).filter(Boolean);
+      const signals = (p.prSignals ?? [])
+        .map((id) => id.trim())
+        .filter(Boolean);
+      return (
         p.id.trim() &&
         p.name.trim() &&
         p.workspaceIds.length &&
         p.workspaceIds.every(available) &&
-        p.eventKinds.some((id) => id.trim()),
-    );
+        kinds.length > 0 &&
+        (!signals.length || kinds.includes('pr_attention'))
+      );
+    });
   function submit(send: Props['onSave']) {
     if (!valid || busy) return;
     const ids = (values: string[]) =>

@@ -130,6 +130,36 @@ describe('InboxSchedulerSettings', () => {
     click('Save settings');
     expect(onSave.mock.calls[1][0].policies[0].prSignals).toBeUndefined();
   });
+  it('rejects escaping knowledge paths and PR signals without pr_attention', () => {
+    const { onPreview, onSave } = setup();
+    const disabled = (name: string) =>
+      (screen.getByRole('button', { name }) as HTMLButtonElement).disabled;
+    fireEvent.click(screen.getByLabelText('alpha'));
+    click('Add knowledge');
+    change('Source', 'path');
+    for (const path of ['../secret', '/etc/passwd']) {
+      change('Project-relative path', path);
+      expect(disabled('Preview matches')).toBe(true);
+    }
+    change('Project-relative path', 'docs/guide.md');
+    expect(disabled('Preview matches')).toBe(false);
+    click('Add policy');
+    const policy = within(screen.getByRole('group', { name: 'Policy 1' }));
+    fireEvent.click(policy.getByLabelText('alpha'));
+    change('Policy ID', 'p');
+    change('Policy name', 'PR');
+    change('Event kinds', 'turn_errored');
+    change('PR signals', 'failingCi');
+    expect(disabled('Save settings')).toBe(true);
+    change('Event kinds', 'pr_attention');
+    expect(disabled('Save settings')).toBe(false);
+    click('Save settings');
+    expect(onPreview).not.toHaveBeenCalled();
+    expect(onSave).toHaveBeenCalledTimes(1);
+    expect(onSave.mock.calls[0][0].policies[0].prSignals).toEqual([
+      'failingCi',
+    ]);
+  });
   it('blocks invalid limits and unavailable models, and resets drafts on revision changes', () => {
     const { onSave, onPreview, update } = setup();
     change('Concurrent tasks', '0');

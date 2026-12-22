@@ -128,7 +128,7 @@ export function InboxScheduler({
 
   async function run(
     operation: (signal: AbortSignal) => Promise<void>,
-    write = false,
+    reloadOnError = false,
   ) {
     if (busy) return;
     const request = new AbortController();
@@ -147,7 +147,7 @@ export function InboxScheduler({
         'status' in error &&
         error.status === 409;
       setNotice(conflict ? 'conflict' : 'failed');
-      if (write || conflict) {
+      if (reloadOnError || conflict) {
         setView(undefined);
         try {
           await load(signal, filter, item?.id);
@@ -173,7 +173,7 @@ export function InboxScheduler({
       setEditing(false);
       setNotice('saved');
       await load(signal, filter);
-    }, true);
+    });
   }
   function decide(choice: DaemonInboxCaseChoice['choice']) {
     if (!item || !proposal) return;

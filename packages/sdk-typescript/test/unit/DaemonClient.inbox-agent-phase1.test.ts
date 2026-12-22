@@ -281,6 +281,9 @@ it('rejects invalid inbox case IDs asynchronously without calling fetch', async 
 });
 
 it('preserves public TypeScript signatures for all inbox methods on DaemonClient', () => {
+  const cancel: Sdk.DaemonInboxCaseChoice = { revision: 1, choice: 'cancel' };
+  const retry: Sdk.DaemonInboxCaseChoice = { revision: 1, choice: 'retry' };
+  expect([cancel.choice, retry.choice]).toEqual(['cancel', 'retry']);
   expectTypeOf<DaemonClient['getInboxAgentSettings']>().toEqualTypeOf<
     (signal?: AbortSignal) => Promise<Sdk.DaemonInboxAgentSettingsView>
   >();

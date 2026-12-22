@@ -206,9 +206,14 @@ export type DaemonInboxCaseDetail = ReturnType<
   ReturnType<Validators['caseDetail']>
 >;
 export type DaemonInboxAgentPreview = ReturnType<Validators['preview']>;
-export type DaemonInboxCaseChoice = { revision: number; decisionId: string } & (
-  | { choice: 'accept' | 'reject' | 'defer' | 'cancel'; sessionId?: never }
-  | { choice: 'redirect'; sessionId: string }
+export type DaemonInboxCaseChoice = { revision: number } & (
+  | {
+      choice: 'accept' | 'reject' | 'defer';
+      decisionId: string;
+      sessionId?: never;
+    }
+  | { choice: 'redirect'; decisionId: string; sessionId: string }
+  | { choice: 'cancel' | 'retry'; decisionId?: string; sessionId?: never }
 );
 
 export function casePath(caseId: string) {

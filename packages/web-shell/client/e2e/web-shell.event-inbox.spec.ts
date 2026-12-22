@@ -333,6 +333,8 @@ for (const width of [390, 1360]) {
             patches.push(req.postDataJSON());
             if (patches.length === 2)
               return route.fulfill({ status: 409, json: {} });
+            if (patches.length === 3)
+              return route.fulfill({ status: 400, json: {} });
           }
           return reply({
             revision: 1 + patches.length,
@@ -440,6 +442,14 @@ for (const width of [390, 1360]) {
     expect(patches[1]).toEqual({
       revision: 2,
       settings: { ...settings, mode: 'off', instructions: 'stale draft' },
+    });
+    await agent.getByLabel('Instructions').fill('invalid draft');
+    await button('Save settings').click();
+    await expect(agent).toContainText('Request failed');
+    await expect(agent.getByLabel('Instructions')).toHaveValue('invalid draft');
+    expect(patches[2]).toEqual({
+      revision: 3,
+      settings: { ...settings, mode: 'off', instructions: 'invalid draft' },
     });
     expect(writes).toHaveLength(2);
     await button('Raw events').click();
