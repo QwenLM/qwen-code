@@ -941,12 +941,8 @@ export function endLLMRequestSpan(
   ) {
     mergeLocalLlmSpanIdentity(spanCtx.span, {
       ...(metadata.responseModel ? { model: metadata.responseModel } : {}),
-      ...(metadata.executionId
-        ? { executionId: metadata.executionId }
-        : {}),
-      ...(metadata.subagentName
-        ? { subagentName: metadata.subagentName }
-        : {}),
+      ...(metadata.executionId ? { executionId: metadata.executionId } : {}),
+      ...(metadata.subagentName ? { subagentName: metadata.subagentName } : {}),
     });
   }
 
