@@ -553,8 +553,10 @@ const RU_MESSAGES: AutofixPrSettingsMessages = {
 
 // Arabic intentionally keeps the EN field-level tier: the settings list in
 // client/settings/messages.ts also leaves these autofixPr keys in English, so
-// chrome-only overrides here stay consistent with that surface. Locales whose
-// settings-list keys are translated (zh-CN, zh-TW, ru) carry a full field tier.
+// chrome-only overrides here stay consistent with that surface. zh-CN and ru
+// translate those settings-list keys; zh-TW does not (i18n-zh-tw.ts spreads no
+// SETTINGS_MESSAGES_* catalog, so that list falls back to EN). All three still
+// carry a full card field tier here.
 const AR_MESSAGES: AutofixPrSettingsMessages = {
   ...EN_MESSAGES,
   title: 'أتمتة إصلاح PR',
