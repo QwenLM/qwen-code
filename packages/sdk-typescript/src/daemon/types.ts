@@ -41,6 +41,7 @@ import type {
   DaemonStatusReportSecurity,
 } from './status-report-types.js';
 export type { DaemonStatusReportIssue } from './status-report-types.js';
+import type { DaemonSessionPrVerification } from './session-pr-types.js';
 import type { DaemonSessionSubSessionTaskStatus } from './sub-session-tasks.js';
 import type { DaemonWorkspaceCapability } from './workspace-capability.js';
 import type { DaemonWorkspaceProviderModel } from './workspace-provider-model.js';
@@ -101,6 +102,7 @@ export type {
   KnownDaemonSessionArtifactTurnAction,
 } from './session-artifacts.js';
 export type * from './session-pr-types.js';
+export type * from './session-portability/types.js';
 
 export type DaemonMode = 'http-bridge' | 'native';
 
@@ -689,6 +691,11 @@ export interface DaemonGitHubPullRequest {
   author: string;
   headRefName: string;
   baseRefName?: string;
+  headSha?: string;
+  mergeable?: 'mergeable' | 'conflicting' | 'unknown';
+  unresolvedReviewThreads?: number;
+  unresolvedReviewThreadsTruncated?: true;
+  verification?: DaemonSessionPrVerification;
   state: 'open' | 'draft' | 'merged' | 'closed';
   reviewDecision: DaemonGitHubPullRequestReviewDecision | null;
   checks: DaemonGitHubPullRequestChecks;

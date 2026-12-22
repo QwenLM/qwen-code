@@ -875,11 +875,10 @@ describe('pr-watch-store', () => {
         parsePrWatchState(minimalState({ unresolvedReviewThreads: badCount })),
       ).toBeNull();
     }
-    expect(
-      parsePrWatchState(
-        minimalState({ unresolvedReviewThreadsTruncated: true }),
-      ),
-    ).toBeNull();
+    const truncatedZero = minimalState({
+      unresolvedReviewThreadsTruncated: true,
+    });
+    expect(parsePrWatchState(truncatedZero)).toEqual(truncatedZero);
     expect(
       parsePrWatchState(
         minimalState({

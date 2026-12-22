@@ -15,6 +15,7 @@ import {
   type ServeExecutionSandboxProbe,
 } from './execution-sandbox/guards.js';
 import { QWEN_CODE_MANAGED_RUNTIME_ENV } from '@qwen-code/settings/config/acp-channel-fallback.js';
+import { createDesktopProjectBridgeOptions } from './desktop-project-bridge-options.js';
 import type { SettingScope } from '@qwen-code/settings/config/settings.js';
 import { randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
@@ -429,6 +430,7 @@ import {
 } from './server/request-helpers.js';
 import {
   DAEMON_DISCOVERY_VERSION,
+  buildDaemonDiscoveryManagedLocal,
   createDaemonDiscoveryTracker,
   currentPidNamespace,
   daemonDiscoveryUrl,
@@ -5134,6 +5136,19 @@ async function runQwenServeImpl(
       import('./workflow-ancestor-trust.js'),
       getGitAvailability(),
     ]);
+    const desktopProjectOptions = createDesktopProjectBridgeOptions(
+      opts.requireAuth === true &&
+        Boolean(token && workspaceRegistrationStore) &&
+        !deps.managedLocalWeb &&
+        !pinnedExecutionSandbox &&
+        !remoteOAuthRuntime &&
+        opts.profile !== 'hosted-harness' &&
+        !opts.experimentalPairedEngines,
+      opts.hostname,
+      daemonRuntimeBaseEnv,
+      () => app,
+      () => runtimeApp,
+    );
     getWorkspaceRuntimeCoordinatorIfSupported =
       runtime.getWorkspaceRuntimeCoordinatorIfSupported;
     flushTranscriptIndexWrites = runtime.flushPersistedTranscriptIndexWrites;
@@ -6501,6 +6516,7 @@ async function runQwenServeImpl(
         onQuerySubSessions: subSessionLauncher.queryOutgoing,
         onResolveSubSessionWorkspace: subSessionLauncher.resolveDestination,
         onSessionReference: bindSessionReference(primaryRef),
+        ...desktopProjectOptions(boundWorkspace, primaryGenerationGuard),
         onUpdateAutofixWatch: watch.bind(
           () => bridgeRef,
           primaryGenerationGuard,
@@ -7159,6 +7175,7 @@ async function runQwenServeImpl(
         onResolveSubSessionWorkspace:
           secondarySubSessionLauncher.resolveDestination,
         onSessionReference: bindSessionReference(secondaryRef),
+        ...desktopProjectOptions(workspaceInput.cwd, secondaryGenerationGuard),
         onUpdateAutofixWatch: watch.bind(
           () => secondaryBridgeRef,
           secondaryGenerationGuard,
@@ -7945,6 +7962,7 @@ async function runQwenServeImpl(
           onQuerySubSessions: wsSubSessionLauncher.queryOutgoing,
           onResolveSubSessionWorkspace: wsSubSessionLauncher.resolveDestination,
           onSessionReference: bindSessionReference(wsRef),
+          ...desktopProjectOptions(cwd, generationGuard),
           onUpdateAutofixWatch: watch.bind(() => wsBridgeRef, generationGuard),
           onCreateCurrentSessionScheduledTask:
             createCurrentSessionScheduledTaskHandler(
@@ -11589,18 +11607,15 @@ async function runQwenServeImpl(
         try {
           const discoveryLogPath = daemonLog.getLogPath();
           const managedLocalDiscovery = deps.managedLocalWeb
-            ? {
-                enabled: true as const,
-                ...(deps.managedLocalWeb.dataDirectory
-                  ? { dataDirectory: deps.managedLocalWeb.dataDirectory }
-                  : {}),
-                ...(deps.managedLocalWeb.approvalMode !== undefined
-                  ? { approvalMode: deps.managedLocalWeb.approvalMode }
-                  : {}),
-                ...(deps.managedLocalWeb.managedOnly === true
-                  ? { managedOnly: true }
-                  : {}),
-              }
+            ? buildDaemonDiscoveryManagedLocal({
+                dataDirectory: deps.managedLocalWeb.dataDirectory,
+                approvalMode: deps.managedLocalWeb.approvalMode,
+                managedOnly: deps.managedLocalWeb.managedOnly,
+                databaseEngine: deps.managedLocalWeb.localOps?.databaseEngine,
+                databaseTarget: deps.managedLocalWeb.localOps?.databaseTarget,
+                databasePasswordProtected:
+                  deps.managedLocalWeb.localOps?.databasePasswordProtected,
+              })
             : undefined;
           discoveryTracker.publish({
             v: DAEMON_DISCOVERY_VERSION,

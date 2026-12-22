@@ -1030,7 +1030,7 @@ describe('createInboxAutopilot', () => {
     expect(results[0]?.status).toBe('skipped_stale');
   });
 
-  it('lets a healthy session run when two targets keep failing', async () => {
+  it('backs off two persistently failing targets with increasing retry gaps while letting a healthy session run', async () => {
     let nowMs = 500_000;
     const events = ['s-a', 's-b', 's-c'].map((sessionId, i) =>
       mkEvent({
@@ -1052,16 +1052,91 @@ describe('createInboxAutopilot', () => {
       archiveSession,
       now: () => nowMs,
     });
-    let healthyRan = false;
-    for (let i = 0; i < 12; i++) {
+    const failedTicks: Record<string, number[]> = {
+      's-a': [],
+      's-b': [],
+    };
+    let healthySucceeded = false;
+    for (let tick = 0; tick < 20; tick++) {
       const results = await autopilot.runTick();
-      if (
-        results.some((r) => r.sessionId === 's-c' && r.status === 'succeeded')
-      ) {
-        healthyRan = true;
+      for (const r of results) {
+        if (r.sessionId === 's-c' && r.status === 'succeeded') {
+          healthySucceeded = true;
+        }
+        if (r.status === 'failed' && failedTicks[r.sessionId]) {
+          failedTicks[r.sessionId]!.push(tick);
+        }
       }
       nowMs += 60_000;
     }
-    expect(healthyRan).toBe(true);
+    expect(healthySucceeded).toBe(true);
+    const gaps = (ticks: number[]) =>
+      ticks.slice(1).map((t, idx) => t - ticks[idx]!);
+    const aGaps = gaps(failedTicks['s-a']!);
+    const bGaps = gaps(failedTicks['s-b']!);
+    expect(aGaps.length).toBeGreaterThanOrEqual(3);
+    expect(bGaps.length).toBeGreaterThanOrEqual(3);
+    // Consecutive failures must strictly widen retry intervals (not constant 1-tick backoff).
+    expect(aGaps[1]!).toBeGreaterThan(aGaps[0]!);
+    expect(aGaps[2]!).toBeGreaterThan(aGaps[1]!);
+    expect(bGaps[1]!).toBeGreaterThan(bGaps[0]!);
+    expect(bGaps[2]!).toBeGreaterThan(bGaps[1]!);
+  });
+
+  it('reads getConfig once at entry and once post-inspect in createInboxAutopilotTargetValidator', async () => {
+    const ev = mkEvent({
+      id: 'cfg-read',
+      kind: 'pr_merged_cleanup',
+      workspaceId: 'w1',
+      sessionId: 's-cfg',
+      occurredAt: 100_000,
+    });
+    let enabled = true;
+    const getConfig = vi.fn(() => ({ enabled, settleMs: 120_000 }));
+    const inspect = vi.fn(async () =>
+      mkEv({
+        workspaceId: 'w1',
+        sessionId: 's-cfg',
+        hasWorktree: false,
+        prs: [
+          mkPr('cfg-read', {
+            number: 42,
+            url: gh(42),
+            status: 'clear',
+            signal: 'merged',
+          }),
+        ],
+      }),
+    );
+    const validator = createInboxAutopilotTargetValidator({
+      events: () => [ev],
+      trustedWorkspaceIds: () => new Set(['w1']),
+      inspect,
+      now: () => 500_000,
+      getConfig,
+    });
+    expect(
+      await validator({
+        workspaceId: 'w1',
+        sessionId: 's-cfg',
+        eventId: ev.id,
+        eventVersion: ev.version,
+      }),
+    ).toBe(true);
+    expect(getConfig).toHaveBeenCalledTimes(2);
+
+    getConfig.mockClear();
+    inspect.mockClear();
+    enabled = false;
+    expect(
+      await validator({
+        workspaceId: 'w1',
+        sessionId: 's-cfg',
+        eventId: ev.id,
+        eventVersion: ev.version,
+      }),
+    ).toBe(false);
+    expect(getConfig).toHaveBeenCalledTimes(1);
+    expect(inspect).not.toHaveBeenCalled();
   });
 });
