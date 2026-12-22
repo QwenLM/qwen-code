@@ -1457,10 +1457,13 @@ const JS_TEST_CALL_AT_POS_RE =
   /^(?:it|test|describe)\s*(?:\??\.\s*(?:concurrent|sequential))*\s*(?:(\??\.\s*(?:each|for)(?:\s*<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>)?\s*(?:\?\.)?\s*(?:\(|`[^`]*`\s*(?:\s*<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>)?\s*(?:\?\.)?\s*\(|`))|(?:\s*<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>)?\s*(?:\?\.)?\s*\()/;
 
 const JS_SKIP_OPTION_RE =
-  /(?:^|[,\s{])(?:\[\s*)?['"`]?(?:(?:skip|todo)['"`]?\s*\]?\s*:\s*(?!(?:(?:false|null|undefined)\b|0(?![.\w])))\S|(?:skipIf|runIf)['"`]?\s*\]?\s*:\s*\S)/;
+  /(?:^|[,\s{])(?:\[\s*)?['"`]?(?:(?:skip|todo)['"`]?\s*\]?\s*:\s*(?!(?:(?:false|null|undefined)\b|0(?![.\w]))\s*(?:[,;}\])]|$))\S|(?:skipIf|runIf)['"`]?\s*\]?\s*:\s*\S)/;
+
+const JS_SKIP_OPTION_SHORTHAND_RE =
+  /(?:^|[,\s{])(?:\[\s*)?['"`]?(?:skip|todo|skipIf|runIf)['"`]?\s*\]?\s*(?=\s*(?:[,}]|$))/;
 
 const JS_SKIP_ASSIGN_RE =
-  /(?:^|[;\s{])(?:(?:[A-Za-z_$][\w$]*\s*(?:\?\.|\.)\s*)+['"`]?|(?:[A-Za-z_$][\w$]*\s*)?\[\s*['"`]?)(?:skip|todo|skipIf|runIf)['"`]?\s*\]?\s*=(?!=)\s*(?!(?:(?:false|null|undefined)\b|0(?![.\w])))\S/;
+  /(?:^|[;\s{])(?:[A-Za-z_$][\w$]*|this)(?:\s*(?:(?:\?\.|\.)\s*[A-Za-z_$][\w$]*|\[\s*['"`][^'"`]*['"`]\s*\]))*\s*(?:(?:\?\.|\.)\s*['"`]?|\[\s*['"`]?)(?:skip|todo|skipIf|runIf)['"`]?\s*\]?\s*(?:\|\||&&|\?\?)?\s*=(?!=)\s*(?!(?:(?:false|null|undefined)\b|0(?![.\w]))\s*(?:[,;}\])]|$))\S/;
 
 const PENDING_TEST_ROOT_RE =
   /(?:^|[;\s{(=!:,])(?:it|test|describe)(?:\s*\??\.\s*(?:concurrent|sequential))*\s*\??\.?\s*$/;
@@ -1700,8 +1703,9 @@ function scanJsTestCallsOnLine(
       if (top.parenDepth === 1 && top.braceDepth === 1 && top.inOptionsObject) {
         // Evaluate the completed option object once so incremental prefixes
         // like `skip: f` (of `skip: false`) are never mistaken for a skip.
-        const match = JS_SKIP_OPTION_RE.exec(top.optionText);
-        if (match) {
+        for (const re of [JS_SKIP_OPTION_RE, JS_SKIP_OPTION_SHORTHAND_RE]) {
+          const match = re.exec(top.optionText);
+          if (!match) continue;
           const end = match.index + match[0].length;
           let start = match.index;
           while (start < end && /[,\s]/.test(top.optionText[start]!)) {

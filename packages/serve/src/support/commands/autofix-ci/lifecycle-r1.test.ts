@@ -708,8 +708,13 @@ describe('autofix-ci R1 lifecycle regressions', () => {
       `a skip key added over an unchanged truthy value|111|keyline.test.js|test(\n 'a',\n {\n  foo:\n   true,\n },\n () => {},\n);\n|test(\n 'a',\n {\n  skip:\n   true,\n },\n () => {},\n);\n`,
       `an interpolated template skip reason|112|tmpl.test.js|test(\n 'a',\n {\n  skip:\n   false,\n },\n () => {},\n);\n|test(\n 'a',\n {\n  skip:\n   \`flaky on \${process.platform}\`,\n },\n () => {},\n);\n`,
       `a test-context t.skip call|113|ctx.test.js|test(\n 'a',\n (t) => {\n  assert(true);\n },\n);\n|test(\n 'a',\n (t) => {\n  return t.skip('flaky');\n  assert(true);\n },\n);\n`,
+      `a shorthand skip option|114|shorthand.test.js|test('a', () => {});\n|const skip = true;\ntest('a', { skip }, () => {});\n`,
+      `a disjunctive skip option|115|disj.test.js|test('a', () => {});\n|test('a', { skip: false || true }, () => {});\n`,
+      `a nested bracket skip assignment|116|nested.test.js|test('a', () => {});\n|this.opts['skip'] = true;\ntest('a', () => {});\n`,
+      `a logical skip assignment|117|logical.test.js|test('a', () => {});\n|const opts = {};\nopts.skip ||= true;\ntest('a', () => {});\n`,
     ].map((row) => {
-      const [name, n, file, base, candidate] = row.split('|');
+      const [name, n, file, base, ...candidateParts] = row.split('|');
+      const candidate = candidateParts.join('|');
       return {
         name: name!,
         n: Number(n),

@@ -176,44 +176,32 @@ describe('autofix-ci signature & guardrails', () => {
       matchGlobPath(`${'a/'.repeat(60)}target.ts`, '**/**/**/**/nope.ts'),
     ).toBe(false);
     expect(performance.now() - gStart).toBeLessThan(100);
+    const g = (
+      files: string[],
+      patch = '',
+      extra: Partial<GuardrailInput> = {},
+    ) => guardrails({ files, patch, ...extra });
     for (const [input, code] of [
+      [g(['.github/workflows/ci.yml'], '+run: true'), 'protected_path_touched'],
+      [g(['.GITHUB/WORKFLOWS/ci.yml'], '+run: true'), 'protected_path_touched'],
       [
-        {
-          files: ['.github/workflows/ci.yml'],
-          additions: 2,
-          deletions: 1,
-          patch: '+run: true',
-        },
-        'protected_path_touched',
-      ],
-      [
-        { files: ['.GITHUB/WORKFLOWS/ci.yml'], patch: '+run: true' },
-        'protected_path_touched',
-      ],
-      [
-        {
-          files: ['a.ts', 'b.ts', 'c.ts'],
-          additions: 10,
-          deletions: 5,
-          patch: '+x',
-          maxChangedFiles: 2,
-        },
+        g(['a.ts', 'b.ts', 'c.ts'], '+x', { maxChangedFiles: 2 }),
         'diff_budget_exceeded',
       ],
       [
-        { files: ['a.ts'], additions: 200, deletions: 150, patch: '+x' },
+        g(['a.ts'], '+x', { additions: 200, deletions: 150 }),
         'diff_budget_exceeded',
       ],
       [
-        {
-          files: ['src/foo.test.ts'],
-          deletions: 1,
-          patch: '@@ -1 +1 @@\n-it("w", () => {})\n+it.skip("w", () => {})',
-        },
+        g(
+          ['src/foo.test.ts'],
+          '@@ -1 +1 @@\n-it("w", () => {})\n+it.skip("w", () => {})',
+          { deletions: 1 },
+        ),
         'test_skip_detected',
       ],
-    ] satisfies Array<[Parameters<typeof guardrails>[0], string]>) {
-      expect(guardrails(input)).toMatchObject({ ok: false, code });
+    ] as const) {
+      expect(input).toMatchObject({ ok: false, code });
     }
     expect(
       guardrails({
@@ -254,7 +242,8 @@ describe('autofix-ci signature & guardrails', () => {
       classifyInfraFailure(`${'a'.repeat(40_000)}!`, ['(a+)+$', '.*.*.*.*.*x'])
         .isInfra,
       extractFailureLocus(`job\t${'a'.repeat(40_000)}`, 'tsc'),
-    ]).toEqual([false, 'step:tsc']);
+      extractFailureLocus(`job\t${': error TS1)'.repeat(14_000)}`, 'tsc'),
+    ]).toEqual([false, 'step:tsc', 'step:tsc']);
     expect(performance.now() - rStart).toBeLessThan(100);
   });
   it('detects added test skips while ignoring deletions, comments, strings, and non-test files', () => {
@@ -280,6 +269,10 @@ describe('autofix-ci signature & guardrails', () => {
       ['+t?.skip?.("x");', ['js_ts_test_skip']],
       ['+t.\n+skip("x");', ['js_ts_test_skip']],
       ['+t.skip\n+("x");', ['js_ts_test_skip']],
+      ['+test("x", { skip }, () => {})', ['js_ts_test_skip']],
+      ['+test("x", { skip: false || flag }, () => {})', ['js_ts_test_skip']],
+      ['+this.opts["skip"] = true;', ['js_ts_test_skip']],
+      ['+opts.skip ||= true;', ['js_ts_test_skip']],
       ['+const vals = rows.skip(1);', []],
       [
         'diff --git a/src/foo.test.ts b/src/foo.test.ts\n--- a/src/foo.test.ts\n+++ b/src/foo.test.ts\n@@ -1,4 +1,5 @@\n it("works", {\n   skip: true,\n+  retry: 1,\n }, () => {})',
