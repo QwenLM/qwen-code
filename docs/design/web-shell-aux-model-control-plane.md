@@ -54,7 +54,7 @@ Out of scope (follow-up work):
 
 ## Design
 
-### 1. Auxiliary Model Write Preparation (`packages/cli/src/serve/aux-model-setting-write.ts`)
+### 1. Auxiliary Model Write Preparation (`packages/serve/src/aux-model-setting-write.ts`)
 
 New focused serve module exporting `LIVE_RELOAD_AUX_MODEL_KEYS` (`imageModel`, `videoModel`, `fastModel`, `compactionModel`, `visionModel`) and `resolveAuxModelSettingWrites`:
 
@@ -108,7 +108,7 @@ await config.setImageModel(merged.imageModel);
 ## Constraints and Risks
 
 - **File-size ratchets**: `App.tsx`, `acpAgent.ts`, `Session.ts`, and `server.ts` exceed 5,000 lines and have a `+30` net line cap; `workspace-settings.ts` must stay under 2,000 lines. Placing aux-model write logic in `aux-model-setting-write.ts` and slash parsing in `model-setting-target.ts` keeps all large files within budget.
-- **Serve boundary**: `packages/cli/src/serve/aux-model-setting-write.ts` imports only from `@qwen-code/qwen-code-core`, `@qwen-code/settings`, `@qwen-code/serve/support`, and relative serve service types.
+- **Serve boundary**: `packages/serve/src/aux-model-setting-write.ts` imports only from `@qwen-code/qwen-code-core`, `@qwen-code/settings`, relative `./support/*` serve modules, and relative serve service types.
 - **Untrusted workspaces**: Workspace-scoped writes continue to be rejected with HTTP 403 (`untrusted_workspace`) by the daemon routes; `--global` (`user`) writes remain allowed.
 - **Subscription discovery**: The REST resolver validates against persisted/merged `modelProviders` (cached subscription entries) and cannot see runtime-discovered models not yet persisted; those still work through the `/model --fast` / `/model --compaction` slash command path.
 - **i18n**: Reuse existing keys (`model.invalidOption`, `settings.requiresRestart`, `session.workspaceActionUnavailable`) and existing `Failed to switch <label>` error text, so no locale bundle or export-renderer budget increases.
@@ -116,10 +116,10 @@ await config.setImageModel(merged.imageModel);
 ## Validation Plan
 
 1. Unit tests:
-   - `packages/cli/src/serve/aux-model-setting-write.test.ts`: ACP route resolution, `fastOnly` allowed for `fastModel` and rejected for `compactionModel`, `visionOnly`/`voiceOnly`/`imageOnly`/`isRuntimeModel` rejection, bare and colon selector validation (eligibility, unknown, ambiguous, original colon form, endpoint-pin preservation, stale-pin refresh and pinned disambiguation), canonical subscription ids, trimmed subscription selector persistence, unmatched subscription selector rejection, scene-less subscription `subscriptionChatModel` fallback, `qwen-subscription` scene validation, and companion factory recomputation from fresh settings.
-   - `packages/cli/src/serve/routes/workspace-settings.aux-model-validation.test.ts`: REST route rejection of ineligible/unknown bare ids and unmatched subscription selectors, and canonicalization plus companion snapshot commit for bare subscription ids.
-   - `packages/cli/src/serve/server.aux-model-settings.test.ts`: `createServeApp` primary route wiring forwards function-form companion writes to `deps.persistSettings` for subscription `fastModel` selections.
-   - `packages/cli/src/serve/routes/workspace-settings.test.ts` and `workspace-settings.unset.test.ts`: `fastModel`, `compactionModel`, `visionModel`, and `vision-bridge` live sync on set/unset across primary and qualified routes, degraded `requiresRestart: true` for failed or rejected sync, `vision-bridge` generation-closed and post-sync guard 503 responses without broadcasts, atomic subscription persistence, concurrent provider entries surviving function-form lock recomputation, refusal when `persistSettings` is unavailable, and `WorkspaceSettingsPartialPersistError` unwrapping to 503 without broadcasts.
+   - `packages/serve/src/aux-model-setting-write.test.ts`: ACP route resolution, `fastOnly` allowed for `fastModel` and rejected for `compactionModel`, `visionOnly`/`voiceOnly`/`imageOnly`/`isRuntimeModel` rejection, bare and colon selector validation (eligibility, unknown, ambiguous, original colon form, endpoint-pin preservation, stale-pin refresh and pinned disambiguation), canonical subscription ids, trimmed subscription selector persistence, unmatched subscription selector rejection, scene-less subscription `subscriptionChatModel` fallback, `qwen-subscription` scene validation, and companion factory recomputation from fresh settings.
+   - `packages/serve/src/routes/workspace-settings.aux-model-validation.test.ts`: REST route rejection of ineligible/unknown bare ids and unmatched subscription selectors, and canonicalization plus companion snapshot commit for bare subscription ids.
+   - `packages/serve/src/server.aux-model-settings.test.ts`: `createServeApp` primary route wiring forwards function-form companion writes to `deps.persistSettings` for subscription `fastModel` selections.
+   - `packages/serve/src/routes/workspace-settings.test.ts` and `workspace-settings.unset.test.ts`: `fastModel`, `compactionModel`, `visionModel`, and `vision-bridge` live sync on set/unset across primary and qualified routes, degraded `requiresRestart: true` for failed or rejected sync, `vision-bridge` generation-closed and post-sync guard 503 responses without broadcasts, atomic subscription persistence, concurrent provider entries surviving function-form lock recomputation, refusal when `persistSettings` is unavailable, and `WorkspaceSettingsPartialPersistError` unwrapping to 503 without broadcasts.
    - `packages/cli/src/acp-integration/acp-agent-aux-model-reload.test.ts`, `acp-agent-approval-reload.test.ts`, `session-aux-model-reload.test.ts`, and `session-lifecycle.test.ts`: verify `setFastModel`, `setCompactionModel`, and `setVisionModel` are called on reload.
    - `packages/web-shell/client/settings/model-setting-target.test.ts`, `AppCompactionModel.test.tsx`, `AppVoiceAndSettings*.test.tsx`, `AppNavigationAndSkills.test.tsx`: verify zero `sendPrompt`, panel stays open, works during streaming/Goal gate, no throwaway session creation, secondary workspace isolation for composer pickers, stale Settings target clearing, qualified aux overlay/strip reads, standalone user-scope writes, invalid-option toasts, and parameterized `/model --fast` / `/model --compaction` REST execution.
 2. Static & build gates: `npm run build`, `npm run typecheck`, `node scripts/check-serve-boundary.mjs`, `node scripts/ts-file-size-ratchet.mjs`, `eslint`, `oxlint --deny-warnings`, `prettier --check`.

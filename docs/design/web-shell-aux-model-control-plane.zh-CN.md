@@ -54,7 +54,7 @@ PR #21321（`feat(web-shell,serve,sdk): overhaul Model settings ...`）已于 20
 
 ## 方案设计
 
-### 1. 辅助模型写入准备模块（`packages/cli/src/serve/aux-model-setting-write.ts`）
+### 1. 辅助模型写入准备模块（`packages/serve/src/aux-model-setting-write.ts`）
 
 新增独立 serve 模块，导出 `LIVE_RELOAD_AUX_MODEL_KEYS`（`imageModel`、`videoModel`、`fastModel`、`compactionModel`、`visionModel`）与 `resolveAuxModelSettingWrites`：
 
@@ -108,7 +108,7 @@ await config.setImageModel(merged.imageModel);
 ## 约束与风险
 
 - **文件体积棘轮**：`App.tsx`、`acpAgent.ts`、`Session.ts`、`server.ts` 均超过 5,000 行（净增硬上限 `+30` 行），`workspace-settings.ts` 需保持在 2,000 行以内。将写入准备抽到 `aux-model-setting-write.ts`、命令解析放到 `model-setting-target.ts`，可确保所有大文件均在预算之内。
-- **Serve 边界**：`packages/cli/src/serve/aux-model-setting-write.ts` 仅从 `@qwen-code/qwen-code-core`、`@qwen-code/settings`、`@qwen-code/serve/support` 及 serve 内部相对模块导入。
+- **Serve 边界**：`packages/serve/src/aux-model-setting-write.ts` 仅从 `@qwen-code/qwen-code-core`、`@qwen-code/settings`、serve 内部相对 `./support/*` 模块及 serve 服务类型导入。
 - **非受信任工作区**：工作区作用域写入继续由 daemon 返回 HTTP 403（`untrusted_workspace`）；`--global`（`user`）作用域写入保持可用。
 - **订阅模型发现**：REST 解析基于已持久化/合并的 `modelProviders`（缓存的订阅条目），看不到尚未持久化的运行时动态发现模型；这类模型仍可通过 `/model --fast` / `/model --compaction` 斜杠命令路径生效。
 - **i18n**：复用既有键（`model.invalidOption`、`settings.requiresRestart`、`session.workspaceActionUnavailable`）与既有 `Failed to switch <label>` 错误文案，不增加语言包与导出渲染器体积。
@@ -116,10 +116,10 @@ await config.setImageModel(merged.imageModel);
 ## 验证计划
 
 1. 单元测试：
-   - `packages/cli/src/serve/aux-model-setting-write.test.ts`：ACP route 解析、`fastOnly` 在 `fastModel` 放行与 `compactionModel` 拒绝、`visionOnly`/`voiceOnly`/`imageOnly`/`isRuntimeModel` 拒绝、裸 ID 与冒号选择器校验（资格、未知、歧义、冒号原样落盘、端点钉住保留、过期钉住刷新与钉住消歧）、裸订阅规范化、订阅选择器去空白落盘、未匹配订阅选择器拒绝、无场景订阅 `subscriptionChatModel` 回退、`qwen-subscription` 场景校验与伴随工厂基于 fresh 设置重算。
-   - `packages/cli/src/serve/routes/workspace-settings.aux-model-validation.test.ts`：REST 路由拒绝不合格/未知裸 ID 与未匹配订阅选择器，以及裸订阅 ID 的规范化与伴随快照落盘。
-   - `packages/cli/src/serve/server.aux-model-settings.test.ts`：`createServeApp` 主路由接线将订阅 `fastModel` 选择的函数式伴随写入转发给 `deps.persistSettings`。
-   - `packages/cli/src/serve/routes/workspace-settings.test.ts` 与 `workspace-settings.unset.test.ts`：`fastModel`、`compactionModel`、`visionModel` 与 `vision-bridge` 在主路由/限定路由 set/unset 下的热同步、同步失败或异常时的降级 `requiresRestart: true`、`vision-bridge` 代际关闭与同步后代际守卫的 503 且不广播、订阅原子落盘、函数形式锁内重算保留并发供应商条目、缺少 `persistSettings` 时拒绝写入，以及 `WorkspaceSettingsPartialPersistError` 解包为 503 且不广播。
+   - `packages/serve/src/aux-model-setting-write.test.ts`：ACP route 解析、`fastOnly` 在 `fastModel` 放行与 `compactionModel` 拒绝、`visionOnly`/`voiceOnly`/`imageOnly`/`isRuntimeModel` 拒绝、裸 ID 与冒号选择器校验（资格、未知、歧义、冒号原样落盘、端点钉住保留、过期钉住刷新与钉住消歧）、裸订阅规范化、订阅选择器去空白落盘、未匹配订阅选择器拒绝、无场景订阅 `subscriptionChatModel` 回退、`qwen-subscription` 场景校验与伴随工厂基于 fresh 设置重算。
+   - `packages/serve/src/routes/workspace-settings.aux-model-validation.test.ts`：REST 路由拒绝不合格/未知裸 ID 与未匹配订阅选择器，以及裸订阅 ID 的规范化与伴随快照落盘。
+   - `packages/serve/src/server.aux-model-settings.test.ts`：`createServeApp` 主路由接线将订阅 `fastModel` 选择的函数式伴随写入转发给 `deps.persistSettings`。
+   - `packages/serve/src/routes/workspace-settings.test.ts` 与 `workspace-settings.unset.test.ts`：`fastModel`、`compactionModel`、`visionModel` 与 `vision-bridge` 在主路由/限定路由 set/unset 下的热同步、同步失败或异常时的降级 `requiresRestart: true`、`vision-bridge` 代际关闭与同步后代际守卫的 503 且不广播、订阅原子落盘、函数形式锁内重算保留并发供应商条目、缺少 `persistSettings` 时拒绝写入，以及 `WorkspaceSettingsPartialPersistError` 解包为 503 且不广播。
    - `packages/cli/src/acp-integration/acp-agent-aux-model-reload.test.ts`、`acp-agent-approval-reload.test.ts`、`session-aux-model-reload.test.ts` 与 `session-lifecycle.test.ts`：验证重载路径真实调用了 `setFastModel`、`setCompactionModel`、`setVisionModel`。
    - `packages/web-shell/client/settings/model-setting-target.test.ts`、`AppCompactionModel.test.tsx`、`AppVoiceAndSettings*.test.tsx`、`AppNavigationAndSkills.test.tsx`：验证零 `sendPrompt`、设置面板不关闭、流式与 Goal 门控下正常生效、不创建废弃会话、聊天框选择器的次工作区隔离、陈旧设置页目标清除、限定工作区辅助模型覆盖/剥离读取、standalone 用户作用域写入、非法选项提示，以及带参数 `/model --fast` / `/model --compaction` 走 REST。
 2. 静态与构建门禁：`npm run build`、`npm run typecheck`、`node scripts/check-serve-boundary.mjs`、`node scripts/ts-file-size-ratchet.mjs`、`eslint`、`oxlint --deny-warnings`、`prettier --check`。
