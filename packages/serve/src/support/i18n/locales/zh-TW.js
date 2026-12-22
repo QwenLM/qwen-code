@@ -9,6 +9,13 @@
 // then extensively hand-corrected for Taiwan vocabulary conventions.
 // This file is the authoritative source — do not overwrite with auto-generated output.
 export default {
+  Usage: '用量',
+  Account: '帳號',
+  'Subscription plan': '訂閱方案',
+  'Remaining credits': '剩餘額度',
+  'Credits exhausted': '額度已用完',
+  'Estimated weekly reset': '預計每週重設時間',
+  'Weekly reset': '每週重設時間',
   user: '使用者',
   assistant: '助手',
   thinking: '思考',
@@ -2264,8 +2271,9 @@ export default {
   '(Use ↑ ↓ arrows to navigate, Enter to select, Ctrl+C to exit)\n':
     '(使用 ↑ ↓ 箭頭導航，Enter 選擇，Ctrl+C 退出)\n',
   'Switch to plan mode or exit plan mode': '切換到計劃模式或退出計劃模式',
-  'Set how hard reasoning-capable models think ({{tiers}}); mapped and clamped per provider.':
-    '設定具備推理能力的模型思考的強度（{{tiers}}）；依各供應商進行映射與鉗制。',
+  'Set the reasoning effort for the current model.': '設定目前模型的思考強度。',
+  'The current model does not expose reasoning effort tiers.':
+    '目前的模型不支援選擇思考強度。',
   'Choose the output style that shapes how responses are written ({{styles}}, or a custom style name).':
     '選擇用於塑造回答表達方式的輸出風格（{{styles}}，或自訂風格名稱）。',
   'It is saved but does not apply while this workspace is untrusted.':

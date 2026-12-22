@@ -125,14 +125,14 @@ function setupBuildWorkspace(manifestContent, jarBytes) {
   mkdirSync(bin);
   mkdirSync(join(dir, 'packages/managed-agent-server'), { recursive: true });
   mkdirSync(join(dir, 'packages/sdk-java/qwencode'), { recursive: true });
-  mkdirSync(join(dir, 'packages/cli/src/serve'), { recursive: true });
+  mkdirSync(join(dir, 'packages/serve/src'), { recursive: true });
   writeFileSync(
     join(dir, 'packages/managed-agent-server/pom.xml'),
     '<project/>',
   );
   writeFileSync(join(dir, 'packages/sdk-java/qwencode/pom.xml'), '<project/>');
   writeFileSync(
-    join(dir, 'packages/cli/src/serve/managed-runtime-manifest.json'),
+    join(dir, 'packages/serve/src/managed-runtime-manifest.json'),
     manifestContent,
   );
   mkdirSync(join(dir, '.release-workflow'), { recursive: true });
@@ -168,7 +168,7 @@ function setupBuildWorkspace(manifestContent, jarBytes) {
       'add',
       'packages/managed-agent-server/pom.xml',
       'packages/sdk-java/qwencode/pom.xml',
-      'packages/cli/src/serve/managed-runtime-manifest.json',
+      'packages/serve/src/managed-runtime-manifest.json',
     ],
     { cwd: dir },
   );
@@ -284,7 +284,7 @@ fi
 
       // Manually pinned manifest must fail fast before invoking mvn.
       writeFileSync(
-        join(dir, 'packages/cli/src/serve/managed-runtime-manifest.json'),
+        join(dir, 'packages/serve/src/managed-runtime-manifest.json'),
         pinned,
       );
       writeFileSync(mvnLog, '');
@@ -383,9 +383,9 @@ exit 1
       const inputKey = 'e'.repeat(64);
       const { runtimeDir, jarName, jarBytes, jarSha, shaText } =
         createRuntimeFixture(dir, '1.2.3');
-      mkdirSync(join(dir, 'packages/cli/src/serve'), { recursive: true });
+      mkdirSync(join(dir, 'packages/serve/src'), { recursive: true });
       writeFileSync(
-        join(dir, 'packages/cli/src/serve/managed-runtime-manifest.json'),
+        join(dir, 'packages/serve/src/managed-runtime-manifest.json'),
         `${JSON.stringify(
           {
             schemaVersion: 1,

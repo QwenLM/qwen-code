@@ -112,7 +112,7 @@ import {
   relaunchAppInChildProcess,
   relaunchOnExitCode,
 } from './utils/relaunch.js';
-import { start_sandbox } from './serve/sandbox.js';
+import { start_sandbox } from '@qwen-code/serve/sandbox.js';
 import { getStartupWarnings } from './utils/startupWarnings.js';
 import { getUserStartupWarnings } from './utils/userStartupWarnings.js';
 import { getInterruptedWorkflowRunsNotice } from './utils/interrupted-workflow-runs.js';
@@ -1438,7 +1438,7 @@ export async function main() {
       // A Managed host runs its sessions' tools in Runtime workers.
       const managedRuntimeEnvironment =
         argv.acpExecutionEngine === 'managed'
-          ? (await import('./serve/managed-runtime-session-worker.js'))
+          ? (await import('@qwen-code/serve/managed-runtime-session-worker.js'))
               .createManagedRuntimeEnvironment
           : undefined;
       try {

@@ -169,9 +169,9 @@ describe.skipIf(process.platform === 'win32')(
         inputKey,
         jarSha256: shaA,
       });
-      mkdirSync(join(dir, 'packages/cli/src/serve'), { recursive: true });
+      mkdirSync(join(dir, 'packages/serve/src'), { recursive: true });
       writeFileSync(
-        join(dir, 'packages/cli/src/serve/managed-runtime-manifest.json'),
+        join(dir, 'packages/serve/src/managed-runtime-manifest.json'),
         `${JSON.stringify(
           {
             schemaVersion: 1,
@@ -431,9 +431,9 @@ exit 1
 
       const manifestPath = join(
         dir,
-        'packages/cli/src/serve/managed-runtime-manifest.json',
+        'packages/serve/src/managed-runtime-manifest.json',
       );
-      mkdirSync(join(dir, 'packages/cli/src/serve'), { recursive: true });
+      mkdirSync(join(dir, 'packages/serve/src'), { recursive: true });
       writeFileSync(
         manifestPath,
         `${JSON.stringify(

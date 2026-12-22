@@ -1036,7 +1036,7 @@ case "${step}" in
       --server-url "${GITHUB_SERVER_URL}"
     printf '\n%s\n' "${ownership_marker}" >> "${notes_file}"
     runtime_pin_marker=""
-    if [[ -n "${expected_runtime_version}" && -f packages/cli/src/serve/managed-runtime-manifest.json ]]; then
+    if [[ -n "${expected_runtime_version}" && -f packages/serve/src/managed-runtime-manifest.json ]]; then
       input_key="${MANAGED_RUNTIME_INPUT_KEY:-}"
       if [[ ! "${input_key}" =~ ^[a-f0-9]{64}$ ]]; then
         echo "::error::MANAGED_RUNTIME_INPUT_KEY is required (64 lowercase hex characters) when pinning a Managed runtime manifest."
@@ -1155,7 +1155,7 @@ case "${step}" in
     elif [[ -n "${REUSE_RUNTIME_VERSION:-}" ]]; then
       expected_publish_runtime_version="${REUSE_RUNTIME_VERSION}"
     fi
-    if [[ -n "${expected_publish_runtime_version}" && -f packages/cli/src/serve/managed-runtime-manifest.json ]]; then
+    if [[ -n "${expected_publish_runtime_version}" && -f packages/serve/src/managed-runtime-manifest.json ]]; then
       input_key="${MANAGED_RUNTIME_INPUT_KEY:-}"
       runtime_sha256="${MANAGED_RUNTIME_SHA256:-${REUSE_RUNTIME_SHA256:-}}"
       if [[ ! "${input_key}" =~ ^[a-f0-9]{64}$ || ! "${runtime_sha256}" =~ ^[a-f0-9]{64}$ ]]; then
@@ -1619,9 +1619,9 @@ BODY
       echo "has_runtime=false" >> "${GITHUB_OUTPUT:?}"
       exit 0
     fi
-    if [[ -f packages/cli/src/serve/managed-runtime-manifest.json ]]; then
+    if [[ -f packages/serve/src/managed-runtime-manifest.json ]]; then
       node "${gh_scripts_dir}/managed-runtime-manifest.mjs" assert-unpinned \
-        --manifest packages/cli/src/serve/managed-runtime-manifest.json
+        --manifest packages/serve/src/managed-runtime-manifest.json
     fi
 
     scripts_dir="$(dirname "$0")/../../scripts"
@@ -1737,7 +1737,7 @@ BODY
       echo "asset_sha256=${asset_sha256}"
       echo "asset_size=${asset_size}"
     } >> "${GITHUB_OUTPUT:?}"
-    if [[ -f packages/cli/src/serve/managed-runtime-manifest.json ]]; then
+    if [[ -f packages/serve/src/managed-runtime-manifest.json ]]; then
       workflow_root="$(cd "${gh_scripts_dir}/../.." && pwd)"
       node "${gh_scripts_dir}/managed-runtime-manifest.mjs" compute-input-key \
         --root "${PWD}" \
@@ -1866,7 +1866,7 @@ BODY
 
   pin-managed-runtime-manifest)
     gh_scripts_dir="$(dirname "$0")"
-    manifest_path="${MANAGED_RUNTIME_MANIFEST_PATH:-packages/cli/src/serve/managed-runtime-manifest.json}"
+    manifest_path="${MANAGED_RUNTIME_MANIFEST_PATH:-packages/serve/src/managed-runtime-manifest.json}"
     pin_args=(
       pin-manifest
       --manifest "${manifest_path}"
@@ -1893,8 +1893,8 @@ BODY
     gh_scripts_dir="$(dirname "$0")"
     node "${gh_scripts_dir}/managed-runtime-manifest.mjs" \
       verify-pinned-bundle \
-      --source-manifest "${MANAGED_RUNTIME_MANIFEST_PATH:-packages/cli/src/serve/managed-runtime-manifest.json}" \
-      --dist-manifest "${MANAGED_RUNTIME_DIST_MANIFEST_PATH:-packages/cli/dist/src/serve/managed-runtime-manifest.json}" \
+      --source-manifest "${MANAGED_RUNTIME_MANIFEST_PATH:-packages/serve/src/managed-runtime-manifest.json}" \
+      --dist-manifest "${MANAGED_RUNTIME_DIST_MANIFEST_PATH:-packages/serve/dist/managed-runtime-manifest.json}" \
       --dist-dir "${MANAGED_RUNTIME_DIST_DIR:-dist}" \
       --runtime-version "${RUNTIME_VERSION:?}" \
       --server-sha256 "${RUNTIME_SHA256:?}"

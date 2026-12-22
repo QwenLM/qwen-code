@@ -6,9 +6,9 @@
 
 ## 背景与问题
 
-P0（#21667）、P1（#21679 / #21835）与 P2（#21678）已经分别落地了 Schema 不可变门禁、Managed Agent Server JAR 的 Draft-then-Publish 原子发布，以及 CLI 内嵌清单（`packages/cli/src/serve/managed-runtime-manifest.json`）与固化 SHA-256 信任根校验。
+P0（#21667）、P1（#21679 / #21835）与 P2（#21678）已经分别落地了 Schema 不可变门禁、Managed Agent Server JAR 的 Draft-then-Publish 原子发布，以及 CLI 内嵌清单（`packages/serve/src/managed-runtime-manifest.json`）与固化 SHA-256 信任根校验。
 
-但 `.github/workflows/release.yml` 在打包每一次 CLI 发版时仍未写入 `packages/cli/src/serve/managed-runtime-manifest.json`（仍保持 `runtimeVersion: null`、`serverSha256: null`），留下两项关键缺口：
+但 `.github/workflows/release.yml` 在打包每一次 CLI 发版时仍未写入 `packages/serve/src/managed-runtime-manifest.json`（仍保持 `runtimeVersion: null`、`serverSha256: null`），留下两项关键缺口：
 
 1. **内嵌 SHA-256 信任根在生产发版中尚未激活**：正式发出的 CLI 不含固化 `serverSha256`，首次下载与启动校验仍依赖远端 `.sha256` 文件，而非随 npm/独立安装包一并签发的内嵌摘要。
 2. **纯 TypeScript / WebShell 发版仍被迫重建并失效 53 MB Java 运行时**：即便自上一个已发布版本以来未修改任何 Java 代码、协议版本或 Java 构建配方，`release.yml` 仍在 `build_managed_runtime` 中耗费 5–10 分钟重编 Spring Boot JAR、重复上传 53 MB 制品到新 GitHub Release 与 OSS，并导致所有终端用户的本机缓存与 AppCDS 全部失效重来。
@@ -17,7 +17,7 @@ P0（#21667）、P1（#21679 / #21835）与 P2（#21678）已经分别落地了 
 
 ### 目标
 
-1. **在每次含 Managed 能力的 CLI 发版中固化 `managed-runtime-manifest.json`**：无论本次运行时 JAR 是全新构建还是复用既往版本，均在 `build-package` 与 `build-archives` 之前将已核验的 `runtimeVersion` 与 `serverSha256` 写入 `packages/cli/src/serve/managed-runtime-manifest.json`，并在构建后严格校验 `packages/cli/dist/` 产物与 `dist/` 代码分割 bundle 均已内嵌精确一致的固化值，否则 fail-closed 中止发布。
+1. **在每次含 Managed 能力的 CLI 发版中固化 `managed-runtime-manifest.json`**：无论本次运行时 JAR 是全新构建还是复用既往版本，均在 `build-package` 与 `build-archives` 之前将已核验的 `runtimeVersion` 与 `serverSha256` 写入 `packages/serve/src/managed-runtime-manifest.json`，并在构建后严格校验 `packages/serve/dist/` 产物与 `dist/` 代码分割 bundle 均已内嵌精确一致的固化值，否则 fail-closed 中止发布。
 2. **纯 TS 发版自动复用已验证的已发布 Managed 运行时**：在 `prepare` 阶段检测全部影响运行时的输入（`packages/managed-agent-server`、`packages/sdk-java/qwencode`、`protocolVersion`、`scripts/managed-runtime-release.js` 以及 `.github/scripts/run-release-step.sh` 的 `build-managed-runtime` 配方）是否与某个符合通道策略的已发布 GitHub Release 发布正文中记录的目标指纹一致，且该版本的 JAR 与 `.sha256` 在 GitHub Releases 与阿里云 OSS 双通道均实时可用且一致；验证通过则跳过 `build_managed_runtime` 及重复的 OSS/GitHub JAR 上传。
 3. **复用探测 fail-open 回落全新构建，密码学与双通道校验严格 fail-closed**：`prepare` 中遇到任何候选不匹配、通道等级不足、配方变更或临时网络/API 异常，均干净回落为常规 `build_managed_runtime` 全新构建。源码中人工提交的非空固化值绝不覆盖：探测阶段跳过复用，全新构建发版在 `build-managed-runtime` 阶段 Maven 运行前明确报错 fail-fast，直到人工固化被撤销。一旦进入 `publish`，所有摘要、ZIP 魔数、CLI 体积上限、bundle 内嵌检查、draft 冲突守卫与双通道校验一律严格 fail-closed。
 4. **保持 `release/<tag>` 重试续作语义与历史 ref 兼容**：在 `push-release-branch` 之后再写入清单，保证发布分支重试续作的树对比完全确定；复用运行时期间拒绝删除或替换已携带当版 JAR 的 draft；不含 `packages/managed-agent-server/pom.xml` 或清单文件的历史 ref 维持向后兼容。
@@ -50,7 +50,7 @@ P0（#21667）、P1（#21679 / #21835）与 P2（#21678）已经分别落地了 
 仅当以下条件**全部成立**时，`RELEASE_SHA` 才允许复用既往 Managed 运行时：
 
 1. 未设置 `force_rebuild_managed_runtime == 'true'`。
-2. `RELEASE_SHA` 同时存在 `packages/managed-agent-server/pom.xml` 与 `packages/cli/src/serve/managed-runtime-manifest.json`。
+2. `RELEASE_SHA` 同时存在 `packages/managed-agent-server/pom.xml` 与 `packages/serve/src/managed-runtime-manifest.json`。
 3. `RELEASE_SHA` 上的 `managed-runtime-manifest.json` 满足 `schemaVersion === 1`、`protocolVersion` 为正整数且尚未手动固化（`runtimeVersion === null && serverSha256 === null`）。源码中人工提交的固化值绝不覆盖：探测阶段跳过复用，`build-managed-runtime` 在 Maven 运行前执行 `assert-unpinned` 明确报错 fail-fast，避免耗费一次 Java 构建后才在发布阶段失败。
 4. `RELEASE_TAG` 的既有 draft GitHub Release 与本次运行的 runtime pin 无冲突。由于 GitHub 对只读 token 隐藏 draft，`prepare` 阶段的草稿检查仅为尽力而为（当可见草稿携带当版 JAR/校验文件或非法/全新构建 pin 时跳过复用；当可见草稿已记录复用 pin 时锁定探测结果至精确的 `(version, jar-sha256)`）。权威守卫在具备 `contents: write` 的 `publish` 阶段对**全新构建与复用双路径**同时生效——既在 `pin-manifest`（`build-package`/OSS/npm 之前），也在 `stage-github-release-draft` 发出 `DELETE` 之前：
    - 草稿正文存在任何畸形或重复的 `<!-- qwen-managed-runtime-pin: ... -->` 注释时一律 fail-closed 保留草稿。
@@ -83,10 +83,10 @@ P0（#21667）、P1（#21679 / #21835）与 P2（#21678）已经分别落地了 
    - 音频预构建产物与签名 macOS 原生辅助工具。
    - **全新构建路径**（`needs.build_managed_runtime.outputs.has_runtime == 'true'`）：`Download Managed runtime artifact`（按不可变 `artifact_id`）→ `Verify Managed runtime artifact`（校验 SHA-256、`.sha256`、源自 `max-jar-bytes` 的 256 MiB 体积上限与 `JarLauncher`）。
    - **复用路径**（`needs.prepare.outputs.managed_runtime_reuse_version != ''`）：`Verify reused Managed runtime channels (pre-build)` 对 GitHub Releases 与阿里云 OSS（官方仓启用 `VERIFY_OSS_CHANNEL=true`）执行实流式 JAR 校验，核对 ZIP 魔数 `504b0304`、精确字节数（≤256 MiB）、精确 SHA-256 及 `.sha256` 文件内容；校验和与 JAR 流的中途断流按瞬时网络错误重试，完整性不符立即失败。
-   - **`Pin Managed runtime manifest`**（双路径共用）：接收具备写权限的 `GITHUB_TOKEN`、`RELEASE_TAG`、`RELEASE_VERSION`、`REUSE_RUNTIME_VERSION`、`RUNTIME_VERSION`、`RUNTIME_SHA256` 与 `RUNTIME_SIZE`。在**全新构建与复用双路径**上均先调用 `assertNoDraftRuntimeConflict`（`assertDraftsCompatibleWithRuntimePin`）检查既有草稿，凡发现草稿锁定了不同的 `(version, sha256)` 或携带未核验/冲突的当版运行时资产，均在构建包、上传 OSS 与发 npm 前中止且不删除草稿；随后校验 `runtimeVersion`、`serverSha256` 与 `assetSize <= 256 MiB`，将固化值写入 `packages/cli/src/serve/managed-runtime-manifest.json`（保留 `schemaVersion` 与 `protocolVersion`）；冲突 fail-closed，历史预 P2 ref 缺失清单时无副作用跳过。
-   - **`Build Bundle and Prepare Package`**（`build-package`）：编译 `packages/cli/dist/` 并打包内嵌固化清单的 `dist/`。
+   - **`Pin Managed runtime manifest`**（双路径共用）：接收具备写权限的 `GITHUB_TOKEN`、`RELEASE_TAG`、`RELEASE_VERSION`、`REUSE_RUNTIME_VERSION`、`RUNTIME_VERSION`、`RUNTIME_SHA256` 与 `RUNTIME_SIZE`。在**全新构建与复用双路径**上均先调用 `assertNoDraftRuntimeConflict`（`assertDraftsCompatibleWithRuntimePin`）检查既有草稿，凡发现草稿锁定了不同的 `(version, sha256)` 或携带未核验/冲突的当版运行时资产，均在构建包、上传 OSS 与发 npm 前中止且不删除草稿；随后校验 `runtimeVersion`、`serverSha256` 与 `assetSize <= 256 MiB`，将固化值写入 `packages/serve/src/managed-runtime-manifest.json`（保留 `schemaVersion` 与 `protocolVersion`）；冲突 fail-closed，历史预 P2 ref 缺失清单时无副作用跳过。
+   - **`Build Bundle and Prepare Package`**（`build-package`）：编译 `packages/serve/dist/` 并打包内嵌固化清单的 `dist/`。
    - `*reset_release_workflow_scripts` + `*checkout_release_workflow_scripts`（沿用现有受信任脚本重检出）。
-   - **`Verify pinned Managed runtime manifest`**：校验 `packages/cli/dist/src/serve/managed-runtime-manifest.json` 与 `dist/` 代码分割 JS chunk 均内嵌精确的 `runtimeVersion`、`serverSha256` 与 `protocolVersion`，且不存在任何残留未固化 `runtimeVersion:null,serverSha256:null` 的 bundle chunk。bundle 匹配正则依赖 esbuild 压缩产物连续键顺序，已在代码与测试夹具中注明。
+   - **`Verify pinned Managed runtime manifest`**：校验 `packages/serve/dist/managed-runtime-manifest.json` 与 `dist/` 代码分割 JS chunk 均内嵌精确的 `runtimeVersion`、`serverSha256` 与 `protocolVersion`，且不存在任何残留未固化 `runtimeVersion:null,serverSha256:null` 的 bundle chunk。bundle 匹配正则依赖 esbuild 压缩产物连续键顺序，已在代码与测试夹具中注明。
    - `Build Standalone Archives` → `Verify Standalone Archives`（独立安装包直接继承已验证的固化 `dist/`）。
    - `Publish export renderer to Aliyun OSS`。
    - `Authenticate to Aliyun via OIDC for Managed runtime` + `Publish Managed runtime to Aliyun OSS`（仅全新构建且非 dry-run 执行）。

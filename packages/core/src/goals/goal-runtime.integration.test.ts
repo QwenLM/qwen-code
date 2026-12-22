@@ -104,6 +104,7 @@ describe('Goal completion interrupted by steering', () => {
     });
     runtime.bindHost({
       hasPendingSteer,
+      isBackgroundShellRunning: (id) => id === 'bg_1',
       async startGoalTurn(input) {
         turns.push(input);
       },
@@ -190,6 +191,18 @@ describe('Goal completion interrupted by steering', () => {
     expect(turns[2]?.verifierFeedback).toBe('Missing the second file');
     await runtime.finishTurn(turns[2]!.permit, { completedUserTurn: true });
     expect(verifier).toHaveBeenCalledOnce();
+  });
+
+  it('prefers an explicit shell wait over a deferred completion', async () => {
+    const { runtime, first, turns, hasPendingSteer, verifier } = await setup();
+    hasPendingSteer.mockReturnValue(true);
+    await runtime.finishTurn(first);
+    hasPendingSteer.mockReturnValue(false);
+    const user = turns[1]!.permit;
+    expect(runtime.requestShellWait?.(user, 'bg_1')).toBe(true);
+    await runtime.finishTurn(user, { completedUserTurn: true });
+    expect(turns[2]?.waitForShellId).toBe('bg_1');
+    expect(verifier).not.toHaveBeenCalled();
   });
 
   it('prefers a new proposal over a deferred completion', async () => {
