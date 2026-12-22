@@ -274,10 +274,25 @@ export function buildManagedWorkspaceLabelMap(
   return map;
 }
 
-function foldManagedSearchCase(value: string): string {
-  // The server matches with simple Unicode case folding; JS full lowercase
-  // expands U+0130 to i + combining dot, which would drop server-returned hits.
-  return value.replace(/\u0130/g, 'i').toLowerCase();
+export function foldManagedSearchCase(value: string): string {
+  let folded = '';
+  for (const character of value) {
+    // The server matches with simple Unicode case folding; JS full lowercase
+    // expands U+0130 and leaves final sigma, long s and symbol variants
+    // unpaired with their fold equivalents, which would drop server hits.
+    // Each mapping keeps one code point, so folded indexes stay aligned with
+    // the original snippet for highlighting.
+    const lower = character === '\u0130' ? 'i' : character.toLowerCase();
+    const upper = character.toUpperCase();
+    const upperLower = upper.toLowerCase();
+    folded +=
+      [...lower].length === 1 &&
+      [...upper].length === 1 &&
+      [...upperLower].length === 1
+        ? upperLower
+        : lower;
+  }
+  return folded;
 }
 
 export function matchesManagedSearchQuery(

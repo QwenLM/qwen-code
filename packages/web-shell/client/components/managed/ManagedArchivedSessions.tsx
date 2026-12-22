@@ -5,7 +5,6 @@ import {
   ListErrorRetry,
   ListLoadMore,
 } from '../../sidebar-core/AsyncListFeedback';
-import { compileConversationSearchPattern } from '../../utils/conversation-search-snippet';
 import type {
   ManagedAgentProvider,
   ManagedAgentSessionSummary,
@@ -15,6 +14,7 @@ import {
   collectManagedArchivedWorkspaceOptions,
   EMPTY_MANAGED_SEARCH_MATCHES,
   filterManagedArchivedSessions,
+  foldManagedSearchCase,
   managedWorkspaceIdFromFilter,
   type ManagedSidebarWorkspaceOption,
 } from './managed-sidebar-bridge';
@@ -79,12 +79,12 @@ function HighlightArchivedSnippet({
   snippet,
   matchStart,
   matchEnd,
-  pattern,
+  foldedQuery,
 }: {
   snippet: string;
   matchStart?: number;
   matchEnd?: number;
-  pattern: RegExp | undefined;
+  foldedQuery: string;
 }) {
   let start: number | undefined;
   let end: number | undefined;
@@ -99,11 +99,11 @@ function HighlightArchivedSnippet({
   ) {
     start = matchStart;
     end = matchEnd;
-  } else if (pattern) {
-    const match = pattern.exec(snippet);
-    if (match) {
-      start = match.index;
-      end = start + match[0].length;
+  } else if (foldedQuery) {
+    const index = foldManagedSearchCase(snippet).indexOf(foldedQuery);
+    if (index >= 0) {
+      start = index;
+      end = index + foldedQuery.length;
     }
   }
   if (start === undefined || end === undefined) return snippet;
@@ -480,11 +480,8 @@ export function ManagedArchivedSessions({
       ),
     [workspaceSourceSessions, workspaceNames],
   );
-  const queryPattern = useMemo(
-    () =>
-      useContentSearch
-        ? compileConversationSearchPattern(trimmedQuery)
-        : undefined,
+  const foldedQuery = useMemo(
+    () => (useContentSearch ? foldManagedSearchCase(trimmedQuery) : ''),
     [useContentSearch, trimmedQuery],
   );
 
@@ -591,7 +588,7 @@ export function ManagedArchivedSessions({
                       snippet={contentSnippet}
                       matchStart={match?.matchStart}
                       matchEnd={match?.matchEnd}
-                      pattern={queryPattern}
+                      foldedQuery={foldedQuery}
                     />
                   </span>
                 </span>
