@@ -588,6 +588,7 @@ const RECORDED_DEFAULTS: Record<string, unknown> = {
   'ui.showLineNumbers': true,
   'ui.showModelChannels': false,
   'ui.showModelHealth': false,
+  'ui.showModelHistory': false,
   'ui.showResponseTokensPerSecond': false,
   'ui.showScrollbar': true,
   'ui.showStatusInTitle': true,

@@ -828,6 +828,9 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
   'settings.label.ui.showModelChannels': '显示模型渠道',
   'settings.description.ui.showModelChannels':
     '在 Web Shell 模型选择器中显示渠道短标识、本地别名和近期观测。',
+  'settings.label.ui.showModelHistory': '显示模型切换历史',
+  'settings.description.ui.showModelHistory':
+    '在 Web Shell 模型选择器中显示本会话的模型切换历史和仅本会话切回。无论是否显示，切换都会被记录。',
   'settings.label.ui.showToolCallDetails': '显示工具调用详情',
   'settings.description.ui.showToolCallDetails':
     '内联显示工具的参数和结果。关闭后普通工具调用渲染为单行摘要；在虚拟化历史中点击摘要或按 Ctrl+O 可展开详情。审批提示、用户主动发起的 shell 命令和获得焦点的交互式 shell 保持展开。',
@@ -1511,6 +1514,9 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
   'settings.label.ui.showModelChannels': 'Показывать каналы моделей',
   'settings.description.ui.showModelChannels':
     'Показывать отпечатки каналов, локальные псевдонимы и недавние наблюдения в списке выбора модели Web Shell.',
+  'settings.label.ui.showModelHistory': 'Показывать историю моделей',
+  'settings.description.ui.showModelHistory':
+    'Показывать переключения моделей этого сеанса и возврат только для этого сеанса в списке выбора модели Web Shell. Переключения записываются в любом случае.',
   'settings.label.ui.showToolCallDetails':
     'Показывать детали вызовов инструментов',
   'settings.description.ui.showToolCallDetails':
@@ -2164,6 +2170,9 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
   'settings.label.ui.showModelChannels': 'إظهار قنوات النماذج',
   'settings.description.ui.showModelChannels':
     'عرض بصمات القنوات والأسماء المستعارة المحلية والملاحظات الأخيرة في قائمة اختيار النموذج في Web Shell.',
+  'settings.label.ui.showModelHistory': 'إظهار سجل تبديل النماذج',
+  'settings.description.ui.showModelHistory':
+    'عرض تبديلات النموذج في هذه الجلسة والرجوع لهذه الجلسة فقط في قائمة اختيار النموذج في Web Shell. تُسجَّل التبديلات في كل الأحوال.',
   'settings.label.ui.showToolCallDetails': 'إظهار تفاصيل استدعاءات الأدوات',
   'settings.description.ui.showToolCallDetails':
     'عرض وسائط ونتائج الأدوات مضمّنة. عند إيقافه تظهر الاستدعاءات العادية كملخص من سطر واحد.',

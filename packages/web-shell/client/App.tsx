@@ -4849,6 +4849,9 @@ export function App({
     !managedMode &&
     workspaceSettings.find((s) => s.key === 'ui.showModelChannels')?.values
       .effective === true;
+  const showModelHistory =
+    workspaceSettings.find((s) => s.key === 'ui.showModelHistory')?.values
+      .effective === true;
   const showSidebarResourceStrip =
     workspaceSettings.find((s) => s.key === 'ui.sidebar.showResourceStrip')
       ?.values.effective === true;
@@ -25542,7 +25545,7 @@ export function App({
     ],
   );
   const daemonModelHistory = useDaemonModelHistoryElement({
-    sessionKey: logicalSessionKey,
+    sessionKey: showModelHistory ? logicalSessionKey : undefined,
     connection,
     connectionRef,
     models: availableModels,
@@ -30488,6 +30491,7 @@ export function App({
                   <WebShellCustomizationProvider value={customization}>
                     <ManagedSessionsPage
                       key={managedAgentProvider.storageKey}
+                      showModelHistory={showModelHistory}
                       sessionId={managedSessionId}
                       workspaceCreationOpen={managedWorkspaceCreationOpen}
                       onWorkspaceCreationOpenChange={setManagedWorkspaceCreationOpen}

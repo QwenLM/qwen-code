@@ -40,7 +40,22 @@ describe('composer selection receipts', () => {
     });
     return pickerHost.querySelector('[data-testid="session-model-history"]');
   }
+  function enableModelHistorySetting(effective: boolean) {
+    testState.settings = [
+      {
+        key: 'ui.showModelHistory',
+        type: 'boolean',
+        label: 'ui.showModelHistory',
+        category: 'UI',
+        requiresRestart: false,
+        default: false,
+        values: { effective },
+      },
+    ];
+  }
+
   function setupSwitchBackHistory() {
+    enableModelHistorySetting(true);
     mockConnection.sessionId = 'session-1';
     mockConnection.currentModel = 'qwen';
     mockConnection.status = 'connected';
@@ -220,6 +235,7 @@ describe('composer selection receipts', () => {
   });
 
   it('switches back session-only and rejects when the session disappears', async () => {
+    enableModelHistorySetting(true);
     mockConnection.sessionId = 'session-1';
     mockConnection.currentModel = 'qwen';
     mockConnection.catchingUp = true;
@@ -349,6 +365,22 @@ describe('composer selection receipts', () => {
     rerender();
     await flush();
     expect(switchBack()?.disabled).toBe(true);
+  });
+
+  it('hides model history by default and offers it only once the setting is on', async () => {
+    setupSwitchBackHistory();
+    enableModelHistorySetting(false);
+    const { container, rerender } = renderApp();
+    await flush();
+    expect(testState.latestChatEditorProps?.modelHistory).toBeUndefined();
+    expect(
+      container.querySelector('[data-testid="session-model-history"]'),
+    ).toBeNull();
+    enableModelHistorySetting(true);
+    rerender();
+    await flush();
+    expect(testState.latestChatEditorProps?.modelHistory).toBeDefined();
+    expect(renderPickerModelHistory()).not.toBeNull();
   });
 
   it('keeps modelHistory referentially stable and interactive across unrelated connection refreshes', async () => {

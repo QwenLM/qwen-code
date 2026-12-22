@@ -1229,6 +1229,16 @@ const SETTINGS_SCHEMA = {
           'Show channel fingerprints, local aliases, and recent observations in the Web Shell model picker.',
         showInDialog: true,
       },
+      showModelHistory: {
+        type: 'boolean',
+        label: 'Show Model History',
+        category: 'UI',
+        requiresRestart: false,
+        default: false,
+        description:
+          'Show this session’s model transitions and a session-only switch back in the Web Shell model picker. Transitions are recorded either way.',
+        showInDialog: true,
+      },
       autoModeAcknowledged: {
         type: 'boolean',
         label: 'Auto Mode Acknowledged',

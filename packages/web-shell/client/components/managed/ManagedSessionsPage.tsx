@@ -348,6 +348,7 @@ export function ManagedSessionsPage({
   sidebarHostFilters,
   onSidebarSnapshotChange,
   buildTraceUrl,
+  showModelHistory = false,
 }: {
   sessionId?: string;
   workspaceCreationOpen?: boolean;
@@ -365,6 +366,7 @@ export function ManagedSessionsPage({
   workspaceId?: string;
   onSelectWorkspace?: (workspaceId: string) => void;
   onSessionWorkspaceChange?: (workspaceId: string | null) => void;
+  showModelHistory?: boolean;
   managedAgentProvider?: ManagedAgentProvider;
   enableDeploymentUpgrade?: boolean;
   hostSessionOnly?: boolean;
@@ -421,6 +423,7 @@ export function ManagedSessionsPage({
         sidebarHostFilters={sidebarHostFilters}
         onSidebarSnapshotChange={onSidebarSnapshotChange}
         buildTraceUrl={buildTraceUrl}
+        showModelHistory={showModelHistory}
       />
     );
   }
@@ -535,6 +538,7 @@ function ManagedSessionsContent({
   sidebarHostFilters,
   onSidebarSnapshotChange,
   buildTraceUrl,
+  showModelHistory = false,
 }: {
   sessionId?: string;
   workspaceCreationOpen?: boolean;
@@ -552,6 +556,7 @@ function ManagedSessionsContent({
   workspaceId?: string;
   onSelectWorkspace?: (workspaceId: string) => void;
   onSessionWorkspaceChange?: (workspaceId: string | null) => void;
+  showModelHistory?: boolean;
   provider: ManagedAgentProvider;
   showUpgrade: boolean;
   hostSessionOnly: boolean;
@@ -2732,7 +2737,10 @@ function ManagedSessionsContent({
     return true;
   };
   const managedModelHistory = useManagedModelHistoryElement({
-    scopeKey: sessionId ? `${provider.storageKey}:${sessionId}` : undefined,
+    scopeKey:
+      showModelHistory && sessionId
+        ? `${provider.storageKey}:${sessionId}`
+        : undefined,
     sessionId,
     supported: modelChange.supported,
     events: detail.events,

@@ -165,7 +165,7 @@ describe('ManagedSessionsPage model history', () => {
     return pickerHost.querySelector('[data-testid="session-model-history"]');
   }
 
-  async function render() {
+  async function render(showModelHistory = true) {
     await act(async () => {
       root.render(
         <I18nProvider language="en">
@@ -174,12 +174,19 @@ describe('ManagedSessionsPage model history', () => {
             onSelectSession={vi.fn()}
             managedAgentProvider={provider}
             interactive
+            showModelHistory={showModelHistory}
           />
         </I18nProvider>,
       );
       await flush();
     });
   }
+
+  it('offers no Managed model history unless the setting is enabled', async () => {
+    await render(false);
+    expect(chatEditorMock.latestModelHistory).toBeUndefined();
+    expect(renderPickerHistory()).toBeNull();
+  });
 
   it('renders Managed model history inside the model picker and routes switch-back through modelChange.submit', async () => {
     await render();

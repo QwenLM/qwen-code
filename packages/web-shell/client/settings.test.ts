@@ -278,6 +278,7 @@ describe('settings presentation aliases', () => {
       'setting:sidebar-resource-strip': 'ui.sidebar.showResourceStrip',
       'setting:model-health': 'ui.showModelHealth',
       'setting:model-channels': 'ui.showModelChannels',
+      'setting:model-history': 'ui.showModelHistory',
       'setting:usage-statistics': 'privacy.usageStatisticsEnabled',
       'setting:new-session-model': 'serve.newSessionModel',
       'setting:sub-session-model': 'serve.subSessionModel',
