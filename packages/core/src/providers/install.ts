@@ -183,10 +183,15 @@ export async function applyProviderInstallPlan(
     (patch) => patch.models,
   );
   const preserveSelection =
-    serviceOnly.length > 0 &&
-    serviceOnly.every(
-      (model) => model.imageOnly || model.voiceOnly || model.realtimeOnly,
-    );
+    plan.preserveSelection ||
+    (serviceOnly.length > 0 &&
+      serviceOnly.every(
+        (model) =>
+          model.videoOnly ||
+          model.imageOnly ||
+          model.voiceOnly ||
+          model.realtimeOnly,
+      ));
   const previousEnvValues = new Map<string, string | undefined>();
   // Snapshot the runtime providers map *before* any setValue/reload so we can
   // restore in-memory state if a callback later in the flow rejects (e.g.
@@ -257,7 +262,8 @@ export async function applyProviderInstallPlan(
             (existing.id === model.id &&
               patch.ownsModel?.(existing) &&
               (preserveSelection || patch.mergeStrategy !== 'append'))) &&
-          (Boolean(existing.imageOnly) !== Boolean(model.imageOnly) ||
+          (Boolean(existing.videoOnly) !== Boolean(model.videoOnly) ||
+            Boolean(existing.imageOnly) !== Boolean(model.imageOnly) ||
             Boolean(existing.voiceOnly) !== Boolean(model.voiceOnly) ||
             Boolean(existing.realtimeOnly) !== Boolean(model.realtimeOnly) ||
             (isImageGenerationCapable(existing) &&
@@ -268,6 +274,7 @@ export async function applyProviderInstallPlan(
       preserveSelection &&
       ownBucketModels.some(
         (existing) =>
+          !existing.videoOnly &&
           !existing.imageOnly &&
           !existing.voiceOnly &&
           !existing.realtimeOnly &&
@@ -279,7 +286,10 @@ export async function applyProviderInstallPlan(
       patch.mergeStrategy !== 'append' &&
       ownBucketModels.some(
         (existing) =>
-          (existing.imageOnly || existing.voiceOnly || existing.realtimeOnly) &&
+          (existing.videoOnly ||
+            existing.imageOnly ||
+            existing.voiceOnly ||
+            existing.realtimeOnly) &&
           patch.ownsModel?.(existing) &&
           !patch.models.some((model) => model.id === existing.id),
       );
