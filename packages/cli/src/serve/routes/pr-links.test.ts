@@ -138,6 +138,61 @@ it('forwards headSha, verification, and cleared review decisions in safePrLink a
   expect(cleared?.activity?.reviewDecision).toBeNull();
 });
 
+it('forwards comment-derived reviewer attribution and latest comment only when comments are current', () => {
+  const observedAt = '2026-12-21T00:00:00.000Z';
+  const stale = '2026-12-20T23:00:00.000Z';
+  const latestComment = {
+    id: 'IC_1',
+    createdAt: observedAt,
+    author: 'alice',
+  };
+  const attribution = {
+    latestComment,
+    unresolvedReviewThreads: 13,
+    unresolvedReviewThreadsTruncated: true as const,
+    unresolvedReviewThreadAuthors: [
+      { author: 'qwen-code-review-bot', count: 11 },
+      { author: 'alice', count: 2 },
+    ],
+    unresolvedReviewThreadAuthorsTotal: 6,
+    approvedBy: ['reviewer'],
+    approvedByTotal: 2,
+    changesRequestedBy: ['qwen-code-review-bot', 'alice'],
+    changesRequestedByTotal: 6,
+  };
+  const current = safePrLink(task.sessionId, {
+    number: 42,
+    url: 'https://github.com/o/r/pull/42',
+    activity: {
+      observedAt,
+      commentsObservedAt: observedAt,
+      checks: 'passing',
+      ...attribution,
+    },
+  });
+  expect(current?.activity).toMatchObject({
+    commentsObservedAt: observedAt,
+    ...attribution,
+  });
+  const staleLink = safePrLink(task.sessionId, {
+    number: 42,
+    url: 'https://github.com/o/r/pull/42',
+    activity: {
+      observedAt,
+      commentsObservedAt: stale,
+      checks: 'passing',
+      ...attribution,
+    },
+  });
+  expect(staleLink?.activity).not.toHaveProperty('commentsObservedAt');
+  expect(staleLink?.activity).not.toHaveProperty(
+    'unresolvedReviewThreadAuthors',
+  );
+  expect(staleLink?.activity).not.toHaveProperty('changesRequestedBy');
+  expect(staleLink?.activity).not.toHaveProperty('approvedBy');
+  expect(staleLink?.activity).not.toHaveProperty('latestComment');
+});
+
 describe('Verify-only links', () => {
   let root: string;
   beforeEach(async () => {
