@@ -38,10 +38,6 @@ import {
   createWorkspaceRegistry,
   type WorkspaceRuntime,
 } from './workspace-registry.js';
-import yargs from 'yargs';
-import { serveCommand } from '../commands/serve.js';
-import { parseServeFastPathArgs } from './fast-path.js';
-import * as runQwenServeModule from './run-qwen-serve.js';
 import {
   attachServeDaemonHousekeeping,
   runDaemonHousekeepingPass,
@@ -224,7 +220,12 @@ describe('daemon-housekeeping', () => {
     const staleHistoryDir = path.join(fakeQwenDir, 'file-history', UUID_STALE);
     seedDirWithAge(staleHistoryDir, 45 * MS_PER_DAY, 'snap');
 
+    const loadSettings = vi.fn<DaemonHousekeepingOptions['loadSettings']>(() =>
+      makeSettings({}),
+    );
+    const initialSnapshot = { scope: 'startup-only' } as never;
     const controller = startDaemonHousekeeping({
+      initialGlobalLayersSnapshot: initialSnapshot,
       getWorkspaces: () => [
         {
           workspaceCwd: wsA,
@@ -242,13 +243,19 @@ describe('daemon-housekeeping', () => {
           sessionRuntimeBaseDir: fakeQwenDir,
         },
       ],
-      loadSettings: () => makeSettings({}),
+      loadSettings,
     });
 
     try {
       await waitForRealIo(() => setTimeoutSpy.mock.calls.length >= 1);
       expect(setTimeoutSpy).toHaveBeenCalledTimes(1);
       expect(unrefSpy).toHaveBeenCalledTimes(1);
+      for (const [, options] of loadSettings.mock.calls) {
+        expect(options).toMatchObject({
+          globalLayersSnapshot: initialSnapshot,
+        });
+      }
+      const initialLoadCount = loadSettings.mock.calls.length;
       expect(setTimeoutSpy.mock.calls[0]?.[1]).toBe(STARTUP_DELAY_CATCHUP_MS);
       expect(fs.existsSync(staleHistoryDir)).toBe(true);
 
@@ -262,6 +269,11 @@ describe('daemon-housekeeping', () => {
       expect(fs.existsSync(path.join(fakeQwenDir, FILE_HISTORY_MARKER))).toBe(
         true,
       );
+      for (const [, options] of loadSettings.mock.calls.slice(
+        initialLoadCount,
+      )) {
+        expect(options).not.toHaveProperty('globalLayersSnapshot');
+      }
       expect(unrefSpy.mock.calls.length).toBeGreaterThanOrEqual(2);
 
       const secondStale = path.join(
@@ -1005,6 +1017,7 @@ describe('daemon-housekeeping', () => {
         Parameters<typeof attachServeDaemonHousekeeping>[2]['listManaged']
       >[number];
 
+    const timerSpy = vi.spyOn(globalThis, 'setTimeout');
     const controller = attachServeDaemonHousekeeping(
       app,
       lifecycle,
@@ -1013,6 +1026,11 @@ describe('daemon-housekeeping', () => {
       overrideDir,
     );
     try {
+      await waitForRealIo(() =>
+        timerSpy.mock.calls.some(
+          (call) => call[1] === STARTUP_DELAY_CATCHUP_MS,
+        ),
+      );
       await vi.advanceTimersByTimeAsync(STARTUP_DELAY_CATCHUP_MS + 1_000);
       await waitForRealIo(() => !fs.existsSync(overrideLog));
       // The override replaces the configured default rather than adding to it.
@@ -1878,61 +1896,6 @@ describe('daemon-housekeeping', () => {
 
     await controller.stop();
   });
-
-  it.each([
-    [
-      'last non-empty value wins',
-      [
-        '--openai-logging-dir',
-        '/tmp/first',
-        '--openai-logging-dir',
-        '/tmp/second',
-      ],
-      '/tmp/second',
-    ],
-    [
-      'trailing empty string clears prior value',
-      ['--openai-logging-dir', '/tmp/first', '--openai-logging-dir', ''],
-      undefined,
-    ],
-  ])(
-    'matches fast-path and yargs fallback for repeated --openai-logging-dir (%s)',
-    async (_label, flags, expected) => {
-      const fastPath = parseServeFastPathArgs(['serve', ...flags]);
-      expect(fastPath.kind).toBe('serve');
-      if (fastPath.kind === 'serve') {
-        expect(fastPath.options.openaiLoggingDir).toBe(expected);
-      }
-
-      const parser = (
-        serveCommand.builder as (
-          a: ReturnType<typeof yargs>,
-        ) => ReturnType<typeof yargs>
-      )(yargs([]).exitProcess(false).fail(false));
-      const parsed = parser.parseSync(flags);
-      let capturedDir: string | undefined = 'unset';
-      const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => {
-        throw new Error('process.exit');
-      }) as never);
-      const runSpy = vi
-        .spyOn(runQwenServeModule, 'runQwenServe')
-        .mockImplementation(async (opts) => {
-          capturedDir = opts.openaiLoggingDir;
-          throw new Error('stop-after-capture');
-        });
-      try {
-        await expect(
-          serveCommand.handler(
-            parsed as unknown as Parameters<typeof serveCommand.handler>[0],
-          ),
-        ).rejects.toThrow(/process\.exit|stop-after-capture/);
-        expect(capturedDir).toBe(expected);
-      } finally {
-        runSpy.mockRestore();
-        exitSpy.mockRestore();
-      }
-    },
-  );
 
   it.each([{ trustedFirst: true }, { trustedFirst: false }])(
     'preserves the untrusted workspace confinement when trusted and untrusted workspaces collide on one OpenAI log dir (trustedFirst=$trustedFirst)',

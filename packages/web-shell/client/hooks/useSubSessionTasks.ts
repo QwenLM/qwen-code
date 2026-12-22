@@ -37,6 +37,7 @@ function useSubSessionTasks(
   enabled: boolean,
   refreshKey = 0,
   lockedWorkspaceCwd?: string,
+  skipInitialRefresh = false,
 ) {
   const actions = useActions();
   const ownerGuard = useDaemonSessionOwnerGuard();
@@ -47,11 +48,41 @@ function useSubSessionTasks(
   const version = sessionId
     ? (signals?.subSessionTaskVersions?.[sessionId] ?? 0)
     : 0;
+  const freshBaselineRef = useRef<{
+    owner: typeof owner;
+    refreshKey: number;
+    version: number;
+  } | null>(null);
+  if (freshBaselineRef.current?.owner !== owner) {
+    freshBaselineRef.current = { owner, refreshKey, version };
+  }
   const [tasks, setTasks] = useState<DaemonSessionSubSessionTaskStatus[]>([]);
   const [tick, setTick] = useState(0);
+  const skipThisFetch =
+    skipInitialRefresh &&
+    tick === 0 &&
+    Object.is(refreshKey, freshBaselineRef.current.refreshKey) &&
+    Object.is(version, freshBaselineRef.current.version);
   const request = useMemo(
-    () => ({ actions, enabled, owner, refreshKey, sessionId, tick, version }),
-    [actions, enabled, owner, refreshKey, sessionId, tick, version],
+    () => ({
+      actions,
+      enabled: enabled && !skipThisFetch,
+      owner,
+      refreshKey,
+      sessionId,
+      tick,
+      version,
+    }),
+    [
+      actions,
+      enabled,
+      owner,
+      refreshKey,
+      sessionId,
+      skipThisFetch,
+      tick,
+      version,
+    ],
   );
   const [successfulRequest, setSuccessfulRequest] = useState<typeof request>();
 
@@ -118,6 +149,7 @@ export function useEnvironmentSubSessions(deps: {
     status: string;
     workspaceCwd?: string;
     capabilities?: { features: readonly string[] };
+    freshEmptySession?: boolean;
   };
   refreshKey: number;
   tasksSupported?: boolean;
@@ -159,7 +191,7 @@ export function useEnvironmentSubSessions(deps: {
 
   const {
     connection,
-    refreshKey,
+    refreshKey = 0,
     tasksSupported = true,
     lockedWorkspaceCwd,
     workspaceCwd,
@@ -181,6 +213,7 @@ export function useEnvironmentSubSessions(deps: {
       ) === true,
     refreshKey + cancelRefreshNonce,
     lockedWorkspaceCwd,
+    connection.freshEmptySession === true,
   );
   const tasksRef = useRef(tasks);
   tasksRef.current = tasks;
@@ -334,8 +367,7 @@ export function useEnvironmentSubSessions(deps: {
         onCancelSubSession,
         cancellingSubSessionIds: cancellingIds,
       },
-      banner: {
-        sessionKey: connection.sessionId,
+      fleet: {
         subSessions: tasks,
         baseWorkspaceCwd: workspaceCwd,
         catalogSummaries,
@@ -348,7 +380,6 @@ export function useEnvironmentSubSessions(deps: {
     [
       cancellingIds,
       catalogSummaries,
-      connection.sessionId,
       currentTasks,
       onCancelSubSession,
       onOpenPanel,

@@ -173,6 +173,7 @@ describe('settings presentation aliases', () => {
     for (const id of [
       'builtin:chat-width',
       'builtin:font-size',
+      'builtin:appearance',
       'builtin:care-mode',
       'builtin:arrow-key-history',
       'builtin:browser-notifications',
@@ -257,6 +258,13 @@ describe('settings presentation aliases', () => {
       'setting:review-approach-rounds': 'review.approachRounds',
       'setting:timestamps': 'output.showTimestamps',
       'setting:theme': 'ui.theme',
+      'setting:brand-name': 'ui.brand.name',
+      'setting:brand-logo-path': 'ui.brand.logoPath',
+      'setting:hide-tips': 'ui.hideTips',
+      'setting:allowed-approval-modes': 'ui.allowedApprovalModes',
+      'setting:reasoning-effort': 'model.reasoningEffort',
+      'setting:worktree-default-for-new-sessions':
+        'worktree.defaultForNewSessions',
       'setting:workflow-keyword-trigger': 'ui.disableWorkflowKeywordTrigger',
       'setting:status-in-title': 'ui.showStatusInTitle',
       'setting:response-speed': 'ui.showResponseTokensPerSecond',
@@ -268,6 +276,8 @@ describe('settings presentation aliases', () => {
       'setting:sidebar-goals': 'ui.sidebar.showGoals',
       'setting:sidebar-artifacts': 'ui.sidebar.showArtifacts',
       'setting:sidebar-resource-strip': 'ui.sidebar.showResourceStrip',
+      'setting:model-health': 'ui.showModelHealth',
+      'setting:model-channels': 'ui.showModelChannels',
       'setting:usage-statistics': 'privacy.usageStatisticsEnabled',
       'setting:new-session-model': 'serve.newSessionModel',
       'setting:sub-session-model': 'serve.subSessionModel',
@@ -281,6 +291,7 @@ describe('settings presentation aliases', () => {
       'setting:respect-git-ignore': 'context.fileFiltering.respectGitIgnore',
       'setting:respect-qwen-ignore': 'context.fileFiltering.respectQwenIgnore',
       'setting:fuzzy-file-search': 'context.fileFiltering.enableFuzzySearch',
+      'setting:auto-compact-threshold': 'context.autoCompactThreshold',
       'setting:code-mode-only': 'tools.mode',
       'setting:web-search': 'tools.webSearch.enabled',
       'setting:web-search-model': 'tools.webSearch.model',
@@ -310,8 +321,6 @@ describe('settings presentation aliases', () => {
       'setting:artifacts': 'experimental.artifact',
       'setting:tool-use-summaries': 'experimental.emitToolUseSummaries',
       'setting:mods': 'experimental.mods',
-      'setting:unified-agent-loop': 'experimental.unifiedAgentLoop',
-      'setting:event-bus-agent-loop': 'experimental.eventBusAgentLoop',
       'setting:streaming-tool-dispatch': 'experimental.streamingToolDispatch',
       'setting:model-availability-tracking':
         'experimental.modelAvailabilityTracking',
@@ -319,6 +328,7 @@ describe('settings presentation aliases', () => {
       'setting:image-model': 'imageModel',
       'setting:worktree-root': 'worktree.root',
       'setting:worktree-retention': 'worktree.maxRetained',
+      'setting:worktree-clean-archived': 'worktree.cleanArchived',
     } satisfies Record<string, string>;
     const settingIds = WEB_SHELL_SETTING_ITEM_IDS.filter((id) =>
       id.startsWith('setting:'),

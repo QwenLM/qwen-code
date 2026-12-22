@@ -14,7 +14,7 @@ import { removeCommand } from './remove.js';
 
 const mockWriteStdoutLine = vi.hoisted(() => vi.fn());
 const mockWriteStderrLine = vi.hoisted(() => vi.fn());
-const mockDeleteCredentials = vi.hoisted(() => vi.fn());
+const mockRevokeAndClearCredentials = vi.hoisted(() => vi.fn());
 
 vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   writeStdoutLine: mockWriteStdoutLine,
@@ -42,8 +42,12 @@ vi.mock('@qwen-code/settings/config/settings.js', async () => {
 });
 
 vi.mock('@qwen-code/qwen-code-core/mcp/oauth-token-storage.js', () => ({
-  MCPOAuthTokenStorage: vi.fn(() => ({
-    deleteCredentials: mockDeleteCredentials,
+  MCPOAuthTokenStorage: vi.fn(() => ({})),
+}));
+
+vi.mock('@qwen-code/qwen-code-core/mcp/oauth-provider.js', () => ({
+  MCPOAuthProvider: vi.fn(() => ({
+    revokeAndClearCredentials: mockRevokeAndClearCredentials,
   })),
 }));
 
@@ -71,7 +75,7 @@ describe('mcp remove command', () => {
       setValue: mockSetValue,
     });
     mockWriteStdoutLine.mockClear();
-    mockDeleteCredentials.mockClear();
+    mockRevokeAndClearCredentials.mockClear();
   });
 
   it('should remove a server from user settings by default', async () => {
@@ -87,11 +91,63 @@ describe('mcp remove command', () => {
   it('should clean up OAuth tokens when removing a server', async () => {
     await parser.parseAsync('remove test-server');
 
-    expect(mockDeleteCredentials).toHaveBeenCalledWith('test-server');
+    expect(mockRevokeAndClearCredentials).toHaveBeenCalledWith(
+      'test-server',
+      undefined,
+      undefined,
+    );
+  });
+
+  it('should revoke remote tokens with server oauth config and url', async () => {
+    mockSettings = {
+      mcpServers: {
+        'remote-server': {
+          httpUrl: 'https://mcp.example.com/mcp',
+          oauth: { enabled: true, clientId: 'client-id' },
+        },
+      },
+    };
+    mockedLoadSettings.mockReturnValue({
+      forScope: () => ({ settings: mockSettings }),
+      setValue: mockSetValue,
+    });
+
+    await parser.parseAsync('remove remote-server');
+
+    expect(mockRevokeAndClearCredentials).toHaveBeenCalledWith(
+      'remote-server',
+      { enabled: true, clientId: 'client-id' },
+      'https://mcp.example.com/mcp',
+    );
+  });
+
+  it('should revoke remote tokens for an SSE url-only server config', async () => {
+    mockSettings = {
+      mcpServers: {
+        'sse-server': {
+          url: 'https://mcp.example.com/sse',
+          oauth: { enabled: true },
+        },
+      },
+    };
+    mockedLoadSettings.mockReturnValue({
+      forScope: () => ({ settings: mockSettings }),
+      setValue: mockSetValue,
+    });
+
+    await parser.parseAsync('remove sse-server');
+
+    expect(mockRevokeAndClearCredentials).toHaveBeenCalledWith(
+      'sse-server',
+      { enabled: true },
+      'https://mcp.example.com/sse',
+    );
   });
 
   it('should not fail if OAuth token cleanup fails', async () => {
-    mockDeleteCredentials.mockRejectedValue(new Error('cleanup failed'));
+    mockRevokeAndClearCredentials.mockRejectedValue(
+      new Error('cleanup failed'),
+    );
 
     await parser.parseAsync('remove test-server');
 
@@ -107,7 +163,7 @@ describe('mcp remove command', () => {
     await parser.parseAsync('remove non-existent-server');
 
     expect(mockSetValue).not.toHaveBeenCalled();
-    expect(mockDeleteCredentials).not.toHaveBeenCalled();
+    expect(mockRevokeAndClearCredentials).not.toHaveBeenCalled();
     expect(mockWriteStdoutLine).toHaveBeenCalledWith(
       'Server "non-existent-server" not found in user settings.',
     );

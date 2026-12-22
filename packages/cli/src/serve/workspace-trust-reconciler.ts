@@ -17,6 +17,7 @@ import {
   type WorkspaceRuntime,
 } from './workspace-registry.js';
 import {
+  isWorkspaceSnapshotConsumerHistoryUnavailable,
   markWorkspaceSnapshotConsumerHistoryUnavailable,
   prepareWorkspaceSnapshotRegistrationStore,
   readWorkspaceSnapshotConsumerHistoryCompleteness,
@@ -59,6 +60,7 @@ export interface WorkspaceTrustReconcilerOptions {
     nextMaterialization: string;
     decision: DaemonWorkspaceTrustDecision;
   }) => boolean;
+  readonly onHistoryIncomplete?: (entry: WorkspaceEntry) => void;
   readonly onError?: (entry: WorkspaceEntry, error: unknown) => void;
 }
 
@@ -87,6 +89,7 @@ export function createWorkspaceTrustReconciler(
   let pendingSnapshot: DaemonTrustPolicySnapshot | undefined;
   let running: Promise<void> | undefined;
   let initializedConsumers: Promise<boolean> | undefined;
+  const reportedHistoryIncomplete = new Set<string>();
 
   const materializationKey = (
     entry: WorkspaceEntry,
@@ -366,7 +369,10 @@ export function createWorkspaceTrustReconciler(
           runtime,
           undefined,
           () => undefined,
-          { initialHistoryProbe: true },
+          { initialHistoryProbe: true, throwAfterMutation: true },
+        );
+        const probeDegraded = isWorkspaceSnapshotConsumerHistoryUnavailable(
+          options.registry,
         );
         if (
           (await readWorkspaceSnapshotConsumerHistoryCompleteness(
@@ -374,9 +380,25 @@ export function createWorkspaceTrustReconciler(
             runtime.workspaceCwd,
           )) === false
         ) {
-          throw new WorkspaceRegistrationStoreError(
-            'Snapshot consumer history is incomplete',
-          );
+          markWorkspaceSnapshotConsumerHistoryUnavailable(options.registry);
+          if (probeDegraded) {
+            // The probe itself could not establish history (missing git
+            // backend, unusable store): a fixable fault, not the designed
+            // persisted-incomplete state.
+            options.onError?.(
+              entry,
+              new WorkspaceRegistrationStoreError(
+                'Snapshot consumer history is unavailable',
+              ),
+            );
+          } else if (!reportedHistoryIncomplete.has(entry.workspaceCwd)) {
+            // Persisted incomplete history is the designed fail-closed state
+            // (a legacy store never reinitializes); report it once per
+            // workspace instead of retaining each WorkspaceEntry.
+            reportedHistoryIncomplete.add(entry.workspaceCwd);
+            options.onHistoryIncomplete?.(entry);
+          }
+          return false;
         }
       } catch (error) {
         markWorkspaceSnapshotConsumerHistoryUnavailable(options.registry);

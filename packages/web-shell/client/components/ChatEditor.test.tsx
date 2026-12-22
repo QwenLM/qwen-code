@@ -43,6 +43,7 @@ import type {
 } from '../unavailableModels';
 import { WebShellPortalRootContext } from '../portalRoot';
 import { PASTE_TITLE_MAX_CHARS } from '../utils/largePaste';
+import type { ComposerModelHint } from '../utils/composerModels';
 import type {
   WebShellModelPickerContext,
   WebShellModelPickerItemContext,
@@ -577,7 +578,7 @@ interface ChatEditorRenderProps
   currentModel?: string;
   modelControlsDisabled?: boolean;
   modelRefresh?: ComponentProps<typeof ChatEditor>['modelRefresh'];
-  availableModels?: Array<{ id: string; label?: string }>;
+  availableModels?: ComposerModelHint[];
   unavailableModels?: readonly WebShellUnavailableModel[];
   mountUnavailableModelTooltip?: WebShellUnavailableModelTooltipMount;
   sessionWorkflowEnabled?: boolean;
@@ -974,6 +975,32 @@ describe('ChatEditor simple composer', () => {
     expect(container.textContent).toContain('Host start action');
     expect(container.textContent).toContain('Host end action');
     expect(container.textContent).toContain('Host right action');
+  });
+
+  it('exposes the context ring in simple mode only at high watermark or while compressing', () => {
+    const base: ChatEditorRenderProps = {
+      customization: simple,
+      visibleToolbarActions: ['contextUsage'],
+      tokenCount: 79_000,
+      contextWindow: 100_000,
+      contextUsageKnown: true,
+      onShowContextUsage: vi.fn(),
+    };
+    const container = renderChatEditor(base);
+    const ring = () =>
+      container.querySelector('[data-web-shell-context-usage]');
+    expect(ring()).toBeNull();
+    rerenderChatEditor(container, { ...base, tokenCount: 84_200 });
+    expect(ring()?.getAttribute('aria-label')).toBe('84.2% context used');
+    const compress = vi.fn().mockResolvedValue(undefined);
+    rerenderChatEditor(container, {
+      ...base,
+      tokenCount: 0,
+      contextWindow: 0,
+      contextUsageKnown: false,
+      contextUsageControls: { canCompress: false, compressing: true, compress },
+    });
+    expect(ring()?.getAttribute('data-compressing')).toBe('true');
   });
 
   it('keeps excluded optional actions out of the simple input and menu', async () => {
@@ -1987,9 +2014,12 @@ describe('ChatEditor context usage ring', () => {
     const tooltip = document.querySelector('[data-web-shell-context-popover]')!;
     expect(tooltip.textContent).toContain('Context Usage');
     expect(tooltip.textContent).toContain('5.4%');
-    expect(tooltip.textContent).toContain('53,600 tokens');
-    expect(tooltip.textContent).toContain('1,000,000 tokens');
-    expect(tooltip.textContent).toContain('Remaining946,400 tokens');
+    const used = (53_600).toLocaleString();
+    const total = (1_000_000).toLocaleString();
+    const remaining = (946_400).toLocaleString();
+    expect(tooltip.textContent).toContain(`${used} tokens`);
+    expect(tooltip.textContent).toContain(`${total} tokens`);
+    expect(tooltip.textContent).toContain(`Remaining${remaining} tokens`);
     expect(tooltip.textContent).toContain('View snapshot');
     expect(
       tooltip.querySelector<HTMLElement>('[data-level]')?.style.width,
@@ -2003,7 +2033,7 @@ describe('ChatEditor context usage ring', () => {
       document.getElementById(
         ring(container)!.getAttribute('aria-describedby')!,
       )?.textContent,
-    ).toBe('53,600 of 1,000,000 tokens used');
+    ).toBe(`${used} of ${total} tokens used`);
   });
 
   it('shows zero remaining capacity when usage exceeds the context window', async () => {
@@ -3841,7 +3871,9 @@ describe('ChatEditor Plan toolbar switch fallback', () => {
     const trigger = container.querySelector<HTMLButtonElement>(
       '[data-web-shell-mode-button]',
     )!;
-    expect(trigger.textContent).toContain('Full Access');
+    expect(trigger.textContent).toBe('');
+    expect(trigger.getAttribute('aria-description')).toBe('Full Access');
+    expect(trigger.querySelector('[class*="toolBtnArrow"]')).toBeNull();
     act(() => trigger.click());
     const labels = Array.from(
       document.querySelectorAll('[data-web-shell-toolbar-popover] button'),
@@ -4443,9 +4475,10 @@ describe('ChatEditor Plan toolbar switch fallback', () => {
     rerenderChatEditor(container, { ...props, planMode: false });
     expect(button.getAttribute('aria-checked')).toBe('false');
     expect(
-      container.querySelector('[data-toolbar-measure="mode:expanded"]')
-        ?.textContent,
-    ).toContain('Full Access');
+      container
+        .querySelector('[data-web-shell-mode-button]')
+        ?.getAttribute('aria-description'),
+    ).toBe('Full Access');
   });
 
   it.each([
@@ -4629,10 +4662,10 @@ describe('ChatEditor toolbar popovers', () => {
     const bounds = vi
       .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
       .mockImplementation(function () {
-        if (this.matches('[data-toolbar-measure="mode:expanded"]')) {
+        if (this.matches('[data-toolbar-measure="plan:expanded"]')) {
           return { width: 50 } as DOMRect;
         }
-        if (this.matches('[data-toolbar-measure="mode:collapsed"]')) {
+        if (this.matches('[data-toolbar-measure="plan:collapsed"]')) {
           return { width: 10 } as DOMRect;
         }
         if (
@@ -4648,16 +4681,17 @@ describe('ChatEditor toolbar popovers', () => {
       .mockImplementation(function () {
         if (!this.hasAttribute('data-web-shell-toolbar-leading')) return 0;
         leadingWidthReads += 1;
-        const modeButton = this.querySelector('[data-web-shell-mode-button]');
-        const expanded = Array.from(
-          modeButton?.querySelectorAll('span') ?? [],
-        ).some((span) => Boolean(span.textContent?.trim()));
-        return expanded ? 101 : 50;
+        return this.querySelector('[data-web-shell-plan-control]')?.textContent
+          ? 101
+          : 50;
       });
 
     try {
       expect(() =>
-        renderChatEditor({ visibleToolbarActions: ['approvalMode'] }),
+        renderChatEditor({
+          visibleToolbarActions: ['approvalMode', 'plan'],
+          onTogglePlan: vi.fn(),
+        }),
       ).not.toThrow();
       expect(leadingWidthReads).toBe(1);
     } finally {
@@ -4666,8 +4700,8 @@ describe('ChatEditor toolbar popovers', () => {
     }
   });
 
-  it('gives the approval label first use of the width toggle space', () => {
-    const mode = '[data-web-shell-mode-button]';
+  it('gives the Plan label first use of the width toggle space', () => {
+    const mode = '[data-web-shell-plan-control]';
     const toggle = 'button[aria-label="Ultra wide"]';
     let toolbarWidth = 213;
     const resizeCallbacks = new Map<Element, () => void>();
@@ -4686,10 +4720,10 @@ describe('ChatEditor toolbar popovers', () => {
     const bounds = vi
       .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
       .mockImplementation(function () {
-        if (this.matches('[data-toolbar-measure="mode:expanded"]')) {
+        if (this.matches('[data-toolbar-measure="plan:expanded"]')) {
           return { width: 68 } as DOMRect;
         }
-        if (this.matches('[data-toolbar-measure="mode:collapsed"]')) {
+        if (this.matches('[data-toolbar-measure="plan:collapsed"]')) {
           return { width: 20 } as DOMRect;
         }
         if (this.querySelector(':scope > [data-web-shell-toolbar-leading]')) {
@@ -4709,7 +4743,8 @@ describe('ChatEditor toolbar popovers', () => {
     try {
       const container = renderChatEditor({
         showChatWidthToggle: true,
-        visibleToolbarActions: ['approvalMode', 'widthMode'],
+        visibleToolbarActions: ['approvalMode', 'plan', 'widthMode'],
+        onTogglePlan: vi.fn(),
         onChatWidthModeChange: vi.fn(),
       });
       const toolbar = container.querySelector(
@@ -4803,6 +4838,32 @@ describe('ChatEditor toolbar popovers', () => {
     expect(
       document.querySelector('[data-web-shell-toolbar-popover]'),
     ).toBeNull();
+  });
+
+  it('shows vendor icons on model rows without changing their names', () => {
+    renderChatEditor({
+      visibleToolbarActions: ['model'],
+      availableModels: [
+        {
+          id: 'deepseek-v4.1-flash',
+          label: 'DeepSeek V4.1',
+          authType: 'anthropic',
+          baseUrl: 'https://relay.example/api',
+        },
+        { id: 'qwen-plus', label: 'Qwen Plus' },
+      ],
+    });
+    act(() => {
+      document
+        .querySelector<HTMLButtonElement>('[data-web-shell-model-button]')
+        ?.click();
+    });
+    const vendor = (id: string) =>
+      document
+        .querySelector(`[data-model-id="${id}"] [data-model-vendor]`)
+        ?.getAttribute('data-model-vendor');
+    expect(vendor('deepseek-v4.1-flash')).toBe('deepseek');
+    expect(vendor('qwen-plus')).toBe('qwen');
   });
 
   it.each([
@@ -6621,7 +6682,7 @@ describe('ChatEditor mobile composer actions', () => {
     ).not.toBeNull();
     const shellButton = () =>
       container.querySelector<HTMLButtonElement>(
-        'button[aria-label="Shell mode"]',
+        'button[aria-label="Run command"]',
       );
     expect(shellButton()).toBeNull();
     rerenderChatEditor(container, { visibleToolbarActions: [] });
@@ -6636,7 +6697,7 @@ describe('ChatEditor mobile composer actions', () => {
     renderChatEditor({ visibleToolbarActions: ['addMenu'] });
     await clickButton('Add to message');
     composerCoreState.focus.mockClear();
-    await clickButton('Shell mode');
+    await clickButton('Run command');
     expect(composerCoreState.toggleShellMode).toHaveBeenCalledOnce();
     expect(composerCoreState.focus).toHaveBeenCalledOnce();
     expect(
@@ -6941,7 +7002,7 @@ describe('ChatEditor mobile composer actions', () => {
       'button[aria-label="Input history"]',
     )!;
     const shellButton = document.querySelector<HTMLButtonElement>(
-      'button[aria-label="Shell mode"]',
+      'button[aria-label="Run command"]',
     )!;
     expect(
       historyButton.closest('[data-web-shell-mobile-editing-actions]'),
@@ -6996,7 +7057,7 @@ describe('ChatEditor mobile composer actions', () => {
       mobileComposer();
       renderChatEditor({ visibleToolbarActions: actions });
       await clickButton('Input history');
-      await clickButton('Shell mode');
+      await clickButton('Run command');
       expect(composerCoreState.openHistorySearch).toHaveBeenCalledOnce();
       expect(composerCoreState.toggleShellMode).toHaveBeenCalledOnce();
       expect(
@@ -7034,7 +7095,7 @@ describe('ChatEditor mobile composer actions', () => {
         '[data-web-shell-composer-submit]',
       )!.disabled,
     ).toBe(true);
-    await clickButton('Exit Shell');
+    await clickButton('Exit shell mode');
     expect(composerCoreState.toggleShellMode).not.toHaveBeenCalled();
   });
 
@@ -7638,7 +7699,14 @@ describe('ChatEditor mobile composer actions', () => {
     composerCoreState.shellMode = true;
     const onCancel = vi.fn();
     renderChatEditor({ isRunning: true, onCancel });
-    await clickButton('Exit Shell');
+    const toggle = document.querySelector<HTMLButtonElement>(
+      'button[aria-label="Exit shell mode"]:not([data-web-shell-shell-mode-exit])',
+    );
+    expect(toggle).not.toBeNull();
+    await act(async () => {
+      toggle!.click();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
     expect(composerCoreState.toggleShellMode).toHaveBeenCalledOnce();
     expect(onCancel).not.toHaveBeenCalled();
   });
@@ -7708,8 +7776,9 @@ describe('ChatEditor mobile composer actions', () => {
       const modelButton = controlsRow.querySelector<HTMLButtonElement>(
         '[data-web-shell-model-button]',
       )!;
-      expect(modeButton.textContent).toContain('Full Access');
-      expect(modeButton.className).not.toContain('toolBtnCompact');
+      expect(modeButton.textContent).toBe('');
+      expect(modeButton.getAttribute('aria-description')).toBe('Full Access');
+      expect(modeButton.className).toContain('toolBtnCompact');
       expect(planButton.textContent).toContain('Plan');
       expect(modelButton.textContent).toContain('qwen3.5-plus');
       expect(modelButton.className).not.toContain('toolBtnCompact');

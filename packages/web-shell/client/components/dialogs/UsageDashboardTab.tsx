@@ -11,7 +11,12 @@ import {
   type DaemonUsageModelShare,
 } from '@qwen-code/web-shell/daemon-react-sdk';
 import { useI18n } from '../../i18n';
-import { formatMegaTokens } from '../../utils/formatTokenCount';
+import {
+  cacheReadPercent,
+  clampCacheReadRate,
+  formatCacheReadRate,
+  formatMegaTokens,
+} from '../../utils/formatTokenCount';
 import { HourlyUsage } from './HourlyUsage';
 import { TokenHeatmap } from './TokenHeatmap';
 import { SvgLineChart } from './SvgLineChart';
@@ -124,7 +129,7 @@ function ModelRow({
 }) {
   const { t } = useI18n();
   const sharePct = Math.max(0, Math.min(100, model.share * 100));
-  const cachePct = Math.max(0, Math.min(100, model.cacheReadRate * 100));
+  const cachePct = clampCacheReadRate(model.cacheReadRate) * 100;
   return (
     <div className={styles.modelRow}>
       <div className={styles.modelHead}>
@@ -136,7 +141,7 @@ function ModelRow({
           <div className={styles.modelSub}>
             {t('daemon.usage.modelMeta', {
               tokens: formatMegaTokens(model.totalTokens),
-              cache: Math.round(cachePct),
+              cache: cacheReadPercent(model.cacheReadRate),
             })}
           </div>
         </div>
@@ -385,7 +390,7 @@ export function UsageDashboardTab() {
             </time>
             <span>{formatMegaTokens(row.tokens)}</span>
             <span>{row.sessions.toLocaleString()}</span>
-            <span>{cache == null ? '—' : `${Math.round(cache * 100)}%`}</span>
+            <span>{formatCacheReadRate(cache)}</span>
           </button>
         );
       })}
@@ -470,7 +475,7 @@ export function UsageDashboardTab() {
           />
           <Metric
             accent="cache"
-            value={`${Math.round(summary.cacheReadRate * 100)}%`}
+            value={formatCacheReadRate(summary.cacheReadRate)}
             label={t('daemon.usage.cacheRead')}
             hint={`${formatMegaTokens(summary.cachedTokens)} · ${t('daemon.usage.cacheHint')}`}
           />

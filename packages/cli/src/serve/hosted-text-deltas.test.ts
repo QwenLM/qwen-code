@@ -905,4 +905,26 @@ describe('HostedTextDeltaStream ephemeral buffer mode', () => {
       await session.close();
     }
   });
+
+  it('invokes a shared wake callback only once on the first delta', async () => {
+    const session = await openSession(root);
+    try {
+      const wake = vi.fn();
+      const buffer = new HostedPromptDeltaBuffer();
+      const stream = new HostedTextDeltaStream(
+        session,
+        'turn-1',
+        wake,
+        buffer,
+        wake,
+      );
+      await stream.delta('hello ');
+      expect(wake).toHaveBeenCalledTimes(1);
+      await stream.delta('world');
+      await stream.flush();
+      expect(wake).toHaveBeenCalledTimes(2);
+    } finally {
+      await session.close();
+    }
+  });
 });

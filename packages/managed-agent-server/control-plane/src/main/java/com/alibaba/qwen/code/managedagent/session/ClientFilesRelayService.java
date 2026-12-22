@@ -42,6 +42,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Ephemeral client filesystem registrations. The browser keeps its directory
@@ -82,6 +83,8 @@ public class ClientFilesRelayService {
      */
     private final ConcurrentHashMap<WaiterKey, CopyOnWriteArrayList<Waiter>> waiters =
             new ConcurrentHashMap<>();
+    private final AtomicBoolean polling = new AtomicBoolean();
+    private volatile boolean shuttingDown;
     private final ScheduledExecutorService waiterPoller =
             Executors.newSingleThreadScheduledExecutor(runnable -> {
                 Thread thread = new Thread(runnable, "client-files-waiter-poller");
@@ -102,12 +105,11 @@ public class ClientFilesRelayService {
         this.json = json;
         this.executor = executor;
         this.credentials = new WriterCredentialPolicy(settings);
-        waiterPoller.scheduleWithFixedDelay(this::settleWaiters,
-                POLL_INTERVAL_MILLIS, POLL_INTERVAL_MILLIS, TimeUnit.MILLISECONDS);
     }
 
     @PreDestroy
     void shutdown() {
+        shuttingDown = true;
         waiterPoller.shutdownNow();
         waiters.forEach((key, list) -> {
             if (waiters.remove(key, list)) {
@@ -118,12 +120,34 @@ public class ClientFilesRelayService {
         });
     }
 
+    private void schedulePollerIfNeeded() {
+        if (!shuttingDown && !waiters.isEmpty() && polling.compareAndSet(false, true)) {
+            try {
+                waiterPoller.schedule(this::pollWaitersTick, POLL_INTERVAL_MILLIS, TimeUnit.MILLISECONDS);
+            } catch (RuntimeException rejected) {
+                polling.set(false);
+            }
+        }
+    }
+
+    private void pollWaitersTick() {
+        try {
+            settleWaiters();
+        } finally {
+            polling.set(false);
+            if (!shuttingDown && !waiters.isEmpty()) {
+                schedulePollerIfNeeded();
+            }
+        }
+    }
+
     private record WaiterKey(String tenant, String session, long generation, String requestId) { }
 
     private static final class Waiter {
         private final long deadline;
         private final JsonNode id;
         private final ManagedTracer.SpanHandle span;
+        private final AtomicBoolean settled = new AtomicBoolean();
         private final CompletableFuture<String> future = new CompletableFuture<>();
 
         private Waiter(long deadline, JsonNode id, ManagedTracer.SpanHandle span) {
@@ -460,6 +484,7 @@ public class ClientFilesRelayService {
                     target.add(waiter);
                     return target;
                 });
+        schedulePollerIfNeeded();
         return waiter.future;
     }
 
@@ -469,41 +494,48 @@ public class ClientFilesRelayService {
      * with the structured offline error.
      */
     void settleWaiters() {
-        long now = System.currentTimeMillis();
-        waiters.forEach((key, list) -> {
-            for (Waiter waiter : list) {
-                String answer;
-                String failureCode = null;
-                if (now >= waiter.deadline) {
-                    answer = null;
-                    failureCode = "client_files_timeout";
-                } else {
-                    QueuedRequest row;
-                    try {
-                        row = relay.request(key.tenant(), key.session(), key.generation(),
-                                key.requestId());
-                    } catch (RuntimeException unavailable) {
-                        // Transient store failure: retry next tick; the
-                        // deadline still bounds the wait.
-                        continue;
+        try {
+            long now = System.currentTimeMillis();
+            waiters.forEach((key, list) -> {
+                for (Waiter waiter : list) {
+                    String answer;
+                    String failureCode = null;
+                    if (now >= waiter.deadline) {
+                        answer = null;
+                        failureCode = "client_files_timeout";
+                    } else {
+                        QueuedRequest row;
+                        try {
+                            row = relay.request(key.tenant(), key.session(), key.generation(),
+                                    key.requestId());
+                        } catch (RuntimeException unavailable) {
+                            // Transient store failure: retry next tick; the
+                            // deadline still bounds the wait.
+                            continue;
+                        }
+                        if (row != null && ClientFilesModels.REQUEST_QUEUED.equals(row.state())) {
+                            continue;
+                        }
+                        answer = row != null && ClientFilesModels.REQUEST_ANSWERED.equals(row.state())
+                                ? row.responseJson() : null;
+                        if (answer == null) {
+                            failureCode = row != null && row.errorCode() != null && !row.errorCode().isBlank()
+                                    ? row.errorCode() : ClientFilesModels.ERROR_OFFLINE;
+                        }
                     }
-                    if (row != null && ClientFilesModels.REQUEST_QUEUED.equals(row.state())) {
-                        continue;
-                    }
-                    answer = row != null && ClientFilesModels.REQUEST_ANSWERED.equals(row.state())
-                            ? row.responseJson() : null;
-                    if (answer == null) {
-                        failureCode = row != null && row.errorCode() != null && !row.errorCode().isBlank()
-                                ? row.errorCode() : ClientFilesModels.ERROR_OFFLINE;
-                    }
+                    list.remove(waiter);
+                    settle(waiter, answer, failureCode);
                 }
-                list.remove(waiter);
-                settle(waiter, answer, failureCode);
+                // Remove only if still empty, atomically against a concurrent mcp()
+                // compute that may have added a waiter to this same list.
+                waiters.computeIfPresent(key, (k, l) -> l.isEmpty() ? null : l);
+            });
+        } catch (Throwable error) {
+            if (error instanceof Error fatal && !(fatal instanceof AssertionError)) {
+                throw fatal;
             }
-            // Remove only if still empty, atomically against a concurrent mcp()
-            // compute that may have added a waiter to this same list.
-            waiters.computeIfPresent(key, (k, l) -> l.isEmpty() ? null : l);
-        });
+            LOG.warn("client-files waiter settlement failed: {}", error.getMessage(), error);
+        }
     }
 
     private void completeWaiters(String tenant, String session, long generation,
@@ -518,6 +550,9 @@ public class ClientFilesRelayService {
 
     /** Completes one waiter; a null response is the structured offline error. */
     private void settle(Waiter waiter, String responseJson, String failureCode) {
+        if (!waiter.settled.compareAndSet(false, true)) {
+            return;
+        }
         if (responseJson == null) {
             String code = failureCode == null || failureCode.isBlank()
                     ? ClientFilesModels.ERROR_OFFLINE : failureCode;
@@ -531,7 +566,7 @@ public class ClientFilesRelayService {
         waiter.future.complete(responseJson != null ? responseJson : offlineError(waiter.id));
     }
 
-    @Scheduled(fixedDelay = 30_000)
+    @Scheduled(scheduler = "managedAgentScheduler", fixedDelay = 30_000)
     public void expireRequests() {
         // Maintenance only: the sweeps create no state, so they must keep
         // running even when the feature flag is turned back off — otherwise

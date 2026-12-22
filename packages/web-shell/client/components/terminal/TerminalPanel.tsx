@@ -6,13 +6,15 @@
 
 import { useEffect, useRef } from 'react';
 import { useWorkspace } from '@qwen-code/web-shell/daemon-react-sdk';
-import { useTheme } from '../../themeContext';
+import { usePresetId } from '../../themeContext';
+import { presets } from '../../themes/presets';
 import { getDaemonToken } from '../../config/daemon';
 import { useI18n } from '../../i18n';
 import { findDaemonAvailability } from '../../daemon/availability.js';
 import { useDaemonAvailabilityController } from '../../daemon/availability-context.js';
 import {
   CONTROL_FRAME_PREFIX,
+  xtermTheme,
   NON_RETRYABLE_CLOSE_CODES,
   RECONNECT_INITIAL_MS,
   RECONNECT_MAX_MS,
@@ -130,7 +132,7 @@ export function TerminalPanel({
   active = true,
   enabled = true,
 }: TerminalPanelProps) {
-  const theme = useTheme();
+  const theme = presets[usePresetId()].terminal;
   const { baseUrl } = useWorkspace();
   const { t } = useI18n();
   const availability = useDaemonAvailabilityController();
@@ -275,10 +277,32 @@ export function TerminalPanel({
         surface.writeReconnectNotice();
         if (availability) await availability.check();
         if (disposed || releaseRequested) return;
-        reconnectTimer = setTimeout(connect, reconnectDelay);
+        if (availability && availability.getSnapshot() !== 'available') {
+          reconnectDelay = RECONNECT_INITIAL_MS;
+          connect();
+          return;
+        }
+        reconnectTimer = setTimeout(() => {
+          reconnectTimer = undefined;
+          connect();
+        }, reconnectDelay);
         reconnectDelay = Math.min(reconnectDelay * 2, RECONNECT_MAX_MS);
       };
     }
+
+    const handleOnline = () => {
+      if (disposed || releaseRequested) return;
+      if (reconnectTimer !== undefined) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = undefined;
+        reconnectDelay = RECONNECT_INITIAL_MS;
+        connect();
+      }
+    };
+    const hasWindowOnline =
+      typeof window !== 'undefined' &&
+      typeof window.addEventListener === 'function';
+    if (hasWindowOnline) window.addEventListener('online', handleOnline);
 
     const unsubscribeAvailability = availability?.subscribe(() => {
       if (availability.getSnapshot() !== 'available') wsRef.current?.close();
@@ -288,7 +312,10 @@ export function TerminalPanel({
     const release = () => {
       if (releaseRequested) return;
       releaseRequested = true;
-      if (reconnectTimer) clearTimeout(reconnectTimer);
+      if (reconnectTimer !== undefined) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = undefined;
+      }
       const ws = wsRef.current;
       if (ws?.readyState === WebSocket.OPEN) {
         ws.send(CONTROL_FRAME_PREFIX + JSON.stringify({ type: 'release' }));
@@ -304,11 +331,15 @@ export function TerminalPanel({
     return () => {
       disposed = true;
       resumeController.abort();
+      if (hasWindowOnline) window.removeEventListener('online', handleOnline);
       unsubscribeAvailability?.();
       if (releaseCallbacks.get(terminalId) === release) {
         releaseCallbacks.delete(terminalId);
       }
-      if (reconnectTimer) clearTimeout(reconnectTimer);
+      if (reconnectTimer !== undefined) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = undefined;
+      }
       cancelAnimationFrame(connectFrame);
       surface.dispose();
       if (
@@ -346,7 +377,7 @@ export function TerminalPanel({
         display: 'flex',
         flexDirection: 'column',
         height: '100%',
-        background: theme !== 'light' ? '#0a0a0a' : '#ffffff',
+        background: xtermTheme(theme).background,
       }}
     >
       {runtime && runtime !== 'failed' && <style>{runtime.styles}</style>}

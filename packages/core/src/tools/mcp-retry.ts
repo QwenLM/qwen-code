@@ -66,7 +66,7 @@ export function isTransientNetworkError(error: unknown): boolean {
 
   const message = getErrorMessage(error);
 
-  if (message.includes('401') || message.includes('403')) return false;
+  if (/(^|\D)40[13](\D|$)/.test(message)) return false;
 
   for (const transientCode of TRANSIENT_ERROR_CODES) {
     if (message.includes(transientCode)) return true;
@@ -103,7 +103,12 @@ export function isTransientNetworkError(error: unknown): boolean {
 export async function retryWithBackoff<T>(
   fn: () => Promise<T>,
   label: string,
-  opts?: { maxRetries?: number; baseDelayMs?: number; signal?: AbortSignal },
+  opts?: {
+    maxRetries?: number;
+    baseDelayMs?: number;
+    signal?: AbortSignal;
+    redactErrorMessage?: (message: string) => string;
+  },
 ): Promise<T> {
   const maxRetries = opts?.maxRetries ?? DEFAULT_MAX_RETRIES;
   const baseDelayMs = opts?.baseDelayMs ?? DEFAULT_BASE_DELAY_MS;
@@ -121,9 +126,13 @@ export async function retryWithBackoff<T>(
       }
 
       const delayMs = baseDelayMs * Math.pow(2, attempt);
+      const errorMessage = getErrorMessage(error);
+      const loggedMessage = opts?.redactErrorMessage
+        ? opts.redactErrorMessage(errorMessage)
+        : errorMessage;
       debugLogger.info(
         `Transient error on '${label}' (attempt ${attempt + 1}/${maxRetries + 1}), ` +
-          `retrying in ${delayMs}ms: ${getErrorMessage(error)}`,
+          `retrying in ${delayMs}ms: ${loggedMessage}`,
       );
       await delayWithAbort(delayMs, signal);
     }

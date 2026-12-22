@@ -239,6 +239,8 @@ test('configures qwen3.8-max reasoning from the model hover card @smoke', async 
   const medium = controls.locator('[data-web-shell-effort="medium"]');
   const xhigh = controls.locator('[data-web-shell-effort="xhigh"]');
   await expect(controls).toBeVisible();
+  await expect(controls.getByRole('group', { name: 'Effort' })).toBeVisible();
+  await expect(controls.getByText('?', { exact: true })).toHaveCount(0);
   await expect(
     controls.locator('[data-web-shell-effort]').first(),
   ).toHaveAttribute('data-web-shell-effort', 'none');
@@ -279,7 +281,7 @@ test('configures qwen3.8-max reasoning from the model hover card @smoke', async 
     picker.locator(
       '[data-model-id="qwen3.8-max"] [data-web-shell-model-row-effort]',
     ),
-  ).toHaveText('Off');
+  ).toHaveCount(0);
   await expect(off).toHaveAttribute('aria-pressed', 'true');
   await expect(medium).toBeEnabled();
   await expect(medium).toHaveAttribute('aria-pressed', 'false');
@@ -295,6 +297,8 @@ test('configures qwen3.8-max reasoning from the model hover card @smoke', async 
   await modelButton.click();
   const recent = picker.locator('[data-web-shell-recent-model]');
   await expect(recent).toHaveCount(2);
+  await expect(recent.first()).toHaveText('Qwen Test');
+  await expect(recent.first()).toHaveAccessibleName('Qwen Test · Thinking Off');
   await recent.filter({ hasText: 'Medium' }).click();
   await expect(picker).toBeHidden();
   await expect(modelButton).toHaveAccessibleName(/Medium/);
@@ -302,4 +306,180 @@ test('configures qwen3.8-max reasoning from the model hover card @smoke', async 
   await closeReasoningPicker(page);
   expect(daemon.modelRequests()).toHaveLength(0);
   expect(daemon.configOptionRequests()).toHaveLength(4);
+});
+
+test('keeps all six desktop effort stops on a single row and avoids overlapping the picker @smoke', async ({
+  page,
+}, testInfo) => {
+  const sixStopOptions = [
+    {
+      id: 'reasoning_effort',
+      name: 'Reasoning effort',
+      type: 'select',
+      currentValue: 'max',
+      options: [
+        { value: 'none', name: 'Thinking off' },
+        { value: 'low', name: 'Low' },
+        { value: 'medium', name: 'Medium' },
+        { value: 'high', name: 'High' },
+        { value: 'xhigh', name: 'Extra high' },
+        { value: 'max', name: 'Max' },
+      ],
+      _meta: {
+        'qwenCode/reasoning': { defaultEffort: 'max' },
+      },
+    },
+  ];
+  const scenario = createWebShellDaemonScenario({
+    currentModel: 'qwen3.8-max',
+    state: { configOptions: sixStopOptions },
+  });
+  const daemon = await installScenario(page, scenario, testInfo);
+  await gotoSession(page, scenario, daemon);
+
+  await openReasoning(page, 'qwen3.8-max');
+  const hoverCard = page.locator('[data-web-shell-model-hover-card]');
+  const buttons = hoverCard.locator('[data-web-shell-effort]');
+  await expect(buttons).toHaveCount(6);
+
+  const layout = await page.evaluate(() => {
+    const pickerEl = document.querySelector('[data-web-shell-model-picker]')!;
+    const cardEl = document.querySelector('[data-web-shell-model-hover-card]')!;
+    const opts = Array.from(
+      cardEl.querySelectorAll<HTMLElement>('[data-web-shell-effort]'),
+    );
+    const rects = opts.map((el) => el.getBoundingClientRect());
+    const tops = rects.map((rect) => Math.round(rect.top));
+    const extraHigh = cardEl.querySelector<HTMLElement>(
+      '[data-web-shell-effort="xhigh"] span',
+    )!;
+    return {
+      pickerRect: pickerEl.getBoundingClientRect().toJSON(),
+      cardRect: cardEl.getBoundingClientRect().toJSON(),
+      tops,
+      minTop: Math.min(...tops),
+      maxTop: Math.max(...tops),
+      maxColumnGap: Math.max(
+        ...rects.slice(1).map((rect, index) => rect.left - rects[index]!.right),
+      ),
+      extraHighHeight: extraHigh.getBoundingClientRect().height,
+      scrollOverflowX: cardEl.scrollWidth > cardEl.clientWidth + 1,
+    };
+  });
+
+  expect(layout.maxTop - layout.minTop).toBeLessThanOrEqual(1);
+  expect(layout.maxColumnGap).toBeLessThanOrEqual(6);
+  expect(layout.extraHighHeight).toBeLessThan(28);
+  expect(layout.scrollOverflowX).toBe(false);
+  expect(layout.cardRect.left).toBeGreaterThanOrEqual(
+    layout.pickerRect.right - 1,
+  );
+
+  // Resize while the hover card stays mounted: the popover and composer keep
+  // transitioning after the resize event, so the card must keep re-syncing
+  // until the picker settles instead of latching mid-transition coordinates.
+  await page.setViewportSize({ width: 1024, height: 720 });
+  await expect(hoverCard).toBeVisible();
+  await expect
+    .poll(async () => {
+      const state = await page.evaluate(() => {
+        const pickerEl = document.querySelector(
+          '[data-web-shell-model-picker]',
+        );
+        const cardEl = document.querySelector(
+          '[data-web-shell-model-hover-card]',
+        );
+        if (!pickerEl || !cardEl) return null;
+        const p = pickerEl.getBoundingClientRect();
+        const c = cardEl.getBoundingClientRect();
+        const rightGap = c.left - p.right;
+        const leftGap = p.left - c.right;
+        return {
+          nonOverlapping: rightGap >= -1 || leftGap >= -1,
+          anchored: Math.max(rightGap, leftGap) <= 10,
+          withinViewport: c.left >= 0 && c.right <= window.innerWidth + 1,
+        };
+      });
+      return (
+        state !== null &&
+        state.nonOverlapping &&
+        state.anchored &&
+        state.withinViewport
+      );
+    })
+    .toBe(true);
+
+  // Shrink the desktop viewport (still above the 639px mobile sheet cutoff)
+  // so neither side has room for the full single-row width: the hover card
+  // must cap its max-width to the remaining side space, stay anchored beside
+  // the picker without overlapping it, and remain inside the viewport.
+  await page.setViewportSize({ width: 660, height: 720 });
+  const picker = page.locator('[data-web-shell-model-picker]');
+  await picker.locator('[data-model-id="qwen3.8-max"]').hover();
+  await expect(hoverCard).toBeVisible();
+  await expect
+    .poll(async () => {
+      const state = await page.evaluate(() => {
+        const pickerEl = document.querySelector(
+          '[data-web-shell-model-picker]',
+        );
+        const cardEl = document.querySelector(
+          '[data-web-shell-model-hover-card]',
+        );
+        if (!pickerEl || !cardEl) return null;
+        const p = pickerEl.getBoundingClientRect();
+        const c = cardEl.getBoundingClientRect();
+        const rightGap = c.left - p.right;
+        const leftGap = p.left - c.right;
+        const anchoredSideGap = Math.max(rightGap, leftGap);
+        return {
+          nonOverlapping: rightGap >= -1 || leftGap >= -1,
+          anchored: anchoredSideGap <= 10,
+          withinViewport: c.left >= 0 && c.right <= window.innerWidth + 1,
+          width: c.width,
+        };
+      });
+      return (
+        state !== null &&
+        state.nonOverlapping &&
+        state.anchored &&
+        state.withinViewport &&
+        state.width < layout.cardRect.width
+      );
+    })
+    .toBe(true);
+});
+
+test('sizes two-stop reasoning-only hover cards compactly instead of pinning 304px @smoke', async ({
+  page,
+}, testInfo) => {
+  const toggleOnlyOptions = [
+    {
+      id: 'reasoning_effort',
+      name: 'Reasoning effort',
+      type: 'select',
+      currentValue: 'default',
+      options: [
+        { value: 'none', name: 'Thinking off' },
+        { value: 'default', name: 'Thinking on' },
+      ],
+      _meta: {
+        'qwenCode/reasoning': { toggleOnly: true },
+      },
+    },
+  ];
+  const scenario = createWebShellDaemonScenario({
+    currentModel: 'qwen3.8-max',
+    state: { configOptions: toggleOnlyOptions },
+  });
+  const daemon = await installScenario(page, scenario, testInfo);
+  await gotoSession(page, scenario, daemon);
+
+  await openReasoning(page, 'qwen3.8-max');
+  const hoverCard = page.locator('[data-web-shell-model-hover-card]');
+  await expect(hoverCard.locator('[data-web-shell-effort]')).toHaveCount(2);
+  const width = await hoverCard.evaluate(
+    (el) => el.getBoundingClientRect().width,
+  );
+  expect(width).toBeLessThan(220);
 });

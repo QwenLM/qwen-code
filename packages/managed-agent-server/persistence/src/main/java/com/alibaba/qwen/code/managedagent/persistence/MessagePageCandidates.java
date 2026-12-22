@@ -1,8 +1,11 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
+import com.alibaba.qwen.code.managedagent.model.StoreModels.ItemRecord;
+import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaProjection;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRef;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowCallbackHandler;
+import org.springframework.jdbc.core.RowMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -11,7 +14,10 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
-/** The message page's metadata-only lookahead, split from the projection. */
+/**
+ * The message page's metadata-only lookahead, byte-budget selection, and row fetch,
+ * shared by the export and handoff readers.
+ */
 final class MessagePageCandidates {
     private MessagePageCandidates() {}
 
@@ -52,6 +58,44 @@ final class MessagePageCandidates {
                         candidate.inlineLength() + (candidate.resourceRef() == null ? 0L
                                 : bodyBytes.getOrDefault(candidate.resourceRef(), 0L))))
                 .toList();
+    }
+
+    /** The leading candidates that fit the page's item limit and byte budget. */
+    static List<AgentMessageProjection.MessageSize> select(
+            List<AgentMessageProjection.MessageSize> candidates, int limit) {
+        long bytes = 0L;
+        List<AgentMessageProjection.MessageSize> selected = new ArrayList<>();
+        for (AgentMessageProjection.MessageSize candidate : candidates) {
+            if (selected.size() == limit
+                    || bytes + candidate.bytes() > AgentMessageProjection.MESSAGE_PAGE_BYTES) {
+                if (selected.isEmpty()) {
+                    throw AgentMessageProjection.messagePageTooLarge();
+                }
+                break;
+            }
+            if (candidate.bytes() < 0L) {
+                throw new IllegalStateException("Message byte length is invalid.");
+            }
+            bytes += candidate.bytes();
+            selected.add(candidate);
+        }
+        return selected;
+    }
+
+    /** The selected rows, which the projection must hold no later than {@code covered}. */
+    static List<ItemRecord> rows(JdbcTemplate jdbc, RowMapper<ItemRecord> mapper, String tenantId,
+            String sessionId, List<AgentMessageProjection.MessageSize> selected, long covered) {
+        List<Object> arguments = new ArrayList<>(List.of(tenantId, sessionId));
+        selected.forEach(item -> arguments.add(item.id()));
+        // Bodies are fetched only after the metadata-only lookahead has selected a bounded page.
+        List<ItemRecord> rows = List.copyOf(jdbc.query(
+                "SELECT " + ManagedSchemaProjection.MESSAGE.columns() + " FROM ma_message WHERE tenant_id = ?"
+                        + " AND session_id = ? AND item_id IN (" + AgentStoreRows.placeholders(selected.size())
+                        + ") ORDER BY first_sequence ASC, item_id ASC", mapper, arguments.toArray()));
+        if (rows.size() != selected.size() || rows.stream().anyMatch(item -> item.lastSequence() > covered)) {
+            throw new IllegalStateException("Message projection differs from its progress.");
+        }
+        return rows;
     }
 
     private record Candidate(String id, long sequence, String resourceRef, long inlineLength) {}

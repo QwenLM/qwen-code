@@ -6,7 +6,6 @@
 
 // @vitest-environment jsdom
 import {
-  editorCommit,
   flush,
   mockConnection,
   mockSessionActions,
@@ -71,12 +70,17 @@ describe('App — worktree restore integrity toast surfacing', () => {
     const onToast = vi.fn();
     renderApp({ language: 'zh-CN', onToast });
     await flush();
+    const prompt = 'hello from welcome';
+    testState.prompt = prompt;
+    const commit = vi.fn(() => {
+      testState.prompt = '';
+    });
     act(() => {
       testState.latestChatEditorProps?.onSubmit(
-        'hello',
+        prompt,
         undefined,
         undefined,
-        editorCommit,
+        commit,
       );
     });
     await flush();
@@ -84,6 +88,7 @@ describe('App — worktree restore integrity toast surfacing', () => {
       'error',
       '该会话的 worktree 已不存在。请归档或删除该会话，或重建 worktree 后重试。',
     );
-    expect(editorCommit).not.toHaveBeenCalled();
+    expect(commit).toHaveBeenCalledOnce();
+    expect(testState.prompt).toBe(prompt);
   });
 });

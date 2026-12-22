@@ -122,6 +122,10 @@ export const PR_ATTENTION_MESSAGES_EN: Record<string, MessageEntry> = {
     'This pull request has merge conflicts that must be resolved before merging.',
   'sidebar.sessionPrMergeBlockedHint':
     'Merge rules or checks are not yet satisfied. Direct merge may be rejected by GitHub; consider enabling auto-merge instead.',
+  'sidebar.sessionPrMergeUnstableHint':
+    'Required merge rules are satisfied, but some non-required checks are still running or failed. Auto-merge is unavailable in this state — merge now or wait for those checks to finish.',
+  'sidebar.sessionPrMergeUnstableQueueHint':
+    'Required merge rules are satisfied, but some non-required checks are still running or failed. Enable auto-merge to add this pull request to the base branch merge queue.',
   'sidebar.sessionPrMergeHeadLabel': (v) => `Head ${v?.['sha'] ?? ''}`,
   'sidebar.sessionPrMergeCommitTitleLabel': 'Commit title (optional)',
   'sidebar.sessionPrMergeCommitTitlePlaceholder':
@@ -129,6 +133,8 @@ export const PR_ATTENTION_MESSAGES_EN: Record<string, MessageEntry> = {
   'sidebar.sessionPrMergeCommitMessageLabel': 'Commit description (optional)',
   'sidebar.sessionPrMergeCommitMessagePlaceholder':
     'Optional extended commit message…',
+  'sidebar.sessionPrMergeCommitMessageTruncatedHint':
+    'Preview truncated at 4,000 characters; leave unchanged to use GitHub’s full default message.',
   'sidebar.sessionPrMergeNow': 'Merge now',
   'sidebar.sessionPrMerging': 'Merging…',
   'sidebar.sessionPrMergeSucceeded': 'Pull request merged.',
@@ -169,6 +175,37 @@ export const PR_ATTENTION_MESSAGES_EN: Record<string, MessageEntry> = {
     `New comment by @${v?.['author'] ?? ''}`,
   'sidebar.sessionPrNewCommentByAt': (v) =>
     `New comment by @${v?.['author'] ?? ''} · ${v?.['time'] ?? ''}`,
+  'sidebar.sessionPrLatestComment': 'Latest comment',
+  'sidebar.sessionPrLatestCommentAt': (v) =>
+    `Latest comment · ${v?.['time'] ?? ''}`,
+  'sidebar.sessionPrLatestCommentBy': (v) =>
+    `Latest comment by @${v?.['author'] ?? ''}`,
+  'sidebar.sessionPrLatestCommentByAt': (v) =>
+    `Latest comment by @${v?.['author'] ?? ''} · ${v?.['time'] ?? ''}`,
+  'sidebar.sessionPrVerificationRunning': 'Sandboxed verification running',
+  'sidebar.sessionPrVerificationPassed': 'Sandboxed verification passed',
+  'sidebar.sessionPrVerificationPassedWithFindings':
+    'Sandboxed verification passed with findings',
+  'sidebar.sessionPrVerificationFailed': 'Sandboxed verification failed',
+  'sidebar.sessionPrVerificationInconclusive':
+    'Sandboxed verification inconclusive',
+  'sidebar.sessionPrVerificationIncomplete':
+    'Sandboxed verification incomplete',
+  'sidebar.sessionPrVerificationStaleHead': (v) =>
+    `Previous commit ${v?.['sha'] ?? ''}`,
+  'sidebar.sessionPrVerificationReasonMergeReady': 'Merge-ready',
+  'sidebar.sessionPrVerificationReasonFindings': 'Findings reported',
+  'sidebar.sessionPrVerificationReasonBlocked': 'Blocked',
+  'sidebar.sessionPrVerificationReasonFlaky': 'Flaky tests',
+  'sidebar.sessionPrVerificationReasonBuildFailed': 'Build failed',
+  'sidebar.sessionPrVerificationReasonCancelled': 'Cancelled',
+  'sidebar.sessionPrVerificationReasonTimeout': 'Timed out',
+  'sidebar.sessionPrVerificationReasonInfraError': 'Infrastructure error',
+  'sidebar.sessionPrVerificationReasonSkipped': 'Skipped',
+  'sidebar.sessionPrVerificationReasonUnavailable': 'Results unavailable',
+  'sidebar.sessionPrVerificationReasonInconclusive': 'No structured verdict',
+  'sidebar.sessionPrVerificationAssertions': (v) =>
+    `${v?.['passed'] ?? 0} passed · ${v?.['failed'] ?? 0} failed · ${v?.['total'] ?? 0} total`,
   'sidebar.sessionPrCommentsUnavailable': 'Comments unavailable',
   'sidebar.sessionPrCommentsSyncedAt': (v) =>
     `Comments synced ${v?.['time'] ?? ''}`,
@@ -282,11 +319,17 @@ export const PR_ATTENTION_MESSAGES_ZH: Record<string, MessageEntry> = {
     '此 PR 存在合并冲突，请先解决冲突后再合并。',
   'sidebar.sessionPrMergeBlockedHint':
     '合并规则或检查尚未全部满足，直接合并可能被 GitHub 拒绝，可改用自动合并。',
+  'sidebar.sessionPrMergeUnstableHint':
+    '必需的合并规则已满足，但仍有非必需检查正在运行或失败。此状态下无法使用自动合并，你可以立即合并，或等待这些检查完成。',
+  'sidebar.sessionPrMergeUnstableQueueHint':
+    '必需的合并规则已满足，但仍有非必需检查正在运行或失败。可开启自动合并将本 PR 加入目标分支的合并队列。',
   'sidebar.sessionPrMergeHeadLabel': (v) => `提交 ${v?.['sha'] ?? ''}`,
   'sidebar.sessionPrMergeCommitTitleLabel': '提交标题（可选）',
   'sidebar.sessionPrMergeCommitTitlePlaceholder': '留空则使用 GitHub 默认标题',
   'sidebar.sessionPrMergeCommitMessageLabel': '提交说明（可选）',
   'sidebar.sessionPrMergeCommitMessagePlaceholder': '可选的详细提交说明…',
+  'sidebar.sessionPrMergeCommitMessageTruncatedHint':
+    '预览已在 4,000 字符处截断；保持未修改将使用 GitHub 完整默认说明。',
   'sidebar.sessionPrMergeNow': '立即合并',
   'sidebar.sessionPrMerging': '正在合并…',
   'sidebar.sessionPrMergeSucceeded': 'PR 已合并。',
@@ -322,6 +365,32 @@ export const PR_ATTENTION_MESSAGES_ZH: Record<string, MessageEntry> = {
   'sidebar.sessionPrNewCommentBy': (v) => `新评论（@${v?.['author'] ?? ''}）`,
   'sidebar.sessionPrNewCommentByAt': (v) =>
     `新评论（@${v?.['author'] ?? ''} · ${v?.['time'] ?? ''}）`,
+  'sidebar.sessionPrLatestComment': '最新评论',
+  'sidebar.sessionPrLatestCommentAt': (v) => `最新评论 · ${v?.['time'] ?? ''}`,
+  'sidebar.sessionPrLatestCommentBy': (v) =>
+    `最新评论（@${v?.['author'] ?? ''}）`,
+  'sidebar.sessionPrLatestCommentByAt': (v) =>
+    `最新评论（@${v?.['author'] ?? ''} · ${v?.['time'] ?? ''}）`,
+  'sidebar.sessionPrVerificationRunning': '沙箱验证运行中',
+  'sidebar.sessionPrVerificationPassed': '沙箱验证通过',
+  'sidebar.sessionPrVerificationPassedWithFindings': '沙箱验证通过（有发现）',
+  'sidebar.sessionPrVerificationFailed': '沙箱验证未通过',
+  'sidebar.sessionPrVerificationInconclusive': '沙箱验证无法判定',
+  'sidebar.sessionPrVerificationIncomplete': '沙箱验证未完成',
+  'sidebar.sessionPrVerificationStaleHead': (v) => `旧提交 ${v?.['sha'] ?? ''}`,
+  'sidebar.sessionPrVerificationReasonMergeReady': '可合入',
+  'sidebar.sessionPrVerificationReasonFindings': '有发现项',
+  'sidebar.sessionPrVerificationReasonBlocked': '阻塞',
+  'sidebar.sessionPrVerificationReasonFlaky': '存在抖动测试',
+  'sidebar.sessionPrVerificationReasonBuildFailed': '构建失败',
+  'sidebar.sessionPrVerificationReasonCancelled': '已取消',
+  'sidebar.sessionPrVerificationReasonTimeout': '运行超时',
+  'sidebar.sessionPrVerificationReasonInfraError': '基础设施故障',
+  'sidebar.sessionPrVerificationReasonSkipped': '已跳过',
+  'sidebar.sessionPrVerificationReasonUnavailable': '结果不可用',
+  'sidebar.sessionPrVerificationReasonInconclusive': '无结构化判定',
+  'sidebar.sessionPrVerificationAssertions': (v) =>
+    `${v?.['passed'] ?? 0} 通过 · ${v?.['failed'] ?? 0} 失败 · 共 ${v?.['total'] ?? 0} 项`,
   'sidebar.sessionPrCommentsUnavailable': '评论状态暂不可用',
   'sidebar.sessionPrCommentsSyncedAt': (v) => `评论同步于 ${v?.['time'] ?? ''}`,
   'sidebar.sessionPrRemoteUpdate': '远端有新提交',
@@ -444,6 +513,10 @@ export const PR_ATTENTION_MESSAGES_RU: Record<string, MessageEntry> = {
     'В PR есть конфликты слияния; разрешите их перед слиянием.',
   'sidebar.sessionPrMergeBlockedHint':
     'Не все проверки или правила слияния выполнены. Прямое слияние может быть отклонено GitHub — попробуйте включить автослияние.',
+  'sidebar.sessionPrMergeUnstableHint':
+    'Обязательные правила слияния выполнены, но некоторые необязательные проверки ещё идут или завершились с ошибкой. Автослияние в этом состоянии недоступно — можно слить сейчас или дождаться их завершения.',
+  'sidebar.sessionPrMergeUnstableQueueHint':
+    'Обязательные правила слияния выполнены, но некоторые необязательные проверки ещё идут или завершились с ошибкой. Включите автослияние, чтобы добавить этот PR в очередь слияния целевой ветки.',
   'sidebar.sessionPrMergeHeadLabel': (v) => `Коммит ${v?.['sha'] ?? ''}`,
   'sidebar.sessionPrMergeCommitTitleLabel': 'Заголовок коммита (необязательно)',
   'sidebar.sessionPrMergeCommitTitlePlaceholder':
@@ -452,6 +525,8 @@ export const PR_ATTENTION_MESSAGES_RU: Record<string, MessageEntry> = {
     'Описание коммита (необязательно)',
   'sidebar.sessionPrMergeCommitMessagePlaceholder':
     'Дополнительное описание коммита…',
+  'sidebar.sessionPrMergeCommitMessageTruncatedHint':
+    'Предпросмотр обрезан на 4 000 символах; оставьте без изменений, чтобы использовать полное сообщение GitHub по умолчанию.',
   'sidebar.sessionPrMergeNow': 'Слить сейчас',
   'sidebar.sessionPrMerging': 'Слияние…',
   'sidebar.sessionPrMergeSucceeded': 'PR успешно слит.',
@@ -492,6 +567,38 @@ export const PR_ATTENTION_MESSAGES_RU: Record<string, MessageEntry> = {
     `Новый комментарий от @${v?.['author'] ?? ''}`,
   'sidebar.sessionPrNewCommentByAt': (v) =>
     `Новый комментарий от @${v?.['author'] ?? ''} · ${v?.['time'] ?? ''}`,
+  'sidebar.sessionPrLatestComment': 'Последний комментарий',
+  'sidebar.sessionPrLatestCommentAt': (v) =>
+    `Последний комментарий · ${v?.['time'] ?? ''}`,
+  'sidebar.sessionPrLatestCommentBy': (v) =>
+    `Последний комментарий от @${v?.['author'] ?? ''}`,
+  'sidebar.sessionPrLatestCommentByAt': (v) =>
+    `Последний комментарий от @${v?.['author'] ?? ''} · ${v?.['time'] ?? ''}`,
+  'sidebar.sessionPrVerificationRunning': 'Проверка в песочнице выполняется',
+  'sidebar.sessionPrVerificationPassed': 'Проверка в песочнице пройдена',
+  'sidebar.sessionPrVerificationPassedWithFindings':
+    'Проверка в песочнице пройдена с замечаниями',
+  'sidebar.sessionPrVerificationFailed': 'Проверка в песочнице не пройдена',
+  'sidebar.sessionPrVerificationInconclusive':
+    'Проверка в песочнице: нет вывода',
+  'sidebar.sessionPrVerificationIncomplete':
+    'Проверка в песочнице не завершена',
+  'sidebar.sessionPrVerificationStaleHead': (v) =>
+    `Предыдущий коммит ${v?.['sha'] ?? ''}`,
+  'sidebar.sessionPrVerificationReasonMergeReady': 'Готово к слиянию',
+  'sidebar.sessionPrVerificationReasonFindings': 'Есть замечания',
+  'sidebar.sessionPrVerificationReasonBlocked': 'Заблокировано',
+  'sidebar.sessionPrVerificationReasonFlaky': 'Нестабильные тесты',
+  'sidebar.sessionPrVerificationReasonBuildFailed': 'Ошибка сборки',
+  'sidebar.sessionPrVerificationReasonCancelled': 'Отменено',
+  'sidebar.sessionPrVerificationReasonTimeout': 'Превышено время ожидания',
+  'sidebar.sessionPrVerificationReasonInfraError': 'Ошибка инфраструктуры',
+  'sidebar.sessionPrVerificationReasonSkipped': 'Пропущено',
+  'sidebar.sessionPrVerificationReasonUnavailable': 'Результаты недоступны',
+  'sidebar.sessionPrVerificationReasonInconclusive':
+    'Нет структурированного вердикта',
+  'sidebar.sessionPrVerificationAssertions': (v) =>
+    `${v?.['passed'] ?? 0} пройдено · ${v?.['failed'] ?? 0} провалено · всего ${v?.['total'] ?? 0}`,
   'sidebar.sessionPrCommentsUnavailable': 'Комментарии недоступны',
   'sidebar.sessionPrCommentsSyncedAt': (v) =>
     `Комментарии обновлены ${v?.['time'] ?? ''}`,

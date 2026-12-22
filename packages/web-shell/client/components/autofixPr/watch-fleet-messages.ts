@@ -12,6 +12,17 @@ type MessageEntry =
 
 export const WATCH_FLEET_MESSAGES_EN: Record<string, MessageEntry> = {
   'watchFleet.regionLabel': 'Watch & Fix fleet controls',
+  'watchFleet.selection.actionsLabel': 'PR selection actions',
+  'watchFleet.selection.selectPr': (v) =>
+    `Select PR #${v?.['pr']}${v?.['repo'] ? ` (${v?.['repo']})` : ''}`,
+  'watchFleet.selection.selectAll': (v) => `Select all (${v?.['count'] ?? 0})`,
+  'watchFleet.selection.selectedCount': (v) =>
+    `${v?.['selected'] ?? 0}/${v?.['total'] ?? 0} selected`,
+  'watchFleet.selection.startSelected': (v) =>
+    `Watch selected (${v?.['count'] ?? 0})`,
+  'watchFleet.selection.clear': 'Clear selection',
+  'watchFleet.selection.retryFailed': (v) =>
+    `Retry failed (${v?.['count'] ?? 0})`,
   'watchFleet.filterLabel': 'Filter PRs by decision state',
   'watchFleet.filter.all': 'All open',
   'watchFleet.filter.readyToMerge': 'Ready to Merge',
@@ -42,6 +53,19 @@ export const WATCH_FLEET_MESSAGES_EN: Record<string, MessageEntry> = {
     'Ask for confirmation before applying changes each round',
   'watchFleet.mode.directStartUnavailableHint':
     'Background direct start is unavailable on this daemon; Auto/Ask and Audit on start apply only when direct start is supported',
+  'watchFleet.option.strict': 'Strict',
+  'watchFleet.option.strictHint':
+    'Require a clean audit and real environment verification for the current HEAD',
+  'watchFleet.option.strictUnavailable':
+    'Strict requires a linked session and a daemon supporting direct Strict starts.',
+  'watchFleet.audit.phase.realVerification': 'Verifying in a real environment',
+  'watchFleet.strict.blocked':
+    'Strict: waiting for current HEAD audit, real evidence and PR checks',
+  'watchFleet.real.passed': 'Verification passed',
+  'watchFleet.real.failed': 'Verification failed',
+  'watchFleet.real.blocked': 'Verification blocked',
+  'watchFleet.real.not_applicable': 'Verification not applicable',
+  'watchFleet.real.inconclusive': 'Verification inconclusive',
   'watchFleet.option.auditOnStart': 'Audit on start',
   'watchFleet.option.auditOnStartHint':
     'Run an initial self-audit when starting a watch',
@@ -59,8 +83,37 @@ export const WATCH_FLEET_MESSAGES_EN: Record<string, MessageEntry> = {
   'watchFleet.badge.unwatched': 'Unwatched',
   'watchFleet.badge.starting': 'Starting…',
   'watchFleet.badge.conflict': 'Merge conflict',
+  'watchFleet.badge.verificationFailed': 'Verification failed',
   'watchFleet.badge.blocked': 'Blocked',
   'watchFleet.badge.failed': 'Failed',
+  'watchFleet.action.merge': 'Merge',
+  'watchFleet.batchMerge.action': (v) => `Batch merge (${v?.['count'] ?? 0})`,
+  'watchFleet.batchMerge.titleSingle': (v) => `Merge PR #${v?.['pr'] ?? ''}`,
+  'watchFleet.batchMerge.titleBatch': (v) =>
+    `Batch merge PRs (${v?.['count'] ?? 0})`,
+  'watchFleet.batchMerge.description':
+    'Each PR is verified for latest HEAD SHA and mergeability before merging sequentially.',
+  'watchFleet.batchMerge.methodLabel': 'Merge method',
+  'watchFleet.batchMerge.method.squash': 'Squash',
+  'watchFleet.batchMerge.method.merge': 'Merge commit',
+  'watchFleet.batchMerge.method.rebase': 'Rebase',
+  'watchFleet.batchMerge.autoMergeFallback':
+    'Enable Auto-Merge if blocked by branch protection',
+  'watchFleet.batchMerge.confirmSingle': 'Confirm merge',
+  'watchFleet.batchMerge.confirmBatch': (v) =>
+    `Confirm merge (${v?.['count'] ?? 0})`,
+  'watchFleet.batchMerge.stopRemaining': 'Stop remaining',
+  'watchFleet.batchMerge.retryFailed': (v) =>
+    `Retry failed (${v?.['count'] ?? 0})`,
+  'watchFleet.batchMerge.status.pending': 'Pending',
+  'watchFleet.batchMerge.status.running': 'Merging…',
+  'watchFleet.batchMerge.status.merged': 'Merged',
+  'watchFleet.batchMerge.status.auto_merged': 'Auto-merge enabled',
+  'watchFleet.batchMerge.status.failed': 'Failed',
+  'watchFleet.batchMerge.summary': (v) =>
+    `Merged ${v?.['merged'] ?? 0} · Auto-merge ${v?.['autoMerged'] ?? 0} · Failed ${v?.['failed'] ?? 0} / ${v?.['total'] ?? 0}`,
+  'watchFleet.batchMerge.unavailable':
+    'Daemon client is unavailable for merging.',
   'watchFleet.audit.phase.queued': 'Auditing (Queued)',
   'watchFleet.audit.phase.openEndedProgress': (v) =>
     `Auditing (Open-ended ${v?.['completed'] ?? 0}/${v?.['required'] ?? 0})`,
@@ -121,6 +174,17 @@ export const WATCH_FLEET_MESSAGES_EN: Record<string, MessageEntry> = {
 
 export const WATCH_FLEET_MESSAGES_ZH: Record<string, MessageEntry> = {
   'watchFleet.regionLabel': 'PR 监视与修复机群控制',
+  'watchFleet.selection.actionsLabel': 'PR 批量选择操作',
+  'watchFleet.selection.selectPr': (v) =>
+    `选择 PR #${v?.['pr']}${v?.['repo'] ? `（${v?.['repo']}）` : ''}`,
+  'watchFleet.selection.selectAll': (v) => `全选（${v?.['count'] ?? 0}）`,
+  'watchFleet.selection.selectedCount': (v) =>
+    `已选 ${v?.['selected'] ?? 0}/${v?.['total'] ?? 0}`,
+  'watchFleet.selection.startSelected': (v) =>
+    `监视所选项（${v?.['count'] ?? 0}）`,
+  'watchFleet.selection.clear': '清空选择',
+  'watchFleet.selection.retryFailed': (v) =>
+    `重试失败项（${v?.['count'] ?? 0}）`,
   'watchFleet.filterLabel': '按决策状态筛选 PR',
   'watchFleet.filter.all': '全部开放',
   'watchFleet.filter.readyToMerge': '可合并',
@@ -149,6 +213,18 @@ export const WATCH_FLEET_MESSAGES_ZH: Record<string, MessageEntry> = {
   'watchFleet.mode.askHint': '每轮应用改动前先询问确认',
   'watchFleet.mode.directStartUnavailableHint':
     '当前守护进程不支持后台直启；自动/询问与启动时自审仅在后端支持直启时生效',
+  'watchFleet.option.strict': '严格模式',
+  'watchFleet.option.strictHint': '要求当前 HEAD 审计和真实环境验证均通过',
+  'watchFleet.option.strictUnavailable':
+    '严格模式需要已关联的会话和支持直接严格启动的服务端。',
+  'watchFleet.audit.phase.realVerification': '真实环境验证中',
+  'watchFleet.strict.blocked':
+    '严格模式未就绪：需当前 HEAD 审计通过、真实验证证据及 PR 检查通过',
+  'watchFleet.real.passed': '验证通过',
+  'watchFleet.real.failed': '验证失败',
+  'watchFleet.real.blocked': '验证受阻',
+  'watchFleet.real.not_applicable': '验证不适用',
+  'watchFleet.real.inconclusive': '验证无结论',
   'watchFleet.option.auditOnStart': '启动时自审',
   'watchFleet.option.auditOnStartHint': '启动监视时先执行一轮初始化自审',
   'watchFleet.badge.readyToMerge': '可合并',
@@ -164,8 +240,37 @@ export const WATCH_FLEET_MESSAGES_ZH: Record<string, MessageEntry> = {
   'watchFleet.badge.unwatched': '未监视',
   'watchFleet.badge.starting': '启动中…',
   'watchFleet.badge.conflict': '合并冲突',
+  'watchFleet.badge.verificationFailed': '验证失败',
   'watchFleet.badge.blocked': '已阻塞',
   'watchFleet.badge.failed': '失败',
+  'watchFleet.action.merge': '合并',
+  'watchFleet.batchMerge.action': (v) => `批量合并 (${v?.['count'] ?? 0})`,
+  'watchFleet.batchMerge.titleSingle': (v) => `合并 PR #${v?.['pr'] ?? ''}`,
+  'watchFleet.batchMerge.titleBatch': (v) =>
+    `批量合并 PR (${v?.['count'] ?? 0})`,
+  'watchFleet.batchMerge.description':
+    '将按顺序逐条核验最新 HEAD SHA 与可合并状态后再执行合并。',
+  'watchFleet.batchMerge.methodLabel': '合并方式',
+  'watchFleet.batchMerge.method.squash': '压缩合并',
+  'watchFleet.batchMerge.method.merge': '合并提交',
+  'watchFleet.batchMerge.method.rebase': '变基合并',
+  'watchFleet.batchMerge.autoMergeFallback':
+    '分支保护阻断时尝试开启自动合并 (Auto-Merge)',
+  'watchFleet.batchMerge.confirmSingle': '确认合并',
+  'watchFleet.batchMerge.confirmBatch': (v) =>
+    `确认合并 (${v?.['count'] ?? 0})`,
+  'watchFleet.batchMerge.stopRemaining': '停止剩余项',
+  'watchFleet.batchMerge.retryFailed': (v) =>
+    `重试失败项 (${v?.['count'] ?? 0})`,
+  'watchFleet.batchMerge.status.pending': '待执行',
+  'watchFleet.batchMerge.status.running': '合并中…',
+  'watchFleet.batchMerge.status.merged': '已合并',
+  'watchFleet.batchMerge.status.auto_merged': '已开启自动合并',
+  'watchFleet.batchMerge.status.failed': '失败',
+  'watchFleet.batchMerge.summary': (v) =>
+    `已合并 ${v?.['merged'] ?? 0} · 自动合并 ${v?.['autoMerged'] ?? 0} · 失败 ${v?.['failed'] ?? 0} / ${v?.['total'] ?? 0}`,
+  'watchFleet.batchMerge.unavailable':
+    '当前守护进程客户端不可用，无法执行合并。',
   'watchFleet.audit.phase.queued': '审计排队中',
   'watchFleet.audit.phase.openEndedProgress': (v) =>
     `审计中（无方向 ${v?.['completed'] ?? 0}/${v?.['required'] ?? 0}）`,
@@ -216,6 +321,17 @@ export const WATCH_FLEET_MESSAGES_ZH: Record<string, MessageEntry> = {
 
 export const WATCH_FLEET_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'watchFleet.regionLabel': 'PR 監視與修復機群控制',
+  'watchFleet.selection.actionsLabel': 'PR 批次選取操作',
+  'watchFleet.selection.selectPr': (v) =>
+    `選取 PR #${v?.['pr']}${v?.['repo'] ? `（${v?.['repo']}）` : ''}`,
+  'watchFleet.selection.selectAll': (v) => `全選（${v?.['count'] ?? 0}）`,
+  'watchFleet.selection.selectedCount': (v) =>
+    `已選 ${v?.['selected'] ?? 0}/${v?.['total'] ?? 0}`,
+  'watchFleet.selection.startSelected': (v) =>
+    `監視所選項目（${v?.['count'] ?? 0}）`,
+  'watchFleet.selection.clear': '清除選取',
+  'watchFleet.selection.retryFailed': (v) =>
+    `重試失敗項目（${v?.['count'] ?? 0}）`,
   'watchFleet.filterLabel': '依決策狀態篩選 PR',
   'watchFleet.filter.all': '全部開放',
   'watchFleet.filter.readyToMerge': '可合併',
@@ -244,6 +360,18 @@ export const WATCH_FLEET_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'watchFleet.mode.askHint': '每輪套用變更前先詢問確認',
   'watchFleet.mode.directStartUnavailableHint':
     '目前背景服務不支援背景直啟；自動／詢問與啟動時自審僅在後端支援直啟時生效',
+  'watchFleet.option.strict': '嚴格模式',
+  'watchFleet.option.strictHint': '要求目前 HEAD 審計和真實環境驗證均通過',
+  'watchFleet.option.strictUnavailable':
+    '嚴格模式需要已關聯的工作階段和支援直接嚴格啟動的伺服器。',
+  'watchFleet.audit.phase.realVerification': '真實環境驗證中',
+  'watchFleet.strict.blocked':
+    '嚴格模式未就緒：需目前 HEAD 審計通過、真實驗證證據及 PR 檢查通過',
+  'watchFleet.real.passed': '驗證通過',
+  'watchFleet.real.failed': '驗證失敗',
+  'watchFleet.real.blocked': '驗證受阻',
+  'watchFleet.real.not_applicable': '驗證不適用',
+  'watchFleet.real.inconclusive': '驗證無結論',
   'watchFleet.option.auditOnStart': '啟動時自審',
   'watchFleet.option.auditOnStartHint': '啟動監視時先執行一輪初始自審',
   'watchFleet.badge.readyToMerge': '可合併',
@@ -259,8 +387,37 @@ export const WATCH_FLEET_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'watchFleet.badge.unwatched': '未監視',
   'watchFleet.badge.starting': '啟動中…',
   'watchFleet.badge.conflict': '合併衝突',
+  'watchFleet.badge.verificationFailed': '驗證失敗',
   'watchFleet.badge.blocked': '已阻塞',
   'watchFleet.badge.failed': '失敗',
+  'watchFleet.action.merge': '合併',
+  'watchFleet.batchMerge.action': (v) => `批次合併 (${v?.['count'] ?? 0})`,
+  'watchFleet.batchMerge.titleSingle': (v) => `合併 PR #${v?.['pr'] ?? ''}`,
+  'watchFleet.batchMerge.titleBatch': (v) =>
+    `批次合併 PR (${v?.['count'] ?? 0})`,
+  'watchFleet.batchMerge.description':
+    '將依序逐條核驗最新 HEAD SHA 與可合併狀態後再執行合併。',
+  'watchFleet.batchMerge.methodLabel': '合併方式',
+  'watchFleet.batchMerge.method.squash': '壓縮合併',
+  'watchFleet.batchMerge.method.merge': '合併提交',
+  'watchFleet.batchMerge.method.rebase': '變基合併',
+  'watchFleet.batchMerge.autoMergeFallback':
+    '分支保護阻斷時嘗試開啟自動合併 (Auto-Merge)',
+  'watchFleet.batchMerge.confirmSingle': '確認合併',
+  'watchFleet.batchMerge.confirmBatch': (v) =>
+    `確認合併 (${v?.['count'] ?? 0})`,
+  'watchFleet.batchMerge.stopRemaining': '停止剩餘項目',
+  'watchFleet.batchMerge.retryFailed': (v) =>
+    `重試失敗項目 (${v?.['count'] ?? 0})`,
+  'watchFleet.batchMerge.status.pending': '待執行',
+  'watchFleet.batchMerge.status.running': '合併中…',
+  'watchFleet.batchMerge.status.merged': '已合併',
+  'watchFleet.batchMerge.status.auto_merged': '已開啟自動合併',
+  'watchFleet.batchMerge.status.failed': '失敗',
+  'watchFleet.batchMerge.summary': (v) =>
+    `已合併 ${v?.['merged'] ?? 0} · 自動合併 ${v?.['autoMerged'] ?? 0} · 失敗 ${v?.['failed'] ?? 0} / ${v?.['total'] ?? 0}`,
+  'watchFleet.batchMerge.unavailable':
+    '目前背景服務用戶端無法使用，無法執行合併。',
   'watchFleet.audit.phase.queued': '審計排隊中',
   'watchFleet.audit.phase.openEndedProgress': (v) =>
     `審計中（無方向 ${v?.['completed'] ?? 0}/${v?.['required'] ?? 0}）`,
@@ -311,6 +468,17 @@ export const WATCH_FLEET_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
 
 export const WATCH_FLEET_MESSAGES_RU: Record<string, MessageEntry> = {
   'watchFleet.regionLabel': 'Управление флотом наблюдения PR',
+  'watchFleet.selection.actionsLabel': 'Действия с выбранными PR',
+  'watchFleet.selection.selectPr': (v) =>
+    `Выбрать PR #${v?.['pr']}${v?.['repo'] ? ` (${v?.['repo']})` : ''}`,
+  'watchFleet.selection.selectAll': (v) => `Выбрать все (${v?.['count'] ?? 0})`,
+  'watchFleet.selection.selectedCount': (v) =>
+    `Выбрано: ${v?.['selected'] ?? 0}/${v?.['total'] ?? 0}`,
+  'watchFleet.selection.startSelected': (v) =>
+    `Следить за выбранными (${v?.['count'] ?? 0})`,
+  'watchFleet.selection.clear': 'Снять выделение',
+  'watchFleet.selection.retryFailed': (v) =>
+    `Повторить неудачные попытки (${v?.['count'] ?? 0})`,
   'watchFleet.filterLabel': 'Фильтр PR по статусу решения',
   'watchFleet.filter.all': 'Все открытые',
   'watchFleet.filter.readyToMerge': 'Готово к слиянию',
@@ -341,6 +509,19 @@ export const WATCH_FLEET_MESSAGES_RU: Record<string, MessageEntry> = {
     'Запрашивать подтверждение перед применением изменений в каждом раунде',
   'watchFleet.mode.directStartUnavailableHint':
     'Прямой фоновый запуск недоступен в этом демоне; «Авто/Спрашивать» и «Аудит при запуске» применяются только при поддержке прямого запуска',
+  'watchFleet.option.strict': 'Строгий режим',
+  'watchFleet.option.strictHint':
+    'Требовать аудит и проверку в реальной среде для текущего HEAD',
+  'watchFleet.option.strictUnavailable':
+    'Нужны привязанный сеанс и сервер с поддержкой прямого запуска в строгом режиме.',
+  'watchFleet.audit.phase.realVerification': 'Проверка в реальной среде',
+  'watchFleet.strict.blocked':
+    'Строгий режим: ожидаются аудит HEAD, доказательства и проверки PR',
+  'watchFleet.real.passed': 'Проверка пройдена',
+  'watchFleet.real.failed': 'Проверка не пройдена',
+  'watchFleet.real.blocked': 'Проверка заблокирована',
+  'watchFleet.real.not_applicable': 'Проверка неприменима',
+  'watchFleet.real.inconclusive': 'Нет однозначного результата',
   'watchFleet.option.auditOnStart': 'Аудит при запуске',
   'watchFleet.option.auditOnStartHint':
     'Выполнить первичный аудит при запуске наблюдения',
@@ -359,8 +540,37 @@ export const WATCH_FLEET_MESSAGES_RU: Record<string, MessageEntry> = {
   'watchFleet.badge.unwatched': 'Без наблюдения',
   'watchFleet.badge.starting': 'Запуск…',
   'watchFleet.badge.conflict': 'Конфликт слияния',
+  'watchFleet.badge.verificationFailed': 'Ошибка проверки',
   'watchFleet.badge.blocked': 'Заблокировано',
   'watchFleet.badge.failed': 'Ошибка',
+  'watchFleet.action.merge': 'Слить',
+  'watchFleet.batchMerge.action': (v) =>
+    `Пакетное слияние (${v?.['count'] ?? 0})`,
+  'watchFleet.batchMerge.titleSingle': (v) => `Слияние PR #${v?.['pr'] ?? ''}`,
+  'watchFleet.batchMerge.titleBatch': (v) =>
+    `Пакетное слияние PR (${v?.['count'] ?? 0})`,
+  'watchFleet.batchMerge.description':
+    'Перед последовательным слиянием для каждого PR проверяются актуальный HEAD SHA и возможность слияния.',
+  'watchFleet.batchMerge.methodLabel': 'Способ слияния',
+  'watchFleet.batchMerge.method.squash': 'Сжатие (Squash)',
+  'watchFleet.batchMerge.method.merge': 'Коммит слияния',
+  'watchFleet.batchMerge.method.rebase': 'Перебазирование',
+  'watchFleet.batchMerge.autoMergeFallback':
+    'Включить автослияние при блокировке защитой ветки',
+  'watchFleet.batchMerge.confirmSingle': 'Подтвердить слияние',
+  'watchFleet.batchMerge.confirmBatch': (v) =>
+    `Подтвердить слияние (${v?.['count'] ?? 0})`,
+  'watchFleet.batchMerge.stopRemaining': 'Остановить оставшиеся',
+  'watchFleet.batchMerge.retryFailed': (v) =>
+    `Повторить ошибки (${v?.['count'] ?? 0})`,
+  'watchFleet.batchMerge.status.pending': 'В ожидании',
+  'watchFleet.batchMerge.status.running': 'Слияние…',
+  'watchFleet.batchMerge.status.merged': 'Слит',
+  'watchFleet.batchMerge.status.auto_merged': 'Автослияние включено',
+  'watchFleet.batchMerge.status.failed': 'Ошибка',
+  'watchFleet.batchMerge.summary': (v) =>
+    `Слито ${v?.['merged'] ?? 0} · Автослияние ${v?.['autoMerged'] ?? 0} · Ошибки ${v?.['failed'] ?? 0} / ${v?.['total'] ?? 0}`,
+  'watchFleet.batchMerge.unavailable': 'Клиент демона недоступен для слияния.',
   'watchFleet.audit.phase.queued': 'Аудит (в очереди)',
   'watchFleet.audit.phase.openEndedProgress': (v) =>
     `Аудит (свободный ${v?.['completed'] ?? 0}/${v?.['required'] ?? 0})`,
@@ -421,6 +631,17 @@ export const WATCH_FLEET_MESSAGES_RU: Record<string, MessageEntry> = {
 
 export const WATCH_FLEET_MESSAGES_AR: Record<string, MessageEntry> = {
   'watchFleet.regionLabel': 'عناصر تحكم أسطول مراقبة وإصلاح PR',
+  'watchFleet.selection.actionsLabel': 'إجراءات تحديد طلبات PR',
+  'watchFleet.selection.selectPr': (v) =>
+    `تحديد طلب PR #${v?.['pr']}${v?.['repo'] ? ` (${v?.['repo']})` : ''}`,
+  'watchFleet.selection.selectAll': (v) => `تحديد الكل (${v?.['count'] ?? 0})`,
+  'watchFleet.selection.selectedCount': (v) =>
+    `المحدّد: ${v?.['selected'] ?? 0}/${v?.['total'] ?? 0}`,
+  'watchFleet.selection.startSelected': (v) =>
+    `مراقبة المحدّد (${v?.['count'] ?? 0})`,
+  'watchFleet.selection.clear': 'إلغاء التحديد',
+  'watchFleet.selection.retryFailed': (v) =>
+    `إعادة محاولة ما فشل (${v?.['count'] ?? 0})`,
   'watchFleet.filterLabel': 'تصفية طلبات السحب حسب حالة القرار',
   'watchFleet.filter.all': 'كل المفتوحة',
   'watchFleet.filter.readyToMerge': 'جاهز للدمج',
@@ -450,6 +671,19 @@ export const WATCH_FLEET_MESSAGES_AR: Record<string, MessageEntry> = {
   'watchFleet.mode.askHint': 'طلب التأكيد قبل تطبيق التغييرات في كل جولة',
   'watchFleet.mode.directStartUnavailableHint':
     'البدء المباشر في الخلفية غير متاح في هذا الخادم؛ يُطبَّق الوضع التلقائي/السؤال وتدقيق البدء فقط عند دعم البدء المباشر',
+  'watchFleet.option.strict': 'الوضع الصارم',
+  'watchFleet.option.strictHint':
+    'اشتراط اجتياز التدقيق والتحقق في بيئة حقيقية للإصدار HEAD الحالي',
+  'watchFleet.option.strictUnavailable':
+    'يتطلب الوضع الصارم جلسة مرتبطة وخادمًا يدعم التشغيل الصارم المباشر.',
+  'watchFleet.audit.phase.realVerification': 'جارٍ التحقق في بيئة حقيقية',
+  'watchFleet.strict.blocked':
+    'الوضع الصارم: بانتظار تدقيق HEAD وأدلة التحقق وفحوصات طلب السحب',
+  'watchFleet.real.passed': 'نجح التحقق',
+  'watchFleet.real.failed': 'فشل التحقق',
+  'watchFleet.real.blocked': 'التحقق محظور',
+  'watchFleet.real.not_applicable': 'التحقق غير منطبق',
+  'watchFleet.real.inconclusive': 'التحقق غير حاسم',
   'watchFleet.option.auditOnStart': 'تدقيق عند البدء',
   'watchFleet.option.auditOnStartHint':
     'تشغيل تدقيق ذاتي أولي عند بدء المراقبة',
@@ -468,8 +702,37 @@ export const WATCH_FLEET_MESSAGES_AR: Record<string, MessageEntry> = {
   'watchFleet.badge.unwatched': 'غير مراقب',
   'watchFleet.badge.starting': 'جارٍ البدء…',
   'watchFleet.badge.conflict': 'تعارض دمج',
+  'watchFleet.badge.verificationFailed': 'فشل التحقق',
   'watchFleet.badge.blocked': 'محظور',
   'watchFleet.badge.failed': 'فشل',
+  'watchFleet.action.merge': 'دمج',
+  'watchFleet.batchMerge.action': (v) => `دمج جماعي (${v?.['count'] ?? 0})`,
+  'watchFleet.batchMerge.titleSingle': (v) =>
+    `دمج طلب السحب #${v?.['pr'] ?? ''}`,
+  'watchFleet.batchMerge.titleBatch': (v) =>
+    `دمج جماعي لطلبات السحب (${v?.['count'] ?? 0})`,
+  'watchFleet.batchMerge.description':
+    'يتم التحقق من أحدث HEAD SHA وإمكانية الدمج لكل طلب سحب قبل الدمج بالتتابع.',
+  'watchFleet.batchMerge.methodLabel': 'طريقة الدمج',
+  'watchFleet.batchMerge.method.squash': 'دمج مضغوط',
+  'watchFleet.batchMerge.method.merge': 'التزام دمج',
+  'watchFleet.batchMerge.method.rebase': 'إعادة أساس',
+  'watchFleet.batchMerge.autoMergeFallback':
+    'تفعيل الدمج التلقائي عند الحظر بحماية الفرع',
+  'watchFleet.batchMerge.confirmSingle': 'تأكيد الدمج',
+  'watchFleet.batchMerge.confirmBatch': (v) =>
+    `تأكيد الدمج (${v?.['count'] ?? 0})`,
+  'watchFleet.batchMerge.stopRemaining': 'إيقاف المتبقي',
+  'watchFleet.batchMerge.retryFailed': (v) =>
+    `إعادة محاولة الفاشل (${v?.['count'] ?? 0})`,
+  'watchFleet.batchMerge.status.pending': 'قيد الانتظار',
+  'watchFleet.batchMerge.status.running': 'جارٍ الدمج…',
+  'watchFleet.batchMerge.status.merged': 'تم الدمج',
+  'watchFleet.batchMerge.status.auto_merged': 'تم تفعيل الدمج التلقائي',
+  'watchFleet.batchMerge.status.failed': 'فشل',
+  'watchFleet.batchMerge.summary': (v) =>
+    `تم الدمج ${v?.['merged'] ?? 0} · دمج تلقائي ${v?.['autoMerged'] ?? 0} · فشل ${v?.['failed'] ?? 0} / ${v?.['total'] ?? 0}`,
+  'watchFleet.batchMerge.unavailable': 'عميل الخادم غير متاح للدمج.',
   'watchFleet.audit.phase.queued': 'التدقيق (في الانتظار)',
   'watchFleet.audit.phase.openEndedProgress': (v) =>
     `قيد التدقيق (مفتوح ${v?.['completed'] ?? 0}/${v?.['required'] ?? 0})`,

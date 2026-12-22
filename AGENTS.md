@@ -360,8 +360,19 @@ applicable.
   referencing file names or function names.
 - **Reviewer Test Plan** (template section): describe behaviors a reviewer
   should verify and what to expect, not scripted test commands. Use **How to
-  verify** for reproduction steps; Before/After for TUI evidence when
-  applicable.
+  verify** for reproduction steps; Before/After for Web Shell, TUI, and other
+  user-visible evidence when applicable.
+- **Visual evidence for Web Shell / TUI PRs**: when a PR changes user-visible
+  Web Shell or TUI UI/interactions, include real runtime screenshots (prefer
+  Before/After comparisons when changing existing behavior) in the PR
+  description's `Evidence (Before & After)` section. Do **not** commit PR
+  evidence screenshots into the PR branch (and do not push asset branches to the
+  upstream repository). For CLI/agent-authored PRs, host screenshots on an
+  `assets` branch (e.g., `assets/<topic>`) in your **public fork** and embed
+  their raw URLs (human authors may also upload directly in the GitHub PR
+  editor). Never substitute mockups or local file paths; if the environment
+  cannot capture real screenshots (e.g., headless CI), state that honestly and
+  provide alternative real output such as `tmux` captures or a short recording.
 - **Line wrapping**: do not hard-wrap the PR body at a fixed column width.
   GitHub renders single newlines as `<br>`, so a wrapped description displays
   as a narrow column. Write each paragraph or list item as one long line.

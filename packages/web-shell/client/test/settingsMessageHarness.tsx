@@ -49,9 +49,9 @@ export function boolSetting(): DaemonSettingDescriptor {
 
 export function unsetBoolSetting(): DaemonSettingDescriptor {
   return {
-    key: 'experimental.unifiedAgentLoop',
+    key: 'experimental.testUnsetFlag',
     type: 'boolean',
-    label: 'Unified Agent Loop',
+    label: 'Test Unset Flag',
     category: 'Experimental',
     requiresRestart: true,
     default: undefined,
@@ -219,6 +219,12 @@ export function makeModelManagement(): ModelManagementProps {
 export const noop = () => {};
 
 export function renderPanel(
+  ...args: Parameters<typeof settingsPanel>
+): HTMLElement {
+  return render(settingsPanel(...args));
+}
+
+export function settingsPanel(
   state: SettingsMessageSettingsState,
   overrides: Partial<{
     onSubDialog: (key: string, scope: 'workspace' | 'user') => void;
@@ -227,6 +233,16 @@ export function renderPanel(
       scope: 'workspace' | 'user',
     ) => void;
     onThemeChange: (theme: 'dark' | 'light') => void;
+    onSettingReset: (
+      key: string,
+      scope: 'workspace' | 'user',
+      effective: unknown,
+      isSecondaryWorkspace: boolean,
+      userEffective?: unknown,
+      resetOwner?: { isCurrent: () => boolean },
+    ) => void;
+    captureResetOwner: () => { isCurrent: () => boolean };
+    isSecondaryWorkspace: boolean;
     onOutputLanguageChange: (language: string) => void;
     modelManagementSectionProps: ModelManagementProps;
     initialCategory: string;
@@ -244,8 +260,8 @@ export function renderPanel(
     workspaceSettingsWritable: boolean;
     embedded: boolean;
   }> = {},
-): HTMLElement {
-  return render(
+) {
+  return (
     <I18nProvider language="en">
       <SettingsMessage
         settingsState={state}
@@ -258,6 +274,9 @@ export function renderPanel(
         onLanguageChange={overrides.onLanguageChange ?? noop}
         onOutputLanguageChange={overrides.onOutputLanguageChange ?? noop}
         onThemeChange={overrides.onThemeChange ?? noop}
+        onSettingReset={overrides.onSettingReset}
+        captureResetOwner={overrides.captureResetOwner}
+        isSecondaryWorkspace={overrides.isSecondaryWorkspace}
         onSubDialog={overrides.onSubDialog ?? noop}
         chatWidthMode="1000"
         onChatWidthModeChange={noop}
@@ -268,7 +287,7 @@ export function renderPanel(
         desktopConversationsSection={overrides.desktopConversationsSection}
         workspaceSettingsWritable={overrides.workspaceSettingsWritable}
       />
-    </I18nProvider>,
+    </I18nProvider>
   );
 }
 

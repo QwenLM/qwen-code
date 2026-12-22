@@ -13,19 +13,19 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 afterEach(cleanupMounted);
 
 it.each([
-  ['en', 'only your draft', 'separate send button'],
-  ['zh-CN', '只提交草稿', '独立发送按钮'],
-  ['zh-TW', '只送出草稿', '獨立傳送按鈕'],
-  ['ru', 'только черновик', 'отдельную кнопку'],
-  ['ar', 'المسودة فقط', 'زر الإرسال المنفصل'],
-] as const)('explains both actions in %s', async (locale, draft, send) => {
+  ['en', 'only your draft', 'without sending'],
+  ['zh-CN', '只提交草稿', '不会自动发送'],
+  ['zh-TW', '只送出草稿', '不會自動傳送'],
+  ['ru', 'только черновик', 'без отправки'],
+  ['ar', 'المسودة فقط', 'دون إرساله'],
+] as const)('explains draft insertion in %s', async (locale, draft, fill) => {
   await loadLanguage(locale);
   const t = getTranslator(locale);
   const enabled = t('settings.description.ui.enableFollowupSuggestions');
   expect(enabled).toContain(draft);
   expect(enabled).not.toContain('Enter');
   const count = t('settings.description.ui.followupSuggestionCount');
-  expect(count).toContain(send);
+  expect(count).toContain(fill);
   expect(count).toContain('2–3');
 });
 

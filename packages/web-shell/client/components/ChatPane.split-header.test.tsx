@@ -24,6 +24,7 @@ let streamingStateValue: string;
 let pendingPermission: any;
 let blocksState: any[] = [];
 let messagesState: any[];
+let latestTranscriptProps: any;
 let sessionHasActivePromptValue: boolean;
 let paneWorkspaceContext: any;
 
@@ -58,6 +59,7 @@ const daemonActions = {
     usage: { totalTokens: 1200, contextWindowSize: 8192 },
   })),
   bindSessionPr: vi.fn(async () => ({ sessionId: 'sess-1', prs: [] })),
+  unbindSessionPr: vi.fn(async () => ({ sessionId: 'sess-1', prs: [] })),
 };
 const paneWorkspaceClient = {
   workspaceByCwd: vi.fn(() => ({
@@ -181,22 +183,35 @@ vi.mock('../monitorDetailsContext', async () => {
   };
 });
 
-vi.mock('./TranscriptViewport', () => ({
-  TranscriptViewport: forwardRef(function MockTranscriptViewport(
-    props: any,
-    ref: any,
-  ) {
-    useImperativeHandle(ref, () => ({
-      scrollToBottom: transcriptScrollToBottom,
-    }));
-    return (
-      <div data-testid="pane-messages">
-        {props.messages.length}
-        {props.tailContent}
-      </div>
-    );
-  }),
-}));
+vi.mock('./TranscriptViewport', async () => {
+  const { UserMessage } = await import('./messages/UserMessage');
+  return {
+    TranscriptViewport: forwardRef(function MockTranscriptViewport(
+      props: any,
+      ref: any,
+    ) {
+      latestTranscriptProps = props;
+      useImperativeHandle(ref, () => ({
+        scrollToBottom: transcriptScrollToBottom,
+      }));
+      return (
+        <div data-testid="pane-messages">
+          {props.messages.length}
+          {props.messages.map((message: any) =>
+            message?.sentFrom ? (
+              <UserMessage
+                key={message.id}
+                content={message.content}
+                sentFrom={message.sentFrom}
+              />
+            ) : null,
+          )}
+          {props.tailContent}
+        </div>
+      );
+    }),
+  };
+});
 
 vi.mock('./StreamingStatus', () => ({
   StreamingStatus: () => null,
@@ -315,6 +330,7 @@ beforeEach(() => {
   streamingStateValue = 'idle';
   pendingPermission = null;
   blocksState = [];
+  latestTranscriptProps = undefined;
   messagesState = [{ id: 'm1', role: 'user', content: 'hi' }];
   sessionHasActivePromptValue = false;
   paneWorkspaceContext = undefined;
@@ -354,6 +370,26 @@ function rerender(props: Record<string, unknown> = {}): void {
 }
 
 describe('ChatPane split header and reconnect', () => {
+  it('deliberately omits user shell card actions in panes without shell dispatch', () => {
+    messagesState = [
+      {
+        id: 'sh1',
+        role: 'user_shell',
+        command: 'pwd',
+        output: '/w',
+        status: 'completed',
+        exitCode: 0,
+      },
+    ];
+    render();
+    expect(
+      latestTranscriptProps?.messages?.some(
+        (message: { role?: string }) => message.role === 'user_shell',
+      ),
+    ).toBe(true);
+    expect(latestTranscriptProps?.userShellActions).toBeUndefined();
+  });
+
   it('shows the /compress argument hint on the daemon path', () => {
     connectionState.commands = [
       { name: 'compress', source: 'builtin-command' },
@@ -777,5 +813,72 @@ describe('ChatPane split header and reconnect', () => {
     expect(
       container!.querySelector('[data-testid="transcript-too-large-reopen"]'),
     ).not.toBeNull();
+  });
+
+  it('renders and opens sender markers inside the pane sender context', () => {
+    messagesState = [
+      {
+        id: 'm1',
+        role: 'user',
+        content: 'hi',
+        sentFrom: {
+          type: 'source',
+          sessionId: 'parent-1',
+          workspaceCwd: '/w',
+          title: 'Parent title',
+        },
+      },
+    ];
+    const onOpenSession = Object.assign(vi.fn(), { canOpen: () => true });
+    render({
+      sessionSummary: {
+        sessionId: 'sess-1',
+        parentSessionId: 'parent-1',
+        workspaceCwd: '/w',
+      },
+      workspaceCwd: '/w',
+      onOpenSession,
+    });
+    const pill = container!.querySelector<HTMLButtonElement>(
+      '[data-web-shell-user-sent-from]',
+    );
+    expect(pill?.tagName).toBe('BUTTON');
+    expect(pill?.textContent).toContain('Parent session · Parent title');
+    act(() => pill?.click());
+    expect(onOpenSession).toHaveBeenCalledWith({
+      sessionId: 'parent-1',
+      workspaceCwd: '/w',
+      title: 'Parent title',
+    });
+  });
+
+  it('keeps a daemon-link pane sender static despite a host opener', () => {
+    messagesState = [
+      {
+        id: 'm1',
+        role: 'user',
+        content: 'hi',
+        sentFrom: {
+          type: 'source',
+          sessionId: 'caller-1',
+          workspaceCwd: '/w',
+          title: 'Caller',
+        },
+      },
+    ];
+    const onOpenSession = Object.assign(vi.fn(), { canOpen: () => true });
+    render({
+      sessionSummary: {
+        sessionId: 'sess-1',
+        parentSessionId: 'daemon-link:grant-1:caller-1',
+        workspaceCwd: '/w',
+      },
+      workspaceCwd: '/w',
+      onOpenSession,
+    });
+    const pill = container!.querySelector('[data-web-shell-user-sent-from]');
+    expect(pill?.tagName).toBe('DIV');
+    act(() => (pill as HTMLElement | null)?.click());
+    expect(onOpenSession).not.toHaveBeenCalled();
   });
 });

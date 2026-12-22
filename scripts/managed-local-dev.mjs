@@ -1313,9 +1313,9 @@ export async function runManagedLocalDev(
   );
   const serverJar = path.join(
     serverDir,
-    'server',
+    'server-local',
     'target',
-    `qwen-managed-agent-server-${serverVersion}-exec.jar`,
+    `qwen-managed-agent-server-local-${serverVersion}-exec.jar`,
   );
   const devStateDir = path.join(repoRoot, '.qwen', 'managed-local-dev');
   const stampPath = path.join(devStateDir, 'sdk-java-stamp.json');
@@ -1397,6 +1397,21 @@ export async function runManagedLocalDev(
       log(
         `[dev:managed-local] Packaging Managed Agent server JAR (${serverCheck.reason})...`,
       );
+      const mavenServerEnv = Object.fromEntries(
+        Object.entries(buildEnv).filter(([key]) => {
+          const canonical = key.replace(/[._-]/g, '').toUpperCase();
+          return (
+            !canonical.startsWith('QWENMANAGEDAGENT') &&
+            !canonical.startsWith('SPRING') &&
+            !canonical.startsWith('MANAGEMENT') &&
+            !canonical.startsWith('SERVER') &&
+            !canonical.startsWith('OTEL') &&
+            canonical !== 'JAVATOOLOPTIONS' &&
+            canonical !== 'JDKJAVAOPTIONS' &&
+            canonical !== 'JAVAOPTIONS'
+          );
+        }),
+      );
       runCommand(
         'mvn',
         [
@@ -1405,14 +1420,15 @@ export async function runManagedLocalDev(
           '-f',
           path.join(serverDir, 'pom.xml'),
           '-pl',
-          'server',
+          'server-local',
           '-am',
+          '-Pmanaged-local-aot',
           'package',
           '-DskipTests',
           '-Dcheckstyle.skip=true',
           '-Dspotbugs.skip=true',
         ],
-        { cwd: repoRoot, env: buildEnv },
+        { cwd: repoRoot, env: mavenServerEnv },
       );
       if (fs.existsSync(serverJar)) {
         const now = new Date();
@@ -1479,6 +1495,28 @@ export async function runManagedLocalDev(
     QWEN_MANAGED_LOCAL_RUNTIME_DIR: staged.runtimeDir,
   };
 
+  const redactedLaunchArgs = [];
+  for (let i = 0; i < launchArgs.length; i += 1) {
+    const arg = launchArgs[i];
+    if (arg === '--managed-db-password' || arg === '--token') {
+      redactedLaunchArgs.push(arg);
+      if (i + 1 < launchArgs.length) {
+        redactedLaunchArgs.push('[REDACTED]');
+        i += 1;
+      }
+      continue;
+    }
+    if (arg.startsWith('--managed-db-password=')) {
+      redactedLaunchArgs.push('--managed-db-password=[REDACTED]');
+      continue;
+    }
+    if (arg.startsWith('--token=')) {
+      redactedLaunchArgs.push('--token=[REDACTED]');
+      continue;
+    }
+    redactedLaunchArgs.push(arg);
+  }
+
   if (parsed.dryRun) {
     const plan = {
       cliVersion,
@@ -1490,14 +1528,14 @@ export async function runManagedLocalDev(
       runtimeDir: staged.runtimeDir,
       serverSha256: staged.manifest.serverSha256,
       cliEntry,
-      command: [nodeExecPath, ...launchArgs],
+      command: [nodeExecPath, ...redactedLaunchArgs],
     };
     writeStdout(`${JSON.stringify(plan, null, 2)}\n`);
     return { exitCode: 0, dryRun: true, plan };
   }
 
   log(
-    `[dev:managed-local] Starting: ${path.basename(nodeExecPath)} ${launchArgs.join(' ')}`,
+    `[dev:managed-local] Starting: ${path.basename(nodeExecPath)} ${redactedLaunchArgs.join(' ')}`,
   );
   return await new Promise((resolve, reject) => {
     const child = spawnServer(nodeExecPath, launchArgs, {

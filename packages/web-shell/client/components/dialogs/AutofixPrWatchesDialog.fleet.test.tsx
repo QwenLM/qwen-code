@@ -20,6 +20,7 @@ const { actions, workspaceClient } = vi.hoisted(() => ({
     changePrLifecycle: vi.fn(),
   },
   workspaceClient: {
+    workspaceJsonRequest: vi.fn(),
     workspaceByCwd: () => ({
       workspaceGitHubPullRequests: vi.fn().mockResolvedValue({
         v: 1,
@@ -71,6 +72,7 @@ function makeFleet(
     preferences: { mode: 'auto', auditOnStart: false },
     setMode: vi.fn(),
     setAuditOnStart: vi.fn(),
+    setStrict: vi.fn(),
     snapshot: {
       paused: false,
       running: 1,
@@ -117,7 +119,7 @@ function makeFleet(
 }
 
 describe('AutofixPrWatchesDialog fleet UX integration', () => {
-  it('filters PR cards by Ready to Merge / Needs Human and launches Watch all open PRs non-preemptively', async () => {
+  it('filters PR cards by Ready to Merge / Needs Human and starts the selected PRs non-preemptively', async () => {
     const lists = new Map([
       [
         '',
@@ -220,6 +222,17 @@ describe('AutofixPrWatchesDialog fleet UX integration', () => {
         ?.textContent,
     ).toContain('1');
 
+    const click = (testId: string) =>
+      act(() =>
+        container!
+          .querySelector<HTMLElement>(`[data-testid="${testId}"]`)!
+          .click(),
+      );
+    expect(
+      Array.from(container.querySelectorAll('[data-pr-link]'), (row) =>
+        row.getAttribute('data-pr-link'),
+      ),
+    ).toEqual(['github.com/acme/widgets#302', 'github.com/acme/widgets#301']);
     // Filter to Ready to Merge shows only PR #301.
     act(() => {
       container!
@@ -233,6 +246,7 @@ describe('AutofixPrWatchesDialog fleet UX integration', () => {
     expect(readyCards[0]!.getAttribute('data-pr-link')).toBe(
       'github.com/acme/widgets#301',
     );
+    click('watch-compact-toggle');
     expect(
       readyCards[0]!.querySelector('[data-fleet-badge="ready-to-merge"]')
         ?.textContent,
@@ -251,20 +265,28 @@ describe('AutofixPrWatchesDialog fleet UX integration', () => {
     expect(humanCards[0]!.getAttribute('data-pr-link')).toBe(
       'github.com/acme/widgets#302',
     );
+    click('watch-compact-toggle');
     expect(
       humanCards[0]!.querySelector('[data-fleet-badge="conflict"]')
         ?.textContent,
     ).toBe('Merge conflict');
 
-    // Click Watch all open PRs dispatches both unwatched PRs (#302, #301) via startBatchWatch.
-    await act(async () => {
+    const count = container.querySelector(
+      '[data-testid="watch-fleet-selection-count"]',
+    );
+    click('watch-fleet-select-all-input');
+    expect(count?.textContent).toBe('1/1 selected');
+    click('watch-fleet-filter-all');
+    expect(count?.textContent).toBe('1/2 selected');
+    click('watch-fleet-select-all-input');
+    expect(count?.textContent).toBe('2/2 selected');
+    await act(async () =>
       container!
         .querySelector<HTMLButtonElement>(
-          '[data-testid="watch-fleet-watch-all"]',
+          '[data-testid="watch-fleet-start-selected"]',
         )!
-        .click();
-      await Promise.resolve();
-    });
+        .click(),
+    );
     expect(fleet.startBatchWatch).toHaveBeenCalledWith(
       expect.arrayContaining([
         expect.objectContaining({
@@ -344,10 +366,11 @@ describe('AutofixPrWatchesDialog fleet UX integration', () => {
     const triggerAudit = vi.fn().mockResolvedValue(undefined);
     const makeCtx = (
       fleet: AutofixPrFleetContextValue,
+      error: string | null = null,
     ): AutofixPrContextValue => ({
       watchIndex: indexAutofixPrWatches(lists, new Map([['', '/repo']])),
       lists,
-      error: null,
+      error,
       loaded: true,
       reload: vi.fn().mockResolvedValue(undefined),
       canStartInWorkspace: () => true,
@@ -515,6 +538,13 @@ describe('AutofixPrWatchesDialog fleet UX integration', () => {
       card402?.querySelector('[data-testid="autofix-audit-phase-badge"]')
         ?.textContent,
     ).toBe('Audit Findings');
+    act(() => {
+      card402
+        ?.querySelector<HTMLButtonElement>(
+          '[data-testid="watch-compact-toggle"]',
+        )
+        ?.click();
+    });
     expect(
       card402?.querySelector('[data-fleet-badge="ready-to-merge"]'),
     ).toBeNull();
@@ -616,5 +646,257 @@ describe('AutofixPrWatchesDialog fleet UX integration', () => {
     expect(
       container.querySelector('[data-testid="autofix-audit-reaudit-btn"]'),
     ).toBeNull();
+
+    // A failed list refresh hides Re-audit even while the retained audit
+    // snapshot still renders its badge.
+    act(() => {
+      root!.render(
+        <I18nProvider language="en">
+          <AutofixPrContext.Provider value={makeCtx(fleet, 'reload failed')}>
+            <AutofixPrWatchesDialog
+              onRunPrompt={vi.fn()}
+              onOpenSession={openSession}
+              onStartWatch={vi.fn()}
+              defaultWorkspaceCwd="/repo"
+              workspaces={trustedWorkspaces}
+              onError={vi.fn()}
+            />
+          </AutofixPrContext.Provider>
+        </I18nProvider>,
+      );
+    });
+    await flush();
+    expect(
+      container.querySelector('[data-testid="autofix-audit-phase-badge"]'),
+    ).not.toBeNull();
+    expect(
+      container.querySelector('[data-testid="autofix-audit-reaudit-btn"]'),
+    ).toBeNull();
+  });
+
+  const dialogItemStatus = (pr: number) =>
+    document.body
+      .querySelector(`[data-testid="batch-merge-item-${pr}"]`)
+      ?.getAttribute('data-status');
+
+  async function clickIn(scope: ParentNode, testId: string) {
+    act(() => {
+      scope
+        .querySelector<HTMLButtonElement>(`[data-testid="${testId}"]`)!
+        .click();
+    });
+    await flush();
+  }
+
+  function buildCtx(
+    lists: AutofixPrContextValue['lists'],
+    fleet: AutofixPrFleetContextValue,
+    reload = vi.fn().mockResolvedValue(undefined),
+  ): AutofixPrContextValue {
+    return {
+      watchIndex: indexAutofixPrWatches(lists, new Map([['', '/repo']])),
+      lists,
+      error: null,
+      loaded: true,
+      reload,
+      canStartInWorkspace: () => true,
+      startInNewSession: vi.fn().mockResolvedValue(undefined),
+      startInSession: vi.fn().mockResolvedValue(undefined),
+      openWatch: vi.fn().mockResolvedValue(undefined),
+      fleet,
+    };
+  }
+
+  function mountDialog(ctx: AutofixPrContextValue) {
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    act(() => {
+      root!.render(
+        <I18nProvider language="en">
+          <AutofixPrContext.Provider value={ctx}>
+            <AutofixPrWatchesDialog
+              onRunPrompt={vi.fn()}
+              onOpenSession={vi.fn()}
+              defaultWorkspaceCwd="/repo"
+              workspaces={[
+                {
+                  id: 'ws-main',
+                  cwd: '/repo',
+                  primary: true,
+                  trusted: true,
+                  kind: 'ordinary',
+                },
+              ]}
+              onError={vi.fn()}
+            />
+          </AutofixPrContext.Provider>
+        </I18nProvider>,
+      );
+    });
+    return flush();
+  }
+
+  const batchMergeButton = () =>
+    container!.querySelector('[data-testid="watch-fleet-batch-merge"]');
+  const HEAD = 'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2';
+  const readyPrLink = (pr: number) => ({
+    url: `https://github.com/acme/widgets/pull/${pr}`,
+    sessionId: `sess-${pr}`,
+    kind: 'binding' as const,
+    role: 'fix' as const,
+    cwd: '/repo',
+    activity: {
+      observedAt: '2026-12-19T00:00:00Z',
+      headSha: HEAD,
+      isDraft: false,
+      reviewDecision: 'approved' as const,
+      checks: 'passing' as const,
+      unresolvedReviewThreads: 0,
+      mergeable: 'mergeable' as const,
+    },
+  });
+
+  it('opens confirmation dialog for Ready to Merge single-row merge and batch merge, then refreshes on close', async () => {
+    const lists = new Map([
+      ['', { available: true, root: '/repo', watches: [] }],
+    ]);
+    actions.listScheduledTasks.mockResolvedValue([]);
+    actions.listPrLinks.mockResolvedValue({
+      partial: false,
+      links: [readyPrLink(801), readyPrLink(802)],
+    });
+    workspaceClient.workspaceJsonRequest.mockImplementation(
+      async (_ws: string, route: string) => {
+        if (route.includes('/merge-info')) {
+          const num = Number(route.match(/\/prs\/(\d+)\//)?.[1] ?? 0);
+          return {
+            prNumber: num,
+            title: `PR #${num}`,
+            state: 'open',
+            isDraft: false,
+            headSha: HEAD,
+            headRefName: `feat/${num}`,
+            baseRefName: 'main',
+            mergeable: 'mergeable',
+            mergeStateStatus: 'clean',
+            allowedMergeMethods: ['squash', 'merge', 'rebase'],
+            autoMergeAllowed: true,
+            autoMergeRequest: null,
+          };
+        }
+        return {
+          merged: true,
+          method: 'squash',
+          sha: 'merged-sha',
+          message: 'Merged',
+        };
+      },
+    );
+
+    const fleet = makeFleet();
+    const reload = vi.fn().mockResolvedValue(undefined);
+    await mountDialog(buildCtx(lists, fleet, reload));
+
+    // Row-level Merge button opens single-PR confirmation dialog.
+    const rowMergeBtns = container!.querySelectorAll<HTMLButtonElement>(
+      '[data-testid="watch-fleet-row-merge"]',
+    );
+    expect(rowMergeBtns.length).toBe(2);
+    act(() => rowMergeBtns[0]!.click());
+    await flush();
+    expect(
+      document.body.querySelector(
+        '[data-testid="watch-fleet-batch-merge-dialog"]',
+      ),
+    ).not.toBeNull();
+    await clickIn(document.body, 'batch-merge-cancel');
+
+    // Switching to Ready to Merge shows Batch merge (2), and unchecking the last checked row clears targets instead of re-selecting all.
+    await clickIn(container!, 'watch-fleet-filter-ready_to_merge');
+    expect(batchMergeButton()?.textContent).toContain('Batch merge (2)');
+
+    const readyCheckboxes = container!.querySelectorAll<HTMLInputElement>(
+      '[data-testid="watch-compact-row"] input[type="checkbox"]',
+    );
+    expect(readyCheckboxes.length).toBe(2);
+    act(() => readyCheckboxes[0]!.click());
+    await flush();
+    expect(batchMergeButton()?.textContent).toContain('Batch merge (1)');
+    act(() => readyCheckboxes[0]!.click());
+    await flush();
+    expect(batchMergeButton()).toBeNull();
+
+    // Explicitly selecting both rows enables Batch merge (2) and merges both with repo selector forwarded.
+    act(() => {
+      readyCheckboxes[0]!.click();
+      readyCheckboxes[1]!.click();
+    });
+    await flush();
+    expect(batchMergeButton()?.textContent).toContain('Batch merge (2)');
+    await clickIn(container!, 'watch-fleet-batch-merge');
+
+    // Explicit confirmation merges both PRs sequentially with repo selector forwarded.
+    await clickIn(document.body, 'batch-merge-confirm');
+    expect(
+      workspaceClient.workspaceJsonRequest.mock.calls.some(
+        (call) =>
+          typeof call[1] === 'string' &&
+          call[1].includes('/github/prs/801/merge?repo='),
+      ),
+    ).toBe(true);
+    expect(dialogItemStatus(801)).toBe('merged');
+    expect(dialogItemStatus(802)).toBe('merged');
+
+    reload.mockClear();
+    vi.mocked(fleet.reloadFleet).mockClear();
+    await clickIn(document.body, 'batch-merge-close');
+    expect(reload).toHaveBeenCalledTimes(1);
+    expect(fleet.reloadFleet).toHaveBeenCalledTimes(1);
+  });
+
+  it('clears Ready to Merge batch targets when unchecking the last actively-watched (non-watch-selectable) ready row', async () => {
+    const makeReadyWatch = (pr: number) => ({
+      pr,
+      repo: 'acme/widgets',
+      url: `https://github.com/acme/widgets/pull/${pr}`,
+      state: 'open',
+      phase: 'watching',
+      health: 'healthy',
+      pushes: 0,
+      maxPushes: 5,
+      needsHuman: [],
+      headSha: HEAD,
+    });
+    const lists = new Map([
+      [
+        '',
+        {
+          available: true,
+          root: '/repo',
+          watches: [makeReadyWatch(901), makeReadyWatch(902)],
+        },
+      ],
+    ]);
+    actions.listScheduledTasks.mockResolvedValue([]);
+    actions.listPrLinks.mockResolvedValue({
+      partial: false,
+      links: [901, 902].map(readyPrLink),
+    });
+
+    await mountDialog(buildCtx(lists, makeFleet()));
+    await clickIn(container!, 'watch-fleet-filter-ready_to_merge');
+
+    const boxes = container!.querySelectorAll<HTMLInputElement>(
+      '[data-testid="watch-compact-row"] input[type="checkbox"]',
+    );
+    expect(boxes.length).toBe(2);
+    // Toggle via toggleReadyKey branch (watched rows are not watch-selectable).
+    act(() => boxes[0]!.click());
+    await flush();
+    expect(batchMergeButton()?.textContent).toContain('Batch merge (1)');
+    act(() => boxes[0]!.click());
+    await flush();
+    expect(batchMergeButton()).toBeNull();
   });
 });

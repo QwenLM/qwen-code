@@ -19,7 +19,16 @@
  * `docs/design/2026-12-12-managed-trajectory-data-layer.md`.
  */
 
-import type { DaemonEvent } from '@qwen-code/sdk/daemon';
+import {
+  extractToolPhaseBreakdown,
+  normalizeTranscriptTraceId,
+} from '@qwen-code/sdk-protocol';
+import type {
+  DaemonEvent,
+  DaemonTranscriptToolPhaseBreakdown,
+} from '@qwen-code/sdk/daemon';
+import { createManagedToolPhaseFrame } from '../../trajectory/managed-phase-meta';
+import { parseContextCompressionMeta } from '../../utils/contextCompression';
 import type { TrajectoryTranscriptClient } from '../../trajectory/transcriptPageLoader';
 import type { TrajectoryPageResult } from '../../trajectory/useTrajectoryWindow';
 import type { components } from './generated/managed-agent-api';
@@ -30,11 +39,17 @@ import type {
   ManagedAgentSessionSummary,
   ManagedAgentSessionTranscript,
   ManagedDiagnosticStats,
+  ManagedDiagnosticTurnTimingItem,
 } from './managed-agent-provider';
 import {
   planManagedRequestTimingInsertions,
   readManagedTrajectoryStats,
 } from './managed-trajectory-stats';
+import {
+  collectTranscriptTurnIds,
+  MAX_MANAGED_TURN_TIMING_IDS,
+  planManagedPhaseInsertions,
+} from './managed-trajectory-phases';
 
 type Schemas = components['schemas'];
 
@@ -88,6 +103,13 @@ export interface ManagedTrajectoryOptions {
    * Defaults to true when `provider.diagnostics.getStatistics` is exposed.
    */
   modelStats?: boolean;
+  /**
+   * Join sanitized backend Turn phase timings and optional `traceId` from
+   * `diagnostics.listTurnTimings`. Defaults to true when exposed (unless
+   * `toolTiming` is explicitly disabled and `turnTimings` is omitted); any
+   * failure degrades silently to P0 coarse phases.
+   */
+  turnTimings?: boolean;
   /** Invoked with the latest stats envelope read alongside a transcript page. */
   onStatsRead?: (stats: ManagedDiagnosticStats | undefined) => void;
 }
@@ -198,8 +220,10 @@ function toolFrame(
   resolvedToolName?: string,
 ): DaemonEvent[] {
   const data = isRecord(event.data) ? event.data : {};
-  const toolCallId = data['toolCallId'];
-  if (typeof toolCallId !== 'string' || toolCallId.length === 0) return [];
+  const rawToolCallId = data['toolCallId'];
+  const toolCallId =
+    typeof rawToolCallId === 'string' ? rawToolCallId.trim() : '';
+  if (toolCallId.length === 0) return [];
   const rawToolName = data['toolName'];
   const rawName = data['name'];
   const title = data['title'];
@@ -216,6 +240,7 @@ function toolFrame(
       : typeof rawToolName === 'string' && rawToolName.length > 0
         ? rawToolName
         : resolvedToolName;
+  const identity = transcriptIdentity(data);
   return [
     sessionUpdateFrame(
       event.sessionId,
@@ -227,6 +252,118 @@ function toolFrame(
           ? { toolName }
           : {}),
         ...(typeof title === 'string' && title.length > 0 ? { title } : {}),
+        ...(identity ? { _meta: identity } : {}),
+      },
+      event.id,
+    ),
+  ];
+}
+
+function userShellFrames(event: ManagedAgentSessionEvent): DaemonEvent[] {
+  const data = isRecord(event.data) ? event.data : {};
+  const command = data['command'];
+  const output = data['output'];
+  const exitCode = data['exitCode'];
+  if (
+    typeof command !== 'string' ||
+    typeof output !== 'string' ||
+    typeof exitCode !== 'number'
+  )
+    return [];
+  const rawExecutionId = data['executionId'];
+  const rawId = data['id'];
+  const executionId =
+    typeof rawExecutionId === 'string' && rawExecutionId.length > 0
+      ? rawExecutionId
+      : typeof rawId === 'string' && rawId.length > 0
+        ? rawId
+        : undefined;
+  const itemIdentity = transcriptIdentity(data);
+  const identity =
+    itemIdentity ??
+    (executionId
+      ? {
+          'qwen.session.recordId': executionId,
+          qwenTranscript: {
+            segmentId: executionId,
+            sourceRecordIds: [executionId],
+          },
+        }
+      : undefined);
+  const envelope = {
+    v: 1 as const,
+    ...(event.id !== undefined ? { id: event.id } : {}),
+    ...(Number.isFinite(event.at)
+      ? { _meta: { serverTimestamp: event.at } }
+      : {}),
+  };
+  const common = {
+    sessionId: event.sessionId,
+    ...(executionId !== undefined ? { executionId } : {}),
+    ...(identity ? { update: { _meta: identity } } : {}),
+  };
+  const frames: DaemonEvent[] = [
+    {
+      ...envelope,
+      type: 'user_shell_command',
+      data: { ...common, command },
+    },
+  ];
+  if (output.length > 0) {
+    frames.push({
+      ...envelope,
+      type: 'shell_output',
+      data: { ...common, output, source: 'user-shell' },
+    });
+  }
+  frames.push({
+    ...envelope,
+    type: 'user_shell_result',
+    data: {
+      ...common,
+      exitCode,
+      ...(typeof data['timedOut'] === 'boolean'
+        ? { timedOut: data['timedOut'] }
+        : {}),
+      ...(typeof data['aborted'] === 'boolean'
+        ? { aborted: data['aborted'] }
+        : {}),
+      ...(typeof data['truncated'] === 'boolean'
+        ? { truncated: data['truncated'] }
+        : {}),
+      ...(typeof data['error'] === 'string' && data['error'].length > 0
+        ? { error: data['error'] }
+        : {}),
+    },
+  });
+  return frames;
+}
+
+function contextCompactedFrames(
+  event: ManagedAgentSessionEvent,
+): DaemonEvent[] {
+  const data = isRecord(event.data) ? event.data : {};
+  const payload = data['contextCompression'];
+  const meta = parseContextCompressionMeta(payload);
+  if (meta?.phase !== 'done') return [];
+  const result = meta.result;
+  const before = `${result.originalTokenCountIsEstimated ? '~' : ''}${result.originalTokenCount}`;
+  const after = `${result.newTokenCountIsEstimated ? '~' : ''}${result.newTokenCount}`;
+  const warning = result.warning ? `\n⚠️ ${result.warning}` : '';
+  const identity = transcriptIdentity(data);
+  return [
+    sessionUpdateFrame(
+      event.sessionId,
+      {
+        sessionUpdate: 'agent_message_chunk',
+        content: {
+          type: 'text',
+          text: `Context compressed (${before} -> ${after}).${warning}`,
+        },
+        _meta: {
+          ...(identity ?? {}),
+          contextCompression: payload,
+        },
       },
       event.id,
     ),
@@ -234,8 +371,8 @@ function toolFrame(
 }
 
 /**
- * Block frames for one projected Managed event. Result text, shell output,
- * and lifecycle/context events produce no frames: turn boundaries derive from
+ * Block frames for one projected Managed event. Result text and
+ * lifecycle/context events produce no frames: turn boundaries derive from
  * user rows, and those surfaces belong to other slices.
  */
 function managedEventFrames(
@@ -287,6 +424,10 @@ function managedEventFrames(
     }
     case 'assistant_delta':
       return textFrames('agent_message_chunk', event);
+    case 'user_shell':
+      return userShellFrames(event);
+    case 'context_compacted':
+      return contextCompactedFrames(event);
     case 'assistant_thought':
       return textFrames('agent_thought_chunk', event);
     case 'tool_requested':
@@ -313,9 +454,8 @@ function managedEventFrames(
 function callIdOf(event: ManagedAgentSessionEvent): string | undefined {
   const data = isRecord(event.data) ? event.data : {};
   const toolCallId = data['toolCallId'];
-  return typeof toolCallId === 'string' && toolCallId.length > 0
-    ? toolCallId
-    : undefined;
+  const trimmed = typeof toolCallId === 'string' ? toolCallId.trim() : '';
+  return trimmed.length > 0 ? trimmed : undefined;
 }
 
 function measuredDurationMs(value: unknown): number | undefined {
@@ -339,6 +479,19 @@ interface ToolTiming {
   startedAt?: number;
   toolName: string;
   toolStatus?: 'success' | 'error' | 'cancelled';
+  phaseBreakdown?: DaemonTranscriptToolPhaseBreakdown;
+  traceId?: string;
+}
+
+interface ToolPhaseExtra {
+  toolName: string;
+  phaseBreakdown?: DaemonTranscriptToolPhaseBreakdown;
+  traceId?: string;
+}
+
+interface ReadToolTimingsResult {
+  timings: Map<string, ToolTiming>;
+  extras: Map<string, ToolPhaseExtra>;
 }
 
 function recordedTimestamp(value: unknown): number | undefined {
@@ -349,11 +502,11 @@ function recordedTimestamp(value: unknown): number | undefined {
 
 /**
  * Walk the activity projection newest-first within a bounded page budget,
- * collecting executor-measured durations for the page's tool calls. The walk
- * stops once every call has been seen, measurable or not: a pending, denied
- * or out-of-scope call cannot acquire a measurement on an older page. Any
- * read failure degrades to the measurements found so far — the transcript
- * page itself stays complete.
+ * collecting executor-measured durations, sanitized phase breakdowns, and
+ * validated traceIds for the page's tool calls. The walk stops once every call
+ * has been seen, measurable or not: a pending, denied or out-of-scope call
+ * cannot acquire a measurement on an older page. Any read failure degrades to
+ * the measurements found so far — the transcript page itself stays complete.
  */
 async function readToolTimings(
   provider: ManagedAgentProvider,
@@ -362,11 +515,12 @@ async function readToolTimings(
   callIds: ReadonlySet<string>,
   budget: number,
   fallbackStarts?: ReadonlyMap<string, number>,
-): Promise<Map<string, ToolTiming>> {
+): Promise<ReadToolTimingsResult> {
   const timings = new Map<string, ToolTiming>();
+  const extras = new Map<string, ToolPhaseExtra>();
   const seen = new Set<string>();
   const listActivity = provider.diagnostics?.listActivity;
-  if (!listActivity || callIds.size === 0) return timings;
+  if (!listActivity || callIds.size === 0) return { timings, extras };
   let cursor: string | undefined;
   try {
     for (let page = 0; page < budget; page++) {
@@ -378,14 +532,29 @@ async function readToolTimings(
       });
       if (answer.kind !== 'tools') break;
       for (const item of answer.items) {
-        const callId = item.functionCallId;
+        const rawCallId = item.functionCallId;
+        const callId =
+          typeof rawCallId === 'string' ? rawCallId.trim() : rawCallId;
         if (typeof callId !== 'string' || !callIds.has(callId)) continue;
         seen.add(callId);
-        if (timings.has(callId)) continue;
+        if (timings.has(callId) || extras.has(callId)) continue;
+        const phaseBreakdown = extractToolPhaseBreakdown(item.phaseTimings);
+        const traceId = normalizeTranscriptTraceId(item.traceId);
         const measurements = item.measurements;
-        if (measurements == null) continue;
-        const durationMs = measuredDurationMs(measurements.executionDurationMs);
-        if (durationMs === undefined) continue;
+        const durationMs =
+          measurements != null
+            ? measuredDurationMs(measurements.executionDurationMs)
+            : undefined;
+        if (durationMs === undefined) {
+          if (phaseBreakdown !== undefined || traceId !== undefined) {
+            extras.set(callId, {
+              toolName: item.toolName,
+              ...(phaseBreakdown !== undefined ? { phaseBreakdown } : {}),
+              ...(traceId !== undefined ? { traceId } : {}),
+            });
+          }
+          continue;
+        }
         const toolStatus = toolStatusOf(item.execution);
         const startedAt =
           recordedTimestamp(item.requestedAt) ?? fallbackStarts?.get(callId);
@@ -394,6 +563,8 @@ async function readToolTimings(
           ...(startedAt !== undefined ? { startedAt } : {}),
           toolName: item.toolName,
           ...(toolStatus !== undefined ? { toolStatus } : {}),
+          ...(phaseBreakdown !== undefined ? { phaseBreakdown } : {}),
+          ...(traceId !== undefined ? { traceId } : {}),
         });
       }
       if (seen.size === callIds.size || !answer.hasMore || !answer.nextCursor)
@@ -403,7 +574,42 @@ async function readToolTimings(
   } catch {
     // Degrade to what was already joined; coverage reads name the gap.
   }
-  return timings;
+  return { timings, extras };
+}
+
+async function readTurnTimings(
+  provider: ManagedAgentProvider,
+  sessionId: string,
+  request: ManagedAgentRequestOptions,
+  turnIds: readonly string[],
+): Promise<Map<string, ManagedDiagnosticTurnTimingItem>> {
+  const byTurnId = new Map<string, ManagedDiagnosticTurnTimingItem>();
+  const listTurnTimings = provider.diagnostics?.listTurnTimings;
+  if (typeof listTurnTimings !== 'function' || turnIds.length === 0) {
+    return byTurnId;
+  }
+  const wanted = new Set(turnIds);
+  try {
+    const page = await listTurnTimings(sessionId, {
+      ...request,
+      turnIds,
+    });
+    if (!page || !Array.isArray(page.items)) return byTurnId;
+    for (const item of page.items) {
+      if (
+        !item ||
+        typeof item.turnId !== 'string' ||
+        !wanted.has(item.turnId) ||
+        byTurnId.has(item.turnId)
+      ) {
+        continue;
+      }
+      byTurnId.set(item.turnId, item);
+    }
+  } catch {
+    // Gracefully degrade to P0 coarse phases on legacy 404/501 or transient errors.
+  }
+  return byTurnId;
 }
 
 async function readManagedTrajectoryPage(
@@ -452,7 +658,15 @@ async function readManagedTrajectoryPage(
   const modelStats =
     options.modelStats ??
     typeof provider.diagnostics?.getStatistics === 'function';
-  const [timings, stats] = await Promise.all([
+  const turnTimingsEnabled =
+    options.turnTimings ??
+    (options.toolTiming !== false &&
+      typeof provider.diagnostics?.listTurnTimings === 'function');
+  const turnIds = collectTranscriptTurnIds(
+    transcript.events,
+    MAX_MANAGED_TURN_TIMING_IDS,
+  );
+  const [toolResult, stats, serverTurnTimings] = await Promise.all([
     toolTiming && callIds.size > 0
       ? readToolTimings(
           provider,
@@ -462,16 +676,28 @@ async function readManagedTrajectoryPage(
           DEFAULT_ACTIVITY_PAGE_BUDGET,
           firstAtByCallId,
         )
-      : Promise.resolve(new Map<string, ToolTiming>()),
+      : Promise.resolve<ReadToolTimingsResult>({
+          timings: new Map(),
+          extras: new Map(),
+        }),
     modelStats
       ? readManagedTrajectoryStats(provider, sessionId, request)
       : Promise.resolve(undefined),
+    turnTimingsEnabled && turnIds.length > 0
+      ? readTurnTimings(provider, sessionId, request, turnIds)
+      : Promise.resolve(new Map<string, ManagedDiagnosticTurnTimingItem>()),
   ]);
+  const { timings, extras: toolPhaseExtras } = toolResult;
   if (modelStats) options.onStatsRead?.(stats);
 
   const resolvedToolNames = new Map<string, string>();
   for (const [callId, timing] of timings) {
     if (timing.toolName) resolvedToolNames.set(callId, timing.toolName);
+  }
+  for (const [callId, extra] of toolPhaseExtras) {
+    if (extra.toolName && !resolvedToolNames.has(callId)) {
+      resolvedToolNames.set(callId, extra.toolName);
+    }
   }
 
   const events: DaemonEvent[] = [];
@@ -517,37 +743,75 @@ async function readManagedTrajectoryPage(
 
   for (const [callId, index] of lastFrameByCallId.entries()) {
     const timing = timings.get(callId);
-    if (!timing) continue;
-    plannedInsertions.push({
-      afterIndex: index,
-      order: 1,
-      frames: [
-        {
-          v: 1,
-          type: 'session_update',
-          data: {
-            sessionId,
-            update: {
-              sessionUpdate: 'agent_message_chunk',
-              content: { type: 'text', text: '' },
-              _meta: {
-                timing: {
-                  kind: 'tool',
-                  callId,
-                  durationMs: timing.durationMs,
-                  ...(timing.startedAt !== undefined
-                    ? { startedAt: timing.startedAt }
-                    : {}),
-                  toolName: timing.toolName,
-                  ...(timing.toolStatus !== undefined
-                    ? { toolStatus: timing.toolStatus }
-                    : {}),
+    if (timing) {
+      plannedInsertions.push({
+        afterIndex: index,
+        order: 1,
+        frames: [
+          {
+            v: 1,
+            type: 'session_update',
+            data: {
+              sessionId,
+              update: {
+                sessionUpdate: 'agent_message_chunk',
+                content: { type: 'text', text: '' },
+                _meta: {
+                  timing: {
+                    kind: 'tool',
+                    callId,
+                    durationMs: timing.durationMs,
+                    ...(timing.startedAt !== undefined
+                      ? { startedAt: timing.startedAt }
+                      : {}),
+                    toolName: timing.toolName,
+                    ...(timing.toolStatus !== undefined
+                      ? { toolStatus: timing.toolStatus }
+                      : {}),
+                    ...(timing.phaseBreakdown !== undefined
+                      ? { phaseBreakdown: timing.phaseBreakdown }
+                      : {}),
+                    ...(timing.traceId !== undefined
+                      ? { traceId: timing.traceId }
+                      : {}),
+                  },
                 },
               },
             },
           },
-        },
-      ],
+        ],
+      });
+      continue;
+    }
+    const extra = toolPhaseExtras.get(callId);
+    if (!extra) continue;
+    const extraFrame = createManagedToolPhaseFrame(sessionId, {
+      callId,
+      ...(extra.toolName ? { toolName: extra.toolName } : {}),
+      ...(extra.phaseBreakdown !== undefined
+        ? { phaseBreakdown: extra.phaseBreakdown }
+        : {}),
+      ...(extra.traceId !== undefined ? { traceId: extra.traceId } : {}),
+    });
+    if (!extraFrame) continue;
+    plannedInsertions.push({
+      afterIndex: index,
+      order: 1,
+      frames: [extraFrame],
+    });
+  }
+
+  const phaseInsertions = planManagedPhaseInsertions(
+    sessionId,
+    transcript.events,
+    emittedIndexByTranscriptIndex,
+    serverTurnTimings,
+  );
+  for (const insertion of phaseInsertions) {
+    plannedInsertions.push({
+      afterIndex: insertion.afterEventIndex,
+      order: -1,
+      frames: insertion.frames,
     });
   }
 
@@ -725,9 +989,10 @@ export function managedTrajectoryLiveFrames(
   }
   if (event.type !== 'tool_started') return [];
   const data = isRecord(event.data) ? event.data : {};
-  const callId = data['toolCallId'];
+  const rawCallId = data['toolCallId'];
+  const callId = typeof rawCallId === 'string' ? rawCallId.trim() : '';
   const toolName = liveToolName(data);
-  if (typeof callId !== 'string' || callId.length === 0 || !toolName) return [];
+  if (callId.length === 0 || !toolName) return [];
   return [
     toolLifecycleFrame(
       event.sessionId,
@@ -753,6 +1018,12 @@ export interface ManagedTrajectoryTurnSettledInfo {
    * running overlays instead of leaving them stuck as running.
    */
   readonly resetLiveOverlays: boolean;
+  /**
+   * Sequence of a non-turn event (a standalone shell or compaction outcome)
+   * whose materialized item may lag the live stream; callers can wait for
+   * transcript projection coverage through this sequence before refreshing.
+   */
+  readonly eventId?: number;
 }
 
 export interface ManagedTrajectoryLiveFeedOptions {
@@ -760,8 +1031,9 @@ export interface ManagedTrajectoryLiveFeedOptions {
   /** Coverage sequence from the bootstrap read; older frames are deduped. */
   lastEventId?: number;
   /**
-   * Called after a turn settles and its tool overlays were settled from one
-   * bounded activity read. S3 refreshes the trajectory window here.
+   * Called after a turn settles (after its tool overlays were settled from
+   * one bounded activity read) or after a user-initiated shell command
+   * completes, asking the caller to refresh the trajectory window.
    */
   onTurnSettled?(info?: ManagedTrajectoryTurnSettledInfo): void;
   /**
@@ -785,6 +1057,11 @@ const SETTLED_TYPES = new Set(['completed', 'failed', 'cancelled']);
  *   executor measurement; frames violating `endedAt >= startedAt` are
  *   dropped, never adjusted. Without a measurement the overlay settles
  *   through the window refresh `onTurnSettled` asks for.
+ * - A completed `user_shell` event asks for the same window refresh without
+ *   touching running overlays; its command and output live in the transcript
+ *   item page rather than in a live lifecycle frame.
+ * - A `context_compacted` event asks for the same window refresh; its marker
+ *   lives in the transcript item page as a completed compression record.
  * - `stream_gap` yields `state_resync_required` and ends the feed; the caller
  *   reloads the transcript and resumes after its coverage sequence. The
  *   provider also projects `stream.reconciled` (Harness recovery retracted
@@ -878,7 +1155,9 @@ export function createManagedTrajectoryLiveFeed(
           const start = starts.get(callId);
           if (!start) continue;
           const item = answer.items.find(
-            (candidate) => candidate.functionCallId === callId,
+            (candidate) =>
+              typeof candidate.functionCallId === 'string' &&
+              candidate.functionCallId.trim() === callId,
           );
           const measurements = item?.measurements;
           if (!item || measurements == null) continue;
@@ -944,6 +1223,14 @@ export function createManagedTrajectoryLiveFeed(
             } else if (SETTLED_TYPES.has(event.type)) {
               const resetLiveOverlays = await settleTurn(event.at);
               options.onTurnSettled?.({ resetLiveOverlays });
+            } else if (
+              event.type === 'user_shell' ||
+              event.type === 'context_compacted'
+            ) {
+              options.onTurnSettled?.({
+                resetLiveOverlays: false,
+                eventId: event.id,
+              });
             }
           }
           finish();

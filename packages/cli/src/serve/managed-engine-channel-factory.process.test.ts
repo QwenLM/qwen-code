@@ -44,6 +44,7 @@ describe.skipIf(process.platform === 'win32')('Managed engine host', () => {
   let server: Server;
   let modelRequests: Array<{
     tools?: Array<{ function?: { name?: string } }>;
+    messages?: unknown;
   }>;
   let bridge: AcpSessionBridge | undefined;
   let registry: ProcessRegistry;
@@ -267,10 +268,30 @@ describe.skipIf(process.platform === 'win32')('Managed engine host', () => {
     const beforeLegacy = modelRequests.length;
     expect(await prompt(legacy.sessionId)).toBe('MANAGED_REPLY');
     // Legacy keeps its host tools, image generation among them, so the Managed
-    // check above can fail.
-    expect(
-      modelRequests[beforeLegacy]?.tools?.map((tool) => tool.function?.name),
-    ).toContain('image_gen');
+    // check above can fail. Image generation is deferred, so it is advertised
+    // in the legacy request's deferred-tools reminder rather than its top-level
+    // declaration list.
+    const legacyMessages = (modelRequests[beforeLegacy]?.messages ??
+      []) as Array<{
+      role?: string;
+      content?: string | Array<{ type?: string; text?: string }>;
+    }>;
+    const deferredReminder = legacyMessages
+      .filter((message) => message.role === 'user')
+      .flatMap((message) =>
+        typeof message.content === 'string'
+          ? [message.content]
+          : (message.content ?? [])
+              .filter((part) => part.type === 'text')
+              .map((part) => part.text ?? ''),
+      )
+      .find((text) =>
+        text.startsWith(
+          '<system-reminder>\nThe following tools are reachable through `tool_search` and `tool_call`.',
+        ),
+      );
+    expect(deferredReminder).toContain('\n### Bundled\n');
+    expect(deferredReminder).toContain('- "image_gen"');
     const replacement = await bridge!.spawnOrAttach({
       workspaceCwd: workspace,
       sessionScope: 'thread',

@@ -14,13 +14,9 @@ import type { PartUnion } from '@google/genai';
 
 // Mock the core dependency
 const mockReadPathFromWorkspace = vi.hoisted(() => vi.fn());
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
-  const original = await importOriginal<object>();
-  return {
-    ...original,
-    readPathFromWorkspace: mockReadPathFromWorkspace,
-  };
-});
+vi.mock('@qwen-code/qwen-code-core/utils/pathReader.js', () => ({
+  readPathFromWorkspace: mockReadPathFromWorkspace,
+}));
 
 describe('AtFileProcessor', () => {
   let context: CommandContext;

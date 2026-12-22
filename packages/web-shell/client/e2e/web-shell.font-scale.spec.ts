@@ -21,9 +21,21 @@ const answer = 42;
 \`\`\`
 `;
 
+const MORE_TRIGGER = '[data-web-shell-rail-more-trigger]';
+const MORE_MENU = '[data-web-shell-sidebar-more]';
+const SWITCHER = '[data-web-shell-font-scale-switcher]';
 const INCREASE = '[data-web-shell-font-scale-increase]';
 const DECREASE = '[data-web-shell-font-scale-decrease]';
 const VALUE = '[data-web-shell-font-scale-value]';
+
+async function openMoreMenu(page: Page) {
+  const menu = page.locator(MORE_MENU);
+  if (!(await menu.isVisible())) {
+    await page.locator(MORE_TRIGGER).click();
+    await expect(menu).toBeVisible();
+  }
+  return menu;
+}
 
 async function openShell(
   page: Page,
@@ -175,8 +187,26 @@ test('standard preset keeps the reading baseline and restores heading hierarchy 
   expect(m.h2!).toBeGreaterThan(m.h3!);
   expect(m.h3!).toBeGreaterThan(m.body!);
   expect(m.clippedTitles).toBe(0);
-  await expect(page.locator(VALUE).first()).toHaveText('100%');
-  await expect(page.locator(DECREASE).first()).toBeDisabled();
+  // Desktop rail layout keeps the session list footer uncluttered; font-size
+  // controls live inside the rail More menu alongside theme switching.
+  await expect(page.locator(`aside ${SWITCHER}`)).toHaveCount(0);
+  const moreMenu = await openMoreMenu(page);
+  await expect(moreMenu.locator(VALUE)).toHaveText('100%');
+  await expect(moreMenu.locator(DECREASE)).toBeDisabled();
+  const menuGeometry = await moreMenu.evaluate((menu) => {
+    const sw = menu.querySelector('[data-web-shell-font-scale-switcher]');
+    const mRect = menu.getBoundingClientRect();
+    const sRect = sw?.getBoundingClientRect();
+    return {
+      overflowX: menu.scrollWidth - menu.clientWidth,
+      fitsInside:
+        sRect !== undefined &&
+        sRect.left >= mRect.left - 1 &&
+        sRect.right <= mRect.right + 1,
+    };
+  });
+  expect(menuGeometry.overflowX).toBeLessThanOrEqual(0);
+  expect(menuGeometry.fitsInside).toBe(true);
   expect(errors).toEqual([]);
 });
 
@@ -185,11 +215,12 @@ test('quick switcher scales every core surface without touching the host root @s
 }, testInfo) => {
   const { errors } = await openShell(page, testInfo);
   const base = await readTypography(page);
+  const moreMenu = await openMoreMenu(page);
 
-  await page.locator(INCREASE).first().click();
-  await expect(page.locator(VALUE).first()).toHaveText('115%');
-  await page.locator(INCREASE).first().click();
-  await expect(page.locator(VALUE).first()).toHaveText('130%');
+  await moreMenu.locator(INCREASE).click();
+  await expect(moreMenu.locator(VALUE)).toHaveText('115%');
+  await moreMenu.locator(INCREASE).click();
+  await expect(moreMenu.locator(VALUE)).toHaveText('130%');
   const large = await readTypography(page);
 
   expect(large.rootAttr).toBe('xlarge');
@@ -201,8 +232,8 @@ test('quick switcher scales every core surface without touching the host root @s
     base.bodyLeading! / base.body!,
   );
 
-  await page.locator(INCREASE).first().click();
-  await expect(page.locator(VALUE).first()).toHaveText('150%');
+  await moreMenu.locator(INCREASE).click();
+  await expect(moreMenu.locator(VALUE)).toHaveText('150%');
   const largest = await readTypography(page);
 
   expect(largest.rootAttr).toBe('xxlarge');
@@ -222,10 +253,14 @@ test('quick switcher scales every core surface without touching the host root @s
   // Hard constraints: the host document is never resized and zoom is never used.
   expect(largest.htmlFontSize).toBe(16);
   expect(largest.rootZoom).toBe('1');
-  await expect(page.locator(INCREASE).first()).toBeDisabled();
+  await expect(moreMenu.locator(INCREASE)).toBeDisabled();
+  const largestMenuOverflow = await moreMenu.evaluate(
+    (menu) => menu.scrollWidth - menu.clientWidth,
+  );
+  expect(largestMenuOverflow).toBeLessThanOrEqual(0);
 
-  await page.locator(DECREASE).first().click();
-  await expect(page.locator(VALUE).first()).toHaveText('130%');
+  await moreMenu.locator(DECREASE).click();
+  await expect(moreMenu.locator(VALUE)).toHaveText('130%');
   expect(errors).toEqual([]);
 });
 
@@ -233,14 +268,15 @@ test('system preset follows a live browser root font-size change', async ({
   page,
 }, testInfo) => {
   const { errors } = await openShell(page, testInfo, { stored: 'system' });
-  await expect(page.locator(VALUE).first()).toHaveText('100%');
+  const moreMenu = await openMoreMenu(page);
+  await expect(moreMenu.locator(VALUE)).toHaveText('100%');
 
   // A browser default-font-size change resizes the hidden 1rem probe; no
   // resize/focus event is involved, so only the observer can catch this.
   await page.evaluate(() => {
     document.documentElement.style.fontSize = '20px';
   });
-  await expect(page.locator(VALUE).first()).toHaveText('125%');
+  await expect(moreMenu.locator(VALUE)).toHaveText('125%');
   const m = await readTypography(page);
   expect(m.rootAttr).toBe('system');
   expect(m.body).toBeCloseTo(17.5, 1);
@@ -249,7 +285,7 @@ test('system preset follows a live browser root font-size change', async ({
   await page.evaluate(() => {
     document.documentElement.style.fontSize = '40px';
   });
-  await expect(page.locator(VALUE).first()).toHaveText('160%');
+  await expect(moreMenu.locator(VALUE)).toHaveText('160%');
   expect(errors).toEqual([]);
 });
 
@@ -259,7 +295,8 @@ test('system preset reacts to a real browser default-font-size change', async ({
 }, testInfo) => {
   test.skip(browserName !== 'chromium', 'CDP font sizing is Chromium-only.');
   const { errors } = await openShell(page, testInfo, { stored: 'system' });
-  await expect(page.locator(VALUE).first()).toHaveText('100%');
+  const moreMenu = await openMoreMenu(page);
+  await expect(moreMenu.locator(VALUE)).toHaveText('100%');
 
   // The real stimulus: change the browser's own default font size, which fires
   // neither `resize` nor `focus` and never touches the page's inline styles.
@@ -267,7 +304,7 @@ test('system preset reacts to a real browser default-font-size change', async ({
   await client.send('Page.setFontSizes', {
     fontSizes: { standard: 20, fixed: 16 },
   });
-  await expect(page.locator(VALUE).first()).toHaveText('125%');
+  await expect(moreMenu.locator(VALUE)).toHaveText('125%');
   const m = await readTypography(page);
   expect(m.htmlFontSize).toBeCloseTo(20, 1);
   expect(m.rootAttr).toBe('system');
@@ -281,15 +318,17 @@ test('the chosen preset survives a reload and reaches other tabs', async ({
   context,
 }, testInfo) => {
   const { errors, scenario } = await openShell(page, testInfo);
-  await page.locator(INCREASE).first().click();
-  await page.locator(INCREASE).first().click();
-  await expect(page.locator(VALUE).first()).toHaveText('130%');
+  let moreMenu = await openMoreMenu(page);
+  await moreMenu.locator(INCREASE).click();
+  await moreMenu.locator(INCREASE).click();
+  await expect(moreMenu.locator(VALUE)).toHaveText('130%');
 
   await page.reload();
   await expect(
     page.getByRole('heading', { name: 'Readability heading one' }),
   ).toBeVisible();
-  await expect(page.locator(VALUE).first()).toHaveText('130%');
+  moreMenu = await openMoreMenu(page);
+  await expect(moreMenu.locator(VALUE)).toHaveText('130%');
 
   // A second tab on the same origin picks the preference up on load, then
   // follows a change made in the first tab through the storage event.
@@ -309,10 +348,11 @@ test('the chosen preset survives a reload and reaches other tabs', async ({
       replayedCount: scenario.events.length,
     }),
   );
-  await expect(other.locator(VALUE).first()).toHaveText('130%');
-  await page.locator(INCREASE).first().click();
-  await expect(page.locator(VALUE).first()).toHaveText('150%');
-  await expect(other.locator(VALUE).first()).toHaveText('150%');
+  const otherMoreMenu = await openMoreMenu(other);
+  await expect(otherMoreMenu.locator(VALUE)).toHaveText('130%');
+  await moreMenu.locator(INCREASE).click();
+  await expect(moreMenu.locator(VALUE)).toHaveText('150%');
+  await expect(otherMoreMenu.locator(VALUE)).toHaveText('150%');
   await other.close();
   expect(errors).toEqual([]);
 });
@@ -345,9 +385,10 @@ test('settings row previews the preset live and stays in sync with the sidebar',
     .toBeCloseTo(21, 1);
 
   // Settings replaces the session sidebar with the rail, so leave the panel
-  // before checking that the sidebar switcher picked up the same preference.
+  // before checking that the rail More menu switcher picked up the same preference.
   await page.getByRole('button', { name: 'back', exact: true }).click();
-  await expect(page.locator(VALUE).first()).toHaveText('150%');
+  const moreMenu = await openMoreMenu(page);
+  await expect(moreMenu.locator(VALUE)).toHaveText('150%');
   const m = await readTypography(page);
   expect(m.rootAttr).toBe('xxlarge');
   expect(m.body).toBeCloseTo(21, 1);
@@ -392,10 +433,11 @@ test.describe('action-sheet detailed rows', () => {
     const base = await readTypography(page);
     expect(base.clippedTitles).toBe(0);
 
+    const moreMenu = await openMoreMenu(page);
     for (let step = 0; step < 3; step += 1) {
-      await page.locator(INCREASE).first().click();
+      await moreMenu.locator(INCREASE).click();
     }
-    await expect(page.locator(VALUE).first()).toHaveText('150%');
+    await expect(moreMenu.locator(VALUE)).toHaveText('150%');
     const largest = await readTypography(page);
     expect(largest.rootAttr).toBe('xxlarge');
     expect(largest.clippedTitles).toBe(0);
