@@ -25,6 +25,7 @@ import {
   runWithWorkspaceRuntimeStorage,
 } from '../workspace-runtime-storage.js';
 import type { InboxActionExecutor } from './executor.js';
+import { isRestrictedNotDeliveredError } from './restricted-delivery.js';
 import { inspectInboxPrRuntime } from './runtime-adapter.js';
 
 export interface InboxLifecycleRequest {
@@ -362,7 +363,8 @@ export async function resolveInboxSession(
     if ((await creationStore!.bind(intent, receipt.receiptId)) !== true)
       return reconcile;
     return { kind: 'created', sessionId };
-  } catch {
+  } catch (error) {
+    if (isRestrictedNotDeliveredError(error)) throw error;
     return attempted ? reconcile : blocked;
   }
 }

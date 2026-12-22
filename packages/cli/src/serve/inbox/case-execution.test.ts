@@ -26,6 +26,7 @@ import type { InboxPrSnapshot } from './case-result.js';
 import { createInboxCaseStore } from './case-store.js';
 import * as model from './conversation-model.js';
 import { createInboxActionExecutor } from './executor.js';
+import { RestrictedNotDeliveredError } from './restricted-delivery.js';
 import { gh, mkColdChats, mkSum, sig } from './inbox-fixtures.test-helper.js';
 
 const dispatch = { action: 'dispatch_playbook', playbookId: 'maintain_pr' };
@@ -591,6 +592,30 @@ it('checks capacity before marking a lost last-slot admission as not delivered',
   expect(supportsCalls.at(-1)).toEqual({ reserved: false });
   const reopened = f.open();
   expect([...reopened.scheduling()].map((c) => c.id)).not.toContain(f.id);
+  expect(() =>
+    reopened.retry(f.id, reopened.get(f.id).case.revision),
+  ).not.toThrow();
+});
+
+it('releases the intent when restricted admission reports definite non-delivery', async () => {
+  const f = await fixture();
+  f.sessions.length = 0;
+  Object.assign(f.settings.session, {
+    allowCreate: true,
+    useWorktree: false,
+  });
+  f.settings.limits.maxAttemptsPerCase = 3;
+  await f.decide({ action: 'create_session' });
+  f.admit.mockRejectedValueOnce(
+    new RestrictedNotDeliveredError(new Error('TotalSessionLimitExceeded')),
+  );
+  expect((await f.execute()).state).toBe('awaiting_user');
+  expect(f.store.journal(f.id).intents).toEqual([]);
+  expect(f.store.journal(f.id).feedback.at(-1)).toMatchObject({
+    outcome: 'not_delivered',
+  });
+  expect([...f.store.scheduling()].map((c) => c.id)).not.toContain(f.id);
+  const reopened = f.open();
   expect(() =>
     reopened.retry(f.id, reopened.get(f.id).case.revision),
   ).not.toThrow();
