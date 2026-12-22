@@ -159,7 +159,7 @@ class ManagedSchemaMySqlIT {
             var flyway = Flyway.configure().dataSource(source).locations(ManagedSchema.FLYWAY_LOCATION).load();
             new ManagedSchemaConfiguration().freshManagedSchema(source).migrate(flyway);
 
-            assertEquals(8, ManagedSchema.schemaVersion(source));
+            assertEquals(10, ManagedSchema.schemaVersion(source));
             assertEquals(List.of("id", "gmt_create", "gmt_modified"), jdbc.queryForList(
                     "SELECT COLUMN_NAME FROM information_schema.columns WHERE TABLE_SCHEMA = DATABASE()"
                             + " AND TABLE_NAME = 'ma_output_capture' ORDER BY ORDINAL_POSITION LIMIT 3",
@@ -178,13 +178,13 @@ class ManagedSchemaMySqlIT {
     }
 
     @Test
-    void upgradingFromV7CreatesOpsStatusTablesAndPreservesExistingRows() throws Exception {
+    void upgradingFromV9CreatesOpsStatusTablesAndPreservesExistingRows() throws Exception {
         try (var database = new IsolatedManagedSchemaMySqlTestDatabase()) {
             var source = database.source();
             Flyway.configure().dataSource(source).locations(ManagedSchema.FLYWAY_LOCATION)
-                    .target("7").load().migrate();
+                    .target("9").load().migrate();
             var jdbc = new ManagedSchemaJdbcTemplate(source);
-            assertEquals(List.of("1", "2", "3", "4", "5", "6", "7"), jdbc.queryForList(
+            assertEquals(List.of("1", "2", "3", "4", "5", "6", "7", "8", "9"), jdbc.queryForList(
                     "SELECT version FROM flyway_schema_history WHERE version IS NOT NULL"
                             + " ORDER BY installed_rank",
                     String.class));
@@ -198,14 +198,14 @@ class ManagedSchemaMySqlIT {
                     .locations(ManagedSchema.FLYWAY_LOCATION).load();
             new ManagedSchemaConfiguration().freshManagedSchema(source).migrate(flyway);
 
-            assertEquals(8, ManagedSchema.schemaVersion(source));
-            assertEquals(List.of("1", "2", "3", "4", "5", "6", "7", "8"), jdbc.queryForList(
+            assertEquals(10, ManagedSchema.schemaVersion(source));
+            assertEquals(List.of("1", "2", "3", "4", "5", "6", "7", "8", "9", "10"), jdbc.queryForList(
                     "SELECT version FROM flyway_schema_history WHERE version IS NOT NULL"
                             + " ORDER BY installed_rank",
                     String.class));
             assertWitnessPreserved(source, witness);
 
-            String tenant = "v8-tenant";
+            String tenant = "v10-tenant";
             jdbc.update("INSERT INTO ma_tenant_quota (tenant_id, gmt_create, gmt_modified)"
                     + " VALUES (?, 1, 1)", tenant);
             assertEquals(32, jdbc.queryForObject(
@@ -214,7 +214,7 @@ class ManagedSchemaMySqlIT {
             jdbc.update("INSERT INTO ma_usage_rollup_hourly (tenant_id, bucket_hour_ms,"
                     + " workspace_id, source_kind, model_key, model_display_name,"
                     + " gmt_create, gmt_modified)"
-                    + " VALUES (?, 1, 'ws-v8', 'main', ?, 'qwen', 1, 1)",
+                    + " VALUES (?, 1, 'ws-v10', 'main', ?, 'qwen', 1, 1)",
                     tenant, "a".repeat(64));
             assertEquals(1, jdbc.queryForObject(
                     "SELECT COUNT(*) FROM ma_usage_rollup_hourly WHERE tenant_id = ?",
@@ -222,17 +222,17 @@ class ManagedSchemaMySqlIT {
             jdbc.update("INSERT INTO ma_ops_audit_log (audit_id, operator_principal,"
                     + " action_kind, target_scope, target_id, idempotency_key,"
                     + " request_digest, reason, outcome, result_json, gmt_create)"
-                    + " VALUES ('audit-v8', 'ops', 'HARNESS_DRAIN', 'HARNESS', 'harness-v8',"
-                    + " 'idem-v8', ?, 'upgrade check', 'APPLIED', '{}', 1)",
+                    + " VALUES ('audit-v10', 'ops', 'HARNESS_DRAIN', 'HARNESS', 'harness-v10',"
+                    + " 'idem-v10', ?, 'upgrade check', 'APPLIED', '{}', 1)",
                     "sha256:" + "b".repeat(64));
             jdbc.update("INSERT INTO ma_ops_harness_drain (instance_id, is_draining, reason,"
                     + " operator_principal, last_audit_id, gmt_create, gmt_modified)"
-                    + " VALUES ('harness-v8', 1, 'upgrade check', 'ops', 'audit-v8', 1, 1)");
+                    + " VALUES ('harness-v10', 1, 'upgrade check', 'ops', 'audit-v10', 1, 1)");
             jdbc.update("INSERT INTO ma_ops_tenant_throttle (tenant_id, max_active_turns,"
                     + " reason, operator_principal, last_audit_id, gmt_create, gmt_modified)"
-                    + " VALUES (?, 2, 'upgrade check', 'ops', 'audit-v8', 1, 1)", tenant);
+                    + " VALUES (?, 2, 'upgrade check', 'ops', 'audit-v10', 1, 1)", tenant);
             assertThat(jdbc.queryForObject(
-                    "SELECT is_draining FROM ma_ops_harness_drain WHERE instance_id = 'harness-v8'",
+                    "SELECT is_draining FROM ma_ops_harness_drain WHERE instance_id = 'harness-v10'",
                     Integer.class)).isEqualTo(1);
             for (String index : List.of(
                     "idx_ma_turn_tenant_status_modified",
@@ -267,11 +267,11 @@ class ManagedSchemaMySqlIT {
             strategy.migrate(flyway);
             ManagedSchema.initialize(flywayFirst.source());
             ManagedSchema.validate(flywayFirst.source());
-            assertEquals(8, ManagedSchema.schemaVersion(flywayFirst.source()));
+            assertEquals(10, ManagedSchema.schemaVersion(flywayFirst.source()));
             assertEquals(history, jdbc.queryForList(
                     "SELECT installed_rank, version, type, success FROM flyway_schema_history"
                             + " ORDER BY installed_rank"));
-            assertEquals(List.of("1", "2", "3", "4", "5", "6", "7", "8"), jdbc.queryForList(
+            assertEquals(List.of("1", "2", "3", "4", "5", "6", "7", "8", "9", "10"), jdbc.queryForList(
                     "SELECT version FROM flyway_schema_history WHERE version IS NOT NULL ORDER BY installed_rank", String.class));
             assertWitnessPreserved(flywayFirst.source(), witness);
             flywayShape = describeSchema(flywayFirst.source());
@@ -288,10 +288,10 @@ class ManagedSchemaMySqlIT {
             ManagedSchema.initialize(brokerFirst.source());
             ManagedSchema.validate(brokerFirst.source());
             var jdbc = new ManagedSchemaJdbcTemplate(brokerFirst.source());
-            assertEquals(8, ManagedSchema.schemaVersion(brokerFirst.source()));
-            assertEquals(List.of("8"), jdbc.queryForList(
+            assertEquals(10, ManagedSchema.schemaVersion(brokerFirst.source()));
+            assertEquals(List.of("10"), jdbc.queryForList(
                     "SELECT version FROM flyway_schema_history WHERE version IS NOT NULL ORDER BY installed_rank", String.class));
-            assertEquals(List.of("8"), jdbc.queryForList(
+            assertEquals(List.of("10"), jdbc.queryForList(
                     "SELECT version FROM flyway_schema_history WHERE type = 'BASELINE'", String.class));
             assertEquals(flywayShape, describeSchema(brokerFirst.source()));
             assertWitnessPreserved(brokerFirst.source(), witness);
@@ -487,7 +487,7 @@ class ManagedSchemaMySqlIT {
             assertEquals(ManagedSchemaContract.TABLES, tables);
             verifyMaximumStorageScopeKeys(connection, prefix);
             verifyCaptureTimestampDefaults(connection, prefix);
-            statement.execute("DROP INDEX idx_ma_storage_owner_binding ON ma_storage_owner");
+            statement.execute("DROP INDEX idx_ma_head_workspace ON ma_session_head");
             try {
                 assertThrows(IllegalStateException.class, () -> ManagedSchema.initialize(source));
             } finally {
@@ -497,7 +497,7 @@ class ManagedSchemaMySqlIT {
                                 .filter(
                                         line ->
                                                 line.startsWith(
-                                                        "CREATE INDEX idx_ma_storage_owner_binding "))
+                                                        "CREATE INDEX idx_ma_head_workspace "))
                                 .findFirst()
                                 .orElseThrow());
             }
@@ -882,8 +882,7 @@ class ManagedSchemaMySqlIT {
             }
             try (var read =
                     connection.prepareStatement(
-                            "SELECT physical_id FROM ma_storage_owner FORCE"
-                                    + " INDEX(idx_ma_storage_owner_binding) WHERE binding_id=? AND"
+                            "SELECT physical_id FROM ma_storage_owner WHERE binding_id=? AND"
                                     + " runtime_generation=1")) {
                 read.setBytes(1, binding);
                 try (var row = read.executeQuery()) {
