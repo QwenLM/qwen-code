@@ -38,7 +38,7 @@ import {
   SettingScope,
 } from '@qwen-code/settings/config/settings.js';
 import { loadCliConfig } from '../config/config.js';
-import { AcpWorkspaceSessionCache } from './session/workspace-session-cache.js';
+import { AcpWorkspaceSessionCache } from './workspace/workspace-session-cache.js';
 import { createLoadedSettingsAdapter } from '@qwen-code/serve/support/config/loadedSettingsAdapter.js';
 import { SERVE_CONTROL_EXT_METHODS } from '@qwen-code/acp-bridge/status';
 

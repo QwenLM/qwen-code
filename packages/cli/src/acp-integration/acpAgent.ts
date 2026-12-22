@@ -352,7 +352,7 @@ import {
   reconcileSessionHooksBeforePublish,
   reconcileSessionSettingsBeforePublish,
   type SessionSettingsSnapshotState,
-} from './session/workspace-session-cache.js';
+} from './workspace/workspace-session-cache.js';
 import { applyProjectHooksDecision, reloadHooks } from './hooks-reload.js';
 import {
   normalizeSessionIdForLookup,
