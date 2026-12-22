@@ -41,7 +41,7 @@ describe('ManagedDiagnosticsPanel', () => {
     vi.restoreAllMocks();
     vi.useRealTimers();
   });
-  async function render(language: 'en' | 'zh-CN' | 'zh-TW' = 'en') {
+  async function render(language: 'en' | 'zh-CN' | 'zh-TW' | 'ru' = 'en') {
     await act(async () =>
       root.render(
         <I18nProvider language={language}>
@@ -492,5 +492,29 @@ describe('ManagedDiagnosticsPanel', () => {
     ].find((tab) => tab.textContent === 'Statistics');
     expect(statsTab?.getAttribute('aria-selected')).toBe('true');
     expect(document.body.textContent).toContain('110');
+  });
+
+  it('renders optional MCP server description metadata in the Resources tab', async () => {
+    vi.mocked(provider.getResources).mockResolvedValue({
+      ...diagnosticResources,
+      servers: [
+        {
+          ...diagnosticResources.servers[0],
+          description: 'Browser automation MCP server',
+        },
+      ],
+    });
+    await render('en');
+    await selectTab('Resources');
+    expect(document.body.textContent).toContain(
+      'Browser automation MCP server',
+    );
+  });
+
+  it('uses hyphenated Russian timeout plural in the Statistics tab', async () => {
+    await render('ru');
+    await selectTab('Статистика');
+    expect(document.body.textContent).toContain('Тайм-ауты');
+    expect(document.body.textContent).not.toContain('Таймауты');
   });
 });

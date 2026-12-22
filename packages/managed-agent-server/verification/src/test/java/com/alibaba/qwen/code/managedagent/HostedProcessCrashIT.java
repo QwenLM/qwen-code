@@ -174,6 +174,25 @@ class HostedProcessCrashIT {
         return jdbc;
     }
 
+    static ObjectNode outOfOrderSuffix(ObjectNode batch) {
+        long after = batch.path("afterSequence").asLong();
+        var events = batch.path("events");
+        // Ephemeral text can share the current cursor. Omit a committed event as well to create a real gap.
+        for (int i = 0; i + 1 < events.size(); i++) {
+            long id = events.get(i).path("id").asLong();
+            if (id > after) {
+                var early = batch.deepCopy();
+                early.put("afterSequence", id);
+                var suffix = early.putArray("events");
+                for (int j = i + 1; j < events.size(); j++) {
+                    suffix.add(events.get(j));
+                }
+                return early;
+            }
+        }
+        return null;
+    }
+
     private final class CoordinatorRestartFixture implements AutoCloseable {
         private final JdbcTemplate jdbc;
         private final Path root;
@@ -250,15 +269,11 @@ class HostedProcessCrashIT {
                         return true;
                     }
                     var batch = (ObjectNode) JSON.readTree(request.body());
-                    var events = batch.path("events");
-                    if (events.size() < 2) {
+                    var early = outOfOrderSuffix(batch);
+                    if (early == null) {
                         return true;
                     }
                     long after = batch.path("afterSequence").asLong();
-                    // Send a real suffix from the committed journal ahead of the batch that fills its gap.
-                    var early = batch.deepCopy();
-                    early.put("afterSequence", events.get(0).path("id").asLong());
-                    early.withArray("events").remove(0);
                     HttpResponse<String> reply = sendIngest(receiver, request, early);
                     assertThat(reply.statusCode()).as("out-of-order suffix: %s", reply.body()).isEqualTo(409);
                     JsonNode error = JSON.readTree(reply.body()).path("error");
@@ -423,9 +438,10 @@ class HostedProcessCrashIT {
             assertThat(((Number) head.get("committed_sequence")).longValue()).isGreaterThanOrEqualTo(batch.path("throughSequence").asLong());
             long lease = jdbc.queryForObject("SELECT dispatch_lease_until FROM ma_turn WHERE turn_id = ?", Long.class, turn);
             assertThat(lease).isGreaterThan(System.currentTimeMillis());
-            long publicCursor = 0;
+            long publicCursor;
             if (beforeIngest) {
                 assertThat(dropped).isTrue();
+                publicCursor = 0;
                 assertThat(api(replicaPort, "GET", route, null, null, 200).path("data").toString()).doesNotContain("RESTART_");
             } else {
                 publicCursor = publicSse(replicaPort, route, 0, event -> "RESTART_".equals(event.at("/data/text").asText()))
@@ -434,7 +450,10 @@ class HostedProcessCrashIT {
             JsonNode successor = control("POST", "/replace-harness");
             assertThat(successor.path("harnessPid")).isNotEqualTo(original.path("harnessPid"));
             assertThat(successor.path("harnessBoot")).isNotEqualTo(original.path("harnessBoot"));
-            var resumed = publicSse(replicaPort, route, publicCursor, event -> event.path("terminal").asBoolean());
+            // Public streams have a finite lifetime even while a Turn is recovering.
+            // Resume a closed connection once at the last observed public cursor.
+            var resumed = publicSse(replicaPort, route, publicCursor,
+                    event -> event.path("terminal").asBoolean(), 2);
             assertThat(resumed.getLast().path("type").asText()).isEqualTo("turn.completed");
             assertThat(resumed.getLast().path("turn_id").asText()).isEqualTo(turn);
             if (!beforeIngest) {
@@ -444,6 +463,15 @@ class HostedProcessCrashIT {
             assertThat(jdbc.queryForObject("SELECT completed_at FROM ma_turn WHERE turn_id = ?", Long.class, turn))
                     .isGreaterThanOrEqualTo(lease);
             var publicEvents = api(replicaPort, "GET", route, null, null, 200).path("data");
+            long terminalSequence = resumed.getLast().path("sequence").asLong();
+            // Reconciliation can retract text that a live reader saw before the ledger settled.
+            assertThat(resumed).extracting(event -> event.path("event_id").asText())
+                    .containsExactlyElementsOf(publicEvents.valueStream().filter(event -> {
+                        long sequence = event.path("sequence").asLong();
+                        return sequence > publicCursor && sequence <= terminalSequence;
+                    }).map(event -> event.path("event_id").asText()).toList());
+            assertThat(resumed.stream().filter(event -> "item.output_text.delta".equals(event.path("type").asText())))
+                    .last().extracting(event -> event.at("/data/text").asText()).isEqualTo("REPLAY_OK");
             assertThat(publicEvents.valueStream().filter(event -> event.path("terminal").asBoolean()).toList()).hasSize(1);
             assertThat(publicEvents.valueStream().filter(event -> "item.output_text.delta".equals(event.path("type").asText()))
                     .map(event -> event.at("/data/text").asText()).filter(value -> !value.isEmpty()).toList())
@@ -451,8 +479,12 @@ class HostedProcessCrashIT {
             assertThat(jdbc.queryForObject("SELECT writer_generation FROM ma_session_head WHERE tenant_id = ? AND harness_session_id = ?",
                     Long.class, tenant, session)).isGreaterThan(((Number) head.get("writer_generation")).longValue());
             var refusal = sendIngest(replicaUrl, stale, batch);
-            assertThat(refusal.statusCode()).as("old writer's ingest: %s", refusal.body()).isEqualTo(409);
-            assertThat(JSON.readTree(refusal.body()).at("/error/code").asText()).isEqualTo("managed_session_writer_conflict");
+            assertThat(refusal.statusCode()).as("old writer's ingest: %s", refusal.body()).isEqualTo(403);
+            assertThat(JSON.readTree(refusal.body()).at("/error/code").asText()).isEqualTo("writer_credential_invalid");
+            assertThat(api(replicaPort, "GET", route, null, null, 200).path("data").valueStream()
+                    .filter(event -> turn.equals(event.path("turn_id").asText())).toList())
+                    .containsExactlyElementsOf(publicEvents.valueStream()
+                            .filter(event -> turn.equals(event.path("turn_id").asText())).toList());
             assertThat(driverState().path("primaryRequests").asInt()).isEqualTo(2);
             assertThat(spring.isAlive()).isTrue();
             assertThat(replica.isAlive()).isTrue();
@@ -631,6 +663,25 @@ class HostedProcessCrashIT {
 
         private List<JsonNode> publicSse(int replica, String route, long cursor,
                 Predicate<JsonNode> stop) throws Exception {
+            return publicSse(replica, route, cursor, stop, 1);
+        }
+
+        private List<JsonNode> publicSse(int replica, String route, long cursor,
+                Predicate<JsonNode> stop, int connections) throws Exception {
+            var frames = new ArrayList<JsonNode>();
+            for (int attempt = 0; attempt < connections; attempt++) {
+                if (readPublicSse(replica, route, cursor, stop, frames)) {
+                    return frames;
+                }
+                if (!frames.isEmpty()) {
+                    cursor = frames.getLast().path("sequence").asLong();
+                }
+            }
+            throw new AssertionError("Public SSE closed before reaching the expected event: " + frames);
+        }
+
+        private boolean readPublicSse(int replica, String route, long cursor,
+                Predicate<JsonNode> stop, List<JsonNode> frames) throws Exception {
             var request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + replica + route))
                     .timeout(Duration.ofSeconds(20)).header("Accept", "text/event-stream")
                     .header("X-Qwen-Tenant-Id", tenant).header("X-Qwen-Actor-Id", "actor")
@@ -638,7 +689,6 @@ class HostedProcessCrashIT {
             var response = http.send(request, HttpResponse.BodyHandlers.ofLines());
             try (var lines = response.body()) {
                 assertThat(response.statusCode()).isEqualTo(200);
-                var frames = new ArrayList<JsonNode>();
                 var iterator = lines.iterator();
                 String id = "";
                 String type = "";
@@ -652,14 +702,17 @@ class HostedProcessCrashIT {
                         JsonNode frame = JSON.readTree(line.substring(5));
                         assertThat(frame.path("sequence").asText()).isEqualTo(id);
                         assertThat(frame.path("type").asText()).isEqualTo(type);
+                        long sequence = frame.path("sequence").asLong();
+                        assertThat(sequence).as("public sequence after %s", cursor).isEqualTo(cursor + 1);
+                        cursor = sequence;
                         frames.add(frame);
                         if (stop.test(frame)) {
-                            return frames;
+                            return true;
                         }
                     }
                 }
-                throw new AssertionError("Public SSE closed before reaching the expected event: " + frames);
             }
+            return false;
         }
 
         private void run() throws Exception {

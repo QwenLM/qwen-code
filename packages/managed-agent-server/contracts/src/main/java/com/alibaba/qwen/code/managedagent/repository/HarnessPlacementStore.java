@@ -77,6 +77,12 @@ public interface HarnessPlacementStore {
 
     public Placement get(String tenant, String session);
 
+    /**
+     * Stored workspace ids of those of the given Sessions that have a placement and a non-null workspace id.
+     * Unplaced Sessions and Sessions without a stored workspace id are omitted.
+     */
+    public Map<SessionKey, String> findPlacedWorkspaces(Collection<SessionKey> sessions);
+
     /** The placement with its pull-held state; a null placement when the Session has none. */
     public Holder holder(String tenant, String session);
 
@@ -117,9 +123,9 @@ public interface HarnessPlacementStore {
     public boolean abandonClaim(String tenant, String session, String instance, String boot, long epoch);
 
     /**
-     * Sessions with claim demand, no live reservation and no live writer, oldest demand first: placed Sessions
-     * ready for takeover, Sessions never placed, and Sessions pending close, archive or delete while their
-     * operation's claim lasts.
+     * Sessions with claim demand, no live reservation and no live writer: placed Sessions ready for takeover,
+     * Sessions never placed, and Sessions pending close, archive or delete while their operation's claim lasts.
+     * Every tenant's oldest demand comes first, then every tenant's second oldest, and so on.
      */
     public List<Candidate> findClaimCandidates(int limit);
 

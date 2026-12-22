@@ -198,7 +198,10 @@ describe('qwen-autofix workflow', () => {
     // envelope's `id` — the gh-CLI `databaseId` field does not exist in the
     // API payload, and an empty read would silently un-busy every scan.
     expect(reviewScanJob).toContain(
-      'gh api "repos/${REPO}/actions/workflows/qwen-autofix.yml/runs?status=${LIVE_STATUS}&per_page=50"',
+      'gh api "repos/${REPO}/actions/workflows/${AUTOFIX_WORKFLOW}/runs?status=${LIVE_STATUS}&per_page=50"',
+    );
+    expect(reviewScanJob).toContain(
+      'for AUTOFIX_WORKFLOW in qwen-autofix.yml qwen-autofix-pr.yml',
     );
     expect(reviewScanJob).toContain("--jq '.workflow_runs[].id'");
     expect(reviewScanJob).not.toContain('.workflow_runs[].databaseId');
@@ -220,7 +223,7 @@ describe('qwen-autofix workflow', () => {
       workflow.split("steps.prepare.outputs.stale != 'true'").length - 1,
     ).toBe(5);
     expect(reviewScanJob).toContain(
-      'capture("^review-address \\\\((?<pr>[0-9]+),")',
+      'capture("^(autofix / )?review-address \\\\((?<pr>[0-9]+),")',
     );
     expect(reviewScanJob).toContain('statusCheckRollup');
     expect(reviewScanJob).toContain('HAS_PENDING_CHECKS');
@@ -282,7 +285,7 @@ describe('qwen-autofix workflow', () => {
     // slip feeding it PENDING_STALE_MIN collapses the tiers in production
     // while every constant pin and every literal-injecting replay stays
     // green. Pin the line, then execute both derivations and require the
-    // timestamps to differ by exactly the constants' gap.
+    // timestamps to differ by the constants' gap within one second.
     expect(reviewScanJob).toContain(
       'PENDING_LONG_CUTOFF="$(date -u -d "${PENDING_LONG_STALE_MIN} minutes ago"',
     );
@@ -316,10 +319,15 @@ describe('qwen-autofix workflow', () => {
       )
         .trim()
         .split(' ');
-      const derivGapMin =
+      // Each cutoff is a separate `date` invocation truncated to whole
+      // seconds, so a pair straddling a second boundary yields a gap one
+      // second short; compare in seconds with a one-second tolerance.
+      const derivGapSec =
         (new Date(derivOut[0]).getTime() - new Date(derivOut[1]).getTime()) /
-        60000;
-      expect(derivGapMin).toBe(Number(longMinConst) - Number(staleMinConst));
+        1000;
+      const expectedGapSec =
+        (Number(longMinConst) - Number(staleMinConst)) * 60;
+      expect(Math.abs(derivGapSec - expectedGapSec)).toBeLessThanOrEqual(1);
     }
     // The staleness filter itself, including the comparison operator: a check only
     // blocks if its start is newer than its row's cutoff. Asserting `> $rowcut`
@@ -355,10 +363,10 @@ describe('qwen-autofix workflow', () => {
     const nonBlocking = JSON.parse(
       workflow.match(/NON_BLOCKING_CHECKS: '(\[[^\n]*\])'/)?.[1] ?? 'null',
     );
-    expect(nonBlocking).toEqual(['review-pr']);
-    // Cross-file invariant: each excluded name must still be a real job id in
-    // the review workflow. A rename there would silently restore the wait,
-    // with nothing failing — the same trap as the shared concurrency group.
+    expect(nonBlocking).toEqual([
+      'review-pr',
+      'PR lifecycle review / review-pr',
+    ]);
     const reviewWorkflow = readFileSync(
       '.github/workflows/qwen-code-pr-review.yml',
       'utf8',
@@ -366,9 +374,10 @@ describe('qwen-autofix workflow', () => {
     expect(reviewWorkflow.split('\n')[0]).toBe(
       "name: '🧐 Qwen Pull Request Review'",
     );
-    for (const name of nonBlocking) {
-      expect(reviewWorkflow).toContain(`\n  ${name}:\n`);
-    }
+    expect(reviewWorkflow).toContain('\n  review-pr:\n');
+    expect(readFileSync('.github/workflows/qwen-triage.yml', 'utf8')).toContain(
+      "name: 'PR lifecycle review'",
+    );
 
     // Replay the REAL extracted filter over a rollup fixture.
     const filter = reviewScanJob.match(
@@ -409,6 +418,15 @@ describe('qwen-autofix workflow', () => {
     };
     // The LLM review alone no longer blocks…
     expect(run([llm])).toBe('false');
+    expect(
+      run([
+        {
+          ...llm,
+          name: 'PR lifecycle review / review-pr',
+          workflowName: 'Qwen Triage',
+        },
+      ]),
+    ).toBe('false');
     // …but a real correctness check still does, alone or alongside it — a
     // failed build IS feedback, so the gate must not race it.
     expect(run([build])).toBe('true');
@@ -481,6 +499,15 @@ describe('qwen-autofix workflow', () => {
         ]),
       ).toBe(status === 'IN_PROGRESS' ? 'true' : 'false');
     }
+    expect(
+      run([
+        {
+          name: 'PR lifecycle review / review-pr',
+          workflowName: 'Qwen Triage',
+          status: 'IN_PROGRESS',
+        },
+      ]),
+    ).toBe('true');
     expect(
       run([
         {
@@ -768,6 +795,18 @@ describe('qwen-autofix workflow', () => {
       run({
         prChecks: [FAIL('review-pr')],
         mainGreen: ['review-pr'],
+      }),
+    ).toEqual({
+      updated: false,
+      cas: false,
+      continued: false,
+      markerPosted: false,
+    });
+    const lifecycleReview = 'PR lifecycle review / review-pr';
+    expect(
+      run({
+        prChecks: [FAIL(lifecycleReview)],
+        mainGreen: [lifecycleReview],
       }),
     ).toEqual({
       updated: false,
@@ -1299,9 +1338,7 @@ describe('qwen-autofix workflow', () => {
         wfName: 'Qwen Autofix',
       }),
     ).toEqual({ reran: true, continued: true });
-    // Spawn-heavy: each run() forks bash + a stubbed gh. The default 5s per-test
-    // budget is tight for this many cases, so give it a comfortable margin.
-  }, 20000);
+  });
 
   it('keeps a still-red check visible, but only once per head', () => {
     // A red check is a STATE, not the instant it turned red. Counting only
@@ -2347,9 +2384,6 @@ describe('qwen-autofix workflow', () => {
     // is GitHub's own) summons the loop onto a PR, human-authored included;
     // removing it releases the PR. autofix/skip opts any PR out everywhere
     // and wins over takeover. No comment-triggered command is introduced.
-    expect(workflow).toContain(
-      "pull_request:\n    types:\n      - 'labeled'\n      - 'unlabeled'",
-    );
     expect(workflow).toContain("TAKEOVER_LABEL: 'autofix/takeover'");
     expect(workflow).toContain("SKIP_LABEL: 'autofix/skip'");
     // Label events share the per-PR route group (the whole event class is
@@ -2911,9 +2945,8 @@ describe('qwen-autofix workflow', () => {
     expect(workflowWithScripts).not.toContain('--paginate > "');
     // Pin the total --paginate code-site count so ANY new paginated site
     // forces a deliberate test update, however it is spaced or line-wrapped:
-    // bump this count AND pipe the new site through the normalizer (bumping
-    // the count below too) — bumping this pin alone leaves toBe(12) green.
-    expect(workflowWithScripts.split('--paginate').length - 1).toBe(25);
+    // Review job listings are slurped directly by jq -es and never persisted.
+    expect(workflowWithScripts.split('--paginate').length - 1).toBe(26);
     // scan ic + pr-events + ic re-fetch + scan rv/rc + prepare rv/rc/ic +
     // report COMMENTS_JSON fallback + the cap-branch release-evidence events
     // fetch (R4-1) + the scan park gate's rv/rc fetches (the wake mirror

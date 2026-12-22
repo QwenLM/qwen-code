@@ -29,6 +29,11 @@ export const COLLAB_MESSAGES_EN: Record<string, CollabMessage> = {
   'collab.run.stalled': (v) =>
     `${v?.agent} has shown no progress for ${v?.elapsed}. It may be stuck.`,
   'collab.run.stop': 'Stop',
+  'collab.remote.openSession': 'Open session',
+  'collab.remote.recentMessages': 'Recent messages from the Agent Host',
+  'collab.remote.unavailable':
+    'The remote session is unavailable on this connection.',
+  'collab.remote.empty': 'No messages yet.',
   'collab.run.retry': 'Retry',
   'collab.run.retrying': 'Retrying…',
   'collab.run.dismiss': 'Dismiss',
@@ -280,6 +285,10 @@ export const COLLAB_MESSAGES_ZH: Record<string, CollabMessage> = {
   'collab.run.stalled': (v) =>
     `${v?.agent} 已经 ${v?.elapsed} 没有进展，可能卡住了`,
   'collab.run.stop': '停止',
+  'collab.remote.openSession': '打开会话',
+  'collab.remote.recentMessages': 'Agent Host 会话的近期消息',
+  'collab.remote.unavailable': '此连接无法访问远端会话。',
+  'collab.remote.empty': '暂无消息。',
   'collab.run.retry': '重试',
   'collab.run.retrying': '正在重试…',
   'collab.run.dismiss': '忽略',
@@ -515,6 +524,11 @@ export const COLLAB_MESSAGES_RU: Record<string, CollabMessage> = {
   'collab.run.stalled': (v) =>
     `${v?.agent} не показывает прогресса уже ${v?.elapsed}. Возможно, застрял.`,
   'collab.run.stop': 'Остановить',
+  'collab.remote.openSession': 'Открыть сеанс',
+  'collab.remote.recentMessages': 'Последние сообщения с хоста агента',
+  'collab.remote.unavailable':
+    'Удалённый сеанс недоступен через это подключение.',
+  'collab.remote.empty': 'Сообщений пока нет.',
   'collab.run.retry': 'Повторить',
   'collab.run.retrying': 'Повтор…',
   'collab.run.dismiss': 'Скрыть',
@@ -764,6 +778,10 @@ export const COLLAB_MESSAGES_AR: Record<string, CollabMessage> = {
   'collab.run.stalled': (v) =>
     `لم يُظهر ${v?.agent} أي تقدم منذ ${v?.elapsed}. قد يكون عالقاً.`,
   'collab.run.stop': 'إيقاف',
+  'collab.remote.openSession': 'فتح الجلسة',
+  'collab.remote.recentMessages': 'الرسائل الأخيرة من مضيف الوكيل',
+  'collab.remote.unavailable': 'الجلسة البعيدة غير متاحة عبر هذا الاتصال.',
+  'collab.remote.empty': 'لا توجد رسائل بعد.',
   'collab.run.retry': 'إعادة المحاولة',
   'collab.run.retrying': 'جارٍ إعادة المحاولة…',
   'collab.run.dismiss': 'تجاهل',

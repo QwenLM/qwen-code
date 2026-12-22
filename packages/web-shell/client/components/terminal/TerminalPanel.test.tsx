@@ -10,6 +10,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const workspace = vi.hoisted(() => ({ baseUrl: 'http://localhost' }));
+const uiMock = vi.hoisted(() => ({ locale: 'en', theme: 'light' }));
 const availabilityMock = vi.hoisted(() => ({
   enabled: false,
   available: true,
@@ -84,24 +85,38 @@ vi.mock('@xterm/xterm', () => ({
 vi.mock('@xterm/addon-fit', () => ({
   FitAddon: vi.fn(() => ({ fit })),
 }));
-vi.mock('../../themeContext', () => ({ useTheme: () => 'light' }));
+vi.mock('../../themeContext', () => ({
+  usePresetId: () =>
+    uiMock.theme === 'light'
+      ? 'graphite-light'
+      : uiMock.theme === 'ink'
+        ? 'ink-dark'
+        : 'qwen-dark',
+}));
 vi.mock('../../config/daemon', () => ({ getDaemonToken: () => '' }));
 vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
   useWorkspace: () => workspace,
 }));
-vi.mock('../../i18n', () => ({
-  useI18n: () => ({
-    t: (key: string, values?: Record<string, string>) =>
-      ({
+vi.mock('../../i18n', () => {
+  // A fresh translator bound to the locale at render time, mirroring useI18n
+  // rebuilding `t` on a language switch (so a captured `t` stays stale).
+  const makeT =
+    (locale: string) => (key: string, values?: Record<string, string>) => {
+      const en: Record<string, string> = {
         'terminal.notice.exited': `Process exited with code ${values?.['exitCode'] ?? '?'}`,
         'terminal.notice.error': `Error: ${values?.['message'] ?? ''}`,
         'terminal.notice.unknownError': 'Unknown error',
         'terminal.notice.reconnecting': 'Connection lost — reconnecting…',
         'terminal.notice.protocolMismatch':
           'Terminal protocol changed; restart the daemon and reload this page.',
-      })[key] ?? key,
-  }),
-}));
+      };
+      const zh: Record<string, string> = {
+        'terminal.notice.reconnecting': '连接已断开，正在重连…',
+      };
+      return (locale === 'zh-CN' ? zh : en)[key] ?? en[key] ?? key;
+    };
+  return { useI18n: () => ({ t: makeT(uiMock.locale) }) };
+});
 
 import { Terminal } from '@xterm/xterm';
 import {
@@ -163,6 +178,8 @@ describe('TerminalPanel', () => {
     availabilityMock.listeners.clear();
     terminalInstances.length = 0;
     workspace.baseUrl = 'http://localhost';
+    uiMock.locale = 'en';
+    uiMock.theme = 'light';
     FakeWebSocket.instances.length = 0;
     vi.stubGlobal('WebSocket', FakeWebSocket);
     vi.stubGlobal(
@@ -739,6 +756,75 @@ describe('TerminalPanel', () => {
     expect(ws.send).not.toHaveBeenCalled();
   });
 
+  it('does not release or close the PTY when its tab loses focus', async () => {
+    const ws = await render();
+    act(() => ws.open());
+
+    act(() => {
+      root.render(
+        <TerminalPanel
+          terminalId="terminal:one"
+          cwd="/workspace"
+          active={false}
+        />,
+      );
+    });
+    act(() => {
+      root.render(
+        <TerminalPanel terminalId="terminal:one" cwd="/workspace" active />,
+      );
+    });
+
+    // Losing focus is a visibility change, not a close: the live socket must
+    // survive the round-trip without a release frame or a reconnect.
+    expect(ws.close).not.toHaveBeenCalled();
+    expect(ws.send).not.toHaveBeenCalledWith('\x00{"type":"release"}');
+    expect(FakeWebSocket.instances).toHaveLength(1);
+  });
+
+  it('renders reconnect notices in the current locale after a language switch', async () => {
+    const ws = await render();
+    act(() => ws.open());
+    uiMock.locale = 'zh-CN';
+    act(() => {
+      root.render(
+        <TerminalPanel terminalId="terminal:one" cwd="/workspace" active />,
+      );
+    });
+    terminal.writeln.mockClear();
+    act(() => ws.closeWith(1006));
+    expect(terminal.writeln).toHaveBeenCalledWith(
+      expect.stringContaining('连接已断开，正在重连…'),
+    );
+  });
+
+  it('applies a theme switch to the live terminal without a remount', async () => {
+    const ws = await render();
+    act(() => ws.open());
+    const instancesBefore = terminalInstances.length;
+    const socketsBefore = FakeWebSocket.instances.length;
+    uiMock.theme = 'dark';
+    act(() => {
+      root.render(
+        <TerminalPanel terminalId="terminal:one" cwd="/workspace" active />,
+      );
+    });
+    expect(terminal.options.theme).toEqual(
+      expect.objectContaining({ background: '#0a0a0a' }),
+    );
+    uiMock.theme = 'ink';
+    act(() =>
+      root.render(
+        <TerminalPanel terminalId="terminal:one" cwd="/workspace" active />,
+      ),
+    );
+    expect(terminal.options.theme).toEqual(
+      expect.objectContaining({ background: '#0d1625' }),
+    );
+    expect(terminalInstances.length).toBe(instancesBefore);
+    expect(FakeWebSocket.instances.length).toBe(socketsBefore);
+  });
+
   it('passes a visible selection background to xterm in the light theme', async () => {
     // xterm falls back to white rgba(255,255,255,0.3) for an unset
     // selectionBackground, which blends into the white terminal background
@@ -750,5 +836,56 @@ describe('TerminalPanel', () => {
         theme: expect.objectContaining({ selectionBackground: '#bdd8fe' }),
       }),
     );
+  });
+
+  it('cancels reconnect backoff immediately when the browser comes back online', async () => {
+    vi.useFakeTimers();
+    const ws1 = await render();
+    act(() => ws1.open());
+
+    // First close schedules 500ms backoff; second close without opening escalates to 1,000ms.
+    await act(async () => ws1.closeWith(1006));
+    await act(async () => vi.advanceTimersByTimeAsync(500));
+    expect(FakeWebSocket.instances).toHaveLength(2);
+    const ws2 = FakeWebSocket.instances[1]!;
+    await act(async () => ws2.closeWith(1006));
+    expect(FakeWebSocket.instances).toHaveLength(2);
+
+    // Mid-backoff, browser regains connectivity -> reconnect immediately without waiting 1,000ms.
+    await act(async () => {
+      window.dispatchEvent(new Event('online'));
+    });
+    expect(FakeWebSocket.instances).toHaveLength(3);
+
+    // Backoff delay was also reset to the initial 500ms interval.
+    const ws3 = FakeWebSocket.instances[2]!;
+    await act(async () => ws3.closeWith(1006));
+    await act(async () => vi.advanceTimersByTimeAsync(499));
+    expect(FakeWebSocket.instances).toHaveLength(3);
+    await act(async () => vi.advanceTimersByTimeAsync(1));
+    expect(FakeWebSocket.instances).toHaveLength(4);
+  });
+
+  it('parks on waitUntilAvailable immediately after an unexpected close when daemon is unavailable so recovery reconnects without backoff lag', async () => {
+    vi.useFakeTimers();
+    availabilityMock.enabled = true;
+    const ws = await render();
+    act(() => ws.open());
+
+    availabilityMock.controller.check.mockImplementationOnce(async () => {
+      availabilityMock.available = false;
+    });
+    await act(async () => ws.closeWith(1006));
+
+    // Must already be registered on waitUntilAvailable without waiting for RECONNECT_INITIAL_MS.
+    expect(availabilityMock.resumes.size).toBe(1);
+    expect(FakeWebSocket.instances).toHaveLength(1);
+
+    await act(async () => {
+      availabilityMock.available = true;
+      for (const resume of availabilityMock.resumes) resume();
+      availabilityMock.resumes.clear();
+    });
+    expect(FakeWebSocket.instances).toHaveLength(2);
   });
 });

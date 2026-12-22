@@ -40,14 +40,12 @@ final class ManagedModelDiagnosticProjection {
         this.store = store;
     }
 
-    static boolean hasActivityDiagnostics(byte[] records,
+    static boolean hasActivityDiagnostics(List<JsonNode> records,
             List<JournalResourceWrites.ValidatedResource> validated) {
         boolean activity = validated.stream().anyMatch(resource ->
                 ManagedActivityDiagnostics.KIND.equals(resource.resource().kind()));
-        boolean measured = new String(records, StandardCharsets.UTF_8).lines().anyMatch(line -> {
-            JsonNode envelope = ManagedExtensionRecordStore.parse(line);
-            return envelope != null && "tool.measured".equals(envelope.path("managedSession").path("kind").asText());
-        });
+        boolean measured = records.stream().anyMatch(envelope ->
+                envelope != null && "tool.measured".equals(envelope.path("managedSession").path("kind").asText()));
         return activity || measured;
     }
 
@@ -193,6 +191,8 @@ final class ManagedModelDiagnosticProjection {
                 }
                 return;
             }
+            require(statistics.get("version").intValue() >= previous.get("version").intValue(),
+                    "Statistics version cannot decrease.");
             for (String field : List.of("totals", "sources", "overflow", "rawOutputTokensTotal")) {
                 requireMonotonicStatistics(previous.get(field), statistics.get(field));
             }
@@ -216,6 +216,13 @@ final class ManagedModelDiagnosticProjection {
                 + " AND owner_ref = ?", tenantId, sessionId, ManagedSchemaKeys.identity(ownerRef));
         JdbcManagedExtensionRecordStore.referenceProjectionResource(jdbc, ownerRef, sequence, tenantId, workspaceId,
                 sessionId, resource.resourceId());
+    }
+
+    long countSessionTurns(String tenantId, String sessionId) {
+        Long count = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM ma_turn WHERE tenant_id = ? AND session_id = ?",
+                Long.class, tenantId, sessionId);
+        return count == null ? 0L : count;
     }
 
     private static void requireMonotonicStatistics(JsonNode before, JsonNode after) {

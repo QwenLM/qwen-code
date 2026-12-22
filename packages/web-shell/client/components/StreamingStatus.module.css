@@ -3,12 +3,15 @@
   display: flex;
   align-items: center;
   gap: 6px;
+  min-width: 0;
+  max-width: 100%;
   padding: 4px 0;
   font-size: 14px;
   color: var(--muted-foreground);
 }
 
 .spinner {
+  flex: 0 0 auto;
   color: var(--foreground);
 }
 
@@ -16,13 +19,49 @@
   color: var(--streaming-label-color);
 }
 
+.compressionLabel {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--streaming-label-color);
+}
+
+/* Explicit 80px width caps `.label`'s max-content contribution inside a
+   wrapping parent row so long labels truncate on one line beside chips rather
+   than forcing chips onto a second line, while `flex-grow: 1` + `max-width:
+   max-content` lets the label expand to its natural width (and no wider) when
+   space is available. Scoped to StreamingStatus so ManagedSessionProgress keeps
+   its natural intrinsic width and wrapping in any host layout. */
+.status[data-web-shell-streaming-status] .label {
+  flex: 1 1 80px;
+  width: 80px;
+  max-width: max-content;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .meta {
+  min-width: 0;
   color: var(--muted-foreground);
   font-size: 13px;
 }
 
 .streamingMeta {
   color: var(--foreground);
+}
+
+.retryStatus {
+  color: inherit;
+}
+
+/* Keep spinner at its declared width while `.label` absorbs horizontal
+   compression. */
+.status > :not(.label):not(.meta) {
+  flex-shrink: 0;
 }
 
 .cancelHint {
@@ -69,6 +108,11 @@
   border: 0;
 }
 
+.label + .streamingMeta {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
 .label + .streamingMeta::before {
   content: '(';
 }
@@ -77,13 +121,34 @@
   content: ')';
 }
 
-@media (max-width: 700px) {
-  .label {
-    display: none;
-  }
+/* Hide the background label and tighten metadata once the composer row itself
+   is narrow (phones, side panels, narrow split panes). Scoped to
+   `[data-web-shell-streaming-status]` so `ManagedSessionProgress` keeps its
+   phase label, and resets `.label + .streamingMeta` so ultra-narrow views can
+   wrap metadata instead of overflowing. Container queries are within the
+   repository's browser floor (Chrome/Edge 118+, Safari 17.4+, Firefox 146+). */
+@supports (container-type: inline-size) {
+  @container (max-width: 480px) {
+    .status[data-web-shell-streaming-status] {
+      gap: 4px;
+    }
 
-  .label + .streamingMeta::before,
-  .label + .streamingMeta::after {
-    content: none;
+    .status[data-web-shell-streaming-status] .label {
+      display: none;
+    }
+
+    .status[data-web-shell-streaming-status] .label + .streamingMeta {
+      flex: 0 1 auto;
+      white-space: normal;
+    }
+
+    .status[data-web-shell-streaming-status] .label + .streamingMeta::before,
+    .status[data-web-shell-streaming-status] .label + .streamingMeta::after {
+      content: none;
+    }
+
+    .status[data-web-shell-streaming-status] .streamingMeta {
+      font-size: 12px;
+    }
   }
 }

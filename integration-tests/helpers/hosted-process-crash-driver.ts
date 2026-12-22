@@ -68,7 +68,7 @@ await writeFile(proof, 'x');
 let cli = new HostedHarnessProcess();
 let clientId = '';
 let restoring = false;
-let evictedHeartbeat = false;
+let evictionRequested = false;
 let injected = false;
 let serviceKilled = false;
 let proxyFailure: unknown;
@@ -277,28 +277,7 @@ const proxy = createServer(async (req, res) => {
               report.postFailureCancellationLoads++;
           }
           if (
-            !evictedHeartbeat &&
-            meta.method === 'POST' &&
-            meta.path === `/session/${config.sessionId}/heartbeat` &&
-            existsSync(`${proof}.read-entered`)
-          ) {
-            await enteredTool();
-            evictedHeartbeat = true;
-            outgoingBody = Buffer.from(
-              JSON.stringify({
-                ...reply,
-                status: 404,
-                headers: { 'content-type': 'application/json' },
-                body: Buffer.from(
-                  JSON.stringify({
-                    code: 'hosted_session_not_found',
-                    error: 'hosted_session_not_found',
-                  }),
-                ).toString('base64'),
-              }),
-            );
-          } else if (
-            evictedHeartbeat &&
+            evictionRequested &&
             !injected &&
             meta.method === 'POST' &&
             meta.path === `/session/${config.sessionId}/load`
@@ -308,7 +287,10 @@ const proxy = createServer(async (req, res) => {
               JSON.stringify({
                 ...reply,
                 status: 400,
-                headers: { 'content-type': 'application/json' },
+                headers: {
+                  ...reply.headers,
+                  'content-type': 'application/json',
+                },
                 body: Buffer.from(
                   JSON.stringify({
                     code: 'fixture_load_rejected',
@@ -344,7 +326,7 @@ const proxy = createServer(async (req, res) => {
       const upstream = await fetch(url, {
         method: req.method,
         headers,
-        ...(outgoingBody.length ? { body: outgoingBody } : {}),
+        ...(outgoingBody.length ? { body: new Uint8Array(outgoingBody) } : {}),
         signal: AbortSignal.timeout(40_000),
       });
       const bytes = Buffer.from(await upstream.arrayBuffer());
@@ -453,7 +435,7 @@ const proxy = createServer(async (req, res) => {
     if (
       settlement &&
       store &&
-      evictedHeartbeat &&
+      evictionRequested &&
       !injected &&
       url.pathname.endsWith('/events:ingest')
     ) {
@@ -579,12 +561,25 @@ const proxy = createServer(async (req, res) => {
         upstream.status === 409 &&
         store &&
         settlement &&
-        evictedHeartbeat &&
+        evictionRequested &&
         url.pathname.endsWith('/events:ingest')
       ) {
         assert.equal(
           responseJson?.error?.code,
           'managed_event_ingest_not_owner',
+          `${url}: ${bytes}`,
+        );
+      } else if (
+        upstream.status === 409 &&
+        store &&
+        settlement &&
+        url.pathname.endsWith('/events:ingest')
+      ) {
+        // The first push can overtake the prompt's 202, which this relay
+        // forwards separately. The Harness retries this refusal.
+        assert.equal(
+          responseJson?.error?.code,
+          'managed_event_ingest_not_ready',
           `${url}: ${bytes}`,
         );
       } else if (upstream.status === 409) {
@@ -969,6 +964,11 @@ async function runRecoverySettlement() {
     },
     202,
   );
+  await enteredTool();
+  evictionRequested = true;
+  const root = path.dirname(configPath);
+  await writeFile(path.join(root, 'evict-attachment'), '');
+  await waitUntil(() => existsSync(path.join(root, 'attachment-evicted')));
   await waitUntil(() => {
     if (proxyFailure) throw proxyFailure;
     return report.signalEvidence.length === 1;

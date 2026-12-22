@@ -10,7 +10,12 @@ import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CommandKind, type CommandContext } from '@qwen-code/cli';
 import { resolveProjectTranscriptDirs } from './legacy-paths.js';
+import { LegacyResumeDialog } from './legacy-resume-dialog.js';
 import { LegacyResumeAppPlugin } from './legacy-resume-plugin.js';
+
+vi.mock('./legacy-resume-dialog.js', () => ({
+  LegacyResumeDialog: () => null,
+}));
 
 describe('LegacyResumeAppPlugin', () => {
   let tmpDir: string;
@@ -105,6 +110,17 @@ describe('LegacyResumeAppPlugin', () => {
     const openResult = await cmd.action!(ctx, '');
     expect(openResult).toBeUndefined();
     expect(setCustomDialog).toHaveBeenCalledTimes(1);
+    expect(setCustomDialog).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: LegacyResumeDialog,
+        props: expect.objectContaining({
+          cwd: realProj,
+          items: expect.arrayContaining([
+            expect.objectContaining({ sessionId: sid, source: 'legacy' }),
+          ]),
+        }),
+      }),
+    );
     expect(
       fs.existsSync(path.join(dirs.harnessProjectDir, `${sid}.jsonl`)),
     ).toBe(false);

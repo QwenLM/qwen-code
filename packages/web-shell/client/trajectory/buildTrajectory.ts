@@ -4,6 +4,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import {
+  extractToolPhaseBreakdown,
+  normalizeTranscriptTraceId,
+} from '@qwen-code/sdk-protocol';
 import type {
   DaemonTextTranscriptBlock,
   DaemonToolTranscriptBlock,
@@ -13,12 +17,15 @@ import type {
 import type {
   Trajectory,
   TrajectoryEntry,
+  TrajectoryPhaseRow,
   TrajectoryRequestRow,
   TrajectoryRow,
   TrajectoryToolRow,
   TrajectoryTurn,
+  TrajectoryTurnPhaseTimings,
 } from './types';
 
+import { sanitizePhaseTimings } from './managed-phase-meta';
 import { resolveToolCallName } from '../adapters/toolClassification';
 
 /**
@@ -109,6 +116,10 @@ export function buildTrajectory(
   // Request row still waiting for the round's usage; cleared once one lands so
   // a later round's counts cannot be read back onto it.
   let usageRowIndex: number | undefined;
+  // A leading standalone command or compaction marker opens a turn before the
+  // first real prompt; the first prompt adopts that turn instead of opening a
+  // second one.
+  let leadingStandaloneOnly = false;
 
   const openTurn = (partial: boolean): TrajectoryTurn => {
     const created: TrajectoryTurn = {
@@ -123,6 +134,7 @@ export function buildTrajectory(
     turn = created;
     currentRequestIndex = undefined;
     usageRowIndex = undefined;
+    leadingStandaloneOnly = false;
     return created;
   };
 
@@ -161,6 +173,8 @@ export function buildTrajectory(
     recordId: string | undefined,
   ) => {
     const active = turn ?? openTurn(true);
+    if (leadingStandaloneOnly && turn) turn.partial = true;
+    leadingStandaloneOnly = false;
     const subagentId =
       timing.subagentId ?? subagentIdFromPromptId(timing.promptId);
     const span = {
@@ -173,6 +187,10 @@ export function buildTrajectory(
         ? { firstVisibleOffsetMs: timing.firstVisibleOffsetMs }
         : {}),
     };
+    const requestTraceId =
+      timing.traceId !== undefined
+        ? normalizeTranscriptTraceId(timing.traceId)
+        : undefined;
     const row: TrajectoryRequestRow = {
       kind: 'request',
       key: uniqueKey(`req:${recordId ?? timing.responseId ?? rows.length}`),
@@ -189,6 +207,7 @@ export function buildTrajectory(
         ? { responseId: timing.responseId }
         : {}),
       ...(timing.promptId !== undefined ? { promptId: timing.promptId } : {}),
+      ...(requestTraceId !== undefined ? { traceId: requestTraceId } : {}),
     };
 
     if (subagentId !== undefined) {
@@ -254,22 +273,80 @@ export function buildTrajectory(
         : {}),
     };
     if (timing.toolStatus !== undefined) row.toolStatus = timing.toolStatus;
+    const phaseBreakdown =
+      timing.phaseBreakdown !== undefined
+        ? extractToolPhaseBreakdown(timing.phaseBreakdown)
+        : undefined;
+    if (phaseBreakdown !== undefined) row.phaseBreakdown = phaseBreakdown;
+    const traceId =
+      timing.traceId !== undefined
+        ? normalizeTranscriptTraceId(timing.traceId)
+        : undefined;
+    if (traceId !== undefined) row.traceId = traceId;
+  };
+
+  const addToolPhase = (
+    entry: Extract<TrajectoryEntry, { kind: 'toolPhase' }>,
+  ) => {
+    const row = rows[toolRowByCallId.get(entry.callId) ?? -1];
+    if (row?.kind !== 'tool' || row.depth > 0) return;
+    if (
+      entry.toolName !== undefined &&
+      row.block.toolName !== undefined &&
+      entry.toolName !== row.block.toolName &&
+      entry.toolName !==
+        resolveToolCallName(row.block.toolName, row.block.rawInput)
+    ) {
+      return;
+    }
+    if (
+      row.phaseBreakdown === undefined &&
+      entry.phaseBreakdown !== undefined
+    ) {
+      const phaseBreakdown = extractToolPhaseBreakdown(entry.phaseBreakdown);
+      if (phaseBreakdown !== undefined) row.phaseBreakdown = phaseBreakdown;
+    }
+    if (row.traceId === undefined && entry.traceId !== undefined) {
+      const traceId = normalizeTranscriptTraceId(entry.traceId);
+      if (traceId !== undefined) row.traceId = traceId;
+    }
   };
 
   const addBlock = (block: DaemonTranscriptBlock) => {
     const depth = parentToolCallIdOf(block) ? 1 : 0;
+    const standalone =
+      depth === 0 &&
+      (block.kind === 'user_shell' ||
+        (block.kind === 'assistant' &&
+          block.meta?.['contextCompression'] !== undefined));
     if (block.kind === 'user' && depth === 0 && isTurnStart(block)) {
-      const opened = openTurn(false);
       const key = blockKey('user', block);
+      if (leadingStandaloneOnly && turn) {
+        leadingStandaloneOnly = false;
+        turn.partial = false;
+        turn.userRowKey = key;
+        push({ kind: 'user', key, turnIndex: turn.index, depth, block });
+        return;
+      }
+      const opened = openTurn(false);
       opened.userRowKey = key;
       push({ kind: 'user', key, turnIndex: opened.index, depth, block });
       return;
     }
-    const active = turn ?? openTurn(true);
+    const hadTurn = turn !== undefined;
+    const active = turn ?? openTurn(!standalone);
+    if (standalone) {
+      if (!hadTurn) leadingStandaloneOnly = true;
+    } else {
+      if (leadingStandaloneOnly && turn) turn.partial = true;
+      leadingStandaloneOnly = false;
+    }
     const base = {
       turnIndex: active.index,
       depth,
-      ...(depth === 0 && currentRequestIndex !== undefined
+      // A standalone shell or compaction marker runs outside any model
+      // round, so it must not inherit the previous request's collapse group.
+      ...(depth === 0 && !standalone && currentRequestIndex !== undefined
         ? { requestIndex: currentRequestIndex }
         : {}),
     };
@@ -309,6 +386,77 @@ export function buildTrajectory(
     }
   };
 
+  const addTurnPhase = (
+    raw: TrajectoryTurnPhaseTimings | undefined,
+    turnId: string | undefined,
+    rawTraceId: string | undefined,
+  ) => {
+    const phaseTimings = raw
+      ? sanitizePhaseTimings(raw, { allowStandaloneEnvironment: true })
+      : undefined;
+    const traceId =
+      rawTraceId !== undefined
+        ? normalizeTranscriptTraceId(rawTraceId)
+        : undefined;
+    if (!phaseTimings && traceId === undefined) return;
+    const active = turn ?? openTurn(true);
+    if (leadingStandaloneOnly && turn) turn.partial = true;
+    leadingStandaloneOnly = false;
+    if (traceId !== undefined) {
+      active.traceId = traceId;
+    }
+    if (!phaseTimings) return;
+    active.phaseTimings = active.phaseTimings
+      ? { ...active.phaseTimings, ...phaseTimings }
+      : phaseTimings;
+    if (
+      phaseTimings.environmentProvisionMs !== undefined &&
+      phaseTimings.environmentStartedAt !== undefined &&
+      phaseTimings.environmentStatus !== undefined
+    ) {
+      const existingIndex = active.rowKeys
+        .map((key) => rowIndexByKey.get(key))
+        .find((idx) => {
+          const candidate = idx !== undefined ? rows[idx] : undefined;
+          return (
+            candidate?.kind === 'phase' && candidate.phase === 'environment'
+          );
+        });
+      if (existingIndex !== undefined) {
+        const existing = rows[existingIndex];
+        if (existing?.kind === 'phase') {
+          existing.status = phaseTimings.environmentStatus;
+          existing.timing = {
+            durationMs: phaseTimings.environmentProvisionMs,
+            startedAt: phaseTimings.environmentStartedAt,
+          };
+          if (turnId !== undefined && turnId.length > 0) {
+            existing.turnId = turnId;
+          }
+        }
+        return;
+      }
+      const candidateKey =
+        turnId !== undefined && turnId.length > 0
+          ? `phase:env:${turnId}`
+          : `phase:env:turn:${active.index}`;
+      const row: TrajectoryPhaseRow = {
+        kind: 'phase',
+        key: uniqueKey(candidateKey),
+        turnIndex: active.index,
+        depth: 0,
+        phase: 'environment',
+        status: phaseTimings.environmentStatus,
+        timing: {
+          durationMs: phaseTimings.environmentProvisionMs,
+          startedAt: phaseTimings.environmentStartedAt,
+        },
+        ...(turnId !== undefined && turnId.length > 0 ? { turnId } : {}),
+      };
+      push(row);
+    }
+  };
+
   for (const entry of entries) {
     if (entry.kind === 'block') {
       addBlock(entry.block);
@@ -316,8 +464,15 @@ export function buildTrajectory(
       // The first counts reported after a round's frame are that round's.
       const request =
         usageRowIndex !== undefined ? rows[usageRowIndex] : undefined;
-      if (request?.kind === 'request') request.usage = entry.usage;
+      if (request?.kind === 'request') {
+        request.usage = entry.usage;
+        if (entry.missingUsage) request.missingUsage = entry.missingUsage;
+      }
       usageRowIndex = undefined;
+    } else if (entry.kind === 'turnPhase') {
+      addTurnPhase(entry.phaseTimings, entry.turnId, entry.traceId);
+    } else if (entry.kind === 'toolPhase') {
+      addToolPhase(entry);
     } else if (entry.timing.kind === 'request') {
       addRequest(entry.timing, entry.recordId);
     } else {

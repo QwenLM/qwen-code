@@ -424,6 +424,51 @@ describe('managed session assembly', () => {
     }
   });
 
+  it('follows the lease a boot lease grants and resumes a paused renewal', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    const workspace = await createWorkspace();
+    const local = new LocalJsonlManagedSessionJournalStore({
+      runtimeBaseDir: workspace.runtimeBaseDir,
+      sessionId,
+      transcriptPath: workspace.transcriptPath,
+    });
+    let bootLeaseMs: number | undefined = 300_000;
+    const journalStore: ManagedSessionJournalStore = {
+      open: async (request) =>
+        Object.assign(await local.open(request), {
+          bootLeaseDurationMs: () => bootLeaseMs,
+        }),
+    };
+    const session = await open(workspace, { journalStore });
+    expect(
+      session.authority.currentActivation!.expiresAt! - Date.now(),
+    ).toBeGreaterThan(240_000);
+    const renew = vi
+      .spyOn(session.authority, 'renewActivation')
+      .mockImplementation(async () => undefined);
+    try {
+      await vi.advanceTimersByTimeAsync(99_000);
+      expect(renew).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(renew).toHaveBeenLastCalledWith({ leaseDurationMs: 300_000 });
+      // A grant without the boot lease returns the cadence to the caller's.
+      bootLeaseMs = undefined;
+      await vi.advanceTimersByTimeAsync(100_000);
+      expect(renew).toHaveBeenLastCalledWith({ leaseDurationMs: 60_000 });
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(renew).toHaveBeenCalledTimes(3);
+      session.pauseRenewal();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(renew).toHaveBeenCalledTimes(3);
+      session.resumeRenewal();
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(renew).toHaveBeenCalledTimes(4);
+    } finally {
+      renew.mockRestore();
+      await session.close();
+    }
+  });
+
   it('stops renewal after three consecutive failures', async () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
     const workspace = await createWorkspace();

@@ -15,6 +15,7 @@ import {
   TranscriptRenderModeProvider,
   type TranscriptRenderMode,
 } from '../../transcriptRenderMode';
+import coreStyles from '../../tasks-core/tasks-core.module.css';
 
 type DaemonSessionTasksStatus = DaemonSessionWorkflowTasksStatus;
 
@@ -355,6 +356,29 @@ describe('TasksStatusMessage monitor details', () => {
     expect(onOpenMonitor).toHaveBeenCalledOnce();
     expect(onOpenMonitor).toHaveBeenCalledWith(task);
     expect(container.textContent).not.toContain('tail -f server.log');
+  });
+
+  it('labels an MCP event subscription by its source', () => {
+    const container = renderPanel(
+      [
+        monitorTask({
+          description: 'new issues',
+          source: { type: 'mcp_events', server: 'tracker', event: 'created' },
+        }),
+      ],
+      { embedded: false },
+    );
+    const row = Array.from(
+      container.querySelectorAll<HTMLElement>('[role="button"]'),
+    ).find((candidate) =>
+      candidate.textContent?.includes('[mcp events] new issues'),
+    );
+    expect(row).toBeDefined();
+
+    act(() => row!.click());
+
+    expect(container.textContent).toContain('MCP events › new issues');
+    expect(container.textContent).not.toContain('Monitor ›');
   });
 
   it('keeps the existing inline detail when no panel callback is provided', () => {
@@ -1655,4 +1679,51 @@ it('uses the shell task description in both the list row and detail dialog title
   expect(container.textContent).toContain(
     'Shell › Capture review-pr completion (stage 20)',
   );
+});
+
+describe('tasks-core detail field migration', () => {
+  it('keeps tone-composed detail labels on the shared class alone (foreground), toning only the value', () => {
+    const container = renderPanel(
+      [
+        agentTask('agent-blocked', {
+          status: 'paused',
+          resumeBlockedReason: 'Waiting for approval',
+        }),
+        monitorTask({ status: 'cancelled', error: 'Stopped by operator' }),
+      ],
+      { renderMode: 'document' },
+    );
+
+    const blockedValue = Array.from(
+      container.querySelectorAll<HTMLElement>('[class*="error"]'),
+    ).find((node) => node.textContent === 'Waiting for approval');
+    expect(blockedValue).toBeDefined();
+    const blockedLabel = blockedValue!.previousElementSibling as HTMLElement;
+    // Single shared class: the label colour can never be swung by the local
+    // .error/.warning rules nor by cross-module CSS import order.
+    expect(blockedLabel.className).toBe(coreStyles.detailFieldLabel);
+    expect(blockedValue!.className).not.toBe(coreStyles.detailFieldLabel);
+
+    const stoppedValue = Array.from(
+      container.querySelectorAll<HTMLElement>('[class*="warning"]'),
+    ).find((node) => node.textContent === 'Stopped by operator');
+    expect(stoppedValue).toBeDefined();
+    const stoppedLabel = stoppedValue!.previousElementSibling as HTMLElement;
+    expect(stoppedLabel.className).toBe(coreStyles.detailFieldLabel);
+  });
+
+  it('renders the agent prompt value with the shared detailContent class', () => {
+    const container = renderPanel(
+      [agentTask('agent-prompt', { prompt: 'Review the patch carefully' })],
+      { renderMode: 'document' },
+    );
+    const promptValue = Array.from(
+      container.querySelectorAll<HTMLElement>('[class*="detailContent"]'),
+    ).find((node) => node.textContent?.includes('Review the patch carefully'));
+    expect(promptValue).toBeDefined();
+    expect(promptValue!.classList.contains(coreStyles.detailContent)).toBe(
+      true,
+    );
+    expect(container.querySelector('[class*="promptContent"]')).toBeNull();
+  });
 });

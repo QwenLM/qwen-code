@@ -93,4 +93,5 @@
 - 携带 `QWEN_MANAGED_HARNESS_WORK_URL` 启动 `qwen serve --profile hosted-harness --no-web` 绑定零个 TCP 端口，完全在进程内完成 `/capabilities`、`/session/:id/load`、holder-channel 请求与对象链接包准备，维护 `hosted-harness-health.json`，并在收到 `SIGTERM` 时优雅排空已持有 Session。
 - 同时携带 `QWEN_MANAGED_HARNESS_WORK_URL` 与 `--port`、`-p`、`--hostname`、`--tls-cert` 或 `--tls-key` 时，CLI 校验立即失败关闭。
 - `deploy/kubernetes/chart/templates/deployment-harness.yaml`、`distribution/systemd/qwen-hosted-harness.service`、`managed-local-serve.ts`、`scripts/managed-agent-dev.js`、`scripts/run-managed-agent-server-e2e.ts` 以及全部 Pull 模式 `Hosted*IT` / `EventTransportMultiNodeGate` / TS 驱动夹具均以无 `--hostname` / `--port` 方式启动 Harness，且不再发起回环 Harness HTTP 探测。
+- 冻结故障切换用例在冻结前确认 Turn 归原 Harness 所有。替换实例完成 Turn 后，恢复原来的两个进程，原 Harness 必须收到 writer grant 拒绝，且持久化状态保持不变。存储集成测试另行验证旧调度器的重试以及对终态 Turn 的重试均无法修改状态。
 - 全部单元测试、Chart 测试、脚本测试、类型检查、Lint、Checkstyle、SpotBugs 与 CI 集成门禁通过。

@@ -20,7 +20,9 @@ const HAN = /[㐀-鿿]/;
 
 async function packCharacters(locale: 'zh' | 'zh-TW'): Promise<Set<string>> {
   const { default: pack } = (await import(
-    pathToFileURL(`${repoRoot}/packages/cli/src/i18n/locales/${locale}.js`).href
+    pathToFileURL(
+      `${repoRoot}/packages/serve/src/support/i18n/locales/${locale}.js`,
+    ).href
   )) as { default: Record<string, string | string[]> };
   const text = Object.values(pack).flat().join('');
   return new Set([...text].filter((char) => HAN.test(char)));

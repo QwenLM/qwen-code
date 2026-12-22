@@ -8,6 +8,7 @@ import { spawnSync } from 'node:child_process';
 import {
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -74,6 +75,78 @@ function runCheck(checker, ...args) {
 const check = (...args) => runCheck(script, ...args);
 
 describe('check-failsafe-reports', () => {
+  it('partitions the ordinary MySQL source tree exactly once', () => {
+    const dir = 'packages/managed-agent-server';
+    const expected = readdirSync(join(dir, 'verification/src/test/java'), {
+      recursive: true,
+    })
+      .map((file) => file.replaceAll('\\', '/'))
+      .filter(
+        (file) =>
+          file.endsWith('IT.java') &&
+          !/(^|\/)(Hosted.*|ManagedAgentPackaging|ManagedSqlPerformanceMySql)IT\.java$/.test(
+            file,
+          ),
+      )
+      .map((file) => file.slice(0, -5).replaceAll('/', '.'));
+    const selected = ['integration', 'persistence'].flatMap((shard) => {
+      const result = check('mysql-shard-selector', shard, dir);
+      expect(result.status, result.output).toBe(0);
+      return result.output.trim().split(',');
+    });
+    expect(selected.sort()).toEqual(expected.sort());
+  });
+
+  const store = 'com.alibaba.qwen.code.managedagent.persistence.StoreIT';
+  const child = 'com.alibaba.qwen.code.managedagent.persistence.sql.QueryIT';
+  const broker = 'com.alibaba.qwen.code.runtimebroker.persistence.OtherIT';
+  const ordinary = [child, broker, store, 'example.HostedServiceIT'];
+  it.each([
+    ['integration', [broker]],
+    ['persistence', [store, child]],
+  ])('validates exact whole-class MySQL selectors for %s', (shard, classes) => {
+    const selector = classes.join(',');
+    const dir = module(
+      'mysql',
+      ordinary,
+      Object.fromEntries(classes.map((name) => [name, [1, 0]])),
+      `<property name="it.test" value="${selector}"/>`,
+    );
+    expect(check('mysql-shard-selector', shard, dir)).toEqual({
+      status: 0,
+      output: selector + '\n',
+    });
+    const result = check('mysql-shard', shard, dir);
+    expect(result.status, result.output).toBe(0);
+  });
+
+  it('rejects incomplete, filtered and cross-shard MySQL reports', () => {
+    const dir = module(
+      'mysql',
+      ordinary,
+      { [store]: [0, 1], [broker]: [1, 0] },
+      `<property name="it.test" value="${store}#one"/>`,
+    );
+    const result = check('mysql-shard', 'persistence', dir);
+    expect(result.status).toBe(1);
+    expect(result.output).toContain(store + ' ran no test');
+    expect(result.output).toContain(child + ' ran no test');
+    expect(result.output).toContain(
+      broker + ' ran outside the persistence shard',
+    );
+    expect(result.output).toContain(store + '#one narrowed this run');
+  });
+
+  it('fails closed on unknown, empty or invalid MySQL selections', () => {
+    const dir = module('mysql', [broker]);
+    expect(check('mysql-shard-selector', 'other', dir).status).toBe(1);
+    expect(check('mysql-shard-selector', 'persistence', dir).status).toBe(1);
+    const invalid = module('invalid', ['example.Test#caseIT']);
+    expect(check('mysql-shard-selector', 'integration', invalid).status).toBe(
+      1,
+    );
+  });
+
   it.each(Object.entries(hostedRoster))(
     'selects and verifies each whole class assigned to %s',
     (shard, classes) => {

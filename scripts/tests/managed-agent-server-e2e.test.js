@@ -59,9 +59,9 @@ import {
   wrapSystemReminder,
 } from '../../packages/core/src/core/environmentContext.js';
 import { getPermissionContextSnapshot } from '../../packages/core/src/core/permission-context.js';
-import { QWEN_SERVER_TOKEN_ENV } from '../../packages/cli/src/serve/channel-worker-env.js';
-import { HOSTED_HARNESS_CAPABILITY_DIGEST_ENV } from '../../packages/cli/src/serve/hosted-harness-contract.js';
-import { validateHostedHarnessProfile } from '../../packages/cli/src/serve/hosted-harness-profile.js';
+import { QWEN_SERVER_TOKEN_ENV } from '../../packages/serve/src/channel-worker-env.js';
+import { HOSTED_HARNESS_CAPABILITY_DIGEST_ENV } from '../../packages/serve/src/hosted-harness-contract.js';
+import { validateHostedHarnessProfile } from '../../packages/serve/src/hosted-harness-profile.js';
 
 const read = (file) =>
   readFileSync(new URL(`../../${file}`, import.meta.url), 'utf8');
@@ -1573,7 +1573,7 @@ describe('managed-agent-server e2e runner', () => {
     expect(source).toContain("'Takeover load reply lost'");
     expect(source).toContain('E2E dropping first load reply');
     const sessionOpenSource = read(
-      'packages/cli/src/serve/hosted-harness-session/session-open.ts',
+      'packages/serve/src/hosted-harness-session/session-open.ts',
     );
     expect(sessionOpenSource).toContain(
       "process.env['QWEN_E2E_DROP_LOAD_REPLY']",
@@ -1671,7 +1671,7 @@ describe('managed-agent-server e2e runner', () => {
       /if \(\s*approvalFault === 'after-result' \|\|\s*approvalFault === 'finished-before-commit'\s*\)/,
     );
     const turnSource = read(
-      'packages/cli/src/serve/hosted-harness-session/turn.ts',
+      'packages/serve/src/hosted-harness-session/turn.ts',
     );
     expect(turnSource).toContain(
       "process.env['QWEN_E2E_CRASH_BEFORE_ASSISTANT_COMMIT']",
@@ -1686,7 +1686,7 @@ describe('managed-agent-server e2e runner', () => {
     // not re-asked, the pending sibling kept its original Action/deadline and
     // earned its own Allow, and both siblings recovered in order, once each.
     const toolTurnSource = read(
-      'packages/cli/src/serve/hosted-workspace-tool-turn.ts',
+      'packages/serve/src/hosted-workspace-tool-turn.ts',
     );
     expect(source).toContain("'sibling-approval'");
     expect(source).toContain('call_managed_continuation_sibling');
@@ -3011,29 +3011,18 @@ describe('managed-agent-server e2e runner', () => {
     );
   });
 
-  // The frozen control-plane arm proves #12952 Q2's binding half only if the
-  // woken former Spring really tried its stale claim: without the general-log
-  // witness every unchanged row would hold just as well after a wake that
-  // never reached a store call. A failed run must also wake the stopped JVM
-  // before teardown, or stopChild's SIGTERM stays pending on it.
+  // The Harness owns the Turn by the first model prefix. The wake check
+  // requires the old Harness to hit the writer fence while both processes
+  // are alive, then compares durable state with the pre-wake snapshot.
   it('keeps the frozen control-plane wake non-vacuous and woken at teardown', () => {
     const source = read('scripts/run-managed-agent-server-e2e.ts');
-    expect(source).toContain("SET GLOBAL general_log = 'ON'");
-    expect(source).toMatch(
-      /LOCATE\(\$\{sqlString\(formerDispatchOwner\)\}, CONVERT\(argument USING utf8mb4\)\)/,
-    );
-    // Only statements sent after the wake may count, or the frozen owner's
-    // pre-freeze renewals would satisfy the witness on their own.
-    expect(source).toMatch(
-      /FROM mysql\.general_log WHERE event_time >= \$\{sqlString\(wokeAt\)\}/,
+    expect(source).toContain(
+      'formerDispatchOwner !== `harness:${firstBootId}`',
     );
     const quiet = source.indexOf("'Replacement quiet before the wake'");
     const wake = source.indexOf(
       "signalProcessTree(child.child, 'SIGCONT');",
       quiet,
-    );
-    const witness = source.indexOf(
-      '(remainingMs) => staleClaimUpdates(remainingMs) > 0',
     );
     const compare = source.indexOf('const afterWake = fencedState();');
     expect(quiet).toBeGreaterThan(-1);
@@ -3041,16 +3030,10 @@ describe('managed-agent-server e2e runner', () => {
       wake,
       'the before-wake snapshot must settle before the former pair resumes',
     ).toBeGreaterThan(quiet);
-    expect(witness).toBeGreaterThan(wake);
-    expect(
-      compare,
-      'the fenced-state comparison must wait for the stale-claim witness',
-    ).toBeGreaterThan(witness);
     // The waits are awaited: a floating one would let the comparison run
     // before anything it waits for was observed.
     for (const label of [
       'Replacement quiet before the wake',
-      'Woken control plane exercises its stale claim',
       'Woken Harness meets the writer fence',
     ]) {
       expect(source).toMatch(new RegExp(`await waitUntil\\(\\s*'${label}'`));
@@ -3063,7 +3046,6 @@ describe('managed-agent-server e2e runner', () => {
     for (const label of [
       'Replacement quiet before the wake',
       'Former control plane wake',
-      'Woken control plane exercises its stale claim',
       'Woken Harness meets the writer fence',
     ]) {
       const at = source.indexOf(`'${label}'`);
@@ -3099,11 +3081,11 @@ describe('managed-agent-server e2e runner', () => {
     expect(home).toBeLessThan(wake);
     // The writer axis: no refusal before the wake, one after it, and the
     // comparison waits for it. The refusal text is the store's own.
-    const refusal = 'The Managed Session writer grant is stale or unavailable';
+    const refusal = 'The writer credential is not valid for this Session';
     expect(source).toContain(`'${refusal}'`);
     expect(
       read(
-        'packages/managed-agent-server/persistence/src/main/java/com/alibaba/qwen/code/managedagent/persistence/JournalFencing.java',
+        'packages/managed-agent-server/contracts/src/main/java/com/alibaba/qwen/code/managedagent/contracts/security/WriterCredentialPolicy.java',
       ),
     ).toContain(`"${refusal}."`);
     const writerBefore = source.indexOf(

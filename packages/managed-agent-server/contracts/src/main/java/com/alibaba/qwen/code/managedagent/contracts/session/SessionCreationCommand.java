@@ -35,7 +35,28 @@ public record SessionCreationCommand(
         ExtensionPackages.Selection extensionSelection,
         Set<String> extensionLifecycleProfiles,
         SessionWorktreeStore.Plan worktree, SessionModelConfig modelConfig, String memoryStoreId,
-        String requestedToolProfile) {
+        String requestedToolProfile, String sessionId,
+        String reasoningEffort, boolean reasoningEffortSupported) {
+    public SessionCreationCommand(
+            String tenantId, String actorId, String idempotencyKey,
+            String requestDigest, String agentId, String requestedRevision,
+            String title, List<Map<String, Object>> input, String payloadDigest,
+            WorkspaceSelection selection, String requestedApprovalMode,
+            boolean approvalSelectionSupported, Boolean requestedPlanMode,
+            boolean planModeSupported, List<Map<String, Object>> skills,
+            boolean publicChildrenSupported, boolean sessionSkillsSupported, String modelId,
+            List<ManagedExtensionPackages.Pin> extensionPins,
+            ExtensionPackages.Selection extensionSelection,
+            Set<String> extensionLifecycleProfiles,
+            SessionWorktreeStore.Plan worktree, SessionModelConfig modelConfig, String memoryStoreId,
+            String requestedToolProfile, String sessionId) {
+        this(tenantId, actorId, idempotencyKey, requestDigest, agentId, requestedRevision, title,
+                input, payloadDigest, selection, requestedApprovalMode, approvalSelectionSupported,
+                requestedPlanMode, planModeSupported, skills, publicChildrenSupported,
+                sessionSkillsSupported, modelId, extensionPins, extensionSelection,
+                extensionLifecycleProfiles, worktree, modelConfig, memoryStoreId,
+                requestedToolProfile, sessionId, null, false);
+    }
     public static Builder builder() {
         return new Builder();
     }
@@ -67,6 +88,9 @@ public record SessionCreationCommand(
         private SessionModelConfig modelConfig;
         private String memoryStoreId;
         private String requestedToolProfile;
+        private String sessionId;
+        private String reasoningEffort;
+        private boolean reasoningEffortSupported;
 
         public Builder tenantId(String value) {
             this.tenantId = value;
@@ -198,6 +222,22 @@ public record SessionCreationCommand(
             return this;
         }
 
+        /** The caller-supplied Session ID; unset lets admission generate one. */
+        public Builder sessionId(String value) {
+            this.sessionId = value;
+            return this;
+        }
+
+        public Builder reasoningEffort(String value) {
+            this.reasoningEffort = value;
+            return this;
+        }
+
+        public Builder reasoningEffortSupported(boolean value) {
+            this.reasoningEffortSupported = value;
+            return this;
+        }
+
         public SessionCreationCommand build() {
             return new SessionCreationCommand(tenantId, actorId, idempotencyKey,
                     requestDigest, agentId, requestedRevision, title, input,
@@ -205,7 +245,7 @@ public record SessionCreationCommand(
                     approvalSelectionSupported, requestedPlanMode, planModeSupported,
                     skills, publicChildrenSupported, sessionSkillsSupported, modelId, extensionPins, extensionSelection,
                     extensionLifecycleProfiles, worktree, modelConfig, memoryStoreId,
-                    requestedToolProfile);
+                    requestedToolProfile, sessionId, reasoningEffort, reasoningEffortSupported);
         }
     }
 }

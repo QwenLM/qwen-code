@@ -16,7 +16,7 @@ import { applyModelReasoningEffort } from '../../config/model-preferences.js';
 import {
   normalizeReasoningEffort,
   REASONING_EFFORT_TIERS,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/core/reasoning-effort.js';
 import { formatEffortChangeMessage } from './effort-utils.js';
 import {
   getReasoningEffortsForConfig,
@@ -29,17 +29,10 @@ const TIER_LIST = REASONING_EFFORT_TIERS.join(', ');
 export const effortCommand: SlashCommand = {
   name: 'effort',
   get description() {
-    return t(
-      'Set how hard reasoning-capable models think ({{tiers}}); mapped and clamped per provider.',
-      { tiers: TIER_LIST },
-    );
+    return t('Set the reasoning effort for the current model.');
   },
-  // The tiers show up as a placeholder via argumentHint rather than as
-  // autocompletion suggestions: bare `/effort` should open the picker dialog
-  // (no tier auto-selected), while `/effort <tier>` still sets one directly. A
-  // completion function would surface the tiers as submenu-like entries and let
-  // Enter auto-pick the first one, which we don't want here.
-  argumentHint: '[low|medium|high|xhigh|max]',
+  // Keep tiers as a hint so Enter opens the picker instead of choosing a tier.
+  argumentHint: `[${REASONING_EFFORT_TIERS.join('|')}]`,
   kind: CommandKind.BUILT_IN,
   supportedModes: ['interactive', 'non_interactive', 'acp'] as const,
   action: async (

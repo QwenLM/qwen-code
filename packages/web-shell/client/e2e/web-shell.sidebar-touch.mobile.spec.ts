@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test } from './utils/test';
 import {
   createWebShellDaemonScenario,
   installMockDaemon,
@@ -6,6 +6,59 @@ import {
 } from './utils/mockDaemon';
 
 const workspaceCwd = '/tmp/touch-sidebar-workspace';
+
+test('tablet grip spans the divider without covering session menus @smoke', async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 1180, height: 820 });
+  const scenario = createWebShellDaemonScenario({
+    workspaceCwd,
+    sessionId: 'sess-0',
+    sessions: Array.from({ length: 12 }, (_, i) => ({
+      sessionId: `sess-${i}`,
+      workspaceCwd,
+      displayName: `Conversation ${i}`,
+      updatedAt: '2026-11-28T09:00:00Z',
+      clientCount: 0,
+    })),
+  });
+  await installMockDaemon(page, scenario, {
+    baseURL: String(testInfo.project.use.baseURL),
+  });
+  await page.goto(`/session/${scenario.sessionId}?lang=en`);
+  const sidebar = page.locator('aside:has(> [role="separator"])');
+  const grip = page.locator('aside + [class*="touchGrip"]');
+  await expect(grip).toBeVisible();
+  const { x, y, width, height } = (await sidebar.boundingBox())!;
+  const edge = x + width;
+  const mid = y + height / 2;
+  await sidebar.getByRole('button', { name: /Show \d+ more/ }).tap();
+  const more = sidebar.getByRole('button', {
+    name: 'More actions',
+    exact: true,
+  });
+  await expect(more).toHaveCount(12);
+  const nearby = await more.evaluateAll(
+    (buttons, mid) =>
+      buttons.flatMap((button) => {
+        const rect = button.getBoundingClientRect();
+        const y = rect.top + rect.height / 2;
+        if (Math.abs(y - mid) >= 32) return [];
+        return [button.contains(document.elementFromPoint(rect.right - 2, y))];
+      }),
+    mid,
+  );
+  expect(nearby).toContain(true);
+  expect(nearby).not.toContain(false);
+  const hits = await grip.evaluate(
+    (el, [x, y]) =>
+      [-6, 0, 20, 24].map((dx) => document.elementFromPoint(x + dx, y) === el),
+    [edge, mid],
+  );
+  expect(hits).toEqual([true, true, true, false]);
+  await page.setViewportSize({ width: 650, height: 820 });
+  await expect(grip).toBeHidden();
+});
 
 test('supports touch single-trigger Action Sheet, details, group subpage, dialog rename, long press, and workspace menu @smoke', async ({
   page,
@@ -22,6 +75,7 @@ test('supports touch single-trigger Action Sheet, details, group subpage, dialog
     capabilities: {
       features: [
         'session_events',
+        'session_branch',
         'session_organization',
         'session_archive',
         'session_export',
@@ -51,7 +105,7 @@ test('supports touch single-trigger Action Sheet, details, group subpage, dialog
         workspaceCwd,
         displayName: 'Long title for touch sidebar actions testing',
         updatedAt: '2026-11-28T10:00:00Z',
-        branch: { name: 'feat/touch-actions' },
+        branch: { name: 'feat/touch-actions', baseBranch: 'main' },
         clientCount: 0,
       },
     ],
@@ -155,6 +209,9 @@ test('supports touch single-trigger Action Sheet, details, group subpage, dialog
   await moreButton.tap();
   const sheet = page.locator('[data-web-shell-session-action-sheet]');
   await expect(sheet).toBeVisible();
+  await expect(
+    sheet.getByRole('button', { name: 'Branch chat' }),
+  ).toBeEnabled();
   await expect(sheet).toContainText(
     'Long title for touch sidebar actions testing',
   );
@@ -211,9 +268,15 @@ test('supports touch single-trigger Action Sheet, details, group subpage, dialog
   await sheet.getByRole('button', { name: /^close$/i }).tap();
   await expect(sheet).toHaveCount(0);
 
-  // Workspace header actions are visible without hover and expose WorkspaceMenu.
+  // Workspace header actions are visible without hover, exposing both inline
+  // New session and WorkspaceMenu (with New session first in the sheet).
   const wsActions = sidebar.locator('[data-workspace-actions]').first();
   await expect(wsActions).toBeVisible();
+  const wsNewSession = wsActions.getByRole('button', {
+    name: 'New session',
+    exact: true,
+  });
+  await expect(wsNewSession).toBeVisible();
   const wsTrigger = wsActions.getByRole('button', {
     name: 'Workspace actions',
     exact: true,
@@ -223,4 +286,58 @@ test('supports touch single-trigger Action Sheet, details, group subpage, dialog
   const wsSummary = page.locator('[data-web-shell-workspace-menu-summary]');
   await expect(wsSummary).toBeVisible();
   await expect(wsSummary).toContainText(workspaceCwd);
+  const wsSheet = page.locator('[data-web-shell-workspace-menu-sheet]');
+  await expect(wsSheet.getByRole('menuitem').first()).toHaveText('New session');
+  await wsSheet.getByRole('button', { name: /^close$/i }).tap();
+  await expect(wsSheet).toHaveCount(0);
+  await wsNewSession.tap();
+  await expect(sidebar).not.toHaveAttribute('role', 'dialog');
+});
+
+test('branches the current chat and dismisses the mobile sidebar @smoke', async ({
+  page,
+}, testInfo) => {
+  const sessionId = 'mobile-branch-source';
+  const branchSessionId = 'mobile-branch-result';
+  const displayName = 'Current source chat';
+  const scenario = createWebShellDaemonScenario({
+    workspaceCwd,
+    sessionId,
+    displayName,
+    capabilities: {
+      features: ['session_events', 'session_branch'],
+      workspaces: [
+        { id: 'primary', cwd: workspaceCwd, primary: true, trusted: true },
+      ],
+    },
+    branch: {
+      sessionId: branchSessionId,
+      clientId: 'mobile-branch-client',
+      displayName: 'Current source chat (Branch)',
+      events: [],
+    },
+  });
+  const daemon = await installMockDaemon(page, scenario, {
+    baseURL: String(testInfo.project.use.baseURL),
+  });
+  await page.goto(`/session/${sessionId}?lang=en`);
+  await daemon.sse.waitForConnection(sessionId);
+  await daemon.sendEvent(replayCompleteEvent({ sessionId }));
+  await page.getByRole('button', { name: 'Toggle menu', exact: true }).tap();
+  const sidebar = page.locator('[data-sidebar-shell]');
+  await expect(sidebar).toHaveAttribute('role', 'dialog');
+  await sidebar
+    .locator('[class*="sessionRow"]')
+    .filter({ hasText: displayName })
+    .first()
+    .getByRole('button', { name: 'More actions', exact: true })
+    .tap();
+  await page
+    .locator('[data-web-shell-session-action-sheet]')
+    .getByRole('button', { name: 'Branch chat' })
+    .tap();
+  await expect(page).toHaveURL(
+    new RegExp(`/session/${branchSessionId}(?:[?#]|$)`),
+  );
+  await expect(sidebar).not.toHaveAttribute('role', 'dialog');
 });

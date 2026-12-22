@@ -315,7 +315,9 @@ class HostedHarnessMySqlIT {
         spring = startHostedControlPlane(springPort, "120s");
         startHarness(cli, "http://127.0.0.1:" + springPort);
         HostedGateTestSupport.awaitHarnessContract(spring);
-        try (var replica = startHostedControlPlane(0, "100ms")) {
+        // Keep the cold replica's background dispatch scan quiet so it does not
+        // race spring's immediate dispatch and attach the cancelled session.
+        try (var replica = startHostedControlPlane(0, "120s")) {
             HarnessConnector original = spring.getBean(HarnessConnector.class);
             HarnessConnector cold = replica.getBean(HarnessConnector.class);
             int replicaPort = replica.getWebServer().getPort();
@@ -325,7 +327,7 @@ class HostedHarnessMySqlIT {
                     """, 202).path("id").asText();
             var resident = HarnessClaimWait.awaiting(() -> original.createOrLoad(tenant, id, false));
             assertThat(resident.bootId()).isNotBlank();
-            assertThat(jdbc.queryForObject("SELECT harness_boot_id FROM ma_session WHERE tenant_id = ? AND session_id = ?",
+            assertThat(jdbc.queryForObject("SELECT harness_owner_boot_id FROM ma_session WHERE tenant_id = ? AND session_id = ?",
                     String.class, tenant, id)).isEqualTo(resident.bootId());
             assertThat(cold.attachedSessions()).isEmpty();
 
@@ -336,6 +338,8 @@ class HostedHarnessMySqlIT {
             await(() -> api("GET", sessions + "/" + id + "/events", null, null, 200)
                     .path("data").toString().contains("\"turn.completed\""),
                     SETTLEMENT_POLL_SECONDS, "First Turn from the cold replica");
+            assertThat(jdbc.queryForObject("SELECT harness_boot_id FROM ma_session WHERE tenant_id = ? AND session_id = ?",
+                    String.class, tenant, id)).isEqualTo(resident.bootId());
             assertThat(cold.attachedSessions()).anyMatch(attachment -> id.equals(attachment.sessionId()));
             assertThat(modelRequests).hasSize(1);
             assertThat(jdbc.queryForObject("SELECT writer_generation FROM ma_session_head WHERE tenant_id = ? AND session_id = ? AND head_kind = 'MANAGED_SESSION'",
@@ -402,7 +406,7 @@ class HostedHarnessMySqlIT {
                             new ExternalStorageRegistration.ExternalStorageIdentity("provider", "physical", 1),
                             new ExternalStorageRegistration.StorageAlias("external", "/aliases/external", "/remote/external")));
             new ExternalWorkspaceMaterializationStore(jdbc, manager)
-                    .materialize(tenant, "external", "External", "actor", "materialize");
+                    .materialize(tenant, "external", "External", "actor", "materialize", null);
             assertThat(jdbc.update("""
                     UPDATE ma_session SET workspace_id = 'external', workspace_generation = 1,
                         workspace_storage_id = 'external', cwd_relative = '.', context_config_ref = ?,

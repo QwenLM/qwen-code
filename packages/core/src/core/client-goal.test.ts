@@ -28,6 +28,7 @@ import {
   type GoalTurnPermit,
 } from '../goals/goal-protocol.js';
 import type { ChatRecord } from '../services/chatRecordingService.js';
+import { CommitAttributionService } from '../services/commitAttribution.js';
 import { ApprovalMode } from '../config/config.js';
 import type { PendingGoalProposal } from '../goals/goal-tools.js';
 
@@ -259,6 +260,7 @@ function setupGoalClient() {
       },
     ),
   } as unknown as GoalRuntime;
+  const commitAttributionService = new CommitAttributionService();
   const config = {
     assertCanStartTurn: vi.fn(async () => undefined),
     getGoalRuntimeReady: vi.fn(async () => runtime),
@@ -312,6 +314,7 @@ function setupGoalClient() {
       makeSnapshot: vi.fn(async () => undefined),
       getSnapshots: vi.fn(() => []),
     })),
+    getCommitAttributionService: vi.fn(() => commitAttributionService),
   } as unknown as Config;
   const client = new LlmClient(config);
   client['chat'] = {
@@ -1219,6 +1222,95 @@ describe('LlmClient Goal admission', () => {
     expect(turnMocks.run).not.toHaveBeenCalled();
   });
 
+  function setupIdleGoal() {
+    const setup = setupGoalClient();
+    const { config, runtime } = setup;
+    vi.mocked(config.getMaxSessionTurns).mockReturnValue(0);
+    vi.mocked(config.getSkipNextSpeakerCheck).mockReturnValue(true);
+    vi.mocked(runtime.getSnapshot).mockReturnValue({
+      ...runtime.getSnapshot(),
+      activity: 'idle',
+    });
+    return setup;
+  }
+
+  it.each([
+    { goalId: 'previous-goal', revision: permit.revision },
+    { goalId: permit.goalId, revision: permit.revision - 1 },
+  ])('still claims the active Goal for a stale hold %o', async (heldGoal) => {
+    const { client, runtime } = setupIdleGoal();
+    vi.mocked(runtime.permitForTurn).mockReturnValueOnce(undefined);
+    vi.mocked(runtime.beginTurn).mockReturnValueOnce(permit);
+
+    await drain(userQuery(client, 'hello', 'user-turn', { heldGoal }));
+
+    expect(runtime.beginTurn).toHaveBeenCalledWith('user-turn');
+    expect(runtime.finishTurn).toHaveBeenCalledWith(permit, {
+      completedUserTurn: true,
+    });
+  });
+
+  it('rejects a continuation if the held Goal is now running', async () => {
+    const { client } = setupGoalClient();
+    await expect(
+      drain(
+        send(client, 'continue', 'user-turn', {
+          type: SendMessageType.Retry,
+          heldGoal: permit,
+        }),
+      ),
+    ).rejects.toThrow('active Goal requires an exact turn permit');
+    expect(turnMocks.run).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    SendMessageType.ToolResult,
+    SendMessageType.Steer,
+    SendMessageType.Retry,
+  ])('keeps %s outside a held Goal', async (type) => {
+    const { client, runtime } = setupIdleGoal();
+
+    await drain(
+      send(client, 'continue', 'user-turn', { type, heldGoal: permit }),
+    );
+
+    expect(turnMocks.run).toHaveBeenCalledOnce();
+    expect(runtime.beginTurn).not.toHaveBeenCalled();
+    expect(runtime.finishTurn).not.toHaveBeenCalled();
+  });
+
+  it('keeps a stop policy continuation outside a held Goal', async () => {
+    const { client, runtime } = setupIdleGoal();
+    const continueAt = vi.fn().mockResolvedValueOnce([{ text: 'Continue.' }]);
+
+    await drain(
+      userQuery(client, 'hello', 'user-turn', {
+        heldGoal: permit,
+        stopPolicies: [{ continueAt }],
+      }),
+    );
+
+    expect(turnMocks.run).toHaveBeenCalledTimes(2);
+    expect(runtime.beginTurn).not.toHaveBeenCalled();
+    expect(runtime.finishTurn).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    SendMessageType.Notification,
+    SendMessageType.Cron,
+    SendMessageType.Teammate,
+    SendMessageType.Goal,
+  ])('requires a permit for %s even with a matching hold', async (type) => {
+    const { client } = setupIdleGoal();
+
+    await expect(
+      drain(
+        send(client, 'background', 'background', { type, heldGoal: permit }),
+      ),
+    ).rejects.toThrow(/requires an exact (turn )?permit/);
+    expect(turnMocks.run).not.toHaveBeenCalled();
+  });
+
   it('explicitly rejects unrelated background sends while Goal owns the model', async () => {
     const { client, recorder } = setupGoalClient();
 
@@ -1356,6 +1448,51 @@ describe('LlmClient Goal admission', () => {
       'pause',
       'turn_finished',
     ]);
+  });
+
+  it('keeps a non-subscription 402 as an ordinary Goal failure', async () => {
+    const { client, runtime } = setupGoalClient();
+    const message = 'Provider balance exhausted';
+    turnMocks.run.mockReturnValueOnce(
+      streamOf({
+        type: LlmEventType.Error,
+        value: { error: { message, status: 402 } },
+      }),
+    );
+    const getInterruptedGoalPauseReason = vi.fn(() => 'host reason');
+    await drain(goalTurn(client, 'work', { getInterruptedGoalPauseReason }));
+    expect(getInterruptedGoalPauseReason.mock.calls).toStrictEqual([
+      [{ failure: message }],
+    ]);
+    expectPaused(runtime, 'host reason');
+  });
+
+  it('passes structured quota to the host before pausing a failed Goal', async () => {
+    const { client, runtime } = setupGoalClient();
+    const subscriptionQuota = {
+      type: 'subscription_quota' as const,
+      memberType: 'plus',
+      resetAt: 1800000000,
+    };
+    turnMocks.run.mockReturnValueOnce(
+      streamOf({
+        type: LlmEventType.Error,
+        value: {
+          error: {
+            message: 'credits exhausted',
+            status: 402,
+            subscriptionQuota,
+          },
+        },
+      }),
+    );
+    const getInterruptedGoalPauseReason = vi.fn(() => 'host reason');
+    await drain(goalTurn(client, 'work', { getInterruptedGoalPauseReason }));
+    expect(getInterruptedGoalPauseReason).toHaveBeenCalledWith({
+      failure: 'credits exhausted',
+      subscriptionQuota,
+    });
+    expectPaused(runtime, 'host reason');
   });
 
   it('uses the host reason when an interrupted Goal send releases its permit', async () => {

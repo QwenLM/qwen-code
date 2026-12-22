@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2154 # RUNNER_TEMP/GITHUB_ENV are runner-provided (invoked from tui-parity.yml).
 set -euo pipefail
 
 VITEST_FLAGS=(

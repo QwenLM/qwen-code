@@ -1,8 +1,10 @@
 package com.alibaba.qwen.code.managedagent;
 
+import com.alibaba.qwen.code.managedagent.contracts.security.WriterCredentialPolicy;
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionCreationCommand;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedAgentStore;
+import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore;
 import com.alibaba.qwen.code.managedagent.workspace.ChildResultRelay;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -147,14 +149,12 @@ class HostedWorkflowFaultGatesIT {
             arguments.add(
                     "--qwen.managed-agent.child-relay.scan-delay=3600s");
         }
-        List<Path> workspaces = new ArrayList<>();
         for (int index = 0; index < cases.size(); index++) {
             // Per-case evidence lives under target/fg10-cases/ — the CI
             // artifact carries it (the FG7 lesson: evidence in @TempDir
             // evaporates before anyone can diagnose a lane failure).
             Path workspace = Files.createDirectory(
                     casesRoot.resolve(cases.get(index)));
-            workspaces.add(workspace);
             String prefix = "--qwen.managed-agent.runtime-broker.workspace-mounts["
                     + index + "].";
             arguments.add(prefix + "tenant-id=" + tenant);
@@ -202,14 +202,14 @@ class HostedWorkflowFaultGatesIT {
                     .selection(new WorkspaceSelection(workspaceId, "child"))
                     .build());
             sessions.add(Map.of("name", cases.get(index), "sessionId",
-                    created.sessionId(), "workspaceId", workspaceId,
-                    "directory",
-                    workspaces.get(index).resolve("child").toString()));
+                    created.sessionId()));
         }
         gateServer = HttpServer.create(new InetSocketAddress("127.0.0.1", 0),
                 0);
         HostedWorkflowProbe probe = new HostedWorkflowProbe(jdbc, tenant,
-                spring.getBean(ChildResultRelay.class), gateServer);
+                spring.getBean(ChildResultRelay.class),
+                spring.getBean(HarnessPlacementStore.class),
+                spring.getBean(WriterCredentialPolicy.class), gateServer);
         gateServer.start();
         try (probe) {
             Path config = temporary.resolve("driver.json");

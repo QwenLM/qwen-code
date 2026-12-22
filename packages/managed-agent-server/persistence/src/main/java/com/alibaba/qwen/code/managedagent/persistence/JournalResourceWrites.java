@@ -1,6 +1,7 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
 import com.alibaba.qwen.code.managedagent.contracts.catalog.AgentDefinitionExtensions;
+import com.alibaba.qwen.code.managedagent.contracts.instructions.InstructionTexts;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.CommitResource;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.CommitTransactionRequest;
@@ -10,14 +11,22 @@ import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionSt
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLifecycleAuthority;
+import com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses;
+import com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses.LockMode;
+import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaProjection;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRefs;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.RowCallbackHandler;
 
 import java.nio.charset.StandardCharsets;
 import java.sql.Timestamp;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -54,6 +63,21 @@ final class JournalResourceWrites {
                 "managed-agent-instructions", "agent-instructions-", bytes);
     }
 
+    ToolResultResourceRef publishSessionInstructions(String tenantId,
+            String workspaceId, String sessionId, String kind, String text) {
+        JournalStoreRows.validateScope(tenantId, workspaceId, sessionId);
+        String prefix = switch (kind) {
+            case InstructionTexts.WORKSPACE_KIND -> "workspace-instructions-";
+            case InstructionTexts.USER_KIND -> "user-instructions-";
+            default -> throw JournalStoreRows.invalid("Unknown instruction resource kind.");
+        };
+        if (InstructionTexts.requireText(text).isEmpty()) {
+            throw JournalStoreRows.invalid("An empty instruction layer publishes no resource.");
+        }
+        return publishAgentResource(tenantId, workspaceId, sessionId, kind, prefix,
+                text.getBytes(StandardCharsets.UTF_8));
+    }
+
     ToolResultResourceRef publishAgentSkills(String tenantId,
             String workspaceId, String sessionId, List<Map<String, Object>> skills) {
         JournalStoreRows.validateScope(tenantId, workspaceId, sessionId);
@@ -83,7 +107,7 @@ final class JournalResourceWrites {
             String kind, byte[] bytes, String resourceId) {
         String digest = JournalStoreRows.sha256(bytes);
         Timestamp now = storeRows.databaseNow();
-        JournalStoreRows.ResourceRow existing = storeRows.findResource(tenantId, sessionId, resourceId, false);
+        JournalStoreRows.ResourceRow existing = storeRows.findResource(tenantId, sessionId, resourceId, LockMode.NONE);
         if (existing == null) {
             try {
                 jdbc.update(
@@ -105,7 +129,7 @@ final class JournalResourceWrites {
                         now.getTime());
                 return new ToolResultResourceRef(resourceId, kind, 1, bytes.length, digest);
             } catch (DuplicateKeyException duplicate) {
-                existing = storeRows.findResource(tenantId, sessionId, resourceId, true);
+                existing = storeRows.findResource(tenantId, sessionId, resourceId, LockMode.SHARE);
                 if (existing == null) {
                     throw duplicate;
                 }
@@ -174,7 +198,7 @@ final class JournalResourceWrites {
         fencing.requireNoLifecycleClaim(tenantId, sessionId);
         Timestamp now = storeRows.databaseNow();
         fencing.requireWriter(head, request.writerId(), request.writerGeneration(), writerToken, now, true);
-        JournalStoreRows.ResourceRow existing = storeRows.findResource(tenantId, sessionId, request.resourceId(), false);
+        JournalStoreRows.ResourceRow existing = storeRows.findResource(tenantId, sessionId, request.resourceId(), LockMode.NONE);
         if (existing != null) {
             existing = storeRows.findResource(tenantId, sessionId, request.resourceId());
         }
@@ -199,7 +223,7 @@ final class JournalResourceWrites {
                         now.getTime(),
                         now.getTime());
             } catch (DuplicateKeyException race) {
-                existing = storeRows.findResource(tenantId, sessionId, request.resourceId());
+                existing = storeRows.findResource(tenantId, sessionId, request.resourceId(), LockMode.SHARE);
                 if (existing == null) {
                     throw JournalStoreRows.conflict("managed_session_resource_conflict",
                             "A resourceId was reused with different content metadata.");
@@ -220,27 +244,31 @@ final class JournalResourceWrites {
                 request.byteLength(), request.digest());
     }
 
-    void commitResources(String tenantId,
+    // Answers each resource's row as this transaction holds it: locked when
+    // it already existed, or as inserted.
+    Map<String, JournalStoreRows.ResourceRow> commitResources(String tenantId,
             String sessionId, CommitTransactionRequest request,
             long revision, Timestamp now,
             List<ValidatedResource> resources) {
         String ownerRef = ManagedIdentityRefs.ref(ManagedIdentityRefs.OWNER_REF_BYTES, tenantId, sessionId);
-        Set<String> resourceIds = new HashSet<>();
+        // Commits of different Sessions run concurrently, and a locking read
+        // of a missing key would gap-lock the shared unique index so that two
+        // Sessions inserting into one gap deadlock. Probe first, all ids in
+        // one plain read; lock only a row that exists (a record lock), and let
+        // the unique key decide a racing insert.
+        Set<String> present = presentResourceIds(tenantId, sessionId, resources);
+        Map<String, JournalStoreRows.ResourceRow> locked = lockPresent(tenantId, sessionId, resources, present);
+        Map<String, JournalStoreRows.ResourceRow> held = new HashMap<>();
         for (ValidatedResource input : resources) {
             CommitResource resource = input.resource();
-            if (!resourceIds.add(resource.resourceId())) {
+            if (held.containsKey(resource.resourceId())) {
                 throw JournalStoreRows.invalid("resources contains a duplicate resourceId.");
             }
-            // Commits of different Sessions run concurrently, and a locking
-            // read of a missing key would gap-lock the shared unique index so
-            // that two Sessions inserting into one gap deadlock. Probe first;
-            // lock only a row that exists (a record lock), and let the unique
-            // key decide a racing insert.
-            JournalStoreRows.ResourceRow existing = storeRows.findResource(tenantId, sessionId,
-                    resource.resourceId(), false);
-            if (existing != null || input.bytes() == null) {
+            JournalStoreRows.ResourceRow existing = null;
+            if (present.contains(resource.resourceId()) || input.bytes() == null) {
                 // A miss without bytes fails below and inserts nothing.
-                existing = storeRows.findResource(tenantId, sessionId, resource.resourceId());
+                existing = present.contains(resource.resourceId()) ? locked.get(resource.resourceId())
+                        : storeRows.findResource(tenantId, sessionId, resource.resourceId());
             }
             if (existing == null) {
                 if (input.bytes() == null) {
@@ -261,7 +289,13 @@ final class JournalResourceWrites {
                             "A referenced Managed Session resource is"
                                     + " missing.");
                 }
-                existing = insertResource(tenantId, sessionId, request, now, input);
+                var inserted = new JournalStoreRows.ResourceRow(tenantId, request.workspaceId(), sessionId,
+                        resource.resourceId(), resource.kind(), resource.schemaVersion(), resource.byteLength(),
+                        resource.digest(), "MYSQL_INLINE", input.bytes(), null, null, null, "REFERENCED", null, null);
+                existing = insertResource(inserted, request.commandId(), now);
+                if (existing == null) {
+                    held.put(resource.resourceId(), inserted);
+                }
             }
             if (existing != null) {
                 JournalStoreRows.requireResourceScope(existing, tenantId,
@@ -277,30 +311,90 @@ final class JournalResourceWrites {
                             "A resourceId was reused with different"
                                     + " content metadata.");
                 }
+                if ("OSS_OBJECT".equals(existing.storageKind())
+                        && "PUBLISHED".equals(existing.state())) {
+                    int promoted = jdbc.update(
+                            "UPDATE ma_resource SET state = 'REFERENCED', publish_command_id = ?,"
+                                    + " last_verified_at = ? WHERE tenant_id = ? AND session_id = ?"
+                                    + " AND resource_id = ? AND storage_kind = 'OSS_OBJECT'"
+                                    + " AND state = 'PUBLISHED'",
+                            request.commandId(), now.getTime(), tenantId, sessionId,
+                            resource.resourceId());
+                    if (promoted != 1) {
+                        throw JournalStoreRows.conflict(
+                                ManagedSessionStoreModels.ERROR_RESOURCE_MISSING,
+                                "A referenced Managed Session resource is missing.");
+                    }
+                    existing = new JournalStoreRows.ResourceRow(existing.tenantId(),
+                            existing.workspaceId(), existing.sessionId(), existing.resourceId(),
+                            existing.kind(), existing.schemaVersion(), existing.byteLength(),
+                            existing.digest(), existing.storageKind(), existing.bytes(),
+                            existing.objectKey(), existing.objectVersionId(),
+                            existing.encryptionKeyId(), "REFERENCED", existing.captureState(),
+                            existing.deletionOperation());
+                }
+                held.put(resource.resourceId(), existing);
             }
-            jdbc.update(
-                    "INSERT INTO ma_resource_ref (owner_kind, owner_ref,"
-                        + " owner_revision, tenant_id, workspace_id, session_id,"
-                        + " journal_revision, resource_id, gmt_create) VALUES ('JOURNAL', ?, ?,"
-                        + " ?, ?, ?, ?, ?, ?)",
-                    ManagedSchemaKeys.identity(ownerRef),
-                    revision,
-                    tenantId,
-                    request.workspaceId(),
-                    sessionId,
-                    revision,
-                    resource.resourceId(),
-                    now.getTime());
         }
+        if (!held.isEmpty()) {
+            byte[] owner = ManagedSchemaKeys.identity(ownerRef);
+            List<Object> arguments = new ArrayList<>();
+            for (String resourceId : held.keySet()) {
+                arguments.addAll(List.of(owner, revision, tenantId, request.workspaceId(), sessionId,
+                        revision, resourceId, now.getTime()));
+            }
+            jdbc.update("INSERT INTO ma_resource_ref (owner_kind, owner_ref, owner_revision, tenant_id,"
+                    + " workspace_id, session_id, journal_revision, resource_id, gmt_create) VALUES "
+                    + String.join(", ", Collections.nCopies(held.size(), "('JOURNAL', ?, ?, ?, ?, ?, ?, ?, ?)")),
+                    arguments.toArray());
+        }
+        return held;
     }
 
-    // Inserts a new resource and answers null, or, when another writer
-    // committed the same key first, the winner's row under a lock for the
-    // caller to verify like any existing resource.
-    private JournalStoreRows.ResourceRow insertResource(String tenantId,
-            String sessionId, CommitTransactionRequest request, Timestamp now,
-            ValidatedResource input) {
-        CommitResource resource = input.resource();
+    private Set<String> presentResourceIds(String tenantId, String sessionId,
+            List<ValidatedResource> resources) {
+        if (resources.isEmpty()) {
+            return Set.of();
+        }
+        List<Object> arguments = new ArrayList<>(List.of(tenantId, sessionId));
+        resources.forEach(input -> arguments.add(input.resource().resourceId()));
+        return new HashSet<>(jdbc.queryForList("SELECT resource_id FROM ma_resource WHERE tenant_id = ?"
+                + " AND session_id = ? AND resource_id IN (" + AgentStoreRows.placeholders(resources.size()) + ")",
+                String.class, arguments.toArray()));
+    }
+
+    // Locks the present rows in one read instead of one read per row; like those
+    // reads, it names only keys the probe found.
+    private Map<String, JournalStoreRows.ResourceRow> lockPresent(String tenantId, String sessionId,
+            List<ValidatedResource> resources, Set<String> present) {
+        Set<String> ids = new LinkedHashSet<>();
+        resources.forEach(input -> {
+            if (present.contains(input.resource().resourceId())) {
+                ids.add(input.resource().resourceId());
+            }
+        });
+        if (ids.isEmpty()) {
+            return Map.of();
+        }
+        List<Object> arguments = new ArrayList<>(List.of(tenantId, sessionId));
+        arguments.addAll(ids);
+        Map<String, JournalStoreRows.ResourceRow> rows = new HashMap<>();
+        jdbc.query("SELECT " + ManagedSchemaProjection.RESOURCE.columns() + " FROM ma_resource WHERE tenant_id = ?"
+                        + " AND session_id = ? AND resource_id IN (" + AgentStoreRows.placeholders(ids.size()) + ")"
+                        + JdbcLockClauses.clause(jdbc, LockMode.UPDATE),
+                (RowCallbackHandler) result -> {
+                    JournalStoreRows.ResourceRow row = JournalStoreRows.resourceRow(result);
+                    rows.put(row.resourceId(), row);
+                }, arguments.toArray());
+        return rows;
+    }
+
+    // Inserts the row and answers null, or, when another writer committed the
+    // same key first, the winner's row under a lock for the caller to verify
+    // like any existing resource. The values come from the row the commit
+    // keeps; the fields it leaves null are columns this insert leaves NULL.
+    private JournalStoreRows.ResourceRow insertResource(JournalStoreRows.ResourceRow row,
+            String commandId, Timestamp now) {
         try {
             jdbc.update("INSERT INTO ma_resource"
                             + " (tenant_id,"
@@ -309,15 +403,15 @@ final class JournalResourceWrites {
                             + " storage_kind, inline_bytes,"
                             + " publish_command_id, state, gmt_create,"
                             + " last_verified_at) VALUES (?, ?, ?, ?,"
-                            + " ?, ?, ?, ?, 'MYSQL_INLINE', ?, ?,"
-                            + " 'REFERENCED', ?, ?)",
-                    tenantId, request.workspaceId(), sessionId,
-                    resource.resourceId(), resource.kind(),
-                    resource.schemaVersion(), resource.byteLength(),
-                    resource.digest(), input.bytes(), request.commandId(),
-                    now.getTime(), now.getTime());
+                            + " ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    row.tenantId(), row.workspaceId(), row.sessionId(),
+                    row.resourceId(), row.kind(),
+                    row.schemaVersion(), row.byteLength(),
+                    row.digest(), row.storageKind(), row.bytes(), commandId,
+                    row.state(), now.getTime(), now.getTime());
         } catch (DuplicateKeyException race) {
-            JournalStoreRows.ResourceRow winner = storeRows.findResource(tenantId, sessionId, resource.resourceId());
+            JournalStoreRows.ResourceRow winner = storeRows.findResource(
+                    row.tenantId(), row.sessionId(), row.resourceId(), LockMode.SHARE);
             if (winner == null) {
                 throw JournalStoreRows.conflict("managed_session_resource_conflict",
                         "A resourceId was reused with different content metadata.");

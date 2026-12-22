@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test } from './utils/test';
 import {
   createWebShellDaemonScenario,
   installMockDaemon,
@@ -175,7 +175,7 @@ test('minimal navigation keeps the narrow drawer usable @smoke', async ({
   await expect(drawer).toBeVisible();
   await expect(page.locator(railSelector)).toHaveCount(0);
   await expect(
-    drawer.getByRole('button', { name: 'New session', exact: true }),
+    drawer.getByRole('button', { name: 'New session', exact: true }).first(),
   ).toBeVisible();
   await expect(
     drawer.getByRole('button', { name: 'Settings', exact: true }),

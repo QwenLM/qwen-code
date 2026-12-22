@@ -545,15 +545,16 @@ runner 新增三项，补上前面各切片留成手工或未证明的门禁。�
      head 的 revision。原地改写已有行不会在这里体现；
    - 更早代数的事务数，续约也计入在内。
 
-   它先等相隔六秒的两次快照一致，确认替代方已经静止。然后打开 MySQL
-   general log 并发 SIGCONT。比对之前，先等 general log 出现醒来之后发出、
-   带前任 owner id 的 `UPDATE ma_turn`。这证明醒来的 Spring 确实动用了过期的
-   claim。它还要等醒来的 Harness 在日志里记下 store 的过期 writer 拒绝
-   （"The Managed Session writer grant is stale or unavailable"），且这条
-   拒绝在醒来之前不得出现。这证明醒来的 Harness 出示了过期的 writer 授权
-   （用于写入、续约或读取），并被 store 拒绝。因此快照不变说明两者都被挡住，
-   而不是什么都没跑。六秒后快照中的每一项都必须不变。之后才杀掉前任 owner，
-   并经第二个 Spring 跑下一个 Turn。两个存活的控制面会争抢新 Turn 的 claim，
+   它先等相隔六秒的两次快照一致，确认替代方已经静止。它断言 Turn 的
+   dispatch owner 是冻结的 Harness（`harness:<boot id>`），然后确认前任
+   Spring 的 health 端点沉默、前任 Harness 的 health 心跳已停、且 Harness
+   home 仍存在。之后发 SIGCONT，等待前任 Spring 重新应答、前任 Harness
+   刷新 health 心跳。比对之前，它等待醒来的 Harness 记下 store 的 writer
+   拒绝（"The writer credential is not valid for this Session"），且这条拒绝
+   在醒来之前不得出现。这证明醒来的 Harness 出示了过期的 placement 凭证并被
+   store 拒绝。因此快照不变说明两者都被挡住，而不是什么都没跑。六秒后快照中
+   的每一项都必须不变。之后才杀掉前任 owner，并经第二个 Spring 跑下一个
+   Turn。两个存活的控制面会争抢新 Turn 的 claim，
    而它们之间的路由不在范围内。
 
 冻结支路没有演练的是 bind 守卫本身。醒来的 coordinator 在冻结之前已经绑定

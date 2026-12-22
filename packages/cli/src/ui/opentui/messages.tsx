@@ -36,6 +36,7 @@ import {
 import { formatMemoryUsage } from '../utils/formatters.js';
 import { formatDuration } from '../utils/displayUtils.js';
 import type { AnsiToken } from '@qwen-code/qwen-code-core';
+import type { ToolCallConfirmationDetails } from '@qwen-code/qwen-code-core/tools/tools.js';
 import type { LiveToolItem } from './live-session-model.js';
 import type { TodoItem } from '../components/TodoDisplay.js';
 
@@ -222,25 +223,58 @@ export function tailWindowPhysical(
 export const TOOL_CARD_DESCRIPTION_ROWS = 5;
 
 /**
+ * Max body rows a collapsed confirmation dialog renders before truncating.
+ * Shared with dialogs-confirm.tsx so pending-card expansion gating tracks the
+ * same threshold that enables ctrl-s expansion.
+ */
+export const CONFIRMATION_MAX_BODY_ROWS = 20;
+
+/**
+ * Confirmation kinds whose dialog body uses TextBody and can expand via ctrl-s.
+ * Non-expandable kinds (mcp, exec, edit, ask_user_question) never duplicate the
+ * payload into an expandable body; an unknown kind defaults to expandable so
+ * untyped callers stay conservative.
+ */
+export function isExpandableConfirmationType(
+  confirmType: ToolCallConfirmationDetails['type'] | undefined,
+): boolean {
+  switch (confirmType) {
+    case undefined:
+    case 'info':
+    case 'plan':
+      return true;
+    case 'edit':
+    case 'exec':
+    case 'mcp':
+    case 'ask_user_question':
+      return false;
+    default: {
+      const exhaustive: never = confirmType;
+      return exhaustive;
+    }
+  }
+}
+
+/**
  * Rows reserved below a pending tool card so the inline confirmation's
  * COLLAPSED body (padding + body margins + question + 20-row body +
  * hidden-tail and ctrl-s labels + outcome list + waiting row ≈ 33 rows)
- * still ends inside the viewport. Excludes any payload the confirmation only
+ * still fits alongside the card. Excludes any payload the confirmation only
  * reveals on ctrl-s expansion — that bound lives in pendingCardMaxRows.
  */
 export const PENDING_CARD_VIEWPORT_RESERVE_ROWS = 43;
 
 /**
- * Rows a pending card's expanded confirmation does not own. Above the card's
- * description rows: the banner (6), the startup notices a fresh session shows
- * (≈ 3), the prompt echo with its turn margin (2), and the card's own
- * hidden-tail row (1) — the awaiting marker is inline on the card row. In the
- * confirmation itself, around the body: the question row (1), the outcome list
- * (2), and the waiting row the loading indicator takes (1). The sum (≈ 16) is
- * padded to 18 against notice timing; the frame border, title and footer hint
- * an earlier revision reserved are gone with the bordered dialog. 80 rows is
- * the viewport that bounds this: the expanded tail plus the outcome list must
- * end above the bottom edge (mem0 e2e regression).
+ * Fixed viewport rows shared with a pending card's description and an EXPANDED
+ * confirmation body. The transcript lives inside a bottom-pinned scrollbox
+ * above the flexShrink={0} confirmation chrome, so earlier turns and banner
+ * rows scroll off the top rather than displacing the confirmation. What stays
+ * pinned in the viewport around the two payloads is the confirmation's own
+ * chrome (padding 2, body margin 1, question + margin 2, outcome list 2-5,
+ * waiting indicator + margin 2, optional hidden-head label 1 ≈ 9-13 rows) plus
+ * the card's own non-description rows (turn margin 1, hidden-tail row 1),
+ * padded to 18 for wrapped labels and leading context so both card and expanded
+ * confirmation fit on an 80-row viewport (mem0 e2e regression).
  */
 export const DIALOG_EXPANDED_RESERVE_ROWS = 18;
 
@@ -254,33 +288,35 @@ export const DIALOG_EXPANDED_RESERVE_ROWS = 18;
 const CARD_DESC_WRAP_RATIO = 0.7;
 
 /**
- * Description budget for a pending tool card, bounded three ways: never
- * past the ink-parity history cap, never so tall that the confirmation
- * dialog's collapsed body overflows the viewport, and — when the payload
- * is wide enough that the dialog will render it expanded (hook-forced
- * confirmations duplicate the card's description) — shrunk so the expanded
- * body plus chrome still fits. `descriptionWidth` is the display width of
- * the text the card would print; short terminals fall back to the settled
- * cap.
+ * Description budget for a pending tool card, bounded by the ink-parity
+ * history cap, the collapsed confirmation footprint, and — only when the
+ * confirmation can expand via ctrl-s (`info` / `plan`) and its payload exceeds
+ * CONFIRMATION_MAX_BODY_ROWS — an expanded-confirmation term so the pending
+ * card yields rows for the expanded body. `descriptionWidth` is the display
+ * width of the text the card would print; short terminals fall back to the
+ * settled cap.
  */
 export function pendingCardMaxRows(
   terminalHeight: number,
   descriptionWidth: number,
   width: number,
+  expandable = true,
 ): number {
   const h = Math.floor(terminalHeight);
   const payloadRows = Math.ceil(
     descriptionWidth / Math.max(width - STATUS_INDICATOR_WIDTH, 10),
   );
+  const collapsedBound = h - PENDING_CARD_VIEWPORT_RESERVE_ROWS;
+  const expandedBound =
+    expandable && payloadRows > CONFIRMATION_MAX_BODY_ROWS
+      ? Math.floor(
+          (h - DIALOG_EXPANDED_RESERVE_ROWS - payloadRows) *
+            CARD_DESC_WRAP_RATIO,
+        )
+      : Number.POSITIVE_INFINITY;
   return Math.max(
     TOOL_CARD_DESCRIPTION_ROWS,
-    Math.min(
-      maxHistoryItemRows(terminalHeight),
-      h - PENDING_CARD_VIEWPORT_RESERVE_ROWS,
-      Math.floor(
-        (h - DIALOG_EXPANDED_RESERVE_ROWS - payloadRows) * CARD_DESC_WRAP_RATIO,
-      ),
-    ),
+    Math.min(maxHistoryItemRows(terminalHeight), collapsedBound, expandedBound),
   );
 }
 

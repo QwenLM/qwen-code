@@ -371,6 +371,7 @@ public final class RuntimeBindingRecord {
         // A local worker without a lease or attested generation never
         // admitted a Session; failed startup still blocks its own slot.
         boolean unreclaimed = state == State.LOST
+                || state == State.DRAINING
                 || state == State.OPERATOR_RECOVERY
                 || state == State.RECOVERY_BLOCKED
                         && (!RuntimeProviderKinds.LOCAL_PROCESS.equals(
@@ -378,20 +379,8 @@ public final class RuntimeBindingRecord {
                                 || lease != null
                                 || attestationGeneration > 0)
                 || state == State.FAILED && provisionSeed != null;
-        return unreclaimed && placementOverlaps(candidate);
-    }
-
-    /**
-     * A DRAINING binding is a close in flight rather than an unresolved
-     * physical outcome, so a rival placement on the same storage waits
-     * and retries while the drain settles instead of refusing outright.
-     */
-    public boolean blocksPlacementWhileDraining(RuntimeProvisionRequest candidate) {
-        return state == State.DRAINING && placementOverlaps(candidate);
-    }
-
-    private boolean placementOverlaps(RuntimeProvisionRequest candidate) {
-        return request.getScope().getTenantId().equals(candidate.getScope().getTenantId())
+        return unreclaimed
+                && request.getScope().getTenantId().equals(candidate.getScope().getTenantId())
                 && (!request.isManagedContext()
                         || (state == State.OPERATOR_RECOVERY || state == State.LOST || state == State.DRAINING
                                 || state == State.RECOVERY_BLOCKED || state == State.FAILED)
@@ -400,6 +389,17 @@ public final class RuntimeBindingRecord {
                                                 candidate.getScope().getCanonicalCwd()))
                         || request.getScope().getWorkspaceId().equals(
                                 candidate.getScope().getWorkspaceId()));
+    }
+
+    /**
+     * Reports whether this binding is a requested drain whose placement block
+     * is retryable while physical retirement settles. Keep this predicate in
+     * sync with {@code JdbcRuntimeBindingRepository.requireRecoverablePlacement}.
+     */
+    public boolean isRetryablePlacementDrain(RuntimeProvisionRequest candidate) {
+        return state == State.DRAINING
+                && drainRequested
+                && blocksPlacement(candidate);
     }
 
     public boolean hasSameLease(RuntimeLease other) {

@@ -13,6 +13,7 @@ import {
   type Ref,
 } from 'react';
 import {
+  ActivityIcon,
   AlertCircleIcon,
   ArrowLeftIcon,
   EllipsisVerticalIcon,
@@ -32,6 +33,7 @@ import type {
 } from '@qwen-code/sdk/daemon';
 import {
   useChannels,
+  useConnection,
   useStatusReport,
   useWorkspace,
 } from '@qwen-code/web-shell/daemon-react-sdk';
@@ -108,19 +110,15 @@ import {
 } from './channel-platform';
 
 interface ChannelsManagerPageProps {
+  channelSetupTypes?: readonly string[];
   onClose?: () => void;
   initialFocusRef?: Ref<HTMLHeadingElement>;
-  /** This tab's daemon-registered client id, for QR-login attribution. */
-  clientId?: string;
-  /**
-   * The workspace this tab's session belongs to. The client id is registered
-   * with that workspace's bridge only, and the daemon validates the header
-   * against the *target* workspace's bridge — so sending it while managing a
-   * different workspace is a hard `400 invalid_client_id`.
-   */
-  sessionWorkspaceCwd?: string;
   initialWorkspaceCwd?: string;
   navigationRequest?: number;
+  embedded?: boolean;
+  workspaceCwd?: string;
+  onWorkspaceCwdChange?: (cwd: string) => void;
+  onInspectLogs?: (channelName: string, workspaceCwd?: string) => void;
 }
 
 type ChannelAction = 'start' | 'stop' | 'restart' | 'startup';
@@ -157,14 +155,18 @@ function badgeVariant(
 }
 
 export function ChannelsManagerPage({
+  channelSetupTypes,
   onClose,
   initialFocusRef,
-  clientId,
-  sessionWorkspaceCwd,
   initialWorkspaceCwd,
   navigationRequest,
+  embedded = false,
+  workspaceCwd: controlledWorkspaceCwd,
+  onWorkspaceCwdChange,
+  onInspectLogs,
 }: ChannelsManagerPageProps) {
   const { t } = useI18n();
+  const connection = useConnection();
   const workspace = useWorkspace();
   // WeChat login is process-global, so it uses the root client rather than the
   // workspace-scoped one the channel management calls go through.
@@ -191,6 +193,7 @@ export function ChannelsManagerPage({
   });
   const hasOperatorAuthority =
     bearerConfigured ||
+    statusReport?.security.oauthEnabled === true ||
     (statusReport?.security.loopbackBind === true &&
       statusReport.security.tokenConfigured === false &&
       statusReport.security.requireAuth === false);
@@ -215,28 +218,30 @@ export function ChannelsManagerPage({
     registeredWorkspaces[0];
   const [managementWorkspaceCwd, setManagementWorkspaceCwd] = useState<
     string | undefined
-  >(() => initialWorkspaceCwd);
+  >(() => controlledWorkspaceCwd ?? initialWorkspaceCwd);
+  const effectiveManagementWorkspaceCwd =
+    controlledWorkspaceCwd ?? managementWorkspaceCwd;
   const selectedManagementWorkspace =
     registeredWorkspaces.find(
-      (entry) => entry.cwd === managementWorkspaceCwd,
+      (entry) => entry.cwd === effectiveManagementWorkspaceCwd,
     ) ?? defaultWorkspace;
+  const handleSelectWorkspace = useCallback(
+    (cwd: string) => {
+      setManagementWorkspaceCwd(cwd);
+      onWorkspaceCwdChange?.(cwd);
+    },
+    [onWorkspaceCwdChange],
+  );
   const [editor, setEditor] = useState<{
     workspaceCwd: string;
     descriptor: DaemonChannelTypeDescriptor;
     instance?: DaemonChannelInstanceSnapshot;
   }>();
-  const [methodChoices, setMethodChoices] = useState<{
-    type: string;
-    displayName: string;
-    methods: DaemonChannelTypeDescriptor[];
-  }>();
+  const [methodPlatformType, setMethodPlatformType] = useState<string>();
   const getPlatformName = (platform: { type: string; displayName: string }) => {
     const key = `channels.platform.name.${platform.type}`;
     const name = t(key);
     return name === key ? platform.displayName : name;
-  };
-  const methodPlatformVariables = methodChoices && {
-    platform: getPlatformName(methodChoices),
   };
   const editorRef = useRef(editor);
   useEffect(() => {
@@ -266,14 +271,13 @@ export function ChannelsManagerPage({
     autoLoad: supportsManagement,
     enabled: supportsManagement,
     workspaceCwd: activeWorkspaceCwd,
-    // Attribute only when managing the workspace this tab's session lives on.
-    // Every managed workspace owns its own bridge, and the daemon checks the
-    // header against the target's — a foreign id is a hard 400, which would
-    // break a flow that worked while no header was sent at all.
+    // A cleared session can retain its client ID. Only its live workspace
+    // bridge can attribute a QR login to this tab.
     clientId:
+      connection.sessionId &&
       activeWorkspaceCwd !== undefined &&
-      activeWorkspaceCwd === sessionWorkspaceCwd
-        ? clientId
+      activeWorkspaceCwd === connection.workspaceCwd
+        ? connection.clientId
         : undefined,
   });
   const canManage =
@@ -303,7 +307,7 @@ export function ChannelsManagerPage({
   const [deleting, setDeleting] = useState(false);
 
   useEffect(() => {
-    setMethodChoices(undefined);
+    setMethodPlatformType(undefined);
     setDeleteTarget(undefined);
     setDeleteError(undefined);
     setDeleting(false);
@@ -336,7 +340,7 @@ export function ChannelsManagerPage({
     }
   }, [editor, managementWorkspaceCwd, registeredWorkspaces]);
 
-  const availablePlatforms = useMemo(
+  const manageableTypes = useMemo(
     () => catalog.filter(isChannelPlatformAvailable),
     [catalog],
   );
@@ -349,7 +353,10 @@ export function ChannelsManagerPage({
         methods: DaemonChannelTypeDescriptor[];
       }
     >();
-    for (const descriptor of availablePlatforms) {
+    for (const descriptor of manageableTypes) {
+      if (channelSetupTypes && !channelSetupTypes.includes(descriptor.type)) {
+        continue;
+      }
       const { type, displayName } =
         CHANNEL_METHOD_PLATFORMS[descriptor.type] ?? descriptor;
       const group = groups.get(type);
@@ -364,7 +371,16 @@ export function ChannelsManagerPage({
       }
     }
     return [...groups.values()];
-  }, [availablePlatforms]);
+  }, [manageableTypes, channelSetupTypes]);
+  const methodChoices = platformGroups.find(
+    (platform) => platform.type === methodPlatformType,
+  );
+  const methodPlatformVariables = methodChoices && {
+    platform: getPlatformName(methodChoices),
+  };
+  useEffect(() => {
+    if (!methodChoices) setMethodPlatformType(undefined);
+  }, [methodChoices]);
   const instances = useMemo(
     () =>
       Object.values(channels)
@@ -385,10 +401,10 @@ export function ChannelsManagerPage({
 
   const descriptorFor = useCallback(
     (channel: DaemonChannelInstanceSnapshot) =>
-      availablePlatforms.find(
+      manageableTypes.find(
         (descriptor) => descriptor.type === channel.config.type,
       ),
-    [availablePlatforms],
+    [manageableTypes],
   );
 
   const saveChannel = useCallback(
@@ -534,23 +550,29 @@ export function ChannelsManagerPage({
   };
 
   return (
-    <div className={styles.page}>
-      <header className={styles.pageHeader}>
-        {onClose && (
-          <Button
-            variant="ghost"
-            size="icon"
-            className={styles.backButton}
-            onClick={onClose}
-            aria-label={t('channels.action.back')}
-          >
-            <ArrowLeftIcon className="rtl:-scale-x-100" />
-          </Button>
-        )}
-        <h1 ref={initialFocusRef} tabIndex={-1} className={styles.title}>
-          {t('sidebar.channelSettings')}
-        </h1>
-      </header>
+    <div
+      className={
+        embedded ? `${styles.page} ${styles.pageEmbedded}` : styles.page
+      }
+    >
+      {!embedded ? (
+        <header className={styles.pageHeader}>
+          {onClose && (
+            <Button
+              variant="ghost"
+              size="icon"
+              className={styles.backButton}
+              onClick={onClose}
+              aria-label={t('channels.action.back')}
+            >
+              <ArrowLeftIcon className="rtl:-scale-x-100" />
+            </Button>
+          )}
+          <h1 ref={initialFocusRef} tabIndex={-1} className={styles.title}>
+            {t('sidebar.channelSettings')}
+          </h1>
+        </header>
+      ) : null}
 
       <div className={styles.pageBody}>
         <div className={styles.toolbar}>
@@ -561,7 +583,7 @@ export function ChannelsManagerPage({
                 disabled={
                   !supportsManagement || Boolean(editor) || loading || deleting
                 }
-                onValueChange={(cwd) => setManagementWorkspaceCwd(cwd)}
+                onValueChange={handleSelectWorkspace}
               >
                 <SelectTrigger
                   className={styles.workspacePickerTrigger}
@@ -749,6 +771,22 @@ export function ChannelsManagerPage({
                       </div>
                       <CardAction className={styles.cardActionGroup}>
                         {renderPrimaryAction(channel)}
+                        {onInspectLogs ? (
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            disabled={!supportsManagement}
+                            aria-label={t('channels.action.viewLogsNamed', {
+                              name: channel.name,
+                            })}
+                            onClick={() =>
+                              onInspectLogs(channel.name, activeWorkspaceCwd)
+                            }
+                          >
+                            <ActivityIcon />
+                            {t('channels.action.viewLogs')}
+                          </Button>
+                        ) : null}
                         {descriptor ? (
                           <Button
                             size="sm"
@@ -873,7 +911,7 @@ export function ChannelsManagerPage({
           ) : null}
         </section>
 
-        {availablePlatforms.length > 0 ? (
+        {platformGroups.length > 0 ? (
           <section
             className={`${styles.section} ${styles.platformSection}`}
             aria-labelledby="channel-platforms"
@@ -899,7 +937,7 @@ export function ChannelsManagerPage({
                   })}
                   onClick={() => {
                     if (platform.methods.length > 1) {
-                      setMethodChoices(platform);
+                      setMethodPlatformType(platform.type);
                     } else {
                       setEditor({
                         workspaceCwd: activeWorkspaceCwd!,
@@ -934,7 +972,7 @@ export function ChannelsManagerPage({
       <Dialog
         open={Boolean(methodChoices)}
         onOpenChange={(open) => {
-          if (!open) setMethodChoices(undefined);
+          if (!open) setMethodPlatformType(undefined);
         }}
       >
         <DialogContent>
@@ -954,7 +992,7 @@ export function ChannelsManagerPage({
                 className="h-auto flex-col items-start gap-1 whitespace-normal py-3 text-start"
                 onClick={() => {
                   setEditor({ workspaceCwd: activeWorkspaceCwd!, descriptor });
-                  setMethodChoices(undefined);
+                  setMethodPlatformType(undefined);
                 }}
               >
                 <span>

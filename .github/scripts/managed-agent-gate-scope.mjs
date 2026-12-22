@@ -11,7 +11,7 @@ const JAVA_PATHS = [
 const DAEMON_PATHS = [
   /^packages\/sdk-java\/qwencode\/src\/(main|test)\/java\/com\/alibaba\/qwen\/code\/daemon\//,
   /^packages\/acp-bridge\/src\//,
-  /^packages\/cli\/src\/serve\//,
+  /^packages\/serve\/src\//,
   /^packages\/cli\/src\/commands\/serve(\.ts|\/)/,
   /^packages\/core\/src\/managed-runtime\//,
   /^scripts\/run-java-daemon-sdk-e2e\.ts$/,
@@ -28,7 +28,8 @@ const BACKGROUND_PATHS = [
   /^packages\/channels\/github\/src\/managed-/,
   /^integration-tests\/helpers\/hosted-/,
   /^integration-tests\/vitest\.hosted\.config\.ts$/,
-  /^scripts\/(run-managed-agent-server-e2e\.ts|run-managed-pr-watch-e2e\.mjs|rocketmq-lite-broker\.sh)$/,
+  /^scripts\/hosted-failsafe-shards\.json$/,
+  /^scripts\/(run-managed-agent-server-e2e\.ts|run-managed-pr-watch-e2e\.mjs|run-managed-local-smoke\.mjs|rocketmq-lite-broker\.sh)$/,
 ];
 
 export function managedAgentCoverage(paths) {

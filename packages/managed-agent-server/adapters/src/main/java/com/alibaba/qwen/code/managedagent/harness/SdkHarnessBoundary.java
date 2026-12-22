@@ -7,8 +7,11 @@ import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore;
 import com.fasterxml.jackson.databind.JsonNode;
 
 import java.io.InputStream;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 /** Converts SDK failures at the adapter boundary, including deferred stream reads. */
@@ -32,6 +35,11 @@ public final class SdkHarnessBoundary implements HarnessConnector {
     @Override
     public boolean supportsPublicChildAgents() {
         return call(delegate::supportsPublicChildAgents);
+    }
+
+    @Override
+    public boolean supportsExternalPackageChildAgents() {
+        return call(delegate::supportsExternalPackageChildAgents);
     }
 
     @Override
@@ -78,6 +86,11 @@ public final class SdkHarnessBoundary implements HarnessConnector {
     @Override
     public boolean supportsModelSelection() {
         return call(delegate::supportsModelSelection);
+    }
+
+    @Override
+    public boolean supportsReasoningEffort() {
+        return call(delegate::supportsReasoningEffort);
     }
 
     @Override
@@ -185,8 +198,18 @@ public final class SdkHarnessBoundary implements HarnessConnector {
     }
 
     @Override
+    public void onRequestQueued(Consumer<String> listener) {
+        delegate.onRequestQueued(listener);
+    }
+
+    @Override
     public void requestAnswered(String tenantId, String requestId) {
         delegate.requestAnswered(tenantId, requestId);
+    }
+
+    @Override
+    public void observeTerminal(String tenantId, String sessionId, String bootId, String promptId) {
+        delegate.observeTerminal(tenantId, sessionId, bootId, promptId);
     }
 
     @Override
@@ -195,9 +218,10 @@ public final class SdkHarnessBoundary implements HarnessConnector {
     }
 
     @Override
-    public void pushEvents(String tenantId, String sessionId, String turnId, String promptId,
-            String eventEpoch, long afterSequence) {
-        run(() -> delegate.pushEvents(tenantId, sessionId, turnId, promptId, eventEpoch, afterSequence));
+    public void pushEvents(String tenantId, String sessionId, String holderBootId, String turnId,
+            String promptId, String eventEpoch, long afterSequence, long deadlineNanos) {
+        run(() -> delegate.pushEvents(tenantId, sessionId, holderBootId, turnId, promptId, eventEpoch, afterSequence,
+                deadlineNanos));
     }
 
     @Override
@@ -278,11 +302,31 @@ public final class SdkHarnessBoundary implements HarnessConnector {
     }
 
     @Override
+    public boolean supportsSkillAllowedTools() {
+        return call(delegate::supportsSkillAllowedTools);
+    }
+
+    @Override
+    public boolean supportsMcpTrust() {
+        return call(delegate::supportsMcpTrust);
+    }
+
+    @Override
+    public boolean supportsSubagentApprovalMode() {
+        return call(delegate::supportsSubagentApprovalMode);
+    }
+
+    @Override
     public boolean supportsPackagePreparation() { return call(delegate::supportsPackagePreparation); }
 
     @Override
     public PreparedPackage preparePackage(Map<String, Object> metadata, InputStream source) {
         return call(() -> delegate.preparePackage(metadata, source));
+    }
+
+    @Override
+    public PreparedPackage preparePackage(Map<String, Object> metadata, InputStream source, Instant deadline) {
+        return call(() -> delegate.preparePackage(metadata, source, deadline));
     }
 
     @Override
@@ -449,8 +493,10 @@ public final class SdkHarnessBoundary implements HarnessConnector {
 
     @Override
     public Admission submit(String tenantId, String sessionId, String promptId,
-            List<Map<String, Object>> input, String payloadDigest, String ingestTurnId) {
-        return call(() -> delegate.submit(tenantId, sessionId, promptId, input, payloadDigest, ingestTurnId));
+            List<Map<String, Object>> input, String payloadDigest, String ingestTurnId,
+            BooleanSupplier dispatchLeased) {
+        return call(() -> delegate.submit(tenantId, sessionId, promptId, input, payloadDigest, ingestTurnId,
+                dispatchLeased));
     }
 
     @Override

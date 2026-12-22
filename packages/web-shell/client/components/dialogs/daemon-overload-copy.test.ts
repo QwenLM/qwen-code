@@ -6,6 +6,8 @@
 
 import { describe, expect, it } from 'vitest';
 import { WEB_SHELL_LANGUAGES } from '../../i18n';
+import { isRtlLanguage } from '../../i18n-language';
+import type { WebShellLanguage } from '../../i18n-language';
 import { SIMPLIFIED_ONLY_GLYPHS } from '../../test/zh-tw-glyphs';
 import {
   formatOverloadDiagnosticsText,
@@ -14,7 +16,71 @@ import {
 } from './daemon-overload-copy';
 import type { DaemonStatusReport } from '../../daemon-react-sdk';
 
+// Per-locale unit tokens for the sustainSuffix attribution guard: the samples
+// value must sit next to the samples unit and the seconds value next to the
+// seconds unit. Digit order is not the invariant — a correct duration-first
+// rephrasing reverses digit order while keeping attribution.
+const SUSTAIN_UNITS: Record<
+  WebShellLanguage,
+  { samples: string; seconds: string }
+> = {
+  en: { samples: 'ticks', seconds: 's' },
+  'zh-CN': { samples: '次采样', seconds: '秒' },
+  'zh-TW': { samples: '次採樣', seconds: '秒' },
+  // Stem, not an inflected form: Russian samples nouns inflect by count
+  // (замера for 2-4, замеров for 5-20), so pinning one form would certify the
+  // wrong inflection and red a correct plural-aware rendering.
+  ru: { samples: 'замер', seconds: 'с' },
+  ar: { samples: 'قياسات', seconds: 'ث' },
+};
+
+const THRESHOLD_LABELS: Record<WebShellLanguage, [string, string]> = {
+  en: ['Trigger', 'Recover'],
+  'zh-CN': ['触发', '恢复'],
+  'zh-TW': ['觸發', '恢復'],
+  ru: ['Порог', 'Восстановление'],
+  ar: ['التفعيل', 'الاستعادة'],
+};
+
+const CUTOFF = /(?:>=|≥|超过|超過)\s*(\d+)(?=[\s\u2069]*(?:ms|мс|مللي ثانية))/g;
+
+const escapeRe = (value: string): string =>
+  value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+function expectIsolated(value: string, fragment: string) {
+  // The span matcher below only sees innermost isolates, so an extra enclosing
+  // LRI…PDI would leave the inner span clean while swallowing Arabic prose.
+  expect(
+    (value.match(/[\u2066\u2069]/g) ?? []).join(''),
+    'bidi isolates must not nest',
+  ).toMatch(/^(?:\u2066\u2069)*$/);
+  const spans = [...value.matchAll(/\u2066([^\u2066\u2069]*)\u2069/g)]
+    .map(([, span]) => span)
+    .filter((span) => span.includes(fragment));
+  expect(value.split(fragment), `one occurrence of ${fragment}`).toHaveLength(
+    2,
+  );
+  expect(spans, `isolate containing ${fragment}`).toHaveLength(1);
+  expect(spans[0].replace(fragment, '')).not.toMatch(/\p{Script=Arabic}/u);
+}
+
 describe('daemon-overload-copy', () => {
+  it.each([
+    [1, 'замер'],
+    [4, 'замера'],
+    [7, 'замеров'],
+    [11, 'замеров'],
+    [12, 'замеров'],
+    [13, 'замеров'],
+    [14, 'замеров'],
+    [21, 'замер'],
+    [111, 'замеров'],
+  ])('uses the Russian samples form for %i', (samples, noun) => {
+    expect(getDaemonOverloadCopy('ru').sustainSuffix(samples, 8)).toBe(
+      `${samples} ${noun} подряд (~8 с)`,
+    );
+  });
+
   it.each(WEB_SHELL_LANGUAGES)(
     'provides complete localized copy for %s (every string field and reason)',
     (language) => {
@@ -35,23 +101,96 @@ describe('daemon-overload-copy', () => {
         }
       }
 
-      // Function formatters must produce non-empty localized strings.
-      const trig = copy.triggerRecover('>= 2.0', '< 1.0');
-      const sust = copy.sustainSuffix(3, 6);
-      expect(trig.length).toBeGreaterThan(0);
-      expect(sust.length).toBeGreaterThan(0);
+      // Function formatters must produce non-empty localized strings AND keep
+      // the interpolated arguments: length plus "differs from English" alone
+      // passes a translation that drops both thresholds (#19110 C1). Feed the
+      // shapes the dialog's two call sites actually send — a ≥-prefixed trigger
+      // carrying the p99 corroboration clause, and a recover side assembled
+      // with the locale's own `or` word — and require whole-argument retention,
+      // so a translation that drops or reorders the p99 clause goes red.
+      const loadTrigger = '≥ 3.5 (p99 ≥ 300 ms)';
+      const loadRecover = `< 1.5 ${copy.orWord} p99 < 120 ms`;
+      const lagTrigger = '≥ 1500 ms';
+      const lagRecover = '< 300 ms';
+      const sust = copy.sustainSuffix(4, 8);
+      const [triggerLabel, recoverLabel] = THRESHOLD_LABELS[language];
+      const rtl = isRtlLanguage(language);
+
+      for (const [trigger, recover] of [
+        [loadTrigger, loadRecover],
+        [lagTrigger, lagRecover],
+      ]) {
+        const rendered = copy.triggerRecover(trigger, recover);
+        for (const [label, arg] of [
+          [triggerLabel, trigger],
+          [recoverLabel, recover],
+        ]) {
+          expect(rendered, `${language}.triggerRecover binds ${label}`).toMatch(
+            new RegExp(
+              `${escapeRe(label)}[\\s\\p{P}\u2066]*${escapeRe(arg)}`,
+              'u',
+            ),
+          );
+          if (rtl) {
+            expectIsolated(rendered, arg);
+          }
+        }
+        if (language !== 'en') {
+          expect(rendered).not.toBe(enCopy.triggerRecover(trigger, recover));
+        }
+      }
+      // Two pairs catch hardcoded counts and bind each count to its own unit
+      // while allowing locales to show duration first.
+      const units = SUSTAIN_UNITS[language];
+      for (const [samples, seconds] of [
+        [4, 8],
+        [7, 13],
+      ]) {
+        const rendered = copy.sustainSuffix(samples, seconds);
+        // The lookbehind prevents a prefixed digit (17 for 7) from matching.
+        expect(
+          new RegExp(`(?<![0-9])${samples}\\s*${escapeRe(units.samples)}`).test(
+            rendered,
+          ),
+          `${language}.sustainSuffix binds ${samples} to the samples unit`,
+        ).toBe(true);
+        expect(
+          new RegExp(`(?<![0-9])${seconds}\\s*${escapeRe(units.seconds)}`).test(
+            rendered,
+          ),
+          `${language}.sustainSuffix binds ${seconds} to the seconds unit`,
+        ).toBe(true);
+      }
       if (language !== 'en') {
-        expect(trig).not.toBe(enCopy.triggerRecover('>= 2.0', '< 1.0'));
-        expect(sust).not.toBe(enCopy.sustainSuffix(3, 6));
+        expect(sust).not.toBe(enCopy.sustainSuffix(4, 8));
       }
 
-      // Sweep every reason block (title, explanation, tip).
+      const englishCutoffs = [...enCopy.slowRoutesEmpty.matchAll(CUTOFF)];
+      const cutoffs = [...copy.slowRoutesEmpty.matchAll(CUTOFF)];
+      expect(englishCutoffs, 'English slowRoutesEmpty cutoff').toHaveLength(1);
+      expect(cutoffs, `${language}.slowRoutesEmpty cutoff`).toHaveLength(1);
+      expect(cutoffs[0][1]).toBe(englishCutoffs[0][1]);
+
+      if (rtl) {
+        expectIsolated(copy.slowRoutesEmpty, cutoffs[0][0]);
+      }
+
+      // Sweep every reason block, deriving the field list from the English
+      // block so a newly added field cannot ship unchecked (#19110 C2).
       for (const reasonKey of Object.keys(copy.reasons) as Array<
         keyof typeof copy.reasons
       >) {
         const block = copy.reasons[reasonKey];
         const enBlock = enCopy.reasons[reasonKey];
-        for (const field of ['title', 'explanation', 'tip'] as const) {
+        const fields = Object.keys(enBlock) as Array<keyof typeof enBlock>;
+        // Non-vacuity floor: an empty field list would make the sweep pass
+        // without checking anything.
+        expect(fields.length).toBeGreaterThanOrEqual(3);
+        expect(
+          Object.keys(block).sort(),
+          `${language}.reasons.${reasonKey} field set`,
+        ).toEqual([...fields].sort());
+        for (const field of fields) {
           expect(
             block[field].trim().length,
             `${language}.reasons.${reasonKey}.${field}`,

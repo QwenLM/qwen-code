@@ -255,6 +255,7 @@ export interface OpenDialogActionReturn {
     | 'voice-model'
     | 'vision-model'
     | 'compaction-model'
+    | 'video-model'
     | 'image-model'
     | 'subagent_create'
     | 'subagent_list'
@@ -515,7 +516,6 @@ export interface SlashCommand {
     // because the extension-skill store and the manifest both key on it.
     authoredName?: string;
     description?: string;
-    body?: string;
     filePath?: string;
     level?: string;
     extensionName?: string;

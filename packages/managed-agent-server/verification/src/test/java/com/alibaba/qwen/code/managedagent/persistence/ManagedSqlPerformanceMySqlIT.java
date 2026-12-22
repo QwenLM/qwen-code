@@ -693,7 +693,7 @@ class ManagedSqlPerformanceMySqlIT {
 
     private static OccurrenceRow occurrence(String schedule, String key, String outcome, long created) {
         return new OccurrenceRow(TENANT, schedule, key, AutomationLedgerStore.automationRunId(schedule, key), "ledger", null,
-                "scheduled", outcome, null, 1, 0, 0, 0, null, created, created);
+                "scheduled", outcome, null, 1, 0, 0, 0, null, created, created, null);
     }
 
     private static Object[] occurrenceValues(OccurrenceRow row) {

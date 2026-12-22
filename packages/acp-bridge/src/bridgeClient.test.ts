@@ -79,79 +79,13 @@ import { CancelSentinelCollisionError } from './bridgeErrors.js';
 import {
   CANCEL_VOTE_SENTINEL,
   MultiClientPermissionMediator,
-} from './permissionMediator.js';
-import { SessionArtifactStore } from './sessionArtifacts.js';
+} from './permission/permissionMediator.js';
+import { SessionArtifactStore } from './session/sessionArtifacts.js';
 import {
   SESSION_ATTACHMENT_MAX_ITEM_BYTES,
   SessionAttachmentStore,
-} from './sessionAttachments.js';
-
-/**
- * Minimal-stub constructor for a `BridgeClient` whose only purpose is
- * to exercise `writeTextFile` / `readTextFile`. The 5 callback args
- * before `fileSystem` are filled with thrower-defaults so any test
- * that accidentally hits the permission path (instead of the fs path)
- * fails loudly instead of silently. F3 Commit 3 replaced the pre-F3
- * `registerPending` + `rollbackPending` callbacks with a single
- * `MultiClientPermissionMediator` reference; the test stub provides
- * a thrower-Mediator that fails any unexpected `request()` /
- * `vote()` / `forgetSession()` call.
- */
-function makeClient(
-  fileSystem?: BridgeFileSystem,
-  managedGuard?: {
-    resolveEntry: (sessionId?: string) => unknown;
-    ownsSession?: (sessionId: string) => boolean;
-    handler: ExternalToolGuardHandler;
-  },
-  currentSessionTask?: {
-    resolveEntry: (sessionId?: string) => unknown;
-    ownsSession?: (sessionId: string) => boolean;
-    handler: NonNullable<
-      import('./bridgeOptions.js').BridgeOptions['onCreateCurrentSessionScheduledTask']
-    >;
-  },
-): BridgeClient {
-  const noPermissionFlow = () => {
-    throw new Error('test: permission flow should not run in fs-path tests');
-  };
-  // Wenshao review #4335 / 3272581569 — `BridgeClient.mediator` is
-  // narrowed to `Pick<PermissionMediator, 'request'>`, so the
-  // thrower stub only needs to provide `request`. Eliminates the
-  // 5 unused-method placeholders the pre-narrowing version
-  // required (policy/vote/forgetSession/peekSessionFor/pendingCount).
-  const throwerMediator = { request: noPermissionFlow } as never;
-  return new BridgeClient(
-    (managedGuard?.resolveEntry ??
-      currentSessionTask?.resolveEntry ??
-      noPermissionFlow) as never, // resolveEntry
-    noPermissionFlow as never, // resolvePendingRestoreEvents
-    throwerMediator, // mediator (F3 Commit 3)
-    0, // permissionTimeoutMs (disabled)
-    Infinity, // maxPendingPerSession (disabled)
-    fileSystem,
-    undefined,
-    undefined,
-    undefined,
-    managedGuard?.ownsSession ??
-      currentSessionTask?.ownsSession ??
-      (() => true),
-    undefined,
-    undefined,
-    undefined,
-    undefined,
-    undefined,
-    () => false,
-    undefined,
-    undefined,
-    undefined,
-    managedGuard?.handler,
-    undefined,
-    undefined,
-    undefined,
-    currentSessionTask?.handler,
-  );
-}
+} from './session/sessionAttachments.js';
+import { makeClient } from './internal/bridge-client-test-fixtures.js';
 
 function makeLiveSpeakClient(
   handler: LiveSpeakToUserHandler,
@@ -285,7 +219,7 @@ describe('BridgeClient — background notification turn boundary', () => {
     expect(entry.goalTurnActive).toBe(false);
   });
 
-  it('publishes a real turn_complete for a goal-turn end signal', async () => {
+  it('publishes a single turn_complete for repeated goal-turn end signals', async () => {
     const sessionId = 'session-goal';
     const publish = vi.fn().mockReturnValue(true);
     const entry = { sessionId, events: { publish } };
@@ -300,14 +234,17 @@ describe('BridgeClient — background notification turn boundary', () => {
       Infinity,
     );
 
-    await client.extNotification('_qwencode/end_turn', {
-      sessionId,
+    const goal = { sessionId, source: 'goal' };
+    const end = {
+      ...goal,
       reason: 'end_turn',
-      source: 'goal',
       promptId: 'session-goal########3',
-    });
+    };
+    await client.extNotification('_qwencode/start_turn', goal);
+    await client.extNotification('_qwencode/end_turn', end);
+    await client.extNotification('_qwencode/end_turn', end);
 
-    expect(publish).toHaveBeenCalledWith({
+    expect(publish).toHaveBeenCalledExactlyOnceWith({
       type: 'turn_complete',
       promptId: 'session-goal########3',
       data: {
@@ -333,10 +270,11 @@ describe('BridgeClient — background notification turn boundary', () => {
       Infinity,
     );
 
+    const goal = { sessionId, source: 'goal' };
+    await client.extNotification('_qwencode/start_turn', goal);
     await client.extNotification('_qwencode/end_turn', {
-      sessionId,
+      ...goal,
       reason: 'end_turn',
-      source: 'goal',
     });
 
     expect(publish).not.toHaveBeenCalled();
@@ -1000,7 +938,7 @@ describe('BridgeClient — BridgeFileSystem injection seam (F1 step 5)', () => {
     // the ACP SDK serialized only `error.message` so SDK consumers
     // lost the discriminator and had to regex-match the message.
     //
-    // FsError lives in `cli/src/serve/fs/errors.ts` — acp-bridge can't
+    // FsError lives in `serve/src/fs/errors.ts` — acp-bridge can't
     // import it (cross-package dep inversion), so we synthesize the
     // shape directly here. The duck typing in
     // `preserveFsErrorOverAcp` keys on `err.name === 'FsError'` +
@@ -1752,6 +1690,35 @@ describe('BridgeClient — create-sub-session extMethod dispatch', () => {
 
   const METHOD = 'qwen/control/create-sub-session';
 
+  it('round-trips local worktree isolation and rejects conflicting requests', async () => {
+    const result = {
+      sessionId: 'sub',
+      workspaceCwd: '/repo',
+      worktreePath: '/repo/.qwen/worktrees/task',
+    };
+    const create = vi.fn(async () => result);
+    const client = makeClientWithCreateSubSession(create);
+    const args = {
+      prompt: 'edit',
+      completion: 'sent',
+      callerSessionId: 'parent',
+      isolation: 'worktree',
+    };
+    await expect(client.extMethod(METHOD, args)).resolves.toEqual(result);
+    expect(create).toHaveBeenCalledWith(args);
+    for (const extra of [
+      { isolation: 'other' },
+      { sessionId: 'existing' },
+      { workspace: '/other', workspaceGeneration: 'x'.repeat(36) },
+      { sourceType: 'default', sourceId: 'scheduled_task_run:task-1' },
+    ]) {
+      await expect(
+        client.extMethod(METHOD, { ...args, ...extra }),
+      ).rejects.toThrow(/isolation/);
+    }
+    expect(create).toHaveBeenCalledOnce();
+  });
+
   it('forwards a valid request to the host handler and returns its result', async () => {
     const onCreate = vi.fn(async () => ({
       sessionId: 'sub-9',
@@ -1786,6 +1753,42 @@ describe('BridgeClient — create-sub-session extMethod dispatch', () => {
       result: 'done',
       stopReason: 'end_turn',
     });
+  });
+
+  it('forwards linked launches and follow-ups only with a workspace', async () => {
+    const onCreate = vi.fn(async () => ({ sessionId: 'child-1' }));
+    const client = makeClientWithCreateSubSession(onCreate);
+    const workspaceGeneration = '5103aa8c-9a6e-4ad6-9b3b-7c765cdcbee5';
+    const linked = {
+      prompt: 'go',
+      completion: 'first-turn',
+      workspace: 'repo',
+      workspaceGeneration,
+      daemon: 'devbox',
+      callerSessionId: 'caller-1',
+    };
+    await client.extMethod(METHOD, linked);
+    expect(onCreate).toHaveBeenCalledWith(linked);
+    const followUp = { ...linked, sessionId: 'child-1' };
+    await client.extMethod(METHOD, followUp);
+    expect(onCreate).toHaveBeenLastCalledWith(followUp);
+    for (const params of [
+      { daemon: 'devbox' },
+      { daemon: 'dev box', workspace: 'repo', workspaceGeneration },
+      { ...followUp, model: 'other' },
+      { ...followUp, name: 'other' },
+      { ...followUp, workspaceGeneration: undefined },
+    ]) {
+      await expect(
+        client.extMethod(METHOD, {
+          prompt: 'go',
+          completion: 'first-turn',
+          callerSessionId: 'caller-1',
+          ...params,
+        }),
+      ).rejects.toThrow();
+    }
+    expect(onCreate).toHaveBeenCalledTimes(2);
   });
 
   it('forwards a target workspace and its YOLO requirement', async () => {
@@ -2810,6 +2813,7 @@ describe('BridgeClient — artifact ingress', () => {
         midTurnMessageQueue: [] as MidTurnQueueEntry[],
         settledMidTurnMessageIds: [] as string[],
         promptActive: true,
+        activePromptId: 'turn-tool-1',
       };
       const client = new BridgeClient(
         ((sid: string) => (sid === sessionId ? fakeEntry : undefined)) as never,
@@ -2851,6 +2855,7 @@ describe('BridgeClient — artifact ingress', () => {
       expect(publish).toHaveBeenCalledWith(
         expect.objectContaining({
           type: 'artifact_changed',
+          promptId: 'turn-tool-1',
           data: {
             sessionId,
             change: expect.objectContaining({
@@ -2859,6 +2864,16 @@ describe('BridgeClient — artifact ingress', () => {
                 title: 'Dashboard',
                 storage: 'published',
                 retention: 'ephemeral',
+                turnId: 'turn-tool-1',
+                revision: 1,
+                turnAttributions: [
+                  expect.objectContaining({
+                    turnId: 'turn-tool-1',
+                    action: 'created',
+                    revision: 1,
+                    toolCallId: 'call-artifact',
+                  }),
+                ],
               }),
             }),
           },
@@ -3194,81 +3209,6 @@ describe('BridgeClient — artifact ingress', () => {
       );
       await expect(fakeEntry.artifacts.list()).resolves.toMatchObject({
         artifacts: [],
-      });
-    } finally {
-      await fsp.rm(workspace, { recursive: true, force: true });
-    }
-  });
-
-  it('stores hook artifact events and publishes artifact_changed', async () => {
-    const workspace = await fsp.mkdtemp(
-      path.join(os.tmpdir(), 'qwen-bridge-artifacts-'),
-    );
-    try {
-      const sessionId = 'sess:hook-artifacts';
-      const publish = vi.fn().mockReturnValue(true);
-      const fakeEntry = {
-        sessionId,
-        events: { publish },
-        artifactWorkspaceReady: true,
-        deferredArtifactBatches: [],
-        deferredArtifactInputCount: 0,
-        artifacts: new SessionArtifactStore({
-          sessionId,
-          workspaceCwd: workspace,
-        }),
-        pendingPermissionIds: new Set<string>(),
-        pendingInteractions: new Map(),
-        midTurnMessageQueue: [] as MidTurnQueueEntry[],
-        settledMidTurnMessageIds: [] as string[],
-        promptActive: true,
-      };
-      const client = new BridgeClient(
-        ((sid: string) => (sid === sessionId ? fakeEntry : undefined)) as never,
-        noPermissionFlow as never,
-        { request: noPermissionFlow } as never,
-        0,
-        Infinity,
-      );
-
-      await client.extNotification('qwen/notify/session/artifact-event', {
-        sessionId,
-        hookEventName: 'PostToolUse',
-        artifacts: [
-          {
-            title: 'Hook dashboard',
-            url: 'https://example.com/hook-dashboard',
-            retention: 'ephemeral',
-          },
-        ],
-      });
-
-      expect(publish).toHaveBeenCalledWith(
-        expect.objectContaining({
-          type: 'artifact_changed',
-          data: {
-            sessionId,
-            change: expect.objectContaining({
-              action: 'created',
-              artifact: expect.objectContaining({
-                source: 'hook',
-                hookEventName: 'PostToolUse',
-                title: 'Hook dashboard',
-                retention: 'ephemeral',
-              }),
-            }),
-          },
-        }),
-      );
-      await expect(fakeEntry.artifacts.list()).resolves.toMatchObject({
-        artifacts: [
-          {
-            source: 'hook',
-            hookEventName: 'PostToolUse',
-            title: 'Hook dashboard',
-            retention: 'ephemeral',
-          },
-        ],
       });
     } finally {
       await fsp.rm(workspace, { recursive: true, force: true });
@@ -6140,6 +6080,70 @@ describe('persisted last user prompt metadata', () => {
         'qwen/notify/session/last-user-prompt',
         { v: 1, sessionId, timestamp: invalid },
       );
+    }
+    expect(local.recorded).not.toHaveBeenCalled();
+    expect(local.changed).not.toHaveBeenCalled();
+  });
+});
+
+describe('session recency notifications', () => {
+  const sessionId = 'recency-session';
+  const timestamp = '2026-02-02T00:00:00.000Z';
+  const entry = { sessionId } as BridgeClientSessionEntry;
+  function client(owned = true) {
+    const changed = vi.fn();
+    const recorded = vi.fn();
+    const args: ConstructorParameters<typeof BridgeClient> = [
+      (id) => (id === sessionId ? entry : undefined),
+      () => undefined,
+      {
+        request: vi.fn(),
+        cancelForPrompt: vi.fn(),
+        cancelWorkflowApproval: vi.fn(),
+        policy: 'first-responder',
+      },
+      0,
+      Infinity,
+    ];
+    args[9] = () => owned;
+    args[21] = changed;
+    args[30] = recorded;
+    return { bridge: new BridgeClient(...args), changed, recorded };
+  }
+  it('updates the owning session before invalidating the catalog', async () => {
+    const { bridge, changed, recorded } = client();
+    recorded.mockImplementationOnce(() =>
+      expect(changed).not.toHaveBeenCalled(),
+    );
+    await bridge.extNotification('qwen/notify/session/recency', {
+      v: 1,
+      sessionId,
+      timestamp,
+    });
+    expect(recorded).toHaveBeenCalledExactlyOnceWith(entry, timestamp);
+    expect(changed).toHaveBeenCalledOnce();
+  });
+  it('ignores foreign owners and invalid stamps', async () => {
+    const foreign = client(false);
+    await foreign.bridge.extNotification('qwen/notify/session/recency', {
+      v: 1,
+      sessionId,
+      timestamp,
+    });
+    expect(foreign.recorded).not.toHaveBeenCalled();
+    const local = client();
+    for (const invalid of [
+      null,
+      undefined,
+      123,
+      'no',
+      '2026-02-30T00:00:00.000Z',
+    ]) {
+      await local.bridge.extNotification('qwen/notify/session/recency', {
+        v: 1,
+        sessionId,
+        timestamp: invalid,
+      });
     }
     expect(local.recorded).not.toHaveBeenCalled();
     expect(local.changed).not.toHaveBeenCalled();

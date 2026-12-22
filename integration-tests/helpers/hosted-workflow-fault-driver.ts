@@ -35,8 +35,6 @@ const config = JSON.parse(await readFile(configPath, 'utf8')) as {
   cases: Array<{
     name: string;
     sessionId: string;
-    workspaceId: string;
-    directory: string;
   }>;
   resultFile: string;
 };
@@ -331,6 +329,15 @@ async function createSession(
   cli: HostedHarnessProcess,
   storeBaseUrl: string,
 ): Promise<{ clientId: string }> {
+  const placement = await probe<{
+    workspaceId: string;
+    writerToken: string;
+    harnessPlacement: {
+      instanceId: string;
+      bootId: string;
+      placementEpoch: number;
+    };
+  }>(current.sessionId, 'parent-placement', { bootId: cli.bootId });
   const created = await sendPullWork(
     null,
     'POST',
@@ -340,11 +347,13 @@ async function createSession(
       sessionId: current.sessionId,
       sessionScope: 'thread',
       toolProfile: 'hosted-workspace-shell/1',
+      harnessPlacement: placement.harnessPlacement,
       managedSessionStore: {
         baseUrl: storeBaseUrl,
         tenantId: config.tenantId,
-        workspaceId: current.workspaceId,
+        workspaceId: placement.workspaceId,
         writerId: cli.bootId,
+        writerToken: placement.writerToken,
         leaseDurationMs: 60_000,
       },
     }),

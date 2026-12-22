@@ -715,6 +715,31 @@ describe('DashScopeOpenAICompatibleProvider', () => {
       expect(headers.get('session_id')).toBe('test-session-id');
     });
 
+    it('marks request dispatch on every client fetch attempt so SDK retries refresh TTFT', async () => {
+      const { observeRequestDispatch } = await import(
+        '../../loggingContentGenerator/request-dispatch.js'
+      );
+      const runtimeFetch = vi.fn(async () => new Response());
+      vi.mocked(buildRuntimeFetchOptions).mockReturnValue({
+        fetch: runtimeFetch,
+      });
+
+      const client = provider.buildClient() as unknown as {
+        config: { fetch: typeof fetch };
+      };
+      const onDispatch = vi.fn();
+      await observeRequestDispatch(onDispatch, async () => {
+        await client.config.fetch(
+          'https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions',
+        );
+        await client.config.fetch(
+          'https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions',
+        );
+      });
+
+      expect(onDispatch).toHaveBeenCalledTimes(2);
+    });
+
     it('should use default timeout and maxRetries when not provided', () => {
       mockContentGeneratorConfig.timeout = undefined;
       mockContentGeneratorConfig.maxRetries = undefined;
@@ -1006,6 +1031,20 @@ describe('DashScopeOpenAICompatibleProvider', () => {
       ]);
       // Last message should NOT have cache control for non-streaming requests
       expect(lastMessage.role).toBe('user');
+      expect(lastMessage.content).toBe('Hello!');
+    });
+
+    it('marks only the system message of a streaming request that asks for it', () => {
+      const result = provider.buildRequest(
+        { ...baseRequest, stream: true },
+        'test-prompt-id',
+        0,
+        true,
+      );
+      const [systemMessage, lastMessage] = result.messages;
+      expect(systemMessage.content).toEqual([
+        cachedText('You are a helpful assistant.'),
+      ]);
       expect(lastMessage.content).toBe('Hello!');
     });
 

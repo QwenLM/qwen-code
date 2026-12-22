@@ -4,6 +4,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { randomUUID } from 'node:crypto';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterEach, describe, it, expect, beforeEach, vi } from 'vitest';
 import {
   ModelRegistry,
@@ -297,6 +300,46 @@ describe('ModelRegistry', () => {
       const modalities = modalitiesOf({
         id: 'MiniMax-M3',
         name: '[MiniMax] MiniMax-M3',
+        baseUrl: 'https://api.minimaxi.com/v1',
+        envKey: 'MINIMAX_API_KEY',
+        generationConfig: {
+          modalities: { image: true },
+        },
+      });
+      expect(modalities).toEqual({
+        image: true,
+        video: true,
+      });
+    });
+
+    it('populates MiniMax-M4 metadata when provider entries omit generationConfig', () => {
+      const registry = openaiRegistry({
+        id: 'MiniMax-M4',
+        name: '[MiniMax] MiniMax-M4',
+        baseUrl: 'https://api.minimaxi.com/v1',
+        envKey: 'MINIMAX_API_KEY',
+      });
+
+      const model = registry.getModel(AuthType.USE_OPENAI, 'MiniMax-M4');
+      expect(model?.generationConfig.modalities).toEqual({
+        image: true,
+        video: true,
+      });
+
+      const available = registry
+        .getModelsForAuthType(AuthType.USE_OPENAI)
+        .find((m) => m.id === 'MiniMax-M4');
+      expect(available?.contextWindowSize).toBe(1000000);
+      expect(available?.modalities).toEqual({
+        image: true,
+        video: true,
+      });
+    });
+
+    it('normalizes stale MiniMax-M4 provider modalities to image + video', () => {
+      const modalities = modalitiesOf({
+        id: 'MiniMax-M4',
+        name: '[MiniMax] MiniMax-M4',
         baseUrl: 'https://api.minimaxi.com/v1',
         envKey: 'MINIMAX_API_KEY',
         generationConfig: {
@@ -1103,7 +1146,45 @@ describe('providerProtocol mapping (custom provider ids)', () => {
 });
 
 describe('Qwen Subscription model registry', () => {
+  beforeEach(() => {
+    vi.stubEnv('QWEN_HOME', join(tmpdir(), randomUUID()));
+  });
   afterEach(() => vi.unstubAllEnvs());
+
+  it('honors advertised defaults for chat and scenes and drops stale or invalid defaults', () => {
+    const registry = new ModelRegistry();
+    const thinkingStrength = [
+      { level: 'low' as const, budget_tokens: 4096 },
+      { level: 'high' as const, budget_tokens: 131072 },
+    ];
+    const reasoning = (id: string) =>
+      registry.getModel(AuthType.QWEN_SUBSCRIPTION, id)?.capabilities.reasoning;
+    registry.setSubscriptionModels(
+      ['chat'],
+      [{ id: 'chat', thinkingStrength, defaultEffort: 'high' }],
+    );
+    expect(reasoning('chat')).toMatchObject({ defaultEffort: 'high' });
+    registry.setSubscriptionScenes({
+      fast: [
+        { id: 'chat', thinking_strength: thinkingStrength },
+        {
+          id: 'fast',
+          thinking_strength: [
+            { level: 'medium', budget_tokens: 16384 },
+            { level: 'xhigh', budget_tokens: 32768 },
+          ],
+          default_effort: 'xhigh',
+        },
+      ],
+    });
+    expect(reasoning('chat')).toMatchObject({ defaultEffort: 'low' });
+    expect(reasoning('fast')).toMatchObject({ defaultEffort: 'xhigh' });
+    registry.setSubscriptionModels(
+      ['chat'],
+      [{ id: 'chat', thinkingStrength, defaultEffort: 'medium' }],
+    );
+    expect(reasoning('chat')).toMatchObject({ defaultEffort: 'low' });
+  });
 
   it('derives reasoning tiers from catalog metadata and keeps budgets only for display', () => {
     const registry = new ModelRegistry();

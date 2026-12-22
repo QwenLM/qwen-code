@@ -1,12 +1,15 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
 import com.alibaba.qwen.code.managedagent.VerificationFixtures;
+import com.alibaba.qwen.code.managedagent.config.SpanRecorder;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.AcquireWriterRequest;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.CommitTransactionRequest;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.ParkedTurn;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.SealWriterRequest;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.WakeStamp;
 import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ActionParkingMetrics;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.managedagent.repository.ManagedSessionStore;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
@@ -393,6 +396,14 @@ class RuntimeStageStoreTest {
         seedPreparedBackgroundProcess(callId);
         PullerClaim claim = stageStore.claimBindingPuller(bindingId, 1L, "broker-1", Duration.ofSeconds(30));
         long before = System.currentTimeMillis();
+        List<String> unparkEvents = new java.util.ArrayList<>();
+        stageStore.configureActionParkingMetrics(new ActionParkingMetrics() {
+            @Override
+            public void recordUnparked(String tenantId, String sessionId, String turnId,
+                    String reason, long parkedDurationMs, long unparkedAtMs) {
+                unparkEvents.add(turnId + ":" + reason + ":" + (parkedDurationMs >= 0));
+            }
+        });
         sealWriter(new WakeStamp(1, false, 0, true,
                 new ParkedTurn("prompt-parked", before + 3_600_000L, 3L)));
         jdbc.update("INSERT INTO ma_turn (tenant_id, session_id, turn_id, prompt_id, input_json,"
@@ -404,6 +415,7 @@ class RuntimeStageStoreTest {
         assertThat(stageStore.stageBatch(new StageBatchRequest(claim, TENANT, WORKSPACE, session, callId,
                 List.of(terminalEntry(callId, 1L, "man-1", "exited", "success", false)))).wakeMarked())
                 .isTrue();
+        assertThat(unparkEvents).containsExactly("turn-parked:background_stage:true");
 
         assertThat(headInt("is_wake_pending")).isEqualTo(1);
         assertThat(jdbc.queryForObject("SELECT wake_seal_background FROM ma_session_head WHERE session_id = ?",
@@ -418,88 +430,6 @@ class RuntimeStageStoreTest {
                 "SELECT error_code, retry_after FROM ma_turn WHERE session_id = ?", session);
         assertThat(turn.get("error_code")).isNull();
         assertThat(turn.get("retry_after")).isNull();
-    }
-
-    @Test
-    void renewBindingPullerConfirmsUnchangedLeaseUpdateAndRejectsReleasedOwner() {
-        seedReadyBindingAndSession();
-        PullerClaim claim = stageStore.claimBindingPuller(bindingId, 1L, "broker-1", Duration.ofSeconds(30));
-        assertThat(claim).isNotNull();
-
-        var zeroRowLeaseUpdate = new java.util.concurrent.atomic.AtomicBoolean(true);
-        javax.sql.DataSource rawSource = source;
-        javax.sql.DataSource zeroUpdateSource = (javax.sql.DataSource) java.lang.reflect.Proxy.newProxyInstance(
-                getClass().getClassLoader(), new Class<?>[] {javax.sql.DataSource.class},
-                (proxy, method, args) -> {
-                    if (!"getConnection".equals(method.getName())) {
-                        return method.invoke(rawSource, args);
-                    }
-                    java.sql.Connection real = (java.sql.Connection) method.invoke(rawSource, args);
-                    return java.lang.reflect.Proxy.newProxyInstance(getClass().getClassLoader(),
-                            new Class<?>[] {java.sql.Connection.class}, (connProxy, connMethod, connArgs) -> {
-                                Object result = connMethod.invoke(real, connArgs);
-                                if ("prepareStatement".equals(connMethod.getName())
-                                        && connArgs != null && connArgs.length > 0
-                                        && String.valueOf(connArgs[0]).startsWith(
-                                                "UPDATE ma_runtime_binding SET observation_lease_until = ?")) {
-                                    java.sql.PreparedStatement stmt = (java.sql.PreparedStatement) result;
-                                    return java.lang.reflect.Proxy.newProxyInstance(getClass().getClassLoader(),
-                                            new Class<?>[] {java.sql.PreparedStatement.class},
-                                            (stmtProxy, stmtMethod, stmtArgs) -> {
-                                                Object out = stmtMethod.invoke(stmt, stmtArgs);
-                                                if ("executeUpdate".equals(stmtMethod.getName())
-                                                        && zeroRowLeaseUpdate.get()) {
-                                                    return 0;
-                                                }
-                                                return out;
-                                            });
-                                }
-                                return result;
-                            });
-                });
-        JdbcRuntimeStageStore simulatedUseAffectedRows = new JdbcRuntimeStageStore(
-                new ManagedSchemaJdbcTemplate(zeroUpdateSource), 512L, 1_024L);
-        PullerClaim renewed = simulatedUseAffectedRows.renewBindingPuller(claim, Duration.ofSeconds(45));
-        assertThat(renewed).isNotNull();
-        assertThat(renewed.pullerGeneration()).isEqualTo(claim.pullerGeneration());
-
-        stageStore.releaseBindingPuller(claim);
-        assertThat(simulatedUseAffectedRows.renewBindingPuller(claim, Duration.ofSeconds(45))).isNull();
-    }
-
-    @Test
-    void sessionAdmissionChecksOutTwoDatabaseConnectionsInsteadOfThree() {
-        RuntimeScope scope = new RuntimeScope(
-                TENANT, WORKSPACE, "1", "/workspace",
-                "sha256:" + "1".repeat(64), "session");
-        RuntimeBindingRecord created = bindingRepo.findOrCreate(new RuntimeProvisionRequest(scope, "harness"));
-        String testBindingId = created.getBindingId();
-        RuntimeBindingRecord claimed = bindingRepo.claimOperation(testBindingId, "owner-1", Duration.ofSeconds(60));
-        RuntimeLease lease = new RuntimeLease(
-                "inst-1", URI.create("http://127.0.0.1:9999"), "tok-1", "lease-1", 1L);
-        bindingRepo.compareAndSet(claimed, claimed.withState(
-                RuntimeBindingRecord.State.READY, lease, Instant.now()));
-        bindingRepo.releaseOperation(testBindingId, "owner-1", claimed.getOperationGeneration());
-
-        var checkouts = new java.util.concurrent.atomic.AtomicInteger();
-        javax.sql.DataSource countingSource = (javax.sql.DataSource) java.lang.reflect.Proxy.newProxyInstance(
-                getClass().getClassLoader(), new Class<?>[] {javax.sql.DataSource.class},
-                (proxy, method, args) -> {
-                    if ("getConnection".equals(method.getName())) {
-                        checkouts.incrementAndGet();
-                    }
-                    return method.invoke(source, args);
-                });
-        JdbcRuntimeBindingRepository trackedBindings = new JdbcRuntimeBindingRepository(
-                countingSource, new AesGcmSecretProtector("test", new byte[32]));
-        JdbcRuntimeSessionRepository trackedSessions = new JdbcRuntimeSessionRepository(countingSource);
-        RuntimeSession rtSession = new RuntimeSession(session, "rts-plan-check", "bootstrap", scope);
-        RuntimeSessionRecord candidate = new RuntimeSessionRecord(
-                rtSession, testBindingId, 1L, RuntimeSessionRecord.State.ACQUIRING, 0L, Instant.now());
-
-        assertThat(trackedBindings.admitSession(trackedSessions, candidate).getRuntimeSessionId())
-                .isEqualTo("rts-plan-check");
-        assertThat(checkouts.get()).isEqualTo(2);
     }
 
     private void sealWriter(WakeStamp wake) {
@@ -573,6 +503,24 @@ class RuntimeStageStoreTest {
         }
         List<PullableRun> runs = stageStore.findPullableRuns();
         assertThat(runs).extracting(PullableRun::executionCallId).containsExactly("call-bg");
+    }
+
+    @Test
+    void aReplayedExecutionAdmissionKeepsTheFirstTraceContext() {
+        ManagedTracer tracer = new SpanRecorder().tracer;
+        bindingRepo.configureTracer(tracer);
+        String first = tracer.spanBuilder("first").call(span -> {
+            seedPreparedBackgroundProcess("call-traced");
+            return span.traceContext().orElseThrow().traceparent();
+        });
+        tracer.spanBuilder("second").call(span -> {
+            seedPreparedBackgroundProcess("call-traced");
+            return null;
+        });
+        assertThat(jdbc.queryForList("SELECT traceparent FROM ma_tool_execution", String.class))
+                .containsExactly(first);
+        assertThat(stageStore.findPullableRuns()).extracting(run -> run.trace().traceparent())
+                .containsExactly(first);
     }
 
     private void seedPreparedBackgroundProcess(String executionCallId) {

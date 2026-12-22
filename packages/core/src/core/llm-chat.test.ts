@@ -64,6 +64,8 @@ import {
   type StreamEvent,
 } from './llm-chat.js';
 import { ModelAvailabilityService } from './model-availability-service.js';
+import { startModelInvocationObservation } from '../telemetry/model-observation.js';
+import { CodeModeSession } from '../code-mode/session.js';
 import {
   findLatestPermissionContext,
   getPermissionContextSnapshot,
@@ -735,6 +737,132 @@ describe('LlmChat', async () => {
     return collecting;
   }
 
+  it('records a channel failure when stream setup rejects', async () => {
+    (mockConfig as unknown as Record<string, unknown>)[
+      'getAllConfiguredModels'
+    ] = () => [{ authType: AuthType.USE_GEMINI, id: 'test-model' }];
+    const onChannelSample = vi.fn();
+    const error = new Error('refused');
+    streamMock().mockImplementationOnce(async () => {
+      startModelInvocationObservation({
+        sessionId: 'test-session-id',
+        executionId: 'setup-failed',
+        model: 'test-model',
+        startedAt: Date.now(),
+        retryAttempt: 1,
+      })?.finish('error', error);
+      throw error;
+    });
+    const stream = await chat.sendMessageStream(
+      'test-model',
+      { message: 'hi' },
+      'p-setup',
+      undefined,
+      { isSessionTurn: true, onChannelSample },
+    );
+    await expect(drain(stream)).rejects.toThrow('refused');
+    expect(onChannelSample.mock.calls[0]?.[0]?.success).toBe(false);
+  });
+
+  it('sends the REPL resume notice on the first live request only, outside stored history', async () => {
+    const repl = new CodeModeSession();
+    repl.resumeNoticePending = true;
+    mockConfig.getCodeModeSession = () => repl;
+    const notice = 'bindings from earlier exec calls are unavailable';
+    mockStreamsOnce(
+      textStream('side'),
+      textStream('first'),
+      textStream('second'),
+    );
+
+    await sendCollect('background request', 'background');
+    expect(JSON.stringify(requestAt(0).contents)).not.toContain(notice);
+    await expect(
+      collect(
+        await chat.sendMessageStream(
+          'test-model',
+          { message: 'cancel before dispatch' },
+          'preparation-failed',
+          undefined,
+          {
+            isSessionTurn: true,
+            onPreparedRequest: async () => {
+              throw new Error('save failed');
+            },
+          },
+        ),
+      ),
+    ).rejects.toThrow('preparation failed');
+    expectStreamCalls(1);
+
+    await Promise.all([
+      sendSessionCollect('continue', 'first'),
+      sendSessionCollect('continue again', 'second'),
+    ]);
+    expect(JSON.stringify(requestAt(1).contents)).toContain(notice);
+    expect(JSON.stringify(chat.getHistory())).not.toContain(notice);
+    expect(JSON.stringify(requestAt(2).contents)).not.toContain(notice);
+  });
+
+  it('projects live REPL names only after committed main-chat compaction', async () => {
+    chat.enableCodeModeSessionOwnership();
+    const repl = new CodeModeSession();
+    const mark = vi.spyOn(repl, 'markCompacted');
+    vi.spyOn(repl, 'getCompactedBindingNames').mockImplementation(() =>
+      mark.mock.calls.length ? 'files, parseResult' : '',
+    );
+    mockConfig.getCodeModeSession = () => repl;
+    const notice =
+      'JavaScript REPL bindings still available after compaction: files, parseResult';
+    mockStreamsOnce(
+      textStream('before'),
+      textStream('background'),
+      textStream('fork'),
+      textStream('after'),
+    );
+    mockCompressOnce(
+      noop(),
+      compressed(100_000, 30_000),
+      compressed(100_000, 30_000),
+      compressed(100_000, 30_000),
+    );
+    await sendSessionCollect('before compression', 'before');
+    await sendCollect('background', 'background');
+    expect(mark).toHaveBeenCalledOnce();
+    chat.isForkedChat = true;
+    await sendSessionCollect('fork', 'fork');
+    chat.isForkedChat = false;
+    expect(mark).toHaveBeenCalledOnce();
+    await sendSessionCollect('continue', 'after');
+    expect(mark).toHaveBeenCalledTimes(2);
+    for (const index of [0, 1, 2]) {
+      expect(JSON.stringify(requestAt(index).contents)).not.toContain(notice);
+    }
+    expect(JSON.stringify(requestAt(3).contents)).toContain(notice);
+    expect(JSON.stringify(chat.getHistory())).not.toContain(notice);
+  });
+
+  it('adds the binding list to the retry after reactive compaction', async () => {
+    chat.enableCodeModeSessionOwnership();
+    const repl = new CodeModeSession();
+    mockConfig.getCodeModeSession = () => repl;
+    const mark = vi.spyOn(repl, 'markCompacted');
+    vi.spyOn(repl, 'getCompactedBindingNames').mockImplementation(() =>
+      mark.mock.calls.length ? 'retainedResult' : '',
+    );
+    mockCompressOnce(noop(), compressed(135_000, 30_000));
+    streamMock()
+      .mockRejectedValueOnce(tooLong())
+      .mockResolvedValueOnce(textStream('after recovery'));
+    await sendSessionCollect('continue', 'overflow');
+    expect(mark).toHaveBeenCalledOnce();
+    expect(JSON.stringify(requestAt(0).contents)).not.toContain(
+      'retainedResult',
+    );
+    expect(JSON.stringify(requestAt(1).contents)).toContain('retainedResult');
+    expect(JSON.stringify(chat.getHistory())).not.toContain('retainedResult');
+  });
+
   describe('history-rewrite loaded-skill tracking', () => {
     // Destructive rewrites (compaction, truncation, orphan stripping) clear
     // the SkillTool's loaded-skill tracking so an evicted body never stays
@@ -1160,7 +1288,7 @@ describe('LlmChat', async () => {
         undefined,
         {
           onPreparedRequest: async (request) => {
-            saved = request;
+            saved = structuredClone(request);
           },
         },
       );
@@ -1351,7 +1479,7 @@ describe('LlmChat', async () => {
             undefined,
             {
               onPreparedRequest: async (request) => {
-                prepared.push(request);
+                prepared.push(structuredClone(request));
               },
             },
           ),
@@ -1441,7 +1569,7 @@ describe('LlmChat', async () => {
         {
           onModelRequestDispatched: dispatched,
           onPreparedRequest: async (prepared) => {
-            saved = prepared;
+            saved = structuredClone(prepared);
             entered();
             await gate;
           },
@@ -1465,69 +1593,36 @@ describe('LlmChat', async () => {
       );
     });
 
-    it('avoids snapshot copies above the capture budget while sending live', async () => {
+    it('lends the live conversation without copying or serializing it', async () => {
       streamMock().mockResolvedValue(
         streamOf(stopResponse([{ text: 'done' }])),
       );
-      let copiedDuringCapture = -1;
       const clone = vi.spyOn(globalThis, 'structuredClone');
-      const callback: LlmPreparedRequestCallback = async (prepared) => {
-        copiedDuringCapture = clone.mock.calls.length;
-        expect(JSON.stringify(prepared).length).toBeGreaterThan(64 * 1024);
-      };
-      callback.maxSnapshotBytes = 64 * 1024;
+      const stringify = vi.spyOn(JSON, 'stringify');
+      const isPrepared = ([value]: unknown[]) =>
+        !!value && typeof value === 'object' && 'providerPin' in value;
+      let copied = -1;
+      let serialized = -1;
+      let lent: Content[] | undefined;
       const response = await chat.sendMessageStream(
         'test-model',
-        { message: 'x'.repeat(100_000) },
-        'large-prompt',
+        { message: 'original' },
+        'prompt',
         undefined,
-        { onPreparedRequest: callback },
-      );
-      clone.mockClear();
-      await drain(response);
-      expect(copiedDuringCapture).toBe(0);
-      expect(streamMock()).toHaveBeenCalledOnce();
-    });
-
-    it.each([0, 64 * 1024])(
-      'copies the prepared conversation only with a positive snapshot budget (%s)',
-      async (maxSnapshotBytes) => {
-        streamMock().mockResolvedValue(
-          streamOf(stopResponse([{ text: 'done' }])),
-        );
-        const clone = vi.spyOn(globalThis, 'structuredClone');
-        const stringify = vi.spyOn(JSON, 'stringify');
-        let copiedDuringCapture = -1;
-        let serializedDuringCapture = -1;
-        const callback = Object.assign(
-          async () => {
-            copiedDuringCapture = clone.mock.calls.length;
-            serializedDuringCapture = stringify.mock.calls.filter(
-              ([value]) =>
-                value &&
-                typeof value === 'object' &&
-                'providerPin' in value &&
-                'request' in value &&
-                'history' in value,
-            ).length;
+        {
+          onPreparedRequest: async (prepared) => {
+            copied = clone.mock.calls.filter(isPrepared).length;
+            serialized = stringify.mock.calls.filter(isPrepared).length;
+            lent = prepared.request.contents;
           },
-          { maxSnapshotBytes },
-        );
-        const response = await chat.sendMessageStream(
-          'test-model',
-          { message: 'observation only' },
-          'prompt',
-          undefined,
-          { onPreparedRequest: callback },
-        );
-        clone.mockClear();
-        stringify.mockClear();
-        await drain(response);
-        expect(copiedDuringCapture).toBe(maxSnapshotBytes > 0 ? 1 : 0);
-        expect(serializedDuringCapture).toBe(maxSnapshotBytes > 0 ? 1 : 0);
-        expect(streamMock()).toHaveBeenCalledOnce();
-      },
-    );
+        },
+      );
+      await drain(response);
+      expect(copied).toBe(0);
+      expect(serialized).toBe(0);
+      expect(streamMock()).toHaveBeenCalledOnce();
+      expect(streamMock().mock.calls[0][0].contents).toBe(lent);
+    });
 
     it('does not send, retry or fall back after a failed durability barrier', async () => {
       const dispatched = vi.fn();
@@ -1633,19 +1728,21 @@ describe('LlmChat', async () => {
       streamMock().mockResolvedValue(
         streamOf(stopResponse([{ text: 'recovered' }])),
       );
-      const prepared = vi.fn();
+      let prepared: LlmPreparedRequest | undefined;
       await drain(
         await chat.sendPreparedMessageStream(
           saved,
           'original-prompt',
           new AbortController().signal,
-          prepared,
+          async (request) => {
+            prepared = structuredClone(request);
+          },
         ),
       );
       expect(chat['generationConfig']).toBe(originalConfig);
       expect(compression).not.toHaveBeenCalled();
       expect(streamMock().mock.calls[0][0]).toMatchObject(saved.request);
-      expect(prepared.mock.calls[0][0]).toMatchObject(saved);
+      expect(prepared).toMatchObject(saved);
       expect(
         chat.getHistory().filter((item) => item.role === 'user'),
       ).toHaveLength(1);
@@ -1814,7 +1911,7 @@ describe('LlmChat', async () => {
             undefined,
             {
               onPreparedRequest: async (prepared) => {
-                saved = prepared;
+                saved = structuredClone(prepared);
               },
             },
           ),
@@ -3706,8 +3803,17 @@ describe('LlmChat', async () => {
       expect(recordMemoryCatalogSnapshot).toHaveBeenCalledOnce();
     });
 
-    it('sends only the current catalog in a recovery request after a catalog change', () => {
-      let catalog = 'STALE_CATALOG';
+    it('sends only the current catalog in a recovery request after a catalog change', async () => {
+      const { buildAutoMemoryIndexContext } = await import(
+        '../memory/prompt.js'
+      );
+      let catalog = buildAutoMemoryIndexContext(
+        '/project',
+        [
+          '- [Topic](topic.md) — STALE_CATALOG',
+          ...Array.from({ length: 20 }, (_, i) => `- [Note](${i}.md)`),
+        ].join('\n'),
+      );
       mockConfig.getAutoMemoryContext = () => catalog;
       const recovery = userText('continue the truncated answer');
       const target = newChat({
@@ -3717,7 +3823,10 @@ describe('LlmChat', async () => {
           recovery,
         ],
       });
-      catalog = 'FRESH_CATALOG';
+      catalog = catalog.replace('STALE_CATALOG', 'FRESH_CATALOG');
+      expect(
+        getAutoMemorySnapshot(target.getHistory(), catalog)?.text,
+      ).toContain('update v1');
       const request = (
         target as unknown as {
           getRequestHistoryForRoute: (
@@ -3731,6 +3840,9 @@ describe('LlmChat', async () => {
       expect(sent).not.toContain('STALE_CATALOG');
       expect(sent.split('FRESH_CATALOG')).toHaveLength(2);
       expect(JSON.stringify(target.getHistory())).toContain('STALE_CATALOG');
+      expect(
+        getAutoMemorySnapshot(target.getHistory(), catalog)?.text,
+      ).toContain('update v1');
     });
 
     it('keeps transient recovery snapshots request-only until a durable request', async () => {
@@ -5454,7 +5566,7 @@ describe('LlmChat', async () => {
         undefined,
         {
           onPreparedRequest: async (prepared) => {
-            snapshots.push(prepared.request.contents);
+            snapshots.push(structuredClone(prepared.request.contents));
           },
         },
       );
@@ -5713,6 +5825,29 @@ describe('LlmChat', async () => {
       // the overflow handler bumps the counter by 1, so only repeated reactive
       // failures latch the breaker, not one transient error (R1.2).
       expect(compressSpy.mock.calls[2][1].consecutiveFailures).toBe(1);
+    });
+
+    it('logs the allowlisted API error detail on a failed reactive compression', async () => {
+      const overflow = tooLong();
+      const failure = failed(
+        CompressionStatus.COMPRESSION_FAILED_API_ERROR,
+        135_000,
+      );
+      mockCompressOnce(noop(), {
+        ...failure,
+        info: { ...failure.info, apiErrorDetail: 'HTTP 429 (rate-limit)' },
+      });
+      streamMock().mockRejectedValue(overflow);
+      mockDebugLoggerWarn.mockClear();
+
+      const stream = await send('latest', 'prompt-id-reactive-detail-log');
+      await expect(drain(stream)).rejects.toThrow(overflow);
+
+      expect(mockDebugLoggerWarn).toHaveBeenCalledWith(
+        expect.stringContaining(
+          `Reactive compression did not recover context overflow: status=${CompressionStatus.COMPRESSION_FAILED_API_ERROR} (HTTP 429 (rate-limit)).`,
+        ),
+      );
     });
 
     it('releases the send-lock when reactive compression throws', async () => {
@@ -6206,6 +6341,23 @@ describe('LlmChat', async () => {
       ]);
     });
 
+    it('budgets the pending REPL list before committing a hard-rescue compaction', async () => {
+      chat.enableCodeModeSessionOwnership();
+      const repl = new CodeModeSession();
+      mockConfig.getCodeModeSession = () => repl;
+      const mark = vi.spyOn(repl, 'markCompacted');
+      vi.spyOn(repl, 'getCompactedBindingNames').mockImplementation(
+        (pending) => (pending ? 'x'.repeat(4000) : ''),
+      );
+      chat.setLastPromptTokenCount(177_000);
+      mockCompressOnce(compressed(177_000, 176_800));
+      await expect(
+        sendSessionCollect('continue', 'repl-hard-rescue'),
+      ).rejects.toThrow(/compression status: COMPRESSED/i);
+      expect(mark).not.toHaveBeenCalled();
+      expectStreamCalls(0);
+    });
+
     it('records only the synthetic prefix after hard rescue preserves an operation', async () => {
       const { target, recordChatCompression } = recordingChat();
       const retained = modelText('latest original response');
@@ -6249,15 +6401,20 @@ describe('LlmChat', async () => {
       chat.setHistory(oversizedHistory());
       expect(chat.getLastPromptTokenCount()).toBe(0);
 
-      const compressSpy = mockCompressOnce(
-        failed(CompressionStatus.COMPRESSION_FAILED_EMPTY_SUMMARY, 180_000),
+      const failure = failed(
+        CompressionStatus.COMPRESSION_FAILED_API_ERROR,
+        180_000,
       );
+      const compressSpy = mockCompressOnce({
+        ...failure,
+        info: { ...failure.info, apiErrorDetail: 'HTTP 429 (rate-limit)' },
+      });
       streamMock().mockRejectedValue(new Error('Invalid string length'));
 
       await expect(
         send('continue', 'prompt-id-oversized-resume-guard'),
       ).rejects.toThrow(
-        /compression status: COMPRESSION_FAILED_EMPTY_SUMMARY/i,
+        /compression status: COMPRESSION_FAILED_API_ERROR \(HTTP 429 \(rate-limit\)\)/i,
       );
 
       expect(compressSpy).toHaveBeenCalledTimes(1);
@@ -7121,7 +7278,9 @@ describe('LlmChat', async () => {
         const snapshotTokens = estimateContentTokens([
           content('user', snapshot),
         ]);
-        expect(snapshotTokens).toBeGreaterThan(10000);
+        // The snapshot is budgeted per request, so this only pins that it is
+        // large enough for the accounting below not to be vacuous.
+        expect(snapshotTokens).toBeGreaterThan(1000);
         await run('Reseed catalog.');
         expect(
           getAutoMemorySnapshot(target.getHistory(), catalog),
@@ -8900,7 +9059,7 @@ describe('LlmChat', async () => {
             {
               onModelRequestDispatched: handoffs,
               onPreparedRequest: async (prepared) => {
-                saved.push(prepared);
+                saved.push(structuredClone(prepared));
               },
             },
           ),
@@ -18831,6 +18990,30 @@ describe('LlmChat', async () => {
 
       expect(info.compressionStatus).toBe(CompressionStatus.COMPRESSED);
       expect(fastChat.getLastPromptTokenCount('gemini-pro@test0001')).toBe(0);
+    });
+
+    it('replaces the count after a compaction that reports zero (#9506)', async () => {
+      chat.setLastPromptTokenCount(691_000, false);
+      mockCompressOnce(compressed(691_000, 0));
+
+      await chat.tryCompress('prompt-compression-zero-count', true);
+
+      // The old count sized the history the compaction just rewrote.
+      expect(chat.getLastPromptTokenCount()).toBe(0);
+    });
+
+    it('drops the oldest retained route once eight are retained (#9506)', () => {
+      for (let route = 0; route < 9; route += 1) {
+        switchRoute(`route-${route}@test`);
+        chat.getLastPromptTokenCount(); // retains the previous route's counts
+        chat.setLastPromptTokenCount(1_000 + route, false);
+      }
+      // Leaving route-8 retains a ninth route, which evicts route-0.
+      switchRoute('route-9@test');
+      chat.getLastPromptTokenCount();
+
+      expect(chat.getLastPromptTokenCount('route-1@test')).toBe(1_001);
+      expect(chat.getLastPromptTokenCount('route-0@test')).toBe(0);
     });
 
     it('does not anchor an exact route output clamp on the active route count', async () => {

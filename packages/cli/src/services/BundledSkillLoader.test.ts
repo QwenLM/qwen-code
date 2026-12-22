@@ -11,11 +11,12 @@ import { mkdtempSync, rmSync, readFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CommandKind, type CommandContext } from '../ui/commands/types.js';
+import type { Config, SkillConfig } from '@qwen-code/qwen-code-core';
+import { buildSkillLlmContent } from '@qwen-code/qwen-code-core/tools/skill-utils.js';
 import {
-  buildSkillLlmContent,
-  type Config,
-  type SkillConfig,
-} from '@qwen-code/qwen-code-core';
+  materializeBundledSkillFromManifest,
+  type BundledSkillManifestEntry,
+} from '@qwen-code/qwen-code-core/skills/bundled-skills-manifest.js';
 
 function makeSkill(overrides: Partial<SkillConfig> = {}): SkillConfig {
   return {
@@ -119,6 +120,19 @@ describe('BundledSkillLoader', () => {
     const loader = new BundledSkillLoader(null);
     const commands = await loader.loadCommands(signal);
     expect(commands).toEqual([]);
+  });
+
+  it('omits skill body from SlashCommand.skillDetail metadata', async () => {
+    mockSkillManager.listSkills.mockResolvedValue([makeSkill()]);
+    const [command] = await new BundledSkillLoader(mockConfig).loadCommands(
+      signal,
+    );
+    expect(command.skillDetail).toEqual({
+      name: 'review',
+      description: 'Review code changes',
+      level: 'bundled',
+    });
+    expect(command.skillDetail).not.toHaveProperty('body');
   });
 
   it('should return empty array when SkillManager is not available', async () => {
@@ -729,6 +743,51 @@ describe('BundledSkillLoader', () => {
           content: `Skill "${skill.name}" is disabled.`,
         }),
       );
+    });
+
+    it('reports a damaged lazy bundled skill before applying any side effects', async () => {
+      const tempDir = mkdtempSync(join(tmpdir(), 'damaged-bundled-skill-'));
+      try {
+        const skill = materializeBundledSkillFromManifest(
+          {
+            dirName: 'damaged-review',
+            relativeFilePath: 'damaged-review/SKILL.md',
+            name: 'damaged-review',
+            description: 'Damaged review',
+            allowedTools: ['Edit'],
+            hooks: {
+              PreToolUse: [
+                {
+                  matcher: 'Shell',
+                  hooks: [{ type: 'command', command: './gate.sh' }],
+                },
+              ],
+            } as unknown as BundledSkillManifestEntry['hooks'],
+          },
+          tempDir,
+        );
+        mockSkillManager.listSkills.mockResolvedValue([skill]);
+        const loader = new BundledSkillLoader(mockConfig);
+        const commands = await loader.loadCommands(signal);
+
+        const result = await commands[0].action?.({} as CommandContext, '');
+
+        expect(result).toEqual(
+          expect.objectContaining({
+            type: 'message',
+            messageType: 'error',
+            content: expect.stringContaining(
+              'Skill "damaged-review" could not be loaded:',
+            ),
+          }),
+        );
+        expect(mockAddSessionAllowRule).not.toHaveBeenCalled();
+        expect(mockAddSessionHook).not.toHaveBeenCalled();
+        expect(mockConfig.enableReviewWorkflow).not.toHaveBeenCalled();
+        expect(mockConfig.enableAutofixPrTool).not.toHaveBeenCalled();
+      } finally {
+        rmSync(tempDir, { recursive: true, force: true });
+      }
     });
   });
 });
