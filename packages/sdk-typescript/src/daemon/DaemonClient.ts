@@ -1479,25 +1479,28 @@ export class DaemonClient {
     );
   }
 
-  /** @internal Native streaming responses bypass ACP translation. */
+  /** @internal Native streaming and multipart requests bypass ACP translation. */
   workspaceSessionRequest<T>(
     selector: string,
     path: string,
-    signal: AbortSignal | undefined,
+    opts: {
+      headers: Record<string, string>;
+      body?: FormData;
+      signal?: AbortSignal;
+    },
     consume: (response: Response) => Promise<T>,
   ): Promise<T> {
+    const method = opts.body === undefined ? 'GET' : 'POST';
     return this.fetchWithTimeout(
       `${this.baseUrl}/workspaces/${selector}${path}`,
-      {
-        method: 'GET',
-        headers: this.headers({ Accept: 'application/zip' }),
-        signal,
-      },
+      { ...opts, method, headers: this.headers(opts.headers) },
       async (response) => {
         if (!response.ok) {
           throw await this.failOnError(
             response,
-            'GET /workspaces/:workspace/session/:id/bundle',
+            method === 'GET'
+              ? 'GET /workspaces/:workspace/session/:id/bundle'
+              : 'POST /workspaces/:workspace/session-imports',
           );
         }
         return consume(response);
