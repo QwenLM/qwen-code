@@ -4443,9 +4443,8 @@ describe('AgentTool', () => {
       expect(mockHookSystem.fireSubagentStartEvent).toHaveBeenCalledWith(
         expect.stringContaining('file-search-'),
         'file-search',
-        PermissionMode.AutoEdit,
-        // The composed foreground signal, not the caller's.
-        expect.any(AbortSignal),
+        PermissionMode.Auto,
+        // The composed foreground signal, not the caller's.        expect.any(AbortSignal),
       );
     });
 
@@ -4510,15 +4509,14 @@ describe('AgentTool', () => {
       '/test/transcript',
       'Task completed successfully',
       stopHookActive,
-      PermissionMode.AutoEdit,
+      PermissionMode.Auto,
       expect.any(AbortSignal),
     ];
 
     it('should call fireSubagentStopEvent after execution', async () => {
       await runFg();
       expect(mockHookSystem.fireSubagentStopEvent).toHaveBeenCalledWith(
-        ...stopArgs(false),
-      );
+        ...stopArgs(false),      );
     });
 
     it('reports a blocking Stop hook without rerunning a one-shot executor', async () => {
@@ -4546,8 +4544,7 @@ describe('AgentTool', () => {
       expect(mockHookSystem.fireSubagentStopEvent).toHaveBeenCalledTimes(2);
       expect(mockHookSystem.fireSubagentStopEvent).toHaveBeenNthCalledWith(
         2,
-        ...stopArgs(true),
-      );
+        ...stopArgs(true),      );
     });
 
     it('lets the subagent stop when the stop hook returns continue: false without a block', async () => {
@@ -5268,6 +5265,10 @@ describe('AgentTool', () => {
       'omits parent attribution and unknown usage for external agents (background=%s)',
       async (background) => {
         const writeMetaSpy = vi.spyOn(transcript, 'writeAgentMeta');
+        // Residency is exercised under an AUTO parent: a DEFAULT parent in a
+        // trusted folder now resolves the child to AUTO, which needs the
+        // child-only permission lease and therefore is not kept resident.
+        vi.mocked(config.getApprovalMode).mockReturnValue(AUTO);
         loadAs({ executor: { kind: 'acp', command: 'claude' } });
         const result = await externalTask(background);
         expect(textOf(result)).toContain(
@@ -5360,8 +5361,8 @@ describe('AgentTool', () => {
       ['codex', AUTO, 'yolo', YOLO],
       ['codex', AUTO, 'default', DEFAULT],
       ['codex', YOLO, 'default', YOLO],
-      ['acp', DEFAULT, undefined, AUTO_EDIT],
-      [undefined, DEFAULT, undefined, AUTO_EDIT],
+      ['acp', DEFAULT, undefined, AUTO],
+      [undefined, DEFAULT, undefined, AUTO],
     ] as const)(
       'resolves %s parent=%s override=%s to %s at the child runtime',
       async (kind, parentMode, approvalMode, expectedMode) => {
@@ -5671,6 +5672,10 @@ describe('AgentTool', () => {
     });
 
     it('keeps runtime resources while idle and cleans them when disposed', async () => {
+      // Residency is exercised under an AUTO parent: a DEFAULT parent in a
+      // trusted folder now resolves the child to AUTO, which needs the
+      // child-only permission lease and therefore is not kept resident.
+      vi.mocked(config.getApprovalMode).mockReturnValue(AUTO);
       await launch();
       const agentId = registeredAgentId();
       await untilCompleted();
@@ -5688,6 +5693,10 @@ describe('AgentTool', () => {
     });
 
     const continueResident = async () => {
+      // Residency is exercised under an AUTO parent: a DEFAULT parent in a
+      // trusted folder now resolves the child to AUTO, which needs the
+      // child-only permission lease and therefore is not kept resident.
+      vi.mocked(config.getApprovalMode).mockReturnValue(AUTO);
       await launch();
       await untilCompleted(1);
       const completed = resident();
@@ -5754,6 +5763,10 @@ describe('AgentTool', () => {
     });
 
     it('reports capacity before restarting a resident runtime', async () => {
+      // Residency is exercised under an AUTO parent: a DEFAULT parent in a
+      // trusted folder now resolves the child to AUTO, which needs the
+      // child-only permission lease and therefore is not kept resident.
+      vi.mocked(config.getApprovalMode).mockReturnValue(AUTO);
       await launch();
       await untilCompleted(1);
       mockRegistry.canStartBackgroundAgent.mockReturnValue(false);
@@ -6003,7 +6016,7 @@ describe('AgentTool', () => {
         ),
         'Monitor done',
         false,
-        PermissionMode.AutoEdit,
+        PermissionMode.Auto,
         undefined,
       );
       expect(mockAgent.execute).not.toHaveBeenCalled();
@@ -6103,7 +6116,7 @@ describe('AgentTool', () => {
           ),
           'Monitor done',
           false,
-          PermissionMode.AutoEdit,
+          PermissionMode.Auto,
           expect.any(AbortSignal),
         );
       });
@@ -6443,7 +6456,7 @@ describe('AgentTool', () => {
           agentType: 'file-search',
           description: 'Search files',
           persistedCliFlags: expect.objectContaining({
-            approvalMode: 'auto-edit',
+            approvalMode: 'auto',
             bare: false,
             sandbox: null,
             screenReader: false,
@@ -7196,8 +7209,9 @@ describe('resolveSubagentApprovalMode', () => {
     'should allow agent-declared mode to override plan parent': [
       [PLAN, 'auto-edit', true, P.AutoEdit],
     ],
-    'should default to auto-edit when parent is default and folder is trusted':
-      [[DEFAULT, undefined, true, P.AutoEdit]],
+    'should default to auto when parent is default and folder is trusted': [
+      [DEFAULT, undefined, true, P.Auto],
+    ],
     'should default to parent mode when parent is default and folder is untrusted':
       [[DEFAULT, undefined, false, P.Default]],
     // `bubble` needs confirmation like `default`, so it is Default in any

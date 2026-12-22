@@ -2521,6 +2521,7 @@ describe('Session', () => {
           ),
           completion: 'sent',
           name: expect.stringMatching(/^Review PRs · \d{2}-\d{2} \d{2}:\d{2}$/),
+          approvalMode: 'auto',
           sourceType: 'default',
           sourceId: 'scheduled_task_run:task-1',
           model: 'qwen-max(openai)',
@@ -2591,6 +2592,123 @@ describe('Session', () => {
       );
     });
   });
+
+  it.each([
+    {
+      name: 'no pin',
+      settingsApprovalMode: undefined,
+      effectiveMode: ApprovalMode.DEFAULT,
+      restricted: false,
+      revision: 0,
+      expected: 'auto',
+    },
+    {
+      name: 'plan pin',
+      settingsApprovalMode: 'plan',
+      effectiveMode: ApprovalMode.PLAN,
+      restricted: false,
+      revision: 0,
+      expected: 'plan',
+    },
+    {
+      name: 'default pin',
+      settingsApprovalMode: 'default',
+      effectiveMode: ApprovalMode.DEFAULT,
+      restricted: false,
+      revision: 0,
+      expected: 'default',
+    },
+    {
+      name: 'plan pin despite live yolo',
+      settingsApprovalMode: 'plan',
+      effectiveMode: ApprovalMode.YOLO,
+      restricted: false,
+      revision: 1,
+      expected: 'plan',
+    },
+    {
+      name: 'explicit set_mode default',
+      settingsApprovalMode: undefined,
+      effectiveMode: ApprovalMode.DEFAULT,
+      restricted: false,
+      revision: 1,
+      expected: 'default',
+    },
+    {
+      name: 'restricted',
+      settingsApprovalMode: 'plan',
+      effectiveMode: ApprovalMode.DEFAULT,
+      restricted: true,
+      revision: 0,
+      expected: 'default',
+    },
+  ])(
+    'dispatches a per-run scheduled task with $name → $expected',
+    async ({
+      settingsApprovalMode,
+      effectiveMode,
+      restricted,
+      revision,
+      expected,
+    }) => {
+      const annotateRunSession = vi.fn().mockResolvedValue(undefined);
+      const scheduler = {
+        hasPendingWork: true,
+        enableDurable: vi.fn().mockResolvedValue(undefined),
+        start: vi.fn(
+          (
+            callback: (job: {
+              id: string;
+              prompt: string;
+              cronExpr: string;
+              lastFiredAt: number;
+              sessionMode: 'per_run';
+            }) => void,
+          ) => {
+            callback({
+              id: 'task-1',
+              prompt: 'review the next PR',
+              cronExpr: '0 * * * *',
+              lastFiredAt: 123,
+              sessionMode: 'per_run',
+            });
+          },
+        ),
+        stop: vi.fn(),
+        annotateRunSession,
+        getExitSummary: vi.fn().mockReturnValue(undefined),
+      };
+      mockConfig.isCronEnabled = vi.fn().mockReturnValue(true);
+      mockConfig.getCronScheduler = vi.fn().mockReturnValue(scheduler);
+      mockConfig.getApprovalMode = vi.fn().mockReturnValue(effectiveMode);
+      mockConfig.getApprovalModeRevision = vi.fn().mockReturnValue(revision);
+      mockConfig.isSafeMode = vi.fn().mockReturnValue(restricted);
+      mockConfig.getBareMode = vi.fn().mockReturnValue(false);
+      if (settingsApprovalMode !== undefined) {
+        Object.assign(mockSettings.merged, {
+          tools: { approvalMode: settingsApprovalMode },
+        });
+      } else {
+        // Ensure a prior case's pin does not leak into a later no-pin case.
+        Object.assign(mockSettings.merged, { tools: {} });
+      }
+      vi.mocked(mockClient.extMethod).mockResolvedValueOnce({
+        sessionId: 'child-session',
+      });
+
+      session.startCronScheduler();
+
+      await vi.waitFor(() => {
+        expect(mockClient.extMethod).toHaveBeenCalledWith(
+          SERVE_CONTROL_EXT_METHODS.createSubSession,
+          expect.objectContaining({
+            approvalMode: expected,
+            callerSessionId: 'test-session-id',
+          }),
+        );
+      });
+    },
+  );
 
   it('runs a per-run scheduled task in the task session when the daemon cannot create a fresh one', async () => {
     const recordOrder: string[] = [];

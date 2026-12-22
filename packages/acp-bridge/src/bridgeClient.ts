@@ -20,7 +20,10 @@ import type {
   WriteTextFileResponse,
 } from '@agentclientprotocol/sdk';
 import { RequestError } from '@agentclientprotocol/sdk';
-import { APPROVAL_MODES } from '@qwen-code/qwen-code-core/config/approval-mode.js';
+import {
+  APPROVAL_MODES,
+  type ApprovalMode,
+} from '@qwen-code/qwen-code-core/config/approval-mode.js';
 import { MAX_CRON_GATE_CHARS } from '@qwen-code/qwen-code-core/services/cron-gate.js';
 import {
   isValidCronTaskRoutingId,
@@ -2824,6 +2827,7 @@ export class BridgeClient implements Client {
     }
     const model = params['model'];
     const groupId = params['groupId'];
+    const approvalMode = params['approvalMode'];
     if (model !== undefined && !isValidCronTaskRoutingId(model)) {
       throw RequestError.invalidParams(
         undefined,
@@ -2921,6 +2925,16 @@ export class BridgeClient implements Client {
         `\`dependsOnSessionIds\` plus \`baseSessionId\` exceeds the ${MAX_SUB_SESSION_DEPENDENCIES}-dependency limit after deduplication`,
       );
     }
+    if (
+      approvalMode !== undefined &&
+      (typeof approvalMode !== 'string' ||
+        !KNOWN_APPROVAL_MODES.has(approvalMode))
+    ) {
+      throw RequestError.invalidParams(
+        undefined,
+        '`approvalMode` must be a known approval mode when provided',
+      );
+    }
     const result = await this.onCreateSubSession({
       prompt,
       ...(isolation === 'worktree' ? { isolation } : {}),
@@ -2930,6 +2944,9 @@ export class BridgeClient implements Client {
       completion,
       ...(typeof model === 'string' ? { model } : {}),
       ...(typeof groupId === 'string' ? { groupId } : {}),
+      ...(typeof approvalMode === 'string'
+        ? { approvalMode: approvalMode as ApprovalMode }
+        : {}),
       ...(typeof name === 'string' && name.length > 0 ? { name } : {}),
       ...(typeof workspace === 'string' &&
       typeof workspaceGeneration === 'string'

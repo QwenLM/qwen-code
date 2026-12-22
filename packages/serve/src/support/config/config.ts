@@ -1595,6 +1595,12 @@ export async function loadCliConfig(
     // maximally restrictive, so they keep manual approval rather than the
     // AUTO default that normal sessions now get.
     approvalMode = ApprovalMode.DEFAULT;
+  } else if (isAcpMode) {
+    // ACP hosts a client that answers `session/request_permission`. AUTO
+    // auto-approves in-workspace writes (and read-only shell) with no
+    // round-trip, which looks like YOLO to the client. Default to ask so
+    // restrictive ACP sessions actually emit permission requests.
+    approvalMode = ApprovalMode.DEFAULT;
   } else {
     approvalMode = ApprovalMode.AUTO;
   }
