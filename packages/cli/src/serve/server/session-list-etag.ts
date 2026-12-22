@@ -37,6 +37,7 @@ import {
   type UnwatchedTrackedSidecar,
 } from './persisted-session-list-unwatched-revalidation.js';
 import {
+  clearLiveFingerprintCache,
   computeLiveFingerprint,
   hashLiveSessions,
 } from './session-list-live-fingerprint.js';
@@ -170,6 +171,7 @@ export function clearSessionListEtagCache(): void {
   fastEtagEntries.clear();
   directoryResolutionCache.clear();
   clearWorktreeStatCache();
+  clearLiveFingerprintCache();
 }
 
 export { matchesIfNoneMatch };

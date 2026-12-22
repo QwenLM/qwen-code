@@ -285,7 +285,7 @@ function rowLabel(
       );
     }
     case 'monitor':
-      return `[monitor] ${task.description}`;
+      return `[${task.source ? 'mcp events' : 'monitor'}] ${task.description}`;
     case 'workflow':
       return workflowOnly ? task.label : `[workflow] ${task.label}`;
   }
@@ -1246,7 +1246,7 @@ function detailTitle(
       );
     }
     case 'monitor':
-      return `${t('tasks.kind.monitor')} › ${task.description}`;
+      return `${t(task.source ? 'tasks.kind.mcpEvents' : 'tasks.kind.monitor')} › ${task.description}`;
     case 'workflow':
       return `${t('tasks.kind.workflow')} › ${task.label}`;
   }

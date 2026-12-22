@@ -501,6 +501,7 @@ describe('daemon-managed helpers', () => {
       expect(args[flagAt + 1]).toBe(hostile);
       expect(args.filter((arg) => arg === hostile)).toHaveLength(1);
       expect(plan.notices?.join('\n')).toContain('--allow-origin');
+      expect(plan.notices?.join('\n')).toContain('--channel');
     });
   });
 

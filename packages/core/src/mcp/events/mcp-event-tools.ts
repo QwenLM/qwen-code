@@ -334,7 +334,14 @@ class SubscribeMcpEventInvocation extends BaseToolInvocation<
       throw new StructuredToolError(blocker, ToolErrorType.EXECUTION_DENIED);
     }
     const { server, event, description } = this.params;
-    const connectionId = eventsClients(this.config).get(server)?.connectionId;
+    const connection = eventsClients(this.config).get(server);
+    if (!connection?.client.supported) {
+      throw new StructuredToolError(
+        `MCP server "${server}" does not offer events on its current connection.`,
+        ToolErrorType.EXECUTION_FAILED,
+      );
+    }
+    const { connectionId } = connection;
     return {
       type: 'info',
       title: 'Subscribe to MCP events?',

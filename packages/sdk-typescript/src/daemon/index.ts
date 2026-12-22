@@ -5,6 +5,8 @@
  */
 
 export type { DaemonAutofixPrWatch } from './autofix-pr-watch.js';
+export { previewSessionBundle } from './session-portability/session-bundle.js';
+export type * from './session-portability/types.js';
 export {
   SESSION_SUPERVISOR_CATEGORIES,
   SESSION_SUPERVISOR_LIMIT,
