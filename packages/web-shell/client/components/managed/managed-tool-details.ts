@@ -4,19 +4,35 @@ import type {
 } from '../messages/tools/ToolDetailsContext';
 import type { ManagedAgentProvider } from './managed-agent-provider';
 
+export interface ManagedToolDetailsTarget {
+  readonly sessionId: string;
+  readonly itemId: string;
+}
+
 export function managedToolDetailsLoader(
   reader: NonNullable<ManagedAgentProvider['toolDetails']>,
   sessionId: string,
   clientId: string,
   truncatedLabel: string,
-  options?: { stripTurnPrefix?: boolean },
+  options?: {
+    stripTurnPrefix?: boolean;
+    resolveTarget?: (callId: string) => ManagedToolDetailsTarget | undefined;
+  },
 ): ToolDetailsLoader {
   const stripTurnPrefix = options?.stripTurnPrefix ?? true;
+  const resolveTarget = options?.resolveTarget;
   return async (callId, signal) => {
-    const itemId = stripTurnPrefix
-      ? callId.slice(callId.lastIndexOf(':') + 1)
-      : callId;
-    const detail = await reader.get(sessionId, itemId, { clientId, signal });
+    const target = resolveTarget?.(callId);
+    const targetSessionId = target ? target.sessionId : sessionId;
+    const itemId = target
+      ? target.itemId
+      : stripTurnPrefix
+        ? callId.slice(callId.lastIndexOf(':') + 1)
+        : callId;
+    const detail = await reader.get(targetSessionId, itemId, {
+      clientId,
+      signal,
+    });
     const notes: ToolDetailsNote[] = [];
     if (detail.inputStatus === 'too_large') notes.push('input_too_large');
     if (detail.resultStatus === 'unavailable') notes.push('result_unavailable');

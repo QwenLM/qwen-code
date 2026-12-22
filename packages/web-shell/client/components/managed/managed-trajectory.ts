@@ -41,6 +41,15 @@ import type {
   ManagedDiagnosticStats,
   ManagedDiagnosticTurnTimingItem,
 } from './managed-agent-provider';
+import type { ManagedToolDetailsTarget } from './managed-tool-details';
+import {
+  childScopedCallId,
+  childScopedItemId,
+  childScopedSegmentId,
+  projectManagedSubagents,
+  type ChildEventProjectionContext,
+  type ManagedSubagentLink,
+} from './managed-trajectory-subagents';
 import {
   planManagedRequestTimingInsertions,
   readManagedTrajectoryStats,
@@ -110,8 +119,19 @@ export interface ManagedTrajectoryOptions {
    * failure degrades silently to P0 coarse phases.
    */
   turnTimings?: boolean;
+  /**
+   * Project direct child sessions (`child_agent` / `workflow`) linked via tool
+   * activity `taskId` underneath their spawning tool calls at depth 1. Defaults
+   * to true when `toolTiming` is active; pages with no candidate `taskId` make
+   * zero extra requests.
+   */
+  subagents?: boolean;
   /** Invoked with the latest stats envelope read alongside a transcript page. */
   onStatsRead?: (stats: ManagedDiagnosticStats | undefined) => void;
+  /** Invoked with scoped child tool targets so on-demand tool-details loads hit the child session. */
+  onChildToolTargets?: (
+    targets: ReadonlyMap<string, ManagedToolDetailsTarget>,
+  ) => void;
 }
 
 export interface ManagedTrajectoryBootstrap {
@@ -183,23 +203,56 @@ function attachmentLabel(block: Record<string, unknown>): string | undefined {
   return '[file]';
 }
 
+function childTranscriptIdentity(
+  data: Record<string, unknown>,
+  childSessionId: string,
+  includePartSegment: boolean,
+): {
+  readonly identity?: Record<string, unknown>;
+  readonly scopedItemId?: string;
+  readonly rawItemId?: string;
+} {
+  const rawItemId = data['itemId'];
+  if (typeof rawItemId !== 'string' || rawItemId.length === 0) return {};
+  const scopedItemId = childScopedItemId(childSessionId, rawItemId);
+  const partId = includePartSegment ? data['contentPartId'] : undefined;
+  const segment =
+    typeof partId === 'string' && partId.length > 0
+      ? childScopedSegmentId(childSessionId, rawItemId, partId)
+      : scopedItemId;
+  return {
+    scopedItemId,
+    rawItemId,
+    identity: {
+      'qwen.session.recordId': scopedItemId,
+      qwenTranscript: { segmentId: segment, sourceRecordIds: [scopedItemId] },
+    },
+  };
+}
+
 function textFrames(
   kind: 'agent_message_chunk' | 'agent_thought_chunk',
   event: ManagedAgentSessionEvent,
+  child?: ChildEventProjectionContext,
 ): DaemonEvent[] {
   const data = isRecord(event.data) ? event.data : {};
   const text = data['text'];
   if (typeof text !== 'string' || text.length === 0) return [];
-  const identity = transcriptIdentity(data);
+  const identity = child
+    ? childTranscriptIdentity(data, child.childSessionId, true).identity
+    : transcriptIdentity(data);
+  const meta = child
+    ? { ...(identity ?? {}), parentToolCallId: child.parentCallId }
+    : identity;
   return [
     sessionUpdateFrame(
-      event.sessionId,
+      child ? child.parentSessionId : event.sessionId,
       {
         sessionUpdate: kind,
         content: { type: 'text', text },
-        ...(identity ? { _meta: identity } : {}),
+        ...(meta ? { _meta: meta } : {}),
       },
-      event.id,
+      child ? undefined : event.id,
     ),
   ];
 }
@@ -218,12 +271,17 @@ function toolFrame(
   status: string,
   event: ManagedAgentSessionEvent,
   resolvedToolName?: string,
+  subagentType?: string,
+  child?: ChildEventProjectionContext,
 ): DaemonEvent[] {
   const data = isRecord(event.data) ? event.data : {};
   const rawToolCallId = data['toolCallId'];
-  const toolCallId =
+  const rawCallId =
     typeof rawToolCallId === 'string' ? rawToolCallId.trim() : '';
-  if (toolCallId.length === 0) return [];
+  if (rawCallId.length === 0) return [];
+  const toolCallId = child
+    ? childScopedCallId(child.childSessionId, rawCallId)
+    : rawCallId;
   const rawToolName = data['toolName'];
   const rawName = data['name'];
   const title = data['title'];
@@ -240,10 +298,27 @@ function toolFrame(
       : typeof rawToolName === 'string' && rawToolName.length > 0
         ? rawToolName
         : resolvedToolName;
-  const identity = transcriptIdentity(data);
+  let identity: Record<string, unknown> | undefined;
+  if (child) {
+    const scoped = childTranscriptIdentity(data, child.childSessionId, false);
+    identity = scoped.identity;
+    if (scoped.scopedItemId && scoped.rawItemId) {
+      child.onChildToolTarget(scoped.scopedItemId, {
+        sessionId: child.childSessionId,
+        itemId: scoped.rawItemId,
+      });
+    }
+  } else {
+    identity = transcriptIdentity(data);
+  }
+  const meta = child
+    ? { ...(identity ?? {}), parentToolCallId: child.parentCallId }
+    : subagentType
+      ? { ...(identity ?? {}), subagentType }
+      : identity;
   return [
     sessionUpdateFrame(
-      event.sessionId,
+      child ? child.parentSessionId : event.sessionId,
       {
         sessionUpdate: kind,
         toolCallId,
@@ -252,9 +327,9 @@ function toolFrame(
           ? { toolName }
           : {}),
         ...(typeof title === 'string' && title.length > 0 ? { title } : {}),
-        ...(identity ? { _meta: identity } : {}),
+        ...(meta ? { _meta: meta } : {}),
       },
-      event.id,
+      child ? undefined : event.id,
     ),
   ];
 }
@@ -341,6 +416,7 @@ function userShellFrames(event: ManagedAgentSessionEvent): DaemonEvent[] {
 
 function contextCompactedFrames(
   event: ManagedAgentSessionEvent,
+  child?: ChildEventProjectionContext,
 ): DaemonEvent[] {
   const data = isRecord(event.data) ? event.data : {};
   const payload = data['contextCompression'];
@@ -350,10 +426,12 @@ function contextCompactedFrames(
   const before = `${result.originalTokenCountIsEstimated ? '~' : ''}${result.originalTokenCount}`;
   const after = `${result.newTokenCountIsEstimated ? '~' : ''}${result.newTokenCount}`;
   const warning = result.warning ? `\n⚠️ ${result.warning}` : '';
-  const identity = transcriptIdentity(data);
+  const identity = child
+    ? childTranscriptIdentity(data, child.childSessionId, false).identity
+    : transcriptIdentity(data);
   return [
     sessionUpdateFrame(
-      event.sessionId,
+      child ? child.parentSessionId : event.sessionId,
       {
         sessionUpdate: 'agent_message_chunk',
         content: {
@@ -362,10 +440,11 @@ function contextCompactedFrames(
         },
         _meta: {
           ...(identity ?? {}),
+          ...(child ? { parentToolCallId: child.parentCallId } : {}),
           contextCompression: payload,
         },
       },
-      event.id,
+      child ? undefined : event.id,
     ),
   ];
 }
@@ -378,11 +457,11 @@ function contextCompactedFrames(
 function managedEventFrames(
   event: ManagedAgentSessionEvent,
   resolvedToolNames?: ReadonlyMap<string, string>,
+  subagentLabels?: ReadonlyMap<string, string>,
 ): DaemonEvent[] {
-  const resolvedToolName = (() => {
-    const id = callIdOf(event);
-    return id ? resolvedToolNames?.get(id) : undefined;
-  })();
+  const callId = callIdOf(event);
+  const resolvedToolName = callId ? resolvedToolNames?.get(callId) : undefined;
+  const subagentType = callId ? subagentLabels?.get(callId) : undefined;
   switch (event.type) {
     case 'accepted': {
       const data = isRecord(event.data) ? event.data : {};
@@ -431,13 +510,20 @@ function managedEventFrames(
     case 'assistant_thought':
       return textFrames('agent_thought_chunk', event);
     case 'tool_requested':
-      return toolFrame('tool_call', 'pending', event, resolvedToolName);
+      return toolFrame(
+        'tool_call',
+        'pending',
+        event,
+        resolvedToolName,
+        subagentType,
+      );
     case 'tool_started':
       return toolFrame(
         'tool_call_update',
         'in_progress',
         event,
         resolvedToolName,
+        subagentType,
       );
     case 'tool_completed':
       return toolFrame(
@@ -445,6 +531,54 @@ function managedEventFrames(
         terminalToolStatus(isRecord(event.data) ? event.data : {}),
         event,
         resolvedToolName,
+        subagentType,
+      );
+    default:
+      return [];
+  }
+}
+
+function projectChildManagedEvent(
+  event: ManagedAgentSessionEvent,
+  context: ChildEventProjectionContext,
+): DaemonEvent[] {
+  const callId = callIdOf(event);
+  const resolvedToolName = callId
+    ? context.resolvedToolNames.get(callId)
+    : undefined;
+  switch (event.type) {
+    case 'assistant_delta':
+      return textFrames('agent_message_chunk', event, context);
+    case 'assistant_thought':
+      return textFrames('agent_thought_chunk', event, context);
+    case 'context_compacted':
+      return contextCompactedFrames(event, context);
+    case 'tool_requested':
+      return toolFrame(
+        'tool_call',
+        'pending',
+        event,
+        resolvedToolName,
+        undefined,
+        context,
+      );
+    case 'tool_started':
+      return toolFrame(
+        'tool_call_update',
+        'in_progress',
+        event,
+        resolvedToolName,
+        undefined,
+        context,
+      );
+    case 'tool_completed':
+      return toolFrame(
+        'tool_call_update',
+        terminalToolStatus(isRecord(event.data) ? event.data : {}),
+        event,
+        resolvedToolName,
+        undefined,
+        context,
       );
     default:
       return [];
@@ -492,6 +626,7 @@ interface ToolPhaseExtra {
 interface ReadToolTimingsResult {
   timings: Map<string, ToolTiming>;
   extras: Map<string, ToolPhaseExtra>;
+  taskLinks: ManagedSubagentLink[];
 }
 
 function recordedTimestamp(value: unknown): number | undefined {
@@ -502,11 +637,12 @@ function recordedTimestamp(value: unknown): number | undefined {
 
 /**
  * Walk the activity projection newest-first within a bounded page budget,
- * collecting executor-measured durations, sanitized phase breakdowns, and
- * validated traceIds for the page's tool calls. The walk stops once every call
- * has been seen, measurable or not: a pending, denied or out-of-scope call
- * cannot acquire a measurement on an older page. Any read failure degrades to
- * the measurements found so far — the transcript page itself stays complete.
+ * collecting executor-measured durations, sanitized phase breakdowns,
+ * validated traceIds, and child-task links for the page's tool calls. The walk
+ * stops once every call has been seen, measurable or not: a pending, denied or
+ * out-of-scope call cannot acquire a measurement on an older page. Any read
+ * failure degrades to the measurements found so far — the transcript page
+ * itself stays complete.
  */
 async function readToolTimings(
   provider: ManagedAgentProvider,
@@ -518,9 +654,12 @@ async function readToolTimings(
 ): Promise<ReadToolTimingsResult> {
   const timings = new Map<string, ToolTiming>();
   const extras = new Map<string, ToolPhaseExtra>();
+  const taskLinksByCallId = new Map<string, ManagedSubagentLink>();
   const seen = new Set<string>();
   const listActivity = provider.diagnostics?.listActivity;
-  if (!listActivity || callIds.size === 0) return { timings, extras };
+  if (!listActivity || callIds.size === 0) {
+    return { timings, extras, taskLinks: [] };
+  }
   let cursor: string | undefined;
   try {
     for (let page = 0; page < budget; page++) {
@@ -537,6 +676,17 @@ async function readToolTimings(
           typeof rawCallId === 'string' ? rawCallId.trim() : rawCallId;
         if (typeof callId !== 'string' || !callIds.has(callId)) continue;
         seen.add(callId);
+        const rawTaskId = item.taskId;
+        const taskId = typeof rawTaskId === 'string' ? rawTaskId.trim() : '';
+        if (taskId.length > 0 && !taskLinksByCallId.has(callId)) {
+          taskLinksByCallId.set(callId, {
+            parentCallId: callId,
+            taskId,
+            ...(typeof item.toolName === 'string' && item.toolName.length > 0
+              ? { toolName: item.toolName }
+              : {}),
+          });
+        }
         if (timings.has(callId) || extras.has(callId)) continue;
         const phaseBreakdown = extractToolPhaseBreakdown(item.phaseTimings);
         const traceId = normalizeTranscriptTraceId(item.traceId);
@@ -574,7 +724,7 @@ async function readToolTimings(
   } catch {
     // Degrade to what was already joined; coverage reads name the gap.
   }
-  return { timings, extras };
+  return { timings, extras, taskLinks: [...taskLinksByCallId.values()] };
 }
 
 async function readTurnTimings(
@@ -612,6 +762,11 @@ async function readTurnTimings(
   return byTurnId;
 }
 
+interface ProjectedSubagentScope {
+  readonly parentCallIds: ReadonlySet<string>;
+  readonly childSessionIds: ReadonlySet<string>;
+}
+
 async function readManagedTrajectoryPage(
   provider: ManagedAgentProvider,
   sessionId: string,
@@ -621,6 +776,11 @@ async function readManagedTrajectoryPage(
   pageBounds?: {
     newerPageMinAt?: number;
     onOlderPageCursor?: (cursor: string, pageMinAt: number) => void;
+    projectedSubagents?: ProjectedSubagentScope;
+    onOlderPageSubagents?: (
+      cursor: string,
+      projected: ProjectedSubagentScope,
+    ) => void;
   },
 ): Promise<ManagedTrajectoryBootstrap> {
   const limit = Math.max(
@@ -679,6 +839,7 @@ async function readManagedTrajectoryPage(
       : Promise.resolve<ReadToolTimingsResult>({
           timings: new Map(),
           extras: new Map(),
+          taskLinks: [],
         }),
     modelStats
       ? readManagedTrajectoryStats(provider, sessionId, request)
@@ -687,8 +848,35 @@ async function readManagedTrajectoryPage(
       ? readTurnTimings(provider, sessionId, request, turnIds)
       : Promise.resolve(new Map<string, ManagedDiagnosticTurnTimingItem>()),
   ]);
-  const { timings, extras: toolPhaseExtras } = toolResult;
+  const { timings, extras: toolPhaseExtras, taskLinks } = toolResult;
   if (modelStats) options.onStatsRead?.(stats);
+
+  const subagentsEnabled = options.subagents ?? toolTiming;
+  const subagentProjection =
+    subagentsEnabled && taskLinks.length > 0
+      ? await projectManagedSubagents(provider, sessionId, request, taskLinks, {
+          toolTiming,
+          modelStats,
+          allParentCallIds: callIds,
+          skipParentCallIds: pageBounds?.projectedSubagents?.parentCallIds,
+          skipChildSessionIds: pageBounds?.projectedSubagents?.childSessionIds,
+          callIdOf,
+          recordedTimestamp,
+          readToolTimings: (childSessionId, childCallIds, budget, starts) =>
+            readToolTimings(
+              provider,
+              childSessionId,
+              request,
+              childCallIds,
+              budget,
+              starts,
+            ),
+          projectChildEvent: projectChildManagedEvent,
+        })
+      : undefined;
+  if (subagentProjection && subagentProjection.childToolTargets.size > 0) {
+    options.onChildToolTargets?.(subagentProjection.childToolTargets);
+  }
 
   const resolvedToolNames = new Map<string, string>();
   for (const [callId, timing] of timings) {
@@ -699,6 +887,11 @@ async function readManagedTrajectoryPage(
       resolvedToolNames.set(callId, extra.toolName);
     }
   }
+  for (const link of taskLinks) {
+    if (link.toolName && !resolvedToolNames.has(link.parentCallId)) {
+      resolvedToolNames.set(link.parentCallId, link.toolName);
+    }
+  }
 
   const events: DaemonEvent[] = [];
   const lastFrameByCallId = new Map<string, number>();
@@ -706,7 +899,11 @@ async function readManagedTrajectoryPage(
   let minFrameEventAt: number | undefined;
   for (let i = 0; i < transcript.events.length; i += 1) {
     const ev = transcript.events[i]!;
-    const frames = managedEventFrames(ev, resolvedToolNames);
+    const frames = managedEventFrames(
+      ev,
+      resolvedToolNames,
+      subagentProjection?.labelByParentCallId,
+    );
     if (frames.length === 0) continue;
     const lastIndex = events.length + frames.length - 1;
     emittedIndexByTranscriptIndex.set(i, lastIndex);
@@ -725,16 +922,37 @@ async function readManagedTrajectoryPage(
   // The provider keeps only the cursor; the server hands one out exactly
   // when an older page exists, so its presence is the hasMore answer.
   const hasMore = transcript.olderCursor != null;
-  if (
-    hasMore &&
-    transcript.olderCursor != null &&
-    minFrameEventAt !== undefined
-  ) {
-    pageBounds?.onOlderPageCursor?.(transcript.olderCursor, minFrameEventAt);
+  if (hasMore && transcript.olderCursor != null) {
+    if (minFrameEventAt !== undefined) {
+      pageBounds?.onOlderPageCursor?.(transcript.olderCursor, minFrameEventAt);
+    }
+    if (pageBounds?.onOlderPageSubagents) {
+      const nextParentCallIds = new Set(
+        pageBounds.projectedSubagents?.parentCallIds,
+      );
+      const nextChildSessionIds = new Set(
+        pageBounds.projectedSubagents?.childSessionIds,
+      );
+      if (subagentProjection) {
+        for (const callId of subagentProjection.labelByParentCallId.keys()) {
+          nextParentCallIds.add(callId);
+        }
+        for (const childId of subagentProjection.projectedChildSessionIds) {
+          nextChildSessionIds.add(childId);
+        }
+      }
+      if (nextParentCallIds.size > 0 || nextChildSessionIds.size > 0) {
+        pageBounds.onOlderPageSubagents(transcript.olderCursor, {
+          parentCallIds: nextParentCallIds,
+          childSessionIds: nextChildSessionIds,
+        });
+      }
+    }
   }
 
-  // Plan both tool timing and model request insertions against original event
-  // indices, then splice from highest index down so indices never drift.
+  // Plan tool timing (0), child subagent frames (1), model requests (2), and
+  // turn phase timings (-1) against original event indices, then splice from
+  // highest index down so indices never drift.
   const plannedInsertions: Array<{
     afterIndex: number;
     order: number;
@@ -746,7 +964,7 @@ async function readManagedTrajectoryPage(
     if (timing) {
       plannedInsertions.push({
         afterIndex: index,
-        order: 1,
+        order: 0,
         frames: [
           {
             v: 1,
@@ -781,24 +999,34 @@ async function readManagedTrajectoryPage(
           },
         ],
       });
-      continue;
+    } else {
+      const extra = toolPhaseExtras.get(callId);
+      if (extra) {
+        const extraFrame = createManagedToolPhaseFrame(sessionId, {
+          callId,
+          ...(extra.toolName ? { toolName: extra.toolName } : {}),
+          ...(extra.phaseBreakdown !== undefined
+            ? { phaseBreakdown: extra.phaseBreakdown }
+            : {}),
+          ...(extra.traceId !== undefined ? { traceId: extra.traceId } : {}),
+        });
+        if (extraFrame) {
+          plannedInsertions.push({
+            afterIndex: index,
+            order: 0,
+            frames: [extraFrame],
+          });
+        }
+      }
     }
-    const extra = toolPhaseExtras.get(callId);
-    if (!extra) continue;
-    const extraFrame = createManagedToolPhaseFrame(sessionId, {
-      callId,
-      ...(extra.toolName ? { toolName: extra.toolName } : {}),
-      ...(extra.phaseBreakdown !== undefined
-        ? { phaseBreakdown: extra.phaseBreakdown }
-        : {}),
-      ...(extra.traceId !== undefined ? { traceId: extra.traceId } : {}),
-    });
-    if (!extraFrame) continue;
-    plannedInsertions.push({
-      afterIndex: index,
-      order: 1,
-      frames: [extraFrame],
-    });
+    const childFrames = subagentProjection?.framesByParentCallId.get(callId);
+    if (childFrames && childFrames.length > 0) {
+      plannedInsertions.push({
+        afterIndex: index,
+        order: 1,
+        frames: childFrames,
+      });
+    }
   }
 
   const phaseInsertions = planManagedPhaseInsertions(
@@ -831,13 +1059,14 @@ async function readManagedTrajectoryPage(
   for (const insertion of requestInsertions) {
     plannedInsertions.push({
       afterIndex: insertion.afterEventIndex,
-      order: 0,
+      order: 2,
       frames: insertion.frames,
     });
   }
 
   // Group by afterIndex descending; within the same afterIndex preserve
-  // request-before-tool order and chronological order among requests.
+  // turn-phase (-1), tool-timing (0), subagent-children (1), then subsequent
+  // model requests (2) in chronological order.
   const byIndex = new Map<number, DaemonEvent[]>();
   plannedInsertions.sort(
     (a, b) => a.afterIndex - b.afterIndex || a.order - b.order,
@@ -899,11 +1128,22 @@ export function createManagedTrajectoryTranscriptClient(
   options: ManagedTrajectoryOptions = {},
 ): TrajectoryTranscriptClient {
   const newerMinBySession = new Map<string, Map<string, number>>();
+  const projectedSubagentsBySession = new Map<
+    string,
+    Map<string, ProjectedSubagentScope>
+  >();
   return {
     async getSessionTranscriptPage(sessionId, opts) {
+      if (opts.cursor === undefined) {
+        projectedSubagentsBySession.delete(sessionId);
+      }
       const newerPageMinAt =
         opts.cursor !== undefined
           ? newerMinBySession.get(sessionId)?.get(opts.cursor)
+          : undefined;
+      const projectedSubagents =
+        opts.cursor !== undefined
+          ? projectedSubagentsBySession.get(sessionId)?.get(opts.cursor)
           : undefined;
       const { page } = await readManagedTrajectoryPage(
         provider,
@@ -920,6 +1160,15 @@ export function createManagedTrajectoryTranscriptClient(
               newerMinBySession.set(sessionId, bounds);
             }
             bounds.set(cursor, pageMinAt);
+          },
+          ...(projectedSubagents !== undefined ? { projectedSubagents } : {}),
+          onOlderPageSubagents: (cursor, projected) => {
+            let scopes = projectedSubagentsBySession.get(sessionId);
+            if (!scopes) {
+              scopes = new Map();
+              projectedSubagentsBySession.set(sessionId, scopes);
+            }
+            scopes.set(cursor, projected);
           },
         },
       );

@@ -17,7 +17,10 @@ import {
   readManagedTrajectoryBootstrap,
 } from '../components/managed/managed-trajectory';
 import { managedStatsSummarySupplement } from '../components/managed/managed-trajectory-stats';
-import { managedToolDetailsLoader } from '../components/managed/managed-tool-details';
+import {
+  managedToolDetailsLoader,
+  type ManagedToolDetailsTarget,
+} from '../components/managed/managed-tool-details';
 import { failureRetryDelayMs } from '../components/managed/use-managed-session';
 import {
   ToolDetailsContext,
@@ -33,6 +36,7 @@ import { createTrajectoryLiveStore } from './trajectory-live-store';
 import { TrajectoryLiveContext } from './trajectory-live-context';
 
 const PROJECTION_RETRY_ATTEMPTS = 15;
+const MAX_CHILD_TOOL_TARGETS = 2000;
 const PROJECTION_RETRY_DELAY_MS = 200;
 
 function waitForProjectionRetry(signal: AbortSignal): Promise<void> {
@@ -112,6 +116,29 @@ export function ManagedTrajectoryView({
     },
     [],
   );
+  const childToolTargets = useMemo(
+    () => ({
+      provider,
+      sessionId,
+      byKey: new Map<string, ManagedToolDetailsTarget>(),
+    }),
+    [provider, sessionId],
+  );
+  const handleChildToolTargets = useCallback(
+    (targets: ReadonlyMap<string, ManagedToolDetailsTarget>) => {
+      const { byKey } = childToolTargets;
+      for (const [key, target] of targets) {
+        byKey.delete(key);
+        byKey.set(key, target);
+      }
+      while (byKey.size > MAX_CHILD_TOOL_TARGETS) {
+        const oldest = byKey.keys().next().value;
+        if (oldest === undefined) break;
+        byKey.delete(oldest);
+      }
+    },
+    [childToolTargets],
+  );
   const turnTimingsEnabled =
     (session
       ? session.capabilities.diagnostics === true
@@ -127,6 +154,7 @@ export function ManagedTrajectoryView({
           modelStats: capabilities.modelStats,
           turnTimings: turnTimingsEnabled,
           onStatsRead: handleStatsRead,
+          onChildToolTargets: handleChildToolTargets,
         },
       ),
     [
@@ -136,6 +164,7 @@ export function ManagedTrajectoryView({
       capabilities.modelStats,
       turnTimingsEnabled,
       handleStatsRead,
+      handleChildToolTargets,
     ],
   );
   const loadPage = useMemo(
@@ -205,6 +234,7 @@ export function ManagedTrajectoryView({
             toolTiming: toolTimingRef.current,
             modelStats: modelStatsRef.current,
             turnTimings: turnTimingsRef.current,
+            subagents: false,
             onStatsRead: handleStatsRead,
           },
         );
@@ -383,9 +413,18 @@ export function ManagedTrajectoryView({
       sessionId,
       clientId,
       truncatedLabel,
-      { stripTurnPrefix: false },
+      {
+        stripTurnPrefix: false,
+        resolveTarget: (id) => childToolTargets.byKey.get(id),
+      },
     );
-  }, [toolDetailsReader, sessionId, clientId, truncatedLabel]);
+  }, [
+    toolDetailsReader,
+    sessionId,
+    clientId,
+    truncatedLabel,
+    childToolTargets,
+  ]);
 
   if (!capabilities.history) return null;
 

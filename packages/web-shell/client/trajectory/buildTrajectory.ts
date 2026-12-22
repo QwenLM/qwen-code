@@ -237,7 +237,8 @@ export function buildTrajectory(
 
   const addToolTiming = (timing: DaemonTranscriptTimingMeta) => {
     if (timing.callId === undefined) return;
-    const fromSubagent = subagentIdFromPromptId(timing.promptId);
+    const fromSubagent =
+      timing.subagentId ?? subagentIdFromPromptId(timing.promptId);
     if (fromSubagent !== undefined) {
       const parentCallId = resolveParentToolCallId(
         fromSubagent,
