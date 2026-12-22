@@ -72,6 +72,7 @@ import { MANAGED_EXTENSION_RECORD_BODIES } from './managed-extension-projection.
 import { VerifiedResourceCache } from './http-managed-session-store-resource-cache.js';
 import { managedSessionStoreFetch } from './managed-session-store-fetch.js';
 import {
+  MANAGED_MODEL_STATISTICS_KINDS,
   MANAGED_MODEL_STATISTICS_RESOURCE_KINDS,
   validateManagedStatisticsEnvelope,
 } from './managed-model-statistics.js';
@@ -1023,6 +1024,15 @@ const LEGACY_EXTENSION_CLOSURE_KINDS = new Set([
   'managed-extension-enable-ack',
 ]);
 
+// Turns never read these back after commit: only recovery reads a model
+// request and only diagnostics read usage, and both fetch on demand. Every
+// model round commits one of each, and a model request holds the whole
+// prepared request, history included.
+const WRITE_ONLY_COMMITTED_KINDS: ReadonlySet<string> = new Set([
+  'hosted-model-request',
+  MANAGED_MODEL_STATISTICS_KINDS.main,
+]);
+
 class HttpManagedSessionResourceStore implements ManagedSessionResourceStore {
   private readonly staged = new Map<
     string,
@@ -1304,7 +1314,8 @@ class HttpManagedSessionResourceStore implements ManagedSessionResourceStore {
     for (const ref of refs) {
       const staged = this.staged.get(ref.resourceId);
       if (staged !== undefined) {
-        this.cached.set(staged.ref, staged.bytes);
+        if (!WRITE_ONLY_COMMITTED_KINDS.has(staged.ref.kind))
+          this.cached.set(staged.ref, staged.bytes);
         if (staged.nested !== undefined)
           this.remember(staged.ref, staged.nested);
       }
