@@ -629,7 +629,7 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
         return messageProjection.advanceReplayFloor(tenantId, sessionId, floorSequence);
     }
 
-    @Transactional(isolation = Isolation.READ_COMMITTED)
+    // Programmatically transactional (READ_COMMITTED) so OSS GET/PUT runs outside the lock.
     public MaterializationResult materializeNextBatch(String tenantId, String sessionId, int limit) {
         return messageProjection.materializeNextBatch(tenantId, sessionId, limit);
     }

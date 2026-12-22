@@ -111,7 +111,7 @@ class ManagedSessionConcurrencyMySqlIT {
 
         List<MaterializationResult> firstRound = paused.beforeUpdate("INSERT INTO ma_message (",
                 List.of("ma_message", "ma_resource", "ma_resource_ref"), sessions,
-                session -> inTransactionOf(ManagedAgentStore.class, "materializeNextBatch", 3,
+                session -> withoutTransaction(ManagedAgentStore.class, "materializeNextBatch", 3,
                         () -> store.materializeNextBatch(tenant, session, 200)));
 
         assertThat(paused.rangeLocks).as("range locks before INSERT INTO ma_message").isEmpty();
@@ -136,7 +136,7 @@ class ManagedSessionConcurrencyMySqlIT {
         paused.rangeLocks.clear();
         List<MaterializationResult> secondRound = paused.beforeUpdate("INSERT INTO ma_resource_ref (",
                 List.of("ma_message", "ma_resource", "ma_resource_ref"), sessions,
-                session -> inTransactionOf(ManagedAgentStore.class, "materializeNextBatch", 3,
+                session -> withoutTransaction(ManagedAgentStore.class, "materializeNextBatch", 3,
                         () -> store.materializeNextBatch(tenant, session, 200)));
 
         assertThat(paused.rangeLocks).as("range locks before INSERT INTO ma_resource_ref in flushParts").isEmpty();
@@ -297,7 +297,7 @@ class ManagedSessionConcurrencyMySqlIT {
                 lockSession.setString(2, session);
                 lockSession.executeQuery();
             }
-            MaterializationResult materialized = executor.submit(() -> inTransactionOf(
+            MaterializationResult materialized = executor.submit(() -> withoutTransaction(
                     ManagedAgentStore.class, "materializeNextBatch", 3,
                     () -> store.materializeNextBatch(tenant, session, 200)))
                     .get(5, TimeUnit.SECONDS);

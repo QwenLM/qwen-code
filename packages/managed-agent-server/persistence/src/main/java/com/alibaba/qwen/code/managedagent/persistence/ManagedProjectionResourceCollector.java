@@ -18,11 +18,15 @@ import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.util.concurrent.TimeUnit;
+
 /** Reclaims released public projection bodies, including those of still-live Sessions. */
 @Component
 public class ManagedProjectionResourceCollector {
     private static final Logger LOG = LoggerFactory.getLogger(ManagedProjectionResourceCollector.class);
     private static final int BATCH = 32;
+    private static final int EXTERNAL_DELETE_LIMIT = 8;
+    private static final long EXTERNAL_DELETE_BUDGET_NANOS = TimeUnit.SECONDS.toNanos(2);
     private static final String KINDS = "X'6d616e616765642d6d6573736167652d7061727473',"
             + "X'6d616e616765642d736964652d71756572792d696e707574',"
             + "X'6d616e616765642d736964652d71756572792d6368756e6b'";
@@ -84,10 +88,20 @@ public class ManagedProjectionResourceCollector {
 
     public boolean runOnce() {
         boolean changed = false;
+        int externalDeletes = 0;
+        long externalStartedNanos = 0L;
         var candidates = jdbc.queryForList(
-                        "SELECT resource_id, tenant_id, session_id FROM ma_resource WHERE retention_until <= " + ManagedSchemaTime.SQL_NOW + " ORDER BY retention_until, tenant_id, session_id, resource_id LIMIT "
-                                + BATCH);
+                "SELECT resource_id, tenant_id, session_id, storage_kind FROM ma_resource WHERE retention_until <= "
+                        + ManagedSchemaTime.SQL_NOW
+                        + " ORDER BY retention_until, tenant_id, session_id, resource_id LIMIT "
+                        + BATCH);
         for (var candidate : candidates) {
+            if ("OSS_OBJECT".equals(candidate.get("storage_kind"))
+                    && (externalDeletes >= EXTERNAL_DELETE_LIMIT
+                            || (externalDeletes > 0
+                                    && System.nanoTime() - externalStartedNanos >= EXTERNAL_DELETE_BUDGET_NANOS))) {
+                continue;
+            }
             String tenant = (String) candidate.get("tenant_id");
             String session = (String) candidate.get("session_id");
             String resourceId = (String) candidate.get("resource_id");
@@ -99,6 +113,10 @@ public class ManagedProjectionResourceCollector {
             if (step.inlineCollected()) {
                 changed = true;
             } else if (step.objectKey() != null) {
+                if (externalDeletes == 0) {
+                    externalStartedNanos = System.nanoTime();
+                }
+                externalDeletes++;
                 // Delete OSS bytes outside any database transaction or open connection.
                 objects.deleteIfPresent(step.objectKey());
                 changed |= Boolean.TRUE.equals(JdbcManagedSessionStore.skipContended(transactions,

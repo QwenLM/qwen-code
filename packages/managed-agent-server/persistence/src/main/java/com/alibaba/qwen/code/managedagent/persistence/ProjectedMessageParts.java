@@ -21,6 +21,8 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -35,39 +37,42 @@ import java.util.concurrent.atomic.AtomicBoolean;
  */
 final class ProjectedMessageParts {
     private static final Logger LOG = LoggerFactory.getLogger(ProjectedMessageParts.class);
-    private static final String MANAGED_MESSAGE_PARTS_KIND = "managed-message-parts";
+    static final String MANAGED_MESSAGE_PARTS_KIND = "managed-message-parts";
     private static final String DEFAULT_OSS_KEY_PREFIX = "session-resources/";
 
     private ProjectedMessageParts() {
     }
 
     static ProjectedItem load(JdbcTemplate jdbc, AgentMessageProjection projection,
-            String tenantId, String sessionId, String itemId) {
-        List<ProjectedItem> rows = jdbc.query(
+            String tenantId, String sessionId, String itemId, PreparedBatch prepared) {
+        List<RawProjectedItem> rows = jdbc.query(
                 "SELECT parts_json, body_resource_ref, revision FROM ma_message WHERE tenant_id = ?"
                         + " AND session_id = ? AND item_id = ?",
-                (row, index) -> {
-                    String resourceRef = row.getString(2);
-                    return new ProjectedItem(
-                            new ArrayList<>(projection.readParts(row.getString(1), resourceRef, tenantId, sessionId)),
-                            true, row.getLong(3), resourceRef);
-                },
+                (row, index) -> new RawProjectedItem(row.getString(1), row.getString(2), row.getLong(3)),
                 tenantId, sessionId, itemId);
-        return rows.isEmpty() ? new ProjectedItem(new ArrayList<>(), false, 1, null) : rows.getFirst();
+        if (rows.isEmpty()) {
+            return new ProjectedItem(new ArrayList<>(), false, 1, null);
+        }
+        RawProjectedItem raw = rows.getFirst();
+        return new ProjectedItem(
+                new ArrayList<>(projection.readParts(raw.partsJson(), raw.resourceRef(), tenantId, sessionId, prepared)),
+                true, raw.revision(), raw.resourceRef());
     }
 
     static void flushPending(JdbcTemplate jdbc, AgentStoreRows storeRows,
             ToolPublicationObjectStore objects, ManagedAgentSettings settings,
-            String tenantId, String sessionId, Map<String, ProjectedItem> projectedParts) {
+            String tenantId, String sessionId, Map<String, ProjectedItem> projectedParts,
+            PreparedBatch prepared) {
         if (!projectedParts.isEmpty()) {
-            flush(jdbc, storeRows, objects, settings, tenantId, sessionId, projectedParts);
+            flush(jdbc, storeRows, objects, settings, tenantId, sessionId, projectedParts, prepared);
             projectedParts.clear();
         }
     }
 
     static void flush(JdbcTemplate jdbc, AgentStoreRows storeRows,
             ToolPublicationObjectStore objects, ManagedAgentSettings settings,
-            String tenantId, String sessionId, Map<String, ProjectedItem> projectedParts) {
+            String tenantId, String sessionId, Map<String, ProjectedItem> projectedParts,
+            PreparedBatch prepared) {
         for (var entry : projectedParts.entrySet()) {
             String item = entry.getKey();
             ProjectedItem projected = entry.getValue();
@@ -83,7 +88,8 @@ final class ProjectedMessageParts {
                         tenantId, sessionId, ManagedSchemaKeys.identity(ownerRef));
             }
             String resource = bytes.length > 64 * 1024
-                    ? storeLargeBody(jdbc, objects, settings, tenantId, sessionId, item, ownerRef, revision, bytes)
+                    ? storeLargeBody(jdbc, objects, settings, tenantId, sessionId, item, ownerRef, revision, bytes,
+                            prepared)
                     : null;
             String partsJson = resource == null ? new String(bytes, StandardCharsets.UTF_8) : "[]";
             byte[] resourceRef = resource == null ? null : ManagedSchemaKeys.identity(resource);
@@ -93,21 +99,41 @@ final class ProjectedMessageParts {
 
     static byte[] readBodyBytes(JdbcTemplate jdbc, ToolPublicationObjectStore objects,
             String tenantId, String sessionId, String resourceId) {
+        return readBodyBytes(jdbc, objects, tenantId, sessionId, resourceId, PreparedBatch.EMPTY);
+    }
+
+    static byte[] readBodyBytes(JdbcTemplate jdbc, ToolPublicationObjectStore objects,
+            String tenantId, String sessionId, String resourceId, PreparedBatch prepared) {
+        byte[] prefetched = prepared.prefetchedBodies().get(resourceId);
+        if (prefetched != null) {
+            return prefetched;
+        }
         List<StoredBody> rows = jdbc.query(
                 "SELECT storage_kind, inline_bytes, object_key, byte_length, sha256 FROM ma_resource WHERE"
                         + " tenant_id = ? AND session_id = ? AND resource_id = ? AND kind = ? AND schema_version = 1"
                         + " AND state = 'REFERENCED' AND deletion_operation_ref IS NULL",
-                (row, i) -> new StoredBody(
-                        row.getString("storage_kind"),
-                        row.getBytes("inline_bytes"),
-                        ManagedSchemaRows.identity(row, "object_key"),
-                        row.getLong("byte_length"),
-                        row.getString("sha256")),
+                (row, i) -> readStoredBodyRow(row),
                 tenantId, sessionId, resourceId, MANAGED_MESSAGE_PARTS_KIND);
         if (rows.size() != 1) {
             throw new IllegalStateException("Message body resource is unavailable.");
         }
         StoredBody body = rows.getFirst();
+        if ("OSS_OBJECT".equals(body.storageKind()) && prepared.prepared()) {
+            throw new ProjectedMessageBatchPreparation.PreparedBatchDriftException();
+        }
+        return resolveStoredBody(objects, body);
+    }
+
+    static StoredBody readStoredBodyRow(ResultSet row) throws SQLException {
+        return new StoredBody(
+                row.getString("storage_kind"),
+                row.getBytes("inline_bytes"),
+                ManagedSchemaRows.identity(row, "object_key"),
+                row.getLong("byte_length"),
+                row.getString("sha256"));
+    }
+
+    static byte[] resolveStoredBody(ToolPublicationObjectStore objects, StoredBody body) {
         if ("MYSQL_INLINE".equals(body.storageKind())) {
             byte[] bytes = body.inlineBytes();
             if (body.objectKey() != null || bytes == null
@@ -153,24 +179,39 @@ final class ProjectedMessageParts {
         return bytes;
     }
 
+    static String largeBodyResourceId(String tenantId, String sessionId, String item, long revision, String digest) {
+        String scopeKey = ManagedSessionStore.sessionScopeKey(tenantId, sessionId);
+        String ownerHash = ManagedSchemaKeys.key(scopeKey, item);
+        return "message:" + ownerHash + ":" + revision + ":" + digest;
+    }
+
+    static String newOssObjectKey(ManagedAgentSettings settings, String tenantId, String sessionId,
+            String item, long revision, String digest) {
+        String scopeKey = ManagedSessionStore.sessionScopeKey(tenantId, sessionId);
+        String ownerHash = ManagedSchemaKeys.key(scopeKey, item);
+        return ossPrefix(settings) + "message-parts/" + scopeKey + "/" + ownerHash + "/"
+                + revision + "/" + digest + "/" + UUID.randomUUID();
+    }
+
     private static String storeLargeBody(JdbcTemplate jdbc, ToolPublicationObjectStore objects,
             ManagedAgentSettings settings, String tenantId, String sessionId,
-            String item, String ownerRef, long revision, byte[] bytes) {
+            String item, String ownerRef, long revision, byte[] bytes, PreparedBatch prepared) {
         String digest = WorkspaceEvidenceResources.digest(bytes);
         // The body resource id keeps its minted hash component: it is a
         // bounded content identity, not an index key.
-        String scopeKey = ManagedSessionStore.sessionScopeKey(tenantId, sessionId);
-        String ownerHash = ManagedSchemaKeys.key(scopeKey, item);
-        String id = "message:" + ownerHash + ":" + revision + ":" + digest;
+        String id = largeBodyResourceId(tenantId, sessionId, item, revision, digest);
         String resource = ManagedIdentityRefs.resourceRef(tenantId, sessionId, id);
         boolean useOss = ossEnabled(settings, objects);
+        if (useOss && prepared.prepared()) {
+            return storePreparedOssBody(jdbc, tenantId, sessionId, ownerRef, revision, id, resource, digest, bytes,
+                    prepared);
+        }
         String uploadedKey = null;
         AtomicBoolean keepUploadedOnCommit = new AtomicBoolean(false);
         AtomicBoolean uploadedCleaned = new AtomicBoolean(false);
         boolean syncRegistered = false;
         if (useOss) {
-            uploadedKey = ossPrefix(settings) + "message-parts/" + scopeKey + "/" + ownerHash + "/"
-                    + revision + "/" + digest + "/" + UUID.randomUUID();
+            uploadedKey = newOssObjectKey(settings, tenantId, sessionId, item, revision, digest);
             if (TransactionSynchronizationManager.isSynchronizationActive()) {
                 String keyToClean = uploadedKey;
                 TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
@@ -191,14 +232,7 @@ final class ProjectedMessageParts {
             }
             try {
                 if (useOss) {
-                    jdbc.update(
-                            "INSERT INTO ma_resource (tenant_id, session_id, resource_id, kind, schema_version,"
-                                    + " byte_length, sha256, storage_kind, object_key, state, gmt_create,"
-                                    + " last_verified_at) VALUES (?, ?, ?, 'managed-message-parts', 1, ?, ?,"
-                                    + " 'OSS_OBJECT', ?, 'REFERENCED', " + ManagedSchemaTime.SQL_NOW + ", "
-                                    + ManagedSchemaTime.SQL_NOW + ")",
-                            tenantId, sessionId, id, bytes.length, digest,
-                            ManagedSchemaKeys.identity(uploadedKey));
+                    insertOssResource(jdbc, tenantId, sessionId, id, bytes.length, digest, uploadedKey);
                 } else {
                     jdbc.update(
                             "INSERT INTO ma_resource (tenant_id, session_id, resource_id, kind, schema_version,"
@@ -213,25 +247,11 @@ final class ProjectedMessageParts {
                 if (uploadedKey != null) {
                     deleteQuietly(objects, uploadedKey, uploadedCleaned);
                 }
-                if (!matchesExistingBody(jdbc, objects, tenantId, sessionId, id, digest, bytes)) {
+                if (!matchesExistingBody(jdbc, objects, tenantId, sessionId, id, digest, bytes, PreparedBatch.EMPTY)) {
                     throw new IllegalStateException("Immutable message body identity differs.", duplicate);
                 }
             }
-            // The minted id embeds this Session's scope hash, so the same id
-            // under another scope means the immutable row was moved: the raw
-            // unique key no longer conflicts, but the identity still differs.
-            Integer foreign = jdbc.queryForObject(
-                    "SELECT COUNT(*) FROM ma_resource WHERE resource_id = ?"
-                            + " AND (tenant_id <> ? OR session_id <> ?)",
-                    Integer.class, id, tenantId, sessionId);
-            if (foreign != null && foreign > 0) {
-                throw new IllegalStateException("Immutable message body identity differs.");
-            }
-            jdbc.update(
-                    "INSERT INTO ma_resource_ref (owner_kind, owner_ref, owner_revision, tenant_id, session_id,"
-                            + " resource_id, gmt_create) VALUES ('MESSAGE', ?, ?, ?, ?, ?, "
-                            + ManagedSchemaTime.SQL_NOW + ")",
-                    ManagedSchemaKeys.identity(ownerRef), revision, tenantId, sessionId, id);
+            verifySameScopeAndInsertRef(jdbc, tenantId, sessionId, id, ownerRef, revision);
             if (inserted) {
                 keepUploadedOnCommit.set(true);
             }
@@ -244,8 +264,88 @@ final class ProjectedMessageParts {
         }
     }
 
+    private static String storePreparedOssBody(JdbcTemplate jdbc, String tenantId, String sessionId,
+            String ownerRef, long revision, String id, String resource, String digest, byte[] bytes,
+            PreparedBatch prepared) {
+        PreparedUpload upload = prepared.preUploaded().get(id);
+        boolean inserted = false;
+        if (upload != null) {
+            try {
+                insertOssResource(jdbc, tenantId, sessionId, id, bytes.length, digest, upload.objectKey());
+                inserted = true;
+            } catch (DuplicateKeyException duplicate) {
+                if (!matchesExistingBody(jdbc, null, tenantId, sessionId, id, digest, bytes, prepared)) {
+                    throw new IllegalStateException("Immutable message body identity differs.", duplicate);
+                }
+            }
+        } else if (prepared.verifiedExisting().containsKey(id)) {
+            if (!matchesExistingBody(jdbc, null, tenantId, sessionId, id, digest, bytes, prepared)) {
+                throw new IllegalStateException("Immutable message body identity differs.");
+            }
+        } else {
+            // Existing MYSQL_INLINE duplicate or concurrent revision drift; check existing row without OSS I/O.
+            ExistingMatch match = inspectExistingBody(jdbc, null, tenantId, sessionId, id, digest, bytes, prepared);
+            if (match == ExistingMatch.ABSENT) {
+                throw new ProjectedMessageBatchPreparation.PreparedBatchDriftException();
+            }
+            if (match == ExistingMatch.MISMATCH) {
+                throw new IllegalStateException("Immutable message body identity differs.");
+            }
+        }
+        verifySameScopeAndInsertRef(jdbc, tenantId, sessionId, id, ownerRef, revision);
+        if (inserted && upload != null) {
+            if (TransactionSynchronizationManager.isSynchronizationActive()) {
+                TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                    @Override
+                    public void afterCommit() {
+                        upload.committed().set(true);
+                    }
+                });
+            } else {
+                upload.committed().set(true);
+            }
+        }
+        return resource;
+    }
+
+    private static void insertOssResource(JdbcTemplate jdbc, String tenantId, String sessionId,
+            String id, int length, String digest, String objectKey) {
+        jdbc.update(
+                "INSERT INTO ma_resource (tenant_id, session_id, resource_id, kind, schema_version,"
+                        + " byte_length, sha256, storage_kind, object_key, state, gmt_create,"
+                        + " last_verified_at) VALUES (?, ?, ?, 'managed-message-parts', 1, ?, ?,"
+                        + " 'OSS_OBJECT', ?, 'REFERENCED', " + ManagedSchemaTime.SQL_NOW + ", "
+                        + ManagedSchemaTime.SQL_NOW + ")",
+                tenantId, sessionId, id, length, digest, ManagedSchemaKeys.identity(objectKey));
+    }
+
+    private static void verifySameScopeAndInsertRef(JdbcTemplate jdbc, String tenantId, String sessionId,
+            String id, String ownerRef, long revision) {
+        // The minted id embeds this Session's scope hash, so the same id
+        // under another scope means the immutable row was moved: the raw
+        // unique key no longer conflicts, but the identity still differs.
+        Integer foreign = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM ma_resource WHERE resource_id = ?"
+                        + " AND (tenant_id <> ? OR session_id <> ?)",
+                Integer.class, id, tenantId, sessionId);
+        if (foreign != null && foreign > 0) {
+            throw new IllegalStateException("Immutable message body identity differs.");
+        }
+        jdbc.update(
+                "INSERT INTO ma_resource_ref (owner_kind, owner_ref, owner_revision, tenant_id, session_id,"
+                        + " resource_id, gmt_create) VALUES ('MESSAGE', ?, ?, ?, ?, ?, "
+                        + ManagedSchemaTime.SQL_NOW + ")",
+                ManagedSchemaKeys.identity(ownerRef), revision, tenantId, sessionId, id);
+    }
+
     private static boolean matchesExistingBody(JdbcTemplate jdbc, ToolPublicationObjectStore objects,
-            String tenantId, String sessionId, String id, String digest, byte[] bytes) {
+            String tenantId, String sessionId, String id, String digest, byte[] bytes, PreparedBatch prepared) {
+        return inspectExistingBody(jdbc, objects, tenantId, sessionId, id, digest, bytes, prepared)
+                == ExistingMatch.MATCH;
+    }
+
+    private static ExistingMatch inspectExistingBody(JdbcTemplate jdbc, ToolPublicationObjectStore objects,
+            String tenantId, String sessionId, String id, String digest, byte[] bytes, PreparedBatch prepared) {
         List<ExistingBody> rows = jdbc.query(
                 "SELECT " + ManagedSchemaProjection.RESOURCE.columns()
                         + " FROM ma_resource WHERE tenant_id = ? AND session_id = ? AND resource_id = ? FOR UPDATE",
@@ -267,7 +367,7 @@ final class ProjectedMessageParts {
                         ManagedSchemaRows.identity(row, "encryption_key_id")),
                 tenantId, sessionId, id);
         if (rows.size() != 1) {
-            return false;
+            return ExistingMatch.ABSENT;
         }
         ExistingBody existing = rows.getFirst();
         if (!tenantId.equals(existing.tenantId())
@@ -282,26 +382,43 @@ final class ProjectedMessageParts {
                 || existing.publicationId() != null
                 || existing.objectVersionId() != null
                 || existing.encryptionKeyId() != null) {
-            return false;
+            return ExistingMatch.MISMATCH;
         }
         if ("MYSQL_INLINE".equals(existing.storageKind())) {
-            return existing.objectKey() == null && Arrays.equals(bytes, existing.inlineBytes());
+            return existing.objectKey() == null && Arrays.equals(bytes, existing.inlineBytes())
+                    ? ExistingMatch.MATCH : ExistingMatch.MISMATCH;
         }
         if ("OSS_OBJECT".equals(existing.storageKind())
                 && existing.inlineBytes() == null
                 && existing.objectKey() != null) {
+            if (prepared.prepared()) {
+                VerifiedExistingBody verified = prepared.verifiedExisting().get(id);
+                if (verified == null || !existing.objectKey().equals(verified.objectKey())) {
+                    throw new ProjectedMessageBatchPreparation.PreparedBatchDriftException(
+                            new ProjectedMessageBatchPreparation.ExistingOssCheck(
+                                    id, existing.objectKey(), bytes.length, digest));
+                }
+                return verified.bytes() != null && Arrays.equals(bytes, verified.bytes())
+                        ? ExistingMatch.MATCH : ExistingMatch.MISMATCH;
+            }
             try {
                 byte[] stored = readExternalObjectBytes(objects, existing.objectKey(),
                         bytes.length, digest, "unavailable", "mismatch");
-                return Arrays.equals(bytes, stored);
+                return Arrays.equals(bytes, stored) ? ExistingMatch.MATCH : ExistingMatch.MISMATCH;
             } catch (IllegalStateException unavailable) {
-                return false;
+                return ExistingMatch.MISMATCH;
             }
         }
-        return false;
+        return ExistingMatch.MISMATCH;
     }
 
-    private static boolean ossEnabled(ManagedAgentSettings settings, ToolPublicationObjectStore objects) {
+    private enum ExistingMatch {
+        ABSENT,
+        MATCH,
+        MISMATCH
+    }
+
+    static boolean ossEnabled(ManagedAgentSettings settings, ToolPublicationObjectStore objects) {
         var resources = settings == null ? null : settings.getSessionResources();
         return resources != null && resources.isEnabled() && objects != null;
     }
@@ -316,7 +433,7 @@ final class ProjectedMessageParts {
         return trimmed.endsWith("/") ? trimmed : trimmed + "/";
     }
 
-    private static void deleteQuietly(ToolPublicationObjectStore objects, String objectKey, AtomicBoolean cleaned) {
+    static void deleteQuietly(ToolPublicationObjectStore objects, String objectKey, AtomicBoolean cleaned) {
         if (objects == null || objectKey == null || cleaned.get()) {
             return;
         }
@@ -328,8 +445,24 @@ final class ProjectedMessageParts {
         }
     }
 
-    private record StoredBody(String storageKind, byte[] inlineBytes, String objectKey,
+    record StoredBody(String storageKind, byte[] inlineBytes, String objectKey,
             long byteLength, String sha256) {}
+
+    record PreparedUpload(String resourceId, String objectKey, AtomicBoolean committed, AtomicBoolean cleaned) {}
+
+    record VerifiedExistingBody(String objectKey, byte[] bytes) {}
+
+    record PreparedBatch(
+            boolean prepared,
+            long expectedCoveredSequence,
+            long throughSequence,
+            Map<String, byte[]> prefetchedBodies,
+            Map<String, PreparedUpload> preUploaded,
+            Map<String, VerifiedExistingBody> verifiedExisting) {
+        static final PreparedBatch EMPTY = new PreparedBatch(false, -1L, -1L, Map.of(), Map.of(), Map.of());
+    }
+
+    private record RawProjectedItem(String partsJson, String resourceRef, long revision) {}
 
     private record ExistingBody(String tenantId, String sessionId, String resourceId, String kind,
             int schemaVersion, long byteLength, String sha256, String storageKind, byte[] inlineBytes,

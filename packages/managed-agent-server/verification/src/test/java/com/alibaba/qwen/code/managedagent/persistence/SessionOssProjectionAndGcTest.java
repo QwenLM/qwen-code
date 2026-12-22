@@ -402,7 +402,11 @@ class SessionOssProjectionAndGcTest {
                     managedTx.executeWithoutResult(status -> managedStore.appendPublicEventIfAbsent(
                             TENANT, sid, "turn-1", "item.output_text.delta",
                             Map.of("itemId", "large", "text", "!"), false, "ctx-ev-2"));
-                    managedTx.execute(status -> managedStore.materializeNextBatch(TENANT, sid, 100));
+                    managedStore.materializeNextBatch(TENANT, sid, 100);
+                    var updatedPage = managedTx.execute(
+                            status -> managedStore.findMessagePage(TENANT, sid, null, 10, false, 0));
+                    assertThat(updatedPage.items()).singleElement().satisfies(item ->
+                            assertThat(item.content().getFirst().text()).isEqualTo("z".repeat(70_000) + "!"));
 
                     collector.tick();
                     assertThat(managedJdbc.queryForObject(
