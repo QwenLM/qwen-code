@@ -728,6 +728,36 @@ class ManagedAgentApiContractTest {
     }
 
     @Test
+    void contextCompactedOutcomeSurvivesTranscriptMaterializationWithoutATurn() throws Exception {
+        String tenant = UUID.randomUUID().toString();
+        String sessionId = json(mvc.perform(post(WEB_SHELL + "/sessions/create")
+                .principal(actor(tenant)).header(TENANT, tenant).contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.of(
+                        "idempotencyKey", UUID.randomUUID().toString(), "agentId", "qwen-code", "input", List.of()))))
+                .andExpect(status().isAccepted()).andReturn().getResponse().getContentAsString())
+                .path("sessionId").asText();
+        store.appendPublicEventIfAbsent(tenant, sessionId, null, "context.compacted",
+                Map.of("compactionRevision", 7L, "contextCompression", Map.of(
+                        "phase", "done", "originalTokenCount", 200, "newTokenCount", 80,
+                        "originalTokenCountIsEstimated", false, "newTokenCountIsEstimated", true)),
+                false, "context.compacted:7");
+        await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> {
+            JsonNode transcript = json(mvc.perform(post(WEB_SHELL + "/transcript/query")
+                    .principal(actor(tenant)).header(TENANT, tenant).contentType(MediaType.APPLICATION_JSON)
+                    .content("{\"sessionId\":\"%s\"}".formatted(sessionId)))
+                    .andExpect(status().isOk()).andReturn().getResponse().getContentAsString());
+            assertThat(transcript.path("items").size()).isEqualTo(1);
+            JsonNode outcome = transcript.path("items").get(0);
+            assertThat(outcome.path("itemId").asText()).isEqualTo("context_compaction_7");
+            assertThat(outcome.path("turnId").asText()).isEmpty();
+            assertThat(outcome.path("type").asText()).isEqualTo("context_compaction");
+            assertThat(outcome.path("attributes").path("compactionRevision").asLong()).isEqualTo(7L);
+            assertThat(outcome.path("attributes").path("contextCompression")
+                    .path("newTokenCount").asInt()).isEqualTo(80);
+        });
+    }
+
+    @Test
     void mappedRoutesMatchTheSpec() {
         Map<String, String> statuses = new TreeMap<>();
         for (Operation operation : CONTRACT.operations()) {

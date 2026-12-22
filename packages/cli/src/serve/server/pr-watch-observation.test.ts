@@ -1444,7 +1444,7 @@ describe('observeWorkspacePrBindings', () => {
     const second = await readPrWatchState(dir, id);
     expect(second.kind).toBe('state');
     if (second.kind === 'state') {
-      expect(second.state.isDraft).toBeUndefined();
+      expect(second.state.isDraft).toBe(false);
       expect(second.state.mergeStateStatus).toBe('clean');
       expect(second.state.unresolvedReviewThreads).toBe(4);
       expect(second.state.unresolvedReviewThreadsTruncated).toBe(true);
