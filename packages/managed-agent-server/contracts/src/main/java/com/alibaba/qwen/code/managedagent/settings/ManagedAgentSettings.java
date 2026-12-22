@@ -87,6 +87,7 @@ public interface ManagedAgentSettings {
     public interface ModelOption {
         public String getModelId();
         public String getLabel();
+        public default List<String> getReasoningEfforts() { return List.of(); }
     }
     public interface Harness {
         public Duration getApprovalTimeout();

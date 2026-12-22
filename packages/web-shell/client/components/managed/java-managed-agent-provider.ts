@@ -138,6 +138,7 @@ export function createJavaManagedAgentProvider(
     request: {
       agentId: string;
       modelId?: string;
+      reasoningEffort?: import('./managed-agent-provider').ManagedReasoningEffort;
       memoryStoreId?: string;
       workspaceId: string;
       cwdRelative: string;
@@ -163,6 +164,9 @@ export function createJavaManagedAgentProvider(
           ? {}
           : { worktree: request.worktree }),
         ...(request.modelId === undefined ? {} : { modelId: request.modelId }),
+        ...(request.reasoningEffort === undefined
+          ? {}
+          : { reasoningEffort: request.reasoningEffort }),
         ...(request.memoryStoreId === undefined
           ? {}
           : { memoryStoreId: request.memoryStoreId }),
@@ -745,12 +749,21 @@ export function createJavaManagedAgentProvider(
         if (
           !selection ||
           typeof result.supported !== 'boolean' ||
+          (result.reasoningEffortSupported !== undefined &&
+            typeof result.reasoningEffortSupported !== 'boolean') ||
           !Array.isArray(result.models) ||
           result.models.some(
             (item) =>
               !modelId(item.modelId) ||
               typeof item.label !== 'string' ||
-              !item.label.trim(),
+              !item.label.trim() ||
+              (item.reasoningEfforts !== undefined &&
+                (!Array.isArray(item.reasoningEfforts) ||
+                  item.reasoningEfforts.some(
+                    (effort) => !reasoningEffort(effort),
+                  ) ||
+                  new Set(item.reasoningEfforts).size !==
+                    item.reasoningEfforts.length)),
           ) ||
           new Set(result.models.map((item) => item.modelId)).size !==
             result.models.length
@@ -758,10 +771,14 @@ export function createJavaManagedAgentProvider(
           throw new Error('Invalid Session model options');
         return {
           supported: result.supported,
+          ...(result.reasoningEffortSupported !== undefined
+            ? { reasoningEffortSupported: result.reasoningEffortSupported }
+            : {}),
           modelSelection: selection,
-          models: result.models.map(({ modelId, label }) => ({
+          models: result.models.map(({ modelId, label, reasoningEfforts }) => ({
             modelId,
             label,
+            ...(reasoningEfforts !== undefined ? { reasoningEfforts } : {}),
           })),
         };
       },
@@ -780,6 +797,7 @@ export function createJavaManagedAgentProvider(
           result.sessionId !== sessionId ||
           !selection ||
           selection.modelId !== request.modelId ||
+          selection.reasoningEffort !== request.reasoningEffort ||
           selection.revision <= request.expectedRevision ||
           typeof result.replayed !== 'boolean'
         )
@@ -1051,6 +1069,7 @@ export function createJavaManagedAgentProvider(
               {
                 agentId,
                 modelId,
+                reasoningEffort,
                 memoryStoreId,
                 workspaceId,
                 cwdRelative,
@@ -1066,6 +1085,7 @@ export function createJavaManagedAgentProvider(
                 {
                   agentId,
                   modelId,
+                  reasoningEffort,
                   memoryStoreId,
                   workspaceId,
                   cwdRelative,
@@ -1606,6 +1626,20 @@ function modelId(value: unknown): value is string {
   );
 }
 
+const REASONING_EFFORTS = new Set<string>([
+  'low',
+  'medium',
+  'high',
+  'xhigh',
+  'max',
+]);
+
+function reasoningEffort(
+  value: unknown,
+): value is 'low' | 'medium' | 'high' | 'xhigh' | 'max' {
+  return typeof value === 'string' && REASONING_EFFORTS.has(value);
+}
+
 function modelSelection(value: unknown): ManagedModelSelection | undefined {
   if (!value || typeof value !== 'object') return undefined;
   const data = value as Record<string, unknown>;
@@ -1613,12 +1647,18 @@ function modelSelection(value: unknown): ManagedModelSelection | undefined {
     !Number.isSafeInteger(data['revision']) ||
     Number(data['revision']) < 0 ||
     (data['modelId'] !== undefined && !modelId(data['modelId'])) ||
-    (Number(data['revision']) > 0 && data['modelId'] === undefined)
+    (Number(data['revision']) > 0 && data['modelId'] === undefined) ||
+    (data['reasoningEffort'] !== undefined &&
+      (!reasoningEffort(data['reasoningEffort']) ||
+        data['modelId'] === undefined))
   )
     return undefined;
   return {
     revision: Number(data['revision']),
     ...(modelId(data['modelId']) ? { modelId: data['modelId'] } : {}),
+    ...(reasoningEffort(data['reasoningEffort'])
+      ? { reasoningEffort: data['reasoningEffort'] }
+      : {}),
   };
 }
 

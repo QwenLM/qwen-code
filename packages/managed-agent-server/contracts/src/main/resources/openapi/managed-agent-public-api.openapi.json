@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Qwen Managed Agent Public and WebShell API",
-    "version": "1.158.0",
+    "version": "1.160.0",
     "description": "Canonical first-release contract for the public Managed Agent resources and the WebShell adapter. Implemented routes and fields describe the current matching Server, Broker, Harness and WebShell build. Partial entries have remaining implementation or contract-test work; planned entries are not current server capabilities and must be excluded from production SDKs. REST Turn submission and cancellation return the durable operation identifier and its persisted admission and delivery state. Session-list cursors are bound to the normalized archive state and title query. Earlier development API shapes, checkpoints and database catalogs are unsupported; initialize fresh state for this build. Runtime feature capabilities and deployment policy still govern optional execution modes. Public conversation history reads directly from mutable message projections; persisted conversation snapshots and fixed-content paging are no longer provided. Retained removed MCP-management entries stay in the response snapshot: only non-removed entries count toward the 32-server selection capacity, so the servers array may exceed 32 while preserving tombstones."
   },
   "servers": [
@@ -5193,7 +5193,7 @@
         "tags": ["WebShell"],
         "operationId": "queryWebShellSessionModels",
         "x-qwen-implementation-status": "implemented",
-        "description": "Read the allowed model catalog and current model selection of a readable Session. No credentials or provider routes are returned.",
+        "description": "Read the allowed model catalog (including optional supported reasoningEfforts per model) and current model selection (including optional reasoningEffort) of a readable Session. No credentials or provider routes are returned.",
         "requestBody": {
           "required": true,
           "content": {
@@ -5241,7 +5241,7 @@
         "tags": ["WebShell"],
         "operationId": "changeWebShellSessionModel",
         "x-qwen-implementation-status": "implemented",
-        "description": "Change the model selection of a Workspace Session for later Turns, including while a Turn or approval is active. Already admitted Turns keep their immutable model snapshot. Lifecycle, recovery and unsettled context changes remain guarded. The actor-scoped idempotency key replays an earlier completed change before current admission checks; expectedRevision prevents overwriting a concurrent selection.",
+        "description": "Change the model selection and optional reasoning effort of a Workspace Session for later Turns, including when the model ID stays unchanged or while a Turn or approval is active. Omitting reasoningEffort clears any previous reasoning effort override back to the model default. Already admitted Turns keep their immutable model and reasoning effort snapshot. Lifecycle, recovery and unsettled context changes remain guarded. The actor-scoped idempotency key replays an earlier completed change before current admission checks; expectedRevision prevents overwriting a concurrent selection.",
         "requestBody": {
           "required": true,
           "content": {
@@ -12795,6 +12795,11 @@
                 "type": "integer",
                 "minimum": -2147483648,
                 "maximum": 2147483647
+              },
+              "reasoning_effort": {
+                "type": "string",
+                "enum": ["low", "medium", "high", "xhigh", "max"],
+                "description": "Optional reasoning effort tier mapped onto provider-specific request fields. Requires Harness capability reasoning-effort/1. Omit to keep model/provider defaults."
               }
             }
           }
@@ -14052,6 +14057,11 @@
             "type": "string",
             "minLength": 1,
             "description": "Optional host-catalog model for a bound built-in qwen-code Session. Requires modelSelectionSupported. Persisted atomically before the first Turn and included in creation idempotency; omission preserves the default model and old digest."
+          },
+          "reasoningEffort": {
+            "type": "string",
+            "enum": ["low", "medium", "high", "xhigh", "max"],
+            "description": "Optional initial reasoning effort tier for a catalog model selected via modelId. Requires reasoningEffortSupported and a catalog model that declares this tier; cannot be combined with modelConfig or supplied without modelId. Included in creation idempotency when present; omission preserves the default behavior and old digest."
           },
           "modelConfig": {
             "$ref": "#/components/schemas/SessionModelConfig"
@@ -20130,6 +20140,10 @@
             "type": "boolean",
             "description": "Optional capability for modelId on Workspace creation. Missing means false."
           },
+          "reasoningEffortSupported": {
+            "type": "boolean",
+            "description": "Optional capability for reasoningEffort on Workspace creation and model selection. Missing means false."
+          },
           "skillsSupported": {
             "type": "boolean",
             "description": "Optional deployment capability; missing means false. Requires a compatible Harness and durable Session Store."
@@ -20181,6 +20195,11 @@
             "format": "int64",
             "minimum": 0,
             "maximum": 9007199254740991
+          },
+          "reasoningEffort": {
+            "type": "string",
+            "enum": ["low", "medium", "high", "xhigh", "max"],
+            "description": "Optional selected reasoning effort tier for later Turns. Omitted when using model/provider defaults."
           }
         }
       },
@@ -20195,6 +20214,14 @@
           },
           "label": {
             "type": "string"
+          },
+          "reasoningEfforts": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": ["low", "medium", "high", "xhigh", "max"]
+            },
+            "description": "Optional reasoning effort tiers supported by this catalog model. Omitted when the model does not advertise reasoning effort selection."
           }
         }
       },
@@ -20224,6 +20251,10 @@
           },
           "supported": {
             "type": "boolean"
+          },
+          "reasoningEffortSupported": {
+            "type": "boolean",
+            "description": "Whether the control plane and Hosted Harness support per-Session reasoning effort selection (reasoning-effort/1). Missing means false."
           }
         }
       },
@@ -20245,6 +20276,11 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 512
+          },
+          "reasoningEffort": {
+            "type": ["string", "null"],
+            "enum": ["low", "medium", "high", "xhigh", "max", null],
+            "description": "Optional reasoning effort tier for later Turns. Must be listed in the target model's reasoningEfforts. Omit or pass null to use the model/provider default."
           },
           "expectedRevision": {
             "type": "integer",

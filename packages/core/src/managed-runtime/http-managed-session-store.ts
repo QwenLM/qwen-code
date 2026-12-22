@@ -24,9 +24,10 @@ import {
 import type { ManagedExtensionPin } from './managed-extension-package.js';
 import { getInternalTracePropagationHeaders } from '../telemetry/trace-context.js';
 
-import { randomBytes, randomUUID } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import { isIPv4 } from 'node:net';
 import { isDeepStrictEqual } from 'node:util';
+import { v7 as uuidv7 } from 'uuid';
 import { managedToolDigest } from '../tools/managed-tool-protocol.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import {
@@ -77,6 +78,7 @@ import {
 import { managedSessionStoreFetch } from './managed-session-store-fetch.js';
 export type { ManagedCreatedSessionPrItem } from './managed-session-pr-record.js';
 import {
+  MANAGED_MODEL_STATISTICS_KINDS,
   MANAGED_MODEL_STATISTICS_RESOURCE_KINDS,
   validateManagedStatisticsEnvelope,
 } from './managed-model-statistics.js';
@@ -1033,6 +1035,15 @@ const LEGACY_EXTENSION_CLOSURE_KINDS = new Set([
   'managed-extension-enable-ack',
 ]);
 
+// Turns never read these back after commit: only recovery reads a model
+// request and only diagnostics read usage, and both fetch on demand. Every
+// model round commits one of each, and a model request holds the whole
+// prepared request, history included.
+const WRITE_ONLY_COMMITTED_KINDS: ReadonlySet<string> = new Set([
+  'hosted-model-request',
+  MANAGED_MODEL_STATISTICS_KINDS.main,
+]);
+
 class HttpManagedSessionResourceStore implements ManagedSessionResourceStore {
   private readonly staged = new Map<
     string,
@@ -1079,7 +1090,8 @@ class HttpManagedSessionResourceStore implements ManagedSessionResourceStore {
     const maxBytes = managedSessionInlineResourceBytes(safeKind);
     const bytes = Buffer.from(source);
     const ref: ManagedSessionDurableRef = {
-      resourceId: resourceId ?? randomUUID(),
+      // Time-ordered, so the global resource-id index appends instead of scattering.
+      resourceId: resourceId ?? uuidv7(),
       kind: safeKind,
       schemaVersion: 1,
       byteLength: bytes.byteLength,
@@ -1314,7 +1326,8 @@ class HttpManagedSessionResourceStore implements ManagedSessionResourceStore {
     for (const ref of refs) {
       const staged = this.staged.get(ref.resourceId);
       if (staged !== undefined) {
-        this.cached.set(staged.ref, staged.bytes);
+        if (!WRITE_ONLY_COMMITTED_KINDS.has(staged.ref.kind))
+          this.cached.set(staged.ref, staged.bytes);
         if (staged.nested !== undefined)
           this.remember(staged.ref, staged.nested);
       }
@@ -3554,7 +3567,7 @@ class ManagedSessionStoreHttpClient {
   async publishToolResult(
     kind: string,
     source: Buffer,
-    resourceId: string = randomUUID(),
+    resourceId: string = uuidv7(),
   ): Promise<ManagedSessionDurableRef> {
     const limit = HOSTED_TOOL_RESULT_RESOURCE_LIMITS[kind];
     if (
