@@ -64,11 +64,11 @@ function DaemonGitHubPrDetailView(props: DaemonGitHubPrDetailViewProps) {
         .workspaceByCwd(props.workspaceCwd)
         .workspaceGitHubPullRequestFiles(
           prNumber,
-          props.gitCwd,
-          props.gitSessionId,
+          undefined,
+          undefined,
           ...(repo ? [repo] : []),
         ),
-    [client, props.workspaceCwd, props.gitCwd, props.gitSessionId],
+    [client, props.workspaceCwd],
   );
   return (
     <GitHubPrDetailViewContent

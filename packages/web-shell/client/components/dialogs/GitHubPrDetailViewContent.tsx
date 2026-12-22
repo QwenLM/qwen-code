@@ -123,8 +123,6 @@ export interface GitHubPrDetailAdapter {
 export interface PrDecisionConsoleRenderArgs {
   pr: DaemonGitHubPullRequest;
   workspaceCwd: string;
-  gitCwd?: string;
-  gitSessionId?: string;
   repo?: string;
   now: number;
   onDecisionMutated?: () => void;
@@ -134,8 +132,6 @@ export interface PrDecisionConsoleRenderArgs {
 export interface GitHubPrDetailViewProps {
   pr: DaemonGitHubPullRequest;
   workspaceCwd: string;
-  gitCwd?: string;
-  gitSessionId?: string;
   repo?: string;
   now: number;
   onBack: () => void;
@@ -168,8 +164,6 @@ export function GitHubPrDetailView(props: GitHubPrDetailViewProps) {
 export function GitHubPrDetailViewContent({
   pr,
   workspaceCwd,
-  gitCwd,
-  gitSessionId,
   repo,
   now,
   onBack,
@@ -370,8 +364,6 @@ export function GitHubPrDetailViewContent({
                   title: liveDecision?.title ?? pr.title,
                   prState: liveDecision?.isDraft ? 'draft' : effectiveState,
                   workspaceCwd,
-                  gitCwd,
-                  gitSessionId,
                 });
                 if (opened) onActionTriggered?.();
               }}
@@ -456,8 +448,6 @@ export function GitHubPrDetailViewContent({
         renderDecisionConsole?.({
           pr,
           workspaceCwd,
-          gitCwd,
-          gitSessionId,
           repo,
           now,
           onDecisionMutated,
