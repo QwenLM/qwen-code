@@ -99,6 +99,7 @@ const entry = z.strictObject({
     }),
   ),
   ready: z.strictObject({ revision, decisionId: id }).optional(),
+  manual: z.boolean().optional(),
   intents: z.array(
     z.strictObject({
       key: id,
@@ -174,6 +175,16 @@ function clearPlan(row: Entry) {
   delete row.case.decision;
   delete row.ready;
   row.case.policyIds = [];
+}
+function manualNotice(row: Entry) {
+  if (row.manual !== undefined) return row.manual;
+  if (row.case.decision) return false;
+  const reason = row.history.at(-1)?.reason;
+  return (
+    reason === 'human_review' ||
+    reason === 'pr_ready_to_merge' ||
+    reason === 'pr_merged_cleanup'
+  );
 }
 function correlation(input: z.infer<typeof signal>) {
   const s = input.source;
@@ -354,6 +365,8 @@ export function createInboxCaseStore(deps: Dependencies) {
         c.state === 'running' ||
         row.intents.some((i) => !i.receipt);
       delete row.verified;
+      if (humanReview) row.manual = true;
+      else delete row.manual;
       if (tracking) row.review = true;
       else clearPlan(row);
       if (!tracking && humanReview)
@@ -500,6 +513,7 @@ export function createInboxCaseStore(deps: Dependencies) {
       }
       if (choice === 'retry') {
         check(!d || !decisionId || d.id === decisionId);
+        check(!manualNotice(row));
         check(['awaiting_user', 'deferred', 'ready'].includes(row.case.state));
         check(!row.intents.some((i) => !i.receipt));
         record(row, 'retry', 'pending');

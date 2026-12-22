@@ -171,6 +171,7 @@ export function startInboxAgentRunner(options: InboxRunnerOptions) {
       ...state.baseline,
       ...state.seen,
       ...state.pending.map(ref),
+      ...(state.missing ?? []),
     ]);
     const pending = [...state.pending];
     for (const event of events.slice().reverse()) {
@@ -193,9 +194,22 @@ export function startInboxAgentRunner(options: InboxRunnerOptions) {
       const accepted = new Set((result === true ? batch : result).map(ref));
       const ids = new Set(events.map((e) => e.id));
       const superseded = new Set(
-        batch.filter((e) => !current.has(ref(e)) && ids.has(e.id)).map(ref),
+        batch
+          .filter(
+            (e) =>
+              e.kind.startsWith('pr_') && !current.has(ref(e)) && ids.has(e.id),
+          )
+          .map(ref),
       );
-      if (batch.some((e) => !current.has(ref(e)) && !superseded.has(ref(e))))
+      if (
+        batch.some(
+          (e) =>
+            e.kind.startsWith('pr_') &&
+            !current.has(ref(e)) &&
+            !superseded.has(ref(e)) &&
+            !accepted.has(ref(e)),
+        )
+      )
         lastError = 'Inbox evidence no longer visible';
       if (!accepted.size && !superseded.size) return current;
       save({

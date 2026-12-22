@@ -4,7 +4,13 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import express from 'express';
@@ -260,6 +266,51 @@ it.each(['case', 'settings'])(
   },
 );
 
+it('retries each non-PR notification version independently after a failed write', async () => {
+  const journal = join(home, 'audit.runner');
+  const casesFile = join(home, 'audit.cases');
+  const f = start();
+  await f.enable();
+  mkdirSync(casesFile);
+  const a: InboxEvent = {
+    id: 'turn',
+    version: 'A',
+    workspaceId: 'a',
+    sessionId: 's',
+    kind: 'turn_errored',
+    summary: 'Turn failed',
+    occurredAt: 1,
+  };
+  f.emit(a);
+  await vi.waitFor(() =>
+    expect(JSON.parse(readFileSync(journal, 'utf8')).pending).toEqual([a]),
+  );
+  rmSync(casesFile, { recursive: true, force: true });
+  const b: InboxEvent = {
+    ...a,
+    version: 'B',
+    kind: 'turn_completed',
+    summary: 'Turn completed',
+  };
+  f.emit(b);
+  await vi.waitFor(async () =>
+    expect((await f.get('/cases')).body.items).toHaveLength(2),
+  );
+  const items = (await f.get('/cases')).body.items;
+  expect(
+    items
+      .map(
+        (c: { eventRefs: Array<{ version: string }> }) =>
+          c.eventRefs[0]!.version,
+      )
+      .sort(),
+  ).toEqual(['A', 'B']);
+  expect(
+    items.every((c: { state: string }) => c.state === 'awaiting_user'),
+  ).toBe(true);
+  expect(JSON.parse(readFileSync(journal, 'utf8')).pending).toEqual([]);
+});
+
 it('retires superseded PR versions without blocking the bound current version', async () => {
   const journal = join(home, 'audit.runner');
   const pr = (version: string): InboxEvent => ({
@@ -298,6 +349,19 @@ it('retires superseded PR versions without blocking the bound current version', 
   const state = JSON.parse(readFileSync(journal, 'utf8'));
   expect(state.pending).toEqual([]);
   expect(state.missing).toContain(JSON.stringify(['pr', 'A']));
+  await stop();
+  const replay = start({
+    resolvePr: (e: InboxEvent) =>
+      e.version === 'A' ? { repository: 'github.com/o/r', pr: 7 } : undefined,
+    snapshot: () => ({ repository: 'github.com/o/r' }) as InboxPrSnapshot,
+    refresh: async () => true,
+  });
+  replay.emit(a);
+  await vi.advanceTimersByTimeAsync(10000);
+  const kept = (await replay.get('/cases')).body.items;
+  expect(kept).toHaveLength(1);
+  expect(kept[0].eventRefs).toEqual([{ id: 'pr', version: 'B' }]);
+  expect(JSON.parse(readFileSync(journal, 'utf8')).pending).toEqual([]);
 });
 
 it('isolates a damaged journal from settings and does not overwrite it', async () => {

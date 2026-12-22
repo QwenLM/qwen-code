@@ -7,6 +7,7 @@
 import {
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   renameSync,
   rmSync,
   statSync,
@@ -372,6 +373,56 @@ it('cancels human-review and pending cases without a decision', () => {
       choice: 'cancel',
     }).state,
   ).toBe('cancelled');
+});
+
+it('rejects retry for human-review notifications and keeps their state', () => {
+  const human = store.ingest(
+    {
+      ...signal,
+      event: { id: 'permission', version: '1' },
+      source: { sessionId: 's', turnId: '1' },
+    },
+    true,
+  ).case;
+  expect(() =>
+    store.decide(human.id, {
+      revision: human.revision,
+      choice: 'retry',
+    }),
+  ).toThrow('409');
+  expect(store.get(human.id).case).toMatchObject({
+    state: 'awaiting_user',
+    revision: human.revision,
+  });
+  const legacy = JSON.parse(readFileSync(file, 'utf8'));
+  const row = legacy.find(
+    (entry: { case: { id: string } }) => entry.case.id === human.id,
+  );
+  delete row.manual;
+  writeFileSync(file, JSON.stringify(legacy));
+  store = open();
+  expect(() =>
+    store.decide(human.id, {
+      revision: human.revision,
+      choice: 'retry',
+    }),
+  ).toThrow('409');
+  const ready = store.ingest(
+    {
+      ...signal,
+      event: { id: 'ready', version: '1' },
+      source: { repository: 'github.com/org/other', pr: 8 },
+    },
+    'pr_ready_to_merge',
+  ).case;
+  expect(ready).toMatchObject({ state: 'awaiting_user' });
+  expect(() =>
+    store.decide(ready.id, {
+      revision: ready.revision,
+      choice: 'retry',
+    }),
+  ).toThrow('409');
+  expect(store.get(ready.id).case.state).toBe('awaiting_user');
 });
 
 it.each([

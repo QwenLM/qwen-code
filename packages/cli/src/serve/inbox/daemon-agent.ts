@@ -357,7 +357,9 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
         const ref = JSON.stringify([event.id, event.version]);
         const version = live.get(event.id);
         if (
-          (version !== undefined && version !== event.version) ||
+          (event.kind.startsWith('pr_') &&
+            version !== undefined &&
+            version !== event.version) ||
           blocked.has(ref)
         )
           return false;

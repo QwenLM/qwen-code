@@ -260,6 +260,11 @@ it('cancels stale proposals and human-review cases without a decision', async ()
   await http
     .post(`${base}/${human.id}/decision`)
     .set(headers)
+    .send({ revision: human.revision, choice: 'retry' })
+    .expect(409);
+  await http
+    .post(`${base}/${human.id}/decision`)
+    .set(headers)
     .send({ revision: human.revision, choice: 'cancel' })
     .expect(200)
     .expect((response) => expect(response.body.state).toBe('cancelled'));
