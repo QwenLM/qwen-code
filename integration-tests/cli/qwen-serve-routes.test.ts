@@ -589,7 +589,9 @@ describe('qwen serve — capabilities envelope', () => {
       ...(nativeDirectoryPickerAtBoot ? ['native_directory_picker'] : []),
       'workspace_runtime',
       'workspace_directories',
-      ...(localPathOpenAtBoot ? ['workspace_local_open'] : []),
+      ...(localPathOpenAtBoot
+        ? ['workspace_local_open', 'workspace_local_file_open']
+        : []),
       ...(localTerminalOpenAtBoot ? ['workspace_local_terminal'] : []),
       'workspace_qualified_rest_core',
       'extension_management_v2',

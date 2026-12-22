@@ -54,6 +54,7 @@ import { HooksManagementDialog } from './hooks/HooksManagementDialog.js';
 import { StatsDialog } from './StatsDialog.js';
 import { SessionPicker } from './SessionPicker.js';
 import { RewindSelector } from './RewindSelector.js';
+import { ArtifactsDialog } from './ArtifactsDialog.js';
 import { DiffDialog } from './DiffDialog.js';
 import { MemoryDialog } from './MemoryDialog.js';
 import { SkillReviewDialog } from './SkillReviewDialog.js';
@@ -616,6 +617,17 @@ export const DialogManager = ({
         onCancel={uiActions.closeRewindSelector}
         fileCheckpointingEnabled={config.getFileCheckpointingEnabled()}
         fileHistoryService={config.getFileHistoryService()}
+      />
+    );
+  }
+
+  if (uiState.isArtifactsDialogOpen) {
+    return (
+      <ArtifactsDialog
+        config={config}
+        width={mainAreaWidth}
+        height={listDialogHeight}
+        onClose={uiActions.closeArtifactsDialog}
       />
     );
   }

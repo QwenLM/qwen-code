@@ -1419,6 +1419,10 @@ export const ZH: Messages = {
   ...(import.meta.env.MODE === 'transcript'
     ? {}
     : ({
+        'artifact.openWith': '打开方式',
+        'artifact.openFolder': '打开所在文件夹',
+        'artifact.saveAs': '另存为…',
+        'artifact.videoDecodeFailed': '浏览器无法播放此视频。',
         'composerMobile.expand': '展开编辑',
         'composerMobile.advancedMode': '切换至高级模式',
         'composerMobile.tapOrHold': '发消息或按住说话…',

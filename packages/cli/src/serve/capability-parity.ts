@@ -631,6 +631,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
     'no Managed Workspace stop route',
   ),
   workspace_local_open: LEGACY_ONLY('a daemon-host open; Managed has none'),
+  workspace_local_file_open: LEGACY_ONLY(
+    'a daemon-host open; Managed has none',
+  ),
   workspace_local_terminal: LEGACY_ONLY(
     'a daemon-host terminal; Managed has none',
   ),
