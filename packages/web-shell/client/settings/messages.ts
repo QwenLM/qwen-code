@@ -19,14 +19,14 @@ type SettingsMessage =
 
 export const SETTINGS_MESSAGES_EN: Record<string, SettingsMessage> = {
   'appearance.title': 'Appearance',
-  'appearance.shared': 'Default color mode',
+  'appearance.shared': 'CLI color mode',
   'appearance.sharedHint':
-    'Used by the CLI and by browsers without a local mode.',
+    'Applies to the terminal. This browser uses its own color mode.',
   'appearance.mode': 'Color mode',
   'appearance.system': 'Follow system',
   'appearance.light': 'Light',
   'appearance.dark': 'Dark',
-  'appearance.inherited': 'Using the shared default',
+  'appearance.inherited': 'Following system',
   'appearance.current': 'Current mode',
   'appearance.theme': 'Theme',
   'appearance.themeHint': 'Choose a preset, then adjust colors and fonts.',
@@ -57,7 +57,7 @@ export const SETTINGS_MESSAGES_EN: Record<string, SettingsMessage> = {
   'appearance.mono': 'Monospace',
   'appearance.advanced': 'Advanced',
   'appearance.reset': 'Restore current theme',
-  'appearance.inherit': 'Use default color mode',
+  'appearance.inherit': 'Reset to system mode',
   'appearance.care': 'Care mode overrides custom colors for better contrast.',
   'settings.invalidBrandName': 'Use at most 80 characters.',
   'settings.invalidBrandLogoPath':
@@ -405,13 +405,13 @@ export const SETTINGS_MESSAGES_EN: Record<string, SettingsMessage> = {
 
 export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
   'appearance.title': '外观',
-  'appearance.shared': '默认明暗模式',
-  'appearance.sharedHint': 'CLI 与未单独选择颜色模式的浏览器共用。',
+  'appearance.shared': 'CLI 明暗模式',
+  'appearance.sharedHint': '用于终端。当前浏览器的明暗模式单独保存。',
   'appearance.mode': '颜色模式',
   'appearance.system': '跟随系统',
   'appearance.light': '浅色',
   'appearance.dark': '深色',
-  'appearance.inherited': '沿用默认明暗模式',
+  'appearance.inherited': '跟随系统',
   'appearance.current': '当前模式',
   'appearance.theme': '主题',
   'appearance.themeHint': '选择预设，再调整颜色和字体。',
@@ -441,7 +441,7 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
   'appearance.mono': '等宽',
   'appearance.advanced': '高级',
   'appearance.reset': '恢复当前主题',
-  'appearance.inherit': '沿用默认明暗模式',
+  'appearance.inherit': '恢复跟随系统',
   'appearance.care': '关怀模式已增强对比度，关闭后恢复所选颜色。',
   'settings.label.experimental.generatedUi': 'Generated UI 生成式界面',
   'settings.description.experimental.generatedUi':
@@ -1052,13 +1052,14 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
 
 export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
   'appearance.title': 'Внешний вид',
-  'appearance.shared': 'Цветовой режим по умолчанию',
-  'appearance.sharedHint': 'Для CLI и браузеров без локальных настроек.',
+  'appearance.shared': 'Цветовой режим CLI',
+  'appearance.sharedHint':
+    'Применяется к терминалу. Браузер сохраняет режим отдельно.',
   'appearance.mode': 'Цветовой режим',
   'appearance.system': 'Системный',
   'appearance.light': 'Светлый',
   'appearance.dark': 'Тёмный',
-  'appearance.inherited': 'Используется общий режим',
+  'appearance.inherited': 'Системный режим',
   'appearance.current': 'Текущий режим',
   'appearance.theme': 'Тема',
   'appearance.themeHint': 'Выберите тему и настройте цвета и шрифт.',
@@ -1089,7 +1090,7 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
   'appearance.mono': 'Моноширинный',
   'appearance.advanced': 'Дополнительно',
   'appearance.reset': 'Сбросить текущую тему',
-  'appearance.inherit': 'Использовать общий режим',
+  'appearance.inherit': 'Вернуть системный режим',
   'appearance.care': 'Режим заботы временно повышает контрастность.',
   'settings.label.general.outputLanguage': 'Язык: вывод модели',
   'settings.description.general.outputLanguage':
@@ -1766,14 +1767,14 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
 
 export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
   'appearance.title': 'المظهر',
-  'appearance.shared': 'نمط الألوان الافتراضي',
+  'appearance.shared': 'نمط ألوان سطر الأوامر',
   'appearance.sharedHint':
-    'يستخدمه سطر الأوامر والمتصفحات التي لم تختر نمطًا محليًا.',
+    'ينطبق على الطرفية. يحفظ هذا المتصفح نمط الألوان بشكل مستقل.',
   'appearance.mode': 'نمط الألوان',
   'appearance.system': 'حسب النظام',
   'appearance.light': 'فاتح',
   'appearance.dark': 'داكن',
-  'appearance.inherited': 'يُستخدم النمط الافتراضي',
+  'appearance.inherited': 'حسب النظام',
   'appearance.current': 'النمط الحالي',
   'appearance.theme': 'السمة',
   'appearance.themeHint': 'اختر سمة ثم عدّل الألوان والخط.',
@@ -1802,7 +1803,7 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
   'appearance.mono': 'ثابت العرض',
   'appearance.advanced': 'متقدم',
   'appearance.reset': 'استعادة السمة الحالية',
-  'appearance.inherit': 'استخدام نمط الألوان الافتراضي',
+  'appearance.inherit': 'استعادة وضع النظام',
   'appearance.care': 'يعزّز وضع العناية التباين مؤقتًا.',
   'settings.label.experimental.generatedUi': 'الواجهة المولّدة (Generated UI)',
   'settings.description.experimental.generatedUi':
