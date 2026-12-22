@@ -786,12 +786,114 @@ function redactEscapedCookieHeaders(line: string): string {
   return out ? out + line.slice(cursor) : line;
 }
 
+const AUTH_HEADER_QUOTED_EXTRA_PREFIX_RE =
+  /\b(?:proxy-)?authorization\s*[:=]\s*(?:(?:Bearer|Basic|Token|Digest)\s+)?/i;
+
+function redactAuthorizationQuotedValues(line: string): string {
+  const prefix = AUTH_HEADER_QUOTED_EXTRA_PREFIX_RE.exec(line);
+  if (!prefix || prefix.index === undefined) return line;
+  let i = prefix.index + prefix[0].length;
+  let out = line.slice(0, i);
+  let changed = false;
+  let openEscaped: {
+    run: number;
+    unicode: boolean;
+    char: string;
+  } | null = null;
+  let escapedStart = -1;
+  let escapedOpener = '';
+  while (i < line.length) {
+    if (openEscaped !== null) {
+      while (i < line.length && line[i] !== '\\') i += 1;
+      if (i >= line.length) break;
+    }
+    const ch = line[i]!;
+    if (ch === '\\') {
+      let j = i;
+      while (j < line.length && line[j] === '\\') j += 1;
+      const run = j - i;
+      let unicode = false;
+      let quoteChar = '';
+      if (j < line.length && (line[j] === '"' || line[j] === "'")) {
+        quoteChar = line[j]!;
+        j += 1;
+      } else {
+        const escapeMatch = /^u002[27]/i.exec(line.slice(j, j + 5));
+        if (escapeMatch) {
+          unicode = true;
+          quoteChar = escapeMatch[0].slice(4) === '2' ? '"' : "'";
+          j += 5;
+        }
+      }
+      const syn = line.slice(i, j);
+      if (!quoteChar) {
+        out += syn;
+        i = j;
+        continue;
+      }
+      if (openEscaped === null) {
+        escapedStart = out.length;
+        escapedOpener = syn;
+        out += syn;
+        openEscaped = { run, unicode, char: quoteChar };
+      } else if (
+        openEscaped.run === run &&
+        openEscaped.unicode === unicode &&
+        openEscaped.char === quoteChar
+      ) {
+        out = out.slice(0, escapedStart) + escapedOpener + '[REDACTED]' + syn;
+        changed = true;
+        openEscaped = null;
+      } else {
+        out += syn;
+      }
+      i = j;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      let j = i + 1;
+      while (j < line.length) {
+        if (line[j] === '\\') {
+          j += 2;
+          continue;
+        }
+        if (line[j] === ch) {
+          j += 1;
+          break;
+        }
+        j += 1;
+      }
+      out += '"[REDACTED]"';
+      i = j;
+      changed = true;
+      continue;
+    }
+    const tokStart = i;
+    while (
+      i < line.length &&
+      line[i] !== '"' &&
+      line[i] !== "'" &&
+      line[i] !== '\\'
+    ) {
+      i += 1;
+    }
+    out += line.slice(tokStart, i);
+  }
+  if (openEscaped !== null) {
+    out = out.slice(0, escapedStart) + escapedOpener + '[REDACTED]';
+    changed = true;
+  }
+  return changed ? out : line;
+}
+
 function redactSingleLogLine(line: string): string {
-  return redactEscapedCookieHeaders(redactEscapedJsonPairs(line))
-    .replace(BEARER_OR_BASIC_RE, '$1 [REDACTED]')
-    .replace(URL_USERINFO_RE, '$1[REDACTED]:[REDACTED]@')
-    .replace(AUTH_HEADER_QUOTED_RE, '$1"[REDACTED]"')
-    .replace(DIGEST_AUTH_RE, '$1[REDACTED]')
+  return redactAuthorizationQuotedValues(
+    redactEscapedCookieHeaders(redactEscapedJsonPairs(line))
+      .replace(BEARER_OR_BASIC_RE, '$1 [REDACTED]')
+      .replace(URL_USERINFO_RE, '$1[REDACTED]:[REDACTED]@')
+      .replace(AUTH_HEADER_QUOTED_RE, '$1"[REDACTED]"')
+      .replace(DIGEST_AUTH_RE, '$1[REDACTED]'),
+  )
     .replace(AUTH_HEADER_UNKNOWN_SCHEME_RE, '$1[REDACTED]')
     .replace(AUTH_HEADER_UNQUOTED_RE, '$1[REDACTED]')
     .replace(COOKIE_HEADER_UNQUOTED_RE, '$1[REDACTED]')

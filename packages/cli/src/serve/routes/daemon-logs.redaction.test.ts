@@ -222,6 +222,28 @@ describe('daemon log redaction escape boundaries', () => {
     );
     expect(authExtraTokenQuoted).not.toContain('quotedAfterTokenAuthSecret');
     expect(authExtraTokenQuoted).toContain('"[REDACTED]"');
+    const authMultiQuoted = redactDaemonLogText(
+      [
+        String.raw`authorization: Bearer abc "multiAuthSecret1" def "multiAuthSecret2"`,
+        String.raw`proxy-authorization=Basic "multiProxySecret1" more "multiProxySecret2" status=200`,
+        String.raw`authorization: Bearer abc \"multiEscapedSecret1\" def \"multiEscapedSecret2\"`,
+        String.raw`authorization: Bearer abc "multiTailSecret1" status=200 message="multiTailSecret3" "multiTailSecret2"`,
+      ].join('\n'),
+    );
+    for (const secret of [
+      'multiAuthSecret1',
+      'multiAuthSecret2',
+      'multiProxySecret1',
+      'multiProxySecret2',
+      'multiEscapedSecret1',
+      'multiEscapedSecret2',
+      'multiTailSecret1',
+      'multiTailSecret2',
+      'multiTailSecret3',
+    ]) {
+      expect(authMultiQuoted).not.toContain(secret);
+    }
+    expect(authMultiQuoted).toContain('status=200 message="[REDACTED]"');
     const multiCookie = redactDaemonLogText(
       String.raw`note="Cookie: sid=1" headers="Cookie: a=\"secondCookieSecret\"" status=502`,
     );
