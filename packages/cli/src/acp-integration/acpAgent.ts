@@ -370,7 +370,11 @@ import {
   resolveMcpTransportState,
   type PoolSnapshotByNameRow,
 } from './mcp-status-projection.js';
-import { applyHooksReload, recomputeMcpGating } from '../config/hot-reload.js';
+import {
+  applyHooksReload,
+  bareSafeMcpGating,
+  recomputeMcpGating,
+} from '../config/hot-reload.js';
 import {
   applyHooksReloadToConfigs,
   startAcpHooksSettingsWatcher,
@@ -4749,10 +4753,7 @@ class QwenAgent implements Agent {
           const bootAllowed = config.getCliAllowedMcpServerNames();
           const bootExcluded = config.getCliExcludedMcpServerNames();
           const gating = isBareOrSafe
-            ? {
-                allowed: bootAllowed ? [...bootAllowed] : undefined,
-                excluded: bootExcluded ? [...bootExcluded] : undefined,
-              }
+            ? bareSafeMcpGating(bootAllowed, bootExcluded)
             : recomputeMcpGating(
                 settings,
                 mcpServers,
