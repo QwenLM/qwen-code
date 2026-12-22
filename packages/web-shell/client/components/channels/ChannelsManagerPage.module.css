@@ -5,6 +5,11 @@
   margin: -16px -20px 0;
 }
 
+.pageEmbedded {
+  min-height: 0;
+  margin: 0;
+}
+
 .pageHeader {
   display: flex;
   min-height: 46px;
@@ -25,7 +30,10 @@
 .title {
   min-width: 0;
   color: var(--foreground);
-  font-size: 14px;
+  font-size: var(
+    --web-shell-text-base,
+    calc(14px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 600;
   line-height: 1.35;
   outline: none;
@@ -43,14 +51,23 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 12px;
 }
 
 .workspacePicker {
   display: flex;
   min-width: 0;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
+}
+
+.workspacePicker :global([data-slot='badge']) {
+  min-height: 20px;
+  height: auto;
+  padding-block: 2px;
+  line-height: 1.35;
 }
 
 .workspacePickerTrigger {
@@ -72,7 +89,10 @@
   justify-content: center;
   gap: 8px;
   color: var(--muted-foreground);
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
 }
 
 .section {
@@ -91,14 +111,20 @@
 
 .sectionTitle {
   color: var(--foreground);
-  font-size: 14px;
+  font-size: var(
+    --web-shell-text-base,
+    calc(14px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 600;
   line-height: 1.4;
 }
 
 .sectionDescription {
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   line-height: 1.5;
 }
 
@@ -151,7 +177,10 @@
   overflow: hidden;
   min-width: 0;
   color: var(--foreground);
-  font-size: 14px;
+  font-size: var(
+    --web-shell-text-base,
+    calc(14px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 600;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -163,13 +192,22 @@
   flex-wrap: wrap;
   gap: 4px;
   margin-block-start: 2px;
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
 }
 
 .runtimeBadge {
-  height: 19px;
+  min-height: 19px;
+  height: auto;
+  padding-block: 2px;
   padding-inline: 7px;
-  font-size: 10px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.3;
 }
 
 .runtimeBadge[data-runtime-state='connected'] {
@@ -211,14 +249,20 @@
 
 .startupLabel {
   color: var(--foreground);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 500;
   line-height: 1.35;
 }
 
 .startupDescription {
   color: var(--muted-foreground);
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   line-height: 1.4;
 }
 
@@ -265,15 +309,21 @@
 
 .platformMark {
   display: inline-flex;
-  width: 36px;
-  height: 36px;
-  flex: 0 0 36px;
+  min-width: calc(36px * var(--web-shell-font-scale, 1));
+  min-height: calc(36px * var(--web-shell-font-scale, 1));
+  width: auto;
+  height: auto;
+  padding-inline: 4px;
+  flex: 0 0 auto;
   align-items: center;
   justify-content: center;
   border-radius: 11px;
   background: var(--muted);
   color: var(--foreground);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 700;
   letter-spacing: -0.03em;
 }
@@ -289,7 +339,10 @@
 .platformName {
   overflow: hidden;
   color: var(--foreground);
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 600;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -297,7 +350,10 @@
 
 .platformHint {
   color: var(--muted-foreground);
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
 }
 
 .platformAction {
@@ -353,6 +409,7 @@
 
     .cardActionGroup {
       width: 100%;
+      flex-wrap: wrap;
       justify-content: flex-end;
     }
 

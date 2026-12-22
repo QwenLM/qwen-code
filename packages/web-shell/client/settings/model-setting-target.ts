@@ -15,6 +15,7 @@ import type {
   ModelDialogMode,
   ModelDialogModel,
 } from '../components/dialogs/ModelDialog';
+import type { FallbackModelOption } from '../components/dialogs/ModelFallbacksDialog';
 import {
   extractBareModelId,
   resolveFastModelForPicker,
@@ -81,10 +82,12 @@ export function readCurrentModelSettings(params: {
   currentVoiceModel: string | undefined;
   currentVisionModel: string | undefined;
   currentFastModel: string | undefined;
+  fastUserScopeSet: boolean;
   currentCompactionModel: string | undefined;
   compactionUserScopeSet: boolean;
   currentAdvisorModel: unknown;
   currentImageModel: unknown;
+  currentVideoModel: unknown;
   currentModelFallbacks: string[];
 } {
   const {
@@ -139,6 +142,9 @@ export function readCurrentModelSettings(params: {
     typeof fastRaw === 'string' && fastRaw.trim()
       ? resolveFastModelForPicker(fastRaw.trim(), pickerModels)
       : undefined;
+  const fastUserRaw = readScopedModelSetting(baseSource, 'user', 'fastModel');
+  const fastUserScopeSet =
+    typeof fastUserRaw === 'string' && fastUserRaw.trim().length > 0;
 
   const compactionRaw = readScopedModelSetting(
     baseSource,
@@ -163,6 +169,12 @@ export function readCurrentModelSettings(params: {
     scope,
     'advisorModel',
   );
+  const currentVideoModel =
+    readScopedModelSetting(targetedSource, scope, 'videoModel') ??
+    (scope === 'workspace'
+      ? targetedSource.find((setting) => setting.key === 'videoModel')?.values
+          .effective
+      : undefined);
   const currentImageModel =
     readScopedModelSetting(targetedSource, scope, 'imageModel') ??
     (scope === 'workspace'
@@ -187,10 +199,12 @@ export function readCurrentModelSettings(params: {
     currentVoiceModel,
     currentVisionModel,
     currentFastModel,
+    fastUserScopeSet,
     currentCompactionModel,
     compactionUserScopeSet,
     currentAdvisorModel,
     currentImageModel,
+    currentVideoModel,
     currentModelFallbacks,
   };
 }
@@ -199,6 +213,7 @@ export interface CatalogProviderModel {
   modelId: string;
   baseModelId?: string;
   name?: string;
+  channelKey?: string;
   baseUrl?: string;
   envKey?: string;
   contextLimit?: number;
@@ -222,6 +237,7 @@ export function buildModelDialogCatalogs(params: {
   currentVisionModel: string | undefined;
   compactionCanUseMain: boolean;
   useMainLabel: string;
+  disabledLabel: string;
   roleModelsReady: boolean;
   providers: readonly CatalogProvider[];
   providersReady: boolean;
@@ -247,6 +263,7 @@ export function buildModelDialogCatalogs(params: {
     currentVisionModel,
     compactionCanUseMain,
     useMainLabel,
+    disabledLabel,
     roleModelsReady,
     providers,
     providersReady,
@@ -265,6 +282,9 @@ export function buildModelDialogCatalogs(params: {
           id: model.modelId,
           baseModelId: model.baseModelId,
           label: model.name,
+          ...(model.channelKey !== undefined
+            ? { channelKey: model.channelKey }
+            : {}),
           authType: provider.authType,
           baseUrl: model.baseUrl,
           envKey: model.envKey,
@@ -319,7 +339,7 @@ export function buildModelDialogCatalogs(params: {
   const advisorModels: ModelDialogModel[] =
     roleModelsReady && providersReady
       ? [
-          { id: '', label: useMainLabel },
+          { id: '', label: disabledLabel },
           ...providers.flatMap((provider) =>
             provider.models.flatMap((model) => {
               if (model.isRuntime || !isVisibleModel({ id: model.modelId })) {
@@ -339,6 +359,9 @@ export function buildModelDialogCatalogs(params: {
                       id,
                       baseModelId: model.baseModelId,
                       label: model.name,
+                      ...(model.channelKey !== undefined
+                        ? { channelKey: model.channelKey }
+                        : {}),
                       authType: provider.authType,
                       baseUrl: model.baseUrl,
                       envKey: model.envKey,
@@ -360,6 +383,35 @@ export function buildModelDialogCatalogs(params: {
   };
 }
 
+export interface InstalledModel {
+  authType: string;
+  baseUrl: string;
+  modelIds: string[];
+}
+
+export function matchInstalledModel(
+  installed: InstalledModel,
+  models: readonly ModelDialogModel[],
+): string | undefined {
+  if (installed.modelIds.length !== 1) return undefined;
+  const [id] = installed.modelIds;
+  const baseUrl = installed.baseUrl.replace(/\/$/, '');
+  const matches = models.filter(
+    (model) =>
+      !model.disabled &&
+      !model.isRuntime &&
+      model.id &&
+      model.authType === installed.authType &&
+      model.baseUrl?.replace(/\/$/, '') === baseUrl &&
+      (model.baseModelId !== undefined
+        ? model.baseModelId === id
+        : model.id === id ||
+          model.id.split('\0')[0] === `${installed.authType}:${id}` ||
+          extractBareModelId(model.id) === id),
+  );
+  return matches.length === 1 ? matches[0]?.id : undefined;
+}
+
 export function settingsKeyToModelDialogMode(
   key: string,
 ): ModelDialogMode | null {
@@ -372,6 +424,8 @@ export function settingsKeyToModelDialogMode(
       return 'vision';
     case 'advisorModel':
       return 'advisor';
+    case 'videoModel':
+      return 'video';
     case 'imageModel':
       return 'image';
     case 'voiceModel':
@@ -583,4 +637,278 @@ export function resolveSettingsVoiceTarget(params: {
     intendedCwd: secondarySettingsWorkspaceCwd,
     workspaces: hasWorkspaceCatalog ? ordinaryWorkspaces : undefined,
   });
+}
+
+export interface FallbackModelCandidate {
+  id: string;
+  baseModelId?: string;
+  label?: string;
+  authType?: string;
+  baseUrl?: string;
+}
+
+function extractFallbackHost(baseUrl: string | undefined): string | undefined {
+  if (!baseUrl) return undefined;
+  try {
+    return new URL(baseUrl).host || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function formatFallbackRouteTag(
+  candidate: FallbackModelCandidate,
+): string | undefined {
+  const authType =
+    candidate.authType ?? candidate.id.match(/\(([^()]+)\)$/)?.[1];
+  const host =
+    authType !== 'qwen-oauth' && authType !== 'qwen-subscription'
+      ? extractFallbackHost(candidate.baseUrl)
+      : undefined;
+  if (authType && host) return `${authType} · ${host}`;
+  return authType ?? host;
+}
+
+function formatFallbackProviderHint(
+  routes: readonly string[],
+): string | undefined {
+  if (routes.length === 0) return undefined;
+  if (routes.length === 1) return routes[0];
+  if (routes.length === 2) return `${routes[0]}, ${routes[1]}`;
+  return `${routes[0]}, ${routes[1]} +${routes.length - 2}`;
+}
+
+export function buildFallbackModelOptions(
+  source: readonly FallbackModelCandidate[],
+  formatLabel: (raw: string) => string,
+): FallbackModelOption[] {
+  const order: string[] = [];
+  const entries = new Map<
+    string,
+    { label: string; routes: string[]; seenRoutes: Set<string> }
+  >();
+  for (const candidate of source) {
+    const baseId = candidate.baseModelId ?? extractBareModelId(candidate.id);
+    let entry = entries.get(baseId);
+    if (!entry) {
+      entry = {
+        label: formatLabel(
+          candidate.label || candidate.baseModelId || candidate.id,
+        ),
+        routes: [],
+        seenRoutes: new Set<string>(),
+      };
+      entries.set(baseId, entry);
+      order.push(baseId);
+    }
+    const tag = formatFallbackRouteTag(candidate);
+    if (tag && !entry.seenRoutes.has(tag)) {
+      entry.seenRoutes.add(tag);
+      entry.routes.push(tag);
+    }
+  }
+  return order.map((baseId) => {
+    const entry = entries.get(baseId)!;
+    const providerHint = formatFallbackProviderHint(entry.routes);
+    return providerHint
+      ? { baseId, label: entry.label, providerHint }
+      : { baseId, label: entry.label };
+  });
+}
+
+export interface ModelValueLookup {
+  providers?: readonly CatalogProvider[];
+  configurations?: ReadonlyArray<{
+    authType: string;
+    modelId: string;
+    name?: string;
+    baseUrl?: string;
+    imageModel?: string;
+    videoModel?: string;
+    advisorModel?: string;
+  }>;
+}
+
+const KNOWN_AUTH_TYPES = new Set([
+  'openai',
+  'openai-responses',
+  'qwen-oauth',
+  'qwen-subscription',
+  'gemini',
+  'vertex-ai',
+  'anthropic',
+]);
+
+function normalizeEndpointUrl(rawUrl: string): string {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return '';
+  try {
+    const parsed = new URL(trimmed);
+    parsed.username = '';
+    parsed.password = '';
+    parsed.search = '';
+    parsed.hash = '';
+    return parsed.toString().replace(/\/+$/, '');
+  } catch {
+    return trimmed.replace(/\/+$/, '');
+  }
+}
+
+function formatEndpointHost(rawUrl: string): string {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return '';
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.host || '';
+  } catch {
+    return '';
+  }
+}
+
+function parseSelectorPrefix(
+  selector: string,
+  knownAuthTypes: ReadonlySet<string>,
+): { authType?: string; bareId: string } {
+  if (selector.startsWith('qwen-route:')) {
+    return { bareId: selector };
+  }
+  const acpMatch = selector.match(/^(.+)\(([^()]+)\)$/);
+  if (acpMatch && knownAuthTypes.has(acpMatch[2])) {
+    return { authType: acpMatch[2], bareId: acpMatch[1] };
+  }
+  const colonIdx = selector.indexOf(':');
+  if (colonIdx > 0) {
+    const prefix = selector.slice(0, colonIdx);
+    const rest = selector.slice(colonIdx + 1);
+    if (rest && knownAuthTypes.has(prefix)) {
+      return { authType: prefix, bareId: rest };
+    }
+  }
+  return { bareId: selector };
+}
+
+function resolveDisplayNameFromLookup(
+  raw: string,
+  selector: string,
+  rawBaseUrl: string,
+  parsed: { authType?: string; bareId: string },
+  lookup: ModelValueLookup | undefined,
+): string | undefined {
+  if (!lookup) return undefined;
+  const targetUrl = rawBaseUrl ? normalizeEndpointUrl(rawBaseUrl) : '';
+  const names = new Set<string>();
+  const bareIds = new Set<string>();
+
+  for (const provider of lookup.providers ?? []) {
+    for (const model of provider.models) {
+      const bareId = model.baseModelId ?? extractBareModelId(model.modelId);
+      const qualified = `${provider.authType}:${bareId}`;
+      const idMatches =
+        selector === qualified ||
+        selector === model.modelId ||
+        (!parsed.authType && selector === bareId);
+      if (!idMatches) continue;
+      if (
+        targetUrl &&
+        (!model.baseUrl || normalizeEndpointUrl(model.baseUrl) !== targetUrl)
+      ) {
+        continue;
+      }
+      const explicitName = model.name?.trim();
+      if (explicitName) names.add(explicitName);
+      if (bareId) bareIds.add(bareId);
+    }
+  }
+
+  for (const config of lookup.configurations ?? []) {
+    const qualified = `${config.authType}:${config.modelId}`;
+    const exactRoleMatch =
+      config.imageModel === raw ||
+      config.videoModel === raw ||
+      config.advisorModel === raw;
+    const idMatches =
+      exactRoleMatch ||
+      selector === qualified ||
+      (!parsed.authType && selector === config.modelId);
+    if (!idMatches) continue;
+    if (
+      !exactRoleMatch &&
+      targetUrl &&
+      (!config.baseUrl || normalizeEndpointUrl(config.baseUrl) !== targetUrl)
+    ) {
+      continue;
+    }
+    const explicitName = config.name?.trim();
+    if (explicitName) names.add(explicitName);
+    if (config.modelId) bareIds.add(config.modelId);
+  }
+
+  if (names.size === 1) return [...names][0];
+  if (names.size === 0 && bareIds.size === 1) return [...bareIds][0];
+  return undefined;
+}
+
+export function formatAuxModelValue(
+  raw: string,
+  lookup?: ModelValueLookup,
+): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  const nullIdx = trimmed.indexOf('\0');
+  const selector = (nullIdx >= 0 ? trimmed.slice(0, nullIdx) : trimmed).trim();
+  const rawBaseUrl = nullIdx >= 0 ? trimmed.slice(nullIdx + 1).trim() : '';
+  const knownAuthTypes = new Set(KNOWN_AUTH_TYPES);
+  for (const provider of lookup?.providers ?? []) {
+    knownAuthTypes.add(provider.authType);
+  }
+  for (const config of lookup?.configurations ?? []) {
+    knownAuthTypes.add(config.authType);
+  }
+  const parsed = parseSelectorPrefix(selector, knownAuthTypes);
+  const displayName =
+    resolveDisplayNameFromLookup(
+      trimmed,
+      selector,
+      rawBaseUrl,
+      parsed,
+      lookup,
+    ) ?? parsed.bareId;
+  const host = rawBaseUrl ? formatEndpointHost(rawBaseUrl) : '';
+  return host ? `${displayName} · ${host}` : displayName;
+}
+
+export function formatModelFallbacksValue(
+  raw: unknown,
+  lookup?: ModelValueLookup,
+): string {
+  const entries = (
+    Array.isArray(raw)
+      ? raw.map((item) => String(item).trim())
+      : String(raw)
+          .split(',')
+          .map((item) => item.trim())
+  ).filter(Boolean);
+  if (entries.length === 0) return '';
+  return entries.map((entry) => formatAuxModelValue(entry, lookup)).join(', ');
+}
+
+export function formatSubDialogTooltip(
+  key: string,
+  value: unknown,
+): string | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (key === 'modelFallbacks') {
+    const entries = (
+      Array.isArray(value)
+        ? value.map((item) => String(item).trim())
+        : String(value)
+            .split(',')
+            .map((item) => item.trim())
+    ).filter(Boolean);
+    return entries.length > 0
+      ? entries.map((entry) => entry.replaceAll('\0', ' · ')).join(', ')
+      : undefined;
+  }
+  const text = String(value).trim().replaceAll('\0', ' · ');
+  return text || undefined;
 }

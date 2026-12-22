@@ -206,11 +206,22 @@ test('completed questions stay visible outside Processed after reload', async ({
     const execution = list
       .getByRole('button', { name: 'Expand steps', exact: true })
       .locator('[data-turn-execution]');
-    await expect(execution).toHaveText('2 searches');
-    await expect(execution.locator('..')).toHaveAttribute(
-      'title',
-      /2 tool calls/,
+    await expect(execution).toHaveAttribute(
+      'data-turn-execution-mode',
+      'labeled',
     );
+    await expect(
+      execution.locator('[data-turn-stat="searched"]'),
+    ).toHaveAttribute('aria-label', '2 searches');
+    await expect(execution.locator('[data-turn-stat="searched"]')).toHaveText(
+      '2 searches',
+    );
+    await execution.hover();
+    const turnTooltip = page.locator('[data-turn-summary-tooltip]');
+    await expect(turnTooltip).toBeVisible();
+    await expect(turnTooltip).toContainText('2 searches');
+    await expect(turnTooltip).toContainText('2 tool calls');
+    await page.mouse.move(0, 0);
     const partialRow = list.locator(
       '[data-transcript-tool-call-id="partial-ask"]',
     );
@@ -219,7 +230,7 @@ test('completed questions stay visible outside Processed after reload', async ({
     await expect(partialRow).not.toContainText('Question B?');
     const legacySummary = list
       .getByRole('button')
-      .filter({ hasText: 'Asked 1 question' });
+      .filter({ hasText: '1 question' });
     await expect(legacySummary).toHaveAttribute('aria-expanded', 'false');
     const legacyBox = await legacySummary.boundingBox();
     expect(legacyBox!.x).toBeLessThan(answerBubble!.x);

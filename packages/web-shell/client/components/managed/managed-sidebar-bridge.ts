@@ -13,11 +13,64 @@ import {
   useState,
 } from 'react';
 import type {
+  ManagedAgentProvider,
   ManagedAgentSessionSummary,
   ManagedAgentWorkspace,
+  ManagedSessionSearchMatch,
 } from './managed-agent-provider';
 
 export const MANAGED_WORKSPACE_FILTER_PREFIX = 'managed:';
+export const MANAGED_NAVIGATION_SEARCH_DEBOUNCE_MS = 300;
+export const EMPTY_MANAGED_SEARCH_MATCHES: ReadonlyMap<
+  string,
+  ManagedSessionSearchMatch
+> = new Map();
+
+export type ManagedNavigationSearchScope = 'all' | 'current';
+
+export type ManagedSearchTarget =
+  | { readonly mode: 'all' }
+  | { readonly mode: 'workspace'; readonly workspaceId: string }
+  | { readonly mode: 'unassigned' }
+  | { readonly mode: 'suppressed' };
+
+export interface ManagedSearchResultState {
+  readonly matches: ReadonlyMap<string, ManagedSessionSearchMatch>;
+  readonly truncated: boolean;
+}
+
+export const EMPTY_MANAGED_SEARCH_STATE: ManagedSearchResultState = {
+  matches: EMPTY_MANAGED_SEARCH_MATCHES,
+  truncated: false,
+};
+
+export function resolveManagedSearchTarget(options: {
+  home: boolean;
+  navigationActive: boolean;
+  query: string;
+  supportsContentSearch: boolean;
+  scope: ManagedNavigationSearchScope;
+  activeWorkspaceId?: string;
+}): ManagedSearchTarget {
+  if (!options.home || options.scope !== 'current' || !options.query) {
+    return { mode: 'all' };
+  }
+  if (!options.navigationActive) {
+    return { mode: 'suppressed' };
+  }
+  if (!options.supportsContentSearch) {
+    return { mode: 'all' };
+  }
+  return options.activeWorkspaceId
+    ? { mode: 'workspace', workspaceId: options.activeWorkspaceId }
+    : { mode: 'unassigned' };
+}
+
+export function managedSearchTargetKey(target: ManagedSearchTarget): string {
+  return target.mode === 'workspace'
+    ? `workspace:${target.workspaceId}`
+    : target.mode;
+}
 
 export interface ManagedSidebarWorkspaceOption {
   readonly workspaceId: string;
@@ -31,12 +84,158 @@ export interface ManagedSidebarSearchCandidate {
   readonly workspaceId?: string;
   readonly workspaceLabel?: string;
   readonly updatedAt?: number;
+  readonly snippet?: string;
+  readonly matchStart?: number;
+  readonly matchEnd?: number;
+  readonly matchRole?: 'user' | 'assistant';
   readonly onSelect: () => void;
 }
 
 export interface ManagedSidebarSnapshot {
   readonly workspaces: readonly ManagedSidebarWorkspaceOption[];
   readonly searchCandidates: readonly ManagedSidebarSearchCandidate[];
+  readonly searchLoading?: boolean;
+  readonly searchFailed?: boolean;
+  readonly searchTruncated?: boolean;
+  readonly onRetrySearch?: () => void;
+  readonly onSearchScopeChange?: (scope: ManagedNavigationSearchScope) => void;
+  readonly activeWorkspaceId?: string;
+}
+
+export async function fetchManagedSessionCatalogOrSearch(
+  provider: ManagedAgentProvider,
+  options: {
+    clientId: string;
+    archiveState: 'unarchived' | 'archived';
+    query: string;
+    useContentSearch: boolean;
+    workspaceId?: string;
+    unassignedOnly?: boolean;
+    limit: number;
+    signal: AbortSignal;
+  },
+): Promise<{
+  sessions: ManagedAgentSessionSummary[];
+  nextCursor?: string;
+  searchMatches: ReadonlyMap<string, ManagedSessionSearchMatch>;
+  truncated: boolean;
+}> {
+  if (
+    options.useContentSearch &&
+    options.query &&
+    typeof provider.searchSessions === 'function'
+  ) {
+    const result = await provider.searchSessions({
+      clientId: options.clientId,
+      query: options.query,
+      ...(provider.lifecycle ? { archiveState: options.archiveState } : {}),
+      ...(options.unassignedOnly
+        ? { unassignedOnly: true }
+        : options.workspaceId
+          ? { workspaceId: options.workspaceId }
+          : {}),
+      limit: options.limit,
+      signal: options.signal,
+    });
+    const matches = new Map<string, ManagedSessionSearchMatch>();
+    const sessions: ManagedAgentSessionSummary[] = [];
+    for (const hit of result.hits) {
+      sessions.push(hit.session);
+      matches.set(hit.session.sessionId, hit.match);
+    }
+    return {
+      sessions,
+      nextCursor: undefined,
+      searchMatches: matches,
+      truncated: result.truncated,
+    };
+  }
+  const page = await provider.listSessions({
+    clientId: options.clientId,
+    ...(provider.lifecycle ? { archiveState: options.archiveState } : {}),
+    ...(options.query ? { titleQuery: options.query } : {}),
+    limit: options.limit,
+    signal: options.signal,
+  });
+  return {
+    sessions: page.sessions,
+    nextCursor: page.nextCursor,
+    searchMatches: EMPTY_MANAGED_SEARCH_MATCHES,
+    truncated: false,
+  };
+}
+
+export function replaceManagedSessionCatalog(
+  current: readonly ManagedAgentSessionSummary[],
+  page: readonly ManagedAgentSessionSummary[],
+): ManagedAgentSessionSummary[] {
+  const known = new Map(current.map((session) => [session.sessionId, session]));
+  return page.map((session) => {
+    const previous = known.get(session.sessionId);
+    return previous && previous.updatedAt >= session.updatedAt
+      ? previous
+      : session;
+  });
+}
+
+export const MANAGED_STANDALONE_SEARCH_DEBOUNCE_MS =
+  MANAGED_NAVIGATION_SEARCH_DEBOUNCE_MS;
+
+export interface ManagedSessionListScope {
+  readonly provider: unknown;
+  readonly clientId: string;
+  readonly archiveState: 'unarchived' | 'archived';
+  readonly listRevision: number;
+  readonly searchTargetKey?: string;
+  readonly titleQuery?: string;
+}
+
+export function planManagedSessionListFetch(
+  prev: ManagedSessionListScope | undefined,
+  next: ManagedSessionListScope,
+  options: { gateway: boolean; home?: boolean; titleQuery: string },
+): {
+  catalogChanged: boolean;
+  preserveSessions: boolean;
+  delayMs: number;
+} {
+  const catalogChanged =
+    prev !== undefined &&
+    (prev.provider !== next.provider ||
+      prev.clientId !== next.clientId ||
+      prev.archiveState !== next.archiveState);
+  const revisionChanged =
+    prev !== undefined && prev.listRevision !== next.listRevision;
+  const searchTargetChangedOnly =
+    prev !== undefined &&
+    prev.searchTargetKey !== next.searchTargetKey &&
+    (prev.titleQuery ?? '') === options.titleQuery;
+  const debouncedSurface = options.gateway || Boolean(options.home);
+  return {
+    catalogChanged,
+    preserveSessions: debouncedSurface && !catalogChanged,
+    delayMs:
+      prev !== undefined &&
+      debouncedSurface &&
+      !catalogChanged &&
+      !revisionChanged &&
+      !searchTargetChangedOnly &&
+      Boolean(options.titleQuery)
+        ? MANAGED_STANDALONE_SEARCH_DEBOUNCE_MS
+        : 0,
+  };
+}
+
+export function syncManagedSessionSummary(
+  rows: ManagedAgentSessionSummary[],
+  summary: ManagedAgentSessionSummary,
+  allowAppend: boolean,
+): ManagedAgentSessionSummary[] {
+  const previous = rows.find((row) => row.sessionId === summary.sessionId);
+  if (previous === summary || (!allowAppend && !previous)) return rows;
+  return previous
+    ? rows.map((row) => (row.sessionId === summary.sessionId ? summary : row))
+    : [...rows, summary];
 }
 
 export interface ManagedSidebarHostFilters {
@@ -81,14 +280,25 @@ export function matchesManagedSearchQuery(
     title: string;
     workspaceId?: string;
     workspaceLabel?: string;
+    snippet?: string;
   },
   query: string,
 ): boolean {
   const normalized = query.trim().toLocaleLowerCase();
   if (!normalized) return true;
-  return `${candidate.title} ${candidate.sessionId} ${candidate.workspaceLabel ?? ''} ${candidate.workspaceId ?? ''}`
+  if (
+    `${candidate.title} ${candidate.sessionId} ${candidate.workspaceLabel ?? ''} ${candidate.workspaceId ?? ''}`
+      .toLocaleLowerCase()
+      .includes(normalized)
+  ) {
+    return true;
+  }
+  if (!candidate.snippet) return false;
+  const collapsed = normalized.replace(/\s+/g, ' ');
+  return candidate.snippet
     .toLocaleLowerCase()
-    .includes(normalized);
+    .replace(/\s+/g, ' ')
+    .includes(collapsed);
 }
 
 export function filterManagedArchivedSessions(
@@ -213,6 +423,13 @@ export function useManagedSidebarBridge({
   onWorkspacesChange,
   onSidebarSnapshotChange,
   onSelectSession,
+  searchLoading,
+  searchFailed,
+  searchTruncated,
+  searchMatches,
+  onRetrySearch,
+  onSearchScopeChange,
+  activeWorkspaceId,
 }: {
   sessions: readonly ManagedAgentSessionSummary[];
   unfilteredSessions: readonly ManagedAgentSessionSummary[];
@@ -223,6 +440,13 @@ export function useManagedSidebarBridge({
   onWorkspacesChange?: (workspaces: ManagedAgentWorkspace[]) => void;
   onSidebarSnapshotChange?: (snapshot: ManagedSidebarSnapshot) => void;
   onSelectSession: (sessionId: string, workspaceId?: string) => void;
+  searchLoading?: boolean;
+  searchFailed?: boolean;
+  searchTruncated?: boolean;
+  searchMatches?: ReadonlyMap<string, ManagedSessionSearchMatch>;
+  onRetrySearch?: () => void;
+  onSearchScopeChange?: (scope: ManagedNavigationSearchScope) => void;
+  activeWorkspaceId?: string;
 }) {
   const [knownWorkspaces, setKnownWorkspaces] = useState<
     ManagedAgentWorkspace[]
@@ -262,6 +486,21 @@ export function useManagedSidebarBridge({
   callbackRef.current = onSidebarSnapshotChange;
   const selectRef = useRef(onSelectSession);
   selectRef.current = onSelectSession;
+  const retrySearchRef = useRef(onRetrySearch);
+  retrySearchRef.current = onRetrySearch;
+  const hasRetrySearch = onRetrySearch !== undefined;
+  const stableRetrySearch = useCallback(() => {
+    retrySearchRef.current?.();
+  }, []);
+  const searchScopeChangeRef = useRef(onSearchScopeChange);
+  searchScopeChangeRef.current = onSearchScopeChange;
+  const hasSearchScopeChange = onSearchScopeChange !== undefined;
+  const stableSearchScopeChange = useCallback(
+    (scope: ManagedNavigationSearchScope) => {
+      searchScopeChangeRef.current?.(scope);
+    },
+    [],
+  );
   const workspaces = useMemo(
     () =>
       knownWorkspaces.map((ws) => ({
@@ -278,6 +517,22 @@ export function useManagedSidebarBridge({
       .filter((s) => !lifecycleEnabled || s.lifecycleStatus !== 'archived')
       .map((s) => {
         const wsId = s.workspace?.workspaceId;
+        const match = listTitleQuery
+          ? searchMatches?.get(s.sessionId)
+          : undefined;
+        const contentSnippet =
+          match?.field === 'content' && match.snippet
+            ? {
+                snippet: match.snippet,
+                ...(match.matchStart !== undefined
+                  ? { matchStart: match.matchStart }
+                  : {}),
+                ...(match.matchEnd !== undefined
+                  ? { matchEnd: match.matchEnd }
+                  : {}),
+                ...(match.role !== undefined ? { matchRole: match.role } : {}),
+              }
+            : {};
         return {
           sessionId: s.sessionId,
           title: s.title,
@@ -286,19 +541,45 @@ export function useManagedSidebarBridge({
             ? (workspaceLabelMap.get(wsId) ?? wsId)
             : undefined,
           updatedAt: s.updatedAt,
+          ...contentSnippet,
           onSelect: () => selectRef.current(s.sessionId, wsId),
         };
       });
   }, [
     lifecycleEnabled,
+    listTitleQuery,
     navigationSessions,
+    searchMatches,
     unfilteredSessions,
     workspaceLabelMap,
   ]);
   const hasCallback = onSidebarSnapshotChange !== undefined;
   useEffect(() => {
-    callbackRef.current?.({ workspaces, searchCandidates });
-  }, [hasCallback, workspaces, searchCandidates]);
+    callbackRef.current?.({
+      workspaces,
+      searchCandidates,
+      ...(searchLoading !== undefined ? { searchLoading } : {}),
+      ...(searchFailed !== undefined ? { searchFailed } : {}),
+      ...(searchTruncated !== undefined ? { searchTruncated } : {}),
+      ...(hasRetrySearch ? { onRetrySearch: stableRetrySearch } : {}),
+      ...(hasSearchScopeChange
+        ? { onSearchScopeChange: stableSearchScopeChange }
+        : {}),
+      ...(activeWorkspaceId !== undefined ? { activeWorkspaceId } : {}),
+    });
+  }, [
+    hasCallback,
+    workspaces,
+    searchCandidates,
+    searchLoading,
+    searchFailed,
+    searchTruncated,
+    hasRetrySearch,
+    stableRetrySearch,
+    hasSearchScopeChange,
+    stableSearchScopeChange,
+    activeWorkspaceId,
+  ]);
   const filter = sidebarHostFilters?.workspaceFilter ?? 'all';
   const managedWorkspaceFilterId =
     filter === 'all'

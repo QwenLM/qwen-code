@@ -10,6 +10,9 @@ const provider = createJavaManagedAgentProvider({
   getHeaders: () => ({ 'X-Qwen-Tenant-Id': 'managed-trajectory-test' }),
 });
 
+const params = new URLSearchParams(window.location.search);
+const traceBase = params.get('traceBase');
+
 createRoot(document.getElementById('root')!).render(
   // The managed shell defaults to the dark theme; match it so before/after
   // evidence screenshots share one theme.
@@ -26,10 +29,11 @@ createRoot(document.getElementById('root')!).render(
     <I18nProvider language="en">
       <ManagedTrajectoryView
         provider={provider}
-        sessionId={
-          new URLSearchParams(window.location.search).get('session') ?? 's1'
-        }
+        sessionId={params.get('session') ?? 's1'}
         clientId="e2e-client"
+        buildTraceUrl={
+          traceBase ? (traceId) => `${traceBase}${traceId}` : undefined
+        }
         session={{
           capabilities: {
             canSend: false,

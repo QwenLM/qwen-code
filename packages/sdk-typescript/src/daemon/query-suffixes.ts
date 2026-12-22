@@ -22,11 +22,19 @@ export interface DaemonStatusRequestOptions {
    * `detail === 'health'` or `includeMetrics === false`.
    */
   metricsSince?: number;
+  /**
+   * Workspace id or absolute path for `detail=full` workspace diagnostics.
+   * Ignored for other detail levels; omit to read the primary workspace.
+   */
+  workspace?: string;
 }
 
 export function sessionSortCapability(
   sortBy: NonNullable<DaemonSessionListPageOptions['sortBy']>,
 ): string {
+  if (sortBy === 'archivedAt' || sortBy === 'alphabetical') {
+    return 'session_archived_at_sort';
+  }
   if (sortBy === 'createdAt') return 'session_created_at_sort';
   if (sortBy === 'recencyAt') return 'session_recency_sort';
   // Explicit updatedAt also needs a daemon that accepts the sortBy parameter.
@@ -51,6 +59,7 @@ export function sessionListPageSuffix(
   );
   const query = new URLSearchParams({ size: String(pageSize) });
   if (options?.sortBy !== undefined) query.set('sortBy', options.sortBy);
+  if (options?.groupByParent) query.set('groupByParent', 'true');
   if (options?.cursor !== undefined) query.set('cursor', options.cursor);
   if (options?.archiveState !== undefined) {
     query.set('archiveState', options.archiveState);
@@ -83,6 +92,13 @@ export function daemonStatusQuerySuffix(
     options.metricsSince >= 0
   ) {
     params.set('metricsSince', String(options.metricsSince));
+  }
+  if (
+    detail === 'full' &&
+    typeof options?.workspace === 'string' &&
+    options.workspace.length > 0
+  ) {
+    params.set('workspace', options.workspace);
   }
   const query = params.toString();
   return query ? `?${query}` : '';
@@ -130,6 +146,7 @@ export function turnIndexPageSuffix(
   if (opts.limit !== undefined) query.set('limit', String(opts.limit));
   if (opts.chapterTimeZone !== undefined)
     query.set('chapterTimeZone', opts.chapterTimeZone);
+  if (opts.includeBookmarks) query.set('includeBookmarks', '1');
   const value = query.toString();
   return value ? `?${value}` : '';
 }

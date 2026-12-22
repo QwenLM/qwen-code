@@ -483,6 +483,7 @@ export const LiveVoiceButton = forwardRef<
                 className={styles.trigger}
                 aria-label={label}
                 title={label}
+                data-web-shell-live-inline-trigger=""
                 data-active={active}
                 data-state={status?.state ?? 'unavailable'}
                 data-available={status?.available === true}

@@ -144,6 +144,16 @@
   );
 }
 
+.cellDialogValue {
+  min-height: 100px;
+  max-height: min(60dvh, 480px);
+}
+
+.landscapePortalRoot .cellDialogValue {
+  min-height: 48px;
+  max-height: min(55dvw, 260px);
+}
+
 .tableShell.fullscreenTable {
   display: flex;
   flex: 1;
@@ -184,6 +194,7 @@
   --table-detail-gap: 4px;
   --table-line-height: 1.4;
   --table-column-min-width: 72px;
+  --table-cell-max-lines: 2;
 }
 
 .densityStandard {
@@ -194,6 +205,7 @@
   --table-detail-padding: 12px 16px;
   --table-detail-gap: 8px;
   --table-line-height: 1.57;
+  --table-cell-max-lines: 3;
 }
 
 .densityComfortable {
@@ -204,6 +216,7 @@
   --table-detail-padding: 16px 20px;
   --table-detail-gap: 10px;
   --table-line-height: 1.6;
+  --table-cell-max-lines: 3;
 }
 
 .toolbar {
@@ -875,12 +888,23 @@
   padding: var(--table-cell-padding, 8px 12px);
   background: var(--card);
   color: var(--foreground);
+  font-variant-numeric: tabular-nums;
   line-height: var(--table-line-height, 1.57);
   text-align: start;
   vertical-align: middle;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   cursor: cell;
+}
+
+.numericHeaderCell,
+.numericCell {
+  text-align: end;
+}
+
+.numericHeaderCell .headerText {
+  flex: 1 1 auto;
+  text-align: end;
 }
 
 .cellContent,
@@ -902,7 +926,8 @@
   display: -webkit-box;
   overflow: hidden;
   -webkit-box-orient: vertical;
-  -webkit-line-clamp: 1;
+  -webkit-line-clamp: var(--table-cell-max-lines, 3);
+  line-clamp: var(--table-cell-max-lines, 3);
 }
 
 .dragging .cell {

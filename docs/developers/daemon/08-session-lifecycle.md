@@ -183,12 +183,17 @@ actual result arrives on SSE as `turn_complete` / `turn_error`, and the
 has an active event subscription and transparently matches the result from the
 SSE stream.
 
-### Session Recap (`session_recap` capability tag)
+### Session Recap (`session_recap`, `session_recap_cached` capability tags)
 
 `POST /session/:id/recap` asks the fast model for a one-line "where did I leave
-off" summary. It returns `{ sessionId, recap: string | null }`; `null` means the
-history was too short or the model failed temporarily. This endpoint is
-best-effort.
+off" summary. It returns `{ sessionId, recap: string | null, outcome?, contentVersion? }`;
+`null` means the visible history was too short, the model was unavailable, the
+model failed temporarily, or the request was cancelled. This endpoint is
+best-effort. On daemons advertising `session_recap_cached`, send
+`{ "trigger": "automatic" }` to reuse the last successful result for an
+unchanged visible dialog and coalesce concurrent generations; omit `trigger`
+for a manual refresh. The generator keeps at most the 30 most recent visible
+messages within 8192 UTF-8 bytes of input text including instructions.
 
 ### Mod Rows (`session_mod_rows` capability tag)
 
@@ -272,10 +277,12 @@ workspace ACP child becomes eligible for idle reclamation under the configured
 `channelIdleTimeoutMs` policy. In `qwen serve`, an otherwise-idle detached
 session (including after a trailing subscriber disconnects with no remaining
 registered client) is instead retained for up to
-`sessionPromptSettledCloseGraceMs` (90 seconds by default), with at most four
-such retained entries per workspace runtime. Reattaching clears the
+`sessionPromptSettledCloseGraceMs` (300 seconds / 5 minutes by default), capped
+by `maxDetachedRetainedSessions` (adaptively derived as
+`clamp(Math.floor(maxSessions / 4), 4, 16)` in `qwen serve`, yielding 16 at the
+default `maxSessions: 128` or `--max-sessions 64`). Reattaching clears the
 detached-retention mark so the next detach starts a fresh window. A full
-four-entry retention set, a condemned owning channel, or an at-capacity
+detached-retention set, a condemned owning channel, or an at-capacity
 `maxSessions` count preserves immediate close; new spawns, loads, or branches
 at `maxSessions` may also evict the oldest eligible detached-retained entry
 before returning `session_limit_exceeded`. Active or child-reported background
@@ -430,7 +437,7 @@ resets that window, including when the channel was already live.
   timeout.
 - `BridgeOptions.sessionRestoreTimeoutMs` (default 60s) — ACP `loadSession` / `unstable_resumeSession` deadline. Defaults to 60s; an explicitly configured initialize timeout can raise it, but never lower it.
 - `BridgeOptions.channelIdleTimeoutMs` (unset or `0` reaps after runtime work drains, except that plain preheat is preserved for first use; a positive value or active keepalive delays reaping, and the longer delay wins).
-- Capability tags: `session_create`, `session_startup_config`, `session_id_override`, `session_scope_override`, `session_load`, `session_resume`, `unstable_session_resume` (deprecated alias), `session_list`, `session_info`, `session_close`, `session_metadata`, `session_set_model`, `client_identity`, `client_heartbeat`, `session_recap`, `session_mod_rows`, `session_generation`, `session_btw`, `session_btw_stream`, `session_context_usage`, `session_tasks`, `session_monitor_tool_correlation`, `session_stats`, `session_lsp`, `session_resources`, `session_status`, `non_blocking_prompt`.
+- Capability tags: `session_create`, `session_startup_config`, `session_id_override`, `session_scope_override`, `session_load`, `session_resume`, `unstable_session_resume` (deprecated alias), `session_list`, `session_info`, `session_close`, `session_metadata`, `session_set_model`, `client_identity`, `client_heartbeat`, `session_recap`, `session_recap_cached`, `session_mod_rows`, `session_generation`, `session_btw`, `session_btw_stream`, `session_context_usage`, `session_tasks`, `session_monitor_tool_correlation`, `session_stats`, `session_lsp`, `session_resources`, `session_status`, `non_blocking_prompt`.
 
 ### Stateless generation (`session_generation` capability tag)
 
