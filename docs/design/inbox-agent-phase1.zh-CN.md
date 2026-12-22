@@ -47,7 +47,7 @@
 
 ## 事件与任务归属（S2、S3）
 
-扩展 `packages/cli/src/serve/inbox/collector.ts`，变化时通知运行器。按关联键合并 5 秒内的变化；`events.ts` 快照用于重启对账，不当作持久队列。无变化的扫描不调用模型。首次启用只建立已有事件基线，不自动派发，积压事件可预览。确认接收前持久化已接纳的版本。报告覆盖缺口，淘汰不代表成功。
+扩展 `packages/serve/src/inbox/collector.ts`，变化时通知运行器。按关联键合并 5 秒内的变化；`events.ts` 快照用于重启对账，不当作持久队列。无变化的扫描不调用模型。首次启用只建立已有事件基线，不自动派发，积压事件可预览。确认接收前持久化已接纳的版本。报告覆盖缺口，淘汰不代表成功。
 
 `InboxCase` = `{id, correlationKey, workspaceId, eventRefs, sessionId?, policyIds, state, title, summary, revision, attempts, createdAt, updatedAt, decision?}`。`eventRefs` 是非空、去重的 `{id, version}` 字符串对数组。`policyIds` 为 id 数组。每个工作区、规范化仓库身份与 PR 编号组合只允许一个未结束任务；新提交使证据失效，不改变归属。非 PR 工作按会话与轮次身份关联。归属冲突或仅涉及 daemon 的问题交人判断，不能猜测项目。执行中到达的新证据标记为需要复核，不并发重复发送。
 
