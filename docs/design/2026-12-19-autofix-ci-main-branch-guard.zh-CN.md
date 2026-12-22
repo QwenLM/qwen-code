@@ -69,7 +69,7 @@ CLI Helpers      `qwen autofix-ci probe | ci-log | rerun | prepare | publish | r
    - **过时抑制（Superseded）**：若旧提交上的红灯已被更新提交上的同 workflow 绿灯或更新 run 覆盖，直接忽略。
    - **并发取消过滤**：跳过非超时/非失败的 `cancelled` run。
    - **基建故障分类**：使用内置通用基建正则（runner 断连、磁盘耗尽、checkout RPC/TLS 传输错误、容器初始化失败、GitHub Actions runner 内部错误）叠加 `ciGuard.infraFailurePatterns` 检查失败 job 日志/步骤/annotations。当该 run 全部失败 job 均命中基建模式且 `runAttempt === 1` 且开启 `autoRerunInfra` 时，返回 `action: "rerun_infra"`；传入 `--apply-rerun`（或工具参数 `apply_rerun: true`）时直接执行单次 rerun 且不唤醒 LLM、不开 PR，而仅 `--gate` 会把它标记为可操作并唤醒任务。
-   - **规范化失败签名**：基于 `(workflow, job, 规范化故障定位)` 计算稳定 SHA-256 前缀（`sig12`），内建识别常见编译器/测试器诊断（Vitest/Jest、Pytest、Go test、Maven/JUnit、Cargo、TypeScript `TSxxxx`、ESLint），无法解析时确定性退化为 `workflow::job::failedStep`。
+   - **规范化失败签名**：基于 `(workflow, job, 规范化故障定位)` 计算稳定 SHA-256 前缀（`sig12`），内建识别常见编译器/测试器诊断（Vitest/Jest、Pytest、Go test、Maven/JUnit、Cargo、TypeScript `TSxxxx`、ESLint），无法解析时确定性退化为 `workflow::job::failedStep`。提取故障定位前会先对每行日志做头尾截断，且 TypeScript 提取器使用行首锚定并预过滤 `: error TS`，保证面对超长单行日志仍为线性时间。
    - **本地 + 远端双去重**：
      - 检查本地状态文件（`autofix-ci-<branchSlug>-state.json`）中的在途锁、同签名退避冷却、单签名最大尝试次数与 `maxOpenFixPrs` 上限。
      - 扫描远端 open PR 列表，匹配分支前缀 `autofix-ci/` 或正文隐藏 HTML 标记 `<!-- qwen-autofix-ci:v1 sig=<sig12> ... -->`，防止团队多位开发者同时开启本地守护时重复开 PR。
@@ -90,7 +90,7 @@ CLI Helpers      `qwen autofix-ci probe | ci-log | rerun | prepare | publish | r
 4. **受控 Draft PR 发布（`qwen autofix-ci publish`）**
    - Agent 禁止绕过 helper 直接 `git push` 或 `gh pr create`。`publish` 执行以下二次校验：
      1. worktree gitfile 完整性、工作树干净、存在非空文件改动，且 `HEAD` 严格继承自基准提交并领先至少 1 笔提交。
-     2. Diff 预算：变更文件数 `<= maxChangedFiles`（默认 `10`）、净增减行数 `<= maxNetLines`（默认 `300`）。
+     2. Diff 预算：变更文件数 `<= maxChangedFiles`（默认 `10`）、净增减行数 `<= maxNetLines`（默认 `300`）；二进制文件改动会被直接拒绝，而非按 0 行计入。
      3. 受保护路径护栏：拒绝触碰 `protectedPaths`（默认 `['.github/workflows/**']`）中任意 glob 的改动，除非操作者显式清空配置。
      4. 反投机静态 diff 护栏：拒绝新增跳过测试标记（`it.skip`、`it.skipIf`、`describe.skip`、`test.skip`、`xit`、`xdescribe`、`@pytest.mark.skip`、`@Disabled`、`#[ignore]`、`t.Skip`），除非经 `validateRevertCandidate` 证明为基准祖先单提交的干净树/权限逆向回滚。对于零上下文 diff，会按新增行号扫描完整的候选 JS/TS 测试文件，保留多行测试调用的外层调用上下文；跳过选项文本会跨未改动行保留上下文，并逐字符记录是否来自新增行，因此把已有 `skip:` 的下一行从 `false` 改为 `true`、仅新增/改名 `skip:` 键名行而真值或字面量/模板原因（如 `skip: 'flaky on macOS'`、``skip: `flaky on ${process.platform}` ``）留在未改动行，都会被识别，同时既有跳过保持不变；`t.skip(...)`/`ctx.todo(...)` 这类测试上下文跳过调用以及带插值的模板原因同样拒绝；绑定在选项字面量或属性赋值中的 `skip`/`todo` 非假值（如 `const opts = { skip: true }`、`opts.skip = 1`、`skip: process.env.CI`）以及 `skipIf`/`runIf` 选项同样拒绝；只要测试调用仍未闭合，扫描就会越过最后一个新增行继续。共享的 JS/TS 测试文件判定包含根目录 `test.js` 等 Node 默认测试入口。回滚树隔离优先使用 `git merge-tree --write-tree --merge-base`；在 Git < 2.40（不支持 `--merge-base`）上回退到基于 `baseSha` 的一次性 detached worktree 执行 `git revert -n` + `git write-tree`，并在用后强制清理。
      5. 独立 fail-before / pass-after 实跑校验：在一次性 detached 基准 worktree（`baseSha`）运行 `reproCommand`（必须非零且非 126/127），再在签出候选提交的第二套全新一次性 detached worktree 中复跑 `reproCommand`（若与 `verifyCommand` 不同）和 `verifyCommand`（均须退出 0），且每次命令后校验两套一次性验证 worktree 与准备的候选 worktree 仍保持预期 `HEAD` 与干净状态。

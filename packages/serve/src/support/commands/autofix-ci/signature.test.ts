@@ -250,10 +250,11 @@ describe('autofix-ci signature & guardrails', () => {
       isSafeCustomRegex('runner.*shutdown'),
     ]).toEqual([true, true]);
     const rStart = performance.now();
-    expect(
+    expect([
       classifyInfraFailure(`${'a'.repeat(40_000)}!`, ['(a+)+$', '.*.*.*.*.*x'])
         .isInfra,
-    ).toBe(false);
+      extractFailureLocus(`job\t${'a'.repeat(40_000)}`, 'tsc'),
+    ]).toEqual([false, 'step:tsc']);
     expect(performance.now() - rStart).toBeLessThan(100);
   });
   it('detects added test skips while ignoring deletions, comments, strings, and non-test files', () => {

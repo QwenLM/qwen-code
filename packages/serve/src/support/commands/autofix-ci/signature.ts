@@ -40,6 +40,7 @@ export interface DiffGuardrailInput {
   maxChangedFiles: number;
   maxNetLines: number;
   isRevert: boolean;
+  binaryFiles?: string[];
   readSource?: (file: string) => string | null;
 }
 
@@ -843,7 +844,10 @@ const LOCUS_EXTRACTORS: ReadonlyArray<(line: string) => string | null> = [
   },
   // TypeScript compiler: "src/file.ts(12,5): error TS2345: ..."
   (line) => {
-    const m = /([^\s()]+\.[cm]?tsx?)\(\d+,\d+\):\s*error\s+(TS\d+)/.exec(line);
+    if (!line.includes(': error TS')) return null;
+    const m = /^\s*([^\s()]+\.[cm]?tsx?)\(\d+,\d+\):\s*error\s+(TS\d+)/.exec(
+      line,
+    );
     return m ? `tsc:${m[1]}:${m[2]}` : null;
   },
 ];
@@ -860,19 +864,26 @@ function extractGhErrorLocus(line: string): string | null {
   return `gh_error:${m[1]}`;
 }
 
+const MAX_LOCUS_LINE_CHARS = 1024;
+
 export function extractFailureLocus(
   logText: string,
   failedStepName: string,
 ): string {
-  const lines = logText.split('\n').map((rawLine) => {
+  const lines = logText.split('\n').flatMap((rawLine) => {
     // Strip optional job-name prefix from `tailJob` ("job name\tcontent")
     const tabIdx = rawLine.indexOf('\t');
     const content = tabIdx >= 0 ? rawLine.slice(tabIdx + 1) : rawLine;
     // Strip leading ISO timestamp if present (e.g., "2026-12-19T00:00:00.000Z ")
-    return content.replace(
+    const cleaned = content.replace(
       /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z\s+/,
       '',
     );
+    if (cleaned.length <= MAX_LOCUS_LINE_CHARS) return [cleaned];
+    return [
+      cleaned.slice(0, MAX_LOCUS_LINE_CHARS),
+      cleaned.slice(-MAX_LOCUS_LINE_CHARS),
+    ];
   });
   const scan = (includeGhError: boolean): string | null => {
     for (let i = lines.length - 1; i >= 0; i--) {
@@ -1949,6 +1960,13 @@ export function evaluateDiffGuardrails(
       ok: false,
       code: 'protected_path_touched',
       message: `Diff modifies protected path(s): ${touchedProtected.join(', ')}`,
+    };
+  }
+  if (input.binaryFiles && input.binaryFiles.length > 0) {
+    return {
+      ok: false,
+      code: 'diff_budget_exceeded',
+      message: `Diff touches binary file(s) (${input.binaryFiles.join(', ')}); refusing to publish opaque binary changes`,
     };
   }
   if (input.files.length > input.maxChangedFiles) {

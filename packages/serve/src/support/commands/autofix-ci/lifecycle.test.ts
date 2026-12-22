@@ -278,6 +278,7 @@ describe('autofix-ci lifecycle (prepare, publish, reconcile, cleanup)', () => {
     for (const [f, content, code] of [
       ['.github/workflows/ci.yml', 'name: bypass\n', 'protected_path_touched'],
       ['calc.test.js', 'it.skip("broken", () => {});\n', 'test_skip_detected'],
+      ['blob.bin', '\x00\x01binary\n', 'diff_budget_exceeded'],
     ] as const) {
       gitIn(prepared.worktreePath, 'reset', '--hard', prepared.baseSha);
       mkdirSync(join(prepared.worktreePath, f, '..'), { recursive: true });

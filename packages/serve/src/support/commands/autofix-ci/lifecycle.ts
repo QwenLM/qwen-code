@@ -189,8 +189,10 @@ function parseNumstatZ(output: string): {
   files: string[];
   additions: number;
   deletions: number;
+  binaryFiles: string[];
 } {
   const files: string[] = [];
+  const binaryFiles: string[] = [];
   let additions = 0;
   let deletions = 0;
   for (const record of output.split('\0')) {
@@ -202,13 +204,16 @@ function parseNumstatZ(output: string): {
     const addRaw = record.slice(0, firstTab);
     const delRaw = record.slice(firstTab + 1, secondTab);
     const file = record.slice(secondTab + 1);
+    if (addRaw === '-' || delRaw === '-') {
+      if (file) binaryFiles.push(file);
+    }
     const add = addRaw === '-' ? 0 : Number.parseInt(addRaw, 10) || 0;
     const del = delRaw === '-' ? 0 : Number.parseInt(delRaw, 10) || 0;
     if (file) files.push(file);
     additions += add;
     deletions += del;
   }
-  return { files, additions, deletions };
+  return { files, additions, deletions, binaryFiles };
 }
 
 function pruneRegisteredWorktrees(root: string): void {
@@ -1234,7 +1239,7 @@ export async function runPublish(options: {
       `${active.baseSha}..HEAD`,
       '--',
     );
-    const { files, additions, deletions } = parseNumstatZ(numstat);
+    const { files, additions, deletions, binaryFiles } = parseNumstatZ(numstat);
     if (files.length === 0) {
       throw new AutofixCiRefusal(
         'no_commits',
@@ -1288,6 +1293,7 @@ export async function runPublish(options: {
       maxChangedFiles: config.maxChangedFiles,
       maxNetLines: config.maxNetLines,
       isRevert: revertValidation?.ok === true,
+      binaryFiles,
       readSource: readCandidateSource,
     });
     if (!verdict.ok) {
@@ -2551,7 +2557,8 @@ export const cleanupCommand: CommandModule<
       .option('all', {
         type: 'boolean',
         default: false,
-        describe: 'Also delete the persisted autofix-ci state file',
+        describe:
+          'Force-discard ALL managed autofix-ci worktrees for this branch (including uncommitted changes) and delete the persisted state file',
       }),
   handler: withCiRefusalHandler(async (argv) => {
     const result = await runCleanup({

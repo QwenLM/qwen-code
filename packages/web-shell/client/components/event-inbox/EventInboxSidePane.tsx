@@ -282,7 +282,9 @@ export function EventInboxSidePane({
             ) : null}
             {item.ciGuardAlert.prNumber ? (
               <Badge variant="outline">
-                Draft PR #{item.ciGuardAlert.prNumber}
+                {t('eventInbox.side.draftPr', {
+                  pr: item.ciGuardAlert.prNumber,
+                })}
               </Badge>
             ) : null}
           </div>
@@ -291,14 +293,16 @@ export function EventInboxSidePane({
             {prHref ? (
               <Button size="sm" asChild>
                 <a href={prHref} target="_blank" rel="noopener noreferrer">
-                  Draft PR #{item.ciGuardAlert.prNumber ?? ''}
+                  {t('eventInbox.side.draftPr', {
+                    pr: item.ciGuardAlert.prNumber ?? '',
+                  })}
                 </a>
               </Button>
             ) : null}
             {runHref ? (
               <Button size="sm" variant="outline" asChild>
                 <a href={runHref} target="_blank" rel="noopener noreferrer">
-                  CI Run
+                  {t('eventInbox.side.ciRun')}
                 </a>
               </Button>
             ) : null}

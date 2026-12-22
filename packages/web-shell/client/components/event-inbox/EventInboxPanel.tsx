@@ -532,7 +532,9 @@ export function EventInboxPanel({
         }));
     }
     const fallbackCwd = workspaceCwd || primaryCwd;
-    return fallbackCwd ? [{ cwd: fallbackCwd }] : [];
+    return fallbackCwd && fallbackCwd === primaryCwd
+      ? [{ cwd: fallbackCwd }]
+      : [];
   }, [includeOtherWorkspaces, primaryCwd, visibleWorkspaces, workspaceCwd]);
   const {
     alerts: ciGuardAlerts,

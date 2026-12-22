@@ -166,6 +166,8 @@ export const EVENT_INBOX_MESSAGES_EN: Record<string, MessageEntry> = {
   'eventInbox.side.doneAndNext': 'Done & Next',
   'eventInbox.side.doneAndNextHint':
     'Mark this event done and advance to the next item (Alt+E)',
+  'eventInbox.side.draftPr': (v) => `Draft PR #${v?.['pr'] ?? ''}`,
+  'eventInbox.side.ciRun': 'CI Run',
   'eventInbox.side.ack': 'Done',
   'eventInbox.side.ackHint': 'Mark this event done',
   'eventInbox.side.stop': 'Stop',
@@ -339,6 +341,8 @@ export const EVENT_INBOX_MESSAGES_ZH: Record<string, MessageEntry> = {
   'eventInbox.side.doneAndNext': '已处理并下一条',
   'eventInbox.side.doneAndNextHint':
     '标记当前事件已处理并自动切到下一条（Alt+E）',
+  'eventInbox.side.draftPr': (v) => `草稿 PR #${v?.['pr'] ?? ''}`,
+  'eventInbox.side.ciRun': 'CI 运行',
   'eventInbox.side.ack': '已处理',
   'eventInbox.side.ackHint': '标记该事件已处理',
   'eventInbox.side.stop': '停止',
@@ -512,6 +516,8 @@ export const EVENT_INBOX_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'eventInbox.side.doneAndNext': '已處理並下一筆',
   'eventInbox.side.doneAndNextHint':
     '標記目前事件已處理並自動前往下一筆（Alt+E）',
+  'eventInbox.side.draftPr': (v) => `草稿 PR #${v?.['pr'] ?? ''}`,
+  'eventInbox.side.ciRun': 'CI 執行',
   'eventInbox.side.ack': '已處理',
   'eventInbox.side.ackHint': '標記此事件已處理',
   'eventInbox.side.stop': '停止',
@@ -695,6 +701,8 @@ export const EVENT_INBOX_MESSAGES_RU: Record<string, MessageEntry> = {
   'eventInbox.side.doneAndNext': 'Готово и далее',
   'eventInbox.side.doneAndNextHint':
     'Отметить текущее событие выполненным и перейти к следующему (Alt+E)',
+  'eventInbox.side.draftPr': (v) => `Черновик PR #${v?.['pr'] ?? ''}`,
+  'eventInbox.side.ciRun': 'Запуск CI',
   'eventInbox.side.ack': 'Готово',
   'eventInbox.side.ackHint': 'Отметить событие выполненным',
   'eventInbox.side.stop': 'Остановить',
@@ -887,6 +895,8 @@ export const EVENT_INBOX_MESSAGES_AR: Record<string, MessageEntry> = {
   'eventInbox.side.doneAndNext': 'تم والتالي',
   'eventInbox.side.doneAndNextHint':
     'تحديد هذا الحدث كمُنجَز والانتقال إلى التالي (Alt+E)',
+  'eventInbox.side.draftPr': (v) => `مسودة PR #${v?.['pr'] ?? ''}`,
+  'eventInbox.side.ciRun': 'تشغيل CI',
   'eventInbox.side.ack': 'تم',
   'eventInbox.side.ackHint': 'تحديد هذا الحدث كمُنجَز',
   'eventInbox.side.stop': 'إيقاف',
