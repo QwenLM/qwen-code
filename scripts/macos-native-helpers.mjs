@@ -129,6 +129,9 @@ export function applyRequiredTools(requiredToolsByTarget) {
     ) {
       throw new Error(`required tools for ${id} must be an array of strings`);
     }
+    if (tools.length === 0) {
+      throw new Error(`required tools for ${id} must name at least one tool`);
+    }
     for (const tool of tools) {
       if (!knownTools.has(tool)) {
         throw new Error(`required tools for ${id} names unknown tool: ${tool}`);

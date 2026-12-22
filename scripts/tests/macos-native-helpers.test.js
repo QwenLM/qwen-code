@@ -542,6 +542,23 @@ describe('macos-native-helpers', () => {
       );
     }
 
+    // The extractor must not emit the contradictory declaration in the first
+    // place: payload validation would reject it later, but the credential-free
+    // job's output is what other steps consume.
+    const emptyListRoot = makeTempDir('empty-list-root-');
+    mkdirSync(join(emptyListRoot, 'scripts'), { recursive: true });
+    writeFileSync(
+      join(emptyListRoot, 'scripts', 'release-packages.mjs'),
+      "export const NATIVE_PLATFORM_SPECS = [{ id: 'darwin-x64', requiredTools: [] }];\n",
+    );
+    expect(
+      Object.hasOwn(
+        await loadReleaseRequiredTools(emptyListRoot),
+        'darwin-x64',
+      ),
+      'extractor must not emit an empty tool declaration',
+    ).toBe(false);
+
     // A module exporting nothing, and an entry declaring no tools, are broken
     // data rather than an early release or a declaration of "no helpers".
     for (const unusable of [
@@ -591,6 +608,9 @@ describe('macos-native-helpers', () => {
       ),
     ).toThrow(/unknown tool/);
     expect(() => parseRequiredToolsJson('{')).toThrow(/not valid JSON/);
+    expect(() =>
+      parseRequiredToolsJson(JSON.stringify({ 'darwin-x64': [] })),
+    ).toThrow(/must name at least one tool/);
     expect(applyRequiredTools({ 'darwin-x64': ['ripgrep'] })).toContainEqual(
       expect.objectContaining({
         id: 'darwin-x64',
