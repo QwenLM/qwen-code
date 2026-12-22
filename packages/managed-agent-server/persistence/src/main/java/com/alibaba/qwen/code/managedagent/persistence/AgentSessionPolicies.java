@@ -492,7 +492,7 @@ final class AgentSessionPolicies {
 
     WebShellModelChangeResult changeSessionModel(String tenantId, String actorId,
             String sessionId, String key, String digest, String modelId, long expectedRevision,
-            boolean supported) {
+            boolean supported, String reasoningEffort, boolean reasoningEffortSupported) {
         SessionRecord session = storeRows.requireSessionForUpdate(tenantId, sessionId);
         ManagedWorkspaceRegistry.requireSessionVisibility(
                 session, actorId, workspaces);
@@ -519,9 +519,8 @@ final class AgentSessionPolicies {
                 throw new ManagedAgentException(409, "idempotency_conflict",
                         "The idempotency key was reused with different content");
             }
-            Map<String, Object> result = storeRows.readMap(replay.resultJson());
-            return new WebShellModelChangeResult(sessionId, new WebShellModelSelection(
-                    (String) result.get("modelId"), ((Number) result.get("revision")).longValue()), true);
+            return new WebShellModelChangeResult(sessionId,
+                    ManagedSessionModelConfigs.selectionFromMap(storeRows.readMap(replay.resultJson())), true);
         }
         if (!access.atLeast(WorkspaceAccess.OPERATOR)) {
             throw new ManagedAgentException(403, "session_operation_forbidden",
@@ -533,9 +532,7 @@ final class AgentSessionPolicies {
         if (!supported || modelCatalog.isEmpty() || !workspaceFilesEnabled) {
             throw new ManagedAgentException(409, "unsupported_feature", "Model selection is unavailable");
         }
-        if (modelCatalog.stream().noneMatch(option -> option.modelId().equals(modelId))) {
-            throw new ManagedAgentException(400, "unsupported_model", "The model is not published by this host");
-        }
+        ManagedSessionModelConfigs.validateCatalogChange(modelCatalog, modelId, reasoningEffort, reasoningEffortSupported);
         // 模型选择只影响后续受理，已受理回合继续使用自己的不可变模型快照。
         requirePolicyChange(session, true);
         long current = jdbc.queryForObject("SELECT model_revision FROM ma_session WHERE tenant_id = ?"
@@ -545,21 +542,21 @@ final class AgentSessionPolicies {
         }
         long revision = current + 1;
         long now = clock.millis();
-        jdbc.update("UPDATE ma_session SET model_id = ?, model_revision = ?, gmt_modified = ?,"
+        jdbc.update("UPDATE ma_session SET model_id = ?, model_revision = ?, reasoning_effort = ?, gmt_modified = ?,"
                 + " version = version + 1 WHERE tenant_id = ? AND session_id = ? AND model_revision = ?",
-                modelId, revision, now, tenantId, sessionId, current);
+                modelId, revision, reasoningEffort, now, tenantId, sessionId, current);
         ManagedReceipts.insert(jdbc, namespace, tenantId, scopeKind, scope, key, digest,
                 "SET_MODEL", actorId.getBytes(StandardCharsets.UTF_8), sessionId, null,
                 "COMPLETED", session.status(), true, now);
+        Map<String, Object> payload = ManagedSessionModelConfigs.selectionPayload(modelId, revision, reasoningEffort);
         jdbc.update("UPDATE ma_request_receipt SET result_json = ? WHERE receipt_key = ?",
-                storeRows.writeJson(Map.of("modelId", modelId, "revision", revision)),
-                ManagedSchemaKeys.receiptKey(
-                        namespace, tenantId, scopeKind, scope, key));
+                storeRows.writeJson(payload),
+                ManagedSchemaKeys.receiptKey(namespace, tenantId, scopeKind, scope, key));
         ManagedModelDiagnosticProjection.clearLegacyModelContext(jdbc, tenantId, sessionId);
         ManagedModelDiagnosticProjection.invalidateModelContext(jdbc, tenantId, sessionId);
-        eventJournal.appendEvent(tenantId, sessionId, null, "session.model.changed",
-                Map.of("modelId", modelId, "revision", revision), false, null, now);
-        return new WebShellModelChangeResult(sessionId, new WebShellModelSelection(modelId, revision), false);
+        eventJournal.appendEvent(tenantId, sessionId, null, "session.model.changed", payload, false, null, now);
+        return new WebShellModelChangeResult(sessionId,
+                new WebShellModelSelection(modelId, revision, reasoningEffort), false);
     }
 
     WebShellApprovalChangeResult changeSessionApproval(String tenantId, String actorId,

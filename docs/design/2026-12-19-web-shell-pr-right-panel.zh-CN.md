@@ -36,7 +36,7 @@ Web Shell 现已具备右侧多标签栏壳体（`RightPanelShell` / `ArtifactPa
    - `pr-link.ts`、`pr-tab-persistence.ts`、`pr-add-to-chat.ts`、`pr-file-diff-types.ts`、`PrPanelFileDiff.tsx` 不依赖 `@qwen-code/sdk/daemon` 或 `daemon-react-sdk`，确保 `managed-host` 与只读 transcript 产物零 daemon 泄漏。
    - `pr-panel-messages.ts` 完整覆盖 5 种语言（`en`、`zh-CN`、`zh-TW`、`ru`、`ar`），配套 `pr-panel-messages.transcript-stub.ts` 并在 `vite.lib.config.ts` 中注册替换。
 2. **文件体积棘轮约束**：
-   - `App.tsx` 与 `ArtifactPanel.tsx` 均超过 5,000 行硬上限（净增必须 `<= +30` 行），`packages/core/src/utils/github-prs.ts` 亦接近 5,000 行。全部宿主接线、状态同步、分区组件以及 S3 diff 拉取与渲染逻辑均放在独立兄弟模块（`packages/core/src/utils/github-pr-file-diff.ts`、`packages/cli/src/serve/routes/workspace-github-pr-file-diff.ts`、`packages/sdk-typescript/src/daemon/workspace-pr-file-diff*.ts`、`packages/web-shell/client/components/pr-panel/PrPanelFileDiff.tsx`），宿主净增极小且新增生产文件全部远低于 2,000 行。
+   - `App.tsx` 与 `ArtifactPanel.tsx` 均超过 5,000 行硬上限（净增必须 `<= +30` 行），`packages/core/src/utils/github-prs.ts` 亦接近 5,000 行。全部宿主接线、状态同步、分区组件以及 S3 diff 拉取与渲染逻辑均放在独立兄弟模块（`packages/core/src/utils/github-pr-file-diff.ts`、`packages/serve/src/routes/workspace-github-pr-file-diff.ts`、`packages/sdk-typescript/src/daemon/workspace-pr-file-diff*.ts`、`packages/web-shell/client/components/pr-panel/PrPanelFileDiff.tsx`），宿主净增极小且新增生产文件全部远低于 2,000 行。
 3. **GitHub API 配额保护**：
    - 对话中出现的 PR 链接零预取；仅在用户打开右侧 PR 标签时拉取讨论，仅在切换到 `Changes` 时按需拉取变更文件清单，仅在点击展开单个文件行时拉取该文件 diff（同 PR 后续展开位于已缓存 REST 页内的文件直接命中服务端有界分页缓存，零额外 GitHub API 调用；位于后续分页的文件从已缓存的分页前沿继续翻页，仍受最多 10 页上限约束）。
    - 跨仓库 PR 链接自动解析 `[host/]owner/repo` 并透传至 `decision`、`discussion`、`comments`、`files`、`files/diff` 与全部维护动作，受工作区主机白名单（`isAllowedPrSelectorHost`）约束。

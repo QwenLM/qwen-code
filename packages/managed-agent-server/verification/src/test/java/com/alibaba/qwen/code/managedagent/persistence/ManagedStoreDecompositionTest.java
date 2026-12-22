@@ -140,7 +140,7 @@ class ManagedStoreDecompositionTest {
                 listSessions/5:- listSessions/6:- listSessions/7:- searchSessions/7:-
                 findLatestLifecycleOperations/2:- findTurn/3:- findActiveTurns/2:-
                 findLatestTurns/2:- findModelContexts/2:- modelOptions/0:-
-                findModelSelections/2:- findTurnModelSelection/3:- changeSessionModel/8::REQUIRED:DEFAULT:false
+                findModelSelections/2:- findTurnModelSelection/3:- changeSessionModel/8::REQUIRED:DEFAULT:false changeSessionModel/10::REQUIRED:DEFAULT:false
                 findApprovalSelections/2:- findApprovalOwners/3:- findTurnApprovalSelection/3:-
                 changeSessionApproval/9::REQUIRED:DEFAULT:false changeSessionApproval/11::REQUIRED:DEFAULT:false changeSessionApproval/12::REQUIRED:DEFAULT:false
                 changeSessionApproval/15::REQUIRED:DEFAULT:false listTurns/5:- findTurnSummary/3:-
@@ -161,6 +161,7 @@ class ManagedStoreDecompositionTest {
                 appendPublicEventIfAbsent/7::REQUIRED:DEFAULT:false appendPublicEventsIfAbsent/3::REQUIRED:DEFAULT:false appendLiveSessionEventIfAbsent/5::REQUIRED:DEFAULT:false findLastVisibleStatusBeforeDelete/2:-
                 mergeTurnPhaseTimings/4:-
                 turnPhaseTimings/0:- storeRows/0:- findTurnPhaseDiagnostics/3:- listTurnPhaseDiagnostics/2:-
+                listTurnPhaseDiagnosticsPage/4:- findTurnPhaseDiagnosticsByTurnIds/3:-
                 findTurnPhaseDiagnosticsByPromptIds/3:-
                 requireSession/2:- readBinding/1:- insertSessionCommand/9::REQUIRED:DEFAULT:false
                 actionParkingMetrics/0:-
@@ -246,7 +247,8 @@ class ManagedStoreDecompositionTest {
                 "findOperation/3:-", "findTurnCommandOperation/3:-", "findDeliverableOperations/1:-",
                 "turnPhaseTimings/0:-", "storeRows/0:-", "renewTurn/5:-", "releaseTurnLease/4:-",
                 "markSubmissionAttempted/4:-", "findTurnPhaseDiagnostics/3:-",
-                "listTurnPhaseDiagnostics/2:-", "findTurnPhaseDiagnosticsByPromptIds/3:-"));
+                "listTurnPhaseDiagnostics/2:-", "listTurnPhaseDiagnosticsPage/4:-",
+                "findTurnPhaseDiagnosticsByTurnIds/3:-", "findTurnPhaseDiagnosticsByPromptIds/3:-"));
     }
 
     private static List<String> entryPopulation(Class<?> type) {
