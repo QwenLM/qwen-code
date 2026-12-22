@@ -1275,6 +1275,13 @@ describe('Standalone writer-blocked navigation', () => {
 });
 
 it('runtime-stop does not leak shell drain lock', async () => {
+  mockWorkspace.capabilities = {
+    ...mockWorkspace.capabilities,
+    features: [
+      ...(mockWorkspace.capabilities?.features ?? []),
+      'session_shell_command',
+    ],
+  } as typeof mockWorkspace.capabilities;
   const onToast = vi.fn();
   const { rerender } = renderApp({ onToast });
   await flush();
@@ -4055,6 +4062,13 @@ describe('overload pause guards in App', () => {
   };
 
   it('refuses !ls from an empty draft with one warning toast and no sendShellCommand', async () => {
+    mockWorkspace.capabilities = {
+      ...mockWorkspace.capabilities,
+      features: [
+        ...(mockWorkspace.capabilities?.features ?? []),
+        'session_shell_command',
+      ],
+    } as typeof mockWorkspace.capabilities;
     armOverload();
     mockConnection.sessionId = null;
     const toasts: Array<[string, string]> = [];
@@ -4078,6 +4092,13 @@ describe('overload pause guards in App', () => {
   });
 
   it('refuses a paused shell command before a session-less busy draft can queue it', async () => {
+    mockWorkspace.capabilities = {
+      ...mockWorkspace.capabilities,
+      features: [
+        ...(mockWorkspace.capabilities?.features ?? []),
+        'session_shell_command',
+      ],
+    } as typeof mockWorkspace.capabilities;
     armOverload();
     mockConnection.sessionId = null;
     testState.streamingState = 'waiting';

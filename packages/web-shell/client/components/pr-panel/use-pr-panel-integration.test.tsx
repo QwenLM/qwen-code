@@ -545,7 +545,6 @@ describe('PR right-panel integration, host wiring, and entry points', () => {
       repo: 'github.com/QwenLM/qwen-code',
       prState: 'open',
       workspaceCwd: '/repo/main',
-      gitSessionId: 'sess-1',
     });
     expect(onAction).toHaveBeenCalledTimes(1);
 
