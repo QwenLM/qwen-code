@@ -42,7 +42,7 @@ Managed Agent 客户端当前有两种模型配置方式：在创建会话时传
 
 ### 3. 持久化、Turn 快照与恢复
 
-- 新增增量 Flyway 迁移 `V8__session_reasoning_effort.sql`（不修改已发布的 `V1`–`V7` 迁移）：
+- 新增增量 Flyway 迁移 `V9__session_reasoning_effort.sql`（不修改已发布的 `V1`–`V8` 迁移）：
   - `ma_session.reasoning_effort VARCHAR(16)`，带检查约束要求非空标准档位必须满足 `model_id IS NOT NULL AND model_revision >= 1`。
   - `ma_session.is_model_config_reasoning TINYINT UNSIGNED NOT NULL DEFAULT 0`，带检查约束要求值为 `1` 时 `model_config_digest IS NOT NULL`。
   - `ma_turn.reasoning_effort VARCHAR(16)`，带检查约束要求非空标准档位必须满足 `model_id IS NOT NULL AND model_revision IS NOT NULL`。
@@ -68,7 +68,7 @@ Managed Agent 客户端当前有两种模型配置方式：在创建会话时传
 - **复用 `ContentGeneratorConfig.reasoning.effort` 而非 `samplingParams`**：Core 中 OpenAI、OpenAI Responses、Anthropic 和 Gemini 适配器均以 `reasoning.effort` 作为跨协议统一抽象；若放入 `samplingParams` 将绕过 Anthropic、Gemini 和 Responses 的协议映射。
 - **目录显式声明 `reasoningEfforts` + Harness 执行前预检**：在 `qwen.managed-agent.model-catalog` 声明 `reasoningEfforts` 可让控制面在 `session-models/query` 明确暴露可选档位，并在 `session-models/change` 同步以 `400 unsupported_reasoning_effort` 拒绝不支持的选择；同时保留 Hosted Harness 执行前校验，覆盖无目录项的显式 `model_config` 以及配置漂移场景。
 - **统一使用单个 `reasoning-effort/1` 能力标识**：显式 `model_config.generation_config.reasoning_effort` 与目录 `modelSelection.reasoningEffort` 在 Hosted Harness 中同步上线，单一能力标识即可同时隔离旧版 Harness，且省略该参数时完全向后兼容。
-- **增量 `V8` 迁移与 `is_model_config_reasoning` 标志位**：严格遵守已发布 `V1`–`V7` 迁移不可变约束，同时让 `serves()` 在不解密 `model_config_ciphertext` 的情况下 O(1) 过滤旧版 Harness。
+- **增量 `V9` 迁移与 `is_model_config_reasoning` 标志位**：严格遵守已发布 `V1`–`V8` 迁移不可变约束，同时让 `serves()` 在不解密 `model_config_ciphertext` 的情况下 O(1) 过滤旧版 Harness。
 
 ## 约束与风险
 
