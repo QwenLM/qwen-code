@@ -199,6 +199,7 @@ describe('projectStreamingTailResult', () => {
       ),
     ).toBeUndefined();
 
+    const source = {};
     expect(
       projectStreamingTailResult(
         {
@@ -206,7 +207,7 @@ describe('projectStreamingTailResult', () => {
           messages: previousMessages,
           t,
           blockChangeSummary: {
-            source: {},
+            source,
             revision: 1,
             tailAppendBarrierRevision: 1,
           },
@@ -214,15 +215,14 @@ describe('projectStreamingTailResult', () => {
         [user, { ...assistant, text: 'abcd' }],
         t,
         {
-          source: {},
+          source,
           revision: 2,
-          tailAppendBarrierRevision: 1,
+          tailAppendBarrierRevision: 2,
           tailBlockId: assistant.id,
         },
       ),
     ).toBeUndefined();
 
-    const source = {};
     expect(
       projectStreamingTailResult(
         {
