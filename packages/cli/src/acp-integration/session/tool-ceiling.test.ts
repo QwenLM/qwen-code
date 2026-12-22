@@ -1,8 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  AgentSideConnection,
+  ClientSideConnection,
+  ndJsonStream,
+  type Agent,
+} from '@agentclientprotocol/sdk';
 import { USER_CANCEL_ABORT_REASON } from '@qwen-code/acp-bridge/bridgeTypes';
-import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
-import { runRestrictedTurn } from './tool-ceiling.js';
 import {
   agentMessageChunks,
   createEmptyStream,
@@ -11,9 +15,14 @@ import {
   mockConfig,
   mockLlmClient,
   mockClient,
+  mockSettings,
   session,
   setupSessionTests,
 } from './__tests__/session-test-fixture.js';
+import * as core from '@qwen-code/qwen-code-core';
+import { FinishReason } from '@qwen-code/qwen-code-core/core/genai-compat.js';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import { runRestrictedTurn, validateToolCeiling } from './tool-ceiling.js';
 
 const plain = {
   sessionId: 'test-session-id',
@@ -23,7 +32,14 @@ const restricted = {
   ...plain,
   _meta: { 'qwen.toolCeiling': 'deny-all-tools' },
 };
-const answer = { candidates: [{ content: { parts: [{ text: 'done' }] } }] };
+const answer = {
+  candidates: [
+    {
+      content: { parts: [{ text: 'done' }] },
+      finishReason: FinishReason.STOP,
+    },
+  ],
+};
 const call = { name: 'read_file', args: {}, id: 'one' };
 
 describe('native ACP per-prompt tool ceiling', () => {
@@ -69,6 +85,67 @@ describe('native ACP per-prompt tool ceiling', () => {
     await session.prompt(plain);
     expect(mockChat.sendMessageStream).toHaveBeenCalledOnce();
     expect(generateContent).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ['MAX_TOKENS', 'partial'],
+    ['SAFETY', 'filtered'],
+    [undefined, 'missing-finish'],
+  ])(
+    'rejects an abnormal finish reason %s before committing or emitting',
+    async (finishReason, text) => {
+      generateContent.mockResolvedValueOnce({
+        candidates: [
+          {
+            content: { parts: [{ text }] },
+            ...(finishReason ? { finishReason } : {}),
+          },
+        ],
+      });
+      await expect(session.prompt(restricted)).rejects.toMatchObject({
+        code: -32000,
+      });
+      expect(mockChat.addHistory).not.toHaveBeenCalled();
+      expect(mockChatRecordingService.recordUserMessage).not.toHaveBeenCalled();
+      expect(recordAssistantTurn).not.toHaveBeenCalled();
+      expect(agentMessageChunks().join('')).toBe('');
+      await session.prompt(plain);
+      expect(mockChat.sendMessageStream).toHaveBeenCalledOnce();
+    },
+  );
+
+  it('suppresses follow-up suggestions for a direct ceiling prompt', async () => {
+    (mockSettings as unknown as { merged: { ui?: unknown } }).merged.ui = {
+      enableFollowupSuggestions: true,
+    };
+    vi.mocked(core.generatePromptSuggestion)
+      .mockReset()
+      .mockResolvedValue({ suggestion: 'Next step' });
+    vi.mocked(mockChat.getHistory).mockReturnValue([
+      { role: 'user', parts: [{ text: 'hello' }] },
+      { role: 'model', parts: [{ text: 'hi back' }] },
+    ]);
+    await expect(session.prompt(restricted)).resolves.toMatchObject({
+      stopReason: 'end_turn',
+    });
+    await Promise.resolve();
+    expect(core.generatePromptSuggestion).not.toHaveBeenCalled();
+    expect(mockClient.extNotification).not.toHaveBeenCalledWith(
+      'qwen/notify/session/prompt-suggestion',
+      expect.anything(),
+    );
+    await expect(session.prompt(plain)).resolves.toMatchObject({
+      stopReason: 'end_turn',
+    });
+    await vi.waitFor(() =>
+      expect(core.generatePromptSuggestion).toHaveBeenCalledOnce(),
+    );
+    await vi.waitFor(() =>
+      expect(mockClient.extNotification).toHaveBeenCalledWith(
+        'qwen/notify/session/prompt-suggestion',
+        expect.objectContaining({ suggestion: 'Next step' }),
+      ),
+    );
   });
 
   it.each([
@@ -210,6 +287,51 @@ describe('native ACP per-prompt tool ceiling', () => {
     });
     expect(mockChat.sendMessageStream).not.toHaveBeenCalled();
     expect(generateContent).not.toHaveBeenCalled();
+  });
+});
+
+describe('tool ceiling ACP wire contract', () => {
+  it('strips unknown top-level retry and rejects daemon retry metadata', async () => {
+    const seen: Array<Record<string, unknown>> = [];
+    const agent = {
+      prompt: async (request: Record<string, unknown>) => {
+        validateToolCeiling(request as never);
+        seen.push(request);
+        return { stopReason: 'end_turn' as const };
+      },
+    } as unknown as Agent;
+    const clientToAgent = new TransformStream<Uint8Array, Uint8Array>();
+    const agentToClient = new TransformStream<Uint8Array, Uint8Array>();
+    new AgentSideConnection(
+      () => agent,
+      ndJsonStream(agentToClient.writable, clientToAgent.readable),
+    );
+    const client = new ClientSideConnection(
+      () => ({
+        sessionUpdate: async () => {},
+        requestPermission: async () => ({
+          outcome: { outcome: 'cancelled' as const },
+        }),
+      }),
+      ndJsonStream(clientToAgent.writable, agentToClient.readable),
+    );
+    const request = {
+      sessionId: 'wire-session',
+      prompt: [{ type: 'text' as const, text: 'hello' }],
+      _meta: { 'qwen.toolCeiling': 'deny-all-tools' },
+    };
+    await expect(
+      client.prompt({ ...request, retry: true } as never),
+    ).resolves.toMatchObject({ stopReason: 'end_turn' });
+    expect(seen).toHaveLength(1);
+    expect('retry' in seen[0]!).toBe(false);
+    await expect(
+      client.prompt({
+        ...request,
+        _meta: { ...request._meta, 'qwen.daemon.retry': true },
+      }),
+    ).rejects.toMatchObject({ code: -32602 });
+    expect(seen).toHaveLength(1);
   });
 });
 
