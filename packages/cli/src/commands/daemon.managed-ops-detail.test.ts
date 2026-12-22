@@ -18,7 +18,7 @@ import { daemonCommand, processStartTime } from './daemon.js';
 import {
   writeDaemonDiscovery,
   type DaemonDiscoveryRecord,
-} from '../serve/daemon-discovery.js';
+} from '@qwen-code/serve/daemon-discovery.js';
 
 function listenOnEphemeralPort(server: HttpServer): Promise<number> {
   return new Promise((resolve, reject) => {

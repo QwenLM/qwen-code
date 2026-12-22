@@ -29,13 +29,13 @@ WeChat Open Platform Website App login is **not** standard OIDC and has five pro
 2. **Custom endpoint overrides — expose optional `authBaseUrl` / `apiBaseUrl`**:
    - Symmetric with `dingtalk`, `'wechat'` accepts optional `authBaseUrl` (default `https://open.weixin.qq.com`) and `apiBaseUrl` (default `https://api.weixin.qq.com`) via `parseOptionalBaseUrl` (strictly requiring `https://` for non-loopback hosts; loopback `http://` allowed for local testing and private relays).
 3. **Delivery shape — single end-to-end PR**:
-   - Because Web Shell OAuth UI is already decoupled by slug, the entire WeChat provider fits cleanly in one focused PR spanning `packages/cli`, `packages/settings`, `packages/vscode-ide-companion`, a 1-line TypeScript literal hint in `packages/web-shell`, bilingual design/user docs, unit tests, mutation witnesses, and real bundled `dist/cli.js serve` E2E verification.
+   - Because Web Shell OAuth UI is already decoupled by slug, the entire WeChat provider fits cleanly in one focused PR spanning `packages/serve`, `packages/settings`, `packages/vscode-ide-companion`, a 1-line TypeScript literal hint in `packages/web-shell`, bilingual design/user docs, unit tests, mutation witnesses, and real bundled `dist/cli.js serve` E2E verification.
 
 ## Detailed Design
 
 ### 1. Configuration Schema & Fail-Closed Validation
 
-- Extend `REMOTE_OAUTH_PROVIDER_TYPES` in `packages/cli/src/serve/remote-oauth/types.ts` to `['github', 'oidc', 'dingtalk', 'wechat'] as const` and add `ResolvedWeChatOAuthProvider`:
+- Extend `REMOTE_OAUTH_PROVIDER_TYPES` in `packages/serve/src/remote-oauth/types.ts` to `['github', 'oidc', 'dingtalk', 'wechat'] as const` and add `ResolvedWeChatOAuthProvider`:
   ```ts
   export interface ResolvedWeChatOAuthProvider {
     id: string;
@@ -66,9 +66,9 @@ WeChat Open Platform Website App login is **not** standard OIDC and has five pro
 
 ### 2. Alphanumeric Transaction `state`
 
-- In `packages/cli/src/serve/remote-oauth/session-store.ts`, `createTransaction()` generates `state` with `randomBytes(32).toString('hex')` (64 lowercase ASCII hex characters, strictly matching `^[a-zA-Z0-9]{1,128}$` while preserving full 256-bit cryptographic entropy across all providers).
+- In `packages/serve/src/remote-oauth/session-store.ts`, `createTransaction()` generates `state` with `randomBytes(32).toString('hex')` (64 lowercase ASCII hex characters, strictly matching `^[a-zA-Z0-9]{1,128}$` while preserving full 256-bit cryptographic entropy across all providers).
 
-### 3. Protocol Flow (`packages/cli/src/serve/remote-oauth/wechat.ts`)
+### 3. Protocol Flow (`packages/serve/src/remote-oauth/wechat.ts`)
 
 1. **Authorization URL (`buildWeChatAuthorizationUrl`)**:
    - Base: `${provider.authBaseUrl}/connect/qrconnect`
@@ -105,7 +105,7 @@ WeChat Open Platform Website App login is **not** standard OIDC and has five pro
 ### 5. Web Shell, Schema, CLI Help & User Documentation
 
 - **Web Shell**: Runtime parsing in `parsePublicOAuthProviders` already admits `'wechat'` by valid slug (`OAUTH_SLUG_RE`). Add `'wechat'` to the TypeScript union `PublicOAuthProviderType` in `packages/web-shell/client/utils/oauth-login-url.ts` and extend `oauth-login-url.test.ts`.
-- **CLI Help & Settings Schema**: Update `--oauth-config` help in `packages/cli/src/commands/serve.ts`, JSDoc in `packages/cli/src/serve/types.ts`, `packages/settings/src/config/serve-oauth-settings-schema.ts`, and regenerate `packages/vscode-ide-companion/schemas/settings.schema.json`.
+- **CLI Help & Settings Schema**: Update `--oauth-config` help in `packages/cli/src/commands/serve.ts`, JSDoc in `packages/serve/src/types.ts`, `packages/settings/src/config/serve-oauth-settings-schema.ts`, and regenerate `packages/vscode-ide-companion/schemas/settings.schema.json`.
 - **User Docs**: Update `docs/users/qwen-serve-{security,config,remote}{,.zh-CN.md}` (including heading anchors across all incoming links) with WeChat Open Platform configuration example, prerequisites (verified Open Platform Website App, callback domain registration, `unionid` allowlist discovery), and security notes.
 
 ## Risks & Mitigations

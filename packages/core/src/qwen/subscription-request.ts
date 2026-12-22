@@ -18,6 +18,13 @@ export const SUBSCRIPTION_IMAGE_URL = new URL(
   QWEN_SUBSCRIPTION_BASE_URL,
 ).href;
 
+export const SUBSCRIPTION_VIDEO_BASE_URL = new URL(
+  '/api/v1',
+  QWEN_SUBSCRIPTION_BASE_URL,
+).href;
+export const VIDEO_CREATE_PATH =
+  'services/aigc/video-generation/video-synthesis';
+
 export async function fetchSubscriptionInference(
   kind: 'chat' | 'image' | 'voice',
   init: RequestInit,

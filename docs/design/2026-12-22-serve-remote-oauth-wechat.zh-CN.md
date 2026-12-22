@@ -29,13 +29,13 @@
 2. **自定义端点覆盖——暴露可选 `authBaseUrl` / `apiBaseUrl`**：
    - 与 `dingtalk` 对称，`'wechat'` 通过 `parseOptionalBaseUrl` 接受可选的 `authBaseUrl`（默认 `https://open.weixin.qq.com`）与 `apiBaseUrl`（默认 `https://api.weixin.qq.com`），非回环地址强制 `https://`，回环地址允许 `http://` 以便本地测试与内网转发网关。
 3. **交付形态——单端到端 PR**：
-   - Web Shell 前端已按 slug 解耦，整个 `'wechat'` 接入可在一个精简 PR 内端到端收口，涵盖 `packages/cli`、`packages/settings`、`packages/vscode-ide-companion`、`packages/web-shell` 1 行类型字面量提示、中英文设计与用户文档、单元测试、变异见证及真实打包 `dist/cli.js serve` 端到端验证。
+   - Web Shell 前端已按 slug 解耦，整个 `'wechat'` 接入可在一个精简 PR 内端到端收口，涵盖 `packages/serve`、`packages/settings`、`packages/vscode-ide-companion`、`packages/web-shell` 1 行类型字面量提示、中英文设计与用户文档、单元测试、变异见证及真实打包 `dist/cli.js serve` 端到端验证。
 
 ## 详细设计
 
 ### 1. 配置 Schema 与失败关闭校验
 
-- 在 `packages/cli/src/serve/remote-oauth/types.ts` 中将 `REMOTE_OAUTH_PROVIDER_TYPES` 扩展为 `['github', 'oidc', 'dingtalk', 'wechat'] as const`，并新增 `ResolvedWeChatOAuthProvider`：
+- 在 `packages/serve/src/remote-oauth/types.ts` 中将 `REMOTE_OAUTH_PROVIDER_TYPES` 扩展为 `['github', 'oidc', 'dingtalk', 'wechat'] as const`，并新增 `ResolvedWeChatOAuthProvider`：
   ```ts
   export interface ResolvedWeChatOAuthProvider {
     id: string;
@@ -66,9 +66,9 @@
 
 ### 2. 纯字母数字事务 `state`
 
-- 在 `packages/cli/src/serve/remote-oauth/session-store.ts` 中，将 `createTransaction()` 的 `state` 改为 `randomBytes(32).toString('hex')`（64 位小写十六进制字符，严格满足微信 `^[a-zA-Z0-9]{1,128}$` 要求，同时保持完整的 256-bit 密码学熵并兼容全部提供商）。
+- 在 `packages/serve/src/remote-oauth/session-store.ts` 中，将 `createTransaction()` 的 `state` 改为 `randomBytes(32).toString('hex')`（64 位小写十六进制字符，严格满足微信 `^[a-zA-Z0-9]{1,128}$` 要求，同时保持完整的 256-bit 密码学熵并兼容全部提供商）。
 
-### 3. 协议流程（`packages/cli/src/serve/remote-oauth/wechat.ts`）
+### 3. 协议流程（`packages/serve/src/remote-oauth/wechat.ts`）
 
 1. **授权跳转 URL（`buildWeChatAuthorizationUrl`）**：
    - 基础路径：`${provider.authBaseUrl}/connect/qrconnect`
@@ -105,7 +105,7 @@
 ### 5. Web Shell、Schema、CLI 帮助与用户文档
 
 - **Web Shell**：`parsePublicOAuthProviders` 运行时已按 `OAUTH_SLUG_RE` 放行 `'wechat'`。仅在 `packages/web-shell/client/utils/oauth-login-url.ts` 的 TypeScript 联合类型 `PublicOAuthProviderType` 中补充 `'wechat'` 并在 `oauth-login-url.test.ts` 中覆盖。
-- **CLI 帮助与设置 Schema**：更新 `packages/cli/src/commands/serve.ts` 的 `--oauth-config` 说明、`packages/cli/src/serve/types.ts` JSDoc、`packages/settings/src/config/serve-oauth-settings-schema.ts`，并运行生成器同步 `packages/vscode-ide-companion/schemas/settings.schema.json`。
+- **CLI 帮助与设置 Schema**：更新 `packages/cli/src/commands/serve.ts` 的 `--oauth-config` 说明、`packages/serve/src/types.ts` JSDoc、`packages/settings/src/config/serve-oauth-settings-schema.ts`，并运行生成器同步 `packages/vscode-ide-companion/schemas/settings.schema.json`。
 - **用户文档**：同步更新 `docs/users/qwen-serve-{security,config,remote}{,.zh-CN.md}`（含所有入链标题锚点），补充微信开放平台配置示例、前置条件（已认证微信开放平台网站应用、授权回调域配置、首次被拒服务端日志获取 `unionid`）与安全说明。
 
 ## 风险与缓解

@@ -2072,6 +2072,14 @@ describe('qwen-autofix workflow', () => {
         '[check-i18n]',
       ]);
 
+      // This check runs before the review gate builds, so the CLI tests of a
+      // serve module wait for the package tests after the build.
+      writeFileSync(npmLog, '');
+      expect(
+        run('packages/serve/src/support/commands/channel/proxy.ts\n').status,
+      ).toBe(0);
+      expect(readFileSync(npmLog, 'utf8').trim()).toBe('[run]\n[check-i18n]');
+
       writeFileSync(npmLog, '');
       expect(run('packages/core/src/tools/tool-names.ts\n').status).toBe(0);
       expect(readFileSync(npmLog, 'utf8').trim().split('\n')).toEqual([
@@ -2820,6 +2828,28 @@ describe('qwen-autofix workflow', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it('resolver adds the CLI for a serve support module only when asked for tests', () => {
+    const run = (files, ...args) =>
+      execFileSync(
+        'bash',
+        [resolve('.github/scripts/resolve-owning-packages.sh'), ...args],
+        { input: files.join('\n'), encoding: 'utf8' },
+      )
+        .trim()
+        .split('\n');
+    // It has no test of its own; the CLI's shutdown suites cover it.
+    const support =
+      'packages/serve/src/support/commands/channel/disconnect-channels.ts';
+    expect(run([support], '--tests')).toEqual([
+      'packages/cli',
+      'packages/serve',
+    ]);
+    expect(run([support])).toEqual(['packages/serve']);
+    expect(run(['packages/serve/src/fast-path.ts'], '--tests')).toEqual([
+      'packages/serve',
+    ]);
   });
 
   it('resolver fails loudly when the manifest declares no workspaces', () => {
