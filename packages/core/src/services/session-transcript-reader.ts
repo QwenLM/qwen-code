@@ -283,6 +283,12 @@ import {
   tryReadPageWithRustSelect,
   tryReadRestoreProjectionWithRustSelect,
 } from './session-transcript-native-select.js';
+import {
+  hasColdNativeSelectAccess,
+  noteColdNativeRestoreAndWarm,
+  noteColdNativeSelectAccess,
+  resetColdNativeSelectWarmStateForTest,
+} from './session-transcript-native-warm.js';
 import { readRestoredPageRecords } from './transcript-page-restored-budget.js';
 
 export {
@@ -3356,6 +3362,7 @@ async function canUseColdNativeSelect(
     return false;
   }
   const now = Date.now();
+  if (hasColdNativeSelectAccess(filePath, fileIdentity, now)) return false;
   const cached = indexCache.get(
     makeCacheKey(filePath, fileIdentity, snapshotSize, lastUpdated),
   );
@@ -5910,6 +5917,14 @@ export class SessionTranscriptReader {
     }
     const fileIdentity = fileIdentityFromStats(stats);
     const lastUpdated = new Date(stats.mtimeMs).toISOString();
+    const indexBase = {
+      filePath,
+      fileIdentity,
+      snapshotSize: stats.size,
+      lastUpdated,
+      runtimeBaseDir: this.storage.getRuntimeBaseDir(),
+      allowPersistedIndexCache: this.allowPersistedIndexCache,
+    };
     if (
       await canUseColdNativeSelect(
         filePath,
@@ -5941,19 +5956,21 @@ export class SessionTranscriptReader {
         onSelectedLineRead: selectedLineReadHookForTest,
         ...makeNativeSelectErrorFactories(),
       });
-      if (nativeResult.kind === 'ok') return nativeResult.projection;
+      if (nativeResult.kind === 'ok') {
+        if (nativeResult.projection !== undefined) {
+          noteColdNativeRestoreAndWarm(indexBase, INDEX_CACHE_TTL_MS, (p) =>
+            getCachedIndex(p, { allowAutoCompact: false }),
+          );
+        }
+        return nativeResult.projection;
+      }
     }
     let index: TranscriptIndex;
     const indexStartedAt = performance.now();
     try {
       index = await getCachedIndex(
         {
-          filePath,
-          fileIdentity,
-          snapshotSize: stats.size,
-          lastUpdated,
-          runtimeBaseDir: this.storage.getRuntimeBaseDir(),
-          allowPersistedIndexCache: this.allowPersistedIndexCache,
+          ...indexBase,
           onCacheState: (state) =>
             addDaemonRequestAttribute(
               'qwen-code.daemon.session_restore.index_cache_state',
@@ -7133,7 +7150,10 @@ export class SessionTranscriptReader {
         onSelectedLineRead: selectedLineReadHookForTest,
         ...makeNativeSelectErrorFactories(),
       });
-      if (nativePage.kind === 'ok') return nativePage.page;
+      if (nativePage.kind === 'ok') {
+        noteColdNativeSelectAccess(filePath, fileIdentity, INDEX_CACHE_TTL_MS);
+        return nativePage.page;
+      }
     }
 
     const physicalIndex = await getCachedIndex({
@@ -7336,6 +7356,7 @@ export function resetSessionTranscriptIndexCacheForTest(): void {
   clearTurnProjectionCache();
   clearSideRecordUnavailableCache();
   resetNativeTranscriptSelectForTest();
+  resetColdNativeSelectWarmStateForTest();
   setTurnProjectionModeHookForTest(undefined);
   cursorHmacKeys.clear();
   indexCacheMaxBytesForTest = undefined;

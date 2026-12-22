@@ -1,0 +1,458 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import * as fs from 'node:fs/promises';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  encodeSessionTranscriptCursor,
+  flushPersistedTranscriptIndexWrites,
+  getSessionTranscriptIndexCacheStatsForTest,
+  getSessionTranscriptPersistedIndexCachePathForTest,
+  resetSessionTranscriptIndexCacheForTest,
+  SessionTranscriptReader,
+  setSessionTranscriptIndexBuildModeHookForTest,
+  setSessionTranscriptPersistedIndexCacheMinBytesForTest,
+  type TranscriptIndexBuildModeEvent,
+} from './session-transcript-reader.js';
+import {
+  isRustTranscriptSelectDisabled,
+  setNativeTranscriptSelectModeHookForTest,
+  type NativeTranscriptSelectModeEvent,
+} from './session-transcript-native-select.js';
+import {
+  flushColdNativeIndexWarmsForTest,
+  hasColdNativeSelectAccess,
+  noteColdNativeSelectAccess,
+  resetColdNativeSelectWarmStateForTest,
+  scheduleColdNativeIndexWarm,
+} from './session-transcript-native-warm.js';
+import { resolveSessionScanner } from './session-scanner.js';
+
+function makeTranscriptLines(sessionId: string, count: number): string[] {
+  const lines: string[] = [];
+  let parent: string | null = null;
+  for (let i = 0; i < count; i += 1) {
+    const uuid = `r-${String(i).padStart(4, '0')}`;
+    const isUser = i % 2 === 0;
+    lines.push(
+      JSON.stringify({
+        uuid,
+        parentUuid: parent,
+        sessionId,
+        timestamp: `2026-06-01T00:${String(Math.floor(i / 60)).padStart(2, '0')}:${String(i % 60).padStart(2, '0')}.000Z`,
+        type: isUser ? 'user' : 'assistant',
+        message: {
+          role: isUser ? 'user' : 'model',
+          parts: [
+            { text: `${isUser ? 'prompt' : 'reply'}-${i} ${'x'.repeat(256)}` },
+          ],
+        },
+      }),
+    );
+    parent = uuid;
+  }
+  return lines;
+}
+
+describe('session-transcript-native-warm scheduler', () => {
+  afterEach(() => {
+    resetColdNativeSelectWarmStateForTest();
+  });
+
+  it('tracks cold native select access by file identity and expires after ttl', () => {
+    const idA = { dev: 1, ino: 100 };
+    const idB = { dev: 1, ino: 101 };
+    expect(hasColdNativeSelectAccess('/tmp/a.jsonl', idA, 1000)).toBe(false);
+
+    noteColdNativeSelectAccess('/tmp/a.jsonl', idA, 5000, 1000);
+    expect(hasColdNativeSelectAccess('/tmp/a.jsonl', idA, 1000)).toBe(true);
+    expect(hasColdNativeSelectAccess('/tmp/a.jsonl', idA, 5999)).toBe(true);
+    expect(hasColdNativeSelectAccess('/tmp/a.jsonl', idB, 1000)).toBe(false);
+    expect(hasColdNativeSelectAccess('/tmp/a.jsonl', idA, 6000)).toBe(false);
+  });
+
+  it('serializes background warms to one active task at a time', async () => {
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const completed: string[] = [];
+
+    for (const name of ['a', 'b', 'c']) {
+      scheduleColdNativeIndexWarm({
+        filePath: `/tmp/${name}.jsonl`,
+        fileIdentity: { dev: 1, ino: name.charCodeAt(0) },
+        snapshotSize: 4096,
+        lastUpdated: '2026-06-01T00:00:00.000Z',
+        runtimeBaseDir: '/tmp/runtime',
+        allowPersistedIndexCache: true,
+        run: async () => {
+          inFlight += 1;
+          maxInFlight = Math.max(maxInFlight, inFlight);
+          await new Promise<void>((resolve) => setTimeout(resolve, 10));
+          completed.push(name);
+          inFlight -= 1;
+        },
+      });
+    }
+
+    await flushColdNativeIndexWarmsForTest();
+    expect(maxInFlight).toBe(1);
+    expect(completed).toEqual(['a', 'b', 'c']);
+  });
+
+  it('aborts an active warm when a newer snapshot arrives for the same file', async () => {
+    let firstAborted = false;
+    let releaseFirst!: () => void;
+    const firstStarted = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    const order: string[] = [];
+
+    scheduleColdNativeIndexWarm({
+      filePath: '/tmp/same.jsonl',
+      fileIdentity: { dev: 1, ino: 10 },
+      snapshotSize: 1000,
+      lastUpdated: '2026-06-01T00:00:00.000Z',
+      runtimeBaseDir: '/tmp/runtime',
+      allowPersistedIndexCache: true,
+      run: async (signal) => {
+        order.push('first:start');
+        releaseFirst();
+        await new Promise<void>((resolve) => {
+          signal.addEventListener(
+            'abort',
+            () => {
+              firstAborted = true;
+              resolve();
+            },
+            { once: true },
+          );
+        });
+        order.push('first:end');
+      },
+    });
+
+    await firstStarted;
+
+    scheduleColdNativeIndexWarm({
+      filePath: '/tmp/same.jsonl',
+      fileIdentity: { dev: 1, ino: 10 },
+      snapshotSize: 2000,
+      lastUpdated: '2026-06-01T00:00:01.000Z',
+      runtimeBaseDir: '/tmp/runtime',
+      allowPersistedIndexCache: true,
+      run: async () => {
+        order.push('second:run');
+      },
+    });
+
+    await flushColdNativeIndexWarmsForTest();
+    expect(firstAborted).toBe(true);
+    expect(order).toEqual(['first:start', 'first:end', 'second:run']);
+  });
+
+  it('cancels queued warms and aborts active warm on reset', async () => {
+    let activeAborted = false;
+    let queuedRan = false;
+    let markStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      markStarted = resolve;
+    });
+
+    scheduleColdNativeIndexWarm({
+      filePath: '/tmp/active.jsonl',
+      fileIdentity: { dev: 1, ino: 20 },
+      snapshotSize: 1000,
+      lastUpdated: '2026-06-01T00:00:00.000Z',
+      runtimeBaseDir: '/tmp/runtime',
+      allowPersistedIndexCache: true,
+      run: async (signal) => {
+        markStarted();
+        await new Promise<void>((resolve) => {
+          signal.addEventListener(
+            'abort',
+            () => {
+              activeAborted = true;
+              resolve();
+            },
+            { once: true },
+          );
+        });
+      },
+    });
+    scheduleColdNativeIndexWarm({
+      filePath: '/tmp/queued.jsonl',
+      fileIdentity: { dev: 1, ino: 21 },
+      snapshotSize: 1000,
+      lastUpdated: '2026-06-01T00:00:00.000Z',
+      runtimeBaseDir: '/tmp/runtime',
+      allowPersistedIndexCache: true,
+      run: async () => {
+        queuedRan = true;
+      },
+    });
+
+    await started;
+    resetColdNativeSelectWarmStateForTest();
+    await flushColdNativeIndexWarmsForTest();
+
+    expect(activeAborted).toBe(true);
+    expect(queuedRan).toBe(false);
+  });
+});
+
+describe.skipIf(!resolveSessionScanner() || isRustTranscriptSelectDisabled())(
+  'SessionTranscriptReader native select index caching (#21840)',
+  () => {
+    let tmpRoot: string;
+    let workspaceDir: string;
+    let runtimeDir: string;
+    let reader: SessionTranscriptReader;
+
+    beforeEach(async () => {
+      resetSessionTranscriptIndexCacheForTest();
+      tmpRoot = await fs.mkdtemp(
+        path.join(os.tmpdir(), 'qwen-native-warm-21840-'),
+      );
+      workspaceDir = path.join(tmpRoot, 'ws');
+      runtimeDir = path.join(tmpRoot, 'runtime');
+      await fs.mkdir(workspaceDir, { recursive: true });
+      await fs.mkdir(runtimeDir, { recursive: true });
+      reader = new SessionTranscriptReader(workspaceDir, undefined, runtimeDir);
+      vi.stubEnv('QWEN_TRANSCRIPT_SELECT_MIN_BYTES', '0');
+      setSessionTranscriptPersistedIndexCacheMinBytesForTest(0);
+    });
+
+    afterEach(async () => {
+      setNativeTranscriptSelectModeHookForTest(undefined);
+      setSessionTranscriptIndexBuildModeHookForTest(undefined);
+      vi.unstubAllEnvs();
+      resetSessionTranscriptIndexCacheForTest();
+      await fs.rm(tmpRoot, { recursive: true, force: true });
+    });
+
+    async function writeTranscript(
+      sessionId: string,
+      lines: readonly string[],
+    ): Promise<string> {
+      const filePath = reader.getSessionFilePath(sessionId);
+      await fs.mkdir(path.dirname(filePath), { recursive: true });
+      await fs.writeFile(filePath, `${lines.join('\n')}\n`, 'utf8');
+      return filePath;
+    }
+
+    it('warms indexCache and persists .v4.json after cold readRestoreProjection so subsequent readPage calls skip cold native scans', async () => {
+      const sid = '21840000-0000-4000-8000-000000000001';
+      const filePath = await writeTranscript(sid, makeTranscriptLines(sid, 40));
+
+      const events: NativeTranscriptSelectModeEvent[] = [];
+      setNativeTranscriptSelectModeHookForTest((e) => events.push(e));
+
+      const restore = await reader.readRestoreProjection(sid, {
+        replay: { kind: 'recent', limit: 6, hideInheritedHistory: false },
+      });
+      expect(restore?.replay?.records).toHaveLength(6);
+      expect(events).toHaveLength(1);
+      expect(events[0]).toMatchObject({ op: 'restore', mode: 'rust' });
+
+      await flushColdNativeIndexWarmsForTest();
+      await flushPersistedTranscriptIndexWrites();
+
+      expect(getSessionTranscriptIndexCacheStatsForTest().entries).toBe(1);
+      const cachePath = getSessionTranscriptPersistedIndexCachePathForTest(
+        runtimeDir,
+        filePath,
+      );
+      await expect(fs.stat(cachePath)).resolves.toBeDefined();
+
+      events.length = 0;
+      let page = await reader.readPage(sid, {
+        beforeRecordId: restore!.replay!.anchorRecordId,
+        limit: 6,
+      });
+      expect(page.records).toHaveLength(6);
+      for (let i = 0; i < 4; i += 1) {
+        const cursor = encodeSessionTranscriptCursor(
+          page.nextCursorState!,
+          workspaceDir,
+        );
+        page = await reader.readPage(sid, { cursor, limit: 6 });
+        expect(page.records).toHaveLength(6);
+      }
+
+      expect(events).toEqual([]);
+    });
+
+    it('never repeats cold native page scans when readPage runs immediately after cold readRestoreProjection', async () => {
+      const sid = '21840000-0000-4000-8000-000000000002';
+      const filePath = await writeTranscript(sid, makeTranscriptLines(sid, 30));
+
+      const events: NativeTranscriptSelectModeEvent[] = [];
+      setNativeTranscriptSelectModeHookForTest((e) => events.push(e));
+
+      const restore = await reader.readRestoreProjection(sid, {
+        replay: { kind: 'recent', limit: 6, hideInheritedHistory: false },
+      });
+      expect(events.map((e) => `${e.op}:${e.mode}`)).toEqual(['restore:rust']);
+
+      // Call readPage immediately without waiting for the background warm timer.
+      let page = await reader.readPage(sid, {
+        beforeRecordId: restore!.replay!.anchorRecordId,
+        limit: 6,
+      });
+      expect(page.records).toHaveLength(6);
+      for (let i = 0; i < 2; i += 1) {
+        const cursor = encodeSessionTranscriptCursor(
+          page.nextCursorState!,
+          workspaceDir,
+        );
+        page = await reader.readPage(sid, { cursor, limit: 6 });
+        expect(page.records).toHaveLength(6);
+      }
+
+      await flushColdNativeIndexWarmsForTest();
+      await flushPersistedTranscriptIndexWrites();
+
+      expect(events.map((e) => `${e.op}:${e.mode}`)).toEqual(['restore:rust']);
+      expect(getSessionTranscriptIndexCacheStatsForTest().entries).toBe(1);
+      await expect(
+        fs.stat(
+          getSessionTranscriptPersistedIndexCachePathForTest(
+            runtimeDir,
+            filePath,
+          ),
+        ),
+      ).resolves.toBeDefined();
+    });
+
+    it('keeps a single cold readPage index-free, then caches on the second readPage for subsequent pages', async () => {
+      const sid = '21840000-0000-4000-8000-000000000003';
+      const filePath = await writeTranscript(sid, makeTranscriptLines(sid, 30));
+      const cachePath = getSessionTranscriptPersistedIndexCachePathForTest(
+        runtimeDir,
+        filePath,
+      );
+
+      const events: NativeTranscriptSelectModeEvent[] = [];
+      setNativeTranscriptSelectModeHookForTest((e) => events.push(e));
+
+      const page1 = await reader.readPage(sid, {
+        direction: 'backward',
+        limit: 6,
+      });
+      expect(page1.records).toHaveLength(6);
+      expect(events.map((e) => `${e.op}:${e.mode}`)).toEqual(['page:rust']);
+      expect(getSessionTranscriptIndexCacheStatsForTest()).toEqual({
+        entries: 0,
+        byteSize: 0,
+      });
+      await expect(fs.stat(cachePath)).rejects.toMatchObject({
+        code: 'ENOENT',
+      });
+
+      const page2 = await reader.readPage(sid, {
+        cursor: encodeSessionTranscriptCursor(
+          page1.nextCursorState!,
+          workspaceDir,
+        ),
+        limit: 6,
+      });
+      expect(page2.records).toHaveLength(6);
+      await flushPersistedTranscriptIndexWrites();
+      expect(getSessionTranscriptIndexCacheStatsForTest().entries).toBe(1);
+      await expect(fs.stat(cachePath)).resolves.toBeDefined();
+
+      const page3 = await reader.readPage(sid, {
+        cursor: encodeSessionTranscriptCursor(
+          page2.nextCursorState!,
+          workspaceDir,
+        ),
+        limit: 6,
+      });
+      expect(page3.records).toHaveLength(6);
+      expect(events.map((e) => `${e.op}:${e.mode}`)).toEqual(['page:rust']);
+    });
+
+    it('respects allowPersistedIndexCache=false during background warm', async () => {
+      const sid = '21840000-0000-4000-8000-000000000004';
+      const untrustedReader = new SessionTranscriptReader(
+        workspaceDir,
+        undefined,
+        runtimeDir,
+        { allowPersistedIndexCache: false },
+      );
+      const filePath = await writeTranscript(sid, makeTranscriptLines(sid, 20));
+      const cachePath = getSessionTranscriptPersistedIndexCachePathForTest(
+        runtimeDir,
+        filePath,
+      );
+
+      const events: NativeTranscriptSelectModeEvent[] = [];
+      setNativeTranscriptSelectModeHookForTest((e) => events.push(e));
+
+      await untrustedReader.readRestoreProjection(sid, {
+        replay: { kind: 'recent', limit: 6, hideInheritedHistory: false },
+      });
+      await flushColdNativeIndexWarmsForTest();
+      await flushPersistedTranscriptIndexWrites();
+
+      expect(getSessionTranscriptIndexCacheStatsForTest().entries).toBe(1);
+      await expect(fs.stat(cachePath)).rejects.toMatchObject({
+        code: 'ENOENT',
+      });
+
+      events.length = 0;
+      const page = await untrustedReader.readPage(sid, {
+        direction: 'backward',
+        limit: 6,
+      });
+      expect(page.records).toHaveLength(6);
+      expect(events).toEqual([]);
+    });
+
+    it('incrementally extends the warmed index after a new record is appended', async () => {
+      const sid = '21840000-0000-4000-8000-000000000005';
+      const filePath = await writeTranscript(sid, makeTranscriptLines(sid, 20));
+
+      await reader.readRestoreProjection(sid, {
+        replay: { kind: 'recent', limit: 6, hideInheritedHistory: false },
+      });
+      await flushColdNativeIndexWarmsForTest();
+
+      const buildModes: TranscriptIndexBuildModeEvent[] = [];
+      const nativeEvents: NativeTranscriptSelectModeEvent[] = [];
+      setSessionTranscriptIndexBuildModeHookForTest((e) => buildModes.push(e));
+      setNativeTranscriptSelectModeHookForTest((e) => nativeEvents.push(e));
+
+      await fs.appendFile(
+        filePath,
+        `${JSON.stringify({
+          uuid: 'r-appended',
+          parentUuid: 'r-0019',
+          sessionId: sid,
+          timestamp: '2026-06-01T01:00:00.000Z',
+          type: 'user',
+          message: { role: 'user', parts: [{ text: 'new message' }] },
+        })}\n`,
+        'utf8',
+      );
+
+      const page = await reader.readPage(sid, {
+        direction: 'backward',
+        limit: 4,
+      });
+      expect(page.records.at(-1)?.uuid).toBe('r-appended');
+      expect(nativeEvents).toEqual([]);
+      expect(buildModes).toEqual([
+        expect.objectContaining({
+          filePath,
+          mode: 'incremental',
+        }),
+      ]);
+    });
+  },
+);
