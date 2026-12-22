@@ -9,6 +9,7 @@ import {
   CheckCircle2Icon,
   ClockIcon,
   EyeIcon,
+  GitMergeIcon,
   PauseIcon,
   PlayIcon,
   ShieldCheckIcon,
@@ -42,6 +43,12 @@ export interface AutofixPrFleetSelectionControls {
   onRetryFailed: () => void;
 }
 
+export interface AutofixPrFleetBatchMergeAction {
+  count: number;
+  disabled?: boolean;
+  onOpen: () => void;
+}
+
 export interface AutofixPrFleetBarProps {
   counts: WatchFleetBucketCounts;
   activeFilter: WatchFleetFilter;
@@ -49,6 +56,7 @@ export interface AutofixPrFleetBarProps {
   batchTargetCount: number;
   onWatchAll: () => void;
   selection?: AutofixPrFleetSelectionControls;
+  batchMerge?: AutofixPrFleetBatchMergeAction;
   preferences: WatchFleetPreferences;
   onModeChange: (mode: WatchFleetMode) => void;
   onAuditOnStartChange: (enabled: boolean) => void;
@@ -79,6 +87,7 @@ export function AutofixPrFleetBar({
   batchTargetCount,
   onWatchAll,
   selection,
+  batchMerge,
   preferences,
   onModeChange,
   onAuditOnStartChange,
@@ -367,6 +376,22 @@ export function AutofixPrFleetBar({
               </span>
             </Button>
           )}
+          {batchMerge && batchMerge.count > 0 && (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className={styles.touchControl}
+              disabled={anyBusy || batchMerge.disabled === true}
+              onClick={batchMerge.onOpen}
+              data-testid="watch-fleet-batch-merge"
+            >
+              <GitMergeIcon className="size-4" aria-hidden="true" />
+              <span>
+                {t('watchFleet.batchMerge.action', { count: batchMerge.count })}
+              </span>
+            </Button>
+          )}
         </div>
       )}
 
@@ -387,6 +412,22 @@ export function AutofixPrFleetBar({
           >
             <SparklesIcon className="size-4" aria-hidden="true" />
             <span>{watchAllLabel}</span>
+          </Button>
+        )}
+        {!selection && batchMerge && batchMerge.count > 0 && (
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className={styles.touchControl}
+            disabled={anyBusy || batchMerge.disabled === true}
+            onClick={batchMerge.onOpen}
+            data-testid="watch-fleet-batch-merge"
+          >
+            <GitMergeIcon className="size-4" aria-hidden="true" />
+            <span>
+              {t('watchFleet.batchMerge.action', { count: batchMerge.count })}
+            </span>
           </Button>
         )}
 
@@ -579,6 +620,16 @@ export function WatchFleetPrBadges({ item }: { item: ClassifiedFleetPr }) {
           data-fleet-badge="conflict"
         >
           {t('watchFleet.badge.conflict')}
+        </span>
+      )}
+      {item.hasFailingVerification && (
+        <span
+          className={`${styles.statusBadge} ${styles.badgeDanger}`}
+          data-fleet-badge="verification-failed"
+          data-testid="watch-fleet-badge-verification-failed"
+        >
+          <AlertTriangleIcon size={12} aria-hidden="true" />
+          <span>{t('watchFleet.badge.verificationFailed')}</span>
         </span>
       )}
       {item.fleetState === 'blocked' && (
