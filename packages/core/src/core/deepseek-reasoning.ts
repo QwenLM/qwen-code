@@ -25,18 +25,22 @@ const LEGACY_MODELS = new Set([
   'deepseek-v4-flash-0731',
 ]);
 
+function stripModelNamespace(model: string | undefined): string {
+  return (model ?? '').trim().toLowerCase().replace(/^.*\//, '');
+}
+
 // The one case-insensitive choke point for the DeepSeek-V4 family: every id
 // under the prefix (dated snapshots and gateway aliases included) speaks the
 // same effort contract.
 function isDeepSeekV4Model(model: string | undefined): boolean {
-  return /^deepseek-v4/i.test(model ?? '');
+  return /^deepseek-v4/i.test(stripModelNamespace(model));
 }
 
 // Newer Flash aliases — the stable ids and any suffixed gateway alias under
 // the v4.1-flash prefix — share the official xhigh→high mapping. The legacy
 // deepseek-v4-flash id and the pro family keep the MaaS xhigh→max rule.
 function isNewerFlashAlias(model: string | undefined): boolean {
-  const normalized = model?.toLowerCase() ?? '';
+  const normalized = stripModelNamespace(model);
   return (
     (FLASH_MODELS.has(normalized) && normalized !== 'deepseek-v4-flash') ||
     normalized.startsWith('deepseek-v4.1-flash')
@@ -49,6 +53,15 @@ function hostnameOf(baseUrl: string | undefined): string | undefined {
   } catch {
     return undefined;
   }
+}
+
+function isAnthropicNonNativeBaseUrl(baseUrl: string | undefined): boolean {
+  const hostname = hostnameOf(baseUrl);
+  return (
+    hostname !== undefined &&
+    hostname !== 'api.anthropic.com' &&
+    !hostname.endsWith('.anthropic.com')
+  );
 }
 
 export function isDeepSeekOfficialBaseUrl(
@@ -116,7 +129,24 @@ function getDeepSeekEndpoint(
 export function getBuiltinDeepSeekReasoning(
   config: Partial<ContentGeneratorConfig>,
 ): ResolvedReasoning | undefined {
-  const model = config.model?.toLowerCase() ?? '';
+  const model = stripModelNamespace(config.model);
+  if (config.authType === AuthType.USE_ANTHROPIC) {
+    // Never classify native api.anthropic.com (or unset/invalid baseUrl) as
+    // DeepSeek: sending DeepSeek-only tiers like `max` to real Anthropic 400s.
+    if (!isAnthropicNonNativeBaseUrl(config.baseUrl)) return undefined;
+    const isOfficial = isDeepSeekOfficialBaseUrl(config.baseUrl);
+    if (!isDeepSeekV4Model(model) && !(isOfficial && FLASH_MODELS.has(model))) {
+      return undefined;
+    }
+    return {
+      profile: 'deepseek-anthropic',
+      thinking: true,
+      efforts: ['low', 'high', 'max'],
+      defaultEffort: 'high',
+      disableField: 'thinking',
+      ...(config.thinkingMandatory ? { canDisable: false } : {}),
+    };
+  }
   const endpoint = getDeepSeekEndpoint(config.baseUrl, model);
   if (
     config.authType !== AuthType.USE_OPENAI ||
@@ -142,9 +172,10 @@ export function normalizeDeepSeekReasoningEffort(
   effort: string,
   model: string | undefined,
   baseUrl: string | undefined,
+  authType: AuthType = AuthType.USE_OPENAI,
 ): string {
   const builtin = getBuiltinDeepSeekReasoning({
-    authType: AuthType.USE_OPENAI,
+    authType,
     model,
     baseUrl,
   });
@@ -154,9 +185,11 @@ export function normalizeDeepSeekReasoningEffort(
       : 'high';
   if (effort === 'medium') return 'high';
   // MaaS does not specify xhigh; keep max for legacy models and follow the
-  // current official mapping for the newer Flash aliases.
+  // current official mapping for the newer Flash aliases. DeepSeek's
+  // Anthropic-compatible path always folds medium/xhigh into high.
   if (effort === 'xhigh')
-    return (builtin && getDeepSeekEndpoint(baseUrl, model) === 'official') ||
+    return authType === AuthType.USE_ANTHROPIC ||
+      (builtin && getDeepSeekEndpoint(baseUrl, model) === 'official') ||
       isNewerFlashAlias(model)
       ? 'high'
       : 'max';
@@ -199,6 +232,7 @@ export function getDeepSeekReasoningState(
   config: Partial<ContentGeneratorConfig>,
   resolved: ResolvedReasoning | undefined,
 ): { enabled: boolean; effort?: ReasoningEffort } | undefined {
+  if (config.authType !== AuthType.USE_OPENAI) return undefined;
   const model = getRequestModel(config);
   if (
     !getBuiltinDeepSeekReasoning({ ...config, model }) ||

@@ -120,8 +120,12 @@ describe('built-in DeepSeek reasoning', () => {
     ['deepseek-v4-flash', true],
     ['deepseek-v4-flash-0731', true],
     ['deepseek-v4.1-flash-custom', true],
+    ['DeepSeek/deepseek-v4.1-flash', true],
+    ['deepseek-ai/DeepSeek-V4-Flash', true],
+    ['openrouter/deepseek/deepseek-v4.1-flash', true],
     ['deepseek-flash', false],
     ['deepseek-r1', false],
+    ['DeepSeek/deepseek-r1', false],
     ['company-deepseek-v4.1-flash', false],
   ])(
     'limits third-party inference to the DeepSeek-V4 prefix: %s',
@@ -155,17 +159,112 @@ describe('built-in DeepSeek reasoning', () => {
     },
   );
 
-  it('requires the OpenAI protocol and carries mandatory thinking', () => {
+  it('recognizes DeepSeek on non-native Anthropic endpoints and rejects native Anthropic or other protocols', () => {
+    const idealab = 'https://idealab.alibaba-inc.com/api/anthropic';
+    const expectedAnthropic = {
+      profile: 'deepseek-anthropic',
+      thinking: true,
+      efforts: ['low', 'high', 'max'],
+      defaultEffort: 'high',
+      disableField: 'thinking',
+    };
     expect(
       getBuiltinDeepSeekReasoning({
-        ...config,
         authType: AuthType.USE_ANTHROPIC,
+        model: 'DeepSeek/deepseek-v4.1-flash',
+        baseUrl: idealab,
       }),
-    ).toBeUndefined();
+    ).toEqual(expectedAnthropic);
+    expect(
+      getBuiltinDeepSeekReasoning({
+        authType: AuthType.USE_ANTHROPIC,
+        model: 'deepseek-flash',
+        baseUrl: 'https://api.deepseek.com/anthropic',
+      }),
+    ).toEqual(expectedAnthropic);
+    expect(
+      getBuiltinDeepSeekReasoning({
+        authType: AuthType.USE_ANTHROPIC,
+        model: 'DeepSeek/deepseek-v4.1-flash',
+        baseUrl: idealab,
+        thinkingMandatory: true,
+      }),
+    ).toMatchObject({ ...expectedAnthropic, canDisable: false });
     expect(
       getBuiltinDeepSeekReasoning({ ...config, thinkingMandatory: true }),
     ).toMatchObject({ canDisable: false });
+
+    // Never classify native api.anthropic.com, unset/invalid URLs, non-V4
+    // third-party aliases, or unrelated auth types as DeepSeek.
+    for (const rejected of [
+      {
+        authType: AuthType.USE_ANTHROPIC,
+        model: 'DeepSeek/deepseek-v4.1-flash',
+        baseUrl: 'https://api.anthropic.com',
+      },
+      {
+        authType: AuthType.USE_ANTHROPIC,
+        model: 'DeepSeek/deepseek-v4.1-flash',
+        baseUrl: 'https://staging.anthropic.com/v1',
+      },
+      {
+        authType: AuthType.USE_ANTHROPIC,
+        model: 'DeepSeek/deepseek-v4.1-flash',
+        baseUrl: undefined,
+      },
+      {
+        authType: AuthType.USE_ANTHROPIC,
+        model: 'DeepSeek/deepseek-v4.1-flash',
+        baseUrl: 'invalid-url',
+      },
+      {
+        authType: AuthType.USE_ANTHROPIC,
+        model: 'deepseek-flash',
+        baseUrl: idealab,
+      },
+      {
+        authType: AuthType.USE_ANTHROPIC,
+        model: 'company-deepseek-v4.1-flash',
+        baseUrl: idealab,
+      },
+      {
+        authType: AuthType.USE_GEMINI,
+        model: 'DeepSeek/deepseek-v4.1-flash',
+        baseUrl: idealab,
+      },
+    ]) {
+      expect(getBuiltinDeepSeekReasoning(rejected)).toBeUndefined();
+    }
   });
+
+  it.each([
+    ['low', 'low'],
+    ['medium', 'high'],
+    ['high', 'high'],
+    ['xhigh', 'high'],
+    ['max', 'max'],
+  ] as const)(
+    'folds Anthropic DeepSeek effort %s to %s even for v4-pro on third-party proxies',
+    (effort, expected) => {
+      const idealab = 'https://idealab.alibaba-inc.com/api/anthropic';
+      expect(
+        normalizeDeepSeekReasoningEffort(
+          effort,
+          'DeepSeek/deepseek-v4.1-flash',
+          idealab,
+          AuthType.USE_ANTHROPIC,
+        ),
+      ).toBe(expected);
+      expect(
+        normalizeDeepSeekReasoningEffort(
+          effort,
+          'DeepSeek/deepseek-v4-pro',
+          idealab,
+          AuthType.USE_ANTHROPIC,
+        ),
+      ).toBe(expected);
+    },
+  );
 
   it.each([
     [official, 'deepseek-v4-pro', ['low', 'high', 'max']],
@@ -492,5 +591,15 @@ describe('DeepSeek effective reasoning state', () => {
       getDeepSeekReasoningState(config, { ...capability, profile: undefined }),
     ).toEqual({ enabled: true, effort: 'medium' });
     expect(getDeepSeekReasoningState(config, undefined)).toBeUndefined();
+    expect(
+      getDeepSeekReasoningState(
+        {
+          authType: AuthType.USE_ANTHROPIC,
+          model: 'deepseek-v4-pro',
+          baseUrl: 'https://api.deepseek.com/anthropic',
+        },
+        { ...capability, profile: undefined },
+      ),
+    ).toBeUndefined();
   });
 });
