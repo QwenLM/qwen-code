@@ -22,6 +22,14 @@ import {
   sessionErrorInboxKey,
   type EventInboxAckMap,
 } from './event-inbox-model.js';
+import { groupInboxCases } from './inbox-case-groups.js';
+import {
+  partitionSnoozedCases,
+  useCaseWakeMap,
+  type CaseWakeContext,
+  type CaseWakeSessionStatus,
+} from './inbox-case-wake.js';
+import { useInboxDecisionSnapshot } from './use-inbox-decision-snapshot.js';
 
 const EMPTY_DAEMON_ISSUES: readonly DaemonStatusReportIssue[] = [];
 const EMPTY_STANDALONE_SESSIONS: readonly DaemonSessionSummary[] = [];
@@ -259,4 +267,194 @@ export function useEventInboxAttention({
     prWatchNeedsHumanCount,
   ]);
   return derived.attention;
+}
+
+export interface CaseWakeWorkspaceRef {
+  id: string;
+  cwd: string;
+  trusted: boolean;
+  primary?: boolean;
+}
+
+export interface CaseWakeSessionInfo {
+  sessionId: string;
+  workspaceCwd?: string;
+  hasActivePrompt?: boolean;
+  isWaitingForPermission?: boolean;
+  isWaitingForUserQuestion?: boolean;
+}
+
+function isSessionBusyFlag(session: CaseWakeSessionInfo): boolean {
+  return (
+    session.hasActivePrompt === true ||
+    session.isWaitingForPermission === true ||
+    session.isWaitingForUserQuestion === true
+  );
+}
+
+/**
+ * Resolves live session busy/idle/missing status scoped strictly to trusted
+ * workspace IDs so S7 `session_idle` reminders wake accurately across sidebar
+ * badges and the Event Inbox workbench without cross-workspace leakage.
+ */
+export function buildCaseWakeContext({
+  workspaces,
+  sessions,
+  store,
+  workspaceCwds = [],
+}: {
+  workspaces?: readonly CaseWakeWorkspaceRef[];
+  sessions: readonly CaseWakeSessionInfo[];
+  store?: ReturnType<typeof getSessionCatalogStore>;
+  workspaceCwds?: readonly string[];
+}): CaseWakeContext {
+  const cwdByWorkspaceId = new Map<string, string>();
+  let fallbackCwd = workspaceCwds[0] ?? '';
+  for (const entry of workspaces ?? []) {
+    if (!entry.trusted) continue;
+    cwdByWorkspaceId.set(entry.id, entry.cwd);
+    if (entry.primary && entry.cwd) fallbackCwd = entry.cwd;
+  }
+  const statusByKey = new Map<string, CaseWakeSessionStatus>();
+  const record = (cwd: string, session: CaseWakeSessionInfo) => {
+    if (!cwd || !session.sessionId) return;
+    statusByKey.set(
+      JSON.stringify([cwd, session.sessionId]),
+      isSessionBusyFlag(session) ? 'busy' : 'idle',
+    );
+  };
+  for (const summary of sessions) {
+    record(summary.workspaceCwd ?? fallbackCwd, summary);
+  }
+  if (store) {
+    const storeCwds = new Set<string>(workspaceCwds);
+    for (const cwd of cwdByWorkspaceId.values()) {
+      if (cwd) storeCwds.add(cwd);
+    }
+    for (const cwd of storeCwds) {
+      for (const summary of store.peekWorkspaceSessions(cwd)) {
+        record(summary.workspaceCwd ?? cwd, summary);
+      }
+      for (const live of store.getLiveSessions(cwd)) {
+        const key = JSON.stringify([cwd, live.sessionId]);
+        if (!statusByKey.has(key)) continue;
+        statusByKey.set(key, isSessionBusyFlag(live) ? 'busy' : 'idle');
+      }
+    }
+  }
+  return {
+    getSessionStatus: (workspaceId: string, sessionId: string) => {
+      const targetCwd = cwdByWorkspaceId.get(workspaceId);
+      if (!targetCwd) return 'missing';
+      return (
+        statusByKey.get(JSON.stringify([targetCwd, sessionId])) ?? 'missing'
+      );
+    },
+  };
+}
+
+export function useCaseWakeContext({
+  client,
+  enabled,
+  workspaces,
+  workspaceCwds,
+  sessions,
+}: {
+  client: DaemonClient;
+  enabled: boolean;
+  workspaces?: readonly CaseWakeWorkspaceRef[];
+  workspaceCwds: readonly string[];
+  sessions: readonly CaseWakeSessionInfo[];
+}): CaseWakeContext {
+  const store = useMemo(() => getSessionCatalogStore(client), [client]);
+  const workspaceKey = useMemo(
+    () => JSON.stringify(workspaceCwds),
+    [workspaceCwds],
+  );
+  const cwds = useMemo(
+    () => JSON.parse(workspaceKey) as string[],
+    [workspaceKey],
+  );
+  const [liveVersion, setLiveVersion] = useState(0);
+  useEffect(() => {
+    if (!enabled) return;
+    const bump = () => setLiveVersion((value) => value + 1);
+    const unsubscribers = [
+      store.subscribeCatalog(bump),
+      ...cwds.map((cwd) => store.subscribeLiveSessions(cwd, bump)),
+    ];
+    return () => {
+      for (const unsubscribe of unsubscribers) unsubscribe();
+    };
+  }, [enabled, store, cwds]);
+
+  return useMemo(() => {
+    void liveVersion;
+    return buildCaseWakeContext({
+      workspaces,
+      sessions,
+      store,
+      workspaceCwds: cwds,
+    });
+  }, [workspaces, sessions, store, cwds, liveVersion]);
+}
+
+export function useEventInboxBadgeAttentionCount({
+  client,
+  enabled,
+  workspaces,
+  workspaceCwds,
+  sessions,
+  standaloneSessions = EMPTY_STANDALONE_SESSIONS,
+  daemonIssues,
+  prWatchNeedsHumanCount,
+}: {
+  client: DaemonClient;
+  enabled: boolean;
+  workspaces?: readonly CaseWakeWorkspaceRef[];
+  workspaceCwds: readonly string[];
+  sessions: readonly DaemonSessionSummary[];
+  standaloneSessions?: readonly DaemonSessionSummary[];
+  daemonIssues: readonly DaemonStatusReportIssue[];
+  prWatchNeedsHumanCount: number;
+}): number {
+  const decisions = useInboxDecisionSnapshot(
+    client,
+    enabled ? resolveInboxDecisionScope(workspaces) : undefined,
+  );
+  const wakeMap = useCaseWakeMap(enabled && decisions.available);
+  const wakeContext = useCaseWakeContext({
+    client,
+    enabled: enabled && decisions.available,
+    workspaces,
+    workspaceCwds,
+    sessions,
+  });
+  const manual = useEventInboxAttention({
+    client,
+    enabled,
+    workspaceCwds,
+    sessions,
+    standaloneSessions,
+    daemonIssues,
+    prWatchNeedsHumanCount,
+  });
+
+  return useMemo(() => {
+    if (!enabled) return 0;
+    if (!decisions.available) return manual.count;
+    const { active } = partitionSnoozedCases(
+      decisions.cases,
+      wakeMap,
+      wakeContext,
+    );
+    return groupInboxCases(active).length + manual.count;
+  }, [
+    enabled,
+    decisions.available,
+    decisions.cases,
+    wakeMap,
+    wakeContext,
+    manual.count,
+  ]);
 }
