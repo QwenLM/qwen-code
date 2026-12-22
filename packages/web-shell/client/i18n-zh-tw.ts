@@ -3095,8 +3095,6 @@ export const ZH_TW: Record<string, MessageValue> = {
   'sidebar.sessionPrRefreshingFor': (v) =>
     `正在重新整理 PR #${v?.['number'] ?? ''}`,
   'sidebar.sessionPrRefreshFailed': '重新整理失敗，仍顯示上一份快照。',
-  'sidebar.sessionPrActionsMenu': 'PR 操作',
-  'sidebar.sessionPrActionsMenuFor': (v) => `PR #${v?.['number'] ?? ''} 操作`,
   'sidebar.sessionPrUpdateBranch': '更新分支',
   'sidebar.sessionPrUpdatingBranch': '正在更新…',
   'sidebar.sessionPrUpdateBranchFor': (v) =>
@@ -3110,7 +3108,6 @@ export const ZH_TW: Record<string, MessageValue> = {
     '在 GitHub 上合併目標分支會觸發新一輪 CI，並可能依儲存庫規則使現有核准失效。',
   'sidebar.sessionPrUpdateBranchConfirmAction': '確認更新',
   'sidebar.sessionPrDismissReview': '解除修改要求…',
-  'sidebar.sessionPrDismissReviewMenu': '解除修改要求…',
   'sidebar.sessionPrDismissReviewTitle': (v) =>
     `解除 PR #${v?.['number'] ?? ''} 的修改要求`,
   'sidebar.sessionPrDismissReviewDesc':
