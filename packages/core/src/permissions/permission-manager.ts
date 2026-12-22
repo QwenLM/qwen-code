@@ -199,9 +199,10 @@ function segmentContext(
   if (extra || change?.terminator !== '&&' || comparison?.command !== command) {
     return segment;
   }
-  const directory = /^cd[ \t]+(?:--[ \t]+)?([\p{L}\d_./][\p{L}\d_./-]*)$/u.exec(
-    change.command,
-  )?.[1];
+  const directory =
+    /^cd[ \t]+(?:--[ \t]+)?("?)([\p{L}\d_./][\p{L}\d_./-]*)\1$/u.exec(
+      change.command,
+    )?.[2];
   return directory ? { ...segment, gitDirectory: directory } : segment;
 }
 

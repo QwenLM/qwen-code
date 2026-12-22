@@ -719,17 +719,26 @@ describe.each([ToolNames.SHELL, ToolNames.MONITOR])(
       });
     });
 
-    it.each(['src', '文档'])('checks Git inputs in %s', async (dir) => {
+    it.each([
+      ['src', 'src'],
+      ['文档', '文档'],
+      ['"文档"', '文档'],
+    ])('checks Git inputs in %s', async (operand, dir) => {
       const comparison = 'git diff --no-index notes.txt README.md';
-      const command = `cd ${dir} && ${comparison}`;
+      const command = `cd ${operand} && ${comparison}`;
       const grants = [`Shell(cd ${dir})`, `Shell(${comparison})`];
       const original = 'Read(./notes.txt)';
       const actual = `Read(./${dir}/notes.txt)`;
       const second = `Read(/${dir}/README.md)`;
 
-      expect(await decide(command, grants, { deny: [original] })).toBe('allow');
+      expect(
+        await evaluate(command, grants, { deny: [original] }),
+      ).toMatchObject({ finalPermission: 'allow', pmExplicitAllow: true });
       expect(await decide(command, grants, { ask: [original] })).toBe('allow');
       expect(await decide(command, [], { deny: [original] })).toBe('ask');
+      expect(
+        await decide(command, [], { deny: [original], sandbox: true }),
+      ).toBe('ask');
       expect(await decide(`cd "$DIR" && ${comparison}`, [read])).toBe('ask');
       expect(await evaluate(command, grants, { ask: [actual] })).toMatchObject({
         finalPermission: 'ask',
