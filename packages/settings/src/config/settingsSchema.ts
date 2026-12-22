@@ -768,8 +768,8 @@ const SETTINGS_SCHEMA = {
         default: 'auto',
         description:
           'The language for the user interface. Use "auto" to detect from system settings. ' +
-          'You can also use custom language codes (e.g., "es", "fr") by placing JS language files ' +
-          'in ~/.qwen/locales/ (e.g., ~/.qwen/locales/es.js).',
+          'You can also use custom language codes (e.g., "it", "nl") by placing JS language files ' +
+          'in ~/.qwen/locales/ (e.g., ~/.qwen/locales/it.js).',
         showInDialog: true,
         options: [] as readonly SettingEnumOption[],
       },
@@ -801,6 +801,7 @@ const SETTINGS_SCHEMA = {
           { value: 'zh-CN', label: 'Simplified Chinese' },
           { value: 'en', label: 'English' },
           { value: 'ru', label: 'Russian' },
+          { value: 'ja', label: 'Japanese' },
           { value: 'ko', label: 'Korean' },
         ],
       },
@@ -1218,6 +1219,16 @@ const SETTINGS_SCHEMA = {
         default: false,
         description:
           'Show recent model health metrics in the Web Shell model picker.',
+        showInDialog: true,
+      },
+      showModelChannels: {
+        type: 'boolean',
+        label: 'Show Model Channels',
+        category: 'UI',
+        requiresRestart: false,
+        default: false,
+        description:
+          'Show channel fingerprints, local aliases, and recent observations in the Web Shell model picker.',
         showInDialog: true,
       },
       autoModeAcknowledged: {

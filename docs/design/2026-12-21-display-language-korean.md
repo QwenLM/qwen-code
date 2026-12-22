@@ -6,13 +6,13 @@ Status: implemented. This extends the built-in display translation in [Built-in 
 
 ## Problem and current behavior
 
-`general.displayLanguage` currently accepts `off`, `zh-CN`, `en` and `ru`. The translator names only Simplified Chinese, English and Russian in the model prompt, and the skip check treats every Hangul block as eligible for translation. A user who wants to read replies in Korean can set the CLI UI language to Korean, but the displayed replies stay in the model's language unless they install a custom Mod.
+`general.displayLanguage` currently accepts `off`, `zh-CN`, `en`, `ru` and `ja`. The translator names Simplified Chinese, English, Russian and Japanese in the model prompt, and the skip check treats every Hangul block as eligible for translation. A user who wants to read replies in Korean can set the CLI UI language to Korean, but the displayed replies stay in the model's language unless they install a custom Mod.
 
 ## Goals and non-goals
 
 Goals:
 
-- Add `ko` as a fourth display-translation target, next to `zh-CN`, `en` and `ru`.
+- Add `ko` as a fifth display-translation target, next to `zh-CN`, `en`, `ru` and `ja`.
 - Translate eligible replies and opened thoughts into Korean in the Ink and OpenTUI terminals and the Web Shell.
 - Leave blocks that are already Korean, and blocks that are only code, untranslated.
 - Keep the stored conversation, model context and copied text in the original language.
@@ -27,11 +27,11 @@ Non-goals:
 
 ### Stored value
 
-The setting stores `ko`, matching the existing English value `en`, the Russian value `ru`, and the CLI UI language `ko`. Korean has no Simplified/Traditional split, so a region tag is unnecessary. The settings dialog label is `Korean`.
+The setting stores `ko`, matching the existing English value `en`, the Russian value `ru`, the Japanese value `ja`, and the CLI UI language `ko`. Korean has no Simplified/Traditional split, so a region tag is unnecessary. The settings dialog label is `Korean`.
 
 ### Skip rule
 
-The existing Han/Latin and Cyrillic checks stay in place for `zh-CN`, `en` and `ru`. For `ko`:
+The existing Han/Latin, Cyrillic and Japanese checks stay in place for `zh-CN`, `en`, `ru` and `ja`. For `ko`:
 
 - A block with no letters, or only code, is left as it is.
 - A block whose prose is mostly Hangul counts as Korean and is left as it is. Hangul is the distinctive Korean signal; Chinese and Japanese prose do not use it.

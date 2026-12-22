@@ -31,6 +31,7 @@ vi.mock('./index.js', () => ({
       'ko-kr': 'Korean',
       fr: 'French',
       es: 'Spanish',
+      'es-es': 'Spanish',
       ar: 'Arabic',
       'ar-sa': 'Arabic',
     };
@@ -132,6 +133,11 @@ describe('languageUtils', () => {
     it('should convert "ko" and "ko-KR" to "Korean"', () => {
       expect(normalizeOutputLanguage('ko')).toBe('Korean');
       expect(normalizeOutputLanguage('ko-KR')).toBe('Korean');
+    });
+
+    it('should convert "es" and "es-ES" to "Spanish"', () => {
+      expect(normalizeOutputLanguage('es')).toBe('Spanish');
+      expect(normalizeOutputLanguage('es-ES')).toBe('Spanish');
     });
 
     it('should convert "ar" and "ar-SA" to "Arabic"', () => {

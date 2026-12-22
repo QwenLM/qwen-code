@@ -730,6 +730,12 @@
   box-shadow: 0 2px var(--primary);
 }
 
+.sidebar [data-session-drop-active] {
+  background: var(--sidebar-accent);
+  outline: 2px solid var(--sidebar-ring);
+  outline-offset: -2px;
+}
+
 .liveWorkspaceHeader {
   display: inline-flex;
   min-width: 0;
@@ -2927,11 +2933,14 @@ button.livePendingSession:hover {
     transform: none;
     visibility: visible;
     background: transparent;
+    gap: 2px;
   }
 
   .workspaceHeaderActions[data-workspace-actions] .workspaceHeaderAction {
     width: 36px;
-    height: 36px;
+    min-width: 36px;
+    height: var(--sidebar-touch-target);
+    min-height: var(--sidebar-touch-target);
     flex: 0 0 36px;
   }
 
@@ -3097,13 +3106,16 @@ button.livePendingSession:hover {
   transform: none;
   visibility: visible;
   background: transparent;
+  gap: 2px;
 }
 
 .sidebar.mobileOpen
   .workspaceHeaderActions[data-workspace-actions]
   .workspaceHeaderAction {
   width: 36px;
-  height: 36px;
+  min-width: 36px;
+  height: var(--sidebar-touch-target);
+  min-height: var(--sidebar-touch-target);
   flex: 0 0 36px;
 }
 
@@ -4509,15 +4521,6 @@ button.livePendingSession:hover {
   border-radius: 8px;
 }
 
-.sidebar.mobileOpen
-  .workspaceHeaderActions[data-workspace-actions]
-  .workspaceHeaderAction {
-  width: var(--sidebar-touch-target);
-  height: var(--sidebar-touch-target);
-  min-width: var(--sidebar-touch-target);
-  min-height: var(--sidebar-touch-target);
-}
-
 .sidebar.mobileOpen .showAllSessions {
   align-self: stretch;
   width: calc(100% - 30px);
@@ -4560,13 +4563,6 @@ button.livePendingSession:hover {
     min-height: var(--sidebar-touch-target);
     flex: 0 0 var(--sidebar-touch-target);
     border-radius: 8px;
-  }
-
-  .workspaceHeaderActions[data-workspace-actions] .workspaceHeaderAction {
-    width: var(--sidebar-touch-target);
-    height: var(--sidebar-touch-target);
-    min-width: var(--sidebar-touch-target);
-    min-height: var(--sidebar-touch-target);
   }
 
   .showAllSessions {

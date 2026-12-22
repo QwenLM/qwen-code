@@ -5,6 +5,7 @@
  */
 
 import { UsageHistory } from '@qwen-code/qwen-code-core/telemetry/usage-history.js';
+import type { ChannelSample } from '@qwen-code/qwen-code-core/telemetry/model-channel.js';
 import type { HookProgress } from '@qwen-code/qwen-code-core/confirmation-bus/types.js';
 import { copyModelPreferences } from '@qwen-code/qwen-code-core/models/model-preferences.js';
 import { parseHookLifecycle } from '@qwen-code/qwen-code-core/telemetry/hook-lifecycle-contract.js';
@@ -385,6 +386,8 @@ import {
   DAEMON_APPROVAL_MODE_BEFORE_START_META_KEY,
   DAEMON_INPUT_ANNOTATIONS_META_KEY,
   DAEMON_PERMISSION_CANCEL_REASON_META_KEY,
+  DESKTOP_PROJECT_RESULT_META_KEY,
+  CREATE_PROJECT_TOOL_NAME,
   DAEMON_PROMPT_DISPLAY_TEXT_META_KEY,
   DAEMON_ATTACHMENT_CONTEXT_META_KEY,
   DAEMON_ATTACHMENT_PATH_META_KEY,
@@ -496,7 +499,10 @@ import {
   CommandKind,
   type NonInteractiveSlashCommandPolicy,
 } from '../../ui/commands/types.js';
-import { extractAtPathCommands } from '../../ui/hooks/atCommandProcessor.js';
+import {
+  extractAtPathCommands,
+  isAtReadDenied,
+} from '../../ui/hooks/atCommandProcessor.js';
 import { SESSION_MENTION_PREFIX } from '../../ui/hooks/session-mention-ref.js';
 import { raceWithAbort } from '@qwen-code/qwen-code-core/utils/race-with-abort.js';
 import {
@@ -619,11 +625,16 @@ import {
 import {
   buildPermissionRequestContent,
   interactionMetaFields,
+  permissionFailureHint,
   type PermissionPersistencePolicy,
   resolvePermissionOutcome,
+  stripFallbackQuestionData,
   toPermissionOptions,
 } from './permissionUtils.js';
-import { maybeAskUserViaElicitation } from './ask-user-elicitation.js';
+import {
+  hasStructuredQuestionsCapability,
+  maybeAskUserViaElicitation,
+} from './ask-user-elicitation.js';
 import { SessionPermissionQueue } from './session-permission-queue.js';
 import {
   prepareRestoredApiHistory,
@@ -3325,9 +3336,10 @@ export class Session implements SessionContext {
         signal,
         approval.subagentId,
       );
-      const outcome = resolvePermissionOutcome(
+      const { outcome } = resolvePermissionOutcome(
         response,
         offeredPermissionOptions,
+        confirmationDetails,
       );
       const resolved = await registry.resolvePendingApproval(
         runId,
@@ -8744,6 +8756,8 @@ export class Session implements SessionContext {
             stopPolicies: round.stopPolicies,
             toolCallPreparations: true,
             retractToolCallsOnRetry: true,
+            onChannelSample: (sample) =>
+              this.#publishModelChannelSample(sample),
             ...round.options,
           },
         },
@@ -9714,6 +9728,13 @@ export class Session implements SessionContext {
 
   #getCurrentChat(): LlmChat {
     return this.config.getLlmClient()!.getChat();
+  }
+
+  #publishModelChannelSample(sample: ChannelSample): void {
+    void this.sendUpdate({
+      sessionUpdate: 'session_info_update',
+      _meta: { modelChannel: sample },
+    }).catch(() => undefined);
   }
 
   async #runWithFullTurnModel<T>(
@@ -13106,6 +13127,10 @@ export class Session implements SessionContext {
     signal: AbortSignal,
     agentId?: string,
   ): Promise<RequestPermissionResponse> {
+    stripFallbackQuestionData(
+      params.toolCall,
+      hasStructuredQuestionsCapability(this.clientCapabilities),
+    );
     return tt.wrapUserWait(() =>
       this.permissionQueue.run(
         this.client,
@@ -16945,8 +16970,13 @@ export class Session implements SessionContext {
               }
 
               // Show permission dialog via ACP requestPermission
-              const content =
-                buildPermissionRequestContent(confirmationDetails);
+              const structuredQuestions = hasStructuredQuestionsCapability(
+                this.clientCapabilities,
+              );
+              const content = buildPermissionRequestContent(
+                confirmationDetails,
+                structuredQuestions,
+              );
 
               // Map tool kind, using switch_mode for exit_plan_mode per ACP spec
               const mappedKind = this.toolCallEmitter.mapToolKind(
@@ -16977,6 +17007,7 @@ export class Session implements SessionContext {
                 this.requiresManagedConversationBinding
                   ? STANDALONE_PERMISSION_PERSISTENCE_POLICY
                   : undefined,
+                structuredQuestions,
               );
               const offeredPermissionOptions = permissionOptions.map(
                 (option) => ({ ...option }),
@@ -17059,6 +17090,7 @@ export class Session implements SessionContext {
                 expectedPlanExecutionMode?: string;
               };
               let outcome: ToolConfirmationOutcome;
+              let answers: Record<string, string> | undefined;
               try {
                 const elicitation = await maybeAskUserViaElicitation({
                   ctx: this,
@@ -17085,9 +17117,16 @@ export class Session implements SessionContext {
                 const staleTodoPlanApproval =
                   await cancelStaleTodoPlanApproval();
                 if (staleTodoPlanApproval) return staleTodoPlanApproval;
-                outcome =
-                  elicitation?.outcome ??
-                  resolvePermissionOutcome(output, offeredPermissionOptions);
+                if (elicitation) {
+                  outcome = elicitation.outcome;
+                  answers = elicitation.output.answers;
+                } else {
+                  ({ outcome, answers } = resolvePermissionOutcome(
+                    output,
+                    offeredPermissionOptions,
+                    confirmationDetails,
+                  ));
+                }
               } catch (error) {
                 debugLogger.error(
                   `Permission request failed for tool ${toolName}:`,
@@ -17121,7 +17160,7 @@ export class Session implements SessionContext {
                       )}. The command was not run; Plan mode remains active.`
                     : `Permission request failed for "${toolName}": ${this.#formatError(
                         error,
-                      )}`;
+                      )}${permissionFailureHint(error)}`;
                 return earlyErrorResponse(
                   new Error(
                     wasAborted
@@ -17146,7 +17185,13 @@ export class Session implements SessionContext {
               }
 
               let confirmationPayload: ToolConfirmationPayload | undefined = {
-                answers: output.answers,
+                answers,
+                ...(toolName === CREATE_PROJECT_TOOL_NAME
+                  ? {
+                      hostResult:
+                        output._meta?.[DESKTOP_PROJECT_RESULT_META_KEY],
+                    }
+                  : {}),
                 ...(output.expectedPlanExecutionMode !== undefined
                   ? {
                       expectedPlanExecutionMode:
@@ -17216,7 +17261,7 @@ export class Session implements SessionContext {
                     ?.recordTrustedUserAnswers(
                       callId,
                       confirmationDetails.questions,
-                      output.answers,
+                      answers,
                     );
                 }
               } catch (error) {
@@ -18916,6 +18961,20 @@ export class Session implements SessionContext {
           continue;
         }
         const stats = statSync(textPath);
+        const suppliedPath = path.resolve(
+          this.config.getTargetDir(),
+          displayPath,
+        );
+        if (
+          await isAtReadDenied(
+            this.config,
+            suppliedPath,
+            stats.isDirectory(),
+            textPath,
+          )
+        ) {
+          continue;
+        }
         revalidatedTextPaths.push(textPath);
         displayPaths.set(textPath, displayPath);
         acceptedFileUris.add(displayPath);

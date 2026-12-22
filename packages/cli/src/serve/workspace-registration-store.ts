@@ -637,6 +637,7 @@ export class WorkspaceRegistrationStore {
     workspace: string,
     displayName?: string,
     maxRegisteredWorkspaces = MAX_REGISTERED_WORKSPACES,
+    assertReady?: () => void,
   ): Promise<boolean> {
     const maxSecondaries =
       resolveMaxRegisteredWorkspaces(maxRegisteredWorkspaces, {}) - 1;
@@ -667,6 +668,7 @@ export class WorkspaceRegistrationStore {
           `Workspace registration store limit of ${maxSecondaries} reached`,
         );
       }
+      assertReady?.();
       snapshot.workspaces.push(workspace);
       if (normalizedDisplayName !== undefined) {
         snapshot.displayNames ??= {};
