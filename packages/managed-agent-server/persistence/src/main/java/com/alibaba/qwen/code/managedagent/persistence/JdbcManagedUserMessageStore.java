@@ -14,6 +14,7 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.apache.commons.lang3.StringUtils;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -49,6 +50,7 @@ public class JdbcManagedUserMessageStore
     public void configureWorktreeFiles(WorktreeFiles value) { worktreeFiles = value; }
 
     private static final TypeReference<List<Map<String, Object>>> INPUT = new TypeReference<>() { };
+    private static final int MESSAGE_ID_MAX_LENGTH = 64;
     // Shared by the claim's early-out and the lock-free empty-claim check, so they agree on which messages count.
     static final String CLAIMABLE_STATES = "state IN ('queued', 'claimed')";
     private final JdbcTemplate jdbc;
@@ -96,6 +98,32 @@ public class JdbcManagedUserMessageStore
             reconcile(tenant, session);
             return snapshot(tenant, session);
         });
+    }
+
+    public Receipt getMessageReceipt(String tenant, String actor, String session, String messageId) {
+        agents.authorizeUserMessageRead(tenant, actor, session);
+        if (StringUtils.isBlank(messageId)
+                || messageId.codePointCount(0, messageId.length()) > MESSAGE_ID_MAX_LENGTH) {
+            throw refusal("invalid_request", "The user message id is invalid.");
+        }
+        var receipts = jdbc.query("SELECT m.message_id, m.sequence_number, m.revision,"
+                        + " CASE WHEN m.state = 'claimed' AND t.status IN ('COMPLETED', 'FAILED', 'CANCELLED')"
+                        + " THEN 'recovery_blocked' ELSE m.state END,"
+                        + " m.turn_id, m.consumed_sequence"
+                        + " FROM ma_user_message m"
+                        + " LEFT JOIN ma_turn t"
+                        + " ON t.tenant_id = m.tenant_id AND t.session_id = m.session_id AND t.turn_id = m.turn_id"
+                        + " WHERE m.tenant_id = ? AND m.session_id = ? AND m.message_id = ?",
+                (row, index) -> {
+                    String state = row.getString(4);
+                    Long consumedSequence = "consumed".equals(state) ? row.getObject(6, Long.class) : null;
+                    return new Receipt(row.getString(1), row.getLong(2), row.getLong(3),
+                            state, row.getString(5), consumedSequence);
+                }, tenant, session, messageId);
+        if (receipts.isEmpty()) {
+            throw new ManagedAgentException(404, "user_message_not_found", "The user message was not found.");
+        }
+        return receipts.getFirst();
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED)

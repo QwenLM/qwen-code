@@ -566,7 +566,10 @@ describe('session-list S1 ETag & sidecar performance regressions', () => {
     const etagWarm = rWarm.headers['etag'] as string;
     // Warm the fast path so versions settle; a cold corrupt start would skip
     // memoization for unrelated version reasons and mask the read-failure fence.
+    // The warm request can lazily write prompt-time sidecars, so let the
+    // directory clock settle before the first conditional poll revalidates it.
     // The first conditional poll settles catalog versions; the second is fast.
+    await new Promise((r) => setTimeout(r, 80));
     await get(url).set('If-None-Match', etagWarm).expect(304);
     await new Promise((r) => setTimeout(r, 80));
     const warmSpy = vi.spyOn(PersistedSessionListCache.prototype, 'lookup');

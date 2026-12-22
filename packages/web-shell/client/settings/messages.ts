@@ -120,6 +120,8 @@ export const SETTINGS_MESSAGES_EN: Record<string, SettingsMessage> = {
   'settings.models.windowHint':
     'Leave empty to infer the limit from the model ID. Existing sessions need a restart to use the new limit.',
   'settings.models.windowSaved': 'Saved. Restart existing sessions to apply.',
+  'settings.models.externalChangeNotice':
+    'This configuration was updated elsewhere. Your edits were kept — review before saving.',
   'settings.models.saved': 'Saved',
   'model.setCompaction': 'Set Compaction Model',
   'settings.label.advisorModel': 'Advisor Model',
@@ -459,6 +461,8 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
   'settings.models.windowHint':
     '留空根据模型 ID 自动推断。已有会话需重启后使用新窗口大小。',
   'settings.models.windowSaved': '已保存，重启已有会话后生效。',
+  'settings.models.externalChangeNotice':
+    '该配置已在其他位置更新。你的修改已保留，保存前请核对。',
   'settings.models.saved': '已保存',
   'model.setCompaction': '设置压缩模型',
   'settings.label.advisorModel': '顾问模型',
@@ -729,6 +733,8 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
   'settings.option.general.displayLanguage.zh-CN': '简体中文',
   'settings.option.general.displayLanguage.en': 'English',
   'settings.option.general.displayLanguage.ru': '俄语',
+  'settings.option.general.displayLanguage.ja': '日语',
+  'settings.option.general.displayLanguage.ko': '韩语',
   'settings.label.general.preventSystemSleep': '运行时防止系统睡眠',
   'settings.description.general.preventSystemSleep':
     '当 Qwen Code 正在流式生成模型回复或执行工具时防止系统睡眠。空闲输入状态和权限确认状态不会阻止睡眠。',
@@ -1074,6 +1080,8 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
   'settings.option.general.displayLanguage.zh-CN': '简体中文',
   'settings.option.general.displayLanguage.en': 'English',
   'settings.option.general.displayLanguage.ru': 'Русский',
+  'settings.option.general.displayLanguage.ja': '日本語',
+  'settings.option.general.displayLanguage.ko': '한국어',
   'settings.label.experimental.generatedUi': 'Generated UI',
   'settings.description.experimental.generatedUi':
     'Показывать интерактивные виды из встроенного Generated UI в поддерживаемых локальных сессиях, например Web Shell. Включено по умолчанию. Выключение сразу применяется к работающим сессиям; сессию, запущенную с выключенной функцией, нужно пересоздать, чтобы включить её.',
@@ -1111,6 +1119,8 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
     'Оставьте пустым, чтобы вывести лимит из ID модели. Существующим сессиям нужен перезапуск, чтобы использовать новый лимит.',
   'settings.models.windowSaved':
     'Сохранено. Перезапустите существующие сессии, чтобы применить.',
+  'settings.models.externalChangeNotice':
+    'Эта конфигурация была обновлена в другом месте. Ваши правки сохранены — проверьте перед сохранением.',
   'settings.models.saved': 'Сохранено',
   'model.setCompaction': 'Задать модель сжатия',
   'settings.label.advisorModel': 'Модель Advisor',
@@ -1790,6 +1800,8 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
     'اتركه فارغاً للاستنتاج من معرّف النموذج. تحتاج الجلسات الحالية إلى إعادة تشغيل لاستخدام الحد الجديد.',
   'settings.models.windowSaved':
     'تم الحفظ. أعد تشغيل الجلسات الحالية لتطبيق التغيير.',
+  'settings.models.externalChangeNotice':
+    'تم تحديث هذا الإعداد في مكان آخر. تم الاحتفاظ بتعديلاتك — راجعها قبل الحفظ.',
   'settings.models.saved': 'تم الحفظ',
   'model.setCompaction': 'تعيين نموذج الضغط',
   'settings.label.advisorModel': 'نموذج المستشار',

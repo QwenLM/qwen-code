@@ -15,6 +15,7 @@ import {
   type ServeExecutionSandboxProbe,
 } from './execution-sandbox/guards.js';
 import { QWEN_CODE_MANAGED_RUNTIME_ENV } from '@qwen-code/settings/config/acp-channel-fallback.js';
+import { createDesktopProjectBridgeOptions } from './desktop-project-bridge-options.js';
 import type { SettingScope } from '@qwen-code/settings/config/settings.js';
 import { randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
@@ -5135,6 +5136,19 @@ async function runQwenServeImpl(
       import('./workflow-ancestor-trust.js'),
       getGitAvailability(),
     ]);
+    const desktopProjectOptions = createDesktopProjectBridgeOptions(
+      opts.requireAuth === true &&
+        Boolean(token && workspaceRegistrationStore) &&
+        !deps.managedLocalWeb &&
+        !pinnedExecutionSandbox &&
+        !remoteOAuthRuntime &&
+        opts.profile !== 'hosted-harness' &&
+        !opts.experimentalPairedEngines,
+      opts.hostname,
+      daemonRuntimeBaseEnv,
+      () => app,
+      () => runtimeApp,
+    );
     getWorkspaceRuntimeCoordinatorIfSupported =
       runtime.getWorkspaceRuntimeCoordinatorIfSupported;
     flushTranscriptIndexWrites = runtime.flushPersistedTranscriptIndexWrites;
@@ -6502,6 +6516,7 @@ async function runQwenServeImpl(
         onQuerySubSessions: subSessionLauncher.queryOutgoing,
         onResolveSubSessionWorkspace: subSessionLauncher.resolveDestination,
         onSessionReference: bindSessionReference(primaryRef),
+        ...desktopProjectOptions(boundWorkspace, primaryGenerationGuard),
         onUpdateAutofixWatch: watch.bind(
           () => bridgeRef,
           primaryGenerationGuard,
@@ -7160,6 +7175,7 @@ async function runQwenServeImpl(
         onResolveSubSessionWorkspace:
           secondarySubSessionLauncher.resolveDestination,
         onSessionReference: bindSessionReference(secondaryRef),
+        ...desktopProjectOptions(workspaceInput.cwd, secondaryGenerationGuard),
         onUpdateAutofixWatch: watch.bind(
           () => secondaryBridgeRef,
           secondaryGenerationGuard,
@@ -7946,6 +7962,7 @@ async function runQwenServeImpl(
           onQuerySubSessions: wsSubSessionLauncher.queryOutgoing,
           onResolveSubSessionWorkspace: wsSubSessionLauncher.resolveDestination,
           onSessionReference: bindSessionReference(wsRef),
+          ...desktopProjectOptions(cwd, generationGuard),
           onUpdateAutofixWatch: watch.bind(() => wsBridgeRef, generationGuard),
           onCreateCurrentSessionScheduledTask:
             createCurrentSessionScheduledTaskHandler(
