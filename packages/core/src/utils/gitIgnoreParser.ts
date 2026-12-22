@@ -269,9 +269,17 @@ export class GitIgnoreParser implements GitIgnoreFilter {
     return ig;
   }
 
+  // A compiled matcher must not outlive the rules it was compiled from: when
+  // the pattern memo starts over and reads ignore files again, the matchers
+  // and the leaf references to them start over with it.
   private rememberDirectory<T>(memo: Map<string, T>, dir: string, value: T): T {
-    if (memo.size >= DIRECTORY_MEMO_MAX_ENTRIES) {
-      memo.clear();
+    if (
+      this.cache.size >= DIRECTORY_MEMO_MAX_ENTRIES ||
+      this.leafCache.size >= DIRECTORY_MEMO_MAX_ENTRIES
+    ) {
+      this.cache.clear();
+      this.leafCache.clear();
+      this.ignorerCache.clear();
     }
     memo.set(dir, value);
     return value;

@@ -133,4 +133,19 @@ describe('GitIgnoreParser matcher retention', () => {
     expect(parser.isIgnored('deep/dir24999/x/a.log')).toBe(true);
     expect(parser.isIgnored('deep/dir24999/x/a.js')).toBe(false);
   });
+
+  it('reads the rules again after the memo starts over', async () => {
+    await fs.writeFile(path.join(projectRoot, '.gitignore'), '*.tmp\n');
+    await fs.mkdir(path.join(projectRoot, 'sub'));
+    await fs.writeFile(path.join(projectRoot, 'sub', '.gitignore'), '*.log\n');
+    expect(parser.isIgnored('sub/out.log')).toBe(true);
+
+    // The rule moves up, and the directory below keeps no ignore file.
+    await fs.writeFile(path.join(projectRoot, '.gitignore'), '*.tmp\n*.log\n');
+    await fs.rm(path.join(projectRoot, 'sub', '.gitignore'));
+    probeDirectories('elsewhere', 25_000);
+
+    expect(parser.isIgnored('sub/out.log')).toBe(true);
+    expect(parser.isIgnored('sub/keep.js')).toBe(false);
+  });
 });
