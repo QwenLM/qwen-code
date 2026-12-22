@@ -776,3 +776,204 @@ it('accepts a cold bound session when the completed turn proof is verified', asy
   );
   expect(view?.status(bound)).toBe('cold');
 });
+it('does not admit ready-to-merge events during pending planning', async () => {
+  const { e, store, c, binding, inbox, rt, sessionId } = await setup();
+  const now = new Date().toISOString();
+  inbox.observePrs(rt, sessionId, [
+    {
+      ...binding,
+      activity: {
+        ...binding.activity!,
+        checks: 'passing',
+        reviewDecision: 'approved',
+        unresolvedReviewThreads: 0,
+        mergeStateStatus: 'clean',
+        observedAt: now,
+        commentsObservedAt: now,
+      },
+    },
+  ]);
+  const readyEvent = inbox.current()[0]!;
+  expect(readyEvent.kind).toBe('pr_ready_to_merge');
+  store.ingest({
+    workspaceId: rt.workspaceId,
+    source: e.source(readyEvent)!,
+    event: { id: readyEvent.id, version: readyEvent.version },
+    title: 'ready',
+    summary: 'ready',
+  });
+  expect(await e.refresh(store.get(c.id).case)).toBe(false);
+});
+it('keeps checks pending and actionable when checks pass but review requests changes', async () => {
+  const { e, store, c, binding, inbox, rt, sessionId, remote, respond } =
+    await setup();
+  const now = new Date().toISOString();
+  inbox.observePrs(rt, sessionId, [
+    {
+      ...binding,
+      activity: {
+        ...binding.activity!,
+        checks: 'passing',
+        reviewDecision: 'changes_requested',
+        unresolvedReviewThreads: 0,
+        mergeStateStatus: 'blocked',
+        observedAt: now,
+        commentsObservedAt: now,
+      },
+    },
+  ]);
+  const attention = inbox.current()[0]!;
+  expect(attention.kind).toBe('pr_attention');
+  store.ingest({
+    workspaceId: rt.workspaceId,
+    source: e.source(attention)!,
+    event: { id: attention.id, version: attention.version },
+    title: 'review',
+    summary: 'changes requested',
+  });
+  remote.check.conclusion = 'SUCCESS';
+  remote.rollup.state = 'SUCCESS';
+  remote.pr.mergeStateStatus = 'BLOCKED';
+  remote.pr.reviewDecision = 'CHANGES_REQUESTED';
+  remote.threads.nodes[0]!.isResolved = true;
+  await respond();
+  const current = store.get(c.id).case;
+  expect(await e.refresh(current)).toBe(true);
+  expect(inspectCaseResult(current, e.snapshot(current)!, [])).toMatchObject({
+    current: true,
+    pending: true,
+    actionable: true,
+    passed: false,
+    evidence: { signals: ['changesRequested'] },
+  });
+});
+it('refreshes and verifies a running case when the PR becomes ready to merge', async () => {
+  const {
+    e,
+    store,
+    c,
+    binding,
+    inbox,
+    rt,
+    sessionId,
+    remote,
+    respond,
+    ws,
+    workspaceId,
+    deps,
+  } = await setup();
+  expect(await e.refresh(c)).toBe(true);
+  const analyzing = store.analyze(c.id, c.revision);
+  const ready = store.propose(
+    c.id,
+    analyzing.revision,
+    {
+      settingsRevision: 1,
+      action: 'dispatch_playbook',
+      targetSessionId: sessionId,
+      playbookId: 'diagnose_pr_readonly',
+      reason: 'diag',
+      expectedOutcome: 'diag',
+    },
+    ['policy'],
+    'automatic',
+    { head, threads: ['thread'], signals: ['failingCi'] },
+  );
+  const { key } = store.reserve(
+    c.id,
+    ready.revision,
+    ready.decision!.id,
+    sessionId,
+  );
+  const turns = createInboxRestrictedTurns(deps.registry, ws);
+  const row = await turns.run(
+    {
+      workspaceId,
+      sessionId,
+      key,
+      caseId: c.id,
+      decisionId: ready.decision!.id,
+      action: 'dispatch_playbook',
+      ceiling: 'read-only-workspace',
+    },
+    'test',
+    rt,
+    {
+      extMethod: async (_, params) => {
+        const promptId = String(params['promptId']);
+        const turnId = 'actual-turn';
+        const path =
+          createWorkspaceRuntimeSessionService(rt).getSessionTranscriptPath(
+            sessionId,
+          );
+        await writeFile(
+          path,
+          JSON.stringify({
+            uuid: randomUUID(),
+            parentUuid: null,
+            version: '0.30.9',
+            sessionId,
+            cwd: ws,
+            timestamp: new Date().toISOString(),
+            type: 'system',
+            subtype: 'turn_result',
+            promptId: turnId,
+            systemPayload: {
+              promptId,
+              state: 'completed',
+              stopReason: 'end_turn',
+              endedAt: Date.now(),
+            },
+          }) + '\n',
+          { flag: 'a' },
+        );
+        return { sessionId, promptId, terminal: 'completed', turnId };
+      },
+    },
+    () => {},
+  );
+  const receipt = { id: row.receiptId, turnId: 'actual-turn', sessionId };
+  const running = store.acknowledge(c.id, key, receipt);
+  const now = new Date().toISOString();
+  inbox.observePrs(rt, sessionId, [
+    {
+      ...binding,
+      activity: {
+        ...binding.activity!,
+        checks: 'passing',
+        reviewDecision: 'approved',
+        unresolvedReviewThreads: 0,
+        mergeStateStatus: 'clean',
+        observedAt: now,
+        commentsObservedAt: now,
+      },
+    },
+  ]);
+  const readyEvent = inbox.current()[0]!;
+  expect(readyEvent.kind).toBe('pr_ready_to_merge');
+  store.ingest({
+    workspaceId,
+    source: e.source(readyEvent)!,
+    event: { id: readyEvent.id, version: readyEvent.version },
+    title: 'ready',
+    summary: 'ready',
+  });
+  const updated = store.get(c.id).case;
+  expect(updated.state).toBe(running.state);
+  expect(updated.eventRefs[0]!.version).toBe(readyEvent.version);
+  remote.check.conclusion = 'SUCCESS';
+  remote.rollup.state = 'SUCCESS';
+  remote.pr.mergeStateStatus = 'CLEAN';
+  remote.pr.reviewDecision = 'APPROVED';
+  remote.threads.nodes[0]!.isResolved = true;
+  await respond();
+  const reader = createInboxPrEvidence({
+    ...deps,
+    completedTurn: turns.completedTurn,
+  });
+  expect(await reader.refresh(updated)).toBe(true);
+  expect(
+    inspectCaseResult(updated, reader.snapshot(updated)!, []),
+  ).toMatchObject({ current: true, passed: true, actionable: false });
+  expect(reader.result(workspaceId, receipt)?.head).toBe(head);
+});

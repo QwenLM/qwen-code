@@ -50,7 +50,6 @@ afterEach(async () => {
 });
 
 const HEAD_A = 'a'.repeat(40);
-const HEAD_B = 'b'.repeat(40);
 const ROUTE: InboxModelRoute = {
   id: 'm1',
   label: 'test-model',
@@ -112,10 +111,15 @@ function makeSnapshot(
   workspaceId: string,
   devSessionId: string,
   event: { id: string; version: string },
-  opts: { head?: string; checks?: 'failed' | 'passed' } = {},
+  opts: {
+    head?: string;
+    checks?: 'failed' | 'passed' | 'pending';
+    changesRequested?: boolean;
+  } = {},
 ): InboxPrSnapshot {
   const head = opts.head ?? HEAD_A;
   const checks = opts.checks ?? 'failed';
+  const changesRequested = opts.changesRequested ?? false;
   return {
     workspaceId,
     repository: 'github.com/org/repo',
@@ -125,7 +129,7 @@ function makeSnapshot(
     checks,
     conflict: false,
     behind: false,
-    changesRequested: false,
+    changesRequested,
     threads: [],
     complete: true,
     coveredRefs: [event],
@@ -148,7 +152,11 @@ function makeSnapshot(
             number: 42,
             url: gh(42),
             role: 'create',
-            signal: checks === 'failed' ? 'failingCi' : undefined,
+            signal: changesRequested
+              ? 'changesRequested'
+              : checks === 'failed'
+                ? 'failingCi'
+                : undefined,
           },
           { workspaceId },
         ),
@@ -159,18 +167,21 @@ function makeSnapshot(
 
 async function setupExecution(
   opts: {
-    terminal?: 'completed' | 'error';
+    terminal?: 'completed' | 'error' | 'cancelled';
     hangBeforeReply?: ReturnType<typeof deferred<void>>;
   } = {},
 ) {
   const devSession = randomUUID();
   let assistantText =
     'Root cause: src/calc.ts divides by zero when count=0. Minimal fix: guard count === 0 before dividing.';
-  const terminal: 'completed' | 'error' = opts.terminal ?? 'completed';
-  let checks: 'failed' | 'passed' = 'failed';
+  const terminal: 'completed' | 'error' | 'cancelled' =
+    opts.terminal ?? 'completed';
+  let checks: 'failed' | 'passed' | 'pending' = 'failed';
+  let changesRequested = false;
   let head = HEAD_A;
   let eventRef = { id: 'ev-1', version: 'v1' };
   const calls: string[] = [];
+  const workerPrompts: string[] = [];
 
   const fixtureBox: {
     current?: Awaited<ReturnType<typeof createRuntimeFixture>>;
@@ -222,6 +233,7 @@ async function setupExecution(
               ) => {
                 busy = true;
                 calls.push(String(params['ceiling']));
+                workerPrompts.push(String(params['text']));
                 if (opts.hangBeforeReply) await opts.hangBeforeReply.promise;
                 const promptId = String(params['promptId']);
                 const turnId = `turn-${randomUUID().slice(0, 8)}`;
@@ -302,6 +314,22 @@ async function setupExecution(
     ['remote', 'add', 'origin', 'https://github.com/org/repo.git'],
     { cwd: f.ws, stdio: 'pipe' },
   );
+  execFileSync('git', ['config', 'user.name', 'Test'], { cwd: f.ws });
+  execFileSync('git', ['config', 'user.email', 'test@example.com'], {
+    cwd: f.ws,
+  });
+  execFileSync('git', ['config', 'commit.gpgsign', 'false'], { cwd: f.ws });
+  await writeFile(join(f.ws, 'state.txt'), 'A');
+  execFileSync('git', ['add', 'state.txt'], { cwd: f.ws, stdio: 'pipe' });
+  execFileSync('git', ['commit', '--no-verify', '-m', 'A'], {
+    cwd: f.ws,
+    stdio: 'pipe',
+  });
+  head = execFileSync('git', ['rev-parse', 'HEAD'], {
+    cwd: f.ws,
+    encoding: 'utf8',
+  }).trim();
+  const headA = head;
   await f.writeRec(devSession);
   f.sessions.push(
     mkSum({
@@ -363,9 +391,17 @@ async function setupExecution(
       model: (id) => (id === 'm1' ? ROUTE : undefined),
       targetCurrent: () => true,
       snapshot: () =>
-        makeSnapshot(f.workspaceId, devSession, eventRef, { head, checks }),
+        makeSnapshot(f.workspaceId, devSession, eventRef, {
+          head,
+          checks,
+          changesRequested,
+        }),
       result: () =>
-        makeSnapshot(f.workspaceId, devSession, eventRef, { head, checks }),
+        makeSnapshot(f.workspaceId, devSession, eventRef, {
+          head,
+          checks,
+          changesRequested,
+        }),
       restricted: adm,
     });
 
@@ -397,6 +433,19 @@ async function setupExecution(
     return store.get(initial.id).case.sessionId!;
   };
 
+  const commitWorkspace = async (content: string) => {
+    await writeFile(join(f.ws, 'state.txt'), content);
+    execFileSync('git', ['add', 'state.txt'], { cwd: f.ws, stdio: 'pipe' });
+    execFileSync('git', ['commit', '--no-verify', '-m', content], {
+      cwd: f.ws,
+      stdio: 'pipe',
+    });
+    return execFileSync('git', ['rev-parse', 'HEAD'], {
+      cwd: f.ws,
+      encoding: 'utf8',
+    }).trim();
+  };
+
   return {
     f,
     store,
@@ -406,8 +455,15 @@ async function setupExecution(
     makeExecution,
     initial,
     calls,
+    workerPrompts,
     runStep,
     runCreate,
+    headA,
+    commitWorkspace,
+    setChecks: (next: 'failed' | 'passed' | 'pending', changes = false) => {
+      checks = next;
+      changesRequested = changes;
+    },
     setHead: (nextHead: string, nextVersion: string) => {
       head = nextHead;
       eventRef = { id: 'ev-1', version: nextVersion };
@@ -418,9 +474,6 @@ async function setupExecution(
         title: 'PR #42 failing CI',
         summary: `CI failed on ${nextHead.slice(0, 7)}`,
       });
-    },
-    setChecks: (next: 'failed' | 'passed') => {
-      checks = next;
     },
     setAssistantText: (next: string) => {
       assistantText = next;
@@ -452,7 +505,7 @@ describe('end-to-end read-only diagnosis execution, dedup, green completion & cr
     expect(afterDiag.case.summary).toContain('src/calc.ts divides by zero');
     expect(afterDiag.case.decision).toBeUndefined();
     expect(afterDiag.history.at(-1)?.reason).toBe('readonly_diagnosis_ready');
-    expect(ctx.store.journal(ctx.initial.id).diagnosedHead).toBe(HEAD_A);
+    expect(ctx.store.journal(ctx.initial.id).diagnosedHead).toBe(ctx.headA);
     expect(ctx.execution.work()).toEqual([]);
 
     // Same head retry must not offer diagnose_pr_readonly again
@@ -469,11 +522,12 @@ describe('end-to-end read-only diagnosis execution, dedup, green completion & cr
     expect(ctx.store.get(ctx.initial.id).case.state).toBe('awaiting_user');
     expect(ctx.calls).toHaveLength(1);
 
-    // New commit head (HEAD_B) allows a fresh read-only diagnosis
+    // New commit head allows a fresh read-only diagnosis
     ctx.setAssistantText(
       'Second diagnosis on HEAD_B: lint error in src/bar.ts.',
     );
-    ctx.setHead(HEAD_B, 'v2');
+    const headB = await ctx.commitWorkspace('B');
+    ctx.setHead(headB, 'v2');
     await ctx.runStep(ac.signal, (p) => {
       expect(p).toContain('"playbookId":"diagnose_pr_readonly"');
       return planReply({
@@ -485,7 +539,7 @@ describe('end-to-end read-only diagnosis execution, dedup, green completion & cr
     expect(ctx.store.get(ctx.initial.id).case.summary).toContain(
       'Second diagnosis on HEAD_B',
     );
-    expect(ctx.store.journal(ctx.initial.id).diagnosedHead).toBe(HEAD_B);
+    expect(ctx.store.journal(ctx.initial.id).diagnosedHead).toBe(headB);
     expect(ctx.calls).toHaveLength(2);
   });
 
@@ -530,7 +584,7 @@ describe('end-to-end read-only diagnosis execution, dedup, green completion & cr
       caseId: ready.id,
       decisionId: ready.decision!.id,
       key,
-      head: HEAD_A,
+      head: ctx.headA,
       prNumber: 42,
       playbookId: 'diagnose_pr_readonly',
       prompt: 'Diagnose PR #42',
@@ -555,13 +609,25 @@ describe('end-to-end read-only diagnosis execution, dedup, green completion & cr
     );
     expect(ctx.calls).toHaveLength(1);
 
-    // B: terminal='error' -> awaiting_user, zero retries, no readonly_diagnosis_ready
+    // B: terminal='error' -> verified failure recorded, zero retries, slot released
     const errCtx = await setupExecution({ terminal: 'error' });
     await errCtx.runCreate(ac.signal);
     await errCtx.runStep(ac.signal, diagReply);
     expect(errCtx.store.get(errCtx.initial.id).case.state).toBe(
       'awaiting_user',
     );
+    expect(errCtx.store.get(errCtx.initial.id).history.at(-1)?.reason).toBe(
+      'dispatch_failed',
+    );
+    expect(
+      errCtx.store.journal(errCtx.initial.id).intents.at(-1)?.failure,
+    ).toEqual({
+      id: expect.any(String),
+      sessionId: expect.any(String),
+      terminal: 'error',
+    });
+    expect([...errCtx.store.scheduling()]).toEqual([]);
+    expect(errCtx.execution.work()).toEqual([]);
     const errRestarted = errCtx.makeStore();
     await errCtx
       .makeExecution(
@@ -579,6 +645,10 @@ describe('end-to-end read-only diagnosis execution, dedup, green completion & cr
     expect(
       await readFile(join(errCtx.f.stateDir, 'cases.json'), 'utf8'),
     ).not.toContain('readonly_diagnosis_ready');
+    const failed = errRestarted.get(errCtx.initial.id).case;
+    expect(errRestarted.retry(errCtx.initial.id, failed.revision).state).toBe(
+      'pending',
+    );
 
     // C: in_flight placeholder after crash -> awaiting_user, zero redispatch
     const gate = deferred<void>();
@@ -599,7 +669,7 @@ describe('end-to-end read-only diagnosis execution, dedup, green completion & cr
       caseId: ifReady.id,
       decisionId: ifReady.decision!.id,
       key: ifKey,
-      head: HEAD_A,
+      head: ifCtx.headA,
       prNumber: 42,
       playbookId: 'diagnose_pr_readonly',
       prompt: 'Diagnose PR #42',
@@ -621,6 +691,9 @@ describe('end-to-end read-only diagnosis execution, dedup, green completion & cr
     expect(ifRestarted.get(ifReady.id).history.at(-1)?.reason).toBe(
       'receipt_unknown',
     );
+    expect([...ifRestarted.scheduling()].map((c) => c.id)).toContain(
+      ifReady.id,
+    );
     gate.resolve();
     await pendingTurn.catch(() => undefined);
 
@@ -641,5 +714,218 @@ describe('end-to-end read-only diagnosis execution, dedup, green completion & cr
     expect(
       badCtx.store.journal(badCtx.initial.id).diagnosedHead,
     ).toBeUndefined();
+  });
+
+  it('records a verified cancelled terminal as a failure and frees the slot', async () => {
+    const ctx = await setupExecution({ terminal: 'cancelled' });
+    const ac = new AbortController();
+    await ctx.runCreate(ac.signal);
+    await ctx.runStep(
+      ac.signal,
+      planReply({
+        action: 'dispatch_playbook',
+        playbookId: RESTRICTED_READONLY_PLAYBOOK_ID,
+      }),
+    );
+    expect(ctx.store.get(ctx.initial.id).case.state).toBe('awaiting_user');
+    expect(ctx.store.get(ctx.initial.id).history.at(-1)?.reason).toBe(
+      'dispatch_failed',
+    );
+    expect(
+      ctx.store.journal(ctx.initial.id).intents.at(-1)?.failure?.terminal,
+    ).toBe('cancelled');
+    expect(ctx.execution.work()).toEqual([]);
+  });
+
+  it('records a verified failure even when cancelled during dispatch and frees the slot', async () => {
+    const gate = deferred<void>();
+    const ctx = await setupExecution({
+      terminal: 'error',
+      hangBeforeReply: gate,
+    });
+    const ac = new AbortController();
+    await ctx.runCreate(ac.signal);
+    await ctx.runStep(
+      ac.signal,
+      planReply({
+        action: 'dispatch_playbook',
+        playbookId: RESTRICTED_READONLY_PLAYBOOK_ID,
+      }),
+      false,
+    );
+    const running = ctx.execution.execute(
+      ctx.execution.work()[0]!,
+      1,
+      ac.signal,
+      () => true,
+    );
+    await vi.waitFor(() => expect(ctx.calls).toHaveLength(1));
+    const dispatching = ctx.store.get(ctx.initial.id).case;
+    ctx.store.decide(ctx.initial.id, {
+      revision: dispatching.revision,
+      decisionId: dispatching.decision!.id,
+      choice: 'cancel',
+    });
+    expect(ctx.store.get(ctx.initial.id).case.state).toBe('cancelled');
+    gate.resolve();
+    await running;
+    expect(ctx.store.get(ctx.initial.id).case.state).toBe('cancelled');
+    expect(ctx.store.get(ctx.initial.id).history.at(-1)?.reason).toBe(
+      'dispatch_failed',
+    );
+    expect(
+      ctx.store.journal(ctx.initial.id).intents.at(-1)?.failure?.terminal,
+    ).toBe('error');
+    expect(ctx.execution.work()).toEqual([]);
+  });
+
+  it('settles a pending-checks PR when an actionable review signal remains and the proof is valid', async () => {
+    const ctx = await setupExecution();
+    const ac = new AbortController();
+    await ctx.runCreate(ac.signal);
+    ctx.setChecks('pending', true);
+    await ctx.runStep(
+      ac.signal,
+      planReply({
+        action: 'dispatch_playbook',
+        playbookId: RESTRICTED_READONLY_PLAYBOOK_ID,
+      }),
+    );
+    await ctx.execution.reconcile(ctx.initial.id);
+    const after = ctx.store.get(ctx.initial.id);
+    expect(after.case.state).toBe('awaiting_user');
+    expect(after.history.at(-1)?.reason).toBe('readonly_diagnosis_ready');
+    expect(after.case.summary).toContain('src/calc.ts divides by zero');
+    expect(ctx.workerPrompts[0]).toContain('changesRequested');
+    expect(ctx.workerPrompts[0]).not.toContain('failingCi');
+
+    const quiet = await setupExecution();
+    await quiet.runCreate(ac.signal);
+    await quiet.runStep(
+      ac.signal,
+      planReply({
+        action: 'dispatch_playbook',
+        playbookId: RESTRICTED_READONLY_PLAYBOOK_ID,
+      }),
+    );
+    quiet.setChecks('pending', false);
+    await quiet.execution.reconcile(quiet.initial.id);
+    expect(quiet.store.get(quiet.initial.id).case.state).toBe('running');
+    expect(quiet.store.journal(quiet.initial.id).diagnosedHead).toBeUndefined();
+  });
+
+  it('refuses read-only dispatch unless the workspace checkout matches the PR head', async () => {
+    const ac = new AbortController();
+    const diag = planReply({
+      action: 'dispatch_playbook',
+      playbookId: RESTRICTED_READONLY_PLAYBOOK_ID,
+    });
+    const mismatched = await setupExecution();
+    await mismatched.runCreate(ac.signal);
+    await mismatched.commitWorkspace('B');
+    await mismatched.runStep(ac.signal, diag, false);
+    await mismatched.execution.execute(
+      mismatched.execution.work()[0]!,
+      1,
+      ac.signal,
+      () => true,
+    );
+    expect(mismatched.calls).toHaveLength(0);
+    expect(mismatched.store.get(mismatched.initial.id).case.state).toBe(
+      'awaiting_user',
+    );
+    expect(
+      mismatched.store.get(mismatched.initial.id).history.at(-1)?.reason,
+    ).toBe('workspace_head_mismatch');
+    expect(
+      mismatched.store.journal(mismatched.initial.id).diagnosedHead,
+    ).toBeUndefined();
+    expect(mismatched.execution.work()).toEqual([]);
+
+    const unavailable = await setupExecution();
+    await unavailable.runCreate(ac.signal);
+    await unavailable.runStep(ac.signal, diag, false);
+    const branch = execFileSync('git', ['symbolic-ref', '--short', 'HEAD'], {
+      cwd: unavailable.f.ws,
+      encoding: 'utf8',
+    }).trim();
+    await rm(join(unavailable.f.ws, '.git', 'refs', 'heads', branch));
+    await unavailable.execution.execute(
+      unavailable.execution.work()[0]!,
+      1,
+      ac.signal,
+      () => true,
+    );
+    expect(unavailable.calls).toHaveLength(0);
+    expect(
+      unavailable.store.get(unavailable.initial.id).history.at(-1)?.reason,
+    ).toBe('workspace_head_unavailable');
+  });
+
+  it('refuses to record a diagnosis if the workspace head changes during the turn', async () => {
+    const ctx = await setupExecution();
+    const ac = new AbortController();
+    await ctx.runCreate(ac.signal);
+    await ctx.runStep(
+      ac.signal,
+      planReply({
+        action: 'dispatch_playbook',
+        playbookId: RESTRICTED_READONLY_PLAYBOOK_ID,
+      }),
+    );
+    expect(ctx.workerPrompts[0]).toContain(`at verified commit ${ctx.headA}`);
+    expect(ctx.workerPrompts[0]).toContain('failingCi');
+    await ctx.commitWorkspace('B');
+    await ctx.execution.reconcile(ctx.initial.id);
+    const after = ctx.store.get(ctx.initial.id);
+    expect(after.case.state).toBe('awaiting_user');
+    expect(after.history.at(-1)?.reason).toBe('workspace_head_mismatch');
+    expect(after.case.summary).toBe('CI failed on unit tests');
+    expect(ctx.store.journal(ctx.initial.id).diagnosedHead).toBeUndefined();
+    expect(ctx.calls).toHaveLength(1);
+  });
+
+  it('marks an A diagnosis stale when head B arrives before settlement and replans B', async () => {
+    const ctx = await setupExecution();
+    const ac = new AbortController();
+    await ctx.runCreate(ac.signal);
+    await ctx.runStep(
+      ac.signal,
+      planReply({
+        action: 'dispatch_playbook',
+        playbookId: RESTRICTED_READONLY_PLAYBOOK_ID,
+      }),
+    );
+    const headB = await ctx.commitWorkspace('B');
+    ctx.setHead(headB, 'v2');
+    const summaryB = ctx.store.get(ctx.initial.id).case.summary;
+    expect(summaryB).toBe(`CI failed on ${headB.slice(0, 7)}`);
+    expect(ctx.store.journal(ctx.initial.id).review).toBe(true);
+    await ctx.execution.reconcile(ctx.initial.id);
+    const stale = ctx.store.get(ctx.initial.id);
+    expect(stale.case.state).toBe('pending');
+    expect(stale.case.summary).toBe(summaryB);
+    expect(stale.history.at(-1)?.reason).toBe('readonly_diagnosis_stale');
+    expect(ctx.store.journal(ctx.initial.id).review).toBe(true);
+    expect(ctx.store.journal(ctx.initial.id).diagnosedHead).toBeUndefined();
+    expect(ctx.calls).toHaveLength(1);
+
+    ctx.setAssistantText(
+      'Second diagnosis on HEAD_B: lint error in src/bar.ts.',
+    );
+    await ctx.runStep(
+      ac.signal,
+      planReply({
+        action: 'dispatch_playbook',
+        playbookId: RESTRICTED_READONLY_PLAYBOOK_ID,
+      }),
+    );
+    await ctx.execution.reconcile(ctx.initial.id);
+    const settled = ctx.store.get(ctx.initial.id);
+    expect(settled.case.state).toBe('awaiting_user');
+    expect(settled.case.summary).toContain('Second diagnosis on HEAD_B');
+    expect(ctx.store.journal(ctx.initial.id).diagnosedHead).toBe(headB);
+    expect(ctx.workerPrompts[1]).toContain(`at verified commit ${headB}`);
+    expect(ctx.calls).toHaveLength(2);
   });
 });

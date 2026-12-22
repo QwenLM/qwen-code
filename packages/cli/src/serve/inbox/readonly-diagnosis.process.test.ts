@@ -543,6 +543,7 @@ async function setupIsolatedDaemonScenario(mode: 'success' | 'forbidden_tool') {
     qwenHome,
     workspace,
     devSessionId,
+    headSha,
     decoyMarker,
     modelCalls,
     planPrompts,
@@ -612,6 +613,8 @@ describe.skipIf(!existsSync(BUNDLE) || process.platform !== 'linux')(
           'list_directory',
           'read_file',
         ]);
+        expect(call.rawBody).toContain(s.headSha);
+        expect(call.rawBody).toContain('failingCi');
         expect(call.rawBody).not.toContain('NEVER_LEAK_V2F');
         expect(call.rawBody).not.toContain('DECOY_V2F_QWEN_MD_SENTINEL');
       }
@@ -701,12 +704,12 @@ describe.skipIf(!existsSync(BUNDLE) || process.platform !== 'linux')(
             case: { id: string; state: string };
             history: Array<{ reason: string }>;
           }>('GET', `/daemon/inbox/agent/cases/${encodeURIComponent(c.id)}`);
-          return detail.json.history.some((h) => h.reason === 'receipt_unknown')
+          return detail.json.history.some((h) => h.reason === 'dispatch_failed')
             ? detail.json
             : undefined;
         },
         45_000,
-        'fail-closed awaiting_user on forbidden tool',
+        'verified failed turn settlement on forbidden tool',
         s.diagnoseSnapshot,
       );
 
@@ -714,6 +717,14 @@ describe.skipIf(!existsSync(BUNDLE) || process.platform !== 'linux')(
       expect(
         held.history.some((h) => h.reason === 'readonly_diagnosis_ready'),
       ).toBe(false);
+      expect(
+        (
+          await s.api<{ running: number; queued: number }>(
+            'GET',
+            '/daemon/inbox/agent/status',
+          )
+        ).json.running,
+      ).toBe(0);
       expect(existsSync(s.decoyMarker)).toBe(false);
 
       const turnsDir = join(s.qwenHome, 'serve', 'inbox', 'restricted-turns');
@@ -746,11 +757,85 @@ describe.skipIf(!existsSync(BUNDLE) || process.platform !== 'linux')(
       expect(afterRestart.json.case.state).toBe('awaiting_user');
       expect(
         afterRestart.json.history.some(
-          (h) => h.reason === 'readonly_diagnosis_ready',
+          (h) =>
+            h.reason === 'readonly_diagnosis_ready' ||
+            h.reason === 'receipt_unknown',
         ),
       ).toBe(false);
+      expect(
+        (
+          await s.api<{ running: number; queued: number }>(
+            'GET',
+            '/daemon/inbox/agent/status',
+          )
+        ).json.running,
+      ).toBe(0);
       await daemon2.stop();
       expect(s.getPropsHits()).toBe(0);
+    }, 120_000);
+
+    it('holds without dispatch when the workspace HEAD differs from the PR head', async () => {
+      const s = await setupIsolatedDaemonScenario('success');
+      const daemon = await s.startDaemon();
+      execFileSync(
+        'git',
+        [
+          '-c',
+          'user.name=Test',
+          '-c',
+          'user.email=test@example.com',
+          '-c',
+          'commit.gpgsign=false',
+          'commit',
+          '--no-verify',
+          '--allow-empty',
+          '-m',
+          'advance',
+        ],
+        { cwd: s.workspace, stdio: 'pipe' },
+      );
+      const movedHead = execFileSync('git', ['rev-parse', 'HEAD'], {
+        cwd: s.workspace,
+        encoding: 'utf8',
+      }).trim();
+      expect(movedHead).not.toBe(s.headSha);
+
+      await s.configureAndTriggerPrFailure();
+      const held = await waitFor(
+        async () => {
+          const list = await s.api<{
+            items: Array<{ id: string; state: string }>;
+          }>('GET', '/daemon/inbox/agent/cases');
+          const c = list.json.items[0];
+          if (!c || c.state !== 'awaiting_user') return undefined;
+          const detail = await s.api<{
+            case: { id: string; state: string; summary: string };
+            history: Array<{ reason: string }>;
+          }>('GET', `/daemon/inbox/agent/cases/${encodeURIComponent(c.id)}`);
+          return detail.json.history.some(
+            (h) => h.reason === 'workspace_head_mismatch',
+          )
+            ? detail.json
+            : undefined;
+        },
+        45_000,
+        'workspace_head_mismatch hold',
+        s.diagnoseSnapshot,
+      );
+
+      expect(held.case.state).toBe('awaiting_user');
+      expect(held.case.summary).toBe('Pull request needs attention #42');
+      expect(s.modelCalls.filter((c) => c.kind === 'worker')).toHaveLength(0);
+      expect(
+        (
+          await s.api<{ running: number; queued: number }>(
+            'GET',
+            '/daemon/inbox/agent/status',
+          )
+        ).json.running,
+      ).toBe(0);
+      await daemon.stop();
+      expect(existsSync(s.decoyMarker)).toBe(false);
     }, 120_000);
   },
 );
