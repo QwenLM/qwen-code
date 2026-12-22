@@ -307,6 +307,7 @@ export function filterManagedArchivedSessions(
     searchQuery?: string;
     workspaceFilter?: string;
     workspaceNames?: ReadonlyMap<string, string>;
+    searchMatches?: ReadonlyMap<string, ManagedSessionSearchMatch>;
   },
 ): ManagedAgentSessionSummary[] {
   const filter = options.workspaceFilter ?? 'all';
@@ -328,12 +329,14 @@ export function filterManagedArchivedSessions(
     const wsLabel = wsId
       ? (options.workspaceNames?.get(wsId) ?? wsId)
       : undefined;
+    const snippet = options.searchMatches?.get(session.sessionId)?.snippet;
     return matchesManagedSearchQuery(
       {
         sessionId: session.sessionId,
         title: session.title,
         workspaceId: wsId,
         workspaceLabel: wsLabel,
+        ...(snippet ? { snippet } : {}),
       },
       query,
     );
