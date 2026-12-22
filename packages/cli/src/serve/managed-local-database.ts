@@ -102,6 +102,7 @@ export type ManagedLocalDatabaseConfig =
       readonly password: string;
       readonly displayTarget: string;
       readonly passwordEnvName?: string;
+      readonly passwordSourceConfigured: boolean;
     };
 
 export function isManagedLocalDatabaseSecretEnv(
@@ -147,12 +148,13 @@ export interface ResolveManagedLocalDatabaseDeps {
   readSettings?: () => unknown;
   homeDir?: string;
   platform?: NodeJS.Platform;
+  cwd?: string;
 }
 
 function containsControlOrWhitespace(value: string): boolean {
   for (let i = 0; i < value.length; i += 1) {
     const code = value.charCodeAt(i);
-    if (code <= 0x20 || code === 0x7f) {
+    if (code <= 0x20 || (code >= 0x7f && code <= 0x9f)) {
       return true;
     }
   }
@@ -264,10 +266,12 @@ export function validateAndFormatMySqlJdbcUrl(rawUrl: string): {
   if (
     !decodedCatalog ||
     decodedCatalog.includes('/') ||
+    decodedCatalog.includes('?') ||
+    decodedCatalog.includes('#') ||
     containsControlOrWhitespace(decodedCatalog)
   ) {
     throw new Error(
-      "Managed local MySQL URL database name cannot be empty or contain '/', whitespace, or control characters.",
+      "Managed local MySQL URL database name cannot be empty or contain '/', '?', '#', whitespace, or control characters.",
     );
   }
   if (SYSTEM_CATALOGS.has(decodedCatalog.toLowerCase())) {
@@ -315,7 +319,11 @@ function expandHomePrefix(rawPath: string, homeDir: string): string {
 
 export async function readManagedLocalPasswordFile(
   rawPath: string,
-  options: { homeDir?: string; platform?: NodeJS.Platform } = {},
+  options: {
+    homeDir?: string;
+    platform?: NodeJS.Platform;
+    cwd?: string;
+  } = {},
 ): Promise<string> {
   const trimmed = rawPath.trim();
   if (!trimmed) {
@@ -325,7 +333,10 @@ export async function readManagedLocalPasswordFile(
   }
   const homeDir = options.homeDir ?? os.homedir();
   const platform = options.platform ?? process.platform;
-  const resolved = path.resolve(expandHomePrefix(trimmed, homeDir));
+  const resolved = path.resolve(
+    options.cwd ?? process.cwd(),
+    expandHomePrefix(trimmed, homeDir),
+  );
   const openFlags =
     fsConstants.O_RDONLY |
     (typeof fsConstants.O_NOFOLLOW === 'number' ? fsConstants.O_NOFOLLOW : 0);
@@ -435,6 +446,7 @@ export async function resolveManagedLocalDatabaseConfig(
   const env = deps.env ?? process.env;
   const homeDir = deps.homeDir ?? os.homedir();
   const platform = deps.platform ?? process.platform;
+  const cwd = deps.cwd ?? process.cwd();
   const settings = parseManagedDatabaseSettings(
     (deps.readSettings ?? readConfiguredManagedDatabaseSettings)(),
   );
@@ -515,13 +527,17 @@ export async function resolveManagedLocalDatabaseConfig(
   }
 
   let password = '';
+  let passwordSourceConfigured = false;
   if (cli.databasePassword !== undefined) {
     password = cli.databasePassword;
+    passwordSourceConfigured = true;
   } else if (cli.databasePasswordFile !== undefined) {
     password = await readManagedLocalPasswordFile(cli.databasePasswordFile, {
       homeDir,
       platform,
+      cwd,
     });
+    passwordSourceConfigured = true;
   } else {
     const envPassword = env[MANAGED_LOCAL_DB_PASSWORD_ENV];
     const envPasswordFile = nonEmptyTrimmed(
@@ -540,9 +556,12 @@ export async function resolveManagedLocalDatabaseConfig(
       password = await readManagedLocalPasswordFile(envPasswordFile, {
         homeDir,
         platform,
+        cwd,
       });
+      passwordSourceConfigured = true;
     } else if (envPassword !== undefined) {
       password = envPassword;
+      passwordSourceConfigured = true;
     } else if (settings) {
       const hasSettingsPassword = settings.password !== undefined;
       const hasSettingsPasswordEnv = settings.passwordEnv !== undefined;
@@ -558,6 +577,7 @@ export async function resolveManagedLocalDatabaseConfig(
       }
       if (hasSettingsPassword) {
         password = settings.password!;
+        passwordSourceConfigured = true;
       } else if (hasSettingsPasswordEnv) {
         const resolved = env[configuredPasswordEnvName!];
         if (resolved === undefined) {
@@ -566,6 +586,7 @@ export async function resolveManagedLocalDatabaseConfig(
           );
         }
         password = resolved;
+        passwordSourceConfigured = true;
       } else if (hasSettingsPasswordFile) {
         const settingsPasswordFile = settings.passwordFile!.trim();
         if (!settingsPasswordFile) {
@@ -576,9 +597,17 @@ export async function resolveManagedLocalDatabaseConfig(
         password = await readManagedLocalPasswordFile(settingsPasswordFile, {
           homeDir,
           platform,
+          cwd,
         });
+        passwordSourceConfigured = true;
       }
     }
+  }
+
+  if (password.includes('\0')) {
+    throw new Error(
+      'Managed local MySQL password must not contain NUL bytes; check the configured password value, password file encoding, or settings.',
+    );
   }
 
   return {
@@ -587,6 +616,7 @@ export async function resolveManagedLocalDatabaseConfig(
     username,
     password,
     displayTarget,
+    passwordSourceConfigured,
     ...(configuredPasswordEnvName
       ? { passwordEnvName: configuredPasswordEnvName }
       : {}),

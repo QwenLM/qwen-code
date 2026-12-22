@@ -833,6 +833,7 @@ export type {
   DaemonDeviceFlowState,
   DaemonSessionContextStatus,
   DaemonWorkspaceSessionContext,
+  DaemonWorkspaceSessionGoal,
   DaemonContinueSessionResult,
   DaemonLspServerStatus,
   DaemonSessionLspStatus,
