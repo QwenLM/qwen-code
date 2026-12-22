@@ -16,6 +16,7 @@ import type { ManagedExtensionToolSetBuilder } from './managed-extension-context
 import type { ManagedExtensionRuntime } from './managed-extension-runtime.js';
 import { readCurrentProcessGroupId } from './managed-process-group.js';
 import type { ManagedToolSetCache } from './managed-tool-set-cache.js';
+import { normalizeWorkspaceRelativePath } from './managed-workspace-binding.js';
 
 import {
   constants,
@@ -268,6 +269,74 @@ export class ManagedContextMount {
   }
 
   /**
+   * Ensures a validated Workspace-relative directory exists below the pinned
+   * mount root without traversing or creating through any symbolic link, then
+   * returns the same canonical verified path as `resolve`. Used only during
+   * context installation on shared external workspaces.
+   */
+  async ensureDirectory(cwdRelative: string): Promise<string | undefined> {
+    try {
+      if (normalizeWorkspaceRelativePath(cwdRelative) !== cwdRelative) {
+        return undefined;
+      }
+    } catch {
+      return undefined;
+    }
+    if (cwdRelative === '.') {
+      return this.resolve('.');
+    }
+    const existing = await this.resolve(cwdRelative);
+    if (existing !== undefined) {
+      return existing;
+    }
+    if (process.platform !== 'linux') return undefined;
+    const root = await this.resolve('.');
+    const pinned = this.#root;
+    if (!root || !pinned) return undefined;
+    const flags = constants.O_DIRECTORY | constants.O_NOFOLLOW;
+    let parent;
+    try {
+      parent = await fs.open(root, flags);
+      const stats = await parent.stat({ bigint: true });
+      if (stats.dev !== pinned.dev || stats.ino !== pinned.ino)
+        return undefined;
+      let current = root;
+      for (const segment of cwdRelative.split('/')) {
+        // Keep the parent open so renaming an ancestor cannot redirect mkdir.
+        const address = `/proc/self/fd/${parent.fd}`;
+        const next = `${address}/${segment}`;
+        let child;
+        try {
+          child = await fs.open(next, flags);
+        } catch (error) {
+          if (
+            (error as NodeJS.ErrnoException).code !== 'ENOENT' ||
+            (await this.rootDirectory()) !== root ||
+            (await fs.realpath(address)) !== current
+          )
+            return undefined;
+          try {
+            await fs.mkdir(next, { mode: 0o700 });
+          } catch (mkdirError) {
+            if ((mkdirError as NodeJS.ErrnoException).code !== 'EEXIST')
+              return undefined;
+          }
+          child = await fs.open(next, flags);
+        }
+        const previous = parent;
+        parent = child;
+        await previous.close();
+        current = path.join(current, segment);
+      }
+    } catch {
+      return undefined;
+    } finally {
+      await parent?.close();
+    }
+    return this.resolve(cwdRelative);
+  }
+
+  /**
    * The canonical mount root, or undefined when it is unreadable or its
    * device and inode no longer match the pinned ones. A binding whose own
    * directory stopped resolving is still judged against the location it
@@ -517,17 +586,11 @@ export function registerManagedContextRoutes(
   const ensureToolSetCache = async (): Promise<
     ManagedToolSetCache | undefined
   > => {
-    const { ManagedToolSetCache: Cache } =
+    const { ManagedToolSetCache: Cache, createAssetKeyPruner } =
       await loadManagedToolSetCacheModule();
     if (toolSetCacheClosed) return undefined;
     toolSetCache ??= new Cache({
-      onEvict: (evictedKey) => {
-        for (const [sid, keys] of extensionAssetKeysBySession) {
-          if (keys.delete(evictedKey) && keys.size === 0) {
-            extensionAssetKeysBySession.delete(sid);
-          }
-        }
-      },
+      onEvict: createAssetKeyPruner(extensionAssetKeysBySession),
     });
     return toolSetCache;
   };
@@ -589,6 +652,10 @@ export function registerManagedContextRoutes(
     },
     handleManagedRuntimeJsonError,
   );
+  const allowMissingInstallDirectory =
+    transport === 'external' &&
+    boot.isolationClass === 'workspace' &&
+    !boot.privateRoot;
   app.post(
     contextRoute.path,
     managedRuntimeNoStore,
@@ -606,14 +673,20 @@ export function registerManagedContextRoutes(
         });
         return;
       }
-      send(
-        res,
-        await installations.install(
+      const install = () =>
+        installations.install(
           req.body,
           async (binding) =>
-            (await mount.resolve(binding.cwdRelative)) !== undefined,
+            (allowMissingInstallDirectory
+              ? await mount.ensureDirectory(binding.cwdRelative)
+              : await mount.resolve(binding.cwdRelative)) !== undefined,
           admissionOpen,
-        ),
+        );
+      send(
+        res,
+        await (allowMissingInstallDirectory
+          ? executor.serializeContextInstall(install)
+          : install()),
       );
     },
     handleManagedRuntimeJsonError,

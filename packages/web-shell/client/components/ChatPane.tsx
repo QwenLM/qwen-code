@@ -100,7 +100,7 @@ import {
 import { useAsyncUserQuestionTail } from './messages/AsyncUserQuestions';
 import { useBackgroundTasks } from '../hooks/useBackgroundTasks';
 import { extractPendingPermission } from '../adapters/transcriptAdapter';
-import { isNamedSubSessionApproval } from '../adapters/toolClassification';
+import { requiresExplicitToolApproval } from '../adapters/toolClassification';
 import type { PromptFile, PromptImage } from '../adapters/promptTypes';
 import type { AttachmentPreviewRequest } from '../adapters/messageTypes';
 import type {
@@ -853,6 +853,8 @@ export function ChatPane({
     followupState,
     onAcceptFollowup,
     onDismissFollowup,
+    onDismissFollowupItem,
+    followupGroupKey,
     followupSuggestions,
     clear: clearFollowup,
   } = useDaemonFollowupSuggestion({
@@ -1024,13 +1026,14 @@ export function ChatPane({
   const { tailContent: followupTailContent, tailKey: followupTailKey } =
     useFollowupTranscriptTail({
       suggestions: followupList.suggestions,
-      groupSource: visibleModelSuggestions,
+      groupSource: followupGroupKey,
       primaryHidden: followupList.primaryHidden,
       hidden: hidePredictions,
       disabled: tailDisabled,
       onFill: fillFollowup,
       onCommitFollowup: clearFollowup,
       onDismiss: onDismissFollowup,
+      onDismissItem: onDismissFollowupItem,
     });
   const artifactsByTurn = useMemo(
     () =>
@@ -1309,7 +1312,7 @@ export function ChatPane({
           !enabled &&
           approval &&
           !isExitPlanApprovalRequest(approval) &&
-          !isNamedSubSessionApproval(approval) &&
+          !requiresExplicitToolApproval(approval) &&
           (modeId === 'yolo' ||
             (modeId === 'auto-edit' && approval.toolKind === 'edit'))
         ) {

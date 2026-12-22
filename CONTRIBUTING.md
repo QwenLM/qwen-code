@@ -51,6 +51,7 @@ If your PR introduces a user-facing change (e.g., a new command, a modified flag
 
 To help reviewers understand your change quickly and prioritize reviews, please attach a screenshot or short video to your PR showing the change in action.
 
+- **For user-visible Web Shell / TUI changes:** Include real runtime screenshots by default (prefer Before/After comparisons when changing existing behavior), and only substitute logs or a short recording when screenshots cannot be captured and you state why. Do not commit PR evidence images into the PR branch (or push asset branches upstream) — upload them directly in the GitHub PR editor or host them on an `assets` branch in your public fork (see [Submitting PRs](AGENTS.md#submitting-prs)).
 - **For bug fixes:** Show the before and after behavior.
 - **For new features:** Show the feature working end-to-end.
 - **For refactors or internal-only changes:** Simply note "N/A — no user-facing change" in the demo section.
