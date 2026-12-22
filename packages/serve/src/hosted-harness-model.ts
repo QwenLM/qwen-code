@@ -30,7 +30,6 @@ export {
   isHostedReasoningEffortSupported,
 };
 import type { PublicChildModelRoute } from '@qwen-code/qwen-code-core/managed-runtime/managed-child-operations.js';
-import { HOSTED_MODEL_REQUEST_BYTES } from '@qwen-code/qwen-code-core/managed-runtime/hosted-recovery-records.js';
 import { captureManagedContext } from '@qwen-code/qwen-code-core/managed-runtime/managed-context-snapshot.js';
 
 import type {
@@ -1558,12 +1557,6 @@ async function runPreparedHostedHarnessTextTurn(
         finishReason = undefined;
         usage.length = 0;
       };
-      prepare.maxSnapshotBytes =
-        input.prepareModel ||
-        input.publicChildModelRoute ||
-        input.toolTurn?.capturesChildModelRoute?.()
-          ? HOSTED_MODEL_REQUEST_BYTES
-          : 0;
       const usage: unknown[] = [];
       let finalOutputHandled = false;
       try {
