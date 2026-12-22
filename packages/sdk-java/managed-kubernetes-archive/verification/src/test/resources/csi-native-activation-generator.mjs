@@ -17,7 +17,7 @@ const adapterModule = pathToFileURL(
     '/packages/core/dist/src/managed-runtime/http-managed-session-store.js',
 );
 const hostedModule = pathToFileURL(
-  root + '/packages/cli/dist/src/serve/hosted-harness-contract.js',
+  root + '/packages/serve/dist/hosted-harness-contract.js',
 );
 const { LocalManagedSessionAuthority } = await import(authorityModule.href);
 const { createHttpManagedSessionStores } = await import(adapterModule.href);
