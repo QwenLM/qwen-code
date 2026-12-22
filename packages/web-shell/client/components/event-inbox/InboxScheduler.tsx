@@ -32,6 +32,7 @@ import { groupInboxCases } from './inbox-case-groups';
 import {
   caseWakeKey,
   clearCaseWake,
+  clearResolvedCaseWakes,
   evaluateCaseWake,
   partitionSnoozedCases,
   setCaseWake,
@@ -230,7 +231,7 @@ export function InboxScheduler({
   const useSnapshotDecisions = Boolean(
     decisions?.available && bucket === 'decisions' && filter === 'decisions',
   );
-  const { groups, allGroups, snoozed } = useMemo(() => {
+  const { groups, allGroups, snoozed, resolvedWakes } = useMemo(() => {
     const raw = useSnapshotDecisions
       ? (decisions?.cases ?? [])
       : (page?.items ?? []);
@@ -240,10 +241,16 @@ export function InboxScheduler({
         groups: groupInboxCases(partitioned.active),
         allGroups: groupInboxCases(raw),
         snoozed: partitioned.snoozed,
+        resolvedWakes: partitioned.resolvedWakes,
       };
     }
     const grouped = groupInboxCases(raw);
-    return { groups: grouped, allGroups: grouped, snoozed: [] };
+    return {
+      groups: grouped,
+      allGroups: grouped,
+      snoozed: [],
+      resolvedWakes: [],
+    };
   }, [
     bucket,
     decisions?.cases,
@@ -253,6 +260,12 @@ export function InboxScheduler({
     wakeContext,
     wakeMap,
   ]);
+
+  useEffect(() => {
+    if (resolvedWakes.length) {
+      clearResolvedCaseWakes(resolvedWakes);
+    }
+  }, [resolvedWakes]);
   const hasMore = !useSnapshotDecisions && Boolean(page?.nextCursor);
   const selectedGroup = useMemo(
     () =>

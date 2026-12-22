@@ -5,6 +5,7 @@
  */
 
 import {
+  useEffect,
   useId,
   useRef,
   useState,
@@ -113,6 +114,12 @@ function WakePickerBody({
   const [open, setOpen] = useState(false);
   const [customValue, setCustomValue] = useState('');
   const [submitInvalid, setSubmitInvalid] = useState(false);
+  const [focusRequest, setFocusRequest] = useState(0);
+
+  useEffect(() => {
+    if (focusRequest === 0) return;
+    toggleRef.current?.focus();
+  }, [focusRequest]);
 
   const now = Date.now();
   const trimmedCustom = customValue.trim();
@@ -132,6 +139,7 @@ function WakePickerBody({
     setOpen(false);
     setCustomValue('');
     setSubmitInvalid(false);
+    setFocusRequest((value) => value + 1);
   }
 
   function handleCustomSubmit(event: FormEvent<HTMLFormElement>) {
@@ -196,6 +204,7 @@ function WakePickerBody({
               onClick={() => {
                 setOpen(false);
                 onClear();
+                setFocusRequest((value) => value + 1);
               }}
             >
               {label('wakeNow')}

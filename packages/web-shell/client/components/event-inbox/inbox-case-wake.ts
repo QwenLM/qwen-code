@@ -67,6 +67,7 @@ export interface SnoozedInboxCase {
 export interface PartitionedInboxCases {
   active: DaemonInboxCase[];
   snoozed: SnoozedInboxCase[];
+  resolvedWakes: CaseWakeEntry[];
 }
 
 const EMPTY_CASE_WAKE_MAP: CaseWakeMap = Object.freeze({});
@@ -530,6 +531,90 @@ export function evaluateCaseWake(
   }
 }
 
+function latestCaseRevisions(
+  items: readonly DaemonInboxCase[],
+): DaemonInboxCase[] {
+  const latest = new Map<string, DaemonInboxCase>();
+  for (const item of items) {
+    const identity = JSON.stringify([item.workspaceId, item.id]);
+    const previous = latest.get(identity);
+    if (!previous || item.revision > previous.revision) {
+      latest.set(identity, item);
+    }
+  }
+  return [...latest.values()];
+}
+
+function sameWakeCondition(
+  left: CaseWakeCondition,
+  right: CaseWakeCondition,
+): boolean {
+  if (left.kind !== right.kind) return false;
+  switch (left.kind) {
+    case 'until':
+      return left.until === (right as typeof left).until;
+    case 'session_idle':
+      return (
+        left.sessionId === (right as typeof left).sessionId &&
+        left.workspaceId === (right as typeof left).workspaceId
+      );
+    case 'case_updated': {
+      const other = right as typeof left;
+      return (
+        left.updatedAt === other.updatedAt &&
+        sameEventVersions([...left.eventVersions].sort(), other.eventVersions)
+      );
+    }
+    default:
+      return false;
+  }
+}
+
+function sameWakeEntry(left: CaseWakeEntry, right: CaseWakeEntry): boolean {
+  return (
+    left.workspaceId === right.workspaceId &&
+    left.caseId === right.caseId &&
+    left.revision === right.revision &&
+    left.createdAt === right.createdAt &&
+    sameWakeCondition(left.condition, right.condition) &&
+    (left.eventVersions === undefined && right.eventVersions === undefined
+      ? true
+      : left.eventVersions !== undefined &&
+        right.eventVersions !== undefined &&
+        sameEventVersions([...left.eventVersions].sort(), right.eventVersions))
+  );
+}
+
+export function hasCaseWakeEntries(): boolean {
+  return Object.keys(syncCaseWakeCache()).length > 0;
+}
+
+export function hasPendingCaseWakes(
+  items: readonly Pick<DaemonInboxCase, 'workspaceId' | 'id'>[],
+): boolean {
+  if (items.length === 0) return false;
+  const map = syncCaseWakeCache();
+  return items.some((item) =>
+    Object.hasOwn(map, caseWakeKey(item.workspaceId, item.id)),
+  );
+}
+
+export function clearResolvedCaseWakes(
+  entries: readonly CaseWakeEntry[],
+): void {
+  if (entries.length === 0) return;
+  const map = readCaseWakeMap();
+  let changed = false;
+  for (const entry of entries) {
+    const key = caseWakeKey(entry.workspaceId, entry.caseId);
+    const current = Object.hasOwn(map, key) ? map[key] : undefined;
+    if (!current || !sameWakeEntry(current, entry)) continue;
+    delete map[key];
+    changed = true;
+  }
+  if (changed) writeCaseWakeMap(map);
+}
+
 export function partitionSnoozedCases(
   items: readonly DaemonInboxCase[],
   wakeMap: Readonly<CaseWakeMap>,
@@ -537,20 +622,25 @@ export function partitionSnoozedCases(
 ): PartitionedInboxCases {
   const active: DaemonInboxCase[] = [];
   const snoozed: SnoozedInboxCase[] = [];
-  for (const item of items) {
+  const resolvedWakes: CaseWakeEntry[] = [];
+  for (const item of latestCaseRevisions(items)) {
     const key = caseWakeKey(item.workspaceId, item.id);
     const entry = Object.hasOwn(wakeMap, key) ? wakeMap[key] : undefined;
     if (!entry) {
       active.push(item);
       continue;
     }
-    if (evaluateCaseWake(item, entry, context).awake) {
+    const evaluation = evaluateCaseWake(item, entry, context);
+    if (evaluation.awake) {
       active.push(item);
+      if (evaluation.reason !== 'session_missing') {
+        resolvedWakes.push(entry);
+      }
     } else {
       snoozed.push({ item, entry });
     }
   }
-  return { active, snoozed };
+  return { active, snoozed, resolvedWakes };
 }
 
 let caseWakeSubscriberCount = 0;

@@ -24,6 +24,7 @@ import {
 } from './event-inbox-model.js';
 import { groupInboxCases } from './inbox-case-groups.js';
 import {
+  clearResolvedCaseWakes,
   partitionSnoozedCases,
   useCaseWakeMap,
   type CaseWakeContext,
@@ -280,6 +281,8 @@ export interface CaseWakeSessionInfo {
   sessionId: string;
   workspaceCwd?: string;
   hasActivePrompt?: boolean;
+  activeWorkState?: 'active' | 'idle' | 'unknown' | 'unsupported';
+  hasRunningBackgroundTasks?: boolean;
   isWaitingForPermission?: boolean;
   isWaitingForUserQuestion?: boolean;
 }
@@ -287,6 +290,8 @@ export interface CaseWakeSessionInfo {
 function isSessionBusyFlag(session: CaseWakeSessionInfo): boolean {
   return (
     session.hasActivePrompt === true ||
+    session.activeWorkState === 'active' ||
+    session.hasRunningBackgroundTasks === true ||
     session.isWaitingForPermission === true ||
     session.isWaitingForUserQuestion === true
   );
@@ -337,7 +342,6 @@ export function buildCaseWakeContext({
       }
       for (const live of store.getLiveSessions(cwd)) {
         const key = JSON.stringify([cwd, live.sessionId]);
-        if (!statusByKey.has(key)) continue;
         statusByKey.set(key, isSessionBusyFlag(live) ? 'busy' : 'idle');
       }
     }
@@ -439,22 +443,20 @@ export function useEventInboxBadgeAttentionCount({
     daemonIssues,
     prWatchNeedsHumanCount,
   });
+  const partitioned = useMemo(() => {
+    if (!enabled || !decisions.available) return undefined;
+    return partitionSnoozedCases(decisions.cases, wakeMap, wakeContext);
+  }, [enabled, decisions.available, decisions.cases, wakeMap, wakeContext]);
+
+  useEffect(() => {
+    if (partitioned?.resolvedWakes.length) {
+      clearResolvedCaseWakes(partitioned.resolvedWakes);
+    }
+  }, [partitioned]);
 
   return useMemo(() => {
     if (!enabled) return 0;
-    if (!decisions.available) return manual.count;
-    const { active } = partitionSnoozedCases(
-      decisions.cases,
-      wakeMap,
-      wakeContext,
-    );
-    return groupInboxCases(active).length + manual.count;
-  }, [
-    enabled,
-    decisions.available,
-    decisions.cases,
-    wakeMap,
-    wakeContext,
-    manual.count,
-  ]);
+    if (!partitioned) return manual.count;
+    return groupInboxCases(partitioned.active).length + manual.count;
+  }, [enabled, partitioned, manual.count]);
 }

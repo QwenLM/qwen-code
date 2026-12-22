@@ -13,8 +13,9 @@ import type {
   DaemonInboxCasePage,
 } from '@qwen-code/sdk/daemon';
 import { useInboxDecisionSnapshot } from './use-inbox-decision-snapshot.js';
+import { getCaseEventVersions, setCaseWake } from './inbox-case-wake.js';
 
-function item(id: string): DaemonInboxCase {
+function item(id: string, revision = 1): DaemonInboxCase {
   return {
     id,
     workspaceId: 'w',
@@ -24,7 +25,7 @@ function item(id: string): DaemonInboxCase {
     eventRefs: [{ id, version: '1' }],
     policyIds: [],
     state: 'awaiting_user',
-    revision: 1,
+    revision,
     attempts: 0,
     createdAt: 1,
     updatedAt: 1,
@@ -185,6 +186,56 @@ describe('useInboxDecisionSnapshot', () => {
     expect(result.current).toMatchObject(unavailable);
     await act(async () => result.current.refresh());
     expect(result.current.available).toBe(true);
+  });
+
+  it('refreshes subscribed snapshots on the wake cadence only while reminders are pending', async () => {
+    vi.useFakeTimers();
+    window.localStorage.clear();
+    try {
+      const { client, listInboxCases } = setup();
+      const waiting = item('wake', 7);
+      listInboxCases
+        .mockResolvedValueOnce({ items: [waiting] })
+        .mockResolvedValueOnce({ items: [item('wake', 8)] });
+      const { result, unmount } = renderHook(() =>
+        useInboxDecisionSnapshot(client, 'scope'),
+      );
+      await act(async () => {});
+      expect(result.current.cases).toEqual([waiting]);
+
+      await act(async () => {
+        vi.advanceTimersByTime(60_000);
+      });
+      await act(async () => {});
+      expect(listInboxCases).toHaveBeenCalledTimes(1);
+
+      act(() => {
+        setCaseWake(
+          waiting,
+          {
+            kind: 'case_updated',
+            updatedAt: waiting.updatedAt,
+            eventVersions: getCaseEventVersions(waiting),
+          },
+          10_000,
+        );
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(30_000);
+      });
+      await act(async () => {});
+      expect(listInboxCases).toHaveBeenCalledTimes(2);
+      expect(result.current.cases).toEqual([item('wake', 8)]);
+
+      unmount();
+      await act(async () => {
+        vi.advanceTimersByTime(90_000);
+      });
+      expect(listInboxCases).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+      window.localStorage.clear();
+    }
   });
 
   it('falls back without fetching cases when off or unsupported', async () => {
