@@ -511,6 +511,9 @@ export default {
   'up to date': 'al dia',
   'update available': 'actualització disponible',
   'checking...': 'comprovant...',
+  'update needs Git credentials': 'calen credencials de Git per actualitzar',
+  'Check your Git credentials and retry the update.':
+    'Comprova les credencials de Git i torna a provar l’actualització.',
   'not updatable': 'no actualitzable',
   error: 'error',
 

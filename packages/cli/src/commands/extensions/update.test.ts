@@ -8,14 +8,22 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { updateCommand, handleUpdate } from './update.js';
 import yargs from 'yargs';
 import { ExtensionUpdateState } from '@qwen-code/qwen-code-core/extension/extensionManager.js';
+import { setLanguageAsync } from '../../i18n/index.js';
 
 const mockGetLoadedExtensions = vi.hoisted(() => vi.fn());
+const mockLoadSettings = vi.hoisted(() =>
+  vi.fn(() => ({ merged: { general: { language: 'en' } } })),
+);
 const mockUpdateExtension = vi.hoisted(() => vi.fn());
 const mockCheckForAllExtensionUpdates = vi.hoisted(() => vi.fn());
 const mockUpdateAllUpdatableExtensions = vi.hoisted(() => vi.fn());
 const mockCheckForExtensionUpdate = vi.hoisted(() => vi.fn());
 const mockWriteStdoutLine = vi.hoisted(() => vi.fn());
 const mockWriteStderrLine = vi.hoisted(() => vi.fn());
+
+vi.mock('@qwen-code/settings/config/settings.js', () => ({
+  loadSettings: mockLoadSettings,
+}));
 
 vi.mock('./utils.js', () => ({
   getExtensionManager: vi.fn().mockResolvedValue({
@@ -70,14 +78,18 @@ describe('extensions update command', () => {
     );
   });
 
-  it('should accept --all flag', () => {
+  it('should accept --all flag', async () => {
     const parser = yargs([]).command(updateCommand).fail(false).locale('en');
-    expect(() => parser.parse('update --all')).not.toThrow();
+    await expect(parser.parseAsync('update --all')).resolves.toMatchObject({
+      all: true,
+    });
   });
 
-  it('should accept an extension name', () => {
+  it('should accept an extension name', async () => {
     const parser = yargs([]).command(updateCommand).fail(false).locale('en');
-    expect(() => parser.parse('update test-extension')).not.toThrow();
+    await expect(
+      parser.parseAsync('update test-extension'),
+    ).resolves.toMatchObject({ name: 'test-extension' });
   });
 });
 
@@ -124,6 +136,28 @@ describe('handleUpdate', () => {
       expect(mockWriteStdoutLine).toHaveBeenCalledWith(
         'Extension "test-extension" is already up to date.',
       );
+    });
+
+    it('reports credential failures in the selected language', async () => {
+      mockGetLoadedExtensions.mockReturnValueOnce([
+        { name: 'private', installMetadata: { type: 'git' } },
+      ]);
+      mockCheckForExtensionUpdate.mockRejectedValueOnce(
+        Object.assign(new Error('Git authentication failed.'), {
+          code: 'extension_credential_unavailable',
+        }),
+      );
+      mockLoadSettings.mockReturnValueOnce({
+        merged: { general: { language: 'zh' } },
+      });
+      try {
+        await handleUpdate({ name: 'private' });
+        expect(mockWriteStderrLine).toHaveBeenCalledWith(
+          '请检查 Git 凭据，然后重试更新。',
+        );
+      } finally {
+        await setLanguageAsync('en');
+      }
     });
 
     it('guides users to switch versions instead of reporting a workspace slot as up to date', async () => {

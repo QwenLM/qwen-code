@@ -166,6 +166,8 @@ function restrictedChildEnvironment(
   authentication: ExtensionGitClientOptions['authentication'],
 ): Record<string, string> {
   const environment: Record<string, string> = {
+    // Update checks classify Git's stderr before translating the result.
+    LC_ALL: 'C',
     GIT_CONFIG_NOSYSTEM: '1',
     // The literal '/dev/null' on every platform, NOT os.devNull: Git for
     // Windows special-cases the POSIX spelling in its compat layer, while

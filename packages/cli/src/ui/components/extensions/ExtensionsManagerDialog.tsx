@@ -16,7 +16,7 @@ import {
 } from '../../contexts/DialogSizeContext.js';
 import { t } from '../../../i18n/index.js';
 import { stripUnsafeCharacters } from '../../utils/textUtils.js';
-import type { ExtensionUpdateState } from '../../state/extensions.js';
+import { ExtensionUpdateState } from '../../state/extensions.js';
 import {
   EXTENSIONS_TABS,
   type ExtensionsTab,
@@ -133,15 +133,20 @@ export function ExtensionsManagerDialog({
     setReloadSignal((value) => value + 1);
   }, []);
 
-  // Keeps the app's update-state map honest after an in-dialog update: the
-  // extension is current again, so a stale "update available" entry must not
-  // come back when the detail view is re-entered.
   const handleUpdateStateChange = useCallback(
     (name: string, state: ExtensionUpdateState) => {
       commandContext.ui.dispatchExtensionStateUpdate({
         type: 'SET_STATE',
         payload: { name, state },
       });
+      // The detail view already offers Update Now. Keep a manual check from
+      // triggering automatic installation or a second notification.
+      if (state === ExtensionUpdateState.UPDATE_AVAILABLE) {
+        commandContext.ui.dispatchExtensionStateUpdate({
+          type: 'SET_PROCESSED',
+          payload: { name, processed: true },
+        });
+      }
     },
     [commandContext],
   );

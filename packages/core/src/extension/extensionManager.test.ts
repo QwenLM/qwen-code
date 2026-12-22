@@ -4053,6 +4053,28 @@ describe('extension tests', () => {
       expect(mockGit.clone).not.toHaveBeenCalled();
     });
 
+    it('reports unavailable stored credentials during startup update checks', async () => {
+      addExt({
+        installMetadata: {
+          type: 'git',
+          source: 'https://git.example.com/team/extension.git',
+          gitCommit: 'local-hash',
+          credentialPersistence: 'stored',
+        },
+      });
+      const { manager } = await ready();
+      const callback = vi.fn();
+
+      await manager.checkForAllExtensionUpdates(callback);
+
+      expect(callback).toHaveBeenLastCalledWith(
+        'my-extension',
+        ExtensionUpdateState.ERROR,
+        'git_credentials_required',
+      );
+      expect(mockGit.listRemote).not.toHaveBeenCalled();
+    });
+
     it('applies the update network policy without mutating cached metadata', async () => {
       const source = 'https://github.com/owner/repo.git';
       addExt({ installMetadata: { type: 'git', source } });
