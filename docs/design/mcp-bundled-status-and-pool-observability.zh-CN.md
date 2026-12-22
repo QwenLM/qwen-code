@@ -77,7 +77,7 @@
 
 - `McpManagerPage.tsx`：`isManagedServerVisible` 本就只放行 `extension`、`workspace_settings` 与 `user_settings`，因此 `configOrigin: 'bundled'` 自动不出现在可编辑/可删除的 MCP 管理页中。
 - `useAtMentionSources.ts`：`@` MCP 资源选择器跳过 `configOrigin: 'bundled'` 以及仅存在于池中的诊断行（存在 `entryCount` 且无展示用 `config`），避免为不在工作区 Config 中的服务展示点开为空的资源目录。
-- `workspaceOverviewModel.ts`：`summarizeMcp` 从 configured/connected/failed/disabled 计数中排除 `configOrigin: 'bundled'` 行，使侧栏摘要与 MCP 管理页一致，并且不会因内置池化进程启动或回收而波动。
+- `workspaceOverviewModel.ts`：`summarizeMcp` 从 configured/connected/failed/disabled 计数中排除 `configOrigin: 'bundled'` 行以及仅存在于池中的诊断行（存在 `entryCount` 且无展示用 `config`），使侧栏摘要与 MCP 管理页一致，并且不会因内置或会话注入池化进程启动、回收而波动。
 - `McpStatusMessage.tsx`：
   - `configOrigin === 'bundled'` 展示 `t('mcp.source.bundled')`。
   - `mcpStatus === 'connected'` 且 `transportState === 'standby'` 展示 `t('mcp.status.standby')`。

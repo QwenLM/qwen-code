@@ -134,6 +134,18 @@ describe('useAtMentionSources helpers', () => {
         },
         {
           kind: 'mcp_server',
+          name: 'configured-pooled',
+          disabled: false,
+          configOrigin: 'workspace_settings',
+          entryCount: 1,
+          config: { command: 'node', args: ['server.js'] },
+          transport: 'stdio',
+          status: 'ok',
+          mcpStatus: 'connected',
+          resourceCount: 1,
+        },
+        {
+          kind: 'mcp_server',
           name: 'docs',
           disabled: false,
           resourceCount: 2,
@@ -153,7 +165,10 @@ describe('useAtMentionSources helpers', () => {
       query: '',
       signal: new AbortController().signal,
     });
-    expect(items.map((item) => item.label)).toEqual(['docs']);
+    expect(items.map((item) => item.label)).toEqual([
+      'configured-pooled',
+      'docs',
+    ]);
   });
 
   it('keeps MCP servers referenceable without a resource-reading action', async () => {
