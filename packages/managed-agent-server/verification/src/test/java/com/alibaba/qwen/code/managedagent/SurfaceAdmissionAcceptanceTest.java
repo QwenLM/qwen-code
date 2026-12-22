@@ -2243,7 +2243,7 @@ public class SurfaceAdmissionAcceptanceTest {
                     + "\"promptId\":\"prompt\",\"afterSequence\":0,"
                     + "\"throughSequence\":0,\"events\":[]}";
             case STORE_TRANSACTION_COMMIT -> {
-                String single = "{\"workspaceId\":\"ws\","
+                String commit = "{\"workspaceId\":\"ws\","
                         + "\"writerId\":\"writer-probe\",\"writerGeneration\":1,"
                         + "\"expectedJournalRevision\":0,"
                         + "\"expectedCommittedSequence\":0,\"transactionId\":"
@@ -2255,8 +2255,8 @@ public class SurfaceAdmissionAcceptanceTest {
                         + "\"recordBytesBase64\":\"eA==\",\"recordDigest\":\""
                         + digest() + "\"}";
                 yield entry == SurfaceRegistry.INTERNAL_TRANSACTION_COMMIT_BATCH
-                        ? "{\"transactions\":[" + single + "]}"
-                        : single;
+                        ? "{\"transactions\":[" + commit + "]}"
+                        : commit;
             }
             case STORE_RECOVERY_IMAGE_PUBLISH -> "{\"workspaceId\":\"ws\","
                     + "\"writerId\":\"writer-probe\",\"writerGeneration\":1,"

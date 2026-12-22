@@ -6596,9 +6596,17 @@ export class HostedWorkspaceToolTurn {
           continue;
         }
         for (const { index, request } of executionBatch.calls) {
+          // Only hold when the next commit is the following model attempt;
+          // Runtime, foreground child, command and file-history paths commit a
+          // non-batchable checkpoint first, which would flush a one-entry batch
+          // after the authority already applied tool_result in memory.
           this.holdToolResult =
             executionBatch === executionBatches.at(-1) &&
-            index === executionBatch.calls.at(-1)!.index;
+            index === executionBatch.calls.at(-1)!.index &&
+            paths.length === 0 &&
+            !reserved.has(index) &&
+            !request.command &&
+            !((request.agent || request.workflow) && !request.agentBackground);
           if (request.memory) {
             const committed = journaledMemory.find(
               (part) =>
