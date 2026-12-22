@@ -458,11 +458,13 @@ export function persistedTranscriptIndexCacheDir(
 export function persistedTranscriptIndexCachePath(
   runtimeBaseDir: string,
   filePath: string,
+  // A short-lived page is independently evictable from the full index pair.
+  variant: '' | '.page' = '',
 ): string {
   const digest = crypto.createHash('sha256').update(filePath).digest('hex');
   return path.join(
     persistedTranscriptIndexCacheDir(runtimeBaseDir),
-    `${digest}.v${PERSISTED_INDEX_CACHE_VERSION}.json`,
+    `${digest}${variant}.v${PERSISTED_INDEX_CACHE_VERSION}.json`,
   );
 }
 
@@ -1159,6 +1161,17 @@ export function serializePersistedTranscriptIndex(
     by,
     ...(inc ? { inc } : {}),
   });
+  return serializePersistedCacheEnvelope(index, bodyJson, est);
+}
+
+export function serializePersistedCacheEnvelope(
+  index: Pick<
+    PersistedIndexHeaderV2,
+    'filePath' | 'fileIdentity' | 'snapshotSize' | 'lastUpdated'
+  >,
+  bodyJson: string,
+  est: number,
+): string {
   const bodySha256 = computeEnvelopeIntegritySha256(
     {
       filePath: index.filePath,
@@ -1969,6 +1982,7 @@ export async function readAuthenticatedPersistedCacheBody(params: {
   snapshotSize: number;
   lastUpdated: string;
   minPrefixSize?: number;
+  maxBodyBytes?: number;
   heapBudget?: PersistedIndexHeapBudget;
   signal?: AbortSignal;
 }): Promise<AuthenticatedPersistedCacheBodyResult> {
@@ -1980,7 +1994,10 @@ export async function readAuthenticatedPersistedCacheBody(params: {
   }
   const { cachePath } = params;
   if (!(await isSafeRegularFileForRead(cachePath))) return { kind: 'miss' };
-  const { maxFileBytes } = getEffectiveLimits();
+  const maxFileBytes = Math.min(
+    getEffectiveLimits().maxFileBytes,
+    (params.maxBodyBytes ?? Infinity) + HEADER_PEEK_BYTES,
+  );
   let fh: fsp.FileHandle | undefined;
   try {
     fh = await fsp.open(cachePath, getOpenFlags('read'));
@@ -1991,6 +2008,12 @@ export async function readAuthenticatedPersistedCacheBody(params: {
     }
     const peek = await readHeaderFromHandle(fh, st.size, params.filePath);
     if (!peek) return { kind: 'miss' };
+    if (
+      params.maxBodyBytes !== undefined &&
+      st.size - peek.bodyOffset > params.maxBodyBytes + 1
+    ) {
+      return { kind: 'miss' };
+    }
     const { header } = peek;
     const sameId =
       header.fileIdentity.dev === params.fileIdentity.dev &&
@@ -3070,7 +3093,18 @@ export async function publishPersistedCacheFile(params: {
   const { targetPath } = params;
   const tmpName = `.tmp-${process.pid}-${crypto.randomBytes(6).toString('hex')}`;
   const tmpPath = path.join(cacheDir, tmpName);
-  const lockPath = `${targetPath}.lock`;
+  // A full index supersedes the temporary page. Serialize both publications
+  // with the same lock so cleanup cannot race a newer page writer.
+  const indexPath = persistedTranscriptIndexCachePath(
+    params.runtimeBaseDir,
+    params.filePath,
+  );
+  const pagePath = persistedTranscriptIndexCachePath(
+    params.runtimeBaseDir,
+    params.filePath,
+    '.page',
+  );
+  const lockPath = `${targetPath === pagePath ? indexPath : targetPath}.lock`;
   let fh: fsp.FileHandle | undefined;
   let lockHandle: PublishLockHandle | null = null;
   let acquiredSlot = false;
@@ -3113,6 +3147,13 @@ export async function publishPersistedCacheFile(params: {
       return false;
     }
 
+    if (
+      targetPath === pagePath &&
+      (await isSafeRegularFileForRead(indexPath))
+    ) {
+      await fsp.unlink(tmpPath).catch(() => {});
+      return false;
+    }
     const existingResult = await readExistingCacheHeader(
       targetPath,
       params.filePath,
@@ -3148,6 +3189,9 @@ export async function publishPersistedCacheFile(params: {
     }
 
     await fsp.rename(tmpPath, targetPath);
+    if (targetPath === indexPath && liveStats.size === params.snapshotSize) {
+      await fsp.unlink(pagePath).catch(() => {});
+    }
     // Release the per-target lock before scheduling coalesced background
     // directory maintenance so the caller returns immediately without waiting
     // on unrelated sessions' lock inspection or cache pruning.
