@@ -19,10 +19,67 @@ import {
   formatModelFallbacksValue,
   formatSubDialogTooltip,
   matchAuxSlashModelCommand,
+  matchInstalledModel,
   readCurrentModelSettings,
   settingsKeyToModelDialogMode,
   unsetModelSettingForTarget,
 } from './model-setting-target';
+
+describe('matching an installed model from the refreshed picker', () => {
+  const installed = {
+    authType: 'openai',
+    baseUrl: 'https://models.example/v1',
+    modelIds: ['my:model'],
+  };
+  const route = { authType: installed.authType, baseUrl: installed.baseUrl };
+  const candidate = { ...route, id: 'opaque-route', baseModelId: 'my:model' };
+  it('uses the offered route for a single exact match', () => {
+    expect(
+      matchInstalledModel(installed, [
+        {
+          ...candidate,
+          id: 'other-endpoint',
+          baseUrl: 'https://other.example/v1',
+        },
+        { ...candidate, id: 'different-api', authType: 'openai-responses' },
+        candidate,
+      ]),
+    ).toBe(candidate.id);
+  });
+  it.each([
+    ['https://models.example', 'https://models.example/'],
+    ['https://models.example/v1/', 'https://models.example/v1'],
+  ])('matches %s with %s without ignoring the path', (submitted, listed) => {
+    expect(
+      matchInstalledModel({ ...installed, baseUrl: submitted }, [
+        { ...candidate, baseUrl: 'https://models.example/v2' },
+        { ...candidate, baseUrl: listed },
+      ]),
+    ).toBe(candidate.id);
+  });
+  it.each([
+    'my:model',
+    'my:model(openai)',
+    'openai:my:model\0https://models.example/v1',
+  ])('retains the selector %s when there is no separate base ID', (id) =>
+    expect(matchInstalledModel(installed, [{ ...route, id }])).toBe(id),
+  );
+  it('leaves missing, ambiguous, disabled and batch selections to the user', () => {
+    for (const models of [
+      [],
+      [candidate, candidate],
+      [{ ...candidate, disabled: true }],
+      [{ ...candidate, isRuntime: true }],
+    ]) {
+      expect(matchInstalledModel(installed, models)).toBeUndefined();
+    }
+    expect(
+      matchInstalledModel({ ...installed, modelIds: ['my:model', 'next'] }, [
+        candidate,
+      ]),
+    ).toBeUndefined();
+  });
+});
 
 function makeSetting(
   key: string,
@@ -591,4 +648,22 @@ describe('model-setting-target compactionModel helpers', () => {
       }
     }
   });
+});
+
+it('routes the video picker to the configured endpoint without an image selection', () => {
+  expect(settingsKeyToModelDialogMode('videoModel')).toBe('video');
+  const videoModel = 'openai:movie\0https://video.example/v1';
+  expect(
+    formatAuxModelValue(videoModel, {
+      configurations: [
+        {
+          authType: 'openai',
+          modelId: 'movie',
+          name: 'Movie',
+          baseUrl: 'https://video.example/v1',
+          videoModel,
+        },
+      ],
+    }),
+  ).toBe('Movie · video.example');
 });

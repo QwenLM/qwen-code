@@ -37328,7 +37328,14 @@ describe('preheat', () => {
             workspaceCwd: WS_A,
             initialized: true,
             discoveryState: 'completed',
-            servers: [{ name: 'aone', mcpStatus: 'connected' }],
+            servers: [
+              { name: 'aone', mcpStatus: 'connected' },
+              {
+                name: 'generated-ui',
+                mcpStatus: 'connected',
+                configOrigin: 'bundled',
+              },
+            ],
           };
         }
         if (
@@ -37368,6 +37375,11 @@ describe('preheat', () => {
           }),
         ]),
       );
+      expect(
+        firstHandle.agent.extMethodCalls.filter(
+          (call) => call.params['serverName'] === 'generated-ui',
+        ),
+      ).toEqual([]);
 
       await vi.advanceTimersByTimeAsync(50);
       await expect(status).resolves.toMatchObject({

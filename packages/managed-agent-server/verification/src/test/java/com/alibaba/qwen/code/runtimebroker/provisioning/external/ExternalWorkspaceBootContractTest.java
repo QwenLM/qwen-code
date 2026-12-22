@@ -151,7 +151,7 @@ class ExternalWorkspaceBootContractTest {
     void theShippedWorkerParserAdmitsTheMintedBoot(String isolationClass) throws Exception {
         Path repoRoot = VerificationFixtures.repositoryRoot();
         Assumptions.assumeTrue(Files.isRegularFile(repoRoot.resolve(
-                        "packages/cli/src/serve/managed-runtime-attestation-worker.ts")),
+                        "packages/serve/src/managed-runtime-attestation-worker.ts")),
                 "needs the qwen-code checkout this module lives in");
         Assumptions.assumeTrue(Files.isDirectory(repoRoot.resolve("node_modules/tsx")),
                 "needs the repository root dev install (node_modules/tsx) to run the worker parser");
@@ -188,7 +188,7 @@ class ExternalWorkspaceBootContractTest {
     void theShippedWorkerParserAdmitsTheMintedEphemeralBoot() throws Exception {
         Path repoRoot = VerificationFixtures.repositoryRoot();
         Assumptions.assumeTrue(Files.isRegularFile(repoRoot.resolve(
-                        "packages/cli/src/serve/managed-runtime-attestation-worker.ts")),
+                        "packages/serve/src/managed-runtime-attestation-worker.ts")),
                 "needs the qwen-code checkout this module lives in");
         Assumptions.assumeTrue(Files.isDirectory(repoRoot.resolve("node_modules/tsx")),
                 "needs the repository root dev install (node_modules/tsx) to run the worker parser");
@@ -258,7 +258,7 @@ class ExternalWorkspaceBootContractTest {
      */
     private Run runParser(Path repoRoot, Path bootFile) throws Exception {
         String parser = repoRoot.resolve(
-                "packages/cli/src/serve/managed-runtime-attestation-worker.ts").toUri().toString();
+                "packages/serve/src/managed-runtime-attestation-worker.ts").toUri().toString();
         String script = "const worker = await import(process.env.QWEN_WORKER_PARSER);"
                 + "const boot = await worker.readManagedRuntimeContainerBoot(process.env.BOOT_PATH);"
                 + "process.stdout.write(JSON.stringify({version: boot.version,"
