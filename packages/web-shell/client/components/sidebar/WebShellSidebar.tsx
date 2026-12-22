@@ -348,7 +348,11 @@ import {
   type SidebarCreations,
 } from './PendingSessions';
 import styles from './WebShellSidebar.module.css';
-import { UpdateControl } from './UpdateControl';
+import {
+  MANAGED_LOCAL_RESTART_UNREACHABLE_CAP_MS,
+  UpdateControl,
+} from './UpdateControl';
+import { hasManagedAppMarker } from '../../utils/managed-app-marker';
 import {
   useSessionCatalogController,
   useSessionCatalogPolling,
@@ -9301,6 +9305,11 @@ export function WebShellSidebar({
               onDaemonVersionChanged={() => {
                 void workspace.refreshCapabilities?.().catch(() => {});
               }}
+              restartUnreachableCapMs={
+                hasManagedAppMarker()
+                  ? MANAGED_LOCAL_RESTART_UNREACHABLE_CAP_MS
+                  : undefined
+              }
             />
           )
         )
@@ -10183,6 +10192,11 @@ export function WebShellSidebar({
                     onDaemonVersionChanged={() => {
                       void workspace.refreshCapabilities?.().catch(() => {});
                     }}
+                    restartUnreachableCapMs={
+                      hasManagedAppMarker()
+                        ? MANAGED_LOCAL_RESTART_UNREACHABLE_CAP_MS
+                        : undefined
+                    }
                     portalContainer={updateSlot}
                   />
                 )}

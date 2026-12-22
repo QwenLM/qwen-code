@@ -46,6 +46,7 @@ export interface ManagedLocalWebOptions {
   productScope: string;
   agentId: string;
   managedOnly?: boolean;
+  localUpdateAvailable?: boolean;
   approvalMode?: 'default' | 'auto-edit';
   dataDirectory?: string;
   resolveTrustedWorkspaceCwd?: (cwd: string) => string | null;
@@ -325,6 +326,9 @@ export function mountManagedLocalWeb(
       modelPresets: options.modelPresets,
       ...(options.managedOnly ? { managedOnly: true } : {}),
       ...(localOpsAvailable ? { localOpsAvailable: true } : {}),
+      ...(options.managedOnly && options.localUpdateAvailable
+        ? { localUpdateAvailable: true }
+        : {}),
     });
   });
   if (options.dataDirectory) {

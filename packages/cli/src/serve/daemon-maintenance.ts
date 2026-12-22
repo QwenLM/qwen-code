@@ -35,6 +35,9 @@ export interface RegisterDaemonControlRoutesOptions
   hostedHarness: boolean;
   isPrimaryWorkspaceTrusted: () => boolean;
   restartForUpdate?: (launcher: string) => Promise<void>;
+  daemonUpdateManualOnlyInstructions?: (
+    latestVersion: string,
+  ) => readonly string[];
   mutate: (opts?: { strict?: boolean }) => RequestHandler;
   serveAppLifecycle: ServeAppLifecycleController;
 }
@@ -55,6 +58,7 @@ export function registerDaemonControlRoutes(
     hostedHarness,
     isPrimaryWorkspaceTrusted,
     restartForUpdate,
+    daemonUpdateManualOnlyInstructions,
     mutate,
     serveAppLifecycle,
     ...statusDeps
@@ -63,6 +67,7 @@ export function registerDaemonControlRoutes(
     currentVersion: statusDeps.qwenCodeVersion,
     runtimeToken: statusDeps.opts.token,
     restartForUpdate,
+    manualOnlyInstructions: daemonUpdateManualOnlyInstructions,
     mutate,
   });
 

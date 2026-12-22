@@ -133,6 +133,7 @@ export function createDaemonUpdateRestarter(options: {
   externalToolGuardToken?: string;
   managedRuntimeBrokerUrl?: string;
   managedRuntimeBrokerToken?: string;
+  managedLocalDbPassword?: string;
   getPort: () => number;
   close: () => Promise<void>;
 }): ((launcher: string) => Promise<void>) | undefined {
@@ -176,15 +177,25 @@ export function createDaemonUpdateRestarter(options: {
     env['QWEN_MANAGED_RUNTIME_BROKER_TOKEN'] =
       options.managedRuntimeBrokerToken;
   }
+  if (options.managedLocalDbPassword !== undefined) {
+    env['QWEN_MANAGED_LOCAL_DB_PASSWORD'] = options.managedLocalDbPassword;
+    delete env['QWEN_MANAGED_LOCAL_DB_PASSWORD_FILE'];
+  }
   const args: string[] = [];
   for (let index = 0; index < argv.length; index++) {
     const arg = argv[index]!;
     const name = arg.split('=', 1)[0];
-    if (name === '--port' || name === '--token') {
+    if (
+      name === '--port' ||
+      name === '--token' ||
+      name === '--managed-db-password'
+    ) {
       if (!arg.includes('=')) index++;
       continue;
     }
-    if (/^--(?:no-)?open(?:-with-auth)?(?:=|$)/.test(arg)) {
+    if (
+      /^--(?:no-)?(?:open(?:-with-auth)?|reset-local-storage)(?:=|$)/.test(arg)
+    ) {
       if (
         !arg.includes('=') &&
         /^(?:true|false)$/.test(argv[index + 1] ?? '')

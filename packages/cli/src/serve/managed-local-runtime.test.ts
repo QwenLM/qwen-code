@@ -123,6 +123,7 @@ describe.skipIf(process.platform === 'win32')(
         serverSha256: manifest['serverSha256'],
         runtimeVersion: '0.25.3',
         protocolVersion: 1,
+        source: 'explicit',
       });
     });
     it('verifies system Java 21 via its JDK release file without spawning java', async () => {
@@ -462,6 +463,7 @@ describe.skipIf(process.platform === 'win32')(
         serverSha256: manifest['serverSha256'],
         runtimeVersion: '0.25.3',
         protocolVersion: 1,
+        source: 'installed',
       });
     });
     it('keeps a colocated payload authoritative even when it becomes invalid', async () => {

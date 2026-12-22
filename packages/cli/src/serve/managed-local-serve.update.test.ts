@@ -1,0 +1,394 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { EventEmitter } from 'node:events';
+import type { ChildProcess } from 'node:child_process';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  HOSTED_HARNESS_HEALTH_FILENAME,
+  HOSTED_HARNESS_HEALTH_FORMAT,
+} from './hosted-harness-health.js';
+import { runManagedLocalServe } from './managed-local-serve.js';
+import type { ManagedLocalState } from './managed-local-state.js';
+import type { ManagedLocalRuntimeSource } from './managed-local-runtime.js';
+
+const mocks = vi.hoisted(() => ({
+  spawn: vi.fn(),
+  openState: vi.fn(),
+  resolveRuntime: vi.fn(),
+  startWeb: vi.fn(),
+  startGateway: vi.fn(),
+  loadModels: vi.fn(),
+  execve: vi.fn(),
+}));
+
+vi.mock('node:child_process', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('node:child_process')>()),
+  spawn: mocks.spawn,
+}));
+vi.mock('./managed-local-runtime.js', () => ({
+  resolveManagedLocalRuntime: mocks.resolveRuntime,
+  readManagedLocalRuntimeMetadata: async () => ({}),
+}));
+vi.mock('./managed-local-state.js', () => ({
+  openManagedLocalState: mocks.openState,
+  resetManagedLocalStorageBeforeStartup: vi.fn(),
+}));
+vi.mock('./managed-local-web.js', () => ({
+  signedManagedHeaders: () => ({}),
+}));
+vi.mock('./managed-local-models.js', () => ({
+  loadManagedLocalModels: mocks.loadModels,
+}));
+vi.mock('./managed-local-gateway.js', () => ({
+  startManagedLocalGateway: mocks.startGateway,
+}));
+vi.mock('./run-qwen-serve.js', async () => {
+  const { existsSync, realpathSync } = await import('node:fs');
+  const nodePath = await import('node:path');
+  return {
+    prewarmServeRuntimeModules: vi.fn(),
+    runQwenServe: mocks.startWeb,
+    validateAndCanonicalizeWorkspaceInput: (raw: string) => {
+      if (!nodePath.isAbsolute(raw)) {
+        throw new Error(`Invalid --workspace "${raw}"`);
+      }
+      if (!existsSync(raw)) {
+        throw new Error(`Invalid --workspace "${raw}"`);
+      }
+      return realpathSync.native(raw);
+    },
+  };
+});
+vi.mock('./web-shell-resolver.js', () => ({
+  resolveWebShellDir: () => '/package/web-shell',
+}));
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
+  writeStdoutLine: vi.fn(),
+  writeStderrLine: vi.fn(),
+}));
+
+function sampleState(): ManagedLocalState {
+  return {
+    schemaVersion: 1,
+    installationId: 'local-update-test-id',
+    publicToken: 'persisted-public-token',
+    harnessToken: 'private-harness-token',
+    brokerToken: 'private-broker-token',
+    signingKey: 'private-signing-key',
+    writerBindingKey: 'private-writer-key',
+    runtimeCredentialKey: 'private-runtime-key',
+    capabilityDigest: `sha256:${'b'.repeat(64)}`,
+    javaPort: 5021,
+    harnessPort: 5022,
+  };
+}
+
+function fakeChild(pid: number): ChildProcess {
+  const emitter = new EventEmitter() as ChildProcess;
+  Object.defineProperty(emitter, 'pid', { value: pid });
+  Object.defineProperty(emitter, 'exitCode', { value: null, writable: true });
+  Object.defineProperty(emitter, 'signalCode', { value: null, writable: true });
+  emitter.kill = vi.fn(() => {
+    Object.defineProperty(emitter, 'exitCode', { value: 0, writable: true });
+    emitter.emit('exit', 0, null);
+    return true;
+  }) as ChildProcess['kill'];
+  return emitter;
+}
+
+describe('runManagedLocalServe update restart wiring', () => {
+  let tempDir: string;
+  let dataDir: string;
+  let launcherFile: string;
+  let releaseLock: ReturnType<typeof vi.fn>;
+  let frontDoorClose: ReturnType<typeof vi.fn>;
+  let originalExecveDescriptor: PropertyDescriptor | undefined;
+
+  beforeEach(async () => {
+    vi.clearAllMocks();
+    tempDir = await mkdtemp(path.join(os.tmpdir(), 'managed-local-upd-'));
+    dataDir = path.join(tempDir, 'data');
+    launcherFile = path.join(tempDir, 'cli.js');
+    mkdirSync(path.join(dataDir, 'logs'), { recursive: true });
+    mkdirSync(path.join(dataDir, 'runtime'), { recursive: true });
+    await writeFile(launcherFile, '// launcher\n');
+
+    releaseLock = vi.fn(async () => {});
+    frontDoorClose = vi.fn(async () => {});
+
+    mocks.openState.mockResolvedValue({
+      state: sampleState(),
+      directory: dataDir,
+      release: releaseLock,
+    });
+    mocks.loadModels.mockReturnValue({ models: [], defaultModelId: undefined });
+    mocks.resolveRuntime.mockResolvedValue({
+      java: '/usr/bin/java',
+      serverJar: '/opt/server.jar',
+      cliEntry: launcherFile,
+      source: 'installed' satisfies ManagedLocalRuntimeSource,
+    });
+
+    let nextPid = 41000;
+    mocks.spawn.mockImplementation((_command, _args, spawnOptions) => {
+      const pid = nextPid++;
+      const child = fakeChild(pid);
+      const runtimeDir = (
+        spawnOptions as { env?: NodeJS.ProcessEnv } | undefined
+      )?.env?.['QWEN_RUNTIME_DIR'];
+      if (runtimeDir) {
+        mkdirSync(runtimeDir, { recursive: true });
+        writeFileSync(
+          path.join(runtimeDir, HOSTED_HARNESS_HEALTH_FILENAME),
+          JSON.stringify({
+            format: HOSTED_HARNESS_HEALTH_FORMAT,
+            pid,
+            instanceId: 'managed-local',
+            bootId: '11111111-1111-4111-8111-111111111111',
+            state: 'ACCEPTING',
+            pollStatus: 'ok',
+            startedAt: Date.now(),
+            lastPollAt: Date.now(),
+            updatedAt: Date.now(),
+          }),
+        );
+      }
+      return child;
+    });
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        async () =>
+          new Response(JSON.stringify({ status: 'ok' }), { status: 200 }),
+      ),
+    );
+
+    const killSpy = vi.spyOn(process, 'kill').mockImplementation((pid) => {
+      const children = mocks.spawn.mock.results
+        .map((r) => r.value as ChildProcess | undefined)
+        .filter((c): c is ChildProcess => Boolean(c));
+      const target = children.find(
+        (c) => c.pid === pid || (typeof pid === 'number' && c.pid === -pid),
+      );
+      if (target && target.exitCode === null) {
+        Object.defineProperty(target, 'exitCode', { value: 0, writable: true });
+        target.emit('exit', 0, null);
+      }
+      return true;
+    });
+    void killSpy;
+
+    const fakeFrontDoor = (port: number) => ({
+      url: `http://127.0.0.1:${port}`,
+      port,
+      server: Object.assign(new EventEmitter(), {
+        address: () => ({ port, address: '127.0.0.1', family: 'IPv4' }),
+      }),
+      close: frontDoorClose,
+    });
+    mocks.startWeb.mockResolvedValue(fakeFrontDoor(4173));
+    mocks.startGateway.mockResolvedValue(fakeFrontDoor(4174));
+
+    originalExecveDescriptor = Object.getOwnPropertyDescriptor(
+      process,
+      'execve',
+    );
+    Object.defineProperty(process, 'execve', {
+      value: mocks.execve,
+      configurable: true,
+      writable: true,
+    });
+  });
+
+  afterEach(async () => {
+    if (originalExecveDescriptor) {
+      Object.defineProperty(process, 'execve', originalExecveDescriptor);
+    } else {
+      Reflect.deleteProperty(process, 'execve');
+    }
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+    await rm(tempDir, { recursive: true, force: true });
+  });
+
+  it('wires restartForUpdate for dual-track --managed, tears down without resolving finished before execve, and restores scrubbed DB env', async () => {
+    vi.stubEnv('QWEN_MANAGED_LOCAL_DB_PASSWORD', 'mysql-secret-from-env');
+    const handle = await runManagedLocalServe(
+      {
+        port: 0,
+        hostname: '127.0.0.1',
+        dataDirectory: dataDir,
+        databaseUrl: 'jdbc:mysql://127.0.0.1:3306/qwen',
+        databaseUsername: 'qwen',
+      },
+      {
+        updateRestartArgv: [
+          'serve',
+          '--managed',
+          '--reset-local-storage',
+          '--open',
+          '--port',
+          '0',
+        ],
+      },
+    );
+
+    expect(mocks.startWeb).toHaveBeenCalledTimes(1);
+    const serveDeps = mocks.startWeb.mock.calls[0]![1] as {
+      restartForUpdate?: (launcher: string) => Promise<void>;
+      daemonUpdateManualOnlyInstructions?: (v: string) => readonly string[];
+    };
+    expect(serveDeps.restartForUpdate).toBeTypeOf('function');
+    expect(serveDeps.daemonUpdateManualOnlyInstructions).toBeUndefined();
+
+    // Child processes never received the scrubbed MySQL env var.
+    for (const call of mocks.spawn.mock.calls) {
+      const childEnv = (call[2] as { env?: NodeJS.ProcessEnv })?.env;
+      expect(childEnv?.['QWEN_MANAGED_LOCAL_DB_PASSWORD']).toBeUndefined();
+    }
+
+    let finishedSettled = false;
+    void handle.finished.then(() => {
+      finishedSettled = true;
+    });
+
+    mocks.execve.mockReturnValue(undefined as never);
+    await serveDeps.restartForUpdate!(launcherFile);
+
+    expect(frontDoorClose).toHaveBeenCalledTimes(1);
+    expect(releaseLock).toHaveBeenCalledTimes(1);
+    expect(mocks.execve).toHaveBeenCalledTimes(1);
+    const [, execArgs, execEnv] = mocks.execve.mock.calls[0] as [
+      string,
+      string[],
+      NodeJS.ProcessEnv,
+    ];
+    expect(execArgs).toContain('--managed');
+    expect(execArgs).toContain('--port');
+    expect(execArgs).toContain('4173');
+    expect(execArgs).not.toContain('--reset-local-storage');
+    expect(execArgs).not.toContain('--open');
+    expect(execEnv['QWEN_SERVER_TOKEN']).toBe('persisted-public-token');
+    expect(execEnv['QWEN_MANAGED_LOCAL_DB_PASSWORD']).toBe(
+      'mysql-secret-from-env',
+    );
+
+    // Crucial: finished must NOT resolve before execve replaces the process.
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(finishedSettled).toBe(false);
+  });
+
+  it('wires restartForUpdate for --managed-only and resolves finished with 1 if execve throws after shutdown', async () => {
+    const handle = await runManagedLocalServe(
+      {
+        port: 0,
+        hostname: '127.0.0.1',
+        dataDirectory: dataDir,
+        managedOnly: true,
+      },
+      {
+        updateRestartArgv: [
+          'serve',
+          '--managed',
+          '--managed-only',
+          '--port',
+          '0',
+        ],
+      },
+    );
+
+    expect(mocks.startGateway).toHaveBeenCalledTimes(1);
+    expect(mocks.startWeb).not.toHaveBeenCalled();
+    const gwOpts = mocks.startGateway.mock.calls[0]![0] as {
+      restartForUpdate?: (launcher: string) => Promise<void>;
+      daemonUpdateManualOnlyInstructions?: (v: string) => readonly string[];
+    };
+    expect(gwOpts.restartForUpdate).toBeTypeOf('function');
+    expect(gwOpts.daemonUpdateManualOnlyInstructions).toBeUndefined();
+
+    mocks.execve.mockImplementation(() => {
+      throw new Error('execve EACCES');
+    });
+
+    await expect(gwOpts.restartForUpdate!(launcherFile)).rejects.toThrow(
+      'execve EACCES',
+    );
+    expect(frontDoorClose).toHaveBeenCalledTimes(1);
+    expect(releaseLock).toHaveBeenCalledTimes(1);
+    expect(await handle.finished).toBe(1);
+  });
+
+  it.each(['colocated', 'explicit'] as const)(
+    'passes manualOnlyInstructions when runtime source is %s',
+    async (source) => {
+      mocks.resolveRuntime.mockResolvedValue({
+        java: '/usr/bin/java',
+        serverJar: '/opt/server.jar',
+        cliEntry: launcherFile,
+        source,
+      });
+
+      const handle = await runManagedLocalServe(
+        {
+          port: 0,
+          hostname: '127.0.0.1',
+          dataDirectory: dataDir,
+          managedOnly: true,
+        },
+        {
+          updateRestartArgv: ['serve', '--managed', '--managed-only'],
+        },
+      );
+
+      const gwOpts = mocks.startGateway.mock.calls[0]![0] as {
+        daemonUpdateManualOnlyInstructions?: (v: string) => readonly string[];
+      };
+      expect(gwOpts.daemonUpdateManualOnlyInstructions).toBeTypeOf('function');
+      const lines = gwOpts.daemonUpdateManualOnlyInstructions!('2.0.0');
+      expect(lines.length).toBeGreaterThan(0);
+      expect(lines[0]).toContain('2.0.0');
+      if (source === 'colocated') {
+        expect(lines[0]).toContain('qwen-code-managed-local-');
+      } else {
+        expect(lines[0]).toContain('QWEN_MANAGED_LOCAL_RUNTIME_DIR');
+      }
+
+      await handle.close();
+      expect(await handle.finished).toBe(0);
+    },
+  );
+
+  it('refuses update restart without calling execve when shutdown is already in progress', async () => {
+    const handle = await runManagedLocalServe(
+      {
+        port: 0,
+        hostname: '127.0.0.1',
+        dataDirectory: dataDir,
+        managedOnly: true,
+      },
+      {
+        updateRestartArgv: ['serve', '--managed', '--managed-only'],
+      },
+    );
+
+    const gwOpts = mocks.startGateway.mock.calls[0]![0] as {
+      restartForUpdate?: (launcher: string) => Promise<void>;
+    };
+    await handle.close();
+    await expect(gwOpts.restartForUpdate!(launcherFile)).rejects.toThrow(
+      'already shutting down',
+    );
+    expect(mocks.execve).not.toHaveBeenCalled();
+    expect(await handle.finished).toBe(0);
+  });
+});

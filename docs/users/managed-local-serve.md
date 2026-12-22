@@ -235,6 +235,29 @@ After a restart, continuing an existing Session may wait for its previous SQL
 writer lease to expire (60 seconds by default). Keep the original data directory
 and retry after that interval; restarting processes does not clear ownership.
 
+### Updating from Web Shell
+
+Both dual-track (`qwen serve --managed`) and pure (`qwen serve --managed --managed-only`)
+local instances support Web Shell one-click updates (and manual check/prepare
+from the Daemon Status or Local Service Status dialog) on supported managed npm
+and standard standalone CLI installations:
+
+- Clicking **Update** in the Web Shell sidebar gracefully shuts down the front
+  door, managed channels, Hosted Harness, and Java control plane, releases the
+  data-directory lock, and replaces the launcher process in place via `execve`
+  (preserving the PID, bound port, bearer token, and MySQL credentials while
+  stripping one-shot flags such as `--open` and `--reset-local-storage`).
+- When the new version starts, it resolves/downloads the matching server JAR via
+  `managed-runtime-manifest.json` (falling back to a compatible cached runtime
+  if unpublished or offline), takes a pre-upgrade H2 snapshot, and runs Flyway
+  migrations before Web Shell reloads automatically.
+- Colocated complete bundles (`qwen-code-managed-local-<target>.tar.gz`, with a
+  bundled JRE in `managed-runtime/`) and explicit `QWEN_MANAGED_LOCAL_RUNTIME_DIR`
+  overrides still report update availability in Web Shell, but show manual
+  instructions instead of overwriting the installation automatically.
+- External `--managed-web-config` gateways never expose local self-update
+  endpoints or controls.
+
 ### Background lifecycle with `qwen daemon`
 
 Instead of keeping a foreground terminal open, you can run and manage a local
@@ -563,8 +586,9 @@ dependencies. Runtime assets must exist for the exact CLI release before the
 first-use download succeeds. This PR's local validation does not publish those
 assets or bypass the production release environment.
 
-See the bilingual [design](../design/2026-10-20-managed-local-serve.md) and the
-[pure Managed local mode design](../design/2026-12-18-managed-local-managed-only.md)
+See the bilingual [design](../design/2026-10-20-managed-local-serve.md), the
+[pure Managed local mode design](../design/2026-12-18-managed-local-managed-only.md),
+and the [Web Shell one-click update design](../design/2026-12-22-managed-local-web-update.md)
 for ownership boundaries and validation criteria, and the
 [Java server reference](../../packages/managed-agent-server/README.md) for
 operator-oriented MySQL deployments.

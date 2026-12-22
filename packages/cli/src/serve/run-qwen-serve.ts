@@ -1870,6 +1870,12 @@ export interface RunQwenServeDeps {
   managedLocalEnvExclusions?: string;
   /** Only CLI entrypoints opt into replacing their own daemon process. */
   updateRestartArgv?: readonly string[];
+  /** Custom update restarter (used by multi-process launchers like `runManagedLocalServe`). */
+  restartForUpdate?: (launcher: string) => Promise<void>;
+  /** Optional manual-only update instructions override (e.g. colocated bundles). */
+  daemonUpdateManualOnlyInstructions?: (
+    latestVersion: string,
+  ) => readonly string[];
   /** Bridge instance; tests inject a fake. Defaults to a fresh real one. */
   bridge?: AcpSessionBridge;
   getDiskSpaceSnapshot?: () => DiskSpaceSnapshot;
@@ -7732,39 +7738,41 @@ async function runQwenServeImpl(
       },
     };
 
-    const restartForUpdate = deps.updateRestartArgv
-      ? await (async () => {
-          const { closeDaemonForUpdateRestart, createDaemonUpdateRestarter } =
-            await import('./daemon-update-restart.js');
-          return createDaemonUpdateRestarter({
-            argv: deps.updateRestartArgv!,
-            env: {
-              ...daemonRuntimeBaseEnv,
-              QWEN_CONVERSATIONS_DIR: liveConversationWorkspace.rootPath,
-            },
-            token,
-            externalToolGuardToken: optsIn.externalToolGuard?.token,
-            managedRuntimeBrokerUrl: opts.managedRuntimeBrokerUrl,
-            managedRuntimeBrokerToken: opts.managedRuntimeBrokerToken,
-            getPort: () => actualPort,
-            close: () =>
-              closeDaemonForUpdateRestart({
-                lifecycle: serveAppLifecycle,
-                deferCloseUntilDrain: () =>
-                  hasPendingForgetClaimsForApp(
-                    runtimeApp ?? runtimeAppForCleanup,
-                  ),
-                hasBlockingShutdownState: () =>
-                  channelWorkerManager?.state().enabled === true,
-                getCleanupTargets: () => [
-                  managedProcessRegistry,
-                  ...getRuntimeBridgesForCleanup(),
-                ],
-                logWarning: writeStderrLine,
-              }),
-          });
-        })()
-      : undefined;
+    const restartForUpdate =
+      deps.restartForUpdate ??
+      (deps.updateRestartArgv
+        ? await (async () => {
+            const { closeDaemonForUpdateRestart, createDaemonUpdateRestarter } =
+              await import('./daemon-update-restart.js');
+            return createDaemonUpdateRestarter({
+              argv: deps.updateRestartArgv!,
+              env: {
+                ...daemonRuntimeBaseEnv,
+                QWEN_CONVERSATIONS_DIR: liveConversationWorkspace.rootPath,
+              },
+              token,
+              externalToolGuardToken: optsIn.externalToolGuard?.token,
+              managedRuntimeBrokerUrl: opts.managedRuntimeBrokerUrl,
+              managedRuntimeBrokerToken: opts.managedRuntimeBrokerToken,
+              getPort: () => actualPort,
+              close: () =>
+                closeDaemonForUpdateRestart({
+                  lifecycle: serveAppLifecycle,
+                  deferCloseUntilDrain: () =>
+                    hasPendingForgetClaimsForApp(
+                      runtimeApp ?? runtimeAppForCleanup,
+                    ),
+                  hasBlockingShutdownState: () =>
+                    channelWorkerManager?.state().enabled === true,
+                  getCleanupTargets: () => [
+                    managedProcessRegistry,
+                    ...getRuntimeBridgesForCleanup(),
+                  ],
+                  logWarning: writeStderrLine,
+                }),
+            });
+          })()
+        : undefined);
 
     // Same lifecycle as the metrics sampler above: retire any prior timer
     // before building the new app (buildRuntime re-entry).
@@ -8967,6 +8975,8 @@ async function runQwenServeImpl(
         ? { mountHostedHarnessSubsystem: runtime.mountHostedHarnessSubsystem }
         : {}),
       restartForUpdate,
+      daemonUpdateManualOnlyInstructions:
+        deps.daemonUpdateManualOnlyInstructions,
       maxChannelControlWorkspaces: MAX_CHANNEL_CONTROL_WORKSPACES,
       serveAppLifecycle,
       liveDiscoveryStableBaseDir,
