@@ -59,9 +59,9 @@ import {
   wrapSystemReminder,
 } from '../../packages/core/src/core/environmentContext.js';
 import { getPermissionContextSnapshot } from '../../packages/core/src/core/permission-context.js';
-import { QWEN_SERVER_TOKEN_ENV } from '../../packages/cli/src/serve/channel-worker-env.js';
-import { HOSTED_HARNESS_CAPABILITY_DIGEST_ENV } from '../../packages/cli/src/serve/hosted-harness-contract.js';
-import { validateHostedHarnessProfile } from '../../packages/cli/src/serve/hosted-harness-profile.js';
+import { QWEN_SERVER_TOKEN_ENV } from '../../packages/serve/src/channel-worker-env.js';
+import { HOSTED_HARNESS_CAPABILITY_DIGEST_ENV } from '../../packages/serve/src/hosted-harness-contract.js';
+import { validateHostedHarnessProfile } from '../../packages/serve/src/hosted-harness-profile.js';
 
 const read = (file) =>
   readFileSync(new URL(`../../${file}`, import.meta.url), 'utf8');
@@ -1573,7 +1573,7 @@ describe('managed-agent-server e2e runner', () => {
     expect(source).toContain("'Takeover load reply lost'");
     expect(source).toContain('E2E dropping first load reply');
     const sessionOpenSource = read(
-      'packages/cli/src/serve/hosted-harness-session/session-open.ts',
+      'packages/serve/src/hosted-harness-session/session-open.ts',
     );
     expect(sessionOpenSource).toContain(
       "process.env['QWEN_E2E_DROP_LOAD_REPLY']",
@@ -1671,7 +1671,7 @@ describe('managed-agent-server e2e runner', () => {
       /if \(\s*approvalFault === 'after-result' \|\|\s*approvalFault === 'finished-before-commit'\s*\)/,
     );
     const turnSource = read(
-      'packages/cli/src/serve/hosted-harness-session/turn.ts',
+      'packages/serve/src/hosted-harness-session/turn.ts',
     );
     expect(turnSource).toContain(
       "process.env['QWEN_E2E_CRASH_BEFORE_ASSISTANT_COMMIT']",
@@ -1686,7 +1686,7 @@ describe('managed-agent-server e2e runner', () => {
     // not re-asked, the pending sibling kept its original Action/deadline and
     // earned its own Allow, and both siblings recovered in order, once each.
     const toolTurnSource = read(
-      'packages/cli/src/serve/hosted-workspace-tool-turn.ts',
+      'packages/serve/src/hosted-workspace-tool-turn.ts',
     );
     expect(source).toContain("'sibling-approval'");
     expect(source).toContain('call_managed_continuation_sibling');

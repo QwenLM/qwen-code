@@ -6,13 +6,13 @@
 
 import { redactLogCredentials } from '@qwen-code/acp-bridge/logRedaction';
 import { sanitizeLogText } from '@qwen-code/channel-base';
-import { normalizeWorkerDiagnostic } from '../../serve/channel-worker-diagnostics.js';
+import { normalizeWorkerDiagnostic } from '@qwen-code/serve/channel-worker-diagnostics.js';
 import {
   MAX_CHANNEL_STARTUP_FAILURES,
   MAX_CHANNEL_STARTUP_FAILURE_CHANNEL_LENGTH,
   MAX_CHANNEL_STARTUP_FAILURE_CODE_LENGTH,
   MAX_CHANNEL_STARTUP_FAILURE_MESSAGE_LENGTH,
-} from '../../serve/channel-worker-startup-ipc.js';
+} from '@qwen-code/serve/channel-worker-startup-ipc.js';
 
 function sanitizeValue(value: string, maxLength: number): string {
   const normalized = normalizeWorkerDiagnostic(value);
