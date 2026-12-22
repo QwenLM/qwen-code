@@ -27,8 +27,8 @@ test('browser appearance follows system changes and remembers each preset @smoke
           category: 'UI',
           label: 'Theme',
           requiresRestart: false,
-          default: 'Qwen Light',
-          values: { effective: 'Qwen Light' },
+          default: 'Qwen Dark',
+          values: { effective: 'Qwen Dark' },
         },
       ],
     },
@@ -55,9 +55,9 @@ test('browser appearance follows system changes and remembers each preset @smoke
     .getByRole('button', { name: /界面/ })
     .click();
   const search = page.getByPlaceholder('搜索设置…');
-  await search.fill('默认明暗模式');
+  await search.fill('CLI 明暗模式');
   await expect(
-    page.getByRole('combobox', { name: '默认明暗模式' }),
+    page.getByRole('combobox', { name: 'CLI 明暗模式' }),
   ).toBeVisible();
   await search.fill('');
   const area = page.locator('[data-web-shell-appearance]');
@@ -161,15 +161,23 @@ test('browser appearance follows system changes and remembers each preset @smoke
   await area.getByRole('button', { name: '浅色', exact: true }).click();
   await page.emulateMedia({ colorScheme: 'dark' });
   await expect(root).toHaveAttribute('data-web-shell-preset', 'classic-light');
-  await area.getByRole('button', { name: '沿用默认明暗模式' }).click();
+  await area.getByRole('button', { name: '恢复跟随系统' }).click();
   await expect(
-    area.getByRole('button', { name: '沿用默认明暗模式' }),
+    area.getByRole('button', { name: '恢复跟随系统' }),
   ).toBeDisabled();
   expect(
     await page.evaluate(() =>
       localStorage.getItem('qwen-code-web-shell-theme'),
     ),
   ).toBeNull();
+  await expect(root).toHaveAttribute('data-web-shell-preset', 'ink-dark');
+  scenario.settings.settings[0]!.values = {
+    workspace: 'Qwen Light',
+    effective: 'Qwen Light',
+  };
+  await page.reload();
+  await expect(area).toBeVisible();
+  await expect(root).toHaveAttribute('data-web-shell-preset', 'ink-dark');
   expect(writes).toEqual([]);
 });
 
@@ -253,4 +261,46 @@ test('the theme command changes presets without changing mode or starting a sess
       (request) => request.method === 'POST' && request.path === '/session',
     ),
   ).toHaveLength(0);
+});
+
+test('imports a saved theme once and ignores later CLI changes', async ({
+  page,
+  baseURL,
+}) => {
+  await page.emulateMedia({ colorScheme: 'dark' });
+  const scenario = createWebShellDaemonScenario({
+    workspaceCwd: '/workspace/example',
+    settings: {
+      settings: [
+        {
+          key: 'ui.theme',
+          type: 'string',
+          category: 'UI',
+          label: 'Theme',
+          requiresRestart: false,
+          default: 'Qwen Dark',
+          values: { workspace: 'Qwen Light', effective: 'Qwen Light' },
+        },
+      ],
+    },
+  });
+  await installMockDaemon(page, scenario, { baseURL });
+  await page.goto('/');
+  const root = page
+    .locator(
+      '[data-web-shell-root][data-web-shell-shadcn]:not([data-web-shell-gate])',
+    )
+    .first();
+  await expect(root).toHaveAttribute('data-web-shell-preset', 'graphite-light');
+  expect(
+    await page.evaluate(() =>
+      localStorage.getItem('qwen-code-web-shell-theme'),
+    ),
+  ).toBe('light');
+  scenario.settings.settings[0]!.values = {
+    workspace: 'Qwen Dark',
+    effective: 'Qwen Dark',
+  };
+  await page.reload();
+  await expect(root).toHaveAttribute('data-web-shell-preset', 'graphite-light');
 });

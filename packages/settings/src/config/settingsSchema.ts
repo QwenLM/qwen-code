@@ -1978,6 +1978,17 @@ const SETTINGS_SCHEMA = {
     showInDialog: false,
   },
 
+  videoModel: {
+    type: 'string',
+    label: 'Video Model',
+    category: 'Model',
+    requiresRestart: false,
+    default: '',
+    description:
+      'Model for video_gen. Configure videoOnly, videoProtocol, baseUrl and envKey in modelProviders, then select with /model --video.',
+    showInDialog: false,
+  },
+
   visionBridgeTimeoutMs: {
     type: 'integer',
     label: 'Vision Bridge Timeout (ms)',

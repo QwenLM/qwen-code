@@ -18,7 +18,7 @@ const key = input.sessionKey;
 const core = (name) =>
   pathToFileURL(`${root}/packages/core/dist/src/${name}.js`).href;
 const cli = (name) =>
-  pathToFileURL(`${root}/packages/cli/dist/src/serve/${name}.js`).href;
+  pathToFileURL(`${root}/packages/serve/dist/${name}.js`).href;
 const { createHttpManagedSessionStores } = await import(
   core('managed-runtime/http-managed-session-store')
 );
