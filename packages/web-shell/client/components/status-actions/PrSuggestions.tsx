@@ -18,7 +18,12 @@ import {
 import type { DaemonSessionSummary } from '@qwen-code/sdk/daemon';
 import type { EditorHandle } from '../../hooks/useComposerCore';
 import type { WebShellLanguage } from '../../i18n-language';
-import { formatPrReasonSummary, prMessages, prPrompt } from './pr-messages';
+import {
+  formatPrReasonSummary,
+  prMessages,
+  prPrompt,
+  type PrConflictPromptDetails,
+} from './pr-messages';
 import {
   canonicalKey,
   findWatchForPr,
@@ -50,12 +55,188 @@ import {
 } from './pr-suggestion-dismiss';
 import { PrSuggestionBar, type PrSuggestionBarAction } from './PrSuggestionBar';
 
+export const DEFAULT_CONFLICT_PREFLIGHT_TIMEOUT_MS = 2500;
+const MAX_CACHED_PREFLIGHT_ENTRIES = 16;
+
+export interface PrConflictPreflightData {
+  readonly status: 'clean' | 'conflicting' | 'unavailable';
+  readonly reason?: string;
+  readonly baseRef?: string;
+  readonly headRef?: string;
+  readonly behindCount?: number;
+  readonly aheadCount?: number;
+  readonly isShallow?: boolean;
+  readonly partialCloneFilter?: string;
+  readonly conflictedFiles?: readonly string[];
+  readonly totalConflictedFiles?: number;
+  readonly truncated?: boolean;
+}
+
+export interface PrConflictPreflightRequest {
+  readonly workspaceCwd: string;
+  readonly sessionId: string;
+  readonly prNumber: number;
+  readonly prUrl: string;
+  readonly baseRef?: string;
+  readonly headRefName?: string;
+  readonly headSha?: string;
+  readonly signal?: AbortSignal;
+}
+
+export type PrConflictPreflightFetcher = (
+  request: PrConflictPreflightRequest,
+) => Promise<PrConflictPreflightData | null | undefined>;
+
 export interface PrSuggestionOptions {
   watch: AutofixPrContextValue | null;
   preparing?: boolean;
   fill: (prompt: string) => boolean;
   submit: EditorHandle['selectFollowupChip'];
   clear: () => void;
+  /** Optional externally-managed preflight snapshot (single or keyed by PR URL / canonical key). */
+  conflictPreflight?:
+    | PrConflictPreflightData
+    | ReadonlyMap<string, PrConflictPreflightData>
+    | null;
+  /** Optional fail-open async conflict preflight probe invoked when a conflicting PR suggestion is active. */
+  preflightConflict?: PrConflictPreflightFetcher;
+}
+
+export function buildWorkspaceConflictPreflightPath(
+  workspaceSelector: string,
+  query?: { readonly sessionId?: string; readonly baseRef?: string },
+): string {
+  const base = `/workspaces/${encodeURIComponent(workspaceSelector)}/git/conflict-preflight`;
+  const params = new URLSearchParams();
+  if (query?.sessionId) params.set('sessionId', query.sessionId);
+  if (query?.baseRef) params.set('baseRef', query.baseRef);
+  const qs = params.toString();
+  return qs ? `${base}?${qs}` : base;
+}
+
+function isValidConflictPreflightData(
+  value: unknown,
+): value is PrConflictPreflightData {
+  if (!value || typeof value !== 'object') return false;
+  const status = (value as { status?: unknown }).status;
+  return (
+    status === 'clean' || status === 'conflicting' || status === 'unavailable'
+  );
+}
+
+/**
+ * Fail-open bounded conflict preflight probe. Returns `null` on timeout,
+ * abort, malformed response, or any transport error so suggestion actions
+ * never block on preflight availability.
+ */
+export async function probePrConflictPreflight(
+  fetcher: PrConflictPreflightFetcher | undefined,
+  request: PrConflictPreflightRequest,
+  options?: { readonly timeoutMs?: number },
+): Promise<PrConflictPreflightData | null> {
+  if (!fetcher || request.signal?.aborted) return null;
+  const timeoutMs =
+    typeof options?.timeoutMs === 'number' &&
+    Number.isFinite(options.timeoutMs) &&
+    options.timeoutMs > 0
+      ? Math.floor(options.timeoutMs)
+      : DEFAULT_CONFLICT_PREFLIGHT_TIMEOUT_MS;
+  const controller = new AbortController();
+  const onParentAbort = () => controller.abort();
+  request.signal?.addEventListener('abort', onParentAbort, { once: true });
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeoutPromise = new Promise<null>((resolve) => {
+    timer = setTimeout(() => {
+      controller.abort();
+      resolve(null);
+    }, timeoutMs);
+  });
+  try {
+    const result = await Promise.race([
+      Promise.resolve()
+        .then(() => fetcher({ ...request, signal: controller.signal }))
+        .catch(() => null),
+      timeoutPromise,
+    ]);
+    return isValidConflictPreflightData(result) ? result : null;
+  } catch {
+    return null;
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+    request.signal?.removeEventListener('abort', onParentAbort);
+  }
+}
+
+export function buildConflictPromptDetails(
+  pr: { readonly headRefName?: string; readonly baseRefName?: string },
+  preflight?: PrConflictPreflightData | null,
+): PrConflictPromptDetails | undefined {
+  const headRefName = pr.headRefName?.trim() || preflight?.headRef?.trim();
+  const baseRefName = pr.baseRefName?.trim() || preflight?.baseRef?.trim();
+  const behindCount =
+    typeof preflight?.behindCount === 'number' &&
+    Number.isSafeInteger(preflight.behindCount) &&
+    preflight.behindCount > 0
+      ? preflight.behindCount
+      : undefined;
+  const conflictedFiles =
+    preflight?.status === 'conflicting' && preflight.conflictedFiles?.length
+      ? preflight.conflictedFiles
+      : undefined;
+  const shallowUnrelatedHistories =
+    preflight?.status === 'unavailable' &&
+    preflight.reason === 'shallow_unrelated_histories';
+  const partialCloneFilter = preflight?.partialCloneFilter?.trim() || undefined;
+
+  if (
+    !headRefName &&
+    !baseRefName &&
+    behindCount === undefined &&
+    !conflictedFiles &&
+    !shallowUnrelatedHistories &&
+    !partialCloneFilter
+  ) {
+    return undefined;
+  }
+  return {
+    ...(headRefName ? { headRefName } : {}),
+    ...(baseRefName ? { baseRefName } : {}),
+    ...(behindCount !== undefined ? { behindCount } : {}),
+    ...(conflictedFiles
+      ? {
+          conflictedFiles,
+          ...(preflight?.totalConflictedFiles !== undefined
+            ? { conflictedFilesTotal: preflight.totalConflictedFiles }
+            : {}),
+          ...(preflight?.truncated ? { conflictedFilesTruncated: true } : {}),
+        }
+      : {}),
+    ...(shallowUnrelatedHistories ? { shallowUnrelatedHistories: true } : {}),
+    ...(partialCloneFilter ? { partialCloneFilter } : {}),
+  };
+}
+
+function isPreflightDataMap(
+  value: PrConflictPreflightData | ReadonlyMap<string, PrConflictPreflightData>,
+): value is ReadonlyMap<string, PrConflictPreflightData> {
+  return 'get' in value && typeof value.get === 'function';
+}
+
+function lookupStaticPreflight(
+  source: PrSuggestionOptions['conflictPreflight'],
+  prUrl: string,
+  targetUrl: string,
+  prKey: string | null,
+): PrConflictPreflightData | undefined {
+  if (!source) return undefined;
+  if (isPreflightDataMap(source)) {
+    return (
+      source.get(targetUrl) ??
+      source.get(prUrl) ??
+      (prKey ? source.get(prKey) : undefined)
+    );
+  }
+  return source;
 }
 
 type WatchErrorMap = ReadonlyMap<string, { key: string; message: string }>;
@@ -68,10 +249,16 @@ interface PrSuggestionBarResult {
   element: ReactNode;
 }
 
+interface PreflightTarget {
+  readonly scopeKey: string;
+  readonly request: PrConflictPreflightRequest;
+}
+
 interface PrSuggestionComputation {
   barResult?: PrSuggestionBarResult;
   detailsResult?: ReactNode;
   suppressedPrNumbers: Set<number>;
+  preflightTarget?: PreflightTarget;
 }
 
 interface ComputePrSuggestionsParams {
@@ -81,6 +268,7 @@ interface ComputePrSuggestionsParams {
   handled: ReadonlyMap<string, string>;
   barPendingOwners: ReadonlySet<string>;
   watchErrors: WatchErrorMap;
+  preflightByKey: ReadonlyMap<string, PrConflictPreflightData>;
   onInspect?: (button: HTMLButtonElement) => void;
   setHandled: Dispatch<SetStateAction<Map<string, string>>>;
   setBarPendingOwners: Dispatch<SetStateAction<ReadonlySet<string>>>;
@@ -96,6 +284,7 @@ function computePrSuggestions({
   handled,
   barPendingOwners,
   watchErrors,
+  preflightByKey,
   onInspect,
   setHandled,
   setBarPendingOwners,
@@ -109,6 +298,7 @@ function computePrSuggestions({
   const prs = openableSessionPrs(session.prs ?? []).reverse();
   let barResult: PrSuggestionBarResult | undefined;
   let detailsResult: ReactNode | undefined;
+  let preflightTarget: PreflightTarget | undefined;
   const suppressedPrNumbers = new Set<number>();
 
   for (const pr of prs) {
@@ -235,9 +425,60 @@ function computePrSuggestions({
     const needDetails = !detailsResult;
     if (!needBar && !needDetails) continue;
 
+    const headRefName = pr.headRefName ?? entry?.watch.headRefName;
+    const baseRefName = pr.baseRefName;
+    const preflightScopeKey = JSON.stringify([
+      session.workspaceCwd,
+      session.sessionId,
+      target.url,
+      attention.headSha ?? '',
+      baseRefName ?? '',
+    ]);
+    const staticPreflight = lookupStaticPreflight(
+      options.conflictPreflight,
+      pr.url,
+      target.url,
+      prKey,
+    );
+    const resolvedPreflight =
+      staticPreflight ?? preflightByKey.get(preflightScopeKey);
+    if (
+      attention.hasConflict &&
+      !preflightTarget &&
+      !staticPreflight &&
+      options.preflightConflict &&
+      session.workspaceCwd
+    ) {
+      preflightTarget = {
+        scopeKey: preflightScopeKey,
+        request: {
+          workspaceCwd: session.workspaceCwd,
+          sessionId: session.sessionId,
+          prNumber: target.number,
+          prUrl: target.url,
+          ...(baseRefName ? { baseRef: baseRefName } : {}),
+          ...(headRefName ? { headRefName } : {}),
+          ...(attention.headSha ? { headSha: attention.headSha } : {}),
+        },
+      };
+    }
+    const conflictDetails = buildConflictPromptDetails(
+      { headRefName, baseRefName },
+      resolvedPreflight,
+    );
+
     const promptsByKind = activeKinds.map((kind) => ({
       kind,
-      prompt: prPrompt(text, kind, target.url, attention),
+      prompt: prPrompt(
+        text,
+        kind,
+        target.url,
+        attention,
+        kind === 'conflict' ||
+          ((kind === 'all' || kind === 'deep') && attention.hasConflict)
+          ? conflictDetails
+          : undefined,
+      ),
     }));
 
     if (needDetails) {
@@ -401,7 +642,7 @@ function computePrSuggestions({
     }
   }
 
-  return { barResult, detailsResult, suppressedPrNumbers };
+  return { barResult, detailsResult, suppressedPrNumbers, preflightTarget };
 }
 
 export function usePrSuggestions(
@@ -417,7 +658,11 @@ export function usePrSuggestions(
   const [watchErrors, setWatchErrors] = useState<WatchErrorMap>(
     () => new Map(),
   );
+  const [preflightByKey, setPreflightByKey] = useState<
+    ReadonlyMap<string, PrConflictPreflightData>
+  >(() => new Map());
   const barPendingOwnersRef = useRef<Set<string>>(new Set());
+  const attemptedPreflightKeysRef = useRef<Set<string>>(new Set());
   const mountedRef = useRef(true);
 
   useEffect(() => {
@@ -463,6 +708,7 @@ export function usePrSuggestions(
           handled,
           barPendingOwners,
           watchErrors,
+          preflightByKey,
           onInspect,
           setHandled,
           setBarPendingOwners,
@@ -471,6 +717,59 @@ export function usePrSuggestions(
           mountedRef,
         })
       : undefined;
+
+  const preflightTarget = computation?.preflightTarget;
+  const preflightScopeKey = preflightTarget?.scopeKey;
+  const preflightFetcher = options?.preflightConflict;
+  const preflightTargetRef = useRef<PreflightTarget | undefined>(undefined);
+  preflightTargetRef.current = preflightTarget;
+  const preflightFetcherRef = useRef<PrConflictPreflightFetcher | undefined>(
+    undefined,
+  );
+  preflightFetcherRef.current = preflightFetcher;
+
+  useEffect(() => {
+    if (!preflightScopeKey || !preflightFetcherRef.current) return;
+    const target = preflightTargetRef.current;
+    if (!target || target.scopeKey !== preflightScopeKey) return;
+    const attemptedKeys = attemptedPreflightKeysRef.current;
+    if (attemptedKeys.has(preflightScopeKey)) return;
+    attemptedKeys.add(preflightScopeKey);
+    if (attemptedKeys.size > MAX_CACHED_PREFLIGHT_ENTRIES) {
+      const oldest = attemptedKeys.values().next().value;
+      if (oldest !== undefined) {
+        attemptedKeys.delete(oldest);
+      }
+    }
+
+    let settled = false;
+    const controller = new AbortController();
+    void probePrConflictPreflight(preflightFetcherRef.current, {
+      ...target.request,
+      signal: controller.signal,
+    }).then((result) => {
+      if (controller.signal.aborted) return;
+      settled = true;
+      if (!mountedRef.current || !result) return;
+      setPreflightByKey((previous) => {
+        const next = new Map(previous);
+        next.set(preflightScopeKey, result);
+        while (next.size > MAX_CACHED_PREFLIGHT_ENTRIES) {
+          const oldest = next.keys().next().value;
+          if (oldest === undefined) break;
+          next.delete(oldest);
+        }
+        return next;
+      });
+    });
+
+    return () => {
+      controller.abort();
+      if (!settled) {
+        attemptedKeys.delete(preflightScopeKey);
+      }
+    };
+  }, [preflightScopeKey, preflightFetcher]);
   const activeBarScope = computation?.barResult
     ? `${computation.barResult.owner}\u0000${computation.barResult.key}`
     : '';

@@ -1,0 +1,354 @@
+// @vitest-environment jsdom
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { StrictMode, act } from 'react';
+import { createRoot } from 'react-dom/client';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type {
+  DaemonSessionPrInfo,
+  DaemonSessionSummary,
+} from '@qwen-code/sdk/daemon';
+import { I18nProvider } from '../../i18n';
+import { resetPrAttentionAckForTests } from '../../utils/prAttention';
+import { resetPrSuggestionDismissForTests } from './pr-suggestion-dismiss';
+import {
+  buildConflictPromptDetails,
+  buildWorkspaceConflictPreflightPath,
+  probePrConflictPreflight,
+  usePrSuggestions,
+  type PrConflictPreflightData,
+  type PrSuggestionOptions,
+} from './PrSuggestions';
+
+afterEach(() => {
+  resetPrAttentionAckForTests();
+  resetPrSuggestionDismissForTests();
+  vi.useRealTimers();
+});
+
+function makeConflictingSession(
+  observedAt: string,
+  overrides: Partial<DaemonSessionPrInfo> = {},
+): DaemonSessionSummary {
+  return {
+    sessionId: 'sess-conflict',
+    workspaceCwd: '/repo',
+    prs: [
+      {
+        number: 21894,
+        url: 'https://github.com/QwenLM/qwen-code/pull/21894',
+        state: 'open',
+        headRefName: 'feat/web-shell-unified-changes-panel',
+        baseRefName: 'main',
+        activity: {
+          observedAt,
+          commentsObservedAt: observedAt,
+          headSha: 'a'.repeat(40),
+          mergeable: 'conflicting',
+          mergeStateStatus: 'dirty',
+        },
+        ...overrides,
+      },
+    ],
+  };
+}
+
+describe('PrSuggestions conflict preflight & structured prompt wiring', () => {
+  it('builds safe workspace conflict-preflight route paths and fails open on probe errors or timeouts', async () => {
+    expect(
+      buildWorkspaceConflictPreflightPath('/repo/my app', {
+        sessionId: 'sess-1',
+        baseRef: 'main',
+      }),
+    ).toBe(
+      '/workspaces/%2Frepo%2Fmy%20app/git/conflict-preflight?sessionId=sess-1&baseRef=main',
+    );
+    expect(buildWorkspaceConflictPreflightPath('ws-1')).toBe(
+      '/workspaces/ws-1/git/conflict-preflight',
+    );
+
+    const request = {
+      workspaceCwd: '/repo',
+      sessionId: 'sess-1',
+      prNumber: 21894,
+      prUrl: 'https://github.com/QwenLM/qwen-code/pull/21894',
+      baseRef: 'main',
+    };
+
+    expect(
+      await probePrConflictPreflight(async () => {
+        throw new Error('network error');
+      }, request),
+    ).toBeNull();
+
+    vi.useFakeTimers();
+    const slowPromise = probePrConflictPreflight(
+      () => new Promise(() => {}),
+      request,
+      { timeoutMs: 200 },
+    );
+    vi.advanceTimersByTime(250);
+    expect(await slowPromise).toBeNull();
+  });
+
+  it('merges PR branch refs with preflight results including shallow_unrelated_histories', () => {
+    expect(
+      buildConflictPromptDetails(
+        { headRefName: 'feat/x', baseRefName: 'main' },
+        {
+          status: 'unavailable',
+          reason: 'shallow_unrelated_histories',
+          isShallow: true,
+          partialCloneFilter: 'blob:none',
+        },
+      ),
+    ).toEqual({
+      headRefName: 'feat/x',
+      baseRefName: 'main',
+      shallowUnrelatedHistories: true,
+      partialCloneFilter: 'blob:none',
+    });
+  });
+
+  it('injects branch refs, async preflighted conflict files, and --diff-filter=U guardrails into conflict prompts', async () => {
+    const now = Date.parse('2026-12-22T07:30:00Z');
+    vi.useFakeTimers();
+    vi.setSystemTime(now);
+    const observedAt = new Date(now).toISOString();
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    const fill = vi.fn(() => true);
+    const submit = vi.fn(() => true);
+    const preflightConflict = vi.fn(
+      async (): Promise<PrConflictPreflightData> => ({
+        status: 'conflicting',
+        baseRef: 'origin/main',
+        headRef: 'feat/web-shell-unified-changes-panel',
+        behindCount: 404,
+        isShallow: false,
+        conflictedFiles: [
+          'packages/web-shell/client/App.tsx',
+          'packages/web-shell/client/components/ArtifactPanel.tsx',
+        ],
+        totalConflictedFiles: 2,
+        truncated: false,
+      }),
+    );
+
+    function Probe({
+      language,
+      options,
+    }: {
+      language: 'en' | 'zh-CN';
+      options: PrSuggestionOptions;
+    }) {
+      const result = usePrSuggestions(
+        makeConflictingSession(observedAt),
+        language,
+        options,
+      );
+      return <I18nProvider language={language}>{result?.bar}</I18nProvider>;
+    }
+
+    try {
+      await act(async () => {
+        root.render(
+          <Probe
+            language="zh-CN"
+            options={{
+              watch: null,
+              fill,
+              submit,
+              clear: vi.fn(),
+              preflightConflict,
+            }}
+          />,
+        );
+        await Promise.resolve();
+      });
+
+      expect(preflightConflict).toHaveBeenCalledOnce();
+      expect(preflightConflict.mock.calls[0]?.[0]).toMatchObject({
+        workspaceCwd: '/repo',
+        sessionId: 'sess-conflict',
+        prNumber: 21894,
+        baseRef: 'main',
+        headRefName: 'feat/web-shell-unified-changes-panel',
+      });
+
+      const fixBtn = host.querySelector<HTMLButtonElement>(
+        '[data-web-shell-pr-suggestion-action="conflict"]',
+      )!;
+      expect(fixBtn).not.toBeNull();
+      act(() => fixBtn.click());
+
+      expect(fill).toHaveBeenCalledOnce();
+      const prompt = fill.mock.calls[0]![0];
+      expect(prompt).toContain('feat/web-shell-unified-changes-panel');
+      expect(prompt).toContain('main');
+      expect(prompt).toContain('404');
+      expect(prompt).toContain('packages/web-shell/client/App.tsx');
+      expect(prompt).toContain(
+        'packages/web-shell/client/components/ArtifactPanel.tsx',
+      );
+      expect(prompt).toContain('git diff --name-only --diff-filter=U');
+      expect(prompt).toContain('git status');
+      expect(prompt).toContain('mergeable');
+      expect(prompt).toContain('mergeStateStatus');
+    } finally {
+      act(() => root.unmount());
+      host.remove();
+    }
+  });
+
+  it('injects shallow-clone recovery guardrails when preflight reports shallow_unrelated_histories and stays fail-open when probe fails', async () => {
+    const now = Date.parse('2026-12-22T07:30:00Z');
+    vi.useFakeTimers();
+    vi.setSystemTime(now);
+    const observedAt = new Date(now).toISOString();
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    const fill = vi.fn(() => true);
+
+    function Probe({ options }: { options: PrSuggestionOptions }) {
+      const result = usePrSuggestions(
+        makeConflictingSession(observedAt),
+        'en',
+        options,
+      );
+      return <I18nProvider language="en">{result?.bar}</I18nProvider>;
+    }
+
+    try {
+      act(() => {
+        root.render(
+          <Probe
+            options={{
+              watch: null,
+              fill,
+              submit: vi.fn(() => true),
+              clear: vi.fn(),
+              conflictPreflight: {
+                status: 'unavailable',
+                reason: 'shallow_unrelated_histories',
+                isShallow: true,
+                partialCloneFilter: 'blob:none',
+              },
+            }}
+          />,
+        );
+      });
+
+      const fixBtn = host.querySelector<HTMLButtonElement>(
+        '[data-web-shell-pr-suggestion-action="conflict"]',
+      )!;
+      act(() => fixBtn.click());
+      const shallowPrompt = fill.mock.calls[0]![0];
+      expect(shallowPrompt).toContain('feat/web-shell-unified-changes-panel');
+      expect(shallowPrompt).toContain('main');
+      expect(shallowPrompt).toContain('blob:none');
+      expect(shallowPrompt).toContain('--no-filter --deepen=1000');
+      expect(shallowPrompt).toContain('git merge --allow-unrelated-histories');
+      expect(shallowPrompt).toContain('git diff --name-only --diff-filter=U');
+
+      // Fail-open when async probe rejects: bar still works with branch refs + guardrails.
+      fill.mockClear();
+      await act(async () => {
+        root.render(
+          <Probe
+            options={{
+              watch: null,
+              fill,
+              submit: vi.fn(() => true),
+              clear: vi.fn(),
+              preflightConflict: async () => {
+                throw new Error('offline');
+              },
+            }}
+          />,
+        );
+        await Promise.resolve();
+      });
+      act(() =>
+        host
+          .querySelector<HTMLButtonElement>(
+            '[data-web-shell-pr-suggestion-action="conflict"]',
+          )!
+          .click(),
+      );
+      const fallbackPrompt = fill.mock.calls[0]![0];
+      expect(fallbackPrompt).toContain('feat/web-shell-unified-changes-panel');
+      expect(fallbackPrompt).toContain('git diff --name-only --diff-filter=U');
+    } finally {
+      act(() => root.unmount());
+      host.remove();
+    }
+  });
+
+  it('recovers and completes async conflict preflight under React StrictMode double-mount', async () => {
+    const now = Date.parse('2026-12-22T07:30:00Z');
+    vi.useFakeTimers();
+    vi.setSystemTime(now);
+    const observedAt = new Date(now).toISOString();
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    const fill = vi.fn(() => true);
+    const preflightConflict = vi.fn(
+      async (): Promise<PrConflictPreflightData> => ({
+        status: 'conflicting',
+        baseRef: 'origin/main',
+        behindCount: 12,
+        isShallow: false,
+        conflictedFiles: ['src/strict-mode.ts'],
+        totalConflictedFiles: 1,
+        truncated: false,
+      }),
+    );
+
+    function Probe() {
+      const result = usePrSuggestions(
+        makeConflictingSession(observedAt),
+        'en',
+        {
+          watch: null,
+          fill,
+          submit: vi.fn(() => true),
+          clear: vi.fn(),
+          preflightConflict,
+        },
+      );
+      return <I18nProvider language="en">{result?.bar}</I18nProvider>;
+    }
+
+    try {
+      await act(async () => {
+        root.render(
+          <StrictMode>
+            <Probe />
+          </StrictMode>,
+        );
+        await Promise.resolve();
+      });
+
+      act(() =>
+        host
+          .querySelector<HTMLButtonElement>(
+            '[data-web-shell-pr-suggestion-action="conflict"]',
+          )!
+          .click(),
+      );
+      expect(fill).toHaveBeenCalledOnce();
+      expect(fill.mock.calls[0]![0]).toContain('src/strict-mode.ts');
+    } finally {
+      act(() => root.unmount());
+      host.remove();
+    }
+  });
+});

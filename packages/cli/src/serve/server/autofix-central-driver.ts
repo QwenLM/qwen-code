@@ -5,6 +5,7 @@
  */
 
 import { createHash } from 'node:crypto';
+import { buildPrConflictResolutionPrompt } from '@qwen-code/qwen-code-core/utils/pr-conflict-prompt.js';
 import type {
   WorkspaceRegistry,
   WorkspaceRuntime,
@@ -341,6 +342,27 @@ function hasActionableReviewDelta(
 export function formatAutofixCentralPrompt(event: AutofixCentralEvent): string {
   if (event.reason === 'audit_findings' && event.auditFindingsPrompt) {
     return event.auditFindingsPrompt;
+  }
+  if (event.reason === 'merge_conflict') {
+    const header = [
+      `[Daemon Central PR Watch] Actionable update detected for ${event.prKey} (${event.prUrl}).`,
+      `Reason: ${event.reason}`,
+      ...(event.headSha ? [`Head SHA: ${event.headSha}`] : []),
+      `Summary: ${event.summary}`,
+      '',
+      buildPrConflictResolutionPrompt(
+        {
+          number: event.prNumber,
+          url: event.prUrl,
+          headRefName: event.headRefName,
+          baseRefName: event.baseRefName,
+        },
+        'en',
+      ),
+      '',
+      'Run this as one bounded autofix round and report status. Do not create a recurring keepalive cron; the daemon central PR watch scheduler owns ongoing monitoring.',
+    ];
+    return header.join('\n');
   }
   const lines = [
     `[Daemon Central PR Watch] Actionable update detected for ${event.prKey} (${event.prUrl}).`,

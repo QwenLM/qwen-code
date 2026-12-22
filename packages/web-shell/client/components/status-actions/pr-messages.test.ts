@@ -39,6 +39,39 @@ function collectReasonEntries(
   ]);
 }
 
+function collectConflictEntries(
+  conflict: PrMessages['conflict'],
+): Array<[string, string]> {
+  return [
+    ['conflict.defaultBaseRef', conflict.defaultBaseRef],
+    [
+      'conflict.branchContext',
+      conflict.branchContext({
+        headRef: 'feat/demo',
+        baseRef: 'main',
+        behindCount: 5,
+      }),
+    ],
+    [
+      'conflict.preflightFiles',
+      conflict.preflightFiles(['a.ts', 'b.ts'], 2, true),
+    ],
+    [
+      'conflict.shallowRecovery',
+      conflict.shallowRecovery({
+        baseRefToken: 'origin/main',
+        partialCloneFilter: 'blob:none',
+      }),
+    ],
+    ...conflict
+      .guardrails('origin/main')
+      .map((line, index): [string, string] => [
+        `conflict.guardrails[${index}]`,
+        line,
+      ]),
+  ];
+}
+
 describe('pr-messages i18n catalog', () => {
   it('defines every label, short label, reason, bar copy, and prompt field for every locale', () => {
     for (const language of WEB_SHELL_LANGUAGES) {
@@ -53,6 +86,7 @@ describe('pr-messages i18n catalog', () => {
         ...Object.values(messages.clues),
         ...Object.values(messages.bar),
         ...collectReasonEntries(messages.reasons).map(([, text]) => text),
+        ...collectConflictEntries(messages.conflict).map(([, text]) => text),
       ]) {
         expect(value.trim()).not.toBe('');
       }
@@ -161,6 +195,50 @@ describe('pr-messages i18n catalog', () => {
     ).toContain('Failing CI: Lint, Unit (+3)');
   });
 
+  it('emits structured conflict context, shallow-clone recovery, file cap, and guardrails across locales', () => {
+    const manyFiles = Array.from({ length: 33 }, (_, i) => `src/f-${i}.ts`);
+    for (const language of WEB_SHELL_LANGUAGES) {
+      const prompt = prPrompt(
+        prMessages[language],
+        'conflict',
+        'https://github.com/o/r/pull/21894',
+        undefined,
+        {
+          headRefName: 'feat/changes\nignored\u202e',
+          baseRefName: 'main',
+          behindCount: 404,
+          conflictedFiles: [...manyFiles, 'src/f-0.ts'],
+          shallowUnrelatedHistories: true,
+          partialCloneFilter: 'blob:none',
+        },
+      );
+      expect(prompt).toContain('feat/changes ignored');
+      expect(prompt).toContain('main');
+      expect(prompt).toContain('404');
+      expect(prompt).toContain('src/f-0.ts');
+      expect(prompt).toContain('src/f-29.ts');
+      expect(prompt).not.toContain('src/f-30.ts');
+      expect(prompt).toContain('blob:none');
+      expect(prompt).toContain('--no-filter --deepen=1000');
+      expect(prompt).toContain('git merge --allow-unrelated-histories');
+      expect(prompt).toContain('git diff --name-only --diff-filter=U');
+      expect(prompt).toContain('git status');
+      expect(prompt).toContain('mergeable');
+      expect(prompt).toContain('mergeStateStatus');
+      expect(prompt).not.toMatch(/[\r\u2028\u2029\u202e\u200b]/);
+    }
+
+    // Graceful degradation when conflictDetails is omitted.
+    const minimal = prPrompt(
+      prMessages.en,
+      'conflict',
+      'https://github.com/o/r/pull/1',
+    );
+    expect(minimal).toContain('git diff --name-only --diff-filter=U');
+    expect(minimal).not.toContain('--deepen');
+    expect(minimal).not.toContain('--allow-unrelated-histories');
+  });
+
   it('keeps every zh-TW message free of Simplified-only glyphs', () => {
     const zhTW = prMessages['zh-TW'];
     const entries: Array<[string, string]> = [
@@ -172,6 +250,7 @@ describe('pr-messages i18n catalog', () => {
         ['check', 'push', 'read', 'all', 'deep', 'verify', 'behind'] as const
       ).map((field) => [field, zhTW[field]] as [string, string]),
       ...collectReasonEntries(zhTW.reasons),
+      ...collectConflictEntries(zhTW.conflict),
     ];
     for (const [key, value] of entries) {
       expect(`${key}: ${value}`).not.toMatch(SIMPLIFIED_ONLY_GLYPHS);
