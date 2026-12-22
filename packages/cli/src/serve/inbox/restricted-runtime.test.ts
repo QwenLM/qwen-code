@@ -5,9 +5,18 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { chmodSync, existsSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { Settings } from '@qwen-code/settings/config/settings.js';
 import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
 import { DEFAULT_INBOX_AGENT_SETTINGS } from '@qwen-code/settings/config/serve-inbox-agent-schema.js';
@@ -18,6 +27,7 @@ import {
 import { createInboxRestrictedAdmission } from './restricted-admission.js';
 import {
   createInboxRestrictedRuntime,
+  createRestrictedModelSettingsReader,
   resolveInboxRestrictedModel,
   resolveRestrictedCliBundle,
 } from './restricted-runtime.js';
@@ -360,6 +370,94 @@ describe('resolveInboxRestrictedModel', () => {
         { INBOX_KEY: 'sk-1' },
       ),
     ).toBeUndefined();
+    expect(
+      resolveInboxRestrictedModel(
+        { model: { name: 123 } } as unknown as Settings,
+        { INBOX_KEY: 'sk-1' },
+      ),
+    ).toBeUndefined();
+    expect(
+      resolveInboxRestrictedModel(
+        {
+          ...validUserSettings(),
+          modelProviders: {
+            openai: [
+              {
+                id: 'qwen-test',
+                baseUrl: 42,
+                envKey: 'INBOX_KEY',
+                generationConfig: { contextWindowSize: 32768 },
+              },
+            ],
+          },
+        } as unknown as Settings,
+        { INBOX_KEY: 'sk-1' },
+      ),
+    ).toBeUndefined();
+  });
+});
+
+describe('createRestrictedModelSettingsReader', () => {
+  it('resolves placeholders from the frozen environment and ignores live process env, home .env and workspace settings', () => {
+    const base = realpathSync(
+      mkdtempSync(join(tmpdir(), 'restricted-settings-')),
+    );
+    onTestFinished(() => rmSync(base, { recursive: true, force: true }));
+    const workspace = join(base, 'repo');
+    mkdirSync(join(workspace, '.qwen'), { recursive: true });
+    writeFileSync(
+      join(base, 'settings.json'),
+      JSON.stringify(
+        validUserSettings({
+          modelProviders: {
+            openai: [
+              {
+                id: 'qwen-test',
+                baseUrl: '$REVIEW_MODEL_URL',
+                envKey: 'INBOX_KEY',
+                generationConfig: { contextWindowSize: 32768 },
+              },
+            ],
+          },
+        }),
+      ),
+    );
+    writeFileSync(
+      join(base, '.env'),
+      'REVIEW_MODEL_URL=http://127.0.0.1:55555/v1\n',
+    );
+    writeFileSync(
+      join(workspace, '.qwen', 'settings.json'),
+      JSON.stringify(
+        validUserSettings({
+          model: { name: 'workspace-model' },
+          modelProviders: {
+            openai: [
+              {
+                id: 'workspace-model',
+                baseUrl: 'http://127.0.0.1:1/v1',
+                envKey: 'INBOX_KEY',
+                generationConfig: { contextWindowSize: 4096 },
+              },
+            ],
+          },
+        }),
+      ),
+    );
+    vi.stubEnv('REVIEW_MODEL_URL', 'http://127.0.0.1:66666/v1');
+    const frozenEnv = {
+      QWEN_HOME: base,
+      HOME: base,
+      INBOX_KEY: 'sk-1',
+      REVIEW_MODEL_URL: 'http://127.0.0.1:43210/v1',
+    };
+    const read = createRestrictedModelSettingsReader(workspace, frozenEnv);
+    expect(resolveInboxRestrictedModel(read(), frozenEnv)).toEqual({
+      model: 'qwen-test',
+      baseUrl: 'http://127.0.0.1:43210/v1',
+      apiKey: 'sk-1',
+      contextWindowSize: 32768,
+    });
   });
 });
 
@@ -529,6 +627,24 @@ describe('concurrency, idle reclamation, authorization revocation, and internal 
     expect(f.admission.supports(f.workspaceId, 'create_session')).toBe(true);
   });
 
+  it('keeps the last capacity slot usable for a reserved handshake and rejects the next request', async () => {
+    const f = await createRuntimeFixture({ maxConcurrentThreads: 1 });
+    const op = f.makeOp();
+    op.assertCurrent = vi.fn(() => {
+      expect(f.runtime.canCreate(f.workspaceId, { reserved: true })).toBe(true);
+      expect(
+        f.admission.supports(f.workspaceId, 'create_session', undefined, {
+          reserved: true,
+        }),
+      ).toBe(true);
+    });
+    await f.admission.admit(op);
+    expect(op.assertCurrent).toHaveBeenCalledTimes(3);
+    expect(f.runtime.activeCount()).toBe(1);
+    expect(f.admission.supports(f.workspaceId, 'create_session')).toBe(false);
+    await expect(f.admission.admit(f.makeOp())).rejects.toThrow();
+  });
+
   it('reclaims idle workers while preserving transcript and receipt, and spares busy workers', async () => {
     vi.useFakeTimers();
     const f = await createRuntimeFixture({ idleTimeoutMs: 1000 });
@@ -565,6 +681,7 @@ describe('concurrency, idle reclamation, authorization revocation, and internal 
     'untrust',
     'generation_closed',
     'model_changed',
+    'invalid_model_config',
     'daemon_stop',
   ] as const)(
     'gracefully closes live private workers on %s',
@@ -610,6 +727,14 @@ describe('concurrency, idle reclamation, authorization revocation, and internal 
       } else if (trigger === 'model_changed') {
         f.setEnv({ INBOX_KEY: 'sk-rotated' });
         await f.runtime.reconcileAuthorization();
+      } else if (trigger === 'invalid_model_config') {
+        f.setUserSettings({
+          ...validUserSettings(),
+          model: { name: 123 } as unknown as Settings['model'],
+        });
+        await expect(
+          f.runtime.reconcileAuthorization(),
+        ).resolves.toBeUndefined();
       } else {
         await f.runtime.closeAll();
       }

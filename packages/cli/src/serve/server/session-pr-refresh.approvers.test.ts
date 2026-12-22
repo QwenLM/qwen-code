@@ -52,7 +52,9 @@ const WATCH_IDENTITY: PrWatchIdentity = {
 const tempDirs: string[] = [];
 
 async function makeTempDir(prefix: string): Promise<string> {
-  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), prefix));
+  const dir = await fsp.realpath(
+    await fsp.mkdtemp(path.join(os.tmpdir(), prefix)),
+  );
   tempDirs.push(dir);
   return dir;
 }

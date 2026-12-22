@@ -7,7 +7,7 @@
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
-import { writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import express from 'express';
 import request from 'supertest';
@@ -236,6 +236,31 @@ describe('restart reconciliation and default daemon-agent integration', () => {
     });
     await expect(c.execution.reconcile(c.caseId)).rejects.toThrow();
     expect(c.store.get(c.caseId).case.state).toBe('awaiting_user');
+
+    const d = await createReconcileFixture();
+    await d.f.admission.admit({
+      workspaceId: d.f.workspaceId,
+      key: d.reserved.key,
+      runtime: d.f.rt,
+      cwd: d.f.ws,
+      sessionScope: 'thread',
+      action: 'create_session',
+      sessionId: d.sessionId,
+      caseId: d.caseId,
+      decisionId: d.ready.decision!.id,
+      head: 'a'.repeat(40),
+      prNumber: 7,
+      assertCurrent: () => {},
+    });
+    await d.f.runtime.closeAll();
+    await mkdir(join(d.f.chatsDir, 'archive'), { recursive: true });
+    await writeFile(
+      join(d.f.chatsDir, 'archive', `${d.sessionId}.jsonl`),
+      await readFile(join(d.f.chatsDir, `${d.sessionId}.jsonl`), 'utf8'),
+    );
+    await expect(d.execution.reconcile(d.caseId)).rejects.toThrow();
+    expect(d.store.get(d.caseId).case.state).toBe('awaiting_user');
+    expect(d.store.get(d.caseId).case.sessionId).toBeUndefined();
   });
 
   it('wires production default create_session through daemon-agent, keeps manual/autopilot APIs intact, and does not recreate after pause & restart', async () => {
@@ -278,18 +303,20 @@ describe('restart reconciliation and default daemon-agent integration', () => {
       join(f.base, 'gh'),
       `#!/bin/sh
 [ "$1 $2 $3 $4" = "api graphql --hostname github.com" ] || exit 1
-/bin/cat "${join(f.ws, 'response.json')}"
+case " $* " in
+  *" number=8 "*) /bin/cat "${join(f.ws, 'response-8.json')}" ;;
+  *) /bin/cat "${join(f.ws, 'response.json')}" ;;
+esac
 `,
       { mode: 0o700 },
     );
-    await writeFile(
-      join(f.ws, 'response.json'),
+    const prResponse = (n: number) =>
       JSON.stringify({
         data: {
           repository: {
             pullRequest: {
-              url: gh(7),
-              number: 7,
+              url: gh(n),
+              number: n,
               state: 'OPEN',
               isDraft: false,
               headRefOid: head,
@@ -328,8 +355,9 @@ describe('restart reconciliation and default daemon-agent integration', () => {
             },
           },
         },
-      }),
-    );
+      });
+    await writeFile(join(f.ws, 'response.json'), prResponse(7));
+    await writeFile(join(f.ws, 'response-8.json'), prResponse(8));
 
     const userSettings = validUserSettings();
     const modelConfig = () => ({
@@ -472,6 +500,7 @@ describe('restart reconciliation and default daemon-agent integration', () => {
         requestedSessionIdAdmission: f.ids,
         userSettings: () => userSettings,
         restrictedRuntimeOptions: {
+          maxConcurrentThreads: 1,
           findCliEntryPath: () => f.bundle,
           isAotMode: () => false,
           connect: connectSpy,
@@ -543,6 +572,35 @@ describe('restart reconciliation and default daemon-agent integration', () => {
     );
     expect(secondPrompt).toContain('"action":"defer"');
     expect(secondPrompt).toContain('"action":"escalate_human"');
+
+    const devSession8 = randomUUID();
+    const binding8: SessionPrInfo = {
+      ...binding,
+      number: 8,
+      url: gh(8),
+      activity: { ...binding.activity!, mergeable: 'conflicting' },
+    };
+    f.sessions.push(
+      mkSum({ sessionId: devSession8, workspaceCwd: f.ws, prs: [binding8] }),
+    );
+    await f.writeRec(devSession8);
+    inbox.observePrs(f.rt, devSession8, [binding8]);
+    await vi.advanceTimersByTimeAsync(12000);
+    await vi.waitFor(
+      async () => {
+        const res = await first.api
+          .get('/daemon/inbox/agent/cases')
+          .set(auth)
+          .expect(200);
+        const item = res.body.items.find((c: { title?: string }) =>
+          String(c.title).includes('#8'),
+        );
+        expect(item?.decision?.action).toBe('escalate_human');
+      },
+      { timeout: 5000 },
+    );
+    expect(connectSpy).toHaveBeenCalledTimes(1);
+    expect(promptsSeen.at(-1)).not.toContain('"action":"create_session"');
 
     const currentSettings = await first.api
       .get('/daemon/inbox/agent/settings')

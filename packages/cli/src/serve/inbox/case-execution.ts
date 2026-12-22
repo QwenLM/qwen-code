@@ -80,6 +80,7 @@ export interface InboxExecutionDeps
       workspaceId: string,
       action: Operation['action'],
       sessionId?: string,
+      options?: { reserved?: boolean },
     ): boolean;
     admit(operation: Operation): Promise<Proof>;
     lookup(workspaceId: string, key: string): Promise<Proof | undefined>;
@@ -396,7 +397,9 @@ export function createInboxCaseExecution(deps: InboxExecutionDeps) {
         );
         check(
           result.actionable &&
-            restricted?.supports(workspaceId, action, target) === true &&
+            restricted?.supports(workspaceId, action, target, {
+              reserved: key !== undefined,
+            }) === true &&
             typeof restricted.lookup === 'function',
         );
         if (action === 'dispatch_playbook')

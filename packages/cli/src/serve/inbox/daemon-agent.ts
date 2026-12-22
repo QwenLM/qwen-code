@@ -130,6 +130,11 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
       );
   const models = () => inboxRoutes(deps.config());
   let restrictedRuntime: InboxRestrictedRuntime | undefined;
+  const reconcileRestrictedAuthorization = () => {
+    const runtime = restrictedRuntime;
+    if (!runtime) return;
+    void runtime.reconcileAuthorization().catch(() => undefined);
+  };
   const service = createInboxAgentSettingsService(() => {
     const routes = models();
     const active = workspaces();
@@ -155,7 +160,7 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
       current: service.current,
       update(input) {
         const view = service.update(input);
-        void restrictedRuntime?.reconcileAuthorization();
+        reconcileRestrictedAuthorization();
         if (runner) wake();
         return view;
       },
@@ -312,7 +317,8 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
   let pending: Promise<void> | undefined;
   let dirty = false;
   async function reconcile() {
-    await restrictedRuntime?.reconcileAuthorization();
+    const authorization = restrictedRuntime?.reconcileAuthorization();
+    if (authorization) await authorization.catch(() => undefined);
     const { mode, revision } = execution.settings();
     if (mode === 'off' || closing()) return;
     const cases = new Map(
@@ -401,13 +407,13 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
         const settings = execution.settings();
         if (settings.revision !== evidenceRevision || settings.mode === 'off') {
           invalidate?.();
-          void restrictedRuntime?.reconcileAuthorization();
+          reconcileRestrictedAuthorization();
         }
         evidenceRevision = settings.revision;
         return settings;
       } catch (error) {
         invalidate?.();
-        void restrictedRuntime?.reconcileAuthorization();
+        reconcileRestrictedAuthorization();
         throw error;
       }
     },
