@@ -264,7 +264,7 @@ public class ManagedSessionStoreController {
         if (grant == null) {
             return null;
         }
-        WriterGrant advertised = grant.withEphemeralTextDeltas().withRecoveryImages();
+        WriterGrant advertised = grant.withEphemeralTextDeltas().withRecoveryImages().withCommitBatches();
         advertised = resourceObjects != null && resourceObjects.isEnabled()
                 ? advertised.withSessionResourceObjects()
                 : advertised;
@@ -350,6 +350,35 @@ public class ManagedSessionStoreController {
                         writerToken, request, authority));
                 span.setAttribute("managed_agent.journal_revision", receipt.journalRevision());
                 return receipt;
+            } catch (RuntimeException error) {
+                span.recordSafeError(error);
+                throw error;
+            }
+        }
+    }
+
+    @PostMapping("/transactions:commit-batch")
+    public List<CommitReceipt> commitBatch(TenantContext tenant,
+            @PathVariable String sessionId,
+            @RequestHeader(ManagedSessionStoreModels.WRITER_TOKEN_HEADER)
+                    String writerToken,
+            @Valid @RequestBody ManagedSessionStoreModels.CommitBatchRequest request,
+            @RequestHeader HttpHeaders headers) {
+        if (lifecycleAuthority(headers) != null) {
+            throw new ManagedAgentException(400, ManagedSessionStoreModels.ERROR_INVALID_REQUEST,
+                    "A commit batch carries no lifecycle authority.");
+        }
+        TraceContext inboundParent = tracer.currentContext().isEmpty()
+                ? tracer.extract(headers::getFirst) : null;
+        try (var span = tracer.spanBuilder("managed_agent.session_store.commit")
+                .parent(inboundParent)
+                .attribute("managed_agent.tenant_id", tenant.tenantId())
+                .attribute("session.id", sessionId)
+                .attribute("managed_agent.commit_batch_size", request.transactions().size())
+                .start()) {
+            try {
+                return retryDeadlock(() -> store.commitBatch(tenant.tenantId(), sessionId,
+                        writerToken, request.transactions()));
             } catch (RuntimeException error) {
                 span.recordSafeError(error);
                 throw error;

@@ -5,6 +5,7 @@
  */
 
 import { createHash } from 'node:crypto';
+import http from 'node:http';
 import {
   lstat,
   mkdir,
@@ -17,7 +18,10 @@ import {
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { installManagedLocalRuntime } from './managed-local-download.js';
+import {
+  installManagedLocalRuntime,
+  ManagedLocalDownloadError,
+} from './managed-local-download.js';
 
 vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   writeStderrLine: vi.fn(),
@@ -65,6 +69,8 @@ describe('Managed server first-use download', () => {
     ).toEqual({
       schemaVersion: 1,
       cliVersion: version,
+      runtimeVersion: version,
+      protocolVersion: 1,
       target,
       javaMajor: 21,
       javaSource: 'system',
@@ -124,7 +130,7 @@ describe('Managed server first-use download', () => {
       { recursive: true },
     );
     fetchMock.mockRejectedValue(new Error('connection interrupted'));
-    await expect(install()).rejects.toThrow(`CLI ${version}, ${target}`);
+    await expect(install()).rejects.toThrow(`v${version} (${target})`);
     expect(await readdir(path.dirname(directory))).toEqual([]);
     fetchMock.mockImplementation(async (url) => response(String(url)));
     await install();
@@ -201,35 +207,62 @@ describe('Managed server first-use download', () => {
     expect(await readdir(path.dirname(directory))).toEqual([]);
   });
 
-  it('reports unpublished release artifacts clearly when OSS returns 403 and GitHub returns 404', async () => {
+  it('reports unpublished release artifacts clearly without source-checkout prompts by default', async () => {
     fetchMock.mockImplementation(async (url) =>
       String(url).includes('aliyuncs.com')
         ? new Response('', { status: 403 })
         : new Response('', { status: 404 }),
     );
-    await expect(install()).rejects.toThrow(
-      /not published yet.*HTTP 403.*HTTP 404.*Retry shortly or upgrade to a newer CLI release\. You can also set QWEN_MANAGED_LOCAL_RUNTIME_DIR to a locally packaged runtime directory, or run `npm run dev:managed-local` from a source checkout\.$/,
+    const err = await install().catch((error: unknown) => error);
+    expect(err).toBeInstanceOf(ManagedLocalDownloadError);
+    const downloadErr = err as ManagedLocalDownloadError;
+    expect(downloadErr.category).toBe('unpublished');
+    expect(downloadErr.message).toMatch(
+      /not published yet.*HTTP 403.*HTTP 404.*Wait a few minutes and retry, upgrade to a newer Qwen Code release, or downgrade to the previous CLI version/u,
     );
+    expect(downloadErr.message).not.toContain('QWEN_MANAGED_LOCAL_RUNTIME_DIR');
+    expect(downloadErr.message).not.toContain('dev:managed-local');
+  });
+
+  it('appends source-checkout guidance only when devMode is enabled', async () => {
+    fetchMock.mockRejectedValue(new TypeError('fetch failed'));
+    const err = await installManagedLocalRuntime(version, target, directory, {
+      devMode: true,
+    }).catch((error: unknown) => error);
+    expect(err).toBeInstanceOf(ManagedLocalDownloadError);
+    expect((err as Error).message).toContain('npm run dev:managed-local');
+    expect((err as Error).message).toContain('QWEN_MANAGED_LOCAL_RUNTIME_DIR');
   });
 
   it('does not claim a release is unpublished when both mirrors return HTTP 403', async () => {
     fetchMock.mockResolvedValue(new Response('', { status: 403 }));
     const err = await install().catch((error: unknown) => error);
-    expect(err).toBeInstanceOf(Error);
-    const message = (err as Error).message;
-    expect(message).toContain(
-      `Could not install Managed runtime for CLI ${version}, ${target}`,
+    expect(err).toBeInstanceOf(ManagedLocalDownloadError);
+    const downloadErr = err as ManagedLocalDownloadError;
+    expect(downloadErr.category).toBe('network');
+    expect(downloadErr.message).toContain(
+      `Could not install Managed runtime v${version} (${target})`,
     );
-    expect(message).not.toContain('not published yet');
-    expect(message).toMatch(/HTTP 403.*proxy\/firewall|rate limit/i);
-    expect(message).toContain('Check your network/proxy settings');
+    expect(downloadErr.message).not.toContain('not published yet');
+    expect(downloadErr.message).toMatch(
+      /HTTP 403.*proxy\/firewall|rate limit/i,
+    );
+    expect(downloadErr.message).toContain('Check your network/proxy settings');
+    expect(downloadErr.message).not.toContain('QWEN_MANAGED_LOCAL_RUNTIME_DIR');
+    expect(downloadErr.message).not.toContain('dev:managed-local');
   });
 
-  it('distinguishes network failures from unpublished releases and provides offline/dev guidance', async () => {
+  it('distinguishes network failures from unpublished releases with end-user guidance', async () => {
     fetchMock.mockRejectedValue(new TypeError('fetch failed'));
-    await expect(install()).rejects.toThrow(
-      /due to a network or mirror error.*Check your network\/proxy.*QWEN_MANAGED_LOCAL_RUNTIME_DIR.*npm run dev:managed-local/,
+    const err = await install().catch((error: unknown) => error);
+    expect(err).toBeInstanceOf(ManagedLocalDownloadError);
+    const downloadErr = err as ManagedLocalDownloadError;
+    expect(downloadErr.category).toBe('network');
+    expect(downloadErr.message).toMatch(
+      /due to a network or mirror error.*Check your internet connection, proxy\/firewall settings/u,
     );
+    expect(downloadErr.message).not.toContain('QWEN_MANAGED_LOCAL_RUNTIME_DIR');
+    expect(downloadErr.message).not.toContain('dev:managed-local');
   });
 
   it('reports mixed 404 and network errors without misclassifying either', async () => {
@@ -239,9 +272,14 @@ describe('Managed server first-use download', () => {
       }
       throw new TypeError('connect ECONNREFUSED');
     });
-    await expect(install()).rejects.toThrow(
-      /not found on one mirror and another failed with a network error.*upgrade to a newer CLI release if v0\.25\.4-preview\.1 has no published Managed runtime artifacts\. You can also set QWEN_MANAGED_LOCAL_RUNTIME_DIR to a locally packaged runtime directory, or run `npm run dev:managed-local` from a source checkout\.$/,
+    const err = await install().catch((error: unknown) => error);
+    expect(err).toBeInstanceOf(ManagedLocalDownloadError);
+    const downloadErr = err as ManagedLocalDownloadError;
+    expect(downloadErr.category).toBe('mixed-not-found-network');
+    expect(downloadErr.message).toMatch(
+      /not found on one mirror while another mirror failed with a network error.*upgrade\/downgrade Qwen Code if v0\.25\.4-preview\.1 has no published Managed runtime artifacts\.$/u,
     );
+    expect(downloadErr.message).not.toContain('QWEN_MANAGED_LOCAL_RUNTIME_DIR');
   });
 
   it('reports mixed OSS 403 and GitHub network errors without claiming 403 means not found', async () => {
@@ -252,11 +290,13 @@ describe('Managed server first-use download', () => {
       throw new TypeError('connect ECONNREFUSED');
     });
     const err = await install().catch((error: unknown) => error);
-    expect(err).toBeInstanceOf(Error);
-    const message = (err as Error).message;
-    expect(message).not.toContain('not found on one mirror');
-    expect(message).toContain('HTTP 403');
-    expect(message).toContain('Check your network/proxy settings');
+    expect(err).toBeInstanceOf(ManagedLocalDownloadError);
+    const downloadErr = err as ManagedLocalDownloadError;
+    expect(downloadErr.category).toBe('network');
+    expect(downloadErr.message).not.toContain('not found on one mirror');
+    expect(downloadErr.message).toContain('HTTP 403');
+    expect(downloadErr.message).toContain('Check your network/proxy settings');
+    expect(downloadErr.message).not.toContain('QWEN_MANAGED_LOCAL_RUNTIME_DIR');
   });
 
   it('reports local filesystem write failures as local errors rather than network errors', async () => {
@@ -275,14 +315,18 @@ describe('Managed server first-use download', () => {
       return response(String(url));
     });
     const err = await install().catch((error: unknown) => error);
-    expect(err).toBeInstanceOf(Error);
-    const message = (err as Error).message;
-    expect(message).toContain(
-      `Could not install Managed runtime for CLI ${version}, ${target}`,
+    expect(err).toBeInstanceOf(ManagedLocalDownloadError);
+    const downloadErr = err as ManagedLocalDownloadError;
+    expect(downloadErr.category).toBe('filesystem');
+    expect(downloadErr.message).toContain(
+      `Could not install Managed runtime v${version} (${target})`,
     );
-    expect(message).toContain('local filesystem error');
-    expect(message).toContain('free disk space and directory permissions');
-    expect(message).not.toContain('network or mirror error');
+    expect(downloadErr.message).toContain('local filesystem error');
+    expect(downloadErr.message).toContain(
+      'free disk space and directory permissions',
+    );
+    expect(downloadErr.message).not.toContain('network or mirror error');
+    expect(downloadErr.message).not.toContain('QWEN_MANAGED_LOCAL_RUNTIME_DIR');
   });
 
   it('classifies checksum verification errors distinctly from unpublished or network errors', async () => {
@@ -291,9 +335,76 @@ describe('Managed server first-use download', () => {
         ? new Response(`${'0'.repeat(64)}  ${name}\n`)
         : response(String(url)),
     );
-    await expect(install()).rejects.toThrow(
-      /downloaded artifacts failed verification.*Server checksum mismatch.*Retry later or upgrade to a newer CLI release\. You can also set QWEN_MANAGED_LOCAL_RUNTIME_DIR to a locally verified runtime directory, or run `npm run dev:managed-local` from a source checkout\.$/,
+    const err = await install().catch((error: unknown) => error);
+    expect(err).toBeInstanceOf(ManagedLocalDownloadError);
+    const downloadErr = err as ManagedLocalDownloadError;
+    expect(downloadErr.category).toBe('verification');
+    expect(downloadErr.message).toMatch(
+      /downloaded artifacts failed integrity verification.*Server checksum mismatch.*No partial runtime was installed/u,
     );
+    expect(downloadErr.message).not.toContain('QWEN_MANAGED_LOCAL_RUNTIME_DIR');
+    expect(downloadErr.message).not.toContain('dev:managed-local');
+  });
+
+  it('uses pinned expectedServerSha256 as trust root without fetching remote .sha256 and rejects tampered JARs', async () => {
+    await installManagedLocalRuntime(version, target, directory, {
+      cliVersion: '0.26.0',
+      protocolVersion: 2,
+      expectedServerSha256: digest,
+    });
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+      `https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/releases/qwen-code/v${version}/${name}`,
+    ]);
+    expect(fetchMock.mock.calls[0]?.[1]?.headers).toEqual({
+      'User-Agent': 'qwen-code/0.26.0',
+    });
+    expect(
+      JSON.parse(await readFile(path.join(directory, 'manifest.json'), 'utf8')),
+    ).toEqual({
+      schemaVersion: 1,
+      cliVersion: version,
+      runtimeVersion: version,
+      protocolVersion: 2,
+      target,
+      javaMajor: 21,
+      javaSource: 'system',
+      serverSha256: digest,
+    });
+
+    const tamperedDir = path.join(root, 'tampered', target);
+    const tamperedJar = Buffer.concat([
+      Buffer.from('504b0304', 'hex'),
+      Buffer.from('tampered bytes'),
+    ]);
+    fetchMock.mockReset();
+    fetchMock.mockImplementation(async () => new Response(tamperedJar));
+    const err = await installManagedLocalRuntime(version, target, tamperedDir, {
+      cliVersion: '0.26.0',
+      expectedServerSha256: digest,
+    }).catch((error: unknown) => error);
+    expect(err).toBeInstanceOf(ManagedLocalDownloadError);
+    const downloadErr = err as ManagedLocalDownloadError;
+    expect(downloadErr.category).toBe('verification');
+    expect(downloadErr.message).toContain(
+      `v${version} (required by CLI v0.26.0, ${target})`,
+    );
+    expect(downloadErr.message).toContain('Pinned server checksum mismatch');
+    expect(await readdir(path.dirname(tamperedDir))).toEqual([]);
+  });
+
+  it('refuses invalid expectedServerSha256 or protocolVersion before touching filesystem or network', async () => {
+    await expect(
+      installManagedLocalRuntime(version, target, directory, {
+        expectedServerSha256: 'not-a-sha256',
+      }),
+    ).rejects.toThrow(/64-character lowercase hex SHA-256/u);
+    await expect(
+      installManagedLocalRuntime(version, target, directory, {
+        protocolVersion: 0,
+      }),
+    ).rejects.toThrow(/positive integer protocolVersion/u);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(await readdir(root)).toEqual([]);
   });
 
   it.each(['../escape', 'latest', 'v0.25.3', '0.25.3/escape'])(
@@ -306,4 +417,103 @@ describe('Managed server first-use download', () => {
       expect(await readdir(root)).toEqual([]);
     },
   );
+
+  it('classifies mid-body HTTP disconnects as network errors (both unpinned and pinned) and tries the second mirror', async () => {
+    const partialBody = Buffer.concat([
+      Buffer.from('504b0304', 'hex'),
+      Buffer.alloc(10 * 1024, 0x41),
+    ]);
+    const truncatingServer = http.createServer((req, res) => {
+      if (req.url?.endsWith('.sha256')) {
+        res.writeHead(200, { 'Content-Type': 'text/plain' });
+        res.end(`${digest}  ${name}\n`);
+        return;
+      }
+      res.writeHead(200, {
+        'Content-Type': 'application/java-archive',
+        'Content-Length': String(100 * 1024),
+      });
+      res.write(partialBody, () => {
+        req.socket.destroy();
+      });
+    });
+    await new Promise<void>((resolve) =>
+      truncatingServer.listen(0, '127.0.0.1', resolve),
+    );
+    const addr = truncatingServer.address();
+    if (!addr || typeof addr === 'string') {
+      truncatingServer.close();
+      throw new Error('Failed to bind local HTTP server');
+    }
+    const baseUrl = `http://127.0.0.1:${addr.port}`;
+    const realFetch = globalThis.fetch;
+    // Use real Node fetch against the local truncating HTTP server.
+    vi.unstubAllGlobals();
+    const nativeFetch = globalThis.fetch;
+    try {
+      // 1. First mirror disconnects mid-body, second mirror succeeds (unpinned).
+      const requestedHosts: string[] = [];
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+          const url = String(input);
+          const host = new URL(url).hostname;
+          requestedHosts.push(
+            `${host}:${url.endsWith('.sha256') ? 'sha' : 'jar'}`,
+          );
+          if (host === 'qwen-code-assets.oss-cn-hangzhou.aliyuncs.com') {
+            return nativeFetch(`${baseUrl}/${path.basename(url)}`, init);
+          }
+          return response(url);
+        }),
+      );
+      await install();
+      expect(requestedHosts).toEqual([
+        'qwen-code-assets.oss-cn-hangzhou.aliyuncs.com:sha',
+        'qwen-code-assets.oss-cn-hangzhou.aliyuncs.com:jar',
+        'github.com:sha',
+        'github.com:jar',
+      ]);
+      expect(await readFile(path.join(directory, 'server.jar'))).toEqual(jar);
+
+      // 2. Both mirrors disconnect mid-body (both unpinned and pinned) -> network, not filesystem.
+      for (const pinned of [false, true]) {
+        const bothBrokenDir = path.join(
+          root,
+          pinned ? 'both-broken-pinned' : 'both-broken-unpinned',
+          target,
+        );
+        const hostsTried: string[] = [];
+        vi.stubGlobal(
+          'fetch',
+          vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+            const url = String(input);
+            hostsTried.push(new URL(url).hostname);
+            return nativeFetch(`${baseUrl}/${path.basename(url)}`, init);
+          }),
+        );
+        const err = await installManagedLocalRuntime(
+          version,
+          target,
+          bothBrokenDir,
+          pinned ? { expectedServerSha256: digest } : undefined,
+        ).catch((error: unknown) => error);
+        expect(err).toBeInstanceOf(ManagedLocalDownloadError);
+        const downloadErr = err as ManagedLocalDownloadError;
+        expect(downloadErr.category).toBe('network');
+        expect(downloadErr.message).not.toContain('local filesystem error');
+        expect(new Set(hostsTried)).toEqual(
+          new Set([
+            'qwen-code-assets.oss-cn-hangzhou.aliyuncs.com',
+            'github.com',
+          ]),
+        );
+      }
+    } finally {
+      vi.stubGlobal('fetch', realFetch);
+      await new Promise<void>((resolve) =>
+        truncatingServer.close(() => resolve()),
+      );
+    }
+  });
 });

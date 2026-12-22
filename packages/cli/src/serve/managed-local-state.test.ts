@@ -269,6 +269,7 @@ describe.skipIf(process.platform === 'win32')(
         username: 'qwen',
         password: 'pw',
         displayTarget: 'mysql://127.0.0.1:3306/qwen_a',
+        passwordSourceConfigured: true,
       };
       const mysqlB = {
         engine: 'mysql' as const,
@@ -276,6 +277,7 @@ describe.skipIf(process.platform === 'win32')(
         username: 'qwen',
         password: 'pw',
         displayTarget: 'mysql://127.0.0.1:3306/qwen_b',
+        passwordSourceConfigured: true,
       };
 
       const opened = await openManagedLocalState(mysqlDir, {
@@ -357,6 +359,7 @@ describe.skipIf(process.platform === 'win32')(
         username: 'qwen',
         password: 'pw',
         displayTarget: 'mysql://127.0.0.1:3306/qwen_a',
+        passwordSourceConfigured: true,
       };
       await expect(
         openManagedLocalState(corruptDir, { cliVersion: '0.31.0' }),
