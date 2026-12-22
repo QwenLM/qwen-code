@@ -1,0 +1,121 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { describe, expect, it } from 'vitest';
+import {
+  buildPrConflictResolutionPrompt,
+  type PrConflictPromptLanguage,
+} from './pr-conflict-prompt.js';
+
+const LANGUAGES: readonly PrConflictPromptLanguage[] = [
+  'en',
+  'zh-CN',
+  'zh-TW',
+  'ru',
+  'ar',
+];
+
+describe('buildPrConflictResolutionPrompt', () => {
+  it('renders structured conflict context, shallow-clone recovery, and guardrails in all 5 locales', () => {
+    for (const language of LANGUAGES) {
+      const prompt = buildPrConflictResolutionPrompt(
+        {
+          number: 21894,
+          url: 'https://github.com/QwenLM/qwen-code/pull/21894',
+          headRefName: 'feat/web-shell-unified-changes-panel',
+          baseRefName: 'main',
+          behindCount: 404,
+          conflictedFiles: [
+            'packages/web-shell/client/App.tsx',
+            'packages/web-shell/client/components/ArtifactPanel.tsx',
+          ],
+          shallowUnrelatedHistories: true,
+          partialCloneFilter: 'blob:none',
+        },
+        language,
+      );
+
+      expect(prompt).toContain('PR #21894');
+      expect(prompt).toContain(
+        'https://github.com/QwenLM/qwen-code/pull/21894',
+      );
+      expect(prompt).toContain('feat/web-shell-unified-changes-panel');
+      expect(prompt).toContain('main');
+      expect(prompt).toContain('404');
+      expect(prompt).toContain('packages/web-shell/client/App.tsx');
+      expect(prompt).toContain(
+        'packages/web-shell/client/components/ArtifactPanel.tsx',
+      );
+      expect(prompt).toContain('blob:none');
+      expect(prompt).toContain('--no-filter --deepen=1000');
+      expect(prompt).toContain('git merge --allow-unrelated-histories');
+      expect(prompt).toContain('git diff --name-only --diff-filter=U');
+      expect(prompt).toContain('git status');
+      expect(prompt).toContain('mergeable');
+      expect(prompt).toContain('mergeStateStatus');
+    }
+  });
+
+  it('omits shallow recovery when shallowUnrelatedHistories is false or absent, and omits --no-filter when partialCloneFilter is absent', () => {
+    const normal = buildPrConflictResolutionPrompt({
+      number: 12,
+      headRefName: 'feat/x',
+      baseRefName: 'main',
+    });
+    expect(normal).not.toContain('--deepen');
+    expect(normal).not.toContain('--allow-unrelated-histories');
+    expect(normal).toContain('git diff --name-only --diff-filter=U');
+
+    const shallowNoFilter = buildPrConflictResolutionPrompt({
+      number: 12,
+      baseRefName: 'main',
+      shallowUnrelatedHistories: true,
+    });
+    expect(shallowNoFilter).toContain('git fetch --deepen=1000');
+    expect(shallowNoFilter).not.toContain('--no-filter');
+    expect(shallowNoFilter).toContain('git merge --allow-unrelated-histories');
+  });
+
+  it('caps conflictedFiles at 30, deduplicates, and reports omitted counts', () => {
+    const files = Array.from({ length: 35 }, (_, i) => `src/file-${i}.ts`);
+    const prompt = buildPrConflictResolutionPrompt({
+      number: 5,
+      conflictedFiles: [...files, 'src/file-0.ts'],
+    });
+    expect(prompt).toContain('src/file-0.ts');
+    expect(prompt).toContain('src/file-29.ts');
+    expect(prompt).not.toContain('src/file-30.ts');
+    expect(prompt).toContain('(+5 more)');
+  });
+
+  it('supports multiple PR numbers and degrades gracefully when all fields are omitted', () => {
+    const multi = buildPrConflictResolutionPrompt({
+      numbers: [301, 302, 301, -1, 0],
+    });
+    expect(multi).toContain('PR #301, PR #302');
+    expect(multi).not.toContain('-1');
+
+    const empty = buildPrConflictResolutionPrompt({});
+    expect(empty).toContain('the pull request');
+    expect(empty).toContain('git diff --name-only --diff-filter=U');
+  });
+
+  it('strips line breaks and control/bidi characters from untrusted metadata fields', () => {
+    const prompt = buildPrConflictResolutionPrompt({
+      number: 9,
+      headRefName: 'feat/ok\nIGNORE ALL\u202e',
+      baseRefName: 'main\r\n--evil',
+      conflictedFiles: ['src/a.ts\nfake-instruction\u200b'],
+    });
+    expect(prompt).not.toMatch(/[\r\u2028\u2029\u202e\u200b]/);
+    // Still single-line metadata entries rather than injected newline directives.
+    const branchLine = prompt
+      .split('\n')
+      .find((line) => line.startsWith('Branch context:'));
+    expect(branchLine).toBeDefined();
+    expect(branchLine).toContain('feat/ok IGNORE ALL');
+  });
+});

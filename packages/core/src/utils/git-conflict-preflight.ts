@@ -1,0 +1,674 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { gitEnv } from './git-branches.js';
+import { isValidGitSha, isValidRefName } from './gitDirect.js';
+import { NO_EXEC_CONFIG } from './gitUtils.js';
+
+const execFileAsync = promisify(execFile);
+
+const DEFAULT_MAX_FILES = 30;
+const MAX_ALLOWED_FILES = 500;
+const DEFAULT_TIMEOUT_MS = 10_000;
+const MIN_TIMEOUT_MS = 100;
+const MAX_TIMEOUT_MS = 60_000;
+const GIT_MAX_BUFFER = 4 * 1024 * 1024;
+const MAX_BASE_REF_LENGTH = 512;
+const SAFE_REMOTE_NAME_RE = /^[A-Za-z0-9._-]+$/;
+
+export type GitConflictPreflightUnavailableReason =
+  | 'invalid_base_ref'
+  | 'not_a_git_repo'
+  | 'no_head'
+  | 'base_ref_not_found'
+  | 'shallow_unrelated_histories'
+  | 'unrelated_histories'
+  | 'git_too_old'
+  | 'timeout'
+  | 'aborted'
+  | 'error';
+
+export interface GitConflictPreflightOptions {
+  baseRef?: string;
+  maxFiles?: number;
+  timeoutMs?: number;
+  signal?: AbortSignal;
+}
+
+export interface GitConflictPreflightBase {
+  baseRef?: string;
+  baseSha?: string;
+  headRef?: string;
+  headSha?: string;
+  behindCount?: number;
+  aheadCount?: number;
+  isShallow: boolean;
+  partialCloneFilter?: string;
+}
+
+export type GitConflictPreflightResult =
+  | (GitConflictPreflightBase & {
+      status: 'clean';
+      baseRef: string;
+      baseSha: string;
+      headSha: string;
+      behindCount: number;
+      aheadCount: number;
+      conflictedFiles: [];
+      truncated: false;
+    })
+  | (GitConflictPreflightBase & {
+      status: 'conflicting';
+      baseRef: string;
+      baseSha: string;
+      headSha: string;
+      behindCount: number;
+      aheadCount: number;
+      conflictedFiles: string[];
+      totalConflictedFiles: number;
+      truncated: boolean;
+    })
+  | (GitConflictPreflightBase & {
+      status: 'unavailable';
+      reason: GitConflictPreflightUnavailableReason;
+      conflictedFiles: [];
+      truncated: false;
+    });
+
+type GitExecOutcome =
+  | { kind: 'ok'; stdout: string; stderr: string }
+  | { kind: 'exit'; code: number; stdout: string; stderr: string }
+  | { kind: 'timeout' }
+  | { kind: 'aborted' }
+  | { kind: 'spawn_error'; stderr: string };
+
+/**
+ * Validates a caller-supplied base ref before passing it to git.
+ * Rejects leading dashes (option injection), special rev syntax, control
+ * characters, and malformed ref names.
+ */
+export function isSafeGitBaseRef(ref: string): boolean {
+  if (
+    typeof ref !== 'string' ||
+    ref.length === 0 ||
+    ref.length > MAX_BASE_REF_LENGTH
+  ) {
+    return false;
+  }
+  if (ref !== ref.trim()) return false;
+  if (ref.startsWith('-') || ref === '@') return false;
+  return isValidRefName(ref);
+}
+
+/**
+ * Parses `git merge-tree --write-tree --name-only --no-messages -z` stdout on
+ * exit code 1 into a deduplicated, sorted, bounded list of conflicted files.
+ */
+export function parseMergeTreeConflictedFiles(
+  stdout: string,
+  maxFiles = DEFAULT_MAX_FILES,
+): { files: string[]; total: number; truncated: boolean } {
+  const limit = normalizeMaxFiles(maxFiles);
+  const segments = stdout.split('\0');
+  const unique = new Set<string>();
+  // Segment 0 is the merged tree OID; conflict paths follow until the
+  // empty-record separator before any informational messages.
+  for (let i = 1; i < segments.length; i++) {
+    const entry = segments[i]!;
+    if (entry === '') break;
+    unique.add(entry);
+  }
+  const sorted = [...unique].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  return {
+    files: sorted.slice(0, limit),
+    total: sorted.length,
+    truncated: sorted.length > limit,
+  };
+}
+
+/**
+ * Classifies non-clean, non-conflict `git merge-tree` failures into structured
+ * preflight unavailability reasons.
+ */
+export function classifyMergeTreeFailure(
+  exitCode: number | undefined,
+  stderr: string,
+  isShallow: boolean,
+):
+  | 'shallow_unrelated_histories'
+  | 'unrelated_histories'
+  | 'git_too_old'
+  | 'error' {
+  if (/unrelated histories/i.test(stderr)) {
+    return isShallow ? 'shallow_unrelated_histories' : 'unrelated_histories';
+  }
+  if (
+    exitCode === 129 ||
+    /unknown option|unrecognized option|usage:\s*git merge-tree|requires\s+3\s+arguments/i.test(
+      stderr,
+    )
+  ) {
+    return 'git_too_old';
+  }
+  return 'error';
+}
+
+function normalizeMaxFiles(maxFiles: number | undefined): number {
+  if (
+    typeof maxFiles !== 'number' ||
+    !Number.isFinite(maxFiles) ||
+    maxFiles < 1
+  ) {
+    return DEFAULT_MAX_FILES;
+  }
+  return Math.min(Math.floor(maxFiles), MAX_ALLOWED_FILES);
+}
+
+function normalizeTimeoutMs(timeoutMs: number | undefined): number {
+  if (
+    typeof timeoutMs !== 'number' ||
+    !Number.isFinite(timeoutMs) ||
+    timeoutMs <= 0
+  ) {
+    return DEFAULT_TIMEOUT_MS;
+  }
+  return Math.max(
+    MIN_TIMEOUT_MS,
+    Math.min(Math.floor(timeoutMs), MAX_TIMEOUT_MS),
+  );
+}
+
+async function runGit(
+  cwd: string,
+  args: readonly string[],
+  deadlineMs: number,
+  signal?: AbortSignal,
+): Promise<GitExecOutcome> {
+  if (signal?.aborted) {
+    return { kind: 'aborted' };
+  }
+  const remainingMs = deadlineMs - Date.now();
+  if (remainingMs <= 0) {
+    return { kind: 'timeout' };
+  }
+  try {
+    const { stdout, stderr } = await execFileAsync(
+      'git',
+      ['--no-optional-locks', ...NO_EXEC_CONFIG, ...args],
+      {
+        cwd,
+        encoding: 'utf8',
+        maxBuffer: GIT_MAX_BUFFER,
+        timeout: remainingMs,
+        signal,
+        env: gitEnv(),
+        windowsHide: true,
+      },
+    );
+    return { kind: 'ok', stdout, stderr };
+  } catch (error) {
+    const err = error as {
+      code?: unknown;
+      name?: unknown;
+      killed?: unknown;
+      signal?: unknown;
+      stdout?: unknown;
+      stderr?: unknown;
+      message?: unknown;
+    };
+    if (
+      signal?.aborted ||
+      err.code === 'ABORT_ERR' ||
+      err.name === 'AbortError'
+    ) {
+      return { kind: 'aborted' };
+    }
+    if (
+      err.code === 'ETIMEDOUT' ||
+      (err.killed === true &&
+        (err.signal === 'SIGTERM' || err.signal === 'SIGKILL'))
+    ) {
+      return { kind: 'timeout' };
+    }
+    if (typeof err.code === 'number') {
+      return {
+        kind: 'exit',
+        code: err.code,
+        stdout: typeof err.stdout === 'string' ? err.stdout : '',
+        stderr: typeof err.stderr === 'string' ? err.stderr : '',
+      };
+    }
+    return {
+      kind: 'spawn_error',
+      stderr: typeof err.message === 'string' ? err.message : String(error),
+    };
+  }
+}
+
+function formatRefLabel(ref: string): string {
+  if (ref.startsWith('refs/remotes/')) {
+    return ref.slice('refs/remotes/'.length);
+  }
+  if (ref.startsWith('refs/heads/')) {
+    return ref.slice('refs/heads/'.length);
+  }
+  return ref;
+}
+
+function inferRemoteName(rev: string): string | undefined {
+  if (!rev.startsWith('refs/remotes/')) return undefined;
+  const rest = rev.slice('refs/remotes/'.length);
+  const slash = rest.indexOf('/');
+  const remote = slash > 0 ? rest.slice(0, slash) : undefined;
+  return remote && SAFE_REMOTE_NAME_RE.test(remote) ? remote : undefined;
+}
+
+interface BaseRefCandidate {
+  rev: string;
+  label: string;
+  remoteName?: string;
+}
+
+async function resolveBaseRef(
+  cwd: string,
+  requestedBaseRef: string | undefined,
+  deadlineMs: number,
+  signal?: AbortSignal,
+): Promise<
+  | { kind: 'ok'; baseRef: string; baseSha: string; remoteName?: string }
+  | { kind: 'invalid' }
+  | { kind: 'not_found' }
+  | { kind: 'timeout' }
+  | { kind: 'aborted' }
+> {
+  const candidates: BaseRefCandidate[] = [];
+
+  if (requestedBaseRef !== undefined) {
+    if (!isSafeGitBaseRef(requestedBaseRef)) {
+      return { kind: 'invalid' };
+    }
+    if (requestedBaseRef.startsWith('refs/')) {
+      candidates.push({
+        rev: requestedBaseRef,
+        label: formatRefLabel(requestedBaseRef),
+        remoteName: inferRemoteName(requestedBaseRef),
+      });
+    } else if (requestedBaseRef.startsWith('origin/')) {
+      candidates.push(
+        {
+          rev: `refs/remotes/${requestedBaseRef}`,
+          label: requestedBaseRef,
+          remoteName: 'origin',
+        },
+        {
+          rev: requestedBaseRef,
+          label: requestedBaseRef,
+          remoteName: 'origin',
+        },
+      );
+    } else {
+      candidates.push(
+        {
+          rev: `refs/remotes/origin/${requestedBaseRef}`,
+          label: `origin/${requestedBaseRef}`,
+          remoteName: 'origin',
+        },
+        {
+          rev: `refs/heads/${requestedBaseRef}`,
+          label: requestedBaseRef,
+        },
+        {
+          rev: `refs/remotes/${requestedBaseRef}`,
+          label: requestedBaseRef,
+          remoteName: inferRemoteName(`refs/remotes/${requestedBaseRef}`),
+        },
+        {
+          rev: requestedBaseRef,
+          label: requestedBaseRef,
+        },
+      );
+    }
+  } else {
+    const sym = await runGit(
+      cwd,
+      ['symbolic-ref', '--quiet', 'refs/remotes/origin/HEAD'],
+      deadlineMs,
+      signal,
+    );
+    if (sym.kind === 'timeout' || sym.kind === 'aborted') {
+      return sym;
+    }
+    if (sym.kind === 'ok') {
+      const target = sym.stdout.trim();
+      if (isSafeGitBaseRef(target)) {
+        candidates.push({
+          rev: target,
+          label: formatRefLabel(target),
+          remoteName: inferRemoteName(target) ?? 'origin',
+        });
+      }
+    }
+    candidates.push(
+      {
+        rev: 'refs/remotes/origin/HEAD',
+        label: 'origin/HEAD',
+        remoteName: 'origin',
+      },
+      {
+        rev: 'refs/remotes/origin/main',
+        label: 'origin/main',
+        remoteName: 'origin',
+      },
+      {
+        rev: 'refs/remotes/origin/master',
+        label: 'origin/master',
+        remoteName: 'origin',
+      },
+      { rev: 'refs/heads/main', label: 'main' },
+      { rev: 'refs/heads/master', label: 'master' },
+    );
+  }
+
+  const seenRevs = new Set<string>();
+  for (const candidate of candidates) {
+    if (seenRevs.has(candidate.rev)) continue;
+    seenRevs.add(candidate.rev);
+    const verified = await runGit(
+      cwd,
+      ['rev-parse', '--verify', '--quiet', `${candidate.rev}^{commit}`],
+      deadlineMs,
+      signal,
+    );
+    if (verified.kind === 'timeout' || verified.kind === 'aborted') {
+      return verified;
+    }
+    if (verified.kind === 'ok') {
+      const sha = verified.stdout.trim();
+      if (isValidGitSha(sha)) {
+        return {
+          kind: 'ok',
+          baseRef: candidate.label,
+          baseSha: sha,
+          remoteName: candidate.remoteName,
+        };
+      }
+    }
+  }
+
+  return { kind: 'not_found' };
+}
+
+async function readPartialCloneFilter(
+  cwd: string,
+  remoteName: string | undefined,
+  deadlineMs: number,
+  signal?: AbortSignal,
+): Promise<
+  { kind: 'ok'; value?: string } | { kind: 'timeout' } | { kind: 'aborted' }
+> {
+  const remotes =
+    remoteName &&
+    remoteName !== 'origin' &&
+    SAFE_REMOTE_NAME_RE.test(remoteName)
+      ? [remoteName, 'origin']
+      : ['origin'];
+  for (const remote of remotes) {
+    const res = await runGit(
+      cwd,
+      ['config', '--get', `remote.${remote}.partialclonefilter`],
+      deadlineMs,
+      signal,
+    );
+    if (res.kind === 'timeout' || res.kind === 'aborted') {
+      return res;
+    }
+    if (res.kind === 'ok') {
+      const value = res.stdout.trim();
+      if (value) return { kind: 'ok', value };
+    }
+  }
+  return { kind: 'ok', value: undefined };
+}
+
+function unavailable(
+  reason: GitConflictPreflightUnavailableReason,
+  base: GitConflictPreflightBase,
+): GitConflictPreflightResult {
+  return {
+    ...base,
+    status: 'unavailable',
+    reason,
+    conflictedFiles: [],
+    truncated: false,
+  };
+}
+
+/**
+ * Runs a zero-API, working-tree-safe merge conflict and shallow-history
+ * preflight against `baseRef` (defaulting to `origin/HEAD` → `origin/main` →
+ * `origin/master` → `main` → `master`).
+ */
+export async function preflightMergeConflicts(
+  cwd: string,
+  options?: GitConflictPreflightOptions,
+): Promise<GitConflictPreflightResult> {
+  const maxFiles = normalizeMaxFiles(options?.maxFiles);
+  const timeoutMs = normalizeTimeoutMs(options?.timeoutMs);
+  const signal = options?.signal;
+  const deadlineMs = Date.now() + timeoutMs;
+
+  if (options?.baseRef !== undefined && !isSafeGitBaseRef(options.baseRef)) {
+    return unavailable('invalid_base_ref', { isShallow: false });
+  }
+  if (signal?.aborted) {
+    return unavailable('aborted', { isShallow: false });
+  }
+
+  const headRes = await runGit(
+    cwd,
+    ['rev-parse', '--verify', 'HEAD^{commit}'],
+    deadlineMs,
+    signal,
+  );
+  if (headRes.kind === 'timeout' || headRes.kind === 'aborted') {
+    return unavailable(headRes.kind, { isShallow: false });
+  }
+  if (headRes.kind !== 'ok') {
+    const isNotRepo = /not a git repository/i.test(headRes.stderr);
+    return unavailable(
+      isNotRepo
+        ? 'not_a_git_repo'
+        : headRes.kind === 'spawn_error'
+          ? 'error'
+          : 'no_head',
+      { isShallow: false },
+    );
+  }
+  const headSha = headRes.stdout.trim();
+  if (!isValidGitSha(headSha)) {
+    return unavailable('no_head', { isShallow: false });
+  }
+
+  const [headRefRes, shallowRes] = await Promise.all([
+    runGit(
+      cwd,
+      ['symbolic-ref', '--quiet', '--short', 'HEAD'],
+      deadlineMs,
+      signal,
+    ),
+    runGit(cwd, ['rev-parse', '--is-shallow-repository'], deadlineMs, signal),
+  ]);
+  if (headRefRes.kind === 'timeout' || shallowRes.kind === 'timeout') {
+    return unavailable('timeout', { headSha, isShallow: false });
+  }
+  if (headRefRes.kind === 'aborted' || shallowRes.kind === 'aborted') {
+    return unavailable('aborted', { headSha, isShallow: false });
+  }
+  const headRef =
+    headRefRes.kind === 'ok' && headRefRes.stdout.trim()
+      ? headRefRes.stdout.trim()
+      : undefined;
+  const isShallow =
+    shallowRes.kind === 'ok' && shallowRes.stdout.trim() === 'true';
+
+  const baseResolved = await resolveBaseRef(
+    cwd,
+    options?.baseRef,
+    deadlineMs,
+    signal,
+  );
+  if (baseResolved.kind === 'timeout' || baseResolved.kind === 'aborted') {
+    return unavailable(baseResolved.kind, {
+      ...(headRef ? { headRef } : {}),
+      headSha,
+      isShallow,
+    });
+  }
+  if (baseResolved.kind === 'invalid') {
+    return unavailable('invalid_base_ref', {
+      ...(headRef ? { headRef } : {}),
+      headSha,
+      isShallow,
+    });
+  }
+
+  const filterRes = await readPartialCloneFilter(
+    cwd,
+    baseResolved.kind === 'ok' ? baseResolved.remoteName : 'origin',
+    deadlineMs,
+    signal,
+  );
+  if (filterRes.kind === 'timeout' || filterRes.kind === 'aborted') {
+    return unavailable(filterRes.kind, {
+      ...(headRef ? { headRef } : {}),
+      headSha,
+      isShallow,
+    });
+  }
+  const partialCloneFilter = filterRes.value;
+
+  const baseMeta: GitConflictPreflightBase = {
+    ...(headRef ? { headRef } : {}),
+    headSha,
+    isShallow,
+    ...(partialCloneFilter ? { partialCloneFilter } : {}),
+  };
+
+  if (baseResolved.kind === 'not_found') {
+    return unavailable('base_ref_not_found', baseMeta);
+  }
+
+  const { baseRef, baseSha } = baseResolved;
+  const resolvedMeta: GitConflictPreflightBase = {
+    ...baseMeta,
+    baseRef,
+    baseSha,
+  };
+
+  const mergeBaseRes = await runGit(
+    cwd,
+    ['merge-base', baseSha, headSha],
+    deadlineMs,
+    signal,
+  );
+  if (mergeBaseRes.kind === 'timeout' || mergeBaseRes.kind === 'aborted') {
+    return unavailable(mergeBaseRes.kind, resolvedMeta);
+  }
+  if (mergeBaseRes.kind !== 'ok') {
+    if (
+      (mergeBaseRes.kind === 'exit' && mergeBaseRes.code === 1) ||
+      /unrelated histories/i.test(mergeBaseRes.stderr)
+    ) {
+      return unavailable(
+        isShallow ? 'shallow_unrelated_histories' : 'unrelated_histories',
+        resolvedMeta,
+      );
+    }
+    return unavailable('error', resolvedMeta);
+  }
+
+  const countRes = await runGit(
+    cwd,
+    ['rev-list', '--left-right', '--count', `${baseSha}...${headSha}`],
+    deadlineMs,
+    signal,
+  );
+  if (countRes.kind === 'timeout' || countRes.kind === 'aborted') {
+    return unavailable(countRes.kind, resolvedMeta);
+  }
+  if (countRes.kind !== 'ok') {
+    return unavailable('error', resolvedMeta);
+  }
+  const countMatch = /^(\d+)\s+(\d+)$/.exec(countRes.stdout.trim());
+  if (!countMatch) {
+    return unavailable('error', resolvedMeta);
+  }
+  const behindCount = Number(countMatch[1]);
+  const aheadCount = Number(countMatch[2]);
+
+  const mergeTreeRes = await runGit(
+    cwd,
+    [
+      'merge-tree',
+      '--write-tree',
+      '--name-only',
+      '--no-messages',
+      '-z',
+      baseSha,
+      headSha,
+    ],
+    deadlineMs,
+    signal,
+  );
+  if (mergeTreeRes.kind === 'timeout' || mergeTreeRes.kind === 'aborted') {
+    return unavailable(mergeTreeRes.kind, {
+      ...resolvedMeta,
+      behindCount,
+      aheadCount,
+    });
+  }
+  if (mergeTreeRes.kind === 'ok') {
+    return {
+      ...resolvedMeta,
+      status: 'clean',
+      baseRef,
+      baseSha,
+      headSha,
+      behindCount,
+      aheadCount,
+      conflictedFiles: [],
+      truncated: false,
+    };
+  }
+  if (mergeTreeRes.kind === 'exit' && mergeTreeRes.code === 1) {
+    const parsed = parseMergeTreeConflictedFiles(mergeTreeRes.stdout, maxFiles);
+    return {
+      ...resolvedMeta,
+      status: 'conflicting',
+      baseRef,
+      baseSha,
+      headSha,
+      behindCount,
+      aheadCount,
+      conflictedFiles: parsed.files,
+      totalConflictedFiles: parsed.total,
+      truncated: parsed.truncated,
+    };
+  }
+
+  const reason = classifyMergeTreeFailure(
+    mergeTreeRes.kind === 'exit' ? mergeTreeRes.code : undefined,
+    mergeTreeRes.stderr,
+    isShallow,
+  );
+  return unavailable(reason, {
+    ...resolvedMeta,
+    behindCount,
+    aheadCount,
+  });
+}

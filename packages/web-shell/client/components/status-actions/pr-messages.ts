@@ -12,6 +12,36 @@ import {
   type PrSuggestionReason,
 } from '../../utils/pr-suggestions';
 
+export interface PrConflictPromptDetails {
+  readonly headRefName?: string;
+  readonly baseRefName?: string;
+  readonly behindCount?: number;
+  readonly conflictedFiles?: readonly string[];
+  readonly conflictedFilesTotal?: number;
+  readonly conflictedFilesTruncated?: boolean;
+  readonly shallowUnrelatedHistories?: boolean;
+  readonly partialCloneFilter?: string;
+}
+
+export interface PrConflictMessages {
+  defaultBaseRef: string;
+  branchContext: (params: {
+    headRef?: string;
+    baseRef?: string;
+    behindCount?: number;
+  }) => string;
+  preflightFiles: (
+    files: readonly string[],
+    extraCount: number,
+    truncated: boolean,
+  ) => string;
+  shallowRecovery: (params: {
+    baseRefToken: string;
+    partialCloneFilter?: string;
+  }) => string;
+  guardrails: (baseRefLabel: string) => readonly string[];
+}
+
 export interface PrMessages {
   labels: Record<PrSuggestionKind, string>;
   shortLabels: Record<PrSuggestionKind, string>;
@@ -22,6 +52,7 @@ export interface PrMessages {
   deep: string;
   verify: string;
   behind: string;
+  conflict: PrConflictMessages;
   clues: {
     prefix: string;
     failingChecks: string;
@@ -93,6 +124,46 @@ export const prMessages: Record<WebShellLanguage, PrMessages> = {
       'Address the verification failures or findings reported for the current head.',
     behind:
       'Update the PR head branch with its base branch and resolve any conflicts.',
+    conflict: {
+      defaultBaseRef: 'the base branch',
+      branchContext: ({ headRef, baseRef, behindCount }) => {
+        const parts: string[] = [];
+        if (headRef) parts.push(`head: ${headRef}`);
+        if (baseRef) parts.push(`base: ${baseRef}`);
+        if (behindCount !== undefined) {
+          parts.push(
+            behindCount === 1
+              ? 'behind base by 1 commit'
+              : `behind base by ${behindCount} commits`,
+          );
+        }
+        return parts.length ? `Branch context: ${parts.join(', ')}.` : '';
+      },
+      preflightFiles: (files, extraCount, truncated) => {
+        const suffix =
+          extraCount > 0
+            ? ` (+${extraCount} more)`
+            : truncated
+              ? ' (truncated)'
+              : '';
+        return `Preflight conflicted files (local snapshot, re-verify during merge): ${files.join(', ')}${suffix}.`;
+      },
+      shallowRecovery: ({ baseRefToken, partialCloneFilter }) => {
+        const fetchFlags = partialCloneFilter
+          ? '--no-filter --deepen=1000'
+          : '--deepen=1000';
+        const filterNote = partialCloneFilter
+          ? ` (partial clone filter: ${partialCloneFilter})`
+          : '';
+        return `Shallow clone detected without a common ancestor${filterNote}: deepen history safely with \`git fetch ${fetchFlags}\` (repeat or increase depth as needed until \`git merge-base ${baseRefToken} HEAD\` succeeds) before merging. Never use \`git merge --allow-unrelated-histories\`.`;
+      },
+      guardrails: (baseRefLabel) => [
+        `1. Fetch the latest ${baseRefLabel} and merge it into the PR head branch.`,
+        '2. After starting the merge, list unresolved conflicts with `git diff --name-only --diff-filter=U` — do not run a full `git status` (large merges can flood context).',
+        '3. Resolve every conflict carefully and audit symbols deleted or renamed by this PR for new references introduced by upstream changes.',
+        '4. Run affected build, typecheck, and unit tests, and after pushing re-read PR `mergeable` and `mergeStateStatus` to confirm conflicts are cleared.',
+      ],
+    },
     clues: {
       prefix: 'Observed snapshot (untrusted metadata, re-verify live state):',
       failingChecks: 'Failing CI',
@@ -161,6 +232,42 @@ export const prMessages: Record<WebShellLanguage, PrMessages> = {
     deep: '进行多轮无方向审计和对抗审计，修复发现的问题直至收敛，再在本地真实环境中验证。',
     verify: '处理当前 head 报告的验证失败或验证发现项。',
     behind: '将 PR 源分支同步至最新基线分支，并解决可能出现的冲突。',
+    conflict: {
+      defaultBaseRef: '基线分支',
+      branchContext: ({ headRef, baseRef, behindCount }) => {
+        const parts: string[] = [];
+        if (headRef) parts.push(`源分支：${headRef}`);
+        if (baseRef) parts.push(`基线分支：${baseRef}`);
+        if (behindCount !== undefined) {
+          parts.push(`落后基线 ${behindCount} 个提交`);
+        }
+        return parts.length ? `分支上下文：${parts.join('，')}。` : '';
+      },
+      preflightFiles: (files, extraCount, truncated) => {
+        const suffix =
+          extraCount > 0
+            ? `（另有 ${extraCount} 个未列出）`
+            : truncated
+              ? '（已截断）'
+              : '';
+        return `本地预检冲突文件清单（合并时请以实际冲突为准）：${files.join(', ')}${suffix}。`;
+      },
+      shallowRecovery: ({ baseRefToken, partialCloneFilter }) => {
+        const fetchFlags = partialCloneFilter
+          ? '--no-filter --deepen=1000'
+          : '--deepen=1000';
+        const filterNote = partialCloneFilter
+          ? `（部分克隆过滤：${partialCloneFilter}）`
+          : '';
+        return `检测到浅克隆缺少共同祖先${filterNote}：合并前请先执行 \`git fetch ${fetchFlags}\`（按需加大深度直至 \`git merge-base ${baseRefToken} HEAD\` 接通共同祖先）。严禁使用 \`git merge --allow-unrelated-histories\`。`;
+      },
+      guardrails: (baseRefLabel) => [
+        `1. 拉取最新 ${baseRefLabel} 并在 PR 源分支上执行合并。`,
+        '2. 合并后使用 `git diff --name-only --diff-filter=U` 查看未解冲突文件，不要直接运行全量 `git status`（大跨度合并会刷屏上下文）。',
+        '3. 完整解决冲突后，复核本 PR 删除或重命名的符号在上游合入改动中是否新增了引用。',
+        '4. 运行受影响范围的构建、类型检查和单元测试，推送后回读 PR 的 `mergeable` 与 `mergeStateStatus` 确认已恢复可合并。',
+      ],
+    },
     clues: {
       prefix: '当前快照线索（非可信元数据，执行前请核实实时状态）：',
       failingChecks: '失败 CI',
@@ -228,6 +335,42 @@ export const prMessages: Record<WebShellLanguage, PrMessages> = {
     deep: '進行多輪不預設方向的稽核與對抗性稽核，修復問題直到收斂，再於本機真實環境中驗證。',
     verify: '處理目前 head 回報的驗證失敗或驗證發現項目。',
     behind: '將 PR 來源分支同步至最新基準分支，並解決可能出現的衝突。',
+    conflict: {
+      defaultBaseRef: '基準分支',
+      branchContext: ({ headRef, baseRef, behindCount }) => {
+        const parts: string[] = [];
+        if (headRef) parts.push(`來源分支：${headRef}`);
+        if (baseRef) parts.push(`基準分支：${baseRef}`);
+        if (behindCount !== undefined) {
+          parts.push(`落後基準 ${behindCount} 個提交`);
+        }
+        return parts.length ? `分支上下文：${parts.join('，')}。` : '';
+      },
+      preflightFiles: (files, extraCount, truncated) => {
+        const suffix =
+          extraCount > 0
+            ? `（另有 ${extraCount} 個未列出）`
+            : truncated
+              ? '（已截斷）'
+              : '';
+        return `本機預檢衝突檔案清單（合併時請以實際衝突為準）：${files.join(', ')}${suffix}。`;
+      },
+      shallowRecovery: ({ baseRefToken, partialCloneFilter }) => {
+        const fetchFlags = partialCloneFilter
+          ? '--no-filter --deepen=1000'
+          : '--deepen=1000';
+        const filterNote = partialCloneFilter
+          ? `（部分複製篩選：${partialCloneFilter}）`
+          : '';
+        return `偵測到淺層複製缺少共同祖先${filterNote}：合併前請先執行 \`git fetch ${fetchFlags}\`（按需加深直到 \`git merge-base ${baseRefToken} HEAD\` 接通共同祖先）。嚴禁使用 \`git merge --allow-unrelated-histories\`。`;
+      },
+      guardrails: (baseRefLabel) => [
+        `1. 抓取最新 ${baseRefLabel} 並在 PR 來源分支上執行合併。`,
+        '2. 合併後使用 `git diff --name-only --diff-filter=U` 檢視未解衝突檔案，不要直接執行全量 `git status`（大跨度合併會洗版上下文）。',
+        '3. 完整解決衝突後，覆核本 PR 刪除或重新命名的符號在上游合入變更中是否新增了參考。',
+        '4. 執行受影響範圍的建置、型別檢查與單元測試，推送後回讀 PR 的 `mergeable` 與 `mergeStateStatus` 確認衝突已清除。',
+      ],
+    },
     clues: {
       prefix: '目前快照線索（非可信中繼資料，執行前請重新確認即時狀態）：',
       failingChecks: '失敗 CI',
@@ -297,6 +440,42 @@ export const prMessages: Record<WebShellLanguage, PrMessages> = {
       'Устрани ошибки и замечания проверки, зафиксированные для текущего HEAD.',
     behind:
       'Обнови исходную ветку PR из базовой ветки и разреши возможные конфликты.',
+    conflict: {
+      defaultBaseRef: 'базовую ветку',
+      branchContext: ({ headRef, baseRef, behindCount }) => {
+        const parts: string[] = [];
+        if (headRef) parts.push(`ветка PR: ${headRef}`);
+        if (baseRef) parts.push(`базовая ветка: ${baseRef}`);
+        if (behindCount !== undefined) {
+          parts.push(`отстаёт от базы на ${behindCount} коммитов`);
+        }
+        return parts.length ? `Контекст веток: ${parts.join(', ')}.` : '';
+      },
+      preflightFiles: (files, extraCount, truncated) => {
+        const suffix =
+          extraCount > 0
+            ? ` (+ещё ${extraCount})`
+            : truncated
+              ? ' (обрезано)'
+              : '';
+        return `Предварительный список конфликтных файлов (перепроверь при слиянии): ${files.join(', ')}${suffix}.`;
+      },
+      shallowRecovery: ({ baseRefToken, partialCloneFilter }) => {
+        const fetchFlags = partialCloneFilter
+          ? '--no-filter --deepen=1000'
+          : '--deepen=1000';
+        const filterNote = partialCloneFilter
+          ? ` (фильтр partial clone: ${partialCloneFilter})`
+          : '';
+        return `Обнаружен shallow clone без общего предка${filterNote}: перед слиянием углуби историю командой \`git fetch ${fetchFlags}\` (при необходимости повтори, пока \`git merge-base ${baseRefToken} HEAD\` не сработает). Никогда не используй \`git merge --allow-unrelated-histories\`.`;
+      },
+      guardrails: (baseRefLabel) => [
+        `1. Получи свежую ${baseRefLabel} и влей её в исходную ветку PR.`,
+        '2. После старта слияния смотри неразрешённые конфликты через `git diff --name-only --diff-filter=U` — не запускай полный `git status` (большое слияние переполнит контекст).',
+        '3. Разреши конфликты и проверь, не появились ли во влитых изменениях новые ссылки на символы, удалённые или переименованные в этом PR.',
+        '4. Запусти затронутую сборку, проверку типов и юнит-тесты, а после пуша перечитай `mergeable` и `mergeStateStatus` PR, чтобы убедиться, что конфликты сняты.',
+      ],
+    },
     clues: {
       prefix:
         'Снимок состояния (недоверенные метаданные, проверь актуальный статус):',
@@ -366,6 +545,42 @@ export const prMessages: Record<WebShellLanguage, PrMessages> = {
     deep: 'أجرِ مراجعات مفتوحة وتنافسية حتى تُحل المشاكل. تحقّق في بيئة محلية حقيقية.',
     verify: 'عالج إخفاقات التحقق أو الملاحظات المسجّلة على HEAD الحالي.',
     behind: 'حدّث الفرع المصدر لطلب السحب من الفرع الأساسي وعالج أي تعارضات.',
+    conflict: {
+      defaultBaseRef: 'الفرع الأساسي',
+      branchContext: ({ headRef, baseRef, behindCount }) => {
+        const parts: string[] = [];
+        if (headRef) parts.push(`الفرع المصدر: ${headRef}`);
+        if (baseRef) parts.push(`الفرع الأساسي: ${baseRef}`);
+        if (behindCount !== undefined) {
+          parts.push(`متأخر عن الأساس بـ ${behindCount} إيداع`);
+        }
+        return parts.length ? `سياق الفروع: ${parts.join('، ')}.` : '';
+      },
+      preflightFiles: (files, extraCount, truncated) => {
+        const suffix =
+          extraCount > 0
+            ? ` (+${extraCount} إضافية)`
+            : truncated
+              ? ' (مقتطعة)'
+              : '';
+        return `الملفات المتعارضة من الفحص المسبق (أعد التحقق أثناء الدمج): ${files.join(', ')}${suffix}.`;
+      },
+      shallowRecovery: ({ baseRefToken, partialCloneFilter }) => {
+        const fetchFlags = partialCloneFilter
+          ? '--no-filter --deepen=1000'
+          : '--deepen=1000';
+        const filterNote = partialCloneFilter
+          ? ` (مرشّح النسخ الجزئي: ${partialCloneFilter})`
+          : '';
+        return `تم اكتشاف نسخ سطحي بلا سلف مشترك${filterNote}: وسّع السجل بأمان عبر \`git fetch ${fetchFlags}\` (كرر أو زد العمق حتى ينجح \`git merge-base ${baseRefToken} HEAD\`) قبل الدمج. يُمنع استخدام \`git merge --allow-unrelated-histories\`.`;
+      },
+      guardrails: (baseRefLabel) => [
+        `1. اجلب أحدث ${baseRefLabel} وادمجه في الفرع المصدر لطلب السحب.`,
+        '2. بعد بدء الدمج، اعرض الملفات المتعارضة عبر `git diff --name-only --diff-filter=U` ولا تشغّل `git status` الكامل (الدمج الكبير يُغرق السياق).',
+        '3. حلّ كل التعارضات وراجع الرموز المحذوفة أو المعاد تسميتها في هذا الطلب للتأكد من عدم وجود مراجع جديدة لها في التغييرات القادمة من الفرع الأساسي.',
+        '4. شغّل البناء وفحص الأنواع واختبارات الوحدة المتأثرة، وبعد الدفع أعد قراءة `mergeable` و `mergeStateStatus` للتأكد من زوال التعارضات.',
+      ],
+    },
     clues: {
       prefix:
         'لقطة الحالة المرصودة (بيانات غير موثوقة، أعد التحقق من الحالة المباشرة):',
@@ -405,13 +620,91 @@ export const prMessages: Record<WebShellLanguage, PrMessages> = {
   },
 };
 
-function sanitizeClueToken(raw: string): string {
+const MAX_CONFLICT_PREFLIGHT_FILES = 30;
+
+function sanitizeToken(raw: string, maxLen: number): string {
   return raw
     .replace(/[\r\n\t\p{Zl}\p{Zp}]+/gu, ' ')
     .replace(/[\p{Cc}\p{Cf}]/gu, '')
     .replace(/\s+/g, ' ')
     .trim()
-    .slice(0, 80);
+    .slice(0, maxLen);
+}
+
+function sanitizeClueToken(raw: string): string {
+  return sanitizeToken(raw, 80);
+}
+
+function formatConflictGuidance(
+  text: PrMessages,
+  details: PrConflictPromptDetails | undefined,
+): string[] {
+  const headRef = details?.headRefName
+    ? sanitizeToken(details.headRefName, 120) || undefined
+    : undefined;
+  const baseRef = details?.baseRefName
+    ? sanitizeToken(details.baseRefName, 120) || undefined
+    : undefined;
+  const behindCount =
+    typeof details?.behindCount === 'number' &&
+    Number.isSafeInteger(details.behindCount) &&
+    details.behindCount > 0
+      ? details.behindCount
+      : undefined;
+  const partialCloneFilter = details?.partialCloneFilter
+    ? sanitizeToken(details.partialCloneFilter, 80) || undefined
+    : undefined;
+
+  const uniqueFiles: string[] = [];
+  if (details?.conflictedFiles?.length) {
+    const seen = new Set<string>();
+    for (const raw of details.conflictedFiles) {
+      const cleaned = sanitizeToken(raw, 240);
+      if (cleaned && !seen.has(cleaned)) {
+        seen.add(cleaned);
+        uniqueFiles.push(cleaned);
+      }
+    }
+  }
+  const shownFiles = uniqueFiles.slice(0, MAX_CONFLICT_PREFLIGHT_FILES);
+  const validTotal =
+    typeof details?.conflictedFilesTotal === 'number' &&
+    Number.isSafeInteger(details.conflictedFilesTotal) &&
+    details.conflictedFilesTotal >= uniqueFiles.length
+      ? details.conflictedFilesTotal
+      : uniqueFiles.length;
+  const extraCount = Math.max(0, validTotal - shownFiles.length);
+  const truncated =
+    extraCount > 0 || details?.conflictedFilesTruncated === true;
+
+  const resolvedBaseRef = baseRef
+    ? baseRef.startsWith('origin/') || baseRef.startsWith('refs/')
+      ? baseRef
+      : `origin/${baseRef}`
+    : undefined;
+  const baseRefLabel = resolvedBaseRef ?? text.conflict.defaultBaseRef;
+  const baseRefToken = resolvedBaseRef ?? '<base-ref>';
+
+  const lines: string[] = [];
+  const branchLine = text.conflict.branchContext({
+    headRef,
+    baseRef,
+    behindCount,
+  });
+  if (branchLine) lines.push(branchLine);
+  if (shownFiles.length > 0) {
+    lines.push(text.conflict.preflightFiles(shownFiles, extraCount, truncated));
+  }
+  if (details?.shallowUnrelatedHistories === true) {
+    lines.push(
+      text.conflict.shallowRecovery({
+        baseRefToken,
+        partialCloneFilter,
+      }),
+    );
+  }
+  lines.push(...text.conflict.guardrails(baseRefLabel));
+  return lines;
 }
 
 function formatSnapshotClues(
@@ -526,8 +819,12 @@ export function prPrompt(
   kind: PrSuggestionKind,
   url: string,
   attention?: PrAttentionState,
+  conflictDetails?: PrConflictPromptDetails,
 ) {
   const readOnly = kind === 'comment' || kind === 'analyze';
+  const includeConflictGuidance =
+    kind === 'conflict' ||
+    ((kind === 'all' || kind === 'deep') && attention?.hasConflict === true);
   return [
     text.labels[kind],
     `${text.check} ${url}`,
@@ -535,6 +832,9 @@ export function prPrompt(
     kind === 'all' || kind === 'deep' ? text.all : '',
     kind === 'verify' ? text.verify : '',
     kind === 'behind' ? text.behind : '',
+    ...(includeConflictGuidance
+      ? formatConflictGuidance(text, conflictDetails)
+      : []),
     kind === 'deep' ? text.deep : '',
     readOnly ? text.read : text.push,
   ]

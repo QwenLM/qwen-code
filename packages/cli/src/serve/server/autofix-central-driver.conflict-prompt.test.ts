@@ -1,0 +1,122 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { describe, expect, it, vi } from 'vitest';
+import type { WorkspaceRuntime } from '../workspace-registry.js';
+import {
+  AutofixCentralDriver,
+  formatAutofixCentralPrompt,
+  type AutofixCentralEvent,
+} from './autofix-central-driver.js';
+import type { PrWatchState } from './pr-watch-store.js';
+
+function makeConflictEvent(
+  overrides: Partial<AutofixCentralEvent> = {},
+): AutofixCentralEvent {
+  return {
+    prKey: 'github.com/qwenlm/qwen-code#21894',
+    prNumber: 21894,
+    prUrl: 'https://github.com/QwenLM/qwen-code/pull/21894',
+    host: 'github.com',
+    repo: 'QwenLM/qwen-code',
+    sessionId: 'sess-1',
+    workspaceCwd: '/ws/repo',
+    reason: 'merge_conflict',
+    fingerprint: 'merge_conflict:sha1',
+    summary: 'PR has merge conflicts with base branch',
+    headSha: 'a'.repeat(40),
+    headRefName: 'feat/web-shell-unified-changes-panel',
+    baseRefName: 'main',
+    detectedAt: '2026-12-22T07:00:00.000Z',
+    ...overrides,
+  };
+}
+
+describe('formatAutofixCentralPrompt merge_conflict integration', () => {
+  it('uses shared structured conflict prompt with branch refs and execution guardrails', () => {
+    const prompt = formatAutofixCentralPrompt(makeConflictEvent());
+
+    expect(prompt).toContain('[Daemon Central PR Watch]');
+    expect(prompt).toContain('Reason: merge_conflict');
+    expect(prompt).toContain('PR #21894');
+    expect(prompt).toContain('feat/web-shell-unified-changes-panel');
+    expect(prompt).toContain('origin/main');
+    expect(prompt).toContain('git diff --name-only --diff-filter=U');
+    expect(prompt).toContain('git status');
+    expect(prompt).toContain('mergeable');
+    expect(prompt).toContain('mergeStateStatus');
+    expect(prompt).toContain('Do not auto-merge the PR');
+    expect(prompt).toContain('Do not create a recurring keepalive cron');
+  });
+
+  it('delivers structured conflict prompts through AutofixCentralDriver when merge_conflict transitions arrive', async () => {
+    const delivered: string[] = [];
+    const runtime = {
+      workspaceId: 'ws-1',
+      workspaceCwd: '/ws/repo',
+      primary: true,
+      trusted: true,
+    } as WorkspaceRuntime;
+
+    const driver = new AutofixCentralDriver({
+      config: {
+        maxConcurrentRounds: 2,
+        centralDriver: true,
+        onMerged: 'notify_only',
+        deleteMergedBranch: false,
+      },
+      resolveWorkspaceRuntime: () => ({ kind: 'ok', runtime }),
+      isSessionLive: () => true,
+      wakeSession: vi.fn(async () => ({ kind: 'unavailable' as const })),
+      deliverPrompt: async ({ promptText }) => {
+        delivered.push(promptText);
+        return { deduplicated: false };
+      },
+    });
+
+    try {
+      const state: PrWatchState = {
+        pr: { host: 'github.com', repo: 'QwenLM/qwen-code', number: 21894 },
+        state: 'open',
+        headSha: 'b'.repeat(40),
+        headRefName: 'feat/conflict-branch',
+        baseRefName: 'main',
+        mergeable: 'conflicting',
+        observedAt: '2026-12-22T07:05:00.000Z',
+        pending: [],
+        delivered: [],
+      };
+
+      await driver.handlePrWatchState({
+        state,
+        recipient: {
+          sessionId: 'sess-1',
+          workspaceCwd: '/ws/repo',
+          url: 'https://github.com/QwenLM/qwen-code/pull/21894',
+        },
+        pending: [
+          {
+            key: 'merge_conflict:bbbb',
+            type: 'merge_conflict',
+            summary: 'PR has merge conflicts',
+            detectedAt: '2026-12-22T07:05:00.000Z',
+            headSha: 'b'.repeat(40),
+          },
+        ],
+      });
+
+      await vi.waitFor(() => {
+        expect(delivered).toHaveLength(1);
+      });
+      expect(delivered[0]).toContain('feat/conflict-branch');
+      expect(delivered[0]).toContain('origin/main');
+      expect(delivered[0]).toContain('git diff --name-only --diff-filter=U');
+      expect(delivered[0]).toContain('Do not auto-merge the PR');
+    } finally {
+      driver.dispose();
+    }
+  });
+});

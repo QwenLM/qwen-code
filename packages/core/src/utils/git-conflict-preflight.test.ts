@@ -1,0 +1,408 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { execFileSync } from 'node:child_process';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { afterEach, describe, expect, it } from 'vitest';
+import {
+  classifyMergeTreeFailure,
+  isSafeGitBaseRef,
+  parseMergeTreeConflictedFiles,
+  preflightMergeConflicts,
+} from './git-conflict-preflight.js';
+
+const tempDirs: string[] = [];
+
+function mkTempDir(prefix: string): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+function git(cwd: string, ...args: string[]): string {
+  return execFileSync('git', ['-c', 'core.hooksPath=/dev/null', ...args], {
+    cwd,
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      GIT_AUTHOR_NAME: 'Test Author',
+      GIT_AUTHOR_EMAIL: 'test@example.com',
+      GIT_COMMITTER_NAME: 'Test Author',
+      GIT_COMMITTER_EMAIL: 'test@example.com',
+      LC_ALL: 'C',
+      LANG: 'C',
+    },
+  }).trim();
+}
+
+function initRepo(defaultBranch = 'main'): string {
+  const dir = mkTempDir('git-conflict-preflight-');
+  git(dir, 'init', '-b', defaultBranch);
+  git(dir, 'config', 'user.name', 'Test Author');
+  git(dir, 'config', 'user.email', 'test@example.com');
+  return dir;
+}
+
+function writeAndCommit(
+  dir: string,
+  files: Record<string, string>,
+  message: string,
+): string {
+  for (const [relPath, content] of Object.entries(files)) {
+    const full = path.join(dir, relPath);
+    fs.mkdirSync(path.dirname(full), { recursive: true });
+    fs.writeFileSync(full, content, 'utf8');
+  }
+  git(dir, 'add', '.');
+  git(dir, 'commit', '-m', message);
+  return git(dir, 'rev-parse', 'HEAD');
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop()!;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+describe('isSafeGitBaseRef', () => {
+  it('accepts valid branch and remote refs while rejecting flag injection and malformed refs', () => {
+    for (const valid of [
+      'main',
+      'origin/main',
+      'refs/remotes/origin/main',
+      'release/v1.2.3',
+      'upstream/feat_branch-1',
+    ]) {
+      expect({ ref: valid, ok: isSafeGitBaseRef(valid) }).toEqual({
+        ref: valid,
+        ok: true,
+      });
+    }
+
+    for (const invalid of [
+      '',
+      ' ',
+      ' main',
+      'main ',
+      '-main',
+      '--upload-pack=evil',
+      '-c',
+      'HEAD',
+      '@',
+      'main@{0}',
+      'main..other',
+      'main:file',
+      'main~1',
+      'main^',
+      'a\nb',
+      'bad/.hidden',
+      'branch.lock',
+    ]) {
+      expect({ ref: invalid, ok: isSafeGitBaseRef(invalid) }).toEqual({
+        ref: invalid,
+        ok: false,
+      });
+    }
+  });
+});
+
+describe('parseMergeTreeConflictedFiles & classifyMergeTreeFailure', () => {
+  it('deduplicates, sorts, and bounds conflicted files from NUL-delimited merge-tree stdout', () => {
+    const stdout = [
+      'a'.repeat(40),
+      'src/z.ts',
+      'src/a.ts',
+      'src/z.ts',
+      'docs/with space.md',
+      'src/m.ts',
+      '',
+      'Auto-merging src/a.ts',
+    ].join('\0');
+
+    expect(parseMergeTreeConflictedFiles(stdout, 3)).toEqual({
+      files: ['docs/with space.md', 'src/a.ts', 'src/m.ts'],
+      total: 4,
+      truncated: true,
+    });
+    expect(parseMergeTreeConflictedFiles(stdout, 10)).toEqual({
+      files: ['docs/with space.md', 'src/a.ts', 'src/m.ts', 'src/z.ts'],
+      total: 4,
+      truncated: false,
+    });
+  });
+
+  it('classifies unrelated histories, shallow unrelated histories, old git, and generic errors', () => {
+    expect(
+      classifyMergeTreeFailure(
+        128,
+        'fatal: refusing to merge unrelated histories',
+        true,
+      ),
+    ).toBe('shallow_unrelated_histories');
+    expect(
+      classifyMergeTreeFailure(
+        128,
+        'fatal: refusing to merge unrelated histories',
+        false,
+      ),
+    ).toBe('unrelated_histories');
+    expect(
+      classifyMergeTreeFailure(
+        129,
+        "error: unknown option `write-tree'",
+        false,
+      ),
+    ).toBe('git_too_old');
+    expect(
+      classifyMergeTreeFailure(
+        128,
+        'usage: git merge-tree <base-tree> <branch1> <branch2>',
+        false,
+      ),
+    ).toBe('git_too_old');
+    expect(classifyMergeTreeFailure(128, 'fatal: bad object', false)).toBe(
+      'error',
+    );
+  });
+});
+
+describe('preflightMergeConflicts (real git repositories)', () => {
+  it('reports clean merge with accurate behind/ahead counts', async () => {
+    const repo = initRepo('main');
+    writeAndCommit(repo, { 'a.txt': 'base\n', 'b.txt': 'base\n' }, 'base');
+    git(repo, 'checkout', '-b', 'feat/clean');
+    writeAndCommit(repo, { 'a.txt': 'feat-a-1\n' }, 'feat 1');
+    writeAndCommit(repo, { 'a.txt': 'feat-a-2\n' }, 'feat 2');
+    git(repo, 'checkout', 'main');
+    writeAndCommit(repo, { 'b.txt': 'main-b\n' }, 'main 1');
+    git(repo, 'checkout', 'feat/clean');
+
+    const result = await preflightMergeConflicts(repo);
+    expect(result).toMatchObject({
+      status: 'clean',
+      baseRef: 'main',
+      headRef: 'feat/clean',
+      behindCount: 1,
+      aheadCount: 2,
+      isShallow: false,
+      conflictedFiles: [],
+      truncated: false,
+    });
+    expect(result.baseSha).toMatch(/^[0-9a-f]{40}$/);
+    expect(result.headSha).toMatch(/^[0-9a-f]{40}$/);
+  });
+
+  it('detects real merge conflicts, sorts files, bounds via maxFiles, and leaves the working tree untouched', async () => {
+    const repo = initRepo('main');
+    writeAndCommit(
+      repo,
+      {
+        'src/alpha.ts': 'export const a = 1;\n',
+        'src/beta.ts': 'export const b = 1;\n',
+        'src/gamma.ts': 'export const c = 1;\n',
+        'src/clean.ts': 'export const ok = 1;\n',
+      },
+      'base',
+    );
+    git(repo, 'checkout', '-b', 'feat/conflict');
+    writeAndCommit(
+      repo,
+      {
+        'src/alpha.ts': 'export const a = 2;\n',
+        'src/beta.ts': 'export const b = 2;\n',
+        'src/gamma.ts': 'export const c = 2;\n',
+      },
+      'feat changes',
+    );
+    git(repo, 'checkout', 'main');
+    writeAndCommit(
+      repo,
+      {
+        'src/alpha.ts': 'export const a = 3;\n',
+        'src/beta.ts': 'export const b = 3;\n',
+        'src/gamma.ts': 'export const c = 3;\n',
+        'src/clean.ts': 'export const ok = 3;\n',
+      },
+      'main changes',
+    );
+    git(repo, 'checkout', 'feat/conflict');
+
+    const full = await preflightMergeConflicts(repo, { baseRef: 'main' });
+    expect(full).toMatchObject({
+      status: 'conflicting',
+      baseRef: 'main',
+      headRef: 'feat/conflict',
+      behindCount: 1,
+      aheadCount: 1,
+      isShallow: false,
+      conflictedFiles: ['src/alpha.ts', 'src/beta.ts', 'src/gamma.ts'],
+      totalConflictedFiles: 3,
+      truncated: false,
+    });
+
+    const capped = await preflightMergeConflicts(repo, {
+      baseRef: 'main',
+      maxFiles: 2,
+    });
+    expect(capped).toMatchObject({
+      status: 'conflicting',
+      conflictedFiles: ['src/alpha.ts', 'src/beta.ts'],
+      totalConflictedFiles: 3,
+      truncated: true,
+    });
+
+    // Zero working tree side effects.
+    expect(git(repo, 'status', '--porcelain')).toBe('');
+  });
+
+  it('detects shallow_unrelated_histories and partialCloneFilter in a real shallow-clone repo with disconnected history', async () => {
+    const upstream = initRepo('main');
+    writeAndCommit(upstream, { 'file.txt': 'v1\n' }, 'c1');
+    git(upstream, 'checkout', '-b', 'feat/old');
+    writeAndCommit(upstream, { 'file.txt': 'feat-v1\n' }, 'feat c1');
+    writeAndCommit(upstream, { 'file.txt': 'feat-v2\n' }, 'feat c2');
+
+    git(upstream, 'checkout', 'main');
+    writeAndCommit(upstream, { 'file.txt': 'main-v2\n' }, 'main c2');
+    writeAndCommit(upstream, { 'file.txt': 'main-v3\n' }, 'main c3');
+    writeAndCommit(upstream, { 'file.txt': 'main-v4\n' }, 'main c4');
+
+    // Clone shallowly with depth=1 on feat/old, then fetch main with depth=1
+    // so both branch tips are shallow roots with no common ancestor in the clone.
+    const cloneParent = mkTempDir('git-conflict-shallow-');
+    const shallowDir = path.join(cloneParent, 'clone');
+    const upstreamUrl = pathToFileURL(upstream).href;
+    git(
+      cloneParent,
+      'clone',
+      '--depth=1',
+      '--branch',
+      'feat/old',
+      upstreamUrl,
+      shallowDir,
+    );
+    git(
+      shallowDir,
+      'fetch',
+      '--depth=1',
+      'origin',
+      'main:refs/remotes/origin/main',
+    );
+    git(shallowDir, 'config', 'remote.origin.partialclonefilter', 'blob:none');
+
+    const result = await preflightMergeConflicts(shallowDir, {
+      baseRef: 'main',
+    });
+    expect(result).toMatchObject({
+      status: 'unavailable',
+      reason: 'shallow_unrelated_histories',
+      baseRef: 'origin/main',
+      headRef: 'feat/old',
+      isShallow: true,
+      partialCloneFilter: 'blob:none',
+      conflictedFiles: [],
+      truncated: false,
+    });
+  });
+
+  it('distinguishes non-shallow unrelated_histories (orphan branch) from shallow clones', async () => {
+    const repo = initRepo('main');
+    writeAndCommit(repo, { 'main.txt': 'main\n' }, 'main commit');
+    git(repo, 'checkout', '--orphan', 'orphan-branch');
+    git(repo, 'rm', '-rf', '.');
+    writeAndCommit(repo, { 'orphan.txt': 'orphan\n' }, 'orphan commit');
+
+    const result = await preflightMergeConflicts(repo, { baseRef: 'main' });
+    expect(result).toMatchObject({
+      status: 'unavailable',
+      reason: 'unrelated_histories',
+      baseRef: 'main',
+      headRef: 'orphan-branch',
+      isShallow: false,
+      conflictedFiles: [],
+      truncated: false,
+    });
+  });
+
+  it('falls back through origin/HEAD -> origin/main -> origin/master -> main -> master when baseRef is omitted', async () => {
+    const repo = initRepo('master');
+    writeAndCommit(repo, { 'f.txt': 'base\n' }, 'base');
+    git(repo, 'checkout', '-b', 'topic');
+    writeAndCommit(repo, { 'f.txt': 'topic\n' }, 'topic');
+    git(repo, 'checkout', 'master');
+    writeAndCommit(repo, { 'f.txt': 'master\n' }, 'master');
+    git(repo, 'checkout', 'topic');
+
+    const resMaster = await preflightMergeConflicts(repo);
+    expect(resMaster).toMatchObject({
+      status: 'conflicting',
+      baseRef: 'master',
+      conflictedFiles: ['f.txt'],
+    });
+
+    // When origin/HEAD points to origin/trunk, default resolution prefers it.
+    const trunkSha = git(repo, 'rev-parse', 'master');
+    git(repo, 'update-ref', 'refs/remotes/origin/trunk', trunkSha);
+    git(
+      repo,
+      'symbolic-ref',
+      'refs/remotes/origin/HEAD',
+      'refs/remotes/origin/trunk',
+    );
+    const resOriginHead = await preflightMergeConflicts(repo);
+    expect(resOriginHead).toMatchObject({
+      status: 'conflicting',
+      baseRef: 'origin/trunk',
+      conflictedFiles: ['f.txt'],
+    });
+  });
+
+  it('rejects unsafe baseRef inputs and handles non-repo, unborn HEAD, missing baseRef, and aborted signals', async () => {
+    const nonRepo = mkTempDir('git-conflict-nonrepo-');
+    expect(await preflightMergeConflicts(nonRepo)).toMatchObject({
+      status: 'unavailable',
+      reason: 'not_a_git_repo',
+      isShallow: false,
+    });
+
+    const emptyRepo = initRepo('main');
+    expect(await preflightMergeConflicts(emptyRepo)).toMatchObject({
+      status: 'unavailable',
+      reason: 'no_head',
+      isShallow: false,
+    });
+
+    writeAndCommit(emptyRepo, { 'a.txt': 'a\n' }, 'init');
+    expect(
+      await preflightMergeConflicts(emptyRepo, {
+        baseRef: '--upload-pack=evil',
+      }),
+    ).toMatchObject({
+      status: 'unavailable',
+      reason: 'invalid_base_ref',
+    });
+
+    expect(
+      await preflightMergeConflicts(emptyRepo, { baseRef: 'nonexistent' }),
+    ).toMatchObject({
+      status: 'unavailable',
+      reason: 'base_ref_not_found',
+    });
+
+    const controller = new AbortController();
+    controller.abort();
+    expect(
+      await preflightMergeConflicts(emptyRepo, { signal: controller.signal }),
+    ).toMatchObject({
+      status: 'unavailable',
+      reason: 'aborted',
+    });
+  });
+});
