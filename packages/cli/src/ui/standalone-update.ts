@@ -1467,6 +1467,10 @@ async function applyStandaloneUpdate(
     standaloneUpdateTarget(standaloneDir);
   const filename = archiveFilename(target, runtime, aot);
   const tag = releaseTag(versionPath, aot);
+  // AOT revisions identify release tags, not the manifest or binary version.
+  const packageVersion = aot
+    ? newVersion.replace(/-r[1-9]\d*$/, '')
+    : newVersion;
   const parentDir = path.dirname(standaloneDir);
 
   // Ensure the parent directory exists so the lock file can be created.
@@ -1513,7 +1517,9 @@ async function applyStandaloneUpdate(
       if (
         installed.version &&
         semver.valid(installed.version) &&
-        semver.gte(installed.version, newVersion)
+        (packageVersion === newVersion
+          ? semver.gte(installed.version, packageVersion)
+          : semver.gt(installed.version, packageVersion))
       ) {
         return 'done';
       }
@@ -1562,7 +1568,7 @@ async function applyStandaloneUpdate(
       extracted.target !== target ||
       extracted.runtime !== runtime ||
       extracted.aot !== aot ||
-      !semver.eq(extracted.version, newVersion)
+      !semver.eq(extracted.version, packageVersion)
     ) {
       throw new Error(
         'Downloaded archive does not match the expected target, runtime and version',
@@ -1574,7 +1580,7 @@ async function applyStandaloneUpdate(
       );
     }
     debugLogger.info('Running smoke test...');
-    await smokeTest(newInstallDir, target, runtime, newVersion, aot);
+    await smokeTest(newInstallDir, target, runtime, packageVersion, aot);
 
     debugLogger.info('Replacing installation...');
     updateResult = atomicReplace(standaloneDir, newInstallDir, lockPath);
