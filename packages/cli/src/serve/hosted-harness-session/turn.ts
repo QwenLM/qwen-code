@@ -51,6 +51,7 @@ import {
   HostedImageInputUnsupportedError,
   HostedModelApiError,
   HostedModelRoundLimitError,
+  HostedReasoningEffortUnsupportedError,
   hostedToolOutputBudget,
   runHostedHarnessTextTurn,
 } from '../hosted-harness-model.js';
@@ -1270,6 +1271,11 @@ export async function executeHostedTurn(
             cause instanceof HostedImageInputUnsupportedError
           )
             stopReason = 'image_input_unsupported';
+          if (
+            stopReason === 'error' &&
+            cause instanceof HostedReasoningEffortUnsupportedError
+          )
+            stopReason = 'reasoning_effort_unsupported';
           // A deadline expiry must keep naming the deadline: only a generic
           // error outcome may be reclassified as a model-route failure.
           if (

@@ -584,7 +584,17 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
     public WebShellModelChangeResult changeSessionModel(String tenantId, String actorId,
             String sessionId, String key, String digest, String modelId, long expectedRevision,
             boolean supported) {
-        return sessionPolicies.changeSessionModel(tenantId, actorId, sessionId, key, digest, modelId, expectedRevision, supported);
+        return changeSessionModel(tenantId, actorId, sessionId, key, digest, modelId, expectedRevision,
+                supported, null, false);
+    }
+
+    @Override
+    @Transactional
+    public WebShellModelChangeResult changeSessionModel(String tenantId, String actorId,
+            String sessionId, String key, String digest, String modelId, long expectedRevision,
+            boolean supported, String reasoningEffort, boolean reasoningEffortSupported) {
+        return sessionPolicies.changeSessionModel(tenantId, actorId, sessionId, key, digest, modelId,
+                expectedRevision, supported, reasoningEffort, reasoningEffortSupported);
     }
 
     @Override
