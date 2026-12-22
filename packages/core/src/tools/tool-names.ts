@@ -102,6 +102,8 @@ export const ToolNames = {
   PRUNE_TOOL_RESULT: 'prune_tool_result',
 } as const;
 
+export const CREATE_PROJECT_TOOL_NAME = 'create_project';
+
 /**
  * The only tools an agent-host session declares and runs. The Host is
  * read-only and auto-rejects permission prompts, so anything outside this

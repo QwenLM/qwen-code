@@ -123,6 +123,7 @@ public class ManagedAgentProperties
     public static class Diagnostics
             implements ManagedAgentSettings.Diagnostics {
         private boolean exposeTraceId = true;
+        private boolean phaseTimingsPersistenceEnabled = true;
     }
 
     @Getter

@@ -89,6 +89,9 @@ describe.skipIf(process.platform === 'win32')(
       forceSkipTests = 'false',
       apiExitCode = 0,
       extraEnv = {},
+      cwd = null,
+      useRealGit = false,
+      gitScript = null,
     } = {}) {
       const dir = makeTempDir('gate-check-');
       const bin = join(dir, 'bin');
@@ -221,18 +224,21 @@ case "$url" in
 esac
 `,
       );
-      writeExecutable(
-        join(bin, 'git'),
-        `#!/usr/bin/env bash
+      if (!useRealGit) {
+        writeExecutable(
+          join(bin, 'git'),
+          gitScript ??
+            `#!/usr/bin/env bash
 cat "${join(dir, 'commit-msg.txt')}"
 `,
-      );
+        );
+      }
 
       const res = spawnSync(
         'bash',
         [releaseStepScriptPath, 'check-managed-agent-gate'],
         {
-          cwd: dir,
+          cwd: cwd ?? dir,
           encoding: 'utf8',
           env: {
             ...process.env,
@@ -454,8 +460,12 @@ cat "${join(dir, 'commit-msg.txt')}"
         unrelatedGap.stderr + unrelatedGap.stdout,
       ).toBe(0);
 
-      // Compare hitting GitHub's 300-file truncation limit must fail closed.
+      // Compare hitting GitHub's 300-file truncation limit must fail closed when local git fallback cannot fetch the commits.
       const truncated = runGateCheck({
+        gitScript: `#!/usr/bin/env bash
+if [[ "$1" == "fetch" ]]; then echo "simulated fetch failure" >&2; fi
+exit 1
+`,
         releaseSha: shaC,
         shaRuns: [
           mkRun(702, shaC, 'completed', 'success', '2026-12-21T01:02:00Z'),
@@ -476,7 +486,8 @@ cat "${join(dir, 'commit-msg.txt')}"
         },
       });
       expect(truncated.status).toBe(1);
-      expect(truncated.stdout).toContain('300-file truncation cap');
+      expect(truncated.stderr).toContain('simulated fetch failure');
+      expect(truncated.stdout).toContain('could not fetch required commits');
 
       // Java file renamed out of a checked directory must be caught via previous_filename.
       const renamedJava = runGateCheck({
@@ -842,6 +853,161 @@ cat "${join(dir, 'commit-msg.txt')}"
         `Could not verify Managed Agent gate status via repos/QwenLM/qwen-code/actions/workflows/managed-agent-gate.yml/runs?head_sha=${shaParent}`,
       );
       expect(ancestorRunFailure.stdout).not.toContain('passed on first-parent');
+    });
+
+    it('falls back to local git diff when compare hits the 300-file cap and stays fail-closed on Java diffs or git errors', () => {
+      const gitEnv = {
+        ...process.env,
+        GIT_AUTHOR_NAME: 'Test',
+        GIT_AUTHOR_EMAIL: 'test@example.com',
+        GIT_COMMITTER_NAME: 'Test',
+        GIT_COMMITTER_EMAIL: 'test@example.com',
+      };
+      const runGit = (repoDir, args) => {
+        const res = spawnSync('git', args, {
+          cwd: repoDir,
+          encoding: 'utf8',
+          env: gitEnv,
+        });
+        expect(res.status, `git ${args.join(' ')}: ${res.stderr}`).toBe(0);
+        return res.stdout.trim();
+      };
+
+      const root = makeTempDir('gate-git-fallback-');
+      const bareDir = join(root, 'origin.git');
+      const seedDir = join(root, 'seed');
+      mkdirSync(bareDir);
+      mkdirSync(seedDir);
+
+      runGit(bareDir, ['init', '--bare']);
+      runGit(bareDir, [
+        'config',
+        'uploadpack.allowReachableSHA1InWant',
+        'true',
+      ]);
+      runGit(seedDir, ['init', '-b', 'main']);
+      runGit(seedDir, ['remote', 'add', 'origin', bareDir]);
+
+      const javaFile =
+        'packages/managed-agent-server/server/src/main/java/Foo.java';
+      mkdirSync(
+        join(seedDir, 'packages/managed-agent-server/server/src/main/java'),
+        {
+          recursive: true,
+        },
+      );
+      writeFileSync(join(seedDir, javaFile), 'class Foo {}\n');
+      runGit(seedDir, ['add', '.']);
+      runGit(seedDir, ['commit', '-m', 'chore: initial java']);
+      const shaAncestor = runGit(seedDir, ['rev-parse', 'HEAD']);
+
+      mkdirSync(join(seedDir, 'packages/cli/src/batch'), { recursive: true });
+      for (let i = 0; i < 305; i++) {
+        writeFileSync(
+          join(seedDir, `packages/cli/src/batch/file-${i}.ts`),
+          `export const v${i} = ${i};\n`,
+        );
+      }
+      runGit(seedDir, ['add', '.']);
+      runGit(seedDir, ['commit', '-m', 'feat(cli): touch 305 non-java files']);
+      const shaNonJava = runGit(seedDir, ['rev-parse', 'HEAD']);
+      runGit(seedDir, ['push', 'origin', 'main']);
+
+      runGit(seedDir, ['checkout', '-b', 'renamed-java']);
+      mkdirSync(join(seedDir, 'docs'), { recursive: true });
+      runGit(seedDir, ['mv', javaFile, 'docs/Moved.md']);
+      runGit(seedDir, ['commit', '-m', 'refactor: move java file out']);
+      const shaRenamedJava = runGit(seedDir, ['rev-parse', 'HEAD']);
+      runGit(seedDir, ['push', 'origin', 'renamed-java']);
+
+      const truncatedFiles = Array.from({ length: 300 }, (_, i) => ({
+        filename: `packages/cli/src/batch/file-${i}.ts`,
+      }));
+      const runTruncatedFallback = (headSha, commits, opts) =>
+        runGateCheck({
+          releaseSha: headSha,
+          shaRuns: [
+            mkRun(802, headSha, 'completed', 'success', '2026-12-21T01:02:00Z'),
+          ],
+          mainRuns: [
+            mkRun(802, headSha, 'completed', 'success', '2026-12-21T01:02:00Z'),
+            mkRun(
+              800,
+              shaAncestor,
+              'completed',
+              'success',
+              '2026-12-21T01:00:00Z',
+            ),
+          ],
+          commitsByCursor: { [headSha]: commits },
+          jobsByRunId: { 802: NONE_JOBS, 800: FAST_JOBS },
+          compareResponses: {
+            [`${shaAncestor}...${headSha}`]: {
+              status: 'ahead',
+              files: truncatedFiles,
+            },
+          },
+          ...opts,
+        });
+      const cloneShallow = (name, branch) => {
+        const dest = join(root, name);
+        runGit(root, [
+          'clone',
+          '--no-local',
+          '--depth=1',
+          '--branch',
+          branch,
+          bareDir,
+          dest,
+        ]);
+        return dest;
+      };
+      const nonJavaCommits = [
+        { sha: shaNonJava, parents: [{ sha: shaAncestor }] },
+        { sha: shaAncestor, parents: [] },
+      ];
+
+      // 1. Shallow clone missing shaAncestor: fetches ancestor and passes when >300 changed files are non-Java.
+      const nonJavaPass = runTruncatedFallback(shaNonJava, nonJavaCommits, {
+        cwd: cloneShallow('shallow-non-java', 'main'),
+        useRealGit: true,
+      });
+      expect(nonJavaPass.status, nonJavaPass.stderr + nonJavaPass.stdout).toBe(
+        0,
+      );
+      expect(nonJavaPass.stdout).toContain('falling back to local git diff');
+      expect(nonJavaPass.stdout).toContain(
+        `inherited Managed Agent Java gate passed on first-parent ancestor ${shaAncestor}`,
+      );
+
+      // 2. Shallow clone with a Java file renamed out among >300 files: must fail closed.
+      const renamedJavaFail = runTruncatedFallback(
+        shaRenamedJava,
+        [
+          { sha: shaRenamedJava, parents: [{ sha: shaNonJava }] },
+          ...nonJavaCommits,
+        ],
+        {
+          cwd: cloneShallow('shallow-renamed', 'renamed-java'),
+          useRealGit: true,
+        },
+      );
+      expect(renamedJavaFail.status).toBe(1);
+      expect(renamedJavaFail.stdout).toContain(
+        'Uncovered Java-affecting changes',
+      );
+
+      // 3. Local git diff failure when both commits resolve must fail closed (never treat empty output as none).
+      const gitDiffFail = runTruncatedFallback(shaNonJava, nonJavaCommits, {
+        gitScript: `#!/usr/bin/env bash
+set -euo pipefail
+if [[ "$1" == "rev-parse" ]]; then arg="\${!#}"; printf '%s\\n' "\${arg%"^{commit}"}"; exit 0; fi
+if [[ "$1" == "diff" ]]; then echo "simulated git diff failure" >&2; exit 1; fi
+exit 1
+`,
+      });
+      expect(gitDiffFail.status).toBe(1);
+      expect(gitDiffFail.stdout).toContain('local git diff failed');
     });
   },
 );

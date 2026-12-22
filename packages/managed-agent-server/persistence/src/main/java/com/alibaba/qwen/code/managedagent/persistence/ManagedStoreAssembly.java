@@ -91,7 +91,9 @@ final class ManagedStoreAssembly {
         this.turnExecution = new AgentTurnExecution(eventJournal, messageProjection, sessionCommands, storeRows, jdbc, objectMapper, clock, journalPacks,
                 properties.getDispatch().getLeaseDuration());
         this.turnHandOff = new AgentTurnHandOff(turnExecution, storeRows, jdbc, clock);
-        this.turnPhaseTimings = new AgentTurnPhaseTimings(jdbc);
+        boolean phaseTimingsPersistenceEnabled = properties.getDiagnostics() == null
+                || properties.getDiagnostics().isPhaseTimingsPersistenceEnabled();
+        this.turnPhaseTimings = new AgentTurnPhaseTimings(jdbc, phaseTimingsPersistenceEnabled);
         this.actionParking = new AgentActionParking(storeRows, jdbc, clock);
         PlatformTransactionManager txManager = transactionManager != null
                 ? transactionManager

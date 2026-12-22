@@ -44,7 +44,7 @@ describe('serve fast path --open import boundary', () => {
   afterEach(() => {
     vi.restoreAllMocks();
     vi.doUnmock('./run-qwen-serve.js');
-    vi.doUnmock('../commands/serve.js');
+    vi.doUnmock('./web-shell-browser.js');
     vi.doUnmock('./open-with-auth.js');
     vi.resetModules();
     if (originalQwenHome === undefined) {
@@ -86,7 +86,7 @@ describe('serve fast path --open import boundary', () => {
     }
   });
 
-  it('defers importing the full serve command opener until runtime is ready', async () => {
+  it('defers importing the browser opener until runtime is ready', async () => {
     useTempQwenHome();
 
     let resolveRuntime: (() => void) | undefined;
@@ -97,11 +97,11 @@ describe('serve fast path --open import boundary', () => {
       runtimeReady,
       close: vi.fn().mockResolvedValue(undefined),
     }));
-    let serveCommandImported = false;
+    let openerImported = false;
     const openBrowser = vi.fn(async () => undefined);
     vi.doMock('./run-qwen-serve.js', () => ({ runQwenServe }));
-    vi.doMock('../commands/serve.js', () => {
-      serveCommandImported = true;
+    vi.doMock('./web-shell-browser.js', () => {
+      openerImported = true;
       return { maybeOpenWebShellBrowser: openBrowser };
     });
 
@@ -128,13 +128,13 @@ describe('serve fast path --open import boundary', () => {
       expect.objectContaining({ deferRuntimeUntilFirstHealth: false }),
     );
     await Promise.resolve();
-    expect(serveCommandImported).toBe(false);
+    expect(openerImported).toBe(false);
 
     resolveRuntime?.();
     await vi.waitFor(() => expect(openBrowser).toHaveBeenCalledTimes(1), {
       timeout: 10_000,
     });
-    expect(serveCommandImported).toBe(true);
+    expect(openerImported).toBe(true);
   });
 
   it('does not import the authenticated-open helper for bare --open', async () => {
@@ -272,7 +272,7 @@ describe('serve fast path --open import boundary', () => {
     vi.doMock('./open-with-auth.js', () => ({
       applyOpenWithAuth: vi.fn(),
     }));
-    vi.doMock('../commands/serve.js', () => ({
+    vi.doMock('./web-shell-browser.js', () => ({
       maybeOpenWebShellBrowser: openBrowser,
     }));
 
@@ -284,7 +284,7 @@ describe('serve fast path --open import boundary', () => {
     );
   });
 
-  it('skips importing the full serve command opener when runtime startup fails', async () => {
+  it('skips importing the browser opener when runtime startup fails', async () => {
     useTempQwenHome();
 
     let rejectRuntime: ((err: Error) => void) | undefined;
@@ -296,11 +296,11 @@ describe('serve fast path --open import boundary', () => {
       runtimeReady,
       close,
     }));
-    let serveCommandImported = false;
+    let openerImported = false;
     const openBrowser = vi.fn(async () => undefined);
     vi.doMock('./run-qwen-serve.js', () => ({ runQwenServe }));
-    vi.doMock('../commands/serve.js', () => {
-      serveCommandImported = true;
+    vi.doMock('./web-shell-browser.js', () => {
+      openerImported = true;
       return { maybeOpenWebShellBrowser: openBrowser };
     });
     vi.spyOn(process, 'exit').mockImplementation(((code) => {
@@ -326,12 +326,12 @@ describe('serve fast path --open import boundary', () => {
       expect.objectContaining({ deferRuntimeUntilFirstHealth: false }),
     );
     await Promise.resolve();
-    expect(serveCommandImported).toBe(false);
+    expect(openerImported).toBe(false);
 
     rejectRuntime?.(new Error('runtime boom'));
     await expect(fastPathPromise).rejects.toThrow('process.exit 1');
     expect(openBrowser).not.toHaveBeenCalled();
-    expect(serveCommandImported).toBe(false);
+    expect(openerImported).toBe(false);
     expect(close).toHaveBeenCalledTimes(1);
   });
 });

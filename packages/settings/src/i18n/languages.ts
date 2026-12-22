@@ -16,6 +16,7 @@ export type SupportedLanguage =
   | 'ko'
   | 'pt'
   | 'fr'
+  | 'es'
   | 'ca'
   | 'ar'
   | string;

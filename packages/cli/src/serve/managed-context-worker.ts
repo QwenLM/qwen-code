@@ -586,17 +586,11 @@ export function registerManagedContextRoutes(
   const ensureToolSetCache = async (): Promise<
     ManagedToolSetCache | undefined
   > => {
-    const { ManagedToolSetCache: Cache } =
+    const { ManagedToolSetCache: Cache, createAssetKeyPruner } =
       await loadManagedToolSetCacheModule();
     if (toolSetCacheClosed) return undefined;
     toolSetCache ??= new Cache({
-      onEvict: (evictedKey) => {
-        for (const [sid, keys] of extensionAssetKeysBySession) {
-          if (keys.delete(evictedKey) && keys.size === 0) {
-            extensionAssetKeysBySession.delete(sid);
-          }
-        }
-      },
+      onEvict: createAssetKeyPruner(extensionAssetKeysBySession),
     });
     return toolSetCache;
   };
