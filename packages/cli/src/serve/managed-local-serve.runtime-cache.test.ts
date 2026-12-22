@@ -31,13 +31,14 @@ const mocks = vi.hoisted(() => ({
   startCdsTraining: vi.fn(),
   invalidateRuntimeCache: vi.fn(async (_dir?: string) => {}),
   onCaptureLogOffset: undefined as (() => void) | undefined,
+  runtimeServerJar: undefined as string | undefined,
 }));
 
 vi.mock('node:child_process', () => ({ spawn: mocks.spawn }));
 vi.mock('./managed-local-runtime.js', () => ({
   resolveManagedLocalRuntime: async () => ({
     java: '/package/jre/bin/java',
-    serverJar: '/package/server.jar',
+    serverJar: mocks.runtimeServerJar ?? '/package/server.jar',
     cliEntry: '/package/cli.js',
     serverSha256: 'c'.repeat(64),
   }),
@@ -55,6 +56,7 @@ vi.mock('./managed-local-runtime-cache.js', async (importOriginal) => {
 });
 vi.mock('./managed-local-state.js', () => ({
   openManagedLocalState: mocks.openState,
+  resetManagedLocalStorageBeforeStartup: vi.fn(),
 }));
 vi.mock('./managed-local-web.js', () => ({
   signedManagedHeaders: mocks.signedManagedHeaders,
@@ -141,10 +143,57 @@ function setupMockSpawn(children: ChildProcess[]): void {
   });
 }
 
+function writeMinimalAotJar(filePath: string): void {
+  const entries = [
+    {
+      name: 'META-INF/MANIFEST.MF',
+      data: Buffer.from(
+        'Manifest-Version: 1.0\r\nQwen-Managed-Local-Aot: true\r\n\r\n',
+      ),
+    },
+    {
+      name: 'BOOT-INF/classes/com/alibaba/qwen/code/managedagent/ManagedAgentServerApplication__ApplicationContextInitializer.class',
+      data: Buffer.from('aot'),
+    },
+  ];
+  const local: Buffer[] = [];
+  const central: Buffer[] = [];
+  let offset = 0;
+  for (const entry of entries) {
+    const name = Buffer.from(entry.name, 'utf8');
+    const header = Buffer.alloc(30);
+    header.writeUInt32LE(0x04034b50, 0);
+    header.writeUInt16LE(20, 4);
+    header.writeUInt32LE(entry.data.length, 18);
+    header.writeUInt32LE(entry.data.length, 22);
+    header.writeUInt16LE(name.length, 26);
+    const cd = Buffer.alloc(46);
+    cd.writeUInt32LE(0x02014b50, 0);
+    cd.writeUInt16LE(20, 4);
+    cd.writeUInt16LE(20, 6);
+    cd.writeUInt32LE(entry.data.length, 20);
+    cd.writeUInt32LE(entry.data.length, 24);
+    cd.writeUInt16LE(name.length, 28);
+    cd.writeUInt32LE(offset, 42);
+    local.push(header, name, entry.data);
+    central.push(cd, name);
+    offset += header.length + name.length + entry.data.length;
+  }
+  const centralDir = Buffer.concat(central);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(entries.length, 8);
+  eocd.writeUInt16LE(entries.length, 10);
+  eocd.writeUInt32LE(centralDir.length, 12);
+  eocd.writeUInt32LE(offset, 16);
+  writeFileSync(filePath, Buffer.concat([...local, centralDir, eocd]));
+}
+
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
   vi.clearAllMocks();
+  mocks.runtimeServerJar = undefined;
 });
 
 describe('runManagedLocalServe runtime cache & prewarm integration', () => {
@@ -353,14 +402,18 @@ describe('runManagedLocalServe runtime cache & prewarm integration', () => {
     const gatewayClose = vi.fn(async () => {});
     const children: ChildProcess[] = [];
     const cacheDir = path.join(directory, 'runtime-cache', 'corrupt-key');
+    const aotJar = path.join(directory, 'aot-server.jar');
+    writeMinimalAotJar(aotJar);
+    mocks.runtimeServerJar = aotJar;
 
+    const cachedArgs = [
+      '-Xshare:auto',
+      `-XX:SharedArchiveFile=${path.join(cacheDir, 'application.jsa')}`,
+      '-jar',
+      path.join(cacheDir, 'app', 'server.jar'),
+    ];
     mocks.prepareJavaLaunch.mockResolvedValue({
-      args: [
-        '-Xshare:auto',
-        `-XX:SharedArchiveFile=${path.join(cacheDir, 'application.jsa')}`,
-        '-jar',
-        path.join(cacheDir, 'app', 'server.jar'),
-      ],
+      args: cachedArgs,
       mode: 'cds',
       needsCdsTraining: false,
       cacheDir,
@@ -439,9 +492,14 @@ describe('runManagedLocalServe runtime cache & prewarm integration', () => {
       expect(mocks.invalidateRuntimeCache).toHaveBeenCalledWith(cacheDir);
       // Spawn #0 = harness, #1 = cached java (failed), #2 = fallback fat JAR.
       expect(mocks.spawn).toHaveBeenCalledTimes(3);
+      expect(mocks.spawn.mock.calls[1]?.[1]).toEqual([
+        '-Dspring.aot.enabled=true',
+        ...cachedArgs,
+      ]);
       expect(mocks.spawn.mock.calls[2]?.[1]).toEqual([
+        '-Dspring.aot.enabled=true',
         '-jar',
-        '/package/server.jar',
+        aotJar,
       ]);
       expect(mocks.startGateway.mock.calls[0]?.[0]).toMatchObject({
         managedLocalWeb: {

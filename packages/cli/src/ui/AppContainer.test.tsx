@@ -5130,6 +5130,7 @@ describe('AppContainer State Management', () => {
       } | null;
       canUndoLastLoggedUserMessage: boolean;
       turnProducedMeaningfulContent: boolean;
+      hasPendingToolWork?: boolean;
       wasGoalTurn?: boolean;
       wasModPromptTurn?: boolean;
     }) => void;
@@ -5570,7 +5571,7 @@ describe('AppContainer State Management', () => {
       );
     });
 
-    it('auto-restores the just-submitted prompt when cancelling before any meaningful output', async () => {
+    it('auto-restores the submitted prompt only before output or tool work', async () => {
       // claude-code parity: ESC immediately after submit (model produced
       // nothing) rewinds the user item + trailing INFO and pulls the prompt
       // text back into the input box. Up-arrow history is implicitly cleaned
@@ -5639,6 +5640,15 @@ describe('AppContainer State Management', () => {
 
       await Promise.resolve();
       await Promise.resolve();
+
+      triggerCancel({
+        ...cancelInfoFor('what time is it?'),
+        hasPendingToolWork: true,
+      });
+      expect(mockTruncateToItem).not.toHaveBeenCalled();
+      expect(mockSetText).not.toHaveBeenCalled();
+      expect(mockStripOrphans).not.toHaveBeenCalled();
+      expect(mockRemoveLastUserMessage).not.toHaveBeenCalled();
 
       triggerCancel(cancelInfoFor('what time is it?'));
 
@@ -7590,6 +7600,7 @@ describe('AppContainer State Management', () => {
         customTitle: string,
         source: string,
         sessionId: string,
+        explicitRename?: boolean,
       ) => void;
       let titleRecordedCallback: TitleRecordedCallback | undefined;
       let registeredTitleRecordedCallback: TitleRecordedCallback | undefined;
@@ -7693,6 +7704,7 @@ describe('AppContainer State Management', () => {
         customTitle: string,
         source: string,
         sessionId: string,
+        explicitRename?: boolean,
       ) => void;
       let titleRecordedCallback: TitleRecordedCallback | undefined;
       const setTitleRecordedCallback = vi.fn(
@@ -7757,6 +7769,20 @@ describe('AppContainer State Management', () => {
         'Stale title',
         'auto',
         'old-session-id',
+      );
+      await act(async () => {
+        titleRecordedCallback!(
+          'Explicit auto title',
+          'auto',
+          currentSessionId,
+          true,
+        );
+      });
+      expect(existingCallback).toHaveBeenLastCalledWith(
+        'Explicit auto title',
+        'auto',
+        currentSessionId,
+        true,
       );
 
       unmount();

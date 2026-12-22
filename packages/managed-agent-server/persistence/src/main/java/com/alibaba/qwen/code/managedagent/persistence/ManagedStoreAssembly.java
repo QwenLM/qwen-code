@@ -30,7 +30,9 @@ final class ManagedStoreAssembly {
     private final AgentStoreRows storeRows;
     private final AgentEventJournal eventJournal;
     private final AgentSessionQueries sessionQueries;
+    private final AgentSessionContentSearch sessionContentSearch;
     private final AgentMessageProjection messageProjection;
+    private final MessageHandoffReader messageHandoffReader;
     private final AgentSessionPolicies sessionPolicies;
     private final AgentSessionCommands sessionCommands;
     private final AgentLifecycleOperations lifecycleOperations;
@@ -49,7 +51,7 @@ final class ManagedStoreAssembly {
             ExtensionPackages extensionPackages,
             JdbcWorkspaceLifecycleStore lifecycle, JdbcManagedAgentDefinitionStore definitions,
             JdbcSessionWorktreeStore sessionWorktrees,
-            JdbcManagedExtensionRecordStore configRecords, ManagedSessionModelConfigs modelConfigs,
+            ManagedExtensionRecordReader configRecords, ManagedSessionModelConfigs modelConfigs,
             JdbcJournalPacks journalPacks, ManagedTracer tracer, ActionParkingMetrics actionParkingMetrics,
             PlatformTransactionManager transactionManager) {
         String approvalMode =
@@ -78,7 +80,9 @@ final class ManagedStoreAssembly {
         this.storeRows = new AgentStoreRows(harnessRules, jdbc, objectMapper, tracer, actionParkingMetrics);
         this.eventJournal = new AgentEventJournal(storeRows, jdbc, clock, eventPublisher, deltaMaterializeDelayMs);
         this.sessionQueries = new AgentSessionQueries(storeRows, worktreeFiles, jdbc, modelCatalog);
+        this.sessionContentSearch = new AgentSessionContentSearch(storeRows, worktreeFiles, jdbc, objectMapper, clock);
         this.messageProjection = new AgentMessageProjection(eventJournal, storeRows, jdbc, objectMapper, clock);
+        this.messageHandoffReader = new MessageHandoffReader(eventJournal, storeRows, messageProjection, jdbc, objectMapper);
         this.sessionPolicies = new AgentSessionPolicies(eventJournal, sessionQueries, storeRows, worktreeFiles, harnessRules, configRecords, jdbc, objectMapper, clock, approvalMode, workspaces, agentRevision, definitionToolProfiles, definitionModels, modelCatalog, definitions, creationSkills, workspaceFilesEnabled, workspaceShellEnabled);
         this.sessionCommands = new AgentSessionCommands(eventJournal, sessionPolicies, storeRows, worktreeFiles, jdbc, clock, workspaces, workspaceFilesEnabled, workspaceShellEnabled);
         this.lifecycleOperations = new AgentLifecycleOperations(eventJournal, sessionCommands, sessionPolicies, sessionQueries, storeRows, jdbc, lifecycle, objectMapper, clock, workspaces, workspaceFilesEnabled, lifecycleHandoffMillis);
@@ -87,7 +91,9 @@ final class ManagedStoreAssembly {
         this.turnExecution = new AgentTurnExecution(eventJournal, messageProjection, sessionCommands, storeRows, jdbc, objectMapper, clock, journalPacks,
                 properties.getDispatch().getLeaseDuration());
         this.turnHandOff = new AgentTurnHandOff(turnExecution, storeRows, jdbc, clock);
-        this.turnPhaseTimings = new AgentTurnPhaseTimings(jdbc);
+        boolean phaseTimingsPersistenceEnabled = properties.getDiagnostics() == null
+                || properties.getDiagnostics().isPhaseTimingsPersistenceEnabled();
+        this.turnPhaseTimings = new AgentTurnPhaseTimings(jdbc, phaseTimingsPersistenceEnabled);
         this.actionParking = new AgentActionParking(storeRows, jdbc, clock);
         PlatformTransactionManager txManager = transactionManager != null
                 ? transactionManager
@@ -108,8 +114,16 @@ final class ManagedStoreAssembly {
         return sessionQueries;
     }
 
+    AgentSessionContentSearch sessionContentSearch() {
+        return sessionContentSearch;
+    }
+
     AgentMessageProjection messageProjection() {
         return messageProjection;
+    }
+
+    MessageHandoffReader messageHandoffReader() {
+        return messageHandoffReader;
     }
 
     AgentSessionPolicies sessionPolicies() {

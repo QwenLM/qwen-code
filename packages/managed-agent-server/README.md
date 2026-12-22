@@ -1682,15 +1682,26 @@ below.
 Managed Server and Runtime Broker share the single V1 baseline in
 [`persistence/src/main/resources/db/managed-schema/V1__managed_schema.sql`](persistence/src/main/resources/db/managed-schema/V1__managed_schema.sql).
 Its SHA-256 digest is pinned by `ManagedSchema.FROZEN_V1_SHA256` and checked at
-migration discovery before fresh initialization or Flyway baseline. Until the
-first formal Managed Agent release, schema changes edit V1 in place and re-pin
-that digest in the same change; development catalogs created from an earlier V1,
-including local H2 dogfooding catalogs, must be recreated. The shared schema
-loader still folds any ordered `V2__<description>.sql` migrations under
+migration discovery before fresh initialization or Flyway baseline. Do not edit
+`V1__managed_schema.sql` or already-committed `V2+` migrations in place — add a
+new ordered `V<next>__<description>.sql` migration strictly after the highest
+shipped version under `db/managed-schema/` so existing `qwen serve --managed`
+local H2 and MySQL catalogs upgrade without Flyway checksum or out-of-order
+failures (enforced on PRs by `scripts/check-immutable-managed-schema.js`; an
+intentional breaking reset requires the maintainer-applied
+`breaking-managed-schema-reset` PR label — toggling that label automatically
+re-evaluates the PR's `Lint & Static` gate on the same SHA — and release notes).
+The shared schema loader folds all ordered `V2__<description>.sql` migrations under
 `db/managed-schema/` into the canonical structural model, so Flyway and
 structural validation keep one source of truth. The Server loads it through Flyway; Broker
 initialization reads the same resource. Both refuse a legacy, partial, foreign,
 history-only, tampered-V1, or unsupported newer-version catalog before schema writes.
+A newer catalog is supported when its Flyway history records every newer
+migration as successful and named `V<n>__compat_<description>.sql`: an older
+build then starts without migrating, validates the tables and columns it ships,
+tolerates newer `ma_` tables and nullable or defaulted columns, and logs a WARN,
+so a binary rollback or hotfix needs no database restore. See the
+[compatible migrations design](../../docs/design/2026-12-21-managed-schema-compatible-migrations.md).
 An already initialized complete catalog is structurally validated before pending
 migrations, every executed migration validates against the applied version prefix
 first, and migration ends with full-target structural validation. Schema

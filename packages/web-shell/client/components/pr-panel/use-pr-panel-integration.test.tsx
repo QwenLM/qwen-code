@@ -114,7 +114,7 @@ function makeOpts(
 }
 
 describe('PR right-panel quote insertion', () => {
-  it('starts the quote on a fresh line only when the draft ends mid-line', () => {
+  it('starts the quote on a fresh line only when text before the caret ends mid-line', () => {
     const rafSpy = vi
       .spyOn(window, 'requestAnimationFrame')
       .mockImplementation((cb) => {
@@ -124,7 +124,7 @@ describe('PR right-panel quote insertion', () => {
     try {
       const quote = 'PR #42 quote\n\n';
       const midLine = makeOpts({
-        getComposerText: () => 'Please help me post comments.',
+        getComposerTextBeforeCaret: () => 'Please help me post comments.',
       });
       const { result: r1 } = renderHook(() =>
         usePrPanelIntegration<TestTab>(midLine.opts),
@@ -135,14 +135,18 @@ describe('PR right-panel quote insertion', () => {
         `\n${quote}`,
       );
 
-      const empty = makeOpts({ getComposerText: () => '' });
+      // Caret at offset 0 (or empty draft) never prepends a stray newline.
+      const atStart = makeOpts({ getComposerTextBeforeCaret: () => '' });
       const { result: r2 } = renderHook(() =>
-        usePrPanelIntegration<TestTab>(empty.opts),
+        usePrPanelIntegration<TestTab>(atStart.opts),
       );
       act(() => r2.current.insertChatText?.(quote));
-      expect(empty.opts.onReturnToEditor).toHaveBeenNthCalledWith(1, quote);
+      expect(atStart.opts.onReturnToEditor).toHaveBeenNthCalledWith(1, quote);
 
-      const alreadyBroken = makeOpts({ getComposerText: () => 'draft\n' });
+      // Caret right after a line break (even with more lines below) needs no extra break.
+      const alreadyBroken = makeOpts({
+        getComposerTextBeforeCaret: () => 'draft\n',
+      });
       const { result: r3 } = renderHook(() =>
         usePrPanelIntegration<TestTab>(alreadyBroken.opts),
       );
@@ -481,7 +485,6 @@ describe('PR right-panel integration, host wiring, and entry points', () => {
       repo: 'github.com/QwenLM/qwen-code',
       prState: 'open',
       workspaceCwd: '/repo/main',
-      gitSessionId: 'sess-1',
     });
     expect(onAction).toHaveBeenCalledTimes(1);
 

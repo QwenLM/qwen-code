@@ -670,6 +670,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
     standing: 'managed',
     evidence: 'surface:TRANSCRIPT_QUERY',
   },
+  workspace_session_bundle_export_v1: NO_MANAGED_EQUIVALENT(
+    'Managed sessions have no local transcript bundle transport',
+  ),
   workspace_archived_session_export: {
     standing: 'managed',
     evidence: 'surface:ITEM_LIST',
@@ -763,6 +766,7 @@ export interface CapabilityParityMatrix {
 export const MANAGED_ONLY_NOT_A_GAP = new Set([
   // Covered by a legacy tag the row maps at a different granularity.
   'SESSION_GET',
+  'SESSION_SEARCH',
   'SESSION_RENAME',
   'SESSION_DELETE',
   'SESSION_OPERATION_GET',

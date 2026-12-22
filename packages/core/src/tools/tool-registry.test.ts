@@ -219,6 +219,26 @@ describe('ToolRegistry', () => {
     ]);
   });
 
+  it('carries MCP Events only on the main agent registry', async () => {
+    const config = new Config({
+      ...baseConfigParams,
+      interactive: true,
+      mcpEvents: true,
+    });
+    const main = await config.createToolRegistry(undefined, {
+      skipDiscovery: true,
+    });
+    const subagent = await config.createToolRegistry(undefined, {
+      skipDiscovery: true,
+      forSubAgent: true,
+    });
+
+    expect(main.mcpEvents).toBe(true);
+    expect(main.getAllToolNames()).toContain('mcp_events');
+    expect(subagent.mcpEvents).toBe(false);
+    expect(subagent.getAllToolNames()).not.toContain('mcp_events');
+  });
+
   beforeEach(() => {
     vi.mocked(fs.existsSync).mockReturnValue(true);
     vi.mocked(fs.statSync).mockReturnValue({
