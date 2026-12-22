@@ -89,6 +89,7 @@ import type { HookStatisticsTurn } from './messages/hook-statistics-context';
 import { collectHookStatisticsTurns } from './messages/hook-statistics-turns';
 import { MessageTimestamp } from './MessageTimestamp';
 import * as watchFixUi from './WatchFixCheckCollapseRow';
+import { useChatNoiseModeFilter } from '../chat-noise-mode/use-chat-noise-mode-filter';
 import {
   TurnOutputs,
   type TurnOutputFileChange,
@@ -243,6 +244,7 @@ export interface MessageListProps {
    */
   bottomOverlayInset?: number;
   hideSessionTimeline?: boolean;
+  disableChatNoiseFilter?: boolean;
   timelineAction?: ReactNode;
   hideFirstUserMessage?: boolean;
   firstTurnMetrics?: {
@@ -3695,6 +3697,7 @@ export const MessageList = memo(
       autoScrollTailIntoView = false,
       bottomOverlayInset = 0,
       hideSessionTimeline = false,
+      disableChatNoiseFilter = false,
       timelineAction,
       hideFirstUserMessage = false,
       firstTurnMetrics,
@@ -4519,6 +4522,13 @@ export const MessageList = memo(
       collapseOverrides,
       setCollapseOverrides,
     );
+    const chatNoise = useChatNoiseModeFilter({
+      sessionKey,
+      disabled: disableChatNoiseFilter || transcriptRenderMode === 'document',
+      isResponding,
+      activeTurnStartedAt,
+      pendingApprovalCallId: pendingApproval?.toolCallId ?? null,
+    });
     // Turns kept expanded despite being complete. Two sources: pagination
     // split-turn detection (tail was on screen before the user prompt
     // arrived), and the anchor fallback (a turn collapsed while a history
@@ -4731,6 +4741,7 @@ export const MessageList = memo(
         turnArtifacts,
         turnScheduledTasks,
         paginatedExpandedTurns,
+        chatNoise,
       ] as const;
       const cached = visibleItemsCache.current;
       const currentTail = displayItems.at(streamingTailPosition ?? -1);
@@ -4751,23 +4762,23 @@ export const MessageList = memo(
             break;
           }
         }
-        if (index >= 0) {
-          const previousTail = cached.value[index];
-          if (previousTail?.type === 'message') {
-            const value = cached.value.slice();
-            value[index] = {
-              ...previousTail,
-              message: currentTail.message,
-            };
-            visibleItemsCache.current = {
-              sourceMessages: messages,
-              dependencies,
-              value,
-              virtualizerItems: cached.virtualizerItems,
-            };
-            reusedVisibleStreamingTailRef.current = true;
-            return value;
-          }
+        const previousTail = index >= 0 ? cached.value[index] : undefined;
+        let value: DisplayItem[] | null = null;
+        if (previousTail?.type === 'message') {
+          value = cached.value.slice();
+          value[index] = { ...previousTail, message: currentTail.message };
+        } else if (index < 0 && chatNoise.isHiddenStreamingTail(currentTail)) {
+          value = cached.value;
+        }
+        if (value) {
+          visibleItemsCache.current = {
+            ...cached,
+            sourceMessages: messages,
+            dependencies,
+            value,
+          };
+          reusedVisibleStreamingTailRef.current = true;
+          return value;
         }
       }
       const turnItems = applyTurnCollapse(displayItems, {
@@ -4868,12 +4879,13 @@ export const MessageList = memo(
         paginatedExpandedTurns,
         firstUserId,
       });
+      const noiseItems = chatNoise.apply(watchItems, displayItems);
       const value = firstUserId
-        ? watchItems.filter(
+        ? noiseItems.filter(
             (item) =>
               item.type !== 'message' || item.message.id !== firstUserId,
           )
-        : watchItems;
+        : noiseItems;
       visibleItemsCache.current = {
         sourceMessages: messages,
         dependencies,
@@ -4909,6 +4921,7 @@ export const MessageList = memo(
       turnArtifacts,
       turnScheduledTasks,
       paginatedExpandedTurns,
+      chatNoise,
     ]);
     const virtualizerItems =
       visibleItemsCache.current?.sourceMessages === messages
@@ -5857,11 +5870,24 @@ export const MessageList = memo(
           callId,
           records,
         );
-        if (visibleIndex >= 0) {
+        if (
+          visibleIndex >= 0 &&
+          chatNoise.isTargetVisible(visibleItems, target)
+        ) {
           pendingScrollRef.current = null;
           performScrollToRow(visibleIndex + headerOffset, target);
           return true;
         }
+        const deferLocate = () => {
+          cancelTranscriptBottomScrollFrames();
+          pendingTranscriptBottomScroll.current = false;
+          initialBottomFollowPending.current = false;
+          followPausedByUserRef.current = true;
+          setShouldFollow(false);
+          pendingScrollRef.current = target;
+          return true;
+        };
+        const noiseRevealed = chatNoise.revealTarget(target, displayItems);
         // Not on screen — it may sit inside a collapsed background-round group
         // or a collapsed turn. Expand whichever container hides it and defer
         // the scroll until the row materializes.
@@ -5882,13 +5908,7 @@ export const MessageList = memo(
             setCollapseOverrides,
           )
         ) {
-          cancelTranscriptBottomScrollFrames();
-          pendingTranscriptBottomScroll.current = false;
-          initialBottomFollowPending.current = false;
-          followPausedByUserRef.current = true;
-          setShouldFollow(false);
-          pendingScrollRef.current = target;
-          return true;
+          return deferLocate();
         }
         const fullIndex = findDisplayItemIndex(
           displayItems,
@@ -5898,7 +5918,7 @@ export const MessageList = memo(
         );
         if (fullIndex < 0) return false;
         const turnId = findTurnIdForIndex(displayItems, fullIndex);
-        if (!turnId) return false;
+        if (!turnId) return noiseRevealed ? deferLocate() : false;
         // Expanding the turn cannot reveal a row a collapsed background
         // round still hides; reporting success would arm a stale pending
         // scroll that yanks the viewport later.
@@ -5915,22 +5935,21 @@ export const MessageList = memo(
                   displayItems,
                 ))),
         );
-        if (hiddenByRound) return false;
-        cancelTranscriptBottomScrollFrames();
-        pendingTranscriptBottomScroll.current = false;
-        initialBottomFollowPending.current = false;
-        followPausedByUserRef.current = true;
-        setShouldFollow(false);
-        pendingScrollRef.current = target;
+        if (hiddenByRound && !noiseRevealed) return false;
         setCollapseOverrides((prev) => {
           if (prev.get(turnId) === true) return prev;
           const next = new Map(prev);
           next.set(turnId, true);
           return next;
         });
-        return true;
+        return deferLocate();
       },
-      [cancelTranscriptBottomScrollFrames, setShouldFollow, expandContainer],
+      [
+        cancelTranscriptBottomScrollFrames,
+        setShouldFollow,
+        expandContainer,
+        chatNoise,
+      ],
     );
 
     useImperativeHandle(
@@ -5949,7 +5968,7 @@ export const MessageList = memo(
         pending.callId,
         pending.records,
       );
-      if (idx < 0) {
+      if (idx < 0 || !chatNoise.isTargetVisible(visibleItems, pending)) {
         const displayItems = scrollToMessageState.current.displayItems;
         expandContainer(
           visibleItems,
@@ -5969,7 +5988,13 @@ export const MessageList = memo(
       }
       pendingScrollRef.current = null;
       performScrollToRow(idx + headerOffset, pending);
-    }, [visibleItems, headerOffset, performScrollToRow, expandContainer]);
+    }, [
+      visibleItems,
+      headerOffset,
+      performScrollToRow,
+      expandContainer,
+      chatNoise,
+    ]);
 
     const loadOlderHistory = useCallback(
       async (allowRetry = false, force = false) => {

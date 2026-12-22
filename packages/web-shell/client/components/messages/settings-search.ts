@@ -17,6 +17,7 @@ import {
 export type SettingsScope = 'workspace' | 'user';
 export type LocalSettingKey =
   | 'chatWidth'
+  | 'chatNoiseMode'
   | 'fontSize'
   | 'appearance'
   | 'careMode'
@@ -246,6 +247,24 @@ export function matchesLocalSettingQuery(
       t('settings.description.ui.chatWidth'),
       t('settings.option.ui.chatWidth.1000'),
       t('settings.option.ui.chatWidth.wide'),
+    ];
+    return terms.some((term) => term.toLowerCase().includes(normalizedQuery));
+  }
+  if (localKey === 'chatNoiseMode') {
+    const terms = [
+      'ui.chatNoiseMode',
+      'tool calls',
+      'hide successful',
+      'hide all',
+      'zen',
+      '降噪',
+      '禅模式',
+      t('settings.label.ui.chatNoiseMode'),
+      t('settings.description.ui.chatNoiseMode'),
+      t('settings.option.ui.chatNoiseMode.showAll'),
+      t('settings.option.ui.chatNoiseMode.hideSuccessful'),
+      t('settings.option.ui.chatNoiseMode.hideAll'),
+      t('settings.option.ui.chatNoiseMode.zen'),
     ];
     return terms.some((term) => term.toLowerCase().includes(normalizedQuery));
   }
