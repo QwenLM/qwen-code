@@ -94,6 +94,7 @@ import { useStatusTail } from './components/status-actions/StatusTail';
 import {
   buildPrSuggestionPrecompressInput,
   createWorkspaceConflictPreflightFetcher,
+  hasModelSwitchSinceLastTurn,
 } from './components/status-actions/pr-suggestion-runtime';
 import { useAsyncUserQuestionTail } from './components/messages/AsyncUserQuestions';
 import {
@@ -26790,8 +26791,12 @@ export function App({
                 clientRef: workspaceClientRef,
                 sessionId: connection.sessionId,
                 workspaceCwd: activeWorkspaceCwd,
+                sessionIdle: !sessionHasActivePrompt,
                 tokenCount: connection.tokenCount,
                 contextWindow: connection.contextWindow,
+                modelSwitchedSinceLastTurn: hasModelSwitchSinceLastTurn(
+                  store.getSnapshot().blocks,
+                ),
                 settings:
                   mainVoiceTarget?.route === 'legacy-primary' &&
                   !workspaceSettingsState.error

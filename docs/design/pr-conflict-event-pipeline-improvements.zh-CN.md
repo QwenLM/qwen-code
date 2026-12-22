@@ -23,7 +23,7 @@
 - **C1（Worktree 默认基线新鲜度）**：在满足严格安全不变量时将干净的默认分支 worktree 自动升级至本地远端跟踪默认分支（`origin/HEAD` → `origin/main` → `origin/master`），并保持 standby 池基线同步，绝不丢弃任何本地未提交改动或未推送提交。
 - **C2（统一冲突提示词与浅克隆感知预检）**：提供零 GitHub API 的 `git merge-tree` 预检并显式识别 `shallow_unrelated_histories` 与 `partialCloneFilter`；通过 workspace 作用域只读路由 `GET /workspaces/:workspace/git/conflict-preflight` 暴露；统一 Inbox、Central Driver 与 Web Shell `PrSuggestions` 的冲突提示词并注入执行护栏。
 - **C3（PR 绑定快速首刷与 `unknown` 短退避复查）**：在绑定新 PR 后触发防抖单点首刷，并对 `mergeable === 'unknown'` 的 open PR 执行有界短退避重试（`20s → 60s`，单 head 最多 2 次），不缩短全局 5 分钟轮询周期。
-- **C4（手动 PR 动作前 fail-open 预压缩）**：在 `PrDecisionConsole`、`session-pr-actions` 与 `PrSuggestions` 直接修复提交前复用 fail-open 预压缩（常规阈值 `0.65`、跨模型切换冷缓存阈值 `0.35`、5 分钟会话冷却、30s 超时），并在 SDK 补齐 `compactSession` 类型化封装。
+- **C4（手动 PR 动作前 fail-open 预压缩）**：在 `PrSuggestions` 直接修复提交前复用 fail-open 预压缩（常规阈值 `0.65`、跨模型切换冷缓存阈值 `0.35`、5 分钟会话冷却、30s 超时），并在 SDK 补齐 `compactSession` 类型化封装。
 - **C5（输出语言对齐与冲突条摘要/乐观态）**：将 UI 展示语言与发给模型的 prompt 语言解耦（`resolvePrPromptLanguage`），在 `PrSuggestionBar` 单行紧凑展示冲突摘要（`2 文件 · 落后 404` / `浅克隆`），并提供随 `observedAt` 前进或冲突消失自动复位的乐观处理态。
 
 ### 非目标
@@ -63,7 +63,7 @@
 - `shouldPrecompressBeforePrAction` 将阈值约束在 `[0.2, 0.95]`，在 `contextUsageRatio >= 0.65`（或跨模型切换后 `>= 0.35`）时触发，遵守 5 分钟同会话冷却与空闲检查。
 - `runPrActionPrecompress` 内置 30s 超时与严格 fail-open（超时、异常、中止或客户端不支持均不阻断后续 PR 修复派发）。
 - 鉴于 `POST /session/:id/compact` 仅用于离线 `.jsonl` 转录无损压缩（在线会话返回 `409`），在线上下文压缩默认走 `client.prompt('/compress')`，同时在 SDK 补齐类型化 `compactSession`（`packages/sdk-typescript/src/daemon/session-compact.ts`）。
-- 已接入 `PrDecisionConsole`、`session-pr-actions` 以及通过 `App.tsx`（`buildPrSuggestionPrecompressInput`）接入 `PrSuggestions` 直接提交路径。
+- 已通过 `App.tsx`（`buildPrSuggestionPrecompressInput`）接入 `PrSuggestions` 直接提交路径，并在 SDK 补齐类型化 `compactSession` 封装。
 
 ### C5：Prompt 输出语言对齐与冲突条摘要/乐观态
 

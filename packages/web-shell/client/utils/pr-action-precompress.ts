@@ -136,25 +136,6 @@ export type PrActionPrecompressResult =
       readonly elapsedMs: number;
     };
 
-export interface WithPrActionPrecompressOptions<
-  TArgs extends readonly unknown[] = readonly unknown[],
-> {
-  /** Static input or per-invocation sync/async resolver for pre-compression. */
-  readonly precompress?:
-    | RunPrActionPrecompressInput
-    | ((
-        ...args: TArgs
-      ) =>
-        | RunPrActionPrecompressInput
-        | undefined
-        | Promise<RunPrActionPrecompressInput | undefined>);
-  /** Optional observer called with the precompress result before dispatching. */
-  readonly onPrecompressResult?: (
-    result: PrActionPrecompressResult,
-    ...args: TArgs
-  ) => void;
-}
-
 export interface DaemonCompactCapableClient {
   readonly prompt?: (
     sessionId: string,
@@ -508,42 +489,6 @@ export async function runPrActionPrecompress(
     }
     notifyPhase(input.onPhaseChange, 'idle');
   }
-}
-
-/**
- * Higher-order wrapper that runs fail-open pre-compression before invoking a
- * manual PR repair dispatcher. Reusable across `PrDecisionConsole`,
- * `session-pr-actions`, and `StatusTail` / `PrSuggestions`.
- */
-export function withPrActionPrecompress<
-  TArgs extends readonly unknown[],
-  TResult,
->(
-  action: (...args: TArgs) => Promise<TResult> | TResult,
-  options: WithPrActionPrecompressOptions<TArgs>,
-): (...args: TArgs) => Promise<TResult> {
-  return async (...args: TArgs): Promise<TResult> => {
-    let resolved: RunPrActionPrecompressInput | undefined;
-    try {
-      resolved =
-        typeof options.precompress === 'function'
-          ? await options.precompress(...args)
-          : options.precompress;
-    } catch {
-      resolved = undefined;
-    }
-
-    if (resolved) {
-      const result = await runPrActionPrecompress(resolved);
-      try {
-        options.onPrecompressResult?.(result, ...args);
-      } catch {
-        // Observer failures must never block PR action dispatch.
-      }
-    }
-
-    return await action(...args);
-  };
 }
 
 /**

@@ -19,9 +19,7 @@ import {
   resolveDaemonPrActionCompactSession,
   runPrActionPrecompress,
   shouldPrecompressBeforePrAction,
-  withPrActionPrecompress,
   type PrActionPrecompressPhase,
-  type PrActionPrecompressResult,
 } from './pr-action-precompress';
 
 afterEach(() => {
@@ -304,66 +302,6 @@ describe('pr-action-precompress', () => {
     expect(
       getLastPrActionPrecompressAt('sess-t', undefined, store),
     ).toBeUndefined();
-  });
-
-  it('withPrActionPrecompress compresses before dispatching and always runs action on fail-open', async () => {
-    const order: string[] = [];
-    const results: PrActionPrecompressResult[] = [];
-    const store = new Map<string, number>();
-
-    const wrappedSuccess = withPrActionPrecompress(
-      async (prompt: string) => {
-        order.push(`dispatch:${prompt}`);
-        return `ok:${prompt}`;
-      },
-      {
-        precompress: () => ({
-          sessionId: 'sess-w',
-          contextUsageRatio: 0.5,
-          modelSwitchedSinceLastTurn: true,
-          cooldownStore: store,
-          compactSession: async () => {
-            order.push('compress');
-          },
-        }),
-        onPrecompressResult: (res) => results.push(res),
-      },
-    );
-
-    const out1 = await wrappedSuccess('fix conflict');
-    expect(out1).toBe('ok:fix conflict');
-    expect(order).toEqual(['compress', 'dispatch:fix conflict']);
-    expect(results[0]?.status).toBe('compressed');
-
-    // Failing compactSession still dispatches the PR action
-    order.length = 0;
-    const wrappedFailOpen = withPrActionPrecompress(
-      async (prompt: string) => {
-        order.push(`dispatch:${prompt}`);
-        return `ok:${prompt}`;
-      },
-      {
-        precompress: {
-          sessionId: 'sess-w-fail',
-          contextUsageRatio: 0.9,
-          cooldownStore: store,
-          compactSession: async () => {
-            order.push('compress-fail');
-            throw new Error('daemon unavailable');
-          },
-        },
-        onPrecompressResult: (res) => results.push(res),
-      },
-    );
-
-    const out2 = await wrappedFailOpen('fix ci');
-    expect(out2).toBe('ok:fix ci');
-    expect(order).toEqual(['compress-fail', 'dispatch:fix ci']);
-    expect(results[1]).toMatchObject({
-      status: 'failed_open',
-      reason: 'error',
-      error: 'daemon unavailable',
-    });
   });
 
   it('resolveDaemonPrActionCompactSession prefers live /compress prompt and falls back to compactSession', async () => {

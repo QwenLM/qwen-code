@@ -23,7 +23,7 @@ Live profiling of a real PR conflict event in Daemon Web Shell (`session 67aa096
 - **C1 (Fresh Worktree Base)**: Safely upgrade clean default-branch worktrees to the local remote-tracking default branch (`origin/HEAD` → `origin/main` → `origin/master`) and keep standby pools aligned, without ever dropping local uncommitted changes or unpushed commits.
 - **C2 (Unified Prompt & Shallow-Aware Preflight)**: Provide a zero-GitHub-API `git merge-tree` preflight that explicitly detects `shallow_unrelated_histories` and `partialCloneFilter`, expose it through a workspace-scoped read route (`GET /workspaces/:workspace/git/conflict-preflight`), unify conflict prompts across Inbox, Central Driver, and Web Shell `PrSuggestions`, and inject actionable execution guardrails.
 - **C3 (Fast Bind & Unknown-Mergeable Refresh)**: Schedule a debounced single-PR refresh after binding a PR and bounded short-backoff retries (`20s → 60s`, max 2 attempts per head) when `mergeable` is `unknown`, without shortening the global 5-minute sweep interval.
-- **C4 (Manual PR Action Pre-Compression)**: Reuse fail-open context pre-compression (regular threshold `0.65`, cold-cache model-switch threshold `0.35`, 5-minute per-session cooldown, 30s timeout) before manual PR fix dispatch across `PrDecisionConsole`, `session-pr-actions`, and `PrSuggestions`, plus add typed `compactSession` methods on `DaemonClient` / `WorkspaceDaemonClient`.
+- **C4 (Manual PR Action Pre-Compression)**: Reuse fail-open context pre-compression (regular threshold `0.65`, cold-cache model-switch threshold `0.35`, 5-minute per-session cooldown, 30s timeout) before direct manual PR fix dispatch from `PrSuggestions`, plus add typed `compactSession` methods on `DaemonClient` / `WorkspaceDaemonClient`.
 - **C5 (Output-Language Prompt Alignment & Conflict Bar Summary/Optimistic State)**: Separate UI display language from model prompt language (`resolvePrPromptLanguage`), render a single-line compact conflict summary (`2 files · 404 behind` / `shallow`) on `PrSuggestionBar`, and track bounded optimistic resolving state that auto-clears on `observedAt` advancement or conflict resolution.
 
 ### Non-Goals
@@ -63,7 +63,7 @@ Live profiling of a real PR conflict event in Daemon Web Shell (`session 67aa096
 - `shouldPrecompressBeforePrAction` clamps thresholds to `[0.2, 0.95]` and triggers when `contextUsageRatio >= 0.65` (or `>= 0.35` after a model switch), respecting a 5-minute per-session cooldown and idle check.
 - `runPrActionPrecompress` enforces a 30s timeout and strict fail-open semantics (timeout, error, abort, or unsupported client never blocks PR fix dispatch).
 - Because `POST /session/:id/compact` losslessly compacts closed `.jsonl` files (returning `409` on active sessions), live session context compression defaults to `/compress` via `client.prompt(...)`, while SDK also exposes typed `compactSession` (`packages/sdk-typescript/src/daemon/session-compact.ts`) for transcript compaction.
-- Wired into `PrDecisionConsole`, `session-pr-actions`, and `PrSuggestions` direct submission via `App.tsx` (`buildPrSuggestionPrecompressInput`).
+- Wired into the `PrSuggestions` direct submission path via `App.tsx` (`buildPrSuggestionPrecompressInput`), with typed `compactSession` client support for transcript compaction.
 
 ### C5: Prompt Language Alignment & Conflict Bar Summary/Optimistic State
 

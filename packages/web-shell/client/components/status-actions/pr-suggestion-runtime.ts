@@ -16,6 +16,32 @@ import type {
   PrConflictPreflightFetcher,
 } from './PrSuggestions';
 
+export interface TranscriptModelSwitchBlockLike {
+  readonly kind?: string;
+  readonly source?: string;
+  readonly text?: string;
+}
+
+export function hasModelSwitchSinceLastTurn(
+  blocks: readonly TranscriptModelSwitchBlockLike[],
+): boolean {
+  for (let index = blocks.length - 1; index >= 0; index -= 1) {
+    const block = blocks[index];
+    if (!block) continue;
+    if (
+      block.kind === 'status' &&
+      (block.source === 'model_switch_summary' ||
+        block.text?.startsWith('Model switched: ') === true)
+    ) {
+      return true;
+    }
+    if (block.kind === 'user' || block.kind === 'assistant') {
+      return false;
+    }
+  }
+  return false;
+}
+
 export interface WorkspaceConflictPreflightCapableClient
   extends DaemonCompactCapableClient {
   readonly workspaceByCwd?: (workspaceCwd: string) => {
@@ -137,6 +163,7 @@ export function buildPrSuggestionPrecompressInput(args: {
   >;
   readonly sessionId?: string;
   readonly workspaceCwd?: string;
+  readonly sessionIdle?: boolean;
   readonly tokenCount?: number;
   readonly contextWindow?: number;
   readonly modelSwitchedSinceLastTurn?: boolean;
@@ -144,12 +171,18 @@ export function buildPrSuggestionPrecompressInput(args: {
 }): RunPrActionPrecompressInput | undefined {
   if (!args.sessionId) return undefined;
   const client = args.clientRef.current;
-  const compactSession = resolveDaemonPrActionCompactSession(client);
+  const compactSession = resolveDaemonPrActionCompactSession(
+    client,
+    args.workspaceCwd,
+  );
   if (!compactSession) return undefined;
   const threshold = readConfiguredPrecompressRatio(args.settings);
   return {
     sessionId: args.sessionId,
     workspaceCwd: args.workspaceCwd,
+    ...(args.sessionIdle !== undefined
+      ? { sessionIdle: args.sessionIdle }
+      : {}),
     tokenCount: args.tokenCount,
     contextWindow: args.contextWindow,
     modelSwitchedSinceLastTurn: args.modelSwitchedSinceLastTurn,
