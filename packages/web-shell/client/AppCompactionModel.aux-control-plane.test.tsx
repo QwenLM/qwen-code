@@ -343,4 +343,34 @@ describe('App aux model slash command control plane', () => {
     );
     expect(qualifiedSetWorkspaceSetting).not.toHaveBeenCalled();
   });
+
+  it('shows the workspace-unavailable notice without writing when /model aux commands lack project features', async () => {
+    mockConnection.sessionContext = { kind: 'workspace', cwd: '/work/space' };
+    mockConnection.workspaceCwd = '/work/space';
+    mockWorkspace.capabilities = {
+      features: [],
+      workspaces: [],
+    } as typeof mockWorkspace.capabilities;
+    const onToast = vi.fn();
+    const { container } = renderApp({ onToast });
+    await flush();
+
+    testState.prompt = '/model --fast qwen-turbo';
+    await clickSubmit(container);
+    await flush();
+
+    expect(onToast).toHaveBeenCalledWith(
+      'info',
+      t('session.workspaceActionUnavailable'),
+    );
+    expect(onToast).not.toHaveBeenCalledWith(
+      'error',
+      t('session.workspaceActionUnavailable'),
+    );
+    expect(settingsSetValue).not.toHaveBeenCalled();
+    expect(settingsUnsetValue).not.toHaveBeenCalled();
+    expect(qualifiedSetWorkspaceSetting).not.toHaveBeenCalled();
+    expect(mockSessionActions.setModel).not.toHaveBeenCalled();
+    expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
+  });
 });

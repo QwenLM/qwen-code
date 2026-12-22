@@ -513,6 +513,26 @@ describe('aux-model-setting-write', () => {
         workspaceTrusted: true,
       }),
     ).toThrow('Compaction model subscription selector is unavailable');
+
+    const matchingBaseUrl = `qwen-subscription:qwen-sub-fast\0${QWEN_SUBSCRIPTION_BASE_URL}`;
+    const explicitBaseUrlResult = resolveAuxModelSettingWrites({
+      workspace: '/ws',
+      scope: SettingScope.User,
+      key: 'fastModel',
+      value: matchingBaseUrl,
+      workspaceTrusted: true,
+    });
+    expect(explicitBaseUrlResult.persistedValue).toBe(matchingBaseUrl);
+    expect(typeof explicitBaseUrlResult.companionWriteFactory).toBe('function');
+    expect(() =>
+      resolveAuxModelSettingWrites({
+        workspace: '/ws',
+        scope: SettingScope.User,
+        key: 'fastModel',
+        value: 'qwen-subscription:qwen-sub-fast\0https://wrong.example/v1',
+        workspaceTrusted: true,
+      }),
+    ).toThrow('Fast model subscription selector is unavailable');
   });
 
   it('validates qwen-subscription scene eligibility and prepares companion provider persistence', () => {

@@ -98,6 +98,14 @@ describe('aux-model REST write validation', () => {
       ['fastModel', 'missing-model'],
       ['fastModel', 'qwen-subscription:does-not-exist'],
       ['compactionModel', 'qwen-subscription:does-not-exist'],
+      [
+        'fastModel',
+        'qwen-subscription:qwen-sub-fast\0https://wrong.example/v1',
+      ],
+      [
+        'compactionModel',
+        'qwen-subscription:qwen-sub-compact\0https://wrong.example/v1',
+      ],
     ] as const) {
       const response = await request(app).post('/workspace/settings').send({
         scope: 'workspace',
@@ -152,5 +160,31 @@ describe('aux-model REST write validation', () => {
       'compactionModel',
       'POST /workspace/settings',
     );
+  });
+
+  it('accepts a subscription selector whose explicit baseUrl matches the subscription endpoint', async () => {
+    const { app, persistSetting, persistSettings } = makeApp({
+      userSettings: { modelProviders },
+    });
+    vi.mocked(loadSettings).mockReturnValue(
+      makeLoadedSnapshot({ modelProviders }),
+    );
+    const matching = `qwen-subscription:qwen-sub-fast\0${QWEN_SUBSCRIPTION_BASE_URL}`;
+
+    const response = await request(app).post('/workspace/settings').send({
+      scope: 'user',
+      key: 'fastModel',
+      value: matching,
+    });
+
+    expect(response.status).toBe(200);
+    expect(response.body).toMatchObject({
+      key: 'fastModel',
+      scope: 'user',
+      value: matching,
+      requiresRestart: false,
+    });
+    expect(persistSetting).not.toHaveBeenCalled();
+    expect(persistSettings).toHaveBeenCalledOnce();
   });
 });
