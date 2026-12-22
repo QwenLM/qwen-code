@@ -2,7 +2,7 @@
 
 [English](2026-12-22-pr-pipeline-batch2.md) | [简体中文](2026-12-22-pr-pipeline-batch2.zh-CN.md)
 
-**Status:** Implemented (integrated locally, pending publication)
+**Status:** Implemented (Batch 2: S4–S6, delivered as companion PRs)
 **Date:** 2026-12-22
 
 ## Problem Statement
@@ -54,7 +54,7 @@ Batch 1 (`#21428`, `#21429`, `#21430`, `#21559`, `#21813`) established the daemo
   - Normalizes `ClassifiedFleetPr.collisionGroup` into `collisionGroupId`, `collisionSize`, `sharedFiles` (preview up to 3), and `siblingPrKeys`.
   - When `collisionSafeFirst` is enabled (default), sorts collision-free PRs first, then smaller collision groups, then fewer shared files, preserving original order as tie-breaker.
 - **Fail-closed conflict attribution & cascade follow-up (`watch-fleet-batch-merge.ts`, `WatchFleetBatchMergeDialog.tsx`)**:
-  - Preserves strict per-PR `getMergeInfo` pre-checks before every write. If an earlier PR in the same collision group merged and a later sibling fails due to conflict/head mismatch (explicitly excluding branch-protection 405 or draft errors), records `affectedByMergedPrKey` for clear attribution.
+  - Preserves strict per-PR `getMergeInfo` pre-checks before every write. If an earlier PR in the same collision group merged and a later sibling fails due to merge conflicts (phrase-level conflict/rejection markers; excluding head mismatch, draft state, provisional required checks, or other non-conflict blocks), records `affectedByMergedPrKey` for clear attribution. Unknown mergeability (`mergeable === 'unknown'` or `mergeStateStatus === 'unknown'`) fails closed without attribution, whereas a failed retry preserves attribution to siblings already merged earlier in the batch.
   - After completion, `findPostMergeAffectedSiblings` gathers all remaining open sibling PRs in merged collision groups (both selected and unselected) and displays a follow-up card with `Refresh list` and one-click `Watch affected PRs` (hidden when none are startable).
 
 ## Design Decisions and Rationale

@@ -13,11 +13,7 @@ import {
 } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import { Button } from '../ui/button';
-import {
-  STATUS_FILTERS,
-  type OverviewPrSubFilter,
-  type SessionOverviewFilter,
-} from './overview-model';
+import { STATUS_FILTERS, type SessionOverviewFilter } from './overview-model';
 import {
   OverviewPrSubFilterBar,
   type OverviewPrSubFilterState,
@@ -29,10 +25,6 @@ export interface OverviewDesktopFilterBarProps {
   onStatusFilterChange: (filter: SessionOverviewFilter) => void;
   filterCounts: Record<SessionOverviewFilter, number>;
   prSub?: OverviewPrSubFilterState;
-  prSubFilter?: OverviewPrSubFilter;
-  onPrSubFilterChange?: (filter: OverviewPrSubFilter) => void;
-  prSubFilterCounts?: Record<OverviewPrSubFilter, number>;
-  hasPrSessions?: boolean;
   groupByParent: boolean;
   onGroupByParentChange: () => void;
   groupByStack: boolean;
@@ -48,10 +40,6 @@ export function OverviewDesktopFilterBar({
   onStatusFilterChange,
   filterCounts,
   prSub,
-  prSubFilter,
-  onPrSubFilterChange,
-  prSubFilterCounts,
-  hasPrSessions,
   groupByParent,
   onGroupByParentChange,
   groupByStack,
@@ -63,10 +51,10 @@ export function OverviewDesktopFilterBar({
 }: OverviewDesktopFilterBarProps) {
   const { t } = useI18n();
   const [prSubExpanded, setPrSubExpanded] = useState(false);
-  const resolvedPrSubFilter = prSub?.value ?? prSubFilter ?? 'all';
-  const resolvedOnPrSubChange = prSub?.setValue ?? onPrSubFilterChange;
-  const resolvedPrSubCounts = prSub?.counts ?? prSubFilterCounts;
-  const resolvedHasPrSessions = prSub?.hasPrSessions ?? hasPrSessions ?? false;
+  const resolvedPrSubFilter = prSub?.value ?? 'all';
+  const resolvedOnPrSubChange = prSub?.setValue;
+  const resolvedPrSubCounts = prSub?.counts;
+  const resolvedHasPrSessions = prSub?.hasPrSessions ?? false;
   const canShowPrSubFilter = Boolean(
     !isManagedOnly && resolvedOnPrSubChange && resolvedPrSubCounts,
   );

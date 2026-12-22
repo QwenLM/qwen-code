@@ -41,7 +41,6 @@ export const OVERVIEW_PR_BATCH_MESSAGES_EN: Record<string, MessageEntry> = {
   'sessionsOverview.prBatch.summary': (v) =>
     `${v?.['succeeded'] ?? 0} of ${v?.['total'] ?? 0} dispatched, ${v?.['failed'] ?? 0} failed`,
   'sessionsOverview.prBatch.confirm': (v) => `Dispatch (${v?.['count'] ?? 0})`,
-  'sessionsOverview.prBatch.dispatching': 'Dispatching…',
   'sessionsOverview.prBatch.abort': 'Stop remaining',
   'sessionsOverview.prBatch.retryFailed': (v) =>
     `Retry failed (${v?.['count'] ?? 0})`,
@@ -89,7 +88,6 @@ export const OVERVIEW_PR_BATCH_MESSAGES_ZH: Record<string, MessageEntry> = {
   'sessionsOverview.prBatch.summary': (v) =>
     `已派发 ${v?.['succeeded'] ?? 0}/${v?.['total'] ?? 0}，失败 ${v?.['failed'] ?? 0}`,
   'sessionsOverview.prBatch.confirm': (v) => `确认派发（${v?.['count'] ?? 0}）`,
-  'sessionsOverview.prBatch.dispatching': '正在派发…',
   'sessionsOverview.prBatch.abort': '中断剩余项',
   'sessionsOverview.prBatch.retryFailed': (v) =>
     `重试失败项（${v?.['count'] ?? 0}）`,
@@ -136,7 +134,6 @@ export const OVERVIEW_PR_BATCH_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'sessionsOverview.prBatch.summary': (v) =>
     `已派發 ${v?.['succeeded'] ?? 0}/${v?.['total'] ?? 0}，失敗 ${v?.['failed'] ?? 0}`,
   'sessionsOverview.prBatch.confirm': (v) => `確認派發（${v?.['count'] ?? 0}）`,
-  'sessionsOverview.prBatch.dispatching': '正在派發…',
   'sessionsOverview.prBatch.abort': '中斷剩餘項目',
   'sessionsOverview.prBatch.retryFailed': (v) =>
     `重試失敗項目（${v?.['count'] ?? 0}）`,
@@ -185,7 +182,6 @@ export const OVERVIEW_PR_BATCH_MESSAGES_RU: Record<string, MessageEntry> = {
   'sessionsOverview.prBatch.summary': (v) =>
     `Отправлено ${v?.['succeeded'] ?? 0} из ${v?.['total'] ?? 0}, ошибок: ${v?.['failed'] ?? 0}`,
   'sessionsOverview.prBatch.confirm': (v) => `Отправить (${v?.['count'] ?? 0})`,
-  'sessionsOverview.prBatch.dispatching': 'Отправка…',
   'sessionsOverview.prBatch.abort': 'Остановить оставшиеся',
   'sessionsOverview.prBatch.retryFailed': (v) =>
     `Повторить ошибки (${v?.['count'] ?? 0})`,
@@ -237,7 +233,6 @@ export const OVERVIEW_PR_BATCH_MESSAGES_AR: Record<string, MessageEntry> = {
   'sessionsOverview.prBatch.summary': (v) =>
     `تم إرسال ${v?.['succeeded'] ?? 0} من ${v?.['total'] ?? 0}، وفشل ${v?.['failed'] ?? 0}`,
   'sessionsOverview.prBatch.confirm': (v) => `إرسال (${v?.['count'] ?? 0})`,
-  'sessionsOverview.prBatch.dispatching': 'جارٍ الإرسال…',
   'sessionsOverview.prBatch.abort': 'إيقاف البقية',
   'sessionsOverview.prBatch.retryFailed': (v) =>
     `إعادة محاولة الفاشلة (${v?.['count'] ?? 0})`,
