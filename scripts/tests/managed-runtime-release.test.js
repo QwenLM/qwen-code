@@ -392,10 +392,14 @@ describe('Managed runtime publication gates', () => {
   });
 
   it('defaults manual runs to verification and restricts publication to the protected official repository', () => {
-    expect(workflow.on.release.types).toEqual(['published']);
+    expect(Object.keys(workflow.on)).toEqual(['workflow_dispatch']);
     expect(workflow.on.workflow_dispatch.inputs.dry_run.default).toBe(true);
-    expect(workflow.jobs.prepare.if).toContain(
-      "github.repository == 'QwenLM/qwen-code'",
+    expect(workflow.concurrency.group).toBe(
+      'managed-runtime-${{ inputs.tag }}',
+    );
+    expect(workflow.env.RELEASE_TAG).toBe('${{ inputs.tag }}');
+    expect(workflow.jobs.prepare.if).toBe(
+      "${{ github.repository == 'QwenLM/qwen-code' && github.event_name == 'workflow_dispatch' }}",
     );
     // Only the publish job holds the production-release environment and its
     // OIDC grant; the build job must not.
@@ -405,11 +409,8 @@ describe('Managed runtime publication gates', () => {
     expect(workflow.jobs.release.if).toContain(
       "needs.prepare.outputs.eligible == 'true'",
     );
-    expect(workflow.jobs.publish.if).toContain(
-      "needs.prepare.outputs.eligible == 'true'",
-    );
-    expect(workflow.jobs.publish.if).toContain(
-      "github.event_name == 'release' || !inputs.dry_run",
+    expect(workflow.jobs.publish.if).toBe(
+      "${{ needs.prepare.outputs.eligible == 'true' && github.event_name == 'workflow_dispatch' && !inputs.dry_run }}",
     );
     expect(step('Attach only missing GitHub release assets').run).not.toContain(
       '--clobber',
@@ -755,7 +756,6 @@ describe.skipIf(process.platform === 'win32')('release gate execution', () => {
         RUNNER_TEMP: temporary,
         GITHUB_OUTPUT: path.join(temporary, 'output'),
         RELEASE_TAG: 'v0.25.4',
-        EVENT_NAME: 'workflow_dispatch',
         WORKFLOW_REF: 'refs/heads/main',
         ...env,
       },
@@ -803,22 +803,40 @@ describe.skipIf(process.platform === 'win32')('release gate execution', () => {
 
   it('rejects a non-main manual run before consulting the release', () => {
     executable('gh', 'touch gh-called; exit 1');
-    expect(run(gate, { WORKFLOW_REF: 'refs/heads/untrusted' }).status).not.toBe(
-      0,
+    const result = run(gate, { WORKFLOW_REF: 'refs/heads/untrusted' });
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain(
+      'Manual Managed runtime releases must run from main.',
     );
     expect(fs.existsSync(path.join(temporary, 'gh-called'))).toBe(false);
   });
 
-  it('ignores an unrelated published release without attempting publication', () => {
+  it('rejects an invalid or non-CLI tag before consulting the release', () => {
     executable('gh', 'touch gh-called; exit 1');
-    expect(
-      run(gate, { EVENT_NAME: 'release', RELEASE_TAG: 'vscode-v0.25.4' })
-        .status,
-    ).toBe(0);
-    expect(fs.readFileSync(path.join(temporary, 'output'), 'utf8')).toBe(
-      'eligible=false\n',
-    );
+    const result = run(gate, { RELEASE_TAG: 'vscode-v0.25.4' });
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain('An exact CLI release tag is required.');
+    expect(fs.existsSync(path.join(temporary, 'output'))).toBe(false);
     expect(fs.existsSync(path.join(temporary, 'gh-called'))).toBe(false);
+  });
+
+  it('marks an official published CLI release eligible on main and rejects drafts', () => {
+    executable(
+      'gh',
+      'printf \'%s\\n\' \'{"draft":true,"tag_name":"v0.25.4"}\'',
+    );
+    expect(run(gate).status).not.toBe(0);
+    expect(fs.existsSync(path.join(temporary, 'output'))).toBe(false);
+
+    executable(
+      'gh',
+      'printf \'%s\\n\' \'{"draft":false,"tag_name":"v0.25.4"}\'',
+    );
+    const ok = run(gate);
+    expect(ok.status, ok.stderr).toBe(0);
+    expect(fs.readFileSync(path.join(temporary, 'output'), 'utf8')).toBe(
+      'eligible=true\n',
+    );
   });
 
   it('rejects a changed release tag before checking or uploading artifacts', () => {

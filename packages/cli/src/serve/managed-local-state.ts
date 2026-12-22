@@ -186,6 +186,7 @@ export interface ManagedLocalState {
   capabilityDigest: string;
   javaPort: number;
   harnessPort: number;
+  internalPort?: number;
 }
 
 const HEX_SECRETS = [
@@ -220,7 +221,13 @@ export function validateManagedLocalState(value: unknown): ManagedLocalState {
         Number(state[key]) < 1 ||
         Number(state[key]) > 65535,
     ) ||
-    new Set([state['javaPort'], state['harnessPort']]).size !== 2
+    new Set([state['javaPort'], state['harnessPort']]).size !== 2 ||
+    (state['internalPort'] !== undefined &&
+      (!Number.isInteger(state['internalPort']) ||
+        Number(state['internalPort']) < 1 ||
+        Number(state['internalPort']) > 65535 ||
+        state['internalPort'] === state['javaPort'] ||
+        state['internalPort'] === state['harnessPort']))
   )
     throw new Error(
       'Invalid local state; restore the original state.json and data together.',
@@ -250,6 +257,7 @@ export interface OpenManagedLocalStateOptions {
   cliVersion?: string;
   serverJarPath?: string;
   runtimeFingerprint?: string;
+  requireInternalPort?: boolean;
   database?: ManagedLocalDatabaseConfig;
   redactedSecrets?: readonly string[];
 }
@@ -973,6 +981,27 @@ export async function openManagedLocalState(
     const entries = await readdir(canonical);
     if (entries.includes('state.json')) {
       state = await readValidatedManagedLocalStateFile(canonical);
+      if (options?.requireInternalPort && state.internalPort === undefined) {
+        let internalPort = await freePort();
+        while (
+          internalPort === state.javaPort ||
+          internalPort === state.harnessPort
+        ) {
+          internalPort = await freePort();
+        }
+        state = { ...state, internalPort };
+        const temporary = path.join(canonical, `state-${randomUUID()}.tmp`);
+        try {
+          await writeFile(temporary, `${JSON.stringify(state, null, 2)}\n`, {
+            mode: 0o600,
+            flag: 'wx',
+          });
+          await rename(temporary, file);
+        } catch (error) {
+          await rm(temporary, { force: true }).catch(() => {});
+          throw error;
+        }
+      }
     } else {
       if (entries.some((name) => name !== '.launcher.lock')) {
         throw new Error(
@@ -980,8 +1009,13 @@ export async function openManagedLocalState(
         );
       }
       const ports = new Set<number>();
-      while (ports.size < 2) ports.add(await freePort());
-      const [javaPort, harnessPort] = [...ports] as [number, number];
+      const neededPorts = options?.requireInternalPort ? 3 : 2;
+      while (ports.size < neededPorts) ports.add(await freePort());
+      const [javaPort, harnessPort, internalPort] = [...ports] as [
+        number,
+        number,
+        number | undefined,
+      ];
       const secret = () => randomBytes(32).toString('hex');
       state = {
         schemaVersion: 1,
@@ -995,13 +1029,19 @@ export async function openManagedLocalState(
         capabilityDigest: `sha256:${secret()}`,
         javaPort,
         harnessPort,
+        ...(internalPort !== undefined ? { internalPort } : {}),
       };
       const temporary = path.join(canonical, `state-${randomUUID()}.tmp`);
-      await writeFile(temporary, `${JSON.stringify(state, null, 2)}\n`, {
-        mode: 0o600,
-        flag: 'wx',
-      });
-      await rename(temporary, file);
+      try {
+        await writeFile(temporary, `${JSON.stringify(state, null, 2)}\n`, {
+          mode: 0o600,
+          flag: 'wx',
+        });
+        await rename(temporary, file);
+      } catch (error) {
+        await rm(temporary, { force: true }).catch(() => {});
+        throw error;
+      }
     }
     if (ambientGitAncestors.length > 0) {
       await ensureManagedLocalGitignore(canonical);
