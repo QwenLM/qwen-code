@@ -802,6 +802,7 @@ const SETTINGS_SCHEMA = {
           { value: 'en', label: 'English' },
           { value: 'ru', label: 'Russian' },
           { value: 'ja', label: 'Japanese' },
+          { value: 'ko', label: 'Korean' },
         ],
       },
       terminalBell: {
@@ -1973,6 +1974,17 @@ const SETTINGS_SCHEMA = {
     default: '',
     description:
       'Model used by the built-in image_gen tool. Set with /model --image. The selected route must set supportsImageGeneration: true (or legacy imageOnly: true) in modelProviders.',
+    showInDialog: false,
+  },
+
+  videoModel: {
+    type: 'string',
+    label: 'Video Model',
+    category: 'Model',
+    requiresRestart: false,
+    default: '',
+    description:
+      'Model for video_gen. Configure videoOnly, videoProtocol, baseUrl and envKey in modelProviders, then select with /model --video.',
     showInDialog: false,
   },
 

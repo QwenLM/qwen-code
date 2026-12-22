@@ -237,6 +237,15 @@ export const RU_PART5: Record<
   'auth.purpose.chat': 'Диалог',
   'auth.purpose.chatHint':
     'Использовать этого провайдера для диалога. Текущая модель сохраняется, если она есть в конфигурации.',
+  'auth.purpose.video': 'Генерация видео',
+  'auth.purpose.videoHint':
+    'Выберите протокол видео, поддерживаемый этим HTTPS-адресом.',
+  'auth.videoProtocol': 'Протокол видео',
+  'auth.videoBaseUrl.dashscope-video':
+    'Укажите базовый URL API, например https://example.com/api/v1. Путь video-synthesis добавится автоматически.',
+  'auth.videoBaseUrl.openai-videos':
+    'Укажите базовый URL API, например https://example.com/v1, без /videos.',
+  'model.setVideo': 'Выбрать видеомодель',
   'auth.purpose.image': 'Генерация изображений',
   'auth.purpose.voice': 'Голосовая транскрипция',
   'auth.purpose.realtime': 'Живой голос',
@@ -646,39 +655,6 @@ export const RU_PART5: Record<
   'stream.tokens': (v) => `${v?.count ?? 0} ток`,
   'stream.tokensEstimate':
     'Приблизительная оценка выходных токенов по символам потока; включает аргументы инструментов и расход субагентов.',
-  'waitingGame.title': 'Juust Relax',
-  'waitingGame.activityTitle': 'Активность вопросов и ответов',
-  'waitingGame.usageTitle': 'Расход токенов',
-  'waitingGame.openActivity': 'Открыть активность задач',
-  'waitingGame.startGame': 'Случайная игра',
-  'waitingGame.backToHeatmap': 'Назад к активности',
-  'waitingGame.heatmap': 'Активность',
-  'waitingGame.tokens': 'Расход',
-  'waitingGame.heatmapTooltip': (v) =>
-    `${v?.time ?? ''} · ${v?.count ?? 0} ${ruPlural(v?.count, 'диалог', 'диалога', 'диалогов')}`,
-  'waitingGame.jumpToMessage': 'Нажмите, чтобы найти',
-  'waitingGame.tokenTotal': 'Всего токенов',
-  'waitingGame.tokenInput': 'Вход',
-  'waitingGame.tokenOutput': 'Выход',
-  'waitingGame.tokenCached': 'Кэш',
-  'waitingGame.tokenContext': 'Контекст',
-  'waitingGame.tokenEmpty': 'Данных о токенах пока нет',
-  'waitingGame.snakeControls':
-    'Стрелки / WASD — поворот · Пробел — пауза · Esc — закрыть',
-  'waitingGame.collapse': 'Свернуть',
-  'waitingGame.region': 'Мини-игра ожидания',
-  'waitingGame.score': (v) => `Счёт ${v?.score ?? 0}`,
-  'waitingGame.best': (v) => `Рекорд ${v?.score ?? 0}`,
-  'waitingGame.controls':
-    '↑↓ движение · → ускорение · ← поворот · Пробел пауза/продолжить · полный столбец +50',
-  'waitingGame.paused': 'Пауза',
-  'waitingGame.pausedHint': 'Нажмите Пробел, чтобы продолжить',
-  'waitingGame.gameOver': 'Игра окончена',
-  'waitingGame.restart': 'Играть снова',
-  'waitingGame.cleared': (v) =>
-    `Убрано ${v?.count ?? 0} ${ruPlural(v?.count, 'колонка', 'колонки', 'колонок')} · +${v?.score ?? 0}`,
-  'waitingGame.mute': 'Выключить звук игры',
-  'waitingGame.unmute': 'Включить звук игры',
   'theme.current': (v) => `текущая: ${v?.theme ?? ''}`,
   'theme.auto': 'Авто',
   'theme.dark': 'Тёмная',

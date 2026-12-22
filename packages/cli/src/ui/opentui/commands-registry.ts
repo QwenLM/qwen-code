@@ -174,10 +174,11 @@ export function routeDialogToOpenTui(
         mode: 'compaction',
         ...(result.persistScope ? { persistScope: result.persistScope } : {}),
       };
+    case 'video-model':
     case 'image-model':
       return {
         dialog: 'model',
-        mode: 'image',
+        mode: result.dialog === 'video-model' ? 'video' : 'image',
         ...(result.persistScope ? { persistScope: result.persistScope } : {}),
       };
     default: {
@@ -321,6 +322,7 @@ export const OPEN_TUI_COMMAND_ROUTES: readonly CommandRouteSpec[] = [
       'vision-model',
       'compaction-model',
       'image-model',
+      'video-model',
     ],
   },
   {

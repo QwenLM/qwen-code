@@ -7,6 +7,13 @@
 // Portuguese translations for Qwen Code CLI (pt-BR)
 
 export default {
+  Usage: 'Uso',
+  Account: 'Conta',
+  'Subscription plan': 'Plano de assinatura',
+  'Remaining credits': 'Créditos restantes',
+  'Credits exhausted': 'Créditos esgotados',
+  'Estimated weekly reset': 'Renovação semanal prevista',
+  'Weekly reset': 'Renovação semanal',
   user: 'usuário',
   assistant: 'assistente',
   thinking: 'raciocínio',
@@ -1927,8 +1934,10 @@ export default {
     '(Use ↑ ↓ para navegar, Enter para selecionar, Ctrl+C para sair)\n',
   'Switch to plan mode or exit plan mode':
     'Alternar para o modo de planejamento ou sair do modo de planejamento',
-  'Set how hard reasoning-capable models think ({{tiers}}); mapped and clamped per provider.':
-    'Define a intensidade de raciocínio dos modelos compatíveis ({{tiers}}); mapeada e limitada por provedor.',
+  'Set the reasoning effort for the current model.':
+    'Defina a intensidade do raciocínio do modelo atual.',
+  'The current model does not expose reasoning effort tiers.':
+    'O modelo atual não permite selecionar o nível de raciocínio.',
   'Exited plan mode. Previous approval mode restored.':
     'Modo de planejamento encerrado. Modo de aprovação anterior restaurado.',
   'Enabled plan mode. The agent will analyze and plan without executing tools.':
