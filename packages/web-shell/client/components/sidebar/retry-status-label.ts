@@ -36,8 +36,9 @@ export function formatRetryShortLabel(
   status: DaemonSessionRetryStatus,
   t: Translate,
 ): string {
-  const base = t('sessionsOverview.status.retrying');
   const attempt = Math.max(0, Math.trunc(status.attempt));
   const maxRetries = Math.max(0, Math.trunc(status.maxRetries));
-  return maxRetries > 0 ? `${base} ${attempt}/${maxRetries}` : base;
+  return maxRetries > 0
+    ? `${attempt}/${maxRetries}`
+    : t('sessionsOverview.status.retrying');
 }

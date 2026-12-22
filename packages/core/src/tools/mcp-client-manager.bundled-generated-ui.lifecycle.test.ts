@@ -14,7 +14,9 @@ import {
   BUNDLED_GENERATED_UI_URI,
 } from '../config/generated-ui.js';
 import { MCPServerStatus, getMCPServerStatus } from './mcp-client.js';
+import { McpClientManager } from './mcp-client-manager.js';
 import type { DiscoveredMCPTool } from './mcp-tool.js';
+import { McpTransportPool } from './mcp-transport-pool.js';
 import { ToolRegistry } from './tool-registry.js';
 import {
   VALID_SHOW_PARAMS,
@@ -250,5 +252,115 @@ describe('bundled generated-ui lazy lifecycle status', () => {
     ) as DiscoveredMCPTool;
     expect(untrustedTool).toBeDefined();
     expect(untrustedTool.trust).toBe(false);
+  });
+
+  it('purges surviving static tool and resource on disable/removal after disconnectServer across pooled, incremental, full, and single-server discovery', async () => {
+    const fixture = createCountingMcpFixture();
+    const serverConfig: MCPServerConfig = {
+      command: process.execPath,
+      args: [fixture.scriptPath],
+      cwd: fixture.dir,
+      trust: false,
+      alwaysLoadTools: true,
+      includeTools: [BUNDLED_GENERATED_UI_TOOL],
+    };
+
+    // 1. Pooled discovery (daemon default).
+    const poolConfig = createBundledConfig({
+      server: serverConfig,
+      targetDir: fixture.dir,
+    });
+    const pool = new McpTransportPool(poolConfig, {
+      workspaceContext: poolConfig.getWorkspaceContext(),
+      debugMode: false,
+      drainDelayMs: 40,
+    });
+    cleanupTasks.push(async () => {
+      await pool.drainAll({ timeoutMs: 2_000 });
+    });
+    const poolRegistry = new ToolRegistry(poolConfig);
+    (poolConfig as unknown as { toolRegistry: ToolRegistry }).toolRegistry =
+      poolRegistry;
+    const poolManager = new McpClientManager(poolConfig, poolRegistry, {
+      pool,
+    });
+    cleanupTasks.push(() => poolManager.stop());
+
+    await poolManager.discoverAllMcpTools(poolConfig);
+    expect(
+      poolRegistry.getToolsByServer(BUNDLED_GENERATED_UI_SERVER),
+    ).toHaveLength(1);
+    await poolManager.disconnectServer(BUNDLED_GENERATED_UI_SERVER);
+    poolConfig.setExcludedMcpServers([BUNDLED_GENERATED_UI_SERVER]);
+    await poolManager.discoverAllMcpTools(poolConfig);
+    expect(
+      poolRegistry.getToolsByServer(BUNDLED_GENERATED_UI_SERVER),
+    ).toHaveLength(0);
+    expect(poolConfig.getResourceRegistry().getAllResources()).toHaveLength(0);
+
+    // 2. Unpooled incremental discovery.
+    const incrConfig = createBundledConfig({
+      server: serverConfig,
+      targetDir: fixture.dir,
+    });
+    const incrRegistry = new ToolRegistry(incrConfig);
+    (incrConfig as unknown as { toolRegistry: ToolRegistry }).toolRegistry =
+      incrRegistry;
+    const incrManager = incrRegistry.getMcpClientManager();
+    cleanupTasks.push(() => incrManager.stop());
+
+    await incrManager.discoverAllMcpToolsIncremental(incrConfig);
+    await incrManager.disconnectServer(BUNDLED_GENERATED_UI_SERVER);
+    await incrConfig.applyGeneratedUiSetting(false);
+    await incrManager.discoverAllMcpToolsIncremental(incrConfig);
+    expect(
+      incrRegistry.getToolsByServer(BUNDLED_GENERATED_UI_SERVER),
+    ).toHaveLength(0);
+    expect(incrConfig.getResourceRegistry().getAllResources()).toHaveLength(0);
+
+    // 3. Unpooled full discovery.
+    const fullConfig = createBundledConfig({
+      server: serverConfig,
+      targetDir: fixture.dir,
+    });
+    const fullRegistry = new ToolRegistry(fullConfig);
+    (fullConfig as unknown as { toolRegistry: ToolRegistry }).toolRegistry =
+      fullRegistry;
+    const fullManager = fullRegistry.getMcpClientManager();
+    cleanupTasks.push(() => fullManager.stop());
+
+    await fullManager.discoverAllMcpTools(fullConfig);
+    await fullManager.disconnectServer(BUNDLED_GENERATED_UI_SERVER);
+    fullConfig.setExcludedMcpServers([BUNDLED_GENERATED_UI_SERVER]);
+    await fullManager.discoverAllMcpTools(fullConfig);
+    expect(
+      fullRegistry.getToolsByServer(BUNDLED_GENERATED_UI_SERVER),
+    ).toHaveLength(0);
+    expect(fullConfig.getResourceRegistry().getAllResources()).toHaveLength(0);
+
+    // 4. Single-server discovery after config removal.
+    const singleConfig = createBundledConfig({
+      server: serverConfig,
+      targetDir: fixture.dir,
+    });
+    const singleRegistry = new ToolRegistry(singleConfig);
+    (singleConfig as unknown as { toolRegistry: ToolRegistry }).toolRegistry =
+      singleRegistry;
+    const singleManager = singleRegistry.getMcpClientManager();
+    cleanupTasks.push(() => singleManager.stop());
+
+    await singleManager.discoverAllMcpToolsIncremental(singleConfig);
+    await singleManager.disconnectServer(BUNDLED_GENERATED_UI_SERVER);
+    await singleConfig.applyGeneratedUiSetting(false);
+    await singleManager.discoverMcpToolsForServer(
+      BUNDLED_GENERATED_UI_SERVER,
+      singleConfig,
+    );
+    expect(
+      singleRegistry.getToolsByServer(BUNDLED_GENERATED_UI_SERVER),
+    ).toHaveLength(0);
+    expect(singleConfig.getResourceRegistry().getAllResources()).toHaveLength(
+      0,
+    );
   });
 });

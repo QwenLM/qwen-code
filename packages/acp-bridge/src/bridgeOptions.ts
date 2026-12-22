@@ -23,25 +23,25 @@ import {
 } from '@qwen-code/qwen-code-core/subSessionConstants';
 import type { SubSessionQuery } from '@qwen-code/qwen-code-core/subSessionConstants';
 import type { SessionExecutionEngine } from '@qwen-code/qwen-code-core/services/session-execution-engine.js';
-import type { ChannelFactory } from './channel.js';
-import type { PermissionPolicy } from './permission.js';
-import type { PermissionAuditPublisher } from './permissionMediator.js';
+import type { ChannelFactory } from './channel/channel.js';
+import type { PermissionPolicy } from './permission/permission.js';
+import type { PermissionAuditPublisher } from './permission/permissionMediator.js';
 import type {
   ServePreflightCell,
   ServeSessionWorkflowTaskStatus,
   ServeWorkspaceEnvStatus,
 } from './status.js';
 import type { BridgeFileSystem } from './bridgeFileSystem.js';
-import type { JournalGrowthSessionLimit } from './replayWindowLimits.js';
-import type { PromptLedgerRecord } from './prompt-ledger.js';
-import type { SharedSessionReaper } from './shared-session-reaper.js';
+import type { JournalGrowthSessionLimit } from './replay/replayWindowLimits.js';
+import type { PromptLedgerRecord } from './replay/prompt-ledger.js';
+import type { SharedSessionReaper } from './session/shared-session-reaper.js';
 import type {
   BridgeSpawnRequest,
   BridgeRestoreSessionRequest,
   BridgeSessionTranscriptPage,
   BridgeSessionTranscriptPageRequest,
 } from './bridgeTypes.js';
-import type { WorkflowAncestorTrustHandler } from './workflow-ancestor-trust.js';
+import type { WorkflowAncestorTrustHandler } from './session/workflow-ancestor-trust.js';
 
 export type BridgeExecutionEngine = SessionExecutionEngine;
 // The ACP host writes this receipt and the Bridge checks it: one definition.
@@ -723,9 +723,8 @@ export interface BridgeOptions {
    * `0` (the default for direct bridge embedders) preserves the original
    * behavior: close fires immediately when the session is idle. Library
    * consumers embedding the bridge directly are unaffected unless they opt in
-   * by setting this value. `qwen serve` defaults this to `90000` (90 s) for
-   * both prompt-settle and last-client-detach retention (at most four
-   * detached-retained entries per workspace runtime); pass
+   * by setting this value. `qwen serve` defaults this to `300000` (5 min) for
+   * both prompt-settle and last-client-detach retention; pass
    * `--session-prompt-settled-close-grace-ms 0` to restore immediate close.
    *
    * The grace hold lives in `entryIsAutoCloseCandidate`, which gates
@@ -735,6 +734,25 @@ export interface BridgeOptions {
    * the hold for detached-retained entries.
    */
   sessionPromptSettledCloseGraceMs?: number;
+  /**
+   * Maximum number of detached idle sessions retained hot within the
+   * `sessionPromptSettledCloseGraceMs` window per workspace bridge.
+   *
+   * `0` disables detached retention (immediate close on last detach);
+   * `Infinity` allows retention up to `maxSessions - 1`. When omitted,
+   * bridges configured with an explicit `maxSessions` (and `qwen serve`)
+   * adaptively derive `clamp(Math.floor(maxSessions / 4), 4, 16)`, while
+   * direct bridge embedders that omit both keep the legacy cap of `4`.
+   */
+  maxDetachedRetainedSessions?: number;
+  /**
+   * Short TTL (in ms) for reusing a recently refreshed `generatedUi` receipt
+   * during warm session attaches when no context/MCP/config/workspace
+   * invalidation has occurred. `0` (default for direct bridge embedders)
+   * always re-queries the owner on attach; `qwen serve` enables a short
+   * window (`15000` ms) invalidated immediately on config/MCP/workspace reload.
+   */
+  generatedUiRefreshCacheTtlMs?: number;
   /**
    * Maximum number of concurrent live sessions (including in-flight spawns and
    * cold restores) hosted by a single ACP child process for this workspace.
@@ -787,10 +805,28 @@ export interface BridgeOptions {
    * reports itself unavailable (daemon-only).
    */
   onCreateSubSession?: CreateSubSessionHandler;
+  previewDesktopProject?: (input: unknown) => {
+    readonly request: Readonly<
+      import('./bridgeTypes.js').DesktopProjectRequest
+    >;
+    commit(
+      assertActive: () => void,
+    ): Promise<import('./bridgeTypes.js').DesktopProjectResult>;
+  };
   onQuerySubSessions?: (
     info: { callerSessionId: string } & SubSessionQuery,
     signal: AbortSignal,
   ) => Promise<Record<string, unknown>>;
+  /** Probe for a source workspace, or read one page pinned to its generation. */
+  onSessionReference?: (request: {
+    sessionId: string;
+    workspaceGeneration?: string;
+    cursor?: string;
+  }) => Promise<
+    | { workspaceGeneration: string }
+    | { text: string; truncated: boolean; nextCursor?: string }
+    | undefined
+  >;
   /** Resolve the destination shown in the caller's one-time approval. */
   onResolveSubSessionWorkspace?: ResolveSubSessionWorkspaceHandler;
   /** Handles a trusted `cron_create` request to bind a durable task to the

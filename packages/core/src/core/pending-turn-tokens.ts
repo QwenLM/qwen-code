@@ -8,8 +8,10 @@ import type { Content, Part } from '@google/genai';
 import type { Config } from '../config/config.js';
 import {
   AUTO_MEMORY_SNAPSHOT_METADATA,
-  getAutoMemorySnapshot,
+  authorizedMemoryCatalog,
+  getProjectedMemoryCatalogSnapshot,
   withoutAutoMemorySnapshots,
+  type CatalogConfig,
 } from '../memory/request-context.js';
 import { getLiveContextSnapshot } from './live-conversation-context.js';
 import {
@@ -50,13 +52,17 @@ export function withPendingMessageCounted(
 export function pendingContentAsSent(
   pending: Content,
   history: Content[],
-  config: Pick<Config, 'getAutoMemoryContext' | 'getApprovalMode'>,
+  config: CatalogConfig & Pick<Config, 'getApprovalMode'>,
   permissionContextEnabled: boolean,
   livePrompt?: string,
 ): Content {
-  const catalog = config.getAutoMemoryContext?.() ?? '';
+  const catalog = authorizedMemoryCatalog(config);
   const pendingHistory = [...history, pending];
-  const snapshot = getAutoMemorySnapshot(pendingHistory, catalog);
+  const snapshot = getProjectedMemoryCatalogSnapshot(
+    config,
+    pendingHistory,
+    catalog,
+  );
   const withSnapshot = snapshot
     ? { ...pending, parts: [...(pending.parts ?? []), snapshot] }
     : pending;
@@ -85,9 +91,9 @@ export function pendingContentAsSent(
 export function unaccountedPartsSent(
   history: Content[],
   unaccountedParts: WeakSet<Part>,
-  config: Pick<Config, 'getAutoMemoryContext'>,
+  config: CatalogConfig,
 ): Part[] {
-  const catalogVisible = Boolean(config.getAutoMemoryContext?.());
+  const catalogVisible = Boolean(authorizedMemoryCatalog(config));
   return history.flatMap((entry) =>
     (entry.parts ?? []).filter(
       (part) =>

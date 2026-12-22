@@ -13,6 +13,7 @@ import type {
 } from '@qwen-code/sdk/daemon/types';
 import { DAEMON_ERROR_KINDS, parseDaemonBackgroundTurn } from '../turns.js';
 import {
+  WORKSPACE_REGISTRATION_CHANGED_EVENT,
   asKnownDaemonEvent,
   isModLogData,
   isSettingsChangedData,
@@ -375,6 +376,9 @@ export function normalizeDaemonEvent(
       const rawTimedOut = isRecord(event.data)
         ? event.data['timedOut']
         : undefined;
+      const rawTruncated = isRecord(event.data)
+        ? event.data['truncated']
+        : undefined;
       const error = stringField(event.data, 'error');
       return [
         {
@@ -385,6 +389,9 @@ export function normalizeDaemonEvent(
           ...(typeof rawAborted === 'boolean' ? { aborted: rawAborted } : {}),
           ...(typeof rawTimedOut === 'boolean'
             ? { timedOut: rawTimedOut }
+            : {}),
+          ...(typeof rawTruncated === 'boolean'
+            ? { truncated: rawTruncated }
             : {}),
           ...(error ? { error } : {}),
         },
@@ -433,6 +440,7 @@ export function normalizeDaemonEvent(
       return normalizeApprovalModeChanged(event, base);
 
     // ── Workspace events ──────────────────────────────────────
+    case WORKSPACE_REGISTRATION_CHANGED_EVENT:
     case 'git_branch_changed':
       return [];
 
@@ -1336,12 +1344,14 @@ function extractUpdateMeta(
       const sessionId = getString(annotation, 'sessionId');
       const workspaceCwd = getString(annotation, 'workspaceCwd');
       const title = getString(annotation, 'title');
+      const origin = getString(annotation, 'origin');
       if (sessionId && workspaceCwd && !displayMeta['sourceAnnotation']) {
         const source: DaemonInputSourceAnnotation = {
           type: 'source',
           sessionId,
           workspaceCwd,
           ...(title !== undefined ? { title } : {}),
+          ...(origin === 'agent' || origin === 'user' ? { origin } : {}),
         };
         displayMeta['sourceAnnotation'] = source;
       }

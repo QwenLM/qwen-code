@@ -14,6 +14,7 @@ import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelOption;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelSelection;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellSessionOptions;
 import com.alibaba.qwen.code.managedagent.model.StoreModels;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionLineage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.repository.ManagedAgentDefinitionStore;
 import com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry;
@@ -54,7 +55,7 @@ final class AgentSessionPolicies {
     final AgentStoreRows storeRows;
     final WorktreeFiles worktreeFiles;
     private final HarnessRules harnessRules;
-    private final JdbcManagedExtensionRecordStore configRecords;
+    private final ManagedExtensionRecordReader configRecords;
     final JdbcTemplate jdbc;
     private final ObjectMapper objectMapper;
     private final Clock clock;
@@ -74,7 +75,7 @@ final class AgentSessionPolicies {
             AgentStoreRows storeRows,
             WorktreeFiles worktreeFiles,
             HarnessRules harnessRules,
-            JdbcManagedExtensionRecordStore configRecords,
+            ManagedExtensionRecordReader configRecords,
             JdbcTemplate jdbc,
             ObjectMapper objectMapper,
             Clock clock,
@@ -157,13 +158,13 @@ final class AgentSessionPolicies {
     }
 
     boolean supportsPlanMode(SessionRecord session) {
-        return (WorkspaceToolProfiles.FILES.equals(session.toolProfile())
-                || WorkspaceToolProfiles.isPublicShell(session.toolProfile()))
-                && WorkspaceToolProfiles.supportsApprovalSelection(session)
-                && sessionQueries.findChildLineage(session.tenantId(), session.sessionId()) == null
-                && !hasMcpServers(session)
-                && (session.agentDefinitionDigest() == null
-                || !definitions.pinnedContent(session).containsKey("hook_catalog"));
+        return SessionPlanMode.supportsPlanMode(sessionQueries, definitions, jdbc, session);
+    }
+
+    Set<String> planModeSupportedSessions(String tenantId, List<SessionRecord> sessions,
+            Map<String, SessionLineage> childLineages) {
+        return SessionPlanMode.planModeSupportedSessions(definitions, jdbc,
+                tenantId, sessions, childLineages);
     }
 
     // Called only for a new admission; a retry has already replayed and

@@ -35,7 +35,6 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
-import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeoutException;
@@ -352,21 +351,16 @@ final class RuntimeBrokerSupport {
     }
 
     static ScheduledExecutorService newScheduler() {
-        return Executors.newSingleThreadScheduledExecutor(runnable -> {
-            Thread thread = new Thread(runnable,
-                    "qwen-runtime-broker-coordination");
-            thread.setDaemon(true);
-            return thread;
-        });
+        return new CoordinationScheduler("qwen-runtime-broker-coordination");
     }
 
     static ScheduledExecutorService newRenewalScheduler() {
-        // Renewals run their synchronous JDBC on their own pool, so a stalled
-        // tick no longer occupies the coordination thread, and a second thread
-        // absorbs one slow call. That is not isolation: the tick holds its
-        // claim's monitor while parked, and the fence and settlement paths take
-        // that monitor from coordination tasks, so a long stall can still block
-        // coordination behind it (#13275).
+        // Renewals run their synchronous JDBC on their own pool, keeping lease
+        // refreshes isolated from coordination virtual threads while absorbing
+        // one slow call on the second thread. The tick still holds its claim's
+        // monitor while parked, so a stalled renewal can delay the fence or
+        // settlement for that same binding (#13275) without blocking unrelated
+        // bindings.
         ScheduledThreadPoolExecutor executor =
                 new ScheduledThreadPoolExecutor(2,
                         runnable -> {

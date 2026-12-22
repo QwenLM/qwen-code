@@ -69,6 +69,7 @@ import {
   type DaemonRestartDeps,
   type DaemonRestartPlan,
 } from './daemon.js';
+import { DAEMON_DETAIL_INVALID_TOKEN } from './daemon-managed.js';
 import {
   readDaemonToken,
   writeDaemonDiscovery,
@@ -396,32 +397,38 @@ describe('qwen daemon command', () => {
       ]);
     });
 
-    it('refuses plain daemon restart for a managedLocal front door and prints qwen serve --managed guidance', () => {
+    it('replays a managedLocal front door with daemon start --managed and a writer-lease notice', () => {
       const result = plan(
         recorded({
           port: 4178,
+          auth: 'bearer',
+          requireAuth: true,
           managedLocal: {
             enabled: true,
             dataDirectory: '/tmp/managed-local-data',
+            approvalMode: 'auto-edit',
           },
         }),
       );
-      expect(result.startArgs).toBeUndefined();
-      expect(result.error).toContain('qwen serve --managed');
-      expect(result.error).toContain('--port 4178');
-      expect(result.error).toContain('/tmp/managed-local-data');
-
-      const hostileDir = "/tmp/a b/$(echo pwn)/x'y";
-      const hostile = plan(
-        recorded({
-          port: 4179,
-          managedLocal: { enabled: true, dataDirectory: hostileDir },
-        }),
-      );
-      expect(hostile.error).toContain(
-        `--managed-data-dir '/tmp/a b/$(echo pwn)/x'\\''y'`,
-      );
-      expect(hostile.error).not.toContain(JSON.stringify(hostileDir));
+      expect(result.error).toBeUndefined();
+      expect(result.startArgs).toEqual([
+        cli,
+        'daemon',
+        'start',
+        '--managed',
+        '--port',
+        '4178',
+        '--hostname',
+        '127.0.0.1',
+        '--wait',
+        '--managed-data-dir',
+        '/tmp/managed-local-data',
+        '--managed-approval-mode',
+        'auto-edit',
+        '--workspace',
+        '/tmp/project-4170',
+      ]);
+      expect(result.notices?.join('\n')).toContain('SQL writer lease');
     });
 
     it('selects one target without advising --all', () => {
@@ -1276,6 +1283,22 @@ describe('qwen daemon command', () => {
       await expect(fetchDaemonDetail(entry(4170).record, true)).resolves.toBe(
         'status endpoint returned HTTP 500',
       );
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('does not echo an invalid bearer token from header construction', async () => {
+    const fetchMock = vi.fn(async () => new Response('{}', { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+    const bearer = { ...entry(4170).record, auth: 'bearer' as const };
+    const token = 'leaky-token-HEAD-6d81\nleaky-SECRET-TAIL-a204';
+    try {
+      const result = await fetchDaemonDetail(bearer, true, token);
+      expect(result).toBe(DAEMON_DETAIL_INVALID_TOKEN);
+      expect(result).not.toContain('leaky-token-HEAD-6d81');
+      expect(result).not.toContain('leaky-SECRET-TAIL-a204');
+      expect(fetchMock).not.toHaveBeenCalled();
     } finally {
       vi.unstubAllGlobals();
     }

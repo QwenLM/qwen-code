@@ -201,7 +201,10 @@ describe('createServeApp', () => {
         .set('Host', host)
         .set('Origin', 'https://evil.example.com');
       expect(res.status).toBe(403);
-      expect(res.body).toEqual({ error: 'Request denied by CORS policy' });
+      expect(res.body).toEqual({
+        error: 'Request denied by CORS policy',
+        code: 'cors_origin_denied',
+      });
     });
 
     it('mounts pairing exchange pre-auth and issuance behind the bearer', async () => {

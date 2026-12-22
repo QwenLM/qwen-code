@@ -10,6 +10,7 @@ import type { RepetitiveCompactionOptions } from './llm-chat-repetitive-recovery
 
 /** Options for `LlmChat.tryCompress`. */
 export interface TryCompressOptions extends RepetitiveCompactionOptions {
+  stalledTools?: boolean;
   /**
    * Explicit original token count for this attempt, with its provenance.
    * Only a provider-reported count (e.g. `actualTokens` parsed from a
@@ -79,6 +80,7 @@ export interface TryCompressOptions extends RepetitiveCompactionOptions {
    * post-compression guards that may roll the in-memory chat state back.
    */
   deferChatCompressionRecord?: boolean;
+  retryOverheadTokens?: number;
   /**
    * Forwarded to the compression side-query system instruction. Sourced from
    * `/compress <text>` invocation arg; appended after the base prompt as

@@ -90,6 +90,7 @@ interface WorkspaceDetailsTooltipProps {
     onOpenDiff: () => void;
     onOpenCommit?: () => void;
     onOpenPrs?: () => void;
+    onOpenWorktrees?: () => void;
     onStatusRefreshed: (status: DaemonWorkspaceGitStatus) => void;
     /** A checkout creates no SSE event, so the row must re-read the branch. */
     onBranchChanged: () => void;
@@ -528,6 +529,7 @@ export function WorkspaceDetailsTooltip({
               onOpenDiff={gitActions.onOpenDiff}
               onOpenCommit={gitActions.onOpenCommit}
               onOpenPrs={gitActions.onOpenPrs}
+              onOpenWorktrees={gitActions.onOpenWorktrees}
             >
               <button
                 type="button"

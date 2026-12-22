@@ -78,6 +78,7 @@ jobs:
                 /^packages\/cli\/src\/ui\/.*(status.?line|footer|header|viewport|transcript|messages|markdown|theme|colors|layout|textUtils|HistoryItemDisplay|useGitBranchName|hooksCommand|contexts\/SessionContext|model\/)/i,
                 /^packages\/serve\/src\/support\/utils\/escape-ansi-ctrl-codes/i,
                 /^packages\/serve\/src\/support\/utils\/terminal-text/i,
+                /^packages\/serve\/src\/support\/ui\/utils\/export\/.*(transcript|markdown)/i,
                 /^packages\/core\/src\/telemetry\/uiTelemetry/i,
                 /^integration-tests\/(renderer-matrix|interactive\/(tui-migration|tui-dialog-bounds|interactive-session-viewport|statusline-parity))/i,
               ],
@@ -113,6 +114,7 @@ jobs:
               /^packages\/core\/src\/config\/config\./,
               /^packages\/cli\/(scripts\/|src\/(utils\/(tui-runtime|npm-runtime)\.|index\.|cli\.|llm\.|config\/(config|settings)\.|ui\/(App[./]|AppContainer[./]|startInteractiveUI\.|opentui\/(opentui-(runtime|host|app-shell|assets)|renderer-selection|start-opentui-ui))))/,
               /^packages\/settings\/src\/config\/settings\./,
+              /^packages\/serve\/src\/support\/config\/config\./,
               /^integration-tests\/(test-helper|interactive\/interactive-session\.|vitest|installed\/)/,
             ];
             try {
@@ -149,11 +151,11 @@ jobs:
                   }
                   // Outside the TUI build/test closure, plus web-shell: its only CLI
                   // path is the web-templates transcript bundle no TUI suite renders,
-                  // and ci.yml owns its build + E2E health. The sdk-java, sdk-python
-                  // and zed-extension trees carry no workspace manifest, so the
+                  // and ci.yml owns its build + E2E health. The sdk-java and
+                  // sdk-python trees carry no workspace manifest, so the
                   // manifest audit below cannot see them; cua-driver is reached only
                   // through node-repl's runtime import, which --cli-only never builds.
-                  if (/^(docs\/|packages\/(managed-agent-server|cua-driver|web-shell|chrome-extension|mobile-mcp|qwen-live|desktop|live-host|mobile-shell|sdk-java|sdk-python|zed-extension)\/|packages\/vscode-ide-companion\/src\/|integrations\/(external-context-mem0|external-context|test-failure-explorer)\/)/.test(path)) {
+                  if (/^(docs\/|packages\/(managed-agent-server|cua-driver|web-shell|chrome-extension|mobile-mcp|qwen-live|desktop|live-host|mobile-shell|sdk-java|sdk-python)\/|packages\/vscode-ide-companion\/src\/|integrations\/(external-context-mem0|external-context|test-failure-explorer)\/)/.test(path)) {
                     reasons.add('Outside the TUI build/test closure');
                     continue;
                   }

@@ -4,6 +4,7 @@ import {
   createBuiltinProviderCache,
   createComposerTagForItem,
   createMcpResourcesProvider,
+  createSessionProvider,
   escapeGlobQuery,
   fileReferenceInsertText,
   fileSearchGlobPattern,
@@ -25,6 +26,37 @@ function globProvider(
 }
 
 describe('useAtMentionSources helpers', () => {
+  it('only offers saved, active sessions other than the receiving session', async () => {
+    const saved = { workspaceCwd: '/project', lastUserPromptAt: '2026-07-03' };
+    const provider = createSessionProvider(
+      () => ({
+        currentSessionId: 'current',
+        listSessionReferences: async () => [
+          { ...saved, sessionId: 'prior', displayName: 'Research' },
+          { ...saved, sessionId: 'current' },
+          { ...saved, sessionId: 'archived', isArchived: true },
+          { ...saved, sessionId: 'standalone', sourceType: 'standalone' },
+          {
+            ...saved,
+            sessionId: 'voice',
+            sourceType: 'default',
+            sourceId: 'realtime_voice:call',
+          },
+          { sessionId: 'empty', workspaceCwd: '/project' },
+        ],
+      }),
+      createBuiltinProviderCache,
+      'Sessions',
+      '',
+    );
+    expect(
+      await provider.search({
+        query: '',
+        signal: new AbortController().signal,
+      }),
+    ).toMatchObject([{ label: 'Research', insertText: '@session:prior ' }]);
+  });
+
   it('restarts an aborted glob lookup without losing its replacement cache', async () => {
     const firstRequest =
       Promise.withResolvers<

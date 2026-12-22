@@ -13,12 +13,14 @@ export function createDaemonRestRequest(
   token?: string,
   client?: DaemonClient,
   bypassAvailability = false,
+  restFetch?: typeof globalThis.fetch,
 ): (path: string, init?: RequestInit) => Promise<Response> {
+  const fetchOption = restFetch ? { fetch: restFetch } : {};
   const sdk =
     client ??
     (bypassAvailability
-      ? new DaemonClient({ baseUrl, token })
-      : createDaemonClient({ baseUrl, token }));
+      ? new DaemonClient({ baseUrl, token, ...fetchOption })
+      : createDaemonClient({ baseUrl, token, ...fetchOption }));
   return async (path, init = {}) => {
     const availability = bypassAvailability
       ? undefined
@@ -70,7 +72,9 @@ export function createDaemonRestRequest(
       headers.set(name, value),
     );
     const fetchImpl =
-      sdk.transport?.restFetch ?? globalThis.fetch.bind(globalThis);
+      restFetch ??
+      sdk.transport?.restFetch ??
+      globalThis.fetch.bind(globalThis);
     const controller = init.signal ? undefined : new AbortController();
     const timer = controller
       ? setTimeout(

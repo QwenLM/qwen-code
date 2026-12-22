@@ -80,7 +80,7 @@ vi.mock('./config/parse-arguments.js', () => ({
   parseArguments: vi.fn(),
 }));
 
-vi.mock('./config/config.js', () => ({
+vi.mock('@qwen-code/serve/support/config/config.js', () => ({
   loadCliConfig: vi.fn(),
   isDebugMode: vi.fn(() => false),
   buildDisabledSkillNamesProvider: vi.fn(() => () => new Set<string>()),
@@ -119,7 +119,7 @@ vi.mock('./config/extension-file-watcher.js', () => ({
   },
 }));
 
-vi.mock('./config/sandboxConfig.js', () => ({
+vi.mock('@qwen-code/serve/support/config/sandboxConfig.js', () => ({
   loadSandboxConfig: vi.fn().mockResolvedValue(undefined),
 }));
 

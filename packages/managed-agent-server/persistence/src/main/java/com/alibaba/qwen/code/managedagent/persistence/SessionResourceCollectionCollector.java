@@ -119,7 +119,7 @@ public final class SessionResourceCollectionCollector {
             if (!mysqlOnly && !properties.getToolPublication().isGcEnabled()) {
                 return false;
             }
-            boolean projectionChanged = !mysqlOnly && projections.runOnce();
+            boolean projectionChanged = projections.runOnce();
             // Bounded reconciliation pages run at a coarse cadence; claim-time re-evaluation is authoritative.
             // The cadence reads a monotonic clock: a wall-clock step back (NTP, VM resume) would
             // otherwise keep the difference negative and silently stall ledger creation for the step.

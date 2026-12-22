@@ -64,6 +64,7 @@ import {
   type StreamEvent,
 } from './llm-chat.js';
 import { ModelAvailabilityService } from './model-availability-service.js';
+import { startModelInvocationObservation } from '../telemetry/model-observation.js';
 import { CodeModeSession } from '../code-mode/session.js';
 import {
   findLatestPermissionContext,
@@ -735,6 +736,33 @@ describe('LlmChat', async () => {
     await vi.advanceTimersByTimeAsync(advanceByMs);
     return collecting;
   }
+
+  it('records a channel failure when stream setup rejects', async () => {
+    (mockConfig as unknown as Record<string, unknown>)[
+      'getAllConfiguredModels'
+    ] = () => [{ authType: AuthType.USE_GEMINI, id: 'test-model' }];
+    const onChannelSample = vi.fn();
+    const error = new Error('refused');
+    streamMock().mockImplementationOnce(async () => {
+      startModelInvocationObservation({
+        sessionId: 'test-session-id',
+        executionId: 'setup-failed',
+        model: 'test-model',
+        startedAt: Date.now(),
+        retryAttempt: 1,
+      })?.finish('error', error);
+      throw error;
+    });
+    const stream = await chat.sendMessageStream(
+      'test-model',
+      { message: 'hi' },
+      'p-setup',
+      undefined,
+      { isSessionTurn: true, onChannelSample },
+    );
+    await expect(drain(stream)).rejects.toThrow('refused');
+    expect(onChannelSample.mock.calls[0]?.[0]?.success).toBe(false);
+  });
 
   it('sends the REPL resume notice on the first live request only, outside stored history', async () => {
     const repl = new CodeModeSession();
@@ -3806,8 +3834,17 @@ describe('LlmChat', async () => {
       expect(recordMemoryCatalogSnapshot).toHaveBeenCalledOnce();
     });
 
-    it('sends only the current catalog in a recovery request after a catalog change', () => {
-      let catalog = 'STALE_CATALOG';
+    it('sends only the current catalog in a recovery request after a catalog change', async () => {
+      const { buildAutoMemoryIndexContext } = await import(
+        '../memory/prompt.js'
+      );
+      let catalog = buildAutoMemoryIndexContext(
+        '/project',
+        [
+          '- [Topic](topic.md) — STALE_CATALOG',
+          ...Array.from({ length: 20 }, (_, i) => `- [Note](${i}.md)`),
+        ].join('\n'),
+      );
       mockConfig.getAutoMemoryContext = () => catalog;
       const recovery = userText('continue the truncated answer');
       const target = newChat({
@@ -3817,7 +3854,10 @@ describe('LlmChat', async () => {
           recovery,
         ],
       });
-      catalog = 'FRESH_CATALOG';
+      catalog = catalog.replace('STALE_CATALOG', 'FRESH_CATALOG');
+      expect(
+        getAutoMemorySnapshot(target.getHistory(), catalog)?.text,
+      ).toContain('update v1');
       const request = (
         target as unknown as {
           getRequestHistoryForRoute: (
@@ -3831,6 +3871,9 @@ describe('LlmChat', async () => {
       expect(sent).not.toContain('STALE_CATALOG');
       expect(sent.split('FRESH_CATALOG')).toHaveLength(2);
       expect(JSON.stringify(target.getHistory())).toContain('STALE_CATALOG');
+      expect(
+        getAutoMemorySnapshot(target.getHistory(), catalog)?.text,
+      ).toContain('update v1');
     });
 
     it('keeps transient recovery snapshots request-only until a durable request', async () => {
@@ -7278,7 +7321,9 @@ describe('LlmChat', async () => {
         const snapshotTokens = estimateContentTokens([
           content('user', snapshot),
         ]);
-        expect(snapshotTokens).toBeGreaterThan(10000);
+        // The snapshot is budgeted per request, so this only pins that it is
+        // large enough for the accounting below not to be vacuous.
+        expect(snapshotTokens).toBeGreaterThan(1000);
         await run('Reseed catalog.');
         expect(
           getAutoMemorySnapshot(target.getHistory(), catalog),
