@@ -219,7 +219,7 @@ describe('BridgeClient — background notification turn boundary', () => {
     expect(entry.goalTurnActive).toBe(false);
   });
 
-  it('publishes a real turn_complete for a goal-turn end signal', async () => {
+  it('publishes a single turn_complete for repeated goal-turn end signals', async () => {
     const sessionId = 'session-goal';
     const publish = vi.fn().mockReturnValue(true);
     const entry = { sessionId, events: { publish } };
@@ -234,14 +234,17 @@ describe('BridgeClient — background notification turn boundary', () => {
       Infinity,
     );
 
-    await client.extNotification('_qwencode/end_turn', {
-      sessionId,
+    const goal = { sessionId, source: 'goal' };
+    const end = {
+      ...goal,
       reason: 'end_turn',
-      source: 'goal',
       promptId: 'session-goal########3',
-    });
+    };
+    await client.extNotification('_qwencode/start_turn', goal);
+    await client.extNotification('_qwencode/end_turn', end);
+    await client.extNotification('_qwencode/end_turn', end);
 
-    expect(publish).toHaveBeenCalledWith({
+    expect(publish).toHaveBeenCalledExactlyOnceWith({
       type: 'turn_complete',
       promptId: 'session-goal########3',
       data: {
@@ -267,10 +270,11 @@ describe('BridgeClient — background notification turn boundary', () => {
       Infinity,
     );
 
+    const goal = { sessionId, source: 'goal' };
+    await client.extNotification('_qwencode/start_turn', goal);
     await client.extNotification('_qwencode/end_turn', {
-      sessionId,
+      ...goal,
       reason: 'end_turn',
-      source: 'goal',
     });
 
     expect(publish).not.toHaveBeenCalled();
