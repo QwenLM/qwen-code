@@ -37,7 +37,8 @@ import { parseSessionGenerationEvent } from './sessionGenerationEvent.js';
 import * as modelConfigRequests from './model-configuration-requests.js';
 import type * as Cleanup from './cleanup-types.js';
 import * as InboxAgent from './inbox-agent.js';
-import * as SessionCompact from './session-compact.js';
+import * as ConflictPreflight from './git-conflict-preflight.js';
+import * as Compact from './session-compact.js';
 import * as Supervisor from './session-supervisor.js';
 import type {
   DaemonSessionTitleSuggestionOptions,
@@ -4490,14 +4491,11 @@ export class DaemonClient {
     return this.restoreSession('resume', sessionId, req, clientId);
   }
 
-  /** Losslessly compact a closed persisted session transcript via `POST /session/:id/compact`. */
   compactSession(
-    sessionId: string,
-    options?: SessionCompact.DaemonSessionCompactOptions,
-  ): Promise<SessionCompact.DaemonSessionCompactResult> {
-    return this.jsonRequest(
-      ...SessionCompact.buildSessionCompactRequest(sessionId, options),
-    );
+    id: string,
+    opts?: Compact.DaemonSessionCompactOptions,
+  ): Promise<Compact.DaemonSessionCompactResult> {
+    return this.jsonRequest(...Compact.buildSessionCompactRequest(id, opts));
   }
 
   /**
@@ -10710,15 +10708,20 @@ export class WorkspaceDaemonClient extends WorkspaceSessionHistory {
     );
   }
 
-  /** Losslessly compact a closed persisted session transcript in this workspace. */
   compactSession(
-    sessionId: string,
-    options?: SessionCompact.DaemonWorkspaceSessionCompactOptions,
-  ): Promise<SessionCompact.DaemonSessionCompactResult> {
-    return this.client.workspaceJsonRequest(
-      this.workspaceSelector,
-      ...SessionCompact.buildWorkspaceSessionCompactRequest(sessionId, options),
-    );
+    id: string,
+    opts?: Compact.DaemonWorkspaceSessionCompactOptions,
+  ): Promise<Compact.DaemonSessionCompactResult> {
+    const req = Compact.buildWorkspaceSessionCompactRequest(id, opts);
+    return this.client.workspaceJsonRequest(this.workspaceSelector, ...req);
+  }
+
+  getGitConflictPreflight(
+    opts?: ConflictPreflight.DaemonGitConflictPreflightOptions,
+  ): Promise<ConflictPreflight.DaemonGitConflictPreflightResult> {
+    const req =
+      ConflictPreflight.buildWorkspaceGitConflictPreflightRequest(opts);
+    return this.client.workspaceJsonRequest(this.workspaceSelector, ...req);
   }
 
   refreshSessionPr(...args: [sessionId: string, prNumber: number]) {

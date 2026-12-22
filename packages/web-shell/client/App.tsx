@@ -91,6 +91,10 @@ import {
   useFollowupTranscriptTail,
 } from './components/FollowupSuggestions';
 import { useStatusTail } from './components/status-actions/StatusTail';
+import {
+  buildPrSuggestionPrecompressInput,
+  createWorkspaceConflictPreflightFetcher,
+} from './components/status-actions/pr-suggestion-runtime';
 import { useAsyncUserQuestionTail } from './components/messages/AsyncUserQuestions';
 import {
   createRef,
@@ -26794,6 +26798,10 @@ export function App({
     editorRef,
     effectiveComposerCollapsed ? expandMobileComposerIfCollapsed : undefined,
   );
+  const conflictPreflightFetcher = useMemo(
+    () => createWorkspaceConflictPreflightFetcher(workspaceClientRef),
+    [],
+  );
   const { leadingTail, intents, prBar, prDetails, hasStatusActions } =
     useStatusTail({
       language: selectedLanguage,
@@ -26810,6 +26818,19 @@ export function App({
               submit: (prompt, commit) =>
                 editorRef.current?.selectFollowupChip(prompt, commit) ?? false,
               clear: clearFollowup,
+              preflightConflict: conflictPreflightFetcher,
+              precompress: buildPrSuggestionPrecompressInput({
+                clientRef: workspaceClientRef,
+                sessionId: connection.sessionId,
+                workspaceCwd: activeWorkspaceCwd,
+                tokenCount: connection.tokenCount,
+                contextWindow: connection.contextWindow,
+                settings:
+                  mainVoiceTarget?.route === 'legacy-primary' &&
+                  !workspaceSettingsState.error
+                    ? workspaceSettingsState.status
+                    : qualifiedWorkspaceSettings,
+              }),
             },
       leading: sessionAgentTail,
       blocked: tailDisabled || !connected || sessionHasActivePrompt,

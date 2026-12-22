@@ -1,0 +1,323 @@
+// @vitest-environment jsdom
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { describe, expect, it, vi, afterEach } from 'vitest';
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from '@testing-library/react';
+import type { DaemonSessionSummary } from '@qwen-code/sdk/daemon';
+import { usePrSuggestions, type PrSuggestionOptions } from './PrSuggestions';
+import type { WebShellLanguage } from '../../i18n-language';
+
+afterEach(() => {
+  cleanup();
+});
+
+function makeConflictSession(
+  observedAt = new Date().toISOString(),
+): DaemonSessionSummary {
+  return {
+    sessionId: 'sess-conflict-int',
+    workspaceCwd: '/repo/qwen-code',
+    updatedAt: observedAt,
+    prs: [
+      {
+        number: 21894,
+        url: 'https://github.com/QwenLM/qwen-code/pull/21894',
+        state: 'open',
+        source: 'create',
+        headRefName: 'feat/web-shell-unified-changes-panel',
+        baseRefName: 'main',
+        activity: {
+          observedAt,
+          headSha: '91c4e2b156ed',
+          mergeable: 'conflicting',
+          mergeStateStatus: 'dirty',
+          checks: 'passing',
+        },
+      },
+    ],
+  } as unknown as DaemonSessionSummary;
+}
+
+function Harness({
+  session,
+  language,
+  options,
+}: {
+  session: DaemonSessionSummary;
+  language: WebShellLanguage;
+  options: PrSuggestionOptions;
+}) {
+  const result = usePrSuggestions(session, language, options);
+  return (
+    <div>
+      <div data-testid="bar">{result?.bar}</div>
+      <div data-testid="details">{result?.details}</div>
+    </div>
+  );
+}
+
+describe('PrSuggestions C2+C4+C5 integrated flow', () => {
+  it('separates UI language from prompt language, shows preflight summary, precompresses before direct submit, and enters optimistic resolving state', async () => {
+    const fill = vi.fn(() => true);
+    const submit = vi.fn((_prompt: string, commit?: () => void) => {
+      commit?.();
+      return true;
+    });
+    const clear = vi.fn();
+    const compactSession = vi.fn(async () => undefined);
+    const preflightConflict = vi.fn(async () => ({
+      status: 'conflicting' as const,
+      baseRef: 'origin/main',
+      headRef: 'feat/web-shell-unified-changes-panel',
+      behindCount: 404,
+      conflictedFiles: [
+        'packages/web-shell/client/App.tsx',
+        'packages/web-shell/client/components/artifacts/ArtifactPanel.tsx',
+      ],
+      totalConflictedFiles: 2,
+      truncated: false,
+    }));
+
+    const options: PrSuggestionOptions = {
+      watch: null,
+      fill,
+      submit,
+      clear,
+      promptLanguage: 'zh-CN',
+      preflightConflict,
+      precompress: {
+        sessionId: 'sess-conflict-int',
+        workspaceCwd: '/repo/qwen-code',
+        tokenCount: 329_118,
+        contextWindow: 400_000,
+        cooldownStore: new Map(),
+        compactSession,
+      },
+    };
+
+    const initialObservedAt = new Date().toISOString();
+    render(
+      <Harness
+        session={makeConflictSession(initialObservedAt)}
+        language="en"
+        options={options}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('2 files · 404 behind')).toBeTruthy();
+    });
+
+    // UI button label stays English while filled prompt uses zh-CN output language
+    const barContainer = screen.getByTestId('bar');
+    const barFixButton = barContainer.querySelector(
+      'button[data-web-shell-pr-suggestion-action="conflict"]',
+    ) as HTMLButtonElement | null;
+    expect(barFixButton).not.toBeNull();
+    expect(barFixButton!.textContent).toBe('Fix conflicts');
+    fireEvent.click(barFixButton!);
+    expect(fill).toHaveBeenCalledTimes(1);
+    const filledPrompt = String(fill.mock.calls[0]?.[0]);
+    expect(filledPrompt).toContain('解决冲突并推送');
+    expect(filledPrompt).toContain('feat/web-shell-unified-changes-panel');
+    expect(filledPrompt).toContain('落后基线 404 个提交');
+    expect(filledPrompt).toContain('packages/web-shell/client/App.tsx');
+    expect(filledPrompt).toContain('git diff --name-only --diff-filter=U');
+
+    // Direct submission from FollowupSuggestions runs precompress before submit
+    const detailsContainer = screen.getByTestId('details');
+    const detailButton = Array.from(
+      detailsContainer.querySelectorAll('button'),
+    ).find((btn) =>
+      btn.textContent?.includes('PR #21894: Resolve conflicts & push'),
+    );
+    expect(detailButton).toBeTruthy();
+    fireEvent.click(detailButton!);
+
+    await waitFor(() => {
+      expect(compactSession).toHaveBeenCalledTimes(1);
+      expect(submit).toHaveBeenCalledTimes(1);
+    });
+    expect(compactSession.mock.invocationCallOrder[0]!).toBeLessThan(
+      submit.mock.invocationCallOrder[0]!,
+    );
+    const submittedPrompt = String(submit.mock.calls[0]?.[0]);
+    expect(submittedPrompt).toContain('解决冲突并推送');
+    expect(submittedPrompt).toContain('packages/web-shell/client/App.tsx');
+    expect(clear).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows optimistic resolving state across re-render at same observedAt and clears when observedAt advances', async () => {
+    const submit = vi.fn((_prompt: string, commit?: () => void) => {
+      commit?.();
+      return true;
+    });
+    const t0 = new Date(Date.now() - 5_000).toISOString();
+    const t1 = new Date().toISOString();
+    const baseOptions: PrSuggestionOptions = {
+      watch: null,
+      fill: vi.fn(() => true),
+      submit,
+      clear: vi.fn(),
+      conflictPreflight: {
+        status: 'conflicting',
+        behindCount: 12,
+        conflictedFiles: ['a.ts'],
+        totalConflictedFiles: 1,
+        truncated: false,
+      },
+    };
+
+    const { rerender } = render(
+      <Harness
+        session={makeConflictSession(t0)}
+        language="en"
+        options={baseOptions}
+      />,
+    );
+
+    expect(screen.getByText('1 file · 12 behind')).toBeTruthy();
+
+    // Submit conflict fix from details -> marks optimistic resolving for observedAt=t0
+    const detailsContainer = screen.getByTestId('details');
+    const detailButton = Array.from(
+      detailsContainer.querySelectorAll('button'),
+    ).find((btn) =>
+      btn.textContent?.includes('PR #21894: Resolve conflicts & push'),
+    );
+    expect(detailButton).toBeTruthy();
+    fireEvent.click(detailButton!);
+    expect(submit).toHaveBeenCalledTimes(1);
+
+    // Same observedAt=t0 with failing check creates a new suggestion key -> bar reappears in Resolving… state
+    const sameObservedSession = makeConflictSession(t0);
+    Object.assign(sameObservedSession.prs![0]!.activity!, {
+      checks: 'failing',
+      failingChecks: ['lint'],
+    });
+    rerender(
+      <Harness
+        session={sameObservedSession}
+        language="en"
+        options={baseOptions}
+      />,
+    );
+    expect(screen.getByText('Resolving…')).toBeTruthy();
+
+    // Once observedAt advances to t1, optimistic resolving clears automatically
+    const refreshedSession = makeConflictSession(t1);
+    Object.assign(refreshedSession.prs![0]!.activity!, {
+      checks: 'failing',
+      failingChecks: ['lint'],
+    });
+    rerender(
+      <Harness
+        session={refreshedSession}
+        language="en"
+        options={baseOptions}
+      />,
+    );
+    expect(screen.queryByText('Resolving…')).toBeNull();
+  });
+
+  it('displays shallow indicator in the bar when preflight reports shallow_unrelated_histories', async () => {
+    const fill = vi.fn(() => true);
+    render(
+      <Harness
+        session={makeConflictSession()}
+        language="zh-CN"
+        options={{
+          watch: null,
+          fill,
+          submit: vi.fn(() => true),
+          clear: vi.fn(),
+          conflictPreflight: {
+            status: 'unavailable',
+            reason: 'shallow_unrelated_histories',
+            isShallow: true,
+            partialCloneFilter: 'blob:none',
+          },
+        }}
+      />,
+    );
+
+    expect(screen.getByText('浅克隆')).toBeTruthy();
+    const barFixButton = screen
+      .getByTestId('bar')
+      .querySelector(
+        'button[data-web-shell-pr-suggestion-action="conflict"]',
+      ) as HTMLButtonElement | null;
+    expect(barFixButton).not.toBeNull();
+    fireEvent.click(barFixButton!);
+    const prompt = String(fill.mock.calls[0]?.[0]);
+    expect(prompt).toContain('--allow-unrelated-histories');
+    expect(prompt).toContain('--deepen');
+  });
+
+  it('aborts delayed dispatch if active session switches while precompress is in flight', async () => {
+    let resolveCompact!: () => void;
+    const compactSession = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveCompact = resolve;
+        }),
+    );
+    const submit = vi.fn(() => true);
+    const options: PrSuggestionOptions = {
+      watch: null,
+      fill: vi.fn(() => true),
+      submit,
+      clear: vi.fn(),
+      precompress: {
+        sessionId: 'sess-conflict-int',
+        workspaceCwd: '/repo/qwen-code',
+        tokenCount: 329_118,
+        contextWindow: 400_000,
+        cooldownStore: new Map(),
+        compactSession,
+      },
+    };
+
+    const { rerender } = render(
+      <Harness
+        session={makeConflictSession()}
+        language="en"
+        options={options}
+      />,
+    );
+
+    const detailButton = Array.from(
+      screen.getByTestId('details').querySelectorAll('button'),
+    ).find((btn) =>
+      btn.textContent?.includes('PR #21894: Resolve conflicts & push'),
+    );
+    expect(detailButton).toBeTruthy();
+    fireEvent.click(detailButton!);
+    await waitFor(() => {
+      expect(compactSession).toHaveBeenCalledTimes(1);
+    });
+
+    const otherSession = {
+      ...makeConflictSession(),
+      sessionId: 'sess-other',
+    } as DaemonSessionSummary;
+    rerender(
+      <Harness session={otherSession} language="en" options={options} />,
+    );
+
+    resolveCompact();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(submit).not.toHaveBeenCalled();
+  });
+});

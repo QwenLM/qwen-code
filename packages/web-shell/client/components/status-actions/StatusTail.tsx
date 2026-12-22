@@ -107,6 +107,12 @@ export function useStatusTail(options: Options) {
     settings &&
     settings.settings.find((s) => s.key === 'ui.enableFollowupSuggestions')
       ?.values.effective !== false;
+  const prOptions = options.prOptions
+    ? {
+        ...options.prOptions,
+        promptLanguage: options.prOptions.promptLanguage ?? promptLanguage,
+      }
+    : undefined;
   const quick = usePrSuggestions(
     visible &&
       connection.sessionId &&
@@ -116,7 +122,7 @@ export function useStatusTail(options: Options) {
       ? summary
       : undefined,
     options.language,
-    options.prOptions,
+    prOptions,
     (button) => setTrigger(button),
   );
   const items =

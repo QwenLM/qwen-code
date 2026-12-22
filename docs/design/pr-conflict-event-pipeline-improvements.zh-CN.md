@@ -1,0 +1,90 @@
+# PR 冲突处理事件与执行流水线改进设计（C1–C5）
+
+[English](pr-conflict-event-pipeline-improvements.md) | [简体中文](pr-conflict-event-pipeline-improvements.zh-CN.md)
+
+## 状态
+
+已在本地集成分支 `feat/conflict-c1-c5-integrated` 完成实现（基于 `origin/main` `0a63eeae7475`）。
+
+## 问题背景
+
+对本机 4170 Daemon Web Shell 一次真实 PR 冲突处理事件（会话 `67aa096f`、PR `#21894`、`qwen serve 0.31.0`）的端到端实测复盘暴露出五处叠加瓶颈：
+
+1. **新建 worktree 默认基线陈旧**：`POST /session` 未传 `baseRef` 时直接以主工作区本地 `HEAD`（落后 `origin/main` 404 commits 的旧 `main`）创建 worktree，`WorktreeStandbyPool` 也按同一旧 `HEAD` 预热，导致新建 PR 一提交即处于 `CONFLICTING` 状态。
+2. **冲突提示词四处分裂且缺少预检与浅克隆护栏**：`PrSuggestions.tsx`/`pr-messages.ts`、`inbox/plan.ts`、`autofix-central-driver.ts` 与手动派发入口各自维护泛化提示词，缺少 `baseRefName`、`headRefName`、冲突文件清单、落后提交数与 `--diff-filter=U` 约束。仓库存在浅克隆双边界 + `blob:none` 部分克隆时，`git merge origin/main` 直接报 `fatal: refusing to merge unrelated histories`（exit 128），消耗 4 轮排查；合入 404 commits 后 `git status --short` 吐出 3,588 行（248 KB）噪声，而实际冲突仅 2 个文件。
+3. **冲突事件感知延迟近 10 分钟**：`PATCH /session/:id/metadata` 绑定新 PR 后未触发按需单 PR 刷新，且首轮定时扫遇到 GitHub 异步返回 `mergeable: UNKNOWN` 时未安排短退避复查，总计等待两轮 5 分钟周期（实测延迟 9 分 37 秒）。
+4. **长会话切便宜模型触发手动 PR 修复缺少预压缩**：329K tokens 长会话切模型后首步 KV cache 0 命中耗时 57.3 秒，前 11 步累计消耗 3.74M prompt tokens；`autofix-round-precompress.ts` 仅覆盖中央自动修复路径，未覆盖 Web Shell 手动 PR 动作。
+5. **提示词语言错位与胶囊条信息/反馈不足**：Web Shell 界面语言为 `en` 而输出语言设为 `"中文"` 时，`PrSuggestionBar` 向全中文会话注入英文 prompt；点击前看不到冲突规模摘要（`2 文件 · 落后 404` / `浅克隆`），派发后也缺少短时乐观处理态。
+
+## 目标与范围边界
+
+### 目标
+
+- **C1（Worktree 默认基线新鲜度）**：在满足严格安全不变量时将干净的默认分支 worktree 自动升级至本地远端跟踪默认分支（`origin/HEAD` → `origin/main` → `origin/master`），并保持 standby 池基线同步，绝不丢弃任何本地未提交改动或未推送提交。
+- **C2（统一冲突提示词与浅克隆感知预检）**：提供零 GitHub API 的 `git merge-tree` 预检并显式识别 `shallow_unrelated_histories` 与 `partialCloneFilter`；通过 workspace 作用域只读路由 `GET /workspaces/:workspace/git/conflict-preflight` 暴露；统一 Inbox、Central Driver 与 Web Shell `PrSuggestions` 的冲突提示词并注入执行护栏。
+- **C3（PR 绑定快速首刷与 `unknown` 短退避复查）**：在绑定新 PR 后触发防抖单点首刷，并对 `mergeable === 'unknown'` 的 open PR 执行有界短退避重试（`20s → 60s`，单 head 最多 2 次），不缩短全局 5 分钟轮询周期。
+- **C4（手动 PR 动作前 fail-open 预压缩）**：在 `PrDecisionConsole`、`session-pr-actions` 与 `PrSuggestions` 直接修复提交前复用 fail-open 预压缩（常规阈值 `0.65`、跨模型切换冷缓存阈值 `0.35`、5 分钟会话冷却、30s 超时），并在 SDK 补齐 `compactSession` 类型化封装。
+- **C5（输出语言对齐与冲突条摘要/乐观态）**：将 UI 展示语言与发给模型的 prompt 语言解耦（`resolvePrPromptLanguage`），在 `PrSuggestionBar` 单行紧凑展示冲突摘要（`2 文件 · 落后 404` / `浅克隆`），并提供随 `observedAt` 前进或冲突消失自动复位的乐观处理态。
+
+### 非目标
+
+- 严禁以 `git merge --allow-unrelated-histories` 兜底浅克隆无共同祖先错误。
+- 严禁把全量 `git status` 或全量 diff 注入冲突 prompt。
+- 严禁缩短全局 `session-pr-refresh` 定时扫间隔（保护多会话共享的 5,000/h GitHub REST core 配额）。
+- 不强制改切用户所选模型，也不在解决冲突流程中自动合并 PR。
+
+## 方案与设计决策
+
+### C1：Worktree 默认基线新鲜度（`packages/cli/src/serve/routes/session/worktree-default-base.ts`）
+
+- `inspectWorktreeBaseFreshness(workspaceCwd)` 仅用本地 git 探测（`--no-optional-locks`、`NO_EXEC_CONFIG`、5s 超时、fail-open）解析 `refs/remotes/origin/HEAD`（依次回退 `origin/main`、`origin/master`），计算 `behindCount` / `aheadCount`，并识别 `isShallow` / `unrelatedHistories`。
+- `resolveDefaultWorktreeBase(args)` **仅在同时满足四条安全不变量** 时升级至 `remoteDefaultCommit`（并置 `carryDirtyState: false`）：
+  1. 调用方未显式传 `worktree.baseRef` 与 `worktree.branch`。
+  2. 主工作区位于默认分支（`refs/heads/<default>`）或 detached 于旧默认分支提交。
+  3. 主工作区干净（`git status --porcelain --untracked-files=normal` 为空）。
+  4. `HEAD` 是远端默认分支的严格祖先（`aheadCount === 0 && behindCount > 0` 且非 `unrelatedHistories`）。
+- `WorktreeStandbyPool` 的 `warm()` / `warmForWorkspace()` 支持可选 `baseCommit`，并在 `claim` 成功后沿用该目标基线补货，避免按旧本地 `HEAD` 持续预热导致 miss。
+
+### C2：浅克隆感知预检与统一冲突提示词
+
+- **Core 预检（`packages/core/src/utils/git-conflict-preflight.ts`）**：执行 `git merge-tree --write-tree --name-only --no-messages -z <baseSha> <headSha>`，带严格 ref 校验（`isSafeGitBaseRef`）、文件列表上限（`maxFiles = 30`）、`behindCount` / `aheadCount`、`isShallow` 与 `partialCloneFilter`。当浅克隆无共同祖先或 `merge-tree` 报 unrelated histories 时显式返回 `status: 'unavailable', reason: 'shallow_unrelated_histories'`，不再笼统归为 `'error'`。
+- **共享提示词生成器（`packages/core/src/utils/pr-conflict-prompt.ts`）**：零 Node 依赖的 5 语言（`en` / `zh-CN` / `zh-TW` / `ru` / `ar`）结构化模板，注入分支名、落后提交数、有界冲突文件清单、安全浅克隆 deepen 恢复步骤（**明令禁止 `--allow-unrelated-histories`**）、`git diff --name-only --diff-filter=U` 护栏、删除/重命名符号新增引用复核、受影响范围验证、推后回读 `mergeable` 与禁止自动合并。被 `inbox/plan.ts`、`autofix-central-driver.ts` 复用，并在 `packages/web-shell/client/components/status-actions/pr-messages.ts` 中保持无 Node 依赖的同语义镜像。
+- **Daemon 只读路由（`packages/cli/src/serve/routes/workspace-git-conflict-preflight.ts`）**：`GET /workspaces/:workspace/git/conflict-preflight`（`selected-runtime` 归属，严格校验 workspace 信任与 generation，绝不回落 primary runtime）。传 `sessionId` 时执行受控 worktree 完整归属校验（containment + `git-common-dir` + strict sidecar + marker + `gitdir` 反向指针），失败 fail-closed 返回 `400 invalid_session_worktree`。
+- **SDK 与 Web Shell 贯通**：在 `WorkspaceDaemonClient` 暴露 `getGitConflictPreflight`（`packages/sdk-typescript/src/daemon/git-conflict-preflight.ts`），经 `pr-suggestion-runtime.ts`（`createWorkspaceConflictPreflightFetcher`）在 `App.tsx` 接入 `usePrSuggestions`（fail-open）。
+
+### C3：PR 绑定快速首刷与 `unknown` 短退避复查（`packages/cli/src/serve/server/session-pr-fast-refresh.ts`）
+
+- `SessionPrFastRefreshScheduler` 在 `PATCH /session/:id/metadata` 与 `PATCH /workspaces/:workspace/session/:id/metadata` 持久化新绑定 PR 后调度一次防抖单 PR 刷新（`bindDelayMs = 6_000`）。
+- 当单点刷新或周期观测返回 open PR 且 `mergeable === 'unknown'` 时，按 `[20_000, 60_000]` ms（每 `(workspace, sessionId, prNumber, headSha)` 最多 2 次）短退避复查；受 LRU 容量上限（`maxTrackedKeys = 512`）、generation/draining 守卫、并发去重及 `.unref()` 定时器保护，`dispose()` / `stopWatch()` 统一回收。
+- 错误/限流响应不重试；`session-pr-refresh.ts` 拆分 `tickRunning` 与 `running`，避免快速刷新撞车时吞掉整轮周期扫。
+
+### C4：手动 PR 动作前 fail-open 预压缩（`packages/web-shell/client/utils/pr-action-precompress.ts`）
+
+- `shouldPrecompressBeforePrAction` 将阈值约束在 `[0.2, 0.95]`，在 `contextUsageRatio >= 0.65`（或跨模型切换后 `>= 0.35`）时触发，遵守 5 分钟同会话冷却与空闲检查。
+- `runPrActionPrecompress` 内置 30s 超时与严格 fail-open（超时、异常、中止或客户端不支持均不阻断后续 PR 修复派发）。
+- 鉴于 `POST /session/:id/compact` 仅用于离线 `.jsonl` 转录无损压缩（在线会话返回 `409`），在线上下文压缩默认走 `client.prompt('/compress')`，同时在 SDK 补齐类型化 `compactSession`（`packages/sdk-typescript/src/daemon/session-compact.ts`）。
+- 已接入 `PrDecisionConsole`、`session-pr-actions` 以及通过 `App.tsx`（`buildPrSuggestionPrecompressInput`）接入 `PrSuggestions` 直接提交路径。
+
+### C5：Prompt 输出语言对齐与冲突条摘要/乐观态
+
+- `resolvePrPromptLanguage`（`pr-prompt-language.ts`）读取有效 `general.outputLanguage` / `language` 配置（支持 `"中文"`、`"Chinese"`、`"zh-CN"`、`"zh-TW"`、`"English"`、`"ru"`、`"ar"`，跳过 `"auto"`）并在未配置时回退 UI `language`；`StatusTail` 将 `promptLanguage` 透传至 `usePrSuggestions`，保持 UI 标签按界面语言展示而模型指令按输出语言生成。
+- `PrSuggestionBar` 新增可选单行紧凑 `conflictSummary`（`tabular-nums`、`truncate`，零新增纵向占屏）与 `resolvingConflict` 乐观处理态，由 `usePrConflictOptimisticState` 管理（5 分钟 TTL，随 `observedAt` 前进或冲突消失自动复位）。
+
+## 约束与风险
+
+- **文件行数棘轮**：`session.ts`、`DaemonClient.ts`、`App.tsx` 均超过 5,000 行（`+30` 行硬限）。所有新逻辑均抽至独立 `kebab-case.ts` 模块，超大文件净增全部远低于 `+30` 行。
+- **浏览器端包隔离**：`packages/web-shell/client` 不得导入 `@qwen-code/qwen-code-core` 的 Node-only 模块。
+- **Workspace 信任与归属边界**：`GET /workspaces/:workspace/git/conflict-preflight` 与 `POST /workspaces/:workspace/session/:id/compact` 严格遵循 trusted runtime 校验，绝不回落 primary runtime。
+- **GitHub API 配额保护**：快速刷新仅针对新绑定 / `unknown` 的单个 PR，每 head 最多 2 次复查且遇限流即停。
+
+## 验证计划与验收标准
+
+1. **单元与跨片联调测试**：覆盖 `packages/core`、`packages/sdk-typescript`、`packages/cli`、`packages/web-shell` 全部 C1–C5 用例及新增联调测试（`PrSuggestions.integrated.test.tsx`、`pr-suggestion-runtime.test.ts`）。
+2. **真实 Git 行为验证**：在真实临时仓库验证多文件 `merge-tree` 冲突预检、真实浅克隆断链（`shallow_unrelated_histories`）识别，以及干净/脏工作区/领先提交下的 worktree 基线升级不变量。
+3. **构建、类型与静态门禁**：顺依赖链完成构建（`core` → `acp-bridge` → `sdk-typescript` → `cli` → `web-shell`）、`tsc --noEmit`、`sdk-typescript` `typecheck:public-surface`、`scripts/ts-file-size-ratchet.mjs --base 0a63eeae7475`、Oxlint、ESLint、Prettier 全部 0 错。
+4. **核心运行态指标目标**：
+   - 干净新建默认 worktree 相对 `origin/main` 落后数：`0`（原 `404`）。
+   - PR 绑定到冲突事件出现延迟：`≤ 30–60s`（原 `9m 37s`）。
+   - 触发冲突修复到读取首个冲突文件前置耗时：`≤ 1–2` 轮（原 `8` 轮 / `3m 28s`）。
+   - 长会话手动 PR 修复上下文：超阈值（`0.65` / 切模型 `0.35`）自动 fail-open 预压缩。
+   - 输出语言一致性：英文 UI + 中文输出配置下，冲突 prompt 稳定输出中文结构化指令。

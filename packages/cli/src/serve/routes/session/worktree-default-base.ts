@@ -463,3 +463,46 @@ export async function resolveDefaultWorktreeBase(
   logDiagnostic(args.daemonLog, args, upgraded);
   return upgraded;
 }
+
+export interface SessionWorktreeBaseResolution {
+  readonly worktreeBaseBranch?: string;
+  readonly worktreeBaseCommit?: string;
+  readonly createBaseRef?: string;
+  readonly carryDirtyState: boolean;
+}
+
+export async function resolveSessionWorktreeBase(args: {
+  workspaceCwd: string;
+  headCommit?: string;
+  baseBranch?: string;
+  explicitBaseRef?: string;
+  resolvedBaseCommit?: string;
+  explicitBranch?: string;
+  env?: Readonly<NodeJS.ProcessEnv>;
+  daemonLog?: DaemonLogger;
+}): Promise<SessionWorktreeBaseResolution> {
+  const defaultBase =
+    args.explicitBaseRef === undefined && args.headCommit
+      ? await resolveDefaultWorktreeBase({
+          workspaceCwd: args.workspaceCwd,
+          headCommit: args.headCommit,
+          currentBranch: args.baseBranch,
+          explicitBranch: args.explicitBranch,
+          env: args.env,
+          daemonLog: args.daemonLog,
+        })
+      : undefined;
+  const worktreeBaseBranch = defaultBase?.baseBranch ?? args.baseBranch;
+  const worktreeBaseCommit =
+    args.resolvedBaseCommit ?? defaultBase?.baseCommit ?? args.headCommit;
+  return {
+    worktreeBaseBranch,
+    worktreeBaseCommit,
+    createBaseRef:
+      args.resolvedBaseCommit ??
+      (defaultBase?.upgradedToRemoteBase
+        ? worktreeBaseCommit
+        : args.baseBranch),
+    carryDirtyState: defaultBase?.carryDirtyState ?? false,
+  };
+}

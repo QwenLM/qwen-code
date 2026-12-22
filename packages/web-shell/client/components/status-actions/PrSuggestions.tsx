@@ -25,6 +25,12 @@ import {
   type PrConflictPromptDetails,
 } from './pr-messages';
 import {
+  runPrActionPrecompress,
+  type RunPrActionPrecompressInput,
+} from '../../utils/pr-action-precompress';
+import { usePrConflictOptimisticState } from './pr-conflict-bar-state';
+import { buildConflictBarSummaryFromPreflight } from './pr-suggestion-runtime';
+import {
   canonicalKey,
   findWatchForPr,
   isWatchActivePhase,
@@ -93,6 +99,10 @@ export interface PrSuggestionOptions {
   fill: (prompt: string) => boolean;
   submit: EditorHandle['selectFollowupChip'];
   clear: () => void;
+  /** Optional model output language for generated prompts; UI labels still use `language`. */
+  promptLanguage?: WebShellLanguage;
+  /** Optional fail-open pre-compression config invoked before direct fix submission. */
+  precompress?: RunPrActionPrecompressInput;
   /** Optional externally-managed preflight snapshot (single or keyed by PR URL / canonical key). */
   conflictPreflight?:
     | PrConflictPreflightData
@@ -269,12 +279,31 @@ interface ComputePrSuggestionsParams {
   barPendingOwners: ReadonlySet<string>;
   watchErrors: WatchErrorMap;
   preflightByKey: ReadonlyMap<string, PrConflictPreflightData>;
+  conflictOptimistic: ReturnType<typeof usePrConflictOptimisticState>;
+  precompressBusyRef: MutableRefObject<boolean>;
   onInspect?: (button: HTMLButtonElement) => void;
   setHandled: Dispatch<SetStateAction<Map<string, string>>>;
   setBarPendingOwners: Dispatch<SetStateAction<ReadonlySet<string>>>;
   setWatchErrors: Dispatch<SetStateAction<WatchErrorMap>>;
   barPendingOwnersRef: MutableRefObject<Set<string>>;
+  activeSessionIdRef: MutableRefObject<string | undefined>;
   mountedRef: MutableRefObject<boolean>;
+}
+
+function isFixSubmitKind(kind: string): boolean {
+  return (
+    kind === 'conflict' ||
+    kind === 'ci' ||
+    kind === 'review' ||
+    kind === 'all' ||
+    kind === 'deep'
+  );
+}
+
+function isConflictSubmitKind(kind: string, hasConflict: boolean): boolean {
+  return (
+    kind === 'conflict' || ((kind === 'all' || kind === 'deep') && hasConflict)
+  );
 }
 
 function computePrSuggestions({
@@ -285,15 +314,19 @@ function computePrSuggestions({
   barPendingOwners,
   watchErrors,
   preflightByKey,
+  conflictOptimistic,
+  precompressBusyRef,
   onInspect,
   setHandled,
   setBarPendingOwners,
   setWatchErrors,
   barPendingOwnersRef,
+  activeSessionIdRef,
   mountedRef,
 }: ComputePrSuggestionsParams): PrSuggestionComputation {
   const { watch, submit, clear } = options;
   const text = prMessages[language];
+  const promptText = prMessages[options.promptLanguage ?? language];
   const now = Date.now();
   const prs = openableSessionPrs(session.prs ?? []).reverse();
   let barResult: PrSuggestionBarResult | undefined;
@@ -470,16 +503,28 @@ function computePrSuggestions({
     const promptsByKind = activeKinds.map((kind) => ({
       kind,
       prompt: prPrompt(
-        text,
+        promptText,
         kind,
         target.url,
         attention,
-        kind === 'conflict' ||
-          ((kind === 'all' || kind === 'deep') && attention.hasConflict)
+        isConflictSubmitKind(kind, attention.hasConflict)
           ? conflictDetails
           : undefined,
       ),
     }));
+
+    const observedAt = pr.activity.observedAt;
+    const conflictSummary = attention.hasConflict
+      ? buildConflictBarSummaryFromPreflight(resolvedPreflight)
+      : undefined;
+    const resolvingConflict =
+      attention.hasConflict &&
+      conflictOptimistic.isResolving({
+        sessionId: session.sessionId,
+        prNumber: target.number,
+        observedAt,
+        hasConflict: attention.hasConflict,
+      });
 
     if (needDetails) {
       const detailActions = promptsByKind.map(({ kind, prompt }) => ({
@@ -497,11 +542,39 @@ function computePrSuggestions({
           onSelect={(label, edited) => {
             const action = detailActions.find((item) => item.label === label);
             if (!action) return false;
-            return submit(edited ?? action.prompt, () => {
-              const value = action.kind === 'analyze' ? `analysis:${key}` : key;
-              setHandled((previous) => new Map(previous).set(owner, value));
-              clear();
-            });
+            const dispatchNow = () =>
+              submit(edited ?? action.prompt, () => {
+                const value =
+                  action.kind === 'analyze' ? `analysis:${key}` : key;
+                setHandled((previous) => new Map(previous).set(owner, value));
+                if (isConflictSubmitKind(action.kind, attention.hasConflict)) {
+                  conflictOptimistic.markResolving({
+                    sessionId: session.sessionId,
+                    prNumber: target.number,
+                    observedAt,
+                  });
+                }
+                clear();
+              });
+            if (options.precompress && isFixSubmitKind(action.kind)) {
+              if (precompressBusyRef.current) return false;
+              precompressBusyRef.current = true;
+              const capturedSessionId = session.sessionId;
+              const precompressInput = options.precompress;
+              void runPrActionPrecompress(precompressInput)
+                .catch(() => undefined)
+                .finally(() => {
+                  precompressBusyRef.current = false;
+                  if (
+                    mountedRef.current &&
+                    activeSessionIdRef.current === capturedSessionId
+                  ) {
+                    dispatchNow();
+                  }
+                });
+              return true;
+            }
+            return dispatchNow();
           }}
         />
       );
@@ -612,6 +685,9 @@ function computePrSuggestions({
             key={owner + key}
             prNumber={target.number}
             reasonSummary={reasonSummary}
+            language={language}
+            conflictSummary={conflictSummary}
+            resolvingConflict={resolvingConflict}
             stale={stale}
             disabled={options.preparing}
             text={text}
@@ -663,7 +739,30 @@ export function usePrSuggestions(
   >(() => new Map());
   const barPendingOwnersRef = useRef<Set<string>>(new Set());
   const attemptedPreflightKeysRef = useRef<Set<string>>(new Set());
+  const precompressBusyRef = useRef(false);
+  const activeSessionIdRef = useRef<string | undefined>(session?.sessionId);
+  activeSessionIdRef.current = session?.sessionId;
   const mountedRef = useRef(true);
+  const activeConflictPr = session
+    ? openableSessionPrs(session.prs ?? []).find(
+        (pr) =>
+          pr.state === 'open' &&
+          (pr.activity?.mergeable === 'conflicting' ||
+            pr.activity?.mergeStateStatus === 'dirty'),
+      )
+    : undefined;
+  const conflictOptimistic = usePrConflictOptimisticState(
+    session && activeConflictPr
+      ? {
+          snapshot: {
+            sessionId: session.sessionId,
+            prNumber: activeConflictPr.number,
+            observedAt: activeConflictPr.activity?.observedAt,
+            hasConflict: true,
+          },
+        }
+      : undefined,
+  );
 
   useEffect(() => {
     mountedRef.current = true;
@@ -709,11 +808,14 @@ export function usePrSuggestions(
           barPendingOwners,
           watchErrors,
           preflightByKey,
+          conflictOptimistic,
+          precompressBusyRef,
           onInspect,
           setHandled,
           setBarPendingOwners,
           setWatchErrors,
           barPendingOwnersRef,
+          activeSessionIdRef,
           mountedRef,
         })
       : undefined;

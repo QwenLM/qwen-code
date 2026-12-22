@@ -322,3 +322,15 @@ export function createSessionPrFastRefreshScheduler(
     dispose,
   };
 }
+
+export function scheduleBoundPrBindRefreshFromLocals(
+  locals: Record<string, unknown>,
+  runtime: WorkspaceRuntime,
+  sessionId: string,
+  prNumber: number,
+): void {
+  const schedule = locals['scheduleBoundSessionPrBindRefresh'] as
+    | ScheduleBoundSessionPrBindRefresh
+    | undefined;
+  schedule?.(runtime, sessionId, prNumber);
+}
