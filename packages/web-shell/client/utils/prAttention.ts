@@ -107,6 +107,60 @@ function pickFresherVerification(
   return left;
 }
 
+function copyCommentDerivedPrActivityFields(
+  source: MergeablePrActivity,
+  target: MergeablePrActivity,
+): void {
+  if (source.unresolvedReviewThreads !== undefined) {
+    target.unresolvedReviewThreads = source.unresolvedReviewThreads;
+  } else {
+    delete target.unresolvedReviewThreads;
+  }
+  if (source.unresolvedReviewThreadsTruncated !== undefined) {
+    target.unresolvedReviewThreadsTruncated =
+      source.unresolvedReviewThreadsTruncated;
+  } else {
+    delete target.unresolvedReviewThreadsTruncated;
+  }
+  if (source.unresolvedReviewThreadAuthors !== undefined) {
+    target.unresolvedReviewThreadAuthors =
+      source.unresolvedReviewThreadAuthors.map((entry) => ({ ...entry }));
+  } else {
+    delete target.unresolvedReviewThreadAuthors;
+  }
+  if (source.unresolvedReviewThreadAuthorsTotal !== undefined) {
+    target.unresolvedReviewThreadAuthorsTotal =
+      source.unresolvedReviewThreadAuthorsTotal;
+  } else {
+    delete target.unresolvedReviewThreadAuthorsTotal;
+  }
+  if (source.approvedBy !== undefined) {
+    target.approvedBy = [...source.approvedBy];
+  } else {
+    delete target.approvedBy;
+  }
+  if (source.approvedByTotal !== undefined) {
+    target.approvedByTotal = source.approvedByTotal;
+  } else {
+    delete target.approvedByTotal;
+  }
+  if (source.changesRequestedBy !== undefined) {
+    target.changesRequestedBy = [...source.changesRequestedBy];
+  } else {
+    delete target.changesRequestedBy;
+  }
+  if (source.changesRequestedByTotal !== undefined) {
+    target.changesRequestedByTotal = source.changesRequestedByTotal;
+  } else {
+    delete target.changesRequestedByTotal;
+  }
+  if (source.latestComment !== undefined) {
+    target.latestComment = { ...source.latestComment };
+  } else {
+    delete target.latestComment;
+  }
+}
+
 function mergeSameHeadPrActivityRaw(
   primary: MergeablePrActivity | undefined,
   fallback: MergeablePrActivity | undefined,
@@ -161,29 +215,12 @@ function mergeSameHeadPrActivityRaw(
     baseCommentsMs > overlayCommentsMs
   ) {
     merged.commentsObservedAt = base.commentsObservedAt;
-    if (base.unresolvedReviewThreads !== undefined) {
-      merged.unresolvedReviewThreads = base.unresolvedReviewThreads;
-    } else {
-      delete merged.unresolvedReviewThreads;
-    }
-    if (base.unresolvedReviewThreadsTruncated !== undefined) {
-      merged.unresolvedReviewThreadsTruncated =
-        base.unresolvedReviewThreadsTruncated;
-    } else {
-      delete merged.unresolvedReviewThreadsTruncated;
-    }
-    if (base.latestComment !== undefined) {
-      merged.latestComment = base.latestComment;
-    } else {
-      delete merged.latestComment;
-    }
+    copyCommentDerivedPrActivityFields(base, merged);
   } else if (
     Number.isFinite(overlayCommentsMs) &&
     (!Number.isFinite(baseCommentsMs) || overlayCommentsMs > baseCommentsMs)
   ) {
-    if (overlay.unresolvedReviewThreads === undefined) {
-      delete merged.unresolvedReviewThreads;
-    }
+    copyCommentDerivedPrActivityFields(overlay, merged);
     if (overlay.unresolvedReviewThreadsTruncated !== true) {
       merged.unresolvedReviewThreadsTruncated = false;
     }

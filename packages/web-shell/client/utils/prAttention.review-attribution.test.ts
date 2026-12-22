@@ -6,7 +6,11 @@
 
 import type { DaemonSessionPrInfo } from '@qwen-code/sdk/daemon';
 import { describe, expect, it } from 'vitest';
-import { derivePrAttention } from './prAttention';
+import {
+  derivePrAttention,
+  mergeSameHeadPrActivity,
+  type MergeablePrActivity,
+} from './prAttention';
 
 function pr(overrides: Partial<DaemonSessionPrInfo> = {}): DaemonSessionPrInfo {
   return {
@@ -101,5 +105,88 @@ describe('derivePrAttention review attribution signals', () => {
     );
     expect(withoutThreads.unresolvedReviewThreadAuthors).toEqual([]);
     expect(withoutThreads.unresolvedReviewThreadAuthorsCount).toBe(0);
+  });
+});
+
+describe('mergeSameHeadPrActivity comment-derived attribution slice', () => {
+  const HEAD = 'a'.repeat(40);
+  const T0 = '2026-12-21T02:00:00Z';
+  const T1 = '2026-12-21T02:10:00Z';
+  const at = (
+    overrides: Partial<MergeablePrActivity> = {},
+  ): MergeablePrActivity => ({ observedAt: T0, headSha: HEAD, ...overrides });
+
+  it('restores the whole comment-derived slice from the snapshot with newer commentsObservedAt', () => {
+    const staleComments = at({
+      observedAt: T1,
+      commentsObservedAt: T0,
+      approvedBy: ['stale-approver'],
+      changesRequestedBy: ['stale-blocker'],
+      unresolvedReviewThreads: 1,
+      unresolvedReviewThreadAuthors: [{ author: 'stale', count: 1 }],
+      latestComment: { id: 'IC_old', createdAt: T0 },
+    });
+    const freshComments = at({
+      observedAt: T0,
+      commentsObservedAt: T1,
+      approvedBy: [],
+      changesRequestedBy: ['qwen-code-review-bot'],
+      changesRequestedByTotal: 6,
+      unresolvedReviewThreads: 13,
+      unresolvedReviewThreadsTruncated: true,
+      unresolvedReviewThreadAuthors: [
+        { author: 'qwen-code-review-bot', count: 11 },
+        { author: 'alice', count: 2 },
+      ],
+      unresolvedReviewThreadAuthorsTotal: 6,
+      latestComment: { id: 'IC_new', createdAt: T1 },
+    });
+
+    const merged = mergeSameHeadPrActivity(staleComments, freshComments);
+    expect(merged).toMatchObject({
+      observedAt: T1,
+      commentsObservedAt: T1,
+      approvedBy: [],
+      changesRequestedBy: ['qwen-code-review-bot'],
+      changesRequestedByTotal: 6,
+      unresolvedReviewThreads: 13,
+      unresolvedReviewThreadsTruncated: true,
+      unresolvedReviewThreadAuthors: [
+        { author: 'qwen-code-review-bot', count: 11 },
+        { author: 'alice', count: 2 },
+      ],
+      unresolvedReviewThreadAuthorsTotal: 6,
+      latestComment: { id: 'IC_new', createdAt: T1 },
+    });
+  });
+
+  it('clears stale attribution when the newer comment snapshot omits it', () => {
+    const stale = at({
+      observedAt: T0,
+      commentsObservedAt: T0,
+      approvedBy: ['stale-approver'],
+      approvedByTotal: 2,
+      changesRequestedBy: ['stale-blocker'],
+      changesRequestedByTotal: 3,
+      unresolvedReviewThreads: 2,
+      unresolvedReviewThreadsTruncated: true,
+      unresolvedReviewThreadAuthors: [{ author: 'stale', count: 2 }],
+      unresolvedReviewThreadAuthorsTotal: 2,
+      latestComment: { id: 'IC_old', createdAt: T0 },
+    });
+    const fresh = at({ observedAt: T1, commentsObservedAt: T1 });
+
+    const merged = mergeSameHeadPrActivity(fresh, stale);
+    expect(merged).toBeDefined();
+    expect(merged?.commentsObservedAt).toBe(T1);
+    expect(merged?.approvedBy).toBeUndefined();
+    expect(merged?.approvedByTotal).toBeUndefined();
+    expect(merged?.changesRequestedBy).toBeUndefined();
+    expect(merged?.changesRequestedByTotal).toBeUndefined();
+    expect(merged?.unresolvedReviewThreads).toBeUndefined();
+    expect(merged?.unresolvedReviewThreadsTruncated).toBeUndefined();
+    expect(merged?.unresolvedReviewThreadAuthors).toBeUndefined();
+    expect(merged?.unresolvedReviewThreadAuthorsTotal).toBeUndefined();
+    expect(merged?.latestComment).toBeUndefined();
   });
 });
