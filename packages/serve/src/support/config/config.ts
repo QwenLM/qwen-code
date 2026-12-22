@@ -38,6 +38,7 @@ import {
   loadOutputStyleCatalog,
 } from '@qwen-code/qwen-code-core/core/output-style-files.js';
 import { BUILT_IN_OUTPUT_STYLES } from '@qwen-code/qwen-code-core/core/output-styles.js';
+import { recordSandboxShellSelection } from '@qwen-code/qwen-code-core/core/permissionFlow.js';
 import { ideContextStore } from '@qwen-code/qwen-code-core/ide/ideContext.js';
 import { NativeLspService } from '@qwen-code/qwen-code-core/lsp/native-lsp-service.js';
 import { NativeLspClient } from '@qwen-code/qwen-code-core/lsp/NativeLspClient.js';
@@ -2821,6 +2822,9 @@ export async function loadCliConfig(
   }
 
   const config = new Config(configParams);
+  if (shellExecutionSandbox && allowOnlyTools.includes(ToolNames.SHELL)) {
+    recordSandboxShellSelection(config, resolvedCoreTools);
+  }
   if (gateHooks && commandLineYolo) {
     // Leaving YOLO ends the exemption: gate the hooks now, not on the next
     // `/hooks` reload. Re-gate against the live block: a `/hooks` reload while

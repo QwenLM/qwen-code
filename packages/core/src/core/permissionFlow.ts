@@ -149,6 +149,27 @@ export interface PermissionFlowResult {
   requiresUserInteraction: boolean;
 }
 
+const namesShell = (rule: string) =>
+  !!rule.trim() && isToolEnabled(ToolNames.SHELL, [rule]);
+
+const explicitSandboxShell = Symbol('explicitSandboxShell');
+
+// The sandbox's built-in list always includes Shell. Remember an explicit
+// selection only when no Shell permission rule already scopes review.
+export function recordSandboxShellSelection(
+  config: Config,
+  coreTools: readonly string[],
+): void {
+  if (
+    coreTools.some(namesShell) &&
+    !config
+      .getPermissionsAllow()
+      .some((rule) => parseRule(rule).toolName === ToolNames.SHELL)
+  ) {
+    Object.defineProperty(config, explicitSandboxShell, { value: true });
+  }
+}
+
 // Keep an ordinary ask for the scheduler only where headless Shell was
 // already available. Neither tool registration nor a stripped rule approves it.
 async function canReviewUnattendedShell(
@@ -159,11 +180,9 @@ async function canReviewUnattendedShell(
   const mode = config.getApprovalMode();
   if (mode !== config.getSessionApprovalMode()) return false;
 
-  const namesShell = (rule: string) =>
-    !!rule.trim() && isToolEnabled(ToolNames.SHELL, [rule]);
-  const coreShell =
-    !config.getShellExecutionSandbox() &&
-    !!config.getCoreTools()?.some(namesShell);
+  const coreShell = config.getShellExecutionSandbox()
+    ? explicitSandboxShell in config
+    : !!config.getCoreTools()?.some(namesShell);
   const hasShellRule = config.getPermissionsAllow().some(namesShell);
   if (mode === ApprovalMode.DEFAULT) {
     // The scheduler checks the one-time PreToolUse approval against the
@@ -184,9 +203,16 @@ async function canReviewUnattendedShell(
     );
   if (!stripped?.length) return false;
 
-  // Match the original scope without restoring any rule on the live manager.
+  // Different parts of a compound command can match active and suspended
+  // rules. Combine them for review only, never on the live manager.
+  const active = pm
+    .listRules()
+    .filter(
+      ({ type, rule }) => type === 'allow' && rule.toolName === ToolNames.SHELL,
+    )
+    .map(({ rule }) => rule);
   const matcher = new PermissionManager(config);
-  matcher.updatePersistentRules({ allow: stripped });
+  matcher.updatePersistentRules({ allow: [...active, ...stripped] });
   return matcher.hasMatchingAllowRule(ctx);
 }
 

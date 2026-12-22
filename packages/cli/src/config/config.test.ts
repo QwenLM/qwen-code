@@ -13,7 +13,10 @@ import {
   APPROVAL_MODE_INFO,
   ApprovalMode,
 } from '@qwen-code/qwen-code-core/config/approval-mode.js';
-import { Config } from '@qwen-code/qwen-code-core/config/config.js';
+import {
+  Config,
+  type ConfigParameters,
+} from '@qwen-code/qwen-code-core/config/config.js';
 import {
   GOAL_MAX_ACTIVE_MINUTES_CAP,
   GOAL_MAX_TURNS_CAP,
@@ -26,12 +29,20 @@ import {
   BUILT_IN_OUTPUT_STYLES,
   type OutputStyleDefinition,
 } from '@qwen-code/qwen-code-core/core/output-styles.js';
+import {
+  createSessionPermissionManager,
+  evaluatePermissionFlow,
+} from '@qwen-code/qwen-code-core/core/permissionFlow.js';
 import { GOAL_DEFAULT_TOKEN_BUDGET } from '@qwen-code/qwen-code-core/goals/goal-protocol.js';
 import { ideContextStore } from '@qwen-code/qwen-code-core/ide/ideContext.js';
 import { NativeLspService } from '@qwen-code/qwen-code-core/lsp/native-lsp-service.js';
 import { OutputFormat } from '@qwen-code/qwen-code-core/output/types.js';
 import { SessionIdCaseConflictError } from '@qwen-code/qwen-code-core/services/session-errors.js';
 import { DEFAULT_TELEMETRY_TARGET } from '@qwen-code/qwen-code-core/telemetry/constants.js';
+import {
+  MOCK_TOOL_GET_DEFAULT_PERMISSION,
+  MockTool,
+} from '@qwen-code/qwen-code-core/test-utils/mock-tool.js';
 import { ToolNames } from '@qwen-code/qwen-code-core/tools/tool-names.js';
 import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
 import { DEFAULT_QWEN_MODEL } from '@qwen-code/qwen-code-core/utils/default-qwen-model.js';
@@ -5421,6 +5432,25 @@ describe('mergeExcludeTools', () => {
   });
 });
 
+function loadSandboxedConfig(
+  argv: CliArgs,
+  policy: NonNullable<ConfigParameters['shellExecutionSandbox']>,
+  settings: Settings = {},
+) {
+  return loadCliConfig(
+    settings,
+    argv,
+    policy.workspace,
+    [],
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    false,
+    { shellExecutionSandbox: policy },
+  );
+}
+
 describe('Approval mode tool exclusion logic', () => {
   const originalIsTTY = process.stdin.isTTY;
 
@@ -5563,6 +5593,42 @@ describe('Approval mode tool exclusion logic', () => {
     expect(config.permissionsAllowOnly).toContain(ToolNames.EDIT);
     expect(config.permissionsAllowOnly).toContain(ToolNames.WRITE_FILE);
   });
+
+  it.each([true, false])(
+    'uses the explicit core selection for sandboxed Auto review (selected=%s)',
+    async (selected) => {
+      process.argv = ['node', 'script.js', '-p', 'test'];
+      const policy = {
+        workspace: process.cwd(),
+        installation: path.resolve('/trusted-install'),
+        state: path.resolve('/trusted-state'),
+        filesystem: 'read-only' as const,
+        network: 'closed' as const,
+      };
+      const config = await loadSandboxedConfig(await parseArguments(), policy, {
+        tools: { core: selected ? ['Shell'] : undefined },
+      });
+      const pm = createSessionPermissionManager(config);
+      pm.initialize();
+      vi.spyOn(config, 'getPermissionManager').mockReturnValue(pm);
+      const params = { command: 'date +%Y' };
+      const tool = new MockTool({
+        name: ToolNames.SHELL,
+        getDefaultPermission: MOCK_TOOL_GET_DEFAULT_PERMISSION,
+      });
+      const result = await evaluatePermissionFlow(
+        config,
+        tool.build(params),
+        ToolNames.SHELL,
+        params,
+      );
+      expect(result.finalPermission).toBe(selected ? 'ask' : 'deny');
+      expect(config.getCoreTools()).toContain(ToolNames.SHELL);
+      expect(config.permissionsAllowOnly).toContain(ToolNames.SHELL);
+      expect(config.getShellExecutionSandbox()).toMatchObject(policy);
+      expect(config.getDisableAllHooks()).toBe(true);
+    },
+  );
 
   it('keeps Monitor blocked when only Monitor is listed in tools.core', async () => {
     process.argv = ['node', 'script.js', '-p', 'test'];
@@ -7117,18 +7183,7 @@ describe('loadCliConfig with includeDirectories', () => {
       filesystem: 'workspace-write' as const,
       network: 'closed' as const,
     };
-    const config = await loadCliConfig(
-      {},
-      argv,
-      policy.workspace,
-      [],
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      false,
-      { shellExecutionSandbox: policy },
-    );
+    const config = await loadSandboxedConfig(argv, policy);
     expect(config.getShellExecutionSandbox()).toMatchObject({
       ...policy,
       maskedPaths: expect.any(Array),
@@ -7160,50 +7215,19 @@ describe('loadCliConfig with includeDirectories', () => {
     ];
     for (const [, overrides] of rejectedModes) {
       await expect(
-        loadCliConfig(
-          {},
-          { ...argv, ...overrides },
-          policy.workspace,
-          [],
-          undefined,
-          undefined,
-          undefined,
-          undefined,
-          false,
-          { shellExecutionSandbox: policy },
-        ),
+        loadSandboxedConfig({ ...argv, ...overrides }, policy),
       ).rejects.toThrow('does not yet support');
     }
-    const normal = await loadCliConfig(
-      {},
-      { ...argv, bare: false },
-      policy.workspace,
-      [],
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      false,
-      { shellExecutionSandbox: policy },
-    );
+    const normal = await loadSandboxedConfig({ ...argv, bare: false }, policy);
     expect(normal.getShellExecutionSandbox()).toMatchObject({
       ...policy,
       maskedPaths: expect.any(Array),
     });
     expect(normal.getBareMode()).toBe(false);
     const loadSandboxedIde = (overrides: Partial<CliArgs>) =>
-      loadCliConfig(
-        { ide: { enabled: true } },
-        { ...argv, bare: false, ...overrides },
-        policy.workspace,
-        [],
-        undefined,
-        undefined,
-        undefined,
-        undefined,
-        false,
-        { shellExecutionSandbox: policy },
-      );
+      loadSandboxedConfig({ ...argv, bare: false, ...overrides }, policy, {
+        ide: { enabled: true },
+      });
     const prevTTY = Object.getOwnPropertyDescriptor(process.stdin, 'isTTY');
     Object.defineProperty(process.stdin, 'isTTY', {
       value: true,
@@ -7221,20 +7245,9 @@ describe('loadCliConfig with includeDirectories', () => {
       else delete (process.stdin as { isTTY?: boolean }).isTTY;
     }
     vi.stubEnv('QWEN_AGENT_EXECUTION_BACKEND', 'docker');
-    await expect(
-      loadCliConfig(
-        {},
-        argv,
-        policy.workspace,
-        [],
-        undefined,
-        undefined,
-        undefined,
-        undefined,
-        false,
-        { shellExecutionSandbox: policy },
-      ),
-    ).rejects.toThrow('agent execution environments');
+    await expect(loadSandboxedConfig(argv, policy)).rejects.toThrow(
+      'agent execution environments',
+    );
   });
 
   it('should ignore coreTools overrides in bare mode', async () => {

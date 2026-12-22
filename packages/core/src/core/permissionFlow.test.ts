@@ -30,6 +30,7 @@ import {
   evaluatePermissionFlow,
   getEffectivePermissionForConfirmation,
   getToolApprovalMode,
+  recordSandboxShellSelection,
   needsConfirmation,
   isPlanModeBlocked,
   isAutoEditApproved,
@@ -637,6 +638,7 @@ describe('unattended shell permissions', () => {
       deny?: string[];
       mode?: ApprovalMode;
       hooks?: boolean;
+      sandbox?: boolean;
     } = {},
   ) {
     const { coreTools, ask, deny, mode, hooks } = options;
@@ -651,6 +653,17 @@ describe('unattended shell permissions', () => {
       permissions: { allow, ask, deny, allowOnly },
       disableAllHooks: !hooks,
     });
+    if (options.sandbox) {
+      vi.spyOn(config, 'getShellExecutionSandbox').mockReturnValue({
+        workspace: '/tmp',
+        installation: '/app',
+        state: '/state',
+        filesystem: 'read-only',
+        network: 'closed',
+      });
+      vi.spyOn(config, 'getCoreTools').mockReturnValue([ToolNames.SHELL]);
+      recordSandboxShellSelection(config, coreTools ?? []);
+    }
     const pm = createSessionPermissionManager(config);
     pm.initialize();
     vi.spyOn(config, 'getPermissionManager').mockReturnValue(pm);
@@ -667,6 +680,7 @@ describe('unattended shell permissions', () => {
       block?: boolean;
       portable?: boolean;
       interaction?: boolean;
+      sandbox?: boolean;
     },
   ) {
     const { allow, block, portable, interaction, ...rules } = options;
@@ -757,6 +771,69 @@ describe('unattended shell permissions', () => {
     expect(result.classify).toHaveBeenCalledOnce();
     expect(result.status).toBe('error');
     expect(result.execute).not.toHaveBeenCalled();
+  });
+
+  const compound = 'npm test && npm run build';
+  const mixedRules = ['Shell(npm test)', 'Shell(npm run *)'];
+
+  it.each([false, true])(
+    'reviews a compound call covered by active and suspended rules once (block=%s)',
+    async (block) => {
+      const result = await scheduleShell(compound, {
+        allow: mixedRules,
+        block,
+      });
+      expect(result.classify).toHaveBeenCalledOnce();
+      expect(result.classify.mock.calls[0][0].toolParams).toEqual({
+        command: compound,
+      });
+      expect(result.execute).toHaveBeenCalledTimes(block ? 0 : 1);
+      expect(result.status).toBe(block ? 'error' : 'success');
+    },
+  );
+
+  it('keeps the wildcard suspended after checking the full command', async () => {
+    const { config, pm } = session(mixedRules, restricted, {
+      mode: ApprovalMode.AUTO,
+    });
+    const result = await evaluatePermissionFlow(
+      config,
+      mockInvocation(),
+      ToolNames.SHELL,
+      { command: compound },
+    );
+    expect(result.finalPermission).toBe('ask');
+    expect(pm.getAllowRawStrings()).toEqual(['Shell(npm test)']);
+  });
+
+  it.each([
+    { allow: ['Shell(npm run *)'] },
+    { allow: ['Shell(npm test)'] },
+    { allow: mixedRules, ask: ['Shell(npm test)'] },
+    { allow: mixedRules, deny: ['Shell(npm run build)'] },
+  ])('keeps a compound call out of Auto review with %j', async (options) => {
+    const result = await scheduleShell(compound, options);
+    expect(result.classify).not.toHaveBeenCalled();
+    expect(result.execute).not.toHaveBeenCalled();
+    expect(result.status).toBe('error');
+  });
+
+  it.each([
+    { coreTools: ['Shell'], block: false, reviews: 1, runs: 1 },
+    { coreTools: ['Shell'], block: true, reviews: 1, runs: 0 },
+    { reviews: 0, runs: 0 },
+    { coreTools: ['Shell'], ask: ['Shell'], reviews: 0, runs: 0 },
+    { coreTools: ['Shell'], deny: ['Shell'], reviews: 0, runs: 0 },
+    { coreTools: ['Shell'], allow: ['Shell(npm test)'], reviews: 0, runs: 0 },
+  ])('keeps sandboxed Shell review scoped with %j', async (scenario) => {
+    const { reviews, runs, ...options } = scenario;
+    const result = await scheduleShell('date +%Y', {
+      ...options,
+      sandbox: true,
+    });
+    expect(result.classify).toHaveBeenCalledTimes(reviews);
+    expect(result.execute).toHaveBeenCalledTimes(runs);
+    expect(result.status).toBe(runs ? 'success' : 'error');
   });
 
   it.each([
