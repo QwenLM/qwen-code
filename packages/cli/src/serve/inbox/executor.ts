@@ -1194,6 +1194,8 @@ export function createInboxActionExecutor<TRuntime = unknown>(
     },
     async withTargetLock(workspaceId, sessionId, decisionId, run) {
       const key = makeTargetKey(workspaceId, sessionId);
+      // A concurrent duplicate for this decision is already running its
+      // callback under the target lock; report acquisition without rerunning it.
       if (inFlightTargets.has(key)) return activeDecisions.has(decisionId);
       inFlightTargets.add(key);
       activeDecisions.add(decisionId);
