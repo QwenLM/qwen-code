@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Assign a PR to one area owner, derived purely from the PR's changed file
+// Assign a PR to area owners, derived purely from the PR's changed file
 // paths.
 //
 // PR-side companion to assign-issue-owner.mjs. The script never reads PR
@@ -7,21 +7,17 @@
 // assigned. The diff's file paths are matched against the optional `paths`
 // list of each area in .github/issue-owners.json; the longest matching
 // prefix wins, so a module-level entry overrides the coarser fallback area
-// that contains it. The assignee is the area's least loaded eligible
-// owner, rotated by PR number on ties — the same load metric and rotation as
-// issue assignment. Push access is re-verified against the live collaborator
-// API before the write, coverage is re-checked against the live PR
+// that contains it. Shared pools sample one assignee from eligible owners
+// with weight 1 / (open issues + 1), so lower loads are more likely without
+// monopolizing assignments. Push access is re-verified against the live
+// collaborator API before the write, coverage is re-checked against the live PR
 // immediately before it, and the run no-ops once any mapped owner is already
 // an assignee or has reviewed, so repeated pushes never stack assignments.
 import { appendFileSync, readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 
-import {
-  loadPolicy,
-  openIssueCount,
-  pickOwner,
-} from './assign-issue-owner.mjs';
+import { loadPolicy, openIssueCount } from './assign-issue-owner.mjs';
 
 const OWNERS_FILE = '.github/issue-owners.json';
 const WRITE_PERMISSIONS = new Set(['admin', 'maintain', 'write']);
@@ -66,8 +62,9 @@ export function matchedAreasByPath(policy, files) {
   for (const area of policy.areas) {
     let length = 0;
     for (const prefix of area.paths ?? []) {
-      if (files.some((file) => file.path.startsWith(prefix))) {
-        length = Math.max(length, prefix.length);
+      const literal = prefix.endsWith('*') ? prefix.slice(0, -1) : prefix;
+      if (files.some((file) => file.path.startsWith(literal))) {
+        length = Math.max(length, literal.length);
       }
     }
     if (length > 0) ranked.push({ area, length });
@@ -80,13 +77,24 @@ export function matchAreaByPath(policy, files) {
   return matchedAreasByPath(policy, files)[0] ?? null;
 }
 
+export function pickPrOwner(owners, loadByOwner, randomValue) {
+  const weights = owners.map((owner) => 1 / (loadByOwner.get(owner) + 1));
+  const totalWeight = weights.reduce((sum, weight) => sum + weight, 0);
+  let remaining = randomValue * totalWeight;
+  for (let index = 0; index < owners.length; index += 1) {
+    remaining -= weights[index];
+    if (remaining < 0) return owners[index];
+  }
+  return owners.at(-1);
+}
+
 // An assignee or a non-dismissed review by any mapped owner means this
 // routing already happened; never stack a second assignment. A dismissed
 // review is a removed review, so it must not count as coverage.
 export function alreadyCovered(policy, pr) {
   const pool = new Set(
     policy.areas
-      .flatMap((area) => area.owners)
+      .flatMap((area) => [...area.owners, ...(area.backups ?? [])])
       .map((login) => login.toLowerCase()),
   );
   const involved = [
@@ -119,11 +127,11 @@ function canWrite(repository, login) {
 }
 
 // Same warn-and-continue tolerance as canWrite(): the load fan-out is one
-// `gh issue list` per eligible owner (up to 15 for the core pool), and one
+// `gh issue list` per eligible owner, and one
 // transient failure — secondary rate limit, 5xx, issues disabled — must not
 // fail the run on the contributor's PR. Retry once, then degrade to a zero
-// load so the rotation still lands an owner; the load metric is a tie-break
-// heuristic, not a gate on assigning.
+// load so the weighted draw still lands an owner; the load metric biases
+// the probabilities rather than gating assignment.
 function ownerLoad(repository, login) {
   let lastError;
   for (let attempt = 0; attempt < 2; attempt += 1) {
@@ -136,7 +144,7 @@ function ownerLoad(repository, login) {
   console.warn(
     `::warning::Cannot read open-issue load for @${login}: ${lastError.message}`,
   );
-  return 0;
+  return undefined;
 }
 
 // `gh pr view --json files` caps at 100 entries, so the REST files endpoint
@@ -158,6 +166,34 @@ export function changedFiles(repository, prNumber) {
     .map((line) => ({
       path: Buffer.from(line, 'base64').toString('utf8'),
     }));
+}
+
+function selectAssignees(repository, area, eligible) {
+  if (area.assignAll || eligible.length === 1) {
+    const backup = area.backups?.includes(eligible[0]);
+    return {
+      assignees: eligible,
+      selectionSummary: backup
+        ? 'Selection: backup'
+        : 'Selection: module owners',
+    };
+  }
+  const unavailableLoads = [];
+  const loadByOwner = new Map(
+    eligible.map((owner) => {
+      const load = ownerLoad(repository, owner);
+      if (load === undefined) unavailableLoads.push(owner);
+      return [owner, load ?? 0];
+    }),
+  );
+  const draw = Math.random();
+  const assignee = pickPrOwner(eligible, loadByOwner, draw);
+  const selectionSummary = `Selection: draw ${draw}; loads ${eligible.map((owner) => `${owner}:${loadByOwner.get(owner)}`).join(' ')}; unavailable: ${unavailableLoads.join(', ') || 'none'}`;
+  return {
+    assignees: [assignee],
+    selectionSummary,
+    load: loadByOwner.get(assignee),
+  };
 }
 
 function main() {
@@ -206,13 +242,16 @@ function main() {
   // The null guard mirrors skipPrReason's: a deleted account exports as
   // `"author": null` and can exclude no one.
   const authorLogin = (pr.author?.login ?? '').toLowerCase();
+  const isEligible = (owner) =>
+    owner.toLowerCase() !== authorLogin && canWrite(repository, owner);
   let area;
   let eligible;
   for (area of matched) {
-    eligible = area.owners.filter(
-      (owner) =>
-        owner.toLowerCase() !== authorLogin && canWrite(repository, owner),
-    );
+    eligible = area.owners.filter(isEligible);
+    if (!eligible.length) {
+      const backup = area.backups?.find(isEligible);
+      if (backup) eligible.push(backup);
+    }
     if (eligible.length > 0) break;
   }
   if (!eligible || eligible.length === 0) {
@@ -228,15 +267,19 @@ function main() {
     ]);
   }
 
-  const loadByOwner = new Map(
-    eligible.map((owner) => [owner, ownerLoad(repository, owner)]),
+  const { assignees, selectionSummary, load } = selectAssignees(
+    repository,
+    area,
+    eligible,
   );
-  const assignee = pickOwner(eligible, loadByOwner, prNumber);
+  const names = assignees.map((owner) => '@' + owner).join(', ');
+  const description = load === undefined ? names : `${names} (${load} open)`;
 
   if (dryRun) {
     record([
       `Area: ${area.name}`,
-      `Assignment: dry-run — would assign @${assignee} (${loadByOwner.get(assignee)} open)`,
+      `Assignment: dry-run — would assign ${description}`,
+      selectionSummary,
     ]);
     return;
   }
@@ -286,8 +329,7 @@ function main() {
       '-X',
       'POST',
       `repos/${repository}/issues/${prNumber}/assignees`,
-      '-f',
-      `assignees[]=${assignee}`,
+      ...assignees.flatMap((login) => ['-f', `assignees[]=${login}`]),
       '--jq',
       '.assignees[].login',
     ]).split('\n');
@@ -313,23 +355,26 @@ function main() {
     }
     throw error;
   }
-  if (
-    !assignedLogins.some(
-      (login) => login.toLowerCase() === assignee.toLowerCase(),
-    )
-  ) {
+  const accepted = new Set(assignedLogins.map((login) => login.toLowerCase()));
+  const missing = assignees.filter(
+    (login) => !accepted.has(login.toLowerCase()),
+  );
+  if (missing.length) {
+    const rejected = missing.map((login) => '@' + login).join(', ');
     console.warn(
-      `::warning::GitHub did not add @${assignee} as an assignee; check their access and ${OWNERS_FILE}.`,
+      `::warning::GitHub did not add ${rejected} as an assignee; check their access and ${OWNERS_FILE}.`,
     );
     record([
       `Area: ${area.name}`,
-      `Assignment: skipped — GitHub did not accept @${assignee} as an assignee`,
+      `Assignment: ${missing.length === assignees.length ? 'skipped' : 'partial'} — GitHub did not accept ${rejected} as an assignee`,
+      selectionSummary,
     ]);
     return;
   }
   record([
     `Area: ${area.name}`,
-    `Assignment: assigned @${assignee} (${loadByOwner.get(assignee)} open)`,
+    `Assignment: assigned ${description}`,
+    selectionSummary,
   ]);
 }
 

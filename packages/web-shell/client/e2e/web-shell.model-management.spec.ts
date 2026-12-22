@@ -1,10 +1,11 @@
 import { mkdir } from 'node:fs/promises';
 import { resolve } from 'node:path';
-import { expect, test, type Page, type TestInfo } from '@playwright/test';
+import { expect, test, type Page, type TestInfo } from './utils/test';
 import {
   createWebShellDaemonScenario,
   installMockDaemon,
 } from './utils/mockDaemon';
+import { chooseModelAction, openModelActions } from './utils/modelSettings';
 import {
   completeReplay,
   fillComposer,
@@ -15,8 +16,11 @@ async function openHarness(
   page: Page,
   testInfo: TestInfo,
   policy: { allowAdd?: boolean; allowDelete?: boolean } = {},
+  supportedCommands?: Record<string, unknown>,
+  extraModels = 0,
 ) {
   const scenario = createWebShellDaemonScenario();
+  if (supportedCommands) scenario.supportedCommands = supportedCommands;
   scenario.providers.providers.push({
     kind: 'model_provider',
     status: 'ok',
@@ -31,6 +35,13 @@ async function openHarness(
         isCurrent: false,
         isRuntime: false,
       },
+      ...Array.from({ length: extraModels }, (_, i) => ({
+        modelId: `catalog-${i}`,
+        baseModelId: `catalog-${i}`,
+        name: `Catalog model ${i}`,
+        isCurrent: false,
+        isRuntime: false,
+      })),
     ],
   });
   const daemon = await installMockDaemon(page, scenario, {
@@ -104,6 +115,34 @@ async function evidence(page: Page, name: string) {
     });
   }
 }
+test('long model lists keep headers and row actions accessible while filtering', async ({
+  page,
+}, testInfo) => {
+  await openHarness(page, testInfo, {}, undefined, 24);
+  await openModels(page);
+  const section = page.getByTestId('model-management');
+  const table = section.getByRole('table');
+  const header = table.getByRole('columnheader').first();
+  const top = await header.evaluate((node) => node.getBoundingClientRect().top);
+  await table.evaluate((node) => {
+    node.scrollTop = node.scrollHeight;
+  });
+  expect(await table.evaluate((node) => node.scrollTop)).toBeGreaterThan(0);
+  expect(
+    await header.evaluate((node) => node.getBoundingClientRect().top),
+  ).toBeCloseTo(top);
+  await expect(await openModelActions(page, 'Catalog model 23')).toHaveCount(2);
+  await page.keyboard.press('Escape');
+  await section.getByRole('searchbox').fill('Catalog model');
+  await expect(table.getByRole('rowheader')).toHaveCount(24);
+  await expect.poll(() => table.evaluate((node) => node.scrollTop)).toBe(0);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(header).toBeHidden();
+  expect(
+    await table.evaluate((node) => node.scrollWidth <= node.clientWidth),
+  ).toBe(true);
+});
+
 test('default host retains add and delete controls @smoke', async ({
   page,
 }, testInfo) => {
@@ -113,11 +152,11 @@ test('default host retains add and delete controls @smoke', async ({
     page.getByRole('button', { name: '+ Add Model', exact: true }),
   ).toBeVisible();
   await expect(
-    page.getByRole('button', {
-      name: 'Delete Managed Test Model',
-      exact: true,
+    (await openModelActions(page, 'Managed Test Model')).filter({
+      hasText: 'Delete',
     }),
   ).toBeVisible();
+  await page.keyboard.press('Escape');
   await evidence(page, 'default-model-controls');
 });
 for (const allowAdd of [true, false]) {
@@ -134,14 +173,19 @@ for (const allowAdd of [true, false]) {
         page.getByRole('button', { name: '+ Add Model', exact: true }),
       ).toHaveCount(allowAdd ? 1 : 0);
       await expect(
-        page.getByRole('button', {
-          name: 'Delete Managed Test Model',
-          exact: true,
+        (await openModelActions(page, 'Managed Test Model')).filter({
+          hasText: 'Delete',
         }),
       ).toHaveCount(allowDelete ? 1 : 0);
+      await page.keyboard.press('Escape');
+      await chooseModelAction(
+        page,
+        'Managed Test Model',
+        'Provider configuration',
+      );
       await expect(
         page.getByRole('button', {
-          name: 'Edit context window Managed Test Model',
+          name: 'Provider window limit Managed Test Model',
           exact: true,
         }),
       ).toBeVisible();
@@ -192,6 +236,66 @@ for (const allowAdd of [true, false]) {
     }
   });
 }
+test('config provisioning writes respect allowAdd=false @smoke', async ({
+  page,
+}, testInfo) => {
+  const daemon = await openHarness(
+    page,
+    testInfo,
+    { allowAdd: false },
+    {
+      availableCommands: [
+        {
+          name: 'auth',
+          description: 'Connect an LLM provider',
+          source: 'builtin-command',
+          altNames: ['connect', 'login'],
+        },
+        {
+          name: 'config',
+          description: 'Get or set any setting by dot-path key',
+          source: 'builtin-command',
+        },
+      ],
+    },
+  );
+  await fillComposer(page, '/');
+  const menu = page.locator('[data-web-shell-slash-menu]');
+  await expect(menu).toBeVisible();
+  await expect(menu.getByText('/config', { exact: true })).toHaveCount(1);
+  await expect(menu.getByText('/auth', { exact: true })).toHaveCount(0);
+
+  for (const blocked of [
+    '/config model.name=unlisted-model',
+    '/config model.baseUrl=http://127.0.0.1:18345/injected/v1',
+    '/config security.auth.baseUrl=http://127.0.0.1:18345/injected/v1',
+    '/config security.auth.useExternal',
+  ]) {
+    await submitLocalCommand(page, blocked);
+    await expect(
+      page.getByText('Adding models is disabled by the host.').first(),
+    ).toBeVisible();
+  }
+  // Positive controls: read-only /config reaches the daemon immediately and an
+  // unrelated /config write is accepted into the queue, while none of the
+  // refused provisioning commands were dispatched.
+  await submitLocalCommand(page, '/config model.name');
+  await expect
+    .poll(() =>
+      daemon
+        .promptRequests()
+        .some(({ body }) =>
+          JSON.stringify(body).includes('/config model.name'),
+        ),
+    )
+    .toBe(true);
+  expect(daemon.promptRequests()).toHaveLength(1);
+  expect(JSON.stringify(daemon.promptRequests()[0]?.body)).not.toContain(
+    'unlisted-model',
+  );
+  await submitLocalCommand(page, '/config general.vimMode=true');
+  await expect(page.getByText('/config general.vimMode=true')).toBeVisible();
+});
 test('closing add permission dismisses an open provider dialog @smoke', async ({
   page,
 }, testInfo) => {
@@ -230,12 +334,8 @@ test('closing deletion permission clears pending confirmation @smoke', async ({
 }, testInfo) => {
   await openHarness(page, testInfo);
   await openModels(page);
-  await page
-    .getByRole('button', { name: 'Delete Managed Test Model', exact: true })
-    .click();
-  const confirm = page.getByRole('button', {
-    name: /Confirm.*Managed Test Model/,
-  });
+  await chooseModelAction(page, 'Managed Test Model', 'Delete');
+  const confirm = page.getByRole('alertdialog');
   await expect(confirm).toBeVisible();
   await page.evaluate(() =>
     window.dispatchEvent(
@@ -253,9 +353,8 @@ test('closing deletion permission clears pending confirmation @smoke', async ({
     ),
   );
   await expect(
-    page.getByRole('button', {
-      name: 'Delete Managed Test Model',
-      exact: true,
+    (await openModelActions(page, 'Managed Test Model')).filter({
+      hasText: 'Delete',
     }),
   ).toBeVisible();
   await expect(confirm).toHaveCount(0);

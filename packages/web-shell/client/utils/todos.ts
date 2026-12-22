@@ -5,6 +5,7 @@ import type {
   TodoItem,
 } from '../adapters/types.js';
 import { isSubAgentToolCall } from '../adapters/toolClassification.js';
+import type { MessageProjectionDelta } from './modelSwitchMessages.js';
 
 /**
  * The todo tool is registered as `todo_write` on the wire, but older paths and
@@ -39,7 +40,9 @@ export function parseTodoItemsFromEntries(
     if (!content) return [];
     const meta = getRecord(item?.['_meta']);
     const qwenTodo = getRecord(meta?.['qwenTodo']);
-    const blockedBy = getStringArray(qwenTodo, 'blockedBy');
+    const blockedBy =
+      getStringArray(qwenTodo, 'blockedBy') ??
+      getStringArray(item, 'blockedBy');
     return [
       {
         id:
@@ -170,6 +173,36 @@ export function getFloatingTodos(
   messages: readonly Message[],
 ): FloatingTodosState {
   return getLatestTodos(messages);
+}
+
+/**
+ * The durable Managed session view only shows a Todo snapshot after its tool
+ * call has completed successfully. A pending or failed call can still carry
+ * the model's full input, but it must not replace the last committed list.
+ * Keep the empty array as a real snapshot so a successful clear can remove
+ * the panel while an absent snapshot remains distinguishable during loading.
+ */
+export function getLatestSuccessfulTodos(
+  messages: readonly Message[],
+): TodoItem[] | undefined {
+  let latest: TodoItem[] | undefined;
+  for (const message of messages) {
+    if (message.role !== 'tool_group') continue;
+    for (const tool of message.tools) {
+      if (
+        !isTodoWriteToolName(tool.toolName) ||
+        tool.status !== 'completed' ||
+        tool.wasCancelled === true
+      )
+        continue;
+      const outputTodos = getTodoArray(getRecord(tool.rawOutput));
+      const todos = outputTodos
+        ? parseTodoItemsFromEntries(outputTodos)
+        : undefined;
+      if (todos !== undefined) latest = todos;
+    }
+  }
+  return latest;
 }
 
 export function getSessionWorkflowTodos(
@@ -447,6 +480,86 @@ export function todoDetailSignature(messages: readonly Message[]): string {
     }
   }
   return parts.join('\n');
+}
+
+export interface TodoProjectionCache {
+  readonly messages: readonly Message[];
+  readonly timelineSignature: string;
+  readonly timeline: Map<string, TodoSnapshotDiff>;
+  readonly detailSignature: string;
+  readonly details: Map<string, TodoDetail>;
+}
+
+export function isTodoRelevantMessage(message: Message): boolean {
+  return message.role === 'plan' || message.role === 'tool_group';
+}
+
+function canReuseTodoProjection(
+  previousMessages: readonly Message[],
+  messages: readonly Message[],
+  delta: MessageProjectionDelta | undefined,
+): boolean {
+  if (!delta || delta.previous !== previousMessages) return false;
+  if (delta.kind === 'replace-one') {
+    const { index } = delta;
+    if (
+      index < 0 ||
+      index >= previousMessages.length ||
+      messages.length !== previousMessages.length
+    ) {
+      return false;
+    }
+    return (
+      !isTodoRelevantMessage(previousMessages[index]!) &&
+      !isTodoRelevantMessage(messages[index]!)
+    );
+  }
+  if (
+    delta.appendedStartIndex !== previousMessages.length ||
+    messages.length < delta.appendedStartIndex
+  ) {
+    return false;
+  }
+  for (let i = delta.appendedStartIndex; i < messages.length; i += 1) {
+    if (isTodoRelevantMessage(messages[i]!)) return false;
+  }
+  return true;
+}
+
+export function resolveTodoProjection(
+  previous: TodoProjectionCache | null,
+  messages: readonly Message[],
+  delta?: MessageProjectionDelta,
+): TodoProjectionCache {
+  if (previous !== null && previous.messages === messages) {
+    return previous;
+  }
+  if (
+    previous !== null &&
+    canReuseTodoProjection(previous.messages, messages, delta)
+  ) {
+    return {
+      ...previous,
+      messages,
+    };
+  }
+  const timelineSignature = todoTimelineSignature(messages);
+  const timeline =
+    previous !== null && previous.timelineSignature === timelineSignature
+      ? previous.timeline
+      : computeTodoTimeline(messages);
+  const detailSignature = todoDetailSignature(messages);
+  const details =
+    previous !== null && previous.detailSignature === detailSignature
+      ? previous.details
+      : computeTodoDetails(messages);
+  return {
+    messages,
+    timelineSignature,
+    timeline,
+    detailSignature,
+    details,
+  };
 }
 
 export interface TodoWindow {

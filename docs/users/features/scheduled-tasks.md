@@ -10,6 +10,28 @@ Messaging channels use a separate persistent scheduler so results can be pushed 
 
 > **Tip:** Scheduled tasks are enabled by default. To disable them, set `experimental.cron: false` in your [settings](../configuration/settings.md), or set `QWEN_CODE_DISABLE_CRON=1` in your environment.
 
+## Workspace in Web Shell
+
+The **Scheduled Tasks** page shows each task's workspace on its card. When creating or editing a task, the **Workspace** field shows where it runs. With a single workspace, this field is read-only; if an embedded Web Shell has a workspace fixed by its host, it also displays **Fixed by host**. Hover over the workspace label to see its full path.
+
+With multiple workspaces, choose a workspace when creating a task. An existing task stays in its original workspace. Workspace labels require workspace information from the daemon or host; a missing label does not mean the task runs without a workspace.
+
+## Deliver Web Shell task results to a Channel
+
+In `qwen serve`, open **Scheduled Tasks** and create or edit a task in its workspace. Choose a persistent run destination (a dedicated session, or the current session when available). Use **Add delivery channel** to configure up to 16 Channel instances in the workspace, with one destination per instance. Daemons with single-destination support show the **Delivery Channel** selector instead.
+
+Selecting a Channel that has a configured destination automatically uses it. For example, to send a report to two Feishu groups, configure each group's webhook as a named Channel and add both names to the task. The webhook URL belongs in the Channel settings. If an existing task's saved destination differs, the form offers **Use configured destination** to replace it. [Feishu webhooks](./channels/feishu-webhook.md) · [DingTalk webhooks](./channels/dingtalk-webhook.md)
+
+For other Channels, pick a recent contact or enter a destination type and ID. Check the Channel name, type, and raw ID before selecting a contact. If an ID has leading or trailing whitespace, the form shows the original value and offers **Remove surrounding whitespace**. The configured Channel must support sending to that destination.
+
+Delivery is off by default. A successful scheduled run sends the same final reply to each saved destination. If delivery to one destination fails, Qwen Code still attempts the others. The task's result reflects the agent run. The task card lists the saved destinations.
+
+To turn off delivery, remove all destinations. In the single-destination selector, choose **Delivery off**. Editing other fields preserves saved destinations, including destinations no longer found in recent contacts. Loading failures or missing Channels also preserve them. Changing the workspace while creating a task resets the draft destinations. An existing task belongs to its original workspace.
+
+If delivery support becomes unavailable after you make changes, choose **Discard delivery changes** to restore the original destinations and keep editing the task's other fields. On a new task, this clears the draft destinations.
+
+Delivery requires a persistent session. Before saving a task that creates a fresh session for each run (`per_run`), turn delivery off. On a daemon version with single-destination support, tasks saved with multiple destinations still run, with delivery paused until you upgrade again. Upgrade before editing or clearing those destinations. Delivery is best effort and has no durable retries or failure alerts.
+
 ## Schedule a recurring prompt with /loop
 
 The `/loop` [bundled skill](skills.md) is the quickest way to schedule a recurring prompt. Pass an optional interval and a prompt, and Qwen Code sets up a cron job that fires in the background while the session stays open.

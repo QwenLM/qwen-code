@@ -33,6 +33,12 @@ import {
   DwsEventProcessError,
   type DwsEventSubscription,
 } from './dws-event-stream.js';
+import {
+  DWS_EVENT_RESTART_DELAY_MS,
+  DWS_EVENT_RESTART_MAX_DELAY_MS,
+  DWS_MAX_IM_DELIVERY_CONTENT_CHARS,
+  DWS_MAX_SELF_SENDER_IDS,
+} from './dws-protocol.js';
 
 const MAX_DOCUMENT_CONTEXT_CHARS = 12_000;
 const MAX_TODO_CONTEXT_CHARS = 12_000;
@@ -50,9 +56,9 @@ const MAX_INBOUND_ATTEMPTS = 5;
 const MAX_IM_TARGETS = 1_000;
 const MAX_TODO_STATES = 1_000;
 const MAX_TODO_FINGERPRINT_DEPTH = 100;
-const MAX_SELF_SENDER_IDS = 20;
-const EVENT_RESTART_DELAY_MS = 2_000;
-const EVENT_RESTART_MAX_DELAY_MS = 5 * 60_000;
+const MAX_SELF_SENDER_IDS = DWS_MAX_SELF_SENDER_IDS;
+const EVENT_RESTART_DELAY_MS = DWS_EVENT_RESTART_DELAY_MS;
+const EVENT_RESTART_MAX_DELAY_MS = DWS_EVENT_RESTART_MAX_DELAY_MS;
 const NO_REPLY_SENTINEL = '[NO_REPLY]';
 const NO_REPLY_SENTINEL_PATTERN = /^\[NO_REPLY\][.!]?$/i;
 export const DEFAULT_START_REACTION = '🤔';
@@ -66,12 +72,14 @@ const IM_DELIVERY_RETRY_MAX_MS = 5 * 60_000;
 const IM_DELIVERY_MAX_ATTEMPTS = 16;
 const IM_DELIVERY_MAX_LOCAL_DEFERRALS = 32;
 const MAX_PENDING_IM_DELIVERIES = 100;
-const MAX_IM_DELIVERY_CONTENT_CHARS = 12_000;
+const MAX_IM_DELIVERY_CONTENT_CHARS = DWS_MAX_IM_DELIVERY_CONTENT_CHARS;
 const IM_DELIVERY_TRUNCATION_NOTICE =
   '\n\n[Response truncated for DWS delivery.]';
 
 interface DwsConfig extends ChannelConfig {
   profile?: unknown;
+  quotePrivateReply?: unknown;
+  quoteGroupReply?: unknown;
   startReaction?: unknown;
   endReaction?: unknown;
   watchTodos?: unknown;
@@ -122,6 +130,7 @@ interface PersistedImDelivery {
   idempotencyKey: string;
   directTarget?: Extract<DwsImTarget, { kind: 'direct' }>;
   isGroup?: boolean;
+  quoteReply?: boolean;
   attempts: number;
   localDeferrals?: number;
   nextRetryAt: number;
@@ -413,6 +422,8 @@ function isPersistedImDelivery(value: unknown): value is PersistedImDelivery {
         typeof delivery.directTarget.openDingTalkId === 'string' &&
         Boolean(delivery.directTarget.openDingTalkId))) &&
     (delivery.isGroup === undefined || typeof delivery.isGroup === 'boolean') &&
+    (delivery.quoteReply === undefined ||
+      typeof delivery.quoteReply === 'boolean') &&
     Number.isSafeInteger(delivery.attempts) &&
     delivery.attempts >= 0 &&
     (delivery.localDeferrals === undefined ||
@@ -609,6 +620,8 @@ export class DwsChannel extends PollingChannelBase<DwsCursor> {
   private readonly startReactionName: string;
   private readonly endReactionName?: string;
   private readonly watchTodos: boolean;
+  private readonly quotePrivateReply: boolean;
+  private readonly quoteGroupReply: boolean;
   private readonly inboundReactionTargets = new Map<
     string,
     { conversationId: string; messageId: string }
@@ -655,6 +668,14 @@ export class DwsChannel extends PollingChannelBase<DwsCursor> {
       DEFAULT_START_REACTION;
     const endReactionName = configuredString(config.endReaction, 'endReaction');
     const watchTodos = configuredBoolean(config.watchTodos, 'watchTodos');
+    const quotePrivateReply = configuredBoolean(
+      config.quotePrivateReply,
+      'quotePrivateReply',
+    );
+    const quoteGroupReply = configuredBoolean(
+      config.quoteGroupReply,
+      'quoteGroupReply',
+    );
     if (profile?.includes(',')) {
       throw new Error(
         'DWS channel profile must select exactly one login profile.',
@@ -712,6 +733,8 @@ export class DwsChannel extends PollingChannelBase<DwsCursor> {
     this.startReactionName = startReactionName;
     this.endReactionName = endReactionName;
     this.watchTodos = watchTodos;
+    this.quotePrivateReply = quotePrivateReply;
+    this.quoteGroupReply = quoteGroupReply;
   }
 
   protected createInitialCursor(): DwsCursor {
@@ -1251,8 +1274,11 @@ export class DwsChannel extends PollingChannelBase<DwsCursor> {
       `${this.name}\0${chatId}\0${messageId}\0${text}`,
     );
     const target = this.findImTarget(chatId);
+    // Collected turns outlive their source message's kind entry; the active
+    // prompt still carries the originating conversation kind.
     const isGroup =
       this.imResponseKinds.get(`${chatId}\0${messageId}`) ??
+      this.getResponseIsGroup(sessionId) ??
       target?.kind !== 'direct';
     const delivery: PersistedImDelivery = {
       conversationId: chatId,
@@ -1260,8 +1286,11 @@ export class DwsChannel extends PollingChannelBase<DwsCursor> {
       senderId,
       content: boundedImDeliveryContent(this.formatAttributedText(text, label)),
       idempotencyKey,
-      ...(target?.kind === 'direct' ? { directTarget: target } : {}),
+      ...(!isGroup
+        ? { directTarget: { kind: 'direct', openDingTalkId: senderId } }
+        : {}),
       isGroup,
+      quoteReply: isGroup ? this.quoteGroupReply : this.quotePrivateReply,
       attempts: 0,
       nextRetryAt: 0,
     };
@@ -1343,17 +1372,23 @@ export class DwsChannel extends PollingChannelBase<DwsCursor> {
     this.activeImDeliveries.add(delivery.idempotencyKey);
     try {
       try {
-        if (delivery.directTarget) {
-          await this.client.sendImMessage(
-            delivery.directTarget,
-            delivery.content,
-            delivery.idempotencyKey,
-          );
-        } else {
+        // Older queued replies must retain their original transport on retry.
+        const quoteReply =
+          delivery.quoteReply ?? delivery.directTarget === undefined;
+        if (quoteReply) {
           await this.client.replyToImMessage(
             delivery.conversationId,
             delivery.messageId,
             delivery.senderId,
+            delivery.content,
+            delivery.idempotencyKey,
+          );
+        } else {
+          await this.client.sendImMessage(
+            delivery.directTarget ?? {
+              kind: 'group',
+              conversationId: delivery.conversationId,
+            },
             delivery.content,
             delivery.idempotencyKey,
           );

@@ -4,57 +4,60 @@ import * as os from 'node:os';
 import { resolveEnvVars, parseChannelConfig } from './config-utils.js';
 
 // Mock the channel-registry so we don't pull in real plugins
-vi.mock('./channel-registry.js', () => ({
-  getPlugin: async (type: string) => {
-    const plugins: Record<
-      string,
-      {
-        channelType: string;
-        requiredConfigFields?: string[];
-        envResolvableConfigFields?: string[];
-        defaultSessionScope?: string;
-        supportsOutputMode?: boolean;
-      }
-    > = {
-      telegram: { channelType: 'telegram', requiredConfigFields: ['token'] },
-      dingtalk: {
-        channelType: 'dingtalk',
-        requiredConfigFields: ['clientId', 'clientSecret'],
-        supportsOutputMode: true,
-      },
-      wecom: {
-        channelType: 'wecom',
-        requiredConfigFields: ['botId', 'secret'],
-        envResolvableConfigFields: ['wsUrl'],
-      },
-      numeric: {
-        channelType: 'numeric',
-        requiredConfigFields: ['port'],
-      },
-      overlap: {
-        channelType: 'overlap',
-        requiredConfigFields: ['endpoint'],
-        envResolvableConfigFields: ['endpoint'],
-      },
-      bare: { channelType: 'bare' }, // no requiredConfigFields
-      github: {
-        channelType: 'github',
-        requiredConfigFields: ['token'],
-        defaultSessionScope: 'chat_thread',
-      },
-    };
-    return plugins[type];
-  },
-  supportedTypes: async () => [
-    'telegram',
-    'dingtalk',
-    'wecom',
-    'numeric',
-    'overlap',
-    'bare',
-    'github',
-  ],
-}));
+vi.mock(
+  '@qwen-code/serve/support/commands/channel/channel-registry.js',
+  () => ({
+    getPlugin: async (type: string) => {
+      const plugins: Record<
+        string,
+        {
+          channelType: string;
+          requiredConfigFields?: string[];
+          envResolvableConfigFields?: string[];
+          defaultSessionScope?: string;
+          supportsOutputMode?: boolean;
+        }
+      > = {
+        telegram: { channelType: 'telegram', requiredConfigFields: ['token'] },
+        dingtalk: {
+          channelType: 'dingtalk',
+          requiredConfigFields: ['clientId', 'clientSecret'],
+          supportsOutputMode: true,
+        },
+        wecom: {
+          channelType: 'wecom',
+          requiredConfigFields: ['botId', 'secret'],
+          envResolvableConfigFields: ['wsUrl'],
+        },
+        numeric: {
+          channelType: 'numeric',
+          requiredConfigFields: ['port'],
+        },
+        overlap: {
+          channelType: 'overlap',
+          requiredConfigFields: ['endpoint'],
+          envResolvableConfigFields: ['endpoint'],
+        },
+        bare: { channelType: 'bare' }, // no requiredConfigFields
+        github: {
+          channelType: 'github',
+          requiredConfigFields: ['token'],
+          defaultSessionScope: 'chat_thread',
+        },
+      };
+      return plugins[type];
+    },
+    supportedTypes: async () => [
+      'telegram',
+      'dingtalk',
+      'wecom',
+      'numeric',
+      'overlap',
+      'bare',
+      'github',
+    ],
+  }),
+);
 
 describe('resolveEnvVars', () => {
   const ENV_KEY = 'TEST_RESOLVE_VAR_123';
@@ -570,6 +573,53 @@ describe('parseChannelConfig', () => {
       sessionScope: 'user',
     });
     expect(result.sessionScope).toBe('user');
+  });
+
+  it('resolves an unconfigured scope to user when multiSession is enabled', async () => {
+    // github's defaultSessionScope is 'chat_thread'; multiSession requires
+    // per-sender sessions, so the exemption must win before the compatibility
+    // check (otherwise this config throws).
+    const result = await parseChannelConfig('bot', {
+      type: 'github',
+      token: 'ghp_test',
+      multiSession: true,
+    });
+    expect(result.multiSession).toBe(true);
+    expect(result.sessionScope).toBe('user');
+  });
+
+  it('validates purgeLegacySessions like the other optional booleans', async () => {
+    const result = await parseChannelConfig('bot', {
+      type: 'github',
+      token: 'ghp_test',
+      purgeLegacySessions: true,
+    });
+    expect(result['purgeLegacySessions']).toBe(true);
+    // A stringified "true" must not silently leave the QQ purge off.
+    await expect(
+      parseChannelConfig('bot', {
+        type: 'github',
+        token: 'ghp_test',
+        purgeLegacySessions: 'true',
+      }),
+    ).rejects.toThrow(/purgeLegacySessions.*must be a boolean/);
+  });
+
+  it('validates forwardBotMessages like the other optional booleans', async () => {
+    const result = await parseChannelConfig('bot', {
+      type: 'github',
+      token: 'ghp_test',
+      forwardBotMessages: true,
+    });
+    expect(result['forwardBotMessages']).toBe(true);
+    // A stringified "true" must not silently leave bot forwarding off.
+    await expect(
+      parseChannelConfig('bot', {
+        type: 'github',
+        token: 'ghp_test',
+        forwardBotMessages: 'true',
+      }),
+    ).rejects.toThrow(/forwardBotMessages.*must be a boolean/);
   });
 
   it('parses owner-scoped named sessions only for user scope', async () => {

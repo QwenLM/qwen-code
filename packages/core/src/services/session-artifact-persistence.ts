@@ -7,6 +7,8 @@
 import { createHash } from 'node:crypto';
 import { isTranscriptArtifactRecord } from '../utils/transcript-records.js';
 
+export { selectActiveSideArtifactRecordUuids } from '../utils/transcript-records.js';
+
 export const SESSION_ARTIFACT_PERSISTENCE_VERSION = 2 as const;
 const CONTENT_ID_PATTERN = /^[0-9a-f]{64}-[0-9a-f]{16}$/;
 export const WORKSPACE_CONTENT_SHA256_METADATA_KEY = 'qwen.workspace.sha256';
@@ -14,7 +16,16 @@ export const WORKSPACE_CONTENT_MTIME_MS_METADATA_KEY = 'qwen.workspace.mtimeMs';
 export const WORKSPACE_CONTENT_SIZE_BYTES_METADATA_KEY =
   'qwen.workspace.sizeBytes';
 export const PUBLISHED_CONTENT_SHA256_METADATA_KEY = 'qwen.published.sha256';
-const MAX_PERSISTED_ARTIFACTS = 500;
+export const PUBLISHED_SOURCE_WORKSPACE_PATH_METADATA_KEY =
+  'qwen.published.sourceWorkspacePath';
+export const PUBLISHED_SOURCE_SHA256_METADATA_KEY =
+  'qwen.published.sourceSha256';
+export const PUBLISHED_SOURCE_ARTIFACT_ID_METADATA_KEY =
+  'qwen.published.sourceArtifactId';
+export const PUBLISHED_SOURCE_REVISION_METADATA_KEY =
+  'qwen.published.sourceRevision';
+export const MAX_PERSISTED_ARTIFACTS = 500;
+export const MAX_PERSISTED_TURN_ATTRIBUTIONS = 100;
 const MAX_PERSISTED_EVENT_CHANGES = 800;
 const MAX_PERSISTED_IDS = 500;
 const MAX_PERSISTED_MARKER_ARTIFACTS = MAX_PERSISTED_IDS * 2;
@@ -68,6 +79,23 @@ export type PersistedSessionArtifactStatus =
   | 'missing'
   | 'changed';
 
+export type SessionArtifactTurnAction =
+  | 'created'
+  | 'updated'
+  | 'referenced'
+  | 'removed';
+
+export interface SessionArtifactTurnAttribution {
+  turnId: string;
+  action: SessionArtifactTurnAction;
+  revision: number;
+  updatedAt: string;
+  toolCallId?: string;
+  toolName?: string;
+  source?: PersistedSessionArtifactSource;
+  hookEventName?: string;
+}
+
 export interface SessionArtifactContentRef {
   kind: 'managed_copy';
   contentId: string;
@@ -97,6 +125,9 @@ export interface PersistedSessionArtifact {
   persistedAt?: string;
   expiresAt?: string;
   contentRef?: SessionArtifactContentRef;
+  turnId?: string;
+  revision?: number;
+  turnAttributions?: SessionArtifactTurnAttribution[];
   toolCallId?: string;
   toolName?: string;
   hookEventName?: string;
@@ -164,6 +195,12 @@ export interface SessionArtifactEventRecordPayload {
   sequence: number;
   recordedAt: string;
   changes: SessionArtifactPersistedChange[];
+  /** Authoritative restorable artifact count after this event, stamped by
+   * the store so the summary sidecar can be refreshed without rebuilding the
+   * journal. Derived and optional: older records omit it, and a fork remap
+   * drops it because the forked session's count is unknown until its own
+   * store writes one. */
+  artifactCount?: number;
 }
 
 export interface SessionArtifactSnapshotRecordPayload {
@@ -199,88 +236,6 @@ export function isSessionArtifactRecord(
   record: SessionArtifactChatRecordLike,
 ): boolean {
   return isTranscriptArtifactRecord(record);
-}
-
-export function selectActiveSideArtifactRecordUuids(
-  records: ReadonlyArray<
-    SessionArtifactChatRecordLike & {
-      uuid: string;
-      parentUuid: string | null;
-    }
-  >,
-  activeRecordUuids: readonly string[],
-): string[] {
-  const activeUuids = new Set(activeRecordUuids);
-  const firstActiveUuid = activeRecordUuids[0];
-  const firstActiveIndex =
-    firstActiveUuid === undefined
-      ? -1
-      : records.findIndex((record) => record.uuid === firstActiveUuid);
-  const nextActiveUuidByIndex = new Map<number, string>();
-  const nextBlockingUuidByIndex = new Map<number, string>();
-  let nextActiveUuid: string | undefined;
-  let nextBlockingUuid: string | undefined;
-  for (let index = records.length - 1; index >= 0; index--) {
-    if (nextActiveUuid !== undefined) {
-      nextActiveUuidByIndex.set(index, nextActiveUuid);
-    }
-    if (nextBlockingUuid !== undefined) {
-      nextBlockingUuidByIndex.set(index, nextBlockingUuid);
-    }
-    const record = records[index]!;
-    if (activeUuids.has(record.uuid)) {
-      nextActiveUuid = record.uuid;
-      nextBlockingUuid = undefined;
-    } else if (
-      !isSessionArtifactRecord(record) &&
-      !(
-        record.type === 'system' &&
-        (record.subtype === 'custom_title' ||
-          record.subtype === 'session_sources_snapshot')
-      )
-    ) {
-      nextBlockingUuid = record.uuid;
-    }
-  }
-
-  const selected: string[] = [];
-  const includedSideArtifactUuids = new Set<string>();
-  let previousActiveUuid: string | undefined;
-  for (let index = 0; index < records.length; index++) {
-    const record = records[index]!;
-    if (activeUuids.has(record.uuid)) {
-      previousActiveUuid = record.uuid;
-      continue;
-    }
-    if (!isSessionArtifactRecord(record)) continue;
-
-    const nextUuid = nextActiveUuidByIndex.get(index);
-    const isInActiveSegment =
-      !nextBlockingUuidByIndex.has(index) &&
-      (nextUuid !== undefined
-        ? activeUuids.has(nextUuid)
-        : previousActiveUuid !== undefined &&
-          activeUuids.has(previousActiveUuid));
-    if (
-      record.parentUuid !== null &&
-      (activeUuids.has(record.parentUuid) ||
-        includedSideArtifactUuids.has(record.parentUuid)) &&
-      isInActiveSegment &&
-      (record.parentUuid === previousActiveUuid ||
-        includedSideArtifactUuids.has(record.parentUuid))
-    ) {
-      selected.push(record.uuid);
-      includedSideArtifactUuids.add(record.uuid);
-    } else if (
-      record.parentUuid === null &&
-      index < firstActiveIndex &&
-      isInActiveSegment
-    ) {
-      selected.push(record.uuid);
-      includedSideArtifactUuids.add(record.uuid);
-    }
-  }
-  return selected;
 }
 
 export function stableSessionArtifactId(
@@ -419,15 +374,87 @@ export class SessionArtifactSnapshotAccumulator {
       warnings: this.warnings,
     };
   }
+
+  /**
+   * Warnings collected even when no readable record produced a snapshot —
+   * an all-refused journal still carries its damage warnings here.
+   */
+  warningList(): readonly string[] {
+    return this.warnings;
+  }
 }
 
 export function rebuildSessionArtifactSnapshot(
   records: readonly SessionArtifactChatRecordLike[],
   fallbackSessionId?: string,
+  outWarnings?: string[],
 ): RebuiltSessionArtifactSnapshot | undefined {
   const accumulator = new SessionArtifactSnapshotAccumulator(fallbackSessionId);
   for (const record of records) accumulator.add(record);
-  return accumulator.finish();
+  const snapshot = accumulator.finish();
+  if (outWarnings) outWarnings.push(...accumulator.warningList());
+  return snapshot;
+}
+
+/**
+ * Published `file:` locators without a web-preview snapshot. The bridge
+ * refuses every one of them on restore — whatever its kind or id — via
+ * the URL validation (allowFile is false for them), and excludes them
+ * from the payload's restorable count. Shared by the bridge's count and
+ * the derived sidecar seed so the two definitions cannot drift: a
+ * narrower seed rule would flip the row's count between the seed and the
+ * next durable event stamp for the session's life.
+ */
+export function isNonSnapshotPublishedFileUrl(
+  artifact: Partial<PersistedSessionArtifact>,
+): boolean {
+  if (artifact.storage !== 'published') return false;
+  if (getWebPreviewSnapshotId(artifact) !== undefined) return false;
+  try {
+    return new URL(artifact.url ?? '').protocol === 'file:';
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The set a cold open actually restores: non-ephemeral artifacts minus
+ * the non-snapshot published file locators the bridge drops on restore.
+ * The derived sidecar count must describe this set, not the raw rebuild —
+ * otherwise a legacy journal over-counts the row for the session's life.
+ * A real published web-preview snapshot stays counted.
+ */
+export function isRestorablePersistedArtifact(
+  artifact: PersistedSessionArtifact,
+): boolean {
+  return (
+    artifact.retention !== 'ephemeral' &&
+    !isNonSnapshotPublishedFileUrl(artifact)
+  );
+}
+
+/**
+ * Whether a rebuilt snapshot's warnings disqualify the journal as an
+ * authority for derived writes. Per-artifact skips (malformed, oversized
+ * metadata, missing id/title) leave the surviving sequence trustworthy;
+ * record-level damage (stale sequences, malformed or truncated events,
+ * discarded change entries) does not. Shared by the library mutation
+ * guard and the load-time sidecar seed so both refuse the same journals.
+ */
+export function hasDisqualifyingArtifactJournalWarning(
+  warnings: readonly string[],
+): boolean {
+  return warnings.some(
+    (warning) =>
+      // The per-artifact prefix must not swallow the change-level drop
+      // 'skipped malformed artifact change': a discarded change entry is
+      // record-level damage (the artifact it would create is missing from
+      // the rebuild), unlike the id-interpolated per-artifact skips.
+      (!warning.startsWith('skipped malformed artifact ') ||
+        warning === 'skipped malformed artifact change') &&
+      !warning.startsWith('skipped oversized metadata for artifact ') &&
+      warning !== 'skipped artifact without id/title',
+  );
 }
 
 export function remapSessionArtifactPayloadForFork(
@@ -443,16 +470,31 @@ export function remapSessionArtifactPayloadForFork(
       ...snapshotWithoutMarkers
     } = snapshot;
     const artifacts: PersistedSessionArtifact[] = [];
+    const forkSafeSnapshotArtifacts =
+      snapshot.artifacts.filter(isForkSafeArtifact);
     for (const artifact of snapshot.artifacts) {
-      const remapped = remapForkSafeSessionArtifactForFork(
+      if (isForkSafeArtifact(artifact)) {
+        const identityKey = sessionArtifactIdentityKey(artifact);
+        remappedArtifactIds.set(
+          artifact.id,
+          identityKey
+            ? stableSessionArtifactId(newSessionId, identityKey)
+            : stableSessionArtifactId(
+                newSessionId,
+                `fork:${sourceSessionId}:${artifact.id}`,
+              ),
+        );
+      } else {
+        seedForkArtifactIdRemap(artifact, newSessionId, remappedArtifactIds);
+      }
+    }
+    for (const artifact of forkSafeSnapshotArtifacts) {
+      const remapped = remapSessionArtifactForFork(
         artifact,
         sourceSessionId,
         newSessionId,
+        remappedArtifactIds,
       );
-      if (!remapped) {
-        seedForkArtifactIdRemap(artifact, newSessionId, remappedArtifactIds);
-        continue;
-      }
       remappedArtifactIds.set(artifact.id, remapped.id);
       artifacts.push(remapped);
     }
@@ -467,6 +509,7 @@ export function remapSessionArtifactPayloadForFork(
           artifact,
           sourceSessionId,
           newSessionId,
+          remappedArtifactIds,
         );
         if (!remapped) {
           seedForkArtifactIdRemap(artifact, newSessionId, remappedArtifactIds);
@@ -503,8 +546,12 @@ export function remapSessionArtifactPayloadForFork(
 
   const event = normalizeEventPayload(payload, []);
   if (!event) return payload;
+  // The source's restorable count does not survive the fork: fork-unsafe
+  // artifacts are dropped and ids are remapped, so the forked session's
+  // count is unknown until its own store stamps a fresh one.
+  const { artifactCount: _sourceArtifactCount, ...eventWithoutCount } = event;
   return {
-    ...event,
+    ...eventWithoutCount,
     sessionId: newSessionId,
     changes: event.changes
       .map((change): SessionArtifactPersistedChange | undefined => {
@@ -513,6 +560,7 @@ export function remapSessionArtifactPayloadForFork(
             change.artifact,
             sourceSessionId,
             newSessionId,
+            remappedArtifactIds,
           );
           if (!artifact) {
             if (change.action !== 'removed') return undefined;
@@ -569,9 +617,15 @@ function remapForkSafeSessionArtifactForFork(
   artifact: PersistedSessionArtifact,
   sourceSessionId: string,
   newSessionId: string,
+  remappedArtifactIds?: ReadonlyMap<string, string>,
 ): PersistedSessionArtifact | undefined {
   if (!isForkSafeArtifact(artifact)) return undefined;
-  return remapSessionArtifactForFork(artifact, sourceSessionId, newSessionId);
+  return remapSessionArtifactForFork(
+    artifact,
+    sourceSessionId,
+    newSessionId,
+    remappedArtifactIds,
+  );
 }
 
 function seedForkArtifactIdRemap(
@@ -620,7 +674,13 @@ function remapSessionArtifactForFork(
   artifact: PersistedSessionArtifact,
   sourceSessionId: string,
   newSessionId: string,
+  remappedArtifactIds?: ReadonlyMap<string, string>,
 ): PersistedSessionArtifact {
+  const sourceTurnPrefix = `${sourceSessionId}########`;
+  const remapTurnId = (turnId: string): string =>
+    turnId.startsWith(sourceTurnPrefix)
+      ? `${newSessionId}########${turnId.slice(sourceTurnPrefix.length)}`
+      : turnId;
   const identityKey = sessionArtifactIdentityKey(artifact);
   const id = identityKey
     ? stableSessionArtifactId(newSessionId, identityKey)
@@ -628,16 +688,65 @@ function remapSessionArtifactForFork(
         newSessionId,
         `fork:${sourceSessionId}:${artifact.id}`,
       );
+  const metadata = remapArtifactMetadataForFork(
+    artifact.metadata,
+    remappedArtifactIds,
+  );
   const next: PersistedSessionArtifact = {
     ...artifact,
     id,
     retention:
       artifact.retention === 'pinned' ? 'restorable' : artifact.retention,
+    ...(artifact.turnId ? { turnId: remapTurnId(artifact.turnId) } : {}),
+    ...(artifact.turnAttributions
+      ? {
+          turnAttributions: artifact.turnAttributions.map((entry) => ({
+            ...entry,
+            turnId: remapTurnId(entry.turnId),
+          })),
+        }
+      : {}),
   };
+  if (metadata) {
+    next.metadata = metadata;
+  } else {
+    delete next.metadata;
+  }
   delete next.contentRef;
   delete next.expiresAt;
   delete next.clientId;
   return next;
+}
+
+function remapArtifactMetadataForFork(
+  metadata: Record<string, string | number | boolean | null> | undefined,
+  remappedArtifactIds?: ReadonlyMap<string, string>,
+): Record<string, string | number | boolean | null> | undefined {
+  if (!metadata) return undefined;
+  const hasSourceLink = Object.keys(metadata).some(
+    isPublishedSourceLinkMetadataKey,
+  );
+  if (!hasSourceLink) {
+    return metadata;
+  }
+  const oldSourceArtifactId =
+    metadata[PUBLISHED_SOURCE_ARTIFACT_ID_METADATA_KEY];
+  const mappedSourceId =
+    typeof oldSourceArtifactId === 'string' && oldSourceArtifactId
+      ? remappedArtifactIds?.get(oldSourceArtifactId)
+      : undefined;
+  if (mappedSourceId) {
+    return {
+      ...metadata,
+      [PUBLISHED_SOURCE_ARTIFACT_ID_METADATA_KEY]: mappedSourceId,
+    };
+  }
+  const stripped = Object.fromEntries(
+    Object.entries(metadata).filter(
+      ([key]) => !isPublishedSourceLinkMetadataKey(key),
+    ),
+  );
+  return Object.keys(stripped).length > 0 ? stripped : undefined;
 }
 
 function isForkSafeArtifact(artifact: PersistedSessionArtifact): boolean {
@@ -838,6 +947,9 @@ export function normalizeEventPayload(
       `event change list truncated to ${MAX_PERSISTED_EVENT_CHANGES}`,
     );
   }
+  // Derived summary hint: preserve silently when valid, drop when not. A
+  // malformed count must never invalidate the authoritative journal record.
+  const artifactCount = getNonNegativeInteger(value, 'artifactCount');
   return {
     v: SESSION_ARTIFACT_PERSISTENCE_VERSION,
     sessionId,
@@ -849,6 +961,7 @@ export function normalizeEventPayload(
       .slice(0, MAX_PERSISTED_EVENT_CHANGES)
       .map((change) => normalizePersistedChange(change, warnings))
       .filter((change) => change !== undefined),
+    ...(artifactCount !== undefined ? { artifactCount } : {}),
   };
 }
 
@@ -960,6 +1073,11 @@ function normalizePersistedArtifact(
     MAX_PERSISTED_TIMESTAMP_CHARS,
   );
   const contentRef = normalizeContentRef(value['contentRef']);
+  const turnId = getSafeIdString(value, 'turnId', MAX_PERSISTED_FIELD_CHARS);
+  const revision = getPositiveInteger(value, 'revision');
+  const turnAttributions = normalizePersistedTurnAttributions(
+    value['turnAttributions'],
+  );
   const toolCallId = getString(value, 'toolCallId', MAX_PERSISTED_FIELD_CHARS);
   const toolName = getString(value, 'toolName', MAX_PERSISTED_FIELD_CHARS);
   const hookEventName = getString(
@@ -993,6 +1111,9 @@ function normalizePersistedArtifact(
     ...(persistedAt ? { persistedAt } : {}),
     ...(expiresAt ? { expiresAt } : {}),
     ...(contentRef ? { contentRef } : {}),
+    ...(turnId ? { turnId } : {}),
+    ...(revision !== undefined ? { revision } : {}),
+    ...(turnAttributions ? { turnAttributions } : {}),
     ...(toolCallId ? { toolCallId } : {}),
     ...(toolName ? { toolName } : {}),
     ...(hookEventName ? { hookEventName } : {}),
@@ -1043,8 +1164,10 @@ function normalizeMetadata(
       typeof item === 'boolean'
     ) {
       if (
-        isAdoptableContentFingerprintKey(key) &&
-        !isContentFingerprintMetadataEntry(key, item)
+        (isAdoptableContentFingerprintKey(key) &&
+          !isContentFingerprintMetadataEntry(key, item)) ||
+        (isPublishedSourceLinkMetadataKey(key) &&
+          !isPublishedSourceLinkMetadataEntry(key, item))
       ) {
         continue;
       }
@@ -1084,6 +1207,74 @@ export function isAdoptableContentFingerprintKey(key: string): boolean {
   );
 }
 
+export function isStoreOwnedPublishedSourceMetadataKey(key: string): boolean {
+  return (
+    key === PUBLISHED_SOURCE_ARTIFACT_ID_METADATA_KEY ||
+    key === PUBLISHED_SOURCE_REVISION_METADATA_KEY
+  );
+}
+
+export function isPublisherSuppliedSourceMetadataKey(key: string): boolean {
+  return (
+    key === PUBLISHED_SOURCE_WORKSPACE_PATH_METADATA_KEY ||
+    key === PUBLISHED_SOURCE_SHA256_METADATA_KEY
+  );
+}
+
+export function isPublishedSourceLinkMetadataKey(key: string): boolean {
+  return (
+    isStoreOwnedPublishedSourceMetadataKey(key) ||
+    isPublisherSuppliedSourceMetadataKey(key)
+  );
+}
+
+export function isValidPublishedSourceWorkspacePath(value: string): boolean {
+  if (
+    !value ||
+    value.length > MAX_PERSISTED_PATH_CHARS ||
+    hasControlCharacter(value) ||
+    hasUnsafeDisplayPayload(value) ||
+    value.startsWith('/') ||
+    value.endsWith('/') ||
+    value.includes('\\') ||
+    /^[A-Za-z]:/.test(value)
+  ) {
+    return false;
+  }
+  return !value
+    .split('/')
+    .some((segment) => segment === '' || segment === '.' || segment === '..');
+}
+
+export function isPublishedSourceLinkMetadataEntry(
+  key: string,
+  value: string | number | boolean | null,
+): boolean {
+  if (key === PUBLISHED_SOURCE_WORKSPACE_PATH_METADATA_KEY) {
+    return (
+      typeof value === 'string' && isValidPublishedSourceWorkspacePath(value)
+    );
+  }
+  if (key === PUBLISHED_SOURCE_SHA256_METADATA_KEY) {
+    return typeof value === 'string' && /^[0-9a-f]{64}$/.test(value);
+  }
+  if (key === PUBLISHED_SOURCE_ARTIFACT_ID_METADATA_KEY) {
+    return (
+      typeof value === 'string' &&
+      value.trim().length > 0 &&
+      value.length <= MAX_PERSISTED_ID_CHARS &&
+      !hasControlCharacter(value) &&
+      !hasUnsafeDisplayPayload(value)
+    );
+  }
+  if (key === PUBLISHED_SOURCE_REVISION_METADATA_KEY) {
+    return (
+      typeof value === 'number' && Number.isSafeInteger(value) && value >= 1
+    );
+  }
+  return false;
+}
+
 function hasControlCharacter(value: string): boolean {
   for (let i = 0; i < value.length; i++) {
     const code = value.charCodeAt(i);
@@ -1120,7 +1311,9 @@ export function metadataBudgetBytes(
   }
   const userMetadata = Object.fromEntries(
     Object.entries(metadata).filter(
-      ([key, value]) => !isContentFingerprintMetadataEntry(key, value),
+      ([key, value]) =>
+        !isContentFingerprintMetadataEntry(key, value) &&
+        !isPublishedSourceLinkMetadataEntry(key, value),
     ),
   );
   return Buffer.byteLength(JSON.stringify(userMetadata), 'utf8');
@@ -1196,6 +1389,90 @@ function getStringArray(
     )
     .slice(-maxItems);
   return items.length > 0 ? items : undefined;
+}
+
+function normalizePersistedTurnAttributions(
+  value: unknown,
+): SessionArtifactTurnAttribution[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const byTurn = new Map<string, SessionArtifactTurnAttribution>();
+  for (const raw of value) {
+    if (!isRecord(raw)) continue;
+    const turnId = getSafeIdString(raw, 'turnId', MAX_PERSISTED_FIELD_CHARS);
+    const action = normalizeLiteral<SessionArtifactTurnAction>(raw['action'], [
+      'created',
+      'updated',
+      'referenced',
+      'removed',
+    ]);
+    const revision = getPositiveInteger(raw, 'revision');
+    const updatedAt = getString(
+      raw,
+      'updatedAt',
+      MAX_PERSISTED_TIMESTAMP_CHARS,
+    );
+    if (!turnId || !action || revision === undefined || !updatedAt) continue;
+    const toolCallId = getSafeIdString(
+      raw,
+      'toolCallId',
+      MAX_PERSISTED_FIELD_CHARS,
+    );
+    const toolName = getSafeIdString(
+      raw,
+      'toolName',
+      MAX_PERSISTED_FIELD_CHARS,
+    );
+    const source = normalizeLiteral<PersistedSessionArtifactSource>(
+      raw['source'],
+      ['tool', 'hook', 'client'],
+    );
+    const hookEventName = getSafeIdString(
+      raw,
+      'hookEventName',
+      MAX_PERSISTED_FIELD_CHARS,
+    );
+    byTurn.set(turnId, {
+      turnId,
+      action,
+      revision,
+      updatedAt,
+      ...(toolCallId ? { toolCallId } : {}),
+      ...(toolName ? { toolName } : {}),
+      ...(source ? { source } : {}),
+      ...(hookEventName ? { hookEventName } : {}),
+    });
+  }
+  const entries = Array.from(byTurn.values());
+  if (entries.length === 0) return undefined;
+  if (entries.length <= MAX_PERSISTED_TURN_ATTRIBUTIONS) return entries;
+  const created = entries.find((entry) => entry.action === 'created');
+  const tail = entries.slice(-MAX_PERSISTED_TURN_ATTRIBUTIONS);
+  if (created && !tail.some((entry) => entry.turnId === created.turnId)) {
+    return [created, ...tail.slice(1)];
+  }
+  return tail;
+}
+
+function getSafeIdString(
+  record: Record<string, unknown>,
+  key: string,
+  maxLength = MAX_PERSISTED_FIELD_CHARS,
+): string | undefined {
+  const value = getString(record, key, maxLength)?.trim();
+  if (!value || hasControlCharacter(value)) {
+    return undefined;
+  }
+  return value;
+}
+
+function getPositiveInteger(
+  record: Record<string, unknown>,
+  key: string,
+): number | undefined {
+  const value = record[key];
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 1
+    ? value
+    : undefined;
 }
 
 function getNonNegativeInteger(

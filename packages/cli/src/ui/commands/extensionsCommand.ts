@@ -14,14 +14,16 @@ import {
 import { t, getCurrentLanguage } from '../../i18n/index.js';
 import {
   ExtensionManager,
-  openBrowserSecurely,
-  parseInstallSource,
-  createDebugLogger,
-  redactUrlCredentials,
+  isExtensionCommittedWithWarningsError,
+} from '@qwen-code/qwen-code-core/extension/extensionManager.js';
+import {
   getExtensionDisplayName,
   getExtensionDescription,
-  isExtensionCommittedWithWarningsError,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/extension/i18n.js';
+import { parseInstallSource } from '@qwen-code/qwen-code-core/extension/marketplace.js';
+import { redactUrlCredentials } from '@qwen-code/qwen-code-core/extension/redaction.js';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
+import { openBrowserSecurely } from '@qwen-code/qwen-code-core/utils/secure-browser-launcher.js';
 
 const debugLogger = createDebugLogger('EXTENSIONS_COMMAND');
 const EXTENSION_EXPLORE_URL = {
@@ -162,14 +164,29 @@ async function listTextAction(context: CommandContext, _args: string) {
     const caps: string[] = [];
     const mcpCount = ext.mcpServers ? Object.keys(ext.mcpServers).length : 0;
     if (mcpCount > 0) {
-      caps.push(t('{{count}} MCP servers', { count: String(mcpCount) }));
-    }
-    if (ext.skills && ext.skills.length > 0) {
-      caps.push(t('{{count}} skills', { count: String(ext.skills.length) }));
-    }
-    if (ext.commands && ext.commands.length > 0) {
+      const params = { count: String(mcpCount) };
       caps.push(
-        t('{{count}} commands', { count: String(ext.commands.length) }),
+        mcpCount === 1
+          ? t('{{count}} MCP server', params)
+          : t('{{count}} MCP servers', params),
+      );
+    }
+    const skillCount = ext.skills?.length ?? 0;
+    if (skillCount > 0) {
+      const params = { count: String(skillCount) };
+      caps.push(
+        skillCount === 1
+          ? t('{{count}} skill', params)
+          : t('{{count}} skills', params),
+      );
+    }
+    const commandCount = ext.commands?.length ?? 0;
+    if (commandCount > 0) {
+      const params = { count: String(commandCount) };
+      caps.push(
+        commandCount === 1
+          ? t('{{count}} command', params)
+          : t('{{count}} commands', params),
       );
     }
     const capsStr = caps.length > 0 ? ` [${caps.join(', ')}]` : '';

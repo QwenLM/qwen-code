@@ -64,10 +64,10 @@ proxy 的 TypeScript fault driver、每用例一个「故障确实点火」的�
   为 `cancelled`、把 `accepting` 条目结算为 `unknown`，settle 输掉竞态时
   重读 journal（`settle` 的出发状态表，
   `hosted-session-command-session.ts:403-422`：`cancelled` 只从
-  `planned` 出发）；relay 只发现 `planned`、`accepting`、`unknown` 条目
-  （`HANDOVER_SQL`，`SessionMessageRelayStore.java:73-90`），已认领、而
-  发送方已把它结算为终态的条目只做分类、不 execute（决策 2，
-  `SessionMessageRelay.java:539-549`）。恢复侧给出同一答案
+  `planned` 出发）。`JdbcSessionMessageRelayStore` 的 `HANDOVER_SQL` 查找待交接命令
+  （`planned`、`accepting`、`unknown`）。`OPEN_LEDGER_SQL` 只在发送方仍有未关闭的台账行时
+  才能找到已结算命令。`SessionMessageRelay.work` 按已提交状态分类该行，无需再次执行命令
+  （决策 2）。恢复侧给出同一答案
   （`sessionCommandJournalAnswer`，
   `packages/cli/src/serve/hosted-runtime-recovery.ts:1180-1225`）。
 - SSE：公开流按 `Last-Event-ID` / `after` 续传
@@ -91,8 +91,8 @@ proxy 的 TypeScript fault driver、每用例一个「故障确实点火」的�
   by member board tools and the control plane's relay」
   （`packages/core/src/managed-runtime/managed-session-records.ts:141-146`）。
   `MANAGED_SESSION_ENABLED_CHANNEL_ADAPTERS` 为
-  `Object.freeze(['email'])`（`:265-267`），此处不假设存在第二个
-  provider；`MANAGED_SESSION_CHILD_CONTINUATIONS_ENABLED` 为 `true`
+  `Object.freeze(['email', 'dingtalk', 'github', 'wecom'])`（第二个 provider 于 H5d 加入，
+  第三个 GitHub 于 H5f 加入，第四个 WeCom 于第四适配器切片加入；本故障门禁设计仍按单一 provider 假设）；`MANAGED_SESSION_CHILD_CONTINUATIONS_ENABLED` 为 `true`
   （`:241`），所以续接是一次被 relay 的 run 的合法形态。
 - 今天存在的域级故障覆盖只有 channel（FG7）加 `monitor_run`/后台
   Shell（FG8）。五个 hosted 故障门禁套件中 `session_command` /
@@ -246,7 +246,7 @@ axis 探针把经 proxy 的 warm/createOrLoad 链的 resident-vs-attach 冲突
 
 | 用例                     | 注入                                                                                                                                                          | 期望                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `cancel-after-mint`      | alice 发送前扣住 relay；她的命令提交 `planned` 后取消她的 Turn                                                                                                | 发送从未离开：条目在 revision 2 结算 `cancelled`、无 reply；alice 的调用恰好应答一次，为「未发送」文案；lead 上无回执、无 `msgc_`，bob 的 journal 上什么都没有；Turn 以 `CANCELLED` 结束，恰好一条 `turn.cancel.requested`、一条 `turn.cancelled`；relay 从未认领这条命令 —— 用例其余投递全部落账后，它的台账行为零，因为 relay 的发现只读 `planned`、`accepting`、`unknown` 条目                                                                                                                                                                                                                                                                |
+| `cancel-after-mint`      | alice 发送前扣住 relay；她的命令提交 `planned` 后取消她的 Turn                                                                                                | 发送从未离开：条目在 revision 2 结算 `cancelled`、无 reply；alice 的调用恰好应答一次，为「未发送」文案；lead 上无回执、无 `msgc_`，bob 的 journal 上什么都没有；Turn 以 `CANCELLED` 结束，恰好一条 `turn.cancel.requested`、一条 `turn.cancelled`；relay 从未认领这条命令 —— 用例其余投递全部落账后，它的台账行为零，因为命令在首次认领前就已取消                                                                                                                                                                                                                                                                                                |
 | `cancel-reply-lost`      | 同一窗口，只是 cancel POST 经公开 API 前的第二个 lose-once proxy 发出，proxy 在取消提交后毁掉应答；客户端以同一 `Idempotency-Key` 直连重发同一取消            | 重发应答 `202`、`replayed: true`、同一 Turn；该 key 恰好一条请求回执；恰好一条 `turn.cancel.requested`、一条 `turn.cancelled` —— 无重复取消；以及 `cancel-after-mint` 的全部期望                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `cancel-during-handover` | 在 store proxy 扣住 relay 的 handover 提交（`commitSessionCommand`，alice journal 上的 revision 2）的应答；取消她的 Turn；在持久的 `CANCELLING` 之后 2 s 放行 | Harness 只在被扣的提交之后才应答取消（其 cancel 路由的耗时覆盖了扣留期），所以 abort 读到的是已 handover 的条目、无法再撤回 —— 绝不同时出现「未发送」与投递：条目绝不读到 `cancelled`，而是走 planned → accepting → unknown（取消的 settle）→ accepted（回执抄回），revision 4；alice 的调用恰好应答一次，为「已到达 leader」文案；恰好一份 revision 1 的回执，alice 逐字节持有其 reply。relay 的 execute 与 alice 的 run 在取消后的结算竞跑，回执说明走了哪条臂：answered `Message sent to bob.`、一行 `msgc_` 且恰好投递并消费一次，或 refused `Your run has ended or is being stopped; …`、零 `msgc_` —— 两者都诚实，门禁按回执所指的那条断言 |
 
@@ -263,24 +263,26 @@ axis 探针把经 proxy 的 warm/createOrLoad 链的 resident-vs-attach 冲突
   Harness 自己的请求日志见证这段重叠（cancel 路由的 `durationMs` ≥
   1.5 s）。反方向的窗口 —— 取消的 settle 在途时 relay 到来 —— 在 store 边界
   上造不出来：settle 的提交先于其应答被扣而落库，relay 又按已提交状态决定
-  （它只发现 `planned`、`accepting`、`unknown` 条目，并在认领后立即重读记录），
+  （只有已有未关闭的台账行才能找到已取消的命令，relay 在认领后会立即重读记录），
   所以在途的 settle 就是 `cancel-after-mint` 的零认领形态。
 
 ### FG9e —— SSE 断流（切片 2，已交付）
 
-用两个用例取代草稿的四个：每个用例在一个表面上从两端观察同一次 `*`
+用两个续传用例取代草稿的四个：每个用例在一个表面上从两端观察同一次 `*`
 广播 —— 发送方（alice）与一名收件人（bob）—— 因为两端搭的是同一个 relay、
 同一次团队引导，而 fork 预算（#14148）为每次团队引导付费。公开流与
 WebShell 流由 in-JVM Spring 提供；注入就是客户端自己的断开（其
 HttpClient 的 `shutdownNow`）与续传，所以本字母不需要 proxy。每条流只在
 客户端已持有全部已提交事件后才切断，只在 JDBC 证明游标之后已有事件提交后才
 续传，客户端的完整视图（切断前的帧加续传后的帧）必须是从 1 起无缺口、无
-重复的一条序列，逐帧等于该表面所提供的已提交行。
+重复的一条序列，逐帧等于该表面所提供的已提交行。第三个用例
+`cursor-expired-resync` 承接草稿延后的过期游标应答（开放问题 3）。
 
-| 用例              | 注入                                                                                                                                                                                                                       | 期望                                                                                                                                                                                                                                                                   |
-| ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `public-resume`   | 扣住 relay；打开 alice 与 bob 的公开流；alice 的命令 `planned` 后切断她的流，再放行 relay，使整个 relay 在她断线期间运行；两个 `msgc_` 都铸出后、bob 的投递之前切断他的流；等全部投递落账；两条流都按 `Last-Event-ID` 续传 | alice 切断时尚无任何 relay（无 `msgc_`），bob 切断时他的 journal 上什么都没有；两个 Session 都在断线期间提交了游标之后的事件；两份续传视图都连续且恰为台账（snake_case、秒级 `created_at`）；alice 的 Turn 终态一次、她 relay 之后的回答一次；bob 的启动 Turn 终态一次 |
-| `webshell-resume` | 同上，走 WebShell 流，按 `afterSequence` 续传                                                                                                                                                                              | 对 WebShell 信封做同样断言（camelCase、毫秒级 `createdAt`）                                                                                                                                                                                                            |
+| 用例                    | 注入                                                                                                                                                                                                                       | 期望                                                                                                                                                                                                                                                                   |
+| ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `public-resume`         | 扣住 relay；打开 alice 与 bob 的公开流；alice 的命令 `planned` 后切断她的流，再放行 relay，使整个 relay 在她断线期间运行；两个 `msgc_` 都铸出后、bob 的投递之前切断他的流；等全部投递落账；两条流都按 `Last-Event-ID` 续传 | alice 切断时尚无任何 relay（无 `msgc_`），bob 切断时他的 journal 上什么都没有；两个 Session 都在断线期间提交了游标之后的事件；两份续传视图都连续且恰为台账（snake_case、秒级 `created_at`）；alice 的 Turn 终态一次、她 relay 之后的回答一次；bob 的启动 Turn 终态一次 |
+| `webshell-resume`       | 同上，走 WebShell 流，按 `afterSequence` 续传                                                                                                                                                                              | 对 WebShell 信封做同样断言（camelCase、毫秒级 `createdAt`）                                                                                                                                                                                                            |
+| `cursor-expired-resync` | 让 lead 的 Turn 结束，再按消息投影覆盖推进 Session 的重放地板；两个表面都用游标 0 重连，并在 0 与地板处各读一次 JSON 路由                                                                                                  | 每个表面恰好一帧 `agent.session.resync_required`，不带事件 id，带地板与不低于它的快照游标，且没有任何部分重放；`GET /events?after=0` 以同一地板返回 `409 cursor_expired`；`after=<地板>` 返回 200                                                                      |
 
 落地时记下的机制注记：
 
@@ -290,10 +292,13 @@ HttpClient 的 `shutdownNow`）与续传，所以本字母不需要 proxy。每�
   恰好出现一次」无事件可数；收件人这一端改为钉住：一条跨过其投递而被切断的流
   续传后无缺口、无重复，逐帧等于它的台账。发送方一端才是依赖 relay
   的那端：她的 Turn 尾部只在 relay 应答之后才提交。
-- 过期游标 `resync_required` 臂（开放问题 3）不武装：resync 应答属于
-  Session 流的重放地板，与事件由哪个能力产生无关，FG8 的跟踪 issue
-  （#14163）拥有那唯一的用例（`cursor-expired-resync`）—— 它的设计把该用例
-  延后，其切片 2（#14334）尚未交付。
+- 过期游标 `resync_required` 臂（开放问题 3）以 `cursor-expired-resync`
+  武装。resync 应答属于 Session 流的重放地板，与事件由哪个能力产生无关，
+  所以该用例不需要自己的 relay 流量：它让 lead 的 Turn 结束，按消息投影
+  覆盖推进地板（定时推进器关闭），并要求两个表面都对低于地板的游标只回
+  一帧 —— 不带 id，带地板与不低于它的快照游标。JSON 路由以同一窗口返回
+  `409 cursor_expired`，而地板本身仍是可读游标。该用例关闭 FG8 跟踪 issue
+  （#14163）延后、由 #15750 承接的那一格。
 
 ### FG9b —— 存储故障（切片 3，已交付）
 
@@ -314,6 +319,10 @@ carol 在整个窗口内都停在模型闩锁上（见「夹具设计」）。
 | `outbound-commit-refused` | 拒绝 alice 出站 `session_command`（`planned`）的插入            | 锁存期间：trigger 恰好点火三次；Harness 日志记下她的 Turn `recovery blocked: ManagedSessionWritesStoppedError`；没有条目、没有台账行、没有应答，Turn 停在 `RUNNING`，不会越过她的调用去结算。拆掉 trigger 并冷启动之后（新的 writer generation 持有她的 Session）：她 park 的调用从 journal 得到恰好一次「未发送」应答；她的 journal 仍没有 `session_command`，store 也从未接受过她的任何 `sendSessionCommand` 提交 —— 是应答，绝非另铸；没有回执、没有 `msgc_`，bob 的 journal 上什么都没有 |
 | `receipt-commit-refused`  | 拒绝 lead 入站回执的插入                                        | execute 在回执之前已探测并铸出 bob 的位置，于是 Harness 记下 execute `failed in its store`（503 `session_command_failed`），一条 `msgc_`、没有回执；alice 的条目停在 `accepting`、未应答。lead 冷加载之后 relay 的重试重新 execute：探测找到已铸位置 —— 整个用例里 lead 上只有一次 `sendSessionMessage` 提交 —— 唯一的回执应答 `Message sent to bob.\n- bob: sent.`，alice 持有它；bob 恰好一次投递                                                                                          |
 | `answered-commit-refused` | 拒绝 alice 条目上 `accepted` 的写入 —— relay 的 `answered` 回写 | lead 这一半已持久（它的回执与 bob 的 `msgc_`），alice 的条目停在 `accepting`、未应答。她冷加载之后 relay 的重试重新 execute，落到已存的回执上 —— 没有第二次回执提交、没有第二次铸造 —— 并回写一次：她的条目走 planned → accepting → accepted → consumed（revision 4），逐字节持有回执的 reply，她的调用恰好应答一次                                                                                                                                                                          |
+
+恢复时，Alice 的应答可能在 relay 重试前就已提交。若发送方的账本行仍为
+`relaying`，relay 会读取她已结算的命令，将该行标记为 `done`，即使她的
+Session 已经关闭。
 
 落地时记录的机制说明：
 
@@ -430,7 +439,7 @@ mint 快速逼出 relay 侧超时加重试；另有 FG9e 的流心跳（见下�
 - **relay 闩锁**沿用 H4e-b3：`SchedulerHold` 在单线程的
   `messageRelayScheduler` 上停放一个任务，于是在用例放行之前不会跑任何
   scan —— 也就没有认领、没有 handover；FG9d 的 `cancel-after-mint` /
-  `cancel-reply-lost` 与两个 FG9e 用例都在 alice 发送前拿到它；
+  `cancel-reply-lost` 与两个 FG9e 续传用例都在 alice 发送前拿到它；
 - **第二个 proxy 实例**只为 `cancel-reply-lost` 里客户端自己的 cancel
   POST 挡在公开 API 前（其余一律直连 Spring），处置同为提交后丢答；
 - **观察者**是 FG8e 观察者的 in-JVM 移植：每条流一个 HttpClient
@@ -592,6 +601,13 @@ relay 那一个修补 Java 源码：
     红 —— alice 被告知「未发送」而她的条目仍然有效，relay 照样投递它，回写的
     reply 永远不被消费。
 
+残余轮（#15750）单独跑其用例
+（`-Dqwen.fg9e.case=cursor-expired-resync`）；变异改 Java 源码：
+
+15. FG9e —— `replayableEvents` 跳过重放地板检查（过期游标从序列 0 起播）：
+    `cursor-expired-resync` 红 —— 流从台账开头重放且永不发送 resync 帧，
+    JSON 路由返回 200 而非 `409 cursor_expired`。
+
 ## 验证与验收
 
 - `npm run build && npm run typecheck`；driver 的 ESLint 干净；
@@ -601,8 +617,8 @@ relay 那一个修补 Java 源码：
   声明故障都点火 —— 每个丢弃计数、扣留计数、`fg9b_fire` 计数与被扣住的
   kill 点都被观察到 —— 按字母选择子可用，且快乐路径（无注入的一次
   广播）全绿、每个 roster 位置恰好一行 `msgc_`。
-- 以上切片 1 与切片 2 变异每个单独变红；源码还原；门禁复绿。切片 3 对其
-  变异重复同一流程。
+- 以上切片 1、切片 2 与残余轮的变异每个单独变红；源码还原；门禁复绿。
+  切片 3 对其变异重复同一流程。
 - `hosted-process-ci.test.js` 带任何移动的预算全绿，且全车道跑完后
   `check-failsafe-reports.js hosted` 满足。
 - 按 AGENTS.md 做两轮连续干净的无方向审计与反向审计。
@@ -617,6 +633,7 @@ relay 那一个修补 Java 源码：
    稳定断言由三个 store 边界字母承载。
 2. 广播 roster 是否扩到四名成员（三个收件人）以让部分臂的判定更锐 ——
    代价是每个用例多一名脚本化成员；实现时定。
-3. 切片 2 已定：FG9e 不武装过期游标 `resync_required` 用例。resync 应答
-   属于 Session 流的重放地板，与事件由哪个能力产生无关，FG8 的跟踪 issue
-   （#14163）仍欠着那唯一的用例。
+3. 残余轮（#15750）已关闭：FG9e 现在武装过期游标 `resync_required`
+   用例（`cursor-expired-resync`）。resync 应答属于 Session 流的重放地板，
+   与事件由哪个能力产生无关；FG8 的跟踪 issue（#14163）把该格子延后，
+   由 #15750 承接。

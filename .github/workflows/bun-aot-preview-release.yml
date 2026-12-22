@@ -1,0 +1,189 @@
+name: 'Bun AOT Linux Preview Release'
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Build, qualify, and upload the workflow artifact without creating a GitHub release.'
+        required: true
+        default: true
+        type: 'boolean'
+      tag_revision:
+        description: 'Optional positive integer revision suffix (e.g. 2 -> bun-aot-preview-v<version>-r2).'
+        required: false
+        default: ''
+        type: 'string'
+
+permissions:
+  contents: 'read'
+
+concurrency:
+  group: 'bun-aot-preview-release'
+  cancel-in-progress: false
+
+jobs:
+  build_and_qualify:
+    name: 'Build and qualify Linux x64 AOT preview'
+    if: "github.repository == 'QwenLM/qwen-code' && github.ref == 'refs/heads/main'"
+    runs-on: 'ubuntu-24.04'
+    timeout-minutes: 45
+    permissions:
+      contents: 'read'
+    outputs:
+      version: '${{ steps.meta.outputs.version }}'
+      release_tag: '${{ steps.meta.outputs.release_tag }}'
+    steps:
+      - uses: 'actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10'
+        with:
+          persist-credentials: false
+      - uses: 'actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e'
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - name: 'Resolve isolated preview tag'
+        id: 'meta'
+        env:
+          DRY_RUN: '${{ inputs.dry_run }}'
+          TAG_REVISION: '${{ inputs.tag_revision }}'
+          GH_TOKEN: '${{ github.token }}'
+        run: |
+          set -euo pipefail
+          version=$(node -p "require('./package.json').version")
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Invalid package.json version: $version" >&2
+            exit 1
+          fi
+          # The installer reads a trailing -r<digits> as tag_revision, so a
+          # version carrying that suffix would make its tag ambiguous.
+          if [[ "$version" =~ -r[0-9]*$ ]]; then
+            echo "::error::package.json version '$version' ends with the -r<digits> suffix reserved for tag_revision." >&2
+            exit 1
+          fi
+          if [[ -n "$TAG_REVISION" && ! "$TAG_REVISION" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::tag_revision must be a positive integer (got '$TAG_REVISION')" >&2
+            exit 1
+          fi
+          release_tag="bun-aot-preview-v${version}"
+          if [[ -n "$TAG_REVISION" ]]; then
+            release_tag="${release_tag}-r${TAG_REVISION}"
+          fi
+          if [[ "$DRY_RUN" != "true" ]]; then
+            if gh release view "$release_tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+              echo "::error::GitHub release $release_tag already exists; pass a new tag_revision." >&2
+              exit 1
+            fi
+            if gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${release_tag}" >/dev/null 2>&1; then
+              echo "::error::Git tag $release_tag already exists; pass a new tag_revision." >&2
+              exit 1
+            fi
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "release_tag=$release_tag" >> "$GITHUB_OUTPUT"
+      - name: 'Build the release bundle'
+        run: |
+          corepack enable
+          QWEN_SKIP_PREPARE=1 corepack pnpm install --frozen-lockfile
+          npm run build
+          npm run bundle
+          npm run prepare:package
+      - name: 'Package and qualify Linux x64 AOT preview'
+        env:
+          QWEN_STANDALONE_REQUIRE_NODE_PTY_PREBUILD: '1'
+          EXPECTED_VERSION: '${{ steps.meta.outputs.version }}'
+        run: |
+          set -euo pipefail
+          archive=$(npm pack --silent --ignore-scripts --pack-destination "$RUNNER_TEMP" @oven/bun-linux-x64@1.5.0)
+          assets_dir="$RUNNER_TEMP/release-assets"
+          node scripts/create-standalone-package.js --runtime bun --bun-aot --target linux-x64 --node-archive "$RUNNER_TEMP/$archive" --out-dir "$assets_dir"
+          (cd "$assets_dir" && sha256sum --check --strict SHA256SUMS)
+          archive_name="qwen-code-linux-x64-bun-aot-preview.tar.gz"
+          archive_sha=$(awk -v n="$archive_name" '$2 == n || $2 == "*" n { print $1 }' "$assets_dir/SHA256SUMS")
+          [ -n "$archive_sha" ]
+          install_dir="$RUNNER_TEMP/aot-install"
+          clean_home="$RUNNER_TEMP/clean-home"
+          mkdir -p "$clean_home"
+          HOME="$clean_home" sh scripts/installation/install-bun-aot-preview.sh --archive "$assets_dir/$archive_name" --sha256 "$archive_sha" --target linux-x64 --dir "$install_dir"
+          HOME="$clean_home" sh scripts/installation/install-bun-aot-preview.sh --archive "$assets_dir/$archive_name" --sha256 "$archive_sha" --target linux-x64 --dir "$install_dir"
+          HOME="$clean_home" sh scripts/installation/install-bun-aot-preview.sh --rollback --dir "$install_dir"
+          cli="$install_dir/qwen-code/bin/qwen"
+          actual_version=$(env -i HOME="$clean_home" PATH=/usr/bin:/bin "$cli" --version)
+          echo "installed --version: '$actual_version', expected: '$EXPECTED_VERSION'"
+          [ "$actual_version" = "$EXPECTED_VERSION" ]
+          PATH=/usr/bin:/bin "$(command -v node)" "$GITHUB_WORKSPACE/scripts/startup-benchmark/installed-acp.mjs" --bin "$cli" --turns 20 --single-process | tee "$RUNNER_TEMP/replay.jsonl"
+      - uses: 'actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a'
+        with:
+          name: 'qwen-code-linux-x64-bun-aot-preview'
+          if-no-files-found: 'error'
+          retention-days: 7
+          overwrite: true
+          path: '${{ runner.temp }}/release-assets/'
+
+  # Always a draft: the checks above are build sanity checks, not the #21268
+  # qualification plan, which no single workflow run can complete.
+  publish:
+    name: 'Create isolated Linux x64 AOT draft prerelease'
+    needs: 'build_and_qualify'
+    if: "github.repository == 'QwenLM/qwen-code' && github.ref == 'refs/heads/main' && inputs.dry_run == false"
+    runs-on: 'ubuntu-24.04'
+    timeout-minutes: 15
+    permissions:
+      contents: 'write'
+    steps:
+      - uses: 'actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c'
+        with:
+          name: 'qwen-code-linux-x64-bun-aot-preview'
+          path: '${{ runner.temp }}/release-assets'
+      - name: 'Create isolated GitHub draft prerelease'
+        env:
+          GH_TOKEN: '${{ github.token }}'
+          RELEASE_TAG: '${{ needs.build_and_qualify.outputs.release_tag }}'
+          RELEASE_VERSION: '${{ needs.build_and_qualify.outputs.version }}'
+          TARGET_SHA: '${{ github.sha }}'
+        run: |
+          set -euo pipefail
+          case "$RELEASE_TAG" in
+            bun-aot-preview-v[0-9]*) ;;
+            *)
+              echo "::error::Refusing to publish unexpected tag '$RELEASE_TAG' (must start with bun-aot-preview-v)." >&2
+              exit 1
+              ;;
+          esac
+          cd "$RUNNER_TEMP/release-assets"
+          sha256sum --check --strict SHA256SUMS
+          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "::error::GitHub release $RELEASE_TAG already exists." >&2
+            exit 1
+          fi
+          notes_file="$RUNNER_TEMP/release-notes.md"
+          cat > "$notes_file" <<EOF
+          Opt-in Linux x64 (glibc) Bun AOT preview archive built from \`${TARGET_SHA}\` (CLI version \`${RELEASE_VERSION}\`).
+
+          This prerelease uses an isolated \`bun-aot-preview-v*\` tag and does not replace or affect npm, classic Node.js standalone archives, OpenTUI previews, or Aliyun OSS release mirroring.
+
+          It is created as a draft on purpose: the checks in this workflow are build sanity checks, not the qualification plan tracked in #21268. Publish this exact archive only after that plan passes for it.
+
+          ### Side-by-side install
+
+          \`\`\`sh
+          sh scripts/installation/install-bun-aot-preview.sh --tag ${RELEASE_TAG}
+          \`\`\`
+
+          ### Rollback
+
+          \`\`\`sh
+          sh scripts/installation/install-bun-aot-preview.sh --rollback
+          \`\`\`
+          EOF
+          args=(
+            "$RELEASE_TAG"
+            qwen-code-linux-x64-bun-aot-preview.tar.gz
+            SHA256SUMS
+            --repo "$GITHUB_REPOSITORY"
+            --target "$TARGET_SHA"
+            --title "Qwen Code Bun AOT Preview ${RELEASE_TAG}"
+            --notes-file "$notes_file"
+            --prerelease
+            --latest=false
+            --draft
+          )
+          gh release create "${args[@]}"

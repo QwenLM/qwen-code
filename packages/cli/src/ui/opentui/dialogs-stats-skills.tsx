@@ -28,14 +28,23 @@ import {
 } from '@opentui/react';
 import type { Config } from '@qwen-code/qwen-code-core/config/config.js';
 import { uiTelemetryService } from '@qwen-code/qwen-code-core/telemetry/uiTelemetry.js';
-import { computeSessionStats } from '../utils/computeStats.js';
+import {
+  computeGenerationRates,
+  computeSessionStats,
+} from '../utils/computeStats.js';
 import { formatDuration } from '../utils/formatters.js';
 import {
   getStatusColor,
   TOOL_SUCCESS_RATE_HIGH,
   TOOL_SUCCESS_RATE_MEDIUM,
 } from '../utils/displayUtils.js';
-import { fmtTokens, getSeriesColors } from '../components/stats-helpers.js';
+import {
+  fmtTokens,
+  getSeriesColors,
+  statsTabs,
+  type StatsTab,
+} from '../components/stats-helpers.js';
+import { useSubscriptionUsage } from '../hooks/use-subscription-usage.js';
 import { ICON } from '../constants.js';
 import { toOriginalKey } from './key-map.js';
 import { clampDialogHeight } from '../utils/layoutUtils.js';
@@ -103,13 +112,6 @@ const SectionTitle = ({ children }: { children?: ReactNode }) => (
   </box>
 );
 
-type StatsTabName = 'session' | 'activity' | 'efficiency';
-const TABS: Array<{ name: StatsTabName; label: string }> = [
-  { name: 'session', label: 'Session' },
-  { name: 'activity', label: 'Activity' },
-  { name: 'efficiency', label: 'Efficiency' },
-];
-
 export function OpenTuiStatsDialog(props: {
   config: Config | null | undefined;
   onClose: () => void;
@@ -119,12 +121,18 @@ export function OpenTuiStatsDialog(props: {
   availableTerminalHeight?: number;
 }) {
   const { config, onClose, isFocused = true } = props;
-  const [tab, setTabState] = useState<StatsTabName>('session');
+  const [selectedTab, setTabState] = useState<StatsTab>('session');
+  const usage = useSubscriptionUsage(
+    config?.getAuthType?.(),
+    selectedTab === 'usage',
+  );
+  const tabs = statsTabs(!!usage);
+  const tab = selectedTab === 'usage' && !usage ? 'session' : selectedTab;
   // A held Tab hands the whole burst to the handler from the last render, so
   // the cycle must read where the previous key of the burst landed.
   const tabRef = useRef(tab);
   tabRef.current = tab;
-  const setTab = (next: StatsTabName) => {
+  const setTab = (next: StatsTab) => {
     tabRef.current = next;
     setTabState(next);
   };
@@ -143,7 +151,7 @@ export function OpenTuiStatsDialog(props: {
     if (!isFocused) return;
     const original = toOriginalKey(key);
     if (original.name === 'tab') {
-      const order = TABS.map((t) => t.name);
+      const order = tabs.map((t) => t.tab);
       const idx = order.indexOf(tabRef.current);
       setTab(
         order[(idx + (original.shift ? -1 : 1) + order.length) % order.length],
@@ -170,20 +178,8 @@ export function OpenTuiStatsDialog(props: {
   const cacheRate = totalInput > 0 ? (totalCached / totalInput) * 100 : 0;
   const generation = metrics.generation;
   const lastGeneration = generation?.last;
-  const lastTps =
-    lastGeneration && lastGeneration.generationDurationMs > 0
-      ? lastGeneration.outputTokens /
-        (lastGeneration.generationDurationMs / 1000)
-      : undefined;
-  const averageTtft =
-    generation && generation.timedRequests > 0
-      ? generation.totalTtftMs / generation.timedRequests
-      : undefined;
-  const sessionTps =
-    generation && generation.totalGenerationDurationMs > 0
-      ? generation.totalThroughputOutputTokens /
-        (generation.totalGenerationDurationMs / 1000)
-      : undefined;
+  const { lastTps, averageTtft, sessionTps } =
+    computeGenerationRates(generation);
 
   const successColor = getStatusColor(computed.successRate, {
     green: TOOL_SUCCESS_RATE_HIGH,
@@ -211,15 +207,20 @@ export function OpenTuiStatsDialog(props: {
     >
       {/* Tab bar */}
       <box flexDirection="row">
-        {TABS.map((t) => {
-          const active = t.name === tab;
+        {tabs.map((t) => {
+          const active = t.tab === tab;
           return (
-            <box key={t.name} marginLeft={t.name === 'session' ? 0 : 1}>
+            <box key={t.tab} marginLeft={t.tab === 'session' ? 0 : 1}>
               <text
-                fg={active ? '#1e1e2e' : C.text}
+                id={
+                  active
+                    ? 'screen-reader-selected-tab'
+                    : 'screen-reader-unselected-tab'
+                }
+                fg={active ? C.hover : C.text}
                 bg={active ? C.accent : undefined}
               >
-                {` ${t.label} `}
+                {` ${t.label()} `}
               </text>
             </box>
           );
@@ -227,7 +228,17 @@ export function OpenTuiStatsDialog(props: {
       </box>
       <box height={1} />
 
-      {tab !== 'session' ? (
+      {tab === 'usage' ? (
+        <box flexDirection="column" paddingLeft={1}>
+          {usage?.map(([label, value], index) => (
+            <box key={label} marginTop={index === 2 ? 1 : 0}>
+              <Row label={value ? `${label}:` : label}>
+                <text fg={C.text}>{value}</text>
+              </Row>
+            </box>
+          ))}
+        </box>
+      ) : tab !== 'session' ? (
         <box flexDirection="column">
           <SectionTitle>
             {tab === 'activity'
@@ -339,7 +350,7 @@ export function OpenTuiStatsDialog(props: {
                   {formatDuration(lastGeneration.generationDurationMs)}
                 </text>
               </Row>
-              <Row label="Output Tokens:">
+              <Row label="Output (incl. Reasoning):">
                 <text fg={C.text}>
                   {lastGeneration.outputTokens.toLocaleString()}
                 </text>
@@ -403,7 +414,7 @@ export function OpenTuiStatsDialog(props: {
         </box>
       )}
 
-      <box marginTop={1}>
+      <box marginTop={1} paddingLeft={tab === 'usage' ? 1 : 0}>
         <text fg={C.dim}>{'tab · esc'}</text>
       </box>
     </box>

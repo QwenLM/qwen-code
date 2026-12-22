@@ -24,7 +24,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
 import { render, screen } from '@testing-library/react';
-import type { LoadedSettings } from '../../config/settings.js';
+import type { LoadedSettings } from '@qwen-code/settings/config/settings.js';
 
 const mocks = vi.hoisted(() => {
   const state = {
@@ -73,7 +73,10 @@ const trust = vi.hoisted(() => ({
   relaunchApp: vi.fn(),
 }));
 
-vi.mock('@opentui/react', () => ({
+vi.mock('@opentui/react', async () => ({
+  useAppContext: (
+    await import('../../test-utils/opentui-catalog.js')
+  ).catalogAppContext(mocks.state.keyboardHandlers),
   useKeyboard: (handler: (key: unknown) => void) => {
     mocks.state.keyboardHandlers.push(handler);
   },
@@ -91,19 +94,24 @@ vi.mock('@opentui/core', () => ({
 vi.mock('./theme.js', () => ({
   C: new Proxy({}, { get: () => '#ffffff' }),
 }));
-vi.mock('../../config/trustedFolders.js', async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import('../../config/trustedFolders.js')>();
-  return {
-    ...actual,
-    isWorkspaceTrusted: trust.isWorkspaceTrusted,
-    loadTrustedFolders: () => ({ setValue: trust.setValue }),
-  };
-});
+vi.mock(
+  '@qwen-code/settings/config/trustedFolders.js',
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import('@qwen-code/settings/config/trustedFolders.js')
+      >();
+    return {
+      ...actual,
+      isWorkspaceTrusted: trust.isWorkspaceTrusted,
+      loadTrustedFolders: () => ({ setValue: trust.setValue }),
+    };
+  },
+);
 vi.mock('../../utils/processUtils.js', () => ({
   relaunchApp: trust.relaunchApp,
 }));
-vi.mock('../../utils/stdioHelpers.js', () => ({
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   writeStderrLineSafe: vi.fn(),
 }));
 vi.mock('node:process', async () => {
@@ -115,7 +123,7 @@ vi.mock('node:process', async () => {
   };
 });
 
-import { TrustLevel } from '../../config/trustedFolders.js';
+import { TrustLevel } from '@qwen-code/settings/config/trustedFolders.js';
 import { OpenTuiFolderTrustGate } from './folder-trust-gate.js';
 
 function baseKeyEvent(overrides: Record<string, unknown> = {}) {
@@ -135,16 +143,10 @@ function baseKeyEvent(overrides: Record<string, unknown> = {}) {
   };
 }
 
-function lastKeyboardHandler(): (key: unknown) => void {
-  const handler = mocks.state.keyboardHandlers.at(-1);
-  if (!handler) throw new Error('no keyboard handler registered');
-  return handler;
-}
-
 async function press(name: string): Promise<void> {
-  const handler = lastKeyboardHandler();
+  const handler = mocks.state.keyboardHandlers.at(-1);
   await act(async () => {
-    handler(baseKeyEvent({ name, sequence: name }));
+    handler?.(baseKeyEvent({ name, sequence: name }));
   });
 }
 
@@ -276,7 +278,7 @@ describe('OpenTuiFolderTrustGate (#56 startup gate)', () => {
 
   it('keeps the gate open when persisting the decision fails', async () => {
     const stderr = vi.mocked(
-      await import('../../utils/stdioHelpers.js'),
+      await import('@qwen-code/serve/support/utils/stdioHelpers.js'),
     ).writeStderrLineSafe;
     trust.setValue.mockImplementationOnce(() => {
       throw new Error('locked');

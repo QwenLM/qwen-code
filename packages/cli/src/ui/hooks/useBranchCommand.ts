@@ -5,20 +5,24 @@
  */
 
 import { useCallback } from 'react';
+import type { WorkflowModeSnapshot } from '@qwen-code/qwen-code-core/core/workflow-mode.js';
 import { getInteractiveModSession } from '../../services/interactive-mod-session.js';
 import { randomUUID } from 'node:crypto';
+import type {
+  Config,
+  ChatRecord,
+  ResumedSessionData,
+} from '@qwen-code/qwen-code-core';
+import { SessionStartSource } from '@qwen-code/qwen-code-core/hooks/types.js';
 import {
-  type Config,
-  type ChatRecord,
-  type ResumedSessionData,
-  SessionStartSource,
   computeUniqueBranchTitle,
   normalizeDerivedBranchTitle,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/services/sessionService.js';
 import {
   buildResumedHistoryItems,
   applyCollapsePolicyAndSummary,
   computeResumedPromptCountSeed,
+  computeResumedUserTurnCount,
 } from '../utils/resumeHistoryUtils.js';
 import type { UseHistoryManagerReturn } from './useHistoryManager.js';
 import type { LoadedSettings } from '../../config/settings.js';
@@ -29,6 +33,7 @@ import {
   resetBackgroundStateForSessionSwitch,
 } from '../utils/backgroundWorkUtils.js';
 import { waitForGoalRuntime } from '../utils/goal-runtime.js';
+import { flushRunUsageOnSessionSwap } from '../../utils/usage-persistence.js';
 
 const BACKGROUND_WORK_BRANCH_BLOCKED_MESSAGE =
   "Stop the current session's running background tasks before branching the conversation.";
@@ -72,7 +77,7 @@ export interface UseBranchCommandOptions {
     'clearItems' | 'loadHistory' | 'addItem'
   >;
   startNewSession: (sessionId: string) => void;
-  seedPromptCount: (count: number) => void;
+  seedPromptCount: (count: number, userPromptCountSeed?: number) => void;
   clearPendingState?: () => void;
   setSessionName?: (name: string | null) => void;
   remount?: () => void;
@@ -134,6 +139,7 @@ export function useBranchCommand(
       // before the latch could name a session a concurrent swap's rollback
       // is about to change (#9844).
       let oldSessionId = config.getSessionId();
+      let oldWorkflowMode: WorkflowModeSnapshot | undefined;
       let coreSwapped = false;
       let uiSwapped = false;
       let toolsInvalidated = false;
@@ -171,6 +177,7 @@ export function useBranchCommand(
         // session the user is on, and forking/rolling back against that
         // stale id would land on a session the UI never shows (#9844).
         oldSessionId = config.getSessionId();
+        oldWorkflowMode = await config.captureWorkflowModeState?.();
 
         // 1. Flush outgoing recorder. A degraded source must not fork because
         //    the visible, unpersisted tail would be silently missing.
@@ -288,17 +295,30 @@ export function useBranchCommand(
             resumed.conversation.messages,
             newSessionId,
           ),
+          computeResumedUserTurnCount(resumed.conversation.messages),
         );
         uiSwapped = true;
+        // Past the commit point: a failed switch rolls back before here,
+        // so the session it returns to keeps its watch tasks.
+        // Mirrors `Config.startNewSession`'s `isSessionTransition`: a branch
+        // always mints a fresh id, so this holds, and the guard keeps the
+        // four switch sites reading alike.
+        if (oldSessionId !== newSessionId) {
+          config.dropSessionWatchTasks(oldSessionId);
+        }
+        flushRunUsageOnSessionSwap(config, oldSessionId);
         config.getLlmClient()?.commitTelemetrySwap?.();
         await getInteractiveModSession(config)?.syncSession('resume');
         clearPendingState?.();
         historyManager.clearItems();
-        historyManager.loadHistory(uiHistoryItems);
+        historyManager.loadHistory(uiHistoryItems, newSessionId);
         resetBackgroundStateForSessionSwitch(config);
 
-        // 9. Apply the already-persisted title to the prompt bar.
-        setSessionName?.(effectiveTitle);
+        // 9. Apply the already-persisted title to the prompt bar. A
+        //    SessionStart hook may have replaced the branch title.
+        setSessionName?.(
+          sessionService.getSessionTitle(newSessionId) ?? effectiveTitle,
+        );
 
         // Refresh terminal UI.
         remount?.();
@@ -343,6 +363,8 @@ export function useBranchCommand(
           try {
             getInteractiveModSession(config)?.invalidateTools();
             config.startNewSession(oldSessionId, prevSessionData);
+            if (oldWorkflowMode)
+              config.restoreWorkflowModeState(oldWorkflowMode);
             // Re-hydrate chat history against the restored session. Best-
             // effort: if this throws too, sessionId + recorder are still
             // back on the parent, which is the load-bearing invariant.

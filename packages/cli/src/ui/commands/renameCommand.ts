@@ -4,11 +4,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import {
-  SESSION_TITLE_MAX_LENGTH,
-  tryGenerateSessionTitle,
-  type SessionTitleFailureReason,
-} from '@qwen-code/qwen-code-core';
+import type { SessionTitleFailureReason } from '@qwen-code/qwen-code-core';
+import { SESSION_TITLE_MAX_LENGTH } from '@qwen-code/qwen-code-core/services/sessionService.js';
+import { tryGenerateSessionTitle } from '@qwen-code/qwen-code-core/services/sessionTitle.js';
 import type { SlashCommand, SlashCommandActionReturn } from './types.js';
 import { CommandKind } from './types.js';
 import { t } from '../../i18n/index.js';
@@ -36,6 +34,26 @@ function titleFailureMessage(reason: SessionTitleFailureReason): string {
       );
     case 'aborted':
       return t('Title generation was cancelled.');
+    case 'rate_limited':
+      return t(
+        'The fast model is rate limited or out of quota. Retry later or configure another fast model with `/model --fast <model>`.',
+      );
+    case 'auth_error':
+      return t(
+        'The fast model rejected authentication. Check its API key in `/auth` or choose another fast model.',
+      );
+    case 'network_error':
+      return t(
+        'Could not reach the fast model endpoint. Check the network or endpoint and try again.',
+      );
+    case 'timeout':
+      return t(
+        'The fast model timed out. Try again or choose another fast model.',
+      );
+    case 'invalid_response':
+      return t(
+        'The fast model returned an unusable response. Try again or choose another fast model.',
+      );
     case 'model_error':
       return t(
         'The fast model could not generate a title (rate limit, auth, network error, or unexpected response format). Check debug log or try again.',
@@ -193,6 +211,7 @@ export const renameCommand: SlashCommand = {
           config,
           context.abortSignal ?? new AbortController().signal,
           titleDisplayTexts,
+          config.getChatRecordingService()?.getModPromptKeysForTitle?.(),
         );
       } finally {
         clearInterval(timer);

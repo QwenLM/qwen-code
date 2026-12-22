@@ -56,6 +56,9 @@ setTimeout(() => {}, 120_000);`;
       await expect(
         InteractiveSession.start({
           command: { bin: process.execPath, args: ['-e', stub] },
+          onStartupFailure: () => {
+            throw new Error('capture failed');
+          },
         }).then((s) => {
           session = s;
         }),
@@ -98,6 +101,29 @@ setTimeout(() => {}, 120_000);`;
     await expect(attempt).rejects.toThrow('CLI exited during startup (code 3');
     await expect(attempt).rejects.toThrow('BOOTCRASH_MARKER');
     expect(Date.now() - startedAt).toBeLessThan(30_000);
+  });
+
+  it('preserves raw startup output beyond the error tail', async () => {
+    let captured = '';
+    const boot = '\x1b[31mBOOT_PREFIX\n' + 'boot detail\n'.repeat(100);
+    const attempt = InteractiveSession.start({
+      command: {
+        bin: process.execPath,
+        args: [
+          '-e',
+          `process.stdout.write(${JSON.stringify(boot)} + '\\x1b[0mBOOT_END');
+setTimeout(() => process.exit(3), 500);`,
+        ],
+      },
+      onStartupFailure: (output) => {
+        captured = output;
+      },
+    });
+    await expect(attempt).rejects.toThrow('CLI exited during startup (code 3');
+    expect(captured).toContain('\x1b[31mBOOT_PREFIX');
+    expect(captured).toContain('\x1b[0mBOOT_END');
+    expect(captured.length).toBeGreaterThan(500);
+    await expect(attempt).rejects.not.toThrow('BOOT_PREFIX');
   });
 
   it('words an immediate post-prompt death from the captured output', async () => {
@@ -144,5 +170,32 @@ setTimeout(() => {}, 120_000);`;
     await session.close();
     await settled;
     expect(Date.now() - startedAt).toBeLessThan(5_000);
+  });
+
+  it('forwards only TMPDIR into the isolated child env', async () => {
+    // An inheritEnv:false suite keeps the operator environment out, but
+    // TMPDIR keeps the child's temp files and compile cache in the run's own
+    // temp dir.
+    vi.stubEnv('QWEN_LOOP_PROBE_OPERATOR_VAR', 'should-not-leak');
+    const dir = mkdtempSync(join(tmpdir(), 'qwen-interactive-session-'));
+    vi.stubEnv('TMPDIR', dir);
+    const envFile = join(dir, 'env.json');
+    const stub = `require('node:fs').writeFileSync(${JSON.stringify(envFile)}, JSON.stringify({
+  operator: process.env.QWEN_LOOP_PROBE_OPERATOR_VAR ?? null,
+  tmpdir: process.env.TMPDIR ?? null,
+}));
+console.log('Type your message');
+setTimeout(() => {}, 120_000);`;
+    try {
+      session = await InteractiveSession.start({
+        command: { bin: process.execPath, args: ['-e', stub] },
+        inheritEnv: false,
+      });
+      const captured = JSON.parse(readFileSync(envFile, 'utf8'));
+      expect(captured.operator).toBeNull();
+      expect(captured.tmpdir).toBe(dir);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

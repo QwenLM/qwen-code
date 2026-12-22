@@ -16,14 +16,14 @@
  * The one renderer-specific seam: ink replays the resumed transcript through
  * `buildResumedHistoryItems` into its own history; the OpenTUI transcript is
  * the neutral streaming model, so the visible replay additionally flows
- * through `resumeEventsFromSession` (the `--resume` replay path) as a single
- * commit, while the ink items still load into the host history for the
- * command context's consumption.
+ * through `projectHistoryToStreamEvents` from the same canonical items as a
+ * single commit. Those exact source IDs also load into the command host.
  */
 
 import { randomUUID } from 'node:crypto';
 import { getInteractiveModSession } from '../../services/interactive-mod-session.js';
 import type { Config } from '@qwen-code/qwen-code-core/config/config.js';
+import type { WorkflowModeSnapshot } from '@qwen-code/qwen-code-core/core/workflow-mode.js';
 import { buildSessionRecoveryPlan } from '@qwen-code/qwen-code-core/core/session-recovery.js';
 import { SessionStartSource } from '@qwen-code/qwen-code-core/hooks/types.js';
 import type { ChatRecord } from '@qwen-code/qwen-code-core/services/chatRecordingService.js';
@@ -45,7 +45,8 @@ import {
   resetBackgroundStateForSessionSwitch,
 } from '../utils/backgroundWorkUtils.js';
 import { waitForGoalRuntime } from '../utils/goal-runtime.js';
-import { resumeEventsFromSession } from './resume-session.js';
+import { flushRunUsageOnSessionSwap } from '../../utils/usage-persistence.js';
+import { projectHistoryToStreamEvents } from './item-projection.js';
 import type { OpenTuiStreamEvent } from './event-adapter.js';
 
 /** The UI surfaces a session switch touches (backend-provided). */
@@ -72,9 +73,9 @@ const BACKGROUND_WORK_BRANCH_BLOCKED_MESSAGE =
   "Stop the current session's running background tasks before branching the conversation.";
 
 /** Collapse-policy application shared by resume and branch (ink parity). */
-function buildUiHistoryItems(
+export function buildUiHistoryItems(
   sessionData: ResumedSessionData,
-  host: SessionSwitchHost,
+  host: Pick<SessionSwitchHost, 'config' | 'settings'>,
 ): HistoryItem[] {
   const rawItems = buildResumedHistoryItems(sessionData, host.config);
   const collapseOnResume =
@@ -132,13 +133,17 @@ export async function handleResumeSession(
   }
 
   const oldSessionId = config.getSessionId();
+  let oldWorkflowMode: WorkflowModeSnapshot | undefined;
   let coreSwapped = false;
   let uiSwapped = false;
   let toolsInvalidated = false;
 
   try {
+    oldWorkflowMode = await config.captureWorkflowModeState?.();
     const cwd = config.getTargetDir();
-    const sessionService = new SessionService(cwd);
+    const sessionService = new SessionService(cwd, {
+      worktreeRoot: config.getWorktreeRoot?.(),
+    });
     sessionService.assertLegacySessionExecution(sessionId);
     const sessionData = await sessionService.loadSession(sessionId);
     if (!sessionData) {
@@ -146,7 +151,6 @@ export async function handleResumeSession(
       config.getLlmClient()?.commitTelemetrySwap?.();
       return;
     }
-    const customTitle = sessionService.getSessionTitle(sessionId);
 
     const recoveryPlan = buildSessionRecoveryPlan({
       sessionId,
@@ -193,11 +197,14 @@ export async function handleResumeSession(
     // 2. UI swap. The commit point is the UI-side session re-key: from here
     //    on a failure must not roll core back OR undo the telemetry replay.
     host.startNewSession(sessionId);
-    host.setSessionName(customTitle ?? null);
+    // Read after initialize(): a SessionStart hook may have renamed it.
+    host.setSessionName(sessionService.getSessionTitle(sessionId) ?? null);
     host.clearPendingState();
     host.clearItems();
     host.loadHistory(uiHistoryItems);
-    host.resetTranscript(resumeEventsFromSession(sessionData, config));
+    host.resetTranscript(
+      projectHistoryToStreamEvents(uiHistoryItems, { config }),
+    );
     if (recoveredNotice) {
       host.addItem(
         { type: MessageType.INFO, text: recoveredNotice },
@@ -205,6 +212,14 @@ export async function handleResumeSession(
       );
     }
     uiSwapped = true;
+    // Past the commit point: a failed switch rolls back before here,
+    // so the session it returns to keeps its watch tasks.
+    // A resume onto the session already current is not a transition: its
+    // watch is still its own, so there is nothing to drop.
+    if (oldSessionId !== sessionId) {
+      config.dropSessionWatchTasks(oldSessionId);
+    }
+    flushRunUsageOnSessionSwap(config, oldSessionId);
     config.getLlmClient()?.commitTelemetrySwap?.();
     await getInteractiveModSession(config)?.syncSession('resume');
   } catch (error) {
@@ -213,6 +228,7 @@ export async function handleResumeSession(
         resetBackgroundStateForSessionSwitch(config);
         getInteractiveModSession(config)?.invalidateTools();
         config.startNewSession(oldSessionId, undefined);
+        if (oldWorkflowMode) config.restoreWorkflowModeState(oldWorkflowMode);
         await config.loadPausedBackgroundAgents(oldSessionId).catch(() => {});
         // Re-hydrate the client against the restored session, mirroring the
         // other three rollback routes (useResumeCommand, useBranchCommand,
@@ -323,6 +339,7 @@ export async function handleBranchSession(
   }
 
   const oldSessionId = config.getSessionId();
+  let oldWorkflowMode: WorkflowModeSnapshot | undefined;
   const newSessionId = randomUUID();
   const sessionService = config.getSessionService();
 
@@ -333,6 +350,7 @@ export async function handleBranchSession(
   let prevSessionData: ResumedSessionData | undefined;
 
   try {
+    oldWorkflowMode = await config.captureWorkflowModeState?.();
     // 1. Flush the outgoing recorder so the source tail is on disk before
     //    the fork (a degraded source must not fork).
     const outgoingRecording = config.getChatRecordingService();
@@ -394,17 +412,31 @@ export async function handleBranchSession(
     host.clearPendingState();
     host.clearItems();
     host.loadHistory(uiHistoryItems);
-    host.resetTranscript(resumeEventsFromSession(resumed, config));
+    host.resetTranscript(
+      projectHistoryToStreamEvents(uiHistoryItems, { config }),
+    );
     uiSwapped = true;
-    resetBackgroundStateForSessionSwitch(config);
+    // Past the commit point: a failed switch rolls back before here,
+    // so the session it returns to keeps its watch tasks.
+    // Mirrors `Config.startNewSession`'s `isSessionTransition`: a branch
+    // always mints a fresh id, so this holds, and the guard keeps the four
+    // switch sites reading alike.
+    if (oldSessionId !== newSessionId) {
+      config.dropSessionWatchTasks(oldSessionId);
+    }
     // The UI re-key commits the swap: from here on a failure keeps the
     // replay — it belongs to the session the user is on.
+    flushRunUsageOnSessionSwap(config, oldSessionId);
     config.getLlmClient()?.commitTelemetrySwap?.();
+    resetBackgroundStateForSessionSwitch(config);
 
     await getInteractiveModSession(config)?.syncSession('resume');
 
-    // 9. Apply the persisted title to the session-name surface.
-    host.setSessionName(effectiveTitle);
+    // 9. Apply the persisted title to the session-name surface. A
+    //    SessionStart hook may have replaced the branch title.
+    host.setSessionName(
+      sessionService.getSessionTitle(newSessionId) ?? effectiveTitle,
+    );
 
     // 10. Announce (two info items, Claude-style).
     const titleInfo = name ? ` "${name}"` : '';
@@ -427,6 +459,7 @@ export async function handleBranchSession(
       try {
         getInteractiveModSession(config)?.invalidateTools();
         config.startNewSession(oldSessionId, prevSessionData);
+        if (oldWorkflowMode) config.restoreWorkflowModeState(oldWorkflowMode);
         await config.getGeminiClient()?.initialize?.();
       } catch (rollbackErr) {
         config

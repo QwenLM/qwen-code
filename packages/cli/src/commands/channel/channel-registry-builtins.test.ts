@@ -29,10 +29,21 @@ const { dingtalkPlugin } = vi.hoisted(() => {
 
 vi.mock('@qwen-code/channel-dingtalk', () => ({
   plugin: dingtalkPlugin,
+  webhookPlugin: {
+    channelType: 'dingtalk-webhook',
+    displayName: 'DingTalk Webhook',
+    outboundOnly: true,
+    defaultDeliveryTarget: { type: 'chat', id: 'default' },
+    management: { fields: [] },
+    createChannel() {
+      throw new Error('not used');
+    },
+  },
 }));
 
 import {
   getPlugin,
+  isBuiltinChannelType,
   registerPlugin,
   supportedChannelCatalog,
 } from './channel-registry.js';
@@ -61,17 +72,26 @@ describe('built-in channel registry', () => {
       type: 'dingtalk',
       displayName: 'DingTalk',
       manageable: false,
+      supportsQrLogin: false,
       fields: [],
     });
     expect(catalog.map((entry) => entry.type)).toContain('gitlab');
+    expect(await isBuiltinChannelType('gitlab')).toBe(true);
+    expect(await isBuiltinChannelType('extension-only')).toBe(false);
     expect(
       catalog.filter((entry) => entry.manageable).map((entry) => entry.type),
     ).toEqual([
+      'weixin',
+      'dingtalk-webhook',
       'dws',
       'email',
       'wecom',
       'wecom-callback',
+      'wecom-webhook',
       'feishu',
+      'feishu-webhook',
+      'generic-webhook',
+      'qq',
       'github',
       'gitlab',
     ]);

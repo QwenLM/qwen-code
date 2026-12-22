@@ -7,12 +7,23 @@
 import type { PermissionManager } from '../permissions/permission-manager.js';
 import type { Config } from '../config/config.js';
 import type { SkillManager } from '../skills/skill-manager.js';
-import type { SkillConfig, SkillLevel } from '../skills/types.js';
+import {
+  skillRestrictionNames,
+  type SkillConfig,
+  type SkillLevel,
+} from '../skills/types.js';
+import {
+  getSkillSource,
+  getTurnSkillSnapshot,
+  type TurnSkillSnapshot,
+} from '../skills/turn-skill-snapshot.js';
 import type { ToolRegistry } from './tool-registry.js';
 import { registerSkillHooks } from '../hooks/registerSkillHooks.js';
+import { isBundledAutofixPr } from './autofix-pr-grants.js';
 import { ToolNames } from './tool-names.js';
 import { escapeXml } from '../utils/xml.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
+import { extractSelectBody, stripMatchingQuotes } from './select-query.js';
 
 const debugLogger = createDebugLogger('SKILL');
 
@@ -59,10 +70,11 @@ export function skillModelInvocationBlock(
   config: Config,
   skillManager: SkillManager,
   skill: SkillConfig,
+  liveOnly?: boolean,
 ): 'disabled' | 'inactive' | 'hidden' | undefined {
-  if (!config.isSkillEnabled(skill)) return 'disabled';
+  if (!config.isSkillEnabled(getSkillSource(skill))) return 'disabled';
   if (skill.disableModelInvocation) return 'hidden';
-  if (!skillManager.isSkillActive(skill)) return 'inactive';
+  if (!skillManager.isSkillActive(skill, liveOnly)) return 'inactive';
   return undefined;
 }
 
@@ -71,7 +83,17 @@ export function skillModelInvocationBlock(
  * Shared between SkillToolInvocation (runtime) and /context (estimation)
  * so that token estimates stay in sync with actual usage.
  */
-export function buildSkillLlmContent(baseDir: string, body: string): string {
+export function buildSkillLlmContent(
+  baseDir: string,
+  body: string,
+  skill?: Pick<SkillConfig, 'name' | 'level'>,
+  config?: Pick<Config, 'getUserSettingsPath'> | null,
+): string {
+  if (config && skill?.level === 'bundled' && skill.name === 'qc-helper') {
+    body = body.replace('{{userSettingsPath}}', () =>
+      JSON.stringify(config.getUserSettingsPath()),
+    );
+  }
   return `Base directory for this skill: ${baseDir}\nImportant: ALWAYS resolve absolute paths from this base directory when working with skills.\n\n${body}\n`;
 }
 
@@ -108,6 +130,13 @@ export interface CollectedAvailableSkills {
   modelInvocableCommands: ReadonlyArray<{ name: string; description: string }>;
   /** File-based skills hidden from model invocation. */
   hiddenSkillNames?: Set<string>;
+  /**
+   * Both spellings of every hidden skill, lowercased — matching only, never
+   * display. This set outlives the live discovery cache by up to the memo TTL,
+   * so a name whose skill has since left the cache can only be attributed here,
+   * and an extension's authored alias is absent from `hiddenSkillNames`.
+   */
+  hiddenSkillSpellings?: Set<string>;
   /** Normalized entries, ready for `renderAvailableSkillsBlock`. */
   entries: AvailableSkillEntry[];
 }
@@ -160,7 +189,12 @@ export function clearCollectedSkillEntriesCache(
 export async function collectAvailableSkillEntries(
   skillManager: SkillManager,
   config: Config,
+  options?: { liveOnly?: boolean },
 ): Promise<CollectedAvailableSkills> {
+  const snapshot = options?.liveOnly ? undefined : getTurnSkillSnapshot();
+  if (snapshot) {
+    return collectAvailableSkillEntriesUncached(skillManager, config, snapshot);
+  }
   const cached = collectCache.get(skillManager);
   if (cached && Date.now() - cached.ts < COLLECT_CACHE_TTL_MS) {
     return cached.promise;
@@ -186,18 +220,35 @@ export async function collectAvailableSkillEntries(
 async function collectAvailableSkillEntriesUncached(
   skillManager: SkillManager,
   config: Config,
+  snapshot?: TurnSkillSnapshot,
 ): Promise<CollectedAvailableSkills> {
   // Include a skill only when the model could invoke it right now (see
   // `skillModelInvocationBlock`). Keeps the listing small in large monorepos
   // where most conditional skills are not yet relevant.
-  const allSkills = await skillManager.listSkills();
-  const isEnabled = (skill: SkillConfig) => config.isSkillEnabled(skill);
+  const allSkills = snapshot
+    ? [
+        ...snapshot.skills,
+        ...(await skillManager.listSkills({ level: 'bundled' })).filter(
+          (skill) =>
+            !snapshot.skills.some((pinned) => pinned.name === skill.name),
+        ),
+      ]
+    : await skillManager.listSkills();
+  const isEnabled = (skill: SkillConfig) =>
+    config.isSkillEnabled(getSkillSource(skill));
 
   const availableSkills = allSkills.filter(
-    (s) => skillModelInvocationBlock(config, skillManager, s) === undefined,
+    (s) =>
+      skillModelInvocationBlock(config, skillManager, s, !snapshot) ===
+      undefined,
   );
   const hiddenSkillNames = new Set(
     allSkills.filter((s) => s.disableModelInvocation).map((s) => s.name),
+  );
+  const hiddenSkillSpellings = new Set(
+    allSkills
+      .filter((s) => s.disableModelInvocation)
+      .flatMap((s) => skillRestrictionNames(s)),
   );
 
   // Track still-pending conditional skills so validation can emit a distinct
@@ -210,7 +261,7 @@ async function collectAvailableSkillEntriesUncached(
           !s.disableModelInvocation &&
           s.paths &&
           s.paths.length > 0 &&
-          !skillManager.isSkillActive(s) &&
+          !skillManager.isSkillActive(s, !snapshot) &&
           isEnabled(s),
       )
       .map((s) => s.name),
@@ -252,6 +303,7 @@ async function collectAvailableSkillEntriesUncached(
     pendingConditionalSkillNames,
     modelInvocableCommands,
     hiddenSkillNames,
+    hiddenSkillSpellings,
     entries,
   };
 }
@@ -289,14 +341,30 @@ export const SKILLS_ACTIVATED_OPENER =
  */
 export function renderAvailableSkillsBlock(
   entries: AvailableSkillEntry[],
+  options: { namesOnly?: boolean; preserveOrder?: boolean } = {},
 ): string {
-  return [...entries]
-    .sort(compareSkillEntries)
+  const ordered = options.preserveOrder
+    ? [...entries]
+    : [...entries].sort(compareSkillEntries);
+  return ordered
     .map((entry) => {
+      if (options.namesOnly) {
+        // Names-only tier: keep the <skill><name> skeleton so the /context
+        // entry regex and dedup keys work unchanged, but drop the description
+        // and location. Descriptions reach the model on demand via the Skill
+        // tool's `query` parameter.
+        return `<skill>
+<name>
+${escapeXml(entry.name)}
+</name>
+</skill>`;
+      }
       if (entry.level !== undefined) {
+        const levelSuffix =
+          entry.level === 'bundled' ? '' : ` (${entry.level})`;
         const descText = `${escapeXml(entry.description)}${
           entry.whenToUse ? ` — ${escapeXml(entry.whenToUse)}` : ''
-        } (${entry.level})`;
+        }${levelSuffix}`;
         return `<skill>
 <name>
 ${escapeXml(entry.name)}
@@ -321,20 +389,196 @@ ${escapeXml(entry.description)}
     .join('\n');
 }
 
+/** Cap on keyword / select-list query results (select:* returns the full set). */
+export const MAX_SKILL_QUERY_RESULTS = 20;
+const WORD_CHAR_RE = /[\p{L}\p{N}]/u;
+
+/** Result of an on-demand query: matched entries in relevance/request order,
+ * valid matches omitted by the 20-result cap (`dropped`, which a follow-up
+ * query will return), and requested `select:` names that matched no single
+ * entry (`notFound`: missing or case-ambiguous).
+ */
+export interface SkillQueryResult {
+  matched: AvailableSkillEntry[];
+  dropped: string[];
+  notFound: string[];
+}
+
+// Strip matching quotes and edge non-word characters via a linear first/last
+// scan (avoiding anchored regex alternations that backtrack quadratically on
+// long punctuation runs). The raw needle is still tried first so names ending
+// in '.' resolve.
+function normalizeNeedle(s: string): string {
+  const unquoted = stripMatchingQuotes(s);
+  let start = 0;
+  while (start < unquoted.length) {
+    const cp = unquoted.codePointAt(start)!;
+    const ch = String.fromCodePoint(cp);
+    if (WORD_CHAR_RE.test(ch)) break;
+    start += ch.length;
+  }
+  let end = unquoted.length;
+  while (end > start) {
+    const prev = unquoted.charCodeAt(end - 1);
+    const step =
+      end - 2 >= start &&
+      prev >= 0xdc00 &&
+      prev <= 0xdfff &&
+      unquoted.charCodeAt(end - 2) >= 0xd800 &&
+      unquoted.charCodeAt(end - 2) <= 0xdbff
+        ? 2
+        : 1;
+    const ch = unquoted.slice(end - step, end);
+    if (WORD_CHAR_RE.test(ch)) break;
+    end -= step;
+  }
+  return unquoted.slice(start, end).toLowerCase();
+}
+
+/**
+ * On-demand description discovery for the names-only listing tier. Mirrors the
+ * tool_search query grammar: `select:name1,name2` (exact spelling first, then an
+ * unambiguous case-insensitive fallback; surrounding quotes stripped; a whole
+ * comma-bearing name is honored before splitting), `select:*` for the full
+ * catalog, or keywords (raw contiguous needle first, then whitespace tokens that
+ * must all appear) over name/description/whenToUse, name matches ranked first.
+ * Pure: callers pass the same membership-filtered entries the listing renders,
+ * so disabled, hidden, or path-gated skills never leak through a query.
+ */
+export function searchSkillEntries(
+  entries: AvailableSkillEntry[],
+  query: string,
+): SkillQueryResult {
+  const trimmed = query.trim();
+  const selector = extractSelectBody(trimmed);
+  if (selector !== null) {
+    if (selector === '*') {
+      return {
+        matched: [...entries].sort(compareSkillEntries),
+        dropped: [],
+        notFound: [],
+      };
+    }
+    const exactByName = new Map<string, AvailableSkillEntry>();
+    const lowerByName = new Map<string, AvailableSkillEntry[]>();
+    for (const entry of entries) {
+      if (exactByName.has(entry.name)) continue;
+      exactByName.set(entry.name, entry);
+      const lower = entry.name.toLowerCase();
+      const bucket = lowerByName.get(lower);
+      if (bucket) {
+        bucket.push(entry);
+      } else {
+        lowerByName.set(lower, [entry]);
+      }
+    }
+    // A command name may itself contain commas; honor the whole selector as a
+    // single name before splitting on ','.
+    const whole = stripMatchingQuotes(selector);
+    const wholeEntry = exactByName.get(whole);
+    if (wholeEntry) return { matched: [wholeEntry], dropped: [], notFound: [] };
+
+    const resolved: AvailableSkillEntry[] = [];
+    const resolvedSet = new Set<AvailableSkillEntry>();
+    const segments: Array<{
+      name: string;
+      entry: AvailableSkillEntry | undefined;
+    }> = [];
+    for (const raw of selector.split(',')) {
+      const name = stripMatchingQuotes(raw.trim());
+      if (!name) continue;
+      let entry = exactByName.get(name);
+      if (!entry) {
+        const variants = lowerByName.get(name.toLowerCase());
+        if (variants?.length === 1) entry = variants[0];
+      }
+      segments.push({ name, entry });
+      if (entry && !resolvedSet.has(entry)) {
+        resolvedSet.add(entry);
+        resolved.push(entry);
+      }
+    }
+    const matched = resolved.slice(0, MAX_SKILL_QUERY_RESULTS);
+    const matchedSet = new Set(matched);
+    const dropped: string[] = [];
+    const droppedSet = new Set<string>();
+    const notFound: string[] = [];
+    const notFoundSet = new Set<string>();
+    for (const { name, entry } of segments) {
+      if (entry && matchedSet.has(entry)) continue;
+      if (entry) {
+        if (!droppedSet.has(entry.name)) {
+          droppedSet.add(entry.name);
+          dropped.push(entry.name);
+        }
+      } else if (!notFoundSet.has(name)) {
+        notFoundSet.add(name);
+        notFound.push(name);
+      }
+    }
+    return { matched, dropped, notFound };
+  }
+  if (trimmed.length === 0) return { matched: [], dropped: [], notFound: [] };
+  const raw = trimmed.toLowerCase();
+  const tokens = [
+    ...new Set(
+      stripMatchingQuotes(trimmed)
+        .split(/\s+/)
+        .map(normalizeNeedle)
+        .filter(Boolean),
+    ),
+  ];
+  const nameHay = (entry: AvailableSkillEntry) => entry.name.toLowerCase();
+  const hay = (entry: AvailableSkillEntry) =>
+    `${entry.name} ${entry.description} ${entry.whenToUse ?? ''}`.toLowerCase();
+  // Compute raw contiguous and normalized-token matches together so trailing
+  // punctuation that raw-matches another entry's prose (e.g. "review." in
+  // "...Pairs with review.") still surfaces the named skill.
+  const ranked: Array<{ entry: AvailableSkillEntry; rank: number }> = [];
+  for (const entry of entries) {
+    const lowerName = nameHay(entry);
+    const nameRaw = lowerName.includes(raw);
+    const nameTokens =
+      tokens.length > 0 && tokens.every((token) => lowerName.includes(token));
+    let rank: number | null = nameRaw ? 0 : nameTokens ? 1 : null;
+    if (rank === null) {
+      const full = hay(entry);
+      const hayRaw = full.includes(raw);
+      const hayTokens =
+        tokens.length > 0 && tokens.every((token) => full.includes(token));
+      if (hayRaw) rank = 2;
+      else if (hayTokens) rank = 3;
+    }
+    if (rank !== null) {
+      ranked.push({ entry, rank });
+    }
+  }
+  ranked.sort(
+    (a, b) => a.rank - b.rank || a.entry.name.localeCompare(b.entry.name),
+  );
+  return {
+    matched: ranked.slice(0, MAX_SKILL_QUERY_RESULTS).map((r) => r.entry),
+    dropped: ranked.slice(MAX_SKILL_QUERY_RESULTS).map((r) => r.entry.name),
+    notFound: [],
+  };
+}
+
 /**
  * Whether a skill's side effects — `allowedTools` session allow rules and
  * frontmatter hooks — may be applied. A project skill is discovered from
  * `<repo>/.qwen/skills/` regardless of folder trust because its body only
  * influences the model, but its side effects grant tool approvals or run
- * repo-supplied commands, so they need a trusted folder: the same gate
- * `Config.getProjectHooks()` applies to settings-file hooks. User, extension
+ * repo-supplied commands, so they need explicit folder trust. Disabling
+ * folder trust does not authorize these side effects. Settings-file project
+ * hooks additionally need the user's approval (`Config.getProjectHooks()`);
+ * skill and subagent frontmatter hooks do not yet. User, extension
  * and bundled skills are not repo-controlled and are unaffected.
  */
 export function canApplySkillSideEffects(
   skill: Pick<SkillConfig, 'level'>,
-  config: Pick<Config, 'isTrustedFolder'>,
+  config: Pick<Config, 'isExplicitlyTrustedFolder'>,
 ): boolean {
-  return skill.level !== 'project' || config.isTrustedFolder();
+  return skill.level !== 'project' || config.isExplicitlyTrustedFolder();
 }
 
 /**
@@ -387,7 +631,7 @@ export function applySkillAllowedTools(
  * added, so re-invoking a skill never stacks duplicate hooks.
  *
  * A project skill's hooks are marked trust-gated by `registerSkillHooks`, so
- * the event handler re-reads folder trust at fire time. `isTrustedFolder()`
+ * the event handler re-reads folder trust at fire time. `isExplicitlyTrustedFolder()`
  * reads the IDE context store first and only falls back to the `Config`'s
  * own readonly field, so with an IDE companion connected that value is live
  * and revoking trust silences an already-registered gate at the next event,
@@ -450,6 +694,12 @@ export class ReviewWorkflowActivationError extends Error {
   }
 }
 
+export class AutofixPrActivationError extends Error {
+  constructor(cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause });
+  }
+}
+
 /**
  * Applies every side effect a skill declares — `allowedTools` session allow
  * rules and frontmatter `hooks:` — behind the single folder-trust gate.
@@ -463,14 +713,18 @@ export class ReviewWorkflowActivationError extends Error {
  *
  * The registrations dedup, so calling this repeatedly for the same
  * skill is safe — and necessary, since folder trust can be granted mid-session.
- * Await review workflow registration before returning the skill to the model.
+ * Await review workflow and autofix_pr tool registration before returning the
+ * skill to the model.
  */
 export async function applySkillSideEffects(
   config:
     | (Pick<Config, 'getHookSystem' | 'getSessionId' | 'getPermissionManager'> &
         Pick<
           Config,
-          'isTrustedFolder' | 'enableReviewWorkflow' | 'isWorkspaceAgentSession'
+          | 'isExplicitlyTrustedFolder'
+          | 'enableReviewWorkflow'
+          | 'enableAutofixPrTool'
+          | 'isWorkspaceAgentSession'
         >)
     | null
     | undefined,
@@ -481,8 +735,8 @@ export async function applySkillSideEffects(
   }
   // A workspace agent runs inside a read-only capability boundary. The skill's
   // body still reaches the model, but its hooks spawn commands (PreToolUse
-  // fires before the invocation guard), and its grants and workflow
-  // registration have no place there.
+  // fires before the invocation guard), and its grants and tool registrations
+  // have no place there.
   if (config.isWorkspaceAgentSession?.()) {
     if (skill.allowedTools?.length || skill.hooks) {
       debugLogger.warn(
@@ -494,10 +748,18 @@ export async function applySkillSideEffects(
   if (!canApplySkillSideEffects(skill, config)) {
     if (skill.allowedTools?.length || skill.hooks) {
       debugLogger.warn(
-        `Skill "${skill.name}" is a project skill in an untrusted folder; ignoring its allowedTools and hooks.`,
+        `Skill "${skill.name}" requires explicit folder trust; ignoring its allowedTools and hooks. Enable security.folderTrust.enabled in user settings and trust this folder, or grant IDE workspace trust.`,
       );
     }
     return;
+  }
+  if (
+    'sourceFilePath' in skill &&
+    (skill.allowedTools?.length || Object.keys(skill.hooks ?? {}).length)
+  ) {
+    throw new Error(
+      `turn_skill_session_effects_unavailable: "${skill.name}" requires session-scoped hooks or allow rules and cannot run in this pinned turn`,
+    );
   }
   applySkillAllowedTools(config.getPermissionManager(), skill.allowedTools, {
     trustGated: skill.level === 'project',
@@ -508,6 +770,13 @@ export async function applySkillSideEffects(
       await config.enableReviewWorkflow();
     } catch (error) {
       throw new ReviewWorkflowActivationError(error);
+    }
+  }
+  if (isBundledAutofixPr(skill)) {
+    try {
+      await config.enableAutofixPrTool();
+    } catch (error) {
+      throw new AutofixPrActivationError(error);
     }
   }
 }

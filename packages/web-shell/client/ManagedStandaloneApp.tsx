@@ -1,20 +1,36 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  type ReactNode,
+} from 'react';
 import type {
   ManagedAgentProvider,
   ManagedModelPreset,
 } from './components/managed/managed-agent-provider';
-import { createJavaManagedAgentProvider } from './components/managed/java-managed-agent-provider';
+import {
+  createJavaManagedAgentProvider,
+  type JavaManagedAgentProviderOptions,
+} from './components/managed/java-managed-agent-provider';
+import { ManagedAgentWebShell } from './components/LazyPages';
+import { ManagedLocalOpsCard } from './components/managed/ManagedLocalOpsCard';
+import {
+  ManagedGatewayContext,
+  ManagedLocalOpsContext,
+} from './components/managed/ManagedStandaloneSidebar';
+import {
+  ImageProxyContext,
+  type ImageProxyConfig,
+} from './components/messages/image-proxy-auth';
 import { RootErrorFallback } from './components/RootErrorFallback';
+import { StandaloneContext } from './config/standalone';
+import { FontScaleProvider } from './typography/font-scale-context';
 import type { WebShellLanguage } from './i18n';
 import { buildSessionPathname, parseSessionId } from './utils/sessionPath';
+import { hasManagedAppMarker } from './utils/managed-app-marker';
 
-export function hasManagedAppMarker(): boolean {
-  return (
-    document
-      .querySelector('meta[name="qwen-managed-app"]')
-      ?.getAttribute('content') === 'true'
-  );
-}
+export { hasManagedAppMarker };
 
 export function ManagedStandaloneApp({
   daemonToken,
@@ -23,13 +39,45 @@ export function ManagedStandaloneApp({
 }: {
   daemonToken?: string;
   language?: WebShellLanguage;
-  children: (provider: ManagedAgentProvider) => ReactNode;
+  children: (
+    provider: ManagedAgentProvider,
+    enableDeploymentUpgrade: boolean,
+  ) => ReactNode;
 }) {
   const [attempt, setAttempt] = useState(0);
   const [state, setState] = useState<{
     provider?: ManagedAgentProvider;
+    gatewayOptions?: JavaManagedAgentProviderOptions;
+    localOpsAvailable?: boolean;
+    enableDeploymentUpgrade?: boolean;
     error?: Error;
   }>({});
+  const localOpsRequest = useCallback(
+    (requestPath: string, init?: RequestInit) => {
+      const headers = new Headers(init?.headers);
+      if (daemonToken && !headers.has('Authorization')) {
+        headers.set('Authorization', `Bearer ${daemonToken}`);
+      }
+      return fetch(`${window.location.origin}${requestPath}`, {
+        ...init,
+        headers,
+        cache: 'no-store',
+        redirect: 'error',
+      });
+    },
+    [daemonToken],
+  );
+  const renderLocalOps = useCallback(
+    () => <ManagedLocalOpsCard request={localOpsRequest} standalone />,
+    [localOpsRequest],
+  );
+  const gatewayImageProxyConfig = useMemo<ImageProxyConfig>(
+    () => ({
+      baseUrl: window.location.origin,
+      token: daemonToken,
+    }),
+    [daemonToken],
+  );
   useEffect(() => {
     const controller = new AbortController();
     setState({});
@@ -55,7 +103,10 @@ export function ManagedStandaloneApp({
           typeof boot.agentId !== 'string' ||
           !boot.agentId.trim() ||
           !('enableWorkspaceBinding' in boot) ||
-          boot.enableWorkspaceBinding !== true
+          boot.enableWorkspaceBinding !== true ||
+          ('managedOnly' in boot && typeof boot.managedOnly !== 'boolean') ||
+          ('localOpsAvailable' in boot &&
+            typeof boot.localOpsAvailable !== 'boolean')
         ) {
           throw new Error('Managed application returned invalid boot options.');
         }
@@ -87,7 +138,7 @@ export function ManagedStandaloneApp({
         }
         const modelPresets = rawPresets as ManagedModelPreset[];
         if (!controller.signal.aborted) {
-          const provider = createJavaManagedAgentProvider({
+          const options: JavaManagedAgentProviderOptions = {
             baseUrl: window.location.origin,
             productScope: boot.productScope,
             agentId: boot.agentId,
@@ -95,7 +146,7 @@ export function ManagedStandaloneApp({
             modelPresets,
             getHeaders: (): HeadersInit =>
               daemonToken ? { Authorization: `Bearer ${daemonToken}` } : {},
-          });
+          };
           const url = new URL(window.location.href);
           if (url.searchParams.get('managed') === '1') {
             // Managed restoration must not restore a stale Local route or history target.
@@ -106,7 +157,16 @@ export function ManagedStandaloneApp({
             url.searchParams.delete('context');
             window.history.replaceState(null, '', url);
           }
-          setState({ provider });
+          setState({
+            enableDeploymentUpgrade:
+              'enableDeploymentUpgrade' in boot &&
+              boot.enableDeploymentUpgrade === true,
+            localOpsAvailable:
+              'localOpsAvailable' in boot && boot.localOpsAvailable === true,
+            ...('managedOnly' in boot && boot.managedOnly
+              ? { gatewayOptions: options }
+              : { provider: createJavaManagedAgentProvider(options) }),
+          });
         }
       })
       .catch((error: unknown) => {
@@ -128,12 +188,96 @@ export function ManagedStandaloneApp({
       />
     );
   }
+  if (state.gatewayOptions) {
+    return (
+      <FontScaleProvider standalone>
+        {/* ManagedAgentWebShell mounts its own provider; without this marker
+            standalone resolves false and a stored `system` preference would
+            silently stay at 100%. */}
+        <StandaloneContext.Provider value>
+          <ManagedGatewayContext.Provider value>
+            <ManagedLocalOpsContext.Provider
+              value={state.localOpsAvailable ? renderLocalOps : undefined}
+            >
+              <ImageProxyContext.Provider value={gatewayImageProxyConfig}>
+                <ManagedGatewaySurface
+                  options={state.gatewayOptions}
+                  enableDeploymentUpgrade={state.enableDeploymentUpgrade}
+                  language={language}
+                />
+              </ImageProxyContext.Provider>
+            </ManagedLocalOpsContext.Provider>
+          </ManagedGatewayContext.Provider>
+        </StandaloneContext.Provider>
+      </FontScaleProvider>
+    );
+  }
   if (!state.provider) {
     return (
-      <div role="status" style={{ padding: '2rem' }}>
-        {language === 'zh-CN' ? '正在连接…' : 'Connecting…'}
+      <div
+        role="status"
+        style={{ padding: '2rem' }}
+        lang={language}
+        dir={language === 'ar' ? 'rtl' : 'ltr'}
+      >
+        {language === 'zh-TW'
+          ? '正在連線…'
+          : language === 'zh-CN'
+            ? '正在连接…'
+            : language === 'ru'
+              ? 'Подключение…'
+              : language === 'ar'
+                ? 'جارٍ الاتصال…'
+                : 'Connecting…'}
       </div>
     );
   }
-  return children(state.provider);
+  return (
+    <FontScaleProvider standalone>
+      {children(state.provider, state.enableDeploymentUpgrade === true)}
+    </FontScaleProvider>
+  );
+}
+
+function selectedGatewaySession(): string | undefined {
+  return (
+    new URL(window.location.href).searchParams.get('managedSession') ??
+    undefined
+  );
+}
+
+function ManagedGatewaySurface({
+  options,
+  enableDeploymentUpgrade,
+  language,
+}: {
+  options: JavaManagedAgentProviderOptions;
+  enableDeploymentUpgrade?: boolean;
+  language: WebShellLanguage;
+}) {
+  const [sessionId, setSessionId] = useState(selectedGatewaySession);
+  useEffect(() => {
+    const restore = () => setSessionId(selectedGatewaySession());
+    window.addEventListener('popstate', restore);
+    return () => window.removeEventListener('popstate', restore);
+  }, []);
+  return (
+    <ManagedAgentWebShell
+      {...options}
+      enableDeploymentUpgrade={enableDeploymentUpgrade}
+      language={language}
+      sessionId={sessionId}
+      onSessionChange={(next) => {
+        setSessionId(next);
+        const url = new URL(window.location.href);
+        url.searchParams.set('managed', '1');
+        if (next) url.searchParams.set('managedSession', next);
+        else url.searchParams.delete('managedSession');
+        if (url.href !== window.location.href) {
+          window.history.pushState(null, '', url);
+        }
+      }}
+      style={{ height: '100dvh' }}
+    />
+  );
 }

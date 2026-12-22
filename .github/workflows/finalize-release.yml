@@ -19,7 +19,7 @@ jobs:
     name: 'Finalize Stable Release'
     runs-on: 'ubuntu-latest'
     if: |-
-      ${{ github.repository == 'QwenLM/qwen-code' && (github.event_name == 'workflow_dispatch' || github.event.release.prerelease == false) }}
+      ${{ github.repository == 'QwenLM/qwen-code' && (github.event_name == 'workflow_dispatch' || (github.event.release.prerelease == false && startsWith(github.event.release.tag_name, 'v'))) }}
     environment:
       name: 'production-release'
     permissions:
@@ -249,6 +249,8 @@ jobs:
               --title "chore(release): ${RELEASE_TAG}" \
               --body "Automated release PR for ${RELEASE_TAG}. Syncs package.json versions and CHANGELOG.md on main.")"
           fi
+
+          gh pr update-branch "${pr_url}"
 
           echo "PR_URL=${pr_url}" >> "${GITHUB_OUTPUT}"
           echo "SHOULD_MERGE=true" >> "${GITHUB_OUTPUT}"

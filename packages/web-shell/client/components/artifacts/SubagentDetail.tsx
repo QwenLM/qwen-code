@@ -1,15 +1,46 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { randomUUID } from '../../utils/random-uuid.js';
+import { useWorkspaceFileChanges } from './useWorkspaceFileChanges';
+import { useDaemonAvailabilityController } from '../../daemon/availability-context.js';
+import { isDaemonUnavailableError } from '../../daemon/availability.js';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   DaemonSessionProvider,
+  useActions,
   useConnection,
   useWorkspace,
 } from '@qwen-code/web-shell/daemon-react-sdk';
-import type { DaemonSessionArtifact } from '@qwen-code/sdk/daemon';
+import type {
+  DaemonSessionAgentTaskStatus,
+  DaemonSessionArtifact,
+} from '@qwen-code/sdk/daemon';
+import {
+  SubagentOverviewBar,
+  findAgentTaskForSubagent,
+  readExecutionSummary,
+  readPositiveNumber,
+  useSubagentDetailHost,
+  type SubagentResolutionMetrics,
+} from './SubagentOverviewBar';
 import type { ACPToolCall, Message } from '../../adapters/types';
 import { WEB_SHELL_MAX_TRANSCRIPT_BLOCKS } from '../../constants/sessions';
 import { useAnimationFrameTranscriptSnapshot } from '../../hooks/useAnimationFrameTranscriptBlocks';
+import { useBackgroundTasks } from '../../hooks/useBackgroundTasks';
 import { useMessagesFromBlocks } from '../../hooks/useMessages';
 import { useSessionArtifacts } from '../../hooks/useSessionArtifacts';
+import {
+  OptionalShellDetailsProvider,
+  useShellDetailsOpener,
+  useShellDetailsValue,
+} from '../../shellDetailsContext';
+import {
+  resolveWebShellBackendCapabilities,
+  useWebShellCustomization,
+} from '../../customization';
+import {
+  getTaskActivityKey,
+  hasActiveTaskActivity,
+} from '../../utils/taskActivity';
+import { ReportedArtifactRegistration } from '../ReportedArtifactRegistration';
 import { useI18n } from '../../i18n';
 import {
   SubagentDetailsProvider,
@@ -17,26 +48,24 @@ import {
 } from '../../subagentDetailsContext';
 import { MessageList } from '../MessageList';
 import { getAgentDescription } from '../messages/toolFormatting';
-import { Badge } from '../ui/badge';
+import { TaskStatusActions } from '../../tasks-core/TaskStatusActions';
+import { TaskStatusBadge } from '../../tasks-core/TaskStatusBadge';
+import { TaskStopButton } from '../../tasks-core/TaskStopButton';
+import { normalizeTaskStatus } from '../../tasks-core/task-status';
 import type { TurnOutputOpenRequest } from './TurnOutputs';
 import {
   getArtifactsByTurn,
   getFileChangesByTurn,
 } from './turnOutputSelectors';
+import { fileChangeOwnerSessionId } from './workspace-file-changes';
 import styles from './SubagentDetail.module.css';
 
 interface SubagentResolution {
   sessionId: string;
+  taskId?: string;
   status: string;
   durationMs?: number;
-  inputTokens?: number;
-  outputTokens?: number;
-  cachedTokens?: number;
-}
-
-interface SubagentMetrics {
-  status: string;
-  durationMs?: number;
+  totalTokens?: number;
   inputTokens?: number;
   outputTokens?: number;
   cachedTokens?: number;
@@ -45,44 +74,34 @@ interface SubagentMetrics {
 function getSubagentMetrics(
   rootTool: ACPToolCall,
   resolution: SubagentResolution,
-): SubagentMetrics {
-  const raw =
-    typeof rootTool.rawOutput === 'object' && rootTool.rawOutput !== null
-      ? (rootTool.rawOutput as Record<string, unknown>)
-      : undefined;
-  const summary =
-    typeof raw?.['executionSummary'] === 'object' &&
-    raw['executionSummary'] !== null
-      ? (raw['executionSummary'] as Record<string, unknown>)
-      : undefined;
-  const summaryDuration = summary?.['totalDurationMs'];
-  const inputTokens = summary?.['inputTokens'];
-  const outputTokens = summary?.['outputTokens'];
-  const cachedTokens = summary?.['cachedTokens'];
+): SubagentResolutionMetrics & { status: string } {
+  const summary = readExecutionSummary(rootTool);
+  const summaryDuration = readPositiveNumber(summary?.['totalDurationMs']);
 
   return {
     status: resolution.status,
     durationMs:
-      typeof summaryDuration === 'number'
-        ? summaryDuration
-        : rootTool.endTime && rootTool.startTime
-          ? Math.max(0, rootTool.endTime - rootTool.startTime)
-          : resolution.durationMs,
+      summaryDuration ??
+      (rootTool.endTime && rootTool.startTime
+        ? Math.max(0, rootTool.endTime - rootTool.startTime)
+        : readPositiveNumber(resolution.durationMs)),
+    totalTokens:
+      readPositiveNumber(summary?.['totalTokens']) ??
+      readPositiveNumber(resolution.totalTokens),
     inputTokens:
-      typeof inputTokens === 'number' ? inputTokens : resolution.inputTokens,
+      readPositiveNumber(summary?.['inputTokens']) ??
+      readPositiveNumber(resolution.inputTokens),
     outputTokens:
-      typeof outputTokens === 'number' ? outputTokens : resolution.outputTokens,
+      readPositiveNumber(summary?.['outputTokens']) ??
+      readPositiveNumber(resolution.outputTokens),
     cachedTokens:
-      typeof cachedTokens === 'number' ? cachedTokens : resolution.cachedTokens,
+      readPositiveNumber(summary?.['cachedTokens']) ??
+      readPositiveNumber(resolution.cachedTokens),
   };
 }
 
 function createDetailClientId(): string {
-  const suffix =
-    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-      ? crypto.randomUUID()
-      : Math.random().toString(36).slice(2);
-  return `subagent-detail:${suffix}`;
+  return `subagent-detail:${randomUUID()}`;
 }
 
 export function findSubagentRootTool(
@@ -100,15 +119,12 @@ export function findSubagentRootTool(
 }
 
 function statusLabel(status: string, t: ReturnType<typeof useI18n>['t']) {
-  switch (status) {
+  switch (normalizeTaskStatus(status)) {
     case 'completed':
-    case 'success':
       return t('subagent.completed');
     case 'failed':
-    case 'error':
       return t('subagent.failed');
     case 'cancelled':
-    case 'canceled':
       return t('subagent.cancelled');
     case 'paused':
       return t('subagent.paused');
@@ -120,7 +136,10 @@ function statusLabel(status: string, t: ReturnType<typeof useI18n>['t']) {
 function SubagentDetailContent({
   rootTool,
   resolution,
+  agentTask,
   onStop,
+  onAbandon,
+  onLocateInTranscript,
   onRightPanelOpen,
   onArtifactsChange,
   onOpenSubagent,
@@ -128,7 +147,10 @@ function SubagentDetailContent({
 }: {
   rootTool: ACPToolCall;
   resolution: SubagentResolution;
+  agentTask?: DaemonSessionAgentTaskStatus;
   onStop?: () => Promise<{ cancelled: boolean }>;
+  onAbandon?: () => Promise<void>;
+  onLocateInTranscript?: () => void;
   onRightPanelOpen?: (request: TurnOutputOpenRequest) => void;
   onArtifactsChange?: (
     sessionId: string,
@@ -139,30 +161,74 @@ function SubagentDetailContent({
 }) {
   const { t } = useI18n();
   const connection = useConnection();
+  const actions = useActions();
   const { blocks, blockChangeSummary } = useAnimationFrameTranscriptSnapshot();
   const messages = useMessagesFromBlocks(t, blocks, blockChangeSummary);
-  const { artifacts } = useSessionArtifacts();
+  const { artifacts, hydrated, refresh } = useSessionArtifacts();
+  const shellDetailsOpener = useShellDetailsOpener();
+  const { backendCapabilities } = useWebShellCustomization();
+  const tasksSupported = useMemo(
+    () => resolveWebShellBackendCapabilities(backendCapabilities).tasks,
+    [backendCapabilities],
+  );
+  const workflowsEnabled =
+    connection.supportedCommands?.workflowsEnabled === true;
+  const taskActivityKey = useMemo(
+    () => getTaskActivityKey(messages),
+    [messages],
+  );
+  const taskActivityActive = useMemo(
+    () => hasActiveTaskActivity(messages, { workflowsEnabled }),
+    [messages, workflowsEnabled],
+  );
+  const sessionTasks = useBackgroundTasks(
+    connection.sessionId,
+    taskActivityKey,
+    taskActivityActive,
+    tasksSupported && connection.status === 'connected',
+    0,
+    workflowsEnabled,
+  );
+  const shellDetails = useShellDetailsValue({
+    tasks: sessionTasks,
+    sessionId: connection.sessionId,
+    sessionActions: actions,
+    onOpenShell: shellDetailsOpener,
+  });
   const artifactsByTurn = useMemo(
     () =>
       getArtifactsByTurn(messages, artifacts, connection.workspaceCwd || ''),
     [artifacts, connection.workspaceCwd, messages],
   );
-  const fileChangesByTurn = useMemo(
-    () =>
-      getFileChangesByTurn(
-        messages,
-        artifactsByTurn,
-        connection.workspaceCwd || '',
-      ),
-    [artifactsByTurn, connection.workspaceCwd, messages],
+  const fileChangesByTurn = useWorkspaceFileChanges(
+    messages,
+    artifactsByTurn,
+    connection.workspaceCwd ||
+      connection.standaloneSession?.projectlessOutputDirectory ||
+      '',
+    connection.sessionId
+      ? fileChangeOwnerSessionId(connection.sessionId)
+      : undefined,
+    connection.workspaceCwd ? undefined : null,
   );
   const description = getAgentDescription(rootTool);
   const metrics = useMemo(
     () => getSubagentMetrics(rootTool, resolution),
     [resolution, rootTool],
   );
-  const isRunning =
-    metrics.status === 'running' || metrics.status === 'in_progress';
+  const effectiveStatus =
+    agentTask?.status === 'paused' && metrics.status !== 'cancelled'
+      ? 'paused'
+      : metrics.status;
+  const isRunning = normalizeTaskStatus(effectiveStatus) === 'running';
+  const transcriptToolCount = useMemo(
+    () =>
+      messages.reduce(
+        (sum, msg) => sum + (msg.role === 'tool_group' ? msg.tools.length : 0),
+        0,
+      ),
+    [messages],
+  );
   const [stopping, setStopping] = useState(false);
   const [stopError, setStopError] = useState('');
 
@@ -175,14 +241,34 @@ function SubagentDetailContent({
     };
   }, [artifacts, connection.sessionId, onArtifactsChange]);
 
+  const reviewSourceRef = useRef({ messages, artifactsByTurn });
+  reviewSourceRef.current = { messages, artifactsByTurn };
   const handleRightPanelOpen = useCallback(
     (request: TurnOutputOpenRequest) => {
+      const source = reviewSourceRef.current;
       onRightPanelOpen?.({
         ...request,
+        ...(request.kind === 'review'
+          ? {
+              unfilteredChanges:
+                getFileChangesByTurn(
+                  source.messages,
+                  source.artifactsByTurn,
+                  connection.workspaceCwd ||
+                    connection.standaloneSession?.projectlessOutputDirectory ||
+                    '',
+                ).get(request.turnId) ?? request.changes,
+            }
+          : {}),
         sourceSessionId: connection.sessionId,
       });
     },
-    [connection.sessionId, onRightPanelOpen],
+    [
+      connection.sessionId,
+      connection.workspaceCwd,
+      connection.standaloneSession?.projectlessOutputDirectory,
+      onRightPanelOpen,
+    ],
   );
 
   useEffect(() => {
@@ -207,54 +293,66 @@ function SubagentDetailContent({
   };
 
   const transcript = (
-    <MessageList
-      messages={messages}
-      pendingApproval={null}
-      loadingTranscript={connection.loadingTranscript}
-      catchingUp={connection.catchingUp}
-      isResponding={isRunning}
-      activeTurnStartedAt={isRunning ? rootTool.startTime : undefined}
-      workspaceCwd={connection.workspaceCwd || ''}
-      hideSessionTimeline
-      firstTurnMetrics={metrics}
-      includeSubagentToolUsageInMetrics={false}
-      turnFileChanges={fileChangesByTurn}
-      sourceSessionId={connection.sessionId}
-      turnArtifacts={artifactsByTurn}
-      onTurnOutputOpen={handleRightPanelOpen}
-      onError={onError}
-    />
+    <OptionalShellDetailsProvider value={shellDetails}>
+      <MessageList
+        messages={messages}
+        pendingApproval={null}
+        loadingTranscript={connection.loadingTranscript}
+        catchingUp={connection.catchingUp}
+        isResponding={isRunning}
+        activeTurnStartedAt={isRunning ? rootTool.startTime : undefined}
+        workspaceCwd={connection.workspaceCwd || ''}
+        hideSessionTimeline
+        firstTurnMetrics={metrics}
+        includeSubagentToolUsageInMetrics={false}
+        turnFileChanges={fileChangesByTurn}
+        sourceSessionId={connection.sessionId}
+        turnArtifacts={artifactsByTurn}
+        onTurnOutputOpen={handleRightPanelOpen}
+        onError={onError}
+      />
+    </OptionalShellDetailsProvider>
   );
 
   return (
     <div className={styles.detail}>
+      {/* The detail view runs under its own DaemonSessionProvider for the
+          subagent session; App's registration mount only covers the main
+          session, so register this session's reported artifacts here. */}
+      <ReportedArtifactRegistration
+        registered={artifacts}
+        hydrated={hydrated}
+        refresh={refresh}
+      />
       <div className={styles.overview}>
         <div className={styles.descriptionRow}>
           {description && (
             <div className={styles.description}>{description}</div>
           )}
-          <div className={styles.statusActions}>
-            <Badge
-              variant="outline"
-              className={styles.statusTag}
-              data-status={metrics.status}
-            >
-              {statusLabel(metrics.status, t)}
-            </Badge>
+          <TaskStatusActions>
+            <TaskStatusBadge
+              status={effectiveStatus}
+              label={statusLabel(effectiveStatus, t)}
+            />
             {isRunning && onStop && (
-              <button
-                type="button"
-                className={styles.stopButton}
-                disabled={stopping}
+              <TaskStopButton
+                busy={stopping}
                 onClick={() => void handleStop()}
-              >
-                {stopping ? t('common.loading') : t('tasks.action.stop')}
-              </button>
+              />
             )}
-          </div>
+          </TaskStatusActions>
         </div>
         {stopError && <div className={styles.stopError}>{stopError}</div>}
       </div>
+      <SubagentOverviewBar
+        rootTool={rootTool}
+        agentTask={agentTask}
+        effectiveStatus={effectiveStatus}
+        resolutionMetrics={metrics}
+        transcriptToolCount={transcriptToolCount}
+        onLocateInTranscript={onLocateInTranscript}
+        onAbandon={onAbandon}
+      />
       <div className={styles.transcript}>
         {onOpenSubagent ? (
           <SubagentDetailsProvider onOpen={onOpenSubagent}>
@@ -295,6 +393,7 @@ export function SubagentDetail({
   onError?: (error: unknown, fallback: string) => void;
 }) {
   const { t } = useI18n();
+  const host = useSubagentDetailHost();
   const workspace = useWorkspace();
   const parentConnection = useConnection();
   const { blocks: parentBlocks, blockChangeSummary: parentBlockChangeSummary } =
@@ -312,18 +411,48 @@ export function SubagentDetail({
     key: 0,
     clientId: createDetailClientId(),
   }));
+  const availability = useDaemonAvailabilityController();
   const [resolution, setResolution] = useState<SubagentResolution>();
   const [loadError, setLoadError] = useState(false);
+  const refreshResolutionRef = useRef<(() => void) | null>(null);
+  const hostAgentTask =
+    host && host.sessionId === sessionId
+      ? findAgentTaskForSubagent(
+          host.agentTasks,
+          rootToolCallId,
+          resolution?.taskId,
+        )
+      : undefined;
+  const observedHostTaskRef = useRef<string | undefined>(undefined);
+
+  useEffect(() => {
+    const signature = hostAgentTask
+      ? `${hostAgentTask.id}:${hostAgentTask.status}`
+      : undefined;
+    const previous = observedHostTaskRef.current;
+    observedHostTaskRef.current = signature;
+    if (previous !== undefined && previous !== signature) {
+      refreshResolutionRef.current?.();
+    }
+  }, [hostAgentTask]);
 
   useEffect(() => {
     let cancelled = false;
     let hasResolved = false;
     let retryCount = 0;
     let lastResolvedRunning = false;
+    let inFlight = false;
+    let refreshOnRecovery = false;
     let refreshTimer: ReturnType<typeof setTimeout> | undefined;
     setResolution(undefined);
     setLoadError(false);
     const refresh = async () => {
+      if (inFlight) return;
+      if (availability && availability.getSnapshot() !== 'available') {
+        refreshOnRecovery = true;
+        return;
+      }
+      inFlight = true;
       try {
         const resolved = await workspace.client.resolveSubagentSession(
           sessionId,
@@ -334,11 +463,20 @@ export function SubagentDetail({
         retryCount = 0;
         lastResolvedRunning = resolved.status === 'running';
         setResolution(resolved);
-        if (resolved.status === 'running') {
+        setLoadError(false);
+        if (
+          resolved.status === 'running' &&
+          (!availability || availability.getSnapshot() === 'available')
+        ) {
           refreshTimer = setTimeout(() => void refresh(), 3_000);
         }
-      } catch {
-        if (cancelled) return;
+      } catch (error) {
+        if (
+          cancelled ||
+          isDaemonUnavailableError(error) ||
+          (availability && availability.getSnapshot() !== 'available')
+        )
+          return;
         if (retryCount < 3) {
           retryCount += 1;
           refreshTimer = setTimeout(() => void refresh(), 3_000);
@@ -347,14 +485,56 @@ export function SubagentDetail({
         } else if (lastResolvedRunning) {
           refreshTimer = setTimeout(() => void refresh(), 30_000);
         }
+      } finally {
+        inFlight = false;
+        if (
+          refreshOnRecovery &&
+          !cancelled &&
+          (!availability || availability.getSnapshot() === 'available')
+        ) {
+          refreshOnRecovery = false;
+          if (refreshTimer) clearTimeout(refreshTimer);
+          void refresh();
+        }
       }
     };
+    const triggerRefresh = () => {
+      if (refreshTimer) clearTimeout(refreshTimer);
+      if (inFlight) {
+        refreshOnRecovery = true;
+      } else {
+        void refresh();
+      }
+    };
+    refreshResolutionRef.current = triggerRefresh;
+    let wasAvailable = availability?.getSnapshot() === 'available';
+    const unsubscribeAvailability = availability?.subscribe(() => {
+      const available = availability.getSnapshot() === 'available';
+      if (available === wasAvailable) return;
+      wasAvailable = available;
+      if (refreshTimer) clearTimeout(refreshTimer);
+      if (
+        available &&
+        (refreshOnRecovery || !hasResolved || lastResolvedRunning)
+      ) {
+        if (inFlight) {
+          refreshOnRecovery = true;
+        } else {
+          refreshOnRecovery = false;
+          void refresh();
+        }
+      }
+    });
     void refresh();
     return () => {
       cancelled = true;
+      if (refreshResolutionRef.current === triggerRefresh) {
+        refreshResolutionRef.current = null;
+      }
+      unsubscribeAvailability?.();
       if (refreshTimer) clearTimeout(refreshTimer);
     };
-  }, [instance.key, rootToolCallId, sessionId, workspace.client]);
+  }, [availability, instance.key, rootToolCallId, sessionId, workspace.client]);
 
   if (loadError) {
     return (
@@ -379,6 +559,58 @@ export function SubagentDetail({
     return <div className={styles.state}>{t('subagent.detailsLoading')}</div>;
   }
 
+  const isWorkflowRoot = Boolean(
+    initialRootTool.rawOutput &&
+      typeof initialRootTool.rawOutput === 'object' &&
+      'workflowRunId' in initialRootTool.rawOutput,
+  );
+  const resolvedAgentTask = hostAgentTask;
+  const locateInTranscript =
+    host?.onLocateToolCall && host.sessionId === sessionId
+      ? () =>
+          host.onLocateToolCall!(
+            resolvedAgentTask &&
+              rootToolCallId === resolvedAgentTask.id &&
+              resolvedAgentTask.toolUseId
+              ? resolvedAgentTask.toolUseId
+              : rootToolCallId,
+            sessionId,
+          )
+      : undefined;
+  const markCancelled = () => {
+    setResolution((current) =>
+      current ? { ...current, status: 'cancelled' } : current,
+    );
+    refreshResolutionRef.current?.();
+  };
+  const handleAbandon =
+    resolvedAgentTask && host?.onCancelAgentTask
+      ? async () => {
+          try {
+            await host.onCancelAgentTask!(resolvedAgentTask.id);
+            markCancelled();
+          } catch (error) {
+            const code = error instanceof Error ? error.message.trim() : '';
+            if (code === 'not_running' || code === 'not_found') {
+              refreshResolutionRef.current?.();
+            }
+            throw error;
+          }
+        }
+      : isWorkflowRoot
+        ? undefined
+        : async () => {
+            const result = await workspace.client.cancelSubagentSession(
+              sessionId,
+              rootToolCallId,
+            );
+            if (!result.cancelled) {
+              refreshResolutionRef.current?.();
+              throw new Error(t('tasks.alreadyStopped'));
+            }
+            markCancelled();
+          };
+
   return (
     <DaemonSessionProvider
       key={`${instance.key}:${resolution.sessionId}`}
@@ -393,6 +625,9 @@ export function SubagentDetail({
       <SubagentDetailContent
         rootTool={rootTool}
         resolution={resolution}
+        agentTask={resolvedAgentTask}
+        onLocateInTranscript={locateInTranscript}
+        onAbandon={handleAbandon}
         onRightPanelOpen={onRightPanelOpen}
         onArtifactsChange={onArtifactsChange}
         onOpenSubagent={
@@ -403,9 +638,7 @@ export function SubagentDetail({
         }
         onError={onError}
         onStop={
-          initialRootTool.rawOutput &&
-          typeof initialRootTool.rawOutput === 'object' &&
-          'workflowRunId' in initialRootTool.rawOutput
+          isWorkflowRoot
             ? undefined
             : () =>
                 workspace.client.cancelSubagentSession(

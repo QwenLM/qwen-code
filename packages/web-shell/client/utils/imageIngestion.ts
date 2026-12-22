@@ -1,5 +1,19 @@
 import type { PromptFile, PromptImage } from '../adapters/promptTypes';
 
+export function createImageIngestionLane() {
+  const activeReaders = new Set<FileReader>();
+  return {
+    tail: Promise.resolve(),
+    pendingBatches: 0,
+    onReaderCreated: (reader: FileReader) => activeReaders.add(reader),
+    onReaderSettled: (reader: FileReader) => activeReaders.delete(reader),
+    abortReaders() {
+      for (const reader of activeReaders) reader.abort();
+      activeReaders.clear();
+    },
+  };
+}
+
 export type ImageIngestionRejectionReason =
   | 'unavailable'
   | 'too-large'
@@ -40,6 +54,7 @@ export interface FileIngestionBatchResult {
 interface ReaderLifecycle {
   onReaderCreated?: (reader: FileReader) => void;
   onReaderSettled?: (reader: FileReader) => void;
+  isCancelled?: () => boolean;
   maxBytes?: number;
 }
 
@@ -288,7 +303,6 @@ export function extractFileTransfer(
     fileCandidates: [],
     rejected: [],
   };
-  let hasUnavailableFileItem = false;
 
   if (dataTransfer.files.length > 0) {
     for (const file of Array.from(dataTransfer.files)) {
@@ -299,7 +313,6 @@ export function extractFileTransfer(
       if (item.kind !== 'file') continue;
       const file = item.getAsFile();
       if (!file) {
-        hasUnavailableFileItem = true;
         result.rejected.push({ reason: 'unavailable' });
         continue;
       }
@@ -307,15 +320,17 @@ export function extractFileTransfer(
     }
   }
 
-  return {
-    ...result,
-    claimed:
-      source === 'drop'
-        ? hasFileTransferPayload(dataTransfer)
-        : result.imageCandidates.length > 0 ||
-          result.fileCandidates.length > 0 ||
-          hasUnavailableFileItem,
-  };
+  const claimed = hasFileTransferPayload(dataTransfer);
+  if (
+    source === 'paste' &&
+    claimed &&
+    result.imageCandidates.length === 0 &&
+    result.fileCandidates.length === 0 &&
+    result.rejected.length === 0
+  ) {
+    result.rejected.push({ reason: 'unavailable' });
+  }
+  return { ...result, claimed };
 }
 
 function readImage(
@@ -386,6 +401,7 @@ export async function readImageTransfer(
   let nextIndex = 0;
   const readNext = async () => {
     while (nextIndex < candidates.length) {
+      if (lifecycle.isCancelled?.()) break;
       const index = nextIndex++;
       try {
         settled[index] = {

@@ -13,6 +13,10 @@ import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ManagedAgentProvider } from './components/managed/managed-agent-provider';
 import { createJavaManagedAgentProvider } from './components/managed/java-managed-agent-provider';
+// Transform the standalone shell's large dependency graphs during collection,
+// not inside the first timed boot. main itself must run fresh for each URL.
+import './components/sidebar/WebShellSidebar';
+import './components/StandaloneAuth';
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -43,11 +47,15 @@ vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
 vi.mock('./components/WorkspaceSessionProvider', () => ({
   WorkspaceSessionProvider: () => null,
 }));
+vi.mock('./ManagedAgentWebShell', () => ({
+  ManagedAgentWebShell: () => null,
+}));
 vi.mock('./config/daemon', () => ({
   getDaemonBaseUrl: () => '',
   getAllowedDaemonOrigin: (value: string) => value,
   confirmDaemonTarget: vi.fn(),
   isKnownDaemonTarget: () => false,
+  isDaemonMixedContent: () => false,
   // No token in the URL, so boot blocks on the postMessage handshake — the
   // window in which the watchdog's grace period can expire.
   getDaemonToken: () => testState.storedToken,
@@ -155,10 +163,12 @@ describe('web shell boot', () => {
       'browser-token',
     ) as React.ReactElement<{
       daemonToken: string;
-      children: (provider: ManagedAgentProvider) => React.ReactElement<{
-        daemonToken: string;
-        managedAgentProvider: ManagedAgentProvider;
-      }>;
+      children: (
+        provider: ManagedAgentProvider,
+        enableDeploymentUpgrade: boolean,
+      ) => React.ReactElement<
+        React.ComponentProps<typeof import('./main').StandaloneApp>
+      >;
     }>;
     expect(managedBoot.type).toBe(
       (await import('./ManagedStandaloneApp')).ManagedStandaloneApp,
@@ -168,7 +178,11 @@ describe('web shell boot', () => {
       baseUrl: window.location.origin,
       productScope: 'local:installation-1',
     });
-    const shell = managedBoot.props.children(provider);
+    const shell = managedBoot.props.children(provider, true);
+    expect(shell.props.enableDeploymentUpgrade).toBe(true);
+    expect(
+      managedBoot.props.children(provider, false).props.enableDeploymentUpgrade,
+    ).toBe(false);
     expect(shell.type).toBe((await import('./main')).StandaloneApp);
     expect(shell.props.daemonToken).toBe('browser-token');
     expect(shell.props.managedAgentProvider).toBe(provider);
@@ -207,9 +221,9 @@ describe('web shell boot', () => {
     );
     expect(probes.length).toBeGreaterThan(0);
     for (const [, init] of probes) {
-      expect(init).toMatchObject({
-        headers: { Authorization: 'Bearer still-valid-device-credential' },
-      });
+      expect(new Headers(init?.headers).get('Authorization')).toBe(
+        'Bearer still-valid-device-credential',
+      );
     }
   });
 
@@ -241,9 +255,9 @@ describe('web shell boot', () => {
     );
     expect(probes.length).toBeGreaterThan(0);
     for (const [, init] of probes) {
-      expect(init).toMatchObject({
-        headers: { Authorization: 'Bearer stale-device-credential' },
-      });
+      expect(new Headers(init?.headers).get('Authorization')).toBe(
+        'Bearer stale-device-credential',
+      );
     }
     // …but its rejection must surface the rescan recovery, not the
     // terminal-token copy a phone user cannot act on.

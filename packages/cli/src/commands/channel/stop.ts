@@ -1,5 +1,5 @@
 import type { CommandModule } from 'yargs';
-import { isSameProcess } from '@qwen-code/qwen-code-core';
+import { isSameProcess } from '@qwen-code/qwen-code-core/utils/process-liveness.js';
 import { writeStderrLine, writeStdoutLine } from '../../utils/stdioHelpers.js';
 import {
   readServiceInfo,
@@ -12,7 +12,7 @@ import type { ServiceInfo, SignalServiceOutcome } from './pidfile.js';
 import {
   QWEN_DAEMON_TOKEN_ENV,
   QWEN_SERVER_TOKEN_ENV,
-} from '../../serve/channel-worker-env.js';
+} from '@qwen-code/serve/channel-worker-env.js';
 
 interface StopArgs {
   'daemon-url'?: string;

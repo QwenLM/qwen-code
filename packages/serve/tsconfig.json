@@ -1,0 +1,201 @@
+{
+  "extends": "../../tsconfig.json",
+  "compilerOptions": {
+    "outDir": "dist",
+    "lib": ["DOM", "DOM.Iterable", "ES2023"],
+    "rootDir": "src",
+    // The core, acp-bridge, SDK and settings entries of
+    // packages/cli/tsconfig.json, copied as they are: a module of those
+    // packages resolves to the same file from either package, so the bundle
+    // holds one copy of it.
+    "paths": {
+      "@qwen-code/qwen-code-core": ["../core/src/index.ts"],
+      "@qwen-code/qwen-code-core/shellResult": [
+        "../core/src/utils/shell-result.ts"
+      ],
+      "@qwen-code/qwen-code-core/subSessionConstants": [
+        "../core/src/tools/sub-session-constants.ts"
+      ],
+      "@qwen-code/qwen-code-core/transcriptRecords": [
+        "../core/src/utils/transcript-records.ts"
+      ],
+      "@qwen-code/qwen-code-core/telemetryConstants": [
+        "../core/src/telemetry/constants.ts"
+      ],
+      "@qwen-code/qwen-code-core/omni": ["../core/src/omni/index.ts"],
+      "@qwen-code/qwen-code-core/omniPolicyCollection": [
+        "../core/src/omni/policy/model-call-collection.ts"
+      ],
+      "@qwen-code/qwen-code-core/goalWire": ["../core/src/goals/goal-wire.ts"],
+      "@qwen-code/qwen-code-core/noFollowOpen": [
+        "../core/src/utils/no-follow-open.ts"
+      ],
+      "@qwen-code/qwen-code-core/storage": ["../core/src/config/storage.ts"],
+      "@qwen-code/qwen-code-core/atomicFileWrite": [
+        "../core/src/utils/atomicFileWrite.ts"
+      ],
+      "@qwen-code/qwen-code-core/debugLogger": [
+        "../core/src/utils/debugLogger.ts"
+      ],
+      "@qwen-code/qwen-code-core/envVarResolver": [
+        "../core/src/utils/envVarResolver.ts"
+      ],
+      "@qwen-code/qwen-code-core/toolWriteOrigin": [
+        "../core/src/services/tool-write-origin.ts"
+      ],
+      "@qwen-code/qwen-code-core/memoryScopes": [
+        "../core/src/memory/scopes.ts"
+      ],
+      "@qwen-code/qwen-code-core/conversationsRuntimeMarker": [
+        "../core/src/utils/conversations-runtime-marker.ts"
+      ],
+      "@qwen-code/qwen-code-core/subagentRuntime": [
+        "../core/src/subagent-runtime.ts"
+      ],
+      "@qwen-code/qwen-code-core/*": ["../core/src/*"],
+      "@qwen-code/acp-bridge": ["../acp-bridge/src/index.ts"],
+      "@qwen-code/acp-bridge/channel": ["../acp-bridge/src/channel/channel.ts"],
+      "@qwen-code/acp-bridge/channelControlTimeouts": [
+        "../acp-bridge/src/channel/channel-control-timeouts.ts"
+      ],
+      "@qwen-code/acp-bridge/channelSharding": [
+        "../acp-bridge/src/channel/channel-sharding.ts"
+      ],
+      "@qwen-code/acp-bridge/childHeapPolicy": [
+        "../acp-bridge/src/channel/child-heap-policy.ts"
+      ],
+      "@qwen-code/acp-bridge/compactionEngine": [
+        "../acp-bridge/src/replay/compactionEngine.ts"
+      ],
+      "@qwen-code/acp-bridge/daemonMemoryBudget": [
+        "../acp-bridge/src/channel/daemon-memory-budget.ts"
+      ],
+      "@qwen-code/acp-bridge/externalToolGuard": [
+        "../acp-bridge/src/permission/externalToolGuard.ts"
+      ],
+      "@qwen-code/acp-bridge/inMemoryChannel": [
+        "../acp-bridge/src/channel/inMemoryChannel.ts"
+      ],
+      "@qwen-code/acp-bridge/logRedaction": [
+        "../acp-bridge/src/utils/logRedaction.ts"
+      ],
+      "@qwen-code/acp-bridge/mcpTimeouts": [
+        "../acp-bridge/src/utils/mcpTimeouts.ts"
+      ],
+      "@qwen-code/acp-bridge/ndJsonStream": [
+        "../acp-bridge/src/channel/ndJsonStream.ts"
+      ],
+      "@qwen-code/acp-bridge/permission": [
+        "../acp-bridge/src/permission/permission.ts"
+      ],
+      "@qwen-code/acp-bridge/processRegistry": [
+        "../acp-bridge/src/channel/process-registry.ts"
+      ],
+      "@qwen-code/acp-bridge/promptLedger": [
+        "../acp-bridge/src/replay/prompt-ledger.ts"
+      ],
+      "@qwen-code/acp-bridge/replayWindowLimits": [
+        "../acp-bridge/src/replay/replayWindowLimits.ts"
+      ],
+      "@qwen-code/acp-bridge/sameHostStaging": [
+        "../acp-bridge/src/utils/same-host-staging.ts"
+      ],
+      "@qwen-code/acp-bridge/sessionArtifacts": [
+        "../acp-bridge/src/session/sessionArtifacts.ts"
+      ],
+      "@qwen-code/acp-bridge/sessionAttachments": [
+        "../acp-bridge/src/session/sessionAttachments.ts"
+      ],
+      "@qwen-code/acp-bridge/sessionAttachTuning": [
+        "../acp-bridge/src/session/session-attach-tuning.ts"
+      ],
+      "@qwen-code/acp-bridge/sessionRestoreTimeout": [
+        "../acp-bridge/src/session/session-restore-timeout.ts"
+      ],
+      "@qwen-code/acp-bridge/sessionSource": [
+        "../acp-bridge/src/session/session-source.ts"
+      ],
+      "@qwen-code/acp-bridge/sessionStartupConfig": [
+        "../acp-bridge/src/session/session-startup-config.ts"
+      ],
+      "@qwen-code/acp-bridge/sharedSessionReaper": [
+        "../acp-bridge/src/session/shared-session-reaper.ts"
+      ],
+      "@qwen-code/acp-bridge/spawnChannel": [
+        "../acp-bridge/src/channel/spawnChannel.ts"
+      ],
+      "@qwen-code/acp-bridge/standbyChannelPool": [
+        "../acp-bridge/src/channel/standby-channel-pool.ts"
+      ],
+      "@qwen-code/acp-bridge/transcriptReplay": [
+        "../acp-bridge/src/replay/transcript-replay.ts"
+      ],
+      "@qwen-code/acp-bridge/workflowAncestorTrust": [
+        "../acp-bridge/src/session/workflow-ancestor-trust.ts"
+      ],
+      "@qwen-code/acp-bridge/workflowHistory": [
+        "../acp-bridge/src/session/workflow-history.ts"
+      ],
+      "@qwen-code/acp-bridge/workspacePaths": [
+        "../acp-bridge/src/utils/workspacePaths.ts"
+      ],
+      "@qwen-code/acp-bridge/*": ["../acp-bridge/src/*"],
+      "@qwen-code/sdk": ["../sdk-typescript/src/index.ts"],
+      "@qwen-code/sdk/daemon/ui": ["../sdk-typescript/src/daemon/ui/index.ts"],
+      "@qwen-code/sdk/daemon/ui/transcript": [
+        "../sdk-typescript/src/daemon/ui/transcript.ts"
+      ],
+      "@qwen-code/sdk/daemon/types": ["../sdk-typescript/src/daemon/types.ts"],
+      "@qwen-code/sdk/*": ["../sdk-typescript/src/*"],
+      "@qwen-code/settings/*": ["../settings/src/*"]
+    }
+  },
+  "include": ["src/**/*.ts", "src/**/*.json"],
+  "exclude": [
+    "node_modules",
+    "dist",
+    "src/auth.test.ts",
+    "src/server.test.ts",
+    // Suites split out of server.test.ts (#21085) that inherit its same
+    // pre-existing type errors. The other split suites type-check and stay in.
+    "src/server.capabilities.test.ts",
+    "src/server.extension-install.test.ts",
+    "src/server.extension-management.test.ts",
+    "src/server.live-runtime.test.ts",
+    "src/server.session-archive.test.ts",
+    "src/server.session-branch.test.ts",
+    "src/server.session-controls.test.ts",
+    "src/server.session-create-cleanup.test.ts",
+    "src/server.session-create-git.test.ts",
+    "src/server.session-metadata-topology.test.ts",
+    "src/server.session-prompt.test.ts",
+    "src/server.session-restore.test.ts",
+    "src/server.session-snapshots-export.test.ts",
+    "src/server.session-status.test.ts",
+    "src/server.session-transcript.test.ts",
+    "src/server.sse-admission.test.ts",
+    "src/server.startup-and-health.test.ts",
+    "src/server.workspace-runtime.test.ts",
+    "src/server.workspace-sessions-pagination.test.ts",
+    "src/server.workspace-sessions.test.ts",
+    "src/server.workspace-tools.test.ts"
+  ],
+  "references": [
+    { "path": "../core" },
+    { "path": "../acp-bridge" },
+    { "path": "../sdk-typescript/tsconfig.reference.json" },
+    { "path": "../settings" },
+    { "path": "../channels/base" },
+    { "path": "../channels/telegram" },
+    { "path": "../channels/weixin" },
+    { "path": "../channels/dingtalk" },
+    { "path": "../channels/dws" },
+    { "path": "../channels/email" },
+    { "path": "../channels/wecom" },
+    { "path": "../channels/feishu" },
+    { "path": "../channels/generic-webhook" },
+    { "path": "../channels/qqbot" },
+    { "path": "../channels/github" },
+    { "path": "../channels/gitlab" }
+  ]
+}

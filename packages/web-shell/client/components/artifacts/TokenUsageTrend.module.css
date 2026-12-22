@@ -1,0 +1,321 @@
+/* `.spread` renders inside model cards, outside `.trend`, so both roots
+ * declare the shared colors. */
+.trend,
+.spread {
+  --trend-ink: color-mix(in srgb, var(--foreground) 70%, var(--card));
+  --trend-grid: color-mix(in srgb, var(--border) 70%, transparent);
+  --trend-failure: var(--error-color);
+}
+
+.header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 8px;
+  margin-bottom: 8px;
+}
+
+.metricToggle {
+  display: inline-flex;
+  padding: 2px;
+  border-radius: 8px;
+  background: var(--muted);
+}
+.metricToggle > button {
+  padding: 2px 8px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--trend-ink);
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.6;
+  cursor: pointer;
+}
+.metricToggle > button[aria-pressed='true'] {
+  background: var(--card);
+  color: var(--foreground);
+  font-weight: 600;
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--foreground) 12%, transparent);
+}
+.metricToggle > button:focus-visible,
+.legend button:focus-visible {
+  outline: 2px solid var(--foreground);
+  outline-offset: 1px;
+}
+
+.chart {
+  position: relative;
+  width: 100%;
+  touch-action: pan-y;
+}
+.chart svg {
+  display: block;
+  overflow: visible;
+}
+
+.grid {
+  stroke: var(--trend-grid);
+  stroke-width: 1;
+}
+
+.line {
+  fill: none;
+  stroke: var(--model-color);
+  stroke-width: 2;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+.dot {
+  fill: var(--model-color);
+  fill-opacity: 0.45;
+}
+.failure {
+  fill: none;
+  stroke: var(--trend-failure);
+  stroke-width: 2;
+  stroke-linecap: round;
+}
+.crosshair {
+  stroke: var(--trend-ink);
+  stroke-width: 1;
+  stroke-dasharray: 2 3;
+}
+.stat,
+.chart {
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+  margin-block: 8px;
+}
+.stat {
+  --model-color: var(--foreground);
+  border-bottom: 1px solid var(--trend-grid);
+  padding-bottom: 6px;
+}
+.trend button {
+  min-height: 30px;
+}
+.stat .header,
+.chart .header {
+  margin-bottom: 2px;
+}
+.stat .line {
+  stroke-width: 1.75;
+}
+.tooltipSlot {
+  height: 112px;
+  margin-block: 8px;
+}
+.tooltip {
+  box-sizing: border-box;
+  height: 100%;
+  overflow-y: auto;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--muted);
+  color: var(--foreground);
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  font-variant-numeric: tabular-nums;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.tooltipPlaceholder {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px dashed var(--border);
+  border-radius: 8px;
+  color: var(--trend-ink);
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  text-align: center;
+}
+.tipHeader {
+  margin-bottom: 4px;
+  color: var(--trend-ink);
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+}
+.tipEmpty {
+  color: var(--trend-ink);
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+}
+.tipModel + .tipModel {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--trend-grid);
+}
+.tipModelTitle {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+}
+.tipSample,
+.tipFailure {
+  padding-inline-start: 15px;
+  color: var(--trend-ink);
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+}
+.tipFailure {
+  color: var(--trend-failure);
+}
+.singleModel {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+  color: var(--trend-ink);
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+}
+
+.swatch {
+  flex-shrink: 0;
+  width: 9px;
+  height: 9px;
+  border-radius: 2px;
+  background: var(--model-color);
+}
+
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+  margin: 6px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.legend li {
+  min-width: 0;
+  max-width: 100%;
+}
+.legend button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 2px 0;
+  border: none;
+  background: none;
+  color: var(--foreground);
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  cursor: pointer;
+}
+.legend button[aria-pressed='false'] {
+  opacity: 0.45;
+}
+.legendName {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.note {
+  margin: 6px 0 0;
+  color: var(--trend-ink);
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.5;
+}
+
+.spread {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 10px;
+}
+.spreadTrack {
+  position: relative;
+  flex: 1;
+  min-width: 48px;
+  height: 12px;
+}
+.spreadTrack::before {
+  content: '';
+  position: absolute;
+  top: 5px;
+  right: 0;
+  left: 0;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--trend-grid);
+}
+.spreadRange {
+  position: absolute;
+  top: 3px;
+  height: 6px;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--model-color) 35%, transparent);
+}
+.spreadDot {
+  position: absolute;
+  top: 3px;
+  width: 6px;
+  height: 6px;
+  margin-left: -3px;
+  border-radius: 50%;
+  background: var(--model-color);
+  opacity: 0.55;
+}
+.spreadMedian {
+  position: absolute;
+  top: 0;
+  width: 2px;
+  height: 12px;
+  margin-left: -1px;
+  border-radius: 1px;
+  background: var(--foreground);
+}
+.spreadText {
+  flex-shrink: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--trend-ink);
+  font-family: ui-monospace, monospace;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .legend button {
+    transition: none;
+  }
+}

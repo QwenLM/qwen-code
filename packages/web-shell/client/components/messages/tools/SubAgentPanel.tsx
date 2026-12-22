@@ -217,6 +217,7 @@ function SubAgentStream({ text }: { text: string }) {
       {compactThinking && !documentMode && (overflowing || streamExpanded) && (
         <button
           className={styles.expandToggle}
+          data-web-shell-expand-toggle=""
           onClick={() => setStreamExpanded((v) => !v)}
           aria-expanded={streamExpanded}
           aria-label={t('subagent.toggleStream')}
@@ -340,7 +341,10 @@ export function SubAgentPanel({
           }}
         >
           <StatusIcon status={displayStatus} />
-          <span className={chromeStyles.lineName}>
+          <span
+            className={chromeStyles.lineName}
+            {...(tool.agentPath ? { title: tool.agentPath } : {})}
+          >
             {localizeAgentTypeName(agentType, t)}:
           </span>
           {description && (

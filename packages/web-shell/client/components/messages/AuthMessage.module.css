@@ -82,7 +82,7 @@
   color: var(--foreground);
   background: transparent;
   font: inherit;
-  text-align: left;
+  text-align: start;
   cursor: pointer;
 }
 
@@ -180,4 +180,9 @@
 .actionButton:disabled {
   cursor: not-allowed;
   opacity: 0.45;
+}
+
+.newBadge {
+  color: var(--agent-purple-500, #c4a0ed);
+  margin-inline-start: 6px;
 }

@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test } from './utils/test';
 import {
   assistantTextEvent,
   createWebShellDaemonScenario,
@@ -6,31 +6,30 @@ import {
 } from './utils/mockDaemon';
 import { completeReplay } from './visuals/harness';
 
-for (const enabled of [false, true, undefined]) {
-  test(`loading phrase setting ${enabled} controls host phrases @smoke`, async ({
+for (const theme of ['light', 'dark'] as const) {
+  test(`streaming status omits rotating loading phrases (${theme}) @smoke`, async ({
     page,
   }, testInfo) => {
-    const key = 'ui.accessibility.enableLoadingPhrases';
     const phrase = 'Host loading phrase';
     const scenario = createWebShellDaemonScenario();
-    if (enabled !== undefined) {
-      scenario.settings.settings.push({
-        key,
-        type: 'boolean',
-        label: 'Enable Loading Phrases',
-        category: 'UI',
-        requiresRestart: true,
-        default: true,
-        values: { effective: enabled },
-      });
-    }
+    // Even if an older daemon or settings file still sends the deprecated key
+    // set to true, rotating loading phrases must never render.
+    scenario.settings.settings.push({
+      key: 'ui.accessibility.enableLoadingPhrases',
+      type: 'boolean',
+      label: 'Enable Loading Phrases (deprecated)',
+      category: 'UI',
+      requiresRestart: false,
+      default: false,
+      values: { effective: true },
+    });
     const daemon = await installMockDaemon(page, scenario, {
       baseURL: String(testInfo.project.use.baseURL),
     });
     const params = new URLSearchParams({
       sessionId: scenario.sessionId,
       loadingPhrase: phrase,
-      theme: 'light',
+      theme,
       sidebar: 'false',
     });
     await page.clock.install();
@@ -50,47 +49,94 @@ for (const enabled of [false, true, undefined]) {
     await stream();
     const meta = page
       .locator('span')
-      .filter({ hasText: /^\(\d+s.*esc to cancel\)$/ });
+      .filter({ hasText: /^\d+s.*esc to cancel$/ });
     await expect(meta).toBeVisible();
+    // The cancel hint is a real, enabled stop button, not just a keyboard
+    // caption (a disabled hint would still be visible).
+    await expect(
+      meta.getByRole('button', { name: 'esc to cancel' }),
+    ).toBeEnabled();
     const status = meta.locator('..');
+    const expectCleanPresentation = async () => {
+      await expect(meta).toHaveText(
+        /^\d+s · [↑↓] [\d.]+k? tok · esc to cancel$/,
+      );
+      await expect
+        .poll(() =>
+          meta.evaluate((element) => ({
+            before: getComputedStyle(element, '::before').content,
+            after: getComputedStyle(element, '::after').content,
+            color: getComputedStyle(element).color,
+          })),
+        )
+        .toEqual({
+          before: 'none',
+          after: 'none',
+          color: await status
+            .locator('span')
+            .first()
+            .evaluate((element) => getComputedStyle(element).color),
+        });
+    };
+    await expectCleanPresentation();
     await expect(status.locator('span').first()).not.toBeEmpty();
-    await expect(status).toContainText('tokens');
-    await expect(page.getByText(phrase, { exact: true })).toHaveCount(
-      enabled === false ? 0 : 1,
-    );
+    await expect(meta).toContainText('tok');
+    await expect(meta).not.toContainText('tokens');
+    await expect(page.getByText(phrase, { exact: true })).toHaveCount(0);
     await page.screenshot({
-      path: testInfo.outputPath(`loading-phrases-${enabled}.png`),
+      path: testInfo.outputPath(`streaming-status-removed-${theme}.png`),
     });
 
     await page.clock.fastForward(16_000);
     await stream();
     await expect(meta).toBeVisible();
-    await expect(page.getByText(phrase, { exact: true })).toHaveCount(
-      enabled === false ? 0 : 1,
-    );
+    await expect(page.getByText(phrase, { exact: true })).toHaveCount(0);
+    await expectCleanPresentation();
 
-    const updated = enabled === false;
-    scenario.settings.settings = scenario.settings.settings.filter(
-      (setting) => setting.key !== key,
-    );
-    scenario.settings.settings.push({
-      key,
-      type: 'boolean',
-      label: 'Enable Loading Phrases',
-      category: 'UI',
-      requiresRestart: true,
-      default: true,
-      values: { effective: updated },
+    await page.setViewportSize({ width: 600, height: 900 });
+    await expectCleanPresentation();
+    await page.screenshot({
+      path: testInfo.outputPath(`streaming-status-removed-narrow-${theme}.png`),
     });
-    await daemon.sendEvent({
-      v: 1,
-      type: 'settings_changed',
-      data: { key, value: updated, scope: 'user' },
-    });
-    await stream();
-    await expect(meta).toBeVisible();
-    await expect(page.getByText(phrase, { exact: true })).toHaveCount(
-      updated ? 1 : 0,
-    );
   });
 }
+
+test('activating the status-line hint cancels the in-flight turn @smoke', async ({
+  page,
+}, testInfo) => {
+  const scenario = createWebShellDaemonScenario();
+  const daemon = await installMockDaemon(page, scenario, {
+    baseURL: String(testInfo.project.use.baseURL),
+  });
+  const params = new URLSearchParams({
+    sessionId: scenario.sessionId,
+    theme: 'light',
+    sidebar: 'false',
+  });
+  await page.clock.install();
+  await page.goto(`/e2e/settings-harness.html?${params}`);
+  await completeReplay(
+    page,
+    daemon,
+    scenario.sessionId,
+    scenario.events.length,
+  );
+  await daemon.sendEvent(
+    assistantTextEvent('Response in progress', {
+      sessionId: scenario.sessionId,
+    }),
+  );
+  const meta = page.locator('span').filter({ hasText: /esc to cancel$/ });
+  await expect(meta).toBeVisible();
+  const cancelled = page.waitForRequest(
+    (request) =>
+      request.method() === 'POST' &&
+      new URL(request.url()).pathname.endsWith('/cancel'),
+  );
+  await meta.getByRole('button', { name: 'esc to cancel' }).click();
+  await cancelled;
+  await expect(meta).toHaveCount(0);
+  await expect(
+    page.locator('[data-web-shell-composer-submit]'),
+  ).toHaveAccessibleName('Send message');
+});

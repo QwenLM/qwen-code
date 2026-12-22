@@ -22,6 +22,9 @@ export function daemonUiEventToTerminalText(event: DaemonUiEvent): string {
     case 'thought.text.delta':
       return terminalLine('thought', event.text, '2');
     case 'tool.update':
+      // Lifecycle name-only events carry no status; rendering one would emit
+      // "tool undefined <name>" for every tool call.
+      if (event.nameOnly) return '';
       return terminalLine(
         `tool ${event.status}`,
         `${event.title ?? event.toolName ?? event.toolKind ?? 'Tool'}${event.details ? ` ${event.details}` : ''}`,
@@ -59,6 +62,7 @@ export function daemonUiEventToTerminalText(event: DaemonUiEvent): string {
         '36',
       );
     case 'session.source.changed':
+    case 'session.sub_session_task.changed':
       return '';
     case 'session.artifact.changed':
       return terminalLine(
@@ -106,8 +110,15 @@ export function daemonUiEventToTerminalText(event: DaemonUiEvent): string {
       // Daemon assist push — useful in debug-style terminal tails but not
       // rendered as a first-class UI affordance here (terminals don't have
       // a notion of input-placeholder ghost text). Web / TUI adapters
-      // consume the typed event directly.
-      return terminalLine('suggestion', event.suggestion, '2');
+      // consume the typed event directly. A chips-only frame carries no
+      // ghost text (`suggestion` is empty), so name its chip count instead
+      // of printing an empty line.
+      return terminalLine(
+        'suggestion',
+        event.suggestion ||
+          `${event.suggestions?.length ?? 0} follow-up options`,
+        '2',
+      );
     case 'workspace.memory.changed':
       return terminalLine(
         'memory',
@@ -239,7 +250,19 @@ export function daemonUiEventToTerminalText(event: DaemonUiEvent): string {
         '2',
       );
     case 'user.shell.command':
-      return '';
+      return terminalLine('user-shell', `$ ${event.command}`, '2');
+    case 'user.shell.result': {
+      const text = event.error
+        ? `Shell command failed: ${event.error}`
+        : event.timedOut
+          ? 'Shell command timed out'
+          : event.aborted
+            ? 'Shell command was aborted'
+            : event.signal !== undefined && event.signal !== null
+              ? `Shell command killed by signal ${event.signal}`
+              : `Shell command exited with code ${event.exitCode ?? 'unknown'}`;
+      return terminalLine('user-shell', text, '2');
+    }
     case 'user.image.delta':
       return `[image: ${sanitizeTerminalText(event.mimeType)}]`;
     case 'user.file.delta':
@@ -278,12 +301,15 @@ export function transcriptBlockToTerminalText(
       );
     case 'shell':
       return terminalBlock('shell', block.text, '38;5;244');
-    case 'user_shell':
+    case 'user_shell': {
+      const outcome = userShellOutcomeText(block);
+      const label = `shell command ${block.command}`.trim();
       return terminalBlock(
-        `shell command ${block.command}`.trim(),
+        outcome ? `${label} (${outcome})` : label,
         block.text,
         '38;5;244',
       );
+    }
     case 'permission': {
       const options = block.options.map((option) => option.label).join(' / ');
       const suffix = block.resolved ? ` resolved=${block.resolved}` : '';
@@ -331,4 +357,30 @@ function terminalBlock(label: string, text: string, sgr: string): string {
 
 function terminalLabel(label: string, sgr: string): string {
   return `\x1b[${sgr}m${sanitizeTerminalText(label)}>\x1b[0m `;
+}
+
+function userShellOutcomeText(
+  block: Extract<DaemonTranscriptBlock, { kind: 'user_shell' }>,
+): string | undefined {
+  const status = block.status;
+  if (status === 'running') return undefined;
+  if (status === 'timed_out' || block.timedOut) return 'timed out';
+  if (status === 'aborted' || block.aborted) return 'aborted';
+  if (status === 'failed') {
+    if (block.signal !== undefined && block.signal !== null) {
+      return `killed by signal ${block.signal}`;
+    }
+    if (typeof block.exitCode === 'number') {
+      return `exited with code ${block.exitCode}`;
+    }
+    return block.error ? `failed: ${block.error}` : 'failed';
+  }
+  if (typeof block.exitCode === 'number') {
+    return `exited with code ${block.exitCode}`;
+  }
+  if (status === 'completed') return 'exited with code 0';
+  if (block.signal !== undefined && block.signal !== null) {
+    return `killed by signal ${block.signal}`;
+  }
+  return undefined;
 }

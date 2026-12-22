@@ -1,0 +1,143 @@
+.iconTile {
+  display: inline-flex;
+  width: 32px;
+  height: 32px;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--muted) 65%, transparent);
+  color: var(--muted-foreground);
+}
+
+.separator {
+  margin-inline: 6px;
+}
+
+.mobileSeparator {
+  /* Mobile buttons add a 1px transparent border before their content. */
+  margin-inline: 7px;
+}
+
+.mobileScrollFrame {
+  position: relative;
+  display: flex;
+  min-height: 0;
+  flex: 0 1 auto;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.mobileScrollFade {
+  position: absolute;
+  inset-inline: 0;
+  bottom: 0;
+  height: 28px;
+  background: linear-gradient(
+    to bottom,
+    color-mix(in srgb, var(--popover) 0%, transparent),
+    var(--popover)
+  );
+  pointer-events: none;
+}
+
+.mobileQuickGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  padding-block: 2px;
+}
+
+.mobileQuickTile {
+  min-height: 52px;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--muted) 45%, transparent);
+  font-weight: 400;
+}
+
+.mobileQuickTile .iconTile {
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+}
+
+.mobileQuickTile .actionLabel {
+  overflow-wrap: anywhere;
+}
+
+.mobileQuickGrid > .mobileQuickTile:last-child:nth-child(odd) {
+  grid-column: 1 / -1;
+}
+
+.actionText {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  flex-direction: column;
+  gap: 3px;
+  text-align: start;
+  white-space: normal;
+}
+
+.actionLabel {
+  font-size: 14px;
+  font-weight: 400;
+  line-height: 1.4;
+}
+
+.description {
+  color: var(--muted-foreground);
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.4;
+}
+
+.planRow [data-slot='dropdown-menu-checkbox-item-indicator'] {
+  display: none;
+}
+
+.toggleTrack {
+  display: inline-flex;
+  width: 36px;
+  height: 22px;
+  flex: 0 0 auto;
+  align-items: center;
+  padding: 3px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--muted-foreground) 30%, transparent);
+  pointer-events: none;
+}
+
+.toggleThumb {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--foreground);
+}
+
+.toggleTrack[data-checked='true'] {
+  background: var(--primary);
+}
+
+.toggleTrack[data-checked='true'] .toggleThumb {
+  transform: translateX(14px);
+  background: var(--primary-foreground);
+}
+
+@media (forced-colors: active) {
+  .toggleTrack,
+  .toggleTrack[data-checked='true'] {
+    forced-color-adjust: none;
+    background: Canvas;
+    outline: 1px solid CanvasText;
+  }
+
+  .toggleThumb,
+  .toggleTrack[data-checked='true'] .toggleThumb {
+    background: CanvasText;
+  }
+}

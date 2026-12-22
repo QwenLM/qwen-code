@@ -40,11 +40,16 @@ export const ToolNames = {
   LS: 'list_directory',
   LSP: 'lsp',
   ASK_USER_QUESTION: 'ask_user_question',
+  ASK_USER_QUESTION_ASYNC: 'ask_user_question_async',
+  WAIT_FOR_USER_INPUT: 'wait_for_user_input',
   CRON_CREATE: 'cron_create',
   CRON_LIST: 'cron_list',
   CRON_DELETE: 'cron_delete',
+  AUTOFIX_PR: 'autofix_pr',
   LOOP_WAKEUP: 'loop_wakeup',
   CREATE_SUB_SESSION: 'create_sub_session',
+  LIST_SUB_SESSIONS: 'list_sub_sessions',
+  WAIT_SUB_SESSIONS: 'wait_sub_sessions',
   LIST_AGENTS: 'list_agents',
   TASK_STOP: 'task_stop',
   TASK_CREATE: 'task_create',
@@ -61,6 +66,8 @@ export const ToolNames = {
   TOOL_CALL: 'tool_call',
   TOOL_SEARCH: 'tool_search',
   READ_MCP_RESOURCE: 'read_mcp_resource',
+  MCP_EVENTS: 'mcp_events',
+  SUBSCRIBE_MCP_EVENT: 'subscribe_mcp_event',
   ADVISOR: 'advisor',
   ENTER_WORKTREE: 'enter_worktree',
   EXIT_WORKTREE: 'exit_worktree',
@@ -92,7 +99,10 @@ export const ToolNames = {
   OMNI_RECALL_MEDIA_MEMORY: 'omni_recall_media_memory',
   PROPOSE_GOAL: 'propose_goal',
   DISPLAY_IMAGE: 'display_image',
+  PRUNE_TOOL_RESULT: 'prune_tool_result',
 } as const;
+
+export const CREATE_PROJECT_TOOL_NAME = 'create_project';
 
 /**
  * The only tools an agent-host session declares and runs. The Host is
@@ -133,11 +143,16 @@ export const ToolDisplayNames = {
   LS: 'ListFiles',
   LSP: 'Lsp',
   ASK_USER_QUESTION: 'AskUserQuestion',
+  ASK_USER_QUESTION_ASYNC: 'AskUserQuestionAsync',
+  WAIT_FOR_USER_INPUT: 'WaitForUserInput',
   CRON_CREATE: 'CronCreate',
   CRON_LIST: 'CronList',
   CRON_DELETE: 'CronDelete',
+  AUTOFIX_PR: 'AutofixPr',
   LOOP_WAKEUP: 'LoopWakeup',
   CREATE_SUB_SESSION: 'CreateSubSession',
+  LIST_SUB_SESSIONS: 'ListSubSessions',
+  WAIT_SUB_SESSIONS: 'WaitSubSessions',
   LIST_AGENTS: 'ListAgents',
   TASK_STOP: 'TaskStop',
   TASK_CREATE: 'TaskCreate',
@@ -154,6 +169,8 @@ export const ToolDisplayNames = {
   TOOL_CALL: 'ToolCall',
   TOOL_SEARCH: 'ToolSearch',
   READ_MCP_RESOURCE: 'ReadMcpResource',
+  MCP_EVENTS: 'McpEvents',
+  SUBSCRIBE_MCP_EVENT: 'SubscribeMcpEvent',
   ADVISOR: 'Advisor',
   ENTER_WORKTREE: 'EnterWorktree',
   EXIT_WORKTREE: 'ExitWorktree',
@@ -181,6 +198,7 @@ export const ToolDisplayNames = {
   OMNI_RECALL_MEDIA_MEMORY: 'RecallMediaMemory',
   PROPOSE_GOAL: 'ProposeGoal',
   DISPLAY_IMAGE: 'DisplayImage',
+  PRUNE_TOOL_RESULT: 'PruneToolResult',
 } as const;
 
 // Migration from old tool names to new tool names

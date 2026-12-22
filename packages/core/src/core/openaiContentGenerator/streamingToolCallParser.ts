@@ -9,6 +9,33 @@ import { createDebugLogger } from '../../utils/debugLogger.js';
 import { parseToolCallArguments } from '../tool-call-arguments.js';
 
 const debugLogger = createDebugLogger('STREAMING_TOOL_CALL_PARSER');
+// Matches Unicode whitespace (`\p{White_Space}`, including NEL U+0085) and
+// format controls (`\p{Cf}`, including ZWSP U+200B, ZWNJ U+200C, ZWJ U+200D,
+// WJ U+2060, BOM U+FEFF) that gateways may emit as keep-alive/padding deltas
+// before slot creation or outside JSON structures (depth === 0 && !inString).
+const WHITESPACE_LIKE_ONLY = /^[\p{White_Space}\p{Cf}]*$/u;
+
+function isCompleteJsonBuffer(buffer: string, depth: number): boolean {
+  if (depth !== 0 || !buffer.trim()) return false;
+  try {
+    JSON.parse(buffer);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function canRefreshToolName(
+  previousId: string | undefined,
+  incomingId: string | undefined,
+  currentBuffer: string,
+  currentDepth: number,
+): boolean {
+  if (!incomingId) return false;
+  return previousId
+    ? previousId !== incomingId
+    : !isCompleteJsonBuffer(currentBuffer, currentDepth);
+}
 
 /**
  * Type definition for the result of parsing a JSON chunk in tool calls
@@ -46,7 +73,10 @@ export class StreamingToolCallParser {
   /** Whether the next character should be treated as escaped for each tool call index */
   private escapes: Map<number, boolean> = new Map();
   /** Metadata for each tool call index */
-  private toolCallMeta: Map<number, { id?: string; name?: string }> = new Map();
+  private toolCallMeta: Map<
+    number,
+    { id?: string; name?: string; thoughtSignature?: string }
+  > = new Map();
   private namelessToolCallIndices = new Set<number>();
   /** Map from tool call ID to actual index used for storage */
   private idToIndexMap: Map<string, number> = new Map();
@@ -76,6 +106,7 @@ export class StreamingToolCallParser {
    * @param chunk - String chunk that may be empty, partial JSON, or complete data
    * @param id - Optional tool call ID for collision detection and chunk routing
    * @param name - Optional function name stored as metadata
+   * @param thoughtSignature - Optional opaque Gemini thought signature
    * @returns ToolCallParseResult with completion status, parsed value, and repair info
    */
   addChunk(
@@ -83,8 +114,11 @@ export class StreamingToolCallParser {
     chunk: string,
     id?: string,
     name?: string,
+    thoughtSignature?: string,
   ): ToolCallParseResult {
     const validName = name?.trim() || undefined;
+    const isSignatureOnlyDelta =
+      thoughtSignature !== undefined && !id && !validName && chunk.length === 0;
     if (!Number.isSafeInteger(index) || index < 0) {
       this.conflictingToolCallIdentity = true;
       this.invalidToolCallIndex = true;
@@ -93,10 +127,16 @@ export class StreamingToolCallParser {
         error: new Error(`Invalid tool call index: ${index}`),
       };
     }
-    if (!id && !validName && !chunk.trim()) {
-      const depth = this.depths.get(index) ?? 0;
-      const inString = this.inStrings.get(index) ?? false;
-      if (!this.buffers.has(index) || (depth === 0 && !inString)) {
+    if (
+      !id &&
+      !validName &&
+      WHITESPACE_LIKE_ONLY.test(chunk) &&
+      thoughtSignature === undefined
+    ) {
+      const targetIndex = this.pendingIndexRemaps.get(index) ?? index;
+      const depth = this.depths.get(targetIndex) ?? 0;
+      const inString = this.inStrings.get(targetIndex) ?? false;
+      if (chunk.length === 0 || (depth === 0 && !inString)) {
         return { complete: false };
       }
     }
@@ -170,7 +210,11 @@ export class StreamingToolCallParser {
         actualIndex = this.pendingIndexRemaps.get(index)!;
         const existingBuffer = this.buffers.get(actualIndex)!;
         const existingDepth = this.depths.get(actualIndex)!;
-        if (existingDepth === 0 && existingBuffer.trim()) {
+        if (
+          !isSignatureOnlyDelta &&
+          existingDepth === 0 &&
+          existingBuffer.trim()
+        ) {
           try {
             JSON.parse(existingBuffer);
             actualIndex = this.findMostRecentIncompleteIndex();
@@ -183,7 +227,11 @@ export class StreamingToolCallParser {
         const existingDepth = this.depths.get(index)!;
 
         // If there's an incomplete tool call at this index, continue with it
-        if (existingDepth > 0 || !existingBuffer.trim()) {
+        if (
+          existingDepth > 0 ||
+          !existingBuffer.trim() ||
+          isSignatureOnlyDelta
+        ) {
           actualIndex = index;
         } else {
           // Check if the buffer at this index is complete
@@ -212,9 +260,20 @@ export class StreamingToolCallParser {
     const currentBuffer = this.buffers.get(actualIndex)!;
     const currentDepth = this.depths.get(actualIndex)!;
     const meta = this.toolCallMeta.get(actualIndex)!;
+    if (thoughtSignature !== undefined) {
+      meta.thoughtSignature = thoughtSignature;
+    }
     if (chunk.length === 0 && (id || validName)) {
+      const previousId = meta.id;
       if (id) meta.id = id;
-      if (validName && !meta.name) meta.name = validName;
+      if (
+        validName &&
+        (!meta.name ||
+          (meta.name !== validName &&
+            canRefreshToolName(previousId, id, currentBuffer, currentDepth)))
+      ) {
+        meta.name = validName;
+      }
       if (!meta.name && meta.id) {
         this.namelessToolCallIndices.add(actualIndex);
       } else {
@@ -241,10 +300,14 @@ export class StreamingToolCallParser {
     }
 
     // Update metadata
-    const identityChanged = Boolean(id && meta.id && meta.id !== id);
+    const previousId = meta.id;
     if (id) meta.id = id;
     if (validName) {
-      if (!identityChanged && meta.name && meta.name !== validName) {
+      if (
+        meta.name &&
+        meta.name !== validName &&
+        !canRefreshToolName(previousId, id, currentBuffer, currentDepth)
+      ) {
         this.conflictingToolCallIdentity = true;
       } else {
         meta.name = validName;
@@ -330,7 +393,11 @@ export class StreamingToolCallParser {
    * @param index - The tool call index
    * @returns Object containing id and name if available
    */
-  getToolCallMeta(index: number): { id?: string; name?: string } {
+  getToolCallMeta(index: number): {
+    id?: string;
+    name?: string;
+    thoughtSignature?: string;
+  } {
     return this.toolCallMeta.get(index) || {};
   }
 
@@ -374,12 +441,14 @@ export class StreamingToolCallParser {
     name?: string;
     args: Record<string, unknown>;
     index: number;
+    thoughtSignature?: string;
   }> {
     const completed: Array<{
       id?: string;
       name?: string;
       args: Record<string, unknown>;
       index: number;
+      thoughtSignature?: string;
     }> = [];
     const emittedIds = new Set<string>();
 
@@ -441,6 +510,9 @@ export class StreamingToolCallParser {
           name: meta.name,
           args,
           index,
+          ...(meta.thoughtSignature !== undefined
+            ? { thoughtSignature: meta.thoughtSignature }
+            : {}),
         });
       }
     }
@@ -609,6 +681,11 @@ export class StreamingToolCallParser {
    * @returns true if at least one tool call buffer has incomplete JSON
    */
   hasIncompleteToolCalls(): boolean {
+    return this.getIncompleteToolCallName() !== undefined;
+  }
+
+  /** The name of the first named tool call whose JSON is still incomplete. */
+  getIncompleteToolCallName(): string | undefined {
     for (const [index] of this.buffers.entries()) {
       const meta = this.toolCallMeta.get(index);
       if (!meta?.name) continue;
@@ -616,9 +693,9 @@ export class StreamingToolCallParser {
       const depth = this.depths.get(index) || 0;
       const inString = this.inStrings.get(index) || false;
       if (depth > 0 || inString) {
-        return true;
+        return meta.name;
       }
     }
-    return false;
+    return undefined;
   }
 }

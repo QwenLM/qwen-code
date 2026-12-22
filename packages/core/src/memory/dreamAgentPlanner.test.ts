@@ -124,6 +124,7 @@ describe('dreamAgentPlanner', () => {
 
     expect(prompt).toContain('`pinned/`');
     expect(prompt).toContain('Skip `pinned/` during Dream');
+    expect(prompt).toContain('Skip `archive/` during Dream');
     expect(prompt).toContain('description`, `category`, `usage_scenarios`');
     expect(prompt).toContain('2-6 discriminative retrieval terms');
     expect(prompt).toContain('at most 64 characters');
@@ -131,9 +132,9 @@ describe('dreamAgentPlanner', () => {
       expect(prompt).toContain(category);
     }
     expect(prompt).toContain(
-      'Do not intentionally remove existing index entries for valid `pinned/` files',
+      'never use a pinned file as a merge target or deletion candidate',
     );
-    expect(prompt).toContain('normal index limits still apply');
+    expect(prompt).toContain('The runtime generates the project index');
   });
 
   it('gives the Dream agent a manifest example the runtime accepts', async () => {
@@ -376,6 +377,22 @@ describe('dreamAgentPlanner', () => {
     ).rejects.toThrow('Model timed out');
   });
 
+  it('words a turn-cap stop instead of surfacing MAX_TURNS', async () => {
+    // The issue's headline reproduction: /dream reaches the user through
+    // this throw, and the case above feeds a free-form reason that passes
+    // through either way, so only this one fails if the call site stops
+    // using the shared wording.
+    vi.mocked(runForkedAgent).mockResolvedValue({
+      status: 'failed',
+      terminateReason: 'MAX_TURNS',
+      filesTouched: [],
+    } satisfies ForkedAgentResult);
+
+    await expect(
+      planManagedAutoMemoryDreamByAgent(config, projectRoot),
+    ).rejects.toThrow('Agent stopped: maximum turns reached.');
+  });
+
   it('throws when the agent terminates as cancelled', async () => {
     // runForkedAgent maps AgentTerminateMode.CANCELLED to a resolved
     // `{status: 'cancelled'}` rather than a rejection. Without
@@ -393,8 +410,45 @@ describe('dreamAgentPlanner', () => {
 
     vi.mocked(runForkedAgent).mockResolvedValue(mockResult);
 
+    // Exact text, not /cancelled/i: the raw CANCELLED token matches that
+    // pattern too, so a loose match would pass even if the conversion to
+    // the shared wording were reverted.
     await expect(
       planManagedAutoMemoryDreamByAgent(config, projectRoot),
-    ).rejects.toThrow(/cancelled/i);
+    ).rejects.toThrow('Dream agent cancelled before completion');
+  });
+
+  it('aligns incremental delta instructions with priority compaction targets when both are present', () => {
+    const prompt = buildConsolidationTaskPrompt('/tmp/mem', '/tmp/chats', {
+      runtimeManagedOperations: true,
+      delta: {
+        changed: ['project/a.md'],
+        removed: [],
+        transcripts: ['sess.jsonl'],
+      },
+      compactionPlan: {
+        metrics: {
+          activeTopics: 2,
+          totalBodyChars: 3_000,
+          indexChars: 120,
+          omittedTopics: 0,
+          oversizedTopics: 1,
+          hardOversizedTopics: 1,
+        },
+        candidates: [
+          {
+            relativePath: 'project/verbose.md',
+            bodyChars: 2_800,
+            reasons: ['hard_oversized'],
+          },
+        ],
+        totalCandidates: 1,
+        deferredCandidateCount: 0,
+      },
+    });
+    expect(prompt).toContain('## Priority compaction targets (bounded batch)');
+    expect(prompt).toContain(
+      'Inspect the priority compaction targets above, changed topics, and directly related duplicates.',
+    );
   });
 });

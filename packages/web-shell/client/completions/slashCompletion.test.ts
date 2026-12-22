@@ -68,8 +68,556 @@ describe('getSlashCommandArgumentHint', () => {
   });
 });
 
+describe('getSlashCommandArgumentHint progressive skill hints', () => {
+  const verifyPr: CommandInfo[] = [
+    {
+      name: 'verify-pr',
+      description: 'Verify a PR',
+      source: 'skill',
+      argumentHint: '<pr-number> [--publish] [--watch] [--repo <owner>/<repo>]',
+    },
+  ];
+
+  it('shows remaining flags after the required argument is typed', () => {
+    expect(
+      getSlashCommandArgumentHint('/verify-pr 15871', verifyPr, 'en'),
+    ).toBe('[--publish] [--watch] [--repo <owner>/<repo>]');
+    expect(
+      getSlashCommandArgumentHint('/verify-pr 15871 --publish', verifyPr, 'en'),
+    ).toBe('[--watch] [--repo <owner>/<repo>]');
+  });
+
+  it('consumes a flag value and keeps the value hint while it is missing', () => {
+    expect(
+      getSlashCommandArgumentHint(
+        '/verify-pr 15871 --repo alice/repo',
+        verifyPr,
+        'en',
+      ),
+    ).toBe('[--publish] [--watch]');
+    expect(
+      getSlashCommandArgumentHint('/verify-pr 15871 --repo', verifyPr, 'en'),
+    ).toBe('<owner>/<repo> [--publish] [--watch]');
+  });
+
+  it('puts a pending flag value before the remaining arguments', () => {
+    expect(
+      getSlashCommandArgumentHint('/verify-pr --repo', verifyPr, 'en'),
+    ).toBe('<owner>/<repo> <pr-number> [--publish] [--watch]');
+    expect(
+      getSlashCommandArgumentHint(
+        '/verify-pr --repo alice/repo 15871',
+        verifyPr,
+        'en',
+      ),
+    ).toBe('[--publish] [--watch]');
+  });
+
+  it('rejects a flag prefix that is followed by more arguments', () => {
+    expect(
+      getSlashCommandArgumentHint(
+        '/verify-pr 15871 --pub --watch',
+        verifyPr,
+        'en',
+      ),
+    ).toBeNull();
+    expect(
+      getSlashCommandArgumentHint(
+        '/verify-pr 15871 --pub --bogus',
+        verifyPr,
+        'en',
+      ),
+    ).toBeNull();
+  });
+
+  it.each(['skill-dir-command', 'bundled-skill'] as const)(
+    'recognizes live-session source %s as skill-backed',
+    (source) => {
+      const commands: CommandInfo[] = [
+        {
+          name: 'verify-pr',
+          description: 'Verify a PR',
+          source,
+          argumentHint: '<pr-number> [--publish]',
+        },
+      ];
+      expect(getSlashCommandArgumentHint('/verify-pr', commands, 'en')).toBe(
+        '<pr-number> [--publish]',
+      );
+      expect(
+        getSlashCommandArgumentHint('/verify-pr 15871', commands, 'en'),
+      ).toBe('[--publish]');
+    },
+  );
+
+  it('recognizes extension skills by session membership, not by the shared plugin source', () => {
+    const commands: CommandInfo[] = [
+      {
+        name: 'ext:probe',
+        description: 'Extension skill',
+        source: 'plugin-command',
+        argumentHint: '<id> [--watch]',
+      },
+      {
+        name: 'plugin-tool',
+        description: 'Ordinary plugin command',
+        source: 'plugin-command',
+        argumentHint: '<target>',
+      },
+    ];
+    const skillNames = new Set(['ext:probe']);
+    expect(
+      getSlashCommandArgumentHint('/ext:probe 42', commands, 'en', skillNames),
+    ).toBe('[--watch]');
+    expect(
+      getSlashCommandArgumentHint(
+        '/plugin-tool 42',
+        commands,
+        'en',
+        skillNames,
+      ),
+    ).toBeNull();
+    expect(
+      getSlashCommandArgumentHint('/plugin-tool', commands, 'en', skillNames),
+    ).toBe('<target>');
+  });
+
+  it('matches skill membership case-insensitively and covers source-less entries', () => {
+    const commands: CommandInfo[] = [
+      {
+        name: 'Ext:Probe',
+        description: 'Synthesized skill entry without a top-level source',
+        argumentHint: '<id> [--watch]',
+      },
+    ];
+    expect(
+      getSlashCommandArgumentHint(
+        '/Ext:Probe 42',
+        commands,
+        'en',
+        new Set(['ext:probe']),
+      ),
+    ).toBe('[--watch]');
+  });
+
+  it('keeps the matching flag group visible while the flag is being typed', () => {
+    expect(
+      getSlashCommandArgumentHint('/verify-pr 15871 --pub', verifyPr, 'en'),
+    ).toBe('[--publish] [--watch] [--repo <owner>/<repo>]');
+  });
+
+  it('hides the hint once every hint token is consumed', () => {
+    const commands: CommandInfo[] = [
+      {
+        name: 'demo',
+        description: 'Demo',
+        source: 'skill',
+        argumentHint: '<id> [--yes]',
+      },
+    ];
+    expect(
+      getSlashCommandArgumentHint('/demo 1 --yes', commands, 'en'),
+    ).toBeNull();
+  });
+
+  it('hides the hint for arguments the hint cannot describe', () => {
+    expect(
+      getSlashCommandArgumentHint('/verify-pr 15871 --bogus', verifyPr, 'en'),
+    ).toBeNull();
+    expect(
+      getSlashCommandArgumentHint('/verify-pr 15871 extra', verifyPr, 'en'),
+    ).toBeNull();
+  });
+
+  it('keeps a required placeholder in the hint when a flag is typed first', () => {
+    expect(
+      getSlashCommandArgumentHint('/verify-pr --publish', verifyPr, 'en'),
+    ).toBe('<pr-number> [--watch] [--repo <owner>/<repo>]');
+  });
+
+  it('consumes free-text placeholders entirely', () => {
+    const commands: CommandInfo[] = [
+      {
+        name: 'create-issue',
+        description: 'Create an issue',
+        source: 'skill',
+        argumentHint: '<feature idea or bug description>',
+      },
+    ];
+    expect(
+      getSlashCommandArgumentHint(
+        '/create-issue add dark mode',
+        commands,
+        'en',
+      ),
+    ).toBeNull();
+  });
+
+  it('prefers the literal mode branch over optional placeholders', () => {
+    const commands: CommandInfo[] = [
+      {
+        name: 'autofix-pr',
+        description: 'Autofix a PR',
+        source: 'skill',
+        argumentHint: '[<pr>] [--once] | status [<pr>] | stop [<pr>]',
+      },
+    ];
+    expect(
+      getSlashCommandArgumentHint('/autofix-pr status', commands, 'en'),
+    ).toBe('[<pr>]');
+    expect(
+      getSlashCommandArgumentHint('/autofix-pr 15871', commands, 'en'),
+    ).toBe('[--once]');
+    expect(
+      getSlashCommandArgumentHint('/autofix-pr stop 15871', commands, 'en'),
+    ).toBeNull();
+  });
+
+  it('supports flag value alternatives and optional placeholders before flags', () => {
+    const commands: CommandInfo[] = [
+      {
+        name: 'review',
+        description: 'Review',
+        source: 'skill',
+        argumentHint:
+          '[pr-number|file-path] [--effort low|medium|high] [--fix]',
+      },
+    ];
+    expect(
+      getSlashCommandArgumentHint('/review 15871 --effort', commands, 'en'),
+    ).toBe('low|medium|high [--fix]');
+    expect(
+      getSlashCommandArgumentHint(
+        '/review 15871 --effort high',
+        commands,
+        'en',
+      ),
+    ).toBe('[--fix]');
+    expect(getSlashCommandArgumentHint('/review --fix', commands, 'en')).toBe(
+      '[pr-number|file-path] [--effort low|medium|high]',
+    );
+  });
+
+  it('hides the hint when a flag is repeated beyond its hint group', () => {
+    const commands: CommandInfo[] = [
+      {
+        name: 'demo',
+        description: 'Demo',
+        source: 'skill',
+        argumentHint: '<id> [--yes] [--no]',
+      },
+    ];
+    expect(
+      getSlashCommandArgumentHint('/demo 1 --yes --yes', commands, 'en'),
+    ).toBeNull();
+  });
+
+  it('does not swallow a following flag as a missing flag value', () => {
+    const commands: CommandInfo[] = [
+      {
+        name: 'demo',
+        description: 'Demo',
+        source: 'skill',
+        argumentHint: '<id> [--repo <owner>/<repo>] [--watch]',
+      },
+    ];
+    expect(
+      getSlashCommandArgumentHint('/demo 1 --repo --watch', commands, 'en'),
+    ).toBe('<owner>/<repo>');
+  });
+
+  it('degrades gracefully on malformed hints', () => {
+    for (const hint of [
+      '[',
+      '<',
+      '[--x',
+      '|',
+      '||',
+      '[[]]',
+      '[]',
+      '<>',
+      '[] []',
+    ]) {
+      const commands: CommandInfo[] = [
+        {
+          name: 'demo',
+          description: 'Demo',
+          source: 'skill',
+          argumentHint: hint,
+        },
+      ];
+      expect(
+        getSlashCommandArgumentHint('/demo 1 --yes', commands, 'en'),
+      ).toBeNull();
+    }
+  });
+
+  it('hides the original empty-group witness instead of echoing a leftover token', () => {
+    const commands: CommandInfo[] = [
+      {
+        name: 'demo',
+        description: 'Demo',
+        source: 'skill',
+        argumentHint: '[] []',
+      },
+    ];
+    expect(getSlashCommandArgumentHint('/demo x', commands, 'en')).toBeNull();
+  });
+
+  it('hides whitespace-only empty groups instead of echoing them', () => {
+    for (const hint of ['[ ] [ ]', '< > < >', '[\t] [\t]']) {
+      const commands: CommandInfo[] = [
+        {
+          name: 'demo',
+          description: 'Demo',
+          source: 'skill',
+          argumentHint: hint,
+        },
+      ];
+      expect(getSlashCommandArgumentHint('/demo x', commands, 'en')).toBeNull();
+    }
+  });
+
+  it('consumes flags typed after a free-text placeholder', () => {
+    const commands: CommandInfo[] = [
+      {
+        name: 'demo',
+        description: 'Demo',
+        source: 'skill',
+        argumentHint: '<task description> [--dry-run] [--verbose]',
+      },
+    ];
+    expect(
+      getSlashCommandArgumentHint(
+        '/demo update deps --dry-run',
+        commands,
+        'en',
+      ),
+    ).toBe('[--verbose]');
+    expect(
+      getSlashCommandArgumentHint(
+        '/demo --dry-run update deps',
+        commands,
+        'en',
+      ),
+    ).toBe('[--verbose]');
+    expect(
+      getSlashCommandArgumentHint(
+        '/demo update deps --dry-run --verbose',
+        commands,
+        'en',
+      ),
+    ).toBeNull();
+    expect(
+      getSlashCommandArgumentHint('/demo update deps --dry', commands, 'en'),
+    ).toBe('[--dry-run] [--verbose]');
+    expect(
+      getSlashCommandArgumentHint('/demo update deps --bogus', commands, 'en'),
+    ).toBeNull();
+  });
+
+  it('does not re-ask for a flag after a spaced single-value placeholder', () => {
+    const commands: CommandInfo[] = [
+      {
+        name: 'verify-pr',
+        description: 'Verify a PR',
+        source: 'skill',
+        argumentHint: '<PR number> [--publish] [--watch]',
+      },
+    ];
+    expect(
+      getSlashCommandArgumentHint('/verify-pr 15871 --publish', commands, 'en'),
+    ).toBe('[--watch]');
+  });
+
+  it('keeps absorbing multi-word prose when no flag follows', () => {
+    const commands: CommandInfo[] = [
+      {
+        name: 'demo',
+        description: 'Demo',
+        source: 'skill',
+        argumentHint: '<feature idea or bug description> [--draft]',
+      },
+    ];
+    expect(
+      getSlashCommandArgumentHint(
+        '/demo add dark mode --draft',
+        commands,
+        'en',
+      ),
+    ).toBeNull();
+    expect(
+      getSlashCommandArgumentHint('/demo add dark mode', commands, 'en'),
+    ).toBe('[--draft]');
+  });
+});
+
 describe('getSlashCommandCompletionResult', () => {
-  it.each(['en', 'zh-CN'] as const)(
+  it('ranks equal-scoring query matches by name so re-sourcing cannot move rows', () => {
+    const skill = (name: string): CommandInfo => ({
+      name,
+      description: 'Published Skill',
+      source: 'skill',
+    });
+    const ids = (commands: CommandInfo[]) =>
+      getSlashCommandCompletionResult('/d', 2, commands, [])?.items.map(
+        (item) => item.id,
+      );
+    // Same Skill set, two source orders: the session catalog sends daemon
+    // order, the workspace snapshot that replaces it mid-menu sends name order.
+    const sessionOrder = [
+      skill('docs-update-from-diff'),
+      skill('deflake'),
+      skill('docs-audit-and-refresh'),
+    ];
+    const workspaceOrder = [
+      skill('deflake'),
+      skill('docs-audit-and-refresh'),
+      skill('docs-update-from-diff'),
+    ];
+    expect(ids(sessionOrder)).toEqual([
+      'deflake',
+      'docs-audit-and-refresh',
+      'docs-update-from-diff',
+    ]);
+    expect(ids(workspaceOrder)).toEqual(ids(sessionOrder));
+  });
+
+  it('keeps curated order for tied non-Skill matches, which decides what Enter runs', () => {
+    // Row 0 is pre-selected, so a tie-break that reordered these would change
+    // which command Enter accepts — `/c` would pre-select the destructive
+    // `clear` instead of `copy`. Only Skills are re-sourced mid-menu.
+    const commands: CommandInfo[] = [
+      { name: 'copy', description: 'Copy', source: 'builtin-command' },
+      { name: 'clear', description: 'Clear', source: 'builtin-command' },
+      { name: 'cleanup', description: 'Clean up', source: 'skill' },
+    ];
+    expect(
+      getSlashCommandCompletionResult('/c', 2, commands, [])?.items.map(
+        (item) => item.id,
+      ),
+    ).toEqual(['copy', 'clear', 'cleanup']);
+  });
+
+  it('orders mixed-category ties by curated non-Skills then Skills by name', () => {
+    const skill = (name: string): CommandInfo => ({
+      name,
+      description: 'Published Skill',
+      source: 'skill',
+    });
+    const builtin = (name: string): CommandInfo => ({
+      name,
+      description: 'Builtin',
+      source: 'builtin-command',
+    });
+    const ids = (commands: CommandInfo[]) =>
+      getSlashCommandCompletionResult('/c', 2, commands, [])?.items.map(
+        (item) => item.id,
+      );
+    // All four match `/c` at the same fzf score (32). Only the Skills are
+    // re-sourced mid-menu; whichever rows they occupy in the source, the tied
+    // bucket resolves to the same order with non-Skills in curated order ahead
+    // of Skills sorted by name.
+    const sessionOrder = [
+      skill('codegraph'),
+      builtin('context'),
+      skill('cleanup'),
+      builtin('copy'),
+    ];
+    const workspaceOrder = [
+      builtin('context'),
+      builtin('copy'),
+      skill('cleanup'),
+      skill('codegraph'),
+    ];
+    expect(ids(sessionOrder)).toEqual([
+      'context',
+      'copy',
+      'cleanup',
+      'codegraph',
+    ]);
+    expect(ids(workspaceOrder)).toEqual(ids(sessionOrder));
+  });
+
+  it('orders matches by descending fuzzy score before breaking ties', () => {
+    const commands: CommandInfo[] = [
+      {
+        name: 'approval-mode',
+        description: 'Approval',
+        source: 'builtin-command',
+      },
+      { name: 'model', description: 'Model', source: 'builtin-command' },
+      { name: 'rewind', description: 'Rewind', source: 'builtin-command' },
+      { name: 'schedule', description: 'Schedule', source: 'builtin-command' },
+      { name: 'deflake', description: 'Deflake', source: 'skill' },
+      {
+        name: 'docs-audit-and-refresh',
+        description: 'Audit',
+        source: 'skill',
+      },
+      {
+        name: 'docs-update-from-diff',
+        description: 'Update',
+        source: 'skill',
+      },
+    ];
+    // `/d` scores the Skills 32 and the builtins 16: the higher score must win
+    // regardless of source order, which the equal-score fixtures cannot see.
+    expect(
+      getSlashCommandCompletionResult('/d', 2, commands, [])?.items.map(
+        (item) => item.id,
+      ),
+    ).toEqual([
+      'deflake',
+      'docs-audit-and-refresh',
+      'docs-update-from-diff',
+      'approval-mode',
+      'model',
+      'rewind',
+      'schedule',
+    ]);
+  });
+
+  it('ranks browsing Skills by name so re-sourcing the catalog cannot move rows', () => {
+    const skill = (name: string): CommandInfo => ({
+      name,
+      description: 'Published Skill',
+      source: 'skill',
+    });
+    const browse = (commands: CommandInfo[]) =>
+      getSlashCommandCompletionResult('/', 1, commands, [])?.items.map(
+        (item) => item.id,
+      );
+    // The session catalog lists Skills in daemon order; the workspace snapshot
+    // that replaces it while the menu is open sorts by name. Both must place
+    // the same row at the same offset, or the row under the pointer silently
+    // becomes a different command.
+    const sessionOrder = [
+      skill('dataanalysis'),
+      skill('standalone'),
+      skill('analysis:report'),
+    ];
+    const workspaceOrder = [
+      skill('analysis:report'),
+      skill('dataanalysis'),
+      skill('standalone'),
+    ];
+    expect(browse(sessionOrder)).toEqual([
+      'analysis:report',
+      'dataanalysis',
+      'standalone',
+    ]);
+    expect(browse(workspaceOrder)).toEqual(browse(sessionOrder));
+    // Other categories keep the order their publisher curated.
+    expect(
+      browse([
+        { name: 'help', description: 'Help', source: 'builtin-command' },
+        { name: 'agents', description: 'Agents', source: 'builtin-command' },
+      ]),
+    ).toEqual(['help', 'agents']);
+  });
+
+  it.each(['en', 'zh-CN', 'ar'] as const)(
     'keeps Skill names separate from built-in syntax in %s',
     (language) => {
       for (const [name, argument] of [
@@ -118,6 +666,44 @@ describe('getSlashCommandCompletionResult', () => {
       }
     },
   );
+
+  it('localizes /language and /export subcommand trees in Arabic', () => {
+    const commands: CommandInfo[] = [
+      {
+        name: 'language',
+        description: 'تغيير لغة الواجهة',
+        source: 'builtin-command',
+      },
+      {
+        name: 'export',
+        description: 'تصدير سجل الجلسة',
+        source: 'builtin-command',
+      },
+    ];
+    const langTree = getSlashCommandCompletionResult(
+      '/language ',
+      10,
+      commands,
+      [],
+      'ar',
+      getTranslator('ar'),
+    );
+    expect(langTree?.items.map((item) => item.label)).toEqual(['ui', 'output']);
+    expect(langTree?.items[0]?.detail).toBe('تعيين لغة الواجهة');
+    expect(
+      getSlashCommandArgumentHint('/language output', commands, 'ar'),
+    ).toBe('<اللغة>');
+
+    const uiLangTree = getSlashCommandCompletionResult(
+      '/language ui ',
+      13,
+      commands,
+      [],
+      'ar',
+      getTranslator('ar'),
+    );
+    expect(uiLangTree?.items.map((item) => item.label)).toContain('ar');
+  });
 
   it('retains a Skill own argument hint without interpreting its arguments as built-ins', () => {
     const commands: CommandInfo[] = [
@@ -199,6 +785,49 @@ describe('getSlashCommandCompletionResult', () => {
     ]);
   });
 
+  it('serves the Traditional subcommand trees for zh-TW', () => {
+    const commands: CommandInfo[] = [
+      {
+        name: 'agents',
+        description: 'Manage agents',
+        argumentHint: 'manage|create',
+      },
+      { name: 'mcp', description: 'Manage MCP servers' },
+    ];
+    const tw = getTranslator('zh-TW');
+    expect(
+      getSlashCommandCompletionResult(
+        '/agents ',
+        8,
+        commands,
+        [],
+        'zh-TW',
+        tw,
+      )?.items.map((item) => item.detail),
+    ).toEqual(['管理現有 subagents', '建立新的 subagent']);
+    expect(
+      getSlashCommandCompletionResult(
+        '/mcp d',
+        6,
+        commands,
+        [],
+        'zh-TW',
+        tw,
+      )?.items.map((item) => item.detail),
+    ).toEqual(['顯示 MCP server 和工具描述', '隱藏 MCP server 和工具描述']);
+    const source = slashCompletionSource(
+      () => commands,
+      () => [],
+      () => 'zh-TW',
+    );
+    const state = EditorState.create({ doc: '/agents ' });
+    expect(
+      source(new CompletionContext(state, 8, true))?.options.map(
+        (option) => option.detail,
+      ),
+    ).toEqual(['管理現有 subagents', '建立新的 subagent']);
+  });
+
   it('returns command-provided subcommands when no built-in tree exists', () => {
     const commands: CommandInfo[] = [
       {
@@ -245,6 +874,31 @@ describe('getSlashCommandCompletionResult', () => {
         autoSubmit: true,
       },
     ]);
+  });
+
+  it('promotes an exact command name without reordering fuzzy matches', () => {
+    const commands: CommandInfo[] = [
+      { name: 'workflow-authoring', description: 'Workflow', source: 'skill' },
+      { name: 'author', description: 'Author' },
+      { name: 'auth', description: 'Authentication' },
+    ];
+    const completions = (text: string) =>
+      getSlashCommandCompletionResult(text, text.length, commands)?.items.map(
+        (item) => item.apply,
+      );
+    // The exact name still moves to the front; the other tied matches keep the
+    // mixed-category order (curated non-Skills first, then Skills by name).
+    expect(completions('/aut')).toEqual([
+      '/author ',
+      '/auth ',
+      '/workflow-authoring ',
+    ]);
+    expect(completions('/auth')).toEqual([
+      '/auth ',
+      '/author ',
+      '/workflow-authoring ',
+    ]);
+    expect(completions('/AUTH')).toEqual(completions('/auth'));
   });
 
   it('fuzzy-ranks top-level commands for an abbreviated query', () => {

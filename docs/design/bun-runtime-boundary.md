@@ -2,6 +2,10 @@
 
 [English](bun-runtime-boundary.md) | [简体中文](bun-runtime-boundary.zh-CN.md)
 
+Runtime follow-up (2026-10-23): this candidate pins npm/private and standalone-preview Bun and its runner contract to **1.4.4**. Earlier **1.3.14** execution evidence retains its original provenance; this version update does not establish new installed or platform acceptance. OpenTUI remains **0.5.10**.
+
+The normal standalone updater matrix passed 152 scenario rows on real Node 24.19 and Bun 1.4.4 hosts (76 each), with verified loopback HTTPS and synthetic unsigned CLI/version archives. Node registry dispatch uses an injected npm executor; Bun probe observability is unavailable, so zero allocations and actual npm subprocess identity are not claimed. This does not close released standalone upgrades or other platforms. That evidence predates local `a28ba265` and this proposal integrating main `949a71e2`; the final installed artifact and platform matrix require new acceptance.
+
 Status: implemented in MYWO-8 S1 (this change). Audience: S2 (Bun PTY), S3
 (runtime compat matrix), S4 (packaging), and qoder's PTY integration work.
 
@@ -57,7 +61,7 @@ or compatibility.
 | `packages/core/src/sandbox/bwrap-execution.ts` (`executeBwrap`)       | JS relay and protected root use the resolved interpreter                                                                                                                   | yes (R3); native Linux validation pending              |
 | `packages/core/src/sandbox/landlock-execution.ts` (`executeLandlock`) | JS relay and protected root use the resolved interpreter                                                                                                                   | yes (R3); native Linux validation pending              |
 | `packages/core/src/utils/getPty.ts` (`loadPty`)                       | Bun detection for the PTY backend selection (under Bun on POSIX, PTY loads the `qwen-bun-pty` backend — see [bun-pty-backend.md](bun-pty-backend.md); Windows stays gated) | detection via `isBunRuntime()`                         |
-| `packages/cli/src/config/mem0-settings.ts` (`bundledMem0Server`)      | bundled Mem0 MCP child and bundled-hook identity use the same interpreter                                                                                                  | yes, together (R3); artifact validation pending        |
+| `packages/settings/src/config/mem0-settings.ts` (`bundledMem0Server`) | bundled Mem0 MCP child and bundled-hook identity use the same interpreter                                                                                                  | yes, together (R3); artifact validation pending        |
 | `packages/core/src/agents/arena/ArenaManager.ts`                      | (also) worker-side in-process runtime                                                                                                                                      | launcher-shaped, see above                             |
 | `packages/cli/src/serve/pem-certificate-blocks.ts`                    | certificate-loader oracle for channel workers                                                                                                                              | intentionally not; same process.execPath as the worker |
 | `packages/cli/src/commands/sandbox.ts`                                | sandbox diagnostic JS uses the resolved interpreter                                                                                                                        | yes (R3); native Linux validation pending              |
@@ -84,13 +88,13 @@ bounded delivery and acceptance plan; remaining S3/S4 entries stay pending.
 
 ### Update / install identity (must stay host-Node)
 
-| Site                                                                   | Notes                                                                                                                                              |
-| ---------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `packages/cli/src/utils/managed-npm-update.ts`                         | runs npm's `cli.js` via `process.execPath`; npm **must** run under a Node identity, never the private bundled Bun — keep host Node resolution here |
-| `packages/cli/src/ui/handleAutoUpdate.ts`                              | picks the update command; Node-identity path                                                                                                       |
-| `packages/cli/src/serve/daemon-update-restart.ts`                      | already disabled under Bun (`process.versions['bun']`) and execve-feature-detected                                                                 |
-| `packages/cli/src/utils/installationInfo.ts`                           | defaults npm CLI path resolution to `process.execPath` (host Node)                                                                                 |
-| `scripts/build-standalone-release.js` / `create-standalone-package.js` | pin Bun 1.3.14, five targets, `manifest.json` (`runtime`, version); layout `bun/bin/bun`, `node/bin/node`                                          |
+| Site                                                                   | Notes                                                                                                          |
+| ---------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| `packages/cli/src/utils/managed-npm-update.ts`                         | runs npm's `cli.js` via `getNpmNodePath()`; preserve the original Node identity across the private Bun handoff |
+| `packages/cli/src/ui/handleAutoUpdate.ts`                              | picks the update command; Node-identity path                                                                   |
+| `packages/cli/src/serve/daemon-update-restart.ts`                      | already disabled under Bun (`process.versions['bun']`) and execve-feature-detected                             |
+| `packages/cli/src/utils/installationInfo.ts`                           | defaults npm CLI path resolution to `getNpmNodePath()` (original Node)                                         |
+| `scripts/build-standalone-release.js` / `create-standalone-package.js` | pin Bun 1.4.4, five targets, `manifest.json` (`runtime`, version); layout `bun/bin/bun`, `node/bin/node`       |
 
 ### Complete literal call-site audit at the fixed parent
 
@@ -115,7 +119,6 @@ external command, or native spawn. Repeat this scoped sweep after changes.
 | `packages/cli/src/commands/review/run.ts:602`                          | Launcher: CLI review agent with --expose-gc; not migrated (S4).                                                                                                             |
 | `packages/cli/src/commands/review/test-efficacy.ts:1849`               | Host tooling: local Vitest entry; intentionally retains its test host, outside app-interpreter migration.                                                                   |
 | `packages/cli/src/commands/sandbox.ts:228`                             | Interpreter: sandbox -e diagnostic, realpath allowlist; not migrated (S3, Linux).                                                                                           |
-| `packages/cli/src/config/mem0-settings.ts:153,208`                     | Interpreter: MCP child (153) and matching identity check (208); migrate together (S3), neither changed here.                                                                |
 | `packages/cli/src/serve/channel-worker-supervisor.ts:1119`             | Launcher: channel daemon-worker entry with IPC; not migrated (S4).                                                                                                          |
 | `packages/cli/src/serve/daemon-update-restart.ts:99,100`               | Launcher: execve executable and argv[0]; Bun-disabled path, not compiled-app support (S4).                                                                                  |
 | `packages/cli/src/serve/local-process-runtime-activator.ts:315`        | Launcher: configured managed-runtime entry arguments; not migrated (S4).                                                                                                    |
@@ -139,6 +142,7 @@ external command, or native spawn. Repeat this scoped sweep after changes.
 | `packages/node-repl/src/desktop-relay/runtime.ts:53`                   | Interpreter: node-repl package entry, not Qwen CLI launcher; not migrated (S3), package/runtime boundary must be preserved.                                                 |
 | `packages/node-repl/src/kernel-manager.ts:567`                         | Interpreter: VM kernel with experimental flags and fd3/fd4 protocol; host Node contract, no automatic Bun substitution (S3 compatibility pending).                          |
 | `packages/sdk-typescript/src/utils/cliPath.ts:313,340`                 | Launcher: bundled CLI default (313); interpreter: explicit JS executable (340). SDK-host identity, intentionally no private-Bun override; compiled handling pending S4.     |
+| `packages/settings/src/config/mem0-settings.ts:154,209`                | Interpreter: MCP child (154) and matching identity check (209); migrate together (S3), neither changed here.                                                                |
 | `packages/vscode-ide-companion/src/extension.ts:409`                   | Launcher: extension-host CLI terminal command; preserve Electron/VSCode environment contract, not private Bun (S4 pending).                                                 |
 | `packages/vscode-ide-companion/src/services/acpConnection.ts:109`      | Launcher: extension-host ACP entry; preserve Electron run-as-Node contract (S4 pending).                                                                                    |
 | `packages/vscode-ide-companion/src/services/qwenDaemonProcess.ts:76`   | Launcher: extension-host serve entry; preserve Electron run-as-Node contract (S4 pending).                                                                                  |
@@ -220,6 +224,40 @@ Migration rule: arbitrary-JS workers use `getJsInterpreterCommand`; the
 explicit host-tool and worker-runtime probes above preserve their host identity.
 Sites that re-invoke the app use `QWEN_CODE_CLI` / the entry fallback.
 
+### 3. npm private Bun loader options
+
+`BUN_OPTIONS` uses the existing loader-key policy: `.env` at every scope, `settings.env`, reloads and runtime snapshots cannot supply it, and daemon loader scrubs remove inherited copies. The npm handoff also refuses nonempty launch-environment `BUN_OPTIONS`, like `NODE_OPTIONS` and incompatible Node flags: ordinary mode retains the existing fallback, strict mode throws before spawning Bun. This prevents a project preload from running in the private interpreter without changing the launcher or configuration model.
+
+## Encrypted-file identity across runtimes
+
+Encrypted-file keys retain the existing hostname/OS-username salt, scrypt parameters and AES-256-GCM format. Node uses `os.userInfo().username`. Bun on supported POSIX targets resolves the effective OS account with absolute `/usr/bin/id -un`, without a shell, bounded to 1000 ms and 4096 output bytes. Only one final newline is removed; empty, NUL or multiline output, timeout or an unavailable command fails before file access or writes. `USER`, `LOGNAME` and home-directory names are not canonical identity sources. This covers npm handoff, standalone and direct Bun without requiring a Node parent or changing the environment; Windows classic Node is unchanged.
+
+POSIX Node and Bun first authenticate the canonical key. To read files written by Bun's environment-based username behavior, they may then try only the current `USER` value (including an explicitly empty string) and `unknown`, deduplicated against the canonical username. A legacy result is accepted only after successful GCM authentication. All failures preserve the original error and file; authenticated malformed JSON still fails normally. Reads never rewrite or create an empty store. Subsequent mutations use the canonical key and existing atomic write while preserving all other service entries.
+
+This shared authority serves `HybridTokenStorage` OAuth/file fallback, selected encrypted extension settings and extension Git credentials; both `mcp-oauth-tokens-v2.json` and `extension-secrets-v1.json` retain their schemas and permissions. Keychain behavior is unchanged. An arbitrary historical `USER` no longer present cannot be guessed; those files remain intact and fail. The existing hostname binding also remains. No new key registry, format version, provider, FFI or automatic read migration is introduced.
+
+The original real Node-write/Bun-read counterexample and crypto/identity diagnostics are retained. Regression controls use independent authenticated ciphertext for OAuth and multi-service secrets, canonical and legacy reads in both runtimes, empty `USER`, no-write failures and canonical atomic updates. These source tests do not replace fresh actual runtime, cold scoped-reader, final artifact or platform acceptance; the OS utility and its failure contract require verification on each supported POSIX platform.
+
+## Linux x64 AOT server pool
+
+Cold session lists can stage and sync up to 16 recency files concurrently.
+[The pagination measurements](https://github.com/QwenLM/qwen-code/issues/21268#issuecomment-7879097640)
+show that waiting for four filesystem workers can dominate later pages.
+Use 16 workers for the installed Linux x64 AOT server. An explicit
+`UV_THREADPOOL_SIZE` wins, including an empty value. Use `8` to trade some
+throughput for lower peak memory, or `4` to reproduce the previous default.
+
+Bun 1.5.0 reads this setting before JavaScript runs. Both `qwen serve` and
+`qwen daemon start` reach the compiled entry, even when the latter bypasses
+the shell launcher. One process replacement preserves the PID and arguments
+and costs an extra startup. The replacement removes its PID marker and default
+from the JavaScript environment before launching workers. Other commands,
+runtimes and targets keep their current behavior.
+
+Verify the serving PID, worker count, explicit overrides and child environment.
+Compare startup, later pages, tail latency and peak RSS on the same transcripts.
+Keep file identity, locking, cancellation and per-file sync intact.
+
 ## Cross-runtime test coverage
 
 `packages/core/src/utils/runtime-boundary.node-bun.test.ts` runs the same
@@ -229,7 +267,7 @@ round-trips with explicit shutdown, `--expose-gc`, and
 `--input-type=commonjs --eval`. These are test contracts, not a claim that all
 platforms or packaged artifacts have passed. Windows skips the catchable
 SIGTERM case. An absent Bun binary skips the Bun leg; record the actual
-runtime versions and skips when reporting a run. The shipped Bun 1.3.14 pin
+runtime versions and skips when reporting a run. The shipped Bun 1.4.4 pin
 and standalone artifacts require separate packaging acceptance.
 
 This fixture does not probe `process.execve`, native PTY loading, fd-3 status
@@ -322,7 +360,7 @@ CLI unit tests cover registry selection, Node transport preservation, empty-home
 trust, archive/manifest validation, identity changes, version mismatch, smoke
 isolation, activation and rollback. The real-runtime runner is
 `npm run test:standalone:runtimes`, after building. `PINNED_NODE` and `PINNED_BUN`
-select Node 24.19.0 and Bun 1.3.14; both hosts exercise both payload interpreters
+select Node 24.19.0 and Bun 1.4.4; both hosts exercise both payload interpreters
 with verified local HTTPS. A shipped-layout fixture uses the real installation
 detector and query entry point: Bun reaches the HTTPS registry, while Node
 delegates to the npm executor. Missing or invalid bundled CLI files are rejected
@@ -331,7 +369,9 @@ also rejected before replacing either the live install or its rollback backup.
 These probes do not exercise the launcher's ordinary-command child-spawn path.
 Unit fixtures own
 their home and generated wrapper directories. The CI mode provisions these pinned tools, verifies
-published checksums/integrity and runs before the existing script tests.
+them against the published checksums/integrity pinned in the runner, reuses a
+verified copy from `QWEN_STANDALONE_RUNTIME_CACHE` when set (removing entries no
+run has used for a week), and runs before the existing script tests.
 
 Synthetic unsigned archives cover checksums, not production signature acceptance.
 The POSIX runner does not cover Windows, and successful local execution would not

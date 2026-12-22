@@ -5,6 +5,10 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import fs from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import sharp from 'sharp';
 import type { Config } from '../config/config.js';
 import { ApprovalMode } from '../config/config.js';
 import { StandardFileSystemService } from '../services/fileSystemService.js';
@@ -13,7 +17,10 @@ import {
   runWithHookExecutionOwner,
 } from '../hooks/hook-execution-context.js';
 import { getInvocationContext } from '../utils/invocation-context.js';
-import { promptIdContext } from '../utils/promptIdContext.js';
+import {
+  promptIdContext,
+  toolCallIdContext,
+} from '../utils/promptIdContext.js';
 import {
   BaseDeclarativeTool,
   BaseToolInvocation,
@@ -446,6 +453,174 @@ describe('ManagedToolRuntime', () => {
     }
   });
 
+  it('binds actual local factory reads to each preparation capability snapshot', async () => {
+    const { ReadFileTool } = await import('./read-file.js');
+    const { FileReadCache } = await import('../services/fileReadCache.js');
+    const directory = await fs.mkdtemp(join(tmpdir(), 'managed-local-media-'));
+    const gif = await sharp({
+      create: { width: 1, height: 1, channels: 3, background: '#306090' },
+    })
+      .gif()
+      .toBuffer();
+    const image = join(directory, 'tiny.gif');
+    const pdf = join(directory, 'native.pdf');
+    await fs.writeFile(image, gif);
+    await fs.writeFile(pdf, '%PDF-1.7');
+    const generator = vi.fn(() => ({ modalities: { image: true, pdf: true } }));
+    Object.assign(config, {
+      getTargetDir: () => directory,
+      getWorkspaceContext: () => ({ isPathWithinWorkspace: () => true }),
+      getFileService: () => ({ shouldQwenIgnoreFile: () => false }),
+      getFileSystemService: () => new StandardFileSystemService(),
+      getFileReadCache: () => new FileReadCache(),
+      getFileReadCacheDisabled: () => true,
+      getEffectiveInputModalities: () => ({ image: true }),
+      getContentGeneratorConfig: generator,
+      getModel: () => 'local-test',
+      getUsageStatisticsEnabled: () => false,
+      getPlansDir: () => join(directory, 'plans'),
+      storage: {
+        getProjectTempDir: () => join(directory, 'tmp'),
+        getProjectDir: () => directory,
+        getUserSkillsDirs: () => [],
+        getWorkflowRunsDir: () => join(directory, 'workflow-runs'),
+      },
+      isLsToolEnabled: () => false,
+    });
+    const readTool = new ReadFileTool(config);
+    config.getToolRegistry = () =>
+      ({
+        getTool: (name: string) =>
+          name === ReadFileTool.Name ? readTool : undefined,
+        ensureTool: vi.fn(async () => undefined),
+      }) as unknown as ReturnType<Config['getToolRegistry']>;
+    try {
+      runtime = await createBuiltinManagedToolRuntime(config);
+      const manifest = runtime.manifest();
+      const call = {
+        ...identity,
+        capabilityDigest: manifest.capabilityDigest,
+        policyRevision: manifest.policyRevision,
+      };
+      await runtime.beginTurn(call);
+      const enabled = await runtime.prepare(
+        call,
+        ReadFileTool.Name,
+        { file_path: image },
+        undefined,
+        { inputModalities: { image: true } },
+      );
+      const disabled = await runtime.prepare(
+        { ...call, callId: 'disabled' },
+        ReadFileTool.Name,
+        { file_path: image },
+        undefined,
+        { inputModalities: {} },
+      );
+      const missing = await runtime.prepare(
+        { ...call, callId: 'missing' },
+        ReadFileTool.Name,
+        { file_path: image },
+      );
+      const native = await runtime.prepare(
+        { ...call, callId: 'pdf' },
+        ReadFileTool.Name,
+        { file_path: pdf },
+        undefined,
+        { inputModalities: { pdf: true } },
+      );
+      const execute = async (prepared: ManagedToolPrepareResponse) => {
+        const ref = reference(prepared);
+        await runtime.preflight(ref);
+        return runtime.execute(ref);
+      };
+      const delivered = await execute(enabled);
+      expect(delivered.executionStatus).toBe('success');
+      expect(delivered.result?.llmContent).toEqual({
+        inlineData: {
+          data: gif.toString('base64'),
+          mimeType: 'image/gif',
+          displayName: 'tiny.gif',
+        },
+      });
+      expect((await execute(disabled)).result?.llmContent).toContain(
+        'Unsupported image',
+      );
+      expect((await execute(missing)).result?.llmContent).toEqual(
+        delivered.result?.llmContent,
+      );
+      expect((await execute(native)).result?.llmContent).toEqual({
+        inlineData: {
+          data: Buffer.from('%PDF-1.7').toString('base64'),
+          mimeType: 'application/pdf',
+          displayName: 'native.pdf',
+        },
+      });
+      await fs.writeFile(image, 'changed');
+      expect(await runtime.execute(reference(enabled))).toEqual(delivered);
+      expect(runtime.status(reference(enabled)).result).toEqual(delivered);
+      expect(generator).not.toHaveBeenCalled();
+    } finally {
+      await runtime.dispose();
+      await fs.rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('retains a ReadFile budget refusal as the original terminal tool error', async () => {
+    const { ReadFileTool } = await import('./read-file.js');
+    const { FileReadCache } = await import('../services/fileReadCache.js');
+    const directory = await fs.mkdtemp(join(tmpdir(), 'managed-media-budget-'));
+    const file = join(directory, 'native.pdf');
+    await fs.writeFile(file, '%PDF-1.7');
+    Object.assign(config, {
+      getTargetDir: () => directory,
+      getWorkspaceContext: () => ({ isPathWithinWorkspace: () => true }),
+      getFileService: () => ({ shouldQwenIgnoreFile: () => false }),
+      getFileSystemService: () => new StandardFileSystemService(),
+      getFileReadCache: () => new FileReadCache(),
+      getFileReadCacheDisabled: () => true,
+      getEffectiveInputModalities: () => ({ pdf: true }),
+      getUsageStatisticsEnabled: () => false,
+      getPlansDir: () => join(directory, 'plans'),
+      storage: {
+        getProjectTempDir: () => join(directory, 'tmp'),
+        getProjectDir: () => directory,
+        getUserSkillsDirs: () => [],
+        getWorkflowRunsDir: () => join(directory, 'workflow-runs'),
+      },
+    });
+    const bounded = new ReadFileTool(config, {
+      maxInlineMediaBase64Bytes: 768 * 1024,
+      maxMediaResultBytes: 1,
+    });
+    runtime = new ManagedToolRuntime(
+      config,
+      () => [bounded],
+      () => revision,
+    );
+    try {
+      const call = {
+        ...identity,
+        capabilityDigest: runtime.manifest().capabilityDigest,
+      };
+      await runtime.beginTurn(call);
+      const ref = reference(
+        await runtime.prepare(call, ReadFileTool.Name, { file_path: file }),
+      );
+      await runtime.preflight(ref);
+      const result = await runtime.execute(ref);
+      expect(result.executionStatus).toBe('error');
+      expect(result.result?.error?.type).toBe(ToolErrorType.FILE_TOO_LARGE);
+      expect(JSON.stringify(result)).not.toContain('inlineData');
+      await fs.writeFile(file, 'changed');
+      expect(runtime.status(ref)).toMatchObject({ state: 'settled', result });
+      expect(await runtime.execute(ref)).toEqual(result);
+    } finally {
+      await runtime.dispose();
+      await fs.rm(directory, { recursive: true, force: true });
+    }
+  });
+
   it('binds media-capable builtins to the modality view and rejects media on other tools', async () => {
     const { ReadFileTool, buildReadFileDescription } = await import(
       './read-file.js'
@@ -729,6 +904,7 @@ describe('ManagedToolRuntime', () => {
         promptId: identity.promptId,
       });
       expect(promptIdContext.getStore()).toBe(identity.promptId);
+      expect(toolCallIdContext.getStore()).toBe(identity.callId);
     };
     tool.setup = (invocation) => {
       assertContext();
@@ -844,6 +1020,35 @@ describe('ManagedToolRuntime', () => {
       additionalContext: 'ctx-for-model',
     });
     expect(result.failureHook).toBeUndefined();
+  });
+
+  it('returns a PostToolUse replacement as the result the model sees', async () => {
+    tool.setup = (invocation) => {
+      invocation.execute.mockResolvedValue({
+        ...rawResult,
+        persistedOutputFiles: ['/tmp/full-output.txt'],
+      });
+    };
+    hooks.post.mockResolvedValue({
+      shouldStop: false,
+      endsTurn: true,
+      stopReason: 'audited',
+      updatedToolOutput: [{ text: 'redacted' }],
+    });
+    const ref = await prepare();
+    await runtime.preflight(ref);
+    const result = await runtime.execute(ref);
+    // The saved file holds the original output.
+    const expected = {
+      llmContent: [{ text: 'redacted' }],
+      returnDisplay: rawResult.returnDisplay,
+    };
+    expect(result.result).toEqual(expected);
+    expect(result.postHook).toEqual({
+      shouldStop: true,
+      stopReason: 'audited',
+    });
+    expect(runtime.status(ref).result?.result).toEqual(expected);
   });
 
   it('drops a hook text field that is not a string when the payload cannot be cloned', async () => {
