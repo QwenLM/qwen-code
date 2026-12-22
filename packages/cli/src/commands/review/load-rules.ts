@@ -250,6 +250,7 @@ function probeExistingBlobs(
   unread: string[],
 ): Set<string> {
   const existing = new Set<string>();
+  let completedBatches = 0;
   for (let i = 0; i < candidates.length; i += LS_TREE_BATCH_SIZE) {
     const batch = candidates.slice(i, i + LS_TREE_BATCH_SIZE);
     // `--literal-pathspecs` disables globbing and `:(magic)` so PR paths like
@@ -269,10 +270,19 @@ function probeExistingBlobs(
       unread.push('nested AGENTS.md/QWEN.md');
       break;
     }
-    if (status !== 0 || !out) {
-      if (status !== 0) break;
-      continue;
+    if (status !== 0) {
+      // A bad/absent base ref fails batch 1 and is reported as "no rules
+      // found"; a later failed batch would otherwise leave a non-empty
+      // combined file with silently missing nested rules.
+      if (completedBatches > 0) {
+        unread.push(
+          `nested AGENTS.md/QWEN.md (partial scan; ls-tree exited ${status})`,
+        );
+      }
+      break;
     }
+    completedBatches += 1;
+    if (!out) continue;
     for (const entry of out.split('\0')) {
       if (!entry) continue;
       const tab = entry.indexOf('\t');
