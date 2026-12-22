@@ -1296,8 +1296,12 @@ function SidebarSessionSurface({
             ) {
               event.preventDefault();
             } else if (
-              interactionOpenRef.current &&
-              originalEvent.type === 'focusin'
+              originalEvent.type === 'focusin' &&
+              (interactionOpenRef.current ||
+                // A hover-opened preview must survive focus moving elsewhere
+                // (for example a page focusing its first control); the
+                // pointer leaving the surface is what dismisses it.
+                (pointerOpenRef.current && !focusInsideSurfaceRef.current))
             ) {
               event.preventDefault();
             } else {
@@ -7576,11 +7580,17 @@ export function WebShellSidebar({
       const backgroundIconOnly =
         mobileOpen && bgTagVariant === 'background-only';
       const trailingTag = backgroundIconOnly ? null : bgTagVariant;
-      // The trailing icon already names background work; repeating it in the
-      // leading spinner's name would announce the same state twice.
+      // Branch 1 drops the trailing tag entirely, so the leading icon must
+      // carry the full background name or the state would go unnamed.
+      // Branch 2 keeps a trailing icon that already names background work;
+      // repeating it in the leading spinner's name would announce it twice.
+      // Retry and unread labels still win over the plain running name.
       const dotLabel = backgroundIconOnly
         ? t('bgStatus.sidebar.bgOnlyAria')
-        : mobileOpen && trailingTag === 'concurrent' && !retryingBadge
+        : mobileOpen &&
+            trailingTag === 'concurrent' &&
+            !retryingBadge &&
+            !showUnread
           ? t('sidebar.running')
           : statusLabel;
       // Either the leading icon or the trailing tag already names background work.
@@ -11344,6 +11354,7 @@ export function WebShellSidebar({
                                     const showInlineNewTask =
                                       ws.trusted &&
                                       (!isTouchActions ||
+                                        !isUltraNarrowHost ||
                                         !showWorkspaceMenu ||
                                         !effectiveMenuActions.newSession);
                                     const touchGitSummary = gitStatus

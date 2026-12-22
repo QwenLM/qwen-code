@@ -28,6 +28,7 @@ import {
 } from './auth.js';
 import {
   DAEMON_DISCOVERY_VERSION,
+  buildDaemonDiscoveryManagedLocal,
   currentPidNamespace,
   removeDaemonDiscovery,
   writeDaemonDiscovery,
@@ -454,14 +455,15 @@ export async function startManagedLocalGateway(
         requireAuth: true,
         logPath: path.join(dataDirectory, 'logs', 'server.log'),
         pidNamespace: currentPidNamespace(),
-        managedLocal: {
-          enabled: true,
+        managedLocal: buildDaemonDiscoveryManagedLocal({
           dataDirectory,
-          ...(options.managedLocalWeb.approvalMode !== undefined
-            ? { approvalMode: options.managedLocalWeb.approvalMode }
-            : {}),
+          approvalMode: options.managedLocalWeb.approvalMode,
           managedOnly: true,
-        },
+          databaseEngine: options.managedLocalWeb.localOps?.databaseEngine,
+          databaseTarget: options.managedLocalWeb.localOps?.databaseTarget,
+          databasePasswordProtected:
+            options.managedLocalWeb.localOps?.databasePasswordProtected,
+        }),
       },
       options.discoveryDir,
     );
