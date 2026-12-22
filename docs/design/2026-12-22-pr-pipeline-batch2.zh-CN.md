@@ -33,11 +33,11 @@
 - **验证失败信号与多阻塞匹配**：
   - `OverviewPrSignalKind` 新增 `'failingVerification'`（优先级排在 `'failingCi'` 后、`'changesRequested'` 前），消费 `attention.hasFailingVerification` 并标记 `needsAction: true`。
   - `matchesOverviewPrSubFilter` 评估 `card.prs` 上的全部活跃信号（同时有冲突和 CI 失败的 PR 会同时命中两个细筛；`mergeReady` 保守排除 `hasFailingVerification`）。
-  - `OverviewPrSubFilterBar` 在 `prAttention` 下自动展示或在存在 PR 会话时按需展开，不干扰非 PR 会话，390px 窄屏自然换行无溢出。
+  - `OverviewPrSubFilterBar` 在 `prAttention` 下自动展示或在存在 PR 会话时按需展开；子筛选激活后在最后一个开放 PR 消失时仍保持可见以便重置，并按当前 triage 叠加收窄计数；不干扰非 PR 会话，390px 窄屏自然换行无溢出。
 - **有界 fail-closed 批量派发（`overview-pr-batch-dispatch.ts`）**：
   - 内置 4 套模板（`triple_fix` / `conflict` / `ci_and_verify` / `review_comments`）并支持自定义编辑。
   - 执行前预检可执行项与跳过项（忙碌/等待/不支持/无工作区）。
-  - 采用有界并发（`OVERVIEW_PR_BATCH_MAX_CONCURRENCY = 2`），在 `sendPrompt` 前执行瞬态切模（`persistDefault: false` + `modelSwitchGuard`）；切模失败或无法确认时该会话 fail-closed 不发 prompt，避免误烧贵模型。缓存判定的「已在目标模型」会先向服务端重新确认再采信。支持 `AbortSignal`、单条失败隔离，以及重取 guard 后**仅重试明确失败项**：超时与非 HTTP 错误（504/408/无状态码）在切模与发送两个阶段都保持 `pending`（「未确认」）且永不重放，与 `overview-model-switch.ts` 的 `runSwitch` 分类一致。
+  - 采用有界并发（`OVERVIEW_PR_BATCH_MAX_CONCURRENCY = 2`），在发送 prompt（`promptNonBlocking`）前执行瞬态切模（`persistDefault: false` + `modelSwitchGuard`）；切模失败或无法确认时该会话 fail-closed 不发 prompt，避免误烧贵模型。缓存判定的「已在目标模型」会先向服务端重新确认再采信。支持 `AbortSignal`、单条失败隔离，以及重取 guard 后**仅重试明确失败项**：超时与非 HTTP 错误（504/408/无状态码）在切模与发送两个阶段都保持 `pending`（「未确认」）且永不重放，与 `overview-model-switch.ts` 的 `runSwitch` 分类一致。
 
 ### 2. Event Inbox 降噪折叠与 PR 行内剧本（S5）
 
@@ -61,7 +61,7 @@
 
 1. **S5 与 `InboxAgent.tsx` 及后端 `serve/inbox/` 完全解耦**：在 `main` 上立刻交付降噪与廉价模型剧本收益，同时与并行推进的 Inbox 第一阶段分支零冲突。
 2. **S4 与 S5 统一采用瞬态切模 fail-closed**：确保廉价模型渠道不可用时绝不静默退化到昂贵主模型发送 prompt。
-3. **逻辑抽离纯模块 + 极薄宿主挂载**：将 `SessionOverviewPanel.tsx`（+23 行）、`EventInboxPanel.tsx`（+18 行）和 `AutofixPrWatchesDialog.tsx`（+9 行）牢牢控制在 `ts-file-size-ratchet` 限额内。
+3. **逻辑抽离纯模块 + 极薄宿主挂载**：将 `SessionOverviewPanel.tsx`（+34 行）、`EventInboxPanel.tsx`（+18 行）和 `AutofixPrWatchesDialog.tsx`（+9 行）牢牢控制在 `ts-file-size-ratchet` 限额内。
 
 ## 约束与风险
 

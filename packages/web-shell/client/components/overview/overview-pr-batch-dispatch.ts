@@ -323,6 +323,8 @@ async function performTransientModelSwitch(
   };
 }
 
+class PromptDispatchUnavailableError extends Error {}
+
 async function dispatchPromptText(
   client: OverviewPrBatchDispatchClient,
   sessionId: string,
@@ -330,7 +332,9 @@ async function dispatchPromptText(
   signal?: AbortSignal,
 ): Promise<void> {
   if (typeof client.promptNonBlocking !== 'function') {
-    throw new Error('Prompt dispatch is unavailable on this client');
+    throw new PromptDispatchUnavailableError(
+      'Prompt dispatch is unavailable on this client',
+    );
   }
   await client.promptNonBlocking(
     sessionId,
@@ -466,7 +470,11 @@ export async function runOverviewPrBatchDispatch({
           }
           report({
             ...base,
-            status: isUnconfirmedError(error) ? 'pending' : 'failed',
+            status:
+              !(error instanceof PromptDispatchUnavailableError) &&
+              isUnconfirmedError(error)
+                ? 'pending'
+                : 'failed',
             failureStage: 'prompt',
             error: errorMessage(error),
             modelSwitched,

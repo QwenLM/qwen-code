@@ -131,7 +131,10 @@ export function OverviewModelControls({
     );
   }
 
-  if (switchOnly && selected.length === 0 && snapshot.length === 0) {
+  if (
+    switchOnly &&
+    (!modelsEnabled || (selected.length === 0 && snapshot.length === 0))
+  ) {
     return null;
   }
 

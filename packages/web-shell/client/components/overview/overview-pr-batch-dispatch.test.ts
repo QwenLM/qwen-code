@@ -598,4 +598,19 @@ describe('runOverviewPrBatchDispatch execution guarantees', () => {
     expect(progressEvents).toContainEqual(['c2', 'aborted']);
     expect(progressEvents).toContainEqual(['c3', 'aborted']);
   });
+
+  it('reports a missing prompt client capability as an explicit failure, not pending', async () => {
+    const card = makeCard('no-prompt-client');
+    const candidates = prepareOverviewPrBatchCandidates([card]);
+    const results = await runOverviewPrBatchDispatch({
+      candidates,
+      prompt: 'Fix CI',
+      client: {},
+    });
+
+    expect(results.map((r) => [r.sessionId, r.status, r.failureStage])).toEqual(
+      [['no-prompt-client', 'failed', 'prompt']],
+    );
+    expect(results[0]?.error).toContain('unavailable');
+  });
 });

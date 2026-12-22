@@ -33,11 +33,11 @@ Batch 1 (`#21428`, `#21429`, `#21430`, `#21559`, `#21813`) established the daemo
 - **Verification signal & multi-blocker matching**:
   - `OverviewPrSignalKind` adds `'failingVerification'` ranked between `'failingCi'` and `'changesRequested'`, marking `needsAction: true` when `attention.hasFailingVerification` holds.
   - `matchesOverviewPrSubFilter` evaluates the full active signal set across `card.prs` (so a PR with both a conflict and failing CI matches both sub-filters, and `mergeReady` conservatively excludes `hasFailingVerification`).
-  - `OverviewPrSubFilterBar` renders automatically under `prAttention` or on demand when PR sessions exist, keeping non-PR sessions uncluttered and wrapping cleanly on 390px viewports.
+  - `OverviewPrSubFilterBar` renders automatically under `prAttention` or on demand when PR sessions exist, stays visible while a sub-filter is active so it can be reset even after the last open PR disappears, and narrows counts to the active triage overlay; it keeps non-PR sessions uncluttered and wraps cleanly on 390px viewports.
 - **Bounded fail-closed batch dispatch (`overview-pr-batch-dispatch.ts`)**:
   - Ships 4 presets (`triple_fix`, `conflict`, `ci_and_verify`, `review_comments`) plus custom prompt editing.
   - Pre-classifies selected sessions into runnable vs skipped (busy/waiting/unsupported/missing workspace).
-  - Runs with bounded concurrency (`OVERVIEW_PR_BATCH_MAX_CONCURRENCY = 2`), executing transient model switch (`persistDefault: false` with `modelSwitchGuard`) before `sendPrompt`; if model switching fails or cannot be confirmed, that session fails closed without sending the prompt to avoid silent cost leakage on expensive models. A cached "already on the target model" verdict is re-confirmed against the server before it is trusted. Supports `AbortSignal`, isolated per-session failures, and retrying **explicit failures only** with refreshed model guards: timeouts and non-HTTP errors (504/408/no status) stay `pending` ("Unconfirmed") for both the switch and the send stage and are never replayed, mirroring `runSwitch` in `overview-model-switch.ts`.
+  - Runs with bounded concurrency (`OVERVIEW_PR_BATCH_MAX_CONCURRENCY = 2`), executing transient model switch (`persistDefault: false` with `modelSwitchGuard`) before dispatching the prompt (`promptNonBlocking`); if model switching fails or cannot be confirmed, that session fails closed without sending the prompt to avoid silent cost leakage on expensive models. A cached "already on the target model" verdict is re-confirmed against the server before it is trusted. Supports `AbortSignal`, isolated per-session failures, and retrying **explicit failures only** with refreshed model guards: timeouts and non-HTTP errors (504/408/no status) stay `pending` ("Unconfirmed") for both the switch and the send stage and are never replayed, mirroring `runSwitch` in `overview-model-switch.ts`.
 
 ### 2. Event Inbox Noise Folding & Inline PR Playbooks (S5)
 
@@ -61,7 +61,7 @@ Batch 1 (`#21428`, `#21429`, `#21430`, `#21559`, `#21813`) established the daemo
 
 1. **Keep S5 decoupled from `InboxAgent.tsx` and `packages/cli/src/serve/inbox/`**: Delivers immediate signal-to-noise and cheap-model playbook gains on `main` with zero merge conflict against the parallel Inbox Phase 1 branch.
 2. **Fail-closed transient switching across both Overview (S4) and Event Inbox (S5)**: Guarantees an unreachable cheap model channel never silently falls back to burning expensive primary coding models.
-3. **Pure-module extraction with thin host wiring**: Keeps `SessionOverviewPanel.tsx` (+23 lines), `EventInboxPanel.tsx` (+18 lines), and `AutofixPrWatchesDialog.tsx` (+9 lines) well within `ts-file-size-ratchet` limits.
+3. **Pure-module extraction with thin host wiring**: Keeps `SessionOverviewPanel.tsx` (+34 lines), `EventInboxPanel.tsx` (+18 lines), and `AutofixPrWatchesDialog.tsx` (+9 lines) well within `ts-file-size-ratchet` limits.
 
 ## Constraints and Risks
 
