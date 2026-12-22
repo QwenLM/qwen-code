@@ -639,11 +639,17 @@ export async function selectPageWithPersistedBaseline<TKey>(params: {
   if (timelineSort === 'lastUserPromptAt' && dynamicRows.length > 0) {
     await enrichPromptRows(dynamicRows, true);
     for (const row of dynamicRows) {
-      dynamicPersistedTimeById.set(row.sessionId, getActivityTime(row));
+      if (!persistedById.has(row.sessionId)) continue;
+      const cachedPrompt = promptTimesBySessionId?.get(row.sessionId);
+      const parsed = cachedPrompt ? Date.parse(cachedPrompt.value ?? '') : NaN;
+      if (Number.isFinite(parsed)) {
+        dynamicPersistedTimeById.set(row.sessionId, parsed);
+      }
     }
   } else if (timelineSort === 'recencyAt' && dynamicRows.length > 0) {
     const recencyTimes = await enrichRecencyRows(dynamicRows, true);
     for (const [id, time] of recencyTimes) {
+      if (!persistedById.has(id)) continue;
       dynamicPersistedTimeById.set(id, time);
     }
   }

@@ -22,6 +22,7 @@ import type {
 import {
   loadSessionCatalogOnce,
   peekSessionCatalogSummary,
+  resolveSessionCatalogRouteKind,
   subscribeSessionCatalogWorkspacePages,
 } from '../session-catalog/session-catalog-store';
 import { canonicalSessionPrUrl } from '../utils/pr-command';
@@ -473,6 +474,7 @@ function fetchStandaloneStatus(
 
 interface RestoreSessionStatusOptions extends SessionStatusSetters {
   sessionContextKind: string | undefined;
+  capabilities?: { features?: readonly string[] };
   connectionStatus: string;
   loadingTranscript: boolean | undefined;
   catchingUp: boolean | undefined;
@@ -539,7 +541,10 @@ export function restoreSessionStatusSummary(
       return loadSessionCatalogOnce(
         client,
         {
-          routeKind: 'legacy',
+          routeKind: resolveSessionCatalogRouteKind(
+            client,
+            options.capabilities,
+          ),
           workspaceCwd: summary.workspaceCwd,
           options: { pageSize: 200 },
         },

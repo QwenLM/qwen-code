@@ -29,9 +29,63 @@ import {
 } from '../workspace-registry.js';
 import {
   clearPersistedSessionListCacheForTest,
+  invalidateWorkspaceSessionListCache,
   listWorkspaceSessionsForResponse,
 } from './session-list.js';
 import { clearSessionListEtagCache } from './session-list-etag.js';
+
+const fsReadTracker = vi.hoisted(() => ({ paths: [] as string[] }));
+const cronReadTracker = vi.hoisted(() => ({ reads: 0 }));
+
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>();
+  const wrapped = {
+    ...actual,
+    readFile: ((...args: unknown[]) => {
+      fsReadTracker.paths.push(String(args[0]));
+      return (
+        actual.readFile as (
+          ...a: unknown[]
+        ) => ReturnType<typeof actual.readFile>
+      )(...args);
+    }) as typeof actual.readFile,
+    open: ((...args: unknown[]) => {
+      const flags = args[1];
+      const isRead =
+        typeof flags === 'number'
+          ? (flags & 3) === 0
+          : typeof flags === 'string'
+            ? flags === 'r' || flags === 'sr'
+            : flags === undefined;
+      if (isRead) fsReadTracker.paths.push(String(args[0]));
+      return (
+        actual.open as (...a: unknown[]) => ReturnType<typeof actual.open>
+      )(...args);
+    }) as typeof actual.open,
+  };
+  return { ...wrapped, default: wrapped };
+});
+
+vi.mock(
+  '@qwen-code/qwen-code-core/services/cronTasksFile.js',
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import('@qwen-code/qwen-code-core/services/cronTasksFile.js')
+      >();
+    return {
+      ...actual,
+      readCronTasks: (async (...args: unknown[]) => {
+        cronReadTracker.reads += 1;
+        return (
+          actual.readCronTasks as (
+            ...a: unknown[]
+          ) => ReturnType<typeof actual.readCronTasks>
+        )(...args);
+      }) as typeof actual.readCronTasks,
+    };
+  },
+);
 
 async function writeTranscript(
   chatsDir: string,
@@ -106,6 +160,8 @@ describe('session-list stable persisted page & O(live) overlay', () => {
     clearPersistedSessionListCacheForTest();
     clearSessionListEtagCache();
     resetSessionScannerCacheForTesting();
+    fsReadTracker.paths.length = 0;
+    cronReadTracker.reads = 0;
     prevRuntimeDir = process.env['QWEN_RUNTIME_DIR'];
     tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'session-list-overlay-'));
     workspaceCwd = await fs.realpath(
@@ -271,22 +327,14 @@ describe('session-list stable persisted page & O(live) overlay', () => {
       SessionOrganizationService.prototype,
       'readSnapshot',
     );
-    const fsPromisesObj = (await import('node:fs')).promises;
-    const realReadFile = fsPromisesObj.readFile.bind(fsPromisesObj);
-    let sidecarOrCronReads = 0;
-    const readFileSpy = vi
-      .spyOn(fsPromisesObj, 'readFile')
-      .mockImplementation(async (targetPath, ...rest) => {
-        const p = String(targetPath);
-        if (
-          p === worktreeSidecar ||
-          p.endsWith('.qwen-worktree-session') ||
-          p === cronFile
-        ) {
-          sidecarOrCronReads += 1;
-        }
-        return realReadFile(targetPath, ...rest);
-      });
+    expect(cronReadTracker.reads).toBeGreaterThan(0);
+    expect(
+      fsReadTracker.paths.some(
+        (p) => p === worktreeSidecar || p.endsWith('.qwen-worktree-session'),
+      ),
+    ).toBe(true);
+    cronReadTracker.reads = 0;
+    fsReadTracker.paths.length = 0;
 
     try {
       // Mutate only volatile live session state (updatedAt + clientCount + active prompt).
@@ -309,7 +357,15 @@ describe('session-list stable persisted page & O(live) overlay', () => {
       expect(etag2).toBeTruthy();
       expect(etag2).not.toBe(etag1);
       expect(orgReadSpy).not.toHaveBeenCalled();
-      expect(sidecarOrCronReads).toBe(0);
+      expect(cronReadTracker.reads).toBe(0);
+      expect(
+        fsReadTracker.paths.filter(
+          (p) =>
+            p === worktreeSidecar ||
+            p.endsWith('.qwen-worktree-session') ||
+            p === cronFile,
+        ),
+      ).toEqual([]);
 
       const liveRow = second.body.sessions.find(
         (s: { sessionId: string }) => s.sessionId === sidLive,
@@ -331,7 +387,6 @@ describe('session-list stable persisted page & O(live) overlay', () => {
       // Re-recorded ETag immediately serves fast 304.
       await get(url).set('If-None-Match', etag2).expect(304);
     } finally {
-      readFileSpy.mockRestore();
       orgReadSpy.mockRestore();
     }
   });
@@ -519,18 +574,17 @@ describe('session-list stable persisted page & O(live) overlay', () => {
       )?.worktree?.branch,
     ).toBe('worktree/wt-cat');
 
-    const fsPromisesObj = (await import('node:fs')).promises;
-    const realReadFile = fsPromisesObj.readFile.bind(fsPromisesObj);
-    let sidecarReads = 0;
-    const readFileSpy = vi
-      .spyOn(fsPromisesObj, 'readFile')
-      .mockImplementation(async (targetPath, ...rest) => {
-        const p = String(targetPath);
-        if (p === worktreeSidecar || p.endsWith('.qwen-worktree-session')) {
-          sidecarReads += 1;
-        }
-        return realReadFile(targetPath, ...rest);
-      });
+    expect(
+      fsReadTracker.paths.some(
+        (p) => p === worktreeSidecar || p.endsWith('.qwen-worktree-session'),
+      ),
+    ).toBe(true);
+    fsReadTracker.paths.length = 0;
+    const realDateNow = Date.now.bind(Date);
+    let clockOffsetMs = 0;
+    const nowSpy = vi
+      .spyOn(Date, 'now')
+      .mockImplementation(() => realDateNow() + clockOffsetMs);
 
     try {
       liveSessions = [
@@ -545,6 +599,9 @@ describe('session-list stable persisted page & O(live) overlay', () => {
           hasActivePrompt: true,
         } as unknown as BridgeSessionSummary,
       ];
+      // Expire the in-memory 15s persistedSidecarLoads cache so only the
+      // verified ETag sidecar snapshot can avoid re-reading disk.
+      clockOffsetMs = 16_000;
       const second = await request(app)
         .post('/sessions/catalog')
         .send({
@@ -554,13 +611,18 @@ describe('session-list stable persisted page & O(live) overlay', () => {
         .expect(200);
       expect(second.body.workspaces[0].notModified).toBeUndefined();
       expect(second.body.workspaces[0].etag).not.toBe(etag1);
-      expect(sidecarReads).toBe(0);
+      expect(
+        fsReadTracker.paths.filter(
+          (p) => p === worktreeSidecar || p.endsWith('.qwen-worktree-session'),
+        ),
+      ).toEqual([]);
       expect(
         second.body.workspaces[0].sessions.find(
           (s: { sessionId: string }) => s.sessionId === sidLive,
         )?.clientCount,
       ).toBe(1);
 
+      clockOffsetMs = 0;
       const third = await request(app)
         .post('/sessions/catalog')
         .send({
@@ -575,7 +637,7 @@ describe('session-list stable persisted page & O(live) overlay', () => {
         .expect(200);
       expect(third.body.workspaces[0].notModified).toBe(true);
     } finally {
-      readFileSpy.mockRestore();
+      nowSpy.mockRestore();
     }
   });
 
@@ -705,4 +767,100 @@ describe('session-list stable persisted page & O(live) overlay', () => {
     );
     expect(afterRef.sessions).toHaveLength(4);
   });
+
+  it.each([
+    { sortBy: 'lastUserPromptAt' as const, view: 'organized' as const },
+    { sortBy: 'lastUserPromptAt' as const, view: undefined },
+    { sortBy: 'recencyAt' as const, view: 'organized' as const },
+    { sortBy: 'recencyAt' as const, view: undefined },
+  ])(
+    'excludes a live-only row from later timeline pages after it persists behind the cursor ($sortBy, $view)',
+    async ({ sortBy, view }) => {
+      const persistedHigh = '550e8400-e29b-41d4-a716-446655475001';
+      const persistedMid = '550e8400-e29b-41d4-a716-446655475002';
+      const persistedLow = '550e8400-e29b-41d4-a716-446655475003';
+      const liveOnly = '550e8400-e29b-41d4-a716-446655475099';
+      const sidecarTimes: Array<[string, string]> = [
+        [persistedHigh, '2026-06-01T00:04:00.000Z'],
+        [persistedMid, '2026-06-01T00:02:00.000Z'],
+        [persistedLow, '2026-06-01T00:01:00.000Z'],
+      ];
+      for (const [sessionId, timestamp] of sidecarTimes) {
+        await writeTranscript(chatsDir, workspaceCwd, sessionId, { timestamp });
+        if (sortBy === 'recencyAt') {
+          await fs.writeFile(
+            path.join(chatsDir, `${sessionId}.recency.json`),
+            JSON.stringify({ version: 1, recencyAt: timestamp }),
+          );
+        }
+      }
+      const get = makeApp();
+      const buildListUrl = (size: number, cursor?: string): string => {
+        const params = new URLSearchParams({
+          size: String(size),
+          archiveState: 'active',
+          sortBy,
+        });
+        if (view) params.set('view', view);
+        if (cursor) params.set('cursor', cursor);
+        return `/workspaces/${encodeURIComponent(workspaceCwd)}/sessions?${params.toString()}`;
+      };
+      // Warm the persisted snapshot/cache and timeline sidecars so pagination
+      // exercises the cached path through the real route.
+      await get(buildListUrl(50)).expect(200);
+
+      liveSessions = [
+        {
+          sessionId: liveOnly,
+          cwd: workspaceCwd,
+          title: 'live-only timeline row',
+          createdAt: '2026-06-01T00:00:00.000Z',
+          updatedAt: '2026-06-01T00:03:00.000Z',
+          lastUserPromptAt: '2026-06-01T00:03:00.000Z',
+          recencyAt: '2026-06-01T00:03:00.000Z',
+          clientCount: 1,
+          hasActivePrompt: true,
+        } as unknown as BridgeSessionSummary,
+      ];
+      const page1Res = await get(buildListUrl(2)).expect(200);
+      const page1 = page1Res.body as {
+        sessions: Array<{ sessionId: string }>;
+        nextCursor?: string;
+      };
+      expect(page1.sessions.map((s) => s.sessionId)).toEqual([
+        persistedHigh,
+        liveOnly,
+      ]);
+      expect(page1.nextCursor).toBeTruthy();
+
+      // Live row retires and its transcript lands behind the page-1 boundary.
+      liveSessions = [];
+      const persistedTimestamp = '2026-06-01T00:01:30.000Z';
+      await writeTranscript(chatsDir, workspaceCwd, liveOnly, {
+        timestamp: persistedTimestamp,
+      });
+      if (sortBy === 'recencyAt') {
+        await fs.writeFile(
+          path.join(chatsDir, `${liveOnly}.recency.json`),
+          JSON.stringify({ version: 1, recencyAt: persistedTimestamp }),
+        );
+      }
+      invalidateWorkspaceSessionListCache({
+        runtimeBaseDir,
+        workspaceCwd,
+        archiveStates: ['active'],
+      });
+
+      const page2Res = await get(buildListUrl(2, page1.nextCursor)).expect(200);
+      const page2 = page2Res.body as {
+        sessions: Array<{ sessionId: string }>;
+        nextCursor?: string;
+      };
+      expect(page2.sessions.map((s) => s.sessionId)).toEqual([
+        persistedMid,
+        persistedLow,
+      ]);
+      expect(page2.nextCursor).toBeUndefined();
+    },
+  );
 });

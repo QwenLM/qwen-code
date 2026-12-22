@@ -289,6 +289,7 @@ import {
   peekKnownSessionDisplayName,
   peekSessionCatalogSummary,
   rememberSessionDisplayName,
+  resolveSessionCatalogRouteKind,
   SESSION_CATALOG_TRAILING_REFRESH_MS,
   type SessionCatalogQuery,
 } from './session-catalog/session-catalog-store';
@@ -5080,6 +5081,7 @@ export function App({
       client: workspace.client,
       sessionId: connection.sessionId,
       sessionContextKind: connection.sessionContext?.kind,
+      capabilities: workspace.capabilities,
       logicalSessionKey,
       connectionStatus: connection.status,
       loadingTranscript: connection.loadingTranscript,
@@ -5107,6 +5109,7 @@ export function App({
     sessionOwnerGuard,
     sessionHasActivePrompt,
     setWorktreeResolvedSessionId,
+    workspace.capabilities,
     workspace.client,
   ]);
   // Active workspace: the connected workspace session's workspace, else the
@@ -6665,7 +6668,10 @@ export function App({
       loadSessionCatalogOnce(
         workspace.client,
         {
-          routeKind: 'legacy',
+          routeKind: resolveSessionCatalogRouteKind(
+            workspace.client,
+            workspace.capabilities,
+          ),
           workspaceCwd,
           options: {
             pageSize: SESSION_LIST_PAGE_SIZE,
@@ -6733,6 +6739,7 @@ export function App({
     sideTaskRestoreAvailable,
     sideTasksAvailable,
     t,
+    workspace.capabilities,
     workspace.client,
   ]);
   const getMaxArtifactPanelWidth = useCallback(() => {
@@ -13469,7 +13476,10 @@ export function App({
       const page = await loadSessionCatalogOnce(
         workspace.client,
         {
-          routeKind: 'legacy',
+          routeKind: resolveSessionCatalogRouteKind(
+            workspace.client,
+            workspace.capabilities,
+          ),
           workspaceCwd: activeConnection.workspaceCwd,
           options: { pageSize: 200 },
         },
@@ -13490,7 +13500,7 @@ export function App({
     } catch {
       // The live session_metadata_updated event remains the primary path.
     }
-  }, [sessionOwnerGuard, workspace.client]);
+  }, [sessionOwnerGuard, workspace.capabilities, workspace.client]);
   const refreshActiveSessionDisplayNameRef = useRef(
     refreshActiveSessionDisplayName,
   );
@@ -24511,7 +24521,10 @@ export function App({
         const page = await loadSessionCatalogOnce(
           workspace.client,
           {
-            routeKind: 'legacy',
+            routeKind: resolveSessionCatalogRouteKind(
+              workspace.client,
+              workspace.capabilities,
+            ),
             workspaceCwd,
             options: {
               pageSize: SESSION_LIST_PAGE_SIZE,
@@ -24550,6 +24563,7 @@ export function App({
     createSideTask,
     forgetDetailsChildren,
     t,
+    workspace.capabilities,
     workspace.client,
   ]);
 

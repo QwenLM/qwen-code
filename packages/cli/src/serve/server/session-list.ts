@@ -3318,11 +3318,25 @@ async function listOrganizedWorkspaceSessionsForResponse(
       liveSessionIds,
       liveAuthoritative.promptTimes,
     );
-    for (const session of filtered)
+    for (const session of filtered) {
+      if (!persistedById.has(session.sessionId)) {
+        persistedTimeById.delete(session.sessionId);
+        continue;
+      }
+      const cachedPrompt = persisted.promptTimesBySessionId?.get(
+        session.sessionId,
+      );
+      const parsed = cachedPrompt ? Date.parse(cachedPrompt.value ?? '') : NaN;
       persistedTimeById.set(
         session.sessionId,
-        getSummaryActivityTime(session, options.sortBy),
+        Number.isFinite(parsed)
+          ? parsed
+          : getSummaryActivityTime(
+              persistedById.get(session.sessionId)!,
+              options.sortBy,
+            ),
       );
+    }
   }
   if (options.sortBy === 'recencyAt') {
     const persistedRecency = await enrichRecencyTimes(
@@ -3335,7 +3349,10 @@ async function listOrganizedWorkspaceSessionsForResponse(
       persisted.recencyInFlight,
       liveAuthoritative.recencyTimes,
     );
-    for (const [id, time] of persistedRecency) persistedTimeById.set(id, time);
+    for (const [id, time] of persistedRecency) {
+      if (!persistedById.has(id)) continue;
+      persistedTimeById.set(id, time);
+    }
   }
   const key = catalogCursorKeys(filtered, options);
   const organizedKey = (row: BridgeSessionSummary) => ({
@@ -3781,11 +3798,25 @@ async function listWorkspaceSessionsByMetadataForResponse(
       liveSessionIds,
       liveAuthoritative.promptTimes,
     );
-    for (const session of matches)
+    for (const session of matches) {
+      if (!persistedById.has(session.sessionId)) {
+        persistedTimeById.delete(session.sessionId);
+        continue;
+      }
+      const cachedPrompt = persisted.promptTimesBySessionId?.get(
+        session.sessionId,
+      );
+      const parsed = cachedPrompt ? Date.parse(cachedPrompt.value ?? '') : NaN;
       persistedTimeById.set(
         session.sessionId,
-        getSummaryActivityTime(session, options.sortBy),
+        Number.isFinite(parsed)
+          ? parsed
+          : getSummaryActivityTime(
+              persistedById.get(session.sessionId)!,
+              options.sortBy,
+            ),
       );
+    }
   }
   if (options.sortBy === 'recencyAt') {
     const persistedRecency = await enrichRecencyTimes(
@@ -3798,7 +3829,10 @@ async function listWorkspaceSessionsByMetadataForResponse(
       persisted.recencyInFlight,
       liveAuthoritative.recencyTimes,
     );
-    for (const [id, time] of persistedRecency) persistedTimeById.set(id, time);
+    for (const [id, time] of persistedRecency) {
+      if (!persistedById.has(id)) continue;
+      persistedTimeById.set(id, time);
+    }
   }
   const key = catalogCursorKeys(matches, options);
   matches.sort((a, b) =>
