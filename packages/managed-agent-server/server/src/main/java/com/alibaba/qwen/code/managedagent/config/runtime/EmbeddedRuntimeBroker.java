@@ -202,7 +202,11 @@ public class EmbeddedRuntimeBroker implements RuntimeWarmer,
             throw new IllegalStateException("SSH Runtime requires configured Workspace services");
         }
         boolean externalPrimary = ExternalRuntimeKinds.isExternal(broker.getProvisioner());
-        boolean externalWorkspace = selection.includes(RuntimeProviderKinds.EXTERNAL_WORKSPACE);
+        // The external-workspace primary lane keys on the configured provisioner even
+        // when the broker flag is off (direct construction); companion mode adds the
+        // kind through the selection of an enabled broker.
+        boolean externalWorkspace = ExternalRuntimeKinds.isWorkspace(broker.getProvisioner())
+                || selection.includes(RuntimeProviderKinds.EXTERNAL_WORKSPACE);
         boolean externalCompanion = externalWorkspace && !externalPrimary;
         this.externalWorkspaceSelected = externalWorkspace;
         List<HttpRuntimeTransport> transports = new ArrayList<>();
