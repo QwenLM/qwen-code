@@ -355,9 +355,9 @@ describe('McpEventSubscriptions', () => {
     expect(monitors.get(id)?.status).toBe('running');
   });
 
-  it.each([true, false])(
-    'waits for the session to take up a connection the server reports first (taken up=%s)',
-    async (takenUp) => {
+  it.each(['with Events', 'without Events', 'never attached'] as const)(
+    'waits for the session to take up a connection the server reports first (%s)',
+    async (replacement) => {
       const id = await subscriptions.subscribe(request(), never);
       streams[0].push(1);
       await settle();
@@ -369,10 +369,11 @@ describe('McpEventSubscriptions', () => {
       expect(monitors.get(id)?.status).toBe('running');
       expect(events.subscribe).toHaveBeenCalledTimes(1);
 
-      attached = takenUp;
+      attached = replacement !== 'never attached';
+      events.supported = replacement === 'with Events';
       await vi.advanceTimersByTimeAsync(CONNECTION_ATTACH_WAIT_MS / 2);
 
-      if (takenUp) {
+      if (events.supported) {
         expect(monitors.get(id)?.status).toBe('running');
         expect(events.subscribe).toHaveBeenCalledTimes(2);
         expect(events.subscribe.mock.calls[1][0]).toMatchObject({
@@ -383,21 +384,35 @@ describe('McpEventSubscriptions', () => {
           status: 'failed',
           error: 'MCP server "tracker" reconnected without events.',
         });
+        expect(notified).toHaveBeenLastCalledWith(
+          expect.any(String),
+          expect.stringContaining('reconnected without events.'),
+          expect.objectContaining({ monitorId: id, status: 'failed' }),
+        );
         expect(events.subscribe).toHaveBeenCalledTimes(1);
+        expect(subscriptions.read().groups[0]?.events).toEqual([
+          expect.objectContaining({ eventId: 'e1' }),
+        ]);
       }
     },
   );
 
-  it('keeps waiting while the server is down again before the session took it up', async () => {
-    const id = await subscriptions.subscribe(request(), never);
-    attached = false;
-    streams[0].fail(closed());
-    serverStatus('tracker', MCPServerStatus.CONNECTED);
-    serverStatus('tracker', MCPServerStatus.DISCONNECTED);
-    await vi.advanceTimersByTimeAsync(CONNECTION_ATTACH_WAIT_MS * 2);
+  it.each([false, true])(
+    'keeps waiting when the server disconnects again (attached=%s)',
+    async (hasConnection) => {
+      const id = await subscriptions.subscribe(request(), never);
+      attached = false;
+      streams[0].fail(closed());
+      serverStatus('tracker', MCPServerStatus.CONNECTED);
+      attached = hasConnection;
+      events.supported = false;
+      serverStatus('tracker', MCPServerStatus.DISCONNECTED);
+      await vi.advanceTimersByTimeAsync(CONNECTION_ATTACH_WAIT_MS * 2);
 
-    expect(monitors.get(id)?.status).toBe('running');
-  });
+      expect(monitors.get(id)?.status).toBe('running');
+      expect(events.subscribe).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it('marks a gap when a subscription without a cursor is made again', async () => {
     events.subscribe.mockImplementationOnce(async () => {

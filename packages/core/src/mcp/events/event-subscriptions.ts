@@ -315,6 +315,8 @@ export class McpEventSubscriptions {
     if (connection && connection.connectionId !== connectionId) {
       return 'The MCP server changed. A new approval is required.';
     }
+    const checkingAttachment =
+      status === undefined && subscription.attachWaitSince !== undefined;
     if (connection || (status && status !== MCPServerStatus.CONNECTED)) {
       subscription.attachWaitSince = undefined;
     } else if (status === MCPServerStatus.CONNECTED) {
@@ -324,7 +326,7 @@ export class McpEventSubscriptions {
       subscription.attachWaitSince !== undefined &&
       Date.now() - subscription.attachWaitSince >= CONNECTION_ATTACH_WAIT_MS;
     if (
-      (status === MCPServerStatus.CONNECTED &&
+      ((status === MCPServerStatus.CONNECTED || checkingAttachment) &&
         connection &&
         !connection.client.supported) ||
       attachTimedOut
