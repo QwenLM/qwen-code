@@ -180,7 +180,7 @@ export const MONITOR_MESSAGES_JA: Messages = {
   'monitor.lineage.independent': '独立したセッション',
   'monitor.lineage.parentMissing': (v) => `親 ${str(v, 'id')}`,
   'monitor.lineage.clusterSummary': (v) =>
-    `${num(v, 'アクティブ')} アクティブ · ${num(v, 'attention')} 注意 · ${num(v, 'total')} 合計`,
+    `${num(v, 'active')} アクティブ · ${num(v, 'attention')} 注意 · ${num(v, 'total')} 合計`,
   'monitor.workspace.groupCount': (v) =>
     num(v, 'attention') > 0
       ? `${num(v, 'total')} · ${num(v, 'attention')} 注意`
@@ -197,9 +197,9 @@ export const MONITOR_MESSAGES_JA: Messages = {
     'フィルターを調整またはクリアしてみてください。',
   'monitor.loadError': 'セッションの読み込みに失敗しました。',
   'subSessionFleet.summary': (v) =>
-    `${num(v, '完了済み')}/${num(v, 'total')} 完了`,
+    `${num(v, 'completed')}/${num(v, 'total')} 完了`,
   'subSessionFleet.progressLabel': (v) =>
-    `サブセッション群の進捗: ${num(v, '完了済み')} 件完了、 ${num(v, '実行中')} 件実行中、${num(v, '待機中')} 待機中, ${num(v, '失敗')} 件失敗 / 全 ${num(v, 'total')}`,
+    `サブセッション群の進捗: ${num(v, 'completed')} 件完了、 ${num(v, 'running')} 件実行中、${num(v, 'waiting')} 待機中, ${num(v, 'failed')} 件失敗 / 全 ${num(v, 'total')}`,
   'subSessionFleet.count.completed': (v) => `${num(v, 'count')} 完了`,
   'subSessionFleet.count.running': (v) => `${num(v, 'count')} 実行中`,
   'subSessionFleet.count.waiting': (v) => `${num(v, 'count')} 待機中`,
@@ -217,24 +217,24 @@ export const MONITOR_MESSAGES_JA: Messages = {
   'subSessionFleet.stopping': '停止中…',
   'subSessionFleet.stopFailed': 'サブセッションを停止できませんでした。',
   'subSessionFleet.chip.title': (v) =>
-    `サブセッション群 (${num(v, '完了済み')}/${num(v, 'total')})`,
+    `サブセッション群 (${num(v, 'completed')}/${num(v, 'total')})`,
   'subSessionFleet.openPanel': 'フリートパネル',
   'subSessionFleet.chip.running': (v) =>
     num(v, 'running') === 1
-      ? `1 件のサブセッション (${num(v, '完了済み')}/${num(v, 'total')})`
-      : `${num(v, '実行中')} サブセッション (${num(v, '完了済み')}/${num(v, 'total')})`,
+      ? `1 件のサブセッション (${num(v, 'completed')}/${num(v, 'total')})`
+      : `${num(v, 'running')} サブセッション (${num(v, 'completed')}/${num(v, 'total')})`,
   'subSessionFleet.chip.runningFailed': (v) =>
     num(v, 'running') === 1
-      ? `1 件のサブセッション · ${num(v, '失敗')} 失敗 (${num(v, '完了済み')}/${num(v, 'total')})`
-      : `${num(v, '実行中')} サブセッション · ${num(v, '失敗')} 失敗 (${num(v, '完了済み')}/${num(v, 'total')})`,
+      ? `1 件のサブセッション · ${num(v, 'failed')} 失敗 (${num(v, 'completed')}/${num(v, 'total')})`
+      : `${num(v, 'running')} サブセッション · ${num(v, 'failed')} 失敗 (${num(v, 'completed')}/${num(v, 'total')})`,
   'subSessionFleet.chip.waiting': (v) =>
     num(v, 'waiting') === 1
-      ? `1 件のサブセッションが待機中 (${num(v, '完了済み')}/${num(v, 'total')})`
-      : `${num(v, '待機中')} 件のサブセッションが待機中 (${num(v, '完了済み')}/${num(v, 'total')})`,
+      ? `1 件のサブセッションが待機中 (${num(v, 'completed')}/${num(v, 'total')})`
+      : `${num(v, 'waiting')} 件のサブセッションが待機中 (${num(v, 'completed')}/${num(v, 'total')})`,
   'subSessionFleet.chip.failed': (v) =>
     num(v, 'failed') === 1
-      ? `1 件のサブセッションが失敗 (${num(v, '完了済み')}/${num(v, 'total')})`
-      : `${num(v, '失敗')} 件のサブセッションが失敗 (${num(v, '完了済み')}/${num(v, 'total')})`,
+      ? `1 件のサブセッションが失敗 (${num(v, 'completed')}/${num(v, 'total')})`
+      : `${num(v, 'failed')} 件のサブセッションが失敗 (${num(v, 'completed')}/${num(v, 'total')})`,
   'subSessionFleet.chip.remoteWaiting': (v) =>
     num(v, 'count') === 1
       ? '1 件の実行が待機中'

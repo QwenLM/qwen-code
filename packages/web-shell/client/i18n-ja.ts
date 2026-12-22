@@ -2809,7 +2809,7 @@ ${v.url}`
     '先にセッションを開始してください。ブリッジは 1 つのセッションにのみ紐づくため、他のセッションからファイルにアクセスすることはできません。',
   'localFiles.blocker.insecureContext': (v) =>
     v?.localPort !== undefined
-      ? `このページはセキュアコンテキストではないため、ブラウザはローカルファイルへのアクセスを許可しません。Web Shell を https で提供するか、コピーした SSH トンネルコマンドを実行して http://localhost: を開いてください。${v.localPort}.`
+      ? `このページはセキュアコンテキストではないため、ブラウザはローカルファイルへのアクセスを許可しません。Web Shell を https で提供するか、コピーした SSH トンネルコマンドを実行して http://localhost:${v.localPort} を開いてください。`
       : 'このページはセキュアコンテキストではないため、ブラウザはローカルファイルへのアクセスを許可しません。Web Shell を https で提供するか、SSH でデーモンのポートを転送して http://localhost:<port> を開いてください。',
   'localFiles.blocker.crossOriginFrame':
     'クロスオリジンのフレーム内ではローカルファイルへのアクセスがブロックされます。ディレクトリを接続するには、Web Shell を単独のブラウザタブで開いてください。',

@@ -724,6 +724,12 @@ describe('web-shell i18n catalog', () => {
     expect(enPort).toContain('http://localhost:8080');
     expect(zhPort).toContain('http://localhost:8080');
     expect(zhPort).not.toBe(enPort);
+    const jaPort = getTranslator('ja')(
+      'localFiles.blocker.insecureContext',
+      portVars,
+    );
+    expect(jaPort).toContain('http://localhost:8080');
+    expect(jaPort).not.toBe(enPort);
   });
 
   it('keeps the chat.* composer error strings localized in every catalog', () => {
