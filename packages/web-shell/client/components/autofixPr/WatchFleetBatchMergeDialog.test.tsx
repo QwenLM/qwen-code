@@ -518,4 +518,83 @@ describe('WatchFleetBatchMergeDialog', () => {
       document.body.querySelector('[data-testid="batch-merge-cascade-watch"]'),
     ).toBeNull();
   });
+  it('reports the shared-file overflow count in the post-merge cascade card', async () => {
+    const sharedFiles = [
+      'src/a.ts',
+      'src/b.ts',
+      'src/c.ts',
+      'src/d.ts',
+      'src/e.ts',
+    ];
+    const collisionGroupId =
+      'github.com/acme/widgets#80,github.com/acme/widgets#81';
+    const withCollision = (prNumber: number, headSha: string) => ({
+      ...makeTarget(prNumber, headSha),
+      collision: {
+        collisionGroupId,
+        collisionSize: 2,
+        sharedFiles: sharedFiles.slice(0, 3),
+        sharedFileCount: sharedFiles.length,
+        siblingPrKeys: [80, 81]
+          .filter((n) => n !== prNumber)
+          .map((n) => `github.com/acme/widgets#${n}`),
+      },
+    });
+    const live = (prNumber: number, headSha: string): ClassifiedFleetPr => ({
+      prKey: `github.com/acme/widgets#${prNumber}`,
+      prNumber,
+      prUrl: `https://github.com/acme/widgets/pull/${prNumber}`,
+      repo: 'acme/widgets',
+      workspaceCwd: '/repo',
+      canStart: true,
+      headSha,
+      bucket: 'ready_to_merge',
+      isActivelyWatched: false,
+      isQueued: false,
+      isAutonomous: false,
+      hasConflict: false,
+      hasFailingVerification: false,
+      needsHumanCount: 0,
+      pendingStart: false,
+      collisionGroup: {
+        groupKey: 'g-overflow',
+        prKeys: collisionGroupId.split(','),
+        sharedFiles,
+        activePrKey: null,
+      },
+    });
+    const live80 = live(80, HEAD_1);
+    const live81 = live(81, HEAD_2);
+    mount({
+      targets: [withCollision(80, HEAD_1), withCollision(81, HEAD_2)],
+      mergeClient: {
+        getMergeInfo: vi.fn(async (target) =>
+          target.prNumber === 80
+            ? makeInfo(80, HEAD_1)
+            : makeInfo(81, HEAD_2, { mergeable: 'conflicting' }),
+        ),
+        merge: vi.fn(async (target, opts) => ({
+          merged: true,
+          method: opts.method,
+          sha: `sha-${target.prNumber}`,
+          message: 'Merged',
+        })),
+        enableAutoMerge: vi.fn(),
+      },
+      liveClassifiedByKey: new Map([
+        [live80.prKey, live80],
+        [live81.prKey, live81],
+      ]),
+      onClose: vi.fn(),
+    });
+
+    await click('batch-merge-confirm');
+    await flush();
+
+    const row = document.body.querySelector(
+      '[data-testid="batch-merge-cascade-sibling-81"]',
+    );
+    expect(row?.textContent).toContain('a.ts, b.ts, c.ts');
+    expect(row?.textContent).toContain('+2');
+  });
 });
