@@ -44,7 +44,7 @@ interface OpenAiRequestLog {
 
 type MockResponder = (req: OpenAiRequestLog) => Record<string, unknown>;
 
-function textCompletion(content: string) {
+function textCompletion(content: string, finishReason = 'stop') {
   return {
     id: `cmpl-${randomUUID().slice(0, 8)}`,
     model: 'local',
@@ -54,7 +54,7 @@ function textCompletion(content: string) {
       {
         index: 0,
         message: { role: 'assistant', content },
-        finish_reason: 'stop',
+        finish_reason: finishReason,
       },
     ],
     usage: { prompt_tokens: 100, completion_tokens: 20, total_tokens: 120 },
@@ -473,6 +473,36 @@ it.skipIf(!existsSync(bundle) || process.platform !== 'linux')(
         expect(turns.completedTurn(workspaceId, attackKey)).toBeUndefined();
         expect(requests.length).toBe(beforeCount + 1);
       }
+
+      // 5. Truncated model answer fails closed without a completion proof.
+      const truncatedKey = randomUUID();
+      const requestsBeforeTruncated = requests.length;
+      queue.push(() =>
+        toolCompletion([
+          {
+            id: 'trunc_read',
+            name: 'read_file',
+            args: { path: 'src/service.ts' },
+          },
+        ]),
+      );
+      queue.push(() => textCompletion('The cause of the failure is', 'length'));
+      const truncated = await restored.runReadOnly(
+        {
+          key: truncatedKey,
+          decisionId: randomUUID(),
+          action: 'dispatch_playbook',
+        },
+        'Diagnose the failing check.',
+        assertCurrent,
+      );
+      expect(truncated.terminal).toBe('error');
+      expect(truncated.ceiling).toBe('read-only-workspace');
+      expect(turns.completedTurn(workspaceId, truncatedKey)).toBeUndefined();
+      expect(requests.length).toBe(requestsBeforeTruncated + 2);
+      expect(readFileSync(transcriptPath, 'utf8')).not.toContain(
+        'The cause of the failure is',
+      );
 
       await restored.close();
       expect(existsSync(marker)).toBe(false);
