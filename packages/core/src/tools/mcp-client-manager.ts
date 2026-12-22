@@ -760,12 +760,20 @@ export class McpClientManager {
     };
     let total = 0;
     const servers = this.cliConfig.getMcpServers() ?? {};
-    for (const [name, client] of this.clients) {
-      if (client.getStatus() !== MCPServerStatus.CONNECTED) continue;
+    const seen = new Set<string>();
+    const countIfConnected = (name: string, status: MCPServerStatus): void => {
+      if (seen.has(name) || status !== MCPServerStatus.CONNECTED) return;
+      seen.add(name);
       const cfg = servers[name];
       const transport: McpTransportKind = cfg ? mcpTransportOf(cfg) : 'unknown';
       byTransport[transport] += 1;
       total += 1;
+    };
+    for (const [name, conn] of this.pooledConnections) {
+      countIfConnected(name, conn.client.getStatus());
+    }
+    for (const [name, client] of this.clients) {
+      countIfConnected(name, client.getStatus());
     }
     return {
       total,
@@ -793,6 +801,28 @@ export class McpClientManager {
       return MCPServerStatus.CONNECTED;
     }
     return MCPServerStatus.DISCONNECTED;
+  }
+
+  /**
+   * Distinguish a live backing transport from a lazily registered bundled
+   * declaration that currently holds no subprocess. Returns `undefined` when
+   * the server is not logically connected.
+   */
+  getServerTransportState(serverName: string): 'live' | 'standby' | undefined {
+    const live =
+      this.pooledConnections.get(serverName)?.client.getStatus() ??
+      this.clients.get(serverName)?.getStatus();
+    if (live !== undefined) {
+      return live === MCPServerStatus.CONNECTED ? 'live' : undefined;
+    }
+    if (
+      serverName === BUNDLED_GENERATED_UI_SERVER &&
+      this.bundledLazyRegistered &&
+      !this.bundledLastSpawnFailed
+    ) {
+      return 'standby';
+    }
+    return undefined;
   }
 
   /** Resolved budget mode (env-var or constructor-supplied). */

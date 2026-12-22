@@ -653,6 +653,7 @@ export class McpTransportPool {
       string,
       {
         entryCount: number;
+        transport?: McpTransportKind;
         entrySummary: Array<{
           entryIndex: number;
           refs: number;
@@ -679,6 +680,7 @@ export class McpTransportPool {
       }
       const row = byName.get(entry.serverName) ?? {
         entryCount: 0,
+        transport: entry.transportKind,
         entrySummary: [],
       };
       row.entryCount += 1;
@@ -1392,6 +1394,7 @@ export interface McpPoolSnapshot {
     string,
     {
       entryCount: number;
+      transport?: McpTransportKind;
       entrySummary: Array<{
         entryIndex: number;
         refs: number;

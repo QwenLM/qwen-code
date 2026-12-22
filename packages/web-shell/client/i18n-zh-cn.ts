@@ -3942,6 +3942,7 @@ export const ZH: Messages = {
   'mcp.restartEntries': (v) =>
     `已重启 ${v?.['name'] ?? ''} 的 ${v?.restarted ?? 0}/${v?.total ?? 0} 个条目${v?.failedReasons ? `（失败：${v.failedReasons}）` : ''}`,
   'mcp.source': '来源',
+  'mcp.source.bundled': '内置',
   'mcp.source.extension': '扩展',
   'mcp.source.project': '项目 MCP（.mcp.json）',
   'mcp.source.workspace': '工作区设置',
@@ -3954,6 +3955,7 @@ export const ZH: Messages = {
   'mcp.status.needsApproval': '待审批',
   'mcp.status.rejected': '已拒绝',
   'mcp.status.connected': '已连接',
+  'mcp.status.standby': '待命',
   'mcp.status.connecting': '连接中',
   'mcp.status.disconnected': '未连接',
   'mcp.status.disconnectedTitle': '已断开',

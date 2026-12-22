@@ -397,6 +397,11 @@ describe('bundled generated-ui lazy spawn & drift guard', () => {
     expect(
       pool.getSnapshot().byName[BUNDLED_GENERATED_UI_SERVER],
     ).toBeUndefined();
+    expect(manager.getServerTransportState(BUNDLED_GENERATED_UI_SERVER)).toBe(
+      'standby',
+    );
+    expect(manager.getMcpClientAccounting().total).toBe(0);
+    expect(manager.getMcpClientAccounting().subprocessCount).toBe(0);
 
     const tool = toolRegistry.getTool('mcp__generated-ui__generated_ui_show')!;
     const first = await tool
@@ -407,6 +412,14 @@ describe('bundled generated-ui lazy spawn & drift guard', () => {
         pid: number;
       }
     ).pid;
+    expect(manager.getServerTransportState(BUNDLED_GENERATED_UI_SERVER)).toBe(
+      'live',
+    );
+    expect(manager.getMcpClientAccounting().total).toBe(1);
+    expect(manager.getMcpClientAccounting().subprocessCount).toBe(1);
+    expect(
+      pool.getSnapshot().byName[BUNDLED_GENERATED_UI_SERVER]?.transport,
+    ).toBe('stdio');
 
     // Wait for manager idle release + pool drain.
     await waitFor(
@@ -419,6 +432,11 @@ describe('bundled generated-ui lazy spawn & drift guard', () => {
     expect(manager.getServerStatus(BUNDLED_GENERATED_UI_SERVER)).toBe(
       MCPServerStatus.CONNECTED,
     );
+    expect(manager.getServerTransportState(BUNDLED_GENERATED_UI_SERVER)).toBe(
+      'standby',
+    );
+    expect(manager.getMcpClientAccounting().total).toBe(0);
+    expect(manager.getMcpClientAccounting().subprocessCount).toBe(0);
     // The drained pool entry writes DISCONNECTED to the process-global status;
     // the still-registered lazy declaration must restore CONNECTED.
     expect(getMCPServerStatus(BUNDLED_GENERATED_UI_SERVER)).toBe(
