@@ -715,6 +715,7 @@ export class PermissionManager {
     // Include both file operands in rule selection and in deny/ask checks.
     if (this.canReadPath && /^\s*git\s+diff\s+--no-index\s/.test(command)) {
       const files = shellWords(command).slice(3);
+      if (files[0] === '--') files.shift();
       if (files.length === 2 && files.every((file) => /^[^-~$]/.test(file))) {
         for (const file of files) {
           ops.push({

@@ -81,6 +81,26 @@ function staticWord(node: SyntaxNode): string | null {
   return words.length === 1 ? words[0]! : null;
 }
 
+function inputRedirectSegment(
+  command: string,
+  redirect: SyntaxNode,
+): string | undefined {
+  const statement = redirect.parent;
+  if (
+    redirect.firstChild?.type !== '<' ||
+    statement?.type !== 'redirected_statement' ||
+    statement.namedChildCount !== 2
+  ) {
+    return undefined;
+  }
+  // In `cd src && wc -l < file`, the redirect wraps the entire list.
+  const body = statement.childForFieldName('body');
+  const owner = body?.type === 'list' ? body.lastNamedChild : body;
+  return owner?.type === 'command'
+    ? command.slice(owner.startIndex, redirect.endIndex)
+    : undefined;
+}
+
 /**
  * Whether every path a read-only command names passes `canRead`. Anything
  * that cannot be resolved without running the shell counts as not readable.
@@ -95,7 +115,7 @@ async function readsOnlyAllowedPaths(
     // A relative word is checked against each directory the command may be in.
     let directories = [cwd];
     const cdMustSucceed = !RUNS_AFTER_FAILURE.test(command);
-    const allowed = (word: string, owner?: SyntaxNode): boolean => {
+    const allowed = (word: string, segment?: string): boolean => {
       if (STANDARD_STREAM.test(word)) return true;
       if (word.startsWith('~')) {
         if (word !== '~' && !word.startsWith('~/')) return false;
@@ -107,11 +127,11 @@ async function readsOnlyAllowedPaths(
           : [word];
       // A segment grant only applies to the same absolute operand after cd.
       const absolute =
-        owner && path.isAbsolute(word) ? path.normalize(word) : undefined;
+        segment && path.isAbsolute(word) ? path.resolve(word) : undefined;
       return spellings.every((spelling) =>
         directories.every((directory) =>
           resolveBothWays(directory, spelling).every((filePath) =>
-            canRead(filePath, filePath === absolute ? owner?.text : undefined),
+            canRead(filePath, filePath === absolute ? segment : undefined),
           ),
         ),
       );
@@ -126,7 +146,12 @@ async function readsOnlyAllowedPaths(
         const word = target && staticWord(target);
         if (word === null) return false;
         // Descriptor copies such as `2>&1` name no file.
-        if (!/^(?:\d+|-)$/.test(word) && !allowed(word)) return false;
+        if (
+          !/^(?:\d+|-)$/.test(word) &&
+          !allowed(word, inputRedirectSegment(command, node))
+        ) {
+          return false;
+        }
         continue;
       }
 
@@ -168,6 +193,7 @@ async function readsOnlyAllowedPaths(
           (name === 'git' && words[0] === 'grep')) &&
         !words.some((word) => PATTERN_OPTION.test(word));
       const separator = SEPARATOR_OPTIONS.get(name);
+      const segment = node.text;
       let optionsEnded = false;
       let previous = '';
       for (const word of name === 'git' ? words.slice(1) : words) {
@@ -190,7 +216,7 @@ async function readsOnlyAllowedPaths(
           if (!allowed(value)) return false;
         } else if (pattern) {
           pattern = false;
-        } else if (word !== '-' && !allowed(word, node)) {
+        } else if (word !== '-' && !allowed(word, segment)) {
           return false;
         }
       }

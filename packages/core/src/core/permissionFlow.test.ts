@@ -618,7 +618,6 @@ describe.each([ToolNames.SHELL, ToolNames.MONITOR])(
     const read = `Read(${prefix}/**)`;
     const cat = `cat ${shared}/notes.txt`;
     const diff = `git diff --no-index ${shared}/notes.txt README.md`;
-    const compound = `cd src && ${cat}`;
 
     beforeEach(() => {
       vi.spyOn(paths, 'realpathNearestExisting').mockImplementation((p) => p);
@@ -659,12 +658,25 @@ describe.each([ToolNames.SHELL, ToolNames.MONITOR])(
       return flow.finalPermission;
     };
 
-    it('honors Read for the outside input of a no-index comparison', async () => {
-      expect(await decide(diff, [read])).toBe('allow');
-      expect(await decide(diff, [])).toBe('ask');
-      expect(await decide(diff, [`Read(${prefix}/other.txt)`])).toBe('ask');
-      expect(await decide(diff, [read], { sandbox: true })).toBe('ask');
-      expect(await decide(diff, [read], { deny: [read] })).toBe('deny');
+    it.each([diff, `git diff --no-index -- ${shared}/notes.txt README.md`])(
+      'honors Read for the outside input of %s',
+      async (command) => {
+        expect(await decide(command, [read])).toBe('allow');
+        expect(await decide(command, [])).toBe('ask');
+        expect(await decide(command, [`Read(${prefix}/other.txt)`])).toBe(
+          'ask',
+        );
+        expect(await decide(command, [read], { sandbox: true })).toBe('ask');
+        expect(await decide(command, [read], { deny: [read] })).toBe('deny');
+      },
+    );
+
+    it('checks both files after the Git option terminator', async () => {
+      const command = `git diff --no-index -- ${shared}/notes.txt ${shared}/other.txt`;
+      const notes = `Read(${prefix}/notes.txt)`;
+      const other = `Read(${prefix}/other.txt)`;
+      expect(await decide(command, [notes])).toBe('ask');
+      expect(await decide(command, [read], { deny: [other] })).toBe('deny');
     });
 
     it('matches relative Read rules from the invocation directory', async () => {
@@ -678,16 +690,25 @@ describe.each([ToolNames.SHELL, ToolNames.MONITOR])(
       );
     });
 
-    it('keeps a Shell grant scoped to its absolute read after cd', async () => {
-      const allow = [`Shell(${cat})`];
-      expect(await decide(compound, allow)).toBe('allow');
-      expect(await decide(compound, [])).toBe('ask');
-      expect(await decide(compound, allow, { deny: [read] })).toBe('deny');
-      expect(await decide(compound, allow, { sandbox: true })).toBe('ask');
-      expect(
-        await decide(`${compound} && cat ${shared}/other.txt`, allow),
-      ).toBe('ask');
-    });
+    it.each([cat, `ls ${shared}/`, `wc -l < ${shared}/notes.txt`])(
+      'keeps a Shell grant scoped to %s after cd',
+      async (segment) => {
+        const compound = `cd src && ${segment}`;
+        const allow = [`Shell(${segment})`];
+        expect(await decide(compound, allow)).toBe('allow');
+        expect(await decide(compound, [])).toBe('ask');
+        expect(await decide(compound, allow, { deny: [read] })).toBe('deny');
+        expect(await decide(compound, allow, { sandbox: true })).toBe('ask');
+        expect(
+          await decide(`${compound} && cat ${shared}/other.txt`, allow),
+        ).toBe('ask');
+
+        vi.mocked(paths.realpathNearestExisting).mockImplementation((file) =>
+          file.replace(path.resolve(shared), path.resolve('/mock/other')),
+        );
+        expect(await decide(compound, allow)).toBe('ask');
+      },
+    );
   },
 );
 
