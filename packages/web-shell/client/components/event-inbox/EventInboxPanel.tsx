@@ -36,6 +36,7 @@ import {
 } from '@qwen-code/web-shell/daemon-react-sdk';
 import {
   STANDALONE_SESSIONS_CAPABILITY,
+  type DaemonInboxCase,
   type DaemonSessionClient,
   type DaemonSessionSummary,
   type DaemonStandaloneSessionSummary,
@@ -107,6 +108,8 @@ import type {
   EventInboxTab,
 } from './event-inbox-types';
 import { InboxAgent, useInboxAgent } from './InboxAgent';
+import { InboxAskDrawer } from './InboxAskDrawer';
+import type { InboxAskScope, InboxAskTarget } from './inbox-ask-context';
 import { InboxRecovery } from './InboxRecovery';
 import { InboxViews, type Bucket } from './InboxScheduler';
 import {
@@ -198,15 +201,34 @@ export function EventInboxPanel({
   const decisions = useInboxDecisionSnapshot(workspace.client, scope);
   const refreshDecisions = decisions.refresh;
   const [agentOpen, setAgentOpen] = useState<Bucket | false>();
+  const [askOpen, setAskOpen] = useState(false);
+  const [manualTrigger, setManualTrigger] = useState(0);
+  const [selectedCase, setSelectedCase] = useState<DaemonInboxCase>();
+  const [agentViewContext, setAgentViewContext] = useState<{
+    bucket: Bucket;
+    visibleCount: number;
+  }>({ bucket: 'decisions', visibleCount: 0 });
   const showingAgent = Boolean(agent && agentOpen);
   const hasAgent = Boolean(agent);
   useEffect(() => {
     setAgentOpen(undefined);
+    setAskOpen(false);
+    setSelectedCase(undefined);
   }, [workspace.client, scope]);
   useEffect(() => {
     if (!hasAgent || !decisions.available || agentOpen !== undefined) return;
     setAgentOpen('decisions');
   }, [hasAgent, decisions.available, agentOpen]);
+  const handleViewContextChange = useCallback(
+    (bucket: Bucket, visibleCount: number) => {
+      setAgentViewContext((prev) =>
+        prev.bucket === bucket && prev.visibleCount === visibleCount
+          ? prev
+          : { bucket, visibleCount },
+      );
+    },
+    [],
+  );
   const sessionCatalogController = useSessionCatalogController(
     workspace.client,
   );
@@ -854,7 +876,7 @@ export function EventInboxPanel({
   // Capture phase lets the panel claim Escape before App's bubble-phase
   // full-view panel Escape listener tears down the entire workbench.
   useEffect(() => {
-    if (showingAgent) return;
+    if (showingAgent || askOpen) return;
     const onKeyDown = (event: KeyboardEvent) => {
       const target = event.composedPath()[0] ?? event.target;
       if (
@@ -895,6 +917,7 @@ export function EventInboxPanel({
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
   }, [
+    askOpen,
     showingAgent,
     handleDoneAndNext,
     navigation.nextId,
@@ -1043,6 +1066,67 @@ export function EventInboxPanel({
     workspaceCwds: pollableLiveStateWorkspaceCwds,
     sessions: manualAttentionSessions,
   });
+  const askScopeDefault = useMemo<InboxAskScope>(() => {
+    if (showingAgent) return selectedCase ? 'selected' : 'view';
+    return selectedItem ? 'selected' : 'view';
+  }, [selectedCase, selectedItem, showingAgent]);
+  const askTarget = useMemo<InboxAskTarget>(() => {
+    if (showingAgent) {
+      const viewName =
+        agentViewContext.bucket === 'done'
+          ? t('eventInbox.scheduler.completed')
+          : t(`eventInbox.home.${agentViewContext.bucket}`);
+      return {
+        view: viewName,
+        visibleCount: agentViewContext.visibleCount,
+        ...(selectedCase
+          ? {
+              selected: {
+                kind: 'case' as const,
+                id: selectedCase.id,
+                title: selectedCase.title,
+                summary: selectedCase.summary,
+                state: selectedCase.state,
+                workspaceId: selectedCase.workspaceId,
+                sessionId: selectedCase.sessionId,
+                eventIds: selectedCase.eventRefs.map((ref) => ref.id),
+              },
+            }
+          : {}),
+      };
+    }
+    return {
+      view: t(`eventInbox.tab.${activeTab}`),
+      filter,
+      searchQuery: searchQuery.trim() || undefined,
+      visibleCount: visibleItems.length,
+      ...(selectedItem
+        ? {
+            selected: {
+              kind: 'event' as const,
+              id: selectedItem.id,
+              title: formatEventHeadline(selectedItem, t),
+              summary:
+                selectedItem.card?.label ?? selectedItem.daemonIssue?.message,
+              workspaceId: selectedItem.card?.workspaceCwd || undefined,
+              sessionId: selectedItem.card?.sessionId,
+              eventIds: [selectedItem.id],
+            },
+          }
+        : {}),
+    };
+  }, [
+    activeTab,
+    agentViewContext.bucket,
+    agentViewContext.visibleCount,
+    filter,
+    searchQuery,
+    selectedCase,
+    selectedItem,
+    showingAgent,
+    t,
+    visibleItems.length,
+  ]);
   const showSideOverlay = isNarrow && selectedItem !== undefined;
   const narrowOverlayRef = useRef<HTMLDivElement>(null);
   const restoreOverlayFocus = useRef<HTMLElement | null>(null);
@@ -1076,8 +1160,12 @@ export function EventInboxPanel({
           decisions={decisions}
           start={agentOpen}
           onExitInbox={onClose}
+          onOpenAsk={() => setAskOpen(true)}
           wakeContext={wakeContext}
           onRefreshSessions={handleRefreshAll}
+          onSelectedCaseChange={setSelectedCase}
+          onViewContextChange={handleViewContextChange}
+          manualTrigger={manualTrigger}
           attention={
             alerts.length || prAlerts.length ? (
               <details className="max-h-48 overflow-y-auto rounded-md border p-2">
@@ -1122,11 +1210,36 @@ export function EventInboxPanel({
             ) : null
           }
           onEvents={() => {
+            setManualTrigger(0);
             setAgentOpen(false);
             selectEventById(undefined);
             setActiveTab('all');
           }}
-          onClose={() => setAgentOpen(false)}
+          onClose={() => {
+            setManualTrigger(0);
+            setAgentOpen(false);
+          }}
+        />
+      )}
+      {agent && (
+        <InboxAskDrawer
+          open={askOpen}
+          onClose={() => setAskOpen(false)}
+          client={workspace.client}
+          initial={agent}
+          scopeDefault={askScopeDefault}
+          target={askTarget}
+          narrow={isNarrow}
+          onInspectEvent={(eventId) => {
+            setAskOpen(false);
+            setAgentOpen(false);
+            selectEventById(eventId);
+          }}
+          onOpenManual={() => {
+            setAskOpen(false);
+            setAgentOpen('decisions');
+            setManualTrigger((value) => value + 1);
+          }}
         />
       )}
       <div
@@ -1174,20 +1287,34 @@ export function EventInboxPanel({
 
           <div className={styles.inboxHeaderActions}>
             {agent && (
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-sm"
-                aria-label={t('eventInbox.agent.title')}
-                title={t('eventInbox.agent.title')}
-                onClick={() => {
-                  void agent.refresh();
-                  refreshDecisions();
-                  setAgentOpen('decisions');
-                }}
-              >
-                <BotIcon size={16} aria-hidden="true" />
-              </Button>
+              <>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  data-testid={
+                    showingAgent ? undefined : 'event-inbox-ask-ai-button'
+                  }
+                  onClick={() => setAskOpen(true)}
+                >
+                  {t('eventInbox.ask.title')}
+                </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label={t('eventInbox.agent.title')}
+                  title={t('eventInbox.agent.title')}
+                  onClick={() => {
+                    setManualTrigger(0);
+                    void agent.refresh();
+                    refreshDecisions();
+                    setAgentOpen('decisions');
+                  }}
+                >
+                  <BotIcon size={16} aria-hidden="true" />
+                </Button>
+              </>
             )}
             {(activeTab !== 'resolved' || batch.selecting) && batch.menu}
             {!batch.selecting && ackableVisibleCount > 0 ? (
@@ -1226,7 +1353,10 @@ export function EventInboxPanel({
             <InboxViews
               active="events"
               onEvents={() => setActiveTab('all')}
-              onSelect={setAgentOpen}
+              onSelect={(bucket) => {
+                setManualTrigger(0);
+                setAgentOpen(bucket);
+              }}
             />
           )}
           <div className={styles.tabRow} role="tablist">

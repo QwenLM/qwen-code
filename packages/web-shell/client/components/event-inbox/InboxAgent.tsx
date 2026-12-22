@@ -16,6 +16,7 @@ import {
   type DaemonInboxAuditEntry,
   type DaemonInboxAuditStatus,
   type DaemonInboxAutopilotStatus,
+  type DaemonInboxCase,
   type DaemonInboxEvent,
   type DaemonInboxProposedAction,
   type DaemonTranscriptBlock,
@@ -261,19 +262,27 @@ export function InboxAgent({
   onClose,
   onEvents = onClose,
   onExitInbox,
+  onOpenAsk,
   decisions,
   start,
   attention,
   wakeContext,
   onRefreshSessions,
+  onSelectedCaseChange,
+  onViewContextChange,
+  manualTrigger = 0,
 }: {
   onEvents?: () => void;
   onExitInbox?: () => void;
+  onOpenAsk?: () => void;
   start?: Bucket;
   decisions?: InboxDecisionSnapshot;
   attention?: React.ReactNode;
   wakeContext?: CaseWakeContext;
   onRefreshSessions?: () => void;
+  onSelectedCaseChange?: (item: DaemonInboxCase | undefined) => void;
+  onViewContextChange?: (bucket: Bucket, visibleCount: number) => void;
+  manualTrigger?: number;
   client: DaemonClient;
   initial: InboxAgentInitial;
   workspaces?: readonly DaemonWorkspaceCapability[];
@@ -286,6 +295,9 @@ export function InboxAgent({
   );
   const [caseDetailOpen, setCaseDetailOpen] = useState(false);
   const closeCaseDetailRef = useRef<(() => void) | null>(null);
+  useEffect(() => {
+    if (manualTrigger > 0) setSchedulerOpen(false);
+  }, [manualTrigger]);
   const actionIdPrefix = useId();
   const [model, setModel] = useState(() => resolveDefaultModelId(initial));
   const userSelectedModel = useRef(false);
@@ -647,6 +659,17 @@ export function InboxAgent({
             </Button>
           ) : null}
           <strong>{t('eventInbox.agent.title')}</strong>
+          {onOpenAsk && (
+            <Button
+              type="button"
+              variant="outline"
+              size="xs"
+              data-testid="event-inbox-ask-ai-button"
+              onClick={onOpenAsk}
+            >
+              {t('eventInbox.ask.title')}
+            </Button>
+          )}
           <InboxAutopilotControl
             client={client}
             initialStatus={initial.autopilot}
@@ -661,6 +684,8 @@ export function InboxAgent({
           attention={attention}
           wakeContext={wakeContext}
           onRefreshSessions={onRefreshSessions}
+          onSelectedCaseChange={onSelectedCaseChange}
+          onViewContextChange={onViewContextChange}
           open={schedulerOpen}
           onOpen={setSchedulerOpen}
           onEvents={onEvents}
