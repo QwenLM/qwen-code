@@ -2036,6 +2036,11 @@ globalThis.fetch = async (url) => {
       .join(' '),
     npm_execpath: npmStub,
   };
+  // The gate is opt-in: an exported QWEN_DESKTOP_OFFLINE=1 (the documented
+  // way to build in a sandbox) must not switch the networked arms offline.
+  // The offline arms set both variables explicitly.
+  delete env.QWEN_DESKTOP_OFFLINE;
+  delete env.QWEN_DESKTOP_PTY_TARBALLS;
   const first = spawnSync(process.execPath, [testScript], {
     encoding: 'utf8',
     env,
@@ -2164,6 +2169,11 @@ globalThis.fetch = async (url) => {
   assert.ok(
     installs[0].includes('--force'),
     'npm must be allowed to install a prebuild whose os/cpu do not match this host',
+  );
+  assert.equal(
+    installs[0].includes('--offline'),
+    false,
+    'a networked PTY install must not pass --offline',
   );
   assert.equal(
     fs.existsSync(path.join(sourceRoot, 'node_modules')),
@@ -2338,6 +2348,11 @@ globalThis.fetch = async (url) => {
     false,
     'the offline gate must not fetch anything',
   );
+  assert.doesNotMatch(
+    offlineHit.stderr,
+    /Could not refresh the runtime cache/,
+    'an offline cache hit has no fresh list to persist and must skip the refresh',
+  );
   const offlineNpmCalls = fs
     .readFileSync(npmLog, 'utf8')
     .trim()
@@ -2463,6 +2478,37 @@ globalThis.fetch = async (url) => {
     false,
     'the wrong-version arm must not fetch anything',
   );
+  // The same wrong entry in reversed order is blamed at its own index, not
+  // at the correct entry that merely sits first.
+  const offlineWrongVersionReversed = spawnSync(
+    process.execPath,
+    [testScript],
+    {
+      encoding: 'utf8',
+      env: {
+        ...offlineBase,
+        QWEN_DESKTOP_PTY_TARBALLS: `${stagedTarballs[1]}${path.delimiter}${renamed}`,
+      },
+    },
+  );
+  assert.equal(
+    offlineWrongVersionReversed.status,
+    1,
+    offlineWrongVersionReversed.stderr,
+  );
+  assert.match(
+    offlineWrongVersionReversed.stderr,
+    /QWEN_DESKTOP_PTY_TARBALLS\[1\] holds/,
+  );
+  assert.doesNotMatch(
+    offlineWrongVersionReversed.stderr,
+    /QWEN_DESKTOP_PTY_TARBALLS\[0\]/,
+  );
+  assert.equal(
+    fs.existsSync(fetchLog),
+    false,
+    'the reversed wrong-version arm must not fetch anything',
+  );
   fs.renameSync(renamed, stagedTarballs[0]);
   restoreCache();
 
@@ -2472,6 +2518,13 @@ globalThis.fetch = async (url) => {
   const npmLogBefore = fs.existsSync(npmLog)
     ? fs.readFileSync(npmLog, 'utf8')
     : '';
+  // ...and before the throwaway install directory is created.
+  const ptyInstallDirs = () =>
+    fs
+      .readdirSync(os.tmpdir())
+      .filter((entry) => entry.startsWith('qwen-desktop-node-pty-'))
+      .sort();
+  const ptyInstallDirsBefore = ptyInstallDirs();
   const tarballRelative = spawnSync(process.execPath, [testScript], {
     encoding: 'utf8',
     env: {
@@ -2527,6 +2580,11 @@ globalThis.fetch = async (url) => {
     npmLogBefore,
     'a rejected tarball list must not reach npm',
   );
+  assert.deepEqual(
+    ptyInstallDirs(),
+    ptyInstallDirsBefore,
+    'a rejected tarball list must not leave a throwaway install directory',
+  );
 
   // The order of the tarball list does not matter.
   fs.rmSync(fetchLog, { force: true });
@@ -2548,6 +2606,27 @@ globalThis.fetch = async (url) => {
   // archive is reported rather than masked by a raw permission error.
   // (chmod means nothing to root and little on Windows.)
   if (process.platform !== 'win32' && process.getuid?.() !== 0) {
+    // A copy failure is neither a checksum failure nor a reason to download:
+    // the run reports the copy error and the cached archive stays.
+    fs.chmodSync(cachedArchivePath, 0o000);
+    try {
+      const copyFailure = spawnSync(process.execPath, [testScript], {
+        encoding: 'utf8',
+        env,
+      });
+      assert.equal(copyFailure.status, 1, copyFailure.stderr);
+      assert.match(
+        copyFailure.stderr,
+        /Could not copy the cached .* into the staging directory/,
+      );
+      assert.equal(
+        fs.existsSync(cachedArchivePath),
+        true,
+        'a copy failure must keep the cached archive',
+      );
+    } finally {
+      fs.chmodSync(cachedArchivePath, 0o644);
+    }
     fs.chmodSync(cacheDir, 0o555);
     try {
       const readOnlyHit = spawnSync(process.execPath, [testScript], {

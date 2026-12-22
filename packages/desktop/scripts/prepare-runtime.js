@@ -531,11 +531,12 @@ function stageNodePty(desktopTarget) {
       sortedActual.length !== sortedExpected.length ||
       sortedActual.some((name, index) => name !== sortedExpected[index])
     ) {
-      const mismatch = actual.findIndex(
-        (name, index) => name !== expected[index],
-      );
+      // Blame the first entry the pins do not name, wherever it sits in the
+      // list: an index-wise comparison would point at a correct entry that
+      // merely has another position.
+      const culprit = actual.findIndex((name) => !expected.includes(name));
       throw new Error(
-        `QWEN_DESKTOP_PTY_TARBALLS${mismatch === -1 ? '' : `[${mismatch}]`} ` +
+        `QWEN_DESKTOP_PTY_TARBALLS${culprit === -1 ? '' : `[${culprit}]`} ` +
           `holds ${actual.join(', ') || 'nothing'}, but it expects ` +
           `${sortedExpected.join(', ')} (in any order).`,
       );
