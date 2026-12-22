@@ -262,6 +262,38 @@ it('handles optional listInboxCases filters and omits empty query strings', asyn
   }
 });
 
+it('keeps case filters and pagination when URLSearchParams.size is missing', async () => {
+  const descriptor = Object.getOwnPropertyDescriptor(
+    URLSearchParams.prototype,
+    'size',
+  );
+  const fetch = vi
+    .fn<typeof globalThis.fetch>()
+    .mockResolvedValueOnce(Response.json({ items: [] }));
+  const client = new DaemonClient({ baseUrl, fetch });
+  try {
+    Object.defineProperty(URLSearchParams.prototype, 'size', {
+      configurable: true,
+      value: undefined,
+    });
+    await expect(
+      client.listInboxCases({
+        state: 'awaiting_user',
+        cursor: 'a+b',
+        limit: 5,
+      }),
+    ).resolves.toEqual({ items: [] });
+    expect(String(fetch.mock.calls[0]?.[0])).toBe(
+      `${baseUrl}/daemon/inbox/agent/cases?state=awaiting_user&cursor=a%2Bb&limit=5`,
+    );
+  } finally {
+    if (descriptor) {
+      Object.defineProperty(URLSearchParams.prototype, 'size', descriptor);
+    }
+    client.dispose();
+  }
+});
+
 it('rejects invalid inbox case IDs asynchronously without calling fetch', async () => {
   const fetch = vi.fn<typeof globalThis.fetch>();
   const client = new DaemonClient({ baseUrl, fetch });

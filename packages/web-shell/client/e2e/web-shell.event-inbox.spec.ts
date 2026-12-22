@@ -254,7 +254,7 @@ test('narrow mobile Event Inbox opens in-panel overlay and preserves search stat
 });
 
 for (const width of [390, 1360]) {
-  test(`Inbox Agent ${width}: scheduler conflict, correction, preview and pause`, async ({
+  test(`Inbox Agent ${width}: scheduler conflict, correction, preview and pause @smoke`, async ({
     page,
   }, testInfo) => {
     await page.setViewportSize({ width, height: 844 });
@@ -264,6 +264,11 @@ for (const width of [390, 1360]) {
         workspaceCwd,
         sessionId: 'idle-session',
         sessions: createBaseSessions(),
+        capabilities: {
+          workspaces: [
+            { id: 'project', cwd: workspaceCwd, trusted: true, primary: true },
+          ],
+        },
       }),
       { baseURL: String(testInfo.project.use.baseURL) },
     );
@@ -295,6 +300,7 @@ for (const width of [390, 1360]) {
     };
     const eventRefs = [{ id: 'e', version: 'v1' }];
     const writes: unknown[] = [];
+    const manualWrites: unknown[] = [];
     const previews: unknown[] = [];
     const patches: unknown[] = [];
     const filters: string[] = [];
@@ -326,6 +332,43 @@ for (const width of [390, 1360]) {
           targetSessionId: 's',
         },
       };
+      const manual = {
+        id: 'm',
+        correlationKey: 'pr:9',
+        workspaceId: 'project',
+        eventRefs,
+        policyIds: ['ci'],
+        state: 'awaiting_user',
+        title: 'Manual review',
+        summary: 'Needs human check',
+        revision: 1,
+        attempts: 0,
+        createdAt: 1,
+        updatedAt: 2,
+      };
+      const unconfirmed = {
+        id: 'u',
+        correlationKey: 'pr:10',
+        workspaceId: 'project',
+        eventRefs,
+        policyIds: ['ci'],
+        state: 'awaiting_user',
+        title: 'Unconfirmed dispatch',
+        summary: 'Receipt unknown',
+        revision: 4,
+        attempts: 1,
+        createdAt: 1,
+        updatedAt: 2,
+        decision: {
+          id: 'du',
+          caseRevision: 3,
+          settingsRevision: 1,
+          action: 'resume_session',
+          reason: 'Inspect failing job',
+          expectedOutcome: 'Green CI',
+          targetSessionId: 's',
+        },
+      };
       const reply = (json: unknown) => route.fulfill({ json });
       switch (url.pathname.split('/').pop()) {
         case 'settings':
@@ -346,7 +389,7 @@ for (const width of [390, 1360]) {
                     patches.length === 2 ? 'Other tab' : settings.instructions,
                 }
               : settings,
-            workspaceIds: ['project'],
+            workspaceIds: ['project', 'extra'],
             modelServiceIds: ['model'],
           });
         case 'status':
@@ -361,25 +404,57 @@ for (const width of [390, 1360]) {
           filters.push(url.searchParams.get('state') ?? '');
           if (url.searchParams.get('cursor') === 'a+b')
             return reply({
-              items: [{ ...item, id: 'second', title: 'Second case' }],
+              items: [
+                {
+                  ...item,
+                  id: 'second',
+                  title:
+                    'Second case with a very long correlated title that must wrap inside narrow detail panes',
+                },
+              ],
             });
           return reply(
             state === 'awaiting_user'
-              ? { items: [item], nextCursor: 'a+b' }
-              : { items: [] },
+              ? { items: [item, manual, unconfirmed], nextCursor: 'a+b' }
+              : url.searchParams.get('state') === 'awaiting_user'
+                ? { items: [manual, unconfirmed] }
+                : { items: [] },
           );
         case 'c':
           return reply({
             case: item,
             history: [{ at: 2, state, reason: `History ${revision}` }],
           });
+        case 'm':
+          return reply({
+            case: manual,
+            history: [
+              { at: 2, state: 'awaiting_user', reason: 'human_review' },
+            ],
+          });
+        case 'u':
+          return reply({
+            case: unconfirmed,
+            history: [
+              { at: 1, state: 'ready', reason: 'accept' },
+              { at: 2, state: 'dispatching', reason: 'intent' },
+              { at: 3, state: 'awaiting_user', reason: 'receipt_unknown' },
+              { at: 4, state: 'awaiting_user', reason: 'review_required' },
+            ],
+          });
         case 'decision':
+          if (url.pathname.includes('/cases/m/decision')) {
+            manualWrites.push(req.postDataJSON());
+            return reply({ ...manual, state: 'cancelled', revision: 2 });
+          }
           writes.push(req.postDataJSON());
           return writes.length === 1
             ? route.fulfill({ status: 409, json: {} })
             : reply({ ...item, state: 'pending', revision: 3 });
         case 'preview':
           previews.push(req.postDataJSON());
+          if (req.postDataJSON().settings.instructions === 'stale preview')
+            return route.fulfill({ status: 409, json: {} });
           return reply({
             matches: [
               { eventId: 'e', policyIds: ['match-ci'], mode: 'observe' },
@@ -395,6 +470,10 @@ for (const width of [390, 1360]) {
     const agent = page.getByRole('region', { name: 'Inbox Agent' });
     await agent.getByRole('button', { name: /PR maintenance/ }).click();
     await expect(agent).toContainText('Second case');
+    const detailOverflow = await agent
+      .getByTestId('inbox-case-detail')
+      .evaluate((element) => element.scrollWidth - element.clientWidth);
+    expect(detailOverflow).toBeLessThanOrEqual(1);
     expect(filters).toEqual(['awaiting_user', 'awaiting_user']);
     await expect(agent).toContainText('History 1');
     await agent.getByRole('button', { name: 'Approve', exact: true }).click();
@@ -415,13 +494,55 @@ for (const width of [390, 1360]) {
       choice: 'redirect',
       sessionId: 'correct',
     });
+    await agent.getByRole('button', { name: /^back$/i }).click();
+    await agent.getByRole('button', { name: /Manual review/ }).click();
+    await agent
+      .getByRole('button', { name: 'Cancel case', exact: true })
+      .click();
+    await expect
+      .poll(() => manualWrites)
+      .toEqual([{ revision: 1, choice: 'cancel' }]);
+    await agent.getByRole('button', { name: /^back$/i }).click();
+    await agent.getByRole('button', { name: /Unconfirmed dispatch/ }).click();
+    await expect(
+      agent.getByRole('button', { name: 'Retry', exact: true }),
+    ).toBeDisabled();
+    await expect(
+      agent.getByRole('button', { name: 'Approve', exact: true }),
+    ).toHaveCount(0);
+    await expect(agent.getByLabel('Target session ID')).toHaveCount(0);
+    await expect(
+      agent.getByRole('button', { name: 'Redirect and replan', exact: true }),
+    ).toHaveCount(0);
+    await expect(
+      agent.getByRole('button', { name: 'Cancel case', exact: true }),
+    ).toBeEnabled();
+    await expect(agent).toContainText('Delivery is unconfirmed');
     await agent.getByRole('button', { name: 'Settings', exact: true }).click();
+    await expect(agent).toContainText('Event versions: e @ v1');
+    await expect(agent).not.toContainText('schedulerSettings.evidence');
+    await agent.getByLabel('extra').click();
+    await expect(
+      agent.getByRole('button', { name: 'Preview matches', exact: true }),
+    ).toBeDisabled();
+    await expect(agent).toContainText(
+      'Save project access before previewing newly added projects.',
+    );
+    await agent.getByLabel('extra').click();
+    await expect(
+      agent.getByRole('button', { name: 'Preview matches', exact: true }),
+    ).toBeEnabled();
     await agent.getByLabel('Instructions').fill('draft');
     await button('Preview matches').click();
     await expect(agent).toContainText('match-ci');
     expect(previews).toEqual([
       { settings: { ...settings, instructions: 'draft' }, eventRefs },
     ]);
+    await agent.getByLabel('Instructions').fill('stale preview');
+    await button('Preview matches').click();
+    await expect(agent).toContainText('Event versions changed');
+    await expect(agent.getByLabel('Instructions')).toHaveValue('stale preview');
+    expect(previews).toHaveLength(2);
     expect(patches).toEqual([]);
     expect(
       await agent.evaluate((el) => el.scrollWidth - el.clientWidth),

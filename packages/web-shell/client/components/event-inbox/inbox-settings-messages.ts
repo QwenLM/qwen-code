@@ -65,6 +65,7 @@ export const inboxSettingsMessages = {
     invalid:
       'Check models, project access, limits, knowledge and required policy fields (unique ID, name, projects and event kinds).',
     preview: 'Preview matches',
+    previewScope: 'Save project access before previewing newly added projects.',
     save: 'Save settings',
   }),
   'zh-CN': messages({
@@ -118,6 +119,7 @@ export const inboxSettingsMessages = {
     invalid:
       '请检查模型、项目授权、限额、知识和策略必填项（唯一 ID、名称、项目、事件类型）。',
     preview: '预览匹配',
+    previewScope: '请先保存项目授权，再预览新增项目。',
     save: '保存设置',
   }),
   'zh-TW': messages({
@@ -171,6 +173,7 @@ export const inboxSettingsMessages = {
     invalid:
       '請檢查模型、專案授權、配額、知識及原則必填欄位（唯一 ID、名稱、專案、事件類型）。',
     preview: '預覽符合項目',
+    previewScope: '請先儲存專案授權，再預覽新增專案。',
     save: '儲存設定',
   }),
   ru: messages({
@@ -224,6 +227,8 @@ export const inboxSettingsMessages = {
     invalid:
       'Проверьте модели, доступ к проектам, лимиты, знания и поля правил (уникальный ID, название, проекты и типы событий).',
     preview: 'Проверить совпадения',
+    previewScope:
+      'Сохраните доступ к проектам, прежде чем просматривать новые проекты.',
     save: 'Сохранить настройки',
   }),
   ar: messages({
@@ -277,6 +282,7 @@ export const inboxSettingsMessages = {
     invalid:
       'تحقق من النماذج وأذونات المشاريع والحدود والمعرفة وحقول السياسة (معرّف فريد واسم ومشاريع وأنواع أحداث).',
     preview: 'معاينة التطابقات',
+    previewScope: 'احفظ صلاحيات المشاريع قبل معاينة المشاريع المضافة.',
     save: 'حفظ الإعدادات',
   }),
 };

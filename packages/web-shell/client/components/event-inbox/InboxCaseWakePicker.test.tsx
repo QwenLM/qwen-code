@@ -7,6 +7,7 @@
 
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { useState } from 'react';
 import type { DaemonInboxCase } from '@qwen-code/sdk/daemon';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -358,6 +359,61 @@ describe('InboxCaseWakePicker', () => {
       </div>,
     );
     expect(screen.queryByTestId('inbox-case-wake-panel')).toBeNull();
+  });
+
+  it('returns focus to the reminder toggle after setting and clearing', () => {
+    const onSet = vi.fn();
+    const onClear = vi.fn();
+    function Controlled() {
+      const [entry, setEntry] = useState<CaseWakeEntry>();
+      return (
+        <I18nProvider language="en">
+          <InboxCaseWakePicker
+            item={baseCase}
+            entry={entry}
+            onSet={(condition) => {
+              onSet(condition);
+              setEntry({
+                workspaceId: baseCase.workspaceId,
+                caseId: baseCase.id,
+                revision: baseCase.revision,
+                createdAt: Date.now(),
+                condition,
+              });
+            }}
+            onClear={() => {
+              onClear();
+              setEntry(undefined);
+            }}
+          />
+        </I18nProvider>
+      );
+    }
+    render(<Controlled />);
+
+    fireEvent.click(screen.getByTestId('inbox-case-wake-toggle'));
+    const preset = screen.getByRole('button', {
+      name: 'In 30 min',
+    }) as HTMLButtonElement;
+    preset.focus();
+    expect(document.activeElement).toBe(preset);
+    fireEvent.click(preset);
+    expect(onSet).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTestId('inbox-case-wake-panel')).toBeNull();
+    expect(document.activeElement).toBe(
+      screen.getByTestId('inbox-case-wake-toggle'),
+    );
+
+    const clear = screen.getByTestId(
+      'inbox-case-wake-clear',
+    ) as HTMLButtonElement;
+    clear.focus();
+    expect(document.activeElement).toBe(clear);
+    fireEvent.click(clear);
+    expect(onClear).toHaveBeenCalledTimes(1);
+    expect(document.activeElement).toBe(
+      screen.getByTestId('inbox-case-wake-toggle'),
+    );
   });
 
   it('renders nothing for non-awaiting cases (including backend deferred)', () => {

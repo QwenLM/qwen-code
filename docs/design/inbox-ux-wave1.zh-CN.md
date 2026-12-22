@@ -4,7 +4,7 @@
 
 ## 提案与范围
 
-在 `0566c6e11e41` 上先打开原始事件。发现调度器后可在 Agent 内自动打开任务，但侧栏统计的是其他信号。直接展示待决策项，打开不触发分析。保留手动事件、设置、预览、Agent 和限定范围的批量操作。不新增执行权限、策略、模型调用或协议变更。参见[第一阶段](inbox-agent-phase1.zh-CN.md)。
+在 `0566c6e11e41` 上先打开原始事件。发现调度器后可在 Agent 内自动打开任务，但侧栏统计的是其他信号。直接展示待决策项，打开不触发分析。保留手动事件、设置、预览、Agent 和限定范围的批量操作。不新增执行权限、策略、模型调用或协议变更。参见第一阶段设计。
 
 ## 组合契约
 
@@ -12,7 +12,7 @@
 
 - A（S1/S5）：`EventInboxPanel`、`InboxAgent`、`InboxScheduler` 及其样式。展示待我决策、处理中、已完成、全部事件。收起筛选与历史；区分无匹配与无任务。关闭、不支持或失败时保留原始入口。从待决策可达权限、提问、错误和 PR 告警。
 - B（S2）：`inbox-case-groups.ts` 导出 `groupInboxCases(items: readonly Case[])` 返回 `{ key: string; items: Case[] }[]`。同一页签内按工作区和精确非空关联键分组，否则按工作区和任务 ID。每个身份保留最新修订。不从标题推断身份，不合并授权。
-- C（S3）：`InboxDecisionCard` 参数 `{ detail: DaemonInboxCaseDetail; busy: boolean; onDecide: (choice: DaemonInboxCaseChoice['choice'], sessionId?: string) => void }`。展示理由、目标、预期结果与证据。仅当前有提案的待决策任务可操作。保留改派、拒绝、延后和取消。父组件保留修订与决策 ID 校验。
+- C（S3）：`InboxDecisionCard` 参数 `{ detail: DaemonInboxCaseDetail; busy: boolean; onDecide: (choice: DaemonInboxCaseChoice['choice'], sessionId?: string) => void; settingsRevision?: number; unconfirmed?: boolean }`。展示理由、目标、预期结果与证据。仅当前有提案的待决策任务可操作；批准还要求设置修订已知且匹配、投递结果已确认。保留改派、拒绝、延后和取消。父组件保留修订与决策 ID 校验。
 - D（S4）：`InboxCaseProgress` 参数 `{ item: Case; history?: DaemonInboxCaseDetail['history'] }`。区分提案、派发、运行、验证、完成。只展示有证据的处理者和时间；投递不确定时不提供重发。
 - E（S6）：`use-inbox-decision-snapshot.ts` 导出 `useInboxDecisionSnapshot(client: DaemonClient, scope: string | undefined)` 返回待决策快照 `{ cases: readonly Case[]; available: boolean; refresh: () => void }`。按客户端和可信范围共享；undefined 禁用。按游标翻页，部分页不能充当总数。集成时使用 B 统计展示数量。保留既有关注信号且只计一次；无法可靠关联的信号单列为可操作的人工关注区。不猜测身份扣减。范围变化时失效，写入后刷新。
 - F（S9）：`InboxCaseLayout` 参数 `{ list: ReactNode; detail?: ReactNode; onBack: () => void }`。按容器宽度分栏，窄屏详情视觉上替代列表，返回恢复滚动和焦点。无仅悬停可用操作。

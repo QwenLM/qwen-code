@@ -17,6 +17,7 @@ import {
   MAX_CUSTOM_WAKE_HORIZON_MS,
   caseWakeKey,
   clearCaseWake,
+  clearResolvedCaseWakes,
   computeTomorrowMorning,
   evaluateCaseWake,
   getCaseEventVersions,
@@ -528,6 +529,79 @@ describe('inbox-case-wake storage, safety, and evaluation', () => {
     });
     expect(manualAttention.count).toBe(6);
     expect(window.localStorage.getItem(ACK_STORAGE_KEY)).toBeNull();
+  });
+
+  it('dedupes duplicate case revisions across pages before partitioning', () => {
+    const newest = makeCase({ id: 'dup', revision: 3, title: 'Newest' });
+    const older = makeCase({ id: 'dup', revision: 2, title: 'Older' });
+    setCaseWake(newest, { kind: 'until', until: 50_000 }, 10_000);
+    const wakeMap = readCaseWakeMap();
+
+    for (const items of [
+      [newest, older],
+      [older, newest],
+    ]) {
+      const partitioned = partitionSnoozedCases(items, wakeMap, {
+        now: 20_000,
+      });
+      expect(partitioned.active).toEqual([]);
+      expect(
+        partitioned.snoozed.map(({ item }) => [item.revision, item.title]),
+      ).toEqual([[3, 'Newest']]);
+    }
+  });
+
+  it('clears a confirmed session-idle reminder once without deleting a replaced reminder', () => {
+    const item = makeCase({ id: 'idle-case' });
+    const key = caseWakeKey(item.workspaceId, item.id);
+    setCaseWake(
+      item,
+      {
+        kind: 'session_idle',
+        sessionId: item.sessionId!,
+        workspaceId: item.workspaceId,
+      },
+      10_000,
+    );
+    const wakeMap = readCaseWakeMap();
+
+    // Missing sessions wake fail-open but must not delete the reminder.
+    const missing = partitionSnoozedCases([item], wakeMap, {
+      getSessionStatus: () => 'missing',
+    });
+    expect(missing.active).toEqual([item]);
+    expect(missing.resolvedWakes).toEqual([]);
+
+    const idle = partitionSnoozedCases([item], wakeMap, {
+      getSessionStatus: () => 'idle',
+    });
+    expect(idle.active).toEqual([item]);
+    expect(idle.resolvedWakes).toHaveLength(1);
+
+    // A newly set replacement with the same condition must survive old candidates.
+    const replacement = setCaseWake(
+      item,
+      {
+        kind: 'session_idle',
+        sessionId: item.sessionId!,
+        workspaceId: item.workspaceId,
+      },
+      20_000,
+    )!;
+    clearResolvedCaseWakes(idle.resolvedWakes);
+    expect(readCaseWakeMap()[key]).toEqual(replacement);
+
+    // Clearing the current entry keeps the case active when the session is busy again.
+    const current = partitionSnoozedCases([item], readCaseWakeMap(), {
+      getSessionStatus: () => 'idle',
+    });
+    clearResolvedCaseWakes(current.resolvedWakes);
+    expect(readCaseWakeMap()[key]).toBeUndefined();
+    expect(
+      partitionSnoozedCases([item], readCaseWakeMap(), {
+        getSessionStatus: () => 'busy',
+      }).active,
+    ).toEqual([item]);
   });
 
   it('useCaseWakeMap reacts to same-tab writes, cross-tab storage events, and timed wake expiry', () => {

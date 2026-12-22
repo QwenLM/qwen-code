@@ -9,6 +9,7 @@ import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type {
   DaemonClient,
+  DaemonInboxCase,
   DaemonSessionSummary,
   DaemonStatusReportIssue,
 } from '@qwen-code/sdk/daemon';
@@ -18,12 +19,19 @@ import {
   type SessionCard,
 } from '../overview/overview-model';
 import {
+  buildCaseWakeContext,
   deriveEventInboxAttention,
   deriveEventInboxAttentionCount,
   useEventInboxAttention,
   useEventInboxAttentionCount,
-  type EventInboxAttentionSession,
+  useEventInboxBadgeAttentionCount,
+  type CaseWakeWorkspaceRef,
 } from './event-inbox-attention';
+import {
+  getCaseEventVersions,
+  readCaseWakeMap,
+  setCaseWake,
+} from './inbox-case-wake';
 import {
   ACK_STORAGE_KEY,
   applyAckToEngineState,
@@ -381,6 +389,207 @@ describe('deriveEventInboxAttentionCount', () => {
         ackMap: {},
       }),
     ).toBe(1);
+  });
+});
+
+describe('case wake context and sidebar badge parity', () => {
+  afterEach(() => {
+    cleanup();
+    window.localStorage.clear();
+    vi.useRealTimers();
+  });
+
+  const workspaces: CaseWakeWorkspaceRef[] = [
+    { id: 'alpha', cwd: '/repo/alpha', trusted: true, primary: true },
+  ];
+
+  function wakeCase(overrides: Partial<DaemonInboxCase> = {}): DaemonInboxCase {
+    return {
+      id: 'case-wake',
+      workspaceId: 'alpha',
+      correlationKey: 'pr:1',
+      sessionId: 'session-1',
+      eventRefs: [{ id: 'e1', version: 'v1' }],
+      policyIds: ['p1'],
+      state: 'awaiting_user',
+      title: 'Wake case',
+      summary: '',
+      revision: 7,
+      attempts: 0,
+      createdAt: 1,
+      updatedAt: 2,
+      ...overrides,
+    };
+  }
+
+  function wakeClient(responses: DaemonInboxCase[][]) {
+    let index = 0;
+    const listInboxCases = vi.fn(async () => ({
+      items: responses[Math.min(index++, responses.length - 1)] ?? [],
+    }));
+    const getInboxAgentStatus = vi.fn(async () => ({
+      mode: 'assist',
+      queued: 0,
+      running: 0,
+      callsLastHour: 0,
+      createdLastDay: 0,
+    }));
+    return {
+      client: {
+        getInboxAgentStatus,
+        listInboxCases,
+      } as unknown as DaemonClient,
+      listInboxCases,
+    };
+  }
+
+  it('treats activeWorkState and background work as busy like live work', () => {
+    const context = buildCaseWakeContext({
+      workspaces,
+      sessions: [
+        {
+          sessionId: 'active-work',
+          workspaceCwd: '/repo/alpha',
+          hasActivePrompt: false,
+          activeWorkState: 'active',
+          hasRunningBackgroundTasks: true,
+        },
+        {
+          sessionId: 'background-only',
+          workspaceCwd: '/repo/alpha',
+          hasActivePrompt: false,
+          activeWorkState: 'idle',
+          hasRunningBackgroundTasks: true,
+        },
+        {
+          sessionId: 'plain-idle',
+          workspaceCwd: '/repo/alpha',
+          hasActivePrompt: false,
+          activeWorkState: 'idle',
+          hasRunningBackgroundTasks: false,
+        },
+      ],
+    });
+    expect(context.getSessionStatus?.('alpha', 'active-work')).toBe('busy');
+    expect(context.getSessionStatus?.('alpha', 'background-only')).toBe('busy');
+    expect(context.getSessionStatus?.('alpha', 'plain-idle')).toBe('idle');
+  });
+
+  it('uses trusted live-state rows even when absent from loaded catalog pages', () => {
+    const store = {
+      peekWorkspaceSessions: () => [],
+      getLiveSessions: (cwd: string) =>
+        cwd === '/repo/alpha'
+          ? [
+              {
+                sessionId: 'live-only',
+                clientCount: 1,
+                hasActivePrompt: false,
+                activeWorkState: 'active',
+                hasRunningBackgroundTasks: true,
+                isWaitingForPermission: false,
+                isWaitingForUserQuestion: false,
+              },
+            ]
+          : [],
+    } as unknown as ReturnType<typeof getSessionCatalogStore>;
+    const context = buildCaseWakeContext({
+      workspaces,
+      sessions: [],
+      store,
+      workspaceCwds: ['/repo/alpha'],
+    });
+    expect(context.getSessionStatus?.('alpha', 'live-only')).toBe('busy');
+    expect(context.getSessionStatus?.('beta', 'live-only')).toBe('missing');
+  });
+
+  it('refreshes a pending case-updated reminder in the mounted sidebar badge hook', async () => {
+    vi.useFakeTimers();
+    const revision7 = wakeCase({ revision: 7 });
+    const revision8 = wakeCase({ revision: 8, updatedAt: 3 });
+    setCaseWake(
+      revision7,
+      {
+        kind: 'case_updated',
+        updatedAt: revision7.updatedAt,
+        eventVersions: getCaseEventVersions(revision7),
+      },
+      10_000,
+    );
+    const { client, listInboxCases } = wakeClient([[revision7], [revision8]]);
+    const { result } = renderHook(() =>
+      useEventInboxBadgeAttentionCount({
+        client,
+        enabled: true,
+        workspaces,
+        workspaceCwds: ['/repo/alpha'],
+        sessions: [],
+        daemonIssues: [],
+        prWatchNeedsHumanCount: 0,
+      }),
+    );
+    await act(async () => {});
+    expect(result.current).toBe(0);
+    expect(listInboxCases).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      vi.advanceTimersByTime(30_000);
+    });
+    await act(async () => {});
+    expect(listInboxCases).toHaveBeenCalledTimes(2);
+    expect(result.current).toBe(1);
+  });
+
+  it('clears an idle wake so a later busy session cannot hide the badge again', async () => {
+    const idleCase = wakeCase({ revision: 7 });
+    setCaseWake(
+      idleCase,
+      {
+        kind: 'session_idle',
+        sessionId: 'session-1',
+        workspaceId: 'alpha',
+      },
+      10_000,
+    );
+    const { client } = wakeClient([[idleCase]]);
+    const busy = [
+      {
+        sessionId: 'session-1',
+        workspaceCwd: '/repo/alpha',
+        hasActivePrompt: true,
+      },
+    ];
+    const idle = [
+      {
+        sessionId: 'session-1',
+        workspaceCwd: '/repo/alpha',
+        hasActivePrompt: false,
+      },
+    ];
+    const { result, rerender } = renderHook(
+      (sessions: typeof busy) =>
+        useEventInboxBadgeAttentionCount({
+          client,
+          enabled: true,
+          workspaces,
+          workspaceCwds: ['/repo/alpha'],
+          sessions,
+          daemonIssues: [],
+          prWatchNeedsHumanCount: 0,
+        }),
+      { initialProps: busy },
+    );
+    await act(async () => {});
+    expect(result.current).toBe(0);
+
+    rerender(idle);
+    await act(async () => {});
+    expect(result.current).toBe(1);
+    expect(readCaseWakeMap()).toEqual({});
+
+    rerender(busy);
+    await act(async () => {});
+    expect(result.current).toBe(1);
   });
 });
 

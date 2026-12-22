@@ -3,6 +3,7 @@ package com.alibaba.qwen.code.managedagent.persistence;
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionLifecycleStore.ContextCompressionState;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ActionParkingMetrics;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.TurnPhaseDiagnostics;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.TurnPhaseDiagnosticsPage;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellApprovalSelection;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellLifecycleOperation;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelContext;
@@ -321,6 +322,16 @@ class ManagedAgentReadEntries {
     public List<TurnPhaseDiagnostics> listTurnPhaseDiagnostics(
             String tenantId, String sessionId) {
         return turnPhaseTimings.listTurnPhaseDiagnostics(tenantId, sessionId);
+    }
+
+    public Optional<TurnPhaseDiagnosticsPage> listTurnPhaseDiagnosticsPage(
+            String tenantId, String sessionId, String afterTurnId, int limit) {
+        return turnPhaseTimings.listTurnPhaseDiagnosticsPage(tenantId, sessionId, afterTurnId, limit);
+    }
+
+    public List<TurnPhaseDiagnostics> findTurnPhaseDiagnosticsByTurnIds(
+            String tenantId, String sessionId, Collection<String> turnIds) {
+        return turnPhaseTimings.findTurnPhaseDiagnosticsByTurnIds(tenantId, sessionId, turnIds);
     }
 
     public List<TurnPhaseDiagnostics> findTurnPhaseDiagnosticsByPromptIds(
