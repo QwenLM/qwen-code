@@ -34,7 +34,9 @@ directories block execution. If the server is killed while Git is creating or
 removing a worktree, an unverified original Git process leaves the operation
 blocked and its maintenance hold intact. Rechecking does not force recovery;
 macOS automatic recovery for this case is outside this version. Preserve the
-directory and branch until the original execution can be reconciled.
+directory and branch until the original execution can be reconciled. On SSH
+storage the offline `maintenance-recovery ssh-reconcile` command fetches a bound
+stop proof from the registered remote node before the hold can be released.
 
 The public Session creation request adds `worktree: {"base_ref":"main"}`;
 `worktree: {}` selects HEAD and omission uses the current directory. Send an

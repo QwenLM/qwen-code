@@ -253,14 +253,14 @@ public class SessionWorktreeService {
             try {
                 if (row.plan().isSsh()) {
                     if (preparing) {
-                        identity = sshWorktrees().prepare(binding, row.plan());
+                        identity = sshWorktrees().prepare(binding, row.plan(), row.generation(), step);
                     } else {
                         String blocker = store.cleanupBlocker(row);
                         if (blocker != null) {
                             throw SessionWorktreeOperations.error(blocker,
                                     "The Session worktree is still in use or no longer authorized.");
                         }
-                        sshWorktrees().cleanup(binding, row.plan(), row.identityJson());
+                        sshWorktrees().cleanup(binding, row.plan(), row.identityJson(), row.generation(), step);
                     }
                 } else {
                     identity = git().runWhileLive(renewal::isLive, () -> {

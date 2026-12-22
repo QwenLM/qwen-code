@@ -26,7 +26,8 @@ worker），以及 Git 2.40 或更新版本。仓库及其 Git common directory 
 已就绪会话重启后继续使用原目录。目录丢失或替换会阻止执行。如果服务在 Git 创建或
 删除 worktree 时被强杀，原 Git 进程停止状态无法确认，操作将保持受阻及原维护占用。
 重新检查不会强制恢复；首版不包含 macOS 对该场景的自动恢复。在原执行能够对账前，
-保留目录和分支。
+保留目录和分支。SSH 存储上，需要运行离线 `maintenance-recovery ssh-reconcile` 从已登记的
+远端节点取得绑定停止证明，之后维护占用才能释放。
 
 公开 Session 创建请求新增 `worktree: {"base_ref":"main"}`；`worktree: {}` 选择 HEAD，
 省略该字段使用当前目录。同时发送已授权的显式 `workspace`，重试沿用原 Idempotency-Key。

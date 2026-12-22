@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
+import com.alibaba.qwen.code.managedagent.repository.SessionWorktreeStore;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaProjection;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
@@ -179,6 +180,147 @@ public final class WorkspaceMaintenanceRecovery {
             }
             return inspect(binding, maintenance, generation);
         });
+    }
+
+    public static SessionWorktreeStore.Plan sessionWorktreePlan(JdbcTemplate jdbc, String tenant,
+            String maintenance) {
+        var rows = jdbc.queryForList("SELECT plan_json FROM ma_session_worktree WHERE tenant_id = ?"
+                + " AND worktree_id = ?", String.class, tenant, maintenance);
+        if (rows.size() != 1) {
+            throw blocked();
+        }
+        try {
+            return JSON.readValue(rows.getFirst(), SessionWorktreeStore.Plan.class);
+        } catch (IOException | RuntimeException failure) {
+            throw blocked();
+        }
+    }
+
+    /** The original execution step of a held SSH worktree maintenance hold. */
+    public String pendingSshExecution(ContextBinding binding, String maintenance, long generation) {
+        if (kind(jdbc, binding, maintenance) != WorkspaceOperations.Kind.SESSION_WORKTREE) {
+            throw blocked();
+        }
+        var work = currentStep(jdbc, binding, maintenance, generation, false);
+        if (work == null || !"EXECUTING".equals(work.get("state"))) {
+            throw blocked();
+        }
+        var original = identity(work);
+        validateIdentity(binding, maintenance, generation, original, WorkspaceOperations.Kind.SESSION_WORKTREE);
+        if (!(original.get("executionId") instanceof String execution) || execution.isBlank()) {
+            throw blocked();
+        }
+        return execution;
+    }
+
+    /**
+     * Releases a held SSH worktree maintenance step once the original remote
+     * node proved the step stopped. The proof must bind the registered node,
+     * the original execution and the generation; a control-plane restart alone
+     * is never accepted.
+     */
+    public Map<String, Object> reconcileAfterSshStop(ContextBinding binding, String maintenance,
+            long generation, String executionId, Map<String, Object> proof) {
+        WorkspaceStorageKindGuard.requireFreshTransaction();
+        return transaction.execute(status -> {
+            WorkspaceStorageKindGuard.lockDomain(jdbc, binding.getTenantId());
+            var operations = new WorkspaceOperations(jdbc, binding.getTenantId());
+            var kind = kind(jdbc, binding, maintenance);
+            if (kind != WorkspaceOperations.Kind.SESSION_WORKTREE) {
+                throw blocked();
+            }
+            var work = operations.findWork(kind, maintenance, WORK_KIND,
+                    stepTarget(maintenance, generation, executionId), true);
+            if (work == null) {
+                throw blocked();
+            }
+            var original = identity(work);
+            validateIdentity(binding, maintenance, generation, original, kind);
+            if (!executionId.equals(original.get("executionId"))) {
+                throw blocked();
+            }
+            if ("STOPPED".equals(work.get("state"))) {
+                return inspect(binding, maintenance, generation);
+            }
+            var current = currentStep(jdbc, binding, maintenance, generation, true);
+            if (!"EXECUTING".equals(work.get("state")) || current == null
+                    || !executionId.equals(current.get("execution_id"))) {
+                throw blocked();
+            }
+            var held = owner(jdbc, binding, true);
+            if (held == null || !maintenance.equals(held.get("maintenance_id"))
+                    || !(held.get("maintenance_generation") instanceof Number saved)
+                    || saved.longValue() != generation
+                    || !original.get("holderKey").equals(held.get("holder_id"))
+                    || !JSON.valueToTree(original.get("mount")).equals(JSON.valueToTree(mount(held)))
+                    || !"SSH_LOCAL".equals(held.get("storage_kind"))) {
+                throw blocked();
+            }
+            requireRemoteStopped(binding, original, maintenance, generation, executionId, proof);
+            String proofTarget = maintenance + ":" + generation + ":" + executionId + ":stopped";
+            byte[] evidence = bytes(WorkspaceOperations.values("schemaVersion", 1,
+                    "kind", "ssh-remote-stop", "original", original, "proof", proof));
+            String session = (String) work.get("session_id");
+            String resource = WorkspaceEvidenceResources.publish(jdbc, binding.getTenantId(),
+                    binding.getWorkspaceId(), session, proofTarget, evidence);
+            operations.insertWork(kind, maintenance, WORK_KIND, proofTarget, session,
+                    WorkspaceOperations.values("evidence_resource_ref", resource,
+                            "evidence_sha256", WorkspaceEvidenceResources.digest(evidence)), "STOPPED");
+            operations.updateWork(kind, maintenance, WORK_KIND,
+                    stepTarget(maintenance, generation, executionId), Map.of("state", "STOPPED"));
+            if (jdbc.update("UPDATE ma_storage_owner SET holder_id = NULL, maintenance_id = NULL, maintenance_generation = NULL"
+                            + " WHERE physical_id = ? AND maintenance_id = ? AND maintenance_generation = ? AND holder_id = ?",
+                    JdbcWorkspaceExecutionStore.storageKey(jdbc, binding), maintenance, generation,
+                    original.get("holderKey")) != 1
+                    || jdbc.update("UPDATE ma_operation SET gmt_modified = " + ManagedSchemaTime.SQL_NOW
+                            + ", claim_owner = NULL, claim_until = NULL WHERE operation_ref = ? AND claim_generation = ?",
+                    operations.key(kind, maintenance), generation) != 1) {
+                throw blocked();
+            }
+            return inspect(binding, maintenance, generation);
+        });
+    }
+
+    private void requireRemoteStopped(ContextBinding binding, Map<String, Object> original,
+            String maintenance, long generation, String executionId, Map<String, Object> proof) {
+        if (proof == null || !Boolean.TRUE.equals(proof.get("stopped"))
+                || !(proof.get("version") instanceof Number version) || version.intValue() != 1
+                || !(proof.get("nodeId") instanceof String nodeId) || !nodeId.equals(sshNodeId(binding))
+                || !(proof.get("hostId") instanceof String hostId) || hostId.isBlank()
+                || !(original.get("mount") instanceof Map<?, ?> mount)
+                || !hostId.equals(mount.get("mount_host_id"))
+                || !(proof.get("generation") instanceof Number saved) || saved.longValue() != generation
+                || !executionId.equals(proof.get("execution"))
+                || !maintenance.equals(proof.get("worktreeId"))) {
+            throw blocked();
+        }
+        Object lease = proof.get("lease");
+        if (lease instanceof Map<?, ?> held) {
+            if (!executionId.equals(held.get("execution"))
+                    || !(held.get("generation") instanceof Number leaseGeneration)
+                    || leaseGeneration.longValue() != generation) {
+                throw blocked();
+            }
+        }
+    }
+
+    private String sshNodeId(ContextBinding binding) {
+        var rows = jdbc.queryForList("SELECT storage_kind, registration_json FROM ma_storage"
+                + " WHERE tenant_id = ? AND storage_id = ?", binding.getTenantId(), binding.getStorageId());
+        if (rows.size() != 1 || !"SSH_LOCAL".equals(rows.getFirst().get("storage_kind"))
+                || !(rows.getFirst().get("registration_json") instanceof String encoded)) {
+            throw blocked();
+        }
+        try {
+            var registration = JSON.readValue(encoded,
+                    new TypeReference<Map<String, Object>>() { });
+            if (!(registration.get("nodeId") instanceof String nodeId) || nodeId.isBlank()) {
+                throw blocked();
+            }
+            return nodeId;
+        } catch (IOException exception) {
+            throw blocked();
+        }
     }
 
     private Map<String, Object> identity(Map<String, Object> work) {

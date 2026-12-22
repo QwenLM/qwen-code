@@ -47,11 +47,13 @@ public class SshSessionWorktreeOperations {
         return new Source(repositoryRelative, offset, commonDirectory, commonIdentity, commit, branches);
     }
 
-    public String prepare(ContextBinding binding, Plan plan) {
+    public String prepare(ContextBinding binding, Plan plan, long generation, String execution) {
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("plan", planPayload(plan));
+        payload.put("step", stepPayload(generation, execution));
         Map<String, Object> result;
         try {
-            result = ssh.bootstrapWorktree(binding, "worktree-prepare",
-                    Map.of("plan", planPayload(plan)));
+            result = ssh.bootstrapWorktree(binding, "worktree-prepare", payload);
         } catch (RuntimeBrokerException error) {
             throw outcomeUnknown(error);
         }
@@ -74,12 +76,35 @@ public class SshSessionWorktreeOperations {
         if (savedIdentity != null && !savedIdentity.isBlank()) {
             payload.put("savedIdentity", parseJsonObject(savedIdentity));
         }
-        Map<String, Object> result = ssh.bootstrapWorktree(binding, "worktree-verify", payload);
+        Map<String, Object> result;
+        try {
+            result = ssh.bootstrapWorktree(binding, "worktree-verify", payload);
+        } catch (RuntimeBrokerException error) {
+            if (!error.isRetryable() && error.getCode() != null
+                    && error.getCode().startsWith("worktree_")) {
+                // The remote node answered with a confirmed worktree refusal
+                // (for example an identity conflict after the target was
+                // replaced). Persistence blocks the identity on these codes;
+                // transient transport failures stay retryable exceptions.
+                throw SessionWorktreeOperations.error(error.getCode(),
+                        "The remote Session worktree cannot be used.");
+            }
+            throw error;
+        }
         if (!Boolean.TRUE.equals(result.get("exists"))) {
             throw SessionWorktreeOperations.error("worktree_identity_conflict",
                     "Remote Session worktree is missing or was replaced.");
         }
         return encodeIdentity(result);
+    }
+
+    /** Asks the remote node for a stop proof bound to the given step. */
+    public Map<String, Object> stopProof(ContextBinding binding, Plan plan, long generation,
+            String execution) {
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("plan", planPayload(plan));
+        payload.put("step", stepPayload(generation, execution));
+        return ssh.bootstrapWorktree(binding, "worktree-stop-proof", payload);
     }
 
     public String cleanupBlocker(ContextBinding binding, Plan plan, String savedIdentity) {
@@ -93,9 +118,11 @@ public class SshSessionWorktreeOperations {
         return blocker instanceof String text && !text.isBlank() ? text : null;
     }
 
-    public void cleanup(ContextBinding binding, Plan plan, String savedIdentity) {
+    public void cleanup(ContextBinding binding, Plan plan, String savedIdentity, long generation,
+            String execution) {
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("plan", planPayload(plan));
+        payload.put("step", stepPayload(generation, execution));
         if (savedIdentity != null && !savedIdentity.isBlank()) {
             payload.put("savedIdentity", parseJsonObject(savedIdentity));
         }
@@ -110,6 +137,13 @@ public class SshSessionWorktreeOperations {
             String code = blocker instanceof String text && !text.isBlank() ? text : "worktree_git_failed";
             throw SessionWorktreeOperations.error(code, "Remote Session worktree could not be cleaned up.");
         }
+    }
+
+    private static Map<String, Object> stepPayload(long generation, String execution) {
+        Map<String, Object> value = new LinkedHashMap<>();
+        value.put("generation", generation);
+        value.put("execution", execution);
+        return value;
     }
 
     private static RuntimeException outcomeUnknown(RuntimeBrokerException error) {
