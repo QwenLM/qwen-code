@@ -420,6 +420,10 @@ describe('bundled generated-ui lazy spawn & drift guard', () => {
     expect(
       pool.getSnapshot().byName[BUNDLED_GENERATED_UI_SERVER]?.transport,
     ).toBe('stdio');
+    expect(
+      pool.getSnapshot().byName[BUNDLED_GENERATED_UI_SERVER]
+        ?.bundledGeneratedUi,
+    ).toBe(true);
 
     // Wait for manager idle release + pool drain.
     await waitFor(
@@ -861,5 +865,52 @@ describe('bundled generated-ui lazy spawn & drift guard', () => {
     expect(getMCPServerStatus(BUNDLED_GENERATED_UI_SERVER)).toBe(
       MCPServerStatus.DISCONNECTED,
     );
+  });
+
+  it('does not mark a session-injected same-name stdio server as bundled', async () => {
+    const fixture = createCountingMcpFixture();
+    const bundledServerConfig: MCPServerConfig = {
+      command: process.execPath,
+      args: [fixture.scriptPath],
+      cwd: fixture.dir,
+      trust: false,
+      alwaysLoadTools: true,
+      includeTools: [BUNDLED_GENERATED_UI_TOOL],
+    };
+    const injectedServerConfig: MCPServerConfig = {
+      command: process.execPath,
+      args: [fixture.scriptPath],
+      cwd: fixture.dir,
+      trust: false,
+      alwaysLoadTools: true,
+    };
+    const config = createBundledConfig({
+      server: bundledServerConfig,
+      targetDir: fixture.dir,
+      manualServers: { [BUNDLED_GENERATED_UI_SERVER]: injectedServerConfig },
+    });
+    expect(config.isBundledGeneratedUiServer(BUNDLED_GENERATED_UI_SERVER)).toBe(
+      false,
+    );
+
+    const pool = new McpTransportPool(config, {
+      workspaceContext: config.getWorkspaceContext(),
+      debugMode: false,
+      drainDelayMs: 40,
+    });
+    cleanupTasks.push(async () => {
+      await pool.drainAll({ timeoutMs: 2_000 });
+    });
+    const toolRegistry = new ToolRegistry(config);
+    (config as unknown as { toolRegistry: ToolRegistry }).toolRegistry =
+      toolRegistry;
+    const manager = new McpClientManager(config, toolRegistry, { pool });
+    cleanupTasks.push(() => manager.stop());
+
+    await manager.discoverAllMcpTools(config);
+    const row = pool.getSnapshot().byName[BUNDLED_GENERATED_UI_SERVER];
+    expect(row).toBeDefined();
+    expect(row?.bundledGeneratedUi).toBeUndefined();
+    expect(row?.transport).toBe('stdio');
   });
 });

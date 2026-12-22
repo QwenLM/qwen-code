@@ -49,8 +49,9 @@ Additively extend `ServeWorkspaceMcpServerStatus` (`packages/acp-bridge/src/stat
 ### 2. Core Accounting and Transport State (`packages/core`)
 
 - **`McpClientManager.getMcpClientAccounting()`** (`packages/core/src/tools/mcp-client-manager.ts`): iterate both `this.pooledConnections` and `this.clients` (deduplicating by server name) when tallying `CONNECTED` entries into `total`, `byTransport`, and `subprocessCount`. Leave `reservedSlots` and `refusedServerNames` untouched so `enforce`-mode budget checks remain unchanged.
+- **`McpClientManager.getMcpDirectClientCount()`** (`packages/core/src/tools/mcp-client-manager.ts`): counts connected direct clients in `this.clients` that are not already represented by connected pooled entries, so workspace-level accounting can combine it with the shared pool snapshot without double-counting shared connections.
 - **`McpClientManager.getServerTransportState(serverName)`**: return `'live'` when `pooledConnections` or `clients` holds a `CONNECTED` client; `'standby'` when no live client exists for `BUNDLED_GENERATED_UI_SERVER` while `bundledLazyRegistered && !bundledLastSpawnFailed`; `undefined` otherwise.
-- **`McpPoolSnapshot.byName[name]`** (`packages/core/src/tools/mcp-transport-pool.ts`): include optional `transport?: McpTransportKind` sourced from `entry.transportKind` so workspace projection can preserve accurate transport kinds for pool-only entries without accessing secret-bearing config.
+- **`McpPoolSnapshot.byName[name]`** (`packages/core/src/tools/mcp-transport-pool.ts`): include `transport?: McpTransportKind` aggregated across live (`CONNECTED`) entries — collapsing mixed transport kinds to `'unknown'` so the result is independent of entry insertion order — plus `bundledGeneratedUi?: boolean`, set true only when every entry under that name was acquired with the bundled provenance flag. `McpTransportPool.acquire(..., { bundledGeneratedUi: true })` is passed only by the bundled `generated-ui` manager path; session-injected same-name servers leave the flag unset.
 
 ### 3. CLI Status Projection (`packages/cli`)
 
@@ -58,7 +59,9 @@ Extract pure projection helpers into `packages/cli/src/acp-integration/mcp-statu
 
 - **`classifyMcpServerOrigin`**: checks `extensionName`, then `config.isBundledGeneratedUiServer?.(name)` (`configOrigin: 'bundled'`, omitted `source`, `removable: false`), then transient/scoped/user/system origins.
 - **`resolveMcpTransportState`**: when `rawStatus === CONNECTED`, emits `'live'` for active pool rows or delegates to `manager.getServerTransportState(name)` (defaulting to `'live'` for legacy test mocks without the method); omits `transportState` when not connected.
-- **`projectPoolOnlyMcpServers`**: for `scope === 'workspace'` only, projects any `poolByName` entry absent from `config.getMcpServers()` (e.g., active `generated-ui`) with `configOrigin: 'bundled'` (or `'runtime'` for non-bundled pool-only names), `removable: false`, `entryCount`, `entrySummary`, and `transportState`.
+- **`projectPoolOnlyMcpServers`**: for `scope === 'workspace'` only, projects any `poolByName` entry absent from `config.getMcpServers()` (e.g., active `generated-ui`) with `configOrigin: 'bundled'` **only when `poolRow.bundledGeneratedUi === true`** (session-injected same-name ordinary servers project as `'runtime'`), `removable: false`, `entryCount`, `entrySummary`, and `transportState`.
+- **Workspace `clientCount` without a budget controller**: combines the shared pool snapshot `total` with `manager.getMcpDirectClientCount()`, so a pooled entry shared by multiple sessions counts once and returns to `0` after pool drain, while objects owned by the workspace Config manager that bypass the pool stay counted.
+- **Bridge detail prefetch**: `cacheWorkspaceMcpDetails` skips `configOrigin === 'bundled'` diagnostic-only rows because they are absent from the workspace Config and detail queries would only cache `MCP server not configured` errors.
 - Update the stale `--no-mcp-pool` comment in `acpAgent.ts` to document `QWEN_SERVE_NO_MCP_POOL=1`.
 
 ### 4. MCP App Call Error Mapping (`packages/cli`)

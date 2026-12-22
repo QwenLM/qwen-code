@@ -784,6 +784,29 @@ export class McpClientManager {
     };
   }
 
+  /**
+   * Connected clients that bypass the pool (this manager's direct
+   * `clients` map, e.g. SDK MCP servers). Pooled connections are counted
+   * from the shared pool snapshot instead so workspace-level accounting
+   * does not double-count entries shared across sessions.
+   */
+  getMcpDirectClientCount(): number {
+    const pooledConnected = new Set<string>();
+    for (const [name, conn] of this.pooledConnections) {
+      if (conn.client.getStatus() === MCPServerStatus.CONNECTED) {
+        pooledConnected.add(name);
+      }
+    }
+    let total = 0;
+    for (const [name, client] of this.clients) {
+      if (pooledConnected.has(name)) continue;
+      if (client.getStatus() === MCPServerStatus.CONNECTED) {
+        total += 1;
+      }
+    }
+    return total;
+  }
+
   /** Returns this manager's status for a server without consulting the
    * process-wide compatibility status registry. */
   getServerStatus(serverName: string): MCPServerStatus {
@@ -4111,6 +4134,7 @@ export class McpClientManager {
             NOOP_POOL_TOOL_REGISTRY,
             NOOP_POOL_PROMPT_REGISTRY,
             NOOP_POOL_RESOURCE_REGISTRY,
+            { bundledGeneratedUi: true },
           );
           if (epoch !== this.bundledEpoch || this.stopTimedOut) {
             try {

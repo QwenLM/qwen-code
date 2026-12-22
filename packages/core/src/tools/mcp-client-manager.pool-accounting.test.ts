@@ -63,6 +63,7 @@ describe('McpClientManager.getMcpClientAccounting with pooled connections', () =
     expect(accounting.byTransport.http).toBe(1);
     expect(accounting.subprocessCount).toBe(1);
     expect(accounting.reservedSlots).toEqual([]);
+    expect(manager.getMcpDirectClientCount()).toBe(1);
   });
 
   it('deduplicates a server present in both pooledConnections and clients', () => {
@@ -91,5 +92,6 @@ describe('McpClientManager.getMcpClientAccounting with pooled connections', () =
     expect(accounting.total).toBe(1);
     expect(accounting.byTransport.stdio).toBe(1);
     expect(accounting.subprocessCount).toBe(1);
+    expect(manager.getMcpDirectClientCount()).toBe(0);
   });
 });

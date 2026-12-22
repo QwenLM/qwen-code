@@ -8626,10 +8626,14 @@ class QwenAgent implements Agent {
       // pool is disabled. Session snapshots intentionally omit these
       // workspace aggregates so another session cannot affect the result.
       let poolByName: Record<string, PoolSnapshotByNameRow> = {};
+      let poolLiveClientTotal: number | undefined;
       if (scope === 'workspace') {
         try {
           const snap = this.mcpPool?.getSnapshot();
-          if (snap) poolByName = snap.byName;
+          if (snap) {
+            poolByName = snap.byName;
+            poolLiveClientTotal = snap.total;
+          }
         } catch (err) {
           // Pool snapshot failures must not crash the wider status —
           // surface to stderr so silent regressions are visible without
@@ -8664,6 +8668,19 @@ class QwenAgent implements Agent {
           if (manager) {
             const accounting = manager.getMcpClientAccounting();
             clientCount = accounting.total;
+            if (scope === 'workspace' && poolLiveClientTotal !== undefined) {
+              // Count live pooled connections from the shared pool snapshot
+              // (one entry shared by many sessions counts once) plus any
+              // direct, non-pooled clients this manager holds.
+              const directManager = manager as {
+                getMcpDirectClientCount?: () => number;
+              };
+              const directCount =
+                typeof directManager.getMcpDirectClientCount === 'function'
+                  ? directManager.getMcpDirectClientCount()
+                  : accounting.total;
+              clientCount = poolLiveClientTotal + directCount;
+            }
             clientBudget = manager.getMcpClientBudget();
             budgetMode = manager.getMcpBudgetMode();
             refusedSet = new Set(accounting.refusedServerNames);

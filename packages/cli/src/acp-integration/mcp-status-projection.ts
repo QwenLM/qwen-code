@@ -11,7 +11,6 @@ import type {
   ServeStatusCell,
   ServeWorkspaceMcpServerStatus,
 } from '@qwen-code/acp-bridge/status';
-import { BUNDLED_GENERATED_UI_SERVER } from '@qwen-code/qwen-code-core/config/generated-ui.js';
 import type {
   Config,
   MCPServerConfig,
@@ -23,6 +22,7 @@ import { getDisplayMcpServerConfig } from '../config/mcpServers.js';
 export interface PoolSnapshotByNameRow {
   entryCount: number;
   transport?: McpTransportKind;
+  bundledGeneratedUi?: boolean;
   entrySummary: ReadonlyArray<{
     entryIndex: number;
     refs: number;
@@ -194,7 +194,10 @@ export function projectPoolOnlyMcpServers(params: {
     if (configuredNames.has(name)) continue;
     const rawStatus = aggregatePoolRowStatus(poolRow);
     const disabled = isDisabled(name);
-    const isBundled = name === BUNDLED_GENERATED_UI_SERVER;
+    // Only trust the bundled identity recorded at registration time: a
+    // session can inject an ordinary stdio server named `generated-ui`
+    // via topTierMcpServers (provider-conflict disables the bundled one).
+    const isBundled = poolRow.bundledGeneratedUi === true;
     const transport: ServeMcpTransport =
       poolRow.transport ?? (isBundled ? 'stdio' : 'unknown');
     const transportState = resolveMcpTransportState({

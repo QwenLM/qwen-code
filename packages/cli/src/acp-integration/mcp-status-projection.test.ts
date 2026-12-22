@@ -144,6 +144,7 @@ describe('projectPoolOnlyMcpServers', () => {
         [BUNDLED_GENERATED_UI_SERVER]: {
           entryCount: 1,
           transport: 'stdio',
+          bundledGeneratedUi: true,
           entrySummary: [
             { entryIndex: 0, refs: 2, status: MCPServerStatus.CONNECTED },
           ],
@@ -189,6 +190,31 @@ describe('projectPoolOnlyMcpServers', () => {
       removable: false,
       entryCount: 1,
       entrySummary: [{ entryIndex: 0, refs: 1, status: 'connecting' }],
+    });
+  });
+
+  it('does not mark a session-injected same-name stdio server as bundled', () => {
+    const extras = projectPoolOnlyMcpServers({
+      configuredNames: new Set(),
+      poolByName: {
+        [BUNDLED_GENERATED_UI_SERVER]: {
+          entryCount: 1,
+          transport: 'stdio',
+          entrySummary: [
+            { entryIndex: 0, refs: 1, status: MCPServerStatus.CONNECTED },
+          ],
+        },
+      },
+      isDisabled: () => false,
+      cellStatusOf,
+      mapStatus,
+    });
+    expect(extras).toHaveLength(1);
+    expect(extras[0]).toMatchObject({
+      name: BUNDLED_GENERATED_UI_SERVER,
+      configOrigin: 'runtime',
+      source: 'user',
+      removable: false,
     });
   });
 

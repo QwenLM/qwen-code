@@ -49,8 +49,9 @@
 ### 2. Core 计数与传输态（`packages/core`）
 
 - **`McpClientManager.getMcpClientAccounting()`**（`packages/core/src/tools/mcp-client-manager.ts`）：同时遍历 `this.pooledConnections` 与 `this.clients`（按服务器名去重），将 `CONNECTED` 连接计入 `total`、`byTransport` 与 `subprocessCount`。保持 `reservedSlots` 与 `refusedServerNames` 不变，不影响 `enforce` 模式预算闸。
+- **`McpClientManager.getMcpDirectClientCount()`**（`packages/core/src/tools/mcp-client-manager.ts`）：仅统计 `this.clients` 中未被已存活池化条目计入的直连客户端，供工作区级计数与共享池快照相加且不重复计数。
 - **`McpClientManager.getServerTransportState(serverName)`**：当 `pooledConnections` 或 `clients` 中存在 `CONNECTED` 客户端时返回 `'live'`；当 `BUNDLED_GENERATED_UI_SERVER` 尚无存活客户端但 `bundledLazyRegistered && !bundledLastSpawnFailed` 时返回 `'standby'`；其余返回 `undefined`。
-- **`McpPoolSnapshot.byName[name]`**（`packages/core/src/tools/mcp-transport-pool.ts`）：增加可选字段 `transport?: McpTransportKind`（取自 `entry.transportKind`），使工作区投影能准确保留池孤立条目的传输类型，且不暴露含密钥的配置对象。
+- **`McpPoolSnapshot.byName[name]`**（`packages/core/src/tools/mcp-transport-pool.ts`）：`transport?: McpTransportKind` 改为按存活（`CONNECTED`）条目聚合、类型混合时返回 `'unknown'`，结果与条目插入顺序无关；同时增加 `bundledGeneratedUi?: boolean`，仅当该名下全部条目均携带内置来源标记时为 `true`。`McpTransportPool.acquire(..., { bundledGeneratedUi: true })` 仅由内置 `generated-ui` 管理器路径传入，会话注入的同名普通服务不会设置该标记。
 
 ### 3. CLI 状态投影（`packages/cli`）
 
@@ -58,7 +59,9 @@
 
 - **`classifyMcpServerOrigin`**：依次判断 `extensionName`、`config.isBundledGeneratedUiServer?.(name)`（返回 `configOrigin: 'bundled'`、省略 `source`、`removable: false`），再进入 transient / scoped / user / system 归类。
 - **`resolveMcpTransportState`**：当 `rawStatus === CONNECTED` 时，命中池条目返回 `'live'`，否则委托 `manager.getServerTransportState(name)`（对未实现该方法的旧测试 mock 回落 `'live'`）；非连接态时省略。
-- **`projectPoolOnlyMcpServers`**：仅在 `scope === 'workspace'` 下，将 `poolByName` 中不在 `config.getMcpServers()` 内的活跃条目（如 `generated-ui`）补投影到返回列表，携带 `configOrigin: 'bundled'`（非内置孤立名则 `'runtime'`）、`removable: false`、`entryCount`、`entrySummary` 与 `transportState`。
+- **`projectPoolOnlyMcpServers`**：仅在 `scope === 'workspace'` 下，将 `poolByName` 中不在 `config.getMcpServers()` 内的活跃条目（如 `generated-ui`）补投影到返回列表；仅当 `poolRow.bundledGeneratedUi === true` 时标为 `configOrigin: 'bundled'`（会话注入的同名普通服务投影为 `'runtime'`），并携带 `removable: false`、`entryCount`、`entrySummary` 与 `transportState`。
+- **未启用预算控制器时的工作区 `clientCount`**：使用共享池快照 `total` 叠加 `manager.getMcpDirectClientCount()`，使多会话共享的池条目只计 1 次、池排空后归零，同时保留工作区 Config 管理器绕过池的直连计数。
+- **Bridge 详情预取**：`cacheWorkspaceMcpDetails` 跳过 `configOrigin === 'bundled'` 的仅诊断行，因其不在工作区 Config 中，详情查询只会缓存 `MCP server not configured` 错误。
 - 修正 `acpAgent.ts` 中过时的 `--no-mcp-pool` 注释，改指 `QWEN_SERVE_NO_MCP_POOL=1`。
 
 ### 4. MCP App 工具调用错误码映射（`packages/cli`）
