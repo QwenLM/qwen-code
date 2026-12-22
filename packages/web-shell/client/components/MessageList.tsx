@@ -281,9 +281,7 @@ export interface MessageListProps {
   onToolResultOpen?: (itemId: string) => void;
   onError?: (error: unknown, fallback: string) => void;
   generateContent?: SessionContentGenerator;
-  /** Quote selected text from an assistant reply into the session composer. */
   onQuoteReply?: (quote: ReplyQuote) => void;
-  /** Locate and highlight the source assistant reply when clicking a quote chip. */
   onLocateReplyQuote?: (quote: ReplyQuote) => void;
 }
 
@@ -5944,16 +5942,13 @@ export const MessageList = memo(
     );
 
     const handleLocateReplyQuote = useCallback(
-      (quote: ReplyQuote) => {
-        if (onLocateReplyQuote) {
-          onLocateReplyQuote(quote);
-          return;
-        }
+      (q: ReplyQuote) => {
+        if (onLocateReplyQuote) return onLocateReplyQuote(q);
         scrollToMessage(
-          quote.messageId,
+          q.messageId,
           undefined,
-          buildReplyQuoteSearchMatch(quote),
-          quote.recordId ? [quote.recordId] : undefined,
+          buildReplyQuoteSearchMatch(q),
+          q.recordId ? [q.recordId] : undefined,
         );
       },
       [onLocateReplyQuote, scrollToMessage],

@@ -187,14 +187,14 @@ import {
   KeyboardIcon,
   Maximize2Icon,
   LoaderCircleIcon,
-  QuoteIcon,
   SlashIcon,
   TextCursorInputIcon,
   UploadIcon,
   XIcon,
 } from 'lucide-react';
 import { FileTypeIcon } from './FileTypeIcon';
-import { formatReplyQuotePreview, type ReplyQuote } from '../utils/reply-quote';
+import { ComposerReplyQuotes } from './composer/ComposerReplyQuotes';
+import type { ReplyQuote } from '../utils/reply-quote';
 import { FileAttachmentContent } from './FileAttachmentContent';
 import {
   WorkspaceSelector,
@@ -5101,54 +5101,15 @@ export const ChatEditor = memo(
                 className={styles.attachments}
                 data-web-shell-composer-attachments
               >
-                {replyQuotes.length > 0 && (
-                  <div
-                    className={styles.replyQuotes}
-                    data-web-shell-composer-quotes=""
-                  >
-                    {replyQuotes.map((quote, index) => {
-                      const preview = formatReplyQuotePreview(quote.text, 64);
-                      return (
-                        <span
-                          key={`${quote.messageId}:${index}`}
-                          className={styles.replyQuoteChip}
-                          data-reply-quote-chip=""
-                        >
-                          <button
-                            type="button"
-                            className={styles.replyQuoteChipMain}
-                            onClick={() => onLocateReplyQuote?.(quote)}
-                            title={quote.text}
-                            aria-label={t('replyQuote.jumpToSource', {
-                              preview,
-                            })}
-                          >
-                            <QuoteIcon
-                              size={11}
-                              strokeWidth={1.75}
-                              className={styles.replyQuoteIcon}
-                              aria-hidden="true"
-                            />
-                            <span className={styles.replyQuotePreview}>
-                              {preview}
-                            </span>
-                          </button>
-                          <button
-                            type="button"
-                            className={styles.replyQuoteRemove}
-                            onClick={() => {
-                              core.removeReplyQuote?.(index);
-                              core.focus();
-                            }}
-                            aria-label={t('replyQuote.remove')}
-                          >
-                            <XIcon size={11} aria-hidden="true" />
-                          </button>
-                        </span>
-                      );
-                    })}
-                  </div>
-                )}
+                <ComposerReplyQuotes
+                  quotes={replyQuotes}
+                  isMobile={isMobile}
+                  onLocate={onLocateReplyQuote}
+                  onRemove={(i) => {
+                    core.removeReplyQuote?.(i);
+                    core.focus();
+                  }}
+                />
                 {core.composerTags.length > 0 && (
                   <TooltipPrimitive.Provider
                     delayDuration={0}

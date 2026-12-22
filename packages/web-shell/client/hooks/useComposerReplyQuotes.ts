@@ -1,0 +1,343 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import {
+  useCallback,
+  useMemo,
+  useRef,
+  useState,
+  type MutableRefObject,
+} from 'react';
+import type { DaemonInputAnnotation } from '@qwen-code/sdk/daemon';
+import type { WebShellComposerTag } from '../customization';
+import {
+  createInputAnnotationsFromComposerTags,
+  type InlineTagPlacement,
+} from '../utils/composerTag';
+import {
+  exceedsExpandedPromptLength,
+  expandPromptWithReplyQuotes,
+  isSameReplyQuote,
+  MAX_QUOTED_PROMPT_LENGTH,
+  MAX_REPLY_QUOTES_PER_MESSAGE,
+  type ReplyQuote,
+} from '../utils/reply-quote';
+
+const MAX_REPLY_QUOTE_DRAFT_SESSIONS = 64;
+const EMPTY_QUOTES: ReplyQuote[] = [];
+const composerReplyQuoteDrafts = new Map<string, ReplyQuote[]>();
+
+export function loadReplyQuoteDraft(
+  storageKey: string | undefined,
+): ReplyQuote[] {
+  if (!storageKey) return EMPTY_QUOTES;
+  const stored = composerReplyQuoteDrafts.get(storageKey);
+  return stored && stored.length > 0 ? [...stored] : EMPTY_QUOTES;
+}
+
+export function saveReplyQuoteDraft(
+  storageKey: string | undefined,
+  quotes: readonly ReplyQuote[],
+): void {
+  if (!storageKey) return;
+  if (quotes.length === 0) {
+    composerReplyQuoteDrafts.delete(storageKey);
+    return;
+  }
+  composerReplyQuoteDrafts.delete(storageKey);
+  composerReplyQuoteDrafts.set(storageKey, [...quotes]);
+  if (composerReplyQuoteDrafts.size > MAX_REPLY_QUOTE_DRAFT_SESSIONS) {
+    const oldestKey = composerReplyQuoteDrafts.keys().next().value;
+    if (oldestKey !== undefined) composerReplyQuoteDrafts.delete(oldestKey);
+  }
+}
+
+export interface BuildSubmittedPromptOptions {
+  text: string;
+  tags: readonly WebShellComposerTag[];
+  normalizedInlineTags: readonly InlineTagPlacement[];
+  isShellMode: boolean;
+  activeReplyQuotes: readonly ReplyQuote[];
+  restoredInputAnnotations: readonly DaemonInputAnnotation[];
+  maxPromptLength: number | undefined;
+  buildBasePrompt: (
+    text: string,
+    tags: readonly WebShellComposerTag[],
+  ) => string;
+  emitTooLong: (current: number, max: number) => void;
+}
+
+export type BuildSubmittedPromptResult =
+  | { exceeded: true }
+  | {
+      exceeded: false;
+      promptText: string;
+      inputAnnotations: DaemonInputAnnotation[];
+    };
+
+export function buildSubmittedPromptAndAnnotations({
+  text,
+  tags,
+  normalizedInlineTags,
+  isShellMode,
+  activeReplyQuotes,
+  restoredInputAnnotations,
+  maxPromptLength,
+  buildBasePrompt,
+  emitTooLong,
+}: BuildSubmittedPromptOptions): BuildSubmittedPromptResult {
+  const basePrompt = buildBasePrompt(text, tags);
+  const basePromptText =
+    isShellMode && basePrompt ? `!${basePrompt}` : basePrompt;
+  const promptText =
+    activeReplyQuotes.length > 0
+      ? expandPromptWithReplyQuotes(activeReplyQuotes, basePromptText)
+      : basePromptText;
+  const quotePrefixLength = promptText.length - basePromptText.length;
+  const effectiveMax =
+    maxPromptLength ??
+    (activeReplyQuotes.length > 0 ? MAX_QUOTED_PROMPT_LENGTH : undefined);
+  if (
+    effectiveMax !== undefined &&
+    exceedsExpandedPromptLength(promptText, effectiveMax)
+  ) {
+    emitTooLong(promptText.length, effectiveMax);
+    return { exceeded: true };
+  }
+
+  // Resolve inline/top tag annotations against `basePromptText` first so quoted
+  // excerpts cannot hijack tag matching, then shift every offset past the
+  // prepended quote prefix.
+  const basePromptPrefixLength = basePromptText.length - text.length;
+  const generated = createInputAnnotationsFromComposerTags(
+    basePromptText,
+    tags,
+    normalizedInlineTags.map((placement) => ({
+      start: placement.start + basePromptPrefixLength,
+      end: placement.end + basePromptPrefixLength,
+      tag: placement.tag,
+    })),
+  );
+  const baseAnnotations = [...generated];
+  const seen = new Set(
+    generated.map((a) => `${a.start}:${a.end}:${a.text}:${a.reference.id}`),
+  );
+  for (const annotation of restoredInputAnnotations) {
+    if (
+      annotation.start < 0 ||
+      annotation.end > basePromptText.length ||
+      basePromptText.slice(annotation.start, annotation.end) !== annotation.text
+    ) {
+      continue;
+    }
+    const key = `${annotation.start}:${annotation.end}:${annotation.text}:${annotation.reference.id}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    baseAnnotations.push(annotation);
+  }
+
+  const inputAnnotations =
+    quotePrefixLength > 0
+      ? baseAnnotations.map((annotation) => ({
+          ...annotation,
+          start: annotation.start + quotePrefixLength,
+          end: annotation.end + quotePrefixLength,
+        }))
+      : baseAnnotations;
+  inputAnnotations.sort((left, right) => left.start - right.start);
+
+  return { exceeded: false, promptText, inputAnnotations };
+}
+
+interface UseComposerReplyQuotesOptions {
+  initialStorageKey: string | undefined;
+  maxPromptLength: number | undefined;
+  draftIdentityRef: MutableRefObject<{ storageKey?: string }>;
+  disabledRef: MutableRefObject<boolean>;
+  shellModeRef: MutableRefObject<boolean>;
+  setShellMode: (enabled: boolean) => void;
+  focusRef: MutableRefObject<() => void>;
+  emitNotice: (tone: 'warning' | 'error', message: string) => void;
+  publishDraftContentRef: MutableRefObject<() => void>;
+  markDraftEdited: (storageKey: string | undefined) => void;
+  t: (key: string, vars?: Record<string, string | number>) => string;
+}
+
+export function useComposerReplyQuotes({
+  initialStorageKey,
+  maxPromptLength,
+  draftIdentityRef,
+  disabledRef,
+  shellModeRef,
+  setShellMode,
+  focusRef,
+  emitNotice,
+  publishDraftContentRef,
+  markDraftEdited,
+  t,
+}: UseComposerReplyQuotesOptions) {
+  const [replyQuotes, setReplyQuotesState] = useState<ReplyQuote[]>(() =>
+    loadReplyQuoteDraft(initialStorageKey),
+  );
+  const replyQuotesRef = useRef<ReplyQuote[]>([]);
+  replyQuotesRef.current = replyQuotes;
+  const maxPromptLengthRef = useRef(maxPromptLength);
+  maxPromptLengthRef.current = maxPromptLength;
+  const emitNoticeRef = useRef(emitNotice);
+  emitNoticeRef.current = emitNotice;
+  const tRef = useRef(t);
+  tRef.current = t;
+
+  const setReplyQuotes = useCallback<typeof setReplyQuotesState>(
+    (update) => {
+      const key = draftIdentityRef.current.storageKey;
+      markDraftEdited(key);
+      const rawNext =
+        typeof update === 'function' ? update(replyQuotesRef.current) : update;
+      const next = rawNext.length === 0 ? EMPTY_QUOTES : rawNext;
+      replyQuotesRef.current = next;
+      saveReplyQuoteDraft(key, next);
+      setReplyQuotesState(next);
+      publishDraftContentRef.current();
+    },
+    [draftIdentityRef, markDraftEdited, publishDraftContentRef],
+  );
+
+  const replaceReplyQuotes = useCallback((quotes: readonly ReplyQuote[]) => {
+    if (quotes.length === 0 && replyQuotesRef.current.length === 0) return;
+    const next = quotes.length === 0 ? EMPTY_QUOTES : [...quotes];
+    replyQuotesRef.current = next;
+    setReplyQuotesState(next);
+  }, []);
+
+  const addReplyQuote = useCallback(
+    (quote: ReplyQuote) => {
+      if (disabledRef.current) return;
+      if (shellModeRef.current) setShellMode(false);
+      const current = replyQuotesRef.current;
+      if (current.some((existing) => isSameReplyQuote(existing, quote))) {
+        focusRef.current();
+        return;
+      }
+      if (current.length >= MAX_REPLY_QUOTES_PER_MESSAGE) {
+        emitNoticeRef.current(
+          'warning',
+          tRef.current('replyQuote.limitReached', {
+            max: MAX_REPLY_QUOTES_PER_MESSAGE,
+          }),
+        );
+        focusRef.current();
+        return;
+      }
+      setReplyQuotes([...current, quote]);
+      focusRef.current();
+    },
+    [disabledRef, focusRef, setReplyQuotes, setShellMode, shellModeRef],
+  );
+
+  const removeReplyQuote = useCallback(
+    (index: number) => {
+      setReplyQuotes((current) => current.filter((_, i) => i !== index));
+    },
+    [setReplyQuotes],
+  );
+
+  const clearReplyQuotes = useCallback(
+    (primaryKey?: string, secondaryKey?: string) => {
+      saveReplyQuoteDraft(primaryKey, EMPTY_QUOTES);
+      saveReplyQuoteDraft(secondaryKey, EMPTY_QUOTES);
+      replyQuotesRef.current = EMPTY_QUOTES;
+      setReplyQuotes(EMPTY_QUOTES);
+    },
+    [setReplyQuotes],
+  );
+
+  const handleSessionSwitch = useCallback(
+    (
+      previousKey: string | undefined,
+      nextKey: string | undefined,
+      savePrevious: boolean,
+      transferDraftToTarget: boolean,
+      carryCurrentDraft: boolean,
+    ) => {
+      if (savePrevious) {
+        saveReplyQuoteDraft(
+          previousKey,
+          transferDraftToTarget ? [] : replyQuotesRef.current,
+        );
+      }
+      if (carryCurrentDraft) {
+        saveReplyQuoteDraft(nextKey, replyQuotesRef.current);
+      } else {
+        replaceReplyQuotes(loadReplyQuoteDraft(nextKey));
+      }
+    },
+    [replaceReplyQuotes],
+  );
+
+  const buildSubmission = useCallback(
+    (
+      text: string,
+      tags: readonly WebShellComposerTag[],
+      normalizedInlineTags: readonly InlineTagPlacement[],
+      isShellMode: boolean,
+      useDraftQuotes: boolean,
+      restoredInputAnnotations: readonly DaemonInputAnnotation[],
+      buildBasePrompt: (
+        text: string,
+        tags: readonly WebShellComposerTag[],
+      ) => string,
+    ): BuildSubmittedPromptResult =>
+      buildSubmittedPromptAndAnnotations({
+        text,
+        tags,
+        normalizedInlineTags,
+        isShellMode,
+        activeReplyQuotes:
+          useDraftQuotes && !isShellMode ? replyQuotesRef.current : [],
+        restoredInputAnnotations,
+        maxPromptLength: maxPromptLengthRef.current,
+        buildBasePrompt,
+        emitTooLong: (current, max) =>
+          emitNoticeRef.current(
+            'error',
+            tRef.current('replyQuote.promptTooLong', { current, max }),
+          ),
+      }),
+    [],
+  );
+
+  const hasActiveQuotesForSubmit = useCallback(
+    (isShellMode: boolean, useDraftQuotes: boolean) =>
+      useDraftQuotes && !isShellMode && replyQuotesRef.current.length > 0,
+    [],
+  );
+
+  return useMemo(
+    () => ({
+      replyQuotes,
+      replyQuotesRef,
+      replaceReplyQuotes,
+      addReplyQuote,
+      removeReplyQuote,
+      clearReplyQuotes,
+      handleSessionSwitch,
+      hasActiveQuotesForSubmit,
+      buildSubmission,
+      publicApi: { replyQuotes, addReplyQuote, removeReplyQuote },
+    }),
+    [
+      addReplyQuote,
+      buildSubmission,
+      clearReplyQuotes,
+      handleSessionSwitch,
+      hasActiveQuotesForSubmit,
+      removeReplyQuote,
+      replaceReplyQuotes,
+      replyQuotes,
+    ],
+  );
+}

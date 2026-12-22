@@ -127,20 +127,13 @@ import {
   readTouchLayout,
 } from '../utils/touchCaret';
 import { cssUrlValue } from '../utils/cssUrlVar';
-import {
-  exceedsExpandedPromptLength,
-  expandPromptWithReplyQuotes,
-  isSameReplyQuote,
-  MAX_QUOTED_PROMPT_LENGTH,
-  MAX_REPLY_QUOTES_PER_MESSAGE,
-  type ReplyQuote,
-} from '../utils/reply-quote';
+import type { ReplyQuote } from '../utils/reply-quote';
+import * as composerReplyQuotes from './useComposerReplyQuotes';
 import {
   type InlineTagPlacement,
   type ComposerReferenceDraft,
   hoistInlineDraftReferences,
   validDraftReferences,
-  createInputAnnotationsFromComposerTags,
   getComposerTagDisplay,
   getComposerTagIconUrl,
   getComposerTagLabel,
@@ -217,31 +210,6 @@ import * as shellModeInput from '../components/composer/shell-mode-input';
 const EMPTY_ATTACHMENTS: ComposerDraftAttachments = { images: [], files: [] };
 // Acceptance callbacks can outlive the composer instance that submitted them.
 const composerDraftEdits = new Map<string, number>();
-const MAX_REPLY_QUOTE_DRAFT_SESSIONS = 64;
-const composerReplyQuoteDrafts = new Map<string, ReplyQuote[]>();
-
-function loadReplyQuoteDraft(storageKey: string | undefined): ReplyQuote[] {
-  if (!storageKey) return [];
-  const stored = composerReplyQuoteDrafts.get(storageKey);
-  return stored ? [...stored] : [];
-}
-
-function saveReplyQuoteDraft(
-  storageKey: string | undefined,
-  quotes: readonly ReplyQuote[],
-): void {
-  if (!storageKey) return;
-  if (quotes.length === 0) {
-    composerReplyQuoteDrafts.delete(storageKey);
-    return;
-  }
-  composerReplyQuoteDrafts.delete(storageKey);
-  composerReplyQuoteDrafts.set(storageKey, [...quotes]);
-  if (composerReplyQuoteDrafts.size > MAX_REPLY_QUOTE_DRAFT_SESSIONS) {
-    const oldestKey = composerReplyQuoteDrafts.keys().next().value;
-    if (oldestKey !== undefined) composerReplyQuoteDrafts.delete(oldestKey);
-  }
-}
 
 interface ComposerDraftAssignment {
   storageKey: string | undefined;
@@ -1357,7 +1325,7 @@ export function clearComposerDraftIfMatches(
   if (!storageKey) return;
   if ((loadComposerDraft(storageKey) ?? '') === text) {
     saveComposerDraft(storageKey, '');
-    saveReplyQuoteDraft(storageKey, []);
+    composerReplyQuotes.saveReplyQuoteDraft(storageKey, []);
     markComposerDraftEdited(storageKey);
     const shared = findComposerDraftSession(storageKey);
     if (shared) shared.setAttachments(EMPTY_ATTACHMENTS, true);
@@ -2105,29 +2073,6 @@ export function useComposerCore(
     setComposerTagsState(next);
     publishDraftContentRef.current();
   }, []);
-  const [replyQuotes, setReplyQuotesState] = useState<ReplyQuote[]>(() =>
-    loadReplyQuoteDraft(composerDraftStorageKey),
-  );
-  const replyQuotesRef = useRef<ReplyQuote[]>([]);
-  replyQuotesRef.current = replyQuotes;
-  const maxPromptLengthRef = useRef(maxPromptLength);
-  maxPromptLengthRef.current = maxPromptLength;
-  const setReplyQuotes = useCallback<typeof setReplyQuotesState>((update) => {
-    const key = draftIdentityRef.current.storageKey;
-    markComposerDraftEdited(key);
-    const next =
-      typeof update === 'function' ? update(replyQuotesRef.current) : update;
-    replyQuotesRef.current = next;
-    saveReplyQuoteDraft(key, next);
-    setReplyQuotesState(next);
-    publishDraftContentRef.current();
-  }, []);
-  const removeReplyQuote = useCallback(
-    (index: number) => {
-      setReplyQuotes((current) => current.filter((_, i) => i !== index));
-    },
-    [setReplyQuotes],
-  );
   const addTopTags = useCallback(
     (tags: readonly WebShellComposerTag[]) => {
       setComposerTags((current) => {
@@ -2417,7 +2362,7 @@ export function useComposerCore(
               ...content,
               text: stored.text,
               tags: persistFileReferencesRef.current ? stored.tags : [],
-              replyQuotes: loadReplyQuoteDraft(key),
+              replyQuotes: composerReplyQuotes.loadReplyQuoteDraft(key),
               inlineTags: [
                 ...validDraftReferences(
                   stored,
@@ -2555,6 +2500,25 @@ export function useComposerCore(
     },
     [],
   );
+  const focusQuoteRef = useRef(() => {});
+  const quoteState = composerReplyQuotes.useComposerReplyQuotes({
+    initialStorageKey: composerDraftStorageKey,
+    maxPromptLength,
+    draftIdentityRef,
+    disabledRef,
+    shellModeRef,
+    setShellMode,
+    focusRef: focusQuoteRef,
+    emitNotice: emitImageIngestionNotice,
+    publishDraftContentRef,
+    markDraftEdited: markComposerDraftEdited,
+    t,
+  });
+  const {
+    replyQuotesRef,
+    clearReplyQuotes,
+    handleSessionSwitch: switchReplyQuotes,
+  } = quoteState;
   const previousAttachmentsEnabledRef = useRef({
     enabled: attachmentsEnabled,
     key: composerDraftStorageKey,
@@ -3689,7 +3653,7 @@ export function useComposerCore(
       ? getInlineComposerTagPlacements(viewRef.current)
       : [],
     tags: composerTagsRef.current,
-    replyQuotes: replyQuotesRef.current,
+    replyQuotes: quoteState.replyQuotesRef.current,
     inputAnnotations: restoredInputAnnotationsRef.current,
   });
   publishDraftContentRef.current = () => {
@@ -3758,9 +3722,7 @@ export function useComposerCore(
         searchDraftRef.current = draft.text;
         composerTagsRef.current = draft.tags;
         setComposerTagsState(draft.tags);
-        const nextQuotes = draft.replyQuotes ?? [];
-        replyQuotesRef.current = nextQuotes;
-        setReplyQuotesState(nextQuotes);
+        quoteState.replaceReplyQuotes(draft.replyQuotes ?? []);
         restoredInputAnnotationsRef.current = draft.inputAnnotations;
         const view = viewRef.current;
         if (view) {
@@ -3832,24 +3794,16 @@ export function useComposerCore(
   };
 
   // Update hasContent when tags, quotes, or images change
+  const hasAnyComposerAttachments =
+    composerTags.length > 0 ||
+    quoteState.replyQuotes.length > 0 ||
+    pastedImages.length > 0 ||
+    pastedFiles.length > 0;
   useEffect(() => {
     const view = viewRef.current;
     const text = view ? view.state.doc.toString() : mobileText;
-    updateHasContent(
-      text.trim().length > 0 ||
-        composerTags.length > 0 ||
-        replyQuotes.length > 0 ||
-        pastedImages.length > 0 ||
-        pastedFiles.length > 0,
-    );
-  }, [
-    composerTags,
-    replyQuotes,
-    pastedImages,
-    pastedFiles,
-    mobileText,
-    updateHasContent,
-  ]);
+    updateHasContent(text.trim().length > 0 || hasAnyComposerAttachments);
+  }, [hasAnyComposerAttachments, mobileText, updateHasContent]);
 
   const remoteHistoryEnabled =
     inputHistoryTarget !== undefined &&
@@ -4314,8 +4268,6 @@ export function useComposerCore(
         : [];
     const tags = tagsOverride ?? composerTagsRef.current;
     const isShellMode = shellModeRef.current;
-    const activeReplyQuotes =
-      textOverride === undefined && !isShellMode ? replyQuotesRef.current : [];
     const images = pastedImagesRef.current;
     const files = pastedFilesRef.current;
     if (
@@ -4331,7 +4283,10 @@ export function useComposerCore(
       !rawText &&
       tags.length === 0 &&
       inlineTags.length === 0 &&
-      activeReplyQuotes.length === 0 &&
+      !quoteState.hasActiveQuotesForSubmit(
+        isShellMode,
+        textOverride === undefined,
+      ) &&
       images.length === 0 &&
       files.length === 0
     ) {
@@ -4342,32 +4297,17 @@ export function useComposerCore(
         ? replaceInlineTagPlacements(rawText, normalizedInlineTags)
         : rawText;
     const text = textWithInlineTags;
-    const basePrompt = buildComposerPrompt(text, tags);
-    const basePromptText =
-      isShellMode && basePrompt ? `!${basePrompt}` : basePrompt;
-    const promptText =
-      activeReplyQuotes.length > 0
-        ? expandPromptWithReplyQuotes(activeReplyQuotes, basePromptText)
-        : basePromptText;
-    const quotePrefixLength = promptText.length - basePromptText.length;
-
-    const effectiveMaxPromptLength =
-      maxPromptLengthRef.current ??
-      (activeReplyQuotes.length > 0 ? MAX_QUOTED_PROMPT_LENGTH : undefined);
-    if (
-      effectiveMaxPromptLength !== undefined &&
-      exceedsExpandedPromptLength(promptText, effectiveMaxPromptLength)
-    ) {
-      emitImageIngestionNotice(
-        'error',
-        t('replyQuote.promptTooLong', {
-          current: promptText.length,
-          max: effectiveMaxPromptLength,
-        }),
-      );
-      return true;
-    }
-
+    const submitted = quoteState.buildSubmission(
+      text,
+      tags,
+      normalizedInlineTags,
+      isShellMode,
+      textOverride === undefined,
+      restoredInputAnnotationsRef.current,
+      buildComposerPrompt,
+    );
+    if (submitted.exceeded) return true;
+    const { promptText, inputAnnotations } = submitted;
     const continuationReferenceId = continuationDraft?.reference.id;
     const continuationCommand =
       continuationReferenceId &&
@@ -4378,50 +4318,6 @@ export function useComposerCore(
             referenceId: continuationReferenceId,
           }
         : undefined;
-    // Inline chip placements are offsets into the pre-substitution editor
-    // document; resolve annotations against `basePromptText` first so quoted
-    // excerpts cannot hijack tag matching, then shift every offset past the
-    // prepended quote prefix.
-    const basePromptPrefixLength = basePromptText.length - text.length;
-    const generatedInputAnnotations = createInputAnnotationsFromComposerTags(
-      basePromptText,
-      tags,
-      normalizedInlineTags.map((placement) => ({
-        start: placement.start + basePromptPrefixLength,
-        end: placement.end + basePromptPrefixLength,
-        tag: placement.tag,
-      })),
-    );
-    const baseInputAnnotations = [...generatedInputAnnotations];
-    const annotationKeys = new Set(
-      generatedInputAnnotations.map(
-        (annotation) =>
-          `${annotation.start}:${annotation.end}:${annotation.text}:${annotation.reference.id}`,
-      ),
-    );
-    for (const annotation of restoredInputAnnotationsRef.current) {
-      if (
-        annotation.start < 0 ||
-        annotation.end > basePromptText.length ||
-        basePromptText.slice(annotation.start, annotation.end) !==
-          annotation.text
-      ) {
-        continue;
-      }
-      const key = `${annotation.start}:${annotation.end}:${annotation.text}:${annotation.reference.id}`;
-      if (annotationKeys.has(key)) continue;
-      annotationKeys.add(key);
-      baseInputAnnotations.push(annotation);
-    }
-    const inputAnnotations =
-      quotePrefixLength > 0
-        ? baseInputAnnotations.map((annotation) => ({
-            ...annotation,
-            start: annotation.start + quotePrefixLength,
-            end: annotation.end + quotePrefixLength,
-          }))
-        : baseInputAnnotations;
-    inputAnnotations.sort((left, right) => left.start - right.start);
     const submissionIdentity = {
       ...composerIdentityRef.current,
       inputHistoryTargetKey: inputHistoryTargetRef.current?.targetKey,
@@ -4435,7 +4331,7 @@ export function useComposerCore(
     const editorDocAtSubmit = view?.state.doc;
     const mobileTextVersionAtSubmit = mobileTextVersionRef.current;
     const composerTagsAtSubmit = composerTagsRef.current;
-    const replyQuotesAtSubmit = replyQuotesRef.current;
+    const replyQuotesAtSubmit = quoteState.replyQuotesRef.current;
     const pastedImagesAtSubmit = pastedImagesRef.current;
     const pastedFilesAtSubmit = pastedFilesRef.current;
     const restoredInputAnnotationsAtSubmit =
@@ -4447,7 +4343,7 @@ export function useComposerCore(
         ? view.state.doc === editorDocAtSubmit
         : mobileTextVersionRef.current === mobileTextVersionAtSubmit) &&
       composerTagsRef.current === composerTagsAtSubmit &&
-      replyQuotesRef.current === replyQuotesAtSubmit &&
+      quoteState.replyQuotesRef.current === replyQuotesAtSubmit &&
       // Removing submitted attachments must not leave their siblings staged.
       // Any newly added object still identifies a different draft.
       pastedImagesRef.current.every((image) =>
@@ -4467,7 +4363,7 @@ export function useComposerCore(
       viewRef.current === view &&
       (view ? view.state.doc.length === 0 : mobileTextRef.current === '') &&
       composerTagsRef.current.length === 0 &&
-      replyQuotesRef.current.length === 0 &&
+      quoteState.replyQuotesRef.current.length === 0 &&
       pastedImagesRef.current.length === 0 &&
       pastedFilesRef.current.length === 0 &&
       restoredInputAnnotationsRef.current.length === 0 &&
@@ -4621,11 +4517,8 @@ export function useComposerCore(
       if (isShellMode && oneShotShellModeRef.current) setShellMode(false);
 
       saveComposerDraft(submissionIdentity.draftStorageKey, '');
-      saveReplyQuoteDraft(submissionIdentity.draftStorageKey, []);
-      if (draftAssignment.assignedSessionId) {
+      if (draftAssignment.assignedSessionId)
         saveComposerDraft(currentIdentity.draftStorageKey, '');
-        saveReplyQuoteDraft(currentIdentity.draftStorageKey, []);
-      }
       for (const image of pastedImagesAtSubmit) discardPastedImage(image);
       forgetDraftAttachments(submissionIdentity.draftStorageKey);
       if (draftAssignment.assignedSessionId)
@@ -4633,8 +4526,12 @@ export function useComposerCore(
       setSlashMenu(null);
       composerTagsRef.current = [];
       setComposerTags([]);
-      replyQuotesRef.current = [];
-      setReplyQuotes([]);
+      clearReplyQuotes(
+        submissionIdentity.draftStorageKey,
+        draftAssignment.assignedSessionId
+          ? currentIdentity.draftStorageKey
+          : undefined,
+      );
       pastedImagesRef.current = [];
       pastedFilesRef.current = [];
       restoredInputAnnotationsRef.current = [];
@@ -5387,7 +5284,7 @@ export function useComposerCore(
             updateHasContent(
               text.trim().length > 0 ||
                 composerTagsRef.current.length > 0 ||
-                replyQuotesRef.current.length > 0 ||
+                quoteState.replyQuotesRef.current.length > 0 ||
                 pastedImagesRef.current.length > 0 ||
                 pastedFilesRef.current.length > 0,
             );
@@ -5482,7 +5379,7 @@ export function useComposerCore(
     updateHasContent(
       initialText.length > 0 ||
         composerTagsRef.current.length > 0 ||
-        replyQuotesRef.current.length > 0 ||
+        quoteState.replyQuotesRef.current.length > 0 ||
         pastedImagesRef.current.length > 0 ||
         pastedFilesRef.current.length > 0,
     );
@@ -5688,17 +5585,12 @@ export function useComposerCore(
     if (draftStorageChanged && !wasBrowsingHistory && !wasSearchingHistory) {
       if (transferDraftToTarget) {
         saveComposerDraft(previousDraftIdentity.storageKey, '');
-        saveReplyQuoteDraft(previousDraftIdentity.storageKey, []);
         forgetDraftAttachments(previousDraftIdentity.storageKey);
       } else {
         saveComposerDraft(
           previousDraftIdentity.storageKey,
           currentText,
           previousReferences,
-        );
-        saveReplyQuoteDraft(
-          previousDraftIdentity.storageKey,
-          replyQuotesRef.current,
         );
       }
     }
@@ -5735,13 +5627,16 @@ export function useComposerCore(
         currentText,
         adoptUnscopedInMemoryDraft ? referenceDraft(view) : undefined,
       );
-      saveReplyQuoteDraft(composerDraftStorageKey, replyQuotesRef.current);
     }
+    switchReplyQuotes(
+      previousDraftIdentity.storageKey,
+      composerDraftStorageKey,
+      !wasBrowsingHistory && !wasSearchingHistory,
+      transferDraftToTarget,
+      carryCurrentDraft,
+    );
 
     if (view && !carryCurrentDraft && composerDraftStorageKey) {
-      const nextQuotes = loadReplyQuoteDraft(composerDraftStorageKey);
-      replyQuotesRef.current = nextQuotes;
-      setReplyQuotesState(nextQuotes);
       restoreDraftAttachments(
         composerDraftStorageKey,
         storedReferenceDraft ?? { text: '', inlineTags: [], tags: [] },
@@ -5752,11 +5647,6 @@ export function useComposerCore(
           ? (storedReferenceDraft?.tags ?? [])
           : [];
       setComposerTags(nextTags);
-      if (!carryCurrentDraft) {
-        const nextQuotes = loadReplyQuoteDraft(composerDraftStorageKey);
-        replyQuotesRef.current = nextQuotes;
-        setReplyQuotesState(nextQuotes);
-      }
       if (view && !adoptUnscopedInMemoryDraft) {
         view.dispatch({
           changes: transferDraftToTarget
@@ -5805,6 +5695,7 @@ export function useComposerCore(
     setShellMode,
     setMobileText,
     setSlashMenu,
+    switchReplyQuotes,
     syncDraftAttachments,
     forgetDraftAttachments,
     restoreDraftAttachments,
@@ -6104,29 +5995,7 @@ export function useComposerCore(
     }
     viewRef.current?.focus();
   }, [isTouchComposer]);
-
-  const addReplyQuote = useCallback(
-    (quote: ReplyQuote) => {
-      if (disabledRef.current) return;
-      if (shellModeRef.current) setShellMode(false);
-      const current = replyQuotesRef.current;
-      if (current.some((existing) => isSameReplyQuote(existing, quote))) {
-        focus();
-        return;
-      }
-      if (current.length >= MAX_REPLY_QUOTES_PER_MESSAGE) {
-        emitImageIngestionNotice(
-          'warning',
-          t('replyQuote.limitReached', { max: MAX_REPLY_QUOTES_PER_MESSAGE }),
-        );
-        focus();
-        return;
-      }
-      setReplyQuotes([...current, quote]);
-      focus();
-    },
-    [emitImageIngestionNotice, focus, setReplyQuotes, setShellMode, t],
-  );
+  focusQuoteRef.current = focus;
 
   const insertText = useCallback(
     (text: string, options?: WebShellComposerTextOptions) => {
@@ -6681,8 +6550,7 @@ export function useComposerCore(
       if (clearTags) {
         composerTagsRef.current = [];
         setComposerTags([]);
-        replyQuotesRef.current = [];
-        setReplyQuotes([]);
+        clearReplyQuotes();
         if (persistFileReferencesRef.current) scheduleDraftSaveRef.current();
         if (!clearTextOpt) {
           removeInlineTags();
@@ -6690,6 +6558,7 @@ export function useComposerCore(
       }
     },
     [
+      clearReplyQuotes,
       closeAtMenu,
       forgetDraftAttachments,
       isTouchComposer,
@@ -6697,7 +6566,6 @@ export function useComposerCore(
       resetImageIngestion,
       setComposerTags,
       setMobileText,
-      setReplyQuotes,
       setSlashMenu,
     ],
   );
@@ -6800,7 +6668,7 @@ export function useComposerCore(
       pastedImagesRef.current.length > 0 ||
       pastedFilesRef.current.length > 0
     );
-  }, [isTouchComposer]);
+  }, [isTouchComposer, replyQuotesRef]);
 
   const hasAttachments = useCallback(() => {
     if (!historyBrowseActiveRef.current) restoreDeferredDraftReferences();
@@ -6814,7 +6682,7 @@ export function useComposerCore(
       pastedImagesRef.current.length > 0 ||
       pastedFilesRef.current.length > 0
     );
-  }, [restoreDeferredDraftReferences]);
+  }, [replyQuotesRef, restoreDeferredDraftReferences]);
 
   const submit = useCallback(
     (input?: WebShellComposerInput) => {
@@ -7513,7 +7381,7 @@ export function useComposerCore(
       setText,
       saveCurrentDraftToHistory,
       addTags,
-      addReplyQuote,
+      addReplyQuote: quoteState.addReplyQuote,
       removeTag: removeTopTag,
       insertText,
       retryLast,
@@ -7526,7 +7394,6 @@ export function useComposerCore(
       selectFollowupChip,
     };
   }, [
-    addReplyQuote,
     addTags,
     attachmentWorkPending,
     carryDraftToWorkspace,
@@ -7539,6 +7406,7 @@ export function useComposerCore(
     hasAttachments,
     hasInput,
     insertText,
+    quoteState.addReplyQuote,
     removeTopTag,
     restoreImages,
     restoreFiles,
@@ -7598,12 +7466,7 @@ export function useComposerCore(
     clearText,
     getText,
     hasInput,
-    hasAttachments:
-      hasInlineTags ||
-      composerTags.length > 0 ||
-      replyQuotes.length > 0 ||
-      pastedImages.length > 0 ||
-      pastedFiles.length > 0,
+    hasAttachments: hasInlineTags || hasAnyComposerAttachments,
     hasContent,
     canSubmit,
     submitBlocked,
@@ -7622,9 +7485,7 @@ export function useComposerCore(
     composerTags,
     removeTopTag,
     addTags,
-    replyQuotes,
-    addReplyQuote,
-    removeReplyQuote,
+    ...quoteState.publicApi,
     removeInlineTags,
     insertText,
     pressEditingKey,
