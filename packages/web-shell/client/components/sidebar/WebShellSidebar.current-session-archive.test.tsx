@@ -708,4 +708,62 @@ describe('WebShellSidebar current-session archive (issue #15480)', () => {
     ]);
     expect(onSessionsDeleted).not.toHaveBeenCalled();
   });
+
+  it('routes the enabled current Recent row Archive button through confirmation', async () => {
+    const recentCapabilities = {
+      qwenCodeVersion: '1.2.3',
+      features: [
+        'session_organization',
+        'session_archive',
+        'session_archive_idle_guard',
+        'workspace_qualified_rest_core',
+        'standalone_sessions_v1',
+      ],
+    };
+    connection.capabilities = recentCapabilities;
+    workspace.capabilities = recentCapabilities;
+    connection.sessionId = 'session-current';
+    const current = makeSession('session-current', {
+      displayName: 'Current recent',
+    });
+    active.sessions = [current];
+    active.data = active.sessions;
+    workspace.client.listWorkspaceSessionsPage.mockResolvedValue({
+      sessions: [current],
+    });
+    const onSessionsDeleted = vi.fn();
+
+    renderSidebar({ onSessionsDeleted });
+    await flushSidebar();
+
+    const recent = container.querySelector('[data-testid="recent-sessions"]');
+    expect(recent).not.toBeNull();
+    const archiveButton = recent!.querySelector<HTMLButtonElement>(
+      'button[aria-label="Archive"]',
+    );
+    expect(archiveButton).not.toBeNull();
+    expect(archiveButton!.disabled).toBe(false);
+
+    await act(async () => {
+      click(archiveButton!);
+      await flushSidebar();
+    });
+
+    expect(document.body.textContent).toContain(
+      'Archive "Current recent" and leave this conversation',
+    );
+    expect(active.archiveSession).not.toHaveBeenCalled();
+
+    await act(async () => {
+      click(confirmArchiveButton());
+      await flushSidebar();
+    });
+
+    expect(active.archiveSession).toHaveBeenCalledWith('session-current', {
+      requireIdle: true,
+    });
+    expect(onSessionsDeleted).toHaveBeenCalledWith(['session-current'], {
+      attachedSessionId: 'session-current',
+    });
+  });
 });

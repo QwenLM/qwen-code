@@ -3872,32 +3872,6 @@ describe('Recent sessions shared rows', () => {
     expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
       'API review',
     );
-    // Clicking the enabled current recent row's Archive button routes through
-    // the confirmation dialog before sending `{ requireIdle: true }` (#15480).
-    const currentArchiveButton = row.querySelector<HTMLButtonElement>(
-      '[aria-label="Archive"]',
-    )!;
-    expect(currentArchiveButton.disabled).toBe(false);
-    await act(async () => {
-      click(currentArchiveButton);
-      await flushSidebar();
-    });
-    expect(document.body.textContent).toContain(
-      'Archive "API review" and leave this conversation',
-    );
-    expect(active.archiveSession).not.toHaveBeenCalled();
-    const confirmButton = [
-      ...document.querySelectorAll<HTMLButtonElement>(
-        '[data-web-shell-dialog] button',
-      ),
-    ].find((button) => button.textContent?.trim() === 'Archive')!;
-    await act(async () => {
-      click(confirmButton);
-      await flushSidebar();
-    });
-    expect(active.archiveSession).toHaveBeenCalledWith('session-a', {
-      requireIdle: true,
-    });
   });
 
   it('disables archive for a background-only recent row but not for an idle one', async () => {
