@@ -35,8 +35,8 @@
 ### 1. 多进程优雅停机与 `execve` 原地重启
 
 - `packages/cli/src/serve/daemon-update-restart.ts`：
-  - 将 `--reset-local-storage` 与 `--no-reset-local-storage` 加入 `STRIP_BOOLEAN_FLAGS`，避免更新重启时误重放一次性存储复位参数。
-  - 将 `--managed-db-password` 加入 `STRIP_VALUE_FLAGS`，并新增 `managedLocalDbPassword?: string` 选项；传入时改由 `execve` 环境变量 `QWEN_MANAGED_LOCAL_DB_PASSWORD` 传递并移除 `QWEN_MANAGED_LOCAL_DB_PASSWORD_FILE`（维持 CLI 优先级且不在重启后的 `argv` 暴露明文密码）。
+  - 在重放参数过滤中剥离 `--reset-local-storage` 与 `--no-reset-local-storage`，避免更新重启时误重放一次性存储复位参数。
+  - 从重放 `argv` 中剥离 `--managed-db-password`，并新增 `managedLocalDbPassword?: string` 选项；传入时改由 `execve` 环境变量 `QWEN_MANAGED_LOCAL_DB_PASSWORD` 传递并移除 `QWEN_MANAGED_LOCAL_DB_PASSWORD_FILE`（维持 CLI 优先级且不在重启后的 `argv` 暴露明文密码）。
 - `packages/cli/src/serve/managed-local-serve.ts`：
   - 新增可选参数 `deps?: ManagedLocalServeDeps`（`updateRestartArgv`、`restartForUpdate`）；`packages/cli/src/commands/serve.ts` 传入 `{ updateRestartArgv: process.argv.slice(2) }`。
   - 为 `shutdown()` 增加 `{ finishProcess?: boolean }`（默认 `true`）。当 `finishProcess: false` 时，完成前门排空、通道停止、后台任务取消、Hosted Harness 与 Java 顺序关闭、信号监听移除、`<dataDir>/.lock` 释放以及脱敏数据库环境变量还原，**但不 resolve `handle.finished`**（防止 `commands/serve.ts` 抢在 `process.execve` 之前执行 `process.exit(0)`）。

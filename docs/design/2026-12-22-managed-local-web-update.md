@@ -35,8 +35,8 @@ Operators running Local Managed Agent (foreground `qwen serve --managed` or back
 ### 1. Multi-process graceful shutdown and `execve` restart
 
 - `packages/cli/src/serve/daemon-update-restart.ts`:
-  - Extends `STRIP_BOOLEAN_FLAGS` with `--reset-local-storage` and `--no-reset-local-storage` so one-shot storage reset flags are never replayed on an update restart.
-  - Extends `STRIP_VALUE_FLAGS` with `--managed-db-password` and accepts `managedLocalDbPassword?: string`. When set, injects `QWEN_MANAGED_LOCAL_DB_PASSWORD` into the `execve` environment and removes `QWEN_MANAGED_LOCAL_DB_PASSWORD_FILE` (preserving CLI precedence over env without leaving the password in `argv`).
+  - Inlines argv filtering to strip `--reset-local-storage` and `--no-reset-local-storage` so one-shot storage reset flags are never replayed on an update restart.
+  - Strips `--managed-db-password` from the replayed argv and accepts `managedLocalDbPassword?: string`. When set, injects `QWEN_MANAGED_LOCAL_DB_PASSWORD` into the `execve` environment and removes `QWEN_MANAGED_LOCAL_DB_PASSWORD_FILE` (preserving CLI precedence over env without leaving the password in `argv`).
 - `packages/cli/src/serve/managed-local-serve.ts`:
   - Accepts optional `deps?: ManagedLocalServeDeps` (`updateRestartArgv`, `restartForUpdate`); `packages/cli/src/commands/serve.ts` passes `{ updateRestartArgv: process.argv.slice(2) }`.
   - Adds `{ finishProcess?: boolean }` (default `true`) to `shutdown()`. When `finishProcess: false`, `shutdown()` drains the front door, stops managed channels, cancels background tasks, stops Hosted Harness and Java in order, removes signal handlers, releases `<dataDir>/.lock`, and restores scrubbed database env vars **without** resolving `handle.finished` (preventing `commands/serve.ts` from racing `process.exit(0)` ahead of `process.execve`).
