@@ -15,6 +15,7 @@ import {
   getSessionTranscriptPersistedIndexCachePathForTest,
   resetSessionTranscriptIndexCacheForTest,
   SessionTranscriptReader,
+  setSessionTranscriptAvailableHeapBudgetForTest,
   setSessionTranscriptIndexBuildModeHookForTest,
   setSessionTranscriptMaxIndexEstimateBytesForTest,
   setSessionTranscriptPersistedIndexCacheMinBytesForTest,
@@ -480,6 +481,23 @@ describe.skipIf(!resolveSessionScanner() || isRustTranscriptSelectDisabled())(
           mode: 'incremental',
         }),
       ]);
+    });
+
+    it('caches repeated pages again after transient heap pressure clears', async () => {
+      const sid = '21840000-0000-4000-8000-000000000009';
+      await writeTranscript(sid, makeTranscriptLines(sid, 30));
+      await reader.readPage(sid, { limit: 6 });
+
+      setSessionTranscriptAvailableHeapBudgetForTest(1024);
+      await expect(reader.readPage(sid, { limit: 6 })).rejects.toMatchObject({
+        dimension: 'index',
+        retryable: true,
+      });
+
+      setSessionTranscriptAvailableHeapBudgetForTest(undefined);
+      await reader.readPage(sid, { limit: 6 });
+      await reader.readPage(sid, { limit: 6 });
+      expect(getSessionTranscriptIndexCacheStatsForTest().entries).toBe(1);
     });
 
     it('keeps serving repeated cold page reads when the index build exceeds its hard budget', async () => {

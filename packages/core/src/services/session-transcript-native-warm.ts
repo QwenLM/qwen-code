@@ -114,6 +114,7 @@ export function noteColdNativeIndexRefusal(
   if (!isIndexBudgetRefusal(error)) return;
   const key = makeFileKey(filePath, fileIdentity);
   coldNativeSelectSeen.delete(key);
+  if (error.retryable) return;
   coldNativeIndexRefused.add(key);
   while (coldNativeIndexRefused.size > COLD_NATIVE_INDEX_REFUSED_MAX_ENTRIES) {
     const oldest = coldNativeIndexRefused.values().next().value;

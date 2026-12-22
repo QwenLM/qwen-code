@@ -46,7 +46,9 @@ export class SessionTranscriptTooLargeError extends Error {
   }
 }
 
-export function isIndexBudgetRefusal(error: unknown): boolean {
+export function isIndexBudgetRefusal(
+  error: unknown,
+): error is SessionTranscriptTooLargeError {
   return (
     error instanceof SessionTranscriptTooLargeError &&
     error.dimension === 'index'
