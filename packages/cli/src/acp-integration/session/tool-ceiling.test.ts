@@ -1,4 +1,8 @@
+import { randomUUID } from 'node:crypto';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { USER_CANCEL_ABORT_REASON } from '@qwen-code/acp-bridge/bridgeTypes';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import { runRestrictedTurn } from './tool-ceiling.js';
 import {
   agentMessageChunks,
   createEmptyStream,
@@ -130,6 +134,52 @@ describe('native ACP per-prompt tool ceiling', () => {
     expect(mockChat.sendMessageStream).toHaveBeenCalledOnce();
   });
 
+  it('settles cancellation when the aborted request rejects', async () => {
+    const controller = new AbortController();
+    generateContent.mockImplementationOnce(
+      (_contents: unknown, _config: unknown, signal: AbortSignal) =>
+        new Promise((_resolve, reject) => {
+          signal.addEventListener(
+            'abort',
+            () => reject(new Error('Request was aborted.')),
+            { once: true },
+          );
+        }),
+    );
+    const pending = session.prompt(restricted, undefined, controller.signal);
+    await vi.waitFor(() => expect(generateContent).toHaveBeenCalled());
+    controller.abort(USER_CANCEL_ABORT_REASON);
+    await expect(pending).resolves.toMatchObject({ stopReason: 'cancelled' });
+    expect(mockChat.addHistory).not.toHaveBeenCalled();
+    expect(recordAssistantTurn).not.toHaveBeenCalled();
+    await session.prompt(plain);
+    expect(mockChat.sendMessageStream).toHaveBeenCalledOnce();
+  });
+
+  it('settles a superseded request as cancelled when the abort rejects', async () => {
+    class APIUserAbortError extends Error {}
+    generateContent.mockImplementationOnce(
+      (_contents: unknown, _config: unknown, signal: AbortSignal) =>
+        new Promise((_resolve, reject) => {
+          signal.addEventListener(
+            'abort',
+            () => reject(new APIUserAbortError('Request was aborted.')),
+            { once: true },
+          );
+        }),
+    );
+    const superseded = session.prompt(restricted);
+    await vi.waitFor(() => expect(generateContent).toHaveBeenCalled());
+    const successor = session.prompt(plain);
+    await expect(superseded).resolves.toMatchObject({
+      stopReason: 'cancelled',
+    });
+    await expect(successor).resolves.toMatchObject({ stopReason: 'end_turn' });
+    expect(mockChat.addHistory).not.toHaveBeenCalled();
+    expect(recordAssistantTurn).not.toHaveBeenCalled();
+    expect(mockChat.sendMessageStream).toHaveBeenCalledOnce();
+  });
+
   it.each([undefined, null, true, 'allow', {}, []])(
     'rejects malformed ceiling %j',
     async (value) => {
@@ -160,5 +210,118 @@ describe('native ACP per-prompt tool ceiling', () => {
     });
     expect(mockChat.sendMessageStream).not.toHaveBeenCalled();
     expect(generateContent).not.toHaveBeenCalled();
+  });
+});
+
+describe('private restricted-turn handler', () => {
+  const SID = '11111111-1111-4111-8111-111111111111';
+  const cwd = '/tmp/workspace';
+  const config = (overrides: Record<string, unknown> = {}) =>
+    ({
+      getSessionId: () => SID,
+      getTargetDir: () => cwd,
+      getChatRecordingService: () => undefined,
+      ...overrides,
+    }) as never;
+  const params = () => ({
+    sessionId: SID,
+    promptId: randomUUID(),
+    cwd,
+    runtimeBaseDir: Storage.getRuntimeBaseDir(),
+    text: 'hello',
+  });
+
+  it('rejects untrusted, stale, busy or malformed requests before prompt', async () => {
+    const prompt = vi.fn();
+    const base = params();
+    for (const [request, cfg, canStart] of [
+      [base, undefined, () => true],
+      [base, config({ getSessionId: () => 'other' }), () => true],
+      [{ ...base, cwd: '/other' }, config(), () => true],
+      [{ ...base, runtimeBaseDir: '/other' }, config(), () => true],
+      [base, config(), () => false],
+      [{ ...base, promptId: 'not-a-uuid' }, config(), () => true],
+      [{ ...base, text: 1 }, config(), () => true],
+      [{ ...base, extra: true }, config(), () => true],
+    ] as const) {
+      await expect(
+        runRestrictedTurn(request, cfg, canStart, prompt),
+      ).rejects.toMatchObject({ code: -32602 });
+    }
+    expect(prompt).not.toHaveBeenCalled();
+  });
+
+  it('returns completed only after a generated, flushed native turn', async () => {
+    const flush = vi.fn().mockResolvedValue(undefined);
+    const prompt = vi.fn(async (request, capture) => {
+      expect(request._meta).toEqual({ 'qwen.toolCeiling': 'deny-all-tools' });
+      expect(request.prompt).toEqual([{ type: 'text', text: 'hello' }]);
+      capture.generated = true;
+      capture.turnId = 'native-turn';
+      return { stopReason: 'end_turn' as const };
+    });
+    const request = params();
+    await expect(
+      runRestrictedTurn(
+        request,
+        config({ getChatRecordingService: () => ({ flush }) }),
+        () => true,
+        prompt,
+      ),
+    ).resolves.toEqual({
+      sessionId: SID,
+      promptId: request.promptId,
+      turnId: 'native-turn',
+      terminal: 'completed',
+    });
+    expect(flush).toHaveBeenCalledOnce();
+  });
+
+  it('returns error for thrown, incomplete or unflushed turns', async () => {
+    const request = params();
+    const incomplete = vi.fn(async (_req, capture) => {
+      capture.generated = true;
+      return { stopReason: 'end_turn' as const };
+    });
+    await expect(
+      runRestrictedTurn(
+        request,
+        config({ getChatRecordingService: () => ({ flush: vi.fn() }) }),
+        () => true,
+        incomplete,
+      ),
+    ).resolves.toMatchObject({ terminal: 'error', turnId: undefined });
+    const throws = vi.fn().mockRejectedValue(new Error('boom'));
+    await expect(
+      runRestrictedTurn(request, config(), () => true, throws),
+    ).resolves.toMatchObject({ terminal: 'error' });
+    const flush = vi.fn().mockRejectedValue(new Error('flush'));
+    const generated = vi.fn(async (_req, capture) => {
+      capture.generated = true;
+      capture.turnId = 'native-turn';
+      return { stopReason: 'end_turn' as const };
+    });
+    await expect(
+      runRestrictedTurn(
+        request,
+        config({ getChatRecordingService: () => ({ flush }) }),
+        () => true,
+        generated,
+      ),
+    ).resolves.toMatchObject({ terminal: 'error' });
+  });
+
+  it('returns cancelled without flushing when the native prompt is cancelled', async () => {
+    const flush = vi.fn();
+    const prompt = vi.fn(async () => ({ stopReason: 'cancelled' as const }));
+    await expect(
+      runRestrictedTurn(
+        params(),
+        config({ getChatRecordingService: () => ({ flush }) }),
+        () => true,
+        prompt,
+      ),
+    ).resolves.toMatchObject({ terminal: 'cancelled' });
+    expect(flush).not.toHaveBeenCalled();
   });
 });
