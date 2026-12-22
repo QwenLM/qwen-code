@@ -112,6 +112,9 @@ test('dismiss one suggestion or the entire group without sending @smoke', async 
   await chips.last().hover();
   await expect(all).toHaveCSS('opacity', '1');
   await expect(dismiss.last()).toHaveCSS('opacity', '1');
+  const groupBox = (await all.boundingBox())!;
+  const itemBox = (await dismiss.last().boundingBox())!;
+  expect(groupBox.x).toBeGreaterThan(itemBox.x + itemBox.width / 2);
   await expect(dismiss.first()).toHaveCSS('opacity', '0');
   await dismiss.last().click();
   await expect(chips).toHaveText(['Review changes']);

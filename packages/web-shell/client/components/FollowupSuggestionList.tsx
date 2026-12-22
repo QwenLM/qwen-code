@@ -238,7 +238,8 @@ export function FollowupSuggestionList({
           key={key}
           className={cn(
             'group/option flex min-w-0 items-center',
-            onDismiss && 'rounded-lg hover:bg-muted focus-within:bg-muted',
+            onDismiss &&
+              'rounded-lg hover:bg-muted focus-within:bg-muted pointer-fine:me-4 pointer-fine:pe-1.5',
           )}
         >
           <FollowupButton
