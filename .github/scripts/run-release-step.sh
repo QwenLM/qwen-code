@@ -957,6 +957,17 @@ case "${step}" in
       echo "::error::Found existing draft GitHub Release(s) for ${RELEASE_TAG} not owned by this release run (${RELEASE_BRANCH} @ ${RELEASE_SHA}); preserving them instead of deleting. Confirm or remove manually before retrying: ${unowned_summary}"
       exit 1
     fi
+    if [[ -n "${RELEASE_VERSION:-}" && "${HAS_MANAGED_RUNTIME:-false}" != "true" ]]; then
+      current_runtime_jar="qwen-managed-agent-server-${RELEASE_VERSION}.jar"
+      protected_drafts="$(
+        jq -c --arg jar "${current_runtime_jar}" --arg sha "${current_runtime_jar}.sha256" \
+          '[.[] | select((.assets // []) | any(.name == $jar or .name == $sha))]' <<< "${existing_drafts}"
+      )"
+      if [[ "$(jq -r 'length' <<< "${protected_drafts}")" != "0" ]]; then
+        echo "::error::Existing workflow-owned draft for ${RELEASE_TAG} already carries ${current_runtime_jar} or its checksum, while this run uses a reused runtime (HAS_MANAGED_RUNTIME=${HAS_MANAGED_RUNTIME:-false}); preserving the draft instead of deleting. Retry with force_rebuild_managed_runtime=true to publish a fresh runtime."
+        exit 1
+      fi
+    fi
     stale_draft_ids="$(jq -r '.[].id' <<< "${existing_drafts}")"
     while IFS= read -r stale_id; do
       [[ -n "${stale_id}" ]] || continue
@@ -992,6 +1003,26 @@ case "${step}" in
       --repo "${GITHUB_REPOSITORY}" \
       --server-url "${GITHUB_SERVER_URL}"
     printf '\n%s\n' "${ownership_marker}" >> "${notes_file}"
+    runtime_pin_marker=""
+    if [[ "${HAS_MANAGED_RUNTIME:-false}" == "true" && -f packages/cli/src/serve/managed-runtime-manifest.json ]]; then
+      input_key="${MANAGED_RUNTIME_INPUT_KEY:-}"
+      if [[ ! "${input_key}" =~ ^[a-f0-9]{64}$ ]]; then
+        echo "::error::MANAGED_RUNTIME_INPUT_KEY is required (64 lowercase hex characters) when pinning a Managed runtime manifest."
+        exit 1
+      fi
+      runtime_sha_file="${MANAGED_RUNTIME_DIR:?}/qwen-managed-agent-server-${RELEASE_VERSION:?}.jar.sha256"
+      if [[ ! -s "${runtime_sha_file}" ]]; then
+        echo "::error::Missing Managed runtime checksum file for pin marker: ${runtime_sha_file}"
+        exit 1
+      fi
+      runtime_jar_sha256="$(awk '{print $1}' "${runtime_sha_file}")"
+      if [[ ! "${runtime_jar_sha256}" =~ ^[a-f0-9]{64}$ ]]; then
+        echo "::error::Invalid Managed runtime checksum file for pin marker: ${runtime_sha_file}"
+        exit 1
+      fi
+      runtime_pin_marker="<!-- qwen-managed-runtime-pin: version=${RELEASE_VERSION} input-key=${input_key} jar-sha256=${runtime_jar_sha256} -->"
+      printf '%s\n' "${runtime_pin_marker}" >> "${notes_file}"
+    fi
 
     collect_release_assets \
       "${HAS_MANAGED_RUNTIME:-false}" \
@@ -1027,6 +1058,13 @@ case "${step}" in
       '.target_commitish == $branch and ((.body // "") | contains($marker))' \
       <<< "${staged_draft}" >/dev/null; then
       echo "::error::Staged draft release ${draft_release_id} for ${RELEASE_TAG} failed target/ownership verification."
+      exit 1
+    fi
+    if [[ -n "${runtime_pin_marker}" ]] && ! jq -e \
+      --arg marker "${runtime_pin_marker}" \
+      '((.body // "") | contains($marker))' \
+      <<< "${staged_draft}" >/dev/null; then
+      echo "::error::Staged draft release ${draft_release_id} for ${RELEASE_TAG} is missing the Managed runtime pin marker."
       exit 1
     fi
 
@@ -1083,6 +1121,19 @@ case "${step}" in
       echo "::error::Release ${DRAFT_RELEASE_ID} is not a matching workflow-owned draft for ${RELEASE_TAG} (${RELEASE_BRANCH} @ ${RELEASE_SHA}); refusing to publish."
       exit 1
     fi
+    if [[ "${HAS_MANAGED_RUNTIME:-false}" == "true" && -f packages/cli/src/serve/managed-runtime-manifest.json ]]; then
+      input_key="${MANAGED_RUNTIME_INPUT_KEY:-}"
+      runtime_sha256="${MANAGED_RUNTIME_SHA256:-}"
+      if [[ ! "${input_key}" =~ ^[a-f0-9]{64}$ || ! "${runtime_sha256}" =~ ^[a-f0-9]{64}$ ]]; then
+        echo "::error::MANAGED_RUNTIME_INPUT_KEY and MANAGED_RUNTIME_SHA256 are required to verify the Managed runtime pin marker before publishing."
+        exit 1
+      fi
+      runtime_marker="<!-- qwen-managed-runtime-pin: version=${RELEASE_VERSION} input-key=${input_key} jar-sha256=${runtime_sha256} -->"
+      if ! jq -e --arg marker "${runtime_marker}" '((.body // "") | contains($marker))' <<< "${draft_json}" >/dev/null; then
+        echo "::error::Draft release ${DRAFT_RELEASE_ID} is missing the Managed runtime pin marker matching ${RELEASE_VERSION} / ${runtime_sha256}; refusing to publish."
+        exit 1
+      fi
+    fi
 
     collect_release_assets \
       "${HAS_MANAGED_RUNTIME:-false}" \
@@ -1109,29 +1160,45 @@ case "${step}" in
 
   verify-managed-runtime-channels)
     scripts_dir="$(dirname "$0")/../../scripts"
+    gh_scripts_dir="$(dirname "$0")"
     bucket="${ALIYUN_OSS_BUCKET:-qwen-code-assets}"
     oss_public_base="https://${bucket}.oss-cn-hangzhou.aliyuncs.com"
     github_public_base="${GITHUB_SERVER_URL:-https://github.com}/${GITHUB_REPOSITORY}/releases/download"
     wait_seconds="${VERIFY_WAIT_SECONDS:-180}"
-    runtime_base="qwen-managed-agent-server-${RELEASE_VERSION}.jar"
 
-    for asset in "${runtime_base}" "${runtime_base}.sha256"; do
-      local_file="${MANAGED_RUNTIME_DIR:?}/${asset}"
-      if [[ ! -f "${local_file}" ]]; then
-        echo "::error::Local Managed runtime asset missing for channel verification: ${local_file}"
-        exit 1
-      fi
-      node "${scripts_dir}/managed-runtime-release.js" \
-        --check-url "${github_public_base}/${RELEASE_TAG}/${asset}" \
-        --file "${local_file}" \
+    if [[ -n "${REUSE_RUNTIME_VERSION:-}" ]]; then
+      node "${gh_scripts_dir}/managed-runtime-manifest.mjs" \
+        verify-reused-channels \
+        --runtime-version "${REUSE_RUNTIME_VERSION}" \
+        --server-sha256 "${REUSE_RUNTIME_SHA256:?}" \
+        --expected-size "${REUSE_RUNTIME_SIZE:?}" \
+        --repo "${GITHUB_REPOSITORY:?}" \
+        --oss-bucket "${bucket}" \
+        --verify-oss "${VERIFY_OSS_CHANNEL:-false}" \
+        --github-server-url "${GITHUB_SERVER_URL:-https://github.com}" \
+        --stream-jar "${STREAM_JAR:-true}" \
         --wait-seconds "${wait_seconds}"
-      if [[ "${VERIFY_OSS_CHANNEL:-false}" == "true" ]]; then
+    else
+      runtime_base="qwen-managed-agent-server-${RELEASE_VERSION}.jar"
+
+      for asset in "${runtime_base}" "${runtime_base}.sha256"; do
+        local_file="${MANAGED_RUNTIME_DIR:?}/${asset}"
+        if [[ ! -f "${local_file}" ]]; then
+          echo "::error::Local Managed runtime asset missing for channel verification: ${local_file}"
+          exit 1
+        fi
         node "${scripts_dir}/managed-runtime-release.js" \
-          --check-url "${oss_public_base}/releases/qwen-code/${RELEASE_TAG}/${asset}" \
+          --check-url "${github_public_base}/${RELEASE_TAG}/${asset}" \
           --file "${local_file}" \
           --wait-seconds "${wait_seconds}"
-      fi
-    done
+        if [[ "${VERIFY_OSS_CHANNEL:-false}" == "true" ]]; then
+          node "${scripts_dir}/managed-runtime-release.js" \
+            --check-url "${oss_public_base}/releases/qwen-code/${RELEASE_TAG}/${asset}" \
+            --file "${local_file}" \
+            --wait-seconds "${wait_seconds}"
+        fi
+      done
+    fi
     ;;
 
   dispatch-update)
@@ -1507,10 +1574,15 @@ BODY
     ;;
 
   build-managed-runtime)
+    gh_scripts_dir="$(dirname "$0")"
     if [[ ! -f packages/managed-agent-server/pom.xml ]]; then
       echo "::notice::packages/managed-agent-server/pom.xml is absent on this ref; skipping Managed runtime build."
       echo "has_runtime=false" >> "${GITHUB_OUTPUT:?}"
       exit 0
+    fi
+    if [[ -f packages/cli/src/serve/managed-runtime-manifest.json ]]; then
+      node "${gh_scripts_dir}/managed-runtime-manifest.mjs" assert-unpinned \
+        --manifest packages/cli/src/serve/managed-runtime-manifest.json
     fi
 
     scripts_dir="$(dirname "$0")/../../scripts"
@@ -1605,11 +1677,32 @@ BODY
       exit 1
     fi
 
+    asset_size="$(wc -c < "${staged_jar}" | tr -d '[:space:]')"
+    if [[ ! "${asset_size}" =~ ^[1-9][0-9]*$ ]]; then
+      echo "::error::Could not determine staged Managed runtime JAR size."
+      exit 1
+    fi
+    if (( asset_size > 268435456 )); then
+      echo "::error::Staged Managed runtime JAR (${asset_size} bytes) exceeds the CLI download limit of 268435456 bytes (256 MiB)."
+      exit 1
+    fi
+
     {
       echo "has_runtime=true"
       echo "asset_name=${asset_name}"
       echo "asset_sha256=${asset_sha256}"
+      echo "asset_size=${asset_size}"
     } >> "${GITHUB_OUTPUT:?}"
+    if [[ -f packages/cli/src/serve/managed-runtime-manifest.json ]]; then
+      workflow_root="$(cd "${gh_scripts_dir}/../.." && pwd)"
+      node "${gh_scripts_dir}/managed-runtime-manifest.mjs" compute-input-key \
+        --root "${PWD}" \
+        --ref HEAD \
+        --workflow-root "${workflow_root}" \
+        --github-output "${GITHUB_OUTPUT:?}"
+    else
+      echo "managed_runtime_input_key=" >> "${GITHUB_OUTPUT:?}"
+    fi
     ;;
 
   verify-managed-runtime-artifact)
@@ -1624,6 +1717,11 @@ BODY
     fi
     if [[ ! -s "${jar_path}" || ! -s "${sha_path}" ]]; then
       echo "::error::Downloaded Managed runtime artifact missing in ${MANAGED_RUNTIME_DIR}."
+      exit 1
+    fi
+    actual_size="$(wc -c < "${jar_path}" | tr -d '[:space:]')"
+    if (( actual_size > 268435456 )); then
+      echo "::error::Downloaded Managed runtime JAR (${actual_size} bytes) exceeds the CLI download limit of 268435456 bytes (256 MiB)."
       exit 1
     fi
     actual_sha="$(compute_sha256_file "${jar_path}")"
@@ -1694,6 +1792,62 @@ BODY
         --file "${MANAGED_RUNTIME_DIR}/${asset}" \
         --wait-seconds "${wait_seconds}"
     done
+    ;;
+
+  resolve-managed-runtime-reuse)
+    gh_scripts_dir="$(dirname "$0")"
+    workflow_root="$(cd "${gh_scripts_dir}/../.." && pwd)"
+    node "${gh_scripts_dir}/managed-runtime-manifest.mjs" \
+      resolve-reuse \
+      --root "${PWD}" \
+      --ref "${RELEASE_SHA:?}" \
+      --workflow-root "${workflow_root}" \
+      --npm-tag "${NPM_TAG:?}" \
+      --release-tag "${RELEASE_TAG:?}" \
+      --release-version "${RELEASE_VERSION:?}" \
+      --repo "${GITHUB_REPOSITORY:?}" \
+      --oss-bucket "${ALIYUN_OSS_BUCKET:-qwen-code-assets}" \
+      --verify-oss "${VERIFY_OSS_CHANNEL:-true}" \
+      --github-server-url "${GITHUB_SERVER_URL:-https://github.com}" \
+      --github-api-url "${GITHUB_API_URL:-https://api.github.com}" \
+      --force-rebuild "${FORCE_REBUILD_MANAGED_RUNTIME:-false}" \
+      --github-output "${GITHUB_OUTPUT:?}"
+    ;;
+
+  pin-managed-runtime-manifest)
+    gh_scripts_dir="$(dirname "$0")"
+    manifest_path="${MANAGED_RUNTIME_MANIFEST_PATH:-packages/cli/src/serve/managed-runtime-manifest.json}"
+    if [[ -n "${REUSE_RUNTIME_VERSION:-}" ]]; then
+      node "${gh_scripts_dir}/managed-runtime-manifest.mjs" \
+        pin-manifest \
+        --manifest "${manifest_path}" \
+        --runtime-version "${RUNTIME_VERSION:?}" \
+        --server-sha256 "${RUNTIME_SHA256:?}" \
+        --asset-size "${RUNTIME_SIZE:?}" \
+        --reuse-runtime-version "${REUSE_RUNTIME_VERSION}" \
+        --release-tag "${RELEASE_TAG:?}" \
+        --release-version "${RELEASE_VERSION:?}" \
+        --repo "${GITHUB_REPOSITORY:?}" \
+        --github-api-url "${GITHUB_API_URL:-https://api.github.com}"
+    else
+      node "${gh_scripts_dir}/managed-runtime-manifest.mjs" \
+        pin-manifest \
+        --manifest "${manifest_path}" \
+        --runtime-version "${RUNTIME_VERSION:?}" \
+        --server-sha256 "${RUNTIME_SHA256:?}" \
+        --asset-size "${RUNTIME_SIZE:?}"
+    fi
+    ;;
+
+  verify-pinned-managed-runtime-manifest)
+    gh_scripts_dir="$(dirname "$0")"
+    node "${gh_scripts_dir}/managed-runtime-manifest.mjs" \
+      verify-pinned-bundle \
+      --source-manifest "${MANAGED_RUNTIME_MANIFEST_PATH:-packages/cli/src/serve/managed-runtime-manifest.json}" \
+      --dist-manifest "${MANAGED_RUNTIME_DIST_MANIFEST_PATH:-packages/cli/dist/src/serve/managed-runtime-manifest.json}" \
+      --dist-dir "${MANAGED_RUNTIME_DIST_DIR:-dist}" \
+      --runtime-version "${RUNTIME_VERSION:?}" \
+      --server-sha256 "${RUNTIME_SHA256:?}"
     ;;
 
   *)

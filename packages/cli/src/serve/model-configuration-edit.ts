@@ -9,6 +9,7 @@ import {
   resolveProviderProtocol,
   tryResolveModelProtocol,
 } from '@qwen-code/qwen-code-core/models/modelRegistry.js';
+import { isVideoModelConfiguration } from '@qwen-code/qwen-code-core/models/video-generation-capability.js';
 import type { ProviderModelConfig } from '@qwen-code/qwen-code-core';
 import type { ModelWireApi } from '@qwen-code/qwen-code-core/models/types.js';
 import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
@@ -31,6 +32,7 @@ export type EditableModelPurpose =
   | 'fast'
   | 'vision'
   | 'image'
+  | 'video'
   | 'voice';
 
 export interface ModelConfigurationPatch {
@@ -39,6 +41,7 @@ export interface ModelConfigurationPatch {
   envKey?: string | null;
   wireApi?: ModelWireApi | null;
   purpose?: EditableModelPurpose;
+  videoProtocol?: ProviderModelConfig['videoProtocol'];
   contextWindowSize?: number | null;
 }
 
@@ -80,6 +83,7 @@ const EDITABLE_PURPOSES = new Set<string>([
   'fast',
   'vision',
   'image',
+  'video',
   'voice',
 ]);
 
@@ -199,10 +203,13 @@ export function parseModelConfigurationPatch(
       const trimmed = value.trim();
       if (trimmed.length === 0) {
         patch.envKey = null;
-      } else if (
-        trimmed.length > MAX_ENV_KEY_LENGTH ||
-        !ENV_KEY_PATTERN.test(trimmed)
-      ) {
+      } else if (trimmed.length > MAX_ENV_KEY_LENGTH) {
+        return {
+          ok: false,
+          code: 'invalid_env_key',
+          error: `Environment variable names cannot exceed ${MAX_ENV_KEY_LENGTH} characters.`,
+        };
+      } else if (!ENV_KEY_PATTERN.test(trimmed)) {
         return {
           ok: false,
           code: 'invalid_env_key',
@@ -240,6 +247,17 @@ export function parseModelConfigurationPatch(
     }
   }
 
+  if (body['videoProtocol'] !== undefined) {
+    const protocol = body['videoProtocol'];
+    if (protocol !== 'dashscope-video' && protocol !== 'openai-videos')
+      return {
+        ok: false,
+        code: 'invalid_video_protocol',
+        error: 'Invalid video protocol',
+      };
+    fieldCount++;
+    patch.videoProtocol = protocol;
+  }
   if (body['purpose'] !== undefined) {
     fieldCount += 1;
     const value = body['purpose'];
@@ -249,7 +267,7 @@ export function parseModelConfigurationPatch(
       return {
         ok: false,
         code: 'invalid_model_purpose',
-        error: '`purpose` must be chat, fast, vision, image, or voice',
+        error: '`purpose` must be chat, fast, vision, image, video, or voice',
       };
     }
   }
@@ -318,6 +336,8 @@ function applyPatchToModel(
     delete updated.fastOnly;
     delete updated.visionOnly;
     delete updated.imageOnly;
+    delete updated.videoOnly;
+    if (patch.purpose !== 'video') delete updated.videoProtocol;
     delete updated.voiceOnly;
     delete updated.realtimeOnly;
 
@@ -328,7 +348,9 @@ function applyPatchToModel(
       if (wasImageOnly && !hadSupportsImageGeneration) {
         delete updated.supportsImageGeneration;
       }
-      if (patch.purpose === 'fast') {
+      if (patch.purpose === 'video') {
+        updated.videoOnly = true;
+      } else if (patch.purpose === 'fast') {
         updated.fastOnly = true;
       } else if (patch.purpose === 'vision') {
         updated.visionOnly = true;
@@ -338,6 +360,8 @@ function applyPatchToModel(
     }
   }
 
+  if (patch.videoProtocol !== undefined)
+    updated.videoProtocol = patch.videoProtocol;
   if (patch.contextWindowSize !== undefined) {
     const generationConfig = { ...updated.generationConfig };
     if (patch.contextWindowSize === null) {
@@ -450,6 +474,19 @@ export function planModelConfigurationPatch(
   }
 
   if (
+    updatedResolved.videoOnly
+      ? !isVideoModelConfiguration(updatedResolved, nextAuthType)
+      : patch.videoProtocol !== undefined
+  )
+    return {
+      ok: false,
+      status: 400,
+      code: 'invalid_video_model',
+      error:
+        'Video generation requires a video protocol, HTTPS base URL and credential environment variable.',
+    };
+
+  if (
     updatedResolved.voiceOnly === true &&
     nextAuthType === AuthType.USE_OPENAI_RESPONSES
   ) {
@@ -525,6 +562,31 @@ export function planModelConfigurationPatch(
     for (const prefScope of scopes) {
       const prefFile = loaded.forScope(prefScope);
       if (prefScope === SettingScope.Workspace && !loaded.isTrusted) continue;
+      if (
+        !(
+          scope === SettingScope.Workspace && prefScope === SettingScope.User
+        ) &&
+        patch.purpose === undefined
+      ) {
+        const oldSelector = `${oldAuthType}:${match.model.id}\0${oldBaseUrl ?? ''}`;
+        for (const key of [
+          'videoModel',
+          'imageModel',
+          'voiceModel',
+          'advisorModel',
+          'visionModel',
+          'fastModel',
+          'compactionModel',
+        ] as const) {
+          if (prefFile.originalSettings[key] === oldSelector) {
+            writes.push({
+              scope: prefScope,
+              key,
+              value: `${nextAuthType}:${match.model.id}\0${newBaseUrl ?? ''}`,
+            });
+          }
+        }
+      }
       const rawPrefs = prefFile.originalSettings.model?.preferences;
       if (!rawPrefs || typeof rawPrefs !== 'object') continue;
       const sourceKey = Object.hasOwn(rawPrefs, oldResolvedKey)

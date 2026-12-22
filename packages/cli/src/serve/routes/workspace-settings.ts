@@ -144,6 +144,7 @@ const WEB_SHELL_SETTINGS = new Set([
   'serve.maxSessions',
   'voiceModel',
   'imageModel',
+  'videoModel',
   'advisorModel',
   'compactionModel',
   'visionBridgeTimeoutMs',
@@ -223,6 +224,7 @@ const SECURITY_SENSITIVE_SETTINGS = new Set(['tools.approvalMode']);
 
 const LIVE_RELOAD_AUX_MODEL_KEYS = new Set([
   'imageModel',
+  'videoModel',
   'fastModel',
   'compactionModel',
 ]);

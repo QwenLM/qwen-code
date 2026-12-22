@@ -401,6 +401,7 @@ describe('local Managed model catalog', () => {
       modelProviders: {
         [AuthType.QWEN_SUBSCRIPTION]: [
           { id: 'sub-chat', name: 'Sub Chat' },
+          { id: 'qwen4-max', name: 'Qwen4 Max' },
           {
             id: 'sub-image',
             name: 'Sub Image',
@@ -422,10 +423,11 @@ describe('local Managed model catalog', () => {
     subscriptionSessionState.signedIn = true;
     const result = loadManagedLocalModels();
     expect(result.models).toEqual([
+      { modelId: 'sub-chat', label: 'Sub Chat' },
       {
-        modelId: 'sub-chat',
-        label: 'Sub Chat',
-        reasoningEfforts: ['low', 'medium', 'xhigh'],
+        modelId: 'qwen4-max',
+        label: 'Qwen4 Max',
+        reasoningEfforts: ['low', 'high', 'xhigh'],
       },
     ]);
     expect(result.defaultModelId).toBe('sub-chat');
