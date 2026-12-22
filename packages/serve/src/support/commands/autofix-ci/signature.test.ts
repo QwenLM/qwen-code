@@ -282,6 +282,10 @@ describe('autofix-ci signature & guardrails', () => {
       ],
       ['--- a/src/lib.rs\n+++ b/src/lib.rs\n+#[ignore]', ['rust_ignore']],
       ['--- a/src/lib.go\n+++ b/src/lib.go\n+t.Skip("x")', []],
+      ['+const opts = { skip: true };', ['js_ts_test_skip']],
+      ['+opts.skip = 1;', ['js_ts_test_skip']],
+      ['+test("x", { skip: false }, () => {})', []],
+      ['+test("x", { skipIf: cond }, () => {})', ['js_ts_test_skip']],
       [
         'diff --git a/src/foo.test.ts b/src/foo.test.ts\n--- a/src/foo.test.ts\n+++ b/src/foo.test.ts\n@@ -1,4 +1,5 @@\n it("works", {\n   skip: true,\n+  retry: 1,\n }, () => {})',
         [],
@@ -307,6 +311,7 @@ describe('autofix-ci signature & guardrails', () => {
     const sourceCases = [
       `  { skip: true },|test(\n  "works",\n  { skip: true },\n  () => {}\n);\n|3|js_ts_test_skip`,
       `  retry: 1,|it("works", {\n  skip: true,\n  retry: 1,\n}, () => {});\n|3|`,
+      `const opts = { skip: true };|const opts = { skip: true };\ntest("x", opts, () => {});|1|js_ts_test_skip`,
       `      true,|test(\n  'adds',\n  {\n    skip:\n      true,\n  },\n  () => {},\n);\n|5|js_ts_test_skip`,
       `  { skip: 'flaky on macOS' },|test(\n  'adds',\n  { skip: 'flaky on macOS' },\n  () => {},\n);\n|3|js_ts_test_skip`,
       `    skip:,|test(\n  'adds',\n  {\n    skip:\n      true,\n  },\n  () => {},\n);\n|4|js_ts_test_skip`,

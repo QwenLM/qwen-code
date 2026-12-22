@@ -1427,6 +1427,12 @@ function stripCommentsAndMaskStrings(
 const JS_TEST_CALL_AT_POS_RE =
   /^(?:it|test|describe)\s*(?:\??\.\s*(?:concurrent|sequential))*\s*(?:(\??\.\s*(?:each|for)(?:\s*<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>)?\s*(?:\?\.)?\s*(?:\(|`[^`]*`\s*(?:\s*<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>)?\s*(?:\?\.)?\s*\(|`))|(?:\s*<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>)?\s*(?:\?\.)?\s*\()/;
 
+const JS_SKIP_OPTION_RE =
+  /(?:^|[,\s{])(?:\[\s*)?['"`]?(?:(?:skip|todo)['"`]?\s*\]?\s*:\s*(?!(?:(?:false|null|undefined)\b|0(?![.\w])))\S|(?:skipIf|runIf)['"`]?\s*\]?\s*:\s*\S)/;
+
+const JS_SKIP_ASSIGN_RE =
+  /(?:^|[;\s{])(?:(?:[A-Za-z_$][\w$]*\s*(?:\?\.|\.)\s*)+['"`]?|(?:[A-Za-z_$][\w$]*\s*)?\[\s*['"`]?)(?:skip|todo|skipIf|runIf)['"`]?\s*\]?\s*=(?!=)\s*(?!(?:(?:false|null|undefined)\b|0(?![.\w])))\S/;
+
 const ADDED_SKIP_PATTERNS: ReadonlyArray<{
   label: string;
   re: RegExp;
@@ -1445,6 +1451,16 @@ const ADDED_SKIP_PATTERNS: ReadonlyArray<{
   {
     label: 'js_ts_test_skip',
     re: /(?:^|[;\s{(=!:,])[A-Za-z_$][\w$]*\s*(?:\?\.|\.)\s*(?:skip|todo|skipIf|runIf)\s*\(/,
+    matchesFile: isJsTsTestFile,
+  },
+  {
+    label: 'js_ts_test_skip',
+    re: JS_SKIP_OPTION_RE,
+    matchesFile: isJsTsTestFile,
+  },
+  {
+    label: 'js_ts_test_skip',
+    re: JS_SKIP_ASSIGN_RE,
     matchesFile: isJsTsTestFile,
   },
   {
@@ -1482,9 +1498,6 @@ interface TestCallOptionTracker {
   optionText: string;
   optionAddedByChar: boolean[];
 }
-
-const JS_SKIP_OPTION_RE =
-  /(?:^|[,\s])(?:\[\s*)?['"`]?(?:skip|todo)['"`]?\s*\]?\s*:\s*(?:true\b|''|""|`[^`]*`)/;
 
 /**
  * Stack-based scanner for `it/test/describe(...)` argument lists across nested
@@ -1641,19 +1654,8 @@ function scanJsTestCallsOnLine(
     }
     if (ch === '}') {
       if (top.parenDepth === 1 && top.braceDepth === 1 && top.inOptionsObject) {
-        top.inOptionsObject = false;
-        top.optionText = '';
-        top.optionAddedByChar.length = 0;
-      }
-      if (top.braceDepth > 0) top.braceDepth--;
-      i++;
-      continue;
-    }
-    if (top.parenDepth === 1 && top.braceDepth === 1 && top.inOptionsObject) {
-      const wasMatching = JS_SKIP_OPTION_RE.test(top.optionText);
-      top.optionText += ch;
-      top.optionAddedByChar.push(lineIsAdded);
-      if (!wasMatching) {
+        // Evaluate the completed option object once so incremental prefixes
+        // like `skip: f` (of `skip: false`) are never mistaken for a skip.
         const match = JS_SKIP_OPTION_RE.exec(top.optionText);
         if (match) {
           const end = match.index + match[0].length;
@@ -1665,7 +1667,17 @@ function scanJsTestCallsOnLine(
             foundSkip = true;
           }
         }
+        top.inOptionsObject = false;
+        top.optionText = '';
+        top.optionAddedByChar.length = 0;
       }
+      if (top.braceDepth > 0) top.braceDepth--;
+      i++;
+      continue;
+    }
+    if (top.parenDepth === 1 && top.braceDepth === 1 && top.inOptionsObject) {
+      top.optionText += ch;
+      top.optionAddedByChar.push(lineIsAdded);
     }
     i++;
   }
