@@ -138,9 +138,13 @@ describe('collectCrossings', () => {
   });
 
   it('fails on a build directory inside the scanned sources', () => {
-    const root = makeTree({ 'packages/serve/src/dist/y.js': '' });
+    const root = makeTree({
+      'packages/cli/src/serve/dist/x.js': '',
+      'packages/serve/src/dist/y.js': '',
+    });
 
     expect(collectCrossings(root).errors).toEqual([
+      `skippable directory inside the scanned tree: ${join(root, 'packages/cli/src/serve/dist')}`,
       `skippable directory inside the scanned tree: ${join(root, 'packages/serve/src/dist')}`,
     ]);
   });

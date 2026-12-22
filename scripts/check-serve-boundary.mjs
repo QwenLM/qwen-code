@@ -53,10 +53,11 @@ import {
 
 const ALLOWLIST = 'scripts/serve-boundary-allowlist.json';
 const CLI_PACKAGE = 'packages/cli';
-const SERVE_PACKAGE = 'packages/serve';
-// Install and build output in the package directory, which is not scanned.
-const SERVE_OUTPUT = ['node_modules', 'dist'];
 const OLD_SERVE_DIR = 'packages/cli/src/serve';
+const SERVE_ROOTS = [
+  { path: OLD_SERVE_DIR, required: false, output: [] },
+  { path: 'packages/serve', required: true, output: ['node_modules', 'dist'] },
+];
 // Where a module moved from `packages/cli/src` lives, and the specifier its
 // old path re-exports.
 const MOVE_TARGETS = [
@@ -106,55 +107,56 @@ function collectCrossings(root) {
   const crossings = new Map();
   const errors = [];
   let scanned = 0;
-  const oldDir = join(root, OLD_SERVE_DIR);
-  if (existsSync(oldDir)) {
-    for (const file of listSourceFiles(oldDir).files) {
-      errors.push(
-        `${toPosix(relative(root, file))} is in the daemon's old directory; ` +
-          'run `node scripts/codemod/move-serve.mjs`, which moves it to ' +
-          'packages/serve/src',
-      );
+  for (const { path, required, output } of SERVE_ROOTS) {
+    const dir = join(root, path);
+    if (!existsSync(dir)) {
+      if (required) errors.push(`${path} not found`);
+      continue;
     }
-  }
-  const dir = join(root, SERVE_PACKAGE);
-  if (!existsSync(dir)) {
-    errors.push(`${SERVE_PACKAGE} not found`);
-    return { crossings, scanned, errors };
-  }
-  for (const link of symlinkedPathComponents(dir, root)) {
-    errors.push(`symlink in the path of ${SERVE_PACKAGE}: ${link}`);
-  }
-  const { files, unreadableDirs, symlinks, skippedDirs } = listSourceFiles(dir);
-  const isOutput = (entry) =>
-    SERVE_OUTPUT.some((name) => entry === join(dir, name));
-  for (const unreadable of unreadableDirs) {
-    errors.push(`could not list directory: ${unreadable}`);
-  }
-  for (const link of symlinks.filter((entry) => !isOutput(entry))) {
-    errors.push(`symlink in the scanned tree (not followed): ${link}`);
-  }
-  for (const skipped of skippedDirs.filter((entry) => !isOutput(entry))) {
-    errors.push(`skippable directory inside the scanned tree: ${skipped}`);
-  }
-  for (const file of files) {
-    scanned++;
-    const from = toPosix(relative(root, file));
-    for (const { kind, spec, line } of findImports(
-      readFileSync(file, 'utf8'),
-      file,
-    )) {
-      let module;
-      if (spec === cliPackageName || spec.startsWith(`${cliPackageName}/`)) {
-        module = spec;
-      } else if (spec.startsWith('.')) {
-        const target = resolveSpecifier(file, spec);
-        if (target.startsWith(cliDir + sep)) {
-          module = toPosix(relative(root, target));
-        }
+    for (const link of symlinkedPathComponents(dir, root)) {
+      errors.push(`symlink in the path of ${path}: ${link}`);
+    }
+    const { files, unreadableDirs, symlinks, skippedDirs } =
+      listSourceFiles(dir);
+    const isOutput = (entry) =>
+      output.some((name) => entry === join(dir, name));
+    for (const unreadable of unreadableDirs) {
+      errors.push(`could not list directory: ${unreadable}`);
+    }
+    for (const link of symlinks.filter((entry) => !isOutput(entry))) {
+      errors.push(`symlink in the scanned tree (not followed): ${link}`);
+    }
+    for (const skipped of skippedDirs.filter((entry) => !isOutput(entry))) {
+      errors.push(`skippable directory inside the scanned tree: ${skipped}`);
+    }
+    for (const file of files) {
+      const from = toPosix(relative(root, file));
+      if (path === OLD_SERVE_DIR) {
+        errors.push(
+          `${from} is in the daemon's old directory; ` +
+            'run `node scripts/codemod/move-serve.mjs`, which moves it to ' +
+            'packages/serve/src',
+        );
+        continue;
       }
-      if (module === undefined) continue;
-      if (!crossings.has(module)) crossings.set(module, []);
-      crossings.get(module).push({ from, line, kind });
+      scanned++;
+      for (const { kind, spec, line } of findImports(
+        readFileSync(file, 'utf8'),
+        file,
+      )) {
+        let module;
+        if (spec === cliPackageName || spec.startsWith(`${cliPackageName}/`)) {
+          module = spec;
+        } else if (spec.startsWith('.')) {
+          const target = resolveSpecifier(file, spec);
+          if (target.startsWith(cliDir + sep)) {
+            module = toPosix(relative(root, target));
+          }
+        }
+        if (module === undefined) continue;
+        if (!crossings.has(module)) crossings.set(module, []);
+        crossings.get(module).push({ from, line, kind });
+      }
     }
   }
   return { crossings, scanned, errors };
