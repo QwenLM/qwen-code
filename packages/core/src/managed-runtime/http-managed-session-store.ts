@@ -2650,8 +2650,13 @@ class ManagedSessionStoreHttpClient {
       }
       throw error;
     }
-    while (this.batches.pendingFlush !== undefined)
-      await this.batches.pendingFlush;
+    // A batch that was on its way may have left its outcome unknown.
+    for (;;) {
+      if (this.pendingAppend !== undefined) await this.settleAppend();
+      const flush = this.batches.pendingFlush;
+      if (flush === undefined) break;
+      await flush;
+    }
     const grant = this.batches.projectedGrant();
     const body = await this.commitBody(records, grant, parsed);
     const {
@@ -2927,13 +2932,17 @@ class ManagedSessionStoreHttpClient {
           this.batches.restore(pending);
           return 'absent';
         }
-        if (pending.batch !== undefined)
-          return this.batches.settleLanded(
+        if (pending.batch !== undefined) {
+          await this.batches.settleLanded(
             pending.batch,
             pending.baseRevision,
             head,
             parseStoredTransaction,
           );
+          // Held commits sent ahead of the caller's commit: that commit was
+          // never sent, so its caller must submit it again.
+          return pending.batchCarriesAppend ? 'landed' : 'absent';
+        }
         if (
           pending.descriptor === undefined ||
           head.journalRevision !== pending.baseRevision + 1

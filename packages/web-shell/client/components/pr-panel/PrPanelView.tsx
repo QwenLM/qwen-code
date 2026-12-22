@@ -111,8 +111,6 @@ export interface PrPanelViewProps {
   initialSection?: PrPanelSection;
   initialFragment?: string;
   navigationSeq?: number;
-  gitCwd?: string;
-  gitSessionId?: string;
   now?: number;
   onMetadataLoaded?: (meta: PrPanelMetadata) => void;
   onAddToChatText?: (text: string) => void;
@@ -375,8 +373,6 @@ export function PrPanelView({
   initialSection = 'summary',
   initialFragment,
   navigationSeq,
-  gitCwd,
-  gitSessionId,
   now,
   onMetadataLoaded,
   onAddToChatText,
@@ -472,14 +468,7 @@ export function PrPanelView({
     };
   }, []);
 
-  const selector = useMemo(
-    () => ({
-      ...(repo ? { repo } : {}),
-      ...(gitCwd ? { cwd: gitCwd } : {}),
-      ...(gitSessionId ? { sessionId: gitSessionId } : {}),
-    }),
-    [repo, gitCwd, gitSessionId],
-  );
+  const selector = useMemo(() => (repo ? { repo } : {}), [repo]);
 
   const loadDecision = useCallback(
     async (refresh: boolean) => {
@@ -611,8 +600,8 @@ export function PrPanelView({
           .workspaceByCwd(workspaceCwd)
           .workspaceGitHubPullRequestFiles(
             prNumber,
-            gitCwd,
-            gitSessionId,
+            undefined,
+            undefined,
             repo,
           );
         if (filesGenRef.current !== gen || !aliveRef.current) return;
@@ -657,7 +646,7 @@ export function PrPanelView({
         detail: cliUnavailable ? null : daemonErrorMessage(err),
       });
     }
-  }, [workspaceCwd, prNumber, gitCwd, gitSessionId, repo]);
+  }, [workspaceCwd, prNumber, repo]);
 
   useEffect(() => {
     setActiveSection(initialSection);

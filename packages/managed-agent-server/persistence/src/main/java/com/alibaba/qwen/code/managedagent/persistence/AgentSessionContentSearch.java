@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
+import com.alibaba.qwen.code.managedagent.contracts.artifact.ToolPublicationObjectStore;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorktreeFiles;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.ItemPartRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
@@ -61,6 +62,7 @@ final class AgentSessionContentSearch {
     private final JdbcTemplate jdbc;
     private final ObjectMapper objectMapper;
     private final Clock clock;
+    private final ToolPublicationObjectStore objects;
     private final long maxExternalBodyBatchBytes;
     private final long maxExternalBodyTotalBytes;
 
@@ -69,7 +71,17 @@ final class AgentSessionContentSearch {
             JdbcTemplate jdbc,
             ObjectMapper objectMapper,
             Clock clock) {
-        this(storeRows, worktreeFiles, jdbc, objectMapper, clock,
+        this(storeRows, worktreeFiles, jdbc, objectMapper, clock, null,
+                MAX_EXTERNAL_BODY_BATCH_BYTES, MAX_EXTERNAL_BODY_TOTAL_BYTES);
+    }
+
+    AgentSessionContentSearch(AgentStoreRows storeRows,
+            WorktreeFiles worktreeFiles,
+            JdbcTemplate jdbc,
+            ObjectMapper objectMapper,
+            Clock clock,
+            ToolPublicationObjectStore objects) {
+        this(storeRows, worktreeFiles, jdbc, objectMapper, clock, objects,
                 MAX_EXTERNAL_BODY_BATCH_BYTES, MAX_EXTERNAL_BODY_TOTAL_BYTES);
     }
 
@@ -80,11 +92,24 @@ final class AgentSessionContentSearch {
             Clock clock,
             long maxExternalBodyBatchBytes,
             long maxExternalBodyTotalBytes) {
+        this(storeRows, worktreeFiles, jdbc, objectMapper, clock, null,
+                maxExternalBodyBatchBytes, maxExternalBodyTotalBytes);
+    }
+
+    AgentSessionContentSearch(AgentStoreRows storeRows,
+            WorktreeFiles worktreeFiles,
+            JdbcTemplate jdbc,
+            ObjectMapper objectMapper,
+            Clock clock,
+            ToolPublicationObjectStore objects,
+            long maxExternalBodyBatchBytes,
+            long maxExternalBodyTotalBytes) {
         this.storeRows = storeRows;
         this.worktreeFiles = worktreeFiles;
         this.jdbc = jdbc;
         this.objectMapper = objectMapper;
         this.clock = clock;
+        this.objects = objects;
         this.maxExternalBodyBatchBytes = maxExternalBodyBatchBytes;
         this.maxExternalBodyTotalBytes = maxExternalBodyTotalBytes;
     }
@@ -309,7 +334,7 @@ final class AgentSessionContentSearch {
         Map<String, Long> bodyLengths;
         try {
             bodyLengths = ChildMessageBodyText.readBodyLengths(
-                    jdbc, tenantId, List.copyOf(uniqueRefs), statementTimeoutSeconds(deadlineMillis));
+                    jdbc, objects, tenantId, List.copyOf(uniqueRefs), statementTimeoutSeconds(deadlineMillis));
         } catch (QueryTimeoutException timeout) {
             LOG.debug("Session content body metadata read ran out of budget for tenant {}", tenantId, timeout);
             return true;
@@ -368,7 +393,8 @@ final class AgentSessionContentSearch {
             Map<String, String> bodies;
             try {
                 bodies = ChildMessageBodyText.readBodies(
-                        jdbc, tenantId, batchRefs, statementTimeoutSeconds(deadlineMillis));
+                        jdbc, objects, tenantId, batchRefs, statementTimeoutSeconds(deadlineMillis),
+                        clock, deadlineMillis);
             } catch (QueryTimeoutException timeout) {
                 LOG.debug("Session content body read ran out of budget for tenant {}", tenantId, timeout);
                 return true;

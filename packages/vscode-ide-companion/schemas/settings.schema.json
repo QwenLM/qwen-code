@@ -501,13 +501,14 @@
           "default": "auto"
         },
         "displayLanguage": {
-          "description": "Show the model's replies and opened thoughts translated into this language in the terminal and the Web Shell. The model answers as usual; the stored conversation, what the model reads and copied text keep the original. Each translated block costs one call to the fast model, or the session model when none is set. Works without installing anything or turning on experimental features. Options: off, zh-CN, en, ru, ja",
+          "description": "Show the model's replies and opened thoughts translated into this language in the terminal and the Web Shell. The model answers as usual; the stored conversation, what the model reads and copied text keep the original. Each translated block costs one call to the fast model, or the session model when none is set. Works without installing anything or turning on experimental features. Options: off, zh-CN, en, ru, ja, ko",
           "enum": [
             "off",
             "zh-CN",
             "en",
             "ru",
-            "ja"
+            "ja",
+            "ko"
           ],
           "default": "off"
         },
@@ -5645,7 +5646,7 @@
           "default": false
         },
         "mcpEvents": {
-          "description": "Let the model subscribe to events from MCP servers (SEP-3415) in the interactive terminal UI. Each subscription needs your approval, and arriving events start a turn. Needs a server connected with the 2026-07-28 protocol (\"versionNegotiation\": \"auto\").",
+          "description": "Let the model subscribe to events from MCP servers (SEP-3415) in the interactive terminal UI and in ACP sessions (daemon, Web Shell, IDE). Each subscription needs your approval, and arriving events start a turn. Needs a server connected with the 2026-07-28 protocol (\"versionNegotiation\": \"auto\").",
           "type": "boolean",
           "default": false
         },
