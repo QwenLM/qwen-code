@@ -347,6 +347,61 @@ describe('web-shell-static RFC 9110 negotiation, bare /assets redirect, and Rang
     }
   });
 
+  it('fails closed on HTTP-date If-Range matching Last-Modified', async () => {
+    const expectedAsset = 'export const answer = 42;\n'.repeat(20);
+    const assetInitial = await rawHttpRequest(
+      app,
+      'GET',
+      '/assets/index-abc12345.js',
+      { 'Accept-Encoding': 'identity' },
+    );
+    const assetLastModified = String(assetInitial.headers['last-modified']);
+    expect(assetLastModified).toBeTruthy();
+
+    for (const [label, targetPath, expected, ifRangeDate] of [
+      ['asset', '/assets/index-abc12345.js', expectedAsset, assetLastModified],
+    ] as const) {
+      const res = await rawHttpRequest(app, 'GET', targetPath, {
+        'Accept-Encoding': 'identity',
+        Range: 'bytes=0-5',
+        'If-Range': ifRangeDate,
+      });
+      expect({
+        label,
+        status: res.status,
+        contentRange: res.headers['content-range'],
+        body: res.body.toString('utf8'),
+      }).toEqual({
+        label,
+        status: 200,
+        contentRange: undefined,
+        body: expected,
+      });
+    }
+
+    const indexInitial = await rawHttpRequest(app, 'GET', '/', {
+      'Accept-Encoding': 'identity',
+    });
+    const indexLastModified = String(indexInitial.headers['last-modified']);
+    expect(indexLastModified).toBeTruthy();
+    const indexRes = await rawHttpRequest(app, 'GET', '/', {
+      'Accept-Encoding': 'identity',
+      Range: 'bytes=0-5',
+      'If-Range': indexLastModified,
+    });
+    expect({
+      label: 'index',
+      status: indexRes.status,
+      contentRange: indexRes.headers['content-range'],
+      body: indexRes.body.toString('utf8'),
+    }).toEqual({
+      label: 'index',
+      status: 200,
+      contentRange: undefined,
+      body: htmlText,
+    });
+  });
+
   it('preserves 4xx protocol errors from send on /assets (416 Range, 412 If-Match)', async () => {
     const assetSize = Buffer.byteLength(
       'export const answer = 42;\n'.repeat(20),
