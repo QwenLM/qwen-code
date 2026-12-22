@@ -10,6 +10,7 @@ import com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.managedagent.repository.SessionWorktreeStore;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.WorkspaceAccess;
+import org.apache.commons.lang3.StringUtils;
 import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
@@ -194,11 +195,24 @@ public class ManagedUserMessagePolicy implements UserMessagePolicy {
     public boolean supportsUserMessageQueue() { return harness.supportsUserMessageQueue(); }
 
     public SessionRecord authorizeUserMessageActor(String tenantId, String actorId, String sessionId) {
-        if (actorId == null || actorId.isBlank()) {
+        if (StringUtils.isBlank(actorId)) {
             throw new ManagedAgentException(401, "actor_required", "An authenticated actor is required.");
         }
         SessionRecord session = store.requireSession(tenantId, sessionId);
         requireSubmitterRole(session, actorId);
+        return session;
+    }
+
+    public SessionRecord authorizeUserMessageReceiptRead(String tenantId, String actorId, String sessionId) {
+        if (StringUtils.isBlank(actorId)) {
+            throw new ManagedAgentException(401, "actor_required", "An authenticated actor is required.");
+        }
+        SessionRecord session = requireVisibleSession(tenantId, sessionId);
+        ManagedWorkspaceRegistry.requireSessionVisibility(session, actorId, workspaces);
+        if (session.workspace() != null && !workspaces.canRead(session.tenantId(), actorId,
+                session.workspace().getWorkspaceId())) {
+            throw new ManagedAgentException(404, "session_not_found", "The Session was not found.");
+        }
         return session;
     }
 

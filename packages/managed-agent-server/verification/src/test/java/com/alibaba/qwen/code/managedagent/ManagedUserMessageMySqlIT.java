@@ -9,6 +9,7 @@ import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedUserMessageStor
 import com.alibaba.qwen.code.managedagent.persistence.ManagedSchemaJdbcTemplate;
 import com.alibaba.qwen.code.managedagent.repository.ManagedUserMessageStore.Command;
 import com.alibaba.qwen.code.managedagent.repository.ManagedUserMessageStore.Message;
+import com.alibaba.qwen.code.managedagent.repository.ManagedUserMessageStore.Receipt;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
@@ -391,6 +392,96 @@ class ManagedUserMessageMySqlIT extends ManagedUserMessageStoreTest {
                 for (String table : List.of("ma_user_message_command", "ma_user_message", "ma_user_message_queue",
                         "ma_turn", "ma_session_head", "ma_session", "ma_tenant_guard")) {
                     mysqlJdbc.update("DELETE FROM " + table + " WHERE tenant_id = ?", tenant);
+                }
+            });
+        }
+    }
+
+    @Test
+    void receiptLookupUsesUniqueIndexesWithoutMutatingAndReflectsAllStates() {
+        TestTransaction.flagForRollback();
+        TestTransaction.end();
+        String tenant = UUID.randomUUID().toString();
+        String otherTenant = UUID.randomUUID().toString();
+        var transactions = new TransactionTemplate(new DataSourceTransactionManager(mysqlJdbc.getDataSource()));
+        transactions.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        transactions.executeWithoutResult(transaction -> {
+            mysqlJdbc.update("INSERT INTO ma_session (tenant_id, session_id, agent_id, status, gmt_create, gmt_modified)"
+                    + " VALUES (?, 'receipt-s1', 'agent', 'ACTIVE', 0, 0)", tenant);
+            mysqlJdbc.update("INSERT INTO ma_session (tenant_id, session_id, agent_id, status, gmt_create, gmt_modified)"
+                    + " VALUES (?, 'receipt-s2', 'agent', 'ACTIVE', 0, 0)", tenant);
+            mysqlJdbc.update("INSERT INTO ma_session (tenant_id, session_id, agent_id, status, gmt_create, gmt_modified)"
+                    + " VALUES (?, 'receipt-s1', 'agent', 'ACTIVE', 0, 0)", otherTenant);
+            mysqlJdbc.update("INSERT INTO ma_turn (tenant_id, session_id, turn_id, prompt_id, input_json, payload_digest,"
+                    + " status, gmt_create, gmt_modified) VALUES (?, 'receipt-s1', 'turn-1', 'prompt-1', '[]', ?, 'RUNNING', 1, 1)",
+                    tenant, "sha256:" + "0".repeat(64));
+        });
+        var policy = mock(UserMessagePolicy.class);
+        when(policy.supportsUserMessageQueue()).thenReturn(true);
+        when(policy.userMessageInput(anyList())).thenReturn(List.of(Map.of("type", "text", "text", "queued")));
+        var receiptStore = VerificationFixtures.configure(
+                new JdbcManagedUserMessageStore(mysqlJdbc, new ObjectMapper(), new RequestDigests(), policy));
+        try {
+            Message first = inTransactionOf(JdbcManagedUserMessageStore.class, "command",
+                    () -> receiptStore.command(tenant, "actor", "receipt-s1", "sub-1",
+                            new Command("submit", null, null, List.of(new InputBlock("input_text", "first")))))
+                    .messages().getFirst();
+            inTransactionOf(JdbcManagedUserMessageStore.class, "claim",
+                    () -> receiptStore.claim(tenant, "receipt-s1", "prompt-1", false));
+
+            // EXPLAIN verifies unique-key lookups on both ma_user_message and ma_turn in MySQL 8.4.
+            var plan = mysqlJdbc.queryForList("EXPLAIN SELECT m.message_id, m.sequence_number, m.revision,"
+                    + " CASE WHEN m.state = 'claimed' AND t.status IN ('COMPLETED', 'FAILED', 'CANCELLED')"
+                    + " THEN 'recovery_blocked' ELSE m.state END,"
+                    + " m.turn_id, m.consumed_sequence"
+                    + " FROM ma_user_message m"
+                    + " LEFT JOIN ma_turn t ON t.tenant_id = m.tenant_id"
+                    + " AND t.session_id = m.session_id AND t.turn_id = m.turn_id"
+                    + " WHERE m.tenant_id = ? AND m.session_id = ? AND m.message_id = ?",
+                    tenant, "receipt-s1", first.id());
+            assertThat(plan).hasSize(2);
+            assertThat(plan.get(0).get("key")).isEqualTo("uk_ma_user_message_business_key");
+            assertThat(plan.get(1).get("key")).isEqualTo("uk_ma_turn_business_key");
+
+            assertThat(receiptStore.findMessageReceipt(tenant, "actor", "receipt-s1", first.id()))
+                    .isEqualTo(new Receipt(first.id(), 1L, 1L, "claimed", "turn-1", null));
+
+            // Terminal Turn without reconcile yields recovery_blocked on read without mutating the row.
+            transactions.executeWithoutResult(transaction -> mysqlJdbc.update(
+                    "UPDATE ma_turn SET status = 'FAILED' WHERE tenant_id = ? AND session_id = 'receipt-s1'"
+                            + " AND turn_id = 'turn-1'", tenant));
+            assertThat(receiptStore.findMessageReceipt(tenant, "actor", "receipt-s1", first.id()))
+                    .isEqualTo(new Receipt(first.id(), 1L, 1L, "recovery_blocked", "turn-1", null));
+            assertThat(mysqlJdbc.queryForObject("SELECT state FROM ma_user_message WHERE tenant_id = ?"
+                    + " AND session_id = 'receipt-s1' AND message_id = ?", String.class, tenant, first.id()))
+                    .isEqualTo("claimed");
+
+            // Reconcile, withdraw/discard, then late commit for matching revision settles to consumed.
+            receiptStore.queryMessages(tenant, "actor", "receipt-s1");
+            inTransactionOf(JdbcManagedUserMessageStore.class, "command",
+                    () -> receiptStore.command(tenant, "actor", "receipt-s1", "withdraw-1",
+                            new Command("withdraw", first.id(), 1L, null)));
+            assertThat(receiptStore.findMessageReceipt(tenant, "actor", "receipt-s1", first.id()))
+                    .isEqualTo(new Receipt(first.id(), 1L, 1L, "withdrawn", "turn-1", null));
+
+            var mapper = new ObjectMapper();
+            transactions.executeWithoutResult(transaction -> JdbcManagedUserMessageStore.capture(
+                    mysqlJdbc, tenant, "receipt-s1", List.of(mapper.valueToTree(Map.of("managedSession", Map.of(
+                            "kind", "message.committed", "sequence", 42L,
+                            "payload", Map.of("role", "user", "messageId", first.id() + ":1")))))));
+            assertThat(receiptStore.findMessageReceipt(tenant, "actor", "receipt-s1", first.id()))
+                    .isEqualTo(new Receipt(first.id(), 1L, 1L, "consumed", "turn-1", 42L));
+
+            // Different Session or different tenant must not see the record.
+            assertThatThrownBy(() -> receiptStore.findMessageReceipt(tenant, "actor", "receipt-s2", first.id()))
+                    .hasMessageContaining("user message");
+            assertThatThrownBy(() -> receiptStore.findMessageReceipt(otherTenant, "actor", "receipt-s1", first.id()))
+                    .hasMessageContaining("user message");
+        } finally {
+            transactions.executeWithoutResult(transaction -> {
+                for (String table : List.of("ma_user_message_command", "ma_user_message", "ma_user_message_queue",
+                        "ma_turn", "ma_session")) {
+                    mysqlJdbc.update("DELETE FROM " + table + " WHERE tenant_id IN (?, ?)", tenant, otherTenant);
                 }
             });
         }

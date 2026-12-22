@@ -193,6 +193,8 @@ class ManagedAgentApiContractTest {
                     entry(SessionWorktreeStore.Descriptor.class, List.of("WebShellSessionWorktree")),
                     entry(ApiModels.PublicSessionWorktree.class, List.of("SessionWorktree")),
                     entry(ApiModels.WebShellLifecycleOperation.class, List.of("WebShellLifecycleOperation")),
+                    entry(com.alibaba.qwen.code.managedagent.repository.ManagedUserMessageStore.Receipt.class,
+                            List.of("UserMessageReceipt")),
                     entry(ApiModels.WebShellExportRequest.class, List.of("WebShellExportRequest")),
                     entry(ApiModels.WebShellExportPage.class, List.of("WebShellExportPage")),
                     entry(ApiModels.AgentDefinitionRequest.class, List.of("AgentDefinitionRequest")),
@@ -2045,6 +2047,45 @@ class ManagedAgentApiContractTest {
         exchangeWorkspaceRegistration(drift, tenant);
         exchange(drift, "queryUserMessages", 404,
                 get("/v1/agents/sessions/missing/user-messages").header(TENANT, tenant).principal(actor(tenant)), null);
+        String consumedReceiptId = "umsg_" + UUID.randomUUID();
+        String withdrawnReceiptId = "umsg_" + UUID.randomUUID();
+        jdbc.update("INSERT INTO ma_user_message (tenant_id, session_id, message_id, sequence_number, revision,"
+                        + " actor_id, input_json, state, turn_id, consumed_sequence)"
+                        + " VALUES (?, ?, ?, 1, 2, ?, '[{\"type\":\"text\",\"text\":\"ran\"}]', 'consumed', 'turn_contract', 8)",
+                workspaceTenant, publicBoundId, consumedReceiptId, actor.actorId());
+        jdbc.update("INSERT INTO ma_user_message (tenant_id, session_id, message_id, sequence_number, revision,"
+                        + " actor_id, input_json, state)"
+                        + " VALUES (?, ?, ?, 2, 2, ?, '[{\"type\":\"text\",\"text\":\"cancelled\"}]', 'withdrawn')",
+                workspaceTenant, publicBoundId, withdrawnReceiptId, actor.actorId());
+        String consumedReceiptBody = exchange(drift, "getUserMessage", 200,
+                get("/v1/agents/sessions/{id}/user-messages/{messageId}", publicBoundId, consumedReceiptId)
+                        .header(TENANT, workspaceTenant).principal(actor), null);
+        assertThat(json(consumedReceiptBody).path("state").asText()).isEqualTo("consumed");
+        assertThat(json(consumedReceiptBody).path("turnId").asText()).isEqualTo("turn_contract");
+        assertThat(json(consumedReceiptBody).path("consumedSequence").asLong()).isEqualTo(8L);
+        assertThat(json(consumedReceiptBody).has("input")).isFalse();
+        String withdrawnReceiptBody = exchange(drift, "getUserMessage", 200,
+                get("/v1/agents/sessions/{id}/user-messages/{messageId}", publicBoundId, withdrawnReceiptId)
+                        .header(TENANT, workspaceTenant).principal(actor), null);
+        assertThat(json(withdrawnReceiptBody).path("state").asText()).isEqualTo("withdrawn");
+        assertThat(json(withdrawnReceiptBody).get("turnId").isNull()).isTrue();
+        assertThat(json(withdrawnReceiptBody).get("consumedSequence").isNull()).isTrue();
+        assertThat(json(withdrawnReceiptBody).has("input")).isFalse();
+        exchange(drift, "getUserMessage", 400,
+                get("/v1/agents/sessions/{id}/user-messages/{messageId}", publicBoundId, consumedReceiptId)
+                        .principal(actor), null);
+        exchange(drift, "getUserMessage", 401,
+                get("/v1/agents/sessions/{id}/user-messages/{messageId}", publicBoundId, consumedReceiptId)
+                        .header(TENANT, workspaceTenant), null);
+        exchange(drift, "getUserMessage", 403,
+                get("/v1/agents/sessions/{id}/user-messages/{messageId}", publicBoundId, consumedReceiptId)
+                        .header(TENANT, workspaceTenant).principal(actor(otherTenant)), null);
+        exchange(drift, "getUserMessage", 404,
+                get("/v1/agents/sessions/missing/user-messages/{messageId}", consumedReceiptId)
+                        .header(TENANT, tenant).principal(actor(tenant)), null);
+        exchange(drift, "getUserMessage", 404,
+                get("/v1/agents/sessions/{id}/user-messages/umsg_missing", publicBoundId)
+                        .header(TENANT, workspaceTenant).principal(actor), null);
         exchange(drift, "commandUserMessages", 404,
                 post("/v1/agents/sessions/missing/user-messages").header(TENANT, tenant).principal(actor(tenant)).header(IDEMPOTENCY_KEY, "queue-missing"),
                 "{\"action\":\"resume\"}");

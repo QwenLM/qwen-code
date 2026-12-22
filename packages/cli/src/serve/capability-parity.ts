@@ -895,6 +895,8 @@ export const MANAGED_ONLY_NOT_A_GAP = new Set([
  * Personal MemoryStore create/list differs from Workspace memory-file CRUD.
  * Workspace and user instructions are stored records pinned per Session, not
  * the daemon's QWEN.md files.
+ * `USER_MESSAGE_GET` looks up the durable consumption/withdrawal receipt of a
+ * queued user message by ID after it may have left the active queue.
  */
 export const MANAGED_ONLY_REPORTED: readonly string[] = [
   'CLIENT_FILES_REGISTER',
@@ -931,6 +933,7 @@ export const MANAGED_ONLY_REPORTED: readonly string[] = [
   'SIDE_QUERY_LIST',
   'USER_INSTRUCTIONS_GET',
   'USER_INSTRUCTIONS_SET',
+  'USER_MESSAGE_GET',
   'WORKSPACE_INSTRUCTIONS_GET',
   'WORKSPACE_INSTRUCTIONS_SET',
 ];

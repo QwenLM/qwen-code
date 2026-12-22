@@ -557,6 +557,9 @@ public class SurfaceAdmissionAcceptanceTest {
             case READER_ACTOR -> {
                 expect(entry, null, 401, "actor_required");
                 expect(entry, STRANGER, 404, "session_not_found");
+                if (entry == SurfaceRegistry.PUBLIC_USER_MESSAGE_GET) {
+                    expect(entry, READER, 404, "user_message_not_found");
+                }
             }
             case READER_ACTOR_POLICY -> {
                 expect(entry, null, 401, "actor_required");
@@ -1845,6 +1848,7 @@ public class SurfaceAdmissionAcceptanceTest {
         String session = artifactArm ? ARTIFACT_SESSION : bound;
         Map<String, String> variables = new LinkedHashMap<>();
         variables.put("sessionId", session);
+        variables.put("messageId", "umsg_00000000-0000-4000-8000-000000000000");
         variables.put("queryId", "11111111-1111-4111-8111-111111111111");
         variables.put("operationId", (entry.capabilities().contains(Capability.MCP_MANAGEMENT) || entry.capabilities().contains(Capability.EXTENSION_CONFIG_GET)
                 || entry.capabilities().contains(Capability.EXTENSION_CONFIG_APPLY))

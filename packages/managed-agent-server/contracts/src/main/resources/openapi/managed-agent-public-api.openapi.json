@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Qwen Managed Agent Public and WebShell API",
-    "version": "1.154.0",
+    "version": "1.155.0",
     "description": "Canonical first-release contract for the public Managed Agent resources and the WebShell adapter. Implemented routes and fields describe the current matching Server, Broker, Harness and WebShell build. Partial entries have remaining implementation or contract-test work; planned entries are not current server capabilities and must be excluded from production SDKs. REST Turn submission and cancellation return the durable operation identifier and its persisted admission and delivery state. Session-list cursors are bound to the normalized archive state and title query. Earlier development API shapes, checkpoints and database catalogs are unsupported; initialize fresh state for this build. Runtime feature capabilities and deployment policy still govern optional execution modes. Public conversation history reads directly from mutable message projections; persisted conversation snapshots and fixed-content paging are no longer provided. Retained removed MCP-management entries stay in the response snapshot: only non-removed entries count toward the 32-server selection capacity, so the servers array may exceed 32 while preserving tombstones."
   },
   "servers": [
@@ -6651,6 +6651,60 @@
           }
         },
         "x-qwen-implementation-status": "partial"
+      }
+    },
+    "/v1/agents/sessions/{sessionId}/user-messages/{messageId}": {
+      "get": {
+        "operationId": "getUserMessage",
+        "tags": ["Public Resources"],
+        "summary": "Look up the durable consumption receipt of one queued user message",
+        "description": "Read-only, side-effect-free lookup of a queued user message receipt by Session ID and message ID, including consumed and withdrawn records that have left the active queue. Returns the latest persisted revision and effective state, the associated Turn ID when known, and the committed Session event sequence when consumed, without returning the message body. Requires an authenticated actor with Session read visibility (and a Workspace READER grant when bound); works across non-deleted Session lifecycle states without requiring a live Harness.",
+        "responses": {
+          "200": {
+            "description": "Durable user message receipt",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserMessageReceipt"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        },
+        "parameters": [
+          {
+            "name": "sessionId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "messageId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "x-qwen-implementation-status": "implemented"
       }
     },
     "/api/agent/web-shell/v1/user-messages/query": {
@@ -21653,6 +21707,58 @@
           "turnId": {
             "type": "string",
             "nullable": true
+          }
+        }
+      },
+      "UserMessageReceipt": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Body-less durable receipt for a queued user message, covering active queue states as well as consumed and withdrawn records that have left the active queue.",
+        "required": [
+          "id",
+          "sequence",
+          "revision",
+          "state",
+          "turnId",
+          "consumedSequence"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Stable queued user message identifier."
+          },
+          "sequence": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "description": "Monotonic FIFO position assigned when the message was queued."
+          },
+          "revision": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "description": "Latest persisted revision of the queued user message."
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "queued",
+              "claimed",
+              "recovery_blocked",
+              "withdrawn",
+              "consumed"
+            ],
+            "description": "Current effective lifecycle state. Only a durably committed user message reports consumed; a claimed message whose Turn ended without committing reports recovery_blocked without mutating queue state."
+          },
+          "turnId": {
+            "type": ["string", "null"],
+            "description": "Associated Turn identifier once claimed or consumed; null before claim."
+          },
+          "consumedSequence": {
+            "type": ["integer", "null"],
+            "format": "int64",
+            "minimum": 1,
+            "description": "Committed Session event sequence of the user message.committed record when state is consumed; null otherwise."
           }
         }
       },
