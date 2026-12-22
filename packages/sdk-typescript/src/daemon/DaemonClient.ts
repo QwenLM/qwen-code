@@ -10091,6 +10091,7 @@ export class WorkspaceDaemonClient {
     cwd?: string,
     sessionId?: string,
     repo?: string,
+    refresh?: boolean,
   ): Promise<DaemonGitHubPullRequestFiles> {
     const params = new URLSearchParams();
     if (cwd != null) params.set('cwd', cwd);
@@ -10098,6 +10099,7 @@ export class WorkspaceDaemonClient {
     // An empty repo means "not supplied" (resolve locally); omit it so the
     // route never sees a supplied-but-empty value it must reject.
     if (repo != null && repo !== '') params.set('repo', repo);
+    if (refresh) params.set('refresh', '1');
     const query = params.toString();
     const suffix = `/github/prs/${number}/files${query ? `?${query}` : ''}`;
     return this.client.workspaceJsonRequest<DaemonGitHubPullRequestFiles>(

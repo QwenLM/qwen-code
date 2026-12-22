@@ -1604,6 +1604,56 @@ describe('github-pr-decision', () => {
         message: 'GitHub returned an unrecognized pull request state.',
       });
     });
+
+    it('uses the canonical payload URL for checks after a repository rename', () => {
+      const oldUrl = 'https://github.com/zeit/next.js/pull/103696';
+      const newUrl = 'https://github.com/vercel/next.js/pull/103696';
+      const payload = decisionPayload({
+        pullRequest: {
+          number: 103696,
+          url: newUrl,
+          commits: {
+            nodes: [
+              {
+                commit: {
+                  oid: HEAD_SHA,
+                  statusCheckRollup: {
+                    contexts: {
+                      pageInfo: { hasNextPage: false },
+                      nodes: [
+                        checkRun({
+                          detailsUrl:
+                            'https://github.com/vercel/next.js/actions/runs/123/job/456',
+                        }),
+                      ],
+                    },
+                  },
+                },
+              },
+            ],
+          },
+        },
+      });
+      const decision = parseDecision(payload, oldUrl);
+      expect(decision.url).toBe(newUrl);
+      expect(decision.checks.items[0]?.runId).toBe('123');
+      expect(decision.checks.items[0]?.jobId).toBe('456');
+    });
+
+    it('ignores a payload URL on a different host or PR number', () => {
+      const crossHost = decisionPayload({
+        pullRequest: {
+          url: 'https://ghe.example.com/QwenLM/qwen-code/pull/42',
+        },
+      });
+      expect(parseDecision(crossHost, PR_URL).url).toBe(PR_URL);
+      const wrongNumber = decisionPayload({
+        pullRequest: {
+          url: 'https://github.com/QwenLM/qwen-code/pull/43',
+        },
+      });
+      expect(parseDecision(wrongNumber, PR_URL).url).toBe(PR_URL);
+    });
   });
 
   describe('fetchGitHubPullRequestDecision', () => {

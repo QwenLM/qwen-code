@@ -593,6 +593,16 @@ describe('PrPanelView', () => {
     await flush();
 
     expect(workspaceGitHubPullRequestFiles).toHaveBeenCalledTimes(3);
+    // The SHA-mismatch retry must force a server-side refresh instead of
+    // revalidating the stale cached snapshot.
+    expect(workspaceGitHubPullRequestFiles).toHaveBeenNthCalledWith(
+      3,
+      108,
+      undefined,
+      undefined,
+      'org/repo',
+      true,
+    );
     expect(byId('pr-panel-files-head-sha')?.textContent).toContain(
       headB.slice(0, 7),
     );

@@ -211,4 +211,66 @@ describe('workspaceGitHubPullRequests query serialization', () => {
       'W/"files-1"',
     ]);
   });
+
+  it('forces a fresh files read with refresh=1 instead of reusing the cached ETag', async () => {
+    const seen: Array<{ url: string; inm: string | null }> = [];
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const url = String(input);
+      const inm = new Headers(init?.headers).get('if-none-match');
+      seen.push({ url, inm });
+      const parsed = new URL(url);
+      const headSha =
+        parsed.searchParams.get('refresh') === '1'
+          ? 'b'.repeat(40)
+          : 'a'.repeat(40);
+      if (inm === 'W/"files-1"') {
+        return new Response(null, {
+          status: 304,
+          headers: { etag: 'W/"files-1"' },
+        });
+      }
+      return new Response(
+        JSON.stringify({
+          v: 1,
+          workspaceCwd: '/work/repo',
+          available: true,
+          files: [],
+          hiddenCount: 0,
+          additions: 0,
+          deletions: 0,
+          headSha,
+        }),
+        {
+          status: 200,
+          headers: {
+            'content-type': 'application/json',
+            etag: 'W/"files-1"',
+          },
+        },
+      );
+    };
+    const client = new DaemonClient({
+      baseUrl: 'http://daemon',
+      fetch: fetchImpl,
+    });
+    const ws = client.workspaceByCwd('/work/repo');
+
+    const cached = await ws.workspaceGitHubPullRequestFiles(42);
+    const revalidated = await ws.workspaceGitHubPullRequestFiles(42);
+    const forced = await ws.workspaceGitHubPullRequestFiles(
+      42,
+      undefined,
+      undefined,
+      undefined,
+      true,
+    );
+
+    expect(cached.headSha).toBe('a'.repeat(40));
+    expect(revalidated.headSha).toBe('a'.repeat(40));
+    expect(forced.headSha).toBe('b'.repeat(40));
+    expect(seen[0]?.inm).toBeNull();
+    expect(seen[1]?.inm).toBe('W/"files-1"');
+    expect(seen[2]?.inm).toBeNull();
+    expect(new URL(seen[2]!.url).searchParams.get('refresh')).toBe('1');
+  });
 });

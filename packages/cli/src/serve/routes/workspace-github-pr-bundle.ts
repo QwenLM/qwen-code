@@ -9,7 +9,10 @@ import { fetchGitHubPrAutomationReports } from '@qwen-code/qwen-code-core/utils/
 import { findGitRoot } from '@qwen-code/qwen-code-core/utils/gitUtils.js';
 import type { SendBridgeError } from '../server/error-response.js';
 import type { PrWatchUiDirOptions } from '../server/pr-watch-store.js';
-import type { WorkspaceRegistry } from '../workspace-registry.js';
+import type {
+  WorkspaceRegistry,
+  WorkspaceRuntime,
+} from '../workspace-registry.js';
 import { registerWorkspaceGitHubPrActionsRoutes } from './workspace-github-pr-actions.js';
 import {
   createWorkspacePrDecisionCache,
@@ -19,7 +22,10 @@ import {
   createWorkspacePrDiscussionCache,
   registerWorkspaceGitHubPrDiscussionRoutes,
 } from './workspace-github-pr-discussion.js';
-import { registerWorkspaceQualifiedGitHubPrsRoutes } from './workspace-github-prs.js';
+import {
+  isRuntimeCommitAllowed,
+  registerWorkspaceQualifiedGitHubPrsRoutes,
+} from './workspace-github-prs.js';
 
 const REPORT_CACHE_TTL_MS = 30_000;
 const REPORT_CACHE_MAX_ENTRIES = 64;
@@ -50,8 +56,10 @@ export function registerWorkspaceGitHubPrRoutesBundle(
     app,
     deps,
   );
-  const decisionCache = createWorkspacePrDecisionCache();
-  const discussionCache = createWorkspacePrDiscussionCache();
+  const isRuntimeActive = (runtime: WorkspaceRuntime): boolean =>
+    isRuntimeCommitAllowed(deps.workspaceRegistry, runtime);
+  const decisionCache = createWorkspacePrDecisionCache({ isRuntimeActive });
+  const discussionCache = createWorkspacePrDiscussionCache({ isRuntimeActive });
   const reportCache = new Map<
     string,
     {

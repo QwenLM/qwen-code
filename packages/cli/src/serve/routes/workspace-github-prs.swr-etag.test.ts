@@ -382,4 +382,44 @@ describe('workspace GitHub PR list and files SWR + ETag/304', () => {
     expect(second.headers['etag']).toBe(first.headers['etag']);
     expect(fetchPrsMock).toHaveBeenCalledTimes(1);
   });
+
+  it('does not reuse a previous runtime generation cache after replacement', async () => {
+    const clock = 10_000;
+    fetchPrsMock
+      .mockResolvedValueOnce({ kind: 'ok', pullRequests: [PR_V1] })
+      .mockResolvedValueOnce({ kind: 'ok', pullRequests: [PR_V2] });
+
+    const registry = createWorkspaceRegistry([
+      makeRuntime('primary', '/work/replaced-runtime'),
+    ]);
+    const app = express();
+    registerWorkspaceQualifiedGitHubPrsRoutes(app, {
+      workspaceRegistry: registry,
+      sendBridgeError,
+      mutate: passthroughMutate,
+      cacheTtlMs: 30_000,
+      staleTtlMs: 300_000,
+      now: () => clock,
+    });
+
+    const first = await request(app).get('/workspaces/primary/github/prs');
+    expect(first.status).toBe(200);
+    expect(first.body.pullRequests).toEqual([PR_V1]);
+    expect(fetchPrsMock).toHaveBeenCalledTimes(1);
+
+    const entry = registry.getEntryByWorkspaceId('primary')!;
+    expect(registry.beginReplacement(entry, 'rev-2')).toBe(true);
+    registry.activateReplacement(
+      entry,
+      makeRuntime('primary', '/work/replaced-runtime'),
+      'rev-2',
+    );
+
+    // Same cwd/env/PR, but a new runtime generation must not read the old
+    // snapshot or join an old in-flight request.
+    const second = await request(app).get('/workspaces/primary/github/prs');
+    expect(second.status).toBe(200);
+    expect(second.body.pullRequests).toEqual([PR_V2]);
+    expect(fetchPrsMock).toHaveBeenCalledTimes(2);
+  });
 });

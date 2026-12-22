@@ -601,63 +601,74 @@ export function PrPanelView({
     [discussionSupported, hasDiscussionFetcher],
   );
 
-  const loadFiles = useCallback(async () => {
-    const gen = ++filesGenRef.current;
-    filesHeadShaRef.current = null;
-    setFilesState({ kind: 'loading' });
-    try {
-      for (let attempt = 0; attempt <= 1; attempt += 1) {
-        const res = await clientRef.current
-          .workspaceByCwd(workspaceCwd)
-          .workspaceGitHubPullRequestFiles(
-            prNumber,
-            gitCwd,
-            gitSessionId,
-            repo,
-          );
-        if (filesGenRef.current !== gen || !aliveRef.current) return;
-        if (!res.available) {
-          filesHeadShaRef.current = null;
-          setFilesState({ kind: 'unavailable' });
-          return;
-        }
-        const expectedHeadSha = decisionHeadShaRef.current;
-        if (
-          expectedHeadSha !== null &&
-          Boolean(res.headSha) &&
-          res.headSha !== expectedHeadSha
-        ) {
-          // Discard a files snapshot from a superseded head (for instance from
-          // an overlapping shared read) and re-fetch once; never display stale
-          // files as current.
-          if (attempt < 1) {
-            continue;
-          }
-          filesHeadShaRef.current = null;
-          setFilesState({
-            kind: 'error',
-            cliUnavailable: false,
-            headMismatch: true,
-            detail: `${res.headSha.slice(0, 7)} ≠ ${expectedHeadSha.slice(0, 7)}`,
-          });
-          return;
-        }
-        filesHeadShaRef.current = res.headSha || null;
-        setFilesState({ kind: 'ready', data: res });
-        return;
-      }
-    } catch (err) {
-      if (filesGenRef.current !== gen || !aliveRef.current) return;
+  const loadFiles = useCallback(
+    async (refresh = false) => {
+      const gen = ++filesGenRef.current;
       filesHeadShaRef.current = null;
-      const cliUnavailable =
-        getDaemonErrorCode(err) === 'github_cli_unavailable';
-      setFilesState({
-        kind: 'error',
-        cliUnavailable,
-        detail: cliUnavailable ? null : daemonErrorMessage(err),
-      });
-    }
-  }, [workspaceCwd, prNumber, gitCwd, gitSessionId, repo]);
+      setFilesState({ kind: 'loading' });
+      try {
+        for (let attempt = 0; attempt <= 1; attempt += 1) {
+          const forceRefresh = refresh || attempt > 0;
+          const workspace = clientRef.current.workspaceByCwd(workspaceCwd);
+          const res = forceRefresh
+            ? await workspace.workspaceGitHubPullRequestFiles(
+                prNumber,
+                gitCwd,
+                gitSessionId,
+                repo,
+                true,
+              )
+            : await workspace.workspaceGitHubPullRequestFiles(
+                prNumber,
+                gitCwd,
+                gitSessionId,
+                repo,
+              );
+          if (filesGenRef.current !== gen || !aliveRef.current) return;
+          if (!res.available) {
+            filesHeadShaRef.current = null;
+            setFilesState({ kind: 'unavailable' });
+            return;
+          }
+          const expectedHeadSha = decisionHeadShaRef.current;
+          if (
+            expectedHeadSha !== null &&
+            Boolean(res.headSha) &&
+            res.headSha !== expectedHeadSha
+          ) {
+            // Discard a files snapshot from a superseded head (for instance from
+            // an overlapping shared read) and re-fetch once; never display stale
+            // files as current.
+            if (attempt < 1) {
+              continue;
+            }
+            filesHeadShaRef.current = null;
+            setFilesState({
+              kind: 'error',
+              cliUnavailable: false,
+              headMismatch: true,
+              detail: `${res.headSha.slice(0, 7)} ≠ ${expectedHeadSha.slice(0, 7)}`,
+            });
+            return;
+          }
+          filesHeadShaRef.current = res.headSha || null;
+          setFilesState({ kind: 'ready', data: res });
+          return;
+        }
+      } catch (err) {
+        if (filesGenRef.current !== gen || !aliveRef.current) return;
+        filesHeadShaRef.current = null;
+        const cliUnavailable =
+          getDaemonErrorCode(err) === 'github_cli_unavailable';
+        setFilesState({
+          kind: 'error',
+          cliUnavailable,
+          detail: cliUnavailable ? null : daemonErrorMessage(err),
+        });
+      }
+    },
+    [workspaceCwd, prNumber, gitCwd, gitSessionId, repo],
+  );
 
   useEffect(() => {
     setActiveSection(initialSection);
@@ -804,7 +815,7 @@ export function PrPanelView({
     // the branch returns to the same decision head, neither release condition
     // can otherwise become true and submission would stay blocked forever.
     if (activeSection === 'changes' || headMismatchLatchedRef.current) {
-      void loadFiles();
+      void loadFiles(true);
     } else if (filesState.kind !== 'idle') {
       filesGenRef.current += 1;
       filesHeadShaRef.current = null;

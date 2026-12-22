@@ -368,4 +368,77 @@ describe('decision & discussion SWR caches + weak ETag / 304 routes', () => {
     expect(afterInvalidate.body.discussion.comments[0].body).toBe('comment v2');
     expect(afterInvalidate.headers['etag']).not.toBe(first.headers['etag']);
   });
+
+  it('serves automation reports matching the stale decision snapshot, not a newer remote head', async () => {
+    let now = 1_000;
+    let resolveBg!: (v: FetchGitHubPullRequestDecisionResult) => void;
+    const decisionA = sampleDecision({
+      title: 'A',
+      headSha: 'a'.repeat(40),
+    });
+    const decisionB = sampleDecision({
+      title: 'B',
+      headSha: 'b'.repeat(40),
+    });
+    const fetchWorkspaceDecision = vi
+      .fn()
+      .mockResolvedValueOnce({ kind: 'ok' as const, decision: decisionA })
+      .mockImplementationOnce(
+        () =>
+          new Promise<FetchGitHubPullRequestDecisionResult>((resolve) => {
+            resolveBg = resolve;
+          }),
+      )
+      .mockResolvedValue({ kind: 'ok' as const, decision: decisionB });
+    const fetchAutomationReports = vi
+      .fn()
+      .mockResolvedValueOnce({ reports: [{ tag: 'reports-A' }] })
+      .mockResolvedValue({ reports: [{ tag: 'reports-B' }] });
+
+    const app = express();
+    registerWorkspaceGitHubPrDecisionRoutes(app, {
+      workspaceRegistry: createWorkspaceRegistry([makeRuntime(tmpDir)]),
+      sendBridgeError,
+      isAllowedHost: async () => true,
+      fetchWorkspaceDecision: fetchWorkspaceDecision as never,
+      fetchAutomationReports: fetchAutomationReports as never,
+      cacheTtlMs: 30_000,
+      cacheStaleTtlMs: 300_000,
+      now: () => now,
+    });
+
+    const first = await request(app).get(
+      '/workspaces/primary/github/prs/42/decision',
+    );
+    expect(first.status).toBe(200);
+    expect(first.body.decision.headSha).toBe('a'.repeat(40));
+    expect(first.body.automationReports).toEqual([{ tag: 'reports-A' }]);
+    expect(fetchAutomationReports).toHaveBeenCalledTimes(1);
+
+    // Enter the stale window while the remote head has already moved to B.
+    now = 40_000;
+    const stale = await request(app).get(
+      '/workspaces/primary/github/prs/42/decision',
+    );
+    expect(stale.status).toBe(200);
+    expect(stale.body.decision.headSha).toBe('a'.repeat(40));
+    // The stale decision must carry the reports fetched for that same snapshot,
+    // never a fresh query against the newer head.
+    expect(stale.body.automationReports).toEqual([{ tag: 'reports-A' }]);
+    expect(fetchAutomationReports).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() =>
+      expect(fetchWorkspaceDecision).toHaveBeenCalledTimes(2),
+    );
+
+    now = 41_000;
+    resolveBg({ kind: 'ok', decision: decisionB });
+    await new Promise((r) => setTimeout(r, 15));
+    const refreshed = await request(app).get(
+      '/workspaces/primary/github/prs/42/decision',
+    );
+    expect(refreshed.status).toBe(200);
+    expect(refreshed.body.decision.headSha).toBe('b'.repeat(40));
+    expect(refreshed.body.automationReports).toEqual([{ tag: 'reports-B' }]);
+    expect(fetchAutomationReports).toHaveBeenCalledTimes(2);
+  });
 });

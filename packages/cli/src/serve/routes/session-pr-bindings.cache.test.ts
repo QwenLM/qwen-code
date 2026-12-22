@@ -382,4 +382,70 @@ describe('scanWorkspaceBindings fingerprint cache, negative cache, and log throt
     expect(listItemSpy).toHaveBeenCalledTimes(2);
     expect(readPrSpy).toHaveBeenCalledTimes(2);
   });
+
+  it('revalidates ownership when the runtime-status sidecar appears or disappears', async () => {
+    const { transcriptPath } = await seedSession(SESSION_A, [101]);
+    // Make the transcript cwd mismatch so ownership depends on runtime status.
+    const record = JSON.parse(
+      (await fsp.readFile(transcriptPath, 'utf8')).trim(),
+    );
+    record.cwd = path.join(tmpRoot, 'other-repo');
+    await fsp.writeFile(transcriptPath, `${JSON.stringify(record)}\n`, 'utf8');
+    const runtimeStatusPath = path.join(chatsDir, `${SESSION_A}.runtime.json`);
+    const writeStatus = () =>
+      fsp.writeFile(
+        runtimeStatusPath,
+        JSON.stringify({
+          schema_version: 1,
+          pid: 4242,
+          session_id: SESSION_A,
+          work_dir: workspaceCwd,
+          hostname: 'test-host',
+          started_at: 1_800_000_000_000,
+          qwen_version: '0.30.9',
+        }),
+        'utf8',
+      );
+    await writeStatus();
+    const runtime = makeRuntime(workspaceCwd);
+    let fakeNow = Date.now() + 10_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => fakeNow);
+
+    const out1: SessionPrBindingSummary[] = [];
+    expect(await scanWorkspaceBindings(runtime, out1)).toBe(false);
+    expect(out1[0]?.prs.map((p) => p.number)).toEqual([101]);
+
+    await fsp.unlink(runtimeStatusPath);
+    fakeNow += 10_000;
+    const out2: SessionPrBindingSummary[] = [];
+    await scanWorkspaceBindings(runtime, out2);
+    expect(out2).toHaveLength(0);
+
+    await writeStatus();
+    fakeNow += 10_000;
+    const out3: SessionPrBindingSummary[] = [];
+    expect(await scanWorkspaceBindings(runtime, out3)).toBe(false);
+    expect(out3[0]?.prs.map((p) => p.number)).toEqual([101]);
+  });
+
+  it('retries a transient sidecar read error instead of pinning it to the fingerprint', async () => {
+    await seedSession(SESSION_A, [101]);
+    const runtime = makeRuntime(workspaceCwd);
+    let fakeNow = Date.now() + 10_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => fakeNow);
+    const readSpy = vi.spyOn(sessionPrService, 'readSessionPrsDetailed');
+    readSpy.mockImplementationOnce(async () => {
+      throw Object.assign(new Error('EIO: i/o error'), { code: 'EIO' });
+    });
+
+    const out1: SessionPrBindingSummary[] = [];
+    expect(await scanWorkspaceBindings(runtime, out1)).toBe(true);
+    expect(out1).toHaveLength(0);
+
+    fakeNow += 7 * 24 * 60 * 60 * 1000;
+    const out2: SessionPrBindingSummary[] = [];
+    expect(await scanWorkspaceBindings(runtime, out2)).toBe(false);
+    expect(out2[0]?.prs.map((p) => p.number)).toEqual([101]);
+    expect(readSpy).toHaveBeenCalledTimes(2);
+  });
 });

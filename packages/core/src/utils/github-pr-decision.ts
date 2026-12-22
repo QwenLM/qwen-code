@@ -38,6 +38,7 @@ import {
 } from './github-prs.js';
 import {
   extractRepositoryIsFork,
+  resolveCanonicalPullRequestUrl,
   resolveDirectDecisionTarget,
 } from './github-pr-local-repo.js';
 import type { SessionPrMergeStateStatus } from '../services/session-pr-service.js';
@@ -1722,9 +1723,16 @@ export function parseGitHubPullRequestDecisionGraphQl(
     ? firstCommit['statusCheckRollup']
     : undefined;
   const rawContexts = isRecord(rollup) ? rollup['contexts'] : undefined;
-  const checks = buildChecksDetail(rawContexts, location);
 
   const number = positiveSafeInteger(pullRequest['number']) ?? target.number;
+  const effectiveCanonicalUrl = resolveCanonicalPullRequestUrl(
+    canonicalUrl,
+    target.host,
+    typeof pullRequest['url'] === 'string' ? pullRequest['url'] : undefined,
+    number,
+  );
+  const effectiveLocation = buildPrLocation(effectiveCanonicalUrl) ?? location;
+  const checks = buildChecksDetail(rawContexts, effectiveLocation);
   const rawTitle =
     typeof pullRequest['title'] === 'string' ? pullRequest['title'] : '';
   const title = sanitizeBoundedText(rawTitle, DECISION_TITLE_MAX);
@@ -1784,7 +1792,7 @@ export function parseGitHubPullRequestDecisionGraphQl(
       ...(viewerLogin ? { viewerLogin } : {}),
       ...(viewerCanMergeAsAdmin !== undefined ? { viewerCanMergeAsAdmin } : {}),
       number,
-      url: canonicalUrl,
+      url: effectiveCanonicalUrl,
       title,
       state,
       isDraft,
@@ -1930,7 +1938,7 @@ async function loadGitHubPullRequestDecision(
       parsed.decision.verificationWindowTruncated = true;
     }
     const firstPage = extractContextsPage(raw.stdout);
-    const location = buildPrLocation(canonicalUrl);
+    const location = buildPrLocation(parsed.decision.url);
     if (firstPage?.hasNextPage && firstPage.endCursor && location) {
       const allNodes = [...firstPage.nodes];
       let cursor = firstPage.endCursor;

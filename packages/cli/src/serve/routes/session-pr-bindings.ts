@@ -104,7 +104,7 @@ type CachedTranscriptSnapshot =
   | { kind: 'item'; sourceType?: string; mtimeIso: string }
   | { kind: 'absent' }
   | { kind: 'empty_file' }
-  | { kind: 'unreadable' }
+  | { kind: 'unreadable'; structural: boolean }
   | { kind: 'error'; cause: string };
 
 type CachedSidecarSnapshot =
@@ -120,6 +120,7 @@ type CachedSidecarSnapshot =
 interface CachedBindingSessionEntry {
   transcriptStamp?: string;
   transcriptSeq?: number;
+  runtimeStamp?: string;
   belongsToProject?: boolean;
   transcript?: CachedTranscriptSnapshot;
   archivedStamp?: string;
@@ -150,6 +151,8 @@ interface FileFingerprint {
   stamp: string;
   racy: boolean;
   absent: boolean;
+  symlink: boolean;
+  regularFile: boolean;
 }
 
 function statKindTag(st: {
@@ -192,7 +195,13 @@ async function probeFileFingerprint(
     lst = await lstat(filePath, { bigint: true });
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
-      return { stamp: 'absent', racy: false, absent: true };
+      return {
+        stamp: 'absent',
+        racy: false,
+        absent: true,
+        symlink: false,
+        regularFile: false,
+      };
     }
     throw err;
   }
@@ -205,6 +214,8 @@ async function probeFileFingerprint(
         stamp: `l:${linkStamp}|${statKindTag(target)}:${formatStatStamp(target)}`,
         racy: linkRacy || isStatRacy(target, Date.now()),
         absent: false,
+        symlink: true,
+        regularFile: target.isFile(),
       };
     } catch (err) {
       const code = (err as NodeJS.ErrnoException).code;
@@ -213,12 +224,16 @@ async function probeFileFingerprint(
           stamp: `l:${linkStamp}|dangling`,
           racy: linkRacy,
           absent: false,
+          symlink: true,
+          regularFile: false,
         };
       }
       return {
         stamp: `l:${linkStamp}|err:${code ?? 'ERR'}`,
         racy: linkRacy,
         absent: false,
+        symlink: true,
+        regularFile: false,
       };
     }
   }
@@ -226,6 +241,8 @@ async function probeFileFingerprint(
     stamp: `${statKindTag(lst)}:${formatStatStamp(lst)}`,
     racy: linkRacy,
     absent: false,
+    symlink: false,
+    regularFile: lst.isFile(),
   };
 }
 
@@ -430,7 +447,13 @@ async function readTranscriptSnapshot(
   // getSessionListItem swallows read errors into "no records"; a non-empty
   // (or non-file) transcript that produced none is unreadable, live or not.
   if (!stats.isFile() || stats.size > 0) {
-    return { kind: 'unreadable' };
+    // A symlink or non-regular file is a persistent structural condition and
+    // may be negative-cached; a regular file that yielded no records can be a
+    // transient read failure and must be retried on the next scan.
+    return {
+      kind: 'unreadable',
+      structural: transcriptProbe.symlink || !transcriptProbe.regularFile,
+    };
   }
   return { kind: 'empty_file' };
 }
@@ -466,7 +489,10 @@ async function resolveAttribution(
       transcriptPath,
       transcriptProbe,
     );
-    if (transcriptCacheCurrent()) {
+    const cacheable =
+      snapshot.kind !== 'error' &&
+      !(snapshot.kind === 'unreadable' && !snapshot.structural);
+    if (transcriptCacheCurrent() && cacheable) {
       cacheEntry.transcript = snapshot;
     } else if (cacheEntry.transcriptSeq === transcriptSeq) {
       cacheEntry.transcript = undefined;
@@ -634,6 +660,20 @@ export async function scanWorkspaceBindings(
     if (cacheEntry.transcriptSeq === undefined) {
       cacheEntry.transcriptSeq = nextBindingCacheSeq();
     }
+    // Session ownership can also be established by the runtime-status sidecar
+    // (workDir), independently of the transcript. Invalidate the cached
+    // ownership verdict whenever that file appears, disappears, or changes.
+    const runtimeStatusPath = join(
+      dirname(prPath),
+      `${sessionId}.runtime.json`,
+    );
+    const runtimeProbe = await probeFileFingerprint(runtimeStatusPath);
+    if (runtimeProbe.racy || cacheEntry.runtimeStamp !== runtimeProbe.stamp) {
+      cacheEntry.runtimeStamp = runtimeProbe.racy
+        ? undefined
+        : runtimeProbe.stamp;
+      cacheEntry.belongsToProject = undefined;
+    }
     return {
       cacheEntry,
       transcriptProbe,
@@ -739,7 +779,9 @@ export async function scanWorkspaceBindings(
             cause: err instanceof Error ? err.message : String(err),
           };
         }
-        if (!prProbe.racy) {
+        // A transient read failure must not be pinned to the file fingerprint:
+        // retry it on the next scan instead of hiding the binding indefinitely.
+        if (!prProbe.racy && sidecar.status !== 'error') {
           cacheEntry.sidecarStamp = prProbe.stamp;
           cacheEntry.sidecar = sidecar;
         } else {

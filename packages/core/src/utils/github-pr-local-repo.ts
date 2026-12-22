@@ -501,6 +501,35 @@ export async function resolveLocalGitHubRepoFromConfig(
   return undefined;
 }
 
+/**
+ * GitHub resolves a renamed/transferred repository transparently, so a direct
+ * GraphQL query may succeed under the old name while the payload carries the
+ * canonical URL. Prefer that canonical URL only when its host and PR number
+ * still match the requested pull request.
+ */
+export function resolveCanonicalPullRequestUrl(
+  originalUrl: string,
+  originalHost: string,
+  payloadUrl: string | undefined,
+  expectedNumber: number,
+): string {
+  if (!payloadUrl) return originalUrl;
+  const payloadTarget = parseGitHubPullRequestTarget(payloadUrl);
+  const payloadCanonicalUrl = payloadTarget
+    ? pullRequestViewUrl(payloadUrl)
+    : undefined;
+  if (
+    !payloadCanonicalUrl ||
+    !payloadTarget ||
+    payloadTarget.number !== expectedNumber ||
+    canonicalGhRepoHost(payloadTarget.host) !==
+      canonicalGhRepoHost(originalHost)
+  ) {
+    return originalUrl;
+  }
+  return payloadCanonicalUrl;
+}
+
 export function extractRepositoryIsFork(rawJson: string): boolean {
   let parsed: unknown;
   try {

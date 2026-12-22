@@ -55,6 +55,8 @@ export const WORKSPACE_PR_DECISION_CACHE_MAX_ENTRIES = 64;
 export interface WorkspacePrDecisionCachedOutcome {
   result: FetchGitHubPullRequestDecisionResult;
   fetchedAt: number;
+  /** True when this outcome was served from the stale-while-revalidate window. */
+  stale?: boolean;
 }
 
 export interface WorkspacePrDecisionCacheOptions {
@@ -62,6 +64,7 @@ export interface WorkspacePrDecisionCacheOptions {
   staleTtlMs?: number;
   maxEntries?: number;
   now?: () => number;
+  isRuntimeActive?: (runtime: WorkspaceRuntime) => boolean;
 }
 
 export interface WorkspacePrDecisionCache {
@@ -83,6 +86,7 @@ export interface WorkspacePrDecisionCache {
       signal?: AbortSignal;
       scopeKey?: string;
       canCommit?: () => boolean;
+      runtime?: WorkspaceRuntime;
     },
   ): Promise<WorkspacePrDecisionCachedOutcome>;
   invalidate(workspaceCwd: string, prNumber?: number): void;
@@ -91,6 +95,7 @@ export interface WorkspacePrDecisionCache {
 interface CachedDecisionEntry {
   rootKey: string;
   number: number;
+  runtime?: WorkspaceRuntime;
   outcome: WorkspacePrDecisionCachedOutcome;
   storedAt: number;
 }
@@ -98,6 +103,7 @@ interface CachedDecisionEntry {
 interface InflightDecisionEntry {
   rootKey: string;
   number: number;
+  runtime?: WorkspaceRuntime;
   controller: AbortController;
   subscribers: number;
   background: boolean;
@@ -134,8 +140,13 @@ export function createWorkspacePrDecisionCache(
     Math.floor(options.maxEntries ?? WORKSPACE_PR_DECISION_CACHE_MAX_ENTRIES),
   );
   const now = options.now ?? (() => Date.now());
+  const isRuntimeActive = options.isRuntimeActive;
   const cache = new Map<string, CachedDecisionEntry>();
   const inflight = new Map<string, InflightDecisionEntry>();
+  const entryRuntimeUsable = (runtime: WorkspaceRuntime | undefined): boolean =>
+    runtime === undefined ||
+    isRuntimeActive === undefined ||
+    isRuntimeActive(runtime);
 
   const resolveRootKey = (workspaceCwd: string): string =>
     findGitRoot(workspaceCwd) ?? workspaceCwd;
@@ -155,6 +166,10 @@ export function createWorkspacePrDecisionCache(
     | undefined => {
     const entry = cache.get(key);
     if (!entry) return undefined;
+    if (!entryRuntimeUsable(entry.runtime)) {
+      cache.delete(key);
+      return undefined;
+    }
     const age = now() - entry.storedAt;
     if (age < ttlMs) {
       cache.delete(key);
@@ -174,6 +189,7 @@ export function createWorkspacePrDecisionCache(
     key: string,
     rootKey: string,
     prNumber: number,
+    runtime: WorkspaceRuntime | undefined,
     outcome: WorkspacePrDecisionCachedOutcome,
   ): void => {
     if (ttlMs === 0 && staleTtlMs === 0) return;
@@ -181,6 +197,7 @@ export function createWorkspacePrDecisionCache(
     cache.set(key, {
       rootKey,
       number: prNumber,
+      runtime,
       outcome,
       storedAt: outcome.fetchedAt,
     });
@@ -195,6 +212,7 @@ export function createWorkspacePrDecisionCache(
     key: string,
     rootKey: string,
     prNumber: number,
+    runtime: WorkspaceRuntime | undefined,
     loader: (
       signal: AbortSignal,
     ) => Promise<FetchGitHubPullRequestDecisionResult>,
@@ -205,6 +223,7 @@ export function createWorkspacePrDecisionCache(
     const entry: InflightDecisionEntry = {
       rootKey,
       number: prNumber,
+      runtime,
       controller,
       subscribers: 0,
       background,
@@ -230,7 +249,7 @@ export function createWorkspacePrDecisionCache(
             !controller.signal.aborted &&
             (canCommit === undefined || canCommit())
           ) {
-            storeCached(key, rootKey, prNumber, { result, fetchedAt });
+            storeCached(key, rootKey, prNumber, runtime, { result, fetchedAt });
           }
         }
         return { result, fetchedAt };
@@ -313,7 +332,11 @@ export function createWorkspacePrDecisionCache(
       const rootKey = resolveRootKey(workspaceCwd);
       const key = makeKey(rootKey, repo, prNumber, getOptions?.scopeKey);
       const refresh = getOptions?.refresh === true;
-      const existing = inflight.get(key);
+      const existingEntry = inflight.get(key);
+      const existing =
+        existingEntry && entryRuntimeUsable(existingEntry.runtime)
+          ? existingEntry
+          : undefined;
       if (existing) {
         if (!existing.background || refresh) {
           return subscribe(key, existing, getOptions?.signal);
@@ -331,12 +354,13 @@ export function createWorkspacePrDecisionCache(
               key,
               rootKey,
               prNumber,
+              getOptions?.runtime,
               loader,
               true,
               getOptions?.canCommit,
             );
           }
-          return Promise.resolve(cached.outcome);
+          return Promise.resolve({ ...cached.outcome, stale: true });
         }
       }
 
@@ -344,6 +368,7 @@ export function createWorkspacePrDecisionCache(
         key,
         rootKey,
         prNumber,
+        getOptions?.runtime,
         loader,
         false,
         getOptions?.canCommit,
@@ -403,6 +428,8 @@ export function registerWorkspaceGitHubPrDecisionRoutes(
   const cache =
     deps.cache ??
     createWorkspacePrDecisionCache({
+      isRuntimeActive: (runtime) =>
+        isRuntimeCommitAllowed(deps.workspaceRegistry, runtime),
       ...(deps.cacheTtlMs !== undefined ? { ttlMs: deps.cacheTtlMs } : {}),
       ...(deps.cacheStaleTtlMs !== undefined
         ? { staleTtlMs: deps.cacheStaleTtlMs }
@@ -415,6 +442,40 @@ export function registerWorkspaceGitHubPrDecisionRoutes(
   const fetchWorkspaceDecision =
     deps.fetchWorkspaceDecision ?? fetchWorkspaceGitHubPullRequestDecision;
   const isAllowedHost = deps.isAllowedHost ?? isAllowedPrSelectorHost;
+
+  // Automation reports must travel with the exact decision snapshot they were
+  // fetched for. When a stale decision is served, attach only the reports
+  // memoized for that snapshot instead of querying the (possibly newer) remote
+  // head, which would mix two commits in one response.
+  interface AutomationMemoEntry {
+    reports?: unknown[];
+    warnings?: string[];
+    error?: string;
+  }
+  const automationMemo = new Map<string, AutomationMemoEntry>();
+  const automationMemoKey = (
+    scopeKey: string,
+    repo: string | undefined,
+    prNumber: number,
+    outcome: WorkspacePrDecisionCachedOutcome,
+  ): string =>
+    `${scopeKey}\u0000${repo ?? ''}\u0000${prNumber}\u0000${outcome.fetchedAt}\u0000${
+      outcome.result.kind === 'ok'
+        ? (outcome.result.decision.headSha ?? '')
+        : ''
+    }`;
+  const rememberAutomation = (
+    key: string,
+    entry: AutomationMemoEntry,
+  ): void => {
+    if (automationMemo.has(key)) automationMemo.delete(key);
+    automationMemo.set(key, entry);
+    while (automationMemo.size > WORKSPACE_PR_DECISION_CACHE_MAX_ENTRIES) {
+      const oldest = automationMemo.keys().next().value;
+      if (oldest === undefined) break;
+      automationMemo.delete(oldest);
+    }
+  };
 
   app.get(
     '/workspaces/:workspace/github/prs/:number/decision',
@@ -516,7 +577,7 @@ export function registerWorkspaceGitHubPrDecisionRoutes(
               env,
               signal,
             }),
-          { refresh, signal: abortScope.signal, scopeKey, canCommit },
+          { refresh, signal: abortScope.signal, scopeKey, canCommit, runtime },
         );
         if (abortScope.signal.aborted || res.writableEnded || res.destroyed) {
           return;
@@ -571,39 +632,55 @@ export function registerWorkspaceGitHubPrDecisionRoutes(
         let automationReportWarnings: string[] | undefined;
         let automationReportsError: string | undefined;
         if (deps.fetchAutomationReports) {
-          try {
-            const reportResult = refresh
-              ? await deps.fetchAutomationReports(
-                  decision,
-                  runtime,
-                  abortScope.signal,
-                  { refresh: true },
-                )
-              : await deps.fetchAutomationReports(
-                  decision,
-                  runtime,
-                  abortScope.signal,
-                );
-            if (Array.isArray(reportResult)) {
-              automationReports = reportResult;
-            } else if (reportResult) {
-              automationReports = reportResult.reports;
-              if (reportResult.warnings && reportResult.warnings.length > 0) {
-                automationReportWarnings = reportResult.warnings;
+          const memoKey = automationMemoKey(scopeKey, repo, prNumber, outcome);
+          const servingStale = outcome.stale === true && !refresh;
+          if (servingStale) {
+            const memo = automationMemo.get(memoKey);
+            if (memo) {
+              automationReports = memo.reports;
+              automationReportWarnings = memo.warnings;
+              automationReportsError = memo.error;
+            }
+          } else {
+            try {
+              const reportResult = refresh
+                ? await deps.fetchAutomationReports(
+                    decision,
+                    runtime,
+                    abortScope.signal,
+                    { refresh: true },
+                  )
+                : await deps.fetchAutomationReports(
+                    decision,
+                    runtime,
+                    abortScope.signal,
+                  );
+              if (Array.isArray(reportResult)) {
+                automationReports = reportResult;
+              } else if (reportResult) {
+                automationReports = reportResult.reports;
+                if (reportResult.warnings && reportResult.warnings.length > 0) {
+                  automationReportWarnings = reportResult.warnings;
+                }
               }
+              rememberAutomation(memoKey, {
+                reports: automationReports,
+                warnings: automationReportWarnings,
+              });
+            } catch (err) {
+              if (
+                abortScope.signal.aborted ||
+                res.writableEnded ||
+                res.destroyed
+              ) {
+                return;
+              }
+              automationReportsError = sanitizeGitHubPrErrorMessage(
+                err instanceof Error ? err.message : String(err),
+                runtime.workspaceCwd,
+              );
+              rememberAutomation(memoKey, { error: automationReportsError });
             }
-          } catch (err) {
-            if (
-              abortScope.signal.aborted ||
-              res.writableEnded ||
-              res.destroyed
-            ) {
-              return;
-            }
-            automationReportsError = sanitizeGitHubPrErrorMessage(
-              err instanceof Error ? err.message : String(err),
-              runtime.workspaceCwd,
-            );
           }
         }
         if (abortScope.signal.aborted || res.writableEnded || res.destroyed) {

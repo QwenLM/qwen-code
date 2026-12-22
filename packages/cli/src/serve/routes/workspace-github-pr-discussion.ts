@@ -69,6 +69,7 @@ export interface WorkspacePrDiscussionCacheOptions {
   staleTtlMs?: number;
   maxEntries?: number;
   now?: () => number;
+  isRuntimeActive?: (runtime: WorkspaceRuntime) => boolean;
 }
 
 export interface WorkspacePrDiscussionCache {
@@ -92,6 +93,7 @@ export interface WorkspacePrDiscussionCache {
       signal?: AbortSignal;
       scopeKey?: string;
       canCommit?: () => boolean;
+      runtime?: WorkspaceRuntime;
     },
   ): Promise<WorkspacePrDiscussionCachedOutcome>;
   invalidate(workspaceCwd: string, prNumber?: number): void;
@@ -100,6 +102,7 @@ export interface WorkspacePrDiscussionCache {
 interface CachedDiscussionEntry {
   rootKey: string;
   number: number;
+  runtime?: WorkspaceRuntime;
   outcome: WorkspacePrDiscussionCachedOutcome;
   storedAt: number;
 }
@@ -107,6 +110,7 @@ interface CachedDiscussionEntry {
 interface InflightDiscussionEntry {
   rootKey: string;
   number: number;
+  runtime?: WorkspaceRuntime;
   controller: AbortController;
   subscribers: number;
   background: boolean;
@@ -143,8 +147,13 @@ export function createWorkspacePrDiscussionCache(
     Math.floor(options.maxEntries ?? WORKSPACE_PR_DISCUSSION_CACHE_MAX_ENTRIES),
   );
   const now = options.now ?? (() => Date.now());
+  const isRuntimeActive = options.isRuntimeActive;
   const cache = new Map<string, CachedDiscussionEntry>();
   const inflight = new Map<string, InflightDiscussionEntry>();
+  const entryRuntimeUsable = (runtime: WorkspaceRuntime | undefined): boolean =>
+    runtime === undefined ||
+    isRuntimeActive === undefined ||
+    isRuntimeActive(runtime);
 
   const resolveRootKey = (workspaceCwd: string): string =>
     findGitRoot(workspaceCwd) ?? workspaceCwd;
@@ -165,6 +174,10 @@ export function createWorkspacePrDiscussionCache(
     | undefined => {
     const entry = cache.get(key);
     if (!entry) return undefined;
+    if (!entryRuntimeUsable(entry.runtime)) {
+      cache.delete(key);
+      return undefined;
+    }
     const age = now() - entry.storedAt;
     if (age < ttlMs) {
       cache.delete(key);
@@ -184,6 +197,7 @@ export function createWorkspacePrDiscussionCache(
     key: string,
     rootKey: string,
     prNumber: number,
+    runtime: WorkspaceRuntime | undefined,
     outcome: WorkspacePrDiscussionCachedOutcome,
   ): void => {
     if (ttlMs === 0 && staleTtlMs === 0) return;
@@ -191,6 +205,7 @@ export function createWorkspacePrDiscussionCache(
     cache.set(key, {
       rootKey,
       number: prNumber,
+      runtime,
       outcome,
       storedAt: outcome.fetchedAt,
     });
@@ -205,6 +220,7 @@ export function createWorkspacePrDiscussionCache(
     key: string,
     rootKey: string,
     prNumber: number,
+    runtime: WorkspaceRuntime | undefined,
     loader: (
       signal: AbortSignal,
     ) => Promise<FetchGitHubPullRequestDiscussionResult>,
@@ -215,6 +231,7 @@ export function createWorkspacePrDiscussionCache(
     const entry: InflightDiscussionEntry = {
       rootKey,
       number: prNumber,
+      runtime,
       controller,
       subscribers: 0,
       background,
@@ -240,7 +257,7 @@ export function createWorkspacePrDiscussionCache(
             !controller.signal.aborted &&
             (canCommit === undefined || canCommit())
           ) {
-            storeCached(key, rootKey, prNumber, { result, fetchedAt });
+            storeCached(key, rootKey, prNumber, runtime, { result, fetchedAt });
           }
         }
         return { result, fetchedAt };
@@ -329,7 +346,11 @@ export function createWorkspacePrDiscussionCache(
         getOptions?.scopeKey,
       );
       const refresh = getOptions?.refresh === true;
-      const existing = inflight.get(key);
+      const existingEntry = inflight.get(key);
+      const existing =
+        existingEntry && entryRuntimeUsable(existingEntry.runtime)
+          ? existingEntry
+          : undefined;
       if (existing) {
         if (!existing.background || refresh) {
           return subscribe(key, existing, getOptions?.signal);
@@ -347,6 +368,7 @@ export function createWorkspacePrDiscussionCache(
               key,
               rootKey,
               prNumber,
+              getOptions?.runtime,
               loader,
               true,
               getOptions?.canCommit,
@@ -360,6 +382,7 @@ export function createWorkspacePrDiscussionCache(
         key,
         rootKey,
         prNumber,
+        getOptions?.runtime,
         loader,
         false,
         getOptions?.canCommit,
@@ -508,6 +531,8 @@ export function registerWorkspaceGitHubPrDiscussionRoutes(
   const cache =
     deps.cache ??
     createWorkspacePrDiscussionCache({
+      isRuntimeActive: (runtime) =>
+        isRuntimeCommitAllowed(deps.workspaceRegistry, runtime),
       ...(deps.cacheTtlMs !== undefined ? { ttlMs: deps.cacheTtlMs } : {}),
       ...(deps.cacheStaleTtlMs !== undefined
         ? { staleTtlMs: deps.cacheStaleTtlMs }
@@ -618,7 +643,7 @@ export function registerWorkspaceGitHubPrDiscussionRoutes(
               env,
               signal,
             }),
-          { refresh, signal: abortScope.signal, scopeKey, canCommit },
+          { refresh, signal: abortScope.signal, scopeKey, canCommit, runtime },
         );
         if (abortScope.signal.aborted || res.writableEnded || res.destroyed) {
           return;

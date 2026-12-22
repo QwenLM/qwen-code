@@ -362,11 +362,13 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
   }
   interface CachedPrsEntry {
     rootKey: string;
+    runtime: WorkspaceRuntime;
     outcome: CachedPrsOutcome;
     storedAt: number;
   }
   interface PrsInflightEntry {
     rootKey: string;
+    runtime: WorkspaceRuntime;
     promise: Promise<CachedPrsOutcome>;
     abortController: AbortController;
     activeSubscribers: number;
@@ -378,14 +380,17 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
   const resolvePrCacheKey = (cwd: string): string => findGitRoot(cwd) ?? cwd;
 
   const resolvePrCacheEntryKey = (
-    workspaceCwd: string,
+    runtime: WorkspaceRuntime,
     query: ParsedPrListQuery,
-    env: Readonly<Record<string, string | undefined>> | undefined,
   ): string =>
-    `${resolvePrCacheKey(workspaceCwd)}\u0000${envFingerprintForGh(env)}\u0000${query.state}\u0000${query.author ?? ''}\u0000${query.search ?? ''}\u0000${query.limit}`;
+    `${resolvePrCacheKey(runtime.workspaceCwd)}\u0000${envFingerprintForGh(runtime.env.effectiveEnv)}\u0000${query.state}\u0000${query.author ?? ''}\u0000${query.search ?? ''}\u0000${query.limit}`;
+
+  const entryRuntimeUsable = (runtime: WorkspaceRuntime): boolean =>
+    isRuntimeCommitAllowed(deps.workspaceRegistry, runtime);
 
   interface CachedPrFilesEntry {
     rootKey: string;
+    runtime: WorkspaceRuntime;
     workspaceCwd: string;
     number: number;
     result: FetchGitHubPullRequestFilesResult;
@@ -393,6 +398,7 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
   }
   interface PrFilesInflightEntry {
     rootKey: string;
+    runtime: WorkspaceRuntime;
     workspaceCwd: string;
     number: number;
     background: boolean;
@@ -437,12 +443,14 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
   const storePrsCached = (
     cacheKey: string,
     rootKey: string,
+    runtime: WorkspaceRuntime,
     outcome: CachedPrsOutcome,
   ): void => {
     if (ttlMs === 0 && staleTtlMs === 0) return;
     if (prsCached.has(cacheKey)) prsCached.delete(cacheKey);
     prsCached.set(cacheKey, {
       rootKey,
+      runtime,
       outcome,
       storedAt: outcome.fetchedAt,
     });
@@ -468,6 +476,10 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
   ): { state: 'fresh' | 'stale'; outcome: CachedPrsOutcome } | undefined => {
     const entry = prsCached.get(cacheKey);
     if (!entry) return undefined;
+    if (!entryRuntimeUsable(entry.runtime)) {
+      prsCached.delete(cacheKey);
+      return undefined;
+    }
     const age = now() - entry.storedAt;
     if (age < ttlMs) {
       prsCached.delete(cacheKey);
@@ -486,6 +498,7 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
   const startPrsInflight = (
     cacheKey: string,
     rootKey: string,
+    runtime: WorkspaceRuntime,
     workspaceCwd: string,
     query: ParsedPrListQuery,
     env: Readonly<Record<string, string | undefined>> | undefined,
@@ -502,6 +515,7 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
     };
     const entry: PrsInflightEntry = {
       rootKey,
+      runtime,
       promise: Promise.resolve({
         result: { kind: 'not_a_repo' },
         fetchedAt: 0,
@@ -527,7 +541,7 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
             !abortController.signal.aborted &&
             canCommit()
           ) {
-            storePrsCached(cacheKey, rootKey, { result, fetchedAt });
+            storePrsCached(cacheKey, rootKey, runtime, { result, fetchedAt });
           }
         }
         return { result, fetchedAt };
@@ -555,14 +569,14 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
     refresh: boolean,
   ): AcquiredPrsLoad => {
     const rootKey = resolvePrCacheKey(runtime.workspaceCwd);
-    const cacheKey = resolvePrCacheEntryKey(
-      runtime.workspaceCwd,
-      query,
-      runtime.env.effectiveEnv,
-    );
+    const cacheKey = resolvePrCacheEntryKey(runtime, query);
     const canCommit = (): boolean =>
       isRuntimeCommitAllowed(deps.workspaceRegistry, runtime);
-    const existing = prsInflight.get(cacheKey);
+    const existingEntry = prsInflight.get(cacheKey);
+    const existing =
+      existingEntry && entryRuntimeUsable(existingEntry.runtime)
+        ? existingEntry
+        : undefined;
     if (existing) {
       if (!existing.background || refresh) {
         return { kind: 'inflight', cacheKey, entry: existing };
@@ -583,6 +597,7 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
           startPrsInflight(
             cacheKey,
             rootKey,
+            runtime,
             runtime.workspaceCwd,
             query,
             runtime.env.effectiveEnv,
@@ -596,6 +611,7 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
     const entry = startPrsInflight(
       cacheKey,
       rootKey,
+      runtime,
       runtime.workspaceCwd,
       query,
       runtime.env.effectiveEnv,
@@ -608,6 +624,7 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
   const storePrFilesCached = (
     key: string,
     rootKey: string,
+    runtime: WorkspaceRuntime,
     workspaceCwd: string,
     number: number,
     result: FetchGitHubPullRequestFilesResult,
@@ -616,6 +633,7 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
     if (prFilesCached.has(key)) prFilesCached.delete(key);
     prFilesCached.set(key, {
       rootKey,
+      runtime,
       workspaceCwd,
       number,
       result,
@@ -645,6 +663,10 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
     | undefined => {
     const entry = prFilesCached.get(key);
     if (!entry) return undefined;
+    if (!entryRuntimeUsable(entry.runtime)) {
+      prFilesCached.delete(key);
+      return undefined;
+    }
     const age = now() - entry.storedAt;
     if (age < filesTtlMs) {
       prFilesCached.delete(key);
@@ -663,6 +685,7 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
   const startPrFilesInflight = (
     key: string,
     rootKey: string,
+    runtime: WorkspaceRuntime,
     workspaceCwd: string,
     cwd: string,
     number: number,
@@ -673,6 +696,7 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
   ): PrFilesInflightEntry => {
     const entry: PrFilesInflightEntry = {
       rootKey,
+      runtime,
       workspaceCwd,
       number,
       background,
@@ -690,7 +714,14 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
         if (prFilesInflight.get(key) === entry) {
           prFilesInflight.delete(key);
           if (result.kind === 'ok' && canCommit()) {
-            storePrFilesCached(key, rootKey, workspaceCwd, number, result);
+            storePrFilesCached(
+              key,
+              rootKey,
+              runtime,
+              workspaceCwd,
+              number,
+              result,
+            );
           }
         }
         return result;
@@ -719,7 +750,11 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
     const key = `${cwd}\u0000${envFingerprintForGh(runtime.env.effectiveEnv)}\u0000${number}\u0000${repo ?? ''}`;
     const canCommit = (): boolean =>
       isRuntimeCommitAllowed(deps.workspaceRegistry, runtime);
-    const existing = prFilesInflight.get(key);
+    const existingEntry = prFilesInflight.get(key);
+    const existing =
+      existingEntry && entryRuntimeUsable(existingEntry.runtime)
+        ? existingEntry
+        : undefined;
     if (existing) {
       if (!existing.background || refresh) {
         return existing.promise;
@@ -738,6 +773,7 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
           startPrFilesInflight(
             key,
             rootKey,
+            runtime,
             runtime.workspaceCwd,
             cwd,
             number,
@@ -753,6 +789,7 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
     return startPrFilesInflight(
       key,
       rootKey,
+      runtime,
       runtime.workspaceCwd,
       cwd,
       number,
