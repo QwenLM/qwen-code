@@ -162,7 +162,7 @@ describe('isDaemonSessionPrInfo', () => {
           unresolvedReviewThreadsTruncated: true,
         },
       }),
-    ).toBe(false);
+    ).toBe(true);
     expect(
       isDaemonSessionPrInfo({
         ...valid,

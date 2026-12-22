@@ -4198,6 +4198,7 @@ mod tests {
         super::parse_usage_discovery_manifest_checked(stdin_buf).expect("valid test manifest")
     }
 
+    #[cfg(unix)]
     #[allow(clippy::too_many_arguments)]
     fn scan_one_usage_file(
         idx: usize,
@@ -4753,6 +4754,7 @@ mod tests {
         assert_eq!(raw_last_top_level_timestamp(nested.as_bytes()), Ok(None));
     }
 
+    #[cfg(unix)]
     fn usage_result_bytes(result: &UsageFileResult) -> Vec<u8> {
         let mut out = Vec::new();
         write_usage_file_result(&mut out, result, None).unwrap();

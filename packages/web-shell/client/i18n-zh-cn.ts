@@ -19,6 +19,7 @@ import { TRAJECTORY_FILTER_MESSAGES_ZH } from './trajectory/filter-messages.js';
 import { TRAJECTORY_WINDOW_MESSAGES_ZH } from './trajectory/window-messages.js';
 import { VOICE_MESSAGES_ZH } from './voice/messages.js';
 import { LIVE_MESSAGES_ZH } from './live/messages.js';
+import { SHELL_MODE_MESSAGES_ZH } from './components/composer/shell-mode-messages.js';
 import { MCP_APP_MESSAGES_ZH } from './mcp-app/messages.js';
 import { COLLAB_MESSAGES_ZH } from './components/workspace-agents/messages.js';
 import { SETTINGS_MESSAGES_ZH } from './settings/messages.js';
@@ -304,6 +305,7 @@ export const ZH: Messages = {
   'footnotes.next': '下一条引用',
   'footnotes.citations': (v) => `${v?.count ?? 0} 个引用`,
   'daemon.connection.paused': '无法连接服务，自动刷新已暂停，正在尝试恢复。',
+  'daemon.connection.offline': '当前网络已离线，恢复连接后将自动重连。',
   'daemon.connection.authRequired':
     '服务认证失败，请检查凭证；自动刷新已暂停。',
   'daemon.connection.unavailable': '无法连接服务。',
@@ -4184,6 +4186,14 @@ export const ZH: Messages = {
   'model.pin': '收藏模型',
   'model.unpin': '取消收藏',
   'model.section': '模型',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'model.alias': '本地别名',
+        'model.samples': '样本不足',
+        'model.success': '成功率',
+        'model.ttft': (v) => `平均首 token ${v?.['ms']} 毫秒`,
+      }),
   'model.search': '搜索模型',
   'reasoning.options': '选项',
   'reasoning.thinking': '深度思考',
@@ -4837,6 +4847,7 @@ export const ZH: Messages = {
   'tasks.paused': '已暂停',
   'tasks.kind.shell': 'Shell',
   'tasks.kind.monitor': '监控',
+  'tasks.kind.mcpEvents': 'MCP 事件',
   'tasks.kind.workflow': '工作流',
   'workflow.graph.waiting': '等待第一个 Agent 调度…',
   'workflow.graph.notRecorded': '这次运行没有保存执行图。',
@@ -5036,6 +5047,59 @@ export const ZH: Messages = {
       ? `正在执行 ${v?.count ?? 0} 个工具：${v?.name ?? '工具'}`
       : `正在执行 ${v?.name ?? '工具'}`,
   'toolGroup.runningPrefix': '正在执行',
+  'toolSummary.explicitFailed': (v) => {
+    const action = String(v?.action ?? '操作');
+    return action.endsWith('失败') ? action : `${action}失败`;
+  },
+  'toolSummary.explicitCancelled': (v) => `已取消${v?.action ?? '操作'}`,
+  'toolSummary.mcp.running': (v) => `正在调用 ${v?.tool ?? '工具'}`,
+  'toolSummary.mcp.completed': (v) => `已调用 ${v?.tool ?? '工具'}`,
+  'toolSummary.mcp.failed': (v) => `调用 ${v?.tool ?? '工具'} 失败`,
+  'toolSummary.mcp.cancelled': (v) => `已取消调用 ${v?.tool ?? '工具'}`,
+  'toolSummary.browser.open.running': (v) =>
+    v?.target ? `正在打开 ${v.target}` : '正在打开页面',
+  'toolSummary.browser.open.completed': (v) =>
+    v?.target ? `已打开 ${v.target}` : '已打开页面',
+  'toolSummary.browser.open.failed': (v) =>
+    v?.target ? `打开 ${v.target} 失败` : '打开页面失败',
+  'toolSummary.browser.open.cancelled': (v) =>
+    v?.target ? `已取消打开 ${v.target}` : '已取消打开页面',
+  'toolSummary.browser.script.running': '正在执行页面脚本',
+  'toolSummary.browser.script.completed': '已执行页面脚本',
+  'toolSummary.browser.script.failed': '执行页面脚本失败',
+  'toolSummary.browser.script.cancelled': '已取消执行页面脚本',
+  'toolSummary.browser.click.running': '正在点击页面元素',
+  'toolSummary.browser.click.completed': '已点击页面元素',
+  'toolSummary.browser.click.failed': '点击页面元素失败',
+  'toolSummary.browser.click.cancelled': '已取消点击页面元素',
+  'toolSummary.browser.fill.running': '正在填写页面内容',
+  'toolSummary.browser.fill.completed': '已填写页面内容',
+  'toolSummary.browser.fill.failed': '填写页面内容失败',
+  'toolSummary.browser.fill.cancelled': '已取消填写页面内容',
+  'toolSummary.browser.screenshot.running': '正在截取页面画面',
+  'toolSummary.browser.screenshot.completed': '已截取页面画面',
+  'toolSummary.browser.screenshot.failed': '截取页面画面失败',
+  'toolSummary.browser.screenshot.cancelled': '已取消截取页面画面',
+  'toolSummary.browser.snapshot.running': '正在获取页面快照',
+  'toolSummary.browser.snapshot.completed': '已获取页面快照',
+  'toolSummary.browser.snapshot.failed': '获取页面快照失败',
+  'toolSummary.browser.snapshot.cancelled': '已取消获取页面快照',
+  'toolSummary.browser.wait.running': '正在等待页面响应',
+  'toolSummary.browser.wait.completed': '已完成页面等待',
+  'toolSummary.browser.wait.failed': '等待页面响应失败',
+  'toolSummary.browser.wait.cancelled': '已取消等待页面响应',
+  'toolSummary.browser.close.running': '正在关闭页面',
+  'toolSummary.browser.close.completed': '已关闭页面',
+  'toolSummary.browser.close.failed': '关闭页面失败',
+  'toolSummary.browser.close.cancelled': '已取消关闭页面',
+  'toolSummary.browser.listPages.running': '正在查看页面列表',
+  'toolSummary.browser.listPages.completed': '已查看页面列表',
+  'toolSummary.browser.listPages.failed': '查看页面列表失败',
+  'toolSummary.browser.listPages.cancelled': '已取消查看页面列表',
+  'toolSummary.browser.selectPage.running': '正在切换页面',
+  'toolSummary.browser.selectPage.completed': '已切换页面',
+  'toolSummary.browser.selectPage.failed': '切换页面失败',
+  'toolSummary.browser.selectPage.cancelled': '已取消切换页面',
   'thinking.expand': '展开思考',
   'thinking.collapse': '收起思考',
   'thinking.running': (v) => `正在思考${v?.duration ? ` ${v.duration}` : ''}`,
@@ -5783,6 +5847,7 @@ export const ZH: Messages = {
   ...READ_ALOUD_MESSAGES_ZH,
   ...MCP_APP_MESSAGES_ZH,
   ...VOICE_MESSAGES_ZH,
+  ...SHELL_MODE_MESSAGES_ZH,
   ...LIVE_MESSAGES_ZH,
   ...COLLAB_MESSAGES_ZH,
   ...SETTINGS_MESSAGES_ZH,

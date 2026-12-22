@@ -258,6 +258,27 @@ describe('MCP event tools', () => {
       expect(tracker.events.subscribe).not.toHaveBeenCalled();
     });
 
+    it('is refused before the dialog when the server has no events on its connection', async () => {
+      const unsupported = fakeEvents();
+      unsupported.events.supported = false;
+      session = fakeConfig(
+        new Map([
+          ['tracker', { client: tracker.client, connectionId: 'a' }],
+          ['legacy', { client: unsupported.client, connectionId: 'b' }],
+        ]),
+      );
+
+      for (const server of ['legacy', 'offline']) {
+        await expect(
+          new SubscribeMcpEventTool(session.config)
+            .build({ ...subscribeParams, server })
+            .getConfirmationDetails(never),
+        ).rejects.toThrow(
+          `MCP server "${server}" does not offer events on its current connection.`,
+        );
+      }
+    });
+
     it.each([ApprovalMode.YOLO, ApprovalMode.PLAN])(
       'is refused in %s mode, before the dialog and at execution',
       async (mode) => {
@@ -574,22 +595,22 @@ describe('the MCP Events switch', () => {
       ...overrides,
     }) as unknown as Config;
 
-  it('is active only when the setting is on in the interactive terminal UI', () => {
+  it('is active only when the setting is on, in the interactive terminal UI or an ACP session', () => {
+    const acp = { getExperimentalZedIntegration: () => true };
     expect(isMcpEventsActive(surface(false))).toBe(false);
     // A stub Config without the field reads as off, not as undefined.
     expect(isMcpEventsActive({} as Config)).toBe(false);
     expect(isMcpEventsActive(surface(true))).toBe(true);
+    expect(isMcpEventsActive(surface(true, false, acp))).toBe(true);
+    expect(isMcpEventsActive(surface(false, false, acp))).toBe(false);
     expect(isMcpEventsActive(surface(true, false))).toBe(false);
-    expect(
-      isMcpEventsActive(
-        surface(true, true, { getExperimentalZedIntegration: () => true }),
-      ),
-    ).toBe(false);
-    expect(
-      isMcpEventsActive(
-        surface(true, true, { getInputFormat: () => 'stream-json' }),
-      ),
-    ).toBe(false);
+    for (const interactive of [true, false]) {
+      expect(
+        isMcpEventsActive(
+          surface(true, interactive, { getInputFormat: () => 'stream-json' }),
+        ),
+      ).toBe(false);
+    }
   });
 
   it('keeps both tools from subagents and teammates', () => {

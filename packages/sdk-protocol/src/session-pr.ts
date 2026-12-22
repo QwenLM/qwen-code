@@ -413,9 +413,7 @@ function isDaemonSessionPrActivity(
         v['unresolvedReviewThreads'] > 0 &&
         v['unresolvedReviewThreads'] <= 10_000)) &&
     (v['unresolvedReviewThreadsTruncated'] === undefined ||
-      (v['unresolvedReviewThreadsTruncated'] === true &&
-        typeof v['unresolvedReviewThreads'] === 'number' &&
-        v['unresolvedReviewThreads'] > 0)) &&
+      v['unresolvedReviewThreadsTruncated'] === true) &&
     (v['unresolvedReviewThreadAuthors'] === undefined ||
       (typeof v['unresolvedReviewThreads'] === 'number' &&
         v['unresolvedReviewThreads'] > 0 &&
@@ -641,6 +639,8 @@ export function isDaemonSessionPrMergeInfo(
       v['mergeable'] === 'unknown') &&
     (v['mergeStateStatus'] === undefined ||
       isDaemonSessionPrMergeStateStatus(v['mergeStateStatus'])) &&
+    (v['isMergeQueueEnabled'] === undefined ||
+      typeof v['isMergeQueueEnabled'] === 'boolean') &&
     (v['viewerCanMergeAsAdmin'] === undefined ||
       typeof v['viewerCanMergeAsAdmin'] === 'boolean') &&
     (v['viewerLogin'] === undefined ||

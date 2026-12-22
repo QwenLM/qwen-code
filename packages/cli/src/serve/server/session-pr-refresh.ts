@@ -489,7 +489,7 @@ function activityFromWatchState(
       ? { commentsObservedAt: state.commentsObservedAt }
       : {}),
     ...(state.headSha !== undefined ? { headSha: state.headSha } : {}),
-    ...(state.isDraft === true ? { isDraft: true } : {}),
+    ...(state.isDraft !== undefined ? { isDraft: state.isDraft } : {}),
     ...(state.mergeableObserved !== undefined
       ? { mergeable: state.mergeableObserved }
       : {}),

@@ -140,11 +140,12 @@ Managed Agent 服务端的顶层设置：内置 agent 的修订号、存储的 A
 
 ## `qwen.managed-agent.diagnostics`
 
-只读 Session 诊断接口控制项，包括是否在 Turn 与 Tool 诊断响应中暴露持久化的 W3C trace ID。
+只读 Session 诊断控制项，包括 W3C trace ID 暴露以及是否将 Turn 与 Tool 阶段耗时持久化到数据库。
 
 | 属性 | 环境变量 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- | --- |
 | `expose-trace-id` | `QWEN_MANAGED_AGENT_DIAGNOSTICS_EXPOSE_TRACE_ID` | 布尔 | `true` | 只读 Turn、Tool 与组件耗时诊断响应是否暴露从持久化 `traceparent` 元数据中提取并校验过的 32 位小写十六进制 W3C `traceId`（以及据此渲染的 `traceUrl`）。设为 false 时 `traceId` 与 `traceUrl` 一律返回 `null`；`tracestate` 与 `spanId` 永远不会暴露。 |
+| `phase-timings-persistence-enabled` | `QWEN_MANAGED_AGENT_DIAGNOSTICS_PHASE_TIMINGS_PERSISTENCE_ENABLED` | 布尔 | `true` | 是否在执行过程中将 Turn 与 Tool 阶段耗时写入 `ma_turn.phase_timings_json` 与 `ma_tool_execution.phase_timings_json`（包括审批等待耗时回填）。已由外部 OpenTelemetry 后端提供耗时拆解时可设为 `false`，省去这部分 SQL；OpenTelemetry Span、指标与 `traceparent` 传播不受影响。关闭期间，Turn 与 Tool 诊断接口对新的 Turn 与 Tool 返回 `phaseTimings: null`，此前已记录的耗时仍可查看。这两列仍是必需的数据库结构。 |
 
 ## `qwen.managed-agent.dispatch`
 

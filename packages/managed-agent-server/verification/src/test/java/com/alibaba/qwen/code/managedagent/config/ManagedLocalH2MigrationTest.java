@@ -61,7 +61,9 @@ class ManagedLocalH2MigrationTest {
     @Test
     void frozenV1BaselineDigestIsLockedAgainstInPlaceEdits() {
         assertThat(ManagedSchema.baselineDigest())
-                .as("Re-pin ManagedSchema.FROZEN_V1_SHA256 together with any V1__managed_schema.sql change.")
+                .as(
+                        "Do not edit V1__managed_schema.sql in place; add an incremental V<next>__*.sql migration"
+                                + " (or re-pin ManagedSchema.FROZEN_V1_SHA256 during a labeled breaking reset).")
                 .isEqualTo(ManagedSchema.FROZEN_V1_SHA256);
         List<ManagedSchema.MigrationScript> chain = ManagedSchema.migrations();
         assertThat(chain).isNotEmpty();
@@ -89,7 +91,7 @@ class ManagedLocalH2MigrationTest {
                         .load();
         new ManagedSchemaConfiguration().freshManagedSchema(upgradedSource).migrate(upgradedFlyway);
 
-        assertThat(ManagedSchema.schemaVersion(upgradedSource)).isEqualTo(7);
+        assertThat(ManagedSchema.schemaVersion(upgradedSource)).isEqualTo(9);
         JdbcTemplate jdbc = new JdbcTemplate(upgradedSource);
         assertThat(
                         jdbc.queryForList(
@@ -97,7 +99,7 @@ class ManagedLocalH2MigrationTest {
                                         + " WHERE success = TRUE AND version IS NOT NULL"
                                         + " ORDER BY installed_rank",
                                 String.class))
-                .containsExactly("1", "2", "3", "4", "5", "6", "7");
+                .containsExactly("1", "2", "3", "4", "5", "6", "7", "8", "9");
         assertThat(
                         jdbc.queryForObject(
                                 "SELECT phase_timings_json FROM ma_turn WHERE turn_id = 'turn-v1'",
@@ -510,10 +512,10 @@ class ManagedLocalH2MigrationTest {
         Flyway flyway = Flyway.configure().dataSource(reopened)
                 .locations(ManagedSchema.FLYWAY_LOCATION).load();
         new ManagedSchemaConfiguration().freshManagedSchema(reopened).migrate(flyway);
-        assertThat(ManagedSchema.schemaVersion(reopened)).isEqualTo(7);
+        assertThat(ManagedSchema.schemaVersion(reopened)).isEqualTo(9);
         assertThat(new JdbcTemplate(reopened).queryForList(
                 "SELECT version FROM flyway_schema_history WHERE version IS NOT NULL ORDER BY installed_rank",
-                String.class)).containsExactly("1", "2", "3", "4", "5", "6", "7");
+                String.class)).containsExactly("1", "2", "3", "4", "5", "6", "7", "8", "9");
         assertThat(new JdbcTemplate(reopened).queryForObject(
                 "SELECT agent_id FROM ma_session WHERE session_id = 'sess-v1'", String.class))
                 .isEqualTo("qwen-code");
