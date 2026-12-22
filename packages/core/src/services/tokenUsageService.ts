@@ -29,7 +29,7 @@ import {
   clearActiveMonthCache,
   cloneActiveMonthPrefixCrc,
   commitActiveMonthState,
-  computeActiveMonthPrefixCrcFromFile,
+  computeStableActiveMonthPrefixCrcFromFile,
   createEmptyActiveMonthPrefixCrc,
   getActiveMonthCache,
   getCurrentLocalTimeZone,
@@ -1307,9 +1307,9 @@ async function loadActiveMonthWithIncrementalCache(options: {
         });
         effectiveStats = attempt.effectiveStats;
         if (attempt.result !== null && attempt.anchors) {
-          const rustPrefixCrc = await computeActiveMonthPrefixCrcFromFile(
+          const rustPrefixCrc = await computeStableActiveMonthPrefixCrcFromFile(
             filePath,
-            effectiveStats.size,
+            effectiveStats,
           );
           if (rustPrefixCrc) {
             applyRustTokenLedgerResult(monthTable, attempt.result, filePath);

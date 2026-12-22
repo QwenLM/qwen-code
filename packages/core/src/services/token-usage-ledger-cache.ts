@@ -335,6 +335,27 @@ export async function computeActiveMonthPrefixCrcFromFile(
   }
 }
 
+export async function computeStableActiveMonthPrefixCrcFromFile(
+  filePath: string,
+  expectedStats: fs.Stats,
+): Promise<ActiveMonthPrefixCrcState | undefined> {
+  const sameFileStats = (left: fs.Stats, right: fs.Stats): boolean =>
+    left.dev === right.dev &&
+    left.ino === right.ino &&
+    left.size === right.size &&
+    left.mtimeMs === right.mtimeMs &&
+    left.ctimeMs === right.ctimeMs;
+  const before = await fs.promises.stat(filePath).catch(() => undefined);
+  if (!before || !sameFileStats(before, expectedStats)) return undefined;
+  const state = await computeActiveMonthPrefixCrcFromFile(
+    filePath,
+    expectedStats.size,
+  );
+  if (!state) return undefined;
+  const after = await fs.promises.stat(filePath).catch(() => undefined);
+  return after && sameFileStats(before, after) ? state : undefined;
+}
+
 async function verifyActiveMonthPrefixCrcs(
   filePath: string,
   chunkCrcs: readonly string[],
@@ -1452,7 +1473,7 @@ export async function maybePersistActiveMonthDiskCheckpoint(options: {
     headAnchorHex: state.headAnchorBytes.toString('hex'),
     tailAnchorOffset: state.tailAnchorOffset,
     tailAnchorHex: state.tailAnchorBytes.toString('hex'),
-    prefixChunkCrcs: state.prefixCrc.chunkCrcs,
+    prefixChunkCrcs: [...state.prefixCrc.chunkCrcs],
     prefixTailCrc: tailLength === 0 ? '' : crc32Hex(state.prefixCrc.tailCrc),
     dropped: state.dropped,
     ...serializeBody(state.monthTable),
