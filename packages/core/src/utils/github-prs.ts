@@ -4002,9 +4002,10 @@ export async function fetchGitHubPullRequestFiles(
 // (including sandboxed verification comments), `reviews(last: 20)` with
 // `comments(last: 10)` covers recent submitted reviews and inline comments,
 // `reviewThreads(last: 100)` with each thread's first comment review state
-// counts unresolved submitted inline threads, and
-// `latestOpinionatedReviews(last: 20)` reads active approver logins (~455 max
-// GraphQL nodes instead of 10,100). Raw comment bodies are processed in memory
+// and author counts unresolved submitted inline threads, and
+// `latestOpinionatedReviews(last: 20)` reads active approving and
+// changes-requested reviewer logins (~555 max GraphQL nodes instead of
+// 10,100). Raw comment bodies are processed in memory
 // only — never returned verbatim — to derive a bounded sanitized `excerpt` for
 // the winning latest comment and a closed-enum `verification` summary.
 const GH_PR_COMMENT_ACTIVITY_FIELDS = `      reviewDecision
