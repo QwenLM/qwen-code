@@ -46,6 +46,9 @@ interface McpServerEntry {
   mcpStatus?: string;
   resourceCount?: number;
   description?: string;
+  configOrigin?: string;
+  config?: unknown;
+  entryCount?: number;
 }
 
 type LoadMcpStatusFn = () => Promise<{
@@ -713,7 +716,15 @@ export function createMcpResourcesProvider(
         if (signal.aborted) return [];
         const lowerQuery = query.toLowerCase();
         return status.servers
-          .filter((server) => !server.disabled)
+          .filter(
+            (server) =>
+              !server.disabled &&
+              // Bundled / pool-only diagnostic rows are absent from the
+              // workspace Config; resource lookup would only fail with
+              // "MCP server not configured".
+              server.configOrigin !== 'bundled' &&
+              !(server.config === undefined && server.entryCount !== undefined),
+          )
           .map((server): AtMentionItem => {
             const safeName = sanitizeInsertText(server.name);
             const count =

@@ -287,6 +287,49 @@ describe('summarizeMcp', () => {
     });
   });
 
+  it('excludes bundled built-in servers from configured counts', () => {
+    const summary = summarizeMcp(
+      mcpStatus({
+        servers: [
+          server({
+            name: 'generated-ui',
+            mcpStatus: 'connected',
+            configOrigin: 'bundled',
+            entryCount: 1,
+          }),
+          server({ name: 'a', mcpStatus: 'connected' }),
+        ],
+      }),
+    );
+    expect(summary).toEqual({
+      initialized: true,
+      discoveryState: 'completed',
+      configured: 1,
+      connected: 1,
+      failed: 0,
+      disabled: 0,
+    });
+
+    const bundledOnly = summarizeMcp(
+      mcpStatus({
+        servers: [
+          server({
+            name: 'generated-ui',
+            mcpStatus: 'connected',
+            configOrigin: 'bundled',
+            entryCount: 1,
+          }),
+        ],
+      }),
+    );
+    expect(bundledOnly).toMatchObject({
+      configured: 0,
+      connected: 0,
+      failed: 0,
+      disabled: 0,
+    });
+  });
+
   it('keeps the idle placeholder unknown rather than reporting zero', () => {
     const snapshot: WorkspaceOverviewSnapshot = {
       mcp: summarizeMcp(

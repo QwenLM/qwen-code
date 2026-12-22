@@ -109,6 +109,53 @@ describe('useAtMentionSources helpers', () => {
     ).toMatchObject([{ label: 'package.json' }]);
     expect(globWorkspace).toHaveBeenCalledTimes(1);
   });
+  it('skips bundled and pool-only diagnostic MCP rows in @ resource suggestions', async () => {
+    const loadMcpStatus = vi.fn().mockResolvedValue({
+      servers: [
+        {
+          kind: 'mcp_server',
+          name: 'generated-ui',
+          disabled: false,
+          configOrigin: 'bundled',
+          entryCount: 1,
+          transport: 'stdio',
+          status: 'ok',
+          mcpStatus: 'connected',
+        },
+        {
+          kind: 'mcp_server',
+          name: 'pool-only',
+          disabled: false,
+          configOrigin: 'runtime',
+          entryCount: 1,
+          transport: 'stdio',
+          status: 'ok',
+          mcpStatus: 'connected',
+        },
+        {
+          kind: 'mcp_server',
+          name: 'docs',
+          disabled: false,
+          resourceCount: 2,
+          description: 'docs server',
+        },
+      ],
+    });
+    const cache = createBuiltinProviderCache();
+    const provider = createMcpResourcesProvider(
+      () => ({ loadMcpStatus, loadMcpResources: vi.fn() }),
+      () => cache,
+      'MCP',
+      '',
+      (count) => `${count} resources`,
+    );
+    const items = await provider.search({
+      query: '',
+      signal: new AbortController().signal,
+    });
+    expect(items.map((item) => item.label)).toEqual(['docs']);
+  });
+
   it('keeps MCP servers referenceable without a resource-reading action', async () => {
     const loadMcpStatus = vi.fn().mockResolvedValue({
       servers: [

@@ -99,10 +99,16 @@ export interface WorkspaceMcpSummary {
 export function summarizeMcp(
   status: DaemonWorkspaceMcpStatus,
 ): WorkspaceMcpSummary {
+  // Bundled built-in servers are managed outside user MCP settings; exclude
+  // them so starting or reclaiming their pooled process never changes the
+  // "configured" count shown here or on the MCP management page.
+  const managedServers = status.servers.filter(
+    (server) => server.configOrigin !== 'bundled',
+  );
   let connected = 0;
   let failed = 0;
   let disabled = 0;
-  for (const server of status.servers) {
+  for (const server of managedServers) {
     if (server.disabled) {
       disabled += 1;
       continue;
@@ -113,7 +119,7 @@ export function summarizeMcp(
   return {
     initialized: status.initialized,
     discoveryState: status.discoveryState,
-    configured: status.servers.length,
+    configured: managedServers.length,
     connected,
     failed,
     disabled,
