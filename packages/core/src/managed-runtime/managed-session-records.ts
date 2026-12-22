@@ -271,6 +271,7 @@ export const MANAGED_SESSION_ENABLED_CHANNEL_ADAPTERS = Object.freeze([
   'msteams',
   'gitlab',
   'dws',
+  'telegram',
 ] as const);
 
 /**

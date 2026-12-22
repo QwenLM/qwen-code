@@ -99,4 +99,55 @@ describe('Hosted permission evaluation', () => {
       ),
     ).resolves.toBe('default');
   });
+
+  it('evaluates expanded 35-rule and 64-rule allow lists while preserving deny > ask > allow', async () => {
+    const cliAllow = (count: number) =>
+      Array.from(
+        { length: count },
+        (_, i) => `Bash(example-cli read ${i + 1})`,
+      );
+    const mixed = {
+      allow: cliAllow(35),
+      ask: ['Bash(example-cli read 34)'],
+      deny: ['Bash(example-cli read 33)'],
+    };
+    await expect(
+      evaluateHostedPermissionRules(
+        mixed,
+        call('run_shell_command', { command: 'example-cli read 35' }),
+      ),
+    ).resolves.toBe('allow');
+    await expect(
+      evaluateHostedPermissionRules(
+        mixed,
+        call('run_shell_command', { command: 'example-cli read 34' }),
+      ),
+    ).resolves.toBe('ask');
+    await expect(
+      evaluateHostedPermissionRules(
+        mixed,
+        call('run_shell_command', { command: 'example-cli read 33' }),
+      ),
+    ).resolves.toBe('deny');
+    await expect(
+      evaluateHostedPermissionRules(
+        mixed,
+        call('run_shell_command', { command: 'example-cli read 36' }),
+      ),
+    ).resolves.toBe('default');
+
+    const fullAllow = { allow: cliAllow(64), ask: [], deny: [] };
+    await expect(
+      evaluateHostedPermissionRules(
+        fullAllow,
+        call('run_shell_command', { command: 'example-cli read 64' }),
+      ),
+    ).resolves.toBe('allow');
+    await expect(
+      evaluateHostedPermissionRules(
+        fullAllow,
+        call('run_shell_command', { command: 'example-cli read 65' }),
+      ),
+    ).resolves.toBe('default');
+  });
 });

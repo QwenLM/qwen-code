@@ -491,7 +491,7 @@ export const ZH: Messages = {
   'managed.permissionRules.description':
     '规则仅属于当前会话，空闲时可编辑。拒绝优先，显式询问始终需要人工确认，包括 YOLO 模式。',
   'managed.permissionRules.syntax':
-    '每行一条：Read、Bash(git status*)、WebFetch(domain:example.com) 或 mcp__server__tool。暂不支持路径规则；每类最多 32 条，合计 64 条。',
+    '每行一条：Read、Bash(git status*)、WebFetch(domain:example.com) 或 mcp__server__tool。暂不支持路径规则；允许最多 64 条，询问与拒绝各最多 32 条，合计 64 条。',
   'managed.permissionRules.allow': '允许',
   'managed.permissionRules.ask': '每次询问',
   'managed.permissionRules.deny': '拒绝',
@@ -3942,6 +3942,7 @@ export const ZH: Messages = {
   'mcp.restartEntries': (v) =>
     `已重启 ${v?.['name'] ?? ''} 的 ${v?.restarted ?? 0}/${v?.total ?? 0} 个条目${v?.failedReasons ? `（失败：${v.failedReasons}）` : ''}`,
   'mcp.source': '来源',
+  'mcp.source.bundled': '内置',
   'mcp.source.extension': '扩展',
   'mcp.source.project': '项目 MCP（.mcp.json）',
   'mcp.source.workspace': '工作区设置',
@@ -3954,6 +3955,7 @@ export const ZH: Messages = {
   'mcp.status.needsApproval': '待审批',
   'mcp.status.rejected': '已拒绝',
   'mcp.status.connected': '已连接',
+  'mcp.status.standby': '待命',
   'mcp.status.connecting': '连接中',
   'mcp.status.disconnected': '未连接',
   'mcp.status.disconnectedTitle': '已断开',

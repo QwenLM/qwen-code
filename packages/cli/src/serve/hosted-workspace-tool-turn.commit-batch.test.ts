@@ -11,12 +11,14 @@ import path from 'node:path';
 import type { Part } from '@google/genai';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ToolCallRequestInfo } from '@qwen-code/qwen-code-core/core/turn.js';
+import { HookEventName } from '@qwen-code/qwen-code-core/hooks/types.js';
 import {
   openManagedSession,
   type ManagedSession,
 } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-assembly.js';
 import { createManagedHarnessHandle } from '@qwen-code/qwen-code-core/managed-runtime/managed-harness-factory.js';
 import { LocalManagedSessionResourceStore } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-resources.js';
+import type { HostedHookSession } from './hosted-hook-session.js';
 import {
   HostedWorkspaceToolTurn,
   HOSTED_WORKSPACE_SHELL_PROFILE,
@@ -98,6 +100,7 @@ describe('HostedWorkspaceToolTurn tool_result commit batching', () => {
   let session: ManagedSession;
   let harness: ReturnType<typeof createManagedHarnessHandle>;
   let turn: HostedWorkspaceToolTurn;
+  let createTurn: (hooks?: HostedHookSession) => HostedWorkspaceToolTurn;
   let commits: Array<{
     type: 'assistant' | 'tool_result';
     callIds: string[];
@@ -207,21 +210,23 @@ describe('HostedWorkspaceToolTurn tool_result commit batching', () => {
       return uuid;
     };
 
-    turn = new HostedWorkspaceToolTurn(
-      { baseUrl: 'http://127.0.0.1:1', token: 'test' },
-      session,
-      harness,
-      'prompt-batch',
-      commit,
-      () => true,
-      {
-        resources: session.resources,
-        assertWritable: async () => undefined,
-      },
-      undefined,
-      undefined,
-      { profile: HOSTED_WORKSPACE_SHELL_PROFILE },
-    );
+    createTurn = (hooks) =>
+      new HostedWorkspaceToolTurn(
+        { baseUrl: 'http://127.0.0.1:1', token: 'test' },
+        session,
+        harness,
+        'prompt-batch',
+        commit,
+        () => true,
+        {
+          resources: session.resources,
+          assertWritable: async () => undefined,
+        },
+        undefined,
+        undefined,
+        { profile: HOSTED_WORKSPACE_SHELL_PROFILE, hooks },
+      );
+    turn = createTurn();
   });
 
   afterEach(async () => {
@@ -305,6 +310,39 @@ describe('HostedWorkspaceToolTurn tool_result commit batching', () => {
     expect(commits).toEqual([
       { type: 'assistant', callIds: [], batchWithNext: true },
       { type: 'tool_result', callIds: ['c-edit'], batchWithNext: false },
+      { type: 'tool_result', callIds: ['c-todo'], batchWithNext: false },
+    ]);
+  });
+
+  it('does not hold the last tool_result when PostToolUse Hooks may run', async () => {
+    const fired: string[] = [];
+    turn = createTurn({
+      fire: async (event: HookEventName) => {
+        fired.push(event);
+        return undefined;
+      },
+      broker: { ...broker, runtimeSessionId: 'prompt-batch' },
+      acquire: () => broker.acquire(),
+      mountHeld: false,
+      hasMountableToolResultHooks: false,
+      hasOnlyPromptHooks: false,
+      hasPendingOperations: false,
+      mountWorkUnproven: () => false,
+      mountHandback: () => undefined,
+    } as unknown as HostedHookSession);
+    const calls = [
+      makeCall('todo_write', 'c-todo', {
+        todos: [{ id: '1', content: 'done', status: 'completed' }],
+      }),
+    ];
+    await turn.execute(
+      calls,
+      toParts(calls),
+      'model',
+      new AbortController().signal,
+    );
+    expect(fired).toContain(HookEventName.PostToolUse);
+    expect(commits.filter((commit) => commit.type === 'tool_result')).toEqual([
       { type: 'tool_result', callIds: ['c-todo'], batchWithNext: false },
     ]);
   });
