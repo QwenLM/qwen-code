@@ -1267,27 +1267,12 @@ it('refuses a malformed background flag and an oversized description', async () 
   );
 });
 
-// R1-8: a prompt inside the generic inline budget but past the launch
-// envelope's own bound is a model-correctable argument error — the
-// refusal the admission contract names, never a recovery-blocked Turn.
-it('answers an over-size prompt with the byte_limit refusal, not recovery', async () => {
-  const turn = createTurn();
-  const responses = await executeAgent(
-    turn,
-    call({
-      description: 'audit',
-      prompt: 'p'.repeat(33 * 1024),
-      run_in_background: true,
-    }),
-  );
-  expect(JSON.stringify(responses)).toContain('byte_limit');
-  expect(JSON.stringify(responses)).not.toContain('audit-started');
-  expect(session.authority.extensionRecordsInDomain('child_run')).toHaveLength(
-    0,
-  );
-});
-
-it('answers an encoded-overflow prompt with the byte_limit refusal', async () => {
+// Both prompts fit the transcript. The first exceeds the launch envelope
+// directly, the second only exceeds the store limit after nested encoding.
+it.each([
+  ['oversized', 'p'.repeat(33 * 1024)],
+  ['encoded-overflow', '"'.repeat(20_000)],
+])('answers an %s prompt with the byte_limit refusal', async (kind, prompt) => {
   messageFitsInline.mockImplementation(
     (type, parts, model) =>
       Buffer.byteLength(
@@ -1305,17 +1290,16 @@ it('answers an encoded-overflow prompt with the byte_limit refusal', async () =>
         }),
       ) <= HTTP_MANAGED_SESSION_STORE_CONTRACT.maxInlineResourceBytes,
   );
-  const turn = createTurn();
   const responses = await executeAgent(
-    turn,
-    call({
-      description: 'audit',
-      prompt: '"'.repeat(20_000),
-      run_in_background: true,
-    }),
+    createTurn(),
+    call({ description: 'audit', prompt, run_in_background: true }),
   );
-  expect(JSON.stringify(responses)).toContain('byte_limit');
-  expect(JSON.stringify(responses)).toContain('shorten them and retry');
+  const result = JSON.stringify(responses);
+  expect(result).toContain('byte_limit');
+  expect(result).not.toContain('audit-started');
+  if (kind === 'encoded-overflow') {
+    expect(result).toContain('shorten them and retry');
+  }
   expect(session.authority.extensionRecordsInDomain('child_run')).toHaveLength(
     0,
   );
