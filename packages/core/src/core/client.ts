@@ -825,9 +825,8 @@ export class LlmClient {
   private eagerlyRevealedMcpToolNames = new Set<string>();
   private pendingAddedMcpTools = new Map<string, DeferredToolSummary>();
   private pendingRemovedMcpToolNames = new Set<string>();
-  // The registry's MCP tool version the chat's tools and reminders reflect.
-  // Callers that add or remove MCP tools after startup do not all refresh the
-  // chat (#17832), so foreground user, cron and retry turns check it here.
+  // The registry's MCP tool version the chat reflects. Not every caller that
+  // changes MCP tools refreshes the chat (#17832), so each new turn checks it.
   private syncedMcpToolsVersion: number | undefined;
   private readonly imageReminder = new ImageGenerationReminder();
   private announcedMcpServerInstructions = new Map<string, string>();
@@ -1659,8 +1658,7 @@ export class LlmClient {
 
     const toolRegistry = this.config.getToolRegistry();
     await toolRegistry.warmAll();
-    // Everything from here to the end is synchronous, so the tools declared
-    // below are exactly the registry at this version.
+    // No awaits below, so the declared tools match the registry at this version.
     const mcpToolsVersion = toolRegistry.getMcpToolsVersion?.();
     const codeModeOnly = this.config.getToolMode?.() === ToolMode.CodeModeOnly;
     const deferredSummary = toolRegistry.getDeferredToolSummary();
@@ -5246,10 +5244,8 @@ export class LlmClient {
       // Refresh declarations before draining reminders. Even a retry or a
       // turn with a pending tool call can update the schema: setTools queues
       // reminders without inserting anything between a call and its response.
-      if (
-        !options?.isConcurrentSideQuery &&
-        (isUserOrCron || messageType === SendMessageType.Retry)
-      ) {
+      // Mid-turn sends (tool results, steering) keep the turn's tools.
+      if (startsInteraction && !options?.isConcurrentSideQuery) {
         const mcpToolsVersion = this.config
           .getToolRegistry?.()
           ?.getMcpToolsVersion?.();
@@ -5265,7 +5261,9 @@ export class LlmClient {
         }
       }
 
-      if (isUserOrCron && !hasPendingToolCall) {
+      const canDrainReminders =
+        !hasPendingToolCall && !options?.isConcurrentSideQuery;
+      if (canDrainReminders && startsInteraction) {
         try {
           this.drainPendingMcpServerInstructionsReminder();
         } catch (error) {
@@ -5279,6 +5277,8 @@ export class LlmClient {
         } catch (error) {
           debugLogger.warn('drainPendingAddedMcpToolsReminder failed', error);
         }
+      }
+      if (canDrainReminders && isUserOrCron) {
         this.imageReminder.drain(this.config, this.getChat());
         try {
           await this.drainSkillAndCommandReminders();

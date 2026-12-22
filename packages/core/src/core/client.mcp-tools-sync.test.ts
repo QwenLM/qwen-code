@@ -13,13 +13,17 @@ import type {
   Content,
   GenerateContentParameters,
   GenerateContentResponse,
+  Part,
 } from '@google/genai';
 import { ApprovalMode, Config } from '../config/config.js';
+import { emptyGoalSnapshot } from '../goals/goal-protocol.js';
+import type { GoalRuntime } from '../goals/goal-runtime.js';
 import type { ContentGenerator } from './contentGenerator.js';
 import { LlmClient, SendMessageType } from './client.js';
 import type { SendMessageOptions } from './client.js';
 import { LlmChat } from './llm-chat.js';
 import { ToolRegistry } from '../tools/tool-registry.js';
+import { ImageGenTool } from '../tools/image-gen.js';
 import { DiscoveredMCPTool } from '../tools/mcp-tool.js';
 import { ToolSearchTool } from '../tools/tool-search.js';
 import { ToolCallTool } from '../tools/tool-call.js';
@@ -31,14 +35,13 @@ import { uiTelemetryService } from '../telemetry/uiTelemetry.js';
 describe('LlmClient catches up on MCP tool changes', () => {
   let tempDir: string;
   let requestTools: string[][];
-  let requestTexts: string[][];
+  let lastRequest: Part[];
 
   beforeEach(() => {
     tempDir = fs.realpathSync(
       fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-tools-sync-')),
     );
     requestTools = [];
-    requestTexts = [];
   });
 
   afterEach(() => {
@@ -73,10 +76,8 @@ describe('LlmClient catches up on MCP tool changes', () => {
     }
     vi.spyOn(config, 'getContentGenerator').mockReturnValue({
       generateContentStream: vi.fn(async (req: GenerateContentParameters) => {
-        requestTexts.push(
-          (req.contents as Content[]).flatMap((content) =>
-            (content.parts ?? []).map((part) => part.text ?? ''),
-          ),
+        lastRequest = (req.contents as Content[]).flatMap(
+          (content) => content.parts ?? [],
         );
         requestTools.push(
           (req.config?.tools ?? []).flatMap((tool) =>
@@ -109,9 +110,10 @@ describe('LlmClient catches up on MCP tool changes', () => {
     const run = async (
       type = SendMessageType.UserQuery,
       extra: Partial<SendMessageOptions> = {},
+      request: Part[] = [{ text: 'hello' }],
     ) => {
       const stream = client.sendMessageStream(
-        [{ text: 'hello' }],
+        request,
         new AbortController().signal,
         `prompt-${++turn}`,
         { type, ...extra },
@@ -119,8 +121,9 @@ describe('LlmClient catches up on MCP tool changes', () => {
       while (!(await stream.next()).done) {
         // Drain the turn.
       }
+      expect(requestTools).toHaveLength(turn);
     };
-    return { client, registry, setTools, run };
+    return { client, config, registry, setTools, run };
   }
 
   const ping = new DiscoveredMCPTool(
@@ -131,6 +134,25 @@ describe('LlmClient catches up on MCP tool changes', () => {
     {},
   );
 
+  const pingReminders = () =>
+    lastRequest.filter(
+      ({ text }) =>
+        text?.includes('became available') && text.includes(ping.name),
+    );
+  const imageReminders = () =>
+    lastRequest.filter((p) => p.text?.includes('image_gen is now available'));
+  const serverReminders = () =>
+    lastRequest.filter((p) => p.text?.includes('Use the late server.'));
+
+  function registerLateTools(config: Config, registry: ToolRegistry) {
+    vi.spyOn(registry, 'getMcpServerInstructions').mockReturnValue(
+      new Map([['late', 'Use the late server.']]),
+    );
+    vi.spyOn(config, 'isImageGenerationEnabled').mockReturnValue(true);
+    registry.registerTool(ping);
+    registry.registerTool(new ImageGenTool(config));
+  }
+
   it('declares a tool added without a refresh on the next user turn, once', async () => {
     const { registry, setTools, run } = await setup();
     await run();
@@ -138,6 +160,7 @@ describe('LlmClient catches up on MCP tool changes', () => {
 
     registry.registerTool(ping);
     await run(SendMessageType.ToolResult);
+    await run(SendMessageType.Steer);
     expect(setTools).not.toHaveBeenCalled();
 
     await run();
@@ -191,14 +214,105 @@ describe('LlmClient catches up on MCP tool changes', () => {
 
     await run();
     expect(requestTools.at(-1)).not.toContain(ping.name);
-    expect(
-      requestTexts
-        .at(-1)
-        ?.some(
-          (text) =>
-            text.includes('became available') && text.includes(ping.name),
-        ),
-    ).toBe(true);
+    expect(pingReminders()).toHaveLength(1);
+  });
+
+  it.each([
+    SendMessageType.Goal,
+    SendMessageType.Notification,
+    SendMessageType.Teammate,
+  ])('announces a tool that arrived before a %s turn, once', async (type) => {
+    const { config, registry, setTools, run } = await setup({ bridge: true });
+    const goalPermit = { goalId: 'goal-1', revision: 1, turnId: 'turn-1' };
+    if (type === SendMessageType.Goal) {
+      vi.spyOn(config, 'getGoalRuntimeReady').mockResolvedValue({
+        getSnapshot: () => emptyGoalSnapshot(),
+        permitForTurn: () => goalPermit,
+        subscribe: () => () => {},
+        finishTurn: async () => {},
+      } as unknown as GoalRuntime);
+    }
+    registry.registerTool(ping);
+
+    await run(type, type === SendMessageType.Goal ? { goalPermit } : {});
+    expect(setTools).toHaveBeenCalledTimes(1);
+    expect(pingReminders()).toHaveLength(1);
+
+    await run();
+    expect(setTools).toHaveBeenCalledTimes(1);
+    expect(pingReminders()).toHaveLength(1);
+  });
+
+  it.each([SendMessageType.UserQuery, SendMessageType.Retry])(
+    'keeps a pending call next to its response and defers the MCP reminder on %s',
+    async (type) => {
+      const { client, registry, setTools, run } = await setup({ bridge: true });
+      await run(); // Seed the date reminder before the call.
+      const call = { id: 'call-1', name: 'read_file' };
+      await client.addHistory({
+        role: 'model',
+        parts: [{ functionCall: { ...call, args: {} } }],
+      });
+      const addHistory = vi.spyOn(client.getChat(), 'addHistory');
+      registry.registerTool(ping);
+
+      const response = { ...call, response: { result: 'file contents' } };
+      await run(type, {}, [{ functionResponse: response }]);
+      expect(setTools).toHaveBeenCalledTimes(1);
+      // Chat repair can move the response ahead of an intervening reminder.
+      expect(addHistory).not.toHaveBeenCalled();
+      const index = lastRequest.findIndex(
+        (p) => p.functionCall?.id === call.id,
+      );
+      expect(index).toBeGreaterThanOrEqual(0);
+      expect(lastRequest[index + 1]?.functionResponse).toEqual(response);
+      expect(pingReminders()).toHaveLength(0);
+
+      await run();
+      expect(pingReminders()).toHaveLength(1);
+    },
+  );
+
+  it('leaves queued reminders for the foreground turn during a concurrent side query', async () => {
+    const { client, config, registry, run } = await setup({ bridge: true });
+    registerLateTools(config, registry);
+    await client.setTools();
+
+    await run(SendMessageType.UserQuery, { isConcurrentSideQuery: true });
+    expect(pingReminders()).toHaveLength(0);
+    expect(serverReminders()).toHaveLength(0);
+    expect(imageReminders()).toHaveLength(0);
+
+    await run();
+    expect(pingReminders()).toHaveLength(1);
+    expect(serverReminders()).toHaveLength(1);
+    expect(imageReminders()).toHaveLength(1);
+  });
+
+  it('drains only MCP reminders on retry and preserves them across retries', async () => {
+    const { client, config, registry, run } = await setup({ bridge: true });
+    await client.addHistory({
+      role: 'user',
+      parts: [{ text: 'failed prompt' }],
+    });
+    registerLateTools(config, registry);
+
+    const checkRetry = () => {
+      expect(lastRequest.some((p) => p.text === 'failed prompt')).toBe(false);
+      expect(lastRequest.filter((p) => p.text === 'hello')).toHaveLength(1);
+      expect(pingReminders()).toHaveLength(1);
+      expect(serverReminders()).toHaveLength(1);
+      expect(imageReminders()).toHaveLength(0);
+    };
+    await run(SendMessageType.Retry);
+    checkRetry();
+    // Leave the retried prompt unanswered, as if dispatch failed again.
+    client.truncateHistory(client.getHistory().length - 1);
+    await run(SendMessageType.Retry);
+    checkRetry();
+
+    await run();
+    expect(imageReminders()).toHaveLength(1);
   });
 
   it('sends with the previous tools after a failed refresh and retries next turn', async () => {
