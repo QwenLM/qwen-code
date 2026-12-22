@@ -4688,6 +4688,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'tokenUsage.unavailable': '當前會話無法讀取用量。',
   'tokenUsage.bar.turns': (v) => `${v?.count ?? 0} 輪`,
   'tokenUsage.bar.tokens': (v) => `累計 ${v?.count ?? 0} tok`,
+  'tokenUsage.bar.tokenUnit': 'tok',
   'tokenUsage.bar.cacheHit': (v) => `快取 ${v?.percent ?? 0}%`,
   'tokenUsage.bar.detailTokens': (v) =>
     `總計 ${v?.total ?? 0} · 輸入 ${v?.input ?? 0}（快取 ${v?.cached ?? 0}） · 輸出 ${v?.output ?? 0}`,

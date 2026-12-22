@@ -262,7 +262,7 @@ export function ComposerUsageStats({
         <span className={styles.compact} dir="ltr" aria-hidden="true">
           {turnsText && `#${status.promptCount} · `}
           {formatCompact(totals.total)}
-          <span className={styles.unit}> tok</span>
+          <span className={styles.unit}> {t('tokenUsage.bar.tokenUnit')}</span>
         </span>
         {cacheText && <span className={styles.cache}> · {cacheText}</span>}
         {speedText && <span className={styles.speed}> · {speedText}</span>}

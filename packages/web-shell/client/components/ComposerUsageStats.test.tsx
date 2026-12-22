@@ -115,7 +115,7 @@ function deferredStats() {
 
 function render(
   props: Partial<Parameters<typeof ComposerUsageStats>[0]> = {},
-  language: 'en' | 'zh-CN' = 'en',
+  language: Parameters<typeof I18nProvider>[0]['language'] = 'en',
 ) {
   const container = document.createElement('div');
   document.body.appendChild(container);
@@ -194,6 +194,13 @@ describe('ComposerUsageStats', () => {
     await flush();
     expect(container.textContent).toContain('1 turn · ');
     expect(container.textContent).not.toContain('1 turns');
+  });
+
+  it('localizes the compact token unit', async () => {
+    const { container } = render({}, 'ru');
+    await flush();
+    const compact = container.querySelector('button span[dir="ltr"]');
+    expect(compact?.textContent).toBe('#2 · 4.36M ток');
   });
 
   it('omits zero turns while still showing recorded usage', async () => {

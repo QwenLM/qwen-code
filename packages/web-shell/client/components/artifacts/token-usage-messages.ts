@@ -197,6 +197,7 @@ export const TOKEN_USAGE_MESSAGES_EN: Record<string, TokenUsageMessage> = {
   'tokenUsage.bar.turns': (v) =>
     `${v?.count ?? 0} ${Number(v?.count) === 1 ? 'turn' : 'turns'}`,
   'tokenUsage.bar.tokens': (v) => `${v?.count ?? 0} tok total`,
+  'tokenUsage.bar.tokenUnit': 'tok',
   'tokenUsage.bar.cacheHit': (v) => `${v?.percent ?? 0}% cached`,
   'tokenUsage.bar.detailTokens': (v) =>
     `Total ${v?.total ?? 0} · Input ${v?.input ?? 0} (cache ${v?.cached ?? 0}) · Output ${v?.output ?? 0}`,
@@ -372,6 +373,7 @@ export const TOKEN_USAGE_MESSAGES_ZH: Record<string, TokenUsageMessage> = {
   'tokenUsage.unavailable': '当前会话无法读取用量。',
   'tokenUsage.bar.turns': (v) => `${v?.count ?? 0} 轮`,
   'tokenUsage.bar.tokens': (v) => `累计 ${v?.count ?? 0} tok`,
+  'tokenUsage.bar.tokenUnit': 'tok',
   'tokenUsage.bar.cacheHit': (v) => `缓存 ${v?.percent ?? 0}%`,
   'tokenUsage.bar.detailTokens': (v) =>
     `总计 ${v?.total ?? 0} · 输入 ${v?.input ?? 0}（缓存 ${v?.cached ?? 0}） · 输出 ${v?.output ?? 0}`,
@@ -560,6 +562,7 @@ export const TOKEN_USAGE_MESSAGES_RU: Record<string, TokenUsageMessage> = {
   'tokenUsage.bar.turns': (v) =>
     `${v?.count ?? 0} ${ruPlural(v?.count, 'ход', 'хода', 'ходов')}`,
   'tokenUsage.bar.tokens': (v) => `Всего ${v?.count ?? 0} ток`,
+  'tokenUsage.bar.tokenUnit': 'ток',
   'tokenUsage.bar.cacheHit': (v) => `Кэш ${v?.percent ?? 0}%`,
   'tokenUsage.bar.detailTokens': (v) =>
     `Всего ${v?.total ?? 0} · Ввод ${v?.input ?? 0} (кэш ${v?.cached ?? 0}) · Вывод ${v?.output ?? 0}`,
@@ -744,6 +747,7 @@ export const TOKEN_USAGE_MESSAGES_AR: Record<string, TokenUsageMessage> = {
   'tokenUsage.unavailable': 'بيانات الاستخدام غير متوفرة لهذه الجلسة.',
   'tokenUsage.bar.turns': (v) => `${v?.count ?? 0} جولات`,
   'tokenUsage.bar.tokens': (v) => `الإجمالي ${v?.count ?? 0} رمز`,
+  'tokenUsage.bar.tokenUnit': 'رمز',
   'tokenUsage.bar.cacheHit': (v) => `المخزّن مؤقتًا ${v?.percent ?? 0}%`,
   'tokenUsage.bar.detailTokens': (v) =>
     `الإجمالي ${v?.total ?? 0} · الإدخال ${v?.input ?? 0} (الذاكرة المؤقتة ${v?.cached ?? 0}) · الإخراج ${v?.output ?? 0}`,
