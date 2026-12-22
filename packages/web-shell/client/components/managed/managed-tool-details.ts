@@ -3,6 +3,7 @@ import type {
   ToolDetailsNote,
 } from '../messages/tools/ToolDetailsContext';
 import type { ManagedAgentProvider } from './managed-agent-provider';
+import { decodeChildScopedItemId } from './managed-trajectory-subagents';
 
 export interface ManagedToolDetailsTarget {
   readonly sessionId: string;
@@ -22,7 +23,12 @@ export function managedToolDetailsLoader(
   const stripTurnPrefix = options?.stripTurnPrefix ?? true;
   const resolveTarget = options?.resolveTarget;
   return async (callId, signal) => {
-    const target = resolveTarget?.(callId);
+    const decoded = decodeChildScopedItemId(callId);
+    if (!decoded && callId.startsWith('managed-child:')) {
+      // Never send a synthetic trajectory ID to the parent session.
+      return {};
+    }
+    const target = decoded ?? resolveTarget?.(callId);
     const targetSessionId = target ? target.sessionId : sessionId;
     const itemId = target
       ? target.itemId

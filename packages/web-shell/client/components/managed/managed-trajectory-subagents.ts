@@ -30,9 +30,27 @@ const NON_SUBAGENT_TASK_TOOLS = new Set([
 ]);
 
 export interface ManagedSubagentLink {
+  /** Concrete parent tool invocation key (persisted item when available). */
+  readonly parentKey: string;
   readonly parentCallId: string;
   readonly taskId: string;
   readonly toolName?: string;
+}
+
+export interface ManagedToolOccurrence {
+  /** Concrete invocation key: persisted item id when present, else bare call id. */
+  readonly key: string;
+  readonly callId: string;
+  readonly itemId?: string;
+  readonly toolName?: string;
+  readonly firstAt?: number;
+}
+
+export interface ManagedToolInventory {
+  readonly occurrences: readonly ManagedToolOccurrence[];
+  readonly byKey: ReadonlyMap<string, ManagedToolOccurrence>;
+  readonly byCallId: ReadonlyMap<string, readonly ManagedToolOccurrence[]>;
+  readonly callIds: ReadonlySet<string>;
 }
 
 export interface ManagedSubagentToolTiming {
@@ -54,11 +72,13 @@ export interface ManagedSubagentToolTimingsResult {
       readonly traceId?: string;
     }
   >;
+  readonly taskLinks: readonly ManagedSubagentLink[];
+  readonly toolNames: ReadonlyMap<string, string>;
 }
 
 export interface ManagedSubagentProjection {
-  readonly framesByParentCallId: ReadonlyMap<string, DaemonEvent[]>;
-  readonly labelByParentCallId: ReadonlyMap<string, string>;
+  readonly framesByParentKey: ReadonlyMap<string, DaemonEvent[]>;
+  readonly labelByParentKey: ReadonlyMap<string, string>;
   readonly childToolTargets: ReadonlyMap<string, ManagedToolDetailsTarget>;
   readonly projectedChildSessionIds: ReadonlySet<string>;
 }
@@ -67,7 +87,8 @@ export interface ChildEventProjectionContext {
   readonly parentSessionId: string;
   readonly childSessionId: string;
   readonly parentCallId: string;
-  readonly resolvedToolNames: ReadonlyMap<string, string>;
+  readonly resolvedToolName?: string;
+  readonly scopedCallId?: string;
   readonly onChildToolTarget: (
     scopedItemId: string,
     target: ManagedToolDetailsTarget,
@@ -78,15 +99,14 @@ export interface ProjectManagedSubagentsDeps {
   readonly toolTiming: boolean;
   readonly modelStats: boolean;
   readonly allParentCallIds: ReadonlySet<string>;
-  readonly skipParentCallIds?: ReadonlySet<string>;
+  readonly skipParentKeys?: ReadonlySet<string>;
   readonly skipChildSessionIds?: ReadonlySet<string>;
   readonly callIdOf: (event: ManagedAgentSessionEvent) => string | undefined;
   readonly recordedTimestamp: (value: unknown) => number | undefined;
   readonly readToolTimings: (
-    childSessionId: string,
-    callIds: ReadonlySet<string>,
+    sessionId: string,
+    inventory: ManagedToolInventory,
     budget: number,
-    fallbackStarts: ReadonlyMap<string, number>,
   ) => Promise<ManagedSubagentToolTimingsResult>;
   readonly projectChildEvent: (
     event: ManagedAgentSessionEvent,
@@ -94,11 +114,131 @@ export interface ProjectManagedSubagentsDeps {
   ) => DaemonEvent[];
 }
 
+export function managedToolOccurrenceKeyOfData(
+  data: Record<string, unknown>,
+  callId: string,
+): string {
+  const rawItemId = data['itemId'];
+  const itemId = typeof rawItemId === 'string' ? rawItemId.trim() : '';
+  return itemId.length > 0 ? `item:${itemId}` : `call:${callId}`;
+}
+
+export function managedToolOccurrenceKeyOfEvent(
+  event: ManagedAgentSessionEvent,
+  callIdOf: (event: ManagedAgentSessionEvent) => string | undefined,
+): string | undefined {
+  const callId = callIdOf(event);
+  if (callId === undefined) return undefined;
+  const data =
+    typeof event.data === 'object' &&
+    event.data !== null &&
+    !Array.isArray(event.data)
+      ? (event.data as Record<string, unknown>)
+      : {};
+  return managedToolOccurrenceKeyOfData(data, callId);
+}
+
+export function collectManagedToolInventory(
+  events: readonly ManagedAgentSessionEvent[],
+  callIdOf: (event: ManagedAgentSessionEvent) => string | undefined,
+  recordedTimestamp: (value: unknown) => number | undefined,
+): ManagedToolInventory {
+  interface MutableOccurrence {
+    key: string;
+    callId: string;
+    itemId?: string;
+    toolName?: string;
+    firstAt?: number;
+  }
+  const byKey = new Map<string, MutableOccurrence>();
+  for (const event of events) {
+    const callId = callIdOf(event);
+    if (callId === undefined) continue;
+    const data =
+      typeof event.data === 'object' &&
+      event.data !== null &&
+      !Array.isArray(event.data)
+        ? (event.data as Record<string, unknown>)
+        : {};
+    const rawItemId = data['itemId'];
+    const itemId = typeof rawItemId === 'string' ? rawItemId.trim() : '';
+    const key = managedToolOccurrenceKeyOfData(data, callId);
+    let occurrence = byKey.get(key);
+    if (!occurrence) {
+      occurrence = {
+        key,
+        callId,
+        ...(itemId.length > 0 ? { itemId } : {}),
+      };
+      byKey.set(key, occurrence);
+    }
+    const rawToolName = data['toolName'];
+    const rawName = data['name'];
+    const rawTitle = data['title'];
+    const titleOnly =
+      (typeof rawName !== 'string' || rawName.length === 0) &&
+      typeof rawTitle === 'string' &&
+      rawTitle.length > 0 &&
+      (typeof rawToolName !== 'string' ||
+        rawToolName.length === 0 ||
+        rawToolName.trim() === rawTitle.trim());
+    if (
+      !titleOnly &&
+      typeof rawToolName === 'string' &&
+      rawToolName.trim().length > 0
+    ) {
+      occurrence.toolName = rawToolName.trim();
+    }
+    const ts = recordedTimestamp(event.at);
+    if (
+      ts !== undefined &&
+      (occurrence.firstAt === undefined || ts < occurrence.firstAt)
+    ) {
+      occurrence.firstAt = ts;
+    }
+  }
+  const occurrences = [...byKey.values()];
+  const byCallId = new Map<string, ManagedToolOccurrence[]>();
+  for (const occurrence of occurrences) {
+    const bucket = byCallId.get(occurrence.callId);
+    if (bucket) bucket.push(occurrence);
+    else byCallId.set(occurrence.callId, [occurrence]);
+  }
+  return {
+    occurrences,
+    byKey,
+    byCallId,
+    callIds: new Set(byCallId.keys()),
+  };
+}
+
 export function childScopedCallId(
   childSessionId: string,
   rawCallId: string,
+  occurrenceKey?: string,
 ): string {
-  return `${encodeURIComponent(childSessionId)}/${encodeURIComponent(rawCallId)}`;
+  const base = `${encodeURIComponent(childSessionId)}/${encodeURIComponent(rawCallId)}`;
+  return occurrenceKey !== undefined
+    ? `${base}~${encodeURIComponent(occurrenceKey)}`
+    : base;
+}
+
+export function decodeChildScopedItemId(
+  scopedItemId: string,
+): ManagedToolDetailsTarget | undefined {
+  const prefix = 'managed-child:item:';
+  if (!scopedItemId.startsWith(prefix)) return undefined;
+  const rest = scopedItemId.slice(prefix.length);
+  const separator = rest.indexOf(':');
+  if (separator <= 0 || separator === rest.length - 1) return undefined;
+  try {
+    const sessionId = decodeURIComponent(rest.slice(0, separator));
+    const itemId = decodeURIComponent(rest.slice(separator + 1));
+    if (!sessionId || !itemId) return undefined;
+    return { sessionId, itemId };
+  } catch {
+    return undefined;
+  }
 }
 
 export function childScopedItemId(
@@ -160,6 +300,7 @@ export function buildSafeSubagentId(
 }
 
 interface ResolvedChild {
+  readonly parentKey: string;
   readonly parentCallId: string;
   readonly childSessionId: string;
   readonly label: string;
@@ -189,17 +330,17 @@ async function resolveChildSessions(
   parentSessionId: string,
   request: ManagedAgentRequestOptions,
   links: readonly ManagedSubagentLink[],
-  skipParentCallIds?: ReadonlySet<string>,
+  skipParentKeys?: ReadonlySet<string>,
   skipChildSessionIds?: ReadonlySet<string>,
 ): Promise<ResolvedChild[]> {
   const candidates: ManagedSubagentLink[] = [];
   const seenParents = new Set<string>();
   for (const link of links) {
-    if (seenParents.has(link.parentCallId)) continue;
-    if (skipParentCallIds?.has(link.parentCallId)) continue;
+    if (seenParents.has(link.parentKey)) continue;
+    if (skipParentKeys?.has(link.parentKey)) continue;
     const normalizedTool = link.toolName?.trim().toLowerCase() ?? '';
     if (NON_SUBAGENT_TASK_TOOLS.has(normalizedTool)) continue;
-    seenParents.add(link.parentCallId);
+    seenParents.add(link.parentKey);
     candidates.push(link);
   }
   if (candidates.length === 0 || request.signal?.aborted) return [];
@@ -332,6 +473,7 @@ async function resolveChildSessions(
         ? 'workflow'
         : 'subagent';
     resolved.push({
+      parentKey: link.parentKey,
       parentCallId: link.parentCallId,
       childSessionId: match.childSessionId,
       label: normalizeSubagentLabel(match.description, fallback),
@@ -341,8 +483,8 @@ async function resolveChildSessions(
 }
 
 const EMPTY_PROJECTION: ManagedSubagentProjection = {
-  framesByParentCallId: new Map(),
-  labelByParentCallId: new Map(),
+  framesByParentKey: new Map(),
+  labelByParentKey: new Map(),
   childToolTargets: new Map(),
   projectedChildSessionIds: new Set(),
 };
@@ -365,13 +507,13 @@ export async function projectManagedSubagents(
     parentSessionId,
     request,
     links,
-    deps.skipParentCallIds,
+    deps.skipParentKeys,
     deps.skipChildSessionIds,
   );
   if (children.length === 0) return EMPTY_PROJECTION;
 
-  const framesByParentCallId = new Map<string, DaemonEvent[]>();
-  const labelByParentCallId = new Map<string, string>();
+  const framesByParentKey = new Map<string, DaemonEvent[]>();
+  const labelByParentKey = new Map<string, string>();
   const childToolTargets = new Map<string, ManagedToolDetailsTarget>();
   const projectedChildSessionIds = new Set<string>();
 
@@ -382,7 +524,7 @@ export async function projectManagedSubagents(
       child.parentCallId,
       deps.allParentCallIds,
     );
-    labelByParentCallId.set(child.parentCallId, label);
+    labelByParentKey.set(child.parentKey, label);
 
     const [transcript, stats] = await Promise.all([
       provider
@@ -402,69 +544,83 @@ export async function projectManagedSubagents(
     if (request.signal?.aborted) return;
 
     const childEvents = transcript?.events ?? [];
-    const childCallIds = new Set<string>();
-    const childFirstAtByCallId = new Map<string, number>();
-    for (const ev of childEvents) {
-      if (ev.type === 'accepted' || ev.type === 'user_shell') continue;
-      const callId = deps.callIdOf(ev);
-      if (callId === undefined) continue;
-      childCallIds.add(callId);
-      const ts = deps.recordedTimestamp(ev.at);
-      if (ts !== undefined) {
-        const prev = childFirstAtByCallId.get(callId);
-        if (prev === undefined || ts < prev) {
-          childFirstAtByCallId.set(callId, ts);
-        }
-      }
+    const childInventory = collectManagedToolInventory(
+      childEvents,
+      deps.callIdOf,
+      deps.recordedTimestamp,
+    );
+    const duplicateChildCallIds = new Set<string>();
+    for (const [callId, occurrences] of childInventory.byCallId) {
+      if (occurrences.length > 1) duplicateChildCallIds.add(callId);
+    }
+    const scopedCallIdByKey = new Map<string, string>();
+    for (const occurrence of childInventory.occurrences) {
+      scopedCallIdByKey.set(
+        occurrence.key,
+        childScopedCallId(
+          child.childSessionId,
+          occurrence.callId,
+          duplicateChildCallIds.has(occurrence.callId)
+            ? occurrence.key
+            : undefined,
+        ),
+      );
     }
 
+    const emptyToolResult: ManagedSubagentToolTimingsResult = {
+      timings: new Map(),
+      extras: new Map(),
+      taskLinks: [],
+      toolNames: new Map(),
+    };
     const childToolResult =
-      deps.toolTiming && childCallIds.size > 0
+      deps.toolTiming && childInventory.occurrences.length > 0
         ? await deps
             .readToolTimings(
               child.childSessionId,
-              childCallIds,
+              childInventory,
               SUBAGENT_ACTIVITY_PAGE_BUDGET,
-              childFirstAtByCallId,
             )
-            .catch<ManagedSubagentToolTimingsResult>(() => ({
-              timings: new Map(),
-              extras: new Map(),
-            }))
-        : {
-            timings: new Map<string, ManagedSubagentToolTiming>(),
-            extras: new Map<
-              string,
-              {
-                toolName: string;
-                phaseBreakdown?: DaemonTranscriptToolPhaseBreakdown;
-                traceId?: string;
-              }
-            >(),
-          };
+            .catch<ManagedSubagentToolTimingsResult>(() => emptyToolResult)
+        : emptyToolResult;
     if (request.signal?.aborted) return;
 
     const resolvedChildToolNames = new Map<string, string>();
-    for (const [callId, timing] of childToolResult.timings) {
-      if (timing.toolName) resolvedChildToolNames.set(callId, timing.toolName);
+    for (const [key, timing] of childToolResult.timings) {
+      if (timing.toolName) resolvedChildToolNames.set(key, timing.toolName);
     }
-    for (const [callId, extra] of childToolResult.extras) {
-      if (extra.toolName && !resolvedChildToolNames.has(callId)) {
-        resolvedChildToolNames.set(callId, extra.toolName);
+    for (const [key, extra] of childToolResult.extras) {
+      if (extra.toolName && !resolvedChildToolNames.has(key)) {
+        resolvedChildToolNames.set(key, extra.toolName);
+      }
+    }
+    for (const [key, name] of childToolResult.toolNames) {
+      if (name && !resolvedChildToolNames.has(key)) {
+        resolvedChildToolNames.set(key, name);
       }
     }
 
     const frames: DaemonEvent[] = [];
     const emittedIndexByTranscriptIndex = new Map<number, number>();
-    const lastFrameByChildCallId = new Map<string, number>();
+    const lastFrameByChildOccurrenceKey = new Map<string, number>();
     for (let i = 0; i < childEvents.length; i += 1) {
       const ev = childEvents[i]!;
       if (ev.type === 'accepted' || ev.type === 'user_shell') continue;
+      const occurrenceKey = managedToolOccurrenceKeyOfEvent(ev, deps.callIdOf);
+      const resolvedToolName =
+        occurrenceKey !== undefined
+          ? resolvedChildToolNames.get(occurrenceKey)
+          : undefined;
+      const scopedCallId =
+        occurrenceKey !== undefined
+          ? scopedCallIdByKey.get(occurrenceKey)
+          : undefined;
       const produced = deps.projectChildEvent(ev, {
         parentSessionId,
         childSessionId: child.childSessionId,
         parentCallId: child.parentCallId,
-        resolvedToolNames: resolvedChildToolNames,
+        ...(resolvedToolName !== undefined ? { resolvedToolName } : {}),
+        ...(scopedCallId !== undefined ? { scopedCallId } : {}),
         onChildToolTarget: (scopedItemId, target) => {
           childToolTargets.set(scopedItemId, target);
         },
@@ -473,9 +629,8 @@ export async function projectManagedSubagents(
       frames.push(...produced);
       const lastIndex = frames.length - 1;
       emittedIndexByTranscriptIndex.set(i, lastIndex);
-      const rawCallId = deps.callIdOf(ev);
-      if (rawCallId !== undefined) {
-        lastFrameByChildCallId.set(rawCallId, lastIndex);
+      if (occurrenceKey !== undefined) {
+        lastFrameByChildOccurrenceKey.set(occurrenceKey, lastIndex);
       }
     }
 
@@ -490,10 +645,11 @@ export async function projectManagedSubagents(
         ? `${child.childSessionId}#${subagentId}#1`
         : undefined;
 
-    for (const [rawCallId, index] of lastFrameByChildCallId) {
-      const timing = childToolResult.timings.get(rawCallId);
+    for (const [occurrenceKey, index] of lastFrameByChildOccurrenceKey) {
+      const timing = childToolResult.timings.get(occurrenceKey);
       if (!timing) continue;
-      const scopedCallId = childScopedCallId(child.childSessionId, rawCallId);
+      const scopedCallId = scopedCallIdByKey.get(occurrenceKey);
+      if (scopedCallId === undefined) continue;
       insertions.push({
         afterIndex: index,
         order: 0,
@@ -507,7 +663,7 @@ export async function projectManagedSubagents(
                 sessionUpdate: 'agent_message_chunk',
                 content: { type: 'text', text: '' },
                 _meta: {
-                  'qwen.session.recordId': `managed-child:tool-timing:${encodeURIComponent(child.childSessionId)}:${encodeURIComponent(rawCallId)}`,
+                  'qwen.session.recordId': `managed-child:tool-timing:${encodeURIComponent(child.childSessionId)}:${encodeURIComponent(occurrenceKey)}`,
                   timing: {
                     kind: 'tool',
                     callId: scopedCallId,
@@ -564,14 +720,14 @@ export async function projectManagedSubagents(
     }
 
     if (frames.length > 0) {
-      framesByParentCallId.set(child.parentCallId, frames);
+      framesByParentKey.set(child.parentKey, frames);
       projectedChildSessionIds.add(child.childSessionId);
     }
   });
 
   return {
-    framesByParentCallId,
-    labelByParentCallId,
+    framesByParentKey,
+    labelByParentKey,
     childToolTargets,
     projectedChildSessionIds,
   };

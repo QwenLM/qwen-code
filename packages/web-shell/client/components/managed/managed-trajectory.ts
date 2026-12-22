@@ -46,9 +46,14 @@ import {
   childScopedCallId,
   childScopedItemId,
   childScopedSegmentId,
+  collectManagedToolInventory,
+  managedToolOccurrenceKeyOfEvent,
   projectManagedSubagents,
   type ChildEventProjectionContext,
   type ManagedSubagentLink,
+  type ManagedSubagentToolTimingsResult,
+  type ManagedToolInventory,
+  type ManagedToolOccurrence,
 } from './managed-trajectory-subagents';
 import {
   planManagedRequestTimingInsertions,
@@ -280,7 +285,7 @@ function toolFrame(
     typeof rawToolCallId === 'string' ? rawToolCallId.trim() : '';
   if (rawCallId.length === 0) return [];
   const toolCallId = child
-    ? childScopedCallId(child.childSessionId, rawCallId)
+    ? (child.scopedCallId ?? childScopedCallId(child.childSessionId, rawCallId))
     : rawCallId;
   const rawToolName = data['toolName'];
   const rawName = data['name'];
@@ -459,9 +464,15 @@ function managedEventFrames(
   resolvedToolNames?: ReadonlyMap<string, string>,
   subagentLabels?: ReadonlyMap<string, string>,
 ): DaemonEvent[] {
-  const callId = callIdOf(event);
-  const resolvedToolName = callId ? resolvedToolNames?.get(callId) : undefined;
-  const subagentType = callId ? subagentLabels?.get(callId) : undefined;
+  const occurrenceKey = managedToolOccurrenceKeyOfEvent(event, callIdOf);
+  const resolvedToolName =
+    occurrenceKey !== undefined
+      ? resolvedToolNames?.get(occurrenceKey)
+      : undefined;
+  const subagentType =
+    occurrenceKey !== undefined
+      ? subagentLabels?.get(occurrenceKey)
+      : undefined;
   switch (event.type) {
     case 'accepted': {
       const data = isRecord(event.data) ? event.data : {};
@@ -542,10 +553,7 @@ function projectChildManagedEvent(
   event: ManagedAgentSessionEvent,
   context: ChildEventProjectionContext,
 ): DaemonEvent[] {
-  const callId = callIdOf(event);
-  const resolvedToolName = callId
-    ? context.resolvedToolNames.get(callId)
-    : undefined;
+  const resolvedToolName = context.resolvedToolName;
   switch (event.type) {
     case 'assistant_delta':
       return textFrames('agent_message_chunk', event, context);
@@ -623,10 +631,30 @@ interface ToolPhaseExtra {
   traceId?: string;
 }
 
-interface ReadToolTimingsResult {
-  timings: Map<string, ToolTiming>;
-  extras: Map<string, ToolPhaseExtra>;
-  taskLinks: ManagedSubagentLink[];
+type ReadToolTimingsResult = ManagedSubagentToolTimingsResult;
+
+interface ActivityEntry {
+  readonly item: Schemas['ManagedActivityInvocation'];
+  readonly callId: string;
+  readonly toolName: string;
+  readonly identityKey: string;
+}
+
+function activityEntryIdentityKey(
+  item: Schemas['ManagedActivityInvocation'],
+  callId: string,
+): string {
+  return [
+    callId,
+    typeof item.invocationId === 'string' ? item.invocationId.trim() : '',
+    typeof item.assistantMessageId === 'string'
+      ? item.assistantMessageId.trim()
+      : '',
+    item.ordinal ?? '',
+    typeof item.taskId === 'string' ? item.taskId.trim() : '',
+    typeof item.toolName === 'string' ? item.toolName.trim() : '',
+    item.requestedAt ?? '',
+  ].join('\u0000');
 }
 
 function recordedTimestamp(value: unknown): number | undefined {
@@ -635,31 +663,88 @@ function recordedTimestamp(value: unknown): number | undefined {
     : undefined;
 }
 
+function activityToolNameMatches(
+  occurrence: ManagedToolOccurrence,
+  entry: ActivityEntry,
+): boolean {
+  if (!occurrence.toolName || !entry.toolName) return true;
+  return occurrence.toolName === entry.toolName;
+}
+
+/**
+ * Pairs activity entries with concrete tool invocations only when the match is
+ * unique on both sides: one compatible activity entry for this occurrence and
+ * one compatible occurrence for that entry. Anything ambiguous is skipped so a
+ * reused call id across turns can never attribute one call's task, timing, or
+ * tool name to another.
+ */
+function pairActivityOccurrences(
+  inventory: ManagedToolInventory,
+  entriesByCallId: ReadonlyMap<string, readonly ActivityEntry[]>,
+): Map<string, ActivityEntry> {
+  const paired = new Map<string, ActivityEntry>();
+  for (const [callId, occurrences] of inventory.byCallId) {
+    const entries = entriesByCallId.get(callId) ?? [];
+    if (entries.length === 0) continue;
+    for (const occurrence of occurrences) {
+      const candidates = entries.filter((entry) =>
+        activityToolNameMatches(occurrence, entry),
+      );
+      if (candidates.length !== 1) continue;
+      const entry = candidates[0]!;
+      const occurrenceCandidates = occurrences.filter((candidate) =>
+        activityToolNameMatches(candidate, entry),
+      );
+      if (occurrenceCandidates.length !== 1) continue;
+      paired.set(occurrence.key, entry);
+    }
+  }
+  return paired;
+}
+
+function occurrencesCovered(
+  inventory: ManagedToolInventory,
+  entriesByCallId: ReadonlyMap<string, readonly ActivityEntry[]>,
+): boolean {
+  for (const [callId, occurrences] of inventory.byCallId) {
+    const entries = entriesByCallId.get(callId) ?? [];
+    if (entries.length === 0) return false;
+    for (const occurrence of occurrences) {
+      const candidates = entries.filter((entry) =>
+        activityToolNameMatches(occurrence, entry),
+      );
+      if (candidates.length === 0) return false;
+    }
+  }
+  return true;
+}
+
 /**
  * Walk the activity projection newest-first within a bounded page budget,
  * collecting executor-measured durations, sanitized phase breakdowns,
- * validated traceIds, and child-task links for the page's tool calls. The walk
- * stops once every call has been seen, measurable or not: a pending, denied or
- * out-of-scope call cannot acquire a measurement on an older page. Any read
- * failure degrades to the measurements found so far — the transcript page
- * itself stays complete.
+ * validated traceIds, resolved tool names, and child-task links matched to
+ * concrete tool invocations (persisted item when available). A reused call id
+ * is matched only when the activity entry is unique for that invocation; if
+ * ambiguity remains, the association is skipped. The walk stops once every
+ * concrete invocation has been matched or seen as ambiguous; any read failure
+ * degrades to what was joined so far — the transcript page stays complete.
  */
 async function readToolTimings(
   provider: ManagedAgentProvider,
   sessionId: string,
   request: ManagedAgentRequestOptions,
-  callIds: ReadonlySet<string>,
+  inventory: ManagedToolInventory,
   budget: number,
-  fallbackStarts?: ReadonlyMap<string, number>,
 ): Promise<ReadToolTimingsResult> {
   const timings = new Map<string, ToolTiming>();
   const extras = new Map<string, ToolPhaseExtra>();
-  const taskLinksByCallId = new Map<string, ManagedSubagentLink>();
-  const seen = new Set<string>();
+  const taskLinks: ManagedSubagentLink[] = [];
+  const toolNames = new Map<string, string>();
   const listActivity = provider.diagnostics?.listActivity;
-  if (!listActivity || callIds.size === 0) {
-    return { timings, extras, taskLinks: [] };
+  if (!listActivity || inventory.occurrences.length === 0) {
+    return { timings, extras, taskLinks, toolNames };
   }
+  const entriesByCallId = new Map<string, ActivityEntry[]>();
   let cursor: string | undefined;
   try {
     for (let page = 0; page < budget; page++) {
@@ -674,57 +759,107 @@ async function readToolTimings(
         const rawCallId = item.functionCallId;
         const callId =
           typeof rawCallId === 'string' ? rawCallId.trim() : rawCallId;
-        if (typeof callId !== 'string' || !callIds.has(callId)) continue;
-        seen.add(callId);
-        const rawTaskId = item.taskId;
-        const taskId = typeof rawTaskId === 'string' ? rawTaskId.trim() : '';
-        if (taskId.length > 0 && !taskLinksByCallId.has(callId)) {
-          taskLinksByCallId.set(callId, {
-            parentCallId: callId,
-            taskId,
-            ...(typeof item.toolName === 'string' && item.toolName.length > 0
-              ? { toolName: item.toolName }
-              : {}),
-          });
-        }
-        if (timings.has(callId) || extras.has(callId)) continue;
-        const phaseBreakdown = extractToolPhaseBreakdown(item.phaseTimings);
-        const traceId = normalizeTranscriptTraceId(item.traceId);
-        const measurements = item.measurements;
-        const durationMs =
-          measurements != null
-            ? measuredDurationMs(measurements.executionDurationMs)
-            : undefined;
-        if (durationMs === undefined) {
-          if (phaseBreakdown !== undefined || traceId !== undefined) {
-            extras.set(callId, {
-              toolName: item.toolName,
-              ...(phaseBreakdown !== undefined ? { phaseBreakdown } : {}),
-              ...(traceId !== undefined ? { traceId } : {}),
-            });
-          }
+        if (typeof callId !== 'string' || !inventory.byCallId.has(callId)) {
           continue;
         }
-        const toolStatus = toolStatusOf(item.execution);
-        const startedAt =
-          recordedTimestamp(item.requestedAt) ?? fallbackStarts?.get(callId);
-        timings.set(callId, {
-          durationMs,
-          ...(startedAt !== undefined ? { startedAt } : {}),
-          toolName: item.toolName,
-          ...(toolStatus !== undefined ? { toolStatus } : {}),
-          ...(phaseBreakdown !== undefined ? { phaseBreakdown } : {}),
-          ...(traceId !== undefined ? { traceId } : {}),
-        });
+        const identityKey = activityEntryIdentityKey(item, callId);
+        const entry: ActivityEntry = {
+          item,
+          callId,
+          toolName:
+            typeof item.toolName === 'string' ? item.toolName.trim() : '',
+          identityKey,
+        };
+        const bucket = entriesByCallId.get(callId);
+        if (!bucket) {
+          entriesByCallId.set(callId, [entry]);
+          continue;
+        }
+        const existingIndex = bucket.findIndex(
+          (candidate) => candidate.identityKey === identityKey,
+        );
+        if (existingIndex < 0) {
+          bucket.push(entry);
+          continue;
+        }
+        const existing = bucket[existingIndex]!;
+        const existingDuration =
+          existing.item.measurements != null
+            ? measuredDurationMs(existing.item.measurements.executionDurationMs)
+            : undefined;
+        const newDuration =
+          item.measurements != null
+            ? measuredDurationMs(item.measurements.executionDurationMs)
+            : undefined;
+        if (existingDuration === undefined && newDuration !== undefined) {
+          bucket[existingIndex] = entry;
+        }
       }
-      if (seen.size === callIds.size || !answer.hasMore || !answer.nextCursor)
+      if (
+        occurrencesCovered(inventory, entriesByCallId) ||
+        !answer.hasMore ||
+        !answer.nextCursor ||
+        answer.nextCursor === cursor
+      ) {
         break;
+      }
       cursor = answer.nextCursor;
     }
   } catch {
     // Degrade to what was already joined; coverage reads name the gap.
   }
-  return { timings, extras, taskLinks: [...taskLinksByCallId.values()] };
+
+  const paired = pairActivityOccurrences(inventory, entriesByCallId);
+  for (const occurrence of inventory.occurrences) {
+    const entry = paired.get(occurrence.key);
+    if (!entry) continue;
+    const { item } = entry;
+    if (entry.toolName.length > 0) {
+      toolNames.set(occurrence.key, entry.toolName);
+    }
+    const rawTaskId = item.taskId;
+    const taskId = typeof rawTaskId === 'string' ? rawTaskId.trim() : '';
+    if (taskId.length > 0) {
+      taskLinks.push({
+        parentKey: occurrence.key,
+        parentCallId: occurrence.callId,
+        taskId,
+        ...(entry.toolName.length > 0
+          ? { toolName: entry.toolName }
+          : occurrence.toolName !== undefined
+            ? { toolName: occurrence.toolName }
+            : {}),
+      });
+    }
+    const phaseBreakdown = extractToolPhaseBreakdown(item.phaseTimings);
+    const traceId = normalizeTranscriptTraceId(item.traceId);
+    const measurements = item.measurements;
+    const durationMs =
+      measurements != null
+        ? measuredDurationMs(measurements.executionDurationMs)
+        : undefined;
+    if (durationMs === undefined) {
+      if (phaseBreakdown !== undefined || traceId !== undefined) {
+        extras.set(occurrence.key, {
+          toolName: item.toolName,
+          ...(phaseBreakdown !== undefined ? { phaseBreakdown } : {}),
+          ...(traceId !== undefined ? { traceId } : {}),
+        });
+      }
+      continue;
+    }
+    const toolStatus = toolStatusOf(item.execution);
+    const startedAt = recordedTimestamp(item.requestedAt) ?? occurrence.firstAt;
+    timings.set(occurrence.key, {
+      durationMs,
+      ...(startedAt !== undefined ? { startedAt } : {}),
+      toolName: item.toolName,
+      ...(toolStatus !== undefined ? { toolStatus } : {}),
+      ...(phaseBreakdown !== undefined ? { phaseBreakdown } : {}),
+      ...(traceId !== undefined ? { traceId } : {}),
+    });
+  }
+  return { timings, extras, taskLinks, toolNames };
 }
 
 async function readTurnTimings(
@@ -763,7 +898,7 @@ async function readTurnTimings(
 }
 
 interface ProjectedSubagentScope {
-  readonly parentCallIds: ReadonlySet<string>;
+  readonly parentKeys: ReadonlySet<string>;
   readonly childSessionIds: ReadonlySet<string>;
 }
 
@@ -800,18 +935,12 @@ async function readManagedTrajectoryPage(
   } catch (error) {
     throw transcriptReadError(error);
   }
-  const callIds = new Set<string>();
-  const firstAtByCallId = new Map<string, number>();
-  for (const ev of transcript.events) {
-    const callId = callIdOf(ev);
-    if (callId === undefined) continue;
-    callIds.add(callId);
-    const ts = recordedTimestamp(ev.at);
-    if (ts !== undefined) {
-      const prev = firstAtByCallId.get(callId);
-      if (prev === undefined || ts < prev) firstAtByCallId.set(callId, ts);
-    }
-  }
+  const toolInventory = collectManagedToolInventory(
+    transcript.events,
+    callIdOf,
+    recordedTimestamp,
+  );
+  const callIds = toolInventory.callIds;
   const toolTiming =
     options.toolTiming ??
     typeof provider.diagnostics?.listActivity === 'function';
@@ -827,19 +956,19 @@ async function readManagedTrajectoryPage(
     MAX_MANAGED_TURN_TIMING_IDS,
   );
   const [toolResult, stats, serverTurnTimings] = await Promise.all([
-    toolTiming && callIds.size > 0
+    toolTiming && toolInventory.occurrences.length > 0
       ? readToolTimings(
           provider,
           sessionId,
           request,
-          callIds,
+          toolInventory,
           DEFAULT_ACTIVITY_PAGE_BUDGET,
-          firstAtByCallId,
         )
       : Promise.resolve<ReadToolTimingsResult>({
           timings: new Map(),
           extras: new Map(),
           taskLinks: [],
+          toolNames: new Map(),
         }),
     modelStats
       ? readManagedTrajectoryStats(provider, sessionId, request)
@@ -848,7 +977,7 @@ async function readManagedTrajectoryPage(
       ? readTurnTimings(provider, sessionId, request, turnIds)
       : Promise.resolve(new Map<string, ManagedDiagnosticTurnTimingItem>()),
   ]);
-  const { timings, extras: toolPhaseExtras, taskLinks } = toolResult;
+  const { timings, extras: toolPhaseExtras, taskLinks, toolNames } = toolResult;
   if (modelStats) options.onStatsRead?.(stats);
 
   const subagentsEnabled = options.subagents ?? toolTiming;
@@ -858,18 +987,21 @@ async function readManagedTrajectoryPage(
           toolTiming,
           modelStats,
           allParentCallIds: callIds,
-          skipParentCallIds: pageBounds?.projectedSubagents?.parentCallIds,
+          skipParentKeys: pageBounds?.projectedSubagents?.parentKeys,
           skipChildSessionIds: pageBounds?.projectedSubagents?.childSessionIds,
           callIdOf,
           recordedTimestamp,
-          readToolTimings: (childSessionId, childCallIds, budget, starts) =>
+          readToolTimings: (
+            childSessionId,
+            inventory: ManagedToolInventory,
+            budget,
+          ) =>
             readToolTimings(
               provider,
               childSessionId,
               request,
-              childCallIds,
+              inventory,
               budget,
-              starts,
             ),
           projectChildEvent: projectChildManagedEvent,
         })
@@ -879,22 +1011,27 @@ async function readManagedTrajectoryPage(
   }
 
   const resolvedToolNames = new Map<string, string>();
-  for (const [callId, timing] of timings) {
-    if (timing.toolName) resolvedToolNames.set(callId, timing.toolName);
+  for (const [key, name] of toolNames) {
+    if (name) resolvedToolNames.set(key, name);
   }
-  for (const [callId, extra] of toolPhaseExtras) {
-    if (extra.toolName && !resolvedToolNames.has(callId)) {
-      resolvedToolNames.set(callId, extra.toolName);
+  for (const [key, timing] of timings) {
+    if (timing.toolName && !resolvedToolNames.has(key)) {
+      resolvedToolNames.set(key, timing.toolName);
+    }
+  }
+  for (const [key, extra] of toolPhaseExtras) {
+    if (extra.toolName && !resolvedToolNames.has(key)) {
+      resolvedToolNames.set(key, extra.toolName);
     }
   }
   for (const link of taskLinks) {
-    if (link.toolName && !resolvedToolNames.has(link.parentCallId)) {
-      resolvedToolNames.set(link.parentCallId, link.toolName);
+    if (link.toolName && !resolvedToolNames.has(link.parentKey)) {
+      resolvedToolNames.set(link.parentKey, link.toolName);
     }
   }
 
   const events: DaemonEvent[] = [];
-  const lastFrameByCallId = new Map<string, number>();
+  const lastFrameByOccurrenceKey = new Map<string, number>();
   const emittedIndexByTranscriptIndex = new Map<number, number>();
   let minFrameEventAt: number | undefined;
   for (let i = 0; i < transcript.events.length; i += 1) {
@@ -902,7 +1039,7 @@ async function readManagedTrajectoryPage(
     const frames = managedEventFrames(
       ev,
       resolvedToolNames,
-      subagentProjection?.labelByParentCallId,
+      subagentProjection?.labelByParentKey,
     );
     if (frames.length === 0) continue;
     const lastIndex = events.length + frames.length - 1;
@@ -912,9 +1049,9 @@ async function readManagedTrajectoryPage(
       minFrameEventAt =
         minFrameEventAt === undefined ? at : Math.min(minFrameEventAt, at);
     }
-    const callId = callIdOf(ev);
-    if (callId !== undefined) {
-      lastFrameByCallId.set(callId, lastIndex);
+    const occurrenceKey = managedToolOccurrenceKeyOfEvent(ev, callIdOf);
+    if (occurrenceKey !== undefined) {
+      lastFrameByOccurrenceKey.set(occurrenceKey, lastIndex);
     }
     events.push(...frames);
   }
@@ -927,23 +1064,21 @@ async function readManagedTrajectoryPage(
       pageBounds?.onOlderPageCursor?.(transcript.olderCursor, minFrameEventAt);
     }
     if (pageBounds?.onOlderPageSubagents) {
-      const nextParentCallIds = new Set(
-        pageBounds.projectedSubagents?.parentCallIds,
-      );
+      const nextParentKeys = new Set(pageBounds.projectedSubagents?.parentKeys);
       const nextChildSessionIds = new Set(
         pageBounds.projectedSubagents?.childSessionIds,
       );
       if (subagentProjection) {
-        for (const callId of subagentProjection.labelByParentCallId.keys()) {
-          nextParentCallIds.add(callId);
+        for (const parentKey of subagentProjection.labelByParentKey.keys()) {
+          nextParentKeys.add(parentKey);
         }
         for (const childId of subagentProjection.projectedChildSessionIds) {
           nextChildSessionIds.add(childId);
         }
       }
-      if (nextParentCallIds.size > 0 || nextChildSessionIds.size > 0) {
+      if (nextParentKeys.size > 0 || nextChildSessionIds.size > 0) {
         pageBounds.onOlderPageSubagents(transcript.olderCursor, {
-          parentCallIds: nextParentCallIds,
+          parentKeys: nextParentKeys,
           childSessionIds: nextChildSessionIds,
         });
       }
@@ -959,8 +1094,11 @@ async function readManagedTrajectoryPage(
     frames: readonly DaemonEvent[];
   }> = [];
 
-  for (const [callId, index] of lastFrameByCallId.entries()) {
-    const timing = timings.get(callId);
+  for (const [occurrenceKey, index] of lastFrameByOccurrenceKey.entries()) {
+    const occurrence = toolInventory.byKey.get(occurrenceKey);
+    const callId = occurrence?.callId;
+    if (callId === undefined) continue;
+    const timing = timings.get(occurrenceKey);
     if (timing) {
       plannedInsertions.push({
         afterIndex: index,
@@ -1000,7 +1138,7 @@ async function readManagedTrajectoryPage(
         ],
       });
     } else {
-      const extra = toolPhaseExtras.get(callId);
+      const extra = toolPhaseExtras.get(occurrenceKey);
       if (extra) {
         const extraFrame = createManagedToolPhaseFrame(sessionId, {
           callId,
@@ -1019,7 +1157,8 @@ async function readManagedTrajectoryPage(
         }
       }
     }
-    const childFrames = subagentProjection?.framesByParentCallId.get(callId);
+    const childFrames =
+      subagentProjection?.framesByParentKey.get(occurrenceKey);
     if (childFrames && childFrames.length > 0) {
       plannedInsertions.push({
         afterIndex: index,
