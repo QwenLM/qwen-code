@@ -46,6 +46,10 @@ import {
   validPolicyWrite,
 } from '../session-model-policy.js';
 import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
+import {
+  resolveOutputLanguageOrPreserveAuto,
+  WorkspaceLanguageConflict,
+} from '@qwen-code/serve/support/i18n/languageUtils.js';
 import { SUPPORTED_LANGUAGES } from '@qwen-code/settings/i18n/languages.js';
 import { parseAndValidateWorkspaceClientId } from '../server/request-helpers.js';
 import {
@@ -93,7 +97,6 @@ const TUI_ONLY_SETTINGS = new Set([
   'general.terminalBell',
   'general.notificationMode',
   'general.preferredEditor',
-  'general.outputLanguage',
   'ide.enabled',
   'ui.showLineNumbers',
   'ui.showToolCallArgs',
@@ -105,12 +108,6 @@ const TUI_ONLY_SETTINGS = new Set([
   'ui.hideBanner',
   'ui.enableWelcomeBack',
 ]);
-
-// Served to hosts so they can display the effective value, but never written
-// here: persisting this key alone would leave `output-language.md` and running
-// sessions stale. The language command (`/language output`) is the only
-// supported write path.
-const READ_ONLY_SETTINGS = new Set(['general.outputLanguage']);
 
 // Suggestions for the output-language row. Values are the full names
 // `normalizeOutputLanguage` persists; hosts still accept free-form input
@@ -251,6 +248,13 @@ function validateWebShellSettingValue(
   def: SettingDefinition,
   value: unknown,
 ): string | undefined {
+  if (
+    key === 'general.outputLanguage' &&
+    typeof value === 'string' &&
+    (!value.trim() || /[\p{Cc}\u2028\u2029]|--/u.test(value))
+  ) {
+    return 'Expected a single language name';
+  }
   if (key === 'model.reasoningEffort' && def.options?.length) {
     return validateSettingValue(
       { ...def, options: optionsForWebShellSetting(key, def) },
@@ -403,20 +407,6 @@ export function getAllowedKeys(includeLiveVoice = false): Set<string> {
 }
 
 /**
- * Keys served by GET: the writable set plus read-only keys, in the settings
- * dialog's order so a read-only row sits next to its siblings instead of at
- * the end of the category.
- */
-function getReadableKeys(allowedKeys: ReadonlySet<string>): Set<string> {
-  const keys = new Set<string>();
-  for (const key of getDialogSettingKeys()) {
-    if (allowedKeys.has(key) || READ_ONLY_SETTINGS.has(key)) keys.add(key);
-  }
-  for (const key of allowedKeys) keys.add(key);
-  return keys;
-}
-
-/**
  * Builds the GET settings payload from a non-destructive snapshot.
  *
  * Unlike `loadSettings`, `readSettingsSnapshot` never repairs a malformed file
@@ -540,13 +530,13 @@ function buildSettingsResponse(
           ? 'tighten-only'
           : undefined;
     const writableScopes: ReadonlyArray<'workspace' | 'user'> =
-      READ_ONLY_SETTINGS.has(key) ||
-      LIVE_MANAGED_SETTINGS.has(key) ||
-      SECURITY_SENSITIVE_SETTINGS.has(key)
-        ? []
-        : WORKSPACE_RESTRICTED_KEYS.has(key)
-          ? ['user']
-          : ['workspace', 'user'];
+      key === 'general.outputLanguage'
+        ? ['workspace']
+        : LIVE_MANAGED_SETTINGS.has(key) || SECURITY_SENSITIVE_SETTINGS.has(key)
+          ? []
+          : WORKSPACE_RESTRICTED_KEYS.has(key)
+            ? ['user']
+            : ['workspace', 'user'];
 
     settings.push({
       key,
@@ -554,7 +544,7 @@ function buildSettingsResponse(
       label: def.label,
       category: def.category,
       ...(def.description ? { description: def.description } : {}),
-      requiresRestart: def.requiresRestart,
+      requiresRestart: key !== 'general.outputLanguage' && def.requiresRestart,
       ...(scopePolicy ? { scopePolicy } : {}),
       ...(def.minimum !== undefined ? { minimum: def.minimum } : {}),
       ...(def.maximum !== undefined ? { maximum: def.maximum } : {}),
@@ -598,7 +588,10 @@ export function prepareSettingWrite(
   workspaceTrusted = true,
 ): { persistedValue: unknown; publicValue: unknown } {
   if (key !== 'mcpServers') {
-    let persistedValue = value;
+    let persistedValue =
+      key === 'general.outputLanguage' && typeof value === 'string'
+        ? resolveOutputLanguageOrPreserveAuto(value.trim())
+        : value;
     if (
       (key === 'fastModel' || key === 'compactionModel') &&
       typeof value === 'string' &&
@@ -725,7 +718,7 @@ function settingUpdateResponse(params: {
     requiresRestart: boolean;
     restartCheckCoversAllWorkspaces?: boolean;
   };
-  auxModelSyncFailed: boolean;
+  liveSyncFailed: boolean;
 }): DaemonSettingUpdateResult {
   const {
     key,
@@ -734,15 +727,16 @@ function settingUpdateResponse(params: {
     publicValue,
     def,
     generatedUiReload,
-    auxModelSyncFailed,
+    liveSyncFailed,
   } = params;
   return {
     key,
     scope,
     ...(mode === 'unset' ? { unset: true } : { value: publicValue }),
     requiresRestart:
-      (generatedUiReload?.requiresRestart ?? def.requiresRestart) ||
-      auxModelSyncFailed,
+      (key !== 'general.outputLanguage' &&
+        (generatedUiReload?.requiresRestart ?? def.requiresRestart)) ||
+      liveSyncFailed,
     restartCheckCoversAllWorkspaces:
       generatedUiReload?.restartCheckCoversAllWorkspaces,
   };
@@ -989,7 +983,6 @@ export function registerWorkspaceSettingsRoutes(
   } = deps;
 
   const allowedKeys = getAllowedKeys(deps.includeLiveVoice === true);
-  const readableKeys = getReadableKeys(allowedKeys);
 
   app.get('/workspace/settings', (_req: Request, res: Response) => {
     try {
@@ -998,7 +991,7 @@ export function registerWorkspaceSettingsRoutes(
       assertGenerationOpen();
       const response = buildSettingsResponse(
         boundWorkspace,
-        readableKeys,
+        allowedKeys,
         deps.env,
         deps.isWorkspaceTrusted?.() ?? true,
         deps.policyEnvAvailable?.() ?? true,
@@ -1077,7 +1070,10 @@ export function registerWorkspaceSettingsRoutes(
     )
       return;
 
-    if (!allowedKeys.has(key)) {
+    if (
+      !allowedKeys.has(key) ||
+      (key === 'general.outputLanguage' && scope !== 'workspace')
+    ) {
       res.status(400).json({
         error: `Setting "${key}" is not modifiable via this API`,
         code: 'disallowed_key',
@@ -1232,10 +1228,16 @@ export function registerWorkspaceSettingsRoutes(
               err instanceof Error ? err.message : String(err)
             }`,
           );
-          res.status(500).json({
-            error: 'Failed to persist setting',
-            code: 'persist_error',
-          });
+          if (err instanceof WorkspaceLanguageConflict) {
+            res
+              .status(409)
+              .json({ error: err.message, code: 'output_language_conflict' });
+          } else {
+            res.status(500).json({
+              error: 'Failed to persist setting',
+              code: 'persist_error',
+            });
+          }
           return 'unchanged_failure';
         }
 
@@ -1315,7 +1317,11 @@ export function registerWorkspaceSettingsRoutes(
     }
     if (writeOutcome !== 'ok') return;
 
-    if (key === 'general.language' && effectiveMode === 'unset') {
+    let liveSyncFailed = key === 'general.outputLanguage';
+    if (
+      key === 'general.outputLanguage' ||
+      (key === 'general.language' && effectiveMode === 'unset')
+    ) {
       const workspaceLanguage = readEffectiveUiLanguage(
         boundWorkspace,
         deps.isWorkspaceTrusted?.() ?? true,
@@ -1356,12 +1362,14 @@ export function registerWorkspaceSettingsRoutes(
             );
           }
           if (primaryRuntime) {
-            await syncWorkspaceRuntimeLanguage({
+            const refresh = await syncWorkspaceRuntimeLanguage({
               runtime: primaryRuntime,
+              outputOnly: key === 'general.outputLanguage',
               language: workspaceLanguage,
               clientId,
               logLabel: routeLabel,
             });
+            liveSyncFailed = refresh.failed > 0;
           }
         }
         try {
@@ -1373,16 +1381,15 @@ export function registerWorkspaceSettingsRoutes(
       }
     }
 
-    let auxModelSyncFailed = false;
     if (LIVE_RELOAD_AUX_MODEL_KEYS.has(key)) {
       try {
-        auxModelSyncFailed =
+        liveSyncFailed =
           !deps.syncAuxModel ||
           (await deps.syncAuxModel(settingScope, key, routeLabel)).status ===
             'failed';
       } catch (error) {
         if (sendGenerationClosedError(res, error)) return;
-        auxModelSyncFailed = true;
+        liveSyncFailed = true;
       }
       try {
         assertGenerationOpen();
@@ -1399,7 +1406,7 @@ export function registerWorkspaceSettingsRoutes(
         publicValue,
         def,
         generatedUiReload,
-        auxModelSyncFailed,
+        liveSyncFailed,
       }),
     );
   };
@@ -1447,7 +1454,6 @@ export function registerWorkspaceQualifiedSettingsRoutes(
   },
 ): void {
   const allowedKeys = getAllowedKeys(false);
-  const readableKeys = getReadableKeys(allowedKeys);
 
   app.get('/workspaces/:workspace/settings', (req: Request, res: Response) => {
     const runtime = resolveWorkspaceRuntimeFromParam(
@@ -1467,9 +1473,9 @@ export function registerWorkspaceQualifiedSettingsRoutes(
           runtime.provenance === 'live-conversation' ||
           !modelPolicyEnv
           ? new Set(
-              [...readableKeys].filter((key) => !isSessionModelPolicy(key)),
+              [...allowedKeys].filter((key) => !isSessionModelPolicy(key)),
             )
-          : readableKeys,
+          : allowedKeys,
         modelPolicyEnv ?? {},
       );
       res.status(200).json(response);
@@ -1676,10 +1682,16 @@ export function registerWorkspaceQualifiedSettingsRoutes(
               err instanceof Error ? err.message : String(err)
             }`,
           );
-          res.status(500).json({
-            error: 'Failed to persist setting',
-            code: 'persist_error',
-          });
+          if (err instanceof WorkspaceLanguageConflict) {
+            res
+              .status(409)
+              .json({ error: err.message, code: 'output_language_conflict' });
+          } else {
+            res.status(500).json({
+              error: 'Failed to persist setting',
+              code: 'persist_error',
+            });
+          }
           return 'unchanged_failure';
         }
 
@@ -1754,18 +1766,24 @@ export function registerWorkspaceQualifiedSettingsRoutes(
       ...(clientId ? { originatorClientId: clientId } : {}),
     });
     if (writeOutcome !== 'ok') return;
-    if (key === 'general.language' && effectiveMode === 'unset') {
+    let liveSyncFailed = key === 'general.outputLanguage';
+    if (
+      key === 'general.outputLanguage' ||
+      (key === 'general.language' && effectiveMode === 'unset')
+    ) {
       const effectiveLanguage = readEffectiveUiLanguage(
         runtime.workspaceCwd,
         runtime.trusted,
       );
       if (effectiveLanguage !== undefined) {
-        await syncWorkspaceRuntimeLanguage({
+        const refresh = await syncWorkspaceRuntimeLanguage({
           runtime,
+          outputOnly: key === 'general.outputLanguage',
           language: effectiveLanguage,
           clientId,
           logLabel: routeLabel,
         });
+        liveSyncFailed = refresh.failed > 0;
         try {
           assertGenerationOpen();
         } catch (error) {
@@ -1774,10 +1792,9 @@ export function registerWorkspaceQualifiedSettingsRoutes(
         }
       }
     }
-    let auxModelSyncFailed = false;
     if (LIVE_RELOAD_AUX_MODEL_KEYS.has(key)) {
       try {
-        auxModelSyncFailed =
+        liveSyncFailed =
           (
             await runtime.workspaceService.reloadModelProviders({
               route: `${routeLabel} ${key}`,
@@ -1786,7 +1803,7 @@ export function registerWorkspaceQualifiedSettingsRoutes(
           ).status === 'failed';
       } catch (error) {
         if (sendGenerationClosedError(res, error)) return;
-        auxModelSyncFailed = true;
+        liveSyncFailed = true;
       }
       try {
         assertGenerationOpen();
@@ -1803,7 +1820,7 @@ export function registerWorkspaceQualifiedSettingsRoutes(
         publicValue,
         def,
         generatedUiReload,
-        auxModelSyncFailed,
+        liveSyncFailed,
       }),
     );
   };

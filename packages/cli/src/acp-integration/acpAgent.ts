@@ -14365,27 +14365,12 @@ class QwenAgent implements Agent {
                 err,
               );
             }
-            const writtenPath =
-              session.getConfig().getOutputLanguageFilePath() ??
-              getOutputLanguageFilePath();
             const allSessions = [...this.sessions.values()];
             const results = await Promise.allSettled(
               allSessions.map(async (s) => {
                 const cfg = s.getConfig();
-                let sessionPath: string | undefined;
-                try {
-                  sessionPath = cfg.getOutputLanguageFilePath();
-                  if (sessionPath && sessionPath !== writtenPath) {
-                    updateOutputLanguageFile(settingValue, sessionPath);
-                  }
-                  if (!sessionPath) {
-                    writeOutputLanguageAndRegisterPath(settingValue, cfg);
-                  }
-                } catch (err) {
-                  debugLogger.warn(
-                    `Failed to write output-language.md for session ${s.getId()} (path=${sessionPath ?? 'global-default'}):`,
-                    err,
-                  );
+                if (!cfg.getOutputLanguageFilePath()) {
+                  cfg.setOutputLanguageFilePath(getOutputLanguageFilePath());
                 }
                 await cfg.refreshHierarchicalMemory();
                 await cfg.getLlmClient()?.refreshSystemInstruction();
@@ -14431,8 +14416,10 @@ class QwenAgent implements Agent {
           );
         }
 
+        const outputOnly =
+          params['scope'] === 'workspace' && params['outputOnly'] === true;
         try {
-          await setLanguageAsync(language);
+          if (!outputOnly) await setLanguageAsync(language);
         } catch (err) {
           debugLogger.warn('setLanguageAsync failed:', err);
           throw new RequestError(
@@ -14459,6 +14446,18 @@ class QwenAgent implements Agent {
           const results = await Promise.allSettled(
             allSessions.map(async (s) => {
               const cfg = s.getConfig();
+              if (outputOnly) {
+                if (cfg.getBareMode() || cfg.isSafeMode()) return;
+                const projectFile = path.join(
+                  cfg.storage.getQwenDir(),
+                  'output-language.md',
+                );
+                cfg.setOutputLanguageFilePath(
+                  (await fs.stat(projectFile).catch(() => undefined))?.isFile()
+                    ? projectFile
+                    : getOutputLanguageFilePath(),
+                );
+              }
               await cfg.refreshHierarchicalMemory();
               await cfg.getLlmClient()?.refreshSystemInstruction();
             }),

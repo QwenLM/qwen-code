@@ -6249,7 +6249,20 @@ async function runQwenServeImpl(
         assertGenerationOpen?.();
         const fresh = loadSettingsForPersistence(workspace);
         assertGenerationOpen?.();
-        if (imageModelConfiguration) {
+        if (
+          scope === WORKSPACE_SETTING_SCOPE &&
+          key === 'general.outputLanguage'
+        ) {
+          const { persistWorkspaceOutputLanguage } = await import(
+            '@qwen-code/serve/support/i18n/languageUtils.js'
+          );
+          assertGenerationOpen?.();
+          persistWorkspaceOutputLanguage(workspace, value, () =>
+            fresh.setValue(scope, key, value, assertGenerationOpen, {
+              throwOnWriteFailure: true,
+            }),
+          );
+        } else if (imageModelConfiguration) {
           fresh.setValues(
             imageModelConfiguration.buildImageModelSettingsWrites(
               fresh,
