@@ -278,6 +278,8 @@ describe('autofix-ci signature & guardrails', () => {
       ['+t["skip"]("x");', ['js_ts_test_skip']],
       ['+t\n+.skip("x");', ['js_ts_test_skip']],
       ['+t?.skip?.("x");', ['js_ts_test_skip']],
+      ['+t.\n+skip("x");', ['js_ts_test_skip']],
+      ['+t.skip\n+("x");', ['js_ts_test_skip']],
       ['+const vals = rows.skip(1);', []],
       [
         'diff --git a/src/foo.test.ts b/src/foo.test.ts\n--- a/src/foo.test.ts\n+++ b/src/foo.test.ts\n@@ -1,4 +1,5 @@\n it("works", {\n   skip: true,\n+  retry: 1,\n }, () => {})',
@@ -310,6 +312,8 @@ describe('autofix-ci signature & guardrails', () => {
       `  .skip("x");|test("a", (t) => {\n  t\n  .skip("x");\n});\n|3|js_ts_test_skip`,
       `  t["skip"]("x");|test("a", (t) => {\n  t["skip"]("x");\n});\n|2|js_ts_test_skip`,
       `  t?.skip?.("x");|test("a", (t) => {\n  t?.skip?.("x");\n});\n|2|js_ts_test_skip`,
+      `  skip("x");|test("a", (t) => {\n  t.\n  skip("x");\n});\n|3|js_ts_test_skip`,
+      `  ("x");|test("a", (t) => {\n  t.skip\n  ("x");\n});\n|3|js_ts_test_skip`,
       `  const vals = rows.skip(1);|test("a", () => {\n  const vals = rows.skip(1);\n});\n|2|`,
     ];
     for (const row of sourceCases) {

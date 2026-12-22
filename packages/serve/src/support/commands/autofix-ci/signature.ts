@@ -1469,6 +1469,13 @@ const PENDING_ROOT_SKIP_RE =
   /^\s*(?:\??\.?\s*(?:skip|todo|skipIf|runIf)\b|(?:\?\.)?\s*\[\s*['"`](?:skip|todo|skipIf|runIf)['"`]\s*\])/;
 const PENDING_CONTEXT_SKIP_RE =
   /^\s*(?:(?:\?\.|\.)\s*(?:skip|todo|skipIf|runIf)\b|(?:\?\.)?\s*\[\s*['"`](?:skip|todo|skipIf|runIf)['"`]\s*\])(?:\s*\?\.\s*)?\s*\(/;
+const PENDING_CONTEXT_DOT_RE =
+  /(?:^|[;\s{(=!:,])(?:t|ctx|context|this)\s*(?:\?\.|\.)\s*$/;
+const PENDING_BARE_CONTEXT_SKIP_RE =
+  /^\s*(?:skip|todo|skipIf|runIf)\b(?:\s*\?\.\s*)?\s*(?:\(|`|<)/;
+const PENDING_TEST_SKIP_ACCESS_RE =
+  /(?:^|[;\s{(=!:,])(?:(?:it|test|describe)(?:\s*\??\.\s*(?:concurrent|sequential))*|(?:t|ctx|context|this))\s*(?:(?:\?\.|\.)\s*(?:skip|todo|skipIf|runIf)\b|(?:\?\.)?\s*\[\s*['"`](?:skip|todo|skipIf|runIf)['"`]\s*\])\s*$/;
+const PENDING_CALL_OPEN_RE = /^\s*(?:\?\.\s*)?\s*(?:\(|`|<)/;
 
 const ADDED_SKIP_PATTERNS: ReadonlyArray<{
   label: string;
@@ -1741,6 +1748,8 @@ function detectJsTestSkipsInSource(
   };
   let pendingTestRoot = false;
   let pendingTestContext = false;
+  let pendingContextDot = false;
+  let pendingSkipCall = false;
   let inTemplate = false;
   let templateBraceDepths: number[] = [];
   let inBlockComment = false;
@@ -1772,12 +1781,16 @@ function detectJsTestSkipsInSource(
     if (
       isAdded &&
       ((pendingTestRoot && PENDING_ROOT_SKIP_RE.test(sanitized)) ||
-        (pendingTestContext && PENDING_CONTEXT_SKIP_RE.test(sanitized)))
+        (pendingTestContext && PENDING_CONTEXT_SKIP_RE.test(sanitized)) ||
+        (pendingContextDot && PENDING_BARE_CONTEXT_SKIP_RE.test(sanitized)) ||
+        (pendingSkipCall && PENDING_CALL_OPEN_RE.test(sanitized)))
     ) {
       hits.add('js_ts_test_skip');
     }
     pendingTestRoot = PENDING_TEST_ROOT_RE.test(sanitized);
     pendingTestContext = PENDING_TEST_CONTEXT_RE.test(sanitized);
+    pendingContextDot = PENDING_CONTEXT_DOT_RE.test(sanitized);
+    pendingSkipCall = PENDING_TEST_SKIP_ACCESS_RE.test(sanitized);
     if (scanJsTestCallsOnLine(jsCallState, sanitized, isAdded)) {
       hits.add('js_ts_test_skip');
     }
@@ -1830,6 +1843,8 @@ export function detectAddedTestSkips(
   };
   let pendingTestRoot = false;
   let pendingTestContext = false;
+  let pendingContextDot = false;
+  let pendingSkipCall = false;
   let inJsTemplate = false;
   let jsTemplateBraceDepths: number[] = [];
   let inGoRawString = false;
@@ -1841,6 +1856,8 @@ export function detectAddedTestSkips(
     jsCallState.awaitingEachTemplateClose = false;
     pendingTestRoot = false;
     pendingTestContext = false;
+    pendingContextDot = false;
+    pendingSkipCall = false;
     inJsTemplate = false;
     jsTemplateBraceDepths = [];
     inGoRawString = false;
@@ -1945,12 +1962,16 @@ export function detectAddedTestSkips(
       if (
         isAdded &&
         ((pendingTestRoot && PENDING_ROOT_SKIP_RE.test(sanitized)) ||
-          (pendingTestContext && PENDING_CONTEXT_SKIP_RE.test(sanitized)))
+          (pendingTestContext && PENDING_CONTEXT_SKIP_RE.test(sanitized)) ||
+          (pendingContextDot && PENDING_BARE_CONTEXT_SKIP_RE.test(sanitized)) ||
+          (pendingSkipCall && PENDING_CALL_OPEN_RE.test(sanitized)))
       ) {
         hits.add('js_ts_test_skip');
       }
       pendingTestRoot = PENDING_TEST_ROOT_RE.test(sanitized);
       pendingTestContext = PENDING_TEST_CONTEXT_RE.test(sanitized);
+      pendingContextDot = PENDING_CONTEXT_DOT_RE.test(sanitized);
+      pendingSkipCall = PENDING_TEST_SKIP_ACCESS_RE.test(sanitized);
       if (scanJsTestCallsOnLine(jsCallState, sanitized, isAdded)) {
         hits.add('js_ts_test_skip');
       }
