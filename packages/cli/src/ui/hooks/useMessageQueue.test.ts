@@ -1092,7 +1092,9 @@ describe('useMessageQueue', () => {
   });
 
   it('admits user input during a wait and discards the wait on preemption', () => {
-    const { result } = renderHook(() => useMessageQueue());
+    const { result } = renderHook(() =>
+      useMessageQueue(() => ({ goalId: 'goal', revision: 1 })),
+    );
     const entry = {
       permit: { goalId: 'goal', revision: 1, turnId: 'next' },
       continuationContext: 'continue',
@@ -1125,11 +1127,75 @@ describe('useMessageQueue', () => {
     });
   });
 
-  it('drains a hidden Goal continuation before ordinary queued input', () => {
-    const { result } = renderHook(() => useMessageQueue());
+  it('lets a late Enter take a regular continuation after preprocessing', () => {
+    const { result } = renderHook(() =>
+      useMessageQueue(() => ({ goalId: 'g', revision: 1 })),
+    );
+    act(() => {
+      result.current.addMessage('later', true);
+      result.current.addMessage('include cases');
+      result.current.enqueueGoalTurn({
+        permit: { goalId: 'g', revision: 1, turnId: 'next' },
+        continuationContext: 'continue',
+      });
+    });
+    act(() => {
+      expect(result.current.popNextSubmission('priority')).toMatchObject({
+        kind: 'user',
+        modelText: 'include cases',
+        goalSteer: { text: 'include cases', deferUntilIdle: false },
+      });
+    });
+    expect(result.current.messageQueue).toEqual(['later']);
+    act(() => {
+      expect(result.current.claimGoalTurn()?.permit.turnId).toBe('next');
+    });
+    expect(result.current.hasPendingGoalSteer()).toBe(false);
+  });
+
+  it.each([
+    { action: 'edit', goalId: 'a', revision: 2 },
+    { action: 'set', goalId: 'b', revision: 1 },
+  ])('keeps old Enter input out of the Goal after /goal $action', (next) => {
+    let goal = { goalId: 'a', revision: 1 };
+    const { result } = renderHook(() => useMessageQueue(() => goal));
+    act(() => {
+      result.current.addMessage('appendix A');
+      result.current.addMessage(`/goal ${next.action} summarize B`);
+      expect(result.current.drainQueue(false, true).map((m) => m.text)).toEqual(
+        [`/goal ${next.action} summarize B`],
+      );
+      goal = next;
+      result.current.enqueueGoalTurn({
+        permit: {
+          goalId: goal.goalId,
+          revision: goal.revision,
+          turnId: 'next',
+        },
+        continuationContext: 'summarize B',
+      });
+      expect(result.current.hasPendingGoalSteer()).toBe(false);
+      expect(result.current.popNextSubmission('priority')?.kind).toBe('goal');
+      result.current.addMessage('appendix B');
+      expect(result.current.drainQueue(false, true).map((m) => m.text)).toEqual(
+        ['appendix B'],
+      );
+      expect(result.current.hasPendingGoalSteer()).toBe(false);
+      expect(result.current.popNextSubmission()).toMatchObject({
+        modelText: 'appendix A',
+      });
+      expect(result.current.popNextSubmission()).toBeNull();
+    });
+  });
+
+  it('keeps a Goal wind-down ahead of queued Enter', () => {
+    const { result } = renderHook(() =>
+      useMessageQueue(() => ({ goalId: 'goal-1', revision: 1 })),
+    );
     act(() => {
       result.current.addMessage('queued user');
       result.current.enqueueGoalTurn({
+        windDown: true,
         permit: {
           goalId: 'goal-1',
           revision: 1,
@@ -1199,6 +1265,35 @@ describe('useMessageQueue', () => {
       expect(drained).toEqual(['steer now']);
       expect(result.current.messageQueue).toEqual([
         '/goal ship the release',
+        '/model',
+      ]);
+    });
+
+    it('delivers only ordinary Enter input once at a Goal tool boundary', () => {
+      const { result } = renderHook(() =>
+        useMessageQueue(() => ({ goalId: 'g', revision: 1 })),
+      );
+      act(() => {
+        result.current.addMessage('deferred', true);
+        result.current.addMessage('pwd', false, undefined, true);
+        result.current.addPeerMessage('peer', 'peer');
+        result.current.addMessage('/model');
+        result.current.addMessage('read cases');
+        result.current.addMessage('expanded paste', false, '[paste]');
+      });
+      expect(result.current.hasPendingGoalSteer()).toBe(true);
+      act(() => {
+        expect(result.current.drainQueue(false, true)).toMatchObject([
+          { text: 'read cases' },
+          { text: 'expanded paste', submittedPrompt: '[paste]' },
+        ]);
+      });
+      expect(result.current.hasPendingGoalSteer()).toBe(false);
+      expect(result.current.drainQueue(false, true)).toEqual([]);
+      expect(result.current.messageQueue).toEqual([
+        'deferred',
+        'pwd',
+        'peer',
         '/model',
       ]);
     });

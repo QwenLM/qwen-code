@@ -135,6 +135,8 @@ export class GoalPersistenceUnavailableError extends Error {
 
 export interface GoalTurnHost {
   isBackgroundShellRunning?(taskId: string): boolean;
+  /** Synchronous peek only. The host keeps the input until delivery. */
+  hasPendingSteer?(): boolean;
   startGoalTurn(
     input: {
       permit: GoalTurnPermit;
@@ -211,7 +213,11 @@ export interface GoalRuntime {
   getVerifierFeedback(permit: GoalTurnPermit): string | undefined;
   finishTurn(
     permit: GoalTurnPermit,
-    settlement?: { interruptedForUserInput: boolean },
+    settlement?: {
+      interruptedForUserInput?: boolean;
+      /** A user turn reached a normal stop after sampling. */
+      completedUserTurn?: boolean;
+    },
   ): Promise<void>;
   getGoalForWorker(permit: GoalTurnPermit): Promise<GoalWorkerView>;
   requestShellWait?(permit: GoalTurnPermit, taskId: string): boolean;
@@ -298,11 +304,15 @@ export function createGoalRuntime(
         };
       }
     | undefined;
+  // A queued Enter supersedes the verdict, not the request to check completion.
+  // Only a normally finished user turn can take over that check.
+  let deferredCompletion: GoalTerminalProposal | undefined;
   let pendingProposal: GoalPendingProposal | undefined;
   let verificationAttempt:
     | {
         permit: GoalTurnPermit;
         proposal: GoalTerminalProposal;
+        recheckAfterSteer?: boolean;
         goal: NonNullable<GoalSnapshotV2['goal']>;
         controller: AbortController;
       }
@@ -756,6 +766,7 @@ export function createGoalRuntime(
     snapshot.activity === 'verifying';
 
   const invalidateAttempts = (reason: string) => {
+    deferredCompletion = undefined;
     const attempt = verificationAttempt;
     verificationAttempt = undefined;
     pendingProposal = undefined;
@@ -783,6 +794,7 @@ export function createGoalRuntime(
       return {
         ...base,
         proposal: { ...attempt.proposal, status: 'complete' },
+        ...(attempt.recheckAfterSteer ? { recheckAfterSteer: true } : {}),
       };
     }
     return {
@@ -813,11 +825,13 @@ export function createGoalRuntime(
     return true;
   };
 
-  const admitAfterRejection = (): boolean => {
+  const continueAfterVerification = (
+    cause: 'verifier_accept' | 'verifier_reject',
+  ) => {
     continuationQueued = false;
     if (promoteQueuedUserTurn()) return false;
     const activityBefore = snapshot.activity;
-    queueContinuation('verifier_reject');
+    queueContinuation(cause);
     return activityBefore !== snapshot.activity;
   };
 
@@ -872,6 +886,19 @@ export function createGoalRuntime(
           snapshot: acceptedSnapshot,
         });
         if (!isCurrentVerificationAttempt(attempt) || !snapshot.goal) return;
+        // Enter may have arrived while the verifier ran. Keep its metered
+        // verdict, but the work now needs a fresh completion proposal.
+        if (
+          attempt.proposal.status === 'complete' &&
+          host?.hasPendingSteer?.()
+        ) {
+          deferredCompletion = attempt.proposal;
+          verificationAttempt = undefined;
+          snapshot = acceptedSnapshot;
+          if (!continueAfterVerification('verifier_accept'))
+            broadcast('verifier_accept');
+          return;
+        }
         await options.journal.recordGoalState(randomUUID(), {
           v: GOAL_STATE_VERSION,
           cause: attempt.proposal.status,
@@ -960,8 +987,13 @@ export function createGoalRuntime(
       verificationAttempt = undefined;
       pendingProposal = undefined;
       snapshot = structuredClone(rejectedSnapshot);
-      nextVerifierFeedback = outcome.result.reason;
-      const continuationBroadcast = admitAfterRejection();
+      if (attempt.proposal.status === 'complete' && host?.hasPendingSteer?.()) {
+        deferredCompletion = attempt.proposal;
+      } else {
+        nextVerifierFeedback = outcome.result.reason;
+      }
+      const continuationBroadcast =
+        continueAfterVerification('verifier_reject');
       if (!continuationBroadcast) broadcast('verifier_reject');
     });
 
@@ -1349,10 +1381,6 @@ export function createGoalRuntime(
           };
           const persistedBlockedAudit = currentProposal?.blockedAuditCandidate;
           const proposal = currentProposal;
-          const activeProposal =
-            proposal && persistedSnapshot.goal?.status === 'active'
-              ? proposal
-              : undefined;
           await options.journal.recordGoalState(recordUuid, {
             v: GOAL_STATE_VERSION,
             cause: 'turn_finished',
@@ -1396,6 +1424,26 @@ export function createGoalRuntime(
             nextTurnKey = queuedTurnKey;
             if (nextTurnKey) noProgressSnapshot = undefined;
           }
+          // A fresh proposal wins. Never recheck on an automatic continuation,
+          // a notification, a blocked prompt or an interrupted turn.
+          const recheck =
+            !proposal && settlement?.completedUserTurn
+              ? deferredCompletion
+              : undefined;
+          let activeProposal = proposal;
+          if (recheck) {
+            activeProposal = { proposal: recheck, readyForVerification: true };
+          }
+          deferredCompletion = undefined;
+          if (persistedSnapshot.goal?.status !== 'active') {
+            activeProposal = undefined;
+          } else if (
+            activeProposal?.proposal.status === 'complete' &&
+            host?.hasPendingSteer?.()
+          ) {
+            if (options.verifier) deferredCompletion = activeProposal.proposal;
+            activeProposal = undefined;
+          }
           if (activeProposal?.blockedAuditCandidate) {
             blockedAudit = activeProposal.blockedAuditCandidate;
           } else if (persistedSnapshot.goal?.status === 'active') {
@@ -1413,6 +1461,7 @@ export function createGoalRuntime(
               ? {
                   permit: structuredClone(permit),
                   proposal: structuredClone(activeProposal.proposal),
+                  ...(recheck ? { recheckAfterSteer: true } : {}),
                   goal: structuredClone(nextGoal),
                   controller: new AbortController(),
                 }
