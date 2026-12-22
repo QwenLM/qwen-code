@@ -73,14 +73,20 @@ it('keeps the AOT archive separate from both existing channels', () => {
 });
 
 it('pins sha512 integrity digests for linux-x64, linux-arm64, and darwin-arm64 AOT tarballs', () => {
-  expect([...AOT_INTEGRITY.keys()]).toEqual([
-    'linux-x64',
-    'linux-arm64',
-    'darwin-arm64',
+  expect([...AOT_INTEGRITY.entries()]).toEqual([
+    [
+      'linux-x64',
+      'D42dKQKqEJGGJ7ECSHkF8BV2M/nTP6ZJPr1p1ph3LHo79R4WPicLRDewd9O7yLRnExExNmr033YebWE8INHAPg==',
+    ],
+    [
+      'linux-arm64',
+      '2wuCl4uzDRyEcce91YcO/znzgCJPHNQ4tWp8tA24hreFW0jVlOwochNZ4ikPQ7rLFuh13ZpnWj766m3JcrVYhQ==',
+    ],
+    [
+      'darwin-arm64',
+      '4TxAYZCfVYcbjWLSCJQHnSHy6MO+XcVeyntguKYiUZfuYsQAVb3M0urLb4e6GkUosL6r3hfbZUwvjKTiG3uNNQ==',
+    ],
   ]);
-  for (const digest of AOT_INTEGRITY.values()) {
-    expect(digest).toMatch(/^[A-Za-z0-9+/]{86}==$/);
-  }
 });
 
 it('rejects unsupported AOT targets before unpacking a runtime', () => {

@@ -130,7 +130,7 @@ describe('bun-aot-preview-release.yml isolation and safety contracts', () => {
     expect(releaseStep.run).toContain('bun-aot-preview-v[0-9]*)');
     expect(releaseStep.run).toContain('sha256sum --check --strict SHA256SUMS');
     expect(releaseStep.run).toContain(
-      'qwen-code-linux-arm64-bun-aot-preview.tar.gz',
+      'asset_files+=(qwen-code-linux-arm64-bun-aot-preview.tar.gz)',
     );
     expect(releaseStep.run).toContain('--repo "$GITHUB_REPOSITORY"');
     expect(releaseStep.run).toContain('--prerelease');
