@@ -296,7 +296,14 @@ export class TurnBoundaryCompactionEngine implements CompactionEngine {
   private toolSlotIndex: Map<string, number> = new Map();
   private textSlotIndex: Record<
     'text' | 'thought',
-    Map<string, Array<{ sourceRecordIds?: readonly string[]; index: number }>>
+    Map<
+      string,
+      Array<{
+        sourceRecordIds?: readonly string[];
+        backgroundTurnIdentity?: string;
+        index: number;
+      }>
+    >
   > = {
     text: new Map(),
     thought: new Map(),
@@ -732,7 +739,8 @@ export class TurnBoundaryCompactionEngine implements CompactionEngine {
         if (
           hasDiscreteMessageMeta(data?.update?._meta) ||
           meta?.['executionLifecycle'] !== undefined ||
-          meta?.['hookLifecycle'] !== undefined
+          meta?.['hookLifecycle'] !== undefined ||
+          hasUnmodelledBackgroundTurnMeta(meta)
         ) {
           this.slots.push({ kind: 'misc', event });
           break;
@@ -741,7 +749,10 @@ export class TurnBoundaryCompactionEngine implements CompactionEngine {
         break;
       }
       case 'agent_thought_chunk': {
-        if (hasDiscreteMessageMeta(data?.update?._meta)) {
+        if (
+          hasDiscreteMessageMeta(data?.update?._meta) ||
+          hasUnmodelledBackgroundTurnMeta(data?.update?._meta)
+        ) {
           this.slots.push({ kind: 'misc', event });
           break;
         }
@@ -825,14 +836,17 @@ export class TurnBoundaryCompactionEngine implements CompactionEngine {
     const meta = data?.update?._meta;
     const parentToolCallId = extractParentToolCallIdFromMeta(meta);
     const sourceRecordIds = extractSourceRecordIdsFromMeta(meta);
+    const backgroundTurnIdentity = extractBackgroundTurnIdentityFromMeta(meta);
 
     if (parentToolCallId != null) {
       // Subagent path: merge by (kind, parentToolCallId) regardless of
       // position. Parallel subagents interleave chunks; the index lets
       // us reassemble each subagent's stream without garbling.
       const entries = this.textSlotIndex[kind].get(parentToolCallId) ?? [];
-      const existingIdx = entries.find((entry) =>
-        stringArraysEqual(entry.sourceRecordIds, sourceRecordIds),
+      const existingIdx = entries.find(
+        (entry) =>
+          stringArraysEqual(entry.sourceRecordIds, sourceRecordIds) &&
+          entry.backgroundTurnIdentity === backgroundTurnIdentity,
       )?.index;
       if (existingIdx !== undefined) {
         const slot = this.slots[existingIdx] as Extract<
@@ -846,7 +860,11 @@ export class TurnBoundaryCompactionEngine implements CompactionEngine {
         slot.lastTurn = captureTurnFields(event, slot.lastTurn);
         slot.lastSessionId = captureSessionId(event) ?? slot.lastSessionId;
       } else {
-        entries.push({ sourceRecordIds, index: this.slots.length });
+        entries.push({
+          sourceRecordIds,
+          backgroundTurnIdentity,
+          index: this.slots.length,
+        });
         this.textSlotIndex[kind].set(parentToolCallId, entries);
         this.slots.push({
           kind,
@@ -870,6 +888,11 @@ export class TurnBoundaryCompactionEngine implements CompactionEngine {
         lastSlot.kind === kind &&
         lastSlot.parentToolCallId == null &&
         stringArraysEqual(lastSlot.sourceRecordIds, sourceRecordIds) &&
+        // A background-turn descriptor change starts a new attribution, as
+        // on the live journal: merging would replace the earlier chunk's
+        // descriptor with the later one's.
+        extractBackgroundTurnIdentityFromMeta(lastSlot.lastMeta) ===
+          backgroundTurnIdentity &&
         (kind !== 'text' ||
           hasSlashCommandSource(lastSlot.lastMeta) ===
             hasSlashCommandSource(meta))
@@ -1430,6 +1453,23 @@ function hasOnlyTimestampEnvelopeMeta(meta: unknown): boolean {
   );
 }
 
+// A background-turn descriptor the replay cannot model: one that fails
+// validation, or carries a field outside the modelled set. Merging replaces
+// the earlier chunk's descriptor with the later one's, so such a chunk has
+// to stay a raw event on both replay surfaces.
+function hasUnmodelledBackgroundTurnMeta(meta: unknown): boolean {
+  if (typeof meta !== 'object' || meta === null) return false;
+  if (!Object.hasOwn(meta, 'backgroundTurn')) return false;
+  const descriptor = (meta as Record<string, unknown>)['backgroundTurn'];
+  const backgroundTurn = parseBackgroundNotificationTurn(descriptor);
+  return (
+    backgroundTurn === undefined ||
+    Object.keys(descriptor as Record<string, unknown>).some(
+      (key) => !Object.hasOwn(backgroundTurn, key),
+    )
+  );
+}
+
 function hasUnmodeledTextMeta(meta: unknown): boolean {
   if (meta === undefined) return false;
   if (typeof meta !== 'object' || meta === null) return true;
@@ -1460,14 +1500,7 @@ function hasUnmodeledTextMeta(meta: unknown): boolean {
       continue;
     }
     if (key === 'backgroundTurn') {
-      const backgroundTurn = parseBackgroundNotificationTurn(value);
-      if (
-        backgroundTurn === undefined ||
-        Object.keys(value as Record<string, unknown>).some(
-          (key) => !Object.hasOwn(backgroundTurn, key),
-        )
-      )
-        return true;
+      if (hasUnmodelledBackgroundTurnMeta(record)) return true;
       continue;
     }
     if (key === 'qwenTranscript') {
