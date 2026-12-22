@@ -5,9 +5,20 @@
  */
 
 export function formatManagedChannelReadyLine(
-  label: string,
+  label: string | undefined,
   channelName: string,
   generation: number | undefined,
 ): string {
-  return `Managed ${label} channel "${channelName}" is running (generation ${generation}).`;
+  const safeLabel =
+    typeof label === 'string'
+      ? label.replace(/[\r\n]+/gu, ' ').trim() || 'Channel'
+      : 'Channel';
+  if (
+    typeof generation === 'number' &&
+    Number.isSafeInteger(generation) &&
+    generation >= 0
+  ) {
+    return `Managed ${safeLabel} channel "${channelName}" is running (generation ${generation}).`;
+  }
+  return `Managed ${safeLabel} channel "${channelName}" is running.`;
 }

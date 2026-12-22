@@ -51,11 +51,16 @@ afterEach(async () => {
 });
 
 describe('managed channel ready-line producer/consumer contract', () => {
-  it.each([
+  it.each<[string, string, number | undefined]>([
     ['lark', 'Feishu', 1],
     ['研发 $& [bot] 900719925474099', 'Weixin', 42],
+    ['zero-gen', 'Feishu', 0],
+    ['ext', 'Demo', undefined],
+    ['研发 $& [bot] 900719925474099', 'Demo Extension', undefined],
+    ['blank-label', '', undefined],
+    ['nan-gen', 'Demo', Number.NaN],
   ])(
-    'scanner accepts the actual stderr line emitted by managed-channel-command for "%s"',
+    'scanner accepts the actual stderr line emitted by managed-channel-command for "%s" (generation=%s)',
     async (channelName, label, generation) => {
       mocks.loadChannelsConfig.mockReturnValue({
         [channelName]: { type: 'feishu' },
@@ -137,6 +142,11 @@ describe('managed channel ready-line producer/consumer contract', () => {
       await readyEmitted;
       expect(emittedLines).toHaveLength(1);
       const emittedLine = emittedLines[0]!;
+      expect(emittedLine).not.toContain('generation undefined');
+      expect(emittedLine).not.toContain('generation NaN');
+      if (channelName === 'ext') {
+        expect(emittedLine).toBe('Managed Demo channel "ext" is running.');
+      }
       expect(hasChannelReadyLine(emittedLine, channelName)).toBe(true);
       expect(hasChannelReadyLine(emittedLine, `${channelName}-other`)).toBe(
         false,
@@ -186,4 +196,31 @@ describe('managed channel ready-line producer/consumer contract', () => {
       await handle.stopAll();
     },
   );
+
+  it('rejects malformed generation clauses and unanchored ready lines', () => {
+    expect(
+      hasChannelReadyLine(
+        'Managed Demo channel "ext" is running (generation undefined).',
+        'ext',
+      ),
+    ).toBe(false);
+    expect(
+      hasChannelReadyLine(
+        'Managed Demo channel "ext" is running (generation abc).',
+        'ext',
+      ),
+    ).toBe(false);
+    expect(
+      hasChannelReadyLine(
+        'prefix Managed Demo channel "ext" is running.',
+        'ext',
+      ),
+    ).toBe(false);
+    expect(
+      hasChannelReadyLine(
+        'Managed Demo channel "ext" is running. trailing',
+        'ext',
+      ),
+    ).toBe(false);
+  });
 });
