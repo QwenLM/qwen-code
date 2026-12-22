@@ -113,13 +113,20 @@ export function startInbox(
         .sort(),
     );
   let visible = '';
-  let notified = 0;
+  let notified = '';
+  let saved = 0;
+  let stopped = false;
+  let reconciling: Promise<void> | undefined;
+  function durable() {
+    return saved === events.revision;
+  }
   function notify(checkTrust = false) {
     if (!listeners.size) return;
     const next = checkTrust ? visibility() : visible;
-    if (notified === events.revision && visible === next) return;
+    const state = `${events.revision}:${durable() ? 1 : 0}:${next}`;
+    if (notified === state) return;
     visible = next;
-    notified = events.revision;
+    notified = state;
     for (const listener of listeners) {
       try {
         listener();
@@ -128,11 +135,9 @@ export function startInbox(
       }
     }
   }
-  let saved = 0;
-  let stopped = false;
-  let reconciling: Promise<void> | undefined;
-  function durable() {
-    return saved === events.revision;
+  function persistAndNotify(checkTrust = false, forceFlush = false) {
+    if (forceFlush || listeners.size > 0) flush();
+    notify(checkTrust);
   }
   function flush(): boolean {
     if (saved === events.revision) return true;
@@ -190,7 +195,7 @@ export function startInbox(
       }
     }
     events.pruneCompleted();
-    if (flush()) notify(true);
+    persistAndNotify(true, true);
   }
   async function reconcileDiskSessions() {
     if (stopped || reconciling) return reconciling;
@@ -238,12 +243,15 @@ export function startInbox(
             }
             if (!nowLiveActive) {
               removeSession(runtime, sessionId);
-              if (flush()) notify();
+              persistAndNotify();
             }
           }
         }
       }
-      if (!stopped && flush()) notify();
+      if (!stopped) {
+        flush();
+        notify();
+      }
     })().finally(() => {
       reconciling = undefined;
     });
@@ -254,7 +262,7 @@ export function startInbox(
       const issues = await health();
       if (!stopped) {
         events.issues(issues);
-        if (flush()) notify();
+        persistAndNotify();
       }
     } catch {
       // Keep previous issues until a successful health sample.
@@ -277,8 +285,9 @@ export function startInbox(
     durable,
     subscribe(listener: () => void) {
       if (!listeners.size) {
+        flush();
         visible = visibility();
-        notified = durable() ? events.revision : -1;
+        notified = `${events.revision}:${durable() ? 1 : 0}:${visible}`;
       }
       listeners.add(listener);
       return () => {
@@ -325,7 +334,7 @@ export function startInbox(
           !isRegularActiveTranscriptSync(runtime, sessionId)
         ) {
           removeSession(runtime, sessionId);
-          if (flush()) notify();
+          persistAndNotify();
           return;
         }
       }
@@ -337,7 +346,7 @@ export function startInbox(
       }
       observedSidecars.set(runtime, seen);
       events.prs(runtime.workspaceId, sessionId, prs);
-      if (flush()) notify();
+      persistAndNotify();
     },
     async stop() {
       stopped = true;

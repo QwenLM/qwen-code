@@ -376,4 +376,90 @@ describe('daemon sampling', () => {
       await rm(root, { recursive: true, force: true });
     }
   });
+
+  it('notifies on write failure, trust changes and durable recovery at the same revision', async () => {
+    vi.useFakeTimers();
+    const root = await mkdtemp(join(tmpdir(), 'notify-failure-'));
+    const runtime = {
+      workspaceId: 'a',
+      workspaceCwd: idle.workspaceCwd,
+      trusted: true,
+      bridge: { listWorkspaceSessions: () => [] },
+    };
+    const registry = {
+      primary: runtime,
+      list: () => [runtime],
+      getByWorkspaceId: () => runtime,
+    } as unknown as WorkspaceRegistry;
+    const inbox = startInbox(registry, root, 12345, async () => [], vi.fn());
+    const changed = vi.fn();
+    const unsubscribe = inbox.subscribe(changed);
+    const dir = join(root, 'serve', 'inbox');
+    try {
+      inbox.observePrs(runtime as unknown as WorkspaceRuntime, 's', [pr]);
+      expect(changed).toHaveBeenCalledTimes(1);
+      await rm(dir, { recursive: true, force: true });
+      await writeFile(dir, 'blocked');
+      inbox.observePrs(runtime as unknown as WorkspaceRuntime, 's', [
+        { ...pr, activity: { ...pr.activity!, headSha: 'b' } },
+      ]);
+      expect(changed).toHaveBeenCalledTimes(2);
+      runtime.trusted = false;
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(changed).toHaveBeenCalledTimes(3);
+      await rm(dir, { force: true });
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(changed).toHaveBeenCalledTimes(4);
+      runtime.trusted = true;
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(changed).toHaveBeenCalledTimes(5);
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(changed).toHaveBeenCalledTimes(5);
+      unsubscribe();
+    } finally {
+      unsubscribe();
+      await inbox.stop();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('defers observePrs snapshot writes until the next sample without subscribers', async () => {
+    vi.useFakeTimers();
+    const root = await mkdtemp(join(tmpdir(), 'notify-batch-'));
+    const runtime = {
+      workspaceId: 'a',
+      workspaceCwd: idle.workspaceCwd,
+      trusted: true,
+      bridge: { listWorkspaceSessions: () => [] },
+    };
+    const registry = {
+      primary: runtime,
+      list: () => [runtime],
+      getByWorkspaceId: () => runtime,
+    } as unknown as WorkspaceRegistry;
+    const inbox = startInbox(registry, root, 12345, async () => [], vi.fn());
+    const dir = join(root, 'serve', 'inbox');
+    try {
+      for (let i = 0; i < 5; i++) {
+        inbox.observePrs(runtime as unknown as WorkspaceRuntime, `s${i}`, [
+          {
+            ...pr,
+            number: i + 1,
+            url: `https://example.org/secret/pull/${i + 1}`,
+          },
+        ]);
+      }
+      await expect(readdir(dir)).rejects.toThrow();
+      await vi.advanceTimersByTimeAsync(3000);
+      const files = await readdir(dir);
+      expect(files).toHaveLength(1);
+      const rows = JSON.parse(
+        await readFile(join(dir, files[0]!), 'utf8'),
+      ) as unknown[];
+      expect(rows).toHaveLength(5);
+    } finally {
+      await inbox.stop();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
 });

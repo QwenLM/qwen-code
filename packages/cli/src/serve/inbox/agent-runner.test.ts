@@ -132,7 +132,10 @@ function fixture() {
   return { settings, rows, options, emit, start };
 }
 
-function collectorHarness(pr: SessionPrInfo) {
+function collectorHarness(
+  pr: SessionPrInfo,
+  decideImpl?: InboxRunnerOptions['decide'],
+) {
   const summary: BridgeSessionSummary = {
     sessionId: 's',
     workspaceCwd: '/project',
@@ -171,9 +174,12 @@ function collectorHarness(pr: SessionPrInfo) {
     }
     return true;
   });
-  const decide = vi.fn<InboxRunnerOptions['decide']>(async (work) => {
-    rows.delete(work.workspaceId);
-  });
+  const decide = vi.fn<InboxRunnerOptions['decide']>(
+    decideImpl ??
+      (async (work) => {
+        rows.delete(work.workspaceId);
+      }),
+  );
   const open = () => startInbox(registry, root, 12345, async () => [], vi.fn());
   const start = (inbox: ReturnType<typeof startInbox>) =>
     startInboxAgentRunner({
@@ -595,5 +601,56 @@ it('waits for a durable collector snapshot before persisting a baseline', async 
   expect(inbox.durable()).toBe(true);
   expect(statSync(join(root, 'runner.json')).isFile()).toBe(true);
   expect(accept).not.toHaveBeenCalled();
+  await inbox.stop();
+});
+
+it('aborts an in-flight decision on snapshot write failure and recovers pending work', async () => {
+  const signals: AbortSignal[] = [];
+  const decideImpl = vi.fn<InboxRunnerOptions['decide']>(
+    (_work, _revision, signal) => {
+      signals.push(signal);
+      return new Promise<void>((resolve) => {
+        if (signal.aborted) resolve();
+        else signal.addEventListener('abort', () => resolve(), { once: true });
+      });
+    },
+  );
+  const { accept, decide, observe, open, start } = collectorHarness(
+    failingPr,
+    decideImpl,
+  );
+  const inbox = open();
+  runner = start(inbox);
+  observe(inbox, [
+    {
+      ...failingPr,
+      activity: { ...failingPr.activity!, headSha: 'c' },
+    },
+  ]);
+  expect(accept).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(decide).toHaveBeenCalledTimes(1);
+  expect(signals).toHaveLength(1);
+  expect(signals[0]!.aborted).toBe(false);
+
+  const inboxPath = join(root, 'serve', 'inbox');
+  rmSync(inboxPath, { recursive: true, force: true });
+  writeFileSync(inboxPath, 'blocked');
+  observe(inbox, [
+    {
+      ...failingPr,
+      activity: { ...failingPr.activity!, headSha: 'd' },
+    },
+  ]);
+  expect(signals[0]!.aborted).toBe(true);
+  expect(accept).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(0);
+
+  rmSync(inboxPath, { force: true });
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(accept).toHaveBeenCalledTimes(2);
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(decide).toHaveBeenCalledTimes(2);
+  expect(signals[1]?.aborted).toBe(false);
   await inbox.stop();
 });
