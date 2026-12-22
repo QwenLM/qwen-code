@@ -232,7 +232,7 @@ class ManagedSchemaTest {
     void preservesSessionAndTurnModelsAcrossRestart() throws Exception {
         DataSource source = source();
         ManagedSchema.initialize(source);
-        assertEquals(10, ManagedSchema.schemaVersion(source));
+        assertEquals(11, ManagedSchema.schemaVersion(source));
         try (var connection = source.getConnection(); var statement = connection.createStatement()) {
             statement.execute("INSERT INTO ma_session (tenant_id,session_id,agent_id,gmt_create,gmt_modified)"
                     + " VALUES ('tenant','session','qwen-code',1,1)");
@@ -241,23 +241,30 @@ class ManagedSchemaTest {
                     + "'prompt','[]','digest','COMPLETED',1,1)");
         }
         ManagedSchema.initialize(source);
-        assertEquals(10, ManagedSchema.schemaVersion(source));
+        assertEquals(11, ManagedSchema.schemaVersion(source));
         try (var connection = source.getConnection(); var statement = connection.createStatement()) {
-            try (var row = statement.executeQuery("SELECT model_id,model_revision FROM ma_session")) {
+            try (var row = statement.executeQuery("SELECT model_id,model_revision,reasoning_effort,is_model_config_reasoning FROM ma_session")) {
                 assertTrue(row.next());
                 assertNull(row.getObject(1));
                 assertEquals(0, row.getLong(2));
+                assertNull(row.getObject(3));
+                assertFalse(row.getBoolean(4));
             }
-            try (var row = statement.executeQuery("SELECT model_id,model_revision FROM ma_turn")) {
+            try (var row = statement.executeQuery("SELECT model_id,model_revision,reasoning_effort FROM ma_turn")) {
                 assertTrue(row.next());
                 assertNull(row.getObject(1));
                 assertNull(row.getObject(2));
+                assertNull(row.getObject(3));
             }
             assertThrows(SQLException.class, () -> statement.execute("UPDATE ma_session SET model_id='m'"));
+            assertThrows(SQLException.class, () -> statement.execute("UPDATE ma_session SET reasoning_effort='high'"));
             assertThrows(SQLException.class, () -> statement.execute("UPDATE ma_turn SET model_id='m'"));
             assertThrows(SQLException.class, () -> statement.execute("UPDATE ma_turn SET model_revision=1"));
-            statement.execute("UPDATE ma_session SET model_id='m',model_revision=1");
-            statement.execute("UPDATE ma_turn SET model_id='m',model_revision=1");
+            assertThrows(SQLException.class, () -> statement.execute("UPDATE ma_turn SET reasoning_effort='high'"));
+            statement.execute("UPDATE ma_session SET model_id='m',model_revision=1,reasoning_effort='high'");
+            statement.execute("UPDATE ma_turn SET model_id='m',model_revision=1,reasoning_effort='high'");
+            assertThrows(SQLException.class, () -> statement.execute("UPDATE ma_session SET reasoning_effort='extreme'"));
+            assertThrows(SQLException.class, () -> statement.execute("UPDATE ma_turn SET reasoning_effort='extreme'"));
             assertThrows(SQLException.class, () -> statement.execute("UPDATE ma_session SET model_revision=9007199254740992"));
         }
         ManagedSchema.validate(source);
@@ -269,7 +276,7 @@ class ManagedSchemaTest {
         ManagedSchema.initialize(source);
         ManagedSchema.initialize(source);
         ManagedSchema.validate(source);
-        assertEquals(10, ManagedSchema.schemaVersion(source));
+        assertEquals(11, ManagedSchema.schemaVersion(source));
         try (var connection = source.getConnection()) {
             assertEquals(
                     ManagedSchemaContract.TABLES, ManagedSchemaCatalog.tables(connection).keySet());
@@ -285,7 +292,7 @@ class ManagedSchemaTest {
             receipt(connection, "workspace", "WORKSPACE_CREATE");
         }
         ManagedSchema.initialize(source);
-        assertEquals(10, ManagedSchema.schemaVersion(source));
+        assertEquals(11, ManagedSchema.schemaVersion(source));
         try (var connection = source.getConnection(); var statement = connection.createStatement()) {
             try (var row = statement.executeQuery("SELECT COUNT(*) FROM ma_request_receipt")) {
                 assertTrue(row.next());

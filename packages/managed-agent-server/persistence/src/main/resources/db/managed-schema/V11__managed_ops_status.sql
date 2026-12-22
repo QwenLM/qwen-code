@@ -1,5 +1,5 @@
--- Managed Agent schema V10: multi-tenant Service Status rollups, quotas, and platform Fleet Ops audit/override tables.
--- Incremental migration so shipped V1..V9 H2/MySQL catalogs upgrade without rewriting V1.
+-- Managed Agent schema V11: multi-tenant Service Status rollups, quotas, and platform Fleet Ops audit/override tables.
+-- Incremental migration so shipped V1..V10 H2/MySQL catalogs upgrade without rewriting V1.
 
 -- S1: managed-status-summary
 CREATE TABLE ma_tenant_quota (

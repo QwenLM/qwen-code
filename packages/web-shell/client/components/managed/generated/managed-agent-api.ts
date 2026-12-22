@@ -632,7 +632,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Read the allowed model catalog and current model selection of a readable Session. No credentials or provider routes are returned. */
+        /** @description Read the allowed model catalog (including optional supported reasoningEfforts per model) and current model selection (including optional reasoningEffort) of a readable Session. No credentials or provider routes are returned. */
         post: operations["queryWebShellSessionModels"];
         delete?: never;
         options?: never;
@@ -649,7 +649,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Change the model selection of a Workspace Session for later Turns, including while a Turn or approval is active. Already admitted Turns keep their immutable model snapshot. Lifecycle, recovery and unsettled context changes remain guarded. The actor-scoped idempotency key replays an earlier completed change before current admission checks; expectedRevision prevents overwriting a concurrent selection. */
+        /** @description Change the model selection and optional reasoning effort of a Workspace Session for later Turns, including when the model ID stays unchanged or while a Turn or approval is active. Omitting reasoningEffort clears any previous reasoning effort override back to the model default. Already admitted Turns keep their immutable model and reasoning effort snapshot. Lifecycle, recovery and unsettled context changes remain guarded. The actor-scoped idempotency key replays an earlier completed change before current admission checks; expectedRevision prevents overwriting a concurrent selection. */
         post: operations["changeWebShellSessionModel"];
         delete?: never;
         options?: never;
@@ -1969,6 +1969,11 @@ export interface components {
                 presence_penalty?: number;
                 frequency_penalty?: number;
                 seed?: number;
+                /**
+                 * @description Optional reasoning effort tier mapped onto provider-specific request fields. Requires Harness capability reasoning-effort/1. Omit to keep model/provider defaults.
+                 * @enum {string}
+                 */
+                reasoning_effort?: "low" | "medium" | "high" | "xhigh" | "max";
             };
         };
         PublicArtifact: {
@@ -2103,6 +2108,11 @@ export interface components {
             agentId: string;
             /** @description Optional host-catalog model for a bound built-in qwen-code Session. Requires modelSelectionSupported. Persisted atomically before the first Turn and included in creation idempotency; omission preserves the default model and old digest. */
             modelId?: string;
+            /**
+             * @description Optional initial reasoning effort tier for a catalog model selected via modelId. Requires reasoningEffortSupported and a catalog model that declares this tier; cannot be combined with modelConfig or supplied without modelId. Included in creation idempotency when present; omission preserves the default behavior and old digest.
+             * @enum {string}
+             */
+            reasoningEffort?: "low" | "medium" | "high" | "xhigh" | "max";
             modelConfig?: components["schemas"]["SessionModelConfig"];
             /** @description The server enforces the bound in UTF-16 code units (Java String.length()), so an astral character counts as two: a title this schema's code-point maxLength accepts can still exceed the server's 256-unit bound and answer 400 invalid_title. */
             title?: string | null;
@@ -3137,6 +3147,8 @@ export interface components {
             inputAttachments?: boolean;
             /** @description Optional capability for modelId on Workspace creation. Missing means false. */
             modelSelectionSupported?: boolean;
+            /** @description Optional capability for reasoningEffort on Workspace creation and model selection. Missing means false. */
+            reasoningEffortSupported?: boolean;
             /** @description Optional deployment capability; missing means false. Requires a compatible Harness and durable Session Store. */
             skillsSupported?: boolean;
         };
@@ -3155,10 +3167,17 @@ export interface components {
             modelId?: string;
             /** Format: int64 */
             revision: number;
+            /**
+             * @description Optional selected reasoning effort tier for later Turns. Omitted when using model/provider defaults.
+             * @enum {string}
+             */
+            reasoningEffort?: "low" | "medium" | "high" | "xhigh" | "max";
         };
         WebShellModelOption: {
             modelId: string;
             label: string;
+            /** @description Optional reasoning effort tiers supported by this catalog model. Omitted when the model does not advertise reasoning effort selection. */
+            reasoningEfforts?: ("low" | "medium" | "high" | "xhigh" | "max")[];
         };
         WebShellSessionModelsRequest: {
             sessionId: string;
@@ -3167,10 +3186,17 @@ export interface components {
             models: components["schemas"]["WebShellModelOption"][];
             modelSelection: components["schemas"]["WebShellModelSelection"];
             supported: boolean;
+            /** @description Whether the control plane and Hosted Harness support per-Session reasoning effort selection (reasoning-effort/1). Missing means false. */
+            reasoningEffortSupported?: boolean;
         };
         WebShellChangeModelRequest: {
             sessionId: string;
             modelId: string;
+            /**
+             * @description Optional reasoning effort tier for later Turns. Must be listed in the target model's reasoningEfforts. Omit or pass null to use the model/provider default.
+             * @enum {string|null}
+             */
+            reasoningEffort?: "low" | "medium" | "high" | "xhigh" | "max" | null;
             /** Format: int64 */
             expectedRevision: number;
             idempotencyKey: string;
