@@ -655,10 +655,12 @@ public class ManagedStatusService {
             String cleanChannelId,
             List<String> normalizedExplicit) {
         try {
-            return normalizedExplicit != null
-                    ? normalizedExplicit
-                    : queryStore.listRetryableDeliveryIds(
-                            tenantId, actorId, cleanChannelId, DEFAULT_PAGE_LIMIT);
+            if (normalizedExplicit != null) {
+                verifyBatchTargetsVisible(tenantId, actorId, cleanChannelId, normalizedExplicit);
+                return normalizedExplicit;
+            }
+            return queryStore.listRetryableDeliveryIds(
+                    tenantId, actorId, cleanChannelId, DEFAULT_PAGE_LIMIT);
         } catch (ManagedAgentException domainError) {
             throw domainError;
         } catch (RuntimeException unexpected) {
