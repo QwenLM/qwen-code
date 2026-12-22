@@ -151,10 +151,12 @@ export function formatCollisionSharedFilesPreview(
   return extra > 0 ? `${labels.join(', ')} (+${extra})` : labels.join(', ');
 }
 
+// Head-mismatch rejections also carry HTTP 409, so they must be excluded here
+// rather than by omitting them from the collision phrases below.
 const NON_COLLISION_FAILURE_RE =
-  /draft|no longer open|not allowed|head sha changed|expected head sha is missing|verification|protected branch|required status check|required review|approving review/i;
+  /draft|no longer open|not allowed|head sha changed|expected head sha is missing|head branch was modified|head commit changed|verification|protected branch|required status check|required review|approving review/i;
 const COLLISION_FAILURE_RE =
-  /conflict|dirty|behind|out of date|out-of-date|not mergeable|cannot be cleanly|base branch was modified|head branch was modified|\b409\b/i;
+  /conflict|dirty|behind|out of date|out-of-date|not mergeable|cannot be cleanly|base branch was modified|\b409\b/i;
 
 function areCollisionsLinked(
   keyA: string | null,

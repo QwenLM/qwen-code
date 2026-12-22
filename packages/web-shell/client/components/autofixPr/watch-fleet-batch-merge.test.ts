@@ -755,4 +755,61 @@ describe('watch-fleet-batch-merge', () => {
     expect(summary.results[1]?.reason).toContain('still being calculated');
     expect(summary.results[1]?.affectedByMergedPrKey).toBeUndefined();
   });
+  it.each([
+    // Head moved under us: a lost head-update race, not a sibling conflict.
+    [
+      'gh: Head branch was modified. Review and try the merge again. (HTTP 409)',
+      undefined,
+    ],
+    ['Head branch was modified.', undefined],
+    [
+      'The pull request head commit changed; refresh and retry. (HTTP 409)',
+      undefined,
+    ],
+    // Base moved or the merge genuinely conflicts: still attributable.
+    [
+      'gh: Base branch was modified. Review and try the merge again. (HTTP 409)',
+      'github.com/acme/widgets#920',
+    ],
+    [
+      'Pull Request has merge conflicts (HTTP 409)',
+      'github.com/acme/widgets#920',
+    ],
+  ] as Array<[string, string | undefined]>)(
+    'attributes 409 rejection by conflict semantics: %s',
+    async (reason, expectedCause) => {
+      const withCollision = (prNumber: number): BatchMergeTarget => ({
+        ...makeTarget(prNumber, HEAD_1),
+        collision: {
+          collisionGroupId:
+            'github.com/acme/widgets#920,github.com/acme/widgets#921',
+          collisionSize: 2,
+          sharedFiles: ['src/core.ts'],
+          sharedFileCount: 1,
+          siblingPrKeys: [920, 921]
+            .filter((n) => n !== prNumber)
+            .map((n) => `github.com/acme/widgets#${n}`),
+        },
+      });
+      const client = makeClient({
+        getMergeInfo: vi.fn(async (target) => makeMergeInfo(target.prNumber)),
+        merge: vi.fn(async (target, opts) => {
+          if (target.prNumber === 921) throw new Error(reason);
+          return {
+            merged: true,
+            method: opts.method,
+            sha: `merged-${target.prNumber}`,
+            message: 'Merged',
+          };
+        }),
+      });
+      const summary = await runWatchFleetBatchMerge(
+        [withCollision(920), withCollision(921)],
+        client,
+      );
+      expect(summary.results[0]?.status).toBe('merged');
+      expect(summary.results[1]?.status).toBe('failed');
+      expect(summary.results[1]?.affectedByMergedPrKey).toBe(expectedCause);
+    },
+  );
 });
