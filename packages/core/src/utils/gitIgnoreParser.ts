@@ -14,19 +14,24 @@ export interface GitIgnoreFilter {
 }
 
 // A glob that walks a large tree resolves this many directories. Past it the
-// per-directory memo starts over instead of keeping an entry for each.
-const DIRECTORY_MEMO_MAX_ENTRIES = 10_000;
+// leaf memo starts over, at the start of the next lookup, instead of keeping
+// an entry for each.
+const LEAF_MEMO_MAX_ENTRIES = 10_000;
 
 export class GitIgnoreParser implements GitIgnoreFilter {
   private projectRoot: string;
-  // Patterns of each directory's .gitignore, empty when it has none.
+  // Patterns of each directory's .gitignore, empty when it has none. They are
+  // read once and never re-read, as before.
   private cache: Map<string, string[]> = new Map();
   private globalPatterns: string[] | undefined;
   // Compiled matchers, one per chain of directories whose .gitignore adds
-  // rules — see getIgnorerForDir.
+  // rules — see getIgnorerForDir. Like the patterns they are compiled from,
+  // they never start over, so a directory resolved again gets the matcher it
+  // had before.
   private ignorerCache: Map<string, ReturnType<typeof ignore>> = new Map();
   // The shared matcher of each directory walked so far, so the entries inside
-  // one directory cost a single lookup.
+  // one directory cost a single lookup. It is the memo that starts over, at
+  // the start of a lookup.
   private leafCache: Map<string, ReturnType<typeof ignore>> = new Map();
 
   constructor(projectRoot: string) {
@@ -179,8 +184,14 @@ export class GitIgnoreParser implements GitIgnoreFilter {
    * matcher is compiled per such chain and shared by every directory below the
    * last one. A compiled copy per walked directory carried every ancestor rule
    * again and exhausted the heap in trees with many directories.
+   *
+   * Rules are read once and never re-read, as before: a directory resolved
+   * again after the leaf memo started over gets the matcher it had before.
    */
   private getIgnorerForDir(leafDir: string): ReturnType<typeof ignore> {
+    if (this.leafCache.size >= LEAF_MEMO_MAX_ENTRIES) {
+      this.leafCache.clear();
+    }
     const memo = this.leafCache.get(leafDir);
     if (memo) {
       return memo;
@@ -236,7 +247,7 @@ export class GitIgnoreParser implements GitIgnoreFilter {
         patterns = fs.existsSync(gitignorePath)
           ? this.loadPatternsForFile(gitignorePath)
           : [];
-        this.rememberDirectory(this.cache, dir, patterns);
+        this.cache.set(dir, patterns);
       }
       if (patterns.length > 0) {
         // NUL cannot occur in a path, so a key names exactly its directories.
@@ -246,7 +257,8 @@ export class GitIgnoreParser implements GitIgnoreFilter {
       }
     }
 
-    return this.rememberDirectory(this.leafCache, leafDir, ig);
+    this.leafCache.set(leafDir, ig);
+    return ig;
   }
 
   private getChainIgnorer(
@@ -267,21 +279,5 @@ export class GitIgnoreParser implements GitIgnoreFilter {
       this.ignorerCache.set(chainKey, ig);
     }
     return ig;
-  }
-
-  // A compiled matcher must not outlive the rules it was compiled from: when
-  // the pattern memo starts over and reads ignore files again, the matchers
-  // and the leaf references to them start over with it.
-  private rememberDirectory<T>(memo: Map<string, T>, dir: string, value: T): T {
-    if (
-      this.cache.size >= DIRECTORY_MEMO_MAX_ENTRIES ||
-      this.leafCache.size >= DIRECTORY_MEMO_MAX_ENTRIES
-    ) {
-      this.cache.clear();
-      this.leafCache.clear();
-      this.ignorerCache.clear();
-    }
-    memo.set(dir, value);
-    return value;
   }
 }

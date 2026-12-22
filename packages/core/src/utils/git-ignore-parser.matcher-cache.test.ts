@@ -119,22 +119,27 @@ describe('GitIgnoreParser matcher retention', () => {
     expect(compiled.matchers).toBe(2);
   });
 
-  it('forgets the per-directory memo after a long walk', async () => {
+  it('forgets the leaf memo after a long walk', async () => {
     await fs.writeFile(path.join(projectRoot, '.gitignore'), '*.log\n');
     probeDirectories('deep', 25_000);
 
-    // The memo starts over at 10,000 entries instead of keeping all 25,000.
+    // The leaf memo starts over at 10,000 entries instead of keeping all
+    // 25,000. The pattern memo is not touched: it still holds the root's
+    // rules and an empty list for every directory without an ignore file.
     const { cache, leafCache } = parser as unknown as {
       cache: Map<string, unknown>;
       leafCache: Map<string, unknown>;
     };
-    expect(cache.size).toBeLessThanOrEqual(10_000);
     expect(leafCache.size).toBeLessThanOrEqual(10_000);
+    expect(cache.size).toBe(25_002);
     expect(parser.isIgnored('deep/dir24999/x/a.log')).toBe(true);
     expect(parser.isIgnored('deep/dir24999/x/a.js')).toBe(false);
   });
 
-  it('reads the rules again after the memo starts over', async () => {
+  // Rules are read once per session, as before this change: a directory asked
+  // again after the leaf memo started over must get the verdict it had, not
+  // one mixed from rules read before and after an edit on disk.
+  it('answers the same after the memo starts over when a rule moves up', async () => {
     await fs.writeFile(path.join(projectRoot, '.gitignore'), '*.tmp\n');
     await fs.mkdir(path.join(projectRoot, 'sub'));
     await fs.writeFile(path.join(projectRoot, 'sub', '.gitignore'), '*.log\n');
@@ -148,4 +153,51 @@ describe('GitIgnoreParser matcher retention', () => {
     expect(parser.isIgnored('sub/out.log')).toBe(true);
     expect(parser.isIgnored('sub/keep.js')).toBe(false);
   });
+
+  it('answers the same after the memo starts over when a rule moves into the exclude file', async () => {
+    await fs.mkdir(path.join(projectRoot, '.git', 'info'));
+    await fs.writeFile(path.join(projectRoot, '.gitignore'), '*.tmp\n*.log\n');
+    await fs.writeFile(path.join(projectRoot, '.git', 'info', 'exclude'), '');
+    await fs.mkdir(path.join(projectRoot, 'sub'));
+    expect(parser.isIgnored('sub/out.log')).toBe(true);
+
+    // The rule moves into the exclude file.
+    await fs.writeFile(path.join(projectRoot, '.gitignore'), '*.tmp\n');
+    await fs.writeFile(
+      path.join(projectRoot, '.git', 'info', 'exclude'),
+      '*.log\n',
+    );
+    probeDirectories('elsewhere', 25_000);
+
+    expect(parser.isIgnored('sub/out.log')).toBe(true);
+    expect(parser.isIgnored('sub/keep.js')).toBe(false);
+  });
+
+  it.each([9_999, 19_999])(
+    'answers the same when the memo starts over right after a rule moves (%i directories)',
+    async (count) => {
+      await fs.writeFile(path.join(projectRoot, '.gitignore'), '*.tmp\n');
+      await fs.mkdir(path.join(projectRoot, 'sub'));
+      await fs.writeFile(
+        path.join(projectRoot, 'sub', '.gitignore'),
+        '*.log\n',
+      );
+      expect(parser.isIgnored('sub/out.log')).toBe(true);
+
+      // Fills the leaf memo up to its cap, so it starts over at the next
+      // lookup: with `sub` still in it after 9,999 directories, and with
+      // `sub` dropped by an earlier start-over after 19,999.
+      probeDirectories('d', count);
+
+      // The rule moves up, and the directory below keeps no ignore file.
+      await fs.writeFile(
+        path.join(projectRoot, '.gitignore'),
+        '*.tmp\n*.log\n',
+      );
+      await fs.rm(path.join(projectRoot, 'sub', '.gitignore'));
+      expect(parser.isIgnored('sub/keep.js')).toBe(false);
+      expect(parser.isIgnored('other/out.log')).toBe(false);
+      expect(parser.isIgnored('sub/out.log')).toBe(true);
+    },
+  );
 });
