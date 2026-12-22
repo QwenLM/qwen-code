@@ -727,6 +727,42 @@ describe('unified Cmd+K command palette', () => {
     ).toContain('执行');
   });
 
+  it('shows a platform-appropriate force-run shortcut hint', async () => {
+    const platformDescriptor = Object.getOwnPropertyDescriptor(
+      window.navigator,
+      'platform',
+    );
+    try {
+      Object.defineProperty(window.navigator, 'platform', {
+        configurable: true,
+        get: () => 'MacIntel',
+      });
+      await renderDialog({}, 'en');
+      await typeQuery('review');
+      expect(
+        portal.querySelector('[data-palette-run-hint]')?.textContent,
+      ).toContain('⌘↵');
+
+      Object.defineProperty(window.navigator, 'platform', {
+        configurable: true,
+        get: () => 'Win32',
+      });
+      await renderDialog({}, 'en');
+      await typeQuery('review');
+      expect(
+        portal.querySelector('[data-palette-run-hint]')?.textContent,
+      ).toContain('Ctrl↵');
+    } finally {
+      if (platformDescriptor) {
+        Object.defineProperty(window.navigator, 'platform', platformDescriptor);
+      } else {
+        delete (window.navigator as unknown as Record<string, unknown>)[
+          'platform'
+        ];
+      }
+    }
+  });
+
   it('switches scope from Workspace to User when focusRequest targets a user-only setting', async () => {
     const rafSpy = vi
       .spyOn(window, 'requestAnimationFrame')

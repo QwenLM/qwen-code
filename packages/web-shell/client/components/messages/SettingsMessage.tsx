@@ -768,6 +768,15 @@ export function SettingsMessage({
     hasAutofixPrSettingsDescriptors(settings) &&
     isItemVisible('builtin:local-control', presentation);
 
+  const focusTargetInAdvanced = Boolean(
+    focusRequest &&
+      advancedRows.some(
+        (item) =>
+          item.type === 'setting' &&
+          `setting:${item.setting.key}` === focusRequest.targetId,
+      ),
+  );
+
   useEffect(() => {
     if (!focusRequest || focusRequest.nonce === handledFocusNonceRef.current) {
       return;
@@ -784,11 +793,7 @@ export function SettingsMessage({
       return;
     }
     const { targetId, nonce } = focusRequest;
-    const inAdvanced = advancedRows.some(
-      (item) =>
-        item.type === 'setting' && `setting:${item.setting.key}` === targetId,
-    );
-    if (inAdvanced && !advancedOpen) {
+    if (focusTargetInAdvanced && !advancedOpen) {
       setAdvancedOpen(true);
       return;
     }
@@ -845,9 +850,9 @@ export function SettingsMessage({
   }, [
     activeCategory,
     advancedOpen,
-    advancedRows,
     categories,
     focusRequest,
+    focusTargetInAdvanced,
     initialCategory,
     initialScope,
     resolveScope,

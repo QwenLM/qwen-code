@@ -686,6 +686,11 @@ export function SessionSearchDialog({
     activeItem?.kind === 'local' &&
     activeItem.item.kind === 'command' &&
     !activeItem.item.autoExecute;
+  const forceRunShortcutLabel =
+    typeof navigator !== 'undefined' &&
+    /Mac|iPhone|iPad|iPod/i.test(navigator.platform ?? '')
+      ? '⌘↵'
+      : 'Ctrl↵';
 
   return (
     <SearchDialogShell
@@ -706,7 +711,9 @@ export function SessionSearchDialog({
       footerExtraHints={
         activeCommandCanForceRun ? (
           <span className="flex items-center gap-1" data-palette-run-hint="">
-            <kbd className="rounded border border-border px-1">⌘↵</kbd>
+            <kbd className="rounded border border-border px-1">
+              {forceRunShortcutLabel}
+            </kbd>
             {pt('palette.hint.run')}
           </span>
         ) : undefined

@@ -11,6 +11,7 @@ import type { SettingsScope } from '../../utils/navigationUrl';
 import { getCommandDisplayCategory } from '../../utils/commandDisplay';
 import { workspaceLabel } from '../../utils/workspace';
 import {
+  isSettingVisibleInScope,
   matchesLocalSettingQuery,
   matchesSectionCardQuery,
   matchesSettingQuery,
@@ -253,57 +254,89 @@ export function buildSettingPaletteItems({
   t,
 }: BuildSettingPaletteItemsArgs): PaletteSettingItem[] {
   if (!settingsAvailable) return [];
-  const categories = buildSettingsPageCategories({
-    settings: [...settings],
-    forScope: 'user',
-    t,
-    liveSetup: hasLiveSetup
-      ? ({ supported: true } as Parameters<
-          typeof buildSettingsPageCategories
-        >[0]['liveSetup'])
-      : undefined,
-    hasArrowKeyHistory,
-    hasNotifications,
-    hasAppearance,
-    hasModelManagement,
-    hasConnections: false,
-    hasArchivedSessions: false,
-    hasWorkspaceDirectories: false,
-    hasDesktopConversations: false,
-    presentation,
-    showInitialLoading: false,
-    workspaceSettingsWritable,
-  });
+  const buildCategories = (
+    forScope: Parameters<typeof buildSettingsPageCategories>[0]['forScope'],
+  ) =>
+    buildSettingsPageCategories({
+      settings: [...settings],
+      forScope,
+      t,
+      liveSetup: hasLiveSetup
+        ? ({ supported: true } as Parameters<
+            typeof buildSettingsPageCategories
+          >[0]['liveSetup'])
+        : undefined,
+      hasArrowKeyHistory,
+      hasNotifications,
+      hasAppearance,
+      hasModelManagement,
+      hasConnections: false,
+      hasArchivedSessions: false,
+      hasWorkspaceDirectories: false,
+      hasDesktopConversations: false,
+      presentation,
+      showInitialLoading: false,
+      workspaceSettingsWritable,
+    });
+  const categories = buildCategories('user');
+  const workspaceCategories = workspaceSettingsWritable
+    ? buildCategories('workspace')
+    : [];
 
   const items: PaletteSettingItem[] = [];
+  const seenSettingIds = new Set<string>();
+  const pushSetting = (
+    category: (typeof categories)[number],
+    setting: DaemonSettingDescriptor,
+  ) => {
+    const id = `setting:${setting.key}`;
+    if (seenSettingIds.has(id)) return;
+    const visibleInUser = isSettingVisibleInScope(
+      setting,
+      'user',
+      workspaceSettingsWritable,
+    );
+    const visibleInWorkspace = isSettingVisibleInScope(
+      setting,
+      'workspace',
+      workspaceSettingsWritable,
+    );
+    if (!visibleInUser && !visibleInWorkspace) return;
+    seenSettingIds.add(id);
+    const scope: SettingsScope | undefined =
+      !workspaceSettingsWritable ||
+      isUserOnlySetting(setting) ||
+      !visibleInWorkspace
+        ? 'user'
+        : !visibleInUser
+          ? 'workspace'
+          : undefined;
+    const title = formatSettingLabel(setting, t, hasAppearance);
+    const description = formatSettingDescription(setting, t, hasAppearance);
+    items.push({
+      kind: 'setting',
+      id,
+      title,
+      description: description || undefined,
+      category: category.id,
+      categoryLabel: category.label,
+      settingKey: setting.key,
+      scope,
+      target: {
+        category: category.id,
+        targetId: id,
+        scope,
+      },
+      pinnable: true,
+      icon: 'setting',
+      settingDescriptor: setting,
+    });
+  };
+
   for (const category of categories) {
     for (const entry of category.items) {
       if (entry.type === 'setting') {
-        const setting = entry.setting;
-        const scope: SettingsScope | undefined =
-          !workspaceSettingsWritable || isUserOnlySetting(setting)
-            ? 'user'
-            : undefined;
-        const title = formatSettingLabel(setting, t, hasAppearance);
-        const description = formatSettingDescription(setting, t, hasAppearance);
-        items.push({
-          kind: 'setting',
-          id: `setting:${setting.key}`,
-          title,
-          description: description || undefined,
-          category: category.id,
-          categoryLabel: category.label,
-          settingKey: setting.key,
-          scope,
-          target: {
-            category: category.id,
-            targetId: `setting:${setting.key}`,
-            scope,
-          },
-          pinnable: true,
-          icon: 'setting',
-          settingDescriptor: setting,
-        });
+        pushSetting(category, entry.setting);
       } else if (entry.type === 'local') {
         const { title, description } = describeLocalSetting(entry.localKey, t);
         items.push({
@@ -342,6 +375,13 @@ export function buildSettingPaletteItems({
           pinnable: true,
           icon: 'setting',
         });
+      }
+    }
+  }
+  for (const category of workspaceCategories) {
+    for (const entry of category.items) {
+      if (entry.type === 'setting') {
+        pushSetting(category, entry.setting);
       }
     }
   }

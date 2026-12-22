@@ -277,9 +277,7 @@ export function useSettingsPanelNavigation({
       const scope =
         target.scope ?? settingsInitialScope ?? lastSettingsScopeRef.current;
       setSettingsInitialCategory(target.category);
-      if (target.scope !== undefined) {
-        setSettingsInitialScope(target.scope);
-      }
+      setSettingsInitialScope(scope);
       setSettingsFocusRequest((prev) => ({
         targetId: target.targetId,
         nonce: (prev?.nonce ?? 0) + 1,
