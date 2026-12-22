@@ -12,7 +12,10 @@ type Message = string | ((vars?: Record<string, string | number>) => string);
 // 搜索文案只随交互组件加载，避免进入只读 HTML 导出的共享翻译包。
 const EN_MESSAGES: Record<string, Message> = {
   'chat.searchConversation': 'Search this conversation',
+  'chat.searchAndOutline': 'Search & outline',
   'chat.searchConversationPlaceholder': 'Search messages and code…',
+  'chat.searchAndOutlinePlaceholder':
+    'Search messages and code, or pick a turn below…',
   'chat.searchConversationHint': 'Enter a keyword to find earlier content.',
   'chat.searchingConversation': 'Searching conversation history…',
   'chat.searchLoadedOnly':
@@ -37,7 +40,9 @@ const messages: Record<WebShellLanguage, Record<string, Message>> = {
   en: EN_MESSAGES,
   'zh-TW': {
     'chat.searchConversation': '搜尋當前會話',
+    'chat.searchAndOutline': '搜尋與目錄',
     'chat.searchConversationPlaceholder': '搜尋訊息和程式碼…',
+    'chat.searchAndOutlinePlaceholder': '搜尋訊息和程式碼，或從下方目錄跳轉…',
     'chat.searchConversationHint': '輸入關鍵詞，查詢之前的內容。',
     'chat.searchingConversation': '正在搜尋會話歷史…',
     'chat.searchLoadedOnly':
@@ -57,7 +62,9 @@ const messages: Record<WebShellLanguage, Record<string, Message>> = {
   },
   'zh-CN': {
     'chat.searchConversation': '搜索当前会话',
+    'chat.searchAndOutline': '搜索与目录',
     'chat.searchConversationPlaceholder': '搜索消息和代码…',
+    'chat.searchAndOutlinePlaceholder': '搜索消息和代码，或从下方目录跳转…',
     'chat.searchConversationHint': '输入关键词，查找之前的内容。',
     'chat.searchingConversation': '正在搜索会话历史…',
     'chat.searchLoadedOnly':
@@ -77,7 +84,10 @@ const messages: Record<WebShellLanguage, Record<string, Message>> = {
   },
   ru: {
     'chat.searchConversation': 'Искать в этом разговоре',
+    'chat.searchAndOutline': 'Поиск и оглавление',
     'chat.searchConversationPlaceholder': 'Искать сообщения и код…',
+    'chat.searchAndOutlinePlaceholder':
+      'Искать сообщения и код или выбрать ход ниже…',
     'chat.searchConversationHint':
       'Введите ключевое слово, чтобы найти более раннее содержимое.',
     'chat.searchingConversation': 'Поиск по истории разговора…',
@@ -100,7 +110,10 @@ const messages: Record<WebShellLanguage, Record<string, Message>> = {
   },
   ar: {
     'chat.searchConversation': 'البحث في هذه المحادثة',
+    'chat.searchAndOutline': 'البحث والفهرس',
     'chat.searchConversationPlaceholder': 'ابحث في الرسائل والكود…',
+    'chat.searchAndOutlinePlaceholder':
+      'ابحث في الرسائل والكود، أو اختر جولة أدناه…',
     'chat.searchConversationHint': 'أدخل كلمة مفتاحية للعثور على محتوى سابق.',
     'chat.searchingConversation': 'جارٍ البحث في سجل المحادثة…',
     'chat.searchLoadedOnly':

@@ -64,6 +64,7 @@ import {
   type StreamEvent,
 } from './llm-chat.js';
 import { ModelAvailabilityService } from './model-availability-service.js';
+import { startModelInvocationObservation } from '../telemetry/model-observation.js';
 import { CodeModeSession } from '../code-mode/session.js';
 import {
   findLatestPermissionContext,
@@ -735,6 +736,33 @@ describe('LlmChat', async () => {
     await vi.advanceTimersByTimeAsync(advanceByMs);
     return collecting;
   }
+
+  it('records a channel failure when stream setup rejects', async () => {
+    (mockConfig as unknown as Record<string, unknown>)[
+      'getAllConfiguredModels'
+    ] = () => [{ authType: AuthType.USE_GEMINI, id: 'test-model' }];
+    const onChannelSample = vi.fn();
+    const error = new Error('refused');
+    streamMock().mockImplementationOnce(async () => {
+      startModelInvocationObservation({
+        sessionId: 'test-session-id',
+        executionId: 'setup-failed',
+        model: 'test-model',
+        startedAt: Date.now(),
+        retryAttempt: 1,
+      })?.finish('error', error);
+      throw error;
+    });
+    const stream = await chat.sendMessageStream(
+      'test-model',
+      { message: 'hi' },
+      'p-setup',
+      undefined,
+      { isSessionTurn: true, onChannelSample },
+    );
+    await expect(drain(stream)).rejects.toThrow('refused');
+    expect(onChannelSample.mock.calls[0]?.[0]?.success).toBe(false);
+  });
 
   it('sends the REPL resume notice on the first live request only, outside stored history', async () => {
     const repl = new CodeModeSession();
@@ -3806,8 +3834,17 @@ describe('LlmChat', async () => {
       expect(recordMemoryCatalogSnapshot).toHaveBeenCalledOnce();
     });
 
-    it('sends only the current catalog in a recovery request after a catalog change', () => {
-      let catalog = 'STALE_CATALOG';
+    it('sends only the current catalog in a recovery request after a catalog change', async () => {
+      const { buildAutoMemoryIndexContext } = await import(
+        '../memory/prompt.js'
+      );
+      let catalog = buildAutoMemoryIndexContext(
+        '/project',
+        [
+          '- [Topic](topic.md) — STALE_CATALOG',
+          ...Array.from({ length: 20 }, (_, i) => `- [Note](${i}.md)`),
+        ].join('\n'),
+      );
       mockConfig.getAutoMemoryContext = () => catalog;
       const recovery = userText('continue the truncated answer');
       const target = newChat({
@@ -3817,7 +3854,10 @@ describe('LlmChat', async () => {
           recovery,
         ],
       });
-      catalog = 'FRESH_CATALOG';
+      catalog = catalog.replace('STALE_CATALOG', 'FRESH_CATALOG');
+      expect(
+        getAutoMemorySnapshot(target.getHistory(), catalog)?.text,
+      ).toContain('update v1');
       const request = (
         target as unknown as {
           getRequestHistoryForRoute: (
@@ -3831,6 +3871,9 @@ describe('LlmChat', async () => {
       expect(sent).not.toContain('STALE_CATALOG');
       expect(sent.split('FRESH_CATALOG')).toHaveLength(2);
       expect(JSON.stringify(target.getHistory())).toContain('STALE_CATALOG');
+      expect(
+        getAutoMemorySnapshot(target.getHistory(), catalog)?.text,
+      ).toContain('update v1');
     });
 
     it('keeps transient recovery snapshots request-only until a durable request', async () => {
@@ -5815,6 +5858,29 @@ describe('LlmChat', async () => {
       expect(compressSpy.mock.calls[2][1].consecutiveFailures).toBe(1);
     });
 
+    it('logs the allowlisted API error detail on a failed reactive compression', async () => {
+      const overflow = tooLong();
+      const failure = failed(
+        CompressionStatus.COMPRESSION_FAILED_API_ERROR,
+        135_000,
+      );
+      mockCompressOnce(noop(), {
+        ...failure,
+        info: { ...failure.info, apiErrorDetail: 'HTTP 429 (rate-limit)' },
+      });
+      streamMock().mockRejectedValue(overflow);
+      mockDebugLoggerWarn.mockClear();
+
+      const stream = await send('latest', 'prompt-id-reactive-detail-log');
+      await expect(drain(stream)).rejects.toThrow(overflow);
+
+      expect(mockDebugLoggerWarn).toHaveBeenCalledWith(
+        expect.stringContaining(
+          `Reactive compression did not recover context overflow: status=${CompressionStatus.COMPRESSION_FAILED_API_ERROR} (HTTP 429 (rate-limit)).`,
+        ),
+      );
+    });
+
     it('releases the send-lock when reactive compression throws', async () => {
       const overflow = tooLong();
       const compressSpy = vi
@@ -6366,15 +6432,20 @@ describe('LlmChat', async () => {
       chat.setHistory(oversizedHistory());
       expect(chat.getLastPromptTokenCount()).toBe(0);
 
-      const compressSpy = mockCompressOnce(
-        failed(CompressionStatus.COMPRESSION_FAILED_EMPTY_SUMMARY, 180_000),
+      const failure = failed(
+        CompressionStatus.COMPRESSION_FAILED_API_ERROR,
+        180_000,
       );
+      const compressSpy = mockCompressOnce({
+        ...failure,
+        info: { ...failure.info, apiErrorDetail: 'HTTP 429 (rate-limit)' },
+      });
       streamMock().mockRejectedValue(new Error('Invalid string length'));
 
       await expect(
         send('continue', 'prompt-id-oversized-resume-guard'),
       ).rejects.toThrow(
-        /compression status: COMPRESSION_FAILED_EMPTY_SUMMARY/i,
+        /compression status: COMPRESSION_FAILED_API_ERROR \(HTTP 429 \(rate-limit\)\)/i,
       );
 
       expect(compressSpy).toHaveBeenCalledTimes(1);
@@ -7238,7 +7309,9 @@ describe('LlmChat', async () => {
         const snapshotTokens = estimateContentTokens([
           content('user', snapshot),
         ]);
-        expect(snapshotTokens).toBeGreaterThan(10000);
+        // The snapshot is budgeted per request, so this only pins that it is
+        // large enough for the accounting below not to be vacuous.
+        expect(snapshotTokens).toBeGreaterThan(1000);
         await run('Reseed catalog.');
         expect(
           getAutoMemorySnapshot(target.getHistory(), catalog),
@@ -18948,6 +19021,30 @@ describe('LlmChat', async () => {
 
       expect(info.compressionStatus).toBe(CompressionStatus.COMPRESSED);
       expect(fastChat.getLastPromptTokenCount('gemini-pro@test0001')).toBe(0);
+    });
+
+    it('replaces the count after a compaction that reports zero (#9506)', async () => {
+      chat.setLastPromptTokenCount(691_000, false);
+      mockCompressOnce(compressed(691_000, 0));
+
+      await chat.tryCompress('prompt-compression-zero-count', true);
+
+      // The old count sized the history the compaction just rewrote.
+      expect(chat.getLastPromptTokenCount()).toBe(0);
+    });
+
+    it('drops the oldest retained route once eight are retained (#9506)', () => {
+      for (let route = 0; route < 9; route += 1) {
+        switchRoute(`route-${route}@test`);
+        chat.getLastPromptTokenCount(); // retains the previous route's counts
+        chat.setLastPromptTokenCount(1_000 + route, false);
+      }
+      // Leaving route-8 retains a ninth route, which evicts route-0.
+      switchRoute('route-9@test');
+      chat.getLastPromptTokenCount();
+
+      expect(chat.getLastPromptTokenCount('route-1@test')).toBe(1_001);
+      expect(chat.getLastPromptTokenCount('route-0@test')).toBe(0);
     });
 
     it('does not anchor an exact route output clamp on the active route count', async () => {

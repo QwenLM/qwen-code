@@ -1407,7 +1407,10 @@ describe('LiveTaskService', () => {
     expect(harness.bridge.changeSessionCwd).not.toHaveBeenCalled();
     expect(harness.sendPrompt).toHaveBeenCalledWith(
       sessionId,
-      expect.objectContaining({ sessionId }),
+      expect.objectContaining({
+        sessionId,
+        _meta: { 'qwen.daemon.followupSuggestionCount': 0 },
+      }),
       undefined,
       expect.any(Object),
     );
@@ -1523,7 +1526,10 @@ describe('LiveTaskService', () => {
     ).toHaveBeenCalledWith(persistedSessionId, expect.any(Function));
     expect(harness.sendPrompt).toHaveBeenCalledWith(
       sessionId,
-      expect.objectContaining({ sessionId }),
+      expect.objectContaining({
+        sessionId,
+        _meta: { 'qwen.daemon.followupSuggestionCount': 0 },
+      }),
       undefined,
       expect.any(Object),
     );

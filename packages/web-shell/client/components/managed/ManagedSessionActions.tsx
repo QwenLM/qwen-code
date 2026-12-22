@@ -57,6 +57,7 @@ export function ManagedSessionActions({
   onExport,
   onConfirm,
   onRename,
+  onHooks,
 }: {
   session: ManagedAgentSessionSummary;
   sidebar?: boolean;
@@ -70,6 +71,7 @@ export function ManagedSessionActions({
   onExport?: (sessionId: string, format: 'html' | 'md') => void;
   onConfirm: (sessionId: string) => void;
   onRename?: () => void;
+  onHooks?: () => void;
 }) {
   const { t } = useI18n();
   const actions = lifecycle ? managedSessionActions(session) : [];
@@ -77,7 +79,8 @@ export function ManagedSessionActions({
     ([key, value]) => key.startsWith('session') && value === true,
   );
   const sheet = useContext(ManagedSheetContext);
-  if (!actions.length && !onExport && !state && !onRename) return null;
+  if (!actions.length && !onExport && !state && !onRename && !onHooks)
+    return null;
   const disabled = Boolean(state?.canConfirm || state?.busy);
   const confirm =
     state?.canConfirm && !state.busy && (canManage || state.status !== 'failed')
@@ -97,6 +100,14 @@ export function ManagedSessionActions({
         disabled,
         opensDialog: true,
         onSelect: onRename,
+      });
+    if (onHooks)
+      items.push({
+        id: 'hooks',
+        icon: null,
+        label: t('workspaceHooks.title'),
+        opensDialog: true,
+        onSelect: onHooks,
       });
     if (confirm)
       items.push({
@@ -163,6 +174,11 @@ export function ManagedSessionActions({
         {onRename && (
           <DropdownMenuItem disabled={disabled} onSelect={onRename}>
             {t('sidebar.rename')}
+          </DropdownMenuItem>
+        )}
+        {onHooks && (
+          <DropdownMenuItem onSelect={onHooks}>
+            {t('workspaceHooks.title')}
           </DropdownMenuItem>
         )}
         {exporting && (

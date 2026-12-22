@@ -254,6 +254,7 @@ describe('WebShellWithProviders top-level boundary', () => {
     vi.stubGlobal('isSecureContext', true);
     vi.stubGlobal('crypto', webcrypto);
     const notification = vi.fn();
+    const onDiagnostic = vi.fn();
     vi.stubGlobal(
       'Notification',
       Object.assign(notification, { permission: 'granted' }),
@@ -263,6 +264,7 @@ describe('WebShellWithProviders top-level boundary', () => {
         browserNotifications={{
           defaultEnabled: true,
           appName: 'DataAgent',
+          onDiagnostic,
           iconUrl: 'https://cdn.example.com/icon.png',
         }}
       />,
@@ -292,6 +294,9 @@ describe('WebShellWithProviders top-level boundary', () => {
         icon: 'https://cdn.example.com/icon.png',
         body: 'This turn has completed.\nPrompt: Request\nReply: Done',
       }),
+    );
+    expect(onDiagnostic).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ kind: 'delivery', result: 'created' }),
     );
     act(() =>
       mounted

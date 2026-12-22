@@ -49,11 +49,11 @@
 - 唯一重新定义的值是 `timingSamples[].outputTokens`，现在推理 token 只计一次（D4）。OpenAI 兼容服务商和 Qwen OAuth 的值不变，所以本次修改之前发布的客户端读取新 daemon 时，显示的仍是同样的生成窗口速度。对 Gemini 思考模型，样本现在包含推理 token，而 `totalThroughputOutputTokens` 仍不包含，因此这类客户端中该模型的速度趋势图和分布会高于总览速度。
 - Web Shell 读取旧版 daemon 时拿不到任何新字段。旧 daemon 的几个总和覆盖的请求不同（TTFT 覆盖所有计时请求，token 和生成时间只覆盖不小于 100 ms 的窗口），它们唯一能支持的是旧 daemon 自己的速度：`totalThroughputOutputTokens / totalGenerationDurationMs`。在 daemon 升级之前，Web Shell 在总览和模型卡片上显示这个速度；趋势图和按模型的分布也使用同一规则，即 token 除以不小于 100 ms 的生成窗口，所以同一个面板只有一种速度定义。同一次 status 中的所有模型都来自同一个 daemon，只要有一个模型缺少这些字段，就对所有模型使用旧规则。
 - 所有输出速度读数都会比之前低。prompt 较长时，以及服务商隐藏推理文本时，差距更大。
-- TTFT 从发起请求时开始计时，因此本来就包含流打开之前发生的 SDK 重试。现在这类重试也会拉低该请求的输出速度，与客户端对整次调用计时的结果一致。
+- TTFT 从流打开前最后一次实际发出的尝试起算。当 provider 在其 `fetch` 边界上报发包（见[改进 Web Shell 输入框输出速度与实时流式速率准确性](accurate-composer-output-speed.zh-CN.md) D3）时，流打开前的 SDK 内部 429/5xx 重试退避因此不再计入 TTFT 与该请求的输出速度；最终发包打点之后的 SDK 处理和建立连接仍计入。
 
 ## 不在范围内
 
-- spinner 旁的实时 tokens/s 估算（`ui.showResponseTokensPerSecond`）。它是基于字符数、按整轮时间（含工具执行）计算的估算值。
+- spinner 旁的实时 tokens/s 估算（`ui.showResponseTokensPerSecond`）。其速率分子与有效接收计时口径另行由[改进 Web Shell 输入框输出速度与实时流式速率准确性](accurate-composer-output-speed.zh-CN.md)（D5）说明。
 - managed 诊断面板。它按模型持久化的计时计数器是一个有版本的契约（TypeScript、Java 和 OpenAPI），仍保留 100 ms 门槛；对齐需要单独修改契约。
 - 百分位数，以及按轮次类型（纯文本与工具调用）分开统计速度。
 

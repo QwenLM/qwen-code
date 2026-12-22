@@ -1,6 +1,6 @@
 ---
 name: triage
-description: Gatekeep and review GitHub issues and pull requests for Qwen Code maintainers. Use for GitHub Action issue triage, PR admission checks, product-direction review, KISS-focused PR review, and staged bilingual GitHub comments.
+description: Triage GitHub issues and assess PR admission, product direction and simplicity for maintainers.
 argument-hint: '<number> [--repo owner/repo]'
 allowedTools:
   - run_shell_command

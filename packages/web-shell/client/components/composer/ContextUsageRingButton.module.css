@@ -1,0 +1,106 @@
+.toolBtnIcon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  font-size: var(--web-shell-text-lg, 16px);
+  line-height: 1;
+}
+
+.toolBtnIcon svg {
+  display: block;
+  width: 16px;
+  height: 16px;
+}
+
+.contextUsageBtn {
+  flex-shrink: 0;
+  gap: 5px;
+  padding: 0 6px;
+}
+
+.contextUsagePercentage {
+  display: none;
+  font-size: var(--web-shell-text-xs, 12px);
+  font-weight: 500;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+
+.contextUsagePercentage[data-level='normal'] {
+  color: var(--chat-editor-text-secondary);
+}
+
+.contextUsagePercentage[data-level='warning'] {
+  color: var(--warning-color);
+}
+
+.contextUsagePercentage[data-level='error'] {
+  color: var(--error-color);
+}
+
+.contextUsageBtn[data-compressing='true'] .contextUsagePercentage {
+  color: var(--chat-editor-text-secondary);
+}
+
+@supports (container-type: inline-size) {
+  @container (min-width: 521px) {
+    .contextUsagePercentage {
+      display: inline;
+    }
+  }
+}
+
+.contextRingTrack {
+  stroke: var(--border);
+}
+
+.contextRingValue {
+  stroke: var(--agent-blue-500);
+  transition: stroke-dashoffset 0.25s ease;
+}
+
+.contextRingValueWarning {
+  stroke: var(--warning-color);
+}
+
+.contextRingValueError {
+  stroke: var(--error-color);
+}
+
+.contextRingSpinner {
+  animation: contextRingSpin 0.9s linear infinite;
+}
+
+@keyframes contextRingSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.contextUsageBtn[data-just-compressed='true'] .contextRingValue {
+  stroke: var(--success-color, #22c55e);
+  transition:
+    stroke-dashoffset 0.45s ease-out,
+    stroke 0.25s ease;
+}
+
+.contextUsageBtn[data-just-compressed='true'] .contextUsagePercentage {
+  color: var(--success-color, #22c55e);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .contextRingValue,
+  .contextUsageBtn[data-just-compressed='true'] .contextRingValue {
+    transition: none;
+  }
+
+  .contextRingSpinner {
+    animation: none;
+  }
+}
+
+:global([data-web-shell-mobile-composer]) .contextUsageBtn {
+  padding: 0;
+}

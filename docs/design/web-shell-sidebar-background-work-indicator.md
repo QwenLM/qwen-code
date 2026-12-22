@@ -2,7 +2,9 @@
 
 [English](web-shell-sidebar-background-work-indicator.md) | [简体中文](web-shell-sidebar-background-work-indicator.zh-CN.md)
 
-Status: implemented and verified locally (browser-level evidence below).
+Status: implemented and verified locally (browser-level evidence below); the row indicator is superseded in part by [One activity indicator per sidebar session](sidebar-single-status.md).
+
+> **Superseded in part:** the single left-hand indicator described in [One activity indicator per sidebar session](sidebar-single-status.md) replaces the row's background-work spinner marker (`.sessionLoadingBackground`) and the sole-carrier naming rule below. Background work is now shown by the slow teal status dot, with a teal outline when it runs alongside a turn. The data path, archive/delete guards and tooltip naming described here still apply.
 
 ## Problem
 

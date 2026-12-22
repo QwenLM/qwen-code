@@ -2327,9 +2327,14 @@ describe('tool row rendering', () => {
     );
   });
 
-  it('does not show elapsed time in a running summary', () => {
+  it('does not show elapsed time in a non-shell running summary', () => {
     const container = renderToolGroup([
-      makeTool({ status: 'in_progress', startTime: 1_000 }),
+      makeTool({
+        toolName: 'ReadFile',
+        args: { file_path: 'package.json' },
+        status: 'in_progress',
+        startTime: 1_000,
+      }),
       makeTool({ callId: 'done', status: 'completed' }),
     ]);
 

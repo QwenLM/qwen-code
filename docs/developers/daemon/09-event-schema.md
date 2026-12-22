@@ -158,9 +158,10 @@ These events are workspace-keyed, not session-keyed. The session reducer treats 
 
 ### Mid-turn message injection
 
-| Type                        | Direction | Trigger                                                                                         | Key payload fields                                                                                                                 |
-| --------------------------- | --------- | ----------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
-| `mid_turn_message_injected` | S->C      | Web-shell or remote client injected messages into a running turn via `POST /session/:id/inject` | `sessionId, messages: string[], originatorClientId?`; consumers MUST compare `originatorClientId` to their own id before deduping. |
+| Type                          | Direction | Trigger                                                                                         | Key payload fields                                                                                                                 |
+| ----------------------------- | --------- | ----------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| `mid_turn_message_injected`   | S->C      | Web-shell or remote client injected messages into a running turn via `POST /session/:id/inject` | `sessionId, messages: string[], originatorClientId?`; consumers MUST compare `originatorClientId` to their own id before deduping. |
+| `mid_turn_messages_reordered` | S->C      | A queued message moved. Refresh `GET /session/:id/mid-turn-messages`.                           | `sessionId`                                                                                                                        |
 
 ### Pending prompt queue
 

@@ -16,7 +16,7 @@ import {
 import { getAllMemoryFilenames } from '@qwen-code/qwen-code-core/utils/memory-constants.js';
 import { detectBOM } from '@qwen-code/qwen-code-core/utils/fileUtils.js';
 import { openNoFollow } from '@qwen-code/qwen-code-core/noFollowOpen';
-import { writeStderrLine } from '../utils/stdioHelpers.js';
+import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import { isServeDebugMode } from './debug-mode.js';
 import type { WorkspaceEventBridge } from './acp-session-bridge.js';
 import {

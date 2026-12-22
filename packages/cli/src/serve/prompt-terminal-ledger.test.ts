@@ -38,7 +38,7 @@ import {
   reconcileDanglingPromptTerminals,
   withPromptTerminals,
 } from './prompt-terminal-ledger.js';
-import * as stdioHelpers from '../utils/stdioHelpers.js';
+import * as stdioHelpers from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import { RestartRecoveryCache } from './restart-recovery-cache.js';
 
 const tmpRoot = mkdtempSync(path.join(tmpdir(), 'prompt-terminals-test-'));

@@ -17,7 +17,7 @@ import { HostedWorkspaceToolTurn } from '../serve/hosted-workspace-tool-turn.js'
 import { HostedWorkspaceBroker } from '../serve/hosted-workspace-broker.js';
 import * as approval from '../serve/hosted-tool-approval.js';
 import { WORKSPACE_CAPABILITY_DIGEST } from '../serve/managed-workspace-activation.js';
-import * as stdio from '../utils/stdioHelpers.js';
+import * as stdio from '@qwen-code/serve/support/utils/stdioHelpers.js';
 
 const heldSessionId = 'approval-hold-session';
 const cleanups: Array<() => Promise<void>> = [];

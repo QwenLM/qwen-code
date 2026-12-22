@@ -67,8 +67,9 @@ merge with zero extra git fetches. If the GitHub API query fails transiently,
 
 ### 2. Deterministic O(1) trial merge via `git merge-tree`
 
-A shared composite action `.github/actions/merge-base-tip/action.yml` calling
-`.github/scripts/ci/merge-base-tip.sh` runs immediately after
+An inline `bash` step invoking `.github/scripts/ci/merge-base-tip.sh` (or
+fetching `BASE_TIP_SHA` and piping `git show "${BASE_TIP_SHA}:.github/scripts/ci/merge-base-tip.sh"`
+into `bash` when the PR head predates the script) runs immediately after
 `Verify checkout includes expected head commit` in all 5 Linux PR jobs
 (`test_build`, `test`, `lint_and_static`, `web_shell_e2e_smoke`,
 `integration_no_ak`):

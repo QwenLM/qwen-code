@@ -5,11 +5,11 @@
  */
 
 import type { Application, Request, Response } from 'express';
-import { daemonObservedContactsPath } from '../../commands/channel/runtime.js';
+import { daemonObservedContactsPath } from '@qwen-code/serve/support/commands/channel/runtime.js';
 import {
   OBSERVED_CONTACT_MAX_FRESH_WITHIN_SECONDS,
   ObservedChannelContactStore,
-} from '../../commands/channel/observed-contact-store.js';
+} from '@qwen-code/serve/support/commands/channel/observed-contact-store.js';
 import {
   requireTrustedWorkspaceRuntime,
   resolveWorkspaceRuntimeWithLiveCompatibilityFromParam,

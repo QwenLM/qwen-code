@@ -34,7 +34,7 @@ import {
   type HistoryItemWithoutId,
 } from './types.js';
 import type { RestoreOption } from './components/RewindSelector.js';
-import { MessageType, StreamingState } from './types.js';
+import { AuthState, MessageType, StreamingState } from './types.js';
 import {
   type EditorType,
   type Config,
@@ -999,7 +999,13 @@ export const AppContainer = (props: AppContainerProps) => {
 
   const [isConfigInitialized, setConfigInitialized] = useState(false);
 
-  const [userMessages, setUserMessages] = useState<string[]>([]);
+  const [pastUserMessages, setPastUserMessages] = useState<readonly string[]>(
+    [],
+  );
+  const [pastUserMessagesVersion, setPastUserMessagesVersion] = useState(0);
+  const refreshPastUserMessages = useCallback(() => {
+    setPastUserMessagesVersion((prev) => prev + 1);
+  }, []);
 
   // Ctrl+O / Alt+T inline expansion toggle for thinking blocks (expands all at once).
   const [thoughtExpanded, setThoughtExpanded] = useState(false);
@@ -1387,8 +1393,9 @@ export const AppContainer = (props: AppContainerProps) => {
     });
 
     registerCleanup(async () => {
-      if (config.getShellExecutionSandbox?.()) return;
-      const ideClient = await IdeClient.getInstance();
+      const sandboxed = Boolean(config.getShellExecutionSandbox?.());
+      if (sandboxed && !config.getIdeMode()) return;
+      const ideClient = await IdeClient.getInstance({ sandboxed });
       await ideClient.disconnect();
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1674,23 +1681,40 @@ export const AppContainer = (props: AppContainerProps) => {
   }, [buffer, promptStashTargetDir]);
 
   useEffect(() => {
-    const fetchUserMessages = async () => {
+    let cancelled = false;
+    const fetchPastUserMessages = async () => {
       const pastMessagesRaw = (await logger?.getPreviousUserMessages()) || [];
-      const currentSessionUserMessages = realUserPromptTexts(
-        historyManager.history,
-      ).reverse();
-      // Current-session messages are already newest-first; combining with past
-      // messages gives a newest-first list. dedupeNewestFirst keeps the first
-      // (newest) occurrence so resubmitting an old prompt promotes it to
-      // "most recent" rather than leaving a stale copy at an older position.
-      const combinedMessages = [
-        ...currentSessionUserMessages,
-        ...pastMessagesRaw,
-      ];
-      setUserMessages(dedupeNewestFirst(combinedMessages).reverse());
+      if (!cancelled) {
+        setPastUserMessages(pastMessagesRaw);
+      }
     };
-    fetchUserMessages();
-  }, [historyManager.history, logger]);
+    void fetchPastUserMessages();
+    return () => {
+      cancelled = true;
+    };
+  }, [logger, pastUserMessagesVersion]);
+
+  const fallbackSessionUserMessages = useMemo(
+    () =>
+      historyManager.sessionUserMessages === undefined
+        ? realUserPromptTexts(historyManager.history)
+        : undefined,
+    [historyManager.sessionUserMessages, historyManager.history],
+  );
+  const sessionUserMessages =
+    historyManager.sessionUserMessages ?? fallbackSessionUserMessages!;
+
+  const userMessages = useMemo(() => {
+    // Current-session messages are oldest-first; reversing yields newest-first.
+    // Combining with past messages and running dedupeNewestFirst keeps the
+    // first (newest) occurrence so resubmitting an old prompt promotes it to
+    // "most recent" rather than leaving a stale copy at an older position.
+    const combinedMessages = [
+      ...[...sessionUserMessages].reverse(),
+      ...pastUserMessages,
+    ];
+    return dedupeNewestFirst(combinedMessages).reverse();
+  }, [sessionUserMessages, pastUserMessages]);
 
   const remountStaticHistory = useCallback(() => {
     setHistoryRemountKey((prev) => prev + 1);
@@ -1971,8 +1995,12 @@ export const AppContainer = (props: AppContainerProps) => {
     // Chain with existing callback (e.g., Session's ACP notification)
     const existingCallback = chatRecordingService.getTitleRecordedCallback();
     chatRecordingService.setTitleRecordedCallback(
-      (customTitle, source, sessionId) => {
-        existingCallback?.(customTitle, source, sessionId);
+      (customTitle, source, sessionId, explicitRename) => {
+        if (explicitRename === undefined) {
+          existingCallback?.(customTitle, source, sessionId);
+        } else {
+          existingCallback?.(customTitle, source, sessionId, explicitRename);
+        }
         if (sessionId === config.getSessionId()) {
           setSessionName(customTitle);
         }
@@ -2092,6 +2120,7 @@ export const AppContainer = (props: AppContainerProps) => {
     config,
     addItem: historyManager.addItem,
     logger,
+    onSessionsDeleted: refreshPastUserMessages,
   });
 
   const [isHelpDialogOpen, setHelpDialogOpen] = useState(false);
@@ -2337,6 +2366,15 @@ export const AppContainer = (props: AppContainerProps) => {
       config,
     ],
   );
+
+  useEffect(() => {
+    if (
+      process.env['QWEN_ACP_TERMINAL_AUTH'] === '1' &&
+      auth.authState === AuthState.Authenticated
+    ) {
+      slashCommandActions.quit([]);
+    }
+  }, [auth.authState, slashCommandActions]);
 
   const {
     handleSlashCommand,
@@ -3326,7 +3364,7 @@ export const AppContainer = (props: AppContainerProps) => {
         humanInputProvenanceUnavailableRef.current = false;
         setPendingPastes(new Map());
       }
-      const displayText = options?.displayText;
+      let displayText = options?.displayText;
       const unchangedRestoredSubmission =
         restoredSubmission !== null &&
         restoredSubmission.modelText === (displayText ?? submittedValue);
@@ -3347,7 +3385,7 @@ export const AppContainer = (props: AppContainerProps) => {
       const provenanceEnabled =
         !vimEnabled && submittedPromptCandidate !== undefined;
       const trimmedSubmittedPrompt = submittedPromptCandidate?.trim();
-      let submittedPrompt = submittedPromptProvenanceUnavailable
+      const submittedPrompt = submittedPromptProvenanceUnavailable
         ? undefined
         : !provenanceEnabled
           ? undefined
@@ -3371,7 +3409,7 @@ export const AppContainer = (props: AppContainerProps) => {
       if (agentViewState.activeView !== 'main') {
         const agent = agentViewState.agents.get(agentViewState.activeView);
         if (agent) {
-          agent.interactiveAgent.enqueueMessage(submittedValue.trim());
+          agent.interactiveAgent.enqueueMessage(submittedValue.trim(), 'user');
           return;
         }
       }
@@ -3379,19 +3417,6 @@ export const AppContainer = (props: AppContainerProps) => {
       if (isSlashCommand(userPromptText) || isBtwCommand(userPromptText)) {
         humanInput = undefined;
       }
-      const submissionMetadata =
-        displayText !== undefined ||
-        humanInput !== undefined ||
-        pasteExpansions?.size
-          ? ([
-              {
-                displayText,
-                humanInput,
-                ...(hasUnknownInput ? { hasUnknownInput: true } : {}),
-                ...(pasteExpansions?.size ? { pasteExpansions } : {}),
-              },
-            ] as const)
-          : ([] as const);
       // A cancelled turn comes back to the composer as the user's own text;
       // re-send the model-bound copy so its consumed notice is not lost.
       if (
@@ -3509,10 +3534,28 @@ export const AppContainer = (props: AppContainerProps) => {
         }
       }
       // The one-shot notices above are model-only context; whenever one was
-      // added, the composer-side text is the display projection (#11553).
-      if (submittedPrompt === undefined && submittedValue !== userPromptText) {
-        submittedPrompt = userPromptText;
+      // added and no projection already carries the composer text, keep it in
+      // displayText without fabricating submittedPrompt provenance (#11553).
+      if (
+        submittedPrompt === undefined &&
+        displayText === undefined &&
+        submittedValue !== userPromptText
+      ) {
+        displayText = userPromptText;
       }
+      const submissionMetadata =
+        displayText !== undefined ||
+        humanInput !== undefined ||
+        pasteExpansions?.size
+          ? ([
+              {
+                displayText,
+                humanInput,
+                ...(hasUnknownInput ? { hasUnknownInput: true } : {}),
+                ...(pasteExpansions?.size ? { pasteExpansions } : {}),
+              },
+            ] as const)
+          : ([] as const);
       if (options?.deferUntilIdle) {
         addMessage(
           submittedValue,
@@ -3841,9 +3884,9 @@ export const AppContainer = (props: AppContainerProps) => {
       //     loading text).
       //   - Queue was empty (popped === null): if the user queued more input,
       //     they've moved on — don't undo their previous prompt.
-      //   - No pending stream item carries meaningful content. `tool_group` is
-      //     non-synthetic regardless of status (executing/canceled/done), so
-      //     this also covers the tool-execution cancel case.
+      //   - No pending foreground tool work, even before a row appears.
+      //     A tool_group counts as output even after completion or cancellation.
+      //   - No pending stream item carries meaningful content.
       //   - Items committed AFTER the last user prompt are all synthetic
       //     (info/error/warning/cancel notice).
       //
@@ -3851,9 +3894,7 @@ export const AppContainer = (props: AppContainerProps) => {
       // history, including any INFO/pending item just appended by
       // cancelOngoingRequest, and slices them all off together with the user
       // item. No flicker because React batches with the same render pass.
-      // Each bail-out below is silent in production; toggle DEBUG=1 to
-      // diagnose "ESC pressed but my prompt didn't return to the input box"
-      // by reading which guard fired.
+      // Use DEBUG=1 to see which guard prevented auto-restore.
       if (!draftWasEmpty) {
         debugLogger.debug('auto-restore bail: buffer was non-empty');
         return;
@@ -3906,9 +3947,12 @@ export const AppContainer = (props: AppContainerProps) => {
         buffer.setText(draft.text);
       };
 
-      if (pendingHistoryItems.some((item) => item.type === 'tool_group')) {
+      if (
+        info?.hasPendingToolWork ||
+        pendingHistoryItems.some((item) => item.type === 'tool_group')
+      ) {
         debugLogger.debug(
-          'auto-restore bail: tool execution is pending or committed',
+          'auto-restore bail: tool work is preparing, executing, or committed',
         );
         return;
       }
@@ -4007,6 +4051,7 @@ export const AppContainer = (props: AppContainerProps) => {
         void logger?.removeLastUserMessage().catch((err: unknown) => {
           debugLogger.debug('Failed to undo cancelled prompt from log:', err);
         });
+        refreshPastUserMessages();
       }
     },
     [
@@ -4019,6 +4064,7 @@ export const AppContainer = (props: AppContainerProps) => {
       logger,
       llmClient,
       refreshStatic,
+      refreshPastUserMessages,
       pendingSlashCommandHistoryItems,
       pendingLlmHistoryItems,
     ],

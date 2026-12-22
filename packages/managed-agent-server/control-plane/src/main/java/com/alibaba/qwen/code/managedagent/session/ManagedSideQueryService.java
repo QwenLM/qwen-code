@@ -39,7 +39,7 @@ public class ManagedSideQueryService {
 
     @Autowired(required = false)
     public void configureTracer(ManagedTracer value) {
-        this.tracer = value;
+        this.tracer = value == null ? ManagedTracer.NOOP : value;
     }
 
     private record Execution(String tenant, String actor, String session, String query,
@@ -115,7 +115,7 @@ public class ManagedSideQueryService {
             executions.put(query.queryId(), execution);
             submit(execution, query.deadlineAt(), span);
         } catch (RuntimeException refused) {
-            span.setError(refused.getClass().getSimpleName(), null);
+            span.recordSafeError(refused);
             if (execution != null) {
                 release(execution);
             } else if (target != null) {
@@ -139,12 +139,13 @@ public class ManagedSideQueryService {
             sent = true;
             var result = execution.target().submit(body);
             if (Boolean.FALSE.equals(result.get("active"))) {
+                span.setAttribute("managed_agent.error_code", "side_query_owner_lost");
                 span.setError("side_query_owner_lost", null);
                 interrupt(execution.tenant(), execution.session(), execution.query(), "side_query_owner_lost");
                 release(execution);
             }
         } catch (RuntimeException uncertain) {
-            span.setError(uncertain.getClass().getSimpleName(), null);
+            span.recordSafeError(uncertain);
             interrupt(execution.tenant(), execution.session(), execution.query(), "side_query_dispatch_interrupted");
             if (!sent) {
                 release(execution);
@@ -203,6 +204,9 @@ public class ManagedSideQueryService {
 
     @Scheduled(scheduler = "managedAgentScheduler", fixedDelay = 1000)
     public void reconcile() {
+        if (!settings.isSideQueriesEnabled() && executions.isEmpty()) {
+            return;
+        }
         try {
             queries.reconcileExpired();
         } catch (RuntimeException unavailable) {

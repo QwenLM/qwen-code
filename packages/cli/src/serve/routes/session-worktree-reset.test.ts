@@ -27,18 +27,19 @@ import {
   it,
   vi,
 } from 'vitest';
+import type { ChatRecord, WorktreeSession } from '@qwen-code/qwen-code-core';
 import {
   GitWorktreeService,
-  SessionService,
   WORKTREE_SESSION_FILE,
   createWorktreeSessionMarkerExclusive,
   readWorktreeSessionMarkerStrict,
+  WorktreeMarkerCommittedError,
+} from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
+import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
+import {
   readWorktreeSessionStrict,
   writeWorktreeSession,
-  WorktreeMarkerCommittedError,
-  type ChatRecord,
-  type WorktreeSession,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/services/worktreeSessionService.js';
 import {
   SessionNotFoundError,
   type AcpSessionBridge,
@@ -692,7 +693,10 @@ describe('POST /session/:id/worktree-reset', () => {
 
     expect(archiveMocks.deleteDaemonSessionIfOrphan).toHaveBeenCalledTimes(1);
     expect(archiveMocks.deleteDaemonSessionIfOrphan).toHaveBeenCalledWith(
-      expect.objectContaining({ sessionId: crashedId }),
+      expect.objectContaining({
+        sessionId: crashedId,
+        runtimeWorkspaceCwd: fixture.workspaceDir,
+      }),
     );
     expect(await fixture.readSidecar(crashedId)).toEqual({
       state: 'missing',
@@ -764,7 +768,10 @@ describe('POST /session/:id/worktree-reset', () => {
 
     expect(archiveMocks.deleteDaemonSessionIfOrphan).toHaveBeenCalledTimes(1);
     expect(archiveMocks.deleteDaemonSessionIfOrphan).toHaveBeenCalledWith(
-      expect.objectContaining({ sessionId: crashedId }),
+      expect.objectContaining({
+        sessionId: crashedId,
+        runtimeWorkspaceCwd: fixture.workspaceDir,
+      }),
     );
     expect(await fixture.readSidecar(crashedId)).toEqual({ state: 'missing' });
     await expectMarkerOwner(fixture, newId);

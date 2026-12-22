@@ -5,8 +5,14 @@
  */
 
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
+import {
+  context as otelContext,
+  type Context as OtelContext,
+} from '@opentelemetry/api';
 import type { Application } from 'express';
 import type { GenerateContentParameters } from '@google/genai';
+import { withInteractionSpan } from '@qwen-code/qwen-code-core/telemetry/session-tracing.js';
+import { getInternalTracePropagationHeaders } from '@qwen-code/qwen-code-core/telemetry/trace-context.js';
 import {
   parseStoredTransaction,
   describeTransaction,
@@ -185,6 +191,7 @@ class QueryStore {
         'X-Qwen-Tenant-Id': submission.store.tenantId,
         'Content-Type': 'application/json',
         'Cache-Control': 'no-store',
+        ...getInternalTracePropagationHeaders(),
       },
       body: JSON.stringify({ ...body, claim: submission.claim }),
       signal: interruptible
@@ -391,7 +398,28 @@ export function registerHostedSideQueryRoutes(
     state: entry.state,
     active: entry.active,
   });
-  const execute = async (entry: Execution): Promise<void> => {
+  const execute = async (
+    entry: Execution,
+    parentContext: OtelContext,
+  ): Promise<void> => {
+    await withInteractionSpan(
+      {
+        getSessionId: () => entry.submission.sessionId,
+        getApprovalMode: () => 'default',
+      },
+      {
+        promptId: entry.submission.queryId,
+        model: 'hosted-harness',
+        messageType: 'sideQuery',
+        parentContext,
+      },
+      () => runExecution(entry),
+      (outcome) => outcome,
+    );
+  };
+  const runExecution = async (
+    entry: Execution,
+  ): Promise<'ok' | 'cancelled' | 'error'> => {
     const finish = instance.beginOperation?.();
     const store = new QueryStore(entry, options.fetchFn ?? globalThis.fetch);
     let startedAt = Date.now();
@@ -496,12 +524,12 @@ export function registerHostedSideQueryRoutes(
           outcome: 'insufficient_context',
           text: '',
         });
-        return;
+        return 'ok';
       }
       await store.publish(request);
       entry.abort.signal.throwIfAborted();
       const running = object(await store.request('/running'));
-      if (running['started'] !== true) return;
+      if (running['started'] !== true) return 'ok';
       entry.state = 'running';
       entry.abort.signal.throwIfAborted();
       // All resource reads and attachment validation precede the running CAS.
@@ -539,6 +567,7 @@ export function registerHostedSideQueryRoutes(
           completedAt: Date.now(),
         },
       });
+      return outcome === 'success' ? 'ok' : 'error';
     } catch (error) {
       const code =
         error instanceof ManagedSideQueryError
@@ -552,6 +581,7 @@ export function registerHostedSideQueryRoutes(
         text: partialText,
         errorCode: code,
       }).catch(() => {});
+      return entry.abort.signal.aborted ? 'cancelled' : 'error';
     } finally {
       clearTimeout(deadline);
       clearInterval(heartbeat);
@@ -591,7 +621,8 @@ export function registerHostedSideQueryRoutes(
       };
       executions.set(submission.queryId, entry);
       active += 1;
-      void execute(entry);
+      const parentContext = otelContext.active();
+      void execute(entry, parentContext);
       return res.status(202).json(snapshot(entry));
     } catch {
       return res.status(400).json({ code: 'invalid_side_query' });

@@ -1,0 +1,49 @@
+name: 'Bun AOT Linux candidate'
+on:
+  workflow_dispatch:
+permissions:
+  contents: 'read'
+jobs:
+  candidate:
+    if: "github.ref == 'refs/heads/main'"
+    runs-on: 'ubuntu-24.04'
+    timeout-minutes: 40
+    steps:
+      - uses: 'actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10'
+        with:
+          persist-credentials: false
+      - uses: 'actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e'
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - name: 'Build the release bundle'
+        run: |
+          corepack enable
+          QWEN_SKIP_PREPARE=1 corepack pnpm install --frozen-lockfile
+          npm run build
+          npm run bundle
+          npm run prepare:package
+      - name: 'Package and exercise a clean installation'
+        env:
+          QWEN_STANDALONE_REQUIRE_NODE_PTY_PREBUILD: '1'
+        run: |
+          set -euo pipefail
+          archive=$(npm pack --silent --ignore-scripts --pack-destination "$RUNNER_TEMP" @oven/bun-linux-x64@1.5.0)
+          node scripts/create-standalone-package.js --runtime bun --bun-aot --target linux-x64 --node-archive "$RUNNER_TEMP/$archive" --out-dir "$RUNNER_TEMP/candidate"
+          cd "$RUNNER_TEMP/candidate"
+          sha256sum -c SHA256SUMS
+          mkdir -p "$RUNNER_TEMP/clean prefix" "$RUNNER_TEMP/clean home"
+          tar xzf qwen-code-linux-x64-bun-aot-preview.tar.gz -C "$RUNNER_TEMP/clean prefix"
+          cli="$RUNNER_TEMP/clean prefix/qwen-code/bin/qwen"
+          expected_version=$(node -p "require('$GITHUB_WORKSPACE/package.json').version")
+          candidate_version=$(env -i HOME="$RUNNER_TEMP/clean home" PATH=/usr/bin:/bin "$cli" --version)
+          echo "candidate --version: '$candidate_version', expected: '$expected_version'"
+          [ "$candidate_version" = "$expected_version" ]
+          PATH=/usr/bin:/bin "$(command -v node)" "$GITHUB_WORKSPACE/scripts/startup-benchmark/installed-acp.mjs" --bin "$cli" --turns 20 --single-process | tee replay.jsonl
+      - uses: 'actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a'
+        with:
+          name: 'qwen-code-linux-x64-bun-aot-candidate'
+          if-no-files-found: 'error'
+          retention-days: 7
+          overwrite: true
+          path: '${{ runner.temp }}/candidate/'
