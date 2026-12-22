@@ -144,7 +144,11 @@ function createHarness(options?: {
   hostMemory?: () => HostMemorySnapshot | undefined;
   continueImpl?: (
     sessionId: string,
-    opts: { promptId?: string },
+    opts: {
+      promptId?: string;
+      assertCanContinue?: () => void;
+      assertCanDispatch?: () => void;
+    },
   ) => Promise<{ accepted: boolean; reason?: string; promptId?: string }>;
   restoreImpl?: (params: {
     runtime: WorkspaceRuntime;
@@ -275,6 +279,7 @@ function createHarness(options?: {
           opts: {
             promptId?: string;
             assertCanContinue?: () => void;
+            assertCanDispatch?: () => void;
           },
         ) => {
           opts.assertCanContinue?.();
@@ -992,5 +997,41 @@ describe('RestartRecoveryAutoContinueController', () => {
     expect(h.closedCalls).not.toContain(SESSION_3);
     // Idle skipped session (SESSION_2, clientCount=0) IS cleaned up.
     expect(h.closedCalls).toContain(SESSION_2);
+  });
+
+  it('does not reject its own newly admitted prompt during assertCanDispatch', async () => {
+    let pendingPromptCount = 0;
+    const h = createHarness({
+      continueImpl: async (_sessionId, opts) => {
+        opts.assertCanContinue?.();
+        // Real bridge sendPrompt increments pendingPromptCount before
+        // invoking assertCanDispatch during prompt admission.
+        pendingPromptCount = 1;
+        opts.assertCanDispatch?.();
+        return { accepted: true, promptId: opts.promptId };
+      },
+    });
+    vi.mocked(h.runtime.bridge.getSessionSummary).mockImplementation(
+      (sessionId: string) =>
+        ({
+          sessionId,
+          workspaceCwd: h.workspaceCwd,
+          createdAt: new Date(NOW).toISOString(),
+          clientCount: 1,
+          hasActivePrompt: false,
+          pendingPromptCount,
+        }) as never,
+    );
+    h.seedSession(SESSION_1, [
+      { v: 1, promptId: 'p-dispatch', state: 'in_flight', at: NOW - 1_000 },
+    ]);
+
+    const summary = await h.controller.runWorkspaceNow(h.workspaceCwd);
+    expect(summary.outcomes[0]).toMatchObject({
+      action: 'continued',
+      reason: 'unplanned_crash',
+      attempt: 1,
+    });
+    expect(h.continuedCalls).toHaveLength(1);
   });
 });

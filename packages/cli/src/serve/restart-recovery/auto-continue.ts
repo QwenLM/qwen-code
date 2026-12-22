@@ -692,6 +692,26 @@ export function createRestartRecoveryAutoContinueController(
           }
         };
 
+        // `assertCanDispatch` runs inside prompt admission after the bridge has
+        // already counted the newly admitted prompt in `pendingPromptCount`, so
+        // it must not re-check active/pending counts that our own dispatch sets.
+        const assertDispatchPreconditions = (): void => {
+          if (!isCurrent()) {
+            throw new DaemonDrainingError();
+          }
+          const summary = runtime.bridge.getSessionSummary(sessionId);
+          if (isHiddenCatalogSource(summary.sourceType)) {
+            throw new AutoContinueSkipError('ineligible_source');
+          }
+          if (
+            summary.isWaitingForPermission ||
+            summary.isWaitingForUserQuestion ||
+            (summary.pendingInteractionCount ?? 0) > 0
+          ) {
+            throw new AutoContinueSkipError('awaiting_user_input');
+          }
+        };
+
         assertLiveSessionEligible();
 
         const context = await runtime.bridge.getSessionContextStatus(sessionId);
@@ -775,7 +795,7 @@ export function createRestartRecoveryAutoContinueController(
           promptId: newPromptId,
           expectedInterruption: 'interrupted_prompt',
           assertCanContinue: assertLiveSessionEligible,
-          assertCanDispatch: assertLiveSessionEligible,
+          assertCanDispatch: assertDispatchPreconditions,
           requireDispatchAck: true,
         });
         if (!result.accepted) {
