@@ -406,14 +406,14 @@ describe('HostedChannelSession inbound', () => {
         channels.submitInput(
           inbound({
             policy: {
-              adapter: 'telegram',
+              adapter: 'slack',
               senderPolicy: 'open',
               allowedSenders: [],
               dispatchMode: 'followup',
             },
           }),
         ),
-      ).rejects.toThrow(/adapter telegram is not enabled/);
+      ).rejects.toThrow(/adapter slack is not enabled/);
       expect(authority.committedSequence).toBe(before);
       expect(channels.route(ROUTE_ID)).toBeUndefined();
     });
