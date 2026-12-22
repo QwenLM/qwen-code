@@ -9,6 +9,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
 import * as gitConfig from '../utils/git-config-safety.js';
 import * as paths from '../utils/paths.js';
+import * as workspace from '../utils/workspaceContext.js';
 import { createMockWorkspaceContext } from '../test-utils/mockWorkspaceContext.js';
 import type { Config } from '../index.js';
 import type { AnyToolInvocation } from '../index.js';
@@ -636,6 +637,7 @@ describe.each([ToolNames.SHELL, ToolNames.MONITOR])(
 
     beforeEach(() => {
       vi.spyOn(paths, 'realpathNearestExisting').mockImplementation((p) => p);
+      vi.spyOn(workspace, 'resolveWorkspacePath').mockImplementation((p) => p);
       vi.spyOn(fs.realpathSync, 'native').mockImplementation((p) => String(p));
       vi.spyOn(gitConfig, 'getLocalGitConfigRisk').mockReturnValue({
         diffExternal: false,
@@ -717,13 +719,13 @@ describe.each([ToolNames.SHELL, ToolNames.MONITOR])(
       });
     });
 
-    it('matches Git inputs after a directory change against the original rules', async () => {
+    it.each(['src', '文档'])('checks Git inputs in %s', async (dir) => {
       const comparison = 'git diff --no-index notes.txt README.md';
-      const command = `cd src && ${comparison}`;
-      const grants = ['Shell(cd src)', `Shell(${comparison})`];
+      const command = `cd ${dir} && ${comparison}`;
+      const grants = [`Shell(cd ${dir})`, `Shell(${comparison})`];
       const original = 'Read(./notes.txt)';
-      const actual = 'Read(./src/notes.txt)';
-      const second = 'Read(/src/README.md)';
+      const actual = `Read(./${dir}/notes.txt)`;
+      const second = `Read(/${dir}/README.md)`;
 
       expect(await decide(command, grants, { deny: [original] })).toBe('allow');
       expect(await decide(command, grants, { ask: [original] })).toBe('allow');
@@ -775,6 +777,33 @@ describe.each([ToolNames.SHELL, ToolNames.MONITOR])(
       expect(
         await decide(display, [read], { directory: '/mock/elsewhere' }),
       ).toBe('ask');
+    });
+
+    it('distinguishes literal output from reads in a workspace subdirectory', async () => {
+      const directory = path.join(cwd, 'src');
+      const options = { directory, byDefault: 'allow', deny: ['Read'] };
+      expect(await decide('echo hello', [], options)).toBe('allow');
+      expect(
+        await decide('echo hello', [], {
+          directory,
+          ask: ['Read'],
+          byDefault: 'allow',
+        }),
+      ).toBe('allow');
+      expect(await decide('ls', [], options)).toBe('deny');
+      expect(await decide('cat notes.txt', [], options)).toBe('deny');
+      expect(
+        await decide('echo hello', [], {
+          directory,
+          deny: ['Read'],
+          sandbox: true,
+        }),
+      ).toBe('ask');
+
+      const resolve = (p: string) => (p === directory ? shared : p);
+      vi.mocked(workspace.resolveWorkspacePath).mockImplementation(resolve);
+      vi.mocked(paths.realpathNearestExisting).mockImplementation(resolve);
+      expect(await decide('echo hello', [], options)).toBe('deny');
     });
 
     it.each(['ls', 'pwd'])(

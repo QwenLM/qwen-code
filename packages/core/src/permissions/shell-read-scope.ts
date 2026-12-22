@@ -16,6 +16,10 @@ import {
   parseShellCommand,
 } from '../utils/shellAstParser.js';
 import { realpathNearestExisting } from '../utils/paths.js';
+import {
+  isPathWithinRoot,
+  resolveWorkspacePath,
+} from '../utils/workspaceContext.js';
 import { shellWords } from './shell-semantics.js';
 
 /** Read-only commands whose arguments never name a file to open. */
@@ -162,14 +166,20 @@ async function readsOnlyAllowedPaths(
         (arg) => !isQuoted(arg) && UNQUOTED_GLOB.test(arg.text),
       );
       const noFiles = COMMANDS_WITHOUT_FILES.has(name) && !expandsGlob;
-      // Using the default workspace is not itself a file read. Other working
-      // directories still need approval, even for commands without operands.
+      // A working directory inside the project is not itself a file read.
+      // Check the resolved directory too before skipping the Read rules.
       if (
         noFiles &&
-        cwd === projectRoot &&
+        projectRoot &&
         directories.length === 1 &&
         directories[0] === cwd &&
-        argNodes.every((arg) => staticWord(arg) !== null)
+        argNodes.every((arg) => staticWord(arg) !== null) &&
+        (cwd === projectRoot ||
+          (isPathWithinRoot(cwd, projectRoot) &&
+            isPathWithinRoot(
+              resolveWorkspacePath(cwd),
+              resolveWorkspacePath(projectRoot),
+            )))
       ) {
         continue;
       }
