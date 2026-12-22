@@ -127,6 +127,16 @@ describe('daemon log redaction escape boundaries', () => {
       String.raw`Set-Cookie: a=\"directSetCookieTail status=directTailStatusSecret\"`,
       String.raw`Cookie: a=\"directClosedTail note=directClosedSecret\" noteKept=ok`,
       'Cookie: a=\\"directTabTail\tx=directTabSecret\\"',
+      String.raw`Cookie: a=\"foo x=y\"; session=directCookieSessionTailSecret`,
+      String.raw`authorization: _Negotiate nonLetterSchemeUnderscoreSecret`,
+      String.raw`authorization: -Negotiate nonLetterSchemeDashSecret`,
+      String.raw`authorization: .Negotiate nonLetterSchemeDotSecret`,
+      String.raw`authorization: 9Negotiate nonLetterSchemeDigitSecret`,
+      String.raw`authorization: ~Negotiate nonLetterSchemeTildeSecret`,
+      String.raw`authorization=Bearer "quotedBearerSchemeSecret"`,
+      String.raw`authorization: Token "quotedTokenSchemeSecret"`,
+      String.raw`proxy-authorization: Basic "quotedBasicSchemeSecret"`,
+      'Cookie: a=foo bar=baz; session=unquotedSpaceCookieSessionSecret',
       'Cookie: a b c d e f=longSpaceCookieSecret; sid=longSpaceCookieSidSecret status=200',
       'Set-Cookie: a b c d e f g=longSpaceSetCookieSecret; path=/',
     ];
@@ -161,12 +171,25 @@ describe('daemon log redaction escape boundaries', () => {
       'longSpaceCookieSecret',
       'longSpaceCookieSidSecret',
       'longSpaceSetCookieSecret',
+      'directCookieSessionTailSecret',
+      'nonLetterSchemeUnderscoreSecret',
+      'nonLetterSchemeDashSecret',
+      'nonLetterSchemeDotSecret',
+      'nonLetterSchemeDigitSecret',
+      'nonLetterSchemeTildeSecret',
+      'quotedBearerSchemeSecret',
+      'quotedTokenSchemeSecret',
+      'quotedBasicSchemeSecret',
+      'unquotedSpaceCookieSessionSecret',
     ]) {
       expect(reviewShapesOut).not.toContain(secret);
     }
     expect(reviewShapesOut).toContain('Cookie: [REDACTED]');
     expect(reviewShapesOut).toContain('noteKept=ok');
     expect(reviewShapesOut).toContain('status=200');
+    expect(reviewShapesOut).toContain('Bearer "[REDACTED]"');
+    expect(reviewShapesOut).toContain('Token "[REDACTED]"');
+    expect(reviewShapesOut).toContain('Basic "[REDACTED]"');
     const multiCookie = redactDaemonLogText(
       String.raw`note="Cookie: sid=1" headers="Cookie: a=\"secondCookieSecret\"" status=502`,
     );

@@ -58,18 +58,18 @@ const BEARER_OR_BASIC_RE = /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{6,}/gi;
 const URL_USERINFO_RE =
   /(?<![A-Za-z0-9+.-])([a-z][a-z0-9+.-]{0,31}:\/\/)([^:@/\s]*):([^@/\s]+)@/gi;
 const AUTH_HEADER_QUOTED_RE = new RegExp(
-  `(["']?(?:proxy-)?authorization["']?\\s*[:=]\\s*)${ESCAPED_QUOTED_VALUE}`,
+  `(["']?(?:proxy-)?authorization["']?\\s*[:=]\\s*(?:(?:Bearer|Basic|Token|Digest)\\s+)?)${ESCAPED_QUOTED_VALUE}`,
   'gi',
 );
 const DIGEST_AUTH_RE =
   /\b((?:proxy-)?authorization\s*[:=]\s*Digest\s+)[^\r\n]*/gi;
 const AUTH_HEADER_UNQUOTED_RE =
-  /\b((?:proxy-)?authorization\s*[:=]\s*)(?!\[REDACTED\]|\\+["']|\\+u002[27]|(?:Bearer|Basic|Token|Digest)\s+(?:\[REDACTED\]|\\+["']|\\+u002[27]))(?:(?:Bearer|Basic|Token|Digest)\s+)?([^\s,;"'&}\]]+)/gi;
+  /\b((?:proxy-)?authorization\s*[:=]\s*)(?!\[REDACTED\]|["']|\\+["']|\\+u002[27]|(?:Bearer|Basic|Token|Digest)\s+(?:\[REDACTED\]|["']|\\+["']|\\+u002[27]))(?:(?:Bearer|Basic|Token|Digest)\s+)?([^\s,;"'&}\]]+)/gi;
 // Unknown RFC 7235 auth schemes (`Negotiate`, `AWS4-HMAC-SHA256`, `OAuth`,
 // `SCRAM-SHA-256`, …) carry credentials after the scheme word; the known
 // scheme branch above stops at whitespace, so consume through end of line.
 const AUTH_HEADER_UNKNOWN_SCHEME_RE =
-  /\b((?:proxy-)?authorization\s*[:=]\s*)(?!(?:Bearer|Basic|Token|Digest)\b)(?!\[REDACTED\]|\\+["']|\\+u002[27])([A-Za-z][A-Za-z0-9!#$%&'*+.^_`|~-]*[ \t]+)([^\r\n]+)/gi;
+  /\b((?:proxy-)?authorization\s*[:=]\s*)(?!(?:Bearer|Basic|Token|Digest)\b)(?!\[REDACTED\]|["']|\\+["']|\\+u002[27])([A-Za-z0-9!#$%&'*+.^_`|~-]+[ \t]+)([^\r\n]+)/gi;
 // Matches multi-pair HTTP Cookie / Set-Cookie headers (`Cookie: a=1; b="x y"`)
 // without crossing into subsequent space-separated log fields. Space-containing
 // cookie pair names (`api key`, multi-word keys of any length) are handled
@@ -564,6 +564,7 @@ function findUnquotedCookieHeaderEnd(
   line: string,
   start: number,
   escapedTokens: EscapedQuoteToken[],
+  lastSemicolon: number,
 ): { end: number; spacedKey: boolean } {
   let inPlainQuote: string | null = null;
   let openEscaped: EscapedQuoteToken | null = null;
@@ -626,7 +627,14 @@ function findUnquotedCookieHeaderEnd(
     if (ch === ' ' || ch === '\t') {
       if (segmentHasEquals) {
         fieldAfter.lastIndex = i;
-        if (fieldAfter.test(line)) return { end: i, spacedKey };
+        if (fieldAfter.test(line)) {
+          if (i < lastSemicolon) {
+            spacedKey = true;
+            i += 1;
+            continue;
+          }
+          return { end: i, spacedKey };
+        }
       } else if (inKey && keyChars > 0) {
         keyPendingSpace = true;
       }
@@ -678,6 +686,7 @@ function redactEscapedCookieHeaders(line: string): string {
   let escapedTokens: EscapedQuoteToken[] | null = null;
   let hasBackslash: boolean | null = null;
   let hasDoubleQuote: boolean | null = null;
+  let lastSemicolon: number | null = null;
   COOKIE_HEADER_PREFIX_RE.lastIndex = 0;
   for (
     let match = COOKIE_HEADER_PREFIX_RE.exec(line);
@@ -699,7 +708,13 @@ function redactEscapedCookieHeaders(line: string): string {
     } else {
       hasBackslash ??= line.includes('\\');
       escapedTokens ??= hasBackslash ? collectEscapedQuoteTokens(line) : [];
-      const direct = findUnquotedCookieHeaderEnd(line, end, escapedTokens);
+      lastSemicolon ??= line.lastIndexOf(';');
+      const direct = findUnquotedCookieHeaderEnd(
+        line,
+        end,
+        escapedTokens,
+        lastSemicolon,
+      );
       headerEnd = direct.end;
       spacedKey = direct.spacedKey;
     }
