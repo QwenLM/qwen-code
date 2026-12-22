@@ -376,8 +376,8 @@ describe('PrSuggestionBar S4-S5 watch handoff, narrow layout, and prompt templat
       expect(
         stage.host.querySelector(
           '[data-web-shell-pr-suggestion-watch-unavailable]',
-        )?.textContent,
-      ).toBe(text.bar.resumeUnavailable);
+        ),
+      ).toBeNull();
 
       openDropdown(stage.host);
       expect(
@@ -390,6 +390,7 @@ describe('PrSuggestionBar S4-S5 watch handoff, narrow layout, and prompt templat
       )!;
       expect(menuWatch.getAttribute('data-watch-unavailable')).toBe('true');
       expect(menuWatch.getAttribute('aria-disabled')).toBe('true');
+      expect(menuWatch.textContent).toContain(text.bar.resumeUnavailable);
 
       act(() => media.setNarrow(false));
       expect(bar.getAttribute('data-compact')).toBeNull();
@@ -401,6 +402,11 @@ describe('PrSuggestionBar S4-S5 watch handoff, narrow layout, and prompt templat
       expect(
         stage.host.querySelector('[data-web-shell-pr-suggestion-watch]'),
       ).not.toBeNull();
+      expect(
+        stage.host.querySelector(
+          '[data-web-shell-pr-suggestion-watch-unavailable]',
+        )?.textContent,
+      ).toBe(text.bar.resumeUnavailable);
     } finally {
       stage.cleanup();
     }

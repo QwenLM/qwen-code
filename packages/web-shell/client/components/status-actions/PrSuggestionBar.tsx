@@ -942,10 +942,20 @@ export function PrSuggestionBar({
                       }}
                     >
                       <EyeIcon className="size-3.5" aria-hidden="true" />
-                      <span>
-                        {isWatchBusy
-                          ? text.bar.startingWatch
-                          : effectiveWatchLabel}
+                      <span className="flex min-w-0 flex-col">
+                        <span>
+                          {isWatchBusy
+                            ? text.bar.startingWatch
+                            : effectiveWatchLabel}
+                        </span>
+                        {isWatchUnavailable && (
+                          <span
+                            data-web-shell-pr-suggestion-watch-unavailable=""
+                            className="text-[11px] font-normal text-muted-foreground"
+                          >
+                            {watchDisabledReason}
+                          </span>
+                        )}
                       </span>
                     </DropdownMenuItem>
                   )}
@@ -1100,7 +1110,7 @@ export function PrSuggestionBar({
         </span>
       ) : null}
 
-      {isWatchUnavailable && (
+      {isWatchUnavailable && !foldWatchInMenu && (
         <span
           role="status"
           data-web-shell-pr-suggestion-watch-unavailable=""

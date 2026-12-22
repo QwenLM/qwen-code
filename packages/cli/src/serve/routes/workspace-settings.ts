@@ -9,7 +9,6 @@ import { SERVE_CONTROL_EXT_METHODS } from '@qwen-code/acp-bridge/status';
 import {
   boundActionTemplateEntries,
   validateBoundActionEntries,
-  type BoundActionKeyVocabulary,
 } from '@qwen-code/channel-base/bound-session-prompt';
 import { DEFAULT_PCT } from '@qwen-code/qwen-code-core/services/chatCompressionService.js';
 import { ModelsConfig } from '@qwen-code/qwen-code-core/models/modelsConfig.js';
@@ -53,10 +52,7 @@ import {
 import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import { SUPPORTED_LANGUAGES } from '@qwen-code/settings/i18n/languages.js';
 import { parseAndValidateWorkspaceClientId } from '../server/request-helpers.js';
-import {
-  PR_TRANSITION_TYPES,
-  type PrTransitionType,
-} from '../server/pr-watch-config.js';
+import { SESSION_PR_WATCH_ACTION_VOCABULARY } from '../server/pr-watch-config.js';
 import {
   SessionNotFoundError,
   type AcpSessionBridge,
@@ -146,10 +142,6 @@ const SESSION_PR_WATCH_ACTION_SOURCE = {
   settingName: SESSION_PR_WATCH_ACTIONS_KEY,
   ownerLabel: 'in workspace settings',
 } as const;
-const SESSION_PR_WATCH_ACTION_VOCABULARY: BoundActionKeyVocabulary = {
-  isEventClass: (event) => PR_TRANSITION_TYPES.has(event as PrTransitionType),
-  eventClassDescription: `one of ${Array.from(PR_TRANSITION_TYPES).join(', ')}`,
-};
 
 function validateSessionPrWatchActionsSetting(
   value: unknown,

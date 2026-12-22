@@ -295,7 +295,6 @@ describe('StatusTail PR summary inspection and stale refresh', () => {
         await Promise.resolve();
       });
       expect(onRefreshPr).toHaveBeenCalledWith(pr);
-
       // With no opener at all (e.g. managed mode), remounting uses inspect copy and opens actionable sheet.
       const firstRoot = activeRoot!;
       activeRoot = null;
@@ -445,7 +444,6 @@ describe('StatusTail PR summary inspection and stale refresh', () => {
         '[data-web-shell-pr-suggestion-refresh]',
       )!;
       expect(refreshBtn).not.toBeNull();
-
       await act(async () => {
         refreshBtn.click();
         await Promise.resolve();
@@ -454,7 +452,6 @@ describe('StatusTail PR summary inspection and stale refresh', () => {
       expect(refreshSessionPr).toHaveBeenCalledWith('s1', 55);
       expect(refreshWorkspace).toHaveBeenCalledWith('/repo');
       expect(onRefreshed).toHaveBeenCalledOnce();
-
       act(() =>
         root.render(
           <StatusTailProbe
@@ -472,7 +469,6 @@ describe('StatusTail PR summary inspection and stale refresh', () => {
       expect(
         host.querySelector('[data-web-shell-pr-suggestion-refresh]'),
       ).toBeNull();
-
       const resolvedPr = makePr({
         activity: {
           observedAt: freshObservedAt,

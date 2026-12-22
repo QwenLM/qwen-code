@@ -95,7 +95,6 @@ describe('planPrSuggestionFill', () => {
       kind: 'append',
       insertText: analyzeRecord.prompt,
     });
-
     // Exact match: replace full draft with the new action prompt.
     expect(
       planPrSuggestionFill(
@@ -110,7 +109,6 @@ describe('planPrSuggestionFill', () => {
       to: analyzeRecord.prompt.length,
       insertText: fixCiRecord.prompt,
     });
-
     // Preserves custom text written before the PR prompt.
     const prefixed = `Please check tests first\n${analyzeRecord.prompt}`;
     expect(
@@ -121,7 +119,6 @@ describe('planPrSuggestionFill', () => {
       to: prefixed.length,
       insertText: fixCiRecord.prompt,
     });
-
     // Clicking the same action again only focuses without mutating text.
     expect(
       planPrSuggestionFill(fixCiRecord.prompt, false, fixCiRecord, fixCiRecord),
@@ -144,7 +141,6 @@ describe('planPrSuggestionFill', () => {
       kind: 'append',
       insertText: `\n${fixCiRecord.prompt}`,
     });
-
     const otherOwnerRecord: PrSuggestionFillRecord = {
       ...fixCiRecord,
       owner: JSON.stringify([
@@ -212,14 +208,18 @@ describe('isDerivedFromPrSuggestionFill', () => {
         analyzeRecord,
       ),
     ).toBe(true);
-    // User removed the URL but kept an original line from the filled prompt.
+    // A single generic line alone must not suppress the bar; two kept lines still match.
+    expect(
+      isDerivedFromPrSuggestionFill('Summarize issues please', analyzeRecord),
+    ).toBe(false);
     expect(
       isDerivedFromPrSuggestionFill(
-        'Summarize issues for this branch please',
+        'Summarize issues\nRead only: make no local or remote changes.',
         analyzeRecord,
       ),
     ).toBe(true);
-
+    const emptyPromptRecord = { ...analyzeRecord, prompt: '' };
+    expect(isDerivedFromPrSuggestionFill('x', emptyPromptRecord)).toBe(false);
     // Unrelated message replacing the whole draft must not match.
     expect(
       isDerivedFromPrSuggestionFill(
@@ -241,17 +241,14 @@ describe('createPrSuggestionFillTracker', () => {
     const tracker = createPrSuggestionFillTracker();
     const fake = createFakeEditor('Note for agent');
     const expand = vi.fn();
-
     expect(tracker.fill(fake.editor, analyzeRecord, expand)).toBe(true);
     expect(expand).toHaveBeenCalledOnce();
     expect(fake.getText()).toBe(`Note for agent\n${analyzeRecord.prompt}`);
-
     // Switching action replaces only the trailing PR prompt segment.
     expect(tracker.fill(fake.editor, fixCiRecord, expand)).toBe(true);
     expect(fake.replaceTextRange).toHaveBeenCalledOnce();
     expect(fake.getText()).toBe(`Note for agent\n${fixCiRecord.prompt}`);
     expect(tracker.getLastFill()).toEqual(fixCiRecord);
-
     // Fallback path when editor lacks replaceTextRange.
     const fallbackTracker = createPrSuggestionFillTracker();
     const fallbackEditor = createFakeEditor('Custom prefix\n', {
@@ -277,13 +274,11 @@ describe('createPrSuggestionFillTracker', () => {
     const tracker = createPrSuggestionFillTracker();
     const fake = createFakeEditor('');
     const expand = vi.fn();
-
     expect(tracker.fill(fake.editor, analyzeRecord)).toBe(true);
     fake.setShellMode(true);
     expect(tracker.fill(fake.editor, fixCiRecord, expand)).toBe(false);
     expect(expand).not.toHaveBeenCalled();
     expect(tracker.getLastFill()).toEqual(analyzeRecord);
-
     fake.setShellMode(false);
     fake.setText('/status');
     expect(tracker.fill(fake.editor, fixCiRecord, expand)).toBe(false);
@@ -296,14 +291,11 @@ describe('createPrSuggestionFillTracker', () => {
     const fake = createFakeEditor('');
     const listener = vi.fn();
     const unsubscribe = tracker.subscribeHandled(listener);
-
     expect(tracker.fill(fake.editor, analyzeRecord)).toBe(true);
     expect(tracker.fill(fake.editor, fixCiRecord)).toBe(true);
-
     // Clearing draft in another session must not wipe this session's fill.
     tracker.syncDraft('', { sessionId: 'other', workspaceCwd: '/repo' });
     expect(tracker.getLastFill()).toEqual(fixCiRecord);
-
     // Submitting from another session must not match.
     expect(
       tracker.prepareSubmit(fixCiRecord.prompt, {
@@ -311,7 +303,6 @@ describe('createPrSuggestionFillTracker', () => {
         workspaceCwd: '/repo',
       }),
     ).toBeUndefined();
-
     // Prepare submit in the owning session, then clear draft (as composer does on submit).
     const commit = tracker.prepareSubmit(
       `${fixCiRecord.prompt}\nInspect tests first.`,
@@ -319,7 +310,6 @@ describe('createPrSuggestionFillTracker', () => {
     );
     expect(commit).toBeTypeOf('function');
     tracker.syncDraft('', { sessionId: 's1', workspaceCwd: '/repo' });
-
     // Commit is idempotent and notifies with the latest replaced kind ('ci').
     commit!();
     commit!();
@@ -329,7 +319,6 @@ describe('createPrSuggestionFillTracker', () => {
       key: 'key-1',
       kind: 'ci',
     });
-
     // Clearing draft manually before typing an unrelated message prevents false handled marking.
     expect(tracker.fill(fake.editor, analyzeRecord)).toBe(true);
     tracker.syncDraft('   ', { sessionId: 's1', workspaceCwd: '/repo' });
@@ -340,7 +329,6 @@ describe('createPrSuggestionFillTracker', () => {
         workspaceCwd: '/repo',
       }),
     ).toBeUndefined();
-
     // Commits arriving while no listener is attached replay when a listener subscribes.
     unsubscribe();
     expect(tracker.fill(fake.editor, analyzeRecord)).toBe(true);
@@ -368,7 +356,6 @@ describe('isTrustedPrSuggestionWorkspace', () => {
       { cwd: '/untrusted', trusted: false },
       { cwd: '/missing-trust' },
     ];
-
     expect(
       isTrustedPrSuggestionWorkspace({
         activeWorkspaceCwd: '/trusted',
@@ -411,7 +398,6 @@ describe('isTrustedPrSuggestionWorkspace', () => {
         workspaces,
       }),
     ).toBe(false);
-
     // Explicit empty catalog must fail closed instead of falling back to legacy workspaceCwd.
     expect(
       isTrustedPrSuggestionWorkspace({
@@ -421,7 +407,6 @@ describe('isTrustedPrSuggestionWorkspace', () => {
         fallbackWorkspaceCwd: '/legacy',
       }),
     ).toBe(false);
-
     // Locked workspace boundaries and trust flags are enforced.
     expect(
       isTrustedPrSuggestionWorkspace({
@@ -441,7 +426,6 @@ describe('isTrustedPrSuggestionWorkspace', () => {
         workspaces,
       }),
     ).toBe(false);
-
     // Legacy daemons without a workspaces catalog fall back to capabilities.workspaceCwd.
     expect(
       isTrustedPrSuggestionWorkspace({

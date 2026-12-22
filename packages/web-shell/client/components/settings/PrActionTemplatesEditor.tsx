@@ -87,7 +87,7 @@ export function PrActionTemplatesEditor({
   const [drafts, setDrafts] = useState<Record<string, string>>(() =>
     Object.fromEntries(entries),
   );
-  const [editingKey, setEditingKey] = useState<string | null>(null);
+  const dirtyKeysRef = useRef<Set<string>>(new Set());
   const [adding, setAdding] = useState(false);
   const [newKey, setNewKey] = useState<string>(() => availableKeys[0] ?? '');
   const [newDraft, setNewDraft] = useState('');
@@ -108,14 +108,19 @@ export function PrActionTemplatesEditor({
   }, []);
 
   useEffect(() => {
+    const keys = new Set(entries.map(([key]) => key));
+    for (const key of dirtyKeysRef.current) {
+      if (!keys.has(key)) dirtyKeysRef.current.delete(key);
+    }
     setDrafts((prev) => {
       const next: Record<string, string> = {};
       for (const [key, saved] of entries) {
-        next[key] = key === editingKey && key in prev ? prev[key]! : saved;
+        next[key] =
+          dirtyKeysRef.current.has(key) && key in prev ? prev[key]! : saved;
       }
       return next;
     });
-  }, [entries, editingKey]);
+  }, [entries]);
 
   useEffect(() => {
     if (!availableKeys.includes(newKey)) {
@@ -169,7 +174,7 @@ export function PrActionTemplatesEditor({
     }
     setConfirmingRemoveKey(null);
     void commitUpdate(key, [[key, raw.trim()]], () => {
-      setEditingKey((current) => (current === key ? null : current));
+      dirtyKeysRef.current.delete(key);
     });
   }
 
@@ -180,7 +185,7 @@ export function PrActionTemplatesEditor({
     }
     setConfirmingRemoveKey(null);
     void commitUpdate(key, [[key, undefined]], () => {
-      setEditingKey((current) => (current === key ? null : current));
+      dirtyKeysRef.current.delete(key);
     });
   }
 
@@ -304,9 +309,8 @@ export function PrActionTemplatesEditor({
                   className="min-h-20 resize-y font-sans text-xs"
                   disabled={disabled || isBusy}
                   value={draft}
-                  onFocus={() => setEditingKey(key)}
                   onChange={(event) => {
-                    setEditingKey(key);
+                    dirtyKeysRef.current.add(key);
                     setLocalError(null);
                     setConfirmingRemoveKey(null);
                     setDrafts((prev) => ({

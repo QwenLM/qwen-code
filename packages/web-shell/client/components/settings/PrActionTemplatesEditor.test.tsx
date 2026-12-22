@@ -130,6 +130,25 @@ describe('PrActionTemplatesEditor in SettingsMessage', () => {
 });
 
 describe('PrActionTemplatesEditor standalone behavior', () => {
+  it('keeps unsaved drafts in other rows when editing another row', () => {
+    const container = render(
+      <I18nProvider language="en">
+        <PrActionTemplatesEditor
+          value={{ 'fix:ci_failure': 'Old CI', default: 'Old default' }}
+          onCommit={vi.fn()}
+        />
+      </I18nProvider>,
+    );
+    const [ci, def] = container.querySelectorAll<HTMLTextAreaElement>(
+      '[data-pr-action-template-input]',
+    );
+    act(() => {
+      setTextareaValue(ci, 'Edited CI');
+      setTextareaValue(def, 'Edited default');
+    });
+    expect(ci.value).toBe('Edited CI');
+  });
+
   it('adds a new template, prevents double submission while in flight, and blocks over-limit text', async () => {
     let resolveCommit!: (ok: boolean) => void;
     const onCommit = vi.fn(
