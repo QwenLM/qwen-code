@@ -1172,4 +1172,28 @@ describe('AutofixPrWatchesDialog', () => {
     );
     expect(container!.textContent).not.toContain('No /autofix-pr watch yet');
   });
+
+  it('keeps /autofix-pr <PR> intact inside a nowrap LTR code span in the empty state', async () => {
+    actions.listAutofixPrWatches.mockResolvedValue({
+      available: true,
+      watches: [],
+    });
+    actions.listPrLinks.mockResolvedValue({ links: [], partial: false });
+    await mount();
+
+    const emptyMessage = container!.querySelector(
+      '[data-testid="autofix-pr-empty-message"]',
+    );
+    expect(emptyMessage?.textContent).toBe(
+      'No /autofix-pr watch yet. Run /autofix-pr <PR> in a session to start one.',
+    );
+    const codeEls = Array.from(emptyMessage?.querySelectorAll('code') ?? []);
+    expect(codeEls.map((el) => el.textContent)).toEqual([
+      '/autofix-pr',
+      '/autofix-pr <PR>',
+    ]);
+    for (const codeEl of codeEls) {
+      expect(codeEl.getAttribute('dir')).toBe('ltr');
+    }
+  });
 });
