@@ -755,3 +755,24 @@ it('requires the exact completed turn before another read, then validates thread
   await terminal(receipt.turnId, 'cancelled');
   expect(second.result(workspaceId, receipt)).toBeUndefined();
 });
+it('accepts a cold bound session when the completed turn proof is verified', async () => {
+  const { rt, deps, sessionId, writeRec } = await setup();
+  const bound = randomUUID();
+  await writeRec(bound);
+  const ledger = runWithWorkspaceRuntimeStorage(rt, () =>
+    createWorkspaceRuntimeSessionService(rt).getPromptLedgerPath(bound),
+  );
+  await writeFile(
+    ledger,
+    `${JSON.stringify({ v: 1, promptId: 'p1', turnId: 't1', terminal: 'completed', at: 1 })}\n`,
+  );
+  const view = await sources.inspectPrSources(
+    deps,
+    rt,
+    { url: gh(7), number: 7 },
+    sessionId,
+    bound,
+    { turnId: 't1', promptId: 'p1' },
+  );
+  expect(view?.status(bound)).toBe('cold');
+});
