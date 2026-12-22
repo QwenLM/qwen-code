@@ -277,6 +277,24 @@ describe('daemon log redaction escape boundaries', () => {
     expect(nestedWriterMultiAuth).not.toContain('nwSecret1');
     expect(nestedWriterMultiAuth).not.toContain('nwSecret2');
     expect(nestedWriterMultiAuth).toContain('status=200');
+    const oppositeQuoteAuth = redactDaemonLogText(
+      [
+        String.raw`note="authorization: Bearer x data='oppDoubleSecret'" status=200`,
+        String.raw`note='authorization: Bearer x data="oppSingleSecret"' status=200`,
+      ].join('\n'),
+    );
+    expect(oppositeQuoteAuth).not.toContain('oppDoubleSecret');
+    expect(oppositeQuoteAuth).not.toContain('oppSingleSecret');
+    expect(oppositeQuoteAuth).toContain('status=200');
+    const gluedNestedAuth = redactDaemonLogText(
+      [
+        String.raw`note="authorization: x"gluedNestedSecret"" status=200`,
+        String.raw`note="authorization: Bearer \"esc\" and "gluedNestedSecret2"" status=200`,
+      ].join('\n'),
+    );
+    expect(gluedNestedAuth).not.toContain('gluedNestedSecret');
+    expect(gluedNestedAuth).not.toContain('gluedNestedSecret2');
+    expect(gluedNestedAuth).toContain('status=200');
     const manyEscapedAuth =
       'authorization: Bearer ' + String.raw`\"perfAuthSecret\" `.repeat(20000);
     const perfStart = performance.now();
@@ -352,6 +370,10 @@ describe('daemon log redaction escape boundaries', () => {
         note: 'host="orders.example"',
         status: 503,
       });
+      logger.warn('oppquote', {
+        note: "authorization: Bearer x data='writerOppSecret'",
+        status: 200,
+      });
       await logger.flush();
       const logPath = logger.getLogPath();
       await logger.close();
@@ -361,6 +383,7 @@ describe('daemon log redaction escape boundaries', () => {
         'newWriterCookieSecret',
         'newWriterAuthSecret',
         'writerCookieWithNoteSecret',
+        'writerOppSecret',
         'sid=fixture',
       ]) {
         expect(writerOut).not.toContain(secret);

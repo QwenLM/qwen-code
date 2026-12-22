@@ -883,10 +883,22 @@ function redactAuthorizationQuotedValues(line: string): string {
       continue;
     }
     if (ch === '"' || ch === "'") {
-      if (pendingClose !== null) {
-        if (ch === pendingClose) pendingClose = null;
+      if (pendingClose !== null && ch === pendingClose) {
+        pendingClose = null;
         chunks.push(ch);
         i += 1;
+        // A quote glued right after the enclosing field's closing quote (no
+        // delimiter) is ambiguous: under a nested-quote parse the glued chunk
+        // is quoted data. Fail closed whenever that chunk carries quotes.
+        if (i < line.length && !/[\s,;}\])]/.test(line[i]!)) {
+          let j = i;
+          while (j < line.length && !/\s/.test(line[j]!)) j += 1;
+          if (/["'\\]/.test(line.slice(i, j))) {
+            chunks.push('[REDACTED]');
+            i = j;
+            changed = true;
+          }
+        }
         continue;
       }
       let j = i + 1;
