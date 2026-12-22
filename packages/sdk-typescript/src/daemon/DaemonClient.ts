@@ -8347,7 +8347,9 @@ export class DaemonClient {
 
   async deleteSessionsData(
     sessionIds: string[],
-    clientIdOrOptions?: string | { requireIdle?: boolean },
+    clientIdOrOptions?:
+      | string
+      | { requireIdle?: boolean; includeChildren?: boolean },
     clientId?: string,
   ): Promise<{
     removed: string[];
@@ -8368,6 +8370,9 @@ export class DaemonClient {
           sessionIds,
           ...(options?.requireIdle !== undefined
             ? { requireIdle: options.requireIdle }
+            : {}),
+          ...(options?.includeChildren !== undefined
+            ? { includeChildren: options.includeChildren }
             : {}),
         }),
       },
@@ -10790,7 +10795,9 @@ export class WorkspaceDaemonClient extends WorkspaceSessionHistory {
 
   deleteSessionsData(
     sessionIds: string[],
-    clientIdOrOptions?: string | { requireIdle?: boolean },
+    clientIdOrOptions?:
+      | string
+      | { requireIdle?: boolean; includeChildren?: boolean },
     clientId?: string,
   ): Promise<{
     removed: string[];
@@ -10806,6 +10813,9 @@ export class WorkspaceDaemonClient extends WorkspaceSessionHistory {
         sessionIds,
         ...(options?.requireIdle !== undefined
           ? { requireIdle: options.requireIdle }
+          : {}),
+        ...(options?.includeChildren !== undefined
+          ? { includeChildren: options.includeChildren }
           : {}),
       },
       typeof clientIdOrOptions === 'string' ? clientIdOrOptions : clientId,

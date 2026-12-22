@@ -1,0 +1,335 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
+import {
+  SessionArchivingError,
+  SessionBusyError,
+  SessionNotFoundError,
+} from '../acp-session-bridge.js';
+import {
+  deleteDaemonSessions,
+  SessionArchiveCoordinator,
+} from './session-archive.js';
+
+function sessionPath(
+  workspaceDir: string,
+  sessionId: string,
+  state: 'active' | 'archived' = 'active',
+): string {
+  const service = new SessionService(workspaceDir);
+  return path.join(
+    service.getChatsDirForArchiveState(state),
+    `${sessionId}.jsonl`,
+  );
+}
+
+function writeSessionFile(
+  workspaceDir: string,
+  sessionId: string,
+  options: {
+    state?: 'active' | 'archived';
+    parentSessionId?: string;
+    prompt?: string;
+  } = {},
+): string {
+  const { state = 'active', parentSessionId, prompt = 'hello' } = options;
+  const filePath = sessionPath(workspaceDir, sessionId, state);
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  const lines: string[] = [];
+  if (parentSessionId) {
+    lines.push(
+      JSON.stringify({
+        uuid: `sys-${sessionId}`,
+        parentUuid: null,
+        sessionId,
+        timestamp: '2026-12-22T00:00:00.000Z',
+        type: 'system',
+        subtype: 'parent_session',
+        cwd: workspaceDir,
+        version: '0.31.0',
+        systemPayload: { parentSessionId },
+      }),
+    );
+  }
+  lines.push(
+    JSON.stringify({
+      uuid: `msg-${sessionId}`,
+      parentUuid: parentSessionId ? `sys-${sessionId}` : null,
+      sessionId,
+      timestamp: '2026-12-22T00:00:01.000Z',
+      type: 'user',
+      cwd: workspaceDir,
+      version: '0.31.0',
+      message: { role: 'user', parts: [{ text: prompt }] },
+    }),
+  );
+  fs.writeFileSync(filePath, `${lines.join('\n')}\n`, 'utf8');
+  return filePath;
+}
+
+describe('deleteDaemonSessions includeChildren', () => {
+  let runtimeDir: string;
+  let workspaceDir: string;
+
+  beforeEach(() => {
+    runtimeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-del-child-rt-'));
+    workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-del-child-ws-'));
+    Storage.setRuntimeBaseDir(runtimeDir);
+  });
+
+  afterEach(() => {
+    Storage.setRuntimeBaseDir(null);
+    fs.rmSync(runtimeDir, { recursive: true, force: true });
+    fs.rmSync(workspaceDir, { recursive: true, force: true });
+    vi.restoreAllMocks();
+  });
+
+  it('defaults includeChildren to false and preserves child sessions', async () => {
+    const parentId = '550e8400-e29b-41d4-a716-446655440001';
+    const childId = '550e8400-e29b-41d4-a716-446655440002';
+    writeSessionFile(workspaceDir, parentId);
+    writeSessionFile(workspaceDir, childId, { parentSessionId: parentId });
+
+    const closeSession = vi.fn().mockResolvedValue(undefined);
+    const deleteSessionAttachments = vi.fn().mockResolvedValue(undefined);
+
+    const result = await deleteDaemonSessions({
+      sessionIds: [parentId],
+      service: new SessionService(workspaceDir),
+      bridge: { closeSession, deleteSessionAttachments },
+      coordinator: new SessionArchiveCoordinator(),
+    });
+
+    expect(result).toEqual({
+      removed: [parentId],
+      notFound: [],
+      errors: [],
+    });
+    expect(fs.existsSync(sessionPath(workspaceDir, parentId))).toBe(false);
+    expect(fs.existsSync(sessionPath(workspaceDir, childId))).toBe(true);
+    expect(closeSession).toHaveBeenCalledTimes(1);
+    expect(closeSession).toHaveBeenCalledWith(parentId, undefined, {
+      forDeletion: true,
+    });
+  });
+
+  it('deletes active, archived, multi-level, and live-only descendants when includeChildren is true', async () => {
+    const parentId = '550e8400-e29b-41d4-a716-446655440010';
+    const activeChildId = '550e8400-e29b-41d4-a716-446655440011';
+    const archivedChildId = '550e8400-e29b-41d4-a716-446655440012';
+    const grandchildId = '550e8400-e29b-41d4-a716-446655440013';
+    const liveOnlyChildId = '550e8400-e29b-41d4-a716-446655440014';
+    const unrelatedId = '550e8400-e29b-41d4-a716-446655440015';
+
+    writeSessionFile(workspaceDir, parentId);
+    writeSessionFile(workspaceDir, activeChildId, {
+      parentSessionId: parentId,
+    });
+    writeSessionFile(workspaceDir, archivedChildId, {
+      state: 'archived',
+      parentSessionId: parentId,
+    });
+    writeSessionFile(workspaceDir, grandchildId, {
+      parentSessionId: activeChildId,
+    });
+    writeSessionFile(workspaceDir, unrelatedId);
+
+    const closeSession = vi.fn().mockImplementation(async (id: string) => {
+      if (id !== liveOnlyChildId) throw new SessionNotFoundError(id);
+    });
+    const deleteSessionAttachments = vi.fn().mockResolvedValue(undefined);
+    const listWorkspaceSessions = vi.fn().mockReturnValue([
+      {
+        sessionId: liveOnlyChildId,
+        parentSessionId: parentId,
+        workspaceCwd: workspaceDir,
+      },
+    ]);
+
+    const result = await deleteDaemonSessions({
+      sessionIds: [parentId],
+      service: new SessionService(workspaceDir),
+      bridge: {
+        closeSession,
+        deleteSessionAttachments,
+        listWorkspaceSessions,
+      },
+      coordinator: new SessionArchiveCoordinator(),
+      includeChildren: true,
+    });
+
+    expect(new Set(result.removed)).toEqual(
+      new Set([parentId, activeChildId, archivedChildId, grandchildId]),
+    );
+    expect(result.notFound).toEqual([liveOnlyChildId]);
+    expect(result.errors).toEqual([]);
+    expect(fs.existsSync(sessionPath(workspaceDir, parentId))).toBe(false);
+    expect(fs.existsSync(sessionPath(workspaceDir, activeChildId))).toBe(false);
+    expect(
+      fs.existsSync(sessionPath(workspaceDir, archivedChildId, 'archived')),
+    ).toBe(false);
+    expect(fs.existsSync(sessionPath(workspaceDir, grandchildId))).toBe(false);
+    expect(fs.existsSync(sessionPath(workspaceDir, unrelatedId))).toBe(true);
+  });
+
+  it('always enforces requireIdle on auto-expanded descendants even when the seed request does not', async () => {
+    const parentId = '550e8400-e29b-41d4-a716-446655440020';
+    const busyChildId = '550e8400-e29b-41d4-a716-446655440021';
+    const idleChildId = '550e8400-e29b-41d4-a716-446655440022';
+
+    writeSessionFile(workspaceDir, parentId);
+    writeSessionFile(workspaceDir, busyChildId, { parentSessionId: parentId });
+    writeSessionFile(workspaceDir, idleChildId, { parentSessionId: parentId });
+
+    const closeSession = vi
+      .fn()
+      .mockImplementation(
+        async (
+          id: string,
+          _ctx: unknown,
+          opts?: { forDeletion?: boolean; requireIdle?: boolean },
+        ) => {
+          if (id === busyChildId && opts?.requireIdle) {
+            throw new SessionBusyError(id);
+          }
+        },
+      );
+    const deleteSessionAttachments = vi.fn().mockResolvedValue(undefined);
+
+    const result = await deleteDaemonSessions({
+      sessionIds: [parentId],
+      service: new SessionService(workspaceDir),
+      bridge: { closeSession, deleteSessionAttachments },
+      coordinator: new SessionArchiveCoordinator(),
+      requireIdle: false,
+      includeChildren: true,
+    });
+
+    expect(new Set(result.removed)).toEqual(new Set([parentId, idleChildId]));
+    expect(result.errors).toEqual([
+      { sessionId: busyChildId, error: expect.stringContaining(busyChildId) },
+    ]);
+    expect(closeSession).toHaveBeenCalledWith(parentId, undefined, {
+      forDeletion: true,
+    });
+    expect(closeSession).toHaveBeenCalledWith(busyChildId, undefined, {
+      forDeletion: true,
+      requireIdle: true,
+    });
+    expect(closeSession).toHaveBeenCalledWith(idleChildId, undefined, {
+      forDeletion: true,
+      requireIdle: true,
+    });
+    expect(fs.existsSync(sessionPath(workspaceDir, parentId))).toBe(false);
+    expect(fs.existsSync(sessionPath(workspaceDir, idleChildId))).toBe(false);
+    expect(fs.existsSync(sessionPath(workspaceDir, busyChildId))).toBe(true);
+  });
+
+  it('skips protected Live Voice descendants into errors without aborting parent or sibling deletion', async () => {
+    const parentId = '550e8400-e29b-41d4-a716-446655440030';
+    const liveChildId = '550e8400-e29b-41d4-a716-446655440031';
+    const idleChildId = '550e8400-e29b-41d4-a716-446655440032';
+
+    writeSessionFile(workspaceDir, parentId);
+    writeSessionFile(workspaceDir, liveChildId, { parentSessionId: parentId });
+    writeSessionFile(workspaceDir, idleChildId, { parentSessionId: parentId });
+
+    const closeSession = vi.fn().mockResolvedValue(undefined);
+    const deleteSessionAttachments = vi.fn().mockResolvedValue(undefined);
+
+    const result = await deleteDaemonSessions({
+      sessionIds: [parentId],
+      service: new SessionService(workspaceDir),
+      bridge: { closeSession, deleteSessionAttachments },
+      coordinator: new SessionArchiveCoordinator(),
+      includeChildren: true,
+      isProtectedLiveSession: (id) => id === liveChildId,
+    });
+
+    expect(new Set(result.removed)).toEqual(new Set([parentId, idleChildId]));
+    expect(result.errors).toEqual([
+      {
+        sessionId: liveChildId,
+        error: expect.stringContaining('Live Voice'),
+      },
+    ]);
+    expect(closeSession).not.toHaveBeenCalledWith(
+      liveChildId,
+      expect.anything(),
+      expect.anything(),
+    );
+    expect(fs.existsSync(sessionPath(workspaceDir, liveChildId))).toBe(true);
+  });
+
+  it('skips archive-transitioning auto-descendants per session while still rejecting transitioning seeds', async () => {
+    const parentId = '550e8400-e29b-41d4-a716-446655440040';
+    const lockedChildId = '550e8400-e29b-41d4-a716-446655440041';
+    const freeChildId = '550e8400-e29b-41d4-a716-446655440042';
+
+    writeSessionFile(workspaceDir, parentId);
+    writeSessionFile(workspaceDir, lockedChildId, {
+      parentSessionId: parentId,
+    });
+    writeSessionFile(workspaceDir, freeChildId, { parentSessionId: parentId });
+
+    const coordinator = new SessionArchiveCoordinator();
+    let releaseChildLock!: () => void;
+    const childLockHeld = new Promise<void>((resolve) => {
+      releaseChildLock = resolve;
+    });
+    const lockEntered = new Promise<void>((resolve) => {
+      void coordinator.runExclusiveMany([lockedChildId], async () => {
+        resolve();
+        await childLockHeld;
+      });
+    });
+    await lockEntered;
+
+    try {
+      await expect(
+        deleteDaemonSessions({
+          sessionIds: [lockedChildId],
+          service: new SessionService(workspaceDir),
+          bridge: {
+            closeSession: vi.fn().mockResolvedValue(undefined),
+            deleteSessionAttachments: vi.fn().mockResolvedValue(undefined),
+          },
+          coordinator,
+        }),
+      ).rejects.toBeInstanceOf(SessionArchivingError);
+
+      const result = await deleteDaemonSessions({
+        sessionIds: [parentId],
+        service: new SessionService(workspaceDir),
+        bridge: {
+          closeSession: vi.fn().mockResolvedValue(undefined),
+          deleteSessionAttachments: vi.fn().mockResolvedValue(undefined),
+        },
+        coordinator,
+        includeChildren: true,
+      });
+
+      expect(new Set(result.removed)).toEqual(new Set([parentId, freeChildId]));
+      expect(result.errors).toEqual([
+        {
+          sessionId: lockedChildId,
+          error: expect.stringContaining(lockedChildId),
+        },
+      ]);
+      expect(fs.existsSync(sessionPath(workspaceDir, lockedChildId))).toBe(
+        true,
+      );
+    } finally {
+      releaseChildLock();
+    }
+  });
+});

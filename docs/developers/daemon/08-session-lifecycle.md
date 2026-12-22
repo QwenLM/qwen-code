@@ -342,7 +342,12 @@ unsupported work remains active and is returned in the batch `errors` array;
 a persisted session whose live child has already been reaped can still be
 archived. When `session_delete_idle_guard` is advertised, delete accepts the
 same `requireIdle: true` guard and leaves active, unknown, or unsupported
-sessions untouched in `errors`. Two whole-request refusals can fail a batch
+sessions untouched in `errors`. When `session_delete_include_children` is
+advertised, delete accepts an optional `includeChildren: true` flag (default
+`false`) that expands same-workspace active, archived, and live descendant
+sessions; auto-expanded descendants always enforce `requireIdle: true` and skip
+active Live Voice or transitioning descendants into `errors` instead of aborting
+the parent delete. Two whole-request refusals can fail a batch
 before per-session deletion begins: an active Live Voice session fails with
 `409 live_session_active` on all three routes (exclude before batching), and a
 batch whose ids are already in an archive transition at admission fails without

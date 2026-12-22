@@ -2639,6 +2639,18 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
     `حذف "${v?.['name'] ?? ''}"؟ لا يمكن التراجع عن هذا الإجراء.`,
   'sidebar.deleteConfirmWorktreeHint':
     'تُحذف مساحات العمل المُدارة النظيفة تلقائيًا، بينما تبقى مساحات العمل التي بها تغييرات غير مُثبتة على القرص.',
+  'sidebar.deleteConfirmIncludeChildren': (v) =>
+    `حذف ${arPlural(v?.['count'], '0 جلسات فرعية', 'جلسة فرعية واحدة', 'جلستين فرعيتين', `${v?.['count']} جلسات فرعية`, `${v?.['count']} جلسة فرعية`, `${v?.['count']} جلسة فرعية`)} أيضًا`,
+  'sidebar.bulkDeleteConfirmIncludeChildren': (v) =>
+    `حذف ${arPlural(v?.['count'], '0 جلسات فرعية غير محددة', 'جلسة فرعية واحدة غير محددة', 'جلستين فرعيتين غير محددتين', `${v?.['count']} جلسات فرعية غير محددة`, `${v?.['count']} جلسة فرعية غير محددة`, `${v?.['count']} جلسة فرعية غير محددة`)} أيضًا`,
+  'sidebar.deleteConfirmActiveChildrenWarning': (v) =>
+    `لا تزال ${arPlural(v?.['count'], '0 جلسات فرعية', 'جلسة فرعية واحدة', 'جلستان فرعيتان', `${v?.['count']} جلسات فرعية`, `${v?.['count']} جلسة فرعية`, `${v?.['count']} جلسة فرعية`)} نشطة. حذف هذه الجلسة يتركها مستمرة، لكن لن يمكن إعادة نتائجها.`,
+  'sidebar.deleteConfirmProtectedChildrenSkipped': (v) =>
+    `سيتم تخطي ${arPlural(v?.['count'], '0 جلسات فرعية نشطة أو محمية', 'جلسة فرعية واحدة نشطة أو محمية', 'جلستين فرعيتين نشطتين أو محميتين', `${v?.['count']} جلسات فرعية نشطة أو محمية`, `${v?.['count']} جلسة فرعية نشطة أو محمية`, `${v?.['count']} جلسة فرعية نشطة أو محمية`)}.`,
+  'sidebar.deleteConfirmIncludesCurrentChildHint':
+    'يشمل الجلسة الفرعية المفتوحة حاليًا، وسيتم إغلاقها بعد الحذف.',
+  'sidebar.deleteChildrenSkippedNotice': (v) =>
+    `تم حذف الجلسة الأصلية وتخطي ${arPlural(v?.['count'], '0 جلسات فرعية نشطة أو محمية', 'جلسة فرعية واحدة نشطة أو محمية', 'جلستين فرعيتين نشطتين أو محميتين', `${v?.['count']} جلسات فرعية نشطة أو محمية`, `${v?.['count']} جلسة فرعية نشطة أو محمية`, `${v?.['count']} جلسة فرعية نشطة أو محمية`)}.`,
   'sidebar.clients': (v) =>
     arPlural(
       v?.['count'],

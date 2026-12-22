@@ -1584,6 +1584,15 @@ export class AcpDispatcher {
     return value;
   }
 
+  private parseIncludeChildren(params: Record<string, unknown>): boolean {
+    const value = params['includeChildren'];
+    if (value === undefined) return false;
+    if (typeof value !== 'boolean') {
+      throw new AcpParamError('`includeChildren` must be a boolean');
+    }
+    return value;
+  }
+
   private parseIncludeModels(params: Record<string, unknown>): boolean {
     const value = params['includeModels'];
     if (value === undefined) return true;
@@ -5677,6 +5686,7 @@ export class AcpDispatcher {
         case `${QWEN_METHOD_NS}sessions/delete`: {
           const ids = this.parseSessionIds(params);
           const requireIdle = this.parseRequireIdle(params);
+          const includeChildren = this.parseIncludeChildren(params);
           if (this.rejectActiveLiveSessionMutation(conn, id, ids)) return;
           const svc = new SessionService(this.boundWorkspace, {
             onWarning: logSessionArchiveWarning,
@@ -5691,6 +5701,11 @@ export class AcpDispatcher {
                 bridge: this.bridge,
                 coordinator: this.archiveCoordinator,
                 requireIdle,
+                includeChildren,
+                isProtectedLiveSession: (sessionId) =>
+                  Boolean(
+                    this.liveSessionIsolation?.isSessionActive?.(sessionId),
+                  ),
                 assertCanMutate: assertGenerationOpen,
                 runtimeWorkspaceCwd: this.boundWorkspace,
                 isClaimWorkspaceActive: this.isClaimWorkspaceActive,

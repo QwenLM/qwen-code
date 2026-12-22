@@ -111,6 +111,7 @@ export const DAEMON_CHAT_CAPABILITY_MAP: Record<
   session_archive: ['sessionOps'],
   session_archive_idle_guard: [],
   session_delete_idle_guard: [],
+  session_delete_include_children: [],
   session_storage_conflict_repair: [],
   session_metadata: ['sessionOps'],
   session_organization: ['sessionOps'],

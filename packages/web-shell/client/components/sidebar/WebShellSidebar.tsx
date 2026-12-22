@@ -129,7 +129,13 @@ import {
   hasAnyLiveManagedWorktree,
   hasLiveManagedWorktree,
 } from './session-delete-worktree-hint';
-import { DeleteHint } from './DeleteHint';
+import { DeleteSessionChildrenSection } from './DeleteSessionChildrenSection';
+import {
+  appendLegacyBulkDeleteChildren,
+  executeSidebarBulkDeleteBatches,
+  executeSidebarSingleDelete,
+  useSidebarDeleteChildren,
+} from './session-delete-descendants';
 import { worktreesFeature, worktreesMenu } from './workspace-worktrees';
 import { MAX_SPLIT_PANES } from '../../utils/splitUrl';
 import { McpAppGeneratedUiOwnerContext } from '../../mcpAppHostContext';
@@ -3641,6 +3647,11 @@ export function WebShellSidebar({
   const hasDeleteIdleGuard = Boolean(
     connection.capabilities?.features?.includes('session_delete_idle_guard'),
   );
+  const hasDeleteIncludeChildren = Boolean(
+    connection.capabilities?.features?.includes(
+      'session_delete_include_children',
+    ),
+  );
   const canBulkDeleteSession = useCallback(
     (session: DaemonSessionSummary) =>
       hasDeleteIdleGuard &&
@@ -3740,6 +3751,22 @@ export function WebShellSidebar({
     secondaryArchivedSessions,
     showLocalArchived,
   ]);
+  const deleteChildren = useSidebarDeleteChildren({
+    deleteCandidate,
+    bulkDeleteSessions: bulkDeleteCandidate?.sessions,
+    primarySessions: sessions,
+    archivedSessions: allArchivedSessions,
+    secondaryQueries: secondaryActiveQueries,
+    secondarySnapshots: secondaryActiveSnapshots,
+    extraPages: pinCatalogPages,
+    primaryWorkspaceCwd,
+    client: workspace.client,
+    resolveSessionWorkspaceScope,
+    isCurrentSession,
+    canDeleteDescendant: canDeleteSession,
+    canDeleteBulkDescendant: canBulkDeleteSession,
+    probeEnabled: hasDeleteIncludeChildren,
+  });
   const effectiveArchivedLoading = Boolean(
     showLocalArchived &&
       ((archivedIncludePrimaryWorkspaceSessions && archivedLoading) ||
@@ -5169,66 +5196,75 @@ export function WebShellSidebar({
       return;
     }
     // Captured before the request: the daemon's terminal `session_closed`
-    // frame clears `connection.sessionId` before the delete resolves, so this
-    // is the last point where the attachment is still readable (#12619).
+    // frame clears `connection.sessionId` before the delete resolves (#12619).
     const attachedSessionId = isCurrentSession(deleteCandidate)
       ? sessionId
       : undefined;
+    const currentSessionId = connection.sessionId;
+    const currentWorkspaceCwd = connection.workspaceCwd;
     const scope = resolveSessionWorkspaceScope(deleteCandidate);
-    const isArchived = Boolean(deleteCandidate.isArchived);
-    const removeSession =
-      scope.kind === 'locked' || scope.kind === 'restricted'
-        ? async (id: string) => {
-            const invalidateDeleted = generatedUiOwner?.captureSessionDeletion(
-              scope.cwd,
-            );
-            const result = await workspace.client
-              .workspaceByCwd(scope.cwd)
-              .deleteSessionsData([id]);
-            invalidateDeleted?.([...result.removed, ...result.notFound]);
-            const itemError = result.errors.find(
-              (entry) => entry.sessionId === id,
-            );
-            if (itemError) throw new Error(itemError.error);
-          }
-        : scope.kind === 'primary'
-          ? isArchived
-            ? deleteArchivedSession
-            : deleteSession
-          : undefined;
+    const includeChildren = deleteChildren.single.includeChildren;
+    const impact = deleteChildren.single.impact;
     setDeleteCandidate(null);
     closeActionSheet(sessionIdentity);
-    if (!removeSession) return;
+    if (
+      scope.kind !== 'primary' &&
+      scope.kind !== 'locked' &&
+      scope.kind !== 'restricted'
+    ) {
+      return;
+    }
     if (busySessionIdsRef.current.has(sessionIdentity)) return;
-    setSessionBusy(sessionId, true, deleteCandidate.workspaceCwd);
-    removeSession(sessionId)
-      .then(() => {
-        if (isArchived) removeArchivedExtraSession(sessionIdentity);
-        onSessionsDeleted?.([sessionId], { attachedSessionId });
-        bumpWorkspaceReload();
-      })
-      .catch((err: unknown) => onError(err, t('sidebar.deleteFailed')))
-      .finally(() => {
-        const workspaceCwd =
-          deleteCandidate.workspaceCwd ?? primaryWorkspaceCwd;
-        if (scope.kind !== 'primary' && workspaceCwd) {
-          sessionCatalogController.refreshWorkspace(workspaceCwd);
-        }
-        setSessionBusy(sessionId, false, deleteCandidate.workspaceCwd);
-      });
+    executeSidebarSingleDelete({
+      candidate: deleteCandidate,
+      sessionIdentity,
+      scope,
+      primaryWorkspaceCwd,
+      client: workspace.client,
+      deleteSession,
+      deleteArchivedSession,
+      includeChildren,
+      hasDeleteIncludeChildren,
+      hasDeleteIdleGuard,
+      deletableDescendants: impact.deletable,
+      hasArchivedInDeletable: impact.hasArchivedInDeletable,
+      batchSize: SESSION_ARCHIVE_BATCH_SIZE,
+      attachedSessionId,
+      currentSessionId,
+      currentWorkspaceCwd,
+      generatedUiOwner,
+      removeArchivedExtraSession,
+      getIdentityForSession,
+      onSessionsDeleted,
+      bumpWorkspaceReload,
+      refreshWorkspace: sessionCatalogController.refreshWorkspace,
+      reloadArchived,
+      onError,
+      deleteFailedLabel: t('sidebar.deleteFailed'),
+      childrenSkippedNotice: (count) =>
+        t('sidebar.deleteChildrenSkippedNotice', { count }),
+      setSessionBusy,
+    });
   }, [
     bumpWorkspaceReload,
     canDeleteSession,
     closeActionSheet,
+    connection.sessionId,
+    connection.workspaceCwd,
     deleteArchivedSession,
     deleteCandidate,
+    deleteChildren.single.impact,
+    deleteChildren.single.includeChildren,
     deleteSession,
     generatedUiOwner,
     getIdentityForSession,
+    hasDeleteIdleGuard,
+    hasDeleteIncludeChildren,
     isCurrentSession,
     onError,
     onSessionsDeleted,
     primaryWorkspaceCwd,
+    reloadArchived,
     removeArchivedExtraSession,
     resolveSessionWorkspaceScope,
     sessionCatalogController,
@@ -5930,6 +5966,18 @@ export function WebShellSidebar({
       }
     }
 
+    const includeChildren = deleteChildren.bulk.includeChildren;
+    if (includeChildren && !hasDeleteIncludeChildren) {
+      appendLegacyBulkDeleteChildren({
+        groups,
+        selectedSessions: candidate.sessions,
+        deletableDescendants: deleteChildren.bulk.impact.deletable,
+        getIdentityForSession,
+        canBulkDeleteSession,
+        resolveSessionWorkspaceScope,
+      });
+    }
+
     if (confirmTimeDropped > 0) {
       onError(
         new Error(
@@ -5939,82 +5987,28 @@ export function WebShellSidebar({
       );
     }
 
-    const succeededIdentities = new Set<string>();
-    for (const { scope, entries } of groups.values()) {
-      if (generation !== selectionGeneration.current) break;
-      const client =
-        scope.kind === 'primary'
-          ? workspace.client
-          : workspace.client.workspaceByCwd(scope.cwd);
-      for (
-        let offset = 0;
-        offset < entries.length;
-        offset += SESSION_ARCHIVE_BATCH_SIZE
-      ) {
-        if (generation !== selectionGeneration.current) break;
-        const batch = entries.slice(
-          offset,
-          offset + SESSION_ARCHIVE_BATCH_SIZE,
-        );
-        const batchIds = batch.map((entry) => entry.session.sessionId);
-        // Capture before issuing the delete because the daemon's terminal
-        // `session_closed` frame clears `connection.sessionId` before the HTTP
-        // response arrives (#12619).
-        const attachedSessionId = batch.find((entry) =>
-          isCurrentSession(entry.session),
-        )?.session.sessionId;
-        for (const entry of batch) {
-          setSessionBusy(
-            entry.session.sessionId,
-            true,
-            entry.session.workspaceCwd,
-          );
-        }
-        try {
-          const invalidateDeleted = generatedUiOwner?.captureSessionDeletion(
-            scope.cwd,
-          );
-          const result = await client.deleteSessionsData(batchIds, {
-            requireIdle: true,
-          });
-          invalidateDeleted?.([...result.removed, ...result.notFound]);
-          if (result.errors.length > 0) {
-            onError(
-              new Error(result.errors[0]!.error),
-              t('sidebar.deleteFailed'),
-            );
-          }
-          const completedIds = new Set([...result.removed, ...result.notFound]);
-          const deletedIds: string[] = [];
-          for (const entry of batch) {
-            const id = entry.session.sessionId;
-            if (!completedIds.has(id)) continue;
-            deletedIds.push(id);
-            succeededIdentities.add(entry.identity);
-          }
-          if (deletedIds.length > 0) {
-            onSessionsDeleted?.(deletedIds, {
-              attachedSessionId:
-                attachedSessionId && deletedIds.includes(attachedSessionId)
-                  ? attachedSessionId
-                  : undefined,
-            });
-          }
-        } catch (err) {
-          onError(err, t('sidebar.deleteFailed'));
-        } finally {
-          bumpWorkspaceReload();
-          sessionCatalogController.refreshWorkspace(scope.cwd);
-          for (const entry of batch) {
-            setSessionBusy(
-              entry.session.sessionId,
-              false,
-              entry.session.workspaceCwd,
-            );
-          }
-        }
-      }
-    }
+    const succeededIdentities = await executeSidebarBulkDeleteBatches({
+      groups: groups.values(),
+      rootClient: workspace.client,
+      includeChildren,
+      hasDeleteIncludeChildren,
+      batchSize: SESSION_ARCHIVE_BATCH_SIZE,
+      isStale: () => generation !== selectionGeneration.current,
+      isCurrentSession,
+      getCurrentAttachment: () => ({
+        sessionId: connection.sessionId,
+        workspaceCwd: connection.workspaceCwd,
+      }),
+      generatedUiOwner,
+      onSessionsDeleted,
+      bumpWorkspaceReload,
+      refreshWorkspace: sessionCatalogController.refreshWorkspace,
+      onError,
+      deleteFailedLabel: t('sidebar.deleteFailed'),
+      childrenSkippedNotice: (count) =>
+        t('sidebar.deleteChildrenSkippedNotice', { count }),
+      setSessionBusy,
+    });
 
     setBulkWorking(false);
     if (generation !== selectionGeneration.current) return;
@@ -6031,8 +6025,13 @@ export function WebShellSidebar({
     bulkWorking,
     bumpWorkspaceReload,
     canBulkDeleteSession,
+    connection.sessionId,
+    connection.workspaceCwd,
+    deleteChildren.bulk.impact.deletable,
+    deleteChildren.bulk.includeChildren,
     exitSelection,
     generatedUiOwner,
+    hasDeleteIncludeChildren,
     getIdentityForSession,
     isCurrentSession,
     onError,
@@ -7504,6 +7503,7 @@ export function WebShellSidebar({
             identity={sessionIdentity}
             checked={checked}
             disabled={disabled}
+            tree={tree}
             onRefresh={refreshSelectedSession}
             onToggle={() =>
               setSelectedSessions((previous) => {
@@ -9853,9 +9853,16 @@ export function WebShellSidebar({
                   name: deleteCandidateLabel,
                 })}
               </p>
-              {hasLiveManagedWorktree(deleteCandidate) && (
-                <DeleteHint label={t('sidebar.deleteConfirmWorktreeHint')} />
-              )}
+              <DeleteSessionChildrenSection
+                mode="single"
+                impact={deleteChildren.single.impact}
+                includeChildren={deleteChildren.single.includeChildren}
+                onIncludeChildrenChange={
+                  deleteChildren.single.setIncludeChildren
+                }
+                rootHasWorktree={hasLiveManagedWorktree(deleteCandidate)}
+                rootIncludesCurrent={isCurrentSession(deleteCandidate)}
+              />
               <div className={styles.confirmActions}>
                 <button
                   className={styles.secondaryButton}
@@ -9916,9 +9923,18 @@ export function WebShellSidebar({
                   count: bulkDeleteCandidate.sessions.length,
                 })}
               </p>
-              {hasAnyLiveManagedWorktree(bulkDeleteCandidate.sessions) && (
-                <DeleteHint label={t('sidebar.deleteConfirmWorktreeHint')} />
-              )}
+              <DeleteSessionChildrenSection
+                mode="bulk"
+                impact={deleteChildren.bulk.impact}
+                includeChildren={deleteChildren.bulk.includeChildren}
+                onIncludeChildrenChange={deleteChildren.bulk.setIncludeChildren}
+                rootHasWorktree={hasAnyLiveManagedWorktree(
+                  bulkDeleteCandidate.sessions,
+                )}
+                rootIncludesCurrent={bulkDeleteCandidate.sessions.some(
+                  (session) => isCurrentSession(session),
+                )}
+              />
               {bulkDeleteCandidate.sessions.some((session) =>
                 isCurrentSession(session),
               ) && (

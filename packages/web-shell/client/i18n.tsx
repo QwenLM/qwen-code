@@ -3263,6 +3263,28 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     : {
         'sidebar.deleteConfirmWorktreeHint':
           'Managed worktrees are removed automatically when clean; worktrees with uncommitted changes stay on disk.',
+        'sidebar.deleteConfirmIncludeChildren': (v) => {
+          const n = Number(v?.count ?? 0);
+          return `Also delete ${n} ${n === 1 ? 'sub-session' : 'sub-sessions'}`;
+        },
+        'sidebar.bulkDeleteConfirmIncludeChildren': (v) => {
+          const n = Number(v?.count ?? 0);
+          return `Also delete ${n} unselected ${n === 1 ? 'sub-session' : 'sub-sessions'}`;
+        },
+        'sidebar.deleteConfirmActiveChildrenWarning': (v) => {
+          const n = Number(v?.count ?? 0);
+          return `${n} ${n === 1 ? 'sub-session is' : 'sub-sessions are'} still active. Deleting this session lets ${n === 1 ? 'it' : 'them'} keep running, but results cannot be delivered back.`;
+        },
+        'sidebar.deleteConfirmProtectedChildrenSkipped': (v) => {
+          const n = Number(v?.count ?? 0);
+          return `${n} active or protected ${n === 1 ? 'sub-session' : 'sub-sessions'} will be skipped.`;
+        },
+        'sidebar.deleteConfirmIncludesCurrentChildHint':
+          'Includes the session currently open in this tab, which will close after deletion.',
+        'sidebar.deleteChildrenSkippedNotice': (v) => {
+          const n = Number(v?.count ?? 0);
+          return `Deleted parent session; skipped ${n} active or protected ${n === 1 ? 'sub-session' : 'sub-sessions'}.`;
+        },
       }),
   'sidebar.clients': (v) => `${v?.count ?? 0} client(s)`,
   'sidebar.running': 'Running',

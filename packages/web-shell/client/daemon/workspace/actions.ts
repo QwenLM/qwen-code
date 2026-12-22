@@ -342,10 +342,15 @@ export function createDaemonWorkspaceActions({
       return result.removed.length > 0 || result.notFound.length > 0;
     },
 
-    async deleteSessions(sessionIds: string[]) {
+    async deleteSessions(
+      sessionIds: string[],
+      options?: { requireIdle?: boolean; includeChildren?: boolean },
+    ) {
       const client = requireClient(getClient, 'Delete sessions failed');
       return withActionTimeout(
-        client.deleteSessionsData(sessionIds),
+        options
+          ? client.deleteSessionsData(sessionIds, options)
+          : client.deleteSessionsData(sessionIds),
         'Delete sessions timed out',
       );
     },
