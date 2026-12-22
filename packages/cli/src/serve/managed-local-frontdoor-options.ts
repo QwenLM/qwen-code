@@ -11,7 +11,12 @@ import {
   DEFAULT_RING_SIZE,
 } from '@qwen-code/acp-bridge/eventBus';
 import { DEFAULT_COMPACTED_REPLAY_MAX_BYTES } from '@qwen-code/acp-bridge/replayWindowLimits';
-import type { ServeArgs, ServeOptions } from './types.js';
+import type {
+  ServeArgs,
+  ServeChannelSelection,
+  ServeOptions,
+} from './types.js';
+import { normalizeServeChannelSelection } from './channel-selection.js';
 import {
   assertServeHostnameSyntax,
   assertServeRateLimitValues,
@@ -71,6 +76,7 @@ export interface ManagedLocalServeOptions
   port: number;
   hostname?: string;
   managedOnly?: boolean;
+  resetLocalStorage?: boolean;
   dataDirectory?: string;
   approvalMode?: ManagedLocalApprovalMode;
   databaseUrl?: string;
@@ -82,6 +88,7 @@ export interface ManagedLocalServeOptions
   tlsKey?: string;
   allowOrigins?: string[];
   workspace?: string | string[];
+  channelSelection?: ServeChannelSelection;
 }
 
 export type ManagedLocalCliArgv = ServeArgs;
@@ -98,6 +105,8 @@ export const SUPPORTED_MANAGED_ONLY_FLAGS: ReadonlySet<string> = new Set([
   '--managed-only',
   '--managed-data-dir',
   '--managed-approval-mode',
+  '--reset-local-storage',
+  '--no-reset-local-storage',
   '--managed-db-url',
   '--managed-db-username',
   '--managed-db-password',
@@ -116,6 +125,7 @@ export const SUPPORTED_MANAGED_ONLY_FLAGS: ReadonlySet<string> = new Set([
   '--no-open-with-auth',
   '--token-qr',
   '--no-token-qr',
+  '--channel',
 ]);
 
 export const SUPPORTED_MANAGED_LOCAL_FLAGS: ReadonlySet<string> = new Set([
@@ -124,6 +134,8 @@ export const SUPPORTED_MANAGED_LOCAL_FLAGS: ReadonlySet<string> = new Set([
   '--no-managed-only',
   '--managed-data-dir',
   '--managed-approval-mode',
+  '--reset-local-storage',
+  '--no-reset-local-storage',
   '--managed-db-url',
   '--managed-db-username',
   '--managed-db-password',
@@ -143,6 +155,7 @@ export const SUPPORTED_MANAGED_LOCAL_FLAGS: ReadonlySet<string> = new Set([
   '--no-open-with-auth',
   '--web',
   '--http-bridge',
+  '--channel',
   '--workspace',
   '--conversations-dir',
   '--openai-logging-dir',
@@ -633,9 +646,7 @@ export function buildManagedLocalServeOptionsFromArgv(
       'Agent Host join options are not supported with --managed.',
     );
   }
-  if (argv.channel !== undefined) {
-    throw new Error(unsupportedFlagMessage('--channel'));
-  }
+  const channelSelection = normalizeServeChannelSelection(argv.channel);
   if (argv['enable-session-shell']) {
     throw new Error(unsupportedFlagMessage('--enable-session-shell'));
   }
@@ -709,6 +720,9 @@ export function buildManagedLocalServeOptionsFromArgv(
       port: argv.port,
       hostname: argv.hostname,
       managedOnly: true,
+      ...(argv['reset-local-storage'] === true
+        ? { resetLocalStorage: true }
+        : {}),
       approvalMode,
       ...(argv['managed-data-dir'] !== undefined
         ? { dataDirectory: argv['managed-data-dir'] }
@@ -732,6 +746,7 @@ export function buildManagedLocalServeOptionsFromArgv(
         ? { allowOrigins: argv['allow-origin'] }
         : {}),
       ...(argv['token-qr'] !== undefined ? { tokenQr: argv['token-qr'] } : {}),
+      ...(channelSelection !== undefined ? { channelSelection } : {}),
     };
     const validated = validateManagedLocalFrontDoorConfig(managedOnlyOptions);
     return {
@@ -783,6 +798,9 @@ export function buildManagedLocalServeOptionsFromArgv(
   const options: ManagedLocalServeOptions = {
     port: argv.port,
     hostname: argv.hostname,
+    ...(argv['reset-local-storage'] === true
+      ? { resetLocalStorage: true }
+      : {}),
     approvalMode,
     ...(argv['managed-data-dir'] !== undefined
       ? { dataDirectory: argv['managed-data-dir'] }
@@ -886,6 +904,7 @@ export function buildManagedLocalServeOptionsFromArgv(
     ...(rateLimitMutation !== undefined ? { rateLimitMutation } : {}),
     ...(rateLimitRead !== undefined ? { rateLimitRead } : {}),
     ...(rateLimitWindowMs !== undefined ? { rateLimitWindowMs } : {}),
+    ...(channelSelection !== undefined ? { channelSelection } : {}),
   };
 
   const validated = validateManagedLocalFrontDoorConfig(options);

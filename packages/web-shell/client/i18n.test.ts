@@ -1683,6 +1683,10 @@ const MODEL_SHORTCUT_KEYS = [
   'model.recent',
   'model.pin',
   'model.unpin',
+  'model.alias',
+  'model.samples',
+  'model.success',
+  'model.ttft',
 ] as const;
 
 describe('model shortcut catalog parity', () => {
@@ -1926,8 +1930,8 @@ describe('PR attention catalog parity', () => {
         }
       }
     }
-    // Non-vacuity floor: all 39 parameterized PR attention & action keys were exercised.
-    expect(interpolatedKeyCount).toBe(39);
+    // Non-vacuity floor: all 38 parameterized PR attention & action keys were exercised.
+    expect(interpolatedKeyCount).toBe(38);
     expect(getTranslator('en')('sessionWatch.needsHuman', { count: 2 })).toBe(
       'Human 2',
     );

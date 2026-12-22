@@ -563,10 +563,10 @@ it('refuses to move a session when an in-flight task binding commits after close
         await Promise.race([publishing, binding]);
         expect(await readCronTasks(sourceCwd)).toEqual([]);
         moving = moveDaemonSession({
-          sessionId,
+          sessionIds: [sessionId],
           source,
           target,
-          bridge,
+          bridge: { ...bridge, listWorkspaceSessions: () => [] },
           assertCanMutate: () => {},
         });
         await Promise.race([closing, moving]);
@@ -647,10 +647,11 @@ it.each(['attachments', 'late attachments', 'worktree', 'managed'] as const)(
       await expect(
         Storage.runWithResolvedRuntimeBaseDir(runtimeBaseDir, () =>
           moveDaemonSession({
-            sessionId,
+            sessionIds: [sessionId],
             source,
             target,
             bridge: {
+              listWorkspaceSessions: () => [],
               closeSession,
               hasSessionAttachments,
               getSessionSummary: () => ({

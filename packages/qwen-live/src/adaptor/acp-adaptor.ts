@@ -941,6 +941,13 @@ export class AcpAdaptor implements BackendAdaptor {
       resolve({ outcome: { outcome: 'cancelled' } });
       return;
     }
+    // A spoken "allow" cannot identify which answer the user wants.
+    const toolCall = params['toolCall'];
+    const meta = isRecord(toolCall) && toolCall['_meta'];
+    if (isRecord(meta) && meta['qwenInteractionKind'] === 'user_question') {
+      resolve({ outcome: { outcome: 'cancelled' } });
+      return;
+    }
     const rawOptions = Array.isArray(params['options'])
       ? params['options']
       : [];

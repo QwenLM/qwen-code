@@ -601,6 +601,8 @@ describe('qwen serve — capabilities envelope', () => {
       'versioned_workspace_extensions',
       'workspace_persisted_transcript',
       'workspace_session_export',
+      'workspace_session_bundle_export_v1',
+      'workspace_session_import_v1',
       'workspace_archived_session_export',
       'workspace_session_live_state',
       'workspace_session_live_state_batch',
