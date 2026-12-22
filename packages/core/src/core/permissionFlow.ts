@@ -147,6 +147,17 @@ export async function evaluatePermissionFlow(
     requiresUserInteraction,
   };
 
+  // A one-shot run has nobody to approve a write. Decide here, where every
+  // agent's calls pass, because subagents can run in a more permissive mode
+  // than the session. Memory agents still get `allow` for their own folders.
+  if (
+    (effectivePermission === 'ask' || effectivePermission === 'default') &&
+    config.permissionsAllowOnly?.includes(toolName)
+  ) {
+    result.finalPermission = 'deny';
+    result.denyMessage = `Tool "${toolName}" was not run: it needs the user's confirmation, which this non-interactive run cannot ask for, so calling it again will be declined the same way. Tell the user what you could not do.`;
+  }
+
   // Add deny message if denied
   if (finalPermission === 'deny') {
     if (defaultPermission === 'deny') {

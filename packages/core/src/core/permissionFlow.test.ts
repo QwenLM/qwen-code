@@ -564,3 +564,41 @@ describe('isAutoEditApproved', () => {
     expect(approved(ApprovalMode.DEFAULT, 'edit')).toBe(false);
   });
 });
+
+describe('tools that run only when allowed outright', () => {
+  const invocation = (permission: string) =>
+    ({
+      getDefaultPermission: async () => permission,
+    }) as unknown as AnyToolInvocation;
+  const run = (mode: ApprovalMode, permission: string, toolName: string) =>
+    evaluatePermissionFlow(
+      mockConfig({
+        getApprovalMode: () => mode,
+        permissionsAllowOnly: [ToolNames.EDIT],
+      }),
+      invocation(permission),
+      toolName,
+      { file_path: '/test/a.ts' },
+    );
+
+  // The session's own mode is not enough: a subagent can run in auto-edit
+  // or yolo under a default-mode session.
+  it.each(Object.values(ApprovalMode))(
+    'refuses a call that would ask in %s',
+    async (mode) => {
+      const flow = await run(mode, 'ask', ToolNames.EDIT);
+      expect(flow.finalPermission).toBe('deny');
+      expect(flow.denyMessage).toContain('was not run');
+    },
+  );
+
+  it('keeps a call the tool itself allows', async () => {
+    const flow = await run(ApprovalMode.DEFAULT, 'allow', ToolNames.EDIT);
+    expect(flow.finalPermission).toBe('allow');
+  });
+
+  it('leaves other tools alone', async () => {
+    const flow = await run(ApprovalMode.DEFAULT, 'ask', ToolNames.WEB_FETCH);
+    expect(flow.finalPermission).toBe('ask');
+  });
+});

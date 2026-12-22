@@ -191,6 +191,7 @@ import {
   getTrustedDerivedApprovalMode,
   TrustGateError,
   type AutoModeSettings,
+  type PermissionRuleSettings,
 } from './approval-mode.js';
 
 // Other modules
@@ -1189,13 +1190,7 @@ export interface ConfigParameters {
    */
   toolSearchThreshold?: number;
   /** Merged permission rules from all sources (settings + CLI args). */
-  permissions?: {
-    allow?: string[];
-    ask?: string[];
-    deny?: string[];
-    /** Settings consumed by the AUTO approval mode classifier. */
-    autoMode?: AutoModeSettings;
-  };
+  permissions?: PermissionRuleSettings;
   /**
    * Optional host policy evaluated with final tool arguments immediately
    * before execution. A configured guard fails closed.
@@ -2859,6 +2854,7 @@ export class Config {
   private readonly permissionsAllow: string[];
   private readonly permissionsAsk: string[];
   private readonly permissionsDeny: string[];
+  readonly permissionsAllowOnly: readonly string[];
   private readonly permissionsAutoMode: AutoModeSettings;
   private readonly toolDiscoveryCommand: string | undefined;
   private readonly toolCallCommand: string | undefined;
@@ -3402,6 +3398,7 @@ export class Config {
     this.permissionsAllow = params.permissions?.allow || [];
     this.permissionsAsk = params.permissions?.ask || [];
     this.permissionsDeny = params.permissions?.deny || [];
+    this.permissionsAllowOnly = params.permissions?.allowOnly || [];
     this.permissionsAutoMode = params.permissions?.autoMode ?? {};
     this.toolInvocationGuard = params.toolInvocationGuard;
     this.localToolsDisabled = params.localToolsDisabled === true;
