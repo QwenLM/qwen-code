@@ -8,14 +8,14 @@ import org.junit.jupiter.api.io.TempDir;
 import java.nio.file.Path;
 import java.util.Map;
 
-import static com.alibaba.qwen.code.managedagent.config.ManagedSchemaCompatibleMigrationTest.COMPATIBLE_V9;
+import static com.alibaba.qwen.code.managedagent.config.ManagedSchemaCompatibleMigrationTest.COMPATIBLE_V10;
 import static com.alibaba.qwen.code.managedagent.config.ManagedSchemaCompatibleMigrationTest.DROPPED_COLUMN_SQL;
-import static com.alibaba.qwen.code.managedagent.config.ManagedSchemaCompatibleMigrationTest.DROPPED_COLUMN_V9;
+import static com.alibaba.qwen.code.managedagent.config.ManagedSchemaCompatibleMigrationTest.DROPPED_COLUMN_V10;
 import static com.alibaba.qwen.code.managedagent.config.ManagedSchemaCompatibleMigrationTest.LITERAL_NULL_DEFAULT_SQL;
-import static com.alibaba.qwen.code.managedagent.config.ManagedSchemaCompatibleMigrationTest.LITERAL_NULL_DEFAULT_V9;
+import static com.alibaba.qwen.code.managedagent.config.ManagedSchemaCompatibleMigrationTest.LITERAL_NULL_DEFAULT_V10;
 import static com.alibaba.qwen.code.managedagent.config.ManagedSchemaCompatibleMigrationTest.REQUIRED_COLUMN_SQL;
-import static com.alibaba.qwen.code.managedagent.config.ManagedSchemaCompatibleMigrationTest.REQUIRED_COLUMN_V9;
-import static com.alibaba.qwen.code.managedagent.config.ManagedSchemaCompatibleMigrationTest.V9_SQL;
+import static com.alibaba.qwen.code.managedagent.config.ManagedSchemaCompatibleMigrationTest.REQUIRED_COLUMN_V10;
+import static com.alibaba.qwen.code.managedagent.config.ManagedSchemaCompatibleMigrationTest.V10_SQL;
 import static com.alibaba.qwen.code.managedagent.config.ManagedSchemaCompatibleMigrationTest.applyNewer;
 import static com.alibaba.qwen.code.managedagent.config.ManagedSchemaCompatibleMigrationTest.applyNewerWithFlywayOnly;
 import static com.alibaba.qwen.code.managedagent.config.ManagedSchemaCompatibleMigrationTest.assertDroppedColumnRefused;
@@ -32,7 +32,7 @@ class ManagedSchemaCompatibleMigrationMySqlIT {
             throws Exception {
         try (var database = new IsolatedManagedSchemaMySqlTestDatabase()) {
             var source = database.source();
-            applyNewer(source, tempDir, Map.of(COMPATIBLE_V9, V9_SQL));
+            applyNewer(source, tempDir, Map.of(COMPATIBLE_V10, V10_SQL));
             var history = history(source);
 
             startShipped(source);
@@ -47,7 +47,7 @@ class ManagedSchemaCompatibleMigrationMySqlIT {
     void refusesACompatibleMigrationThatAddsARequiredColumnWithoutADefault(@TempDir Path tempDir)
             throws Exception {
         try (var database = new IsolatedManagedSchemaMySqlTestDatabase()) {
-            applyNewer(database.source(), tempDir, Map.of(REQUIRED_COLUMN_V9, REQUIRED_COLUMN_SQL));
+            applyNewer(database.source(), tempDir, Map.of(REQUIRED_COLUMN_V10, REQUIRED_COLUMN_SQL));
 
             assertRequiredColumnRefused(database.source());
         }
@@ -60,7 +60,7 @@ class ManagedSchemaCompatibleMigrationMySqlIT {
             applyNewer(
                     database.source(),
                     tempDir,
-                    Map.of(LITERAL_NULL_DEFAULT_V9, LITERAL_NULL_DEFAULT_SQL));
+                    Map.of(LITERAL_NULL_DEFAULT_V10, LITERAL_NULL_DEFAULT_SQL));
 
             assertLiteralNullDefaultAdmitted(database.source());
         }
@@ -73,7 +73,7 @@ class ManagedSchemaCompatibleMigrationMySqlIT {
             applyNewerWithFlywayOnly(
                     database.source(),
                     tempDir,
-                    Map.of(DROPPED_COLUMN_V9, DROPPED_COLUMN_SQL));
+                    Map.of(DROPPED_COLUMN_V10, DROPPED_COLUMN_SQL));
 
             assertDroppedColumnRefused(database.source());
         }
