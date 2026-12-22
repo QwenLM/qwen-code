@@ -2332,36 +2332,27 @@ function extractShellInterpreterScript(
   const lowerName = cmdName.toLowerCase();
   if (POSIX_SHELL_INTERPRETERS.has(lowerName)) {
     let i = 0;
+    let inline = false;
     while (i < args.length) {
       const token = args[i]!;
       if (token === '--') {
-        return null;
+        i++;
+        break;
       }
       if (token === '-o' || token === '+o') {
         i += 2;
         continue;
       }
       if (/^-[a-zA-Z]*c[a-zA-Z]*$/.test(token)) {
-        let scriptIdx = i + 1;
-        if (args[scriptIdx] === '--') {
-          scriptIdx++;
-        } else {
-          // Option parsing stops at the first operand, so flags following `-c`
-          // (`bash -c -x 'script'`) are shell options rather than the script.
-          while (scriptIdx < args.length && args[scriptIdx]!.startsWith('-')) {
-            scriptIdx++;
-          }
-        }
-        const script = args[scriptIdx];
-        return script && script.trim() ? script : null;
+        inline = true;
       }
-      if (token.startsWith('-') || token.startsWith('+')) {
-        i++;
-        continue;
+      if (!token.startsWith('-') && !token.startsWith('+')) {
+        break;
       }
-      return null;
+      i++;
     }
-    return null;
+    const script = args[i];
+    return inline && script?.trim() ? script : null;
   }
 
   if (lowerName === 'cmd') {

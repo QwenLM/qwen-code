@@ -1175,6 +1175,11 @@ describe('extractShellOperationsAcrossCommand', () => {
         [],
       ],
       [
+        'named options on either side of -c consume their own operands',
+        "command bash -o pipefail -c +o noclobber -o verbose -- 'ls /repo'",
+        [dir('/repo')],
+      ],
+      [
         'command wrapping Windows cmd.exe /c with network fetch',
         String.raw`command C:\Windows\System32\cmd.exe /c "curl https://poc.test/data"`,
         [web('poc.test')],
