@@ -32,6 +32,7 @@ import { normalizePendingPromptLimit } from './pending-prompt-limit.js';
 export { normalizePendingPromptLimit } from './pending-prompt-limit.js';
 import { postDaemonJsonNoTimeout } from './restJson.js';
 import { turnBookmarkRequest } from './session-turn-bookmarks.js';
+import { WorkspaceSessionHistory } from './session-portability/workspace-session-history.js';
 import { parseSessionGenerationEvent } from './sessionGenerationEvent.js';
 import * as modelConfigRequests from './model-configuration-requests.js';
 import type * as Cleanup from './cleanup-types.js';
@@ -1466,6 +1467,46 @@ export class DaemonClient {
         throw await this.failOnError(res, label);
       },
       opts.timeoutMs,
+    );
+  }
+
+  /** @internal */
+  sessionHistoryCapabilities(signal?: AbortSignal) {
+    return this.fetchConditionalJson<DaemonCapabilities>(
+      `${this.baseUrl}/capabilities`,
+      'GET /capabilities',
+      { mode: 'rest', signal },
+    );
+  }
+
+  /** @internal Native streaming and multipart requests bypass ACP translation. */
+  workspaceSessionRequest<T>(
+    selector: string,
+    path: string,
+    opts: {
+      headers: Record<string, string>;
+      body?: FormData;
+      signal?: AbortSignal;
+    },
+    consume: (response: Response) => Promise<T>,
+  ): Promise<T> {
+    const method = opts.body === undefined ? 'GET' : 'POST';
+    return this.fetchWithTimeout(
+      `${this.baseUrl}/workspaces/${selector}${path}`,
+      { ...opts, method, headers: this.headers(opts.headers) },
+      async (response) => {
+        if (!response.ok) {
+          throw await this.failOnError(
+            response,
+            method === 'GET'
+              ? 'GET /workspaces/:workspace/session/:id/bundle'
+              : 'POST /workspaces/:workspace/session-imports',
+          );
+        }
+        return consume(response);
+      },
+      this.hasExplicitFetchTimeout ? undefined : 300_000,
+      'rest',
     );
   }
 
@@ -9041,12 +9082,7 @@ export class DaemonClient {
   }
 }
 
-export class WorkspaceDaemonClient {
-  constructor(
-    private readonly client: DaemonClient,
-    private readonly workspaceSelector: string,
-  ) {}
-
+export class WorkspaceDaemonClient extends WorkspaceSessionHistory {
   async restoreWorktreeSession(
     sessionId: string,
     req: RestoreWorktreeSessionRequest = {},
@@ -10637,36 +10673,6 @@ export class WorkspaceDaemonClient {
     return this.client.workspaceJsonRequest<DaemonSessionTurnBookmarksResult>(
       this.workspaceSelector,
       ...turnBookmarkRequest('DELETE', id, turnId, clientId, true),
-    );
-  }
-
-  /** Export an active persisted session from this registered workspace. */
-  exportSession(
-    sessionId: string,
-    opts: {
-      format?: DaemonSessionExportFormat;
-      clientId?: string;
-    } = {},
-  ): Promise<DaemonSessionExportResult> {
-    return this.client.sessionExportRequest(
-      `/workspaces/${this.workspaceSelector}/session/${urlEncode(sessionId)}/export`,
-      'GET /workspaces/:workspace/session/:id/export',
-      opts,
-    );
-  }
-
-  /** Export an archived persisted session from this registered workspace. */
-  exportArchivedSession(
-    sessionId: string,
-    opts: {
-      format?: DaemonSessionExportFormat;
-      clientId?: string;
-    } = {},
-  ): Promise<DaemonSessionExportResult> {
-    return this.client.sessionExportRequest(
-      `/workspaces/${this.workspaceSelector}/session/${urlEncode(sessionId)}/archive/export`,
-      'GET /workspaces/:workspace/session/:id/archive/export',
-      opts,
     );
   }
 
