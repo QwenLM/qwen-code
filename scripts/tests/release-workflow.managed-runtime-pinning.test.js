@@ -19,7 +19,10 @@ import {
 import { tmpdir } from 'node:os';
 import { delimiter, join, resolve } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { computeManagedRuntimeInputKey } from '../../.github/scripts/managed-runtime-manifest.mjs';
+import {
+  computeManagedRuntimeInputKey,
+  parseRuntimePinMarker,
+} from '../../.github/scripts/managed-runtime-manifest.mjs';
 
 const repoRoot = resolve('.');
 const releaseStepScriptPath = resolve('.github/scripts/run-release-step.sh');
@@ -494,7 +497,13 @@ exit 1
         { cwd: dir, encoding: 'utf8', env: baseEnv },
       );
       expect(stageRes.status, stageRes.stderr + stageRes.stdout).toBe(0);
-      expect(readFileSync(notesCapture, 'utf8')).toContain(runtimeMarker);
+      const capturedNotes = readFileSync(notesCapture, 'utf8');
+      expect(capturedNotes).toContain(runtimeMarker);
+      expect(parseRuntimePinMarker(capturedNotes, '1.2.3')).toEqual({
+        version: '1.2.3',
+        inputKey,
+        jarSha256: jarSha,
+      });
       const manifestSha = readFileSync(ghOutput, 'utf8').match(
         /^draft_manifest_sha256=([a-f0-9]{64})$/m,
       )?.[1];
