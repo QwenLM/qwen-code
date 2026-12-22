@@ -225,6 +225,7 @@ import type { SubagentConfig } from '../subagents/types.js';
 import { BackgroundTaskRegistry } from '../agents/background-tasks.js';
 import { MonitorRegistry } from '../services/monitorRegistry.js';
 import { normalizeImageGenerationBaseUrl } from '../services/image-generation-service.js';
+import { resolveVideoGenerationModel } from '../models/video-generation-capability.js';
 import { isImageGenerationCapable } from '../models/image-generation-capability.js';
 import { BackgroundAgentResumeService } from '../agents/background-agent-resume.js';
 import { BackgroundShellRegistry } from '../services/backgroundShellRegistry.js';
@@ -1417,6 +1418,7 @@ export interface ConfigParameters {
   omniMemory?: Record<string, unknown>;
   /** Image generation model selected through `/model --image`. */
   imageModel?: string;
+  videoModel?: string;
   /**
    * P5 T7: suppress the one-time `Workflow` tool usage-warning banner.
    * When `true`, the registry-side warning latch is bypassed and the
@@ -3242,6 +3244,7 @@ export class Config {
   };
   private latestReasoningSnapshot?: ReasoningSnapshot;
   private imageModel?: string;
+  private videoModel?: string;
   private visionBridgeTimeoutMs: number | undefined;
   private readonly modelFallbacks: string[];
   private disableAllHooks: boolean;
@@ -3931,6 +3934,7 @@ export class Config {
     this.visionModel = params.visionModel || undefined;
     this.compactionModel = params.compactionModel || undefined;
     this.imageModel = params.imageModel || undefined;
+    this.videoModel = params.videoModel || undefined;
     // Guard: nothing validates settings.json on the load path, so this is the
     // only real gate. `AbortSignal.timeout()` requires an integer in
     // [0, 2^31-1] — a fractional or out-of-range value (which the number-typed
@@ -6009,7 +6013,6 @@ export class Config {
     if (
       this.initialized &&
       this.toolRegistry &&
-      !this.shellExecutionSandbox &&
       !this.shouldSkipBuiltinTools() &&
       this.sessionExecutionEngine !== 'managed'
     ) {
@@ -8709,6 +8712,8 @@ export class Config {
         ToolNames.EXEC,
         ToolNames.GLOB,
         ToolNames.LS,
+        ToolNames.WEB_FETCH,
+        ToolNames.WEB_SEARCH,
         ToolNames.ASK_USER_QUESTION,
         ToolNames.STRUCTURED_OUTPUT,
       ];
@@ -11320,6 +11325,22 @@ export class Config {
   isImageGenerationEnabled(): boolean {
     if (this.shellExecutionSandbox) return false;
     return this.getImageGenerationConfig() !== undefined;
+  }
+
+  getVideoModelSetting(): string | undefined {
+    return this.videoModel;
+  }
+
+  resolveVideoGenerationModel(setting: string | undefined) {
+    return resolveVideoGenerationModel(
+      this.getModelProvidersConfig(),
+      setting,
+      this.getProviderProtocolConfig(),
+    );
+  }
+
+  async setVideoModel(model: string | undefined): Promise<void> {
+    this.videoModel = model || undefined;
   }
 
   shouldAutoOpenArtifact(): boolean {
@@ -14143,18 +14164,15 @@ export class Config {
       });
     };
 
-    const registerHostSessionTools = async (): Promise<void> => {
-      if (registry.mcpEvents) await registerMcpEventTools(this, registerLazy);
-      if (this.isTodoWriteEnabled()) {
-        await registerLazy(ToolNames.TODO_WRITE, async () => {
-          const { TodoWriteTool } = await import('../tools/todoWrite.js');
-          return new TodoWriteTool(this);
+    // Shared by the ordinary and sandboxed registration paths so the two
+    // cannot drift: web_fetch outside bare mode, web_search through its gate.
+    const registerHostWebTools = async (): Promise<void> => {
+      if (!this.getBareMode()) {
+        await registerLazy(ToolNames.WEB_FETCH, async () => {
+          const { WebFetchTool } = await import('../tools/web-fetch.js');
+          return new WebFetchTool(this);
         });
       }
-      await registerLazy(ToolNames.WEB_FETCH, async () => {
-        const { WebFetchTool } = await import('../tools/web-fetch.js');
-        return new WebFetchTool(this);
-      });
       // WebSearch is opt-out: it registers whenever the gate can resolve a
       // usable backend — either configured explicitly, or derived from the
       // provider the main model runs on. `enabled: false` turns it off without
@@ -14163,6 +14181,17 @@ export class Config {
       // backend fails silently (`gate.silent`), since warning about a feature
       // the user never configured is noise.
       await this.syncWebSearchToolRegistration(registry, options?.forSubAgent);
+    };
+
+    const registerHostSessionTools = async (): Promise<void> => {
+      if (registry.mcpEvents) await registerMcpEventTools(this, registerLazy);
+      if (this.isTodoWriteEnabled()) {
+        await registerLazy(ToolNames.TODO_WRITE, async () => {
+          const { TodoWriteTool } = await import('../tools/todoWrite.js');
+          return new TodoWriteTool(this);
+        });
+      }
+      await registerHostWebTools();
     };
 
     const environment = this.getExecutionEnvironment();
@@ -14237,6 +14266,11 @@ export class Config {
         const { LSTool } = await import('../tools/ls.js');
         return new LSTool(this);
       });
+      // Host-side API tools, shared with the non-sandbox path (bare-guarded
+      // web_fetch + gated web_search). They run in the host process like the
+      // model transport; sandbox.md documents the egress and host-state
+      // implications.
+      await registerHostWebTools();
       await interaction.registerTools(this, registry, registerLazy, options);
       await registerExecIfEnabled();
       await registerStructuredOutputIfRequested();

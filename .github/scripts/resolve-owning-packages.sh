@@ -19,6 +19,9 @@
 # honouring `!` negations, keeping dirs that contain a package.json) matches
 # what `npm run --workspace` accepts downstream and reflects the branch.
 #
+# With --tests it also emits packages/cli for files under packages/serve/src:
+# CLI command tests still exercise daemon modules after the package move.
+#
 # Invoked with the repository as the working directory. Staged to RUNNER_TEMP
 # from the trusted base checkout (never the PR branch) alongside
 # check-settings-schema.sh.
@@ -70,4 +73,7 @@ while IFS= read -r f || [[ -n "${f}" ]]; do
   # loop body's exit status 0, or under `set -o pipefail` a no-match on the LAST
   # line makes `while … | sort` fail and (with `set -e`) aborts the script.
   if [[ -n "${best}" ]]; then printf '%s\n' "${best}"; fi
+  if [[ "${1:-}" == '--tests' && "${f}" == packages/serve/src/* ]]; then
+    echo 'packages/cli'
+  fi
 done | sort -u
