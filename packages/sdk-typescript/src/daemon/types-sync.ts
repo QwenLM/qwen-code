@@ -18,6 +18,7 @@ import type {
 } from '@qwen-code/acp-bridge/bridgeTypes';
 import type {
   ServeHookEntry,
+  ServeWorkspaceMcpServerStatus,
   ServeWorkspaceSkillsStatus,
 } from '@qwen-code/acp-bridge/status';
 import type { TranscriptTimingMeta as BridgeTranscriptTimingMeta } from '@qwen-code/acp-bridge/transcriptReplay';
@@ -39,6 +40,7 @@ import type {
   DaemonPendingPermissionInteraction,
   DaemonPendingUserQuestion,
   DaemonPendingUserQuestionInteraction,
+  DaemonWorkspaceMcpServerStatus,
   DaemonWorkspaceSkillsStatus,
 } from './types.js';
 
@@ -167,3 +169,30 @@ export const transcriptTimingWireTypesInSync: [
   BridgeTimingMetaAssignableToProtocol,
   TimingMetaLegacyFieldsMatchBridge,
 ] = [true, true, true, true, true, true];
+
+type McpServerStatusObservabilityInSync = Assert<
+  Equal<
+    Pick<
+      ServeWorkspaceMcpServerStatus,
+      | 'configOrigin'
+      | 'source'
+      | 'removable'
+      | 'transportState'
+      | 'entryCount'
+      | 'entrySummary'
+    >,
+    Pick<
+      DaemonWorkspaceMcpServerStatus,
+      | 'configOrigin'
+      | 'source'
+      | 'removable'
+      | 'transportState'
+      | 'entryCount'
+      | 'entrySummary'
+    >
+  >
+>;
+
+export const mcpServerStatusWireTypesInSync: [
+  McpServerStatusObservabilityInSync,
+] = [true];

@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
+import com.alibaba.qwen.code.managedagent.contracts.artifact.ToolPublicationObjectStore;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.EventIdentity;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.StoreModels;
@@ -10,8 +11,10 @@ import com.alibaba.qwen.code.managedagent.model.StoreModels.MaterializationResul
 import com.alibaba.qwen.code.managedagent.model.StoreModels.MaterializationTarget;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.ReplayFloorTarget;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.ReplayWindow;
+import com.alibaba.qwen.code.managedagent.persistence.ProjectedMessageParts.PreparedBatch;
 import com.alibaba.qwen.code.managedagent.persistence.ProjectedMessageParts.ProjectedItem;
 import com.alibaba.qwen.code.managedagent.repository.ManagedSessionStore;
+import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaProjection;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRef;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRefs;
@@ -21,7 +24,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowCallbackHandler;
-import org.springframework.jdbc.core.RowMapper;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -40,44 +44,43 @@ final class AgentMessageProjection {
     private final JdbcTemplate jdbc;
     private final ObjectMapper objectMapper;
     private final Clock clock;
+    private final ToolPublicationObjectStore objects;
+    private final ManagedAgentSettings settings;
+    private final TransactionTemplate projectionTx;
 
-    AgentMessageProjection(AgentEventJournal eventJournal,
-            AgentStoreRows storeRows,
-            JdbcTemplate jdbc,
-            ObjectMapper objectMapper,
-            Clock clock) {
+    AgentMessageProjection(AgentEventJournal eventJournal, AgentStoreRows storeRows,
+            JdbcTemplate jdbc, ObjectMapper objectMapper, Clock clock) {
+        this(eventJournal, storeRows, jdbc, objectMapper, clock, null, null, null);
+    }
+
+    AgentMessageProjection(AgentEventJournal eventJournal, AgentStoreRows storeRows,
+            JdbcTemplate jdbc, ObjectMapper objectMapper, Clock clock,
+            ToolPublicationObjectStore objects, ManagedAgentSettings settings, TransactionTemplate projectionTx) {
         this.eventJournal = eventJournal;
         this.storeRows = storeRows;
         this.jdbc = jdbc;
         this.objectMapper = objectMapper;
         this.clock = clock;
-        this.itemMapper = (result, row) ->
-                        new ItemRecord(
-                                result.getString("tenant_id"),
-                                result.getString("session_id"),
-                                result.getString("item_id"),
-                                result.getString("turn_id"),
-                                result.getString("item_type"),
-                                result.getString("item_role"),
-                                result.getString("item_status"),
-                                storeRows.readMap(result.getString("attributes_json")),
-                                result.getLong("first_sequence"),
-                                result.getLong("last_sequence"),
-                                result.getLong("gmt_create"),
-                                result.getLong("gmt_modified"),
-                                result.getLong("revision"),
-                                readParts(
-                                        result.getString("parts_json"),
-                                        result.getString("body_resource_ref"),
-                                        result.getString("tenant_id"),
-                                        result.getString("session_id")));
+        this.objects = objects;
+        this.settings = settings;
+        this.projectionTx = projectionTx;
+    }
+
+    boolean ossEnabled() {
+        return ProjectedMessageParts.ossEnabled(settings, objects);
+    }
+
+    ToolPublicationObjectStore objects() {
+        return objects;
+    }
+
+    ManagedAgentSettings settings() {
+        return settings;
     }
 
     static final TypeReference<List<ItemPartRecord>> PARTS_TYPE = new TypeReference<>() {};
 
     static final long MESSAGE_PAGE_BYTES = 8L * 1024 * 1024;
-
-    final RowMapper<ItemRecord> itemMapper;
 
     StoreModels.MessagePage findMessagePage(String tenantId, String sessionId,
             String cursor, int limit, boolean backward, long afterSequence) {
@@ -114,7 +117,8 @@ final class AgentMessageProjection {
         if (selected.isEmpty()) {
             return new StoreModels.MessagePage(List.of(), List.of(), false, null, covered, position.through());
         }
-        List<ItemRecord> rows = MessagePageCandidates.rows(jdbc, itemMapper, tenantId, sessionId, selected, covered);
+        List<ItemRecord> rows = MessagePageCandidates.rows(jdbc, storeRows, this,
+                tenantId, sessionId, selected, covered);
         long bytes = selected.stream().mapToLong(MessageSize::bytes).sum();
         List<EventRecord> events = backward ? messageTurnEvents(tenantId, sessionId, rows, covered, bytes) : List.of();
         boolean more = selected.size() < candidates.size();
@@ -304,21 +308,35 @@ final class AgentMessageProjection {
 
     MaterializationResult materializeNextBatch(String tenantId,
             String sessionId, int limit) {
+        if (projectionTx != null && !TransactionSynchronizationManager.isActualTransactionActive()) {
+            if (ProjectedMessageParts.ossEnabled(settings, objects)) {
+                return ProjectedMessageBatchPreparation.materializeNextBatch(
+                        this, projectionTx, jdbc, storeRows, eventJournal,
+                        objects, settings, tenantId, sessionId, limit);
+            }
+            return projectionTx.execute(status -> materializeNextBatchLocked(
+                    tenantId, sessionId, limit, PreparedBatch.EMPTY));
+        }
+        return materializeNextBatchLocked(tenantId, sessionId, limit, PreparedBatch.EMPTY);
+    }
+
+    MaterializationResult materializeNextBatchLocked(String tenantId,
+            String sessionId, int limit, PreparedBatch prepared) {
         var stream = storeRows.lockSessionStreamForProjection(tenantId, sessionId);
         long covered = stream.coveredSequence();
         if (stream.retired()) {
             return new MaterializationResult(false, covered);
         }
-        List<EventRecord> events =
-                jdbc.query(
-                        "SELECT " + ManagedSchemaProjection.PUBLIC_EVENT.columns() + " FROM ma_public_event WHERE stream_kind = 'SESSION' AND stream_id"
-                            + " = '' AND tenant_id = ? AND session_id = ? AND sequence_id > ?"
-                            + " ORDER BY sequence_id ASC LIMIT ?",
-                        eventJournal.eventMapper,
-                        tenantId,
-                        sessionId,
-                        covered,
-                        limit);
+        if (prepared.prepared() && covered != prepared.expectedCoveredSequence()) {
+            throw new ProjectedMessageBatchPreparation.PreparedBatchDriftException();
+        }
+        String eventSql = "SELECT " + ManagedSchemaProjection.PUBLIC_EVENT.columns()
+                + " FROM ma_public_event WHERE stream_kind = 'SESSION' AND stream_id = ''"
+                + " AND tenant_id = ? AND session_id = ? AND sequence_id > ?"
+                + (prepared.prepared() ? " AND sequence_id <= ? ORDER BY sequence_id ASC"
+                        : " ORDER BY sequence_id ASC LIMIT ?");
+        List<EventRecord> events = jdbc.query(eventSql, eventJournal.eventMapper, tenantId, sessionId, covered,
+                prepared.prepared() ? prepared.throughSequence() : limit);
         if (events.isEmpty()) {
             return new MaterializationResult(false, covered);
         }
@@ -326,7 +344,7 @@ final class AgentMessageProjection {
         Map<String, ProjectedItem> projectedParts = new LinkedHashMap<>();
         for (EventRecord event : events) {
             if (event.sequence() != expected) {
-                flushPending(tenantId, sessionId, projectedParts);
+                flushPending(tenantId, sessionId, projectedParts, prepared);
                 // A gap is permanent: every event appender allocates a sequence
                 // under the ma_event_stream lock this method already holds, so
                 // no missing sequence can still appear. Skipping ahead once
@@ -384,10 +402,10 @@ final class AgentMessageProjection {
                         clock.millis(), tenantId, sessionId,
                         event.sequence());
             }
-            materializeEvent(event, projectedParts);
+            materializeEvent(event, projectedParts, prepared);
             expected = event.sequence() + 1;
         }
-        flushParts(tenantId, sessionId, projectedParts);
+        flushParts(tenantId, sessionId, projectedParts, prepared);
         long nextCovered = events.get(events.size() - 1).sequence();
         long now = clock.millis();
         jdbc.update(
@@ -403,7 +421,7 @@ final class AgentMessageProjection {
                 now, now, tenantId, sessionId);
     }
 
-    void rebuildTurnText(String tenantId, String sessionId, String turnId, long now) {
+    void rebuildTurnText(String tenantId, String sessionId, String turnId, long now, PreparedBatch prepared) {
         Long covered =
                 jdbc.queryForObject(
                         "SELECT covered_sequence FROM ma_event_stream WHERE tenant_id = ? AND"
@@ -411,32 +429,23 @@ final class AgentMessageProjection {
                         Long.class,
                         tenantId,
                         sessionId);
-        Map<String, ProjectedItem> parts = new LinkedHashMap<>();
-        jdbc.query(
+        if (prepared.prepared() && (covered == null || covered.longValue() != prepared.expectedCoveredSequence())) {
+            throw new ProjectedMessageBatchPreparation.PreparedBatchDriftException();
+        }
+        List<RebuildRow> rawRows = jdbc.query(
                 "SELECT item_id, parts_json, body_resource_ref, revision FROM ma_message WHERE tenant_id = ?"
                         + " AND session_id = ? AND turn_id = ? AND item_role = 'assistant' AND"
                         + " item_type = 'message'",
-                (RowCallbackHandler)
-                        row -> {
-                            String resourceRef = row.getString("body_resource_ref");
-                            var retained =
-                                    new ArrayList<>(
-                                            readParts(
-                                                    row.getString("parts_json"),
-                                                    resourceRef,
-                                                    tenantId,
-                                                    sessionId));
-                            retained.removeIf(
-                                    part ->
-                                            "output_text".equals(part.type())
-                                                    || "reasoning".equals(part.type()));
-                            parts.put(
-                                    row.getString("item_id"),
-                                    new ProjectedItem(retained, true, row.getLong("revision"), resourceRef));
-                        },
-                tenantId,
-                sessionId,
-                turnId);
+                (row, index) -> new RebuildRow(row.getString("item_id"), row.getString("parts_json"),
+                        row.getString("body_resource_ref"), row.getLong("revision")),
+                tenantId, sessionId, turnId);
+        Map<String, ProjectedItem> parts = new LinkedHashMap<>();
+        for (RebuildRow raw : rawRows) {
+            var retained = new ArrayList<>(readParts(raw.partsJson(), raw.resourceRef(), tenantId, sessionId,
+                    prepared));
+            retained.removeIf(part -> "output_text".equals(part.type()) || "reasoning".equals(part.type()));
+            parts.put(raw.itemId(), new ProjectedItem(retained, true, raw.revision(), raw.resourceRef()));
+        }
         List<EventRecord> events =
                 jdbc.query(
                         "SELECT " + ManagedSchemaProjection.PUBLIC_EVENT.columns() + " FROM ma_public_event WHERE tenant_id = ? AND session_id = ? AND"
@@ -457,7 +466,7 @@ final class AgentMessageProjection {
                 materializeText(
                         event,
                         "item.reasoning.delta".equals(event.type()) ? "reasoning" : "output_text",
-                        parts);
+                        parts, prepared);
             }
         }
         var iterator = parts.entrySet().iterator();
@@ -504,7 +513,7 @@ final class AgentMessageProjection {
             }
             item.applyRebuild(turnId, first, last, created, updated, status);
         }
-        flushParts(tenantId, sessionId, parts);
+        flushParts(tenantId, sessionId, parts, prepared);
         jdbc.update(
                 "UPDATE ma_event_stream SET projection_version = projection_version + 1,"
                     + " gmt_modified = ? WHERE tenant_id = ? AND session_id = ?"
@@ -514,24 +523,27 @@ final class AgentMessageProjection {
                 sessionId);
     }
 
-    void materializeEvent(EventRecord event, Map<String, ProjectedItem> projectedParts) {
+    private record RebuildRow(String itemId, String partsJson, String resourceRef, long revision) {}
+
+    void materializeEvent(EventRecord event, Map<String, ProjectedItem> projectedParts, PreparedBatch prepared) {
         switch (event.type()) {
-            case "turn.accepted", "item.input.added" -> materializeInput(event, projectedParts);
+            case "turn.accepted", "item.input.added" -> materializeInput(event, projectedParts, prepared);
             case "user_shell.completed" -> {
-                flushPending(event.tenantId(), event.sessionId(), projectedParts);
+                flushPending(event.tenantId(), event.sessionId(), projectedParts, prepared);
                 UserShellAdmission.materializeUserShellCompleted(this, event);
             }
             case "context.compacted" -> {
-                flushPending(event.tenantId(), event.sessionId(), projectedParts);
+                flushPending(event.tenantId(), event.sessionId(), projectedParts, prepared);
                 ContextCompactionProjection.materialize(this, event);
             }
             case "item.output_text.delta" -> materializeText(event,
-                    "output_text", projectedParts);
+                    "output_text", projectedParts, prepared);
             case "item.reasoning.delta" -> materializeText(event,
-                    "reasoning", projectedParts);
-            case "item.tool_call.updated", "item.tool_result.updated" -> materializeTool(event, projectedParts);
+                    "reasoning", projectedParts, prepared);
+            case "item.tool_call.updated", "item.tool_result.updated" ->
+                    materializeTool(event, projectedParts, prepared);
             case "turn.completed", "turn.failed", "turn.cancelled" -> {
-                flushPending(event.tenantId(), event.sessionId(), projectedParts);
+                flushPending(event.tenantId(), event.sessionId(), projectedParts, prepared);
                 settleTurnItems(event);
             }
             default -> {
@@ -540,7 +552,7 @@ final class AgentMessageProjection {
         }
     }
 
-    void materializeInput(EventRecord event, Map<String, ProjectedItem> projectedParts) {
+    void materializeInput(EventRecord event, Map<String, ProjectedItem> projectedParts, PreparedBatch prepared) {
         List<Map<String, Object>> input = inputData(event.data().get("input"));
         if (input.isEmpty()) {
             input = storeRows.requireTurn(event.tenantId(), event.sessionId(),
@@ -551,7 +563,7 @@ final class AgentMessageProjection {
             itemId = StoreModels.inputItemId(event.turnId());
         }
         if (projectedParts.containsKey(itemId)) {
-            flushPending(event.tenantId(), event.sessionId(), projectedParts);
+            flushPending(event.tenantId(), event.sessionId(), projectedParts, prepared);
         }
         upsertItem(event, itemId, "message", "user", "completed",
                 input.stream().anyMatch(block -> "image".equals(block.get("type")) || "resource".equals(block.get("type")))
@@ -567,11 +579,12 @@ final class AgentMessageProjection {
             }
             replacePart(event, itemId,
                     "part_" + ("item.input.added".equals(event.type()) ? itemId : event.turnId()) + "_input_" + index,
-                    "input_text", text, projectedParts);
+                    "input_text", text, projectedParts, prepared);
         }
     }
 
-    void materializeText(EventRecord event, String partType, Map<String, ProjectedItem> projectedParts) {
+    void materializeText(EventRecord event, String partType, Map<String, ProjectedItem> projectedParts,
+            PreparedBatch prepared) {
         String text = string(event.data().get("text"));
         if (text == null || text.isEmpty()) {
             return;
@@ -585,7 +598,7 @@ final class AgentMessageProjection {
         // announcement row must not split an assistant message in two
         // (#13300 R3-3, symmetric with the write-side identity lookup).
         ProjectedItem item = projectedParts.computeIfAbsent(itemId,
-                key -> loadProjectedItem(event.tenantId(), event.sessionId(), key));
+                key -> loadProjectedItem(event.tenantId(), event.sessionId(), key, prepared));
         String partId = event.contentPartId();
         if (partId == null) {
             partId = item.firstPartIdOfType(partType);
@@ -594,14 +607,14 @@ final class AgentMessageProjection {
             }
         }
         item.recordTextDelta(event);
-        appendPart(event, itemId, partId, partType, text, projectedParts);
+        appendPart(event, itemId, partId, partType, text, projectedParts, prepared);
     }
 
-    void materializeTool(EventRecord event, Map<String, ProjectedItem> projectedParts) {
+    void materializeTool(EventRecord event, Map<String, ProjectedItem> projectedParts, PreparedBatch prepared) {
         String itemId = EventIdentity.toolItemId(event.turnId(),
                 event.sequence(), event.data());
         if (projectedParts.containsKey(itemId)) {
-            flushPending(event.tenantId(), event.sessionId(), projectedParts);
+            flushPending(event.tenantId(), event.sessionId(), projectedParts, prepared);
         }
         String sourceStatus = string(event.data().get("status"));
         // Protocol tokens must fold with Locale.ROOT: under a tr_TR default
@@ -684,66 +697,51 @@ final class AgentMessageProjection {
         }
     }
 
-    void replacePart(EventRecord event, String itemId,
-            String partId, String type, String text, Map<String, ProjectedItem> projectedParts) {
-        changePart(event, itemId, partId, type, text, false, projectedParts);
+    void replacePart(EventRecord event, String itemId, String partId, String type, String text,
+            Map<String, ProjectedItem> projectedParts, PreparedBatch prepared) {
+        changePart(event, itemId, partId, type, text, false, projectedParts, prepared);
     }
 
-    void appendPart(EventRecord event, String itemId,
-            String partId, String type, String text, Map<String, ProjectedItem> projectedParts) {
-        changePart(event, itemId, partId, type, text, true, projectedParts);
+    void appendPart(EventRecord event, String itemId, String partId, String type, String text,
+            Map<String, ProjectedItem> projectedParts, PreparedBatch prepared) {
+        changePart(event, itemId, partId, type, text, true, projectedParts, prepared);
     }
 
-    void changePart(EventRecord event, String itemId, String partId,
-            String type, String text, boolean append, Map<String, ProjectedItem> projectedParts) {
+    void changePart(EventRecord event, String itemId, String partId, String type, String text,
+            boolean append, Map<String, ProjectedItem> projectedParts, PreparedBatch prepared) {
         projectedParts.computeIfAbsent(itemId,
-                key -> loadProjectedItem(event.tenantId(), event.sessionId(), key))
+                key -> loadProjectedItem(event.tenantId(), event.sessionId(), key, prepared))
                 .changePart(event, partId, type, text, append);
     }
 
-    private void flushPending(String tenantId, String sessionId, Map<String, ProjectedItem> projectedParts) {
-        ProjectedMessageParts.flushPending(jdbc, storeRows, tenantId, sessionId, projectedParts);
+    private void flushPending(String tenantId, String sessionId, Map<String, ProjectedItem> projectedParts,
+            PreparedBatch prepared) {
+        ProjectedMessageParts.flushPending(jdbc, storeRows, objects, settings, tenantId, sessionId, projectedParts,
+                prepared);
     }
 
-    void flushParts(
-            String tenantId, String sessionId, Map<String, ProjectedItem> projectedParts) {
-        ProjectedMessageParts.flush(jdbc, storeRows, tenantId, sessionId, projectedParts);
+    void flushParts(String tenantId, String sessionId, Map<String, ProjectedItem> projectedParts,
+            PreparedBatch prepared) {
+        ProjectedMessageParts.flush(jdbc, storeRows, objects, settings, tenantId, sessionId, projectedParts, prepared);
     }
 
-    private ProjectedItem loadProjectedItem(String tenantId, String sessionId, String itemId) {
-        return ProjectedMessageParts.load(jdbc, this, tenantId, sessionId, itemId);
+    private ProjectedItem loadProjectedItem(String tenantId, String sessionId, String itemId, PreparedBatch prepared) {
+        return ProjectedMessageParts.load(jdbc, this, tenantId, sessionId, itemId, prepared);
     }
 
     List<ItemPartRecord> readParts(String value, String resourceRef, String tenantId, String sessionId) {
+        return readParts(value, resourceRef, tenantId, sessionId, PreparedBatch.EMPTY);
+    }
+
+    List<ItemPartRecord> readParts(String value, String resourceRef, String tenantId, String sessionId,
+            PreparedBatch prepared) {
         if (resourceRef == null) {
             return readParts(value);
         }
         String resourceId = ManagedIdentityRef.decode(
                 resourceRef.getBytes(StandardCharsets.US_ASCII)).get(2);
-        List<byte[]> rows =
-                jdbc.query(
-                        "SELECT inline_bytes, byte_length, sha256 FROM ma_resource WHERE"
-                            + " tenant_id = ? AND session_id = ? AND resource_id = ? AND kind = ? AND schema_version = 1 AND state ="
-                            + " 'REFERENCED' AND deletion_operation_ref IS NULL",
-                        (row, i) -> {
-                            byte[] bytes = row.getBytes("inline_bytes");
-                            if (bytes == null
-                                    || bytes.length != row.getLong("byte_length")
-                                    || !WorkspaceEvidenceResources.digest(bytes)
-                                            .equals(row.getString("sha256"))) {
-                                throw new IllegalStateException(
-                                        "Message body resource digest differs.");
-                            }
-                            return bytes;
-                        },
-                        tenantId,
-                        sessionId,
-                        resourceId,
-                        "managed-message-parts");
-        if (rows.size() != 1) {
-            throw new IllegalStateException("Message body resource is unavailable.");
-        }
-        return readParts(new String(rows.getFirst(), StandardCharsets.UTF_8));
+        byte[] bytes = ProjectedMessageParts.readBodyBytes(jdbc, objects, tenantId, sessionId, resourceId, prepared);
+        return readParts(new String(bytes, StandardCharsets.UTF_8));
     }
 
     List<ItemPartRecord> readParts(String value) {
