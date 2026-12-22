@@ -43,9 +43,6 @@ export const PR_ATTENTION_MESSAGES_EN: Record<string, MessageEntry> = {
     `Refreshing PR #${v?.['number'] ?? ''}`,
   'sidebar.sessionPrRefreshFailed':
     'Refresh failed. Showing the previous snapshot.',
-  'sidebar.sessionPrActionsMenu': 'PR actions',
-  'sidebar.sessionPrActionsMenuFor': (v) =>
-    `Actions for PR #${v?.['number'] ?? ''}`,
   'sidebar.sessionPrUpdateBranch': 'Update branch',
   'sidebar.sessionPrUpdatingBranch': 'Updating…',
   'sidebar.sessionPrUpdateBranchFor': (v) =>
@@ -60,7 +57,6 @@ export const PR_ATTENTION_MESSAGES_EN: Record<string, MessageEntry> = {
     'Merging the base branch on GitHub triggers a new CI run and may dismiss existing approvals depending on repository rules.',
   'sidebar.sessionPrUpdateBranchConfirmAction': 'Update branch',
   'sidebar.sessionPrDismissReview': 'Dismiss review…',
-  'sidebar.sessionPrDismissReviewMenu': 'Dismiss requested changes…',
   'sidebar.sessionPrDismissReviewTitle': (v) =>
     `Dismiss requested changes on PR #${v?.['number'] ?? ''}`,
   'sidebar.sessionPrDismissReviewDesc':
@@ -251,8 +247,6 @@ export const PR_ATTENTION_MESSAGES_ZH: Record<string, MessageEntry> = {
   'sidebar.sessionPrRefreshingFor': (v) =>
     `正在刷新 PR #${v?.['number'] ?? ''}`,
   'sidebar.sessionPrRefreshFailed': '刷新失败，仍显示上一份快照。',
-  'sidebar.sessionPrActionsMenu': 'PR 操作',
-  'sidebar.sessionPrActionsMenuFor': (v) => `PR #${v?.['number'] ?? ''} 操作`,
   'sidebar.sessionPrUpdateBranch': '更新分支',
   'sidebar.sessionPrUpdatingBranch': '正在更新…',
   'sidebar.sessionPrUpdateBranchFor': (v) =>
@@ -266,7 +260,6 @@ export const PR_ATTENTION_MESSAGES_ZH: Record<string, MessageEntry> = {
     '在 GitHub 上合并目标分支会触发新一轮 CI，并可能因仓库规则使现有批准失效。',
   'sidebar.sessionPrUpdateBranchConfirmAction': '确认更新',
   'sidebar.sessionPrDismissReview': '解除修改请求…',
-  'sidebar.sessionPrDismissReviewMenu': '解除修改请求…',
   'sidebar.sessionPrDismissReviewTitle': (v) =>
     `解除 PR #${v?.['number'] ?? ''} 的修改请求`,
   'sidebar.sessionPrDismissReviewDesc':
@@ -437,9 +430,6 @@ export const PR_ATTENTION_MESSAGES_RU: Record<string, MessageEntry> = {
     `Обновление PR №${v?.['number'] ?? ''}`,
   'sidebar.sessionPrRefreshFailed':
     'Не удалось обновить. Показан предыдущий снимок.',
-  'sidebar.sessionPrActionsMenu': 'Действия с PR',
-  'sidebar.sessionPrActionsMenuFor': (v) =>
-    `Действия с PR №${v?.['number'] ?? ''}`,
   'sidebar.sessionPrUpdateBranch': 'Обновить ветку',
   'sidebar.sessionPrUpdatingBranch': 'Обновление…',
   'sidebar.sessionPrUpdateBranchFor': (v) =>
@@ -454,7 +444,6 @@ export const PR_ATTENTION_MESSAGES_RU: Record<string, MessageEntry> = {
     'Слияние базовой ветки на GitHub запустит новые проверки CI и может сбросить текущие одобрения в зависимости от правил репозитория.',
   'sidebar.sessionPrUpdateBranchConfirmAction': 'Обновить ветку',
   'sidebar.sessionPrDismissReview': 'Снять замечания…',
-  'sidebar.sessionPrDismissReviewMenu': 'Снять запрос правок…',
   'sidebar.sessionPrDismissReviewTitle': (v) =>
     `Снять запрос правок для PR №${v?.['number'] ?? ''}`,
   'sidebar.sessionPrDismissReviewDesc':

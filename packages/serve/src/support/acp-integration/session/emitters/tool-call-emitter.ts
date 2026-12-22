@@ -285,6 +285,7 @@ export class ToolCallEmitter extends BaseEmitter {
       contentPrefix: buildToolResultContentPrefix(params.resultDisplay),
       timestamp: params.timestamp,
       extra: {
+        ...(params.wasCancelled ? { wasCancelled: true } : {}),
         ...(params.startedAt !== undefined
           ? { startedAt: params.startedAt }
           : {}),

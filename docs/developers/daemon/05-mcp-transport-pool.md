@@ -264,11 +264,12 @@ This race was latent at the time (the W61/W71 per-session `releaseSession` hooks
 ## `GET /workspace/mcp` pool-aware snapshot fields
 
 When the pool is active, each `ServeWorkspaceMcpStatus` server cell
-(`packages/acp-bridge/src/status.ts`) includes three additional fields:
+(`packages/acp-bridge/src/status.ts`) includes additional observability fields:
 
 | Field            | Type                                        | Purpose                                                                                                                                                                                                                                                                                                                                       |
 | ---------------- | ------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `disabledReason` | `'config' \| 'budget'`                      | Distinguishes operator-disabled servers (`disabled: true` from `disabledMcpServers`) from budget refusal (`status: 'error', errorKind: 'budget_exhausted'`). Dashboards can render one server row without cross-reading `errors[]` or `budgets[]`.                                                                                            |
+| `transportState` | `'live' \| 'standby'`                       | Present whenever `mcpStatus === 'connected'` on current daemons. `'live'` means a backing transport/subprocess is connected; `'standby'` means a lazily registered bundled declaration (such as `generated-ui`) has no running subprocess yet or has been idle-reclaimed. Absent on older daemons or non-connected rows.                      |
 | `entryCount`     | `number` (`>=1`)                            | In pool mode a workspace can have multiple `PoolEntry` instances with the same name when sessions inject different fingerprints such as per-session OAuth headers. This field is absent when `QWEN_SERVE_NO_MCP_POOL=1` disables the pool. New clients render an "N entries" badge when `entryCount > 1`.                                     |
 | `entrySummary`   | `ReadonlyArray<{entryIndex, refs, status}>` | Per-entry breakdown. `entryIndex` is the stable opaque integer assigned when the entry was created; it is not the raw fingerprint, so snapshot diffs do not leak OAuth or env rotation timing. `refs` is the current attached-session count. `status` lets dashboards show per-entry health while aggregate `mcpStatus` is already connected. |
 
@@ -276,10 +277,27 @@ When the pool is active, each `ServeWorkspaceMcpStatus` server cell
 `mcp_workspace_pool` capability tag implies both fields. Older SDK clients
 ignore them under the additive protocol contract.
 
+For pool-only servers absent from the workspace bootstrap `getMcpServers()` map
+— most notably the bundled `generated-ui` server, which is intentionally
+disabled on bootstrap configs and lazily spawned on first session call —
+`GET /workspace/mcp` projects an additional row (`configOrigin: 'bundled'`,
+`removable: false`, `entryCount`, `entrySummary`, `transportState`) while the
+pool holds active or draining entries, and omits it when no entries exist.
+
 Pool snapshots also expose `subprocessCount`. It counts only the `'stdio'`
 family. WebSocket, HTTP, and SSE transports connect to remote servers and do
 not spawn local child processes. Early versions counted WebSocket transports as
 local subprocesses, which inflated resource dashboards.
+
+### Pool scope across ACP shards
+
+`McpTransportPool` is owned per `QwenAgent` (one per ACP child process), not
+shared across separate ACP shard processes. When `qwen serve` shards a busy
+workspace across multiple ACP workers, sessions routed to the same shard share
+one pooled transport per fingerprint, while different shards maintain their own
+pools (at most one `generated-ui` subprocess per active shard, bounded further
+by lazy spawn and the 5-minute idle reclaim). `GET /workspace/mcp` reflects the
+pool of the serving shard.
 
 ## Drain runs from both shutdown paths
 
