@@ -99,12 +99,12 @@ function hasUploadedAsset(assets: unknown[], assetName: string): boolean {
 export function selectLatestAotPreviewRelease(
   releases: unknown,
   target: string,
+  best: ParsedAotPreviewTag | null = null,
 ): ParsedAotPreviewTag | null {
   if (!Array.isArray(releases)) {
     throw new Error('Invalid GitHub releases response');
   }
   const expectedArchive = aotPreviewArchiveName(target);
-  let best: ParsedAotPreviewTag | null = null;
 
   for (const release of releases) {
     if (

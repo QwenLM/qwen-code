@@ -13,6 +13,11 @@ import { access, readFile, realpath } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import semver from 'semver';
+import {
+  compareAotPreviewTags,
+  parseAotPreviewTag,
+  type ParsedAotPreviewTag,
+} from '../../utils/aot-preview-release.js';
 
 const CHECK_CACHE_MS = 15 * 60_000;
 const ERROR_CACHE_MS = 60_000;
@@ -52,6 +57,7 @@ async function managedNpmLauncher(
 }
 
 interface PreparedUpdate {
+  preview?: ParsedAotPreviewTag | null;
   launcher: string;
   activate(): Promise<unknown>;
   cleanup(): void | Promise<void>;
@@ -194,6 +200,7 @@ function createUpdateController(deps: UpdateRouteDeps) {
                 standaloneDir,
                 latestVersion,
               ))),
+          preview: releaseTag ? parseAotPreviewTag(releaseTag) : null,
           launcher,
         });
       }
@@ -390,12 +397,14 @@ function createUpdateController(deps: UpdateRouteDeps) {
         return candidate;
       }
       if (result.status !== 'update') return candidate;
-      const latestVersion = result.info.update.latest;
-      if (!semver.gt(latestVersion, preparedVersion)) return candidate;
-      const target = await resolveInstallTarget(
-        latestVersion,
-        result.info.update.releaseTag,
-      );
+      const { latest: latestVersion, releaseTag } = result.info.update;
+      const preview = releaseTag && parseAotPreviewTag(releaseTag);
+      const newer =
+        preview && candidate.preview
+          ? compareAotPreviewTags(preview, candidate.preview) > 0
+          : semver.gt(latestVersion, preparedVersion);
+      if (!newer) return candidate;
+      const target = await resolveInstallTarget(latestVersion, releaseTag);
       if (!target.prepare) return candidate;
       const staged = await target.prepare();
       prepared = staged;

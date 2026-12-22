@@ -18,6 +18,7 @@ import {
 import {
   AOT_PREVIEW_RELEASES_API_URL,
   AOT_PREVIEW_TARGETS,
+  type ParsedAotPreviewTag,
   parseNextReleasesPageUrl,
   selectLatestAotPreviewRelease,
 } from '../../utils/aot-preview-release.js';
@@ -401,20 +402,12 @@ export async function fetchAotPreviewUpdateInfo(
   const initialUrl = new URL(AOT_PREVIEW_RELEASES_API_URL);
   const signal = AbortSignal.timeout(FETCH_TIMEOUT_MS);
   let url: URL | null = initialUrl;
+  let best: ParsedAotPreviewTag | null = null;
 
   for (let page = 0; page < AOT_FEED_MAX_PAGES && url; page++) {
     const response = await fetchAotFeedPage(url, signal);
     const payload: unknown = await response.json();
-    const candidate = selectLatestAotPreviewRelease(payload, target);
-    if (candidate) {
-      return {
-        latest: candidate.version,
-        current: currentVersion,
-        type: 'latest',
-        name: packageName,
-        releaseTag: candidate.tag,
-      };
-    }
+    best = selectLatestAotPreviewRelease(payload, target, best);
     url = parseNextReleasesPageUrl(
       response.headers.get('link'),
       initialUrl.origin,
@@ -423,7 +416,8 @@ export async function fetchAotPreviewUpdateInfo(
   }
 
   return {
-    latest: currentVersion,
+    latest: best?.version ?? currentVersion,
+    ...(best && { releaseTag: best.tag }),
     current: currentVersion,
     type: 'latest',
     name: packageName,

@@ -159,34 +159,29 @@ describe('Bun AOT preview update discovery', () => {
     expect(result).toEqual({ status: 'up-to-date', currentVersion: '0.30.8' });
   });
 
-  it('paginates to page 2 via GitHub Link rel="next" when page 1 has no AOT preview releases', async () => {
+  it('selects the highest revision across eligible pages', async () => {
+    const page = (tag: string, link = '') =>
+      new Response(
+        JSON.stringify([
+          {
+            tag_name: tag,
+            assets: [
+              { name: 'qwen-code-linux-x64-bun-aot-preview.tar.gz' },
+              { name: 'SHA256SUMS' },
+            ],
+          },
+        ]),
+        { headers: { link } },
+      );
     const fetchMock = vi
       .fn()
       .mockResolvedValueOnce(
-        new Response(
-          JSON.stringify([{ tag_name: 'v0.31.0', draft: false, assets: [] }]),
-          {
-            headers: {
-              link: '<https://api.github.com/repositories/42/releases?per_page=100&page=2>; rel="next"',
-            },
-          },
+        page(
+          'bun-aot-preview-v0.30.9',
+          '<https://api.github.com/repositories/42/releases?per_page=100&page=2>; rel="next"',
         ),
       )
-      .mockResolvedValueOnce(
-        new Response(
-          JSON.stringify([
-            {
-              tag_name: 'bun-aot-preview-v0.30.9',
-              draft: false,
-              prerelease: true,
-              assets: [
-                { name: 'qwen-code-linux-x64-bun-aot-preview.tar.gz' },
-                { name: 'SHA256SUMS' },
-              ],
-            },
-          ]),
-        ),
-      );
+      .mockResolvedValueOnce(page('bun-aot-preview-v0.30.9-r2'));
     vi.stubGlobal('fetch', fetchMock);
 
     const info = await fetchAotPreviewUpdateInfo(
@@ -204,7 +199,7 @@ describe('Bun AOT preview update discovery', () => {
       latest: '0.30.9',
       type: 'latest',
       name: '@qwen-code/qwen-code',
-      releaseTag: 'bun-aot-preview-v0.30.9',
+      releaseTag: 'bun-aot-preview-v0.30.9-r2',
     });
   });
 
