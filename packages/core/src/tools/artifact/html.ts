@@ -93,7 +93,7 @@ export function validateSelfContained(input: string): string | null {
 
   // Attribute order is insignificant in HTML: match both halves inside one tag.
   const metaRefresh =
-    /<meta\b(?=[^>]*http-equiv\s*=\s*["']?refresh["']?)(?=[^>]*\burl\s*=\s*(?:https?:)?\/\/)[^>]*/i.exec(
+    /<meta\b(?=[^>]*http-equiv\s*=\s*["']?refresh["']?)(?=[^>]*\burl\s*=\s*["']?\s*(?:https?:)?\/\/)[^>]*/i.exec(
       scan,
     );
   if (metaRefresh) {
