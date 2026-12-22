@@ -36,16 +36,17 @@ const web = (domain: string): ShellOperation => ({
   virtualTool: 'web_fetch',
   domain,
 });
-/** A write whose path was resolved against a cwd the analysis cannot know. */
-const uncertainWrite = (
-  filePath: string,
-  pathMayDependOnCwd = true,
-): ShellOperation => ({
-  virtualTool: 'write_file',
-  filePath,
-  cwdUnknown: true,
-  pathMayDependOnCwd,
-});
+/** An op whose path was resolved against a cwd the analysis cannot know. */
+const uncertain =
+  (virtualTool: ShellOperation['virtualTool']) =>
+  (filePath: string, pathMayDependOnCwd = true): ShellOperation => ({
+    virtualTool,
+    filePath,
+    cwdUnknown: true,
+    pathMayDependOnCwd,
+  });
+const uncertainWrite = uncertain('write_file');
+const uncertainRead = uncertain('read_file');
 const ops = (command: string) => extractShellOperations(command, CWD);
 const across = (command: string) =>
   extractShellOperationsAcrossCommand(command, '/repo');
@@ -1251,6 +1252,22 @@ describe('extractShellOperationsAcrossCommand', () => {
       ).toEqual([
         uncertainWrite('/tmp/out.txt', false),
         uncertainWrite('/repo/rel.txt', true),
+      ]);
+    });
+
+    it('escalates relative ops under a dynamic wrapper chdir, not outer redirects', () => {
+      expect(across('env -C "$BASE" cat notes.txt')).toEqual([
+        uncertainRead('/repo/notes.txt'),
+      ]);
+      expect(across('sudo -D "$BASE" cat notes.txt')).toEqual([
+        uncertainRead('/repo/notes.txt'),
+      ]);
+      expect(across('env -C "$BASE" cat notes.txt > out.txt')).toEqual([
+        uncertainRead('/repo/notes.txt'),
+        write('/repo/out.txt'),
+      ]);
+      expect(across('env -C "$BASE" cat /work/notes.txt')).toEqual([
+        uncertainRead('/work/notes.txt', false),
       ]);
     });
 

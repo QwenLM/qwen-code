@@ -2421,14 +2421,15 @@ function extractOperationsFromTokens(
   cwd: string,
   depth: number,
   cwdUnknown: boolean,
-): { ops: ShellOperation[]; unwrapped: boolean } {
+): { ops: ShellOperation[]; unwrapped: boolean; opsCwdUnknown: boolean } {
   let idx = 0;
   while (idx < rawTokens.length && isEnvAssignmentToken(rawTokens[idx]!)) {
     idx++;
   }
 
   const rawCmdName = rawTokens[idx];
-  if (!rawCmdName) return { ops: [], unwrapped: false };
+  if (!rawCmdName)
+    return { ops: [], unwrapped: false, opsCwdUnknown: cwdUnknown };
 
   const cmdName = normalizeCommandName(rawCmdName);
 
@@ -2474,7 +2475,11 @@ function extractOperationsFromTokens(
               : attachedSplit;
           if (splitArg !== undefined) {
             if (!splitArg || depth >= MAX_SHELL_UNWRAP_DEPTH) {
-              return { ops: [], unwrapped: false };
+              return {
+                ops: [],
+                unwrapped: false,
+                opsCwdUnknown: nextCwdUnknown,
+              };
             }
             const restIdx = isSeparateSplit ? startIdx + 2 : startIdx + 1;
             const splitTokens = tokenize(
@@ -2550,7 +2555,7 @@ function extractOperationsFromTokens(
         nextCwdUnknown,
       );
     }
-    return { ops: [], unwrapped: false };
+    return { ops: [], unwrapped: false, opsCwdUnknown: nextCwdUnknown };
   }
 
   const args = rawTokens.slice(idx + 1);
@@ -2560,17 +2565,19 @@ function extractOperationsFromTokens(
       return {
         ops: walkCompoundCommand(interpreterScript, cwd, depth + 1, cwdUnknown),
         unwrapped: true,
+        opsCwdUnknown: cwdUnknown,
       };
     }
     shellSemanticsDebugLogger.warn(
       `Shell wrapper unwrap depth limit reached (${MAX_SHELL_UNWRAP_DEPTH}); analysing remaining command as-is.`,
     );
-    return { ops: [], unwrapped: false };
+    return { ops: [], unwrapped: false, opsCwdUnknown: cwdUnknown };
   }
 
   return {
     ops: extractShellArgumentOperations(cmdName, args, cwd),
     unwrapped: false,
+    opsCwdUnknown: cwdUnknown,
   };
 }
 
@@ -2608,7 +2615,7 @@ function extractShellOperationsWithDepth(
   const { readFiles: redirectReads, writeFiles: redirectWrites } =
     extractRedirects(tokens, cwd, fdRedirects, fdCloses, bares);
 
-  const { ops, unwrapped } = extractOperationsFromTokens(
+  const { ops, unwrapped, opsCwdUnknown } = extractOperationsFromTokens(
     tokens,
     cwd,
     depth,
@@ -2620,7 +2627,13 @@ function extractShellOperationsWithDepth(
   });
 
   if (!cwdUnknown) {
-    return [...ops, ...redirectOps];
+    // A wrapper chdir with a dynamic target (`env -C "$DIR"`, `sudo -D "$DIR"`)
+    // leaves the wrapped command's cwd unknown even though the caller's is
+    // known. The caller's shell sets up outer redirects in its own cwd, so only
+    // the command's own operations carry the escalation.
+    return opsCwdUnknown && !unwrapped
+      ? [...markCwdUnknownOps(ops, simpleCommand, cwd), ...redirectOps]
+      : [...ops, ...redirectOps];
   }
   if (unwrapped) {
     // Inner interpreter operations already carry accurate cwdUnknown metadata
