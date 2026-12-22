@@ -2661,6 +2661,7 @@ globalThis.fetch = async (url) => {
     'export const NATIVE_PLATFORM_SPECS = [];',
     "export const NATIVE_PLATFORM_SPECS = [{ id: 'darwin-x64' }];",
     "export const NATIVE_PLATFORM_SPECS = [{ id: 'darwin-x64', requiredTools: 'ripgrep' }];",
+    "export const NATIVE_PLATFORM_SPECS = [{ id: 'darwin-x64', requiredTools: [] }];",
   ]) {
     fs.rmSync(runtimeDir, { recursive: true, force: true });
     fs.writeFileSync(legacyReleaseMatrix, `${brokenShape}\n`);

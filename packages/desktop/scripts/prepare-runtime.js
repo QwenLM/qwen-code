@@ -595,7 +595,10 @@ function stageTargetVendorBinaries(root, runtimeLibDir, runtimeTarget) {
         (entry) => entry.id === runtimeTarget,
       )?.requiredTools
     : undefined;
-  const hasExplicitDeclaration = Array.isArray(declaredTools);
+  // Every desktop target ships at least one vendored tool, so an empty list is
+  // contradictory data rather than a declaration that nothing is required.
+  const hasExplicitDeclaration =
+    Array.isArray(declaredTools) && declaredTools.length > 0;
   // Early releases (e.g. v0.29.4) load release-packages.mjs without exporting
   // NATIVE_PLATFORM_SPECS at all; their tool set is the pre-S3 table pinned
   // here. A present but malformed export is a broken matrix, not an early one.
