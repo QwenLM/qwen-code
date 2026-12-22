@@ -94,7 +94,7 @@ jobs:
             printf '%s\n' "$verify_out"
             grep -Fq "backend: ${backend} → ${backend}" <<< "$verify_out"
             grep -Fq "Confinement verified (4 checks)." <<< "$verify_out"
-            ! grep -Eq '^FAIL ' <<< "$verify_out"
+            if grep -q '^FAIL ' <<< "$verify_out"; then exit 1; fi
 
             local cmd_out
             cmd_out=$(

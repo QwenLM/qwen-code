@@ -69,6 +69,9 @@ it('verifies installed Landlock and Bubblewrap sandboxes before uploading the ca
   expect(sandboxStep.run).toContain('"$cli" sandbox -- /bin/sh -c');
   expect(sandboxStep.run).toContain('backend: ${backend} → ${backend}');
   expect(sandboxStep.run).toContain('Confinement verified (4 checks).');
+  expect(sandboxStep.run).toContain(
+    `if grep -q '^FAIL ' <<< "$verify_out"; then exit 1; fi`,
+  );
   expect(sandboxStep.run).toContain('run_sandbox_smoke landlock open');
   expect(sandboxStep.run).toContain('run_sandbox_smoke bwrap closed');
 });
