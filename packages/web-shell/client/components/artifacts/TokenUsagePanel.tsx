@@ -378,7 +378,7 @@ function TokenUsageBody({
       <div key="primary" className={styles.primaryColumn}>
         <div className={styles.heroMeta}>
           {status.promptCount > 0 && (
-            <span className={styles.updatedAt}>
+            <span className={styles.metaText}>
               {t('tokenUsage.bar.turns', { count: status.promptCount })}
             </span>
           )}
@@ -392,7 +392,7 @@ function TokenUsageBody({
             <RefreshCwIcon size={14} aria-hidden="true" />
           </button>
           {lastUpdated > 0 && (
-            <span className={styles.updatedAt}>
+            <span className={styles.metaText}>
               {t('tokenUsage.updatedAt', {
                 time: new Date(lastUpdated).toLocaleTimeString(),
               })}
