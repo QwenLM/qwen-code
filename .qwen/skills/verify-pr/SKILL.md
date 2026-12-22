@@ -3168,10 +3168,10 @@ or contract version too.
     DOM assertions routinely miss misaligned grids, clipped draw states,
     overlapping popovers, or disproportionate screen footprint. Open and
     inspect every captured PNG with multimodal vision before finalizing your
-    findings and verdict. Keep captures selective within the 8-image / 2 MB
-    evidence budget, preferring before/after pairs at key viewports with
-    descriptive kebab-case captions (`01-desktop-base-vs-head.png`,
-    `02-mobile-head-open.png`).
+    findings and verdict. Keep captures selective within the evidence budget
+    of 8 images total (2 MB each), preferring before/after pairs at key
+    viewports with descriptive kebab-case captions
+    (`01-desktop-base-vs-head.png`, `02-mobile-head-open.png`).
   - **L2 — Anchored visual craft and information-design observations
     (`findings` at `fail: 0`; never `blocked`).** Evaluate rendered craft
     strictly against objective anchors rather than personal taste: (1)

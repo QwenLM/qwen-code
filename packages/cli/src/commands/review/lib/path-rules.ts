@@ -315,6 +315,8 @@ That prose is also the only place in the PR where the contract appears in falsif
 };
 
 const UI_FILE_EXT = /\.(?:[tj]sx|vue|svelte|astro|css|s[ac]ss|less)$/i;
+const UI_OUTPUT_ROOT =
+  /^(?:build|out|storybook-static|\.next|\.nuxt|\.svelte-kit|\.output)\//i;
 const UI_NON_PROD_DIR =
   /(?:^|\/)(?:__tests__|__mocks__|__stories__|__snapshots__|\.storybook|tests?|e2e|cypress|playwright|dist|coverage|generated)\//i;
 const UI_NON_PROD_FILE =
@@ -331,6 +333,7 @@ const UI_USABILITY: PathRule = {
   matches: (p) => {
     if (!UI_FILE_EXT.test(p)) return false;
     if (/^\.github\//i.test(p)) return false;
+    if (UI_OUTPUT_ROOT.test(p)) return false;
     if (NOT_OURS.test(p)) return false;
     if (UI_NON_PROD_DIR.test(p)) return false;
     if (UI_NON_PROD_FILE.test(p)) return false;

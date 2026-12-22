@@ -21,8 +21,10 @@ describe('review SKILL.md Step 2 nested rules loading', () => {
 
     const step2 = body.slice(step2Start, step3Start);
     expect(step2).toContain('review load-rules <resolved_base_ref>');
-    expect(step2).toContain('--plan <plan-path>');
+    expect(step2).toContain('--plan <absolute-plan-path>');
     expect(step2).toContain('--path <repo-relative-file>');
     expect(step2).toContain('nested `<dir>/AGENTS.md` and `<dir>/QWEN.md`');
+    expect(step2).toContain('absolute');
+    expect(step2).toContain('nested sections are filtered to the brief');
   });
 });

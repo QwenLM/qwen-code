@@ -93,6 +93,17 @@ describe('extractCodeReviewSection', () => {
     expect(got).not.toContain('## End');
   });
 
+  it('ignores ## headings inside fenced code blocks and documentation samples', () => {
+    const md =
+      '## Example\n```md\n## Code Review\n- sample\n```\n' +
+      '## Code Review\n- real\n```md\n## Fake boundary\n```\n- after fence\n## End\n';
+    const got = extractCodeReviewSection(md)!;
+    expect(got).toContain('- real');
+    expect(got).toContain('## Fake boundary');
+    expect(got).toContain('- after fence');
+    expect(got).not.toContain('## End');
+  });
+
   // The whole point of #3: this repo's own AGENTS.md must carry a section the
   // loader can find, or every /review in the repo runs with zero project rules.
   it('AGENTS.md has a Code Review section the loader extracts non-empty', () => {
@@ -403,6 +414,23 @@ describe('loadCombined and load-rules CLI with nested AGENTS.md / QWEN.md', () =
     expect(res.loaded).toEqual(['a/AGENTS.md']);
     expect(res.combined).toContain('- shallow a rule');
     expect(res.combined).not.toContain('- deep d rule');
+  });
+
+  it('probes nested candidate paths in batches and finds rules in a later batch', () => {
+    const dir = Array.from(
+      { length: 101 },
+      (_, i) => `l${String(i).padStart(3, '0')}`,
+    ).join('/');
+    const repo = initRepo({
+      [`${dir}/AGENTS.md`]: '## Code Review\n- later batch rule\n',
+      [`${dir}/file.ts`]: 'export const x = 1;\n',
+    });
+    dirsToClean.push(repo);
+    process.chdir(repo);
+
+    const res = loadCombined('main', { paths: [`${dir}/file.ts`] });
+    expect(res.loaded).toEqual([`${dir}/AGENTS.md`]);
+    expect(res.combined).toContain('- later batch rule');
   });
 
   it('treats option-like baseRef and nonexistent baseRef safely without false unread warnings', () => {

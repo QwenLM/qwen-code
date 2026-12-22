@@ -62,12 +62,31 @@ const FENCE_OPEN_RE = /^[ ]{0,3}(?:(`{3,})[^`]*|(~{3,}).*)$/;
 export function extractCodeReviewSection(content: string): string | null {
   // Find `## Code Review` heading and return everything up to the next
   // top-level `## ` heading, or end of file. Done with line-based scanning
-  // rather than a regex with `\Z` (which JS doesn't support).
-  const lines = content.split('\n');
+  // rather than a regex with `\Z` (which JS doesn't support). Fenced code
+  // blocks are skipped so a `## ` line inside an example never truncates the
+  // section (or starts it on a documentation sample).
+  const lines = content.replace(/\r\n/g, '\n').split('\n');
   let start = -1;
   let end = lines.length;
+  let fenceChar: '`' | '~' | null = null;
+  let fenceLen = 0;
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
+    if (fenceChar !== null) {
+      const closeRe = new RegExp(`^[ ]{0,3}${fenceChar}{${fenceLen},}[ \\t]*$`);
+      if (closeRe.test(line)) {
+        fenceChar = null;
+        fenceLen = 0;
+      }
+      continue;
+    }
+    const open = FENCE_OPEN_RE.exec(line);
+    if (open) {
+      const marker = open[1] ?? open[2];
+      fenceChar = marker[0] as '`' | '~';
+      fenceLen = marker.length;
+      continue;
+    }
     if (start < 0) {
       if (/^## Code Review\s*$/i.test(line)) start = i;
     } else if (/^## /.test(line)) {

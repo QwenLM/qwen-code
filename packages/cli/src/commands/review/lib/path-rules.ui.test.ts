@@ -79,6 +79,12 @@ describe('pathRulesFor — the UI usability and accessibility rule', () => {
     // Generated, minified, build output, and vendored trees stay silent.
     ['src/components/Icons.generated.tsx', false],
     ['public/bootstrap.min.css', false],
+    ['build/assets/index.css', false],
+    ['out/assets/index.css', false],
+    ['storybook-static/index.css', false],
+    ['.next/static/css/app.css', false],
+    ['.nuxt/app.css', false],
+    ['.output/public/app.css', false],
     ['dist/assets/index.css', false],
     ['coverage/lcov-report/base.css', false],
     ['src/generated/theme.css', false],
