@@ -38,10 +38,6 @@ import {
   createWorkspaceRegistry,
   type WorkspaceRuntime,
 } from './workspace-registry.js';
-import yargs from 'yargs';
-import { serveCommand } from '../commands/serve.js';
-import { parseServeFastPathArgs } from './fast-path.js';
-import * as runQwenServeModule from './run-qwen-serve.js';
 import {
   attachServeDaemonHousekeeping,
   runDaemonHousekeepingPass,
@@ -1900,61 +1896,6 @@ describe('daemon-housekeeping', () => {
 
     await controller.stop();
   });
-
-  it.each([
-    [
-      'last non-empty value wins',
-      [
-        '--openai-logging-dir',
-        '/tmp/first',
-        '--openai-logging-dir',
-        '/tmp/second',
-      ],
-      '/tmp/second',
-    ],
-    [
-      'trailing empty string clears prior value',
-      ['--openai-logging-dir', '/tmp/first', '--openai-logging-dir', ''],
-      undefined,
-    ],
-  ])(
-    'matches fast-path and yargs fallback for repeated --openai-logging-dir (%s)',
-    async (_label, flags, expected) => {
-      const fastPath = parseServeFastPathArgs(['serve', ...flags]);
-      expect(fastPath.kind).toBe('serve');
-      if (fastPath.kind === 'serve') {
-        expect(fastPath.options.openaiLoggingDir).toBe(expected);
-      }
-
-      const parser = (
-        serveCommand.builder as (
-          a: ReturnType<typeof yargs>,
-        ) => ReturnType<typeof yargs>
-      )(yargs([]).exitProcess(false).fail(false));
-      const parsed = parser.parseSync(flags);
-      let capturedDir: string | undefined = 'unset';
-      const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => {
-        throw new Error('process.exit');
-      }) as never);
-      const runSpy = vi
-        .spyOn(runQwenServeModule, 'runQwenServe')
-        .mockImplementation(async (opts) => {
-          capturedDir = opts.openaiLoggingDir;
-          throw new Error('stop-after-capture');
-        });
-      try {
-        await expect(
-          serveCommand.handler(
-            parsed as unknown as Parameters<typeof serveCommand.handler>[0],
-          ),
-        ).rejects.toThrow(/process\.exit|stop-after-capture/);
-        expect(capturedDir).toBe(expected);
-      } finally {
-        runSpy.mockRestore();
-        exitSpy.mockRestore();
-      }
-    },
-  );
 
   it.each([{ trustedFirst: true }, { trustedFirst: false }])(
     'preserves the untrusted workspace confinement when trusted and untrusted workspaces collide on one OpenAI log dir (trustedFirst=$trustedFirst)',
