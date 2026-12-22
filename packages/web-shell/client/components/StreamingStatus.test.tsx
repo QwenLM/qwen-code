@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { act, type ReactNode } from 'react';
+import { act } from 'react';
 import postcss, { type AtRule, type ChildNode, type Rule } from 'postcss';
 import type { DaemonTranscriptBlock } from '@qwen-code/sdk/daemon';
 import { formatPeerDisplay } from '@qwen-code/qwen-code-core';
@@ -47,7 +47,6 @@ function render(
     startedAt?: number;
     backgroundLabel?: string;
     backgroundKind?: string;
-    trailing?: ReactNode;
     onCancel?: () => void;
     onRetryNow?: () => void;
     cancelArmed?: boolean;
@@ -308,17 +307,6 @@ describe('StreamingStatus response speed', () => {
     expect(metaText).toMatch(/\b20 tok\b/);
     expect(metaText).not.toContain('tokens');
     expect(container.textContent).not.toContain('tok/s');
-  });
-});
-
-describe('StreamingStatus trailing slot', () => {
-  it('renders the trailing control after the status metadata', () => {
-    const container = render(
-      {},
-      { trailing: <button type="button">game</button> },
-    );
-    const status = container.firstElementChild;
-    expect(status?.lastElementChild?.textContent).toBe('game');
   });
 });
 

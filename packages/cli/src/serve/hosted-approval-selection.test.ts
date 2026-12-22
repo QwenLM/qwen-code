@@ -145,6 +145,42 @@ describe('Hosted approval selection', () => {
     await expect(read()).rejects.toThrow('regressed');
     expect(permissionRules.allow).toEqual(['Bash(git status*)']);
   });
+  it('accepts up to 64 allow rules in Turn snapshots and rejects over-limit rule sets', async () => {
+    const cliAllow = (count: number) =>
+      Array.from(
+        { length: count },
+        (_, i) => `Bash(example-cli read ${i + 1})`,
+      );
+    for (const count of [32, 33, 35, 64]) {
+      const permissionRules = { allow: cliAllow(count), ask: [], deny: [] };
+      const selected = {
+        mode: 'default' as const,
+        revision: 1,
+        permissionRules,
+      };
+      expect(parseHostedApprovalSelection(selected)).toEqual(selected);
+      expect(
+        await hostedTurnApproval(committed(selected), 'prompt', {
+          mode: 'default',
+          timeoutMs: 1000,
+        }),
+      ).toEqual({ mode: 'default', timeoutMs: 1000, permissionRules });
+    }
+    for (const invalidRules of [
+      { allow: cliAllow(65), ask: [], deny: [] },
+      { allow: cliAllow(64), ask: ['Write'], deny: [] },
+      { allow: [], ask: cliAllow(33), deny: [] },
+      { allow: [], ask: [], deny: cliAllow(33) },
+    ]) {
+      expect(() =>
+        parseHostedApprovalSelection({
+          mode: 'default',
+          revision: 1,
+          permissionRules: invalidRules,
+        }),
+      ).toThrow('Invalid portable');
+    }
+  });
   it.each(['monitor', 'automation', 'session_message'])(
     'seeds a %s wake from SQL while preserving a normal Turn admission',
     async (source) => {
