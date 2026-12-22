@@ -14,7 +14,6 @@ import type {
   DaemonTranscriptBlock,
 } from '@qwen-code/sdk/daemon';
 import {
-  projectAppendedTailMessages,
   projectAppendedTailResult,
   reuseUnchangedProjectedPrefix,
   transcriptBlocksToLocalizedMessages,
@@ -113,7 +112,7 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-describe('projectAppendedTailMessages', () => {
+describe('projectAppendedTailResult messages', () => {
   it('projects only the appended user block and preserves all prefix message references', () => {
     const prefixBlocks: DaemonTranscriptBlock[] = [];
     for (let index = 0; index < 40; index += 1) {
@@ -128,11 +127,11 @@ describe('projectAppendedTailMessages', () => {
 
     const appended = makeUserBlock('local-user-1', 'new message');
     const nextBlocks = [...prefixBlocks, appended];
-    const incremental = projectAppendedTailMessages(
+    const incremental = projectAppendedTailResult(
       { blocks: prefixBlocks, messages: previousMessages, t },
       nextBlocks,
       t,
-    );
+    )?.messages;
 
     expect(incremental).toBeDefined();
     expect(adapterSpies.projectedCounts).toEqual([1]);
@@ -163,11 +162,11 @@ describe('projectAppendedTailMessages', () => {
     ];
 
     expect(
-      projectAppendedTailMessages(
+      projectAppendedTailResult(
         { blocks: prefixBlocks, messages: previousMessages, t },
         replaced,
         t,
-      ),
+      )?.messages,
     ).toBeUndefined();
   });
 
@@ -184,14 +183,18 @@ describe('projectAppendedTailMessages', () => {
     const previous = { blocks: prefixBlocks, messages: previousMessages, t };
 
     expect(
-      projectAppendedTailMessages(previous, prefixBlocks.slice(0, 2), t),
+      projectAppendedTailResult(previous, prefixBlocks.slice(0, 2), t)
+        ?.messages,
     ).toBeUndefined();
     expect(
-      projectAppendedTailMessages(previous, prefixBlocks.slice(0, 1), t),
+      projectAppendedTailResult(previous, prefixBlocks.slice(0, 1), t)
+        ?.messages,
     ).toBeUndefined();
-    expect(projectAppendedTailMessages(previous, [], t)).toBeUndefined();
     expect(
-      projectAppendedTailMessages(previous, [...prefixBlocks], t),
+      projectAppendedTailResult(previous, [], t)?.messages,
+    ).toBeUndefined();
+    expect(
+      projectAppendedTailResult(previous, [...prefixBlocks], t)?.messages,
     ).toBeUndefined();
   });
 
@@ -205,11 +208,11 @@ describe('projectAppendedTailMessages', () => {
     );
 
     expect(
-      projectAppendedTailMessages(
+      projectAppendedTailResult(
         { blocks: prefixBlocks, messages: previousMessages, t },
         [...prefixBlocks, makeUserBlock('local-user-1', 'new message')],
         getTranslator('zh-CN'),
-      ),
+      )?.messages,
     ).toBeUndefined();
   });
 
@@ -230,11 +233,11 @@ describe('projectAppendedTailMessages', () => {
       makeUserBlock('local-user-2', 'follow up'),
     ];
 
-    const incremental = projectAppendedTailMessages(
+    const incremental = projectAppendedTailResult(
       { blocks: prefixBlocks, messages: previousMessages, t },
       nextBlocks,
       t,
-    );
+    )?.messages;
 
     expect(incremental).toBeDefined();
     expect(incremental![0]).toBe(previousMessages[0]);
@@ -256,23 +259,23 @@ describe('projectAppendedTailMessages', () => {
     const previous = { blocks: prefixBlocks, messages: previousMessages, t };
 
     expect(
-      projectAppendedTailMessages(
+      projectAppendedTailResult(
         previous,
         [...prefixBlocks, makeAssistantBlock('a-2', 'more')],
         t,
-      ),
+      )?.messages,
     ).toBeUndefined();
 
     expect(
-      projectAppendedTailMessages(
+      projectAppendedTailResult(
         previous,
         [...prefixBlocks, makeUserBlock('u-1', 'duplicate id')],
         t,
-      ),
+      )?.messages,
     ).toBeUndefined();
 
     expect(
-      projectAppendedTailMessages(
+      projectAppendedTailResult(
         previous,
         [
           ...prefixBlocks,
@@ -281,11 +284,11 @@ describe('projectAppendedTailMessages', () => {
           } as Partial<DaemonTextTranscriptBlock>),
         ],
         t,
-      ),
+      )?.messages,
     ).toBeUndefined();
 
     expect(
-      projectAppendedTailMessages(
+      projectAppendedTailResult(
         previous,
         [
           ...prefixBlocks,
@@ -299,7 +302,7 @@ describe('projectAppendedTailMessages', () => {
           }),
         ],
         t,
-      ),
+      )?.messages,
     ).toBeUndefined();
 
     const bgPrefix: DaemonTranscriptBlock[] = [
@@ -314,7 +317,7 @@ describe('projectAppendedTailMessages', () => {
     ];
     const bgMessages = transcriptBlocksToLocalizedMessages(bgPrefix, t);
     expect(
-      projectAppendedTailMessages(
+      projectAppendedTailResult(
         { blocks: bgPrefix, messages: bgMessages, t },
         [
           ...bgPrefix,
@@ -323,7 +326,7 @@ describe('projectAppendedTailMessages', () => {
           }),
         ],
         t,
-      ),
+      )?.messages,
     ).toBeUndefined();
   });
 });
@@ -515,7 +518,7 @@ describe('useMessagesFromBlocks incremental tail append', () => {
 });
 
 describe('projectAppendedTailResult', () => {
-  it('emits an append-tail delta matching projectAppendedTailMessages', () => {
+  it('emits an append-tail delta matching full transcript projection', () => {
     const prefixBlocks: DaemonTranscriptBlock[] = [
       makeUserBlock('u-1', 'first'),
       makeAssistantBlock('a-1', 'reply'),
@@ -531,14 +534,11 @@ describe('projectAppendedTailResult', () => {
       nextBlocks,
       t,
     );
-    const messagesOnly = projectAppendedTailMessages(
-      { blocks: prefixBlocks, messages: previousMessages, t },
-      nextBlocks,
-      t,
-    );
 
     expect(result).toBeDefined();
-    expect(result!.messages).toEqual(messagesOnly);
+    expect(result!.messages).toEqual(
+      transcriptBlocksToLocalizedMessages(nextBlocks, t),
+    );
     expect(result!.delta).toEqual({
       kind: 'append-tail',
       previous: previousMessages,

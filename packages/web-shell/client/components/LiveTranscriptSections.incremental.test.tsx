@@ -441,6 +441,8 @@ describe('resolveDisplayMessages and buildDisplayMessages', () => {
     expect(cache.displayMessages).toEqual(
       buildDisplayMessages(appendedHidden, null),
     );
+    expect(cache.hiddenCount).toBe(3);
+    expect(cache.lastHiddenIndex).toBe(5);
 
     // Follow-up streaming update after the newly appended hidden message stays exact.
     const streamedAfterSwitch = appendedHidden.slice();

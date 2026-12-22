@@ -84,9 +84,12 @@ export interface HiddenModelSwitchScan {
 }
 
 /**
- * Scans `messages[start..end)` and omits hidden model-switch notices. When
- * `target` is provided, visible messages are appended directly into it;
- * otherwise `filtered` stays `undefined` until the first hidden notice is seen.
+ * Scans `messages[start..end)` and omits hidden model-switch notices.
+ *
+ * Without `target`, `filtered` stays `undefined` until the first hidden notice
+ * is seen (so a clean slice allocates nothing) and is a new visible array
+ * afterwards. With `target`, visible messages are appended directly into
+ * `target`, which is also returned as `filtered`.
  */
 export function filterHiddenModelSwitchSlice(
   messages: readonly Message[],

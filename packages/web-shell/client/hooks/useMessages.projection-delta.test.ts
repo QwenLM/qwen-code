@@ -11,7 +11,6 @@ import type {
   DaemonTranscriptBlock,
 } from '@qwen-code/sdk/daemon';
 import {
-  projectStreamingTailMessages,
   projectStreamingTailResult,
   transcriptBlocksToLocalizedMessages,
 } from './useMessages';
@@ -65,14 +64,11 @@ describe('projectStreamingTailResult', () => {
       nextBlocks,
       t,
     );
-    const wrapperMessages = projectStreamingTailMessages(
-      { blocks: [user, assistant], messages: previousMessages, t },
-      nextBlocks,
-      t,
-    );
 
     expect(result).toBeDefined();
-    expect(result!.messages).toEqual(wrapperMessages);
+    expect(result!.messages).toEqual(
+      transcriptBlocksToLocalizedMessages(nextBlocks, t),
+    );
     expect(result!.delta).toEqual({
       kind: 'replace-one',
       previous: previousMessages,
@@ -219,6 +215,30 @@ describe('projectStreamingTailResult', () => {
         t,
         {
           source: {},
+          revision: 2,
+          tailAppendBarrierRevision: 1,
+          tailBlockId: assistant.id,
+        },
+      ),
+    ).toBeUndefined();
+
+    const source = {};
+    expect(
+      projectStreamingTailResult(
+        {
+          blocks: [user, assistant],
+          messages: previousMessages,
+          t,
+          blockChangeSummary: {
+            source,
+            revision: 1,
+            tailAppendBarrierRevision: 1,
+          },
+        },
+        [user, { ...assistant, text: 'ab' }],
+        t,
+        {
+          source,
           revision: 2,
           tailAppendBarrierRevision: 1,
           tailBlockId: assistant.id,

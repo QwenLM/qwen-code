@@ -195,18 +195,6 @@ export function projectAppendedTailResult(
   };
 }
 
-/**
- * Messages-only test oracle wrapper over `projectAppendedTailResult`;
- * production calls `projectAppendedTailResult` directly to preserve delta metadata.
- */
-export function projectAppendedTailMessages(
-  previous: MessageProjection | undefined,
-  blocks: readonly DaemonTranscriptBlock[],
-  t: Translator,
-): Message[] | undefined {
-  return projectAppendedTailResult(previous, blocks, t)?.messages;
-}
-
 export function reuseUnchangedProjectedPrefix(
   previous: MessageProjection | undefined,
   blocks: readonly DaemonTranscriptBlock[],
@@ -381,20 +369,6 @@ export function projectStreamingTailResult(
       index: messageIndex,
     },
   };
-}
-
-/**
- * Messages-only test oracle wrapper over `projectStreamingTailResult`;
- * production calls `projectStreamingTailResult` directly to preserve delta metadata.
- */
-export function projectStreamingTailMessages(
-  previous: MessageProjection | undefined,
-  blocks: readonly DaemonTranscriptBlock[],
-  t: Translator,
-  blockChangeSummary?: DaemonTranscriptBlockChangeSummary,
-): Message[] | undefined {
-  return projectStreamingTailResult(previous, blocks, t, blockChangeSummary)
-    ?.messages;
 }
 
 function getRecord(value: unknown): Record<string, unknown> | undefined {
