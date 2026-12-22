@@ -35,6 +35,10 @@ async function appendConfig(text: string): Promise<void> {
   await fs.appendFile(path.join(repo, '.git', 'config'), text);
 }
 
+// Git config on Windows rejects backslash-separated absolute paths; write
+// POSIX separators into config while using native paths for filesystem calls.
+const toConfigPath = (filePath: string): string => filePath.replace(/\\/g, '/');
+
 const query = (paths: string[]) => getGitIgnoredPaths(repo, paths, process.env);
 
 beforeEach(async () => {
@@ -60,7 +64,7 @@ describe('git config ignore directive parsing', () => {
     // >64 KiB so the config is fingerprinted; the trailing backslash lives in a
     // comment and must not swallow the following [core] section.
     await appendConfig(
-      `${branchStanzas(1200)}# copy from C:\\old\\\n[core]\n\texcludesFile = ${rulesPath}\n`,
+      `${branchStanzas(1200)}# copy from C:\\old\\\n[core]\n\texcludesFile = ${toConfigPath(rulesPath)}\n`,
     );
     expect(
       (await fs.stat(path.join(repo, '.git', 'config'))).size,
@@ -78,7 +82,7 @@ describe('git config ignore directive parsing', () => {
 
   it('treats an escaped trailing backslash as a literal value, not a continuation', async () => {
     await appendConfig(
-      `${branchStanzas(1200)}[alias]\n\tx = a\\\\\n[core]\n\texcludesFile = ${rulesPath}\n`,
+      `${branchStanzas(1200)}[alias]\n\tx = a\\\\\n[core]\n\texcludesFile = ${toConfigPath(rulesPath)}\n`,
     );
 
     expect(await query(['a.log', 'a.tmp'])).toEqual(['a.log']);
@@ -87,10 +91,12 @@ describe('git config ignore directive parsing', () => {
   });
 
   it('joins backslash-continued config values before reading core.excludesFile', async () => {
-    const head = `${directory}/`;
-    expect(rulesPath).toBe(`${head}rules`);
+    const configRulesPath = toConfigPath(rulesPath);
+    const head = configRulesPath.slice(0, configRulesPath.lastIndexOf('/') + 1);
+    const tail = configRulesPath.slice(head.length);
+    expect(`${head}${tail}`).toBe(configRulesPath);
     await appendConfig(
-      `${branchStanzas(1200)}[core]\n\texcludesFile = ${head}\\\nrules\n`,
+      `${branchStanzas(1200)}[core]\n\texcludesFile = ${head}\\\n${tail}\n`,
     );
 
     const exec = vi.mocked(execFile);
@@ -109,7 +115,7 @@ describe('git config ignore directive parsing', () => {
     // 1024-line join budget, so the repo stays unfingerprintable and each
     // request delegates to real git instead of blocking the parser.
     await appendConfig(
-      `[alias]\n\tlong = ${'x\\\n'.repeat(1500)}end\n[core]\n\texcludesFile = ${rulesPath}\n`,
+      `[alias]\n\tlong = ${'x\\\n'.repeat(1500)}end\n[core]\n\texcludesFile = ${toConfigPath(rulesPath)}\n`,
     );
 
     const exec = vi.mocked(execFile);
@@ -118,4 +124,25 @@ describe('git config ignore directive parsing', () => {
     expect(await query(['a.log', 'a.tmp'])).toEqual(['a.log']);
     expect(exec).toHaveBeenCalledTimes(2);
   });
+
+  // A trailing-space filename is only representable on POSIX filesystems.
+  it.skipIf(process.platform === 'win32')(
+    'preserves a quoted trailing space in core.excludesFile',
+    async () => {
+      const spacedRules = `${rulesPath} `;
+      await fs.writeFile(spacedRules, '*.bak\n');
+      await appendConfig(
+        `${branchStanzas(1200)}[core]\n\texcludesFile = "${toConfigPath(spacedRules)}"\n`,
+      );
+
+      const exec = vi.mocked(execFile);
+      exec.mockClear();
+      expect(await query(['a.log', 'a.tmp'])).toEqual(['a.log']);
+      expect(exec).toHaveBeenCalledTimes(1);
+
+      await fs.writeFile(spacedRules, '*.bak\n*.tmp\n');
+      expect(await query(['a.log', 'a.tmp'])).toEqual(['a.log', 'a.tmp']);
+      expect(exec).toHaveBeenCalledTimes(2);
+    },
+  );
 });

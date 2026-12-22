@@ -91,6 +91,10 @@ async function holdFirstProbe() {
 
 const query = (paths: string[]) => getGitIgnoredPaths(repo, paths, process.env);
 
+// Git config on Windows rejects backslash-separated absolute paths; write
+// POSIX separators into config while using native paths for filesystem calls.
+const toConfigPath = (filePath: string): string => filePath.replace(/\\/g, '/');
+
 describe('unfingerprinted git-ignore fallback', () => {
   it('probes per call instead of coalescing when .git/config exceeds the parse cap', async () => {
     await fs.appendFile(
@@ -122,7 +126,8 @@ describe('unfingerprinted git-ignore fallback', () => {
     await fs.writeFile(excludes, '*.secret\n');
     await fs.appendFile(
       path.join(repo, '.git', 'config'),
-      `[core]\n\texcludesFile = ${excludes}\n` + stanzas('big', 20000),
+      `[core]\n\texcludesFile = ${toConfigPath(excludes)}\n` +
+        stanzas('big', 20000),
     );
 
     const held = await holdFirstProbe();
@@ -148,9 +153,11 @@ describe('unfingerprinted git-ignore fallback', () => {
       const file = path.join(incDir, `c${i}.cfg`);
       await fs.writeFile(
         file,
-        i === 0 ? `[core]\n\texcludesFile = ${excludes}\n` : '# pad\n',
+        i === 0
+          ? `[core]\n\texcludesFile = ${toConfigPath(excludes)}\n`
+          : '# pad\n',
       );
-      parts.push(`[include]\n\tpath = ${file}\n`);
+      parts.push(`[include]\n\tpath = ${toConfigPath(file)}\n`);
     }
     await fs.appendFile(path.join(repo, '.git', 'config'), parts.join(''));
     // Include count exceeds MAX_INCLUDED_CONFIG_FILES, so the repo cannot be

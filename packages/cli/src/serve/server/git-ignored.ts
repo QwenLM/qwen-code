@@ -309,6 +309,17 @@ async function resolveGitDirsAsync(cwd: string): Promise<GitRepoDirs | null> {
 function unquoteGitConfigValue(raw: string): string {
   let out = '';
   let inQuotes = false;
+  let firstQuoted: number | null = null;
+  let lastQuotedEnd: number | null = null;
+  const append = (text: string, quoted: boolean): void => {
+    if (quoted) {
+      if (firstQuoted === null) firstQuoted = out.length;
+      out += text;
+      lastQuotedEnd = out.length;
+      return;
+    }
+    out += text;
+  };
   let i = 0;
   while (i < raw.length) {
     const ch = raw[i]!;
@@ -322,17 +333,25 @@ function unquoteGitConfigValue(raw: string): string {
     }
     if (ch === '\\' && i + 1 < raw.length) {
       const next = raw[i + 1]!;
-      if (next === 'n') out += '\n';
-      else if (next === 't') out += '\t';
-      else if (next === 'b') out += '\b';
-      else out += next;
+      if (next === 'n') append('\n', inQuotes);
+      else if (next === 't') append('\t', inQuotes);
+      else if (next === 'b') append('\b', inQuotes);
+      else append(next, inQuotes);
       i += 2;
       continue;
     }
-    out += ch;
+    append(ch, inQuotes);
     i += 1;
   }
-  return out.trim();
+  // Git trims whitespace outside double quotes only; a quoted filename keeps
+  // its leading/trailing spaces.
+  const leftLimit = firstQuoted ?? out.length;
+  let start = 0;
+  while (start < leftLimit && /\s/.test(out[start]!)) start += 1;
+  const rightLimit = lastQuotedEnd ?? 0;
+  let end = out.length;
+  while (end > rightLimit && /\s/.test(out[end - 1]!)) end -= 1;
+  return out.slice(start, end);
 }
 
 function scanGitConfigLineContinuation(

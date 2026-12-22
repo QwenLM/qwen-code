@@ -26,6 +26,7 @@ import type { WorkspaceFileSystemFactory } from '../../fs/index.js';
 import { gzipJsonResponses } from '../../gzip-response.js';
 import { sendBridgeError } from '../../server/error-response.js';
 import { registerSessionRoutes } from '../session.js';
+import { DEFAULT_MAX_ENTRIES } from './transcript-response-cache.js';
 
 function makeBridge(): AcpSessionBridge {
   return {
@@ -701,10 +702,12 @@ describe('transcript routes ETag, cache, single-flight, and flush coalescing', (
     expect(etag).toMatch(/^W\/"tr-[A-Za-z0-9_-]{27}"$/);
     expect(readSpy).toHaveBeenCalledTimes(1);
 
-    // Evict all 64 slots of TranscriptResponseCache with distinct limit values.
-    for (let limit = 11; limit <= 80; limit += 1) {
+    // Evict the original body entry by inserting one more distinct key than
+    // TranscriptResponseCache holds; deriving the count from the cache
+    // capacity keeps the premise true if the capacity is tuned later.
+    for (let i = 1; i <= DEFAULT_MAX_ENTRIES + 1; i += 1) {
       const fill = await request(app).get(
-        `/session/${sessionId}/transcript?limit=${limit}`,
+        `/session/${sessionId}/transcript?limit=${10 + i}`,
       );
       expect(fill.status).toBe(200);
     }
@@ -716,5 +719,13 @@ describe('transcript routes ETag, cache, single-flight, and flush coalescing', (
     expect(revalidated.status).toBe(304);
     expect(revalidated.headers['etag']).toBe(etag);
     expect(readSpy).toHaveBeenCalledTimes(readsBeforeConditional);
+
+    // Confirm the original body entry really is gone: an unconditional refetch
+    // must read from disk again instead of being served by the body cache.
+    const refetched = await request(app).get(
+      `/session/${sessionId}/transcript?beforeRecordId=a1&limit=10`,
+    );
+    expect(refetched.status).toBe(200);
+    expect(readSpy).toHaveBeenCalledTimes(readsBeforeConditional + 1);
   });
 });
