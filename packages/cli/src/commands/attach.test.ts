@@ -11,9 +11,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
   DaemonDiscoveryEntry,
   DaemonDiscoveryRecord,
-} from '../serve/daemon-discovery.js';
-import { writeDaemonToken } from '../serve/daemon-discovery.js';
-import * as daemonDiscovery from '../serve/daemon-discovery.js';
+} from '@qwen-code/serve/daemon-discovery.js';
+import { writeDaemonToken } from '@qwen-code/serve/daemon-discovery.js';
+import * as daemonDiscovery from '@qwen-code/serve/daemon-discovery.js';
 import * as stdio from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import {
   attachCommand,

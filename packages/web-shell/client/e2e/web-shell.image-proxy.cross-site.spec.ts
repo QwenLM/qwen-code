@@ -64,7 +64,7 @@ async function startRemoteImageProxyServer(allowedOrigin: string): Promise<{
           : authorization,
         url: req.url,
       });
-      // Mirrors packages/cli/src/serve/routes/image-proxy.ts cross-site guard.
+      // Mirrors packages/serve/src/routes/image-proxy.ts cross-site guard.
       if (
         (Array.isArray(secFetchSite) ? secFetchSite[0] : secFetchSite)
           ?.trim()
