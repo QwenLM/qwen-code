@@ -2902,10 +2902,6 @@ function walkCompoundCommand(
         );
         continue;
       }
-    } else if (stripShellWrapper(sub) !== sub) {
-      shellSemanticsDebugLogger.warn(
-        `Shell wrapper unwrap depth limit reached (${MAX_SHELL_UNWRAP_DEPTH}); analysing remaining command as-is.`,
-      );
     }
 
     ops.push(

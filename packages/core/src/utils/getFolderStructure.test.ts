@@ -364,5 +364,30 @@ describe('getFolderStructure', () => {
       expect(structure).not.toContain('hidden.txt');
       expect(structure).not.toContain(`nested${path.sep}`);
     });
+
+    it('omits directories denied by direct ListFiles(...) rules', async () => {
+      await createTestFiles(
+        ['public', 'readme.txt'],
+        ['restricted', 'secret.txt'],
+      );
+
+      const permissionManager = new PermissionManager({
+        getProjectRoot: () => testRootDir,
+        getCwd: () => testRootDir,
+        getPermissionsAllow: () => [],
+        getPermissionsAsk: () => [],
+        getPermissionsDeny: () => ['ListFiles(./restricted)'],
+      });
+      permissionManager.initialize();
+
+      const structure = await getFolderStructure(testRootDir, {
+        maxItems: 50,
+        permissionManager,
+      });
+
+      expect(structure).toContain('readme.txt');
+      expect(structure).not.toContain(`restricted${path.sep}`);
+      expect(structure).not.toContain('secret.txt');
+    });
   });
 });

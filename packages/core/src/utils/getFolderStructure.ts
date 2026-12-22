@@ -13,7 +13,11 @@ import type { FileFilteringOptions } from './file-filtering-options.js';
 import { DEFAULT_FILE_FILTERING_OPTIONS } from './file-filtering-options.js';
 import { createDebugLogger } from './debugLogger.js';
 import type { PermissionManager } from '../permissions/permission-manager.js';
-import { ToolNames } from '../tools/tool-names.js';
+import type { ToolNames } from '../tools/tool-names.js';
+
+// Keep utils/ free of runtime upward imports from tools/ while staying type-checked against ToolNames.
+const READ_FILE_TOOL_NAME: (typeof ToolNames)['READ_FILE'] = 'read_file';
+const LIST_DIRECTORY_TOOL_NAME: (typeof ToolNames)['LS'] = 'list_directory';
 
 const debugLogger = createDebugLogger('FOLDER_STRUCTURE');
 
@@ -57,17 +61,19 @@ async function isFolderEntryReadDenied(
   isDirectory: boolean,
 ): Promise<boolean> {
   if (!permissionManager) return false;
-  const toolName = isDirectory ? ToolNames.LS : ToolNames.READ_FILE;
+  const toolName = isDirectory ? LIST_DIRECTORY_TOOL_NAME : READ_FILE_TOOL_NAME;
   if (
     (await permissionManager.evaluate({ toolName, filePath: targetPath })) ===
     'deny'
   ) {
     return true;
   }
+  // Content globs such as `Read(dir/**)` do not match the directory path token itself;
+  // probe a synthetic child path so denied subtrees are skipped before traversal.
   if (
     isDirectory &&
     (await permissionManager.evaluate({
-      toolName: ToolNames.READ_FILE,
+      toolName: READ_FILE_TOOL_NAME,
       filePath: path.join(targetPath, '__dir_probe__'),
     })) === 'deny'
   ) {
