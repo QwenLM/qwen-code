@@ -458,7 +458,8 @@ describe('createAcpSessionBridge — mid-turn message queue (goal handoff)', () 
         for await (const event of bridge.subscribeEvents(sessionId, {
           signal: abort.signal,
         })) {
-          if (event.type === 'turn_complete') terminals.push(event);
+          if (event.type === 'turn_complete' || event.type === 'turn_error')
+            terminals.push(event);
         }
       })();
       const startGoal = (turnId: string) =>
@@ -467,13 +468,18 @@ describe('createAcpSessionBridge — mid-turn message queue (goal handoff)', () 
           source: 'goal',
           turnId,
         });
-      const endGoal = (turnId: string, promptId: string) =>
+      const endGoal = (
+        turnId: string,
+        promptId: string,
+        subscriptionQuota?: Record<string, string | number>,
+      ) =>
         handle.agentConnection.extNotification('_qwencode/end_turn', {
           sessionId,
           source: 'goal',
           reason: 'cancelled',
           turnId,
           promptId,
+          ...(subscriptionQuota ? { subscriptionQuota } : {}),
         });
 
       await startGoal('preempted');
@@ -493,7 +499,31 @@ describe('createAcpSessionBridge — mid-turn message queue (goal handoff)', () 
         ),
       );
       expect(bridge.getSessionSummary(sessionId)?.hasActivePrompt).toBe(true);
-      await endGoal('next-goal', 'next-goal-prompt');
+      const quota = {
+        type: 'subscription_quota',
+        memberType: 'plus',
+        resetAt: 1800000000,
+      };
+      await endGoal('next-goal', 'next-goal-prompt', quota);
+      await endGoal('next-goal', 'next-goal-prompt', quota);
+      await startGoal('invalid');
+      await endGoal('invalid', 'invalid-prompt', { type: 'unknown' });
+      await vi.waitFor(() =>
+        expect(terminals.at(-1)).toMatchObject({
+          type: 'turn_complete',
+          promptId: 'invalid-prompt',
+          data: { stopReason: 'cancelled' },
+        }),
+      );
+      expect(terminals.at(-2)).toMatchObject({
+        type: 'turn_error',
+        promptId: 'next-goal-prompt',
+        data: {
+          sessionId,
+          subscriptionQuota: quota,
+          code: 'goal_subscription_quota',
+        },
+      });
       await vi.waitFor(() =>
         expect(
           terminals

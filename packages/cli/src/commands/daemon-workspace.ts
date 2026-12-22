@@ -15,13 +15,13 @@ import {
   resolveDaemonDiscoveryDir,
   type DaemonDiscoveryEntry,
   type DaemonDiscoveryRecord,
-} from '../serve/daemon-discovery.js';
+} from '@qwen-code/serve/daemon-discovery.js';
 import {
   listenerIdentityVerified,
   pidResolvableHere,
   processStartMatchesRecord,
   processStartTime,
-} from '../serve/daemon-identity.js';
+} from '@qwen-code/serve/daemon-identity.js';
 import { sanitizeTerminalText } from '../ui/utils/textUtils.js';
 import {
   ignoreBrokenPipe,

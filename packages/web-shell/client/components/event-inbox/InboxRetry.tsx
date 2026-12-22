@@ -33,7 +33,7 @@ export function inboxRetryTarget(blocks: readonly DaemonTranscriptBlock[]) {
     error?.kind !== 'error' ||
     !error.promptId ||
     error.backgroundTurn ||
-    !isRetryableTurnErrorKind(error.errorKind)
+    !isRetryableTurnErrorKind(error.errorKind, error.code)
   )
     return;
   const user = blocks[blocks.lastIndexOf(error) - 1];

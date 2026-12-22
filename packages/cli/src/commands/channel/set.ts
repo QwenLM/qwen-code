@@ -10,7 +10,7 @@ import {
   QWEN_DAEMON_TOKEN_ENV,
   QWEN_DAEMON_URL_ENV,
   QWEN_SERVER_TOKEN_ENV,
-} from '../../serve/channel-worker-env.js';
+} from '@qwen-code/serve/channel-worker-env.js';
 import {
   channelStartupFailureBody,
   formatChannelStartupFailures,
