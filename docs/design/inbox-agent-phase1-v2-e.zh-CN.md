@@ -48,6 +48,7 @@ V2-E2 在 [V2-A](inbox-agent-phase1-v2-a.zh-CN.md)–[V2-D](inbox-agent-phase1-v
 
 - 本机制为进程内确定性能力上限，而非操作系统容器或内核沙箱；daemon、CLI 打包产物、本地文件权限与模型提供方仍在信任边界内。
 - 只读工作区调查会读取授权工作区内的非敏感代码并将摘录发往继承配置的 OpenAI 兼容模型端点；调用方必须通过私有 `read-only-workspace` 上限显式开启。
+- `grep_search` 同步逐行执行模型提供的正则表达式且无单次匹配超时；灾难性回溯模式可使可丢弃的受限 worker 在本轮内无限期阻塞，只能通过丢弃该 worker 结束（继承的模型端点本身在信任边界内，且模型未获得任何写入、Shell 或网络工具）。
 - 失败轮次仍会由 `Session.ts` 写入 `state: 'error'` 的 `turn_result` 记录，因此 V2-C 冷恢复在错误轮次后继续按设计拒绝自动重开，需要人工对账。
 - 在后续切片引入显式只读调查剧本契约（或明确授权的 worktree 写入隔离路径）前，`dispatch_playbook` 与 `resume_session` 在生产环境保持关闭。
 
