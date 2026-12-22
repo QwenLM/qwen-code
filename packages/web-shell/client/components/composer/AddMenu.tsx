@@ -1238,7 +1238,7 @@ export function AddMenu({
             align="start"
             side="top"
             sideOffset={6}
-            className="w-[320px] max-w-[calc(100vw-1rem)] p-[6px]"
+            className="w-max min-w-[min(320px,calc(100vw-1rem))] max-w-[min(384px,calc(100vw-1rem))] p-[6px]"
             onClick={(event) => event.stopPropagation()}
             onFocusOutside={(event) => {
               // Preparing the Skills session moves focus to the composer.
@@ -1270,7 +1270,7 @@ export function AddMenu({
                 {addFileAvailable || uploadAvailable ? (
                   <DropdownMenuSub>
                     <DropdownMenuSubTrigger
-                      className={ACTION_ROW_CLASS}
+                      className={menuStyles.desktopRow}
                       data-testid="composer-add-menu-file"
                       aria-label={t('composerAdd.file.label')}
                       aria-describedby={`${actionDescriptionId}-file`}
@@ -1309,7 +1309,7 @@ export function AddMenu({
                 ) : null}
                 <DropdownMenuSub>
                   <DropdownMenuSubTrigger
-                    className={ACTION_ROW_CLASS}
+                    className={menuStyles.desktopRow}
                     aria-label={pageLabels.files}
                     aria-describedby={`${actionDescriptionId}-files`}
                     disabled={!availability.referenceFile}
@@ -1347,7 +1347,7 @@ export function AddMenu({
                 </DropdownMenuSub>
                 <DropdownMenuSub>
                   <DropdownMenuSubTrigger
-                    className={ACTION_ROW_CLASS}
+                    className={menuStyles.desktopRow}
                     aria-label={pageLabels.extensions}
                     aria-describedby={`${actionDescriptionId}-extensions`}
                     disabled={!availability.extensions}
@@ -1379,7 +1379,7 @@ export function AddMenu({
                 </DropdownMenuSub>
                 <DropdownMenuSub>
                   <DropdownMenuSubTrigger
-                    className={ACTION_ROW_CLASS}
+                    className={menuStyles.desktopRow}
                     aria-label={pageLabels.mcp}
                     aria-describedby={`${actionDescriptionId}-mcp`}
                     disabled={!availability.mcp}
@@ -1414,7 +1414,7 @@ export function AddMenu({
                   onOpenChange={handleSkillsSubmenuOpenChange}
                 >
                   <DropdownMenuSubTrigger
-                    className={ACTION_ROW_CLASS}
+                    className={menuStyles.desktopRow}
                     aria-label={pageLabels.skills}
                     aria-describedby={`${actionDescriptionId}-skills`}
                     disabled={!availability.skills}
@@ -1479,7 +1479,7 @@ export function AddMenu({
               <>
                 <DropdownMenuSeparator className={menuStyles.separator} />
                 <DropdownMenuItem
-                  className={ACTION_ROW_CLASS}
+                  className={menuStyles.desktopRow}
                   disabled={Boolean(btw.disabledReason)}
                   data-testid="composer-add-menu-btw"
                   onSelect={() => closeAndRun(btw.onSelect)}
@@ -1506,7 +1506,7 @@ export function AddMenu({
                   <DropdownMenuSeparator className={menuStyles.separator} />
                 )}
                 <DropdownMenuCheckboxItem
-                  className={`${ACTION_ROW_CLASS} ${menuStyles.planRow}`}
+                  className={`${menuStyles.desktopRow} ${menuStyles.planRow}`}
                   checked={shellModeActive}
                   aria-label={t(
                     shellModeActive
@@ -1543,7 +1543,7 @@ export function AddMenu({
                   <DropdownMenuSeparator className={menuStyles.separator} />
                 )}
                 <DropdownMenuItem
-                  className={ACTION_ROW_CLASS}
+                  className={menuStyles.desktopRow}
                   data-testid="composer-add-menu-history"
                   onSelect={() => closeAndRun(onHistory)}
                 >
@@ -1563,7 +1563,7 @@ export function AddMenu({
               <>
                 <DropdownMenuSeparator className={menuStyles.separator} />
                 <DropdownMenuCheckboxItem
-                  className={`${ACTION_ROW_CLASS} ${menuStyles.planRow}`}
+                  className={`${menuStyles.desktopRow} ${menuStyles.planRow}`}
                   checked={plan.checked}
                   disabled={plan.disabled}
                   data-testid="composer-add-menu-plan"
@@ -1589,7 +1589,7 @@ export function AddMenu({
                   <DropdownMenuSeparator className={menuStyles.separator} />
                 )}
                 <DropdownMenuCheckboxItem
-                  className={ACTION_ROW_CLASS}
+                  className={menuStyles.desktopRow}
                   checked={Boolean(workflowControl.mode?.requested)}
                   disabled={workflowControl.disabled}
                   aria-label={workflowControl.messages.label}
@@ -1609,10 +1609,10 @@ export function AddMenu({
                   <span className={menuStyles.iconTile} aria-hidden="true">
                     <GitBranchIcon />
                   </span>
-                  <span className="flex min-w-0 flex-1 flex-col">
+                  <span className={menuStyles.actionText}>
                     <span className="truncate">{t('workflow.title')}</span>
                     <span
-                      className="hidden truncate text-xs text-muted-foreground sm:block"
+                      className={`hidden sm:block ${menuStyles.description}`}
                       aria-hidden="true"
                       data-workflow-summary
                     >
