@@ -57,7 +57,6 @@ Manifest 体积很小（当前内置集合约 6.6 KiB），结构为：
       "model": "...",
       "hooks": {},
       "userInvocable": true,
-      "disableModelInvocation": false,
       "argumentHint": "...",
       "whenToUse": "...",
       "paths": ["..."],
@@ -84,6 +83,10 @@ Manifest 体积很小（当前内置集合约 6.6 KiB），结构为：
   由于构建脚本可能在 TypeScript 编译产物尚不存在时运行，该镜像实现有意保持局部
   实现，并由一致性测试守卫同步。
 - 空正文等静态校验告警会记录在 `warnings` 中。
+- 超出严格 manifest schema 的 hook 值会在生成时归一化或省略（未知 `shell` 归一为
+  运行期等效的 `bash` 行为；非有限 `timeout`、非字符串元数据、非字符串 header/env
+  项，以及非法 matcher/URL/command hook 会被丢弃），避免单个畸形 hook 使整份
+  manifest 失效。
 - 跳过临时安装残留目录（`.backup-<pid>-<timestamp>`、
   `.installing-<pid>-<timestamp>`）；遇到符号链接的 skill 目录时跟随解析
   `SKILL.md`。
@@ -131,6 +134,9 @@ YAML 解析的情况下返回正文，因此被改写的 frontmatter 不会重�
   记录在 `parseErrors` 中的错误。
 - 读取或解析失败时，同步与异步路径均抛出类型化 `SkillError`（`FILE_ERROR` 或
   `PARSE_ERROR`）而非返回空串，并通过可变的 `state.onLoadError` 上报失败。
+- `loadSkill` / `loadSkillForRuntime` 对已匹配技能向上传播该 `SkillError` 而非返回
+  `null`，使 `SkillTool` 报告加载失败且绝不回退执行同名非 skill 命令；仅存在命令时
+  的正常调用仍按原逻辑执行。
 - `SkillManager.listSkillsAtLevel` 在为 bundled 级别加载后，为所有返回的技能绑定当前
   访问管理器的成功/错误回调，包括来自会话级工作区发现缓存的克隆。
 - `cloneSkillConfig` 不复制创建者回调，确保缓存快照与克隆技能不会保留或上报到旧

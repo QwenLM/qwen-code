@@ -1,6 +1,6 @@
 /**
  * @license
- * Copyright 2025 Qwen
+ * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
 
@@ -12,10 +12,7 @@ import * as path from 'node:path';
 import { SkillTool } from './skill.js';
 import type { Config } from '../config/config.js';
 import { SkillManager } from '../skills/skill-manager.js';
-import {
-  hasUnloadedSkillBody,
-  materializeBundledSkillFromManifest,
-} from '../skills/bundled-skills-manifest.js';
+import { materializeBundledSkillFromManifest } from '../skills/bundled-skills-manifest.js';
 import type { SkillConfig } from '../skills/types.js';
 import {
   buildSkillLlmContent,
@@ -54,6 +51,12 @@ vi.mock('../telemetry/index.js', () => ({
 }));
 
 const MockedSkillManager = vi.mocked(SkillManager);
+
+function hasUnloadedSkillBody(skill: SkillConfig): boolean {
+  return (
+    typeof Object.getOwnPropertyDescriptor(skill, 'body')?.get === 'function'
+  );
+}
 
 describe('SkillTool manifest-backed lazy skills', () => {
   let config: Config;

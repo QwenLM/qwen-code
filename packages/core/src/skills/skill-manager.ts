@@ -393,6 +393,7 @@ export class SkillManager {
    * @param name - Name of the skill to load
    * @param level - Optional level to limit search to
    * @returns SkillConfig or null if not found
+   * @throws {SkillError} If a matched skill's body cannot be loaded
    */
   async loadSkill(
     name: string,
@@ -452,6 +453,7 @@ export class SkillManager {
    * @param name - Name of the skill to load
    * @param level - Optional level to limit search to
    * @returns SkillConfig or null if not found
+   * @throws {SkillError} If a matched skill's body cannot be loaded
    */
   async loadSkillForRuntime(
     name: string,
@@ -1463,36 +1465,52 @@ export class SkillManager {
     const onBodySuccess = (filePath: string) => {
       this.parseErrors.delete(filePath);
     };
+    const probes = await Promise.all(
+      manifest.skills.map(async (entry) => {
+        const skillManifest = path.join(
+          baseDir,
+          ...entry.relativeFilePath.split('/'),
+        );
+        await observe?.(skillManifest);
+        try {
+          await fs.access(skillManifest, fsSync.constants.R_OK);
+          return { entry, skillManifest, outcome: 'ready' as const };
+        } catch (error) {
+          if (isNodeError(error) && error.code === 'ENOENT') {
+            return { entry, skillManifest, outcome: 'missing' as const };
+          }
+          return {
+            entry,
+            skillManifest,
+            outcome: 'error' as const,
+            skillError: new SkillError(
+              `Failed to read skill file: ${error instanceof Error ? error.message : 'Unknown error'}`,
+              SkillErrorCode.FILE_ERROR,
+            ),
+          };
+        }
+      }),
+    );
     const skills: SkillConfig[] = [];
-    for (const entry of manifest.skills) {
+    for (const probe of probes) {
+      const { entry, skillManifest } = probe;
       if (entry.warnings?.length) {
         debugLogger.warn(
           `Bundled skill "${entry.name}" warnings: ${entry.warnings.join(', ')}`,
         );
       }
-      const skillManifest = path.join(
-        baseDir,
-        ...entry.relativeFilePath.split('/'),
-      );
-      await observe?.(skillManifest);
-      try {
-        await fs.access(skillManifest, fsSync.constants.R_OK);
-      } catch (error) {
-        if (!(isNodeError(error) && error.code === 'ENOENT')) {
-          const skillError = new SkillError(
-            `Failed to read skill file: ${error instanceof Error ? error.message : 'Unknown error'}`,
-            SkillErrorCode.FILE_ERROR,
-          );
-          this.parseErrors.set(skillManifest, skillError);
-          onDiscoveryError?.(skillError);
-          debugLogger.error(
-            `Failed to access bundled skill at ${skillManifest}: ${skillError.message}`,
-          );
-        } else {
-          debugLogger.debug(
-            `Bundled skill file not found for "${entry.name}": ${skillManifest}`,
-          );
-        }
+      if (probe.outcome === 'missing') {
+        debugLogger.debug(
+          `Bundled skill file not found for "${entry.name}": ${skillManifest}`,
+        );
+        continue;
+      }
+      if (probe.outcome === 'error') {
+        this.parseErrors.set(skillManifest, probe.skillError);
+        onDiscoveryError?.(probe.skillError);
+        debugLogger.error(
+          `Failed to access bundled skill at ${skillManifest}: ${probe.skillError.message}`,
+        );
         continue;
       }
       skills.push(
@@ -1516,6 +1534,7 @@ export class SkillManager {
    * @param name - Name of the skill to find
    * @param level - Storage level to search
    * @returns SkillConfig or null if not found
+   * @throws {SkillError} If the matched skill's body cannot be loaded
    */
   private async findSkillByNameAtLevel(
     name: string,
@@ -1555,7 +1574,7 @@ export class SkillManager {
       debugLogger.error(
         `Failed to load body for skill ${skill.name} at ${skill.filePath}: ${skillError.message}`,
       );
-      return null;
+      throw skillError;
     }
   }
 

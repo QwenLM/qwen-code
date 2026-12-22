@@ -502,10 +502,6 @@ export function bindSkillBodyErrorHandler(
   }
 }
 
-export function hasUnloadedSkillBody(skill: SkillConfig): boolean {
-  return LAZY_BODY_STATE.has(skill);
-}
-
 /**
  * Asynchronously loads and caches the body for a manifest-backed bundled
  * skill. No-op for skills whose body is already resident in memory.

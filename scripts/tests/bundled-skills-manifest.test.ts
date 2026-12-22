@@ -311,6 +311,86 @@ describe('bundled skills manifest generator parity', () => {
     }
   });
 
+  it('normalizes hook fields that fall outside the strict manifest schema', () => {
+    writeSkill(
+      tempRoot,
+      'weird-hooks',
+      [
+        '---',
+        'name: weird-hooks',
+        'description: Weird hook values',
+        'hooks:',
+        '  PreToolUse:',
+        '    - matcher: 123',
+        '      hooks:',
+        '        - type: command',
+        '          command: echo dropped',
+        '  PostToolUse:',
+        '    - hooks:',
+        '        - type: command',
+        '          command: echo hi',
+        '          shell: sh',
+        '          timeout: "5s"',
+        '          statusMessage: 7',
+        '          onFailure: ignore',
+        '          if: 42',
+        '        - type: command',
+        '          command: echo keep',
+        '          onFailure: continue',
+        '          async: true',
+        '        - type: http',
+        '          headers:',
+        '            x-test: 1',
+        '  Stop:',
+        '    - hooks:',
+        '        - type: http',
+        '          url: https://example.test/hook',
+        '          headers:',
+        '            x-ok: "1"',
+        '            x-bad: 2',
+        '          allowedEnvVars:',
+        '            - OK',
+        '            - 2',
+        '          timeout: 42',
+        '          onFailure: block',
+        '---',
+        'Body.',
+      ].join('\n'),
+    );
+
+    const manifest = buildBundledSkillsManifest(tempRoot);
+    expect(manifest.parseErrors).toEqual([]);
+    expect(parseBundledSkillsManifest(JSON.stringify(manifest))).not.toBeNull();
+    expect(manifest.skills[0]?.hooks).toEqual({
+      PostToolUse: [
+        {
+          hooks: [
+            { type: 'command', command: 'echo hi', shell: 'bash' },
+            {
+              type: 'command',
+              command: 'echo keep',
+              onFailure: 'continue',
+            },
+          ],
+        },
+      ],
+      Stop: [
+        {
+          hooks: [
+            {
+              type: 'http',
+              url: 'https://example.test/hook',
+              headers: { 'x-ok': '1' },
+              allowedEnvVars: ['OK'],
+              timeout: 42,
+              onFailure: 'block',
+            },
+          ],
+        },
+      ],
+    });
+  });
+
   it('writes manifests in both copyBundleAssets and copyFiles without touching source trees', () => {
     const fixtureRoot = path.join(tempRoot, 'repo');
     const coreDir = path.join(fixtureRoot, 'packages', 'core');

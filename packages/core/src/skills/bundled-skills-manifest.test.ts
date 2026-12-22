@@ -16,14 +16,13 @@ import {
   cloneSkillConfig,
   ensureSkillBodyLoaded,
   extractSkillBody,
-  hasUnloadedSkillBody,
   materializeBundledSkillFromManifest,
   parseBundledSkillsManifest,
   type BundledSkillManifestEntry,
   type BundledSkillsManifest,
 } from './bundled-skills-manifest.js';
 import { HookType } from '../hooks/types.js';
-import { SkillError, SkillErrorCode } from './types.js';
+import { SkillError, SkillErrorCode, type SkillConfig } from './types.js';
 import { makeFakeConfig } from '../test-utils/config.js';
 import { sessionIdContext } from '../utils/sessionIdContext.js';
 
@@ -44,6 +43,12 @@ const spies = vi.hoisted(() => ({
 const readFileSpy = spies.readFile;
 const readdirSpy = spies.readdir;
 const parseYamlSpy = spies.parseYaml;
+
+function hasUnloadedSkillBody(skill: SkillConfig): boolean {
+  return (
+    typeof Object.getOwnPropertyDescriptor(skill, 'body')?.get === 'function'
+  );
+}
 
 vi.mock('fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('fs/promises')>();
@@ -983,14 +988,15 @@ describe('SkillManager bundled manifest integration', () => {
       SkillErrorCode.PARSE_ERROR,
     );
 
-    // Deleting a valid skill's SKILL.md after discovery causes loadSkill to fail cleanly.
-    fsSync.rmSync(path.join(bundledDir, 'good', 'SKILL.md'));
-    const loaded = await manager.loadSkill('good', 'bundled');
-    expect(loaded).toBeNull();
-    expect(
-      manager.getParseErrors().get(path.join(bundledDir, 'good', 'SKILL.md'))
-        ?.code,
-    ).toBe(SkillErrorCode.FILE_ERROR);
+    // Deleting a valid skill's SKILL.md after discovery surfaces loadSkill's failure.
+    const goodPath = path.join(bundledDir, 'good', 'SKILL.md');
+    fsSync.rmSync(goodPath);
+    await expect(manager.loadSkill('good', 'bundled')).rejects.toMatchObject({
+      code: SkillErrorCode.FILE_ERROR,
+    });
+    expect(manager.getParseErrors().get(goodPath)?.code).toBe(
+      SkillErrorCode.FILE_ERROR,
+    );
   });
 
   it('surfaces damaged installed bundled files after manifest discovery on sync body access', async () => {
@@ -1344,7 +1350,11 @@ describe('SkillManager bundled manifest integration', () => {
     );
     spies.access.mockImplementation(
       async (filePath: unknown, ...args: unknown[]) => {
-        if (String(filePath) === unreadablePath) {
+        const mode = typeof args[0] === 'number' ? args[0] : 0;
+        if (
+          String(filePath) === unreadablePath &&
+          (mode & fsSync.constants.R_OK) !== 0
+        ) {
           throw Object.assign(new Error('EACCES: permission denied'), {
             code: 'EACCES',
           });
@@ -1357,6 +1367,10 @@ describe('SkillManager bundled manifest integration', () => {
     );
 
     const skills = await manager.listSkills({ level: 'bundled', force: true });
+    expect(spies.access).toHaveBeenCalledWith(
+      unreadablePath,
+      fsSync.constants.R_OK,
+    );
     expect(skills.map((s) => s.name)).toEqual(['readable-skill']);
     expect(manager.hasDiscoveryErrors()).toBe(true);
     expect(manager.hasDiscoveryReadErrors()).toBe(true);
@@ -1390,7 +1404,9 @@ describe('SkillManager bundled manifest integration', () => {
     expect(manager.getParseErrors().size).toBe(0);
     expect(readFileSpy).toHaveBeenCalledTimes(1);
 
-    expect(await manager.loadSkill('corrupt-present', 'bundled')).toBeNull();
+    await expect(
+      manager.loadSkill('corrupt-present', 'bundled'),
+    ).rejects.toMatchObject({ code: SkillErrorCode.PARSE_ERROR });
     expect(manager.getParseErrors().get(filePath)?.code).toBe(
       SkillErrorCode.PARSE_ERROR,
     );
@@ -1511,7 +1527,9 @@ describe('SkillManager bundled manifest integration', () => {
     const syncSkill = skills.find((s) => s.name === 'recover-sync')!;
 
     fsSync.rmSync(asyncSkill.filePath);
-    expect(await manager.loadSkill('recover-async', 'bundled')).toBeNull();
+    await expect(
+      manager.loadSkill('recover-async', 'bundled'),
+    ).rejects.toMatchObject({ code: SkillErrorCode.FILE_ERROR });
     expect(manager.getParseErrors().get(asyncSkill.filePath)?.code).toBe(
       SkillErrorCode.FILE_ERROR,
     );

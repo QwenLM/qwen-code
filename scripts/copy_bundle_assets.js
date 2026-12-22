@@ -213,6 +213,42 @@ function parseFrontmatterYaml(yamlString) {
   return stripNullYamlValues(parseSimpleYaml(yamlString));
 }
 
+function isPlainRecord(value) {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function normalizeManifestTimeout(value) {
+  return typeof value === 'number' && Number.isFinite(value)
+    ? value
+    : undefined;
+}
+
+function normalizeManifestString(value) {
+  return typeof value === 'string' ? value : undefined;
+}
+
+function normalizeManifestShell(value) {
+  if (value === 'powershell') return 'powershell';
+  if (value) return 'bash';
+  return undefined;
+}
+
+function normalizeManifestOnFailure(value) {
+  return value === 'continue' || value === 'block' ? value : undefined;
+}
+
+function normalizeManifestHeaders(value) {
+  if (!isPlainRecord(value)) return undefined;
+  return Object.fromEntries(
+    Object.entries(value).filter(([, item]) => typeof item === 'string'),
+  );
+}
+
+function normalizeManifestAllowedEnvVars(value) {
+  if (!Array.isArray(value)) return undefined;
+  return value.filter((item) => typeof item === 'string');
+}
+
 function parseSkillHooksForManifest(hooksRaw) {
   const hooks = {};
   for (const [eventName, matchersRaw] of Object.entries(hooksRaw)) {
@@ -224,82 +260,75 @@ function parseSkillHooksForManifest(hooksRaw) {
     }
     const matchers = [];
     for (const matcherRaw of matchersRaw) {
-      if (typeof matcherRaw !== 'object' || matcherRaw === null) continue;
+      if (!isPlainRecord(matcherRaw)) continue;
       const matcherHooksRaw = matcherRaw.hooks;
       if (!Array.isArray(matcherHooksRaw)) continue;
+      const matcher = matcherRaw.matcher;
+      if (matcher !== undefined && typeof matcher !== 'string') continue;
       const parsedHooks = [];
       for (const hookRaw of matcherHooksRaw) {
-        if (typeof hookRaw !== 'object' || hookRaw === null) continue;
+        if (!isPlainRecord(hookRaw)) continue;
+        const timeout = normalizeManifestTimeout(hookRaw.timeout);
+        const statusMessage = normalizeManifestString(hookRaw.statusMessage);
+        const ifCondition = normalizeManifestString(hookRaw.if);
         if (hookRaw.type === 'command') {
           const args = hookRaw.args;
           if (
-            args !== undefined &&
-            (!Array.isArray(args) ||
-              !args.every((item) => typeof item === 'string'))
+            typeof hookRaw.command !== 'string' ||
+            (args !== undefined &&
+              (!Array.isArray(args) ||
+                !args.every((item) => typeof item === 'string') ||
+                hookRaw.command.trim().length === 0))
           ) {
             continue;
           }
-          if (
-            args !== undefined &&
-            (typeof hookRaw.command !== 'string' ||
-              hookRaw.command.trim().length === 0)
-          ) {
-            continue;
-          }
-          const onFailure =
+          const rawOnFailure =
             hookRaw.async === true && hookRaw.onFailure === 'block'
               ? undefined
               : hookRaw.onFailure;
+          const onFailure = normalizeManifestOnFailure(rawOnFailure);
+          const shell = normalizeManifestShell(hookRaw.shell);
           parsedHooks.push({
             type: 'command',
             command: hookRaw.command,
             ...(args !== undefined ? { args } : {}),
-            ...(hookRaw.timeout !== undefined
-              ? { timeout: hookRaw.timeout }
-              : {}),
-            ...(hookRaw.statusMessage !== undefined
-              ? { statusMessage: hookRaw.statusMessage }
-              : {}),
+            ...(timeout !== undefined ? { timeout } : {}),
+            ...(statusMessage !== undefined ? { statusMessage } : {}),
             ...(typeof hookRaw.enabled === 'boolean'
               ? { enabled: hookRaw.enabled }
               : {}),
-            ...(hookRaw.shell !== undefined ? { shell: hookRaw.shell } : {}),
+            ...(shell !== undefined ? { shell } : {}),
             ...(onFailure !== undefined ? { onFailure } : {}),
-            ...(hookRaw.if !== undefined ? { if: hookRaw.if } : {}),
+            ...(ifCondition !== undefined ? { if: ifCondition } : {}),
             ...(hookRaw.once === true ? { once: true } : {}),
           });
         } else if (hookRaw.type === 'http') {
+          const url = normalizeManifestString(hookRaw.url);
+          if (url === undefined) continue;
+          const headers = normalizeManifestHeaders(hookRaw.headers);
+          const allowedEnvVars = normalizeManifestAllowedEnvVars(
+            hookRaw.allowedEnvVars,
+          );
+          const onFailure = normalizeManifestOnFailure(hookRaw.onFailure);
           parsedHooks.push({
             type: 'http',
-            url: hookRaw.url,
-            ...(hookRaw.headers !== undefined
-              ? { headers: hookRaw.headers }
-              : {}),
-            ...(hookRaw.allowedEnvVars !== undefined
-              ? { allowedEnvVars: hookRaw.allowedEnvVars }
-              : {}),
-            ...(hookRaw.timeout !== undefined
-              ? { timeout: hookRaw.timeout }
-              : {}),
-            ...(hookRaw.statusMessage !== undefined
-              ? { statusMessage: hookRaw.statusMessage }
-              : {}),
+            url,
+            ...(headers !== undefined ? { headers } : {}),
+            ...(allowedEnvVars !== undefined ? { allowedEnvVars } : {}),
+            ...(timeout !== undefined ? { timeout } : {}),
+            ...(statusMessage !== undefined ? { statusMessage } : {}),
             ...(typeof hookRaw.enabled === 'boolean'
               ? { enabled: hookRaw.enabled }
               : {}),
-            ...(hookRaw.onFailure !== undefined
-              ? { onFailure: hookRaw.onFailure }
-              : {}),
-            ...(hookRaw.if !== undefined ? { if: hookRaw.if } : {}),
+            ...(onFailure !== undefined ? { onFailure } : {}),
+            ...(ifCondition !== undefined ? { if: ifCondition } : {}),
             ...(hookRaw.once === true ? { once: true } : {}),
           });
         }
       }
       if (parsedHooks.length > 0) {
         matchers.push({
-          ...(matcherRaw.matcher !== undefined
-            ? { matcher: matcherRaw.matcher }
-            : {}),
+          ...(matcher !== undefined ? { matcher } : {}),
           hooks: parsedHooks,
         });
       }

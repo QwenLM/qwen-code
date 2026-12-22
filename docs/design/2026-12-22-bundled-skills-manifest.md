@@ -61,7 +61,6 @@ The manifest is small (roughly 6.6 KiB for the shipped set) and contains:
       "model": "...",
       "hooks": {},
       "userInvocable": true,
-      "disableModelInvocation": false,
       "argumentHint": "...",
       "whenToUse": "...",
       "paths": ["..."],
@@ -90,6 +89,11 @@ Generation rules:
   may run before compiled TypeScript exists, the mirror is intentionally local
   and held in sync by parity tests.
 - Validation warnings such as an empty skill body are carried in `warnings`.
+- Hook values that fall outside the strict manifest schema are normalized or
+  omitted at generation time (unknown `shell` values normalize to the runtime's
+  `bash` behavior; non-finite `timeout`, non-string metadata, non-string
+  header/env entries, and invalid matcher/URL/command hooks are dropped) so
+  one malformed hook cannot invalidate the whole manifest.
 - Temporary installer remnants (`.backup-<pid>-<timestamp>`,
   `.installing-<pid>-<timestamp>`) are skipped; symlinked skill directories are
   followed when resolving `SKILL.md`.
@@ -148,6 +152,10 @@ Materialized bundled skills expose `body` through a lazy accessor backed by a
 - On read or parse failure, both sync and async paths throw a typed `SkillError`
   (`FILE_ERROR` or `PARSE_ERROR`) instead of returning an empty string, and
   report the failure via mutable `state.onLoadError`.
+- `loadSkill` / `loadSkillForRuntime` propagate that `SkillError` for a matched
+  skill instead of returning `null`, so `SkillTool` reports the load failure
+  and never falls back to executing a same-named non-skill command; a genuine
+  command-only lookup still executes normally.
 - `SkillManager.listSkillsAtLevel` binds both success and error callbacks for
   the accessing manager onto every skills returned for the bundled level,
   including clones from the session-scoped workspace discovery cache.
