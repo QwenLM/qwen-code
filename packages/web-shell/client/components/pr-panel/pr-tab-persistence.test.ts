@@ -80,8 +80,8 @@ describe('pr-tab-persistence', () => {
         initialSection: 'changes',
       });
       expect(parsed?.initialFragment).toBeUndefined();
-      expect(parsed?.gitCwd).toBeUndefined();
-      expect(parsed?.gitSessionId).toBeUndefined();
+      expect('gitCwd' in (parsed ?? {})).toBe(false);
+      expect('gitSessionId' in (parsed ?? {})).toBe(false);
     }
   });
 
@@ -133,10 +133,12 @@ describe('pr-tab-persistence', () => {
       initialSection: 'summary',
       initialFragment: 'discussion_r999',
       navigationSeq: 3,
+    };
+    const serialized = serializePersistedPrTab({
+      ...tab,
       gitCwd: '/repo/wt',
       gitSessionId: 's-9',
-    };
-    const serialized = serializePersistedPrTab(tab);
+    } as PrPanelTabData);
     expect('initialFragment' in serialized).toBe(false);
     expect('navigationSeq' in serialized).toBe(false);
     expect('gitCwd' in serialized).toBe(false);

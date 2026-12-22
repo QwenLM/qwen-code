@@ -14,6 +14,7 @@ import {
 } from './server-test-fixture.js';
 import { createWorkspaceFileSystemFactory } from '../fs/index.js';
 import { SessionArchiveCoordinator } from '../server/session-archive.js';
+import { createRequestedSessionIdAdmission } from '../session-id-admission.js';
 import {
   createWorkspaceGenerationGuard,
   createWorkspaceRegistry,
@@ -53,6 +54,15 @@ export function dependencies(...runtimes: WorkspaceRuntime[]): PortabilityDeps {
   return {
     workspaceRegistry: createWorkspaceRegistry(runtimes),
     archiveCoordinator,
+    requestedSessionIdAdmission: createRequestedSessionIdAdmission({
+      archiveCoordinator,
+      getBridges: () => runtimes.map((runtime) => runtime.bridge),
+      getPersistenceTargets: () =>
+        runtimes.map((runtime) => ({
+          workspaceCwd: runtime.workspaceCwd,
+          runtimeBaseDir: runtime.sessionRuntimeBaseDir,
+        })),
+    }),
   };
 }
 

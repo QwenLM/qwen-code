@@ -1500,6 +1500,20 @@ export function sendBridgeError(
         });
         return;
       }
+      if (
+        kind === 'mcp_app_call_duplicate' ||
+        kind === 'mcp_app_resource_unavailable' ||
+        kind === 'mcp_app_tool_unavailable'
+      ) {
+        const status =
+          kind === 'mcp_app_call_duplicate'
+            ? 409
+            : kind === 'mcp_app_resource_unavailable'
+              ? 404
+              : 403;
+        res.status(status).json({ error: errorMessage(err), code: kind });
+        return;
+      }
     }
   }
   // 5xx is the kind of error operators need to see in their daemon log
