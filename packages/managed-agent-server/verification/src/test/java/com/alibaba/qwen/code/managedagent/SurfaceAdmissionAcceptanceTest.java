@@ -959,6 +959,13 @@ public class SurfaceAdmissionAcceptanceTest {
                         .header(TenantContextFilter.HEADER, tenant))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.id").value(actorless));
+        // Authenticated Workspace READER is admitted to read user-message receipts (404 domain miss, not 403/session_not_found).
+        mvc.perform(get("/v1/agents/sessions/" + ARTIFACT_SESSION
+                        + "/user-messages/umsg_00000000-0000-4000-8000-000000000000")
+                        .header(TenantContextFilter.HEADER, ARTIFACT_TENANT)
+                        .principal(actor(ARTIFACT_TENANT, READER)))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.error.code").value("user_message_not_found"));
     }
 
     @Test
@@ -1852,6 +1859,7 @@ public class SurfaceAdmissionAcceptanceTest {
         String session = artifactArm ? ARTIFACT_SESSION : bound;
         Map<String, String> variables = new LinkedHashMap<>();
         variables.put("sessionId", session);
+        variables.put("messageId", "umsg_00000000-0000-4000-8000-000000000000");
         variables.put("queryId", "11111111-1111-4111-8111-111111111111");
         variables.put("operationId", (entry.capabilities().contains(Capability.MCP_MANAGEMENT) || entry.capabilities().contains(Capability.EXTENSION_CONFIG_GET)
                 || entry.capabilities().contains(Capability.EXTENSION_CONFIG_APPLY))
