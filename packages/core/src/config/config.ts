@@ -22,7 +22,10 @@ import {
   type SubscriptionScene,
 } from '../qwen/subscription-models.js';
 import { QwenSubscriptionSession } from '../qwen/subscription-session.js';
-import { getToolApprovalMode } from '../core/permissionFlow.js';
+import {
+  createSessionPermissionManager,
+  getToolApprovalMode,
+} from '../core/permissionFlow.js';
 import { QWEN_SUBSCRIPTION_BASE_URL } from '../qwen/oauth-config.js';
 import { refreshModelCatalog } from '../models/model-catalog-refresh.js';
 import {
@@ -207,9 +210,9 @@ import {
   skillRestrictionNames,
   type SkillLevel,
 } from '../skills/types.js';
-import {
+import type {
   PermissionManager,
-  type ToolRegistrationStatus,
+  ToolRegistrationStatus,
 } from '../permissions/permission-manager.js';
 import {
   type AutoModeDenialState,
@@ -4387,7 +4390,7 @@ export class Config {
       this.memoryPressureConfig,
     );
 
-    this.permissionManager = new PermissionManager(this);
+    this.permissionManager = createSessionPermissionManager(this);
     this.permissionManager.initialize();
     if (getToolApprovalMode(this, ToolNames.SHELL) === ApprovalMode.AUTO) {
       this.permissionManager.stripDangerousRulesForAutoMode();
