@@ -6,6 +6,7 @@
 
 import type React from 'react';
 import { Box, Text } from 'ink';
+import { interpolateColor } from '../themes/color-utils.js';
 import { theme } from '../semantic-colors.js';
 import { t } from '../../i18n/index.js';
 import type { HeatmapIntensity } from '../utils/asciiCharts.js';
@@ -28,12 +29,14 @@ export function statsTabs(showUsage: boolean) {
 export const RANGE_CYCLE: TimeRange[] = ['all', 'month', 'week', 'today'];
 
 export function getHeatmapColors(): Record<HeatmapIntensity, string> {
+  const base = theme.background.primary;
+  const peak = theme.status.success;
   return {
-    0: '#161b22',
-    1: '#0e4429',
-    2: '#006d32',
-    3: '#26a641',
-    4: '#39d353',
+    0: '',
+    1: interpolateColor(base, peak, 0.25),
+    2: interpolateColor(base, peak, 0.5),
+    3: interpolateColor(base, peak, 0.75),
+    4: peak,
   };
 }
 

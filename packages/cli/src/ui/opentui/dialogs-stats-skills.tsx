@@ -217,7 +217,7 @@ export function OpenTuiStatsDialog(props: {
                     ? 'screen-reader-selected-tab'
                     : 'screen-reader-unselected-tab'
                 }
-                fg={active ? '#1e1e2e' : C.text}
+                fg={active ? C.hover : C.text}
                 bg={active ? C.accent : undefined}
               >
                 {` ${t.label()} `}

@@ -78,6 +78,7 @@ export interface UIState {
   isVisionModelMode: boolean;
   isCompactionModelMode: boolean;
   isImageModelMode: boolean;
+  isVideoModelMode?: boolean;
   modelDialogPersistScope: 'workspace' | 'user' | undefined;
   isTrustDialogOpen: boolean;
   activeArenaDialog: ArenaDialogType;

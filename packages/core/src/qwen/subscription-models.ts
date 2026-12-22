@@ -68,6 +68,7 @@ export const subscriptionScenesSchema = z.object({
   compaction: z.array(subscriptionModelSchema).optional(),
   vision: z.array(subscriptionModelSchema).optional(),
   image: z.array(subscriptionModelSchema).optional(),
+  video: z.array(subscriptionModelSchema).optional().catch(undefined),
   voice: z.array(subscriptionModelSchema).optional(),
 });
 export type SubscriptionSceneCatalog = z.infer<typeof subscriptionScenesSchema>;

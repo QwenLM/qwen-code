@@ -386,7 +386,7 @@ export class ModelRegistry {
     // keeps it out of every selector built from this list; `getModel` still
     // resolves it so naming it as a chat model fails with a clear error.
     return Array.from(models.values())
-      .filter((model) => !model.realtimeOnly)
+      .filter((model) => !model.videoOnly && !model.realtimeOnly)
       .map((model) => ({
         id: model.id,
         label: model.name,
@@ -476,6 +476,7 @@ export class ModelRegistry {
       (model) =>
         !model.imageOnly &&
         !model.voiceOnly &&
+        !model.videoOnly &&
         !model.realtimeOnly &&
         model.subscriptionChatModel !== false,
     );
@@ -528,6 +529,7 @@ export class ModelRegistry {
       config.voiceOnly,
       config.visionOnly,
       config.imageOnly,
+      config.videoOnly,
       config.realtimeOnly,
     ].filter(Boolean).length;
     if (selectorOnlyCount > 1) {
@@ -634,6 +636,7 @@ export class ModelRegistry {
       'compaction',
       'vision',
       'image',
+      'video',
       'voice',
     ] as const) {
       for (const model of this.subscriptionScenes?.[scene] ?? []) {
