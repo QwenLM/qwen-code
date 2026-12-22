@@ -9,6 +9,20 @@ import type {
   DaemonSessionListPageOptions,
   DaemonSessionSummary,
 } from '@qwen-code/sdk/daemon';
+import {
+  applyOptimisticCreatedSessionToPage,
+  buildOptimisticCreatedSession,
+  selectOptimisticCreatedEntries,
+  SESSION_CATALOG_CREATED_SYNC_DEBOUNCE_MS,
+  type OptimisticCreatedSessionInput,
+} from './session-catalog-optimistic.js';
+
+export {
+  SESSION_CATALOG_CREATED_SYNC_DEBOUNCE_MS,
+  type OptimisticCreatedSessionInput,
+};
+
+import { sessionFamilyEntries } from '../components/sidebar/session-family-time.js';
 
 export type SessionCatalogRouteKind = 'legacy' | 'qualified';
 
@@ -24,12 +38,26 @@ export interface SessionCatalogSnapshot {
   stale: boolean;
   error?: Error;
   updatedAt?: number;
+  /**
+   * When live-state last patched this page in place. The commit stamp
+   * (updatedAt) does not advance on a live-state patch, so freshness checks
+   * that must honour volatile permission/error state compare against this too.
+   */
+  liveStateAppliedAt?: number;
 }
 
 export interface SessionCatalogSubscriptionOptions {
   autoLoad?: boolean;
   maxAgeMs?: number;
   pollIntervalMs?: number;
+  /**
+   * Keep a landed page out of workspace-wide staged re-reads. A cursor chain
+   * grows one page per reconcile, and every new page subscribes with an
+   * interactive refresh request; without this, each stage re-fetches every
+   * page the chain already landed, so reaching page N costs N(N+1)/2 reads.
+   * Invalidation still re-reads the page.
+   */
+  excludeFromStagedRefresh?: boolean;
 }
 
 type RequestPriority = 'interactive' | 'initial' | 'poll';
@@ -38,6 +66,7 @@ interface Subscriber {
   listener: () => void;
   autoLoad: boolean;
   pollIntervalMs?: number;
+  excludeFromStagedRefresh: boolean;
 }
 
 interface Waiter {
@@ -75,6 +104,7 @@ interface CatalogEntry {
   waiters: Waiter[];
   retryAt?: number;
   invalidated: boolean;
+  lastCommittedSeq?: number;
   pollTimer?: ReturnType<typeof setTimeout>;
   nextPollAt?: number;
   cleanupTimer?: ReturnType<typeof setTimeout>;
@@ -90,6 +120,22 @@ export interface StagedWorkspaceSessionCatalog {
   workspaceCwd: string;
   pages: StagedCatalogPage[];
   complete: boolean;
+}
+
+interface PeekCandidate {
+  /** Source entry retained for its commit-sequence and health rank. */
+  entry: CatalogEntry;
+  summary: DaemonSessionSummary;
+}
+
+/**
+ * sessionId index over every cached page. Validated by snapshot identity on
+ * each peek, so whichever code path replaces a snapshot or adds/removes an
+ * entry invalidates it without a version counter.
+ */
+interface PeekIndex {
+  sources: Array<{ entry: CatalogEntry; snapshot: SessionCatalogSnapshot }>;
+  bySessionId: Map<string, PeekCandidate[]>;
 }
 
 const PRIORITY: Record<RequestPriority, number> = {
@@ -117,6 +163,7 @@ export function getSessionCatalogQueryKey(query: SessionCatalogQuery): string {
     query.routeKind,
     query.workspaceCwd,
     options?.sortBy ?? 'updatedAt',
+    options?.groupByParent ?? false,
     options?.pageSize ?? null,
     options?.cursor ?? null,
     options?.archiveState ?? null,
@@ -135,10 +182,36 @@ function hasAutoLoadSubscriber(entry: CatalogEntry): boolean {
   );
 }
 
-// Mirrors the server's getSummaryActivityTime: activity is updatedAt with a
-// createdAt lower bound fallback, and an unparsable stamp sorts last.
-function getSessionActivityTime(session: DaemonSessionSummary): number {
-  const time = Date.parse(session.updatedAt ?? session.createdAt ?? '');
+/**
+ * A landed page every subscriber agreed to retain. Skipping it leaves the
+ * snapshot untouched rather than marking it stale, which would otherwise arm
+ * an autoLoad re-read on the next subscribe and reintroduce the same storm.
+ * `stale` alone covers invalidation: every path that sets `invalidated` also
+ * marks the snapshot stale, and both clears happen together on commit.
+ */
+function retainsLandedStagedPage(entry: CatalogEntry): boolean {
+  return (
+    entry.snapshot.page !== undefined &&
+    !entry.snapshot.stale &&
+    !entry.snapshot.loading &&
+    entry.waiters.length === 0 &&
+    entry.subscribers.size > 0 &&
+    Array.from(entry.subscribers).every(
+      (subscriber) => subscriber.excludeFromStagedRefresh,
+    )
+  );
+}
+
+// Keep live reordering consistent with the requested server sort and cursor.
+function getSessionActivityTime(
+  session: DaemonSessionSummary,
+  sortBy?: DaemonSessionListPageOptions['sortBy'],
+): number {
+  const time = Date.parse(
+    (sortBy === 'recencyAt' ? session.recencyAt : session.updatedAt) ??
+      session.createdAt ??
+      '',
+  );
   return Number.isFinite(time) ? time : 0;
 }
 
@@ -146,12 +219,14 @@ function compareSessionsByActivity(
   organized: boolean,
   a: DaemonSessionSummary,
   b: DaemonSessionSummary,
+  sortBy?: 'updatedAt' | 'recencyAt',
 ): number {
   if (organized) {
     const byPinned = Number(b.isPinned === true) - Number(a.isPinned === true);
     if (byPinned !== 0) return byPinned;
   }
-  const byTime = getSessionActivityTime(b) - getSessionActivityTime(a);
+  const byTime =
+    getSessionActivityTime(b, sortBy) - getSessionActivityTime(a, sortBy);
   if (byTime !== 0) return byTime;
   return a.sessionId.localeCompare(b.sessionId);
 }
@@ -181,10 +256,13 @@ function liveSessionSnapshotsEqual(
       prior.hasRunningBackgroundTasks !== session.hasRunningBackgroundTasks ||
       JSON.stringify(prior.backgroundTurn) !==
         JSON.stringify(session.backgroundTurn) ||
+      JSON.stringify(prior.retryStatus) !==
+        JSON.stringify(session.retryStatus) ||
       prior.isWaitingForPermission !== session.isWaitingForPermission ||
       prior.isWaitingForUserQuestion !== session.isWaitingForUserQuestion ||
       prior.hasTurnError !== session.hasTurnError ||
-      prior.updatedAt !== session.updatedAt
+      prior.updatedAt !== session.updatedAt ||
+      prior.recencyAt !== session.recencyAt
     ) {
       return false;
     }
@@ -203,8 +281,19 @@ function getPollInterval(entry: CatalogEntry): number | undefined {
   return interval;
 }
 
+const MAX_KNOWN_SESSION_DISPLAY_NAMES = 500;
+
 export class SessionCatalogStore {
   private readonly entries = new Map<string, CatalogEntry>();
+  private peekIndex: PeekIndex | null = null;
+  /**
+   * Bounded title memory keyed by workspace+session and by session id alone.
+   * Retains titles from non-catalog lists (Recent, Search, archived pages > 1,
+   * Overview) and evicted catalog pages so switching into a known session does
+   * not fall back to a placeholder while `/load` is in flight.
+   */
+  private readonly knownDisplayNamesByWorkspace = new Map<string, string>();
+  private readonly knownDisplayNamesBySessionId = new Map<string, string>();
   /**
    * Prompt-derived titles for sessions whose rename has not landed yet.
    * Applied to every published page so periodic and in-flight catalog reads
@@ -219,7 +308,11 @@ export class SessionCatalogStore {
     string,
     ReturnType<typeof setTimeout>
   >();
+  private readonly createdSyncPendingWorkspaces = new Set<string>();
   private readonly liveStateWorkspaceUsers = new Map<string, number>();
+  private liveStateWorkspaceVersion = 0;
+  private disposeGeneration = 0;
+  private readonly liveStateWorkspaceListeners = new Set<() => void>();
   private readonly liveStateWorkspaceRefreshRequests = new Map<
     string,
     'interactive' | 'invalidated'
@@ -233,6 +326,9 @@ export class SessionCatalogStore {
     Map<string, number>
   >();
   private readonly liveStateFailureStreaks = new Map<string, number>();
+  private readonly liveStateErrors = new Map<string, Error>();
+  private liveStateErrorsSnapshot: ReadonlyMap<string, Error> = new Map();
+  private readonly liveStateErrorListeners = new Set<() => void>();
   private liveSessionRevision = 0;
   private readonly liveSessionRevisions = new Map<string, number>();
   private readonly liveSessionRequestTimes = new Map<string, number>();
@@ -245,13 +341,30 @@ export class SessionCatalogStore {
     string,
     Set<() => void>
   >();
+  private readonly workspacePageListeners = new Map<string, Set<() => void>>();
+  private readonly catalogPageListeners = new Set<() => void>();
+  private catalogRevision = 0;
+  private commitSeq = 0;
   private activeRequests = 0;
   private activeBackgroundRequests = 0;
   private queueSequence = 0;
   private visibilityListening = false;
   private paused = false;
+  private statusSurfaceVisibleSince = 0;
 
   constructor(private readonly client: DaemonClient) {}
+
+  /**
+   * Records when the closed-Activity surface last became visible. Retained
+   * pages are fresh from `max(updatedAt, liveStateAppliedAt) >= visibleSince`,
+   * so an agreeing live-state pass only needs to wake subscribers when it
+   * flips a page from stale to fresh across this boundary.
+   */
+  noteStatusSurfaceVisible(visibleSince: number): void {
+    if (visibleSince > this.statusSurfaceVisibleSince) {
+      this.statusSurfaceVisibleSince = visibleSince;
+    }
+  }
 
   setPaused(paused: boolean): void {
     if (this.paused === paused) return;
@@ -260,6 +373,7 @@ export class SessionCatalogStore {
       for (const timer of this.trailingRefreshTimers.values())
         clearTimeout(timer);
       this.trailingRefreshTimers.clear();
+      this.createdSyncPendingWorkspaces.clear();
     }
     for (const entry of this.entries.values()) {
       this.clearPollTimer(entry);
@@ -283,11 +397,62 @@ export class SessionCatalogStore {
     return this.getOrCreateEntry(query).snapshot;
   }
 
+  private rememberBounded(
+    map: Map<string, string>,
+    key: string,
+    value: string,
+  ): void {
+    map.delete(key);
+    map.set(key, value);
+    while (map.size > MAX_KNOWN_SESSION_DISPLAY_NAMES) {
+      const oldest = map.keys().next().value;
+      if (oldest === undefined) break;
+      map.delete(oldest);
+    }
+  }
+
+  rememberSessionDisplayName(
+    sessionId: string,
+    displayName: string | undefined,
+    workspaceCwd?: string,
+  ): void {
+    if (!sessionId || !displayName?.trim()) return;
+    if (workspaceCwd) {
+      this.rememberBounded(
+        this.knownDisplayNamesByWorkspace,
+        `${workspaceCwd}\0${sessionId}`,
+        displayName,
+      );
+    }
+    this.rememberBounded(
+      this.knownDisplayNamesBySessionId,
+      sessionId,
+      displayName,
+    );
+  }
+
+  rememberSessionDisplayNames(
+    sessions: readonly {
+      sessionId: string;
+      displayName?: string;
+      workspaceCwd?: string;
+    }[],
+    fallbackWorkspaceCwd?: string,
+  ): void {
+    for (const session of sessions) {
+      this.rememberSessionDisplayName(
+        session.sessionId,
+        session.displayName,
+        session.workspaceCwd ?? fallbackWorkspaceCwd,
+      );
+    }
+  }
+
   /**
    * Reads a display name the catalog already holds for a session, scheduling
-   * nothing. A history session's name exists only here — neither the load
-   * response nor the metadata events carry it — so the header seeds the title
-   * from this cache instead of waiting for a round-trip.
+   * nothing. A history session's name may arrive only after `/load` settles on
+   * older daemons, so the header seeds the title from this cache instead of
+   * waiting for a round-trip.
    */
   peekSessionDisplayName(
     sessionId: string,
@@ -312,7 +477,226 @@ export class SessionCatalogStore {
         updatedAt = candidateUpdatedAt;
       }
     }
-    return displayName;
+    if (displayName) return displayName;
+    return this.knownDisplayNamesByWorkspace.get(
+      `${workspaceCwd}\0${sessionId}`,
+    );
+  }
+
+  /**
+   * Like `peekSessionDisplayName`, but also resolves sessions without a
+   * workspace scope (e.g. Live sessions where `connection.workspaceCwd` is
+   * omitted) by falling back to the cross-workspace summary / title memory.
+   */
+  peekKnownSessionDisplayName(
+    sessionId: string,
+    workspaceCwd: string | undefined,
+  ): string | undefined {
+    if (workspaceCwd) {
+      return this.peekSessionDisplayName(sessionId, workspaceCwd);
+    }
+    const summaryName = this.peekSessionSummary(sessionId)?.displayName;
+    if (summaryName?.trim()) return summaryName;
+    return this.knownDisplayNamesBySessionId.get(sessionId);
+  }
+
+  /**
+   * Reads a session summary the catalog already holds, scheduling nothing.
+   * Prefers `preferredWorkspaceCwd` and falls back across cached workspaces so
+   * cross-workspace parent lookups resolve without extra fetches. Within each
+   * bucket, pages rank by last server/metadata commit sequence first: a
+   * retained page is last-known-good even when its latest refresh failed, so
+   * neither an in-flight `stale` mark nor a retained `error` may demote a
+   * fresher commit. Health and `updatedAt` only break ties within the same
+   * commit sequence.
+   */
+  peekSessionSummary(
+    sessionId: string,
+    preferredWorkspaceCwd?: string,
+  ): DaemonSessionSummary | undefined {
+    interface Ranked {
+      summary: DaemonSessionSummary;
+      healthy: boolean;
+      commitSeq: number;
+      updatedAt: number;
+    }
+    let preferred: Ranked | undefined;
+    let fallback: Ranked | undefined;
+    const outranks = (candidate: Ranked, best: Ranked | undefined): boolean =>
+      !best ||
+      candidate.commitSeq > best.commitSeq ||
+      (candidate.commitSeq === best.commitSeq &&
+        (candidate.healthy !== best.healthy
+          ? candidate.healthy
+          : candidate.updatedAt >= best.updatedAt));
+    for (const candidate of this.peekIndexFor().get(sessionId) ?? []) {
+      const { entry, summary } = candidate;
+      const ranked: Ranked = {
+        summary,
+        // The entry remains the source of truth for ranking mutations: its
+        // snapshot is checked for replacement by the index guard, while
+        // lastCommittedSeq is always read at this exact moment.
+        healthy: entry.snapshot.error === undefined,
+        commitSeq: entry.lastCommittedSeq ?? 0,
+        updatedAt: entry.snapshot.updatedAt ?? 0,
+      };
+      if (
+        preferredWorkspaceCwd &&
+        entry.query.workspaceCwd === preferredWorkspaceCwd
+      ) {
+        if (outranks(ranked, preferred)) preferred = ranked;
+      } else if (outranks(ranked, fallback)) {
+        fallback = ranked;
+      }
+    }
+    return (preferred ?? fallback)?.summary;
+  }
+
+  getCatalogRevision(): number {
+    return this.catalogRevision;
+  }
+
+  subscribeCatalog(listener: () => void): () => void {
+    this.catalogPageListeners.add(listener);
+    return () => {
+      this.catalogPageListeners.delete(listener);
+    };
+  }
+  /**
+   * Reads the cached page the caller's own session is listed on, scheduling
+   * nothing. The chat header derives stacked-sibling relations from it.
+   *
+   * A cache entry is one query, not one workspace: an archived section, a
+   * cursored "load more", a `sourceType`-filtered side-task query and the
+   * `pageSize: 1` reuse lookup all coexist for the same cwd. Ranking by commit
+   * order alone lets any of them drive the derivation. Require the page to hold
+   * `sessionId`, and prefer the fullest such page, so a partial or unrelated
+   * query cannot outvote the listing the session actually belongs to. Sorting
+   * and organization variants of the same listing stay eligible — they hold the
+   * same rows — which a hand-enumerated option filter would wrongly exclude.
+   */
+  peekWorkspaceSessions(
+    workspaceCwd: string,
+    sessionId?: string,
+  ): readonly DaemonSessionSummary[] {
+    interface Ranked {
+      sessions: readonly DaemonSessionSummary[];
+      /** A cursored entry is a continuation slice, never the listing head. */
+      head: boolean;
+      healthy: boolean;
+      commitSeq: number;
+      updatedAt: number;
+    }
+    let best: Ranked | undefined;
+    for (const entry of this.entries.values()) {
+      if (entry.query.workspaceCwd !== workspaceCwd) continue;
+      const page = entry.snapshot.page;
+      if (!page) continue;
+      // A page can hold sessions from another workspace (the daemon merges
+      // live runtime state), so keep only this workspace's rows.
+      const sessions = page.sessions.filter(
+        (session) =>
+          !session.workspaceCwd || session.workspaceCwd === workspaceCwd,
+      );
+      if (
+        sessionId !== undefined &&
+        !sessions.some((session) => session.sessionId === sessionId)
+      ) {
+        continue;
+      }
+      const candidate: Ranked = {
+        sessions,
+        head: !entry.query.options?.cursor,
+        healthy: entry.snapshot.error === undefined,
+        commitSeq: entry.lastCommittedSeq ?? 0,
+        updatedAt: entry.snapshot.updatedAt ?? 0,
+      };
+      if (!best) {
+        best = candidate;
+        continue;
+      }
+      if (candidate.head !== best.head) {
+        if (candidate.head) best = candidate;
+        continue;
+      }
+      if (candidate.sessions.length !== best.sessions.length) {
+        if (candidate.sessions.length > best.sessions.length) best = candidate;
+        continue;
+      }
+      if (
+        candidate.commitSeq > best.commitSeq ||
+        (candidate.commitSeq === best.commitSeq &&
+          (candidate.healthy !== best.healthy
+            ? candidate.healthy
+            : candidate.updatedAt >= best.updatedAt))
+      ) {
+        best = candidate;
+      }
+    }
+    return best?.sessions ?? [];
+  }
+
+  subscribeWorkspacePages(
+    workspaceCwd: string,
+    listener: () => void,
+  ): () => void {
+    let listeners = this.workspacePageListeners.get(workspaceCwd);
+    if (!listeners) {
+      listeners = new Set();
+      this.workspacePageListeners.set(workspaceCwd, listeners);
+    }
+    listeners.add(listener);
+    return () => {
+      const current = this.workspacePageListeners.get(workspaceCwd);
+      if (!current) return;
+      current.delete(listener);
+      if (current.size === 0) {
+        this.workspacePageListeners.delete(workspaceCwd);
+      }
+    };
+  }
+
+  /**
+   * Returns the current sessionId index, rebuilding it when any entry's
+   * snapshot object was replaced since the last build. Candidates keep entry
+   * insertion order and first-match order within a page, which is the order
+   * the `>=` tie-breaks in `peekSessionSummary` rely on.
+   */
+  private peekIndexFor(): Map<string, PeekCandidate[]> {
+    const index = this.peekIndex;
+    if (index && index.sources.length === this.entries.size) {
+      let current = true;
+      for (const source of index.sources) {
+        if (
+          this.entries.get(source.entry.key) !== source.entry ||
+          source.entry.snapshot !== source.snapshot
+        ) {
+          current = false;
+          break;
+        }
+      }
+      if (current) return index.bySessionId;
+    }
+    const sources: PeekIndex['sources'] = [];
+    const bySessionId = new Map<string, PeekCandidate[]>();
+    for (const entry of this.entries.values()) {
+      sources.push({ entry, snapshot: entry.snapshot });
+      const entryCwd = entry.query.workspaceCwd;
+      const seen = new Set<string>();
+      for (const session of entry.snapshot.page?.sessions ?? []) {
+        if (session.workspaceCwd && session.workspaceCwd !== entryCwd) {
+          continue;
+        }
+        if (seen.has(session.sessionId)) continue;
+        seen.add(session.sessionId);
+        const candidate = { entry, summary: session };
+        const candidates = bySessionId.get(session.sessionId);
+        if (candidates) candidates.push(candidate);
+        else bySessionId.set(session.sessionId, [candidate]);
+      }
+    }
+    this.peekIndex = { sources, bySessionId };
+    return bySessionId;
   }
 
   getEmptySnapshot(): SessionCatalogSnapshot {
@@ -320,16 +704,41 @@ export class SessionCatalogStore {
   }
 
   retainWorkspaceLiveState(workspaceCwd: string): () => void {
-    this.liveStateWorkspaceUsers.set(
-      workspaceCwd,
-      (this.liveStateWorkspaceUsers.get(workspaceCwd) ?? 0) + 1,
-    );
+    const previous = this.liveStateWorkspaceUsers.get(workspaceCwd) ?? 0;
+    this.liveStateWorkspaceUsers.set(workspaceCwd, previous + 1);
+    if (previous === 0) {
+      for (const entry of this.entries.values()) {
+        if (entry.query.workspaceCwd !== workspaceCwd) continue;
+        this.clearPollTimer(entry);
+        entry.nextPollAt = undefined;
+        if (
+          entry.queuedJob?.background &&
+          entry.queuedJob.priority === PRIORITY.poll &&
+          entry.waiters.length === 0
+        ) {
+          this.removeQueuedJob(entry);
+          this.setSnapshot(entry, {
+            ...entry.snapshot,
+            loading: entry.runningRevision !== undefined,
+          });
+        }
+      }
+    }
+    this.notifyWorkspaceLiveStateListeners();
+    const generation = this.disposeGeneration;
+    let released = false;
     return () => {
+      if (released || this.disposeGeneration !== generation) return;
+      released = true;
       const remaining =
         (this.liveStateWorkspaceUsers.get(workspaceCwd) ?? 1) - 1;
-      if (remaining > 0)
+      if (remaining > 0) {
         this.liveStateWorkspaceUsers.set(workspaceCwd, remaining);
-      else {
+        queueMicrotask(() => {
+          if (!this.liveStateWorkspaceUsers.has(workspaceCwd)) return;
+          this.notifyWorkspaceLiveStateListeners();
+        });
+      } else {
         this.liveStateWorkspaceUsers.delete(workspaceCwd);
         // React releases the old view before retaining its same-commit
         // replacement. Let that handoff keep the authoritative snapshot.
@@ -338,6 +747,10 @@ export class SessionCatalogStore {
           this.liveStateWorkspaceRefreshRequests.delete(workspaceCwd);
           this.liveStatePendingActivity.delete(workspaceCwd);
           this.liveStateFailureStreaks.delete(workspaceCwd);
+          const hadLiveStateError = this.liveStateErrors.delete(workspaceCwd);
+          if (hadLiveStateError) {
+            this.liveStateErrorsSnapshot = new Map(this.liveStateErrors);
+          }
           this.clearLiveSessions(workspaceCwd);
           for (const entry of this.entries.values()) {
             if (entry.query.workspaceCwd !== workspaceCwd) continue;
@@ -355,6 +768,8 @@ export class SessionCatalogStore {
               this.requestBackground(entry, 'initial');
             }
           }
+          this.notifyWorkspaceLiveStateListeners();
+          if (hadLiveStateError) this.notifyLiveStateErrorListeners();
         });
       }
     };
@@ -362,6 +777,26 @@ export class SessionCatalogStore {
 
   isWorkspaceLiveStateEnabled(workspaceCwd: string): boolean {
     return this.liveStateWorkspaceUsers.has(workspaceCwd);
+  }
+
+  getWorkspaceLiveStateUserCount(workspaceCwd: string): number {
+    return this.liveStateWorkspaceUsers.get(workspaceCwd) ?? 0;
+  }
+
+  getWorkspaceLiveStateVersion(): number {
+    return this.liveStateWorkspaceVersion;
+  }
+
+  subscribeWorkspaceLiveState(listener: () => void): () => void {
+    this.liveStateWorkspaceListeners.add(listener);
+    return () => {
+      this.liveStateWorkspaceListeners.delete(listener);
+    };
+  }
+
+  private notifyWorkspaceLiveStateListeners(): void {
+    this.liveStateWorkspaceVersion += 1;
+    for (const listener of [...this.liveStateWorkspaceListeners]) listener();
   }
 
   consumeWorkspaceLiveStateRefreshRequest(
@@ -372,6 +807,37 @@ export class SessionCatalogStore {
       this.liveStateWorkspaceRefreshRequests.delete(workspaceCwd);
     }
     return kind;
+  }
+
+  /**
+   * Non-consuming peek used by the poll loop to notice a refresh request that
+   * was recorded after the in-flight poll already consumed its request — the
+   * wake that carried it was dropped because a poll was in flight, so without
+   * this the request would wait a full periodic tick to be served.
+   */
+  hasWorkspaceLiveStateRefreshRequest(workspaceCwd: string): boolean {
+    return this.liveStateWorkspaceRefreshRequests.has(workspaceCwd);
+  }
+
+  /**
+   * Whether any live subscriber of this workspace still lacks a fresh page.
+   * Used to decide if a surviving refresh request is worth a re-poll: a
+   * full workspace re-stage re-fetches every subscribed entry, so re-polling
+   * for a request whose pages already landed would redundantly re-fetch them.
+   */
+  workspaceNeedsCatalogRefresh(workspaceCwd: string): boolean {
+    for (const entry of this.entries.values()) {
+      if (entry.query.workspaceCwd !== workspaceCwd) continue;
+      if (entry.subscribers.size === 0 && entry.waiters.length === 0) continue;
+      if (
+        entry.snapshot.page === undefined ||
+        entry.snapshot.stale ||
+        entry.invalidated
+      ) {
+        return true;
+      }
+    }
+    return false;
   }
 
   onLiveStateWake(
@@ -452,6 +918,7 @@ export class SessionCatalogStore {
     const subscriber: Subscriber = {
       listener,
       autoLoad: options.autoLoad === true,
+      excludeFromStagedRefresh: options.excludeFromStagedRefresh === true,
       ...(options.pollIntervalMs !== undefined
         ? { pollIntervalMs: options.pollIntervalMs }
         : {}),
@@ -472,6 +939,20 @@ export class SessionCatalogStore {
         entry.snapshot.stale ||
         retainedPageExpired)
     ) {
+      if (retainedPageExpired) {
+        // A subscribe can arrive after stageWorkspaceRefresh snapshots its
+        // entries. Supersede that read instead of consuming the refresh as
+        // moot after it commits the page this subscriber already rejected.
+        entry.desiredRevision += 1;
+        entry.invalidated = true;
+        this.setSnapshot(entry, { ...entry.snapshot, stale: true });
+      }
+      if (
+        this.liveStateFailureStreaks.has(query.workspaceCwd) &&
+        (entry.invalidated || subscriber.autoLoad)
+      ) {
+        this.requestBackground(entry, 'initial', true);
+      }
       this.requestLiveStateRefresh(query.workspaceCwd, 'interactive');
     }
     this.updateVisibilityListener();
@@ -557,6 +1038,7 @@ export class SessionCatalogStore {
     workspaceCwd: string,
     options: { background?: boolean; interactive?: boolean } = {},
   ): void {
+    this.createdSyncPendingWorkspaces.delete(workspaceCwd);
     const background = options.background === true;
     const hidden = this.isHidden();
     const liveStateEnabled = this.isWorkspaceLiveStateEnabled(workspaceCwd);
@@ -608,26 +1090,55 @@ export class SessionCatalogStore {
     sessionId: string,
     patch: Partial<Omit<DaemonSessionSummary, 'sessionId' | 'workspaceCwd'>>,
   ): void {
-    for (const entry of this.entries.values()) {
-      if (entry.query.workspaceCwd !== workspaceCwd || !entry.snapshot.page) {
-        continue;
+    const notifiesSummaryMetadata =
+      'prs' in patch || 'prsUnreadable' in patch || 'displayName' in patch;
+    // Stamp each matching page with its own sequence, visited in the order of
+    // the sequence it already holds. One shared stamp would tie the pages and
+    // let the health tiebreak demote a fresher retained-error page below an
+    // older healthy one; stamping in Map order would instead let insertion
+    // order outrank freshness. Sorting first keeps both outranked by freshness.
+    const matching = [...this.entries.values()]
+      .filter(
+        (entry) =>
+          entry.query.workspaceCwd === workspaceCwd &&
+          entry.snapshot.page?.sessions.some(
+            (session) =>
+              session.workspaceCwd === workspaceCwd &&
+              session.sessionId === sessionId,
+          ),
+      )
+      .sort((a, b) => (a.lastCommittedSeq ?? 0) - (b.lastCommittedSeq ?? 0));
+    let notifiedAny = false;
+    for (const entry of matching) {
+      const page = entry.snapshot.page;
+      if (!page) continue;
+      const sessions = page.sessions.map((session) =>
+        session.workspaceCwd === workspaceCwd && session.sessionId === sessionId
+          ? { ...session, ...patch }
+          : session,
+      );
+      if (notifiesSummaryMetadata) {
+        entry.lastCommittedSeq = ++this.commitSeq;
+        notifiedAny = true;
       }
-      let changed = false;
-      const sessions = entry.snapshot.page.sessions.map((session) => {
-        if (
-          session.workspaceCwd !== workspaceCwd ||
-          session.sessionId !== sessionId
-        ) {
-          return session;
-        }
-        changed = true;
-        return { ...session, ...patch };
-      });
-      if (!changed) continue;
       this.setSnapshot(entry, {
         ...entry.snapshot,
-        page: { ...entry.snapshot.page, sessions },
+        page: { ...page, sessions },
       });
+    }
+    if (
+      'displayName' in patch &&
+      typeof patch.displayName === 'string' &&
+      patch.displayName.trim()
+    ) {
+      this.rememberSessionDisplayName(
+        sessionId,
+        patch.displayName,
+        workspaceCwd,
+      );
+    }
+    if (notifiedAny) {
+      this.notifyWorkspacePageListeners(workspaceCwd);
     }
   }
 
@@ -642,6 +1153,7 @@ export class SessionCatalogStore {
     sessionId: string,
     displayName: string,
   ): void {
+    this.rememberSessionDisplayName(sessionId, displayName, workspaceCwd);
     let pending = this.pendingSessionTitles.get(workspaceCwd);
     if (!pending) {
       pending = new Map();
@@ -761,12 +1273,71 @@ export class SessionCatalogStore {
     return this.liveSessionsByWorkspace.has(workspaceCwd);
   }
 
+  getLiveSessions(workspaceCwd: string): readonly DaemonSessionLiveState[] {
+    const sessions = this.liveSessionsByWorkspace.get(workspaceCwd);
+    return sessions ? [...sessions.values()] : [];
+  }
+
   getLiveSessionRequestStartedAt(workspaceCwd: string): number | undefined {
     return this.liveSessionRequestTimes.get(workspaceCwd);
   }
 
   getLiveSessionRevision(workspaceCwd: string): number | undefined {
     return this.liveSessionRevisions.get(workspaceCwd);
+  }
+
+  getWorkspaceLiveSessions(
+    workspaceCwd: string,
+  ): ReadonlyMap<string, DaemonSessionLiveState> | undefined {
+    return this.liveSessionsByWorkspace.get(workspaceCwd);
+  }
+
+  hasLoadedSessionOutsideKey(
+    workspaceCwd: string,
+    sessionId: string,
+    excludedKeys: readonly string[],
+  ): boolean {
+    for (const entry of this.entries.values()) {
+      if (
+        excludedKeys.includes(entry.key) ||
+        entry.query.workspaceCwd !== workspaceCwd ||
+        entry.query.options.archiveState === 'archived' ||
+        entry.subscribers.size === 0 ||
+        !entry.snapshot.page
+      ) {
+        continue;
+      }
+      if (
+        entry.snapshot.page.sessions.some(
+          (session) =>
+            session.workspaceCwd === workspaceCwd &&
+            !session.isArchived &&
+            session.sessionId === sessionId,
+        )
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  hasPendingCatalogPageOutsideKey(
+    workspaceCwd: string,
+    excludedKeys: readonly string[],
+  ): boolean {
+    for (const entry of this.entries.values()) {
+      if (
+        !excludedKeys.includes(entry.key) &&
+        entry.query.workspaceCwd === workspaceCwd &&
+        entry.query.options.archiveState !== 'archived' &&
+        entry.subscribers.size > 0 &&
+        entry.snapshot.page === undefined &&
+        !entry.snapshot.error
+      ) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /**
@@ -784,6 +1355,40 @@ export class SessionCatalogStore {
     const streak = (this.liveStateFailureStreaks.get(workspaceCwd) ?? 0) + 1;
     this.liveStateFailureStreaks.set(workspaceCwd, streak);
     return streak;
+  }
+
+  recordLiveStateError(workspaceCwd: string, error: unknown): void {
+    const normalized = normalizeError(error);
+    const previous = this.liveStateErrors.get(workspaceCwd);
+    if (previous?.message === normalized.message) return;
+    this.liveStateErrors.set(workspaceCwd, normalized);
+    this.liveStateErrorsSnapshot = new Map(this.liveStateErrors);
+    this.notifyLiveStateErrorListeners();
+  }
+
+  clearLiveStateError(workspaceCwd: string): void {
+    if (!this.liveStateErrors.delete(workspaceCwd)) return;
+    this.liveStateErrorsSnapshot = new Map(this.liveStateErrors);
+    this.notifyLiveStateErrorListeners();
+  }
+
+  getLiveStateError(workspaceCwd: string): Error | undefined {
+    return this.liveStateErrors.get(workspaceCwd);
+  }
+
+  getLiveStateErrors(): ReadonlyMap<string, Error> {
+    return this.liveStateErrorsSnapshot;
+  }
+
+  subscribeLiveStateErrors(listener: () => void): () => void {
+    this.liveStateErrorListeners.add(listener);
+    return () => {
+      this.liveStateErrorListeners.delete(listener);
+    };
+  }
+
+  private notifyLiveStateErrorListeners(): void {
+    for (const listener of [...this.liveStateErrorListeners]) listener();
   }
 
   subscribeLiveSessions(
@@ -844,7 +1449,7 @@ export class SessionCatalogStore {
       const acceptsActivity = ownsActivityReorder(entry);
       let changed = false;
       let activityAdvanced = false;
-      const sessions = entry.snapshot.page.sessions.map((session) => {
+      let sessions = entry.snapshot.page.sessions.map((session) => {
         // A page can hold sessions from another workspace (the daemon merges
         // live runtime state); a workspace-scoped live-state response cannot
         // list them, so applying it would zero their volatile state.
@@ -869,12 +1474,29 @@ export class SessionCatalogStore {
         const liveActivityTime =
           liveUpdatedAt !== undefined ? Date.parse(liveUpdatedAt) : Number.NaN;
         if (Number.isFinite(liveActivityTime)) absorbed.add(session.sessionId);
-        const updatedAt =
+        const activityAdvances =
           liveUpdatedAt !== undefined &&
           Number.isFinite(liveActivityTime) &&
-          liveActivityTime > getSessionActivityTime(session)
-            ? liveUpdatedAt
-            : session.updatedAt;
+          liveActivityTime > getSessionActivityTime(session);
+        const updatedAt = activityAdvances ? liveUpdatedAt : session.updatedAt;
+        const liveRecencyAt =
+          acceptsActivity && session.isArchived !== true
+            ? live?.recencyAt
+            : undefined;
+        const recencyAdvances =
+          liveRecencyAt !== undefined &&
+          Number.isFinite(Date.parse(liveRecencyAt)) &&
+          Date.parse(liveRecencyAt) >
+            getSessionActivityTime(session, 'recencyAt');
+        const recencyAt = recencyAdvances ? liveRecencyAt : session.recencyAt;
+        // A terminal observed in the current bridge that is newer than the
+        // row's persisted activity supersedes the cut-off hint: the
+        // continuation (or a fresh prompt) already settled, so the stale
+        // ledger evidence must not wait for the rate-limited full catalog
+        // reconcile to clear.
+        const needsContinuation = activityAdvances
+          ? undefined
+          : session.needsContinuation;
         if (
           session.clientCount === clientCount &&
           session.hasActivePrompt === hasActivePrompt &&
@@ -883,44 +1505,97 @@ export class SessionCatalogStore {
             live?.hasRunningBackgroundTasks &&
           JSON.stringify(session.backgroundTurn) ===
             JSON.stringify(live?.backgroundTurn) &&
+          JSON.stringify(session.retryStatus) ===
+            JSON.stringify(live?.retryStatus) &&
           session.isWaitingForPermission === isWaitingForPermission &&
           session.isWaitingForUserQuestion === isWaitingForUserQuestion &&
           session.hasTurnError === hasTurnError &&
-          session.updatedAt === updatedAt
+          session.needsContinuation === needsContinuation &&
+          session.updatedAt === updatedAt &&
+          session.recencyAt === recencyAt
         ) {
           return session;
         }
         changed = true;
-        if (session.updatedAt !== updatedAt) activityAdvanced = true;
+        if (
+          entry.query.options.sortBy === 'recencyAt'
+            ? session.recencyAt !== recencyAt
+            : session.updatedAt !== updatedAt
+        )
+          activityAdvanced = true;
         return {
           ...session,
           clientCount,
           hasActivePrompt,
           activeWorkState,
           backgroundTurn: live?.backgroundTurn,
+          retryStatus: live?.retryStatus,
           hasRunningBackgroundTasks: live?.hasRunningBackgroundTasks,
           isWaitingForPermission,
           isWaitingForUserQuestion,
           hasTurnError,
+          needsContinuation,
           ...(updatedAt !== undefined ? { updatedAt } : {}),
+          ...(recencyAt !== undefined ? { recencyAt } : {}),
         };
       });
-      if (!changed) continue;
+      if (!changed) {
+        // Stamp every applied pass, not only mutations: an agreeing retained
+        // page must stay fresh across a hide->show cycle, otherwise the
+        // visible-window boundary drops it and the bell goes dark for a
+        // session that has been waiting the whole time. Advance the stamp in
+        // place unless this pass flips the page from stale to fresh relative
+        // to the visible window; minting a new snapshot on every poll would
+        // wake every subscriber.
+        const appliedAt = Date.now();
+        const boundary = this.statusSurfaceVisibleSince;
+        if (
+          boundary > (entry.snapshot.updatedAt ?? 0) &&
+          boundary > (entry.snapshot.liveStateAppliedAt ?? 0) &&
+          appliedAt >= boundary
+        ) {
+          this.setSnapshot(entry, {
+            ...entry.snapshot,
+            liveStateAppliedAt: appliedAt,
+          });
+        } else {
+          entry.snapshot.liveStateAppliedAt = appliedAt;
+        }
+        continue;
+      }
+      const { groupByParent, sortBy, view } = entry.query.options;
       if (
         activityAdvanced &&
-        entry.query.options.sortBy !== 'lastUserPromptAt'
+        (sortBy === undefined ||
+          sortBy === 'updatedAt' ||
+          sortBy === 'recencyAt')
       ) {
-        sessions.sort((a, b) =>
-          compareSessionsByActivity(
-            entry.query.options.view === 'organized',
-            a,
-            b,
-          ),
-        );
+        if (groupByParent) {
+          sessions = sessionFamilyEntries(sessions, sortBy)
+            .sort((a, b) => {
+              if (view === 'organized') {
+                const byPinned =
+                  Number(b.session.isPinned === true) -
+                  Number(a.session.isPinned === true);
+                if (byPinned !== 0) return byPinned;
+              }
+              return (
+                b.time - a.time ||
+                b.height - a.height ||
+                a.session.sessionId.localeCompare(b.session.sessionId)
+              );
+            })
+            .map((entry) => entry.session);
+        } else {
+          sessions.sort((a, b) =>
+            compareSessionsByActivity(view === 'organized', a, b, sortBy),
+          );
+        }
       }
       this.setSnapshot(entry, {
         ...entry.snapshot,
         page: { ...entry.snapshot.page, sessions },
+        liveStateAppliedAt: Date.now(),
       });
     }
     return absorbed;
@@ -971,6 +1646,7 @@ export class SessionCatalogStore {
 
   async stageWorkspaceRefresh(
     workspaceCwd: string,
+    options: { onlyKeys?: readonly string[] } = {},
   ): Promise<StagedWorkspaceSessionCatalog> {
     if (this.paused) throw new DaemonUnavailableError();
     const workspaceEntries = [...this.entries.values()].filter(
@@ -985,6 +1661,10 @@ export class SessionCatalogStore {
     }
     const targets: Array<{ entry: CatalogEntry; revision: number }> = [];
     for (const entry of workspaceEntries) {
+      // A caller reconciling only its own pages must not re-read a sibling
+      // subscription's page — the closed-Activity compatibility root, for one.
+      if (options.onlyKeys && !options.onlyKeys.includes(entry.key)) continue;
+      if (retainsLandedStagedPage(entry)) continue;
       if (
         entry.subscribers.size > 0 ||
         entry.snapshot.loading ||
@@ -1067,12 +1747,16 @@ export class SessionCatalogStore {
       // Scope the failure to the entry whose own fetch rejected; entries
       // that already staged successfully keep their old page and commit on
       // the next reconcile.
-      this.setSnapshot(result.entry, {
-        ...result.entry.snapshot,
-        loading: false,
-        stale: true,
-        error: result.error,
-      });
+      this.setSnapshot(
+        result.entry,
+        {
+          ...result.entry.snapshot,
+          loading: false,
+          stale: true,
+          error: result.error,
+        },
+        { notifyWorkspacePages: true },
+      );
       this.rejectWaiters(result.entry, result.revision, result.error);
     }
     if (firstFailure) {
@@ -1110,6 +1794,7 @@ export class SessionCatalogStore {
       entry.acceptedRevision = stagedPage.revision;
       entry.invalidated = false;
       entry.retryAt = undefined;
+      entry.lastCommittedSeq = ++this.commitSeq;
       entry.snapshot = {
         page: this.applyPendingSessionTitlesToPage(
           staged.workspaceCwd,
@@ -1124,7 +1809,69 @@ export class SessionCatalogStore {
       for (const subscriber of entry.subscribers) subscriber.listener();
       this.resolveWaiters(entry, entry.snapshot.page ?? stagedPage.page);
     }
+    if (entries.length > 0) {
+      this.notifyWorkspacePageListeners(staged.workspaceCwd);
+    }
     return true;
+  }
+
+  insertCreatedSession(
+    workspaceCwd: string,
+    sessionId: string,
+    metadata?: OptimisticCreatedSessionInput,
+  ): boolean {
+    if (!workspaceCwd || !sessionId) return false;
+    const pendingTitle = this.pendingSessionTitles
+      .get(workspaceCwd)
+      ?.get(sessionId);
+    const displayName = metadata?.displayName?.trim() || pendingTitle;
+    if (displayName) {
+      this.rememberSessionDisplayName(sessionId, displayName, workspaceCwd);
+    }
+    const optimistic = buildOptimisticCreatedSession(
+      workspaceCwd,
+      sessionId,
+      displayName,
+      metadata,
+    );
+    const matching = selectOptimisticCreatedEntries(
+      this.entries.values(),
+      workspaceCwd,
+      optimistic,
+    );
+    if (matching.length === 0) return false;
+    for (const entry of matching) {
+      const page = entry.snapshot.page;
+      if (!page) continue;
+      entry.lastCommittedSeq = ++this.commitSeq;
+      this.setSnapshot(entry, {
+        ...entry.snapshot,
+        page: applyOptimisticCreatedSessionToPage(
+          page,
+          workspaceCwd,
+          sessionId,
+          optimistic,
+          displayName,
+          metadata,
+          entry.query.options?.pageSize,
+        ),
+      });
+    }
+    this.notifyWorkspacePageListeners(workspaceCwd);
+    return true;
+  }
+
+  hasPendingCreatedSync(workspaceCwd: string): boolean {
+    return this.createdSyncPendingWorkspaces.has(workspaceCwd);
+  }
+
+  scheduleCreatedWorkspaceSync(
+    workspaceCwd: string,
+    delayMs = SESSION_CATALOG_CREATED_SYNC_DEBOUNCE_MS,
+  ): void {
+    if (this.paused) return;
+    this.createdSyncPendingWorkspaces.add(workspaceCwd);
+    this.scheduleWorkspaceRefresh(workspaceCwd, delayMs);
   }
 
   scheduleWorkspaceRefresh(
@@ -1136,6 +1883,7 @@ export class SessionCatalogStore {
     if (current !== undefined) clearTimeout(current);
     const timer = setTimeout(() => {
       this.trailingRefreshTimers.delete(workspaceCwd);
+      this.createdSyncPendingWorkspaces.delete(workspaceCwd);
       this.invalidateWorkspace(workspaceCwd, { background: true });
     }, delayMs);
     this.trailingRefreshTimers.set(workspaceCwd, timer);
@@ -1153,18 +1901,32 @@ export class SessionCatalogStore {
     for (const timer of this.trailingRefreshTimers.values())
       clearTimeout(timer);
     this.trailingRefreshTimers.clear();
+    this.createdSyncPendingWorkspaces.clear();
+    const hadLiveStateUsers = this.liveStateWorkspaceUsers.size > 0;
+    this.disposeGeneration += 1;
     this.liveStateWorkspaceUsers.clear();
     this.liveStateWorkspaceRefreshRequests.clear();
     this.liveStatePendingActivity.clear();
     this.liveStateFailureStreaks.clear();
+    this.liveStateErrors.clear();
+    this.liveStateErrorsSnapshot = new Map();
+    this.liveStateErrorListeners.clear();
     this.liveSessionRevisions.clear();
     this.liveSessionRequestTimes.clear();
     this.liveSessionsByWorkspace.clear();
     this.liveSessionListeners.clear();
     this.liveSessionObservationListeners.clear();
+    this.workspacePageListeners.clear();
+    this.catalogPageListeners.clear();
+    this.knownDisplayNamesByWorkspace.clear();
+    this.knownDisplayNamesBySessionId.clear();
     this.entries.clear();
+    this.peekIndex = null;
     this.queue.length = 0;
+    this.statusSurfaceVisibleSince = 0;
     this.removeVisibilityListener();
+    if (hadLiveStateUsers) this.notifyWorkspaceLiveStateListeners();
+    this.liveStateWorkspaceListeners.clear();
   }
 
   private getOrCreateEntry(query: SessionCatalogQuery): CatalogEntry {
@@ -1234,9 +1996,18 @@ export class SessionCatalogStore {
   private requestBackground(
     entry: CatalogEntry,
     priority: 'initial' | 'poll',
+    allowWhileLiveStateFailing = false,
   ): void {
     if (this.paused) return;
-    if (this.isWorkspaceLiveStateEnabled(entry.query.workspaceCwd)) return;
+    if (
+      this.isWorkspaceLiveStateEnabled(entry.query.workspaceCwd) &&
+      !(
+        allowWhileLiveStateFailing &&
+        this.liveStateFailureStreaks.has(entry.query.workspaceCwd)
+      )
+    ) {
+      return;
+    }
     if (this.isHidden()) {
       entry.nextPollAt = Date.now();
       this.setSnapshot(entry, { ...entry.snapshot, stale: true });
@@ -1380,12 +2151,17 @@ export class SessionCatalogStore {
               entry.acceptedRevision = revision;
               entry.invalidated = false;
               entry.retryAt = undefined;
-              this.setSnapshot(entry, {
-                page,
-                loading: false,
-                stale: false,
-                updatedAt: Date.now(),
-              });
+              this.setSnapshot(
+                entry,
+                {
+                  page,
+                  loading: false,
+                  stale: false,
+                  updatedAt: Date.now(),
+                },
+                { notifyWorkspacePages: true },
+              );
+              this.clearLiveStateError(entry.query.workspaceCwd);
               this.resolveWaiters(entry, page);
             }
           },
@@ -1527,14 +2303,40 @@ export class SessionCatalogStore {
   private setSnapshot(
     entry: CatalogEntry,
     snapshot: SessionCatalogSnapshot,
+    options: { notifyWorkspacePages?: boolean } = {},
   ): void {
     const next = this.applyPendingSessionTitles(
       entry.query.workspaceCwd,
       snapshot,
     );
     if (entry.snapshot === next) return;
+    const pageChanged = entry.snapshot.page !== next.page;
+    const errorChanged = entry.snapshot.error !== next.error;
+    if (options.notifyWorkspacePages === true && pageChanged) {
+      entry.lastCommittedSeq = ++this.commitSeq;
+    }
     entry.snapshot = next;
+    if (pageChanged && next.page) {
+      this.rememberSessionDisplayNames(
+        next.page.sessions,
+        entry.query.workspaceCwd,
+      );
+    }
     for (const subscriber of entry.subscribers) subscriber.listener();
+    if (
+      options.notifyWorkspacePages === true &&
+      (pageChanged || errorChanged)
+    ) {
+      this.notifyWorkspacePageListeners(entry.query.workspaceCwd);
+    }
+  }
+
+  private notifyWorkspacePageListeners(workspaceCwd: string): void {
+    this.catalogRevision += 1;
+    for (const listener of [...this.catalogPageListeners]) listener();
+    const listeners = this.workspacePageListeners.get(workspaceCwd);
+    if (!listeners || listeners.size === 0) return;
+    for (const listener of [...listeners]) listener();
   }
 
   private applyPendingSessionTitles(
@@ -1581,6 +2383,10 @@ export class SessionCatalogStore {
   private schedulePollFromNow(entry: CatalogEntry): void {
     this.clearPollTimer(entry);
     if (this.paused) return;
+    if (this.isWorkspaceLiveStateEnabled(entry.query.workspaceCwd)) {
+      entry.nextPollAt = undefined;
+      return;
+    }
     const now = Date.now();
     if (this.isHidden() && entry.invalidated) {
       entry.nextPollAt = Math.min(entry.nextPollAt ?? now, now);
@@ -1653,6 +2459,9 @@ export class SessionCatalogStore {
         return;
       }
       this.entries.delete(entry.key);
+      // Drop the index too: it is the last reference keeping the evicted
+      // page's summaries alive between this cleanup and the next peek.
+      this.peekIndex = null;
     }, SESSION_CATALOG_RETENTION_MS);
   }
 
@@ -1674,6 +2483,116 @@ export class SessionCatalogStore {
     } else if (!needsListener) {
       this.removeVisibilityListener();
     }
+  }
+
+  private isCompatibleWorkspaceEntry(
+    entry: CatalogEntry,
+    workspaceCwd: string,
+    options: DaemonSessionListPageOptions,
+  ): boolean {
+    if (entry.query.workspaceCwd !== workspaceCwd) return false;
+    const candidate = entry.query.options;
+    if (candidate.cursor !== undefined) return false;
+    if (
+      (candidate.archiveState ?? 'active') !==
+      (options.archiveState ?? 'active')
+    ) {
+      return false;
+    }
+    if ((candidate.group ?? null) !== (options.group ?? null)) return false;
+    if ((candidate.view ?? null) !== (options.view ?? null)) return false;
+    if ((candidate.sortBy ?? null) !== (options.sortBy ?? null)) return false;
+    if ((candidate.groupByParent ?? false) !== (options.groupByParent ?? false))
+      return false;
+    if ((candidate.sourceType ?? null) !== (options.sourceType ?? null)) {
+      return false;
+    }
+    if ((candidate.sourceId ?? null) !== (options.sourceId ?? null)) {
+      return false;
+    }
+    if (
+      (candidate.parentSessionId ?? null) !== (options.parentSessionId ?? null)
+    ) {
+      return false;
+    }
+    if ((candidate.liveOnly ?? false) !== (options.liveOnly ?? false)) {
+      return false;
+    }
+    return (candidate.pageSize ?? 0) >= (options.pageSize ?? 0);
+  }
+
+  /**
+   * Returns a freshly committed page from a compatible workspace query when
+   * still within `maxAgeMs` and not invalidated, allowing multi-workspace
+   * surfaces like RecentSessions to avoid redundant same-second fetches.
+   */
+  getFreshWorkspacePage(
+    workspaceCwd: string,
+    options: DaemonSessionListPageOptions,
+    maxAgeMs: number,
+  ): DaemonSessionListPage | undefined {
+    const now = Date.now();
+    let bestPage: DaemonSessionListPage | undefined;
+    let bestUpdatedAt = -1;
+    for (const entry of this.entries.values()) {
+      if (!this.isCompatibleWorkspaceEntry(entry, workspaceCwd, options)) {
+        continue;
+      }
+      const { snapshot } = entry;
+      if (
+        entry.invalidated ||
+        snapshot.stale ||
+        snapshot.error !== undefined ||
+        snapshot.page === undefined ||
+        snapshot.page.liveMergeFailed ||
+        snapshot.updatedAt === undefined ||
+        entry.acceptedRevision < entry.desiredRevision
+      ) {
+        continue;
+      }
+      const ageMs = now - snapshot.updatedAt;
+      if (ageMs < 0 || ageMs > maxAgeMs) continue;
+      if (snapshot.updatedAt > bestUpdatedAt) {
+        bestUpdatedAt = snapshot.updatedAt;
+        bestPage = snapshot.page;
+      }
+    }
+    return bestPage;
+  }
+
+  async getFreshOrInFlightWorkspacePage(
+    workspaceCwd: string,
+    options: DaemonSessionListPageOptions,
+    maxAgeMs: number,
+    signal?: AbortSignal,
+  ): Promise<DaemonSessionListPage | undefined> {
+    const fresh = this.getFreshWorkspacePage(workspaceCwd, options, maxAgeMs);
+    if (fresh !== undefined) return fresh;
+    let pending: Promise<void> | undefined;
+    for (const entry of this.entries.values()) {
+      if (!this.isCompatibleWorkspaceEntry(entry, workspaceCwd, options)) {
+        continue;
+      }
+      if (entry.runningPromise !== undefined) {
+        pending = entry.runningPromise;
+        break;
+      }
+    }
+    if (!pending || signal?.aborted) return undefined;
+    await new Promise<void>((resolve) => {
+      if (!signal) {
+        void pending.finally(resolve);
+        return;
+      }
+      const onAbort = () => resolve();
+      signal.addEventListener('abort', onAbort, { once: true });
+      void pending.finally(() => {
+        signal.removeEventListener('abort', onAbort);
+        resolve();
+      });
+    });
+    if (signal?.aborted) return undefined;
+    return this.getFreshWorkspacePage(workspaceCwd, options, maxAgeMs);
   }
 
   private removeVisibilityListener(): void {
@@ -1762,5 +2681,105 @@ export function peekSessionCatalogDisplayName(
   return getSessionCatalogStore(client).peekSessionDisplayName(
     sessionId,
     workspaceCwd,
+  );
+}
+
+/** Sync read of a known display name, including workspace-less sessions (e.g. Live). */
+export function peekKnownSessionDisplayName(
+  client: DaemonClient,
+  sessionId: string | undefined,
+  workspaceCwd: string | undefined,
+): string | undefined {
+  if (!sessionId) return undefined;
+  return getSessionCatalogStore(client).peekKnownSessionDisplayName(
+    sessionId,
+    workspaceCwd,
+  );
+}
+
+export function rememberSessionDisplayName(
+  client: DaemonClient,
+  sessionId: string | undefined,
+  displayName: string | undefined,
+  workspaceCwd?: string,
+): void {
+  if (!sessionId || !displayName?.trim()) return;
+  getSessionCatalogStore(client).rememberSessionDisplayName(
+    sessionId,
+    displayName,
+    workspaceCwd,
+  );
+}
+
+export function rememberSessionDisplayNames(
+  client: DaemonClient,
+  sessions: readonly {
+    sessionId: string;
+    displayName?: string;
+    workspaceCwd?: string;
+  }[],
+  fallbackWorkspaceCwd?: string,
+): void {
+  if (sessions.length === 0) return;
+  getSessionCatalogStore(client).rememberSessionDisplayNames(
+    sessions,
+    fallbackWorkspaceCwd,
+  );
+}
+
+export function mergeWorkspacePageSessions<
+  T extends { sessionId: string; displayName?: string; workspaceCwd?: string },
+>(
+  client: DaemonClient,
+  previous: readonly T[] | undefined,
+  incoming: readonly T[],
+  workspaceCwd: string,
+  getKey: (session: T) => string,
+): T[] {
+  const normalized = incoming.map((session) =>
+    session.workspaceCwd ? session : { ...session, workspaceCwd },
+  );
+  rememberSessionDisplayNames(client, normalized, workspaceCwd);
+  const merged = new Map<string, T>();
+  for (const session of [...(previous ?? []), ...normalized]) {
+    merged.set(getKey(session), session);
+  }
+  return [...merged.values()];
+}
+
+/** Sync read of a cached session summary across workspaces; see `SessionCatalogStore.peekSessionSummary`. */
+export function peekSessionCatalogSummary(
+  client: DaemonClient,
+  sessionId: string | undefined,
+  preferredWorkspaceCwd?: string,
+): DaemonSessionSummary | undefined {
+  if (!sessionId) return undefined;
+  return getSessionCatalogStore(client).peekSessionSummary(
+    sessionId,
+    preferredWorkspaceCwd,
+  );
+}
+
+export function subscribeSessionCatalogWorkspacePages(
+  client: DaemonClient,
+  workspaceCwd: string,
+  listener: () => void,
+): () => void {
+  return getSessionCatalogStore(client).subscribeWorkspacePages(
+    workspaceCwd,
+    listener,
+  );
+}
+
+/** Sync read of the cached page listing `sessionId`; see `SessionCatalogStore.peekWorkspaceSessions`. */
+export function peekSessionCatalogWorkspaceSessions(
+  client: DaemonClient,
+  workspaceCwd: string | undefined,
+  sessionId?: string,
+): readonly DaemonSessionSummary[] {
+  if (!workspaceCwd) return [];
+  return getSessionCatalogStore(client).peekWorkspaceSessions(
+    workspaceCwd,
+    sessionId,
   );
 }

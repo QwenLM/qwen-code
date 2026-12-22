@@ -2,15 +2,40 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { ModelsConfig } from '@qwen-code/qwen-code-core';
-import { loadSettings } from '../config/settings.js';
+import { ModelsConfig } from '@qwen-code/qwen-code-core/models/modelsConfig.js';
+import {
+  getQwenOAuthConfig,
+  QWEN_SUBSCRIPTION_BASE_URL,
+} from '@qwen-code/qwen-code-core/qwen/oauth-config.js';
+import { modelChannelKey } from '@qwen-code/qwen-code-core/telemetry/model-channel.js';
+import {
+  loadSettings,
+  SettingScope,
+} from '@qwen-code/settings/config/settings.js';
 import {
   getModelConfigurationKey,
+  isImageModelConfiguration,
+  listImageModelConfigurations,
+  buildImageModelSettingsWrites,
   findModelConfiguration,
   findModelConfigurationForDeletion,
   listModelConfigurations,
-  updateModelContextWindow,
 } from './model-configuration.js';
+import { planModelConfigurationPatch } from './model-configuration-edit.js';
+
+function applyContextWindowPatch(
+  loaded: ReturnType<typeof loadSettings>,
+  key: string,
+  contextWindowSize: number | null,
+  assertGenerationOpen?: () => void,
+): 'user' | 'workspace' | undefined {
+  const plan = planModelConfigurationPatch(loaded, key, {
+    contextWindowSize,
+  });
+  if (!plan.ok) return undefined;
+  loaded.setValues(plan.writes, undefined, assertGenerationOpen);
+  return plan.settingScope === SettingScope.Workspace ? 'workspace' : 'user';
+}
 
 let temp: string;
 let previousHome: string | undefined;
@@ -168,7 +193,7 @@ describe('persisted model configuration', () => {
       expect(
         configs.map(({ authType, modelId }) => ({ authType, modelId })),
       ).toEqual([{ authType: 'gemini', modelId: 'g' }]);
-      expect(updateModelContextWindow(load(), configs[0]!.key, 32768)).toBe(
+      expect(applyContextWindowPatch(load(), configs[0]!.key, 32768)).toBe(
         'user',
       );
       expect(read().modelProviders).toEqual({
@@ -177,6 +202,25 @@ describe('persisted model configuration', () => {
       });
     },
   );
+
+  it('computes channelKey from the resolved default endpoint', () => {
+    fs.writeFileSync(
+      path.join(temp, 'settings.json'),
+      JSON.stringify({
+        modelProviders: {
+          openai: [{ id: 'm', envKey: 'K' }],
+          gemini: [{ id: 'g' }],
+        },
+      }),
+    );
+    const configs = listModelConfigurations(load());
+    expect(configs.find((config) => config.modelId === 'm')?.channelKey).toBe(
+      modelChannelKey('openai', 'm', 'https://api.openai.com/v1', 'K'),
+    );
+    expect(configs.find((config) => config.modelId === 'g')?.channelKey).toBe(
+      modelChannelKey('gemini', 'g', '', undefined),
+    );
+  });
 
   it('projects service models and explicit windows without credentials', () => {
     const configs = listModelConfigurations(load());
@@ -189,6 +233,12 @@ describe('persisted model configuration', () => {
     expect(configs[2]).toMatchObject({
       purpose: 'image',
       imageModel: 'openai:image-01\0https://images.example/v1',
+      channelKey: modelChannelKey(
+        'openai',
+        'image-01',
+        'https://images.example/v1',
+        'IMAGE',
+      ),
     });
     expect(JSON.stringify(configs)).not.toMatch(
       /secret-one|env-secret|X-Secret|private/,
@@ -312,7 +362,7 @@ describe('persisted model configuration', () => {
           'utf8',
         );
         expect(
-          updateModelContextWindow(loaded, configs[0]!.key, 65536),
+          applyContextWindowPatch(loaded, configs[0]!.key, 65536),
         ).toBeUndefined();
         expect(fs.readFileSync(path.join(temp, 'settings.json'), 'utf8')).toBe(
           before,
@@ -355,7 +405,7 @@ describe('persisted model configuration', () => {
         configs.find((model) => model.baseUrl === models[0]!.baseUrl)?.key,
       );
       expect(key).toBeDefined();
-      expect(updateModelContextWindow(load(), key!, 65536)).toBe('user');
+      expect(applyContextWindowPatch(load(), key!, 65536)).toBe('user');
       expect(
         read().modelProviders.openai[0].generationConfig.contextWindowSize,
       ).toBe(65536);
@@ -387,7 +437,7 @@ describe('persisted model configuration', () => {
       );
       try {
         const key = listModelConfigurations(load())[0]!.key;
-        expect(updateModelContextWindow(load(), key, 65536)).toBe(scope);
+        expect(applyContextWindowPatch(load(), key, 65536)).toBe(scope);
         const saved = JSON.parse(fs.readFileSync(filename, 'utf8'));
         expect(saved.modelProviders.openai).toEqual([
           {
@@ -443,7 +493,7 @@ describe('persisted model configuration', () => {
 
   it('edits the exact endpoint and resets only the window field', () => {
     const key = listModelConfigurations(load())[0]!.key;
-    expect(updateModelContextWindow(load(), key, 65536)).toBe('user');
+    expect(applyContextWindowPatch(load(), key, 65536)).toBe('user');
     expect(read().modelProviders.openai[0]).toEqual({
       ...models[0],
       generationConfig: {
@@ -453,7 +503,7 @@ describe('persisted model configuration', () => {
     });
     expect(read().modelProviders.openai.slice(1)).toEqual(models.slice(1));
     expect(read().env).toEqual({ ONE: 'env-secret' });
-    updateModelContextWindow(load(), key, null);
+    applyContextWindowPatch(load(), key, null);
     expect(read().modelProviders.openai[0].generationConfig).toEqual({
       samplingParams: { max_tokens: 4000 },
       customHeaders: { 'X-Secret': 'private' },
@@ -469,9 +519,9 @@ describe('persisted model configuration', () => {
     );
     load();
     const before = fs.readFileSync(filename, 'utf8');
-    expect(updateModelContextWindow(load(), key, 1)).toBeUndefined();
+    expect(applyContextWindowPatch(load(), key, 1)).toBeUndefined();
     const duplicatedKey = listModelConfigurations(load())[0]!.key;
-    expect(updateModelContextWindow(load(), duplicatedKey, 1)).toBeUndefined();
+    expect(applyContextWindowPatch(load(), duplicatedKey, 1)).toBeUndefined();
     expect(fs.readFileSync(filename, 'utf8')).toBe(before);
   });
   it('does not load untrusted workspace providers or write after generation closes', () => {
@@ -484,10 +534,179 @@ describe('persisted model configuration', () => {
     expect(configs.map((model) => model.modelId)).not.toContain('untrusted');
     const before = read();
     expect(() =>
-      updateModelContextWindow(load(false), configs[0]!.key, 10, () => {
+      applyContextWindowPatch(load(false), configs[0]!.key, 10, () => {
         throw new Error('closed');
       }),
     ).toThrow('closed');
     expect(read()).toEqual(before);
+  });
+});
+
+describe('subscription image configuration', () => {
+  const image = {
+    id: 'qwen-image-3.0',
+    baseUrl: QWEN_SUBSCRIPTION_BASE_URL,
+    subscriptionScenes: ['image'] as const,
+    imageOnly: true,
+    supportsImageGeneration: true,
+  };
+  function catalog(ids = ['qwen-image-3.0']) {
+    fs.writeFileSync(
+      path.join(temp, 'subscription_credentials.json'),
+      JSON.stringify({
+        ...getQwenOAuthConfig(),
+        revision: 'test-account',
+        tokens: {
+          access_token: 'test-token',
+          refresh_token: 'test-refresh',
+          token_type: 'Bearer',
+          scope: 'model:invoke',
+          expires_in: 3600,
+          expiresAt: Date.now() + 3600000,
+        },
+        scenes: {
+          image: ids.map((id) => ({
+            id,
+            display_name: 'Qwen Image',
+            input_modalities: ['text'],
+          })),
+        },
+      }),
+    );
+  }
+  it('requires an explicit account route for keyless image models', () => {
+    const model = { ...image, subscriptionScenes: ['image' as const] };
+    expect(isImageModelConfiguration(model, 'qwen-subscription')).toBe(true);
+    expect(isImageModelConfiguration(model, 'openai')).toBe(false);
+    expect(
+      isImageModelConfiguration(
+        { ...model, baseUrl: 'https://third-party.example/v1' },
+        'qwen-subscription',
+      ),
+    ).toBe(false);
+  });
+  it('saves a user subscription image independently of the primary workspace provider', () => {
+    catalog();
+    fs.mkdirSync(path.join(temp, '.qwen'), { recursive: true });
+    fs.writeFileSync(
+      path.join(temp, '.qwen/settings.json'),
+      JSON.stringify({
+        modelProviders: {
+          'qwen-subscription': [
+            { id: 'primary-chat', baseUrl: QWEN_SUBSCRIPTION_BASE_URL },
+          ],
+        },
+      }),
+    );
+    const loaded = load();
+    const writes = buildImageModelSettingsWrites(
+      loaded,
+      SettingScope.User,
+      'qwen-subscription:qwen-image-3.0',
+    );
+    loaded.setValues(writes);
+    expect(read().modelProviders['qwen-subscription']).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: 'qwen-image-3.0' }),
+      ]),
+    );
+    expect(
+      loaded.workspace.settings.modelProviders?.['qwen-subscription']?.[0]?.id,
+    ).toBe('primary-chat');
+  });
+  it('discovers a subscription image without saving the catalog as configured models', () => {
+    catalog();
+    expect(
+      listImageModelConfigurations(load()).map((m) => m.imageModel),
+    ).toEqual([
+      'qwen-subscription:qwen-image-3.0',
+      'openai:image-01\0https://images.example/v1',
+    ]);
+    expect(read().modelProviders['qwen-subscription']).toBeUndefined();
+  });
+  it('persists the selected definition and selector together and restores them after cache removal', () => {
+    catalog();
+    const loaded = load();
+    const writes = buildImageModelSettingsWrites(
+      loaded,
+      SettingScope.User,
+      'qwen-subscription:qwen-image-3.0',
+    );
+    loaded.setValues(writes);
+    expect(read().imageModel).toBe('qwen-subscription:qwen-image-3.0');
+    expect(read().modelProviders['qwen-subscription'][0]).toMatchObject({
+      id: 'qwen-image-3.0',
+      subscriptionScenes: ['image'],
+      baseUrl: QWEN_SUBSCRIPTION_BASE_URL,
+    });
+    const credentials = JSON.parse(
+      fs.readFileSync(path.join(temp, 'subscription_credentials.json'), 'utf8'),
+    );
+    delete credentials.scenes;
+    fs.writeFileSync(
+      path.join(temp, 'subscription_credentials.json'),
+      JSON.stringify(credentials),
+    );
+    expect(listImageModelConfigurations(load())[0].imageModel).toBe(
+      'qwen-subscription:qwen-image-3.0',
+    );
+    expect(read().modelProviders.openai).toEqual(
+      expect.arrayContaining([expect.objectContaining({ envKey: 'ONE' })]),
+    );
+  });
+  it('honors an empty refreshed catalog and preserves the saved selection', () => {
+    catalog();
+    load().setValues(
+      buildImageModelSettingsWrites(
+        load(),
+        SettingScope.User,
+        'qwen-subscription:qwen-image-3.0',
+      ),
+    );
+    catalog([]);
+    expect(
+      listImageModelConfigurations(load()).every(
+        (m) => m.authType !== 'qwen-subscription',
+      ),
+    ).toBe(true);
+    expect(read().imageModel).toBe('qwen-subscription:qwen-image-3.0');
+    expect(() =>
+      buildImageModelSettingsWrites(
+        load(),
+        SettingScope.User,
+        'qwen-subscription:qwen-image-3.0',
+      ),
+    ).toThrow();
+  });
+  it('keeps API-key selection and disable writes unchanged', () => {
+    for (const value of ['', 'openai:image-01\0https://images.example/v1']) {
+      expect(
+        buildImageModelSettingsWrites(load(), SettingScope.User, value),
+      ).toEqual([{ scope: SettingScope.User, key: 'imageModel', value }]);
+    }
+  });
+  it('does not offer or reselect a logged-out account route', () => {
+    catalog();
+    load().setValues(
+      buildImageModelSettingsWrites(
+        load(),
+        SettingScope.User,
+        'qwen-subscription:qwen-image-3.0',
+      ),
+    );
+    fs.unlinkSync(path.join(temp, 'subscription_credentials.json'));
+    expect(
+      listImageModelConfigurations(load()).every(
+        (m) => m.authType !== 'qwen-subscription',
+      ),
+    ).toBe(true);
+    expect(() =>
+      buildImageModelSettingsWrites(
+        load(),
+        SettingScope.User,
+        'qwen-subscription:qwen-image-3.0',
+      ),
+    ).toThrow('/auth');
+    expect(read().imageModel).toBe('qwen-subscription:qwen-image-3.0');
   });
 });

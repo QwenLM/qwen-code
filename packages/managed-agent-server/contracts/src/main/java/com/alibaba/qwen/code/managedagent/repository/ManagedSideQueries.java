@@ -13,6 +13,9 @@ public interface ManagedSideQueries {
     Page list(String tenant, String actor, String session, String cursor, int limit);
     Query cancel(String tenant, String actor, String session, String queryId);
     Claim claim(String tenant, String session, String queryId, String instanceId, String bootId);
+    default Claim claimOf(String tenant, String session, String queryId) {
+        return null;
+    }
     FrozenInput frozen(String tenant, String session, String queryId, Claim claim);
     TransactionPage transactions(String tenant, String session, String queryId, Claim claim,
             long afterRevision, int limit);

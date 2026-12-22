@@ -6,6 +6,7 @@ import type {
   DaemonSessionSummary,
 } from '@qwen-code/sdk/daemon';
 import { useWorkspace } from '@qwen-code/web-shell/daemon-react-sdk';
+import { fetchSessionStatusDeduped } from '../../daemon/session/in-flight-dedup.js';
 import {
   buildCommitFallbackUnits,
   commitFallbackRange,
@@ -72,7 +73,7 @@ export function useChangeOverview(
       if (sessionId) {
         let summary: DaemonSessionSummary | undefined;
         try {
-          summary = await client.sessionStatus(sessionId);
+          summary = await fetchSessionStatusDeduped(client, sessionId);
         } catch {
           // A rejected summary must not silently repoint a worktree session at
           // the primary checkout and present that as the session's own work;
@@ -92,8 +93,11 @@ export function useChangeOverview(
         // A `review`-provenance binding is a PR merely mentioned in a
         // review/verify command, not this session's delivery; exclude it so a
         // foreign PR's scale is not presented as the session's own work.
-        // Legacy bindings without a source stay included.
-        boundPrs = (summary?.prs ?? []).filter((pr) => pr.source !== 'review');
+        // Legacy bindings without a source stay included. Summary bindings
+        // are oldest-first; present the latest delivery unit first.
+        boundPrs = (summary?.prs ?? [])
+          .filter((pr) => pr.source !== 'review')
+          .reverse();
         baseBranch =
           summary?.branch?.baseBranch ?? summary?.worktree?.baseBranch;
         // The immutable commit the session started from. The session's own

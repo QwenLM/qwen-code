@@ -10,9 +10,10 @@ import { promisify } from 'node:util';
 import { getPackageJson } from '../../utils/package.js';
 import {
   getInstallationInfo,
+  isAotPreview,
   getNpmCliPath,
 } from '../../utils/installationInfo.js';
-import { createDebugLogger } from '@qwen-code/qwen-code-core';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import { isBunRuntime } from '@qwen-code/qwen-code-core/utils/runtime-info.js';
 import { t } from '../../i18n/index.js';
 import { getGlobalNpmRegistryConfig } from '../../utils/npm-registry-config.js';
@@ -305,6 +306,14 @@ export async function checkForUpdatesDetailed(
 ): Promise<UpdateCheckResult> {
   let currentVersion: string | undefined;
   try {
+    // npm dist-tags do not indicate that a matching AOT archive exists.
+    if (isAotPreview()) {
+      return {
+        status: 'skipped',
+        reason:
+          'AOT preview needs a matching archive. Use the preview bin/qwen update --target-version <version>.',
+      };
+    }
     // Skip update check when running from source (development mode)
     if (process.env['DEV'] === 'true') {
       return { status: 'skipped', reason: 'development mode' };

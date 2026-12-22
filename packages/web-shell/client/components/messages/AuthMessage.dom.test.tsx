@@ -191,7 +191,7 @@ describe('AuthMessage runtime provider sync', () => {
 
     expect(onMessage).toHaveBeenCalledWith(
       expect.stringContaining(
-        'Provider saved.\n\nThe change was saved, but running sessions could not be refreshed.',
+        'Model configuration saved.\n\nThe change was saved, but running sessions could not be refreshed.',
       ),
     );
     expect(onClose).toHaveBeenCalledOnce();
@@ -200,12 +200,12 @@ describe('AuthMessage runtime provider sync', () => {
   });
 
   it.each([undefined, 'applied', 'deferred'] as const)(
-    'keeps the existing success message for runtime sync %s',
+    'localizes the chat provider confirmation for runtime sync %s',
     async (status) => {
       const { onMessage, onClose, onChatProviderConfigured } =
         await install(status);
 
-      expect(onMessage).toHaveBeenCalledWith('Provider saved.');
+      expect(onMessage).toHaveBeenCalledWith('Model configuration saved.');
       expect(onClose).toHaveBeenCalledOnce();
       expect(onChatProviderConfigured).toHaveBeenCalledOnce();
       expect(sessionActions.refreshModels).toHaveBeenCalledExactlyOnceWith(
@@ -240,9 +240,9 @@ describe('AuthMessage runtime provider sync', () => {
         expect(onMessage).toHaveBeenCalledExactlyOnceWith(
           outcome === 'failure'
             ? expect.stringContaining(
-                'Provider saved.\n\nThe change was saved, but running sessions could not be refreshed.',
+                'Model configuration saved.\n\nThe change was saved, but running sessions could not be refreshed.',
               )
-            : 'Provider saved.',
+            : 'Model configuration saved.',
         );
         expect(onClose).toHaveBeenCalledOnce();
       }
@@ -470,7 +470,43 @@ function fillInput(label: string, value: string) {
   return input;
 }
 
-async function openAdvanced(wireApi?: 'responses' | 'chat-completions') {
+async function toggleAdvanced() {
+  const toggle = Array.from(
+    container!.querySelectorAll<HTMLButtonElement>('button[aria-expanded]'),
+  ).find((button) =>
+    button.textContent?.includes('Advanced Config (optional)'),
+  );
+  if (!toggle) throw new Error('Missing Advanced Config toggle');
+  const wasExpanded = toggle.getAttribute('aria-expanded') === 'true';
+  await act(async () => toggle.click());
+  expect(toggle.getAttribute('aria-expanded')).toBe(String(!wasExpanded));
+}
+
+function pressEnter(target: Element) {
+  return act(async () => {
+    target.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+    );
+  });
+}
+
+async function openFormatOptions() {
+  const trigger = container!.querySelector('[aria-label="API format"]')!;
+  await pressEnter(trigger);
+  return Array.from(document.querySelectorAll('[role="option"]'));
+}
+
+async function chooseFormat(name: string) {
+  const options = await openFormatOptions();
+  await pressEnter(
+    options.find((option) => option.textContent?.includes(name))!,
+  );
+}
+
+async function openCustomForm(
+  wireApi?: 'responses' | 'chat-completions',
+  documentationUrl?: string,
+) {
   actions.getAuthProviders.mockResolvedValue({
     v: 1,
     workspaceCwd: '/workspace',
@@ -481,7 +517,10 @@ async function openAdvanced(wireApi?: 'responses' | 'chat-completions') {
         description: '',
         protocol: 'openai',
         showAdvancedConfig: true,
+        ...(documentationUrl ? { documentationUrl } : {}),
+        protocolOptions: ['openai', 'anthropic'],
         steps: [
+          'protocol',
           ...(wireApi ? ['wireApi'] : []),
           'baseUrl',
           'apiKey',
@@ -515,29 +554,187 @@ async function openAdvanced(wireApi?: 'responses' | 'chat-completions') {
     ),
   );
   await clickButton('Custom');
-  if (wireApi)
-    await clickButton(
-      wireApi === 'responses' ? 'Responses' : 'Chat Completions',
-    );
+  return { onClose };
+}
+
+async function openAdvanced(wireApi?: 'responses' | 'chat-completions') {
+  const result = await openCustomForm(wireApi);
+  if (wireApi === 'responses') {
+    await chooseFormat('Responses');
+    expect(
+      container.querySelector<HTMLInputElement>('input[aria-label="Base URL"]')
+        ?.value,
+    ).toBe('');
+  }
   fillInput('Base URL', 'https://models.example/v1');
-  await clickButton('Next');
   fillInput('API Key', 'test-secret-do-not-display');
-  await clickButton('Next');
   fillInput(
     'Model IDs',
     wireApi ? 'qwen3-asr-flash' : 'model-a, model-b, model-a',
   );
-  await clickButton('Next');
-  return { onClose };
+  await toggleAdvanced();
+  return result;
 }
 
 describe('AuthMessage model configuration', () => {
+  it('limits formats to the catalog and removes the OpenAI API after switching', async () => {
+    await openAdvanced('responses');
+    expect(container!.textContent).toContain('2 / 3');
+    const options = await openFormatOptions();
+    expect(options.map((option) => option.textContent)).toEqual([
+      'OpenAI-compatible · Chat Completions',
+      'OpenAI-compatible · Responses',
+      'Anthropic-compatible',
+    ]);
+    await pressEnter(
+      options.find((option) => option.textContent?.includes('Anthropic'))!,
+    );
+    await clickButton('Review configuration');
+    expect(actions.installAuthProvider).not.toHaveBeenCalled();
+    expect(container!.textContent).toContain('3 / 3');
+    await clickButton('Previous');
+    expect(
+      container!.querySelector<HTMLInputElement>('input[type=password]')?.value,
+    ).toBe('test-secret-do-not-display');
+    await clickButton('Review configuration');
+    await clickButton('Save');
+    const request = actions.installAuthProvider.mock.calls[0][0];
+    expect(request).toMatchObject({
+      protocol: 'anthropic',
+      baseUrl: 'https://models.example/v1',
+    });
+    expect(request).not.toHaveProperty('wireApi');
+  });
+
+  it('shows exactly one documentation link when the custom descriptor has one', async () => {
+    await openCustomForm(undefined, 'https://docs.example.test');
+    const links = container!.querySelectorAll(
+      'a[href="https://docs.example.test"]',
+    );
+    expect(links).toHaveLength(1);
+    expect(links[0]?.textContent).toBe('Documentation');
+  });
+
+  it('renders no documentation link when the custom descriptor omits it', async () => {
+    await openCustomForm();
+    expect(container!.querySelectorAll('a[href]')).toHaveLength(0);
+  });
+
+  it('keeps the per-step documentation link for non-custom providers', async () => {
+    actions.getAuthProviders.mockResolvedValue({
+      v: 1,
+      workspaceCwd: '/workspace',
+      providers: [
+        {
+          id: 'qwencloud-provider',
+          label: 'QwenCloud provider',
+          description: '',
+          protocol: 'openai',
+          steps: ['baseUrl', 'apiKey'],
+          documentationUrl: 'https://docs.example.test',
+        },
+      ],
+      groups: [
+        {
+          id: 'qwencloud',
+          label: 'QwenCloud',
+          description: '',
+          providerIds: ['qwencloud-provider'],
+        },
+      ],
+    });
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    await act(async () =>
+      root!.render(
+        <I18nProvider language="en">
+          <AuthMessage
+            activateSessionSubscriptionModel={vi.fn()}
+            onMessage={vi.fn()}
+            onClose={vi.fn()}
+          />
+        </I18nProvider>,
+      ),
+    );
+    await clickButton('QwenCloud');
+    await clickButton('QwenCloud provider');
+    expect(
+      container.querySelector('a[href="https://docs.example.test"]')
+        ?.textContent,
+    ).toBe('Documentation');
+    await clickButton('next');
+    expect(
+      container.querySelector('a[href="https://docs.example.test"]')
+        ?.textContent,
+    ).toBe('Documentation: https://docs.example.test');
+  });
+
+  it('starts the custom form with an empty base URL and refuses to install it', async () => {
+    await openCustomForm();
+    const input = container!.querySelector<HTMLInputElement>(
+      'input[aria-label="Base URL"]',
+    )!;
+    expect(input.value).toBe('');
+    expect(input.getAttribute('placeholder')).toBe(
+      'https://api.example.com/v1',
+    );
+    await clickButton('Review configuration');
+    expect(container!.querySelector('[role="alert"]')?.textContent).toContain(
+      'Base URL cannot be empty.',
+    );
+    expect(document.activeElement?.getAttribute('aria-label')).toBe('Base URL');
+    expect(actions.installAuthProvider).not.toHaveBeenCalled();
+  });
+
+  it('rejects base URLs containing credentials without installing', async () => {
+    await openAdvanced();
+    fillInput('Base URL', 'https://user:token@gw.example/v1');
+    await clickButton('Review configuration');
+    expect(container!.querySelector('[role="alert"]')?.textContent).toContain(
+      'Enter a valid HTTP or HTTPS URL without credentials.',
+    );
+    expect(document.activeElement?.getAttribute('aria-label')).toBe('Base URL');
+    expect(actions.installAuthProvider).not.toHaveBeenCalled();
+  });
+
+  it('rejects non-HTTP(S) base URLs without installing', async () => {
+    await openAdvanced();
+    fillInput('Base URL', 'ftp://example.test/v1');
+    await clickButton('Review configuration');
+    expect(container!.querySelector('[role="alert"]')?.textContent).toContain(
+      'Enter a valid HTTP or HTTPS URL without credentials.',
+    );
+    expect(document.activeElement?.getAttribute('aria-label')).toBe('Base URL');
+    expect(actions.installAuthProvider).not.toHaveBeenCalled();
+  });
+
+  it('focuses missing fields and reopens invalid advanced settings', async () => {
+    await openAdvanced();
+    fillInput('Base URL', 'https://');
+    fillInput('API Key', ' ');
+    fillInput('Model IDs', ', ');
+    fillInput('Context window', '0');
+    await toggleAdvanced();
+    for (const [label, value] of [
+      ['Base URL', 'https://example.org'],
+      ['API Key', 'dummy'],
+      ['Model IDs', 'demo'],
+      ['Context window', '1024'],
+    ]) {
+      await clickButton('Review configuration');
+      expect(document.activeElement?.getAttribute('aria-label')).toBe(label);
+      fillInput(label, value);
+    }
+    expect(actions.installAuthProvider).not.toHaveBeenCalled();
+  });
   it.each(['responses', 'chat-completions'] as const)(
     'validates the voice API before saving (%s)',
     async (wireApi) => {
       await openAdvanced(wireApi);
-      const trigger =
-        container!.querySelector<HTMLElement>('[role="combobox"]')!;
+      const trigger = container!.querySelector<HTMLElement>(
+        '[aria-label="Model purpose"]',
+      )!;
       await act(async () =>
         trigger.dispatchEvent(
           new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
@@ -552,7 +749,7 @@ describe('AuthMessage model configuration', () => {
           new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
         ),
       );
-      await clickButton('Next');
+      await clickButton('Review configuration');
       if (wireApi === 'responses') {
         expect(
           container!.querySelector('[role="alert"]')?.textContent,
@@ -574,7 +771,7 @@ describe('AuthMessage model configuration', () => {
     await openAdvanced();
     fillInput('Context window', '131072');
     fillInput('Maximum output tokens', '8192');
-    await clickButton('Next');
+    await clickButton('Review configuration');
     expect(container!.textContent).toContain('131072');
     expect(container!.textContent).toContain('8192');
     expect(container!.textContent).toContain('https://models.example/v1');
@@ -602,7 +799,7 @@ describe('AuthMessage model configuration', () => {
     fillInput('Maximum output tokens', '8192');
     fillInput('Context window', '');
     fillInput('Maximum output tokens', '');
-    await clickButton('Next');
+    await clickButton('Review configuration');
     await clickButton('Save');
     expect(actions.installAuthProvider.mock.calls[0][0].advancedConfig).toEqual(
       { replaceExisting: true },
@@ -614,7 +811,7 @@ describe('AuthMessage model configuration', () => {
     async (value) => {
       await openAdvanced();
       const input = fillInput('Maximum output tokens', value);
-      await clickButton('Next');
+      await clickButton('Review configuration');
       expect(input.value).toBe(value);
       expect(input.getAttribute('aria-invalid')).toBe('true');
       expect(container!.querySelector('[role="alert"]')?.textContent).toContain(
@@ -639,14 +836,14 @@ describe('AuthMessage model configuration', () => {
     await act(async () => modality.click());
     expect(container!.querySelectorAll('[role="checkbox"]')).toHaveLength(4);
     await act(async () => modality.click());
-    await clickButton('Next');
+    await clickButton('Review configuration');
     await clickButton('Previous');
     expect(
       container!.querySelector<HTMLInputElement>(
         'input[aria-label="Context window"]',
       )?.value,
     ).toBe('10000000');
-    await clickButton('Next');
+    await clickButton('Review configuration');
     await clickButton('Save');
     expect(actions.installAuthProvider.mock.calls[0][0].advancedConfig).toEqual(
       { replaceExisting: true, contextWindowSize: 10000000, maxTokens: 1 },

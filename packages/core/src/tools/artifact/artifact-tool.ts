@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { codeModeFields } from '../../code-mode/tool-call-runtime.js';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { PUBLISHED_CONTENT_SHA256_METADATA_KEY } from '../../services/session-artifact-persistence.js';
@@ -48,24 +49,21 @@ export type UrlOpener = (
 ) => Promise<void>;
 
 export interface ArtifactToolParams {
-  /** Absolute path to the body-only HTML fragment file to publish. */
+  /** Absolute path to the self-contained HTML file to publish. */
   file_path: string;
   /** Concise title for the artifact (browser tab / listing). */
   title?: string;
 }
 
-const DESCRIPTION = `Publishes a self-contained HTML page as an interactive Artifact, optionally opens it in the browser depending on settings, and returns a shareable link when a remote host is configured. Use it to turn session output into a durable, interactive page — a PR walkthrough, an architecture tour, a project dashboard. Use this, not record_artifact, for HTML.
+const DESCRIPTION = `Publishes a self-contained HTML page as an interactive Artifact, optionally opening it in the browser depending on settings, and returns a shareable link when a remote host is configured. Use this, not record_artifact, for HTML.
 
 Workflow:
-- Write the page to a file first (via Write/Edit), then call Artifact with that file's absolute path.
-- Write a BODY-ONLY fragment: no <!doctype>, <html>, <head>, or <body> tags — they are added at publish time, along with a minimal CSS reset.
-- Self-contained only: inline all CSS and JS; embed images/fonts as data: URIs. No external scripts, stylesheets, fonts, or remote images.
-- Responsive: relative units, flex/grid, max-width:100% on media; wide content (tables, diagrams, code) scrolls inside its own overflow-x:auto container.
-- Set a concise \`title\` — it names the browser tab.
+- For download-only HTML, write the complete file once (no publish needed). To publish, write the file first (Write/Edit) and call Artifact with its absolute path; set \`record_as_artifact: false\` on any temporary publish-only file.
+- Accepts a full HTML document (preserving its layout with a security CSP) or a body-only fragment (wrapped with a skeleton and minimal CSS reset).
+- Self-contained only: inline CSS/JS and embed assets as data: URIs; no external scripts, stylesheets, fonts, or images.
+- Responsive: use relative units, flex/grid, max-width:100% on media, and overflow-x:auto for wide blocks. Set a concise \`title\` for the tab.
 
-To update an artifact, call Artifact again with the SAME file path: it redeploys to the same URL. In Web Shell, each publication also saves a separate local HTML version for the conversation's historical preview. Use Artifact to deliver a saved webpage version; recording a live development URL alone cannot preserve its content. A different path creates a separate Artifact.
-
-Set artifact.autoOpen=false in settings.json, or QWEN_ARTIFACT_NO_AUTO_OPEN=1, to publish without launching a browser.`;
+Re-run Artifact with the SAME file path to update the same URL; a different path creates a separate Artifact. In Web Shell, each publish saves a local HTML version for historical preview (recording a live dev URL cannot preserve content). Disable auto-open with artifact.autoOpen=false or QWEN_ARTIFACT_NO_AUTO_OPEN=1.`;
 
 const debugLogger = createDebugLogger('artifact');
 
@@ -181,7 +179,7 @@ class ArtifactToolInvocation extends BaseToolInvocation<
       };
     }
 
-    // Reject external dependencies / full-document wrappers.
+    // Reject external dependencies and browser network egress.
     const contentError = validateSelfContained(fragment);
     if (contentError) {
       return {
@@ -292,6 +290,7 @@ class ArtifactToolInvocation extends BaseToolInvocation<
           llmContent: message,
           returnDisplay: message,
           artifacts,
+          ...codeModeFields(() => ({ url })),
           resultFilePaths: filePath ? [filePath] : undefined,
         };
       }
@@ -299,6 +298,7 @@ class ArtifactToolInvocation extends BaseToolInvocation<
     const llmContent = `Published artifact "${title}" to ${url}${saveVersion ? ' and saved a separate local HTML version for this turn' : ''}. Share or open this URL to view the latest interactive page. Re-run Artifact with the same file path to update it${saveVersion ? '; earlier saved versions remain unchanged' : ''}.`;
     return {
       llmContent,
+      ...codeModeFields(() => ({ url })),
       returnDisplay: `Published artifact **${title}**\n\n${url}`,
       resultFilePaths: filePath ? [filePath] : undefined,
       artifacts,
@@ -307,14 +307,16 @@ class ArtifactToolInvocation extends BaseToolInvocation<
 }
 
 /**
- * The Artifact tool: publishes a self-contained HTML fragment as an interactive
- * page and opens it. The backend is pluggable via {@link ArtifactPublisher}
- * (local file://, a custom upload command, or native OSS).
+ * The Artifact tool: publishes a self-contained HTML page (full document or
+ * body-only fragment) as an interactive page and opens it. The backend is
+ * pluggable via {@link ArtifactPublisher} (local file://, a custom upload
+ * command, or native OSS).
  */
 export class ArtifactTool extends BaseDeclarativeTool<
   ArtifactToolParams,
   ToolResult
 > {
+  override readonly codeModeResultSignature = 'url?: string';
   static readonly Name: string = ToolNames.ARTIFACT;
 
   private readonly publisher: ArtifactPublisher;
@@ -335,7 +337,7 @@ export class ArtifactTool extends BaseDeclarativeTool<
           file_path: {
             type: 'string',
             description:
-              'Absolute path to the body-only HTML fragment file to publish.',
+              'Absolute path to the HTML file (full document or body-only fragment) to publish.',
           },
           title: {
             type: 'string',

@@ -20,6 +20,8 @@ Issue #15011 暴露了相关交接失败：生命周期准入先围栏普通写�
 
 这是为准入至 effects 投递间隔提供的有界余量，不承诺在协调器无限期不可用时一直保留写者。它覆盖报告中超过原剩余租约的间隔，同时不允许过期 effects 或无界续期。
 
+如果协调器在 `DRAINING` 阶段重启，原 Harness boot 重新领取 v2 关闭或删除任务时会保留 placement epoch。驻留写者在当前操作 claim 的授权下，使用原凭据和 generation 续租。替代 boot 会递增 epoch 并围栏原写者。
+
 ## 能力与用户行为
 
 未设置 `QWEN_HOSTED_LIFECYCLE_V2_PROFILES` 时，仅声明 `hosted-workspace-shell/1`。显式配置仍是完整列表：空字符串禁用 v2，MCP 需要显式加入。不支持或重复的 profile 仍导致启动失败。Java 继续要求原 Worker 停止支持和当前 owner/read 授权。 既有公开子代理和普通 Shell MCP 准入也读取此能力：新建且合资格的会话会通过原有资格校验获得这些既有能力，已保存会话的范围不会被改写。

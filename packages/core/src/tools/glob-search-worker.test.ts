@@ -157,6 +157,8 @@ describe('bounded Glob search (real worker)', () => {
   );
 
   it('terminates an unresponsive worker and permits the next search', async () => {
+    const prevDisableRust = process.env['QWEN_DISABLE_RUST_SESSION_SCAN'];
+    process.env['QWEN_DISABLE_RUST_SESSION_SCAN'] = '1';
     globWorkerAssets.stalled = true;
     const controller = new AbortController();
     const fallback = setTimeout(
@@ -185,6 +187,11 @@ describe('bounded Glob search (real worker)', () => {
       globWorkerAssets.stalled = false;
       clearTimeout(fallback);
       clearTimeout(heartbeat);
+      if (prevDisableRust === undefined) {
+        delete process.env['QWEN_DISABLE_RUST_SESSION_SCAN'];
+      } else {
+        process.env['QWEN_DISABLE_RUST_SESSION_SCAN'] = prevDisableRust;
+      }
     }
   }, 15_000);
 
@@ -222,6 +229,8 @@ describe('bounded Glob search (real worker)', () => {
   }, 35_000);
 
   it('cancels an unresponsive worker and permits the next search', async () => {
+    const prevDisableRust = process.env['QWEN_DISABLE_RUST_SESSION_SCAN'];
+    process.env['QWEN_DISABLE_RUST_SESSION_SCAN'] = '1';
     globWorkerAssets.stalled = true;
     const controller = new AbortController();
     const cancel = setTimeout(
@@ -243,6 +252,11 @@ describe('bounded Glob search (real worker)', () => {
     } finally {
       globWorkerAssets.stalled = false;
       clearTimeout(cancel);
+      if (prevDisableRust === undefined) {
+        delete process.env['QWEN_DISABLE_RUST_SESSION_SCAN'];
+      } else {
+        process.env['QWEN_DISABLE_RUST_SESSION_SCAN'] = prevDisableRust;
+      }
     }
   }, 15_000);
 

@@ -15,25 +15,33 @@ import com.alibaba.qwen.code.runtimebroker.RuntimeSessionRecord;
 import com.alibaba.qwen.code.runtimebroker.ToolExecutionRecord;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.adapter.security.AesGcmSecretProtector;
+import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
 import org.junit.jupiter.api.Test;
+import org.springframework.jdbc.datasource.DelegatingDataSource;
 
 import javax.sql.DataSource;
 
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Proxy;
 import java.net.URI;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
+import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -44,6 +52,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class JdbcRuntimeBrokerMySqlIT {
     @Test
+    void externalFileHistoryReachesTheOriginalRuntimeAcrossBrokerReplicas() throws Exception {
+        inIsolatedSchema("broker_file_history_",
+                RuntimeBrokerHttpControllerTest::verifyExternalFileHistoryAcrossBrokerReplicas);
+    }
+
+    @Test
     void physicalAliasesReleaseOnlyTheirMatchingHolder() throws Exception {
         inIsolatedSchema("broker_physical_", JdbcPhysicalStorageReleaseTest::verify);
     }
@@ -51,7 +65,11 @@ class JdbcRuntimeBrokerMySqlIT {
     @Test
     void repositoriesPreserveTheirContractsOnMySql() throws Exception {
         // The database outlives the run, so each run needs its own prefix.
-        JdbcRepositoryContract.verify(dataSource(), "mysql-" + UUID.randomUUID());
+        // The contract derives tenants up to prefix + 28 chars
+        // ("-recovery-history-ids-tenant"), which must fit the raw
+        // VARCHAR(36) tenant column, so the prefix stays at 8 characters.
+        JdbcRepositoryContract.verify(dataSource(),
+                "m-" + UUID.randomUUID().toString().replace("-", "").substring(0, 6));
     }
 
     @Test
@@ -63,7 +81,8 @@ class JdbcRuntimeBrokerMySqlIT {
             com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema.initialize(source);
             RuntimeMaintenanceRecoveryTest.verifyBatches(new JdbcRuntimeBindingRepository(source,
                     new AesGcmSecretProtector("maintenance", new byte[32])), new JdbcRuntimeSessionRepository(source),
-                    new JdbcToolExecutionRepository(source), "mysql-maintenance-" + java.util.UUID.randomUUID());
+                    new JdbcToolExecutionRepository(source),
+                    "mysql-maint-" + java.util.UUID.randomUUID().toString().replace("-", "").substring(0, 12));
         });
     }
 
@@ -95,7 +114,7 @@ class JdbcRuntimeBrokerMySqlIT {
         var bindings = new JdbcRuntimeBindingRepository(source, new AesGcmSecretProtector("close", new byte[32]));
         var sessions = new JdbcRuntimeSessionRepository(source);
         var executions = new JdbcToolExecutionRepository(source);
-        var prefix = "mysql-close-" + UUID.randomUUID();
+        var prefix = UUID.randomUUID().toString();
         var scope = new RuntimeScope(prefix, "workspace", "1", "/workspace",
                 WorkspaceExecutionProfile.CAPABILITY_DIGEST, "session");
         var request = new RuntimeProvisionRequest(scope, "harness", "local-process", "storage");
@@ -123,12 +142,10 @@ class JdbcRuntimeBrokerMySqlIT {
                     assertThrows(TimeoutException.class, () -> pending.get(100, TimeUnit.MILLISECONDS));
                 }
                 try (var insert = lock.prepareStatement("INSERT INTO ma_session_head"
-                        + " (tenant_key, harness_key, tenant_id, harness_session_id, session_id, head_kind, phase, gmt_create, gmt_modified) VALUES (?, ?, ?, ?, ?, 'HARNESS', 'DRAINING', " + ManagedSchemaTime.SQL_NOW + ", " + ManagedSchemaTime.SQL_NOW + ")")) {
-                    insert.setString(1, RuntimeAdmissionFences.harnessDrainKey(prefix));
-                    insert.setString(2, RuntimeAdmissionFences.harnessDrainKey("harness"));
-                    insert.setString(3, prefix);
-                    insert.setString(4, "harness");
-                    insert.setString(5, "harness");
+                        + " (tenant_id, harness_session_id, session_id, head_kind, phase, gmt_create, gmt_modified) VALUES (?, ?, ?, 'HARNESS', 'DRAINING', " + ManagedSchemaTime.SQL_NOW + ", " + ManagedSchemaTime.SQL_NOW + ")")) {
+                    insert.setString(1, prefix);
+                    insert.setString(2, "harness");
+                    insert.setString(3, "harness");
                     assertEquals(1, insert.executeUpdate());
                 }
             } finally {
@@ -194,7 +211,7 @@ class JdbcRuntimeBrokerMySqlIT {
         com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema.initialize(source);
         var first = new JdbcRuntimeBindingRepository(source, new AesGcmSecretProtector("close", new byte[32]));
         var second = new JdbcRuntimeBindingRepository(source, new AesGcmSecretProtector("close", new byte[32]));
-        var tenant = "mysql-stop-" + UUID.randomUUID();
+        var tenant = UUID.randomUUID().toString();
         var request = new RuntimeProvisionRequest(new RuntimeScope(tenant, "workspace", "1", "/workspace",
                 WorkspaceExecutionProfile.CAPABILITY_DIGEST, "session"), "harness", "local-process", "storage");
         var ready = ready(first, request);
@@ -235,7 +252,7 @@ class JdbcRuntimeBrokerMySqlIT {
         DataSource source = dataSource();
         com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema.initialize(source);
         var bindings = new JdbcRuntimeBindingRepository(source, new AesGcmSecretProtector("close-case", new byte[32]));
-        var tenant = "mysql-case-" + UUID.randomUUID();
+        var tenant = "mysql-case-" + UUID.randomUUID().toString().substring(0, 25);
         var otherTenant = tenant.replace("mysql", "MySQL");
         var original = ready(bindings, new RuntimeProvisionRequest(new RuntimeScope(tenant, "workspace", "1", "/workspace",
                 WorkspaceExecutionProfile.CAPABILITY_DIGEST, "session"), "harness", "local-process", "storage"));
@@ -252,6 +269,99 @@ class JdbcRuntimeBrokerMySqlIT {
         assertEquals(List.of(original.getBindingId()), bindings.findByHarnessSession(tenant, "harness", null, 1)
                 .stream().map(RuntimeBindingRecord::getBindingId).toList());
         assertTrue(bindings.findByHarnessSession(tenant, "harness", original.getBindingId(), 1).isEmpty());
+    }
+
+    @Test
+    void placementFreeFirstAdmissionsShareTheEmptySessionTableWithoutDeadlock() throws Exception {
+        // Distinct Sessions admitted without placement used to read their missing
+        // ma_runtime_session keys FOR UPDATE, so each held the empty table's gap
+        // before any INSERT and the INSERTs deadlocked (#20190). Holding every
+        // admission at its INSERT until all arrive reproduced that order each run.
+        inIsolatedSchema("broker_admit_", plain -> {
+            var gate = new AtomicReference<CyclicBarrier>();
+            DataSource source = gatedAtSessionInsert(plain, gate);
+            ManagedSchema.initialize(source);
+            var bindings = new JdbcRuntimeBindingRepository(source, new AesGcmSecretProtector("admit", new byte[32]));
+            var sessions = new JdbcRuntimeSessionRepository(source);
+            String tenant = UUID.randomUUID().toString();
+            var candidates = new ArrayList<RuntimeSessionRecord>();
+            for (int index = 0; index < 5; index++) {
+                String harness = "harness-" + index;
+                try (var connection = source.getConnection(); var insert = connection.prepareStatement(
+                        "INSERT INTO ma_session (tenant_id, session_id, session_kind, gmt_create, gmt_modified)"
+                                + " VALUES (?, ?, 'CONTROL', ?, ?)")) {
+                    insert.setString(1, tenant);
+                    insert.setString(2, harness);
+                    insert.setLong(3, System.currentTimeMillis());
+                    insert.setLong(4, System.currentTimeMillis());
+                    insert.executeUpdate();
+                }
+                var scope = new RuntimeScope(tenant, "workspace-" + index, "1", "/workspace",
+                        WorkspaceExecutionProfile.CAPABILITY_DIGEST, "session");
+                var binding = ready(bindings, new RuntimeProvisionRequest(scope, harness, "local-process"));
+                assertTrue(ExecutionAdmissionPlacement.free(source, binding));
+                candidates.add(new RuntimeSessionRecord(new RuntimeSession(harness, "runtime-" + index, "bootstrap",
+                        scope), binding.getBindingId(), binding.getGeneration(), RuntimeSessionRecord.State.ACQUIRING,
+                        0, Instant.now()));
+            }
+            var distinct = candidates.subList(0, 4);
+            var admitted = admitTogether(bindings, sessions, gate, distinct);
+            for (int index = 0; index < distinct.size(); index++) {
+                assertTrue(admitted.get(index).sameIdentity(distinct.get(index)));
+            }
+            // Copies of one new Session: the losers of its INSERT read the winner's row.
+            var copy = candidates.get(4);
+            for (var replay : admitTogether(bindings, sessions, gate, List.of(copy, copy, copy))) {
+                assertTrue(replay.sameIdentity(copy));
+            }
+            try (var connection = source.getConnection(); var statement = connection.createStatement();
+                    var rows = statement.executeQuery("SELECT COUNT(*) FROM ma_runtime_session")) {
+                assertTrue(rows.next());
+                assertEquals(5, rows.getInt(1));
+            }
+        });
+    }
+
+    private static List<RuntimeSessionRecord> admitTogether(JdbcRuntimeBindingRepository bindings,
+            JdbcRuntimeSessionRepository sessions, AtomicReference<CyclicBarrier> gate,
+            List<RuntimeSessionRecord> candidates) throws Exception {
+        gate.set(new CyclicBarrier(candidates.size()));
+        try (var pool = Executors.newFixedThreadPool(candidates.size())) {
+            var admissions = new ArrayList<Future<RuntimeSessionRecord>>();
+            for (var candidate : candidates) {
+                admissions.add(pool.submit(() -> bindings.admitSession(sessions, candidate)));
+            }
+            var admitted = new ArrayList<RuntimeSessionRecord>();
+            for (var admission : admissions) {
+                admitted.add(admission.get(30, TimeUnit.SECONDS));
+            }
+            return admitted;
+        } finally {
+            gate.set(null);
+        }
+    }
+
+    /** Holds each ma_runtime_session INSERT at the current barrier, when one is set. */
+    private static DataSource gatedAtSessionInsert(DataSource source, AtomicReference<CyclicBarrier> gate) {
+        return new DelegatingDataSource(source) {
+            @Override
+            public Connection getConnection() throws SQLException {
+                Connection target = super.getConnection();
+                return (Connection) Proxy.newProxyInstance(Connection.class.getClassLoader(),
+                        new Class<?>[] {Connection.class}, (proxy, method, args) -> {
+                            CyclicBarrier barrier = gate.get();
+                            if (barrier != null && method.getName().equals("prepareStatement")
+                                    && ((String) args[0]).startsWith("INSERT INTO ma_runtime_session ")) {
+                                barrier.await(10, TimeUnit.SECONDS);
+                            }
+                            try {
+                                return method.invoke(target, args);
+                            } catch (InvocationTargetException failure) {
+                                throw failure.getCause();
+                            }
+                        });
+            }
+        };
     }
 
     private static Callable<Object> waiter(CountDownLatch started, Callable<Object> operation) {

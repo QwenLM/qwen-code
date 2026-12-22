@@ -13,7 +13,7 @@ import type {
   WorkflowApproval,
   WorkflowTask,
 } from '@qwen-code/qwen-code-core';
-import { ToolConfirmationOutcome } from '@qwen-code/qwen-code-core';
+import { ToolConfirmationOutcome } from '@qwen-code/qwen-code-core/tools/tools.js';
 import { BackgroundTasksDialog } from './BackgroundTasksDialog.js';
 import {
   BackgroundTaskViewProvider,
@@ -547,6 +547,22 @@ describe('BackgroundTasksDialog', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('labels an MCP event subscription apart from a shell monitor', () => {
+    const h = setup([
+      monitorEntry({ monitorId: 'mon-1', description: 'watch app logs' }),
+      monitorEntry({
+        monitorId: 'sub-1',
+        description: 'new issues',
+        source: { type: 'mcp_events', server: 'tracker', event: 'created' },
+      }),
+    ]);
+
+    h.call(() => h.probe.current!.actions.openDialog());
+
+    expect(h.lastFrame()).toContain('[monitor] watch app logs');
+    expect(h.lastFrame()).toContain('[mcp events] new issues');
   });
 
   it('routes monitor cancel via monitorRegistry.cancel(monitorId)', () => {
@@ -1338,6 +1354,14 @@ describe('BackgroundTasksDialog', () => {
       expect(f).toContain('watch app logs');
       expect(f).toContain('Command');
       expect(f).toContain('tail -f app.log');
+    });
+
+    it('titles an MCP event subscription by its source', () => {
+      const f = openMonitorDetail({
+        source: { type: 'mcp_events', server: 'tracker', event: 'created' },
+      } as Partial<DialogEntry>);
+      expect(f).toContain('MCP events › watch app logs');
+      expect(f).not.toContain('Monitor ›');
     });
 
     it('renders pid when defined, omits when undefined', () => {

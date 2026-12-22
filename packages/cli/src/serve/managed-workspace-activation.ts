@@ -21,6 +21,7 @@ import {
   MANAGED_EXTENSION_DEVELOPER_CAPABILITY_DIGEST,
 } from './managed-extension-profile.js';
 import { computeManagedContextDigest } from './managed-workspace-binding.js';
+import { PRIVATE_ROOT_CAPABILITY_DIGEST } from './managed-private-root.js';
 import type { ManagedToolExecutor } from './managed-runtime-tool-executor.js';
 
 export const WORKSPACE_EXECUTION_PROFILE = 'managed-workspace-execution/1';
@@ -124,6 +125,12 @@ const KEYS = [
 export class WorkspaceActivations {
   private readonly sessions = new Map<string, boolean>();
 
+  constructor(
+    private readonly options?: {
+      readonly onRelease?: (sessionId: string) => void;
+    },
+  ) {}
+
   isActive(sessionId: string): boolean {
     return this.sessions.get(sessionId) === true;
   }
@@ -165,6 +172,7 @@ export class WorkspaceActivations {
             : ![
                 WORKSPACE_CAPABILITY_DIGEST,
                 EXTERNAL_SHELL_CAPABILITY_DIGEST,
+                PRIVATE_ROOT_CAPABILITY_DIGEST,
                 MEASURED_WORKSPACE_CAPABILITY_DIGEST,
                 MEASURED_WORKSPACE_TERMINAL_CAPABILITY_DIGEST,
                 ...(boot.managedExtensions
@@ -193,6 +201,8 @@ export class WorkspaceActivations {
         if (
           active &&
           (!executor.isAdmissionOpen ||
+            (executor.isConfined &&
+              executor.isSessionAdmissionClosed(sessionId)) ||
             this.sessions.get(sessionId) === false ||
             (boot.capabilityDigest === RESIDENT_WORKSPACE_CAPABILITY_DIGEST &&
               [...this.sessions].some(
@@ -200,6 +210,14 @@ export class WorkspaceActivations {
               )))
         ) {
           res.status(409).json({ code: 'managed_activation_conflict' });
+          return;
+        }
+        if (
+          !active &&
+          executor.isConfined &&
+          !executor.closeConfinedSessionAdmission(sessionId)
+        ) {
+          res.status(409).json({ code: 'workspace_writer_unproven' });
           return;
         }
         if (!active && executor.hasActiveSession(sessionId)) {
@@ -212,6 +230,10 @@ export class WorkspaceActivations {
           }
         }
         this.sessions.set(sessionId, active);
+        if (!active) {
+          executor.releaseSessionRegistrations(sessionId);
+          this.options?.onRelease?.(sessionId);
+        }
         res.json({
           ...request,
           runtimeInstanceId: boot.runtimeInstanceId,

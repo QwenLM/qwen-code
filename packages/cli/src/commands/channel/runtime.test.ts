@@ -1,4 +1,6 @@
 import { EventEmitter } from 'node:events';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -7,6 +9,7 @@ import {
   daemonChannelStateDir,
   daemonObservedContactsPath,
   daemonSessionRoutesPath,
+  loadChannelsFromExtensions,
   parseConfiguredChannels,
   registerBackgroundResponseRelay,
   registerPermissionRelay,
@@ -14,36 +17,50 @@ import {
   registerSessionCleanup,
   sessionsPath,
 } from './runtime.js';
+import { installCliServeHost } from '../../serve-host.js';
+import { resetServeHost } from '@qwen-code/serve/host.js';
 
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import('@qwen-code/qwen-code-core')>();
-  return {
-    APPROVAL_MODES: actual.APPROVAL_MODES,
-    isInternalSecretEnvVar: actual.isInternalSecretEnvVar,
-    Storage: { getGlobalQwenDir: () => '/tmp/qwen' },
-    hashDaemonWorkspace: (workspace: string) =>
-      workspace === '/workspace' ? 'workspace-hash' : 'other-hash',
-  };
-});
+vi.mock('@qwen-code/qwen-code-core/config/storage.js', () => ({
+  Storage: { getGlobalQwenDir: () => '/tmp/qwen' },
+}));
 
-vi.mock('../../config/settings.js', () => ({
+vi.mock('@qwen-code/qwen-code-core/telemetry/daemon-tracing.js', () => ({
+  hashDaemonWorkspace: (workspace: string) =>
+    workspace === '/workspace' ? 'workspace-hash' : 'other-hash',
+}));
+
+vi.mock('@qwen-code/settings/config/settings.js', () => ({
   loadSettings: () => ({ merged: {} }),
 }));
 
-vi.mock('../extensions/utils.js', () => ({
-  getExtensionManager: async () => ({
-    getLoadedExtensions: () => [],
-  }),
+const extensionHarness = vi.hoisted(() => ({
+  extensions: [] as unknown[],
+  managerError: undefined as Error | undefined,
+  managerWorkspaceDir: undefined as string | undefined,
+  registered: [] as unknown[],
 }));
 
-vi.mock('./channel-registry.js', () => ({
-  getPlugin: async (type: string) =>
-    type === 'telegram'
-      ? { channelType: 'telegram', requiredConfigFields: ['token'] }
-      : undefined,
-  supportedTypes: async () => ['telegram'],
+vi.mock('../extensions/utils.js', () => ({
+  getExtensionManager: async (workspaceDir: string) => {
+    extensionHarness.managerWorkspaceDir = workspaceDir;
+    if (extensionHarness.managerError) throw extensionHarness.managerError;
+    return { getLoadedExtensions: () => extensionHarness.extensions };
+  },
 }));
+
+vi.mock(
+  '@qwen-code/serve/support/commands/channel/channel-registry.js',
+  () => ({
+    getPlugin: async (type: string) =>
+      type === 'telegram'
+        ? { channelType: 'telegram', requiredConfigFields: ['token'] }
+        : undefined,
+    supportedTypes: async () => ['telegram'],
+    registerPlugin: (plugin: unknown) => {
+      extensionHarness.registered.push(plugin);
+    },
+  }),
+);
 
 describe('resolveChannelLocale', () => {
   it.each([
@@ -537,5 +554,149 @@ describe('registerSessionCleanup', () => {
 
     expect(router.handleSessionDied).toHaveBeenCalledTimes(1);
     expect(router.handleSessionDied).toHaveBeenCalledWith('session-1');
+  });
+});
+
+describe('loadChannelsFromExtensions', () => {
+  let extensionDir: string;
+  let stderr: ReturnType<typeof vi.spyOn>;
+  let stdout: ReturnType<typeof vi.spyOn>;
+
+  beforeEach(() => {
+    extensionHarness.extensions = [];
+    extensionHarness.managerError = undefined;
+    extensionHarness.managerWorkspaceDir = undefined;
+    extensionHarness.registered = [];
+    installCliServeHost();
+    extensionDir = mkdtempSync(path.join(tmpdir(), 'qws-ext-channel-'));
+    stderr = vi
+      .spyOn(process.stderr, 'write')
+      .mockImplementation(() => true) as ReturnType<typeof vi.spyOn>;
+    stdout = vi
+      .spyOn(process.stdout, 'write')
+      .mockImplementation(() => true) as ReturnType<typeof vi.spyOn>;
+  });
+
+  afterEach(() => {
+    resetServeHost();
+    stderr.mockRestore();
+    stdout.mockRestore();
+    rmSync(extensionDir, { recursive: true, force: true });
+  });
+
+  function writePluginEntry(source: string): void {
+    writeFileSync(path.join(extensionDir, 'plugin.mjs'), source);
+  }
+
+  function declareExtension(entry = 'plugin.mjs'): void {
+    extensionHarness.extensions = [
+      {
+        name: 'demo-extension',
+        path: extensionDir,
+        isActive: true,
+        channels: { 'demo-ext': { entry } },
+      },
+    ];
+  }
+
+  it('registers a channel declared by an active extension', async () => {
+    writePluginEntry(
+      "export const plugin = { channelType: 'demo-ext', createChannel: () => ({}) };\n",
+    );
+    declareExtension();
+
+    await expect(loadChannelsFromExtensions()).resolves.toBe(1);
+
+    expect(extensionHarness.registered).toHaveLength(1);
+    expect(extensionHarness.registered[0]).toMatchObject({
+      channelType: 'demo-ext',
+    });
+    expect(stdout.mock.calls.join('')).toContain(
+      'Loaded channel "demo-ext" from "demo-extension"',
+    );
+  });
+
+  it('scopes extension discovery to the explicit workspace directory', async () => {
+    await expect(loadChannelsFromExtensions('/workspace')).resolves.toBe(0);
+
+    expect(extensionHarness.managerWorkspaceDir).toBe('/workspace');
+  });
+
+  it('reports an unresolvable channel entry instead of registering it', async () => {
+    declareExtension('missing-entry.mjs');
+
+    await expect(loadChannelsFromExtensions()).resolves.toBe(0);
+
+    expect(extensionHarness.registered).toHaveLength(0);
+    expect(stderr.mock.calls.join('')).toContain(
+      'Failed to load channel "demo-ext" from "demo-extension"',
+    );
+  });
+
+  it('skips extensions that are inactive or declare no channels', async () => {
+    writePluginEntry(
+      "export const plugin = { channelType: 'demo-ext', createChannel: () => ({}) };\n",
+    );
+    extensionHarness.extensions = [
+      {
+        name: 'inactive-extension',
+        path: extensionDir,
+        isActive: false,
+        channels: { 'demo-ext': { entry: 'plugin.mjs' } },
+      },
+      { name: 'channel-less-extension', path: extensionDir, isActive: true },
+    ];
+
+    await expect(loadChannelsFromExtensions()).resolves.toBe(0);
+
+    expect(extensionHarness.registered).toHaveLength(0);
+  });
+
+  it('reports a failure to reach the extension manager without throwing', async () => {
+    extensionHarness.managerError = new Error('extension graph unavailable');
+
+    await expect(loadChannelsFromExtensions()).resolves.toBe(0);
+
+    expect(extensionHarness.registered).toHaveLength(0);
+    expect(stderr.mock.calls.join('')).toContain(
+      'Failed to load extensions: extension graph unavailable',
+    );
+  });
+
+  // A broken build must not look like a daemon that legitimately has no
+  // extension channels: the module load sits outside the reporting catch.
+  it('propagates a failed extension-module load instead of reporting zero channels', async () => {
+    vi.resetModules();
+    vi.doMock('../extensions/utils.js', () => {
+      throw new Error('extension chunk missing from bundle');
+    });
+    try {
+      // The reset gave the runtime a fresh host module, so the host goes in
+      // again.
+      (await import('../../serve-host.js')).installCliServeHost();
+      const fresh = await import('./runtime.js');
+      // Vitest wraps what a mock factory throws; the host having no
+      // extension support would read differently.
+      await expect(fresh.loadChannelsFromExtensions()).rejects.toThrow(
+        /error when mocking a module/,
+      );
+      expect(extensionHarness.registered).toHaveLength(0);
+      expect(stderr.mock.calls.join('')).not.toContain(
+        'Failed to load extensions',
+      );
+    } finally {
+      vi.doUnmock('../extensions/utils.js');
+      vi.resetModules();
+    }
+  });
+
+  it('fails when the host provides no extensions instead of reporting zero channels', async () => {
+    resetServeHost();
+    await expect(loadChannelsFromExtensions()).rejects.toThrow(
+      'The serve host does not provide extensions.',
+    );
+    expect(stderr.mock.calls.join('')).not.toContain(
+      'Failed to load extensions',
+    );
   });
 });

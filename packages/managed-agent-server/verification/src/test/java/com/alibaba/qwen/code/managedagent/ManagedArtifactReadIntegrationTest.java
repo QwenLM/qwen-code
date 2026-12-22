@@ -141,6 +141,9 @@ class ManagedArtifactReadIntegrationTest {
             Thread.sleep(100);
             release.countDown();
             assertThat(first.get(3, TimeUnit.SECONDS).getResponse().getStatus()).isEqualTo(503);
+            // Keep the follow-up focused on the released permit instead of racing
+            // the tight timeout used to force the first read to fail.
+            fixture.properties().getArtifacts().setReadTimeout(Duration.ofSeconds(5));
             mvc.perform(asReader(get(route)).header("Range", "bytes=0-2"))
                     .andExpect(status().isPartialContent())
                     .andExpect(content().string("abc"));
@@ -288,7 +291,7 @@ class ManagedArtifactReadIntegrationTest {
         if (deleteSession) {
             assertThat(fixture.jdbc().queryForObject(
                     "SELECT status FROM ma_session"
-                            + " WHERE session_id = X'73657373696f6e2d31'",
+                            + " WHERE session_id = 'session-1'",
                     String.class)).isEqualTo("DELETING");
         } else {
             assertThat(permission).isFalse();
@@ -336,7 +339,7 @@ class ManagedArtifactReadIntegrationTest {
         // mid-stream, and the window is what let the stream complete.
         assertThat(fixture.jdbc().queryForObject(
                 "SELECT status FROM ma_session"
-                        + " WHERE session_id = X'73657373696f6e2d31'",
+                        + " WHERE session_id = 'session-1'",
                 String.class)).isEqualTo("DELETING");
     }
 
