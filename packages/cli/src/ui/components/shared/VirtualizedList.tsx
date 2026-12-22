@@ -42,6 +42,8 @@ export type VirtualizedListProps<T> = {
   isStaticItem?: (item: T, index: number) => boolean;
   width?: number | string;
   containerHeight?: number;
+  /** Keep the same items mounted while a sibling borrows a viewport row. */
+  renderWindowHeight?: number;
   showScrollbar?: boolean;
   measureAtFullHeight?: boolean;
   /**
@@ -592,15 +594,21 @@ function VirtualizedList<T>(
     offsets[bottomIndex] === viewportBottom
       ? firstIndexOfOffsetRun(offsets, bottomIndex)
       : bottomIndex + 1;
+  // A mounted item can trigger a hint, shrinking the viewport. If that
+  // unmounts the item, the hint disappears and the item mounts again.
+  // Window against the original budget but paint and scroll at the real size.
+  const windowHeight = props.renderWindowHeight ?? scrollableContainerHeight;
+  const windowTop = Math.min(
+    clampedScrollTop,
+    Math.max(0, totalHeight - windowHeight),
+  );
   const startIndex = firstIndexOfOffsetRun(
     offsets,
-    Math.max(0, firstVisibleIndex - 1),
+    Math.max(0, findLastLE(offsets, windowTop) - 1),
   );
-  const viewHeightForEndIndex =
-    scrollableContainerHeight > 0 ? scrollableContainerHeight : 50;
   const endIndexOffsetRaw = upperBound(
     offsets,
-    clampedScrollTop + viewHeightForEndIndex,
+    windowTop + (windowHeight > 0 ? windowHeight : 50),
   );
   const endIndex =
     endIndexOffsetRaw >= offsets.length

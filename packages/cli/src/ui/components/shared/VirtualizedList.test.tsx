@@ -8,6 +8,7 @@ import {
   createContext,
   useCallback,
   useContext,
+  useEffect,
   useRef,
   useState,
 } from 'react';
@@ -41,6 +42,42 @@ const renderItem = ({ item }: { item: Item }) => <Text>{item.label}</Text>;
 const estimatedItemHeight = () => 1;
 
 describe('<VirtualizedList />', () => {
+  it('keeps the overflow source mounted when a hint borrows one row', async () => {
+    const mounted = new Set<number>();
+    function Row({ item }: { item: Item }) {
+      useEffect(() => {
+        mounted.add(item.id);
+        return () => {
+          mounted.delete(item.id);
+        };
+      }, [item.id]);
+      return <Text>{item.label}</Text>;
+    }
+    const data = makeItems(12);
+    const viewport = (height: number) => (
+      <VirtualizedList<Item>
+        data={data}
+        renderItem={({ item }) => <Row item={item} />}
+        estimatedItemHeight={estimatedItemHeight}
+        keyExtractor={keyExtractor}
+        initialScrollIndex={SCROLL_TO_ITEM_END}
+        containerHeight={height}
+        renderWindowHeight={8}
+        width={40}
+        showScrollbar={false}
+      />
+    );
+    const { rerender, lastFrame } = render(viewport(8));
+    await act(async () => {});
+    const original = new Set(mounted);
+    expect(original.has(3)).toBe(true);
+    rerender(viewport(7));
+    await act(async () => {});
+    expect(mounted).toEqual(original);
+    expect(lastFrame()?.split('\n')).toHaveLength(7);
+    expect(lastFrame()).toContain('item-11');
+  });
+
   it('keeps a one-row upward scroll when new history is appended', async () => {
     let currentList: VirtualizedListRef<Item> | null = null;
     const Wrapper = ({ count }: { count: number }) => (

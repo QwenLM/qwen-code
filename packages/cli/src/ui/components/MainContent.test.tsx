@@ -379,6 +379,7 @@ vi.mock('./ShowMoreLines.js', async () => {
     typeof import('../contexts/OverflowContext.js')
   >('../contexts/OverflowContext.js');
   return {
+    useShowMoreLines: (constrained: boolean) => constrained,
     ShowMoreLines: () => {
       const overflow = useOverflowState();
       // Non-overlapping markers so a `toContain('SHOW_MORE')` substring
@@ -1648,6 +1649,7 @@ describe('<MainContent />', () => {
         createUIState({
           useTerminalBuffer: true,
           constrainHeight: true,
+          availableTerminalHeight: 8,
           // Build pending content tall enough that ShowMoreLines would announce
           // hidden lines if it sees the overflow context. We don't assert the
           // hidden-line count here (depends on OverflowContext internals); the
@@ -1666,6 +1668,10 @@ describe('<MainContent />', () => {
 
       // SHOW_MORE = live overflow context; OVERFLOW_DISCONNECTED = mounted
       // but the OverflowProvider does not wrap it (the previous bug).
+      expect(scrollableListPropsSpy.mock.calls.at(-1)?.[0]).toMatchObject({
+        containerHeight: 7,
+        renderWindowHeight: 8,
+      });
       expect(lastFrame()).toContain('SHOW_MORE');
       expect(lastFrame()).not.toContain('OVERFLOW_DISCONNECTED');
     });
