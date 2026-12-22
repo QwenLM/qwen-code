@@ -24,6 +24,7 @@ import type { AnyToolInvocation } from '../tools/tools.js';
 import type { Config } from '../config/config.js';
 import { ApprovalMode } from '../config/approval-mode.js';
 import { ToolNames } from '../tools/tool-names.js';
+import { isToolEnabled } from '../tools/tool-utils.js';
 import {
   buildPermissionCheckContext,
   evaluatePermissionRules,
@@ -148,6 +149,47 @@ export interface PermissionFlowResult {
   requiresUserInteraction: boolean;
 }
 
+// Keep an ordinary ask for the scheduler only where headless Shell was
+// already available. Neither tool registration nor a stripped rule approves it.
+async function canReviewUnattendedShell(
+  config: Config,
+  pm: PermissionManager,
+  ctx: PermissionCheckContext,
+): Promise<boolean> {
+  const mode = config.getApprovalMode();
+  if (mode !== config.getSessionApprovalMode()) return false;
+
+  const namesShell = (rule: string) =>
+    !!rule.trim() && isToolEnabled(ToolNames.SHELL, [rule]);
+  const coreShell =
+    !config.getShellExecutionSandbox() &&
+    !!config.getCoreTools()?.some(namesShell);
+  const hasShellRule = config.getPermissionsAllow().some(namesShell);
+  if (mode === ApprovalMode.DEFAULT) {
+    // The scheduler checks the one-time PreToolUse approval against the
+    // exact input and declines the call if there is no matching approval.
+    return (
+      (coreShell || hasShellRule) &&
+      !config.getDisableAllHooks() &&
+      !!config.getMessageBus()
+    );
+  }
+  if (mode !== ApprovalMode.AUTO) return false;
+  if (!hasShellRule) return coreShell;
+
+  const stripped = pm
+    .getStrippedDangerousRules()
+    ?.persistent.filter(
+      (rule) => rule.toolName === ToolNames.SHELL && namesShell(rule.raw),
+    );
+  if (!stripped?.length) return false;
+
+  // Match the original scope without restoring any rule on the live manager.
+  const matcher = new PermissionManager(config);
+  matcher.updatePersistentRules({ allow: stripped });
+  return matcher.hasMatchingAllowRule(ctx);
+}
+
 /**
  * Execute the L3→L4 permission flow.
  *
@@ -200,12 +242,19 @@ export async function evaluatePermissionFlow(
     requiresUserInteraction,
   };
 
-  // Refuse calls that still need approval before Auto or a more permissive
-  // subagent can approve them on behalf of an unattended session.
   if (
     (effectivePermission === 'ask' || effectivePermission === 'default') &&
     config.permissionsAllowOnly?.includes(toolName)
   ) {
+    if (
+      toolName === ToolNames.SHELL &&
+      !pmForcedAsk &&
+      !requiresUserInteraction &&
+      pm &&
+      (await canReviewUnattendedShell(config, pm, pmCtx))
+    ) {
+      return result;
+    }
     result.finalPermission = 'deny';
     result.denyMessage = `Tool "${toolName}" was not run: it needs the user's confirmation, which this non-interactive run cannot ask for, so calling it again will be declined the same way. Tell the user what you could not do.`;
   }

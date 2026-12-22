@@ -4,11 +4,26 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { describe, it, expect, vi } from 'vitest';
+import { afterEach, describe, it, expect, vi } from 'vitest';
 import type { Config } from '../index.js';
 import type { AnyToolInvocation } from '../index.js';
 import { ApprovalMode, ToolNames } from '../index.js';
-import type { ToolCallConfirmationDetails } from '../tools/tools.js';
+import type { MessageBus } from '../confirmation-bus/message-bus.js';
+import { MessageBusType } from '../confirmation-bus/types.js';
+import { portableGrant } from '../extension/agent-plugins-v1/hook-protocol.js';
+import * as classifier from '../permissions/classifier.js';
+import { makeFakeConfig } from '../test-utils/config.js';
+import {
+  MOCK_TOOL_GET_CONFIRMATION_DETAILS,
+  MOCK_TOOL_GET_DEFAULT_PERMISSION,
+  MockTool,
+} from '../test-utils/mock-tool.js';
+import { ToolRegistry } from '../tools/tool-registry.js';
+import { Kind, type ToolCallConfirmationDetails } from '../tools/tools.js';
+import {
+  CoreToolScheduler,
+  type CompletedToolCall,
+} from './coreToolScheduler.js';
 
 import {
   createSessionPermissionManager,
@@ -611,20 +626,190 @@ describe('unattended shell permissions', () => {
     ToolNames.NOTEBOOK_EDIT,
     ToolNames.WRITE_FILE,
   ];
-  const session = (allow: string[], permissionsAllowOnly = restricted) => {
-    const config = mockConfig({
-      getProjectRoot: () => '/test',
-      getCwd: () => '/test',
-      getPermissionsAllow: () => allow,
-      getPermissionsAsk: () => [],
-      getPermissionsDeny: () => [],
-      permissionsAllowOnly,
+  afterEach(() => vi.restoreAllMocks());
+
+  function session(
+    allow: string[],
+    allowOnly = restricted,
+    options: {
+      coreTools?: string[];
+      ask?: string[];
+      deny?: string[];
+      mode?: ApprovalMode;
+      hooks?: boolean;
+    } = {},
+  ) {
+    const { coreTools, ask, deny, mode, hooks } = options;
+    const config = makeFakeConfig({
+      cwd: '/tmp',
+      targetDir: '/tmp',
+      interactive: false,
+      chatRecording: false,
+      usageStatisticsEnabled: false,
+      approvalMode: mode ?? ApprovalMode.DEFAULT,
+      coreTools,
+      permissions: { allow, ask, deny, allowOnly },
+      disableAllHooks: !hooks,
     });
     const pm = createSessionPermissionManager(config);
     pm.initialize();
-    vi.mocked(config.getPermissionManager).mockReturnValue(pm);
+    vi.spyOn(config, 'getPermissionManager').mockReturnValue(pm);
     return { config, pm };
-  };
+  }
+
+  async function scheduleShell(
+    command: string,
+    options: {
+      allow?: string[];
+      coreTools?: string[];
+      ask?: string[];
+      deny?: string[];
+      block?: boolean;
+      portable?: boolean;
+      interaction?: boolean;
+    },
+  ) {
+    const { allow, block, portable, interaction, ...rules } = options;
+    const { config } = session(allow ?? [], restricted, {
+      ...rules,
+      mode: portable === undefined ? ApprovalMode.AUTO : ApprovalMode.DEFAULT,
+      hooks: portable !== undefined,
+    });
+    const classify = vi.spyOn(classifier, 'classifyAction').mockResolvedValue({
+      shouldBlock: block ?? false,
+      reason: 'mock decision',
+      model: 'mock',
+      stage: 'fast',
+      durationMs: 1,
+    });
+    config.getLlmClient = () =>
+      ({ getHistoryTail: () => [] }) as unknown as ReturnType<
+        Config['getLlmClient']
+      >;
+    if (portable !== undefined) {
+      config.setMessageBus({
+        request: async ({ eventName }: { eventName: string }) => ({
+          type: MessageBusType.HOOK_EXECUTION_RESPONSE,
+          correlationId: eventName,
+          success: true,
+          output:
+            eventName === 'PreToolUse' && portable
+              ? { hookSpecificOutput: { [portableGrant]: true } }
+              : {},
+        }),
+      } as unknown as MessageBus);
+    }
+    const execute = vi.fn(async () => ({
+      llmContent: 'ok',
+      returnDisplay: 'ok',
+    }));
+    const registry = new ToolRegistry(config);
+    registry.registerTool(
+      new MockTool({
+        name: ToolNames.SHELL,
+        kind: Kind.Execute,
+        getDefaultPermission: MOCK_TOOL_GET_DEFAULT_PERMISSION,
+        getConfirmationDetails: MOCK_TOOL_GET_CONFIRMATION_DETAILS,
+        requiresUserInteraction: () => interaction ?? false,
+        execute,
+      }),
+    );
+    vi.spyOn(config, 'getToolRegistry').mockReturnValue(registry);
+    const completed = vi.fn<(calls: CompletedToolCall[]) => Promise<void>>();
+    const scheduler = new CoreToolScheduler({
+      config,
+      onAllToolCallsComplete: completed,
+      getPreferredEditor: () => undefined,
+      onEditorClose: vi.fn(),
+    });
+    await scheduler.schedule(
+      {
+        callId: 'shell',
+        name: ToolNames.SHELL,
+        args: { command },
+        isClientInitiated: false,
+        prompt_id: 'headless',
+      },
+      new AbortController().signal,
+    );
+    await vi.waitFor(() => expect(completed).toHaveBeenCalledOnce());
+    return { classify, execute, status: completed.mock.calls[0][0][0].status };
+  }
+
+  it.each([
+    { command: 'node -p 42', allow: ['Shell'] },
+    { command: 'node -p 42', allow: ['Shell(node *)'] },
+    { command: 'npm run x', allow: ['Shell(npm run *)'] },
+    { command: 'node -p 42', coreTools: [ToolNames.SHELL] },
+  ])('lets Auto review %j', async ({ command, ...options }) => {
+    const { classify, execute, status } = await scheduleShell(command, options);
+    expect(classify).toHaveBeenCalledOnce();
+    expect(classify.mock.calls[0][0].toolParams).toEqual({ command });
+    expect(status).toBe('success');
+    expect(execute).toHaveBeenCalledOnce();
+  });
+
+  it('respects the Auto classifier denial even with a whole-tool grant', async () => {
+    const result = await scheduleShell('node -p 42', {
+      allow: ['Shell'],
+      block: true,
+    });
+    expect(result.classify).toHaveBeenCalledOnce();
+    expect(result.status).toBe('error');
+    expect(result.execute).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    {},
+    { allow: ['Shell(date +%Y)'] },
+    { allow: ['Shell(node *)'] },
+    { coreTools: ['Shell'], allow: ['Shell(date +%Y)'] },
+    { allow: ['Shell'], ask: ['Shell'] },
+    { allow: ['Shell'], deny: ['Shell'] },
+    { allow: ['Shell'], interaction: true },
+  ])('declines before Auto review with %j', async (options) => {
+    const result = await scheduleShell('date +%m', options);
+    expect(result.classify).not.toHaveBeenCalled();
+    expect(result.status).toBe('error');
+    expect(result.execute).not.toHaveBeenCalled();
+  });
+
+  it('honors a portable approval for the same input in Default', async () => {
+    const result = await scheduleShell('date +%Y', {
+      coreTools: ['Shell'],
+      portable: true,
+    });
+    expect(result.classify).not.toHaveBeenCalled();
+    expect(result.status).toBe('success');
+    expect(result.execute).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    { coreTools: ['Shell'], portable: false },
+    { portable: true },
+    { coreTools: ['Shell'], portable: true, ask: ['Shell'] },
+    { coreTools: ['Shell'], portable: true, deny: ['Shell'] },
+    { coreTools: ['Shell'], portable: true, interaction: true },
+  ])('keeps Default restrictions with %j', async (options) => {
+    const result = await scheduleShell('date +%Y', options);
+    expect(result.status).toBe('error');
+    expect(result.execute).not.toHaveBeenCalled();
+  });
+
+  it('does not let an Auto subagent review a Default session ask', async () => {
+    const { config } = session([], restricted, { coreTools: ['Shell'] });
+    vi.spyOn(config, 'getSessionApprovalMode').mockReturnValue(
+      ApprovalMode.DEFAULT,
+    );
+    vi.spyOn(config, 'getApprovalMode').mockReturnValue(ApprovalMode.AUTO);
+    const result = await evaluatePermissionFlow(
+      config,
+      mockInvocation(),
+      ToolNames.SHELL,
+      { command: 'date +%Y' },
+    );
+    expect(result.finalPermission).toBe('deny');
+  });
 
   it('checks the command before refusing calls that need approval', async () => {
     const { config, pm } = session(['Shell(npm test)']);
