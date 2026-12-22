@@ -238,7 +238,7 @@ export async function probeModelConfigurationConnection(
   if (!match) return undefined;
 
   const { authType, model } = match;
-  if (!isSupportedProbeProtocol(authType)) {
+  if (model.videoOnly || !isSupportedProbeProtocol(authType)) {
     return {
       ok: false,
       code: 'unsupported_protocol',

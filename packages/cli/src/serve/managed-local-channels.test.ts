@@ -16,6 +16,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { formatManagedChannelReadyLine } from '@qwen-code/serve/support/commands/channel/managed-channel-ready.js';
 
 const mocks = vi.hoisted(() => ({
   loadChannelsConfig: vi.fn<() => Record<string, unknown>>(() => ({})),
@@ -678,14 +679,13 @@ describe('channel child args, env scrubbing, and supervision', () => {
         const logPath = path.join(logsDirectory, `${name}.log`);
         const child = fakeChild(9000 + spawned.length);
         spawned.push(child);
-        if (spawned.length === 1) {
-          setTimeout(() => {
-            appendFileSync(
-              logPath,
-              'Managed Feishu channel "lark" is running (generation 1).\n',
-            );
-          }, 15);
-        }
+        const generation = spawned.length;
+        setTimeout(() => {
+          appendFileSync(
+            logPath,
+            `${formatManagedChannelReadyLine('Feishu', 'lark', generation)}\n`,
+          );
+        }, 15);
         return { child, logPath };
       },
       stopChild: async (child) => {
@@ -740,7 +740,7 @@ describe('channel child args, env scrubbing, and supervision', () => {
           if (name === firstLogName) {
             writeFileSync(
               logPath,
-              'Managed Feishu channel "first" is running (generation 1).\n',
+              `${formatManagedChannelReadyLine('Feishu', 'first', 1)}\n`,
             );
           } else {
             writeFileSync(logPath, 'Invalid QQ credentials\n');
@@ -838,7 +838,7 @@ describe('channel child args, env scrubbing, and supervision', () => {
           spawned.push(child);
           writeFileSync(
             logPath,
-            'Managed Feishu channel "lark" is running (generation 1).\nfatal: post-connect crash\n',
+            `${formatManagedChannelReadyLine('Feishu', 'lark', 1)}\nfatal: post-connect crash\n`,
           );
           // Child exits immediately before the first readiness check runs.
           queueMicrotask(() => child.emit('exit', 1, null));
@@ -856,8 +856,7 @@ describe('channel child args, env scrubbing, and supervision', () => {
     const logsDirectory = path.join(dir, 'logs');
     mkdirSync(logsDirectory, { recursive: true });
 
-    const readyLine =
-      'Managed Feishu channel "lark" is running (generation 1).\r\n';
+    const readyLine = `${formatManagedChannelReadyLine('Feishu', 'lark', 1)}\r\n`;
     const cases = [
       // Immediate 112 KiB flood right after readiness line.
       `${readyLine}${'noisy post-ready line 0123456789\n'.repeat(3500)}`,
@@ -925,7 +924,7 @@ describe('channel child args, env scrubbing, and supervision', () => {
           const child = fakeChild(9500);
           writeFileSync(
             logPath,
-            `${'x'.repeat(65_536)}Managed Feishu channel "lark" is running (generation 1).\n`,
+            `${'x'.repeat(65_536)}${formatManagedChannelReadyLine('Feishu', 'lark', 1)}\n`,
           );
           return { child, logPath };
         },
