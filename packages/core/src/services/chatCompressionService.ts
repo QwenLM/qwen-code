@@ -1981,6 +1981,8 @@ export class ChatCompressionService {
     let canCalculateNewTokenCount = false;
     let restorationTokenCount = 0;
     let retryOverhead = 0;
+    let countsOnDifferentScales = false;
+    let summaryExceedsSummarizedHistory = false;
 
     if (!isSummaryEmpty) {
       const transcriptPath = await opts.getExistingTranscriptPath?.();
@@ -2160,10 +2162,11 @@ export class ChatCompressionService {
               output: compressionOutputTokenCount,
             }
           : undefined;
+      let compressedHistoryTokenCount = 0;
       // What the summarized prefix leaves of the original count.
       let remainderTokenCount = 0;
       if (providerUsage) {
-        const compressedHistoryTokenCount = Math.max(
+        compressedHistoryTokenCount = Math.max(
           0,
           providerUsage.input -
             1000 -
@@ -2186,12 +2189,16 @@ export class ChatCompressionService {
           compressedHistoryTokenCount -
           strippedInstructionTokenCount;
       }
-      // A negative remainder means the two counts are not on one scale —
-      // typically an estimated original count against the provider's count of
-      // a token-dense history. Subtracting anyway would floor the total at
-      // zero and drop the summary's own cost, so the local estimate below is
-      // used instead.
-      if (providerUsage && remainderTokenCount >= 0) {
+      // A negative remainder means the two counts are not on one scale: an
+      // estimated original count against the provider's count of a token-dense
+      // history, or an original count that covers the visible history alone
+      // while the provider's input also carries the compression request's
+      // fixed overhead. Neither count is then subtracted from or compared with
+      // the other: the compacted history is sized by the local estimate below,
+      // and the summary is judged by the provider's own numbers.
+      countsOnDifferentScales =
+        providerUsage !== undefined && remainderTokenCount < 0;
+      if (providerUsage && !countsOnDifferentScales) {
         canCalculateNewTokenCount = true;
         newTokenCount = remainderTokenCount + providerUsage.output;
         // The composer injects file-restoration blocks (up to
@@ -2205,6 +2212,13 @@ export class ChatCompressionService {
         // restoration/temporal context, not the retained tail, a second time.
         newTokenCount += restorationTokenCount;
       } else {
+        if (providerUsage) {
+          // The provider's own numbers decide whether the summary is smaller
+          // than the history it replaced; the restoration blocks are added cost.
+          summaryExceedsSummarizedHistory =
+            providerUsage.output + restorationTokenCount >=
+            compressedHistoryTokenCount;
+        }
         const estimatedOriginalVisibleTokenCount = estimateContentTokens(
           curatedHistory,
           slimmingConfig.imageTokenEstimate,
@@ -2287,11 +2301,14 @@ export class ChatCompressionService {
       };
     } else if (
       // The summary lands in the main model's history, so its window bounds it
-      // too even when a larger compaction model produced it.
+      // too even when a larger compaction model produced it. On different
+      // scales the local estimate is not held against the original count.
       opts.repetitiveToolCalls || coldToolCallsFolded
         ? newTokenCount >= budgetWindow ||
           newTokenCount + retryOverhead >= reactiveContextCeiling
-        : newTokenCount > originalHistoryTokenCount
+        : countsOnDifferentScales
+          ? summaryExceedsSummarizedHistory
+          : newTokenCount > originalHistoryTokenCount
     ) {
       return {
         newHistory: null,

@@ -127,9 +127,11 @@ describe('ChatCompressionService token accounting across count scales', () => {
     expect(result.info.newTokenCount).toBeLessThan(originalTokenCount);
   });
 
-  it('lets the inflation guard trip when the counts are not on one scale', async () => {
-    // The summary alone is larger than the original count; the negative
-    // remainder used to clamp the total to 0 and hide that.
+  it('does not hold the local estimate against the original count when the counts are not on one scale', async () => {
+    // The provider counts the summarized history at 3,000 tokens against an
+    // original count of 300, and the summary at 1,000: a reduction by the
+    // provider's own numbers. `main` accepted it as well, but reported the
+    // compacted history at zero tokens.
     mockGenerate(
       `<state_snapshot>${'y'.repeat(5_000)}</state_snapshot>`,
       usage(4_000, 1_000),
@@ -137,10 +139,22 @@ describe('ChatCompressionService token accounting across count scales', () => {
 
     const result = await arrange(msgs(2), 300)();
 
+    expect(result.info.compressionStatus).toBe(CompressionStatus.COMPRESSED);
+    expect(result.info.newTokenCount).toBeGreaterThanOrEqual(
+      estimateContentTokens(result.newHistory!),
+    );
+  });
+
+  it('still rejects a summary the provider counts at least as large as the history it replaced', async () => {
+    // Summarized history 500 by the provider's count, against an original
+    // count of 300; the summary is 500 as well.
+    mockGenerate(SNAPSHOT, usage(1_500, 500));
+
+    const result = await arrange(msgs(2), 300)();
+
     expect(result.info.compressionStatus).toBe(
       CompressionStatus.COMPRESSION_FAILED_INFLATED_TOKEN_COUNT,
     );
     expect(result.newHistory).toBeNull();
-    expect(result.info.newTokenCount).toBeGreaterThan(300);
   });
 });
