@@ -5,6 +5,7 @@
  */
 
 import { UsageHistory } from '@qwen-code/qwen-code-core/telemetry/usage-history.js';
+import type { ChannelSample } from '@qwen-code/qwen-code-core/telemetry/model-channel.js';
 import type { HookProgress } from '@qwen-code/qwen-code-core/confirmation-bus/types.js';
 import { copyModelPreferences } from '@qwen-code/qwen-code-core/models/model-preferences.js';
 import { parseHookLifecycle } from '@qwen-code/qwen-code-core/telemetry/hook-lifecycle-contract.js';
@@ -498,7 +499,10 @@ import {
   CommandKind,
   type NonInteractiveSlashCommandPolicy,
 } from '../../ui/commands/types.js';
-import { extractAtPathCommands } from '../../ui/hooks/atCommandProcessor.js';
+import {
+  extractAtPathCommands,
+  isAtReadDenied,
+} from '../../ui/hooks/atCommandProcessor.js';
 import { SESSION_MENTION_PREFIX } from '../../ui/hooks/session-mention-ref.js';
 import { raceWithAbort } from '@qwen-code/qwen-code-core/utils/race-with-abort.js';
 import {
@@ -8752,6 +8756,8 @@ export class Session implements SessionContext {
             stopPolicies: round.stopPolicies,
             toolCallPreparations: true,
             retractToolCallsOnRetry: true,
+            onChannelSample: (sample) =>
+              this.#publishModelChannelSample(sample),
             ...round.options,
           },
         },
@@ -9722,6 +9728,13 @@ export class Session implements SessionContext {
 
   #getCurrentChat(): LlmChat {
     return this.config.getLlmClient()!.getChat();
+  }
+
+  #publishModelChannelSample(sample: ChannelSample): void {
+    void this.sendUpdate({
+      sessionUpdate: 'session_info_update',
+      _meta: { modelChannel: sample },
+    }).catch(() => undefined);
   }
 
   async #runWithFullTurnModel<T>(
@@ -18948,6 +18961,20 @@ export class Session implements SessionContext {
           continue;
         }
         const stats = statSync(textPath);
+        const suppliedPath = path.resolve(
+          this.config.getTargetDir(),
+          displayPath,
+        );
+        if (
+          await isAtReadDenied(
+            this.config,
+            suppliedPath,
+            stats.isDirectory(),
+            textPath,
+          )
+        ) {
+          continue;
+        }
         revalidatedTextPaths.push(textPath);
         displayPaths.set(textPath, displayPath);
         acceptedFileUris.add(displayPath);

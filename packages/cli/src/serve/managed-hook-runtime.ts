@@ -52,6 +52,8 @@ import {
   executeManagedExtensionCommandHook,
   type ManagedExtensionCommandStage,
 } from './managed-extension-hook.js';
+import { ManagedHookError } from './managed-hook-control.js';
+export { ManagedHookError };
 
 export interface ManagedHookDefinition
   extends Omit<ManagedHookDescriptor, 'config' | 'handler' | 'plannerKey'> {
@@ -81,12 +83,6 @@ export interface ManagedHookManifest {
       readonly hooks: readonly ManagedHookDefinition[];
     }
   >;
-}
-
-export class ManagedHookError extends Error {
-  constructor(readonly code: string) {
-    super(code);
-  }
 }
 
 class ManagedHookImportAbortedError extends Error {}
