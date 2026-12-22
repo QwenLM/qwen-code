@@ -104,11 +104,10 @@ public class ExternalOwnerRecoveryService {
             semantic.put("reason", normalizedReason);
         }
         String requestDigest = digests.digest(semantic);
-        List<ExternalOwnerLossDeclarer.BindingTarget> candidates = declarer.findTargets(
-                tenantId, sessionId, workspaceId, storageId);
         ExternalOwnerRecoveryRepository.Claim claim = repository.claimOrLoad(
                 tenantId, sessionId, workspaceId, storageId, actorId,
-                idempotencyKey, requestDigest, normalizedReason, candidates);
+                idempotencyKey, requestDigest, normalizedReason,
+                () -> declarer.findTargets(tenantId, sessionId, workspaceId, storageId));
         if (claim.isCompleted()) {
             return claim.replay();
         }

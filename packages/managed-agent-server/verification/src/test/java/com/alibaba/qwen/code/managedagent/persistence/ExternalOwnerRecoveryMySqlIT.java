@@ -210,11 +210,11 @@ class ExternalOwnerRecoveryMySqlIT {
                                 recoveryRepo::releaseExternalHolders,
                                 "broker-mysql-t" + idx, Duration.ofSeconds(30), Clock.systemUTC());
                         for (int attempt = 0; attempt < 20; attempt++) {
-                            var targets = threadDeclarer.findTargets(tenant, sessionConc, wsId, wsId);
                             try {
                                 var claim = recoveryRepo.claimOrLoad(
                                         tenant, sessionConc, wsId, wsId, "alice",
-                                        sharedIdemKey, sharedDigest, "rebooted", targets);
+                                        sharedIdemKey, sharedDigest, "rebooted",
+                                        () -> threadDeclarer.findTargets(tenant, sessionConc, wsId, wsId));
                                 if (claim.isCompleted()) {
                                     return claim.replay();
                                 }
@@ -272,7 +272,9 @@ class ExternalOwnerRecoveryMySqlIT {
             RuntimeBindingRecord nextGenReady = createReadyBinding(bindings, tenant, sessionConc, wsId);
             var lateClaim = recoveryRepo.claimOrLoad(
                     tenant, sessionConc, wsId, wsId, "alice", sharedIdemKey, sharedDigest,
-                    "rebooted", declarer.findTargets(tenant, sessionConc, wsId, wsId));
+                    "rebooted", () -> {
+                        throw new AssertionError("completed replay must not scan active bindings");
+                    });
             assertThat(lateClaim.isCompleted()).isTrue();
             assertThat(lateClaim.replay().replayed()).isTrue();
             assertThat(lateClaim.replay().clearedBindingIds()).containsExactly(readyConc.getBindingId());

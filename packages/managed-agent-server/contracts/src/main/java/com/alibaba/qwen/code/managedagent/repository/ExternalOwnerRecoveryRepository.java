@@ -4,6 +4,7 @@ import com.alibaba.qwen.code.managedagent.model.ApiModels.ExternalReattachResult
 import com.alibaba.qwen.code.runtimebroker.spi.ExternalOwnerLossDeclarer.BindingTarget;
 
 import java.util.List;
+import java.util.function.Supplier;
 
 /**
  * Durable audit and idempotency repository for owner-confirmed external
@@ -20,9 +21,15 @@ public interface ExternalOwnerRecoveryRepository {
 
     boolean isOwnerSelfRecoveryEligible(String tenantId, String actorId, String storageId);
 
+    /**
+     * Replays or claims the idempotency slot for {@code idempotencyKey}. Existing
+     * completed or in-progress operations are loaded before
+     * {@code candidateTargets} is consulted; the supplier is evaluated only when
+     * a new operation row is inserted.
+     */
     Claim claimOrLoad(String tenantId, String sessionId, String workspaceId,
             String storageId, String actorId, String idempotencyKey, String requestDigest,
-            String reason, List<BindingTarget> candidateTargets);
+            String reason, Supplier<List<BindingTarget>> candidateTargets);
 
     ExternalReattachResult complete(String tenantId, String sessionId, String workspaceId,
             String storageId, String actorId, String operationId, String idempotencyKey,

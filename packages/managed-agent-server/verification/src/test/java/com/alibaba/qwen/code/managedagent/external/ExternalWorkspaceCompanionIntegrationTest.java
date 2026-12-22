@@ -645,13 +645,18 @@ class ExternalWorkspaceCompanionIntegrationTest {
         // Request A claims the idempotency key and freezes oldTargets, then stalls until its claim expires.
         String digest = "sha256:" + DigestUtils.sha256Hex("race-digest-" + sessionId);
         ExternalOwnerRecoveryRepository.Claim claimA = ownerRecoveryRepository.claimOrLoad(
-                tenant, sessionId, wsId, wsId, "alice", "shared-race-key", digest, "reboot", oldTargets);
+                tenant, sessionId, wsId, wsId, "alice", "shared-race-key", digest, "reboot",
+                () -> oldTargets);
         assertThat(claimA.isCompleted()).isFalse();
         jdbc.update("UPDATE ma_operation SET claim_until = 0 WHERE operation_id = ?", claimA.operationId());
 
         // Request B with the same Idempotency-Key takes over, retires oldBinding, and completes.
+        // It must reuse the frozen targets without scanning current bindings.
         ExternalOwnerRecoveryRepository.Claim claimB = ownerRecoveryRepository.claimOrLoad(
-                tenant, sessionId, wsId, wsId, "alice", "shared-race-key", digest, "reboot", oldTargets);
+                tenant, sessionId, wsId, wsId, "alice", "shared-race-key", digest, "reboot",
+                () -> {
+                    throw new AssertionError("existing claim must not rescan active bindings");
+                });
         assertThat(claimB.isCompleted()).isFalse();
         assertThat(claimB.operationId()).isEqualTo(claimA.operationId());
         List<ExternalOwnerLossDeclarer.ClearedBinding> clearedB = ownerLossDeclarer.declareOwnerConfirmedLoss(
@@ -709,6 +714,101 @@ class ExternalWorkspaceCompanionIntegrationTest {
                 .andExpect(jsonPath("$.clearedBindingIds[0]").value(secondOld.getBindingId()));
         assertThat(bindingRepository.findById(thirdReady.getBindingId()).getState())
                 .isEqualTo(RuntimeBindingRecord.State.READY);
+    }
+
+    @Test
+    void completedIdempotentReplayIsNotBlockedByActiveBindingScanCap() throws Exception {
+        String tenant = UUID.randomUUID().toString();
+        String wsId = "ws-overlimit-" + UUID.randomUUID().toString().substring(0, 8);
+        String mountRoot = "/personal/" + wsId;
+        registrations.registerExternalStorage(tenant, "idem-overlimit-" + wsId,
+                new ExternalStorageRegistration(
+                        new ExternalStorageIdentity("worker-gateway", "pk-" + wsId, 1L),
+                        new StorageAlias(wsId, mountRoot, mountRoot, "session", "alice", Boolean.TRUE)));
+        materializations.materialize(tenant, wsId, "Overlimit Replay", "alice",
+                "idem-overlimit-mat-" + wsId, List.of());
+        String sessionId = insertExternalSession(tenant, wsId, "alice", WorkspaceToolProfiles.EXTERNAL_SHELL);
+
+        // Operation K completes while the scan is cheap.
+        String completedBody = mvc.perform(post("/v1/agents/sessions/{id}/recovery/confirm-reattach", sessionId)
+                        .header(TenantContextFilter.HEADER, tenant)
+                        .header("Idempotency-Key", "overlimit-key-1")
+                        .principal(actor(tenant, "alice"))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"reason\":\"initial confirm\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.state").value("already_clear"))
+                .andReturn().getResponse().getContentAsString();
+        String operationId = JSON.readTree(completedBody).path("operationId").asText();
+        assertThat(operationId).isNotBlank();
+
+        // Now seed 2,100 non-terminal bindings on the same tenant/storage (other sessions),
+        // exceeding the 20x100 page cap so a fresh active-binding scan cannot prove completion.
+        List<Object[]> active = new ArrayList<>();
+        for (int i = 0; i < 2100; i++) {
+            String isolationKey = "other-session-" + i;
+            String cwd = mountRoot + "/active-" + i;
+            RuntimeScope scope = new RuntimeScope(tenant, wsId, "1", cwd,
+                    ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST, "session");
+            RuntimeProvisionRequest request = new RuntimeProvisionRequest(
+                    scope, isolationKey, RuntimeProviderKinds.EXTERNAL_WORKSPACE, wsId);
+            active.add(new Object[]{wsId + "-act-" + i,
+                    RuntimeRequestKeys.requestKey(request),
+                    RuntimeRequestKeys.scopeKey(scope),
+                    tenant, wsId, cwd, isolationKey, wsId});
+        }
+        jdbc.batchUpdate(
+                "INSERT INTO ma_runtime_binding (binding_id, request_id, scope_id, tenant_id,"
+                        + " workspace_id, workspace_generation, canonical_cwd, capability_digest,"
+                        + " isolation_class, isolation_key, provisioner_kind, storage_id,"
+                        + " runtime_generation, binding_state, attestation_generation,"
+                        + " is_drain_requested, operation_generation, record_version, last_active_at)"
+                        + " VALUES (?, ?, ?, ?, ?, '1', ?, '"
+                        + ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST + "',"
+                        + " 'session', ?, '" + RuntimeProviderKinds.EXTERNAL_WORKSPACE + "', ?, 1,"
+                        + " 'PROVISIONING', 0, FALSE, 0, 0, 1000)",
+                active);
+
+        // Confirm the scan cap is genuinely active: a fresh key fails closed with retryable 503.
+        assertThatThrownBy(() -> ownerLossDeclarer.findTargets(tenant, sessionId, wsId, wsId))
+                .isInstanceOf(RuntimeBrokerException.class)
+                .satisfies(ex -> {
+                    RuntimeBrokerException rbe = (RuntimeBrokerException) ex;
+                    assertThat(rbe.getStatusCode()).isEqualTo(503);
+                    assertThat(rbe.getCode()).isEqualTo("runtime_broker_busy");
+                });
+        mvc.perform(post("/v1/agents/sessions/{id}/recovery/confirm-reattach", sessionId)
+                        .header(TenantContextFilter.HEADER, tenant)
+                        .header("Idempotency-Key", "fresh-overlimit-key")
+                        .principal(actor(tenant, "alice"))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"reason\":\"new key must fail closed\"}"))
+                .andExpect(status().isServiceUnavailable())
+                .andExpect(jsonPath("$.error.code").value("runtime_broker_busy"));
+
+        // Replaying the completed key must return the original operationId without scanning.
+        mvc.perform(post("/v1/agents/sessions/{id}/recovery/confirm-reattach", sessionId)
+                        .header(TenantContextFilter.HEADER, tenant)
+                        .header("Idempotency-Key", "overlimit-key-1")
+                        .principal(actor(tenant, "alice"))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"reason\":\"initial confirm\"}"))
+                .andExpect(status().isOk())
+                .andExpect(header().string("X-Qwen-Idempotent-Replay", "true"))
+                .andExpect(jsonPath("$.operationId").value(operationId))
+                .andExpect(jsonPath("$.replayed").value(true))
+                .andExpect(jsonPath("$.state").value("already_clear"));
+
+        // Reusing the completed key with a different reason must be 409 idempotency_conflict,
+        // not blocked behind the scan cap as 503.
+        mvc.perform(post("/v1/agents/sessions/{id}/recovery/confirm-reattach", sessionId)
+                        .header(TenantContextFilter.HEADER, tenant)
+                        .header("Idempotency-Key", "overlimit-key-1")
+                        .principal(actor(tenant, "alice"))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"reason\":\"different reason\"}"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.error.code").value("idempotency_conflict"));
     }
 
     @Test

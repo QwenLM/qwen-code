@@ -32,6 +32,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.function.Supplier;
 
 /**
  * Durable H2/MySQL-compatible audit and idempotency store for owner-confirmed
@@ -230,16 +231,21 @@ public class JdbcExternalOwnerRecoveryRepository implements ExternalOwnerRecover
     @Override
     public Claim claimOrLoad(String tenantId, String sessionId, String workspaceId,
             String storageId, String actorId, String idempotencyKey, String requestDigest,
-            String reason, List<BindingTarget> candidateTargets) {
-        String operationId = "eor-" + UUID.randomUUID();
+            String reason, Supplier<List<BindingTarget>> candidateTargets) {
         String claimOwner = "eor-claim-" + UUID.randomUUID();
-        List<BindingTarget> frozenTargets = candidateTargets == null
-                ? List.of() : List.copyOf(candidateTargets);
-        byte[] operationRef = operationRef(tenantId, sessionId, storageId, operationId);
         byte[] scopeId = ManagedSchemaKeys.identity(sessionId);
         byte[] targetId = ManagedSchemaKeys.identity(storageId);
         String actorDigest = actorDigest(tenantId, actorId);
         String idempotencyDigest = ManagedSchemaKeys.key(idempotencyKey);
+        Claim existing = loadOrAcquireExisting(scopeId, targetId, actorDigest,
+                idempotencyDigest, requestDigest, claimOwner);
+        if (existing != null) {
+            return existing;
+        }
+        String operationId = "eor-" + UUID.randomUUID();
+        List<BindingTarget> supplied = candidateTargets == null ? null : candidateTargets.get();
+        List<BindingTarget> frozenTargets = supplied == null ? List.of() : List.copyOf(supplied);
+        byte[] operationRef = operationRef(tenantId, sessionId, storageId, operationId);
         String requestJson = encodeRequest(sessionId, workspaceId, storageId, reason,
                 frozenTargets, List.of());
         long now = jdbc.queryForObject("SELECT " + ManagedSchemaTime.SQL_NOW, Long.class);
@@ -261,8 +267,12 @@ public class JdbcExternalOwnerRecoveryRepository implements ExternalOwnerRecover
                     now, now);
             return new Claim(operationId, claimOwner, 1L, frozenTargets, null);
         } catch (DuplicateKeyException duplicate) {
-            return loadOrAcquireExisting(scopeId, targetId, actorDigest, idempotencyDigest,
-                    requestDigest, claimOwner);
+            Claim acquired = loadOrAcquireExisting(scopeId, targetId, actorDigest,
+                    idempotencyDigest, requestDigest, claimOwner);
+            if (acquired == null) {
+                throw busy();
+            }
+            return acquired;
         }
     }
 
@@ -284,7 +294,7 @@ public class JdbcExternalOwnerRecoveryRepository implements ExternalOwnerRecover
                     },
                     SCOPE_KIND, scopeId, OPERATION_KIND, targetId, actorDigest, idempotencyDigest);
             if (rows.isEmpty()) {
-                throw busy();
+                return null;
             }
             Map<String, Object> row = rows.getFirst();
             if (!requestDigest.equals(row.get("request_digest"))) {
