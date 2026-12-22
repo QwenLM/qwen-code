@@ -306,6 +306,7 @@ export const DialogManager = ({
         isVisionModelMode={uiState.isVisionModelMode}
         isCompactionModelMode={uiState.isCompactionModelMode}
         isImageModelMode={uiState.isImageModelMode}
+        isVideoModelMode={uiState.isVideoModelMode}
         persistScope={uiState.modelDialogPersistScope}
         availableTerminalHeight={listDialogHeight}
       />

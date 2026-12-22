@@ -128,6 +128,7 @@ describe('parseModelConfigurationPatch', () => {
 
   it.each([
     { patch: { name: 'bad\nname' }, code: 'invalid_name' },
+    { patch: { videoProtocol: 'other' }, code: 'invalid_video_protocol' },
     { patch: { wireApi: 'legacy' }, code: 'invalid_wire_api' },
     { patch: { purpose: 'realtime' }, code: 'invalid_model_purpose' },
     { patch: { contextWindowSize: 0 }, code: 'invalid_context_window' },
@@ -330,6 +331,121 @@ describe('planModelConfigurationPatch & listModelConfigurations metadata', () =>
     expect(afterChat.fastOnly).toBeUndefined();
     expect(afterChat.visionOnly).toBeUndefined();
     expect(afterChat.imageOnly).toBeUndefined();
+  });
+
+  it('does not redirect a user video binding when editing a workspace route', () => {
+    const baseUrl = 'https://old.example/api/v1';
+    const videoModel = 'openai:clip\0' + baseUrl;
+    writeUser({ videoModel });
+    writeWorkspace({
+      videoModel,
+      modelProviders: {
+        openai: [
+          {
+            id: 'clip',
+            baseUrl,
+            videoOnly: true,
+            envKey: 'KEY',
+            videoProtocol: 'dashscope-video',
+          },
+        ],
+      },
+    });
+    const loaded = load();
+    const key = listModelConfigurations(loaded)[0]!.key;
+    const result = planModelConfigurationPatch(loaded, key, {
+      baseUrl: 'https://new.example/api/v1',
+    });
+    if (!result.ok) throw new Error(result.error);
+    expect(result.writes.filter((write) => write.key === 'videoModel')).toEqual(
+      [
+        {
+          scope: SettingScope.Workspace,
+          key: 'videoModel',
+          value: 'openai:clip\0https://new.example/api/v1',
+        },
+      ],
+    );
+  });
+
+  it('moves the exact video binding and retains its legacy credential reference', () => {
+    const baseUrl = 'https://old.example/api/v1';
+    const envKey = 'K'.repeat(134);
+    writeUser({
+      videoModel: 'openai:clip\0' + baseUrl,
+      fastModel: 'openai:clip\0https://other.example/v1',
+      modelProviders: {
+        openai: [
+          {
+            id: 'clip',
+            baseUrl,
+            envKey,
+            videoOnly: true,
+            videoProtocol: 'dashscope-video',
+          },
+        ],
+      },
+    });
+    const loaded = load();
+    const key = listModelConfigurations(loaded)[0]!.key;
+    const result = planModelConfigurationPatch(loaded, key, {
+      baseUrl: 'https://new.example/api/v1',
+    });
+    if (!result.ok) throw new Error(result.error);
+    loaded.setValues(result.writes);
+    expect(readSaved()).toMatchObject({
+      videoModel: 'openai:clip\0https://new.example/api/v1',
+      fastModel: 'openai:clip\0https://other.example/v1',
+      modelProviders: { openai: [{ envKey }] },
+    });
+  });
+
+  it('keeps video settings only on dedicated routes and requires a complete endpoint', () => {
+    writeUser({
+      modelProviders: {
+        openai: [
+          {
+            id: 'clip',
+            baseUrl: 'https://video.example/api/v1',
+            supportsImageGeneration: true,
+            envKey: 'VIDEO_KEY',
+          },
+        ],
+      },
+    });
+    const edit = (patch: ModelConfigurationPatch) => {
+      const loaded = load();
+      const key = listModelConfigurations(loaded)[0]!.key;
+      const result = planModelConfigurationPatch(loaded, key, patch);
+      if (result.ok) loaded.setValues(result.writes);
+      return result;
+    };
+    expect(edit({ videoProtocol: 'dashscope-video' })).toMatchObject({
+      ok: false,
+      code: 'invalid_video_model',
+    });
+    expect(edit({ purpose: 'video' })).toMatchObject({
+      ok: false,
+      code: 'invalid_video_model',
+    });
+    expect(
+      edit({ purpose: 'video', videoProtocol: 'dashscope-video' }).ok,
+    ).toBe(true);
+    expect(readSaved().modelProviders.openai[0]).toMatchObject({
+      videoOnly: true,
+      videoProtocol: 'dashscope-video',
+    });
+    expect(edit({ envKey: null }).ok).toBe(false);
+    expect(edit({ videoProtocol: 'openai-videos' }).ok).toBe(true);
+    expect(readSaved().modelProviders.openai[0].videoProtocol).toBe(
+      'openai-videos',
+    );
+    expect(edit({ purpose: 'chat' }).ok).toBe(true);
+    expect(readSaved().modelProviders.openai[0].videoOnly).toBeUndefined();
+    expect(readSaved().modelProviders.openai[0].videoProtocol).toBeUndefined();
+    expect(readSaved().modelProviders.openai[0].supportsImageGeneration).toBe(
+      true,
+    );
   });
 
   it('preserves realtimeOnly on non-purpose patches and clears it only on a purpose toggle', () => {
