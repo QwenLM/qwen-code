@@ -1,0 +1,454 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import type { Config } from '../config/config.js';
+import { Storage } from '../config/storage.js';
+import {
+  MODEL_FAILURE_REASON_QUOTA_EXCEEDED,
+  MODEL_FAILURE_REASON_RATE_LIMITED,
+  MODEL_FAILURE_REASON_TIMEOUT,
+  MODEL_FAILURE_REASON_UNKNOWN,
+} from '../telemetry/constants.js';
+import { ApiErrorEvent } from '../telemetry/types.js';
+import {
+  recordQuotaWindowSignals,
+  type UsageQuotaWindow,
+} from './quota-window-tracker.js';
+import {
+  recordApiErrorFromEvent,
+  type ApiErrorLedgerRecord,
+} from './usage-error-ledger.js';
+import {
+  buildUsageDashboard,
+  loadUsageDashboardSources,
+} from './usage-dashboard-service.js';
+import type { UsageSummaryRecord } from './usageHistoryService.js';
+
+function makeRecord(
+  overrides: Partial<UsageSummaryRecord>,
+): UsageSummaryRecord {
+  const ts = overrides.timestamp ?? new Date(2026, 6, 15, 12, 0, 0).getTime();
+  return {
+    version: 1,
+    sessionId: 'sess-1',
+    timestamp: ts,
+    startTime: ts - 1000,
+    durationMs: 1000,
+    project: '/tmp/proj',
+    models: {},
+    tools: {
+      totalCalls: 0,
+      totalSuccess: 0,
+      totalFail: 0,
+      byName: {},
+    },
+    files: { linesAdded: 0, linesRemoved: 0 },
+    ...overrides,
+  };
+}
+
+function makeErrorRecord(
+  overrides: Partial<ApiErrorLedgerRecord>,
+): ApiErrorLedgerRecord {
+  return {
+    schemaVersion: 1,
+    id: 'err-1',
+    timestamp: new Date(2026, 6, 15, 12, 0, 0).toISOString(),
+    localDate: '2026-07-15',
+    localMonth: '2026-07',
+    sessionId: 'sess-1',
+    model: 'qwen3-coder',
+    authType: 'qwen-oauth',
+    failureReason: MODEL_FAILURE_REASON_RATE_LIMITED,
+    statusCode: 429,
+    durationMs: 120,
+    ...overrides,
+  };
+}
+
+describe('usage-dashboard errors and quota windows', () => {
+  let tempRoot: string;
+
+  beforeEach(async () => {
+    tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'qwen-dash-err-'));
+  });
+
+  afterEach(async () => {
+    await fs.rm(tempRoot, { recursive: true, force: true });
+  });
+
+  it('aggregates error counts, reasons, daily trend, and per-model breakdown from the error ledger', () => {
+    const now = new Date(2026, 6, 15, 18, 0, 0);
+    const records: UsageSummaryRecord[] = [
+      makeRecord({
+        sessionId: 's1',
+        timestamp: new Date(2026, 6, 14, 11, 0, 0).getTime(),
+        models: {
+          'qwen3-coder': {
+            requests: 10,
+            errors: 2,
+            inputTokens: 1000,
+            outputTokens: 500,
+            cachedTokens: 0,
+            thoughtsTokens: 0,
+            totalTokens: 1500,
+          },
+        },
+      }),
+      makeRecord({
+        sessionId: 's2',
+        timestamp: new Date(2026, 6, 15, 11, 0, 0).getTime(),
+        models: {
+          'qwen3-coder': {
+            requests: 10,
+            errors: 1,
+            inputTokens: 1000,
+            outputTokens: 500,
+            cachedTokens: 0,
+            thoughtsTokens: 0,
+            totalTokens: 1500,
+          },
+          'claude-sonnet': {
+            requests: 4,
+            errors: 1,
+            inputTokens: 400,
+            outputTokens: 200,
+            cachedTokens: 0,
+            thoughtsTokens: 0,
+            totalTokens: 600,
+          },
+        },
+      }),
+    ];
+
+    const errorRecords: ApiErrorLedgerRecord[] = [
+      makeErrorRecord({
+        id: 'e1',
+        localDate: '2026-07-14',
+        model: 'qwen3-coder',
+        failureReason: MODEL_FAILURE_REASON_RATE_LIMITED,
+      }),
+      makeErrorRecord({
+        id: 'e2',
+        localDate: '2026-07-14',
+        model: 'qwen3-coder',
+        failureReason: MODEL_FAILURE_REASON_RATE_LIMITED,
+      }),
+      makeErrorRecord({
+        id: 'e3',
+        localDate: '2026-07-15',
+        model: 'qwen3-coder',
+        failureReason: MODEL_FAILURE_REASON_TIMEOUT,
+      }),
+      makeErrorRecord({
+        id: 'e4',
+        localDate: '2026-07-15',
+        model: 'claude-sonnet',
+        failureReason: MODEL_FAILURE_REASON_QUOTA_EXCEEDED,
+      }),
+    ];
+
+    const dashboard = buildUsageDashboard(
+      records,
+      { range: 'week' },
+      undefined,
+      undefined,
+      now,
+      errorRecords,
+    );
+
+    expect(dashboard.errors).toBeDefined();
+    expect(dashboard.errors!.totalFailed).toBe(4);
+    expect(dashboard.errors!.totalRequests).toBe(24);
+    expect(dashboard.errors!.errorRate).toBeCloseTo(4 / 24, 6);
+    expect(dashboard.errors!.byReason).toEqual([
+      {
+        reason: MODEL_FAILURE_REASON_RATE_LIMITED,
+        count: 2,
+        share: 0.5,
+      },
+      {
+        reason: MODEL_FAILURE_REASON_QUOTA_EXCEEDED,
+        count: 1,
+        share: 0.25,
+      },
+      {
+        reason: MODEL_FAILURE_REASON_TIMEOUT,
+        count: 1,
+        share: 0.25,
+      },
+    ]);
+    expect(dashboard.errors!.byModel).toEqual([
+      {
+        model: 'qwen3-coder',
+        failed: 3,
+        requests: 20,
+        errorRate: 3 / 20,
+        topReason: MODEL_FAILURE_REASON_RATE_LIMITED,
+      },
+      {
+        model: 'claude-sonnet',
+        failed: 1,
+        requests: 4,
+        errorRate: 0.25,
+        topReason: MODEL_FAILURE_REASON_QUOTA_EXCEEDED,
+      },
+    ]);
+
+    const day14 = dashboard.errors!.daily.find((d) => d.date === '2026-07-14');
+    const day15 = dashboard.errors!.daily.find((d) => d.date === '2026-07-15');
+    expect(day14).toMatchObject({ failed: 2, requests: 10, errorRate: 0.2 });
+    expect(day15).toMatchObject({ failed: 2, requests: 14 });
+  });
+
+  it('reconciles legacy session-record errors without double-counting ledger errors', () => {
+    const now = new Date(2026, 6, 15, 18, 0, 0);
+    const records: UsageSummaryRecord[] = [
+      makeRecord({
+        models: {
+          'legacy-model': {
+            requests: 5,
+            errors: 3,
+            inputTokens: 100,
+            outputTokens: 50,
+            cachedTokens: 0,
+            thoughtsTokens: 0,
+            totalTokens: 150,
+          },
+        },
+      }),
+    ];
+    // Only 1 of the 3 errors exists in the new ledger; the other 2 are legacy.
+    const errorRecords: ApiErrorLedgerRecord[] = [
+      makeErrorRecord({
+        id: 'e1',
+        localDate: '2026-07-15',
+        model: 'legacy-model',
+        failureReason: MODEL_FAILURE_REASON_TIMEOUT,
+      }),
+    ];
+
+    const dashboard = buildUsageDashboard(
+      records,
+      { range: 'today' },
+      undefined,
+      undefined,
+      now,
+      errorRecords,
+    );
+    expect(dashboard.errors!.totalFailed).toBe(3);
+    expect(dashboard.errors!.totalRequests).toBe(5);
+    expect(dashboard.errors!.byReason).toEqual([
+      {
+        reason: MODEL_FAILURE_REASON_UNKNOWN,
+        count: 2,
+        share: 2 / 3,
+      },
+      {
+        reason: MODEL_FAILURE_REASON_TIMEOUT,
+        count: 1,
+        share: 1 / 3,
+      },
+    ]);
+  });
+
+  it('keeps errorRate <= 1 when live ledger errors precede session record flush', () => {
+    const now = new Date(2026, 6, 15, 18, 0, 0);
+    const errorRecords: ApiErrorLedgerRecord[] = [
+      makeErrorRecord({
+        id: 'live-1',
+        localDate: '2026-07-15',
+        model: 'qwen3-coder',
+        failureReason: MODEL_FAILURE_REASON_RATE_LIMITED,
+      }),
+      makeErrorRecord({
+        id: 'live-2',
+        localDate: '2026-07-15',
+        model: 'qwen3-coder',
+        failureReason: MODEL_FAILURE_REASON_RATE_LIMITED,
+      }),
+    ];
+
+    const dashboard = buildUsageDashboard(
+      [],
+      { range: 'today' },
+      undefined,
+      undefined,
+      now,
+      errorRecords,
+    );
+    expect(dashboard.errors!.totalFailed).toBe(2);
+    expect(dashboard.errors!.totalRequests).toBe(2);
+    expect(dashboard.errors!.errorRate).toBe(1);
+    expect(dashboard.errors!.byModel[0]).toMatchObject({
+      model: 'qwen3-coder',
+      failed: 2,
+      requests: 2,
+      errorRate: 1,
+    });
+  });
+
+  it('filters expired quota windows and omits quotaWindows when none are active', () => {
+    const now = new Date('2026-07-15T12:00:00.000Z');
+    const windows: UsageQuotaWindow[] = [
+      {
+        id: 'expired',
+        provider: 'openai',
+        window: 'cooldown',
+        status: 'throttled',
+        resetAt: '2026-07-15T11:59:00.000Z',
+        observedAt: '2026-07-15T11:55:00.000Z',
+        source: 'retry_after',
+      },
+      {
+        id: 'active',
+        provider: 'anthropic',
+        model: 'claude-sonnet',
+        window: '5h',
+        utilization: 0.85,
+        status: 'warning',
+        resetAt: '2026-07-15T15:00:00.000Z',
+        observedAt: '2026-07-15T11:58:00.000Z',
+        source: 'ratelimit_headers',
+      },
+    ];
+
+    const withActive = buildUsageDashboard(
+      [],
+      { range: 'today' },
+      undefined,
+      undefined,
+      now,
+      [],
+      windows,
+    );
+    expect(withActive.quotaWindows).toHaveLength(1);
+    expect(withActive.quotaWindows![0]?.id).toBe('active');
+
+    const withOnlyExpired = buildUsageDashboard(
+      [],
+      { range: 'today' },
+      undefined,
+      undefined,
+      now,
+      [],
+      [windows[0]!],
+    );
+    expect(withOnlyExpired.quotaWindows).toBeUndefined();
+  });
+
+  it('loads persisted error ledger and active quota windows via loadUsageDashboardSources and isolates untrusted roots', async () => {
+    const now = new Date();
+    const futureReset = new Date(now.getTime() + 3600_000).toISOString();
+    const untrustedRoot = await fs.mkdtemp(
+      path.join(os.tmpdir(), 'qwen-dash-untrusted-'),
+    );
+    const prevQwenHome = process.env['QWEN_HOME'];
+    process.env['QWEN_HOME'] = tempRoot;
+    const fakeConfig = {
+      getSessionId: () => 'sess-e2e',
+      getUsageStatisticsEnabled: () => true,
+    } as unknown as Config;
+
+    try {
+      await Storage.runWithResolvedRuntimeBaseDir(tempRoot, async () => {
+        await recordApiErrorFromEvent(
+          fakeConfig,
+          new ApiErrorEvent({
+            executionId: 'e2e-exec-1',
+            model: 'qwen3-coder',
+            durationMs: 250,
+            promptId: 'p1',
+            authType: 'qwen-oauth',
+            errorMessage: 'quota exhausted',
+            statusCode: 402,
+            failureReason: MODEL_FAILURE_REASON_QUOTA_EXCEEDED,
+          }),
+          'sess-e2e',
+          now,
+        );
+        await recordQuotaWindowSignals(
+          [
+            {
+              id: 'qwen-oauth||weekly',
+              provider: 'qwen-oauth',
+              tier: 'pro',
+              window: 'weekly',
+              utilization: 1,
+              status: 'exhausted',
+              resetAt: futureReset,
+              observedAt: now.toISOString(),
+              source: 'subscription_quota',
+            },
+          ],
+          now,
+        );
+      });
+
+      await Storage.runWithResolvedRuntimeBaseDir(untrustedRoot, async () => {
+        await recordApiErrorFromEvent(
+          fakeConfig,
+          new ApiErrorEvent({
+            executionId: 'untrusted-exec',
+            model: 'secret-model',
+            durationMs: 100,
+            promptId: 'p2',
+            authType: 'openai',
+            errorMessage: 'should not leak',
+            statusCode: 500,
+            failureReason: MODEL_FAILURE_REASON_RATE_LIMITED,
+          }),
+          'sess-untrusted',
+          now,
+        );
+        await recordQuotaWindowSignals(
+          [
+            {
+              id: 'openai|secret-model|cooldown',
+              provider: 'openai',
+              model: 'secret-model',
+              window: 'cooldown',
+              status: 'throttled',
+              resetAt: futureReset,
+              observedAt: now.toISOString(),
+              source: 'retry_after',
+            },
+          ],
+          now,
+        );
+      });
+
+      const sources = await loadUsageDashboardSources([tempRoot]);
+      expect(sources.errorRecords).toHaveLength(1);
+      expect(sources.errorRecords![0]?.executionId).toBe('e2e-exec-1');
+      expect(sources.quotaWindows).toHaveLength(1);
+      expect(sources.quotaWindows![0]?.id).toBe('qwen-oauth||weekly');
+
+      const dashboard = buildUsageDashboard(
+        sources.records,
+        { range: 'today' },
+        sources.ledgerDaily,
+        sources.runtimeScopes,
+        now,
+        sources.errorRecords,
+        sources.quotaWindows,
+      );
+      expect(dashboard.errors?.totalFailed).toBe(1);
+      expect(dashboard.errors?.byReason[0]?.reason).toBe(
+        MODEL_FAILURE_REASON_QUOTA_EXCEEDED,
+      );
+      expect(dashboard.quotaWindows?.[0]?.id).toBe('qwen-oauth||weekly');
+    } finally {
+      if (prevQwenHome === undefined) delete process.env['QWEN_HOME'];
+      else process.env['QWEN_HOME'] = prevQwenHome;
+      await fs.rm(untrustedRoot, { recursive: true, force: true });
+    }
+  });
+});

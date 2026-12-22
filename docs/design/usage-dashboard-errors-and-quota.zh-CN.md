@@ -1,0 +1,97 @@
+# Usage Dashboard 失败分析与配额窗口倒计时
+
+[English](usage-dashboard-errors-and-quota.md) | [简体中文](usage-dashboard-errors-and-quota.zh-CN.md)
+
+状态：已实现
+
+## 问题背景
+
+Daemon 状态弹窗中的 **用量（Usage）** 标签页（`GET /usage/dashboard` 及 Web Shell `UsageDashboardTab`）目前已呈现 Token 消耗、缓存读取占比、模型份额、技能调用与每日趋势，但缺少用户在排查模型请求失败与配额限流时最关注的两类运行信号：
+
+1. **失败可观测性缺失**：`logApiError` 已能通过 `ModelFailureReason` 将失败归类为结构化原因（如 `rate_limited`、`quota_exceeded`、`authentication_failed`、`timeout`、`network_error`、`context_length_exceeded`、`server_error`），但历史会话记录仅保留未分类的按模型 `errors` 整数，且按请求 Token 账本（`token-usage-YYYY-MM.jsonl`）只记录成功响应。用户无法按 `Today / 7D / 30D` 查看失败率、错误类型分布、每日失败趋势及按模型失败排行。
+2. **配额与限流复位倒计时缺失**：当上游返回订阅额度耗尽（`subscription_quota.reset_at`）、错误信息中的配额重置时间、HTTP 限流响应头（`anthropic-ratelimit-*`、`x-ratelimit-*`）或 `Retry-After` 冷却时间时，这些真实复位时间在当前回合结束后即丢失，未在用量看板中以实时倒计时呈现。
+
+## 目标与非目标
+
+### 目标
+
+- 按 runtime root 持久化结构化 API 失败事件，不落盘原始错误正文，不改动现有 `token-usage-YYYY-MM.jsonl`、`usage_record.jsonl` 与 Rust 扫描器协议。
+- 在 `buildUsageDashboard` 中向后兼容地新增 `errors` 聚合，完整覆盖 `today`、`week`、`month` 及指定 `date` 单日查询，并在不双计的前提下兼容历史会话记录的 `errors` 计数。
+- 提取并持久化真实观测到的配额与限流窗口信号（`quotaWindows`），标明来源并自动过滤已过期窗口。
+- 在 Web Shell `UsageDashboardTab` 中提供克制的 `Overview | Errors` 分段视图切换，并在存在真实配额/限流信号时展示预警色与分钟级自动刷新（`document.hidden` 时暂停）的复位倒计时。
+
+### 非目标
+
+- 在上游未返回利用率、剩余额度或重置时间时编造百分比、余量或假倒计时。
+- 修改预编译的 Rust 会话扫描器二进制或 `usage-summary.v2.json` 缓存结构。
+- 面向第三方上游账号/计费接口发起额外后台轮询请求。
+
+## 真实数据来源与边界
+
+### 本次直接采集并持久化的数据
+
+| 信号                   | 来源                                                                                                             | 落盘产物                                          | 说明                                                                                                                                                                                                                                                                                                                                                                         |
+| ---------------------- | ---------------------------------------------------------------------------------------------------------------- | ------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 结构化模型失败事件     | `logApiError`（`ApiErrorEvent`，受 `getUsageStatisticsEnabled()` 控制）                                          | `<runtimeBaseDir>/usage/api-errors-YYYY-MM.jsonl` | 记录 `failureReason`、`model`、`authType`、`statusCode`、`errorType`、`durationMs`、`executionId`、`sessionId`、`localDate`；绝不落盘原始 `error_message`。                                                                                                                                                                                                                  |
+| 历史旧记录失败数       | 既有 `UsageSummaryRecord.models[model].errors`                                                                   | `usage_record.jsonl` 及转录回放                   | 按 `(localDate, model)` 以 `max(ledgerCount, recordCount)` 对账；仅历史多出的差值归入 `unknown`，既保留旧历史又不双计。                                                                                                                                                                                                                                                      |
+| 订阅额度耗尽           | `LoggingContentGenerator._logApiError` 中的 `subscriptionQuotaFromError(error)`（HTTP 402 `insufficient_quota`） | `<runtimeBaseDir>/usage/quota-windows.json`       | 持久化 `tier`（`lite`/`plus`/`pro`）、`window`（`weekly`/`subscription`）、`utilization: 1`、`status: 'exhausted'` 与 `resetAt`。                                                                                                                                                                                                                                            |
+| 配额耗尽错误文案       | `isQuotaExhaustedError(error)` / `failureReason === 'quota_exceeded'`                                            | `<runtimeBaseDir>/usage/quota-windows.json`       | 解析显式重置时间（ISO 8601 或 `MM-DD HH:MM:SS UTC`）及窗口描述（`1-week`、`5-hour`、`daily`、`monthly`）；两者均缺失的模糊文案不生成伪窗口。                                                                                                                                                                                                                                 |
+| 失败响应中的限流响应头 | 失败请求挂在 `error.headers` / `error.response.headers` 上的响应头                                               | `<runtimeBaseDir>/usage/quota-windows.json`       | 解析 `anthropic-ratelimit-unified-{5h,7d}-*`、`anthropic-ratelimit-{requests,tokens,input-tokens,output-tokens}-*`、`x-ratelimit-*-{requests,tokens}`、通用 `x-ratelimit-*` 及 `retry-after` / `retry-after-ms`。仅当存在合法 `limit > 0` 且 `0 <= remaining <= limit` 时才计算 `utilization`；`retry-after` 仅记录 `status: 'throttled'` 与 `resetAt`，不填 `utilization`。 |
+
+### 留待后续上游链路扩展的部分
+
+- **成功响应（HTTP 200）的限流响应头**：OpenAI、Anthropic 与 Gemini SDK 在常规流式/非流式路径下默认丢弃 HTTP 响应头。本次已提供纯函数 `extractQuotaWindowSignalsFromHeaders`，后续可在各 provider 传输层接入成功响应头并调用 `recordQuotaWindowSignals`，在触发 429/402 前即提前展示正常区间利用率。
+- **各 Provider 专用配额查询接口**：不在本次范围内，用量看板不主动发起额外外部网络请求。
+
+## 架构与存储设计
+
+### 1. API 失败账本（`packages/core/src/services/usage-error-ledger.ts`）
+
+- 与 `token-usage-YYYY-MM.jsonl` 同目录存放于 `<runtimeBaseDir>/usage/api-errors-YYYY-MM.jsonl`，复用 `jsonl.writeLine` 的互斥锁追加写入。
+- `logApiError` 在与 `recordTokenUsageFromApiResponseBestEffort` 相同的 `config.getUsageStatisticsEnabled()` 条件下调用 `recordApiErrorFromEventBestEffort(config, event, sessionId)`。
+- `loadApiErrorLedgerSince` 仅扫描覆盖 `[sinceLocalDate, today]` 的月份文件，自动跳过损坏行，并按 `(sessionId, executionId)` 去重（缺失 `executionId` 时回退到记录 `id`）。
+- `loadApiErrorLedgerAcrossRoots` 仅从 `loadUsageDashboardSources` 已解析的受信任 runtime roots 中通过 `Storage.runWithResolvedRuntimeBaseDir` 读取，严格保持多工作区信任隔离。
+
+### 2. 配额窗口追踪（`packages/core/src/services/quota-window-tracker.ts`）
+
+- 存放于 `<runtimeBaseDir>/usage/quota-windows.json`，通过按路径串行化的写入链与 `atomicWriteJSON`（`0o600`）原子落盘，最多保留 64 条，并对过期超 24 小时的条目自动裁剪。
+- `LoggingContentGenerator._logApiError` 调用 `recordQuotaWindowSignalsFromErrorBestEffort`（未提取到真实信号时零磁盘 I/O）。
+- 活跃窗口过滤（`filterActiveQuotaWindows`）：
+  - 带 `resetAt` 的窗口仅在 `Date.parse(resetAt) > nowMs` 时视为活跃；
+  - 不带 `resetAt` 的观测在 `observedAt` 后 24 小时内有效。
+- 排序规则：严重程度降序（`exhausted` > `critical` > `throttled` > `warning` > `normal`），其次按 `resetAt` 升序，再次按 `observedAt` 降序。
+
+### 3. Dashboard 聚合与路由（`usage-dashboard-service.ts` & `usage-stats.ts`）
+
+- `UsageDashboard` 新增两个向后兼容的可选字段：
+  - `errors?: UsageDashboardErrors`（`totalRequests`、`totalFailed`、`errorRate`、`byReason`、`daily`、`byModel`）
+  - `quotaWindows?: UsageQuotaWindow[]`（无活跃窗口时省略）
+- `buildUsageDashboard` 按 `(localDate, model)` 对账失败账本与 `windowRecords`：
+  - `effectiveFailed = max(ledgerCount, recordCount)`
+  - 若 `recordCount > ledgerCount`，差值归入 `unknown`；
+  - 若 `ledgerCount > recordCount`（实时失败尚未刷新到会话记录），差值计入请求分母，确保 `errorRate` 始终落在 `[0, 1]`。
+- `GET /usage/dashboard` 将 `entry.sources.errorRecords` 与 `entry.sources.quotaWindows` 传入 `buildUsageDashboard`，并在返回响应前按 `Date.now()` 再次过滤缓存中的 `quotaWindows`，确保 SWR 缓存命中时不会返回已过期的冷却窗口。
+
+### 4. SDK 与 Web Shell UI
+
+- `@qwen-code/sdk/daemon`（`packages/sdk-typescript/src/daemon/types.ts` 与 `index.ts`）及 Web Shell daemon React SDK 导出新增的 `DaemonUsageErrors`、`DaemonUsageErrorReason`、`DaemonUsageErrorDay`、`DaemonUsageErrorModel`、`DaemonUsageFailureReason`、`DaemonUsageQuotaWindow`、`DaemonUsageQuotaWindowStatus` 与 `DaemonUsageQuotaWindowSource` 类型。
+- `UsageDashboardTab` 在既有 `[role="group"]`（`Today / 7D / 30D`）时间范围控件旁增加 `role="tablist"`（`Overview | Errors`）视图切换；仅当 `totalFailed > 0` 时在 `Errors` 标签旁展示克制的计数数字。
+- `UsageErrorsView` 呈现：
+  - 活跃配额窗口（`UsageQuotaWindows`，无信号时静默隐藏）；
+  - `totalFailed === 0` 时的干净空态；
+  - 3 格 KPI（失败请求数、失败率、主要原因）、按日失败趋势（`daily.length > 1` 时复用 `SvgLineChart`）、按错误类型分布条及按模型失败明细表。
+- `UsageQuotaWindows` 在无活跃窗口时返回 `null` 不占屏；存在活跃信号时渲染预警色标签（`normal`、`warning`、`critical`、`exhausted`、`throttled`），仅在存在真实 `utilization` 时展示进度条，并以分钟级定时器刷新复位倒计时——页面隐藏（`document.hidden`）时暂停，恢复可见时立即重算并重启定时器，归零后自动隐藏。
+- 全部新增文案集中在 `usage-errors-messages.ts`，覆盖 Web Shell 全部 5 种语言（`en`、`zh-CN`、`zh-TW`、`ru`、`ar`）。
+
+## 约束与风险
+
+- **时钟偏差**：倒计时基于上游 `resetAt` 与本地时钟差值计算；超过 366 天或已过去的时间戳会被自动忽略。
+- **SWR 缓存时效**：失败计数复用既有 `/usage/dashboard` 的 60 秒 SWR 缓存（支持 `?refresh=1` 强制刷新），已过期的 `quotaWindows` 会在每次响应时即时过滤。
+- **未信任工作区隔离**：多 root 加载仅读取 `uniqueLedgerRoots` 下的 `api-errors-*.jsonl` 与 `quota-windows.json`，与 Token 账本保持同一信任边界。
+
+## 验证计划与验收标准
+
+- Core 单元测试（`usage-error-ledger.test.ts`、`quota-window-tracker.test.ts`、`usage-dashboard-errors-quota.test.ts`）：覆盖落盘、不持久化 `error_message`、去重、多 root 隔离、响应头/错误消息/订阅配额解析、旧记录无双计对账及活跃窗口过滤。
+- CLI Serve 路由测试（`usage-stats.errors-quota.test.ts` 及既有 `usage-stats*.test.ts`）：验证 `GET /usage/dashboard` 返回 `errors`，并在 SWR 缓存命中期间自动滤除过期 `quotaWindows`。
+- Web Shell 单元测试（`UsageDashboardTab.errors-quota.test.tsx` 及既有 `UsageDashboardTab.test.tsx`）：验证视图切换、趋势图/分布条/模型表渲染、空态、真实利用率与纯冷却窗口区分展示、分钟级倒计时刷新 + `document.hidden` 暂停 + 过期自动隐藏，以及 5 语完备性与 `zh-TW` 无简体独有字形校验。
+- `packages/core`、`packages/sdk-typescript`、`packages/cli`、`packages/web-shell` 按依赖链完成构建、类型检查与 lint 校验。

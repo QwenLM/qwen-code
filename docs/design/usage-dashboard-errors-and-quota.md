@@ -1,0 +1,97 @@
+# Usage Dashboard Failure Analysis & Quota Window Countdown
+
+[English](usage-dashboard-errors-and-quota.md) | [简体中文](usage-dashboard-errors-and-quota.zh-CN.md)
+
+Status: Implemented
+
+## Problem Statement
+
+The Daemon Status **Usage** tab (`GET /usage/dashboard` and Web Shell `UsageDashboardTab`) currently surfaces token spend, cache read rates, model share, skill calls, and activity trends, but omits two operational signals users need when model calls fail or hit provider limits:
+
+1. **Failure visibility**: `logApiError` already classifies failures into structured `ModelFailureReason` categories (such as `rate_limited`, `quota_exceeded`, `authentication_failed`, `timeout`, `network_error`, `context_length_exceeded`, `server_error`), yet historical usage records only keep an uncategorized per-model `errors` integer and the per-request token ledger (`token-usage-YYYY-MM.jsonl`) only records successful responses. Users cannot inspect failure rates, error categories, daily failure trends, or per-model failure rankings over `Today / 7D / 30D`.
+2. **Quota and rate-limit reset visibility**: When a provider returns a subscription quota exhaustion (`subscription_quota.reset_at`), quota reset timestamp in an error message, HTTP rate-limit headers (`anthropic-ratelimit-*`, `x-ratelimit-*`), or a `Retry-After` cooldown, that reset time is lost after the turn fails rather than shown as a live countdown in the Usage dashboard.
+
+## Goals & Non-Goals
+
+### Goals
+
+- Persist structured API failure records per runtime root without storing raw error message bodies or altering existing `token-usage-YYYY-MM.jsonl` / `usage_record.jsonl` / Rust scanner contracts.
+- Aggregate backward-compatible `errors` metrics inside `buildUsageDashboard` across `today`, `week`, `month`, and single-day `date` queries, reconciling legacy session-record `errors` without double counting.
+- Extract and persist genuinely observed quota and rate-limit window signals (`quotaWindows`) with strict provenance and automatic expiry filtering.
+- Expose a restrained `Overview | Errors` segmented view switcher in Web Shell `UsageDashboardTab`, plus a live countdown panel for active quota/rate-limit windows that refreshes once per minute and pauses while `document.hidden` is true.
+
+### Non-Goals
+
+- Fabricating utilization percentages, remaining counts, or reset timestamps when upstream providers do not report them.
+- Modifying the prebuilt Rust session scanner binary or `usage-summary.v2.json` cache schema.
+- Adding background polling against upstream provider account/billing APIs.
+
+## Real Data Sources & Boundaries
+
+### Directly Persisted in This Change
+
+| Signal                            | Source                                                                                                           | Stored Artifact                                   | Notes                                                                                                                                                                                                                                                                                                                                                                                                            |
+| --------------------------------- | ---------------------------------------------------------------------------------------------------------------- | ------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Structured model failures         | `logApiError` (`ApiErrorEvent`) when `getUsageStatisticsEnabled()` is enabled                                    | `<runtimeBaseDir>/usage/api-errors-YYYY-MM.jsonl` | Stores `failureReason`, `model`, `authType`, `statusCode`, `errorType`, `durationMs`, `executionId`, `sessionId`, `localDate`. Raw `error_message` is never persisted.                                                                                                                                                                                                                                           |
+| Legacy historical error counts    | Existing `UsageSummaryRecord.models[model].errors`                                                               | `usage_record.jsonl` & transcript replay          | Reconciled per `(localDate, model)` as `max(ledgerCount, recordCount)`; any legacy surplus is attributed to `unknown` so historical failures remain visible without double counting.                                                                                                                                                                                                                             |
+| Subscription quota exhaustion     | `subscriptionQuotaFromError(error)` on HTTP 402 (`insufficient_quota`) in `LoggingContentGenerator._logApiError` | `<runtimeBaseDir>/usage/quota-windows.json`       | Persists `tier` (`lite`/`plus`/`pro`), `window` (`weekly`/`subscription`), `utilization: 1`, `status: 'exhausted'`, and `resetAt`.                                                                                                                                                                                                                                                                               |
+| Quota-exhausted error messages    | `isQuotaExhaustedError(error)` / `failureReason === 'quota_exceeded'`                                            | `<runtimeBaseDir>/usage/quota-windows.json`       | Parses explicit reset timestamps (ISO 8601 or `MM-DD HH:MM:SS UTC`) and window descriptors (`1-week`, `5-hour`, `daily`, `monthly`). Skips ambiguous messages lacking both.                                                                                                                                                                                                                                      |
+| Error response rate-limit headers | `error.headers` / `error.response.headers` on failed requests                                                    | `<runtimeBaseDir>/usage/quota-windows.json`       | Parses `anthropic-ratelimit-unified-{5h,7d}-*`, `anthropic-ratelimit-{requests,tokens,input-tokens,output-tokens}-*`, `x-ratelimit-*-{requests,tokens}`, generic `x-ratelimit-*`, and `retry-after` / `retry-after-ms`. Utilization is computed only when valid `limit > 0` and `0 <= remaining <= limit` are both present; `retry-after` records a `throttled` cooldown with `resetAt` and omits `utilization`. |
+
+### Deferred / Requires Future Upstream Wire Extension
+
+- **Successful (HTTP 200) response headers**: OpenAI, Anthropic, and Gemini SDKs discard HTTP response headers by default in normal streaming/non-streaming paths. `extractQuotaWindowSignalsFromHeaders` is already implemented as a pure helper so future transport hooks can feed 200-response rate-limit headers into `recordQuotaWindowSignals` to surface proactive utilization before a 429/402 occurs.
+- **Provider account quota query endpoints**: Out of scope; no extra outbound network calls are made by the dashboard.
+
+## Architecture & Storage Design
+
+### 1. API Error Ledger (`packages/core/src/services/usage-error-ledger.ts`)
+
+- Stored alongside `token-usage-YYYY-MM.jsonl` under `<runtimeBaseDir>/usage/api-errors-YYYY-MM.jsonl` via `jsonl.writeLine` (mutex-protected append).
+- `logApiError` invokes `recordApiErrorFromEventBestEffort(config, event, sessionId)` under the same `config.getUsageStatisticsEnabled()` guard used by `recordTokenUsageFromApiResponseBestEffort`.
+- `loadApiErrorLedgerSince` reads only the month files spanning `[sinceLocalDate, today]`, skips corrupt lines, and deduplicates by `(sessionId, executionId)` (falling back to record `id`).
+- `loadApiErrorLedgerAcrossRoots` reads only the trusted runtime roots resolved by `loadUsageDashboardSources` via `Storage.runWithResolvedRuntimeBaseDir`, preserving multi-workspace trust isolation.
+
+### 2. Quota Window Tracker (`packages/core/src/services/quota-window-tracker.ts`)
+
+- Stored in `<runtimeBaseDir>/usage/quota-windows.json` via serialized per-path write chains and `atomicWriteJSON` (`0o600`), capped at 64 entries with 24-hour post-expiry pruning.
+- `LoggingContentGenerator._logApiError` invokes `recordQuotaWindowSignalsFromErrorBestEffort` (zero disk I/O unless a genuine signal is extracted).
+- Active filtering (`filterActiveQuotaWindows`):
+  - Windows with `resetAt` stay active strictly while `Date.parse(resetAt) > nowMs`.
+  - Windows without `resetAt` stay active for up to 24 hours after `observedAt`.
+- Ordering: severity descending (`exhausted` > `critical` > `throttled` > `warning` > `normal`), then earliest `resetAt`, then newest `observedAt`.
+
+### 3. Dashboard Aggregation & Route (`usage-dashboard-service.ts` & `usage-stats.ts`)
+
+- `UsageDashboard` adds two optional backward-compatible fields:
+  - `errors?: UsageDashboardErrors` (`totalRequests`, `totalFailed`, `errorRate`, `byReason`, `daily`, `byModel`)
+  - `quotaWindows?: UsageQuotaWindow[]` (omitted when no window is active)
+- `buildUsageDashboard` reconciles ledger error rows with `windowRecords` per `(localDate, model)`:
+  - `effectiveFailed = max(ledgerCount, recordCount)`
+  - If `recordCount > ledgerCount`, the difference is counted under `unknown`.
+  - If `ledgerCount > recordCount` (live errors before session record flush), the difference is added to request denominators so `errorRate` always stays within `[0, 1]`.
+- `GET /usage/dashboard` passes `entry.sources.errorRecords` and `entry.sources.quotaWindows` to `buildUsageDashboard` and re-filters cached `quotaWindows` against `Date.now()` before writing the JSON response so SWR cache hits never serve expired cooldowns.
+
+### 4. SDK & Web Shell UI
+
+- `@qwen-code/sdk/daemon` (`packages/sdk-typescript/src/daemon/types.ts` and `index.ts`) and Web Shell's daemon React SDK export the additive `DaemonUsageErrors`, `DaemonUsageErrorReason`, `DaemonUsageErrorDay`, `DaemonUsageErrorModel`, `DaemonUsageFailureReason`, `DaemonUsageQuotaWindow`, `DaemonUsageQuotaWindowStatus`, and `DaemonUsageQuotaWindowSource` types.
+- `UsageDashboardTab` adds a `role="tablist"` (`Overview | Errors`) switcher alongside the existing `[role="group"]` (`Today / 7D / 30D`) range controls, displaying a subtle count on `Errors` only when `totalFailed > 0`.
+- `UsageErrorsView` renders:
+  - Active quota windows (`UsageQuotaWindows`), when present.
+  - Clean empty state when `totalFailed === 0`.
+  - 3-card KPI row (`Failed requests`, `Failure rate`, `Top reason`), daily failure trend (`SvgLineChart` when `daily.length > 1`), failure-reason distribution bars, and per-model failure table.
+- `UsageQuotaWindows` renders nothing when no active windows exist; otherwise displays severity-coded badges (`normal`, `warning`, `critical`, `exhausted`, `throttled`), real progress bars only when `utilization` is defined, and minute-granularity reset countdowns paused on `document.hidden` and reconciled immediately on `visibilitychange`.
+- All new strings live in `usage-errors-messages.ts` across all 5 Web Shell locales (`en`, `zh-CN`, `zh-TW`, `ru`, `ar`).
+
+## Constraints & Risks
+
+- **Clock skew**: Reset countdowns compare provider `resetAt` timestamps against local wall clock; windows with timestamps more than 366 days in the future or already in the past are ignored.
+- **SWR staleness**: Error counts follow the existing 60-second `/usage/dashboard` SWR cache (`?refresh=1` forces reload), while expired `quotaWindows` are pruned on every response.
+- **Untrusted workspaces**: Multi-root loading reads `api-errors-*.jsonl` and `quota-windows.json` strictly from `uniqueLedgerRoots`, matching token ledger trust boundaries.
+
+## Validation Plan & Acceptance Criteria
+
+- Core unit tests (`usage-error-ledger.test.ts`, `quota-window-tracker.test.ts`, `usage-dashboard-errors-quota.test.ts`): persistence, redaction of raw `error_message`, deduplication, multi-root isolation, header/message/subscription parsing, legacy error reconciliation without double counting, and active-window filtering.
+- CLI serve route tests (`usage-stats.errors-quota.test.ts` and existing `usage-stats*.test.ts`): `GET /usage/dashboard` exposes `errors` and prunes expired `quotaWindows` during SWR cache hits.
+- Web Shell tests (`UsageDashboardTab.errors-quota.test.tsx` and existing `UsageDashboardTab.test.tsx`): view switching, chart/breakdown/table rendering, empty state, utilization vs cooldown-only rendering, 1-minute countdown refresh + `document.hidden` pause + expiry hiding, and 5-locale + `zh-TW` glyph checks.
+- Package builds, typechecks, and lint pass cleanly across `packages/core`, `packages/sdk-typescript`, `packages/cli`, and `packages/web-shell`.

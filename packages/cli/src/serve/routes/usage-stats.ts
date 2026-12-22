@@ -37,6 +37,7 @@ import {
   type UsageDashboard,
   type UsageDashboardSources,
 } from '@qwen-code/qwen-code-core/services/usage-dashboard-service.js';
+import { filterActiveQuotaWindows } from '@qwen-code/qwen-code-core/services/quota-window-tracker.js';
 import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 
 const DEFAULT_HEATMAP_DAYS = 183;
@@ -272,6 +273,8 @@ export function registerUsageStatsRoutes(
             entry.sources.ledgerDaily,
             entry.sources.runtimeScopes,
             now,
+            entry.sources.errorRecords,
+            entry.sources.quotaWindows,
           );
           if (entry.dashboards.size >= MAX_CACHED_DASHBOARDS_PER_SNAPSHOT) {
             entry.dashboards.delete(entry.dashboards.keys().next().value!);
@@ -291,7 +294,21 @@ export function registerUsageStatsRoutes(
           dashboard.hourly = await hourly;
           if (today !== localDateKey(Date.now())) continue;
         }
-        res.status(200).json(dashboard);
+        let payload = dashboard;
+        if (dashboard.quotaWindows) {
+          const activeQuotaWindows = filterActiveQuotaWindows(
+            dashboard.quotaWindows,
+            Date.now(),
+          );
+          if (activeQuotaWindows.length !== dashboard.quotaWindows.length) {
+            const { quotaWindows: _expired, ...rest } = dashboard;
+            payload =
+              activeQuotaWindows.length > 0
+                ? { ...rest, quotaWindows: activeQuotaWindows }
+                : rest;
+          }
+        }
+        res.status(200).json(payload);
         return;
       }
       throw new Error('Usage day changed repeatedly during load');

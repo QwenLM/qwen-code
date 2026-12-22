@@ -109,6 +109,10 @@ button.dayRow {
   border-radius: 10px;
 }
 
+.viewTabs {
+  margin-inline-end: auto;
+}
+
 .segment {
   border: none;
   background: transparent;
@@ -132,6 +136,7 @@ button.dayRow {
 }
 
 .segment[aria-pressed='true'],
+.segment[aria-selected='true'],
 .dayControls .refresh[aria-pressed='true'] {
   background: color-mix(in srgb, var(--agent-blue-400) 16%, transparent);
   color: var(--agent-blue-400);

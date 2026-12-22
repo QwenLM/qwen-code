@@ -68,6 +68,7 @@ import {
 } from '../../telemetry/index.js';
 import { MODEL_FAILURE_REASON_TIMEOUT } from '../../telemetry/constants.js';
 import { classifyModelFailureReason } from '../../telemetry/model-failure-reason.js';
+import { recordQuotaWindowSignalsFromErrorBestEffort } from '../../services/quota-window-tracker.js';
 import { startLLMRequestSpanWithContext } from '../../telemetry/session-tracing.js';
 import type { ContextUsageV1 } from '../../telemetry/context-usage.js';
 import { createContextUsageSnapshot } from './context-usage-snapshot.js';
@@ -320,6 +321,11 @@ export class LoggingContentGenerator implements ContentGenerator {
     const errorStatus = getErrorStatus(error);
     const failureReason = classifyModelFailureReason(error, {
       authType: this.generatorAuthType,
+    });
+    recordQuotaWindowSignalsFromErrorBestEffort(this.config, error, {
+      provider: this.generatorAuthType ?? 'unknown',
+      model,
+      failureReason,
     });
 
     const identity = subagentIdentityContext.getStore();

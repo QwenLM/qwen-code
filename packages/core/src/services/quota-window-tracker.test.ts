@@ -1,0 +1,360 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Config } from '../config/config.js';
+import { Storage } from '../config/storage.js';
+import {
+  MODEL_FAILURE_REASON_QUOTA_EXCEEDED,
+  MODEL_FAILURE_REASON_RATE_LIMITED,
+} from '../telemetry/constants.js';
+import {
+  classifyQuotaUtilizationStatus,
+  extractQuotaWindowSignalsFromError,
+  extractQuotaWindowSignalsFromHeaders,
+  loadActiveQuotaWindows,
+  loadActiveQuotaWindowsAcrossRoots,
+  recordQuotaWindowSignals,
+  recordQuotaWindowSignalsFromErrorBestEffort,
+} from './quota-window-tracker.js';
+
+describe('quota-window-tracker', () => {
+  let tempRoot: string;
+
+  beforeEach(async () => {
+    tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'qwen-quota-window-'));
+  });
+
+  afterEach(async () => {
+    await fs.rm(tempRoot, { recursive: true, force: true });
+  });
+
+  it('classifies real utilization thresholds into normal/warning/critical/exhausted', () => {
+    expect(classifyQuotaUtilizationStatus(0.45)).toBe('normal');
+    expect(classifyQuotaUtilizationStatus(0.7)).toBe('warning');
+    expect(classifyQuotaUtilizationStatus(0.9)).toBe('critical');
+    expect(classifyQuotaUtilizationStatus(1)).toBe('exhausted');
+  });
+
+  it('extracts subscription_quota resetAt and tier from 402 errors', () => {
+    const observedAt = new Date('2026-07-15T10:00:00.000Z');
+    const resetUnix = Math.floor(
+      new Date('2026-07-20T00:00:00.000Z').getTime() / 1000,
+    );
+    const err = Object.assign(new Error('Insufficient quota'), {
+      status: 402,
+      subscriptionQuota: {
+        type: 'subscription_quota',
+        memberType: 'pro',
+        resetAt: resetUnix,
+      },
+    });
+
+    const signals = extractQuotaWindowSignalsFromError(err, {
+      provider: 'qwen-oauth',
+      model: 'qwen3-coder',
+      failureReason: MODEL_FAILURE_REASON_QUOTA_EXCEEDED,
+      observedAt,
+    });
+    expect(signals).toHaveLength(1);
+    expect(signals[0]).toMatchObject({
+      provider: 'qwen-oauth',
+      tier: 'pro',
+      window: 'weekly',
+      utilization: 1,
+      status: 'exhausted',
+      resetAt: '2026-07-20T00:00:00.000Z',
+      source: 'subscription_quota',
+    });
+
+    // When subscription_quota already provides resetAt, a companion Retry-After
+    // header must not emit a duplicate cooldown window.
+    const withRetryAfter = Object.assign(new Error('Insufficient quota'), {
+      status: 402,
+      headers: { 'retry-after': '60' },
+      subscriptionQuota: {
+        type: 'subscription_quota',
+        memberType: 'pro',
+        resetAt: resetUnix,
+      },
+    });
+    const deduped = extractQuotaWindowSignalsFromError(withRetryAfter, {
+      provider: 'qwen-oauth',
+      model: 'qwen3-coder',
+      failureReason: MODEL_FAILURE_REASON_QUOTA_EXCEEDED,
+      observedAt,
+    });
+    expect(deduped).toHaveLength(1);
+    expect(deduped[0]?.window).toBe('weekly');
+
+    // Non-throttle errors with an isolated x-ratelimit-reset header and no
+    // limit/remaining ratio must not be mislabeled as throttled.
+    const nonThrottle = extractQuotaWindowSignalsFromHeaders(
+      { 'x-ratelimit-reset': '60' },
+      { provider: 'openai', model: 'gpt-4.1', observedAt },
+    );
+    expect(nonThrottle).toHaveLength(0);
+  });
+
+  it('extracts Anthropic unified and OpenAI x-ratelimit headers without fabricating missing ratios', () => {
+    const observedAt = new Date('2026-07-15T10:00:00.000Z');
+    const reset5h = Math.floor(
+      new Date('2026-07-15T13:30:00.000Z').getTime() / 1000,
+    );
+
+    const anthropicSignals = extractQuotaWindowSignalsFromHeaders(
+      new Headers({
+        'anthropic-ratelimit-unified-5h-utilization': '0.82',
+        'anthropic-ratelimit-unified-5h-reset': String(reset5h),
+        'anthropic-ratelimit-unified-7d-utilization': '0.94',
+        'anthropic-ratelimit-unified-7d-status': 'allowed_warning',
+      }),
+      {
+        provider: 'anthropic',
+        model: 'claude-sonnet-4',
+        observedAt,
+      },
+    );
+    expect(anthropicSignals).toHaveLength(2);
+    expect(anthropicSignals[0]).toMatchObject({
+      window: '5h',
+      utilization: 0.82,
+      status: 'warning',
+      resetAt: '2026-07-15T13:30:00.000Z',
+    });
+    expect(anthropicSignals[1]).toMatchObject({
+      window: '7d',
+      utilization: 0.94,
+      status: 'critical',
+    });
+
+    const openaiSignals = extractQuotaWindowSignalsFromHeaders(
+      {
+        'x-ratelimit-limit-requests': '100',
+        'x-ratelimit-remaining-requests': '5',
+        'x-ratelimit-reset-requests': '1m30s',
+        'x-ratelimit-limit-tokens': '10000',
+        'x-ratelimit-remaining-tokens': '99999', // invalid (> limit) -> must not fabricate utilization
+      },
+      {
+        provider: 'openai',
+        model: 'gpt-4.1',
+        observedAt,
+      },
+    );
+    expect(openaiSignals).toHaveLength(1);
+    expect(openaiSignals[0]).toMatchObject({
+      window: 'requests',
+      utilization: 0.95,
+      remaining: 5,
+      limit: 100,
+      unit: 'requests',
+      status: 'critical',
+      resetAt: '2026-07-15T10:01:30.000Z',
+    });
+  });
+
+  it('extracts Retry-After cooldown without fabricating utilization', () => {
+    const observedAt = new Date('2026-07-15T10:00:00.000Z');
+    const err = Object.assign(new Error('Too Many Requests'), {
+      status: 429,
+      headers: { 'retry-after': '180' },
+    });
+
+    const signals = extractQuotaWindowSignalsFromError(err, {
+      provider: 'openai',
+      model: 'gpt-4.1',
+      failureReason: MODEL_FAILURE_REASON_RATE_LIMITED,
+      observedAt,
+    });
+    expect(signals).toHaveLength(1);
+    expect(signals[0]).toMatchObject({
+      window: 'cooldown',
+      status: 'throttled',
+      resetAt: '2026-07-15T10:03:00.000Z',
+      source: 'retry_after',
+    });
+    expect(signals[0]?.utilization).toBeUndefined();
+  });
+
+  it('parses UTC reset timestamp from quota exhausted error message and rolls across year boundary', () => {
+    const observedAt = new Date('2026-12-28T10:00:00.000Z');
+    const err = Object.assign(
+      new Error(
+        '429 Your token-plan 1-week quota has been exhausted. The quota will reset at 01-03 09:25:00 UTC.',
+      ),
+      { status: 429 },
+    );
+    const signals = extractQuotaWindowSignalsFromError(err, {
+      provider: 'openai',
+      model: 'qwen3-coder',
+      failureReason: MODEL_FAILURE_REASON_QUOTA_EXCEEDED,
+      observedAt,
+    });
+    expect(signals).toHaveLength(1);
+    expect(signals[0]).toMatchObject({
+      window: 'weekly',
+      utilization: 1,
+      status: 'exhausted',
+      resetAt: '2027-01-03T09:25:00.000Z',
+      source: 'quota_error_message',
+    });
+  });
+
+  it('persists, merges newer observations, and hides expired reset windows', async () => {
+    const t0 = new Date('2026-07-15T10:00:00.000Z');
+    const t1 = new Date('2026-07-15T10:02:00.000Z');
+    const tAfterCooldown = new Date('2026-07-15T10:06:00.000Z');
+
+    await Storage.runWithResolvedRuntimeBaseDir(tempRoot, async () => {
+      await recordQuotaWindowSignals(
+        [
+          {
+            id: 'openai|gpt-4.1|cooldown',
+            provider: 'openai',
+            model: 'gpt-4.1',
+            window: 'cooldown',
+            status: 'throttled',
+            resetAt: '2026-07-15T10:05:00.000Z',
+            observedAt: t0.toISOString(),
+            source: 'retry_after',
+          },
+          {
+            id: 'qwen-oauth||weekly',
+            provider: 'qwen-oauth',
+            tier: 'pro',
+            window: 'weekly',
+            utilization: 1,
+            status: 'exhausted',
+            resetAt: '2026-07-20T00:00:00.000Z',
+            observedAt: t0.toISOString(),
+            source: 'subscription_quota',
+          },
+        ],
+        t0,
+      );
+
+      // Update cooldown with a newer observation before expiry.
+      await recordQuotaWindowSignals(
+        [
+          {
+            id: 'openai|gpt-4.1|cooldown',
+            provider: 'openai',
+            model: 'gpt-4.1',
+            window: 'cooldown',
+            status: 'throttled',
+            resetAt: '2026-07-15T10:05:30.000Z',
+            observedAt: t1.toISOString(),
+            source: 'retry_after',
+          },
+        ],
+        t1,
+      );
+
+      const activeAtT1 = await loadActiveQuotaWindows(t1);
+      expect(activeAtT1).toHaveLength(2);
+      // Exhausted sorts ahead of throttled.
+      expect(activeAtT1[0]?.status).toBe('exhausted');
+      expect(activeAtT1[1]?.resetAt).toBe('2026-07-15T10:05:30.000Z');
+
+      // After cooldown resetAt passes, only the still-active weekly window stays.
+      const activeLater = await loadActiveQuotaWindows(tAfterCooldown);
+      expect(activeLater).toHaveLength(1);
+      expect(activeLater[0]?.id).toBe('qwen-oauth||weekly');
+    });
+  });
+
+  it('merges across runtime roots keeping the newest observation per window id', async () => {
+    const rootA = await fs.mkdtemp(path.join(os.tmpdir(), 'qwen-qw-a-'));
+    const rootB = await fs.mkdtemp(path.join(os.tmpdir(), 'qwen-qw-b-'));
+    const now = new Date('2026-07-15T10:05:00.000Z');
+    try {
+      await Storage.runWithResolvedRuntimeBaseDir(rootA, () =>
+        recordQuotaWindowSignals(
+          [
+            {
+              id: 'anthropic|claude-sonnet|5h',
+              provider: 'anthropic',
+              model: 'claude-sonnet',
+              window: '5h',
+              utilization: 0.72,
+              status: 'warning',
+              resetAt: '2026-07-15T14:00:00.000Z',
+              observedAt: '2026-07-15T10:00:00.000Z',
+              source: 'ratelimit_headers',
+            },
+          ],
+          now,
+        ),
+      );
+      await Storage.runWithResolvedRuntimeBaseDir(rootB, () =>
+        recordQuotaWindowSignals(
+          [
+            {
+              id: 'anthropic|claude-sonnet|5h',
+              provider: 'anthropic',
+              model: 'claude-sonnet',
+              window: '5h',
+              utilization: 0.91,
+              status: 'critical',
+              resetAt: '2026-07-15T14:00:00.000Z',
+              observedAt: '2026-07-15T10:04:00.000Z',
+              source: 'ratelimit_headers',
+            },
+          ],
+          now,
+        ),
+      );
+
+      const merged = await loadActiveQuotaWindowsAcrossRoots(
+        [rootA, rootB],
+        now,
+      );
+      expect(merged).toHaveLength(1);
+      expect(merged[0]?.utilization).toBe(0.91);
+      expect(merged[0]?.status).toBe('critical');
+    } finally {
+      await fs.rm(rootA, { recursive: true, force: true });
+      await fs.rm(rootB, { recursive: true, force: true });
+    }
+  });
+
+  it('persists signals via recordQuotaWindowSignalsFromErrorBestEffort only when usage statistics are enabled', async () => {
+    const err = Object.assign(new Error('Too Many Requests'), {
+      status: 429,
+      headers: { 'retry-after': '120' },
+    });
+
+    await Storage.runWithResolvedRuntimeBaseDir(tempRoot, async () => {
+      const disabledConfig = {
+        getUsageStatisticsEnabled: () => false,
+      } as unknown as Config;
+      recordQuotaWindowSignalsFromErrorBestEffort(disabledConfig, err, {
+        provider: 'openai',
+        model: 'gpt-4.1',
+        failureReason: MODEL_FAILURE_REASON_RATE_LIMITED,
+      });
+      expect(await loadActiveQuotaWindows()).toHaveLength(0);
+
+      const enabledConfig = {
+        getUsageStatisticsEnabled: () => true,
+      } as unknown as Config;
+      recordQuotaWindowSignalsFromErrorBestEffort(enabledConfig, err, {
+        provider: 'openai',
+        model: 'gpt-4.1',
+        failureReason: MODEL_FAILURE_REASON_RATE_LIMITED,
+      });
+      await vi.waitFor(async () => {
+        const active = await loadActiveQuotaWindows();
+        expect(active).toHaveLength(1);
+        expect(active[0]?.window).toBe('cooldown');
+      });
+    });
+  });
+});

@@ -20,7 +20,11 @@ import {
 import { HourlyUsage } from './HourlyUsage';
 import { TokenHeatmap } from './TokenHeatmap';
 import { SvgLineChart } from './SvgLineChart';
+import { UsageErrorsView } from './UsageErrorsView';
+import { UsageQuotaWindows } from './UsageQuotaWindows';
 import { usageDashboardMessages } from './usage-dashboard-messages';
+import { usageErrorsMessages } from './usage-errors-messages';
+import errorStyles from './UsageErrorsView.module.css';
 import styles from './UsageDashboardTab.module.css';
 
 // The heatmap window as one semantic constant: the sub-label uses the month
@@ -212,6 +216,8 @@ function MiniBars({
 export function UsageDashboardTab() {
   const { t, language } = useI18n();
   const labels = usageDashboardMessages[language];
+  const errorMessages = usageErrorsMessages[language];
+  const [view, setView] = useState<'overview' | 'errors'>('overview');
   const [range, setRange] = useState<DaemonUsageRange>('today');
   const [date, setDate] = useState<string>();
   const [expanded, setExpanded] = useState(false);
@@ -230,6 +236,7 @@ export function UsageDashboardTab() {
   const yesterday = today && shiftDay(today, -1);
   const current = date === 'yesterday' ? yesterday : (date ?? today);
   const earliest = today && shiftDay(today, -365);
+  const failedCount = dashboard?.errors?.totalFailed ?? 0;
 
   function selectDay(day: string) {
     setDate(day);
@@ -238,6 +245,35 @@ export function UsageDashboardTab() {
 
   const periodToggle = (
     <div className={styles.toolbar} ref={toolbar}>
+      <div
+        className={`${styles.segmented} ${styles.viewTabs}`}
+        role="tablist"
+        aria-label={errorMessages.viewSwitchLabel}
+      >
+        <button
+          type="button"
+          role="tab"
+          className={styles.segment}
+          aria-selected={view === 'overview'}
+          onClick={() => setView('overview')}
+        >
+          {errorMessages.overview}
+        </button>
+        <button
+          type="button"
+          role="tab"
+          className={styles.segment}
+          aria-selected={view === 'errors'}
+          onClick={() => setView('errors')}
+        >
+          {errorMessages.errors}
+          {failedCount > 0 && (
+            <span className={errorStyles.viewCount}>
+              {failedCount.toLocaleString()}
+            </span>
+          )}
+        </button>
+      </div>
       {today && current && yesterday && (
         <div className={styles.dayControls}>
           <button
@@ -415,6 +451,33 @@ export function UsageDashboardTab() {
     </>
   );
 
+  if (view === 'errors') {
+    const errorsRangeLabel = (
+      <>
+        {dashboard.date ?? t(HERO_LABEL_KEY[dashboard.range])}
+        {daily.length > 1 && (
+          <span dir="ltr">
+            {' '}
+            · {daily[0]!.date.slice(5)} – {daily.at(-1)!.date.slice(5)}
+          </span>
+        )}
+      </>
+    );
+    return (
+      <div className={styles.usage} aria-busy={loading}>
+        {periodToggle}
+        <UsageErrorsView
+          errors={dashboard.errors}
+          quotaWindows={dashboard.quotaWindows}
+          totalRequestsFallback={summary.requests}
+          rangeLabel={errorsRangeLabel}
+          onRefresh={() => void reload()}
+          loading={loading}
+        />
+      </div>
+    );
+  }
+
   return (
     <div className={styles.usage} aria-busy={loading}>
       {periodToggle}
@@ -448,6 +511,8 @@ export function UsageDashboardTab() {
           {t('daemon.refresh')}
         </button>
       </header>
+
+      <UsageQuotaWindows windows={dashboard.quotaWindows} />
 
       <div className={styles.stats}>
         <Stat label={t('daemon.usage.sessions')} value={summary.sessions} />

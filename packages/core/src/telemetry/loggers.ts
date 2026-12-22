@@ -161,6 +161,7 @@ import {
 } from './tool-duration.js';
 import { apiActivityTracker } from './api-activity-tracker.js';
 import { recordTokenUsageFromApiResponseBestEffort } from '../services/tokenUsageService.js';
+import { recordApiErrorFromEventBestEffort } from '../services/usage-error-ledger.js';
 import { isChatRecordingSuppressed } from '../utils/chat-recording-suppression-context.js';
 import { ToolErrorType } from '../tools/tool-error.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
@@ -662,6 +663,9 @@ export function logApiError(
   // Feed the daemon-status model-API-health charts: one model API error per
   // failed attempt, drained per live model round by the ACP MessageEmitter.
   apiActivityTracker.recordError();
+  if (config.getUsageStatisticsEnabled()) {
+    recordApiErrorFromEventBestEffort(config, event, sessionId);
+  }
   recordApiUiEventToChat(config, uiEvent, classifierOwner);
   QwenLogger.getInstance(config)?.logApiErrorEvent(event);
   if (!isTelemetrySdkInitialized()) return;
