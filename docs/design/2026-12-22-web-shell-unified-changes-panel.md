@@ -117,7 +117,7 @@ Fallback and chrome rules:
   against the registered primary workspace root, not a session worktree path.
   Therefore the inline `Preview` button on `Uncommitted` (non-deleted) and
   `Commit` rows is shown only when `onOpenFilePreview` is provided and
-  `!gitCwd || gitCwd === workspaceCwd`. In worktree sessions, `Uncommitted`
+  `gitCwd === workspaceCwd`. In worktree sessions, `Uncommitted`
   still expands accurate worktree diffs via `workspaceGitDiffFile` without
   risking opening a stale file from the primary checkout.
 
@@ -159,13 +159,13 @@ Fallback and chrome rules:
 
 - Unit tests:
   - `packages/web-shell/client/components/changes/unified-changes-scopes.test.ts`
-  - `packages/web-shell/client/components/changes/UnifiedChangesPanel.test.tsx`
-  - `packages/web-shell/client/components/changes/GitDiffHunks.test.tsx`
+  - `packages/web-shell/client/components/changes/UnifiedChangesPanel.test.tsx` (includes inline `GitDiffHunks` coverage)
   - `packages/web-shell/client/components/artifacts/useChangeOverview.test.tsx`
   - `packages/web-shell/client/components/artifacts/ArtifactPanel.changes.test.tsx`
   - `packages/web-shell/client/components/artifacts/ArtifactPanel.test.tsx` & `ArtifactPanel.shell-fidelity.test.tsx`
   - `packages/web-shell/client/components/dialogs/GitDiffDialog.test.tsx`
-  - `packages/web-shell/client/App.test.tsx` & `packages/web-shell/client/App.changes.test.tsx`
+  - `packages/web-shell/client/components/rtl-code-direction.css.test.ts`
+  - `packages/web-shell/client/App.test.tsx` & `packages/web-shell/client/AppTasksAndWorkflows.test.tsx`
   - `packages/web-shell/client/i18n.test.ts` & `packages/web-shell/client/styles/secondary-typography.test.ts`
 - Build, typecheck, lint, ratchet (`scripts/ts-file-size-ratchet.mjs`), and
   folder shape (`scripts/check-folder-shape.mjs`).

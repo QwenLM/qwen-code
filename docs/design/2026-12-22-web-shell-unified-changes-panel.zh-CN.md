@@ -96,7 +96,7 @@ Web Shell 会话右侧面板在 `+` 菜单和空态卡片中并排暴露了两�
 - **worktree 文件预览安全边界**：`readWorkspaceFile` 相对路径绑定在已注册的主
   工作区根目录，而非会话 worktree 目录。因此 `Uncommitted`（非删除文件）与
   `Commit` 的行内 `Preview` 按钮仅在提供 `onOpenFilePreview` 且
-  `!gitCwd || gitCwd === workspaceCwd` 时显示；worktree 会话下 `Uncommitted`
+  `gitCwd === workspaceCwd` 时显示；worktree 会话下 `Uncommitted`
   仍通过 `workspaceGitDiffFile` 准确展开 worktree 逐行 diff，避免误开主仓库旧文件。
 
 ### 工作区信任边界与持久化迁移
@@ -131,13 +131,13 @@ Web Shell 会话右侧面板在 `+` 菜单和空态卡片中并排暴露了两�
 
 - 单元测试：
   - `packages/web-shell/client/components/changes/unified-changes-scopes.test.ts`
-  - `packages/web-shell/client/components/changes/UnifiedChangesPanel.test.tsx`
-  - `packages/web-shell/client/components/changes/GitDiffHunks.test.tsx`
+  - `packages/web-shell/client/components/changes/UnifiedChangesPanel.test.tsx`（含行内 `GitDiffHunks` 覆盖）
   - `packages/web-shell/client/components/artifacts/useChangeOverview.test.tsx`
   - `packages/web-shell/client/components/artifacts/ArtifactPanel.changes.test.tsx`
   - `packages/web-shell/client/components/artifacts/ArtifactPanel.test.tsx` 与 `ArtifactPanel.shell-fidelity.test.tsx`
   - `packages/web-shell/client/components/dialogs/GitDiffDialog.test.tsx`
-  - `packages/web-shell/client/App.test.tsx` 与 `packages/web-shell/client/App.changes.test.tsx`
+  - `packages/web-shell/client/components/rtl-code-direction.css.test.ts`
+  - `packages/web-shell/client/App.test.tsx` 与 `packages/web-shell/client/AppTasksAndWorkflows.test.tsx`
   - `packages/web-shell/client/i18n.test.ts` 与 `packages/web-shell/client/styles/secondary-typography.test.ts`
 - 构建、typecheck、lint、文件行数棘轮（`scripts/ts-file-size-ratchet.mjs`）与目录
   形状检查（`scripts/check-folder-shape.mjs`）。

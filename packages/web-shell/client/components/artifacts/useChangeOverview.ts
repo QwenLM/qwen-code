@@ -338,6 +338,7 @@ export function useChangeOverview(
               loading: false,
               units: [],
               commitsTruncated: false,
+              gitCwd: undefined,
             });
             return;
           }
@@ -374,6 +375,7 @@ export function useChangeOverview(
                 loading: false,
                 units: [],
                 commitsTruncated: false,
+                gitCwd: undefined,
               });
               return;
             }
