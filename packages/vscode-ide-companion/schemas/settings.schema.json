@@ -24,6 +24,13 @@
             "type": "string"
           }
         },
+        "allowedOrigins": {
+          "description": "Additional exact HTTP(S) browser page origins allowed to connect to an authenticated externally-configured qwen serve daemon across origins. Honored from user, system, and system-defaults settings only — a workspace settings file must not grant cross-origin browser access to the daemon.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
         "tokenQr": {
           "description": "Print the token-bearing QR even when stdout is captured and the bearer is an operator-supplied (stable) token. Honored from user, system, and system-defaults settings only — a workspace settings file must not be able to push the operator's credential into logs; qwen serve --no-token-qr suppresses the QR for that run. Same effect as qwen serve --token-qr.",
           "type": "boolean",
@@ -265,6 +272,38 @@
               }
             }
           }
+        },
+        "inboxAutopilot": {
+          "description": "Opt-in daemon-wide background Layer 0 auto-archive settings for Event Inbox merged pull requests. Honored from operator scopes only.",
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "description": "Automatically archive settled Layer 0 merged-PR sessions (idle, unwatched, no active worktree, no open PR) in the background without calling an LLM. Defaults to false.",
+              "type": "boolean",
+              "default": false
+            },
+            "intervalMs": {
+              "description": "Milliseconds between background Event Inbox Autopilot ticks (15000-3600000, default 60000).",
+              "type": "integer",
+              "default": 60000,
+              "minimum": 15000,
+              "maximum": 3600000
+            },
+            "settleMs": {
+              "description": "Minimum milliseconds after an event occurs before Autopilot may auto-archive the merged session (0-86400000, default 120000).",
+              "type": "integer",
+              "default": 120000,
+              "minimum": 0,
+              "maximum": 86400000
+            },
+            "maxActionsPerTick": {
+              "description": "Maximum Layer 0 archive actions Autopilot may execute in a single background tick (1-50, default 10).",
+              "type": "integer",
+              "default": 10,
+              "minimum": 1,
+              "maximum": 50
+            }
+          }
         }
       }
     },
@@ -275,6 +314,32 @@
         "javaHome": {
           "description": "Path to a local Java 21 installation directory (JAVA_HOME) used by `qwen serve --managed` when the JAVA_HOME environment variable is unset. Only honored from User, System, and SystemDefaults settings scopes; values set in Workspace settings are ignored so a repository cannot redirect Java execution.",
           "type": "string"
+        },
+        "database": {
+          "description": "Optional MySQL database connection for `qwen serve --managed`. When omitted, Managed local uses its embedded private H2 file database. Prefer `passwordEnv` or `passwordFile` over plaintext `password`. Only honored from User, System, and SystemDefaults settings scopes; values set in Workspace settings are ignored so a repository cannot redirect Managed local persistence.",
+          "type": "object",
+          "properties": {
+            "url": {
+              "description": "MySQL JDBC URL (for example `jdbc:mysql://127.0.0.1:3306/qwen_managed_agent`) for `qwen serve --managed`. Credentials must not be embedded in the URL.",
+              "type": "string"
+            },
+            "username": {
+              "description": "MySQL username for `qwen serve --managed` when `managed.database.url` is configured.",
+              "type": "string"
+            },
+            "password": {
+              "description": "MySQL password for `qwen serve --managed`. Prefer `managed.database.passwordEnv`, `managed.database.passwordFile`, or `QWEN_MANAGED_LOCAL_DB_PASSWORD` to avoid storing plaintext secrets in settings.json.",
+              "type": "string"
+            },
+            "passwordEnv": {
+              "description": "Name of an environment variable holding the MySQL password for `qwen serve --managed`. Mutually exclusive with `managed.database.password` and `managed.database.passwordFile`.",
+              "type": "string"
+            },
+            "passwordFile": {
+              "description": "Path to a private owner-only file containing the MySQL password for `qwen serve --managed` (supports `~/` prefix). Mutually exclusive with `managed.database.password` and `managed.database.passwordEnv`.",
+              "type": "string"
+            }
+          }
         }
       }
     },
@@ -412,7 +477,7 @@
           "default": false
         },
         "language": {
-          "description": "The language for the user interface. Use \"auto\" to detect from system settings. You can also use custom language codes (e.g., \"es\", \"fr\") by placing JS language files in ~/.qwen/locales/ (e.g., ~/.qwen/locales/es.js). Options: auto, en, zh-TW, zh, ru, de, ja, pt, fr, ca, ar",
+          "description": "The language for the user interface. Use \"auto\" to detect from system settings. You can also use custom language codes (e.g., \"it\", \"nl\") by placing JS language files in ~/.qwen/locales/ (e.g., ~/.qwen/locales/it.js). Options: auto, en, zh-TW, zh, ru, de, ja, ko, pt, fr, es, ca, ar",
           "enum": [
             "auto",
             "en",
@@ -421,8 +486,10 @@
             "ru",
             "de",
             "ja",
+            "ko",
             "pt",
             "fr",
+            "es",
             "ca",
             "ar"
           ],
@@ -434,11 +501,13 @@
           "default": "auto"
         },
         "displayLanguage": {
-          "description": "Show the model's replies and opened thoughts translated into this language in the terminal and the Web Shell. The model answers as usual; the stored conversation, what the model reads and copied text keep the original. Each translated block costs one call to the fast model, or the session model when none is set. Works without installing anything or turning on experimental features. Options: off, zh-CN, en",
+          "description": "Show the model's replies and opened thoughts translated into this language in the terminal and the Web Shell. The model answers as usual; the stored conversation, what the model reads and copied text keep the original. Each translated block costs one call to the fast model, or the session model when none is set. Works without installing anything or turning on experimental features. Options: off, zh-CN, en, ru, ja",
           "enum": [
             "off",
             "zh-CN",
-            "en"
+            "en",
+            "ru",
+            "ja"
           ],
           "default": "off"
         },
@@ -646,6 +715,11 @@
         },
         "showModelHealth": {
           "description": "Show recent model health metrics in the Web Shell model picker.",
+          "type": "boolean",
+          "default": false
+        },
+        "showModelChannels": {
+          "description": "Show channel fingerprints, local aliases, and recent observations in the Web Shell model picker.",
           "type": "boolean",
           "default": false
         },
@@ -5567,6 +5641,11 @@
         },
         "streamingToolDispatch": {
           "description": "Start eligible local read-only tools (read_file, grep_search, glob, list_directory) on the event-bus kernel as soon as OpenAI Responses marks each call complete (response.output_item.done), instead of waiting for the full model stream to end. Stays off when tool lifecycle hooks, Mod tool hooks, managed remote execution, or finite headless tool budgets are active. Can be overridden via QWEN_CODE_ENABLE_STREAMING_TOOL_DISPATCH=1 or =0. A project `.env` or `settings.env` cannot set it.",
+          "type": "boolean",
+          "default": false
+        },
+        "mcpEvents": {
+          "description": "Let the model subscribe to events from MCP servers (SEP-3415) in the interactive terminal UI. Each subscription needs your approval, and arriving events start a turn. Needs a server connected with the 2026-07-28 protocol (\"versionNegotiation\": \"auto\").",
           "type": "boolean",
           "default": false
         },

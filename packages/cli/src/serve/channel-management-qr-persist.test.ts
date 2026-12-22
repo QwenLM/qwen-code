@@ -9,9 +9,12 @@ import type { ChannelQrLoginHandlers } from '@qwen-code/channel-base';
 
 const { mockGetPlugin } = vi.hoisted(() => ({ mockGetPlugin: vi.fn() }));
 
-vi.mock('../commands/channel/channel-registry.js', () => ({
-  getPlugin: mockGetPlugin,
-}));
+vi.mock(
+  '@qwen-code/serve/support/commands/channel/channel-registry.js',
+  () => ({
+    getPlugin: mockGetPlugin,
+  }),
+);
 
 import { createChannelManagementService } from './channel-management-service.js';
 

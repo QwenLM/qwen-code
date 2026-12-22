@@ -324,6 +324,7 @@ export const DEFAULT_DAEMON_CAPABILITIES_FEATURES = [
   'session_scope_override',
   'session_source_metadata',
   'session_btw_stream',
+  'session_shell_command',
   'workspace_settings',
   'workspace_voice',
 ] as const;
@@ -2885,6 +2886,9 @@ async function handleDaemonRoute(
           ? statusEntry.displayName
           : scenario.displayName,
       ...(statusEntry?.prs ? { prs: statusEntry.prs } : {}),
+      ...(statusEntry?.parentSessionId
+        ? { parentSessionId: statusEntry.parentSessionId }
+        : {}),
     });
     return;
   }

@@ -283,7 +283,7 @@ public class WorkspaceStorageGuard {
         }
         String key = LocalStorageOwners.physicalKey(identity);
         Registration prepared = transaction.execute(status -> {
-            WorkspaceStorageKindGuard.lockDomain(jdbc, tenantId);
+            LocalStorageOwners.lockGuards(jdbc, tenantId, identity);
             requireNonOverlapping(identity);
             if (expectedIdentity != null) {
                 Registration existing = row(key, true);
@@ -736,7 +736,7 @@ public class WorkspaceStorageGuard {
     void promoteMigration(RecoveryRegistration source, Identity target, String registration, String operation) {
         requireOwnedRoot(source.tenantId(), source.storageId());
         transaction.executeWithoutResult(status -> {
-            WorkspaceStorageKindGuard.lockDomain(jdbc, source.tenantId());
+            LocalStorageOwners.lockGuards(jdbc, source.tenantId(), target);
             requireNonOverlapping(target);
             recoveryRegistration(source.tenantId(), source.storageId(), source.mountRevision(), source.fenceOperationId());
             if (!source.hostId().equals(target.hostId()) || !target.equals(identity(Path.of(target.root())))

@@ -7,7 +7,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider, getTranslator, WEB_SHELL_LANGUAGES } from '../i18n';
-import { OAuthSessionCard } from './OAuthSessionCard';
+import { OAuthSessionCard, type OAuthSessionItem } from './OAuthSessionCard';
 import {
   OAUTH_SESSION_MESSAGES_AR,
   OAUTH_SESSION_MESSAGES_EN,
@@ -522,7 +522,7 @@ describe('OAuthSessionCard', () => {
   });
 
   it('renders an active DingTalk OAuth session', async () => {
-    const dtSession = {
+    const dtSession: OAuthSessionItem = {
       id: 'dt-session-1',
       providerId: 'dingtalk',
       providerType: 'dingtalk',

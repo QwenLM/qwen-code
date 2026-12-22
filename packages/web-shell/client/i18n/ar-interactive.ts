@@ -3,6 +3,7 @@ import { arPlural } from '../utils/plural.js';
 import type { ArMessageValue } from './ar-transcript.js';
 import { WEB_SHELL_LANGUAGES } from '../i18n-language.js';
 import { OAUTH_SESSION_MESSAGES_AR } from '../components/oauth-session-messages.js';
+import { REMOTE_ACCESS_APPROVAL_MESSAGES_AR } from '../components/remote-access-approval-messages.js';
 
 /**
  * Arabic translations for interactive Web Shell surfaces (composers, panels,
@@ -13,6 +14,7 @@ import { OAUTH_SESSION_MESSAGES_AR } from '../components/oauth-session-messages.
  */
 export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   ...OAUTH_SESSION_MESSAGES_AR,
+  ...REMOTE_ACCESS_APPROVAL_MESSAGES_AR,
   'runningCommands.history.succeeded': (v) => `نجح: ${v?.count}`,
   'runningCommands.history.failed': (v) => `فشل: ${v?.count}`,
   'runningCommands.history.cancelled': (v) => `أُلغي: ${v?.count}`,
@@ -205,6 +207,8 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
     ),
   'daemon.connection.paused':
     'تعذر الوصول إلى الخدمة. تم إيقاف التحديث التلقائي مؤقتًا أثناء إعادة الاتصال.',
+  'daemon.connection.offline':
+    'أنت غير متصل بالإنترنت حاليًا. ستُستأنف إعادة الاتصال تلقائيًا عند عودة الشبكة.',
   'daemon.connection.authRequired':
     'فشلت مصادقة الخدمة. تحقق من بيانات اعتمادك؛ التحديث التلقائي متوقف مؤقتًا.',
   'daemon.connection.unavailable': 'تعذر الوصول إلى الخدمة.',
@@ -251,6 +255,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'managed.more': 'تحميل المزيد',
   'managed.titleSearch': 'البحث في عناوين الجلسات',
   'managed.titleSearchPlaceholder': 'تصفية حسب العنوان…',
+  'managed.searchTruncated': 'يتم عرض أبرز النتائج. عدّل البحث لعرض المزيد.',
   'managed.prompt': 'أرسل رسالة إلى الوكيل المُدار',
   'managed.queue.title': 'الرسائل في قائمة الانتظار',
   'managed.queue.paused': 'متوقف مؤقتًا',
@@ -2763,6 +2768,10 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
     'يحتوي طلب السحب هذا على تعارضات دمج يجب حلها قبل الدمج.',
   'sidebar.sessionPrMergeBlockedHint':
     'لم تكتمل قواعد الدمج أو الفحوصات بعد. قد يرفض GitHub الدمج المباشر؛ يمكنك تفعيل الدمج التلقائي بدلاً من ذلك.',
+  'sidebar.sessionPrMergeUnstableHint':
+    'تم استيفاء قواعد الدمج المطلوبة، لكن بعض الفحوصات غير المطلوبة لا تزال قيد التشغيل أو فشلت. لا يتوفر الدمج التلقائي في هذه الحالة — يمكنك الدمج الآن أو الانتظار حتى تكتمل هذه الفحوصات.',
+  'sidebar.sessionPrMergeUnstableQueueHint':
+    'تم استيفاء قواعد الدمج المطلوبة، لكن بعض الفحوصات غير المطلوبة لا تزال قيد التشغيل أو فشلت. فعّل الدمج التلقائي لإضافة طلب السحب هذا إلى قائمة انتظار الدمج للفرع الأساسي.',
   'sidebar.sessionPrMergeHeadLabel': (v) => `الالتزام ${v?.['sha'] ?? ''}`,
   'sidebar.sessionPrMergeCommitTitleLabel': 'عنوان الالتزام (اختياري)',
   'sidebar.sessionPrMergeCommitTitlePlaceholder':
@@ -2770,6 +2779,8 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'sidebar.sessionPrMergeCommitMessageLabel': 'وصف الالتزام (اختياري)',
   'sidebar.sessionPrMergeCommitMessagePlaceholder':
     'رسالة التزام إضافية اختيارية…',
+  'sidebar.sessionPrMergeCommitMessageTruncatedHint':
+    'تم اقتطاع المعاينة عند 4,000 حرف؛ اتركها دون تعديل لاستخدام الرسالة الافتراضية الكاملة من GitHub.',
   'sidebar.sessionPrMergeNow': 'دمج الآن',
   'sidebar.sessionPrMerging': 'جارٍ الدمج…',
   'sidebar.sessionPrMergeSucceeded': 'تم دمج طلب السحب.',
@@ -3774,6 +3785,10 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'model.pin': 'إضافة إلى المفضلة',
   'model.unpin': 'إزالة من المفضلة',
   'model.section': 'النموذج',
+  'model.alias': 'اسم محلي',
+  'model.samples': 'عينات غير كافية',
+  'model.success': 'نسبة النجاح',
+  'model.ttft': (v) => `متوسط زمن أول رمز ${v?.['ms']} مللي ثانية`,
   'model.search': 'البحث عن النماذج',
   'reasoning.options': 'الخيارات',
   'reasoning.thinking': 'التفكير',

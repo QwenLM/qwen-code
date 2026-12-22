@@ -49,16 +49,13 @@ import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js'
 import { MEMORY_PROJECT_SCOPES } from '@qwen-code/qwen-code-core/memory/scopes.js';
 import { MCP_BUDGET_WARN_FRACTION } from '@qwen-code/qwen-code-core/tools/mcp-client-manager.js';
 import {
-  openBrowserSecurely,
-  shouldLaunchBrowser,
-} from '@qwen-code/qwen-code-core/utils/secure-browser-launcher.js';
-import {
   InvalidExecutionSandboxConfigError,
   readOperatorSandboxSettings,
   validateExecutionSandboxSelection,
 } from '@qwen-code/settings/config/execution-sandbox-settings.js';
 import { loadSettings } from '../config/settings.js';
 import { HEADLESS_YOLO_NO_SANDBOX_WARNING } from '../utils/headlessSafetyWarnings.js';
+import { maybeOpenWebShellBrowser } from '../serve/web-shell-browser.js';
 
 /**
  * Pause the current async function indefinitely. Used after the daemon
@@ -201,81 +198,6 @@ async function startLocalControl(
   );
 }
 
-/**
- * Open the Web Shell in a browser once the daemon is listening. Extracted from
- * the `serve` handler so it is unit-testable. Best-effort:
- *  - gated on `--open` and the UI actually being mounted
- *    (`webShellMounted`); bare `--open` remains a no-op when
- *    `shouldLaunchBrowser()` is false, while `--open-with-auth` prints a
- *    manual URL instead;
- *  - wildcard bind hosts (`0.0.0.0` / `[::]`) are rewritten to loopback so the
- *    URL is client-addressable;
- *  - the token rides in the URL fragment (`#token=`), which is never sent to
- *    the server, and the daemon's already-resolved (trimmed) token is used so
- *    it matches what the server authenticates against;
- *  - any launch failure is logged, never thrown, so it can't take down the
- *    already-listening daemon.
- *
- * Exported for tests.
- */
-export async function maybeOpenWebShellBrowser(
-  handle: {
-    url: string;
-    webShellMounted: boolean;
-    resolvedToken?: string;
-    runtimeReady?: Promise<void>;
-  },
-  open: boolean,
-  manualFallbackWhenIneligible = false,
-): Promise<void> {
-  if (!open || !handle.webShellMounted) return;
-  const shouldLaunch = shouldLaunchBrowser();
-  if (!shouldLaunch && !manualFallbackWhenIneligible) return;
-  try {
-    await handle.runtimeReady;
-  } catch (runtimeErr) {
-    writeStderrLine(
-      `qwen serve: Web Shell runtime not ready; skipping --open: ${
-        runtimeErr instanceof Error ? runtimeErr.message : String(runtimeErr)
-      }`,
-    );
-    return;
-  }
-  let target: URL | undefined;
-  try {
-    target = new URL(handle.url);
-    // Node's URL returns the IPv6 wildcard as `[::]` (bracketed), never `::`.
-    if (target.hostname === '0.0.0.0' || target.hostname === '[::]') {
-      target.hostname = '127.0.0.1';
-    }
-    if (handle.resolvedToken) {
-      target.hash = `token=${encodeURIComponent(handle.resolvedToken)}`;
-    }
-    if (!shouldLaunch) {
-      writeStderrLine(
-        'Browser launch is not available in this environment. ' +
-          `Please open this URL manually: ${target.toString()}`,
-      );
-      return;
-    }
-    if (handle.resolvedToken) {
-      writeStderrLine(
-        'qwen serve: --open passes the token in the browser launch command ' +
-          '(visible via `ps` / /proc); on a multi-user host open the URL manually instead.',
-      );
-    }
-    await openBrowserSecurely(target.toString());
-  } catch (browserErr) {
-    const manualUrl =
-      manualFallbackWhenIneligible && target
-        ? `. Please open this URL manually: ${target.toString()}`
-        : '';
-    writeStderrLine(
-      `qwen serve: failed to open browser: ${browserErr instanceof Error ? browserErr.message : String(browserErr)}${manualUrl}`,
-    );
-  }
-}
-
 function primaryWorkspaceArg(
   workspace: string | string[] | undefined,
 ): string | undefined {
@@ -332,6 +254,36 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
         requiresArg: true,
         description:
           'Deployment default approval mode for --managed Hosted Sessions: "default" (default) or "auto-edit". Hosted Workspace Shell disallows "yolo" as the deployment default; select Full Access per session in WebShell.',
+      })
+      .option('reset-local-storage', {
+        type: 'boolean',
+        default: false,
+        description:
+          'Archive embedded local H2 database and workspaces into <dataDir>/backups/archived-reset-<timestamp>-<shortId>/ while keeping state.json, then initialize fresh local storage (requires --managed; incompatible with external MySQL).',
+      })
+      .option('managed-db-url', {
+        type: 'string',
+        requiresArg: true,
+        description:
+          'Optional MySQL JDBC URL for --managed (for example jdbc:mysql://127.0.0.1:3306/qwen_managed_agent). Falls back to QWEN_MANAGED_LOCAL_DB_URL and managed.database.url; when omitted, Managed local uses its embedded H2 database.',
+      })
+      .option('managed-db-username', {
+        type: 'string',
+        requiresArg: true,
+        description:
+          'MySQL username for --managed when a MySQL URL is configured. Falls back to QWEN_MANAGED_LOCAL_DB_USERNAME and managed.database.username.',
+      })
+      .option('managed-db-password', {
+        type: 'string',
+        requiresArg: true,
+        description:
+          'MySQL password for --managed. Prefer QWEN_MANAGED_LOCAL_DB_PASSWORD or --managed-db-password-file, since this option puts the password in the process list.',
+      })
+      .option('managed-db-password-file', {
+        type: 'string',
+        requiresArg: true,
+        description:
+          'Path to an owner-only file containing the MySQL password for --managed. Falls back to QWEN_MANAGED_LOCAL_DB_PASSWORD_FILE and managed.database.passwordFile.',
       })
       .option('managed-web-config', {
         type: 'string',
@@ -948,6 +900,7 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
         if (
           argv.managed ||
           argv['managed-only'] ||
+          argv['reset-local-storage'] ||
           argv.profile !== 'default' ||
           !argv.web ||
           argv.workspace !== undefined ||
@@ -985,6 +938,13 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
           argv,
           process.env,
         );
+        if (argv['managed-db-password'] !== undefined) {
+          writeStderrLine(
+            'qwen serve: --managed-db-password is visible in the process ' +
+              'command line; prefer the QWEN_MANAGED_LOCAL_DB_PASSWORD env var ' +
+              'or --managed-db-password-file.',
+          );
+        }
         if (argv.token) {
           writeStderrLine(
             'qwen serve: --token is visible in the process command line; ' +
@@ -1025,6 +985,21 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
         'qwen serve: --managed-approval-mode requires --managed.',
       );
       process.exit(1);
+    }
+    if (argv['reset-local-storage']) {
+      writeStderrLine('qwen serve: --reset-local-storage requires --managed.');
+      process.exit(1);
+    }
+    for (const dbFlag of [
+      'managed-db-url',
+      'managed-db-username',
+      'managed-db-password',
+      'managed-db-password-file',
+    ] as const) {
+      if (argv[dbFlag] !== undefined) {
+        writeStderrLine(`qwen serve: --${dbFlag} requires --managed.`);
+        process.exit(1);
+      }
     }
     if (
       argv.profile === 'hosted-harness' &&

@@ -236,6 +236,7 @@ import {
   type PersistedTranscriptNavigationTurnHint as TranscriptNavigationTurnHint,
   type PersistedUuidIndexEntry as UuidIndexEntry,
 } from './session-transcript-index-cache.js';
+import type { PersistedTranscriptReadDeps } from './session-transcript-context.js';
 import {
   buildCompactTurnHookProjectionFromIndex,
   buildHookTurnAggregate,
@@ -6944,6 +6945,33 @@ export class SessionTranscriptReader {
       isPageTooLargeError: (e) =>
         e instanceof SessionTranscriptPageTooLargeError,
     };
+  }
+
+  readPersistedWith<T>(
+    sessionId: string,
+    archiveState: 'active' | 'archived',
+    validateFirstRecord: (record: ChatRecord) => boolean | Promise<boolean>,
+    reader: (deps: PersistedTranscriptReadDeps) => Promise<T>,
+  ): Promise<T> {
+    return reader({
+      filePath: this.getSessionFilePath(sessionId, archiveState),
+      readIndex: (snapshot) =>
+        getCachedIndex(snapshot, { allowAutoCompact: false }),
+      isMissing: (error) =>
+        isFileMissingError(error) ||
+        error instanceof EmptySessionTranscriptError,
+      validateFirstRecord,
+      readRecords: forEachAggregatedRecord,
+      readLogicalIndex: async (index) =>
+        indexHasManagedHeader(index)
+          ? managedPageIndex(
+              index,
+              await this.readManagedRecords(sessionId, index, {}),
+            )
+          : index,
+      assertUnchanged: (index) =>
+        assertIndexSnapshotUnchanged(index, sessionId),
+    });
   }
 
   readSessionSources(
