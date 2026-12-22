@@ -1072,6 +1072,17 @@ const allowedProcessEnvAccesses = normalizeAllowances([
       },
     },
   ],
+  [
+    'packages/serve/src/support/utils/version-probes.ts',
+    {
+      reason:
+        'Windows npm version probing resolves npm-cli.js from npm_execpath and case-insensitive PATH entries in the running process environment (npm_execpath is excluded from project env overlays); the probe reports the host toolchain of the process rather than a workspace.',
+      accesses: {
+        'key:npm_execpath': 1,
+        whole: 1,
+      },
+    },
+  ],
 ]);
 
 function listTypeScriptFiles(dir: string): string[] {
