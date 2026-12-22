@@ -40,7 +40,7 @@ function safeBody(req: Request): Record<string, unknown> {
 interface FakeBridgeHarness {
   bridge: ScheduledTasksSessionBridge;
   prompts: Array<{ sessionId: string; text: string }>;
-  resumed: string[];
+  resumed: Array<{ sessionId: string; workspaceCwd: string }>;
   activeSessions: Set<string>;
   busySessions: Set<string>;
   pendingInteractionSessions: Set<string>;
@@ -50,7 +50,7 @@ interface FakeBridgeHarness {
 function createFakeBridge(workspaceCwd: string): FakeBridgeHarness {
   let seq = 0;
   const prompts: Array<{ sessionId: string; text: string }> = [];
-  const resumed: string[] = [];
+  const resumed: Array<{ sessionId: string; workspaceCwd: string }> = [];
   const activeSessions = new Set<string>();
   const busySessions = new Set<string>();
   const pendingInteractionSessions = new Set<string>();
@@ -64,7 +64,20 @@ function createFakeBridge(workspaceCwd: string): FakeBridgeHarness {
       return { sessionId, modelApplied: true };
     },
     async resumeSession(req) {
-      resumed.push(req.sessionId);
+      // Mirror the real bridge contract: restoreSession resolves the workspace
+      // key from req.workspaceCwd and rejects a missing value.
+      if (
+        typeof req.workspaceCwd !== 'string' ||
+        req.workspaceCwd.length === 0
+      ) {
+        throw new Error(
+          `workspaceCwd must be an absolute path; got "${String(req.workspaceCwd)}"`,
+        );
+      }
+      resumed.push({
+        sessionId: req.sessionId,
+        workspaceCwd: req.workspaceCwd,
+      });
       activeSessions.add(req.sessionId);
     },
     async sendPrompt(sessionId, req, _signal, context) {
@@ -405,12 +418,18 @@ describe('scheduled-tasks webhook management and trigger routes', () => {
     expect(triggeredRes.status).toBe(202);
     expect(triggeredRes.body.triggered).toBe(true);
     expect(triggeredRes.body.runSessionId).toBe(boundSessionId);
-    expect(primaryBridgeHarness.resumed).toContain(boundSessionId);
+    expect(primaryBridgeHarness.resumed).toContainEqual({
+      sessionId: boundSessionId,
+      workspaceCwd: primaryWorkspace,
+    });
     expect(primaryBridgeHarness.prompts).toHaveLength(1);
     expect(primaryBridgeHarness.prompts[0]?.text).not.toContain(
       'top-secret-value',
     );
     expect(primaryBridgeHarness.prompts[0]?.text).toContain('[REDACTED]');
+    expect(primaryBridgeHarness.prompts[0]?.text).toContain(
+      'Do not create or modify a schedule',
+    );
 
     // Deliveries log shows newest first with sensitive fields/headers redacted.
     const deliveriesRes = await request(app)
@@ -570,6 +589,121 @@ describe('scheduled-tasks webhook management and trigger routes', () => {
     expect(busyRes.status).toBe(429);
     expect(busyRes.body.code).toBe('webhook_concurrency_limited');
     expect(busyRes.headers['retry-after']).toBe('5');
+  });
+
+  it('keeps gate instructions in webhook-triggered prompts, rejects one-shot webhooks, and counts malformed JSON against the per-task rate limit', async () => {
+    // Gated per_run task keeps the existing manual-run gate instructions.
+    const { app, primaryBridgeHarness } = buildApp();
+    const gatedTask = await request(app)
+      .post('/scheduled-tasks')
+      .set(AUTH)
+      .send({
+        name: 'Gated Webhook Task',
+        cron: '0 9 * * *',
+        prompt: 'Run gated checks.',
+        recurring: true,
+        sessionMode: 'per_run',
+        gate: 'test -f ready.txt',
+      });
+    expect(gatedTask.status).toBe(201);
+    const gatedWh = await request(app)
+      .put(`/scheduled-tasks/${gatedTask.body.id}/webhook`)
+      .set(AUTH)
+      .send({ enabled: true, authMode: 'bearer' });
+    const gatedTrigger = await request(app)
+      .post(`/scheduled-tasks/${gatedTask.body.id}/webhook/trigger`)
+      .set('Authorization', `Bearer ${gatedWh.body.webhook.secret}`)
+      .send({ event: 'release' });
+    expect(gatedTrigger.status).toBe(202);
+    expect(primaryBridgeHarness.prompts).toHaveLength(1);
+    expect(primaryBridgeHarness.prompts[0]?.text).toContain(
+      'Manual run of a gated scheduled task',
+    );
+    expect(primaryBridgeHarness.prompts[0]?.text).toContain(
+      'test -f ready.txt',
+    );
+    expect(primaryBridgeHarness.prompts[0]?.text).toContain(
+      'Run gated checks.',
+    );
+
+    // One-shot tasks cannot configure a webhook, and an existing webhook on a
+    // task later converted to one-shot refuses to trigger.
+    const oneShotTask = await request(app)
+      .post('/scheduled-tasks')
+      .set(AUTH)
+      .send({
+        name: 'One-shot Task',
+        cron: '0 9 * * *',
+        prompt: 'Run once.',
+        recurring: false,
+      });
+    expect(oneShotTask.status).toBe(201);
+    const oneShotPut = await request(app)
+      .put(`/scheduled-tasks/${oneShotTask.body.id}/webhook`)
+      .set(AUTH)
+      .send({ enabled: true, authMode: 'bearer' });
+    expect(oneShotPut.status).toBe(409);
+    expect(oneShotPut.body.code).toBe('webhook_requires_recurring');
+
+    const convertedTask = await request(app)
+      .post('/scheduled-tasks')
+      .set(AUTH)
+      .send({
+        name: 'Converted To One-shot',
+        cron: '0 9 * * *',
+        prompt: 'Run converted.',
+        recurring: true,
+      });
+    const convertedWh = await request(app)
+      .put(`/scheduled-tasks/${convertedTask.body.id}/webhook`)
+      .set(AUTH)
+      .send({ enabled: true, authMode: 'bearer' });
+    const convertedPatch = await request(app)
+      .patch(`/scheduled-tasks/${convertedTask.body.id}`)
+      .set(AUTH)
+      .send({ recurring: false });
+    expect(convertedPatch.status).toBe(200);
+    const convertedTrigger = await request(app)
+      .post(`/scheduled-tasks/${convertedTask.body.id}/webhook/trigger`)
+      .set('Authorization', `Bearer ${convertedWh.body.webhook.secret}`)
+      .send({ event: 'release' });
+    expect(convertedTrigger.status).toBe(409);
+    expect(convertedTrigger.body.code).toBe('webhook_requires_recurring');
+
+    // Malformed JSON with valid credentials consumes the per-task rate limit.
+    const rateGuard = new ScheduledTaskWebhookGuard({
+      rateLimitWindowMs: 60_000,
+      maxRequestsPerWindow: 1,
+      maxConcurrentPerTask: 1,
+    });
+    const limitedApp = buildApp({ guard: rateGuard }).app;
+    const rateTask = await request(limitedApp)
+      .post('/scheduled-tasks')
+      .set(AUTH)
+      .send({
+        name: 'Malformed JSON Rate Task',
+        cron: '0 9 * * *',
+        prompt: 'Rate check.',
+        recurring: true,
+      });
+    const rateWh = await request(limitedApp)
+      .put(`/scheduled-tasks/${rateTask.body.id}/webhook`)
+      .set(AUTH)
+      .send({ enabled: true, authMode: 'bearer' });
+    const rateSecret = rateWh.body.webhook.secret as string;
+    const malformed = await request(limitedApp)
+      .post(`/scheduled-tasks/${rateTask.body.id}/webhook/trigger`)
+      .set('Authorization', `Bearer ${rateSecret}`)
+      .set('Content-Type', 'application/json')
+      .send('{not-json');
+    expect(malformed.status).toBe(400);
+    expect(malformed.body.code).toBe('invalid_json');
+    const overLimit = await request(limitedApp)
+      .post(`/scheduled-tasks/${rateTask.body.id}/webhook/trigger`)
+      .set('Authorization', `Bearer ${rateSecret}`)
+      .send({ seq: 1 });
+    expect(overLimit.status).toBe(429);
+    expect(overLimit.body.code).toBe('webhook_rate_limited');
   });
 
   it('keeps workspace-scoped webhook routes strictly inside the resolved runtime and never falls back to primary', async () => {

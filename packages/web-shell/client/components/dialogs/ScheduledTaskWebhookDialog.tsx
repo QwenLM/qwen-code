@@ -353,7 +353,7 @@ export function ScheduledTaskWebhookDialog({
     [baseUrl, config, task],
   );
 
-  const effectiveAuthMode = config?.authMode ?? authMode;
+  const effectiveAuthMode = authMode;
   const curlExample = useMemo(
     () =>
       revealedSecret

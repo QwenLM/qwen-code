@@ -21,6 +21,7 @@ import {
   SystemOverloadedError,
 } from '@qwen-code/acp-bridge/bridgeErrors';
 import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
+import { buildGatedManualRunPrompt } from '@qwen-code/serve/support/runtime/scheduled-task-run.js';
 import type { DaemonScheduledTaskWebhookAuthMode } from '@qwen-code/sdk/daemon';
 import type { DaemonLogger } from '../daemon-logger.js';
 import type { RateLimiterInstance } from '../rate-limit.js';
@@ -175,6 +176,13 @@ export function registerScheduledTaskWebhookManagementRoutes(
           error:
             'This task uses the removed isolated run mode with a precondition and cannot configure a webhook. Recreate it first.',
           code: 'task_legacy_unsupported',
+        });
+        return;
+      }
+      if (!task.recurring) {
+        res.status(409).json({
+          error: 'External webhook triggers require a recurring task.',
+          code: 'webhook_requires_recurring',
         });
         return;
       }
@@ -539,20 +547,6 @@ function registerScheduledTaskWebhookTriggerSurface(
           return delivery;
         };
 
-        if (jsonParseError) {
-          const delivery = await recordDelivery({
-            matched: false,
-            status: 'failed',
-            reason: 'Malformed JSON request body',
-          });
-          res.status(400).json({
-            error: 'Malformed JSON request body',
-            code: 'invalid_json',
-            deliveryId: delivery.id,
-          });
-          return;
-        }
-
         const taskKey = `${target.workspaceCwd}\0${webhookOwnerStorageKey(id, ownerSessionId)}`;
         const rateCheck = guard.checkAndConsumeRateLimit(taskKey);
         if (!rateCheck.allowed) {
@@ -568,6 +562,20 @@ function registerScheduledTaskWebhookTriggerSurface(
             error: 'Webhook rate limit exceeded for this scheduled task',
             code: 'webhook_rate_limited',
             retryAfterSec: rateCheck.retryAfterSec ?? 60,
+            deliveryId: delivery.id,
+          });
+          return;
+        }
+
+        if (jsonParseError) {
+          const delivery = await recordDelivery({
+            matched: false,
+            status: 'failed',
+            reason: 'Malformed JSON request body',
+          });
+          res.status(400).json({
+            error: 'Malformed JSON request body',
+            code: 'invalid_json',
             deliveryId: delivery.id,
           });
           return;
@@ -607,6 +615,19 @@ function registerScheduledTaskWebhookTriggerSurface(
           res.status(404).json({
             error: 'Scheduled task not found',
             code: 'task_not_found',
+            deliveryId: delivery.id,
+          });
+          return;
+        }
+        if (!task.recurring) {
+          const delivery = await recordDelivery({
+            matched: false,
+            status: 'disabled',
+            reason: 'Webhook triggers require a recurring task',
+          });
+          res.status(409).json({
+            error: 'Webhook triggers require a recurring task',
+            code: 'webhook_requires_recurring',
             deliveryId: delivery.id,
           });
           return;
@@ -669,7 +690,9 @@ function registerScheduledTaskWebhookTriggerSurface(
           const promptText = buildScheduledTaskWebhookPrompt({
             taskId: task.id,
             name: task.name,
-            prompt: task.prompt,
+            prompt: task.gate
+              ? buildGatedManualRunPrompt(task.gate, task.prompt)
+              : task.prompt,
             deliveryId,
             eventType,
             payloadPreview,
@@ -762,7 +785,13 @@ function registerScheduledTaskWebhookTriggerSurface(
                 },
               );
             } catch (error) {
-              await persistOutcome({ dispatchFailed: true }).catch(() => {});
+              await persistOutcome({ dispatchFailed: true }).catch(
+                (persistError) => {
+                  writeStderrLine(
+                    `qwen serve: POST ${routePath} could not record the failed dispatch: ${persistError instanceof Error ? persistError.message : String(persistError)}`,
+                  );
+                },
+              );
               const reason =
                 error instanceof Error ? error.message : String(error);
               const delivery = await recordDelivery({
@@ -781,7 +810,13 @@ function registerScheduledTaskWebhookTriggerSurface(
               });
               return;
             }
-            await persistOutcome({ sessionId: childSessionId }).catch(() => {});
+            await persistOutcome({ sessionId: childSessionId }).catch(
+              (persistError) => {
+                writeStderrLine(
+                  `qwen serve: POST ${routePath} could not attribute fresh session ${childSessionId}: ${persistError instanceof Error ? persistError.message : String(persistError)}`,
+                );
+              },
+            );
             const delivery = createWebhookDeliveryRecord({
               id: deliveryId,
               receivedAt: now,
@@ -799,7 +834,11 @@ function registerScheduledTaskWebhookTriggerSurface(
                 ownerSessionId,
                 delivery,
               ),
-            ).catch(() => {});
+            ).catch((deliveryError) => {
+              writeStderrLine(
+                `qwen serve: POST ${routePath} could not persist triggered webhook delivery ${delivery.id}: ${deliveryError instanceof Error ? deliveryError.message : String(deliveryError)}`,
+              );
+            });
             daemonLog?.info('scheduled task webhook triggered (per_run)', {
               taskId: id,
               deliveryId: delivery.id,
@@ -829,7 +868,7 @@ function registerScheduledTaskWebhookTriggerSurface(
                 await runWithScheduledTaskTarget(target, () =>
                   bridge.resumeSession!({
                     sessionId: targetSessionId,
-                    cwd: target.workspaceCwd,
+                    workspaceCwd: target.workspaceCwd,
                   }),
                 );
                 summary = bridge.getSessionSummary(targetSessionId);
@@ -970,7 +1009,11 @@ function registerScheduledTaskWebhookTriggerSurface(
               },
               { assertCanCommit: target.assertGenerationOpen },
             ),
-          ).catch(() => {});
+          ).catch((persistError) => {
+            writeStderrLine(
+              `qwen serve: POST ${routePath} could not record persistent webhook run: ${persistError instanceof Error ? persistError.message : String(persistError)}`,
+            );
+          });
 
           const delivery = createWebhookDeliveryRecord({
             id: deliveryId,
@@ -989,7 +1032,11 @@ function registerScheduledTaskWebhookTriggerSurface(
               ownerSessionId,
               delivery,
             ),
-          ).catch(() => {});
+          ).catch((deliveryError) => {
+            writeStderrLine(
+              `qwen serve: POST ${routePath} could not persist triggered webhook delivery ${delivery.id}: ${deliveryError instanceof Error ? deliveryError.message : String(deliveryError)}`,
+            );
+          });
           daemonLog?.info('scheduled task webhook triggered (persistent)', {
             taskId: id,
             deliveryId: delivery.id,

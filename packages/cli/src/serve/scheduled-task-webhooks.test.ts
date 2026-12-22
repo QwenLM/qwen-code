@@ -289,7 +289,15 @@ describe('scheduled-task-webhooks core utilities', () => {
       {
         action: 'opened',
         access_token: 'ghp_12345',
-        nested: { apiKey: 'sk-secret', password: 'p@ss', ok: 'visible' },
+        nested: {
+          apiKey: 'sk-secret',
+          password: 'p@ss',
+          ok: 'visible',
+          'x-api-key': 'sk-live-api-key',
+          privateKey: 'pk-live-private',
+          accessKeyId: 'AKIAACCESSKEY',
+          sessionKey: 'sess-live-key',
+        },
         note: 'Authorization: Bearer leaked-inline-token',
       },
       '',
@@ -297,9 +305,21 @@ describe('scheduled-task-webhooks core utilities', () => {
     expect(preview).not.toContain('ghp_12345');
     expect(preview).not.toContain('sk-secret');
     expect(preview).not.toContain('p@ss');
+    expect(preview).not.toContain('sk-live-api-key');
+    expect(preview).not.toContain('pk-live-private');
+    expect(preview).not.toContain('AKIAACCESSKEY');
+    expect(preview).not.toContain('sess-live-key');
     expect(preview).not.toContain('leaked-inline-token');
     expect(preview).toContain('[REDACTED]');
     expect(preview).toContain('visible');
+
+    const rawPreview = redactAndTruncatePayloadPreview(
+      undefined,
+      'privateKey=raw-private password=raw-password',
+    );
+    expect(rawPreview).not.toContain('raw-private');
+    expect(rawPreview).not.toContain('raw-password');
+    expect(rawPreview).toContain('[REDACTED]');
 
     const longPreview = redactAndTruncatePayloadPreview(
       { text: 'x'.repeat(2000) },
@@ -320,6 +340,7 @@ describe('scheduled-task-webhooks core utilities', () => {
     });
     expect(prompt).toContain('<external_webhook_payload untrusted="true">');
     expect(prompt).toContain('<\\/external_webhook_payload>');
+    expect(prompt).toContain('Do not create or modify a schedule');
     expect(prompt).toContain('Inspect failed jobs.');
   });
 

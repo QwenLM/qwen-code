@@ -147,7 +147,10 @@ export interface ScheduledTasksSessionBridge {
     signal?: AbortSignal,
     context?: { onPromptAdmitted?: () => void },
   ): Promise<unknown>;
-  resumeSession?(req: { sessionId: string; cwd?: string }): Promise<unknown>;
+  resumeSession?(req: {
+    sessionId: string;
+    workspaceCwd: string;
+  }): Promise<unknown>;
   closeSession(
     sessionId: string,
     context?: BridgeClientRequestContext,
@@ -2363,7 +2366,11 @@ function registerScheduledTaskCrudRoutes(
           id,
           boundSessionId ?? null,
         ),
-      ).catch(() => {});
+      ).catch((error) => {
+        writeStderrLine(
+          `qwen serve: DELETE ${base}/${id} failed to clean up webhook records: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      });
       res.status(200).json({ deleted: true, id });
     }),
   );

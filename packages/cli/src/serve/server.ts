@@ -222,11 +222,7 @@ import {
   registerScheduledTasksRoutes,
   registerWorkspaceQualifiedScheduledTasksRoutes,
 } from './routes/scheduled-tasks.js';
-import {
-  registerScheduledTaskWebhookTriggerRoutes,
-  registerWorkspaceQualifiedScheduledTaskWebhookTriggerRoutes,
-} from './routes/scheduled-task-webhooks.js';
-import { ScheduledTaskWebhookGuard } from './scheduled-task-webhooks.js';
+import { mountScheduledTaskWebhookTriggerRoutes } from './server-scheduled-task-webhooks.js';
 import { registerChannelNotifyRoutes } from './routes/channel-notify.js';
 import {
   registerGoalsRoutes,
@@ -2807,36 +2803,21 @@ export function createServeApp(
     });
   }
 
-  // External scheduled-task webhook trigger endpoints sit before `bearerAuth`
-  // because callers authenticate with each task's own high-entropy Bearer or
-  // HMAC-SHA256 secret rather than the daemon operator token. Both primary and
-  // workspace-qualified surfaces share one per-task guard so a caller cannot
-  // bypass rate/concurrency caps by alternating between aliases.
-  if (!sandboxed && opts.profile !== 'hosted-harness') {
-    const scheduledTaskWebhookGuard = new ScheduledTaskWebhookGuard();
-    registerScheduledTaskWebhookTriggerRoutes(app, {
-      boundWorkspace: primaryBoundWorkspace,
-      bridge: deps.manageScheduledTaskSessions ? primaryBridge : undefined,
-      getRuntime: () =>
-        workspaceRegistry.primaryEntry.state === 'active'
-          ? workspaceRegistry.primaryEntry.current?.runtime
-          : undefined,
-      cleanupSession,
-      workspaceRegistry,
-      rateLimiter,
-      guard: scheduledTaskWebhookGuard,
-      daemonLog,
-    });
-    registerWorkspaceQualifiedScheduledTaskWebhookTriggerRoutes(app, {
-      workspaceRegistry,
-      manageScheduledTaskSessions: deps.manageScheduledTaskSessions === true,
-      cleanupSession,
-      conversationRuntimeActivity,
-      rateLimiter,
-      guard: scheduledTaskWebhookGuard,
-      daemonLog,
-    });
-  }
+  // External scheduled-task webhook triggers sit ahead of `bearerAuth` because
+  // callers authenticate with per-task secrets rather than the daemon operator
+  // token; both surfaces share one per-task guard.
+  mountScheduledTaskWebhookTriggerRoutes(app, {
+    sandboxed,
+    profile: opts.profile,
+    primaryBoundWorkspace,
+    primaryBridge,
+    manageScheduledTaskSessions: deps.manageScheduledTaskSessions,
+    workspaceRegistry,
+    cleanupSession,
+    conversationRuntimeActivity,
+    rateLimiter,
+    daemonLog,
+  });
 
   let agentHostRateLimiter: RateLimiterInstance | undefined;
   // `session_send` relay for agent turns this daemon runs as a Host. Before
