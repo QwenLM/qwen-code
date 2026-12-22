@@ -443,6 +443,10 @@ import {
 } from '../extension-skills.js';
 import { RequestError } from '@agentclientprotocol/sdk';
 import {
+  assertUniqueMcpAppCall,
+  resolveMcpAppCallTool,
+} from './mcp-app-call-guard.js';
+import {
   AcpModSession,
   type AcpModTurn,
   parseAcpModRow,
@@ -15023,22 +15027,17 @@ export class Session implements SessionContext {
       arguments: Record<string, unknown>;
     },
   ): Promise<McpAppToolResult> {
-    if (this.mcpAppCalls.has(callId)) throw new Error('Duplicate MCP App call');
+    assertUniqueMcpAppCall(this.mcpAppCalls, callId);
     const controller = new AbortController();
     this.mcpAppCalls.set(callId, controller);
     this.#activeWorkChanged();
     try {
       await this.assertCanStartTurn();
       controller.signal.throwIfAborted();
-      const registry = this.config.getToolRegistry();
-      if (
-        !registry.hasMcpAppResource(request.serverName, request.resourceUri)
-      ) {
-        throw new Error('MCP App resource is not available in this session');
-      }
-      const tool = registry.getMcpAppTool(request.serverName, request.name);
-      if (!tool)
-        throw new Error('MCP App tool is not available on this server');
+      const tool = resolveMcpAppCallTool(
+        this.config.getToolRegistry(),
+        request,
+      );
       let rawResult: McpAppToolResult | undefined;
       let delivered = false;
       const recordResult: QueueToolResultRecord = (_fc, record) => {
