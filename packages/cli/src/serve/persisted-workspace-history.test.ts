@@ -1,0 +1,489 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { randomUUID } from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import express from 'express';
+import request from 'supertest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import { GitWorktreeService } from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
+import { SessionOrganizationService } from '@qwen-code/qwen-code-core/services/session-organization-service.js';
+import * as historyReplay from '@qwen-code/serve/support/acp-integration/session/history-replay-page.js';
+import * as trust from '@qwen-code/serve/support/config/daemon-trust-policy.js';
+import { registerSessionRoutes } from './routes/session.js';
+import {
+  createApp,
+  createMockRegistry,
+  makeRuntime,
+} from './routes/workspace-management-test-fixtures.js';
+import { sendBridgeError } from './server/error-response.js';
+import { SessionArchiveCoordinator } from './server/session-archive.js';
+import {
+  createHistoryResolver,
+  hasWorkspacePathConflict,
+} from './persisted-workspace-history.js';
+import {
+  createWorkspaceRegistry,
+  type WorkspaceRuntime,
+} from './workspace-registry.js';
+import {
+  WorkspaceRegistrationStore,
+  workspaceRegistrationId,
+} from './workspace-registration-store.js';
+
+let root: string;
+let cwd: string;
+let chats: string;
+let prefix: string;
+let store: WorkspaceRegistrationStore;
+let app: express.Application;
+let busy: boolean;
+let trusted: boolean;
+const first = randomUUID();
+const second = randomUUID();
+const third = randomUUID();
+
+function write(id: string, archived = false, owner = cwd) {
+  const dir = archived ? path.join(chats, 'archive') : chats;
+  fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, id + '.jsonl');
+  let parentUuid: string | null = null;
+  for (const text of ['hello ' + id, 'second prompt']) {
+    const uuid = randomUUID();
+    fs.appendFileSync(
+      file,
+      JSON.stringify({
+        uuid,
+        parentUuid,
+        sessionId: id,
+        cwd: owner,
+        timestamp: '2026-12-01T00:00:00.000Z',
+        type: 'user',
+        message: { role: 'user', parts: [{ text }] },
+      }) + '\n',
+    );
+    parentUuid = uuid;
+  }
+  return file;
+}
+
+function install(runtimeBaseDir = root) {
+  const primary = {
+    workspaceId: 'primary',
+    workspaceCwd: store.primaryWorkspace,
+    primary: true,
+    trusted: true,
+    sessionRuntimeBaseDir: root,
+    bridge: {},
+  } as WorkspaceRuntime;
+  const registry = createWorkspaceRegistry([primary]);
+  const id = workspaceRegistrationId(cwd);
+  prefix = '/workspaces/' + id;
+  app = express();
+  app.use(express.json());
+  registerSessionRoutes(app, {
+    boundWorkspace: primary.workspaceCwd,
+    bridge: primary.bridge,
+    workspaceRegistry: registry,
+    resolveHistory: createHistoryResolver(
+      { runtimeBaseDir, skippedRegistrations: new Map([[id, cwd]]) },
+      store,
+      registry,
+      () => busy,
+    ),
+    archiveCoordinator: new SessionArchiveCoordinator(),
+    mutate: () => (_req, _res, next) => next(),
+    sendBridgeError,
+    sessionShellCommandEnabled: true,
+    languageCodes: ['en'],
+  });
+  return registry;
+}
+
+beforeEach(async () => {
+  root = fs.realpathSync(
+    fs.mkdtempSync(path.join(os.tmpdir(), 'serve-history-')),
+  );
+  vi.stubEnv('QWEN_RUNTIME_DIR', root);
+  cwd = path.join(root, 'repo-one');
+  chats = path.join(new Storage(cwd, root).getProjectDir(), 'chats');
+  store = new WorkspaceRegistrationStore(path.join(root, 'primary'), root);
+  fs.mkdirSync(store.primaryWorkspace);
+  fs.mkdirSync(cwd);
+  await store.add(cwd, undefined, 256, undefined, root);
+  fs.rmdirSync(cwd);
+  busy = false;
+  trusted = true;
+  vi.spyOn(trust, 'readDaemonTrustPolicySnapshot').mockImplementation(
+    async () => ({
+      revision: 'test',
+      folderTrustEnabled: !trusted,
+      ideTrust: undefined,
+      trustedFolders: {},
+    }),
+  );
+  install();
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+it('reads only persisted history, preserving pins, cursors and turn anchors', async () => {
+  const file = write(first);
+  fs.utimesSync(file, 1, 1);
+  write(second);
+  write(third, true);
+  await new SessionOrganizationService(cwd).updateSessionOrganization(first, {
+    isPinned: true,
+  });
+  const git = vi.spyOn(GitWorktreeService.prototype, 'getRepoTopLevel');
+  const before = fs.readdirSync(chats, { recursive: true });
+  const list = prefix + '/sessions';
+  const page = await request(app)
+    .get(list)
+    .query({ view: 'organized', size: 1 })
+    .expect(200);
+  expect(page.body.sessions).toMatchObject([
+    { sessionId: first, isPinned: true, workspaceCwd: cwd },
+  ]);
+  expect(page.body.nextCursor).toBeTruthy();
+  const next = await request(app)
+    .get(list)
+    .query({ view: 'organized', size: 1, cursor: page.body.nextCursor })
+    .expect(200);
+  expect(next.body.sessions).toMatchObject([{ sessionId: second }]);
+  await request(app)
+    .get(list)
+    .query({ view: 'organized', size: 1 })
+    .set('If-None-Match', page.headers['etag'])
+    .expect(304);
+  const archive = await request(app)
+    .get(list)
+    .query({ archiveState: 'archived' })
+    .expect(200);
+  expect(archive.body.sessions).toMatchObject([
+    { sessionId: third, isArchived: true },
+  ]);
+  const search = await request(app)
+    .get(list + '/search?q=hello')
+    .expect(200);
+  expect(search.body.results).toHaveLength(2);
+  expect(JSON.stringify(search.body)).not.toContain(third);
+  const session = prefix + '/session/' + first;
+  const index = await request(app)
+    .get(session + '/turn-index')
+    .expect(200);
+  expect(index.body.totalTurns).toBe(2);
+  const anchor = await request(app)
+    .get(session + '/transcript')
+    .query({
+      atRecordId: index.body.turns[1].turnId,
+      snapshot: index.body.snapshot,
+    })
+    .expect(200);
+  expect(JSON.stringify(anchor.body.events)).toContain('second prompt');
+  const one = await request(app)
+    .get(session + '/transcript?limit=1')
+    .expect(200);
+  expect(one.body.nextCursor).toBeTruthy();
+  const readNext = () =>
+    request(app)
+      .get(session + '/transcript')
+      .query({ cursor: one.body.nextCursor });
+  expect(JSON.stringify((await readNext().expect(200)).body.events)).toContain(
+    'second prompt',
+  );
+  expect(fs.readdirSync(chats, { recursive: true })).toEqual(before);
+  fs.renameSync(file, path.join(chats, 'archive', path.basename(file)));
+  expect((await readNext()).status).toBeGreaterThanOrEqual(400);
+  expect(
+    (
+      await request(app)
+        .get(session + '/turn-index')
+        .query({ snapshot: index.body.snapshot })
+    ).status,
+  ).toBeGreaterThanOrEqual(400);
+  expect(git).not.toHaveBeenCalled();
+  expect(fs.existsSync(cwd)).toBe(false);
+});
+
+it('reads worktree history without probing the missing checkout', async () => {
+  const tree = path.join(cwd, '.qwen', 'worktrees', 'feature');
+  write(first);
+  write(second, false, tree);
+  write(third, true, tree);
+  const git = vi.spyOn(GitWorktreeService.prototype, 'getRepoTopLevel');
+  for (const query of ['', '?view=organized', '/search?q=hello']) {
+    const { body } = await request(app)
+      .get(prefix + '/sessions' + query)
+      .expect(200);
+    expect(JSON.stringify(body)).toContain(first);
+    expect(JSON.stringify(body)).toContain(second);
+    expect(JSON.stringify(body)).not.toContain(third);
+  }
+  const archived = await request(app)
+    .get(prefix + '/sessions?archiveState=archived')
+    .expect(200);
+  expect(archived.body.sessions).toMatchObject([{ sessionId: third }]);
+  for (const action of ['transcript', 'turn-index']) {
+    await request(app)
+      .get(prefix + '/session/' + second + '/' + action)
+      .expect(200);
+    await request(app)
+      .get(prefix + '/session/' + third + '/' + action)
+      .expect(409);
+  }
+  expect(git).not.toHaveBeenCalled();
+  expect(fs.existsSync(cwd)).toBe(false);
+});
+
+it('excludes conflicts before applying page or search limits', async () => {
+  const older = write(first);
+  fs.utimesSync(older, 1, 1);
+  const newer = write(second);
+  fs.utimesSync(newer, 2, 2);
+  write(third);
+  write(third, true);
+  const foreign = randomUUID();
+  write(foreign, false, cwd.replace('repo-one', 'repo_one'));
+  const list = prefix + '/sessions';
+  for (const view of [{}, { view: 'organized' }, { sortBy: 'createdAt' }]) {
+    const page = await request(app)
+      .get(list)
+      .query({ ...view, size: 1 })
+      .expect(200);
+    expect(page.body.sessions).toHaveLength(1);
+    const visible = page.body.sessions[0].sessionId;
+    expect([first, second]).toContain(visible);
+    expect(page.body.nextCursor).toBeTruthy();
+    expect(JSON.stringify(page.body)).not.toContain(third);
+    const next = await request(app)
+      .get(list)
+      .query({ ...view, size: 1, cursor: page.body.nextCursor })
+      .expect(200);
+    expect(next.body.sessions).toMatchObject([
+      { sessionId: visible === first ? second : first },
+    ]);
+    expect(next.body.nextCursor).toBeUndefined();
+  }
+  const search = await request(app)
+    .get(list + '/search?q=hello&maxResults=1')
+    .expect(200);
+  expect(search.body.results).toMatchObject([
+    { session: { sessionId: second } },
+  ]);
+  const wrongFile = write(randomUUID());
+  fs.writeFileSync(
+    wrongFile,
+    fs
+      .readFileSync(wrongFile, 'utf8')
+      .replaceAll(path.basename(wrongFile, '.jsonl'), first)
+      .replace('hello', 'misattributed'),
+  );
+  expect(
+    (
+      await request(app)
+        .get(list + '/search?q=misattributed')
+        .expect(200)
+    ).body.results,
+  ).toEqual([]);
+  expect(
+    (
+      await request(app)
+        .get(list + '?archiveState=archived')
+        .expect(200)
+    ).body.sessions,
+  ).toEqual([]);
+  await request(app)
+    .get(prefix + '/session/' + third + '/transcript')
+    .expect(409);
+});
+
+it('accepts the saved ID and exact canonical cwd on both catalog routes', async () => {
+  write(first);
+  for (const selector of [
+    workspaceRegistrationId(cwd),
+    encodeURIComponent(cwd),
+  ]) {
+    for (const base of ['/workspace/', '/workspaces/']) {
+      const list = base + selector + '/sessions';
+      await request(app).get(list).expect(200);
+      const { body } = await request(app)
+        .get(list + '/search?q=hello')
+        .expect(200);
+      expect(body.results).toMatchObject([{ session: { sessionId: first } }]);
+    }
+  }
+  const target = '/workspaces/' + encodeURIComponent(cwd);
+  await request(app)
+    .get(target + '/session/' + first + '/transcript')
+    .expect(200);
+  await request(app)
+    .get(target + '/session/' + first + '/turn-index')
+    .expect(200);
+  trusted = false;
+  await request(app)
+    .get(target + '/sessions')
+    .expect(403);
+});
+
+it('backfills legacy registration evidence only on a verified live persist', async () => {
+  const id = workspaceRegistrationId(cwd);
+  await store.removeById(id);
+  await store.add(cwd, 'Original');
+  const register = (runtimeRoot: string) => {
+    const { app: manage } = createApp({
+      workspaceRegistry: createMockRegistry([
+        makeRuntime(cwd, {
+          workspaceId: id,
+          sessionRuntimeBaseDir: runtimeRoot,
+        }),
+      ]),
+      workspaceRegistrationStore: store,
+      historyRoot: root,
+    });
+    return request(manage)
+      .post('/workspaces')
+      .send({ cwd, persist: true, displayName: 'Changed' });
+  };
+  await register(root).expect(400);
+  fs.mkdirSync(cwd);
+  trusted = false;
+  await register(root).expect(200);
+  trusted = true;
+  await register(store.primaryWorkspace).expect(200);
+  expect((await store.read()).historyBindings).toBeUndefined();
+  await register(root).expect(200);
+  const snapshot = await store.read();
+  expect(snapshot.historyBindings?.[id]).toBeTruthy();
+  expect(snapshot.displayNames?.[id]).toBe('Original');
+  await store.add(cwd, undefined, 256, undefined, store.primaryWorkspace);
+  expect((await store.read()).historyBindings).toEqual(
+    snapshot.historyBindings,
+  );
+  fs.rmdirSync(cwd);
+  write(first);
+  install();
+  await request(app)
+    .get(prefix + '/sessions')
+    .expect(200);
+});
+
+it('keeps workflow metadata only for trusted history and always strips skill bodies', async () => {
+  write(first);
+  const commands = [{ name: 'workflows', description: 'Manage workflows' }];
+  vi.spyOn(historyReplay, 'replayTranscriptRecordPage').mockResolvedValue({
+    updates: [
+      {
+        sessionUpdate: 'available_commands_update',
+        availableCommands: commands,
+        _meta: { availableSkillDetails: [{ name: 'review', body: 'private' }] },
+      },
+    ],
+    hasMore: false,
+    startTime: '2026-12-01T00:00:00.000Z',
+    lastUpdated: '2026-12-01T00:00:01.000Z',
+  });
+  const route = prefix + '/session/' + first + '/transcript';
+  const page = await request(app).get(route).expect(200);
+  expect(page.body.events[0].data.availableCommands).toEqual(commands);
+  expect(page.text).not.toContain('availableSkillDetails');
+  trusted = false;
+  await request(app)
+    .get(route)
+    .set('If-None-Match', page.headers['etag'])
+    .expect(403);
+});
+
+it('rejects live-only history requests without exposing workspace paths', async () => {
+  const result = await request(app)
+    .get(prefix + '/sessions?liveOnly=1')
+    .expect(400);
+  expect(result.body.code).toBe('workspace_mismatch');
+  expect(result.body).not.toHaveProperty('boundWorkspace');
+  expect(result.body).not.toHaveProperty('requestedWorkspace');
+  expect(result.body.error).not.toContain(store.primaryWorkspace);
+});
+
+it('denies live, execution, alias and non-history routes', async () => {
+  write(first);
+  for (const route of [
+    prefix + '/sessions/live-state',
+    prefix + '/session-info',
+    '/workspaces/' + encodeURIComponent(cwd + '/.') + '/sessions',
+    '/workspace/' + encodeURIComponent(cwd + '-unknown') + '/sessions',
+    '/workspaces/' + encodeURIComponent(cwd) + '/sessions/live-state',
+    '/workspaces/0123456789abcdef/sessions',
+  ]) {
+    expect((await request(app).get(route)).status).toBeGreaterThanOrEqual(400);
+  }
+  await request(app)
+    .post(prefix + '/sessions/delete')
+    .send({ sessionIds: [first] })
+    .expect(400);
+  expect(fs.existsSync(cwd)).toBe(false);
+});
+
+it('rejects revoked trust, pending registration, reappearance and forgotten registration', async () => {
+  write(first);
+  const list = () => request(app).get(prefix + '/sessions');
+  trusted = false;
+  await list().expect(403);
+  trusted = true;
+  busy = true;
+  await list().expect(400);
+  busy = false;
+  fs.mkdirSync(cwd);
+  await list().expect(400);
+  fs.rmdirSync(cwd);
+  fs.symlinkSync(store.primaryWorkspace, cwd, 'junction');
+  await list().expect(400);
+  fs.unlinkSync(cwd);
+  await store.removeById(workspaceRegistrationId(cwd));
+  await list().expect(400);
+  await store.add(cwd);
+  await list().expect(400);
+});
+
+it('refuses a different runtime root, conflicting project names and redirected storage', async () => {
+  const file = write(first);
+  const other = cwd.replace('repo-one', 'repo_one');
+  const list = () => request(app).get(prefix + '/sessions');
+  install(store.primaryWorkspace);
+  await list().expect(400);
+  install();
+  await store.add(other);
+  await list().expect(400);
+  await store.removeById(workspaceRegistrationId(other));
+  fs.symlinkSync(file, path.join(chats, second + '.jsonl'));
+  await list().expect(400);
+});
+
+it('rejects a foreign head even when its storage folder collides', async () => {
+  const other = cwd.replace('repo-one', 'repo_one');
+  write(first, false, other);
+  await request(app)
+    .get(prefix + '/session/' + first + '/transcript')
+    .expect(404);
+  expect(
+    (
+      await request(app)
+        .get(prefix + '/sessions/search?q=hello')
+        .expect(200)
+    ).body.results,
+  ).toEqual([]);
+});
+
+it('matches Windows workspace paths regardless of case without blocking siblings', () => {
+  vi.spyOn(os, 'platform').mockReturnValue('win32');
+  expect(hasWorkspacePathConflict('C:\\Repo', 'c:\\repo')).toBe(true);
+  expect(hasWorkspacePathConflict('C:\\Repo', 'c:\\repo2')).toBe(false);
+});

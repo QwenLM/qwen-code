@@ -1,0 +1,274 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import fs from 'node:fs';
+import path from 'node:path';
+import type { Response } from 'express';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
+import {
+  getProjectHash,
+  sanitizeCwd,
+} from '@qwen-code/qwen-code-core/utils/paths.js';
+import { readLinesWithIntegrity } from '@qwen-code/qwen-code-core/utils/jsonl-utils.js';
+import { SESSION_FILE_PATTERN } from '@qwen-code/qwen-code-core/services/session-cursor-utils.js';
+import {
+  assertSessionArchiveReadIdentity,
+  readSessionArchiveReadIdentity,
+} from '@qwen-code/qwen-code-core/services/session-archive-write-fence.js';
+import { isWithinRoot } from '@qwen-code/settings/config/path-comparison.js';
+import {
+  evaluateDaemonWorkspaceTrust,
+  readDaemonTrustPolicySnapshot,
+} from '@qwen-code/serve/support/config/daemon-trust-policy.js';
+import {
+  SessionArchivedError,
+  SessionConflictError,
+  SessionNotFoundError,
+} from './acp-session-bridge.js';
+import {
+  historyBinding,
+  workspaceRegistrationId,
+  type WorkspaceRegistrationStore,
+} from './workspace-registration-store.js';
+import type { WorkspaceRegistry } from './workspace-registry.js';
+import {
+  sendUntrustedWorkspaceResponse,
+  sendWorkspaceMismatch,
+} from './workspace-route-runtime.js';
+
+export interface HistoryScope {
+  skippedRegistrations: ReadonlyMap<string, string>;
+  runtimeBaseDir: string;
+}
+
+export interface PersistedWorkspaceHistory {
+  readonly trusted: true;
+  workspaceId: string;
+  workspaceCwd: string;
+  sessionRuntimeBaseDir: string;
+  chats: string;
+  assertAvailable(): void;
+  assertCurrent(): Promise<void>;
+}
+
+export type ResolveHistory = ReturnType<typeof createHistoryResolver>;
+
+class UntrustedHistoryError extends Error {}
+
+export function hasWorkspacePathConflict(left: string, right: string): boolean {
+  return (
+    sanitizeCwd(left) === sanitizeCwd(right) ||
+    isWithinRoot(left, right) ||
+    isWithinRoot(right, left)
+  );
+}
+
+function missingCheckout(cwd: string): boolean {
+  if (path.resolve(cwd) !== cwd) return false;
+  let current = path.parse(cwd).root;
+  for (const part of cwd.slice(current.length).split(path.sep)) {
+    current = path.join(current, part);
+    const stat = fs.lstatSync(current, { throwIfNoEntry: false });
+    if (!stat) return true;
+    if (!stat.isDirectory()) return false;
+  }
+  return false;
+}
+
+async function checkLayout(chats: string) {
+  const project = path.dirname(chats);
+  for (const dir of [
+    path.dirname(project),
+    project,
+    chats,
+    path.join(chats, 'archive'),
+  ]) {
+    const stat = fs.lstatSync(dir, { throwIfNoEntry: false });
+    if (!stat) continue;
+    if (!stat.isDirectory()) throw new Error('Invalid history directory');
+    if (dir === path.dirname(project)) continue;
+    for (const entry of await fs.promises.readdir(dir, {
+      withFileTypes: true,
+    })) {
+      if (
+        entry.isSymbolicLink() ||
+        (SESSION_FILE_PATTERN.test(entry.name) && !entry.isFile())
+      ) {
+        throw new Error('Invalid history entry');
+      }
+    }
+  }
+}
+
+export function createHistoryResolver(
+  scope: HistoryScope,
+  store: WorkspaceRegistrationStore,
+  registry: WorkspaceRegistry,
+  unavailable: (cwd: string) => boolean,
+) {
+  return async (
+    selector: string,
+    res: Response,
+  ): Promise<PersistedWorkspaceHistory | null | undefined> => {
+    // A path selector is a lookup key only. Storage always uses the saved cwd.
+    const workspaceId = path.isAbsolute(selector)
+      ? workspaceRegistrationId(path.resolve(selector))
+      : selector;
+    const cwd = scope.skippedRegistrations.get(workspaceId);
+    if (!cwd) return undefined;
+    if (selector !== workspaceId && selector !== cwd) {
+      sendWorkspaceMismatch(res, registry);
+      return null;
+    }
+    if (registry.getManagedEntryByWorkspaceId(workspaceId)) return undefined;
+    const root = scope.runtimeBaseDir;
+    const binding = historyBinding(cwd, root);
+    const chats = path.join(new Storage(cwd, root).getProjectDir(), 'chats');
+    const assertAvailable = () => {
+      if (
+        !binding ||
+        historyBinding(cwd, root) !== binding ||
+        unavailable(cwd) ||
+        !missingCheckout(cwd) ||
+        registry
+          .listAllEntries()
+          .some(
+            (entry) =>
+              entry.workspaceId === workspaceId ||
+              hasWorkspacePathConflict(entry.workspaceCwd, cwd),
+          )
+      ) {
+        throw new Error('Workspace history unavailable');
+      }
+    };
+    const assertCurrent = async () => {
+      const snapshot = await store.read();
+      const matches = snapshot.workspaces.filter(
+        (dir) =>
+          workspaceRegistrationId(dir) === workspaceId ||
+          sanitizeCwd(dir) === sanitizeCwd(cwd),
+      );
+      if (
+        matches.length !== 1 ||
+        matches[0] !== cwd ||
+        workspaceRegistrationId(cwd) !== workspaceId ||
+        snapshot.historyBindings?.[workspaceId] !== binding
+      ) {
+        throw new Error('Unverified workspace registration');
+      }
+      const policy = await readDaemonTrustPolicySnapshot();
+      if (!evaluateDaemonWorkspaceTrust(policy, cwd).targetTrusted)
+        throw new UntrustedHistoryError();
+      assertAvailable();
+      await checkLayout(chats);
+      assertAvailable();
+    };
+    try {
+      await assertCurrent();
+    } catch (err) {
+      if (err instanceof UntrustedHistoryError)
+        sendUntrustedWorkspaceResponse(res);
+      else sendWorkspaceMismatch(res, registry);
+      return null;
+    }
+    return {
+      trusted: true,
+      workspaceId,
+      workspaceCwd: cwd,
+      sessionRuntimeBaseDir: root,
+      chats,
+      assertAvailable,
+      assertCurrent,
+    };
+  };
+}
+
+export async function verifyHistorySession(
+  history: PersistedWorkspaceHistory,
+  id: string,
+  state: 'active' | 'archived',
+) {
+  if (!SESSION_FILE_PATTERN.test(id + '.jsonl'))
+    throw new SessionNotFoundError(id);
+  const active = path.join(history.chats, id + '.jsonl');
+  const archived = path.join(history.chats, 'archive', id + '.jsonl');
+  const file = state === 'active' ? active : archived;
+  const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+  if (!stat) {
+    if (
+      state === 'active' &&
+      fs.lstatSync(archived, { throwIfNoEntry: false })
+    ) {
+      await verifyHistorySession(history, id, 'archived');
+      throw new SessionArchivedError(id);
+    }
+    throw new SessionNotFoundError(id);
+  }
+  if (
+    !stat.isFile() ||
+    stat.nlink !== 1 ||
+    fs.lstatSync(file === active ? archived : active, { throwIfNoEntry: false })
+  )
+    throw new SessionConflictError(id);
+  const identity = readSessionArchiveReadIdentity(file, true);
+  if (!identity) throw new SessionNotFoundError(id);
+  const { records, complete } = await readLinesWithIntegrity<{
+    sessionId: string;
+    cwd: string;
+  }>(file, 1);
+  const head = records[0];
+  if (
+    !complete ||
+    records.length !== 1 ||
+    head?.sessionId !== id ||
+    typeof head.cwd !== 'string'
+  )
+    throw new SessionNotFoundError(id);
+  const worktree =
+    getProjectHash(head.cwd) !== getProjectHash(history.workspaceCwd);
+  if (worktree) {
+    const trees = path.join(history.workspaceCwd, '.qwen', 'worktrees');
+    const service = new SessionService(history.workspaceCwd, {
+      runtimeBaseDir: history.sessionRuntimeBaseDir,
+    });
+    if (
+      path.resolve(head.cwd) !== head.cwd ||
+      !isWithinRoot(head.cwd, trees) ||
+      !(await service.readSessionHeadOwnership(id, state))
+    )
+      throw new SessionNotFoundError(id);
+  }
+  assertSessionArchiveReadIdentity(file, identity, true);
+  return { file, identity, worktree };
+}
+
+export async function canReadHistorySession(
+  history: PersistedWorkspaceHistory,
+  id: string,
+  state: 'active' | 'archived',
+): Promise<boolean> {
+  try {
+    await verifyHistorySession(history, id, state);
+    return true;
+  } catch {
+    // A missing, ambiguous or unreadable row cannot authorize any result.
+    return false;
+  }
+}
+
+export async function recheckHistoryRows<T>(
+  history: PersistedWorkspaceHistory,
+  rows: T[],
+  id: (row: T) => string,
+  state: 'active' | 'archived',
+) {
+  const visible: T[] = [];
+  for (const row of rows) {
+    if (await canReadHistorySession(history, id(row), state)) visible.push(row);
+  }
+  await history.assertCurrent();
+  return visible;
+}

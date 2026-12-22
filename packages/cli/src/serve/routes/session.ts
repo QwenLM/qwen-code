@@ -70,7 +70,6 @@ import {
 } from '@qwen-code/qwen-code-core/services/worktreeSessionService.js';
 import { readArtifactSnapshot } from '@qwen-code/qwen-code-core/tools/artifact/artifact-snapshots.js';
 import { BTW_MAX_INPUT_LENGTH } from '@qwen-code/qwen-code-core/utils/btwUtils.js';
-import { runWithoutDebugLogSession } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import type {
   SessionSourceInput,
   ApprovalMode,
@@ -221,9 +220,7 @@ import {
 import {
   InvalidCursorError,
   getWorkspaceSessionInfoForResponse,
-  isBridgeSessionRetirementFenced,
   parseSessionPageSizeQuery,
-  searchWorkspaceSessionsForResponse,
   type ListWorkspaceSessionsOptions,
 } from '../server/session-list.js';
 import {
@@ -358,6 +355,7 @@ import {
   resolveWorkspaceRuntimeFromParamAsync,
   resolveWorkspaceRuntimeWithLiveCompatibilityFromParam,
   sendUntrustedWorkspaceResponse,
+  sendWorkspaceMismatch as sendWorkspaceMismatchWithoutPaths,
   sendWorkspaceRuntimeUnavailable,
 } from '../workspace-route-runtime.js';
 import {
@@ -426,7 +424,16 @@ import {
   workspaceTranscriptCursorExceedsLimit,
 } from './session/transcript-routes.js';
 
+import type { ResolveHistory } from '../persisted-workspace-history.js';
+import {
+  isReadOnlyWorkspaceInspection,
+  runWorkspaceInspectionWithLogPolicy,
+  searchCatalogSessions,
+  sendHistorySessionList,
+} from './session/catalog-reads.js';
+
 interface RegisterSessionRoutesDeps {
+  resolveHistory?: ResolveHistory;
   boundWorkspace: string;
   bridge: AcpSessionBridge;
   workspaceRegistry: WorkspaceRegistry;
@@ -496,20 +503,6 @@ function isPrimaryOrInternalLiveSessionRoute(
   return (
     PRIMARY_OR_INTERNAL_LIVE_SESSION_ROUTES as readonly string[]
   ).includes(route);
-}
-
-function isReadOnlyWorkspaceInspection(runtime: WorkspaceRuntime): boolean {
-  return !runtime.primary && !runtime.trusted;
-}
-
-function runWorkspaceInspectionWithLogPolicy<T>(
-  runtime: WorkspaceRuntime,
-  read: () => Promise<T>,
-): Promise<T> {
-  const readInRuntime = () => runWithWorkspaceRuntimeStorage(runtime, read);
-  return isReadOnlyWorkspaceInspection(runtime)
-    ? runWithoutDebugLogSession(readInRuntime)
-    : readInRuntime();
 }
 
 function requireSessionArtifactClientId(
@@ -5313,6 +5306,7 @@ export function registerSessionRoutes(
   );
 
   registerSessionTranscriptRoutes(app, {
+    resolveHistory: deps.resolveHistory,
     archiveCoordinator,
     exportChannel: deps.exportChannel,
     mutate,
@@ -8722,6 +8716,20 @@ export function registerSessionRoutes(
     },
   );
 
+  const resolveCatalogSource = async (
+    req: Request,
+    res: Response,
+    paramName: 'id' | 'workspace',
+    route: string,
+  ) => {
+    const history = await deps.resolveHistory?.(
+      req.params[paramName] ?? '',
+      res,
+    );
+    if (history !== undefined) return history;
+    return resolveRuntimeForCatalogRoute(req, res, paramName, route);
+  };
+
   const listWorkspaceSessionsHandler =
     (paramName: 'id' | 'workspace'): RequestHandler =>
     async (req, res) => {
@@ -8735,11 +8743,9 @@ export function registerSessionRoutes(
       const liveRuntime = await resolveLiveCatalogRuntime(req, res, paramName);
       if (liveRuntime === null) return;
       const runtime =
-        liveRuntime ??
-        (await resolveRuntimeForCatalogRoute(req, res, paramName, route));
+        liveRuntime ?? (await resolveCatalogSource(req, res, paramName, route));
       if (runtime === null) return;
       const key = runtime.workspaceCwd;
-      const readOnlySecondary = isReadOnlyWorkspaceInspection(runtime);
       try {
         const cursor =
           typeof req.query['cursor'] === 'string'
@@ -8907,6 +8913,21 @@ export function registerSessionRoutes(
         res.once('close', onResponseClosed);
         if (req.aborted || res.destroyed) onRequestAborted();
         try {
+          if (!('bridge' in runtime)) {
+            if (liveOnly) {
+              sendWorkspaceMismatchWithoutPaths(res, workspaceRegistry);
+              return;
+            }
+            await sendHistorySessionList(
+              req,
+              res,
+              runtime,
+              options,
+              controller.signal,
+            );
+            return;
+          }
+          const readOnlySecondary = isReadOnlyWorkspaceInspection(runtime);
           if (liveOnly && !runtime.trusted) {
             res.status(403).json({
               error: '`liveOnly` requires a trusted workspace',
@@ -9019,8 +9040,7 @@ export function registerSessionRoutes(
       const liveRuntime = await resolveLiveCatalogRuntime(req, res, paramName);
       if (liveRuntime === null) return;
       const runtime =
-        liveRuntime ??
-        (await resolveRuntimeForCatalogRoute(req, res, paramName, route));
+        liveRuntime ?? (await resolveCatalogSource(req, res, paramName, route));
       if (runtime === null) return;
       const key = runtime.workspaceCwd;
       try {
@@ -9074,20 +9094,11 @@ export function registerSessionRoutes(
         if (req.aborted || res.destroyed) onRequestAborted();
         try {
           const search = () =>
-            runWorkspaceInspectionWithLogPolicy(runtime, () =>
-              searchWorkspaceSessionsForResponse(
-                key,
-                trimmedQuery,
-                { ...(maxResults !== undefined ? { maxResults } : {}) },
-                {
-                  allowSidecarWrite: runtime.trusted,
-                  runtimeBaseDir: runtime.sessionRuntimeBaseDir,
-                  worktreeRoot: resolveRuntimeWorktreeRootSetting(runtime),
-                  signal: controller.signal,
-                  isSessionRetirementFenced: (id) =>
-                    isBridgeSessionRetirementFenced(runtime.bridge, id),
-                },
-              ),
+            searchCatalogSessions(
+              runtime,
+              trimmedQuery,
+              maxResults,
+              controller.signal,
             );
           const result =
             liveRuntime && deps.conversationRuntimeActivity

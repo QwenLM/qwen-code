@@ -460,6 +460,8 @@ export interface SessionTranscriptParentIdentity {
  * Pagination options for listing sessions.
  */
 export interface ListSessionsOptions {
+  /** Apply per-request visibility before consuming a page or search slot. */
+  includeSession?: (sessionId: string) => Promise<boolean>;
   /**
    * Cursor for pagination, as returned by {@link ListSessionsResult.nextCursor}.
    * Either the composite `"<mtime>|<name>"` form, or the legacy numeric mtime
@@ -3235,7 +3237,11 @@ export class SessionService {
     const matchingNames = fileNames.filter((name) =>
       SESSION_FILE_PATTERN.test(name),
     );
-    if (forCatalog && matchingNames.length >= getRustSessionScanMinFiles()) {
+    if (
+      forCatalog &&
+      !options.includeSession &&
+      matchingNames.length >= getRustSessionScanMinFiles()
+    ) {
       const rustResult = await this.listSessionsWithRustCatalog({
         ...options,
         chatsDir,
@@ -3378,7 +3384,13 @@ export class SessionService {
         }
         throw error;
       }
-      if (item) items.push(item);
+      if (
+        item &&
+        (!options.includeSession ||
+          (file.name === item.sessionId + '.jsonl' &&
+            (await options.includeSession(item.sessionId))))
+      )
+        items.push(item);
     }
     signal?.throwIfAborted();
     if (isArchived) await this.archiveMeta.all(items, signal);
