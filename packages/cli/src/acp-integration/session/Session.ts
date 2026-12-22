@@ -453,7 +453,10 @@ import {
 } from './acp-mod-session.js';
 import { modsWanted } from '../../services/display-translation-mod.js';
 import type { ModRenderSite } from '@qwen-code/qwen-code-core/mods/render-tree.js';
-import { subscriptionQuotaFromError } from '@qwen-code/qwen-code-core/utils/subscription-quota.js';
+import {
+  subscriptionQuotaFromError,
+  type SubscriptionQuotaDisplay,
+} from '@qwen-code/qwen-code-core/utils/subscription-quota.js';
 import {
   isRepetitiveToolCallsError,
   REPETITIVE_TOOL_CALLS_HINT,
@@ -2971,6 +2974,11 @@ export class Session implements SessionContext {
         turn,
       );
     } catch (error) {
+      // Automatic turns have no prompt RPC caller to receive the error data.
+      const quota = subscriptionQuotaFromError(
+        error instanceof RequestError ? error.data : error,
+      );
+      if (quota) turn.subscriptionQuota = quota;
       // `prompt()` can reject before reaching the try whose finally settles
       // the turn -- `assertCanStartTurn` throwing 'Session is closing', or
       // the recording write barrier throwing. The turn is already shifted
@@ -2991,7 +2999,11 @@ export class Session implements SessionContext {
         }`,
       );
     } finally {
-      await this.#emitGoalEndTurn(turn.permit.turnId, result);
+      await this.#emitGoalEndTurn(
+        turn.permit.turnId,
+        result,
+        turn.subscriptionQuota,
+      );
       if (turn.controller.signal.reason === MID_TURN_SEND_NOW_ABORT_REASON) {
         this.#waitForMidTurnHandoff();
       }
@@ -3248,12 +3260,16 @@ export class Session implements SessionContext {
       goalTurnKey: turn.turnKey,
       goalSignal: roundSignal,
       goalOrigin: turn.origin,
-      getInterruptedGoalPauseReason: (interruption) =>
-        interruption?.cause === 'stop-hook-cap'
+      getInterruptedGoalPauseReason: (interruption) => {
+        // Pausing the Goal can abort its stream before the error reaches ACP.
+        if (interruption?.subscriptionQuota)
+          turn.subscriptionQuota = interruption.subscriptionQuota;
+        return interruption?.cause === 'stop-hook-cap'
           ? GOAL_PAUSE_REASON_STOP_HOOK_CAP
           : this.#goalFailurePauseReason(
               interruption?.failure ?? 'the turn was interrupted',
-            ),
+            );
+      },
     };
   }
 
@@ -12985,12 +13001,16 @@ export class Session implements SessionContext {
   async #emitGoalEndTurn(
     turnId: string,
     result: PromptResponse | undefined,
+    subscriptionQuota?: SubscriptionQuotaDisplay,
   ): Promise<void> {
     try {
       await this.client.extNotification('_qwencode/end_turn', {
         sessionId: this.sessionId,
         reason: result?.stopReason ?? 'cancelled',
         source: 'goal',
+        ...(subscriptionQuota
+          ? { subscriptionQuota: { ...subscriptionQuota } }
+          : {}),
         turnId,
         promptId: this.config.getSessionId() + '########' + String(this.turn),
       });

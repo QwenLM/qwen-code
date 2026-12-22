@@ -513,6 +513,17 @@ export async function runAcpToolBatch(
         questionDeclined = true;
       }
       const unattended = unattendedPermissionNotice(cancelReason);
+      if (
+        request.source === 'code_mode' &&
+        request.parentCallId &&
+        rejectionReason &&
+        !unattended
+      ) {
+        const parent = states.get(request.parentCallId);
+        if (parent && canonicalToolName(parent.name) === ToolNames.EXEC) {
+          parent.nestedPermissionCancellation = { reason: rejectionReason };
+        }
+      }
       stopBatch(unattended);
       const { error } = buildPermissionCancellation(
         request.name,
@@ -629,7 +640,7 @@ export async function runAcpToolBatch(
       const lineEnd = error.indexOf('\n');
       const firstLine = lineEnd < 0 ? error : error.slice(0, lineEnd);
       let notice = error;
-      if (firstLine.endsWith(completedNotice)) {
+      if (nested && firstLine.endsWith(completedNotice)) {
         notice = error.replace(
           completedNotice,
           causeNotice ?? interruptedNotice,
