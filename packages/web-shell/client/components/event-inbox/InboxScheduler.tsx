@@ -66,10 +66,41 @@ export function InboxScheduler({
   const panel = useRef<HTMLDivElement>(null);
   const item = detail?.case;
   const proposal = item?.decision;
-  const refs =
-    item?.eventRefs ??
-    events?.map(({ id, version }) => ({ id, version })) ??
-    [];
+  const refs = item
+    ? item.eventRefs.map((ref) => ({ ...ref, workspaceId: item.workspaceId }))
+    : (events?.map(({ id, version, workspaceId }) => ({
+        id,
+        version,
+        workspaceId,
+      })) ?? []);
+  const proposed =
+    !!item &&
+    !!proposal &&
+    item.state === 'awaiting_user' &&
+    proposal.caseRevision === item.revision;
+  const canAccept =
+    proposed &&
+    proposal?.action !== 'escalate_human' &&
+    proposal?.settingsRevision === view?.revision;
+  const canRedirect =
+    !!proposal &&
+    (item?.state === 'awaiting_user' || item?.state === 'deferred');
+  const lastReason = detail?.history.at(-1)?.reason;
+  const manualNotice =
+    !proposal &&
+    (lastReason === 'human_review' ||
+      lastReason === 'pr_ready_to_merge' ||
+      lastReason === 'pr_merged_cleanup');
+  const canRetry =
+    !!item &&
+    !manualNotice &&
+    (item.state === 'awaiting_user' ||
+      item.state === 'deferred' ||
+      item.state === 'ready');
+  const canCancel =
+    !!item && item.state !== 'completed' && item.state !== 'cancelled';
+  const showDecisions = item?.state === 'awaiting_user' && !!proposal;
+  const canAct = showDecisions || canRedirect || canRetry || canCancel;
 
   useEffect(() => {
     if (panel.current) panel.current.scrollTop = 0;
@@ -128,7 +159,10 @@ export function InboxScheduler({
 
   async function run(
     operation: (signal: AbortSignal) => Promise<void>,
-    reloadOnError = false,
+    {
+      reloadOnError = false,
+      reloadOnConflict = true,
+    }: { reloadOnError?: boolean; reloadOnConflict?: boolean } = {},
   ) {
     if (busy) return;
     const request = new AbortController();
@@ -146,8 +180,10 @@ export function InboxScheduler({
         error !== null &&
         'status' in error &&
         error.status === 409;
-      setNotice(conflict ? 'conflict' : 'failed');
-      if (reloadOnError || conflict) {
+      setNotice(
+        conflict ? (reloadOnConflict ? 'conflict' : 'staleEvents') : 'failed',
+      );
+      if (reloadOnError || (conflict && reloadOnConflict)) {
         setView(undefined);
         try {
           await load(signal, filter, item?.id);
@@ -176,18 +212,36 @@ export function InboxScheduler({
     });
   }
   function decide(choice: DaemonInboxCaseChoice['choice']) {
-    if (!item || !proposal) return;
-    const base = { revision: item.revision, decisionId: proposal.id };
-    void run(async (signal) => {
-      await client.decideInboxCase(
-        item.id,
-        choice === 'redirect'
-          ? { ...base, choice, sessionId: session.trim() }
-          : { ...base, choice },
-        signal,
+    if (!item) return;
+    const { id, revision } = item;
+    const submit = (request: DaemonInboxCaseChoice) => {
+      void run(
+        async (signal) => {
+          await client.decideInboxCase(id, request, signal);
+          if (!signal.aborted) await load(signal, filter, id);
+        },
+        { reloadOnError: true },
       );
-      if (!signal.aborted) await load(signal, filter, item.id);
-    }, true);
+    };
+    if (choice === 'redirect') {
+      if (!proposal) return;
+      submit({
+        revision,
+        decisionId: proposal.id,
+        choice,
+        sessionId: session.trim(),
+      });
+      return;
+    }
+    if (choice === 'cancel' || choice === 'retry') {
+      submit(
+        proposal
+          ? { revision, choice, decisionId: proposal.id }
+          : { revision, choice },
+      );
+      return;
+    }
+    if (proposal) submit({ revision, choice, decisionId: proposal.id });
   }
   if (!open && !view && !notice) return null;
   return (
@@ -271,26 +325,23 @@ export function InboxScheduler({
           {busy && <p role="status">{t('common.loading')}</p>}
           {editing && view ? (
             <>
-              <p className="text-xs text-muted-foreground">
-                {label('evidence')}:{' '}
-                {refs.length
-                  ? refs.map((r) => `${r.id} @ ${r.version}`).join(', ')
-                  : label('select')}
-              </p>
               <InboxSchedulerSettings
                 view={view}
                 busy={busy}
+                refs={refs}
                 onSave={save}
-                canPreview={refs.length > 0}
                 onEdit={() => setPreview(undefined)}
-                onPreview={(settings) =>
-                  void run(async (signal) => {
-                    const result = await client.previewInboxAgent(
-                      { settings, eventRefs: refs },
-                      signal,
-                    );
-                    if (!signal.aborted) setPreview(result);
-                  })
+                onPreview={(settings, eventRefs) =>
+                  void run(
+                    async (signal) => {
+                      const result = await client.previewInboxAgent(
+                        { settings, eventRefs },
+                        signal,
+                      );
+                      if (!signal.aborted) setPreview(result);
+                    },
+                    { reloadOnConflict: false },
+                  )
                 }
               />
               {preview && (
@@ -350,23 +401,39 @@ export function InboxScheduler({
                       <p>
                         {proposal.reason} → {proposal.expectedOutcome}
                       </p>
-                      {item.state === 'awaiting_user' && (
-                        <div className={row}>
-                          {(
-                            ['accept', 'reject', 'defer', 'cancel'] as const
-                          ).map((choice) => (
-                            <Button
-                              key={choice}
-                              size="sm"
-                              variant={
-                                choice === 'accept' ? 'default' : 'outline'
-                              }
-                              disabled={busy}
-                              onClick={() => decide(choice)}
-                            >
-                              {label(choice)}
-                            </Button>
-                          ))}
+                    </>
+                  )}
+                  {canAct && (
+                    <div className={row}>
+                      {showDecisions && (
+                        <>
+                          <Button
+                            size="sm"
+                            disabled={busy || !canAccept}
+                            onClick={() => decide('accept')}
+                          >
+                            {label('accept')}
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            disabled={busy || !proposed}
+                            onClick={() => decide('reject')}
+                          >
+                            {label('reject')}
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            disabled={busy || !proposed}
+                            onClick={() => decide('defer')}
+                          >
+                            {label('defer')}
+                          </Button>
+                        </>
+                      )}
+                      {canRedirect && (
+                        <>
                           <Input
                             className="h-8 min-w-0 flex-1 basis-36"
                             value={session}
@@ -383,9 +450,29 @@ export function InboxScheduler({
                           >
                             {label('redirect')}
                           </Button>
-                        </div>
+                        </>
                       )}
-                    </>
+                      {canRetry && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={busy}
+                          onClick={() => decide('retry')}
+                        >
+                          {label('retry')}
+                        </Button>
+                      )}
+                      {canCancel && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={busy}
+                          onClick={() => decide('cancel')}
+                        >
+                          {label('cancel')}
+                        </Button>
+                      )}
+                    </div>
                   )}
                   <details open>
                     <summary>{label('history')}</summary>

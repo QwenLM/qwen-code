@@ -254,7 +254,7 @@ test('narrow mobile Event Inbox opens in-panel overlay and preserves search stat
 });
 
 for (const width of [390, 1360]) {
-  test(`Inbox Agent ${width}: scheduler conflict, correction, preview and pause`, async ({
+  test(`Inbox Agent ${width}: scheduler conflict, correction, preview and pause @smoke`, async ({
     page,
   }, testInfo) => {
     await page.setViewportSize({ width, height: 844 });
@@ -295,6 +295,7 @@ for (const width of [390, 1360]) {
     };
     const eventRefs = [{ id: 'e', version: 'v1' }];
     const writes: unknown[] = [];
+    const manualWrites: unknown[] = [];
     const previews: unknown[] = [];
     const patches: unknown[] = [];
     const filters: string[] = [];
@@ -325,6 +326,20 @@ for (const width of [390, 1360]) {
           expectedOutcome: 'Green CI',
           targetSessionId: 's',
         },
+      };
+      const manual = {
+        id: 'm',
+        correlationKey: 'pr:9',
+        workspaceId: 'project',
+        eventRefs,
+        policyIds: ['ci'],
+        state: 'awaiting_user',
+        title: 'Manual review',
+        summary: 'Needs human check',
+        revision: 1,
+        attempts: 0,
+        createdAt: 1,
+        updatedAt: 2,
       };
       const reply = (json: unknown) => route.fulfill({ json });
       switch (url.pathname.split('/').pop()) {
@@ -365,21 +380,36 @@ for (const width of [390, 1360]) {
             });
           return reply(
             state === 'awaiting_user'
-              ? { items: [item], nextCursor: 'a+b' }
-              : { items: [] },
+              ? { items: [item, manual], nextCursor: 'a+b' }
+              : url.searchParams.get('state') === 'awaiting_user'
+                ? { items: [manual] }
+                : { items: [] },
           );
         case 'c':
           return reply({
             case: item,
             history: [{ at: 2, state, reason: `History ${revision}` }],
           });
+        case 'm':
+          return reply({
+            case: manual,
+            history: [
+              { at: 2, state: 'awaiting_user', reason: 'human_review' },
+            ],
+          });
         case 'decision':
+          if (url.pathname.includes('/cases/m/decision')) {
+            manualWrites.push(req.postDataJSON());
+            return reply({ ...manual, state: 'cancelled', revision: 2 });
+          }
           writes.push(req.postDataJSON());
           return writes.length === 1
             ? route.fulfill({ status: 409, json: {} })
             : reply({ ...item, state: 'pending', revision: 3 });
         case 'preview':
           previews.push(req.postDataJSON());
+          if (req.postDataJSON().settings.instructions === 'stale preview')
+            return route.fulfill({ status: 409, json: {} });
           return reply({
             matches: [
               { eventId: 'e', policyIds: ['match-ci'], mode: 'observe' },
@@ -417,6 +447,13 @@ for (const width of [390, 1360]) {
       choice: 'redirect',
       sessionId: 'correct',
     });
+    await agent.getByRole('button', { name: /Manual review/ }).click();
+    await agent
+      .getByRole('button', { name: 'Cancel case', exact: true })
+      .click();
+    await expect
+      .poll(() => manualWrites)
+      .toEqual([{ revision: 1, choice: 'cancel' }]);
     await agent.getByRole('button', { name: 'Settings', exact: true }).click();
     await agent.getByLabel('Instructions').fill('draft');
     await button('Preview matches').click();
@@ -424,6 +461,11 @@ for (const width of [390, 1360]) {
     expect(previews).toEqual([
       { settings: { ...settings, instructions: 'draft' }, eventRefs },
     ]);
+    await agent.getByLabel('Instructions').fill('stale preview');
+    await button('Preview matches').click();
+    await expect(agent).toContainText('Event versions changed');
+    await expect(agent.getByLabel('Instructions')).toHaveValue('stale preview');
+    expect(previews).toHaveLength(2);
     expect(patches).toEqual([]);
     expect(
       await agent.evaluate((el) => el.scrollWidth - el.clientWidth),

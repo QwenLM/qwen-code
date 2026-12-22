@@ -6,6 +6,7 @@
  */
 
 import type { DaemonInboxAgentSettingsView } from '@qwen-code/sdk/daemon';
+import type { ComponentProps } from 'react';
 import {
   cleanup,
   fireEvent,
@@ -45,24 +46,27 @@ const view: DaemonInboxAgentSettingsView = {
     knowledge: [],
   },
 };
-function setup() {
+function setup(
+  over: Partial<ComponentProps<typeof InboxSchedulerSettings>> = {},
+) {
   const props = {
     onEdit: vi.fn(),
     onSave: vi.fn(),
     onPreview: vi.fn(),
     busy: false,
-    canPreview: true,
+    refs: [{ id: 'e', version: 'v1', workspaceId: 'alpha' }],
     view,
+    ...over,
   };
-  const editor = (over: Partial<typeof props>) => (
+  const editor = (next: Partial<typeof props>) => (
     <I18nProvider language="en">
-      <InboxSchedulerSettings {...props} {...over} />
+      <InboxSchedulerSettings {...props} {...next} />
     </I18nProvider>
   );
   const { rerender } = render(editor({}));
   return {
     ...props,
-    update: (over: Partial<typeof props>) => rerender(editor(over)),
+    update: (next: Partial<typeof props>) => rerender(editor(next)),
   };
 }
 function change(name: string, value: string) {
@@ -123,12 +127,42 @@ describe('InboxSchedulerSettings', () => {
         },
       ],
     };
-    expect(onPreview).toHaveBeenCalledWith(expected);
+    expect(onPreview).toHaveBeenCalledWith(expected, [
+      { id: 'e', version: 'v1' },
+    ]);
     click('Save settings');
     expect(onSave).toHaveBeenCalledWith(expected);
     change('PR signals', '');
     click('Save settings');
     expect(onSave.mock.calls[1][0].policies[0].prSignals).toBeUndefined();
+  });
+  it('previews only references in authorized draft projects and disables an empty selection', () => {
+    const { onPreview } = setup({
+      refs: [
+        { id: 'a', version: 'v1', workspaceId: 'alpha' },
+        { id: 'b', version: 'v2', workspaceId: 'beta' },
+        { id: 'c', version: 'v3' },
+      ],
+      view: {
+        ...view,
+        settings: { ...view.settings, workspaceIds: ['alpha'] },
+      },
+    });
+    expect(screen.getByText(/a @ v1/)).toBeTruthy();
+    expect(screen.queryByText(/b @ v2/)).toBeNull();
+    click('Preview matches');
+    expect(onPreview).toHaveBeenCalledWith(
+      expect.objectContaining({ workspaceIds: ['alpha'] }),
+      [{ id: 'a', version: 'v1' }],
+    );
+    fireEvent.click(screen.getByLabelText('alpha'));
+    expect(
+      (
+        screen.getByRole('button', {
+          name: 'Preview matches',
+        }) as HTMLButtonElement
+      ).disabled,
+    ).toBe(true);
   });
   it('rejects escaping knowledge paths and PR signals without pr_attention', () => {
     const { onPreview, onSave } = setup();
@@ -170,7 +204,7 @@ describe('InboxSchedulerSettings', () => {
     update({ view: { ...view, modelServiceIds: ['model2'] } });
     click('Save settings');
     expect(onSave).not.toHaveBeenCalled();
-    update({ view: { ...view, revision: 2 }, canPreview: false });
+    update({ view: { ...view, revision: 2 } });
     click('Preview matches');
     expect(onPreview).not.toHaveBeenCalled();
     click('Save settings');
