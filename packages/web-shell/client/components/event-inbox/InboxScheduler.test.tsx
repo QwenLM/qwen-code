@@ -145,6 +145,13 @@ async function openCase(title: string) {
     await screen.findByRole('button', { name: new RegExp(title) }),
   );
 }
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((res) => {
+    resolve = res;
+  });
+  return { promise, resolve };
+}
 
 describe('InboxScheduler', () => {
   it('keeps the edited draft when preview reports stale events', async () => {
@@ -394,6 +401,190 @@ describe('InboxScheduler', () => {
         expect.any(AbortSignal),
       ),
     );
+  });
+
+  it('clears a completed manual preview when the event snapshot changes', async () => {
+    const v1 = {
+      id: 'a',
+      version: 'v1',
+      kind: 'pr_attention' as const,
+      workspaceId: 'alpha',
+      summary: 'A',
+      occurredAt: 1,
+    };
+    const v2 = {
+      id: 'b',
+      version: 'v2',
+      kind: 'pr_attention' as const,
+      workspaceId: 'alpha',
+      summary: 'B',
+      occurredAt: 2,
+    };
+    const { client, previewInboxAgent } = makeClient([], {});
+    const first = deferred<Sdk.DaemonInboxAgentPreview>();
+    previewInboxAgent.mockReturnValueOnce(first.promise);
+    function Harness() {
+      const [open, setOpen] = useState(true);
+      const [events, setEvents] = useState<Sdk.DaemonInboxEvent[]>([v1]);
+      return (
+        <>
+          <I18nProvider language="en">
+            <InboxScheduler
+              client={client}
+              open={open}
+              onOpen={setOpen}
+              onEvents={vi.fn()}
+              events={events}
+            />
+          </I18nProvider>
+          <button type="button" onClick={() => setEvents([v1, v2])}>
+            Update evidence
+          </button>
+        </>
+      );
+    }
+    render(<Harness />);
+    await waitFor(() => expect(button('Settings').disabled).toBe(false));
+    fireEvent.click(button('Settings'));
+    fireEvent.click(button('Preview matches'));
+    first.resolve({
+      matches: [{ eventId: 'stale-match', policyIds: ['p'], mode: 'observe' }],
+    });
+    expect(await screen.findByText(/stale-match/)).toBeTruthy();
+    fireEvent.click(button('Update evidence'));
+    expect(screen.getByText(/Event versions: a @ v1, b @ v2/)).toBeTruthy();
+    await waitFor(() => expect(screen.queryByText(/stale-match/)).toBeNull());
+  });
+
+  it('ignores a late manual preview response after the snapshot changed', async () => {
+    const v1 = {
+      id: 'a',
+      version: 'v1',
+      kind: 'pr_attention' as const,
+      workspaceId: 'alpha',
+      summary: 'A',
+      occurredAt: 1,
+    };
+    const v2 = {
+      id: 'b',
+      version: 'v2',
+      kind: 'pr_attention' as const,
+      workspaceId: 'alpha',
+      summary: 'B',
+      occurredAt: 2,
+    };
+    const { client, previewInboxAgent } = makeClient([], {});
+    const pending = deferred<Sdk.DaemonInboxAgentPreview>();
+    previewInboxAgent
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce({
+        matches: [
+          { eventId: 'fresh-match', policyIds: ['p'], mode: 'observe' },
+        ],
+      });
+    function Harness() {
+      const [open, setOpen] = useState(true);
+      const [events, setEvents] = useState<Sdk.DaemonInboxEvent[]>([v1]);
+      return (
+        <>
+          <I18nProvider language="en">
+            <InboxScheduler
+              client={client}
+              open={open}
+              onOpen={setOpen}
+              onEvents={vi.fn()}
+              events={events}
+            />
+          </I18nProvider>
+          <button type="button" onClick={() => setEvents([v1, v2])}>
+            Update evidence
+          </button>
+        </>
+      );
+    }
+    render(<Harness />);
+    await waitFor(() => expect(button('Settings').disabled).toBe(false));
+    fireEvent.click(button('Settings'));
+    fireEvent.click(button('Preview matches'));
+    fireEvent.click(button('Update evidence'));
+    expect(screen.getByText(/Event versions: a @ v1, b @ v2/)).toBeTruthy();
+    pending.resolve({
+      matches: [{ eventId: 'stale-match', policyIds: ['p'], mode: 'observe' }],
+    });
+    await waitFor(() => expect(button('Preview matches').disabled).toBe(false));
+    expect(screen.queryByText(/stale-match/)).toBeNull();
+    fireEvent.click(button('Preview matches'));
+    expect(await screen.findByText(/fresh-match/)).toBeTruthy();
+    await waitFor(() =>
+      expect(previewInboxAgent).toHaveBeenLastCalledWith(
+        {
+          settings: expect.anything(),
+          eventRefs: [
+            { id: 'a', version: 'v1' },
+            { id: 'b', version: 'v2' },
+          ],
+        },
+        expect.any(AbortSignal),
+      ),
+    );
+  });
+
+  it('clears the stale manual notice when the event snapshot changes', async () => {
+    const v1 = {
+      id: 'a',
+      version: 'v1',
+      kind: 'pr_attention' as const,
+      workspaceId: 'alpha',
+      summary: 'A',
+      occurredAt: 1,
+    };
+    const v2 = {
+      id: 'b',
+      version: 'v2',
+      kind: 'pr_attention' as const,
+      workspaceId: 'alpha',
+      summary: 'B',
+      occurredAt: 2,
+    };
+    const { client, previewInboxAgent } = makeClient([], {});
+    previewInboxAgent
+      .mockRejectedValueOnce(Object.assign(new Error('stale'), { status: 409 }))
+      .mockResolvedValueOnce({
+        matches: [
+          { eventId: 'fresh-match', policyIds: ['p'], mode: 'observe' },
+        ],
+      });
+    function Harness() {
+      const [open, setOpen] = useState(true);
+      const [events, setEvents] = useState<Sdk.DaemonInboxEvent[]>([v1]);
+      return (
+        <>
+          <I18nProvider language="en">
+            <InboxScheduler
+              client={client}
+              open={open}
+              onOpen={setOpen}
+              onEvents={vi.fn()}
+              events={events}
+            />
+          </I18nProvider>
+          <button type="button" onClick={() => setEvents([v1, v2])}>
+            Update evidence
+          </button>
+        </>
+      );
+    }
+    render(<Harness />);
+    await waitFor(() => expect(button('Settings').disabled).toBe(false));
+    fireEvent.click(button('Settings'));
+    fireEvent.click(button('Preview matches'));
+    await screen.findByText(/Switch to Manual and run analysis again/);
+    fireEvent.click(button('Update evidence'));
+    await waitFor(() =>
+      expect(screen.queryByText(/Switch to Manual/)).toBeNull(),
+    );
+    fireEvent.click(button('Preview matches'));
+    expect(await screen.findByText(/fresh-match/)).toBeTruthy();
   });
 
   it('disables retry and redirect until an uncertain dispatch has a result', async () => {

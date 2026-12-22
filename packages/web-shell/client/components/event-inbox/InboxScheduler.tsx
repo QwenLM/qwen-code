@@ -154,7 +154,10 @@ export function InboxScheduler({
   const [filter, setFilter] = useState<Filter>(start);
   const [detail, setDetail] = useState<DaemonInboxCaseDetail>();
   const [editing, setEditing] = useState(false);
-  const [preview, setPreview] = useState<DaemonInboxAgentPreview>();
+  const [preview, setPreview] = useState<{
+    key: string;
+    value: DaemonInboxAgentPreview;
+  }>();
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
   const controller = useRef<AbortController | null>(null);
@@ -172,6 +175,15 @@ export function InboxScheduler({
         version,
         workspaceId,
       })) ?? []);
+  const refKey = refs
+    .map(
+      ({ id, version, workspaceId }) => `${workspaceId ?? ''}/${id}@${version}`,
+    )
+    .join('\n');
+  const refKeyRef = useRef(refKey);
+  refKeyRef.current = refKey;
+  const lastRefKey = useRef(refKey);
+  const visiblePreview = preview?.key === refKey ? preview.value : undefined;
   const last = detail?.history.at(-1);
   const lastReason = last?.reason;
   const rejected = lastReason === 'reject' && last?.decisionId === proposal?.id;
@@ -245,6 +257,15 @@ export function InboxScheduler({
     [onDetailOpenChange, closeDetailRef],
   );
 
+  useEffect(() => {
+    if (lastRefKey.current === refKey) return;
+    lastRefKey.current = refKey;
+    setPreview(undefined);
+    setNotice((current) =>
+      current === 'staleManual' || current === 'staleEvents' ? '' : current,
+    );
+  }, [refKey]);
+
   const load = useCallback(
     async (
       signal: AbortSignal,
@@ -313,11 +334,13 @@ export function InboxScheduler({
       reloadOnConflict = true,
       conflictNotice = 'conflict',
       refreshDecisions = reloadOnError,
+      isCurrent,
     }: {
       reloadOnError?: boolean;
       reloadOnConflict?: boolean;
       conflictNotice?: string;
       refreshDecisions?: boolean;
+      isCurrent?: () => boolean;
     } = {},
   ) {
     if (busy) return;
@@ -330,7 +353,7 @@ export function InboxScheduler({
     try {
       await operation(signal);
     } catch (error) {
-      if (signal.aborted) return;
+      if (signal.aborted || (isCurrent && !isCurrent())) return;
       const conflict =
         typeof error === 'object' &&
         error !== null &&
@@ -661,26 +684,30 @@ export function InboxScheduler({
                 refs={refs}
                 onSave={save}
                 onEdit={() => setPreview(undefined)}
-                onPreview={(settings, eventRefs) =>
+                onPreview={(settings, eventRefs) => {
+                  const key = refKey;
+                  const isCurrent = () => key === refKeyRef.current;
                   void run(
                     async (signal) => {
                       const result = await client.previewInboxAgent(
                         { settings, eventRefs },
                         signal,
                       );
-                      if (!signal.aborted) setPreview(result);
+                      if (!signal.aborted && isCurrent())
+                        setPreview({ key, value: result });
                     },
                     {
                       reloadOnConflict: false,
                       conflictNotice: item ? 'staleEvents' : 'staleManual',
+                      isCurrent,
                     },
-                  )
-                }
+                  );
+                }}
               />
-              {preview && (
+              {visiblePreview && (
                 <div role="status">
-                  {preview.matches.length
-                    ? preview.matches.map((match, i) => (
+                  {visiblePreview.matches.length
+                    ? visiblePreview.matches.map((match, i) => (
                         <p key={i}>
                           {match.eventId} ·{' '}
                           {t(`eventInbox.schedulerSettings.${match.mode}`)} ·{' '}
