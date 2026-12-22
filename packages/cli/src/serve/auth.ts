@@ -432,12 +432,13 @@ export function allowOriginCors(
           : allowedHeaders,
       );
       res.setHeader('Access-Control-Max-Age', maxAgeSeconds);
-      res.setHeader(
-        'Access-Control-Expose-Headers',
-        exposeAcpHeaders
-          ? `${exposedHeaders}, Acp-Connection-Id`
-          : exposedHeaders,
-      );
+      let expose = exposeAcpHeaders
+        ? `${exposedHeaders}, Acp-Connection-Id`
+        : exposedHeaders;
+      if (/^\/workspaces\/[^/]+\/session\/[^/]+\/bundle\/?$/.test(req.path)) {
+        expose += ', Content-Disposition';
+      }
+      res.setHeader('Access-Control-Expose-Headers', expose);
       if (
         req.method === 'OPTIONS' &&
         (req.headers['access-control-request-method'] ||
