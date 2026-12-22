@@ -222,4 +222,205 @@ describe('captureStashCreateSafe / GitWorktreeService review hardening', () => {
     await fs.rm(lockPath);
     expect(await service.createStashSnapshot(repoRoot)).toBe('');
   });
+
+  it.skipIf(process.platform === 'win32')(
+    'does not cache a refresh whose scan began in an entry second and finished after an overwrite',
+    async () => {
+      const filterDir = await fs.mkdtemp(
+        path.join(os.tmpdir(), 'qwen-review-pause-filter-'),
+      );
+      const cacheBase = await fs.mkdtemp(
+        path.join(os.tmpdir(), 'qwen-review-scan-window-cache-'),
+      );
+      const outsideDir = await fs.mkdtemp(
+        path.join(os.tmpdir(), 'qwen-review-scan-window-outside-'),
+      );
+      const shadowCache = new GitShadowIndexCache({ baseDir: cacheBase });
+      const startedPath = path.join(filterDir, 'started');
+      const releasePath = path.join(filterDir, 'release');
+      const cleanScript = path.join(filterDir, 'clean.sh');
+      const aPath = path.join(repoRoot, 'a.txt');
+      const bPath = path.join(repoRoot, 'b.txt');
+      const baseFile = path.join(outsideDir, 'base.txt');
+      const editFile = path.join(outsideDir, 'edit.txt');
+      let pendingCapture: ReturnType<typeof captureStashCreateSafe> | undefined;
+      try {
+        await fs.writeFile(aPath, 'base\n');
+        await fs.writeFile(bPath, 'payload\n');
+        await fs.writeFile(
+          path.join(repoRoot, '.gitattributes'),
+          'b.txt filter=pause\n',
+        );
+        runGit(['add', '.']);
+        runGit(['commit', '--no-verify', '-m', 'add scan-window fixtures']);
+
+        await fs.writeFile(
+          cleanScript,
+          `#!/bin/sh\ntouch "${startedPath}"\nwhile [ ! -f "${releasePath}" ]; do sleep 0.05; done\ncat\n`,
+        );
+        await fs.chmod(cleanScript, 0o755);
+        runGit(['config', 'filter.pause.clean', cleanScript]);
+        runGit(['config', 'filter.pause.smudge', 'cat']);
+
+        const oldSeconds = Math.floor(Date.now() / 1000) - 3600;
+        await fs.writeFile(baseFile, 'base\n');
+        await fs.writeFile(editFile, 'edit\n');
+        await fs.utimes(baseFile, oldSeconds, oldSeconds);
+        await fs.utimes(editFile, oldSeconds, oldSeconds);
+
+        let prepared = false;
+        for (let attempt = 0; attempt < 5 && !prepared; attempt++) {
+          await shadowCache.clear();
+          await fs.writeFile(releasePath, '');
+          runGit(['reset', '--hard', 'HEAD']);
+          await fs.rm(startedPath, { force: true });
+          await fs.rm(releasePath, { force: true });
+          await waitForFreshSecondStart();
+          const secondStart = Math.floor(Date.now() / 1000);
+          execFileSync('cp', ['-p', baseFile, aPath], { stdio: 'pipe' });
+          const inodeBefore = (await fs.lstat(aPath)).ino;
+          const touchedAt = Date.now() / 1000;
+          await fs.utimes(bPath, touchedAt, touchedAt);
+
+          pendingCapture = captureStashCreateSafe(
+            repoRoot,
+            carryApplyErrorDetection,
+            { shadowCache },
+          );
+          const waitDeadline = Date.now() + 1000;
+          let filterStarted = false;
+          while (Date.now() < waitDeadline) {
+            filterStarted = await fs
+              .access(startedPath)
+              .then(() => true)
+              .catch(() => false);
+            if (filterStarted) break;
+            await new Promise((resolve) => setTimeout(resolve, 10));
+          }
+          if (!filterStarted || Math.floor(Date.now() / 1000) !== secondStart) {
+            await fs.writeFile(releasePath, '');
+            await pendingCapture;
+            pendingCapture = undefined;
+            continue;
+          }
+
+          execFileSync('cp', ['-p', editFile, aPath], { stdio: 'pipe' });
+          const inodeAfter = (await fs.lstat(aPath)).ino;
+          if (
+            Math.floor(Date.now() / 1000) !== secondStart ||
+            inodeAfter !== inodeBefore
+          ) {
+            await fs.writeFile(releasePath, '');
+            await pendingCapture;
+            pendingCapture = undefined;
+            continue;
+          }
+
+          // Hold the clean filter until the next second so the refreshed index
+          // is written strictly later than the entries scanned in secondStart.
+          await waitForFreshSecondStart();
+          await fs.writeFile(releasePath, '');
+          const captured = await pendingCapture;
+          pendingCapture = undefined;
+          expect(captured.captureError).toBeNull();
+          expect(captured.statRefreshRecovered).toBe(true);
+          expect(captured.stashCommit).toBe('');
+          expect(shadowCache.size).toBe(0);
+          expect(
+            runGit(['--no-optional-locks', 'status', '--porcelain']),
+          ).toContain('a.txt');
+          prepared = true;
+        }
+        expect(prepared).toBe(true);
+
+        await waitForFreshSecondStart();
+        const after = await captureStashCreateSafe(
+          repoRoot,
+          carryApplyErrorDetection,
+          { shadowCache },
+        );
+        expect(after.captureError).toBeNull();
+        expect(after.fromShadowCache).toBe(false);
+        expect(after.stashCommit).toMatch(/^[0-9a-f]{40}$/);
+        expect(runGit(['show', `${after.stashCommit}:a.txt`])).toBe('edit\n');
+
+        const service = new GitWorktreeService(repoRoot);
+        const created = await service.createUserWorktree(
+          'scan-window-edit',
+          'main',
+          { detached: true, carryDirtyState: true },
+        );
+        expect(created.success).toBe(true);
+        expect(
+          await fs.readFile(path.join(created.worktree!.path, 'a.txt'), 'utf8'),
+        ).toBe('edit\n');
+      } finally {
+        await fs.writeFile(releasePath, '').catch(() => {});
+        if (pendingCapture) {
+          await pendingCapture.catch(() => {});
+        }
+        await shadowCache.clear();
+        await fs.rm(cacheBase, { recursive: true, force: true });
+        await fs.rm(filterDir, { recursive: true, force: true });
+        await fs.rm(outsideDir, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'bypasses shadow caching when core.trustctime is a Git-false numeric value like 00',
+    async () => {
+      runGit(['config', 'core.trustctime', '00']);
+      const oldSeconds = Math.floor(Date.now() / 1000) - 3600;
+      const outsideDir = await fs.mkdtemp(
+        path.join(os.tmpdir(), 'qwen-review-trustctime-00-'),
+      );
+      const cacheBase = await fs.mkdtemp(
+        path.join(os.tmpdir(), 'qwen-review-trustctime-00-cache-'),
+      );
+      const shadowCache = new GitShadowIndexCache({ baseDir: cacheBase });
+      const trackedPath = path.join(repoRoot, 'tracked.txt');
+      try {
+        const keepFile = path.join(outsideDir, 'base.txt');
+        const editFile = path.join(outsideDir, 'edit.txt');
+        await fs.writeFile(keepFile, 'base\n');
+        await fs.writeFile(editFile, 'edit\n');
+        await fs.utimes(keepFile, oldSeconds, oldSeconds);
+        await fs.utimes(editFile, oldSeconds, oldSeconds);
+
+        execFileSync('cp', ['-p', keepFile, trackedPath], { stdio: 'pipe' });
+        const inodeBefore = (await fs.lstat(trackedPath)).ino;
+        await waitForFreshSecondStart();
+        const warm = await captureStashCreateSafe(
+          repoRoot,
+          carryApplyErrorDetection,
+          { shadowCache },
+        );
+        expect(warm.captureError).toBeNull();
+        expect(warm.statRefreshRecovered).toBe(true);
+        expect(shadowCache.size).toBe(0);
+
+        await new Promise((resolve) => setTimeout(resolve, 2100));
+        execFileSync('cp', ['-p', editFile, trackedPath], { stdio: 'pipe' });
+        const inodeAfter = (await fs.lstat(trackedPath)).ino;
+        expect(inodeAfter).toBe(inodeBefore);
+
+        const after = await captureStashCreateSafe(
+          repoRoot,
+          carryApplyErrorDetection,
+          { shadowCache },
+        );
+        expect(after.captureError).toBeNull();
+        expect(after.fromShadowCache).toBe(false);
+        expect(after.stashCommit).toMatch(/^[0-9a-f]{40}$/);
+        expect(runGit(['show', `${after.stashCommit}:tracked.txt`])).toBe(
+          'edit\n',
+        );
+      } finally {
+        await shadowCache.clear();
+        await fs.rm(cacheBase, { recursive: true, force: true });
+        await fs.rm(outsideDir, { recursive: true, force: true });
+      }
+    },
+  );
 });

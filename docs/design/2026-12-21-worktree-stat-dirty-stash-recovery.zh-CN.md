@@ -178,8 +178,8 @@ export interface SourceIndexFingerprint {
 
 #### 5. stat 基线稳定性与策略闸
 
-- **发布时必须具备稳定基线**：写入缓存前，`analyzeIndexStatBaseline()` 扫描刷新后索引的条目（支持 v2/v3/v4 与 SHA-1 / SHA-256 `objectFormat`，遇到 split-index 的 `link` 扩展或损坏缓冲则保守拒绝）。仅当刷新后索引的写入秒**严格晚于**全部条目的 `ctime` 秒与 `mtime` 秒时才缓存该快照。仍处于刷新当秒（例如刚被 `touch` 或 `cp -p`）或 `mtime` 位于未来的条目不会被缓存；跨过该秒后的下一次捕获会从源索引重新验证一次，产生时间戳严格新于这些条目的稳定快照再写入缓存。后续租借因此恢复的是非 racy 时间戳，Git 不再重读内容（clean filter 调用降为 0），而同秒修改保护在时间窗口结束前保持完整。
-- **`core.trustctime=false` 或 `core.checkStat=minimal` 时绕过缓存**：`resolveShadowCachePolicy()` 通过单次 `git config -z --includes --get-regexp` 读取 `core.trustctime`、`core.checkStat` 与 `extensions.objectFormat`（查询失败时保守绕过缓存）。当仓库不信任 ctime 或禁用完整 stat 校验时，现有条目被淘汰，租借与写入均不执行，从而避免等长且保留旧 mtime 的 `cp -p` 覆盖被缓存 stat 基线误判为干净。
+- **发布时必须具备稳定基线**：写入缓存前，`analyzeIndexStatBaseline()` 扫描刷新后索引的条目（支持 v2/v3/v4 与 SHA-1 / SHA-256 `objectFormat`，遇到 split-index 的 `link` 扩展或损坏缓冲则保守拒绝）。仅当全部条目的 `ctime` 秒与 `mtime` 秒同时**严格早于**捕获扫描开始秒（在第一次 `stash create` 前记录）和刷新后索引的写入秒时才缓存该快照。扫描开始秒校验会拒绝这样的刷新：刷新在条目的当秒开始，期间被暂停（例如遇到耗时的 clean filter），等跨秒后才写入索引；否则期间发生的同秒等长覆盖会被错误缓存。仍处于扫描当秒或刷新当秒（例如刚被 `touch` 或 `cp -p`）或 `mtime` 位于未来的条目不会被缓存；跨过该秒后的下一次捕获会从源索引重新验证一次，产生时间戳严格新于这些条目的稳定快照再写入缓存。后续租借因此恢复的是非 racy 时间戳，Git 不再重读内容（clean filter 调用降为 0），而同秒修改保护在时间窗口结束前保持完整。
+- **显式配置了非真值的 `core.trustctime`（例如 `false`、`00`、`0x0` 或空值）或 `core.checkStat=minimal` 时绕过缓存**：`resolveShadowCachePolicy()` 通过单次 `git config -z --includes --get-regexp` 读取 `core.trustctime`、`core.checkStat` 与 `extensions.objectFormat`（查询失败时保守绕过缓存）。`core.trustctime` 仅在生效值为 Git 明确真值拼写（`true`、`yes`、`on`、`1`）时启用缓存；其他任意显式写法（包括 Git 解析为 false 的数字零写法）均保守绕过。当仓库不信任 ctime 或禁用完整 stat 校验时，现有条目被淘汰，租借与写入均不执行，从而避免等长且保留旧 mtime 的 `cp -p` 覆盖被缓存 stat 基线误判为干净。
 - **交接删除探测同样复用刷新租借索引**：`GitWorktreeService.removeDeletedToDirectoryFiles()` 用源 worktree 的 layout 索引路径将 `git --no-optional-locks status --porcelain -z` 删除探测包在 `withRefreshedShadowIndex()` 中，与 `captureDirtyState()` 保持一致。
 
 #### 6. 端到端捕获流程
@@ -201,7 +201,7 @@ captureStashCreateSafe(cwd, errors, options)
   │     │     └── 在同一 captureGit（同 tempIndexPath / fallback）上重试第 2 次
   │     │           ├── 成功（statRefreshRecovered = true）：
   │     │           │     ├── 若 usedTempIndex && trustctime && sourceLock 仍不存在 && 指纹未变
-  │     │           │     │   且全部条目 ctime/mtime 秒 < 刷新索引写入秒：
+  │     │           │     │   且全部条目 ctime/mtime 秒 < 扫描开始秒且 < 刷新索引写入秒：
   │     │           │     │     原子发布 tempIndexPath + SHA-256 摘要 + mtime 整秒（独立文件名 + LRU）
   │     │           │     └── 返回 stashCommit（"" 或 SHA）
   │     │           └── 失败 -> 返回 captureError（fail-closed，守住 R8-6 / R13-1）
@@ -233,7 +233,7 @@ captureStashCreateSafe(cwd, errors, options)
 - **跨平台文件系统语义**：`COPYFILE_FICLONE` 在 APFS、btrfs 及支持 reflink 的 XFS 上近乎零成本写时克隆，在不支持 reflink 的文件系统或平台上透明回退为 `COPYFILE_EXCL` 字节拷贝；`bigint` `lstat` 五元组（`dev`、`ino`、`size`、`mtimeNs`、`ctimeNs`）配合 git 原子 `rename` 切换 inode，即使在粗粒度时间戳文件系统上也能可靠检测源索引变更。整秒 mtime 恢复在纳秒精度与秒精度两种 git 构建上都是保守值。
 - **临时磁盘占用有界**：最多缓存 `16` 份 shadow 文件（最坏情况下单份 `<= 64 MiB`），且严格按需懒分配，仅在真正触发 stat-dirty 自愈的仓库上产生，并在驱逐与进程退出时清理。
 - **有界重试与缓存完整性风险控制**：缓存损坏（包括仍可解析的位级篡改）在租借阶段就于 git 执行前被 SHA-256 校验拒绝并回退到源索引新鲜拷贝；热缓存上的 git 失败沿用同一有界单次重试（可通过稳定基线校验后重新发布刷新条目），不做递归回退，因此持续静默失败在冷、热两条路径上都至多消耗两次 `stash create`。
-- **stat 基线投毒与 racy 重读控制**：缓存发布要求刷新索引时间戳严格晚于全部条目的 ctime/mtime 秒（刷新当秒被触碰的条目在后续刷新中重新验证），且 `core.trustctime=false` 时完全绕过缓存。两者共同防止保留旧 mtime 的等长 `cp -p` 覆盖被缓存 stat 基线掩盖，并避免同秒条目在每次租借时触发 clean filter 重读。
+- **stat 基线投毒与 racy 重读控制**：缓存发布要求全部条目的 ctime/mtime 秒同时严格早于捕获扫描开始秒（在第一次 `stash create` 前记录）与刷新索引写入秒；因此在条目当秒开始、跨到下一秒才结束的刷新（例如被缓慢的 clean filter 暂停）绝不会写入缓存。仅 `core.trustctime` 的明确真值拼写才启用缓存，其他任意显式写法（如 `00`）或 `core.checkStat=minimal` 都完全绕过缓存。这些措施共同防止保留旧 mtime 的等长 `cp -p` 覆盖（包含发生在刷新进行期间的覆盖）被缓存 stat 基线掩盖，并避免同秒条目在每次租借时触发 clean filter 重读。
 - **对外契约零破坏**：HTTP `409`（`worktree_git_locked`、`worktree_merge_in_progress`、`handoff_carry_failed`）与 `500`（`worktree_create_failed`）响应结构保持向后兼容，仅去除无类型失败消息中的冗余 `Error: ` 前缀。
 
 ## 7. 双向验证计划与验收标准
@@ -264,7 +264,8 @@ captureStashCreateSafe(cwd, errors, options)
 5. **文件体积棘轮闸**：`node scripts/ts-file-size-ratchet.mjs` 通过，且 `packages/core/src/services/gitWorktreeService.ts` 净增控制在 `+30` 行硬上限内。
 6. **被篡改的缓存 shadow 索引**：在磁盘上翻转缓存 shadow 索引的比特位（包括可解析且原生 git 会当作干净树的 `CE_VALID` 翻转）会在租借阶段被 SHA-256 校验拒绝、淘汰条目并回退到源索引，仍将更新的修改正确带入工作树（通过检查目标文件内容验证）。
 7. **热缓存重试预算**：在热缓存叠加持续静默 exit-1 shim 时，`captureStashCreateSafe()` 恰好调用 `stash create` 两次并返回 fail-closed 错误，不做递归回退。
-8. **保留旧 mtime 的等长覆盖与 trustctime 策略**：在刷新当秒用 `cp -p` 以旧 mtime 与等长修改内容覆盖已跟踪文件不会写入缓存，后续捕获（通过 stash 内容与创建出的工作树文件内容核对）正确携带该修改；设置 `core.trustctime=false` 或 `core.checkStat=minimal` 时缓存读写均被绕过（`size === 0`）且覆盖仍能被检测；缓存发布拒绝条目 ctime/mtime 位于刷新当秒或未来、损坏索引以及 split-index 缓冲。
+8. **保留旧 mtime 的等长覆盖与 trustctime 策略**：在刷新当秒用 `cp -p` 以旧 mtime 与等长修改内容覆盖已跟踪文件不会写入缓存，后续捕获（通过 stash 内容与创建出的工作树文件内容核对）正确携带该修改；设置 `core.trustctime=false`、`core.trustctime=00` 或 `core.checkStat=minimal` 时缓存读写均被绕过（`size === 0`）且覆盖仍能被检测；缓存发布拒绝条目不早于扫描开始秒、位于刷新当秒或未来，以及损坏索引与 split-index 缓冲。
+9. **跨秒刷新窗口**：刷新在起始秒扫描时被透传 clean filter 暂停到下一秒，期间在同一秒内以 `cp -p` 旧 mtime 等长覆盖已跟踪文件，该快照不会写入缓存（`size === 0`）；下一次独立捕获返回包含修改后文件内容的 stash，创建出的工作树也携带该修改。
 
 ### 7.3 验收标准
 
@@ -272,5 +273,6 @@ captureStashCreateSafe(cwd, errors, options)
 - 上述全部正向与反向测试用例通过，且 R8-6、R13-1、`worktree_git_locked`、`worktree_merge_in_progress` 零回归。
 - 评审加固回归全部通过：同秒等长修改在恢复 mtime 时间基准后仍被正确捕获；被篡改缓存索引经摘要校验拒绝后通过源索引回退携带最新文件内容；热缓存持续静默失败限定为两次 `stash create` 调用；后续 status 命令租借刷新后的 shadow 索引并清理临时目录。
 - 第二轮评审加固全部通过：刷新当秒的条目不会被缓存，跨秒后重新验证一次，后续 stash、status 与 handoff 删除探测的 clean filter 读取均为 0；`cp -p` 保留旧 mtime 的等长覆盖（同秒、`core.trustctime=false` 或 `core.checkStat=minimal`）不会被缓存掩盖，最新修改内容正确进入创建出的工作树。
+- 第三轮评审加固全部通过：同秒旧 mtime 覆盖发生在跨秒暂停的刷新窗口内时不会写入缓存，下一次独立捕获与创建出的工作树均携带修改后的内容；Git 解析为 false 的 `core.trustctime` 写法（如 `00`）同样绕过缓存并仍能检测覆盖。
 - 真实 git 仓库验证确认：对 stat-dirty / content-clean 仓库连续发送 `POST /session`（`carryDirtyState: true`）均成功，源 `.git/index` 未被加锁或改写，且第 2 次请求直接命中 shadow 缓存、零重试返回。
 - 中英双语设计文档保持同步、通过 Prettier 格式化检查，且所有相对链接解析有效。

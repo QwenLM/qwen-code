@@ -440,7 +440,7 @@ describe('GitShadowIndexCache', () => {
     }
   });
 
-  it('requires a stable stat baseline when caching: entry ctime/mtime must predate the refresh second', async () => {
+  it('requires a stable stat baseline when caching: entry ctime/mtime must predate scan start and refresh second', async () => {
     const baselineSeconds = 1_700_000_500;
     const make = async (name: string, index: Buffer) => {
       const fixture = await createCheckoutFixture(name, 'source', 'unused');
@@ -449,17 +449,25 @@ describe('GitShadowIndexCache', () => {
       await fs.utimes(fixture.refreshedPath, baseline, baseline);
       return fixture;
     };
-    const storeWithBaselineCheck = (fixture: {
-      sourceIndexPath: string;
-      fingerprint: SourceIndexFingerprint;
-      refreshedPath: string;
-    }) =>
+    const storeWithBaselineCheck = (
+      fixture: {
+        sourceIndexPath: string;
+        fingerprint: SourceIndexFingerprint;
+        refreshedPath: string;
+      },
+      scanStartedAtSeconds = baselineSeconds,
+    ) =>
       cache.store(
         fixture.sourceIndexPath,
         fixture.fingerprint,
         fixture.refreshedPath,
         undefined,
-        { requireStableStatBaseline: { oidBytes: 20 } },
+        {
+          requireStableStatBaseline: {
+            oidBytes: 20,
+            scanStartedAtSeconds,
+          },
+        },
       );
 
     const stable = await make(
@@ -525,6 +533,21 @@ describe('GitShadowIndexCache', () => {
       }),
     );
     await storeWithBaselineCheck(futureMtime);
+    expect(cache.size).toBe(1);
+
+    const scanStartedSameSecond = await make(
+      'unstable-scan-start',
+      buildIndexBuffer({
+        entries: [
+          {
+            path: 'a.txt',
+            ctimeSec: baselineSeconds - 1,
+            mtimeSec: baselineSeconds - 1,
+          },
+        ],
+      }),
+    );
+    await storeWithBaselineCheck(scanStartedSameSecond, baselineSeconds - 1);
     expect(cache.size).toBe(1);
 
     const unparseable = await make(

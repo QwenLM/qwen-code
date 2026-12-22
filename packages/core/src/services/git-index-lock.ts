@@ -280,6 +280,11 @@ const DEFAULT_SHADOW_CACHE_POLICY: ShadowCachePolicy = {
   oidBytes: 20,
 };
 
+// Git also parses integer booleans (for example `00` and `0x0`) as false.
+// Enable caching only for explicit canonical true spellings; every other
+// present spelling bypasses the cache conservatively.
+const SHADOW_CACHE_TRUSTCTIME_TRUE_VALUES = new Set(['true', 'yes', 'on', '1']);
+
 async function resolveShadowCachePolicy(
   cwd: string,
 ): Promise<ShadowCachePolicy> {
@@ -314,7 +319,7 @@ async function resolveShadowCachePolicy(
         .trim()
         .toLowerCase();
       if (key === 'core.trustctime') {
-        trustCtime = !['false', 'no', 'off', '0', ''].includes(raw);
+        trustCtime = SHADOW_CACHE_TRUSTCTIME_TRUE_VALUES.has(raw);
       } else if (key === 'core.checkstat') {
         checkStatMinimal = raw !== '' && raw !== 'default';
       } else if (key === 'extensions.objectformat') {
@@ -1535,6 +1540,7 @@ export async function captureStashCreateSafe(
   const fromShadowCache =
     prep.kind === 'ready' && prep.fromShadowCache === true;
   const startedAt = Date.now();
+  const scanStartedAtSeconds = Math.floor(startedAt / 1000);
   let outcome: CaptureStashCreateResult | undefined;
 
   try {
@@ -1592,7 +1598,12 @@ export async function captureStashCreateSafe(
               prep.sourceFingerprint,
               prep.tempIndexPath,
               prep.sourceLockPath,
-              { requireStableStatBaseline: { oidBytes: policy.oidBytes } },
+              {
+                requireStableStatBaseline: {
+                  oidBytes: policy.oidBytes,
+                  scanStartedAtSeconds,
+                },
+              },
             );
           }
         }

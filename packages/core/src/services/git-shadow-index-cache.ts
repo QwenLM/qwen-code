@@ -41,11 +41,15 @@ export interface GitShadowIndexCacheOptions {
 export interface ShadowIndexStoreOptions {
   /**
    * When set, only cache the refreshed index if every entry's ctime and mtime
-   * second is strictly older than the refreshed index's own write second.
-   * Entries still inside the refresh second (or with future mtimes) stay
-   * uncached until a later refresh proves a stable stat baseline.
+   * second is strictly older than both the capture scan's start second and the
+   * refreshed index's own write second. Entries still inside the scan or
+   * refresh second (or with future mtimes) stay uncached until a later refresh
+   * proves a stable stat baseline.
    */
-  requireStableStatBaseline?: { oidBytes: number };
+  requireStableStatBaseline?: {
+    oidBytes: number;
+    scanStartedAtSeconds: number;
+  };
 }
 
 interface ShadowIndexEntry {
@@ -469,14 +473,15 @@ export class GitShadowIndexCache {
         return;
       }
       if (options?.requireStableStatBaseline) {
-        const baseline = analyzeIndexStatBaseline(
-          stagingBytes,
-          options.requireStableStatBaseline.oidBytes,
-        );
+        const { oidBytes, scanStartedAtSeconds } =
+          options.requireStableStatBaseline;
+        const baseline = analyzeIndexStatBaseline(stagingBytes, oidBytes);
         if (
           !baseline ||
           refreshedMtimeSeconds <= baseline.maxCtimeSeconds ||
-          refreshedMtimeSeconds <= baseline.maxMtimeSeconds
+          refreshedMtimeSeconds <= baseline.maxMtimeSeconds ||
+          scanStartedAtSeconds <= baseline.maxCtimeSeconds ||
+          scanStartedAtSeconds <= baseline.maxMtimeSeconds
         ) {
           await removeFileQuietly(stagingPath);
           return;
