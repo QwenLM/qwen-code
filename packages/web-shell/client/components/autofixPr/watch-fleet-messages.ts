@@ -242,8 +242,37 @@ export const WATCH_FLEET_MESSAGES_JA: Record<string, MessageEntry> = {
   'watchFleet.badge.unwatched': '未監視',
   'watchFleet.badge.starting': '開始しています…',
   'watchFleet.badge.conflict': 'マージ競合',
+  'watchFleet.badge.verificationFailed': '検証に失敗しました',
   'watchFleet.badge.blocked': 'ブロック済み',
   'watchFleet.badge.failed': '失敗',
+  'watchFleet.action.merge': 'マージ',
+  'watchFleet.batchMerge.action': (v) => `一括マージ (${v?.['count'] ?? 0})`,
+  'watchFleet.batchMerge.titleSingle': (v) => `PR #${v?.['pr'] ?? ''} をマージ`,
+  'watchFleet.batchMerge.titleBatch': (v) =>
+    `PR を一括マージ (${v?.['count'] ?? 0})`,
+  'watchFleet.batchMerge.description':
+    '各 PR は、最新の HEAD SHA とマージ可否を確認したうえで順にマージします。',
+  'watchFleet.batchMerge.methodLabel': 'マージ方法',
+  'watchFleet.batchMerge.method.squash': 'スカッシュ',
+  'watchFleet.batchMerge.method.merge': 'マージコミット',
+  'watchFleet.batchMerge.method.rebase': 'リベース',
+  'watchFleet.batchMerge.autoMergeFallback':
+    'ブランチ保護でブロックされた場合は自動マージを有効にする',
+  'watchFleet.batchMerge.confirmSingle': 'マージを確認',
+  'watchFleet.batchMerge.confirmBatch': (v) =>
+    `マージを確認 (${v?.['count'] ?? 0})`,
+  'watchFleet.batchMerge.stopRemaining': '残りを停止',
+  'watchFleet.batchMerge.retryFailed': (v) =>
+    `失敗した項目を再試行 (${v?.['count'] ?? 0})`,
+  'watchFleet.batchMerge.status.pending': '待機中',
+  'watchFleet.batchMerge.status.running': 'マージ中…',
+  'watchFleet.batchMerge.status.merged': 'マージ済み',
+  'watchFleet.batchMerge.status.auto_merged': '自動マージを有効にしました',
+  'watchFleet.batchMerge.status.failed': '失敗',
+  'watchFleet.batchMerge.summary': (v) =>
+    `マージ済み ${v?.['merged'] ?? 0} · 自動マージ ${v?.['autoMerged'] ?? 0} · 失敗 ${v?.['failed'] ?? 0} / ${v?.['total'] ?? 0}`,
+  'watchFleet.batchMerge.unavailable':
+    'マージ用のデーモンクライアントを利用できません。',
   'watchFleet.audit.phase.queued': '監査中 (待機中)',
   'watchFleet.audit.phase.openEndedProgress': (v) =>
     `監査中 (オープンエンド ${v?.['completed'] ?? 0}/${v?.['required'] ?? 0})`,

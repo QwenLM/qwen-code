@@ -87,6 +87,7 @@ export const WORKSPACE_PRS_S2_MESSAGES_JA: Record<string, MessageEntry> = {
   'workspacePrsS2.filter.all': 'すべて',
   'workspacePrsS2.filter.mine': '自分のPR',
   'workspacePrsS2.filter.attention': '対応が必要',
+  'workspacePrsS2.filter.ready_to_merge': 'マージ可能',
   'workspacePrsS2.filter.draft': '下書き',
   'workspacePrsS2.filter.watching': '監視中',
   'workspacePrsS2.sortLabel': '並べ替え順',

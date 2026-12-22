@@ -332,6 +332,10 @@ export const PR_ATTENTION_MESSAGES_JA: Record<string, MessageEntry> = {
     'このプルリクエストにはマージ競合があり、マージ前に解決する必要があります。',
   'sidebar.sessionPrMergeBlockedHint':
     'マージルールまたはチェックがまだ満たされていません。直接マージすると GitHub に拒否される可能性があります。代わりに自動マージの有効化を検討してください。',
+  'sidebar.sessionPrMergeUnstableHint':
+    '必須のマージルールは満たされていますが、必須ではないチェックがまだ実行中または失敗しています。この状態では自動マージを利用できません。今すぐマージするか、それらのチェックが完了するまで待ってください。',
+  'sidebar.sessionPrMergeUnstableQueueHint':
+    '必須のマージルールは満たされていますが、必須ではないチェックがまだ実行中または失敗しています。自動マージを有効にすると、このプルリクエストをベースブランチのマージキューに追加できます。',
   'sidebar.sessionPrMergeHeadLabel': (v) => `ヘッド ${v?.['sha'] ?? ''}`,
   'sidebar.sessionPrMergeCommitTitleLabel': 'コミットタイトル（任意）',
   'sidebar.sessionPrMergeCommitTitlePlaceholder':

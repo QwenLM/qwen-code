@@ -396,7 +396,14 @@ const SHORT_ACTION_LABELS: Record<
   },
 
   ja: {
-    updatedTodos: 'タスクリストの更新',
+    editedFiles: '編集',
+    ranCommands: 'コマンド',
+    readFiles: '読み取り',
+    searched: '検索',
+    ranAgents: 'エージェント',
+    updatedTodos: 'タスク更新',
+    askedQuestions: '質問',
+    otherTools: 'その他',
   },
 };
 

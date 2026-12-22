@@ -300,6 +300,8 @@ ${v.url}`
   'footnotes.citations': (v) => `${v?.count ?? 0} 件の引用`,
   'daemon.connection.paused':
     'サービスに接続できません。再接続中は自動更新を一時停止しています。',
+  'daemon.connection.offline':
+    '現在オフラインです。オンラインに戻ると自動的に再接続します。',
   'daemon.connection.authRequired':
     'サービスの認証に失敗しました。認証情報を確認してください。自動更新は一時停止されています。',
   'daemon.connection.unavailable': 'サービスに接続できません。',
@@ -4431,6 +4433,10 @@ ${v.url}`
   'model.recent': '最近使用',
   'model.pin': 'お気に入りに追加',
   'model.unpin': 'お気に入りから削除',
+  'model.alias': 'ローカル別名',
+  'model.samples': 'サンプル不足',
+  'model.success': '成功率',
+  'model.ttft': (v) => `平均 TTFT ${v?.['ms']} ミリ秒`,
   'model.section': 'モデル',
   'model.search': 'モデルを検索',
   'reasoning.options': 'オプション',
@@ -5161,6 +5167,7 @@ ${v.url}`
   'tasks.paused': '一時停止中',
   'tasks.kind.shell': 'シェル',
   'tasks.kind.monitor': 'モニター',
+  'tasks.kind.mcpEvents': 'MCP イベント',
   'tasks.kind.workflow': 'ワークフロー',
   'workflow.graph.waiting': '最初のエージェントのディスパッチを待っています…',
   'workflow.graph.notRecorded': 'この実行の実行グラフは保存されていません。',

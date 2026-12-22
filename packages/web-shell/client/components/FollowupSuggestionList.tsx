@@ -61,6 +61,7 @@ const labels: Record<
   ja: {
     expand: (count) => `${count} 件の追加提案を表示`,
     collapse: '候補の表示を減らす',
+    dismissAll: 'すべての提案を閉じる',
   },
 };
 

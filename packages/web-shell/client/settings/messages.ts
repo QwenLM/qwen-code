@@ -496,6 +496,8 @@ export const SETTINGS_MESSAGES_JA: Record<string, SettingsMessage> = {
     '空欄にするとモデル ID から上限を推測します。既存のセッションで新しい上限を使用するには再起動が必要です。',
   'settings.models.windowSaved':
     '保存しました。適用するには既存のセッションを再起動してください。',
+  'settings.models.externalChangeNotice':
+    'この設定は別の場所で更新されました。編集内容は保持されています。保存する前に確認してください。',
   'settings.models.saved': '保存済み',
   'model.setCompaction': '圧縮モデルを設定',
   'settings.label.advisorModel': 'アドバイザーモデル',
