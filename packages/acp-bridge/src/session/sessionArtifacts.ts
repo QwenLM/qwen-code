@@ -273,7 +273,11 @@ export class SessionArtifactAuthorizationError extends Error {
   }
 }
 
+const VIDEO_OUTPUT_PATH =
+  /^generated-videos\/vid_[0-9a-f]{32}(?:-[0-9a-f]{8})?(?:\.mp4|\.mov|-last-frame\.jpg)$/;
+
 interface SessionArtifactStoreOptions {
+  videoOutputCwd?: () => string;
   sessionId: string;
   workspaceCwd: string;
   runtimeBaseDir?: string;
@@ -320,6 +324,7 @@ interface WorkspaceStatusExpected {
 export class SessionArtifactStore {
   private readonly sessionId: string;
   private readonly workspaceCwd: string;
+  private readonly videoOutputCwd?: () => string;
   private readonly runtimeBaseDir: string;
   private readonly maxArtifacts: number;
   private readonly persistence?: SessionArtifactPersistence;
@@ -353,6 +358,7 @@ export class SessionArtifactStore {
   constructor(options: SessionArtifactStoreOptions) {
     this.sessionId = options.sessionId;
     this.workspaceCwd = options.workspaceCwd;
+    this.videoOutputCwd = options.videoOutputCwd;
     this.runtimeBaseDir = options.runtimeBaseDir ?? Storage.getRuntimeBaseDir();
     this.maxArtifacts = options.maxArtifacts ?? 200;
     this.persistence = options.persistence;
@@ -500,6 +506,100 @@ export class SessionArtifactStore {
     });
   }
 
+  // Video tasks report paths relative to their execution directory. File
+  // reads and artifact identities are always relative to the bound workspace.
+  private async videoWorkspacePath(outputPath: string): Promise<string> {
+    const cwd = this.videoOutputCwd?.() ?? this.workspaceCwd;
+    if (cwd === this.workspaceCwd) return outputPath;
+    const root = await this.getRealWorkspaceCwdForValidation();
+    const relative = path.relative(root, await fs.realpath(cwd));
+    return normalizeWorkspacePath(path.join(relative, outputPath), root);
+  }
+
+  /** One durable receipt per generated file, even when the caller lost the RPC reply. */
+  async publishVideoArtifact(
+    input: Record<string, unknown>,
+  ): Promise<{ artifactId: string; changes: SessionArtifactChange[] }> {
+    const {
+      sessionId,
+      turnId,
+      toolCallId,
+      workspacePath: outputPath,
+      mimeType,
+      sizeBytes,
+      metadata,
+    } = input;
+    const taskId =
+      metadata && typeof metadata === 'object' && 'taskId' in metadata
+        ? metadata.taskId
+        : undefined;
+    const role =
+      metadata && typeof metadata === 'object' && 'role' in metadata
+        ? metadata.role
+        : undefined;
+    const isFrame = role === 'lastFrame';
+    if (
+      sessionId !== this.sessionId ||
+      typeof turnId !== 'string' ||
+      !turnId ||
+      typeof toolCallId !== 'string' ||
+      !toolCallId ||
+      typeof taskId !== 'string' ||
+      !/^vid_[0-9a-f]{32}$/.test(taskId) ||
+      (!isFrame && role !== 'video') ||
+      typeof sizeBytes !== 'number' ||
+      !Number.isSafeInteger(sizeBytes) ||
+      sizeBytes < 1 ||
+      typeof outputPath !== 'string' ||
+      !outputPath.startsWith('generated-videos/' + taskId) ||
+      !VIDEO_OUTPUT_PATH.test(outputPath) ||
+      (isFrame
+        ? !outputPath.endsWith('.jpg') || mimeType !== 'image/jpeg'
+        : outputPath.endsWith('.jpg') ||
+          mimeType !==
+            (outputPath.endsWith('.mov') ? 'video/quicktime' : 'video/mp4'))
+    ) {
+      throw new SessionArtifactValidationError(
+        'Invalid video output',
+        'workspacePath',
+      );
+    }
+    const workspacePath = await this.videoWorkspacePath(outputPath);
+    const id = stableSessionArtifactId(
+      this.sessionId,
+      buildIdentityKey({ workspacePath }),
+    );
+    const result = await this.upsertMany(
+      [
+        {
+          source: 'tool',
+          toolName: 'video_gen',
+          turnId,
+          toolCallId,
+          turnOrder: this.resolveTurnOrder(turnId),
+          workspacePath,
+          title: path.basename(workspacePath),
+          storage: 'workspace',
+          retention: 'restorable',
+          kind: isFrame ? 'image' : 'video',
+          mimeType: isFrame
+            ? 'image/jpeg'
+            : workspacePath.endsWith('.mov')
+              ? 'video/quicktime'
+              : 'video/mp4',
+          sizeBytes,
+          metadata: { taskId, role },
+        },
+      ],
+      { strict: true },
+    );
+    const stored = this.artifacts.get(id);
+    if (this.tombstonedIds.has(id)) return { artifactId: id, changes: [] };
+    if (!stored?.persistedAt || stored.status !== 'available')
+      throw new Error('Video output was not persisted or is unavailable');
+    return { artifactId: id, changes: result.changes };
+  }
+
   async upsertMany(
     inputs: SessionArtifactInput[],
     options: {
@@ -527,13 +627,25 @@ export class SessionArtifactStore {
           const expanded = await this.expandWorkspaceDirectoryInput(input);
           for (const item of expanded.inputs) {
             try {
-              normalizedResults.push(
-                await this.normalizeInput(
-                  item,
-                  ++this.receivedSeq,
-                  options.trustedPublisher === true,
-                ),
+              const normalized = await this.normalizeInput(
+                item,
+                ++this.receivedSeq,
+                options.trustedPublisher === true,
               );
+              if (
+                normalized.toolName === 'video_gen' &&
+                normalized.workspacePath
+              ) {
+                const previous = this.artifacts.get(normalized.id);
+                if (
+                  this.tombstonedIds.has(normalized.id) ||
+                  (previous?.toolName === 'video_gen' &&
+                    previous.persistedAt &&
+                    previous.status === 'available')
+                )
+                  continue;
+              }
+              normalizedResults.push(normalized);
             } catch (error) {
               if (validationStrict) {
                 throw error;
@@ -1169,6 +1281,34 @@ export class SessionArtifactStore {
         }
         try {
           const input = persistedArtifactToInput(artifact);
+          // Older worktree videos were journaled as missing under a cwd-relative ID.
+          let expectedId = artifact.id;
+          if (
+            options.workspaceAccess !== 'metadata-only' &&
+            artifact.status === 'missing' &&
+            artifact.storage === 'workspace' &&
+            artifact.source === 'tool' &&
+            artifact.toolName === 'video_gen' &&
+            artifact.workspacePath &&
+            VIDEO_OUTPUT_PATH.test(artifact.workspacePath) &&
+            artifact.id ===
+              stableSessionArtifactId(
+                this.sessionId,
+                buildIdentityKey(artifact),
+              )
+          ) {
+            input.workspacePath = await this.videoWorkspacePath(
+              artifact.workspacePath,
+            );
+            expectedId = stableSessionArtifactId(
+              this.sessionId,
+              buildIdentityKey(input),
+            );
+            if (this.tombstonedIds.has(expectedId)) {
+              expectedExpiredDrops++;
+              continue;
+            }
+          }
           if (input.retention === 'pinned') {
             input.retention = 'restorable';
             warnings.push(
@@ -1205,7 +1345,7 @@ export class SessionArtifactStore {
           }
           const stickyApplied =
             normalized.persistenceWarning === 'sticky_override_active';
-          if (normalized.id !== artifact.id) {
+          if (normalized.id !== expectedId) {
             warnings.push(`skipped artifact with mismatched id ${artifact.id}`);
             continue;
           }
@@ -1885,6 +2025,15 @@ export class SessionArtifactStore {
         'workspacePath',
       );
     }
+    if (
+      input.toolName === 'video_gen' &&
+      (!stat.isFile() || stat.size !== input.sizeBytes)
+    ) {
+      throw new SessionArtifactValidationError(
+        'Video output changed before publication',
+        'workspacePath',
+      );
+    }
     let walkDir = absolutePath;
     let walkRelative = normalizedPath;
     if (stat.isSymbolicLink()) {
@@ -2127,9 +2276,23 @@ export class SessionArtifactStore {
         : await this.getInitialWorkspaceStatus(
             workspacePath,
             options.workspaceExpected,
-            { hashContent: options.hashWorkspaceContent !== false },
+            {
+              hashContent: options.hashWorkspaceContent !== false,
+              rejectSymlinks: input.toolName === 'video_gen',
+            },
           )
       : undefined;
+    if (
+      !options.fromRestore &&
+      input.toolName === 'video_gen' &&
+      (workspaceStatus?.status !== 'available' ||
+        workspaceStatus.sizeBytes !== input.sizeBytes)
+    ) {
+      throw new SessionArtifactValidationError(
+        'Video output changed before publication',
+        'workspacePath',
+      );
+    }
     if (workspaceStatus?.escaped) {
       throw new SessionArtifactValidationError(
         'workspacePath must stay inside the workspace',
@@ -2318,8 +2481,8 @@ export class SessionArtifactStore {
 
   private async getInitialWorkspaceStatus(
     workspacePath: string,
-    expected?: WorkspaceStatusExpected,
-    options: { hashContent: boolean } = { hashContent: true },
+    expected: WorkspaceStatusExpected | undefined,
+    options: { hashContent: boolean; rejectSymlinks: boolean },
   ): Promise<{
     status: DaemonSessionArtifactStatus;
     sizeBytes?: number;
@@ -2360,6 +2523,10 @@ export class SessionArtifactStore {
           sizeBytes: recordedWorkspaceSizeBytes(artifact),
           mtimeMs: artifact.metadata?.[WORKSPACE_CONTENT_MTIME_MS_METADATA_KEY],
           sha256: artifact.metadata?.[WORKSPACE_CONTENT_SHA256_METADATA_KEY],
+        },
+        {
+          hashContent: true,
+          rejectSymlinks: artifact.toolName === 'video_gen',
         },
       );
       const contentChanged = isWorkspaceContentChanged(artifact, status);
@@ -4475,8 +4642,8 @@ function inferKind(input: {
 async function getWorkspaceStatus(
   workspacePath: string,
   realWorkspaceCwd: Promise<string>,
-  expected?: WorkspaceStatusExpected,
-  options: { hashContent: boolean } = { hashContent: true },
+  expected: WorkspaceStatusExpected | undefined,
+  options: { hashContent: boolean; rejectSymlinks: boolean },
 ): Promise<{
   status: DaemonSessionArtifactStatus;
   sizeBytes?: number;
@@ -4491,6 +4658,9 @@ async function getWorkspaceStatus(
     const relative = path.relative(realWorkspace, realPath);
     if (!relative || isOutsidePath(relative)) {
       return { status: 'missing', escaped: true };
+    }
+    if (options.rejectSymlinks && realPath !== absolutePath) {
+      return { status: 'missing' };
     }
     // Identity is compared on bigint stats: NTFS file ids are 64-bit and the
     // Number spelling loses precision above 2^53, so two files created close

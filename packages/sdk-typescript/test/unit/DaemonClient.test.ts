@@ -14614,6 +14614,20 @@ describe('DaemonClient', () => {
     });
   });
 
+  it('routes video download retry to the original session without remote URLs', async () => {
+    const { fetch, calls } = recordingFetch(() =>
+      jsonResponse(200, { retried: true }),
+    );
+    const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
+    await expect(
+      client.retryVideoDownload('s/1', 'vid_a', 'client-9'),
+    ).resolves.toEqual({ retried: true });
+    expect(calls[0]?.url).toBe(
+      'http://daemon/session/s%2F1/tasks/vid_a/retry-download',
+    );
+    expect(JSON.parse(calls[0]!.body!)).toEqual({});
+  });
+
   describe('sessionWorkflowTaskAction', () => {
     it('sends the start input of a run-script call', async () => {
       const { fetch, calls } = recordingFetch(() =>

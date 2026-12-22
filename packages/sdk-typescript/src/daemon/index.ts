@@ -849,6 +849,7 @@ export type {
   DaemonSessionAgentTaskStatus,
   DaemonSessionMonitorRecentEvent,
   DaemonSessionMonitorTaskStatus,
+  DaemonVideoTaskSnapshot,
   DaemonSessionWorkflowTaskStatus,
   DaemonWorkflowActionInput,
   DaemonWorkflowApprovalStatusEntry,

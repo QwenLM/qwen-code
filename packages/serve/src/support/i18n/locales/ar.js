@@ -343,6 +343,7 @@ export default {
   'toolDisplayName.ReadMcpResource': 'قراءة مورد MCP',
   'toolDisplayName.McpEvents': 'عرض أحداث MCP',
   'toolDisplayName.SubscribeMcpEvent': 'الاشتراك في حدث MCP',
+  'toolDisplayName.VideoGen': 'توليد فيديو',
   'toolDisplayName.ImageGen': 'توليد صورة',
   'toolDisplayName.DownsampleImage': 'تقليل دقة الصورة',
   'toolDisplayName.DownscaleVideo': 'تقليل دقة الفيديو',
