@@ -54,6 +54,7 @@ import { MergeStrategy } from '../utils/deepMerge.js';
 import type { Mem0Settings } from './mem0-settings.js';
 import {
   SERVE_CLEANUP_SETTINGS,
+  SERVE_RESTART_RECOVERY_SETTING,
   SERVE_SESSION_PR_WATCH_SETTINGS,
 } from './serve-settings.js';
 import { TOOL_MODE_SETTINGS } from './tool-mode-settings.js';
@@ -480,6 +481,7 @@ const SETTINGS_SCHEMA = {
       oauth: SERVE_OAUTH_SETTING_SCHEMA,
       autofixPr: SERVE_AUTOFIX_PR_SETTING,
       inboxAutopilot: SERVE_INBOX_AUTOPILOT_SETTING,
+      restartRecovery: SERVE_RESTART_RECOVERY_SETTING,
     },
   },
 

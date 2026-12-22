@@ -1535,6 +1535,8 @@ const EN: Messages = {
   'restartRecovery.inFlight': 'Process interrupted',
   'restartRecovery.daemonShutdown': 'Daemon restarted',
   'restartRecovery.interrupted': 'Interrupted',
+  'restartRecovery.circuitBroken':
+    'Auto-continue paused after repeated crashes. Review before continuing or dismissing.',
   'restartRecovery.cancellationNeedsConversation':
     'Open the conversation to confirm this cancellation.',
   'restartRecovery.notContinuable':

@@ -21,8 +21,14 @@ import {
 } from '@qwen-code/qwen-code-core/services/session-prompt-reconciliation.js';
 import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import {
+  appendPromptLedgerAutoContinueAttempt,
+  appendPromptLedgerAwaitingUserInput,
   appendPromptLedgerRecord,
+  appendPromptLedgerRecoveryDismissed,
   danglingInFlightPromptIds,
+  isPromptLedgerAutoContinueAttemptRecord,
+  isPromptLedgerAwaitingUserInputRecord,
+  isPromptLedgerRecoveryDismissedRecord,
   isPromptLedgerTerminalRecord,
   readPromptLedgerRecordsAsync,
   recentPromptTerminalRecords,
@@ -144,6 +150,28 @@ export function createPromptLedgerSink(
     appendSync(sessionId, record) {
       const ledgerPath = sessionService.getPromptLedgerPath(sessionId);
       appendPromptLedgerRecord(ledgerPath, record);
+      notifyRestartRecoveryLedgerChanged(ledgerPath);
+    },
+    appendEntrySync(sessionId, entry) {
+      const ledgerPath = sessionService.getPromptLedgerPath(sessionId);
+      if (isPromptLedgerAwaitingUserInputRecord(entry)) {
+        appendPromptLedgerAwaitingUserInput(ledgerPath, {
+          promptId: entry.promptId,
+          pending: entry.pending,
+          at: entry.at,
+        });
+      } else if (isPromptLedgerAutoContinueAttemptRecord(entry)) {
+        appendPromptLedgerAutoContinueAttempt(ledgerPath, {
+          promptId: entry.promptId,
+          cause: entry.cause,
+          attempt: entry.attempt,
+          at: entry.at,
+        });
+      } else if (isPromptLedgerRecoveryDismissedRecord(entry)) {
+        appendPromptLedgerRecoveryDismissed(ledgerPath, entry.at);
+      } else {
+        appendPromptLedgerRecord(ledgerPath, entry);
+      }
       notifyRestartRecoveryLedgerChanged(ledgerPath);
     },
     transcriptTailUuid(sessionId) {

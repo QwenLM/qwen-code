@@ -395,6 +395,11 @@ import {
   MAX_RESTART_RECOVERY_WINDOW_MS,
   readRestartRecoveryState,
 } from '../restart-recovery-scan.js';
+import type { HostMemorySnapshot } from '../host-memory-monitor.js';
+import {
+  attachRestartRecoveryAutoContinue,
+  createColdRecoverySessionRestorer,
+} from '../restart-recovery/auto-continue.js';
 import { RestartRecoveryCache } from '../restart-recovery-cache.js';
 import { getServeAppLifecycleController } from '../serve-app-lifecycle.js';
 import {
@@ -453,6 +458,7 @@ interface RegisterSessionRoutesDeps {
   mutate: (opts?: { strict?: boolean }) => RequestHandler;
   sendBridgeError: SendBridgeError;
   getLoadAdmissionSnapshot?: () => LoadAdmissionSnapshot;
+  getHostMemorySnapshot?: () => HostMemorySnapshot;
   worktreeStandbyPools?: WorktreeStandbyPoolManager;
   daemonLog?: DaemonLogger;
   sseAdmissionCaps?: SseAdmissionCaps;
@@ -9612,6 +9618,15 @@ export function registerSessionRoutes(
     })
     .strict();
 
+  const restoreColdRecoverySession = createColdRecoverySessionRestorer({
+    archiveCoordinator,
+    requestedSessionIdAdmission,
+    captureRuntimeGenerationAssertion,
+    daemonLog,
+    materializeLiveConversationDirectory:
+      deps.materializeLiveConversationDirectory,
+  });
+
   app.post(
     '/sessions/recovery/continue',
     mutate({ strict: true }),
@@ -9753,24 +9768,10 @@ export function registerSessionRoutes(
               failureCache: recoveryContinueFailureCache,
               isCancelled,
               restoreFor: (historyPageSize) =>
-                restoreSessionCore({
-                  action: 'load',
+                restoreColdRecoverySession({
                   runtime,
-                  workspaceCwd: runtime.workspaceCwd,
                   sessionId: requested.sessionId,
-                  archiveCoordinator,
-                  requestedSessionIdAdmission,
-                  assertRuntimeGenerationOpen:
-                    captureRuntimeGenerationAssertion(runtime),
-                  daemonLog,
-                  materializeLiveConversationDirectory:
-                    deps.materializeLiveConversationDirectory,
                   historyPageSize,
-                  liveReplayMode: undefined,
-                  compactedReplayMode: undefined,
-                  clientId: undefined,
-                  approvalMode: undefined,
-                  restoreSource: {},
                   isCancelled,
                 }),
             });
@@ -9975,6 +9976,20 @@ export function registerSessionRoutes(
     isSessionNotFoundError,
     logSessionRoutingFailure,
     inspectRestartRecoverySession,
+  });
+
+  attachRestartRecoveryAutoContinue(app, {
+    workspaceRegistry,
+    restartRecoveryCache,
+    archiveCoordinator,
+    failureCache: recoveryContinueFailureCache,
+    createSessionService: createWorkspaceRuntimeSessionService,
+    inspectSession: inspectRestartRecoverySession,
+    restoreSession: restoreColdRecoverySession,
+    onSessionRestored: deps.onSessionRestored,
+    getLoadAdmissionSnapshot,
+    getHostMemorySnapshot: deps.getHostMemorySnapshot,
+    daemonLog,
   });
 
   const workspaceSessionInfoHandler =

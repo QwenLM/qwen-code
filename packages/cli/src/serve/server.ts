@@ -4244,6 +4244,7 @@ export function createServeApp(
     mutate,
     sendBridgeError,
     getLoadAdmissionSnapshot: healthMonitors.getLoadAdmissionSnapshot,
+    getHostMemorySnapshot: healthMonitors.getHostMemorySnapshot,
     worktreeStandbyPools,
     daemonLog,
     sseAdmissionCaps,
