@@ -179,7 +179,11 @@ function isValidHookConfig(
 function isValidHooksSettings(value: unknown): value is SkillHooksSettings {
   if (!isPlainObject(value)) return false;
   for (const [eventName, matchers] of Object.entries(value)) {
-    if (!VALID_HOOK_EVENTS.has(eventName) || !Array.isArray(matchers)) {
+    if (
+      !VALID_HOOK_EVENTS.has(eventName) ||
+      !Array.isArray(matchers) ||
+      matchers.length === 0
+    ) {
       return false;
     }
     for (const matcher of matchers) {
@@ -539,7 +543,17 @@ export async function ensureSkillBodyLoaded(
           SkillErrorCode.PARSE_ERROR,
         );
       }
-    })();
+    })().catch((error: unknown) => {
+      const skillError =
+        error instanceof SkillError
+          ? error
+          : new SkillError(
+              `Failed to load skill file: ${error instanceof Error ? error.message : 'Unknown error'}`,
+              SkillErrorCode.FILE_ERROR,
+            );
+      state.onLoadError?.(state.filePath, skillError);
+      throw skillError;
+    });
     state.inFlight = bodyPromise;
   }
 

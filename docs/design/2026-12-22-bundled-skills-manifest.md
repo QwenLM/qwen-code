@@ -122,12 +122,16 @@ development mode (running from TypeScript source without a generated manifest),
 directory scanning is always used.
 
 Installed content integrity trade-off: manifest discovery intentionally never
-reads `SKILL.md` content, so a present, readable file whose frontmatter later
-becomes corrupt is still listed from the manifest with clean discovery flags
-until a body read occurs; sync and async loaders then throw a typed `SkillError`
-and record `parseErrors` (cleared after successful recovery). Directory-scan
-fallback parses content during discovery and omits such corrupt files there.
-This trade-off is required to preserve zero-body-read cold discovery.
+reads `SKILL.md` content, so a present, readable file whose content later
+becomes unreadable or loses its frontmatter fence is still listed from the
+manifest with clean discovery flags until a body read occurs; sync and async
+loaders then throw a typed `SkillError` and record `parseErrors` (cleared after
+successful recovery). If content keeps its frontmatter fence, lazy extraction
+returns the body without YAML parsing, so edited frontmatter is not
+re-validated against the manifest metadata (which stays authoritative until the
+install is rebuilt). Directory-scan fallback parses content during discovery
+and omits corrupt files there. This trade-off is required to preserve
+zero-body-read cold discovery.
 
 ## Lazy Body Loading, Error Semantics, and Cache Isolation
 

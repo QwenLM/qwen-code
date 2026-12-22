@@ -497,6 +497,7 @@ describe('bundled-skills-manifest unit helpers', () => {
         ],
       }),
       withHook({ PreToolUse: [{ hooks: [] }] }),
+      withHook({ PreToolUse: [] }),
       withEntry({ paths: [] }),
       withEntry({ allowedTools: ['read_file', 1] as unknown as string[] }),
       withEntry({ description: '   ' }),
@@ -599,6 +600,49 @@ describe('bundled-skills-manifest unit helpers', () => {
     await expect(ensureSkillBodyLoaded(missing)).resolves.toBe(missing);
     expect(hasUnloadedSkillBody(missing)).toBe(false);
     expect(missing.body).toBe('Recovered body.');
+  });
+
+  it('reports async body load failures through the bound error handler once per attempt', async () => {
+    const filePath = writeSkill(
+      tempRoot,
+      'async-handler',
+      '---\nname: async-handler\ndescription: Handler\n---\n\nBody.\n',
+    );
+    const onError = vi.fn();
+    const onSuccess = vi.fn();
+    const skill = materializeBundledSkillFromManifest(
+      {
+        dirName: 'async-handler',
+        relativeFilePath: 'async-handler/SKILL.md',
+        name: 'async-handler',
+        description: 'Handler',
+      },
+      tempRoot,
+      onError,
+      onSuccess,
+    );
+    fsSync.rmSync(filePath);
+
+    const results = await Promise.all([
+      ensureSkillBodyLoaded(skill).catch((error: unknown) => error),
+      ensureSkillBodyLoaded(skill).catch((error: unknown) => error),
+    ]);
+    expect(results.every((error) => error instanceof SkillError)).toBe(true);
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onError.mock.calls[0]?.[0]).toBe(filePath);
+    expect((onError.mock.calls[0]?.[1] as SkillError).code).toBe(
+      SkillErrorCode.FILE_ERROR,
+    );
+    expect(onSuccess).not.toHaveBeenCalled();
+
+    writeSkill(
+      tempRoot,
+      'async-handler',
+      '---\nname: async-handler\ndescription: Handler\n---\n\nRecovered.\n',
+    );
+    await ensureSkillBodyLoaded(skill);
+    expect(onSuccess).toHaveBeenCalledTimes(1);
+    expect(skill.body).toBe('Recovered.');
   });
 
   it('throws typed SkillError on synchronous body access for missing or corrupt installed files', () => {
