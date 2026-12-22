@@ -99,7 +99,7 @@
 .desktopRow {
   min-height: 32px;
   gap: 8px;
-  font-size: 13px;
+  font-size: var(--web-shell-text-sm, 13px);
   line-height: 1.3;
 }
 
