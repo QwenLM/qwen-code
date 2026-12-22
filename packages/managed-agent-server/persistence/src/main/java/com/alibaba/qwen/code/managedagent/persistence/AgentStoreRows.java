@@ -28,6 +28,7 @@ import org.springframework.jdbc.core.RowMapper;
 import java.sql.ResultSet;
 import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -546,5 +547,17 @@ final class AgentStoreRows {
 
     static String placeholders(int count) {
         return String.join(", ", Collections.nCopies(count, "?"));
+    }
+
+    /** One IN list per tenant: MySQL plans it like a tenant-and-key OR per key, but parses and optimizes it faster. */
+    static String keysByTenant(String tenantColumn, String keyColumn, Map<String, List<String>> keys,
+            List<Object> arguments) {
+        List<String> groups = new ArrayList<>(keys.size());
+        keys.forEach((tenant, ids) -> {
+            arguments.add(tenant);
+            arguments.addAll(ids);
+            groups.add("(" + tenantColumn + " = ? AND " + keyColumn + " IN (" + placeholders(ids.size()) + "))");
+        });
+        return "(" + String.join(" OR ", groups) + ")";
     }
 }
