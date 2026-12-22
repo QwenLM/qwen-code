@@ -17,13 +17,25 @@ import {
   INBOX_ACKS_CHANGED_EVENT,
   daemonIssueInboxKey,
   isEventAcked,
+  makeEventInboxId,
   readInboxAckMap,
   sessionErrorInboxKey,
   type EventInboxAckMap,
 } from './event-inbox-model.js';
+import {
+  INBOX_SNOOZES_CHANGED_EVENT,
+  MAX_SNOOZE_TIMER_DELAY_MS,
+  SNOOZE_STORAGE_KEY,
+  getNextSnoozeWakeAt,
+  isEventSnoozed,
+  pruneExpiredStoredSnoozes,
+  readInboxSnoozeMap,
+  type EventInboxSnoozeMap,
+} from './event-inbox-snooze.js';
 
 const EMPTY_DAEMON_ISSUES: readonly DaemonStatusReportIssue[] = [];
 const EMPTY_STANDALONE_SESSIONS: readonly DaemonSessionSummary[] = [];
+const EMPTY_SNOOZE_MAP: Readonly<EventInboxSnoozeMap> = {};
 
 export function selectEventInboxWorkspaceCwds(
   workspaces: readonly { kind?: string; trusted: boolean; cwd: string }[],
@@ -58,11 +70,15 @@ export function deriveEventInboxAttentionCount({
   daemonIssues = [],
   prWatchNeedsHumanCount = 0,
   ackMap,
+  snoozeMap = EMPTY_SNOOZE_MAP,
+  now = Date.now(),
 }: {
   sessions: readonly EventInboxAttentionSession[];
   daemonIssues?: readonly DaemonStatusReportIssue[];
   prWatchNeedsHumanCount?: number;
   ackMap: EventInboxAckMap;
+  snoozeMap?: Readonly<EventInboxSnoozeMap>;
+  now?: number;
 }): number {
   let count = 0;
   const counted = new Set<string>();
@@ -71,7 +87,23 @@ export function deriveEventInboxAttentionCount({
     if (counted.has(identity)) continue;
     if (session.isWaitingForPermission || session.isWaitingForUserQuestion) {
       counted.add(identity);
-      count += 1;
+      const unsnoozedPermission =
+        session.isWaitingForPermission &&
+        !isEventSnoozed(
+          makeEventInboxId(identity, 'permission_requested'),
+          snoozeMap,
+          now,
+        );
+      const unsnoozedQuestion =
+        session.isWaitingForUserQuestion &&
+        !isEventSnoozed(
+          makeEventInboxId(identity, 'question_asked'),
+          snoozeMap,
+          now,
+        );
+      if (unsnoozedPermission || unsnoozedQuestion) {
+        count += 1;
+      }
       continue;
     }
     if (!session.hasTurnError) continue;
@@ -81,14 +113,24 @@ export function deriveEventInboxAttentionCount({
       session.parentSessionId,
       session.updatedAt,
     );
-    if (!isEventAcked({ id, ackable: true, fingerprint }, ackMap)) count += 1;
+    if (
+      !isEventAcked({ id, ackable: true, fingerprint }, ackMap) &&
+      !isEventSnoozed(id, snoozeMap, now)
+    ) {
+      count += 1;
+    }
   }
   const countedIssues = new Set<string>();
   for (const issue of daemonIssues) {
     const { id, fingerprint } = daemonIssueInboxKey(issue);
     if (countedIssues.has(id)) continue;
     countedIssues.add(id);
-    if (!isEventAcked({ id, ackable: true, fingerprint }, ackMap)) count += 1;
+    if (
+      !isEventAcked({ id, ackable: true, fingerprint }, ackMap) &&
+      !isEventSnoozed(id, snoozeMap, now)
+    ) {
+      count += 1;
+    }
   }
   return count + Math.max(0, Math.trunc(prWatchNeedsHumanCount));
 }
@@ -150,21 +192,34 @@ export function useEventInboxAttentionCount({
       ...cwds.map((cwd) => store.subscribeLiveSessions(cwd, bump)),
     ];
     const onAckChange = () => bump();
+    const onSnoozeChange = () => bump();
     const onStorage = (event: StorageEvent) => {
-      if (event.key !== null && event.key !== ACK_STORAGE_KEY) return;
+      if (
+        event.key !== null &&
+        event.key !== ACK_STORAGE_KEY &&
+        event.key !== SNOOZE_STORAGE_KEY
+      ) {
+        return;
+      }
       bump();
     };
     window.addEventListener(INBOX_ACKS_CHANGED_EVENT, onAckChange);
+    window.addEventListener(INBOX_SNOOZES_CHANGED_EVENT, onSnoozeChange);
     window.addEventListener('storage', onStorage);
     return () => {
       for (const unsubscribe of unsubscribers) unsubscribe();
       window.removeEventListener(INBOX_ACKS_CHANGED_EVENT, onAckChange);
+      window.removeEventListener(INBOX_SNOOZES_CHANGED_EVENT, onSnoozeChange);
       window.removeEventListener('storage', onStorage);
     };
   }, [enabled, store, cwds]);
 
   const derived = useMemo(() => {
-    if (!enabled) return { version, count: 0 };
+    if (!enabled) {
+      return { version, count: 0, nextWakeAt: null as number | null };
+    }
+    const now = Date.now();
+    const snoozeMap = readInboxSnoozeMap(now);
     const byIdentity = new Map<string, EventInboxAttentionSession>();
     for (const cwd of cwds) {
       for (const summary of store.peekWorkspaceSessions(cwd)) {
@@ -208,7 +263,10 @@ export function useEventInboxAttentionCount({
         daemonIssues: stableDaemonIssues,
         prWatchNeedsHumanCount,
         ackMap: readInboxAckMap(),
+        snoozeMap,
+        now,
       }),
+      nextWakeAt: getNextSnoozeWakeAt(snoozeMap, now),
     };
   }, [
     enabled,
@@ -220,5 +278,34 @@ export function useEventInboxAttentionCount({
     stableDaemonIssues,
     prWatchNeedsHumanCount,
   ]);
+
+  useEffect(() => {
+    if (!enabled || derived.nextWakeAt === null) return;
+    const wakeAt = derived.nextWakeAt;
+    const wakeCheck = () => {
+      const now = Date.now();
+      if (now >= wakeAt) {
+        pruneExpiredStoredSnoozes(now);
+      }
+      setVersion((value) => value + 1);
+    };
+    const remaining = wakeAt - Date.now();
+    const delay =
+      remaining <= 0
+        ? 0
+        : Math.min(Math.max(remaining, 10), MAX_SNOOZE_TIMER_DELAY_MS);
+    const timer = window.setTimeout(wakeCheck, delay);
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible' && Date.now() >= wakeAt) {
+        wakeCheck();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [enabled, derived.nextWakeAt, version]);
+
   return derived.count;
 }

@@ -16,6 +16,7 @@ import {
   type Ref,
 } from 'react';
 import {
+  AlarmClockIcon,
   ArchiveIcon,
   BotIcon,
   ArrowLeftIcon,
@@ -27,6 +28,7 @@ import {
   RefreshCwIcon,
   SearchIcon,
   SquareIcon,
+  Undo2Icon,
 } from 'lucide-react';
 import {
   useConnection,
@@ -96,6 +98,14 @@ import {
   formatEventDetailChip,
   formatEventHeadline,
 } from './event-inbox-presentation';
+import {
+  formatSnoozeRemaining,
+  formatSnoozeTargetTime,
+  getNextSnoozeWakeAt,
+  MAX_SNOOZE_TIMER_DELAY_MS,
+} from './event-inbox-snooze';
+import { InboxSnoozeMenu } from './InboxSnoozeMenu';
+import { InboxUndoToast, type InboxUndoToastEntry } from './InboxUndoToast';
 import {
   EventInboxSidePane,
   type SidePaneLiveSessionReport,
@@ -177,7 +187,7 @@ export function EventInboxPanel({
   sideSessionHost,
   initialFocusRef,
 }: EventInboxPanelProps) {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const portalRoot = useWebShellPortalRoot();
   const connection = useConnection();
   const workspace = useWorkspace();
@@ -493,7 +503,19 @@ export function EventInboxPanel({
   }, [cards]);
 
   const local = useInboxLocalActions();
-  const { ackMap, engineState, setEngineState, mark } = local;
+  const {
+    ackMap,
+    snoozeMap,
+    engineState,
+    setEngineState,
+    mark,
+    rollbackAck,
+    snooze,
+    unsnooze,
+    rollbackSnooze,
+    rollbackUnsnooze,
+    pruneExpiredSnoozes,
+  } = local;
   const [binding, setBinding] = useState('all');
   const mountedRef = useRef(true);
   const dragCleanupRef = useRef<(() => void) | null>(null);
@@ -519,6 +541,7 @@ export function EventInboxPanel({
         cards,
         daemonIssues,
         ackMap,
+        snoozeMap,
         now: Date.now(),
         cardsLoaded: !loading,
         issuesLoaded: statusReportLoaded,
@@ -526,6 +549,7 @@ export function EventInboxPanel({
     );
   }, [
     ackMap,
+    snoozeMap,
     cards,
     daemonIssues,
     loading,
@@ -534,6 +558,40 @@ export function EventInboxPanel({
   ]);
 
   const [activeTab, setActiveTab] = useState<EventInboxTab>('inbox');
+  const [snoozeClockNow, setSnoozeClockNow] = useState(() => Date.now());
+  const nextSnoozeWakeAt = useMemo(
+    () => getNextSnoozeWakeAt(snoozeMap, snoozeClockNow),
+    [snoozeMap, snoozeClockNow],
+  );
+
+  useEffect(() => {
+    if (nextSnoozeWakeAt === null) return;
+    const wakeCheck = () => {
+      const now = Date.now();
+      pruneExpiredSnoozes(now);
+      setSnoozeClockNow(now);
+    };
+    const remaining = nextSnoozeWakeAt - Date.now();
+    const delay =
+      remaining <= 0
+        ? 0
+        : Math.min(Math.max(remaining, 10), MAX_SNOOZE_TIMER_DELAY_MS);
+    const timer = window.setTimeout(wakeCheck, delay);
+    const onVisibility = () => {
+      if (
+        document.visibilityState === 'visible' &&
+        Date.now() >= nextSnoozeWakeAt
+      ) {
+        wakeCheck();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [nextSnoozeWakeAt, snoozeClockNow, pruneExpiredSnoozes]);
+
   const [filter, setFilter] = useState<EventInboxFilter>('all');
   const [workspaceFilter, setWorkspaceFilter] = useState<string>(
     ALL_WORKSPACES_FILTER,
@@ -542,6 +600,8 @@ export function EventInboxPanel({
   const [selectedEventId, setSelectedEventId] = useState<string | undefined>(
     undefined,
   );
+  const selectedEventIdRef = useRef<string | undefined>(selectedEventId);
+  selectedEventIdRef.current = selectedEventId;
   // Keep a snapshot of the selected event so auto-resolution never yanks an
   // active ChatPane away while the user is reading or typing in it.
   const [selectedSnapshot, setSelectedSnapshot] = useState<
@@ -550,6 +610,17 @@ export function EventInboxPanel({
   const [actionError, setActionError] = useState<string | null>(null);
   const [sideLiveSession, setSideLiveSession] =
     useState<SidePaneLiveSessionReport | null>(null);
+  const [undoToast, setUndoToast] = useState<InboxUndoToastEntry | null>(null);
+  const undoSeqRef = useRef(0);
+  const dismissUndoToast = useCallback((id?: number) => {
+    setUndoToast((current) =>
+      current && (id === undefined || current.id === id) ? null : current,
+    );
+  }, []);
+  const showUndoToast = useCallback((message: string, onUndo: () => void) => {
+    const id = ++undoSeqRef.current;
+    setUndoToast({ id, message, onUndo });
+  }, []);
 
   // Suspend the outer main-chat SSE only while the side pane is actively
   // connected to the exact same session and product context.
@@ -574,6 +645,18 @@ export function EventInboxPanel({
     () => selectTabItems(engineState, activeTab),
     [activeTab, engineState],
   );
+
+  useEffect(() => {
+    if (activeTab !== 'snoozed' || tabCounts.snoozed === 0) return;
+    setSnoozeClockNow(Date.now());
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'hidden') return;
+      const now = Date.now();
+      pruneExpiredSnoozes(now);
+      setSnoozeClockNow(now);
+    }, 60_000);
+    return () => window.clearInterval(timer);
+  }, [activeTab, tabCounts.snoozed, pruneExpiredSnoozes]);
 
   const workspaceOptions = useMemo(() => {
     const cwds = new Set<string>();
@@ -636,6 +719,12 @@ export function EventInboxPanel({
     [engineState.activeItems],
   );
 
+  const snoozedById = useMemo(
+    () =>
+      new Map(engineState.snoozedItems.map((entry) => [entry.item.id, entry])),
+    [engineState.snoozedItems],
+  );
+
   const resolvedById = useMemo(() => {
     const map = new Map<string, EventInboxItem>();
     for (const entry of engineState.resolvedItems) {
@@ -648,13 +737,26 @@ export function EventInboxPanel({
     if (!selectedEventId) return undefined;
     return (
       activeById.get(selectedEventId) ??
+      snoozedById.get(selectedEventId)?.item ??
       resolvedById.get(selectedEventId) ??
       (selectedSnapshot?.id === selectedEventId ? selectedSnapshot : undefined)
     );
-  }, [activeById, resolvedById, selectedEventId, selectedSnapshot]);
+  }, [
+    activeById,
+    resolvedById,
+    selectedEventId,
+    selectedSnapshot,
+    snoozedById,
+  ]);
+
+  const selectedSnoozedEntry = selectedEventId
+    ? snoozedById.get(selectedEventId)
+    : undefined;
 
   const selectedIsResolved = Boolean(
-    selectedEventId && !activeById.has(selectedEventId),
+    selectedEventId &&
+      !activeById.has(selectedEventId) &&
+      !selectedSnoozedEntry,
   );
 
   useEffect(() => {
@@ -695,11 +797,32 @@ export function EventInboxPanel({
       }
       const found =
         activeById.get(eventId) ??
+        snoozedById.get(eventId)?.item ??
         resolvedById.get(eventId) ??
         visibleItems.find((entry) => entry.id === eventId);
       if (found) setSelectedSnapshot(found);
     },
-    [activeById, resolvedById, visibleItems],
+    [activeById, resolvedById, snoozedById, visibleItems],
+  );
+
+  const resolveNextSelection = useCallback(
+    (removedIds: ReadonlySet<string>, advanceSelected: boolean) => {
+      if (
+        !advanceSelected ||
+        !selectedEventId ||
+        !removedIds.has(selectedEventId)
+      ) {
+        return { advanced: false, nextSelectionId: selectedEventId };
+      }
+      const remaining = visibleItems.filter((item) => !removedIds.has(item.id));
+      const currentIndex = visibleItems.findIndex(
+        (item) => item.id === selectedEventId,
+      );
+      const candidate =
+        remaining[Math.min(Math.max(0, currentIndex), remaining.length - 1)];
+      return { advanced: true, nextSelectionId: candidate?.id };
+    },
+    [selectedEventId, visibleItems],
   );
 
   const acknowledgeItems = useCallback(
@@ -708,35 +831,43 @@ export function EventInboxPanel({
       advanceSelected: boolean,
       bulk = false,
     ) => {
-      let nextSelectionId: string | undefined;
-      let advance = false;
-      if (advanceSelected && selectedEventId) {
-        const ackedIdSet = new Set(
-          itemsToAck.filter((item) => item.ackable).map((item) => item.id),
-        );
-        if (ackedIdSet.has(selectedEventId)) {
-          advance = true;
-          const remaining = visibleItems.filter(
-            (item) => !ackedIdSet.has(item.id),
-          );
-          const currentIndex = visibleItems.findIndex(
-            (item) => item.id === selectedEventId,
-          );
-          const candidate =
-            remaining[
-              Math.min(Math.max(0, currentIndex), remaining.length - 1)
-            ];
-          nextSelectionId = candidate?.id;
-        }
-      }
+      const previousSelectedId = selectedEventId;
+      const { ackPatch, clearedSnoozes } = mark(itemsToAck, bulk);
+      const ackedIds = Object.keys(ackPatch);
+      if (ackedIds.length === 0) return;
 
-      mark(itemsToAck, bulk);
-
-      if (advance) {
+      const { advanced, nextSelectionId } = resolveNextSelection(
+        new Set(ackedIds),
+        advanceSelected,
+      );
+      if (advanced) {
         selectEventById(nextSelectionId);
       }
+      const afterSelectedId = advanced ? nextSelectionId : previousSelectedId;
+      const message =
+        ackedIds.length === 1
+          ? t('eventInbox.undoToast.ackedSingle')
+          : t('eventInbox.undoToast.ackedBatch', { count: ackedIds.length });
+      showUndoToast(message, () => {
+        const restored = rollbackAck(ackPatch, clearedSnoozes);
+        if (
+          previousSelectedId &&
+          restored.includes(previousSelectedId) &&
+          selectedEventIdRef.current === afterSelectedId
+        ) {
+          selectEventById(previousSelectedId);
+        }
+      });
     },
-    [mark, selectEventById, selectedEventId, visibleItems],
+    [
+      mark,
+      resolveNextSelection,
+      rollbackAck,
+      selectEventById,
+      selectedEventId,
+      showUndoToast,
+      t,
+    ],
   );
 
   const handleAckSingle = useCallback(
@@ -753,9 +884,96 @@ export function EventInboxPanel({
     [acknowledgeItems],
   );
 
+  const handleSnoozeSingle = useCallback(
+    (item: EventInboxItem, untilMs: number, advanceSelected: boolean) => {
+      const now = Date.now();
+      const previousSelectedId = selectedEventId;
+      const { snoozePatch, previousSnoozes } = snooze([item], untilMs, now);
+      const snoozedIds = Object.keys(snoozePatch);
+      if (snoozedIds.length === 0) return;
+      setSnoozeClockNow(now);
+
+      const { advanced, nextSelectionId } = resolveNextSelection(
+        new Set(snoozedIds),
+        advanceSelected,
+      );
+      if (advanced) {
+        selectEventById(nextSelectionId);
+      }
+      const afterSelectedId = advanced ? nextSelectionId : previousSelectedId;
+      showUndoToast(
+        t('eventInbox.undoToast.snoozed', {
+          time: formatSnoozeTargetTime(untilMs, now, language),
+        }),
+        () => {
+          const restored = rollbackSnooze(
+            snoozePatch,
+            previousSnoozes,
+            Date.now(),
+          );
+          if (
+            previousSelectedId &&
+            restored.includes(previousSelectedId) &&
+            selectedEventIdRef.current === afterSelectedId
+          ) {
+            selectEventById(previousSelectedId);
+          }
+        },
+      );
+    },
+    [
+      language,
+      resolveNextSelection,
+      rollbackSnooze,
+      selectEventById,
+      selectedEventId,
+      showUndoToast,
+      snooze,
+      t,
+    ],
+  );
+
+  const handleUnsnoozeSingle = useCallback(
+    (item: EventInboxItem, advanceSelected: boolean) => {
+      const now = Date.now();
+      const previousSelectedId = selectedEventId;
+      const removed = unsnooze([item.id], now);
+      const unsnoozedIds = Object.keys(removed);
+      if (unsnoozedIds.length === 0) return;
+
+      const { advanced, nextSelectionId } = resolveNextSelection(
+        new Set(unsnoozedIds),
+        advanceSelected,
+      );
+      if (advanced) {
+        selectEventById(nextSelectionId);
+      }
+      const afterSelectedId = advanced ? nextSelectionId : previousSelectedId;
+      showUndoToast(t('eventInbox.undoToast.unsnoozed'), () => {
+        const restored = rollbackUnsnooze(removed, Date.now());
+        if (
+          previousSelectedId &&
+          restored.includes(previousSelectedId) &&
+          selectedEventIdRef.current === afterSelectedId
+        ) {
+          selectEventById(previousSelectedId);
+        }
+      });
+    },
+    [
+      resolveNextSelection,
+      rollbackUnsnooze,
+      selectEventById,
+      selectedEventId,
+      showUndoToast,
+      t,
+      unsnooze,
+    ],
+  );
+
   // Non-PR alerts stay visible but must not bypass a binding filter in bulk actions.
   const batchItems = useMemo(() => {
-    if (activeTab === 'resolved') return [];
+    if (activeTab === 'resolved' || activeTab === 'snoozed') return [];
     return binding === 'all'
       ? visibleItems
       : visibleItems.filter((item) => matchesEventInboxFilter(item, 'pr'));
@@ -1064,7 +1282,9 @@ export function EventInboxPanel({
                 <BotIcon size={16} aria-hidden="true" />
               </Button>
             )}
-            {(activeTab !== 'resolved' || batch.selecting) && batch.menu}
+            {((activeTab !== 'resolved' && activeTab !== 'snoozed') ||
+              batch.selecting) &&
+              batch.menu}
             {!batch.selecting && ackableVisibleCount > 0 ? (
               <Button
                 type="button"
@@ -1098,16 +1318,27 @@ export function EventInboxPanel({
 
         <div className={styles.controls}>
           <div className={styles.tabRow} role="tablist">
-            {(['inbox', 'all', 'resolved'] as const).map((tab) => (
+            {(tabCounts.snoozed > 0 || activeTab === 'snoozed'
+              ? (['inbox', 'all', 'snoozed', 'resolved'] as const)
+              : (['inbox', 'all', 'resolved'] as const)
+            ).map((tab) => (
               <button
                 key={tab}
                 type="button"
                 role="tab"
                 aria-selected={activeTab === tab}
                 className={`${styles.tabButton} ${activeTab === tab ? styles.tabButtonActive : ''}`}
-                onClick={() => setActiveTab(tab)}
+                onClick={() => {
+                  setActiveTab(tab);
+                  if (tab === 'snoozed') {
+                    setSnoozeClockNow(Date.now());
+                  }
+                }}
                 data-testid={`event-inbox-tab-${tab}`}
               >
+                {tab === 'snoozed' ? (
+                  <AlarmClockIcon size={12} aria-hidden="true" />
+                ) : null}
                 <span>{t(`eventInbox.tab.${tab}`)}</span>
                 <span className={styles.tabCount}>{tabCounts[tab]}</span>
               </button>
@@ -1174,6 +1405,7 @@ export function EventInboxPanel({
           <InboxLocalActions
             actions={local}
             resolved={activeTab === 'resolved'}
+            onClear={() => dismissUndoToast()}
           />
         </div>
 
@@ -1223,6 +1455,13 @@ export function EventInboxPanel({
               const card = item.card;
               const isSelected = selectedEventId === item.id;
               const isResolvedTab = activeTab === 'resolved';
+              const isSnoozedTab = activeTab === 'snoozed';
+              const snoozeEntry = isSnoozedTab
+                ? snoozedById.get(item.id)
+                : undefined;
+              const snoozeDisplayNow = snoozeEntry
+                ? Math.max(snoozeClockNow, snoozeEntry.snoozedAt)
+                : snoozeClockNow;
               const progressSession =
                 available &&
                 !isResolvedTab &&
@@ -1236,11 +1475,13 @@ export function EventInboxPanel({
                   : undefined;
               const toneClass = isResolvedTab
                 ? styles.cardResolved
-                : item.severity === 'p0'
-                  ? styles.cardP0
-                  : item.severity === 'p1'
-                    ? styles.cardP1
-                    : styles.cardP2;
+                : isSnoozedTab
+                  ? styles.cardSnoozed
+                  : item.severity === 'p0'
+                    ? styles.cardP0
+                    : item.severity === 'p1'
+                      ? styles.cardP1
+                      : styles.cardP2;
               const headline = formatEventHeadline(item, t);
               const detailChip = formatEventDetailChip(item, t);
               const caps = batch.caps(card);
@@ -1282,7 +1523,7 @@ export function EventInboxPanel({
                 >
                   <div className={styles.cardTop}>
                     <div className={styles.cardTopBadges}>
-                      {!isResolvedTab && batch.checkbox(item)}
+                      {!isResolvedTab && !isSnoozedTab && batch.checkbox(item)}
                       <Badge
                         variant={
                           isResolvedTab
@@ -1298,7 +1539,30 @@ export function EventInboxPanel({
                           ? t(`eventInbox.resolved.${resolvedReason}`)
                           : t(`eventInbox.severity.${item.severity}`)}
                       </Badge>
-                      {item.isLiveEdge && !isResolvedTab ? (
+                      {snoozeEntry ? (
+                        <Badge
+                          variant="secondary"
+                          data-testid="event-inbox-snooze-badge"
+                        >
+                          <AlarmClockIcon size={11} aria-hidden="true" />
+                          <span>
+                            {t('eventInbox.snooze.until', {
+                              time: formatSnoozeTargetTime(
+                                snoozeEntry.snoozeUntil,
+                                snoozeDisplayNow,
+                                language,
+                              ),
+                            })}{' '}
+                            ·{' '}
+                            {formatSnoozeRemaining(
+                              snoozeEntry.snoozeUntil,
+                              snoozeDisplayNow,
+                              t,
+                            )}
+                          </span>
+                        </Badge>
+                      ) : null}
+                      {item.isLiveEdge && !isResolvedTab && !isSnoozedTab ? (
                         <Badge variant="secondary">
                           {t('eventInbox.liveEdge')}
                         </Badge>
@@ -1369,8 +1633,36 @@ export function EventInboxPanel({
                       ) : null}
                     </div>
 
-                    {resolvedReason === 'acked' && local.restoreButton(item)}
-                    {!isResolvedTab ? (
+                    {resolvedReason === 'acked' &&
+                      local.restoreButton(item, () => dismissUndoToast())}
+                    {isSnoozedTab ? (
+                      <div
+                        className={styles.cardQuickActions}
+                        onClick={(event) => event.stopPropagation()}
+                      >
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="outline"
+                          aria-label={`${t('eventInbox.snooze.unsnooze')} ${headline}`}
+                          onClick={() => handleUnsnoozeSingle(item, true)}
+                          data-testid="event-inbox-card-unsnooze"
+                        >
+                          <Undo2Icon size={11} aria-hidden="true" />
+                          <span>{t('eventInbox.snooze.unsnooze')}</span>
+                        </Button>
+                        <InboxSnoozeMenu
+                          variant="card"
+                          isSnoozed
+                          ariaLabel={`${t('eventInbox.snooze.change')} ${headline}`}
+                          onSnooze={(untilMs) =>
+                            handleSnoozeSingle(item, untilMs, false)
+                          }
+                          onUnsnooze={() => handleUnsnoozeSingle(item, true)}
+                          testId="event-inbox-card-snooze"
+                        />
+                      </div>
+                    ) : !isResolvedTab ? (
                       <div
                         className={styles.cardQuickActions}
                         onClick={(event) => event.stopPropagation()}
@@ -1427,6 +1719,14 @@ export function EventInboxPanel({
                             <span>{t('eventInbox.side.archive')}</span>
                           </Button>
                         ) : null}
+                        <InboxSnoozeMenu
+                          variant="card"
+                          ariaLabel={`${t('eventInbox.snooze.action')} ${headline}`}
+                          onSnooze={(untilMs) =>
+                            handleSnoozeSingle(item, untilMs, false)
+                          }
+                          testId="event-inbox-card-snooze"
+                        />
                         {item.ackable ? (
                           <Button
                             type="button"
@@ -1486,6 +1786,12 @@ export function EventInboxPanel({
                     ? resolvedReasonById.get(selectedEventId)
                     : undefined
                 }
+                snoozeUntil={selectedSnoozedEntry?.snoozeUntil}
+                snoozeNow={
+                  selectedSnoozedEntry
+                    ? Math.max(snoozeClockNow, selectedSnoozedEntry.snoozedAt)
+                    : snoozeClockNow
+                }
                 narrow={false}
                 navigation={navigation}
                 actionCapabilities={batch.caps(selectedItem.card)}
@@ -1495,6 +1801,12 @@ export function EventInboxPanel({
                 onSelectEventId={selectEventById}
                 onDoneAndNext={handleDoneAndNext}
                 onAck={handleAckSingle}
+                onSnooze={(target, untilMs) =>
+                  handleSnoozeSingle(target, untilMs, activeTab !== 'snoozed')
+                }
+                onUnsnooze={(target) =>
+                  handleUnsnoozeSingle(target, activeTab === 'snoozed')
+                }
                 onSessionMutation={(target, mutation) => {
                   void handleSessionMutation(target, mutation);
                 }}
@@ -1559,6 +1871,12 @@ export function EventInboxPanel({
                 ? resolvedReasonById.get(selectedEventId)
                 : undefined
             }
+            snoozeUntil={selectedSnoozedEntry?.snoozeUntil}
+            snoozeNow={
+              selectedSnoozedEntry
+                ? Math.max(snoozeClockNow, selectedSnoozedEntry.snoozedAt)
+                : snoozeClockNow
+            }
             narrow
             navigation={navigation}
             actionCapabilities={batch.caps(selectedItem.card)}
@@ -1568,6 +1886,12 @@ export function EventInboxPanel({
             onSelectEventId={selectEventById}
             onDoneAndNext={handleDoneAndNext}
             onAck={handleAckSingle}
+            onSnooze={(target, untilMs) =>
+              handleSnoozeSingle(target, untilMs, activeTab !== 'snoozed')
+            }
+            onUnsnooze={(target) =>
+              handleUnsnoozeSingle(target, activeTab === 'snoozed')
+            }
             onSessionMutation={(target, mutation) => {
               void handleSessionMutation(target, mutation);
             }}
@@ -1579,6 +1903,12 @@ export function EventInboxPanel({
           />
         </div>
       ) : null}
+
+      <InboxUndoToast
+        entry={undoToast}
+        enabled={!showingAgent}
+        onDismiss={dismissUndoToast}
+      />
     </div>
   );
 }

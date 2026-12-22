@@ -130,6 +130,7 @@
 .tabRow {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 4px;
 }
 
@@ -312,6 +313,10 @@
   opacity: 0.88;
 }
 
+.cardSnoozed {
+  border-inline-start-color: var(--warning-color, #d97706);
+}
+
 .cardSelected {
   background: color-mix(in srgb, var(--primary) 10%, var(--background));
   border-color: color-mix(in srgb, var(--primary) 50%, var(--border));
@@ -490,11 +495,155 @@
   gap: 6px;
 }
 
+.snoozeMenu {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.snoozeMenuItem {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 30px;
+  padding: 5px 8px;
+  border: 0;
+  border-radius: calc(var(--radius) - 2px);
+  background: transparent;
+  color: var(--popover-foreground);
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  text-align: start;
+  cursor: pointer;
+  transition: background 120ms ease;
+}
+
+.snoozeMenuItem:hover,
+.snoozeMenuItem:focus-visible {
+  background: var(--accent);
+  color: var(--accent-foreground);
+  outline: none;
+}
+
+.snoozeMenuItemLabel {
+  flex: 1 1 auto;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.snoozeMenuItemHint {
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted-foreground);
+  white-space: nowrap;
+}
+
+.snoozeMenuSeparator {
+  height: 1px;
+  margin: 2px 0;
+  background: var(--border);
+}
+
+.snoozeCustomForm {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 4px 6px;
+}
+
+.snoozeCustomLabel {
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  font-weight: 500;
+  color: var(--muted-foreground);
+}
+
+.snoozeCustomInput {
+  width: 100%;
+  min-height: calc(30px * var(--web-shell-font-scale, 1));
+  height: auto;
+  padding: 4px 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--background);
+  color: var(--foreground);
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+}
+
+.snoozeCustomError {
+  margin: 0;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  color: var(--destructive);
+}
+
+.snoozeCustomActions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+}
+
+.undoToastRegion {
+  position: absolute;
+  inset-inline: 12px;
+  bottom: max(14px, env(safe-area-inset-bottom, 0px));
+  z-index: 30;
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
+}
+
+.undoToast {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: min(420px, 100%);
+  padding: 7px 10px 7px 12px;
+  border: 1px solid color-mix(in srgb, var(--foreground) 14%, var(--border));
+  border-radius: var(--radius);
+  background: var(--popover);
+  color: var(--popover-foreground);
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.28);
+  pointer-events: auto;
+}
+
+.undoToastMessage {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 @media (pointer: coarse) {
   .tabButton,
   .filterChip,
   .cardQuickActions button,
-  .inboxHeaderActions button {
+  .inboxHeaderActions button,
+  .snoozeMenuItem,
+  .snoozeCustomInput,
+  .snoozeCustomActions button,
+  .undoToast button {
     min-height: 44px;
+  }
+
+  .undoToast button {
+    min-width: 44px;
   }
 }

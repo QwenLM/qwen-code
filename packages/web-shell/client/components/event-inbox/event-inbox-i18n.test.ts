@@ -59,6 +59,7 @@ describe('event-inbox-messages catalog & transcript stub parity', () => {
       total: 9,
       error: '409',
       code: 'channel_restore_failed',
+      time: '18:00',
     };
     const varsB = {
       count: 8,
@@ -72,6 +73,7 @@ describe('event-inbox-messages catalog & transcript stub parity', () => {
       total: 14,
       error: '503',
       code: 'disk_low',
+      time: 'Mon 09:00',
     };
     const paramNames = Object.keys(varsA) as Array<keyof typeof varsA>;
 

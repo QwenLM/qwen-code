@@ -385,6 +385,7 @@ describe('event-inbox-model', () => {
     expect(countEventInboxTabs(state)).toEqual({
       inbox: 2,
       all: 2,
+      snoozed: 0,
       resolved: 0,
     });
     expect(countEventInboxFilters(items)).toMatchObject({

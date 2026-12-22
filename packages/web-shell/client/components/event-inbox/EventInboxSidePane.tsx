@@ -7,6 +7,7 @@
 import { useCallback, useId, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import {
+  AlarmClockIcon,
   AlertTriangleIcon,
   ArchiveIcon,
   ArrowLeftIcon,
@@ -17,6 +18,7 @@ import {
   GitBranchIcon,
   PowerOffIcon,
   SquareIcon,
+  Undo2Icon,
   XIcon,
 } from 'lucide-react';
 import {
@@ -52,6 +54,11 @@ import {
   formatEventDetailChip,
   formatEventHeadline,
 } from './event-inbox-presentation';
+import {
+  formatSnoozeRemaining,
+  formatSnoozeTargetTime,
+} from './event-inbox-snooze';
+import { InboxSnoozeMenu } from './InboxSnoozeMenu';
 import type {
   EventInboxSessionActionCapabilities,
   EventInboxSessionMutation,
@@ -79,6 +86,8 @@ export interface EventInboxSidePaneProps extends InboxPrProps {
   item: EventInboxItem;
   isResolved: boolean;
   resolvedReason?: 'auto_resolved' | 'acked';
+  snoozeUntil?: number;
+  snoozeNow?: number;
   narrow: boolean;
   navigation: InboxQueueNavigation;
   actionCapabilities?: EventInboxSessionActionCapabilities;
@@ -88,6 +97,8 @@ export interface EventInboxSidePaneProps extends InboxPrProps {
   onSelectEventId: (eventId: string) => void;
   onDoneAndNext: (item: EventInboxItem) => void;
   onAck: (item: EventInboxItem) => void;
+  onSnooze?: (item: EventInboxItem, untilMs: number) => void;
+  onUnsnooze?: (item: EventInboxItem) => void;
   onSessionMutation: (
     item: EventInboxItem,
     mutation: EventInboxSessionMutation,
@@ -110,6 +121,8 @@ export function EventInboxSidePane({
   onPrChange,
   isResolved,
   resolvedReason,
+  snoozeUntil,
+  snoozeNow,
   narrow,
   navigation,
   actionCapabilities,
@@ -119,6 +132,8 @@ export function EventInboxSidePane({
   onSelectEventId,
   onDoneAndNext,
   onAck,
+  onSnooze,
+  onUnsnooze,
   onSessionMutation,
   onOpenSessionFull,
   onOpenDaemonStatus,
@@ -126,7 +141,7 @@ export function EventInboxSidePane({
   onLiveSessionChange,
   onTerminalArchived,
 }: EventInboxSidePaneProps) {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const instanceId = useId();
   const [prSlot, setPrSlot] = useState<HTMLSpanElement | null>(null);
   const outerConnection = useConnection();
@@ -175,13 +190,17 @@ export function EventInboxSidePane({
         ? t('eventInbox.workspaceStandalone')
         : undefined;
 
+  const isSnoozed = snoozeUntil !== undefined && !isResolved;
+  const snoozeClockMs = snoozeNow ?? Date.now();
   const contextToneClass = isResolved
     ? styles.contextResolved
-    : item.severity === 'p0'
-      ? styles.contextP0
-      : item.severity === 'p1'
-        ? styles.contextP1
-        : styles.contextP2;
+    : isSnoozed
+      ? styles.contextSnoozed
+      : item.severity === 'p0'
+        ? styles.contextP0
+        : item.severity === 'p1'
+          ? styles.contextP1
+          : styles.contextP2;
 
   const archiveButton = actionCapabilities?.archive && (
     <Button
@@ -631,6 +650,24 @@ export function EventInboxSidePane({
             {detailChip && !isResolved ? (
               <Badge variant="secondary">{detailChip}</Badge>
             ) : null}
+            {isSnoozed && snoozeUntil !== undefined ? (
+              <Badge
+                variant="outline"
+                data-testid="event-inbox-side-snooze-badge"
+              >
+                <AlarmClockIcon size={11} aria-hidden="true" />
+                <span>
+                  {t('eventInbox.snooze.until', {
+                    time: formatSnoozeTargetTime(
+                      snoozeUntil,
+                      snoozeClockMs,
+                      language,
+                    ),
+                  })}{' '}
+                  · {formatSnoozeRemaining(snoozeUntil, snoozeClockMs, t)}
+                </span>
+              </Badge>
+            ) : null}
           </div>
 
           <div className={styles.contextOps}>
@@ -646,6 +683,29 @@ export function EventInboxSidePane({
                 <CheckIcon size={12} aria-hidden="true" />
                 <span>{t('eventInbox.side.doneAndNext')}</span>
               </Button>
+            ) : null}
+            {isSnoozed && onUnsnooze ? (
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                onClick={() => onUnsnooze(item)}
+                data-testid="event-inbox-side-unsnooze"
+              >
+                <Undo2Icon size={12} aria-hidden="true" />
+                <span>{t('eventInbox.snooze.unsnooze')}</span>
+              </Button>
+            ) : null}
+            {!isResolved && onSnooze ? (
+              <InboxSnoozeMenu
+                variant="side"
+                isSnoozed={isSnoozed}
+                onSnooze={(untilMs) => onSnooze(item, untilMs)}
+                onUnsnooze={
+                  isSnoozed && onUnsnooze ? () => onUnsnooze(item) : undefined
+                }
+                testId="event-inbox-side-snooze"
+              />
             ) : null}
             {card && actionCapabilities?.cancel ? (
               <Button
