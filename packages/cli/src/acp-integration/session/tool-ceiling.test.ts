@@ -42,14 +42,19 @@ const answer = {
   ],
 };
 const call = { name: 'read_file', args: {}, id: 'one' };
-const rawOpenAI = (choice: Record<string, unknown>) =>
+const rawOpenAI = (
+  choice: Record<string, unknown> | Array<Record<string, unknown>>,
+) =>
   OpenAIContentConverter.convertOpenAIResponseToLlm(
     {
       id: 'chatcmpl',
       object: 'chat.completion',
       created: 1,
       model: 'fake-model',
-      choices: [{ index: 0, ...choice }],
+      choices: (Array.isArray(choice) ? choice : [choice]).map((item, i) => ({
+        index: i,
+        ...item,
+      })),
     } as never,
     {
       model: 'fake-model',
@@ -153,6 +158,69 @@ describe('native ACP per-prompt tool ceiling', () => {
         finish_reason: 'function_call',
       },
     ],
+    [
+      'multi-candidate second tool_calls',
+      [
+        {
+          message: { role: 'assistant', content: 'first-text' },
+          finish_reason: 'stop',
+        },
+        {
+          message: {
+            role: 'assistant',
+            content: 'second-tool',
+            tool_calls: [
+              {
+                id: 'call_second',
+                type: 'function',
+                function: { name: 'read_file', arguments: '{}' },
+              },
+            ],
+          },
+          finish_reason: 'tool_calls',
+        },
+      ],
+    ],
+    [
+      'multi-candidate first tool_calls',
+      [
+        {
+          message: {
+            role: 'assistant',
+            content: 'first-tool',
+            tool_calls: [
+              {
+                id: 'call_first',
+                type: 'function',
+                function: { name: 'read_file', arguments: '{}' },
+              },
+            ],
+          },
+          finish_reason: 'tool_calls',
+        },
+        {
+          message: { role: 'assistant', content: 'second-text' },
+          finish_reason: 'stop',
+        },
+      ],
+    ],
+    [
+      'multi-candidate second legacy function_call',
+      [
+        {
+          message: { role: 'assistant', content: 'first-text' },
+          finish_reason: 'stop',
+        },
+        {
+          message: {
+            role: 'assistant',
+            content: 'second-legacy',
+            function_call: { name: 'read_file', arguments: '{}' },
+          },
+          finish_reason: 'function_call',
+        },
+      ],
+    ],
   ])(
     'rejects raw OpenAI response with %s before committing or emitting',
     async (_label, choice) => {
@@ -183,44 +251,73 @@ describe('native ACP per-prompt tool ceiling', () => {
     expect(mockChat.addHistory).toHaveBeenCalledTimes(2);
   });
 
-  it('keeps a private restricted turn incomplete for raw coerced OpenAI responses', async () => {
-    generateContent.mockResolvedValueOnce(
-      rawOpenAI({
+  it.each([
+    [
+      'null finish reason',
+      {
         message: { role: 'assistant', content: 'raw-private' },
         finish_reason: null,
-      }),
-    );
-    const flush = vi.fn();
-    Object.assign(mockChatRecordingService, { flush });
-    const result = await runRestrictedTurn(
-      {
-        sessionId: 'test-session-id',
-        promptId: randomUUID(),
-        cwd: process.cwd(),
-        runtimeBaseDir: Storage.getRuntimeBaseDir(),
-        text: 'raw private',
       },
-      {
-        getSessionId: () => 'test-session-id',
-        getTargetDir: () => process.cwd(),
-        getChatRecordingService: () => mockChatRecordingService,
-      } as never,
-      () => true,
-      (request, capture) =>
-        session.prompt(
-          request,
-          undefined,
-          undefined,
-          undefined,
-          undefined,
-          capture,
-        ),
-    );
-    expect(result.terminal).toBe('error');
-    expect(mockChatRecordingService.recordUserMessage).not.toHaveBeenCalled();
-    expect(recordAssistantTurn).not.toHaveBeenCalled();
-    expect(flush).not.toHaveBeenCalled();
-  });
+    ],
+    [
+      'multi-candidate second tool_calls',
+      [
+        {
+          message: { role: 'assistant', content: 'raw-private-first' },
+          finish_reason: 'stop',
+        },
+        {
+          message: {
+            role: 'assistant',
+            content: 'raw-private-tool',
+            tool_calls: [
+              {
+                id: 'call_private',
+                type: 'function',
+                function: { name: 'read_file', arguments: '{}' },
+              },
+            ],
+          },
+          finish_reason: 'tool_calls',
+        },
+      ],
+    ],
+  ])(
+    'keeps a private restricted turn incomplete for raw %s responses',
+    async (_label, choice) => {
+      generateContent.mockResolvedValueOnce(rawOpenAI(choice));
+      const flush = vi.fn();
+      Object.assign(mockChatRecordingService, { flush });
+      const result = await runRestrictedTurn(
+        {
+          sessionId: 'test-session-id',
+          promptId: randomUUID(),
+          cwd: process.cwd(),
+          runtimeBaseDir: Storage.getRuntimeBaseDir(),
+          text: 'raw private',
+        },
+        {
+          getSessionId: () => 'test-session-id',
+          getTargetDir: () => process.cwd(),
+          getChatRecordingService: () => mockChatRecordingService,
+        } as never,
+        () => true,
+        (request, capture) =>
+          session.prompt(
+            request,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            capture,
+          ),
+      );
+      expect(result.terminal).toBe('error');
+      expect(mockChatRecordingService.recordUserMessage).not.toHaveBeenCalled();
+      expect(recordAssistantTurn).not.toHaveBeenCalled();
+      expect(flush).not.toHaveBeenCalled();
+    },
+  );
 
   it('suppresses follow-up suggestions for a direct ceiling prompt', async () => {
     (mockSettings as unknown as { merged: { ui?: unknown } }).merged.ui = {

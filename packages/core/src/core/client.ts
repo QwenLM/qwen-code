@@ -41,7 +41,7 @@ import {
   hasDeferredToolBridge,
   isDeferredToolBridgeAvailable,
 } from '../tools/tool-search.js';
-import { createUserContent } from './genai-compat.js';
+import { createUserContent, type ProviderCompletion } from './genai-compat.js';
 import type { Span } from '@opentelemetry/api';
 import process from 'node:process';
 
@@ -6784,7 +6784,9 @@ export class LlmClient {
     abortSignal: AbortSignal,
     model: string,
     promptIdOverride?: string,
-  ): Promise<GenerateContentResponse> {
+  ): Promise<
+    GenerateContentResponse & { providerCompletion?: ProviderCompletion }
+  > {
     const promptId =
       promptIdOverride ?? promptIdContext.getStore() ?? this.lastPromptId!;
 

@@ -1648,26 +1648,33 @@ export function convertOpenAIResponseToLlm(
   openaiResponse: OpenAI.Chat.ChatCompletion,
   requestContext: RequestContext,
 ): GenerateContentResponse {
-  const choice = openaiResponse.choices?.[0];
+  const rawChoices = openaiResponse.choices ?? [];
+  const toolCallOutput = rawChoices.some((rawChoice) => {
+    const rawFinishReason = rawChoice.finish_reason;
+    const rawMessage = rawChoice.message as
+      | ExtendedCompletionMessage
+      | undefined;
+    return (
+      (rawMessage?.function_call !== undefined &&
+        rawMessage.function_call !== null) ||
+      (Array.isArray(rawMessage?.tool_calls) &&
+        rawMessage.tool_calls.length > 0) ||
+      (typeof rawFinishReason === 'string' &&
+        ['function_call', 'tool_calls'].includes(rawFinishReason.toLowerCase()))
+    );
+  });
+  const choice = rawChoices[0];
   const message = choice?.message as ExtendedCompletionMessage | undefined;
   const reasoningText = message?.reasoning_content ?? message?.reasoning;
   const response = new GenerateContentResponse();
 
   if (choice) {
     const rawFinishReason = choice.finish_reason;
-    const legacyFunctionCall = message?.function_call;
     response.providerCompletion = {
       explicitFinishReason:
         typeof rawFinishReason === 'string' &&
         rawFinishReason.trim().length > 0,
-      toolCallOutput:
-        (legacyFunctionCall !== undefined && legacyFunctionCall !== null) ||
-        (Array.isArray(choice.message.tool_calls) &&
-          choice.message.tool_calls.length > 0) ||
-        (typeof rawFinishReason === 'string' &&
-          ['function_call', 'tool_calls'].includes(
-            rawFinishReason.toLowerCase(),
-          )),
+      toolCallOutput,
     };
     const parts: Part[] = [];
     const textParts = choice.message.content

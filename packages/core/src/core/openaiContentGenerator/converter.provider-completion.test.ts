@@ -16,17 +16,18 @@ const requestContext: RequestContext = {
   startTime: 0,
 };
 
-const convert = (choice: Record<string, unknown>) =>
+const convertMany = (choices: Array<Record<string, unknown>>) =>
   OpenAIContentConverter.convertOpenAIResponseToLlm(
     {
       id: 'chatcmpl',
       object: 'chat.completion',
       created: 1,
       model: 'test-model',
-      choices: [{ index: 0, ...choice }],
+      choices: choices.map((choice, index) => ({ index, ...choice })),
     } as unknown as OpenAI.Chat.ChatCompletion,
     requestContext,
   );
+const convert = (choice: Record<string, unknown>) => convertMany([choice]);
 
 describe('convertOpenAIResponseToLlm provider completion facts', () => {
   it.each([
@@ -118,5 +119,51 @@ describe('convertOpenAIResponseToLlm provider completion facts', () => {
       toolCallOutput: false,
     });
     expect(stopResponse.candidates?.[0]?.finishReason).toBe(FinishReason.STOP);
+  });
+
+  it('aggregates tool-call markers across raw choices but converts only the first', () => {
+    const textChoice = {
+      message: { role: 'assistant', content: 'first text' },
+      finish_reason: 'stop',
+    };
+    const toolChoice = {
+      message: {
+        role: 'assistant',
+        content: 'second call',
+        tool_calls: [
+          {
+            id: 'call_2',
+            type: 'function',
+            function: { name: 'read_file', arguments: '{}' },
+          },
+        ],
+      },
+      finish_reason: 'tool_calls',
+    };
+    const legacyChoice = {
+      message: {
+        role: 'assistant',
+        content: 'legacy second',
+        function_call: { name: 'read_file', arguments: '{}' },
+      },
+      finish_reason: 'function_call',
+    };
+
+    for (const choices of [
+      [textChoice, toolChoice],
+      [toolChoice, textChoice],
+      [textChoice, legacyChoice],
+      [legacyChoice, textChoice],
+    ]) {
+      const response = convertMany(choices);
+      expect(response.candidates).toHaveLength(1);
+      expect(response.providerCompletion?.toolCallOutput).toBe(true);
+    }
+    const firstText = convertMany([textChoice, toolChoice]);
+    expect(firstText.candidates?.[0]?.content?.parts).toEqual([
+      { text: 'first text' },
+    ]);
+    expect(firstText.candidates?.[0]?.finishReason).toBe(FinishReason.STOP);
+    expect(firstText.functionCalls).toBeUndefined();
   });
 });
