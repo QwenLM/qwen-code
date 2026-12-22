@@ -25,10 +25,11 @@ let dir: string;
 let file: string;
 let store: InboxCaseStore;
 let settings: number;
+let visible: boolean;
 function open() {
   return createInboxCaseStore({
     file,
-    visible: () => true,
+    visible: () => visible,
     settingsRevision: () => settings,
     canRedirect: () => true,
   });
@@ -37,6 +38,7 @@ beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 's3-'));
   file = join(dir, 'cases.json');
   settings = 1;
+  visible = true;
   store = open();
 });
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
@@ -316,6 +318,42 @@ it('requires a separate plan after creation', () => {
   store = open();
   expect(store.reserve(p.id, p.revision, p.decisionId).fresh).toBe(false);
   expect(() => propose('create_session', 'automatic')).toThrow('409');
+});
+it('rejects ingest for an invisible workspace without creating a row', () => {
+  visible = false;
+  expect(() => store.ingest(signal)).toThrow('403');
+  visible = true;
+  expect(store.list().items).toEqual([]);
+});
+it('holds ambiguous turns for a reserved create_session target', () => {
+  const p = propose('create_session', 'automatic');
+  const { key, fresh } = store.reserve(
+    p.id,
+    p.revision,
+    p.decisionId,
+    'new-session',
+  );
+  expect(fresh).toBe(true);
+  expect(() =>
+    store.ingest({
+      ...signal,
+      event: { id: 'turn', version: 'v' },
+      source: { sessionId: 'new-session', turnId: '1' },
+    }),
+  ).toThrow('409');
+  expect(store.list().items).toHaveLength(1);
+  store.acknowledge(p.id, key, { id: 'ack', sessionId: 'new-session' });
+});
+it('does not schedule cancelled cases that still have an unresolved intent', () => {
+  const p = dispatch();
+  store = open();
+  const uncertain = store.get(p.id).case;
+  const cancelled = store.decide(p.id, {
+    revision: uncertain.revision,
+    choice: 'cancel',
+  });
+  expect(cancelled.state).toBe('cancelled');
+  expect([...store.scheduling()]).toEqual([]);
 });
 it('holds ambiguous turns until the interrupted dispatch is reconciled', () => {
   const p = dispatch();

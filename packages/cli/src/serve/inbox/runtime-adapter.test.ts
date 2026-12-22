@@ -16,6 +16,11 @@ import {
   getCronFilePath,
   updateCronTasks,
 } from '@qwen-code/qwen-code-core/services/cronTasksFile.js';
+import {
+  SessionWriterLostError,
+  type SessionWriterLease,
+} from '@qwen-code/qwen-code-core/services/session-writer-lease.js';
+import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import { describe, expect, it, vi } from 'vitest';
 import { PrRepairModelRouter } from '../server/pr-repair-model-router.js';
 import { DEFAULT_AUTOFIX_PR_REPAIR_CONFIG } from '../server/pr-watch-config.js';
@@ -544,6 +549,7 @@ describe('createInboxRuntimeExecutorDeps', () => {
       });
       eq(result, { ok: true });
       expect(phases[0]).toBe('before_close');
+      expect(phases).toContain('verify_after_close');
       expect(phases.at(-1)).toBe('after_close');
       expect(existsSync(join(f.chatsDir, `${sid}.jsonl`))).toBe(false);
       expect(existsSync(join(f.chatsDir, 'archive', `${sid}.jsonl`))).toBe(
@@ -613,6 +619,66 @@ describe('createInboxRuntimeExecutorDeps', () => {
       expect(existsSync(join(f.chatsDir, 'archive', `${sid}.jsonl`))).toBe(
         true,
       );
+    } finally {
+      await rm(f.base, { recursive: true, force: true });
+    }
+  });
+
+  it('treats an applied archive as succeeded when lease release fails', async () => {
+    const rows: Array<ReturnType<typeof mkSum>> = [];
+    const f = await mkColdChats('inbox-archive-release-', { sessions: rows });
+    try {
+      const sid = randomUUID();
+      await f.write(
+        `${sid}.jsonl`,
+        `${JSON.stringify({
+          uuid: 'record-1',
+          parentUuid: null,
+          sessionId: sid,
+          timestamp: '2024-01-01T00:00:00.000Z',
+          type: 'user',
+          message: { role: 'user', parts: [{ text: 'hello' }] },
+          cwd: f.ws,
+          version: '1.0.0',
+        })}\n`,
+      );
+      rows.push(mkSum({ sessionId: sid, workspaceCwd: f.ws }));
+      (f.rt.bridge as unknown as Record<string, unknown>)['closeSession'] =
+        vi.fn(async () => {
+          rows.length = 0;
+        });
+      const rt = f.rt;
+      const registry = mkReg(rt, {
+        resolveLiveSessionOwner: (id: string) =>
+          id === sid && rows.length > 0
+            ? { kind: 'found' as const, runtime: rt }
+            : { kind: 'not_found' as const },
+      });
+      const deps = mkD(rt, {
+        workspaceRegistry: registry,
+        archiveCoordinator: new SessionArchiveCoordinator(),
+      });
+      const release = vi.fn(async () => {
+        throw new SessionWriterLostError();
+      });
+      vi.spyOn(
+        SessionService.prototype,
+        'acquireSessionWriterLease',
+      ).mockResolvedValue({
+        assertOwnedAndUnchanged: vi.fn().mockResolvedValue(undefined),
+        assertCleanupOwned: vi.fn(),
+        release,
+      } as unknown as SessionWriterLease);
+      const result = await deps.archiveSession(rt, sid, () => {});
+      expect(result).toMatchObject({
+        ok: true,
+        maintenanceError: expect.stringMatching(/writer|lost/i),
+      });
+      expect(existsSync(join(f.chatsDir, `${sid}.jsonl`))).toBe(false);
+      expect(existsSync(join(f.chatsDir, 'archive', `${sid}.jsonl`))).toBe(
+        true,
+      );
+      expect(release).toHaveBeenCalledOnce();
     } finally {
       await rm(f.base, { recursive: true, force: true });
     }

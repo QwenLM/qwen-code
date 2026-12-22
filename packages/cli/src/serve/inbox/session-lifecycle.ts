@@ -87,6 +87,7 @@ type Action =
       verifiedAt: number;
       eventRefs: ReadonlyArray<{ id: string; version: string }>;
       executor: Pick<InboxActionExecutor, 'isAutopilotSuppressed'>;
+      allowTargetOffline?: boolean;
     };
 
 type Outcome =
@@ -185,21 +186,22 @@ export async function resolveInboxSession(
     if (action.action === 'archive_session') {
       const { verifiedAt, eventRefs, executor } = action;
       const delay = session.archiveDelayMinutes;
+      const bindings = existing ? view.bindings.get(existing) : undefined;
       if (
         !existing ||
         existing !== action.targetSessionId ||
         !binding?.createdByAgent ||
         session.archive !== 'on_completion' ||
-        state !== 'idle' ||
+        (state !== 'idle' &&
+          !(action.allowTargetOffline === true && state === 'cold')) ||
         !Number.isSafeInteger(verifiedAt) ||
         verifiedAt <= 0 ||
         !Number.isSafeInteger(delay) ||
         delay < 0 ||
         Date.now() - verifiedAt < delay * 60_000 ||
         !eventRefs.length ||
-        view.bindings
-          .get(existing)
-          ?.some((p) => p.state !== 'merged' && p.state !== 'closed')
+        !bindings?.length ||
+        bindings.some((p) => p.state !== 'merged' && p.state !== 'closed')
       )
         return blocked;
       for (const { id, version } of eventRefs) {

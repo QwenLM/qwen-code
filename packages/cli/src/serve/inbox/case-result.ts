@@ -115,7 +115,7 @@ export function inspectCaseResult(
     current,
     actionable,
     evidence: { head, threads: unresolved, signals },
-    passed: checks === 'passed' && !signals.length,
+    passed: current && checks === 'passed' && !signals.length,
     pending: checks === 'pending',
   };
 }
