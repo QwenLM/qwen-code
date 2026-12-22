@@ -347,12 +347,18 @@ export async function startManagedLocalGateway(
   });
 
   // process-global: lazy image proxy
+  let disposeImageProxy: (() => Promise<void>) | undefined;
+  let imageProxyClosed = false;
   mountLazyRoutes(app, {
     match: (req) => /^\/image-proxy\/?$/i.test(req.path),
-    register: async (router) =>
-      (await import('./routes/image-proxy.js')).registerImageProxyRoutes(
-        router,
-      ),
+    register: async (router) => {
+      disposeImageProxy = (
+        await import('./routes/image-proxy.js')
+      ).registerImageProxyRoutes(router);
+      if (imageProxyClosed) {
+        await disposeImageProxy();
+      }
+    },
   });
 
   // process-global: Managed Web front door (/managed/boot, /managed/local-assets, /acp, /api/agent/web-shell/v1/**)
@@ -524,8 +530,10 @@ export async function startManagedLocalGateway(
     server,
     close() {
       closePromise ??= (async () => {
+        imageProxyClosed = true;
         process.off('exit', cleanupDiscovery);
         cleanupDiscovery();
+        await disposeImageProxy?.();
         await mcpAppSandboxHandle.stop();
         for (const socket of upgradedSockets) {
           socket.destroy();

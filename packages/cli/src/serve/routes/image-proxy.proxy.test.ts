@@ -26,6 +26,7 @@ vi.mock('node:dns/promises', () => ({
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const clientFetch = globalThis.fetch.bind(globalThis);
 const openServers: Server[] = [];
+const openDisposers: Array<() => Promise<void>> = [];
 
 async function listen(server: Server): Promise<number> {
   await new Promise<void>((ok) => server.listen(0, '127.0.0.1', ok));
@@ -35,6 +36,10 @@ async function listen(server: Server): Promise<number> {
 
 afterEach(async () => {
   vi.restoreAllMocks();
+  while (openDisposers.length > 0) {
+    const dispose = openDisposers.pop()!;
+    await dispose();
+  }
   while (openServers.length > 0) {
     const server = openServers.pop()!;
     await new Promise<void>((ok) => {
@@ -48,7 +53,12 @@ async function startProxyApp(
   env: Readonly<NodeJS.ProcessEnv>,
 ): Promise<string> {
   const app = express();
-  registerImageProxyRoutes(app, { maxBytes: 1024, timeoutMs: 2000, env });
+  const dispose = registerImageProxyRoutes(app, {
+    maxBytes: 1024,
+    timeoutMs: 2000,
+    env,
+  });
+  openDisposers.push(dispose);
   const port = await listen(createServer(app));
   return `http://127.0.0.1:${port}`;
 }
@@ -323,5 +333,97 @@ describe('GET /image-proxy proxy environment handling', () => {
     );
     expect(res.status).toBe(502);
     expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('reuses one cached ProxyAgent per proxyUrl across requests and destroys it on dispose', async () => {
+    const app = express();
+    const dispose = registerImageProxyRoutes(app, {
+      maxBytes: 1024,
+      timeoutMs: 2000,
+      env: {
+        https_proxy: 'http://127.0.0.1:10809',
+        no_proxy: 'direct.example',
+      },
+    });
+    openDisposers.push(dispose);
+    const port = await listen(createServer(app));
+    const base = `http://127.0.0.1:${port}`;
+
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(
+      async () =>
+        new Response(PNG, {
+          status: 200,
+          headers: { 'content-type': 'image/png' },
+        }),
+    );
+
+    expect(
+      (
+        await clientFetch(
+          `${base}/image-proxy?url=${encodeURIComponent('https://img.example/1.png')}`,
+        )
+      ).status,
+    ).toBe(200);
+    expect(
+      (
+        await clientFetch(
+          `${base}/image-proxy?url=${encodeURIComponent('https://img.example/2.png')}`,
+        )
+      ).status,
+    ).toBe(200);
+    expect(
+      (
+        await clientFetch(
+          `${base}/image-proxy?url=${encodeURIComponent('https://direct.example/3.png')}`,
+        )
+      ).status,
+    ).toBe(200);
+    expect(
+      (
+        await clientFetch(
+          `${base}/image-proxy?url=${encodeURIComponent('https://direct.example/4.png')}`,
+        )
+      ).status,
+    ).toBe(200);
+
+    const dispatchers = fetchSpy.mock.calls.map(
+      ([, init]) => (init as RequestInit & { dispatcher?: unknown }).dispatcher,
+    );
+    const firstProxy = dispatchers[0] as ProxyAgent;
+    const secondProxy = dispatchers[1] as ProxyAgent;
+    const firstDirect = dispatchers[2] as Agent;
+    const secondDirect = dispatchers[3] as Agent;
+
+    expect(firstProxy).toBeInstanceOf(ProxyAgent);
+    expect(secondProxy).toBe(firstProxy);
+
+    expect(firstDirect).toBeInstanceOf(Agent);
+    expect(secondDirect).toBeInstanceOf(Agent);
+    expect(firstDirect).not.toBe(secondDirect);
+
+    const destroySpy = vi.spyOn(firstProxy, 'destroy');
+    expect(destroySpy).not.toHaveBeenCalled();
+    await dispose();
+    const callsAfterFirstDispose = destroySpy.mock.calls.length;
+    expect(callsAfterFirstDispose).toBeGreaterThanOrEqual(1);
+
+    // Second dispose is a safe idempotent no-op.
+    await dispose();
+    expect(destroySpy).toHaveBeenCalledTimes(callsAfterFirstDispose);
+
+    // A request racing after dispose uses an owned one-off ProxyAgent instead of
+    // reusing the destroyed one.
+    expect(
+      (
+        await clientFetch(
+          `${base}/image-proxy?url=${encodeURIComponent('https://img.example/5.png')}`,
+        )
+      ).status,
+    ).toBe(200);
+    const postDisposeProxy = (
+      fetchSpy.mock.calls[4]![1] as RequestInit & { dispatcher?: unknown }
+    ).dispatcher;
+    expect(postDisposeProxy).toBeInstanceOf(ProxyAgent);
+    expect(postDisposeProxy).not.toBe(firstProxy);
   });
 });
