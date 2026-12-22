@@ -199,6 +199,8 @@ export interface ManagedDiagnosticsProvider {
   ): Promise<ManagedTurnTimelineSnapshot>;
 }
 export type ManagedSessionRecovery = components['schemas']['SessionRecovery'];
+export type ManagedExternalReattachResult =
+  components['schemas']['ExternalReattachResult'];
 export type ManagedTurnCancelOperation =
   components['schemas']['WebShellCommandOperation'];
 
@@ -570,6 +572,13 @@ export interface ManagedAgentProvider {
       turnId: string,
       options: ManagedAgentRequestOptions,
     ): Promise<ManagedSessionRecovery>;
+    confirmReattach?(
+      sessionId: string,
+      options: ManagedAgentCommandOptions & {
+        reason?: string;
+        requestId?: string;
+      },
+    ): Promise<ManagedExternalReattachResult>;
   };
   queryCancelOperation(
     sessionId: string,

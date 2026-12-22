@@ -277,4 +277,38 @@ describe('useManagedRecovery', () => {
     await tick();
     expect(provider.recovery!.query).not.toHaveBeenCalled();
   });
+
+  it('refreshes summary and recovery verdict on explicit refresh even when ready', async () => {
+    const readyWithReattach: ManagedSessionRecovery = {
+      ...ready,
+      actions: {
+        recheck: false,
+        cancel: false,
+        continueInNewSession: false,
+        confirmReattach: true,
+      },
+    };
+    const readyCleared: ManagedSessionRecovery = {
+      ...ready,
+      actions: {
+        recheck: false,
+        cancel: false,
+        continueInNewSession: false,
+        confirmReattach: false,
+      },
+    };
+    summary.recovery = readyWithReattach;
+    vi.mocked(provider.recovery!.query).mockResolvedValue(readyCleared);
+    await render();
+    expect(current.value?.actions.confirmReattach).toBe(true);
+    expect(provider.recovery!.query).not.toHaveBeenCalled();
+
+    await act(async () => {
+      await current.refresh();
+    });
+
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(provider.recovery!.query).toHaveBeenCalledTimes(1);
+    expect(current.value?.actions.confirmReattach).toBe(false);
+  });
 });

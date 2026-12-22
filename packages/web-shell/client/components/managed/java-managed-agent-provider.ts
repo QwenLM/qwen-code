@@ -298,6 +298,23 @@ export function createJavaManagedAgentProvider(
         client.getRecovery(sessionId, request.signal),
       recheck: (sessionId, turnId, request) =>
         client.recheckRecovery(sessionId, turnId, request.signal),
+      async confirmReattach(sessionId, request) {
+        const result = await client.confirmSessionReattach(
+          {
+            sessionId,
+            idempotencyKey: request.idempotencyKey,
+            ...(request.reason !== undefined ? { reason: request.reason } : {}),
+            ...(request.requestId !== undefined
+              ? { requestId: request.requestId }
+              : {}),
+          },
+          request.signal,
+        );
+        if (!result.operationId || result.sessionId !== sessionId) {
+          throw new Error('External reattach recovery identity mismatch');
+        }
+        return result;
+      },
     },
     async queryCancelOperation(sessionId, operationId, request) {
       const operation = await client.queryOperation(

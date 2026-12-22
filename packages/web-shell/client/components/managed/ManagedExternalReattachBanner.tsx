@@ -1,0 +1,180 @@
+import { useCallback, useEffect, useState } from 'react';
+import { CircleCheckIcon, RotateCcwIcon, XIcon } from 'lucide-react';
+import { cn } from '@/lib/utils';
+import { Alert, AlertAction, AlertDescription } from '../ui/alert';
+import { Button } from '../ui/button';
+import type {
+  ManagedExternalReattachResult,
+  ManagedSessionRecovery,
+} from './managed-agent-provider';
+import { useManagedRecoveryText } from './managed-recovery-messages';
+import {
+  ConfirmExternalReattachDialog,
+  type ConfirmExternalReattachRequest,
+} from './ConfirmExternalReattachDialog';
+
+export interface ManagedExternalReattachBannerProps {
+  readonly sessionId: string | undefined;
+  readonly recovery: ManagedSessionRecovery | undefined;
+  readonly interactive: boolean;
+  readonly onConfirmReattach?: (
+    request: ConfirmExternalReattachRequest,
+  ) => Promise<ManagedExternalReattachResult>;
+  readonly onRefreshRecovery: () => Promise<void>;
+  readonly className?: string;
+}
+
+interface SuccessNoticeState {
+  readonly sessionId: string;
+  readonly state: ManagedExternalReattachResult['state'];
+}
+
+export function ManagedExternalReattachBanner({
+  sessionId,
+  recovery,
+  interactive,
+  onConfirmReattach,
+  onRefreshRecovery,
+  className,
+}: ManagedExternalReattachBannerProps) {
+  const recoveryText = useManagedRecoveryText();
+  const [dialogSessionId, setDialogSessionId] = useState<string | undefined>();
+  const [successNotice, setSuccessNotice] = useState<
+    SuccessNoticeState | undefined
+  >();
+
+  useEffect(() => {
+    setDialogSessionId((current) =>
+      current === sessionId ? current : undefined,
+    );
+    setSuccessNotice((current) =>
+      current && current.sessionId === sessionId ? current : undefined,
+    );
+  }, [sessionId]);
+
+  const dialogOpen = Boolean(sessionId && dialogSessionId === sessionId);
+  const canConfirmReattach = Boolean(
+    sessionId &&
+      onConfirmReattach &&
+      recovery?.actions?.confirmReattach === true,
+  );
+  const visibleSuccess =
+    successNotice && successNotice.sessionId === sessionId
+      ? successNotice
+      : undefined;
+
+  const handleDialogOpenChange = useCallback(
+    (nextOpen: boolean) => {
+      setDialogSessionId(nextOpen ? sessionId : undefined);
+    },
+    [sessionId],
+  );
+
+  const handleConfirmed = useCallback(
+    (result: ManagedExternalReattachResult) => {
+      setDialogSessionId(undefined);
+      setSuccessNotice({ sessionId: result.sessionId, state: result.state });
+      void onRefreshRecovery();
+    },
+    [onRefreshRecovery],
+  );
+
+  const handleConflictRefresh = useCallback(() => {
+    void onRefreshRecovery();
+  }, [onRefreshRecovery]);
+
+  if (!canConfirmReattach && !dialogOpen && !visibleSuccess) {
+    return null;
+  }
+
+  return (
+    <div
+      className={cn('flex flex-col gap-2', className)}
+      data-web-shell-external-reattach-container
+    >
+      {visibleSuccess && (
+        <Alert
+          variant="success"
+          role="status"
+          data-web-shell-external-reattach-success
+        >
+          <CircleCheckIcon aria-hidden="true" />
+          <AlertDescription>
+            {recoveryText(
+              visibleSuccess.state === 'already_clear'
+                ? 'managed.recovery.externalReattach.successAlreadyClear'
+                : 'managed.recovery.externalReattach.successReattached',
+            )}
+          </AlertDescription>
+          <AlertAction>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-xs"
+              aria-label={recoveryText(
+                'managed.recovery.externalReattach.close',
+              )}
+              title={recoveryText('managed.recovery.externalReattach.close')}
+              onClick={() => setSuccessNotice(undefined)}
+            >
+              <XIcon aria-hidden="true" />
+            </Button>
+          </AlertAction>
+        </Alert>
+      )}
+
+      {canConfirmReattach && (
+        <section
+          aria-label={recoveryText(
+            'managed.recovery.externalReattach.bannerTitle',
+          )}
+          data-web-shell-external-reattach-banner
+          className="flex flex-wrap items-center justify-between gap-2.5 rounded-lg border border-[color-mix(in_srgb,var(--warning-color)_45%,var(--border))] bg-[var(--warning-bg)] px-3 py-2 text-sm text-foreground"
+        >
+          <div className="flex min-w-0 flex-1 items-start gap-2">
+            <RotateCcwIcon
+              className="mt-0.5 size-4 shrink-0 text-[var(--warning-color)]"
+              aria-hidden="true"
+            />
+            <div className="min-w-0 flex-1">
+              <p className="font-medium leading-snug text-foreground">
+                {recoveryText('managed.recovery.externalReattach.bannerTitle')}
+              </p>
+              <p className="text-xs leading-relaxed text-muted-foreground">
+                {recoveryText(
+                  'managed.recovery.externalReattach.bannerDescription',
+                )}
+              </p>
+            </div>
+          </div>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={!interactive}
+            className="shrink-0 max-sm:w-full"
+            data-web-shell-external-reattach-trigger
+            onClick={() => {
+              setSuccessNotice(undefined);
+              setDialogSessionId(sessionId);
+            }}
+          >
+            {recoveryText('managed.recovery.externalReattach.action')}
+          </Button>
+        </section>
+      )}
+
+      {sessionId && onConfirmReattach && (
+        <ConfirmExternalReattachDialog
+          open={dialogOpen}
+          sessionId={sessionId}
+          interactive={interactive}
+          onOpenChange={handleDialogOpenChange}
+          onConfirm={onConfirmReattach}
+          onConfirmed={handleConfirmed}
+          onConflictRefresh={handleConflictRefresh}
+        />
+      )}
+    </div>
+  );
+}

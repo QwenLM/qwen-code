@@ -42,8 +42,64 @@ export const MANAGED_RECOVERY_MESSAGES_EN = {
   'managed.recovery.handoff.uncertain': 'Unconfirmed step / recovery reason',
   'managed.recovery.handoff.truncated':
     '[Some history was omitted to keep this handoff within 32 KiB.]',
+  'managed.recovery.externalReattach.bannerTitle': 'External device recovery',
+  'managed.recovery.externalReattach.bannerDescription':
+    'If your device restarted and its Worker process was lost, confirm to retire the old binding and attach a new Worker.',
+  'managed.recovery.externalReattach.action':
+    'Confirm device restart & reattach',
+  'managed.recovery.externalReattach.dialogTitle':
+    'Confirm device restart and reattach',
+  'managed.recovery.externalReattach.dialogDescription':
+    'Only confirm if the original device restarted or its Worker process is permanently gone.',
+  'managed.recovery.externalReattach.riskWarning':
+    'This forcefully fences and retires the old external binding so the next operation can attach a new Worker. Active or unsettled executions are never silently replayed; if one exists, reattach is refused until it settles.',
+  'managed.recovery.externalReattach.reasonLabel': 'Reason (optional)',
+  'managed.recovery.externalReattach.reasonPlaceholder':
+    'e.g. Laptop rebooted after OS update',
+  'managed.recovery.externalReattach.reasonHint':
+    'Recorded in the recovery audit log. Up to 256 printable characters.',
+  'managed.recovery.externalReattach.reasonTooLong':
+    'Reason must be at most 256 characters.',
+  'managed.recovery.externalReattach.reasonInvalidChars':
+    'Reason must not contain control characters or line breaks.',
+  'managed.recovery.externalReattach.cancel': 'Cancel',
+  'managed.recovery.externalReattach.close': 'Close',
+  'managed.recovery.externalReattach.confirm': 'Confirm and reattach',
+  'managed.recovery.externalReattach.retry': 'Retry confirmation',
+  'managed.recovery.externalReattach.submitting': 'Confirming...',
+  'managed.recovery.externalReattach.successReattached':
+    'Device restart confirmed. The old external binding was cleared; your next action will attach a new Worker.',
+  'managed.recovery.externalReattach.successAlreadyClear':
+    'No active external binding remained to clear. Your next action will attach a new Worker.',
+  'managed.recovery.externalReattach.error.activeExecution':
+    'An active or unsettled execution still exists. The server fenced the old binding and refused silent replay—wait for or resolve the active execution instead of retrying.',
+  'managed.recovery.externalReattach.error.unavailable':
+    'Owner self-recovery is not available for this Session or Workspace.',
+  'managed.recovery.externalReattach.error.draining':
+    'The external binding is already disconnecting. Wait for it to finish and refresh the Session status.',
+  'managed.recovery.externalReattach.error.inProgress':
+    'A recovery declaration is already in progress for this binding. Wait for it to finish and check again.',
+  'managed.recovery.externalReattach.error.incompleteEvidence':
+    'Recovery evidence for the old binding is incomplete and cannot be cleared automatically. Please contact an operator.',
+  'managed.recovery.externalReattach.error.idempotencyConflict':
+    'This confirmation key was already used with different details. Edit the reason or reopen this dialog to start a new confirmation.',
+  'managed.recovery.externalReattach.error.sessionEnded':
+    'This Session is no longer active and cannot be reattached.',
+  'managed.recovery.externalReattach.error.retryable':
+    'The server is busy or still scanning recovery state. You can safely retry this confirmation.',
+  'managed.recovery.externalReattach.error.forbidden':
+    'You do not have permission to confirm recovery for this Session. Only the private workspace owner can perform this action.',
+  'managed.recovery.externalReattach.error.notFound':
+    'This Session was not found or is no longer accessible.',
+  'managed.recovery.externalReattach.error.invalidRequest':
+    'The confirmation request was rejected because the input is invalid. Check the reason text and try again.',
+  'managed.recovery.externalReattach.error.failed':
+    'Could not confirm device restart and reattach. Check the details below before retrying.',
 } as const;
-export const MANAGED_RECOVERY_MESSAGES_JA = {
+export const MANAGED_RECOVERY_MESSAGES_JA: Record<
+  keyof typeof MANAGED_RECOVERY_MESSAGES_EN,
+  string
+> = {
   'managed.recovery.title': 'セッションの復旧',
   'managed.recovery.state.recovering': '復旧中',
   'managed.recovery.state.awaiting_evidence':
@@ -87,6 +143,58 @@ export const MANAGED_RECOVERY_MESSAGES_JA = {
   'managed.recovery.handoff.uncertain': '未確認のステップ / 復旧理由',
   'managed.recovery.handoff.truncated':
     '[この引き継ぎを 32 KiB 以内に収めるため、一部の履歴を省略しました。]',
+  'managed.recovery.externalReattach.bannerTitle': '外部デバイスの復旧',
+  'managed.recovery.externalReattach.bannerDescription':
+    'デバイスが再起動し元の Worker プロセスが失われた場合、確定すると古いバインディングを解除して新しい Worker を再接続できます。',
+  'managed.recovery.externalReattach.action': 'デバイス再起動を確定して再接続',
+  'managed.recovery.externalReattach.dialogTitle':
+    'デバイス再起動と再接続の確定',
+  'managed.recovery.externalReattach.dialogDescription':
+    '元のデバイスが確実に再起動したか、元の Worker プロセスが完全に失われた場合にのみ確定してください。',
+  'managed.recovery.externalReattach.riskWarning':
+    '古い外部バインディングを強制的に隔離・終了し、次の操作で新しい Worker を接続できるようにします。実行中または未確定のコマンドが暗黙的に再実行されることはありません。該当する実行が存在する場合、確定するまで再接続は拒否されます。',
+  'managed.recovery.externalReattach.reasonLabel': '理由（任意）',
+  'managed.recovery.externalReattach.reasonPlaceholder':
+    '例: OS アップデート後にノート PC を再起動',
+  'managed.recovery.externalReattach.reasonHint':
+    '復旧監査ログに記録されます。256 文字以内の印字可能文字で入力してください。',
+  'managed.recovery.externalReattach.reasonTooLong':
+    '理由は 256 文字以内で入力してください。',
+  'managed.recovery.externalReattach.reasonInvalidChars':
+    '理由に制御文字や改行を含めることはできません。',
+  'managed.recovery.externalReattach.cancel': 'キャンセル',
+  'managed.recovery.externalReattach.close': '閉じる',
+  'managed.recovery.externalReattach.confirm': '確定して再接続',
+  'managed.recovery.externalReattach.retry': '確定を再試行',
+  'managed.recovery.externalReattach.submitting': '確定中…',
+  'managed.recovery.externalReattach.successReattached':
+    'デバイスの再起動を確定し、古い外部バインディングを解除しました。次の操作で新しい Worker が接続されます。',
+  'managed.recovery.externalReattach.successAlreadyClear':
+    '解除すべきアクティブな外部バインディングはありませんでした。次の操作で新しい Worker が接続されます。',
+  'managed.recovery.externalReattach.error.activeExecution':
+    '実行中または未確定の実行が残っています。サーバーは古いバインディングを隔離し、暗黙の再実行を拒否しました。再試行せず、その実行の完了または解決を待ってください。',
+  'managed.recovery.externalReattach.error.unavailable':
+    'このセッションまたはワークスペースでは所有者によるセルフ復旧を利用できません。',
+  'managed.recovery.externalReattach.error.draining':
+    '外部バインディングはすでに切断処理中です。完了を待ってセッション状態を更新してください。',
+  'managed.recovery.externalReattach.error.inProgress':
+    'このバインディングの復旧宣言はすでに進行中です。完了を待ってから再確認してください。',
+  'managed.recovery.externalReattach.error.incompleteEvidence':
+    '古いバインディングの復旧証跡が不完全なため、自動解除できません。オペレーターにお問い合わせください。',
+  'managed.recovery.externalReattach.error.idempotencyConflict':
+    'この冪等性キーは別の内容ですでに使用されています。理由を変更するか、ダイアログを開き直して新しく確定してください。',
+  'managed.recovery.externalReattach.error.sessionEnded':
+    'このセッションはすでに終了しているため、再接続できません。',
+  'managed.recovery.externalReattach.error.retryable':
+    'サーバーが混雑しているか、復旧状態の確認が進行中です。この確定操作は安全に再試行できます。',
+  'managed.recovery.externalReattach.error.forbidden':
+    'このセッションの復旧を確定する権限がありません。プライベートワークスペースの所有者のみが実行できます。',
+  'managed.recovery.externalReattach.error.notFound':
+    'このセッションが見つからないか、アクセスできなくなっています。',
+  'managed.recovery.externalReattach.error.invalidRequest':
+    '入力内容が無効なため確定リクエストが拒否されました。理由の内容を確認して再試行してください。',
+  'managed.recovery.externalReattach.error.failed':
+    'デバイス再起動と再接続の確定に失敗しました。下の詳細を確認してください。',
 };
 
 export const MANAGED_RECOVERY_MESSAGES_ZH: Record<
@@ -130,6 +238,57 @@ export const MANAGED_RECOVERY_MESSAGES_ZH: Record<
   'managed.recovery.handoff.uncertain': '未确认步骤／恢复原因',
   'managed.recovery.handoff.truncated':
     '[为保持交接内容不超过 32 KiB，已省略部分历史。]',
+  'managed.recovery.externalReattach.bannerTitle': '外部设备恢复',
+  'managed.recovery.externalReattach.bannerDescription':
+    '如果您的设备已重启且原 Worker 进程已丢失，可确认以围栏旧绑定并允许重新挂载新的 Worker。',
+  'managed.recovery.externalReattach.action': '确认设备重启并重新挂载',
+  'managed.recovery.externalReattach.dialogTitle': '确认设备重启并重新挂载',
+  'managed.recovery.externalReattach.dialogDescription':
+    '仅在原设备确实已重启或原 Worker 进程已彻底丢失时再确认。',
+  'managed.recovery.externalReattach.riskWarning':
+    '此操作将强制围栏并退役旧的外部绑定，使下次操作可以挂载新的 Worker。系统绝不会静默重放未落定的执行；若存在活跃或状态不明的执行，服务端会先围栏旧绑定并拒绝重新挂载，直到执行落定。',
+  'managed.recovery.externalReattach.reasonLabel': '原因（可选）',
+  'managed.recovery.externalReattach.reasonPlaceholder':
+    '例如：本机更新系统后重启',
+  'managed.recovery.externalReattach.reasonHint':
+    '将记入恢复审计日志，最多 256 个可打印字符。',
+  'managed.recovery.externalReattach.reasonTooLong':
+    '原因不能超过 256 个字符。',
+  'managed.recovery.externalReattach.reasonInvalidChars':
+    '原因不能包含控制字符或换行符。',
+  'managed.recovery.externalReattach.cancel': '取消',
+  'managed.recovery.externalReattach.close': '关闭',
+  'managed.recovery.externalReattach.confirm': '确认并重新挂载',
+  'managed.recovery.externalReattach.retry': '重试确认',
+  'managed.recovery.externalReattach.submitting': '正在确认…',
+  'managed.recovery.externalReattach.successReattached':
+    '已确认设备重启并清除旧的外部绑定，下次操作将自动重新挂载新的 Worker。',
+  'managed.recovery.externalReattach.successAlreadyClear':
+    '当前已无残留的外部绑定需要清除，下次操作将直接挂载新的 Worker。',
+  'managed.recovery.externalReattach.error.activeExecution':
+    '当前存在活跃或未落定的执行，服务端已围栏旧绑定并拒绝静默重放。请先处理或等待该执行落定，不要盲目重试。',
+  'managed.recovery.externalReattach.error.unavailable':
+    '当前会话或工作区不可使用归属者自助恢复。',
+  'managed.recovery.externalReattach.error.draining':
+    '旧的外部绑定正在断开排空中，请稍候并刷新会话状态。',
+  'managed.recovery.externalReattach.error.inProgress':
+    '该绑定的恢复声明正在进行中，请等待完成并重新检查状态。',
+  'managed.recovery.externalReattach.error.incompleteEvidence':
+    '旧绑定的恢复证据不完整，无法自动清理，请联系运维人员核查。',
+  'managed.recovery.externalReattach.error.idempotencyConflict':
+    '本次确认的幂等键已被不同内容使用。请修改原因或重新打开弹窗以发起新的确认。',
+  'managed.recovery.externalReattach.error.sessionEnded':
+    '原会话已结束，无法再执行重新挂载。',
+  'managed.recovery.externalReattach.error.retryable':
+    '服务端繁忙或恢复扫描尚未完成，您可以安全地重试本次确认。',
+  'managed.recovery.externalReattach.error.forbidden':
+    '您没有权限确认此会话的恢复，仅私有工作区归属者可执行该操作。',
+  'managed.recovery.externalReattach.error.notFound':
+    '未找到此会话，或当前无法访问。',
+  'managed.recovery.externalReattach.error.invalidRequest':
+    '确认请求参数无效，请检查原因内容后重试。',
+  'managed.recovery.externalReattach.error.failed':
+    '确认设备重启并重新挂载失败，请先查看下方错误信息。',
 };
 
 const MANAGED_RECOVERY_MESSAGES_ZH_TW: Record<
@@ -173,6 +332,57 @@ const MANAGED_RECOVERY_MESSAGES_ZH_TW: Record<
   'managed.recovery.handoff.uncertain': '未確認步驟／恢復原因',
   'managed.recovery.handoff.truncated':
     '[為保持交接內容不超過 32 KiB，已省略部分歷史。]',
+  'managed.recovery.externalReattach.bannerTitle': '外部裝置恢復',
+  'managed.recovery.externalReattach.bannerDescription':
+    '如果您的裝置已重啟且原 Worker 程序已遺失，可確認以圍欄舊綁定並允許重新掛載新的 Worker。',
+  'managed.recovery.externalReattach.action': '確認裝置重啟並重新掛載',
+  'managed.recovery.externalReattach.dialogTitle': '確認裝置重啟並重新掛載',
+  'managed.recovery.externalReattach.dialogDescription':
+    '僅在原裝置確實已重啟或原 Worker 程序已徹底遺失時再確認。',
+  'managed.recovery.externalReattach.riskWarning':
+    '此操作將強制圍欄並退役舊的外部綁定，使下次操作可以掛載新的 Worker。系統絕不會靜默重放未落定的執行；若存在活躍或狀態不明的執行，服務端會先圍欄舊綁定並拒絕重新掛載，直到執行落定。',
+  'managed.recovery.externalReattach.reasonLabel': '原因（選填）',
+  'managed.recovery.externalReattach.reasonPlaceholder':
+    '例如：本機更新系統後重啟',
+  'managed.recovery.externalReattach.reasonHint':
+    '將記入恢復稽核日誌，最多 256 個可列印字元。',
+  'managed.recovery.externalReattach.reasonTooLong':
+    '原因不能超過 256 個字元。',
+  'managed.recovery.externalReattach.reasonInvalidChars':
+    '原因不能包含控制字元或換行符。',
+  'managed.recovery.externalReattach.cancel': '取消',
+  'managed.recovery.externalReattach.close': '關閉',
+  'managed.recovery.externalReattach.confirm': '確認並重新掛載',
+  'managed.recovery.externalReattach.retry': '重試確認',
+  'managed.recovery.externalReattach.submitting': '正在確認…',
+  'managed.recovery.externalReattach.successReattached':
+    '已確認裝置重啟並清除舊的外部綁定，下次操作將自動重新掛載新的 Worker。',
+  'managed.recovery.externalReattach.successAlreadyClear':
+    '目前已經沒有殘留的外部綁定需要清除，下次操作將直接掛載新的 Worker。',
+  'managed.recovery.externalReattach.error.activeExecution':
+    '目前存在活躍或未落定的執行，服務端已圍欄舊綁定並拒絕靜默重放。請先處理或等待該執行落定，不要盲目重試。',
+  'managed.recovery.externalReattach.error.unavailable':
+    '目前會話或工作區無法使用歸屬者自助恢復。',
+  'managed.recovery.externalReattach.error.draining':
+    '舊的外部綁定正在斷開排空中，請稍候並重新整理會話狀態。',
+  'managed.recovery.externalReattach.error.inProgress':
+    '該綁定的恢復聲明正在進行中，請等待完成並重新檢查狀態。',
+  'managed.recovery.externalReattach.error.incompleteEvidence':
+    '舊綁定的恢復證據不完整，無法自動清理，請聯繫運維人員核查。',
+  'managed.recovery.externalReattach.error.idempotencyConflict':
+    '本次確認的冪等鍵已被不同內容使用。請修改原因或重新開啟對話框以發起新的確認。',
+  'managed.recovery.externalReattach.error.sessionEnded':
+    '原會話已結束，無法再執行重新掛載。',
+  'managed.recovery.externalReattach.error.retryable':
+    '服務端繁忙或恢復掃描尚未完成，您可以安全地重試本次確認。',
+  'managed.recovery.externalReattach.error.forbidden':
+    '您沒有權限確認此會話的恢復，僅私有工作區歸屬者可執行該操作。',
+  'managed.recovery.externalReattach.error.notFound':
+    '找不到此會話，或目前無法存取。',
+  'managed.recovery.externalReattach.error.invalidRequest':
+    '確認請求參數無效，請檢查原因內容後重試。',
+  'managed.recovery.externalReattach.error.failed':
+    '確認裝置重啟並重新掛載失敗，請先檢視下方錯誤訊息。',
 };
 
 export const MANAGED_RECOVERY_MESSAGES_RU: Record<
@@ -223,6 +433,60 @@ export const MANAGED_RECOVERY_MESSAGES_RU: Record<
     'Неподтверждённый шаг / причина восстановления',
   'managed.recovery.handoff.truncated':
     '[Часть истории опущена, чтобы уложиться в 32 КиБ.]',
+  'managed.recovery.externalReattach.bannerTitle':
+    'Восстановление внешнего устройства',
+  'managed.recovery.externalReattach.bannerDescription':
+    'Если ваше устройство перезагрузилось и прежний процесс Worker утрачен, подтвердите отключение старой привязки для подключения нового Worker.',
+  'managed.recovery.externalReattach.action':
+    'Подтвердить перезапуск и переподключить',
+  'managed.recovery.externalReattach.dialogTitle':
+    'Подтверждение перезапуска устройства и переподключения',
+  'managed.recovery.externalReattach.dialogDescription':
+    'Подтверждайте только если исходное устройство действительно перезагрузилось или прежний процесс Worker безвозвратно завершён.',
+  'managed.recovery.externalReattach.riskWarning':
+    'Это принудительно изолирует и закроет старую внешнюю привязку, чтобы следующая операция смогла подключить новый Worker. Активные или неподтверждённые выполнения никогда не повторяются скрытно; при их наличии переподключение будет отклонено до завершения.',
+  'managed.recovery.externalReattach.reasonLabel': 'Причина (необязательно)',
+  'managed.recovery.externalReattach.reasonPlaceholder':
+    'Например: ноутбук перезагрузился после обновления',
+  'managed.recovery.externalReattach.reasonHint':
+    'Записывается в журнал аудита восстановления. До 256 печатных символов.',
+  'managed.recovery.externalReattach.reasonTooLong':
+    'Причина должна содержать не более 256 символов.',
+  'managed.recovery.externalReattach.reasonInvalidChars':
+    'Причина не должна содержать управляющие символы или переносы строк.',
+  'managed.recovery.externalReattach.cancel': 'Отмена',
+  'managed.recovery.externalReattach.close': 'Закрыть',
+  'managed.recovery.externalReattach.confirm': 'Подтвердить и переподключить',
+  'managed.recovery.externalReattach.retry': 'Повторить подтверждение',
+  'managed.recovery.externalReattach.submitting': 'Подтверждение…',
+  'managed.recovery.externalReattach.successReattached':
+    'Перезапуск устройства подтверждён. Старая внешняя привязка очищена; следующая операция подключит новый Worker.',
+  'managed.recovery.externalReattach.successAlreadyClear':
+    'Активных внешних привязок для очистки не осталось. Следующая операция подключит новый Worker.',
+  'managed.recovery.externalReattach.error.activeExecution':
+    'Обнаружено активное или неподтверждённое выполнение. Сервер изолировал старую привязку и отклонил скрытый повтор — дождитесь завершения или обработайте его, не повторяя запрос вслепую.',
+  'managed.recovery.externalReattach.error.unavailable':
+    'Самостоятельное восстановление владельцем недоступно для этой сессии или рабочего пространства.',
+  'managed.recovery.externalReattach.error.draining':
+    'Внешняя привязка уже отключается. Дождитесь завершения и обновите статус сессии.',
+  'managed.recovery.externalReattach.error.inProgress':
+    'Объявление восстановления для этой привязки уже выполняется. Дождитесь завершения и проверьте статус снова.',
+  'managed.recovery.externalReattach.error.incompleteEvidence':
+    'Свидетельства восстановления для старой привязки неполны и не могут быть очищены автоматически. Обратитесь к оператору.',
+  'managed.recovery.externalReattach.error.idempotencyConflict':
+    'Этот ключ идемпотентности уже использован с другими параметрами. Измените причину или откройте окно заново для нового подтверждения.',
+  'managed.recovery.externalReattach.error.sessionEnded':
+    'Эта сессия больше не активна и не может быть переподключена.',
+  'managed.recovery.externalReattach.error.retryable':
+    'Сервер занят или проверка состояния восстановления ещё не завершена. Можно безопасно повторить подтверждение.',
+  'managed.recovery.externalReattach.error.forbidden':
+    'У вас нет прав на подтверждение восстановления этой сессии. Это действие доступно только владельцу приватного рабочего пространства.',
+  'managed.recovery.externalReattach.error.notFound':
+    'Эта сессия не найдена или больше недоступна.',
+  'managed.recovery.externalReattach.error.invalidRequest':
+    'Запрос подтверждения отклонён из-за некорректных параметров. Проверьте текст причины и повторите.',
+  'managed.recovery.externalReattach.error.failed':
+    'Не удалось подтвердить перезапуск устройства и переподключение. Проверьте сведения ниже.',
 };
 
 export const MANAGED_RECOVERY_MESSAGES_AR: Record<
@@ -268,6 +532,59 @@ export const MANAGED_RECOVERY_MESSAGES_AR: Record<
   'managed.recovery.handoff.uncertain': 'خطوة غير مؤكدة / سبب الاسترداد',
   'managed.recovery.handoff.truncated':
     '[تم حذف جزء من السجل لإبقاء هذا التسليم ضمن حد 32 KiB.]',
+  'managed.recovery.externalReattach.bannerTitle': 'استرداد الجهاز الخارجي',
+  'managed.recovery.externalReattach.bannerDescription':
+    'إذا أُعيد تشغيل جهازك وفُقدت عملية Worker السابقة، فأكّد لإنهاء الارتباط القديم وإعادة ربط Worker جديد.',
+  'managed.recovery.externalReattach.action':
+    'تأكيد إعادة تشغيل الجهاز وإعادة الربط',
+  'managed.recovery.externalReattach.dialogTitle':
+    'تأكيد إعادة تشغيل الجهاز وإعادة الربط',
+  'managed.recovery.externalReattach.dialogDescription':
+    'لا تؤكّد إلا إذا أُعيد تشغيل الجهاز الأصلي بالفعل أو فُقدت عملية Worker الأصلية نهائياً.',
+  'managed.recovery.externalReattach.riskWarning':
+    'سيؤدي هذا إلى عزل الارتباط الخارجي القديم وإنهائه قسراً ليتمكّن الإجراء التالي من ربط Worker جديد. لن تُعاد أي تنفيذات نشطة أو غير محسومة بصمت؛ وإذا وُجد أحدها فسيُرفض إعادة الربط حتى يُحسم.',
+  'managed.recovery.externalReattach.reasonLabel': 'السبب (اختياري)',
+  'managed.recovery.externalReattach.reasonPlaceholder':
+    'مثال: أُعيد تشغيل الجهاز بعد تحديث النظام',
+  'managed.recovery.externalReattach.reasonHint':
+    'يُسجَّل في سجل تدقيق الاسترداد. بحد أقصى 256 حرفاً قابلاً للطباعة.',
+  'managed.recovery.externalReattach.reasonTooLong':
+    'يجب ألا يتجاوز السبب 256 حرفاً.',
+  'managed.recovery.externalReattach.reasonInvalidChars':
+    'يجب ألا يحتوي السبب على أحرف تحكّم أو فواصل أسطر.',
+  'managed.recovery.externalReattach.cancel': 'إلغاء',
+  'managed.recovery.externalReattach.close': 'إغلاق',
+  'managed.recovery.externalReattach.confirm': 'تأكيد وإعادة الربط',
+  'managed.recovery.externalReattach.retry': 'إعادة محاولة التأكيد',
+  'managed.recovery.externalReattach.submitting': 'جارٍ التأكيد…',
+  'managed.recovery.externalReattach.successReattached':
+    'تم تأكيد إعادة تشغيل الجهاز ومسح الارتباط الخارجي القديم؛ سيقوم الإجراء التالي بربط Worker جديد.',
+  'managed.recovery.externalReattach.successAlreadyClear':
+    'لم يبقَ أي ارتباط خارجي نشط لمسحه. سيقوم الإجراء التالي بربط Worker جديد.',
+  'managed.recovery.externalReattach.error.activeExecution':
+    'لا يزال هناك تنفيذ نشط أو غير محسوم. عزل الخادم الارتباط القديم ورفض الإعادة الصامتة — انتظر حسم التنفيذ أو عالجه بدلاً من إعادة المحاولة.',
+  'managed.recovery.externalReattach.error.unavailable':
+    'الاسترداد الذاتي للمالك غير متاح لهذه الجلسة أو مساحة العمل.',
+  'managed.recovery.externalReattach.error.draining':
+    'الارتباط الخارجي قيد الفصل بالفعل. انتظر اكتماله ثم حدّث حالة الجلسة.',
+  'managed.recovery.externalReattach.error.inProgress':
+    'إعلان الاسترداد لهذا الارتباط قيد التنفيذ بالفعل. انتظر اكتماله ثم تحقق مجدداً.',
+  'managed.recovery.externalReattach.error.incompleteEvidence':
+    'أدلة الاسترداد للارتباط القديم غير مكتملة ولا يمكن مسحها تلقائياً. يُرجى التواصل مع المشغّل.',
+  'managed.recovery.externalReattach.error.idempotencyConflict':
+    'استُخدم مفتاح عدم التكرار هذا بالفعل بتفاصيل مختلفة. عدّل السبب أو أعد فتح النافذة لبدء تأكيد جديد.',
+  'managed.recovery.externalReattach.error.sessionEnded':
+    'لم تعد هذه الجلسة نشطة ولا يمكن إعادة ربطها.',
+  'managed.recovery.externalReattach.error.retryable':
+    'الخادم مشغول أو لا يزال يفحص حالة الاسترداد. يمكنك إعادة محاولة هذا التأكيد بأمان.',
+  'managed.recovery.externalReattach.error.forbidden':
+    'ليس لديك صلاحية تأكيد استرداد هذه الجلسة. لا يمكن تنفيذ هذا الإجراء إلا من قِبل مالك مساحة العمل الخاصة.',
+  'managed.recovery.externalReattach.error.notFound':
+    'لم يتم العثور على هذه الجلسة أو لم تعد متاحة.',
+  'managed.recovery.externalReattach.error.invalidRequest':
+    'تم رفض طلب التأكيد لأن المدخلات غير صالحة. تحقق من نص السبب وحاول مجدداً.',
+  'managed.recovery.externalReattach.error.failed':
+    'تعذّر تأكيد إعادة تشغيل الجهاز وإعادة الربط. راجع التفاصيل أدناه قبل المحاولة مجدداً.',
 };
 import { useI18n } from '../../i18n';
 

@@ -76,6 +76,7 @@ import { downloadManagedSession } from './managed-session-export';
 import { JavaManagedAgentHttpError } from './java-managed-agent-client';
 import type { ManagedLifecycleAction } from './managed-agent-provider';
 import { useManagedRecovery } from './use-managed-recovery';
+import { ManagedExternalReattachBanner } from './ManagedExternalReattachBanner';
 import {
   useManagedTurnCancel,
   type ManagedTurnCancelObserver,
@@ -695,6 +696,22 @@ function ManagedSessionsContent({
     detail.summary,
     interactive,
     detail.refreshSummary,
+  );
+  const confirmExternalReattach = useMemo(
+    () =>
+      sessionId && provider.recovery?.confirmReattach
+        ? (request: {
+            idempotencyKey: string;
+            reason?: string;
+            requestId: string;
+            signal?: AbortSignal;
+          }) =>
+            provider.recovery!.confirmReattach!(sessionId, {
+              clientId,
+              ...request,
+            })
+        : undefined,
+    [clientId, provider.recovery, sessionId],
   );
   // The recovery hold can disagree with the raw summary while the hook keeps a
   // confirmed verdict through one replica miss, so send gates follow the hook.
@@ -4065,6 +4082,18 @@ function ManagedSessionsContent({
                         )}
                       </div>
                     )}
+                    <ManagedExternalReattachBanner
+                      sessionId={sessionId}
+                      recovery={
+                        detail.summary?.sessionId === sessionId
+                          ? recovery.value
+                          : undefined
+                      }
+                      interactive={interactive}
+                      onConfirmReattach={confirmExternalReattach}
+                      onRefreshRecovery={recovery.refresh}
+                      className={`${shellStyles.footer} pb-2`}
+                    />
                     <div className={home ? shellStyles.footer : undefined}>
                       <ManagedSessionProgress
                         summary={summary}

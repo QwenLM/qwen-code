@@ -200,6 +200,42 @@ export function useManagedRecovery(
     };
   }, [interactive, provider, read, pollRecovery]);
 
+  const refresh = useCallback(async () => {
+    const api = provider.recovery;
+    const abort = lifetime.current;
+    if (!sessionId || !abort || abort.signal.aborted) return;
+    const refreshedSummary = await Promise.resolve(refreshRef.current()).catch(
+      () => undefined,
+    );
+    if (abort.signal.aborted || !api) return;
+    try {
+      const next = await api.query(sessionId, {
+        clientId,
+        signal: abort.signal,
+      });
+      if (abort.signal.aborted) return;
+      const expectedTurnId = refreshedSummary
+        ? refreshedSummary.activeTurnId
+        : summaryRef.current?.activeTurnId;
+      if (next.turnId !== expectedTurnId) return;
+      if (accept(next).held) {
+        setPending(true);
+        return;
+      }
+      setPending(false);
+      publish(next);
+      if (
+        refreshedSummary &&
+        (refreshedSummary.recovery?.state !== next.state ||
+          refreshedSummary.recovery?.nextTurnAllowed !== next.nextTurnAllowed)
+      ) {
+        await Promise.resolve(refreshRef.current()).catch(() => undefined);
+      }
+    } catch {
+      // Preserve any freshly loaded summary verdict when the follow-up query fails.
+    }
+  }, [accept, publish, provider, clientId, sessionId]);
+
   const summaryVerdict = summary?.recovery;
   const valueDiffersFromSummary =
     value !== undefined &&
@@ -217,5 +253,6 @@ export function useManagedRecovery(
         ? (trustedCanSend.current ?? trustedCanSendDefault)
         : undefined,
     error: snapshot.key === key ? snapshot.error : undefined,
+    refresh,
   };
 }
