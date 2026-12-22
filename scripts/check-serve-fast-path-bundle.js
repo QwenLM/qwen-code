@@ -18,22 +18,22 @@ const SERVE_PRE_LISTEN_ROOTS = [
   {
     label: 'serve fast path entry',
     suffixes: [
-      'packages/cli/src/serve/fast-path.ts',
-      'packages/cli/dist/src/serve/fast-path.js',
+      'packages/serve/src/fast-path.ts',
+      'packages/serve/dist/fast-path.js',
     ],
   },
   {
     label: 'serve fast path settings',
     suffixes: [
-      'packages/cli/src/serve/fast-path-settings.ts',
-      'packages/cli/dist/src/serve/fast-path-settings.js',
+      'packages/serve/src/fast-path-settings.ts',
+      'packages/serve/dist/fast-path-settings.js',
     ],
   },
   {
     label: 'run qwen serve entry',
     suffixes: [
-      'packages/cli/src/serve/run-qwen-serve.ts',
-      'packages/cli/dist/src/serve/run-qwen-serve.js',
+      'packages/serve/src/run-qwen-serve.ts',
+      'packages/serve/dist/run-qwen-serve.js',
     ],
   },
 ];
@@ -88,8 +88,8 @@ const FORBIDDEN_SOURCE_INPUTS = [
   {
     label: 'Serve ACP compatibility shim',
     suffixes: [
-      'packages/cli/src/serve/acp-session-bridge.ts',
-      'packages/cli/dist/src/serve/acp-session-bridge.js',
+      'packages/serve/src/acp-session-bridge.ts',
+      'packages/serve/dist/acp-session-bridge.js',
     ],
   },
   {
@@ -277,16 +277,16 @@ const FORBIDDEN_ENTRY_BOOTSTRAP_PACKAGES = [
 const MANAGED_RUNTIME_WORKER_ROOT = {
   label: 'Managed Runtime attestation worker',
   suffixes: [
-    'packages/cli/src/serve/managed-runtime-attestation-worker.ts',
-    'packages/cli/dist/src/serve/managed-runtime-attestation-worker.js',
+    'packages/serve/src/managed-runtime-attestation-worker.ts',
+    'packages/serve/dist/managed-runtime-attestation-worker.js',
   ],
 };
 
 const MANAGED_WORKER_TOOLSET_ROOT = {
   label: 'Managed Runtime lazy toolset',
   suffixes: [
-    'packages/cli/src/serve/managed-runtime-toolset.ts',
-    'packages/cli/dist/src/serve/managed-runtime-toolset.js',
+    'packages/serve/src/managed-runtime-toolset.ts',
+    'packages/serve/dist/managed-runtime-toolset.js',
   ],
 };
 
@@ -344,43 +344,43 @@ const FORBIDDEN_MANAGED_WORKER_SOURCE_INPUTS = [
   {
     label: 'Managed CSI worker runtime',
     suffixes: [
-      'packages/cli/src/serve/managed-csi-file-worker.ts',
-      'packages/cli/dist/src/serve/managed-csi-file-worker.js',
-      'packages/cli/src/serve/managed-csi-mount.ts',
-      'packages/cli/dist/src/serve/managed-csi-mount.js',
-      'packages/cli/src/serve/managed-csi-worker.ts',
-      'packages/cli/dist/src/serve/managed-csi-worker.js',
+      'packages/serve/src/managed-csi-file-worker.ts',
+      'packages/serve/dist/managed-csi-file-worker.js',
+      'packages/serve/src/managed-csi-mount.ts',
+      'packages/serve/dist/managed-csi-mount.js',
+      'packages/serve/src/managed-csi-worker.ts',
+      'packages/serve/dist/managed-csi-worker.js',
     ],
   },
   {
     label: 'Managed external storage/publication runtime',
     suffixes: [
-      'packages/cli/src/serve/managed-external-storage.ts',
-      'packages/cli/dist/src/serve/managed-external-storage.js',
-      'packages/cli/src/serve/managed-external-publication.ts',
-      'packages/cli/dist/src/serve/managed-external-publication.js',
+      'packages/serve/src/managed-external-storage.ts',
+      'packages/serve/dist/managed-external-storage.js',
+      'packages/serve/src/managed-external-publication.ts',
+      'packages/serve/dist/managed-external-publication.js',
     ],
   },
   {
     label: 'Managed interactive terminal runtime',
     suffixes: [
-      'packages/cli/src/serve/managed-runtime-terminal.ts',
-      'packages/cli/dist/src/serve/managed-runtime-terminal.js',
-      'packages/cli/src/serve/managed-terminal-routes.ts',
-      'packages/cli/dist/src/serve/managed-terminal-routes.js',
-      'packages/cli/src/serve/managed-user-shell-routes.ts',
-      'packages/cli/dist/src/serve/managed-user-shell-routes.js',
+      'packages/serve/src/managed-runtime-terminal.ts',
+      'packages/serve/dist/managed-runtime-terminal.js',
+      'packages/serve/src/managed-terminal-routes.ts',
+      'packages/serve/dist/managed-terminal-routes.js',
+      'packages/serve/src/managed-user-shell-routes.ts',
+      'packages/serve/dist/managed-user-shell-routes.js',
     ],
   },
   {
     label: 'Managed extension runtime',
     suffixes: [
-      'packages/cli/src/serve/managed-extension-runtime.ts',
-      'packages/cli/dist/src/serve/managed-extension-runtime.js',
-      'packages/cli/src/serve/managed-extension-command-runtime.ts',
-      'packages/cli/dist/src/serve/managed-extension-command-runtime.js',
-      'packages/cli/src/serve/managed-extension-context-setup.ts',
-      'packages/cli/dist/src/serve/managed-extension-context-setup.js',
+      'packages/serve/src/managed-extension-runtime.ts',
+      'packages/serve/dist/managed-extension-runtime.js',
+      'packages/serve/src/managed-extension-command-runtime.ts',
+      'packages/serve/dist/managed-extension-command-runtime.js',
+      'packages/serve/src/managed-extension-context-setup.ts',
+      'packages/serve/dist/managed-extension-context-setup.js',
       'packages/core/src/extension/managed-package.ts',
       'packages/core/dist/src/extension/managed-package.js',
     ],
@@ -388,22 +388,22 @@ const FORBIDDEN_MANAGED_WORKER_SOURCE_INPUTS = [
   {
     label: 'Managed MCP runtime',
     suffixes: [
-      'packages/cli/src/serve/managed-mcp-runtime.ts',
-      'packages/cli/dist/src/serve/managed-mcp-runtime.js',
+      'packages/serve/src/managed-mcp-runtime.ts',
+      'packages/serve/dist/managed-mcp-runtime.js',
     ],
   },
   {
     label: 'Managed Hook runtime',
     suffixes: [
-      'packages/cli/src/serve/managed-hook-runtime.ts',
-      'packages/cli/dist/src/serve/managed-hook-runtime.js',
+      'packages/serve/src/managed-hook-runtime.ts',
+      'packages/serve/dist/managed-hook-runtime.js',
     ],
   },
   {
     label: 'Managed provider worker runtime',
     suffixes: [
-      'packages/cli/src/serve/managed-runtime-provider-worker.ts',
-      'packages/cli/dist/src/serve/managed-runtime-provider-worker.js',
+      'packages/serve/src/managed-runtime-provider-worker.ts',
+      'packages/serve/dist/managed-runtime-provider-worker.js',
     ],
   },
 ];

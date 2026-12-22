@@ -732,7 +732,7 @@ esac
     const sourceManifest = join(dir, MANIFEST_RELATIVE_PATH);
     const distManifest = join(
       dir,
-      'packages/cli/dist/src/serve/managed-runtime-manifest.json',
+      'packages/serve/dist/managed-runtime-manifest.json',
     );
     const distDir = join(dir, 'dist');
     const chunkPath = join(distDir, 'chunks/managed-local-serve-ABC123.js');
@@ -823,7 +823,7 @@ esac
     // Bundle verification rejects missing dist manifest, unpinned bundle, and mismatched chunk.
     writeFileDeep(
       dir,
-      'packages/cli/dist/src/serve/managed-runtime-manifest.json',
+      'packages/serve/dist/managed-runtime-manifest.json',
       readFileSync(sourceManifest, 'utf8'),
     );
     writeFileDeep(
