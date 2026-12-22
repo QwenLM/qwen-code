@@ -482,6 +482,8 @@ describe('bundled Generated UI candidate', () => {
 
       expect(pool.getSnapshot().byName['generated-ui']).toEqual({
         entryCount: 1,
+        transport: 'stdio',
+        bundledGeneratedUi: true,
         entrySummary: [
           {
             entryIndex: 0,
@@ -501,6 +503,8 @@ describe('bundled Generated UI candidate', () => {
       );
       expect(pool.getSnapshot().byName['generated-ui']).toEqual({
         entryCount: 1,
+        transport: 'stdio',
+        bundledGeneratedUi: true,
         entrySummary: [
           {
             entryIndex: 0,
@@ -539,6 +543,8 @@ describe('bundled Generated UI candidate', () => {
       ).toBeUndefined();
       expect(pool.getSnapshot().byName['generated-ui']).toEqual({
         entryCount: 1,
+        transport: 'stdio',
+        bundledGeneratedUi: true,
         entrySummary: [
           {
             entryIndex: 0,
@@ -555,6 +561,8 @@ describe('bundled Generated UI candidate', () => {
       await managerC.discoverAllMcpTools(sessionC.sessionConfig);
       expect(pool.getSnapshot().byName['generated-ui']).toEqual({
         entryCount: 1,
+        transport: 'stdio',
+        bundledGeneratedUi: true,
         entrySummary: [
           {
             entryIndex: 0,
@@ -573,6 +581,8 @@ describe('bundled Generated UI candidate', () => {
       );
       expect(pool.getSnapshot().byName['generated-ui']).toEqual({
         entryCount: 1,
+        transport: 'stdio',
+        bundledGeneratedUi: true,
         entrySummary: [
           {
             entryIndex: 0,
