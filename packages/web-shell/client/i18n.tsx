@@ -516,7 +516,7 @@ const EN: Messages = {
   'managed.permissionRules.description':
     'Rules belong to this conversation. Edit while idle. Deny takes priority, and explicit Ask always requires your approval, including in YOLO.',
   'managed.permissionRules.syntax':
-    'One rule per line: Read, Bash(git status*), WebFetch(domain:example.com), or mcp__server__tool. Path rules are not supported. Up to 32 per list and 64 in total.',
+    'One rule per line: Read, Bash(git status*), WebFetch(domain:example.com), or mcp__server__tool. Path rules are not supported. Up to 64 in Allow, 32 each in Ask and Deny, and 64 in total.',
   'managed.permissionRules.allow': 'Allow',
   'managed.permissionRules.ask': 'Ask every time',
   'managed.permissionRules.deny': 'Deny',
