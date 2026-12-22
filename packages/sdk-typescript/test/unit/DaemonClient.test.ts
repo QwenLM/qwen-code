@@ -2222,9 +2222,13 @@ describe('DaemonClient', () => {
       const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
       await client.modelConfigurations();
       await client.workspaceById('secondary').modelConfigurations();
+      await client.modelConfigurations('video');
+      await client.workspaceById('secondary').modelConfigurations('video');
       expect(calls.map((call) => call.url)).toEqual([
         'http://daemon/workspace/models',
         'http://daemon/workspaces/secondary/models',
+        'http://daemon/workspace/models?scene=video',
+        'http://daemon/workspaces/secondary/models?scene=video',
       ]);
     });
     it('loads configured models and patches a window reset as null', async () => {
