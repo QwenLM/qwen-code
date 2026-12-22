@@ -108,6 +108,14 @@ import type {
 } from './event-inbox-types';
 import { InboxAgent, useInboxAgent } from './InboxAgent';
 import { InboxRecovery } from './InboxRecovery';
+import { InboxViews, type Bucket } from './InboxScheduler';
+import {
+  resolveInboxDecisionScope,
+  useEventInboxAttention,
+} from './event-inbox-attention';
+import { useInboxDecisionSnapshot } from './use-inbox-decision-snapshot';
+import { useAutofixPrOptional } from '../autofixPr/AutofixPrContext';
+import { summarizeAutofixPrWatches } from '../../utils/autofixPrWatches';
 import {
   InboxParent,
   InboxPrCounts,
@@ -181,20 +189,23 @@ export function EventInboxPanel({
   const portalRoot = useWebShellPortalRoot();
   const connection = useConnection();
   const workspace = useWorkspace();
-  const agent = useInboxAgent(
-    workspace.client,
-    JSON.stringify(
-      (
-        connection.capabilities?.workspaces ??
-        workspace.capabilities?.workspaces
-      )
-        ?.filter((w) => w.trusted)
-        .map((w) => w.id)
-        .sort(),
-    ),
+  const watches = useAutofixPrOptional();
+  const scope = resolveInboxDecisionScope(
+    connection.capabilities?.workspaces ?? workspace.capabilities?.workspaces,
   );
-  const [agentOpen, setAgentOpen] = useState(false);
+  const agent = useInboxAgent(workspace.client, scope);
+  const decisions = useInboxDecisionSnapshot(workspace.client, scope);
+  const refreshDecisions = decisions.refresh;
+  const [agentOpen, setAgentOpen] = useState<Bucket | false>();
   const showingAgent = Boolean(agent && agentOpen);
+  const hasAgent = Boolean(agent);
+  useEffect(() => {
+    setAgentOpen(undefined);
+  }, [workspace.client, scope]);
+  useEffect(() => {
+    if (!hasAgent || !decisions.available || agentOpen !== undefined) return;
+    setAgentOpen('decisions');
+  }, [hasAgent, decisions.available, agentOpen]);
   const sessionCatalogController = useSessionCatalogController(
     workspace.client,
   );
@@ -831,11 +842,12 @@ export function EventInboxPanel({
   const [recoveryRevision, setRecoveryRevision] = useState(0);
   const handleRefreshAll = useCallback(() => {
     setRecoveryRevision((value) => value + 1);
+    refreshDecisions();
     void reload();
     void reloadOther();
     void reloadStandalone();
     void reloadStatus();
-  }, [reload, reloadOther, reloadStandalone, reloadStatus]);
+  }, [refreshDecisions, reload, reloadOther, reloadStandalone, reloadStatus]);
 
   // Global keyboard navigation inside the Event Inbox workbench.
   // Capture phase lets the panel claim Escape before App's bubble-phase
@@ -978,6 +990,51 @@ export function EventInboxPanel({
     [engineState.activeItems],
   );
 
+  const filtered =
+    filter !== 'all' ||
+    binding !== 'all' ||
+    workspaceFilter !== ALL_WORKSPACES_FILTER ||
+    !!searchQuery.trim();
+  function clearFilters() {
+    setFilter('all');
+    setBinding('all');
+    setWorkspaceFilter(ALL_WORKSPACES_FILTER);
+    setSearchQuery('');
+  }
+  const prWatchSummary = useMemo(
+    () => (watches ? summarizeAutofixPrWatches(watches.watchIndex) : null),
+    [watches],
+  );
+  const manualAttentionSessions = useMemo(
+    () => [...sessionsByIdentity.values()],
+    [sessionsByIdentity],
+  );
+  const manualAttention = useEventInboxAttention({
+    client: workspace.client,
+    enabled: showingAgent,
+    workspaceCwds: pollableLiveStateWorkspaceCwds,
+    sessions: manualAttentionSessions,
+    daemonIssues,
+    prWatchNeedsHumanCount: prWatchSummary?.needsHumanCount ?? 0,
+  });
+  const alerts = useMemo(
+    () =>
+      showingAgent
+        ? engineState.activeItems.filter((item) =>
+            manualAttention.eventIds.has(item.id),
+          )
+        : [],
+    [engineState.activeItems, manualAttention.eventIds, showingAgent],
+  );
+  const prAlerts = useMemo(
+    () =>
+      showingAgent && watches
+        ? [...watches.watchIndex.values()].filter(
+            (entry) => entry.needsHumanCount > 0,
+          )
+        : [],
+    [showingAgent, watches],
+  );
   const showSideOverlay = isNarrow && selectedItem !== undefined;
   const narrowOverlayRef = useRef<HTMLDivElement>(null);
   const restoreOverlayFocus = useRef<HTMLElement | null>(null);
@@ -1008,14 +1065,71 @@ export function EventInboxPanel({
           initial={agent}
           workspaces={registeredWorkspaces}
           narrow={isNarrow}
+          decisions={decisions}
+          start={agentOpen}
+          onExitInbox={onClose}
+          attention={
+            alerts.length || prAlerts.length ? (
+              <details className="max-h-48 overflow-y-auto rounded-md border p-2">
+                <summary>
+                  {t('eventInbox.home.attention')} ·{' '}
+                  {alerts.length +
+                    prAlerts.reduce(
+                      (total, entry) => total + entry.needsHumanCount,
+                      0,
+                    )}
+                </summary>
+                {alerts.map((item) => (
+                  <button
+                    type="button"
+                    className="block w-full min-w-0 p-2 text-start [overflow-wrap:anywhere] hover:bg-muted"
+                    key={item.id}
+                    onClick={() => {
+                      setAgentOpen(false);
+                      selectEventById(item.id);
+                    }}
+                  >
+                    {formatEventHeadline(item, t)} ·{' '}
+                    {item.card?.label ?? item.daemonIssue?.message}
+                  </button>
+                ))}
+                {prAlerts.map((entry) => (
+                  <button
+                    type="button"
+                    className="block w-full min-w-0 p-2 text-start [overflow-wrap:anywhere] hover:bg-muted"
+                    key={entry.watch.url}
+                    onClick={() => {
+                      if (watches?.openPrLinks)
+                        watches.openPrLinks(entry.watch.url);
+                      else void watches?.openWatch(entry);
+                    }}
+                  >
+                    {t('eventInbox.home.watches')} · {entry.needsHumanCount} ·{' '}
+                    {entry.watch.url}
+                  </button>
+                ))}
+              </details>
+            ) : null
+          }
+          onEvents={() => {
+            setAgentOpen(false);
+            selectEventById(undefined);
+            setActiveTab('all');
+          }}
           onClose={() => setAgentOpen(false)}
         />
       )}
       <div
         className={`${styles.leftColumn} ${isNarrow ? styles.leftColumnFull : ''}`}
         style={isNarrow ? undefined : { flexBasis: `${splitRatio * 100}%` }}
-        aria-hidden={showSideOverlay || undefined}
-        inert={showSideOverlay || undefined}
+        aria-hidden={showSideOverlay || showingAgent || undefined}
+        inert={showSideOverlay || showingAgent || undefined}
+        onPointerDownCapture={() => {
+          if (agentOpen === undefined) setAgentOpen(false);
+        }}
+        onKeyDownCapture={() => {
+          if (agentOpen === undefined) setAgentOpen(false);
+        }}
         data-testid="event-inbox-list-pane"
       >
         <header className={styles.inboxHeader}>
@@ -1028,7 +1142,7 @@ export function EventInboxPanel({
                 onClick={onClose}
                 aria-label={t('common.back')}
                 title={t('common.back')}
-                data-testid="event-inbox-back"
+                data-testid={showingAgent ? undefined : 'event-inbox-back'}
               >
                 <ArrowLeftIcon size={16} aria-hidden="true" />
               </Button>
@@ -1058,7 +1172,8 @@ export function EventInboxPanel({
                 title={t('eventInbox.agent.title')}
                 onClick={() => {
                   void agent.refresh();
-                  setAgentOpen(true);
+                  refreshDecisions();
+                  setAgentOpen('decisions');
                 }}
               >
                 <BotIcon size={16} aria-hidden="true" />
@@ -1097,6 +1212,13 @@ export function EventInboxPanel({
         </header>
 
         <div className={styles.controls}>
+          {agent && decisions.available && !showingAgent && (
+            <InboxViews
+              active="events"
+              onEvents={() => setActiveTab('all')}
+              onSelect={setAgentOpen}
+            />
+          )}
           <div className={styles.tabRow} role="tablist">
             {(['inbox', 'all', 'resolved'] as const).map((tab) => (
               <button
@@ -1114,63 +1236,74 @@ export function EventInboxPanel({
             ))}
           </div>
 
-          <div className={styles.searchRow}>
-            <div className={styles.searchBox}>
-              <SearchIcon
-                size={13}
-                className={styles.searchIcon}
-                aria-hidden="true"
-              />
-              <Input
-                value={searchQuery}
-                onChange={(event) => setSearchQuery(event.target.value)}
-                placeholder={t('eventInbox.searchPlaceholder')}
-                className={styles.searchInput}
-                data-testid="event-inbox-search"
-              />
+          <details className={styles.filters} open={!decisions.available}>
+            <summary>
+              {t('eventInbox.home.filters')}
+              {filtered && ` · ${visibleItems.length}/${tabItems.length}`}
+            </summary>
+            <div className={styles.searchRow}>
+              <div className={styles.searchBox}>
+                <SearchIcon
+                  size={13}
+                  className={styles.searchIcon}
+                  aria-hidden="true"
+                />
+                <Input
+                  value={searchQuery}
+                  onChange={(event) => setSearchQuery(event.target.value)}
+                  placeholder={t('eventInbox.searchPlaceholder')}
+                  className={styles.searchInput}
+                  data-testid="event-inbox-search"
+                />
+              </div>
+              {workspaceOptions.cwds.length > 1 ||
+              workspaceOptions.hasStandalone ? (
+                <select
+                  aria-label={t('eventInbox.workspaceAll')}
+                  value={workspaceFilter}
+                  onChange={(event) => setWorkspaceFilter(event.target.value)}
+                  className={styles.workspaceSelect}
+                  data-testid="event-inbox-workspace-filter"
+                >
+                  <option value={ALL_WORKSPACES_FILTER}>
+                    {t('eventInbox.workspaceAll')}
+                  </option>
+                  {workspaceOptions.cwds.map((cwd) => (
+                    <option key={cwd} value={cwd}>
+                      {workspaceLabelOf(cwd)}
+                    </option>
+                  ))}
+                  {workspaceOptions.hasStandalone ? (
+                    <option value={STANDALONE_WORKSPACE_FILTER}>
+                      {t('eventInbox.workspaceStandalone')}
+                    </option>
+                  ) : null}
+                </select>
+              ) : null}
             </div>
-            {workspaceOptions.cwds.length > 1 ||
-            workspaceOptions.hasStandalone ? (
-              <select
-                aria-label={t('eventInbox.workspaceAll')}
-                value={workspaceFilter}
-                onChange={(event) => setWorkspaceFilter(event.target.value)}
-                className={styles.workspaceSelect}
-                data-testid="event-inbox-workspace-filter"
-              >
-                <option value={ALL_WORKSPACES_FILTER}>
-                  {t('eventInbox.workspaceAll')}
-                </option>
-                {workspaceOptions.cwds.map((cwd) => (
-                  <option key={cwd} value={cwd}>
-                    {workspaceLabelOf(cwd)}
-                  </option>
-                ))}
-                {workspaceOptions.hasStandalone ? (
-                  <option value={STANDALONE_WORKSPACE_FILTER}>
-                    {t('eventInbox.workspaceStandalone')}
-                  </option>
-                ) : null}
-              </select>
-            ) : null}
-          </div>
 
-          <div className={styles.filterRow} role="group">
-            {EVENT_INBOX_FILTERS.map((candidate) => (
-              <button
-                key={candidate}
-                type="button"
-                aria-pressed={filter === candidate}
-                className={`${styles.filterChip} ${filter === candidate ? styles.filterChipActive : ''}`}
-                onClick={() => setFilter(candidate)}
-                data-testid={`event-inbox-filter-${candidate}`}
-              >
-                <span>{t(`eventInbox.filter.${candidate}`)}</span>
-                <span>{filterCounts[candidate]}</span>
-              </button>
-            ))}
-            <InboxBindingFilter value={binding} onChange={setBinding} />
-          </div>
+            <div className={styles.filterRow} role="group">
+              {EVENT_INBOX_FILTERS.map((candidate) => (
+                <button
+                  key={candidate}
+                  type="button"
+                  aria-pressed={filter === candidate}
+                  className={`${styles.filterChip} ${filter === candidate ? styles.filterChipActive : ''}`}
+                  onClick={() => setFilter(candidate)}
+                  data-testid={`event-inbox-filter-${candidate}`}
+                >
+                  <span>{t(`eventInbox.filter.${candidate}`)}</span>
+                  <span>{filterCounts[candidate]}</span>
+                </button>
+              ))}
+              <InboxBindingFilter value={binding} onChange={setBinding} />
+              {filtered && (
+                <Button size="xs" variant="ghost" onClick={clearFilters}>
+                  {t('eventInbox.home.reset')}
+                </Button>
+              )}
+            </div>
+          </details>
           <InboxLocalActions
             actions={local}
             resolved={activeTab === 'resolved'}
@@ -1212,11 +1345,19 @@ export function EventInboxPanel({
             <div className={styles.emptyState} data-testid="event-inbox-empty">
               <InboxIcon size={28} aria-hidden="true" />
               <h3 className={styles.emptyTitle}>
-                {t(`eventInbox.empty.${activeTab}Title`)}
+                {filtered
+                  ? t('eventInbox.scheduler.empty')
+                  : t(`eventInbox.empty.${activeTab}Title`)}
               </h3>
-              <p className={styles.emptyDescription}>
-                {t(`eventInbox.empty.${activeTab}Description`)}
-              </p>
+              {filtered ? (
+                <Button variant="outline" size="sm" onClick={clearFilters}>
+                  {t('eventInbox.home.reset')}
+                </Button>
+              ) : (
+                <p className={styles.emptyDescription}>
+                  {t(`eventInbox.empty.${activeTab}Description`)}
+                </p>
+              )}
             </div>
           ) : (
             visibleItems.map((item) => {

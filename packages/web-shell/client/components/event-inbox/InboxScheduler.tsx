@@ -4,7 +4,16 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type MutableRefObject,
+  type ReactNode,
+} from 'react';
 import type {
   DaemonClient,
   DaemonInboxAgentSettings,
@@ -19,23 +28,84 @@ import type {
 } from '@qwen-code/sdk/daemon';
 import { useI18n } from '../../i18n';
 import { Button } from '../ui/button';
-import { Input } from '../ui/input';
+import { groupInboxCases } from './inbox-case-groups';
+import { InboxCaseLayout } from './InboxCaseLayout';
+import { InboxCaseProgress } from './InboxCaseProgress';
+import { InboxDecisionCard } from './InboxDecisionCard';
 import { InboxSchedulerSettings } from './InboxSchedulerSettings';
+import type { InboxDecisionSnapshot } from './use-inbox-decision-snapshot';
 
-const states = [
-  'awaiting_user',
-  'running',
-  'completed',
-  'pending',
-  'analyzing',
-  'ready',
-  'dispatching',
-  'verifying',
-  'deferred',
-  'cancelled',
-] as const;
-type Filter = DaemonInboxCase['state'] | '';
+const buckets = {
+  decisions: ['awaiting_user'],
+  processing: [
+    'pending',
+    'analyzing',
+    'ready',
+    'dispatching',
+    'running',
+    'verifying',
+    'deferred',
+  ],
+  done: ['completed', 'cancelled'],
+} satisfies Record<string, DaemonInboxCase['state'][]>;
+export type Bucket = keyof typeof buckets;
+type Filter = Bucket | DaemonInboxCase['state'];
+
+async function readPage(
+  client: DaemonClient,
+  signal: AbortSignal,
+  filter: Filter,
+  cursor?: string,
+): Promise<DaemonInboxCasePage> {
+  const states: DaemonInboxCase['state'][] =
+    filter === 'decisions' || filter === 'processing' || filter === 'done'
+      ? buckets[filter]
+      : [filter];
+  for (;;) {
+    const page = await client.listInboxCases(
+      { state: states.length === 1 ? states[0] : undefined, cursor },
+      signal,
+    );
+    signal.throwIfAborted();
+    const items = page.items.filter((item) => states.includes(item.state));
+    if (items.length || !page.nextCursor) return { ...page, items };
+    cursor = page.nextCursor;
+  }
+}
+
 const row = 'flex flex-wrap items-center gap-1';
+
+export function InboxViews({
+  active,
+  busy,
+  onSelect,
+  onEvents,
+}: {
+  active?: Bucket | 'events';
+  busy?: boolean;
+  onSelect: (key: Bucket) => void;
+  onEvents: () => void;
+}) {
+  const { t } = useI18n();
+  return (
+    <div className={row}>
+      {(['decisions', 'processing', 'done', 'events'] as const).map((key) => (
+        <Button
+          key={key}
+          size="xs"
+          variant={active === key ? 'secondary' : 'ghost'}
+          aria-pressed={active === key}
+          disabled={key !== 'events' && busy}
+          onClick={() => (key === 'events' ? onEvents() : onSelect(key))}
+        >
+          {key === 'done'
+            ? t('eventInbox.scheduler.completed')
+            : t(`eventInbox.home.${key}`)}
+        </Button>
+      ))}
+    </div>
+  );
+}
 
 export function InboxScheduler({
   client,
@@ -43,37 +113,89 @@ export function InboxScheduler({
   onOpen,
   onEvents,
   events,
+  decisions,
+  start = 'decisions',
+  attention,
+  onDetailOpenChange,
+  closeDetailRef,
 }: {
+  start?: Bucket;
+  decisions?: InboxDecisionSnapshot;
+  attention?: ReactNode;
   client: DaemonClient;
   open: boolean;
   onOpen: (open: boolean) => void;
   onEvents: () => void;
   events?: DaemonInboxEvent[];
+  onDetailOpenChange?: (open: boolean) => void;
+  closeDetailRef?: MutableRefObject<(() => void) | null>;
 }) {
   const { t } = useI18n();
   const label = (key: string) => t(`eventInbox.scheduler.${key}`);
   const [view, setView] = useState<DaemonInboxAgentSettingsView>();
   const [status, setStatus] = useState<DaemonInboxAgentStatus>();
   const [page, setPage] = useState<DaemonInboxCasePage>();
-  const [filter, setFilter] = useState<Filter>('awaiting_user');
+  const [bucket, setBucket] = useState<Bucket>(start);
+  const [filter, setFilter] = useState<Filter>(start);
   const [detail, setDetail] = useState<DaemonInboxCaseDetail>();
-  const [session, setSession] = useState('');
   const [editing, setEditing] = useState(false);
   const [preview, setPreview] = useState<DaemonInboxAgentPreview>();
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
   const controller = useRef<AbortController | null>(null);
-  const panel = useRef<HTMLDivElement>(null);
+  const settingsPanel = useRef<HTMLDivElement>(null);
+  const decisionsRef = useRef(decisions);
+  decisionsRef.current = decisions;
   const item = detail?.case;
   const proposal = item?.decision;
   const refs =
     item?.eventRefs ??
     events?.map(({ id, version }) => ({ id, version })) ??
     [];
+  const useSnapshotDecisions = Boolean(
+    decisions?.available && bucket === 'decisions' && filter === 'decisions',
+  );
+  const groups = useMemo(
+    () =>
+      groupInboxCases(
+        useSnapshotDecisions ? (decisions?.cases ?? []) : (page?.items ?? []),
+      ),
+    [decisions?.cases, page?.items, useSnapshotDecisions],
+  );
+  const hasMore = !useSnapshotDecisions && Boolean(page?.nextCursor);
+  const selectedGroup = useMemo(
+    () =>
+      item
+        ? groups.find((group) =>
+            group.items.some(
+              (member) =>
+                member.workspaceId === item.workspaceId &&
+                member.id === item.id,
+            ),
+          )
+        : undefined,
+    [groups, item],
+  );
 
   useEffect(() => {
-    if (panel.current) panel.current.scrollTop = 0;
-  }, [editing, item?.id, notice]);
+    if (settingsPanel.current) settingsPanel.current.scrollTop = 0;
+  }, [editing, notice]);
+
+  useLayoutEffect(() => {
+    const isOpen = open && !editing && Boolean(detail);
+    onDetailOpenChange?.(isOpen);
+    if (closeDetailRef) {
+      closeDetailRef.current = isOpen ? () => setDetail(undefined) : null;
+    }
+  }, [open, editing, detail, onDetailOpenChange, closeDetailRef]);
+
+  useLayoutEffect(
+    () => () => {
+      onDetailOpenChange?.(false);
+      if (closeDetailRef) closeDetailRef.current = null;
+    },
+    [onDetailOpenChange, closeDetailRef],
+  );
 
   const load = useCallback(
     async (
@@ -82,22 +204,26 @@ export function InboxScheduler({
       id?: string,
       discover = false,
     ) => {
-      setDetail(undefined);
-      setSession('');
+      if (!id) setDetail(undefined);
       setPreview(undefined);
-      setPage(undefined);
+      const useSnapshot =
+        state === 'decisions' && Boolean(decisionsRef.current?.available);
+      if (!useSnapshot) setPage(undefined);
       setStatus(undefined);
       const snapshot = await client.getInboxAgentSettings(signal);
       if (signal.aborted) return;
       setView(snapshot);
-      if (discover) onOpen(true);
+      if (discover && snapshot.settings.mode === 'off') return;
       const [stats, cases] = await Promise.all([
         client.getInboxAgentStatus(signal),
-        client.listInboxCases({ state: state || undefined }, signal),
+        useSnapshot
+          ? Promise.resolve(undefined)
+          : readPage(client, signal, state),
       ]);
       if (signal.aborted) return;
+      if (discover && stats.mode !== 'off') onOpen(true);
       setStatus(stats);
-      setPage(cases);
+      if (cases) setPage(cases);
       if (id) {
         const next = await client.getInboxCase(id, signal);
         if (!signal.aborted) setDetail(next);
@@ -107,16 +233,21 @@ export function InboxScheduler({
   );
 
   useEffect(() => {
+    const hasSnapshot = Boolean(decisionsRef.current?.available);
     setView(undefined);
+    setPage(undefined);
+    setStatus(undefined);
+    setDetail(undefined);
     setNotice('');
-    setFilter('awaiting_user');
+    setBucket(start);
+    setFilter(start);
     setEditing(false);
-    onOpen(false);
-    if (!client.getInboxAgentSettings) return;
+    onOpen(hasSnapshot);
+    if (!client.getInboxAgentSettings) return () => controller.current?.abort();
     controller.current = new AbortController();
     const { signal } = controller.current;
     setBusy(true);
-    void load(signal, 'awaiting_user', undefined, true)
+    void load(signal, start, undefined, !hasSnapshot)
       .catch((error) => {
         if (!signal.aborted && error?.status !== 404) setNotice('failed');
       })
@@ -124,11 +255,12 @@ export function InboxScheduler({
         if (!signal.aborted) setBusy(false);
       });
     return () => controller.current?.abort();
-  }, [client, load, onOpen]);
+  }, [client, load, onOpen, start]);
 
   async function run(
     operation: (signal: AbortSignal) => Promise<void>,
     reloadOnError = false,
+    refreshDecisions = reloadOnError,
   ) {
     if (busy) return;
     const request = new AbortController();
@@ -157,54 +289,182 @@ export function InboxScheduler({
       }
       return;
     } finally {
+      if (refreshDecisions) decisionsRef.current?.refresh();
       if (!signal.aborted) setBusy(false);
     }
   }
 
   function save(settings: DaemonInboxAgentSettings) {
     if (!view) return;
-    void run(async (signal) => {
-      const saved = await client.updateInboxAgentSettings(
-        { revision: view.revision, settings },
-        signal,
-      );
-      if (signal.aborted) return;
-      setView(saved);
-      setEditing(false);
-      setNotice('saved');
-      await load(signal, filter);
-    });
+    void run(
+      async (signal) => {
+        const saved = await client.updateInboxAgentSettings(
+          { revision: view.revision, settings },
+          signal,
+        );
+        if (signal.aborted) return;
+        setView(saved);
+        setEditing(false);
+        setNotice('saved');
+        await load(signal, filter);
+      },
+      false,
+      true,
+    );
   }
-  function decide(choice: DaemonInboxCaseChoice['choice']) {
+
+  function decide(choice: DaemonInboxCaseChoice['choice'], sessionId?: string) {
     if (!item || !proposal) return;
     const base = { revision: item.revision, decisionId: proposal.id };
+    let payload: DaemonInboxCaseChoice;
+    if (choice === 'redirect') {
+      const target = sessionId?.trim();
+      if (!target) return;
+      payload = { ...base, choice, sessionId: target };
+    } else {
+      payload = { ...base, choice };
+    }
     void run(async (signal) => {
-      await client.decideInboxCase(
-        item.id,
-        choice === 'redirect'
-          ? { ...base, choice, sessionId: session.trim() }
-          : { ...base, choice },
-        signal,
-      );
+      await client.decideInboxCase(item.id, payload, signal);
       if (!signal.aborted) await load(signal, filter, item.id);
     }, true);
   }
+
+  function openCase(id: string) {
+    void run(async (signal) => {
+      const selected = await client.getInboxCase(id, signal);
+      if (!signal.aborted) setDetail(selected);
+    });
+  }
+
   if (!open && !view && !notice) return null;
+
+  const caseList = (
+    <div className="space-y-2">
+      {groups.length === 0 && (
+        <p>{filter === bucket ? t('eventInbox.home.empty') : label('empty')}</p>
+      )}
+      {groups.map((group) => {
+        const entry = group.items[0]!;
+        const extra = group.items.length - 1;
+        const active =
+          item !== undefined &&
+          group.items.some(
+            (member) =>
+              member.workspaceId === item.workspaceId && member.id === item.id,
+          );
+        return (
+          <button
+            type="button"
+            className={`block w-full min-w-0 rounded-md border p-2 text-start [overflow-wrap:anywhere] hover:bg-muted ${
+              active ? 'border-primary bg-muted/60' : ''
+            }`}
+            key={group.key}
+            aria-current={active ? 'true' : undefined}
+            disabled={busy}
+            onClick={() => openCase(entry.id)}
+          >
+            <div className="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
+              <strong>{entry.title}</strong>
+              {extra > 0 && (
+                <span className="text-xs font-medium text-muted-foreground">
+                  +{extra}
+                </span>
+              )}
+              {entry.workspaceId && (
+                <span className="text-xs text-muted-foreground">
+                  · <bdi>{entry.workspaceId}</bdi>
+                </span>
+              )}
+            </div>
+            <InboxCaseProgress item={entry} />
+            {entry.summary && (
+              <p className="line-clamp-2 text-xs text-muted-foreground">
+                {entry.summary}
+              </p>
+            )}
+          </button>
+        );
+      })}
+      {hasMore && page?.nextCursor && (
+        <Button
+          variant="outline"
+          size="sm"
+          disabled={busy}
+          onClick={() =>
+            void run(async (signal) => {
+              const next = await readPage(
+                client,
+                signal,
+                filter,
+                page.nextCursor,
+              );
+              if (!signal.aborted)
+                setPage({
+                  ...next,
+                  items: [...page.items, ...next.items],
+                });
+            })
+          }
+        >
+          {label('more')}
+        </Button>
+      )}
+    </div>
+  );
+
+  const caseDetail = detail ? (
+    <div className="mt-2 space-y-2">
+      {selectedGroup && selectedGroup.items.length > 1 && (
+        <div className={row} role="group" aria-label={label('cases')}>
+          {selectedGroup.items.map((member) => {
+            const current =
+              member.workspaceId === detail.case.workspaceId &&
+              member.id === detail.case.id;
+            return (
+              <Button
+                key={JSON.stringify([member.workspaceId, member.id])}
+                type="button"
+                size="xs"
+                variant={current ? 'secondary' : 'outline'}
+                aria-pressed={current}
+                disabled={busy || current}
+                onClick={() => openCase(member.id)}
+              >
+                {member.title}
+              </Button>
+            );
+          })}
+        </div>
+      )}
+      <InboxDecisionCard detail={detail} busy={busy} onDecide={decide} />
+      <InboxCaseProgress item={detail.case} history={detail.history} />
+    </div>
+  ) : undefined;
+
   return (
     <>
-      <div className={row}>
-        <Button
-          size="sm"
-          variant={open && !editing ? 'secondary' : 'ghost'}
-          disabled={busy}
-          onClick={() => {
+      <div className={`${row} shrink-0`}>
+        <InboxViews
+          active={open && !editing ? bucket : undefined}
+          busy={busy}
+          onEvents={onEvents}
+          onSelect={(key) => {
             onOpen(true);
             setPreview(undefined);
             setEditing(false);
+            if (key !== bucket || (!useSnapshotDecisions && !page)) {
+              setBucket(key);
+              setFilter(key);
+              setDetail(undefined);
+              if (key === 'decisions' && decisions?.available) {
+                decisions.refresh();
+              } else {
+                void run((signal) => load(signal, key));
+              }
+            }
           }}
-        >
-          {label('cases')}
-        </Button>
+        />
         <Button
           size="sm"
           variant={open && editing ? 'secondary' : 'ghost'}
@@ -227,16 +487,10 @@ export function InboxScheduler({
         >
           {label('manual')}
         </Button>
-        <Button size="sm" variant="ghost" onClick={onEvents}>
-          {label('events')}
-        </Button>
       </div>
       {open && (
-        <div
-          ref={panel}
-          className="min-h-0 flex-1 space-y-2 overflow-y-auto [overflow-wrap:anywhere]"
-        >
-          <div className={`${row} text-xs text-muted-foreground`}>
+        <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-hidden [overflow-wrap:anywhere]">
+          <div className={`${row} shrink-0 text-xs text-muted-foreground`}>
             {status && (
               <span>
                 {t(`eventInbox.schedulerSettings.${status.mode}`)} ·{' '}
@@ -259,18 +513,34 @@ export function InboxScheduler({
               size="sm"
               variant="ghost"
               disabled={busy}
-              onClick={() =>
-                void run((signal) => load(signal, filter, item?.id))
-              }
+              onClick={() => {
+                decisions?.refresh();
+                void run((signal) => load(signal, filter, item?.id));
+              }}
             >
               {t('eventInbox.refresh')}
             </Button>
           </div>
-          {status?.lastError && <p role="alert">{status.lastError}</p>}
-          {notice && <p role="status">{label(notice)}</p>}
-          {busy && <p role="status">{t('common.loading')}</p>}
+          {status?.lastError && (
+            <p className="shrink-0" role="alert">
+              {status.lastError}
+            </p>
+          )}
+          {notice && (
+            <p className="shrink-0" role="status">
+              {label(notice)}
+            </p>
+          )}
+          {busy && (
+            <p className="shrink-0" role="status">
+              {t('common.loading')}
+            </p>
+          )}
           {editing && view ? (
-            <>
+            <div
+              ref={settingsPanel}
+              className="min-h-0 flex-1 space-y-2 overflow-y-auto"
+            >
               <p className="text-xs text-muted-foreground">
                 {label('evidence')}:{' '}
                 {refs.length
@@ -306,146 +576,44 @@ export function InboxScheduler({
                     : label('empty')}
                 </div>
               )}
-            </>
+            </div>
           ) : (
             <>
-              <select
-                aria-label={label('cases')}
-                className="h-8 max-w-full rounded-md border bg-background px-2"
-                value={filter}
-                disabled={busy}
-                onChange={(e) => {
-                  const state = e.target.value as Filter;
-                  setFilter(state);
-                  void run((signal) => load(signal, state));
-                }}
-              >
-                {states.map((state) => (
-                  <option key={state} value={state}>
-                    {label(state)}
-                  </option>
-                ))}
-                <option value="">{t('eventInbox.filter.all')}</option>
-              </select>
-              {item && detail && (
-                <article className="space-y-2 rounded-md border p-2">
-                  <strong>
-                    {item.title} · {label(item.state)}
-                  </strong>
-                  <p>
-                    {item.workspaceId} · {item.sessionId} ·{' '}
-                    {item.policyIds.join(', ')}
-                  </p>
-                  <p>{item.summary}</p>
-                  <p className="text-xs text-muted-foreground">
-                    {label('evidence')}:{' '}
-                    {refs.map((r) => `${r.id} @ ${r.version}`).join(', ')}
-                  </p>
-                  {proposal && (
-                    <>
-                      <p>
-                        <strong>{proposal.action}</strong> {proposal.playbookId}{' '}
-                        {proposal.targetSessionId}
-                      </p>
-                      <p>
-                        {proposal.reason} → {proposal.expectedOutcome}
-                      </p>
-                      {item.state === 'awaiting_user' && (
-                        <div className={row}>
-                          {(
-                            ['accept', 'reject', 'defer', 'cancel'] as const
-                          ).map((choice) => (
-                            <Button
-                              key={choice}
-                              size="sm"
-                              variant={
-                                choice === 'accept' ? 'default' : 'outline'
-                              }
-                              disabled={busy}
-                              onClick={() => decide(choice)}
-                            >
-                              {label(choice)}
-                            </Button>
-                          ))}
-                          <Input
-                            className="h-8 min-w-0 flex-1 basis-36"
-                            value={session}
-                            disabled={busy}
-                            aria-label={label('session')}
-                            placeholder={label('session')}
-                            onChange={(e) => setSession(e.target.value)}
-                          />
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            disabled={busy || !session.trim()}
-                            onClick={() => decide('redirect')}
-                          >
-                            {label('redirect')}
-                          </Button>
-                        </div>
-                      )}
-                    </>
-                  )}
-                  <details open>
-                    <summary>{label('history')}</summary>
-                    {detail.history.map((entry, i) => (
-                      <p className="text-xs" key={i}>
-                        {new Date(entry.at).toLocaleString()} ·{' '}
-                        {label(entry.state)} · {entry.reason} {entry.decisionId}
-                      </p>
+              {bucket === 'decisions' ? (
+                attention ? (
+                  <div className="shrink-0">{attention}</div>
+                ) : null
+              ) : (
+                <details className="shrink-0" key={bucket}>
+                  <summary>
+                    {t('eventInbox.home.filters')}
+                    {filter !== bucket && ` · ${label(filter)}`}
+                  </summary>
+                  <select
+                    aria-label={label('cases')}
+                    className="h-8 max-w-full rounded-md border bg-background px-2"
+                    value={filter}
+                    disabled={busy}
+                    onChange={(e) => {
+                      const state = e.target.value as Filter;
+                      setFilter(state);
+                      void run((signal) => load(signal, state));
+                    }}
+                  >
+                    {buckets[bucket].map((state) => (
+                      <option key={state} value={state}>
+                        {label(state)}
+                      </option>
                     ))}
-                  </details>
-                </article>
+                    <option value={bucket}>{t('eventInbox.filter.all')}</option>
+                  </select>
+                </details>
               )}
-              {page?.items.length === 0 && <p>{label('empty')}</p>}
-              {page?.items.map((entry) => (
-                <button
-                  type="button"
-                  className="block w-full rounded-md border p-2 text-start hover:bg-muted"
-                  key={entry.id}
-                  disabled={busy}
-                  onClick={() =>
-                    void run(async (signal) => {
-                      setSession('');
-                      setDetail(undefined);
-                      const selected = await client.getInboxCase(
-                        entry.id,
-                        signal,
-                      );
-                      if (!signal.aborted) setDetail(selected);
-                    })
-                  }
-                >
-                  <strong>{entry.title}</strong> · {label(entry.state)} ·{' '}
-                  {entry.workspaceId}
-                  <p className="line-clamp-2 text-xs text-muted-foreground">
-                    {entry.summary}
-                  </p>
-                </button>
-              ))}
-              {page?.nextCursor && (
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={busy}
-                  onClick={() =>
-                    void run(async (signal) => {
-                      const next = await client.listInboxCases(
-                        { state: filter || undefined, cursor: page.nextCursor },
-                        signal,
-                      );
-                      if (!signal.aborted)
-                        setPage({
-                          ...next,
-                          items: [...page.items, ...next.items],
-                        });
-                    })
-                  }
-                >
-                  {label('more')}
-                </Button>
-              )}
+              <InboxCaseLayout
+                list={caseList}
+                detail={caseDetail}
+                onBack={() => setDetail(undefined)}
+              />
             </>
           )}
         </div>

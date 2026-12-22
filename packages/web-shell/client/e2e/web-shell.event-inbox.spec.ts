@@ -392,10 +392,8 @@ for (const width of [390, 1360]) {
     await page.goto('/event-inbox');
     const button = (name: string) =>
       page.getByRole('button', { name, exact: true });
-    await button('Inbox Agent').click();
     const agent = page.getByRole('region', { name: 'Inbox Agent' });
     await agent.getByRole('button', { name: /PR maintenance/ }).click();
-    await agent.getByRole('button', { name: 'Load more', exact: true }).click();
     await expect(agent).toContainText('Second case');
     expect(filters).toEqual(['awaiting_user', 'awaiting_user']);
     await expect(agent).toContainText('History 1');
@@ -452,7 +450,7 @@ for (const width of [390, 1360]) {
       settings: { ...settings, mode: 'off', instructions: 'invalid draft' },
     });
     expect(writes).toHaveLength(2);
-    await button('Raw events').click();
+    await button('All events').click();
     await expect(agent).toHaveCount(0);
   });
 
