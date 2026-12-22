@@ -1884,6 +1884,9 @@ class DefaultTranscriptReplayMachine implements TranscriptReplayMachine {
           ? { agent: agentIdentityFromTaskExecution(resultDisplay) }
           : {}),
         ...meta,
+        ...(result?.['status'] === 'cancelled' && toolName.startsWith('mcp__')
+          ? { extra: { ...meta.extra, wasCancelled: true } }
+          : {}),
       }),
     );
 

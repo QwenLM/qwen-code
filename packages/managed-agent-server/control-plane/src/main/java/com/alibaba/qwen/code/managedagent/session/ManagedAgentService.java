@@ -2013,8 +2013,13 @@ public class ManagedAgentService implements UserMessagePolicy {
                                 && mayChangeContext(session, contextShaped, grants, executable))
                         .toList()
                 : List.of();
-        List<String> lineageIds = Stream.concat(publicChildIds.stream(),
-                planModeEligible.stream().map(SessionRecord::sessionId)).distinct().toList();
+        List<String> externalApprovalIds = sessions.stream()
+                .filter(session -> WorkspaceToolProfiles.isExternal(session.toolProfile())
+                        && WorkspaceToolProfiles.supportsApprovalSelection(session))
+                .map(SessionRecord::sessionId).toList();
+        List<String> lineageIds = Stream.concat(
+                Stream.concat(publicChildIds.stream(), planModeEligible.stream().map(SessionRecord::sessionId)),
+                externalApprovalIds.stream()).distinct().toList();
         Map<String, StoreModels.SessionLineage> childLineages = lineageIds.isEmpty()
                 ? Map.of() : store.findChildLineages(tenantId, lineageIds);
         List<String> externalPackageCandidateIds = publicChildAgentsSupported
@@ -2053,6 +2058,8 @@ public class ManagedAgentService implements UserMessagePolicy {
                         approvalSelections.get(session.sessionId()), approvalSupported
                                 && WorkspaceToolProfiles.supportsApprovalSelection(session)
                                 && (session.agentDefinitionDigest() == null || definitionApprovalSupported)
+                                && !(WorkspaceToolProfiles.isExternal(session.toolProfile())
+                                        && childLineages.containsKey(session.sessionId()))
                                 && lifecycleOwners.contains(session.sessionId()), worktrees.get(session.sessionId()),
                         publicChildAgentsSupported,
                         childLineages.containsKey(session.sessionId()),
