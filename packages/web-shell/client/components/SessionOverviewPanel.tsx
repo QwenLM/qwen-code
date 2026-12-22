@@ -2963,27 +2963,34 @@ function SessionOverviewPanelInner({
     !features?.includes('session_set_model') ||
     typeof workspace.client.setSessionModel !== 'function';
   const modelRowValues = useMemo(() => [...modelRows.values()], [modelRows]);
-  const modelSwitchControls = modelEnabled ? (
-    <OverviewModelControls
-      {...modelControls}
-      rows={modelRowValues}
-      selected={selectedCards.map((card) => {
-        const row = modelRows.get(getSessionIdentity(card))!;
-        if (isAmbiguousLiveCard(card) || !canControlOwnerWorkspace(card)) {
-          return { card, status: 'unsupported' as const, routes: [] };
+  const modelSwitchControls =
+    modelEnabled || (!managedOnly && selectedCards.length > 0) ? (
+      <OverviewModelControls
+        {...modelControls}
+        rows={modelRowValues}
+        selected={selectedCards.map((card) => {
+          const row = modelRows.get(getSessionIdentity(card)) ?? {
+            card,
+            status: 'ready' as const,
+            routes: [],
+          };
+          if (isAmbiguousLiveCard(card) || !canControlOwnerWorkspace(card)) {
+            return { card, status: 'unsupported' as const, routes: [] };
+          }
+          return cardHasLiveWork(card) && row.status === 'ready'
+            ? { ...row, status: 'busy' as const }
+            : row;
+        })}
+        disabled={modelControlsDisabled}
+        modelsEnabled={modelEnabled}
+        prBatchDisabled={batchBusy || !available}
+        switchOnly={isNarrowOverview}
+        isManagedOnly={managedOnly}
+        isRestrictedCard={(c) =>
+          isAmbiguousLiveCard(c) || !canControlOwnerWorkspace(c)
         }
-        return cardHasLiveWork(card) && row.status === 'ready'
-          ? { ...row, status: 'busy' as const }
-          : row;
-      })}
-      disabled={modelControlsDisabled}
-      switchOnly={isNarrowOverview}
-      isManagedOnly={managedOnly}
-      isRestrictedCard={(c) =>
-        isAmbiguousLiveCard(c) || !canControlOwnerWorkspace(c)
-      }
-    />
-  ) : null;
+      />
+    ) : null;
 
   const handleOverviewTabKeyDown = (event: {
     key: string;

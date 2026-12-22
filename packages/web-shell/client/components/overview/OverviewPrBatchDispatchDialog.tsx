@@ -214,7 +214,7 @@ export function OverviewPrBatchDispatchDialog({
         </DialogTrigger>
       )}
       <DialogContent
-        className="flex flex-col sm:max-w-2xl"
+        className="flex flex-col bg-background sm:max-w-2xl"
         showCloseButton={!running}
         data-web-shell-overview-pr-batch-dialog
       >
