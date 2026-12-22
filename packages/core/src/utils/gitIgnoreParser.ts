@@ -13,12 +13,21 @@ export interface GitIgnoreFilter {
   isIgnored(filePath: string): boolean;
 }
 
+// A glob that walks a large tree resolves this many directories. Past it the
+// per-directory memo starts over instead of keeping an entry for each.
+const DIRECTORY_MEMO_MAX_ENTRIES = 10_000;
+
 export class GitIgnoreParser implements GitIgnoreFilter {
   private projectRoot: string;
+  // Patterns of each directory's .gitignore, empty when it has none.
   private cache: Map<string, string[]> = new Map();
   private globalPatterns: string[] | undefined;
-  // Compiled ignore matcher memoized per directory chain — see getIgnorerForDir.
+  // Compiled matchers, one per chain of directories whose .gitignore adds
+  // rules — see getIgnorerForDir.
   private ignorerCache: Map<string, ReturnType<typeof ignore>> = new Map();
+  // The shared matcher of each directory walked so far, so the entries inside
+  // one directory cost a single lookup.
+  private leafCache: Map<string, ReturnType<typeof ignore>> = new Map();
 
   constructor(projectRoot: string) {
     this.projectRoot = path.resolve(projectRoot);
@@ -148,10 +157,10 @@ export class GitIgnoreParser implements GitIgnoreFilter {
       }
 
       // The applicable rules depend only on the containing directory chain,
-      // so the compiled matcher is built once per directory and reused for
-      // every entry in it. Previously a fresh ignore() instance (with full
-      // pattern recompilation) was constructed on every call — costly when
-      // glob queries thousands of entries during traversal pruning.
+      // so the matcher is resolved once per directory and reused for every
+      // entry in it. Previously a fresh ignore() instance (with full pattern
+      // recompilation) was constructed on every call — costly when glob
+      // queries thousands of entries during traversal pruning.
       const ig = this.getIgnorerForDir(path.dirname(resolved));
       return ig.ignores(normalizedPath);
     } catch (_error) {
@@ -160,21 +169,22 @@ export class GitIgnoreParser implements GitIgnoreFilter {
   }
 
   /**
-   * Builds (and memoizes) the compiled ignore matcher for a directory: the
-   * union of `.git`, `.git/info/exclude`, and every `.gitignore` from the
-   * project root down to `leafDir`. Honors git's rule that once an ancestor
-   * directory is itself ignored, deeper `.gitignore` files are not consulted.
+   * Returns the compiled ignore matcher for the entries directly inside
+   * `leafDir`: the union of `.git`, `.git/info/exclude`, and every
+   * `.gitignore` from the project root down to `leafDir`. Honors git's rule
+   * that once an ancestor directory is itself ignored, deeper `.gitignore`
+   * files are not consulted.
+   *
+   * Only a directory whose `.gitignore` adds rules changes that union, so one
+   * matcher is compiled per such chain and shared by every directory below the
+   * last one. A compiled copy per walked directory carried every ancestor rule
+   * again and exhausted the heap in trees with many directories.
    */
   private getIgnorerForDir(leafDir: string): ReturnType<typeof ignore> {
-    const cached = this.ignorerCache.get(leafDir);
-    if (cached) {
-      return cached;
+    const memo = this.leafCache.get(leafDir);
+    if (memo) {
+      return memo;
     }
-
-    const ig = ignore();
-
-    // Always ignore .git directory
-    ig.add('.git');
 
     // Load global patterns from .git/info/exclude on first use
     if (this.globalPatterns === undefined) {
@@ -188,7 +198,6 @@ export class GitIgnoreParser implements GitIgnoreFilter {
         ? this.loadPatternsForFile(excludeFile)
         : [];
     }
-    ig.add(this.globalPatterns);
 
     // Collect the directory chain root..leafDir.
     const dirsToVisit = [this.projectRoot];
@@ -204,6 +213,10 @@ export class GitIgnoreParser implements GitIgnoreFilter {
       }
     }
 
+    let chainKey = '';
+    const chainPatterns: string[][] = [];
+    let ig = this.getChainIgnorer(chainKey, chainPatterns, this.globalPatterns);
+
     for (const dir of dirsToVisit) {
       const relativeDir = path.relative(this.projectRoot, dir);
       if (relativeDir) {
@@ -217,24 +230,50 @@ export class GitIgnoreParser implements GitIgnoreFilter {
         }
       }
 
-      if (this.cache.has(dir)) {
-        const patterns = this.cache.get(dir);
-        if (patterns) {
-          ig.add(patterns);
-        }
-      } else {
+      let patterns = this.cache.get(dir);
+      if (patterns === undefined) {
         const gitignorePath = path.join(dir, '.gitignore');
-        if (fs.existsSync(gitignorePath)) {
-          const patterns = this.loadPatternsForFile(gitignorePath);
-          this.cache.set(dir, patterns);
-          ig.add(patterns);
-        } else {
-          this.cache.set(dir, []); // Cache miss
-        }
+        patterns = fs.existsSync(gitignorePath)
+          ? this.loadPatternsForFile(gitignorePath)
+          : [];
+        this.rememberDirectory(this.cache, dir, patterns);
+      }
+      if (patterns.length > 0) {
+        // NUL cannot occur in a path, so a key names exactly its directories.
+        chainKey += `\0${dir}`;
+        chainPatterns.push(patterns);
+        ig = this.getChainIgnorer(chainKey, chainPatterns, this.globalPatterns);
       }
     }
 
-    this.ignorerCache.set(leafDir, ig);
+    return this.rememberDirectory(this.leafCache, leafDir, ig);
+  }
+
+  private getChainIgnorer(
+    chainKey: string,
+    chainPatterns: string[][],
+    globalPatterns: string[],
+  ): ReturnType<typeof ignore> {
+    let ig = this.ignorerCache.get(chainKey);
+    if (!ig) {
+      ig = ignore();
+
+      // Always ignore .git directory
+      ig.add('.git');
+      ig.add(globalPatterns);
+      for (const patterns of chainPatterns) {
+        ig.add(patterns);
+      }
+      this.ignorerCache.set(chainKey, ig);
+    }
     return ig;
+  }
+
+  private rememberDirectory<T>(memo: Map<string, T>, dir: string, value: T): T {
+    if (memo.size >= DIRECTORY_MEMO_MAX_ENTRIES) {
+      memo.clear();
+    }
+    memo.set(dir, value);
+    return value;
   }
 }
