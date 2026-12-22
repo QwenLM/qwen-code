@@ -16,6 +16,7 @@ import {
 } from 'react';
 import type {
   DaemonClient,
+  DaemonInboxAgentPolicy,
   DaemonInboxAgentSettings,
   DaemonInboxAgentSettingsView,
   DaemonInboxAgentStatus,
@@ -44,8 +45,56 @@ import { InboxCaseLayout } from './InboxCaseLayout';
 import { InboxCaseProgress } from './InboxCaseProgress';
 import { InboxCaseWakePicker } from './InboxCaseWakePicker';
 import { InboxDecisionCard } from './InboxDecisionCard';
+import { InboxPreferenceSuggestionBar } from './InboxPreferenceSuggestionBar';
+import {
+  buildDraftPolicyFromSuggestion,
+  derivePreferenceSuggestions,
+  dismissPreferenceSuggestion,
+  recordPreferenceApproval,
+  usePreferenceStoreState,
+} from './inbox-preference-suggestions';
 import { InboxSchedulerSettings } from './InboxSchedulerSettings';
 import type { InboxDecisionSnapshot } from './use-inbox-decision-snapshot';
+
+const KNOWN_EVENT_REF_KINDS = new Set([
+  'permission_requested',
+  'question_asked',
+  'turn_errored',
+  'sub_session_failed',
+  'turn_completed',
+  'sub_session_completed',
+  'pr_attention',
+  'pr_ready_to_merge',
+  'pr_merged_cleanup',
+  'daemon_issue',
+]);
+
+function inferApprovalEventKind(
+  item: DaemonInboxCase,
+  playbookId: string | undefined,
+  events: readonly DaemonInboxEvent[] | undefined,
+): string {
+  if (events && events.length > 0) {
+    const refIds = new Set(item.eventRefs.map((ref) => ref.id));
+    const matched = events.find((entry) => refIds.has(entry.id));
+    if (matched?.kind) return matched.kind;
+  }
+  for (const ref of item.eventRefs) {
+    const idx = ref.id.lastIndexOf('::');
+    if (idx >= 0) {
+      const suffix = ref.id.slice(idx + 2);
+      if (KNOWN_EVENT_REF_KINDS.has(suffix)) return suffix;
+    }
+  }
+  if (
+    playbookId === 'diagnose_pr_readonly' ||
+    playbookId === 'maintain_pr' ||
+    item.correlationKey.startsWith('pr:')
+  ) {
+    return 'pr_attention';
+  }
+  return 'case_event';
+}
 
 const buckets = {
   decisions: ['awaiting_user'],
@@ -159,6 +208,7 @@ export function InboxScheduler({
   const { t } = useI18n();
   const label = (key: string) => t(`eventInbox.scheduler.${key}`);
   const wakeMap = useCaseWakeMap();
+  const preferenceState = usePreferenceStoreState(open);
   const [view, setView] = useState<DaemonInboxAgentSettingsView>();
   const [status, setStatus] = useState<DaemonInboxAgentStatus>();
   const [page, setPage] = useState<DaemonInboxCasePage>();
@@ -166,8 +216,16 @@ export function InboxScheduler({
   const [filter, setFilter] = useState<Filter>(start);
   const [detail, setDetail] = useState<DaemonInboxCaseDetail>();
   const [editing, setEditing] = useState(false);
+  const [pendingDraftPolicy, setPendingDraftPolicy] = useState<{
+    key: number;
+    policy: DaemonInboxAgentPolicy;
+  }>();
   const [preview, setPreview] = useState<DaemonInboxAgentPreview>();
   const [notice, setNotice] = useState('');
+  const preferenceSuggestions = useMemo(
+    () => derivePreferenceSuggestions(view?.settings, preferenceState),
+    [preferenceState, view?.settings],
+  );
   const [busy, setBusy] = useState(false);
   const controller = useRef<AbortController | null>(null);
   const settingsPanel = useRef<HTMLDivElement>(null);
@@ -316,6 +374,7 @@ export function InboxScheduler({
     setBucket(start);
     setFilter(start);
     setEditing(false);
+    setPendingDraftPolicy(undefined);
     onOpen(hasSnapshot);
     if (!client.getInboxAgentSettings) return () => controller.current?.abort();
     controller.current = new AbortController();
@@ -379,6 +438,7 @@ export function InboxScheduler({
         if (signal.aborted) return;
         setView(saved);
         setEditing(false);
+        setPendingDraftPolicy(undefined);
         setNotice('saved');
         await load(signal, filter);
       },
@@ -398,9 +458,25 @@ export function InboxScheduler({
     } else {
       payload = { ...base, choice };
     }
+    const approvedItem = item;
+    const approvedProposal = proposal;
     void run(async (signal) => {
-      await client.decideInboxCase(item.id, payload, signal);
-      if (!signal.aborted) await load(signal, filter, item.id);
+      await client.decideInboxCase(approvedItem.id, payload, signal);
+      if (choice === 'accept') {
+        recordPreferenceApproval({
+          workspaceId: approvedItem.workspaceId,
+          caseId: approvedItem.id,
+          decisionId: approvedProposal.id,
+          action: approvedProposal.action,
+          playbookId: approvedProposal.playbookId,
+          eventKind: inferApprovalEventKind(
+            approvedItem,
+            approvedProposal.playbookId,
+            events,
+          ),
+        });
+      }
+      if (!signal.aborted) await load(signal, filter, approvedItem.id);
     }, true);
   }
 
@@ -591,6 +667,7 @@ export function InboxScheduler({
             onOpen(true);
             setPreview(undefined);
             setEditing(false);
+            setPendingDraftPolicy(undefined);
             if (key !== bucket || (!useSnapshotDecisions && !page)) {
               setBucket(key);
               setFilter(key);
@@ -608,6 +685,7 @@ export function InboxScheduler({
           variant={open && editing ? 'secondary' : 'ghost'}
           disabled={!view || busy}
           onClick={() => {
+            setPendingDraftPolicy(undefined);
             onOpen(true);
             setEditing(true);
           }}
@@ -689,6 +767,7 @@ export function InboxScheduler({
               <InboxSchedulerSettings
                 view={view}
                 busy={busy}
+                draftPolicy={pendingDraftPolicy}
                 onSave={save}
                 canPreview={refs.length > 0}
                 onEdit={() => setPreview(undefined)}
@@ -725,6 +804,27 @@ export function InboxScheduler({
                   onDismiss={onDismissBriefing}
                 />
               )}
+              {bucket === 'decisions' &&
+                view &&
+                preferenceSuggestions.length > 0 && (
+                  <InboxPreferenceSuggestionBar
+                    suggestions={preferenceSuggestions}
+                    onReviewDraft={(suggestion) => {
+                      const policy = buildDraftPolicyFromSuggestion(
+                        suggestion,
+                        view.settings.policies.map((entry) => entry.id),
+                      );
+                      setPendingDraftPolicy((prev) => ({
+                        key: (prev?.key ?? 0) + 1,
+                        policy,
+                      }));
+                      setPreview(undefined);
+                      onOpen(true);
+                      setEditing(true);
+                    }}
+                    onDismiss={dismissPreferenceSuggestion}
+                  />
+                )}
               {bucket === 'decisions' ? (
                 attention ? (
                   <div className="shrink-0">{attention}</div>

@@ -13,6 +13,7 @@ import { progressMessages } from './inbox-progress-messages.js';
 import { wakeMessages } from './inbox-wake-messages.js';
 import { askMessages } from './inbox-ask-messages.js';
 import { briefingMessages } from './inbox-briefing-messages.js';
+import { preferenceMessages } from './inbox-preference-messages.js';
 
 type MessageEntry =
   | string
@@ -27,6 +28,7 @@ export const EVENT_INBOX_MESSAGES_EN: Record<string, MessageEntry> = {
   ...wakeMessages(0),
   ...askMessages(0),
   ...briefingMessages(0),
+  ...preferenceMessages(0),
   'eventInbox.watchOverdue': 'Watch check overdue',
   'eventInbox.watchReadOnly':
     'Read-only: refresh PR watches and check the owner session and workspace access.',
@@ -212,6 +214,7 @@ export const EVENT_INBOX_MESSAGES_ZH: Record<string, MessageEntry> = {
   ...wakeMessages(1),
   ...askMessages(1),
   ...briefingMessages(1),
+  ...preferenceMessages(1),
   'eventInbox.watchOverdue': '看守检查已逾期',
   'eventInbox.watchReadOnly':
     '只读：请刷新 PR 看守并检查所属会话和工作区权限。',
@@ -392,6 +395,7 @@ export const EVENT_INBOX_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   ...wakeMessages(2),
   ...askMessages(2),
   ...briefingMessages(2),
+  ...preferenceMessages(2),
   'eventInbox.watchOverdue': '監看檢查已逾期',
   'eventInbox.watchReadOnly':
     '唯讀：請重新整理 PR 監看並檢查所屬工作階段和工作區權限。',
@@ -572,6 +576,7 @@ export const EVENT_INBOX_MESSAGES_RU: Record<string, MessageEntry> = {
   ...wakeMessages(3),
   ...askMessages(3),
   ...briefingMessages(3),
+  ...preferenceMessages(3),
   'eventInbox.watchOverdue': 'Проверка PR просрочена',
   'eventInbox.watchReadOnly':
     'Только чтение: обновите наблюдение за PR, проверьте сеанс владельца и доступ к рабочей области.',
@@ -764,6 +769,7 @@ export const EVENT_INBOX_MESSAGES_AR: Record<string, MessageEntry> = {
   ...wakeMessages(4),
   ...askMessages(4),
   ...briefingMessages(4),
+  ...preferenceMessages(4),
   'eventInbox.watchOverdue': 'تأخر فحص المراقبة',
   'eventInbox.watchReadOnly':
     'للقراءة فقط: حدّث مراقبة طلبات السحب وتحقق من جلسة المالك وصلاحيات مساحة العمل.',
