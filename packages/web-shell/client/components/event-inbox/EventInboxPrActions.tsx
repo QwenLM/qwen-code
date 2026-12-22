@@ -132,7 +132,6 @@ export function EventInboxPrActions({
   const [pending, setPending] = useState(false);
   const sending = useRef(false);
   const [error, setError] = useState<string>();
-  const [notice, setNotice] = useState<string>();
   const [playbookId, setPlaybookId] =
     useState<InboxPrPlaybookId>(recommendedPlaybook);
   const [selectedModel, setSelectedModel] = useState('');
@@ -147,7 +146,6 @@ export function EventInboxPrActions({
     setPlaybookId(recommendedPlaybook);
     setPending(false);
     setError(undefined);
-    setNotice(undefined);
   }, [card.sessionId, prUrl, headSha, recommendedPlaybook]);
   useEffect(() => {
     setSelectedModel('');
@@ -320,7 +318,6 @@ export function EventInboxPrActions({
     sending.current = true;
     setPending(true);
     setError(undefined);
-    setNotice(undefined);
     try {
       const result = await dispatchInboxPrPlaybook({
         prompt: playbookPrompt,
@@ -329,17 +326,7 @@ export function EventInboxPrActions({
         setSessionModel,
         sendPrompt: (text) => actions.sendPrompt(text),
       });
-      if (activeTargetRef.current !== expectedKey) return;
-      if (result.ok) {
-        const appliedModel = result.appliedModelId;
-        setNotice(
-          result.modelSwitched && appliedModel
-            ? t('eventInbox.playbook.sentSwitched', { model: appliedModel })
-            : appliedModel
-              ? t('eventInbox.playbook.sentWithModel', { model: appliedModel })
-              : t('eventInbox.playbook.sent'),
-        );
-      } else {
+      if (!result.ok && activeTargetRef.current === expectedKey) {
         setError(t('eventInbox.side.actionFailed', { error: result.error }));
       }
     } finally {
@@ -471,7 +458,6 @@ export function EventInboxPrActions({
           </AlertDialogContent>
         </AlertDialog>
       )}
-      {notice && <span role="status">{notice}</span>}
       {error && <span role="alert">{error}</span>}
     </>
   );

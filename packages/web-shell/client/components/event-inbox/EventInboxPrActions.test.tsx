@@ -304,10 +304,7 @@ describe('inbox PR owner and freshness', () => {
         expect.stringMatching(/acme\/tools\/pull\/42.*adversarial audit/i),
       );
       expect(order).toEqual(['switch', 'send']);
-      expect(screen.getByRole('status').textContent).toContain(
-        'qwen3-coder-flash',
-      );
-      expect(screen.getByRole('status').textContent).toContain('session only');
+      expect(screen.queryByRole('alert')).toBeNull();
 
       // Fail-closed: model switch rejection must abort before sendPrompt.
       sendPrompt.mockClear();
@@ -352,7 +349,7 @@ describe('inbox PR owner and freshness', () => {
       expect(sendPrompt).toHaveBeenCalledWith(
         expect.stringMatching(/failing CI checks/i),
       );
-      expect(screen.getByRole('status').textContent).toContain('qwen3.8-max');
+      expect(screen.queryByRole('alert')).toBeNull();
 
       // Selecting an override model on an older daemon fails closed without sending.
       sendPrompt.mockClear();

@@ -82,11 +82,7 @@ describe('event-inbox-pr-playbooks', () => {
       sendPrompt,
     });
 
-    expect(result).toEqual({
-      ok: true,
-      modelSwitched: true,
-      appliedModelId: 'qwen3-coder-flash',
-    });
+    expect(result).toEqual({ ok: true });
     expect(order).toEqual(['switch', 'send']);
     expect(setSessionModel).toHaveBeenCalledWith('qwen3-coder-flash', {
       persistDefault: false,
@@ -140,11 +136,7 @@ describe('event-inbox-pr-playbooks', () => {
       currentModelId: 'qwen3.8-max',
       sendPrompt,
     });
-    expect(noOverride).toEqual({
-      ok: true,
-      modelSwitched: false,
-      appliedModelId: 'qwen3.8-max',
-    });
+    expect(noOverride).toEqual({ ok: true });
 
     const sameModel = await dispatchInboxPrPlaybook({
       prompt: 'Fix conflicts',
@@ -153,11 +145,7 @@ describe('event-inbox-pr-playbooks', () => {
       setSessionModel,
       sendPrompt,
     });
-    expect(sameModel).toEqual({
-      ok: true,
-      modelSwitched: false,
-      appliedModelId: 'qwen3.8-max',
-    });
+    expect(sameModel).toEqual({ ok: true });
     expect(setSessionModel).not.toHaveBeenCalled();
     expect(sendPrompt).toHaveBeenCalledTimes(2);
   });

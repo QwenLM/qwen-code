@@ -46,11 +46,7 @@ export interface DispatchInboxPrPlaybookInput {
 }
 
 export type DispatchInboxPrPlaybookResult =
-  | {
-      ok: true;
-      modelSwitched: boolean;
-      appliedModelId?: string;
-    }
+  | { ok: true }
   | {
       ok: false;
       stage: 'model_switch' | 'send_prompt';
@@ -180,9 +176,5 @@ export async function dispatchInboxPrPlaybook(
     };
   }
 
-  return {
-    ok: true,
-    modelSwitched: needsModelSwitch,
-    appliedModelId: needsModelSwitch ? targetModel : currentModel,
-  };
+  return { ok: true };
 }
