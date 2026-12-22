@@ -4226,6 +4226,7 @@ export function createServeApp(
       {
         workspaceRegistry,
         archiveCoordinator,
+        requestedSessionIdAdmission,
         policy: deps.sessionPortabilityPolicy,
       },
       mutate({ strict: true }),

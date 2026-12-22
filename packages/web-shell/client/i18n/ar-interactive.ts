@@ -430,7 +430,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'managed.permissionRules.description':
     'تنتمي القواعد إلى هذه المحادثة. عدّلها أثناء الخمول. للرفض الأولوية، ويتطلب السؤال الصريح موافقتك دائمًا، حتى في وضع YOLO.',
   'managed.permissionRules.syntax':
-    'قاعدة واحدة في كل سطر: Read أو Bash(git status*) أو WebFetch(domain:example.com) أو mcp__server__tool. قواعد المسارات غير مدعومة. حتى 32 لكل قائمة و64 إجمالًا.',
+    'قاعدة واحدة في كل سطر: Read أو Bash(git status*) أو WebFetch(domain:example.com) أو mcp__server__tool. قواعد المسارات غير مدعومة. حتى 64 في السماح و32 في كل من السؤال والرفض و64 إجمالًا.',
   'managed.permissionRules.allow': 'سماح',
   'managed.permissionRules.ask': 'السؤال كل مرة',
   'managed.permissionRules.deny': 'رفض',
@@ -2696,9 +2696,6 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'sidebar.sessionPrRefreshingFor': (v) =>
     `جارٍ تحديث PR رقم ${v?.['number'] ?? ''}`,
   'sidebar.sessionPrRefreshFailed': 'فشل التحديث. يتم عرض اللقطة السابقة.',
-  'sidebar.sessionPrActionsMenu': 'إجراءات PR',
-  'sidebar.sessionPrActionsMenuFor': (v) =>
-    `إجراءات PR رقم ${v?.['number'] ?? ''}`,
   'sidebar.sessionPrUpdateBranch': 'تحديث الفرع',
   'sidebar.sessionPrUpdatingBranch': 'جارٍ التحديث…',
   'sidebar.sessionPrUpdateBranchFor': (v) =>
@@ -2713,7 +2710,6 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
     'سيؤدي دمج الفرع الأساسي على GitHub إلى تشغيل CI جديد وقد يُلغي الموافقات الحالية حسب قواعد المستودع.',
   'sidebar.sessionPrUpdateBranchConfirmAction': 'تحديث الفرع',
   'sidebar.sessionPrDismissReview': 'رفض طلب التعديل…',
-  'sidebar.sessionPrDismissReviewMenu': 'رفض طلبات التعديل…',
   'sidebar.sessionPrDismissReviewTitle': (v) =>
     `رفض طلبات التعديل على PR رقم ${v?.['number'] ?? ''}`,
   'sidebar.sessionPrDismissReviewDesc':
@@ -4156,39 +4152,6 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'stream.retryStatusTitle': (v) =>
     `إعادة المحاولة ${v?.['attempt'] ?? 0} من ${v?.['maxRetries'] ?? 0} خلال ${v?.['remaining'] ?? '0s'}`,
   'stream.tokens': (v) => `${v?.['count'] ?? 0} رمز`,
-  'waitingGame.title': 'استرخِ قليلًا',
-  'waitingGame.activityTitle': 'نشاط الأسئلة والأجوبة',
-  'waitingGame.usageTitle': 'استخدام الرموز',
-  'waitingGame.openActivity': 'فتح نشاط المهمة',
-  'waitingGame.startGame': 'بدء لعبة عشوائية',
-  'waitingGame.backToHeatmap': 'العودة إلى النشاط',
-  'waitingGame.heatmap': 'النشاط',
-  'waitingGame.tokens': 'الاستخدام',
-  'waitingGame.heatmapTooltip': (v) =>
-    `${v?.['time'] ?? ''} · ${v?.['count'] ?? 0} س/ج`,
-  'waitingGame.jumpToMessage': 'انقر لتحديد الموقع',
-  'waitingGame.tokenTotal': 'إجمالي الرموز',
-  'waitingGame.tokenInput': 'الإدخال',
-  'waitingGame.tokenOutput': 'الإخراج',
-  'waitingGame.tokenCached': 'المخزّن مؤقتًا',
-  'waitingGame.tokenContext': 'السياق',
-  'waitingGame.tokenEmpty': 'لا توجد بيانات رموز بعد',
-  'waitingGame.snakeControls':
-    'الأسهم / WASD للالتفاف · Space للإيقاف المؤقت · Esc للإغلاق',
-  'waitingGame.collapse': 'طي',
-  'waitingGame.region': 'لعبة الانتظار المصغرة',
-  'waitingGame.score': (v) => `النتيجة ${v?.['score'] ?? 0}`,
-  'waitingGame.best': (v) => `الأفضل ${v?.['score'] ?? 0}`,
-  'waitingGame.controls':
-    '↑↓ للتحرك · → للتسريع · ← للتدوير · Space إيقاف/استئناف · إكمال عمود +50',
-  'waitingGame.paused': 'متوقفة مؤقتًا',
-  'waitingGame.pausedHint': 'اضغط Space للاستئناف',
-  'waitingGame.gameOver': 'انتهت اللعبة',
-  'waitingGame.restart': 'اللعب مرة أخرى',
-  'waitingGame.cleared': (v) =>
-    `تم مسح ${v?.['count'] ?? 0} · +${v?.['score'] ?? 0}`,
-  'waitingGame.mute': 'كتم صوت اللعبة',
-  'waitingGame.unmute': 'إلغاء كتم صوت اللعبة',
   'theme.current': (v) => `الحالي: ${v?.['theme'] ?? ''}`,
   'theme.auto': 'تلقائي',
   'theme.dark': 'داكن',

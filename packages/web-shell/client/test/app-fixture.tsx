@@ -1093,7 +1093,6 @@ const {
         | undefined,
       streamingState: 'idle' as StreamingState,
       sessionHasActivePrompt: false,
-      renderStreamingTrailing: false,
       blocks: [] as unknown[],
       liveBlocks: undefined as unknown[] | undefined,
       snapshotCallOptions: [] as Array<
@@ -3307,7 +3306,6 @@ vi.doMock('../components/StreamingStatus', async () => {
       hasActivePrompt,
       backgroundLabel,
       backgroundKind,
-      trailing,
       onCancel,
       cancelArmed,
     }: {
@@ -3315,7 +3313,6 @@ vi.doMock('../components/StreamingStatus', async () => {
       hasActivePrompt?: boolean;
       backgroundLabel?: string;
       backgroundKind?: string;
-      trailing?: import('react').ReactNode;
       onCancel?: () => void;
       cancelArmed?: boolean;
     }) =>
@@ -3335,7 +3332,6 @@ vi.doMock('../components/StreamingStatus', async () => {
           onClick: onCancel,
           disabled: !onCancel,
         }),
-        testState.renderStreamingTrailing ? trailing : null,
       ),
   };
 });
@@ -4904,7 +4900,6 @@ beforeEach(() => {
   testState.promptImages = undefined;
   testState.streamingState = 'idle';
   testState.sessionHasActivePrompt = false;
-  testState.renderStreamingTrailing = false;
   testState.blocks = [];
   testState.liveBlocks = undefined;
   testState.snapshotCallOptions = [];
