@@ -212,7 +212,9 @@ describe('handleAtCommand read permission deny enforcement', () => {
     );
 
     const result = await handleAtCommand({
-      query: 'Inspect @.',
+      // A trailing `@.` parses as a lone `@` (sentence-boundary rule), so the
+      // directory has to be referenced as `@./` to actually be expanded.
+      query: 'Inspect @./',
       config: mockConfig,
       onDebugMessage: mockOnDebugMessage,
       messageId: 4,
