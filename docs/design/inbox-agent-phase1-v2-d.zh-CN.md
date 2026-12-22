@@ -19,7 +19,7 @@ V2-D 将 [V2-A](inbox-agent-phase1-v2-a.zh-CN.md)–[V2-C](inbox-agent-phase1-v2
 
 ## 纯用户级继承模型与凭据解析
 
-`packages/cli/src/serve/inbox/restricted-runtime.ts` 中的 `resolveInboxRestrictedModel(settings, env)` 仅读取 `server.ts` 的 `loadLiveSettings()`（`skipLoadEnvironment: true`、`skipWorkspaceSettings: true`、`workspaceTrusted: false`）与冻结环境（`deps.modelSelectionBaseEnv ?? daemonEnvAtBoot`），绝不读取项目 `.env`、`.qwen/settings.json` 或 `process.env`。
+`packages/cli/src/serve/inbox/restricted-runtime.ts` 中的 `resolveInboxRestrictedModel(settings, env)` 仅读取 `createRestrictedModelSettingsReader` 产出的设置快照（`readSettingsSnapshot`，`workspaceTrusted: false`，并以冻结 daemon 环境 `deps.modelSelectionBaseEnv ?? daemonEnvAtBoot` 同时作为路径查找与 `${VAR}` 展开来源）与同一份冻结环境，绝不读取项目 `.env`、工作区 `.qwen/settings.json` 或实时 `process.env`；`model.name`/`model.baseUrl` 非法或解析异常时一律 fail closed。
 
 任一条件不满足即 fail closed 返回 `undefined`：
 
@@ -34,20 +34,20 @@ V2-D 将 [V2-A](inbox-agent-phase1-v2-a.zh-CN.md)–[V2-C](inbox-agent-phase1-v2
 `packages/cli/src/serve/inbox/restricted-runtime.ts` 直接复用 `restricted-thread.ts` 导出的 `assertRestrictedThreadPaths` 与 `connectRestrictedThread`，不复制也不削弱路径、桥与 worker 校验：
 
 - **默认生产接线：** 当调用方未注入 `deps.adapters` 时，`daemon-agent.ts` 创建 `createInboxRestrictedRuntime` 并接通 `createInboxRestrictedAdmission({ registry, stateDir, supportsCreate, createThread })`（保留测试 `adapters` 显式注入），同时继续保留 V2-B `createInboxRestrictedTurns(...).completedTurn` 到 `createInboxPrEvidence` 的接线。
-- **`server.ts` 行数收敛：** 在 `daemon-agent.ts` 提取 `mountDaemonInboxAgent` 封装路由挂载、准入启动与 drain 注册，使 `server.ts` 透传 `requestedSessionIdAdmission` 与 `userSettings: loadLiveSettings` 的同时，相对 `main` 基线快照（`b9536f40d57d`）将净增行数降至 `+24` 行（相对 PR 6 `1b4d1bbc2a17` 为 `-5`），位于 `+30` 棘轮硬门禁以内。
-- **并发上限与空闲回收：** 在任何异步步骤前原子占用并发槽位（受 `maxConcurrentThreads` 限制）；闲置达到 `idleTimeoutMs`（默认 `5` 分钟）后关闭私有 worker，释放桥预留并删除临时 `worker-*` `HOME`，不删除会话转录与持久收据；正在执行中的 worker 免于回收并延后重计。
+- **`server.ts` 行数收敛：** 在 `daemon-agent.ts` 提取 `mountDaemonInboxAgent` 封装路由挂载、准入启动与 drain 注册，使 `server.ts` 透传 `requestedSessionIdAdmission` 与冻结环境的 `userSettings` 快照读取器的同时，相对 `main` 基线快照（`b9536f40d57d`）将净增行数降至 `+29` 行（相对 PR 6 `1b4d1bbc2a17` 净增为 `0`），位于 `+30` 棘轮硬门禁以内。
+- **并发上限与空闲回收：** 在任何异步步骤前原子占用并发槽位（受 `maxConcurrentThreads` 限制）；新请求在占位前检查容量，已占位请求在握手中复查授权、代际、预算与证据但不将自身槽位重复计入上限；闲置达到 `idleTimeoutMs`（默认 `5` 分钟）后关闭私有 worker，释放桥预留并删除临时 `worker-*` `HOME`，不删除会话转录与持久收据；正在执行中的 worker 免于回收并延后重计。
 - **暂停、撤权、移除与停止：** 当暂停（`mode: 'off'`）、移出工作区授权、开启 `useWorktree`、设置 `executionModelServiceId`、工作区取消信任/移除/代际关闭、继承模型或凭据变更/失效（以不含明文密钥的 SHA-256 指纹追踪）、或 daemon 停止时，通过 `AbortSignal` 即时中止创建中握手并优雅关闭受影响的私有 worker。
 - **内部 V2-E 边界保留：** `restoreThread` 与 `runToolFreeTurn` 作为内部方法保留并受同一并发、空闲、授权与关闭治理，绝不通过 `supports()` 暴露给生产 `resume_session` 或 `dispatch_playbook`。
 
 ## 重启对账与证据刷新
 
-- **已提交 `create_session` 收据的冷对账：** 当 `case-execution.ts` 在 daemon 重启后（无 live owner，`owner.kind === 'not_found'`）对账未确认的 `create_session` 意图时，若意图无 worktree、存在已提交持久收据且 `boundSource(rt, key, caseId, target)` 与收据一致，则通过 `matchesColdRestrictedCreate(rt, target, receipt.id)` 核验：桥上无活跃或待注册记录、`active`/`archived` worktree sidecar 均为 `missing`、磁盘活跃转录为非符号链接非空常规文件且归属当前工作区、创建元数据满足 `sourceType === 'inbox-agent'`、`sourceId === receipt.id` 且无 `parentSessionId`。确认后 Case 绑定新 `sessionId` 回 `pending`，下一轮 `resolveInboxSession` 识别为已绑定冷会话（`resume_candidate`），不会重复创建。
+- **已提交 `create_session` 收据的冷对账：** 当 `case-execution.ts` 在 daemon 重启后（无 live owner，`owner.kind === 'not_found'`）对账未确认的 `create_session` 意图时，若意图无 worktree、存在已提交持久收据且 `boundSource(rt, key, caseId, target)` 与收据一致，则通过 `matchesColdRestrictedCreate(rt, target, receipt.id)` 核验：桥上无活跃或待注册记录、`active`/`archived` worktree sidecar 均为 `missing`、磁盘活跃转录为非符号链接非空常规文件且归属当前工作区、可维护会话位置严格为 `active`（active/archived 冲突一律拒绝）、创建元数据满足 `sourceType === 'inbox-agent'`、`sourceId === receipt.id` 且无 `parentSessionId`。确认后 Case 绑定新 `sessionId` 回 `pending`，下一轮 `resolveInboxSession` 识别为已绑定冷会话（`resume_candidate`），不会重复创建。
 - **保守停滞语义：** 悬空 `in_flight` 账本（无已提交 `id`）、损坏收据、被篡改转录、带 worktree 却无 live owner 的意图、外来 owner、以及 `ambiguous`/`unavailable` owner 一律 fail closed，保守停在 `awaiting_user`，绝不重放。
 - **创建后证据刷新冷却键：** `pr-evidence.ts` 将 5 分钟冷却键按 `created ? sessionId : undefined` 区分，使刚通过单次 `create_session` 绑定新会话的 Case 能及时进入下一轮决策，而不放宽重试与重定向的 5 分钟限流。
 - **按需 PR 刷新事件转发：** `session-pr-refresh.ts` 中的 `refreshBoundSessionPr` / `refreshNow` 在活跃会话且工作区代际开启时将已落盘快照转发给 `observePrs`，与周期扫盘对 `daemonInbox` 的可见性保持一致。
 
 ## 验证与后续演进
 
-- **单元测试：** `restricted-runtime.test.ts` 与 `restricted-runtime.integration.test.ts` 覆盖模型解析正反例、每个 `supports` 门禁的独立反例、并发上限、空闲回收、创建中中止、暂停/撤权/移除/停止治理、内部冷恢复与无工具轮边界、重启对账（已提交 vs 悬空/篡改/外来/歧义）、`daemon-agent.ts` 默认生产路径以及旧手动 API 与 Autopilot 兼容性。
+- **单元测试：** `restricted-runtime.test.ts` 与 `restricted-runtime.integration.test.ts` 覆盖模型解析正反例、冻结环境设置快照、每个 `supports` 门禁的独立反例、最后一个并发名额成功与下一请求被拒、空闲回收、创建中中止、暂停/撤权/移除/停止治理（含无效模型配置）、内部冷恢复与无工具轮边界、重启对账（已提交 vs 悬空/篡改/外来/歧义/存储位置冲突）、`daemon-agent.ts` 默认生产路径以及旧手动 API 与 Autopilot 兼容性；测试夹具解析临时目录真实路径以兼容 macOS。
 - **隔离打包 Daemon HTTP E2E：** 基于最新 `dist/cli.js` 在空白临时 `QWEN_HOME`、随机端口、受控回环模型、假 `gh` 与含 `SessionStart` hook/MCP 计数器及诱饵 `QWEN.md`/`.env` 的临时 Git 仓库实测：(a) 默认 `useWorktree: true` 拒绝 `create_session`；(b) `useWorktree: false` + `allowCreate: true` + `strategy: new_per_case` 真实 fork `--inbox-restricted-worker`，写入 `session_source` 与持久回执，绑定新 `sessionId` 回 `pending`，下一轮仅向模型提供 `defer`/`escalate_human`，Hook/MCP 计数均为 `0` 且无额外生成或 `/props` 探测，暂停/停止后 worker 退出且重启不重复创建。
 - **后续方向（V2-E）：** 在生产开放 `dispatch_playbook` 或 `resume_session` 之前，设计显式受审的工作区级只读/受限工具白名单契约（或明确的用户授权 worktree 隔离方案），使受限执行线程既满足工具能力需求又维持可验证的最小权限边界。

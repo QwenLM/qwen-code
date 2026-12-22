@@ -18,7 +18,10 @@ import {
   getAuthTypeFromEnv,
 } from '@qwen-code/serve/support/utils/modelConfigUtils.js';
 import type { InboxAgentSettings } from '@qwen-code/settings/config/serve-inbox-agent-schema.js';
-import type { Settings } from '@qwen-code/settings/config/settings.js';
+import {
+  readSettingsSnapshot,
+  type Settings,
+} from '@qwen-code/settings/config/settings.js';
 import type { RequestedSessionIdAdmission } from '../session-id-admission.js';
 import type {
   WorkspaceRegistry,
@@ -66,8 +69,14 @@ function isUsableChatProvider(model: ProviderModelConfig): boolean {
   );
 }
 
-function parseRestrictedBaseUrl(raw: string | undefined): string | undefined {
-  if (!raw || /[\p{Cc}\s]/u.test(raw) || !URL.canParse(raw)) return undefined;
+function parseRestrictedBaseUrl(raw: unknown): string | undefined {
+  if (
+    typeof raw !== 'string' ||
+    !raw ||
+    /[\p{Cc}\s]/u.test(raw) ||
+    !URL.canParse(raw)
+  )
+    return undefined;
   const url = new URL(raw);
   if (url.username || url.password || url.search || url.hash) return undefined;
   if (
@@ -107,8 +116,22 @@ export function resolveInboxRestrictedModel(
     AuthType.USE_OPENAI_RESPONSES,
   );
 
-  const rawSettingsModel = settings.model?.name?.trim();
-  const persistedBaseUrl = settings.model?.baseUrl || undefined;
+  const configuredModelName = settings.model?.name;
+  if (
+    configuredModelName !== undefined &&
+    typeof configuredModelName !== 'string'
+  ) {
+    return undefined;
+  }
+  const rawSettingsModel = configuredModelName?.trim();
+  const configuredBaseUrl = settings.model?.baseUrl;
+  if (
+    configuredBaseUrl !== undefined &&
+    typeof configuredBaseUrl !== 'string'
+  ) {
+    return undefined;
+  }
+  const persistedBaseUrl = configuredBaseUrl || undefined;
   let modelName: string | undefined;
   let fromSettings = false;
   let matchedProvider: ProviderModelConfig | undefined;
@@ -244,6 +267,17 @@ export function resolveInboxRestrictedModel(
     apiKey,
     contextWindowSize,
   };
+}
+
+export function createRestrictedModelSettingsReader(
+  workspaceCwd: string,
+  environment: Readonly<NodeJS.ProcessEnv>,
+): () => Settings {
+  return () =>
+    readSettingsSnapshot(workspaceCwd, {
+      environment,
+      workspaceTrusted: false,
+    }).merged;
 }
 
 export function resolveRestrictedCliBundle(
@@ -424,7 +458,12 @@ export function createInboxRestrictedRuntime(deps: InboxRestrictedRuntimeDeps) {
     ) {
       return undefined;
     }
-    const model = resolveInboxRestrictedModel(userSettings, env);
+    let model: RestrictedInheritedModel | undefined;
+    try {
+      model = resolveInboxRestrictedModel(userSettings, env);
+    } catch {
+      return undefined;
+    }
     if (!model) return undefined;
     const bundle = resolveRestrictedCliBundle(
       deps.findCliEntryPath,
@@ -586,12 +625,16 @@ export function createInboxRestrictedRuntime(deps: InboxRestrictedRuntimeDeps) {
     generationId?: string;
     modelKey: string;
   }): boolean {
-    const ctx = resolveAuthorizedContext(entry.workspaceId, entry.runtime);
-    return (
-      ctx !== undefined &&
-      ctx.modelKey === entry.modelKey &&
-      entry.runtime.generationGuard?.id === entry.generationId
-    );
+    try {
+      const ctx = resolveAuthorizedContext(entry.workspaceId, entry.runtime);
+      return (
+        ctx !== undefined &&
+        ctx.modelKey === entry.modelKey &&
+        entry.runtime.generationGuard?.id === entry.generationId
+      );
+    } catch {
+      return false;
+    }
   }
 
   async function reconcileAuthorization(): Promise<void> {
@@ -689,8 +732,9 @@ export function createInboxRestrictedRuntime(deps: InboxRestrictedRuntimeDeps) {
   }
 
   return {
-    canCreate(workspaceId: string): boolean {
-      if (activeCount() >= maxConcurrentThreads) return false;
+    canCreate(workspaceId: string, options?: { reserved?: boolean }): boolean {
+      if (!options?.reserved && activeCount() >= maxConcurrentThreads)
+        return false;
       return resolveAuthorizedContext(workspaceId) !== undefined;
     },
     async createThread(request: {

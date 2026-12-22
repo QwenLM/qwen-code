@@ -36,7 +36,10 @@ interface Options {
     'getByWorkspaceId' | 'resolveLiveSessionOwner'
   >;
   stateDir: string;
-  supportsCreate?: (workspaceId: string) => boolean;
+  supportsCreate?: (
+    workspaceId: string,
+    options?: { reserved?: boolean },
+  ) => boolean;
   /** Trusted create-only primitive, never spawnOrAttach. Must reserve globally,
    * suppress workspace activation and recheck at any deferred commit. */
   createThread?: (request: {
@@ -142,13 +145,13 @@ export function createInboxRestrictedAdmission({
       );
       return row.id;
     },
-    supports(workspaceId, action, sessionId) {
+    supports(workspaceId, action, sessionId, options) {
       return (
         action === 'create_session' &&
         sessionId === undefined &&
         !!createThread &&
         !!current(workspaceId) &&
-        (!supportsCreate || supportsCreate(workspaceId))
+        (!supportsCreate || supportsCreate(workspaceId, options))
       );
     },
     async lookup(workspaceId, key) {
