@@ -122,6 +122,117 @@ function makeMediator(
   return { mediator, deps, audit, calls, emit, events };
 }
 
+it('enforces designated local Desktop originator approval even under first-responder or consensus policy', async () => {
+  for (const configuredPolicy of ['first-responder', 'consensus'] as const) {
+    const { mediator, events } = makeMediator(configuredPolicy);
+    const resolution = mediator.request(
+      {
+        ...makeRecord(),
+        desktopProject: true,
+      },
+      0,
+    );
+    expect(mediator.vote(makeVote({ fromLoopback: true }))).toMatchObject({
+      kind: 'forbidden',
+      reason: 'remote_not_allowed',
+    });
+    expect(
+      mediator.vote({
+        ...makeVote({ clientId: 'client_B' }),
+        localDesktopRequest: true,
+      }),
+    ).toMatchObject({
+      kind: 'forbidden',
+      reason: 'designated_mismatch',
+    });
+    expect(
+      mediator.vote({
+        ...makeVote({ clientId: 'client_B', optionId: CANCEL_VOTE_SENTINEL }),
+        localDesktopRequest: true,
+      }),
+    ).toMatchObject({
+      kind: 'forbidden',
+      reason: 'designated_mismatch',
+    });
+    expect(events.map(({ event }) => event.type)).toEqual([
+      'permission_forbidden',
+      'permission_forbidden',
+      'permission_forbidden',
+    ]);
+    expect(
+      mediator.vote({
+        ...makeVote(),
+        localDesktopRequest: true,
+      }),
+    ).toMatchObject({
+      kind: 'resolved',
+      resolvedOptionId: 'proceed_once',
+    });
+    await expect(resolution).resolves.toEqual({
+      kind: 'option',
+      optionId: 'proceed_once',
+    });
+  }
+});
+
+it('cancels pending Desktop project approvals when the originating client detaches or session switches to Plan', async () => {
+  const { mediator, events } = makeMediator('first-responder');
+  const desktopPending = mediator.request(
+    {
+      ...makeRecord({
+        requestId: 'req-desktop',
+        originatorClientId: 'client_A',
+      }),
+      desktopProject: true,
+    },
+    0,
+  );
+  const regularPending = mediator.request(
+    makeRecord({ requestId: 'req-regular', originatorClientId: 'client_A' }),
+    0,
+  );
+
+  // Detaching another client does not cancel client_A's Desktop project approval.
+  mediator.cancelDesktopProjectApprovalsForClient('sess-1', 'client_B');
+  expect(events).toHaveLength(0);
+
+  // Detaching client_A cancels its Desktop project approval without disturbing regular approvals.
+  mediator.cancelDesktopProjectApprovalsForClient('sess-1', 'client_A');
+  await expect(desktopPending).resolves.toEqual({
+    kind: 'cancelled',
+    reason: 'agent_cancelled',
+  });
+  expect(events.map(({ event }) => event.type)).toEqual([
+    'permission_resolved',
+  ]);
+
+  // Session-wide cancel (e.g. Plan mode switch) cancels pending Desktop project approvals only.
+  const desktopPending2 = mediator.request(
+    {
+      ...makeRecord({
+        requestId: 'req-desktop-2',
+        originatorClientId: 'client_A',
+      }),
+      desktopProject: true,
+    },
+    0,
+  );
+  mediator.cancelDesktopProjectApprovalsForSession('sess-1');
+  await expect(desktopPending2).resolves.toEqual({
+    kind: 'cancelled',
+    reason: 'agent_cancelled',
+  });
+
+  // Regular pending request is still open and can still resolve normally.
+  expect(
+    mediator.vote(makeVote({ requestId: 'req-regular', clientId: 'client_B' })),
+  ).toMatchObject({ kind: 'resolved', resolvedOptionId: 'proceed_once' });
+  await expect(regularPending).resolves.toEqual({
+    kind: 'option',
+    optionId: 'proceed_once',
+  });
+});
+
 describe('MultiClientPermissionMediator — first-responder', () => {
   beforeEach(() => {
     vi.useFakeTimers();

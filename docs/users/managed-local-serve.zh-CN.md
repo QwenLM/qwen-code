@@ -357,9 +357,9 @@ worker 边界，并自动为连接池应用 `STRICT_TRANS_TABLES`、`READ COMMIT
   目标（`mysql://host:port/database`）。对已用于 H2 的目录切入 MySQL、对已绑定
   MySQL 的目录回退 H2，或在同一 `--managed-data-dir` 下切换不同 MySQL 库都会被
   fail-closed 拒绝，以保证工作区、`state.json` 与持久化 worker 状态一致。
-- **备份与 Schema 升级**：Flyway 会在启动时自动初始化空库并执行增量升级（不支持
-  降级）。MySQL 模式下跳过 H2 升级前文件快照；请配合 `mysqldump` 备份 MySQL 库
-  以及对应的 Managed 数据目录。
+- **备份与 Schema 升级**：Flyway 会在启动时自动初始化空库并执行增量升级（只有当
+  所有更新的迁移都标记为兼容时才能降级启动）。MySQL 模式下跳过 H2 升级前文件快照；
+  请配合 `mysqldump` 备份 MySQL 库以及对应的 Managed 数据目录。
 - **不含 H2 → MySQL 自动迁移**：原有 H2 数据仍保留在各自数据目录中不受影响；
   MySQL 模式从专属空库与独立数据目录起步。
 
