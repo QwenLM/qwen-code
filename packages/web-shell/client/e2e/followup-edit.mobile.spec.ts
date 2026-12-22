@@ -108,6 +108,29 @@ test('touch fills the collapsed composer and sends only after editing @smoke', a
   });
 });
 
+test('dismiss individual suggestions without collapsing the touch list @smoke', async ({
+  page,
+}, info) => {
+  const daemon = await openFollowupList(page, info, 'dismiss-option', [
+    'Run tests',
+    'Read notes',
+    'Review changes',
+  ]);
+  const chips = page.locator('[data-web-shell-followup-chip]');
+  const dismiss = page.locator('[data-web-shell-followup-dismiss-item]');
+  await page.locator('[data-web-shell-followup-expand]').tap();
+  await expect(dismiss).toHaveCount(3);
+  await expect(dismiss.nth(1)).toHaveCSS('opacity', '1');
+  await dismiss.nth(1).tap();
+  await expect(chips).toHaveText(['Run tests', 'Review changes']);
+  await dismiss.first().tap();
+  await expect(chips).toHaveText(['Review changes']);
+  await expect(dismiss).toHaveCount(0);
+  await page.locator('[data-web-shell-followup-dismiss]').tap();
+  await expect(chips).toHaveCount(0);
+  expect(daemon.promptRequests()).toHaveLength(0);
+});
+
 test('dismiss the collapsed group without sending or clearing the draft @smoke', async ({
   page,
 }, info) => {

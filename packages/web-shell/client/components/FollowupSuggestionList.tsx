@@ -26,30 +26,37 @@ import {
 import { FollowupEditor } from './FollowupEditor';
 
 const COARSE_POINTER_QUERY = '(pointer: coarse)';
+const dismissClassName =
+  'rounded-full text-muted-foreground opacity-0 disabled:opacity-0 pointer-coarse:size-[44px] pointer-coarse:opacity-100 pointer-coarse:disabled:opacity-50';
 
 const labels: Record<
   WebShellLanguage,
-  { expand: (count: number) => string; collapse: string }
+  { expand: (count: number) => string; collapse: string; dismissAll: string }
 > = {
   en: {
     expand: (count) => `Show ${count} more suggestion${count === 1 ? '' : 's'}`,
     collapse: 'Show fewer suggestions',
+    dismissAll: 'Dismiss all suggestions',
   },
   'zh-CN': {
     expand: (count) => `展开其余 ${count} 条建议`,
     collapse: '收起建议',
+    dismissAll: '关闭全部建议',
   },
   'zh-TW': {
     expand: (count) => `展開其餘 ${count} 條建議`,
     collapse: '收起建議',
+    dismissAll: '關閉全部建議',
   },
   ru: {
     expand: (count) => `Показать ещё ${count}`,
     collapse: 'Свернуть',
+    dismissAll: 'Скрыть все предложения',
   },
   ar: {
     expand: (count) => `إظهار ${count} إضافية`,
     collapse: 'إظهار أقل',
+    dismissAll: 'إخفاء كل الاقتراحات',
   },
 };
 
@@ -157,6 +164,7 @@ export interface FollowupSuggestionListProps {
   readonly showSendControls?: boolean;
   readonly disabled: boolean;
   readonly onDismiss?: () => void;
+  readonly onDismissItem?: (text: string) => void;
   readonly onSelect: (label: string, edited?: string) => boolean;
 }
 
@@ -169,6 +177,7 @@ export function FollowupSuggestionList({
   disabled,
   onSelect,
   onDismiss,
+  onDismissItem,
 }: FollowupSuggestionListProps) {
   const { language, t } = useI18n();
   const copy = labels[language];
@@ -183,17 +192,55 @@ export function FollowupSuggestionList({
   const visibleItems = canCollapse && !expanded ? items.slice(0, 1) : items;
   const remaining = items.length - 1;
   const toggleLabel = expanded ? copy.collapse : copy.expand(remaining);
+  const dismissItem = !canCollapse || expanded ? onDismissItem : undefined;
+  const dismissLabel = t('composerMobile.dismissFollowup');
+  const groupLabel = onDismissItem ? copy.dismissAll : dismissLabel;
+  const dismissButton = onDismiss && (
+    <Button
+      type="button"
+      variant="ghost"
+      size="icon-sm"
+      disabled={disabled}
+      data-web-shell-followup-dismiss
+      aria-label={groupLabel}
+      title={groupLabel}
+      className={cn(
+        dismissClassName,
+        'group-hover/followups:opacity-100 group-focus-within/followups:opacity-100',
+        dismissItem ? 'border-border bg-muted' : 'ms-auto',
+      )}
+      onMouseDown={(event) => event.preventDefault()}
+      onClick={(event) => {
+        event.stopPropagation();
+        onDismiss();
+      }}
+    >
+      <X aria-hidden="true" />
+    </Button>
+  );
 
   return (
     <ul
       role="list"
       className={cn(
-        'm-0 flex list-none flex-col p-0',
+        'group/followups relative m-0 flex list-none flex-col p-0',
+        dismissItem && onDismiss && '-mt-3 pt-8 pointer-coarse:pt-11',
         showSendControls ? 'gap-0.5' : 'gap-1.5',
       )}
     >
+      {dismissItem && dismissButton && (
+        <li role="none" className="absolute end-0 top-0">
+          {dismissButton}
+        </li>
+      )}
       {visibleItems.map(({ key, text, prompt, editorSource }, index) => (
-        <li key={key} className="flex min-w-0 items-center">
+        <li
+          key={key}
+          className={cn(
+            'group/option flex min-w-0 items-center',
+            onDismiss && 'rounded-lg hover:bg-muted focus-within:bg-muted',
+          )}
+        >
           <FollowupButton
             icon={icon}
             label={text}
@@ -246,25 +293,29 @@ export function FollowupSuggestionList({
               )}
             </Button>
           )}
-          {index === 0 && onDismiss && (
+          {dismissItem && (
             <Button
               type="button"
               variant="ghost"
               size="icon-sm"
               disabled={disabled}
-              data-web-shell-followup-dismiss
-              aria-label={t('composerMobile.dismissFollowup')}
-              title={t('composerMobile.dismissFollowup')}
-              className="rounded-full text-muted-foreground pointer-coarse:size-[44px]"
+              data-web-shell-followup-dismiss-item
+              aria-label={`${dismissLabel} ${text}`}
+              title={dismissLabel}
+              className={cn(
+                dismissClassName,
+                'ms-auto group-hover/option:opacity-100 group-focus-within/option:opacity-100',
+              )}
               onMouseDown={(event) => event.preventDefault()}
               onClick={(event) => {
                 event.stopPropagation();
-                onDismiss();
+                dismissItem(text);
               }}
             >
               <X aria-hidden="true" />
             </Button>
           )}
+          {index === 0 && !dismissItem && dismissButton}
         </li>
       ))}
     </ul>
