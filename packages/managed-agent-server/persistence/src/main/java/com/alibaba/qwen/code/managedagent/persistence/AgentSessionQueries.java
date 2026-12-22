@@ -422,22 +422,24 @@ final class AgentSessionQueries {
         args.add(tenantId);
         args.addAll(sessionIds);
         Map<String, WebShellModelSelection> result = new HashMap<>();
-        jdbc.query("SELECT session_id, model_id, model_revision FROM ma_session WHERE tenant_id = ?"
+        jdbc.query("SELECT session_id, model_id, model_revision, reasoning_effort FROM ma_session WHERE tenant_id = ?"
                 + " AND session_id IN (" + AgentStoreRows.placeholders(sessionIds.size())
                 + ") AND session_kind = 'PUBLIC' AND workspace_id IS NOT NULL AND model_id IS NOT NULL",
                 row -> {
                     result.put(row.getString("session_id"), new WebShellModelSelection(
-                            row.getString("model_id"), row.getLong("model_revision")));
+                            row.getString("model_id"), row.getLong("model_revision"),
+                            row.getString("reasoning_effort")));
                 }, args.toArray());
         return result;
     }
 
     WebShellModelSelection findTurnModelSelection(String tenantId, String sessionId,
             String promptId) {
-        var rows = jdbc.query("SELECT model_id, model_revision FROM ma_turn WHERE tenant_id = ?"
+        var rows = jdbc.query("SELECT model_id, model_revision, reasoning_effort FROM ma_turn WHERE tenant_id = ?"
                 + " AND session_id = ? AND prompt_id = ?", (row, index) -> row.getString("model_id") == null
                         ? null : new WebShellModelSelection(row.getString("model_id"),
-                                row.getLong("model_revision")), tenantId, sessionId, promptId);
+                                row.getLong("model_revision"), row.getString("reasoning_effort")),
+                tenantId, sessionId, promptId);
         if (rows.size() != 1) {
             throw new ManagedAgentException(409, "turn_not_found", "The model snapshot Turn was not found");
         }
