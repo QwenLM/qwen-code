@@ -86,6 +86,7 @@ export function projectTrajectoryWindow(
   // event: it copies the block list on every call, and a window is thousands
   // of events but only a handful of frames.
   let pending: DaemonUiEvent[] = [];
+  const ambiguousCalls = new Set<string>();
   const meters: Array<{
     entry: Extract<
       TrajectoryEntry,
@@ -105,6 +106,25 @@ export function projectTrajectoryWindow(
       event.type === 'session_update' && isRecord(event.data)
         ? getSessionUpdatePayload(event.data)
         : undefined;
+    // The reducer sees only display IDs. Keep collision evidence even when
+    // a later tool result updates the block without the start frame's metadata.
+    if (
+      update?.['sessionUpdate'] === 'tool_call' &&
+      isRecord(update['_meta'])
+    ) {
+      const transcript = update['_meta']['qwenTranscript'];
+      const raw = isRecord(transcript) ? transcript['rawCallId'] : undefined;
+      const display = update['toolCallId'];
+      if (
+        typeof raw === 'string' &&
+        raw &&
+        typeof display === 'string' &&
+        raw !== display
+      ) {
+        ambiguousCalls.add(raw);
+        ambiguousCalls.add(display);
+      }
+    }
     const timing = update ? extractTranscriptTiming(update) : undefined;
     if (timing && update) {
       flush();
@@ -208,7 +228,13 @@ export function projectTrajectoryWindow(
       entries.push(meters[next]!.entry);
       next += 1;
     }
-    entries.push({ kind: 'block', block });
+    entries.push({
+      kind: 'block',
+      block,
+      ...(block.kind === 'tool' && ambiguousCalls.has(block.toolCallId)
+        ? { ambiguousCallId: true as const }
+        : {}),
+    });
   }
   for (; next < meters.length; next += 1) {
     entries.push(meters[next]!.entry);

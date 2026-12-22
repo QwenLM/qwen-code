@@ -6,6 +6,7 @@
 
 import { describe, expect, it } from 'vitest';
 import type { DaemonEvent } from '@qwen-code/sdk/daemon';
+import { createTranscriptReplayMachine } from '@qwen-code/acp-bridge/transcriptReplay';
 import { buildTrajectory } from './buildTrajectory';
 import {
   buildTrajectoryLayout,
@@ -157,6 +158,82 @@ describe('Workflow origins', () => {
   ];
   const replay = (events: DaemonEvent[]) =>
     buildTrajectory(projectTrajectoryWindow(events));
+
+  it.each(['call_0', 'call_1', 'call_0:2'])(
+    'keeps recorded Workflow identity when replay allocates the second ID for %s',
+    (secondId) => {
+      let machine = createTranscriptReplayMachine({ includeTiming: true });
+      type RecordInput = Parameters<typeof machine.project>[0];
+      const base = { parentUuid: null, sessionId: 's' };
+      const round = (uuid: string, promptId: string): RecordInput => ({
+        ...base,
+        uuid,
+        type: 'system',
+        subtype: 'ui_telemetry',
+        systemPayload: {
+          uiEvent: {
+            'event.name': 'qwen-code.api_response',
+            duration_ms: 17,
+            prompt_id: promptId,
+          },
+        },
+      });
+      const launch = (turn: string, id: string): RecordInput[] => [
+        {
+          ...base,
+          uuid: turn,
+          type: 'user',
+          message: { role: 'user', parts: [{ text: turn }] },
+        },
+        round(turn + '-request', 's########0'),
+        {
+          ...base,
+          uuid: turn + '-launch',
+          type: 'assistant',
+          message: {
+            role: 'model',
+            parts: [{ functionCall: { name: 'workflow', id, args: {} } }],
+          },
+        },
+      ];
+      const project = (record: RecordInput) =>
+        Array.from(machine.project(record), ({ update, sourceRecordId }) =>
+          sessionUpdate({
+            ...update,
+            _meta: { ...update._meta, 'qwen.session.recordId': sourceRecordId },
+          }),
+        );
+      const firstPage = launch('one', 'call_0').flatMap(project);
+      machine = createTranscriptReplayMachine({
+        includeTiming: true,
+        initialState: machine.snapshot(),
+      });
+      const agentId = 'workflow-agent-0123456789abcdef-';
+      const events = [
+        ...firstPage,
+        ...launch('two', secondId).flatMap(project),
+        ...project(round('worker', 's#' + agentId + secondId + '#1')),
+        ...project(round('earlier', 's#' + agentId + 'call_0#2')),
+      ];
+      const trajectory = replay(events);
+      const layout = buildTrajectoryLayout(trajectory);
+      const duplicate = secondId === 'call_0';
+      expect(
+        trajectory.rows
+          .filter((r) => r.kind === 'tool')
+          .map((r) => r.block.toolCallId),
+      ).toEqual(['call_0', duplicate ? 'call_0:2' : secondId]);
+      expect(layout.workflowOrigins.has('req:worker')).toBe(false);
+      expect(layout.unresolvedParents.has('req:worker')).toBe(duplicate);
+      expect(
+        layout.ancestors.get('req:worker')?.includes('req:two-request'),
+      ).toBe(!duplicate);
+      expect(layout.unresolvedParents.has('req:earlier')).toBe(duplicate);
+      expect(layout.workflowOrigins.get('req:earlier')?.turnIndex).toBe(
+        duplicate ? undefined : 1,
+      );
+    },
+  );
 
   it('recognizes an earlier call without changing counts, row order or folds', () => {
     const trajectory = replay([...first, ...second]);

@@ -3693,6 +3693,9 @@ describe('ui_telemetry timing frames', () => {
     const rewrittenCallId = (second[0] as unknown as { toolCallId: string })
       .toolCallId;
     expect(rewrittenCallId).not.toBe('call_dup');
+    expect(second[0]?._meta).toMatchObject({
+      qwenTranscript: { rawCallId: 'call_dup' },
+    });
 
     const first = timings(
       machine,

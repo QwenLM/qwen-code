@@ -121,7 +121,10 @@ export function buildTrajectoryLayout(
   for (const row of trajectory.rows) {
     if (row.kind === 'tool') {
       const callId = row.block.toolCallId;
-      uniqueCalls.set(callId, uniqueCalls.has(callId) ? undefined : row);
+      uniqueCalls.set(
+        callId,
+        row.ambiguousCallId || uniqueCalls.has(callId) ? undefined : row,
+      );
     }
     const identity = persistentIdentity(row);
     if (identity !== undefined)

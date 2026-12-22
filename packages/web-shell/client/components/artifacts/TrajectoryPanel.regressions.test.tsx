@@ -196,7 +196,9 @@ describe('Workflow origins', () => {
     expect(text(child)).not.toContain('Parent call not located');
     expect(text(child)).toContain('Workflow · Turn 1');
     expect(
-      child?.querySelector('[title="Parent call ID: batch-east"]'),
+      child?.querySelector(
+        '[title="Workflow · Turn 1 — Parent call ID: batch-east"]',
+      ),
     ).toBeTruthy();
     expect(loadPage).toHaveBeenCalledTimes(1);
   });

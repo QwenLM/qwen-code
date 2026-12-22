@@ -2332,6 +2332,9 @@ function RecordRow({
       : metrics.length;
   const Icon = row.kind === 'tool' ? toolIcon(row) : undefined;
   const toolTitle = row.kind === 'tool' ? row.block.title : undefined;
+  const originTurn = workflowOrigin
+    ? t('trajectory.turn', { index: workflowOrigin.turnIndex })
+    : undefined;
   const repeatsTool =
     row.kind === 'tool' &&
     !!row.block.toolName &&
@@ -2384,11 +2387,13 @@ function RecordRow({
       </span>
       {workflowOrigin && (
         <span
-          className={styles.parentNotice}
-          title={`${t('trajectory.inspector.parentCall')}: ${workflowOrigin.block.toolCallId}`}
+          className={`${styles.parentNotice} ${styles.workflowOrigin}`}
+          title={`${t('workflow.title')} · ${originTurn} — ${t('trajectory.inspector.parentCall')}: ${workflowOrigin.block.toolCallId}`}
         >
-          {t('workflow.title')} ·{' '}
-          {t('trajectory.turn', { index: workflowOrigin.turnIndex })}
+          <span className={styles.workflowPrefix}>
+            {t('workflow.title')} ·{' '}
+          </span>
+          {originTurn}
         </span>
       )}
       {unresolvedParent && (

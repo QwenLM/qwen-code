@@ -12,6 +12,8 @@ Require one tool row with that call ID in the loaded window, identified as a top
 
 The existing rollup can match a shorter suffix when the actual call has left the window. For example, it may count a request for `batch-east` against `east`. That match alone cannot establish a display origin.
 
+When replay rewrites a duplicate tool ID, it preserves the recorded ID in optional `qwenTranscript.rawCallId` metadata. Neither side of that collision can identify a cross-turn origin. A literal suffix such as `:2` is valid on its own. At list widths below 480 px, the badge shows just the turn. Its tooltip retains the Workflow label, turn and call ID.
+
 ## Acceptance
 
 Replay two same-title Workflows. Verify the earlier call's request and tool get a reference, the local child still groups normally, and order, totals, folds and range context stay unchanged. Evict and restore the first turn. Missing, ambiguous, incompatible and future calls must not gain a reference.

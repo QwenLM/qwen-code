@@ -153,6 +153,8 @@ export interface TranscriptReplayMachine {
 }
 
 interface UpdateMetaOptions {
+  /** Recorded ID when replay had to allocate a different display ID. */
+  readonly rawCallId?: string;
   readonly timestamp?: string | number;
   readonly sourceRecordIds?: readonly string[];
   readonly planToolCallId?: string;
@@ -295,6 +297,7 @@ function buildUpdateMeta(
   const timestamp = toTranscriptEpochMs(options.timestamp);
   const sourceRecordIds = dedupeStrings(options.sourceRecordIds ?? []);
   const qwenTranscript = {
+    ...(options.rawCallId ? { rawCallId: options.rawCallId } : {}),
     ...(sourceRecordIds.length > 0 ? { sourceRecordIds } : {}),
     ...(options.planToolCallId
       ? { planToolCallId: options.planToolCallId }
@@ -1775,7 +1778,12 @@ class DefaultTranscriptReplayMachine implements TranscriptReplayMachine {
         const callId = this.allocateToolCallId(
           explicitId ?? `qwen-replay-tool:${record.uuid}:${partIndex}`,
         );
+        const recorded =
+          explicitId !== undefined && explicitId !== callId
+            ? { rawCallId: explicitId }
+            : {};
         const update = createTranscriptToolCallStartUpdate({
+          ...recorded,
           toolName,
           callId,
           args,
@@ -1795,9 +1803,7 @@ class DefaultTranscriptReplayMachine implements TranscriptReplayMachine {
               : {}),
             sourceRecordId: record.uuid,
             ...(record.timestamp ? { sourceTimestamp: record.timestamp } : {}),
-            ...(explicitId !== undefined && explicitId !== callId
-              ? { rawCallId: explicitId }
-              : {}),
+            ...recorded,
           });
         }
       }
