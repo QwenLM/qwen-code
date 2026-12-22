@@ -61,6 +61,7 @@ import {
   resolvePromptChunkDigestFromIndexState,
   setPromptTimeChunkDigestMinBytesForTesting,
   shouldEmitPromptChunkDigest,
+  startPromptTimeScanBatch,
   tryScanPromptTimeWithRust,
   verifyAndExtendPromptPrefix,
   type PrefetchedPromptTimeIdentity,
@@ -978,6 +979,25 @@ class TranscriptBuildSemaphore {
 }
 
 const transcriptBuildSemaphore = new TranscriptBuildSemaphore();
+
+// A speculative scan must neither queue ahead of a foreground request nor
+// consume the last permit. Release its slot when scanning ends, not on attach.
+export async function prefetchTranscriptPromptTime(
+  candidate: PrefetchedPromptTimeIdentity,
+  limits: PromptTimeScanLimits,
+  signal: AbortSignal,
+) {
+  if (transcriptBuildSemaphore.stats().active > 0) return undefined;
+  const release = await transcriptBuildSemaphore.acquire(signal);
+  try {
+    const batch = startPromptTimeScanBatch([candidate], { ...limits, signal });
+    if (!batch) return undefined;
+    await batch.settled;
+    return batch;
+  } finally {
+    release();
+  }
+}
 
 interface LastUserPromptCacheEntry {
   fileIdentity: SessionTranscriptFileIdentity;
@@ -5939,6 +5959,11 @@ export class SessionTranscriptReader {
       )
     ) {
       const nativeResult = await tryReadRestoreProjectionWithRustSelect({
+        runtimeBaseDir:
+          this.allowPersistedIndexCache &&
+          process.env['QWEN_CODE_SERVE'] === '1'
+            ? indexBase.runtimeBaseDir
+            : undefined,
         sessionId,
         filePath,
         fileIdentity,
@@ -7133,6 +7158,9 @@ export class SessionTranscriptReader {
         options.direction ??
         (options.beforeRecordId !== undefined ? 'backward' : 'forward');
       const nativePage = await tryReadPageWithRustSelect({
+        runtimeBaseDir: this.allowPersistedIndexCache
+          ? this.storage.getRuntimeBaseDir()
+          : undefined,
         sessionId,
         filePath,
         fileIdentity,

@@ -14,6 +14,7 @@ import {
 import { getHeadCommit } from '@qwen-code/qwen-code-core/utils/gitUtils.js';
 import {
   clearLiveSessionPromptTime,
+  prefetchRestorePromptTime,
   preloadRestoredSessionTimeline,
 } from './live-session-timeline.js';
 import {
@@ -9357,6 +9358,20 @@ export function createSessionControlPlane(
             },
           }
         : undefined;
+      const prefetchController =
+        action === 'load' &&
+        opts.readLocalTranscriptPage &&
+        restoreChannel.harness.executionEngine !== 'managed'
+          ? new AbortController()
+          : undefined;
+      const promptTimePrefetch = prefetchController
+        ? prefetchRestorePromptTime(
+            workspaceKey,
+            req.sessionId,
+            opts.artifactSnapshotRuntimeBaseDir,
+            prefetchController.signal,
+          ).catch(() => undefined)
+        : undefined;
       try {
         const rawRestore = telemetry.withSpan(
           'session.restore',
@@ -9571,6 +9586,7 @@ export function createSessionControlPlane(
         restoreAskUserQuestionHint = restoreHint.hint;
         state = restoreHint.state;
       } catch (err) {
+        prefetchController?.abort();
         if (restoreLifecycle.phase === 'abandoned') throw err;
         if (err instanceof SessionRestoreTimeoutError) throw err;
         restoreEvents.close();
@@ -9612,6 +9628,7 @@ export function createSessionControlPlane(
               workspaceKey,
               req.sessionId,
               opts.artifactSnapshotRuntimeBaseDir,
+              promptTimePrefetch,
             );
       if (shuttingDown) {
         restoreEvents.close();
