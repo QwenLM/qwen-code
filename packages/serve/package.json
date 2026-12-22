@@ -42,6 +42,7 @@
     "@qwen-code/settings": "file:../settings",
     "@qwen-code/web-templates": "file:../web-templates",
     "ansi-regex": "^6.2.2",
+    "busboy": "^1.6.0",
     "chokidar": "4.0.3",
     "command-exists": "^1.2.9",
     "dotenv": "^17.1.0",
