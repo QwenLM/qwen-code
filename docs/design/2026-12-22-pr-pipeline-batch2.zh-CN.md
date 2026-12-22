@@ -45,7 +45,7 @@
   - 将 `pr_ready_to_merge` 提升至 `p1` 并排在 `pr_merged_cleanup`（`p2`）之前。
   - 将当前过滤后的活动列表拆为 `primaryItems` 与 `mergedCleanupItems`：两者均非空时底部默认折叠展示数量、展开/收起、一键全部已读及批量归档（复用 `InboxBatchDialog`）；仅剩清理项时自动展开避免空白；已处理标签页保持平铺。已合入清理的批量归档 hook 由 `EventInboxPanel` 持有而非列表持有，因此归档过程中列表被清空时，当前会话替换、失败重试计划与作用域刷新仍会照常完成。
 - **行内剧本与瞬态切模（`event-inbox-pr-playbooks.ts`、`EventInboxPrActions.tsx`）**：
-  - 保留原有单步修复按钮，新增剧本弹窗（`triple_fix` / `fix_conflicts` / `fix_ci_and_verify` / `address_review`）并按 PR 信号自动预选推荐剧本（含 `failingVerification -> fix_ci_and_verify`）。
+  - 保留原有单步修复按钮，新增剧本弹窗（`triple_fix` / `fix_conflicts` / `fix_ci_and_verify` / `address_review`）并按 PR 信号自动预选推荐剧本（`conflict -> fix_conflicts`、`failingCi -> fix_ci_and_verify`、`changesRequested`/`unresolvedThreads -> address_review`，其余回落 `triple_fix`）。S5 只针对其自身基线上已存在的信号种类实现；把 S4 新增的 `failingVerification` 映射到 `fix_ci_and_verify` 属于两片都合入 `main` 之后的跟进项。
   - 可选执行模型经工作区信任与会话归属校验后调用 `DaemonClient.setSessionModel(target, { persistDefault: false })`；切模失败或旧 Daemon 不支持时 fail-closed 不发 prompt。
 
 ### 3. Watch Fleet 碰撞组智能合并排序与合后提示（S6）
