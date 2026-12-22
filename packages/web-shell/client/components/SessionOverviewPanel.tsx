@@ -131,7 +131,7 @@ import {
   isCurrentSession,
   isLiveVoiceCard,
   isStackBlockingCard,
-  matchesOverviewFilter,
+  matchesOverviewFilters,
   openSessionContext,
   readOverviewGroupingPreference,
   writeOverviewGroupingPreference,
@@ -184,6 +184,10 @@ import {
 } from './managed/ManagedFleetSection';
 import { OverviewModelControls } from './overview/OverviewModelControls';
 import { OverviewDesktopFilterBar } from './overview/OverviewDesktopFilterBar';
+import {
+  OverviewPrSubFilterBar,
+  useOverviewPrSubFilter,
+} from './overview/OverviewPrSubFilterBar';
 import { OverviewDesktopToolbar } from './overview/OverviewDesktopToolbar';
 import { OverviewEmptyMessage } from './overview/OverviewEmptyMessage';
 import { OverviewStaleNotice } from './overview/OverviewStaleNotice';
@@ -849,15 +853,16 @@ function SessionOverviewPanelInner({
     () => deriveOverviewTriage(stackScopedCards),
     [stackScopedCards],
   );
+  const prSub = useOverviewPrSubFilter(stackScopedCards, statusFilter);
   const filteredCards = useMemo(() => {
     let list = stackScopedCards.filter((card) =>
-      matchesOverviewFilter(card, statusFilter),
+      matchesOverviewFilters(card, statusFilter, prSub.value),
     );
     if (triageFilter === null) return list;
     list = list.filter((card) => matchesOverviewTriage(card, triageFilter));
     if (sorting.length === 0) list = sortCardsForTriage(list, triageFilter);
     return list;
-  }, [stackScopedCards, statusFilter, triageFilter, sorting]);
+  }, [stackScopedCards, statusFilter, prSub.value, triageFilter, sorting]);
   const handleGroupByParentChange = useCallback((enabled: boolean) => {
     setGrouping((prev) => {
       const next: OverviewGrouping = enabled
@@ -887,11 +892,15 @@ function SessionOverviewPanelInner({
   }, []);
   const handleStatusFilterChange = (next: SessionOverviewFilter) => {
     setStatusFilter(next);
+    prSub.reset();
     setTriageFilter(null);
   };
   const handleTriageFilterChange = (next: TriageFilter | null) => {
     setTriageFilter(next);
-    if (next !== null) setStatusFilter('all');
+    if (next !== null) {
+      setStatusFilter('all');
+      prSub.reset();
+    }
   };
   useLayoutEffect(() => {
     if (!isNarrowOverview || !localSessionsView) {
@@ -2969,6 +2978,10 @@ function SessionOverviewPanelInner({
       })}
       disabled={modelControlsDisabled}
       switchOnly={isNarrowOverview}
+      isManagedOnly={managedOnly}
+      isRestrictedCard={(c) =>
+        isAmbiguousLiveCard(c) || !canControlOwnerWorkspace(c)
+      }
     />
   ) : null;
 
@@ -3174,6 +3187,7 @@ function SessionOverviewPanelInner({
             statusFilter={statusFilter}
             onStatusFilterChange={handleStatusFilterChange}
             filterCounts={filterCounts}
+            prSub={prSub}
             groupByParent={groupByParent}
             onGroupByParentChange={toggleGroupByParent}
             groupByStack={groupByStack}
@@ -3188,6 +3202,15 @@ function SessionOverviewPanelInner({
             }
           />
         )}
+      <OverviewPrSubFilterBar
+        visible={
+          isNarrowOverview &&
+          localSessionsView &&
+          effectiveViewMode === 'list' &&
+          (statusFilter === 'prAttention' || prSub.value !== 'all')
+        }
+        state={prSub}
+      />
 
       {popupBlocked && (
         <div className={styles.notice} role="alert">

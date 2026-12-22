@@ -17,13 +17,14 @@ import {
   DialogTitle,
   DialogTrigger,
 } from '../ui/dialog';
-import { getSessionIdentity } from './overview-model';
+import { getSessionIdentity, type SessionCard } from './overview-model';
 import {
   previewStatus,
   runSwitch,
   type ModelRoute,
   type ModelRow,
 } from './overview-model-switch';
+import { OverviewPrBatchDispatchDialog } from './OverviewPrBatchDispatchDialog';
 
 interface Props {
   rows: ModelRow[];
@@ -38,6 +39,8 @@ interface Props {
   onResult: (row: ModelRow) => void;
   onRefresh: () => void;
   switchOnly?: boolean;
+  isManagedOnly?: boolean;
+  isRestrictedCard?: (card: SessionCard) => boolean;
 }
 
 function label(route: ModelRoute) {
@@ -60,6 +63,8 @@ export function OverviewModelControls({
   onResult,
   onRefresh,
   switchOnly = false,
+  isManagedOnly = false,
+  isRestrictedCard,
 }: Props) {
   const { t } = useI18n();
   const [snapshot, setSnapshot] = useState<ModelRow[]>([]);
@@ -250,6 +255,16 @@ export function OverviewModelControls({
           )}
         </DialogContent>
       </Dialog>
+      {!switchOnly && (
+        <OverviewPrBatchDispatchDialog
+          selectedRows={selected}
+          client={client}
+          disabled={blocked}
+          isManagedOnly={isManagedOnly}
+          isRestrictedCard={isRestrictedCard}
+          onModelRowResult={onResult}
+        />
+      )}
     </div>
   );
 }
