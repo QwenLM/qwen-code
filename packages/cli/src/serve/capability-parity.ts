@@ -676,6 +676,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   workspace_session_bundle_export_v1: NO_MANAGED_EQUIVALENT(
     'Managed sessions have no local transcript bundle transport',
   ),
+  workspace_session_import_v1: NO_MANAGED_EQUIVALENT(
+    'Managed sessions have no local transcript bundle transport',
+  ),
   workspace_archived_session_export: {
     standing: 'managed',
     evidence: 'surface:ITEM_LIST',
@@ -937,6 +940,7 @@ export const MANAGED_ONLY_REPORTED: readonly string[] = [
   'SIDE_QUERY_LIST',
   'USER_INSTRUCTIONS_GET',
   'USER_INSTRUCTIONS_SET',
+  'USER_MESSAGE_GET',
   'WORKSPACE_INSTRUCTIONS_GET',
   'WORKSPACE_INSTRUCTIONS_SET',
 ];

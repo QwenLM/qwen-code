@@ -437,7 +437,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'managed.permissionRules.description':
     '規則僅屬於當前會話，空閒時可編輯。拒絕優先，顯式詢問始終需要人工確認，包括 YOLO 模式。',
   'managed.permissionRules.syntax':
-    '每行一條：Read、Bash(git status*)、WebFetch(domain:example.com) 或 mcp__server__tool。暫不支援路徑規則；每類最多 32 條，合計 64 條。',
+    '每行一條：Read、Bash(git status*)、WebFetch(domain:example.com) 或 mcp__server__tool。暫不支援路徑規則；允許最多 64 條，詢問與拒絕各最多 32 條，合計 64 條。',
   'managed.permissionRules.allow': '允許',
   'managed.permissionRules.ask': '每次詢問',
   'managed.permissionRules.deny': '拒絕',
@@ -3095,8 +3095,6 @@ export const ZH_TW: Record<string, MessageValue> = {
   'sidebar.sessionPrRefreshingFor': (v) =>
     `正在重新整理 PR #${v?.['number'] ?? ''}`,
   'sidebar.sessionPrRefreshFailed': '重新整理失敗，仍顯示上一份快照。',
-  'sidebar.sessionPrActionsMenu': 'PR 操作',
-  'sidebar.sessionPrActionsMenuFor': (v) => `PR #${v?.['number'] ?? ''} 操作`,
   'sidebar.sessionPrUpdateBranch': '更新分支',
   'sidebar.sessionPrUpdatingBranch': '正在更新…',
   'sidebar.sessionPrUpdateBranchFor': (v) =>
@@ -3110,7 +3108,6 @@ export const ZH_TW: Record<string, MessageValue> = {
     '在 GitHub 上合併目標分支會觸發新一輪 CI，並可能依儲存庫規則使現有核准失效。',
   'sidebar.sessionPrUpdateBranchConfirmAction': '確認更新',
   'sidebar.sessionPrDismissReview': '解除修改要求…',
-  'sidebar.sessionPrDismissReviewMenu': '解除修改要求…',
   'sidebar.sessionPrDismissReviewTitle': (v) =>
     `解除 PR #${v?.['number'] ?? ''} 的修改要求`,
   'sidebar.sessionPrDismissReviewDesc':
@@ -4020,6 +4017,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'mcp.restartEntries': (v) =>
     `已重啟 ${v?.name ?? ''} 的 ${v?.restarted ?? 0}/${v?.total ?? 0} 個條目${v?.failedReasons ? `（失敗：${v.failedReasons}）` : ''}`,
   'mcp.source': '來源',
+  'mcp.source.bundled': '內建',
   'mcp.source.extension': '擴充',
   'mcp.source.project': '專案 MCP（.mcp.json）',
   'mcp.source.workspace': '工作區設定',
@@ -4032,6 +4030,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'mcp.status.needsApproval': '待審批',
   'mcp.status.rejected': '已拒絕',
   'mcp.status.connected': '已連線',
+  'mcp.status.standby': '待命',
   'mcp.status.connecting': '連線中',
   'mcp.status.disconnected': '未連線',
   'mcp.status.disconnectedTitle': '已斷開',
@@ -4888,37 +4887,6 @@ export const ZH_TW: Record<string, MessageValue> = {
   },
   'stream.tokensEstimate':
     '估算的輸出 token，按流式字元折算，含工具參數與子代理用量。',
-  'waitingGame.title': 'Juust Relax',
-  'waitingGame.activityTitle': '問答熱度',
-  'waitingGame.usageTitle': 'Token 消耗',
-  'waitingGame.openActivity': '開啟任務熱度',
-  'waitingGame.startGame': '隨機開始遊戲',
-  'waitingGame.backToHeatmap': '返回熱力圖',
-  'waitingGame.heatmap': '熱力圖',
-  'waitingGame.tokens': '消耗',
-  'waitingGame.heatmapTooltip': (v) =>
-    `${v?.time ?? ''} · ${v?.count ?? 0} 條問答`,
-  'waitingGame.jumpToMessage': '點選定位',
-  'waitingGame.tokenTotal': '總 Token',
-  'waitingGame.tokenInput': '輸入',
-  'waitingGame.tokenOutput': '輸出',
-  'waitingGame.tokenCached': '快取',
-  'waitingGame.tokenContext': '上下文',
-  'waitingGame.tokenEmpty': '暫無 Token 資料',
-  'waitingGame.snakeControls': '方向鍵 / WASD 轉向 · 空格暫停 · Esc 收起',
-  'waitingGame.collapse': '收起',
-  'waitingGame.region': '等待小遊戲',
-  'waitingGame.score': (v) => `得分 ${v?.score ?? 0}`,
-  'waitingGame.best': (v) => `最高 ${v?.score ?? 0}`,
-  'waitingGame.controls':
-    '↑↓ 移動 · → 加速 · ← 旋轉 · 空格 暫停/繼續 · 滿列消除 +50',
-  'waitingGame.paused': '已暫停',
-  'waitingGame.pausedHint': '按空格繼續',
-  'waitingGame.gameOver': '遊戲結束',
-  'waitingGame.restart': '再來一局',
-  'waitingGame.cleared': (v) => `消除 ${v?.count ?? 0} 列 · +${v?.score ?? 0}`,
-  'waitingGame.mute': '關閉遊戲音效',
-  'waitingGame.unmute': '開啟遊戲音效',
   'stream.tokens': (v) => `${v?.count ?? 0} tok`,
   'theme.current': (v) => `當前：${v?.theme ?? ''}`,
   'theme.auto': '自動',
@@ -5162,6 +5130,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'tasks.paused': '已暫停',
   'tasks.kind.shell': 'Shell',
   'tasks.kind.monitor': '監控',
+  'tasks.kind.mcpEvents': 'MCP 事件',
   'tasks.kind.workflow': '工作流',
   'workflow.graph.waiting': '等待第一個 Agent 排程…',
   'workflow.graph.notRecorded': '這次執行沒有儲存執行圖。',
@@ -6750,6 +6719,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'settings.models.windowHint':
     '留空根據模型 ID 自動推斷。已有會話需重啟後使用新視窗大小。',
   'settings.models.windowSaved': '已儲存，重啟已有會話後生效。',
+  'settings.models.externalChangeNotice':
+    '此設定已在其他位置更新。你的修改已保留，儲存前請核對。',
   'settings.models.saved': '已儲存',
   'settings.label.advisorModel': '顧問模型',
   'settings.label.serve.newSessionModel': '新主工作階段模型',
@@ -7009,6 +6980,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'settings.option.general.displayLanguage.en': 'English',
   'settings.option.general.displayLanguage.ru': '俄語',
   'settings.option.general.displayLanguage.ja': '日語',
+  'settings.option.general.displayLanguage.ko': '韓語',
   'settings.label.general.preventSystemSleep': '執行時防止系統睡眠',
   'settings.description.general.preventSystemSleep':
     '當 Qwen Code 正在流式生成模型回覆或執行工具時防止系統睡眠。空閒輸入狀態和權限確認狀態不會阻止睡眠。',

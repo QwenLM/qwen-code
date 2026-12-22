@@ -230,6 +230,7 @@ export {
   type DaemonMcpDiscoveryState,
   type DaemonMcpServerRuntimeStatus,
   type DaemonMcpTransport,
+  type DaemonMcpTransportState,
   type DaemonMode,
   type DaemonModelSwitchedData,
   type DaemonModelSwitchedEvent,
