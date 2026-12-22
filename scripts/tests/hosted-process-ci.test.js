@@ -1767,13 +1767,15 @@ describe('Hosted real-process gates', () => {
   // 146.5s on Linux CI (run 47820205631, runtime-relay shard); moving its
   // booking from 60s to 300s (~2x measured) adds 240s, bringing the healthy
   // sum to 11168s. HostedBootLeaseFaultGatesIT adds 592s (2x its measured
-  // 295.6s on one macOS host), bringing it to 11760s. The largest ceiling
+  // 295.6s on one macOS host), bringing it to 11760s.
+  // HostedReasoningEffortProcessIT adds 60s (~2x its measured ~25s runtime on
+  // one macOS host), bringing it to 11820s. The largest ceiling
   // (900s) plus that healthy sum still fits the fork. A larger ceiling lets
   // failsafe kill the fork mid-run, and the classes left unrun never report,
   // failing the gate undiagnosably (#13780).
   // Keep the existing margin until CI measures the two remaining Hosted
   // cleanup cases and the move of the burst test to the ordinary MySQL job.
-  const hostedForkHealthySeconds = 11760;
+  const hostedForkHealthySeconds = 11820;
   const hostedForkSeconds = () =>
     Number(
       read('packages/managed-agent-server/verification/pom.xml')
@@ -1857,6 +1859,7 @@ describe('Hosted real-process gates', () => {
       'HostedMySqlIsolationIT',
       'HostedProcessCrashIT',
       'HostedPublicWorkspaceIT',
+      'HostedReasoningEffortProcessIT',
       'HostedSessionRelayFaultGatesIT',
       'HostedShellLifecycleRecoveryIT',
       'HostedSideQueryProcessIT',

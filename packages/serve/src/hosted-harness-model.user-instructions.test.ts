@@ -79,6 +79,7 @@ function config(events: Array<{ type: LlmEventType; value?: unknown }>) {
       refreshSystemInstruction,
       getChat: () => ({ setHistory, setTools: vi.fn() }),
       getHistory,
+      getHistoryTail: (count: number) => getHistory().slice(-count),
       sendMessageStream,
     }),
     getModel: () => 'test-model',

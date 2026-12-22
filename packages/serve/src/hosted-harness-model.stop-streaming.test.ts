@@ -76,6 +76,7 @@ function setupConfig(events: Array<{ type: LlmEventType; value?: unknown }>) {
       refreshSystemInstruction: vi.fn(async () => undefined),
       getChat: () => ({ setHistory: vi.fn(), setTools: vi.fn() }),
       getHistory,
+      getHistoryTail: (count: number) => getHistory().slice(-count),
       sendMessageStream,
       sendRound: (
         round: { parts: unknown; promptId: string; options: unknown },

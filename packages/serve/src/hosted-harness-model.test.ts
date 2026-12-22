@@ -143,6 +143,7 @@ function config(
       refreshSystemInstruction,
       getChat: () => ({ setHistory, setTools: vi.fn() }),
       getHistory,
+      getHistoryTail: (count: number) => getHistory().slice(-count),
       sendMessageStream,
     }),
     getModel: () => 'test-model',
@@ -1355,6 +1356,7 @@ describe('Hosted Harness model boundary', () => {
       state.config.getLlmClient = () => ({
         ...client,
         getHistory: () => [output],
+        getHistoryTail: () => [output],
         async *sendMessageStream() {
           round++;
           if (round <= 17) {
@@ -1472,6 +1474,7 @@ describe('Hosted Harness model boundary', () => {
       state.config.getLlmClient = () => ({
         ...client,
         getHistory: () => [output],
+        getHistoryTail: () => [output],
         async *sendMessageStream() {
           callsMade++;
           output = {
@@ -1541,6 +1544,7 @@ describe('Hosted Harness model boundary', () => {
     state.config.getLlmClient = () => ({
       ...client,
       getHistory: () => [output],
+      getHistoryTail: () => [output],
       async *sendMessageStream() {
         round++;
         if (round === 1) {
@@ -2138,21 +2142,23 @@ describe('Hosted Harness model boundary', () => {
       order.push('inject');
     });
     let requests = 0;
+    const history = (): Content[] => [
+      {
+        role: 'model',
+        parts:
+          requests <= 1
+            ? [{ functionCall: { name: 'read_file' } }]
+            : [{ text: 'done' }],
+      },
+    ];
     state.config.getLlmClient = () => ({
       setTools: vi.fn(async () => undefined),
       refreshSystemInstruction: vi.fn(async () => {
         order.push('refresh');
       }),
       getChat: () => ({ setHistory: vi.fn(), setTools: vi.fn() }),
-      getHistory: () => [
-        {
-          role: 'model',
-          parts:
-            requests <= 1
-              ? [{ functionCall: { name: 'read_file' } }]
-              : [{ text: 'done' }],
-        },
-      ],
+      getHistory: history,
+      getHistoryTail: (count: number) => history().slice(-count),
       async *sendMessageStream() {
         requests++;
         order.push('request');
@@ -2211,6 +2217,7 @@ describe('Hosted Harness model boundary', () => {
       ...client,
       getChat: () => ({ setHistory: vi.fn(), setTools: chatTools }),
       getHistory: () => [output],
+      getHistoryTail: () => [output],
       async *sendMessageStream() {
         refreshes.push(model.refreshSystemInstruction.mock.calls.length);
         round++;
@@ -3729,6 +3736,7 @@ describe('Hosted Harness resume and retraction', () => {
           setTools: vi.fn(async () => undefined),
         }),
         getHistory: () => [{ role: 'model', parts: modelParts }],
+        getHistoryTail: () => [{ role: 'model', parts: modelParts }],
         async *sendMessageStream(
           request: unknown,
           _signal: unknown,
