@@ -227,7 +227,7 @@ describe('daemon log redaction escape boundaries', () => {
         String.raw`authorization: Bearer abc "multiAuthSecret1" def "multiAuthSecret2"`,
         String.raw`proxy-authorization=Basic "multiProxySecret1" more "multiProxySecret2" status=200`,
         String.raw`authorization: Bearer abc \"multiEscapedSecret1\" def \"multiEscapedSecret2\"`,
-        String.raw`authorization: Bearer abc "multiTailSecret1" status=200 message="multiTailSecret3" "multiTailSecret2"`,
+        String.raw`authorization: Bearer abc "multiTailSecret1" status=200 message="multiTailMessage" "multiTailSecret2"`,
       ].join('\n'),
     );
     for (const secret of [
@@ -239,11 +239,10 @@ describe('daemon log redaction escape boundaries', () => {
       'multiEscapedSecret2',
       'multiTailSecret1',
       'multiTailSecret2',
-      'multiTailSecret3',
     ]) {
       expect(authMultiQuoted).not.toContain(secret);
     }
-    expect(authMultiQuoted).toContain('status=200 message="[REDACTED]"');
+    expect(authMultiQuoted).toContain('status=200 message="multiTailMessage"');
     const benignAuthMention = redactDaemonLogText(
       'note="mentions authorization: Bearer x" status=200',
     );
@@ -295,6 +294,33 @@ describe('daemon log redaction escape boundaries', () => {
     expect(gluedNestedAuth).not.toContain('gluedNestedSecret');
     expect(gluedNestedAuth).not.toContain('gluedNestedSecret2');
     expect(gluedNestedAuth).toContain('status=200');
+    const diagnosticQuotedFields = redactDaemonLogText(
+      [
+        'note="mentions authorization: Bearer x" message="benign message" status=200',
+        'message="failed authorization: retry later" note="user alice" status=200',
+        'authorization: Bearer x status=200 message="logged in"',
+        'authorization="Bearer authTok1234567890" message="permission denied" status=403 denied',
+        'authorization: Bearer message="authSlotSecret" status=200',
+        'authorization: Bearer x message="unclosedMessageSecret',
+      ].join('\n'),
+    );
+    expect(diagnosticQuotedFields).toContain('message="benign message"');
+    expect(diagnosticQuotedFields).toContain('note="user alice"');
+    expect(diagnosticQuotedFields).toContain('message="logged in"');
+    expect(diagnosticQuotedFields).toContain('message="permission denied"');
+    expect(diagnosticQuotedFields).not.toContain('authTok1234567890');
+    expect(diagnosticQuotedFields).not.toContain('authSlotSecret');
+    expect(diagnosticQuotedFields).not.toContain('unclosedMessageSecret');
+    expect(diagnosticQuotedFields).toContain('status=403');
+    const cookieDigitDollarPairs = redactDaemonLogText(
+      [
+        'Cookie: a=foo bar=baz; 1a=cookieDigitSecret',
+        'Cookie: a=foo bar=baz; $Version=cookieDollarSecret status=200',
+      ].join('\n'),
+    );
+    expect(cookieDigitDollarPairs).not.toContain('cookieDigitSecret');
+    expect(cookieDigitDollarPairs).not.toContain('cookieDollarSecret');
+    expect(cookieDigitDollarPairs).toContain('status=200');
     const manyEscapedAuth =
       'authorization: Bearer ' + String.raw`\"perfAuthSecret\" `.repeat(20000);
     const perfStart = performance.now();
@@ -374,6 +400,16 @@ describe('daemon log redaction escape boundaries', () => {
         note: "authorization: Bearer x data='writerOppSecret'",
         status: 200,
       });
+      logger.warn('denied', {
+        authorization: 'Bearer writerAuthMessageToken',
+        status: 403,
+        message: 'permission denied',
+      });
+      logger.warn('prose', {
+        message: 'failed authorization: retry later',
+        status: 200,
+        note: 'user alice',
+      });
       await logger.flush();
       const logPath = logger.getLogPath();
       await logger.close();
@@ -384,10 +420,14 @@ describe('daemon log redaction escape boundaries', () => {
         'newWriterAuthSecret',
         'writerCookieWithNoteSecret',
         'writerOppSecret',
+        'writerAuthMessageToken',
         'sid=fixture',
       ]) {
         expect(writerOut).not.toContain(secret);
       }
+      expect(writerOut).toContain('message="permission denied"');
+      expect(writerOut).toContain('note="user alice"');
+      expect(writerOut).toContain('status=403');
       expect(writerOut).toContain('Cookie: [REDACTED]');
       expect(writerOut).toContain(String.raw`authorization=\"[REDACTED]\"`);
       expect(writerOut).toContain('status=502');

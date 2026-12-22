@@ -685,7 +685,7 @@ function findLastCookieContinuationSemicolon(
   let openEscaped: EscapedQuoteToken | null = null;
   let last = -1;
   let tokenIndex = 0;
-  const pairAfter = /[ \t]*[A-Za-z_][A-Za-z0-9_.-]*=/y;
+  const pairAfter = /[ \t]*[!#$%&'*+\-.^_`|~0-9A-Za-z]+=/y;
   for (let i = 0; i < line.length; i += 1) {
     const token = escapedTokens[tokenIndex];
     if (token && token.start === i) {
@@ -789,6 +789,28 @@ function redactEscapedCookieHeaders(line: string): string {
 const AUTH_HEADER_QUOTED_EXTRA_PREFIX_RE =
   /\b(?:proxy-)?authorization\s*[:=]\s*(?:(?:Bearer|Basic|Token|Digest)\s+)?/i;
 
+// Diagnostic fields stay readable on a log line that also carries an
+// authorization header; only credential-looking quoted values redact.
+const PRESERVED_QUOTED_FIELD_KEY_RE =
+  /^(?:message|msg|note|error|errorMessage|error_message|reason|detail|details|status|statusCode|code|host|path|method|url|stack|user|username|userName|userId|user_id|sessionId|requestId|route|operation|component|action|result|level|event|tag|kind|name|file|line|duration|durationMs|count)$/i;
+
+function isPreservedDiagnosticField(
+  line: string,
+  quoteIndex: number,
+  scanStart: number,
+): boolean {
+  let eq = quoteIndex - 1;
+  while (eq >= 0 && (line[eq] === ' ' || line[eq] === '\t')) eq -= 1;
+  if (eq < 0 || line[eq] !== '=') return false;
+  let k = eq - 1;
+  while (k >= 0 && /[A-Za-z0-9_.-]/.test(line[k]!)) k -= 1;
+  const keyStart = k + 1;
+  // A field name sitting in the credential slot right after the auth scheme
+  // (`authorization: Basic message="…"`) is not a trailing diagnostic field.
+  if (keyStart <= scanStart) return false;
+  return PRESERVED_QUOTED_FIELD_KEY_RE.test(line.slice(keyStart, eq));
+}
+
 // The unescaped plain-quote char enclosing `position`, or null when outside.
 // A log message that merely mentions `authorization:` inside a quoted field
 // must not have its closing quote treated as a credential opener, or the
@@ -815,7 +837,8 @@ function enclosingPlainQuote(line: string, position: number): string | null {
 function redactAuthorizationQuotedValues(line: string): string {
   const prefix = AUTH_HEADER_QUOTED_EXTRA_PREFIX_RE.exec(line);
   if (!prefix || prefix.index === undefined) return line;
-  let i = prefix.index + prefix[0].length;
+  const scanStart = prefix.index + prefix[0].length;
+  let i = scanStart;
   // When the prefix sits inside a quoted log field, the next unescaped quote
   // of that kind closes the field rather than opening a credential; copy it
   // (and any literal inner quotes) verbatim, then resume normal redaction so
@@ -832,7 +855,9 @@ function redactAuthorizationQuotedValues(line: string): string {
     char: string;
   } | null = null;
   let escapedStart = -1;
+  let escapedRawStart = -1;
   let escapedOpener = '';
+  let preserveEscaped = false;
   while (i < line.length) {
     if (openEscaped !== null) {
       while (i < line.length && line[i] !== '\\') i += 1;
@@ -864,7 +889,9 @@ function redactAuthorizationQuotedValues(line: string): string {
       }
       if (openEscaped === null) {
         escapedStart = chunks.length;
+        escapedRawStart = i;
         escapedOpener = syn;
+        preserveEscaped = isPreservedDiagnosticField(line, i, scanStart);
         chunks.push(syn);
         openEscaped = { run, unicode, char: quoteChar };
       } else if (
@@ -873,8 +900,12 @@ function redactAuthorizationQuotedValues(line: string): string {
         openEscaped.char === quoteChar
       ) {
         chunks.length = escapedStart;
-        chunks.push(escapedOpener, '[REDACTED]', syn);
-        changed = true;
+        if (preserveEscaped) {
+          chunks.push(line.slice(escapedRawStart, j));
+        } else {
+          chunks.push(escapedOpener, '[REDACTED]', syn);
+          changed = true;
+        }
         openEscaped = null;
       } else {
         chunks.push(syn);
@@ -900,6 +931,27 @@ function redactAuthorizationQuotedValues(line: string): string {
           }
         }
         continue;
+      }
+      if (isPreservedDiagnosticField(line, i, scanStart)) {
+        let j = i + 1;
+        let closed = false;
+        while (j < line.length) {
+          if (line[j] === '\\') {
+            j += 2;
+            continue;
+          }
+          if (line[j] === ch) {
+            j += 1;
+            closed = true;
+            break;
+          }
+          j += 1;
+        }
+        if (closed) {
+          chunks.push(line.slice(i, j));
+          i = j;
+          continue;
+        }
       }
       let j = i + 1;
       while (j < line.length) {
@@ -937,15 +989,49 @@ function redactAuthorizationQuotedValues(line: string): string {
   return changed ? chunks.join('') : line;
 }
 
+function redactUnknownSchemeAuthHeaders(line: string): string {
+  let out = '';
+  let cursor = 0;
+  AUTH_HEADER_UNKNOWN_SCHEME_RE.lastIndex = 0;
+  for (
+    let match = AUTH_HEADER_UNKNOWN_SCHEME_RE.exec(line);
+    match;
+    match = AUTH_HEADER_UNKNOWN_SCHEME_RE.exec(line)
+  ) {
+    if (match.index < cursor) continue;
+    const prefixEnd = match.index + match[1]!.length;
+    const quote = enclosingPlainQuote(line, match.index);
+    let end = line.length;
+    if (quote !== null) {
+      let j = match.index + 1;
+      while (j < line.length) {
+        if (line[j] === '\\') {
+          j += 2;
+          continue;
+        }
+        if (line[j] === quote) break;
+        j += 1;
+      }
+      end = j < line.length ? j : line.length;
+    }
+    if (end <= prefixEnd) end = prefixEnd;
+    out += line.slice(cursor, match.index) + match[1]! + '[REDACTED]';
+    cursor = end;
+    AUTH_HEADER_UNKNOWN_SCHEME_RE.lastIndex = end;
+  }
+  AUTH_HEADER_UNKNOWN_SCHEME_RE.lastIndex = 0;
+  return out ? out + line.slice(cursor) : line;
+}
+
 function redactSingleLogLine(line: string): string {
-  return redactAuthorizationQuotedValues(
+  const withAuth = redactAuthorizationQuotedValues(
     redactEscapedCookieHeaders(redactEscapedJsonPairs(line))
       .replace(BEARER_OR_BASIC_RE, '$1 [REDACTED]')
       .replace(URL_USERINFO_RE, '$1[REDACTED]:[REDACTED]@')
       .replace(AUTH_HEADER_QUOTED_RE, '$1"[REDACTED]"')
       .replace(DIGEST_AUTH_RE, '$1[REDACTED]'),
-  )
-    .replace(AUTH_HEADER_UNKNOWN_SCHEME_RE, '$1[REDACTED]')
+  );
+  return redactUnknownSchemeAuthHeaders(withAuth)
     .replace(AUTH_HEADER_UNQUOTED_RE, '$1[REDACTED]')
     .replace(COOKIE_HEADER_UNQUOTED_RE, '$1[REDACTED]')
     .replace(SENSITIVE_KV_QUOTED_RE, '$1"[REDACTED]"')
