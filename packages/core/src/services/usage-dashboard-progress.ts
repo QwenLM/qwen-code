@@ -53,6 +53,8 @@ export function createHistoryScanProgressTracker(
       cached = 0;
       skipped = 0;
       total = undefined;
+      jsScanned = 0;
+      emit();
     },
     beginScanBatch({ usedNativeDiscovery, cacheHits, needScan, skipped: sk }) {
       const base = scanned;

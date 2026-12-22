@@ -285,6 +285,8 @@ function stageLabelFor(
       return labels.stageScanning;
     case 'aggregating':
       return labels.stageAggregating;
+    default:
+      return fallbackLabel;
   }
 }
 
@@ -365,15 +367,13 @@ function UsageLoadingProgress({
   }
 
   return (
-    <div
-      className={compact ? styles.progressBanner : styles.progressCard}
-      role="status"
-      aria-live="polite"
-    >
+    <div className={compact ? styles.progressBanner : styles.progressCard}>
       <div className={styles.progressHeader}>
-        <span className={styles.progressStage}>{stageLabel}</span>
+        <span className={styles.progressStage} role="status" aria-live="polite">
+          {stageLabel}
+        </span>
         {elapsedSec >= 1 && (
-          <span className={styles.progressElapsed} dir="ltr">
+          <span className={styles.progressElapsed} dir="ltr" aria-hidden="true">
             {elapsedSec}s
           </span>
         )}

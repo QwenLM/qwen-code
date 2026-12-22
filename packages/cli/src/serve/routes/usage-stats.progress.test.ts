@@ -75,9 +75,14 @@ describe('GET /usage/dashboard/progress', () => {
     const app = express();
     let emit: ((p: UsageDashboardProgress) => void) | undefined;
     let resolveLoad!: (s: UsageDashboardSources) => void;
+    let markStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      markStarted = resolve;
+    });
     const loadSources = vi.fn(
       (onProgress?: (p: UsageDashboardProgress) => void) => {
         emit = onProgress;
+        markStarted();
         return new Promise<UsageDashboardSources>((resolve) => {
           resolveLoad = resolve;
         });
@@ -88,8 +93,7 @@ describe('GET /usage/dashboard/progress', () => {
     const dashPromise = Promise.resolve(
       request(app).get('/usage/dashboard?range=week'),
     );
-    // Let the request start loadSources
-    await new Promise((r) => setTimeout(r, 15));
+    await started;
 
     const initial = await request(app).get('/usage/dashboard/progress');
     expect(initial.status).toBe(200);
@@ -97,7 +101,7 @@ describe('GET /usage/dashboard/progress', () => {
     expect(initial.body.progress.stage).toBe('history');
     expect(typeof initial.body.progress.elapsedMs).toBe('number');
 
-    emit?.({
+    emit!({
       stage: 'scanning',
       scannedFiles: 42,
       totalFiles: 200,
@@ -135,18 +139,24 @@ describe('GET /usage/dashboard/progress', () => {
   it('reports aggregating stage while hourly aggregation is in flight after sources settle', async () => {
     const app = express();
     let resolveHourly!: (h: UsageHourly) => void;
+    let markHourlyStarted!: () => void;
+    const hourlyStarted = new Promise<void>((resolve) => {
+      markHourlyStarted = resolve;
+    });
     registerUsageStatsRoutes(app, {
       loadSources: async () => makeSources(100),
-      loadHourly: () =>
-        new Promise<UsageHourly>((resolve) => {
+      loadHourly: () => {
+        markHourlyStarted();
+        return new Promise<UsageHourly>((resolve) => {
           resolveHourly = resolve;
-        }),
+        });
+      },
     });
 
     const dashPromise = Promise.resolve(
       request(app).get('/usage/dashboard?range=today'),
     );
-    await new Promise((r) => setTimeout(r, 15));
+    await hourlyStarted;
 
     const mid = await request(app).get('/usage/dashboard/progress');
     expect(mid.status).toBe(200);

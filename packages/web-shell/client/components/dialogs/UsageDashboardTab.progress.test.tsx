@@ -144,6 +144,14 @@ describe('UsageDashboardTab loading progress', () => {
     expect(bar?.getAttribute('aria-valuenow')).toBe('42');
     const fill = bar?.firstElementChild as HTMLElement | null;
     expect(fill?.style.width).toBe('21%');
+
+    const status = el.querySelector('[role="status"]');
+    expect(status?.textContent).toBe('正在扫描会话记录…');
+    expect(status?.getAttribute('aria-live')).toBe('polite');
+    const elapsed = Array.from(el.querySelectorAll('span')).find(
+      (span) => span.textContent === '4s',
+    );
+    expect(elapsed?.getAttribute('aria-hidden')).toBe('true');
   });
 
   it('renders history and discovering stage labels before scan totals arrive', async () => {

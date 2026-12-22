@@ -9,9 +9,11 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
+  createHistoryScanProgressTracker,
   createMultiRootScanProgressTracker,
   type UsageDashboardProgress,
 } from './usage-dashboard-progress.js';
+import type { UsageHistoryScanProgress } from './usageHistoryService.js';
 import { loadUsageDashboardSources } from './usage-dashboard-service.js';
 import {
   discoverAndSummarizeUsageWithRust,
@@ -66,6 +68,25 @@ function makeTranscriptLines(sessionId: string, cwd: string): string {
   ];
   return `${rows.map((row) => JSON.stringify(row)).join('\n')}\n`;
 }
+
+describe('createHistoryScanProgressTracker', () => {
+  it('emits a zeroed discovering progress event when resetting after a native discovery fallback', () => {
+    const events: UsageHistoryScanProgress[] = [];
+    const tracker = createHistoryScanProgressTracker((p) => events.push(p));
+    tracker.onNativeDiscovery({
+      phase: 'scanning',
+      scannedFiles: 12,
+      totalFiles: 40,
+      cachedFiles: 80,
+      skippedFiles: 5,
+    });
+    tracker.resetAfterNativeFallback();
+    expect(events.at(-1)).toEqual({
+      phase: 'discovering',
+      scannedFiles: 0,
+    });
+  });
+});
 
 describe('createMultiRootScanProgressTracker', () => {
   it('starts in discovering, transitions to scanning, withholds totalFiles until all roots know totals, and separates cached vs skipped', () => {
