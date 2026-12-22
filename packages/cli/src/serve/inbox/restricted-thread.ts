@@ -470,10 +470,33 @@ export async function openRestrictedThread(
       guard();
     };
     await verify();
+    const runTurn = async (
+      input: Pick<
+        Parameters<typeof turns.run>[0],
+        'key' | 'decisionId' | 'action' | 'ceiling'
+      >,
+      text: string,
+      assertCurrent: () => void,
+    ) => {
+      await verify();
+      return channel.run((client) =>
+        turns.run(
+          { ...input, caseId, sessionId, workspaceId },
+          text,
+          runtime,
+          client,
+          () => {
+            guard();
+            assertCurrent();
+          },
+        ),
+      );
+    };
     return {
       sessionId,
       close: channel.close,
-      async run(
+      run: runTurn,
+      runReadOnly(
         input: Pick<
           Parameters<typeof turns.run>[0],
           'key' | 'decisionId' | 'action'
@@ -481,18 +504,12 @@ export async function openRestrictedThread(
         text: string,
         assertCurrent: () => void,
       ) {
-        await verify();
-        return channel.run((client) =>
-          turns.run(
-            { ...input, caseId, sessionId, workspaceId },
-            text,
-            runtime,
-            client,
-            () => {
-              guard();
-              assertCurrent();
-            },
-          ),
+        const supplied = (input as { ceiling?: unknown }).ceiling;
+        check(supplied === undefined || supplied === 'read-only-workspace');
+        return runTurn(
+          { ...input, ceiling: 'read-only-workspace' },
+          text,
+          assertCurrent,
         );
       },
     };

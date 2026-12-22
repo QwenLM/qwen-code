@@ -1,4 +1,9 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { randomUUID } from 'node:crypto';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import {
   agentMessageChunks,
   createEmptyStream,
@@ -10,6 +15,7 @@ import {
   session,
   setupSessionTests,
 } from './__tests__/session-test-fixture.js';
+import { runRestrictedTurn } from './tool-ceiling.js';
 
 const plain = {
   sessionId: 'test-session-id',
@@ -130,8 +136,8 @@ describe('native ACP per-prompt tool ceiling', () => {
     expect(mockChat.sendMessageStream).toHaveBeenCalledOnce();
   });
 
-  it.each([undefined, null, true, 'allow', {}, []])(
-    'rejects malformed ceiling %j',
+  it.each([undefined, null, true, 'allow', 'read-only-workspace', {}, []])(
+    'rejects malformed or private-only ceiling %j on public session/prompt',
     async (value) => {
       await expect(
         session.prompt({ ...plain, _meta: { 'qwen.toolCeiling': value } }),
@@ -140,6 +146,191 @@ describe('native ACP per-prompt tool ceiling', () => {
       expect(generateContent).not.toHaveBeenCalled();
     },
   );
+
+  it('validates optional ceiling on private runRestrictedTurn and executes read-only-workspace via capture', async () => {
+    const ws = mkdtempSync(join(tmpdir(), 'tc-ro-'));
+    onTestFinished(() => rmSync(ws, { recursive: true, force: true }));
+    writeFileSync(join(ws, 'note.txt'), 'secret-free-fact=42\n');
+    mockConfig.getTargetDir = vi.fn().mockReturnValue(ws);
+    mockConfig.getSessionId = vi.fn().mockReturnValue('test-session-id');
+
+    const baseParams = {
+      sessionId: 'test-session-id',
+      promptId: randomUUID(),
+      cwd: ws,
+      runtimeBaseDir: Storage.getRuntimeBaseDir(),
+      text: 'Read note.txt',
+    };
+
+    for (const badParams of [
+      { ...baseParams, ceiling: 'allow' },
+      { ...baseParams, ceiling: null },
+      { ...baseParams, ceiling: undefined },
+      { ...baseParams, ceiling: 'read-only-workspace', extra: true },
+      { ...baseParams, extra: true },
+    ]) {
+      await expect(
+        runRestrictedTurn(
+          badParams as Record<string, unknown>,
+          mockConfig,
+          () => true,
+          async () => ({ stopReason: 'end_turn' }),
+        ),
+      ).rejects.toMatchObject({ code: -32602 });
+    }
+
+    // Omitted ceiling defaults to deny-all-tools.
+    const defaultResult = await runRestrictedTurn(
+      baseParams,
+      mockConfig,
+      () => true,
+      (req, capture) =>
+        session.prompt(
+          req,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          capture,
+        ),
+    );
+    expect(defaultResult.terminal).toBe('completed');
+    expect(generateContent).toHaveBeenLastCalledWith(
+      expect.any(Array),
+      { tools: [] },
+      expect.any(AbortSignal),
+      expect.any(String),
+      expect.any(String),
+    );
+
+    // Explicit deny-all-tools ceiling also keeps tools empty.
+    const explicitDeny = await runRestrictedTurn(
+      { ...baseParams, promptId: randomUUID(), ceiling: 'deny-all-tools' },
+      mockConfig,
+      () => true,
+      (req, capture) =>
+        session.prompt(
+          req,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          capture,
+        ),
+    );
+    expect(explicitDeny.terminal).toBe('completed');
+    expect(generateContent).toHaveBeenLastCalledWith(
+      expect.any(Array),
+      { tools: [] },
+      expect.any(AbortSignal),
+      expect.any(String),
+      expect.any(String),
+    );
+
+    // Explicit read-only-workspace ceiling executes in-process read_file and commits plain text.
+    generateContent
+      .mockResolvedValueOnce({
+        candidates: [
+          {
+            content: {
+              role: 'model',
+              parts: [
+                {
+                  functionCall: {
+                    id: 'ro-1',
+                    name: 'read_file',
+                    args: { path: 'note.txt' },
+                  },
+                },
+              ],
+            },
+          },
+        ],
+      })
+      .mockResolvedValueOnce({
+        candidates: [
+          {
+            content: {
+              role: 'model',
+              parts: [{ text: 'note.txt says secret-free-fact=42' }],
+            },
+          },
+        ],
+      });
+
+    const roPromptId = randomUUID();
+    const roResult = await runRestrictedTurn(
+      { ...baseParams, promptId: roPromptId, ceiling: 'read-only-workspace' },
+      mockConfig,
+      () => true,
+      (req, capture) =>
+        session.prompt(
+          req,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          capture,
+        ),
+    );
+    expect(roResult.terminal).toBe('completed');
+    expect(roResult.turnId).toEqual(expect.any(String));
+    expect(roResult.turnId).not.toBe(roPromptId);
+    expect(recordAssistantTurn).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        message: [{ text: 'note.txt says secret-free-fact=42' }],
+      }),
+    );
+
+    // Cancellation during read-only-workspace leaves chat history untouched.
+    const historyCallsBeforeCancel = vi.mocked(mockChat.addHistory).mock.calls
+      .length;
+    const controller = new AbortController();
+    generateContent.mockImplementationOnce(async () => {
+      controller.abort();
+      return {
+        candidates: [
+          {
+            content: {
+              role: 'model',
+              parts: [
+                {
+                  functionCall: {
+                    id: 'ro-cancel',
+                    name: 'read_file',
+                    args: { path: 'note.txt' },
+                  },
+                },
+              ],
+            },
+          },
+        ],
+      };
+    });
+    const cancelledResult = await runRestrictedTurn(
+      {
+        ...baseParams,
+        promptId: randomUUID(),
+        ceiling: 'read-only-workspace',
+      },
+      mockConfig,
+      () => true,
+      (req, capture) =>
+        session.prompt(
+          req,
+          undefined,
+          controller.signal,
+          undefined,
+          undefined,
+          capture,
+        ),
+    );
+    expect(cancelledResult.terminal).toBe('cancelled');
+    expect(vi.mocked(mockChat.addHistory).mock.calls.length).toBe(
+      historyCallsBeforeCancel,
+    );
+    expect(mockChat.sendMessageStream).not.toHaveBeenCalled();
+  });
 
   it('rejects special entry points and managed engines before dispatch', async () => {
     for (const request of [

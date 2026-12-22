@@ -31,7 +31,10 @@ import {
   type RestrictedInheritedModel,
   type RestrictedThreadConnection,
 } from './restricted-thread.js';
-import type { createInboxRestrictedTurns } from './restricted-turn.js';
+import type {
+  createInboxRestrictedTurns,
+  RestrictedTurnCeiling,
+} from './restricted-turn.js';
 
 const DEFAULT_MAX_CONCURRENT_THREADS = 4;
 const DEFAULT_IDLE_TIMEOUT_MS = 5 * 60_000;
@@ -640,6 +643,46 @@ export function createInboxRestrictedRuntime(deps: InboxRestrictedRuntimeDeps) {
     }
   }
 
+  type RestrictedTurnInput = Parameters<
+    ReturnType<typeof createInboxRestrictedTurns>['run']
+  >[0];
+
+  async function runTurnWithCeiling(
+    input: RestrictedTurnInput,
+    expectedCeiling: RestrictedTurnCeiling,
+    text: string,
+    assertCurrent: () => void,
+  ) {
+    check(turns);
+    check(input.ceiling === undefined || input.ceiling === expectedCeiling);
+    const entry = live.get(input.sessionId);
+    check(
+      entry &&
+        entry.workspaceId === input.workspaceId &&
+        isEntryStillAuthorized(entry) &&
+        !entry.handle.isClosed(),
+    );
+    clearIdleTimer(entry);
+    try {
+      return await entry.handle.run((client) =>
+        turns.run(
+          { ...input, ceiling: expectedCeiling },
+          text,
+          entry.runtime,
+          client,
+          () => {
+            check(isEntryStillAuthorized(entry));
+            assertCurrent();
+          },
+        ),
+      );
+    } finally {
+      if (live.get(entry.sessionId) === entry && !entry.handle.isClosed()) {
+        armIdleTimer(entry);
+      }
+    }
+  }
+
   return {
     canCreate(workspaceId: string): boolean {
       if (activeCount() >= maxConcurrentThreads) return false;
@@ -685,34 +728,24 @@ export function createInboxRestrictedRuntime(deps: InboxRestrictedRuntimeDeps) {
         assertCurrent: request.assertCurrent,
       });
     },
-    async runToolFreeTurn(
-      input: Parameters<
-        ReturnType<typeof createInboxRestrictedTurns>['run']
-      >[0],
+    runToolFreeTurn(
+      input: Omit<RestrictedTurnInput, 'ceiling'>,
       text: string,
       assertCurrent: () => void,
     ) {
-      check(turns);
-      const entry = live.get(input.sessionId);
-      check(
-        entry &&
-          entry.workspaceId === input.workspaceId &&
-          isEntryStillAuthorized(entry) &&
-          !entry.handle.isClosed(),
+      return runTurnWithCeiling(input, 'deny-all-tools', text, assertCurrent);
+    },
+    runReadOnlyTurn(
+      input: Omit<RestrictedTurnInput, 'ceiling'>,
+      text: string,
+      assertCurrent: () => void,
+    ) {
+      return runTurnWithCeiling(
+        input,
+        'read-only-workspace',
+        text,
+        assertCurrent,
       );
-      clearIdleTimer(entry);
-      try {
-        return await entry.handle.run((client) =>
-          turns.run(input, text, entry.runtime, client, () => {
-            check(isEntryStillAuthorized(entry));
-            assertCurrent();
-          }),
-        );
-      } finally {
-        if (live.get(entry.sessionId) === entry && !entry.handle.isClosed()) {
-          armIdleTimer(entry);
-        }
-      }
     },
     reconcileAuthorization,
     closeWorkspace,

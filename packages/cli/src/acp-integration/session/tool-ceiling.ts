@@ -8,13 +8,23 @@ import type { Config } from '@qwen-code/qwen-code-core';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { markApiHistoryPrompt } from '@qwen-code/qwen-code-core/services/session-api-history.js';
 import type { InvocationContextV1 } from '@qwen-code/qwen-code-core/utils/invocation-context.js';
+import { runReadOnlyWorkspacePrompt } from './restricted-readonly-tools.js';
 
 const KEY = 'qwen.toolCeiling';
 
+export type RestrictedToolCeiling = 'deny-all-tools' | 'read-only-workspace';
+
 export interface RestrictedTurnCapture {
   promptId: string;
+  ceiling?: RestrictedToolCeiling;
   turnId?: string;
   generated?: boolean;
+}
+
+function isRestrictedToolCeiling(
+  value: unknown,
+): value is RestrictedToolCeiling {
+  return value === 'deny-all-tools' || value === 'read-only-workspace';
 }
 
 export async function runRestrictedTurn(
@@ -27,6 +37,9 @@ export async function runRestrictedTurn(
   ) => Promise<PromptResponse>,
 ) {
   const { sessionId, promptId, text } = params;
+  const hasCeilingKey = Object.hasOwn(params, 'ceiling');
+  const rawCeiling = hasCeilingKey ? params['ceiling'] : 'deny-all-tools';
+  const expectedKeyCount = hasCeilingKey ? 6 : 5;
   if (
     typeof sessionId !== 'string' ||
     config?.getSessionId() !== sessionId ||
@@ -36,11 +49,12 @@ export async function runRestrictedTurn(
     typeof promptId !== 'string' ||
     !z.uuidv4().safeParse(promptId).success ||
     typeof text !== 'string' ||
-    Object.keys(params).length !== 5
+    !isRestrictedToolCeiling(rawCeiling) ||
+    Object.keys(params).length !== expectedKeyCount
   ) {
     throw RequestError.invalidParams(undefined, 'Invalid restricted turn');
   }
-  const capture: RestrictedTurnCapture = { promptId };
+  const capture: RestrictedTurnCapture = { promptId, ceiling: rawCeiling };
   let terminal: 'completed' | 'cancelled' | 'error' = 'error';
   try {
     const result = await prompt(
@@ -107,6 +121,12 @@ export function prepareSessionPrompt(
   } else if (restricted) {
     throw RequestError.invalidParams();
   }
+  if (
+    restricted?.ceiling !== undefined &&
+    !isRestrictedToolCeiling(restricted.ceiling)
+  ) {
+    throw RequestError.invalidParams();
+  }
   if (context?.sessionId === transportId) {
     // `/clear` rotates Config's internal id while the daemon keeps this
     // transport id. Rebind that trusted context before tools and hooks run.
@@ -171,6 +191,16 @@ export async function runToolFreePrompt(
 ): Promise<PromptResponse> {
   const { restricted } = capture;
   if (restricted) restricted.turnId = capture.turnId;
+  if (restricted?.ceiling === 'read-only-workspace') {
+    return await runReadOnlyWorkspacePrompt(
+      config,
+      text,
+      promptId,
+      signal,
+      emit,
+      restricted,
+    );
+  }
   const client = config.getLlmClient();
   const chat = client.getChat();
   const model = config.getModel();
