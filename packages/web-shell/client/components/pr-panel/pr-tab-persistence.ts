@@ -21,8 +21,6 @@ export interface PrPanelTabData {
   initialSection?: PrPanelSection;
   initialFragment?: string;
   navigationSeq?: number;
-  gitCwd?: string;
-  gitSessionId?: string;
 }
 
 const VALID_PR_STATES = new Set<string>(['open', 'draft', 'merged', 'closed']);

@@ -4876,39 +4876,6 @@ ${v.url}`
   'stream.tokens': (v) => `${v?.count ?? 0}tok`,
   'stream.tokensEstimate':
     'ストリームされた文字数から算出した推定出力トークン数。ツールの引数とサブエージェントの使用分を含みます。',
-  'waitingGame.title': 'Juust Relax',
-  'waitingGame.activityTitle': 'Q&A アクティビティ',
-  'waitingGame.usageTitle': 'トークン使用量',
-  'waitingGame.openActivity': 'タスクのアクティビティを開く',
-  'waitingGame.startGame': 'ランダムなゲームを開始',
-  'waitingGame.backToHeatmap': 'アクティビティに戻る',
-  'waitingGame.heatmap': 'アクティビティ',
-  'waitingGame.tokens': '使用量',
-  'waitingGame.heatmapTooltip': (v) =>
-    `${v?.time ?? ''} · ${v?.count ?? 0} Q&A`,
-  'waitingGame.jumpToMessage': 'クリックして位置を表示',
-  'waitingGame.tokenTotal': '合計トークン数',
-  'waitingGame.tokenInput': '入力',
-  'waitingGame.tokenOutput': '出力',
-  'waitingGame.tokenCached': 'キャッシュ済み',
-  'waitingGame.tokenContext': 'コンテキスト',
-  'waitingGame.tokenEmpty': 'トークンデータはまだありません',
-  'waitingGame.snakeControls':
-    '矢印 / WASD で旋回 · スペースで一時停止 · Esc で閉じる',
-  'waitingGame.collapse': '折りたたむ',
-  'waitingGame.region': '待機中のミニゲーム',
-  'waitingGame.score': (v) => `スコア ${v?.score ?? 0}`,
-  'waitingGame.best': (v) => `最適 ${v?.score ?? 0}`,
-  'waitingGame.controls':
-    '↑↓ 移動 · → 加速 · ← 回転 · Space 一時停止/再開 · 列を消去 +50',
-  'waitingGame.paused': '一時停止中',
-  'waitingGame.pausedHint': 'Space キーで再開',
-  'waitingGame.gameOver': 'ゲームオーバー',
-  'waitingGame.restart': 'もう一度再生',
-  'waitingGame.cleared': (v) =>
-    `クリアしました ${v?.count ?? 0} · +${v?.score ?? 0}`,
-  'waitingGame.mute': 'ゲーム音をミュート',
-  'waitingGame.unmute': 'ゲーム音のミュートを解除',
   'theme.current': (v) => `現在: ${v?.theme ?? ''}`,
   'theme.auto': '自動',
   'theme.dark': 'ダーク',
@@ -5373,6 +5340,76 @@ ${v?.facts ?? ''}`,
       ? `実行中 ${v?.count ?? 0}ツール: ${v?.name ?? 'ツール'}`
       : `実行中 ${v?.name ?? 'ツール'}`,
   'toolGroup.runningPrefix': '実行中',
+  'toolSummary.explicitFailed': (v) => {
+    const action = String(v?.action ?? '操作');
+    return action.endsWith('失敗') ? action : `${action}に失敗しました`;
+  },
+  'toolSummary.explicitCancelled': (v) =>
+    `${v?.action ?? '操作'}をキャンセルしました`,
+  'toolSummary.mcp.running': (v) => `${v?.tool ?? 'ツール'} を呼び出し中`,
+  'toolSummary.mcp.completed': (v) => `${v?.tool ?? 'ツール'} を呼び出しました`,
+  'toolSummary.mcp.failed': (v) =>
+    `${v?.tool ?? 'ツール'} の呼び出しに失敗しました`,
+  'toolSummary.mcp.cancelled': (v) =>
+    `${v?.tool ?? 'ツール'} の呼び出しをキャンセルしました`,
+  'toolSummary.browser.open.running': (v) =>
+    v?.target ? `${v.target} を開いています` : 'ページを開いています',
+  'toolSummary.browser.open.completed': (v) =>
+    v?.target ? `${v.target} を開きました` : 'ページを開きました',
+  'toolSummary.browser.open.failed': (v) =>
+    v?.target ? `${v.target} を開けませんでした` : 'ページを開けませんでした',
+  'toolSummary.browser.open.cancelled': (v) =>
+    v?.target
+      ? `${v.target} を開く操作をキャンセルしました`
+      : 'ページを開く操作をキャンセルしました',
+  'toolSummary.browser.script.running': 'ページスクリプトを実行中',
+  'toolSummary.browser.script.completed': 'ページスクリプトを実行しました',
+  'toolSummary.browser.script.failed': 'ページスクリプトの実行に失敗しました',
+  'toolSummary.browser.script.cancelled':
+    'ページスクリプトの実行をキャンセルしました',
+  'toolSummary.browser.click.running': 'ページ要素をクリック中',
+  'toolSummary.browser.click.completed': 'ページ要素をクリックしました',
+  'toolSummary.browser.click.failed': 'ページ要素のクリックに失敗しました',
+  'toolSummary.browser.click.cancelled':
+    'ページ要素のクリックをキャンセルしました',
+  'toolSummary.browser.fill.running': 'ページ内容を入力中',
+  'toolSummary.browser.fill.completed': 'ページ内容を入力しました',
+  'toolSummary.browser.fill.failed': 'ページ内容の入力に失敗しました',
+  'toolSummary.browser.fill.cancelled': 'ページ内容の入力をキャンセルしました',
+  'toolSummary.browser.screenshot.running':
+    'ページのスクリーンショットを撮影中',
+  'toolSummary.browser.screenshot.completed':
+    'ページのスクリーンショットを撮影しました',
+  'toolSummary.browser.screenshot.failed':
+    'ページのスクリーンショット撮影に失敗しました',
+  'toolSummary.browser.screenshot.cancelled':
+    'ページのスクリーンショット撮影をキャンセルしました',
+  'toolSummary.browser.snapshot.running': 'ページのスナップショットを取得中',
+  'toolSummary.browser.snapshot.completed':
+    'ページのスナップショットを取得しました',
+  'toolSummary.browser.snapshot.failed':
+    'ページのスナップショット取得に失敗しました',
+  'toolSummary.browser.snapshot.cancelled':
+    'ページのスナップショット取得をキャンセルしました',
+  'toolSummary.browser.wait.running': 'ページの応答を待機中',
+  'toolSummary.browser.wait.completed': 'ページの待機が完了しました',
+  'toolSummary.browser.wait.failed': 'ページの応答待機に失敗しました',
+  'toolSummary.browser.wait.cancelled': 'ページの応答待機をキャンセルしました',
+  'toolSummary.browser.close.running': 'ページを閉じています',
+  'toolSummary.browser.close.completed': 'ページを閉じました',
+  'toolSummary.browser.close.failed': 'ページを閉じられませんでした',
+  'toolSummary.browser.close.cancelled':
+    'ページを閉じる操作をキャンセルしました',
+  'toolSummary.browser.listPages.running': 'ページ一覧を確認中',
+  'toolSummary.browser.listPages.completed': 'ページ一覧を確認しました',
+  'toolSummary.browser.listPages.failed': 'ページ一覧の確認に失敗しました',
+  'toolSummary.browser.listPages.cancelled':
+    'ページ一覧の確認をキャンセルしました',
+  'toolSummary.browser.selectPage.running': 'ページを切り替え中',
+  'toolSummary.browser.selectPage.completed': 'ページを切り替えました',
+  'toolSummary.browser.selectPage.failed': 'ページの切り替えに失敗しました',
+  'toolSummary.browser.selectPage.cancelled':
+    'ページの切り替えをキャンセルしました',
   'thinking.expand': '思考を展開',
   'thinking.collapse': '思考を折りたたむ',
   'thinking.running': (v) => `思考中${v?.duration ? ` ${v.duration}` : ''}`,
