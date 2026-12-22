@@ -194,6 +194,7 @@ import {
 import { registerSessionPrRefreshRoute } from './session-pr-refresh-route.js';
 import { registerSessionPrActionsRoutes } from './session-pr-actions-route.js';
 import { registerSessionPrMergeRoutes } from './session-pr-merge-route.js';
+import type { ScheduleBoundSessionPrBindRefresh } from '../server/session-pr-fast-refresh.js';
 import {
   HiddenRestartRecoverySessionError,
   mapRestartRecoveryContinueError,
@@ -7948,6 +7949,13 @@ export function registerSessionRoutes(
     },
   );
 
+  const scheduleBindRefresh: ScheduleBoundSessionPrBindRefresh = (r, id, n) =>
+    (
+      app.locals['scheduleBoundSessionPrBindRefresh'] as
+        | ScheduleBoundSessionPrBindRefresh
+        | undefined
+    )?.(r, id, n);
+
   app.patch(
     '/session/:id/metadata',
     mutate({ strict: true }),
@@ -8076,6 +8084,7 @@ export function registerSessionRoutes(
               prs: persisted.prs,
               ...(unboundPr ? { unboundPr } : {}),
             };
+            if (pr) scheduleBindRefresh(runtime, sessionId, pr.number);
           }
         } finally {
           invalidateSessionLists(runtime, ['active'], {
@@ -8219,6 +8228,7 @@ export function registerSessionRoutes(
             let effective: ReturnType<
               AcpSessionBridge['updateSessionMetadata']
             >;
+            let boundPr: number | undefined;
             const service = createWorkspaceRuntimeSessionService(runtime);
             try {
               // Bridge entries are re-created without prs on daemon
@@ -8284,6 +8294,7 @@ export function registerSessionRoutes(
                   prs: persisted.prs,
                   ...(unboundPr ? { unboundPr } : {}),
                 };
+                if (pr) boundPr = pr.number;
               }
             } catch (err) {
               if (!(err instanceof SessionNotFoundError)) throw err;
@@ -8312,6 +8323,7 @@ export function registerSessionRoutes(
                 if (persisted.removedPr) {
                   effective.unboundPr = persisted.removedPr;
                 }
+                if (pr) boundPr = pr.number;
               }
               if (displayName !== undefined) {
                 const renamed = await service.renameSession(
@@ -8335,6 +8347,7 @@ export function registerSessionRoutes(
             invalidateSessionLists(runtime, ['active', 'archived'], {
               sessionIds: [sessionId],
             });
+            if (boundPr) scheduleBindRefresh(runtime, sessionId, boundPr);
             res.status(200).json({ sessionId, ...effective });
           });
         });
