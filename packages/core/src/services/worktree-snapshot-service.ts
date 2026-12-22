@@ -25,7 +25,8 @@ import {
   WORKTREE_SESSION_FILE,
   computeCarriedIdentities,
   hasHiddenIndexBit,
-  isDisposableIgnoredEntry,
+  DISPOSABLE_IGNORED_ROOTS,
+  DISPOSABLE_IGNORED_SUBPATHS,
   worktreeHasPendingGitOperation,
 } from './gitWorktreeService.js';
 import { runGit } from '../utils/git-branches.js';
@@ -676,26 +677,11 @@ async function checkoutMatchesCapture(
   );
 }
 
-/**
- * Capture a worktree to
- * `<snapshotDir>/<sessionId>.<createdAt>.<pid>.worktree-snapshot.tar.gz`
- * with a `.json` metadata header beside it. Both writes are atomic (stage to a
- * temp file, rename), so a crash mid-capture never leaves a half-written
- * archive a later restore would trust. Rejects on any capture error — the
- * caller must not delete the worktree without a durable snapshot.
- */
-async function readSnapshotExclusions(
+// V2 verification must reproduce the original capture policy, including
+// file-level ignores below top-level build roots. V3 uses the winning rule.
+async function readLegacySnapshotExclusions(
   worktreePath: string,
 ): Promise<DisposableIgnoredMatcher> {
-  // The ignored disposable output the exclusion geometry consults, taken
-  // from the SAME listing the has-work gate waives (`status --porcelain
-  // --ignored=matching -z`, the `!!` records) so the two geometries cannot
-  // drift: a contents-matching rule (`packages/app/node_modules/**`)
-  // collapses one level deeper here than `ls-files --directory` would, and
-  // the mismatch let the gate count work the archive then dropped (R6-1).
-  // Ignored entries stay directory-collapsed, so a large node_modules does
-  // not enumerate file-level and overflow the capture buffer; tracked and
-  // non-ignored files are not `!!` records and are archived.
   const statusOut = await runGit(
     worktreePath,
     [
@@ -710,7 +696,7 @@ async function readSnapshotExclusions(
     undefined,
     64 * 1024 * 1024,
   );
-  const ignoredEntries: string[] = [];
+  const matcher = { dirs: [] as string[], files: new Set<string>() };
   const records = statusOut.split('\0');
   for (let i = 0; i < records.length; i++) {
     const record = records[i];
@@ -740,18 +726,25 @@ async function readSnapshotExclusions(
     if (xy[0] === 'R' || xy[0] === 'C' || xy[1] === 'R' || xy[1] === 'C') {
       i += 1;
     }
-    if (xy === '!!') ignoredEntries.push(record.slice(3));
+    if (xy !== '!!') continue;
+    const entry = record.slice(3);
+    const isDir = entry.endsWith('/');
+    const trimmed = entry.replace(/\/$/, '');
+    if (
+      DISPOSABLE_IGNORED_ROOTS.has(entry.split('/')[0]) ||
+      (isDir && DISPOSABLE_IGNORED_ROOTS.has(path.posix.basename(trimmed))) ||
+      DISPOSABLE_IGNORED_SUBPATHS.some(
+        (sub) =>
+          sub !== '.turbo/cache' &&
+          (trimmed === sub ||
+            entry.startsWith(`${sub}/`) ||
+            (isDir && trimmed.endsWith(`/${sub}`))),
+      )
+    ) {
+      if (isDir) matcher.dirs.push(entry);
+      else matcher.files.add(entry);
+    }
   }
-  const matcher: DisposableIgnoredMatcher = {
-    dirs: ignoredEntries.filter(
-      (e) => e.endsWith('/') && isDisposableIgnoredEntry(e),
-    ),
-    files: new Set(
-      ignoredEntries.filter(
-        (e) => !e.endsWith('/') && isDisposableIgnoredEntry(e),
-      ),
-    ),
-  };
   await assertNoProtectedCaseVariantPaths(worktreePath, matcher);
   return matcher;
 }
@@ -778,7 +771,7 @@ export async function verifyRestoredWorktreeSnapshot(options: {
       },
     });
   }
-  const matcher = await readSnapshotExclusions(options.worktreePath);
+  const matcher = await readLegacySnapshotExclusions(options.worktreePath);
   const knownPaths = await readSnapshotPathKinds(options.snapshotPath);
   return checkoutMatchesCapture(
     options.worktreePath,

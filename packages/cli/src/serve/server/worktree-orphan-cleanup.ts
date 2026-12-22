@@ -19,6 +19,10 @@ import {
   worktreeHasPopulatedGitlink,
   worktreeHasWork,
 } from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
+import {
+  getDisposableBuildEntries,
+  isBuildCandidate,
+} from '@qwen-code/qwen-code-core/services/worktree-status.js';
 import { isDisposableIgnoredEntry } from '@qwen-code/qwen-code-core/services/worktree-disposable-paths.js';
 import {
   buildWorktreeSnapshotMeta,
@@ -756,6 +760,12 @@ async function checkoutChangeDigest(
         i += 1;
       }
     }
+    const buildCandidates = pending
+      .filter(({ xy, rel }) => xy === '!!' && isBuildCandidate(rel))
+      .map(({ rel }) => rel);
+    const disposable = new Set(
+      await getDisposableBuildEntries(worktreePath, buildCandidates),
+    );
     const originalStatusCount = pending.length;
     for (let i = 0; i < pending.length; i++) {
       const { xy, rel } = pending[i];
@@ -775,7 +785,9 @@ async function checkoutChangeDigest(
       if (
         i < originalStatusCount &&
         xy === '!!' &&
-        isDisposableIgnoredEntry(rel)
+        (isBuildCandidate(rel)
+          ? disposable.has(rel)
+          : isDisposableIgnoredEntry(rel))
       ) {
         continue;
       }

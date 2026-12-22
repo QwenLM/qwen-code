@@ -16,8 +16,14 @@ import {
 } from './gitWorktreeService.js';
 import {
   disposableSubpathsUnderIgnoredDir,
+  disposableWorktreeRoot,
+  isCargoCacheFile,
   isDisposableIgnoredEntry,
 } from './worktree-disposable-paths.js';
+import {
+  getDisposableBuildEntries,
+  isBuildCandidate,
+} from './worktree-status.js';
 
 export const DEFAULT_SNAPSHOT_MAX_FILES = 25_000;
 export const DEFAULT_SNAPSHOT_MAX_BYTES = 512 * 1024 * 1024;
@@ -113,8 +119,9 @@ function isExcludedBySnapshotMatcher(
 
 export async function readDeltaSnapshotExclusions(
   worktreePath: string,
-  worktreeRoot?: string,
+  configuredRoot?: string,
 ): Promise<SnapshotExclusionMatcher> {
+  const worktreeRoot = disposableWorktreeRoot(worktreePath, configuredRoot);
   const matcher: SnapshotExclusionMatcher = {
     dirs: new Set<string>(),
     files: new Set<string>(),
@@ -134,6 +141,7 @@ export async function readDeltaSnapshotExclusions(
     undefined,
     64 * 1024 * 1024,
   );
+  const buildCandidates: string[] = [];
   const records = stdout.split('\0');
   for (let i = 0; i < records.length; i++) {
     const record = records[i];
@@ -145,7 +153,9 @@ export async function readDeltaSnapshotExclusions(
     }
     if (xy !== '!!') continue;
     const entry = record.slice(3);
-    if (isDisposableIgnoredEntry(entry, worktreeRoot)) {
+    if (isBuildCandidate(entry)) {
+      buildCandidates.push(entry);
+    } else if (isDisposableIgnoredEntry(entry, worktreeRoot)) {
       const normalized = normalizeDeltaRel(entry);
       if (!normalized) continue;
       if (entry.endsWith('/')) {
@@ -168,6 +178,16 @@ export async function readDeltaSnapshotExclusions(
         matcher.dirs.add(sub);
       }
     }
+  }
+  const disposable = await getDisposableBuildEntries(
+    worktreePath,
+    buildCandidates,
+  );
+  for (const entry of disposable) {
+    const normalized = normalizeDeltaRel(entry);
+    if (!normalized) continue;
+    if (entry.endsWith('/')) matcher.dirs.add(normalized);
+    else matcher.files.add(normalized);
   }
   return matcher;
 }
@@ -197,7 +217,7 @@ interface ParsedDeltaStatus {
 
 async function readDeltaGitStatus(
   worktreePath: string,
-  worktreeRoot?: string,
+  matcher: SnapshotExclusionMatcher,
 ): Promise<ParsedDeltaStatus> {
   const { stdout, stderr } = await runGitCapture(
     worktreePath,
@@ -246,7 +266,7 @@ async function readDeltaGitStatus(
     if (!rel) continue;
     if (xy === '!!') {
       if (rel === WORKTREE_SESSION_FILE) continue;
-      if (isDisposableIgnoredEntry(rawEntry, worktreeRoot)) continue;
+      if (isExcludedBySnapshotMatcher(rel, matcher)) continue;
       if (rawEntry.endsWith('/')) {
         ignoredNonDisposableDirs.add(rel);
       } else {
@@ -356,7 +376,11 @@ async function walkWorktreeTree(options: {
         (isDir && knownDirs?.has(rel) === true) ||
         (!isDir && knownFiles?.has(rel) === true);
 
-      const excludedByMatcher = isExcludedBySnapshotMatcher(rel, matcher);
+      const excludedByMatcher =
+        isExcludedBySnapshotMatcher(rel, matcher) ||
+        (isFile &&
+          collapsedIgnoredDirs.has(relativeDir) &&
+          isCargoCacheFile(rel));
 
       if (excludedByMatcher && !explicitlyKnown) {
         hadExcludedChild = true;
@@ -438,7 +462,7 @@ export async function planDeltaSnapshotCapture(options: {
   const maxFiles = bounds?.maxFiles ?? DEFAULT_SNAPSHOT_MAX_FILES;
   const maxTotalBytes = bounds?.maxTotalBytes ?? DEFAULT_SNAPSHOT_MAX_BYTES;
 
-  const status = await readDeltaGitStatus(worktreePath, matcher.worktreeRoot);
+  const status = await readDeltaGitStatus(worktreePath, matcher);
 
   // Any status entry that resolves to a directory (nested untracked repo,
   // symlink->dir typechange, non-disposable ignored dir) must have all of its
@@ -672,7 +696,7 @@ export async function verifyDeltaCheckoutMatchesCapture(options: {
     }
   }
 
-  const status = await readDeltaGitStatus(worktreePath, matcher.worktreeRoot);
+  const status = await readDeltaGitStatus(worktreePath, matcher);
 
   const expectedDeleted = new Set<string>();
   for (const rawDel of expected.deleted) {

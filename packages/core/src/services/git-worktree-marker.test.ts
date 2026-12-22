@@ -137,7 +137,7 @@ describe('strict worktree session markers', () => {
     // owner as "no marker — allow removal", so the lenient read must still
     // resolve the owner while writes stay refused.
     const markerPath = path.join(repo, '.qwen-session');
-    const stagedPath = `${markerPath}.deadbeef.tmp`;
+    const stagedPath = `${markerPath}.deadbeefcafe.tmp`;
     await fs.writeFile(stagedPath, 'session-a', 'utf8');
     await fs.link(stagedPath, markerPath);
 
@@ -287,7 +287,7 @@ describe('prepared worktree cleanup', () => {
     const { baseCommit, service, worktreePath } =
       await createPreparedWorktree('marker-temp');
     await fs.writeFile(
-      path.join(worktreePath, '.qwen-session.deadbeef.tmp'),
+      path.join(worktreePath, '.qwen-session.deadbeefcafe.tmp'),
       'staged',
       'utf8',
     );
@@ -315,7 +315,7 @@ describe('prepared worktree cleanup', () => {
       false,
     );
     const markerPath = path.join(worktreePath, '.qwen-session');
-    const stagedPath = `${markerPath}.deadbeef.tmp`;
+    const stagedPath = `${markerPath}.deadbeefcafe.tmp`;
     await fs.writeFile(stagedPath, 'session-a', 'utf8');
     await fs.link(stagedPath, markerPath);
 
