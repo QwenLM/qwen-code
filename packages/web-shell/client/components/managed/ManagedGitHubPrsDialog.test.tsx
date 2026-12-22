@@ -236,6 +236,131 @@ describe('Managed shared GitHub PR UI', () => {
     expect(portal.textContent).toContain('src/shared.ts');
   });
 
+  it('enriches Managed PRs with activity from sessions in the current workspace', async () => {
+    const githubPrs: NonNullable<ManagedAgentProvider['githubPrs']> = {
+      bindSessionPr: vi.fn(),
+      unbindSessionPr: vi.fn(),
+      refreshSessionPrs: vi.fn(),
+      listWorkspacePrs: vi.fn().mockResolvedValue({
+        v: 1,
+        workspaceCwd: 'ws-1',
+        available: true,
+        truncated: false,
+        fetchedAt: Date.parse('2026-12-19T08:00:00Z'),
+        limit: 30,
+        pullRequests: [
+          {
+            number: 88,
+            title: 'Failing verification',
+            url: 'https://github.com/org/repo/pull/88',
+            state: 'open',
+            headRefName: 'feat/failing',
+            baseRefName: 'main',
+            author: 'alice',
+            headSha: 'abc1234',
+            updatedAt: Math.floor(Date.parse('2026-12-19T08:00:00Z') / 1000),
+            reviewDecision: null,
+            checks: 'passing',
+          },
+          {
+            number: 89,
+            title: 'Other workspace',
+            url: 'https://github.com/org/repo/pull/89',
+            state: 'open',
+            headRefName: 'feat/other',
+            baseRefName: 'main',
+            author: 'bob',
+            headSha: 'def4567',
+            updatedAt: Math.floor(Date.parse('2026-12-19T08:00:00Z') / 1000),
+            reviewDecision: null,
+            checks: 'passing',
+          },
+        ],
+      }),
+      listWorkspacePrFiles: vi.fn(),
+      getCredentialStatus: vi.fn().mockResolvedValue({
+        workspaceId: 'ws-1',
+        configured: true,
+        source: 'workspace',
+        host: 'github.com',
+        localGhFallbackEnabled: false,
+      }),
+      setCredential: vi.fn(),
+    };
+    const failedActivity = (headSha: string) => ({
+      observedAt: '2026-12-19T08:00:00Z',
+      headSha,
+      checks: 'passing' as const,
+      mergeable: 'conflicting' as const,
+      verification: {
+        status: 'failed' as const,
+        headSha,
+        updatedAt: '2026-12-19T08:00:00Z',
+      },
+    });
+
+    await act(async () => {
+      root.render(
+        <I18nProvider initialLanguage="en">
+          <WebShellPortalRootContext.Provider value={portal}>
+            <ManagedGitHubPrsDialog
+              githubPrs={githubPrs}
+              workspaceId="ws-1"
+              workspaceLabel="Repo"
+              clientId="client-1"
+              sessions={[
+                makeSession({
+                  sessionId: 'session-ws1',
+                  prs: [
+                    {
+                      number: 88,
+                      url: 'https://github.com/org/repo/pull/88',
+                      state: 'open',
+                      activity: failedActivity('abc1234'),
+                    },
+                  ],
+                }),
+                makeSession({
+                  sessionId: 'session-ws2',
+                  workspace: { workspaceId: 'ws-2', cwdRelative: '.' },
+                  prs: [
+                    {
+                      number: 89,
+                      url: 'https://github.com/org/repo/pull/89',
+                      state: 'open',
+                      activity: failedActivity('def4567'),
+                    },
+                  ],
+                }),
+              ]}
+              onClose={vi.fn()}
+            />
+          </WebShellPortalRootContext.Provider>
+        </I18nProvider>,
+      );
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(
+      portal.querySelector(
+        '[data-testid="github-pr-verification-failed-badge-88"]',
+      ),
+    ).not.toBeNull();
+    expect(
+      portal.querySelector('[data-testid="github-pr-conflict-badge-88"]'),
+    ).not.toBeNull();
+    expect(
+      portal.querySelector(
+        '[data-testid="github-pr-verification-failed-badge-89"]',
+      ),
+    ).toBeNull();
+    expect(
+      portal.querySelector('[data-testid="github-pr-conflict-badge-89"]'),
+    ).toBeNull();
+  });
+
   it('passes the workspace cwdRelative through the workspace PR list and files', async () => {
     const githubPrs: NonNullable<ManagedAgentProvider['githubPrs']> = {
       bindSessionPr: vi.fn(),
