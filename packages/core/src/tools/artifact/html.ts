@@ -91,8 +91,9 @@ export function validateSelfContained(input: string): string | null {
     return `Artifact must be self-contained — found browser network egress (${truncate(extScript[0])}). Embed data in the artifact instead of fetching it at runtime.`;
   }
 
+  // Attribute order is insignificant in HTML: match both halves inside one tag.
   const metaRefresh =
-    /<meta\b[^>]*http-equiv\s*=\s*["']?refresh["']?[^>]*\burl\s*=\s*(?:https?:)?\/\//i.exec(
+    /<meta\b(?=[^>]*http-equiv\s*=\s*["']?refresh["']?)(?=[^>]*\burl\s*=\s*(?:https?:)?\/\/)[^>]*/i.exec(
       scan,
     );
   if (metaRefresh) {
