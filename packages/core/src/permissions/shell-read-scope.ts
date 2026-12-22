@@ -88,14 +88,14 @@ function staticWord(node: SyntaxNode): string | null {
 async function readsOnlyAllowedPaths(
   command: string,
   cwd: string,
-  canRead: (filePath: string) => boolean,
+  canRead: (filePath: string, segment?: string) => boolean,
 ): Promise<boolean> {
   const tree = await parseShellCommand(command);
   try {
     // A relative word is checked against each directory the command may be in.
     let directories = [cwd];
     const cdMustSucceed = !RUNS_AFTER_FAILURE.test(command);
-    const allowed = (word: string): boolean => {
+    const allowed = (word: string, owner?: SyntaxNode): boolean => {
       if (STANDARD_STREAM.test(word)) return true;
       if (word.startsWith('~')) {
         if (word !== '~' && !word.startsWith('~/')) return false;
@@ -105,9 +105,14 @@ async function readsOnlyAllowedPaths(
         process.platform === 'win32'
           ? [word, word.replace(/\\/g, '/')]
           : [word];
+      // A segment grant only applies to the same absolute operand after cd.
+      const absolute =
+        owner && path.isAbsolute(word) ? path.normalize(word) : undefined;
       return spellings.every((spelling) =>
         directories.every((directory) =>
-          resolveBothWays(directory, spelling).every(canRead),
+          resolveBothWays(directory, spelling).every((filePath) =>
+            canRead(filePath, filePath === absolute ? owner?.text : undefined),
+          ),
         ),
       );
     };
@@ -185,7 +190,7 @@ async function readsOnlyAllowedPaths(
           if (!allowed(value)) return false;
         } else if (pattern) {
           pattern = false;
-        } else if (word !== '-' && !allowed(word)) {
+        } else if (word !== '-' && !allowed(word, node)) {
           return false;
         }
       }
@@ -203,7 +208,7 @@ async function readsOnlyAllowedPaths(
 export async function isUnpromptedShellRead(
   command: string,
   cwd: string,
-  canRead: (filePath: string) => boolean,
+  canRead: (filePath: string, segment?: string) => boolean,
 ): Promise<boolean> {
   return (
     (await isShellCommandReadOnlyASTInDirectory(command, cwd)) &&

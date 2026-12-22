@@ -4,7 +4,11 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { describe, it, expect, vi } from 'vitest';
+import fs from 'node:fs';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
+import * as gitConfig from '../utils/git-config-safety.js';
+import * as paths from '../utils/paths.js';
 import { createMockWorkspaceContext } from '../test-utils/mockWorkspaceContext.js';
 import type { Config } from '../index.js';
 import type { AnyToolInvocation } from '../index.js';
@@ -604,6 +608,88 @@ describe('tools that run only when allowed outright', () => {
     expect(flow.finalPermission).toBe('ask');
   });
 });
+
+describe.each([ToolNames.SHELL, ToolNames.MONITOR])(
+  'explicit shell read permissions for %s',
+  (toolName) => {
+    const cwd = path.resolve('/mock/repo');
+    const shared = path.resolve('/mock/shared').replaceAll('\\', '/');
+    const prefix = shared.startsWith('/') ? `/${shared}` : shared;
+    const read = `Read(${prefix}/**)`;
+    const cat = `cat ${shared}/notes.txt`;
+    const diff = `git diff --no-index ${shared}/notes.txt README.md`;
+    const compound = `cd src && ${cat}`;
+
+    beforeEach(() => {
+      vi.spyOn(paths, 'realpathNearestExisting').mockImplementation((p) => p);
+      vi.spyOn(fs.realpathSync, 'native').mockImplementation((p) => String(p));
+      vi.spyOn(gitConfig, 'getLocalGitConfigRisk').mockReturnValue({
+        diffExternal: false,
+        fsmonitor: false,
+      });
+    });
+
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+
+    const decide = async (
+      command: string,
+      allow: string[],
+      { directory = cwd, deny = [] as string[], sandbox = false } = {},
+    ) => {
+      const pm = new PermissionManager(
+        {
+          getPermissionsAllow: () => allow,
+          getPermissionsDeny: () => deny,
+          getPermissionsAsk: () => [],
+          getCwd: () => cwd,
+          getProjectRoot: () => cwd,
+          getShellExecutionSandbox: () => sandbox,
+        },
+        (file) => paths.isSubpath(cwd, file),
+      );
+      pm.initialize();
+      const flow = await evaluatePermissionFlow(
+        mockConfig({ getPermissionManager: () => pm }),
+        mockInvocation(),
+        toolName,
+        { command, directory },
+      );
+      return flow.finalPermission;
+    };
+
+    it('honors Read for the outside input of a no-index comparison', async () => {
+      expect(await decide(diff, [read])).toBe('allow');
+      expect(await decide(diff, [])).toBe('ask');
+      expect(await decide(diff, [`Read(${prefix}/other.txt)`])).toBe('ask');
+      expect(await decide(diff, [read], { sandbox: true })).toBe('ask');
+      expect(await decide(diff, [read], { deny: [read] })).toBe('deny');
+    });
+
+    it('matches relative Read rules from the invocation directory', async () => {
+      const directory = path.join(cwd, 'src');
+      const relative = 'Read(../../shared/**)';
+      expect(await decide(cat, [relative], { directory })).toBe('allow');
+      expect(await decide(cat, [read], { directory })).toBe('allow');
+      expect(await decide(cat, [relative])).toBe('ask');
+      expect(await decide(cat, [read], { directory, deny: [relative] })).toBe(
+        'deny',
+      );
+    });
+
+    it('keeps a Shell grant scoped to its absolute read after cd', async () => {
+      const allow = [`Shell(${cat})`];
+      expect(await decide(compound, allow)).toBe('allow');
+      expect(await decide(compound, [])).toBe('ask');
+      expect(await decide(compound, allow, { deny: [read] })).toBe('deny');
+      expect(await decide(compound, allow, { sandbox: true })).toBe('ask');
+      expect(
+        await decide(`${compound} && cat ${shared}/other.txt`, allow),
+      ).toBe('ask');
+    });
+  },
+);
 
 describe('unattended shell file permissions', () => {
   const restricted = [
