@@ -16,10 +16,6 @@ import {
   parseShellCommand,
 } from '../utils/shellAstParser.js';
 import { realpathNearestExisting } from '../utils/paths.js';
-import {
-  isPathWithinRoot,
-  resolveWorkspacePath,
-} from '../utils/workspaceContext.js';
 import { shellWords } from './shell-semantics.js';
 
 /** Read-only commands whose arguments never name a file to open. */
@@ -52,56 +48,19 @@ const EXPANSIONS = new Set([
 const BRACE_LIST = /\{[^}]*(?:,|\.\.)[^}]*\}/;
 const STANDARD_STREAM = /^\/dev\/(?:null|stdin|fd\/0)$/;
 
-function isPatternCommand(name: string, words: string[]): boolean {
-  return PATTERN_COMMANDS.has(name) || (name === 'git' && words[0] === 'grep');
-}
-
-/** Classify patterns and files once so option values aren't parsed twice. */
-export function patternOperands(name: string, words: string[]) {
-  const files = new Map<number, string>();
-  const expressions = new Set<number>();
-  if (!isPatternCommand(name, words)) return { files, expressions };
-  let knownGrepOptions = name === 'grep';
-  for (let i = 0; i < words.length; i++) {
-    const word = words[i]!;
-    if (word === '--') break;
-    if (knownGrepOptions && word === '-e' && i + 1 < words.length) {
-      expressions.add(i);
-      i++;
-    } else if (word === '-f' && i + 1 < words.length) {
-      files.set(i, words[i + 1]!);
-      i++;
-    } else if (word.startsWith('-f') && word.length > 2) {
-      files.set(i, word.slice(2));
-    } else if (
-      knownGrepOptions &&
-      expressions.size > 0 &&
-      files.size > 0 &&
-      !word.startsWith('-')
-    ) {
-      // With both kinds of pattern, keep positional inputs even if the
-      // general extractor consumed one as part of a file option.
-      files.set(i, word);
-    } else if (word.startsWith('-') && !/^-[EFGcinvwx]+$/.test(word)) {
-      // An unrecognised option may consume the next word. Keep checking paths.
-      knownGrepOptions = false;
-    }
-  }
-  return { files, expressions };
-}
-
 type SyntaxNode = Awaited<ReturnType<typeof parseShellCommand>>['rootNode'];
 
 const isQuoted = (node: SyntaxNode): boolean =>
   node.type === 'raw_string' || node.type === 'string';
 
 /**
- * Where a word leads: as written, which is how `cd` reads `..`, and with each
- * link followed first, which is how opening a file reads it.
+ * Where a word leads. `..` has two readings: as written, which is how `cd`
+ * takes it, and with each link followed first, which is how opening a file does.
  */
 function resolveBothWays(directory: string, word: string): string[] {
+  if (!word.includes('..')) return [path.resolve(directory, word)];
   const root = path.isAbsolute(word) ? path.parse(word).root : '';
-  let opened = root || directory;
+  let opened = root || realpathNearestExisting(directory);
   for (const segment of word.slice(root.length).split(path.sep)) {
     opened = realpathNearestExisting(path.resolve(opened, segment));
   }
@@ -131,15 +90,15 @@ function staticWord(node: SyntaxNode): string | null {
 function locateAllowed(
   command: string,
   segments: readonly string[],
-  isAllowed: (segment: string, index: number) => boolean,
+  isAllowed: (segment: string) => boolean,
 ): Array<[start: number, end: number]> {
   const ranges: Array<[number, number]> = [];
   let end = 0;
-  for (const [index, segment] of segments.entries()) {
+  for (const segment of segments) {
     const start = command.indexOf(segment, end);
     if (start < 0 || !/^[\s;&|()]*$/.test(command.slice(end, start))) break;
     end = start + segment.length;
-    if (isAllowed(segment, index)) ranges.push([start, end]);
+    if (isAllowed(segment)) ranges.push([start, end]);
   }
   return ranges;
 }
@@ -154,7 +113,6 @@ async function readsOnlyAllowedPaths(
   cwd: string,
   canRead: (filePath: string) => boolean,
   allowedRanges: ReadonlyArray<[start: number, end: number]>,
-  projectRoot?: string,
 ): Promise<boolean> {
   const tree = await parseShellCommand(command);
   try {
@@ -203,26 +161,7 @@ async function readsOnlyAllowedPaths(
       const expandsGlob = argNodes.some(
         (arg) => !isQuoted(arg) && UNQUOTED_GLOB.test(arg.text),
       );
-      const noFiles = COMMANDS_WITHOUT_FILES.has(name) && !expandsGlob;
-      // A working directory inside the project is not itself a file read.
-      // Check the resolved directory too before skipping the Read rules.
-      if (
-        noFiles &&
-        projectRoot &&
-        directories.length === 1 &&
-        directories[0] === cwd &&
-        argNodes.every((arg) => staticWord(arg) !== null) &&
-        (cwd === projectRoot ||
-          (isPathWithinRoot(cwd, projectRoot) &&
-            isPathWithinRoot(
-              resolveWorkspacePath(cwd),
-              resolveWorkspacePath(projectRoot),
-            )))
-      ) {
-        continue;
-      }
-      if (name !== 'cd' && !allowed('.')) return false;
-      if (noFiles) continue;
+      if (COMMANDS_WITHOUT_FILES.has(name) && !expandsGlob) continue;
       const args = argNodes.map(staticWord);
       if (args.includes(null)) return false;
       const words = args as string[];
@@ -250,15 +189,17 @@ async function readsOnlyAllowedPaths(
         continue;
       }
 
-      const { files, expressions } = patternOperands(name, words);
+      // Commands such as `ls` read the directory they run in.
+      if (!allowed('.')) return false;
+
       let pattern =
-        isPatternCommand(name, words) &&
+        (PATTERN_COMMANDS.has(name) ||
+          (name === 'git' && words[0] === 'grep')) &&
         !words.some((word) => PATTERN_OPTION.test(word));
       const separator = SEPARATOR_OPTIONS.get(name);
       let optionsEnded = false;
       let previous = '';
-      for (let i = name === 'git' ? 1 : 0; i < words.length; i++) {
-        const word = words[i]!;
+      for (const word of name === 'git' ? words.slice(1) : words) {
         const isSeparator =
           !optionsEnded &&
           separator !== undefined &&
@@ -269,23 +210,12 @@ async function readsOnlyAllowedPaths(
           optionsEnded = true;
         } else if (!optionsEnded && word.startsWith('-') && word !== '-') {
           if (FILE_LIST_OPTION.test(word) && name !== 'rg') return false;
-          if (expressions.has(i)) {
-            i++;
-            continue;
-          }
-          const file = files.get(i);
-          if (file !== undefined) {
-            if (!allowed(file)) return false;
-            if (word === '-f') i++;
-            continue;
-          }
-          // Other options may also have a path attached.
-          const equals = word.startsWith('--') ? word.indexOf('=') : -1;
-          const value =
-            equals >= 0
-              ? word.slice(equals + 1)
-              : word.slice(Math.max(word.search(/~|\/|\.\./), 0));
-          if (!allowed(value)) return false;
+          // `--file=x` attaches a path to the option. In `-fx` and `-nfx` it
+          // can start after any letter.
+          const values = word.startsWith('--')
+            ? [word.slice(word.indexOf('=') + 1)]
+            : Array.from(word.slice(2), (_, start) => word.slice(start + 2));
+          if (!values.every(allowed)) return false;
         } else if (pattern) {
           pattern = false;
         } else if (word !== '-' && !allowed(word)) {
@@ -310,9 +240,8 @@ export async function isUnpromptedShellRead(
   canRead: (filePath: string) => boolean,
   granted?: {
     segments: readonly string[];
-    isAllowed: (segment: string, index: number) => boolean;
+    isAllowed: (segment: string) => boolean;
   },
-  projectRoot?: string,
 ): Promise<boolean> {
   return (
     (await isShellCommandReadOnlyASTInDirectory(command, cwd)) &&
@@ -323,7 +252,6 @@ export async function isUnpromptedShellRead(
       granted
         ? locateAllowed(command, granted.segments, granted.isAllowed)
         : [],
-      projectRoot,
     ))
   );
 }

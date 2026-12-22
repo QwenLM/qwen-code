@@ -16,9 +16,10 @@ This is a permission default, not a sandbox. Out of scope: commands that are not
 
 `packages/core/src/permissions/shell-read-scope.ts` answers one question for a command that is already classified as read-only: does every path it names pass a given check? Shell and Monitor use it for their default permission and to choose which parts of a compound command the prompt lists. The permission manager uses it when it resolves the default for a command no rule matched; otherwise an allowed command could carry an outside read with it (`npm test && cat /etc/passwd`).
 
-- **Allowed locations** are those of `read_file`: the workspace and the product's own temporary, skill, plan and similar directories. In the permission manager, `Read(...)` rules also count: an allow rule permits the path, and a deny rule denies the command. Any rule for reading files therefore sends a shell command through the full rule evaluation, because this check knows more commands than the rule prefilter does.
+- **Allowed locations** are those of `read_file`: the workspace and the product's own temporary, skill, plan and similar directories. In the permission manager, a `Read(...)` allow rule also permits the path as written, as it does for `read_file`. Such a rule therefore sends a shell command through the full rule evaluation, because this check knows more commands than the rule prefilter does.
+- **The check only turns `allow` into `ask`.** It takes any word for a path, so a wrong guess may cost a prompt but must never refuse a command. `Read(...)` deny and ask rules therefore stay out of it. They act, as before, on the file operations that the rule engine extracts from a command. An operand the engine does not know, such as the files of `git diff --no-index`, is to be added there, not here.
 - **A matching Shell allow rule covers its command**, whatever it reads, also as one part of a compound command. The other parts are still checked.
-- **Every word is a path unless known otherwise.** Search patterns, `sed` and `awk` programs, field separators, `/dev/null`, and the arguments of commands that open no files, such as `echo`, are exempt.
+- **Every word is a path unless known otherwise.** Search patterns, `sed` and `awk` programs, field separators, `/dev/null`, and the arguments of commands that open no files, such as `echo`, are exempt. A value attached to a short option can start after any letter (`-fx`, `-nfx`), so every reading is checked.
 - **What cannot be resolved asks**: variables, brace lists, patterns that can match `..`, `cd` without a target, and options that read file names from a file.
 - **The current directory counts as a path**, since commands such as `ls` read it.
 - **`cd` is followed**, even when a rule allows it. After `cd x && ...`, paths are resolved from `x`. Where a later command could run although `cd` failed, paths must be allowed from both directories.
@@ -28,10 +29,12 @@ This is a permission default, not a sandbox. Out of scope: commands that are not
 
 - A pattern that reaches a link inside the workspace (`cat src/*/file`), and recursive commands that follow links, are not expanded.
 - Git commands can show history of the whole repository even when the workspace is a subdirectory.
-- Some harmless commands ask, for example `cd src; cat ../a.txt` from the workspace root.
+- `Read(...)` deny and ask rules do not see operands that the rule engine does not extract. This is unchanged.
+- Some harmless commands ask, for example `cd src; cat ../a.txt` from the workspace root, or `git log -L1,5:src/a.ts`.
 
 ## Acceptance criteria
 
 - Outside reads through absolute, relative, home, variable, redirected, wrapped, linked and option-carried paths return `ask` for Shell and Monitor, including next to an allowed command.
 - Ordinary commands inside the workspace still return `allow`.
+- Compared with the decision without this check, the only change is from `allow` to `ask`. The compared commands that stay inside the workspace are decided the same under every compared rule set.
 - `Read(...)` and Shell allow rules for the location still avoid the prompt.

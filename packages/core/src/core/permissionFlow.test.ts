@@ -8,12 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
 import * as gitConfig from '../utils/git-config-safety.js';
-import * as shellAst from '../utils/shellAstParser.js';
-import * as rules from '../permissions/rule-parser.js';
-import * as semantics from '../permissions/shell-semantics.js';
-import { isUnpromptedShellRead } from '../permissions/shell-read-scope.js';
 import * as paths from '../utils/paths.js';
-import * as workspace from '../utils/workspaceContext.js';
 import { createMockWorkspaceContext } from '../test-utils/mockWorkspaceContext.js';
 import type { Config } from '../index.js';
 import type { AnyToolInvocation } from '../index.js';
@@ -641,7 +636,6 @@ describe.each([ToolNames.SHELL, ToolNames.MONITOR])(
 
     beforeEach(() => {
       vi.spyOn(paths, 'realpathNearestExisting').mockImplementation((p) => p);
-      vi.spyOn(workspace, 'resolveWorkspacePath').mockImplementation((p) => p);
       vi.spyOn(fs.realpathSync, 'native').mockImplementation((p) => String(p));
       vi.spyOn(gitConfig, 'getLocalGitConfigRisk').mockReturnValue({
         diffExternal: false,
@@ -653,13 +647,12 @@ describe.each([ToolNames.SHELL, ToolNames.MONITOR])(
       vi.restoreAllMocks();
     });
 
-    const evaluate = (
+    const decide = async (
       command: string,
       allow: string[],
       {
-        directory = '',
+        directory = cwd,
         deny = [] as string[],
-        ask = [] as string[],
         sandbox = false,
         byDefault = 'ask',
       } = {},
@@ -668,178 +661,27 @@ describe.each([ToolNames.SHELL, ToolNames.MONITOR])(
         {
           getPermissionsAllow: () => allow,
           getPermissionsDeny: () => deny,
-          getPermissionsAsk: () => ask,
+          getPermissionsAsk: () => [],
           getCwd: () => cwd,
           getProjectRoot: () => cwd,
           getShellExecutionSandbox: () => sandbox,
+          getWorkspaceContext: () => ({
+            isPathWithinWorkspace: (file) => paths.isSubpath(cwd, file),
+          }),
         },
         (file) => paths.isSubpath(cwd, file),
       );
       pm.initialize();
-      return evaluatePermissionFlow(
+      const flow = await evaluatePermissionFlow(
         mockConfig({ getPermissionManager: () => pm }),
         mockInvocation({
           getDefaultPermission: vi.fn().mockResolvedValue(byDefault),
         }),
         toolName,
-        directory ? { command, directory } : { command },
+        { command, directory },
       );
+      return flow.finalPermission;
     };
-    const decide = async (...args: Parameters<typeof evaluate>) =>
-      (await evaluate(...args)).finalPermission;
-
-    function mockPatternInput(name: string, args: string[]) {
-      const input = 'parsed-input';
-      vi.spyOn(
-        shellAst,
-        'isShellCommandReadOnlyASTInDirectory',
-      ).mockResolvedValue(true);
-      vi.spyOn(shellAst, 'parseShellCommand').mockResolvedValue({
-        rootNode: {
-          type: 'command',
-          childCount: args.length,
-          childForFieldName: () => ({ text: name }),
-          fieldNameForChild: () => 'argument',
-          child: (i: number) => ({
-            type: 'word',
-            text: args[i],
-            childCount: 0,
-          }),
-        },
-        delete: vi.fn(),
-      } as unknown as Awaited<ReturnType<typeof shellAst.parseShellCommand>>);
-      vi.spyOn(semantics, 'shellWords').mockImplementation((text) =>
-        text === input ? [name, ...args] : [text],
-      );
-      return input;
-    }
-
-    function mockGrepInput(count = false) {
-      const label = 'label';
-      const args = ['-e', '-f' + label, '-fpatterns', 'source'];
-      if (count) args.unshift('-c');
-      const input = mockPatternInput('grep', args);
-      vi.spyOn(
-        semantics,
-        'extractShellOperationsAcrossCommand',
-      ).mockImplementation(() =>
-        semantics.extractShellArgumentOperations('grep', args, cwd),
-      );
-      return { input, label };
-    }
-
-    it('keeps parsed grep search text distinct from file operands', async () => {
-      const { input } = mockGrepInput();
-      const readable = new Set([
-        cwd,
-        path.join(cwd, 'source'),
-        path.join(cwd, 'patterns'),
-      ]);
-      expect(
-        await isUnpromptedShellRead(input, cwd, (p) => readable.has(p)),
-      ).toBe(true);
-    });
-
-    it.each([false, true])('separates grep text, count=%s', async (count) => {
-      const { input, label } = mockGrepInput(count);
-      const allow = [`Shell(${input})`];
-      expect(await decide(input, allow, { deny: [`Read(./${label})`] })).toBe(
-        'allow',
-      );
-      for (const file of ['source', 'patterns']) {
-        const rule = `Read(./${file})`;
-        expect(await decide(input, allow, { deny: [rule] })).toBe('deny');
-        expect(await evaluate(input, allow, { ask: [rule] })).toMatchObject({
-          finalPermission: 'ask',
-          pmForcedAsk: true,
-        });
-      }
-    });
-
-    it.each([
-      ['grep', 'patterns'],
-      ['rg', 'rules/patterns'],
-      ['sed', 'patterns'],
-      ['awk', 'rules/patterns'],
-    ])('checks parsed pattern file operands for %s', async (name, operand) => {
-      const input = mockPatternInput(name, ['-f' + operand]);
-      const file = path.resolve(cwd, operand);
-      const restriction = `Read(./${operand})`;
-      const canRead = vi.fn((p: string) => p === cwd);
-      expect(await isUnpromptedShellRead(input, cwd, canRead)).toBe(false);
-      expect(canRead.mock.calls.map(([p]) => p)).toContain(file);
-      canRead.mockImplementation((p) => p === cwd || p === file);
-      expect(await isUnpromptedShellRead(input, cwd, canRead)).toBe(true);
-      expect(await decide(input, [restriction])).toBe('allow');
-      expect(await decide(input, [restriction], { sandbox: true })).toBe('ask');
-
-      const allow = [`Shell(${input})`];
-      expect(await decide(input, allow, { deny: [restriction] })).toBe('deny');
-      expect(
-        await evaluate(input, allow, { ask: [restriction] }),
-      ).toMatchObject({
-        finalPermission: 'ask',
-        pmForcedAsk: true,
-      });
-    });
-
-    it.each([false, true])(
-      'checks parsed comparison inputs after a directory change (intermediate segment: %s)',
-      async (intermediate) => {
-        const input = 'parsed-list';
-        const segments = [
-          'cd',
-          ...(intermediate ? ['stage'] : []),
-          'comparison',
-        ];
-        let directory = semantics.shellWords("'文档'");
-        const files = ['first', 'second'];
-        const allow = segments.map((segment) => `Shell(${segment})`);
-        const first = 'Read(./文档/first)';
-        const second = 'Read(./文档/second)';
-        vi.spyOn(rules, 'splitCompoundCommand').mockImplementation((text) =>
-          text === input ? segments : [text],
-        );
-        vi.spyOn(rules, 'splitCompoundCommandSegments').mockImplementation(
-          (text) =>
-            (text === input ? segments : [text]).map(
-              (command, index, list) => ({
-                command,
-                terminator: index < list.length - 1 ? '&&' : '',
-              }),
-            ),
-        );
-        vi.spyOn(
-          semantics,
-          'extractShellOperationsAcrossCommand',
-        ).mockImplementation(() => []);
-        vi.spyOn(semantics, 'shellWords').mockImplementation((text) => {
-          if (text === 'cd') return ['cd', ...directory];
-          if (text === 'comparison')
-            return ['git', 'diff', '--no-index', ...files];
-          return [text];
-        });
-
-        expect(await decide(input, allow, { deny: ['Read(./first)'] })).toBe(
-          'allow',
-        );
-        expect(
-          await evaluate(input, allow, { deny: [second], ask: [first] }),
-        ).toMatchObject({
-          finalPermission: 'deny',
-          denyMessage: expect.stringContaining(second),
-        });
-        expect(await evaluate(input, allow, { ask: [first] })).toMatchObject({
-          finalPermission: 'ask',
-          pmForcedAsk: true,
-        });
-        directory = [];
-        expect(await evaluate(input, allow, { deny: [first] })).toMatchObject({
-          finalPermission: 'ask',
-          pmForcedAsk: true,
-        });
-      },
-    );
 
     it.each([
       diff,
@@ -851,65 +693,7 @@ describe.each([ToolNames.SHELL, ToolNames.MONITOR])(
       expect(await decide(command, [])).toBe('ask');
       expect(await decide(command, [`Read(${prefix}/other.txt)`])).toBe('ask');
       expect(await decide(command, [read], { sandbox: true })).toBe('ask');
-      expect(await decide(command, [read], { deny: [read] })).toBe('deny');
-    });
-
-    it('keeps explicit Read restrictions ahead of a Git grant', async () => {
-      const allow = [`Shell(${diff})`];
-      expect(await decide(diff, allow)).toBe('allow');
-      expect(
-        await decide(diff, allow, { deny: [`Read(${prefix}/other.txt)`] }),
-      ).toBe('allow');
-      expect(await evaluate(diff, allow, { deny: [read] })).toMatchObject({
-        finalPermission: 'deny',
-        denyMessage: expect.stringContaining(read),
-      });
-      for (const grants of [[], allow, [read]]) {
-        expect(await evaluate(diff, grants, { ask: [read] })).toMatchObject({
-          finalPermission: 'ask',
-          pmForcedAsk: true,
-        });
-      }
-      expect(await evaluate(diff, [])).toMatchObject({
-        finalPermission: 'ask',
-        pmForcedAsk: false,
-      });
-    });
-
-    it.each([
-      ['src', 'src'],
-      ['文档', '文档'],
-      ['"文档"', '文档'],
-    ])('checks Git inputs in %s', async (operand, dir) => {
-      const comparison = 'git diff --no-index notes.txt README.md';
-      const command = `cd ${operand} && ${comparison}`;
-      const grants = [`Shell(cd ${dir})`, `Shell(${comparison})`];
-      const original = 'Read(./notes.txt)';
-      const actual = `Read(./${dir}/notes.txt)`;
-      const second = `Read(/${dir}/README.md)`;
-
-      expect(
-        await evaluate(command, grants, { deny: [original] }),
-      ).toMatchObject({ finalPermission: 'allow', pmExplicitAllow: true });
-      expect(await decide(command, grants, { ask: [original] })).toBe('allow');
-      expect(await decide(command, [], { deny: [original] })).toBe('ask');
-      expect(
-        await decide(command, [], { deny: [original], sandbox: true }),
-      ).toBe('ask');
-      expect(await decide(`cd "$DIR" && ${comparison}`, [read])).toBe('ask');
-      expect(await evaluate(command, grants, { ask: [actual] })).toMatchObject({
-        finalPermission: 'ask',
-        pmForcedAsk: true,
-      });
-      expect(
-        await evaluate(command, grants, { deny: [actual, original] }),
-      ).toMatchObject({
-        finalPermission: 'deny',
-        denyMessage: expect.stringContaining(actual),
-      });
-      expect(
-        await decide(command, grants, { ask: [actual], deny: [second] }),
-      ).toBe('deny');
+      expect(await decide(command, [read], { deny: [read] })).toBe('ask');
     });
 
     it('checks both files after the Git option terminator', async () => {
@@ -917,73 +701,15 @@ describe.each([ToolNames.SHELL, ToolNames.MONITOR])(
       const notes = `Read(${prefix}/notes.txt)`;
       const other = `Read(${prefix}/other.txt)`;
       expect(await decide(command, [notes])).toBe('ask');
-      expect(await decide(command, [read], { deny: [other] })).toBe('deny');
-      expect(await decide(command, [], { deny: [notes] })).toBe('deny');
-      expect(await decide(command, [], { deny: [other] })).toBe('deny');
-      expect(await decide(command, [], { ask: [notes], deny: [other] })).toBe(
-        'deny',
-      );
+      expect(await decide(command, [read], { deny: [other] })).toBe('ask');
     });
 
-    it('does not treat literal output in the workspace as a file read', async () => {
-      const display = 'echo hello';
-      for (const rule of ['Read', 'Read(./**)']) {
-        expect(
-          await decide(display, [], { deny: [rule], byDefault: 'allow' }),
-        ).toBe('allow');
-        expect(
-          await decide(display, [], { ask: [rule], byDefault: 'allow' }),
-        ).toBe('allow');
-      }
-      expect(await decide(display, [], { deny: ['Read'], sandbox: true })).toBe(
-        'ask',
-      );
-      expect(await decide('ls', [], { deny: ['Read'] })).toBe('deny');
-      expect(await decide(cat, [], { deny: ['Read'] })).toBe('deny');
-      expect(
-        await decide(display, [read], { directory: '/mock/elsewhere' }),
-      ).toBe('ask');
+    it('checks the directory a command without paths runs in', async () => {
+      const directory = path.resolve('/mock/elsewhere');
+      expect(await decide('ls', [read], { directory })).toBe('ask');
+      expect(await decide('ls', [read], { directory: shared })).toBe('allow');
+      expect(await decide('ls', [read])).toBe('allow');
     });
-
-    it('distinguishes literal output from reads in a workspace subdirectory', async () => {
-      const directory = path.join(cwd, 'src');
-      const options = { directory, byDefault: 'allow', deny: ['Read'] };
-      expect(await decide('echo hello', [], options)).toBe('allow');
-      expect(
-        await decide('echo hello', [], {
-          directory,
-          ask: ['Read'],
-          byDefault: 'allow',
-        }),
-      ).toBe('allow');
-      expect(await decide('ls', [], options)).toBe('deny');
-      expect(await decide('cat notes.txt', [], options)).toBe('deny');
-      expect(
-        await decide('echo hello', [], {
-          directory,
-          deny: ['Read'],
-          sandbox: true,
-        }),
-      ).toBe('ask');
-
-      const resolve = (p: string) => (p === directory ? shared : p);
-      vi.mocked(workspace.resolveWorkspacePath).mockImplementation(resolve);
-      vi.mocked(paths.realpathNearestExisting).mockImplementation(resolve);
-      expect(await decide('echo hello', [], options)).toBe('deny');
-    });
-
-    it.each(['ls', 'pwd'])(
-      'checks the working directory of %s without file operands',
-      async (command) => {
-        const directory = path.resolve('/mock/elsewhere');
-        expect(await decide(command, [], { directory })).toBe('ask');
-        expect(await decide(command, [read], { directory })).toBe('ask');
-        expect(await decide(command, [read], { directory: shared })).toBe(
-          'allow',
-        );
-        expect(await decide(command, [read])).toBe('allow');
-      },
-    );
 
     it('covers a redirected and piped command, and lets a Read deny win', async () => {
       const allow = ['Shell(cat *)'];

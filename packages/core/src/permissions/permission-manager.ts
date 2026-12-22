@@ -19,19 +19,16 @@ import {
   hasAmbiguousMcpGrant,
   resolveToolName,
   splitCompoundCommand,
-  splitCompoundCommandSegments,
   SHELL_TOOL_NAMES,
   toolMatchesRuleToolName,
   warnDroppedPermissionRule,
 } from './rule-parser.js';
 import type { McpToolIdentity, PathMatchContext } from './rule-parser.js';
 import type { ToolRegistry } from '../tools/tool-registry.js';
-import {
-  extractShellOperationsAcrossCommand,
-  shellWords,
-} from './shell-semantics.js';
+import type { WorkspaceContext } from '../utils/workspaceContext.js';
+import { extractShellOperationsAcrossCommand } from './shell-semantics.js';
 import type { ShellOperation } from './shell-semantics.js';
-import { isUnpromptedShellRead, patternOperands } from './shell-read-scope.js';
+import { isUnpromptedShellRead } from './shell-read-scope.js';
 import {
   classifyShellCommandSafetyInDirectory,
   isShellCommandReadOnlyAST,
@@ -183,63 +180,6 @@ function splitCommandForRules(command: string, toolName: string): string[] {
   return splitCompoundCommand(command);
 }
 
-interface ShellSegmentContext extends PermissionCheckContext {
-  readDirectory?: string | null;
-}
-
-// Keep Read rules relative to the invocation, but resolve each input in its
-// segment's directory. A null directory means the move is not certain.
-function segmentContexts(
-  ctx: PermissionCheckContext,
-  commands: string[],
-): ShellSegmentContext[] {
-  const changesDirectory = /^(?:cd|pushd|popd)(?:\s|$)/;
-  if (!ctx.command || !commands.some((cmd) => changesDirectory.test(cmd))) {
-    return commands.map((command) => ({ ...ctx, command }));
-  }
-  const parts = splitCompoundCommandSegments(ctx.command);
-  let directory: string | null = '.';
-  let sequential = true;
-  return commands.map((command, index) => {
-    const segment = { ...ctx, command, readDirectory: directory };
-    const part = parts[index];
-    sequential &&= part?.command === command && part.terminator === '&&';
-    if (changesDirectory.test(command)) {
-      const [name, ...args] = shellWords(command);
-      if (args[0] === '--') args.shift();
-      const target = args[0];
-      if (
-        name !== 'cd' ||
-        args.length !== 1 ||
-        !target ||
-        !/^[\p{L}\d_./][\p{L}\d_./ -]*$/u.test(target)
-      ) {
-        directory = null;
-      } else if (directory !== null) {
-        directory = path.isAbsolute(target)
-          ? target
-          : path.join(directory, target);
-      }
-    }
-    if (!sequential && directory !== '.') directory = null;
-    return segment;
-  });
-}
-
-function readOperands(command: string): string[] {
-  const [name, ...words] = shellWords(command);
-  if (name !== 'git' || words[0] !== 'diff') {
-    return [...patternOperands(name ?? '', words).files.values()];
-  }
-  const args = words.slice(1);
-  const end = args.indexOf('--');
-  const options = end < 0 ? args : args.slice(0, end);
-  if (!options.includes('--no-index')) return [];
-  const files =
-    end < 0 ? args.filter((arg) => !arg.startsWith('-')) : args.slice(end + 1);
-  return files.length === 2 ? files : [];
-}
-
 /**
  * Minimal interface for the parts of Config used by PermissionManager.
  * Keeps the dependency explicit and avoids a circular import on the
@@ -263,6 +203,7 @@ export interface PermissionManagerConfig {
   getProjectRoot?(): string;
   /** Current working directory (for resolving path patterns). */
   getCwd?(): string;
+  getWorkspaceContext?(): Pick<WorkspaceContext, 'isPathWithinWorkspace'>;
   /**
    * Live folder trust. Read on every permission decision for the session
    * allow rules a project skill granted (`trustGated`): those apply only
@@ -716,7 +657,7 @@ export class PermissionManager {
       // the top of `evaluate()` handles `cd && wrapper` patterns —
       // per-segment unwrapping handles wrappers in isolation.
       const virtualDecision = this.evaluateShellVirtualOps(
-        this.shellOperationsForRules(ctx, cwd),
+        extractShellOperationsAcrossCommand(command, cwd),
         pathCtx,
       );
       if (
@@ -767,33 +708,6 @@ export class PermissionManager {
           restrictive,
         ),
       );
-  }
-
-  private shellOperationsForRules(
-    { command, readDirectory = '.' }: ShellSegmentContext,
-    cwd: string,
-  ): ShellOperation[] {
-    if (command === undefined) return [];
-    const ops = extractShellOperationsAcrossCommand(command, cwd);
-    // A Shell grant or an earlier prompt can skip the default path check.
-    // Apply restrictive Read rules to known input files independently of it.
-    if (
-      !this.canReadPath ||
-      !this.hasDenyOrAskRuleForTool(ToolNames.READ_FILE) ||
-      splitCompoundCommandSegments(command).length > 1
-    ) {
-      return ops;
-    }
-    for (const file of readOperands(command)) {
-      if (!file || file === '-' || /^[~$]/.test(file)) continue;
-      const unknown = readDirectory === null && !path.isAbsolute(file);
-      ops.push({
-        virtualTool: ToolNames.READ_FILE,
-        filePath: path.resolve(cwd, readDirectory ?? '.', file),
-        ...(unknown && { cwdUnknown: true, pathMayDependOnCwd: true }),
-      });
-    }
-    return ops;
   }
 
   /**
@@ -889,11 +803,13 @@ export class PermissionManager {
     const changesDirectory = subCommands.some((command) =>
       /^\s*(?:cd|pushd)(?:\s|$)/.test(command),
     );
-    let fullCommandDefaultDecision: ResolvedDecision | undefined;
+    let fullCommandDefaultDecision: 'allow' | 'ask' | undefined;
 
-    const contexts = segmentContexts(ctx, subCommands);
-    for (const [index, subCmd] of subCommands.entries()) {
-      const subCtx = contexts[index]!;
+    for (const subCmd of subCommands) {
+      const subCtx: PermissionCheckContext = {
+        ...ctx,
+        command: subCmd,
+      };
       const rawDecision = this.evaluateSingle(subCtx);
 
       // Resolve 'default' to actual permission using AST analysis
@@ -911,8 +827,8 @@ export class PermissionManager {
             ctx.cwd ?? this.config.getCwd?.(),
             {
               segments: subCommands,
-              isAllowed: (_, i) =>
-                this.evaluateSingle(contexts[i]!) === 'allow',
+              isAllowed: (segment) =>
+                this.evaluateSingle({ ...ctx, command: segment }) === 'allow',
             },
           );
           decision = fullCommandDefaultDecision;
@@ -1279,41 +1195,36 @@ export class PermissionManager {
    * "relevant" rules for the surrounding compound command.
    *
    * @param command - The shell command to analyze.
-   * @returns 'allow' for reads that need no approval, 'deny' when a rule
-   * denies reading one of the files, 'ask' otherwise.
+   * @returns 'allow' for reads that need no approval, 'ask' otherwise.
    */
   private async resolveDefaultPermission(
     command: string,
     cwd?: string,
     granted?: Parameters<typeof isUnpromptedShellRead>[3],
-  ): Promise<'allow' | 'ask' | 'deny'> {
+  ): Promise<'allow' | 'ask'> {
     if (this.config.getShellExecutionSandbox?.()) return 'ask';
     try {
       const { canReadPath } = this;
-      let readDenied = false;
+      // Read deny and ask rules act on the operations extracted from the
+      // command. This check treats any word as a path, so letting it apply them
+      // would refuse commands that never open the file.
       const isReadOnly =
         cwd && canReadPath
           ? await isUnpromptedShellRead(
               command,
               cwd,
-              (filePath) => {
-                const rule = this.evaluateSingle({
+              (filePath) =>
+                canReadPath(filePath) ||
+                this.evaluateSingle({
                   toolName: ToolNames.READ_FILE,
                   filePath,
                   cwd,
-                });
-                readDenied ||= rule === 'deny';
-                return rule === 'default'
-                  ? canReadPath(filePath)
-                  : rule === 'allow';
-              },
+                }) === 'allow',
               granted,
-              this.config.getProjectRoot?.(),
             )
           : cwd
             ? await isShellCommandReadOnlyASTInDirectory(command, cwd)
             : await isShellCommandReadOnlyAST(command);
-      if (readDenied) return 'deny';
       if (isReadOnly) {
         return 'allow';
       }
@@ -1675,7 +1586,7 @@ export class PermissionManager {
       const ops =
         partition && heredocEntry
           ? this.getOuterVirtualOps(heredocEntry, cwdForOps)
-          : this.shellOperationsForRules(ctx, cwdForOps);
+          : extractShellOperationsAcrossCommand(command, cwdForOps);
       for (const op of ops) {
         const opMatchArgs = [
           op.virtualTool,
@@ -1735,8 +1646,8 @@ export class PermissionManager {
       // nested compounds and per-segment virtual ops are covered.
       const subCommands = splitCommandForRules(command, toolName);
       if (subCommands.length > 1) {
-        for (const segment of segmentContexts(ctx, subCommands)) {
-          const rule = this.findMatchingDenyRule(segment);
+        for (const subCmd of subCommands) {
+          const rule = this.findMatchingDenyRule({ ...ctx, command: subCmd });
           if (rule) {
             return rule;
           }
@@ -1905,17 +1816,20 @@ export class PermissionManager {
     }
 
     // The path check in `evaluate()` reads commands that the extractor below
-    // does not know, so any rule for reading files can matter to it. It does
-    // not look inside `bash -c`, which the tool's default handles.
+    // does not know, so any grant for reading files can matter to it. It does
+    // not look inside `bash -c`, and does not know that a `directory` outside
+    // the workspace needs approval; the tool's default handles both.
     if (
       isShellTool &&
       this.canReadPath &&
-      stripShellWrapper(command) === command.trim() &&
-      [...allowRules, ...restrictiveRules].some(
+      allowRules.some(
         (rule) =>
           !rule.invalid &&
           toolMatchesRuleToolName(rule.toolName, ToolNames.READ_FILE),
-      )
+      ) &&
+      stripShellWrapper(command) === command.trim() &&
+      (cwd === undefined ||
+        this.config.getWorkspaceContext?.().isPathWithinWorkspace(cwd))
     ) {
       return true;
     }
@@ -2014,24 +1928,17 @@ export class PermissionManager {
     // ── Cross-command virtual-op pass (shell tools only) ─────────────────
     // See `hasRelevantRules` for the rationale; same cd-tracking and
     // wrapper-unwrapping requirement applies to ask rules.
-    const unknownReadDirectory =
-      (ctx as ShellSegmentContext).readDirectory === null &&
-      this.hasDenyOrAskRuleForTool(ToolNames.READ_FILE);
-    if (
-      isShellTool &&
-      (this.hasVirtualOpRules('ask') || unknownReadDirectory)
-    ) {
+    if (isShellTool && this.hasVirtualOpRules('ask')) {
       const ops =
         partition && heredocEntry
           ? this.getOuterVirtualOps(heredocEntry, cwdForOps)
-          : this.shellOperationsForRules(ctx, cwdForOps);
+          : extractShellOperationsAcrossCommand(command, cwdForOps);
       if (
         ops.some((op) => {
           if (
             op.cwdUnknown &&
             op.pathMayDependOnCwd &&
-            (this.hasAskRuleForTool(op.virtualTool) ||
-              (unknownReadDirectory && op.virtualTool === ToolNames.READ_FILE))
+            this.hasAskRuleForTool(op.virtualTool)
           ) {
             return true;
           }
@@ -2123,8 +2030,8 @@ export class PermissionManager {
     if (isShellTool) {
       const subCommands = splitCommandForRules(command, toolName);
       if (subCommands.length > 1) {
-        return segmentContexts(ctx, subCommands).some((segment) =>
-          this.hasMatchingAskRule(segment),
+        return subCommands.some((subCmd) =>
+          this.hasMatchingAskRule({ ...ctx, command: subCmd }),
         );
       }
     }
@@ -2170,8 +2077,8 @@ export class PermissionManager {
 
       const subCommands = splitCommandForRules(command, toolName);
       if (subCommands.length > 1) {
-        const decisions = segmentContexts(ctx, subCommands).map((segment) =>
-          this.evaluateSingle(segment),
+        const decisions = subCommands.map((subCmd) =>
+          this.evaluateSingle({ ...ctx, command: subCmd }),
         );
         if (!decisions.includes('allow')) return false;
         for (const [index, decision] of decisions.entries()) {
