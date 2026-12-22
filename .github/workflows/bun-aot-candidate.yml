@@ -46,7 +46,7 @@ jobs:
           [ "$candidate_version" = "$expected_version" ]
           PATH=/usr/bin:/bin "$(command -v node)" "$GITHUB_WORKSPACE/scripts/startup-benchmark/installed-acp.mjs" --bin "$cli" --turns 20 --single-process | tee replay.jsonl
       - name: 'Verify installed Linux sandbox (Landlock + Bubblewrap)'
-        run: bash .github/scripts/verify-bun-aot-sandbox.sh "$RUNNER_TEMP/clean prefix/qwen-code/bin/qwen"
+        run: 'bash .github/scripts/verify-bun-aot-sandbox.sh "$RUNNER_TEMP/clean prefix/qwen-code/bin/qwen"'
       - uses: 'actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a'
         with:
           name: 'qwen-code-linux-x64-bun-aot-candidate'
@@ -91,7 +91,7 @@ jobs:
           [ "$candidate_version" = "$expected_version" ]
           PATH=/usr/bin:/bin "$(command -v node)" "$GITHUB_WORKSPACE/scripts/startup-benchmark/installed-acp.mjs" --bin "$cli" --turns 20 --single-process | tee replay.jsonl
       - name: 'Verify installed Linux sandbox (Landlock + Bubblewrap)'
-        run: bash .github/scripts/verify-bun-aot-sandbox.sh "$RUNNER_TEMP/clean prefix/qwen-code/bin/qwen"
+        run: 'bash .github/scripts/verify-bun-aot-sandbox.sh "$RUNNER_TEMP/clean prefix/qwen-code/bin/qwen"'
       - uses: 'actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a'
         with:
           name: 'qwen-code-linux-arm64-bun-aot-candidate'
