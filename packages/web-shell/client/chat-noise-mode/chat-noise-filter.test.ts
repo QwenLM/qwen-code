@@ -621,6 +621,39 @@ describe('applyChatNoiseMode', () => {
   });
 
   describe('edge cases', () => {
+    it('tolerates runtime-undefined assistant content from daemon SSE streams without crashing', () => {
+      const source: DisplayItem[] = [
+        itemOf(userMsg('u1', 'check', 1_000)),
+        itemOf(assistantMsg('bad-content', undefined as unknown as string)),
+        itemOf(toolGroupMsg('tg1', [toolCall('c1', { status: 'completed' })])),
+        itemOf(assistantMsg('final', 'Done', { timestamp: 2_000 })),
+      ];
+
+      expect(() =>
+        applyChatNoiseMode(source, {
+          mode: 'zen',
+          sourceItems: source,
+          isResponding: false,
+        }),
+      ).not.toThrow();
+      expect(
+        itemSummary(
+          applyChatNoiseMode(source, {
+            mode: 'zen',
+            sourceItems: source,
+            isResponding: false,
+          }),
+        ),
+      ).toEqual(['user:u1', 'assistant:final']);
+      expect(() =>
+        applyChatNoiseMode(source, {
+          mode: 'hide-all',
+          sourceItems: source,
+          isResponding: true,
+        }),
+      ).not.toThrow();
+    });
+
     it('still shows lightweight live indicator in zen and hide-all after an answered ask_user_question when follow-up tools run', () => {
       const source: DisplayItem[] = [
         itemOf(userMsg('u1', 'setup', 1_000)),
@@ -706,6 +739,76 @@ describe('applyChatNoiseMode', () => {
         'tc:u1(h=1,live=false,tools=2)',
         'tg:tg-mixed[fail-1:failed]',
         'assistant:a1',
+      ]);
+    });
+
+    it('does not show a synthetic live indicator when a completed turn already has a final answer and only a non-blocking background tool is still running', () => {
+      const source: DisplayItem[] = [
+        itemOf(userMsg('u1', 'run background build', 1_000)),
+        itemOf(assistantMsg('narration', 'Starting build in background...')),
+        itemOf(
+          toolGroupMsg('tg-bg', [
+            toolCall('bg-1', {
+              toolName: 'shell',
+              status: 'in_progress',
+              args: { is_background: true },
+            }),
+            toolCall('bg-agent', {
+              toolName: 'agent',
+              status: 'in_progress',
+              executionMode: 'background',
+            }),
+          ]),
+        ),
+        itemOf(assistantMsg('final', 'Build is running in the background.')),
+      ];
+
+      const zenOut = applyChatNoiseMode(source, {
+        mode: 'zen',
+        sourceItems: source,
+        isResponding: false,
+      });
+      expect(itemSummary(zenOut)).toEqual(['user:u1', 'assistant:final']);
+
+      const hideAllOut = applyChatNoiseMode(source, {
+        mode: 'hide-all',
+        sourceItems: source,
+        isResponding: false,
+      });
+      expect(itemSummary(hideAllOut)).toEqual([
+        'user:u1',
+        'assistant:narration',
+        'assistant:final',
+      ]);
+    });
+
+    it('retains workspace agent direct replies in zen mode via agentMessage metadata', () => {
+      const agentReplyMeta = {
+        kind: 'agent_message',
+      } as unknown as NonNullable<
+        Extract<Message, { role: 'assistant' }>['agentMessage']
+      >;
+      const source: DisplayItem[] = [
+        itemOf(userMsg('u1', 'check', 1_000)),
+        itemOf(assistantMsg('narration', 'Delegating to workspace agent')),
+        itemOf(toolGroupMsg('tg1', [toolCall('c1', { status: 'completed' })])),
+        itemOf(
+          assistantMsg('agent-reply', 'Workspace agent finished review.', {
+            agentMessage: agentReplyMeta,
+          }),
+        ),
+        itemOf(assistantMsg('final', 'All checks passed.')),
+      ];
+
+      const zenOut = applyChatNoiseMode(source, {
+        mode: 'zen',
+        sourceItems: source,
+        isResponding: false,
+      });
+      expect(itemSummary(zenOut)).toEqual([
+        'user:u1',
+        'assistant:agent-reply',
+        'assistant:final',
       ]);
     });
 

@@ -272,7 +272,24 @@ describe('MessageList chat noise modes integration', () => {
       'ok-call:completed,fail-call:failed',
     );
 
-    // Switching sessions clears transient locate reveals.
+    // Switching modes clears transient locate reveals immediately and does not
+    // revive them when returning to the original mode.
+    act(() => {
+      writeChatNoiseMode('hide-all');
+    });
+    expect(toolAttr(container, 'tg-mixed')).toBe('fail-call:failed');
+    act(() => {
+      writeChatNoiseMode('zen');
+    });
+    expect(hasMsg(container, 'narration')).toBe(false);
+    expect(toolAttr(container, 'tg-mixed')).toBe('fail-call:failed');
+
+    // Re-reveal a target, then switching sessions clears transient reveals.
+    act(() => {
+      located = ref.current?.scrollToMessage('narration') ?? false;
+    });
+    expect(located).toBe(true);
+    expect(hasMsg(container, 'narration')).toBe(true);
     rerender({ messages, ref, sessionKey: 'session-b' });
     expect(hasMsg(container, 'narration')).toBe(false);
     expect(toolAttr(container, 'tg-mixed')).toBe('fail-call:failed');
