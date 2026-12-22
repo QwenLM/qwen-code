@@ -18,7 +18,7 @@ const buildSource = readFileSync(
   'utf8',
 );
 const serveSource = readFileSync(
-  path.join(repoRoot, 'packages/cli/src/serve/web-shell-static.ts'),
+  path.join(repoRoot, 'packages/serve/src/web-shell-static.ts'),
   'utf8',
 );
 

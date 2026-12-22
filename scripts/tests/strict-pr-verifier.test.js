@@ -18,6 +18,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import {
+  buildPackageEnv,
   classifyChangedFiles,
   isNonExecutableDocFile,
   parseVitestSummary,
@@ -120,7 +121,11 @@ describe('strict-pr-verifier', () => {
     'commands/channel/channel-cwd',
     'commands/channel/channel-registry',
     'commands/channel/config-utils',
+    'commands/channel/daemon-worker',
+    'commands/channel/loop-runtime',
+    'commands/channel/memory-intent-classifier',
     'commands/channel/observed-contact-store',
+    'commands/channel/proxy',
     'commands/channel/runtime',
     'config/config',
     'services/web-shell-brand',
@@ -136,6 +141,13 @@ describe('strict-pr-verifier', () => {
       });
     },
   );
+
+  it('gives the CLI and serve the same heap', () => {
+    const heap = (pkgRel) =>
+      buildPackageEnv(pkgRel, { HOME: '/scratch' }, {}).NODE_OPTIONS;
+    expect(heap('packages/cli')).toBe('--max-old-space-size=6144');
+    expect(heap('packages/serve')).toBe(heap('packages/cli'));
+  });
 
   it('compares changed serve tests against the base of a module tested in the CLI', () => {
     const source = 'packages/serve/src/support/commands/autofix-pr/fix.ts';

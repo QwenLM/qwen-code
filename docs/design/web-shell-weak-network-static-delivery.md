@@ -6,7 +6,7 @@
 
 - **Date**: 2026-12-21
 - **Status**: Merged into `main` via PR [#21605](https://github.com/QwenLM/qwen-code/pull/21605) (`8e968fed7d5a`).
-- **Implemented**: Build-time Brotli/Gzip precompression plugin (`packages/web-shell/static-compression-build.ts` wired into `packages/web-shell/vite.config.ts`), bundle-copy inclusion of root `.br`/`.gz` companions in `scripts/copy_bundle_assets.js`, host-runtime `.br` pruning in `scripts/prepare-package.js` (`--host-runtime` keeps `.gz` + raw assets under the 161 MiB desktop cap), RFC 9110 static content negotiation in `packages/cli/src/serve/web-shell-static.ts`, and two-stage slow-network/offline boot watchdog in `packages/web-shell/client/index.html`.
+- **Implemented**: Build-time Brotli/Gzip precompression plugin (`packages/web-shell/static-compression-build.ts` wired into `packages/web-shell/vite.config.ts`), bundle-copy inclusion of root `.br`/`.gz` companions in `scripts/copy_bundle_assets.js`, host-runtime `.br` pruning in `scripts/prepare-package.js` (`--host-runtime` keeps `.gz` + raw assets under the 161 MiB desktop cap), RFC 9110 static content negotiation in `packages/serve/src/web-shell-static.ts`, and two-stage slow-network/offline boot watchdog in `packages/web-shell/client/index.html`.
 - **Verified**: Unit tests (`packages/web-shell`: 8 suites / 217 tests; `packages/cli`: 5 suites / 331 tests; `scripts/tests/package-assets.test.js`), package builds, `node scripts/copy_bundle_assets.js` byte-level companion parity in `dist/web-shell/`, TypeScript typechecks, `oxlint`/`eslint`/`prettier`, `verify-publish-artifacts.mjs`, real-daemon `curl` wire byte & conditional-request checks, and real-Chromium CDP-throttled before/after A/B verification against isolated built daemons.
 
 ## Problem statement
@@ -54,7 +54,7 @@ Before this slice (baseline `a4cd82606bdb`):
 
 ### 2. Server-side precompressed content negotiation
 
-- Update `packages/cli/src/serve/web-shell-static.ts` with:
+- Update `packages/serve/src/web-shell-static.ts` with:
   - `negotiateStaticEncoding(headerValue)` / `preferredStaticEncodings(headerValue)`: RFC 9110 §12.5.3 parser handling case-insensitive codings, quality weights (`0`–`1`, including §12.4.2 trailing-dot values like `q=0.` and `q=1.`), explicit rejections (`q=0`, `q=0.0`, `q=0.`, `q="0"`), duplicate `q` rejection, wildcard `*` fallback without overriding explicit `q=0`, explicit `identity` preference and `identityAllowed` tracking, and server preference `br` > `gzip` on ties. `preferredStaticEncodings(headerValue)` is a convenience wrapper returning only `.encodings` for callers and tests; serving paths call `negotiateStaticEncoding` directly.
   - Safe static asset resolver (`resolveAssetRelativePath` + `isPathInside` + `lstat`/`realpath`):
     - Preserves `express.static`'s `301` redirect on bare `/assets` -> `/assets/` while `/assets/` falls through to `404`.

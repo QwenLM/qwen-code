@@ -6,7 +6,7 @@
 
 - **日期**：2026-12-21
 - **状态**：已随 PR [#21605](https://github.com/QwenLM/qwen-code/pull/21605) 合入 `main`（`8e968fed7d5a`）。
-- **已实现**：构建期 Brotli/Gzip 预压缩插件（`packages/web-shell/static-compression-build.ts` 并接入 `packages/web-shell/vite.config.ts`）、`scripts/copy_bundle_assets.js` 随包复制根文件 `.br`/`.gz` 伴随产物、`scripts/prepare-package.js` 在 `--host-runtime` 桌面运行时打包中裁剪 `.br` 仅保留 `.gz` + 原文以稳居 161 MiB 上限之下、`packages/cli/src/serve/web-shell-static.ts` 中的 RFC 9110 静态内容协商、以及 `packages/web-shell/client/index.html` 中的两阶段慢网/离线 Boot Watchdog。
+- **已实现**：构建期 Brotli/Gzip 预压缩插件（`packages/web-shell/static-compression-build.ts` 并接入 `packages/web-shell/vite.config.ts`）、`scripts/copy_bundle_assets.js` 随包复制根文件 `.br`/`.gz` 伴随产物、`scripts/prepare-package.js` 在 `--host-runtime` 桌面运行时打包中裁剪 `.br` 仅保留 `.gz` + 原文以稳居 161 MiB 上限之下、`packages/serve/src/web-shell-static.ts` 中的 RFC 9110 静态内容协商、以及 `packages/web-shell/client/index.html` 中的两阶段慢网/离线 Boot Watchdog。
 - **已验证**：单元测试（`packages/web-shell`：8 个套件 / 217 条用例；`packages/cli`：5 个套件 / 331 条用例；`scripts/tests/package-assets.test.js`）、双包生产构建、`node scripts/copy_bundle_assets.js` 产出的 `dist/web-shell/` 伴随文件逐字节核对、TypeScript 类型检查、`oxlint`/`eslint`/`prettier`、`verify-publish-artifacts.mjs`、隔离真实 daemon 上的 `curl` 线上传输字节与条件请求校验，以及真实 Chromium CDP 弱网限速下的前后双臂 A/B 对比验证。
 
 ## 问题陈述
@@ -54,7 +54,7 @@
 
 ### 2. 服务端静态资产预压缩内容协商
 
-- 在 `packages/cli/src/serve/web-shell-static.ts` 中新增并集成：
+- 在 `packages/serve/src/web-shell-static.ts` 中新增并集成：
   - `negotiateStaticEncoding(headerValue)` / `preferredStaticEncodings(headerValue)`：严格按 RFC 9110 §12.5.3 解析 `Accept-Encoding`，支持大小写不敏感、合法 quality 值（`0`–`1`，含 §12.4.2 尾点写法如 `q=0.` 与 `q=1.`）、显式拒绝（`q=0`、`q=0.0`、`q=0.`、`q="0"`）、同一 token 重复 `q` 参数拒收、`*` 通配符不覆盖显式 `q=0` 拒绝、显式 `identity` 权重与 `identityAllowed` 追踪，以及同权重下 `br` > `gzip` 排序。`preferredStaticEncodings(headerValue)` 仅为返回 `.encodings` 的便捷包装，供调用方和测试使用；实际服务路径直接调用 `negotiateStaticEncoding`。
   - 安全路径与伴随文件解析（`resolveAssetRelativePath` + `isPathInside` + `lstat`/`realpath`）：
     - 保留 `express.static` 对裸 `/assets` 的 `301` → `/assets/` 重定向，同时 `/assets/` 仍回落至 `404`。
