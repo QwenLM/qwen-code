@@ -293,7 +293,7 @@ export function writeBriefingWatermark(
     .map((item) => briefingCaseKey(item));
   const nextWatermark: InboxBriefingWatermark = { seenAt, seenCaseKeys };
   if (truncated) {
-    let cutoffAt = seenAt;
+    let cutoffAt = 0;
     for (const evicted of awaiting.slice(MAX_BRIEFING_SEEN_KEYS)) {
       cutoffAt = Math.max(cutoffAt, evicted.updatedAt, evicted.createdAt);
     }
@@ -350,16 +350,16 @@ export function computeInboxBriefing(
   const awaiting = latestAwaitingCases(items);
   const seenSet = new Set(watermark.seenCaseKeys);
   const truncatedCutoff = watermark.truncated
-    ? Math.max(
-        watermark.seenAt,
-        isValidTimestamp(watermark.cutoffAt) ? watermark.cutoffAt : 0,
-      )
+    ? isValidTimestamp(watermark.cutoffAt)
+      ? watermark.cutoffAt
+      : 0
     : 0;
   const newCases = awaiting.filter((item) => {
     const key = briefingCaseKey(item);
     if (seenSet.has(key)) return false;
-    // When seenCaseKeys hit the storage cap, rely on the cutoff timestamp so
-    // evicted older cases do not resurface even under browser/daemon clock skew.
+    // When seenCaseKeys hit the storage cap, bound eviction by the daemon
+    // timestamps of the evicted records so a skewed browser clock can neither
+    // resurface old cases nor hide new arrivals.
     if (watermark.truncated) {
       return Math.max(item.updatedAt, item.createdAt) > truncatedCutoff;
     }

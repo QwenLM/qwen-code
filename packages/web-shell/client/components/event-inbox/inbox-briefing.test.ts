@@ -343,6 +343,53 @@ describe('inbox-briefing', () => {
     ).toEqual([skewedNew]);
   });
 
+  it('bounds truncated eviction by daemon timestamps so a leading browser clock never hides new cases', () => {
+    const oldCases = Array.from(
+      { length: MAX_BRIEFING_SEEN_KEYS },
+      (_, index) =>
+        makeCase(`old-${index}`, {
+          createdAt: 1_000 + index,
+          updatedAt: 1_000 + index,
+        }),
+    );
+    const browserSeenAt = 62_000;
+    const exactCap = writeBriefingWatermark(
+      '["ws-clock-cap"]',
+      oldCases,
+      browserSeenAt,
+    );
+    expect(exactCap?.truncated).toBeUndefined();
+    const arrival = makeCase('after-away', {
+      createdAt: 3_000,
+      updatedAt: 3_000,
+    });
+    expect(
+      computeInboxBriefing([...oldCases, arrival], exactCap).newCases,
+    ).toEqual([arrival]);
+
+    // One evicted record: the cutoff must come from its daemon timestamps
+    // (1000), never from the browser's ahead-of-daemon seenAt (62000).
+    const overflowCases = Array.from(
+      { length: MAX_BRIEFING_SEEN_KEYS + 1 },
+      (_, index) =>
+        makeCase(`over-${index}`, {
+          createdAt: 1_000 + index,
+          updatedAt: 1_000 + index,
+        }),
+    );
+    const overCap = writeBriefingWatermark(
+      '["ws-clock-over"]',
+      overflowCases,
+      browserSeenAt,
+    );
+    expect(overCap?.truncated).toBe(true);
+    expect(overCap?.cutoffAt).toBe(1_000);
+    // The evicted old case stays suppressed and the newer arrival surfaces.
+    const briefing = computeInboxBriefing([...overflowCases, arrival], overCap);
+    expect(briefing.newCases).toEqual([arrival]);
+    expect(briefing.newCases.map((item) => item.id)).not.toContain('over-0');
+  });
+
   it('retains the most recently written scope under equal timestamps and separates identical case ids across workspaces', () => {
     for (let i = 0; i < MAX_BRIEFING_SCOPES + 4; i++) {
       writeBriefingWatermark(`["same-ts-${i}"]`, [], 5_000);

@@ -126,6 +126,26 @@ describe('useInboxDecisionSnapshot', () => {
     expect(original.result.current.cases).toEqual([item('a')]);
   });
 
+  it('reuses an in-flight request when asked while a plain refresh still restarts it', async () => {
+    const { client, listInboxCases } = setup();
+    const pending = Promise.withResolvers<DaemonInboxCasePage>();
+    listInboxCases
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce({ items: [item('fresh')] });
+    const { result } = renderHook(() =>
+      useInboxDecisionSnapshot(client, 'scope'),
+    );
+    await act(async () => {});
+    await act(async () => result.current.refresh({ reuseInFlight: true }));
+    expect(listInboxCases).toHaveBeenCalledTimes(1);
+    expect(listInboxCases.mock.calls[0][1]?.aborted).toBe(false);
+    await act(async () => pending.resolve({ items: [item('first')] }));
+    expect(result.current.cases).toEqual([item('first')]);
+    await act(async () => result.current.refresh({ reuseInFlight: true }));
+    expect(listInboxCases).toHaveBeenCalledTimes(2);
+    expect(result.current.cases).toEqual([item('fresh')]);
+  });
+
   it('ignores superseded pages even when the transport ignores cancellation', async () => {
     const { client, listInboxCases } = setup();
     const stale = Promise.withResolvers<DaemonInboxCasePage>();
