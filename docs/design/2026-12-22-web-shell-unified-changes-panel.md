@@ -94,7 +94,10 @@ Fallback and chrome rules:
   changes exist, the selected scope automatically falls back to `Turn` and hides
   the non-git message so non-git workspaces remain seamless.
 - When `selectedScope === 'turn'`, the turn diff view renders immediately even
-  while git scopes are still loading or if git loading failed transiently.
+  while git scopes are still loading or if git loading failed transiently. On a
+  transient git load failure with turn edits, an `Uncommitted` selection also
+  falls back to `Turn` while keeping Refresh available so turn diffs are not
+  unreachable.
 - When no turn changes exist and git is unavailable, failed, or loading, the
   toolbar stays mounted with the Refresh button so transient errors remain
   recoverable.
@@ -160,7 +163,7 @@ Fallback and chrome rules:
 - Unit tests:
   - `packages/web-shell/client/components/changes/unified-changes-scopes.test.ts`
   - `packages/web-shell/client/components/changes/UnifiedChangesPanel.test.tsx` (includes inline `GitDiffHunks` coverage)
-  - `packages/web-shell/client/components/artifacts/useChangeOverview.test.tsx`
+  - `packages/web-shell/client/components/artifacts/useChangeOverview.test.tsx` & `useChangeOverview.unified.test.tsx`
   - `packages/web-shell/client/components/artifacts/ArtifactPanel.changes.test.tsx`
   - `packages/web-shell/client/components/artifacts/ArtifactPanel.test.tsx` & `ArtifactPanel.shell-fidelity.test.tsx`
   - `packages/web-shell/client/components/dialogs/GitDiffDialog.test.tsx`

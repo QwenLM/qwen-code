@@ -94,7 +94,7 @@ export function resolveSelectedChangesScope({
     return selectedId;
   }
   if (selectedId === 'uncommitted' && gitOverviewEnabled) {
-    if (!loading && !loadFailed && !gitAvailable && hasTurnChanges) {
+    if (!loading && (!gitAvailable || loadFailed) && hasTurnChanges) {
       return 'turn';
     }
     if (loading || loadFailed || !gitAvailable) {

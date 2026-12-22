@@ -140,7 +140,7 @@ describe('resolveSelectedChangesScope', () => {
     ).toBe('turn');
   });
 
-  it('keeps uncommitted while git is loading or transiently failed', () => {
+  it('keeps uncommitted while loading and falls back to turn on transient failure when turn edits exist', () => {
     const scopes = buildChangesScopes({
       gitOverviewEnabled: true,
       gitAvailable: true,
@@ -167,6 +167,17 @@ describe('resolveSelectedChangesScope', () => {
         loading: false,
         loadFailed: true,
         hasTurnChanges: true,
+      }),
+    ).toBe('turn');
+    expect(
+      resolveSelectedChangesScope({
+        scopes,
+        selectedId: 'uncommitted',
+        gitOverviewEnabled: true,
+        gitAvailable: true,
+        loading: false,
+        loadFailed: true,
+        hasTurnChanges: false,
       }),
     ).toBe('uncommitted');
   });

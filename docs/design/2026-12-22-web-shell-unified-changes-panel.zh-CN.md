@@ -77,7 +77,8 @@ Web Shell 会话右侧面板在 `+` 菜单和空态卡片中并排暴露了两�
 - 启用 git 总览且探测结果为非 git 仓库（`gitAvailable === false`），同时存在轮级
   编辑时，自动回退选中 `Turn` 并隐藏「不是 git 仓库」提示，使非 git 工作区体验无缝。
 - 当 `selectedScope === 'turn'` 时，即使 git 范围仍在加载或瞬时失败，也立即渲染
-  轮级 diff，不互相阻塞。
+  轮级 diff，不互相阻塞；存在轮级编辑时，若 git 加载瞬时失败，原本选中的
+  `Uncommitted` 也自动回退到 `Turn` 并保留刷新按钮，避免轮级 diff 不可达。
 - 无轮级编辑且 git 处于非 git、加载中或失败态时，保留工具栏和刷新按钮，确保瞬时
   错误可重试恢复。
 
@@ -132,7 +133,7 @@ Web Shell 会话右侧面板在 `+` 菜单和空态卡片中并排暴露了两�
 - 单元测试：
   - `packages/web-shell/client/components/changes/unified-changes-scopes.test.ts`
   - `packages/web-shell/client/components/changes/UnifiedChangesPanel.test.tsx`（含行内 `GitDiffHunks` 覆盖）
-  - `packages/web-shell/client/components/artifacts/useChangeOverview.test.tsx`
+  - `packages/web-shell/client/components/artifacts/useChangeOverview.test.tsx` 与 `useChangeOverview.unified.test.tsx`
   - `packages/web-shell/client/components/artifacts/ArtifactPanel.changes.test.tsx`
   - `packages/web-shell/client/components/artifacts/ArtifactPanel.test.tsx` 与 `ArtifactPanel.shell-fidelity.test.tsx`
   - `packages/web-shell/client/components/dialogs/GitDiffDialog.test.tsx`

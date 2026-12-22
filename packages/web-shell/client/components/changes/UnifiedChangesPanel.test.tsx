@@ -447,6 +447,26 @@ describe('UnifiedChangesPanel', () => {
     expect(container.querySelector('button[aria-label="Refresh"]')).toBeNull();
   });
 
+  it('falls back to Turn and keeps Refresh available when git loading fails transiently', () => {
+    mock.state = {
+      gitAvailable: true,
+      loadFailed: true,
+      loading: false,
+      units: [],
+    };
+    renderPanel({
+      turnChangesCount: 2,
+      initialScope: 'uncommitted',
+    });
+    expect(
+      container.querySelector('[data-testid="turn-changes-view"]'),
+    ).not.toBeNull();
+    expect(container.textContent).not.toContain('Couldn’t load');
+    expect(
+      container.querySelector('button[aria-label="Refresh"]'),
+    ).not.toBeNull();
+  });
+
   it('shows not-git, load-failed, and loading states when no turn edits exist', () => {
     mock.state = { gitAvailable: false, loading: false, units: [] };
     renderPanel();

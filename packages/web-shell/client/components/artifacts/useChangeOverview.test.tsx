@@ -471,6 +471,7 @@ describe('useChangeOverview', () => {
     expect(output.loadFailed).toBe(true);
     expect(output.gitAvailable).toBe(true);
     expect(output.units).toEqual([]);
+    expect(output.gitCwd).toBeUndefined();
   });
 
   it('carries the daemon failure cause into an unavailable PR unit', async () => {
