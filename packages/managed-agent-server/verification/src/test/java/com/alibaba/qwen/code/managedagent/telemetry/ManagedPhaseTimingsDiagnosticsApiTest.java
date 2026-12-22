@@ -56,6 +56,7 @@ import javax.sql.DataSource;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.Collection;
 import java.util.List;
@@ -459,6 +460,14 @@ class ManagedPhaseTimingsDiagnosticsApiTest {
                 .isEmpty();
         assertThat(fallback.listTurnPhaseDiagnosticsPage(TENANT, SESSION, null, 0))
                 .contains(new TurnPhaseDiagnosticsPage(List.of(), false));
+        assertThat(fallback.listTurnPhaseDiagnosticsPage(TENANT, SESSION, "turn-1", Integer.MAX_VALUE))
+                .contains(new TurnPhaseDiagnosticsPage(List.of(t2, t3), false));
+        assertThat(fallback.listTurnPhaseDiagnosticsPage(TENANT, SESSION, "turn-3", Integer.MAX_VALUE))
+                .contains(new TurnPhaseDiagnosticsPage(List.of(), false));
+        assertThat(fallback.listTurnPhaseDiagnosticsPage(" ", SESSION, null, 2))
+                .contains(new TurnPhaseDiagnosticsPage(List.of(), false));
+        assertThat(fallback.listTurnPhaseDiagnosticsPage(" ", SESSION, "turn-1", 2))
+                .isEmpty();
 
         List<String> withNulls = new ArrayList<>();
         withNulls.add(null);
@@ -484,11 +493,14 @@ class ManagedPhaseTimingsDiagnosticsApiTest {
             pool.init();
 
             ManagedSchema.initialize(pool);
-            List<String> executedSql = new ArrayList<>();
+            record RecordedQuery(String sql, List<Object> args) {
+            }
+            List<RecordedQuery> executedQueries = new ArrayList<>();
             JdbcTemplate recordingJdbc = new JdbcTemplate(pool) {
                 @Override
                 public <T> List<T> query(String sql, RowMapper<T> rowMapper, Object... args) {
-                    executedSql.add(sql);
+                    executedQueries.add(new RecordedQuery(
+                            sql, args == null ? List.of() : Arrays.asList(args)));
                     return super.query(sql, rowMapper, args);
                 }
             };
@@ -539,7 +551,7 @@ class ManagedPhaseTimingsDiagnosticsApiTest {
                         context.getBean(ManagedSessionTurnTimingsService.class);
                 assertThat(AopUtils.isAopProxy(proxied)).isTrue();
 
-                executedSql.clear();
+                executedQueries.clear();
                 List<String> collected = new ArrayList<>();
                 String cursor = null;
                 int pages = 0;
@@ -559,10 +571,16 @@ class ManagedPhaseTimingsDiagnosticsApiTest {
 
                 assertThat(pages).isEqualTo(4);
                 assertThat(collected).containsExactlyElementsOf(expectedOrder);
-                // Every page SQL must either look up one cursor anchor or use LIMIT ?; never full scan.
-                assertThat(executedSql).isNotEmpty();
-                assertThat(executedSql).allMatch(sql -> sql.contains("LIMIT ?")
-                        || sql.contains("SELECT gmt_create, turn_id FROM ma_turn WHERE tenant_id = ?"));
+                // Every page SQL must either look up one cursor anchor or bind LIMIT 21 (20 + 1); never full scan.
+                assertThat(executedQueries).isNotEmpty();
+                assertThat(executedQueries).allMatch(query -> query.sql().contains("LIMIT ?")
+                        || query.sql().contains("SELECT gmt_create, turn_id FROM ma_turn WHERE tenant_id = ?"));
+                List<RecordedQuery> pagedQueries = executedQueries.stream()
+                        .filter(query -> query.sql().contains("LIMIT ?"))
+                        .toList();
+                assertThat(pagedQueries).hasSize(4);
+                assertThat(pagedQueries).allSatisfy(query ->
+                        assertThat(query.args().getLast()).isEqualTo(21));
 
                 // Unknown or trailing-space cursor anchor fails closed with 400 invalid_cursor.
                 String forgedLastPage = proxied.query(TENANT, ACTOR, SESSION, null, null, 1)
@@ -577,7 +595,7 @@ class ManagedPhaseTimingsDiagnosticsApiTest {
                         .containsExactly(400, "invalid_cursor");
 
                 // Multi-turnIds batch query uses WHERE ... turn_id IN (...) and never full-table scans.
-                executedSql.clear();
+                executedQueries.clear();
                 JsonNode batch = proxied.query(TENANT, ACTOR, SESSION,
                         List.of("turn-064", "turn-019", "turn-000", "turn-foreign", "turn-000 "),
                         null, null);
@@ -586,8 +604,8 @@ class ManagedPhaseTimingsDiagnosticsApiTest {
                 assertThat(batch.path("items").get(1).path("turnId").asText()).isEqualTo("turn-019");
                 assertThat(batch.path("items").get(2).path("turnId").asText()).isEqualTo("turn-064");
                 assertThat(batch.path("hasMore").asBoolean()).isFalse();
-                assertThat(executedSql).hasSize(1);
-                assertThat(executedSql.getFirst()).contains("AND turn_id IN (");
+                assertThat(executedQueries).hasSize(1);
+                assertThat(executedQueries.getFirst().sql()).contains("AND turn_id IN (");
 
                 JsonNode cappedBatch = proxied.query(TENANT, ACTOR, SESSION,
                         List.of("turn-064", "turn-019", "turn-000"), null, 2);

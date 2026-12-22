@@ -113,6 +113,11 @@ public interface SessionQueryStore {
         if (limit < 1) {
             return Optional.of(new TurnPhaseDiagnosticsPage(List.of(), false));
         }
+        if (tenantId == null || tenantId.isBlank() || sessionId == null || sessionId.isBlank()) {
+            return afterTurnId == null
+                    ? Optional.of(new TurnPhaseDiagnosticsPage(List.of(), false))
+                    : Optional.empty();
+        }
         List<TurnPhaseDiagnostics> all = listTurnPhaseDiagnostics(tenantId, sessionId);
         int start = 0;
         if (afterTurnId != null) {
@@ -128,10 +133,11 @@ public interface SessionQueryStore {
             }
             start = found + 1;
         }
-        int end = Math.min(all.size(), start + limit);
-        List<TurnPhaseDiagnostics> slice = start >= all.size()
-                ? List.of()
-                : List.copyOf(all.subList(start, end));
+        if (start >= all.size()) {
+            return Optional.of(new TurnPhaseDiagnosticsPage(List.of(), false));
+        }
+        int end = start + Math.min(limit, all.size() - start);
+        List<TurnPhaseDiagnostics> slice = List.copyOf(all.subList(start, end));
         return Optional.of(new TurnPhaseDiagnosticsPage(slice, end < all.size()));
     }
 
