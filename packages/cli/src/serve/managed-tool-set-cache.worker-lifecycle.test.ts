@@ -14,7 +14,6 @@ import { performance } from 'node:perf_hooks';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import * as tar from 'tar';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { Config } from '@qwen-code/qwen-code-core/config/config.js';
 import { compileManagedExtensionPackage } from '@qwen-code/qwen-code-core/extension/managed-package.js';
 import { EditTool } from '@qwen-code/qwen-code-core/tools/edit.js';
 import { WriteFileTool } from '@qwen-code/qwen-code-core/tools/write-file.js';
@@ -44,6 +43,7 @@ import {
   createManagedToolSet,
   ManagedToolExecutor,
 } from './managed-runtime-tool-executor.js';
+import { ManagedWorkerToolConfig } from './managed-runtime-toolset.js';
 import {
   WORKSPACE_ACTIVATION_ROUTE,
   WORKSPACE_CAPABILITY_DIGEST,
@@ -383,15 +383,20 @@ describe('Managed worker keep-alive parity & extension asset cache release', () 
           cacheDirectory: cacheDir,
         },
       };
-      const prunerSpy = vi.spyOn(
-        managedToolSetCacheModule,
-        'createAssetKeyPruner',
-      );
+      const realCreateAssetKeyPruner =
+        managedToolSetCacheModule.createAssetKeyPruner;
+      const prunerEvictions: string[] = [];
+      const prunerSpy = vi
+        .spyOn(managedToolSetCacheModule, 'createAssetKeyPruner')
+        .mockImplementation((tracked) => {
+          const prune = realCreateAssetKeyPruner(tracked);
+          return (evictedKey) => {
+            prunerEvictions.push(evictedKey);
+            prune(evictedKey);
+          };
+        });
       const worker = await startManagedRuntimeAttestationWorker(workerBoot);
       closers.push(worker.close);
-      expect(prunerSpy).toHaveBeenCalledTimes(1);
-      const trackedAssetKeys = prunerSpy.mock.calls[0]?.[0];
-      expect(trackedAssetKeys).toBeInstanceOf(Map);
       const origin = worker.ready.url;
       const headers = {
         authorization: `Bearer ${workerBoot.token}`,
@@ -522,6 +527,9 @@ describe('Managed worker keep-alive parity & extension asset cache release', () 
       expect(JSON.stringify(await execRes.json())).toContain(
         'extension-release-marker',
       );
+      expect(prunerSpy).toHaveBeenCalledTimes(1);
+      const trackedAssetKeys = prunerSpy.mock.calls[0]?.[0];
+      expect(trackedAssetKeys).toBeInstanceOf(Map);
 
       const mainKey = runtimeSessionKey(
         workerBoot.runtimeInstanceId,
@@ -577,6 +585,7 @@ describe('Managed worker keep-alive parity & extension asset cache release', () 
       expect(getSessionProjectDir(assetKey)).toBeUndefined();
       expect(getSessionModel(assetKey)).toBeUndefined();
       expect(trackedAssetKeys?.size).toBe(0);
+      expect(prunerEvictions).toContain(assetKey);
     },
     30_000,
   );
@@ -587,7 +596,10 @@ describe('Managed worker keep-alive parity & extension asset cache release', () 
     );
     tempDirs.push(ws);
     const cache = new ManagedToolSetCache();
-    const caSpy = vi.spyOn(Config.prototype, 'getCommitAttributionService');
+    const caSpy = vi.spyOn(
+      ManagedWorkerToolConfig.prototype,
+      'getCommitAttributionService',
+    );
     const controller = new AbortController();
     try {
       const toolSet = cache.getOrCreate({
@@ -612,7 +624,9 @@ describe('Managed worker keep-alive parity & extension asset cache release', () 
         expect(fs.readFileSync(target, 'utf8')).toBe(`v2-${i}`);
       }
 
-      const cachedConfig = caSpy.mock.contexts[0] as Config | undefined;
+      const cachedConfig = caSpy.mock.contexts[0] as
+        | ManagedWorkerToolConfig
+        | undefined;
       expect(cachedConfig).toBeDefined();
       expect(
         cachedConfig!.getCommitAttributionService().getAttributions().size,
