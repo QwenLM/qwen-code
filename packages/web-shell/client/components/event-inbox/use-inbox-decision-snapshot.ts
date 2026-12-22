@@ -56,12 +56,14 @@ class DecisionStore {
   private refresh = () => {
     if (!this.listeners.size) return;
     this.request?.abort();
-    this.request = new AbortController();
-    const { signal } = this.request;
+    const request = new AbortController();
+    this.request = request;
+    const { signal } = request;
     void readCases(this.client, signal)
       .catch(() => unavailable)
       .then((result) => {
         if (signal.aborted) return;
+        if (this.request === request) this.request = undefined;
         this.snapshot = { ...result, refresh: this.refresh };
         for (const notify of this.listeners) notify();
       });
@@ -91,15 +93,14 @@ class DecisionStore {
 
   subscribe(notify: () => void, release: () => void) {
     this.listeners.add(notify);
-    if (this.listeners.size === 1) {
-      this.refresh();
-      this.startWakePolling();
-    }
+    if (!this.request) this.refresh();
+    if (this.listeners.size === 1) this.startWakePolling();
     return () => {
       this.listeners.delete(notify);
       if (!this.listeners.size) {
         this.stopWakePolling();
         this.request?.abort();
+        this.request = undefined;
         this.snapshot = { ...unavailable, refresh: this.refresh };
         release();
       }

@@ -404,7 +404,14 @@ for (const width of [390, 1360]) {
           filters.push(url.searchParams.get('state') ?? '');
           if (url.searchParams.get('cursor') === 'a+b')
             return reply({
-              items: [{ ...item, id: 'second', title: 'Second case' }],
+              items: [
+                {
+                  ...item,
+                  id: 'second',
+                  title:
+                    'Second case with a very long correlated title that must wrap inside narrow detail panes',
+                },
+              ],
             });
           return reply(
             state === 'awaiting_user'
@@ -463,6 +470,10 @@ for (const width of [390, 1360]) {
     const agent = page.getByRole('region', { name: 'Inbox Agent' });
     await agent.getByRole('button', { name: /PR maintenance/ }).click();
     await expect(agent).toContainText('Second case');
+    const detailOverflow = await agent
+      .getByTestId('inbox-case-detail')
+      .evaluate((element) => element.scrollWidth - element.clientWidth);
+    expect(detailOverflow).toBeLessThanOrEqual(1);
     expect(filters).toEqual(['awaiting_user', 'awaiting_user']);
     await expect(agent).toContainText('History 1');
     await agent.getByRole('button', { name: 'Approve', exact: true }).click();
@@ -496,6 +507,9 @@ for (const width of [390, 1360]) {
     await expect(
       agent.getByRole('button', { name: 'Retry', exact: true }),
     ).toBeDisabled();
+    await expect(
+      agent.getByRole('button', { name: 'Approve', exact: true }),
+    ).toHaveCount(0);
     await expect(agent.getByLabel('Target session ID')).toHaveCount(0);
     await expect(
       agent.getByRole('button', { name: 'Redirect and replan', exact: true }),
