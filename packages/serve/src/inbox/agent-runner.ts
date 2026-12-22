@@ -25,6 +25,7 @@ const journal = z.object({
   baseline: z.array(z.string()),
   baselineFingerprints: z.record(z.string(), z.string()).optional(),
   seen: z.array(z.string()),
+  seenFingerprints: z.record(z.string(), z.string()).optional(),
   pending: z.array(
     z.object({
       id: z.string(),
@@ -56,6 +57,7 @@ export interface InboxRunnerOptions {
   file: string;
   inbox: Pick<DaemonInbox, 'current' | 'subscribe'> & {
     fingerprint?: (id: string) => string | undefined;
+    refs?: () => ReadonlyArray<Pick<InboxEvent, 'id' | 'version'>>;
     restored?: boolean;
     durable?: () => boolean;
   };
@@ -135,6 +137,7 @@ export function startInboxAgentRunner(options: InboxRunnerOptions) {
   >();
   const attempted = new Map<string, number>();
   const baselineRecovered = new Set<string>();
+  const seenRecovered = new Set<string>();
 
   function save(next: Journal) {
     const tmp = `${file}.${randomUUID()}`;
@@ -222,6 +225,59 @@ export function startInboxAgentRunner(options: InboxRunnerOptions) {
       state = { ...state, baseline, baselineFingerprints };
       needsFlush = true;
     }
+    const unfiltered = inbox.refs?.() ?? events;
+    const liveRefs = new Set(unfiltered.map(ref));
+    const versionById = new Map(unfiltered.map((e) => [e.id, e.version]));
+    const seenFingerprints = { ...state.seenFingerprints };
+    const seen = new Set<string>();
+    let seenChanged = false;
+    for (const raw of state.seen) {
+      const stored = parseRef(raw);
+      if (!stored) {
+        seen.add(raw);
+        continue;
+      }
+      if (liveRefs.has(raw)) {
+        seen.add(raw);
+        seenRecovered.add(stored.id);
+        const fingerprint = inbox.fingerprint?.(stored.id);
+        if (
+          fingerprint !== undefined &&
+          seenFingerprints[stored.id] === undefined
+        ) {
+          seenFingerprints[stored.id] = fingerprint;
+          seenChanged = true;
+        }
+        continue;
+      }
+      const liveVersion = versionById.get(stored.id);
+      if (liveVersion === undefined) {
+        delete seenFingerprints[stored.id];
+        seenRecovered.delete(stored.id);
+        seenChanged = true;
+        continue;
+      }
+      const fingerprint = inbox.fingerprint?.(stored.id);
+      const storedFingerprint = seenFingerprints[stored.id];
+      if (
+        inbox.restored !== true &&
+        !seenRecovered.has(stored.id) &&
+        fingerprint !== undefined &&
+        storedFingerprint !== undefined &&
+        storedFingerprint === fingerprint
+      ) {
+        seen.add(ref({ id: stored.id, version: liveVersion }));
+        seenRecovered.add(stored.id);
+      } else {
+        delete seenFingerprints[stored.id];
+        seenRecovered.delete(stored.id);
+      }
+      seenChanged = true;
+    }
+    if (seenChanged) {
+      state = { ...state, seen: [...seen], seenFingerprints };
+      needsFlush = true;
+    }
     const current = new Map(events.map((e) => [ref(e), e.workspaceId]));
     const known = new Set([
       ...state.baseline,
@@ -254,11 +310,24 @@ export function startInboxAgentRunner(options: InboxRunnerOptions) {
       const accepted = new Set(batch.map(ref));
       if (batch.some((e) => !current.has(ref(e))))
         lastError = 'Inbox evidence no longer visible';
-      save({
+      const nextSeenFingerprints = { ...state.seenFingerprints };
+      for (const event of batch) {
+        const fingerprint = inbox.fingerprint?.(event.id);
+        if (fingerprint !== undefined)
+          nextSeenFingerprints[event.id] = fingerprint;
+      }
+      state = {
         ...state,
-        seen: [...state.seen.filter((id) => current.has(id)), ...accepted],
+        seen: [
+          ...new Set([
+            ...state.seen.filter((entry) => liveRefs.has(entry)),
+            ...accepted,
+          ]),
+        ],
+        seenFingerprints: nextSeenFingerprints,
         pending: pending.filter((e) => !accepted.has(ref(e))),
-      });
+      };
+      needsFlush = true;
     }
     return current;
   }
@@ -336,6 +405,9 @@ export function startInboxAgentRunner(options: InboxRunnerOptions) {
       const now = Date.now();
       const calls = (state?.calls ?? []).filter((t) => t > now - hour);
       const created = (state?.created ?? []).filter((t) => t > now - day);
+      const launches: Array<{ row: InboxAgentWork; revision: number }> = [];
+      const launching = new Set<string>();
+      let budgetChanged = false;
       for (const row of rows) {
         if (dirty || stopped) break;
         const id = key(row);
@@ -346,7 +418,8 @@ export function startInboxAgentRunner(options: InboxRunnerOptions) {
         )
           continue;
         queued++;
-        if (!state || mode === 'off' || active.has(id)) continue;
+        if (!state || mode === 'off' || active.has(id) || launching.has(id))
+          continue;
         if (!covered(row)) {
           lastError = 'Inbox evidence no longer visible';
           continue;
@@ -362,7 +435,7 @@ export function startInboxAgentRunner(options: InboxRunnerOptions) {
             continue;
           }
           calls.push(now);
-          save({ ...state, calls: [...calls] });
+          budgetChanged = true;
           decisions++;
         } else {
           if (
@@ -379,13 +452,19 @@ export function startInboxAgentRunner(options: InboxRunnerOptions) {
               continue;
             }
             created.push(now);
-            save({ ...state, created: [...created] });
+            budgetChanged = true;
           }
           tasks.set(id, row.workspaceId);
         }
         queued--;
-        launch({ ...row }, revision);
+        launching.add(id);
+        launches.push({ row: { ...row }, revision });
       }
+      if (state && (needsFlush || budgetChanged)) {
+        save({ ...state, calls: [...calls], created: [...created] });
+        needsFlush = false;
+      }
+      for (const item of launches) launch(item.row, item.revision);
       running = tasks.size + decisions;
     } catch {
       lastError = 'Inbox reconciliation failed';
