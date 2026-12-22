@@ -15,7 +15,6 @@ import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicCommandOperation
 import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicContentPart;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicEvent;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicItem;
-import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicItemList;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicList;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicSession;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicTask;
@@ -30,9 +29,11 @@ import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellSessionApprova
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellSessionModels;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationKind;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.UnprojectedTail;
 import com.alibaba.qwen.code.managedagent.model.TenantContext;
 import com.alibaba.qwen.code.managedagent.session.ManagedActionService;
 import com.alibaba.qwen.code.managedagent.session.ManagedAgentService;
+import com.alibaba.qwen.code.managedagent.session.ManagedAgentService.PublicItemHandoffPage;
 import com.alibaba.qwen.code.managedagent.session.ManagedAgentService.SessionMutationResult;
 import com.alibaba.qwen.code.managedagent.session.ManagedSessionDiagnosticsService;
 import com.alibaba.qwen.code.managedagent.session.ManagedTaskCancelService;
@@ -88,6 +89,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BooleanSupplier;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -248,12 +250,12 @@ class ManagedAgentAcpIntegrationTest {
         when(sessions.getPublicSessionMetadata(TENANT, ACTOR, SESSION)).thenReturn(session);
         var user = item("input-1", "input_text", "Historic question", 1);
         var agent = item("output-1", "output_text", "Historic answer", 2);
-        when(sessions.listPublicItems(TENANT, ACTOR, SESSION, null, 0, 50))
+        when(sessions.listPublicItemsForHandoff(TENANT, ACTOR, SESSION, null, 50))
                 .thenThrow(new ManagedAgentException(503, "message_projection_pending",
                         "Retry after pending messages have been projected."))
-                .thenReturn(new PublicItemList("list", List.of(user), true, "page-2", 2));
-        when(sessions.listPublicItems(TENANT, ACTOR, SESSION, "page-2", 0, 50))
-                .thenReturn(new PublicItemList("list", List.of(agent), false, null, 2));
+                .thenReturn(handoffPage(List.of(user), true, "page-2", 2));
+        when(sessions.listPublicItemsForHandoff(TENANT, ACTOR, SESSION, "page-2", 50))
+                .thenReturn(handoffPage(List.of(agent), false, null, 2));
         String connection = initialize();
         try (BufferedReader control = stream(connection, null)) {
             var foreign = request(connection, null, "other-actor").DELETE().build();
@@ -353,8 +355,8 @@ class ManagedAgentAcpIntegrationTest {
         when(session.workspace()).thenReturn(new PublicWorkspace("ws", ".", 1, "active"));
         when(sessions.getPublicSessionMetadata(TENANT, ACTOR, SESSION)).thenReturn(session);
         var user = item("input-1", "input_text", "Continue after reload", 1);
-        when(sessions.listPublicItems(TENANT, ACTOR, SESSION, null, 0, 50))
-                .thenReturn(new PublicItemList("list", List.of(user), false, null, 2));
+        when(sessions.listPublicItemsForHandoff(TENANT, ACTOR, SESSION, null, 50))
+                .thenReturn(handoffPage(List.of(user), false, null, 2));
         when(sessions.listPublicTurns(TENANT, ACTOR, SESSION, null, 20))
                 .thenReturn(new PublicList<>("list", List.of(
                         new PublicTurn(TURN, "agent.turn", SESSION, "input-1", "running", 1L, null, null)),
@@ -414,8 +416,8 @@ class ManagedAgentAcpIntegrationTest {
         PublicSession session = mock(PublicSession.class);
         when(session.workspace()).thenReturn(new PublicWorkspace("ws", ".", 1, "active"));
         when(sessions.getPublicSessionMetadata(TENANT, ACTOR, SESSION)).thenReturn(session);
-        when(sessions.listPublicItems(TENANT, ACTOR, SESSION, null, 0, 50))
-                .thenReturn(new PublicItemList("list", List.of(), false, null, 0));
+        when(sessions.listPublicItemsForHandoff(TENANT, ACTOR, SESSION, null, 50))
+                .thenReturn(handoffPage(List.of(), false, null, 0));
         when(sessions.listPublicTurns(TENANT, ACTOR, SESSION, null, 20))
                 .thenReturn(new PublicList<>("list", List.of(
                         new PublicTurn(TURN, "agent.turn", SESSION, "input-1", "running", 1L, null, null)),
@@ -552,8 +554,8 @@ class ManagedAgentAcpIntegrationTest {
         PublicSession session = mock(PublicSession.class);
         when(session.workspace()).thenReturn(new PublicWorkspace("ws", ".", 1, "active"));
         when(sessions.getPublicSessionMetadata(TENANT, ACTOR, SESSION)).thenReturn(session);
-        when(sessions.listPublicItems(TENANT, ACTOR, SESSION, null, 0, 50))
-                .thenReturn(new PublicItemList("list", List.of(), false, null, 2));
+        when(sessions.listPublicItemsForHandoff(TENANT, ACTOR, SESSION, null, 50))
+                .thenReturn(handoffPage(List.of(), false, null, 2));
         when(sessions.listPublicTurns(TENANT, ACTOR, SESSION, null, 20))
                 .thenReturn(new PublicList<>("list", List.of(
                         new PublicTurn(TURN, "agent.turn", SESSION, "input-1", "running", 1L, null, null)),
@@ -619,14 +621,14 @@ class ManagedAgentAcpIntegrationTest {
                 .thenReturn(new PublicList<>("list", List.of(), false, null));
         PublicItem first = item("item-1", "input_text", "Page 1", 1);
         PublicItem second = item("item-2", "input_text", "Page 2", 2);
-        when(sessions.listPublicItems(TENANT, ACTOR, SESSION, null, 0, 50))
-                .thenReturn(new PublicItemList("list", List.of(first), true, "p2", 2));
+        when(sessions.listPublicItemsForHandoff(TENANT, ACTOR, SESSION, null, 50))
+                .thenReturn(handoffPage(List.of(first), true, "p2", 2));
         AtomicInteger page2Attempts = new AtomicInteger();
-        when(sessions.listPublicItems(TENANT, ACTOR, SESSION, "p2", 0, 50)).thenAnswer(ignored -> {
+        when(sessions.listPublicItemsForHandoff(TENANT, ACTOR, SESSION, "p2", 50)).thenAnswer(ignored -> {
             if (page2Attempts.incrementAndGet() == 1) {
                 throw new ManagedAgentException(503, "storage_unavailable", "Transient projection error");
             }
-            return new PublicItemList("list", List.of(second), false, null, 2);
+            return handoffPage(List.of(second), false, null, 2);
         });
 
         String connection = initialize();
@@ -662,8 +664,8 @@ class ManagedAgentAcpIntegrationTest {
         PublicSession session = mock(PublicSession.class);
         when(session.workspace()).thenReturn(new PublicWorkspace("ws", ".", 1, "active"));
         when(sessions.getPublicSessionMetadata(TENANT, ACTOR, SESSION)).thenReturn(session);
-        when(sessions.listPublicItems(TENANT, ACTOR, SESSION, null, 0, 50))
-                .thenReturn(new PublicItemList("list", List.of(), false, null, 2));
+        when(sessions.listPublicItemsForHandoff(TENANT, ACTOR, SESSION, null, 50))
+                .thenReturn(handoffPage(List.of(), false, null, 2));
         when(sessions.listPublicTurns(TENANT, ACTOR, SESSION, null, 20))
                 .thenReturn(new PublicList<>("list", List.of(
                         new PublicTurn(TURN, "agent.turn", SESSION, "input-1", "running", 1L, null, null)),
@@ -733,8 +735,8 @@ class ManagedAgentAcpIntegrationTest {
         PublicSession session = mock(PublicSession.class);
         when(session.workspace()).thenReturn(new PublicWorkspace("ws", ".", 1, "active"));
         when(sessions.getPublicSessionMetadata(TENANT, ACTOR, SESSION)).thenReturn(session);
-        when(sessions.listPublicItems(TENANT, ACTOR, SESSION, null, 0, 50))
-                .thenReturn(new PublicItemList("list", List.of(), false, null, 2));
+        when(sessions.listPublicItemsForHandoff(TENANT, ACTOR, SESSION, null, 50))
+                .thenReturn(handoffPage(List.of(), false, null, 2));
         when(sessions.listPublicTurns(TENANT, ACTOR, SESSION, null, 20))
                 .thenReturn(new PublicList<>("list", List.of(
                         new PublicTurn(TURN, "agent.turn", SESSION, "input-1", "running", 1L, null, null)),
@@ -828,8 +830,8 @@ class ManagedAgentAcpIntegrationTest {
         PublicSession session = mock(PublicSession.class);
         when(session.workspace()).thenReturn(new PublicWorkspace("ws", ".", 1, "active"));
         when(sessions.getPublicSessionMetadata(TENANT, ACTOR, SESSION)).thenReturn(session);
-        when(sessions.listPublicItems(TENANT, ACTOR, SESSION, null, 0, 50))
-                .thenReturn(new PublicItemList("list", List.of(), false, null, 2));
+        when(sessions.listPublicItemsForHandoff(TENANT, ACTOR, SESSION, null, 50))
+                .thenReturn(handoffPage(List.of(), false, null, 2));
         when(sessions.listPublicTurns(TENANT, ACTOR, SESSION, null, 20))
                 .thenReturn(new PublicList<>("list", List.of(
                         new PublicTurn(TURN, "agent.turn", SESSION, "input-1", "running", 1L, null, null)),
@@ -885,9 +887,9 @@ class ManagedAgentAcpIntegrationTest {
         when(session.workspace()).thenReturn(new PublicWorkspace("ws", ".", 1, "active"));
         when(sessions.getPublicSessionMetadata(TENANT, ACTOR, SESSION)).thenReturn(session);
         PublicItem first = item("item-1", "input_text", "Page 1", 1);
-        when(sessions.listPublicItems(TENANT, ACTOR, SESSION, null, 0, 50))
-                .thenReturn(new PublicItemList("list", List.of(first), true, "p2", 2));
-        when(sessions.listPublicItems(TENANT, ACTOR, SESSION, "p2", 0, 50))
+        when(sessions.listPublicItemsForHandoff(TENANT, ACTOR, SESSION, null, 50))
+                .thenReturn(handoffPage(List.of(first), true, "p2", 2));
+        when(sessions.listPublicItemsForHandoff(TENANT, ACTOR, SESSION, "p2", 50))
                 .thenThrow(new ManagedAgentException(404, "session_not_found", "The Session was deleted."));
 
         String connection = initialize();
@@ -1084,8 +1086,8 @@ class ManagedAgentAcpIntegrationTest {
         PublicSession session = mock(PublicSession.class);
         when(session.workspace()).thenReturn(new PublicWorkspace("ws", ".", 1, "active"));
         when(sessions.getPublicSessionMetadata(TENANT, ACTOR, SESSION)).thenReturn(session);
-        when(sessions.listPublicItems(TENANT, ACTOR, SESSION, null, 0, 50))
-                .thenReturn(new PublicItemList("list", List.of(), false, null, 0));
+        when(sessions.listPublicItemsForHandoff(TENANT, ACTOR, SESSION, null, 50))
+                .thenReturn(handoffPage(List.of(), false, null, 0));
         when(sessions.listPublicTurns(TENANT, ACTOR, SESSION, null, 20))
                 .thenReturn(new PublicList<>("list", List.of(
                         new PublicTurn(TURN, "agent.turn", SESSION, "input-1", "running", 1L, null, null)),
@@ -1228,7 +1230,7 @@ class ManagedAgentAcpIntegrationTest {
             assertThat(resumed.at("/result/sessionId").asText()).isEqualTo(SESSION);
             assertThat(resumed.at("/result/_meta/qwen/activeTurn").asBoolean()).isTrue();
             assertThat(resumed.at("/result/modes/currentModeId").asText()).isEqualTo("plan");
-            verify(sessions, never()).listPublicItems(eq(TENANT), eq(ACTOR), eq(SESSION), any(), anyInt(), anyInt());
+            verify(sessions, never()).listPublicItemsForHandoff(eq(TENANT), eq(ACTOR), eq(SESSION), any(), anyInt());
 
             try (BufferedReader output = stream(connection, SESSION)) {
                 JsonNode fresh = next(output);
@@ -1440,8 +1442,8 @@ class ManagedAgentAcpIntegrationTest {
                 1, "completed", List.of(),
                 Map.of("name", "todo_write", "title", "Update plan", "todoSnapshot", todoJson),
                 1L, 1L, 1L, 1L);
-        when(sessions.listPublicItems(TENANT, ACTOR, SESSION, null, 0, 50))
-                .thenReturn(new PublicItemList("list", List.of(replayedTool), false, null, 3L));
+        when(sessions.listPublicItemsForHandoff(TENANT, ACTOR, SESSION, null, 50))
+                .thenReturn(handoffPage(List.of(replayedTool), false, null, 3L));
 
         String connection = initialize();
         try (BufferedReader control = stream(connection, null)) {
@@ -1675,8 +1677,8 @@ class ManagedAgentAcpIntegrationTest {
         PublicSession stored = mock(PublicSession.class);
         when(stored.workspace()).thenReturn(new PublicWorkspace("ws", ".", 1, "active"));
         when(sessions.getPublicSessionMetadata(TENANT, ACTOR, SESSION)).thenReturn(stored);
-        when(sessions.listPublicItems(TENANT, ACTOR, SESSION, null, 0, 50))
-                .thenReturn(new PublicItemList("list", List.of(), false, null, 10L));
+        when(sessions.listPublicItemsForHandoff(TENANT, ACTOR, SESSION, null, 50))
+                .thenReturn(handoffPage(List.of(), false, null, 10L));
         when(sessions.listPublicTurns(TENANT, ACTOR, SESSION, null, 20))
                 .thenReturn(new PublicList<>("list", List.of(
                         new PublicTurn("turn-q-adopt", "agent.turn", SESSION, "in-q", "running", 1L, null, null)),
@@ -2496,8 +2498,8 @@ class ManagedAgentAcpIntegrationTest {
                 .thenReturn(new PublicList<>("list", List.of(), false, null));
         when(sessions.listPublicTurns(TENANT, ACTOR, "s2", null, 20))
                 .thenReturn(new PublicList<>("list", List.of(), false, null));
-        when(sessions.listPublicItems(TENANT, ACTOR, "s2", null, 0, 50))
-                .thenReturn(new PublicItemList("list", List.of(), false, null, 0L));
+        when(sessions.listPublicItemsForHandoff(TENANT, ACTOR, "s2", null, 50))
+                .thenReturn(handoffPage(List.of(), false, null, 0L));
         List<PublicEvent> s2Events = new CopyOnWriteArrayList<>();
         when(sessions.publicEvents(eq(TENANT), eq(ACTOR), eq("s2"), anyLong(), eq(100))).thenAnswer(inv -> {
             long after = inv.getArgument(3);
@@ -2582,8 +2584,8 @@ class ManagedAgentAcpIntegrationTest {
                 .thenReturn(new PublicList<>("list", List.of(matching, other), false, null));
         when(sessions.listPublicTurns(TENANT, ACTOR, SESSION, null, 20))
                 .thenReturn(new PublicList<>("list", List.of(), false, null));
-        when(sessions.listPublicItems(TENANT, ACTOR, SESSION, null, 0, 50))
-                .thenReturn(new PublicItemList("list", List.of(), false, null, 0L));
+        when(sessions.listPublicItemsForHandoff(TENANT, ACTOR, SESSION, null, 50))
+                .thenReturn(handoffPage(List.of(), false, null, 0L));
         when(sessions.queryWebShellSessionModels(TENANT, ACTOR, SESSION)).thenReturn(new WebShellSessionModels(
                 List.of(new WebShellModelOption("qwen-max", "Qwen Max")),
                 new WebShellModelSelection("qwen-max", 0L), true));
@@ -2685,8 +2687,8 @@ class ManagedAgentAcpIntegrationTest {
         when(record2.lastSequence()).thenReturn(0L);
         when(sessions.requireReadableSession(TENANT, ACTOR, "s2")).thenReturn(record2);
         when(sessions.getPublicSessionMetadata(TENANT, ACTOR, "s2")).thenReturn(session2);
-        when(sessions.listPublicItems(TENANT, ACTOR, "s2", null, 0, 50))
-                .thenReturn(new PublicItemList("list", List.of(), false, null, 0L));
+        when(sessions.listPublicItemsForHandoff(TENANT, ACTOR, "s2", null, 50))
+                .thenReturn(handoffPage(List.of(), false, null, 0L));
         when(sessions.listPublicTurns(TENANT, ACTOR, "s2", null, 20))
                 .thenReturn(new PublicList<>("list", List.of(), false, null));
         when(actions.respond(eq(TENANT), eq(ACTOR), eq(SESSION), eq(ACTION), anyString(), eq("permission"),
@@ -2771,6 +2773,7 @@ class ManagedAgentAcpIntegrationTest {
             WebSocket otherTenantWs = connectWs(otherTenantCollector, "ws-cap-other", ACTOR);
             otherTenantWs.sendClose(WebSocket.NORMAL_CLOSURE, "done").get(5, TimeUnit.SECONDS);
             otherTenantCollector.awaitCloseCode();
+            awaitCondition(() -> countPreInitSlots("ws-cap-other") == 0);
 
             // 1. Initializing one socket releases its pre-init slot -> one more upgrade succeeds.
             opened.getFirst().sendText("""
@@ -2809,6 +2812,8 @@ class ManagedAgentAcpIntegrationTest {
             WsCollector victimCollector = collectors.removeLast();
             victim.sendClose(WebSocket.NORMAL_CLOSURE, "free").get(5, TimeUnit.SECONDS);
             victimCollector.awaitCloseCode();
+            // Client receives the close frame before Tomcat finishes invoking afterConnectionClosed.
+            awaitCondition(() -> countPreInitSlots(capTenant) == 31);
             Map<String, Object> wsAttrs = new HashMap<>();
             assertThat(interceptor.beforeHandshake(new ServletServerHttpRequest(servletReq),
                     serverResp, wsHandler, wsAttrs)).isTrue();
@@ -2817,6 +2822,7 @@ class ManagedAgentAcpIntegrationTest {
             // Second call is a no-op (exact-once release) and slot is now free for a real WebSocket upgrade.
             interceptor.afterHandshake(new ServletServerHttpRequest(servletReq),
                     serverResp, wsHandler, new IOException("upgrade failed again"));
+            assertThat(countPreInitSlots(capTenant)).isEqualTo(31);
 
             // 3. Init-timeout close releases its slot cleanly so a subsequent upgrade succeeds.
             ReflectionTestUtils.setField(wsHandler, "initTimeout", Duration.ofMillis(120));
@@ -2824,6 +2830,7 @@ class ManagedAgentAcpIntegrationTest {
             connectWs(timedOutCollector, capTenant, ACTOR);
             assertThat(timedOutCollector.awaitCloseCode()).isEqualTo(1008);
             ReflectionTestUtils.setField(wsHandler, "initTimeout", originalTimeout);
+            awaitCondition(() -> countPreInitSlots(capTenant) == 31);
 
             WsCollector recoveredCollector = new WsCollector();
             WebSocket recovered = connectWs(recoveredCollector, capTenant, ACTOR);
@@ -2844,6 +2851,13 @@ class ManagedAgentAcpIntegrationTest {
                 } catch (Exception ignored) {
                     // Best-effort wait so pre-init slots release before subsequent tests.
                 }
+            }
+            try {
+                awaitCondition(() -> countPreInitSlots(capTenant) == 0 && countPreInitSlots("ws-cap-other") == 0);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+            } catch (AssertionError ignored) {
+                // Best-effort drain without masking a primary test failure.
             }
         }
     }
@@ -3703,6 +3717,21 @@ class ManagedAgentAcpIntegrationTest {
         return total;
     }
 
+    private int countPreInitSlots(String tenantId) {
+        ReentrantLock lock = (ReentrantLock) ReflectionTestUtils.getField(wsHandler, "preInitLock");
+        @SuppressWarnings("unchecked")
+        Map<String, Integer> byTenant = (Map<String, Integer>) ReflectionTestUtils.getField(
+                wsHandler, "preInitByTenant");
+        assertThat(lock).isNotNull();
+        assertThat(byTenant).isNotNull();
+        lock.lock();
+        try {
+            return byTenant.getOrDefault(tenantId, 0);
+        } finally {
+            lock.unlock();
+        }
+    }
+
     private static void awaitCondition(BooleanSupplier condition) throws InterruptedException {
         long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
         while (!condition.getAsBoolean()) {
@@ -3894,6 +3923,12 @@ class ManagedAgentAcpIntegrationTest {
                 future.cancel(true);
             }
         }
+    }
+
+    private static PublicItemHandoffPage handoffPage(List<PublicItem> items, boolean hasMore,
+            String nextCursor, long sequence) {
+        return new PublicItemHandoffPage(items, hasMore, nextCursor, sequence, sequence,
+                sequence, null, UnprojectedTail.EMPTY);
     }
 
     private record SseFrame(String id, JsonNode payload) {

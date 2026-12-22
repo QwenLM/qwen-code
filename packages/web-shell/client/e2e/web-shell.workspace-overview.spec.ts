@@ -331,9 +331,9 @@ test('opens workspace menus with management entries for trusted workspaces', asy
   await secondaryRow.getByRole('button', { name: 'Workspace actions' }).click();
   const secondaryMenu = page.getByRole('menu');
   await expect(secondaryMenu.getByRole('menuitem')).toHaveText([
-    'Copy path',
     'New session',
     'New worktree session',
+    'Copy path',
     'Move up',
     'MCP0',
     'Extensions0',
@@ -358,9 +358,9 @@ test('opens workspace menus with management entries for trusted workspaces', asy
   // The primary row keeps Remove visible but disabled, with the reason rendered
   // inside the same menuitem (Radix keeps role=menuitem on a disabled item).
   await expect(menu.getByRole('menuitem')).toHaveText([
-    'Copy path',
     'New session',
     'New worktree session',
+    'Copy path',
     'Move down',
     'MCP1/2',
     'Skills1',

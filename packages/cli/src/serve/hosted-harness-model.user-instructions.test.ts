@@ -30,7 +30,7 @@ vi.mock('@qwen-code/settings/config/settings.js', () => ({
   }),
 }));
 
-vi.mock('../config/config.js', () => ({
+vi.mock('@qwen-code/serve/support/config/config.js', () => ({
   loadCliConfig: vi.fn(async () => state.config),
 }));
 
@@ -83,7 +83,6 @@ function config(events: Array<{ type: LlmEventType; value?: unknown }>) {
     }),
     getModel: () => 'test-model',
     getMaxSessionTurns: () => -1,
-    isUnifiedAgentLoopEnabled: () => true,
     getContentGeneratorConfig: () => undefined,
     getEffectiveInputModalities: () => ({ image: false }),
     setUserMemory,

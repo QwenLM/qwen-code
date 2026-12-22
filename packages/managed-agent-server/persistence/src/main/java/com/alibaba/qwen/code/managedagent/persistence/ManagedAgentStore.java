@@ -63,6 +63,7 @@ import java.util.Optional;
 public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentStateStore {
     private final AgentEventJournal eventJournal;
     private final AgentMessageProjection messageProjection;
+    private final MessageHandoffReader messageHandoffReader;
     private final AgentSessionPolicies sessionPolicies;
     private final AgentSessionCommands sessionCommands;
     private final AgentSessionQueries sessionQueries;
@@ -127,7 +128,7 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
             WorktreeFiles worktreeFiles, JdbcManagedSessionSkills creationSkills, ExtensionPackages extensionPackages,
             @Nullable JdbcWorkspaceLifecycleStore lifecycle, @Nullable JdbcManagedAgentDefinitionStore definitions,
             @Nullable JdbcSessionWorktreeStore sessionWorktrees,
-            @Lazy @Nullable JdbcManagedExtensionRecordStore configRecords, ManagedSessionModelConfigs modelConfigs,
+            @Lazy @Nullable ManagedExtensionRecordReader configRecords, ManagedSessionModelConfigs modelConfigs,
             @Nullable JdbcJournalPacks journalPacks, @Nullable ManagedTracer tracer, @Nullable ActionParkingMetrics actionParkingMetrics,
             @Qualifier("managedAgentTransactionManager") @Nullable PlatformTransactionManager transactionManager) {
         this(new ManagedStoreAssembly(jdbc, objectMapper, clock, eventPublisher, workspaces, properties, harnessRules,
@@ -136,12 +137,14 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
     }
 
     private ManagedAgentStore(ManagedStoreAssembly assembly) {
-        super(assembly.sessionCommands(), assembly.sessionQueries(), assembly.eventJournal(),
+        super(assembly.sessionCommands(), assembly.sessionQueries(), assembly.sessionContentSearch(),
+                assembly.eventJournal(),
                 assembly.messageProjection(), assembly.turnExecution(), assembly.turnHandOff(), assembly.storeRows(),
                 assembly.turnPhaseTimings(), assembly.sessionPolicies(), assembly.lifecycleOperations(),
                 assembly.executionOperations());
         this.eventJournal = assembly.eventJournal();
         this.messageProjection = assembly.messageProjection();
+        this.messageHandoffReader = assembly.messageHandoffReader();
         this.sessionPolicies = assembly.sessionPolicies();
         this.sessionCommands = assembly.sessionCommands();
         this.sessionQueries = assembly.sessionQueries();
@@ -435,6 +438,31 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
 
     @Override
     @Transactional
+    public boolean settleContextCompression(OperationRecord operation, String owner, String outcome,
+            Long revision, String failureCode, Map<String, Object> contextCompression) {
+        boolean recordsCompaction = contextCompression != null && "compressed".equals(outcome) && revision != null;
+        if (recordsCompaction) {
+            // Keep the Session -> operation lock order shared by lifecycle admission.
+            storeRows().requireSessionForUpdate(operation.tenantId(), operation.sessionId());
+        }
+        boolean settled = executionOperations.settleContextCompression(operation, owner, outcome, revision, failureCode);
+        if (settled && recordsCompaction) {
+            recordContextCompacted(operation.tenantId(), operation.sessionId(), revision, contextCompression);
+        }
+        return settled;
+    }
+
+    @Override
+    @Transactional
+    public void recordContextCompacted(String tenantId, String sessionId,
+            long compactionRevision, Map<String, Object> contextCompression) {
+        appendPublicEventIfAbsent(tenantId, sessionId, null, "context.compacted",
+                ContextCompactionProjection.eventData(compactionRevision, contextCompression),
+                false, "context.compacted:" + compactionRevision);
+    }
+
+    @Override
+    @Transactional
     public void retryContextCompressionPreparation(OperationRecord operation, String owner, long retryAt) {
         executionOperations.retryContextCompressionPreparation(operation, owner, retryAt);
     }
@@ -609,6 +637,13 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
             isolation = Isolation.REPEATABLE_READ)
     public StoreModels.MessagePage findMessagePage(String tenantId, String sessionId, String cursor, int limit, boolean backward, long afterSequence) {
         return messageProjection.findMessagePage(tenantId, sessionId, cursor, limit, backward, afterSequence);
+    }
+
+    @Override
+    @Transactional(transactionManager = "managedAgentTransactionManager", readOnly = true,
+            isolation = Isolation.REPEATABLE_READ)
+    public StoreModels.MessageHandoffPage findMessageHandoffPage(String tenantId, String sessionId, String cursor, int limit) {
+        return messageHandoffReader.findMessageHandoffPage(tenantId, sessionId, cursor, limit);
     }
 
     @Transactional
@@ -833,7 +868,6 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
     }
 
     @Override
-    @Transactional
     public void mergeTurnPhaseTimings(String tenantId, String sessionId, String turnId, TurnPhaseTimings timings) {
         turnPhaseTimings().mergeTurnPhaseTimings(tenantId, sessionId, turnId, timings);
     }

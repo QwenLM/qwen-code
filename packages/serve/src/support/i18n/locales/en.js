@@ -311,6 +311,8 @@ export default {
   'toolDisplayName.ExitWorktree': 'toolDisplayName.ExitWorktree',
   'toolDisplayName.Workflow': 'toolDisplayName.Workflow',
   'toolDisplayName.ReadMcpResource': 'toolDisplayName.ReadMcpResource',
+  'toolDisplayName.McpEvents': 'toolDisplayName.McpEvents',
+  'toolDisplayName.SubscribeMcpEvent': 'toolDisplayName.SubscribeMcpEvent',
   'toolDisplayName.ImageGen': 'toolDisplayName.ImageGen',
   'toolDisplayName.DownsampleImage': 'toolDisplayName.DownsampleImage',
   'toolDisplayName.DownscaleVideo': 'toolDisplayName.DownscaleVideo',
@@ -424,7 +426,6 @@ export default {
   Auth: 'Auth',
   Model: 'Model',
   'Fast Model': 'Fast Model',
-  'Agent Loop': 'Agent Loop',
   Sandbox: 'Sandbox',
   'Session ID': 'Session ID',
   'Base URL': 'Base URL',
@@ -522,6 +523,8 @@ export default {
     'Cannot rewind to a turn that was compressed. Try a more recent turn.',
   'Cannot rewind the conversation to this turn: it no longer matches the model history (for example, after a retry). Try a more recent turn.':
     'Cannot rewind the conversation to this turn: it no longer matches the model history (for example, after a retry). Try a more recent turn.',
+  'Cannot safely restore {{files}}. The files changed or their history is incomplete.':
+    'Cannot safely restore {{files}}. The files changed or their history is incomplete.',
   'File restore is unavailable for this turn (no captured file changes, or this turn predates the current session).':
     'File restore is unavailable for this turn (no captured file changes, or this turn predates the current session).',
   '(+{{insertions}} -{{deletions}} in {{count}} file)':
@@ -1531,11 +1534,12 @@ export default {
     'No managed auto-memory entries matched: {{query}}',
   'Bind a GitHub pull request to this session':
     'Bind a GitHub pull request to this session',
-  'Usage: /pr <number | url>': 'Usage: /pr <number | url>',
+  'Usage: /pr [number | url | ~number | unbind <number | url>]':
+    'Usage: /pr [number | url | ~number | unbind <number | url>]',
   'No PRs bound to this session.': 'No PRs bound to this session.',
   'Bound PRs: {{list}}': 'Bound PRs: {{list}}',
-  'Invalid PR reference. Usage: /pr <number | url>':
-    'Invalid PR reference. Usage: /pr <number | url>',
+  'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url>]':
+    'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url>]',
   'Could not resolve PR #{{number}} via gh. Pass the full PR URL instead.':
     'Could not resolve PR #{{number}} via gh. Pass the full PR URL instead.',
   'Bound PR #{{number}} to this session: {{url}}':
@@ -1545,6 +1549,14 @@ export default {
   'Failed to bind PR #{{number}}.': 'Failed to bind PR #{{number}}.',
   'Failed to bind PR #{{number}}: {{message}}':
     'Failed to bind PR #{{number}}: {{message}}',
+  'Unbound PR #{{number}} from this session: {{url}}':
+    'Unbound PR #{{number}} from this session: {{url}}',
+  'PR #{{number}} is not bound to this session.':
+    'PR #{{number}} is not bound to this session.',
+  'PR #{{number}} is bound to a different URL on this session: {{url}}':
+    'PR #{{number}} is bound to a different URL on this session: {{url}}',
+  'Failed to unbind PR #{{number}}: {{message}}':
+    'Failed to unbind PR #{{number}}: {{message}}',
   'Could not read the PR bindings for this session.':
     'Could not read the PR bindings for this session.',
   'GitHub CLI (gh) is unavailable or timed out. Pass the full PR URL to bind without it.':

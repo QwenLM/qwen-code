@@ -21,7 +21,7 @@ import {
   autofixPrPaths,
   writeState,
   type AutofixPrState,
-} from '../../commands/autofix-pr/state.js';
+} from '@qwen-code/serve/support/commands/autofix-pr/state.js';
 import {
   clearAutofixPrWatchesCacheForTesting,
   listAutofixPrWatches,

@@ -1216,13 +1216,22 @@ function computeDaemonTelemetryRoute(
       sessionId: decodePathSegment(workspaceArtifactLibrary[1]),
     };
   }
-  const workspaceTranscript = path.match(
-    /^\/workspaces\/[^/]+\/session\/([^/]+)\/transcript$/,
+  const workspaceSessionRead = path.match(
+    /^\/workspaces\/[^/]+\/session\/([^/]+)\/(transcript|context|goal|attachments)$/,
   );
-  if (workspaceTranscript?.[1] && method === 'GET') {
+  if (workspaceSessionRead?.[1] && method === 'GET') {
     return {
-      route: 'GET /workspaces/:workspace/session/:id/transcript',
-      sessionId: decodePathSegment(workspaceTranscript[1]),
+      route: `GET /workspaces/:workspace/session/:id/${workspaceSessionRead[2]}`,
+      sessionId: decodePathSegment(workspaceSessionRead[1]),
+    };
+  }
+  const workspaceSessionAttachment = path.match(
+    /^\/workspaces\/[^/]+\/session\/([^/]+)\/attachments\/[^/]+$/,
+  );
+  if (workspaceSessionAttachment?.[1] && method === 'GET') {
+    return {
+      route: 'GET /workspaces/:workspace/session/:id/attachments/:attachmentId',
+      sessionId: decodePathSegment(workspaceSessionAttachment[1]),
     };
   }
   const workspaceTitleSuggest = path.match(
@@ -1303,6 +1312,9 @@ function computeDaemonTelemetryRoute(
   }
   if (method === 'GET' && /^\/autofix-pr\/fleet$/i.test(path)) {
     return { route: 'GET /autofix-pr/fleet' };
+  }
+  if (method === 'GET' && /^\/autofix-pr\/watch-diagnostics$/i.test(path)) {
+    return { route: 'GET /autofix-pr/watch-diagnostics' };
   }
   if (method === 'POST' && /^\/autofix-pr\/fleet\/pause$/i.test(path)) {
     return { route: 'POST /autofix-pr/fleet/pause' };

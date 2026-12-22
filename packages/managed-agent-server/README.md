@@ -1,6 +1,6 @@
 # Qwen Managed Agent Server
 
-The application lives in `packages/managed-agent-server`, alongside the Java SDK. It builds as one Maven reactor with thirteen production modules and a verification module. The executable remains one Spring Boot service. Install the Java SDK before building the reactor; see [Runtime Broker internals](docs/runtime-broker.md).
+The application lives in `packages/managed-agent-server`, alongside the Java SDK. It builds as one Maven reactor with thirteen production modules, the `server-local` slim packaging module, and a verification module. The executable remains one Spring Boot service. Install the Java SDK before building the reactor; see [Runtime Broker internals](docs/runtime-broker.md).
 
 Every configuration property, with its environment variable and default, is listed in the [configuration reference](../../docs/users/managed-agent-configuration-reference.md). It is generated from this module's configuration metadata and the descriptions in `configuration-descriptions.json`; a new property needs a description there, and a settings class declared outside `ManagedAgentProperties` needs `@NestedConfigurationProperty` on its field, or the metadata leaves it out.
 
@@ -103,26 +103,27 @@ remain closed to execution; startup does not re-register or repair them.
 
 ## Maven modules and Java packages
 
-| Module                                   | Responsibility                                                                          | Internal dependencies                          |
-| ---------------------------------------- | --------------------------------------------------------------------------------------- | ---------------------------------------------- |
-| `contracts`                              | Service and repository interfaces, shared values, settings views and protocol rules     | None                                           |
-| `control-plane`                          | Session, Workspace, catalog, lifecycle, Channel, automation and extension orchestration | `contracts`                                    |
-| `runtime-broker`                         | Runtime execution, routing, binding, leases, cancellation and recovery coordination     | `contracts`                                    |
-| `persistence`                            | JDBC/memory repositories, schema and atomic database operations                         | `contracts`                                    |
-| `runtime-http`                           | Shared Runtime HTTP transport                                                           | `contracts`                                    |
-| `runtime-host`                           | Native identity, bounded host processes and private state files                         | `contracts`                                    |
-| `runtime-local`                          | Local process provider and factory                                                      | `contracts`, `runtime-http`, `runtime-host`    |
-| `runtime-external`                       | External scratch/workspace providers and factory                                        | `contracts`, `runtime-http`                    |
-| `runtime-ssh`                            | SSH provider, connection manager and factory                                            | `contracts`, `runtime-http`, `runtime-host`    |
-| `runtime-static`                         | Pre-attested static Runtime provider and factory                                        | `contracts`                                    |
-| `adapters`                               | Harness SDK, OSS, MQ, Git and filesystem operations                                     | `contracts`, `runtime-http`, `runtime-host`    |
-| `server`                                 | HTTP endpoints, Spring assembly, startup and maintenance entry points                   | Shared modules; optional runtime provider JARs |
-| `qwen-managed-agent-spring-boot-starter` | Conditional auto-configuration for an embedded host                                     | `server`                                       |
-| `verification`                           | Unit, integration, architecture and packaging tests; not published                      | All production modules                         |
+| Module                                   | Responsibility                                                                                              | Internal dependencies                          |
+| ---------------------------------------- | ----------------------------------------------------------------------------------------------------------- | ---------------------------------------------- |
+| `contracts`                              | Service and repository interfaces, shared values, settings views and protocol rules                         | None                                           |
+| `control-plane`                          | Session, Workspace, catalog, lifecycle, Channel, automation and extension orchestration                     | `contracts`                                    |
+| `runtime-broker`                         | Runtime execution, routing, binding, leases, cancellation and recovery coordination                         | `contracts`                                    |
+| `persistence`                            | JDBC/memory repositories, schema and atomic database operations                                             | `contracts`                                    |
+| `runtime-http`                           | Shared Runtime HTTP transport                                                                               | `contracts`                                    |
+| `runtime-host`                           | Native identity, bounded host processes and private state files                                             | `contracts`                                    |
+| `runtime-local`                          | Local process provider and factory                                                                          | `contracts`, `runtime-http`, `runtime-host`    |
+| `runtime-external`                       | External scratch/workspace providers and factory                                                            | `contracts`, `runtime-http`                    |
+| `runtime-ssh`                            | SSH provider, connection manager and factory                                                                | `contracts`, `runtime-http`, `runtime-host`    |
+| `runtime-static`                         | Pre-attested static Runtime provider and factory                                                            | `contracts`                                    |
+| `adapters`                               | Harness SDK, OSS, MQ, Git and filesystem operations                                                         | `contracts`, `runtime-http`, `runtime-host`    |
+| `server`                                 | HTTP endpoints, Spring assembly, startup and maintenance entry points                                       | Shared modules; optional runtime provider JARs |
+| `server-local`                           | Slim executable packaging for `qwen serve --managed` (omits RocketMQ, OSS, remote providers); not published | `server`, `runtime-local`                      |
+| `qwen-managed-agent-spring-boot-starter` | Conditional auto-configuration for an embedded host                                                         | `server`                                       |
+| `verification`                           | Unit, integration, architecture and packaging tests; not published                                          | All production modules                         |
 
 The parent coordinate is `com.alibaba:qwen-managed-agent-parent`. All modules share its version; the server keeps `com.alibaba:qwen-managed-agent-server`. Each production Java package belongs to one module. Orchestration and persistence collaborate through contracts; provider implementations share the narrow HTTP and host-I/O modules. The server compiles without any backend implementation classes. Backend modules do not depend on each other; routing stays in `runtime-broker`. SQL helpers sharing a connection remain in `managedagent.persistence` or `runtimebroker.persistence`. The Broker service lives in `runtimebroker.service`; physical clients and providers live in their owning adapter or provider modules. Maintenance applications retain their separate component scan.
 
-Only `server` creates executable JARs. Its ordinary library JAR and the existing `exec` and maintenance classifiers are under `server/target/`. Dependencies are ordinary JARs nested under `BOOT-INF/lib` in executable artifacts. Install the reactor before using the server POM directly or embedding the library in another Maven project:
+`server` creates the default full-featured cloud executable JAR under `server/target/` (alongside its ordinary library JAR), and `server-local` packages the slim local-mode executable JAR (`qwen-managed-agent-server-local-<version>-exec.jar`) under `server-local/target/` for `qwen serve --managed`. Dependencies are ordinary JARs nested under `BOOT-INF/lib` in executable artifacts. Install the reactor before using the server POM directly or embedding the library in another Maven project:
 
 ```bash
 mvn -pl server -am -DskipTests install
@@ -1681,15 +1682,26 @@ below.
 Managed Server and Runtime Broker share the single V1 baseline in
 [`persistence/src/main/resources/db/managed-schema/V1__managed_schema.sql`](persistence/src/main/resources/db/managed-schema/V1__managed_schema.sql).
 Its SHA-256 digest is pinned by `ManagedSchema.FROZEN_V1_SHA256` and checked at
-migration discovery before fresh initialization or Flyway baseline. Until the
-first formal Managed Agent release, schema changes edit V1 in place and re-pin
-that digest in the same change; development catalogs created from an earlier V1,
-including local H2 dogfooding catalogs, must be recreated. The shared schema
-loader still folds any ordered `V2__<description>.sql` migrations under
+migration discovery before fresh initialization or Flyway baseline. Do not edit
+`V1__managed_schema.sql` or already-committed `V2+` migrations in place — add a
+new ordered `V<next>__<description>.sql` migration strictly after the highest
+shipped version under `db/managed-schema/` so existing `qwen serve --managed`
+local H2 and MySQL catalogs upgrade without Flyway checksum or out-of-order
+failures (enforced on PRs by `scripts/check-immutable-managed-schema.js`; an
+intentional breaking reset requires the maintainer-applied
+`breaking-managed-schema-reset` PR label — toggling that label automatically
+re-evaluates the PR's `Lint & Static` gate on the same SHA — and release notes).
+The shared schema loader folds all ordered `V2__<description>.sql` migrations under
 `db/managed-schema/` into the canonical structural model, so Flyway and
 structural validation keep one source of truth. The Server loads it through Flyway; Broker
 initialization reads the same resource. Both refuse a legacy, partial, foreign,
 history-only, tampered-V1, or unsupported newer-version catalog before schema writes.
+A newer catalog is supported when its Flyway history records every newer
+migration as successful and named `V<n>__compat_<description>.sql`: an older
+build then starts without migrating, validates the tables and columns it ships,
+tolerates newer `ma_` tables and nullable or defaulted columns, and logs a WARN,
+so a binary rollback or hotfix needs no database restore. See the
+[compatible migrations design](../../docs/design/2026-12-21-managed-schema-compatible-migrations.md).
 An already initialized complete catalog is structurally validated before pending
 migrations, every executed migration validates against the applied version prefix
 first, and migration ends with full-target structural validation. Schema

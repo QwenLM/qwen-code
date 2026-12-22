@@ -24,11 +24,14 @@ import { createServer } from 'node:net';
 import lockfile from 'proper-lockfile';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { getServeHost } from '@qwen-code/serve/host.js';
+import type { ManagedLocalDatabaseConfig } from './managed-local-database.js';
 import {
+  archiveAndResetManagedLocalDatabase,
   computeRuntimeFileFingerprint,
   diagnoseManagedLocalStartupFailure,
   prepareManagedLocalStorageForStartup,
   recordManagedLocalStorageReady,
+  type ArchiveAndResetManagedLocalDatabaseResult,
   type ManagedLocalStartupStorageResult,
   type ManagedLocalStorageDiagnosis,
   type ManagedLocalStorageMeta,
@@ -183,6 +186,7 @@ export interface ManagedLocalState {
   capabilityDigest: string;
   javaPort: number;
   harnessPort: number;
+  internalPort?: number;
 }
 
 const HEX_SECRETS = [
@@ -217,7 +221,13 @@ export function validateManagedLocalState(value: unknown): ManagedLocalState {
         Number(state[key]) < 1 ||
         Number(state[key]) > 65535,
     ) ||
-    new Set([state['javaPort'], state['harnessPort']]).size !== 2
+    new Set([state['javaPort'], state['harnessPort']]).size !== 2 ||
+    (state['internalPort'] !== undefined &&
+      (!Number.isInteger(state['internalPort']) ||
+        Number(state['internalPort']) < 1 ||
+        Number(state['internalPort']) > 65535 ||
+        state['internalPort'] === state['javaPort'] ||
+        state['internalPort'] === state['harnessPort']))
   )
     throw new Error(
       'Invalid local state; restore the original state.json and data together.',
@@ -247,6 +257,9 @@ export interface OpenManagedLocalStateOptions {
   cliVersion?: string;
   serverJarPath?: string;
   runtimeFingerprint?: string;
+  requireInternalPort?: boolean;
+  database?: ManagedLocalDatabaseConfig;
+  redactedSecrets?: readonly string[];
 }
 
 export interface ManagedLocalStateHandle {
@@ -837,6 +850,94 @@ async function ensureManagedLocalGitignore(canonical: string): Promise<void> {
   }
 }
 
+async function readValidatedManagedLocalStateFile(
+  canonical: string,
+): Promise<ManagedLocalState> {
+  const file = path.join(canonical, 'state.json');
+  const metadata = await lstat(file);
+  if (
+    !metadata.isFile() ||
+    metadata.isSymbolicLink() ||
+    metadata.size > 16 * 1024 ||
+    (metadata.mode & 0o077) !== 0
+  ) {
+    throw new Error(
+      'Managed state.json must be a private regular file (mode 0600).',
+    );
+  }
+  return validateManagedLocalState(JSON.parse(await readFile(file, 'utf8')));
+}
+
+export interface ResetManagedLocalStorageResult
+  extends ArchiveAndResetManagedLocalDatabaseResult {
+  directory: string;
+}
+
+export async function resetManagedLocalStorageBeforeStartup(
+  directory = path.join(Storage.getGlobalQwenDir(), 'managed-local'),
+  options?: { reasonNote?: string; now?: () => Date },
+): Promise<ResetManagedLocalStorageResult> {
+  const requested = resolveManagedLocalDataDirectory(directory);
+  const preCreateCanonical = await canonicalizeBeforeCreate(requested);
+  await validateGitAncestors(preCreateCanonical);
+  let requestedStats;
+  try {
+    requestedStats = await lstat(requested);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      return {
+        directory: preCreateCanonical,
+        archivePath: undefined,
+        archivedFiles: [],
+        databaseReset: false,
+        workspacesReset: false,
+      };
+    }
+    throw error;
+  }
+  if (requestedStats.isSymbolicLink()) {
+    throw new Error('Managed data directory cannot be a symbolic link.');
+  }
+  if (!requestedStats.isDirectory()) {
+    throw new Error('Managed data directory must be a private directory.');
+  }
+  const canonical = await realpath(requested);
+  if (canonical !== preCreateCanonical) {
+    await validateGitAncestors(canonical);
+  }
+  const existing = await readdir(canonical);
+  if (existing.length === 0) {
+    return {
+      directory: canonical,
+      archivePath: undefined,
+      archivedFiles: [],
+      databaseReset: false,
+      workspacesReset: false,
+    };
+  }
+  const hasStateFile = existing.includes('state.json');
+  const hasNonLockEntries = existing.some(
+    (entry) => entry !== '.launcher.lock',
+  );
+  if (hasNonLockEntries && !hasStateFile) {
+    throw new Error(
+      'Managed data has no state.json; restore the original state and database together.',
+    );
+  }
+  const result = await archiveAndResetManagedLocalDatabase(canonical, {
+    reasonNote:
+      options?.reasonNote ?? 'Explicit --reset-local-storage archive and reset',
+    now: options?.now,
+    ...(hasStateFile
+      ? { validateStateBeforeReset: readValidatedManagedLocalStateFile }
+      : {}),
+  });
+  return {
+    directory: canonical,
+    ...result,
+  };
+}
+
 export async function openManagedLocalState(
   directory = path.join(Storage.getGlobalQwenDir(), 'managed-local'),
   options?: OpenManagedLocalStateOptions,
@@ -879,20 +980,28 @@ export async function openManagedLocalState(
     let state: ManagedLocalState;
     const entries = await readdir(canonical);
     if (entries.includes('state.json')) {
-      const metadata = await lstat(file);
-      if (
-        !metadata.isFile() ||
-        metadata.isSymbolicLink() ||
-        metadata.size > 16 * 1024 ||
-        (metadata.mode & 0o077) !== 0
-      ) {
-        throw new Error(
-          'Managed state.json must be a private regular file (mode 0600).',
-        );
+      state = await readValidatedManagedLocalStateFile(canonical);
+      if (options?.requireInternalPort && state.internalPort === undefined) {
+        let internalPort = await freePort();
+        while (
+          internalPort === state.javaPort ||
+          internalPort === state.harnessPort
+        ) {
+          internalPort = await freePort();
+        }
+        state = { ...state, internalPort };
+        const temporary = path.join(canonical, `state-${randomUUID()}.tmp`);
+        try {
+          await writeFile(temporary, `${JSON.stringify(state, null, 2)}\n`, {
+            mode: 0o600,
+            flag: 'wx',
+          });
+          await rename(temporary, file);
+        } catch (error) {
+          await rm(temporary, { force: true }).catch(() => {});
+          throw error;
+        }
       }
-      state = validateManagedLocalState(
-        JSON.parse(await readFile(file, 'utf8')),
-      );
     } else {
       if (entries.some((name) => name !== '.launcher.lock')) {
         throw new Error(
@@ -900,8 +1009,13 @@ export async function openManagedLocalState(
         );
       }
       const ports = new Set<number>();
-      while (ports.size < 2) ports.add(await freePort());
-      const [javaPort, harnessPort] = [...ports] as [number, number];
+      const neededPorts = options?.requireInternalPort ? 3 : 2;
+      while (ports.size < neededPorts) ports.add(await freePort());
+      const [javaPort, harnessPort, internalPort] = [...ports] as [
+        number,
+        number,
+        number | undefined,
+      ];
       const secret = () => randomBytes(32).toString('hex');
       state = {
         schemaVersion: 1,
@@ -915,33 +1029,30 @@ export async function openManagedLocalState(
         capabilityDigest: `sha256:${secret()}`,
         javaPort,
         harnessPort,
+        ...(internalPort !== undefined ? { internalPort } : {}),
       };
       const temporary = path.join(canonical, `state-${randomUUID()}.tmp`);
-      await writeFile(temporary, `${JSON.stringify(state, null, 2)}\n`, {
-        mode: 0o600,
-        flag: 'wx',
-      });
-      await rename(temporary, file);
+      try {
+        await writeFile(temporary, `${JSON.stringify(state, null, 2)}\n`, {
+          mode: 0o600,
+          flag: 'wx',
+        });
+        await rename(temporary, file);
+      } catch (error) {
+        await rm(temporary, { force: true }).catch(() => {});
+        throw error;
+      }
     }
     if (ambientGitAncestors.length > 0) {
       await ensureManagedLocalGitignore(canonical);
     }
-    for (const child of [
-      'database',
-      'runtime',
-      'worker-home',
-      'harness',
-      'workspaces',
-      'legacy',
-      'logs',
-    ]) {
-      const target = path.join(canonical, child);
-      await mkdir(target, { recursive: true, mode: 0o700 });
-      const metadata = await lstat(target);
-      if (!metadata.isDirectory() || metadata.isSymbolicLink()) {
-        throw new Error(`Managed ${child} must be a private directory.`);
-      }
-      await chmod(target, 0o700);
+    const database = options?.database ?? { engine: 'h2' as const };
+    const databaseTarget =
+      database.engine === 'mysql' ? database.displayTarget : undefined;
+    if (database.engine === 'h2' && canonical.includes(';')) {
+      throw new Error(
+        'Managed data directory path cannot contain ";" because it is embedded in the local H2 JDBC URL.',
+      );
     }
     const cliVersion =
       options?.cliVersion ?? (await getServeHost().getVersion());
@@ -953,8 +1064,31 @@ export async function openManagedLocalState(
       {
         cliVersion,
         runtimeFingerprint,
+        databaseEngine: database.engine,
+        databaseTarget,
       },
     );
+    const subdirectories =
+      database.engine === 'mysql'
+        ? ['runtime', 'worker-home', 'harness', 'workspaces', 'legacy', 'logs']
+        : [
+            'database',
+            'runtime',
+            'worker-home',
+            'harness',
+            'workspaces',
+            'legacy',
+            'logs',
+          ];
+    for (const child of subdirectories) {
+      const target = path.join(canonical, child);
+      await mkdir(target, { recursive: true, mode: 0o700 });
+      const metadata = await lstat(target);
+      if (!metadata.isDirectory() || metadata.isSymbolicLink()) {
+        throw new Error(`Managed ${child} must be a private directory.`);
+      }
+      await chmod(target, 0o700);
+    }
     return {
       directory: canonical,
       state,
@@ -964,6 +1098,8 @@ export async function openManagedLocalState(
         recordManagedLocalStorageReady(canonical, {
           cliVersion,
           runtimeFingerprint,
+          databaseEngine: database.engine,
+          databaseTarget,
           backupPath: storageBackup.backupPath,
           backupCreatedAt: storageBackup.backupCreatedAt,
           backupReason: storageBackup.backupReason,
@@ -980,6 +1116,9 @@ export async function openManagedLocalState(
           backupPath:
             storageBackup.backupPath ?? storageBackup.latestBackupPath,
           originalError,
+          databaseEngine: database.engine,
+          databaseTarget,
+          redactedSecrets: options?.redactedSecrets,
         }),
       release,
     };

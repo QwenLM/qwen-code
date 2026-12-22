@@ -744,6 +744,7 @@ const EXPECTED_STAGE1_FEATURES = [
   'workspace_github_pr_resolve',
   'workspace_github_pr_decision',
   'workspace_github_pr_actions',
+  'workspace_github_pr_discussion',
   'workspace_git_log_exclude_refs',
   'workspace_git_worktrees',
   'workspace_git_check_ignore',
@@ -794,6 +795,7 @@ const EXPECTED_STAGE1_FEATURES = [
   'versioned_workspace_extensions',
   'workspace_persisted_transcript',
   'workspace_session_export',
+  'workspace_session_bundle_export_v1',
   'workspace_archived_session_export',
   'workspace_session_live_state',
   'workspace_session_live_state_batch',
@@ -802,6 +804,7 @@ const EXPECTED_STAGE1_FEATURES = [
   'workspace_session_metadata',
   'session_pr_actions',
   'session_pr_merge',
+  'session_pr_unbind',
   'session_worktree_persistence_v1',
   'session_worktree_reset_v1',
   'session_worktree_restore_v1',
@@ -899,6 +902,7 @@ const EXPECTED_REGISTERED_FEATURES = [
       f !== 'workspace_github_pr_resolve' &&
       f !== 'workspace_github_pr_decision' &&
       f !== 'workspace_github_pr_actions' &&
+      f !== 'workspace_github_pr_discussion' &&
       f !== 'workspace_git_log_exclude_refs' &&
       f !== 'workspace_git_worktrees' &&
       f !== 'workspace_git_check_ignore' &&
@@ -923,6 +927,7 @@ const EXPECTED_REGISTERED_FEATURES = [
       f !== 'session_message_deletion' &&
       f !== 'session_pr_actions' &&
       f !== 'session_pr_merge' &&
+      f !== 'session_pr_unbind' &&
       f !== 'session_rewind' &&
       f !== 'workspace_hooks' &&
       f !== 'session_hooks' &&
@@ -944,6 +949,7 @@ const EXPECTED_REGISTERED_FEATURES = [
       f !== 'versioned_workspace_extensions' &&
       f !== 'workspace_persisted_transcript' &&
       f !== 'workspace_session_export' &&
+      f !== 'workspace_session_bundle_export_v1' &&
       f !== 'workspace_archived_session_export' &&
       f !== 'workspace_session_live_state' &&
       f !== 'workspace_session_live_state_batch' &&
@@ -979,6 +985,7 @@ const EXPECTED_REGISTERED_FEATURES = [
   'workspace_github_pr_resolve',
   'workspace_github_pr_decision',
   'workspace_github_pr_actions',
+  'workspace_github_pr_discussion',
   'workspace_git_log_exclude_refs',
   'workspace_git_worktrees',
   'workspace_git_check_ignore',
@@ -1051,6 +1058,7 @@ const EXPECTED_REGISTERED_FEATURES = [
   'versioned_workspace_extensions',
   'workspace_persisted_transcript',
   'workspace_session_export',
+  'workspace_session_bundle_export_v1',
   'workspace_archived_session_export',
   'workspace_session_live_state',
   'workspace_session_live_state_batch',
@@ -1060,6 +1068,7 @@ const EXPECTED_REGISTERED_FEATURES = [
   'session_pr_refresh',
   'session_pr_actions',
   'session_pr_merge',
+  'session_pr_unbind',
   'session_worktree_persistence_v1',
   'session_worktree_reset_v1',
   'session_worktree_restore_v1',

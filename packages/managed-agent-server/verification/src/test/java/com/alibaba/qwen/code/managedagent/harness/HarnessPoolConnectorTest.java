@@ -129,6 +129,29 @@ class HarnessPoolConnectorTest {
         }
     }
 
+    @Test
+    void pullChannelDisablesPerSessionSdkHeartbeatsEvenWhenConfigured() {
+        var placements = placementStore();
+        var clientA = client("a");
+        var owner = new Placement("tenant", "session", "workspace", "a", clientA.capabilities().getBootId(), 1, "ACTIVE");
+        when(placements.holder("tenant", "session")).thenReturn(new Holder(owner, true, true));
+        var leafA = leaf();
+        var body = Map.<String, Object>of("kind", "submit_input");
+        when(leafA.runChannelOperation("tenant", "session", body)).thenReturn(Map.of("accepted", true));
+        var builder = mock(HostedHarnessClient.Builder.class, RETURNS_SELF);
+        when(builder.build()).thenReturn(clientA);
+        var properties = settings();
+        properties.getHarness().setHeartbeatInterval(Duration.ofSeconds(30));
+        var created = new AtomicInteger();
+        try (var sdk = mockStatic(HostedHarnessClient.class, CALLS_REAL_METHODS);
+                var pool = new HarnessPoolConnector(properties, placements, mock(HarnessRequestStore.class),
+                        () -> created.getAndIncrement() == 0 ? leaf() : leafA, null, false)) {
+            sdk.when(HostedHarnessClient::builder).thenReturn(builder);
+            assertThat(pool.runChannelOperation("tenant", "session", body)).containsEntry("accepted", true);
+            verify(builder).heartbeatInterval(Duration.ZERO);
+        }
+    }
+
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void publicChildAgentsUseTheNegotiatedContract(boolean supported) {

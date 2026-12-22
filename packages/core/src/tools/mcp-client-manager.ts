@@ -14,6 +14,7 @@ import type {
 } from './session-mcp-view.js';
 import {
   McpClient,
+  type McpEventsConnection,
   MCPDiscoveryState,
   MCPServerStatus,
   addMCPStatusChangeListener,
@@ -90,6 +91,7 @@ const NOOP_POOL_TOOL_REGISTRY: SessionToolRegistry &
   Pick<ToolRegistry, 'mcpStatusIsolated'> = {
   removeMcpToolsByServer() {},
   registerTool() {},
+  replaceMcpToolsByServer() {},
   mcpStatusIsolated: false,
 };
 const NOOP_POOL_PROMPT_REGISTRY: SessionPromptRegistry = {
@@ -1296,6 +1298,7 @@ export class McpClientManager {
           try {
             await client.connect();
             await client.discover(cliConfig);
+            this.refreshToolsOnListChanged(name, client);
             // Record the fingerprint of the config this client connected with
             // so a later `discoverAllMcpToolsIncremental` can detect an
             // in-place config change. The single-session reconcile guard
@@ -1622,6 +1625,7 @@ export class McpClientManager {
       await client.discover(cliConfig, {
         discoveryStartedAt,
       });
+      this.refreshToolsOnListChanged(serverName, client);
       // Record the connected-config key of the config this client is now
       // connected with, so the incremental reconcile can detect a later
       // in-place config change and reconnect (mirrors the pool path's
@@ -2274,6 +2278,19 @@ export class McpClientManager {
 
   getDiscoveryState(): MCPDiscoveryState {
     return this.discoveryState;
+  }
+
+  /** The MCP Events clients of this session's servers, by server name. */
+  getEventsClients(): Map<string, McpEventsConnection> {
+    const clients = new Map<string, McpEventsConnection>();
+    const pooled = [...this.pooledConnections].map(
+      ([name, handle]) => [name, handle.client] as const,
+    );
+    for (const [name, client] of [...this.clients, ...pooled]) {
+      const events = client.getEvents();
+      if (events) clients.set(name, events);
+    }
+    return clients;
   }
 
   getServerInstructions(): Map<string, string> {
@@ -2967,6 +2984,20 @@ export class McpClientManager {
   }
 
   /**
+   * After a standalone discovery succeeded: a new listing that follows a
+   * `notifications/tools/list_changed` from the server replaces its tools.
+   */
+  private refreshToolsOnListChanged(
+    serverName: string,
+    client: McpClient,
+  ): void {
+    client.onToolsListChanged?.((tools) => {
+      this.toolRegistry.replaceMcpToolsByServer(serverName, tools);
+      this.eventEmitter?.emit('mcp-client-update', this.clients);
+    });
+  }
+
+  /**
    * Purge a server's entries from all three registries (tools + prompts +
    * resources). Every teardown path must clean all three atomically — a missed
    * registry leaves stale entries bound to a closed client (selectable by the
@@ -3353,12 +3384,18 @@ export class McpClientManager {
     client: McpClient,
     timeoutMs: number,
   ): Promise<void> {
+    // A discovery that outlasts the timeout still registers its tools when it
+    // ends, and the connection stays up, so refreshes start from there.
+    const discover = async () => {
+      await client.discover(this.cliConfig, {
+        preserveStatusOnFailure: true,
+        discoveryStartedAt: Date.now(),
+      });
+      this.refreshToolsOnListChanged(serverName, client);
+    };
     try {
       await runWithTimeout(
-        client.discover(this.cliConfig, {
-          preserveStatusOnFailure: true,
-          discoveryStartedAt: Date.now(),
-        }),
+        discover(),
         timeoutMs,
         `discovery after lazy spawn of '${serverName}'`,
       );
@@ -3630,6 +3667,7 @@ export class McpClientManager {
         this.eventEmitter?.emit('mcp-client-update', this.clients);
         await client.connect();
         await client.discover(this.cliConfig);
+        this.refreshToolsOnListChanged(name, client);
         this.connectedConfigKeys.set(
           name,
           this.singleSessionConnectedKeyOf(name, config),

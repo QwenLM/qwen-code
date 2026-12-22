@@ -313,14 +313,8 @@ function lookupPackedRefWithFd(
   if (fileSize === 0) {
     return false;
   }
-  if (fileSize <= SMALL_PACKED_REFS_BYTES) {
-    const full = readExactBytesSync(fd, fileSize, 0);
-    if (!full) {
-      return null;
-    }
-    return scanPackedRefsWindow(full, full.length, targetBytes);
-  }
-
+  // Callers route small files through the single-read path in
+  // queryPackedRefsSync, so fileSize here is always above that threshold.
   const headerLen = Math.min(256, fileSize);
   const headerBuf = readExactBytesSync(fd, headerLen, 0);
   if (!headerBuf) {
