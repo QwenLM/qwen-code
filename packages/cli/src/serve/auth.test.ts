@@ -718,6 +718,33 @@ describe('allowOriginCors (T2.4 #4514)', () => {
     );
   });
 
+  it.each(['/workspaces/target/session-imports'])(
+    'allows an idempotency key on %s from an allowed origin',
+    (path) => {
+      const headers = {
+        origin: 'http://localhost:3000',
+        'access-control-request-method': 'POST',
+        'access-control-request-headers': 'authorization, idempotency-key',
+      };
+      const res = invokeAllowOrigin(middleware, {
+        method: 'OPTIONS',
+        path,
+        headers,
+      });
+      expect(res.status).toBe(204);
+      expect(res.headers.get('access-control-allow-headers')).toContain(
+        'Idempotency-Key',
+      );
+      const denied = invokeAllowOrigin(middleware, {
+        method: 'OPTIONS',
+        path,
+        headers: { ...headers, origin: 'https://other.example' },
+      });
+      expect(denied.status).toBe(403);
+      expect(denied.headers.has('access-control-allow-headers')).toBe(false);
+    },
+  );
+
   it('exposes the bundle filename and preserves ACP and unrelated route headers', () => {
     const cors = allowOriginCors(
       parseAllowOriginPatterns(['http://localhost:3000']),

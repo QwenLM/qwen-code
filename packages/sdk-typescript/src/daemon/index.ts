@@ -757,6 +757,7 @@ export type {
   DaemonMcpDiscoveryState,
   DaemonMcpServerRuntimeStatus,
   DaemonMcpTransport,
+  DaemonMcpTransportState,
   DaemonMode,
   DaemonProtocolVersions,
   BranchSessionRequest,
