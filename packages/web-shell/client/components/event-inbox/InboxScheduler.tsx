@@ -276,11 +276,11 @@ export function InboxScheduler({
       id?: string,
       discover = false,
     ) => {
-      if (!id) setDetail(undefined);
+      setDetail(undefined);
       setPreview(undefined);
       const useSnapshot =
         state === 'decisions' && Boolean(decisionsRef.current?.available);
-      if (!useSnapshot) setPage(undefined);
+      setPage(undefined);
       setStatus(undefined);
       const snapshot = await client.getInboxAgentSettings(signal);
       if (signal.aborted) return;
@@ -402,6 +402,7 @@ export function InboxScheduler({
     if (!item) return;
     const { id, revision } = item;
     const submit = (request: DaemonInboxCaseChoice) => {
+      setDetail(undefined);
       void run(
         async (signal) => {
           await client.decideInboxCase(id, request, signal);
@@ -518,7 +519,11 @@ export function InboxScheduler({
   const caseDetail = detail ? (
     <div className="mt-2 space-y-2">
       {selectedGroup && selectedGroup.items.length > 1 && (
-        <div className={row} role="group" aria-label={label('cases')}>
+        <div
+          className={`${row} min-w-0`}
+          role="group"
+          aria-label={label('cases')}
+        >
           {selectedGroup.items.map((member) => {
             const current =
               member.workspaceId === detail.case.workspaceId &&
@@ -529,6 +534,7 @@ export function InboxScheduler({
                 type="button"
                 size="xs"
                 variant={current ? 'secondary' : 'outline'}
+                className="h-auto max-w-full whitespace-normal text-start [overflow-wrap:anywhere]"
                 aria-pressed={current}
                 disabled={busy || current}
                 onClick={() => openCase(member.id)}

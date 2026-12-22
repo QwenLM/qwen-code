@@ -697,6 +697,7 @@ describe('InboxScheduler', () => {
       name: 'Retry',
     })) as HTMLButtonElement;
     expect(retry.disabled).toBe(true);
+    expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull();
     fireEvent.change(screen.getByLabelText('Target session ID'), {
       target: { value: 's2' },
     });
@@ -710,10 +711,114 @@ describe('InboxScheduler', () => {
           .disabled,
       ).toBe(false),
     );
+    expect(screen.getByRole('button', { name: 'Approve' })).toBeTruthy();
     fireEvent.change(screen.getByLabelText('Target session ID'), {
       target: { value: 's2' },
     });
     expect(button('Redirect and replan').disabled).toBe(false);
     expect(screen.queryByText(/Delivery is unconfirmed/)).toBeNull();
+  });
+
+  it.each(['success', 'conflict', 'lost'] as const)(
+    'invalidates the prior proposal when detail reload fails after a %s decision',
+    async (outcome) => {
+      const awaiting = makeCase();
+      const detail = {
+        case: awaiting,
+        history: [
+          {
+            at: 1,
+            state: 'awaiting_user' as const,
+            reason: 'ready',
+            decisionId: 'd1',
+          },
+        ],
+      };
+      const getInboxCase = vi
+        .fn()
+        .mockResolvedValueOnce(detail)
+        .mockRejectedValue(
+          Object.assign(new Error('unavailable'), { status: 503 }),
+        );
+      const decideInboxCase =
+        outcome === 'success'
+          ? vi.fn().mockResolvedValue(awaiting)
+          : outcome === 'conflict'
+            ? vi
+                .fn()
+                .mockRejectedValue(
+                  Object.assign(new Error('conflict'), { status: 409 }),
+                )
+            : vi.fn().mockRejectedValue(new Error('network'));
+      const { client } = makeClient(
+        [awaiting],
+        { [awaiting.id]: detail },
+        { getInboxCase, decideInboxCase },
+      );
+      renderScheduler(client);
+      await openCase('PR maintenance');
+      fireEvent.click(await screen.findByRole('button', { name: 'Approve' }));
+      await waitFor(() => {
+        expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull();
+        expect(
+          screen.queryByRole('button', { name: 'Redirect and replan' }),
+        ).toBeNull();
+      });
+      await waitFor(() => expect(decideInboxCase).toHaveBeenCalled());
+    },
+  );
+
+  it('withholds approval when the settings revision could not be loaded', async () => {
+    const awaiting = makeCase();
+    const detail = {
+      case: awaiting,
+      history: [
+        {
+          at: 1,
+          state: 'awaiting_user' as const,
+          reason: 'ready',
+          decisionId: 'd1',
+        },
+      ],
+    };
+    const snapshot = {
+      cases: [awaiting],
+      available: true,
+      refresh: vi.fn(),
+    };
+    const { client } = makeClient(
+      [awaiting],
+      { [awaiting.id]: detail },
+      {
+        getInboxAgentSettings: vi
+          .fn()
+          .mockRejectedValue(
+            Object.assign(new Error('unavailable'), { status: 503 }),
+          ),
+      },
+    );
+    render(
+      <I18nProvider language="en">
+        <InboxScheduler
+          client={client}
+          decisions={snapshot}
+          open
+          onOpen={vi.fn()}
+          onEvents={vi.fn()}
+        />
+      </I18nProvider>,
+    );
+    await waitFor(() =>
+      expect(
+        (
+          screen.getByRole('button', {
+            name: /PR maintenance/,
+          }) as HTMLButtonElement
+        ).disabled,
+      ).toBe(false),
+    );
+    await openCase('PR maintenance');
+    expect(await screen.findByRole('button', { name: 'Reject' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull();
   });
 });

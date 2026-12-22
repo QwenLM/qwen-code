@@ -105,6 +105,7 @@ export function InboxDecisionCard({
     : (['accept', 'reject', 'defer', 'cancel'] as const);
   const approvable =
     !rejected &&
+    !unconfirmed &&
     proposal &&
     canApprove(proposal) &&
     settingsRevision !== undefined &&

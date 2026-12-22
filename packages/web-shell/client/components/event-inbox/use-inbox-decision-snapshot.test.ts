@@ -86,7 +86,7 @@ describe('useInboxDecisionSnapshot', () => {
     expect(getInboxAgentStatus).toHaveBeenCalledTimes(1);
     const third = renderHook(useSnapshot);
     expect(third.result.current).toBe(second.result.current);
-    await act(async () => refresh());
+    await act(async () => {});
     expect(second.result.current).toEqual({
       available: true,
       cases: [],
@@ -94,13 +94,58 @@ describe('useInboxDecisionSnapshot', () => {
     });
     expect(third.result.current).toBe(second.result.current);
     expect(getInboxAgentStatus).toHaveBeenCalledTimes(2);
+    expect(listInboxCases).toHaveBeenCalledTimes(3);
+    await act(async () => refresh());
+    expect(getInboxAgentStatus).toHaveBeenCalledTimes(3);
+  });
+
+  it('revalidates a settled snapshot when a later subscriber joins', async () => {
+    const { client, listInboxCases } = setup();
+    listInboxCases
+      .mockResolvedValueOnce({ items: [item('old')] })
+      .mockResolvedValueOnce({ items: [item('fresh')] });
+    const useSnapshot = () => useInboxDecisionSnapshot(client, 'scope');
+    const first = renderHook(useSnapshot);
+    await act(async () => {});
+    expect(first.result.current.cases).toEqual([item('old')]);
+    expect(listInboxCases).toHaveBeenCalledTimes(1);
+    const second = renderHook(useSnapshot);
+    expect(second.result.current).toBe(first.result.current);
+    await act(async () => {});
+    expect(listInboxCases).toHaveBeenCalledTimes(2);
+    expect(second.result.current).toMatchObject({
+      available: true,
+      cases: [item('fresh')],
+    });
+    expect(first.result.current).toBe(second.result.current);
+  });
+
+  it('reuses an in-flight refresh for a subscriber that joins later', async () => {
+    const { client, listInboxCases, getInboxAgentStatus } = setup();
+    const pending = Promise.withResolvers<DaemonInboxCasePage>();
+    listInboxCases.mockReturnValueOnce(pending.promise);
+    const useSnapshot = () => useInboxDecisionSnapshot(client, 'scope');
+    const first = renderHook(useSnapshot);
+    const second = renderHook(useSnapshot);
+    await act(async () => {});
+    expect(getInboxAgentStatus).toHaveBeenCalledTimes(1);
+    expect(listInboxCases).toHaveBeenCalledTimes(1);
+    await act(async () => pending.resolve({ items: [item('shared')] }));
+    expect(second.result.current).toMatchObject({
+      available: true,
+      cases: [item('shared')],
+    });
+    expect(first.result.current).toBe(second.result.current);
   });
 
   it('isolates clients and scopes and disables reads with undefined scope', async () => {
     const a = setup();
     const b = setup();
-    a.listInboxCases.mockResolvedValueOnce({ items: [item('a')] });
-    b.listInboxCases.mockResolvedValueOnce({ items: [item('b')] });
+    let aCalls = 0;
+    a.listInboxCases.mockImplementation(async () => ({
+      items: ++aCalls <= 2 ? [item('a')] : [],
+    }));
+    b.listInboxCases.mockResolvedValue({ items: [item('b')] });
     const useSnapshot = (scope?: string) =>
       useInboxDecisionSnapshot(a.client, scope);
     const original = renderHook(() => useSnapshot('one'));
@@ -122,7 +167,7 @@ describe('useInboxDecisionSnapshot', () => {
     changing.rerender(undefined);
     changing.result.current.refresh();
     expect(changing.result.current).toMatchObject(unavailable);
-    expect(a.getInboxAgentStatus).toHaveBeenCalledTimes(2);
+    expect(a.getInboxAgentStatus).toHaveBeenCalledTimes(3);
     expect(original.result.current.cases).toEqual([item('a')]);
   });
 

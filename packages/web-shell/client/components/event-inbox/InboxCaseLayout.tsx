@@ -65,7 +65,7 @@ export function InboxCaseLayout({
           {list}
         </div>
         {hasDetail && (
-          <div className={styles.detail}>
+          <div className={styles.detail} data-testid="inbox-case-detail">
             <Button
               ref={backRef}
               type="button"

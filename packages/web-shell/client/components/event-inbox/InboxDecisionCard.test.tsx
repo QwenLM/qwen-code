@@ -141,6 +141,29 @@ describe('InboxDecisionCard', () => {
     expect(screen.getByRole('button', { name: 'Approve' })).toBeTruthy();
   });
 
+  it('withholds approval while delivery is unconfirmed', () => {
+    const onDecide = vi.fn();
+    render(
+      <I18nProvider language="en">
+        <InboxDecisionCard
+          detail={detail}
+          busy={false}
+          settingsRevision={proposal.settingsRevision}
+          unconfirmed
+          onDecide={onDecide}
+        />
+      </I18nProvider>,
+    );
+    expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Reject' })).toBeTruthy();
+    expect(screen.getByRole('textbox').hasAttribute('disabled')).toBe(true);
+    expect(
+      screen
+        .getByRole('button', { name: 'Redirect and replan' })
+        .hasAttribute('disabled'),
+    ).toBe(true);
+  });
+
   it('only redirects to a nonblank trimmed session and locks all controls when busy', () => {
     const { update, onDecide } = setup();
     const button = screen.getByRole('button', { name: 'Redirect and replan' });
