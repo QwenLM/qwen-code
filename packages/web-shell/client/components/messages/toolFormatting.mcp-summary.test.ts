@@ -34,6 +34,43 @@ describe('formatMcpToolSummary', () => {
     ).toBe(false);
   });
 
+  it('keeps supplementary characters whole at the summary limit', () => {
+    const prefix = 'a'.repeat(119);
+    const summary = formatMcpToolSummary(
+      tool({
+        toolName: 'mcp__browser__click',
+        args: { title: prefix + '🌐end' },
+      }),
+      en,
+    );
+    expect(summary?.text).toBe(prefix + '...');
+  });
+
+  it('keeps escaped controls whole at the summary limit', () => {
+    const prefix = 'a'.repeat(117);
+    const summary = formatMcpToolSummary(
+      tool({
+        toolName: 'mcp__browser__click',
+        args: { title: prefix + '\u202eend' },
+      }),
+      en,
+    );
+    expect(summary?.text).toBe(prefix + '...');
+  });
+
+  it.each([
+    ['https://www.jd.com/search?q=x', 'Opening jd.com', '正在打开 jd.com'],
+    ['not a url', 'Opening page', '正在打开页面'],
+  ])('formats navigation for %s', (url, english, chinese) => {
+    const call = tool({
+      toolName: 'mcp__browser__new_page',
+      status: 'in_progress',
+      args: { url },
+    });
+    expect(formatMcpToolSummary(call, en)?.text).toBe(english);
+    expect(formatMcpToolSummary(call, zh)?.text).toBe(chinese);
+  });
+
   it('bounds explicit and structured labels and handles CDP tools', () => {
     const toolName = 'mcp__chrome-devtools__new_page';
     const title = 'a'.repeat(5000);

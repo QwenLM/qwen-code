@@ -52,7 +52,7 @@
 - **四态反馈**：执行中保留流光动效；成功态保持弱化静止；失败态在折叠态 `ToolGroup` 按钮与展开态 `ToolLine` 上同时显示 `StatusIcon`（`iconError`）和错误色文案；取消态展示弱化取消文案。
 - **展开详情保真**：点击展开任意 MCP 工具行后，`ToolExpandedCard` 的 `title` 保留原始工具名（如 `mcp__browser__evaluate_script`），正文由 `GenericToolDetails` 展示脱敏后的 `Arguments` 与 `Result`，且不再在 `expandedCardDetail` 中重复显示自动生成的 `(browser MCP Server): {...}` 原始标题。
 - **长摘要子行保护**：MCP 摘要行禁用 `descExpandable`，防止页面标题超过 60 字符时在展开 `ToolLine` 后被从标题行移除。
-- **取消信号**：执行端通过 ACP 结果的 `_meta.wasCancelled` 标记 MCP 取消。SDK 将它还原为取消状态，不依赖提示取消事件的顺序，也不根据工具输出猜测。旧客户端缺少此标记时，失败结果仍按失败显示。
+- **取消信号**：实时执行和历史回放都通过 ACP 结果的 `_meta.wasCancelled` 标记 MCP 取消。回放读取持久化的 `toolCallResult.status`。SDK 将它还原为取消状态，不依赖提示取消事件的顺序，也不根据工具输出猜测。缺少此标记的旧版事件仍可能显示为失败。
 - **摘要上限**：显式标签和结构化页面标题最多显示 120 个字符，展开后保留完整的脱敏详情。
 - **窄栏与常显箭头**：`.groupWrap` 和 `.chatSummary` 均限制宽度，只有 `.chatSummary` 设置 `overflow: hidden;`，`.chatSummaryInline .lineArg` 设置 `flex: 0 1 auto;`，`.chatChevronRight` 与 `.lineChevronRight` 默认 `opacity: 0.55`（hover / focus / 展开态升至 `1`），短摘要紧邻箭头、长摘要单行省略且状态与展开入口始终可见。
 

@@ -16,6 +16,7 @@ import { normalizeDaemonEvent } from '../src/daemon/ui/normalizer.js';
 describe('MCP cancellation', () => {
   it.each([
     [true, true, 'cancelled'],
+    [true, false, 'failed'],
     [false, true, 'cancelled'],
     [false, false, 'failed'],
   ] as const)(
