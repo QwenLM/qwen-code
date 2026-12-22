@@ -11,6 +11,7 @@ import {
   type ContentGeneratorConfig,
 } from '../core/contentGenerator.js';
 import { Config, type ConfigParameters } from './config.js';
+import { DEFAULT_QWEN_MODEL } from './models.js';
 
 vi.mock('../core/contentGenerator.js', async (importOriginal) => {
   const actual =
@@ -163,5 +164,78 @@ describe('Config workspace reasoning preference on model switch', () => {
 
     expect(config.getContentGeneratorConfig().model).toBe('model-b');
     expect(config.getReasoningEffort()).toBe('low');
+  });
+
+  it('clears stale reasoning when switching to a raw model id', async () => {
+    const baseUrl = 'https://workspace.example.com/v1';
+    const config = new Config({
+      sessionId: 'workspace-reasoning-switch',
+      targetDir: process.cwd(),
+      cwd: process.cwd(),
+      debugMode: false,
+      model: 'model-a',
+      authType: AuthType.USE_OPENAI,
+      workspaceModelPreferences: true,
+      modelPreferences: {},
+      generationConfig: {
+        model: 'model-a',
+        baseUrl,
+        apiKey: 'test-key',
+        reasoning: { effort: 'xhigh' },
+      },
+    });
+    stubResolver(baseUrl);
+
+    await config.refreshAuth(AuthType.USE_OPENAI);
+    expect(config.getReasoningEffort()).toBe('xhigh');
+
+    await config.setModel('raw-model-b');
+
+    expect(config.getContentGeneratorConfig().model).toBe('raw-model-b');
+    expect(config.getContentGeneratorConfig().reasoning).toBeUndefined();
+    expect(config.getReasoningEffort()).toBeUndefined();
+
+    config.setReasoningEffort('medium');
+    await config.refreshAuth(AuthType.USE_OPENAI);
+    expect(config.getReasoningEffort()).toBe('medium');
+  });
+
+  it('clears stale reasoning when switching to the OAuth coder model', async () => {
+    vi.mocked(resolveContentGeneratorConfigWithSources).mockImplementation(
+      (_config, authType, generationConfig, sources) => ({
+        config: {
+          ...generationConfig,
+          authType,
+          model: generationConfig?.model ?? 'oauth-preset-model',
+          apiKey: 'test-key',
+        } as ContentGeneratorConfig,
+        sources: { ...sources },
+      }),
+    );
+    const config = new Config({
+      sessionId: 'workspace-reasoning-switch',
+      targetDir: process.cwd(),
+      cwd: process.cwd(),
+      debugMode: false,
+      model: 'oauth-preset-model',
+      authType: AuthType.QWEN_OAUTH,
+      workspaceModelPreferences: true,
+      modelPreferences: {},
+      generationConfig: {
+        model: 'oauth-preset-model',
+        baseUrl: 'DYNAMIC_QWEN_OAUTH_BASE_URL',
+        apiKey: 'QWEN_OAUTH_DYNAMIC_TOKEN',
+        reasoning: { effort: 'xhigh' },
+      },
+    });
+
+    await config.refreshAuth(AuthType.QWEN_OAUTH);
+    expect(config.getReasoningEffort()).toBe('xhigh');
+
+    await config.setModel(DEFAULT_QWEN_MODEL);
+
+    expect(config.getContentGeneratorConfig().model).toBe(DEFAULT_QWEN_MODEL);
+    expect(config.getContentGeneratorConfig().reasoning).toBeUndefined();
+    expect(config.getReasoningEffort()).toBeUndefined();
   });
 });

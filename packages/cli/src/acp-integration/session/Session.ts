@@ -13376,7 +13376,7 @@ export class Session implements SessionContext {
       this.config.setWorkspaceModelPreferences?.(
         copyModelPreferences(this.settings.merged.model?.preferences),
         this.settings.merged.model?.reasoningEffort,
-        true,
+        this.sessionReasoningSelection !== undefined,
       );
     }
     try {

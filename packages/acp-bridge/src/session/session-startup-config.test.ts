@@ -11,6 +11,7 @@ import {
 } from '@agentclientprotocol/sdk';
 import { ApprovalMode } from '@qwen-code/qwen-code-core';
 import { REASONING_EFFORT_TIERS } from '@qwen-code/qwen-code-core/core/reasoning-effort.js';
+import { REQUESTED_SESSION_ID_META_KEY } from '../bridgeTypes.js';
 import { makeBridge, makeChannel, WS_A } from '../internal/testUtils.js';
 import { SERVE_CONTROL_EXT_METHODS } from '../status.js';
 import {
@@ -805,6 +806,75 @@ describe('validateStartupPlanMode', () => {
       expect(() => bridge.getSessionSummary('unconfirmed-plan')).toThrow();
       expect(() => bridge.getSessionSummary('skewed-policy-plan')).toThrow();
       expect(bridge.getSessionSummary('confirmed-plan')).toBeDefined();
+    } finally {
+      await bridge.shutdown();
+    }
+  });
+
+  it('suppresses workspace broadcasts for standalone startup reasoning persistence', async () => {
+    const sessionId = '11111111-1111-4111-8111-111111111111';
+    const handle = makeChannel({
+      extMethodImpl: async (method) =>
+        method === SERVE_CONTROL_EXT_METHODS.sessionSource
+          ? { persisted: true }
+          : {},
+    });
+    vi.spyOn(handle.agent, 'newSession').mockImplementation(async (params) => ({
+      sessionId: params._meta?.[REQUESTED_SESSION_ID_META_KEY]
+        ? String(params._meta[REQUESTED_SESSION_ID_META_KEY])
+        : 'ordinary',
+    }));
+    vi.spyOn(handle.agent, 'setSessionConfigOption').mockImplementation(
+      async (request) => ({
+        configOptions: options(),
+        ...(request.configId === 'reasoning_effort' &&
+        request._meta?.['qwenCode/persistModelReasoningPreference'] === true
+          ? {
+              _meta: {
+                'qwenCode/reasoningSelectionPersisted': true,
+                'qwenCode/reasoningSelectionPersistedScope': 'workspace',
+              },
+            }
+          : {}),
+      }),
+    );
+    const bridge = makeBridge({
+      channelFactory: async () => handle.channel,
+      sessionScope: 'single',
+    });
+    const originalSpawn = bridge.spawnOrAttach.bind(bridge);
+    vi.spyOn(bridge, 'spawnOrAttach').mockImplementation((req) => {
+      if (req.sourceType === 'standalone') {
+        Object.assign(req, {
+          startupConfig,
+          persistReasoningPreference: true,
+        });
+      }
+      return originalSpawn(req);
+    });
+    try {
+      const peer = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      const abort = new AbortController();
+      const events = bridge.subscribeEvents(peer.sessionId, {
+        signal: abort.signal,
+        lastEventId: 0,
+      });
+      const replay: string[] = [];
+      const reading = (async () => {
+        for await (const event of events) replay.push(event.type);
+      })();
+      const session = await bridge.spawnStandaloneSession({
+        workspaceCwd: WS_A,
+        sessionId,
+      });
+      expect(session.startupConfigApplied).toMatchObject({
+        ...startupConfig,
+        effectiveReasoning: { state: 'enabled', effort: 'high' },
+      });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      abort.abort();
+      await reading;
+      expect(replay).not.toContain('settings_changed');
     } finally {
       await bridge.shutdown();
     }

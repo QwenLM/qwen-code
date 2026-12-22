@@ -84,12 +84,12 @@ function createTempSettings(options?: {
   };
 }
 
-function createMockConfig(modelKey?: string) {
+function createMockConfig(modelKey?: string, workspaceMode = true) {
   const setWorkspaceModelPreferences = vi.fn();
   const setModelPreferences = vi.fn();
   const config = {
     getModelPreferenceKey: vi.fn(() => modelKey),
-    usesWorkspaceModelPreferences: vi.fn(() => true),
+    usesWorkspaceModelPreferences: vi.fn(() => workspaceMode),
     setWorkspaceModelPreferences,
     setModelPreferences,
   } as unknown as Config;
@@ -143,6 +143,26 @@ describe('persistModelReasoningPreference', () => {
       },
       'low',
       true,
+    );
+  });
+
+  it('syncs non-workspace sessions through setModelPreferences with a reasoning reset', () => {
+    const { settings } = createTempSettings();
+    const { config, setWorkspaceModelPreferences, setModelPreferences } =
+      createMockConfig(MODEL_A, false);
+
+    const result = persistModelReasoningPreference({
+      config,
+      settings,
+      selection: 'high',
+      bestEffort: true,
+    });
+
+    expect(result).toEqual({ persisted: true, scope: 'user' });
+    expect(setWorkspaceModelPreferences).not.toHaveBeenCalled();
+    expect(setModelPreferences).toHaveBeenCalledWith(
+      { [MODEL_A]: { reasoning: { effort: 'high' } } },
+      'reasoning',
     );
   });
 

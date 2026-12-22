@@ -627,3 +627,117 @@ describe('globalSetup Vite dev-server warmup', () => {
     expect(playwrightConfig.use?.video).toBe('on-first-retry');
   });
 });
+
+describe('mock daemon startup reasoning validation and effective reasoning', () => {
+  const qwenReasoningOptions = (currentValue = 'xhigh') => [
+    {
+      id: 'reasoning_effort',
+      name: 'Reasoning effort',
+      type: 'select',
+      currentValue,
+      options: [
+        { value: 'none', name: 'Thinking off' },
+        { value: 'low', name: 'Low' },
+        { value: 'medium', name: 'Medium' },
+        { value: 'xhigh', name: 'Extra high' },
+      ],
+      _meta: { 'qwenCode/reasoning': { defaultEffort: 'xhigh' } },
+    },
+  ];
+
+  async function postSession(scenario: unknown, body: unknown) {
+    let response: { status?: number; body?: string } | undefined;
+    const route = {
+      fulfill: async (fulfilled: { status?: number; body?: string }) => {
+        response = fulfilled;
+      },
+    } as unknown as Parameters<typeof handleDaemonRoute>[0];
+    await handleDaemonRoute(
+      route,
+      'POST',
+      '/session',
+      scenario as Parameters<typeof handleDaemonRoute>[3],
+      body,
+    );
+    return response;
+  }
+
+  it('rejects a startup reasoning effort the selected model does not offer', async () => {
+    const scenario = createWebShellDaemonScenario({
+      currentModel: 'qwen3.8-max',
+      state: { configOptions: qwenReasoningOptions() },
+    });
+    const before = structuredClone(scenario.state.configOptions);
+
+    const response = await postSession(scenario, {
+      cwd: scenario.workspaceCwd,
+      startupConfig: {
+        modelServiceId: 'qwen3.8-max',
+        reasoningEffort: 'max',
+      },
+    });
+
+    expect(response?.status).toBe(400);
+    expect(scenario.state.configOptions).toEqual(before);
+  });
+
+  it('derives effectiveReasoning from the resolved default effort', async () => {
+    const scenario = createWebShellDaemonScenario({
+      currentModel: 'qwen3.8-max',
+      state: { configOptions: qwenReasoningOptions() },
+    });
+
+    const response = await postSession(scenario, {
+      cwd: scenario.workspaceCwd,
+      startupConfig: {
+        modelServiceId: 'qwen3.8-max',
+        reasoningEffort: 'default',
+      },
+    });
+
+    expect(response?.status).toBe(200);
+    expect(
+      JSON.parse(response?.body ?? 'null').startupConfigApplied,
+    ).toMatchObject({
+      reasoningEffort: 'default',
+      effectiveReasoning: { state: 'enabled', effort: 'xhigh' },
+    });
+  });
+
+  it('reports toggle-only default reasoning as enabled', async () => {
+    const scenario = createWebShellDaemonScenario({
+      currentModel: 'qwen-toggle',
+      state: {
+        configOptions: [
+          {
+            id: 'reasoning_effort',
+            name: 'Reasoning effort',
+            type: 'select',
+            currentValue: 'default',
+            options: [
+              { value: 'none', name: 'Thinking off' },
+              { value: 'default', name: 'Thinking on' },
+            ],
+            _meta: { 'qwenCode/reasoning': { toggleOnly: true } },
+          },
+        ],
+      },
+    });
+
+    const response = await postSession(scenario, {
+      cwd: scenario.workspaceCwd,
+      startupConfig: {
+        modelServiceId: 'qwen-toggle',
+        reasoningEffort: 'default',
+      },
+    });
+
+    expect(response?.status).toBe(200);
+    expect(
+      JSON.parse(response?.body ?? 'null').startupConfigApplied,
+    ).toMatchObject({
+      reasoningEffort: 'default',
+      effectiveReasoning: { state: 'enabled' },
+    });
+  });
+});

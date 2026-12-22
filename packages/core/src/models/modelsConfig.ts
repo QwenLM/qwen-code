@@ -677,6 +677,7 @@ export class ModelsConfig {
         kind: 'programmatic',
         detail: metadata?.reason || 'setModel',
       };
+      this.clearRawModelReasoning();
       // Refresh model-derived defaults (modalities, context window) for the new
       // model — otherwise the previous model's modalities linger and the vision
       // bridge gate misreads whether the current model accepts images.
@@ -723,6 +724,7 @@ export class ModelsConfig {
         kind: 'programmatic',
         detail: metadata?.reason || 'setModel',
       };
+      this.clearRawModelReasoning();
       this.applyRawModelDerivedDefaults(newModel);
 
       if (this.onModelChange && this.currentAuthType) {
@@ -732,6 +734,11 @@ export class ModelsConfig {
       this.rollbackToStateSnapshot(rollbackSnapshot);
       throw error;
     }
+  }
+
+  private clearRawModelReasoning(): void {
+    delete this._generationConfig.reasoning;
+    delete this.generationConfigSources['reasoning'];
   }
 
   /**

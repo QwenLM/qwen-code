@@ -365,6 +365,7 @@ describe('createServeApp', () => {
       { value: 'on', persist: true },
       { value: 'off', persist: false },
       { value: 'on', persistIfUnset: true },
+      { value: 'on', persistModelPreference: true },
     ])('rejects invalid Workflow mode request %j', async (input) => {
       const bridge = fakeBridge();
       const app = createServeApp(baseOpts, undefined, { bridge });

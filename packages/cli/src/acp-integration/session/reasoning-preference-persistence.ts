@@ -58,7 +58,7 @@ function syncConfigPreferences(config: Config, settings: LoadedSettings): void {
       true,
     );
   } else {
-    config.setModelPreferences?.(nextPrefs);
+    config.setModelPreferences?.(nextPrefs, 'reasoning');
   }
 }
 

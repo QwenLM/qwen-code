@@ -6277,17 +6277,14 @@ export function createSessionControlPlane(
             persistReasoningPreference === true
               ? {
                   persistReasoningPreference: true,
-                  onReasoningPersisted: (scope, key) => {
-                    bridgeApi.publishWorkspaceEvent({
-                      type: 'settings_changed',
-                      data: {
-                        key: key ?? 'model.preferences',
-                        value: undefined,
-                        scope: scope ?? 'user',
-                      },
-                      ...(clientId ? { originatorClientId: clientId } : {}),
-                    });
-                  },
+                  onReasoningPersisted: (scope, key) =>
+                    publishReasoningSelectionPersisted(
+                      byId.get(entry.sessionId),
+                      scope ?? 'user',
+                      key ?? 'model.preferences',
+                      clientId,
+                      broadcastWorkspaceEvent,
+                    ),
                 }
               : undefined,
           );

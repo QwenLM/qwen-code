@@ -2702,6 +2702,16 @@ export async function handleDaemonRoute(
         await badRequest(route, 'Invalid startupConfig.');
         return;
       }
+      if (
+        reasoningEffort !== undefined &&
+        !isStartupReasoningSupported(
+          findStartupReasoningOption(scenario, modelServiceId),
+          reasoningEffort,
+        )
+      ) {
+        await badRequest(route, 'Invalid startupConfig.');
+        return;
+      }
       startupRequest = {
         modelServiceId,
         ...(reasoningEffort !== undefined ? { reasoningEffort } : {}),
@@ -2749,6 +2759,9 @@ export async function handleDaemonRoute(
     if (startupRequest) {
       const { modelServiceId, reasoningEffort } = startupRequest;
       applyScenarioCurrentModel(scenario, modelServiceId);
+      let effectiveReasoningValue:
+        | ReturnType<typeof effectiveReasoning>
+        | undefined;
       if (reasoningEffort !== undefined) {
         if (Array.isArray(scenario.state.configOptions)) {
           scenario.state.configOptions = updateReasoningConfigOptions(
@@ -2756,6 +2769,17 @@ export async function handleDaemonRoute(
             reasoningEffort,
           );
         }
+        const reasoningOption = Array.isArray(scenario.state.configOptions)
+          ? scenario.state.configOptions.find(
+              (option) =>
+                isRecord(option) && option['id'] === 'reasoning_effort',
+            )
+          : findStartupReasoningOption(scenario, modelServiceId);
+        effectiveReasoningValue = effectiveReasoning(
+          reasoningOption ??
+            findStartupReasoningOption(scenario, modelServiceId),
+          reasoningEffort,
+        );
         if (persistReasoningPreference === true) {
           persistMockStartupReasoning(
             scenario,
@@ -2769,8 +2793,8 @@ export async function handleDaemonRoute(
         startupConfigApplied: {
           modelServiceId,
           ...(reasoningEffort !== undefined ? { reasoningEffort } : {}),
-          ...(reasoningEffort !== undefined
-            ? { effectiveReasoning: effectiveReasoning(reasoningEffort) }
+          ...(effectiveReasoningValue !== undefined
+            ? { effectiveReasoning: effectiveReasoningValue }
             : {}),
         },
       };
@@ -3406,14 +3430,80 @@ function isMockReasoningSelection(
   );
 }
 
+function findStartupReasoningOption(
+  scenario: WebShellDaemonScenario,
+  modelServiceId: string,
+): unknown {
+  const providers: unknown[] = Array.isArray(scenario.providers?.providers)
+    ? scenario.providers.providers
+    : [];
+  for (const provider of providers) {
+    if (!isRecord(provider) || !Array.isArray(provider['models'])) continue;
+    for (const model of provider['models']) {
+      if (!isRecord(model)) continue;
+      const matches =
+        model['modelId'] === modelServiceId ||
+        model['baseModelId'] === modelServiceId ||
+        `${String(model['modelId'])}(${String(provider['authType'])})` ===
+          modelServiceId;
+      if (!matches || !Array.isArray(model['configOptions'])) continue;
+      const option = model['configOptions'].find(
+        (candidate) =>
+          isRecord(candidate) && candidate['id'] === 'reasoning_effort',
+      );
+      if (isRecord(option)) return option;
+    }
+  }
+  const bareModelId = modelServiceId.replace(/\([^()]*\)$/, '');
+  if (
+    bareModelId === scenario.currentModel &&
+    Array.isArray(scenario.state.configOptions)
+  ) {
+    return scenario.state.configOptions.find(
+      (option) => isRecord(option) && option['id'] === 'reasoning_effort',
+    );
+  }
+  return undefined;
+}
+
+function isStartupReasoningSupported(
+  option: unknown,
+  selection: 'none' | 'default' | MockTierEffort,
+): boolean {
+  if (!isRecord(option) || !Array.isArray(option['options'])) return true;
+  const allowedValues = option['options'];
+  const meta = getRecordValue(option, '_meta');
+  const qwenMeta = getRecordValue(meta, 'qwenCode/reasoning');
+  const defaultEffort = isRecord(qwenMeta)
+    ? readStringField(qwenMeta, 'defaultEffort')
+    : undefined;
+  if (selection === 'default' && defaultEffort) return true;
+  const selectedValue =
+    selection === 'default' && defaultEffort ? defaultEffort : selection;
+  return allowedValues.some(
+    (choice) =>
+      isRecord(choice) && readStringField(choice, 'value') === selectedValue,
+  );
+}
+
 function effectiveReasoning(
+  option: unknown,
   selection: 'none' | 'default' | MockTierEffort,
 ): NonNullable<
   NonNullable<DaemonSession['startupConfigApplied']>['effectiveReasoning']
 > {
-  if (selection === 'none') return { state: 'disabled' };
-  if (selection === 'default') return { state: 'provider-default' };
-  return { state: 'enabled', effort: selection };
+  const resolved = isRecord(option)
+    ? (readStringField(option, 'currentValue') ?? selection)
+    : selection;
+  if (resolved === 'none') return { state: 'disabled' };
+  if (resolved === 'default') {
+    const meta = isRecord(option) ? getRecordValue(option, '_meta') : undefined;
+    const qwenMeta = getRecordValue(meta, 'qwenCode/reasoning');
+    return isRecord(qwenMeta) && qwenMeta['toggleOnly'] === true
+      ? { state: 'enabled' }
+      : { state: 'provider-default' };
+  }
+  return { state: 'enabled', effort: resolved as MockTierEffort };
 }
 
 function updateReasoningConfigOptions(

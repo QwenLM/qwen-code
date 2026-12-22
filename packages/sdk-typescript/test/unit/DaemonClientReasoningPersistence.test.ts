@@ -84,11 +84,6 @@ describe('DaemonClient reasoning preference persistence', () => {
         sessionId: 's-1',
         workspaceCwd: '/work',
         attached: false,
-        modelApplied: true,
-        sessionScope: 'thread',
-        isProcessing: false,
-        lastEventId: 0,
-        eventEpoch: 'e-1',
       },
     });
     await session.setConfigOption('reasoning_effort', 'none', {
@@ -101,9 +96,12 @@ describe('DaemonClient reasoning preference persistence', () => {
     });
 
     await expect(
-      client.setSessionConfigOption('s-1', 'workflow_mode', 'on', {
-        persistModelPreference: true,
-      }),
+      Reflect.apply(client.setSessionConfigOption, client, [
+        's-1',
+        'workflow_mode',
+        'on',
+        { persistModelPreference: true },
+      ]),
     ).rejects.toThrow(/Workflow mode requires on\/off/);
   });
 });

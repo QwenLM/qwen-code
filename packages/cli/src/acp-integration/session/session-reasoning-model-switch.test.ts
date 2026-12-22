@@ -30,11 +30,6 @@ describe('Session per-model reasoning switch and isolation', () => {
   it('clears previous model sessionReasoningSelection and reloads preferences before switching models', async () => {
     const live: Partial<ContentGeneratorConfig> & { model: string } = {
       model: 'qwen3.8-max',
-      reasoning: { effort: 'xhigh' },
-    };
-    const rebuildable: Partial<ContentGeneratorConfig> = {
-      model: 'qwen3.8-max',
-      reasoning: { effort: 'xhigh' },
     };
     let activeKey = 'openai/qwen3.8-max';
     const setWorkspaceModelPreferences = vi.fn();
@@ -46,9 +41,6 @@ describe('Session per-model reasoning switch and isolation', () => {
       hasWorkspaceModelReasoningPreference: vi.fn(() => true),
       getModelPreferenceKey: vi.fn(() => activeKey),
       setWorkspaceModelPreferences,
-      getModelsConfig: vi.fn(() => ({
-        getGenerationConfig: () => rebuildable,
-      })),
     });
     const reloadAtomically = vi.fn(() => true);
     Object.assign(mockSettings, {
@@ -64,14 +56,10 @@ describe('Session per-model reasoning switch and isolation', () => {
 
     switchModelSpy.mockImplementationOnce(async (authType, nextModelId) => {
       expect(setWorkspaceModelPreferences).toHaveBeenCalledTimes(1);
-      const [reloadedPreferences] = setWorkspaceModelPreferences.mock.calls[0]!;
       setTestAuthType(authType);
       setTestModel(nextModelId);
       activeKey = `openai/${nextModelId}`;
       live.model = nextModelId;
-      live.reasoning = reloadedPreferences[activeKey]?.reasoning ?? false;
-      rebuildable.model = nextModelId;
-      rebuildable.reasoning = live.reasoning;
     });
 
     await session.setModel({
@@ -95,7 +83,125 @@ describe('Session per-model reasoning switch and isolation', () => {
       setWorkspaceModelPreferences.mock.invocationCallOrder[0],
     ).toBeLessThan(switchModelSpy.mock.invocationCallOrder[0]!);
     expect(session.getSessionReasoningSelection()).toBeUndefined();
-    expect(live.reasoning).toEqual({ effort: 'low' });
+  });
+
+  it('passes preserveSessionReasoning=false during pre-switch reload without a session selection', async () => {
+    const live: Partial<ContentGeneratorConfig> & { model: string } = {
+      model: 'qwen3.8-max',
+    };
+    vi.mocked(mockConfig.getContentGeneratorConfig).mockReturnValue(
+      live as ReturnType<Config['getContentGeneratorConfig']>,
+    );
+    const setWorkspaceModelPreferences = vi.fn();
+    Object.assign(mockConfig, {
+      usesWorkspaceModelPreferences: vi.fn(() => true),
+      hasWorkspaceModelReasoningPreference: vi.fn(() => false),
+      getModelPreferenceKey: vi.fn(() => 'openai/qwen3.8-max'),
+      getCurrentModelRegistryBaseUrl: vi.fn(() => undefined),
+      setWorkspaceModelPreferences,
+    });
+    Object.assign(mockSettings, {
+      reloadScopesFromDiskAtomically: vi.fn(() => true),
+    });
+    mockSettings.merged.model = { preferences: {} };
+    switchModelSpy.mockImplementationOnce(async (_authType, nextModelId) => {
+      live.model = nextModelId;
+    });
+
+    await session.setModel({
+      sessionId: 'test-session-id',
+      modelId: `qwen3.8-max(${AuthType.USE_OPENAI})`,
+    });
+
+    expect(setWorkspaceModelPreferences).toHaveBeenCalledWith(
+      {},
+      undefined,
+      false,
+    );
+  });
+
+  it('clears sessionReasoningSelection for opaque routes when model/auth/baseUrl change', async () => {
+    const live: {
+      model: string;
+      authType: AuthType;
+      baseUrl: string;
+    } = {
+      model: 'opaque-a',
+      authType: AuthType.USE_OPENAI,
+      baseUrl: 'https://a.example/v1',
+    };
+    vi.mocked(mockConfig.getContentGeneratorConfig).mockReturnValue(
+      live as unknown as ReturnType<Config['getContentGeneratorConfig']>,
+    );
+    Object.assign(mockConfig, {
+      getModel: vi.fn(() => live.model),
+      getAuthType: vi.fn(() => live.authType),
+      getActiveRuntimeModelSnapshot: vi.fn(() => undefined),
+      getCurrentModelRegistryBaseUrl: vi.fn(() => live.baseUrl),
+      usesWorkspaceModelPreferences: vi.fn(() => true),
+      hasWorkspaceModelReasoningPreference: vi.fn(() => false),
+      getModelPreferenceKey: vi.fn(() => undefined),
+      setWorkspaceModelPreferences: vi.fn(),
+      getAllConfiguredModels: vi.fn(() => []),
+    });
+    Object.assign(mockSettings, {
+      reloadScopesFromDiskAtomically: vi.fn(() => true),
+    });
+    mockSettings.merged.model = { preferences: {} };
+    session.setSessionReasoningSelection('xhigh');
+    switchModelSpy.mockImplementationOnce(async (authType, nextModelId) => {
+      live.authType = authType;
+      live.model = nextModelId;
+      live.baseUrl = 'https://b.example/v1';
+    });
+
+    await session.setModel({
+      sessionId: 'test-session-id',
+      modelId: `opaque-b(${AuthType.USE_OPENAI})`,
+    });
+
+    expect(session.getSessionReasoningSelection()).toBeUndefined();
+  });
+
+  it('clears sessionReasoningSelection for opaque routes when only baseUrl changes', async () => {
+    const live: {
+      model: string;
+      authType: AuthType;
+      baseUrl: string;
+    } = {
+      model: 'opaque-a',
+      authType: AuthType.USE_OPENAI,
+      baseUrl: 'https://a.example/v1',
+    };
+    vi.mocked(mockConfig.getContentGeneratorConfig).mockReturnValue(
+      live as unknown as ReturnType<Config['getContentGeneratorConfig']>,
+    );
+    Object.assign(mockConfig, {
+      getModel: vi.fn(() => live.model),
+      getAuthType: vi.fn(() => live.authType),
+      getActiveRuntimeModelSnapshot: vi.fn(() => undefined),
+      getCurrentModelRegistryBaseUrl: vi.fn(() => live.baseUrl),
+      usesWorkspaceModelPreferences: vi.fn(() => true),
+      hasWorkspaceModelReasoningPreference: vi.fn(() => false),
+      getModelPreferenceKey: vi.fn(() => undefined),
+      setWorkspaceModelPreferences: vi.fn(),
+      getAllConfiguredModels: vi.fn(() => []),
+    });
+    Object.assign(mockSettings, {
+      reloadScopesFromDiskAtomically: vi.fn(() => true),
+    });
+    mockSettings.merged.model = { preferences: {} };
+    session.setSessionReasoningSelection('xhigh');
+    switchModelSpy.mockImplementationOnce(async () => {
+      live.baseUrl = 'https://b.example/v1';
+    });
+
+    await session.setModel({
+      sessionId: 'test-session-id',
+      modelId: `opaque-a(${AuthType.USE_OPENAI})`,
+    });
+
+    expect(session.getSessionReasoningSelection()).toBeUndefined();
   });
 
   it('skips setWorkspaceModelPreferences when atomic disk reload fails during model switch', async () => {
