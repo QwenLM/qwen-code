@@ -846,4 +846,150 @@ describe('ModelProviderEditDialog & providerWarnings', () => {
     const reopened = openProviderConfiguration('GPT-4o');
     expect(reopened.querySelector('form')).toBeNull();
   });
+
+  // The save was submitted against the old key, so a response without `key`
+  // resolves to that same old key. Only the originKey sweep can retire the
+  // draft that migrated to the rotated key while the PATCH was in flight.
+  it('closes the migrated draft when an in-flight save resolves without a key', async () => {
+    const initialConfig: DaemonModelConfiguration = {
+      key: 'inflight-key-1',
+      authType: 'openai',
+      modelId: 'gpt-4o',
+      name: 'GPT-4o',
+      baseUrl: 'https://before.example.com/v1',
+      purpose: 'chat',
+      canEditContextWindow: true,
+    };
+    const rotatedConfig: DaemonModelConfiguration = {
+      ...initialConfig,
+      key: 'inflight-key-2',
+      baseUrl: 'https://external.example.com/v1',
+    };
+    let resolveSave!: (result: DaemonModelConfigurationUpdateResult) => void;
+    const onUpdateConfiguration = vi.fn(
+      () =>
+        new Promise<DaemonModelConfigurationUpdateResult>((resolve) => {
+          resolveSave = resolve;
+        }),
+    );
+    renderSection({ configurations: [initialConfig], onUpdateConfiguration });
+
+    const dialog = openProviderConfiguration('GPT-4o');
+    act(() => buttonByText(dialog, 'Edit configuration').click());
+    setInputValue(
+      dialog.querySelector<HTMLInputElement>('input[placeholder="gpt-4o"]')!,
+      'In-flight Rename',
+    );
+    await act(async () => {
+      dialog
+        .querySelector('form')!
+        .dispatchEvent(
+          new Event('submit', { bubbles: true, cancelable: true }),
+        );
+    });
+    expect(onUpdateConfiguration).toHaveBeenCalledExactlyOnceWith(
+      'inflight-key-1',
+      { name: 'In-flight Rename' },
+    );
+
+    // External rotation lands while the PATCH is still pending.
+    renderSection({ configurations: [rotatedConfig], onUpdateConfiguration });
+    const pendingDialog =
+      document.querySelector<HTMLElement>('[role="dialog"]')!;
+    expect(pendingDialog.querySelector('form')).not.toBeNull();
+
+    await act(async () => {
+      resolveSave({ updated: true, requiresRestart: true });
+    });
+
+    const settledDialog =
+      document.querySelector<HTMLElement>('[role="dialog"]')!;
+    expect(settledDialog.querySelector('form')).toBeNull();
+
+    // Neither the rotated key nor the submitted key may resurrect the draft.
+    act(() => buttonByText(settledDialog, 'Close').click());
+    renderSection({ configurations: [rotatedConfig], onUpdateConfiguration });
+    expect(
+      openProviderConfiguration('GPT-4o').querySelector('form'),
+    ).toBeNull();
+  });
+
+  // The originKey sweep iterates every stored draft, so it must retire only the
+  // ones descended from the submitted key and leave other rows' drafts alone.
+  it('leaves an unrelated row draft intact when the originKey sweep runs', async () => {
+    const configA: DaemonModelConfiguration = {
+      key: 'sweep-a1',
+      authType: 'openai',
+      modelId: 'gpt-4o',
+      name: 'GPT-4o',
+      baseUrl: 'https://a.example.com/v1',
+      purpose: 'chat',
+      canEditContextWindow: true,
+    };
+    const configB: DaemonModelConfiguration = {
+      key: 'sweep-b1',
+      authType: 'openai',
+      modelId: 'gpt-4o-mini',
+      name: 'GPT-4o mini',
+      baseUrl: 'https://b.example.com/v1',
+      purpose: 'chat',
+      canEditContextWindow: true,
+    };
+    const rotatedA: DaemonModelConfiguration = {
+      ...configA,
+      key: 'sweep-a2',
+      baseUrl: 'https://a-external.example.com/v1',
+    };
+    let resolveSave!: (result: DaemonModelConfigurationUpdateResult) => void;
+    const onUpdateConfiguration = vi.fn(
+      () =>
+        new Promise<DaemonModelConfigurationUpdateResult>((resolve) => {
+          resolveSave = resolve;
+        }),
+    );
+    const render = (configurations: DaemonModelConfiguration[]) =>
+      renderSection({ configurations, onUpdateConfiguration });
+    render([configA, configB]);
+
+    // Draft on B, then leave it pending while A is edited and saved.
+    const dialogB = openProviderConfiguration('GPT-4o mini');
+    act(() => buttonByText(dialogB, 'Edit configuration').click());
+    setInputValue(
+      dialogB.querySelector<HTMLInputElement>(
+        'input[placeholder="gpt-4o-mini"]',
+      )!,
+      'B Pending Rename',
+    );
+    act(() => buttonByText(dialogB, 'Close').click());
+
+    const dialogA = openProviderConfiguration('GPT-4o');
+    act(() => buttonByText(dialogA, 'Edit configuration').click());
+    setInputValue(
+      dialogA.querySelector<HTMLInputElement>('input[placeholder="gpt-4o"]')!,
+      'A Renamed',
+    );
+    await act(async () => {
+      dialogA
+        .querySelector('form')!
+        .dispatchEvent(
+          new Event('submit', { bubbles: true, cancelable: true }),
+        );
+    });
+    render([rotatedA, configB]);
+    await act(async () => {
+      resolveSave({ updated: true, requiresRestart: true });
+    });
+
+    const settled = document.querySelector<HTMLElement>('[role="dialog"]')!;
+    expect(settled.querySelector('form')).toBeNull();
+    act(() => buttonByText(settled, 'Close').click());
+
+    render([rotatedA, configB]);
+    const reopenedB = openProviderConfiguration('GPT-4o mini');
+    expect(
+      reopenedB.querySelector<HTMLInputElement>(
+        'input[placeholder="gpt-4o-mini"]',
+      )?.value,
+    ).toBe('B Pending Rename');
+  });
 });

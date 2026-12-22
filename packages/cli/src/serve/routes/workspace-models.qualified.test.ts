@@ -711,6 +711,48 @@ describe('PATCH /workspaces/:workspace/models', () => {
     expect(h.secondaryBridge.publishWorkspaceEvent).not.toHaveBeenCalled();
   });
 
+  // Committed writes do not buy a broadcast when the wrapped cause is a closed
+  // generation: the precheck must win over the partial-persist recovery so no
+  // peer is told about writes belonging to a retired generation.
+  it('suppresses broadcasts and reload when a partial persist with committed writes wraps a closed generation', async () => {
+    writeSettings(path.join(secondaryCwd, '.qwen'), {
+      modelProviders: {
+        openai: [{ id: 'secondary-model', baseUrl: 'https://old.example/v1' }],
+      },
+    });
+    const h = makeQualifiedHarness({
+      persistSettings: async () => {
+        throw new WorkspaceSettingsPartialPersistError(
+          'partial',
+          [
+            { scope: SettingScope.Workspace, key: 'modelProviders', value: {} },
+            {
+              scope: SettingScope.User,
+              key: 'model.baseUrl',
+              value: 'https://new.example/v1',
+            },
+          ],
+          new WorkspaceGenerationClosedError('closed mid-persist'),
+        );
+      },
+    });
+    const listed = await request(h.app)
+      .get('/workspaces/secondary/models')
+      .expect(200);
+    const key = listed.body.models[0].key as string;
+
+    const res = await request(h.app)
+      .patch('/workspaces/secondary/models')
+      .set('X-Qwen-Client-Id', 'sec-client')
+      .send({ key, baseUrl: 'https://new.example/v1' })
+      .expect(503);
+    expect(res.body.code).toBe('workspace_runtime_unavailable');
+    expect(h.secondaryBridge.publishWorkspaceEvent).not.toHaveBeenCalled();
+    expect(h.primaryBridge.publishWorkspaceEvent).not.toHaveBeenCalled();
+    expect(h.secondaryReload).not.toHaveBeenCalled();
+    expect(h.syncModelProvidersRuntime).not.toHaveBeenCalled();
+  });
+
   it('broadcasts committed writes, reloads the target runtime when modelProviders committed, and returns partial_persist_error with committedKeys', async () => {
     const oldUrl = 'https://old.example/v1';
     const newUrl = 'https://new.example/v1';
