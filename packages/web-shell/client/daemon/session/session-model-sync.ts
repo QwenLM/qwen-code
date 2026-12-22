@@ -409,35 +409,43 @@ export function applyModelRefreshToConnection(
       prevFullContextOrder,
     );
   }
-  const nextContext = appliesContext
-    ? currentContext
-      ? {
-          ...currentContext,
-          state: {
-            ...currentContext.state,
-            ...(readOnly
-              ? {
-                  _meta: {
-                    ...currentContext.state._meta,
-                    authType: status.state._meta?.['authType'],
-                  },
-                }
-              : {}),
-            models: status.state.models,
-          },
-        }
-      : markModelsOnlyContext({
-          v: status.v,
-          sessionId: status.sessionId,
-          workspaceCwd: status.workspaceCwd,
-          state: {
-            ...(readOnly && status.state._meta?.['authType'] !== undefined
-              ? { _meta: { authType: status.state._meta['authType'] } }
-              : {}),
-            models: status.state.models,
-          },
-        })
-    : undefined;
+  let nextContext: DaemonSessionContextStatus | undefined;
+  if (appliesContext) {
+    if (currentContext) {
+      const merged = {
+        ...currentContext,
+        state: {
+          ...currentContext.state,
+          ...(readOnly
+            ? {
+                _meta: {
+                  ...currentContext.state._meta,
+                  authType: status.state._meta?.['authType'],
+                },
+              }
+            : {}),
+          models: status.state.models,
+        },
+      };
+      // Spreading drops the WeakSet identity; a still-unhydrated placeholder
+      // must stay marked so a later full read can restore `recovery`.
+      nextContext = isModelsOnlyContext(currentContext)
+        ? markModelsOnlyContext(merged)
+        : merged;
+    } else {
+      nextContext = markModelsOnlyContext({
+        v: status.v,
+        sessionId: status.sessionId,
+        workspaceCwd: status.workspaceCwd,
+        state: {
+          ...(readOnly && status.state._meta?.['authType'] !== undefined
+            ? { _meta: { authType: status.state._meta['authType'] } }
+            : {}),
+          models: status.state.models,
+        },
+      });
+    }
+  }
   return {
     ...current,
     providers,

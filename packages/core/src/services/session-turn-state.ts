@@ -5,6 +5,7 @@
  */
 
 import { parseHookLifecycle } from '../telemetry/hook-lifecycle-contract.js';
+import { isSessionTurnBoundaryRecord } from '../utils/session-turn-boundary.js';
 import type { ChatRecord } from './chatRecordingService.js';
 import { getRecordRewindId } from './session-api-history.js';
 import { readFileHistorySnapshotPayload } from './session-file-history-state.js';
@@ -99,17 +100,9 @@ export function getSessionTurnRecordHint(
     getRecordPromptIds(record),
     sessionId,
   );
-  const turnParentUuid =
-    record.type === 'user' &&
-    record.subtype !== 'goal_runtime' &&
-    record.subtype !== 'notification' &&
-    record.subtype !== 'cron' &&
-    record.subtype !== 'mid_turn_user_message' &&
-    record.subtype !== 'realtime_message' &&
-    record.subtype !== 'agent_mention' &&
-    record.subtype !== 'agent_message'
-      ? (record.parentUuid ?? null)
-      : undefined;
+  const turnParentUuid = isSessionTurnBoundaryRecord(record)
+    ? (record.parentUuid ?? null)
+    : undefined;
   const backgroundTask =
     record.subtype === 'notification'
       ? (

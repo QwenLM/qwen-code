@@ -10,6 +10,7 @@ import {
 } from '../../test/daemon-session-actions';
 import {
   beginModelStateRead,
+  isModelsOnlyContext,
   mapReasoningControls,
   recordModelStateOrder,
 } from './mappers.js';
@@ -623,5 +624,31 @@ describe('model catalog refresh races', () => {
     await Promise.all([firstSilent, secondSilent]);
     expect(h.getConnection().currentModel).toBe('brand-new');
     expect(h.getConnection().context?.state.models).toEqual(freshAfterSilent);
+  });
+
+  it('keeps a repeated models-only refresh unhydrated so a later read restores recovery', async () => {
+    const h = createModelRefreshHarness();
+    h.replaceConnection({ ...h.getConnection(), context: undefined });
+    h.session.context.mockResolvedValue({
+      ...h.context,
+      state: {
+        ...h.context.state,
+        models: {
+          currentModelId: 'old-model',
+          availableModels: [{ modelId: 'old-model' }],
+        },
+      },
+    });
+    await h.actions.refreshModels();
+    expect(isModelsOnlyContext(h.getConnection().context)).toBe(true);
+    await h.actions.refreshModels();
+    expect(isModelsOnlyContext(h.getConnection().context)).toBe(true);
+    const recovery = {
+      kind: 'interrupted_prompt' as const,
+      canContinue: true,
+    };
+    h.session.context.mockResolvedValueOnce({ ...h.context, recovery });
+    await h.actions.getContext();
+    expect(h.getConnection().context?.recovery).toEqual(recovery);
   });
 });

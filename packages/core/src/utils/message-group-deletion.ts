@@ -21,6 +21,7 @@ import {
 } from './transcript-records.js';
 
 import type { SerializedFileHistorySnapshot } from '../services/fileHistoryService.js';
+import { isSessionTurnBoundaryRecord } from './session-turn-boundary.js';
 import { removeFileHistorySnapshots } from './file-history-snapshots.js';
 
 export interface MessageGroup {
@@ -768,12 +769,7 @@ export function deleteTranscriptMessageGroups(
         while (cursor !== null) {
           const ancestor = byId.get(cursor);
           if (!ancestor) break;
-          if (
-            removed.has(cursor) &&
-            ancestor.type === 'user' &&
-            ancestor.subtype === undefined &&
-            !displayCommandRecords.has(ancestor.uuid)
-          ) {
+          if (removed.has(cursor) && isSessionTurnBoundaryRecord(ancestor)) {
             removedTurnsBefore += 1;
           }
           cursor = ancestor.parentUuid;

@@ -171,8 +171,21 @@ describe('session model history projection', () => {
       },
       {
         ...base,
-        uuid: 'm1',
+        uuid: 'cmd',
         parentUuid: 'a0',
+        type: 'system',
+        subtype: 'slash_command',
+        promptId: 'p0',
+        systemPayload: {
+          phase: 'result',
+          rawCommand: '/goal',
+          sentToModel: false,
+        },
+      },
+      {
+        ...base,
+        uuid: 'm1',
+        parentUuid: 'cmd',
         type: 'system',
         subtype: 'session_model',
         modelHistoryTurnCount: 1,
