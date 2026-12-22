@@ -148,7 +148,7 @@ final class RuntimeBindingProvisioning {
             BindingContext context = new BindingContext(record, live.lease());
             CompletableFuture<BindingContext> confirmed = new CompletableFuture<>();
             safeStage(() -> provisioner.confirm(request, live.lease()))
-                    .whenComplete((ignored, error) -> {
+                    .whenCompleteAsync((ignored, error) -> {
                         if (error == null) {
                             confirmed.complete(context);
                         } else {
@@ -172,7 +172,7 @@ final class RuntimeBindingProvisioning {
                             }
                             confirmed.completeExceptionally(cause);
                         }
-                    });
+                    }, provisionTracing.tracer().inCurrentContext());
             return confirmed;
         }
         if (record.getState() == RuntimeBindingRecord.State.LOST) {
@@ -459,28 +459,28 @@ final class RuntimeBindingProvisioning {
         return operation;
     }
 
-    private CompletionStage<RuntimeLease> provisionAndAttest(
-            RuntimeProvisioner startup, RuntimeBindingRecord record,
-            AtomicBoolean localCapacityRefused, boolean forDrain) {
+    private CompletionStage<RuntimeLease> provisionAndAttest(RuntimeProvisioner startup,
+            RuntimeBindingRecord record, AtomicBoolean localCapacityRefused, boolean forDrain) {
         RuntimeProvisionRequest request = record.getRequest();
         RuntimeProvisionSeed seed = record.getProvisionSeed();
         Executor inParent = provisionTracing.tracer().inCurrentContext();
-        return safeStage(() -> startup.provision(request, seed))
+        return safeStage(() -> startup.provisionAttested(request, seed))
                 // Attestation errors after this stage are not pre-start admission evidence.
-                .whenComplete((lease, error) -> localCapacityRefused.set(
+                .whenComplete((provisioned, error) -> localCapacityRefused.set(
                         RuntimeProvisionFailureHandler.isLocalCapacityRefusal(request, error)))
-                .thenComposeAsync(lease -> {
+                .thenComposeAsync(provisioned -> {
+                    RuntimeLease lease = provisioned == null ? null : provisioned.lease();
                     if (lease == null) {
-                        throw unavailable("runtime_provision_failed",
-                                "Runtime provisioning returned no lease");
+                        throw unavailable("runtime_provision_failed", "Runtime provisioning returned no lease");
                     }
+                    RuntimeAttestation initial = provisioned.attestation();
                     return provisionTracing.traceLifecycle("managed_agent.runtime.attest", record,
-                            () -> mapFailure(safeStage(() -> transport.attest(lease, request, seed)),
-                                    "runtime_provision_failed", "Runtime attestation failed")
+                            () -> (initial != null ? CompletableFuture.completedFuture(initial)
+                                    : mapFailure(safeStage(() -> transport.attest(lease, request, seed)),
+                                            "runtime_provision_failed", "Runtime attestation failed"))
                                     .thenApply(attestation -> {
-                                        if (!validAttestation(attestation, lease, seed, request)) {
-                                            throw conflict("runtime_broker_attestation_conflict",
-                                                    "Managed Runtime attestation conflicts.");
+                                        if (!seed.matches(lease) || !validAttestation(attestation, lease, seed, request)) {
+                                            throw conflict("runtime_broker_attestation_conflict", "Managed Runtime attestation conflicts.");
                                         }
                                         return lease;
                                     }))

@@ -189,6 +189,7 @@ describe('linter directories', () => {
           CURL_LOG: curlLog,
           CORRUPT_DOWNLOAD: '0',
           FIXTURE_ARCHIVE: fixture,
+          GITHUB_JOB: 'lint_and_static',
         };
 
         expect(() =>
@@ -200,7 +201,9 @@ describe('linter directories', () => {
           'validator-passing plant',
         );
 
-        execSync(installer, { env });
+        expect(execSync(installer, { env, encoding: 'utf8' })).toContain(
+          '::notice title=CI linter archive::miss',
+        );
         expect(readFileSync(cacheArchive, 'utf8')).toBe('official archive');
         expect(readFileSync(executable, 'utf8')).toBe('official archive');
         expect(readFileSync(curlLog, 'utf8')).toBe('download\ndownload\n');
@@ -221,7 +224,9 @@ describe('linter directories', () => {
         rmSync(localArchive);
         rmSync(executable);
         rmSync(fixture);
-        execSync(installer, { env });
+        expect(execSync(installer, { env, encoding: 'utf8' })).toContain(
+          '::notice title=CI linter archive::hit',
+        );
         expect(readFileSync(executable, 'utf8')).toBe('official archive');
         expect(readFileSync(curlLog, 'utf8')).toBe('download\ndownload\n');
 
@@ -952,7 +957,85 @@ describe('prettier lane', () => {
       "PRETTIER_CACHE_LOCATION =\n  'node_modules/.cache/prettier-cli-cache.json'",
     );
     expect(lintSource).toContain(
-      'prettier --experimental-cli --check . --cache-location ${PRETTIER_CACHE_LOCATION}',
+      'prettier --experimental-cli --check . --cache-location ${PRETTIER_CACHE_LOCATION} --parallel-workers ${PRETTIER_WORKERS}',
     );
   });
+
+  it('bounds Prettier workers to avoid host-CPU OOMs inside cgroup containers', async () => {
+    const { prettierWorkers } = await import('../lint.js');
+    expect(prettierWorkers(64)).toBe(8);
+    expect(prettierWorkers(4)).toBe(4);
+    expect(prettierWorkers(1)).toBe(1);
+    expect(prettierWorkers(0)).toBe(1);
+  });
+});
+
+describe('setupLinters CI linter archive notice', () => {
+  it.skipIf(process.platform === 'win32')(
+    'emits preinstalled notices for archive-backed linters already on PATH in lint_and_static',
+    () => {
+      const repoRoot = path.resolve(
+        path.dirname(fileURLToPath(import.meta.url)),
+        '../..',
+      );
+      const lintUrl = pathToFileURL(
+        path.join(repoRoot, 'scripts', 'lint.js'),
+      ).href;
+      const root = mkdtempSync(path.join(tmpdir(), 'linter-preinstalled-'));
+      try {
+        const binDir = path.join(root, 'bin');
+        mkdirSync(binDir, { recursive: true });
+        for (const tool of ['actionlint', 'shellcheck', 'yamllint']) {
+          const toolPath = path.join(binDir, tool);
+          writeFileSync(toolPath, '#!/bin/sh\nexit 0\n');
+          chmodSync(toolPath, 0o755);
+        }
+        const baseEnv = {
+          ...process.env,
+          PATH: `${binDir}:${process.env.PATH}`,
+          RUNNER_TEMP: root,
+          GITHUB_RUN_ID: '12345',
+          GITHUB_RUN_ATTEMPT: '1',
+        };
+        const runSetup = (githubJob) => {
+          const env = { ...baseEnv };
+          if (githubJob === undefined) {
+            delete env.GITHUB_JOB;
+          } else {
+            env.GITHUB_JOB = githubJob;
+          }
+          return spawnSync(
+            process.execPath,
+            [
+              '--input-type=module',
+              '-e',
+              `const { setupLinters } = await import(${JSON.stringify(lintUrl)}); setupLinters();`,
+            ],
+            { cwd: repoRoot, env, encoding: 'utf8', timeout: 30_000 },
+          );
+        };
+
+        const ciResult = runSetup('lint_and_static');
+        expect(ciResult.status).toBe(0);
+        expect(ciResult.stdout).toContain(
+          'All required linters are available.',
+        );
+        const notices = ciResult.stdout
+          .split('\n')
+          .filter(
+            (line) => line === '::notice title=CI linter archive::preinstalled',
+          );
+        expect(notices).toHaveLength(2);
+
+        const localResult = runSetup(undefined);
+        expect(localResult.status).toBe(0);
+        expect(localResult.stdout).not.toContain(
+          '::notice title=CI linter archive::',
+        );
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    },
+    15_000,
+  );
 });

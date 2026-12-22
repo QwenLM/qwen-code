@@ -42,6 +42,8 @@ jobs:
     steps:
       - name: 'Checkout'
         uses: 'actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10' # v6.0.3
+        with:
+          persist-credentials: false
 
       - name: 'Resolve release'
         id: 'release'
@@ -116,17 +118,18 @@ jobs:
         run: |
           set -euo pipefail
           tmp_dir="$(mktemp -d)"
+          trap 'rm -rf "$tmp_dir"' EXIT
           curl -fsSL --connect-timeout 15 --max-time 300 "$OSSUTIL_URL" -o "$tmp_dir/ossutil.zip"
           echo "$OSSUTIL_SHA256  $tmp_dir/ossutil.zip" | sha256sum -c -
           unzip -q "$tmp_dir/ossutil.zip" -d "$tmp_dir"
           ossutil_path="$(find "$tmp_dir" -type f \( -name 'ossutil' -o -name 'ossutil64' \) -print -quit)"
           if [[ -z "$ossutil_path" ]]; then echo '::error::ossutil binary not found'; exit 1; fi
           chmod +x "$ossutil_path"
-          mkdir -p "$HOME/.local/bin"
-          install -m 0755 "$ossutil_path" "$HOME/.local/bin/ossutil"
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          mkdir -p "$RUNNER_TEMP/ossutil-bin"
+          install -m 0755 "$ossutil_path" "$RUNNER_TEMP/ossutil-bin/ossutil"
+          echo "$RUNNER_TEMP/ossutil-bin" >> "$GITHUB_PATH"
           rm -rf "$tmp_dir"
-          "$HOME/.local/bin/ossutil" >/dev/null
+          "$RUNNER_TEMP/ossutil-bin/ossutil" >/dev/null
 
       - name: 'Authenticate to Aliyun via OIDC'
         uses: 'aliyun/configure-aliyun-credentials-action@1e5248c8d5d93a8781ac344a68e19a43341e79e6' # v1.1.0

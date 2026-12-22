@@ -15,6 +15,7 @@ import { DeviceFlowRegistry } from './auth/device-flow.js';
 import type { BuildDaemonStatusOptions } from './daemon-status.js';
 import type { ChannelWorkerSnapshot } from './channel-worker-supervisor.js';
 import type { DiskSpaceSnapshot } from './disk-space-monitor.js';
+import type { HostMemorySnapshot } from './host-memory-monitor.js';
 import type { RateLimiterInstance, RateLimitTier } from './rate-limit.js';
 import type { DaemonWorkspaceService } from './workspace-service/index.js';
 import type { DaemonLogger } from './daemon-logger.js';
@@ -75,6 +76,7 @@ interface MakeOptionsInput {
   totalAdmissionInFlight?: number;
   loadAdmissionSnapshot?: LoadAdmissionSnapshot;
   diskSpaceSnapshot?: DiskSpaceSnapshot;
+  hostMemorySnapshot?: HostMemorySnapshot;
   daemonLog?: DaemonLogger;
   writerIdleTimeoutMs?: number;
 }
@@ -177,6 +179,7 @@ export function makeOptions(
         acpSse: 0,
         acpWs: 0,
         daemonLink: 0,
+        sessionSearch: 0,
       },
       byListener: { primary: 0, 'local-control': 0, 'remote-access': 0 },
     }),
@@ -206,6 +209,9 @@ export function makeOptions(
       : {}),
     ...(input.diskSpaceSnapshot
       ? { getDiskSpaceSnapshot: () => input.diskSpaceSnapshot! }
+      : {}),
+    ...(input.hostMemorySnapshot
+      ? { getHostMemorySnapshot: () => input.hostMemorySnapshot! }
       : {}),
   };
 }

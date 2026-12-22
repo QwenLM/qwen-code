@@ -61,7 +61,10 @@ import type { offlineDaemon } from '../daemon/availability.test-fixtures.js';
 import { WebShellNavigationBoundary } from '../navigation';
 
 import type { ManagedAgentProvider } from '../components/managed/managed-agent-provider';
-import type { WorkspaceSelectorOption } from '../components/WorkspaceSelector';
+import type {
+  WorkspaceSelectorMenuItems,
+  WorkspaceSelectorOption,
+} from '../components/WorkspaceSelector';
 import type { ComposerIntegrations } from '../components/composer/composer-integrations';
 
 import type { DaemonStatusCardRenderers } from '../components/messages/daemon-status-cards-context';
@@ -95,6 +98,7 @@ vi.mock('../hooks/useApprovalModes', async () => {
 });
 
 const editorAddTags = vi.hoisted(() => vi.fn());
+const editorCarryDraft = vi.hoisted(() => vi.fn(async () => {}));
 
 vi.mock('../components/managed/ManagedSessionsPage', async () => {
   const React = await import('react');
@@ -122,6 +126,7 @@ vi.mock('../components/managed/ManagedSessionsPage', async () => {
       navigationTarget?: HTMLElement | null;
       archivedNavigationTarget?: HTMLElement | null;
       interactive?: boolean;
+      enableDeploymentUpgrade?: boolean;
       creationSkills?: { workspaceCwd: string };
       workspaceCreationOpen?: boolean;
       onWorkspaceCreationOpenChange?: (open: boolean) => void;
@@ -135,6 +140,7 @@ vi.mock('../components/managed/ManagedSessionsPage', async () => {
           data-session={props.sessionId ?? 'new'}
           data-navigation-target={String(props.navigationTarget)}
           data-interactive={props.interactive}
+          data-enable-upgrade={String(props.enableDeploymentUpgrade)}
           data-skills-workspace={props.creationSkills?.workspaceCwd}
           data-workspace={props.workspaceId}
           data-search={props.navigationSearch}
@@ -286,6 +292,7 @@ type MockConnection = {
     id: string;
     label?: string;
     baseModelId?: string;
+    disabled?: boolean;
     reasoningPreview?: {
       enabled: boolean;
       effort: string;
@@ -315,6 +322,13 @@ type MockConnection = {
   gitStatus?: DaemonWorkspaceGitStatus;
   voiceTarget?: VoiceWorkspaceTarget;
   voiceStatusRevision?: VoiceStatusRevision;
+  backgroundTurn?: {
+    turnId: string;
+    taskId: string;
+    kind: 'agent' | 'monitor' | 'shell' | 'workflow' | 'peer';
+    startedAt: number;
+    label?: string;
+  };
   goalState?: GoalSnapshotV2;
   standaloneSession?: {
     creationRecovery?: {
@@ -349,7 +363,7 @@ function activeGoalSnapshot(
 type ChatEditorTestProps = {
   slashArgumentCompleter?: import('../completions/slashCompletion').SlashArgumentCompleter;
   btwEnabled?: boolean;
-  contextChipPlacement?: 'toolbar' | 'below' | 'header';
+  contextChipPlacement?: 'toolbar' | 'below' | 'header' | 'external';
   mobileControlsRow?: boolean;
   liveVoicePortalContainer?: HTMLElement | null;
   collapsedVoice?: import('../components/composer/CollapsedComposerBar').CollapsedComposerVoiceBridge;
@@ -375,6 +389,8 @@ type ChatEditorTestProps = {
       isCurrentDraft?: (options?: {
         allowSessionAssignment?: boolean;
       }) => boolean;
+      shellMode?: boolean;
+      continuationCommand?: { text: string; referenceId: string };
     },
   ) => boolean | void;
   onCancel?: () => void;
@@ -408,6 +424,7 @@ type ChatEditorTestProps = {
   onSelectModel?: (modelId: string) => void;
   currentModel?: string;
   availableModels?: Array<{ id: string; label: string }>;
+  onConnectModel?: () => void;
   onSelectReasoningEffort?: (value: string) => Promise<void> | void;
   voiceTarget?: VoiceWorkspaceTarget;
   voiceStatusRevision?: VoiceStatusRevision;
@@ -431,7 +448,7 @@ type ChatEditorTestProps = {
   workspaceFeaturesEnabled?: boolean;
   attachmentsEnabled?: boolean;
   selectedWorkspaceCwd?: string;
-  workspaceMenuItems?: React.ReactNode;
+  workspaceMenuItems?: WorkspaceSelectorMenuItems;
   onSelectWorkspace?: (cwd: string | undefined) => void;
   standaloneTargetSupported?: boolean;
   selectedStandaloneTarget?: boolean;
@@ -446,6 +463,27 @@ type ChatEditorTestProps = {
     name?: string;
     slug?: string;
   }) => void;
+  activeContextMenu?: 'workspace' | 'git' | 'branch' | null;
+  onActiveContextMenuChange?: (
+    next:
+      | ('workspace' | 'git' | 'branch' | null)
+      | ((
+          current: 'workspace' | 'git' | 'branch' | null,
+        ) => 'workspace' | 'git' | 'branch' | null),
+  ) => void;
+  gitModeDraft?: {
+    selectedMode: 'current' | 'branch' | 'worktree';
+    branchName: string;
+  };
+  onGitModeDraftChange?: (
+    update: (current: {
+      selectedMode: 'current' | 'branch' | 'worktree';
+      branchName: string;
+    }) => {
+      selectedMode: 'current' | 'branch' | 'worktree';
+      branchName: string;
+    },
+  ) => void;
   gitBranch?: string;
   gitStatus?: DaemonWorkspaceGitStatus;
   gitWorktree?: boolean;
@@ -464,6 +502,7 @@ type ChatEditorTestProps = {
 
 type MockComposerHandle = {
   clear: () => void;
+  carryDraftToWorkspace: (nextScopeKey: string | undefined) => Promise<void>;
   addTags: (tags: unknown, options?: unknown) => void;
   hasAttachments: () => boolean;
   hasInput: () => boolean;
@@ -471,6 +510,9 @@ type MockComposerHandle = {
   selectFollowupChip: (text: string, commitAccepted: () => void) => boolean;
   getText: () => string;
   setText: (text: string) => void;
+  isShellMode: () => boolean;
+  editShellCommand: (command: string) => void;
+  saveCurrentDraftToHistory: () => void;
   restoreImages: (
     images: readonly { data: string; media_type: string }[],
   ) => void;
@@ -562,11 +604,15 @@ const {
   editorClear,
   editorCommit,
   editorFocus,
+  editorSaveDraftHistory,
   editorInsertText,
   editorRestoreImages,
   editorRestoreFiles,
   editorRestoreInputAnnotations,
   settingsReload,
+  secondarySettingsReload,
+  providersReload,
+  secondaryProvidersReload,
   settingsSetValue,
   settingsUnsetValue,
   qualifiedWorkspaceSettings,
@@ -583,6 +629,7 @@ const {
   mockUseDaemonActivePromptBridge,
   mockPeekSessionCatalogDisplayName,
 } = vi.hoisted(() => {
+  const transcriptListeners = new Set<() => void>();
   const connection: MockConnection = {
     status: 'connected',
     sessionId: 'session-1',
@@ -607,8 +654,10 @@ const {
   const qualifiedSetVisionBridgeSettings = vi.fn();
   const runtimeStop = vi.fn();
   const workspaceClient = {
+    workspaceJsonRequest: vi.fn(),
     getRestartRecoveries: vi.fn(),
     continueRestartRecoveries: vi.fn(),
+    dismissRestartRecoveries: vi.fn(),
     sendToSubSession: vi.fn(),
     runtimeStopOptions: vi.fn(),
     liveSetupStatus: vi
@@ -616,6 +665,7 @@ const {
       .mockResolvedValue({ enabled: false, install: { state: 'missing' } }),
     workspaceAcpPreheat: vi.fn().mockResolvedValue({ ready: true }),
     workspaceByCwd: vi.fn(() => ({
+      modelConfigurations: vi.fn().mockResolvedValue({ models: [] }),
       getSessionToolCalls: vi.fn(),
       getSessionTurnIndexPage: vi.fn(),
       workspaceGit: vi.fn().mockResolvedValue({ branch: 'main' }),
@@ -635,6 +685,22 @@ const {
       updateSessionMetadata: vi.fn().mockResolvedValue({
         sessionId: 'session-1',
         prs: [],
+      }),
+      setWorkspaceSetting: qualifiedSetWorkspaceSetting,
+      unsetWorkspaceSetting: qualifiedUnsetWorkspaceSetting,
+      updateModelConfiguration: vi
+        .fn()
+        .mockResolvedValue({ updated: true, requiresRestart: true }),
+      updateModelContextWindow: vi
+        .fn()
+        .mockResolvedValue({ updated: true, requiresRestart: true }),
+      testModelConnection: vi
+        .fn()
+        .mockResolvedValue({ ok: true, code: 'ok', message: 'Connected' }),
+      deleteModel: vi.fn().mockResolvedValue({
+        removed: true,
+        clearedActiveModel: false,
+        requiresRestart: false,
       }),
     })),
     workspaceVoice: rootWorkspaceVoice,
@@ -801,6 +867,10 @@ const {
       sessionId: 'session-1',
       prs: [],
     }),
+    unbindSessionPr: vi.fn().mockResolvedValue({
+      sessionId: 'session-1',
+      prs: [],
+    }),
     recapSession: vi.fn().mockResolvedValue({
       sessionId: 'session-1',
       recap: null,
@@ -833,6 +903,7 @@ const {
     }),
     forkSession: vi.fn().mockResolvedValue({ launched: false }),
     sendShellCommand: vi.fn().mockResolvedValue(undefined),
+    cancelShellCommand: vi.fn(),
     cancel: vi.fn().mockResolvedValue(undefined),
     cancelTask: vi.fn(
       (...args: Parameters<typeof mockWorkspace.client.sessionTaskCancel>) =>
@@ -976,6 +1047,12 @@ const {
     },
     mockStore: {
       getSnapshot: vi.fn(() => ({ blocks: testState.blocks })),
+      subscribe: vi.fn((listener: () => void) => {
+        transcriptListeners.add(listener);
+        return () => {
+          transcriptListeners.delete(listener);
+        };
+      }),
       dispatch: vi.fn(),
       reset: vi.fn(),
       appendLocalUserMessage: vi.fn(),
@@ -986,9 +1063,11 @@ const {
       onAcceptFollowup: vi.fn(),
       onDismissFollowup: vi.fn(),
       followupSuggestions: [] as string[],
+      inline: null as string | null,
       latestOnAccept: undefined as ((suggestion: string) => void) | undefined,
     },
     testState: {
+      transcriptListeners,
       turnChoices:
         [] as import('@qwen-code/sdk/daemon').DaemonSessionTurnIndexEntry[],
       turnLocations: new Map<
@@ -1004,6 +1083,10 @@ const {
       workspaceRuntime: undefined as typeof mockWorkspace | undefined,
       recoveryVersion: 0,
       prompt: 'hello',
+      chatEditorShellMode: false,
+      chatEditorTags: [] as unknown[],
+      promptDraftHistory: [] as string[],
+      shellDraftHistory: [] as string[],
       inputAnnotations: undefined as DaemonInputAnnotation[] | undefined,
       promptImages: undefined as
         | { data: string; media_type: string }[]
@@ -1022,6 +1105,7 @@ const {
       queuedPrompts: [] as Array<{ id: number; text: string }>,
       queuedPromptSendNow: (async () => {}) as (id: number) => Promise<void>,
       latestQueuedPromptDisplayProps: null as Record<string, unknown> | null,
+      renderRealQueuedPromptDisplay: false,
       transcriptHasMore: false,
       promptSettledListeners: new Set<
         (
@@ -1060,9 +1144,16 @@ const {
         | ((task: DaemonSessionTaskWithWorkflowStatus) => void)
         | null,
       latestTaskChipsOnReturnToInput: null as ((text?: string) => void) | null,
+      latestTaskChipsMainPromptIdle: null as boolean | null,
+      latestTaskChipsOnCancelTask: null as
+        | ((task: DaemonSessionTaskWithWorkflowStatus) => Promise<void> | void)
+        | null,
       latestTaskChipsListContainerRef: null as {
         current: HTMLElement | null;
       } | null,
+      latestTaskChipsSessionKey: null as string | null,
+      latestTaskChipsSubSessionFleet: null as Record<string, unknown> | null,
+      latestTaskChipsTaskSnapshotAt: undefined as number | undefined,
       openTurnCalls: undefined as
         | ((
             turnId: string,
@@ -1074,6 +1165,13 @@ const {
       daemonStatusCards: undefined as DaemonStatusCardRenderers | undefined,
       backgroundDetails: undefined as
         | ((turn: import('@qwen-code/sdk/daemon').DaemonBackgroundTurn) => void)
+        | undefined,
+      openSessionFromReply: undefined as
+        | ((request: {
+            sessionId: string;
+            workspaceCwd?: string;
+            title?: string;
+          }) => void)
         | undefined,
       capturedHostOwnsArtifactPreview: undefined as boolean | undefined,
       capturedAssistantFeedback: undefined as
@@ -1135,6 +1233,12 @@ const {
         manageLiveState?: boolean;
         onLiveStateWorkspaceCwdsChange?: (cwds: readonly string[]) => void;
         hostLiveStateWorkspaceCwds?: readonly string[];
+        resourceHealth?: {
+          loadAdmission?: import('../components/sidebar/daemon-resource-headroom').DaemonLoadAdmissionSnapshot;
+          hostMemory?: import('../daemon/index.js').DaemonHostMemorySnapshot;
+          diskSpace?: import('../daemon/index.js').DaemonDiskSpaceSnapshot;
+        };
+        onInspectDaemonResource?: (tab: 'metrics' | 'overview') => void;
       } | null,
       latestPluginManagerProps: null as React.ComponentProps<
         typeof import('../components/plugins/PluginManagerPage').PluginManagerPage
@@ -1142,6 +1246,10 @@ const {
       latestChannelsManagerProps: null as React.ComponentProps<
         typeof import('../components/channels/ChannelsManagerPage').ChannelsManagerPage
       > | null,
+      onOpenGitPrs: undefined as ((workspaceCwd: string) => void) | undefined,
+      openPrConsole: undefined as
+        | import('../components/SessionPrBadge').OpenPrConsoleHandler
+        | undefined,
       onOpenWorkspaceManagement: undefined as
         | ((
             target:
@@ -1181,6 +1289,10 @@ const {
         | null,
       latestAskUserQuestionOnAskDetails: null as (() => void) | null,
       latestBackgroundTasksRefreshTrigger: null as number | null,
+      latestHasRunningBackgroundTasks: false,
+      latestBackgroundTasksOnSnapshotReceived: null as
+        | ((at: number) => void)
+        | null,
       backgroundTasks: [] as DaemonSessionTaskStatus[],
       sessionScheduledTasks: undefined as
         | readonly import('@qwen-code/sdk/daemon').DaemonSessionScheduledTaskStatus[]
@@ -1200,6 +1312,7 @@ const {
         onOpenMonitor?: (task: DaemonSessionMonitorTaskStatus) => void;
       } | null,
       settings: [] as DaemonSettingDescriptor[],
+      settingsByWorkspace: {} as Record<string, DaemonSettingDescriptor[]>,
       providers: [] as DaemonWorkspaceProviderStatus[],
       settingsLoading: false,
       // A background revalidation: the real resource sets loading:true while
@@ -1216,6 +1329,21 @@ const {
       latestProvidersHookOptions: undefined as
         | { autoLoad?: boolean; enabled?: boolean }
         | undefined,
+      latestScopedProvidersHookOptions: undefined as
+        | { autoLoad?: boolean; enabled?: boolean; workspaceCwd?: string }
+        | undefined,
+      providersByWorkspace: {} as Record<
+        string,
+        DaemonWorkspaceProviderStatus[]
+      >,
+      providersLoading: false,
+      providersError: undefined as Error | undefined,
+      providersLoadingByWorkspace: {} as Record<string, boolean>,
+      providersErrorByWorkspace: {} as Record<string, Error | undefined>,
+      // Opt-in mirror of ModelDialog's defaultOptionLabel prepend. Off by
+      // default so suites asserting the exact offered catalogue keep the raw
+      // list; a suite that needs to select the '' row turns it on.
+      modelDialogDefaultRow: false,
       workspaceEventSignals: {
         artifactsVersion: 0,
         sourcesVersion: 0,
@@ -1233,6 +1361,7 @@ const {
           key: string,
           value: unknown,
         ) => Promise<unknown>;
+        liveSetup?: unknown;
         unsetValue?: (
           scope: 'workspace' | 'user',
           key: string,
@@ -1247,6 +1376,7 @@ const {
         typeof ArtifactPanel
       > | null,
       latestSplitViewProps: null as {
+        onRightPanelOpen?: (request: unknown) => void;
         registerContextUsageControls?: RegisterContextUsageControls;
         onBeforeContextCompress?: (sessionId: string) => void;
         onOpenContextUsage?: (
@@ -1272,6 +1402,15 @@ const {
       latestSettingsOnNavigationChange: undefined as
         | ((next: { category?: string; scope?: 'workspace' | 'user' }) => void)
         | undefined,
+      latestSettingsOnSettingReset: undefined as
+        | ((
+            key: string,
+            scope: 'workspace' | 'user',
+            effective: unknown,
+            userEffective?: unknown,
+            resetOwner?: { isCurrent: () => boolean },
+          ) => void)
+        | undefined,
       latestSettingsOnOpenDaemonStatus: undefined as (() => void) | undefined,
       latestDaemonStatusOnOpenDaemonSettings: undefined as
         | (() => void)
@@ -1284,6 +1423,17 @@ const {
         | undefined,
       latestModelManagement: null as {
         busy?: boolean;
+        providers?: DaemonWorkspaceProviderStatus[];
+        configurations?: unknown[];
+        currentModelId?: string;
+        allowAdd?: boolean;
+        allowDelete?: boolean;
+        allowSelect?: boolean;
+        otherWorkspaceNotice?: boolean;
+        onUpdateContextWindow?: (
+          key: string,
+          size: number | null,
+        ) => Promise<unknown>;
         onAddModel?: () => void;
         onSelectModel?: (modelId: string) => void;
         onDeleteModel?: (target: {
@@ -1331,6 +1481,10 @@ const {
               watches: Array<{ pr: number; session?: string | null }>;
             }
           | undefined;
+        isWatchStateReady?: (workspaceCwd?: string) => boolean;
+        errorForWorkspace?: (workspaceCwd?: string) => string | null;
+        reload?: () => Promise<void>;
+        refresh?: () => Promise<{ ok: boolean; error: string | null }>;
         startInNewSession?: (request: {
           prompt: string;
           workspaceCwd?: string;
@@ -1392,11 +1546,15 @@ const {
     editorClear: vi.fn(),
     editorCommit: vi.fn(),
     editorFocus: vi.fn(),
+    editorSaveDraftHistory: vi.fn(),
     editorInsertText: vi.fn(),
     editorRestoreImages: vi.fn(),
     editorRestoreFiles: vi.fn(),
     editorRestoreInputAnnotations: vi.fn(),
     settingsReload: vi.fn().mockResolvedValue(undefined),
+    secondarySettingsReload: vi.fn().mockResolvedValue(undefined),
+    providersReload: vi.fn().mockResolvedValue(undefined),
+    secondaryProvidersReload: vi.fn().mockResolvedValue(undefined),
     settingsSetValue,
     settingsUnsetValue,
     qualifiedWorkspaceSettings,
@@ -1413,6 +1571,7 @@ const {
       promptAdmissionUncertain: vi.fn(),
       renamed: vi.fn(),
       setPendingSessionTitle: vi.fn(),
+      clearPendingSessionTitle: vi.fn(),
       turnCompleted: vi.fn(),
     },
     mockReleaseWebTerminal: vi.fn(),
@@ -1474,7 +1633,9 @@ vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => {
     }) => {
       mockFollowup.latestOnAccept = options?.onAccept;
       return {
-        followupState: null,
+        followupState: mockFollowup.inline
+          ? { suggestion: mockFollowup.inline, isVisible: true, shownAt: 1 }
+          : null,
         clear: mockFollowup.clear,
         onAcceptFollowup: mockFollowup.onAcceptFollowup,
         onDismissFollowup: mockFollowup.onDismissFollowup,
@@ -1505,27 +1666,74 @@ vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => {
       enabled?: boolean;
     }) => {
       testState.latestSettingsHookOptions = options;
+      // An unseeded workspace must not silently serve the session payload: the
+      // real hook never does, and the fallback would hide a wrong-cwd regression.
+      const scopedSettings = options?.workspaceCwd
+        ? (testState.settingsByWorkspace[options.workspaceCwd] ?? [])
+        : testState.settings;
+      const reload = options?.workspaceCwd
+        ? secondarySettingsReload
+        : settingsReload;
       return {
-        settings: testState.settings,
+        settings: scopedSettings,
         setValue: settingsSetValue,
+        reload,
+        reloadWithOutcome: async () => {
+          try {
+            const data = await reload();
+            return { data, superseded: false };
+          } catch (error) {
+            return {
+              data: undefined,
+              superseded: false,
+              error: error instanceof Error ? error : new Error(String(error)),
+            };
+          }
+        },
         unsetValue: settingsUnsetValue,
-        reload: settingsReload,
         status:
           testState.settingsLoading || testState.settingsError
             ? undefined
-            : { v: 1, settings: testState.settings },
+            : { v: 1, settings: scopedSettings },
         loading: testState.settingsLoading || testState.settingsReloading,
         error: testState.settingsError,
       };
     },
-    useProviders: (options?: { autoLoad?: boolean; enabled?: boolean }) => {
-      testState.latestProvidersHookOptions = options;
+    useProviders: (options?: {
+      autoLoad?: boolean;
+      enabled?: boolean;
+      workspaceCwd?: string;
+    }) => {
+      // The Settings pickers ask for another workspace's catalog; keep that
+      // call separate so the session-catalog assertions stay about the session.
+      if (options && 'workspaceCwd' in options) {
+        testState.latestScopedProvidersHookOptions = options;
+      } else {
+        testState.latestProvidersHookOptions = options;
+      }
+      const scopedCwd = options?.workspaceCwd;
+      const providers = scopedCwd
+        ? (testState.providersByWorkspace[scopedCwd] ?? [])
+        : testState.providers;
+      const loading =
+        scopedCwd && scopedCwd in testState.providersLoadingByWorkspace
+          ? testState.providersLoadingByWorkspace[scopedCwd]
+          : testState.providersLoading;
+      const error =
+        scopedCwd && scopedCwd in testState.providersErrorByWorkspace
+          ? testState.providersErrorByWorkspace[scopedCwd]
+          : testState.providersError;
       return {
-        providers: testState.providers,
+        data: loading || error ? undefined : { v: 1, providers },
+        providers,
         current: undefined,
-        loading: false,
-        error: undefined,
-        reload: vi.fn().mockResolvedValue(undefined),
+        // Per-workspace so a test can make the scoped catalogue unresolved while
+        // the session one has settled; a shared flag would hide that difference.
+        loading,
+        // `in` rather than `??`: an explicit undefined means "this workspace has
+        // no error", which must not fall back to the session's error.
+        error,
+        reload: scopedCwd ? secondaryProvidersReload : providersReload,
       };
     },
     useStreamingState: () => testState.streamingState,
@@ -1604,8 +1812,30 @@ vi.mock('../components/ConversationSearch', () => ({
 vi.mock('../hooks/useMessages', () => ({
   projectStreamingTailMessages: () => testState.streamingTailMessages,
   useMessages: () => testState.messages,
-  useMessagesFromBlocks: () => testState.messages,
+  useMessagesFromBlocks: (_t: unknown, blocks?: unknown) =>
+    blocks === testState.liveBlocks && testState.streamingTailMessages
+      ? testState.streamingTailMessages
+      : testState.messages,
 }));
+
+vi.mock('../hooks/useAppTranscriptSummary', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('../hooks/useAppTranscriptSummary')>();
+  const { useMockAppTranscriptSummary } = await import(
+    './mock-app-transcript-summary'
+  );
+  return {
+    ...actual,
+    useAppTranscriptSummary: (
+      opts: import('../hooks/useAppTranscriptSummary').UseAppTranscriptSummaryOptions,
+    ) =>
+      useMockAppTranscriptSummary(
+        testState.blocks as import('@qwen-code/sdk/daemon').DaemonTranscriptBlock[],
+        testState.messages as import('../adapters/types').Message[],
+        opts,
+      ),
+  };
+});
 
 vi.mock('../session-catalog/workspace-session-live-state', () => ({
   useWorkspaceSessionLiveState: mockUseWorkspaceSessionLiveState,
@@ -1637,8 +1867,14 @@ vi.mock('../hooks/useBackgroundTasks', () => ({
       tasks: readonly import('@qwen-code/sdk/daemon').DaemonSessionScheduledTaskStatus[],
     ) => void,
     scheduledTaskActivityKey = '',
+    onSnapshotReceived?: (at: number) => void,
+    _skipInitialRefresh = false,
+    hasRunningBackgroundTasks = false,
   ) => {
     testState.latestBackgroundTasksRefreshTrigger = refreshTrigger;
+    testState.latestBackgroundTasksOnSnapshotReceived =
+      onSnapshotReceived ?? null;
+    testState.latestHasRunningBackgroundTasks = hasRunningBackgroundTasks;
     // Mirror the real channel only when scheduling activity is present; the
     // default fixture must not invent an always-on fetch or empty snapshot.
     useEffect(() => {
@@ -1735,12 +1971,17 @@ const overloadPauseStub = vi.hoisted(() => ({
         sampledAtMs: number;
       }
     | undefined,
+  hostMemory: undefined as
+    | import('../daemon/index.js').DaemonHostMemorySnapshot
+    | undefined,
   diskSpace: undefined as
     | import('../daemon/index.js').DaemonDiskSpaceSnapshot
     | undefined,
   refusalMessage: undefined as string | undefined,
   healthStatus: undefined as 'ok' | 'warning' | 'error' | undefined,
   issueCount: 0,
+  issues:
+    [] as readonly import('@qwen-code/sdk/daemon').DaemonStatusReportIssue[],
   lastSuspended: undefined as boolean | undefined,
   suspendedHistory: [] as Array<boolean | undefined>,
   syncSummary: vi.fn(),
@@ -1762,10 +2003,12 @@ vi.mock('../daemon/workspace/hooks/useDaemonOverloadPause.js', () => ({
       paused: (enabled && overloadPauseStub.paused) || reactiveActive,
       pollOverloaded: enabled && overloadPauseStub.pollOverloaded,
       loadAdmission: enabled ? overloadPauseStub.loadAdmission : undefined,
+      hostMemory: enabled ? overloadPauseStub.hostMemory : undefined,
       diskSpace: enabled ? overloadPauseStub.diskSpace : undefined,
       refusalMessage: refusal?.message ?? overloadPauseStub.refusalMessage,
       healthStatus: enabled ? overloadPauseStub.healthStatus : undefined,
       issueCount: enabled ? overloadPauseStub.issueCount : 0,
+      issues: enabled ? overloadPauseStub.issues : [],
       syncSummary: overloadPauseStub.syncSummary,
     };
   },
@@ -1816,6 +2059,7 @@ vi.mock('../components/ChatEditor', async () => {
               ),
             hasInput: () => testState.prompt.trim().length > 0,
             addTags: editorAddTags,
+            carryDraftToWorkspace: editorCarryDraft,
             insertText: editorInsertText,
             selectFollowupChip: (text, commitAccepted) => {
               latestPropsRef.current.onSubmit(
@@ -1830,6 +2074,24 @@ vi.mock('../components/ChatEditor', async () => {
             setText: (text) => {
               testState.prompt = text;
             },
+            isShellMode: () => testState.chatEditorShellMode,
+            editShellCommand: (command) => {
+              editorSaveDraftHistory();
+              const draft = testState.prompt.trim();
+              if (draft) {
+                const bucket = testState.chatEditorShellMode
+                  ? testState.shellDraftHistory
+                  : testState.promptDraftHistory;
+                bucket.push(draft);
+              }
+              testState.chatEditorTags = [];
+              testState.promptImages = undefined;
+              testState.inputAnnotations = undefined;
+              testState.chatEditorShellMode = true;
+              testState.prompt = command;
+              latestPropsRef.current.onInputTextChange?.(command);
+            },
+            saveCurrentDraftToHistory: editorSaveDraftHistory,
             restoreImages: editorRestoreImages,
             restoreFiles: editorRestoreFiles,
             restoreInputAnnotations: editorRestoreInputAnnotations,
@@ -1886,23 +2148,31 @@ vi.mock('../components/ChatEditor', async () => {
               'data-testid': 'submit',
               'data-preparing': props.isPreparing ? 'true' : 'false',
               onClick: () => {
+                const submitted = testState.chatEditorShellMode
+                  ? `!${testState.prompt}`
+                  : testState.prompt;
+                const shellMetadata = testState.chatEditorShellMode
+                  ? { shellMode: true }
+                  : undefined;
                 if (testState.inputAnnotations) {
                   props.onSubmit(
-                    testState.prompt,
+                    submitted,
                     undefined,
                     undefined,
                     editorCommit,
                     {
                       inputAnnotations: testState.inputAnnotations,
+                      ...shellMetadata,
                     },
                   );
                   return;
                 }
                 props.onSubmit(
-                  testState.prompt,
+                  submitted,
                   undefined,
                   undefined,
                   editorCommit,
+                  shellMetadata,
                 );
               },
               type: 'button',
@@ -1989,6 +2259,7 @@ vi.mock('../components/TranscriptViewport', async () => {
     ) {
       testState.latestMessageListProps = props;
       testState.backgroundDetails = useSubagentDetails()?.onOpenBackground;
+      testState.openSessionFromReply = useSubagentDetails()?.onOpenSession;
       testState.openTurnCalls = useOpenTurnCalls();
       testState.daemonStatusCards = useDaemonStatusCards();
       // The main transcript mounts inside mainChatCustomization, so this reads
@@ -2060,6 +2331,15 @@ vi.mock('../components/messages/SettingsMessage', async () => {
         language: string,
         scope: 'user' | 'workspace',
       ) => void;
+      onSettingReset?: (
+        key: string,
+        scope: 'user' | 'workspace',
+        effective: unknown,
+        isSecondaryWorkspace: boolean,
+        userEffective?: unknown,
+        resetOwner?: { isCurrent: () => boolean },
+      ) => void;
+      isSecondaryWorkspace?: boolean;
       onOutputLanguageChange?: (language: string) => void;
       presentation?: WebShellSettingsOptions;
       modelManagementSectionProps?: {
@@ -2077,6 +2357,17 @@ vi.mock('../components/messages/SettingsMessage', async () => {
       testState.latestSettingsInitialCategory = props.initialCategory;
       testState.latestSettingsInitialScope = props.initialScope;
       testState.latestSettingsOnNavigationChange = props.onNavigationChange;
+      testState.latestSettingsOnSettingReset = props.onSettingReset
+        ? (key, scope, effective, userEffective, resetOwner) =>
+            props.onSettingReset?.(
+              key,
+              scope,
+              effective,
+              Boolean(props.isSecondaryWorkspace),
+              userEffective,
+              resetOwner,
+            )
+        : undefined;
       testState.latestSettingsOnOpenDaemonStatus = props.onOpenDaemonStatus;
       testState.latestSettingsPresentation = props.presentation;
       testState.latestSettingsWorkspaceControl = props.workspaceControl ?? null;
@@ -2112,6 +2403,7 @@ vi.mock('../components/messages/SettingsMessage', async () => {
           'fast model (user)',
         ),
         ...[
+          'compactionModel',
           'visionModel',
           'modelFallbacks',
           'advisorModel',
@@ -2203,39 +2495,112 @@ vi.mock('../components/dialogs/ModelDialog', async () => {
   return {
     ModelDialog: (props: {
       mode?: string;
-      models?: Array<{ id: string; disabled?: boolean }>;
+      models?: Array<{ id: string; label?: string; disabled?: boolean }>;
       onSelect?: (id: string) => void;
       currentModelId?: string;
-    }) =>
-      React.createElement(
-        'button',
-        {
-          'data-testid': 'model-select',
-          'data-models': JSON.stringify(props.models ?? []),
-          type: 'button',
-          ...(props.currentModelId !== undefined
-            ? { 'data-current-model-id': props.currentModelId }
-            : {}),
-          onClick: () => {
-            const id =
-              props.mode === 'voice' ? props.models?.[0]?.id : 'fast-model-x';
-            if (id !== undefined) props.onSelect?.(id);
+      loading?: boolean;
+      error?: Error;
+      defaultOptionLabel?: string;
+    }) => {
+      type Row = { id: string; label?: string; disabled?: boolean };
+      const base: Row[] = props.models ?? mockConnection.models ?? [];
+      const currentModel =
+        props.currentModelId ??
+        ((props.mode ?? 'main') === 'main'
+          ? mockConnection.currentModel
+          : '') ??
+        '';
+      // Same prepend and same guards as the real dialog: no default row while
+      // the catalogue is unresolved, and never a duplicate '' row.
+      const offered: Row[] =
+        testState.modelDialogDefaultRow &&
+        props.defaultOptionLabel &&
+        !props.loading &&
+        !props.error &&
+        (base.length > 0 || Boolean(currentModel)) &&
+        !base.some((m) => m.id === '')
+          ? [{ id: '', label: props.defaultOptionLabel }, ...base]
+          : base;
+      return React.createElement(
+        React.Fragment,
+        null,
+        React.createElement(
+          'button',
+          {
+            'data-testid': 'model-select',
+            'data-mode': props.mode ?? 'main',
+            // Mirror the real dialog: without an explicit list it offers the
+            // session's ACP models, so a scope-gating assertion sees what the
+            // user would actually get.
+            'data-models': JSON.stringify(offered),
+            'data-default-option-label': props.defaultOptionLabel ?? '',
+            type: 'button',
+            ...(props.currentModelId !== undefined
+              ? { 'data-current-model-id': props.currentModelId }
+              : {}),
+            'data-loading': props.loading ? 'true' : 'false',
+            'data-error': props.error?.message ?? '',
+            onClick: () => {
+              // Mirror the real confirm(): it refuses while the catalogue is
+              // unresolved and never selects a disabled row, so the click must not
+              // fall back to a pinned disabled entry.
+              if (props.loading || props.error) return;
+              // Same effective list the data-models attribute exposes: an
+              // undefined models prop means the dialog offers the session's ACP
+              // models, so the selection must come from that list too.
+              const enabled = offered.find(
+                (m) => m.id !== '' && !m.disabled,
+              )?.id;
+              const id =
+                props.mode === 'image' ||
+                props.mode === 'advisor' ||
+                props.mode === 'compaction' ||
+                props.mode === 'vision' ||
+                props.mode === 'voice'
+                  ? enabled
+                  : 'fast-model-x';
+              if (id !== undefined) props.onSelect?.(id);
+            },
           },
-        },
-        'select model',
-      ),
+          'select model',
+        ),
+        React.createElement(
+          'button',
+          {
+            'data-testid': 'model-select-force',
+            type: 'button',
+            onClick: () => {
+              const id = offered[0]?.id;
+              if (id !== undefined) props.onSelect?.(id);
+            },
+          },
+          'force select first offered model',
+        ),
+      );
+    },
   };
 });
 
 vi.mock('../components/dialogs/ModelFallbacksDialog', async () => {
   const React = await import('react');
   return {
-    ModelFallbacksDialog: (props: { onConfirm: (ids: string[]) => void }) =>
+    ModelFallbacksDialog: (props: {
+      models?: Array<{ baseId: string; label: string }>;
+      current?: string[];
+      loading?: boolean;
+      error?: Error;
+      onConfirm: (ids: string[]) => void;
+    }) =>
       React.createElement(
         'button',
         {
           'data-testid': 'fallbacks-confirm',
+          'data-current-fallbacks': JSON.stringify(props.current ?? []),
+          'data-models': JSON.stringify(props.models ?? []),
+          'data-loading': props.loading ? 'true' : 'false',
+          'data-error': props.error?.message ?? '',
           type: 'button',
+          disabled: props.loading || Boolean(props.error),
           onClick: () => props.onConfirm(['fast-model-x']),
         },
         'save fallbacks',
@@ -2252,7 +2617,16 @@ vi.mock('../components/dialogs/GitDiffDialog', async () => {
   return {
     GitDiffDialog: () =>
       React.createElement(DialogShell, null, 'changes dialog'),
-    GitDiffContent: () => React.createElement('div', null, 'changes dialog'),
+    GitDiffContent: (props: { gitCwd?: string; gitSessionId?: string }) =>
+      React.createElement(
+        'div',
+        {
+          'data-testid': 'git-diff-content',
+          'data-git-cwd': props.gitCwd ?? '',
+          'data-git-session-id': props.gitSessionId ?? '',
+        },
+        'changes dialog',
+      ),
   };
 });
 
@@ -2289,6 +2663,7 @@ vi.mock('../components/sidebar/WebShellSidebar', async (importOriginal) => {
   const autofixContext = await import(
     '../components/autofixPr/AutofixPrContext'
   );
+  const prConsoleContext = await import('../components/SessionPrBadge');
   const actual =
     await importOriginal<
       typeof import('../components/sidebar/WebShellSidebar')
@@ -2307,10 +2682,14 @@ vi.mock('../components/sidebar/WebShellSidebar', async (importOriginal) => {
       onOpenLive?: () => void;
       onOpenDaemonStatus?: () => void;
       onInspectOverload?: () => void;
+      loadAdmission?: import('../components/sidebar/daemon-resource-headroom').DaemonLoadAdmissionSnapshot;
+      hostMemory?: import('../daemon/index.js').DaemonHostMemorySnapshot;
       diskSpace?: import('../daemon/index.js').DaemonDiskSpaceSnapshot;
+      showResourceStrip?: boolean;
       onInspectDiskSpace?: () => void;
       daemonHealthStatus?: 'ok' | 'warning' | 'error';
       daemonIssueCount?: number;
+      daemonIssues?: readonly import('@qwen-code/sdk/daemon').DaemonStatusReportIssue[];
       onOpenScheduledTasks?: () => void;
       onOpenPrWatches?: () => void;
       onOpenArtifacts?: () => void;
@@ -2353,6 +2732,7 @@ vi.mock('../components/sidebar/WebShellSidebar', async (importOriginal) => {
       onOpenAddWorkspace?: () => void;
       onOpenGitDiff?: (workspaceCwd: string) => void;
       onOpenCommit?: (workspaceCwd: string) => void;
+      onOpenGitPrs?: (workspaceCwd: string) => void;
       onThemeChange?: (theme: 'light' | 'dark') => void;
       showSessionSourceSwitch?: boolean;
       showLive?: boolean;
@@ -2368,9 +2748,11 @@ vi.mock('../components/sidebar/WebShellSidebar', async (importOriginal) => {
       currentSessionActive?: boolean;
     }) => {
       testState.onOpenWorkspaceManagement = props.onOpenWorkspaceManagement;
+      testState.onOpenGitPrs = props.onOpenGitPrs;
       // The real menu is not rendered here, so capture the context App provides
       // to let tests drive the production in-session dispatch and its catch.
       testState.autofixCtx = autofixContext.useAutofixPrOptional();
+      testState.openPrConsole = prConsoleContext.usePrConsoleOpener();
       // Expose the Daemon Status / Session Overview openers so tests can
       // exercise those activePanel branches (neither has a slash command).
       return React.createElement(
@@ -2392,11 +2774,18 @@ vi.mock('../components/sidebar/WebShellSidebar', async (importOriginal) => {
           'data-has-git-diff': String(Boolean(props.onOpenGitDiff)),
           'data-has-commit': String(Boolean(props.onOpenCommit)),
           'data-current-session-active': String(props.currentSessionActive),
+          'data-has-live-monitor-handler': String(
+            Object.prototype.hasOwnProperty.call(props, 'onOpenLiveMonitor'),
+          ),
           'data-can-open-sessions-overview': String(
             Boolean(props.canOpenSessionsOverview),
           ),
           'data-can-open-split-view': String(Boolean(props.canOpenSplitView)),
           'data-split-session-ids': JSON.stringify(props.splitSessionIds ?? []),
+          'data-show-resource-strip': String(Boolean(props.showResourceStrip)),
+          'data-has-load-admission': String(Boolean(props.loadAdmission)),
+          'data-host-memory-level': props.hostMemory?.level ?? '',
+          'data-disk-space-level': props.diskSpace?.level ?? '',
         },
         props.sessionHeader,
         props.sessionContent,
@@ -2636,6 +3025,7 @@ vi.mock('../components/sidebar/WebShellSidebar', async (importOriginal) => {
             'data-testid': 'open-daemon-status',
             'data-daemon-health': props.daemonHealthStatus ?? '',
             'data-daemon-issue-count': String(props.daemonIssueCount ?? 0),
+            'data-daemon-issues': JSON.stringify(props.daemonIssues ?? []),
             type: 'button',
             onClick: props.onOpenDaemonStatus,
           },
@@ -2772,6 +3162,10 @@ vi.mock('../session-catalog/session-catalog-hooks', async (importOriginal) => {
     await importOriginal<
       typeof import('../session-catalog/session-catalog-hooks')
     >();
+  const React = await import('react');
+  const { getSessionCatalogStore } = await import(
+    '../session-catalog/session-catalog-store'
+  );
   return {
     useWorkspaceLiveStateCoverage: actual.useWorkspaceLiveStateCoverage,
     useSessionCatalogController: () => sessionCatalogController,
@@ -2779,8 +3173,51 @@ vi.mock('../session-catalog/session-catalog-hooks', async (importOriginal) => {
       hasActivePrompt: testState.sessionHasActivePrompt,
       authoritative: true,
     }),
-    useDaemonSessionActivityBridge: mockUseDaemonSessionActivityBridge,
+    useDaemonSessionActivityBridge: (
+      client: Parameters<typeof actual.useDaemonSessionActivityBridge>[0],
+      workspaceCwd: Parameters<typeof actual.useDaemonSessionActivityBridge>[1],
+      sessionId: Parameters<typeof actual.useDaemonSessionActivityBridge>[2],
+    ) => {
+      const store = getSessionCatalogStore(client);
+      const subscribe = React.useCallback(
+        (listener: () => void) =>
+          workspaceCwd
+            ? store.subscribeLiveSessionObservations(workspaceCwd, listener)
+            : () => undefined,
+        [store, workspaceCwd],
+      );
+      const getSnapshot = React.useCallback(
+        () =>
+          workspaceCwd ? store.getLiveSessionRevision(workspaceCwd) : undefined,
+        [store, workspaceCwd],
+      );
+      React.useSyncExternalStore(subscribe, getSnapshot, () => undefined);
+      return mockUseDaemonSessionActivityBridge(
+        client,
+        workspaceCwd,
+        sessionId,
+      );
+    },
     useDaemonActivePromptBridge: mockUseDaemonActivePromptBridge,
+    useWebShellSessions: () => ({
+      data: [],
+      sessions: [],
+      loading: false,
+      error: undefined,
+      reload: vi.fn(async () => []),
+      deleteSession: vi.fn(async () => false),
+      deleteSessions: vi.fn(async () => ({
+        removed: [],
+        notFound: [],
+        errors: [],
+      })),
+      releaseSessionAction: undefined,
+      nextCursor: undefined,
+      liveMergeFailed: false,
+      truncated: false,
+      stale: false,
+    }),
+    useSessionCatalogQueries: () => [],
     // The Workspaces overview panel's per-row session counts; inert here.
     useSessionCatalogQuery: () => ({
       page: undefined,
@@ -2788,6 +3225,9 @@ vi.mock('../session-catalog/session-catalog-hooks', async (importOriginal) => {
       truncated: false,
       loading: false,
       stale: false,
+      error: undefined,
+      nextCursor: undefined,
+      liveMergeFailed: false,
       reload: vi.fn(),
     }),
   };
@@ -2816,7 +3256,11 @@ function mockComponent(path: string, exportName: string): void {
 
 vi.doMock('../components/ComposerTaskChips', async () => {
   const React = await import('react');
+  const actual = await vi.importActual<
+    typeof import('../components/ComposerTaskChips')
+  >('../components/ComposerTaskChips');
   return {
+    ...actual,
     ComposerTaskChips: React.forwardRef(function ComposerTaskChips(props: {
       tasks: readonly DaemonSessionTaskWithWorkflowStatus[];
       includeAgents: boolean;
@@ -2826,15 +3270,27 @@ vi.doMock('../components/ComposerTaskChips', async () => {
       ) => void;
       isTaskOpen?: (task: DaemonSessionTaskWithWorkflowStatus) => boolean;
       onExplainTask?: (task: DaemonSessionTaskWithWorkflowStatus) => void;
+      onCancelTask?: (
+        task: DaemonSessionTaskWithWorkflowStatus,
+      ) => Promise<void> | void;
+      mainPromptIdle?: boolean;
       onReturnToInput?: (text?: string) => void;
+      sessionKey?: string;
+      subSessionFleet?: Record<string, unknown>;
       listContainerRef?: { current: HTMLElement | null };
+      taskSnapshotAt?: number;
     }) {
       testState.latestTaskChipsTasks = props.tasks;
+      testState.latestTaskChipsTaskSnapshotAt = props.taskSnapshotAt;
       testState.latestTaskChipsIncludeAgents = props.includeAgents;
       testState.latestTaskChipsOnSelectTask = props.onSelectTask;
       testState.latestTaskChipsIsTaskOpen = props.isTaskOpen ?? null;
       testState.latestTaskChipsOnExplainTask = props.onExplainTask ?? null;
+      testState.latestTaskChipsOnCancelTask = props.onCancelTask ?? null;
+      testState.latestTaskChipsMainPromptIdle = props.mainPromptIdle ?? null;
       testState.latestTaskChipsOnReturnToInput = props.onReturnToInput ?? null;
+      testState.latestTaskChipsSessionKey = props.sessionKey ?? null;
+      testState.latestTaskChipsSubSessionFleet = props.subSessionFleet ?? null;
       testState.latestTaskChipsListContainerRef =
         props.listContainerRef ?? null;
       return React.createElement('div', {
@@ -2849,12 +3305,16 @@ vi.doMock('../components/StreamingStatus', async () => {
     StreamingStatus: ({
       startedAt,
       hasActivePrompt,
+      backgroundLabel,
+      backgroundKind,
       trailing,
       onCancel,
       cancelArmed,
     }: {
       startedAt?: number;
       hasActivePrompt?: boolean;
+      backgroundLabel?: string;
+      backgroundKind?: string;
       trailing?: import('react').ReactNode;
       onCancel?: () => void;
       cancelArmed?: boolean;
@@ -2865,6 +3325,8 @@ vi.doMock('../components/StreamingStatus', async () => {
           'data-testid': 'streaming-status',
           'data-started-at': startedAt,
           'data-has-active-prompt': String(hasActivePrompt === true),
+          'data-background-label': backgroundLabel,
+          'data-background-kind': backgroundKind,
           'data-has-cancel': String(typeof onCancel === 'function'),
           'data-cancel-armed': String(cancelArmed === true),
         },
@@ -3590,13 +4052,21 @@ vi.doMock('../components/messages/AuthMessage', async () => {
   const { DialogShell } = await import('../components/dialogs/DialogShell');
   const { useI18n } = await import('../i18n');
   return {
-    AuthMessage: (props: { dialog?: boolean }) => {
+    AuthMessage: (props: { dialog?: boolean; onClose?: () => void }) => {
       const { t } = useI18n();
       return props.dialog
         ? React.createElement(
             DialogShell,
-            { title: t('auth.title'), onClose: vi.fn() },
-            React.createElement('div'),
+            { title: t('auth.title'), onClose: props.onClose ?? vi.fn() },
+            React.createElement(
+              'button',
+              {
+                type: 'button',
+                'data-testid': 'auth-dialog-close',
+                onClick: props.onClose,
+              },
+              'Close',
+            ),
           )
         : React.createElement('div');
     },
@@ -3723,12 +4193,16 @@ vi.doMock('../components/terminal/TerminalPanel', async () => {
       }),
   };
 });
-vi.doMock('../components/QueuedPromptDisplay', async () => {
+vi.doMock('../components/QueuedPromptDisplay', async (importOriginal) => {
   const React = await import('react');
+  const actual =
+    await importOriginal<typeof import('../components/QueuedPromptDisplay')>();
   return {
     QueuedPromptDisplay: (props: Record<string, unknown>) => {
       testState.latestQueuedPromptDisplayProps = props;
-      return React.createElement('div');
+      return testState.renderRealQueuedPromptDisplay
+        ? React.createElement(actual.QueuedPromptDisplay, props as never)
+        : React.createElement('div');
     },
   };
 });
@@ -3899,7 +4373,7 @@ function renderApp(
 
 async function flush(): Promise<void> {
   await act(async () => {
-    await Promise.resolve();
+    await vi.dynamicImportSettled();
   });
 }
 
@@ -3977,9 +4451,6 @@ function emitPartialSkillMutation(
   emitSkillMutation(id, skills, 'partial');
 }
 
-// The recap is a single local annotation: the automatic trigger writes the same
-// message the manual one does, so it renders in the messages list rather than as
-// a store status block.
 function visibleRecapTexts(): string[] {
   return (testState.latestMessageListProps?.messages ?? []).flatMap(
     (message) =>
@@ -3989,35 +4460,72 @@ function visibleRecapTexts(): string[] {
   );
 }
 
-async function triggerAutoRecap(supported = true): Promise<{
+function recapSetting(effective: boolean): DaemonSettingDescriptor {
+  return {
+    key: 'general.showSessionRecap',
+    type: 'boolean',
+    label: 'Show Session Recap',
+    category: 'General',
+    requiresRestart: false,
+    default: false,
+    values: { effective },
+  };
+}
+
+function mockRecapAwayCycle() {
+  let hidden = false;
+  let now = 1;
+  vi.spyOn(document, 'hidden', 'get').mockImplementation(() => hidden);
+  vi.spyOn(Date, 'now').mockImplementation(() => now);
+  return () => {
+    hidden = true;
+    act(() => document.dispatchEvent(new Event('visibilitychange')));
+    now += 3 * 60 * 1000;
+    testState.blocks.push({
+      kind: 'assistant',
+      id: `reply-${now}`,
+      text: `Progress ${now}`,
+    });
+    hidden = false;
+    act(() => document.dispatchEvent(new Event('visibilitychange')));
+  };
+}
+
+async function triggerAutoRecap({
+  supported = true,
+  enabled = true,
+  draft,
+}: {
+  draft?: string;
+  supported?: boolean;
+  enabled?: boolean;
+} = {}): Promise<{
   recap: ReturnType<
     typeof deferred<{ sessionId: string; recap: string | null }>
   >;
   container: HTMLElement;
   rerender: (nextProps?: React.ComponentProps<typeof App>) => void;
+  returnFromAway: () => void;
 }> {
   const recap = deferred<{ sessionId: string; recap: string | null }>();
   mockSessionActions.recapSession.mockReturnValueOnce(recap.promise);
   mockConnection.capabilities.features = supported ? ['session_recap'] : [];
+  mockWorkspace.capabilities = {
+    workspaces: [{ id: 'primary', cwd: '/tmp/project', primary: true }],
+  };
+  testState.settings = [recapSetting(enabled)];
   testState.blocks = [{}, {}, {}, {}];
-  let hidden = true;
-  Object.defineProperty(document, 'hidden', {
-    configurable: true,
-    get: () => hidden,
-  });
-  let now = 1;
-  vi.spyOn(Date, 'now').mockImplementation(() => now);
-
+  const returnFromAway = mockRecapAwayCycle();
   const { container, rerender } = renderApp();
   await flush();
-  act(() => document.dispatchEvent(new Event('visibilitychange')));
-  now += 3 * 60 * 1000;
-  hidden = false;
-  act(() => document.dispatchEvent(new Event('visibilitychange')));
+  if (draft !== undefined) {
+    act(() => testState.latestChatEditorProps?.onInputTextChange?.(draft));
+  }
+  returnFromAway();
   expect(mockSessionActions.recapSession).toHaveBeenCalledTimes(
-    supported ? 1 : 0,
+    supported && enabled ? 1 : 0,
   );
-  return { recap, container, rerender };
+  return { recap, container, rerender, returnFromAway };
 }
 
 // A transcript block shaped like extractPendingPermission() expects. Defaults to
@@ -4154,6 +4662,13 @@ beforeEach(() => {
   };
   mockConnection.gitBranch = undefined;
   mockConnection.gitStatus = undefined;
+  const usageConnection = mockConnection as typeof mockConnection & {
+    tokenCount?: number;
+    contextWindow?: number;
+  };
+  usageConnection.tokenCount = undefined;
+  usageConnection.contextWindow = undefined;
+  mockConnection.backgroundTurn = undefined;
   // A loaded session always carries a Goal snapshot; tests that exercise the
   // hydration window (goalState still unknown) set it back to undefined.
   mockConnection.goalState = { v: 2, activity: 'idle', goal: null };
@@ -4201,8 +4716,10 @@ beforeEach(() => {
     .mockReset()
     .mockResolvedValue({ enabled: false, install: { state: 'missing' } });
   approvalModesProbe.setting = undefined;
+  mockWorkspace.client.workspaceJsonRequest.mockReset();
   mockWorkspace.client.workspaceByCwd.mockReset();
   mockWorkspace.client.workspaceByCwd.mockImplementation(() => ({
+    modelConfigurations: vi.fn().mockResolvedValue({ models: [] }),
     getSessionToolCalls: mockWorkspace.client.getSessionToolCalls,
     getSessionTurnIndexPage: mockWorkspace.client.getSessionTurnIndexPage,
     workspaceGit: vi.fn().mockResolvedValue({ branch: 'main' }),
@@ -4222,6 +4739,22 @@ beforeEach(() => {
     updateSessionMetadata: vi.fn().mockResolvedValue({
       sessionId: 'session-1',
       prs: [],
+    }),
+    setWorkspaceSetting: qualifiedSetWorkspaceSetting,
+    unsetWorkspaceSetting: qualifiedUnsetWorkspaceSetting,
+    updateModelConfiguration: vi
+      .fn()
+      .mockResolvedValue({ updated: true, requiresRestart: true }),
+    updateModelContextWindow: vi
+      .fn()
+      .mockResolvedValue({ updated: true, requiresRestart: true }),
+    testModelConnection: vi
+      .fn()
+      .mockResolvedValue({ ok: true, code: 'ok', message: 'Connected' }),
+    deleteModel: vi.fn().mockResolvedValue({
+      removed: true,
+      clearedActiveModel: false,
+      requiresRestart: false,
     }),
   }));
   mockWorkspace.client.workspaceById.mockClear();
@@ -4363,6 +4896,10 @@ beforeEach(() => {
     new Error('Subagent details unavailable'),
   );
   testState.prompt = 'hello';
+  testState.chatEditorShellMode = false;
+  testState.chatEditorTags = [];
+  testState.promptDraftHistory = [];
+  testState.shellDraftHistory = [];
   testState.inputAnnotations = undefined;
   testState.promptImages = undefined;
   testState.streamingState = 'idle';
@@ -4376,8 +4913,10 @@ beforeEach(() => {
   testState.queuedPromptHoldHistory = [];
   testState.queuedPrompts = [];
   testState.latestQueuedPromptDisplayProps = null;
+  testState.renderRealQueuedPromptDisplay = false;
   testState.transcriptHasMore = false;
   testState.promptSettledListeners.clear();
+  testState.transcriptListeners.clear();
   testState.queuedPromptStreamingState = 'idle';
   testState.queuedPromptSessionHasActivePrompt = false;
   testState.chatEditorRenderCount = 0;
@@ -4393,9 +4932,15 @@ beforeEach(() => {
   testState.latestTaskChipsIsTaskOpen = null;
   testState.latestTaskChipsOnExplainTask = null;
   testState.latestTaskChipsOnReturnToInput = null;
+  testState.latestTaskChipsMainPromptIdle = null;
+  testState.latestTaskChipsOnCancelTask = null;
   testState.latestTaskChipsListContainerRef = null;
+  testState.latestTaskChipsSessionKey = null;
+  testState.latestTaskChipsSubSessionFleet = null;
+  testState.latestTaskChipsTaskSnapshotAt = undefined;
   testState.latestMessageListProps = null;
   testState.backgroundDetails = undefined;
+  testState.openSessionFromReply = undefined;
   testState.openTurnCalls = undefined;
   testState.daemonStatusCards = undefined;
   testState.capturedHostOwnsArtifactPreview = undefined;
@@ -4405,6 +4950,8 @@ beforeEach(() => {
   testState.latestSessionOverviewProps = null;
   testState.latestPluginManagerProps = null;
   testState.latestChannelsManagerProps = null;
+  testState.onOpenGitPrs = undefined;
+  testState.openPrConsole = undefined;
   testState.onOpenWorkspaceManagement = undefined;
   testState.latestToolApprovalKeyboardActive = null;
   testState.toolApprovalKeyboardActiveHistory = [];
@@ -4419,16 +4966,26 @@ beforeEach(() => {
   testState.latestAskUserQuestionOnConfirm = null;
   testState.latestAskUserQuestionOnAskDetails = null;
   testState.latestBackgroundTasksRefreshTrigger = null;
+  testState.latestHasRunningBackgroundTasks = false;
+  testState.latestBackgroundTasksOnSnapshotReceived = null;
   testState.backgroundTasks = [];
   testState.sessionScheduledTasks = undefined;
   testState.latestMonitorDetailsOnOpen = null;
   testState.settings = [];
+  testState.settingsByWorkspace = {};
   testState.settingsLoading = false;
   testState.settingsReloading = false;
   testState.providers = [];
   testState.settingsError = undefined;
   testState.latestSettingsHookOptions = undefined;
   testState.latestProvidersHookOptions = undefined;
+  testState.latestScopedProvidersHookOptions = undefined;
+  testState.providersByWorkspace = {};
+  testState.providersLoading = false;
+  testState.providersError = undefined;
+  testState.providersLoadingByWorkspace = {};
+  testState.providersErrorByWorkspace = {};
+  testState.modelDialogDefaultRow = false;
   testState.latestSettingsState = null;
   testState.latestSettingsWorkspaceControl = null;
   testState.latestSettingsWorkspaceDirectoriesSection = null;
@@ -4436,6 +4993,7 @@ beforeEach(() => {
   testState.latestSettingsInitialCategory = undefined;
   testState.latestSettingsInitialScope = undefined;
   testState.latestSettingsOnNavigationChange = undefined;
+  testState.latestSettingsOnSettingReset = undefined;
   testState.latestSettingsOnOpenDaemonStatus = undefined;
   testState.latestDaemonStatusOnOpenDaemonSettings = undefined;
   testState.latestDaemonConnectionsOnOpenDaemonSettings = undefined;
@@ -4445,10 +5003,12 @@ beforeEach(() => {
   overloadPauseStub.paused = false;
   overloadPauseStub.pollOverloaded = false;
   overloadPauseStub.loadAdmission = undefined;
+  overloadPauseStub.hostMemory = undefined;
   overloadPauseStub.diskSpace = undefined;
   overloadPauseStub.refusalMessage = undefined;
   overloadPauseStub.healthStatus = undefined;
   overloadPauseStub.issueCount = 0;
+  overloadPauseStub.issues = [];
   overloadPauseStub.lastSuspended = undefined;
   overloadPauseStub.suspendedHistory = [];
   overloadPauseStub.syncSummary.mockReset();
@@ -4464,6 +5024,7 @@ beforeEach(() => {
   editorClear.mockClear();
   editorCommit.mockClear();
   editorFocus.mockClear();
+  editorSaveDraftHistory.mockClear();
   editorRestoreImages.mockClear();
   editorRestoreFiles.mockClear();
   editorRestoreInputAnnotations.mockClear();
@@ -4471,6 +5032,12 @@ beforeEach(() => {
   mockStore.appendLocalUserMessage.mockReset();
   settingsReload.mockClear();
   settingsReload.mockResolvedValue(undefined);
+  secondarySettingsReload.mockClear();
+  secondarySettingsReload.mockResolvedValue(undefined);
+  providersReload.mockClear();
+  providersReload.mockResolvedValue(undefined);
+  secondaryProvidersReload.mockClear();
+  secondaryProvidersReload.mockResolvedValue(undefined);
   settingsSetValue.mockReset();
   settingsSetValue.mockResolvedValue(undefined);
   settingsUnsetValue.mockReset();
@@ -4504,6 +5071,7 @@ beforeEach(() => {
   });
   mockFollowup.clear.mockClear();
   mockFollowup.followupSuggestions = [];
+  mockFollowup.inline = null;
   mockFollowup.latestOnAccept = undefined;
   for (const value of Object.values(mockSessionActions)) {
     if (typeof value === 'function' && 'mockClear' in value) value.mockClear();
@@ -4799,11 +5367,17 @@ function armVoiceWorkspacePicker() {
   qualifiedWorkspaceVoice.mockReturnValue(voiceResult.promise);
   return { voiceStatus, voiceResult };
 }
+export function notifyTranscriptUpdate(blocks: unknown[]): void {
+  testState.blocks = blocks;
+  for (const listener of testState.transcriptListeners) listener();
+}
+
 export {
   notificationScrollToBottom,
   messageListScrollToMessage,
   approvalModesProbe,
   editorAddTags,
+  editorCarryDraft,
   mcpAppMessageHost,
   activeGoalSnapshot,
   voiceSetting,
@@ -4827,11 +5401,15 @@ export {
   editorClear,
   editorCommit,
   editorFocus,
+  editorSaveDraftHistory,
   editorInsertText,
   editorRestoreImages,
   editorRestoreFiles,
   editorRestoreInputAnnotations,
   settingsReload,
+  secondarySettingsReload,
+  providersReload,
+  secondaryProvidersReload,
   settingsSetValue,
   settingsUnsetValue,
   qualifiedWorkspaceSettings,
@@ -4871,6 +5449,8 @@ export {
   emitSkillMutation,
   emitPartialSkillMutation,
   visibleRecapTexts,
+  recapSetting,
+  mockRecapAwayCycle,
   triggerAutoRecap,
   makePendingPermissionBlock,
   makePlanPermissionBlock,

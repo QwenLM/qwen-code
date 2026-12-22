@@ -39,7 +39,10 @@ import {
   stripShellWrapper,
 } from '../utils/shell-utils.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
-import { splitCompoundCommandSegments } from './rule-parser.js';
+import {
+  normalizeDomainHostname,
+  splitCompoundCommandSegments,
+} from './rule-parser.js';
 
 const shellSemanticsDebugLogger = createDebugLogger('SHELL_SEMANTICS');
 
@@ -862,7 +865,7 @@ function listOps(
 function webOp(url: string): ShellOperation | null {
   try {
     const normalized = url.includes('://') ? url : `https://${url}`;
-    const domain = new URL(normalized).hostname;
+    const domain = normalizeDomainHostname(new URL(normalized).hostname);
     return domain ? { virtualTool: 'web_fetch', domain } : null;
   } catch {
     return null;
@@ -2247,6 +2250,7 @@ const PREFIX_COMMAND_FLAGS_WITH_VALUE = new Map<string, ReadonlySet<string>>([
     ]),
   ],
   ['timeout', new Set(['-s', '--signal', '-k', '--kill-after'])],
+  ['exec', new Set(['-a'])],
 ]);
 
 /**
@@ -2269,11 +2273,111 @@ const PREFIX_COMMANDS = new Set([
   'timeout',
   'unbuffer',
   'stdbuf',
+  'command',
+  'exec',
 ]);
+
+/**
+ * Normalize a command executable token to its bare command name so
+ * path-qualified invocations such as `/usr/bin/cat`, `/bin/curl`, or
+ * `C:\Windows\System32\curl.exe` match the command table identically.
+ */
+function normalizeCommandName(rawName: string): string {
+  const slashIdx = Math.max(
+    rawName.lastIndexOf('/'),
+    rawName.lastIndexOf('\\'),
+  );
+  const base = slashIdx >= 0 ? rawName.slice(slashIdx + 1) : rawName;
+  return base.toLowerCase().endsWith('.exe')
+    ? base.slice(0, -4).toLowerCase()
+    : base;
+}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Main entry point
 // ─────────────────────────────────────────────────────────────────────────────
+
+function extractOperationsFromTokens(
+  rawTokens: readonly string[],
+  cwd: string,
+): ShellOperation[] {
+  let idx = 0;
+  while (idx < rawTokens.length && isEnvAssignmentToken(rawTokens[idx]!)) {
+    idx++;
+  }
+
+  const rawCmdName = rawTokens[idx];
+  if (!rawCmdName) return [];
+
+  const cmdName = normalizeCommandName(rawCmdName);
+
+  // ── Transparent prefix commands ───────────────────────────────────────────
+  if (PREFIX_COMMANDS.has(cmdName)) {
+    const flagsWithVal = PREFIX_COMMAND_FLAGS_WITH_VALUE.get(cmdName);
+    // Find where the actual command starts (after flags, flag-values, and env
+    // variable assignments).  For example:
+    //   sudo -u root cat /file  →  startIdx skips '-u' AND 'root'
+    let startIdx = idx + 1;
+    let isLookupOnly = false;
+    while (startIdx < rawTokens.length) {
+      const t = rawTokens[startIdx]!;
+      if (t === '--') {
+        startIdx++;
+        break;
+      }
+      if (t.startsWith('-')) {
+        if (cmdName === 'command' && /[vV]/.test(t.slice(1))) {
+          isLookupOnly = true;
+        }
+        // Skip the flag itself
+        startIdx++;
+        // If this flag takes a separate value argument, skip that too
+        if (
+          flagsWithVal?.has(t) &&
+          startIdx < rawTokens.length &&
+          !rawTokens[startIdx]!.startsWith('-')
+        ) {
+          startIdx++;
+        }
+      } else if (isEnvAssignmentToken(t)) {
+        // Environment variable assignment: skip
+        startIdx++;
+      } else {
+        break;
+      }
+    }
+    // `timeout DURATION command` — the duration is a numeric positional that
+    // precedes the actual command.  Skip it.
+    if (
+      cmdName === 'timeout' &&
+      startIdx < rawTokens.length &&
+      /^\d/.test(rawTokens[startIdx]!)
+    ) {
+      startIdx++;
+    }
+    if (!isLookupOnly && startIdx < rawTokens.length) {
+      // Preserve exact token boundaries when unwrapping prefix commands
+      // (avoid joining with spaces and re-tokenizing stripped quotes).
+      return extractOperationsFromTokens(rawTokens.slice(startIdx), cwd);
+    }
+    return [];
+  }
+
+  return extractShellArgumentOperations(cmdName, rawTokens.slice(idx + 1), cwd);
+}
+
+/**
+ * Preserve backslash separators inside Windows drive-qualified `.exe` paths
+ * (both unquoted and double-quoted, at command start or after wrappers/env
+ * assignments) before POSIX escape decoding strips them during tokenization.
+ */
+function preserveWindowsExecutablePaths(simpleCommand: string): string {
+  return simpleCommand.replace(
+    /(^|\s)("(?:[a-z]:\\[^"<>|&;]+\.exe)"|[a-z]:\\[^\s"'<>|&;]+\.exe)(?=\s|[<>]|$)/gi,
+    (_match, lead: string, token: string) =>
+      `${lead}${token.replaceAll('\\', '/')}`,
+  );
+}
 
 /**
  * Extract virtual file/network operations from a single simple shell command.
@@ -2299,7 +2403,9 @@ export function extractShellOperations(
   const fdRedirects = new Set<number>();
   const fdCloses = new Set<number>();
   const bares: string[] = [];
-  const tokens = tokenize(simpleCommand, fdRedirects, fdCloses, bares);
+  // Preserve drive-path separators before shell escape decoding consumes them.
+  const command = preserveWindowsExecutablePaths(simpleCommand);
+  const tokens = tokenize(command, fdRedirects, fdCloses, bares);
   if (tokens.length === 0) return [];
 
   // Extract I/O redirections before dispatching to the command handler.
@@ -2307,71 +2413,7 @@ export function extractShellOperations(
   const { readFiles: redirectReads, writeFiles: redirectWrites } =
     extractRedirects(tokens, cwd, fdRedirects, fdCloses, bares);
 
-  while (tokens[0] && isEnvAssignmentToken(tokens[0])) {
-    tokens.shift();
-  }
-
-  const cmdName = tokens[0];
-  if (!cmdName) {
-    // Only assignments and/or redirections were present.
-    return toRedirectOperations({
-      readFiles: redirectReads,
-      writeFiles: redirectWrites,
-    });
-  }
-
-  const ops: ShellOperation[] = [];
-
-  // ── Transparent prefix commands ───────────────────────────────────────────
-  if (PREFIX_COMMANDS.has(cmdName)) {
-    const flagsWithVal = PREFIX_COMMAND_FLAGS_WITH_VALUE.get(cmdName);
-    // Find where the actual command starts (after flags, flag-values, and env
-    // variable assignments).  For example:
-    //   sudo -u root cat /file  →  startIdx skips '-u' AND 'root'
-    let startIdx = 1;
-    while (startIdx < tokens.length) {
-      const t = tokens[startIdx]!;
-      if (t.startsWith('-')) {
-        // Skip the flag itself
-        startIdx++;
-        // If this flag takes a separate value argument, skip that too
-        if (
-          flagsWithVal?.has(t) &&
-          startIdx < tokens.length &&
-          !tokens[startIdx]!.startsWith('-')
-        ) {
-          startIdx++;
-        }
-      } else if (isEnvAssignmentToken(t)) {
-        // Environment variable assignment: skip
-        startIdx++;
-      } else {
-        break;
-      }
-    }
-    // `timeout DURATION command` — the duration is a numeric positional that
-    // precedes the actual command.  Skip it.
-    if (
-      cmdName === 'timeout' &&
-      startIdx < tokens.length &&
-      /^\d/.test(tokens[startIdx]!)
-    ) {
-      startIdx++;
-    }
-    if (startIdx < tokens.length) {
-      // Reconstruct the inner command and recurse
-      const innerCommand = tokens.slice(startIdx).join(' ');
-      ops.push(...extractShellOperations(innerCommand, cwd));
-    }
-  } else {
-    // ── Dispatch to the known-command handler ─────────────────────────────
-    const handler = COMMANDS[cmdName];
-    if (handler) {
-      const args = tokens.slice(1);
-      ops.push(...handler(args, cwd));
-    }
-    // Unknown commands: return no ops (safe — we don't guess what we don't know)
-  }
+  const ops = extractOperationsFromTokens(tokens, cwd);
 
   // Append redirect-derived operations
   ops.push(
@@ -2382,6 +2424,17 @@ export function extractShellOperations(
   );
 
   return ops;
+}
+
+export function extractShellArgumentOperations(
+  name: string,
+  args: string[],
+  cwd: string,
+): ShellOperation[] {
+  const normalizedName = normalizeCommandName(name);
+  return Object.hasOwn(COMMANDS, normalizedName)
+    ? COMMANDS[normalizedName]!(args, cwd)
+    : [];
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

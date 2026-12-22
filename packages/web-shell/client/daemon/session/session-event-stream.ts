@@ -4,8 +4,19 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useRef, type Dispatch, type SetStateAction } from 'react';
-import type { DaemonSessionClient } from '@qwen-code/sdk/daemon';
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useRef,
+  type Dispatch,
+  type SetStateAction,
+} from 'react';
+import type {
+  DaemonSessionClient,
+  DaemonSseConnectReason,
+} from '@qwen-code/sdk/daemon';
 import { findDaemonAvailability } from '../availability.js';
 import { delay, getReconnectDelayMs } from '../timing.js';
 import { detachDaemonClient } from './clientLifecycle.js';
@@ -15,10 +26,26 @@ import {
 } from './session-config-sync.js';
 import type { DaemonConnectionState } from './types.js';
 
+/**
+ * Maximum silent age on an open SSE stream when returning to the foreground
+ * before smoothly rebuilding the stream with `Last-Event-ID`. Exceeds the
+ * daemon's 15s `: heartbeat` cadence with margin for jitter so healthy streams
+ * stay untouched while mobile-suspended half-open sockets recover immediately.
+ */
+export const DEFAULT_FOREGROUND_SSE_STALE_THRESHOLD_MS = 20_000;
+
 export interface SessionEventStreamHandle {
   sessionId: string;
   controller: AbortController;
   restartRequested: boolean;
+  restartConnectReason?: DaemonSseConnectReason;
+  restartMinStreamActivityAt?: number;
+  suspended?: boolean;
+  /**
+   * Epoch ms of the most recent stream open/ready or wire activity (including
+   * `: heartbeat` comments).
+   */
+  lastActivityAt?: number;
 }
 
 export function isSessionEventStreamLive(
@@ -67,12 +94,51 @@ export async function waitForSessionEventStreamReconnect(
   reconnectAbortRef.current?.abort();
   const reconnectAbort = new AbortController();
   reconnectAbortRef.current = reconnectAbort;
-  const onEffectAbort = () => reconnectAbort.abort();
-  effectSignal.addEventListener('abort', onEffectAbort, { once: true });
+  const wake = () => reconnectAbort.abort();
+  const onVisibilityChange = () => {
+    if (
+      typeof document !== 'undefined' &&
+      document.visibilityState === 'visible'
+    ) {
+      wake();
+    }
+  };
+  const onPageShow = () => {
+    if (
+      typeof document === 'undefined' ||
+      document.visibilityState !== 'hidden'
+    ) {
+      wake();
+    }
+  };
+  effectSignal.addEventListener('abort', wake, { once: true });
+  const hasWindow =
+    typeof window !== 'undefined' &&
+    typeof window.addEventListener === 'function';
+  const hasDocument =
+    typeof document !== 'undefined' &&
+    typeof document.addEventListener === 'function';
+  if (hasWindow) {
+    window.addEventListener('online', wake);
+    window.addEventListener('pageshow', onPageShow);
+  }
+  if (hasDocument) {
+    document.addEventListener('visibilitychange', onVisibilityChange);
+  }
   try {
     await delay(delayMs, reconnectAbort.signal);
   } finally {
-    effectSignal.removeEventListener('abort', onEffectAbort);
+    effectSignal.removeEventListener('abort', wake);
+    if (hasWindow) {
+      window.removeEventListener('online', wake);
+      window.removeEventListener('pageshow', onPageShow);
+    }
+    if (hasDocument) {
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    }
+    if (reconnectAbortRef.current === reconnectAbort) {
+      reconnectAbortRef.current = undefined;
+    }
   }
 }
 
@@ -134,6 +200,7 @@ export function abortSessionEventStream(opts: {
 export interface SessionEndpoint {
   baseUrl: string | undefined;
   token: string | undefined;
+  fetch?: typeof globalThis.fetch;
 }
 
 export interface SessionPageHideState {
@@ -146,11 +213,13 @@ export interface SessionPageHideState {
   pageHidden: boolean;
   baseUrl: string | undefined;
   token: string | undefined;
+  fetch: typeof globalThis.fetch | undefined;
 }
 
 export function createSessionPageHideState(
   baseUrl: string | undefined,
   token: string | undefined,
+  fetch?: typeof globalThis.fetch,
 ): SessionPageHideState {
   return {
     effectAbort: undefined,
@@ -159,6 +228,7 @@ export function createSessionPageHideState(
     pageHidden: false,
     baseUrl,
     token,
+    fetch,
   };
 }
 
@@ -181,6 +251,7 @@ function resolveSessionEndpoint(
     state.sessionEndpoints.get(session) ?? {
       baseUrl: state.baseUrl,
       token: state.token,
+      fetch: state.fetch,
     }
   );
 }
@@ -240,7 +311,11 @@ export function createSessionEventStreamControls(opts: {
     // by that POST belongs to the endpoint that issued it.
     beginSessionCreate: () => {
       const state = opts.teardownRef.current;
-      const endpoint = { baseUrl: state.baseUrl, token: state.token };
+      const endpoint = {
+        baseUrl: state.baseUrl,
+        token: state.token,
+        fetch: state.fetch,
+      };
       return (session: DetachableDaemonSession) => {
         rememberSessionEndpoint(state, session, endpoint);
       };
@@ -265,6 +340,7 @@ export function detachDaemonSessionBestEffort(opts: {
   adapterOwnedSessions: WeakSet<DaemonSessionClient>;
   baseUrl: string | undefined;
   token: string | undefined;
+  fetch?: typeof globalThis.fetch;
   warnOnFailure?: boolean;
   keepalive?: boolean;
 }): void {
@@ -273,6 +349,7 @@ export function detachDaemonSessionBestEffort(opts: {
     adapterOwnedSessions,
     baseUrl,
     token,
+    fetch,
     warnOnFailure,
     keepalive,
   } = opts;
@@ -298,6 +375,7 @@ export function detachDaemonSessionBestEffort(opts: {
     sessionId: session.sessionId,
     clientId: session.clientId,
     keepalive,
+    fetch,
   }).catch((err) => {
     if (!warnOnFailure) return;
     const state = findDaemonAvailability(baseUrl, token)?.getSnapshot();
@@ -333,6 +411,7 @@ export function createInFlightSessionGuard(
   endpoint: SessionEndpoint = {
     baseUrl: teardown.baseUrl,
     token: teardown.token,
+    fetch: teardown.fetch,
   },
 ) {
   let owned: DaemonSessionClient | undefined;
@@ -357,6 +436,7 @@ export function createInFlightSessionGuard(
         adapterOwnedSessions,
         baseUrl: (recordedEndpoint ?? endpoint).baseUrl,
         token: (recordedEndpoint ?? endpoint).token,
+        fetch: (recordedEndpoint ?? endpoint).fetch,
         warnOnFailure: true,
         keepalive: teardown.pageHidden,
       });
@@ -429,6 +509,7 @@ export function registerSessionPageHideRelease(opts: {
         adapterOwnedSessions: opts.adapterOwnedSessions,
         baseUrl: endpoint.baseUrl,
         token: endpoint.token,
+        fetch: endpoint.fetch,
         keepalive: true,
       });
     }
@@ -461,7 +542,13 @@ export function useSessionPageHideRelease(opts: {
   useEffect(() => {
     opts.teardownRef.current.baseUrl = opts.endpoint.baseUrl;
     opts.teardownRef.current.token = opts.endpoint.token;
-  }, [opts.teardownRef, opts.endpoint.baseUrl, opts.endpoint.token]);
+    opts.teardownRef.current.fetch = opts.endpoint.fetch;
+  }, [
+    opts.teardownRef,
+    opts.endpoint.baseUrl,
+    opts.endpoint.token,
+    opts.endpoint.fetch,
+  ]);
   useEffect(() => registerSessionPageHideRelease(optsRef.current), []);
 }
 
@@ -529,6 +616,109 @@ export function isReconnectSuperseded(
   return runnerSession !== undefined && currentSession !== runnerSession;
 }
 
+export interface SessionForegroundRecoveryOptions {
+  eventStreamRef: { current: SessionEventStreamHandle | undefined };
+  reconnectAbortRef: { current: AbortController | undefined };
+  teardownRef?: { current: SessionPageHideState };
+  staleThresholdMs?: number;
+  now?: () => number;
+}
+
+/**
+ * Fast recovery on foreground return (`visibilitychange` -> `visible`,
+ * `pageshow`) and network regain (`online`):
+ * - Immediately cancels any in-progress reconnect backoff sleep.
+ * - Smoothly rebuilds a live SSE stream via `Last-Event-ID` when no bytes
+ *   (including `: heartbeat`) arrived within `staleThresholdMs` (default 20s)
+ *   or when the browser transitioned through `offline` -> `online`.
+ */
+export function registerSessionForegroundRecovery(
+  opts: SessionForegroundRecoveryOptions,
+): () => void {
+  const hasWindow =
+    typeof window !== 'undefined' &&
+    typeof window.addEventListener === 'function';
+  const hasDocument =
+    typeof document !== 'undefined' &&
+    typeof document.addEventListener === 'function';
+  if (!hasWindow && !hasDocument) return () => undefined;
+
+  const staleThresholdMs =
+    opts.staleThresholdMs ?? DEFAULT_FOREGROUND_SSE_STALE_THRESHOLD_MS;
+  const now = opts.now ?? Date.now;
+  // Driven solely by real browser `offline` events so loopback-only netns
+  // (where `navigator.onLine === false`) does not falsely mark healthy streams
+  // as having gone offline.
+  let sawOffline = false;
+
+  const handleResume = (source: 'foreground' | 'online') => {
+    if (opts.teardownRef?.current.pageHidden) return;
+    if (
+      source === 'foreground' &&
+      typeof document !== 'undefined' &&
+      document.visibilityState === 'hidden'
+    ) {
+      return;
+    }
+    const reconnectAbort = opts.reconnectAbortRef.current;
+    if (reconnectAbort && !reconnectAbort.signal.aborted) {
+      reconnectAbort.abort();
+    }
+    const stream = opts.eventStreamRef.current;
+    const recoveredFromOffline = source === 'online' && sawOffline;
+    if (source === 'online') {
+      sawOffline = false;
+    }
+    if (!stream || stream.suspended || stream.controller.signal.aborted) {
+      return;
+    }
+    const nowMs = now();
+    const lastActivityAt = stream.lastActivityAt ?? 0;
+    const stale = nowMs - lastActivityAt > staleThresholdMs;
+    if (stale || recoveredFromOffline) {
+      stream.restartRequested = true;
+      stream.restartConnectReason = 'resume';
+      stream.restartMinStreamActivityAt = recoveredFromOffline
+        ? nowMs
+        : Math.min(nowMs, lastActivityAt + 1);
+      stream.controller.abort();
+    }
+  };
+
+  const onOffline = () => {
+    sawOffline = true;
+  };
+  const onOnline = () => handleResume('online');
+  const onVisibilityChange = () => {
+    if (
+      typeof document !== 'undefined' &&
+      document.visibilityState === 'visible'
+    ) {
+      handleResume('foreground');
+    }
+  };
+  const onPageShow = () => handleResume('foreground');
+
+  if (hasWindow) {
+    window.addEventListener('offline', onOffline);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('pageshow', onPageShow);
+  }
+  if (hasDocument) {
+    document.addEventListener('visibilitychange', onVisibilityChange);
+  }
+  return () => {
+    if (hasWindow) {
+      window.removeEventListener('offline', onOffline);
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('pageshow', onPageShow);
+    }
+    if (hasDocument) {
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    }
+  };
+}
+
 /**
  * Owns the whole page-hide teardown wiring for a session provider: the state
  * ref, its commit-phase endpoint publish, and the release listener.
@@ -537,8 +727,135 @@ export function useSessionPageHideTeardown(
   opts: Omit<Parameters<typeof useSessionPageHideRelease>[0], 'teardownRef'>,
 ): { current: SessionPageHideState } {
   const teardownRef = useRef<SessionPageHideState>(
-    createSessionPageHideState(opts.endpoint.baseUrl, opts.endpoint.token),
+    createSessionPageHideState(
+      opts.endpoint.baseUrl,
+      opts.endpoint.token,
+      opts.endpoint.fetch,
+    ),
   );
   useSessionPageHideRelease({ ...opts, teardownRef });
+  useEffect(
+    () =>
+      registerSessionForegroundRecovery({
+        eventStreamRef: opts.eventStreamRef,
+        reconnectAbortRef: opts.reconnectAbortRef,
+        teardownRef,
+      }),
+    [opts.eventStreamRef, opts.reconnectAbortRef],
+  );
   return teardownRef;
+}
+
+export interface SessionEventStreamSuspension {
+  isSuspended(): boolean;
+  setContextSuspended(suspended: boolean): void;
+  waitWhileSuspended(signal: AbortSignal): Promise<void>;
+}
+
+const DaemonSessionEventStreamSuspensionContext = createContext<
+  ((suspended: boolean) => void) | undefined
+>(undefined);
+
+export const DaemonSessionEventStreamSuspensionProvider =
+  DaemonSessionEventStreamSuspensionContext.Provider;
+
+/**
+ * Ask the enclosing `DaemonSessionProvider` to pause its SSE stream while
+ * preserving the attached session handle, transcript store, and `Last-Event-ID`
+ * cursor. Safe no-op when rendered outside a `DaemonSessionProvider`.
+ */
+export function useSuspendDaemonSessionEventStream(suspended: boolean): void {
+  const setSuspended = useContext(DaemonSessionEventStreamSuspensionContext);
+  useEffect(() => {
+    setSuspended?.(suspended);
+  }, [setSuspended, suspended]);
+  useEffect(
+    () => () => {
+      setSuspended?.(false);
+    },
+    [setSuspended],
+  );
+}
+
+export function createSessionEventStreamSuspension(eventStreamRef: {
+  current: SessionEventStreamHandle | undefined;
+}): SessionEventStreamSuspension {
+  let contextSuspended = false;
+  const waiters = new Set<() => void>();
+
+  return {
+    isSuspended() {
+      return contextSuspended;
+    },
+    setContextSuspended(next: boolean) {
+      if (next === contextSuspended) return;
+      contextSuspended = next;
+      if (next) {
+        const active = eventStreamRef.current;
+        if (active) {
+          active.suspended = true;
+          active.controller.abort();
+        }
+        return;
+      }
+      for (const wake of waiters) {
+        wake();
+      }
+      waiters.clear();
+    },
+    waitWhileSuspended(signal: AbortSignal): Promise<void> {
+      if (!contextSuspended || signal.aborted) {
+        return Promise.resolve();
+      }
+      return new Promise<void>((resolve) => {
+        const done = () => {
+          waiters.delete(done);
+          signal.removeEventListener('abort', done);
+          resolve();
+        };
+        waiters.add(done);
+        signal.addEventListener('abort', done, { once: true });
+      });
+    },
+  };
+}
+
+export function useSessionEventStreamSuspension(
+  eventStreamRef: { current: SessionEventStreamHandle | undefined },
+  suspensionRef: { current: SessionEventStreamSuspension | undefined },
+): (suspended: boolean) => void {
+  if (!suspensionRef.current) {
+    suspensionRef.current = createSessionEventStreamSuspension(eventStreamRef);
+  }
+  return useCallback(
+    (next: boolean) => {
+      suspensionRef.current?.setContextSuspended(next);
+    },
+    [suspensionRef],
+  );
+}
+
+export function bindSessionEventStream(
+  sessionId: string,
+  parentSignal: AbortSignal,
+  eventStreamRef: { current: SessionEventStreamHandle | undefined },
+): {
+  eventStream: SessionEventStreamHandle;
+  removeProviderAbortListener: () => void;
+} {
+  const controller = new AbortController();
+  const eventStream: SessionEventStreamHandle = {
+    sessionId,
+    controller,
+    restartRequested: false,
+    lastActivityAt: Date.now(),
+  };
+  eventStreamRef.current = eventStream;
+  const abortEventStream = () => controller.abort(parentSignal.reason);
+  parentSignal.addEventListener('abort', abortEventStream, { once: true });
+  return {
+    eventStream,
+    removeProviderAbortListener: () =>
+      parentSignal.removeEventListener('abort', abortEventStream),
+  };
 }

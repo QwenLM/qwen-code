@@ -1126,7 +1126,13 @@ export const modelCommand: SlashCommand = {
             };
           }
           persistSetting(settings, 'compactionModel', undefined, scopeOverride);
-          config.setCompactionModel(undefined);
+          const nextRawCompactionModel = settings.merged?.compactionModel;
+          config.setCompactionModel(
+            typeof nextRawCompactionModel === 'string' &&
+              nextRawCompactionModel.trim()
+              ? nextRawCompactionModel
+              : undefined,
+          );
           return {
             type: 'message',
             messageType: 'info',
@@ -1166,14 +1172,24 @@ export const modelCommand: SlashCommand = {
         };
       }
 
+      const compactionModelSelector =
+        modelName.startsWith(ACP_ROUTE_ID_PREFIX) ||
+        parseAcpModelOption(modelName).authType
+          ? resolveAcpFastModelSelector(
+              modelName,
+              config.getAllConfiguredModels(),
+            )
+          : modelName;
       const selector = (() => {
         try {
-          return resolveModelId(modelName);
+          return compactionModelSelector
+            ? resolveModelId(compactionModelSelector)
+            : undefined;
         } catch {
           return undefined;
         }
       })();
-      if (!selector) {
+      if (!selector || !compactionModelSelector) {
         return {
           type: 'message',
           messageType: 'error',
@@ -1213,7 +1229,7 @@ export const modelCommand: SlashCommand = {
 
       const compactionModelToPersist = preservedAuxModelSetting(
         settings.merged?.compactionModel,
-        modelName,
+        compactionModelSelector,
         selector,
       );
       const compactionAuthType = config.getContentGeneratorConfig()?.authType;

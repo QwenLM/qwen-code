@@ -50,6 +50,10 @@ function createHarness({
     list: vi.fn(async (_options: ListStandaloneSessionsOptions = {}) => ({
       sessions: [],
     })),
+    listConditional: vi.fn(async () => ({
+      etag: 'W/"standalone-list"',
+      result: { sessions: [] },
+    })),
     get: vi.fn(async () => ({
       sessionId,
       workspaceCwd: '/conversations',
@@ -348,18 +352,19 @@ describe('standalone session routes', () => {
     );
 
     expect(response.status).toBe(200);
-    expect(service.list).toHaveBeenCalledWith(
+    expect(service.listConditional).toHaveBeenCalledWith(
       expect.objectContaining({
         cursor: 'next',
         size: 25,
         archiveState: 'archived',
         signal: expect.any(AbortSignal),
       }),
+      undefined,
     );
 
     const invalid = await request(app).get('/standalone/sessions?cwd=/tmp');
     expect(invalid.status).toBe(400);
-    expect(service.list).toHaveBeenCalledOnce();
+    expect(service.listConditional).toHaveBeenCalledOnce();
   });
 
   it('returns invalid_cursor for an invalid standalone list cursor', async () => {
@@ -367,7 +372,7 @@ describe('standalone session routes', () => {
     // The standalone list passes `conversationKind: 'standalone-top-level'`,
     // so its cursor parser reports the metadata kind (see
     // listWorkspaceSessionsByMetadataForResponse).
-    service.list.mockRejectedValueOnce(
+    service.listConditional.mockRejectedValueOnce(
       new InvalidCursorError('invalid', 'metadata'),
     );
 
@@ -393,15 +398,32 @@ describe('standalone session routes', () => {
     // serves: a matching validator still answers an empty 304, and that
     // response carries the header too.
     const etag = first.headers['etag'] as string;
-    expect(etag).toBeTruthy();
+    expect(etag).toBe('W/"standalone-list"');
     const revalidated = await request(app)
       .get('/standalone/sessions')
       .set('If-None-Match', etag);
     expect(revalidated.status).toBe(304);
     expect(revalidated.text).toBe('');
     expect(revalidated.headers['cache-control']).toBe('private, no-cache');
-    // Revalidation recomputes the listing; it is not a cached replay.
-    expect(service.list).toHaveBeenCalledTimes(2);
+    expect(revalidated.headers['etag']).toBe('W/"standalone-list"');
+    expect(service.listConditional).toHaveBeenCalledTimes(2);
+
+    service.listConditional.mockResolvedValueOnce({
+      etag: 'W/"standalone-list"',
+    } as never);
+    service.list.mockClear();
+    const fast = await request(app)
+      .get('/standalone/sessions')
+      .set('If-None-Match', 'W/"standalone-list"')
+      .expect(304);
+    expect(fast.text).toBe('');
+    expect(fast.headers['cache-control']).toBe('private, no-cache');
+    expect(fast.headers['etag']).toBe('W/"standalone-list"');
+    expect(service.listConditional).toHaveBeenLastCalledWith(
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+      'W/"standalone-list"',
+    );
+    expect(service.list).not.toHaveBeenCalled();
   });
 
   // The case above mounts a bare app, so it pins the identity path only.
@@ -420,7 +442,18 @@ describe('standalone session routes', () => {
       approvalMode: 'default',
       state: 'idle',
     }));
-    service.list.mockResolvedValue({ sessions } as never);
+    service.listConditional.mockImplementation((async (
+      _options: ListStandaloneSessionsOptions,
+      ifNoneMatch?: string,
+    ) => {
+      if (ifNoneMatch === 'W/"standalone-list"') {
+        return { etag: 'W/"standalone-list"' };
+      }
+      return {
+        etag: 'W/"standalone-list"',
+        result: { sessions },
+      };
+    }) as never);
 
     const app = express();
     app.use(express.json());
@@ -438,20 +471,80 @@ describe('standalone session routes', () => {
     expect(first.status).toBe(200);
     expect(first.headers['content-encoding']).toBe('gzip');
     expect(first.headers['cache-control']).toBe('private, no-cache');
-    expect(first.headers['etag']).toBeTruthy();
+    expect(first.headers['etag']).toBe('W/"standalone-list"');
+    expect(first.headers['vary']).toContain('Accept-Encoding');
 
     const revalidated = await request(app)
       .get('/standalone/sessions')
       .set('Accept-Encoding', 'gzip')
-      .set('If-None-Match', first.headers['etag'] as string);
+      .set('If-None-Match', 'W/"standalone-list"');
     expect(revalidated.status).toBe(304);
     expect(revalidated.text).toBe('');
+    expect(revalidated.headers['etag']).toBe('W/"standalone-list"');
+    expect(revalidated.headers['vary']).toContain('Accept-Encoding');
+    expect(service.listConditional).toHaveBeenLastCalledWith(
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+      'W/"standalone-list"',
+    );
+  });
+
+  it('answers 304 on the recomputed path when fetch sends Cache-Control: no-cache alongside a matching If-None-Match', async () => {
+    const { service, mutate } = createHarness();
+    const sessions = Array.from({ length: 8 }, (_, i) => ({
+      sessionId: `session-${i}-0123456789abcdef`,
+      title: `Conversation ${i} with a reasonably long title`,
+      workingDirectory: `/home/user/projects/example-${i}`,
+      createdAt: '2026-12-10T10:00:00.000Z',
+      updatedAt: '2026-12-10T10:05:00.000Z',
+      model: 'qwen3-coder-plus',
+      approvalMode: 'default',
+      state: 'idle',
+    }));
+    // Always return a recomputed result (cold-arm / unwatched path) rather than
+    // the fast-path `result: undefined` shortcut.
+    service.listConditional.mockResolvedValue({
+      etag: 'W/"standalone-recomputed"',
+      result: { sessions },
+    } as never);
+
+    const app = express();
+    app.use(express.json());
+    app.use(gzipJsonResponses());
+    registerStandaloneSessionRoutes(app, {
+      service: service as unknown as StandaloneSessionService,
+      mutate,
+      sendBridgeError,
+      isWorkspaceTrusted: () => true,
+    });
+
+    // WHATWG fetch() (browsers and Node undici) appends Cache-Control: no-cache
+    // whenever a caller supplies If-None-Match, which makes Express's req.fresh
+    // return false even when the recomputed ETag matches.
+    const revalidated = await request(app)
+      .get('/standalone/sessions')
+      .set('Accept-Encoding', 'gzip')
+      .set('Cache-Control', 'no-cache')
+      .set('If-None-Match', 'W/"standalone-recomputed"');
+    expect(revalidated.status).toBe(304);
+    expect(revalidated.text).toBe('');
+    expect(revalidated.headers['cache-control']).toBe('private, no-cache');
+    expect(revalidated.headers['etag']).toBe('W/"standalone-recomputed"');
+    expect(revalidated.headers['vary']).toContain('Accept-Encoding');
+
+    const stale = await request(app)
+      .get('/standalone/sessions')
+      .set('Accept-Encoding', 'gzip')
+      .set('Cache-Control', 'no-cache')
+      .set('If-None-Match', 'W/"standalone-stale"');
+    expect(stale.status).toBe(200);
+    expect(stale.headers['etag']).toBe('W/"standalone-recomputed"');
+    expect(stale.body).toEqual({ sessions });
   });
 
   it('aborts a standalone catalog scan when the request disconnects', async () => {
     const { app, service } = createHarness();
     let listSignal: AbortSignal | undefined;
-    service.list.mockImplementationOnce(
+    service.listConditional.mockImplementationOnce(
       async (options: ListStandaloneSessionsOptions = {}) => {
         listSignal = options.signal;
         await new Promise<void>((resolve) =>
@@ -459,7 +552,7 @@ describe('standalone session routes', () => {
             once: true,
           }),
         );
-        return { sessions: [] };
+        return { etag: 'W/"standalone-list"', result: { sessions: [] } };
       },
     );
     const server = app.listen(0);
@@ -473,7 +566,9 @@ describe('standalone session routes', () => {
     });
     operation.on('error', () => undefined);
     operation.end();
-    await vi.waitFor(() => expect(service.list).toHaveBeenCalledOnce());
+    await vi.waitFor(() =>
+      expect(service.listConditional).toHaveBeenCalledOnce(),
+    );
 
     operation.destroy();
 

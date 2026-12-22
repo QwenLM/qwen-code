@@ -9,6 +9,11 @@ import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { NO_EXEC_CONFIG } from '../utils/gitUtils.js';
 import { runGit } from '../utils/git-branches.js';
+import {
+  isNonGitSnapshotAnchorError,
+  withWorktreeSnapshotAnchorOp,
+} from './worktree-snapshot-anchor-lock.js';
+import { readWorktreeSession } from './worktreeSessionService.js';
 
 export const WORKTREE_SNAPSHOT_ARCHIVE_SUFFIX = '.worktree-snapshot.tar.gz';
 export const WORKTREE_SNAPSHOT_META_SUFFIX = '.worktree-snapshot.json';
@@ -57,6 +62,67 @@ export function isWorktreeSnapshotFileForSessionSync(
   );
 }
 
+export async function readSnapshotDirectoryEntries(
+  dir: string,
+): Promise<readonly string[]> {
+  try {
+    return await fs.readdir(dir);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+    throw error;
+  }
+}
+
+export async function hasSnapshotFileForSessionInEntries(
+  dir: string,
+  sessionId: string,
+  entries: readonly string[],
+): Promise<boolean> {
+  const candidates = entries.filter((entry) =>
+    entry.startsWith(`${sessionId}.`),
+  );
+  if (
+    candidates.some((entry) =>
+      isWorktreeSnapshotFileForSessionSync(path.join(dir, entry), sessionId),
+    )
+  ) {
+    return true;
+  }
+  // Recovery accepts nonnumeric stems that pruning deliberately does not delete.
+  // A regular archive can still need its base ref when its metadata is missing or
+  // unreadable: that uncertainty is not evidence of a consumerless ref.
+  for (const entry of candidates) {
+    // A dotted numeric sibling belongs to that parsed session, not to a legacy
+    // stem of the shorter prefix. Unknown nonnumeric archives stay fail-closed.
+    if (
+      parseSnapshotEntryName(entry) !== undefined ||
+      !entry.endsWith(WORKTREE_SNAPSHOT_ARCHIVE_SUFFIX)
+    ) {
+      continue;
+    }
+    try {
+      if ((await fs.lstat(path.join(dir, entry))).isFile()) return true;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    }
+  }
+  return false;
+}
+
+/**
+ * Return whether a directory contains a regular snapshot member that can retain
+ * its anchor. Missing directories and entries are absent; other I/O errors
+ * propagate so callers cannot mistake unreadable snapshot state for absence.
+ */
+export async function hasWorktreeSnapshotFileForSession(
+  dir: string,
+  sessionId: string,
+): Promise<boolean> {
+  if (!sessionId) return false;
+  const entries = await readSnapshotDirectoryEntries(dir);
+  return hasSnapshotFileForSessionInEntries(dir, sessionId, entries);
+}
+
 /**
  * Synchronously removes any `.worktree-snapshot.{tar.gz,json}` files belonging
  * to `sessionId` inside `chatsDir` (best-effort; ignores missing directories
@@ -87,17 +153,53 @@ export function removeWorktreeSnapshotsForSessionSync(
   return removed;
 }
 
+/**
+ * Removes a session's worktree sidecars and the snapshot pairs beside them,
+ * for every supplied archive-state path. Missing sidecars stay silent; other
+ * unlink failures are reported through `warn` without aborting the cleanup.
+ */
+export function removeWorktreeSidecarsAndSnapshotsSync(
+  sidecarPaths: readonly string[],
+  sessionId: string,
+  warn: (message: string) => void,
+): void {
+  for (const sidecar of sidecarPaths) {
+    let present = false;
+    try {
+      present =
+        fsSync.lstatSync(sidecar, { throwIfNoEntry: false }) !== undefined;
+    } catch {
+      present = false;
+    }
+    if (present) {
+      try {
+        fsSync.unlinkSync(sidecar);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+          warn(
+            `worktree sidecar not removed: ${sidecar}: ${
+              error instanceof Error ? error.message : String(error)
+            }`,
+          );
+        }
+      }
+    }
+    removeWorktreeSnapshotsForSessionSync(path.dirname(sidecar), sessionId);
+  }
+}
+
 function snapshotRefName(sessionId: string): string | undefined {
   if (!SAFE_REF_SESSION_ID_RE.test(sessionId)) return undefined;
   return `${SNAPSHOT_REF_PREFIX}${sessionId}`;
 }
 
 /**
- * Best-effort anchors an unreachable detached commit under
+ * Anchors an unreachable detached commit under
  * `refs/qwen-worktree-snapshots/<sessionId>` so `git gc` will not collect the
  * base commit needed by a delta worktree snapshot. Skips anchoring when the
  * commit is already reachable from any local branch, remote-tracking branch,
- * or tag.
+ * or tag. A failed anchor write propagates instead of letting cleanup
+ * delete an unprotected checkout.
  */
 export async function anchorDetachedSnapshotCommit(
   repoDir: string,
@@ -106,25 +208,21 @@ export async function anchorDetachedSnapshotCommit(
 ): Promise<boolean> {
   const ref = snapshotRefName(sessionId);
   if (!ref || !/^[0-9a-f]{40,64}$/i.test(commitSha)) return false;
-  try {
-    const reachable = await runGit(repoDir, [
-      ...NO_EXEC_CONFIG,
-      '--no-optional-locks',
-      'for-each-ref',
-      '--count=1',
-      '--contains',
-      commitSha,
-      '--format=%(refname)',
-      'refs/heads',
-      'refs/remotes',
-      'refs/tags',
-    ]);
-    if (reachable.trim().length > 0) return false;
-    await runGit(repoDir, [...NO_EXEC_CONFIG, 'update-ref', ref, commitSha]);
-    return true;
-  } catch {
-    return false;
-  }
+  const reachable = await runGit(repoDir, [
+    ...NO_EXEC_CONFIG,
+    '--no-optional-locks',
+    'for-each-ref',
+    '--count=1',
+    '--contains',
+    commitSha,
+    '--format=%(refname)',
+    'refs/heads',
+    'refs/remotes',
+    'refs/tags',
+  ]);
+  if (reachable.trim().length > 0) return false;
+  await runGit(repoDir, [...NO_EXEC_CONFIG, 'update-ref', ref, commitSha]);
+  return true;
 }
 
 /**
@@ -143,6 +241,122 @@ export async function unanchorDetachedSnapshotCommit(
   }
 }
 
+/** Restore the captured object when a membership intent races the deletion. */
+export class SnapshotAnchorRestoreError extends Error {
+  constructor(
+    readonly repoDir: string,
+    readonly ref: string,
+    readonly sessionId: string,
+    readonly previousObject: string,
+    cause: unknown,
+    readonly retryable = true,
+  ) {
+    super(`Failed to restore snapshot ref ${ref} in ${repoDir}`, { cause });
+    this.name = 'SnapshotAnchorRestoreError';
+  }
+}
+
+export async function restoreDetachedSnapshotAnchorCommit(
+  repoDir: string,
+  sessionId: string,
+  previousObject: string,
+): Promise<void> {
+  const ref = `${SNAPSHOT_REF_PREFIX}${sessionId}`;
+  const readRef = async () =>
+    (
+      await runGit(repoDir, [
+        ...NO_EXEC_CONFIG,
+        'for-each-ref',
+        '--format=%(objectname)',
+        ref,
+      ])
+    ).trim();
+  try {
+    if (await readRef()) return;
+    // A failed deletion can share its sessionId with a later capture.
+    try {
+      await runGit(repoDir, [
+        ...NO_EXEC_CONFIG,
+        'update-ref',
+        ref,
+        previousObject,
+        '0'.repeat(previousObject.length),
+      ]);
+    } catch (error) {
+      if (await readRef()) return;
+      try {
+        await runGit(repoDir, [
+          ...NO_EXEC_CONFIG,
+          'cat-file',
+          '-e',
+          `${previousObject}^{commit}`,
+        ]);
+      } catch (missingObjectError) {
+        const message =
+          missingObjectError instanceof Error
+            ? missingObjectError.message
+            : String(missingObjectError);
+        if (
+          /(?:not a valid object name|bad object|invalid object|does not exist)/i.test(
+            message,
+          )
+        ) {
+          throw new SnapshotAnchorRestoreError(
+            repoDir,
+            ref,
+            sessionId,
+            previousObject,
+            missingObjectError,
+            false,
+          );
+        }
+      }
+      throw error;
+    }
+  } catch (error) {
+    if (error instanceof SnapshotAnchorRestoreError) throw error;
+    throw new SnapshotAnchorRestoreError(
+      repoDir,
+      ref,
+      sessionId,
+      previousObject,
+      error,
+    );
+  }
+}
+
+export async function unanchorDetachedSnapshotCommitWithRestore(
+  repoDir: string,
+  sessionId: string,
+  canUnanchor: () => boolean = () => true,
+): Promise<void> {
+  if (!canUnanchor()) return;
+  const ref = snapshotRefName(sessionId);
+  if (!ref) return;
+  let previousObject: string;
+  try {
+    previousObject = (
+      await runGit(repoDir, [
+        ...NO_EXEC_CONFIG,
+        'for-each-ref',
+        '--format=%(objectname)',
+        ref,
+      ])
+    ).trim();
+  } catch (error) {
+    if (isNonGitSnapshotAnchorError(error)) return;
+    throw error;
+  }
+  if (!previousObject) return;
+  if (!/^[0-9a-f]{40,64}$/i.test(previousObject)) {
+    throw new Error(`Snapshot anchor ${ref} has no commit object`);
+  }
+  if (!canUnanchor()) return;
+  await unanchorDetachedSnapshotCommit(repoDir, sessionId);
+  if (canUnanchor()) return;
+  await restoreDetachedSnapshotAnchorCommit(repoDir, sessionId, previousObject);
+}
+
 export interface PruneWorktreeSnapshotsOptions {
   directories: ReadonlyArray<{
     dir: string;
@@ -154,12 +368,38 @@ export interface PruneWorktreeSnapshotsOptions {
   graceWindowMs?: number;
   nowMs?: number;
   repoDir?: string;
+  /** Execute anchor removal inside a repository's consumer-critical section. */
+  withSnapshotConsumers?: <T>(
+    operation: (
+      directories: readonly string[] | undefined,
+      canUnanchor: () => boolean,
+    ) => Promise<T>,
+    resolvedRepoCommonDir?: string,
+  ) => Promise<T>;
 }
 
 export interface PruneWorktreeSnapshotsReport {
   removedGroups: number;
   removedFiles: number;
   freedBytes: number;
+}
+
+export class WorktreeSnapshotPruneError extends Error {
+  readonly code?: string;
+
+  constructor(
+    readonly partialReport: PruneWorktreeSnapshotsReport,
+    cause: unknown,
+  ) {
+    super(
+      `Worktree snapshot pruning stopped after partial removal: ${
+        cause instanceof Error ? cause.message : String(cause)
+      }`,
+      { cause },
+    );
+    this.name = 'WorktreeSnapshotPruneError';
+    this.code = (cause as NodeJS.ErrnoException | undefined)?.code;
+  }
 }
 
 interface SnapshotGroup {
@@ -187,8 +427,67 @@ interface SnapshotGroup {
  *   `maxTotalBytes` (default 1 GiB), evicting unreferenced orphans first, then
  *   archived sessions, then oldest active sessions by `mtimeMs`.
  */
+async function readCurrentReferencedArchiveKeys(
+  directories: PruneWorktreeSnapshotsOptions['directories'],
+): Promise<Set<string>> {
+  const keys = new Set<string>();
+  for (const { dir } of directories) {
+    let entries: string[];
+    try {
+      entries = await fs.readdir(dir);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
+      throw error;
+    }
+    for (const entry of entries) {
+      if (!entry.endsWith('.worktree.json')) continue;
+      const sidecarPath = path.join(dir, entry);
+      let invalid = false;
+      let session;
+      try {
+        // Use the lenient reader so benign link-then-unlink crash residues
+        // (nlink === 2) and concurrent disappearances do not disable pruning
+        // permanently while still capturing any live archiveKey reference.
+        session = await readWorktreeSession(sidecarPath, {
+          onInvalid: () => {
+            invalid = true;
+          },
+        });
+      } catch (error) {
+        throw new Error(
+          `unreadable worktree record during prune (${sidecarPath}): ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+          { cause: error },
+        );
+      }
+      if (invalid) {
+        throw new Error(
+          `unreadable worktree record during prune (${sidecarPath}): invalid sidecar`,
+        );
+      }
+      if (!session) continue;
+      const archiveKey = session.worktreeRemoved?.archiveKey;
+      if (archiveKey !== undefined) keys.add(archiveKey);
+    }
+  }
+  return keys;
+}
+
 export async function pruneWorktreeSnapshots(
   options: PruneWorktreeSnapshotsOptions,
+): Promise<PruneWorktreeSnapshotsReport> {
+  if (!options.repoDir) {
+    return pruneWorktreeSnapshotsInternal(options);
+  }
+  return withWorktreeSnapshotAnchorOp(options.repoDir, (repoCommonDir) =>
+    pruneWorktreeSnapshotsInternal(options, repoCommonDir),
+  );
+}
+
+async function pruneWorktreeSnapshotsInternal(
+  options: PruneWorktreeSnapshotsOptions,
+  resolvedRepoCommonDir?: string,
 ): Promise<PruneWorktreeSnapshotsReport> {
   const nowMs = options.nowMs ?? Date.now();
   const maxAgeMs = options.maxAgeMs ?? DEFAULT_SNAPSHOT_MAX_AGE_MS;
@@ -196,22 +495,27 @@ export async function pruneWorktreeSnapshots(
     options.maxTotalBytes ?? DEFAULT_SNAPSHOT_MAX_TOTAL_BYTES;
   const graceWindowMs =
     options.graceWindowMs ?? DEFAULT_SNAPSHOT_PRUNE_GRACE_MS;
-  const referencedKeys = options.referencedArchiveKeys ?? new Set<string>();
+  const referencedKeys = new Set(options.referencedArchiveKeys);
+  for (const key of await readCurrentReferencedArchiveKeys(
+    options.directories,
+  )) {
+    referencedKeys.add(key);
+  }
 
   const groups: SnapshotGroup[] = [];
   for (const { dir, archiveState } of options.directories) {
-    let entries: string[];
-    try {
-      entries = await fs.readdir(dir);
-    } catch {
-      continue;
-    }
+    const entries = await readSnapshotDirectoryEntries(dir);
     const byStem = new Map<string, SnapshotGroup>();
     for (const name of entries) {
       const parsed = parseSnapshotEntryName(name);
       if (!parsed) continue;
       const filePath = path.join(dir, name);
-      const stat = await fs.lstat(filePath).catch(() => null);
+      const stat = await fs.lstat(filePath).catch((error: unknown) => {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+          return undefined;
+        }
+        throw error;
+      });
       if (!stat?.isFile()) continue;
       let group = byStem.get(parsed.stem);
       if (!group) {
@@ -241,6 +545,7 @@ export async function pruneWorktreeSnapshots(
   let removedFiles = 0;
   let freedBytes = 0;
   const removedGroupSet = new Set<SnapshotGroup>();
+  const reportedGroupSet = new Set<SnapshotGroup>();
   const removedSessions = new Set<string>();
   const kept: SnapshotGroup[] = [];
 
@@ -248,6 +553,7 @@ export async function pruneWorktreeSnapshots(
     let groupGoneBytes = 0;
     let groupUnlinked = 0;
     let allRemoved = true;
+    const remainingFiles: SnapshotGroup['files'] = [];
     for (const file of group.files) {
       try {
         await fs.unlink(file.filePath);
@@ -260,10 +566,25 @@ export async function pruneWorktreeSnapshots(
           groupGoneBytes += file.size;
         } else {
           allRemoved = false;
+          remainingFiles.push(file);
         }
       }
     }
-    if (groupUnlinked > 0) {
+    if (remainingFiles.length > 0) {
+      // Only still-present members consume the remaining budget; ENOENT must
+      // not deduct the same bytes again if a phase retries this group.
+      group.files = remainingFiles;
+      group.totalBytes = remainingFiles.reduce(
+        (sum, file) => sum + file.size,
+        0,
+      );
+      group.newestMtimeMs = remainingFiles.reduce(
+        (latest, file) => Math.max(latest, file.mtimeMs),
+        0,
+      );
+    }
+    if (groupUnlinked > 0 && !reportedGroupSet.has(group)) {
+      reportedGroupSet.add(group);
       removedGroups += 1;
     }
     if (allRemoved) {
@@ -282,6 +603,7 @@ export async function pruneWorktreeSnapshots(
     }
     if (maxAgeMs > 0 && ageMs > maxAgeMs) {
       await removeGroup(group);
+      if (!removedGroupSet.has(group)) kept.push(group);
       continue;
     }
     kept.push(group);
@@ -320,15 +642,88 @@ export async function pruneWorktreeSnapshots(
     }
   }
 
-  if (options.repoDir && removedSessions.size > 0) {
-    // Only unanchor a session if no remaining snapshot group belongs to it.
+  if (options.repoDir) {
+    const repoDir = options.repoDir;
     const remainingSessions = new Set(
       groups.filter((g) => !removedGroupSet.has(g)).map((g) => g.sessionId),
     );
-    for (const sessionId of removedSessions) {
-      if (!remainingSessions.has(sessionId)) {
-        await unanchorDetachedSnapshotCommit(options.repoDir, sessionId);
+    // Check post-deletion entries once per directory: legacy archives never
+    // enter groups, and a new capture may arrive after the initial scan.
+    try {
+      const removeUnusedAnchors = async (
+        sharedDirs: readonly string[] | undefined,
+        canUnanchor: () => boolean = () => true,
+      ): Promise<void> => {
+        if (sharedDirs === undefined || !canUnanchor()) return;
+        const candidates = new Set(removedSessions);
+        if (options.withSnapshotConsumers) {
+          const refs = await runGit(repoDir, [
+            ...NO_EXEC_CONFIG,
+            'for-each-ref',
+            '--format=%(refname)',
+            SNAPSHOT_REF_PREFIX,
+          ]);
+          for (const ref of refs.split('\n').map((ref) => ref.trim())) {
+            const sessionId = ref.slice(SNAPSHOT_REF_PREFIX.length);
+            if (snapshotRefName(sessionId) === ref) candidates.add(sessionId);
+          }
+        }
+        const entriesByDir = new Map<string, readonly string[]>();
+        for (const dir of new Set([
+          ...options.directories.map(({ dir }) => dir),
+          ...sharedDirs,
+        ])) {
+          entriesByDir.set(dir, await readSnapshotDirectoryEntries(dir));
+        }
+        const errors: unknown[] = [];
+        for (const sessionId of candidates) {
+          if (remainingSessions.has(sessionId)) continue;
+          try {
+            let hasSnapshot = false;
+            for (const [dir, entries] of entriesByDir) {
+              if (
+                await hasSnapshotFileForSessionInEntries(
+                  dir,
+                  sessionId,
+                  entries,
+                )
+              ) {
+                hasSnapshot = true;
+                break;
+              }
+            }
+            if (!hasSnapshot && canUnanchor()) {
+              await unanchorDetachedSnapshotCommitWithRestore(
+                repoDir,
+                sessionId,
+                canUnanchor,
+              );
+            }
+          } catch (error) {
+            errors.push(error);
+          }
+        }
+        if (errors.length === 1) throw errors[0];
+        if (errors.length > 1) {
+          throw new AggregateError(
+            errors,
+            'Some snapshot anchors could not be removed',
+          );
+        }
+      };
+      if (options.withSnapshotConsumers) {
+        await options.withSnapshotConsumers(
+          removeUnusedAnchors,
+          resolvedRepoCommonDir,
+        );
+      } else {
+        await removeUnusedAnchors([]);
       }
+    } catch (error) {
+      throw new WorktreeSnapshotPruneError(
+        { removedGroups, removedFiles, freedBytes },
+        error,
+      );
     }
   }
 

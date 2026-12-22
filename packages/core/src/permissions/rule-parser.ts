@@ -83,6 +83,7 @@ export const TOOL_NAME_ALIASES: Readonly<Record<string, string>> = {
   // Edit tool — "Edit" is also a meta-category covering edit + write_file
   edit: 'edit',
   Edit: 'edit',
+  EditFile: 'edit',
   EditTool: 'edit',
 
   // Notebook Edit tool — also matched by "Edit" meta-category rules
@@ -147,6 +148,14 @@ export const TOOL_NAME_ALIASES: Readonly<Record<string, string>> = {
   read_mcp_resource: 'read_mcp_resource',
   ReadMcpResource: 'read_mcp_resource',
   ReadMcpResourceTool: 'read_mcp_resource',
+
+  // MCP Events tools
+  mcp_events: 'mcp_events',
+  McpEvents: 'mcp_events',
+  McpEventsTool: 'mcp_events',
+  subscribe_mcp_event: 'subscribe_mcp_event',
+  SubscribeMcpEvent: 'subscribe_mcp_event',
+  SubscribeMcpEventTool: 'subscribe_mcp_event',
 
   // Advisor tool
   advisor: 'advisor',
@@ -220,6 +229,12 @@ export const TOOL_NAME_ALIASES: Readonly<Record<string, string>> = {
   ask_user_question: 'ask_user_question',
   AskUserQuestion: 'ask_user_question',
   AskUserQuestionTool: 'ask_user_question',
+  ask_user_question_async: 'ask_user_question_async',
+  AskUserQuestionAsync: 'ask_user_question_async',
+  AskUserQuestionAsyncTool: 'ask_user_question_async',
+  wait_for_user_input: 'wait_for_user_input',
+  WaitForUserInput: 'wait_for_user_input',
+  WaitForUserInputTool: 'wait_for_user_input',
 
   // Cron tools
   cron_create: 'cron_create',
@@ -242,6 +257,12 @@ export const TOOL_NAME_ALIASES: Readonly<Record<string, string>> = {
   create_sub_session: 'create_sub_session',
   CreateSubSession: 'create_sub_session',
   CreateSubSessionTool: 'create_sub_session',
+  list_sub_sessions: 'list_sub_sessions',
+  ListSubSessions: 'list_sub_sessions',
+  ListSubSessionsTool: 'list_sub_sessions',
+  wait_sub_sessions: 'wait_sub_sessions',
+  WaitSubSessions: 'wait_sub_sessions',
+  WaitSubSessionsTool: 'wait_sub_sessions',
 
   // List Agents tool
   list_agents: 'list_agents',
@@ -343,6 +364,10 @@ export const TOOL_NAME_ALIASES: Readonly<Record<string, string>> = {
   // Display image tool
   display_image: 'display_image',
   DisplayImage: 'display_image',
+
+  // Model-initiated tool-result pruning
+  prune_tool_result: 'prune_tool_result',
+  PruneToolResult: 'prune_tool_result',
 
   // Legacy edit tool name
   replace: 'edit',
@@ -722,7 +747,7 @@ const FILE_TARGETED_TOOLS = new Set([
  * (e.g. `Read`), which matches **all** invocations of that tool category.
  *
  * @param ctx - The permission check context (built in coreToolScheduler L4).
- * @returns Array of rule strings (usually a single element).
+ * @returns Rule strings, or an empty list for a one-time root approval.
  */
 export function buildPermissionRules(ctx: PermissionCheckContext): string[] {
   const canonicalName = resolveToolName(ctx.toolName);
@@ -742,9 +767,12 @@ export function buildPermissionRules(ctx: PermissionCheckContext): string[] {
       if (ctx.filePath) {
         // For file-targeted tools, scope to the containing directory;
         // for directory-targeted tools the path is already a directory.
+        const paths = isWindowsAbsolutePath(ctx.filePath) ? path.win32 : path;
         const dirPath = FILE_TARGETED_TOOLS.has(canonicalName)
-          ? path.dirname(ctx.filePath)
+          ? paths.dirname(ctx.filePath)
           : ctx.filePath;
+        const normalized = paths.normalize(dirPath);
+        if (normalized === paths.parse(normalized).root) return [];
         // Use the `//` prefix for absolute filesystem paths in rule grammar.
         // Append `/**` so the gitignore-style glob matches all files in the
         // directory recursively (picomatch uses `**` for recursive descent).
@@ -1560,6 +1588,14 @@ export function matchesPathPattern(
   matchMode: 'lexical' | 'canonical' = 'lexical',
 ): boolean {
   const resolvedPattern = resolvePathPattern(specifier, projectRoot, cwd);
+  // Old auto-generated root grants have a doubled separator before **.
+  // Ignore only these allow patterns. Deny and ask use canonical matching.
+  if (
+    matchMode === 'lexical' &&
+    (resolvedPattern === '//**' || /^[a-z]:\/\/\*\*$/i.test(resolvedPattern))
+  ) {
+    return false;
+  }
   const patterns =
     matchMode === 'canonical'
       ? getCanonicalPatternCandidates(resolvedPattern)
@@ -1664,6 +1700,15 @@ function realpathNearestExisting(filePath: string): string | undefined {
 // ─────────────────────────────────────────────────────────────────────────────
 
 /**
+ * Normalize a DNS hostname for permission matching by lowercasing and
+ * stripping a trailing DNS root dot (e.g. "Example.COM." → "example.com").
+ */
+export function normalizeDomainHostname(hostname: string): string {
+  const normalized = hostname.trim().toLowerCase();
+  return normalized.endsWith('.') ? normalized.slice(0, -1) : normalized;
+}
+
+/**
  * Match a domain against a WebFetch domain specifier.
  *
  * Specifier format: `domain:example.com`
@@ -1683,12 +1728,12 @@ export function matchesDomainPattern(
     ? specifier.substring(7).trim()
     : specifier.trim();
 
-  if (!pattern || !domain) {
+  const normalizedDomain = normalizeDomainHostname(domain);
+  const normalizedPattern = normalizeDomainHostname(pattern);
+
+  if (!normalizedPattern || !normalizedDomain) {
     return false;
   }
-
-  const normalizedDomain = domain.toLowerCase();
-  const normalizedPattern = pattern.toLowerCase();
 
   // Exact match
   if (normalizedDomain === normalizedPattern) {
@@ -2062,7 +2107,7 @@ export interface PathMatchContext {
  *    - `command`: Shell glob matching with word boundary & operator awareness
  *    - `path`: Gitignore-style file path matching (*, **)
  *    - `domain`: Domain matching for WebFetch
- *    - `literal`: Exact string match (for Agent subagent names, etc.)
+ *    - `literal`: Exact string match (case-insensitive for Agent subagent names)
  *
  * @param rule - The parsed permission rule
  * @param toolName - The canonical tool name being checked
@@ -2192,7 +2237,11 @@ export function matchesRule(
       case 'literal':
       default: {
         const value = command ?? specifier;
-        specifierMatched = value !== undefined && value === rule.specifier;
+        specifierMatched =
+          value !== undefined &&
+          (canonicalCtxToolName === 'agent'
+            ? value.toLowerCase() === rule.specifier.toLowerCase()
+            : value === rule.specifier);
         break;
       }
     }

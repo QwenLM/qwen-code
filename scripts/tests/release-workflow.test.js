@@ -31,6 +31,7 @@ import {
 } from '../release-packages.mjs';
 import { isAlreadyPublishedDryRunFailure } from '../../packages/cua-driver/scripts/publish-dry-run-skip.mjs';
 import { getTestCiWorkspacePackageJsonPaths } from '../workspaces.js';
+import { runDockerIntegrationScript } from './release-workflow-docker-harness.js';
 
 // `realpath -m` (the script's canonicalization line) is a GNU coreutils
 // extension. Probe the host before asserting GNU-specific path behavior.
@@ -462,7 +463,6 @@ describe('release workflow', () => {
       'quality_scripts',
       'integration_none',
       'integration_docker',
-      'build_release',
       'reconcile_failure',
     ]);
     for (const [id, job] of checkoutJobs) {
@@ -542,7 +542,7 @@ describe('release workflow', () => {
     // floor gate step of its own.
     const GATE_EXEMPT = new Set(['reconcile_failure']);
     const isPoolRouted = (job) =>
-      /ecs-qwen-(?:hk4-host|release-host)/.test(String(job['runs-on'] ?? ''));
+      /ecs-qwen-hk4-host/.test(String(job['runs-on'] ?? ''));
     const gated = [];
     for (const [id, job] of Object.entries(releaseYaml.jobs)) {
       if (!isPoolRouted(job)) continue;
@@ -582,7 +582,6 @@ describe('release workflow', () => {
       expect(gateIndex, id).toBeLessThan(installIndex);
     }
     expect(gated.sort()).toEqual([
-      'build_release',
       'integration_docker',
       'integration_none',
       'prepare',
@@ -601,7 +600,6 @@ describe('release workflow', () => {
       ).with['fetch-depth'];
 
     expect(checkoutDepth('publish')).toBe(0);
-    expect(checkoutDepth('build_release')).toBe(0);
     for (const id of [
       'prepare',
       'quality_static',
@@ -622,7 +620,6 @@ describe('release workflow', () => {
       'quality_build',
       'workspace_tests',
       'integration_docker',
-      'build_release',
       'publish',
       'notify_failure',
       'reconcile_failure',
@@ -646,14 +643,15 @@ describe('release workflow', () => {
         // The tarball gate rides this checkout too: run from the selected
         // ref's own `scripts/`, it is missing on any ref that predates it.
         'sparse-checkout':
-          '/.github/scripts\n/.github/workflows/audio-capture-prebuilds.yml\n/scripts/assert-release-version.mjs\n/scripts/check-release-tarball-exec-bits.mjs\n/scripts/macos-native-helpers.mjs\n/scripts/publish-export-renderer-oss.js\n/scripts/release-script-utils.js\n/scripts/upload-aliyun-oss-assets.js\n/scripts/release-packages.mjs\n/scripts/workspaces.js\n/package.json\n/packages/*/package.json\n/packages/channels/*/package.json\n/integrations/*/package.json',
+          '/.github/scripts\n/.github/workflows/audio-capture-prebuilds.yml\n/scripts/assert-release-version.mjs\n/scripts/check-release-tarball-exec-bits.mjs\n/scripts/macos-native-helpers.mjs\n/scripts/managed-runtime-release.js\n/scripts/publish-export-renderer-oss.js\n/scripts/release-script-utils.js\n/scripts/upload-aliyun-oss-assets.js\n/scripts/release-packages.mjs\n/scripts/workspaces.js\n/package.json\n/packages/*/package.json\n/packages/channels/*/package.json\n/integrations/*/package.json',
         'sparse-checkout-cone-mode': false,
         path: '.release-workflow',
       });
-      // The two issue jobs are the only ones whose script checkout has no
-      // preceding target checkout: they must run when that checkout is what
-      // failed.
-      if (jobId !== 'notify_failure' && jobId !== 'reconcile_failure') {
+      // The issue jobs can run after a checkout failure and should not
+      // execute the selected release ref.
+      if (['notify_failure', 'reconcile_failure'].includes(jobId)) {
+        expect(targetCheckoutIndex, jobId).toBe(-1);
+      } else {
         expect(scriptCheckoutIndex, jobId).toBeGreaterThan(targetCheckoutIndex);
       }
       for (const [index, step] of steps.entries()) {
@@ -809,7 +807,15 @@ describe('release workflow', () => {
     // macOS native helper signing (#19692) adds the reusable-workflow call
     // with explicit secret mapping and two anchored artifact handoff steps;
     // signing, notarization, and Mach-O verification live in scripts.
-    expect(workflow.split('\n').length).toBeLessThan(1230);
+    // The isolated renderer job adds artifact routing and OIDC orchestration.
+    // Splitting workspace_tests by heavy package group adds matrix entries;
+    // routing and discovery stay in run-release-workspace-tests.sh.
+    // The Docker disk sample path and failure upload add 11 orchestration
+    // lines; the sampler itself lives in run-release-docker-integration.sh.
+    // Atomic Managed runtime release adds the parallel build_managed_runtime
+    // job and Draft-then-Publish / dual-channel wiring; build and verification
+    // logic remain in run-release-step.sh.
+    expect(workflow.split('\n').length).toBeLessThan(1511);
     for (const [jobId, job] of Object.entries(releaseYaml.jobs)) {
       for (const step of job.steps ?? []) {
         if (step.name === 'Restore workspace ownership' || !step.run) continue;
@@ -1982,9 +1988,8 @@ describe('release workflow', () => {
       const directory = mkdtempSync(join(tmpdir(), 'release-label-prs-'));
       const bin = join(directory, 'bin');
       const ghLog = join(directory, 'gh-calls');
-      const ghLock = join(directory, 'gh-lock');
-      const ghInFlight = join(directory, 'gh-inflight');
-      const ghMax = join(directory, 'gh-max');
+      const ghActive = join(directory, 'gh-active');
+      const ghObs = join(directory, 'gh-obs');
       const classify = join(
         directory,
         '.release-workflow',
@@ -1993,26 +1998,32 @@ describe('release workflow', () => {
         'classify-release-notes.mjs',
       );
       mkdirSync(bin);
+      mkdirSync(ghActive);
+      mkdirSync(ghObs);
       mkdirSync(dirname(classify), { recursive: true });
-      writeFileSync(ghInFlight, '0');
-      writeFileSync(ghMax, '0');
       writeFileSync(
         classify,
         'process.stdin.resume(); process.stdin.on("end", () => process.exit(0));\n',
       );
+      // Avoid a shared lockfile/counter in the stub: each invocation only
+      // creates and removes its own per-commit marker and snapshots the live
+      // directory count at the midpoint of its sleep window.
       writeFileSync(
         join(bin, 'gh'),
         '#!/bin/sh\n' +
           'printf "%s\\n" "$*" >> "$GH_CALL_LOG"\n' +
           'if [ "$1" = label ] && [ "$2" = create ]; then exit 0; fi\n' +
-          'while ! mkdir "$GH_LOCK" 2>/dev/null; do :; done\n' +
-          'cur=$(cat "$GH_INFLIGHT"); cur=$((cur + 1)); printf "%s\\n" "$cur" > "$GH_INFLIGHT"\n' +
-          'max=$(cat "$GH_MAX"); [ "$cur" -gt "$max" ] && printf "%s\\n" "$cur" > "$GH_MAX"\n' +
-          'rmdir "$GH_LOCK"\n' +
-          'sleep 0.05\n' +
-          'while ! mkdir "$GH_LOCK" 2>/dev/null; do :; done\n' +
-          'cur=$(cat "$GH_INFLIGHT"); cur=$((cur - 1)); printf "%s\\n" "$cur" > "$GH_INFLIGHT"\n' +
-          'rmdir "$GH_LOCK"\n' +
+          'id=${2#*/commits/}; id=${id%/pulls}\n' +
+          'case "$id" in "" | */*) id="$$" ;; esac\n' +
+          ': > "$GH_ACTIVE/$id"\n' +
+          'sleep 0.03\n' +
+          'count=0\n' +
+          'for entry in "$GH_ACTIVE"/*; do\n' +
+          '  [ -e "$entry" ] && count=$((count + 1))\n' +
+          'done\n' +
+          'printf "%s\\n" "$count" > "$GH_OBS/$id"\n' +
+          'sleep 0.03\n' +
+          'rm -f "$GH_ACTIVE/$id"\n' +
           'exit 0\n',
         { mode: 0o755 },
       );
@@ -2062,9 +2073,8 @@ describe('release workflow', () => {
               ...process.env,
               PATH: `${bin}:${process.env.PATH}`,
               GH_CALL_LOG: ghLog,
-              GH_LOCK: ghLock,
-              GH_INFLIGHT: ghInFlight,
-              GH_MAX: ghMax,
+              GH_ACTIVE: ghActive,
+              GH_OBS: ghObs,
               GITHUB_REPOSITORY: 'QwenLM/qwen-code',
               RUNNER_TEMP: directory,
               PREVIOUS_RELEASE_TAG: 'PREVIOUS_RELEASE_TAG',
@@ -2075,10 +2085,25 @@ describe('release workflow', () => {
         expect(result.status, result.stderr).toBe(0);
         const calls = readFileSync(ghLog, 'utf8');
         expect(calls).toContain('label create');
+        const pullCalls = calls
+          .trim()
+          .split('\n')
+          .filter((line) => line.startsWith('api repos/'));
+        const remainingActive = readdirSync(ghActive);
+        const observed = readdirSync(ghObs).map((file) =>
+          Number(readFileSync(join(ghObs, file), 'utf8').trim()),
+        );
+        const maxInFlight = observed.length > 0 ? Math.max(...observed) : 0;
+        const diagnostics = `max=${maxInFlight} samples=${observed.length} pullCalls=${pullCalls.length} remaining=${remainingActive.length} stderr=${JSON.stringify(result.stderr)}`;
+        expect(result.stderr, diagnostics).not.toContain('Failed to fetch PRs');
+        expect(remainingActive, diagnostics).toEqual([]);
+        expect(observed.length, diagnostics).toBe(20);
+        expect(pullCalls, diagnostics).toHaveLength(20);
+        expect(maxInFlight, diagnostics).toBeGreaterThanOrEqual(2);
         // 20 commits each spawn a pulls lookup; the malformed octal must
         // clamp back to 8 rather than erroring the arithmetic and skipping
         // every wait, which would let all 20 run in flight at once.
-        expect(Number(readFileSync(ghMax, 'utf8'))).toBeLessThanOrEqual(8);
+        expect(maxInFlight, diagnostics).toBeLessThanOrEqual(8);
       } finally {
         rmSync(directory, { recursive: true, force: true });
       }
@@ -2220,20 +2245,35 @@ describe('release workflow', () => {
     );
   });
 
-  it('fans workspace tests into three complete Vitest shards', () => {
+  it('fans workspace tests by heavy package group with complete Vitest shards', () => {
     const job = releaseYaml.jobs.workspace_tests;
+    expect(job.name).toBe(
+      "Workspace Tests (${{ matrix.group }}${{ matrix.shard != '' && format(' {0}', matrix.shard) || '' }})",
+    );
     expect(job.strategy).toEqual({
       'fail-fast': false,
-      matrix: { shard: [1, 2, 3] },
+      matrix: {
+        include: [
+          { group: 'cli', shard: '1/4' },
+          { group: 'cli', shard: '2/4' },
+          { group: 'cli', shard: '3/4' },
+          { group: 'cli', shard: '4/4' },
+          { group: 'core', shard: '1/2' },
+          { group: 'core', shard: '2/2' },
+          { group: 'web-shell', shard: '1/2' },
+          { group: 'web-shell', shard: '2/2' },
+          { group: 'other', shard: '' },
+        ],
+      },
     });
     const testStep = job.steps.find(
       (step) => step.name === 'Run Workspace Tests',
     );
     expect(testStep.run).toBe(
-      '.release-workflow/.github/scripts/run-release-workspace-tests.sh "${{ matrix.shard }}"',
+      '.release-workflow/.github/scripts/run-release-workspace-tests.sh "${{ matrix.group }}" "${{ matrix.shard }}"',
     );
     expect(workspaceTestScript).toContain(
-      'npm run test:release:workspaces -- --shard="${shard}/3" --passWithNoTests "${retry_arg[@]}"',
+      'NODE_OPTIONS=\'--max-old-space-size=3072\' npm run test:ci "${workspace_args[@]}" -- "${vitest_args[@]}"',
     );
     expect(workspaceTestScript).toContain(
       '::warning title=Workspace tests exited',
@@ -2265,10 +2305,11 @@ describe('release workflow', () => {
 
     expect(workspacePackages.length).toBeGreaterThan(0);
     for (const [path, packageJson] of workspacePackages) {
-      // test:release:workspaces appends --shard/--passWithNoTests to the
-      // script body, so the flags only reach vitest when the vitest
-      // invocation is the LAST command in the chain; commands before it
-      // (e.g. sdk-typescript's typecheck:public-surface) stay accepted.
+      // run-release-workspace-tests.sh appends --coverage.enabled=false (and
+      // --shard/--passWithNoTests on sharded groups) to the script body, so
+      // the flags only reach vitest when vitest is the LAST command in the
+      // chain; commands before it (e.g. sdk-typescript's
+      // typecheck:public-surface) stay accepted.
       expect(
         packageJson.scripts['test:ci'].split('&&').pop()?.trim(),
         path,
@@ -2297,12 +2338,13 @@ describe('release workflow', () => {
 
         const result = spawnSync(
           'bash',
-          ['-e', '-o', 'pipefail', workspaceTestScriptPath, '1'],
+          ['-e', '-o', 'pipefail', workspaceTestScriptPath, 'cli', '1/4'],
           {
             env: {
               ...process.env,
               PATH: `${dir}:${process.env['PATH']}`,
               VITEST_RETRY: retry,
+              RUNNER_TEMP: dir,
             },
             encoding: 'utf8',
           },
@@ -2660,7 +2702,7 @@ describe('release workflow', () => {
 
         const result = spawnSync(
           'bash',
-          ['-e', '-o', 'pipefail', workspaceTestScriptPath, '1'],
+          ['-e', '-o', 'pipefail', workspaceTestScriptPath, 'cli', '1/4'],
           {
             env: {
               ...process.env,
@@ -3385,6 +3427,21 @@ describe('release workflow', () => {
     );
   });
 
+  it('uploads the Docker integration disk samples only after the test step fails', () => {
+    const steps = releaseYaml.jobs.integration_docker.steps;
+    const testIndex = steps.findIndex(
+      (step) => step.name === 'Run Docker Integration Tests',
+    );
+    const testStep = steps[testIndex];
+    const upload = steps
+      .slice(testIndex + 1)
+      .find((step) => step.uses?.startsWith('actions/upload-artifact@'));
+    expect(upload?.if).toBe(
+      `\${{ failure() && steps.${testStep.id}.outcome == 'failure' }}`,
+    );
+    expect(upload?.with.path).toBe(testStep.env.RELEASE_DOCKER_DISK_SAMPLES);
+  });
+
   it('selects the apt mirror before the always-cold sandbox build', () => {
     // #16271: this lane prunes the builder cache, so its apt layers are always
     // cold — the same defect #16214 fixed for the E2E leg. It must source the
@@ -3480,271 +3537,6 @@ describe('release workflow', () => {
       releaseYaml.jobs.integration_docker['timeout-minutes'] * 60 - 600,
     );
   });
-
-  const dockerIntegrationScriptAbsolutePath = join(
-    process.cwd(),
-    '.github/scripts/run-release-docker-integration.sh',
-  );
-
-  // Drives the extracted script against stub git/node/docker/npm/npx
-  // binaries so the reclaim-and-gate contract is pinned by execution, not
-  // just text. `timeout` (coreutils) and `flock` are stubbed too because
-  // stock macOS ships neither, and the lock protocol only runs on the
-  // self-hosted path.
-  const runDockerIntegrationScript = ({
-    gateExit = '0',
-    imagePresent = false,
-    runnerEnvironment = 'github-hosted',
-    pruneFails = false,
-    imagePruneFails = false,
-    dockerInfoFails = false,
-    dockerRootMissing = false,
-    helperAbsent = false,
-    ambientDiskFloorKb,
-    ambientDiskFloorInodes,
-    dockerFloorKb,
-    dockerFloorInodes,
-    dockerPostFloorKb,
-    postGateExit,
-    inspectTimesOut = false,
-    buildFails = false,
-    suiteFailures = 0,
-    failSuite = 'cli',
-    suiteSeconds = 0,
-    retrySuiteSeconds = suiteSeconds,
-    preLoopSeconds = 0,
-    postGateFailAt = 2,
-    dockerPsFails = false,
-    dockerPsIds = '',
-    aptMirror = '',
-    aptDefaultRate,
-    aptAliyunRate,
-    aptTunaRate,
-    extraEnv = {},
-  } = {}) => {
-    const directory = mkdtempSync(
-      join(tmpdir(), 'release-docker-integration-'),
-    );
-    const bin = join(directory, 'bin');
-    const dockerRoot = join(directory, 'docker-root');
-    const callsLog = join(directory, 'calls.log');
-    mkdirSync(bin);
-    if (!dockerRootMissing) {
-      mkdirSync(dockerRoot);
-    }
-    mkdirSync(join(directory, '.github', 'scripts'), { recursive: true });
-    writeFileSync(callsLog, '');
-    const stub = (name, body) =>
-      writeFileSync(join(bin, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
-    stub('git', 'echo 0123456789abcdef0123456789abcdef01234567');
-    stub('node', 'echo ghcr.io/qwenlm/qwen-code:0.0.0-test');
-    // Virtual clock: each stubbed vitest run advances it by
-    // STUB_SUITE_SECONDS so a case can model an attempt's duration without
-    // wall-clock waits.
-    stub(
-      'date',
-      `offset=0
-if [ -f "$CALLS_LOG.clock" ]; then offset=$(cat "$CALLS_LOG.clock"); fi
-echo $(( \${STUB_DATE_START:-1000000} + offset ))`,
-    );
-    stub('timeout', 'shift; exec "$@"');
-    stub('flock', `printf 'flock %s\\n' "$*" >> "$CALLS_LOG"`);
-    stub(
-      'docker',
-      `printf 'docker %s\\n' "$*" >> "$CALLS_LOG"
-if [ "$1" = 'ps' ] && [ "$DOCKER_PS_FAILS" = '1' ]; then
-  echo 'ERROR: cannot connect to the Docker daemon' >&2
-  exit 1
-fi
-if [ "$1" = 'ps' ] && [ -n "$DOCKER_PS_IDS" ]; then
-  printf '%s\n' "$DOCKER_PS_IDS"
-  exit 0
-fi
-if [ "$1" = 'image' ] && [ "$2" = 'inspect' ]; then
-  if [ "$3" = '--format' ]; then
-    echo sha256:fakeimageid
-    exit 0
-  fi
-  # The stubbed timeout passes the child's status through, so a 124 here
-  # stands in for the probe hitting its bound.
-  if [ "$INSPECT_TIMES_OUT" = '1' ]; then
-    exit 124
-  fi
-  if [ "$IMAGE_PRESENT" = '1' ]; then
-    exit 0
-  fi
-  exit 1
-fi
-if [ "$1" = 'image' ] && [ "$2" = 'prune' ] && [ "$IMAGE_PRUNE_FAILS" = '1' ]; then
-  echo 'ERROR: failed to prune images' >&2
-  exit 1
-fi
-if [ "$1" = 'builder' ] && [ "$2" = 'prune' ] && [ "$PRUNE_FAILS" = '1' ]; then
-  echo 'ERROR: failed to prune build cache' >&2
-  exit 1
-fi
-if [ "$1" = 'info' ]; then
-  # Answer only the exact expression the gate depends on, so a template typo
-  # drops the gate from this suite instead of silently disabling it in CI.
-  if [ "$DOCKER_INFO_FAILS" != '1' ] && [ "$2" = '--format' ] && [ "$3" = '{{.DockerRootDir}}' ]; then
-    echo "$DOCKER_ROOT_DIR"
-    exit 0
-  fi
-  exit 1
-fi
-exit 0`,
-    );
-    stub(
-      'npm',
-      `printf 'npm %s flags=%s\\n' "$*" "\${BUILD_SANDBOX_FLAGS:-}" >> "$CALLS_LOG"
-offset=0
-if [ -f "$CALLS_LOG.clock" ]; then offset=$(cat "$CALLS_LOG.clock"); fi
-printf '%s' "$(( offset + \${BUILD_SECONDS:-0} ))" > "$CALLS_LOG.clock"
-if [ "$BUILD_FAILS" = '1' ] && [ "$1" = 'run' ] && [ "$2" = 'build:sandbox' ]; then
-  exit 1
-fi`,
-    );
-    stub(
-      'npx',
-      `printf 'npx %s\\n' "$*" >> "$CALLS_LOG"
-suite=cli
-case "$*" in
-  *" interactive") suite=interactive ;;
-esac
-attempts_file="$CALLS_LOG.npx-\${suite}-attempts"
-attempts=0
-if [ -f "$attempts_file" ]; then attempts=$(cat "$attempts_file"); fi
-attempts=$((attempts + 1))
-printf '%s' "$attempts" > "$attempts_file"
-seconds=\${STUB_SUITE_SECONDS:-0}
-if [ "$attempts" -gt 1 ]; then seconds=\${RETRY_SUITE_SECONDS:-$seconds}; fi
-offset=0
-if [ -f "$CALLS_LOG.clock" ]; then offset=$(cat "$CALLS_LOG.clock"); fi
-printf '%s' "$(( offset + seconds ))" > "$CALLS_LOG.clock"
-if [ "\${SUITE_FAILURES:-0}" -gt 0 ] && [ "$suite" = "$FAIL_SUITE" ] && [ "$attempts" -le "$SUITE_FAILURES" ]; then
-  exit 1
-fi`,
-    );
-    // Deterministic stand-in for the probe's range reads so the suite stays
-    // hermetic (#16278 R1-1): answer the -w '%{http_code} %{speed_download}'
-    // projection per URL, default slow + one fast mirror.
-    stub(
-      'curl',
-      `for url; do :; done
-case "$url" in
-  *deb.debian.org*) printf '206 %s' "\${CURL_DEFAULT_RATE:-10000}" ;;
-  *mirrors.aliyun.com*) printf '206 %s' "\${CURL_ALIYUN_RATE:-5000000}" ;;
-  *mirrors.tuna.tsinghua.edu.cn*) printf '206 %s' "\${CURL_TUNA_RATE:-0}" ;;
-  *mirrors.cloud.aliyuncs.com*) printf '000 0' ;;
-  *) printf '000 0' ;;
-esac`,
-    );
-    if (!helperAbsent) {
-      // Both checkpoints share this stub: count invocations so a case can
-      // fail the pre-vitest gate while the pre-build gate passes.
-      writeFileSync(
-        join(directory, '.github', 'scripts', 'check-disk-floor.sh'),
-        '#!/bin/sh\n' +
-          'count_file="$CALLS_LOG.gate-count"\n' +
-          'count=0\n' +
-          'if [ -f "$count_file" ]; then count=$(cat "$count_file"); fi\n' +
-          'count=$((count + 1))\n' +
-          'printf \'%s\' "$count" > "$count_file"\n' +
-          'printf \'disk-floor %s floor=%s inodes=%s\\n\' "$*" "${DISK_FLOOR_MIN_FREE_KB:-unset}" "${DISK_FLOOR_MIN_FREE_INODES:-unset}" >> "$CALLS_LOG"\n' +
-          'if [ "$count" -ge "${POST_GATE_FAIL_AT:-2}" ] && [ -n "${POST_GATE_EXIT:-}" ]; then\n' +
-          '  exit "$POST_GATE_EXIT"\n' +
-          'fi\n' +
-          'exit "${GATE_EXIT:-0}"\n',
-        { mode: 0o755 },
-      );
-    }
-    try {
-      const env = {
-        ...process.env,
-        PATH: `${bin}:${process.env.PATH}`,
-        HOME: directory,
-        RUNNER_ENVIRONMENT: runnerEnvironment,
-        RELEASE_CONTAINER_OWNER: 'test-owner',
-        CALLS_LOG: callsLog,
-        DOCKER_ROOT_DIR: dockerRoot,
-        IMAGE_PRESENT: imagePresent ? '1' : '0',
-        INSPECT_TIMES_OUT: inspectTimesOut ? '1' : '0',
-        GATE_EXIT: gateExit,
-        PRUNE_FAILS: pruneFails ? '1' : '0',
-        IMAGE_PRUNE_FAILS: imagePruneFails ? '1' : '0',
-        DOCKER_INFO_FAILS: dockerInfoFails ? '1' : '0',
-        BUILD_SANDBOX_FLAGS: '--label org.qwen-code.ci.sandbox=true',
-        BUILD_FAILS: buildFails ? '1' : '0',
-        SUITE_FAILURES: String(suiteFailures),
-        FAIL_SUITE: failSuite,
-        STUB_DATE_START: '1000000',
-        STUB_SUITE_SECONDS: String(suiteSeconds),
-        RETRY_SUITE_SECONDS: String(retrySuiteSeconds),
-        BUILD_SECONDS: String(preLoopSeconds),
-        POST_GATE_FAIL_AT: String(postGateFailAt),
-        DOCKER_PS_FAILS: dockerPsFails ? '1' : '0',
-        DOCKER_PS_IDS: dockerPsIds,
-        APT_MIRROR: aptMirror,
-        CURL_DEFAULT_RATE: String(aptDefaultRate ?? 10000),
-        CURL_ALIYUN_RATE: String(aptAliyunRate ?? 5000000),
-        CURL_TUNA_RATE: String(aptTunaRate ?? 0),
-      };
-      // The floor and network knobs come from the test, never the ambient
-      // environment: the suite's verdict must not depend on the env of whoever
-      // runs it (for example a self-hosted ECS runner with proxy/mirror vars).
-      delete env.DISK_FLOOR_MIN_FREE_KB;
-      delete env.DISK_FLOOR_MIN_FREE_INODES;
-      delete env.DISK_FLOOR_DOCKER_MIN_FREE_KB;
-      delete env.DISK_FLOOR_DOCKER_MIN_FREE_INODES;
-      delete env.DISK_FLOOR_DOCKER_POST_MIN_FREE_KB;
-      delete env.POST_GATE_EXIT;
-      delete env.NPM_CONFIG_REGISTRY;
-      delete env.npm_config_registry;
-      delete env.COREPACK_NPM_REGISTRY;
-      delete env.HTTP_PROXY;
-      delete env.http_proxy;
-      delete env.HTTPS_PROXY;
-      delete env.https_proxy;
-      delete env.NO_PROXY;
-      delete env.no_proxy;
-      Object.assign(env, extraEnv);
-      if (ambientDiskFloorKb !== undefined) {
-        env.DISK_FLOOR_MIN_FREE_KB = ambientDiskFloorKb;
-      }
-      if (ambientDiskFloorInodes !== undefined) {
-        env.DISK_FLOOR_MIN_FREE_INODES = ambientDiskFloorInodes;
-      }
-      if (dockerFloorKb !== undefined) {
-        env.DISK_FLOOR_DOCKER_MIN_FREE_KB = dockerFloorKb;
-      }
-      if (dockerFloorInodes !== undefined) {
-        env.DISK_FLOOR_DOCKER_MIN_FREE_INODES = dockerFloorInodes;
-      }
-      if (dockerPostFloorKb !== undefined) {
-        env.DISK_FLOOR_DOCKER_POST_MIN_FREE_KB = dockerPostFloorKb;
-      }
-      if (postGateExit !== undefined) {
-        env.POST_GATE_EXIT = postGateExit;
-      }
-      const result = spawnSync('bash', [dockerIntegrationScriptAbsolutePath], {
-        cwd: directory,
-        encoding: 'utf8',
-        env,
-      });
-      const clockPath = `${callsLog}.clock`;
-      const modelledSeconds = existsSync(clockPath)
-        ? Number(readFileSync(clockPath, 'utf8'))
-        : 0;
-      return {
-        result,
-        calls: readFileSync(callsLog, 'utf8'),
-        dockerRoot,
-        modelledSeconds,
-      };
-    } finally {
-      rmSync(directory, { recursive: true, force: true });
-    }
-  };
 
   it.skipIf(process.platform === 'win32')(
     'uses the runner apt mirror without probing and preserves the CI label',
@@ -4805,8 +4597,8 @@ esac`,
     expect(testStep.env.SANDBOX_FLAGS).toContain(
       'org.qwen-code.ci.owner=${RELEASE_CONTAINER_OWNER}',
     );
-    expect(dockerIntegrationScript).toContain(
-      'trap cleanup_release_containers EXIT',
+    expect(dockerIntegrationScript).toMatch(
+      /cleanup_release_step\(\) \{[\s\S]*?\n {2}cleanup_release_containers\n\}\n\ntrap cleanup_release_step EXIT/,
     );
     expect(dockerIntegrationScript).toContain("trap 'exit 1' INT TERM");
     expect(dockerIntegrationScript).toContain(
@@ -5112,9 +4904,23 @@ esac`,
     if (process.env[SUITE_STAMP_PROBE]) {
       // Inside the spawned suite: scripts/tests/test-setup.ts has already run
       // in this worker, so its scrub is observable without reading its source.
+      // After the scrub the setup plants exactly one narrow flag, which can
+      // neither hijack the wrapper's --version fast path nor inject a preload.
+      // The setup deletes inherited NODE_OPTIONS before planting that flag, so
+      // today only that exact value is observable here. The tolerance is narrow
+      // on purpose: if a setup change kept a payload alongside the flag (the
+      // append form sibling lanes use), the filter would keep it and the
+      // assertion below would fail.
       writeFileSync(
         process.env[SUITE_STAMP_PROBE],
-        SESSION_STAMPS.filter((key) => key in process.env).join('\n'),
+        SESSION_STAMPS.filter(
+          (key) =>
+            key in process.env &&
+            !(
+              key === 'NODE_OPTIONS' &&
+              process.env[key] === '--disable-warning=UNDICI-EHPA'
+            ),
+        ).join('\n'),
       );
     } else {
       const dir = mkdtempSync(join(tmpdir(), 'suite-stamps-'));
@@ -5881,6 +5687,12 @@ esac`,
   });
 });
 
+it('keeps RPM signing credentials confined to Desktop releases', () => {
+  expect(desktopReleaseWorkflow).toContain('secrets.TAURI_SIGNING_RPM_KEY');
+  expect(workflow).not.toContain('TAURI_SIGNING_RPM_KEY');
+  expect(liveHostReleaseWorkflow).not.toContain('TAURI_SIGNING_RPM_KEY');
+});
+
 describe('Live Host feed contract', () => {
   it('keeps Live Host releases independent from desktop releases', () => {
     expect(desktopReleaseWorkflow).not.toContain('live-host:');
@@ -6068,24 +5880,10 @@ describe('release lane runner routing', () => {
     // hosted pool while every machine it depended on sat idle.
     expect(releaseYaml.jobs.quality['runs-on']).toContain('ecs-qwen-hk4-host');
     expect(releaseYaml.jobs.quality['runs-on']).toContain('ubuntu-latest');
-    // npm trusted publishing stays hosted; only credential-free builds use ECS.
+    // npm trusted publishing and credentialed release steps stay hosted.
     expect(releaseYaml.jobs.publish['runs-on']).toBe('ubuntu-latest');
-    expect(releaseYaml.jobs.build_release['runs-on']).toEqual([
-      'self-hosted',
-      'linux',
-      'ecs-qwen-release-host',
-    ]);
-    expect(releaseYaml.jobs.build_release.if).toContain(
-      "vars.ECS_RELEASE_HOST_RUNNER_ENABLED == 'true'",
-    );
-    expect(releaseYaml.jobs.build_release.permissions).toEqual({
-      contents: 'read',
-      actions: 'read',
-    });
-    expect(JSON.stringify(releaseYaml.jobs.build_release)).not.toContain(
-      'secrets.',
-    );
-    expect(releaseYaml.jobs.build_release.environment).toBeUndefined();
+    expect(releaseYaml.jobs.build_release).toBeUndefined();
+    expect(releaseYaml.jobs.publish_renderer).toBeUndefined();
     // Failure reporting must survive whatever broke the pool it reports on.
     expect(releaseYaml.jobs.notify_failure['runs-on']).toBe('ubuntu-latest');
     expect(releaseYaml.jobs.notify_failure['runs-on']).not.toContain(
@@ -6094,188 +5892,11 @@ describe('release lane runner routing', () => {
   });
 });
 
-describe('release artifact handoff', () => {
-  const step = (job, name) =>
-    releaseYaml.jobs[job].steps.find((entry) => entry.name === name);
-
-  it.each([
-    {
-      name: 'unset switch, fresh audio',
-      enabled: '',
-      build: 'skipped',
-      expectedBuild: false,
-      expectedPublish: true,
-    },
-    {
-      name: 'enabled, fresh audio',
-      expectedBuild: true,
-      expectedPublish: true,
-    },
-    {
-      name: 'enabled, reused audio',
-      audio: 'skipped',
-      artifact: '123',
-      expectedBuild: true,
-      expectedPublish: true,
-    },
-    {
-      name: 'unset switch, reused audio',
-      enabled: '',
-      audio: 'skipped',
-      artifact: '123',
-      build: 'skipped',
-      expectedBuild: false,
-      expectedPublish: true,
-    },
-    {
-      name: 'missing audio',
-      audio: 'skipped',
-      expectedBuild: false,
-      expectedPublish: false,
-    },
-    {
-      name: 'failed audio',
-      audio: 'failure',
-      expectedBuild: false,
-      expectedPublish: false,
-    },
-    {
-      name: 'failed prepare',
-      prepare: 'failure',
-      expectedBuild: false,
-      expectedPublish: false,
-    },
-    {
-      name: 'failed tests',
-      quality: 'failure',
-      // build_release runs in parallel with validation once audio prebuilds
-      // are ready; publish still blocks on failed tests.
-      expectedBuild: true,
-      expectedPublish: false,
-    },
-    {
-      name: 'explicitly skipped tests',
-      quality: 'skipped',
-      skip: 'true',
-      expectedBuild: true,
-      expectedPublish: true,
-    },
-    {
-      name: 'skip tests cannot bypass audio failure',
-      audio: 'failure',
-      skip: 'true',
-      expectedBuild: false,
-      expectedPublish: false,
-    },
-    {
-      name: 'failed macOS native helpers',
-      macosHelpers: 'failure',
-      expectedBuild: false,
-      expectedPublish: false,
-    },
-    {
-      name: 'skip tests cannot bypass macOS helper signing failure',
-      macosHelpers: 'failure',
-      skip: 'true',
-      expectedBuild: false,
-      expectedPublish: false,
-    },
-    {
-      name: 'failed handoff',
-      build: 'failure',
-      expectedBuild: true,
-      expectedPublish: false,
-    },
-    {
-      name: 'cancelled handoff',
-      build: 'cancelled',
-      expectedBuild: true,
-      expectedPublish: false,
-    },
-    {
-      name: 'unexpectedly skipped handoff',
-      build: 'skipped',
-      expectedBuild: true,
-      expectedPublish: false,
-    },
-  ])('$name gates the build and publisher', (scenario) => {
-    const needs = {
-      prepare: {
-        result: scenario.prepare ?? 'success',
-        outputs: { audio_artifact_id: scenario.artifact ?? '' },
-      },
-      quality: { result: scenario.quality ?? 'success' },
-      integration_none: { result: 'success' },
-      integration_docker: { result: 'success' },
-      audio_capture_prebuilds: { result: scenario.audio ?? 'success' },
-      macos_native_helpers: { result: scenario.macosHelpers ?? 'success' },
-      build_release: { result: scenario.build ?? 'success' },
-    };
-    const github = {
-      repository: 'QwenLM/qwen-code',
-      event: { inputs: { force_skip_tests: scenario.skip ?? 'false' } },
-    };
-    const vars = {
-      ECS_RELEASE_HOST_RUNNER_ENABLED: scenario.enabled ?? 'true',
-    };
-    // These conditions use only boolean operators and string comparisons,
-    // whose semantics match JavaScript for the explicit context above.
-    const enabled = (job) =>
-      new Function(
-        'needs',
-        'github',
-        'vars',
-        'always',
-        `return (${releaseYaml.jobs[job].if.slice(3, -2)});`,
-      )(needs, github, vars, () => true);
-    expect(enabled('build_release')).toBe(scenario.expectedBuild);
-    expect(enabled('publish')).toBe(scenario.expectedPublish);
-  });
-
-  it('skips hosted builds only after importing a successful same-run handoff', () => {
-    expect(releaseYaml.jobs.build_release.needs).toEqual([
-      'prepare',
-      'audio_capture_prebuilds',
-      'macos_native_helpers',
-    ]);
-    const publish = releaseYaml.jobs.publish;
-    expect(publish.needs).toContain('build_release');
-    expect(
-      step('publish', 'Download release handoff').with['artifact-ids'],
-    ).toBe('${{ needs.build_release.outputs.artifact_id }}');
-    const restore = step('publish', 'Restore release commit and outputs');
-    expect(restore.env.RELEASE_COMMIT).toBe(
-      '${{ needs.build_release.outputs.release_commit }}',
-    );
-    expect(restore.if).toBe("${{ needs.build_release.result == 'success' }}");
-    expect(step('publish', 'Prepare release branch').if).toBe(
-      "${{ needs.build_release.result != 'success' }}",
-    );
-    // A resume rebuilds through these two steps so the trusted
-    // reset/checkout pair between them also covers the retry path.
-    for (const name of [
-      'Build Bundle and Prepare Package',
-      'Build Standalone Archives',
-    ]) {
-      expect(step('publish', name).if).toBe(
-        "${{ needs.build_release.result != 'success' || steps.push_release_branch.outputs.reused_commit == 'true' }}",
-      );
-    }
-    expect(releaseStepScript).toContain(
-      'git switch -C "${release_branch_name}" "${release_commit}"',
-    );
-    expect(publish.steps.indexOf(restore)).toBeLessThan(
-      publish.steps.indexOf(
-        step('publish', 'Conditionally push release branch'),
-      ),
-    );
-  });
-
-  it('reports audio, macOS helper signing, and handoff failures, including when publishing is skipped', () => {
+describe('release failure reporting', () => {
+  it('reports audio and macOS helper signing failures, including when publishing is skipped', () => {
     for (const dependency of [
       'audio_capture_prebuilds',
       'macos_native_helpers',
-      'build_release',
     ]) {
       expect(releaseYaml.jobs.notify_failure.needs).toContain(dependency);
       expect(releaseYaml.jobs.notify_failure.if).toContain(
@@ -6290,9 +5911,6 @@ describe('release artifact handoff', () => {
     );
     expect(releaseStepScript).toContain(
       'macos_native_helpers:${MACOS_NATIVE_HELPERS_RESULT}',
-    );
-    expect(releaseStepScript).toContain(
-      'build_release:${BUILD_RELEASE_RESULT}',
     );
   });
 });

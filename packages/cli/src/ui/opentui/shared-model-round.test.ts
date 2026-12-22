@@ -5,13 +5,13 @@
  */
 
 import { describe, expect, it, vi } from 'vitest';
-import {
-  SendMessageType,
-  type Config,
-  type LlmClient,
-  type ServerLlmStreamEvent,
-  type ToolCallRequestInfo,
+import type {
+  Config,
+  LlmClient,
+  ServerLlmStreamEvent,
+  ToolCallRequestInfo,
 } from '@qwen-code/qwen-code-core';
+import { SendMessageType } from '@qwen-code/qwen-code-core/core/client.js';
 import {
   runAgentLoop,
   type AgentLoopToolExecutor,
@@ -58,7 +58,6 @@ it('bounds early consumer close while the provider is still cleaning up', async 
     const shared = sharedModelRound(client, round, parent.signal, {
       config,
       duplicates: { handled: new Map(), responded: new Set() },
-      useEventBus: true,
       beforeBatch: () => {},
     });
     const events = shared.events[Symbol.asyncIterator]();
@@ -97,7 +96,6 @@ it('arms cancellation even when iterator return is queued behind next', async ()
       {
         config,
         duplicates: { handled: new Map(), responded: new Set() },
-        useEventBus: true,
         beforeBatch: () => {},
       },
     );
@@ -125,7 +123,6 @@ it('releases an offered event when close follows the parent abort deadline', asy
     const shared = sharedModelRound(client, round, parent.signal, {
       config,
       duplicates: { handled: new Map(), responded: new Set() },
-      useEventBus: true,
       beforeBatch: () => {},
     });
     await shared.events[Symbol.asyncIterator]().next();
@@ -213,7 +210,7 @@ const okExecutor = (): AgentLoopToolExecutor & {
   ),
 });
 
-describe.each([false, true])('sharedModelRound (kernel=%s)', (kernel) => {
+describe('sharedModelRound', () => {
   const open = (
     client: LlmClient,
     signal = new AbortController().signal,
@@ -222,7 +219,6 @@ describe.each([false, true])('sharedModelRound (kernel=%s)', (kernel) => {
     sharedModelRound(client, round, signal, {
       config,
       duplicates: { handled: new Map(), responded: new Set() },
-      useEventBus: kernel,
       beforeBatch: () => {},
       ...extra,
     });
@@ -239,7 +235,7 @@ describe.each([false, true])('sharedModelRound (kernel=%s)', (kernel) => {
     for await (const event of shared.events) seen.push(event);
     expect(sendMessageStream).toHaveBeenCalledExactlyOnceWith(
       round.parts,
-      kernel ? expect.any(AbortSignal) : signal,
+      expect.any(AbortSignal),
       'p1',
       round.options,
     );
@@ -341,7 +337,6 @@ describe.each([false, true])('sharedModelRound (kernel=%s)', (kernel) => {
     expect(loop).toHaveBeenCalledOnce();
     expect(loop.mock.calls[0][0]).toMatchObject({
       maxRounds: 1,
-      useEventBus: kernel,
       keepCancelledResults: true,
       deferRecording: true,
     });
@@ -359,7 +354,6 @@ describe.each([false, true])('sharedModelRound (kernel=%s)', (kernel) => {
           handled: new Map([['c1', getToolCallFingerprint('read_file', {})]]),
           responded: new Set(),
         },
-        useEventBus: kernel,
         beforeBatch: () => {},
       },
     );
@@ -422,4 +416,20 @@ describe.each([false, true])('sharedModelRound (kernel=%s)', (kernel) => {
     await expect(shared.close()).resolves.toBeUndefined();
     expect(progress.closed).toBe(true);
   });
+
+  it.each([true, false])(
+    'forwards streamingToolDispatch=%s to runAgentLoop',
+    async (streamingToolDispatch) => {
+      const loop = vi.mocked(runAgentLoop);
+      loop.mockClear();
+      const { client } = fakeClient([{ type: 'content', value: 'done' }]);
+      const shared = open(client, undefined, { streamingToolDispatch });
+      for await (const _ of shared.events) {
+        // drain
+      }
+      await shared.close();
+      expect(loop).toHaveBeenCalledOnce();
+      expect(loop.mock.calls[0][0]).toMatchObject({ streamingToolDispatch });
+    },
+  );
 });

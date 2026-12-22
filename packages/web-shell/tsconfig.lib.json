@@ -8,13 +8,11 @@
     "rootDir": "client",
     "noEmit": false
   },
-  "include": ["client/**/*.ts", "client/**/*.tsx"],
-  "exclude": [
-    "client/**/*.test.ts",
-    "client/**/*.test.tsx",
-    "client/e2e/**",
-    "client/test/**",
-    "node_modules",
-    "dist"
+  "include": [
+    "client/index.tsx",
+    "client/daemon-react-sdk.ts",
+    "client/transcript.ts",
+    "client/code-highlighter.ts",
+    "client/**/*.d.ts"
   ]
 }

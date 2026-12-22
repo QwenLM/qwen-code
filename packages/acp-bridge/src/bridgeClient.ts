@@ -20,20 +20,29 @@ import type {
   WriteTextFileResponse,
 } from '@agentclientprotocol/sdk';
 import { RequestError } from '@agentclientprotocol/sdk';
+import { APPROVAL_MODES } from '@qwen-code/qwen-code-core/config/approval-mode.js';
+import { MAX_CRON_GATE_CHARS } from '@qwen-code/qwen-code-core/services/cron-gate.js';
 import {
-  APPROVAL_MODES,
   isValidCronTaskRoutingId,
-  MAX_CRON_GATE_CHARS,
   MAX_CRON_TASK_ROUTING_ID_LENGTH,
   MAX_SCHEDULED_TASK_DELIVERIES,
+} from '@qwen-code/qwen-code-core/services/cronTasksFile.js';
+import {
   SESSION_PR_URL_MAX_LENGTH,
-} from '@qwen-code/qwen-code-core';
+  canonicalSessionPrUrl,
+} from '@qwen-code/qwen-code-core/services/session-pr-service.js';
+import {
+  MAX_CONCURRENT_SUB_SESSION_QUERIES,
+  MAX_SUB_SESSION_QUERY_TASK_IDS,
+  MAX_SUB_SESSION_QUERY_TIMEOUT_MS,
+  MAX_SUB_SESSION_TASK_ID_CHARS,
+} from '@qwen-code/qwen-code-core/subSessionConstants';
 import {
   hasOwnMetaKey,
   readAndUnlinkStagedPayload,
   STAGED_WRITE_MAX_BYTES,
   STAGED_WRITE_META_KEY,
-} from './same-host-staging.js';
+} from './utils/same-host-staging.js';
 import type { BridgeEvent, EventBus } from './eventBus.js';
 // Wire constants shared with the child-side caller (`Session.ts`) and, for the
 // SSE event type, the SDK validator + browser consumer — single sources of truth
@@ -46,7 +55,7 @@ import {
   ACTIVE_WORK_MAX_SESSION_HOLDS,
   ACTIVE_WORK_MAX_SNAPSHOT_SESSIONS,
   ACTIVE_WORK_NOTIFICATION_METHOD,
-  DAEMON_PERMISSION_CANCEL_REASON_META_KEY,
+  CREATE_PROJECT_TOOL_NAME,
   MID_TURN_GOAL_HANDOFF_METHOD,
   MID_TURN_RECONCILIATION_RING_SIZE,
   MID_TURN_QUEUE_DRAIN_METHOD,
@@ -62,16 +71,36 @@ import type {
   BridgePendingInteraction,
   MidTurnQueueEntry,
   PendingPromptEntry,
+  SessionPrInfo,
+  SessionRetryStatus,
 } from './bridgeTypes.js';
-import { SERVE_CONTROL_EXT_METHODS } from './status.js';
+import type { ModelRouteHealthEvent } from '@qwen-code/qwen-code-core/telemetry/model-route-health.js';
+import {
+  clearSessionRetryStatus,
+  parseRetryStatusNotification,
+  RETRY_STATUS_EVENT_TYPE,
+  RETRY_STATUS_NOTIFICATION_METHOD,
+  updateSessionRetryStatus,
+} from './utils/retry-status.js';
+import {
+  MODEL_ROUTE_HEALTH_NOTIFICATION_METHOD,
+  parseModelRouteHealthNotification,
+  SERVE_CONTROL_EXT_METHODS,
+} from './status.js';
 import {
   isWorkflowAncestorTrustResponse,
   parseWorkflowAncestorTrustRequest,
   WORKFLOW_ANCESTOR_TRUST_METHOD,
   type WorkflowAncestorTrustHandler,
-} from './workflow-ancestor-trust.js';
-import { isValidExternalToolGuardDenialReason } from './externalToolGuard.js';
+} from './session/workflow-ancestor-trust.js';
+import { isValidExternalToolGuardDenialReason } from './permission/externalToolGuard.js';
+import { WORKSPACE_REGISTRATION_CHANGED_EVENT } from './daemonEventTypes.js';
+import {
+  isActiveDesktopProjectPrompt,
+  prepareDesktopProjectPermission,
+} from './desktop-project-permission.js';
 import type {
+  BridgeOptions,
   ChannelDeliveryErrorCode,
   ChannelDeliveryHandler,
   ChannelDeliveryHostResult,
@@ -93,36 +122,41 @@ import {
   LIVE_TASK_TOOL_NAMES,
   MAX_LIVE_SCREEN_CONTEXT_TEXT_CHARS,
   MAX_LIVE_SPEAK_TO_USER_MESSAGE_CHARS,
+  MAX_SUB_SESSION_DEPENDENCIES,
   MAX_SUB_SESSION_NAME_CHARS,
   MAX_SUB_SESSION_WORKSPACE_CHARS,
   MAX_SUB_SESSION_PROMPT_CHARS,
 } from './bridgeOptions.js';
+import {
+  isValidSubSessionBaseRef,
+  mergeSubSessionDependencies,
+} from '@qwen-code/qwen-code-core/subSessionConstants';
 import type { BridgeFileSystem } from './bridgeFileSystem.js';
-import { CANCEL_VOTE_SENTINEL } from './permissionMediator.js';
+import { CANCEL_VOTE_SENTINEL } from './permission/permissionMediator.js';
 import {
   isScheduledTaskRunSource,
   parseSessionSource,
   SCHEDULED_TASK_RUN_SOURCE_TYPE,
-} from './session-source.js';
-import type { PermissionMediator } from './permission.js';
-import type {
-  PermissionRequestRecord,
-  PermissionResolution,
-} from './permission.js';
+} from './session/session-source.js';
+import {
+  resolutionToAcpResponse,
+  type PermissionMediator,
+  type PermissionRequestRecord,
+} from './permission/permission.js';
 import { CancelSentinelCollisionError } from './bridgeErrors.js';
 import { writeStderrLine } from './internal/stderrLine.js';
 import type {
   SessionArtifactChange,
   SessionArtifactInput,
   SessionArtifactStore,
-} from './sessionArtifacts.js';
+} from './session/sessionArtifacts.js';
 import {
   isSessionAttachmentReference,
   SessionAttachmentReferenceError,
   withAttachmentDegradationMarker,
   type SessionAttachmentReference,
   type SessionAttachmentStore,
-} from './sessionAttachments.js';
+} from './session/sessionAttachments.js';
 
 const MAX_SCHEDULED_TASK_CRON_CHARS = 200;
 const MAX_SCHEDULED_TASK_PROMPT_CHARS = 100_000;
@@ -648,33 +682,6 @@ function preserveScheduledTaskCreateErrorOverAcp(err: unknown): never {
 }
 
 /**
- * Translate the mediator's internal `PermissionResolution` to the
- * ACP-shaped `RequestPermissionResponse` the agent expects.
- * Voter-cancel, timeout, and session-closed all project to the same
- * `{outcome: 'cancelled'}` shape — the ACP wire frame doesn't
- * distinguish them. The audit log carries `decisionReason.type`
- * for forensic discrimination. The cancel reason also rides in
- * response `_meta` so the child can tell an unattended timeout
- * apart from a deliberate user cancel.
- */
-function resolutionToAcpResponse(
-  resolution: PermissionResolution,
-): RequestPermissionResponse & Record<string, unknown> {
-  if (resolution.kind === 'option') {
-    return {
-      outcome: { outcome: 'selected', optionId: resolution.optionId },
-      ...(resolution.metadata ?? {}),
-    };
-  }
-  return {
-    outcome: { outcome: 'cancelled' },
-    _meta: {
-      [DAEMON_PERMISSION_CANCEL_REASON_META_KEY]: resolution.reason,
-    },
-  };
-}
-
-/**
  * Bounded buffering for ACP `extNotification` frames that arrive on
  * `BridgeClient` before the matching session has been registered in
  * `byId`. The bridge populates `byId` only AFTER `connection.newSession`
@@ -772,9 +779,13 @@ export interface BridgeClientSessionEntry {
   sessionId: string;
   workspaceCwd: string;
   effectiveCwd: string;
+  displayName?: string;
+  prs?: SessionPrInfo[];
   parentSessionId?: string;
   sourceType?: string;
   sourceId?: string;
+  displayNameSource?: 'auto' | 'manual';
+  pendingInitialTitle?: { displayName: string; token: symbol };
   events: EventBus;
   restoreState?: BridgeSessionState;
   artifacts: SessionArtifactStore;
@@ -797,6 +808,7 @@ export interface BridgeClientSessionEntry {
    * `extMethod` can splice it. See `SessionEntry.midTurnMessageQueue`.
    */
   midTurnMessageQueue: MidTurnQueueEntry[];
+  wakeUserInputWait?: () => void;
   /**
    * Bounded ring of drained mid-turn message ids. Owned by the full
    * `SessionEntry` in `bridge.ts`; surfaced on this narrowed view so the
@@ -824,6 +836,8 @@ export interface BridgeClientSessionEntry {
   /** Goal preempted by an RPC prompt, still owed its terminal event. */
   retiringGoalTurnId?: string;
   backgroundTurn?: BackgroundNotificationTurn;
+  /** Live model-retry backoff state; cleared on terminal/clear frames. */
+  retryStatus?: SessionRetryStatus;
   /** Bridge prompt that owns the child Guard wait for this FIFO. */
   todoStopGuardAwaitingQueuedPromptOwnerPromptId?: string;
   /** True while a prompt is executing for this session. */
@@ -831,6 +845,7 @@ export interface BridgeClientSessionEntry {
   /** Admitted id for the prompt currently executing on this session. */
   activePromptId?: string;
   activePromptOriginatorClientId?: string;
+  activeDesktopProjectPrompt?: true;
   mcpAppCalls?: Map<string, { clientId: string; cancel: () => void }>;
   /**
    * True while the bridge drives a model roundtrip; the
@@ -841,11 +856,14 @@ export interface BridgeClientSessionEntry {
   modelRoundtripInFlight?: boolean;
   /** A2: mirrors `modelRoundtripInFlight` for approval-mode roundtrips. */
   approvalModeRoundtripInFlight?: boolean;
+  currentApprovalMode?: string;
   /**
    * Set while the session's channel is quarantined for a missing workspace
    * change that tightened permissions: permission requests are refused.
    */
   workspaceChangeFence?: number;
+  /** Prompt id whose cancellation has already been broadcast. */
+  cancelBroadcastPromptId?: string;
   closing?: boolean;
   cwdChangeEpoch?: number;
 }
@@ -893,6 +911,9 @@ function ownsActivePrompt(
   entry: BridgeClientSessionEntry,
   promptId: string,
 ): boolean {
+  if (entry.workspaceChangeFence !== undefined) return false;
+  if (entry.cancelBroadcastPromptId === promptId) return false;
+  if (entry.closing === true) return false;
   return (
     entry.backgroundTurn?.turnId === promptId ||
     (entry.promptActive === true && entry.activePromptId === promptId)
@@ -1146,7 +1167,16 @@ export class BridgeClient implements Client {
       entry: BridgeClientSessionEntry,
       timestamp: string,
     ) => void,
+    private readonly onQuerySubSessions?: BridgeOptions['onQuerySubSessions'],
+    private readonly onModelRouteHealth?: (
+      event: ModelRouteHealthEvent,
+    ) => void,
+    private readonly onUpdateAutofixWatch?: BridgeOptions['onUpdateAutofixWatch'],
+    private readonly onSessionReference?: BridgeOptions['onSessionReference'],
+    private readonly previewDesktopProject?: BridgeOptions['previewDesktopProject'],
   ) {}
+
+  private readonly subSessionQueries = new Map<string, AbortController>();
 
   async requestPermission(
     params: RequestPermissionRequest,
@@ -1253,6 +1283,29 @@ export class BridgeClient implements Client {
     // this prompt. The mediator validates the voter's `optionId`
     // against this set so a malicious client can't forge an option
     // (e.g. `ProceedAlways*`) the agent intentionally hid.
+    let desktopProject:
+      | ReturnType<typeof prepareDesktopProjectPermission>
+      | undefined;
+    if (params.toolCall?._meta?.['toolName'] === CREATE_PROJECT_TOOL_NAME) {
+      const isActive = () =>
+        this.resolveEntry(params.sessionId) === entry &&
+        !appClientId &&
+        !goalTurnId &&
+        isActiveDesktopProjectPrompt(
+          entry,
+          permissionPromptId,
+          permissionOriginator,
+        );
+      if (!this.previewDesktopProject || !isActive()) {
+        return { outcome: { outcome: 'cancelled' } };
+      }
+      desktopProject = prepareDesktopProjectPermission(
+        this.previewDesktopProject,
+        params,
+        isActive,
+      );
+      params = desktopProject.params;
+    }
     const options = Array.isArray(params.options) ? params.options : [];
     const allowedOptionIds = new Set(
       options.map((o: { optionId?: unknown }) => String(o.optionId ?? '')),
@@ -1319,6 +1372,7 @@ export class BridgeClient implements Client {
           ? { workflowApprovalToolCallId: params.toolCall.toolCallId }
           : {}),
         originatorClientId: permissionOriginator,
+        ...(desktopProject ? { desktopProject: true as const } : {}),
         allowedOptionIds,
         issuedAtMs: Date.now(),
       };
@@ -1326,6 +1380,22 @@ export class BridgeClient implements Client {
         record,
         this.permissionTimeoutMs,
       );
+      if (
+        desktopProject &&
+        resolution.kind === 'option' &&
+        resolution.optionId === 'proceed_once'
+      ) {
+        const response = await desktopProject.approve();
+        if (permissionPromptId && permissionOriginator) {
+          entry.events.publish({
+            type: WORKSPACE_REGISTRATION_CHANGED_EVENT,
+            promptId: permissionPromptId,
+            originatorClientId: permissionOriginator,
+            data: { sessionId: entry.sessionId },
+          });
+        }
+        return response;
+      }
       return resolutionToAcpResponse(resolution);
     } finally {
       entry.pendingPermissionIds.delete(requestId);
@@ -1704,6 +1774,7 @@ export class BridgeClient implements Client {
       return;
     const backgroundTurn = entry.backgroundTurn;
     delete entry.backgroundTurn;
+    clearSessionRetryStatus(entry);
     // The turn's own permission requests are attributed to its turnId
     // (`requestPermission`). Ending the turn must cancel them: the child has
     // stopped waiting on the RPC, and with the mediator timer disabled an
@@ -1777,6 +1848,7 @@ export class BridgeClient implements Client {
         entry.backgroundTurn = turn;
       }
       if (alreadyStarted) return { accepted: true };
+      clearSessionRetryStatus(entry);
       entry.events.publish({
         type: 'session_update',
         promptId: turn.turnId,
@@ -1808,7 +1880,7 @@ export class BridgeClient implements Client {
       const resolve = this.onResolveSubSessionWorkspace;
       if (!resolve) throw RequestError.methodNotFound(method);
 
-      const callerSessionId = this.requireSubSessionCaller(params);
+      const callerSessionId = this.requireCallerSessionId(params);
       const workspace = params['workspace'];
       if (!isSubSessionWorkspaceSelector(workspace)) {
         throw RequestError.invalidParams(
@@ -1822,13 +1894,118 @@ export class BridgeClient implements Client {
       }
       return { ...(await resolve(callerSessionId, workspace, daemon)) };
     }
+    if (
+      method === SERVE_CONTROL_EXT_METHODS.querySubSessions ||
+      method === SERVE_CONTROL_EXT_METHODS.cancelSubSessionQuery
+    ) {
+      return this.handleSubSessionQuery(method, params);
+    }
     if (method === SERVE_CONTROL_EXT_METHODS.createSubSession) {
       return this.handleCreateSubSession(params);
+    }
+    if (method === SERVE_CONTROL_EXT_METHODS.sessionReference) {
+      if (!this.onSessionReference) throw RequestError.methodNotFound(method);
+      const callerSessionId = this.requireCallerSessionId(params);
+      const { promptId, sessionId, workspaceGeneration, cursor } = params;
+      if (
+        typeof promptId !== 'string' ||
+        !promptId ||
+        typeof sessionId !== 'string' ||
+        !sessionId ||
+        sessionId.toLowerCase() === callerSessionId.toLowerCase() ||
+        (workspaceGeneration !== undefined &&
+          (typeof workspaceGeneration !== 'string' || !workspaceGeneration)) ||
+        (cursor !== undefined &&
+          (!workspaceGeneration || typeof cursor !== 'string' || !cursor))
+      ) {
+        throw RequestError.invalidParams(
+          undefined,
+          'Invalid session reference',
+        );
+      }
+      const entry = this.resolveEntry(callerSessionId);
+      const active = () =>
+        entry?.sessionId === callerSessionId &&
+        this.ownsSession(callerSessionId) &&
+        this.resolveEntry(callerSessionId) === entry &&
+        entry.activePromptId === promptId &&
+        ownsActivePrompt(entry, promptId);
+      if (!active()) return {};
+      const result = await this.onSessionReference({
+        sessionId,
+        ...(workspaceGeneration ? { workspaceGeneration } : {}),
+        ...(cursor ? { cursor } : {}),
+      }).catch(() => undefined);
+      if (!active() || !result) return {};
+      if (!workspaceGeneration) {
+        return 'workspaceGeneration' in result
+          ? { workspaceGeneration: result.workspaceGeneration }
+          : {};
+      }
+      return 'text' in result ? result : {};
     }
     if (
       method === SERVE_CONTROL_EXT_METHODS.createCurrentSessionScheduledTask
     ) {
       return this.handleCreateCurrentSessionScheduledTask(params);
+    }
+    if (method === SERVE_CONTROL_EXT_METHODS.updateAutofixWatch) {
+      if (!this.onUpdateAutofixWatch) throw RequestError.methodNotFound(method);
+      const {
+        callerSessionId,
+        promptId,
+        action,
+        prUrl,
+        task,
+        autonomous,
+        takeOver,
+      } = params;
+      if (
+        typeof callerSessionId !== 'string' ||
+        !callerSessionId ||
+        !this.ownsSession(callerSessionId) ||
+        typeof promptId !== 'string' ||
+        !promptId ||
+        (action !== 'register' && action !== 'disable') ||
+        typeof prUrl !== 'string' ||
+        !prUrl ||
+        prUrl.length > 2048 ||
+        typeof task !== 'string' ||
+        !/^[0-9a-f]{12}$/.test(task) ||
+        typeof autonomous !== 'boolean' ||
+        (takeOver !== undefined && typeof takeOver !== 'boolean') ||
+        (takeOver !== undefined && action !== 'disable')
+      ) {
+        throw RequestError.invalidParams(
+          undefined,
+          'Invalid watch registration',
+        );
+      }
+      const entry = this.resolveEntry(callerSessionId);
+      const assertCallerPromptActive = () => {
+        if (
+          !entry ||
+          entry.sessionId !== callerSessionId ||
+          this.resolveEntry(callerSessionId) !== entry ||
+          !ownsActivePrompt(entry, promptId)
+        ) {
+          throw RequestError.invalidParams(
+            undefined,
+            'The caller session does not own the active prompt',
+          );
+        }
+      };
+      assertCallerPromptActive();
+      await this.onUpdateAutofixWatch({
+        callerSessionId,
+        action,
+        prUrl,
+        task,
+        autonomous,
+        ...(takeOver === true ? { takeOver: true } : {}),
+        assertCallerPromptActive,
+      });
+      return { ok: true, task };
     }
     if (method === SERVE_CONTROL_EXT_METHODS.liveCaptureScreenContext) {
       return this.handleLiveScreenContextCapture(params);
@@ -1895,6 +2072,36 @@ export class BridgeClient implements Client {
           requestedPromptId !== entry.activePromptId))
     ) {
       return { messages: [], items: [], hasQueuedPrompt: false };
+    }
+    // Waiting observes the queue. Only the normal tool boundary takes and
+    // acknowledges input, even if the tool is cancelled while it waits.
+    if (params['waitForUserInput'] === true) {
+      if (
+        !entry.promptActive ||
+        !requestedPromptId ||
+        entry.wakeUserInputWait
+      ) {
+        return { available: false };
+      }
+      const hasInput = () =>
+        entry.midTurnMessageQueue.some((item) => !item.queueOnly);
+      if (!hasInput()) {
+        await new Promise<void>((resolve) => {
+          const wake = () => {
+            clearTimeout(timer);
+            delete entry.wakeUserInputWait;
+            resolve();
+          };
+          const timer = setTimeout(wake, 30_000);
+          entry.wakeUserInputWait = wake;
+        });
+      }
+      return {
+        available:
+          entry.promptActive &&
+          entry.activePromptId === requestedPromptId &&
+          hasInput(),
+      };
     }
     // The child knows which execution is draining during a prompt handoff.
     // Capture ownership before attachment I/O can yield to the next turn.
@@ -2548,7 +2755,7 @@ export class BridgeClient implements Client {
         `\`name\` exceeds the ${MAX_SUB_SESSION_NAME_CHARS}-character limit`,
       );
     }
-    const callerSessionId = this.requireSubSessionCaller(params);
+    const callerSessionId = this.requireCallerSessionId(params);
     const workspace = params['workspace'];
     const workspaceGeneration = params['workspaceGeneration'];
     const requiresYolo = params['requiresYolo'];
@@ -2556,13 +2763,11 @@ export class BridgeClient implements Client {
     const daemon = params['daemon'];
     if (
       daemon !== undefined &&
-      (!isDaemonLinkName(daemon) ||
-        workspace === undefined ||
-        params['sessionId'] !== undefined)
+      (!isDaemonLinkName(daemon) || workspace === undefined)
     ) {
       throw RequestError.invalidParams(
         undefined,
-        '`daemon` must be a link name, requires `workspace`, and cannot be combined with `sessionId`',
+        '`daemon` must be a link name and requires `workspace`',
       );
     }
     if (
@@ -2634,8 +2839,94 @@ export class BridgeClient implements Client {
         `\`groupId\` must be a non-empty string of at most ${MAX_CRON_TASK_ROUTING_ID_LENGTH} characters without control characters and is only supported for scheduled-task runs`,
       );
     }
+    const isolation = params['isolation'];
+    if (
+      isolation !== undefined &&
+      (isolation !== 'worktree' ||
+        workspace !== undefined ||
+        sessionId !== undefined ||
+        isScheduledTaskRunSource(source))
+    ) {
+      throw RequestError.invalidParams(
+        undefined,
+        'Only new local, unscheduled sub-sessions support isolation: "worktree".',
+      );
+    }
+    const baseSessionId = params['baseSessionId'];
+    const baseRef = params['baseRef'];
+    const rawDependencies = params['dependsOnSessionIds'];
+    if (
+      (baseSessionId !== undefined ||
+        baseRef !== undefined ||
+        rawDependencies !== undefined) &&
+      isolation !== 'worktree'
+    ) {
+      throw RequestError.invalidParams(
+        undefined,
+        '`baseSessionId`, `baseRef` and `dependsOnSessionIds` require isolation: "worktree".',
+      );
+    }
+    if (baseSessionId !== undefined && baseRef !== undefined) {
+      throw RequestError.invalidParams(
+        undefined,
+        '`baseSessionId` and `baseRef` are mutually exclusive',
+      );
+    }
+    if (
+      baseSessionId !== undefined &&
+      !isValidCronTaskRoutingId(baseSessionId)
+    ) {
+      throw RequestError.invalidParams(
+        undefined,
+        `\`baseSessionId\` must be a non-empty string of at most ${MAX_CRON_TASK_ROUTING_ID_LENGTH} characters without control characters`,
+      );
+    }
+    if (baseRef !== undefined && !isValidSubSessionBaseRef(baseRef)) {
+      throw RequestError.invalidParams(
+        undefined,
+        '`baseRef` must be a single Git ref or commit SHA: no leading "-", no whitespace or control characters, and no "..", "@{" or "\\"',
+      );
+    }
+    let dependsOnSessionIds: string[] | undefined;
+    if (rawDependencies !== undefined) {
+      if (
+        !Array.isArray(rawDependencies) ||
+        rawDependencies.length === 0 ||
+        rawDependencies.length > MAX_SUB_SESSION_DEPENDENCIES
+      ) {
+        throw RequestError.invalidParams(
+          undefined,
+          `\`dependsOnSessionIds\` must be a non-empty array of at most ${MAX_SUB_SESSION_DEPENDENCIES} session ids`,
+        );
+      }
+      const ids: string[] = [];
+      for (const id of rawDependencies) {
+        if (!isValidCronTaskRoutingId(id)) {
+          throw RequestError.invalidParams(
+            undefined,
+            `\`dependsOnSessionIds\` entries must be non-empty strings of at most ${MAX_CRON_TASK_ROUTING_ID_LENGTH} characters without control characters`,
+          );
+        }
+        ids.push(id);
+      }
+      dependsOnSessionIds = ids;
+    }
+    const dependencies = mergeSubSessionDependencies(
+      dependsOnSessionIds,
+      typeof baseSessionId === 'string' ? baseSessionId : undefined,
+    );
+    if (dependencies && dependencies.length > MAX_SUB_SESSION_DEPENDENCIES) {
+      throw RequestError.invalidParams(
+        undefined,
+        `\`dependsOnSessionIds\` plus \`baseSessionId\` exceeds the ${MAX_SUB_SESSION_DEPENDENCIES}-dependency limit after deduplication`,
+      );
+    }
     const result = await this.onCreateSubSession({
       prompt,
+      ...(isolation === 'worktree' ? { isolation } : {}),
+      ...(typeof baseSessionId === 'string' ? { baseSessionId } : {}),
+      ...(typeof baseRef === 'string' ? { baseRef } : {}),
+      ...(dependencies ? { dependsOnSessionIds: dependencies } : {}),
       completion,
       ...(typeof model === 'string' ? { model } : {}),
       ...(typeof groupId === 'string' ? { groupId } : {}),
@@ -2656,6 +2947,7 @@ export class BridgeClient implements Client {
     });
     return {
       sessionId: result.sessionId,
+      ...(result.worktreePath ? { worktreePath: result.worktreePath } : {}),
       ...(result.workspaceCwd !== undefined
         ? { workspaceCwd: result.workspaceCwd }
         : {}),
@@ -2670,7 +2962,84 @@ export class BridgeClient implements Client {
     };
   }
 
-  private requireSubSessionCaller(params: Record<string, unknown>): string {
+  abortSubSessionQueries(): void {
+    for (const controller of this.subSessionQueries.values())
+      controller.abort();
+  }
+
+  private async handleSubSessionQuery(
+    method: string,
+    params: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    if (!this.onQuerySubSessions) throw RequestError.methodNotFound(method);
+    const callerSessionId = this.requireCallerSessionId(params);
+    const { requestId, taskIds, mode, timeoutMs } = params;
+    if (
+      typeof requestId !== 'string' ||
+      requestId.length > MAX_SUB_SESSION_TASK_ID_CHARS ||
+      !requestId.trim()
+    ) {
+      throw RequestError.invalidParams(undefined, 'Invalid query requestId');
+    }
+    const key = JSON.stringify([callerSessionId, requestId]);
+    if (method === SERVE_CONTROL_EXT_METHODS.cancelSubSessionQuery) {
+      this.subSessionQueries.get(key)?.abort();
+      return {};
+    }
+    if (this.subSessionQueries.has(key)) {
+      throw RequestError.invalidParams(undefined, 'Duplicate query requestId');
+    }
+    if (this.subSessionQueries.size >= MAX_CONCURRENT_SUB_SESSION_QUERIES) {
+      throw RequestError.invalidParams(
+        undefined,
+        'Too many concurrent sub-session queries',
+      );
+    }
+    const controller = new AbortController();
+    this.subSessionQueries.set(key, controller);
+    try {
+      if (
+        taskIds === undefined &&
+        mode === undefined &&
+        timeoutMs === undefined
+      ) {
+        return await this.onQuerySubSessions(
+          { callerSessionId },
+          controller.signal,
+        );
+      }
+      if (
+        !Array.isArray(taskIds) ||
+        taskIds.length < 1 ||
+        taskIds.length > MAX_SUB_SESSION_QUERY_TASK_IDS ||
+        !taskIds.every(
+          (id): id is string =>
+            typeof id === 'string' &&
+            id.length <= MAX_SUB_SESSION_TASK_ID_CHARS &&
+            /^\S+$/.test(id),
+        ) ||
+        new Set(taskIds).size !== taskIds.length ||
+        (mode !== 'all' && mode !== 'any') ||
+        typeof timeoutMs !== 'number' ||
+        !Number.isInteger(timeoutMs) ||
+        timeoutMs < 0 ||
+        timeoutMs > MAX_SUB_SESSION_QUERY_TIMEOUT_MS
+      ) {
+        throw RequestError.invalidParams(
+          undefined,
+          'Invalid sub-session query',
+        );
+      }
+      return await this.onQuerySubSessions(
+        { callerSessionId, taskIds, mode, timeoutMs },
+        controller.signal,
+      );
+    } finally {
+      this.subSessionQueries.delete(key);
+    }
+  }
+
+  private requireCallerSessionId(params: Record<string, unknown>): string {
     const callerSessionId = params['callerSessionId'];
     if (
       typeof callerSessionId !== 'string' ||
@@ -2947,6 +3316,25 @@ export class BridgeClient implements Client {
     ) {
       return;
     }
+    if (method === RETRY_STATUS_NOTIFICATION_METHOD) {
+      const sessionId = params['sessionId'];
+      if (typeof sessionId !== 'string' || !this.ownsSession(sessionId)) {
+        return;
+      }
+      const parsed = parseRetryStatusNotification(params);
+      if (!parsed) return;
+      const entry = this.resolveEntry(sessionId);
+      if (!entry) return;
+      updateSessionRetryStatus(entry, parsed, (data) => {
+        this.publishExtNotification(
+          sessionId,
+          RETRY_STATUS_EVENT_TYPE,
+          data,
+          true,
+        );
+      });
+      return;
+    }
     if (method === 'qwen/notify/session/mcp-changed') {
       const sessionId = params['sessionId'];
       if (typeof sessionId !== 'string' || !this.ownsSession(sessionId)) return;
@@ -2975,6 +3363,13 @@ export class BridgeClient implements Client {
         type: 'source_changed',
         data: { sessionId, revision },
       });
+      return;
+    }
+    if (method === MODEL_ROUTE_HEALTH_NOTIFICATION_METHOD) {
+      const event = parseModelRouteHealthNotification(params);
+      if (event) {
+        this.onModelRouteHealth?.(event);
+      }
       return;
     }
     if (method === ACTIVE_WORK_NOTIFICATION_METHOD) {
@@ -3011,6 +3406,7 @@ export class BridgeClient implements Client {
           ? turnId
           : undefined;
       if (entry.goalTurnId !== goalTurnId) clearGoalTurn(entry, this.mediator);
+      clearSessionRetryStatus(entry);
       entry.goalTurnActive = true;
       entry.goalTurnId = goalTurnId;
       this.onGoalTurnStart?.(sessionId);
@@ -3051,6 +3447,7 @@ export class BridgeClient implements Client {
           return;
         }
         if (retiringGoal) delete entry.retiringGoalTurnId;
+        clearSessionRetryStatus(entry);
         entry.events.publish({
           type: 'turn_complete',
           promptId,
@@ -3068,6 +3465,7 @@ export class BridgeClient implements Client {
         return;
       }
       if (entry.backgroundTurn) return;
+      clearSessionRetryStatus(entry);
       entry.events.publish({
         type: 'background_notification_turn_complete',
         data: { sessionId, reason },
@@ -3253,6 +3651,25 @@ export class BridgeClient implements Client {
         return;
       const entry = this.resolveEntry(sessionId);
       if (!entry) return;
+      const titleSource =
+        typeof params['titleSource'] === 'string'
+          ? params['titleSource']
+          : undefined;
+      // A manual rename held in memory outranks a late background auto title,
+      // the same precedence the persist path enforces; applying it here would
+      // regress the live summary until the next catalog refresh. An explicit
+      // `/rename --auto` writes `titleSource: 'auto'` too, so the child marks
+      // it to keep that user action from being mistaken for a background one.
+      if (
+        titleSource !== 'manual' &&
+        entry.displayNameSource === 'manual' &&
+        params['explicitRename'] !== true
+      ) {
+        return;
+      }
+      entry.pendingInitialTitle = undefined;
+      entry.displayName = title;
+      entry.displayNameSource = titleSource === 'manual' ? 'manual' : 'auto';
       // The child appends the automatic title as a `custom_title` record to
       // the session's JSONL — the same file the persisted catalog scan reads
       // — before notifying, so this is a daemon-observed catalog change. The
@@ -3316,8 +3733,41 @@ export class BridgeClient implements Client {
       ) {
         return;
       }
+      const action = params['action'];
+      if (action !== undefined && action !== 'bind' && action !== 'unbind') {
+        return;
+      }
       const entry = this.resolveEntry(sessionId);
       if (!entry || !this.ownsSession(sessionId)) return;
+      if (action === 'unbind' && entry.prs) {
+        const targetCanonical = canonicalSessionPrUrl(url);
+        const next = entry.prs.filter(
+          (p) =>
+            !(
+              p.number === number &&
+              canonicalSessionPrUrl(p.url) === targetCanonical
+            ),
+        );
+        if (next.length !== entry.prs.length) {
+          entry.prs = next;
+          this.onSessionCatalogChanged?.();
+          try {
+            entry.events.publish({
+              type: 'session_metadata_updated',
+              data: {
+                sessionId,
+                ...(entry.displayName !== undefined
+                  ? { displayName: entry.displayName }
+                  : {}),
+                prs: entry.prs,
+              },
+            });
+          } catch {
+            /* bus already closed */
+          }
+          return;
+        }
+      }
       this.onSessionCatalogChanged?.();
       return;
     }

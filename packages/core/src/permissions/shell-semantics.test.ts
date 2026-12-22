@@ -275,6 +275,11 @@ describe('extractShellOperations', () => {
       [web('api.example.com')],
     ],
     [
+      'curl: normalizes trailing root dot in FQDN domain',
+      'curl http://poc.test.:8765/data',
+      [web('poc.test')],
+    ],
+    [
       'wget: extracts domain',
       'wget https://example.com/file.tar.gz',
       [web('example.com')],
@@ -293,6 +298,71 @@ describe('extractShellOperations', () => {
       'env cmd: transparent wrapper',
       'env cat /etc/hosts',
       [read('/etc/hosts')],
+    ],
+    [
+      'path-qualified cat: normalizes executable path',
+      '/usr/bin/cat /work/private/secret.txt',
+      [read('/work/private/secret.txt')],
+    ],
+    [
+      'path-qualified curl: normalizes executable path',
+      '/bin/curl http://poc.test/data',
+      [web('poc.test')],
+    ],
+    [
+      'path-qualified Windows curl.exe: normalizes executable path and .exe',
+      String.raw`C:\Windows\System32\curl.exe https://poc.test/data`,
+      [web('poc.test')],
+    ],
+    [
+      'double-quoted Windows curl.exe with spaces: preserves path separators through tokenization',
+      String.raw`"C:\Program Files\Git\usr\bin\curl.exe" https://poc.test/data`,
+      [web('poc.test')],
+    ],
+    [
+      'wrapper + unquoted Windows curl.exe: preserves path separators before wrapper recursion',
+      String.raw`env C:\Windows\System32\curl.exe https://poc.test/data`,
+      [web('poc.test')],
+    ],
+    [
+      'wrapper + double-quoted Windows curl.exe: preserves path separators before wrapper recursion',
+      String.raw`command -p -- "C:\Program Files\Git\usr\bin\curl.exe" https://poc.test/data`,
+      [web('poc.test')],
+    ],
+    [
+      'path-qualified prefix wrapper + inner path-qualified command',
+      '/usr/bin/sudo -u root /usr/bin/cat /etc/shadow',
+      [read('/etc/shadow')],
+    ],
+    [
+      'command builtin: transparent wrapper skips -p and --',
+      'command -p -- /usr/bin/cat /etc/passwd',
+      [read('/etc/passwd')],
+    ],
+    [
+      'command builtin: preserves quoted filenames containing spaces',
+      'command -p -- /usr/bin/cat "/work/private/my secret.txt"',
+      [read('/work/private/my secret.txt')],
+    ],
+    [
+      'command -v: lookup-only does not execute inner command',
+      'command -v cat',
+      [],
+    ],
+    [
+      'exec builtin: transparent wrapper skips -a arg0',
+      'exec -a fake /usr/bin/cat /etc/passwd',
+      [read('/etc/passwd')],
+    ],
+    [
+      'exec builtin: preserves single-quoted filenames containing spaces',
+      "exec -a fake /usr/bin/cat '/work/private/my secret.txt'",
+      [read('/work/private/my secret.txt')],
+    ],
+    [
+      'nested wrappers: preserve token boundaries for quoted paths with spaces',
+      'sudo -u root env FOO=1 command cat "dir with spaces/my secret.txt"',
+      [read('/home/user/project/dir with spaces/my secret.txt')],
     ],
     [
       'timeout cmd: transparent wrapper',

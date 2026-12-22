@@ -134,6 +134,12 @@ class RuntimeBrokerConfigurationIntegrationTest {
         assertThat(context.getBean(
                 com.alibaba.qwen.code.managedagent.api.TerminalTicketController.class))
                 .isNotNull();
+        assertThat(context.getBean(
+                com.alibaba.qwen.code.managedagent.workspace.runtime.WorkspaceUserShellService.class))
+                .isNotNull();
+        assertThat(context.getBean(
+                com.alibaba.qwen.code.managedagent.api.UserShellController.class))
+                .isNotNull();
     }
 
     private Integer columnCount(String columnName) {

@@ -2,6 +2,28 @@ const http = require('node:http');
 const { Readable } = require('node:stream');
 const { timingSafeEqual } = require('node:crypto');
 const fs = require('node:fs');
+const net = require('node:net');
+
+// IPv4 only: run-with-openai-proxy.sh interpolates the bind host unbracketed
+// into http:// URLs, where an IPv6 literal is not a valid host.
+function isAllowedBindHost(host) {
+  if (host === '127.0.0.1') return true;
+  if (net.isIPv4(host)) {
+    const octets = host.split('.').map(Number);
+    if (octets[0] === 10) return true;
+    if (octets[0] === 172 && octets[1] >= 16 && octets[1] <= 31) return true;
+    if (octets[0] === 192 && octets[1] === 168) return true;
+  }
+  return false;
+}
+
+const bindHost = (process.env.OPENAI_PROXY_BIND_HOST || '127.0.0.1').trim();
+if (!isAllowedBindHost(bindHost)) {
+  console.error(
+    `review-openai-proxy: refused unsafe bind host "${bindHost}" (127.0.0.1 or RFC 1918 IPv4 required)`,
+  );
+  process.exit(1);
+}
 
 const base = new URL(process.env.UPSTREAM_BASE_URL);
 const basePath = base.pathname.replace(/\/+$/, '');
@@ -40,8 +62,16 @@ if (process.env.HTTPS_PROXY || process.env.HTTP_PROXY) {
     );
     setGlobalDispatcher(new EnvHttpProxyAgent());
   } catch (error) {
-    console.error('Cannot configure proxy egress:', error.message);
-    process.exit(1);
+    // Node >=22.21 supports native env proxy via NODE_USE_ENV_PROXY=1 when
+    // npm's bundled undici path is absent (e.g. disposable runner images).
+    const nativeEnvProxy =
+      (process.env.NODE_USE_ENV_PROXY === '1' ||
+        process.execArgv.includes('--use-env-proxy')) &&
+      process.allowedNodeEnvironmentFlags.has('--use-env-proxy');
+    if (!nativeEnvProxy) {
+      console.error('Cannot configure proxy egress:', error.message);
+      process.exit(1);
+    }
   }
 }
 const ALLOWED_ENDPOINTS = new Map([
@@ -137,14 +167,10 @@ const server = http.createServer(async (req, res) => {
     res.end();
   }
 });
-server.listen(
-  Number(process.env.OPENAI_PROXY_PORT ?? 8080),
-  '127.0.0.1',
-  () => {
-    if (portFile) {
-      fs.writeFileSync(portFile, String(server.address().port), {
-        mode: 0o600,
-      });
-    }
-  },
-);
+server.listen(Number(process.env.OPENAI_PROXY_PORT ?? 8080), bindHost, () => {
+  if (portFile) {
+    fs.writeFileSync(portFile, String(server.address().port), {
+      mode: 0o600,
+    });
+  }
+});

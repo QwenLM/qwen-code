@@ -26,7 +26,12 @@ import {
   storeFor,
   useRuntimeTakeover,
 } from './hosted-harness-session-takeover.test-helper.js';
-import { createHash, randomUUID } from 'node:crypto';
+import {
+  crashPublicationTurn,
+  resumePublicationTurn,
+  killHarnessOnToolResult,
+} from './hosted-publication-recovery.test-helper.js';
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 import type { Part } from '@google/genai';
 import supertest from 'supertest';
@@ -38,11 +43,9 @@ import {
 import { ManagedSessionStoreTransportError } from '@qwen-code/qwen-code-core/managed-runtime/http-managed-session-store.js';
 import { type ManagedSession } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-assembly.js';
 import { ManagedSessionRecordSink } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-record-sink.js';
-import { LocalManagedSessionResourceStore } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-resources.js';
 import type { ChatRecord } from '@qwen-code/qwen-code-core/services/chatRecordingService.js';
 import { HostedWorkspaceBroker } from './hosted-workspace-broker.js';
 import { HostedWorkspaceToolTurn } from './hosted-workspace-tool-turn.js';
-import { HostedTeamSession } from './hosted-team-session.js';
 
 describe('Hosted Harness Runtime turn takeover', () => {
   useRuntimeTakeover();
@@ -84,21 +87,7 @@ describe('Hosted Harness Runtime turn takeover', () => {
       })
       .expect(200);
     const clientId = created.body.clientId as string;
-    const originalWrite = ManagedSessionRecordSink.prototype.write;
-    let killed = false;
-    vi.spyOn(ManagedSessionRecordSink.prototype, 'write').mockImplementation(
-      async function (this: ManagedSessionRecordSink, item) {
-        if (
-          !killed &&
-          item.type === 'tool_result' &&
-          JSON.stringify(item.message).includes('"team_create"')
-        ) {
-          killed = true;
-          throw new Error('Harness killed');
-        }
-        return originalWrite.call(this, item);
-      },
-    );
+    killHarnessOnToolResult('team_create');
     const team = {
       name: 'team_create',
       callId: 'call-0',
@@ -494,21 +483,7 @@ describe('Hosted Harness Runtime turn takeover', () => {
       const clientId = created.body.clientId as string;
       // The Harness dies right after task_create's record commits, before
       // its tool_result lands (that one write fails).
-      const originalWrite = ManagedSessionRecordSink.prototype.write;
-      let killed = false;
-      vi.spyOn(ManagedSessionRecordSink.prototype, 'write').mockImplementation(
-        async function (this: ManagedSessionRecordSink, item) {
-          if (
-            !killed &&
-            item.type === 'tool_result' &&
-            JSON.stringify(item.message).includes('"task_create"')
-          ) {
-            killed = true;
-            throw new Error('Harness killed');
-          }
-          return originalWrite.call(this, item);
-        },
-      );
+      killHarnessOnToolResult('task_create');
       const calls = [
         {
           name: 'team_create',
@@ -678,25 +653,7 @@ describe('Hosted Harness Runtime turn takeover', () => {
           })
           .expect(200);
         const clientId = created.body.clientId as string;
-        const originalWrite = ManagedSessionRecordSink.prototype.write;
-        let killed = false;
-        vi.spyOn(
-          ManagedSessionRecordSink.prototype,
-          'write',
-        ).mockImplementation(async function (
-          this: ManagedSessionRecordSink,
-          item,
-        ) {
-          if (
-            !killed &&
-            item.type === 'tool_result' &&
-            JSON.stringify(item.message).includes('"team_create"')
-          ) {
-            killed = true;
-            throw new Error('Harness killed');
-          }
-          return originalWrite.call(this, item);
-        });
+        killHarnessOnToolResult('team_create');
         // A team call after the crash point never runs: it commits nothing.
         const later = {
           name: 'task_create',
@@ -921,20 +878,7 @@ describe('Hosted Harness Runtime turn takeover', () => {
         .expect(200);
       const clientId = created.body.clientId as string;
       const originalWrite = ManagedSessionRecordSink.prototype.write;
-      let killed = false;
-      vi.spyOn(ManagedSessionRecordSink.prototype, 'write').mockImplementation(
-        async function (this: ManagedSessionRecordSink, item) {
-          if (
-            !killed &&
-            item.type === 'tool_result' &&
-            JSON.stringify(item.message).includes('"team_create"')
-          ) {
-            killed = true;
-            throw new Error('Harness killed');
-          }
-          return originalWrite.call(this, item);
-        },
-      );
+      killHarnessOnToolResult('team_create');
       // A team call after the crash point never runs: it commits nothing.
       const later = {
         name: 'task_create',
@@ -1086,299 +1030,25 @@ describe('Hosted Harness Runtime turn takeover', () => {
   ] as const)(
     'answers a committed %s sibling before the bare-load resume of a publication Session',
     async (sibling, expected) => {
-      domainEnablement.childRun = true;
-      try {
-        const key = {
-          tenantId: 'tenant',
-          workspaceId: 'workspace',
-          sessionId: SESSION_ID,
-        };
-        const resources = LocalManagedSessionResourceStore.create({
-          runtimeBaseDir: state.root,
-          sessionKey: key,
-        });
-        const manifest = await resources.publish(
-          'managed-tool-result-manifest',
-          Buffer.from(
-            JSON.stringify({
-              toolResult: 'managed-tool-result/1',
-              type: 'manifest',
-              tenantId: key.tenantId,
-              sessionId: SESSION_ID,
-              turnId: PROMPT_ID,
-              executionCallId: 'shell-execution',
-              callId: 'model-shell-call',
-              invocationDigest: 'digest',
-              bindingGeneration: '1',
-              captureId: randomUUID(),
-              revision: 1,
-              executionStatus: 'success',
-              exitCode: 0,
-              signal: null,
-              captureScope: 'process_pipes',
-              capturePolicy: 'complete_required',
-              captureStatus: 'complete',
-              captureReason: null,
-              upstreamTruncated: false,
-              contents: ['stdout', 'stderr'].map((streamId) => ({
-                streamId,
-                role: streamId,
-                mimeType: 'application/octet-stream',
-                state: 'sealed',
-                byteLength: 0,
-                digest: createHash('sha256').update('').digest('hex'),
-                missingRanges: [],
-                body: { pages: [] },
-              })),
-            }),
-          ),
-        );
-        const envelope = {
-          executionStatus: 'success' as const,
-          responseParts: [{ text: 'hi' }],
-          capture: {
-            manifest,
-            captureStatus: 'complete' as const,
-            captureReason: null,
-            previewTruncated: false,
-            deliveryStatus: 'pending' as const,
-          },
-        };
-        vi.spyOn(HostedWorkspaceBroker.prototype, 'warm').mockResolvedValue();
-        vi.spyOn(HostedWorkspaceBroker.prototype, 'acquire').mockImplementation(
-          async function (this: HostedWorkspaceBroker) {
-            this.runtime = {
-              bindingId: 'binding-1',
-              generation: '1',
-              workspaceGeneration: '1',
-            };
-          },
-        );
-        vi.spyOn(
-          HostedWorkspaceBroker.prototype,
-          'prepareV3',
-        ).mockResolvedValue({
-          executionCallId: 'shell-execution',
-          runtimeBindingId: 'binding-1',
-          bindingGeneration: '1',
-        });
-        vi.spyOn(
-          HostedWorkspaceBroker.prototype,
-          'executeV3',
-        ).mockResolvedValue(envelope);
-        vi.spyOn(
-          HostedWorkspaceBroker.prototype,
-          'acknowledgeV3',
-        ).mockResolvedValue();
-        vi.spyOn(
-          HostedWorkspaceBroker.prototype,
-          'registerPublisher',
-        ).mockResolvedValue('1');
-        vi.spyOn(
-          HostedWorkspaceBroker.prototype,
-          'release',
-        ).mockResolvedValue();
-        state.publicationRequest.mockImplementation(
-          async (
-            resourceStore: LocalManagedSessionResourceStore,
-            route: string,
-            body: unknown,
-          ) => {
-            if (route === '/grants') return { state: 'OPEN' };
-            if (route === '/receipts/verify') return body;
-            if (route.endsWith('/finished')) return { result: envelope };
-            if (route.endsWith('/admissions/prepare'))
-              return resourceStore.publish(
-                'managed-tool-outcome',
-                Buffer.from(JSON.stringify(body)),
-              );
-            throw new Error('Unexpected publication route ' + route);
-          },
-        );
-        const first = await app(true);
-        const created = await headers(supertest(first).post('/session')).send({
-          sessionId: SESSION_ID,
-          sessionScope: 'thread',
-          managedSessionStore: store(),
-          toolProfile: 'hosted-workspace-shell/1',
-          captureBytes: 1024 * 1024,
-        });
-        expect(created.status).toBe(200);
-        const clientId = created.body.clientId as string;
-        const originalWrite = ManagedSessionRecordSink.prototype.write;
-        let killed = false;
-        if (sibling === 'agent-before-join')
-          vi.spyOn(HostedTeamSession.prototype, 'join').mockImplementationOnce(
-            async () => {
-              killed = true;
-              throw new Error('Harness killed');
-            },
-          );
-        vi.spyOn(
-          ManagedSessionRecordSink.prototype,
-          'write',
-        ).mockImplementation(async function (
-          this: ManagedSessionRecordSink,
-          item,
-        ) {
-          if (
-            sibling !== 'agent-before-join' &&
-            !killed &&
-            item.type === 'tool_result' &&
-            JSON.stringify(item.message).includes(
-              `"${sibling === 'agent-unnamed' ? 'agent' : sibling}"`,
-            )
-          ) {
-            killed = true;
-            throw new Error('Harness killed');
-          }
-          return originalWrite.call(this, item);
-        });
-        const teamCall = [
-          {
-            name: 'team_create',
-            callId: 'call-0',
-            args: { team_name: 'review' },
-            isClientInitiated: false,
-            prompt_id: PROMPT_ID,
-          },
-        ];
-        const siblingCall =
-          sibling === 'task_create'
-            ? {
-                name: 'task_create',
-                callId: 'call-2',
-                args: { subject: 'Audit the auth module', description: 'd' },
-                isClientInitiated: false,
-                prompt_id: PROMPT_ID,
-              }
-            : {
-                name: 'agent',
-                callId: 'call-2',
-                args: {
-                  description: 'audit auth',
-                  prompt: 'audit the auth module',
-                  ...(sibling === 'agent-unnamed' ? {} : { name: 'alice' }),
-                },
-                isClientInitiated: false,
-                prompt_id: PROMPT_ID,
-              };
-        const batch = [
-          {
-            name: 'run_shell_command',
-            callId: 'model-shell-call',
-            args: { command: 'printf hi' },
-            isClientInitiated: false,
-            prompt_id: PROMPT_ID,
-          },
-          siblingCall,
-          // A team call after the crash point never runs: it commits nothing.
-          {
-            name: 'task_create',
-            callId: 'call-3',
-            args: { subject: 'Fix the auth module', description: 'f' },
-            isClientInitiated: false,
-            prompt_id: PROMPT_ID,
-          },
-        ];
-        state.model.mockImplementationOnce(async ({ toolTurn, signal }) => {
-          await toolTurn!.declarations(signal);
-          await toolTurn!.execute(
-            teamCall,
-            teamCall.map((call) => ({
-              functionCall: {
-                id: call.callId,
-                name: call.name,
-                args: call.args,
-              },
-            })),
-            'test-model',
-            signal,
-          );
-          const answers = await toolTurn!.execute(
-            batch,
-            batch.map((call) => ({
-              functionCall: {
-                id: call.callId,
-                name: call.name,
-                args: call.args,
-              },
-            })),
-            'test-model',
-            signal,
-          );
-          void answers;
-          return { text: 'done', model: 'test-model' };
-        });
-        const prompt = [{ type: 'text', text: 'shell then sibling' }];
-        await headers(supertest(first).post(`/session/${SESSION_ID}/prompt`))
-          .set('X-Qwen-Client-Id', clientId)
-          .send({
-            prompt,
-            promptId: PROMPT_ID,
-            payloadDigest: `sha256:${createHash('sha256').update(JSON.stringify(prompt)).digest('hex')}`,
-          })
-          .expect(202);
-        await vi.waitFor(
-          async () => {
-            const status = await headers(
-              supertest(first).get(`/session/${SESSION_ID}/status`),
-            ).set('X-Qwen-Client-Id', clientId);
-            expect(status.body.hasActivePrompt).toBe(false);
-            expect(status.body.recoveryBlocked).toBe(true);
-          },
-          { timeout: settleTimeoutMs() },
-        );
-        expect(killed).toBe(true);
-        vi.mocked(ManagedSessionRecordSink.prototype.write).mockRestore();
-        await headers(supertest(first).delete(`/session/${SESSION_ID}`));
-        let resumed: Part[] | undefined;
-        state.model.mockImplementationOnce(async (input) => {
-          resumed = [
-            ...((input as { resumeFromToolResults?: Part[] })
-              .resumeFromToolResults ?? []),
-          ];
-          return { text: 'resumed', model: 'test-model' };
-        });
-        const second = await app(true);
-        const loaded = await headers(
-          supertest(second).post(`/session/${SESSION_ID}/load`),
-        ).send({ managedSessionStore: store() });
-        expect(loaded.status).toBe(200);
-        await vi.waitFor(() => expect(resumed).toBeDefined(), {
-          timeout: settleTimeoutMs(),
-        });
-        const answer = JSON.stringify(
-          resumed!.find((part) => part.functionResponse?.id === 'call-2')
-            ?.functionResponse?.response,
-        );
-        expect(answer).toContain(expected);
-        if (sibling === 'agent-unnamed')
-          expect(answer).not.toContain('joined team');
-        expect(
-          JSON.stringify(
-            resumed!.find((part) => part.functionResponse?.id === 'call-3')
-              ?.functionResponse?.response,
-          ),
-        ).toContain('The tool call never ran');
-        expect(
-          resumed!.some(
-            (part) => part.functionResponse?.id === 'model-shell-call',
-          ),
-        ).toBe(true);
-        await vi.waitFor(
-          async () => {
-            const status = await headers(
-              supertest(second).get(`/session/${SESSION_ID}/status`),
-            ).set('X-Qwen-Client-Id', loaded.body.clientId as string);
-            expect(status.body.hasActivePrompt).toBe(false);
-          },
-          { timeout: settleTimeoutMs() },
-        );
-        await headers(supertest(second).delete(`/session/${SESSION_ID}`));
-      } finally {
-        domainEnablement.childRun = true;
-      }
+      await crashPublicationTurn(sibling);
+      const { second, loaded, resumed } = await resumePublicationTurn();
+      const answer = JSON.stringify(
+        resumed.find((part) => part.functionResponse?.id === 'call-2')
+          ?.functionResponse?.response,
+      );
+      expect(answer).toContain(expected);
+      if (sibling === 'agent-unnamed')
+        expect(answer).not.toContain('joined team');
+      await vi.waitFor(
+        async () => {
+          const status = await headers(
+            supertest(second).get(`/session/${SESSION_ID}/status`),
+          ).set('X-Qwen-Client-Id', loaded.body.clientId as string);
+          expect(status.body.hasActivePrompt).toBe(false);
+        },
+        { timeout: settleTimeoutMs() },
+      );
+      await headers(supertest(second).delete(`/session/${SESSION_ID}`));
     },
     30_000,
   );
@@ -1433,25 +1103,7 @@ describe('Hosted Harness Runtime turn takeover', () => {
         });
         expect(created.status).toBe(200);
         const clientId = created.body.clientId as string;
-        const originalWrite = ManagedSessionRecordSink.prototype.write;
-        let killed = false;
-        vi.spyOn(
-          ManagedSessionRecordSink.prototype,
-          'write',
-        ).mockImplementation(async function (
-          this: ManagedSessionRecordSink,
-          item,
-        ) {
-          if (
-            !killed &&
-            item.type === 'tool_result' &&
-            JSON.stringify(item.message).includes(`"${kind}"`)
-          ) {
-            killed = true;
-            throw new Error('Harness killed');
-          }
-          return originalWrite.call(this, item);
-        });
+        const killed = killHarnessOnToolResult(kind);
         const team = {
           name: 'team_create',
           callId: 'call-t',
@@ -1534,7 +1186,7 @@ describe('Hosted Harness Runtime turn takeover', () => {
           },
           { timeout: settleTimeoutMs() },
         );
-        expect(killed).toBe(true);
+        expect(killed()).toBe(true);
         vi.mocked(ManagedSessionRecordSink.prototype.write).mockRestore();
         await headers(
           supertest(first).post(`/session/${SESSION_ID}/detach`),

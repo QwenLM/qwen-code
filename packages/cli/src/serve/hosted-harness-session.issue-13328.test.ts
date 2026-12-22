@@ -42,7 +42,7 @@ import {
 } from './hosted-workspace-broker.js';
 import { WORKSPACE_CAPABILITY_DIGEST } from './managed-workspace-activation.js';
 import type { HostedWorkspaceToolTurn } from './hosted-workspace-tool-turn.js';
-import * as stdio from '../utils/stdioHelpers.js';
+import * as stdio from '@qwen-code/serve/support/utils/stdioHelpers.js';
 
 const state = vi.hoisted(() => ({
   root: '',

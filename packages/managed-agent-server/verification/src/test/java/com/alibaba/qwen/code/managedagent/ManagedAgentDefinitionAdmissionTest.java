@@ -104,7 +104,9 @@ class ManagedAgentDefinitionAdmissionTest {
                 .build()).sessionId());
         var before = selected.requireSession(tenant, id);
         var admitted = transactions.execute(status -> selected.requireMcpManagement(tenant, "second", id, "operation"));
-        assertThat(admitted).isEqualTo(before);
+        // Message materialization refreshes lastActivity asynchronously.
+        assertThat(admitted).usingRecursiveComparison()
+                .ignoringFields("lastActivity").isEqualTo(before);
         assertThatThrownBy(() -> transactions.execute(status -> selected.requireMcpManagement(tenant, "reader", id, null)))
                 .isInstanceOfSatisfying(ManagedAgentException.class,
                         error -> assertThat(error.getCode()).isEqualTo("session_operation_forbidden"));

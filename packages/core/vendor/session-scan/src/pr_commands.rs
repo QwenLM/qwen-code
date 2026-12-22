@@ -5,12 +5,12 @@ use std::io::{self, BufWriter, Read, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Mutex;
-use std::thread;
 
 use crate::json::{
     contains_bytes_anchored, has_duplicate_or_valid_tail, write_json_str, JsonParser,
 };
 use crate::platform::{open_regular_nofollow, SafeOpen};
+use crate::thread_pool::parallel_workers;
 
 const PR_CMD_READ_BUF_SIZE: usize = 64 * 1024;
 const MAX_PR_CMD_LINE_BYTES: usize = 4 * 1024 * 1024;
@@ -19,7 +19,12 @@ const MAX_PR_CMD_LINE_BYTES: usize = 4 * 1024 * 1024;
 const PR_COMMAND_MAX_UTF16_LEN: usize = 16 * 1024;
 const PR_REVIEW_MARKER: &[u8] = b"/review";
 const PR_VERIFY_MARKER: &[u8] = b"/verify-pr";
-const PR_CMD_TAIL_OVERLAP: usize = if PR_REVIEW_MARKER.len() > PR_VERIFY_MARKER.len() {
+const PR_AUTOFIX_MARKER: &[u8] = b"/autofix-pr";
+const PR_CMD_TAIL_OVERLAP: usize = if PR_AUTOFIX_MARKER.len() > PR_REVIEW_MARKER.len()
+    && PR_AUTOFIX_MARKER.len() > PR_VERIFY_MARKER.len()
+{
+    PR_AUTOFIX_MARKER.len()
+} else if PR_REVIEW_MARKER.len() > PR_VERIFY_MARKER.len() {
     PR_REVIEW_MARKER.len()
 } else {
     PR_VERIFY_MARKER.len()
@@ -35,6 +40,7 @@ enum PrCommandFileResult {
 fn contains_pr_command_marker(haystack: &[u8]) -> bool {
     contains_bytes_anchored(haystack, PR_REVIEW_MARKER, 1)
         || contains_bytes_anchored(haystack, PR_VERIFY_MARKER, 1)
+        || contains_bytes_anchored(haystack, PR_AUTOFIX_MARKER, 1)
 }
 
 fn parse_json_is_js_truthy(p: &mut JsonParser<'_>, depth: usize) -> Result<bool, ()> {
@@ -377,7 +383,10 @@ fn extract_pr_command_prompt(line: &[u8]) -> Result<Option<String>, ()> {
             let trimmed = prompt.trim_start_matches(|c: char| {
                 (c.is_whitespace() && c != '\u{0085}') || c == '\u{feff}'
             });
-            if trimmed.starts_with("/review") || trimmed.starts_with("/verify-pr") {
+            if trimmed.starts_with("/review")
+                || trimmed.starts_with("/verify-pr")
+                || trimmed.starts_with("/autofix-pr")
+            {
                 Ok(Some(prompt))
             } else {
                 Ok(None)
@@ -442,9 +451,9 @@ fn scan_one_pr_command_file(
             Err(_) => return PrCommandFileResult::Fallback { idx },
         };
         let chunk = &read_buf[..n];
-        // Fast skip: if neither this 64 KiB chunk nor the 10-byte boundary
-        // spanning from the pending line prefix contains `/review` or
-        // `/verify-pr` (and `line_has_marker` is false), no line ending
+        // Fast skip: if neither this 64 KiB chunk nor the boundary spanning
+        // from the pending line prefix contains `/review`, `/verify-pr`, or
+        // `/autofix-pr` (and `line_has_marker` is false), no line ending
         // inside `chunk` can match — jump directly past its last `\n` in O(1)
         // with respect to `line_buf.len()`.
         let prefix_src: &[u8] = if discarding_long_line {
@@ -628,13 +637,33 @@ pub(crate) fn cmd_scan_pr_commands(threads: usize, files_stdin: bool) -> io::Res
     }
     let mut stdin_raw = String::new();
     io::stdin().read_to_string(&mut stdin_raw)?;
+    let stop = AtomicBool::new(false);
+    cmd_scan_pr_commands_with_io(threads, files_stdin, &stdin_raw, io::stdout(), &stop)
+}
+
+pub(crate) fn cmd_scan_pr_commands_with_io<W: Write + Send>(
+    threads: usize,
+    files_stdin: bool,
+    stdin_raw: &str,
+    sink: W,
+    stop: &AtomicBool,
+) -> io::Result<()> {
+    if !files_stdin {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "scan-pr-commands requires --files-stdin",
+        ));
+    }
     let files: Vec<String> = stdin_raw
         .lines()
         .filter(|l| !l.is_empty())
         .map(|l| l.to_string())
         .collect();
 
-    let out = Mutex::new(BufWriter::with_capacity(64 * 1024, io::stdout()));
+    let out = Mutex::new(BufWriter::with_capacity(64 * 1024, sink));
+    if stop.load(Ordering::Relaxed) {
+        return Ok(());
+    }
     {
         let mut guard = out.lock().unwrap();
         if let Err(e) = guard
@@ -650,49 +679,44 @@ pub(crate) fn cmd_scan_pr_commands(threads: usize, files_stdin: bool) -> io::Res
 
     if !files.is_empty() {
         let next_idx = AtomicUsize::new(0);
-        let stop = AtomicBool::new(false);
         let write_err: Mutex<Option<io::Error>> = Mutex::new(None);
         let worker_count = threads.clamp(1, 32).min(files.len());
         let files_ref = &files;
         let next_ref = &next_idx;
-        let stop_ref = &stop;
+        let stop_ref = stop;
         let out_ref = &out;
         let err_ref = &write_err;
 
-        thread::scope(|scope| {
-            for _ in 0..worker_count {
-                scope.spawn(move || {
-                    let mut read_buf = vec![0u8; PR_CMD_READ_BUF_SIZE];
-                    let mut line_buf: Vec<u8> = Vec::with_capacity(8 * 1024);
-                    loop {
-                        if stop_ref.load(Ordering::Relaxed) {
-                            break;
-                        }
-                        let idx = next_ref.fetch_add(1, Ordering::Relaxed);
-                        if idx >= files_ref.len() {
-                            break;
-                        }
-                        let res = scan_one_pr_command_file(
-                            idx,
-                            &files_ref[idx],
-                            stop_ref,
-                            &mut read_buf,
-                            &mut line_buf,
-                        );
-                        if stop_ref.load(Ordering::Relaxed) {
-                            break;
-                        }
-                        let mut guard = out_ref.lock().unwrap();
-                        if let Err(e) = emit_pr_command_file_result(&mut *guard, &res) {
-                            stop_ref.store(true, Ordering::Relaxed);
-                            let mut eg = err_ref.lock().unwrap();
-                            if eg.is_none() {
-                                *eg = Some(e);
-                            }
-                            break;
-                        }
+        parallel_workers(worker_count, || {
+            let mut read_buf = vec![0u8; PR_CMD_READ_BUF_SIZE];
+            let mut line_buf: Vec<u8> = Vec::with_capacity(8 * 1024);
+            loop {
+                if stop_ref.load(Ordering::Relaxed) {
+                    break;
+                }
+                let idx = next_ref.fetch_add(1, Ordering::Relaxed);
+                if idx >= files_ref.len() {
+                    break;
+                }
+                let res = scan_one_pr_command_file(
+                    idx,
+                    &files_ref[idx],
+                    stop_ref,
+                    &mut read_buf,
+                    &mut line_buf,
+                );
+                if stop_ref.load(Ordering::Relaxed) {
+                    break;
+                }
+                let mut guard = out_ref.lock().unwrap();
+                if let Err(e) = emit_pr_command_file_result(&mut *guard, &res) {
+                    stop_ref.store(true, Ordering::Relaxed);
+                    let mut eg = err_ref.lock().unwrap();
+                    if eg.is_none() {
+                        *eg = Some(e);
                     }
-                });
+                    break;
+                }
             }
         });
 
@@ -701,6 +725,9 @@ pub(crate) fn cmd_scan_pr_commands(threads: usize, files_stdin: bool) -> io::Res
                 return Ok(());
             }
             return Err(e);
+        }
+        if stop.load(Ordering::Relaxed) {
+            return Ok(());
         }
     }
 
@@ -875,6 +902,37 @@ mod tests {
     }
 
     #[test]
+    fn extract_pr_command_prompt_accepts_autofix_commands() {
+        assert_eq!(
+            extract_pr_command_prompt(
+                br#"{"type":"system","subtype":"slash_command","systemPayload":{"phase":"invocation","rawCommand":"/autofix-pr 77"}}"#
+            ),
+            Ok(Some("/autofix-pr 77".to_string()))
+        );
+        assert_eq!(
+            extract_pr_command_prompt(
+                br#"{"type":"user","message":{"parts":[{"text":"  /autofix-pr resume 88"}]}}"#
+            ),
+            Ok(Some("  /autofix-pr resume 88".to_string()))
+        );
+        assert_eq!(
+            extract_pr_command_prompt(
+                br#"{"type":"assistant","message":{"parts":[{"text":"/autofix-pr 99"}]}}"#
+            ),
+            Ok(None)
+        );
+        assert_eq!(
+            extract_pr_command_prompt(
+                br#"{"type":"user","message":{"parts":[{"text":"run /autofix-pr 99 now"}]}}"#
+            ),
+            Ok(None)
+        );
+        assert!(contains_pr_command_marker(b"prefix /autofix-pr 77"));
+        assert!(boundary_has_pr_marker(b"prefix /auto", b"fix-pr 77"));
+        assert!(!boundary_has_pr_marker(b"prefix /auto", b"xfix-pr 77"));
+    }
+
+    #[test]
     fn scan_one_pr_command_file_flushes_unterminated_eof_record() {
         let tmp = std::env::temp_dir().join(format!(
             "qwen-pr-cmd-eof-test-{}.jsonl",
@@ -882,7 +940,8 @@ mod tests {
         ));
         let content = concat!(
             "{\"type\":\"user\",\"message\":{\"parts\":[{\"text\":\"/review 4001\"}]}}\n",
-            "{\"type\":\"system\",\"subtype\":\"slash_command\",\"systemPayload\":{\"phase\":\"invocation\",\"rawCommand\":\"/verify-pr 4002\"}}"
+            "{\"type\":\"system\",\"subtype\":\"slash_command\",\"systemPayload\":{\"phase\":\"invocation\",\"rawCommand\":\"/verify-pr 4002\"}}\n",
+            "{\"type\":\"user\",\"message\":{\"parts\":[{\"text\":\"/autofix-pr resume 4003\"}]}}"
         );
         fs::write(&tmp, content).unwrap();
         let stop = AtomicBool::new(false);
@@ -895,7 +954,11 @@ mod tests {
                 assert_eq!(idx, 0);
                 assert_eq!(
                     prompts,
-                    vec!["/review 4001".to_string(), "/verify-pr 4002".to_string()]
+                    vec![
+                        "/review 4001".to_string(),
+                        "/verify-pr 4002".to_string(),
+                        "/autofix-pr resume 4003".to_string()
+                    ]
                 );
             }
             _ => panic!("expected Ok with unterminated EOF record"),

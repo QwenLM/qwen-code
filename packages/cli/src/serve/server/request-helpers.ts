@@ -11,8 +11,20 @@ import {
 import type { Request, Response } from 'express';
 import type { AcpSessionBridge } from '@qwen-code/acp-bridge/bridgeTypes';
 import { normalizeSessionIdForLookup } from '@qwen-code/serve/support/config/session-id.js';
-import { writeStderrLine } from '../../utils/stdioHelpers.js';
+import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import type { WorkspaceRequestContext } from '../workspace-service/index.js';
+import { requestWasAuthenticated } from '../auth.js';
+import { listenerIdentityOf } from '../local-control/listener-identity.js';
+import { getRequestOAuthSession } from '../remote-oauth/csrf.js';
+
+export function isLocalDesktopRequest(req: Request): true | undefined {
+  return detectFromLoopback(req) &&
+    listenerIdentityOf(req).kind === 'primary' &&
+    requestWasAuthenticated(req) &&
+    !getRequestOAuthSession(req)
+    ? true
+    : undefined;
+}
 
 export function sendJsonBodyParserError(res: Response, err: unknown): boolean {
   if (
@@ -126,6 +138,37 @@ export function safeBody(req: Request): Record<string, unknown> {
     out[key] = value;
   }
   return out;
+}
+
+export async function withRequestAbortSignal<T>(
+  req: Request,
+  res: Response,
+  fn: (signal: AbortSignal) => Promise<T>,
+): Promise<T | undefined> {
+  const controller = new AbortController();
+  const onRequestAborted = () => {
+    controller.abort(new DOMException('Request aborted', 'AbortError'));
+  };
+  const onResponseClosed = () => {
+    if (!res.writableEnded) {
+      controller.abort(new DOMException('Response closed', 'AbortError'));
+    }
+  };
+  req.once('aborted', onRequestAborted);
+  res.once('close', onResponseClosed);
+  if (req.aborted || res.destroyed) onRequestAborted();
+  try {
+    controller.signal.throwIfAborted();
+    const value = await fn(controller.signal);
+    if (controller.signal.aborted || res.destroyed) return undefined;
+    return value;
+  } catch (err) {
+    if (controller.signal.aborted || res.destroyed) return undefined;
+    throw err;
+  } finally {
+    req.off('aborted', onRequestAborted);
+    res.off('close', onResponseClosed);
+  }
 }
 
 export function parseRefreshSessionIds(

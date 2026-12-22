@@ -4,6 +4,8 @@
 
 状态：已实现并验证。基线：`origin/main` `7eeb28f931b`（2026-12-09）。
 
+> **更新（2026-12-17）：** 审批模式在桌面端与手机端均改为纯图标触发器。可见文字与下拉箭头已移除，`showModeLabel` 和工具栏的 `mode` 测量条目一并退役；悬停提示与 `aria-description` 提供当前模式名称，完全访问权限保留警示色。独立配置行及其 44 px 触控目标保持不变。下文关于审批模式文字标签的描述属于原始基线。
+
 ## 问题
 
 在竖屏手机（375–430 px 视口）上，`.footer`（`padding-inline: 20px`）与 `.content`（`padding: 12px` + `1.5px` 边框）叠加后，留给 `.toolbar` 的总宽度仅剩 308–363 px。移动端触控按钮统一要求 `min-width: 44px; height: 44px`，扣除固定按钮（`+`、审批模式、模型、发送，以及启用语音时的麦克风）后，留给审批模式与模型文字共同展开的总预算只有 80–139 px。
@@ -42,7 +44,7 @@
 
 当 `showMobileControlsRow` 为真时：
 
-- `showModeLabel`、`showPlanLabel` 与 `showWorkflowLabel` 保持 `true`。
+- `showPlanLabel` 与 `showWorkflowLabel` 保持 `true`；审批模式在配置行中保持纯图标。
 - `showModelLabel` 严格等于 `modelLabelReady`，避免模型尚未加载完成时渲染空文本标签，也避免泄漏跳过单行测量后残留的 `toolbarLabelVisibility.model` 初始 `true`。
 - 跳过单行 `toolbarLabelVisibility` 测量副作用；当 `showMobileControlsRow` 切回 `false` 时自动恢复测量。
 

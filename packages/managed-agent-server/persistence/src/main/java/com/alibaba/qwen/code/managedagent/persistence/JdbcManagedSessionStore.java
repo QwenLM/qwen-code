@@ -31,6 +31,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Repository;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Propagation;
@@ -60,6 +61,7 @@ public class JdbcManagedSessionStore
     private final JournalCommit commits;
     private final JdbcJournalPacks journalPacks;
     private final TransactionTemplate writerTransactions;
+    private final TransactionTemplate commitTransactions;
 
     public JdbcManagedSessionStore(JdbcTemplate jdbc) {
         this(jdbc, new JdbcManagedExtensionRecordStore(jdbc));
@@ -75,6 +77,20 @@ public class JdbcManagedSessionStore
                 null, null, null, null, null, WriterCredentialPolicy.unbound(), null);
     }
 
+    public JdbcManagedSessionStore(JdbcTemplate jdbc,
+            JdbcManagedExtensionRecordStore extensionRecords, JdbcManagedActionStore actions,
+            HarnessRules harnessRules,
+            JdbcWorkspaceExecutionStore lifecycleExecution,
+            SessionQueryStore lifecycleSessions,
+            ToolPublicationObjectStore publicationObjects,
+            JdbcManagedToolResultStore toolResults,
+            JournalEventTransport journalEventTransport,
+            WriterCredentialPolicy credentials,
+            ManagedAgentSettings sessionResourceSettings) {
+        this(jdbc, extensionRecords, actions, harnessRules, lifecycleExecution, lifecycleSessions,
+                publicationObjects, toolResults, journalEventTransport, credentials, sessionResourceSettings, null);
+    }
+
     @Autowired
     public JdbcManagedSessionStore(@Qualifier("managedJdbcTemplate") JdbcTemplate jdbc,
             JdbcManagedExtensionRecordStore extensionRecords, JdbcManagedActionStore actions,
@@ -85,16 +101,22 @@ public class JdbcManagedSessionStore
             @Nullable JdbcManagedToolResultStore toolResults,
             @Nullable JournalEventTransport journalEventTransport,
             WriterCredentialPolicy credentials,
-            @Nullable
-            ManagedAgentSettings sessionResourceSettings) {
+            @Nullable ManagedAgentSettings sessionResourceSettings,
+            @Qualifier("managedAgentTransactionManager") @Nullable PlatformTransactionManager transactionManager) {
         if (lifecycleExecution == null || lifecycleSessions == null) {
             lifecycleExecution = null;
             lifecycleSessions = null;
         }
-        var manager = new DataSourceTransactionManager(jdbc.getDataSource());
+        PlatformTransactionManager manager = transactionManager != null
+                ? transactionManager : new DataSourceTransactionManager(jdbc.getDataSource());
         this.writerTransactions = new TransactionTemplate(manager);
-        this.writerTransactions.setIsolationLevel(TransactionDefinition.ISOLATION_REPEATABLE_READ);
+        this.writerTransactions.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
         this.writerTransactions.setTimeout(30);
+        this.commitTransactions = new TransactionTemplate(manager);
+        this.commitTransactions.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
+        if (publicationObjects != null && extensionRecords != null) {
+            extensionRecords.setObjectStore(publicationObjects);
+        }
         ToolPublicationRetentionStore outputRetention = new ToolPublicationRetentionStore(jdbc, manager);
         this.journalPacks = sessionResourceSettings == null ? null
                 : new JdbcJournalPacks(jdbc, publicationObjects, sessionResourceSettings);
@@ -143,9 +165,15 @@ public class JdbcManagedSessionStore
         lifecycleAuthorization.authorizeOrdinary(tenantId, sessionId, writerToken, request);
     }
 
+    @Override
     public void authorizeOrdinaryReadOnly(String tenantId, String sessionId, String writerToken,
             ManagedSessionStoreModels.AuthorizeLifecycleRequest request) {
         lifecycleAuthorization.authorizeOrdinaryReadOnly(tenantId, sessionId, writerToken, request);
+    }
+
+    public boolean ordinaryClaimFindsNothing(String tenantId, String sessionId, String writerToken,
+            ManagedSessionStoreModels.AuthorizeLifecycleRequest request) {
+        return lifecycleAuthorization.ordinaryClaimFindsNothing(tenantId, sessionId, writerToken, request);
     }
 
     @Transactional
@@ -185,6 +213,16 @@ public class JdbcManagedSessionStore
     RestoreHead lockSnapshotWriter(String tenant, String session, String token,
             ManagedNativeJournalSnapshots.PublishRequest request) {
         return writerLifecycle.lockSnapshotWriter(tenant, session, token, request);
+    }
+
+    void requireCredential(String tenant, String workspace, String session, String token) {
+        JournalStoreRows.validateScope(tenant, workspace, session);
+        fencing.requireCredential(tenant, workspace, session, token);
+    }
+
+    RestoreHead lockRecoveryImageWriter(String tenant, String workspace, String session, String writer,
+            long generation, String token) {
+        return writerLifecycle.lockRecoveryImageWriter(tenant, workspace, session, writer, generation, token);
     }
 
     PublicationWriter lockPublicationWriter(String tenant, String workspace,
@@ -267,17 +305,48 @@ public class JdbcManagedSessionStore
     // Each commit locks its Session root and head rows first, serializing writes
     // for that Session while READ COMMITTED drops InnoDB gap locks across
     // adjacent Sessions on ma_resource, ma_resource_ref, ma_session_record and
-    // ma_user_message (#18793).
-    @Transactional(isolation = Isolation.READ_COMMITTED)
+    // ma_user_message (#18793). External diagnostic message bodies are prefetched
+    // before entering the commit transaction so OSS I/O never runs under the
+    // Session lock.
     public CommitReceipt commit(String tenantId, String sessionId,
             String writerToken, CommitTransactionRequest request) {
-        return commits.commit(tenantId, sessionId, writerToken, request, null);
+        return commit(tenantId, sessionId, writerToken, request, null);
     }
 
-    @Transactional(isolation = Isolation.READ_COMMITTED)
     public CommitReceipt commit(String tenantId, String sessionId, String writerToken,
             CommitTransactionRequest request, RuntimeLifecycleAuthority authority) {
-        return commits.commit(tenantId, sessionId, writerToken, request, authority);
+        requireCredential(tenantId, request.workspaceId(), sessionId, writerToken);
+        Map<String, byte[]> externalBodies = prefetchDiagnosticMessages(tenantId, sessionId, request);
+        return commitTransactions.execute(status -> commits.commit(
+                tenantId, sessionId, writerToken, request, authority, externalBodies));
+    }
+
+    public List<CommitReceipt> commitBatch(String tenantId, String sessionId, String writerToken,
+            List<CommitTransactionRequest> requests) {
+        if (requests == null || requests.isEmpty()) {
+            throw JournalStoreRows.invalid("A commit batch requires at least one transaction.");
+        }
+        for (CommitTransactionRequest request : requests) {
+            if (request == null) {
+                throw JournalStoreRows.invalid("A commit batch entry must not be null.");
+            }
+            requireCredential(tenantId, request.workspaceId(), sessionId, writerToken);
+        }
+        List<Map<String, byte[]>> externalBodies = requests.stream()
+                .map(request -> prefetchDiagnosticMessages(tenantId, sessionId, request))
+                .toList();
+        return commitTransactions.execute(status -> commits.commitBatch(
+                tenantId, sessionId, writerToken, requests, externalBodies));
+    }
+
+    private Map<String, byte[]> prefetchDiagnosticMessages(String tenantId, String sessionId,
+            CommitTransactionRequest request) {
+        if (publicationObjects == null
+                || !SessionResourceObjectReader.hasExternalManagedMessageCandidate(request)) {
+            return Map.of();
+        }
+        return SessionResourceObjectReader.prefetchDiagnosticMessages(
+                jdbc, publicationObjects, tenantId, request.workspaceId(), sessionId, request);
     }
 
     @Transactional(readOnly = true)
@@ -286,7 +355,7 @@ public class JdbcManagedSessionStore
         return historyQueries.restore(tenantId, workspaceId, sessionId, writerToken);
     }
 
-    @Transactional(readOnly = true)
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public TransactionPage transactions(String tenantId, String workspaceId,
             String sessionId, String writerToken, long afterRevision,
             int limit) {

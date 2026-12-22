@@ -85,6 +85,37 @@ describe('Session LoopWakeup active-work holds', () => {
     expect(session.collectActiveWorkHolds()).not.toContainEqual(loopHold);
   });
 
+  it('defers preferences to the next prompt and keeps a passive wakeup through cancellation', async () => {
+    const scheduler = new CronScheduler();
+    mockConfig.isCronEnabled = vi.fn().mockReturnValue(true);
+    mockConfig.getCronScheduler = vi.fn().mockReturnValue(scheduler);
+    mockConfig.setWorkspaceModelPreferences = vi.fn();
+    scheduler.scheduleWakeup(60, 'still pending');
+
+    expect(session.isIdle()).toBe(false);
+    expect(
+      session.reloadWorkspaceModelPreferences({ reasoningEffort: 'high' }),
+    ).toBe(false);
+    expect(mockConfig.setWorkspaceModelPreferences).not.toHaveBeenCalled();
+
+    await expect(session.cancelPendingPrompt()).rejects.toThrow(
+      'Not currently generating',
+    );
+    expect(scheduler.hasPendingWakeups).toBe(true);
+
+    mockChat.sendMessageStream = vi.fn().mockResolvedValue(createEmptyStream());
+    await session.prompt({
+      sessionId: session.sessionId,
+      prompt: [{ type: 'text', text: 'continue' }],
+    });
+    expect(mockConfig.setWorkspaceModelPreferences).toHaveBeenCalledWith(
+      {},
+      'high',
+      false,
+    );
+    scheduler.stop();
+  });
+
   it('carries the hold from scheduled wakeup through automatic turn completion and releases afterward', async () => {
     const { getChanges } = createReportingSession();
     const scheduler = new CronScheduler();

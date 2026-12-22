@@ -14,6 +14,7 @@ import type {
   DaemonUserShellTranscriptBlock,
 } from '@qwen-code/sdk/daemon';
 import { extractTodosFromToolCall } from '../utils/todos.js';
+import { formatAsyncUserReply } from '@qwen-code/qwen-code-core/utils/async-user-reply.js';
 import { groupParallelAgents } from './parallelAgentGrouping.js';
 import {
   assistantBlockRendersAsSystemNotice,
@@ -1347,6 +1348,34 @@ describe('transcriptBlocksToDaemonMessages', () => {
           displayName: 'support-branch-new3 (Branch 2)',
         },
       }),
+    ]);
+  });
+
+  it('unwraps live and replayed answers but preserves unpaired user text', () => {
+    const source = 'mid_turn_message_injected';
+    const text = formatAsyncUserReply('question-1', {
+      0: 'North, West',
+      1: 'Keep </ask_user_reply> & "quotes".',
+    });
+    expect(text.match(/<\/ask_user_reply>/g)).toHaveLength(1);
+    const content = 'North, West\nKeep </ask_user_reply> & "quotes".';
+    const invalid = '<ask_user_reply>{"answers":[]}</ask_user_reply>';
+    const messages = transcriptBlocksToDaemonMessages([
+      statusBlock('live', text, 1, { source }),
+      statusBlock('items', '', 1, {
+        source,
+        data: { items: [{ content: [{ type: 'text', text }] }] },
+      }),
+      textBlock('replay', 'user', text, 2, false, { meta: { source } }),
+      textBlock('pasted', 'user', text, 3),
+      textBlock('ordinary', 'user', invalid, 4),
+    ]);
+    expect(messages).toMatchObject([
+      { role: 'system', content, source },
+      { role: 'system', content, source },
+      { role: 'system', content, source },
+      { role: 'user', content: text },
+      { role: 'user', content: invalid },
     ]);
   });
 
@@ -5112,17 +5141,18 @@ describe('transcriptBlocksToDaemonMessages', () => {
     ]);
   });
 
-  it('preserves cancellation duration for rendering', () => {
+  it('preserves cancellation duration and reason for rendering', () => {
     const messages = transcriptBlocksToDaemonMessages([
       {
         ...promptCancelledBlock('cancel-1', 20),
         elapsedMs: 10999,
+        reason: 'permission_timeout',
         promptId: 'p1',
       },
     ]);
     expect(messages[0]).toMatchObject({
       source: 'prompt_cancelled',
-      data: { elapsedMs: 10999 },
+      data: { elapsedMs: 10999, reason: 'permission_timeout' },
     });
   });
 

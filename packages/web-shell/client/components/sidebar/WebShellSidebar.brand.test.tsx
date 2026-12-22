@@ -204,6 +204,61 @@ afterEach(() => {
 });
 
 describe('sidebar brand', () => {
+  it('omits the default parameter when only creation sorting is supported', () => {
+    mocks.connection.capabilities = {
+      qwenCodeVersion: '1.2.3',
+      features: ['session_created_at_sort'],
+    };
+    renderSidebar();
+    expect(catalogOptions).toHaveBeenCalled();
+    expect(
+      catalogOptions.mock.calls.every(
+        ([options]) => options.sortBy === undefined,
+      ),
+    ).toBe(true);
+  });
+
+  it('restores creation order when the daemon regains support', () => {
+    const key = `web-shell:session-sort:${window.location.origin}`;
+    localStorage.setItem(key, 'createdAt');
+    for (const [features, expected] of [
+      [['session_created_at_sort'], 'createdAt'],
+      [['session_recency_sort'], 'recencyAt'],
+      [[], undefined],
+      [
+        [
+          'session_created_at_sort',
+          'session_recency_sort',
+          'session_parent_activity_sort',
+        ],
+        'createdAt',
+      ],
+    ] as const) {
+      catalogOptions.mockClear();
+      mocks.connection.capabilities = {
+        qwenCodeVersion: '1.2.3',
+        features: [...features],
+      };
+      renderSidebar();
+      const active = catalogOptions.mock.calls.filter(
+        ([options]) =>
+          options.archiveState === 'active' && options.group !== 'pinned',
+      );
+      expect(active.length).toBeGreaterThan(0);
+      for (const [options] of active) {
+        if (
+          features.some((feature) => feature === 'session_parent_activity_sort')
+        )
+          expect(options.groupByParent).toBe(true);
+        else expect(options).not.toHaveProperty('groupByParent');
+      }
+      expect(active.every(([options]) => options.sortBy === expected)).toBe(
+        true,
+      );
+      expect(localStorage.getItem(key)).toBe('createdAt');
+    }
+  });
+
   it('switches the recent catalog to recency when supported without sending it to old servers', () => {
     renderSidebar();
     expect(
@@ -624,5 +679,27 @@ describe('sidebar brand', () => {
     expect(navBtn?.textContent).toContain('Artifacts');
     clickSidebarElement(navBtn);
     expect(onOpenArtifacts).toHaveBeenCalledOnce();
+  });
+
+  it('excludes channelEvents from DEFAULT_PRIMARY_NAV_ITEMS while keeping explicit legacy host opt-in working', () => {
+    expect(DEFAULT_PRIMARY_NAV_ITEMS).toContain('channels');
+    expect(DEFAULT_PRIMARY_NAV_ITEMS).not.toContain('channelEvents');
+
+    const onOpenChannelEvents = vi.fn();
+    renderSidebar(undefined, undefined, { onOpenChannelEvents });
+    expect(
+      container.querySelector('button[aria-label="Channel events"]'),
+    ).toBeNull();
+
+    renderSidebar(undefined, undefined, {
+      onOpenChannelEvents,
+      primaryNav: { items: ['channels', 'channelEvents'] },
+    });
+    const legacyBtn = Array.from(container.querySelectorAll('button')).find(
+      (btn) => btn.textContent?.includes('Channel events'),
+    );
+    expect(legacyBtn).not.toBeNull();
+    clickSidebarElement(legacyBtn!);
+    expect(onOpenChannelEvents).toHaveBeenCalledOnce();
   });
 });

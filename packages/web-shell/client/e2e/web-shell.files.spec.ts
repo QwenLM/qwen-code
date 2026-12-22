@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import ExcelJS from 'exceljs';
-import { expect, test, type Page } from './utils/test';
+import { expect, test, type Locator, type Page } from './utils/test';
 import {
   assistantTextEvent,
   createWebShellDaemonScenario,
@@ -278,6 +278,14 @@ async function openFiles(
       rootUpdated = true;
     },
   };
+}
+
+async function clickVirtualFileTreeRow(row: Locator) {
+  await row.scrollIntoViewIfNeeded();
+  await expect(row).toBeInViewport({ ratio: 1 });
+  // Pierre disables pointer events on virtual rows while scrolling.
+  await expect(row).toHaveCSS('pointer-events', 'auto');
+  await row.click();
 }
 
 test('@smoke reads a secondary workspace through qualified content endpoints', async ({
@@ -570,7 +578,8 @@ test('@smoke browses files with Pierre, previews Markdown and source, and restor
     content.getByRole('heading', { name: 'Workspace guide' }),
   ).toBeVisible();
   await tree.getByRole('treeitem', { name: 'src', exact: true }).click();
-  await tree.getByRole('treeitem', { name: 'app.ts', exact: true }).click();
+  const appRow = tree.getByRole('treeitem', { name: 'app.ts', exact: true });
+  await clickVirtualFileTreeRow(appRow);
   await expect(content.getByTestId('pierre-file-preview')).toContainText(
     'Hello, files',
   );
@@ -2222,10 +2231,7 @@ test('@smoke file-row drops preserve preview and use server-confirmed collision 
   const sidebar = browser.getByTestId('workspace-file-sidebar');
   await sidebar.getByRole('treeitem', { name: 'src', exact: true }).click();
   const row = sidebar.getByRole('treeitem', { name: 'guide.md', exact: true });
-  // Scrolling recycles virtual rows; resolve the target again before clicking.
-  await row.scrollIntoViewIfNeeded();
-  await expect(row).toBeInViewport({ ratio: 1 });
-  await row.click();
+  await clickVirtualFileTreeRow(row);
   await expect(browser.getByTestId('workspace-file-content')).toContainText(
     'Nested guide',
   );
