@@ -17,6 +17,7 @@ import {
 } from './__tests__/acp-agent-fixture.js';
 import { describe, it, expect, vi } from 'vitest';
 import { runAcpAgent } from './acpAgent.js';
+import { Session } from './session/Session.js';
 import {
   AuthType,
   type ContentGeneratorConfig,
@@ -1449,4 +1450,36 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       await agentPromise;
     },
   );
+
+  it('uses the model-preference key for serve-mode command effort', async () => {
+    vi.stubEnv('QWEN_CODE_SERVE', '1');
+    const sessionId = 'serve-command-effort';
+    await setupSessionMocks(sessionId);
+    const { agent, agentPromise } = await bootAcpAgent();
+    try {
+      await agent.newSession({ cwd: '/tmp', mcpServers: [] });
+      const callback = vi.mocked(Session).mock.calls.at(-1)?.[10] as (
+        effort: string,
+      ) => Promise<void>;
+      Object.assign(lastSessionMock!, {
+        sendUpdate: vi.fn().mockResolvedValue(undefined),
+      });
+      const setOption = vi
+        .spyOn(agent, 'setSessionConfigOption')
+        .mockResolvedValue({ configOptions: [], _meta: {} } as never);
+
+      await callback('high');
+
+      expect(setOption).toHaveBeenCalledWith({
+        sessionId,
+        configId: 'reasoning_effort',
+        value: 'high',
+        _meta: { 'qwenCode/persistModelReasoningPreference': true },
+      });
+    } finally {
+      vi.unstubAllEnvs();
+      mockConnectionState.resolve();
+      await agentPromise;
+    }
+  });
 });

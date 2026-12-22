@@ -156,6 +156,37 @@ describe('createServeApp', () => {
       expect(bridge.calls[0]?.workspaceCwd).toBe(WS_BOUND);
     });
 
+    it('forwards persistReasoningPreference only when requested', async () => {
+      const bridge = fakeBridge();
+      const app = createServeApp(
+        { ...baseOpts, workspace: WS_BOUND },
+        undefined,
+        { bridge, primaryWorkspaceTrusted: true },
+      );
+      const res = await request(app)
+        .post('/session')
+        .set('Host', `127.0.0.1:${baseOpts.port}`)
+        .send({ cwd: WS_BOUND, persistReasoningPreference: true });
+      expect(res.status).toBe(200);
+      expect(bridge.calls[0]?.persistReasoningPreference).toBe(true);
+
+      const plainBridge = fakeBridge();
+      const plainApp = createServeApp(
+        { ...baseOpts, workspace: WS_BOUND },
+        undefined,
+        { bridge: plainBridge, primaryWorkspaceTrusted: true },
+      );
+      const plainRes = await request(plainApp)
+        .post('/session')
+        .set('Host', `127.0.0.1:${baseOpts.port}`)
+        .send({ cwd: WS_BOUND });
+      expect(plainRes.status).toBe(200);
+      expect(plainBridge.calls[0]).toBeDefined();
+      expect('persistReasoningPreference' in (plainBridge.calls[0] ?? {})).toBe(
+        false,
+      );
+    });
+
     it('returns retryable unavailable while the only workspace runtime is being replaced', async () => {
       const bridge = fakeBridge();
       const runtime = makeWorkspaceRuntimeForTest({
