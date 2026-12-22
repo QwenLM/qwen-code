@@ -1444,7 +1444,7 @@ describe('observeWorkspacePrBindings', () => {
     const second = await readPrWatchState(dir, id);
     expect(second.kind).toBe('state');
     if (second.kind === 'state') {
-      expect(second.state.isDraft).toBeUndefined();
+      expect(second.state.isDraft).toBe(false);
       expect(second.state.mergeStateStatus).toBe('clean');
       expect(second.state.unresolvedReviewThreads).toBe(4);
       expect(second.state.unresolvedReviewThreadsTruncated).toBe(true);
@@ -2038,6 +2038,19 @@ describe('observeWorkspacePrBindings', () => {
     );
     expect(result.consumed).toBe(0);
     expect(view).not.toHaveBeenCalled();
+  });
+
+  it('requires an owner-scoped observation even after a sibling viewed the PR', async () => {
+    const view = vi.fn(async (url: string) => okResult(url));
+    const id = prWatchIdentityFromUrl(prUrl(42))!;
+    const keys = new Set([`${id.host}/${id.repo}#${id.number}`]);
+    const onAutofixObservation = vi.fn().mockResolvedValue(undefined);
+    await observeWorkspacePrBindings(
+      [binding(42)],
+      { ...makeDeps(view), nativeKeys: keys, onAutofixObservation },
+      { viewedThisTick: keys },
+    );
+    expect(onAutofixObservation).toHaveBeenCalledTimes(1);
   });
 
   it('skips a PR already viewed this tick (cross-workspace dedup)', async () => {

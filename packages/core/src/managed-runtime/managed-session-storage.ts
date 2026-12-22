@@ -11,13 +11,13 @@ import {
   MANAGED_SESSION_LIMITS,
   ManagedSessionRecordError,
   createManagedSessionEventInterner,
-  decodedManagedSessionCommitDigest,
-  decodedManagedSessionEventsDigest,
   managedSessionKeysEqual,
   parseManagedSessionCommitMarkerFromRecordJson,
   parseManagedSessionEventFromRecordJson,
   parseManagedSessionHeader,
   parseManagedSessionRecordJson,
+  parsedManagedSessionCommitDigest,
+  parsedManagedSessionEventsDigest,
   type ManagedSessionCommitMarker,
   type ManagedSessionDurableRef,
   type ManagedSessionEvent,
@@ -175,6 +175,15 @@ export interface ManagedSessionParsedTransaction {
   readonly commitDigest: string;
 }
 
+export interface ManagedSessionAppendOptions {
+  /**
+   * The caller's next step is another commit, before anything outside the
+   * Harness depends on this one: a store may send the two together
+   * (design 2026-12-21-hosted-journal-commit-batching).
+   */
+  readonly batchWithNext?: boolean;
+}
+
 /**
  * Physical writer for one Managed Session journal.
  *
@@ -187,7 +196,10 @@ export interface ManagedSessionJournalHandle
   appendTransaction(
     records: readonly unknown[],
     parsed?: ManagedSessionParsedTransaction,
+    options?: ManagedSessionAppendOptions,
   ): Promise<void>;
+  /** Sends commits held for a later one; resolves at once when there are none. */
+  sendHeldCommits?(): Promise<void>;
   /**
    * Reads committed events after `afterSequence` (up to `limit`) directly from
    * the durable store. Present when the store can serve evicted events (such as
@@ -264,6 +276,12 @@ export interface ManagedSessionJournalStore {
 }
 
 export interface ManagedSessionResourceStore {
+  /**
+   * True when the store accepts oversized immutable bodies (such as
+   * `managed-message` > 64 KiB) directly in external object storage without
+   * splitting them into inline chunks.
+   */
+  readonly supportsExternalObjects?: boolean;
   /**
    * An explicit resourceId republishes bytes another owner already named
    * (a worker-owned delivery entry carries its complete refs); omitting it
@@ -428,7 +446,7 @@ export function decodeManagedSessionJournalLine(
       record,
       byteLength,
       marker,
-      commitDigest: decodedManagedSessionCommitDigest(marker),
+      commitDigest: parsedManagedSessionCommitDigest(marker),
     } as ManagedSessionJournalLine;
   }
   return { record, byteLength } as ManagedSessionJournalLine;
@@ -563,7 +581,7 @@ function scanJournalLines(
         `session log line ${index + 1} does not cover the preceding events.`,
       );
     }
-    if (marker.eventsDigest !== decodedManagedSessionEventsDigest(pending)) {
+    if (marker.eventsDigest !== parsedManagedSessionEventsDigest(pending)) {
       throw new ManagedSessionRecordError(
         `session log line ${index + 1} does not match the preceding event content.`,
       );

@@ -96,10 +96,14 @@ import {
   runHostedTurnTiming,
 } from '../hosted-turn-timing.js';
 import {
+  canProjectHostedHistoryFromCompaction,
   consumedHostedModelRounds,
+  excludedHostedPrompts,
   isExcludedHostedRecord,
+  lastManagedProjectedRecordUuid,
   normalizeHostedTurnRecords,
 } from '../hosted-turn-history.js';
+import type { HostedTurnTokenCounts } from '../hosted-turn-token-counts.js';
 import { readHostedQuestionDecision } from '../hosted-user-question.js';
 import { isHostedWakeContinuationId } from '../hosted-wake-continuation.js';
 import {
@@ -203,6 +207,33 @@ interface AdmittedHostedPrompt {
   readonly eventDelivery?: 'ingest';
 }
 
+const APPROVAL_SELECTION_TOOL_PROFILES: readonly string[] = [
+  'hosted-workspace-files/1',
+  'hosted-workspace-shell/1',
+  'hosted-workspace-shell/3',
+  'hosted-workspace-shell/4',
+  'hosted-workspace-files/3',
+  'hosted-workspace-files/4',
+  HOSTED_WORKSPACE_EXTERNAL_FILES_PROFILE,
+  HOSTED_WORKSPACE_EXTERNAL_SHELL_PROFILE,
+];
+
+const BUILTIN_APPROVAL_SELECTION_TOOL_PROFILES: readonly string[] = [
+  ...APPROVAL_SELECTION_TOOL_PROFILES,
+  'hosted-workspace-files/2',
+];
+
+function isExternalShellNonAskingMode(
+  toolProfile: string | undefined,
+  mode: string,
+): boolean {
+  return (
+    toolProfile === HOSTED_WORKSPACE_EXTERNAL_SHELL_PROFILE &&
+    mode !== 'default' &&
+    mode !== 'auto-edit'
+  );
+}
+
 export async function hostedApprovalForTurn(
   session: HostedSession,
   promptId: string,
@@ -212,22 +243,24 @@ export async function hostedApprovalForTurn(
   const live =
     session.stores &&
     !session.definition?.['lineage'] &&
-    [
-      'hosted-workspace-files/1',
-      'hosted-workspace-shell/1',
-      'hosted-workspace-shell/3',
-      'hosted-workspace-shell/4',
-      'hosted-workspace-files/3',
-      HOSTED_WORKSPACE_EXTERNAL_FILES_PROFILE,
-      HOSTED_WORKSPACE_EXTERNAL_SHELL_PROFILE,
-      'hosted-workspace-files/4',
-    ].includes(session.toolProfile ?? '');
+    APPROVAL_SELECTION_TOOL_PROFILES.includes(session.toolProfile ?? '');
+  const readLiveApproval = async () => {
+    const current = await session.stores!.approvalSelection();
+    if (
+      current &&
+      isExternalShellNonAskingMode(session.toolProfile, current.mode)
+    )
+      throw new Error(
+        'Hosted approval selection is unavailable for this tool profile.',
+      );
+    return current;
+  };
   const admission = admitted
     ? admitted.approvalSelection
     : await readHostedTurnApprovalSelection(
         session.managed,
         promptId,
-        live ? () => session.stores!.approvalSelection() : undefined,
+        live ? readLiveApproval : undefined,
       );
   const settings = admission
     ? (await hostedTurnApproval(
@@ -246,7 +279,7 @@ export async function hostedApprovalForTurn(
           readSettings: createHostedLiveApprovalReader(
             settings,
             admission,
-            () => session.stores!.approvalSelection(),
+            readLiveApproval,
           ),
         }
       : {}),
@@ -792,20 +825,45 @@ export async function executeHostedTurn(
     promptId,
     async (modelScope) =>
       harness.run(async () => {
-        const projected = await session.managed.sink.project();
-        const rawModelRecords =
-          await session.managed.sink.projectModelRecords();
-        const unanswered = unansweredPrompts(session, projected);
+        const committedSequence = authority.committedSequence;
+        const turnEvents = authority.eventsInSequenceRange(
+          1,
+          committedSequence,
+        );
+        const { records: projected, modelRecords: rawModelRecords } =
+          await session.managed.sink.projectTurnRecords(
+            committedSequence,
+            turnEvents,
+            resumeFromToolResults
+              ? undefined
+              : {
+                  fromLastCompaction: (summary, compactionSequence) =>
+                    canProjectHostedHistoryFromCompaction(
+                      turnEvents,
+                      summary,
+                      compactionSequence,
+                    ),
+                },
+          );
+        const unanswered = excludedHostedPrompts(turnEvents, projected);
         const modelRecords = normalizeHostedTurnRecords(
           rawModelRecords,
           unanswered,
         );
-        const settledPrompts = new Set(
-          authority
-            .eventsInSequenceRange(1, authority.committedSequence)
-            .filter((event) => event.kind === 'turn.settled')
-            .map((event) => event.payload['turnId']),
-        );
+        const settledPrompts = new Set<unknown>();
+        let isUserPrompt = false;
+        for (const event of turnEvents) {
+          if (event.kind === 'turn.settled') {
+            settledPrompts.add(event.payload['turnId']);
+          } else if (
+            !isUserPrompt &&
+            event.kind === 'input.accepted' &&
+            event.payload['inputId'] === promptId &&
+            event.payload['source'] === 'hosted-harness'
+          ) {
+            isUserPrompt = true;
+          }
+        }
         const history = (
           session.toolProfile
             ? modelRecords.filter(
@@ -817,7 +875,9 @@ export async function executeHostedTurn(
               )
             : modelRecords
         ).filter((entry) => !isExcludedHostedRecord(entry, unanswered));
-        let parentUuid = projected.at(-1)?.uuid ?? null;
+        let parentUuid =
+          projected.at(-1)?.uuid ??
+          lastManagedProjectedRecordUuid(turnEvents, committedSequence);
         if (!resumeFromToolResults && !resumeApproval && !resumeModel) {
           const continuation = isHostedWakeContinuationId(promptId);
           const inputRecord = record(
@@ -876,13 +936,18 @@ export async function executeHostedTurn(
             'uuid' | 'timestamp' | 'clientInitiatedSkills' | 'hostedModelRound'
           >,
           diagnostics?: readonly ManagedInvocationObservation[],
+          batchWithNext?: boolean,
         ) => {
           const message = messageRecord(type, parts, model, identity);
           if (type === 'assistant' && deltas) {
             const streamed = await deltas.takeMessageId();
             if (streamed !== undefined) message.uuid = streamed;
           }
-          await session.managed.sink.write(message, diagnostics);
+          await session.managed.sink.write(
+            message,
+            diagnostics,
+            batchWithNext ? { batchWithNext } : undefined,
+          );
           parentUuid = message.uuid;
           return message.uuid;
         };
@@ -1004,7 +1069,31 @@ export async function executeHostedTurn(
         if (resumeModel && !resumeModel.pendingToolResults) onResumeReady?.();
         let state: 'completed' | 'cancelled' | 'error' = 'completed';
         let stopReason = 'end_turn';
+        const resumeTokenCounts = session.lastTurnTokenCounts;
+        session.lastTurnTokenCounts = undefined;
+        let finalTokenCounts: HostedTurnTokenCounts | undefined;
         try {
+          const deltaEvents =
+            authority.committedSequence > committedSequence
+              ? authority.eventsInSequenceRange(
+                  committedSequence + 1,
+                  authority.committedSequence,
+                )
+              : undefined;
+          const excludedPromptIds = deltaEvents?.some(
+            (event) => event.kind === 'turn.settled',
+          )
+            ? unansweredPrompts(session, projected)
+            : unanswered;
+          const userPrompt =
+            isUserPrompt ||
+            (deltaEvents?.some(
+              (event) =>
+                event.kind === 'input.accepted' &&
+                event.payload['inputId'] === promptId &&
+                event.payload['source'] === 'hosted-harness',
+            ) ??
+              false);
           const result =
             workflowLaunch !== undefined
               ? await runHostedWorkflowTurn({
@@ -1021,7 +1110,7 @@ export async function executeHostedTurn(
                   sessionId,
                   cwd,
                   history,
-                  excludedPromptIds: unansweredPrompts(session, projected),
+                  excludedPromptIds,
                   classifierUserText: () =>
                     readHostedClassifierUserText(session),
                   setLoopClassifier: (classify) => {
@@ -1064,14 +1153,25 @@ export async function executeHostedTurn(
                                 message: { role: 'user', parts },
                               },
                             );
-                            await session.managed.sink.write(message);
+                            await session.managed.sink.write(
+                              message,
+                              undefined,
+                              { batchWithNext: true },
+                            );
                             parentUuid = message.uuid;
                           },
                           commitAssistant: async (
                             parts: Part[],
                             model: string,
                           ) => {
-                            await commit('assistant', parts, model);
+                            await commit(
+                              'assistant',
+                              parts,
+                              model,
+                              undefined,
+                              undefined,
+                              true,
+                            );
                           },
                         },
                       }
@@ -1082,14 +1182,11 @@ export async function executeHostedTurn(
                   agentDefinition: session.agentDefinition,
                   modelConfig: session.modelConfig,
                   memory: session.memory,
-                  userPrompt: authority
-                    .eventsInSequenceRange(1, authority.committedSequence)
-                    .some(
-                      (event) =>
-                        event.kind === 'input.accepted' &&
-                        event.payload['inputId'] === promptId &&
-                        event.payload['source'] === 'hosted-harness',
-                    ),
+                  userPrompt,
+                  ...(resumeTokenCounts ? { resumeTokenCounts } : {}),
+                  onFinalTokenCounts: (counts) => {
+                    finalTokenCounts = counts;
+                  },
                   publicChildModelRoute: session.publicChildModelRoute,
                   modelSelection: admitted
                     ? admitted.modelSelection
@@ -1188,6 +1285,10 @@ export async function executeHostedTurn(
               result.parts ?? [{ text: result.text }],
               result.model,
             );
+          session.lastTurnTokenCounts =
+            finalTokenCounts && parentUuid !== null
+              ? { ...finalTokenCounts, lastRecordUuid: parentUuid }
+              : undefined;
         } catch (cause) {
           if (monitorWakeNeedsRecovery(cause)) throw cause;
           const outcome = settledTurnOutcome(abort);
@@ -1382,26 +1483,13 @@ export function registerHostedPromptRoute({
         (!session.approval ||
           !(
             session.agentDefinition
-              ? [
-                  'hosted-workspace-files/1',
-                  'hosted-workspace-shell/1',
-                  'hosted-workspace-shell/3',
-                  'hosted-workspace-shell/4',
-                  'hosted-workspace-files/3',
-                  'hosted-workspace-files/4',
-                ]
-              : [
-                  'hosted-workspace-files/1',
-                  'hosted-workspace-shell/1',
-                  'hosted-workspace-shell/3',
-                  'hosted-workspace-shell/4',
-                  'hosted-workspace-files/2',
-                  'hosted-workspace-files/3',
-                  HOSTED_WORKSPACE_EXTERNAL_FILES_PROFILE,
-                  HOSTED_WORKSPACE_EXTERNAL_SHELL_PROFILE,
-                  'hosted-workspace-files/4',
-                ]
+              ? APPROVAL_SELECTION_TOOL_PROFILES
+              : BUILTIN_APPROVAL_SELECTION_TOOL_PROFILES
           ).includes(session.toolProfile ?? '') ||
+          isExternalShellNonAskingMode(
+            session.toolProfile,
+            approvalSelection.mode,
+          ) ||
           (approvalSelection.revision === 0 &&
             (approvalSelection.mode !== session.approval.mode ||
               !isDeepStrictEqual(

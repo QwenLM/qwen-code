@@ -9,6 +9,7 @@ import {
   CheckCircle2Icon,
   ClockIcon,
   EyeIcon,
+  GitMergeIcon,
   PauseIcon,
   PlayIcon,
   ShieldCheckIcon,
@@ -42,6 +43,12 @@ export interface AutofixPrFleetSelectionControls {
   onRetryFailed: () => void;
 }
 
+export interface AutofixPrFleetBatchMergeAction {
+  count: number;
+  disabled?: boolean;
+  onOpen: () => void;
+}
+
 export interface AutofixPrFleetBarProps {
   counts: WatchFleetBucketCounts;
   activeFilter: WatchFleetFilter;
@@ -49,6 +56,7 @@ export interface AutofixPrFleetBarProps {
   batchTargetCount: number;
   onWatchAll: () => void;
   selection?: AutofixPrFleetSelectionControls;
+  batchMerge?: AutofixPrFleetBatchMergeAction;
   preferences: WatchFleetPreferences;
   onModeChange: (mode: WatchFleetMode) => void;
   onAuditOnStartChange: (enabled: boolean) => void;
@@ -79,6 +87,7 @@ export function AutofixPrFleetBar({
   batchTargetCount,
   onWatchAll,
   selection,
+  batchMerge,
   preferences,
   onModeChange,
   onAuditOnStartChange,
@@ -316,6 +325,7 @@ export function AutofixPrFleetBar({
             className={styles.touchControl}
             disabled={
               anyBusy ||
+              paused ||
               selection.selectedCount === 0 ||
               (preferences.strict && !strictAvailable)
             }
@@ -353,7 +363,9 @@ export function AutofixPrFleetBar({
               size="sm"
               variant="outline"
               className={styles.touchControl}
-              disabled={anyBusy || (preferences.strict && !strictAvailable)}
+              disabled={
+                anyBusy || paused || (preferences.strict && !strictAvailable)
+              }
               onClick={selection.onRetryFailed}
               data-testid="watch-fleet-retry-failed"
             >
@@ -361,6 +373,22 @@ export function AutofixPrFleetBar({
                 {t('watchFleet.selection.retryFailed', {
                   count: selection.failedCount,
                 })}
+              </span>
+            </Button>
+          )}
+          {batchMerge && batchMerge.count > 0 && (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className={styles.touchControl}
+              disabled={anyBusy || batchMerge.disabled === true}
+              onClick={batchMerge.onOpen}
+              data-testid="watch-fleet-batch-merge"
+            >
+              <GitMergeIcon className="size-4" aria-hidden="true" />
+              <span>
+                {t('watchFleet.batchMerge.action', { count: batchMerge.count })}
               </span>
             </Button>
           )}
@@ -375,6 +403,7 @@ export function AutofixPrFleetBar({
             className={styles.touchControl}
             disabled={
               anyBusy ||
+              paused ||
               batchTargetCount === 0 ||
               (preferences.strict && !strictAvailable)
             }
@@ -383,6 +412,22 @@ export function AutofixPrFleetBar({
           >
             <SparklesIcon className="size-4" aria-hidden="true" />
             <span>{watchAllLabel}</span>
+          </Button>
+        )}
+        {!selection && batchMerge && batchMerge.count > 0 && (
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className={styles.touchControl}
+            disabled={anyBusy || batchMerge.disabled === true}
+            onClick={batchMerge.onOpen}
+            data-testid="watch-fleet-batch-merge"
+          >
+            <GitMergeIcon className="size-4" aria-hidden="true" />
+            <span>
+              {t('watchFleet.batchMerge.action', { count: batchMerge.count })}
+            </span>
           </Button>
         )}
 
@@ -498,7 +543,9 @@ export function AutofixPrFleetBar({
                       <li key={`${failure.prNumber}:${failure.prUrl}`}>
                         {t('watchFleet.notice.batchFailureLine', {
                           pr: failure.prNumber,
-                          error: failure.error,
+                          error: failure.paused
+                            ? t('autofixPrWatches.fleetPaused')
+                            : failure.error,
                         })}
                       </li>
                     ))}
@@ -526,6 +573,17 @@ export function AutofixPrFleetBar({
 export function WatchFleetPrBadges({ item }: { item: ClassifiedFleetPr }) {
   const { t } = useI18n();
   const fleetReason = item.fleetItem?.reason;
+  const health = item.watchEntry?.watch.health;
+  const healthLabel = health
+    ? t(`autofixPrWatches.health.${health}`)
+    : undefined;
+  const attentionHealthLabel =
+    health === 'stalled' ||
+    health === 'degraded' ||
+    health === 'paused' ||
+    health === 'needs_human'
+      ? healthLabel
+      : undefined;
   return (
     <div
       className={styles.badgeRow}
@@ -552,7 +610,7 @@ export function WatchFleetPrBadges({ item }: { item: ClassifiedFleetPr }) {
               ? t('watchFleet.badge.needsHumanCount', {
                   count: item.needsHumanCount,
                 })
-              : t('watchFleet.badge.needsHuman')}
+              : (attentionHealthLabel ?? t('watchFleet.badge.needsHuman'))}
           </span>
         </span>
       )}
@@ -562,6 +620,16 @@ export function WatchFleetPrBadges({ item }: { item: ClassifiedFleetPr }) {
           data-fleet-badge="conflict"
         >
           {t('watchFleet.badge.conflict')}
+        </span>
+      )}
+      {item.hasFailingVerification && (
+        <span
+          className={`${styles.statusBadge} ${styles.badgeDanger}`}
+          data-fleet-badge="verification-failed"
+          data-testid="watch-fleet-badge-verification-failed"
+        >
+          <AlertTriangleIcon size={12} aria-hidden="true" />
+          <span>{t('watchFleet.badge.verificationFailed')}</span>
         </span>
       )}
       {item.fleetState === 'blocked' && (
@@ -633,7 +701,7 @@ export function WatchFleetPrBadges({ item }: { item: ClassifiedFleetPr }) {
           data-fleet-badge="watching"
         >
           <EyeIcon size={12} aria-hidden="true" />
-          <span>{t('watchFleet.badge.watching')}</span>
+          <span>{healthLabel ?? t('watchFleet.badge.watching')}</span>
         </span>
       )}
       {item.bucket === 'unwatched' && (

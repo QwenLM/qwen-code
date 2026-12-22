@@ -243,6 +243,27 @@
   );
 }
 
+.editorShell[data-web-shell-shell-mode]
+  .container:not([data-image-drag-active])
+  .content,
+.editorShell[data-web-shell-shell-mode]
+  .container:focus-within:not([data-image-drag-active])
+  .content {
+  border-color: color-mix(in srgb, var(--warning-color) 72%, transparent);
+  background: color-mix(
+    in srgb,
+    var(--warning-color) 7%,
+    var(--chat-editor-bg-primary)
+  );
+}
+
+.editorShell[data-web-shell-shell-mode] .editorArea :global(.cm-content),
+.editorShell[data-web-shell-shell-mode] .mobileTextarea,
+.editorShell[data-web-shell-shell-mode] .mobileExpandedTextarea,
+.mobileExpandedEditor[data-web-shell-shell-mode] .mobileExpandedTextarea {
+  font-family: var(--font-mono, ui-monospace, monospace);
+}
+
 @supports (selector(:has(*))) {
   .container:has([aria-expanded='true']) .content {
     border-color: color-mix(
@@ -253,7 +274,8 @@
   }
 }
 
-.container[data-image-drag-active] .content {
+.container[data-image-drag-active] .content,
+.container[data-session-drag-active] .content {
   border-color: var(--primary);
   background: color-mix(
     in srgb,
@@ -1437,19 +1459,6 @@
 .editorArea :global(.cm-scroller) {
   height: 100%;
   min-height: 0;
-}
-
-.shellPrefix {
-  flex: 0 0 auto;
-  align-self: flex-start;
-  padding-top: 1px;
-  color: var(--chat-editor-accent-color);
-  font-family: var(--font-mono);
-  font-size: var(--web-shell-text-base, 14px);
-  font-weight: 600;
-  line-height: var(--web-shell-leading-body, 1.6);
-  user-select: none;
-  pointer-events: none;
 }
 
 .editorArea .cm-content {
@@ -3026,32 +3035,6 @@
   height: 18px;
 }
 
-.contextUsageBtn {
-  flex-shrink: 0;
-  gap: 5px;
-  padding: 0 6px;
-}
-
-.contextUsagePercentage {
-  display: none;
-  font-size: var(--web-shell-text-xs, 12px);
-  font-weight: 500;
-  line-height: 1;
-  font-variant-numeric: tabular-nums;
-}
-
-.contextUsagePercentage[data-level='normal'] {
-  color: var(--chat-editor-text-secondary);
-}
-
-.contextUsagePercentage[data-level='warning'] {
-  color: var(--warning-color);
-}
-
-.contextUsagePercentage[data-level='error'] {
-  color: var(--error-color);
-}
-
 .contextTooltip {
   --muted-foreground: var(--chat-editor-text-secondary);
   --destructive: var(--error-color);
@@ -3090,6 +3073,7 @@
   display: block;
   height: 100%;
   background: var(--agent-blue-500);
+  transition: width 0.25s ease;
 }
 
 .contextTooltipMeter > span[data-level='warning'] {
@@ -3123,33 +3107,8 @@
   border-top: 1px solid var(--border);
 }
 
-@supports (container-type: inline-size) {
-  @container (min-width: 521px) {
-    .contextUsagePercentage {
-      display: inline;
-    }
-  }
-}
-
-.contextRingTrack {
-  stroke: var(--border);
-}
-
-.contextRingValue {
-  stroke: var(--agent-blue-500);
-  transition: stroke-dashoffset 0.25s ease;
-}
-
-.contextRingValueWarning {
-  stroke: var(--warning-color);
-}
-
-.contextRingValueError {
-  stroke: var(--error-color);
-}
-
 @media (prefers-reduced-motion: reduce) {
-  .contextRingValue {
+  .contextTooltipMeter > span {
     transition: none;
   }
 }
@@ -4144,10 +4103,6 @@
   justify-content: center;
 }
 
-.editorShell[data-web-shell-mobile-composer] .contextUsageBtn {
-  padding: 0;
-}
-
 .mobileEditingActions,
 .mobileContextRow,
 .mobileExpandedHeader {
@@ -4430,16 +4385,22 @@
 
     & ~ .inputRow .editorArea {
       margin-inline-end: 88px;
-
-      & .mobileTextarea::placeholder {
-        white-space: nowrap;
-        text-overflow: ellipsis;
-      }
     }
 
     &:has([data-web-shell-mobile-collapse-composer]) ~ .inputRow .editorArea {
       margin-inline-end: 132px;
     }
+  }
+
+  /* Nesting this pseudo-element under :has() broadens style invalidation
+     in Chromium even when the mobile composer is absent. */
+  .editorShell
+    .mobileEditingActions[data-idle='true']:not(:has(:focus-visible))
+    ~ .inputRow
+    .editorArea
+    .mobileTextarea::placeholder {
+    white-space: nowrap;
+    text-overflow: ellipsis;
   }
 }
 

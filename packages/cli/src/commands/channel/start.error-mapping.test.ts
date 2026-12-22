@@ -148,15 +148,18 @@ vi.mock('@qwen-code/serve/support/commands/channel/pidfile.js', () => ({
   writeServiceInfo: mockWriteServiceInfo,
 }));
 
-vi.mock('./config-utils.js', () => ({
+vi.mock('@qwen-code/serve/support/commands/channel/config-utils.js', () => ({
   findCliEntryPath: mockFindCliEntryPath,
   parseChannelConfig: mockParseChannelConfig,
 }));
 
-vi.mock('./channel-registry.js', () => ({
-  getPlugin: mockGetPlugin,
-  registerPlugin: mockRegisterPlugin,
-}));
+vi.mock(
+  '@qwen-code/serve/support/commands/channel/channel-registry.js',
+  () => ({
+    getPlugin: mockGetPlugin,
+    registerPlugin: mockRegisterPlugin,
+  }),
+);
 
 vi.mock('@qwen-code/channel-base', () => ({
   AcpBridge: mockAcpBridge,
@@ -167,6 +170,11 @@ vi.mock('@qwen-code/channel-base', () => ({
 }));
 
 import { startCommand } from './start.js';
+import { installCliServeHost } from '../../serve-host.js';
+
+beforeEach(() => {
+  installCliServeHost();
+});
 
 type StartCommandArgs = Parameters<NonNullable<typeof startCommand.handler>>[0];
 

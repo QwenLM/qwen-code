@@ -54,6 +54,7 @@ import {
   isWorkspaceTrusted,
 } from '@qwen-code/settings/config/trustedFolders.js';
 import { resetMcpApprovalsForTesting } from './mcpApprovals.js';
+import { resetServeHost, setServeHost } from '@qwen-code/serve/host.js';
 import {
   applyProjectHooksApproval,
   getProjectHooksApprovalState,
@@ -1681,26 +1682,6 @@ describe('loadCliConfig', () => {
     );
     expect(provider).not.toHaveBeenCalled();
   });
-
-  it.each([
-    ['unifiedAgentLoop', 'isUnifiedAgentLoopEnabled', true],
-    ['eventBusAgentLoop', 'isEventBusAgentLoopEnabled', false],
-  ] as const)(
-    'derives %s from settings with the override variable unset',
-    async (setting, getter, enabledByDefault) => {
-      process.argv = ['node', 'script.js'];
-      const argv = await parseArguments();
-      vi.stubEnv('QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP', undefined);
-      vi.stubEnv('QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP', undefined);
-      const defaults = await loadCliConfig({}, argv);
-      expect(defaults[getter]('hosted')).toBe(enabledByDefault);
-      const overridden = await loadCliConfig(
-        { experimental: { [setting]: !enabledByDefault } },
-        argv,
-      );
-      expect(overridden[getter]('hosted')).toBe(!enabledByDefault);
-    },
-  );
 
   it('derives folderTrust from settings and defaults it to false', async () => {
     process.argv = ['node', 'script.js'];
@@ -3552,77 +3533,6 @@ describe('loadCliConfig', () => {
     );
   });
 
-  it('leaves the event-bus agent loop setting unset by default', async () => {
-    process.argv = ['node', 'script.js'];
-    const argv = await parseArguments();
-
-    await loadCliConfig({}, argv);
-
-    expect(mockConfigConstructorParams).toHaveBeenCalledWith(
-      expect.objectContaining({
-        eventBusAgentLoopEnabled: undefined,
-      }),
-    );
-  });
-
-  it('propagates the event-bus agent loop opt-in', async () => {
-    process.argv = ['node', 'script.js'];
-    const argv = await parseArguments();
-
-    await loadCliConfig({ experimental: { eventBusAgentLoop: true } }, argv);
-
-    expect(mockConfigConstructorParams).toHaveBeenCalledWith(
-      expect.objectContaining({
-        eventBusAgentLoopEnabled: true,
-      }),
-    );
-  });
-
-  it('propagates an explicit event-bus agent loop opt-out', async () => {
-    process.argv = ['node', 'script.js'];
-    const argv = await parseArguments();
-
-    await loadCliConfig({ experimental: { eventBusAgentLoop: false } }, argv);
-
-    expect(mockConfigConstructorParams).toHaveBeenCalledWith(
-      expect.objectContaining({
-        eventBusAgentLoopEnabled: false,
-      }),
-    );
-  });
-
-  it('leaves the unified agent loop setting unset by default', async () => {
-    process.argv = ['node', 'script.js'];
-    const argv = await parseArguments();
-
-    await loadCliConfig({}, argv);
-
-    expect(mockConfigConstructorParams).toHaveBeenCalledWith(
-      expect.objectContaining({
-        unifiedAgentLoopEnabled: undefined,
-      }),
-    );
-  });
-
-  it('propagates the unified agent loop opt-in and opt-out', async () => {
-    process.argv = ['node', 'script.js'];
-    const argv = await parseArguments();
-
-    await loadCliConfig({ experimental: { unifiedAgentLoop: true } }, argv);
-    expect(mockConfigConstructorParams).toHaveBeenCalledWith(
-      expect.objectContaining({
-        unifiedAgentLoopEnabled: true,
-      }),
-    );
-
-    await loadCliConfig({ experimental: { unifiedAgentLoop: false } }, argv);
-    expect(mockConfigConstructorParams).toHaveBeenCalledWith(
-      expect.objectContaining({
-        unifiedAgentLoopEnabled: false,
-      }),
-    );
-  });
-
   it('propagates the model availability tracking opt-in and opt-out', async () => {
     process.argv = ['node', 'script.js'];
     const argv = await parseArguments();
@@ -4478,7 +4388,7 @@ describe('loadCliConfig', () => {
         false,
         { shellExecutionSandbox: policy },
       ),
-    ).rejects.toThrow(/does not yet support LSP, ACP/);
+    ).rejects.toThrow(/does not yet support LSP, worktree management/);
   });
 
   it('should keep LSP off when the embedding host refuses it outright', async () => {
@@ -4504,6 +4414,28 @@ describe('loadCliConfig', () => {
 
     expect(config.isLspEnabled()).toBe(false);
     expect(nativeLspServiceMock).not.toHaveBeenCalled();
+  });
+
+  it('passes a host refusal of local tools to Config', async () => {
+    process.argv = ['node', 'script.js'];
+    const argv = await parseArguments();
+    const params = () => mockConfigConstructorParams.mock.lastCall?.[0];
+
+    await loadCliConfig(
+      {},
+      argv,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      false,
+      { localToolsDisabled: true },
+    );
+    expect(params().localToolsDisabled).toBe(true);
+    await loadCliConfig({}, argv);
+    expect(params().localToolsDisabled).toBe(false);
   });
 
   it('should keep LSP off in safe mode even when the setting opts in', async () => {
@@ -5241,12 +5173,7 @@ describe('loadCliConfig telemetry', () => {
 });
 
 describe('mergeExcludeTools', () => {
-  const defaultExcludes = [
-    ToolNames.SHELL,
-    ToolNames.MONITOR,
-    ToolNames.EDIT,
-    ToolNames.WRITE_FILE,
-  ];
+  const defaultExcludes = [ToolNames.SHELL, ToolNames.MONITOR];
   const originalIsTTY = process.stdin.isTTY;
 
   beforeEach(() => {
@@ -5519,8 +5446,8 @@ describe('Approval mode tool exclusion logic', () => {
     const excludedTools = config.getPermissionsDeny();
     expect(excludedTools).toContain(ToolNames.SHELL);
     expect(excludedTools).toContain(ToolNames.MONITOR);
-    expect(excludedTools).toContain(ToolNames.EDIT);
-    expect(excludedTools).toContain(ToolNames.WRITE_FILE);
+    expect(config.permissionsAllowOnly).toContain(ToolNames.EDIT);
+    expect(config.permissionsAllowOnly).toContain(ToolNames.WRITE_FILE);
   });
 
   it('should exclude all interactive tools in non-interactive mode with plan approval mode', async () => {
@@ -5539,8 +5466,8 @@ describe('Approval mode tool exclusion logic', () => {
     const excludedTools = config.getPermissionsDeny();
     expect(excludedTools).toContain(ToolNames.SHELL);
     expect(excludedTools).toContain(ToolNames.MONITOR);
-    expect(excludedTools).toContain(ToolNames.EDIT);
-    expect(excludedTools).toContain(ToolNames.WRITE_FILE);
+    expect(config.permissionsAllowOnly).toContain(ToolNames.EDIT);
+    expect(config.permissionsAllowOnly).toContain(ToolNames.WRITE_FILE);
   });
 
   it('should exclude all interactive tools in non-interactive mode with explicit default approval mode', async () => {
@@ -5560,8 +5487,8 @@ describe('Approval mode tool exclusion logic', () => {
     const excludedTools = config.getPermissionsDeny();
     expect(excludedTools).toContain(ToolNames.SHELL);
     expect(excludedTools).toContain(ToolNames.MONITOR);
-    expect(excludedTools).toContain(ToolNames.EDIT);
-    expect(excludedTools).toContain(ToolNames.WRITE_FILE);
+    expect(config.permissionsAllowOnly).toContain(ToolNames.EDIT);
+    expect(config.permissionsAllowOnly).toContain(ToolNames.WRITE_FILE);
   });
 
   it('should not exclude a tool explicitly allowed in tools.allowed', async () => {
@@ -5578,8 +5505,8 @@ describe('Approval mode tool exclusion logic', () => {
     const excludedTools = config.getPermissionsDeny();
     expect(excludedTools).not.toContain(ToolNames.SHELL);
     expect(excludedTools).toContain(ToolNames.MONITOR);
-    expect(excludedTools).toContain(ToolNames.EDIT);
-    expect(excludedTools).toContain(ToolNames.WRITE_FILE);
+    expect(config.permissionsAllowOnly).toContain(ToolNames.EDIT);
+    expect(config.permissionsAllowOnly).toContain(ToolNames.WRITE_FILE);
   });
 
   it('should not exclude monitor when explicitly allowed in tools.allowed', async () => {
@@ -5596,8 +5523,8 @@ describe('Approval mode tool exclusion logic', () => {
     const excludedTools = config.getPermissionsDeny();
     expect(excludedTools).toContain(ToolNames.SHELL);
     expect(excludedTools).not.toContain(ToolNames.MONITOR);
-    expect(excludedTools).toContain(ToolNames.EDIT);
-    expect(excludedTools).toContain(ToolNames.WRITE_FILE);
+    expect(config.permissionsAllowOnly).toContain(ToolNames.EDIT);
+    expect(config.permissionsAllowOnly).toContain(ToolNames.WRITE_FILE);
   });
 
   it('should honor monitor aliases in tools.allowed for non-interactive exclusions', async () => {
@@ -5614,8 +5541,8 @@ describe('Approval mode tool exclusion logic', () => {
     const excludedTools = config.getPermissionsDeny();
     expect(excludedTools).not.toContain(ToolNames.MONITOR);
     expect(excludedTools).not.toContain(ToolNames.SHELL);
-    expect(excludedTools).toContain(ToolNames.EDIT);
-    expect(excludedTools).toContain(ToolNames.WRITE_FILE);
+    expect(config.permissionsAllowOnly).toContain(ToolNames.EDIT);
+    expect(config.permissionsAllowOnly).toContain(ToolNames.WRITE_FILE);
   });
 
   it('should not exclude a tool explicitly allowed in tools.core', async () => {
@@ -5632,8 +5559,8 @@ describe('Approval mode tool exclusion logic', () => {
     const excludedTools = config.getPermissionsDeny();
     expect(excludedTools).not.toContain(ToolNames.SHELL);
     expect(excludedTools).toContain(ToolNames.MONITOR);
-    expect(excludedTools).toContain(ToolNames.EDIT);
-    expect(excludedTools).toContain(ToolNames.WRITE_FILE);
+    expect(config.permissionsAllowOnly).toContain(ToolNames.EDIT);
+    expect(config.permissionsAllowOnly).toContain(ToolNames.WRITE_FILE);
   });
 
   it('should not exclude monitor when explicitly allowed in tools.core', async () => {
@@ -5650,8 +5577,8 @@ describe('Approval mode tool exclusion logic', () => {
     const excludedTools = config.getPermissionsDeny();
     expect(excludedTools).toContain(ToolNames.SHELL);
     expect(excludedTools).not.toContain(ToolNames.MONITOR);
-    expect(excludedTools).toContain(ToolNames.EDIT);
-    expect(excludedTools).toContain(ToolNames.WRITE_FILE);
+    expect(config.permissionsAllowOnly).toContain(ToolNames.EDIT);
+    expect(config.permissionsAllowOnly).toContain(ToolNames.WRITE_FILE);
   });
 
   it('should exclude only shell tools in non-interactive mode with auto-edit approval mode', async () => {
@@ -5672,7 +5599,9 @@ describe('Approval mode tool exclusion logic', () => {
     expect(excludedTools).toContain(ToolNames.SHELL);
     expect(excludedTools).toContain(ToolNames.MONITOR);
     expect(excludedTools).not.toContain(ToolNames.EDIT);
+    expect(config.permissionsAllowOnly).not.toContain(ToolNames.EDIT);
     expect(excludedTools).not.toContain(ToolNames.WRITE_FILE);
+    expect(config.permissionsAllowOnly).not.toContain(ToolNames.WRITE_FILE);
   });
 
   it.each([
@@ -5801,7 +5730,9 @@ describe('Approval mode tool exclusion logic', () => {
       expect(excludedTools).not.toContain(ToolNames.SHELL);
       expect(excludedTools).not.toContain(ToolNames.MONITOR);
       expect(excludedTools).not.toContain(ToolNames.EDIT);
+      expect(config.permissionsAllowOnly).not.toContain(ToolNames.EDIT);
       expect(excludedTools).not.toContain(ToolNames.WRITE_FILE);
+      expect(config.permissionsAllowOnly).not.toContain(ToolNames.WRITE_FILE);
     }
   });
 
@@ -5814,7 +5745,9 @@ describe('Approval mode tool exclusion logic', () => {
     expect(excludedTools).not.toContain(ToolNames.SHELL);
     expect(excludedTools).not.toContain(ToolNames.MONITOR);
     expect(excludedTools).not.toContain(ToolNames.EDIT);
+    expect(config.permissionsAllowOnly).not.toContain(ToolNames.EDIT);
     expect(excludedTools).not.toContain(ToolNames.WRITE_FILE);
+    expect(config.permissionsAllowOnly).not.toContain(ToolNames.WRITE_FILE);
   });
 
   it('should merge approval mode exclusions with settings exclusions in auto-edit mode', async () => {
@@ -7980,8 +7913,13 @@ describe('loadCliConfig tool exclusions', () => {
     const argv = await parseArguments();
     const config = await loadCliConfig({}, argv, undefined, []);
     expect(config.getPermissionsDeny()).toContain('run_shell_command');
-    expect(config.getPermissionsDeny()).toContain('edit');
-    expect(config.getPermissionsDeny()).toContain('write_file');
+    expect(config.getPermissionsDeny()).not.toContain('edit');
+    expect(config.getPermissionsDeny()).not.toContain('write_file');
+    expect(config.permissionsAllowOnly).toEqual([
+      'edit',
+      'notebook_edit',
+      'write_file',
+    ]);
   });
 
   it('should not exclude interactive tools in non-interactive mode with YOLO', async () => {
@@ -8775,12 +8713,17 @@ describe('sandbox image resolution precedence', () => {
     // in-place backend that carries no image. Pin a container backend — the
     // probe is answered by the spawnSync mock above (`docker version` → 0).
     vi.stubEnv('QWEN_SANDBOX', 'docker');
+    setServeHost({
+      getVersion: async () => 'test-version',
+      getDefaultSandboxImage: async () => 'pkg-default-image',
+    });
   });
 
   afterEach(() => {
     process.argv = originalArgv;
     vi.unstubAllEnvs();
     vi.restoreAllMocks();
+    resetServeHost();
     delete process.env['QWEN_SANDBOX_IMAGE'];
   });
 

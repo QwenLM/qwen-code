@@ -54,7 +54,7 @@ import type {
   SessionReplaySnapshot,
   SubscribeOptions,
 } from './eventBus.js';
-import type { PermissionPolicy } from './permission.js';
+import type { PermissionPolicy } from './permission/permission.js';
 import type { BridgeChannelUnavailableReason } from './bridgeErrors.js';
 import type { BridgeExecutionEngine } from './bridgeOptions.js';
 import type {
@@ -63,11 +63,11 @@ import type {
   SessionArtifactListFilter,
   SessionArtifactMutationResult,
   SessionArtifactsEnvelope,
-} from './sessionArtifacts.js';
+} from './session/sessionArtifacts.js';
 import type {
   SessionAttachmentReference,
   SessionAttachmentUploadMetadata,
-} from './sessionAttachments.js';
+} from './session/sessionAttachments.js';
 import type {
   BridgeModRowAnswer,
   ServeSessionAgentsStatus,
@@ -95,7 +95,7 @@ import type {
 import type {
   SessionStartupConfig,
   SessionStartupConfigApplied,
-} from './session-startup-config.js';
+} from './session/session-startup-config.js';
 
 export interface RewindSnapshotInfo {
   promptId: string;
@@ -644,6 +644,16 @@ export interface BridgeRestoreSessionRequest {
   /** Hold cold-restored automatic work until the route reconciles cwd. */
   deferAutomaticWorkUntilCwdRestore?: boolean;
   /**
+   * Optional initial working directory when a restored session starts directly
+   * in a validated directory other than `workspaceCwd` (e.g. a persisted
+   * worktree). Older ACP children ignore it and fall back to post-restore
+   * `changeSessionCwd`.
+   */
+  initialCwd?: {
+    path: string;
+    allowedRoots?: string[];
+  };
+  /**
    * Daemon-internal: session-level MCP servers for ACP `session/load` /
    * `session/resume` (see `BridgeSpawnRequest.mcpServers`). Absent means
    * none.
@@ -654,7 +664,7 @@ export interface BridgeRestoreSessionRequest {
 /** Internal daemon-only restore surface for a managed standalone session. */
 export type BridgeStandaloneRestoreSessionRequest = Omit<
   BridgeRestoreSessionRequest,
-  'sourceType' | 'sourceId' | 'mcpServers'
+  'sourceType' | 'sourceId' | 'mcpServers' | 'initialCwd'
 >;
 
 export const LOAD_REPLAY_MODE_META_KEY = 'qwen.session.loadReplayMode';
@@ -1495,6 +1505,20 @@ export interface BridgeSessionCatalogVersion {
 }
 
 /**
+ * In-memory equality token for live workspace session-list summaries.
+ * Unlike {@link BridgeSessionCatalogVersion}, `revision` advances on EVERY
+ * change that can alter `listWorkspaceSessions(workspaceCwd)` output —
+ * including volatile runtime fields (`hasActivePrompt`, `pendingInteractions`,
+ * `activeWorkState`, `clientCount`, `retryStatus`, `turnError`, `artifactCount`,
+ * etc.) and wall-clock `activeWorkState` freshness expiry.
+ */
+export interface BridgeLiveSessionSummaryVersion {
+  readonly generation: string;
+  readonly revision: number;
+  readonly workspaceMatched: boolean;
+}
+
+/**
  * A session's live canonical Goal state, as reported by the `qwen --acp`
  * child. `active` remains as a compatibility projection for existing hosts.
  */
@@ -1618,6 +1642,11 @@ export interface SessionPrIssueInfo {
   state?: 'open' | 'completed' | 'not_planned';
 }
 
+export interface SessionPrUnbindTarget {
+  number: number;
+  url?: string;
+}
+
 export interface SessionMetadataUpdate {
   displayName?: string;
   titleSource?: 'manual' | 'auto';
@@ -1629,18 +1658,22 @@ export interface SessionMetadataUpdate {
   initialTitle?: boolean;
   /** Observations are daemon-derived, never client-bound — input omits them. */
   pr?: Omit<SessionPrInfo, 'issues' | 'activity'>;
+  /** Remove an existing PR binding from the session. Mutually exclusive with `pr`. */
+  unbindPr?: SessionPrUnbindTarget;
   /** Full binding list after the update (return value only; ignored on input). */
   prs?: SessionPrInfo[];
+  /** Removed PR binding when `unbindPr` matched a live entry (return value only). */
+  unboundPr?: SessionPrInfo;
 }
 
 export type {
   SessionRetirementIdentity,
   SessionRetirementReceipt,
-} from './session-retirement.js';
+} from './session/session-retirement.js';
 import type {
   SessionRetirementIdentity,
   SessionRetirementReceipt,
-} from './session-retirement.js';
+} from './session/session-retirement.js';
 
 export interface CloseSessionOpts {
   cause?: 'workspace_runtime_stop';
@@ -1688,6 +1721,8 @@ export interface BridgeClientRequestContext {
   shellExecutionId?: string;
   /** Internal permission cleanup, not a user decline. Never read from wire input. */
   abandonedPermission?: true;
+  /** Set only by the authenticated local Desktop HTTP admission path. */
+  localDesktopRequest?: true;
   /**
    * `true` when the request arrived from a loopback peer (kernel-stamped
    * `req.socket.remoteAddress` ∈ {`127.0.0.1`, `::1`, `::ffff:127.0.0.1`}).
@@ -1846,6 +1881,20 @@ export const DAEMON_MANAGED_RUNTIME_RECOVERY_META_KEY =
  */
 export const DAEMON_PERMISSION_CANCEL_REASON_META_KEY =
   'qwen.daemon.permissionCancelReason';
+
+export const DESKTOP_PROJECT_CAPABILITY = 'qwen.desktopProject';
+export const CREATE_PROJECT_TOOL_NAME = 'create_project';
+export const DESKTOP_PROJECT_RESULT_META_KEY = 'qwen.desktopProjectResult';
+
+export interface DesktopProjectRequest {
+  kind: 'empty' | 'existing';
+  path: string;
+  name?: string;
+}
+
+export type DesktopProjectResult =
+  | { cwd: string; displayName?: string }
+  | { error: string };
 /**
  * Request `_meta` key on the child-bound `session/load` / `session/resume`
  * telling the child NOT to emit the restore hint and NOT to skip finalizing
@@ -2154,6 +2203,11 @@ export type BridgeSessionTitleSuggestionReason =
   | 'no_client'
   | 'empty_result'
   | 'aborted'
+  | 'rate_limited'
+  | 'auth_error'
+  | 'network_error'
+  | 'timeout'
+  | 'invalid_response'
   | 'model_error'
   | 'transcript_too_large';
 
@@ -2868,7 +2922,21 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
    * unknown (session not live). Callers own sidecar I/O; the bridge stays
    * storage-agnostic. Optional so lightweight fakes may omit it.
    */
-  setSessionPrs?(sessionId: string, prs: SessionPrInfo[]): void;
+  setSessionPrs?(
+    sessionId: string,
+    prs: SessionPrInfo[],
+    options?: { forceNotify?: boolean },
+  ): void;
+
+  /**
+   * Reconcile the in-memory PR bindings of a live session with a freshly read
+   * sidecar list on read paths (`GET /session/:id/status`), adopting fresher
+   * activity snapshots, terminal states, and explicit empty tombstones without
+   * regressing newer in-memory snapshots or clobbering unpersisted metadata
+   * writes. No-op when the session is not live. Optional so lightweight fakes
+   * may omit it.
+   */
+  reconcileSessionPrs?(sessionId: string, prs: SessionPrInfo[]): void;
 
   getSessionSources(
     sessionId: string,
@@ -2958,6 +3026,15 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
    * call never mutates a previously returned version.
    */
   getSessionCatalogVersion(): BridgeSessionCatalogVersion;
+  /**
+   * Current live-summary revision token for `workspaceCwd`. Callers caching
+   * derived fingerprints of `listWorkspaceSessions(workspaceCwd)` may reuse a
+   * cached value only when the full `(generation, revision, workspaceMatched)`
+   * tuple matches before and after the snapshot read.
+   */
+  getLiveSessionSummaryVersion?(
+    workspaceCwd: string,
+  ): BridgeLiveSessionSummaryVersion;
 
   /**
    * Advance the session-catalog revision. Marks daemon-observed catalog
@@ -3404,6 +3481,11 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
     syncOutputLanguage: boolean;
     /** Reload workspace settings too after a workspace-owned UI language write. */
     scope?: 'workspace';
+    /**
+     * The call clears a removed workspace override rather than recording a
+     * remembered `scope: 'workspace'` language for later Managed channels.
+     */
+    workspaceOverrideRemoved?: boolean;
   }): Promise<{
     language: string;
     sessions: number;

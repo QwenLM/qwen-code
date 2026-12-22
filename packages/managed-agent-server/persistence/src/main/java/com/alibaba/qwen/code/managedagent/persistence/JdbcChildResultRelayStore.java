@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
+import com.alibaba.qwen.code.managedagent.contracts.artifact.ToolPublicationObjectStore;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedExtensionRecords;
 import com.alibaba.qwen.code.managedagent.repository.ChildResultRelayStore;
 import com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry;
@@ -13,6 +14,7 @@ import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.commons.lang3.StringUtils;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -61,6 +63,7 @@ public class JdbcChildResultRelayStore
     private final ChildDispatchRuntimeRelay dispatchRelay;
 
     private JdbcJournalPacks packs;
+    private ToolPublicationObjectStore objects;
 
     public JdbcChildResultRelayStore(JdbcTemplate jdbc) {
         this(jdbc, new DataSourceTransactionManager(jdbc.getDataSource()));
@@ -78,6 +81,13 @@ public class JdbcChildResultRelayStore
 
     @Autowired(required = false)
     void setJournalPacks(JdbcJournalPacks packs) { this.packs = packs; }
+
+    @Autowired(required = false)
+    void setObjectStore(ObjectProvider<ToolPublicationObjectStore> objects) {
+        this.objects = objects == null ? null : objects.getIfAvailable();
+    }
+
+    void setObjectStore(ToolPublicationObjectStore objects) { this.objects = objects; }
 
     public List<PendingChild> findPendingChildren(String workerId, int limit) {
         return findPendingChildren(workerId, System.currentTimeMillis(),
@@ -202,11 +212,8 @@ public class JdbcChildResultRelayStore
     }
 
     public byte[] readResourceBytes(String tenantId, String sessionId, String resourceId) {
-        return jdbc.query("SELECT inline_bytes FROM ma_resource WHERE"
-                        + " tenant_id = ? AND session_id = ? AND resource_id = ? AND storage_kind = 'MYSQL_INLINE'"
-                        + " AND state = 'REFERENCED' AND deletion_operation_ref IS NULL",
-                (row, index) -> row.getBytes(1), tenantId, sessionId, resourceId)
-                .stream().findFirst().orElse(null);
+        return SessionResourceObjectReader.readRelayResourceBytes(
+                jdbc, objects, tenantId, sessionId, resourceId);
     }
 
     public String readResource(String tenantId, String resourceId) {
@@ -215,13 +222,8 @@ public class JdbcChildResultRelayStore
     }
 
     public byte[] readResourceBytes(String tenantId, String resourceId) {
-        List<byte[]> rows = jdbc.query("SELECT inline_bytes FROM ma_resource WHERE tenant_id = ? AND resource_id = ?"
-                        + " AND storage_kind = 'MYSQL_INLINE' AND state = 'REFERENCED' AND deletion_operation_ref IS NULL",
-                (row, index) -> row.getBytes(1), tenantId, resourceId);
-        if (rows.size() > 1) {
-            throw new IllegalStateException("Resource identity requires its Session scope");
-        }
-        return rows.isEmpty() ? null : rows.getFirst();
+        return SessionResourceObjectReader.readRelayResourceBytes(
+                jdbc, objects, tenantId, resourceId);
     }
 
     /** The newest settled Turn of a Session's own journal, with the

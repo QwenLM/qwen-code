@@ -43,7 +43,7 @@ export const LIVE_WEB_HOST_PATH = '/live/web';
 const LIVE_HOST_PROTOCOL_VERSION = 9;
 const LIVE_WEB_HOST_BUNDLE_ID = 'com.alibaba.qwen-code.web-shell';
 const LIVE_INPUT_SAMPLE_RATE = 16_000;
-// 64 ms per frame. Dictation uses 4096 (256 ms), which is fine for a
+// 64 ms per frame. Dictation uses 2048 (128 ms), which is fine for a
 // transcript but far too laggy for a conversation.
 const LIVE_INPUT_FRAME_SIZE = 1024;
 const INPUT_EPOCH_BYTES = 8;

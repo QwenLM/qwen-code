@@ -25,6 +25,7 @@ import {
   resolveManagedLocalDataDirectory,
 } from './managed-local-state.js';
 import { managedLocalJavaEnvironment } from './managed-local-serve.js';
+import { readManagedLocalStorageMeta } from './managed-local-storage-doctor.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -260,6 +261,117 @@ describe.skipIf(process.platform === 'win32')(
       await rebuilt.release();
     });
 
+    it('skips database/ in MySQL mode and refuses cross-backend or cross-catalog data directory reuse', async () => {
+      const mysqlDir = path.join(temporary, 'mysql-data');
+      const mysqlA = {
+        engine: 'mysql' as const,
+        url: 'jdbc:mysql://127.0.0.1:3306/qwen_a',
+        username: 'qwen',
+        password: 'pw',
+        displayTarget: 'mysql://127.0.0.1:3306/qwen_a',
+        passwordSourceConfigured: true,
+      };
+      const mysqlB = {
+        engine: 'mysql' as const,
+        url: 'jdbc:mysql://127.0.0.1:3306/qwen_b',
+        username: 'qwen',
+        password: 'pw',
+        displayTarget: 'mysql://127.0.0.1:3306/qwen_b',
+        passwordSourceConfigured: true,
+      };
+
+      const opened = await openManagedLocalState(mysqlDir, {
+        cliVersion: '0.31.0',
+        database: mysqlA,
+      });
+      expect(opened.storageBackup.backupCreated).toBe(false);
+      await expect(
+        stat(path.join(opened.directory, 'database')),
+      ).rejects.toThrow();
+      const binding = await readManagedLocalStorageMeta(mysqlDir);
+      expect(binding.corrupt).toBe(false);
+      expect(binding.meta).toMatchObject({
+        databaseEngine: 'mysql',
+        databaseTarget: 'mysql://127.0.0.1:3306/qwen_a',
+      });
+      const meta = await opened.markStartupReady();
+      expect(meta.databaseEngine).toBe('mysql');
+      expect(meta.databaseTarget).toBe('mysql://127.0.0.1:3306/qwen_a');
+      await opened.release();
+
+      // Reopening with same MySQL target succeeds.
+      const reopened = await openManagedLocalState(mysqlDir, {
+        cliVersion: '0.31.0',
+        database: mysqlA,
+      });
+      await reopened.release();
+
+      // Switching to H2 on a MySQL-bound directory is rejected without creating database/.
+      await expect(
+        openManagedLocalState(mysqlDir, { cliVersion: '0.31.0' }),
+      ).rejects.toThrow(/bound to MySQL/u);
+      await expect(stat(path.join(mysqlDir, 'database'))).rejects.toThrow();
+
+      // Switching to a different MySQL catalog on the same directory is rejected.
+      await expect(
+        openManagedLocalState(mysqlDir, {
+          cliVersion: '0.31.0',
+          database: mysqlB,
+        }),
+      ).rejects.toThrow(
+        /bound to MySQL database mysql:\/\/127\.0\.0\.1:3306\/qwen_a/u,
+      );
+
+      // Opening an existing H2 directory in MySQL mode is rejected.
+      const h2Dir = path.join(temporary, 'h2-data');
+      const h2 = await openManagedLocalState(h2Dir, { cliVersion: '0.31.0' });
+      await writeFile(
+        path.join(h2.directory, 'database', 'managed.mv.db'),
+        Buffer.from('H2-DATA'),
+        { mode: 0o600 },
+      );
+      await h2.markStartupReady();
+      await h2.release();
+
+      await expect(
+        openManagedLocalState(h2Dir, {
+          cliVersion: '0.31.0',
+          database: mysqlA,
+        }),
+      ).rejects.toThrow(/already belongs to an embedded H2 database/u);
+    });
+
+    it('refuses ambiguous recovery from corrupt storage metadata without H2 files', async () => {
+      const corruptDir = path.join(temporary, 'corrupt-meta-data');
+      const created = await openManagedLocalState(corruptDir, {
+        cliVersion: '0.31.0',
+      });
+      await created.release();
+      await writeFile(
+        path.join(corruptDir, 'storage-meta.json'),
+        '{"schemaVersion":1,"databaseEngine":"mysql"',
+        { mode: 0o600 },
+      );
+
+      const mysql = {
+        engine: 'mysql' as const,
+        url: 'jdbc:mysql://127.0.0.1:3306/qwen_a',
+        username: 'qwen',
+        password: 'pw',
+        displayTarget: 'mysql://127.0.0.1:3306/qwen_a',
+        passwordSourceConfigured: true,
+      };
+      await expect(
+        openManagedLocalState(corruptDir, { cliVersion: '0.31.0' }),
+      ).rejects.toThrow(/corrupt and no embedded H2 database files/u);
+      await expect(
+        openManagedLocalState(corruptDir, {
+          cliVersion: '0.31.0',
+          database: mysql,
+        }),
+      ).rejects.toThrow(/is corrupt/u);
+    });
+
     it('expands leading tilde paths against HOME instead of resolving them inside cwd', async () => {
       const fakeHome = path.join(temporary, 'home');
       await mkdir(fakeHome, { recursive: true });
@@ -483,7 +595,7 @@ describe.skipIf(process.platform === 'win32')(
       });
     });
 
-    it('repairs a tampered .gitignore on reopen under ambient $HOME/.git', async () => {
+    it('repairs tampered, equal-length, or readable .gitignore files on reopen under ambient $HOME/.git', async () => {
       const fakeHome = path.join(temporary, 'home-gitignore-tamper');
       await mkdir(fakeHome, { recursive: true });
       await runGit(fakeHome, ['init', '-q']);
@@ -504,6 +616,35 @@ describe.skipIf(process.platform === 'win32')(
         expect(repaired).toContain('\n*\n');
       } finally {
         await reopened.release();
+      }
+
+      const canonicalIgnore = await readFile(gitignorePath, 'utf8');
+      await chmod(gitignorePath, 0o644);
+      const modeReopened = await openManagedLocalState(undefined, {
+        cliVersion: '0.30.5',
+      });
+      try {
+        expect((await stat(gitignorePath)).mode & 0o777).toBe(0o600);
+      } finally {
+        await modeReopened.release();
+      }
+
+      const equalLengthRewrite = canonicalIgnore.replace(
+        'do not commit',
+        'DO NOT COMMIT',
+      );
+      expect(Buffer.byteLength(equalLengthRewrite)).toBe(
+        Buffer.byteLength(canonicalIgnore),
+      );
+      await writeFile(gitignorePath, equalLengthRewrite, { mode: 0o600 });
+      const contentReopened = await openManagedLocalState(undefined, {
+        cliVersion: '0.30.5',
+      });
+      try {
+        expect(await readFile(gitignorePath, 'utf8')).toBe(canonicalIgnore);
+        expect((await stat(gitignorePath)).mode & 0o777).toBe(0o600);
+      } finally {
+        await contentReopened.release();
       }
     });
 

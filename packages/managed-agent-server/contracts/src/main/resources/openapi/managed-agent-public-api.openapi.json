@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Qwen Managed Agent Public and WebShell API",
-    "version": "1.149.0",
+    "version": "1.156.0",
     "description": "Canonical first-release contract for the public Managed Agent resources and the WebShell adapter. Implemented routes and fields describe the current matching Server, Broker, Harness and WebShell build. Partial entries have remaining implementation or contract-test work; planned entries are not current server capabilities and must be excluded from production SDKs. REST Turn submission and cancellation return the durable operation identifier and its persisted admission and delivery state. Session-list cursors are bound to the normalized archive state and title query. Earlier development API shapes, checkpoints and database catalogs are unsupported; initialize fresh state for this build. Runtime feature capabilities and deployment policy still govern optional execution modes. Public conversation history reads directly from mutable message projections; persisted conversation snapshots and fixed-content paging are no longer provided. Retained removed MCP-management entries stay in the response snapshot: only non-removed entries count toward the 32-server selection capacity, so the servers array may exceed 32 while preserving tombstones."
   },
   "servers": [
@@ -1665,6 +1665,47 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/WebShellSessionPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          }
+        }
+      }
+    },
+    "/api/agent/web-shell/v1/sessions/search": {
+      "post": {
+        "tags": ["WebShell"],
+        "operationId": "webShellSearchSessions",
+        "x-qwen-implementation-status": "implemented",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebShellSessionSearchRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Authorized WebShell sessions matching the query by title or message content.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebShellSessionSearchResponse"
                 }
               }
             }
@@ -5185,7 +5226,7 @@
         "tags": ["WebShell"],
         "operationId": "changeWebShellSessionApproval",
         "x-qwen-implementation-status": "implemented",
-        "description": "Change the execution approval policy of an eligible Workspace Session: built-in qwen-code or a stored AgentDefinition on exactly hosted-workspace-files/1, hosted-workspace-files/3, hosted-workspace-files/4, hosted-workspace-shell/1, hosted-workspace-shell/3 or hosted-workspace-shell/4. With liveSupported, execution policy changes affect subsequent current-Turn permission checks and permit eligible pending ordinary tool approvals. Otherwise the Session must be idle. Plan changes remain idle-only. Requires its recorded owner, current OPERATOR or OWNER access and Session-specific Harness feature support. Changes are revision-checked and actor/session-scoped idempotent. Definition creation policy and pins remain immutable. Classifier auto requires auto-approval/1. Optional permissionRules requires permission-rules/1 and an idle Session. Omitted rules preserve the current selection; three empty arrays clear it. Mode, Plan and rules share one approval revision and receipt. Persisted rules are also snapshotted at Turn admission; replay preserves the original policy. Empty rules are omitted from responses and Harness payloads.",
+        "description": "Change the execution approval policy of an eligible Workspace Session: built-in qwen-code or a stored AgentDefinition on exactly hosted-workspace-files/1, hosted-workspace-files/3, hosted-workspace-files/4, hosted-workspace-shell/1, hosted-workspace-shell/3, hosted-workspace-shell/4, hosted-workspace-external-files/1 or hosted-workspace-external-shell/1 (top-level only for external profiles; hosted-workspace-external-shell/1 allows only default and auto-edit). With liveSupported, execution policy changes affect subsequent current-Turn permission checks and permit eligible pending ordinary tool approvals. Otherwise the Session must be idle. Plan changes remain idle-only. Requires its recorded owner, current OPERATOR or OWNER access and Session-specific Harness feature support. Changes are revision-checked and actor/session-scoped idempotent. Definition creation policy and pins remain immutable. Classifier auto requires auto-approval/1. Optional permissionRules requires permission-rules/1 and an idle Session. Omitted rules preserve the current selection; three empty arrays clear it. Mode, Plan and rules share one approval revision and receipt. Persisted rules are also snapshotted at Turn admission; replay preserves the original policy. Empty rules are omitted from responses and Harness payloads.",
         "requestBody": {
           "required": true,
           "content": {
@@ -6610,6 +6651,62 @@
           }
         },
         "x-qwen-implementation-status": "partial"
+      }
+    },
+    "/v1/agents/sessions/{sessionId}/user-messages/{messageId}": {
+      "get": {
+        "operationId": "getUserMessage",
+        "tags": ["Public Resources"],
+        "summary": "Look up the read-only consumption receipt of a queued user message",
+        "description": "Read-only, side-effect-free lookup of a single queued user message receipt by Session ID and message ID, including consumed and withdrawn records that have left the active queue. Returns the latest persisted state (reporting recovery_blocked for unconfirmed claims whose Turn reached COMPLETED, FAILED, or CANCELLED without mutating the queue), queue sequence, revision, associated Turn ID when known, and committed journal event sequence when consumed. Omits the message body. Requires an authenticated actor with tenant and Session read access (including closed and archived Sessions); returns 404 session_not_found when the Session is missing, deleted, or unreadable, and 404 user_message_not_found when the message ID does not exist in the Session.",
+        "parameters": [
+          {
+            "name": "sessionId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "messageId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Read-only consumption receipt for the queued user message",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserMessageReceipt"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        },
+        "x-qwen-implementation-status": "implemented"
       }
     },
     "/api/agent/web-shell/v1/user-messages/query": {
@@ -8912,6 +9009,214 @@
         }
       }
     },
+    "/v1/agents/sessions/{sessionId}/component-timings": {
+      "parameters": [
+        {
+          "name": "sessionId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      ],
+      "get": {
+        "description": "Process-local bounded in-memory inter-component span timing breakdown and recent turn trace references for a readable Session. Returns availability=disabled with empty arrays when session component timings collection is turned off.",
+        "x-qwen-implementation-status": "implemented",
+        "responses": {
+          "200": {
+            "description": "Session component timing diagnostics snapshot.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store, private"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebShellSessionComponentTimings"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        },
+        "tags": ["Public Sessions"],
+        "operationId": "getSessionComponentTimings"
+      }
+    },
+    "/api/agent/web-shell/v1/session-component-timings/query": {
+      "post": {
+        "description": "Process-local bounded in-memory inter-component span timing breakdown and recent turn trace references for a readable Session. Returns availability=disabled with empty arrays when session component timings collection is turned off.",
+        "x-qwen-implementation-status": "implemented",
+        "responses": {
+          "200": {
+            "description": "Session component timing diagnostics snapshot.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store, private"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebShellSessionComponentTimings"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        },
+        "tags": ["WebShell"],
+        "operationId": "queryWebShellSessionComponentTimings",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebShellSessionRequest"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/agents/sessions/{sessionId}/turn-timeline": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/SessionId"
+        }
+      ],
+      "get": {
+        "description": "Read-only persisted execution timeline intervals (model, tool, agent, wait) and coarse per-turn platform wait summaries for a readable Session. Never starts a Runtime, Harness or MCP discovery.",
+        "x-qwen-implementation-status": "implemented",
+        "responses": {
+          "200": {
+            "description": "Session turn timeline and coarse platform wait summary.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store, private"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ManagedTurnTimeline"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        },
+        "tags": ["Public Sessions"],
+        "operationId": "getSessionTurnTimeline"
+      }
+    },
+    "/api/agent/web-shell/v1/session-turn-timeline/query": {
+      "post": {
+        "description": "Read-only persisted execution timeline intervals (model, tool, agent, wait) and coarse per-turn platform wait summaries for a readable Session. Never starts a Runtime, Harness or MCP discovery.",
+        "x-qwen-implementation-status": "implemented",
+        "responses": {
+          "200": {
+            "description": "Session turn timeline and coarse platform wait summary.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store, private"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ManagedTurnTimeline"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        },
+        "tags": ["WebShell"],
+        "operationId": "queryWebShellSessionTurnTimeline",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebShellSessionRequest"
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/agents/sessions/{sessionId}/stats": {
       "parameters": [
         {
@@ -9476,6 +9781,136 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/WebShellActivityQueryRequest"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/agents/sessions/{sessionId}/turn-timings": {
+      "get": {
+        "description": "Persisted sanitized Turn phase timings and optional W3C traceId. Self scope; no Runtime acquisition or discovery. Requires an authenticated actor and current Session/Workspace read access.",
+        "x-qwen-implementation-status": "implemented",
+        "responses": {
+          "200": {
+            "description": "Bounded Turn phase timing diagnostics.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "private, no-store"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ManagedDiagnosticTurnTimingsPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        },
+        "tags": ["Public Sessions"],
+        "operationId": "getSessionDiagnosticTurnTimings",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/SessionId"
+          },
+          {
+            "name": "turn_id",
+            "in": "query",
+            "description": "Filter to a single Turn identifier. Mutually exclusive with cursor; supplying both returns HTTP 400 (invalid_cursor).",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "Opaque pagination cursor from a previous response. Mutually exclusive with turn_id; supplying both returns HTTP 400 (invalid_cursor).",
+            "schema": {
+              "type": "string",
+              "maxLength": 1024
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 20
+            }
+          }
+        ]
+      }
+    },
+    "/api/agent/web-shell/v1/session-turn-timings/query": {
+      "post": {
+        "description": "Persisted sanitized Turn phase timings and optional W3C traceId. Self scope; no Runtime acquisition or discovery. Requires an authenticated actor and current Session/Workspace read access.",
+        "x-qwen-implementation-status": "implemented",
+        "responses": {
+          "200": {
+            "description": "Bounded Turn phase timing diagnostics.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "private, no-store"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ManagedDiagnosticTurnTimingsPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        },
+        "tags": ["WebShell"],
+        "operationId": "querySessionDiagnosticTurnTimings",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebShellTurnTimingsQueryRequest"
               }
             }
           }
@@ -13075,6 +13510,100 @@
           }
         }
       },
+      "WebShellSessionSearchRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["query"],
+        "properties": {
+          "query": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512,
+            "description": "Case-insensitive literal search query matched against session titles and user/assistant message text."
+          },
+          "archiveState": {
+            "type": ["string", "null"],
+            "enum": ["unarchived", "archived", "all", null],
+            "default": "all",
+            "description": "Filter by session archive state. Omission defaults to all readable, undeleted sessions."
+          },
+          "workspaceId": {
+            "type": ["string", "null"],
+            "maxLength": 512,
+            "description": "Optional workspace identifier filter. Unauthorized or unknown workspaces return empty results. Mutually exclusive with unassignedOnly."
+          },
+          "unassignedOnly": {
+            "type": ["boolean", "null"],
+            "default": false,
+            "description": "When true, restrict results to readable sessions without a bound workspace (workspace_id IS NULL). Mutually exclusive with workspaceId."
+          },
+          "limit": {
+            "type": ["integer", "null"],
+            "minimum": 1,
+            "maximum": 50,
+            "default": 20
+          }
+        }
+      },
+      "WebShellSessionSearchMatch": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["field"],
+        "properties": {
+          "field": {
+            "type": "string",
+            "enum": ["title", "content"]
+          },
+          "snippet": {
+            "type": ["string", "null"],
+            "description": "Plain-text excerpt around the content match, or null for title matches."
+          },
+          "matchStart": {
+            "type": ["integer", "null"],
+            "minimum": 0,
+            "description": "Inclusive UTF-16 char offset of the match start within snippet, or null for title matches."
+          },
+          "matchEnd": {
+            "type": ["integer", "null"],
+            "minimum": 0,
+            "description": "Exclusive UTF-16 char offset of the match end within snippet, or null for title matches."
+          },
+          "role": {
+            "type": ["string", "null"],
+            "enum": ["user", "assistant", null],
+            "description": "Message role for content matches, or null for title matches."
+          }
+        }
+      },
+      "WebShellSessionSearchHit": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["session", "match"],
+        "properties": {
+          "session": {
+            "$ref": "#/components/schemas/WebShellSession"
+          },
+          "match": {
+            "$ref": "#/components/schemas/WebShellSessionSearchMatch"
+          }
+        }
+      },
+      "WebShellSessionSearchResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["data", "truncated"],
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WebShellSessionSearchHit"
+            }
+          },
+          "truncated": {
+            "type": "boolean"
+          }
+        }
+      },
       "WebShellSessionRequest": {
         "type": "object",
         "additionalProperties": false,
@@ -13673,7 +14202,7 @@
           },
           "approvalModeChange": {
             "type": "boolean",
-            "description": "The caller owns this eligible Workspace Session with current OPERATOR or OWNER access. Built-in qwen-code requires approval-selection/1; stored AgentDefinitions on exactly hosted-workspace-files/1, hosted-workspace-files/3, hosted-workspace-files/4, hosted-workspace-shell/1, hosted-workspace-shell/3 or hosted-workspace-shell/4 also require agent-definition-approval-selection/1. Idle-state admission is checked separately. Missing means false."
+            "description": "The caller owns this eligible Workspace Session with current OPERATOR or OWNER access. Built-in qwen-code requires approval-selection/1; stored AgentDefinitions on exactly hosted-workspace-files/1, hosted-workspace-files/3, hosted-workspace-files/4, hosted-workspace-shell/1, hosted-workspace-shell/3, hosted-workspace-shell/4, hosted-workspace-external-files/1 or hosted-workspace-external-shell/1 (top-level only for external profiles; hosted-workspace-external-shell/1 allows only default and auto-edit) also require agent-definition-approval-selection/1. Idle-state admission is checked separately. Missing means false."
           },
           "inputAttachments": {
             "type": "boolean",
@@ -13724,6 +14253,265 @@
             "default": false,
             "description": "Browser local-files registration is available for this Session: the Session is bound to a Workspace, the caller holds current execution authority, the deployment enables the client-files relay and the Harness supports it. A Workspace-less Session never advertises this capability. Registration admission still checks the actor grant and idle state separately.",
             "x-qwen-implementation-status": "implemented"
+          },
+          "componentTimings": {
+            "type": "boolean",
+            "description": "Present and true only when process-local session component timing diagnostics are enabled on this deployment and the Session is visible with task diagnostics. Omitted when disabled.",
+            "x-qwen-implementation-status": "implemented"
+          }
+        }
+      },
+      "WebShellComponentTimingPhase": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["key", "count", "totalMs", "maxMs"],
+        "properties": {
+          "key": { "type": "string" },
+          "count": { "type": "integer", "format": "int64", "minimum": 0 },
+          "totalMs": { "type": "integer", "format": "int64", "minimum": 0 },
+          "maxMs": { "type": "integer", "format": "int64", "minimum": 0 }
+        }
+      },
+      "WebShellComponentTimingGroup": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "count", "errorCount", "totalMs", "maxMs", "phases"],
+        "properties": {
+          "id": {
+            "type": "string",
+            "enum": [
+              "harness",
+              "runtime_worker",
+              "session_store",
+              "client_files",
+              "event_dispatch"
+            ]
+          },
+          "count": { "type": "integer", "format": "int64", "minimum": 0 },
+          "errorCount": { "type": "integer", "format": "int64", "minimum": 0 },
+          "totalMs": { "type": "integer", "format": "int64", "minimum": 0 },
+          "maxMs": { "type": "integer", "format": "int64", "minimum": 0 },
+          "phases": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WebShellComponentTimingPhase"
+            }
+          }
+        }
+      },
+      "WebShellComponentTimingSlowCall": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "spanName",
+          "groupId",
+          "route",
+          "startedAt",
+          "durationMs",
+          "outcome",
+          "traceId",
+          "turnId",
+          "phasesMs"
+        ],
+        "properties": {
+          "spanName": { "type": "string" },
+          "groupId": {
+            "type": "string",
+            "enum": [
+              "harness",
+              "runtime_worker",
+              "session_store",
+              "client_files",
+              "event_dispatch"
+            ]
+          },
+          "route": { "type": ["string", "null"] },
+          "startedAt": { "type": "integer", "format": "int64" },
+          "durationMs": { "type": "integer", "format": "int64", "minimum": 0 },
+          "outcome": { "type": "string" },
+          "traceId": { "type": ["string", "null"] },
+          "turnId": { "type": ["string", "null"] },
+          "phasesMs": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        }
+      },
+      "WebShellComponentTimingTurn": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "turnId",
+          "status",
+          "createdAt",
+          "completedAt",
+          "traceId",
+          "traceUrl"
+        ],
+        "properties": {
+          "turnId": { "type": "string" },
+          "status": { "type": "string" },
+          "createdAt": { "type": "integer", "format": "int64" },
+          "completedAt": { "type": ["integer", "null"], "format": "int64" },
+          "traceId": { "type": ["string", "null"] },
+          "traceUrl": { "type": ["string", "null"] }
+        }
+      },
+      "WebShellSessionComponentTimings": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "schemaVersion",
+          "sessionId",
+          "availability",
+          "scope",
+          "capturedSince",
+          "updatedAt",
+          "truncated",
+          "groups",
+          "slowCalls",
+          "recentTurns"
+        ],
+        "properties": {
+          "schemaVersion": { "type": "integer", "const": 1 },
+          "sessionId": { "type": "string" },
+          "availability": {
+            "type": "string",
+            "enum": ["available", "not_recorded", "disabled"]
+          },
+          "scope": { "type": "string", "const": "process_memory" },
+          "capturedSince": { "type": ["integer", "null"], "format": "int64" },
+          "updatedAt": { "type": ["integer", "null"], "format": "int64" },
+          "truncated": { "type": "boolean" },
+          "groups": {
+            "type": "array",
+            "maxItems": 5,
+            "items": {
+              "$ref": "#/components/schemas/WebShellComponentTimingGroup"
+            }
+          },
+          "slowCalls": {
+            "type": "array",
+            "maxItems": 20,
+            "items": {
+              "$ref": "#/components/schemas/WebShellComponentTimingSlowCall"
+            }
+          },
+          "recentTurns": {
+            "type": "array",
+            "maxItems": 20,
+            "items": {
+              "$ref": "#/components/schemas/WebShellComponentTimingTurn"
+            }
+          }
+        }
+      },
+      "ManagedTurnTimelineSpan": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "kind", "startMs", "endMs", "inferred"],
+        "properties": {
+          "id": { "type": "string" },
+          "kind": {
+            "type": "string",
+            "enum": ["model", "tool", "agent", "wait"]
+          },
+          "category": { "type": "string" },
+          "label": { "type": "string" },
+          "agentId": { "type": "string" },
+          "turnId": { "type": "string" },
+          "startMs": { "type": "integer", "format": "int64", "minimum": 0 },
+          "endMs": { "type": "integer", "format": "int64", "minimum": 0 },
+          "inferred": { "type": "boolean" }
+        }
+      },
+      "ManagedTurnTimelineTurnSummary": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "turnId",
+          "status",
+          "createdAt",
+          "completedAt",
+          "wallMs",
+          "setupWaitMs",
+          "approvalWaitMs",
+          "workMs"
+        ],
+        "properties": {
+          "turnId": { "type": "string" },
+          "status": { "type": "string" },
+          "createdAt": { "type": "integer", "format": "int64", "minimum": 0 },
+          "completedAt": {
+            "type": ["integer", "null"],
+            "format": "int64",
+            "minimum": 0
+          },
+          "wallMs": {
+            "type": ["integer", "null"],
+            "format": "int64",
+            "minimum": 0
+          },
+          "setupWaitMs": {
+            "type": ["integer", "null"],
+            "format": "int64",
+            "minimum": 0,
+            "description": "Inferred gap from turn creation to the first observed span in milliseconds. Null when model history is unavailable/truncated or an unattributed work span overlaps the turn; upper bound on platform wait when coverageReasons is non-empty."
+          },
+          "approvalWaitMs": {
+            "type": ["integer", "null"],
+            "format": "int64",
+            "minimum": 0
+          },
+          "workMs": {
+            "type": ["integer", "null"],
+            "format": "int64",
+            "minimum": 0,
+            "description": "Union duration of attributed model, tool, and child-run spans inside the turn window in milliseconds. Null when model history is unavailable/truncated, an unattributed work span overlaps the turn, or no work spans were observed; lower bound when coverageReasons is non-empty."
+          }
+        }
+      },
+      "ManagedTurnTimeline": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "schemaVersion",
+          "sessionId",
+          "availability",
+          "coverageReasons",
+          "truncated",
+          "spans",
+          "turns"
+        ],
+        "properties": {
+          "schemaVersion": { "type": "integer", "const": 1 },
+          "sessionId": { "type": "string" },
+          "availability": {
+            "type": "string",
+            "enum": ["available", "partial", "not_recorded"]
+          },
+          "coverageReasons": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "truncated": { "type": "boolean" },
+          "spans": {
+            "type": "array",
+            "maxItems": 200,
+            "items": {
+              "$ref": "#/components/schemas/ManagedTurnTimelineSpan"
+            }
+          },
+          "turns": {
+            "type": "array",
+            "maxItems": 20,
+            "items": {
+              "$ref": "#/components/schemas/ManagedTurnTimelineTurnSummary"
+            }
           }
         }
       },
@@ -20924,6 +21712,56 @@
           }
         }
       },
+      "UserMessageReceipt": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Read-only consumption receipt for a single queued user message, without the message body.",
+        "required": [
+          "id",
+          "sequence",
+          "revision",
+          "state",
+          "turnId",
+          "consumedSequence"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "sequence": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1
+          },
+          "revision": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "queued",
+              "claimed",
+              "recovery_blocked",
+              "consumed",
+              "withdrawn"
+            ]
+          },
+          "turnId": {
+            "type": ["string", "null"],
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "consumedSequence": {
+            "type": ["integer", "null"],
+            "format": "int64",
+            "minimum": 1
+          }
+        }
+      },
       "UserMessageSnapshot": {
         "type": "object",
         "required": ["paused", "messages"],
@@ -22211,6 +23049,24 @@
                 "type": "integer",
                 "minimum": 0,
                 "maximum": 9007199254740991
+              },
+              "totalTimedGenerationMs": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991,
+                "description": "Present on statistics.version = 2. Sum of generationMs across calls that recorded both ttftMs and generationMs."
+              },
+              "totalOutputSpeedTokens": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991,
+                "description": "Present on statistics.version = 2. Sum of billable output tokens across calls contributing to effective output speed."
+              },
+              "totalOutputSpeedDurationMs": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991,
+                "description": "Present on statistics.version = 2. Sum of (ttftMs + generationMs) across calls contributing to effective output speed."
               }
             }
           },
@@ -22267,7 +23123,7 @@
         "properties": {
           "version": {
             "type": "integer",
-            "const": 1
+            "enum": [1, 2]
           },
           "snapshotRevision": {
             "type": "integer",
@@ -22902,6 +23758,12 @@
           },
           "rollup": {
             "$ref": "#/components/schemas/ManagedDiagnosticStatsRollup"
+          },
+          "promptCount": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991,
+            "description": "Authoritative user turn count recorded for this Session in ma_turn."
           },
           "statistics": {
             "anyOf": [
@@ -23544,6 +24406,178 @@
           }
         }
       },
+      "WebShellTurnTimingsQueryRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["sessionId"],
+        "properties": {
+          "sessionId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "turnIds": {
+            "description": "Optional list of Turn identifiers to fetch. Mutually exclusive with cursor; supplying both returns HTTP 400 (invalid_cursor).",
+            "anyOf": [
+              {
+                "type": "array",
+                "maxItems": 100,
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "cursor": {
+            "description": "Opaque pagination cursor from a previous response. Mutually exclusive with turnIds; supplying both returns HTTP 400 (invalid_cursor).",
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 1024
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "limit": {
+            "description": "Maximum items to return. Defaults to 20 when paginating without turnIds. When turnIds is supplied and limit is omitted, all matching requested turnIds (up to 100) are returned; when both turnIds and limit are provided, results are capped at limit with nextCursor omitted and hasMore set to true only when matches exceed limit.",
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 100
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "ManagedTurnPhaseTimings": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "claimWaitMs": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "harnessQueueWaitMs": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "harnessExecutionMs": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "environmentProvisionMs": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "dispatchAttempts": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "ManagedToolPhaseTimings": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "approvalWaitMs": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "runtimeWaitMs": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "brokerDispatchMs": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "deliveryMs": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "ManagedDiagnosticTurnTimingItem": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["turnId", "promptId", "phaseTimings", "traceId"],
+        "properties": {
+          "turnId": {
+            "type": "string"
+          },
+          "promptId": {
+            "type": ["string", "null"]
+          },
+          "phaseTimings": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ManagedTurnPhaseTimings"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "traceId": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9a-f]{32}$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "ManagedDiagnosticTurnTimingsPage": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "schemaVersion",
+          "sessionId",
+          "availability",
+          "items",
+          "hasMore",
+          "nextCursor"
+        ],
+        "properties": {
+          "schemaVersion": {
+            "type": "integer",
+            "const": 1
+          },
+          "sessionId": {
+            "type": "string"
+          },
+          "availability": {
+            "type": "string",
+            "enum": ["available", "partial", "not_recorded", "unsupported"]
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ManagedDiagnosticTurnTimingItem"
+            }
+          },
+          "hasMore": {
+            "type": "boolean"
+          },
+          "nextCursor": {
+            "type": ["string", "null"]
+          }
+        }
+      },
       "ManagedDiagnosticDecimalCounter": {
         "type": "string",
         "pattern": "^(0|[1-9][0-9]*)$"
@@ -23891,6 +24925,27 @@
           },
           "measurements": {
             "$ref": "#/components/schemas/ManagedActivityMeasurement"
+          },
+          "phaseTimings": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ManagedToolPhaseTimings"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "traceId": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9a-f]{32}$"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       },

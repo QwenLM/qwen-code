@@ -160,7 +160,9 @@ export function AutofixPrWatchDetails({
             : undefined
         }
         primaryAction={
-          canRun && activePhase === 'abandonedFix'
+          canRun &&
+          activePhase === 'abandonedFix' &&
+          ctx.fleet?.snapshot?.paused !== true
             ? {
                 label: t('autofixPrWatches.resume'),
                 onClick: () =>

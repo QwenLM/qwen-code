@@ -199,4 +199,17 @@ describe('appendUnavailableComposerModels', () => {
       },
     ]);
   });
+
+  it('preserves the channelKey of an available model alongside unavailable entries', () => {
+    const channelKey = 'a'.repeat(64);
+    expect(
+      appendUnavailableComposerModels(
+        [{ id: 'qwen-plus', label: 'Live', channelKey }],
+        [{ id: 'qwen-max', label: 'Locked' }],
+      ),
+    ).toEqual([
+      { id: 'qwen-plus', label: 'Live', channelKey },
+      { id: 'qwen-max', label: 'Locked', disabled: true },
+    ]);
+  });
 });

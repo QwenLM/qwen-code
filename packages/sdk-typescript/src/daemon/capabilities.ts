@@ -43,6 +43,8 @@ export const WORKSPACE_GITHUB_PR_DECISION_CAPABILITY =
   'workspace_github_pr_decision' as const;
 export const WORKSPACE_GITHUB_PR_ACTIONS_CAPABILITY =
   'workspace_github_pr_actions' as const;
+export const WORKSPACE_GITHUB_PR_DISCUSSION_CAPABILITY =
+  'workspace_github_pr_discussion' as const;
 
 export const SERVE_CAPABILITY_REGISTRY = {
   health: { since: 'v1' },
@@ -387,6 +389,11 @@ export const SERVE_CAPABILITY_REGISTRY = {
   // (`review`, `state`, `labels`, `rerun-failed-checks`, `merge-info`,
   // `merge`, `auto-merge`, `update-branch`, `blocking-reviews`, `dismiss`).
   workspace_github_pr_actions: { since: 'v1' },
+  // `GET /workspaces/:workspace/github/prs/:number/discussion` returns one PR's
+  // bounded full discussion (description, issue comments, reviews, and review
+  // threads with cursor pagination), and `POST .../comments` posts a new issue
+  // comment in place.
+  workspace_github_pr_discussion: { since: 'v1' },
   // `GET /workspaces/:workspace/git/log?exclude=<ref,ref>` excludes commits
   // reachable from the listed single refs from the log window, so the change
   // overview can drop commits already covered by a bound PR. A separate tag
@@ -674,6 +681,7 @@ export const SERVE_CAPABILITY_REGISTRY = {
   // This is separate from `session_export` so clients do not infer the plural
   // route from the legacy primary-workspace export capability.
   workspace_session_export: { since: 'v1' },
+  workspace_session_bundle_export_v1: { since: 'v1' },
   // Workspace-qualified full session export from archived persisted storage.
   // This remains independent from active export so older daemons cannot ignore
   // archive intent and return an active transcript with the same session id.
@@ -722,6 +730,11 @@ export const SERVE_CAPABILITY_REGISTRY = {
   // enable auto-merge (`POST .../prs/:number/auto-merge`), and disable
   // auto-merge (`POST .../prs/:number/auto-merge/disable`).
   session_pr_merge: { since: 'v1' },
+  // Explicit removal of a bound pull request via `unbindPr` on the session
+  // metadata PATCH routes and ACP `_qwen/session/update_metadata`. Clients
+  // gate unbind UI and `/pr` unbind commands on this tag so older daemons
+  // never receive a silent no-op request.
+  session_pr_unbind: { since: 'v1' },
   // Worktree-backed session create/load responses are durably persisted and
   // carry per-response `persisted-v1` attestation.
   session_worktree_persistence_v1: { since: 'v1' },

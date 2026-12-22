@@ -464,6 +464,7 @@ describe('POST /workspace/settings', () => {
     registerWorkspaceSettingsRoutes(app, {
       boundWorkspace: '/workspace',
       env: {},
+      workspaceRegistry: { primary: {}, list: () => [] } as never,
       mutate: () => (_req, _res, next) => next(),
       safeBody: (req) =>
         req.body && typeof req.body === 'object' ? req.body : {},
@@ -529,7 +530,12 @@ describe('POST /workspace/settings', () => {
           experimental: { liveVoice: { shortcut: 'Command+W' } },
         },
       },
-      forScope: vi.fn().mockReturnValue({ settings: {} }),
+      forScope: vi.fn((scope: string) => ({
+        settings:
+          scope === 'System'
+            ? { experimental: { liveVoice: { shortcut: 'Alt+X' } } }
+            : {},
+      })),
     } as never);
     const { app, persistSetting } = makeApp();
 
@@ -541,7 +547,11 @@ describe('POST /workspace/settings', () => {
     expect(shortcut).toMatchObject({
       requiresRestart: false,
       default: 'Command+E',
-      values: { effective: 'Command+E', user: 'Command+E' },
+      values: {
+        effective: 'Command+E',
+        user: 'Command+E',
+        userEffective: 'Command+E',
+      },
     });
     expect(shortcut.values.workspace).toBeUndefined();
 
@@ -859,6 +869,46 @@ describe('POST /workspace/settings', () => {
       ]) {
         expect(byKey.get(key)?.values.effective).toBe(SCRUBBED);
       }
+    });
+
+    it('publishes a credential-free fastModelDiagnostic on GET /workspace/settings', async () => {
+      const { app } = makeApp({
+        userSettings: {
+          fastModel: 'openai:missing\0https://user:sk-secret@host.example/v1',
+        },
+      });
+
+      const res = await request(app).get('/workspace/settings');
+
+      expect(res.status).toBe(200);
+      expect(JSON.stringify(res.body)).not.toContain('sk-secret');
+      expect(res.body.fastModelDiagnostic).toEqual({
+        state: 'invalid',
+        issue: 'model_not_found',
+      });
+    });
+
+    it('does not echo a URL-shaped unpinned fastModel in the diagnostic', async () => {
+      const secretUrl =
+        'https://user:sk-url-secret@stale.example/v1?token=tok999';
+      const { app } = makeApp({
+        userSettings: {
+          security: { auth: { selectedType: 'openai' } },
+          fastModel: secretUrl,
+        },
+      });
+
+      const res = await request(app).get('/workspace/settings');
+
+      expect(res.status).toBe(200);
+      expect(res.body.fastModelDiagnostic).toEqual({
+        state: 'invalid',
+        issue: 'model_not_found',
+      });
+      const diagnostic = JSON.stringify(res.body.fastModelDiagnostic);
+      expect(diagnostic).not.toContain('sk-url-secret');
+      expect(diagnostic).not.toContain('stale.example');
+      expect(diagnostic).not.toContain('tok999');
     });
 
     it('persists the raw selector but answers and broadcasts the scrubbed value', async () => {
@@ -1492,18 +1542,20 @@ describe('image model settings', () => {
   it.each(['user', 'workspace'])(
     'syncs the actual %s write scope after persistence',
     async (scope) => {
-      const { app, persistSetting, syncImageModel } = makeApp();
+      const { app, persistSetting, syncAuxModel } = makeApp();
       const value = 'openai:image-01\0https://images.example/v1';
       const response = await request(app)
         .post('/workspace/settings')
         .send({ scope, key: 'imageModel', value });
       expect(response.status).toBe(200);
       expect(response.body).toMatchObject({ value, requiresRestart: false });
-      expect(syncImageModel).toHaveBeenCalledWith(
+      expect(syncAuxModel).toHaveBeenCalledWith(
         scope === 'user' ? 'User' : 'Workspace',
+        'imageModel',
+        'POST /workspace/settings',
       );
       expect(persistSetting.mock.invocationCallOrder[0]).toBeLessThan(
-        syncImageModel.mock.invocationCallOrder[0]!,
+        syncAuxModel.mock.invocationCallOrder[0]!,
       );
     },
   );
@@ -1827,7 +1879,7 @@ describe('Web Shell worktree default setting', () => {
         key: 'worktree.defaultForNewSessions',
         type: 'boolean',
         default: true,
-        values: { effective: true },
+        values: expect.objectContaining({ effective: true }),
       }),
     );
   });
@@ -1842,7 +1894,7 @@ describe('Web Shell worktree default setting', () => {
         key: 'ui.followupSuggestionCount',
         type: 'number',
         default: 1,
-        values: { effective: 1 },
+        values: expect.objectContaining({ effective: 1 }),
       }),
     );
   });
@@ -1857,7 +1909,11 @@ describe('Web Shell worktree default setting', () => {
     expect(response.body.settings).toContainEqual(
       expect.objectContaining({
         key: 'worktree.defaultForNewSessions',
-        values: { effective: false, user: true, workspace: false },
+        values: expect.objectContaining({
+          effective: false,
+          user: true,
+          workspace: false,
+        }),
       }),
     );
   });
@@ -1913,7 +1969,11 @@ describe('Web Shell worktree retention setting', () => {
         key: 'worktree.maxRetained',
         type: 'integer',
         default: 15,
-        values: { effective: 0, user: 15, workspace: 0 },
+        values: expect.objectContaining({
+          effective: 0,
+          user: 15,
+          workspace: 0,
+        }),
       }),
     );
   });
@@ -2017,26 +2077,6 @@ describe('worktree.root setting', () => {
 });
 
 describe('unset boolean settings', () => {
-  it('serves the unset toggle value when the schema has no default', async () => {
-    const { app } = makeApp();
-    const response = await request(app).get('/workspace/settings');
-    expect(response.status).toBe(200);
-    const descriptor = response.body.settings.find(
-      (setting: { key: string }) =>
-        setting.key === 'experimental.unifiedAgentLoop',
-    );
-    // With no stored value and no schema default, a host needs the schema's
-    // unset toggle value to know what the first flip means: the setting's
-    // per-surface default keeps ACP/headless/TUIs on the shared loop, so the
-    // first flip must not read as "off".
-    expect(descriptor).toMatchObject({
-      type: 'boolean',
-      unsetToggleValue: true,
-      values: {},
-    });
-    expect(descriptor.default).toBeUndefined();
-  });
-
   it('omits unsetToggleValue when the schema does not declare one', async () => {
     const { app } = makeApp();
     const response = await request(app).get('/workspace/settings');
