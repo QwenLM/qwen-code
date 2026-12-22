@@ -68,6 +68,7 @@ function setup(history: DaemonInboxCaseDetail['history'] = []) {
       <InboxDecisionCard
         detail={{ history, case: { ...detail.case, ...changes } }}
         busy={busy}
+        settingsRevision={1}
         onDecide={onDecide}
       />
     </I18nProvider>
@@ -117,6 +118,27 @@ describe('InboxDecisionCard', () => {
     redirect('other');
     fireEvent.click(screen.getByRole('button', { name }));
     expect(onDecide.mock.calls).toEqual([[choice]]);
+  });
+
+  it('withholds approval until the current settings revision is known', () => {
+    const onDecide = vi.fn();
+    const card = (settingsRevision?: number) => (
+      <I18nProvider language="en">
+        <InboxDecisionCard
+          detail={detail}
+          busy={false}
+          settingsRevision={settingsRevision}
+          onDecide={onDecide}
+        />
+      </I18nProvider>
+    );
+    const { rerender } = render(card());
+    expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Reject' })).toBeTruthy();
+    rerender(card(0));
+    expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull();
+    rerender(card(proposal.settingsRevision));
+    expect(screen.getByRole('button', { name: 'Approve' })).toBeTruthy();
   });
 
   it('only redirects to a nonblank trimmed session and locks all controls when busy', () => {

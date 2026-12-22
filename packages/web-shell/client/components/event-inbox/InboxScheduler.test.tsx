@@ -154,6 +154,76 @@ function deferred<T>() {
 }
 
 describe('InboxScheduler', () => {
+  it('does not show another bucket page after the decision snapshot becomes unavailable', async () => {
+    const awaiting = makeCase({ id: 'awaiting', title: 'Awaiting case' });
+    const deferredCase = makeCase({
+      id: 'deferred',
+      title: 'Deferred case',
+      state: 'deferred',
+    });
+    const { client } = makeClient([awaiting, deferredCase], {});
+    const snapshot = {
+      cases: [awaiting],
+      available: true,
+      refresh: vi.fn(),
+    };
+    const onOpen = vi.fn();
+    const onEvents = vi.fn();
+    const { rerender } = render(
+      <I18nProvider language="en">
+        <InboxScheduler
+          client={client}
+          decisions={snapshot}
+          open
+          onOpen={onOpen}
+          onEvents={onEvents}
+        />
+      </I18nProvider>,
+    );
+    expect(
+      await screen.findByRole('button', { name: /Awaiting case/ }),
+    ).toBeTruthy();
+    await waitFor(() => expect(button('In progress').disabled).toBe(false));
+    fireEvent.click(button('In progress'));
+    expect(
+      await screen.findByRole('button', { name: /Deferred case/ }),
+    ).toBeTruthy();
+    fireEvent.click(button('Needs my decision'));
+    rerender(
+      <I18nProvider language="en">
+        <InboxScheduler
+          client={client}
+          decisions={{ ...snapshot, available: false }}
+          open
+          onOpen={onOpen}
+          onEvents={onEvents}
+        />
+      </I18nProvider>,
+    );
+    await waitFor(() =>
+      expect(
+        screen.queryByRole('button', { name: /Deferred case/ }),
+      ).toBeNull(),
+    );
+  });
+
+  it('stops paginating when the server repeats a cursor without matching cases', async () => {
+    const listInboxCases = vi.fn((query: { state?: string; cursor?: string }) =>
+      Promise.resolve(
+        query.state === undefined
+          ? { items: [], nextCursor: 'loop' }
+          : { items: [] },
+      ),
+    );
+    const { client } = makeClient([], {}, { listInboxCases });
+    renderScheduler(client);
+    await waitFor(() => expect(button('In progress').disabled).toBe(false));
+    fireEvent.click(button('In progress'));
+    await waitFor(() => expect(button('In progress').disabled).toBe(false));
+    expect(listInboxCases).toHaveBeenCalledTimes(3);
+    expect(screen.getByText('No cases in this view')).toBeTruthy();
+  });
+
   it('keeps the edited draft when preview reports stale events', async () => {
     const item = makeCase();
     const { client, getInboxAgentSettings, previewInboxAgent } = makeClient(

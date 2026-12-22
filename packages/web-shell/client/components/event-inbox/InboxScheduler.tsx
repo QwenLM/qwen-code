@@ -61,6 +61,7 @@ async function readPage(
     filter === 'decisions' || filter === 'processing' || filter === 'done'
       ? buckets[filter]
       : [filter];
+  const seen = new Set<string>();
   for (;;) {
     const page = await client.listInboxCases(
       { state: states.length === 1 ? states[0] : undefined, cursor },
@@ -69,6 +70,8 @@ async function readPage(
     signal.throwIfAborted();
     const items = page.items.filter((item) => states.includes(item.state));
     if (items.length || !page.nextCursor) return { ...page, items };
+    if (seen.has(page.nextCursor)) return { items: [] };
+    seen.add(page.nextCursor);
     cursor = page.nextCursor;
   }
 }
@@ -591,6 +594,7 @@ export function InboxScheduler({
               setBucket(key);
               setFilter(key);
               setDetail(undefined);
+              setPage(undefined);
               if (key === 'decisions' && decisions?.available) {
                 decisions.refresh();
               } else {

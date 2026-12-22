@@ -107,8 +107,8 @@ export function InboxDecisionCard({
     !rejected &&
     proposal &&
     canApprove(proposal) &&
-    (settingsRevision === undefined ||
-      proposal.settingsRevision === settingsRevision);
+    settingsRevision !== undefined &&
+    proposal.settingsRevision === settingsRevision;
   return (
     <article
       className={`${styles.card} space-y-2 rounded-md border p-3 text-sm`}
