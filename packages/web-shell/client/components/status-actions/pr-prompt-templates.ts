@@ -17,7 +17,7 @@ export const PR_ACTION_VARIABLE_MAX_CODE_POINTS = 200;
 export const PR_TEMPLATE_ROLES = ['fix', 'review', 'verify'] as const;
 export type PrTemplateRole = (typeof PR_TEMPLATE_ROLES)[number];
 
-/** Must match `PR_TRANSITION_TYPES` in `packages/cli/src/serve/server/pr-watch-config.ts`. */
+/** Must match `PR_TRANSITION_TYPES` in `packages/serve/src/server/pr-watch-config.ts`. */
 export const PR_TEMPLATE_EVENT_KEYS = [
   'ci_failure',
   'merge_conflict',
