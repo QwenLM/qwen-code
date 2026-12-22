@@ -19,6 +19,7 @@ import {
   hasAmbiguousMcpGrant,
   resolveToolName,
   splitCompoundCommand,
+  splitCompoundCommandSegments,
   SHELL_TOOL_NAMES,
   toolMatchesRuleToolName,
   warnDroppedPermissionRule,
@@ -180,6 +181,28 @@ function splitCommandForRules(command: string, toolName: string): string[] {
   }
 
   return splitCompoundCommand(command);
+}
+
+interface ShellSegmentContext extends PermissionCheckContext {
+  gitDirectory?: string;
+}
+
+// Resolve Git inputs after a successful literal cd while keeping Read rules
+// relative to the invocation directory.
+function segmentContext(
+  ctx: PermissionCheckContext,
+  command: string,
+): ShellSegmentContext {
+  const segment = { ...ctx, command };
+  if (!ctx.command || !/^git\s+diff\s/.test(command)) return segment;
+  const [change, comparison, extra] = splitCompoundCommandSegments(ctx.command);
+  if (extra || change?.terminator !== '&&' || comparison?.command !== command) {
+    return segment;
+  }
+  const directory = /^cd[ \t]+(?:--[ \t]+)?([\w./][\w./-]*)$/.exec(
+    change.command,
+  )?.[1];
+  return directory ? { ...segment, gitDirectory: directory } : segment;
 }
 
 /**
@@ -658,7 +681,7 @@ export class PermissionManager {
       // the top of `evaluate()` handles `cd && wrapper` patterns —
       // per-segment unwrapping handles wrappers in isolation.
       const virtualDecision = this.evaluateShellVirtualOps(
-        this.shellOperationsForRules(command, cwd),
+        this.shellOperationsForRules(ctx, cwd),
         pathCtx,
       );
       if (
@@ -712,9 +735,10 @@ export class PermissionManager {
   }
 
   private shellOperationsForRules(
-    command: string,
+    { command, gitDirectory }: ShellSegmentContext,
     cwd: string,
   ): ShellOperation[] {
+    if (command === undefined) return [];
     const ops = extractShellOperationsAcrossCommand(command, cwd);
     // A Shell grant or an earlier prompt can skip the default path check.
     // Apply restrictive Read rules to both Git inputs independently of it.
@@ -738,7 +762,7 @@ export class PermissionManager {
       if (!file || file === '-' || /^[~$]/.test(file)) continue;
       ops.push({
         virtualTool: ToolNames.READ_FILE,
-        filePath: path.resolve(cwd, file),
+        filePath: path.resolve(cwd, gitDirectory ?? '.', file),
       });
     }
     return ops;
@@ -840,10 +864,7 @@ export class PermissionManager {
     let fullCommandDefaultDecision: ResolvedDecision | undefined;
 
     for (const subCmd of subCommands) {
-      const subCtx: PermissionCheckContext = {
-        ...ctx,
-        command: subCmd,
-      };
+      const subCtx = segmentContext(ctx, subCmd);
       const rawDecision = this.evaluateSingle(subCtx);
 
       // Resolve 'default' to actual permission using AST analysis
@@ -862,7 +883,7 @@ export class PermissionManager {
             {
               segments: subCommands,
               isAllowed: (segment) =>
-                this.evaluateSingle({ ...ctx, command: segment }) === 'allow',
+                this.evaluateSingle(segmentContext(ctx, segment)) === 'allow',
             },
           );
           decision = fullCommandDefaultDecision;
@@ -1258,6 +1279,7 @@ export class PermissionManager {
                   : rule === 'allow';
               },
               granted,
+              this.config.getProjectRoot?.(),
             )
           : cwd
             ? await isShellCommandReadOnlyASTInDirectory(command, cwd)
@@ -1624,7 +1646,7 @@ export class PermissionManager {
       const ops =
         partition && heredocEntry
           ? this.getOuterVirtualOps(heredocEntry, cwdForOps)
-          : this.shellOperationsForRules(command, cwdForOps);
+          : this.shellOperationsForRules(ctx, cwdForOps);
       for (const op of ops) {
         const opMatchArgs = [
           op.virtualTool,
@@ -1685,7 +1707,7 @@ export class PermissionManager {
       const subCommands = splitCommandForRules(command, toolName);
       if (subCommands.length > 1) {
         for (const subCmd of subCommands) {
-          const rule = this.findMatchingDenyRule({ ...ctx, command: subCmd });
+          const rule = this.findMatchingDenyRule(segmentContext(ctx, subCmd));
           if (rule) {
             return rule;
           }
@@ -1967,7 +1989,7 @@ export class PermissionManager {
       const ops =
         partition && heredocEntry
           ? this.getOuterVirtualOps(heredocEntry, cwdForOps)
-          : this.shellOperationsForRules(command, cwdForOps);
+          : this.shellOperationsForRules(ctx, cwdForOps);
       if (
         ops.some((op) => {
           if (
@@ -2066,7 +2088,7 @@ export class PermissionManager {
       const subCommands = splitCommandForRules(command, toolName);
       if (subCommands.length > 1) {
         return subCommands.some((subCmd) =>
-          this.hasMatchingAskRule({ ...ctx, command: subCmd }),
+          this.hasMatchingAskRule(segmentContext(ctx, subCmd)),
         );
       }
     }
@@ -2113,7 +2135,7 @@ export class PermissionManager {
       const subCommands = splitCommandForRules(command, toolName);
       if (subCommands.length > 1) {
         const decisions = subCommands.map((subCmd) =>
-          this.evaluateSingle({ ...ctx, command: subCmd }),
+          this.evaluateSingle(segmentContext(ctx, subCmd)),
         );
         if (!decisions.includes('allow')) return false;
         for (const [index, decision] of decisions.entries()) {

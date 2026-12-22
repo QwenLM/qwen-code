@@ -112,6 +112,7 @@ async function readsOnlyAllowedPaths(
   cwd: string,
   canRead: (filePath: string) => boolean,
   allowedRanges: ReadonlyArray<[start: number, end: number]>,
+  projectRoot?: string,
 ): Promise<boolean> {
   const tree = await parseShellCommand(command);
   try {
@@ -155,14 +156,25 @@ async function readsOnlyAllowedPaths(
       const name = getCommandName(node) ?? '';
       // A `cd` still decides where the commands after it read.
       if (hasPermission && name !== 'cd') continue;
-      // The working directory needs approval even without file operands.
-      if (name !== 'cd' && !allowed('.')) return false;
       const argNodes = getArgumentNodes(node);
       // The shell itself lists a directory to expand `echo /etc/*`.
       const expandsGlob = argNodes.some(
         (arg) => !isQuoted(arg) && UNQUOTED_GLOB.test(arg.text),
       );
-      if (COMMANDS_WITHOUT_FILES.has(name) && !expandsGlob) continue;
+      const noFiles = COMMANDS_WITHOUT_FILES.has(name) && !expandsGlob;
+      // Using the default workspace is not itself a file read. Other working
+      // directories still need approval, even for commands without operands.
+      if (
+        noFiles &&
+        cwd === projectRoot &&
+        directories.length === 1 &&
+        directories[0] === cwd &&
+        argNodes.every((arg) => staticWord(arg) !== null)
+      ) {
+        continue;
+      }
+      if (name !== 'cd' && !allowed('.')) return false;
+      if (noFiles) continue;
       const args = argNodes.map(staticWord);
       if (args.includes(null)) return false;
       const words = args as string[];
@@ -241,6 +253,7 @@ export async function isUnpromptedShellRead(
     segments: readonly string[];
     isAllowed: (segment: string) => boolean;
   },
+  projectRoot?: string,
 ): Promise<boolean> {
   return (
     (await isShellCommandReadOnlyASTInDirectory(command, cwd)) &&
@@ -251,6 +264,7 @@ export async function isUnpromptedShellRead(
       granted
         ? locateAllowed(command, granted.segments, granted.isAllowed)
         : [],
+      projectRoot,
     ))
   );
 }

@@ -651,7 +651,7 @@ describe.each([ToolNames.SHELL, ToolNames.MONITOR])(
       command: string,
       allow: string[],
       {
-        directory = cwd,
+        directory = '',
         deny = [] as string[],
         ask = [] as string[],
         sandbox = false,
@@ -676,7 +676,7 @@ describe.each([ToolNames.SHELL, ToolNames.MONITOR])(
           getDefaultPermission: vi.fn().mockResolvedValue(byDefault),
         }),
         toolName,
-        { command, directory },
+        directory ? { command, directory } : { command },
       );
     };
     const decide = async (...args: Parameters<typeof evaluate>) =>
@@ -717,6 +717,33 @@ describe.each([ToolNames.SHELL, ToolNames.MONITOR])(
       });
     });
 
+    it('matches Git inputs after a directory change against the original rules', async () => {
+      const comparison = 'git diff --no-index notes.txt README.md';
+      const command = `cd src && ${comparison}`;
+      const grants = ['Shell(cd src)', `Shell(${comparison})`];
+      const original = 'Read(./notes.txt)';
+      const actual = 'Read(./src/notes.txt)';
+      const second = 'Read(/src/README.md)';
+
+      expect(await decide(command, grants, { deny: [original] })).toBe('allow');
+      expect(await decide(command, grants, { ask: [original] })).toBe('allow');
+      expect(await decide(command, [], { deny: [original] })).toBe('ask');
+      expect(await decide(`cd "$DIR" && ${comparison}`, [read])).toBe('ask');
+      expect(await evaluate(command, grants, { ask: [actual] })).toMatchObject({
+        finalPermission: 'ask',
+        pmForcedAsk: true,
+      });
+      expect(
+        await evaluate(command, grants, { deny: [actual, original] }),
+      ).toMatchObject({
+        finalPermission: 'deny',
+        denyMessage: expect.stringContaining(actual),
+      });
+      expect(
+        await decide(command, grants, { ask: [actual], deny: [second] }),
+      ).toBe('deny');
+    });
+
     it('checks both files after the Git option terminator', async () => {
       const command = `git diff --no-index -- ${shared}/notes.txt ${shared}/other.txt`;
       const notes = `Read(${prefix}/notes.txt)`;
@@ -728,6 +755,26 @@ describe.each([ToolNames.SHELL, ToolNames.MONITOR])(
       expect(await decide(command, [], { ask: [notes], deny: [other] })).toBe(
         'deny',
       );
+    });
+
+    it('does not treat literal output in the workspace as a file read', async () => {
+      const display = 'echo hello';
+      for (const rule of ['Read', 'Read(./**)']) {
+        expect(
+          await decide(display, [], { deny: [rule], byDefault: 'allow' }),
+        ).toBe('allow');
+        expect(
+          await decide(display, [], { ask: [rule], byDefault: 'allow' }),
+        ).toBe('allow');
+      }
+      expect(await decide(display, [], { deny: ['Read'], sandbox: true })).toBe(
+        'ask',
+      );
+      expect(await decide('ls', [], { deny: ['Read'] })).toBe('deny');
+      expect(await decide(cat, [], { deny: ['Read'] })).toBe('deny');
+      expect(
+        await decide(display, [read], { directory: '/mock/elsewhere' }),
+      ).toBe('ask');
     });
 
     it.each(['ls', 'pwd'])(
