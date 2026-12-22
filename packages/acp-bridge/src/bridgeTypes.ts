@@ -3053,6 +3053,17 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
    */
   getSessionSummary(sessionId: string): BridgeSessionSummary;
 
+  /** Private native sessions participate in ownership, never ordinary routing. */
+  reservePrivateSession?(
+    sessionId: string,
+    workspaceCwd: string,
+    operation: 'spawn' | 'resume',
+    close: () => Promise<void>,
+  ): {
+    publish(sourceId: string, createdAt: string, active: () => boolean): void;
+    release(): void;
+  };
+
   /** Includes cold restores and explicit-id spawns before they become live. */
   hasSessionOrPendingRegistration(sessionId: string): boolean;
 

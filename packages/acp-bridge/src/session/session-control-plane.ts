@@ -5,6 +5,7 @@
  */
 
 import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
+import { privateThreads } from './private-restricted-thread.js';
 import { hydrateRestoredTitle } from './session-title-hydration.js';
 import {
   applyOptimisticInitialTitle,
@@ -10965,7 +10966,25 @@ export function createSessionControlPlane(
     onDiagnosticLine: opts.onDiagnosticLine,
   };
 
+  const isolated = privateThreads({
+    workspace: boundWorkspace,
+    assertOpen: assertFreshSessionAdmissionOpen,
+    emit: emitSessionLifecycle,
+    reservations: inFlightSessionIdReservations,
+    capacity: () => capacityEviction.tryReserveSlotSync(),
+    admission: createLazyFreshSessionAdmission,
+    check(sessionId) {
+      retirementLedger?.assertOpen(sessionId);
+      if (
+        executionEngines ||
+        bridgeApi.hasSessionOrPendingRegistration(sessionId)
+      ) {
+        throw new Error('Private session unavailable');
+      }
+    },
+  });
   const bridgeApi: AcpSessionBridge = {
+    reservePrivateSession: isolated.reserve,
     // Derived once from the frozen overrides and the configured channel
     // factory; immutable for the bridge's lifetime.
     mandatoryLeaseAttested,
@@ -14641,6 +14660,7 @@ export function createSessionControlPlane(
           out.push(toSessionSummary(entry));
         }
       }
+      for (const summary of isolated.live.values()) out.push(summary());
       return out;
     },
 
@@ -14651,6 +14671,8 @@ export function createSessionControlPlane(
     markSessionCatalogChanged,
 
     getSessionSummary(sessionId) {
+      const privateOwner = isolated.live.get(sessionId);
+      if (privateOwner) return privateOwner();
       const entry = byId.get(sessionId);
       if (!entry) throw new SessionNotFoundError(sessionId);
       return toSessionSummary(entry);
@@ -18611,6 +18633,7 @@ export function createSessionControlPlane(
       // attach target, missing any dying channel whose
       // `channel.exited` hasn't fired yet.
       shuttingDown = true;
+      void isolated.close();
       harness.cancelIdleTimer();
       sessionReaper.stop();
       const channels = Array.from(harness.values());
@@ -18650,6 +18673,7 @@ export function createSessionControlPlane(
         // entered the bridge.shutdown() phase fails fast instead of
         // spawning a child this teardown won't see.
         shuttingDown = true;
+        if (isolated.closing.size) await isolated.close();
         unregisterJournalGrowthSessionLimits?.();
         harness.cancelIdleTimer();
         sessionReaper.stop();

@@ -633,6 +633,13 @@ export async function runCliEntry(
     await runManagedRuntimeBootstrapWorker(rawArgv[1]!);
     return;
   }
+  if (rawArgv.length === 1 && rawArgv[0] === '--inbox-restricted-worker') {
+    if (!process.connected) throw new Error('Private IPC required');
+    const { runRestrictedWorker } = await import(
+      './acp-integration/restricted-worker.js'
+    );
+    return runRestrictedWorker();
+  }
   // Bundles enter here directly; the npm wrapper dispatches before loading CLI.
   if (rawArgv.length === 1 && rawArgv[0] === '--workspace-recovery-worker') {
     const { runWorkspaceRecoveryWorker } = await import(
