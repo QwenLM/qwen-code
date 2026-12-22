@@ -9,8 +9,9 @@ import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { executeSshBootstrap } from '../managed-runtime-bootstrap.js';
+import { pinHostMachineId } from '../managed-runtime-bootstrap.test-helper.js';
 
 const tempDirs: string[] = [];
 
@@ -100,6 +101,10 @@ async function setupRegisteredRepo(prefix: string) {
 }
 
 describe('managed-ssh-worktree', () => {
+  beforeEach(() => {
+    pinHostMachineId();
+  });
+
   it('supports concurrent isolated SSH worktrees, sessionFileScope, cleanup blockers, and branch-preserving cleanup', async () => {
     const { repoDir, headCommit, baseRequest } =
       await setupRegisteredRepo('qwen-ssh-wt-');
