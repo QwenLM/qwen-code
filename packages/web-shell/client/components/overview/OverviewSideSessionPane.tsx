@@ -425,8 +425,6 @@ export function OverviewSideSessionPane({
                 prs={card.prs ?? []}
                 sessionId={card.sessionId}
                 workspaceCwd={sessionContext ? undefined : card.workspaceCwd}
-                gitCwd={card.worktree?.path}
-                gitSessionId={card.worktree ? card.sessionId : undefined}
               />
             )}
           </div>
@@ -448,8 +446,6 @@ export function OverviewSideSessionPane({
                     workspaceCwd={
                       sessionContext ? undefined : card.workspaceCwd
                     }
-                    gitCwd={card.worktree?.path}
-                    gitSessionId={card.worktree ? card.sessionId : undefined}
                   />
                 </span>
               )}

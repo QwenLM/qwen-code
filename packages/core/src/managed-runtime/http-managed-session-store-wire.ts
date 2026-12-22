@@ -31,6 +31,8 @@ export interface WriterGrant {
   readonly recoveryImages: boolean;
   /** The writer's boot holds a live boot lease, so the writer may take the longest lease. */
   readonly bootLease: boolean;
+  /** The Store applies `transactions:commit-batch`. */
+  readonly commitBatches?: boolean;
   /** The Store externalizes oversized private Session resources to OSS. */
   readonly sessionResourceObjects: boolean;
   readonly actionParkIdleMs?: number;
@@ -70,6 +72,7 @@ export function parseWriterGrant(value: unknown): WriterGrant {
     ephemeralTextDeltas: record['ephemeralTextDeltas'] === true,
     recoveryImages: record['recoveryImages'] === true,
     bootLease: record['bootLease'] === true,
+    ...(record['commitBatches'] === true ? { commitBatches: true } : {}),
     sessionResourceObjects: record['sessionResourceObjects'] === true,
     ...(typeof record['actionParkIdleMs'] === 'number' &&
     Number.isSafeInteger(record['actionParkIdleMs']) &&
@@ -350,4 +353,29 @@ export async function readBoundedBody(
     reader.releaseLock();
   }
   return Buffer.concat(chunks);
+}
+
+/** The Store refused this writer only because its boot's lease lapsed. */
+export function isBootLapsed(error: unknown): boolean {
+  return (
+    error instanceof ManagedSessionStoreHttpError &&
+    error.status === 409 &&
+    error.remoteCode === 'managed_session_writer_boot_lapsed'
+  );
+}
+
+/**
+ * Failures that leave the commit's outcome unknown: the request may have
+ * reached the store. A retry is safe only against a proved head, which the
+ * writer re-establishes after its lease lapses.
+ */
+export function isUncertainStoreFailure(error: unknown): boolean {
+  return (
+    (error instanceof ManagedSessionStoreHttpError &&
+      (error.status === 429 || error.status >= 500)) ||
+    error instanceof ManagedSessionStoreTransportError ||
+    error instanceof TypeError ||
+    (error instanceof DOMException &&
+      ['AbortError', 'TimeoutError'].includes(error.name))
+  );
 }

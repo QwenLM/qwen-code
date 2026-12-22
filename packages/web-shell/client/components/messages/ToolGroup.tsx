@@ -2598,7 +2598,7 @@ export const ToolGroup = memo(function ToolGroup({
             {streamingThought ? (
               <ThinkingDoneIcon />
             ) : commands ? (
-              <Spinner className="motion-reduce:animate-none" />
+              <Spinner className="size-[14px] motion-reduce:animate-none" />
             ) : summaryIconTool ? (
               <ToolSummaryIcon tool={summaryIconTool} />
             ) : (
@@ -2642,7 +2642,9 @@ export const ToolGroup = memo(function ToolGroup({
             className={
               showGroupContent
                 ? styles.chatChevronDown
-                : styles.chatChevronRight
+                : commands && !streamingThought
+                  ? `${styles.chatChevronRight} ${styles.chatChevronRightLive}`
+                  : styles.chatChevronRight
             }
             aria-hidden="true"
           />

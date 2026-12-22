@@ -122,6 +122,10 @@ export const PR_ATTENTION_MESSAGES_EN: Record<string, MessageEntry> = {
     'This pull request has merge conflicts that must be resolved before merging.',
   'sidebar.sessionPrMergeBlockedHint':
     'Merge rules or checks are not yet satisfied. Direct merge may be rejected by GitHub; consider enabling auto-merge instead.',
+  'sidebar.sessionPrMergeUnstableHint':
+    'Required merge rules are satisfied, but some non-required checks are still running or failed. Auto-merge is unavailable in this state — merge now or wait for those checks to finish.',
+  'sidebar.sessionPrMergeUnstableQueueHint':
+    'Required merge rules are satisfied, but some non-required checks are still running or failed. Enable auto-merge to add this pull request to the base branch merge queue.',
   'sidebar.sessionPrMergeHeadLabel': (v) => `Head ${v?.['sha'] ?? ''}`,
   'sidebar.sessionPrMergeCommitTitleLabel': 'Commit title (optional)',
   'sidebar.sessionPrMergeCommitTitlePlaceholder':
@@ -522,6 +526,10 @@ export const PR_ATTENTION_MESSAGES_ZH: Record<string, MessageEntry> = {
     '此 PR 存在合并冲突，请先解决冲突后再合并。',
   'sidebar.sessionPrMergeBlockedHint':
     '合并规则或检查尚未全部满足，直接合并可能被 GitHub 拒绝，可改用自动合并。',
+  'sidebar.sessionPrMergeUnstableHint':
+    '必需的合并规则已满足，但仍有非必需检查正在运行或失败。此状态下无法使用自动合并，你可以立即合并，或等待这些检查完成。',
+  'sidebar.sessionPrMergeUnstableQueueHint':
+    '必需的合并规则已满足，但仍有非必需检查正在运行或失败。可开启自动合并将本 PR 加入目标分支的合并队列。',
   'sidebar.sessionPrMergeHeadLabel': (v) => `提交 ${v?.['sha'] ?? ''}`,
   'sidebar.sessionPrMergeCommitTitleLabel': '提交标题（可选）',
   'sidebar.sessionPrMergeCommitTitlePlaceholder': '留空则使用 GitHub 默认标题',
@@ -712,6 +720,10 @@ export const PR_ATTENTION_MESSAGES_RU: Record<string, MessageEntry> = {
     'В PR есть конфликты слияния; разрешите их перед слиянием.',
   'sidebar.sessionPrMergeBlockedHint':
     'Не все проверки или правила слияния выполнены. Прямое слияние может быть отклонено GitHub — попробуйте включить автослияние.',
+  'sidebar.sessionPrMergeUnstableHint':
+    'Обязательные правила слияния выполнены, но некоторые необязательные проверки ещё идут или завершились с ошибкой. Автослияние в этом состоянии недоступно — можно слить сейчас или дождаться их завершения.',
+  'sidebar.sessionPrMergeUnstableQueueHint':
+    'Обязательные правила слияния выполнены, но некоторые необязательные проверки ещё идут или завершились с ошибкой. Включите автослияние, чтобы добавить этот PR в очередь слияния целевой ветки.',
   'sidebar.sessionPrMergeHeadLabel': (v) => `Коммит ${v?.['sha'] ?? ''}`,
   'sidebar.sessionPrMergeCommitTitleLabel': 'Заголовок коммита (необязательно)',
   'sidebar.sessionPrMergeCommitTitlePlaceholder':
