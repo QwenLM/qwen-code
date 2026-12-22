@@ -800,6 +800,7 @@ const SETTINGS_SCHEMA = {
           { value: 'off', label: 'Off' },
           { value: 'zh-CN', label: 'Simplified Chinese' },
           { value: 'en', label: 'English' },
+          { value: 'ru', label: 'Russian' },
         ],
       },
       terminalBell: {
@@ -1216,6 +1217,16 @@ const SETTINGS_SCHEMA = {
         default: false,
         description:
           'Show recent model health metrics in the Web Shell model picker.',
+        showInDialog: true,
+      },
+      showModelChannels: {
+        type: 'boolean',
+        label: 'Show Model Channels',
+        category: 'UI',
+        requiresRestart: false,
+        default: false,
+        description:
+          'Show channel fingerprints, local aliases, and recent observations in the Web Shell model picker.',
         showInDialog: true,
       },
       autoModeAcknowledged: {
