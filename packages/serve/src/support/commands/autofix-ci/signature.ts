@@ -1457,7 +1457,7 @@ const JS_TEST_CALL_AT_POS_RE =
   /^(?:it|test|describe)\s*(?:\??\.\s*(?:concurrent|sequential))*\s*(?:(\??\.\s*(?:each|for)(?:\s*<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>)?\s*(?:\?\.)?\s*(?:\(|`[^`]*`\s*(?:\s*<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>)?\s*(?:\?\.)?\s*\(|`))|(?:\s*<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>)?\s*(?:\?\.)?\s*\()/;
 
 const JS_SKIP_OPTION_RE =
-  /(?:^|[,\s{])(?:\[\s*)?['"`]?(?:(?:skip|todo)['"`]?\s*\]?\s*:\s*(?!(?:(?:false|null|undefined)\b|0(?![.\w]))(?:\s*!|\s+(?:as|satisfies)\s+[A-Za-z_$][\w$]*(?:\s*\[\])?)*\s*(?:[,;}\])]|$))\S|(?:skipIf|runIf)['"`]?\s*\]?\s*:\s*\S)/;
+  /(?:^|[,\s{])(?:\[\s*)?['"`]?(?:(?:skip|todo)['"`]?\s*\]?\s*:\s*(?!(?:(?:false|null|undefined)\b|0(?![.\w]))(?:\s*!|\s+(?:as|satisfies)\s+[A-Za-z_$][\w$]*(?:\s*\[\])?|\s*&&\s*[^|,;}\])]+)*\s*(?:[,;}\])]|$))\S|(?:skipIf|runIf)['"`]?\s*\]?\s*:\s*\S)/;
 
 const JS_SKIP_OPTION_SHORTHAND_RE =
   /(?:^|,)\s*(?:\[\s*)?['"`]?(?:skip|todo|skipIf|runIf)['"`]?\s*\]?\s*(?=\s*(?:[,}]|$))/;
@@ -1465,8 +1465,14 @@ const JS_SKIP_OPTION_SHORTHAND_RE =
 const JS_SKIP_SHORTHAND_LINE_RE =
   /(?:=\s*\{|[(,]\s*\{)\s*(?:[^{},]*,\s*)*(?:skip|todo|skipIf|runIf)\s*(?=\s*[,}])/;
 
+const JS_SKIP_ALIAS_RE =
+  /(?:^|[;\s{(=!:,])(?:it|test|describe)\s*(?:\??\.\s*(?:skip|todo|skipIf|runIf)\b|(?:\?\.)?\s*\[\s*['"`](?:skip|todo|skipIf|runIf)['"`]\s*\])/;
+
+const JS_SKIP_COMPUTED_OPTION_RE =
+  /(?:^|[,\s{])\[\s*[^\]]+\s*\]\s*:\s*(?!(?:(?:false|null|undefined)\b|0(?![.\w]))(?:\s*!|\s+(?:as|satisfies)\s+[A-Za-z_$][\w$]*(?:\s*\[\])?|\s*&&\s*[^|,;}\])]+)*\s*(?:[,;}\])]|$))\S/;
+
 const JS_SKIP_ASSIGN_RE =
-  /(?:^|[;\s{])(?:[A-Za-z_$][\w$]*|this)(?:\s*(?:(?:\?\.|\.)\s*[A-Za-z_$][\w$]*|\[\s*['"`][^'"`]*['"`]\s*\]))*\s*(?:(?:\?\.|\.)\s*['"`]?|\[\s*['"`]?)(?:skip|todo|skipIf|runIf)['"`]?\s*\]?\s*(?:\|\||&&|\?\?)?\s*=(?!=)\s*(?!(?:(?:false|null|undefined)\b|0(?![.\w]))(?:\s*!|\s+(?:as|satisfies)\s+[A-Za-z_$][\w$]*(?:\s*\[\])?)*\s*(?:[,;}\])]|$))\S/;
+  /(?:^|[;\s{])(?:(?:(?:const|let|var)\s+)?(?:skip|todo|skipIf|runIf)\b|(?:[A-Za-z_$][\w$]*|this)(?:\s*(?:(?:\?\.|\.)\s*[A-Za-z_$][\w$]*|\[\s*['"`][^'"`]*['"`]\s*\]))*\s*(?:(?:\?\.|\.)\s*['"`]?|\[\s*['"`]?)(?:skip|todo|skipIf|runIf)['"`]?)\s*\]?\s*(?:\|\||&&|\?\?)?\s*=(?!=)\s*(?!(?:(?:false|null|undefined)\b|0(?![.\w]))(?:\s*!|\s+(?:as|satisfies)\s+[A-Za-z_$][\w$]*(?:\s*\[\])?|\s*&&\s*[^|,;}\])]+)*\s*(?:[,;}\])]|$))\S/;
 
 const PENDING_TEST_ROOT_RE =
   /(?:^|[;\s{(=!:,])(?:it|test|describe)(?:\s*\??\.\s*(?:concurrent|sequential))*\s*\??\.?\s*$/;
@@ -1514,6 +1520,16 @@ const ADDED_SKIP_PATTERNS: ReadonlyArray<{
   {
     label: 'js_ts_test_skip',
     re: JS_SKIP_SHORTHAND_LINE_RE,
+    matchesFile: isJsTsTestFile,
+  },
+  {
+    label: 'js_ts_test_skip',
+    re: JS_SKIP_ALIAS_RE,
+    matchesFile: isJsTsTestFile,
+  },
+  {
+    label: 'js_ts_test_skip',
+    re: JS_SKIP_COMPUTED_OPTION_RE,
     matchesFile: isJsTsTestFile,
   },
   {
@@ -1714,7 +1730,11 @@ function scanJsTestCallsOnLine(
       if (top.parenDepth === 1 && top.braceDepth === 1 && top.inOptionsObject) {
         // Evaluate the completed option object once so incremental prefixes
         // like `skip: f` (of `skip: false`) are never mistaken for a skip.
-        for (const re of [JS_SKIP_OPTION_RE, JS_SKIP_OPTION_SHORTHAND_RE]) {
+        for (const re of [
+          JS_SKIP_OPTION_RE,
+          JS_SKIP_OPTION_SHORTHAND_RE,
+          JS_SKIP_COMPUTED_OPTION_RE,
+        ]) {
           const match = re.exec(top.optionText);
           if (!match) continue;
           const end = match.index + match[0].length;

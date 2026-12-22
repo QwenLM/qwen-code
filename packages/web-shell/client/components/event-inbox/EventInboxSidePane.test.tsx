@@ -77,9 +77,7 @@ vi.mock('../ChatPane', () => ({
     </div>
   ),
 }));
-
 import { EventInboxSidePane } from './EventInboxSidePane';
-
 const card: SessionCard = {
   sessionId: 'sess-1',
   label: 'Alpha Session',
@@ -94,7 +92,6 @@ const card: SessionCard = {
   hasPrNeedsAction: false,
   hasPrMergedPendingCleanup: false,
 };
-
 const item: EventInboxItem = {
   id: 'evt-1',
   entityKey: 'alpha\0sess-1',
@@ -108,9 +105,7 @@ const item: EventInboxItem = {
   occurrences: 1,
   card,
 };
-
 const relations = indexInboxRelations([card], new Set(['/repo/alpha']));
-
 function pane(options?: {
   sideSessionHost?: EventInboxSideSessionHost;
   onLiveSessionChange?: ReturnType<typeof vi.fn>;
@@ -165,7 +160,6 @@ function pane(options?: {
     </I18nProvider>
   );
 }
-
 describe('EventInboxSidePane embedded reporters and provider defaults', () => {
   beforeEach(() => {
     mocks.innerConnection = {
@@ -176,7 +170,6 @@ describe('EventInboxSidePane embedded reporters and provider defaults', () => {
     };
     mocks.providerProps = undefined;
   });
-
   afterEach(() => {
     cleanup();
   });
@@ -190,7 +183,6 @@ describe('EventInboxSidePane embedded reporters and provider defaults', () => {
       suppressOwnUserEcho: true,
       autoConnect: true,
     });
-
     rerender(
       pane({
         sideSessionHost: { historyPageSize: 120, restartSseOnPrompt: true },
