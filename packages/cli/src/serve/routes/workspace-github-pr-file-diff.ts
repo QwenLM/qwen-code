@@ -82,6 +82,8 @@ export type WorkspacePrFileDiffOutcome =
       message: string;
       binary?: string;
       fileNotFound?: boolean;
+      prHost?: string;
+      hostDisallowed?: boolean;
       fetchedAt: number;
     };
 
@@ -146,6 +148,7 @@ type InflightStepResult =
       reason: GitHubPrActionFailureReason;
       message: string;
       binary?: string;
+      hostDisallowed?: boolean;
       fetchedAt: number;
     };
 
@@ -254,6 +257,22 @@ export function createWorkspacePrFileDiffCache(
     cache.delete(key);
     cache.set(key, entry);
     return entry;
+  };
+
+  const evictCachedUnlessMatches = (
+    cacheKey: string,
+    authoritativeUrl: string,
+    authoritativeHeadSha: string | undefined,
+  ): void => {
+    const current = cache.get(cacheKey);
+    if (!current) return;
+    const sameUrl = current.prUrl === authoritativeUrl;
+    const sameHead =
+      authoritativeHeadSha === undefined ||
+      current.headSha?.toLowerCase() === authoritativeHeadSha.toLowerCase();
+    if (!(sameUrl && sameHead)) {
+      deleteCached(cacheKey);
+    }
   };
 
   const evictIfNeeded = (): void => {
@@ -527,6 +546,7 @@ export function createWorkspacePrFileDiffCache(
             reason: 'not_found',
             message: 'File was not found in this pull request.',
             fileNotFound: true,
+            prHost: cached.prHost,
             fetchedAt: cached.fetchedAt,
           };
         }
@@ -570,42 +590,53 @@ export function createWorkspacePrFileDiffCache(
               if (resolved.kind === 'error') {
                 return { ...resolved, fetchedAt: now() };
               }
-              const hostAllowed = await loader.isResolvedHostAllowed(
-                resolved.host,
-              );
-              if (!hostAllowed) {
-                return {
-                  kind: 'error',
-                  reason: 'invalid_input',
-                  message:
-                    'pull request host is not configured for this workspace',
-                  fetchedAt: now(),
-                };
-              }
               resolvedUrl = resolved.url;
               resolvedHost = resolved.host;
               resolvedHeadSha = resolved.headSha;
+            }
+            if (!resolvedUrl || !resolvedHost) {
+              return {
+                kind: 'error',
+                reason: 'invalid_input',
+                message: 'Pull request target is unavailable.',
+                fetchedAt: now(),
+              };
+            }
+            // Re-veto every page target, including cached/continuation pages:
+            // a host allowlist or workspace remote change must block spawning
+            // gh against the cached host even within the cache TTL.
+            const hostAllowed =
+              await loader.isResolvedHostAllowed(resolvedHost);
+            if (!hostAllowed) {
+              const currentCached = cache.get(cacheKey);
               if (
-                expectedHeadSha !== undefined &&
-                resolvedHeadSha !== undefined &&
-                resolvedHeadSha.toLowerCase() !== expectedHeadSha
+                currentCached !== undefined &&
+                currentCached.prHost === resolvedHost
               ) {
-                const currentCached = cache.get(cacheKey);
-                if (
-                  currentCached !== undefined &&
-                  currentCached.headSha?.toLowerCase() !==
-                    resolvedHeadSha.toLowerCase()
-                ) {
-                  deleteCached(cacheKey);
-                }
-                return {
-                  kind: 'error',
-                  reason: 'head_mismatch',
-                  message:
-                    'Pull request head commit changed while loading file diff.',
-                  fetchedAt: now(),
-                };
+                deleteCached(cacheKey);
               }
+              return {
+                kind: 'error',
+                reason: 'invalid_input',
+                message:
+                  'pull request host is not configured for this workspace',
+                hostDisallowed: true,
+                fetchedAt: now(),
+              };
+            }
+            if (
+              expectedHeadSha !== undefined &&
+              resolvedHeadSha !== undefined &&
+              resolvedHeadSha.toLowerCase() !== expectedHeadSha
+            ) {
+              evictCachedUnlessMatches(cacheKey, resolvedUrl, resolvedHeadSha);
+              return {
+                kind: 'error',
+                reason: 'head_mismatch',
+                message:
+                  'Pull request head commit changed while loading file diff.',
+                fetchedAt: now(),
+              };
             }
 
             const pageResult = await loader.fetchPage(
@@ -617,7 +648,21 @@ export function createWorkspacePrFileDiffCache(
               return { ...pageResult, fetchedAt: now() };
             }
             if (hasHeadShaConflict(resolvedHeadSha, pageResult.page)) {
-              deleteCached(cacheKey);
+              const observed = pageResult.page.observedBlobHeadSha;
+              if (observed !== undefined) {
+                evictCachedUnlessMatches(cacheKey, resolvedUrl, observed);
+              } else {
+                const currentCached = cache.get(cacheKey);
+                if (
+                  currentCached !== undefined &&
+                  (resolvedHeadSha === undefined ||
+                    currentCached.headSha === undefined ||
+                    currentCached.headSha.toLowerCase() ===
+                      resolvedHeadSha.toLowerCase())
+                ) {
+                  deleteCached(cacheKey);
+                }
+              }
               return {
                 kind: 'error',
                 reason: 'head_mismatch',
@@ -643,7 +688,11 @@ export function createWorkspacePrFileDiffCache(
                   confirm.headSha.toLowerCase() !==
                     resolvedHeadSha.toLowerCase())
               ) {
-                deleteCached(cacheKey);
+                evictCachedUnlessMatches(
+                  cacheKey,
+                  confirm.url,
+                  confirm.headSha,
+                );
                 return {
                   kind: 'error',
                   reason: 'head_mismatch',
@@ -693,6 +742,7 @@ export function createWorkspacePrFileDiffCache(
             reason: 'not_found',
             message: 'File was not found in this pull request.',
             fileNotFound: true,
+            prHost: step.prHost,
             fetchedAt: step.fetchedAt,
           };
         }
@@ -704,6 +754,7 @@ export function createWorkspacePrFileDiffCache(
         reason: 'not_found',
         message: 'File was not found in this pull request.',
         fileNotFound: true,
+        ...(prHost !== undefined ? { prHost } : {}),
         fetchedAt: now(),
       };
     },
@@ -786,6 +837,15 @@ function assertRuntimeOpenOrRespond(
     return false;
   }
   return true;
+}
+
+function sendPrHostNotConfigured(res: Response): void {
+  res.status(400).json({
+    errorKind: 'parse_error',
+    error: 'pull request host is not configured for this workspace',
+    code: 'invalid_pr_reference',
+    status: 400,
+  });
 }
 
 export function registerWorkspaceGitHubPrFileDiffRoutes(
@@ -934,7 +994,26 @@ export function registerWorkspaceGitHubPrFileDiffRoutes(
         runtime.generationGuard?.assertOpen();
 
         if (outcome.kind === 'error') {
+          if (outcome.hostDisallowed) {
+            sendPrHostNotConfigured(res);
+            return;
+          }
           if (outcome.fileNotFound) {
+            if (outcome.prHost !== undefined) {
+              const hostAllowed = await isAllowedHost(outcome.prHost, cwd, env);
+              if (
+                abortScope.signal.aborted ||
+                res.writableEnded ||
+                res.destroyed
+              ) {
+                return;
+              }
+              runtime.generationGuard?.assertOpen();
+              if (!hostAllowed) {
+                sendPrHostNotConfigured(res);
+                return;
+              }
+            }
             res.status(404).json({
               error: outcome.message,
               code: 'pr_file_not_found',
@@ -966,12 +1045,7 @@ export function registerWorkspaceGitHubPrFileDiffRoutes(
             return;
           }
           runtime.generationGuard?.assertOpen();
-          res.status(400).json({
-            errorKind: 'parse_error',
-            error: 'pull request host is not configured for this workspace',
-            code: 'invalid_pr_reference',
-            status: 400,
-          });
+          sendPrHostNotConfigured(res);
           return;
         }
         if (abortScope.signal.aborted || res.writableEnded || res.destroyed) {

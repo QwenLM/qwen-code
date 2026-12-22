@@ -487,6 +487,20 @@ describe('workspace GitHub PR file diff route', () => {
     );
     expect(rateRes.status).toBe(503);
     expect(rateRes.body.code).toBe('github_rate_limited');
+
+    const cliUnavailableApp = createApp({
+      runtimes: [primary],
+      resolvePullRequestHead: async () => ({
+        kind: 'error',
+        reason: 'cli_unavailable',
+        message: 'gh CLI not found',
+      }),
+    });
+    const cliRes = await request(cliUnavailableApp.app).get(
+      '/workspaces/primary/github/prs/42/files/diff?path=src%2Fapp.ts',
+    );
+    expect(cliRes.status).toBe(502);
+    expect(cliRes.body.code).toBe('github_cli_unavailable');
   });
 });
 
