@@ -658,7 +658,7 @@ public class JdbcChildResultRelayStore
         // the body with the same integrity gate the join used to apply.
         String body = messages.getFirst()[1] == null
                 ? messages.getFirst()[0]
-                : ChildMessageBodyText.read(jdbc, tenantId, sessionId, ManagedIdentityRef.decode(
+                : ChildMessageBodyText.read(jdbc, objects, tenantId, sessionId, ManagedIdentityRef.decode(
                         messages.getFirst()[1].getBytes(StandardCharsets.US_ASCII)).get(2));
         try {
             JsonNode parts = MAPPER.readTree(body);

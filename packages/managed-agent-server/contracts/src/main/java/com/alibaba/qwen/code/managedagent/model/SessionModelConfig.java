@@ -12,6 +12,7 @@ import java.util.Set;
 import java.util.TreeMap;
 
 public final class SessionModelConfig {
+    public static final Set<String> REASONING_EFFORTS = Set.of("low", "medium", "high", "xhigh", "max");
     private static final Set<String> FIELDS = Set.of("protocol", "model", "base_url", "api_key", "generation_config");
     private static final Set<String> PROTOCOLS = Set.of("openai", "openai-responses", "anthropic", "gemini");
     private static final Set<String> SAMPLING = Set.of("temperature", "top_p", "top_k", "max_tokens",
@@ -36,7 +37,7 @@ public final class SessionModelConfig {
 
     private record Generation(Double temperature, Double topP, Integer topK,
             Integer maxTokens, Double presencePenalty, Double frequencyPenalty,
-            Integer seed) {
+            Integer seed, String reasoningEffort) {
         Map<String, Object> wireValue() {
             Map<String, Object> result = new TreeMap<>();
             put(result, "temperature", temperature);
@@ -46,6 +47,7 @@ public final class SessionModelConfig {
             put(result, "presence_penalty", presencePenalty);
             put(result, "frequency_penalty", frequencyPenalty);
             put(result, "seed", seed);
+            put(result, "reasoning_effort", reasoningEffort);
             return Collections.unmodifiableMap(result);
         }
 
@@ -100,11 +102,18 @@ public final class SessionModelConfig {
             var sampling = new TreeMap<String, Object>();
             generationNode.fields().forEachRemaining(entry -> {
                 String key = entry.getKey();
-                JsonNode number = entry.getValue();
-                if (!SAMPLING.contains(key) || !number.isNumber() || !Double.isFinite(number.doubleValue())) {
+                JsonNode fieldValue = entry.getValue();
+                if ("reasoning_effort".equals(key)) {
+                    if (!fieldValue.isTextual() || !isValidReasoningEffort(fieldValue.textValue())) {
+                        throw invalid();
+                    }
+                    sampling.put(key, fieldValue.textValue());
+                    return;
+                }
+                if (!SAMPLING.contains(key) || !fieldValue.isNumber() || !Double.isFinite(fieldValue.doubleValue())) {
                     throw invalid();
                 }
-                double n = number.doubleValue();
+                double n = fieldValue.doubleValue();
                 boolean integer = Set.of("top_k", "max_tokens", "seed").contains(key);
                 if (integer && (n != Math.rint(n) || n < ("seed".equals(key) ? Integer.MIN_VALUE : 1)
                         || n > Integer.MAX_VALUE)
@@ -124,7 +133,8 @@ public final class SessionModelConfig {
                     (Integer) sampling.get("max_tokens"),
                     (Double) sampling.get("presence_penalty"),
                     (Double) sampling.get("frequency_penalty"),
-                    (Integer) sampling.get("seed"));
+                    (Integer) sampling.get("seed"),
+                    (String) sampling.get("reasoning_effort"));
         }
         return new SessionModelConfig(new Value(protocol, model, baseUrl,
                 apiKey, generation));
@@ -140,8 +150,16 @@ public final class SessionModelConfig {
         return field.textValue();
     }
 
+    public static boolean isValidReasoningEffort(String effort) {
+        return effort != null && REASONING_EFFORTS.contains(effort);
+    }
+
     public String baseUrl() {
         return value.baseUrl();
+    }
+
+    public String reasoningEffort() {
+        return value.generation() == null ? null : value.generation().reasoningEffort();
     }
 
     public String digest() {
