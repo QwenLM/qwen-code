@@ -13,6 +13,7 @@ import {
   openSync,
   readFileSync,
   renameSync,
+  unlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
@@ -27,6 +28,7 @@ import {
 } from '../workspace-runtime-storage.js';
 import { isInternalWorkspaceRuntime } from '../workspace-runtime-visibility.js';
 import type { InboxExecutionDeps } from './case-execution.js';
+import { isRestrictedNotDeliveredError } from './restricted-delivery.js';
 import { matchesInboxIsolation } from './session-lifecycle.js';
 
 type Admission = NonNullable<InboxExecutionDeps['restricted']>;
@@ -211,13 +213,22 @@ export function createInboxRestrictedAdmission({
       syncDirectory(dir);
       const sourceId = randomUUID();
       guard();
-      const created = await createThread({
-        runtime,
-        sessionId,
-        sourceType: 'inbox-agent',
-        sourceId,
-        assertCurrent: () => guard({ reserved: true }),
-      });
+      let created: Awaited<ReturnType<typeof createThread>>;
+      try {
+        created = await createThread({
+          runtime,
+          sessionId,
+          sourceType: 'inbox-agent',
+          sourceId,
+          assertCurrent: () => guard({ reserved: true }),
+        });
+      } catch (error) {
+        if (isRestrictedNotDeliveredError(error)) {
+          unlinkSync(path);
+          syncDirectory(dir);
+        }
+        throw error;
+      }
       check(created.sessionId === sessionId && created.attached === false);
       const metadata = await runWithWorkspaceRuntimeStorage(runtime, () =>
         createWorkspaceRuntimeSessionService(

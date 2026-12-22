@@ -19,6 +19,10 @@ import type {
 import { createWorkspaceRuntimeSessionService } from '../workspace-runtime-storage.js';
 import { isInternalWorkspaceRuntime } from '../workspace-runtime-visibility.js';
 import { createInboxRestrictedAdmission } from './restricted-admission.js';
+import {
+  isRestrictedNotDeliveredError,
+  RestrictedNotDeliveredError,
+} from './restricted-delivery.js';
 import { createInboxRestrictedTurns } from './restricted-turn.js';
 import {
   matchesInboxIsolation,
@@ -101,7 +105,8 @@ export async function connectRestrictedThread(
     bridge,
   } = runtime;
   const { ids, stateDir, bundle } = options;
-  check(bridge.reservePrivateSession);
+  const reservePrivateSession = bridge.reservePrivateSession;
+  check(reservePrivateSession);
   assertRestrictedThreadPaths(cwd, runtimeBaseDir, stateDir, bundle);
   const reservation = restore
     ? ids.reserveRestore(sessionId, runtime)
@@ -138,12 +143,17 @@ export async function connectRestrictedThread(
       options.registry.resolveLiveSessionOwner(sessionId).kind === 'not_found',
     );
     let stop: () => Promise<void> = async () => {};
-    const slot = bridge.reservePrivateSession(
-      sessionId,
-      cwd,
-      restore ? 'resume' : 'spawn',
-      () => stop(),
-    );
+    let slot: ReturnType<typeof reservePrivateSession>;
+    try {
+      slot = reservePrivateSession(
+        sessionId,
+        cwd,
+        restore ? 'resume' : 'spawn',
+        () => stop(),
+      );
+    } catch (error) {
+      throw new RestrictedNotDeliveredError(error);
+    }
     let home: string | undefined;
     try {
       const { model, apiKey, baseUrl, contextWindowSize } =
@@ -253,11 +263,7 @@ export async function connectRestrictedThread(
           stat.size > 0,
       );
       guard();
-      slot.publish(
-        sourceId,
-        stat.birthtime.toISOString(),
-        () => active || closed,
-      );
+      slot.publish(sourceId, stat.birthtime.toISOString(), () => active);
       return {
         close: stop,
         exited,
@@ -522,8 +528,10 @@ export async function openRestrictedThread(
       key &&
       store.get(caseId).case.state === 'dispatching' &&
       store.journal(caseId).intents.some((i) => i.key === key && !i.receipt)
-    )
-      store.uncertain(caseId, key);
+    ) {
+      if (isRestrictedNotDeliveredError(error)) store.notDelivered(caseId, key);
+      else store.uncertain(caseId, key);
+    }
     throw error;
   }
 }

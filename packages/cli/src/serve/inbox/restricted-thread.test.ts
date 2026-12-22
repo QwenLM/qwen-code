@@ -11,6 +11,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -21,8 +22,16 @@ import { join, resolve } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { appendPromptLedgerRecord } from '@qwen-code/acp-bridge/promptLedger';
 import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
-import { createAcpSessionBridge } from '../acp-session-bridge.js';
+import {
+  createAcpSessionBridge,
+  TotalSessionLimitExceededError,
+} from '../acp-session-bridge.js';
 import { SessionArchiveCoordinator } from '../server/session-archive.js';
+import {
+  clearLiveFingerprintCache,
+  computeLiveFingerprint,
+  hashLiveSessions,
+} from '../server/session-list-live-fingerprint.js';
 import { createRequestedSessionIdAdmission } from '../session-id-admission.js';
 import {
   createSingleWorkspaceRegistry,
@@ -31,11 +40,14 @@ import {
 } from '../workspace-registry.js';
 import { createInboxCaseStore } from './case-store.js';
 import { gh, mkRt } from './inbox-fixtures.test-helper.js';
+import { RestrictedNotDeliveredError } from './restricted-delivery.js';
 import { openRestrictedThread } from './restricted-thread.js';
 
 const bundle = resolve('../../dist/cli.js');
 
-async function fixture() {
+async function fixture(
+  bridgeOverrides: Partial<Parameters<typeof createAcpSessionBridge>[0]> = {},
+) {
   const root = mkdtempSync(join(tmpdir(), 'v2c-unit-'));
   const cwd = join(root, 'project');
   const stateDir = join(root, 'state');
@@ -100,6 +112,7 @@ async function fixture() {
   const workspaceId = 'ws-a';
   const sessionOwnerIndex = createWorkspaceSessionOwnerIndex();
   const bridge = createAcpSessionBridge({
+    ...bridgeOverrides,
     boundWorkspace: cwd,
     sessionScope: 'thread',
     sessionLifecycle: (e) => sessionOwnerIndex.handleBridgeSessionLifecycle(e),
@@ -201,6 +214,29 @@ async function fixture() {
 }
 
 describe('openRestrictedThread fail-closed boundaries', () => {
+  it('treats bridge capacity rejection before spawn as not delivered and removes its claim', async () => {
+    const f = await fixture({
+      freshSessionAdmission: () => {
+        throw new TotalSessionLimitExceededError(1);
+      },
+    });
+    try {
+      const create = { create: 'a'.repeat(40) };
+      await expect(
+        openRestrictedThread(f.options, f.request, f.store, create),
+      ).rejects.toBeInstanceOf(RestrictedNotDeliveredError);
+      expect(f.store.get(f.request.caseId).case.state).toBe('awaiting_user');
+      expect(f.store.journal(f.request.caseId).intents).toEqual([]);
+      expect(f.store.journal(f.request.caseId).feedback.at(-1)).toMatchObject({
+        outcome: 'not_delivered',
+      });
+      const claims = join(f.stateDir, 'restricted-admission');
+      expect(existsSync(claims) ? readdirSync(claims) : []).toEqual([]);
+    } finally {
+      await f.close();
+    }
+  });
+
   it('refuses unsupported isolation, model overrides, ssh, untrusted, internal and project-local state paths before spawning', async () => {
     const f = await fixture();
     try {
@@ -345,6 +381,18 @@ describe('openRestrictedThread fail-closed boundaries', () => {
         writeFileSync(ledgerPath, originalLedger);
         appendFileSync(
           ledgerPath,
+          `{"v":1,"promptId":"${randomUUID()}","state":"in_flight","at":${Date.now()}`,
+        );
+        await expect(
+          openRestrictedThread(f.options, bound, f.store, { restore: key }),
+        ).rejects.toThrow();
+        expect(f.registry.resolveLiveSessionOwner(sessionId).kind).toBe(
+          'not_found',
+        );
+        expect(f.bridge.hasSessionOrPendingRegistration(sessionId)).toBe(false);
+        writeFileSync(ledgerPath, originalLedger);
+        appendFileSync(
+          ledgerPath,
           `${originalLedger.trim().split('\n').at(-1)}\n`,
         );
         await expect(
@@ -353,6 +401,7 @@ describe('openRestrictedThread fail-closed boundaries', () => {
         expect(f.registry.resolveLiveSessionOwner(sessionId).kind).toBe(
           'not_found',
         );
+        expect(f.bridge.hasSessionOrPendingRegistration(sessionId)).toBe(false);
       } finally {
         await f.close();
       }
@@ -465,6 +514,58 @@ describe('openRestrictedThread fail-closed boundaries', () => {
           'not_found',
         );
       } finally {
+        await f.close();
+      }
+    },
+    60000,
+  );
+
+  it.skipIf(!existsSync(bundle) || process.platform !== 'linux')(
+    'keeps an idle thread idle while closing and advances the live summary version afterwards',
+    async () => {
+      const f = await fixture();
+      try {
+        const first = await openRestrictedThread(
+          f.options,
+          f.request,
+          f.store,
+          { create: 'a'.repeat(40) },
+        );
+        const { sessionId } = first;
+        clearLiveFingerprintCache();
+        const readCached = () =>
+          computeLiveFingerprint(f.bridge, f.cwd, true, false, 'active');
+        const directHash = () =>
+          hashLiveSessions(
+            f.bridge,
+            f.bridge.listWorkspaceSessions(f.cwd),
+            true,
+            false,
+            'active',
+          );
+        const idleFp = readCached();
+        expect(idleFp).toBe(directHash());
+        const before = f.bridge.getLiveSessionSummaryVersion!(f.cwd);
+        const done = first.close();
+        expect(f.bridge.activePromptCount).toBe(0);
+        expect(f.bridge.getSessionSummary(sessionId)).toMatchObject({
+          hasActivePrompt: false,
+          activeWorkState: 'idle',
+        });
+        expect(f.bridge.getLiveSessionSummaryVersion!(f.cwd).revision).toBe(
+          before.revision,
+        );
+        expect(readCached()).toBe(idleFp);
+        expect(directHash()).toBe(idleFp);
+        await done;
+        const after = f.bridge.getLiveSessionSummaryVersion!(f.cwd);
+        expect(after.revision).toBeGreaterThan(before.revision);
+        expect(f.bridge.hasSessionOrPendingRegistration(sessionId)).toBe(false);
+        const releasedFp = readCached();
+        expect(releasedFp).toBe(directHash());
+        expect(releasedFp).not.toBe(idleFp);
+      } finally {
+        clearLiveFingerprintCache();
         await f.close();
       }
     },
