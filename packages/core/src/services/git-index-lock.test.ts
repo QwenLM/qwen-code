@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import * as crypto from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -758,7 +759,11 @@ describe('captureStashCreateSafe silent exit-1 self-heal and error normalization
     entry.writeUInt32BE(name.length, 36);
     entry.writeUInt16BE(name.length, 60);
     name.copy(entry, 62);
-    return Buffer.concat([header, entry]);
+    const body = Buffer.concat([header, entry]);
+    return Buffer.concat([
+      body,
+      crypto.createHash('sha1').update(body).digest(),
+    ]);
   }
 
   beforeEach(async () => {

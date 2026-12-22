@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import * as crypto from 'node:crypto';
 import { constants as fsConstants } from 'node:fs';
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
@@ -113,7 +114,12 @@ function buildIndexBuffer(options: {
     headerPart.writeUInt32BE(extension.payload.length, 4);
     parts.push(headerPart, extension.payload);
   }
-  return Buffer.concat(parts);
+  const body = Buffer.concat(parts);
+  const checksum = crypto
+    .createHash(oidBytes === 32 ? 'sha256' : 'sha1')
+    .update(body)
+    .digest();
+  return Buffer.concat([body, checksum]);
 }
 
 describe('analyzeIndexStatBaseline', () => {
@@ -175,6 +181,13 @@ describe('analyzeIndexStatBaseline', () => {
       entries: [{ path: 'a.txt', ctimeSec: 1, mtimeSec: 1 }],
     });
     expect(analyzeIndexStatBaseline(truncated.subarray(0, 20), 20)).toBeNull();
+    // Ends exactly after the 5-byte path: missing NUL, padding, and trailer.
+    expect(truncated.subarray(0, 79).length).toBe(79);
+    expect(analyzeIndexStatBaseline(truncated.subarray(0, 79), 20)).toBeNull();
+
+    const corruptedTrailer = Buffer.from(truncated);
+    corruptedTrailer[corruptedTrailer.length - 1] ^= 0xff;
+    expect(analyzeIndexStatBaseline(corruptedTrailer, 20)).toBeNull();
 
     const linked = buildIndexBuffer({
       entries: [{ path: 'a.txt', ctimeSec: 1, mtimeSec: 1 }],

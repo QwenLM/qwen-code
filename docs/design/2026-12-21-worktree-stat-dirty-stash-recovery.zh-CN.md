@@ -178,7 +178,7 @@ export interface SourceIndexFingerprint {
 
 #### 5. stat 基线稳定性与策略闸
 
-- **发布时必须具备稳定基线**：写入缓存前，`analyzeIndexStatBaseline()` 扫描刷新后索引的条目（支持 v2/v3/v4 与 SHA-1 / SHA-256 `objectFormat`，遇到 split-index 的 `link` 扩展或损坏缓冲则保守拒绝）。仅当全部条目的 `ctime` 秒与 `mtime` 秒同时**严格早于**捕获扫描开始秒（在第一次 `stash create` 前记录）和刷新后索引的写入秒时才缓存该快照。扫描开始秒校验会拒绝这样的刷新：刷新在条目的当秒开始，期间被暂停（例如遇到耗时的 clean filter），等跨秒后才写入索引；否则期间发生的同秒等长覆盖会被错误缓存。仍处于扫描当秒或刷新当秒（例如刚被 `touch` 或 `cp -p`）或 `mtime` 位于未来的条目不会被缓存；跨过该秒后的下一次捕获会从源索引重新验证一次，产生时间戳严格新于这些条目的稳定快照再写入缓存。后续租借因此恢复的是非 racy 时间戳，Git 不再重读内容（clean filter 调用降为 0），而同秒修改保护在时间窗口结束前保持完整。
+- **发布时必须具备稳定基线**：写入缓存前，`analyzeIndexStatBaseline()` 扫描刷新后索引的条目（支持 v2/v3/v4 与 SHA-1 / SHA-256 `objectFormat`，校验路径 NUL 终止符、对齐与偏移边界、扩展/尾部精确边界及索引校验和，并拒绝 split-index 的 `link` 扩展或损坏缓冲）。仅当全部条目的 `ctime` 秒与 `mtime` 秒同时**严格早于**捕获扫描开始秒（在第一次 `stash create` 前记录）和刷新后索引的写入秒时才缓存该快照。扫描开始秒校验会拒绝这样的刷新：刷新在条目的当秒开始，期间被暂停（例如遇到耗时的 clean filter），等跨秒后才写入索引；否则期间发生的同秒等长覆盖会被错误缓存。仍处于扫描当秒或刷新当秒（例如刚被 `touch` 或 `cp -p`）或 `mtime` 位于未来的条目不会被缓存；跨过该秒后的下一次捕获会从源索引重新验证一次，产生时间戳严格新于这些条目的稳定快照再写入缓存。后续租借因此恢复的是非 racy 时间戳，Git 不再重读内容（clean filter 调用降为 0），而同秒修改保护在时间窗口结束前保持完整。
 - **显式配置了非真值的 `core.trustctime`（例如 `false`、`00`、`0x0` 或空值）或 `core.checkStat=minimal` 时绕过缓存**：`resolveShadowCachePolicy()` 通过单次 `git config -z --includes --get-regexp` 读取 `core.trustctime`、`core.checkStat` 与 `extensions.objectFormat`（查询失败时保守绕过缓存）。`core.trustctime` 仅在生效值为 Git 明确真值拼写（`true`、`yes`、`on`、`1`）时启用缓存；其他任意显式写法（包括 Git 解析为 false 的数字零写法）均保守绕过。当仓库不信任 ctime 或禁用完整 stat 校验时，现有条目被淘汰，租借与写入均不执行，从而避免等长且保留旧 mtime 的 `cp -p` 覆盖被缓存 stat 基线误判为干净。
 - **交接删除探测同样复用刷新租借索引**：`GitWorktreeService.removeDeletedToDirectoryFiles()` 用源 worktree 的 layout 索引路径将 `git --no-optional-locks status --porcelain -z` 删除探测包在 `withRefreshedShadowIndex()` 中，与 `captureDirtyState()` 保持一致。
 
@@ -253,7 +253,7 @@ captureStashCreateSafe(cwd, errors, options)
 6. **同秒等长修改（`racily-clean` 时间基准）**：在索引条目写入的同一秒内将已跟踪文件原地改成等长内容，git 仍能识别该修改，`createStashSnapshot()` 返回包含修改后内容的 stash SHA，且不改写源 `.git/index`。
 7. **后续只读 status 复用刷新租借索引**：自愈写入缓存后，`withRefreshedShadowIndex()` 租借出的刷新索引上 `diff-files` 返回干净（同时源索引仍报告该过期条目），并在回调结束后删除租借的临时目录。
 8. **刷新当秒稳定性与 handoff 删除探测复用**：为 8 个跟踪文件配置透传 clean filter，在同一秒内 touch 并刷新不会发布缓存条目（`size === 0`）；跨秒后的下一次捕获重新验证一次并发布稳定条目，后续 `captureStashCreateSafe()` 与 `withRefreshedShadowIndex()` status 的 clean filter 调用均为 0。在 detached linked worktree 中，`removeDeletedToDirectoryFiles()` 同样以 0 次 clean filter 读取完成删除探测，并仍准确识别与移除被目录替换的已跟踪文件。
-9. **基线解析覆盖**：`analyzeIndexStatBaseline()` 支持 v2/v4 布局与 SHA-256 对象长度，对损坏缓冲或 split-index `link` 扩展返回 `null`，从而对不支持的布局保守跳过缓存。
+9. **基线解析覆盖**：`analyzeIndexStatBaseline()` 支持 v2/v3/v4 布局与 SHA-1 / SHA-256 对象长度，校验路径 NUL 终止符、对齐与偏移边界、扩展/尾部精确边界及对应算法的索引校验和，对损坏或截断缓冲以及 split-index `link` 扩展返回 `null`，从而对不支持的布局保守跳过缓存。
 
 ### 7.2 反向测试用例（Fail-Closed 安全防线与约束守卫）
 
@@ -274,5 +274,6 @@ captureStashCreateSafe(cwd, errors, options)
 - 评审加固回归全部通过：同秒等长修改在恢复 mtime 时间基准后仍被正确捕获；被篡改缓存索引经摘要校验拒绝后通过源索引回退携带最新文件内容；热缓存持续静默失败限定为两次 `stash create` 调用；后续 status 命令租借刷新后的 shadow 索引并清理临时目录。
 - 第二轮评审加固全部通过：刷新当秒的条目不会被缓存，跨秒后重新验证一次，后续 stash、status 与 handoff 删除探测的 clean filter 读取均为 0；`cp -p` 保留旧 mtime 的等长覆盖（同秒、`core.trustctime=false` 或 `core.checkStat=minimal`）不会被缓存掩盖，最新修改内容正确进入创建出的工作树。
 - 第三轮评审加固全部通过：同秒旧 mtime 覆盖发生在跨秒暂停的刷新窗口内时不会写入缓存，下一次独立捕获与创建出的工作树均携带修改后的内容；Git 解析为 false 的 `core.trustctime` 写法（如 `00`）同样绕过缓存并仍能检测覆盖。
+- 第四轮评审加固全部通过：在条目路径边界截断的索引与尾部校验和损坏的索引均被基线解析器拒绝，同时真实 SHA-1 与 SHA-256 的 v2/v3/v4 索引仍可接受且缓存命中保持正常。
 - 真实 git 仓库验证确认：对 stat-dirty / content-clean 仓库连续发送 `POST /session`（`carryDirtyState: true`）均成功，源 `.git/index` 未被加锁或改写，且第 2 次请求直接命中 shadow 缓存、零重试返回。
 - 中英双语设计文档保持同步、通过 Prettier 格式化检查，且所有相对链接解析有效。

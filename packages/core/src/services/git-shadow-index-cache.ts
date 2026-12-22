@@ -157,7 +157,9 @@ export interface IndexStatBaseline {
 /**
  * Scan per-entry stat seconds from a v2/v3/v4 git index buffer. Returns null
  * for unsupported layouts (unknown version/object size, split-index `link`
- * extension, truncated data) so callers conservatively skip caching.
+ * extension) or truncated/malformed data (bad path termination, entry
+ * alignment or extension/trailer boundaries, or checksum mismatch) so callers
+ * conservatively skip caching.
  */
 export function analyzeIndexStatBaseline(
   buffer: Buffer,
@@ -170,6 +172,11 @@ export function analyzeIndexStatBaseline(
   ) {
     return null;
   }
+  const trailerBytes = oidBytes;
+  if (buffer.length < INDEX_HEADER_BYTES + trailerBytes) {
+    return null;
+  }
+  const bodyEnd = buffer.length - trailerBytes;
   const version = buffer.readUInt32BE(4);
   if (version < 2 || version > 4) {
     return null;
@@ -181,7 +188,7 @@ export function analyzeIndexStatBaseline(
   let maxMtimeSeconds = 0;
 
   for (let index = 0; index < entryCount; index++) {
-    if (offset + fixedBytes > buffer.length) {
+    if (offset + fixedBytes > bodyEnd) {
       return null;
     }
     const ctimeSeconds = buffer.readUInt32BE(offset);
@@ -191,39 +198,62 @@ export function analyzeIndexStatBaseline(
     const flags = buffer.readUInt16BE(offset + fixedBytes - 2);
     const extraFlags = (flags & INDEX_EXTENDED_FLAG) !== 0 ? 2 : 0;
     const pathStart = offset + fixedBytes + extraFlags;
+    if (pathStart > bodyEnd) {
+      return null;
+    }
     if (version === 4) {
       let cursor = pathStart;
-      if (cursor >= buffer.length) return null;
+      if (cursor >= bodyEnd) return null;
       while ((buffer[cursor]! & 0x80) !== 0) {
         cursor++;
-        if (cursor >= buffer.length) return null;
+        if (cursor >= bodyEnd) return null;
       }
       cursor++;
       const nameEnd = buffer.indexOf(0, cursor);
-      if (nameEnd === -1) return null;
+      if (nameEnd === -1 || nameEnd >= bodyEnd) return null;
       offset = nameEnd + 1;
     } else {
       let nameLength = flags & INDEX_NAME_LENGTH_MASK;
       if (nameLength === INDEX_NAME_LENGTH_MASK) {
         const nameEnd = buffer.indexOf(0, pathStart);
-        if (nameEnd === -1) return null;
+        if (nameEnd === -1 || nameEnd >= bodyEnd) return null;
         nameLength = nameEnd - pathStart;
+        if (nameLength < INDEX_NAME_LENGTH_MASK) return null;
+      } else if (
+        pathStart + nameLength >= bodyEnd ||
+        buffer[pathStart + nameLength] !== 0
+      ) {
+        return null;
       }
-      if (pathStart + nameLength > buffer.length) return null;
-      offset += (fixedBytes + extraFlags + nameLength + 8) & ~7;
+      const nextOffset =
+        offset + ((fixedBytes + extraFlags + nameLength + 8) & ~7);
+      if (nextOffset > bodyEnd) return null;
+      offset = nextOffset;
     }
+    if (offset > bodyEnd) return null;
   }
 
   // Reject split-index files whose entries live in a separate shared index.
   let extOffset = offset;
-  const trailerBytes = oidBytes;
-  while (extOffset + 8 <= buffer.length - trailerBytes) {
+  while (extOffset + 8 <= bodyEnd) {
     const signature = buffer.toString('latin1', extOffset, extOffset + 4);
     if (!/^[A-Za-z][A-Za-z0-9]{3}$/.test(signature)) break;
     if (signature === 'link') return null;
     const size = buffer.readUInt32BE(extOffset + 4);
     extOffset += 8 + size;
-    if (extOffset > buffer.length) return null;
+    if (extOffset > bodyEnd) return null;
+  }
+  if (extOffset !== bodyEnd) {
+    return null;
+  }
+
+  const checksumAlgorithm = oidBytes === 32 ? 'sha256' : 'sha1';
+  const expectedChecksum = crypto
+    .createHash(checksumAlgorithm)
+    .update(buffer.subarray(0, bodyEnd))
+    .digest();
+  if (!crypto.timingSafeEqual(expectedChecksum, buffer.subarray(bodyEnd))) {
+    return null;
   }
 
   return { maxCtimeSeconds, maxMtimeSeconds };
