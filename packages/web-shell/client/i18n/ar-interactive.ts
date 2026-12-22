@@ -2696,9 +2696,6 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'sidebar.sessionPrRefreshingFor': (v) =>
     `جارٍ تحديث PR رقم ${v?.['number'] ?? ''}`,
   'sidebar.sessionPrRefreshFailed': 'فشل التحديث. يتم عرض اللقطة السابقة.',
-  'sidebar.sessionPrActionsMenu': 'إجراءات PR',
-  'sidebar.sessionPrActionsMenuFor': (v) =>
-    `إجراءات PR رقم ${v?.['number'] ?? ''}`,
   'sidebar.sessionPrUpdateBranch': 'تحديث الفرع',
   'sidebar.sessionPrUpdatingBranch': 'جارٍ التحديث…',
   'sidebar.sessionPrUpdateBranchFor': (v) =>
@@ -2713,7 +2710,6 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
     'سيؤدي دمج الفرع الأساسي على GitHub إلى تشغيل CI جديد وقد يُلغي الموافقات الحالية حسب قواعد المستودع.',
   'sidebar.sessionPrUpdateBranchConfirmAction': 'تحديث الفرع',
   'sidebar.sessionPrDismissReview': 'رفض طلب التعديل…',
-  'sidebar.sessionPrDismissReviewMenu': 'رفض طلبات التعديل…',
   'sidebar.sessionPrDismissReviewTitle': (v) =>
     `رفض طلبات التعديل على PR رقم ${v?.['number'] ?? ''}`,
   'sidebar.sessionPrDismissReviewDesc':
