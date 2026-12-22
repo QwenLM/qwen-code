@@ -28,7 +28,7 @@ This design adds bidirectional synchronization with GitHub's native per-viewer f
   - Resolves `pullRequestId` server-side from `(owner, repo, number)` when not already cached, and checks both GraphQL `errors` and non-empty `data.<mutation>.pullRequest.id` so silent failures are never treated as success.
   - Classifies failures distinctly (`forbidden` for permission/read-only/auth errors, `not_found`, `unprocessable`, `rate_limited`, `timed_out`, `cli_unavailable`, `failed`).
 
-### 2. Daemon Routes & Ownership (`packages/cli/src/serve/routes/`)
+### 2. Daemon Routes & Ownership (`packages/serve/src/routes/`)
 
 Both endpoints belong to **`selected-runtime`** ownership (resolved strictly via `:workspace`, requiring trusted workspace runtime and open `generationGuard`, never falling back to the primary runtime):
 

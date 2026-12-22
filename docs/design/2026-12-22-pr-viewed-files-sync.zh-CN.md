@@ -28,7 +28,7 @@ Web Shell PR 右侧栏的「变更（Changes）」视图可以展示 PR 改动�
   - 未提供服务端已验 `prNodeId` 时自动按 `(owner, repo, number)` 解析 GraphQL PR ID；同时检查 GraphQL `errors` 与 `data.<mutation>.pullRequest.id` 非空，避免静默吞错。
   - 严格区分无权限/只读/认证失败（`forbidden`）、未找到（`not_found`）、路径不可处理（`unprocessable`）、限流（`rate_limited`）、超时（`timed_out`）、CLI 不可用（`cli_unavailable`）及网络/其他失败（`failed`）。
 
-### 2. Daemon 路由与归属（`packages/cli/src/serve/routes/`）
+### 2. Daemon 路由与归属（`packages/serve/src/routes/`）
 
 两条路由均归属 **`selected-runtime`**（严格经 `:workspace` 解析，要求受信任工作区运行时且 `generationGuard` 未关闭，绝不回退到主运行时）：
 
