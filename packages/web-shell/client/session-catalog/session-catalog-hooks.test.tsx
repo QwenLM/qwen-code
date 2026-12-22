@@ -33,7 +33,12 @@ const mocks = vi.hoisted(() => ({
   workspace: {
     client: undefined as unknown,
     workspaceCwd: '/primary',
-    capabilities: undefined as { features?: readonly string[] } | undefined,
+    capabilities: undefined as
+      | {
+          features?: readonly string[];
+          workspaces?: readonly { cwd: string; trusted: boolean }[];
+        }
+      | undefined,
     actions: {
       deleteSession: vi.fn(),
       deleteSessions: vi.fn(),
@@ -202,6 +207,7 @@ describe('session catalog hooks', () => {
     } as unknown as DaemonClient;
     mocks.workspace.capabilities = {
       features: ['workspace_qualified_rest_core'],
+      workspaces: [{ cwd: '/primary', trusted: true }],
     };
 
     function FacadeProbe() {

@@ -24,6 +24,7 @@ import {
   peekSessionCatalogSummary,
   resolveSessionCatalogRouteKind,
   subscribeSessionCatalogWorkspacePages,
+  type SessionCatalogRouteCapabilities,
 } from '../session-catalog/session-catalog-store';
 import { canonicalSessionPrUrl } from '../utils/pr-command';
 
@@ -474,7 +475,7 @@ function fetchStandaloneStatus(
 
 interface RestoreSessionStatusOptions extends SessionStatusSetters {
   sessionContextKind: string | undefined;
-  capabilities?: { features?: readonly string[] };
+  capabilities?: SessionCatalogRouteCapabilities;
   connectionStatus: string;
   loadingTranscript: boolean | undefined;
   catchingUp: boolean | undefined;
@@ -544,6 +545,7 @@ export function restoreSessionStatusSummary(
           routeKind: resolveSessionCatalogRouteKind(
             client,
             options.capabilities,
+            summary.workspaceCwd,
           ),
           workspaceCwd: summary.workspaceCwd,
           options: { pageSize: 200 },

@@ -51,18 +51,62 @@ describe('session catalog route unification and live-state reuse deduplication',
     const legacyClient = {} as unknown as DaemonClient;
 
     expect(
-      resolveSessionCatalogRouteKind(clientWithQualified, {
-        features: ['workspace_qualified_rest_core'],
-      }),
+      resolveSessionCatalogRouteKind(
+        clientWithQualified,
+        {
+          features: ['workspace_qualified_rest_core'],
+          workspaces: [{ cwd: '/work/a', trusted: true }],
+        },
+        '/work/a',
+      ),
     ).toBe('qualified');
     expect(
-      resolveSessionCatalogRouteKind(clientWithQualified, { features: [] }),
+      resolveSessionCatalogRouteKind(
+        clientWithQualified,
+        { features: [] },
+        '/work/a',
+      ),
     ).toBe('legacy');
     expect(
-      resolveSessionCatalogRouteKind(legacyClient, {
-        features: ['workspace_qualified_rest_core'],
-      }),
+      resolveSessionCatalogRouteKind(
+        legacyClient,
+        {
+          features: ['workspace_qualified_rest_core'],
+          workspaces: [{ cwd: '/work/a', trusted: true }],
+        },
+        '/work/a',
+      ),
     ).toBe('legacy');
+    expect(
+      resolveSessionCatalogRouteKind(
+        clientWithQualified,
+        {
+          features: ['workspace_qualified_rest_core'],
+          workspaces: [{ cwd: '/work/a', trusted: false }],
+        },
+        '/work/a',
+      ),
+    ).toBe('legacy');
+    expect(
+      resolveSessionCatalogRouteKind(
+        clientWithQualified,
+        {
+          features: ['workspace_qualified_rest_core'],
+          workspaces: [{ cwd: '/work/other', trusted: true }],
+        },
+        '/work/a',
+      ),
+    ).toBe('legacy');
+    expect(
+      resolveSessionCatalogRouteKind(
+        clientWithQualified,
+        {
+          features: ['workspace_qualified_rest_core'],
+          workspaces: [{ cwd: '/work/a/', trusted: true }],
+        },
+        '/work/a',
+      ),
+    ).toBe('qualified');
   });
 
   it('coalesces subscriptions sharing resolved qualified route into a single fetch without singular/plural double-fire', async () => {
@@ -75,9 +119,14 @@ describe('session catalog route unification and live-state reuse deduplication',
       })),
     } as unknown as DaemonClient;
 
-    const routeKind = resolveSessionCatalogRouteKind(client, {
-      features: ['workspace_qualified_rest_core'],
-    });
+    const routeKind = resolveSessionCatalogRouteKind(
+      client,
+      {
+        features: ['workspace_qualified_rest_core'],
+        workspaces: [{ cwd: '/work/a', trusted: true }],
+      },
+      '/work/a',
+    );
     const store = getSessionCatalogStore(client);
     const query: SessionCatalogQuery = {
       routeKind,

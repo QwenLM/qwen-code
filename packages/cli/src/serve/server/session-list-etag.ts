@@ -94,9 +94,16 @@ interface RemovedWorktreeCheckTarget {
   snapshotPair?: RemovedWorktreeSnapshotPairCheck;
 }
 
+interface UnmarkedWorktreeCheckTarget {
+  kind: 'unmarked';
+  path: string;
+  sessionId: string;
+}
+
 type WorktreeCheckTarget =
   | ActiveWorktreeCheckTarget
-  | RemovedWorktreeCheckTarget;
+  | RemovedWorktreeCheckTarget
+  | UnmarkedWorktreeCheckTarget;
 
 interface RemovedWorktreeParentCheck {
   dir: string;
@@ -616,6 +623,19 @@ async function removedWorktreeTargetStillMatches(
   );
 }
 
+async function unmarkedWorktreeTargetStillMatches(
+  target: UnmarkedWorktreeCheckTarget,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  const ownerSessionId = await runWorktreeStatSingleFlight(
+    `marker:${target.path}`,
+    signal,
+    () => readWorktreeSessionMarker(target.path),
+  );
+  signal?.throwIfAborted();
+  return ownerSessionId !== target.sessionId;
+}
+
 async function worktreeTargetsStillMatch(
   targets: readonly WorktreeCheckTarget[],
   removedParents: readonly RemovedWorktreeParentCheck[],
@@ -633,6 +653,8 @@ async function worktreeTargetsStillMatch(
   for (const target of targets) {
     if (target.kind === 'removed') {
       checks.push(() => removedWorktreeTargetStillMatches(target, signal));
+    } else if (target.kind === 'unmarked') {
+      checks.push(() => unmarkedWorktreeTargetStillMatches(target, signal));
     } else {
       checks.push(() =>
         activeWorktreeTargetStillMatches(target, signal, ancestorCache),
@@ -1231,9 +1253,22 @@ export async function recordSessionListResponseEtag(
     canRestore: boolean;
     target: RemovedWorktreeCheckTarget;
   }> = [];
+  const observedRowSidecars = persistedReuseObservations?.persistedRowSidecars;
   for (const session of result.sessions) {
     const wt = session.worktree;
-    if (!wt) continue;
+    if (!wt) {
+      const pendingMarkerPath = observedRowSidecars?.get(
+        session.sessionId,
+      )?.pendingWorktreeMarkerPath;
+      if (pendingMarkerPath !== undefined) {
+        worktreeTargets.push({
+          kind: 'unmarked',
+          path: pendingMarkerPath,
+          sessionId: session.sessionId,
+        });
+      }
+      continue;
+    }
     if (wt.worktreeRemoved !== undefined) {
       if (!wt.path) {
         fastEtagEntries.delete(capture.cacheKey);
@@ -1288,6 +1323,29 @@ export async function recordSessionListResponseEtag(
       { signal: ctx.signal, shouldStop: () => !activeDirsValid },
     );
     if (!activeDirsValid) {
+      fastEtagEntries.delete(capture.cacheKey);
+      return;
+    }
+    // Verify marker ownership now so reuse validation can compare the stored
+    // file stamp instead of re-opening every marker on each request.
+    let activeMarkersValid = true;
+    await runWithConcurrency(
+      activeTargets,
+      WORKTREE_VALIDATION_CONCURRENCY,
+      async (target) => {
+        if (
+          !(await activeWorktreeTargetStillMatches(
+            target,
+            ctx.signal,
+            ancestorCache,
+          ))
+        ) {
+          activeMarkersValid = false;
+        }
+      },
+      { signal: ctx.signal, shouldStop: () => !activeMarkersValid },
+    );
+    if (!activeMarkersValid) {
       fastEtagEntries.delete(capture.cacheKey);
       return;
     }
@@ -1601,6 +1659,7 @@ export async function sendSessionListWithEtag(
     | ReadonlyMap<string, PersistedRowSidecarSnapshot>
     | undefined;
   let observedPendingTaskState: VerifiedPendingTaskState | undefined;
+  let organizationSnapshotReadFailed = false;
   const onLiveSessionsObserved = (
     sessions: readonly BridgeSessionSummary[],
   ) => {
@@ -1633,6 +1692,9 @@ export async function sendSessionListWithEtag(
             onPendingTaskSessionsObserved: (state) => {
               observedPendingTaskState = state;
             },
+            onOrganizationReadFailed: () => {
+              organizationSnapshotReadFailed = true;
+            },
           },
         ),
       )
@@ -1657,6 +1719,14 @@ export async function sendSessionListWithEtag(
   };
   const bodyJson = JSON.stringify(payload);
   const etag = computeSessionListBodyEtag(bodyJson);
+  if (organizationSnapshotReadFailed) {
+    // The organization store read failed transiently; the body is degraded
+    // (empty organization) at an unchanged stat stamp. Do not memoize it or
+    // answer 304 from it, so the next request re-reads and recovers.
+    res.setHeader('Cache-Control', 'private, no-cache');
+    res.status(200).type('application/json').send(bodyJson);
+    return;
+  }
   await recordSessionListResponseEtag(
     ctx,
     capture,

@@ -165,4 +165,71 @@ describe('workspace live-state catalog verification freshness', () => {
     ).toBeUndefined();
     unsubscribe();
   });
+
+  it('does not extend a paged catalog page while a live session sits outside it', async () => {
+    const getLiveState = vi.fn(
+      async (): Promise<DaemonWorkspaceSessionLiveState> => ({
+        v: 1,
+        catalogVersion: { generation: 'gen-1', revision: 1 },
+        sessions: [
+          {
+            sessionId: 's-1001',
+            clientCount: 1,
+            hasActivePrompt: false,
+            isWaitingForPermission: false,
+            isWaitingForUserQuestion: false,
+            updatedAt: '2026-06-01T00:05:00.000Z',
+          },
+        ],
+      }),
+    );
+    const listSessions = vi.fn(
+      async (): Promise<DaemonSessionListPage> => ({
+        sessions: [
+          {
+            sessionId: 's-0001',
+            workspaceCwd: '/work',
+            updatedAt: '2026-06-01T00:00:00.000Z',
+          },
+        ] as unknown as DaemonSessionListPage['sessions'],
+        nextCursor: 'cursor-1',
+      }),
+    );
+    const client = {
+      getWorkspaceSessionLiveState: getLiveState,
+      workspaceByCwd: () => ({
+        listWorkspaceSessionsPage: listSessions,
+        listSessionGroups: vi.fn(async () => ({
+          groups: [],
+          colorOptions: [],
+        })),
+      }),
+    } as unknown as DaemonClient;
+    const store = getSessionCatalogStore(client);
+    const unsubscribe = store.subscribe(activeQuery, () => undefined, {
+      autoLoad: true,
+    });
+    function Probe() {
+      useWorkspaceSessionLiveState(client, {
+        enabled: true,
+        pollIntervalMs: 1_000,
+        workspaceCwds: ['/work'],
+        groupWorkspaceCwds: [],
+      });
+      return null;
+    }
+    await render(<Probe />);
+    await act(async () => {
+      await flush();
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_000);
+      await flush();
+    });
+    expect(getLiveState).toHaveBeenCalled();
+    expect(
+      store.getFreshWorkspacePage('/work', activeQuery.options, 1_500),
+    ).toBeUndefined();
+    unsubscribe();
+  });
 });

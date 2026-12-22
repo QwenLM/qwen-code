@@ -240,7 +240,10 @@ describe('useWorkspaceSessionPages', () => {
 
     const hook = mountHook({
       client,
-      capabilities: { features: ['workspace_qualified_rest_core'] },
+      capabilities: {
+        features: ['workspace_qualified_rest_core'],
+        workspaces: [{ cwd: '/repo', trusted: true }],
+      },
       workspaceCwd: '/repo',
       firstPageSessions: [makeSession('s1'), makeSession('s2')],
       firstPageNextCursor: 'c2',

@@ -226,7 +226,10 @@ describe('restoreSessionStatusSummary', () => {
       sessions: [makeSummary('s1', { displayName: 'Catalog title' })],
     } satisfies DaemonSessionListPage);
     const args = makeArgs({
-      capabilities: { features: ['workspace_qualified_rest_core'] },
+      capabilities: {
+        features: ['workspace_qualified_rest_core'],
+        workspaces: [{ cwd: '/repo/demo', trusted: true }],
+      },
     });
     const client = args.client as unknown as {
       sessionStatus: ReturnType<typeof vi.fn>;

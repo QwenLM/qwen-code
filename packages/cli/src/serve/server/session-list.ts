@@ -82,9 +82,11 @@ import type {
   BridgeSessionSummary,
 } from '../acp-session-bridge.js';
 import {
+  carryPendingWorktreeMarkerPath,
   enrichArtifactSummaries,
   enrichGoalSidecars,
   enrichPromptContinuation,
+  markWorktreeMarkerMissing,
 } from './session-list-sidecars.js';
 import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import { createSessionOrganizationService } from '../session-organization-helpers.js';
@@ -447,6 +449,7 @@ export interface ListWorkspaceSessionsReadOptions {
   verifiedPendingTaskState?: VerifiedPendingTaskState;
   /** Internal observer capturing checked scheduled-task controllers and pending IDs. */
   onPendingTaskSessionsObserved?: (state: VerifiedPendingTaskState) => void;
+  onOrganizationReadFailed?: () => void;
 }
 
 interface ResolvedListWorkspaceSessionsReadOptions {
@@ -467,6 +470,7 @@ interface ResolvedListWorkspaceSessionsReadOptions {
   onPersistedSidecarsObserved?: (
     rows: ReadonlyMap<string, PersistedRowSidecarSnapshot>,
   ) => void;
+  onOrganizationReadFailed?: () => void;
 }
 
 export interface InvalidateWorkspaceSessionListCacheOptions {
@@ -1088,12 +1092,12 @@ export async function enrichWorktreeSidecars(
         }
       }
       if (!removed) {
-        if (summary.worktree) {
-          const stripped = { ...summary };
-          delete stripped.worktree;
-          delete stripped.dependsOnSessionIds;
-          bySessionId.set(sessionId, stripped);
-        }
+        markWorktreeMarkerMissing(
+          sessionId,
+          summary,
+          bySessionId,
+          sidecar.worktreePath,
+        );
         continue;
       }
     }
@@ -1508,10 +1512,12 @@ async function liveOnlySummary(
 function clonePersistedSummary(
   session: Readonly<BridgeSessionSummary>,
 ): BridgeSessionSummary {
-  return {
+  const clone: BridgeSessionSummary = {
     ...session,
     ...(session.worktree ? { worktree: { ...session.worktree } } : {}),
   };
+  carryPendingWorktreeMarkerPath(clone, session);
+  return clone;
 }
 
 async function enrichSingleRowSidecars(
@@ -1603,12 +1609,13 @@ async function enrichSingleRowSidecars(
     observedMaskOut.mask = observedMask;
   }
   const merged: BridgeSessionSummary = { ...session };
+  const worktreeRow = worktreeRows?.get(session.sessionId);
   const continuation = continuationRows?.get(session.sessionId);
   if (continuation?.needsContinuation !== undefined) {
     merged.needsContinuation = continuation.needsContinuation;
   }
   if (worktreeRows) {
-    const worktree = worktreeRows.get(session.sessionId);
+    const worktree = worktreeRow;
     if (worktree?.worktree !== undefined) {
       merged.worktree = worktree.worktree;
     } else {
@@ -1622,6 +1629,7 @@ async function enrichSingleRowSidecars(
       delete merged.dependsOnSessionIds;
     }
   }
+  carryPendingWorktreeMarkerPath(merged, worktreeRow, session);
   const pr = prRows?.get(session.sessionId);
   if (pr?.prs !== undefined) {
     merged.prs = pr.prs;
@@ -2993,12 +3001,13 @@ async function listOrganizedWorkspaceSessionsForResponse(
       : {}),
   });
   readOptions.signal?.throwIfAborted();
-  const { snapshot, settledStamp: settledOrgStamp } =
-    await readOrganizationSnapshotWithStamp(
-      workspaceCwd,
-      readOptions.signal,
-      readOptions.prefetchedOrgStamp,
-    );
+  const orgSnapshot = await readOrganizationSnapshotWithStamp(
+    workspaceCwd,
+    readOptions.signal,
+    readOptions.prefetchedOrgStamp,
+  );
+  if (orgSnapshot.readFailed) readOptions.onOrganizationReadFailed?.();
+  const { snapshot, settledStamp: settledOrgStamp } = orgSnapshot;
   readOptions.signal?.throwIfAborted();
   const knownGroupIds = new Set(snapshot.groups.map((group) => group.id));
   const group = options.group ?? 'all';
@@ -4007,6 +4016,7 @@ export async function listWorkspaceSessionsForResponse(
                 readOptions.onPersistedSidecarsObserved,
             }
           : {}),
+        onOrganizationReadFailed: readOptions.onOrganizationReadFailed,
         runtimeBaseDir,
       }),
   );

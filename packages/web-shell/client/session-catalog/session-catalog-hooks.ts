@@ -699,6 +699,7 @@ export function useWebShellSessions(options: WebShellSessionsOptions = {}) {
   const routeKind = resolveSessionCatalogRouteKind(
     workspace.client,
     workspace.capabilities,
+    workspaceCwd,
   );
   const query = useMemo<SessionCatalogQuery | undefined>(
     () =>

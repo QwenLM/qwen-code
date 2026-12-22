@@ -75,6 +75,7 @@ function useWorkspaceSessionsPage(cwd: string, enabled: boolean) {
   const routeKind = resolveSessionCatalogRouteKind(
     workspace.client,
     workspace.capabilities,
+    cwd,
   );
   const query = useMemo(
     () => ({

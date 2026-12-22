@@ -89,14 +89,15 @@ export function useOtherWorkspaceSessions(
           .map((entry) => entry.cwd)
       : [],
   );
-  const routeKind = resolveSessionCatalogRouteKind(
-    client,
-    workspace.capabilities,
-  );
+  const capabilities = workspace.capabilities;
   const queries = useMemo<SessionCatalogQuery[]>(
     () =>
       (JSON.parse(targetsKey) as string[]).map((workspaceCwd) => ({
-        routeKind,
+        routeKind: resolveSessionCatalogRouteKind(
+          client,
+          capabilities,
+          workspaceCwd,
+        ),
         workspaceCwd,
         options: {
           pageSize: SESSION_LIST_PAGE_SIZE,
@@ -104,7 +105,7 @@ export function useOtherWorkspaceSessions(
           sourceType,
         },
       })),
-    [routeKind, sourceType, targetsKey],
+    [capabilities, client, sourceType, targetsKey],
   );
   const snapshots = useSessionCatalogQueries(client, queries, {
     autoLoad: true,

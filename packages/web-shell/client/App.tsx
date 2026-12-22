@@ -6667,6 +6667,7 @@ export function App({
         routeKind: resolveSessionCatalogRouteKind(
           workspace.client,
           workspace.capabilities,
+          workspaceCwd,
         ),
         workspaceCwd,
         options: {
@@ -13461,6 +13462,7 @@ export function App({
           routeKind: resolveSessionCatalogRouteKind(
             workspace.client,
             workspace.capabilities,
+            activeConnection.workspaceCwd,
           ),
           workspaceCwd: activeConnection.workspaceCwd,
           options: { pageSize: 200 },
@@ -24532,6 +24534,7 @@ export function App({
             routeKind: resolveSessionCatalogRouteKind(
               workspace.client,
               workspace.capabilities,
+              workspaceCwd,
             ),
             workspaceCwd,
             options: {

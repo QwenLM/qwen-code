@@ -14771,6 +14771,7 @@ describe('message group deletion', () => {
       const qualifiedCapsPayload = {
         v: 1,
         features: ['session_catalog_batch', 'workspace_qualified_rest_core'],
+        workspaces: [{ id: 'a', cwd: '/work/a', primary: true, trusted: true }],
       };
       const wsPage = {
         sessions: [{ sessionId: 's1', workspaceCwd: '/work/a' }],

@@ -52,6 +52,7 @@ const hasSavedTabs = () => false;
 
 function renderArchiveCatalog(capabilities?: {
   features?: readonly string[];
+  workspaces?: readonly { cwd: string; trusted: boolean }[];
 }): DaemonClient {
   const client = {
     workspaceByCwd: vi.fn(),
@@ -79,6 +80,7 @@ describe('useSideTaskArchiveCatalog', () => {
   it('resolves the archive catalog route from capabilities', async () => {
     const client = renderArchiveCatalog({
       features: ['workspace_qualified_rest_core'],
+      workspaces: [{ cwd: '/repo', trusted: true }],
     });
     await act(async () => {
       await Promise.resolve();

@@ -31,14 +31,39 @@ export type SessionCatalogRouteKind = 'legacy' | 'qualified';
 // external disk changes that never advance the bridge revision.
 const LIVE_STATE_CATALOG_VERIFIED_MAX_AGE_MS = 25_000;
 
+export type SessionCatalogRouteCapabilities = {
+  features?: readonly string[];
+  workspaces?: readonly { cwd: string; trusted: boolean }[];
+};
+
+function normalizeWorkspaceRouteCwd(cwd: string): string {
+  const slashes = cwd.replace(/\\/g, '/');
+  if (slashes.length <= 1) return slashes;
+  if (/^[A-Za-z]:\/$/.test(slashes)) return slashes;
+  return slashes.replace(/\/+$/, '');
+}
+
 export function resolveSessionCatalogRouteKind(
   client: Pick<DaemonClient, 'workspaceByCwd'> | undefined,
-  capabilities?: { features?: readonly string[] },
+  capabilities?: SessionCatalogRouteCapabilities,
+  workspaceCwd?: string,
 ): SessionCatalogRouteKind {
-  return capabilities?.features?.includes('workspace_qualified_rest_core') &&
-    typeof client?.workspaceByCwd === 'function'
-    ? 'qualified'
-    : 'legacy';
+  if (
+    !capabilities?.features?.includes('workspace_qualified_rest_core') ||
+    typeof client?.workspaceByCwd !== 'function' ||
+    typeof workspaceCwd !== 'string' ||
+    workspaceCwd.length === 0
+  ) {
+    return 'legacy';
+  }
+  const normalized = normalizeWorkspaceRouteCwd(workspaceCwd);
+  const trusted = capabilities.workspaces?.some(
+    (entry) =>
+      entry?.trusted === true &&
+      typeof entry.cwd === 'string' &&
+      normalizeWorkspaceRouteCwd(entry.cwd) === normalized,
+  );
+  return trusted === true ? 'qualified' : 'legacy';
 }
 
 export interface SessionCatalogQuery {
@@ -1373,18 +1398,42 @@ export class SessionCatalogStore {
     workspaceCwd: string,
     verifiedAt = Date.now(),
   ): void {
+    const liveSessions = this.liveSessionsByWorkspace.get(workspaceCwd);
     for (const entry of this.entries.values()) {
       if (entry.query.workspaceCwd !== workspaceCwd) continue;
       if (entry.query.options.archiveState === 'archived') continue;
+      const page = entry.snapshot.page;
       if (
         entry.invalidated ||
         entry.snapshot.stale ||
         entry.snapshot.error !== undefined ||
-        entry.snapshot.page === undefined ||
-        entry.snapshot.page.liveMergeFailed ||
+        page === undefined ||
+        page.liveMergeFailed ||
         entry.acceptedRevision < entry.desiredRevision
       ) {
         continue;
+      }
+      if (
+        page.nextCursor !== undefined &&
+        liveSessions !== undefined &&
+        liveSessions.size > 0
+      ) {
+        const pageIds = new Set(
+          page.sessions.map((session) => session.sessionId),
+        );
+        let uncovered = false;
+        for (const sessionId of liveSessions.keys()) {
+          if (!pageIds.has(sessionId)) {
+            uncovered = true;
+            break;
+          }
+        }
+        if (uncovered) {
+          // A live session outside a paged snapshot can still move into the
+          // page when its activity advances; leave freshness to the clock.
+          entry.liveStateCatalogVerifiedAt = undefined;
+          continue;
+        }
       }
       entry.liveStateCatalogVerifiedAt = verifiedAt;
     }

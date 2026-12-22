@@ -14,6 +14,7 @@ import type {
 import {
   resolveSessionCatalogRouteKind,
   type SessionCatalogQuery,
+  type SessionCatalogRouteCapabilities,
 } from '../../session-catalog/session-catalog-store';
 import { SIDEBAR_SESSION_PREVIEW_LIMIT } from '../../constants/sessions';
 
@@ -40,7 +41,7 @@ export interface UseWorkspaceSessionPagesOptions {
   /** Optional catalog query descriptor providing routeKind, workspaceCwd, and pageOptions. */
   query?: SessionCatalogQuery | null;
   routeKind?: 'legacy' | 'qualified';
-  capabilities?: { features?: readonly string[] };
+  capabilities?: SessionCatalogRouteCapabilities;
   workspaceCwd?: string | undefined;
   firstPageSessions: DaemonSessionSummary[];
   firstPageNextCursor: string | undefined;
@@ -344,11 +345,15 @@ export function useWorkspaceSessionPages({
   hidePinned = false,
   groupedReveal,
 }: UseWorkspaceSessionPagesOptions): UseWorkspaceSessionPagesResult {
+  const workspaceCwd = query?.workspaceCwd ?? workspaceCwdOption;
   const routeKind =
     query?.routeKind ??
     routeKindOption ??
-    resolveSessionCatalogRouteKind(client ?? undefined, capabilities);
-  const workspaceCwd = query?.workspaceCwd ?? workspaceCwdOption;
+    resolveSessionCatalogRouteKind(
+      client ?? undefined,
+      capabilities,
+      workspaceCwd,
+    );
   const pageOptions = query?.options ?? pageOptionsOption;
   const [state, setState] = useState<ExtraPagesState>(INITIAL_STATE);
   const [stateScopeKey, setStateScopeKey] = useState(scopeKey);

@@ -16,6 +16,7 @@ import { useI18n } from '../i18n';
 import {
   loadSessionCatalogOnce,
   resolveSessionCatalogRouteKind,
+  type SessionCatalogRouteCapabilities,
 } from '../session-catalog/session-catalog-store';
 
 interface SideTaskArchiveCatalog {
@@ -44,7 +45,7 @@ export function useSideTaskArchiveCatalog({
   hasSavedTabs,
 }: {
   client: DaemonClient;
-  capabilities?: { features?: readonly string[] };
+  capabilities?: SessionCatalogRouteCapabilities;
   scopeKey?: string;
   parentSessionId?: string;
   workspaceCwd?: string;
@@ -53,7 +54,11 @@ export function useSideTaskArchiveCatalog({
   hasSavedTabs: () => boolean;
 }) {
   const { t } = useI18n();
-  const routeKind = resolveSessionCatalogRouteKind(client, capabilities);
+  const routeKind = resolveSessionCatalogRouteKind(
+    client,
+    capabilities,
+    workspaceCwd,
+  );
   const [catalog, setCatalog] = useState(emptyCatalog);
   const request = useRef({ generation: 0, started: false, pending: false });
   const panelWasOpen = useRef(false);

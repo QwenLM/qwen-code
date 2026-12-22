@@ -15,6 +15,7 @@ import type {
   PersistedSessionPromptTimeEntry,
   PersistedSessionRecencyEntry,
 } from './persisted-session-list-cache.js';
+import { getPendingWorktreeMarkerPath } from './session-list-sidecars.js';
 
 export interface PersistedRowSidecarSnapshot {
   readonly worktree?: BridgeSessionSummary['worktree'];
@@ -24,6 +25,8 @@ export interface PersistedRowSidecarSnapshot {
   readonly goal?: BridgeSessionSummary['goal'];
   readonly needsContinuation?: BridgeSessionSummary['needsContinuation'];
   readonly worktreeRestoreFenced?: boolean;
+  /** Checkout path whose `.qwen-session` marker is missing for this row. */
+  readonly pendingWorktreeMarkerPath?: string;
 }
 
 export interface VerifiedPendingTaskState {
@@ -74,6 +77,9 @@ export function cloneSidecarSnapshot(
       ? { needsContinuation: snap.needsContinuation }
       : {}),
     ...(snap.worktreeRestoreFenced ? { worktreeRestoreFenced: true } : {}),
+    ...(snap.pendingWorktreeMarkerPath !== undefined
+      ? { pendingWorktreeMarkerPath: snap.pendingWorktreeMarkerPath }
+      : {}),
   };
 }
 
@@ -81,6 +87,7 @@ export function extractPersistedSidecarSnapshot(
   enriched: Readonly<BridgeSessionSummary>,
   fenced: boolean,
 ): PersistedRowSidecarSnapshot {
+  const pendingWorktreeMarkerPath = getPendingWorktreeMarkerPath(enriched);
   return cloneSidecarSnapshot({
     ...(enriched.worktree !== undefined ? { worktree: enriched.worktree } : {}),
     ...(enriched.dependsOnSessionIds !== undefined
@@ -95,6 +102,9 @@ export function extractPersistedSidecarSnapshot(
       ? { needsContinuation: enriched.needsContinuation }
       : {}),
     ...(fenced ? { worktreeRestoreFenced: true } : {}),
+    ...(pendingWorktreeMarkerPath !== undefined
+      ? { pendingWorktreeMarkerPath }
+      : {}),
   });
 }
 
@@ -173,6 +183,7 @@ export async function readOrganizationSnapshotWithStamp(
 ): Promise<{
   snapshot: Readonly<SessionOrganizationSnapshot>;
   settledStamp: string | undefined;
+  readFailed: boolean;
 }> {
   signal?.throwIfAborted();
   const organizationService = createSessionOrganizationService(workspaceCwd);
@@ -191,7 +202,11 @@ export async function readOrganizationSnapshotWithStamp(
       if (cached !== undefined && cached.stamp === stamp) {
         organizationSnapshotCache.delete(storePath);
         organizationSnapshotCache.set(storePath, cached);
-        return { snapshot: cached.snapshot, settledStamp: stamp };
+        return {
+          snapshot: cached.snapshot,
+          settledStamp: stamp,
+          readFailed: false,
+        };
       }
     }
   } else {
@@ -210,7 +225,11 @@ export async function readOrganizationSnapshotWithStamp(
         if (cached !== undefined && cached.stamp === stamp) {
           organizationSnapshotCache.delete(storePath);
           organizationSnapshotCache.set(storePath, cached);
-          return { snapshot: cached.snapshot, settledStamp: stamp };
+          return {
+            snapshot: cached.snapshot,
+            settledStamp: stamp,
+            readFailed: false,
+          };
         }
       }
     } catch (error) {
@@ -222,7 +241,11 @@ export async function readOrganizationSnapshotWithStamp(
         if (cached !== undefined && cached.stamp === 'enoent') {
           organizationSnapshotCache.delete(storePath);
           organizationSnapshotCache.set(storePath, cached);
-          return { snapshot: cached.snapshot, settledStamp: 'enoent' };
+          return {
+            snapshot: cached.snapshot,
+            settledStamp: 'enoent',
+            readFailed: false,
+          };
         }
       } else {
         organizationSnapshotCache.delete(storePath);
@@ -231,6 +254,13 @@ export async function readOrganizationSnapshotWithStamp(
   }
   const snapshot = await organizationService.readSnapshot();
   signal?.throwIfAborted();
+  if (organizationService.storeReadFailed) {
+    // A transient read failure produces an empty snapshot at the same stat
+    // stamp; never cache it (or let it key a baseline / ETag) so the next
+    // request re-reads and recovers.
+    organizationSnapshotCache.delete(storePath);
+    return { snapshot, settledStamp: undefined, readFailed: true };
+  }
   const canCacheEnoent =
     stamp !== 'enoent' ||
     (snapshot.groups.length === 0 && snapshot.sessions.size === 0);
@@ -243,10 +273,10 @@ export async function readOrganizationSnapshotWithStamp(
       if (oldest !== undefined) organizationSnapshotCache.delete(oldest);
     }
     organizationSnapshotCache.set(storePath, { stamp, snapshot });
-    return { snapshot, settledStamp: stamp };
+    return { snapshot, settledStamp: stamp, readFailed: false };
   }
   organizationSnapshotCache.delete(storePath);
-  return { snapshot, settledStamp: undefined };
+  return { snapshot, settledStamp: undefined, readFailed: false };
 }
 
 export function hasActiveSessionWork(session: BridgeSessionSummary): boolean {

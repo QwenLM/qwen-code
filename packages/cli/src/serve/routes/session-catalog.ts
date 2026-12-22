@@ -573,6 +573,7 @@ export function registerSessionCatalogRoutes(
                 let observedPendingTaskState:
                   | VerifiedPendingTaskState
                   | undefined;
+                let organizationSnapshotReadFailed = false;
                 const reusableListOptions =
                   getReusablePersistedListOptions(capture);
                 const page = await listWorkspaceSessionsForResponse(
@@ -599,6 +600,9 @@ export function registerSessionCatalogRoutes(
                     },
                     onPendingTaskSessionsObserved: (state) => {
                       observedPendingTaskState = state;
+                    },
+                    onOrganizationReadFailed: () => {
+                      organizationSnapshotReadFailed = true;
                     },
                   },
                 );
@@ -641,6 +645,12 @@ export function registerSessionCatalogRoutes(
                     'catalog_response_too_large',
                     'Catalog page exceeds 512 KiB; reduce size or omit groups.',
                   );
+                }
+                if (organizationSnapshotReadFailed) {
+                  // Transient organization-store read failure: the member is
+                  // degraded at an unchanged stat stamp. Skip the fast-cache
+                  // record and conditional 304 so the next request re-reads.
+                  return { workspace, ...canonical, etag };
                 }
                 await recordSessionListResponseEtag(
                   etagContext,

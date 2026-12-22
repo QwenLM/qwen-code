@@ -12,7 +12,10 @@ import request from 'supertest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { getCronFilePath } from '@qwen-code/qwen-code-core/services/cronTasksFile.js';
-import { createWorktreeSessionMarkerExclusive } from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
+import {
+  createWorktreeSessionMarkerExclusive,
+  WORKTREE_SESSION_FILE,
+} from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
 import { SessionOrganizationService } from '@qwen-code/qwen-code-core/services/session-organization-service.js';
 import { resetSessionScannerCacheForTesting } from '@qwen-code/qwen-code-core/services/session-scanner.js';
 import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
@@ -33,6 +36,7 @@ import {
   listWorkspaceSessionsForResponse,
 } from './session-list.js';
 import { clearSessionListEtagCache } from './session-list-etag.js';
+import { clearOrganizationSnapshotCache } from './session-list-persisted-baseline.js';
 
 const fsReadTracker = vi.hoisted(() => ({ paths: [] as string[] }));
 const cronReadTracker = vi.hoisted(() => ({ reads: 0 }));
@@ -253,6 +257,7 @@ describe('session-list stable persisted page & O(live) overlay', () => {
     const wtPath = path.join(workspaceCwd, '.qwen', 'worktrees', 'wt-overlay');
     await fs.mkdir(wtPath, { recursive: true });
     await createWorktreeSessionMarkerExclusive(wtPath, sidWorktree);
+    const worktreeMarker = path.join(wtPath, WORKTREE_SESSION_FILE);
     const worktreeSidecar = path.join(chatsDir, `${sidWorktree}.worktree.json`);
     await writeWorktreeSession(worktreeSidecar, {
       slug: 'wt-overlay',
@@ -328,11 +333,8 @@ describe('session-list stable persisted page & O(live) overlay', () => {
       'readSnapshot',
     );
     expect(cronReadTracker.reads).toBeGreaterThan(0);
-    expect(
-      fsReadTracker.paths.some(
-        (p) => p === worktreeSidecar || p.endsWith('.qwen-worktree-session'),
-      ),
-    ).toBe(true);
+    expect(fsReadTracker.paths).toContain(worktreeSidecar);
+    expect(fsReadTracker.paths).toContain(worktreeMarker);
     cronReadTracker.reads = 0;
     fsReadTracker.paths.length = 0;
 
@@ -358,14 +360,9 @@ describe('session-list stable persisted page & O(live) overlay', () => {
       expect(etag2).not.toBe(etag1);
       expect(orgReadSpy).not.toHaveBeenCalled();
       expect(cronReadTracker.reads).toBe(0);
-      expect(
-        fsReadTracker.paths.filter(
-          (p) =>
-            p === worktreeSidecar ||
-            p.endsWith('.qwen-worktree-session') ||
-            p === cronFile,
-        ),
-      ).toEqual([]);
+      expect(fsReadTracker.paths).not.toContain(worktreeSidecar);
+      expect(fsReadTracker.paths).not.toContain(worktreeMarker);
+      expect(fsReadTracker.paths).not.toContain(cronFile);
 
       const liveRow = second.body.sessions.find(
         (s: { sessionId: string }) => s.sessionId === sidLive,
@@ -518,6 +515,7 @@ describe('session-list stable persisted page & O(live) overlay', () => {
     const wtPath = path.join(workspaceCwd, '.qwen', 'worktrees', 'wt-cat');
     await fs.mkdir(wtPath, { recursive: true });
     await createWorktreeSessionMarkerExclusive(wtPath, sidWorktree);
+    const worktreeMarker = path.join(wtPath, WORKTREE_SESSION_FILE);
     const worktreeSidecar = path.join(chatsDir, `${sidWorktree}.worktree.json`);
     await writeWorktreeSession(worktreeSidecar, {
       slug: 'wt-cat',
@@ -574,11 +572,8 @@ describe('session-list stable persisted page & O(live) overlay', () => {
       )?.worktree?.branch,
     ).toBe('worktree/wt-cat');
 
-    expect(
-      fsReadTracker.paths.some(
-        (p) => p === worktreeSidecar || p.endsWith('.qwen-worktree-session'),
-      ),
-    ).toBe(true);
+    expect(fsReadTracker.paths).toContain(worktreeSidecar);
+    expect(fsReadTracker.paths).toContain(worktreeMarker);
     fsReadTracker.paths.length = 0;
     const realDateNow = Date.now.bind(Date);
     let clockOffsetMs = 0;
@@ -611,11 +606,8 @@ describe('session-list stable persisted page & O(live) overlay', () => {
         .expect(200);
       expect(second.body.workspaces[0].notModified).toBeUndefined();
       expect(second.body.workspaces[0].etag).not.toBe(etag1);
-      expect(
-        fsReadTracker.paths.filter(
-          (p) => p === worktreeSidecar || p.endsWith('.qwen-worktree-session'),
-        ),
-      ).toEqual([]);
+      expect(fsReadTracker.paths).not.toContain(worktreeSidecar);
+      expect(fsReadTracker.paths).not.toContain(worktreeMarker);
       expect(
         second.body.workspaces[0].sessions.find(
           (s: { sessionId: string }) => s.sessionId === sidLive,
@@ -901,6 +893,117 @@ describe('session-list stable persisted page & O(live) overlay', () => {
         persistedLow,
       ]);
       expect(page2.nextCursor).toBeUndefined();
+    },
+  );
+
+  it('does not cache a transient organization read failure across snapshot, baseline, and ETag reuse', async () => {
+    const sidPinned = '550e8400-e29b-41d4-a716-446655445001';
+    const sidOther = '550e8400-e29b-41d4-a716-446655445002';
+    await writeTranscript(chatsDir, workspaceCwd, sidPinned, {
+      timestamp: '2026-06-01T00:01:00.000Z',
+    });
+    await writeTranscript(chatsDir, workspaceCwd, sidOther, {
+      timestamp: '2026-06-01T00:02:00.000Z',
+    });
+    await Storage.runWithResolvedRuntimeBaseDir(runtimeBaseDir, async () => {
+      const org = new SessionOrganizationService(workspaceCwd);
+      await org.updateSessionOrganization(sidPinned, { isPinned: true });
+    });
+    await new Promise((r) => setTimeout(r, 80));
+
+    const get = makeApp();
+    const url = `/workspaces/${encodeURIComponent(workspaceCwd)}/sessions?view=organized&size=10&sortBy=lastUserPromptAt`;
+    // Warm up prompt-time sidecars so the failing request's catalog versions
+    // are stable enough for an ETag record to be written without the guard.
+    await get(url).expect(200);
+    await new Promise((r) => setTimeout(r, 80));
+    clearOrganizationSnapshotCache();
+
+    const readSnapshotSpy = vi
+      .spyOn(SessionOrganizationService.prototype, 'readSnapshot')
+      .mockResolvedValueOnce({ groups: [], sessions: new Map() });
+    const readFailedSpy = vi
+      .spyOn(SessionOrganizationService.prototype, 'storeReadFailed', 'get')
+      .mockReturnValueOnce(true);
+
+    const degraded = await get(url).expect(200);
+    expect(readSnapshotSpy).toHaveBeenCalledTimes(1);
+    expect(readFailedSpy).toHaveBeenCalled();
+    expect(
+      degraded.body.sessions.map((s: { sessionId: string }) => s.sessionId),
+    ).toEqual([sidOther, sidPinned]);
+
+    // The degraded body must not be memoized behind its ETag: a conditional
+    // retry recomputes, reads the store again, and recovers the pinned order.
+    const degradedEtag = degraded.headers['etag'] as string | undefined;
+    expect(degradedEtag).toBeTruthy();
+    // Let the unwatched fingerprint settle so a wrongly memoized record would
+    // actually answer this conditional request with 304.
+    await new Promise((r) => setTimeout(r, 150));
+    const recovered = await get(url)
+      .set('If-None-Match', degradedEtag!)
+      .expect(200);
+    expect(readSnapshotSpy).toHaveBeenCalledTimes(2);
+    expect(
+      recovered.body.sessions.map((s: { sessionId: string }) => s.sessionId),
+    ).toEqual([sidPinned, sidOther]);
+    expect(recovered.headers['etag']).toBeTruthy();
+  });
+
+  it.each([{ view: 'organized' as const }, { view: undefined }])(
+    'revalidates a missing worktree marker before reusing sidecars ($view)',
+    async ({ view }) => {
+      const sidWt = '550e8400-e29b-41d4-a716-446655446001';
+      await writeTranscript(chatsDir, workspaceCwd, sidWt, {
+        timestamp: '2026-06-01T00:02:00.000Z',
+      });
+      const wtPath = path.join(
+        workspaceCwd,
+        '.qwen',
+        'worktrees',
+        'wt-restore',
+      );
+      await fs.mkdir(wtPath, { recursive: true });
+      const sidecar = path.join(chatsDir, `${sidWt}.worktree.json`);
+      await writeWorktreeSession(sidecar, {
+        slug: 'wt-restore',
+        worktreePath: wtPath,
+        worktreeBranch: 'worktree/wt-restore',
+        originalCwd: workspaceCwd,
+        originalBranch: 'main',
+        worktreeBase: '0'.repeat(40),
+        originalHeadCommit: '0'.repeat(40),
+      });
+      await new Promise((r) => setTimeout(r, 80));
+
+      const get = makeApp();
+      const params = new URLSearchParams({
+        size: '10',
+        archiveState: 'active',
+      });
+      if (view) params.set('view', view);
+      const url = `/workspaces/${encodeURIComponent(workspaceCwd)}/sessions?${params.toString()}`;
+
+      const warm = await get(url).expect(200);
+      expect(
+        warm.body.sessions.find(
+          (s: { sessionId: string }) => s.sessionId === sidWt,
+        )?.worktree,
+      ).toBeUndefined();
+      const etag = warm.headers['etag'] as string;
+      expect(etag).toBeTruthy();
+      await get(url).set('If-None-Match', etag).expect(304);
+
+      await createWorktreeSessionMarkerExclusive(wtPath, sidWt);
+      await new Promise((r) => setTimeout(r, 80));
+
+      const restored = await get(url).set('If-None-Match', etag).expect(200);
+      expect(
+        restored.body.sessions.find(
+          (s: { sessionId: string }) => s.sessionId === sidWt,
+        )?.worktree?.branch,
+      ).toBe('worktree/wt-restore');
+      expect(restored.headers['etag']).not.toBe(etag);
     },
   );
 });
