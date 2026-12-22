@@ -3420,7 +3420,8 @@ button.livePendingSession:hover {
 }
 
 .selectionTreeParentToggle:disabled {
-  cursor: not-allowed;
+  opacity: 0.45;
+  cursor: default;
 }
 
 .sessionRow.selectionRow.sessionTreeRow[data-session-tree-depth='1'].selectionTreeParentRow

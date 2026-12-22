@@ -22,6 +22,7 @@ export interface DeleteChildrenImpact {
   hasLiveWorktreeInDeletable: boolean;
   includesCurrentInDeletable: boolean;
   hasArchivedInDeletable: boolean;
+  truncated: boolean;
 }
 
 export const EMPTY_DELETE_CHILDREN_IMPACT: DeleteChildrenImpact = {
@@ -31,6 +32,7 @@ export const EMPTY_DELETE_CHILDREN_IMPACT: DeleteChildrenImpact = {
   hasLiveWorktreeInDeletable: false,
   includesCurrentInDeletable: false,
   hasArchivedInDeletable: false,
+  truncated: false,
 };
 
 export type DeleteListPageFetcher = (
@@ -58,6 +60,7 @@ export function collectKnownDeleteDescendants(options: {
   primaryWorkspaceCwd: string | undefined;
   isCurrentSession: (session: DaemonSessionSummary) => boolean;
   canDeleteDescendant: (session: DaemonSessionSummary) => boolean;
+  truncated?: boolean;
 }): DeleteChildrenImpact {
   const {
     roots,
@@ -65,6 +68,7 @@ export function collectKnownDeleteDescendants(options: {
     primaryWorkspaceCwd,
     isCurrentSession,
     canDeleteDescendant,
+    truncated = false,
   } = options;
   if (roots.length === 0 || knownSessions.length === 0) {
     return EMPTY_DELETE_CHILDREN_IMPACT;
@@ -141,11 +145,17 @@ export function collectKnownDeleteDescendants(options: {
     hasLiveWorktreeInDeletable,
     includesCurrentInDeletable,
     hasArchivedInDeletable,
+    truncated,
   };
 }
 
 const MAX_DESCENDANT_FETCH_CALLS = 20;
 const MAX_DESCENDANT_FETCH_DEPTH = 3;
+
+export interface DeleteDescendantsFetchResult {
+  sessions: DaemonSessionSummary[];
+  truncated: boolean;
+}
 
 export async function fetchWorkspaceDeleteDescendants(options: {
   roots: readonly DaemonSessionSummary[];
@@ -154,9 +164,11 @@ export async function fetchWorkspaceDeleteDescendants(options: {
     session: DaemonSessionSummary,
   ) => DeleteListPageFetcher | undefined;
   signal: AbortSignal;
-}): Promise<DaemonSessionSummary[]> {
+}): Promise<DeleteDescendantsFetchResult> {
   const { roots, primaryWorkspaceCwd, resolveListPage, signal } = options;
-  if (roots.length === 0 || signal.aborted) return [];
+  if (roots.length === 0 || signal.aborted) {
+    return { sessions: [], truncated: false };
+  }
 
   const discovered = new Map<string, DaemonSessionSummary>();
   const visitedParents = new Set<string>();
@@ -169,10 +181,18 @@ export async function fetchWorkspaceDeleteDescendants(options: {
   }> = roots.map((session) => ({ session, depth: 0 }));
 
   let calls = 0;
+  let truncated = false;
   for (let i = 0; i < queue.length; i++) {
-    if (signal.aborted || calls >= MAX_DESCENDANT_FETCH_CALLS) break;
+    if (signal.aborted) break;
+    if (calls >= MAX_DESCENDANT_FETCH_CALLS) {
+      truncated = true;
+      break;
+    }
     const { session, depth } = queue[i]!;
-    if (depth >= MAX_DESCENDANT_FETCH_DEPTH) continue;
+    if (depth >= MAX_DESCENDANT_FETCH_DEPTH) {
+      truncated = true;
+      continue;
+    }
     const parentKey = sessionLookupKey(session, primaryWorkspaceCwd);
     if (visitedParents.has(parentKey)) continue;
     visitedParents.add(parentKey);
@@ -201,17 +221,29 @@ export async function fetchWorkspaceDeleteDescendants(options: {
     ]);
     if (signal.aborted) break;
 
+    if (activeRes.status === 'rejected' || archivedRes.status === 'rejected') {
+      truncated = true;
+    }
     const listed: DaemonSessionSummary[] = [];
     if (
       activeRes.status === 'fulfilled' &&
       Array.isArray(activeRes.value?.sessions)
     ) {
+      if (activeRes.value.nextCursor || activeRes.value.truncated === true) {
+        truncated = true;
+      }
       listed.push(...activeRes.value.sessions);
     }
     if (
       archivedRes.status === 'fulfilled' &&
       Array.isArray(archivedRes.value?.sessions)
     ) {
+      if (
+        archivedRes.value.nextCursor ||
+        archivedRes.value.truncated === true
+      ) {
+        truncated = true;
+      }
       for (const item of archivedRes.value.sessions) {
         listed.push(item.isArchived ? item : { ...item, isArchived: true });
       }
@@ -233,7 +265,7 @@ export async function fetchWorkspaceDeleteDescendants(options: {
     }
   }
 
-  return [...discovered.values()];
+  return { sessions: [...discovered.values()], truncated };
 }
 
 export function useDeleteChildrenImpact(options: {
@@ -276,6 +308,12 @@ export function useDeleteChildrenImpact(options: {
     key: string;
     value: boolean;
   }>({ key: '', value: false });
+  useEffect(() => {
+    if (roots.length === 0 && checkedState.key !== '') {
+      setCheckedState({ key: '', value: false });
+    }
+  }, [checkedState.key, roots.length]);
+
   const includeChildren =
     rootsKey.length > 0 && checkedState.key === rootsKey
       ? checkedState.value
@@ -290,7 +328,8 @@ export function useDeleteChildrenImpact(options: {
   const [fetchedState, setFetchedState] = useState<{
     key: string;
     sessions: DaemonSessionSummary[];
-  }>({ key: '', sessions: [] });
+    truncated: boolean;
+  }>({ key: '', sessions: [], truncated: false });
 
   useEffect(() => {
     if (!probeEnabled || roots.length === 0) return;
@@ -302,7 +341,11 @@ export function useDeleteChildrenImpact(options: {
       signal: controller.signal,
     }).then((fetched) => {
       if (controller.signal.aborted) return;
-      setFetchedState({ key: rootsKey, sessions: fetched });
+      setFetchedState({
+        key: rootsKey,
+        sessions: fetched.sessions,
+        truncated: fetched.truncated,
+      });
     });
     return () => {
       controller.abort();
@@ -311,7 +354,8 @@ export function useDeleteChildrenImpact(options: {
 
   const impact = useMemo(() => {
     if (roots.length === 0) return EMPTY_DELETE_CHILDREN_IMPACT;
-    const fetched = fetchedState.key === rootsKey ? fetchedState.sessions : [];
+    const freshFetched = fetchedState.key === rootsKey;
+    const fetched = freshFetched ? fetchedState.sessions : [];
     const combined =
       fetched.length > 0 ? [...knownSessions, ...fetched] : knownSessions;
     return collectKnownDeleteDescendants({
@@ -320,6 +364,7 @@ export function useDeleteChildrenImpact(options: {
       primaryWorkspaceCwd,
       isCurrentSession,
       canDeleteDescendant,
+      truncated: freshFetched && fetchedState.truncated,
     });
   }, [
     canDeleteDescendant,
@@ -646,7 +691,6 @@ export function executeSidebarSingleDelete(options: {
   hasDeleteIncludeChildren: boolean;
   hasDeleteIdleGuard: boolean;
   deletableDescendants: readonly DaemonSessionSummary[];
-  hasArchivedInDeletable: boolean;
   batchSize: number;
   attachedSessionId: string | undefined;
   currentSessionId: string | undefined;
@@ -686,7 +730,6 @@ export function executeSidebarSingleDelete(options: {
     hasDeleteIncludeChildren,
     hasDeleteIdleGuard,
     deletableDescendants,
-    hasArchivedInDeletable,
     batchSize,
     attachedSessionId,
     currentSessionId,
@@ -783,11 +826,10 @@ export function executeSidebarSingleDelete(options: {
           { attachedSessionId: effectiveAttachedId },
         );
         bumpWorkspaceReload();
-        if (
-          scope.kind === 'primary' &&
-          (isArchived || hasArchivedInDeletable)
-        ) {
-          void reloadArchived().catch(() => undefined);
+        if (scope.kind === 'primary' && (isArchived || includeChildren)) {
+          void Promise.resolve()
+            .then(() => reloadArchived())
+            .catch(() => undefined);
         }
       }
       const parentError = result.errors.find(
@@ -840,6 +882,7 @@ export async function executeSidebarBulkDeleteBatches(options: {
   ) => void;
   bumpWorkspaceReload: () => void;
   refreshWorkspace: (cwd: string) => void;
+  reloadArchived?: () => Promise<unknown>;
   onError: (err: unknown, fallback: string) => void;
   deleteFailedLabel: string;
   childrenSkippedNotice: (count: number) => string;
@@ -862,6 +905,7 @@ export async function executeSidebarBulkDeleteBatches(options: {
     onSessionsDeleted,
     bumpWorkspaceReload,
     refreshWorkspace,
+    reloadArchived,
     onError,
     deleteFailedLabel,
     childrenSkippedNotice,
@@ -948,6 +992,11 @@ export async function executeSidebarBulkDeleteBatches(options: {
           onSessionsDeleted?.(deletedIds, {
             attachedSessionId: effectiveAttachedId,
           });
+          if (includeChildren && scope.kind === 'primary') {
+            void Promise.resolve()
+              .then(() => reloadArchived?.())
+              .catch(() => undefined);
+          }
         }
       } catch (err) {
         onError(err, deleteFailedLabel);

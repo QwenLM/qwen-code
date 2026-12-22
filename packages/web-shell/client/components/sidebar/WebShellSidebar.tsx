@@ -212,6 +212,7 @@ import {
   buildSessionTreeSection,
   resolveParentNavigationWorkspaceFacts,
   useParentSessionDetails,
+  isPermanentlyMissingSessionError,
   useSessionStackDetails,
   useSidebarSessionTree,
 } from './SessionTreeControls';
@@ -363,6 +364,7 @@ import {
 } from '../../session-catalog/session-catalog-hooks';
 import {
   getSessionCatalogStore,
+  markSessionCatalogDeleted,
   mergeWorkspacePageSessions,
   type SessionCatalogQuery,
 } from '../../session-catalog/session-catalog-store';
@@ -4659,6 +4661,13 @@ export function WebShellSidebar({
             await onLoadSession(sessionId, workspaceCwd);
           }
         } catch (err) {
+          if (isPermanentlyMissingSessionError(err)) {
+            markSessionCatalogDeleted(
+              workspace.client,
+              [sessionId],
+              workspaceCwd ?? primaryWorkspaceCwd,
+            );
+          }
           if (!isAbortError(err)) {
             onError(err, t('sidebar.switchFailed'));
           }
@@ -4675,6 +4684,7 @@ export function WebShellSidebar({
       primaryWorkspaceCwd,
       setSessionBusy,
       t,
+      workspace.client,
     ],
   );
 
@@ -5227,7 +5237,6 @@ export function WebShellSidebar({
       hasDeleteIncludeChildren,
       hasDeleteIdleGuard,
       deletableDescendants: impact.deletable,
-      hasArchivedInDeletable: impact.hasArchivedInDeletable,
       batchSize: SESSION_ARCHIVE_BATCH_SIZE,
       attachedSessionId,
       currentSessionId,
@@ -6003,6 +6012,7 @@ export function WebShellSidebar({
       onSessionsDeleted,
       bumpWorkspaceReload,
       refreshWorkspace: sessionCatalogController.refreshWorkspace,
+      reloadArchived,
       onError,
       deleteFailedLabel: t('sidebar.deleteFailed'),
       childrenSkippedNotice: (count) =>
@@ -6037,6 +6047,7 @@ export function WebShellSidebar({
     onError,
     onSessionsDeleted,
     pinnedSessions,
+    reloadArchived,
     resolveSessionWorkspaceScope,
     sessionCatalogController,
     sessions,

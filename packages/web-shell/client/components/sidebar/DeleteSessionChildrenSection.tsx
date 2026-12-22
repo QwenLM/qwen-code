@@ -60,9 +60,11 @@ export function DeleteSessionChildrenSection({
             {mode === 'bulk'
               ? t('sidebar.bulkDeleteConfirmIncludeChildren', {
                   count: impact.deletable.length,
+                  atLeast: impact.truncated ? 1 : 0,
                 })
               : t('sidebar.deleteConfirmIncludeChildren', {
                   count: impact.deletable.length,
+                  atLeast: impact.truncated ? 1 : 0,
                 })}
           </span>
         </label>
@@ -76,9 +78,11 @@ export function DeleteSessionChildrenSection({
             includeChildren
               ? t('sidebar.deleteConfirmProtectedChildrenSkipped', {
                   count: impact.protected.length,
+                  atLeast: impact.truncated ? 1 : 0,
                 })
               : t('sidebar.deleteConfirmActiveChildrenWarning', {
                   count: impact.protected.length,
+                  atLeast: impact.truncated ? 1 : 0,
                 })
           }
         />

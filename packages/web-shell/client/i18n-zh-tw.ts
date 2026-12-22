@@ -3053,13 +3053,13 @@ export const ZH_TW: Record<string, MessageValue> = {
   'sidebar.deleteConfirmWorktreeHint':
     '乾淨的託管 worktree 會自動刪除；有未提交改動的 worktree 會保留在磁碟上。',
   'sidebar.deleteConfirmIncludeChildren': (v) =>
-    `同時刪除 ${v?.count ?? 0} 個子會話`,
+    `同時刪除 ${v?.count ?? 0}${v?.atLeast ? '+' : ''} 個子會話`,
   'sidebar.bulkDeleteConfirmIncludeChildren': (v) =>
-    `同時刪除 ${v?.count ?? 0} 個未選取的子會話`,
+    `同時刪除 ${v?.count ?? 0}${v?.atLeast ? '+' : ''} 個未選取的子會話`,
   'sidebar.deleteConfirmActiveChildrenWarning': (v) =>
-    `有 ${v?.count ?? 0} 個子會話仍在執行或等待輸入；刪除此會話後它們會繼續執行，但結果將無法回傳。`,
+    `有 ${v?.count ?? 0}${v?.atLeast ? '+' : ''} 個子會話仍在執行或等待輸入；刪除此會話後它們會繼續執行，但結果將無法回傳。`,
   'sidebar.deleteConfirmProtectedChildrenSkipped': (v) =>
-    `有 ${v?.count ?? 0} 個活躍或受保護的子會話將被略過，不會被刪除。`,
+    `有 ${v?.count ?? 0}${v?.atLeast ? '+' : ''} 個活躍或受保護的子會話將被略過，不會被刪除。`,
   'sidebar.deleteConfirmIncludesCurrentChildHint':
     '包含目前正在檢視的子會話，刪除後將關閉該會話。',
   'sidebar.deleteChildrenSkippedNotice': (v) =>

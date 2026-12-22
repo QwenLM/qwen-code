@@ -674,7 +674,17 @@ export class SessionCatalogStore {
         best = candidate;
       }
     }
-    return best?.sessions ?? [];
+    const sessions = best?.sessions ?? [];
+    if (
+      sessions.length === 0 ||
+      (this.deletedSessionIds.size === 0 &&
+        this.deletedSessionIdsByWorkspace.size === 0)
+    ) {
+      return sessions;
+    }
+    return sessions.filter(
+      (session) => !this.isSessionDeleted(session.sessionId, workspaceCwd),
+    );
   }
 
   subscribeWorkspacePages(

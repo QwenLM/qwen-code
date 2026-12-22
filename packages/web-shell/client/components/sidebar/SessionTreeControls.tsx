@@ -212,7 +212,7 @@ export interface ResolvedParentSession {
  * already-loaded session lists or the shared catalog cache without issuing a
  * network request.
  */
-function isPermanentlyMissingSessionError(error: unknown): boolean {
+export function isPermanentlyMissingSessionError(error: unknown): boolean {
   if (error instanceof DaemonHttpError && error.status === 404) {
     const body =
       error.body && typeof error.body === 'object'
@@ -484,7 +484,29 @@ export function useParentSessionDetails(options: {
             })
           );
         },
-        onOpenSession,
+        onOpenSession: (targetId, targetCwd, artifactCount) => {
+          try {
+            const result = onOpenSession(
+              targetId,
+              targetCwd,
+              artifactCount,
+            ) as unknown;
+            if (
+              result &&
+              typeof (result as PromiseLike<unknown>).then === 'function'
+            ) {
+              void Promise.resolve(result).catch((error: unknown) => {
+                if (client && isPermanentlyMissingSessionError(error)) {
+                  markSessionCatalogDeleted(client, [targetId], targetCwd);
+                }
+              });
+            }
+          } catch (error) {
+            if (client && isPermanentlyMissingSessionError(error)) {
+              markSessionCatalogDeleted(client, [targetId], targetCwd);
+            }
+          }
+        },
       });
     },
     [

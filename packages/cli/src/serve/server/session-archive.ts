@@ -1493,45 +1493,45 @@ async function collectDescendantSessionIds(params: {
   const states: Array<'active' | 'archived'> = includeArchived
     ? ['active', 'archived']
     : ['active'];
-  if (
-    typeof service.getChatsDirForArchiveState === 'function' &&
-    typeof service.readCatalogSessionItem === 'function'
-  ) {
-    const scratchBuffer = Buffer.alloc(CATALOG_HEAD_WINDOW_BUF_SIZE);
-    for (const state of states) {
-      const names = await readdir(
-        service.getChatsDirForArchiveState(state),
-      ).catch((error: NodeJS.ErrnoException) => {
-        if (error.code === 'ENOENT') return [];
-        throw error;
+  const scratchBuffer = Buffer.alloc(CATALOG_HEAD_WINDOW_BUF_SIZE);
+  for (const state of states) {
+    const names = await readdir(
+      service.getChatsDirForArchiveState(state),
+    ).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') return [];
+      throw error;
+    });
+    for (const name of names) {
+      if (!name.endsWith('.jsonl')) continue;
+      const id = name.slice(0, -'.jsonl'.length);
+      const item = await service.readCatalogSessionItem(id, state, {
+        scratchBuffer,
       });
-      for (const name of names) {
-        if (!name.endsWith('.jsonl')) continue;
-        const id = name.slice(0, -'.jsonl'.length);
-        const item = await service.readCatalogSessionItem(id, state, {
-          scratchBuffer,
-        });
-        if (item === undefined) {
-          if (failOnUnreadableForRoot !== undefined)
-            throw new SessionMoveError(
-              failOnUnreadableForRoot,
-              'unreadable_session',
-            );
-          continue;
+      if (item === undefined) {
+        if (failOnUnreadableForRoot !== undefined)
+          throw new SessionMoveError(
+            failOnUnreadableForRoot,
+            'unreadable_session',
+          );
+        const meta = await service.readCreationMetadataIfReadable(id, state);
+        if (meta?.parentSessionId) {
+          add({ sessionId: id, parentSessionId: meta.parentSessionId });
+        } else if (meta === undefined) {
+          logSessionArchiveWarning(
+            `delete descendant scan skipped unreadable ${state} transcript "${id}"`,
+          );
         }
-        if (
-          item &&
-          normalizeSessionIdForLookup(item.sessionId) ===
-            normalizeSessionIdForLookup(id)
-        )
-          add(item);
+        continue;
       }
+      if (
+        item &&
+        normalizeSessionIdForLookup(item.sessionId) ===
+          normalizeSessionIdForLookup(id)
+      )
+        add(item);
     }
   }
-  if (
-    typeof bridge.listWorkspaceSessions === 'function' &&
-    typeof service.getProjectRoot === 'function'
-  ) {
+  if (typeof bridge.listWorkspaceSessions === 'function') {
     for (const item of bridge.listWorkspaceSessions(service.getProjectRoot()))
       add(item);
   }

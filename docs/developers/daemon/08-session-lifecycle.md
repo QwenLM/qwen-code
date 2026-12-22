@@ -347,7 +347,9 @@ advertised, delete accepts an optional `includeChildren: true` flag (default
 `false`) that expands same-workspace active, archived, and live descendant
 sessions; auto-expanded descendants always enforce `requireIdle: true` and skip
 active Live Voice or transitioning descendants into `errors` instead of aborting
-the parent delete. Two whole-request refusals can fail a batch
+the parent delete. Unreadable descendant transcripts fall back to creation
+metadata to recover `parentSessionId` and log a warning when unattributable,
+rather than failing an unrelated parent delete. Two whole-request refusals can fail a batch
 before per-session deletion begins: an active Live Voice session fails with
 `409 live_session_active` on all three routes (exclude before batching), and a
 batch whose ids are already in an archive transition at admission fails without

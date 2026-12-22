@@ -33,7 +33,7 @@ Web Shell 左侧边栏已经将 `create_sub_session` 创建的子会话以可折
 
 - **能力声明**：在 `DAEMON_CAPABILITY_MANIFEST`、`capability-parity.ts` 与 `chat-capabilities.ts` 中新增 `session_delete_include_children`。
 - **协议契约**：`POST /sessions/delete`、`POST /workspaces/:workspace/sessions/delete` 与 `_qwen/sessions/delete` 新增可选布尔字段 `includeChildren`（默认 `false`；非布尔值返回 `400 invalid_request` / JSON-RPC 参数错误）。
-- **子树发现**：在 `session-archive.ts` 中抽出共享的 `collectDescendantSessionIds`，由 `sessionMoveIds`（`includeArchived: false`，对不可读文件 fail-closed）与 `deleteDaemonSessions`（`includeArchived: true`，同时扫描 `active`、`archived` 目录与 `bridge.listWorkspaceSessions(service.getProjectRoot())`）共同复用。
+- **子树发现**：在 `session-archive.ts` 中抽出共享的 `collectDescendantSessionIds`，由 `sessionMoveIds`（`includeArchived: false`，对不可读文件 fail-closed）与 `deleteDaemonSessions`（`includeArchived: true`，同时扫描 `active`、`archived` 目录与 `bridge.listWorkspaceSessions(service.getProjectRoot())`）共同复用。删除路径若某个转录的目录头读取失败，先通过 `readCreationMetadataIfReadable` 抢救 `parentSessionId`；无法归属的不可读转录记录归档告警日志，而不误伤无关的父会话删除。
 - **自动展开后代的安全护栏**：
   - 用户显式传入的 `sessionIds` 完整保留原有 `requireIdle`、归档切换与 Live Voice 整批拒绝语义。
   - 由 `includeChildren: true` 自动展开的后代子会话强制以 `requireIdle: true` 关闭；若命中活跃 Live Voice 或归档切换则记入逐项 `errors` 跳过，不阻断显式目标删除；当外层已持锁仅覆盖显式目标（`coordinatorLockHeld: true`）时，自动后代单独走 `coordinator.runExclusiveMany`。
@@ -41,16 +41,16 @@ Web Shell 左侧边栏已经将 `create_sub_session` 创建的子会话以可折
 
 ### 2. 孤儿子会话父链接死链清除
 
-- `SessionCatalogStore` 维护有界的已删除会话标记（`markSessionCatalogDeleted` / `isSessionCatalogDeleted`），在 `peekSessionSummary` 中过滤已删除候选，并递增 `catalogRevision` 通知被动订阅方（`useHeaderParentSession`、`useParentSessionDetails`）。
+- `SessionCatalogStore` 维护有界的已删除会话标记（`markSessionCatalogDeleted` / `isSessionCatalogDeleted`），同时在 `peekSessionSummary` 与 `peekWorkspaceSessions` 中过滤已删除候选，并递增 `catalogRevision` 通知被动订阅方（`useHeaderParentSession`、`useParentSessionDetails`）。
 - `resolveParentSessionInfo` 在活跃列表与缓存均未命中且 `isSessionCatalogDeleted` 为真时返回 `undefined`，使聊天头部与侧边栏悬停详情卡同步移除死链。
-- 若整页刷新后用户点击陈旧父链接并收到 `404` + `code: 'session_not_found'`（显式排除瞬态 `session_closing`），`useHeaderParentSession` 会即时标记该父会话已删除，死链立刻消失。
+- 若整页刷新后用户点击陈旧父链接并收到 `404` + `code: 'session_not_found'`（显式排除瞬态 `session_closing`），`useHeaderParentSession`、`useParentSessionDetails` 与 `handleLoadSession` 会即时标记该父会话已删除，死链立刻消失。
 
 ### 3. 左边栏删除确认弹窗与多选树形
 
-- `session-delete-descendants.ts` 同步从已加载的活跃/归档/副工作区会话计算同工作区后代，并在 daemon 支持能力时非阻塞地通过 `listSessions({ parentSessionId, archiveState: 'all', size: 100 })` 补查分页外/归档后代（严格校验 `item.parentSessionId === parentId`，关闭弹窗时自动中止）。
+- `session-delete-descendants.ts` 同步从已加载的活跃/归档/副工作区会话计算同工作区后代，并在 daemon 支持能力时非阻塞地通过 active/archived 的 `listWorkspaceSessionsPage` 请求（`pageSize: 100`，严格校验 `item.parentSessionId === parentId`，关闭弹窗时自动中止）补查分页外/归档后代。当客户端预览触达调用/深度上限、`nextCursor`/`truncated` 或分页截断时向上传播 `truncated` 标记，界面将数量展示为下界 `N+`，同时后端仍展开并删除完整子树。
 - `includeChildren` 状态按当前弹窗目标集合键控，确保每次打开弹窗首帧即同步为未勾选（`false`）。
 - `DeleteSessionChildrenSection.tsx` 复用于单删与批量删确认弹窗，仅在存在后代或 worktree 提示时渲染：
-  - 存在可删后代时显示默认未勾选的复选框（`sidebar.deleteConfirmIncludeChildren` / `sidebar.bulkDeleteConfirmIncludeChildren`）。
+  - 存在可删后代时显示默认未勾选的复选框（`sidebar.deleteConfirmIncludeChildren` / `sidebar.bulkDeleteConfirmIncludeChildren`），客户端预览被截断时在数量后追加 `+`。
   - 动态联动 `<DeleteHint>`：托管 worktree 提示（勾选后纳入可删子会话的 worktree）、活跃/受保护子会话提示（未勾选时提醒结果无法回传，勾选后说明将被跳过）以及勾选后包含当前打开子会话的关闭提示。
 - 删除执行前预先捕获 `connection.sessionId`，确保级联删除命中当前打开的子会话时通过 `onSessionsDeleted(removedIds, { attachedSessionId })` 干净离开当前会话，同步失效所有被删会话的 generated UI 所有权、标记目录已删除，并在连接旧版 daemon（无 `session_delete_include_children`）时优雅降级为显式批量删除已知空闲子会话。
 - `SelectableSessionRow.tsx` 接收 `tree?: SessionTreeRenderOptions`，子行沿用逻辑属性树缩进（`data-session-tree-depth`），父行将 `<SessionTreeToggleButton>` 作为 `<button role="checkbox">` 的兄弟节点渲染，杜绝按钮嵌套。
@@ -62,3 +62,4 @@ Web Shell 左侧边栏已经将 `create_sub_session` 创建的子会话以可折
 3. 勾选「同时删除子会话」后确认，删除父会话及同工作区空闲后代（含归档与分页外后代），跳过活跃/Live Voice 后代并给出提示；若当前打开的是被删子会话则自动退出该会话。
 4. 仅删除父会话后，其孤儿子会话的聊天头部与悬停详情卡立即隐藏「返回父会话」死链。
 5. 多选模式下子会话保留树形缩进，父会话保留展开/折叠按钮且无嵌套 `<button>`。
+6. 客户端后代发现触及分页、调用次数或深度上限时，弹窗数量显示为下界（`N+`），不再声称比实际删除数量更小的精确值。

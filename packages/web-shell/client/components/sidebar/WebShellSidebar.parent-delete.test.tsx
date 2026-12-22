@@ -151,6 +151,15 @@ function clickConfirmDelete(): void {
   click(confirmBtn);
 }
 
+function clickCancelDelete(): void {
+  const dialog = getConfirmDialog();
+  const cancelBtn = [
+    ...dialog.querySelectorAll<HTMLButtonElement>('button'),
+  ].find((btn) => /^cancel$/i.test(btn.textContent?.trim() ?? ''));
+  if (!cancelBtn) throw new Error('Cancel Delete button not found');
+  click(cancelBtn);
+}
+
 beforeEach(() => {
   window.localStorage.clear();
   container = document.createElement('div');
@@ -167,7 +176,6 @@ beforeEach(() => {
   listWorkspaceSessionsPageMock = vi.fn(
     async (): Promise<DaemonSessionListPage> => ({
       sessions: [],
-      hasMore: false,
     }),
   );
   const caps = { qwenCodeVersion: '1.2.3', features: [...FULL_FEATURES] };
@@ -242,6 +250,40 @@ describe('WebShellSidebar parent-child session deletion', () => {
     expect(
       isSessionCatalogDeleted(workspace.client, 'parent-1', '/tmp/project'),
     ).toBe(true);
+  });
+
+  it('resets the sub-session checkbox to unchecked after cancelling and reopening the same dialog', async () => {
+    active.sessions = [
+      makeSession('parent-reopen', { displayName: 'Parent Reopen' }),
+      makeSession('child-reopen', {
+        displayName: 'Child Reopen',
+        parentSessionId: 'parent-reopen',
+      }),
+    ];
+    renderSidebar();
+    await flushSidebar();
+
+    openSessionDeleteDialog('Parent Reopen');
+    await flushSidebar();
+    const firstCheckbox = getIncludeChildrenCheckbox();
+    expect(firstCheckbox).not.toBeNull();
+    click(firstCheckbox!);
+    await flushSidebar();
+    expect(firstCheckbox!.checked).toBe(true);
+
+    clickCancelDelete();
+    await flushSidebar();
+    expect(
+      document.querySelector(
+        '[data-testid="delete-include-children-checkbox"]',
+      ),
+    ).toBeNull();
+
+    openSessionDeleteDialog('Parent Reopen');
+    await flushSidebar();
+    const reopenedCheckbox = getIncludeChildrenCheckbox();
+    expect(reopenedCheckbox).not.toBeNull();
+    expect(reopenedCheckbox!.checked).toBe(false);
   });
 
   it('shows dynamic worktree, current-open-child, and active-child hints and cascades delete when checked', async () => {
@@ -336,10 +378,10 @@ describe('WebShellSidebar parent-child session deletion', () => {
                 isArchived: true,
               }),
             ],
-            hasMore: false,
+            nextCursor: 'page-2',
           };
         }
-        return { sessions: [], hasMore: false };
+        return { sessions: [] };
       },
     );
 
@@ -352,8 +394,9 @@ describe('WebShellSidebar parent-child session deletion', () => {
     const checkbox = getIncludeChildrenCheckbox();
     expect(checkbox).not.toBeNull();
     expect(checkbox!.checked).toBe(false);
+    // Truncated discovery must report a lower bound ("1+"), never an exact count.
     expect(getConfirmDialog().textContent).toContain(
-      'Also delete 1 sub-session',
+      'Also delete 1+ sub-sessions',
     );
   });
 

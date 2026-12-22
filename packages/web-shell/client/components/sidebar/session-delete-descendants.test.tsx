@@ -114,6 +114,21 @@ describe('collectKnownDeleteDescendants', () => {
     expect(impact.hasLiveWorktreeInDeletable).toBe(true);
     expect(impact.includesCurrentInDeletable).toBe(true);
     expect(impact.hasArchivedInDeletable).toBe(true);
+    expect(impact.truncated).toBe(false);
+  });
+
+  it('propagates truncated when discovery hit a cap', () => {
+    const parent = makeSession('parent');
+    const child = makeSession('child', { parentSessionId: 'parent' });
+    const impact = collectKnownDeleteDescendants({
+      roots: [parent],
+      knownSessions: [parent, child],
+      primaryWorkspaceCwd: '/tmp/repo',
+      isCurrentSession: () => false,
+      canDeleteDescendant: () => true,
+      truncated: true,
+    });
+    expect(impact.truncated).toBe(true);
   });
 
   it('does not report attachedCandidateId when it was not actually removed', () => {
@@ -169,12 +184,12 @@ describe('fetchWorkspaceDeleteDescendants', () => {
         archiveState?: 'active' | 'archived';
       }): Promise<DaemonSessionListPage> => {
         if (opts.parentSessionId !== 'parent') {
-          return { sessions: [], hasMore: false };
+          return { sessions: [] };
         }
         if (opts.archiveState === 'active') {
-          return { sessions: [activeChild, unrelated], hasMore: false };
+          return { sessions: [activeChild, unrelated] };
         }
-        return { sessions: [archivedChild, unrelated], hasMore: false };
+        return { sessions: [archivedChild, unrelated] };
       },
     );
 
@@ -185,12 +200,39 @@ describe('fetchWorkspaceDeleteDescendants', () => {
       signal: new AbortController().signal,
     });
 
-    expect(discovered.map((s) => s.sessionId)).toEqual([
+    expect(discovered.truncated).toBe(false);
+    expect(discovered.sessions.map((s) => s.sessionId)).toEqual([
       'child-active',
       'child-archived',
     ]);
-    expect(discovered[1]?.isArchived).toBe(true);
-    expect(discovered[1]?.workspaceCwd).toBe('/tmp/repo');
+    expect(discovered.sessions[1]?.isArchived).toBe(true);
+    expect(discovered.sessions[1]?.workspaceCwd).toBe('/tmp/repo');
+  });
+
+  it('marks truncated when a page carries nextCursor or truncated', async () => {
+    const parent = makeSession('parent');
+    const child = makeSession('child-active', {
+      parentSessionId: 'parent',
+    });
+    const fetchPage = vi.fn(
+      async (opts: {
+        parentSessionId?: string;
+        archiveState?: 'active' | 'archived';
+      }): Promise<DaemonSessionListPage> =>
+        opts.archiveState === 'active'
+          ? { sessions: [child], nextCursor: 'page-2' }
+          : { sessions: [], truncated: true },
+    );
+
+    const result = await fetchWorkspaceDeleteDescendants({
+      roots: [parent],
+      primaryWorkspaceCwd: '/tmp/repo',
+      resolveListPage: () => fetchPage,
+      signal: new AbortController().signal,
+    });
+
+    expect(result.truncated).toBe(true);
+    expect(result.sessions.map((s) => s.sessionId)).toEqual(['child-active']);
   });
 
   it('respects an already-aborted signal without issuing requests', async () => {
@@ -203,7 +245,7 @@ describe('fetchWorkspaceDeleteDescendants', () => {
       resolveListPage: () => fetchPage,
       signal: controller.signal,
     });
-    expect(discovered).toEqual([]);
+    expect(discovered).toEqual({ sessions: [], truncated: false });
     expect(fetchPage).not.toHaveBeenCalled();
   });
 });

@@ -270,6 +270,41 @@ describe('deleteDaemonSessions includeChildren', () => {
     expect(fs.existsSync(sessionPath(workspaceDir, liveChildId))).toBe(true);
   });
 
+  it('rescues descendants whose catalog head fails to parse via creation metadata', async () => {
+    const parentId = '550e8400-e29b-41d4-a716-446655440050';
+    const childId = '550e8400-e29b-41d4-a716-446655440051';
+
+    writeSessionFile(workspaceDir, parentId);
+    writeSessionFile(workspaceDir, childId, { parentSessionId: parentId });
+
+    const service = new SessionService(workspaceDir);
+    const realReadCatalogItem = service.readCatalogSessionItem.bind(service);
+    vi.spyOn(service, 'readCatalogSessionItem').mockImplementation(
+      async (id, state, opts) =>
+        id === childId ? undefined : realReadCatalogItem(id, state, opts),
+    );
+    const readCreationMetadata = vi.spyOn(
+      service,
+      'readCreationMetadataIfReadable',
+    );
+
+    const result = await deleteDaemonSessions({
+      sessionIds: [parentId],
+      service,
+      bridge: {
+        closeSession: vi.fn().mockResolvedValue(undefined),
+        deleteSessionAttachments: vi.fn().mockResolvedValue(undefined),
+      },
+      coordinator: new SessionArchiveCoordinator(),
+      includeChildren: true,
+    });
+
+    expect(new Set(result.removed)).toEqual(new Set([parentId, childId]));
+    expect(result.errors).toEqual([]);
+    expect(fs.existsSync(sessionPath(workspaceDir, childId))).toBe(false);
+    expect(readCreationMetadata).toHaveBeenCalledWith(childId, 'active');
+  });
+
   it('skips archive-transitioning auto-descendants per session while still rejecting transitioning seeds', async () => {
     const parentId = '550e8400-e29b-41d4-a716-446655440040';
     const lockedChildId = '550e8400-e29b-41d4-a716-446655440041';
