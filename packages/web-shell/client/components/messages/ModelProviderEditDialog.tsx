@@ -78,6 +78,12 @@ interface ProviderEditDraft {
   contextWindowSize: string;
 }
 
+interface ProviderEditDraftState {
+  draft: ProviderEditDraft;
+  baseline: DaemonModelConfiguration;
+  originKey?: string;
+}
+
 function isOpenAiConfiguration(config: DaemonModelConfiguration): boolean {
   return (
     config.authType === 'openai' ||
@@ -171,38 +177,76 @@ function formatWireApiLabel(
     : t('settings.models.wireApi.chatCompletions');
 }
 
+function rebaseDraftForExternalUpdate(
+  state: ProviderEditDraftState,
+  nextConfig: DaemonModelConfiguration,
+): ProviderEditDraftState {
+  const prevInitial = createInitialDraft(state.baseline);
+  const nextInitial = createInitialDraft(nextConfig);
+  return {
+    baseline: nextConfig,
+    draft: {
+      name:
+        state.draft.name === prevInitial.name
+          ? nextInitial.name
+          : state.draft.name,
+      baseUrl:
+        state.draft.baseUrl === prevInitial.baseUrl
+          ? nextInitial.baseUrl
+          : state.draft.baseUrl,
+      envKey:
+        state.draft.envKey === prevInitial.envKey
+          ? nextInitial.envKey
+          : state.draft.envKey,
+      wireApi:
+        state.draft.wireApi === prevInitial.wireApi
+          ? nextInitial.wireApi
+          : state.draft.wireApi,
+      purpose:
+        state.draft.purpose === prevInitial.purpose
+          ? nextInitial.purpose
+          : state.draft.purpose,
+      contextWindowSize:
+        state.draft.contextWindowSize === prevInitial.contextWindowSize
+          ? nextInitial.contextWindowSize
+          : state.draft.contextWindowSize,
+    },
+  };
+}
+
 function buildConfigurationPatch(
-  config: DaemonModelConfiguration,
+  baseline: DaemonModelConfiguration,
   draft: ProviderEditDraft,
+  liveConfig: DaemonModelConfiguration = baseline,
 ): DaemonModelConfigurationPatch {
   const patch: DaemonModelConfigurationPatch = {};
   const trimmedName = draft.name.trim();
-  const initialName = (config.name ?? '').trim();
+  const initialName = (baseline.name ?? '').trim();
   if (trimmedName !== initialName) {
     patch.name = trimmedName || null;
   }
 
   const trimmedBaseUrl = draft.baseUrl.trim().replace(/\/$/, '');
-  const initialBaseUrl = (config.baseUrl ?? '').trim().replace(/\/$/, '');
+  const initialBaseUrl = (baseline.baseUrl ?? '').trim().replace(/\/$/, '');
   if (trimmedBaseUrl !== initialBaseUrl) {
     patch.baseUrl = trimmedBaseUrl || null;
   }
 
   const trimmedEnvKey = draft.envKey.trim();
-  const initialEnvKey = (config.envKey ?? '').trim();
+  const initialEnvKey = (baseline.envKey ?? '').trim();
   if (trimmedEnvKey !== initialEnvKey) {
     patch.envKey = trimmedEnvKey || null;
   }
 
-  if (isOpenAiConfiguration(config)) {
-    const initialWireApi = resolveInitialWireApi(config);
+  if (isOpenAiConfiguration(liveConfig)) {
+    const initialWireApi = resolveInitialWireApi(baseline);
     if (draft.wireApi !== initialWireApi) {
       patch.wireApi = draft.wireApi;
     }
   }
 
-  if (config.purpose !== 'realtime') {
-    const initialPurpose = resolveInitialPurpose(config);
+  if (liveConfig.purpose !== 'realtime') {
+    const initialPurpose = resolveInitialPurpose(baseline);
     if (draft.purpose !== initialPurpose) {
       patch.purpose = draft.purpose;
     }
@@ -211,13 +255,13 @@ function buildConfigurationPatch(
   const nextWindow = draft.contextWindowSize.trim()
     ? Number(draft.contextWindowSize.trim())
     : null;
-  const initialWindow = config.contextWindowSize ?? null;
+  const initialWindow = baseline.contextWindowSize ?? null;
   if (nextWindow !== initialWindow) {
     patch.contextWindowSize = nextWindow;
   }
 
   if (Object.keys(patch).length === 0) {
-    patch.contextWindowSize = nextWindow;
+    patch.contextWindowSize = liveConfig.contextWindowSize ?? null;
   }
   return patch;
 }
@@ -238,7 +282,7 @@ export function ModelProviderEditDialog({
   const configuration = entry?.configuration;
   const configKey = configuration?.key;
   const [draftsByKey, setDraftsByKey] = useState<
-    Record<string, ProviderEditDraft>
+    Record<string, ProviderEditDraftState>
   >({});
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState('');
@@ -246,6 +290,13 @@ export function ModelProviderEditDialog({
     key: string;
     message: string;
   } | null>(null);
+  const [externalChangeNoticeKey, setExternalChangeNoticeKey] = useState<
+    string | null
+  >(null);
+  const [prevTarget, setPrevTarget] = useState<{
+    open: boolean;
+    key: string | undefined;
+  }>({ open, key: configKey });
   const [testing, setTesting] = useState(false);
   const [probeResult, setProbeResult] = useState<
     DaemonModelConnectionTestResult | undefined
@@ -262,6 +313,47 @@ export function ModelProviderEditDialog({
     setProbeError('');
   };
 
+  if (prevTarget.open !== open || prevTarget.key !== configKey) {
+    const previousKey = prevTarget.key;
+    const stayedOpen = prevTarget.open && open;
+    setPrevTarget({ open, key: configKey });
+    if (!open) {
+      if (externalChangeNoticeKey !== null) setExternalChangeNoticeKey(null);
+    } else if (
+      stayedOpen &&
+      previousKey &&
+      configKey &&
+      previousKey !== configKey &&
+      configuration
+    ) {
+      const existing = draftsByKey[previousKey];
+      if (
+        existing &&
+        !draftsByKey[configKey] &&
+        existing.baseline.authType === configuration.authType &&
+        existing.baseline.modelId === configuration.modelId &&
+        (!existing.baseline.scope ||
+          !configuration.scope ||
+          existing.baseline.scope === configuration.scope)
+      ) {
+        setDraftsByKey((prev) => {
+          const current = prev[previousKey];
+          if (!current || prev[configKey]) return prev;
+          const copy = { ...prev };
+          delete copy[previousKey];
+          copy[configKey] = {
+            ...rebaseDraftForExternalUpdate(current, configuration),
+            originKey: current.originKey ?? previousKey,
+          };
+          return copy;
+        });
+        if (!saving) {
+          setExternalChangeNoticeKey(configKey);
+        }
+      }
+    }
+  }
+
   useEffect(() => {
     setSavedKeyOverride((prev) =>
       prev && configKey && prev.nextKey === configKey ? undefined : prev,
@@ -277,22 +369,30 @@ export function ModelProviderEditDialog({
     }
   }, [open]);
 
-  const draft = configKey ? draftsByKey[configKey] : undefined;
+  const draftState = configKey ? draftsByKey[configKey] : undefined;
+  const draft = draftState?.draft;
   const setCurrentDraft = (
     updater: (
       prev: ProviderEditDraft | undefined,
     ) => ProviderEditDraft | undefined,
   ) => {
-    if (!configKey) return;
+    if (!configKey || !configuration) return;
     setDraftsByKey((prev) => {
-      const nextValue = updater(prev[configKey]);
+      const existing = prev[configKey];
+      const nextValue = updater(existing?.draft);
       if (nextValue === undefined) {
         if (!(configKey in prev)) return prev;
         const copy = { ...prev };
         delete copy[configKey];
         return copy;
       }
-      return { ...prev, [configKey]: nextValue };
+      return {
+        ...prev,
+        [configKey]: {
+          draft: nextValue,
+          baseline: existing?.baseline ?? configuration,
+        },
+      };
     });
   };
 
@@ -353,9 +453,16 @@ export function ModelProviderEditDialog({
 
   const startEditing = () => {
     if (!configuration) return;
-    setCurrentDraft(() => createInitialDraft(configuration));
+    setDraftsByKey((prev) => ({
+      ...prev,
+      [configuration.key]: {
+        draft: createInitialDraft(configuration),
+        baseline: configuration,
+      },
+    }));
     setSaveError('');
     setSaveNotice(null);
+    setExternalChangeNoticeKey(null);
   };
 
   const handleTestConnection = () => {
@@ -404,10 +511,11 @@ export function ModelProviderEditDialog({
     setSaving(true);
     setSaveError('');
     const submittedKey = configuration.key;
+    const baseline = draftState?.baseline ?? configuration;
     const request = onUpdateConfiguration
       ? onUpdateConfiguration(
           activeKey,
-          buildConfigurationPatch(configuration, draft),
+          buildConfigurationPatch(baseline, draft, configuration),
         )
       : onUpdateContextWindow!(
           activeKey,
@@ -420,14 +528,22 @@ export function ModelProviderEditDialog({
         const nextKey = result.key ?? activeKey;
         if (result.key && result.key !== submittedKey) {
           setSavedKeyOverride({ forKey: submittedKey, nextKey: result.key });
-          onSavedKey?.(result.key);
+        }
+        if (nextKey) {
+          onSavedKey?.(nextKey);
         }
         setDraftsByKey((prev) => {
           const copy = { ...prev };
           delete copy[submittedKey];
           if (nextKey !== submittedKey) delete copy[nextKey];
+          for (const [entryKey, entryState] of Object.entries(copy)) {
+            if (entryState.originKey === submittedKey) {
+              delete copy[entryKey];
+            }
+          }
           return copy;
         });
+        setExternalChangeNoticeKey(null);
         setProbeResult(undefined);
         setProbeError('');
         setSaveNotice({
@@ -777,6 +893,12 @@ export function ModelProviderEditDialog({
                 </FieldDescription>
               </Field>
 
+              {externalChangeNoticeKey === configKey && (
+                <p role="status" className={styles.probeHint}>
+                  {t('settings.models.externalChangeNotice')}
+                </p>
+              )}
+
               {saveError && (
                 <p role="alert" className="text-sm text-destructive">
                   {saveError}
@@ -801,6 +923,7 @@ export function ModelProviderEditDialog({
                   onClick={() => {
                     setCurrentDraft(() => undefined);
                     setSaveError('');
+                    setExternalChangeNoticeKey(null);
                   }}
                 >
                   {t('settings.models.cancel')}
