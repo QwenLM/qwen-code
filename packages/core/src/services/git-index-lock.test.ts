@@ -1028,6 +1028,22 @@ describe('captureStashCreateSafe silent exit-1 self-heal and error normalization
       expect(leasedPath).toBeTruthy();
       await expect(fs.lstat(path.dirname(leasedPath!))).rejects.toThrow();
 
+      let rejectedLeasePath: string | undefined;
+      await expect(
+        withRefreshedShadowIndex(
+          tmpDir,
+          { knownIndexPath: fakeIndexPath, shadowCache },
+          async (indexFilePath) => {
+            rejectedLeasePath = indexFilePath;
+            throw new Error('probe failed');
+          },
+        ),
+      ).rejects.toThrow('probe failed');
+      expect(rejectedLeasePath).toBeTruthy();
+      await expect(
+        fs.lstat(path.dirname(rejectedLeasePath!)),
+      ).rejects.toThrow();
+
       const missCache = new GitShadowIndexCache({
         baseDir: path.join(tmpDir, 'miss-cache'),
       });

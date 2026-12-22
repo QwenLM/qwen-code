@@ -202,11 +202,14 @@ describe('readIndexFingerprint and fingerprintEquals', () => {
 
     const fp = await readIndexFingerprint(filePath, 10);
     expect(fp).not.toBeNull();
-    expect(typeof fp!.dev).toBe('bigint');
-    expect(typeof fp!.ino).toBe('bigint');
-    expect(fp!.size).toBe(10n);
-    expect(typeof fp!.mtimeNs).toBe('bigint');
-    expect(typeof fp!.ctimeNs).toBe('bigint');
+    const stat = await fs.lstat(filePath, { bigint: true });
+    expect(fp).toEqual({
+      dev: stat.dev,
+      ino: stat.ino,
+      size: stat.size,
+      mtimeNs: stat.mtimeNs,
+      ctimeNs: stat.ctimeNs,
+    });
   });
 
   it('returns null for missing files, directories, symlinks, and oversized files', async () => {
