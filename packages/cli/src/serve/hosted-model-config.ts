@@ -8,6 +8,10 @@ import {
   AuthType,
   type ContentGeneratorConfig,
 } from '@qwen-code/qwen-code-core/core/contentGenerator.js';
+import {
+  REASONING_EFFORT_TIERS,
+  type ReasoningEffort,
+} from '@qwen-code/qwen-code-core/core/reasoning-effort.js';
 import { HostedModelUnavailableError } from './hosted-agent-definition.js';
 
 export type HostedModelConfig = ContentGeneratorConfig & {
@@ -95,9 +99,23 @@ export function parseHostedModelConfig(
     throw new HostedModelUnavailableError();
   }
   const samplingParams: Record<string, number> = {};
+  let hasGenerationConfig = false;
+  let hasSamplingParams = false;
+  let reasoningEffort: ReasoningEffort | undefined;
   if (config['generation_config'] !== undefined) {
+    hasGenerationConfig = true;
     const generation = object(config['generation_config']);
     for (const [key, value] of Object.entries(generation)) {
+      if (key === 'reasoning_effort') {
+        if (
+          typeof value !== 'string' ||
+          !REASONING_EFFORT_TIERS.includes(value as ReasoningEffort)
+        ) {
+          throw new HostedModelUnavailableError();
+        }
+        reasoningEffort = value as ReasoningEffort;
+        continue;
+      }
       const integer = ['top_k', 'max_tokens', 'seed'].includes(key);
       if (
         ![
@@ -121,6 +139,7 @@ export function parseHostedModelConfig(
       ) {
         throw new HostedModelUnavailableError();
       }
+      hasSamplingParams = true;
       samplingParams[key] = value;
     }
   }
@@ -131,6 +150,12 @@ export function parseHostedModelConfig(
     model: text('model', 512),
     apiKey: text('api_key', 4096),
     baseUrl,
-    ...(config['generation_config'] !== undefined ? { samplingParams } : {}),
+    ...(hasSamplingParams ||
+    (hasGenerationConfig && reasoningEffort === undefined)
+      ? { samplingParams }
+      : {}),
+    ...(reasoningEffort !== undefined
+      ? { reasoning: { effort: reasoningEffort } }
+      : {}),
   };
 }
