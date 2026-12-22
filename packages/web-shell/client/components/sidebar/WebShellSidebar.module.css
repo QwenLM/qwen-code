@@ -3440,7 +3440,7 @@ button.livePendingSession:hover {
   display: flex;
   align-items: flex-start;
   gap: 8px;
-  font-size: var(--ws-text-sm, 13px);
+  font-size: var(--web-shell-text-sm, 13px);
   line-height: 1.4;
   color: var(--ws-text-primary);
   cursor: pointer;
