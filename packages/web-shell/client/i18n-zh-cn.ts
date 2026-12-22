@@ -491,7 +491,7 @@ export const ZH: Messages = {
   'managed.permissionRules.description':
     '规则仅属于当前会话，空闲时可编辑。拒绝优先，显式询问始终需要人工确认，包括 YOLO 模式。',
   'managed.permissionRules.syntax':
-    '每行一条：Read、Bash(git status*)、WebFetch(domain:example.com) 或 mcp__server__tool。暂不支持路径规则；每类最多 32 条，合计 64 条。',
+    '每行一条：Read、Bash(git status*)、WebFetch(domain:example.com) 或 mcp__server__tool。暂不支持路径规则；允许最多 64 条，询问与拒绝各最多 32 条，合计 64 条。',
   'managed.permissionRules.allow': '允许',
   'managed.permissionRules.ask': '每次询问',
   'managed.permissionRules.deny': '拒绝',
