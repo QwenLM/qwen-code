@@ -75,7 +75,8 @@ export interface ResolveChangesScopeOptions {
  * - Selecting `turn` stays active whenever turn changes exist, even while git
  *   scopes are loading or transiently failed.
  * - Selecting `uncommitted` falls back to `turn` once a workspace is confirmed
- *   non-git and turn edits exist, avoiding a dead non-git screen.
+ *   non-git or git loading fails transiently while turn edits exist, avoiding
+ *   a dead screen.
  * - Stale PR/commit ids after a refresh fall back to the first available scope.
  */
 export function resolveSelectedChangesScope({
