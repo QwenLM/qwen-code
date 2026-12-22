@@ -541,6 +541,60 @@ describe('restricted read-only workspace tools', () => {
     });
   });
 
+  it('renames reused tool call ids across steps without stalling', async () => {
+    const { ws } = createWorkspaceFixture();
+    const { config, history, generateContent } = createMockConfig(ws);
+    const capture: RestrictedTurnCapture = {
+      promptId: 'p-reuse',
+      ceiling: 'read-only-workspace',
+    };
+
+    generateContent
+      .mockResolvedValueOnce(
+        modelResponse([
+          {
+            functionCall: {
+              id: 'ro_1_0_1',
+              name: 'list_directory',
+              args: {},
+            },
+          },
+        ]),
+      )
+      .mockResolvedValueOnce(
+        modelResponse([
+          {
+            functionCall: {
+              id: 'ro_1_0_1',
+              name: 'read_file',
+              args: { path: 'README.md' },
+            },
+          },
+        ]),
+      )
+      .mockResolvedValueOnce(modelResponse([{ text: 'Done.' }]));
+
+    const response = await runReadOnlyWorkspacePrompt(
+      config,
+      'Reuse a tool call id.',
+      'turn-reuse',
+      new AbortController().signal,
+      async () => {},
+      capture,
+    );
+
+    expect(response).toEqual({ stopReason: 'end_turn' });
+    expect(capture.generated).toBe(true);
+    expect(history).toHaveLength(2);
+    const finalContents = generateContent.mock.calls[2]![0] as Array<{
+      parts?: Array<{ functionCall?: { id?: string } }>;
+    }>;
+    const callIds = finalContents
+      .flatMap((content) => content.parts ?? [])
+      .flatMap((part) => (part.functionCall?.id ? [part.functionCall.id] : []));
+    expect(callIds).toEqual(['ro_1_0_1', 'ro_1_0_2']);
+  });
+
   it.each(['write_file', 'edit', 'run_shell_command', 'web_fetch'])(
     'fails closed immediately when model requests forbidden tool %s without committing history',
     async (forbiddenTool) => {

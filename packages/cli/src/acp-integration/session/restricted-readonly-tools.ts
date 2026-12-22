@@ -1066,8 +1066,10 @@ export async function runReadOnlyWorkspacePrompt(
       }
       stepIds.add(rawId);
       let callId = rawId;
+      let suffix = usedCallIds.size;
       while (usedCallIds.has(callId)) {
-        callId = `ro_${step}_${index}_${usedCallIds.size}`;
+        callId = `ro_${step}_${index}_${suffix}`;
+        suffix++;
       }
       usedCallIds.add(callId);
       return {

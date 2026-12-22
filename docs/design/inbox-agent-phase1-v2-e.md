@@ -48,6 +48,7 @@ Because no `tool_use` or `tool_result` records enter the persisted JSONL transcr
 
 - This is an in-process deterministic capability ceiling, not an OS container or kernel sandbox; the daemon, CLI bundle, local filesystem permissions, and model provider remain inside the trust boundary.
 - Read-only workspace inspection can read non-sensitive source files inside the authorized workspace and transmit excerpts to the configured inherited OpenAI-compatible model endpoint; callers must explicitly opt in via the private `read-only-workspace` ceiling.
+- `grep_search` evaluates model-supplied regular expressions synchronously line-by-line with no per-match timeout; a catastrophically backtracking pattern can block the disposable restricted worker indefinitely for that turn, which is terminated only by discarding the worker (the inherited model endpoint is inside the trust boundary, and the model is granted no write, shell, or network tools).
 - Failed turns still write `Session.ts`'s error `turn_result` record to the transcript, so V2-C cold restore intentionally refuses to reopen a thread after a failed turn without manual reconciliation.
 - `dispatch_playbook` and `resume_session` remain closed in production until a dedicated read-only investigation playbook / contract (or explicitly authorized worktree write path) is introduced in a follow-up slice.
 
