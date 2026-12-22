@@ -46,6 +46,10 @@ function isBunRuntime(): boolean {
   return versions['bun'] !== undefined && versions['bun'] !== '';
 }
 
+function hasCustomOpenSslCertEnv(env: NodeJS.ProcessEnv): boolean {
+  return Boolean(env['SSL_CERT_FILE']?.trim() || env['SSL_CERT_DIR']?.trim());
+}
+
 function uniqueCertificates(...sources: readonly string[][]): string[] {
   return [...new Set(sources.flat())];
 }
@@ -112,14 +116,20 @@ export function selectSystemRoots(
  * Resolve connector-level trust independently of mutable Node TLS APIs.
  *
  * Some supported Node runtimes can read the OS certificate store but cannot
- * replace the process-wide default store. Returning an explicit CA collection
- * lets every undici connector trust OS-installed roots in those runtimes.
+ * replace the process-wide default store, and Bun's native fetch ignores
+ * `tls.setDefaultCACertificates()`. Returning an explicit CA collection lets
+ * undici connectors and Bun native fetch trust OS-installed roots while
+ * preserving `SSL_CERT_FILE`/`SSL_CERT_DIR` overrides on Bun.
  */
 export function resolveCertificateTrust(
   tlsStore: CertificateStore,
   bunRuntime = false,
+  env: NodeJS.ProcessEnv = process.env,
 ): CertificateTrustConfiguration {
-  if (bunRuntime) {
+  // Bun's native fetch honors SSL_CERT_FILE / SSL_CERT_DIR directly, but
+  // tls.getCACertificates() does not expose them; injecting an explicit ca
+  // list would drop those operator-configured trust overrides.
+  if (bunRuntime && hasCustomOpenSslCertEnv(env)) {
     return {
       authorities: undefined,
       defaultCertificateCount: 0,
@@ -244,6 +254,7 @@ function getRuntimeConfiguration(): CertificateTrustConfiguration {
   runtimeConfiguration = resolveCertificateTrust(
     defaultCertificateStore,
     isBunRuntime(),
+    process.env,
   );
   const configuration = runtimeConfiguration;
   if (configuration.reason === 'explicit-system-trust') {
@@ -260,7 +271,8 @@ function getRuntimeConfiguration(): CertificateTrustConfiguration {
     );
   } else if (configuration.reason === 'bun-runtime-default') {
     runLogger.log(
-      '[tls] Certificate trust initialized: mode=bun-runtime-default',
+      '[tls] Certificate trust initialized: mode=bun-runtime-default ' +
+        '(preserving SSL_CERT_FILE/SSL_CERT_DIR)',
     );
   } else {
     runLogger.warn(
@@ -284,7 +296,7 @@ export function configureDefaultCertificateStore(): boolean {
   return getRuntimeConfiguration().defaultStoreUpdated;
 }
 
-/** Return the explicit CA collection used by Node-based undici connectors. */
+/** Return the explicit CA collection used by undici connectors and Bun native fetch. */
 export function getCertificateAuthorities(): readonly string[] | undefined {
   return getRuntimeConfiguration().authorities;
 }

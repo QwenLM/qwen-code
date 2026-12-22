@@ -2033,9 +2033,34 @@ function proxiedFetchImpl(
   return getNativeFetch()(input, nativeInit);
 }
 
+function withBunCertificateAuthorities(
+  init: RequestInit | undefined,
+): RequestInit | undefined {
+  const authorities = getCertificateAuthorities();
+  if (!authorities) return init;
+  const bunInit = init as BunProxyFetchInit | undefined;
+  const existingTls =
+    bunInit?.tls && typeof bunInit.tls === 'object'
+      ? (bunInit.tls as Record<string, unknown>)
+      : undefined;
+  if (existingTls?.['ca'] !== undefined) {
+    return init;
+  }
+  return {
+    ...(bunInit ?? {}),
+    tls: {
+      ...(existingTls ?? {}),
+      ca: [...authorities],
+    },
+  } as RequestInit;
+}
+
 /**
  * Bun ignores undici dispatcher timeouts, so cli*TimeoutMs is synthesized via
  * AbortSignal. Requests that declare no deadline keep Bun's native default.
+ * Bun's native fetch also ignores `tls.setDefaultCACertificates()`, so resolved
+ * system/default/extra CA authorities are forwarded via `init.tls.ca` unless
+ * the caller already specified an explicit `tls.ca`.
  */
 function invokeBunNativeFetch(
   input: RequestInfo | URL,
@@ -2044,14 +2069,15 @@ function invokeBunNativeFetch(
   bodyIdleTimeoutMs: number | undefined,
 ): Promise<Response> {
   const nativeFetch = getNativeFetch();
+  const tlsInit = withBunCertificateAuthorities(init);
   if (requestTimeoutMs === undefined && bodyIdleTimeoutMs === undefined) {
-    return nativeFetch(input, init);
+    return nativeFetch(input, tlsInit);
   }
 
   // An AbortSignal cannot outlast Bun's own socket idle limit (about five
   // minutes), so that limit is switched off and each phase gets the same
   // fallback the undici agent applies on Node. Body idle zero stays unlimited.
-  const nativeInit = { ...init, timeout: false };
+  const nativeInit = { ...tlsInit, timeout: false };
   const headersTimeoutMs = requestTimeoutMs ?? defaultTimeout;
   return invokeWithFetchTimeout(
     nativeFetch,
