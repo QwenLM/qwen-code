@@ -1,0 +1,465 @@
+// @vitest-environment jsdom
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type {
+  DaemonInboxAnalysis,
+  DaemonSessionSummary,
+} from '@qwen-code/sdk/daemon';
+import { I18nProvider } from '../../i18n';
+
+const mocks = vi.hoisted(() => ({
+  scopedSessions: [] as DaemonSessionSummary[],
+  outerConnection: {
+    status: 'connected' as const,
+    sessionId: undefined as string | undefined,
+    workspaceCwd: '/repo/alpha',
+    clientId: 'outer-1',
+    sessionContext: undefined,
+    capabilities: {
+      workspaceCwd: '/repo/alpha',
+      workspaces: [
+        { id: 'ws-a', cwd: '/repo/alpha', primary: true, trusted: true },
+        { id: 'ws-b', cwd: '/repo/beta', primary: false, trusted: true },
+      ],
+      features: ['session_live_state'],
+    },
+  },
+}));
+
+const mockClient = {
+  getInboxAgent: vi.fn(),
+  getInboxAgentSettings: vi.fn(),
+  getInboxAgentStatus: vi.fn(),
+  listInboxCases: vi.fn(),
+  analyzeInbox: vi.fn(),
+  executeInboxActions: vi.fn(),
+  decideInboxCase: vi.fn(),
+  workspaceById: vi.fn(),
+  cancel: vi.fn(),
+  closeSession: vi.fn(),
+  archiveSessionsData: vi.fn(),
+  workspaceByCwd: () => ({ archiveSessionsData: vi.fn() }),
+  archiveStandaloneSessions: vi.fn(),
+  detachSession: vi.fn(),
+  listStandaloneSessionsPage: vi.fn(async () => ({ sessions: [] })),
+  getSessionsLiveState: vi.fn(),
+};
+
+const mockActions = {
+  restoreWorktreeSession: vi.fn(),
+  cancel: vi.fn(),
+  releaseSession: vi.fn(),
+};
+const mockCatalogController = { refreshWorkspace: vi.fn() };
+const mockAvailability = { getSnapshot: () => 'available' as const };
+const mockLiveStateCoverage = { isEnabled: () => true };
+const mockStatusReport = {
+  report: { issues: [] as const },
+  loading: false,
+  reload: vi.fn(),
+};
+const mockReload = vi.fn();
+const emptySessions: DaemonSessionSummary[] = [];
+const emptyCwds: string[] = [];
+const mockSessionResult = {
+  sessionId: undefined,
+  status: 'disconnected' as const,
+  messages: [],
+};
+
+vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
+  useConnection: () => mocks.outerConnection,
+  useWorkspace: () => ({
+    capabilities: mocks.outerConnection.capabilities,
+    client: mockClient,
+  }),
+  useActions: () => mockActions,
+  useStatusReport: () => mockStatusReport,
+  useSession: () => mockSessionResult,
+  useDaemonAvailability: () => 'available' as const,
+  useDaemonAvailabilityController: () => mockAvailability,
+}));
+
+vi.mock('../../hooks/useScopedSessions', () => ({
+  useScopedSessions: () => ({
+    sessions: mocks.scopedSessions,
+    loading: false,
+    reload: mockReload,
+    error: null,
+    stale: false,
+  }),
+}));
+
+vi.mock('../../hooks/useOtherWorkspaceSessions', () => ({
+  useOtherWorkspaceSessions: () => ({
+    sessions: emptySessions,
+    reload: mockReload,
+    notReadyCwds: emptyCwds,
+  }),
+}));
+
+vi.mock('../../session-catalog/session-catalog-hooks', () => ({
+  useSessionCatalogController: () => mockCatalogController,
+  useWorkspaceLiveStateCoverage: () => mockLiveStateCoverage,
+}));
+
+vi.mock('../../hooks/useWebShellPortalRoot', () => ({
+  useWebShellPortalRoot: () => null,
+}));
+
+vi.mock('../autofixPr/AutofixPrContext', () => ({
+  useAutofixPrOptional: () => null,
+}));
+
+vi.mock('./EventInboxSidePane', () => ({
+  EventInboxSidePane: () => <div data-testid="side-pane" />,
+}));
+
+import { EventInboxPanel } from './EventInboxPanel';
+
+const T0 = 1_700_000_000_000;
+
+function makeSession(
+  overrides: Partial<DaemonSessionSummary> = {},
+): DaemonSessionSummary {
+  return {
+    sessionId: 'sess-1',
+    displayName: 'Alpha Session',
+    workspaceCwd: '/repo/alpha',
+    updatedAt: '2026-12-14T10:00:00.000Z',
+    hasActivePrompt: false,
+    ...overrides,
+  };
+}
+
+function action(
+  actionId: string,
+  overrides: Record<string, unknown> = {},
+): NonNullable<DaemonInboxAnalysis['actions']>[number] {
+  return {
+    actionId,
+    kind: 'archive_session',
+    risk: 'low',
+    title: `Archive ${actionId}`,
+    reason: `Reason ${actionId}`,
+    workspaceId: 'ws-a',
+    sessionId: 'sess-alpha',
+    eventId: 'evt-a',
+    eventVersion: 'v1',
+    executable: true,
+    ...overrides,
+  };
+}
+
+function makeAnalysis(
+  overrides: Partial<DaemonInboxAnalysis> = {},
+): DaemonInboxAnalysis {
+  return {
+    answer: 'Read-only analysis',
+    events: [
+      {
+        id: 'evt-a',
+        version: 'v1',
+        kind: 'permission_requested',
+        workspaceId: 'ws-a',
+        sessionId: 'sess-alpha',
+        summary: 'Permission required',
+        occurredAt: T0,
+      },
+    ],
+    groups: [
+      {
+        title: 'Blocking',
+        reason: 'Needs review',
+        disposition: 'human',
+        eventIds: ['evt-a'],
+      },
+    ],
+    actions: [],
+    ...overrides,
+  };
+}
+
+function parseHeader(prompt: string): Record<string, unknown> {
+  const firstLine = prompt.split('\n')[0] ?? '';
+  const start = firstLine.indexOf('{');
+  const end = firstLine.lastIndexOf('}');
+  return JSON.parse(firstLine.slice(start, end + 1)) as Record<string, unknown>;
+}
+
+function renderPanel() {
+  return render(
+    <I18nProvider language="en">
+      <EventInboxPanel includeOtherWorkspaces onOpenSession={vi.fn()} />
+    </I18nProvider>,
+  );
+}
+
+describe('EventInboxPanel Ask AI integration', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.scopedSessions = [];
+    mockClient.getInboxAgent.mockResolvedValue({
+      models: [
+        { id: 'model-a', label: 'Model A' },
+        { id: 'model-b', label: 'Model B' },
+      ],
+      messages: [],
+      defaultModelId: 'model-a',
+    });
+    mockClient.getInboxAgentSettings.mockResolvedValue(undefined);
+    mockClient.getInboxAgentStatus.mockResolvedValue({
+      mode: 'off',
+      queued: 0,
+      running: 0,
+      callsLastHour: 0,
+      createdLastDay: 0,
+    });
+    mockClient.listInboxCases.mockResolvedValue({ items: [] });
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+  });
+
+  it('replaces an earlier manual plan with the Ask AI analysis and model without executing actions', async () => {
+    mocks.scopedSessions = [makeSession()];
+    const planA = makeAnalysis({
+      answer: 'Plan A answer',
+      actions: [action('act-a')],
+    });
+    const planB = makeAnalysis({
+      answer: 'Plan B answer',
+      events: [
+        {
+          id: 'evt-b',
+          version: 'v1',
+          kind: 'pr_attention',
+          workspaceId: 'ws-a',
+          sessionId: 'sess-beta',
+          summary: 'Plan B event',
+          occurredAt: T0 + 1000,
+        },
+      ],
+      groups: [
+        {
+          title: 'Plan B group',
+          reason: 'From B',
+          disposition: 'human',
+          eventIds: ['evt-b'],
+        },
+      ],
+      actions: [
+        action('act-b', {
+          title: 'Archive B only',
+          sessionId: 'sess-beta',
+          eventId: 'evt-b',
+        }),
+      ],
+    });
+    mockClient.analyzeInbox
+      .mockResolvedValueOnce(planA)
+      .mockResolvedValueOnce(planB);
+
+    await act(async () => {
+      renderPanel();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Inbox Agent' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Analyze' }));
+    await waitFor(() =>
+      expect(screen.getByTestId('inbox-action-item-act-a')).toBeTruthy(),
+    );
+    expect(
+      screen
+        .getByTestId('inbox-action-checkbox-act-a')
+        .getAttribute('data-state'),
+    ).toBe('checked');
+
+    fireEvent.click(screen.getByTestId('event-inbox-ask-ai-button'));
+    fireEvent.change(screen.getByTestId('inbox-ask-model'), {
+      target: { value: 'model-b' },
+    });
+    fireEvent.change(screen.getByTestId('inbox-ask-input'), {
+      target: { value: 'What should I do about B?' },
+    });
+    fireEvent.click(screen.getByTestId('inbox-ask-submit'));
+    await waitFor(() =>
+      expect(screen.getByTestId('inbox-ask-answer')).toBeTruthy(),
+    );
+    expect(mockClient.analyzeInbox).toHaveBeenLastCalledWith(
+      expect.objectContaining({ modelServiceId: 'model-b' }),
+      expect.any(AbortSignal),
+    );
+
+    fireEvent.click(screen.getByTestId('inbox-ask-open-manual'));
+    expect(screen.queryByTestId('inbox-ask-drawer')).toBeNull();
+    expect(
+      (screen.getByLabelText('Select assistant model') as HTMLSelectElement)
+        .value,
+    ).toBe('model-b');
+    await waitFor(() => expect(screen.getByText(/Plan B answer/)).toBeTruthy());
+    expect(screen.getByText(/What should I do about B\?/)).toBeTruthy();
+    await waitFor(() =>
+      expect(screen.getByTestId('inbox-action-item-act-b')).toBeTruthy(),
+    );
+    expect(screen.queryByTestId('inbox-action-item-act-a')).toBeNull();
+    expect(
+      screen
+        .getByTestId('inbox-action-checkbox-act-b')
+        .getAttribute('data-state'),
+    ).toBe('checked');
+    expect(screen.getByTestId('inbox-agent-approve-run').textContent).toContain(
+      '(1)',
+    );
+    expect(mockClient.executeInboxActions).not.toHaveBeenCalled();
+    expect(mockClient.decideInboxCase).not.toHaveBeenCalled();
+  });
+
+  it('sends registered workspace ids and event kinds for selected queue events without local paths', async () => {
+    mocks.scopedSessions = [
+      makeSession({
+        sessionId: 'sess-alpha',
+        displayName: 'Alpha Session',
+        workspaceCwd: '/repo/alpha',
+        isWaitingForPermission: true,
+      }),
+      makeSession({
+        sessionId: 'sess-beta',
+        displayName: 'Beta Session',
+        workspaceCwd: '/repo/beta',
+        isWaitingForPermission: true,
+      }),
+    ];
+    mockClient.analyzeInbox.mockResolvedValue(makeAnalysis());
+
+    await act(async () => {
+      renderPanel();
+    });
+
+    const cards = await screen.findAllByTestId('event-inbox-card');
+    const alphaCard = cards.find((card) =>
+      card.getAttribute('data-event-id')?.startsWith('/repo/alpha\0'),
+    );
+    expect(alphaCard).toBeTruthy();
+    fireEvent.click(alphaCard!);
+    fireEvent.click(screen.getByTestId('event-inbox-ask-ai-button'));
+    fireEvent.change(screen.getByTestId('inbox-ask-input'), {
+      target: { value: 'Why is this blocked?' },
+    });
+    fireEvent.click(screen.getByTestId('inbox-ask-submit'));
+    await waitFor(() =>
+      expect(mockClient.analyzeInbox).toHaveBeenCalledTimes(1),
+    );
+
+    const prompt = mockClient.analyzeInbox.mock.calls[0]?.[0]
+      ?.question as string;
+    expect(prompt).not.toContain('/repo/alpha');
+    expect(prompt).not.toContain('sess-alpha\0');
+    const header = parseHeader(prompt);
+    expect(header).toMatchObject({
+      scope: 'selected',
+      selected: {
+        kind: 'event',
+        eventKind: 'permission_requested',
+        title: 'Waiting for approval',
+        summary: 'Alpha Session',
+        workspaceId: 'ws-a',
+        sessionId: 'sess-alpha',
+      },
+    });
+    expect(
+      (header['selected'] as Record<string, unknown>)['id'],
+    ).toBeUndefined();
+    expect(
+      (header['selected'] as Record<string, unknown>)['eventIds'],
+    ).toBeUndefined();
+  });
+
+  it('reflects workspace and binding filters in the view scope summary and prompt', async () => {
+    mocks.scopedSessions = [
+      makeSession({
+        sessionId: 'sess-alpha',
+        displayName: 'Alpha Session',
+        workspaceCwd: '/repo/alpha',
+        isWaitingForPermission: true,
+      }),
+      makeSession({
+        sessionId: 'sess-beta',
+        displayName: 'Beta Session',
+        workspaceCwd: '/repo/beta',
+        isWaitingForPermission: true,
+      }),
+    ];
+    mockClient.analyzeInbox.mockResolvedValue(makeAnalysis());
+
+    await act(async () => {
+      renderPanel();
+    });
+    await screen.findAllByTestId('event-inbox-card');
+
+    fireEvent.change(screen.getByTestId('event-inbox-workspace-filter'), {
+      target: { value: '/repo/alpha' },
+    });
+    fireEvent.change(screen.getByTestId('event-inbox-binding'), {
+      target: { value: 'exclude:source:review' },
+    });
+    fireEvent.click(screen.getByTestId('event-inbox-ask-ai-button'));
+    expect(screen.getByTestId('inbox-ask-context-summary').textContent).toMatch(
+      /exclude:source:review/,
+    );
+    fireEvent.change(screen.getByTestId('inbox-ask-input'), {
+      target: { value: 'Summarize this view' },
+    });
+    fireEvent.click(screen.getByTestId('inbox-ask-submit'));
+    await waitFor(() =>
+      expect(mockClient.analyzeInbox).toHaveBeenCalledTimes(1),
+    );
+    const alphaPrompt = mockClient.analyzeInbox.mock.calls[0]?.[0]
+      ?.question as string;
+    expect(alphaPrompt).not.toContain('/repo/alpha');
+    expect(parseHeader(alphaPrompt)).toMatchObject({
+      scope: 'view',
+      workspaceId: 'ws-a',
+      binding: 'exclude:source:review',
+    });
+
+    fireEvent.click(screen.getByTestId('inbox-ask-close'));
+    fireEvent.change(screen.getByTestId('event-inbox-workspace-filter'), {
+      target: { value: '/repo/beta' },
+    });
+    fireEvent.change(screen.getByTestId('event-inbox-binding'), {
+      target: { value: 'all' },
+    });
+    fireEvent.click(screen.getByTestId('event-inbox-ask-ai-button'));
+    fireEvent.change(screen.getByTestId('inbox-ask-input'), {
+      target: { value: 'Summarize beta view' },
+    });
+    fireEvent.click(screen.getByTestId('inbox-ask-submit'));
+    await waitFor(() =>
+      expect(mockClient.analyzeInbox).toHaveBeenCalledTimes(2),
+    );
+    const betaPrompt = mockClient.analyzeInbox.mock.calls[1]?.[0]
+      ?.question as string;
+    expect(betaPrompt).not.toContain('/repo/beta');
+    expect(parseHeader(betaPrompt)).toMatchObject({
+      scope: 'view',
+      workspaceId: 'ws-b',
+      binding: 'all',
+    });
+  });
+});

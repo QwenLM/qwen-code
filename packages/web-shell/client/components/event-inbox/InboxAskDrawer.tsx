@@ -10,7 +10,9 @@ import type {
   DaemonClient,
   DaemonInboxAgentState,
   DaemonInboxAnalysis,
+  DaemonInboxEvent,
   DaemonInboxProposedAction,
+  DaemonWorkspaceCapability,
 } from '@qwen-code/sdk/daemon';
 import { isRtlLanguage, useI18n } from '../../i18n';
 import { useOverlayLayer } from '../overlays/overlay-stack';
@@ -24,10 +26,13 @@ import {
 } from '../ui/drawer';
 import { Input } from '../ui/input';
 import { Spinner } from '../ui/spinner';
+import { SourcePreview, canInspectInboxSource } from './InboxAgent';
 import {
+  buildInboxAskContextKey,
   buildInboxAskPrompt,
   hasInboxAskSelection,
   hasInboxAskViewContext,
+  type InboxAskManualHandoff,
   type InboxAskScope,
   type InboxAskTarget,
 } from './inbox-ask-context';
@@ -37,12 +42,15 @@ export interface InboxAskDrawerProps {
   open: boolean;
   onClose: () => void;
   client: DaemonClient;
-  initial: DaemonInboxAgentState;
+  initial: DaemonInboxAgentState & {
+    append?: (messages: DaemonInboxAgentState['messages']) => void;
+    replace?: (messages: DaemonInboxAgentState['messages']) => void;
+  };
+  workspaces?: readonly DaemonWorkspaceCapability[];
   scopeDefault?: InboxAskScope;
   target?: InboxAskTarget;
   narrow: boolean;
-  onInspectEvent?: (eventId: string) => void;
-  onOpenManual?: () => void;
+  onOpenManual?: (handoff: InboxAskManualHandoff) => void;
 }
 
 const DEFAULT_VISIBLE_GROUP_EVENTS = 10;
@@ -138,6 +146,7 @@ function describeContext(
     return unique([
       target?.view,
       target?.filter,
+      target?.binding,
       target?.workspaceId,
       target?.searchQuery,
     ]);
@@ -158,10 +167,10 @@ export function InboxAskDrawer({
   onClose,
   client,
   initial,
+  workspaces,
   scopeDefault,
   target,
   narrow,
-  onInspectEvent,
   onOpenManual,
 }: InboxAskDrawerProps) {
   const { language, t } = useI18n();
@@ -183,6 +192,7 @@ export function InboxAskDrawer({
   const [question, setQuestion] = useState('');
   const [askedQuestion, setAskedQuestion] = useState<string | null>(null);
   const [result, setResult] = useState<DaemonInboxAnalysis>();
+  const [source, setSource] = useState<DaemonInboxEvent>();
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
   const [expandedGroupKeys, setExpandedGroupKeys] = useState<
@@ -224,6 +234,7 @@ export function InboxAskDrawer({
   useEffect(() => {
     if (!open) {
       abortInFlight();
+      setSource(undefined);
     } else if (!wasOpenRef.current) {
       setScope(resolveInitialScope(scopeDefault, target));
       setFailed(false);
@@ -235,6 +246,7 @@ export function InboxAskDrawer({
     abortInFlight();
     setResult(undefined);
     setAskedQuestion(null);
+    setSource(undefined);
     setFailed(false);
     setExpandedGroupKeys(new Set());
     setActionsLimit(DEFAULT_VISIBLE_ACTIONS);
@@ -264,6 +276,22 @@ export function InboxAskDrawer({
   const hasModels = initial.models.length > 0;
   const canSubmit = Boolean(selectedModel && question.trim());
 
+  const contextKey = buildInboxAskContextKey(effectiveScope, target);
+  const contextKeyRef = useRef(contextKey);
+  contextKeyRef.current = contextKey;
+  const previousContextKeyRef = useRef(contextKey);
+  useEffect(() => {
+    if (previousContextKeyRef.current === contextKey) return;
+    previousContextKeyRef.current = contextKey;
+    abortInFlight();
+    setResult(undefined);
+    setAskedQuestion(null);
+    setSource(undefined);
+    setFailed(false);
+    setExpandedGroupKeys(new Set());
+    setActionsLimit(DEFAULT_VISIBLE_ACTIONS);
+  }, [abortInFlight, contextKey]);
+
   const handleClose = useCallback(() => {
     abortInFlight();
     if (openRef.current) onClose();
@@ -279,6 +307,10 @@ export function InboxAskDrawer({
       requestGenRef.current += 1;
       const gen = requestGenRef.current;
       pendingRef.current?.abort();
+      const submittedContextKey = buildInboxAskContextKey(
+        effectiveScope,
+        target,
+      );
 
       const controller = new AbortController();
       pendingRef.current = controller;
@@ -293,14 +325,21 @@ export function InboxAskDrawer({
         if (
           controller.signal.aborted ||
           requestGenRef.current !== gen ||
+          contextKeyRef.current !== submittedContextKey ||
           !mountedRef.current ||
           !openRef.current
         ) {
           return;
         }
+        const turn = [
+          { role: 'user' as const, text: trimmed },
+          { role: 'assistant' as const, text: reply.answer },
+        ];
+        if (reply.reset) initial.replace?.(turn);
+        else initial.append?.(turn);
         setResult(reply);
         setAskedQuestion(trimmed);
-        setQuestion('');
+        setQuestion((current) => (current === rawQuestion ? '' : current));
         setExpandedGroupKeys(new Set());
         setActionsLimit(DEFAULT_VISIBLE_ACTIONS);
         inputRef.current?.focus();
@@ -320,7 +359,7 @@ export function InboxAskDrawer({
         }
       }
     },
-    [client, effectiveScope, selectedModel, target],
+    [client, effectiveScope, initial, selectedModel, target],
   );
 
   const eventsById = useMemo(
@@ -336,6 +375,8 @@ export function InboxAskDrawer({
     () => describeContext(effectiveScope, target),
     [effectiveScope, target],
   );
+  const inspectingSource =
+    source && canInspectInboxSource(source, workspaces) ? source : undefined;
 
   const drawerClassName = narrow
     ? `p-0 data-[vaul-drawer-direction=right]:inset-0 data-[vaul-drawer-direction=right]:w-full data-[vaul-drawer-direction=right]:max-w-none data-[vaul-drawer-direction=right]:sm:max-w-none data-[vaul-drawer-direction=right]:rounded-none data-[vaul-drawer-direction=right]:border-0 data-[vaul-drawer-direction=left]:inset-0 data-[vaul-drawer-direction=left]:w-full data-[vaul-drawer-direction=left]:max-w-none data-[vaul-drawer-direction=left]:sm:max-w-none data-[vaul-drawer-direction=left]:rounded-none data-[vaul-drawer-direction=left]:border-0 ${styles.drawer} ${styles.drawerNarrow}`
@@ -369,6 +410,11 @@ export function InboxAskDrawer({
         onEscapeKeyDown={(event) => {
           if (isImeComposingEscape(event)) {
             event.preventDefault();
+            return;
+          }
+          if (inspectingSource) {
+            event.preventDefault();
+            setSource(undefined);
             return;
           }
           event.stopPropagation();
@@ -406,7 +452,18 @@ export function InboxAskDrawer({
           </Button>
         </header>
 
-        <div className={styles.body} data-vaul-no-drag>
+        {inspectingSource && (
+          <SourcePreview
+            key={inspectingSource.id}
+            client={client}
+            source={inspectingSource}
+            onBack={() => setSource(undefined)}
+          />
+        )}
+        <div
+          className={`${styles.body} ${inspectingSource ? styles.hidden : ''}`}
+          data-vaul-no-drag
+        >
           <section className={styles.section} aria-label={ask('scopeLabel')}>
             <p className={styles.sectionLabel}>{ask('scopeLabel')}</p>
             <div
@@ -578,7 +635,10 @@ export function InboxAskDrawer({
                                 const label = formattedTime
                                   ? `${event.summary} · ${formattedTime}`
                                   : event.summary;
-                                return onInspectEvent ? (
+                                return canInspectInboxSource(
+                                  event,
+                                  workspaces,
+                                ) ? (
                                   <Button
                                     key={id}
                                     type="button"
@@ -586,7 +646,7 @@ export function InboxAskDrawer({
                                     className={styles.eventButton}
                                     data-testid={`inbox-ask-event-${id}`}
                                     aria-label={`${ask('inspectEvent')}: ${event.summary}`}
-                                    onClick={() => onInspectEvent(id)}
+                                    onClick={() => setSource(event)}
                                   >
                                     <span>{label}</span>
                                   </Button>
@@ -651,7 +711,9 @@ export function InboxAskDrawer({
                         size="sm"
                         className={styles.wrapButton}
                         data-testid="inbox-ask-open-manual"
-                        onClick={onOpenManual}
+                        onClick={() =>
+                          onOpenManual({ result, model: selectedModel })
+                        }
                       >
                         {ask('openManual')}
                       </Button>
@@ -664,8 +726,10 @@ export function InboxAskDrawer({
                   </p>
                   <div className={styles.actionsList}>
                     {actions.slice(0, actionsLimit).map((action) => {
+                      const actionEvent = eventsById.get(action.eventId);
                       const canInspect = Boolean(
-                        onInspectEvent && eventsById.has(action.eventId),
+                        actionEvent &&
+                          canInspectInboxSource(actionEvent, workspaces),
                       );
                       return (
                         <div
@@ -685,14 +749,15 @@ export function InboxAskDrawer({
                             </Badge>
                           </div>
                           <p className={styles.actionReason}>{action.reason}</p>
-                          {canInspect && (
+                          {canInspect && actionEvent && (
                             <div>
                               <Button
                                 type="button"
                                 variant="ghost"
                                 size="xs"
                                 className={styles.wrapButton}
-                                onClick={() => onInspectEvent!(action.eventId)}
+                                data-testid={`inbox-ask-action-inspect-${action.actionId}`}
+                                onClick={() => setSource(actionEvent)}
                               >
                                 {ask('inspectEvent')}
                               </Button>
@@ -726,7 +791,10 @@ export function InboxAskDrawer({
           )}
         </div>
 
-        <footer className={styles.footer} data-vaul-no-drag>
+        <footer
+          className={`${styles.footer} ${inspectingSource ? styles.hidden : ''}`}
+          data-vaul-no-drag
+        >
           <p className={styles.notice}>{ask('notice')}</p>
           {hasModels ? (
             <>
