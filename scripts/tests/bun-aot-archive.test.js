@@ -7,6 +7,7 @@
 import { spawnSync } from 'node:child_process';
 import {
   chmodSync,
+  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -168,15 +169,20 @@ it('prunes CLI-only chunks after AOT compilation while keeping worker-reachable 
   }
 });
 
-it('aborts chunk pruning safely when a reachable worker chunk uses a dynamic chunks/ import', () => {
+it.each([
+  'import(`./chunks/${name}`)',
+  'import(`./${name}.js`)',
+  "import('./' + name + '.js')",
+  'require(`./${name}`)',
+  'import(`../${name}.js`)',
+])('keeps all chunks when a worker dependency uses %s', (expression) => {
   const libDir = makeTempDir('qwen-aot-prune-dynamic-');
   writeFixture(libDir, 'cli.js', 'import "./chunks/cli-only.js";\n');
-  writeFixture(libDir, 'execution-worker.js', 'import "./chunks/exec.js";\n');
-  writeFixture(
-    libDir,
-    'chunks/exec.js',
-    'export const load = (name) => import(`./chunks/${name}`);\n',
-  );
+  const entry = expression.includes('../')
+    ? 'chunks/sub/exec.js'
+    : 'chunks/exec.js';
+  writeFixture(libDir, 'execution-worker.js', `import "./${entry}";`);
+  writeFixture(libDir, entry, `export const load = (name) => ${expression};`);
   writeFixture(libDir, 'chunks/cli-only.js', 'export const ui = 1;\n');
 
   const summary = pruneAotCliOnlyChunks(libDir);
@@ -211,7 +217,20 @@ it('deduplicates libopentui in lib/node_modules when lib/opentui-assets is compl
     'foreign',
   );
 
-  copyOpenTuiAddon(completePkg, 'linux-x64', modulesSrc);
+  const previewPkg = path.join(root, 'preview');
+  cpSync(completePkg, previewPkg, { recursive: true });
+  copyOpenTuiAddon(previewPkg, 'linux-x64', modulesSrc);
+  expect(
+    readFileSync(
+      path.join(
+        previewPkg,
+        'lib/node_modules/@opentui/core-linux-x64/libopentui.so',
+      ),
+      'utf8',
+    ),
+  ).toBe('elf-so');
+
+  copyOpenTuiAddon(completePkg, 'linux-x64', modulesSrc, true);
 
   expect(
     existsSync(
@@ -243,7 +262,7 @@ it('deduplicates libopentui in lib/node_modules when lib/opentui-assets is compl
 
   // Incomplete asset root: keep lib/node_modules/@opentui/core-linux-x64 as fallback.
   const incompletePkg = path.join(root, 'incomplete');
-  copyOpenTuiAddon(incompletePkg, 'linux-x64', modulesSrc);
+  copyOpenTuiAddon(incompletePkg, 'linux-x64', modulesSrc, true);
 
   expect(
     existsSync(
