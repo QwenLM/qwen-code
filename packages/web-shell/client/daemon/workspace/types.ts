@@ -120,6 +120,7 @@ import type {
   DaemonStatusReportDetail,
   DaemonStatusRequestOptions,
   DaemonUsageDashboard,
+  DaemonUsageDashboardProgressResponse,
   DaemonUsageRange,
   DaemonWriteMemoryRequest,
   DaemonWriteMemoryResult,
@@ -774,6 +775,9 @@ export interface DaemonWorkspaceActions
     heatmapDays?: number;
     refresh?: boolean;
   }): Promise<DaemonUsageDashboard>;
+  loadUsageDashboardProgress?(opts?: {
+    signal?: AbortSignal;
+  }): Promise<DaemonUsageDashboardProgressResponse>;
 
   // Skills
   loadSkillsStatus(): Promise<DaemonWorkspaceSkillsStatus>;

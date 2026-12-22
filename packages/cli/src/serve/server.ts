@@ -4675,7 +4675,7 @@ export function createServeApp(
   });
 
   mountLazyRoutes(app, {
-    match: (req) => /^\/usage\/dashboard\/?$/i.test(req.path),
+    match: (req) => /^\/usage\/dashboard(?:\/progress)?\/?$/i.test(req.path),
     register: async (r) =>
       (await import('./routes/usage-stats.js')).registerUsageStatsRoutes(r, {
         getLedgerRuntimeBaseDirs: () => [
