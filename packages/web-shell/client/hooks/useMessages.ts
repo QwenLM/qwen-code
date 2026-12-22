@@ -148,12 +148,12 @@ function isStandaloneAppendableUserBlock(
   );
 }
 
-interface TailProjectionResult {
+export interface TailProjectionResult {
   readonly messages: Message[];
   readonly delta?: MessageProjectionDelta;
 }
 
-function projectAppendedTailResult(
+export function projectAppendedTailResult(
   previous: MessageProjection | undefined,
   blocks: readonly DaemonTranscriptBlock[],
   t: Translator,
@@ -195,6 +195,10 @@ function projectAppendedTailResult(
   };
 }
 
+/**
+ * Messages-only test oracle wrapper over `projectAppendedTailResult`;
+ * production calls `projectAppendedTailResult` directly to preserve delta metadata.
+ */
 export function projectAppendedTailMessages(
   previous: MessageProjection | undefined,
   blocks: readonly DaemonTranscriptBlock[],
@@ -253,7 +257,7 @@ export function reuseUnchangedProjectedPrefix(
   return stabilized;
 }
 
-function projectStreamingTailResult(
+export function projectStreamingTailResult(
   previous: MessageProjection | undefined,
   blocks: readonly DaemonTranscriptBlock[],
   t: Translator,
@@ -379,6 +383,10 @@ function projectStreamingTailResult(
   };
 }
 
+/**
+ * Messages-only test oracle wrapper over `projectStreamingTailResult`;
+ * production calls `projectStreamingTailResult` directly to preserve delta metadata.
+ */
 export function projectStreamingTailMessages(
   previous: MessageProjection | undefined,
   blocks: readonly DaemonTranscriptBlock[],

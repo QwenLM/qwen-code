@@ -398,6 +398,22 @@ describe('resolveDisplayMessages and buildDisplayMessages', () => {
       expect(actual).toEqual(expected);
     }
 
+    // Cache metadata preserves hiddenCount and lastHiddenIndex across recap split.
+    const splitAfterHidden = resolveDisplayMessages(
+      null,
+      base,
+      recap(0, 'ms-1'),
+    );
+    expect(splitAfterHidden.hiddenCount).toBe(2);
+    expect(splitAfterHidden.lastHiddenIndex).toBe(3);
+    const splitBeforeHidden = resolveDisplayMessages(
+      null,
+      base,
+      recap(0, 'ms-2'),
+    );
+    expect(splitBeforeHidden.hiddenCount).toBe(2);
+    expect(splitBeforeHidden.lastHiddenIndex).toBe(3);
+
     // replace-one before lastHiddenIndex falls back cleanly.
     let cache: DisplayMessagesCache = resolveDisplayMessages(null, base, null);
     const editedBeforeHidden = base.slice();

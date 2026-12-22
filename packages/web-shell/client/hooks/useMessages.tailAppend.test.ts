@@ -15,6 +15,7 @@ import type {
 } from '@qwen-code/sdk/daemon';
 import {
   projectAppendedTailMessages,
+  projectAppendedTailResult,
   reuseUnchangedProjectedPrefix,
   transcriptBlocksToLocalizedMessages,
   useMessagesFromBlocks,
@@ -510,5 +511,69 @@ describe('useMessagesFromBlocks incremental tail append', () => {
       act(() => root.unmount());
       container.remove();
     }
+  });
+});
+
+describe('projectAppendedTailResult', () => {
+  it('emits an append-tail delta matching projectAppendedTailMessages', () => {
+    const prefixBlocks: DaemonTranscriptBlock[] = [
+      makeUserBlock('u-1', 'first'),
+      makeAssistantBlock('a-1', 'reply'),
+    ];
+    const previousMessages = transcriptBlocksToLocalizedMessages(
+      prefixBlocks,
+      t,
+    );
+    const nextBlocks = [...prefixBlocks, makeUserBlock('u-2', 'follow-up')];
+
+    const result = projectAppendedTailResult(
+      { blocks: prefixBlocks, messages: previousMessages, t },
+      nextBlocks,
+      t,
+    );
+    const messagesOnly = projectAppendedTailMessages(
+      { blocks: prefixBlocks, messages: previousMessages, t },
+      nextBlocks,
+      t,
+    );
+
+    expect(result).toBeDefined();
+    expect(result!.messages).toEqual(messagesOnly);
+    expect(result!.delta).toEqual({
+      kind: 'append-tail',
+      previous: previousMessages,
+      appendedStartIndex: previousMessages.length,
+    });
+    expect(result!.delta?.previous).toBe(previousMessages);
+  });
+
+  it('returns undefined when incremental tail append must bail out', () => {
+    const prefixBlocks: DaemonTranscriptBlock[] = [
+      makeUserBlock('u-1', 'first'),
+      makeAssistantBlock('a-1', 'reply'),
+    ];
+    const previousMessages = transcriptBlocksToLocalizedMessages(
+      prefixBlocks,
+      t,
+    );
+
+    expect(
+      projectAppendedTailResult(
+        { blocks: prefixBlocks, messages: previousMessages, t },
+        [...prefixBlocks, makeAssistantBlock('a-2', 'non-user tail')],
+        t,
+      ),
+    ).toBeUndefined();
+    expect(
+      projectAppendedTailResult(
+        { blocks: prefixBlocks, messages: previousMessages, t },
+        [
+          makeUserBlock('u-1', 'edited'),
+          prefixBlocks[1]!,
+          makeUserBlock('u-2', 'next'),
+        ],
+        t,
+      ),
+    ).toBeUndefined();
   });
 });
