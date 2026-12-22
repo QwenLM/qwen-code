@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { DEFAULT_MANAGED_WORKER_CONTAINER_PORT } from './managed-runtime-worker-options.js';
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { createServer } from 'node:http';
@@ -137,6 +138,7 @@ function historyFits(
 
 export async function startManagedCsiFileWorker(
   bootDocument: ManagedCsiFileBoot,
+  containerPort = DEFAULT_MANAGED_WORKER_CONTAINER_PORT,
 ): Promise<ManagedCsiFileWorkerHandle> {
   const boot = parseManagedCsiFileBoot(bootDocument);
   const pod = {
@@ -937,9 +939,12 @@ export async function startManagedCsiFileWorker(
     ]),
   );
   server.maxHeadersCount = 32;
+  // On Node >= 22, headersTimeout/requestTimeout govern active requests only
+  // (with headersTimeout <= requestTimeout), while keepAliveTimeout governs
+  // idle sockets between turns so cross-turn pauses reuse connections.
   server.headersTimeout = 5_000;
   server.requestTimeout = 5_000;
-  server.keepAliveTimeout = 1_000;
+  server.keepAliveTimeout = 60_000;
   let closing: Promise<void> | undefined;
   const close = () => {
     closed = true;
@@ -990,7 +995,7 @@ export async function startManagedCsiFileWorker(
       };
       server.once('error', onError);
       server.once('listening', onListening);
-      server.listen(43190, '0.0.0.0');
+      server.listen(containerPort, '0.0.0.0');
     });
     const address = server.address() as AddressInfo | null;
     if (!address)

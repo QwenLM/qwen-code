@@ -24,15 +24,17 @@ import { randomUUID } from 'node:crypto';
 import express from 'express';
 import request from 'supertest';
 import { afterAll, describe, expect, it, vi } from 'vitest';
+import type { ChatRecord } from '@qwen-code/qwen-code-core';
 import {
   GitWorktreeService,
-  SessionService,
   WorktreeDirtyCarryConflictError,
   createWorktreeSessionMarkerExclusive,
+} from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
+import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
+import {
   readWorktreeSessionStrict,
   writeWorktreeSession,
-  type ChatRecord,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/services/worktreeSessionService.js';
 import {
   BridgeTimeoutError,
   SessionNotFoundError,

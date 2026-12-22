@@ -20,7 +20,7 @@ import {
   resolveDaemonDiscoveryDir,
   type DaemonDiscoveryRecord,
 } from './daemon-discovery.js';
-import { writeStderrLine } from '../utils/stdioHelpers.js';
+import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 
 /**
  * A secret this daemon's operator issued to another daemon, so that daemon

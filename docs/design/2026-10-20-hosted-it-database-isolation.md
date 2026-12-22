@@ -48,24 +48,22 @@ database and process resources.
 
 ## CI shards
 
-The SDK Java workflow uses three Hosted MySQL jobs for Workspace,
-Runtime and Session Relay, and Workflow and Extensions. Replaying the original
-35-class roster against the successful
-[baseline](https://github.com/QwenLM/qwen-code/actions/runs/47022279235)
-projects about 41, 38 and 43 minutes of Failsafe execution for these groups.
-The estimate excludes job setup, queueing and the auxiliary gates.
+The SDK Java workflow uses four Hosted MySQL jobs. Public Workspace runs
+`HostedPublicWorkspaceIT` alone. Workspace, Runtime and Session Relay, and
+Workflow and Extensions share the remaining classes. See the
+[timing analysis](2026-12-14-managed-agent-java-ci.md).
 
 Each job checks that the shard manifest assigns every Hosted IT source exactly
 once. The report checker produces an exact class-only selector before running
 Maven. It then requires that same selector and complete shard coverage in the
 Failsafe XML, and rejects other selectors and failed tests. The reusable
-workflow succeeds only if all three jobs succeed. An immutable release ref
-that predates the manifest runs the complete original suite on the Workspace
-job.
+workflow requires every active shard to succeed. Older releases with a
+three-shard manifest keep those three selectors. Releases without a manifest
+run the complete original suite on Workspace. Unknown layouts fail the job.
 
 Each shard uses its own MySQL container, host port and cgroup. The Workspace
-job checks the latency report and runs the O4 gate. The Runtime and Session
-Relay job runs the Broker fault gates, and Workflow and Extensions runs the
+job checks the latency report. The Runtime and Session Relay job runs the
+Broker fault gates and O4, and Workflow and Extensions runs the
 Hosted admission gates. The auxiliary gates keep running after a failed
 Hosted verification when their setup succeeded. Each job uploads its Hosted
 reports before an auxiliary Maven clean can remove them.

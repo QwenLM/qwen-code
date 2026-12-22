@@ -36,7 +36,12 @@ overrides:
   '@grpc/grpc-js': ^1.14.5
   '@tybys/wasm-util': 0.10.3
   react-markdown: ^9.0.0
+  '@datafe-open/markdown-chart-echarts>papaparse': ^5.7.1
+  hast-util-from-html-isomorphic>hast-util-from-html: ^2.1.0
+  hast-util-from-html>parse5: ^8.1.1
   '@agentclientprotocol/sdk>zod': 4.6.6
+  '@modelcontextprotocol/client@2.6.0>zod': 4.6.6
+  '@modelcontextprotocol/core@2.6.0>zod': 4.6.6
   mermaid>katex: 0.18.2
   rehype-katex>katex: 0.18.2
   micromark-extension-math>katex: 0.18.2
@@ -51,7 +56,7 @@ overrides:
   ws@7: ^7.5.14
   ws@8: ^8.23.0
 
-pnpmfileChecksum: sha256-m2MFE0J9AEoENhFhNG+uLGNm4q7P/lR+KltKWqA+SJg=
+pnpmfileChecksum: sha256-xBtblfRkt8BKE43HUjexc02lokU5QEFkp/qcwctAsCA=
 
 importers:
 
@@ -91,6 +96,9 @@ importers:
       '@qwen-code/sdk':
         specifier: workspace:*
         version: link:packages/sdk-typescript
+      '@qwen-code/sdk-protocol':
+        specifier: workspace:*
+        version: link:packages/sdk-protocol
       '@qwen-code/web-shell':
         specifier: workspace:*
         version: link:packages/web-shell
@@ -409,8 +417,8 @@ importers:
   packages/acp-bridge:
     dependencies:
       '@agentclientprotocol/sdk':
-        specifier: ^0.14.1
-        version: 0.14.1(zod@4.6.6)
+        specifier: ^0.22.1
+        version: 0.22.1(zod@4.6.6)
       '@qwen-code/qwen-code-core':
         specifier: workspace:*
         version: link:../core
@@ -482,8 +490,11 @@ importers:
   packages/channels/base:
     dependencies:
       '@agentclientprotocol/sdk':
-        specifier: ^0.14.1
-        version: 0.14.1(zod@4.6.6)
+        specifier: ^0.22.1
+        version: 0.22.1(zod@4.6.6)
+      proper-lockfile:
+        specifier: ^4.1.2
+        version: 4.1.2
       remark-gfm:
         specifier: ^4.0.0
         version: 4.0.1(supports-color@7.2.0)
@@ -497,6 +508,9 @@ importers:
       '@types/mdast':
         specifier: ^4.0.4
         version: 4.0.4
+      '@types/proper-lockfile':
+        specifier: ^4.1.4
+        version: 4.1.4
       typescript:
         specifier: 5.8.3
         version: 5.8.3
@@ -766,8 +780,8 @@ importers:
         specifier: ^1.1.0
         version: 1.1.0(@grpc/grpc-js@1.14.5)(express@5.2.1(supports-color@7.2.0))
       '@agentclientprotocol/sdk':
-        specifier: ^0.14.1
-        version: 0.14.1(zod@4.6.6)
+        specifier: ^0.22.1
+        version: 0.22.1(zod@4.6.6)
       '@alcalzone/ansi-tokenize':
         specifier: 0.3.0
         version: 0.3.0
@@ -933,9 +947,6 @@ importers:
       remark-gfm:
         specifier: ^4.0.0
         version: 4.0.1(supports-color@7.2.0)
-      remark-math:
-        specifier: ^6.0.0
-        version: 6.0.0(supports-color@7.2.0)
       remark-parse:
         specifier: ^11.0.0
         version: 11.0.0(supports-color@7.2.0)
@@ -987,6 +998,9 @@ importers:
       yauzl:
         specifier: ^3.4.0
         version: 3.4.0
+      yazl:
+        specifier: ^3.3.1
+        version: 3.3.1
       zod:
         specifier: ^4.6.6
         version: 4.6.6
@@ -1054,6 +1068,9 @@ importers:
       '@types/yauzl':
         specifier: ^2.9.1
         version: 2.10.3
+      '@types/yazl':
+        specifier: ^3.3.0
+        version: 3.3.1
       ajv:
         specifier: ^8.17.1
         version: 8.20.0
@@ -1119,11 +1136,11 @@ importers:
         specifier: 0.32.0
         version: 0.32.0
       '@modelcontextprotocol/client':
-        specifier: 2.4.0
-        version: 2.4.0
+        specifier: 2.6.0
+        version: 2.6.0
       '@modelcontextprotocol/core':
-        specifier: 2.4.0
-        version: 2.4.0
+        specifier: 2.6.0
+        version: 2.6.0
       '@modelcontextprotocol/sdk':
         specifier: ^1.32.2
         version: 1.32.2(supports-color@7.2.0)(zod@4.6.6)
@@ -1214,6 +1231,9 @@ importers:
       dotenv:
         specifier: ^17.1.0
         version: 17.4.2
+      entities:
+        specifier: ^4.5.0
+        version: 4.5.0
       fast-levenshtein:
         specifier: ^2.0.6
         version: 2.0.6
@@ -1223,6 +1243,9 @@ importers:
       fdir:
         specifier: ^6.4.6
         version: 6.5.0(picomatch@4.0.5)
+      fflate:
+        specifier: ^0.8.2
+        version: 0.8.3
       fzf:
         specifier: ^0.5.2
         version: 0.5.2
@@ -1966,8 +1989,8 @@ importers:
   packages/qwen-live:
     dependencies:
       '@agentclientprotocol/sdk':
-        specifier: ^0.14.1
-        version: 0.14.1(zod@4.6.6)
+        specifier: ^0.22.1
+        version: 0.22.1(zod@4.6.6)
       '@node-rs/jieba':
         specifier: 2.0.2
         version: 2.0.2
@@ -2009,6 +2032,25 @@ importers:
         specifier: ^3.1.1
         version: 3.2.7(@types/debug@4.1.13)(@types/node@22.20.1)(jiti@2.7.0)(jsdom@26.1.0(supports-color@7.2.0))(lightningcss@1.32.0)(msw@2.10.4(@types/node@22.20.1)(typescript@5.8.3))(supports-color@7.2.0)(tsx@4.20.3)(yaml@2.9.0)
 
+  packages/sdk-protocol:
+    dependencies:
+      '@qwen-code/acp-bridge':
+        specifier: workspace:*
+        version: link:../acp-bridge
+      '@qwen-code/qwen-code-core':
+        specifier: workspace:*
+        version: link:../core
+    devDependencies:
+      '@types/node':
+        specifier: ^22.0.0
+        version: 22.20.1
+      eslint:
+        specifier: ^8.57.0
+        version: 8.57.1(supports-color@7.2.0)
+      typescript:
+        specifier: 5.8.3
+        version: 5.8.3
+
   packages/sdk-typescript:
     dependencies:
       '@modelcontextprotocol/sdk':
@@ -2024,6 +2066,9 @@ importers:
       '@qwen-code/qwen-code-core':
         specifier: workspace:*
         version: link:../core
+      '@qwen-code/sdk-protocol':
+        specifier: workspace:*
+        version: link:../sdk-protocol
       '@types/node':
         specifier: ^22.0.0
         version: 22.20.1
@@ -2054,27 +2099,136 @@ importers:
 
   packages/serve:
     dependencies:
+      '@agentclientprotocol/sdk':
+        specifier: ^0.22.1
+        version: 0.22.1(zod@4.6.6)
+      '@google/genai':
+        specifier: 2.6.0
+        version: 2.6.0(@modelcontextprotocol/sdk@1.32.2(supports-color@7.2.0)(zod@4.6.6))(supports-color@7.2.0)
       '@qwen-code/acp-bridge':
         specifier: workspace:*
         version: link:../acp-bridge
+      '@qwen-code/channel-base':
+        specifier: workspace:*
+        version: link:../channels/base
+      '@qwen-code/channel-dingtalk':
+        specifier: workspace:*
+        version: link:../channels/dingtalk
+      '@qwen-code/channel-dws':
+        specifier: workspace:*
+        version: link:../channels/dws
+      '@qwen-code/channel-email':
+        specifier: workspace:*
+        version: link:../channels/email
+      '@qwen-code/channel-feishu':
+        specifier: workspace:*
+        version: link:../channels/feishu
+      '@qwen-code/channel-generic-webhook':
+        specifier: workspace:*
+        version: link:../channels/generic-webhook
+      '@qwen-code/channel-github':
+        specifier: workspace:*
+        version: link:../channels/github
+      '@qwen-code/channel-gitlab':
+        specifier: workspace:*
+        version: link:../channels/gitlab
+      '@qwen-code/channel-qqbot':
+        specifier: workspace:*
+        version: link:../channels/qqbot
+      '@qwen-code/channel-telegram':
+        specifier: workspace:*
+        version: link:../channels/telegram
+      '@qwen-code/channel-wecom':
+        specifier: workspace:*
+        version: link:../channels/wecom
+      '@qwen-code/channel-weixin':
+        specifier: workspace:*
+        version: link:../channels/weixin
       '@qwen-code/qwen-code-core':
         specifier: workspace:*
         version: link:../core
+      '@qwen-code/sdk':
+        specifier: workspace:*
+        version: link:../sdk-typescript
+      '@qwen-code/settings':
+        specifier: workspace:*
+        version: link:../settings
+      '@qwen-code/web-templates':
+        specifier: workspace:*
+        version: link:../web-templates
       ansi-regex:
         specifier: 6.2.2
         version: 6.2.2
+      command-exists:
+        specifier: ^1.2.9
+        version: 1.2.9
       proper-lockfile:
         specifier: ^4.1.2
         version: 4.1.2
+      remark-gfm:
+        specifier: ^4.0.0
+        version: 4.0.1(supports-color@7.2.0)
+      remark-math:
+        specifier: ^6.0.0
+        version: 6.0.0(supports-color@7.2.0)
       remark-parse:
         specifier: ^11.0.0
         version: 11.0.0(supports-color@7.2.0)
+      saxes:
+        specifier: 6.0.0
+        version: 6.0.0
+      string-width:
+        specifier: ^7.1.0
+        version: 7.2.0
+      strip-ansi:
+        specifier: ^7.1.0
+        version: 7.1.2
+      strip-json-comments:
+        specifier: ^3.1.1
+        version: 3.1.1
       undici:
         specifier: 7.30.2
         version: 7.30.2
       unified:
         specifier: ^11.0.0
         version: 11.0.5
+      ws:
+        specifier: ^8.23.0
+        version: 8.23.1
+      zod:
+        specifier: ^4.6.6
+        version: 4.6.6
+    devDependencies:
+      '@types/command-exists':
+        specifier: ^1.2.3
+        version: 1.2.3
+      '@types/yargs':
+        specifier: ^17.0.32
+        version: 17.0.33
+      typescript:
+        specifier: 5.8.3
+        version: 5.8.3
+      vitest:
+        specifier: ^3.1.1
+        version: 3.2.7(@types/debug@4.1.13)(@types/node@20.19.1)(jiti@2.7.0)(jsdom@26.1.0(supports-color@7.2.0))(lightningcss@1.32.0)(msw@2.10.4(@types/node@20.19.1)(typescript@5.8.3))(supports-color@7.2.0)(tsx@4.20.3)(yaml@2.9.0)
+
+  packages/settings:
+    dependencies:
+      '@qwen-code/qwen-code-core':
+        specifier: workspace:*
+        version: link:../core
+      dotenv:
+        specifier: ^17.1.0
+        version: 17.4.2
+      jsonc-parser:
+        specifier: ^3.3.1
+        version: 3.3.1
+      proper-lockfile:
+        specifier: ^4.1.2
+        version: 4.1.2
+      strip-json-comments:
+        specifier: ^3.1.1
+        version: 3.1.1
       zod:
         specifier: ^4.6.6
         version: 4.6.6
@@ -2086,20 +2240,11 @@ importers:
         specifier: ^3.1.1
         version: 3.2.7(@types/debug@4.1.13)(@types/node@20.19.1)(jiti@2.7.0)(jsdom@26.1.0(supports-color@7.2.0))(lightningcss@1.32.0)(msw@2.10.4(@types/node@20.19.1)(typescript@5.8.3))(supports-color@7.2.0)(tsx@4.20.3)(yaml@2.9.0)
 
-  packages/settings:
-    devDependencies:
-      typescript:
-        specifier: 5.8.3
-        version: 5.8.3
-      vitest:
-        specifier: ^3.1.1
-        version: 3.2.7(@types/debug@4.1.13)(@types/node@20.19.1)(jiti@2.7.0)(jsdom@26.1.0(supports-color@7.2.0))(lightningcss@1.32.0)(msw@2.10.4(@types/node@20.19.1)(typescript@5.8.3))(supports-color@7.2.0)(tsx@4.20.3)(yaml@2.9.0)
-
   packages/vscode-ide-companion:
     dependencies:
       '@agentclientprotocol/sdk':
-        specifier: ^0.14.1
-        version: 0.14.1(zod@4.6.6)
+        specifier: ^0.22.1
+        version: 0.22.1(zod@4.6.6)
       '@modelcontextprotocol/sdk':
         specifier: ^1.32.2
         version: 1.32.2(supports-color@7.2.0)(zod@4.6.6)
@@ -2302,6 +2447,9 @@ importers:
       tailwind-merge:
         specifier: ^3.6.0
         version: 3.6.0
+      tldts:
+        specifier: ^6.1.86
+        version: 6.1.86
       turndown:
         specifier: ^7.2.4
         version: 7.2.4
@@ -2330,6 +2478,9 @@ importers:
       '@qwen-code/sdk':
         specifier: workspace:*
         version: link:../sdk-typescript
+      '@qwen-code/sdk-protocol':
+        specifier: workspace:*
+        version: link:../sdk-protocol
       '@tailwindcss/vite':
         specifier: ^4.3.2
         version: 4.3.2(vite@5.4.21(@types/node@22.20.1)(lightningcss@1.32.0))
@@ -2387,6 +2538,12 @@ importers:
       react-dom:
         specifier: ^19.2.4
         version: 19.2.4(react@19.2.4)
+      react-dom18:
+        specifier: npm:react-dom@18.3.1
+        version: react-dom@18.3.1(react@19.2.4)
+      react18:
+        specifier: npm:react@18.3.1
+        version: react@18.3.1
       rehype-katex:
         specifier: ^7.0.1
         version: 7.0.1
@@ -2470,11 +2627,6 @@ packages:
         optional: true
       express:
         optional: true
-
-  '@agentclientprotocol/sdk@0.14.1':
-    resolution: {integrity: sha512-b6r3PS3Nly+Wyw9U+0nOr47bV8tfS476EgyEMhoKvJCZLbgqoDFN7DJwkxL88RR0aiOqOYV1ZnESHqb+RmdH8w==}
-    peerDependencies:
-      zod: 4.6.6
 
   '@agentclientprotocol/sdk@0.22.1':
     resolution: {integrity: sha512-DfqXtl/8gO9NImq094MTaCXEU2vkhh6v7q/kT+9UjZxUqj8hYaya2OjLVIqn16MzNHcXEpShTR2RIauLSYeDQQ==}
@@ -3923,16 +4075,16 @@ packages:
     resolution: {integrity: sha512-LxCou/CSYQ6dwEnjhLZY0KnEuc8V4UJ3IEQCl/uR2yHobSQIEdJKUlKLRYRF5i5FqRGHy1eK7une3aAWDHLtig==}
     engines: {node: '>=20'}
 
-  '@modelcontextprotocol/client@2.4.0':
-    resolution: {integrity: sha512-LgrD2OphHuG12vfKFKz6SOnq7bKHQmhGJIAYdD+MZBn2npHEyry6uD8zvktodtl5CQM85MO0anUyD9JwmUmxww==}
+  '@modelcontextprotocol/client@2.6.0':
+    resolution: {integrity: sha512-I7lOxh0EitQQ8NkzuA7uQ5iF2adnJerxi0TVoLm5ARl7SnlrzpxeO6oH5QjedITWgndGT/j1gJJeUDLbqPOY3A==}
     engines: {node: '>=20'}
 
   '@modelcontextprotocol/core@2.2.0':
     resolution: {integrity: sha512-iLhmprRmWI8EcosOA3wVvww22z02NkgqhV4fBH6f/odQBsi7xnJc0HGmi21yWO+/iKw2yzqVE127Zhna5/+JXw==}
     engines: {node: '>=20'}
 
-  '@modelcontextprotocol/core@2.4.0':
-    resolution: {integrity: sha512-z8QBKqdfXLPzkLQuG4xp8hrVEMm1PZ1IgxMN2sMbJiFiAKOWXnAzogXn2W4aqIBlP1ea6U5yiqVquvUNM1Cj6Q==}
+  '@modelcontextprotocol/core@2.6.0':
+    resolution: {integrity: sha512-FQ6rdYfD52Nn+wQCUYi+QpHNvFfiBobEcWyUYsWCo4gbmwHoaDwaTTjRQccRW7d4MtfQgdG1JlNlkGh5OzR5bA==}
     engines: {node: '>=20'}
 
   '@modelcontextprotocol/ext-apps@1.7.5':
@@ -6340,6 +6492,9 @@ packages:
   '@types/yauzl@3.4.0':
     resolution: {integrity: sha512-NRPn5w6h8dhcnmx3YIRQcqMywY/+nND/uOkJessedcrowO3C0AssHp3tMJpxKAwOhFOo0OV1y9VtsC5hbKKBAw==}
 
+  '@types/yazl@3.3.1':
+    resolution: {integrity: sha512-DIWfCKpsTp6hE5BDBHV3+fIL/bLUF9Bv13iDrWnMlmhQpH67buNvI291ZauQ1xcccxK3FqQ9honnXpq4R8NMuQ==}
+
   '@typescript-eslint/eslint-plugin@7.18.0':
     resolution: {integrity: sha512-94EQTWZ40mzBc42ATNIBimBEDltSJ9RQHCC8vc/PDbxi4k8dVwUAv4o98dk50M1zB+JGFxp43FP7f8+FP8R6Sw==}
     engines: {node: ^18.18.0 || >=20.0.0}
@@ -8124,6 +8279,10 @@ packages:
     resolution: {integrity: sha512-kxL7msIffSuh9aaFAMD7rxAIuTRMAHMeBtgHW2yUdWw732ZNh4MehkF2gdjvtdmikkaIP9bFDDJOPlsvm7avrA==}
     engines: {node: '>=20.19.0'}
 
+  entities@9.0.0:
+    resolution: {integrity: sha512-oJFNDJg3kTPwAD1cNn2+WmUq4wFoo09npc3Ydf1D7ED4smRiWrsKnaLxykrTWgyGEcusc87P5dxlAleol9kpkg==}
+    engines: {node: '>=20.19.0'}
+
   env-paths@2.2.1:
     resolution: {integrity: sha512-+h1lkLKhZMTYjog1VEpJNG7NZJWcuc2DDk/qsqSTRRCOXiLjeQ1d1/udrUGhqMxUgAlwKNZ0cf2uqan5GLuS2A==}
     engines: {node: '>=6'}
@@ -8745,6 +8904,7 @@ packages:
   glob@12.0.0:
     resolution: {integrity: sha512-5Qcll1z7IKgHr5g485ePDdHcNQY0k2dtv/bjYy0iuyGxQw2qSOiiXUXJ+AYQpg3HNoUMHqAruX478Jeev7UULw==}
     engines: {node: 20 || >=22}
+    deprecated: Old versions of glob are not supported, and contain widely publicized security vulnerabilities, which have been fixed in the current version. Please update. Support for old versions may be purchased (at exorbitant rates) by contacting i@izs.me
     hasBin: true
 
   glob@14.0.6:
@@ -8863,8 +9023,8 @@ packages:
   hast-util-from-html-isomorphic@2.0.0:
     resolution: {integrity: sha512-zJfpXq44yff2hmE0XmwEOzdWin5xwH+QIhMLOScpX91e/NSGPsAzNCvLQDIEPyO2TXi+lBmU6hjLIhV8MwP2kw==}
 
-  hast-util-from-html@2.0.3:
-    resolution: {integrity: sha512-CUSRHXyKjzHov8yKsQjGOElXy/3EKpyX56ELnkHH34vDVw1N1XSQ1ZcAvTyAPtGqLTuKP/uxM+aLkSPqF/EtMw==}
+  hast-util-from-html@2.1.0:
+    resolution: {integrity: sha512-873p9AuH93gBnATbH8rU3YvjTKxyrIeWd/M9tiLMzn3G82Os0xhQurctfnbYUSrDXoyjbJGpJ2qmTpefMw7ZaQ==}
 
   hast-util-from-parse5@8.0.3:
     resolution: {integrity: sha512-3kxEVkEKt0zvcZ3hCRYI8rqrgwtlIOFMWkbclACvjlDw8Li9S2hk/d51OI0nr/gIpdMHNepwgOKqZ/sy0Clpyg==}
@@ -10625,8 +10785,8 @@ packages:
   pako@1.0.11:
     resolution: {integrity: sha512-4hLB8Py4zZce5s4yd9XzopqwVv/yGNhV1Bl8NTmCq1763HeK2+EwVTv+leGeL13Dnh2wfbqowVPXCIO0z4taYw==}
 
-  papaparse@5.5.4:
-    resolution: {integrity: sha512-SwzWD9gl/ElwYLCI0nUja1mFJzjq2D8ziShfNBa7zCHzkOozeOGDwHWQ+tvCzEZcewecWZ5U7kUopDnG+DFYEQ==}
+  papaparse@5.7.2:
+    resolution: {integrity: sha512-yRPSoKeuvndaxIyK7YYBQ0ZA9OvF7DkDIH4PYB5Ro7lUi3nB8hQhqELHlJ1DwyrTa25jORyhyiG0OsN1RbBdhA==}
 
   parent-module@1.0.1:
     resolution: {integrity: sha512-GQ2EWRpQV8/o+Aw8YqtfZZPfNRWZYkbidE9k5rpl/hC3vtHHBfGm2Ifi6qWV+coDGkrUKZAxE3Lot5kcsRlh+g==}
@@ -10672,6 +10832,9 @@ packages:
 
   parse5@8.0.1:
     resolution: {integrity: sha512-z1e/HMG90obSGeidlli3hj7cbocou0/wa5HacvI3ASx34PecNjNQeaHNo5WIZpWofN9kgkqV1q5YvXe3F0FoPw==}
+
+  parse5@8.1.1:
+    resolution: {integrity: sha512-EcR/6WDcU7b2N3vQSxKALCk9lXGtUMQxXio008OEMBE0kavu/7JLfBEeFPzi43nMqVDSbEn3QCK+BMCc9zO//w==}
 
   parseley@0.13.1:
     resolution: {integrity: sha512-uNBJZzmb60l6p6VWLTmevizNAGnE0xoSf1n0B4q3ntegDNzcS68NRCcBDZTcyXHxt2XhBChsCuqj4M+nChvE/A==}
@@ -11131,6 +11294,11 @@ packages:
   react-devtools-core@6.1.5:
     resolution: {integrity: sha512-ePrwPfxAnB+7hgnEr8vpKxL9cmnp7F322t8oqcPshbIQQhDKgFDW4tjhF2wjVbdXF9O/nyuy3sQWd9JGpiLPvA==}
 
+  react-dom@18.3.1:
+    resolution: {integrity: sha512-5m4nQKp+rZRb09LNH59GM4BxTh9251/ylbKIbpe7TpGxfJ+9kv6BLkLBXIjjspbgbnIBNqlI23tRnTWT0snUIw==}
+    peerDependencies:
+      react: ^19.2.4
+
   react-dom@19.2.4:
     resolution: {integrity: sha512-AXJdLo8kgMbimY95O2aKQqsz2iWi9jMgKJhRBAxECE4IFxfcazB2LmzloIoibJI3C12IlY20+KFaLv+71bUJeQ==}
     peerDependencies:
@@ -11202,6 +11370,10 @@ packages:
     peerDependenciesMeta:
       '@types/react':
         optional: true
+
+  react@18.3.1:
+    resolution: {integrity: sha512-wS+hAgJShR0KhEvPJArfuPVN1+Hz1t0Y6n5jLrGQbkb4urgPE/0Rve+1kMB1v/oWgHgm4WIcV+i7F2pTVj+2iQ==}
+    engines: {node: '>=0.10.0'}
 
   react@19.2.4:
     resolution: {integrity: sha512-9nfp2hYpCwOjAN+8TZFGhtWEwgvWHXqESH8qT89AT/lWklpLON22Lc8pEtnpsZz7VmawabSU0gCjnj8aC0euHQ==}
@@ -11471,6 +11643,9 @@ packages:
   saxes@6.0.0:
     resolution: {integrity: sha512-xAg7SOnEhrm5zI3puOOKyy1OMcMlIJZYNJY7xLBwSze0UjhPLnWfj2GF2EpT0jmzaJKIWKHLsaSSajf35bcYnA==}
     engines: {node: '>=v12.22.7'}
+
+  scheduler@0.23.2:
+    resolution: {integrity: sha512-UOShsPwz7NrMUqhR6t0hWjFduvOzbtv7toDH1/hIrfRNIDBnnBWd0CwJTGvTpngVlmwGCdP9/Zl/tVrDqcuYzQ==}
 
   scheduler@0.26.0:
     resolution: {integrity: sha512-NlHwttCI/l5gCPR3D1nNXtWABUmBwvZpEQiD4IXSbIDq8BzLIK/7Ir5gTFSGZDUu37K5cMNp0hFtzO38sC7gWA==}
@@ -12872,6 +13047,9 @@ packages:
   yazl@2.5.1:
     resolution: {integrity: sha512-phENi2PLiHnHb6QBVot+dJnaAZ0xosj7p3fWl+znIjBDlnMI2PsZCJZ306BPTFOaHf5qdDEI8x5qFrSOBN5vrw==}
 
+  yazl@3.3.1:
+    resolution: {integrity: sha512-BbETDVWG+VcMUle37k5Fqp//7SDOK2/1+T7X8TD96M3D9G8jK5VLUdQVdVjGi8im7FGkazX7kk5hkU8X4L5Bng==}
+
   yocto-queue@0.1.0:
     resolution: {integrity: sha512-rVksvsnNCdJ/ohGc6xgPwyN8eheCxsiLM8mxuE/t/mOVqJewPuO1miLpTHQiRgTKCLexL4MeAFVagts7HmNZ2Q==}
     engines: {node: '>=10'}
@@ -12937,7 +13115,7 @@ snapshots:
       '@grpc/grpc-js': 1.14.5
       express: 5.2.1(supports-color@7.2.0)
 
-  '@agentclientprotocol/sdk@0.14.1(zod@4.6.6)':
+  '@agentclientprotocol/sdk@0.22.1(zod@4.6.6)':
     dependencies:
       zod: 4.6.6
 
@@ -13405,7 +13583,7 @@ snapshots:
     dependencies:
       '@datafe-open/markdown-chart': 0.4.1
       echarts: 6.1.0
-      papaparse: 5.5.4
+      papaparse: 5.7.2
 
   '@datafe-open/markdown-chart-kpi@0.4.1':
     dependencies:
@@ -14366,9 +14544,10 @@ snapshots:
       pkce-challenge: 5.0.0
       zod: 4.6.7
 
-  '@modelcontextprotocol/client@2.4.0':
+  '@modelcontextprotocol/client@2.6.0':
     dependencies:
-      '@modelcontextprotocol/core': 2.4.0
+      '@modelcontextprotocol/core': 2.6.0
+      '@opentelemetry/api': 1.9.0
       cross-spawn: 7.1.2
       eventsource: 3.0.7
       eventsource-parser: 3.1.1
@@ -14380,7 +14559,7 @@ snapshots:
     dependencies:
       zod: 4.6.7
 
-  '@modelcontextprotocol/core@2.4.0':
+  '@modelcontextprotocol/core@2.6.0':
     dependencies:
       zod: 4.6.6
 
@@ -16852,6 +17031,10 @@ snapshots:
     dependencies:
       '@types/node': 22.20.1
 
+  '@types/yazl@3.3.1':
+    dependencies:
+      '@types/node': 22.20.1
+
   '@typescript-eslint/eslint-plugin@7.18.0(@typescript-eslint/parser@7.18.0(eslint@8.57.1(supports-color@7.2.0))(supports-color@7.2.0)(typescript@5.8.3))(eslint@8.57.1(supports-color@7.2.0))(supports-color@7.2.0)(typescript@5.8.3)':
     dependencies:
       '@eslint-community/regexpp': 4.12.1
@@ -19072,6 +19255,8 @@ snapshots:
 
   entities@8.1.0: {}
 
+  entities@9.0.0: {}
+
   env-paths@2.2.1: {}
 
   environment@1.1.0: {}
@@ -20207,15 +20392,15 @@ snapshots:
     dependencies:
       '@types/hast': 3.0.5
       hast-util-from-dom: 5.0.1
-      hast-util-from-html: 2.0.3
+      hast-util-from-html: 2.1.0
       unist-util-remove-position: 5.0.0
 
-  hast-util-from-html@2.0.3:
+  hast-util-from-html@2.1.0:
     dependencies:
       '@types/hast': 3.0.5
       devlop: 1.1.0
       hast-util-from-parse5: 8.0.3
-      parse5: 7.3.0
+      parse5: 8.1.1
       vfile: 6.0.3
       vfile-message: 4.0.3
 
@@ -22331,7 +22516,7 @@ snapshots:
 
   pako@1.0.11: {}
 
-  papaparse@5.5.4: {}
+  papaparse@5.7.2: {}
 
   parent-module@1.0.1:
     dependencies:
@@ -22399,6 +22584,10 @@ snapshots:
   parse5@8.0.1:
     dependencies:
       entities: 8.0.0
+
+  parse5@8.1.1:
+    dependencies:
+      entities: 9.0.0
 
   parseley@0.13.1:
     dependencies:
@@ -22900,6 +23089,12 @@ snapshots:
       - bufferutil
       - utf-8-validate
 
+  react-dom@18.3.1(react@19.2.4):
+    dependencies:
+      loose-envify: 1.4.0
+      react: 19.2.4
+      scheduler: 0.23.2
+
   react-dom@19.2.4(react@19.2.4):
     dependencies:
       react: 19.2.4
@@ -22972,6 +23167,10 @@ snapshots:
       tslib: 2.8.1
     optionalDependencies:
       '@types/react': 19.2.10
+
+  react@18.3.1:
+    dependencies:
+      loose-envify: 1.4.0
 
   react@19.2.4: {}
 
@@ -23337,6 +23536,10 @@ snapshots:
   saxes@6.0.0:
     dependencies:
       xmlchars: 2.2.0
+
+  scheduler@0.23.2:
+    dependencies:
+      loose-envify: 1.4.0
 
   scheduler@0.26.0: {}
 
@@ -25051,6 +25254,10 @@ snapshots:
   yazl@2.5.1:
     dependencies:
       buffer-crc32: 0.2.13
+
+  yazl@3.3.1:
+    dependencies:
+      buffer-crc32: 1.0.0
 
   yocto-queue@0.1.0: {}
 

@@ -1,10 +1,4 @@
-import {
-  devices,
-  expect,
-  test,
-  type Locator,
-  type Page,
-} from '@playwright/test';
+import { devices, expect, test, type Locator, type Page } from './utils/test';
 import { mkdtemp, mkdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -383,14 +377,14 @@ test('ranks frequent prompts, syncs pin/delete across devices, and supports one-
     ).toHaveText('check build output');
 
     // One-tap send on mobile submits the frequent prompt directly and increments count to ×3.
-    const frequentRowMobile = mobilePanel
-      .locator('[data-web-shell-history-row]')
+    const frequentEntryMobile = mobilePanel
+      .locator('[data-web-shell-history-item]')
       .filter({ hasText: '处理 CI 报错和评论' });
     const sentPrompt = mobile.waitForResponse(
       (res) =>
         res.request().method() === 'POST' && res.url().endsWith('/prompt'),
     );
-    await frequentRowMobile.locator('[data-web-shell-history-send]').click();
+    await frequentEntryMobile.locator('[data-web-shell-history-send]').tap();
     expect([200, 202]).toContain((await sentPrompt).status());
     await expect(mobilePanel).toHaveCount(0);
 
@@ -399,15 +393,19 @@ test('ranks frequent prompts, syncs pin/delete across devices, and supports one-
     await expect(
       mobilePanel.locator('[data-web-shell-history-count]').first(),
     ).toHaveText('×3');
-    const pinnedRowMobile = mobilePanel
-      .locator('[data-web-shell-history-row]')
+    const pinnedEntryMobile = mobilePanel
+      .locator('[data-web-shell-history-item]')
       .filter({ hasText: 'check build output' });
     const deletedRes = mobile.waitForResponse(
       (res) =>
         res.request().method() === 'DELETE' &&
         res.url().includes('/input-history'),
     );
-    await pinnedRowMobile.locator('[data-web-shell-history-delete]').click();
+    await pinnedEntryMobile.locator('[data-web-shell-history-more]').click();
+    await pinnedEntryMobile.locator('[data-web-shell-history-delete]').click();
+    await pinnedEntryMobile
+      .locator('[data-web-shell-history-delete-confirm]')
+      .click();
     expect((await deletedRes).status()).toBe(200);
     await expect(mobilePanel).not.toContainText('check build output');
 

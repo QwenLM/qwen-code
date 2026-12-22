@@ -9,6 +9,7 @@ import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 public final class StoreModels {
     private StoreModels() {
@@ -98,7 +99,7 @@ public final class StoreModels {
             List<Map<String, Object>> input, String payloadDigest,
             String status, boolean submissionAttempted,
             String harnessEventEpoch,
-            Long harnessLastEventId, String dispatchOwner,
+            Long harnessLastEventId, long harnessLastDeltaId, String dispatchOwner,
             Long dispatchLeaseUntil, int retryCount, int consecutiveFailures,
             int budgetExemptFailures, Long retryAfter, String errorCode,
             String errorMessage,
@@ -114,10 +115,29 @@ public final class StoreModels {
                 int budgetExemptFailures, Long retryAfter, String errorCode,
                 String errorMessage,
                 long createdAt, long updatedAt, Long completedAt,
+                long version, TraceContext traceContext) {
+            this(tenantId, sessionId, turnId, promptId, input, payloadDigest,
+                    status, submissionAttempted, harnessEventEpoch,
+                    harnessLastEventId, 0L, dispatchOwner, dispatchLeaseUntil,
+                    retryCount, consecutiveFailures, budgetExemptFailures,
+                    retryAfter, errorCode, errorMessage, createdAt, updatedAt,
+                    completedAt, version, traceContext);
+        }
+
+        public TurnRecord(String tenantId, String sessionId,
+                String turnId, String promptId,
+                List<Map<String, Object>> input, String payloadDigest,
+                String status, boolean submissionAttempted,
+                String harnessEventEpoch,
+                Long harnessLastEventId, String dispatchOwner,
+                Long dispatchLeaseUntil, int retryCount, int consecutiveFailures,
+                int budgetExemptFailures, Long retryAfter, String errorCode,
+                String errorMessage,
+                long createdAt, long updatedAt, Long completedAt,
                 long version) {
             this(tenantId, sessionId, turnId, promptId, input, payloadDigest,
                     status, submissionAttempted, harnessEventEpoch,
-                    harnessLastEventId, dispatchOwner, dispatchLeaseUntil,
+                    harnessLastEventId, 0L, dispatchOwner, dispatchLeaseUntil,
                     retryCount, consecutiveFailures, budgetExemptFailures,
                     retryAfter, errorCode, errorMessage, createdAt, updatedAt,
                     completedAt, version, null);
@@ -355,6 +375,18 @@ public final class StoreModels {
         }
     }
 
+    public record SessionSearchMatch(String field, String snippet,
+            Integer matchStart, Integer matchEnd, String role) {
+    }
+
+    public record SessionSearchHit(SessionRecord session,
+            SessionSearchMatch match) {
+    }
+
+    public record SessionSearchResult(List<SessionSearchHit> hits,
+            boolean truncated, Map<String, SessionWorktreeStore.Descriptor> worktrees) {
+    }
+
     /** The fields of a Turn that its public view shows, without its input. */
     public record TurnSummary(String sessionId, String turnId, String status,
             long createdAt, Long completedAt, String errorCode) {
@@ -381,6 +413,26 @@ public final class StoreModels {
     public record MessagePage(List<ItemRecord> items, List<EventRecord> events,
             boolean hasMore, String nextCursor, long coveredSequence, long throughSequence) {}
 
+    public record UnprojectedTail(boolean truncated, Set<String> eventTypes,
+            Set<String> turnIds) {
+        public static final UnprojectedTail EMPTY =
+                new UnprojectedTail(false, Set.of(), Set.of());
+
+        public UnprojectedTail {
+            eventTypes = eventTypes == null ? Set.of() : Set.copyOf(eventTypes);
+            turnIds = turnIds == null ? Set.of() : Set.copyOf(turnIds);
+        }
+    }
+
+    public record MessageHandoffPage(List<ItemRecord> items, boolean hasMore,
+            String nextCursor, long coveredSequence, long throughSequence,
+            long lastSequence, String activeTurnId, UnprojectedTail unprojectedTail) {
+        public MessageHandoffPage {
+            items = items == null ? List.of() : List.copyOf(items);
+            unprojectedTail = unprojectedTail == null ? UnprojectedTail.EMPTY : unprojectedTail;
+        }
+    }
+
     public record MaterializationTarget(String tenantId, String sessionId) {
     }
 
@@ -405,7 +457,30 @@ public final class StoreModels {
             String errorMessage) {
     }
 
-    public record HarnessEvent(long sourceId, String sourceKey,
-            ProjectedEvent projection) {
+    public record AssistantTextReconciliation(String messageId, String text) {
+    }
+
+    public record HarnessEvent(long sourceId, long deltaId, String sourceKey,
+            ProjectedEvent projection,
+            AssistantTextReconciliation textReconciliation) {
+        public HarnessEvent(long sourceId, String sourceKey,
+                ProjectedEvent projection) {
+            this(sourceId, 0L, sourceKey, projection, null);
+        }
+
+        public HarnessEvent(long sourceId, long deltaId, String sourceKey,
+                ProjectedEvent projection) {
+            this(sourceId, deltaId, sourceKey, projection, null);
+        }
+
+        public HarnessEvent(long sourceId, String sourceKey,
+                ProjectedEvent projection,
+                AssistantTextReconciliation textReconciliation) {
+            this(sourceId, 0L, sourceKey, projection, textReconciliation);
+        }
+
+        public boolean ephemeralDelta() {
+            return deltaId > 0;
+        }
     }
 }

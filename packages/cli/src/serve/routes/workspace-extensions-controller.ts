@@ -24,14 +24,17 @@ import {
 import { redactUrlCredentials } from '@qwen-code/qwen-code-core/extension/redaction.js';
 import { stripAnsiAndControl } from '@qwen-code/qwen-code-core/utils/textUtils.js';
 import type { Request, Response } from 'express';
-import { loadSettings, type Settings } from '../../config/settings.js';
-import { getWorkspaceTrustStatus } from '../../config/trustedFolders.js';
+import {
+  loadSettings,
+  type Settings,
+} from '@qwen-code/settings/config/settings.js';
+import { getWorkspaceTrustStatus } from '@qwen-code/settings/config/trustedFolders.js';
 import {
   detectSystemLanguage,
   resolveLanguageSetting,
-} from '../../i18n/index.js';
-import { resolveSupportedLanguage } from '../../i18n/languages.js';
-import { writeStderrLine } from '../../utils/stdioHelpers.js';
+} from '@qwen-code/serve/support/i18n/index.js';
+import { resolveSupportedLanguage } from '@qwen-code/settings/i18n/languages.js';
+import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import type { AcpSessionBridge } from '../acp-session-bridge.js';
 import { parseAndValidateWorkspaceClientId } from '../server/request-helpers.js';
 import {
@@ -85,10 +88,22 @@ export type ExtensionMutationEvent = {
     | 'updated'
     | 'uninstalled'
     | 'checked'
-    | 'refreshed';
+    | 'refreshed'
+    | 'pruned';
   source?: string;
+  extensionId?: string;
   name?: string;
   version?: string;
+  versionKey?: string;
+  versionSlot?: string;
+  sourceDigest?: string;
+  dryRun?: boolean;
+  removedWorkspaceRefs?: number;
+  pruned?: Array<{
+    extensionId: string;
+    name: string;
+    versionSlot: string;
+  }>;
   credentialPersistence?: 'stored' | 'one_time';
   credentialStorage?: 'keychain' | 'encrypted_file';
   updated?: boolean;
@@ -298,6 +313,7 @@ export interface ExtensionsController {
         storeGeneration: number;
       };
       assertGenerationOpen?: () => void;
+      targetRuntime?: WorkspaceRuntime;
     },
   ): void;
 }
@@ -353,12 +369,17 @@ export function createExtensionsController(
     const settings = loadSettings(
       workspaceDir,
       workspaceTrusted === undefined
-        ? { skipLoadEnvironment: true, consumeCorruptionEnvVars: false }
+        ? {
+            skipLoadEnvironment: true,
+            consumeCorruptionEnvVars: false,
+            preserveInvalidWorkspaceSettings: true,
+          }
         : {
             skipLoadEnvironment: true,
             skipWorkspaceSettings: !workspaceTrusted,
             workspaceTrusted,
             consumeCorruptionEnvVars: false,
+            preserveInvalidWorkspaceSettings: true,
           },
     ).merged;
     // `deps.env` is the bound runtime's LIVE env delegate: every read goes
@@ -483,7 +504,11 @@ export function createExtensionsController(
   });
   const bridgeMutationEvent = (event: ExtensionMutationEvent) => {
     const redacted = redactExtensionOperationResult(event);
-    if (event.status === 'checked' || event.status === 'refreshed') {
+    if (
+      event.status === 'checked' ||
+      event.status === 'refreshed' ||
+      event.status === 'pruned'
+    ) {
       const { status: _status, states: _states, ...bridgeEvent } = redacted;
       return bridgeEvent;
     }
@@ -622,10 +647,18 @@ export function createExtensionsController(
         storeGeneration: number;
       };
       assertGenerationOpen?: () => void;
+      targetRuntime?: WorkspaceRuntime;
     } = {},
   ): void => {
     const assertGenerationOpen =
       options.assertGenerationOpen ?? deps.captureGenerationAssertion?.();
+    const targetRuntime = options.targetRuntime;
+    const operationBridge = targetRuntime?.bridge ?? bridge;
+    const operationWorkspace = targetRuntime?.workspaceCwd ?? boundWorkspace;
+    const warningWorkspace = {
+      ...(targetRuntime ? { workspaceId: targetRuntime.workspaceId } : {}),
+      workspaceCwd: operationWorkspace,
+    };
     const refreshOptions =
       options.skillsOnly || options.sessionIds !== undefined
         ? {
@@ -802,7 +835,7 @@ export function createExtensionsController(
             }
             for (const warning of result.warnings ?? []) {
               commitWarnings.push({
-                workspaceCwd: boundWorkspace,
+                ...warningWorkspace,
                 code: warning.code,
                 error: sanitizeDaemonMessage(warning.error).slice(0, 500),
               });
@@ -818,14 +851,17 @@ export function createExtensionsController(
             context,
             operationId,
           );
-        const event = options.waitForTurnDrainMs
-          ? await withExtensionTurnDrainWait(
-              options.waitForTurnDrainMs,
-              deadlineController.signal,
-              assertGenerationOpen,
-              perform,
-            )
-          : await perform();
+        // Scoped writes must recheck ownership under the store lock even when
+        // the caller did not ask to wait for a running turn.
+        const event =
+          options.waitForTurnDrainMs || targetRuntime
+            ? await withExtensionTurnDrainWait(
+                options.waitForTurnDrainMs ?? 0,
+                deadlineController.signal,
+                assertGenerationOpen,
+                perform,
+              )
+            : await perform();
         mutationEvent = event;
         if (deadline) clearTimeout(deadline);
         invalidateExtensionsStatus();
@@ -1078,19 +1114,32 @@ export function createExtensionsController(
               0,
               500,
             );
+          const postCommitRuntime =
+            targetRuntime ??
+            (Array.isArray(options.refreshRuntimes)
+              ? options.refreshRuntimes[0]
+              : undefined);
+          const postCommitWorkspace = {
+            ...(postCommitRuntime
+              ? { workspaceId: postCommitRuntime.workspaceId }
+              : {}),
+            workspaceCwd: postCommitRuntime?.workspaceCwd ?? operationWorkspace,
+          };
           const warnings: NonNullable<ExtensionOperationStatus['warnings']> = [
             ...commitWarnings,
             {
-              workspaceCwd: boundWorkspace,
+              ...postCommitWorkspace,
               code: 'post_commit_failed',
               error,
             },
           ];
           try {
-            workspace.invalidateWorkspaceSkillsStatus();
+            (
+              postCommitRuntime?.workspaceService ?? workspace
+            ).invalidateWorkspaceSkillsStatus();
           } catch (invalidationError) {
             warnings.push({
-              workspaceCwd: boundWorkspace,
+              ...postCommitWorkspace,
               code: 'status_invalidation_failed',
               error: sanitizeDaemonMessage(
                 invalidationError instanceof Error
@@ -1108,7 +1157,9 @@ export function createExtensionsController(
             warnings,
           });
           try {
-            bridge.broadcastExtensionsChanged({
+            (
+              postCommitRuntime?.bridge ?? operationBridge
+            ).broadcastExtensionsChanged({
               ...(mutationEvent
                 ? bridgeMutationEvent(mutationEvent)
                 : {
@@ -1132,7 +1183,7 @@ export function createExtensionsController(
           }
           try {
             writeStderrLine(
-              `qwen serve: [${boundWorkspace}] extensions ${operation}: ${error}`,
+              `qwen serve: [${operationWorkspace}] extensions ${operation}: ${error}`,
             );
           } catch {
             // Keep queued background work from surfacing as unhandledRejection.
@@ -1147,7 +1198,7 @@ export function createExtensionsController(
           ...(code ? { code } : {}),
         });
         try {
-          bridge.broadcastExtensionsChanged({
+          operationBridge.broadcastExtensionsChanged({
             status: 'failed',
             ...(failureContext.source
               ? { source: redactExtensionDisplaySource(failureContext.source) }
@@ -1159,7 +1210,7 @@ export function createExtensionsController(
           });
         } catch (broadcastErr) {
           writeStderrLine(
-            `qwen serve: [${boundWorkspace}] extensions ${operation}: failed to broadcast failure: ${sanitizeDaemonMessage(
+            `qwen serve: [${operationWorkspace}] extensions ${operation}: failed to broadcast failure: ${sanitizeDaemonMessage(
               broadcastErr instanceof Error
                 ? broadcastErr.message
                 : String(broadcastErr),
@@ -1168,7 +1219,7 @@ export function createExtensionsController(
         }
         try {
           writeStderrLine(
-            `qwen serve: [${boundWorkspace}] extensions ${operation}: background task failed: ${message}`,
+            `qwen serve: [${operationWorkspace}] extensions ${operation}: background task failed: ${message}`,
           );
         } catch {
           // Keep queued background work from surfacing as unhandledRejection.
@@ -1227,6 +1278,7 @@ export function createExtensionsController(
           : loadSettings(boundWorkspace, {
               skipLoadEnvironment: true,
               consumeCorruptionEnvVars: false,
+              preserveInvalidWorkspaceSettings: true,
             }).merged;
       const trusted =
         trustedFromDeps ??
@@ -1248,6 +1300,7 @@ export function createExtensionsController(
               consumeCorruptionEnvVars: false,
               skipWorkspaceSettings: true,
               workspaceTrusted: false,
+              preserveInvalidWorkspaceSettings: true,
             }).merged;
       const locale = resolveExtensionLocale(mergedSettings);
       if (

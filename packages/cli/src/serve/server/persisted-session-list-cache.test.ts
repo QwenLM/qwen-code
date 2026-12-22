@@ -2607,6 +2607,7 @@ describe('PersistedSessionListCache', () => {
     });
 
     it('retains watched cache freshness beyond 5,000 relevant files with zero sync filesystem calls', async () => {
+      vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SCAN', '1');
       const fakeDir = '/fake/oversized-chats';
       const oversizedNames = Array.from(
         { length: 5_200 },

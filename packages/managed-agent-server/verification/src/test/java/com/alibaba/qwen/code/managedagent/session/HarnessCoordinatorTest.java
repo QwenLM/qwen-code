@@ -139,29 +139,35 @@ class HarnessCoordinatorTest {
                 Clock.systemUTC(), properties).close();
     }
 
+    // The claim itself refuses an unready worktree; only a re-entry after a lost attachment reads it again.
     @ParameterizedTest
     @ValueSource(strings = {"preparing", "failed", "blocked", "removing", "removed"})
-    void unreadyWorktreesNeverWarmOrSpendDispatchRetries(String state) {
+    void unreadyWorktreesStopTheReEntryWithoutSpendingDispatchRetries(String state) {
         AgentStateStore store = mock(AgentStateStore.class);
         HarnessConnector harness = mock(HarnessConnector.class);
-        RuntimeWarmer runtime = mock(RuntimeWarmer.class);
         when(harness.isWorkspaceFilesAvailable()).thenReturn(true);
-        when(runtime.isEnabled()).thenReturn(true);
+        when(harness.createOrLoad("tenant", "session", false)).thenThrow(new HarnessAttachmentLostFailure(
+                new HarnessHttpFailure("gone", null, 404, "{\"code\":\"hosted_session_not_found\"}",
+                        Map.of("code", "hosted_session_not_found"))));
         when(store.findSessionWorktree("tenant", "session")).thenReturn(worktree(state));
         TurnRecord claimed = turn("tenant", "session", "turn",
                 "11111111-1111-4111-8111-111111111111", null, 0, "ACCEPTED", false, 0);
         when(store.claimTurn(eq("tenant"), eq("session"), eq("turn"), anyString(), any(Duration.class)))
                 .thenReturn(Optional.of(claimed));
+        when(store.findTurn("tenant", "session", "turn")).thenReturn(Optional.of(claimed));
         when(store.requireSession("tenant", "session")).thenReturn(boundSessionRecord());
         HarnessCoordinator coordinator = new HarnessCoordinator(store, harness, new HarnessEventProjector(),
-                runtime, directExecutor(), Clock.systemUTC(), new ManagedAgentProperties());
+                mock(RuntimeWarmer.class), directExecutor(), Clock.systemUTC(), new ManagedAgentProperties());
         try {
             coordinator.dispatch("tenant", "session", "turn");
         } finally {
             coordinator.close();
         }
-        verify(runtime, never()).warm(anyString());
-        verify(harness, never()).createOrLoad(anyString(), anyString(), anyBoolean());
+        var order = inOrder(harness, store);
+        order.verify(harness).createOrLoad("tenant", "session", false);
+        order.verify(store).findSessionWorktree("tenant", "session");
+        verify(store, times(1)).findSessionWorktree("tenant", "session");
+        verify(harness, times(1)).createOrLoad(anyString(), anyString(), anyBoolean());
         verify(store, never()).deferTurnRetry(anyString(), anyString(), anyString(), anyString(), anyLong());
         verify(store, never()).failTurn(anyString(), anyString(), anyString(), anyString(), anyString(), anyString());
         verify(store).releaseTurnLease(eq("tenant"), eq("session"), eq("turn"), anyString());
@@ -1617,6 +1623,8 @@ class HarnessCoordinatorTest {
         } else {
             verify(store).markTurnRecoveryBlocked(eq("tenant"), eq("session"), eq("turn"),
                     anyString(), eq(AgentStateStore.HARNESS_RECOVERY_BLOCKED), anyString());
+            verify(store, times("park-cas-lost".equals(mode) ? 1 : 0))
+                    .releaseTurnLease(eq("tenant"), eq("session"), eq("turn"), anyString());
             verify(store, never()).recordHarnessEvents(anyString(), anyString(), anyString(),
                     anyString(), anyString(), anyList());
         }
@@ -1626,11 +1634,12 @@ class HarnessCoordinatorTest {
                 anyString(), anyLong(), anyBoolean());
     }
 
-    // `managed_session_writer_conflict` is the only wait that ends on its
-    // own when the fenced predecessor's lease lapses, so a bound Session's
-    // recovery attach escapes the pre-admission budget on that code.
-    @Test
-    void boundSessionEscapesRetryBudgetOnWriterConflict409() {
+    // The writer conflict and boot lapse codes are the waits that end on
+    // their own when the fenced predecessor's lease or boot lapses, so a bound
+    // Session's recovery attach escapes the pre-admission budget on them.
+    @ParameterizedTest
+    @ValueSource(strings = {"managed_session_writer_conflict", "managed_session_writer_boot_lapsed"})
+    void boundSessionEscapesRetryBudgetOnLeaseBounded409(String code) {
         AgentStateStore store = mock(AgentStateStore.class);
         HarnessConnector harness = mock(HarnessConnector.class);
         RuntimeWarmer runtimeWarmer = mock(RuntimeWarmer.class);
@@ -1645,8 +1654,7 @@ class HarnessCoordinatorTest {
                         "ACTIVE", "boot-old", null, 0, 0, 1, 1, null, 1));
         HarnessHttpFailure conflict = mock(HarnessHttpFailure.class);
         when(conflict.getStatusCode()).thenReturn(409);
-        when(conflict.getErrorCode())
-                .thenReturn("managed_session_writer_conflict");
+        when(conflict.getErrorCode()).thenReturn(code);
         when(harness.recoverManagedRuntime("tenant", "session", false))
                 .thenThrow(conflict);
         HarnessCoordinator coordinator = new HarnessCoordinator(store, harness,
@@ -5106,7 +5114,8 @@ class HarnessCoordinatorTest {
                         && events.get(0).sourceId() == 4L));
         order.verify(store).retractHarnessTurnOutput(eq(tenantId),
                 eq(sessionId), eq(turnId), anyString(), eq("epoch-new"),
-                eq(3L), eq(5L));
+                eq(3L), eq(5L), isNull(), isNull(), isNull(),
+                eq("message-1"));
         order.verify(store).recordHarnessEvents(eq(tenantId), eq(sessionId),
                 eq(turnId), anyString(), eq("epoch-new"),
                 argThat(events -> events.size() == 1
@@ -5186,7 +5195,7 @@ class HarnessCoordinatorTest {
 
         verify(store, never()).retractHarnessTurnOutput(anyString(),
                 anyString(), anyString(), anyString(), anyString(), anyLong(),
-                anyLong());
+                anyLong(), any(), any(), any(), any());
         verify(store, never()).recordHarnessEvents(anyString(), anyString(),
                 anyString(), anyString(), anyString(),
                 argThat(events -> events.stream().anyMatch(

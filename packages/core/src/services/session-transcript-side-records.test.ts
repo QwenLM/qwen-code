@@ -17,6 +17,8 @@ import {
 import type { ChatRecord } from './chatRecordingService.js';
 import type { SessionSourcesSnapshot } from './session-sources.js';
 import { SessionService } from './sessionService.js';
+import { resolveSessionScanner } from './session-scanner.js';
+import { isRustTranscriptSelectDisabled } from './session-transcript-native-select.js';
 import {
   SessionTranscriptReader,
   getSessionTranscriptIndexCacheStatsForTest,
@@ -35,6 +37,9 @@ import {
 const SESSION_ID = '11111111-1111-4111-8111-111111111111';
 const CARD_A = 'gc_aaaaaaaaaaaaaaaaaaaaaa';
 const CARD_B = 'gc_bbbbbbbbbbbbbbbbbbbbbb';
+
+const itNative =
+  resolveSessionScanner() && !isRustTranscriptSelectDisabled() ? it : it.skip;
 
 function makeSourceSnapshot(
   sessionId: string,
@@ -95,6 +100,7 @@ describe('session transcript side records (readSessionSources & readGeneratedUiS
   });
 
   afterEach(async () => {
+    vi.unstubAllEnvs();
     resetSessionTranscriptIndexCacheForTest();
     await fs.rm(tmpRoot, { recursive: true, force: true });
   });
@@ -196,10 +202,14 @@ describe('session transcript side records (readSessionSources & readGeneratedUiS
     const totalBytes = await writeLines(records);
     expect(totalBytes).toBeGreaterThan(2 * 1024 * 1024);
 
-    // Warm the module-level index cache the same way POST /session/:id/load does.
+    // Warm the module-level index cache through the legacy restore. Native
+    // selection deliberately leaves the index cold, so the warm-index contract
+    // pinned here needs the legacy path to establish its precondition.
+    vi.stubEnv('QWEN_DISABLE_RUST_TRANSCRIPT_SELECT', '1');
     await service.readRestoreProjection(SESSION_ID, {
       replay: { kind: 'recent', limit: 2, hideInheritedHistory: false },
     });
+    vi.unstubAllEnvs();
 
     const streamed: TranscriptReadStreamBytesEvent[] = [];
     const selectedReads: Array<{ offset: number; length: number }> = [];
@@ -228,6 +238,76 @@ describe('session transcript side records (readSessionSources & readGeneratedUiS
     const uiBytesRead = selectedReads.reduce((s, r) => s + r.length, 0);
     expect(uiBytesRead).toBeLessThan(4096);
   });
+
+  itNative(
+    'native cold restore leaves the index cold, so the first side-record read builds it',
+    async () => {
+      const bigPad = 'A'.repeat(64 * 1024);
+      const records: ChatRecord[] = [];
+      let prev: string | null = null;
+      for (let i = 0; i < 32; i++) {
+        const u = `u-${i}`;
+        const a = `a-${i}`;
+        records.push(userRec(u, prev, `turn ${i}`));
+        records.push(assistantRec(a, u, `reply ${i} ${bigPad}`));
+        prev = a;
+      }
+      const snap = makeSourceSnapshot(SESSION_ID, 1, 'https://example.com/1');
+      records.push(sysRec('src-1', prev, 'session_sources_snapshot', snap));
+      const totalBytes = await writeLines(records);
+      expect(totalBytes).toBeGreaterThan(2 * 1024 * 1024);
+
+      const streamed: TranscriptReadStreamBytesEvent[] = [];
+      const selectedReads: Array<{ offset: number; length: number }> = [];
+      const installHooks = (): void => {
+        setSessionTranscriptReadStreamBytesHookForTest((ev) =>
+          streamed.push(ev),
+        );
+        setSessionTranscriptSelectedLineReadHookForTest((offset, length) => {
+          selectedReads.push({ offset, length });
+        });
+      };
+
+      await service.readRestoreProjection(SESSION_ID, {
+        replay: { kind: 'recent', limit: 2, hideInheritedHistory: false },
+      });
+      expect(getSessionTranscriptIndexCacheStatsForTest().entries).toBe(0);
+      installHooks();
+
+      expect(await service.readSessionSources(SESSION_ID)).toEqual({
+        sourcesSnapshot: snap,
+      });
+      expect(streamed).toHaveLength(1);
+      expect(streamed[0]!.bytesRead).toBe(totalBytes);
+      expect(selectedReads).toHaveLength(2);
+      expect(getSessionTranscriptIndexCacheStatsForTest().entries).toBe(1);
+
+      selectedReads.length = 0;
+      expect(await service.readGeneratedUiStates(SESSION_ID)).toEqual({
+        states: new Map(),
+        maxRevision: 0,
+      });
+      expect(streamed).toHaveLength(1);
+      expect(selectedReads).toHaveLength(1);
+
+      // Control arm: with selection disabled the restore warms the index, so
+      // the first side-record read is already targeted.
+      resetSessionTranscriptIndexCacheForTest();
+      vi.stubEnv('QWEN_DISABLE_RUST_TRANSCRIPT_SELECT', '1');
+      await service.readRestoreProjection(SESSION_ID, {
+        replay: { kind: 'recent', limit: 2, hideInheritedHistory: false },
+      });
+      installHooks();
+      streamed.length = 0;
+      selectedReads.length = 0;
+      expect(await service.readSessionSources(SESSION_ID)).toEqual({
+        sourcesSnapshot: snap,
+      });
+      expect(streamed).toEqual([]);
+      expect(selectedReads).toHaveLength(2);
+      vi.unstubAllEnvs();
+    },
+  );
 
   it('reads only firstRecord when no sources or generated-UI records exist', async () => {
     await writeLines([

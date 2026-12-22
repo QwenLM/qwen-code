@@ -23,7 +23,7 @@ import {
   type ConversationRootIdentity,
 } from '@qwen-code/serve/support/utils/conversation-directory-identity.js';
 import { normalizeSessionIdForLookup } from '@qwen-code/serve/support/config/session-id.js';
-import { isFullyQualifiedPath } from '../../config/storage-paths-lite.js';
+import { isFullyQualifiedPath } from '@qwen-code/settings/config/storage-paths-lite.js';
 
 export type { ConversationRootIdentity } from '@qwen-code/serve/support/utils/conversation-directory-identity.js';
 
@@ -302,8 +302,12 @@ export class ConversationWorkspace {
   async inspectStandaloneDirectory(
     storageSessionId: string,
     expected?: ConversationDirectoryIdentity,
+    observedRootInode?: number,
   ): Promise<StandaloneDirectoryInspection> {
-    const root = await this.revalidateStandaloneRoot();
+    const root =
+      observedRootInode === undefined
+        ? await this.revalidateStandaloneRoot()
+        : { ...(await this.getRootIdentity()), inode: observedRootInode };
     try {
       const identity = await inspectConversationDirectoryIdentity(
         root,

@@ -25,6 +25,15 @@ export function useSessionSources() {
     connection.status === 'connected' &&
     Boolean(connection.sessionId) &&
     !connection.catchingUp;
+  const isFreshEmptySession = connection.freshEmptySession === true;
+  const sourcesVersion = signals?.sourcesVersion ?? 0;
+  const freshBaselineRef = useRef<{
+    owner: typeof owner;
+    version: number;
+  } | null>(null);
+  if (freshBaselineRef.current?.owner !== owner) {
+    freshBaselineRef.current = { owner, version: sourcesVersion };
+  }
   const [state, setState] = useState<
     SessionSourcesResult & {
       owner: typeof owner;
@@ -34,11 +43,11 @@ export function useSessionSources() {
     }
   >({
     owner,
-    revision: -1,
+    revision: isFreshEmptySession ? 0 : -1,
     sources: [],
-    loading: enabled,
+    loading: enabled && !isFreshEmptySession,
     error: null,
-    hydrated: false,
+    hydrated: isFreshEmptySession,
   });
   const request = useRef(0);
 
@@ -74,11 +83,30 @@ export function useSessionSources() {
   }, [actions, enabled, owner]);
 
   useEffect(() => {
+    if (
+      enabled &&
+      isFreshEmptySession &&
+      sourcesVersion === freshBaselineRef.current?.version
+    ) {
+      setState((previous) =>
+        previous.owner === owner && previous.hydrated && !previous.loading
+          ? previous
+          : {
+              owner,
+              revision: 0,
+              sources: [],
+              loading: false,
+              error: null,
+              hydrated: true,
+            },
+      );
+      return;
+    }
     void refresh();
     return () => {
       request.current += 1;
     };
-  }, [refresh, signals?.sourcesVersion]);
+  }, [enabled, isFreshEmptySession, owner, refresh, sourcesVersion]);
 
   const upsert = useCallback(
     async (input: SessionSourceInput) => {

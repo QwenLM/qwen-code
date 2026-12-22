@@ -6,82 +6,36 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import request from 'supertest';
+import { promises as fs } from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import { isSlowTestHost } from '@qwen-code/serve/support/test-utils/slow-test-host.js';
 import { comparableBridgeOptions } from '@qwen-code/serve/support/test-utils/bridge-options.js';
-import {
-  SessionNotFoundError,
-  type AcpSessionBridge,
-  type BridgeFreshSessionAdmission,
-  type BridgeOptions,
-  type BridgeSessionSummary,
+import type {
+  BridgeFreshSessionAdmission,
+  BridgeOptions,
 } from './acp-session-bridge.js';
 import type { WorkspaceRegistry } from './workspace-registry.js';
 import type { WorkspaceFileSystemFactory } from './fs/workspace-file-system.js';
-import { Storage } from '@qwen-code/qwen-code-core';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import type { DaemonLogger } from './daemon-logger.js';
+import type { getServeAppLifecycle } from './serve-app-lifecycle.js';
 import { MAX_SESSION_RESTORE_TIMEOUT_MS } from '@qwen-code/acp-bridge/sessionRestoreTimeout';
 import { ProcessRegistry } from '@qwen-code/acp-bridge/processRegistry';
 import { createChildHeapPolicy } from '@qwen-code/acp-bridge/childHeapPolicy';
 import { resolveDaemonMemoryBudget } from '@qwen-code/acp-bridge/daemonMemoryBudget';
 import type { StartScheduledTaskKeepaliveOptions } from './scheduled-task-keepalive.js';
-
-const WS_BOUND = path.resolve('/work/bound');
-
-function makeBridge(
-  sessionCount = 0,
-  liveSessionIds?: ReadonlySet<string>,
-): AcpSessionBridge {
-  const getSessionSummary = (sessionId: string): BridgeSessionSummary => {
-    if (liveSessionIds && !liveSessionIds.has(sessionId)) {
-      throw new SessionNotFoundError(sessionId);
-    }
-    return {
-      sessionId,
-      workspaceCwd: WS_BOUND,
-      createdAt: '2026-05-17T12:00:00.000Z',
-      clientCount: 1,
-      hasActivePrompt: false,
-    };
-  };
-
-  return {
-    get sessionCount() {
-      return sessionCount;
-    },
-    getSessionSummary,
-    getDaemonStatusSnapshot: () => ({
-      limits: {
-        maxSessions: 20,
-        maxPendingPromptsPerSession: 5,
-        eventRingSize: 8_000,
-        eventRingMaxBytes: 8 * 1024 * 1024,
-        compactedReplayMaxBytes: 4 * 1024 * 1024,
-        maxJournalEvents: 10_000,
-        maxJournalBytes: 8 * 1024 * 1024,
-        journalGrowth: null,
-        channelIdleTimeoutMs: 0,
-        sessionIdleTimeoutMs: 1_800_000,
-        sessionPromptSettledCloseGraceMs: 0,
-      },
-      sessionCount,
-      pendingPermissionCount: 0,
-      channelLive: true,
-      permissionPolicy: 'first-responder',
-      sessions: [],
-    }),
-    activePromptCount: 0,
-    lastActivityAt: null,
-    isChannelLive: () => true,
-    spawnOrAttach: vi.fn(),
-    async shutdown() {},
-    killAllSync() {},
-  } as unknown as AcpSessionBridge;
-}
+import {
+  WS_BOUND,
+  makeBridge,
+} from './server-default-bridge-wiring.test-helpers.js';
 
 // The ecs-qwen pool runs several jobs at once; under that contention these
 // tests pass alone in milliseconds but blow the 15s ceiling without any
 // real hang. Give that pool the raised budget its other suites already use.
-const timeoutMs = isSlowTestHost() ? 60_000 : 30_000;
+// The verify sandbox and heavily loaded hosts stall the server.js re-import
+// past 60s, so match the package's 120s heavy-import ceiling.
+const timeoutMs = isSlowTestHost() ? 120_000 : 30_000;
 vi.setConfig({ testTimeout: timeoutMs, hookTimeout: timeoutMs });
 
 describe('createServeApp default bridge wiring', () => {
@@ -92,6 +46,111 @@ describe('createServeApp default bridge wiring', () => {
     vi.resetModules();
     vi.restoreAllMocks();
   });
+
+  it.skipIf(process.platform === 'win32')(
+    'forwards daemonLog to the embedded workflow-history reader',
+    async () => {
+      const workspaceCwd = WS_BOUND;
+      const runtimeBaseDir = await fs.realpath(
+        await fs.mkdtemp(path.join(os.tmpdir(), 'qwen-embedded-rt-')),
+      );
+      let bridgeOptions: BridgeOptions | undefined;
+      let lifecycle: ReturnType<typeof getServeAppLifecycle> | undefined;
+      const runtimeBaseDirSpy = vi
+        .spyOn(Storage, 'getRuntimeBaseDir')
+        .mockReturnValue(runtimeBaseDir);
+      try {
+        const workflowDir = new Storage(
+          workspaceCwd,
+          runtimeBaseDir,
+        ).getWorkflowRunsDir();
+        await fs.mkdir(path.dirname(workflowDir), { recursive: true });
+        await fs.symlink(workflowDir, workflowDir, 'dir');
+        const daemonLog: DaemonLogger = {
+          info: vi.fn(),
+          warn: vi.fn(),
+          error: vi.fn(),
+          raw: vi.fn(),
+          setPort: vi.fn(),
+          getLogPath: () => '',
+          getDaemonId: () => 'test-daemon',
+          getStatus: () => ({
+            runId: '00000000000000000000000000000000',
+            mode: 'stderr-only',
+            health: 'ok',
+            issues: [],
+            droppedRecords: 0,
+            droppedBytes: 0,
+          }),
+          flush: vi.fn(async () => {}),
+          close: vi.fn(async () => {}),
+        };
+        vi.doMock('./acp-session-bridge.js', async () => {
+          const actual = await vi.importActual<
+            typeof import('./acp-session-bridge.js')
+          >('./acp-session-bridge.js');
+          return {
+            ...actual,
+            createAcpSessionBridge: vi.fn((opts: BridgeOptions) => {
+              bridgeOptions = opts;
+              const bridge = makeBridge();
+              bridge.getSessionTasksStatus = async (
+                sessionId,
+                { includeWorkflows } = {},
+              ) => ({
+                v: 1,
+                sessionId,
+                now: 1,
+                tasks: includeWorkflows
+                  ? await opts.readLocalWorkflowHistory!({
+                      workspaceCwd,
+                      effectiveCwd: workspaceCwd,
+                      anchor: 'workspace',
+                    })
+                  : [],
+              });
+              return bridge;
+            }),
+          };
+        });
+
+        const { createServeApp } = await import('./server.js');
+        const { getServeAppLifecycle: getFreshServeAppLifecycle } =
+          await import('./serve-app-lifecycle.js');
+        const app = createServeApp(
+          {
+            port: 0,
+            hostname: '127.0.0.1',
+            workspace: workspaceCwd,
+          } as Parameters<typeof createServeApp>[0],
+          undefined,
+          { daemonLog, primaryWorkspaceTrusted: true },
+        );
+        lifecycle = getFreshServeAppLifecycle(app);
+        expect(lifecycle).toBeDefined();
+        expect(bridgeOptions).toBeDefined();
+        bridgeOptions!.sessionLifecycle!({
+          type: 'registered',
+          sessionId: 'embedded-history',
+          workspaceCwd,
+          reason: 'spawn',
+        });
+        const response = await request(app)
+          .get('/session/embedded-history/tasks?includeWorkflows=true')
+          .set('Host', '127.0.0.1:0');
+        expect(response.status).toBe(200);
+        expect(response.body.tasks).toEqual([]);
+        expect(daemonLog.warn).toHaveBeenCalledExactlyOnceWith(
+          'skipping unreadable workflow dir',
+          expect.objectContaining({ directory: workflowDir, errno: 'ELOOP' }),
+        );
+      } finally {
+        await lifecycle?.close();
+        runtimeBaseDirSpy.mockRestore();
+        await fs.rm(runtimeBaseDir, { recursive: true, force: true });
+      }
+    },
+  );
 
   it('wires the internally-created bridge lifecycle into the workspace registry', async () => {
     let sessionLifecycle: BridgeOptions['sessionLifecycle'];
@@ -834,7 +893,7 @@ describe('createServeApp load admission factory injection', () => {
         requireAuth: false,
         token: undefined,
         javaUrl: 'http://127.0.0.1:1',
-        error: /requires an authenticated loopback daemon/,
+        error: /requires an authenticated daemon/,
       },
       {
         scenario: 'invalid Java URL',
@@ -899,6 +958,11 @@ describe('createServeApp load admission factory injection', () => {
           monitor.dispose();
         }
       },
+      // Each case re-imports the whole server.js graph after resetModules;
+      // transient contention can outlast the collect-time slow-host budget
+      // (verify flakiness gate: 30s timeout while siblings ran ~2s). Match
+      // the 120s ceiling the package's other heavy-import suites use.
+      120_000,
     );
 
     it('does not construct a monitor for an opted-out invalid bridge', async () => {

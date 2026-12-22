@@ -14,6 +14,7 @@ import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationTarget;
 import com.alibaba.qwen.code.managedagent.repository.ManagedActionStore;
 import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore;
 import com.alibaba.qwen.code.managedagent.repository.ManagedSessionStore;
+import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaProjection;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRefs;
@@ -22,9 +23,9 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
-import org.springframework.dao.support.DataAccessUtils;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.nio.charset.StandardCharsets;
@@ -47,20 +48,34 @@ import static com.alibaba.qwen.code.managedagent.persistence.ManagedActionJourna
 
 @Repository
 @Qualifier("managedAgentTransactionManager")
-public class JdbcManagedActionStore
-        implements ManagedActionStore {
+public class JdbcManagedActionStore implements ManagedActionStore {
     private final JdbcTemplate jdbc;
     private final AgentStateStore sessions;
+    private final PackageChildGrantAdmission packageChildGrants;
     private volatile ManagedTracer tracer = ManagedTracer.NOOP;
+    private volatile boolean phaseTimingsPersistenceEnabled = true;
 
     public JdbcManagedActionStore(@Qualifier("managedJdbcTemplate") JdbcTemplate jdbc, AgentStateStore sessions) {
+        this(jdbc, sessions, new JdbcManagedExtensionRecordStore(jdbc, sessions));
+    }
+
+    @Autowired
+    public JdbcManagedActionStore(@Qualifier("managedJdbcTemplate") JdbcTemplate jdbc, AgentStateStore sessions, JdbcManagedExtensionRecordStore records) {
         this.jdbc = jdbc;
         this.sessions = sessions;
+        this.packageChildGrants = new PackageChildGrantAdmission(jdbc, sessions, records);
     }
 
     @Autowired(required = false)
     public void configureTracer(ManagedTracer value) {
         this.tracer = value == null ? ManagedTracer.NOOP : value;
+    }
+
+    @Autowired(required = false)
+    public void configureDiagnostics(ManagedAgentSettings settings) {
+        this.phaseTimingsPersistenceEnabled = settings == null
+                || settings.getDiagnostics() == null
+                || settings.getDiagnostics().isPhaseTimingsPersistenceEnabled();
     }
 
     public String approvalMode(String tenantId, String sessionId) {
@@ -70,53 +85,6 @@ public class JdbcManagedActionStore
                 String.class,
                 tenantId,
                 sessionId);
-    }
-
-    private OwnerRow ownerRow(String tenantId, String sessionId) {
-        return DataAccessUtils.nullableSingleResult(jdbc.query(
-                "SELECT owner_actor_key, creator_actor_key, workspace_id, tool_profile"
-                        + " FROM ma_session WHERE"
-                        + " tenant_id = ? AND session_id = ? AND session_kind = 'PUBLIC'",
-                (result, row) -> new OwnerRow(result.getString(1),
-                        result.getString(2), result.getString(3), result.getString(4)),
-                tenantId, sessionId));
-    }
-
-    // Persisted ownership and the anonymous tenant-owned shape precede replay.
-    private boolean ownerIdentityAdmits(OwnerRow session, String actorId) {
-        String recorded = session == null ? null
-                : session.owner() != null ? session.owner() : session.creator();
-        if (recorded != null) {
-            return actorId != null && recorded.equals(actorId);
-        }
-        return session != null && session.workspaceId() == null;
-    }
-
-    // The mutable half: any actor holding OPERATOR on the Session's
-    // Workspace. Revocable out from under an admitted caller, so admit
-    // evaluates it after the actor-scoped replay.
-    private boolean workspaceOperatorAdmits(String tenantId,
-            OwnerRow session, String actorId) {
-        return session != null && session.workspaceId() != null
-                && new JdbcManagedWorkspaceRegistry(jdbc)
-                        .accessOf(tenantId, actorId, session.workspaceId()).canCreate();
-    }
-
-    private record OwnerRow(String owner, String creator, String workspaceId, String toolProfile) {
-    }
-
-    private static ManagedAgentException forbidden() {
-        return new ManagedAgentException(
-                403,
-                "action_forbidden",
-                "Only the Session's owner or a Workspace operator may answer its Actions.");
-    }
-
-    private static ManagedAgentException shellForbidden() {
-        return new ManagedAgentException(
-                403,
-                "action_forbidden",
-                "Only the Session's recorded owner may answer its Shell Actions.");
     }
 
     void apply(
@@ -307,43 +275,27 @@ public class JdbcManagedActionStore
                                 + ManagedExtensionProjection.recordKey(
                                         sessionId, "action_decision", id + ":" + decided.digest());
                 digest = decided.digest();
-                if ("allow".equals(body.path("optionId").asText()) && options.has("continuationRef")
-                        && publicPlanExit(tenantId, sessionId, options)) {
-                    JsonNode input = read(new String(resource(options.path("inputRef"), "managed-tool-input", resources).bytes(),
-                            StandardCharsets.UTF_8));
-                    JsonNode request = read(input.path("payloadJson").asText());
-                    JsonNode continuation = read(new String(resource(options.path("continuationRef"),
-                            "hosted-approval-continuation", resources).bytes(), StandardCharsets.UTF_8));
-                    require(sessionId.equals(input.path("harnessSessionId").asText())
-                            && "exit_plan_mode".equals(request.path("toolName").asText())
-                            && request.path("input").size() == 1 && request.path("input").path("plan").isTextual()
-                            && !request.path("input").path("plan").asText().isBlank()
-                            && continuation.path("promptId").equals(options.path("turnId"))
-                            && continuation.path("calls").size() == 1
-                            && continuation.path("calls").get(0).path("call").path("name").asText().equals("exit_plan_mode")
-                            && continuation.path("calls").get(0).path("call").path("callId").equals(options.path("functionCallId"))
-                            && continuation.path("calls").get(0).path("inputRef").equals(options.path("inputRef"))
-                            && continuation.path("calls").get(0).path("actionId").asText().equals(id));
-                    jdbc.update("UPDATE ma_session SET is_plan_enabled=FALSE, approval_revision=approval_revision+1,"
-                                    + " version=version+1, gmt_modified=? WHERE tenant_id=? AND session_id=? AND is_plan_enabled=TRUE"
-                                    + " AND EXISTS (SELECT 1 FROM ma_turn WHERE tenant_id=? AND session_id=?"
-                                    + " AND prompt_id=? AND is_plan_enabled=TRUE AND status IN ('ACCEPTED','RUNNING'))",
-                            event.path("occurredAt").asLong(), tenantId, sessionId, tenantId, sessionId,
-                            options.path("turnId").asText());
-                }
+                ActionPlanExit.applyIfEligible(jdbc, tenantId, sessionId, id, body, options, event, resources);
             } else {
                 require(decision.isNull());
             }
+            Long decidedAt = "decided".equals(state) && event.path("occurredAt").isIntegralNumber()
+                    ? event.path("occurredAt").asLong() : null;
             if (previous == null) {
-                jdbc.update("INSERT INTO ma_session_record (tenant_id, workspace_id, session_id, record_kind, domain, record_id, action_id, revision, action_version, state, options_json, prompt_id, gmt_create, first_sequence) VALUES (?, ?, ?, 'ACTION', 'action', ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                jdbc.update("INSERT INTO ma_session_record (tenant_id, workspace_id, session_id, record_kind, domain, record_id, action_id, revision, action_version, state, options_json, prompt_id, gmt_create, settled_at, first_sequence) VALUES (?, ?, ?, 'ACTION', 'action', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                         tenantId, workspaceId, sessionId, id, id,
                         event.path("sequence").asLong(), options.path("inputRevision").asLong(),
-                        state, options.toString(), options.path("turnId").asText(), options.path("createdAt").asLong(), event.path("sequence").asLong());
+                        state, options.toString(), options.path("turnId").asText(), options.path("createdAt").asLong(), decidedAt, event.path("sequence").asLong());
             } else {
                 jdbc.update("UPDATE ma_session_record SET state = ?, decision_receipt_id = ?,"
-                                + " decision_digest = ?, revision = ? WHERE tenant_id = ? AND session_id = ?"
+                                + " decision_digest = ?, revision = ?,"
+                                + " settled_at = COALESCE(settled_at, ?) WHERE tenant_id = ? AND session_id = ?"
                                 + " AND record_kind = 'ACTION' AND action_id = ?",
-                        state, receipt, digest, event.path("sequence").asLong(), tenantId, sessionId, id);
+                        state, receipt, digest, event.path("sequence").asLong(), decidedAt,
+                        tenantId, sessionId, id);
+            }
+            if ("decided".equals(state) && phaseTimingsPersistenceEnabled) {
+                ActionApprovalWaitTiming.recordDecidedApprovalWait(jdbc, tenantId, sessionId, options, event);
             }
             replaceActionReferences(tenantId, workspaceId, sessionId, id,
                     event.path("sequence").asLong(), ref, options, decision);
@@ -390,14 +342,6 @@ public class JdbcManagedActionStore
                     "INSERT INTO ma_resource_ref (owner_kind, owner_ref, owner_revision, tenant_id, workspace_id, session_id, resource_id, gmt_create) VALUES ('SESSION_RECORD', ?, ?, ?, ?, ?, ?, " + ManagedSchemaTime.SQL_NOW + ")",
                     ManagedSchemaKeys.identity(ownerRef), revision, tenantId, workspaceId, sessionId, resourceId);
         }
-    }
-
-    private boolean publicPlanExit(String tenantId, String sessionId, JsonNode options) {
-        return options.path("v").asInt() == 3 && options.path("toolName").asText().equals("exit_plan_mode")
-                && jdbc.queryForObject("SELECT COUNT(*) FROM ma_turn t JOIN ma_session s ON s.tenant_id=t.tenant_id"
-                        + " AND s.session_id=t.session_id WHERE t.tenant_id=? AND t.session_id=? AND t.prompt_id=?"
-                        + " AND t.is_plan_enabled=TRUE AND s.session_kind='PUBLIC' AND s.parent_session_id IS NULL",
-                        Integer.class, tenantId, sessionId, options.path("turnId").asText()) == 1;
     }
 
     public Optional<Action> find(String tenantId, String sessionId, String id) {
@@ -467,7 +411,12 @@ public class JdbcManagedActionStore
                 args.toArray());
     }
 
-    @Transactional
+    @Override
+    public Optional<PackageChildGrant> packageChildGrant(String tenantId, String actorId, String parent, String child) {
+        return packageChildGrants.packageChildGrant(tenantId, actorId, parent, child);
+    }
+
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public OperationAdmission admit(
             String tenantId,
             String sessionId,
@@ -478,6 +427,7 @@ public class JdbcManagedActionStore
             String actionId,
             JsonNode body,
             long now) {
+        var lineage = packageChildGrants.lockPackageChildParent(tenantId, sessionId);
         // Serialize admission with journal projection and other Session commands.
         // The guard may have opened an older repeatable-read snapshot.
         String sessionStatus = jdbc.queryForObject(
@@ -486,11 +436,18 @@ public class JdbcManagedActionStore
                 String.class,
                 tenantId,
                 sessionId);
-        OwnerRow ownerRow = ownerRow(tenantId, sessionId);
+        if (lineage != null) {
+            var grant = packageChildGrants.packageChildGrantLocked(tenantId, sessionId, actorId, lineage);
+            if (find(tenantId, sessionId, actionId).filter(action -> grant.childPromptId()
+                    .equals(action.options().path("turnId").textValue())).isEmpty()) {
+                throw new ManagedAgentException(409, "child_action_unavailable", "The parent Turn cannot authorize this child Action.");
+            }
+        }
+        ActionAdmissionGuards.OwnerRow ownerRow = ActionAdmissionGuards.ownerRow(jdbc, tenantId, sessionId);
         // The immutable owner arms answer before the replay; the mutable
         // Workspace role arm follows it, so a role revoked after admission
         // still resolves a retry to the caller's own operation.
-        boolean admitted = ownerIdentityAdmits(ownerRow, actorId);
+        boolean admitted = ActionAdmissionGuards.ownerIdentityAdmits(ownerRow, actorId);
         List<String> replay =
                 jdbc.query(
                         "SELECT operation_id FROM ma_operation WHERE scope_kind = 'SESSION' AND scope_id = ? AND target_id ="
@@ -565,9 +522,9 @@ public class JdbcManagedActionStore
                     // revoked after the first delivery failed must not
                     // re-admit the answer (review round 10, R10-1). The
                     // read-only replay below stays open to it.
-                    if (!admitted && !workspaceOperatorAdmits(tenantId,
+                    if (!admitted && !ActionAdmissionGuards.workspaceOperatorAdmits(jdbc, tenantId,
                             ownerRow, actorId)) {
-                        throw forbidden();
+                        throw ActionAdmissionGuards.forbidden();
                     }
                     // Re-arming a delivery certifies delivery exactly like
                     // a fresh admission, so the same execution-facts gate
@@ -597,7 +554,7 @@ public class JdbcManagedActionStore
                                     + " operation_id = ?",
                             now, now, tenantId, sessionId,
                             existing.operationId());
-                    AgentActionParking.unparkActionTurns(jdbc, tenantId, sessionId, now);
+                    AgentActionParking.unparkActionTurns(jdbc, sessions, tenantId, sessionId, now, "decision");
                     return new OperationAdmission(
                             sessions.findOperation(tenantId, sessionId,
                                     existing.operationId()).orElseThrow(),
@@ -617,9 +574,9 @@ public class JdbcManagedActionStore
                         && action.get().decisionDigest().equals(
                                 ManagedActionStore.decisionDigest(failedResponse.body()))) {
                     // The heal settles the row: same gate, same reason.
-                    if (!admitted && !workspaceOperatorAdmits(tenantId,
+                    if (!admitted && !ActionAdmissionGuards.workspaceOperatorAdmits(jdbc, tenantId,
                             ownerRow, actorId)) {
-                        throw forbidden();
+                        throw ActionAdmissionGuards.forbidden();
                     }
                     jdbc.update("UPDATE ma_operation SET state ="
                                     + " 'COMPLETED', phase = 'SETTLED',"
@@ -640,7 +597,7 @@ public class JdbcManagedActionStore
                             action.get().decisionReceiptId(),
                             now, now, tenantId, sessionId,
                             existing.operationId());
-                    AgentActionParking.unparkActionTurns(jdbc, tenantId, sessionId, now);
+                    AgentActionParking.unparkActionTurns(jdbc, sessions, tenantId, sessionId, now, "decision");
                     return new OperationAdmission(
                             sessions.findOperation(tenantId, sessionId,
                                     existing.operationId()).orElseThrow(),
@@ -653,8 +610,8 @@ public class JdbcManagedActionStore
         // not apply — including external Shell. Other Actions keep that arm.
         boolean shell = ownerRow != null && (WorkspaceToolProfiles.hasForegroundShell(ownerRow.toolProfile())
                 || WorkspaceToolProfiles.isExternalShell(ownerRow.toolProfile()));
-        if (!admitted && (shell || !workspaceOperatorAdmits(tenantId, ownerRow, actorId))) {
-            throw shell ? shellForbidden() : forbidden();
+        if (!admitted && (shell || !ActionAdmissionGuards.workspaceOperatorAdmits(jdbc, tenantId, ownerRow, actorId))) {
+            throw shell ? ActionAdmissionGuards.shellForbidden() : ActionAdmissionGuards.forbidden();
         }
         // Every bound admission certifies delivery exactly like the
         // submitter family: the recorded create-command actor must still
@@ -679,8 +636,8 @@ public class JdbcManagedActionStore
                                                 "action_not_found",
                                                 "The Action was not found."));
         JsonNode o = action.options();
-        if (publicPlanExit(tenantId, sessionId, o)
-                && (!admitted || !workspaceOperatorAdmits(tenantId, ownerRow, actorId))) {
+        if (ActionPlanExit.planExit(jdbc, tenantId, sessionId, o)
+                && (!admitted || !ActionAdmissionGuards.workspaceOperatorAdmits(jdbc, tenantId, ownerRow, actorId))) {
             throw new ManagedAgentException(403, "action_forbidden",
                     "Only the Session owner with current OPERATOR access may approve a public plan.");
         }
@@ -726,7 +683,7 @@ public class JdbcManagedActionStore
         String op = ActionResponseAdmission.insert(jdbc, tracer.currentContext().orElse(null), tenantId, sessionId,
                 actionId, o.path("inputRevision").asLong(), actionScope, actorDigest, key, requestDigest,
                 body.toString(), decision, now);
-        AgentActionParking.unparkActionTurns(jdbc, tenantId, sessionId, now);
+        AgentActionParking.unparkActionTurns(jdbc, sessions, tenantId, sessionId, now, "decision");
 
         return new OperationAdmission(
                 sessions.findOperation(tenantId, sessionId, op).orElseThrow(), false);

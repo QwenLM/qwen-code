@@ -27,7 +27,7 @@ import { openManagedSession } from '@qwen-code/qwen-code-core/managed-runtime/ma
 import type { ManagedMcpOperationView } from '@qwen-code/qwen-code-core/managed-runtime/managed-mcp-protocol.js';
 import { LocalManagedSessionResourceStore } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-resources.js';
 import { HostedWorkspaceBroker } from './hosted-workspace-broker.js';
-import * as stdio from '../utils/stdioHelpers.js';
+import * as stdio from '@qwen-code/serve/support/utils/stdioHelpers.js';
 
 describe('Hosted Harness no-tool session', () => {
   useHostedTextSession();

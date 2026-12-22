@@ -1,6 +1,7 @@
 package com.alibaba.qwen.code.managedagent.api;
 
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection;
+import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.ApiModels;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.CommandAdmission;
@@ -26,6 +27,8 @@ import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellSessionModelsR
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellSessionOptions;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellSessionOptionsRequest;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellSessionRequest;
+import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellSessionSearchRequest;
+import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellSessionSearchResponse;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellStreamRequest;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellSubmitRequest;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellTask;
@@ -60,6 +63,8 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
+
+import java.util.List;
 
 @RestController
 @RequestMapping("/api/agent/web-shell/v1")
@@ -131,6 +136,15 @@ public class WebShellAgentController {
         return service.listWebShellSessions(tenant.tenantId(),
                 tenant.actorId(), request.cursor(), request.limit() == null ? 20
                         : request.limit(), request.archiveState(), request.titleQuery());
+    }
+
+    @PostMapping("/sessions/search")
+    public WebShellSessionSearchResponse search(TenantContext tenant,
+            @RequestBody WebShellSessionSearchRequest request) {
+        return service.searchWebShellSessions(tenant.tenantId(),
+                tenant.actorId(), request.query(), request.archiveState(),
+                request.workspaceId(), request.unassignedOnly(),
+                request.limit() == null ? 20 : request.limit());
     }
 
     @PostMapping("/sessions/export/query")
@@ -226,9 +240,8 @@ public class WebShellAgentController {
             tenant.requireActorId();
         }
         if (selection == null && (request.approvalMode() != null || request.planMode() != null)) {
-            throw new ManagedAgentException(400,
-                    "unsupported_approval_mode",
-                    "Approval mode selection requires a bound Workspace.");
+            throw WorkspaceToolProfiles.unsupportedApprovalMode(
+                    "Approval mode selection requires a bound Workspace.", List.of());
         }
         if (selection == null && request.modelId() != null) {
             throw new ManagedAgentException(400, "unsupported_feature",

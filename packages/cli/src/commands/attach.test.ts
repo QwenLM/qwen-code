@@ -14,7 +14,7 @@ import type {
 } from '../serve/daemon-discovery.js';
 import { writeDaemonToken } from '../serve/daemon-discovery.js';
 import * as daemonDiscovery from '../serve/daemon-discovery.js';
-import * as stdio from '../utils/stdioHelpers.js';
+import * as stdio from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import {
   attachCommand,
   formatAttachError,

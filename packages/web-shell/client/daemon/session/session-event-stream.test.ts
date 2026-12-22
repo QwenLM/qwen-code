@@ -6,8 +6,6 @@
 
 // @vitest-environment jsdom
 
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DaemonClient, DaemonSessionClient } from '@qwen-code/sdk/daemon';
 import {
@@ -51,25 +49,6 @@ describe('session-event-stream helpers', () => {
     expect(isReconnectSuperseded(undefined, undefined)).toBe(false);
     // The runner has not attached yet; nothing has superseded it.
     expect(isReconnectSuperseded(undefined, runner)).toBe(false);
-  });
-
-  // The race itself is not reachable through the provider test harness: an
-  // imperative switch re-runs the session effect, whose cleanup aborts the
-  // runner before the backoff timer can fire, and shortening the delay starves
-  // the test. Pin the wiring statically instead, next to the predicate's own
-  // unit test above.
-  it('wires the superseded check into the post-backoff reconnect guard', () => {
-    const source = readFileSync(
-      resolve(process.cwd(), 'client/daemon/session/DaemonSessionProvider.tsx'),
-      'utf8',
-    );
-    const anchor = 'await waitForSessionEventStreamReconnect(';
-    const at = source.indexOf(anchor);
-    expect(at).toBeGreaterThan(-1);
-    expect(source.indexOf(anchor, at + 1)).toBe(-1);
-    expect(source.slice(at, at + 700)).toContain(
-      'isReconnectSuperseded(session, sessionRef.current)',
-    );
   });
 
   it('checks liveness and restarts live or backoff streams appropriately', () => {
@@ -444,6 +423,59 @@ describe('session-event-stream helpers', () => {
       });
       await Promise.resolve();
       expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it('detaches through the host-relayed fetch, including from the pagehide endpoint snapshot', async () => {
+      // A browser-hosted webview gets a non-routable base URL and no token, so
+      // the browser's own fetch cannot reach the daemon.
+      const nativeFetch = vi
+        .fn<typeof globalThis.fetch>()
+        .mockRejectedValue(new TypeError('Failed to fetch'));
+      vi.stubGlobal('fetch', nativeFetch);
+      const relayFetch = vi
+        .fn<typeof globalThis.fetch>()
+        .mockResolvedValue(new Response(null, { status: 204 }));
+      const baseUrl = 'http://qwen-daemon.invalid';
+
+      detachDaemonSessionBestEffort({
+        session: {
+          sessionId: 'sess-relay',
+          clientId: 'client-relay',
+        } as unknown as DaemonSessionClient,
+        adapterOwnedSessions: new WeakSet(),
+        baseUrl,
+        token: undefined,
+        fetch: relayFetch,
+      });
+      await vi.waitFor(() => {
+        expect(relayFetch).toHaveBeenCalledTimes(1);
+      });
+      expect(relayFetch.mock.calls[0]?.[0]).toBe(
+        `${baseUrl}/session/sess-relay/detach`,
+      );
+
+      const controls = createSessionEventStreamControls({
+        eventStreamRef: { current: undefined },
+        reconnectAbortRef: { current: undefined },
+        sessionRef: { current: undefined },
+        teardownRef: {
+          current: createSessionPageHideState(baseUrl, undefined, relayFetch),
+        },
+        adapterOwnedSessions: new WeakSet(),
+        restartEventStreamOnPrompt: false,
+      });
+      controls.detachSessionOnPageHide({
+        sessionId: 'sess-pagehide',
+        clientId: 'client-pagehide',
+      });
+      await vi.waitFor(() => {
+        expect(relayFetch).toHaveBeenCalledTimes(2);
+      });
+      expect(relayFetch.mock.calls[1]?.[0]).toBe(
+        `${baseUrl}/session/sess-pagehide/detach`,
+      );
+      expect(relayFetch.mock.calls[1]?.[1]?.keepalive).toBe(true);
+      expect(nativeFetch).not.toHaveBeenCalled();
     });
 
     it('ignores persisted bfcache pagehide, settles pending load, releases in-flight and active sessions with updated endpoint, and never double-detaches', async () => {

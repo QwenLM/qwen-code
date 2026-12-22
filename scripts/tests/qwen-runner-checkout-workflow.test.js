@@ -75,7 +75,6 @@ it('derives every known pool-routed checkout job in qwen-triage', () => {
 });
 
 const jobs = [
-  ['desktop-release', 'prepare'],
   ...triagePoolCheckoutJobs,
   ...[
     'test',
@@ -127,6 +126,8 @@ const jobs = [
   // still broke its checkout (runs 43621213523 and 43621721648 lost the
   // parity job with no .github/actions/self-hosted-node on disk).
   ...['parity', 'noflicker'].map((name) => ['tui-parity', name, true]),
+  ['harness-ci', 'build-and-test', true],
+  ['pnpm-worktree-smoke', 'install', true],
 ];
 
 it.each(jobs)(
@@ -146,8 +147,8 @@ it.each(jobs)(
     // directly above the reset as well — deleting it keeps the reset green and
     // lets run 43621213542's failure return, because root-owned files fail
     // `git clean` before the reset can help. Opt-in per row: qwen-triage heals
-    // after its reset, and desktop-release and the flaky-rerun rows carry no
-    // heal step at all, so a global assertion would red them.
+    // after its reset, and the flaky-rerun rows carry no heal step at all, so
+    // a global assertion would red them.
     if (healAbove) {
       expect(
         steps[index - 1].name,

@@ -10,7 +10,7 @@ import {
   type Browser,
   type Page,
   type TestInfo,
-} from '@playwright/test';
+} from './utils/test';
 import { createHash, randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { promises as fs } from 'node:fs';

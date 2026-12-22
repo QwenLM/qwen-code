@@ -17,7 +17,10 @@
 
 .eyebrow {
   color: var(--muted-foreground);
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 600;
   letter-spacing: 0.04em;
   text-transform: uppercase;
@@ -25,25 +28,29 @@
 
 .verdict {
   margin: 4px 0;
-  font-size: 18px;
+  font-size: clamp(18px, calc(18px * var(--web-shell-font-scale, 1)), 26px);
   overflow-wrap: anywhere;
 }
 
 .meta,
 .path {
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   overflow-wrap: anywhere;
 }
 
 .metrics {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(96px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 110px), 1fr));
   gap: 8px;
 }
 
 .metric {
   display: grid;
+  min-width: 0;
   gap: 2px;
   padding: 9px;
   border: 1px solid var(--border);
@@ -51,13 +58,16 @@
 }
 
 .metric strong {
-  font-size: 18px;
+  font-size: clamp(18px, calc(18px * var(--web-shell-font-scale, 1)), 26px);
 }
 
 .metric span {
   color: var(--muted-foreground);
-  font-size: 11px;
-  white-space: nowrap;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  overflow-wrap: anywhere;
 }
 
 .caps {
@@ -67,7 +77,10 @@
   padding: 9px 11px;
   border-inline-start: 3px solid var(--border);
   background: color-mix(in srgb, var(--muted) 65%, transparent);
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
   overflow-wrap: anywhere;
 }
 
@@ -81,7 +94,10 @@
   display: grid;
   gap: 4px;
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
 }
 
 .filters select {
@@ -120,7 +136,10 @@
 }
 
 .finding h3 {
-  font-size: 15px;
+  font-size: var(
+    --web-shell-text-md,
+    calc(15px * var(--web-shell-font-scale, 1))
+  );
   overflow-wrap: anywhere;
 }
 
@@ -129,7 +148,10 @@
   flex-wrap: wrap;
   gap: 6px 10px;
   color: var(--muted-foreground);
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
 }
 
 .severity {
@@ -140,12 +162,18 @@
 .detailBlock {
   display: grid;
   gap: 4px;
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
 }
 
 .detailBlock strong {
   color: var(--muted-foreground);
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   text-transform: uppercase;
 }
 
@@ -174,14 +202,27 @@
 
 .primaryButton,
 .secondaryButton {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   appearance: none;
   border: 1px solid var(--border);
   border-radius: 6px;
   padding: 7px 10px;
   color: var(--foreground);
   font: inherit;
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.5;
   cursor: pointer;
+}
+
+.primaryButton:disabled,
+.secondaryButton:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
 }
 
 .primaryButton {
@@ -205,6 +246,13 @@
   gap: 12px;
 }
 
+.actionRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
 .evidenceImage {
   display: block;
   max-width: 100%;
@@ -217,7 +265,10 @@
 .empty {
   padding: 16px 4px;
   color: var(--muted-foreground);
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
 }
 
 .errorFallback {
@@ -234,7 +285,10 @@
   border-radius: 8px;
   color: var(--foreground);
   background: color-mix(in srgb, #dc2626 8%, var(--background));
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
   overflow-wrap: anywhere;
 }
 

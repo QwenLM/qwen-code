@@ -12,8 +12,11 @@ import express from 'express';
 import request from 'supertest';
 import type { WorkspaceSettingsWrite } from '../workspace-service/types.js';
 import { registerWorkspaceModelsRoutes } from './workspace-models.js';
-import { updateModelContextWindow } from '../model-configuration.js';
-import { loadSettings, SettingScope } from '../../config/settings.js';
+import {
+  loadSettings,
+  SettingScope,
+  SETTINGS_VERSION,
+} from '@qwen-code/settings/config/settings.js';
 import { WorkspaceSettingsPartialPersistError } from '../workspace-service/types.js';
 import {
   WorkspaceGenerationClosedError,
@@ -24,7 +27,7 @@ import {
 import { QwenSubscriptionSession } from '@qwen-code/qwen-code-core/qwen/subscription-session.js';
 import { SubscriptionOAuthError } from '@qwen-code/qwen-code-core/qwen/subscription-oauth-client.js';
 import { getQwenOAuthConfig } from '@qwen-code/qwen-code-core/qwen/oauth-config.js';
-import * as jsoncEditor from '../../utils/jsonc-editor.js';
+import * as jsoncEditor from '@qwen-code/settings/utils/jsonc-editor.js';
 
 // The DELETE route resolves the User-scope selection env from the real home
 // (`~/.env`, plus the legacy `~/.qwen/.env` whenever `QWEN_HOME` points
@@ -127,8 +130,6 @@ function makeApp(
     safeBody: (req) =>
       req.body && typeof req.body === 'object' ? req.body : {},
     persistSettings,
-    updateModelContextWindow: async (ws, key, size, assertOpen) =>
-      updateModelContextWindow(load(ws), key, size, assertOpen),
     broadcastSettingsChanged,
     parseAndValidateClientId:
       overrides.parseAndValidateClientId ?? (() => undefined),
@@ -415,6 +416,10 @@ describe('DELETE /workspace/models', () => {
           : 'https://two:secret@api.example/v1?token=two',
       };
       writeUserSettings({
+        // Already at the current version: a GET no longer normalizes version
+        // metadata on disk, so the byte-exact "a 409 changed nothing" assertion
+        // below must not be satisfied by a migration write instead.
+        $version: SETTINGS_VERSION,
         providerProtocol: { alternate: 'openai' },
         modelProviders: separateProviders
           ? { openai: [first], alternate: [second] }
@@ -470,8 +475,11 @@ describe('DELETE /workspace/models', () => {
     const barrier = new Promise<void>((resolve) => {
       release = resolve;
     });
+    let parkedOnce = false;
     const { app, broadcastSettingsChanged } = makeApp({
       beforePersist: async () => {
+        if (parkedOnce) return;
+        parkedOnce = true;
         reached();
         await barrier;
       },
@@ -1945,6 +1953,7 @@ describe('model configuration routes', () => {
     expect(response.status).toBe(200);
     expect(response.body).toEqual({
       updated: true,
+      key: target.key,
       requiresRestart: true,
       runtimeSync: { status: 'failed' },
     });
@@ -2049,7 +2058,11 @@ describe('model configuration routes', () => {
       .patch('/workspace/models')
       .send({ key, contextWindowSize: 65536 });
     expect(update.status).toBe(200);
-    expect(update.body).toEqual({ updated: true, requiresRestart: true });
+    expect(update.body).toEqual({
+      updated: true,
+      key,
+      requiresRestart: true,
+    });
     expect(broadcastSettingsChanged).toHaveBeenCalledWith(
       'modelProviders',
       undefined,

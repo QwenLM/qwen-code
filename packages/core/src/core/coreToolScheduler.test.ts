@@ -65,6 +65,7 @@ import { SyntheticOutputTool } from '../tools/syntheticOutput.js';
 import { ExitPlanModeTool } from '../tools/exitPlanMode.js';
 import { createMemoryScopedAgentConfig } from '../memory/memory-scoped-agent-config.js';
 import { PermissionManager } from '../permissions/permission-manager.js';
+import { PERMISSION_DENIED_RETRY_NOTE } from '../permissions/permission-denied-hooks.js';
 import type {
   CompletedToolCall,
   ExecutingToolCall,
@@ -144,6 +145,7 @@ import { SESSION_SKILL_MANAGER } from '../tools/skill-utils.js';
 import {
   promptIdContext,
   todoWorkChainContext,
+  toolCallIdContext,
 } from '../utils/promptIdContext.js';
 import type { ToolResultBoundaryObservation } from '../tools/tool-result-boundary-diagnostics.js';
 import { ManagedRuntimeOutcomeUnknownError } from '../services/execution-environment.js';
@@ -353,12 +355,26 @@ vi.mock('../telemetry/session-tracing.js', () => ({
       name: string,
       attrs?: Record<string, string | number | boolean>,
       description?: string,
+      promptId?: string,
     ) =>
       createMockToolSpan(`tool.${name}`, {
         tool_name: name,
         ...attrs,
+        ...(promptId ? { 'qwen-code.prompt_id': promptId } : {}),
         ...(description ? { 'gen_ai.tool.description': description } : {}),
       }),
+  ),
+  setToolSpanApproval: vi.fn(
+    (
+      span: ToolSpanRecord & ReturnType<typeof createMockToolSpan>,
+      outcome: string,
+      source?: string,
+    ) => {
+      span.spanAttributes['tool.approval.outcome'] = outcome;
+      if (source !== undefined) {
+        span.spanAttributes['tool.approval.source'] = source;
+      }
+    },
   ),
   endToolSpan: vi.fn(
     (
@@ -1338,7 +1354,6 @@ describe('CoreToolScheduler', () => {
 
   function createSchedulerForLegacyToolTests(options: {
     toolsByName: Map<string, MockTool>;
-    onPermissionPromptTerminalSequence?: (terminalSequence: string) => void;
     approvalMode?: ApprovalMode;
     getApprovalMode?: () => ApprovalMode;
     getPermissionsDeny?: () => string[] | undefined;
@@ -1357,6 +1372,7 @@ describe('CoreToolScheduler', () => {
     onToolCallsUpdate?: ReturnType<typeof vi.fn>;
     memoryMonitor?: { scheduleCheck: () => void };
     toolOutputBatchBudget?: number;
+    toolResultBytesWritten?: number;
     getLlmClient?: () => unknown;
     getPlanFilePath?: () => string;
     truncateToolOutputThreshold?: number;
@@ -1447,7 +1463,7 @@ describe('CoreToolScheduler', () => {
             getProjectTempDir: () => '/tmp',
             getToolResultsDir: () => '/tmp/tool-results',
           },
-          getToolResultBytesWritten: () => 0,
+          getToolResultBytesWritten: () => options.toolResultBytesWritten ?? 0,
           trackToolResultBytes: vi.fn(),
           getTruncateToolOutputThreshold: () =>
             options.truncateToolOutputThreshold ??
@@ -1495,8 +1511,6 @@ describe('CoreToolScheduler', () => {
         chatRecordingService: options.chatRecordingService,
         onToolResultFullTurnModel: options.onToolResultFullTurnModel,
         isToolExecutionAllowed: options.isToolExecutionAllowed,
-        onPermissionPromptTerminalSequence:
-          options.onPermissionPromptTerminalSequence,
       },
     );
 
@@ -2397,6 +2411,7 @@ describe('CoreToolScheduler', () => {
       let observedWorkflowOrigin: ReturnType<typeof getChannelWorkflowOrigin>;
       let observedBackgroundWorkflowBlocked: boolean | undefined;
       let observedPromptId: string | undefined;
+      let observedToolCallId: string | undefined;
       let observedTodoWorkChainId: string | undefined;
       const tool = new MockTool({
         name: 'approval-context-tool',
@@ -2413,6 +2428,7 @@ describe('CoreToolScheduler', () => {
           observedWorkflowOrigin = getChannelWorkflowOrigin();
           observedBackgroundWorkflowBlocked = isBackgroundWorkflowBlocked();
           observedPromptId = promptIdContext.getStore();
+          observedToolCallId = toolCallIdContext.getStore();
           observedTodoWorkChainId = todoWorkChainContext.getStore();
           return textResult('ok');
         },
@@ -2461,6 +2477,7 @@ describe('CoreToolScheduler', () => {
       expect(observedWorkflowOrigin).toEqual(workflowOrigin);
       expect(observedBackgroundWorkflowBlocked).toBe(true);
       expect(observedPromptId).toBe('prompt-context');
+      expect(observedToolCallId).toBe('approval-context-call');
       expect(observedTodoWorkChainId).toBe('mapped-work-chain');
     },
   );
@@ -4371,6 +4388,46 @@ describe('CoreToolScheduler', () => {
     expect(outputs.join('\n')).toContain('/tmp/second.output');
   });
 
+  it('keeps the producer artifact when the finalizer cannot write', async () => {
+    boundaryDiagnosticsEnabled.value = true;
+    const artifact = '/tmp/tool-results/web-fetch.output';
+    const {
+      calls: [call],
+    } = await runLoneTool(
+      toolReturning('web_fetch', {
+        llmContent: `Full extracted text saved to: ${artifact}\nURL: https://example.com\n\n${'summary '.repeat(1000)}`,
+        returnDisplay: 'summary',
+        fallbackPersistedOutputFiles: [artifact],
+      }),
+      'web',
+      'p',
+      {
+        toolOutputBatchBudget: 2000,
+        toolResultBytesWritten: Number.MAX_SAFE_INTEGER,
+        waitForCompletion: true,
+      },
+    );
+
+    expect(responseText(call)).toContain(
+      `Persisted tool-output artifact: ${artifact}`,
+    );
+    expect(
+      stageObservations('producer_').map((observation) => ({
+        stage: observation.stage,
+        artifact: observation.artifacts?.[0],
+      })),
+    ).toEqual([
+      {
+        stage: 'producer_input',
+        artifact: { state: 'reusable', kinds: ['file'] },
+      },
+      {
+        stage: 'producer_output',
+        artifact: { state: 'reusable', kinds: ['file'] },
+      },
+    ]);
+  });
+
   it('offloads timeout error detail while preserving failure metadata', async () => {
     const timeoutResult = (detail: string): ToolResult => ({
       llmContent: detail,
@@ -5305,7 +5362,7 @@ describe('CoreToolScheduler', () => {
 
     await expectCancelledBeforeStart(
       harness,
-      shellRequest('cancelled-auto-fallback', 'touch /tmp/example'),
+      shellRequest('cancelled-auto-fallback', 'rm /tmp/example'),
       abortController.signal,
     );
     expect(execute).not.toHaveBeenCalled();
@@ -5320,6 +5377,9 @@ describe('CoreToolScheduler', () => {
     queueClassifierBlocks('dangerous shell command');
     const execute = vi.fn().mockResolvedValue(textResult('should not execute'));
     const harness = hookedAutoScheduler(askingTool({ execute }));
+    harness.hookSystem.firePermissionDeniedEvent.mockResolvedValueOnce({
+      hookSpecificOutput: { retry: true },
+    });
     const abortController = new AbortController();
 
     await scheduleAndSettle(
@@ -5336,7 +5396,11 @@ describe('CoreToolScheduler', () => {
       'auto-denied',
     );
     expect(execute).not.toHaveBeenCalled();
-    expect(firstBatch(harness.onAllToolCallsComplete)[0].status).toBe('error');
+    const [denied] = firstBatch(harness.onAllToolCallsComplete);
+    expectStatus(denied, 'error');
+    expect(denied.response.error?.message).toContain(
+      PERMISSION_DENIED_RETRY_NOTE,
+    );
     expectFailedToolSpan(ToolNames.SHELL, 'auto-denied', 'permission_denied');
   });
 
@@ -5372,7 +5436,7 @@ describe('CoreToolScheduler', () => {
     try {
       await scheduleAndSettle(
         harness,
-        shellRequest('denied-with-prompt-hook', 'touch review-fixture.txt'),
+        shellRequest('denied-with-prompt-hook', 'rm review-fixture.txt'),
       );
       expect(logged).toHaveBeenCalledWith(
         expect.anything(),
@@ -5403,18 +5467,18 @@ describe('CoreToolScheduler', () => {
       await scheduler.schedule(shellRequest(callId, command), signal);
     };
 
-    await schedule('blocked-a', 'dangerous-a');
+    await schedule('blocked-a', 'rm /tmp/dangerous-a');
     await vi.waitFor(() => expect(onAllToolCallsComplete).toHaveBeenCalled());
     expect(runSideQueryMock).toHaveBeenCalledTimes(2);
 
     onAllToolCallsComplete.mockClear();
     onToolCallsUpdate.mockClear();
-    await schedule('blocked-b', 'dangerous-b');
+    await schedule('blocked-b', 'rm /tmp/dangerous-b');
     await vi.waitFor(() => expect(onAllToolCallsComplete).toHaveBeenCalled());
     expect(runSideQueryMock).toHaveBeenCalledTimes(4);
 
     onToolCallsUpdate.mockClear();
-    await schedule('retry-b', 'dangerous-b');
+    await schedule('retry-b', 'rm /tmp/dangerous-b');
     const waiting = await waitForApproval(onToolCallsUpdate);
     expect(runSideQueryMock).toHaveBeenCalledTimes(4);
     expect(waiting.confirmationDetails).toMatchObject({
@@ -5444,7 +5508,7 @@ describe('CoreToolScheduler', () => {
     const signal = new AbortController().signal;
     const schedule = async (callId: string): Promise<void> => {
       await scheduler.schedule(
-        shellRequest(callId, 'dangerous command'),
+        shellRequest(callId, 'rm /tmp/dangerous'),
         signal,
       );
     };
@@ -5501,7 +5565,7 @@ describe('CoreToolScheduler', () => {
         toolRequest(
           `threshold-${reason}`,
           ToolNames.SHELL,
-          { command: 'dangerous command' },
+          { command: 'rm /tmp/dangerous' },
           `prompt-${reason}`,
         ),
         new AbortController().signal,
@@ -5531,7 +5595,7 @@ describe('CoreToolScheduler', () => {
     );
 
     await scheduler.schedule(
-      shellRequest('consecutive-unavailable', 'dangerous command'),
+      shellRequest('consecutive-unavailable', 'rm /tmp/dangerous'),
       new AbortController().signal,
     );
 
@@ -5541,41 +5605,6 @@ describe('CoreToolScheduler', () => {
     });
     expect(runSideQueryMock).not.toHaveBeenCalled();
     expect(hookSystem.firePermissionDeniedEvent).not.toHaveBeenCalled();
-  });
-
-  it('hands its owner the terminal sequence of the permission prompt hook', async () => {
-    const onConfirm = vi.fn().mockResolvedValue(undefined);
-    const tool = new MockTool({
-      name: 'needs-approval',
-      kind: Kind.Edit,
-      getDefaultPermission: MOCK_TOOL_GET_DEFAULT_PERMISSION,
-      getConfirmationDetails: async () =>
-        execDetails('Confirm', 'needs-approval', 'needs-approval', onConfirm),
-    });
-    const onPermissionPromptTerminalSequence = vi.fn();
-    const { scheduler } = createSchedulerForLegacyToolTests({
-      toolsByName: toolMap(tool),
-      approvalMode: ApprovalMode.DEFAULT,
-      messageBus: hookBus(async (request) =>
-        hookResponse(
-          `${request.eventName}-hook`,
-          request.eventName === 'Notification'
-            ? { terminalSequence: '\u0007' }
-            : {},
-        ),
-      ),
-      disableHooks: false,
-      onPermissionPromptTerminalSequence,
-    });
-
-    await scheduleBatch(
-      scheduler,
-      toolRequest('prompted', tool.name, {}, 'prompt-prompted'),
-    );
-
-    await vi.waitFor(() =>
-      expect(onPermissionPromptTerminalSequence).toHaveBeenCalledWith('\u0007'),
-    );
   });
 
   it('attributes late permission notification API time to the call and its queued sibling', async () => {
@@ -6294,6 +6323,35 @@ describe('CoreToolScheduler', () => {
         );
       });
 
+      it.each([
+        ['runs', false, 'success', ['a', 'c']],
+        ['fails to build', true, 'error', ['a']],
+      ] as const)(
+        'releases the invocation a replacement supersedes when the replacement %s',
+        async (_label, buildFails, status, releasedValues) => {
+          const released: unknown[] = [];
+          const execute = vi.fn().mockResolvedValue(textResult('ran'));
+          const { tool } = askTool(execute);
+          const build = tool.build.bind(tool);
+          vi.spyOn(tool, 'build').mockImplementation((params) => {
+            if (buildFails && params['value'] === 'c') throw new Error('bad');
+            const release = async () => void released.push(params['value']);
+            return Object.assign(build(params), { release });
+          });
+          const allow = { behavior: 'allow', updatedInput: { value: 'c' } };
+          const { onAllToolCallsComplete } = await runOne(
+            tool,
+            rewriteHookBus({}, allow),
+            { value: 'a' },
+            { approvalMode: ApprovalMode.DEFAULT },
+          );
+
+          const call = await completedCall(onAllToolCallsComplete);
+          expect(call.status).toBe(status);
+          expect(released.sort()).toEqual(releasedValues);
+        },
+      );
+
       it.each([null, false, 0, ''])(
         'rejects an invalid replacement %j without running any input',
         async (updatedInput) => {
@@ -6435,8 +6493,8 @@ describe('CoreToolScheduler', () => {
             Promise.resolve(
               execDetails(
                 'Confirm shell',
-                'touch /tmp/example',
-                'touch',
+                'rm /tmp/example',
+                'rm',
                 originalOnConfirm,
               ),
             ),
@@ -6447,7 +6505,7 @@ describe('CoreToolScheduler', () => {
 
     await scheduleBatch(
       scheduler,
-      shellRequest('auto-unavailable', 'touch /tmp/example'),
+      shellRequest('auto-unavailable', 'rm /tmp/example'),
     );
 
     const waiting = await waitForApproval(onToolCallsUpdate);
@@ -6954,12 +7012,13 @@ describe('CoreToolScheduler', () => {
     expect(hookSystem.firePermissionDeniedEvent).not.toHaveBeenCalled();
   });
 
-  it('does not fire PermissionDenied hooks when AUTO classifier approves', async () => {
+  it('reviews a project test command before execution in AUTO mode', async () => {
     runSideQueryMock.mockResolvedValueOnce({ shouldBlock: false });
     const execute = vi.fn().mockResolvedValue(textResult('executed'));
     const harness = hookedAutoScheduler(askingTool({ execute }));
 
-    await scheduleAndSettle(harness, shellRequest('auto-approved', 'echo ok'));
+    await scheduleAndSettle(harness, shellRequest('auto-approved', 'npm test'));
+    expect(runSideQueryMock).toHaveBeenCalledOnce();
     expect(harness.hookSystem.firePermissionDeniedEvent).not.toHaveBeenCalled();
     expect(execute).toHaveBeenCalledOnce();
   });
@@ -7016,7 +7075,7 @@ describe('CoreToolScheduler', () => {
           getConfirmationDetails: vi
             .fn()
             .mockResolvedValue(
-              execDetails('Run command', 'python', 'python', onConfirmSpy),
+              execDetails('Run command', 'rm /tmp/example', 'rm', onConfirmSpy),
             ),
           execute,
         }),
@@ -7027,7 +7086,7 @@ describe('CoreToolScheduler', () => {
           setAutoModeDenialState,
         },
       ),
-      shellRequest('hook-approved-denial-fallback', 'python -c "print(1)"'),
+      shellRequest('hook-approved-denial-fallback', 'rm /tmp/example'),
     );
 
     expect(onConfirmSpy).toHaveBeenCalledWith(
@@ -7272,7 +7331,7 @@ describe('CoreToolScheduler', () => {
 
       await scheduleAndSettle(
         harness,
-        shellRequest('mode-revalidation', 'delegate'),
+        shellRequest('mode-revalidation', 'rm /tmp/delegate'),
       );
 
       expect(permissionRequestReached).toBe(true);
@@ -9982,6 +10041,7 @@ describe('CoreToolScheduler request queueing', () => {
       denialState?: TestDenialState;
       disableHooks?: boolean;
       failPermissionDeniedHook?: boolean;
+      retryPermissionDenied?: boolean;
     },
     signal = new AbortController().signal,
   ) {
@@ -9992,7 +10052,13 @@ describe('CoreToolScheduler request queueing', () => {
       denialState = next;
     });
     const hookSystem = {
-      firePermissionDeniedEvent: vi.fn().mockResolvedValue(undefined),
+      firePermissionDeniedEvent: vi
+        .fn()
+        .mockResolvedValue(
+          options?.retryPermissionDenied
+            ? { hookSpecificOutput: { retry: true } }
+            : undefined,
+        ),
     };
     if (options?.failPermissionDeniedHook) {
       hookSystem.firePermissionDeniedEvent.mockRejectedValueOnce(
@@ -10097,7 +10163,10 @@ describe('CoreToolScheduler request queueing', () => {
   it('fires PermissionDenied hooks for pending AUTO classifier blocks', async () => {
     queueProtectedWriteBlock();
     const { onToolCallsUpdate, hookSystem } =
-      await autoApprovePendingProtectedWrite({ disableHooks: false });
+      await autoApprovePendingProtectedWrite({
+        disableHooks: false,
+        retryPermissionDenied: true,
+      });
 
     expect(hookSystem.firePermissionDeniedEvent).toHaveBeenCalledWith(
       ToolNames.SHELL,
@@ -10107,8 +10176,11 @@ describe('CoreToolScheduler request queueing', () => {
       expect.any(AbortSignal),
       'pending-protected-write',
     );
-    expect(reportedCalls(onToolCallsUpdate).map((c) => c.status)).toContain(
-      'error',
+    const denied = reportedCalls(onToolCallsUpdate).find(
+      (c) => c.status === 'error',
+    );
+    expect(denied?.response.error?.message).toContain(
+      PERMISSION_DENIED_RETRY_NOTE,
     );
   });
 
@@ -11530,11 +11602,11 @@ describe('CoreToolScheduler Plan shell routing', () => {
     );
   });
 
-  it('preserves the Auto PM-allow fast path for unknown Plan shell calls', async () => {
-    runSideQueryMock.mockClear();
+  it('reviews explicitly allowed unknown Plan shell calls when Plan inherits AUTO', async () => {
+    runSideQueryMock.mockClear().mockResolvedValueOnce({ shouldBlock: false });
     const execute = vi.fn().mockResolvedValue(textResult('ok'));
     const permissionManager = new PermissionManager({
-      getPermissionsAllow: () => ['Bash(*)'],
+      getPermissionsAllow: () => ['Bash(python *)'],
       getPermissionsAsk: () => [],
       getPermissionsDeny: () => [],
       getCoreTools: () => undefined,
@@ -11553,8 +11625,8 @@ describe('CoreToolScheduler Plan shell routing', () => {
       request('auto-pm-allow', PYTHON),
     );
     expect(completed[0].status).toBe('success');
-    expect(evaluate).toHaveBeenCalled();
-    expect(runSideQueryMock).not.toHaveBeenCalled();
+    expect(evaluate).toHaveResolvedWith('allow');
+    expect(runSideQueryMock).toHaveBeenCalledOnce();
     expect(execute).toHaveBeenCalledOnce();
   });
 
@@ -13220,6 +13292,7 @@ describe('CoreToolScheduler telemetry spans', () => {
       name: ToolNames.READ_FILE,
       execute: vi.fn().mockResolvedValue({
         ...textResult('settled result'),
+        persistedOutputFiles: ['/tmp/producer.txt'],
         resultFilePaths,
       }),
     });
@@ -13235,6 +13308,9 @@ describe('CoreToolScheduler telemetry spans', () => {
         .map(([observation]) => observation.stage)
         .filter((stage) => stage.startsWith('producer_')),
     ).toEqual(['producer_input', 'producer_output']);
+    expect(stageObservations('producer_output')[0]?.artifacts).toEqual([
+      { state: 'undecided', kinds: [] },
+    ]);
   });
 
   const OVERSIZED_DISPLAY = 'x'.repeat(
@@ -13661,30 +13737,83 @@ describe('CoreToolScheduler telemetry spans', () => {
   // A post-execution cancellation drops the model-visible output, but the
   // references to files the tool already spilled to disk must survive —
   // otherwise nothing points at them and they are orphaned (#8180 review).
-  const withPersistedFile = (): ToolResult => ({
-    ...textResult('done'),
-    persistedOutputFiles: ['/tmp/tool-results/span-call.txt'],
-  });
+  const persistedFiles = ['/tmp/tool-results/span-call.txt'];
+  describe.each([
+    {
+      name: 'producer files',
+      recovery: { persistedOutputFiles: persistedFiles },
+      expectedFiles: persistedFiles,
+    },
+    {
+      name: 'fallback files',
+      recovery: { fallbackPersistedOutputFiles: persistedFiles },
+      expectedFiles: persistedFiles,
+    },
+    {
+      name: 'explicit empty files',
+      recovery: {
+        persistedOutputFiles: [],
+        fallbackPersistedOutputFiles: persistedFiles,
+      },
+      expectedFiles: [],
+    },
+  ])('$name', ({ recovery, expectedFiles }) => {
+    const toolResult: ToolResult = { ...textResult('done'), ...recovery };
 
-  it('keeps persisted output files on a post-completion cancellation', async () => {
-    const { call } = await runAbortedDuringExecution({}, withPersistedFile());
+    it('keeps persisted output files on a post-completion cancellation', async () => {
+      const { call } = await runAbortedDuringExecution({}, toolResult);
 
-    const completedCall = expectSettled(call, 'cancelled', 'cancelled');
-    expect(completedCall.response.persistedOutputFiles).toEqual([
-      '/tmp/tool-results/span-call.txt',
-    ]);
-  });
-
-  it('keeps persisted output files when cancellation lands during post-processing', async () => {
-    const { call } = await runAbortedDuringHook('PostToolUse', {
-      execute: vi.fn().mockResolvedValue(withPersistedFile()),
+      const completedCall = expectSettled(call, 'cancelled', 'cancelled');
+      expect(completedCall.response.persistedOutputFiles).toEqual(
+        expectedFiles,
+      );
     });
 
-    const completedCall = expectSettled(call, 'cancelled', 'success');
-    expect(completedCall.response.persistedOutputFiles).toEqual([
-      '/tmp/tool-results/span-call.txt',
-    ]);
+    it('keeps persisted output files when cancellation lands during post-processing', async () => {
+      const { call } = await runAbortedDuringHook('PostToolUse', {
+        execute: vi.fn().mockResolvedValue(toolResult),
+      });
+
+      const completedCall = expectSettled(call, 'cancelled', 'success');
+      expect(completedCall.response.persistedOutputFiles).toEqual(
+        expectedFiles,
+      );
+    });
   });
+
+  it.each(['success', 'cancelled'] as const)(
+    'reports the producer file after a refused scheduler write on %s',
+    async (status) => {
+      const getToolResultBytesWritten = vi.fn(() => Number.MAX_SAFE_INTEGER);
+      const options = {
+        execute: vi.fn().mockResolvedValue({
+          ...textResult('summary '.repeat(1300)),
+          fallbackPersistedOutputFiles: persistedFiles,
+        }),
+        configOverrides: {
+          getTruncateToolOutputThreshold: () => 128,
+          getToolResultBytesWritten,
+          storage: {
+            getProjectTempDir: () => '/tmp',
+            getToolResultsDir: () => '/tmp/tool-results',
+          },
+        },
+      };
+      const { call } =
+        status === 'cancelled'
+          ? await runAbortedDuringHook('PostToolUse', options)
+          : await runSingleTool(options);
+
+      expect(getToolResultBytesWritten).toHaveBeenCalled();
+      const completed = expectSettled(call, status, 'success');
+      expect(completed.response.persistedOutputFiles).toEqual(
+        status === 'cancelled' ? persistedFiles : [],
+      );
+      expect(stageObservations('producer_output')[0]?.artifacts).toEqual([
+        { state: 'reusable', kinds: ['file'] },
+      ]);
+    },
+  );
 
   function mcpTestTool(callTool = vi.fn()) {
     return new DiscoveredMCPTool(
@@ -15479,9 +15608,10 @@ describe('CoreToolScheduler telemetry spans', () => {
     await vi.waitFor(() => expect(onAllToolCallsComplete).toHaveBeenCalled());
     const completedCalls = lastBatch(onAllToolCallsComplete);
     expect(completedCalls[0].status).toBe('error');
-    expect(
-      (completedCalls[0] as CompletedToolCall).response.executionStatus,
-    ).toBe('not_started');
+    expect((completedCalls[0] as CompletedToolCall).response).toMatchObject({
+      executionStatus: 'not_started',
+      errorType: ToolErrorType.UNHANDLED_EXCEPTION,
+    });
 
     // Blocked span finalized as 'error' / 'system'.
     expect(findSpan('tool.blocked_on_user')?.ended).toBe(true);
@@ -15490,10 +15620,64 @@ describe('CoreToolScheduler telemetry spans', () => {
     // Tool span finalized with TOOL_FAILURE_KIND_TOOL_EXCEPTION.
     const toolSpan = findSpan('tool.mockEditTool');
     expect(toolSpan?.ended).toBe(true);
-    expect(toolSpan?.spanAttributes['tool.failure_kind']).toBe(
-      'tool_exception',
-    );
+    expect(toolSpan?.spanAttributes).toMatchObject({
+      'tool.failure_kind': 'tool_exception',
+      'tool.approval.outcome': 'error',
+      'tool.approval.source': 'system',
+    });
   });
+
+  it('records a denial thrown by a confirmation callback on the call and its span', async () => {
+    const { scheduler, onAllToolCallsComplete } = await scheduleUntilApproval(
+      'structured-1',
+      'prompt-structured',
+    );
+    const denied = new StructuredToolError(
+      'Execution permission changed or was not confirmed.',
+      ToolErrorType.EXECUTION_DENIED,
+    );
+
+    await expect(
+      scheduler.handleConfirmationResponse(
+        'structured-1',
+        async () => {
+          throw denied;
+        },
+        ToolConfirmationOutcome.ProceedOnce,
+        new AbortController().signal,
+      ),
+    ).rejects.toBe(denied);
+
+    await vi.waitFor(() => expect(onAllToolCallsComplete).toHaveBeenCalled());
+    const [call] = lastBatch(onAllToolCallsComplete) as CompletedToolCall[];
+    expect(call.status).toBe('error');
+    expect(call.response.errorType).toBe(ToolErrorType.EXECUTION_DENIED);
+    expect(findSpan('tool.mockEditTool')?.spanAttributes).toMatchObject({
+      'tool.failure_kind': 'permission_denied',
+      'tool.approval.outcome': 'denied',
+      'tool.approval.source': 'policy',
+    });
+  });
+
+  it.each([
+    [ToolErrorType.EXECUTION_DENIED, 'permission_denied', 'denied', 'policy'],
+    [
+      ToolErrorType.EDIT_REQUIRES_PRIOR_READ,
+      'tool_exception',
+      'error',
+      'system',
+    ],
+  ])(
+    'ends the span of an %s thrown while building a confirmation as %s',
+    async (errorType, failureKind, outcome, source) => {
+      const tool = structuredErrorOnConfirmationTool(errorType);
+      await expectToolSpanFailureKind(tool, 'build-1', 'p', {}, failureKind);
+      expect(findSpan(`tool.${tool.name}`)?.spanAttributes).toMatchObject({
+        'tool.approval.outcome': outcome,
+        'tool.approval.source': source,
+      });
+    },
+  );
 
   it('PM hard-deny path emits failure_kind=permission_denied (#4321)', async () => {
     // _schedule line ~1444: the finalPermission === 'deny' branch must set
@@ -15531,6 +15715,13 @@ describe('CoreToolScheduler telemetry spans', () => {
     const completed = onAllToolCallsComplete.mock.calls[0][0];
     expect(completed[0].status).toBe('error');
     expect(completed[0].response.approvalRequired).toBe(true);
+    expect(
+      getToolOutputProvenance(completed[0].response.responseParts[0])
+        ?.approvalRequired,
+    ).toBe(true);
+    expect(completed[0].response.error?.message).toContain(
+      "was not run: it needs the user's confirmation, which this non-interactive run cannot ask for, so calling it again will be declined the same way. Tell the user what you could not do.",
+    );
   });
 
   it('PermissionRequest hook deny path emits failure_kind=permission_hook_denied (#4321)', async () => {
@@ -15777,11 +15968,22 @@ describe('CoreToolScheduler telemetry spans', () => {
       }),
     ]);
     expect(
-      toolSpanRecords.filter(
-        (record) =>
-          record.name === 'tool.mockTool' || record.name === 'tool.execution',
-      ),
+      toolSpanRecords.filter((record) => record.name === 'tool.execution'),
     ).toEqual([]);
+    const cancelledToolSpan = toolSpanRecords.find(
+      (record) => record.name === 'tool.mockTool',
+    );
+    expect(cancelledToolSpan?.ended).toBe(true);
+    expect(cancelledToolSpan?.attributes).toMatchObject({
+      'qwen-code.prompt_id': 'prompt-pre-aborted',
+      'tool.call_id': 'pre-aborted-call',
+    });
+    expect(cancelledToolSpan?.spanAttributes).toMatchObject({
+      success: false,
+      'tool.failure_kind': 'cancelled',
+      'tool.approval.outcome': 'aborted',
+      'tool.approval.source': 'system',
+    });
   });
 
   it('validated pre-execution cancellation keeps the parent span UNSET', async () => {
@@ -16496,6 +16698,30 @@ describe('Fire hook functions integration', () => {
           .filter((c) => c.request.callId !== '2')
           .every((c) => c.status === 'success'),
       ).toBe(true);
+    });
+
+    it('cancels a call its owner cancels before it runs', async () => {
+      const log: string[] = [];
+      const { scheduler, onAllToolCallsComplete } = createScheduler(
+        toolMap(loggingTool(log, 'Agent', 'agent', undefined, { prefix: '' })),
+        {
+          cancelToolCall: (request) =>
+            request.callId === '2' ? 'The approval went stale.' : undefined,
+        },
+      );
+
+      await scheduleBatch(scheduler, ...agentCalls());
+
+      expect(log).not.toContain('start:B');
+      const completed = firstBatch<CompletedToolCall>(onAllToolCallsComplete);
+      expect(
+        Object.fromEntries(completed.map((c) => [c.request.callId, c.status])),
+      ).toEqual({ 1: 'success', 2: 'cancelled', 3: 'success' });
+      const cancelled = completed.find((c) => c.request.callId === '2');
+      expect(cancelled?.response.executionStatus).toBe('not_started');
+      expect(JSON.stringify(cancelled?.response.responseParts)).toContain(
+        '[Operation Cancelled] Reason: The approval went stale.',
+      );
     });
 
     it('asks beforeToolLaunch for every call that fits in flight before launching them', async () => {
@@ -17943,6 +18169,8 @@ describe('CoreToolScheduler shell-tool promote integration (#3831 PR-2)', () => 
     // `promoteAbortController`; if the scheduler stops populating it the keybind
     // silently breaks, which direct ShellToolInvocation tests cannot see.
     let exposedAc: AbortController | undefined;
+    let observedShellToolCallId: string | undefined;
+    let observedShellPromptId: string | undefined;
     class TestShellInvocation extends ShellToolInvocation {
       override async execute(
         _signal: AbortSignal,
@@ -17953,6 +18181,8 @@ describe('CoreToolScheduler shell-tool promote integration (#3831 PR-2)', () => 
           ac: AbortController | undefined,
         ) => void,
       ): Promise<ToolResult> {
+        observedShellToolCallId = toolCallIdContext.getStore();
+        observedShellPromptId = promptIdContext.getStore();
         const ac = new AbortController();
         exposedAc = ac;
         setPidCallback?.(12345);
@@ -18006,6 +18236,8 @@ describe('CoreToolScheduler shell-tool promote integration (#3831 PR-2)', () => 
     );
     // The exact controller the shell combined into its signal, not a copy.
     expect(exposedAc).toBeInstanceOf(AbortController);
+    expect(observedShellToolCallId).toBe('shell-1');
+    expect(observedShellPromptId).toBe('p-shell');
     expect(
       executing.some(
         (call) =>
@@ -18018,6 +18250,91 @@ describe('CoreToolScheduler shell-tool promote integration (#3831 PR-2)', () => 
       pid: undefined,
       promoteAbortController: undefined,
     });
+  });
+
+  it('binds toolCallIdContext and promptIdContext during PreToolUse, PostToolUse, and PostToolUseFailure hooks', async () => {
+    const observedHooks: Array<{
+      event: string;
+      toolCallId: string | undefined;
+      promptId: string | undefined;
+    }> = [];
+    const messageBus = {
+      request: vi.fn(async (req: { eventName?: string }) => {
+        const event = req.eventName ?? 'unknown';
+        observedHooks.push({
+          event,
+          toolCallId: toolCallIdContext.getStore(),
+          promptId: promptIdContext.getStore(),
+        });
+        return { output: { continue: true } };
+      }),
+      subscribe: vi.fn(),
+      unsubscribe: vi.fn(),
+      publish: vi.fn(),
+    };
+
+    const okTool = new MockTool({
+      name: 'hook_ctx_ok',
+      execute: async () => textResult('ok'),
+    });
+    const failTool = new MockTool({
+      name: 'hook_ctx_fail',
+      execute: async () => {
+        throw new Error('boom');
+      },
+    });
+    const lookupTool = (name: string) =>
+      name === 'hook_ctx_ok' ? okTool : failTool;
+    const { scheduler, onAllToolCallsComplete } = schedulerWithCallbacks(
+      makeSchedulerConfig(
+        makeToolRegistry(okTool, {
+          getTool: lookupTool,
+          ensureTool: async (name: string) => lookupTool(name),
+          getToolByName: lookupTool,
+          getToolByDisplayName: lookupTool,
+        }),
+        {
+          getApprovalMode: () => ApprovalMode.YOLO,
+          getDisableAllHooks: () => false,
+          getMessageBus: () => messageBus as unknown as MessageBus,
+          ...WITHOUT_TRUNCATION_LIMITS,
+        },
+      ),
+    );
+
+    await scheduler.schedule(
+      [
+        toolRequest('call-hook-ok', 'hook_ctx_ok', {}, 'prompt-hook-1'),
+        toolRequest('call-hook-fail', 'hook_ctx_fail', {}, 'prompt-hook-1'),
+      ],
+      new AbortController().signal,
+    );
+    await vi.waitFor(() => expect(onAllToolCallsComplete).toHaveBeenCalled());
+
+    expect(observedHooks).toEqual(
+      expect.arrayContaining([
+        {
+          event: 'PreToolUse',
+          toolCallId: 'call-hook-ok',
+          promptId: 'prompt-hook-1',
+        },
+        {
+          event: 'PostToolUse',
+          toolCallId: 'call-hook-ok',
+          promptId: 'prompt-hook-1',
+        },
+        {
+          event: 'PreToolUse',
+          toolCallId: 'call-hook-fail',
+          promptId: 'prompt-hook-1',
+        },
+        {
+          event: 'PostToolUseFailure',
+          toolCallId: 'call-hook-fail',
+          promptId: 'prompt-hook-1',
+        },
+      ]),
+    );
   });
 });
 

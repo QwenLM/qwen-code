@@ -4,22 +4,34 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { readdir } from 'node:fs/promises';
+import {
+  withWorktreeSnapshotAnchorOp,
+  worktreeSnapshotAnchorKey,
+} from '@qwen-code/qwen-code-core/services/worktree-snapshot-anchor-lock.js';
 import {
   readCronTasks,
+  updateCronTasks,
+} from '@qwen-code/qwen-code-core/services/cronTasksFile.js';
+import {
   SessionIdCaseConflictError,
   SessionMoveError,
-  SessionService,
+} from '@qwen-code/qwen-code-core/services/session-errors.js';
+import {
   SessionTranscriptChangedError,
   SessionWriterUnavailableError,
-  updateCronTasks,
-  type DurableCronTask,
-  type SessionLocation,
+} from '@qwen-code/qwen-code-core/services/session-writer-lease.js';
+import { CATALOG_HEAD_WINDOW_BUF_SIZE } from '@qwen-code/qwen-code-core/services/session-scanner.js';
+import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
+import type {
+  DurableCronTask,
+  SessionLocation,
 } from '@qwen-code/qwen-code-core';
-import { unanchorDetachedSnapshotCommit } from '@qwen-code/qwen-code-core/services/worktree-snapshot-service.js';
 import type { AcpSessionBridge } from '../acp-session-bridge.js';
 import {
   SessionArchivedError,
   SessionArchivingError,
+  SessionBusyError,
   SessionConflictError,
   SessionNotArchivedError,
   SessionNotFoundError,
@@ -27,7 +39,7 @@ import {
 import {
   LOG_LINE_UNSAFE_RE,
   writeStderrLine,
-} from '../../utils/stdioHelpers.js';
+} from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import { safeLogValue } from './request-helpers.js';
 import { normalizeSessionIdForLookup } from '@qwen-code/serve/support/config/session-id.js';
 import {
@@ -45,6 +57,11 @@ import {
   withWorktreeArchiveMove,
 } from './worktree-orphan-cleanup.js';
 import type { WorkspaceRegistry } from '../workspace-registry.js';
+import type { SnapshotConsumerOperation } from '../workspace-runtime-storage.js';
+import {
+  releaseDetachedSnapshotAnchorIfUnused,
+  releaseDetachedSnapshotAnchorsIfUnused,
+} from './worktree-snapshot-anchor-cleanup.js';
 import { moveWorktreeSnapshotsWithSession } from './worktree-snapshot-pairs.js';
 import {
   triggerWorktreeRetentionSweep,
@@ -96,6 +113,25 @@ export class SessionArchiveCoordinator {
   private maintenanceDrain:
     | { promise: Promise<void>; resolve: () => void }
     | undefined;
+
+  constructor(
+    private readonly discoverSharedSnapshotConsumers?: <T>(
+      repoDir: string,
+      operation: SnapshotConsumerOperation<T>,
+      resolvedRepoCommonDir?: string,
+    ) => Promise<T>,
+  ) {}
+
+  readonly withSharedAnchorSnapshotConsumers = async <T>(
+    repoDir: string,
+    operation: SnapshotConsumerOperation<T>,
+    resolvedRepoCommonDir?: string,
+  ): Promise<T> =>
+    this.discoverSharedSnapshotConsumers?.(
+      repoDir,
+      operation,
+      resolvedRepoCommonDir,
+    ) ?? operation(undefined, () => false);
 
   // Lock keys are canonicalized like every other session-id lookup: batch
   // delete/archive/unarchive lock raw caller spellings while restore locks
@@ -427,12 +463,14 @@ async function reconcileSessionArchiveState(params: {
   const errors: unknown[] = [];
   try {
     assertCanMutate?.();
-    await moveWorktreeSnapshotsWithSession(
-      service,
-      sessionId,
-      action === 'archive' ? 'archived' : 'active',
-      isSessionLive,
-      service.getWorktreeRoot?.(),
+    await withWorktreeSnapshotAnchorOp(service.getProjectRoot(), () =>
+      moveWorktreeSnapshotsWithSession(
+        service,
+        sessionId,
+        action === 'archive' ? 'archived' : 'active',
+        isSessionLive,
+        service.getWorktreeRoot?.(),
+      ),
     );
   } catch (error) {
     errors.push(error);
@@ -598,6 +636,8 @@ export async function deleteDaemonSessions(params: {
   requireIdle?: boolean;
   assertCanMutate?: () => void;
   runtimeWorkspaceCwd?: string;
+  isClaimWorkspaceActive?: (workspaceCwd: string) => boolean;
+  workspaceRegistry?: WorkspaceRegistry;
   onError?: (entry: {
     phase: DaemonDeleteErrorPhase;
     sessionId: string;
@@ -613,11 +653,47 @@ export async function deleteDaemonSessions(params: {
     requireIdle = false,
     assertCanMutate,
     runtimeWorkspaceCwd,
+    isClaimWorkspaceActive = () => false,
+    workspaceRegistry,
     onError,
   } = params;
   const uniqueSessionIds = [
     ...new Set(sessionIds.map(normalizeSessionIdForLookup)),
   ];
+  const anchorReleasesByRepo = new Map<
+    string,
+    {
+      repoDir: string | undefined;
+      expectedRepoCommonDir: string | undefined;
+      repositoryIdentityUnresolved: boolean;
+      sessions: string[];
+      releaseLocks: Array<() => void>;
+    }
+  >();
+  const anchorReleaseRepoKeys = new Map<
+    string | undefined,
+    Promise<{ repoCommonDir: string | undefined; unresolved: boolean }>
+  >();
+  const resolveAnchorReleaseRepoKey = (
+    repoDir: string | undefined,
+  ): Promise<{ repoCommonDir: string | undefined; unresolved: boolean }> => {
+    const authorizedRepo = repoDir ?? runtimeWorkspaceCwd;
+    if (!authorizedRepo) {
+      return Promise.resolve({
+        repoCommonDir: undefined,
+        unresolved: false,
+      });
+    }
+    let key = anchorReleaseRepoKeys.get(authorizedRepo);
+    if (!key) {
+      key = worktreeSnapshotAnchorKey(authorizedRepo).then(
+        (repoCommonDir) => ({ repoCommonDir, unresolved: false }),
+        () => ({ repoCommonDir: undefined, unresolved: true }),
+      );
+      anchorReleaseRepoKeys.set(authorizedRepo, key);
+    }
+    return key;
+  };
   if (!coordinatorLockHeld) {
     for (const sessionId of uniqueSessionIds) {
       coordinator.assertNotTransitioning(sessionId);
@@ -641,6 +717,28 @@ export async function deleteDaemonSessions(params: {
     sessionId: string,
     mutateSession: () => Promise<DeleteOneResult>,
   ): Promise<DeleteOneResult> => {
+    const releaseSnapshotAnchor = async (
+      result: DeleteOneResult,
+      repoDir?: string,
+      releaseLock?: () => void,
+    ): Promise<DeleteOneResult> => {
+      if (result.kind !== 'removed') return result;
+      const identity = await resolveAnchorReleaseRepoKey(repoDir);
+      const repoKey =
+        identity.repoCommonDir ??
+        `unresolved:${repoDir ?? runtimeWorkspaceCwd ?? 'unknown'}`;
+      const group = anchorReleasesByRepo.get(repoKey) ?? {
+        repoDir,
+        expectedRepoCommonDir: identity.repoCommonDir,
+        repositoryIdentityUnresolved: identity.unresolved,
+        sessions: [],
+        releaseLocks: [],
+      };
+      group.sessions.push(sessionId);
+      if (releaseLock) group.releaseLocks.push(releaseLock);
+      anchorReleasesByRepo.set(repoKey, group);
+      return result;
+    };
     // Fast path for sessions with no worktree sidecar at either
     // location: nothing to classify, so go straight to the coordinator
     // without awaiting. Keeping the coordinator call on the task's
@@ -649,7 +747,11 @@ export async function deleteDaemonSessions(params: {
     // `runExclusiveMany` first and made the gate-race test
     // non-deterministic (#11024).
     if (areWorktreeSidecarsAbsent(service, sessionId)) {
-      return coordinator.runExclusiveMany([sessionId], mutateSession);
+      const result = await coordinator.runExclusiveMany(
+        [sessionId],
+        mutateSession,
+      );
+      return releaseSnapshotAnchor(result, runtimeWorkspaceCwd);
     }
     const cleanupPlan = await preclassifyWorktreeCleanup(
       service,
@@ -662,17 +764,19 @@ export async function deleteDaemonSessions(params: {
         [sessionId],
         mutateSession,
       );
-      const repoDir = runtimeWorkspaceCwd ?? service.getProjectRoot?.();
-      if (result.kind === 'removed' && repoDir) {
-        await unanchorDetachedSnapshotCommit(repoDir, sessionId);
-      }
-      return result;
+      return releaseSnapshotAnchor(result, runtimeWorkspaceCwd);
     }
     const releaseCleanupLock = await acquireWorktreeCleanupLock(cleanupPlan);
+    let deferCleanupLock = false;
     try {
       const ownership = await verifyWorktreeCleanupOwnership(
         cleanupPlan,
         isSessionLive,
+        undefined,
+        [],
+        isClaimWorkspaceActive,
+        false,
+        workspaceRegistry,
       );
       if (!ownership.ok) {
         logWorktreeCleanupPreserve(sessionId, ownership.reason);
@@ -682,124 +786,193 @@ export async function deleteDaemonSessions(params: {
         mutateSession,
       );
       if (result.kind === 'removed') {
-        let keepAnchor = false;
         if (ownership.ok) {
           try {
             assertCanMutate?.();
-            const outcome = await executeWorktreeCleanup(cleanupPlan);
-            keepAnchor = outcome.snapshot !== undefined;
+            await executeWorktreeCleanup(cleanupPlan, {
+              beforePhysicalRemoval: async () => {
+                const finalOwnership = await verifyWorktreeCleanupOwnership(
+                  cleanupPlan,
+                  isSessionLive,
+                  undefined,
+                  [],
+                  isClaimWorkspaceActive,
+                  true,
+                  workspaceRegistry,
+                );
+                if (!finalOwnership.ok) {
+                  logWorktreeCleanupPreserve(sessionId, finalOwnership.reason);
+                }
+                return finalOwnership.ok;
+              },
+            });
           } catch (error) {
+            // The capture and its anchor may already be committed: a cleanup
+            // failure must never delete the only restorable copy of work.
             logWorktreeCleanupPreserve(
               sessionId,
               `cleanup execution failed: ${errorMessage(error)}`,
             );
           }
         }
-        if (!keepAnchor) {
-          await unanchorDetachedSnapshotCommit(
-            cleanupPlan.sidecar.originalCwd,
-            sessionId,
-          );
-        }
+        // The explicit runtime has already constrained originalCwd during
+        // preclassification. An omitted runtime cannot authorize deleting
+        // refs from the repository reported by a persisted sidecar.
+        const deferred = await releaseSnapshotAnchor(
+          result,
+          runtimeWorkspaceCwd ? cleanupPlan.sidecar.originalCwd : undefined,
+          ownership.ok ? releaseCleanupLock : undefined,
+        );
+        deferCleanupLock = ownership.ok;
+        return deferred;
       }
       return result;
     } finally {
-      releaseCleanupLock();
+      if (!deferCleanupLock) releaseCleanupLock();
     }
   };
-  const results = await Promise.all(
-    uniqueSessionIds.map(async (sessionId) => {
-      try {
-        const mutateSession = async () => {
-          assertCanMutate?.();
-          const removePersistedSession = async () => {
-            const result = await deletePersistedSessionWithLease(
-              service,
-              sessionId,
-              assertCanMutate,
-            );
-            if (result.kind === 'error') {
-              onError?.({
-                phase: 'remove',
-                sessionId,
-                error: errorMessage(result.error),
-              });
-              return result;
-            }
-            try {
-              if (assertCanMutate) {
-                await bridge.deleteSessionAttachments(sessionId, {
-                  assertCanCommit: assertCanMutate,
-                });
-              } else {
-                await bridge.deleteSessionAttachments(sessionId);
-              }
-              return result;
-            } catch (error) {
-              onError?.({
-                phase: 'delete',
-                sessionId,
-                error: errorMessage(error),
-              });
-              return {
-                kind: 'error' as const,
-                error,
-                mutationApplied: result.mutationApplied,
-                maintenanceError: result.maintenanceError,
-              };
-            }
-          };
-          try {
-            await bridge.closeSession(sessionId, undefined, {
-              forDeletion: true,
-              ...(requireIdle ? { requireIdle: true } : {}),
-            });
-          } catch (error) {
-            // A 'session_closing' refusal means a bridge-internal
-            // auto-close (last-detach, idle reaper) is in flight — the
-            // child may still hold the checkout as its cwd, so the
-            // record must NOT fold into a removal that would arm the
-            // destructive cleanup. Only a genuine not-found folds.
-            if (
-              isSessionNotFoundError(error) &&
-              (error as SessionNotFoundError).code !== 'session_closing'
-            ) {
-              return await removePersistedSession();
-            }
+  const deletionTasks = uniqueSessionIds.map(async (sessionId) => {
+    try {
+      const mutateSession = async () => {
+        assertCanMutate?.();
+        const removePersistedSession = async () => {
+          const result = await deletePersistedSessionWithLease(
+            service,
+            sessionId,
+            assertCanMutate,
+          );
+          if (result.kind === 'error') {
             onError?.({
-              phase: 'close',
+              phase: 'remove',
+              sessionId,
+              error: errorMessage(result.error),
+            });
+            return result;
+          }
+          try {
+            if (assertCanMutate) {
+              await bridge.deleteSessionAttachments(sessionId, {
+                assertCanCommit: assertCanMutate,
+              });
+            } else {
+              await bridge.deleteSessionAttachments(sessionId);
+            }
+            return result;
+          } catch (error) {
+            onError?.({
+              phase: 'delete',
               sessionId,
               error: errorMessage(error),
             });
             return {
               kind: 'error' as const,
               error,
-              mutationApplied: false,
+              mutationApplied: result.mutationApplied,
+              maintenanceError: result.maintenanceError,
             };
           }
-
-          return await removePersistedSession();
         };
-        return await (coordinatorLockHeld
-          ? mutateSession()
-          : runWithWorktreeCleanup(sessionId, mutateSession));
-      } catch (error) {
-        if (error instanceof DaemonDrainingError) {
-          throw error;
+        try {
+          await bridge.closeSession(sessionId, undefined, {
+            forDeletion: true,
+            ...(requireIdle ? { requireIdle: true } : {}),
+          });
+        } catch (error) {
+          // A 'session_closing' refusal means a bridge-internal
+          // auto-close (last-detach, idle reaper) is in flight — the
+          // child may still hold the checkout as its cwd, so the
+          // record must NOT fold into a removal that would arm the
+          // destructive cleanup. Only a genuine not-found folds.
+          if (
+            isSessionNotFoundError(error) &&
+            (error as SessionNotFoundError).code !== 'session_closing'
+          ) {
+            return await removePersistedSession();
+          }
+          onError?.({
+            phase: 'close',
+            sessionId,
+            error: errorMessage(error),
+          });
+          return {
+            kind: 'error' as const,
+            error,
+            mutationApplied: false,
+          };
         }
-        onError?.({
-          phase: 'delete',
-          sessionId,
-          error: errorMessage(error),
-        });
-        return {
-          kind: 'error' as const,
-          error,
-          mutationApplied: false,
-        };
+
+        return await removePersistedSession();
+      };
+      return await (coordinatorLockHeld
+        ? mutateSession()
+        : runWithWorktreeCleanup(sessionId, mutateSession));
+    } catch (error) {
+      if (error instanceof DaemonDrainingError) {
+        throw error;
       }
-    }),
-  );
+      onError?.({
+        phase: 'delete',
+        sessionId,
+        error: errorMessage(error),
+      });
+      return {
+        kind: 'error' as const,
+        error,
+        mutationApplied: false,
+      };
+    }
+  });
+  const results: DeleteOneResult[] = [];
+  const releaseErrors = new Map<string, unknown>();
+  try {
+    const sessionResults = await Promise.allSettled(deletionTasks);
+    const releaseGroups = [...anchorReleasesByRepo.values()];
+    const releaseResults = await Promise.allSettled(
+      releaseGroups.map((group) =>
+        releaseDetachedSnapshotAnchorsIfUnused({
+          service,
+          sessionIds: group.sessions,
+          runtimeWorkspaceCwd,
+          repoDir: group.repoDir,
+          expectedRepoCommonDir: group.expectedRepoCommonDir,
+          repositoryIdentityUnresolved: group.repositoryIdentityUnresolved,
+          withSnapshotConsumers: coordinator.withSharedAnchorSnapshotConsumers,
+          logPreserve: logWorktreeCleanupPreserve,
+        }),
+      ),
+    );
+    const drainingFailure = [...sessionResults, ...releaseResults].find(
+      (result): result is PromiseRejectedResult =>
+        result.status === 'rejected' &&
+        result.reason instanceof DaemonDrainingError,
+    );
+    if (drainingFailure) throw drainingFailure.reason;
+    const sessionFailures = sessionResults.filter(
+      (result): result is PromiseRejectedResult => result.status === 'rejected',
+    );
+    if (sessionFailures.length === 1) throw sessionFailures[0]!.reason;
+    if (sessionFailures.length > 1) {
+      throw new AggregateError(
+        sessionFailures.map((result) => result.reason),
+        'Some snapshot-anchor lifecycle operations failed',
+      );
+    }
+    for (let index = 0; index < releaseGroups.length; index++) {
+      const result = releaseResults[index]!;
+      if (result.status === 'rejected') {
+        for (const sessionId of releaseGroups[index]!.sessions) {
+          releaseErrors.set(sessionId, result.reason);
+        }
+      }
+    }
+    for (const result of sessionResults) {
+      if (result.status === 'fulfilled') results.push(result.value);
+    }
+  } finally {
+    for (const group of anchorReleasesByRepo.values()) {
+      for (const release of group.releaseLocks) release();
+    }
+  }
 
   const removed: string[] = [];
   const notFound: string[] = [];
@@ -820,6 +993,12 @@ export async function deleteDaemonSessions(params: {
         error: 'Scheduled task lifecycle update failed.',
       });
     }
+    if (releaseErrors.has(sessionId)) {
+      errors.push({
+        sessionId,
+        error: errorMessage(releaseErrors.get(sessionId)),
+      });
+    }
   }
 
   return { removed, notFound, errors };
@@ -836,8 +1015,10 @@ export async function deleteDaemonSessionIfOrphan(params: {
     | 'markSessionCatalogChanged'
   >;
   coordinator: SessionArchiveCoordinator;
+  runtimeWorkspaceCwd?: string;
 }): Promise<boolean> {
-  const { sessionId, service, bridge, coordinator } = params;
+  const { sessionId, service, bridge, coordinator, runtimeWorkspaceCwd } =
+    params;
   coordinator.assertNotTransitioning(sessionId);
   const result = await coordinator.runExclusiveMany([sessionId], async () => {
     let killed = false;
@@ -871,6 +1052,15 @@ export async function deleteDaemonSessionIfOrphan(params: {
   }
   if (result.kind === 'error') {
     throw result.error;
+  }
+  if (result.kind === 'removed') {
+    await releaseDetachedSnapshotAnchorIfUnused({
+      service,
+      sessionId,
+      runtimeWorkspaceCwd,
+      withSnapshotConsumers: coordinator.withSharedAnchorSnapshotConsumers,
+      logPreserve: logWorktreeCleanupPreserve,
+    });
   }
   // The persisted removal succeeded. A live removal already advanced the
   // catalog revision through the lifecycle choke point; this conservative
@@ -1245,94 +1435,176 @@ export async function archiveDaemonSessions(params: {
   };
 }
 
-/**
- * Moves one idle session from `source`'s workspace storage into `target`'s.
- * Checks move eligibility before closing the source session.
- */
+/** Discover the whole source-workspace subtree, including collapsed and off-page rows. */
+export async function sessionMoveIds(
+  sessionId: string,
+  source: SessionService,
+  bridge: Pick<AcpSessionBridge, 'listWorkspaceSessions'>,
+): Promise<string[]> {
+  const children = new Map<string, string[]>();
+  const add = (item: { sessionId: string; parentSessionId?: string }) => {
+    if (!item.parentSessionId) return;
+    const parent = normalizeSessionIdForLookup(item.parentSessionId);
+    const ids = children.get(parent) ?? [];
+    ids.push(normalizeSessionIdForLookup(item.sessionId));
+    children.set(parent, ids);
+  };
+  // The paged listing silently skips unreadable files. A move must not
+  // mistake a transient read failure for the absence of a child.
+  const names = await readdir(
+    source.getChatsDirForArchiveState('active'),
+  ).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return [];
+    throw error;
+  });
+  const scratchBuffer = Buffer.alloc(CATALOG_HEAD_WINDOW_BUF_SIZE);
+  for (const name of names) {
+    if (!name.endsWith('.jsonl')) continue;
+    const id = name.slice(0, -'.jsonl'.length);
+    const item = await source.readCatalogSessionItem(id, 'active', {
+      scratchBuffer,
+    });
+    if (item === undefined)
+      throw new SessionMoveError(sessionId, 'unreadable_session');
+    if (
+      item &&
+      normalizeSessionIdForLookup(item.sessionId) ===
+        normalizeSessionIdForLookup(id)
+    )
+      add(item);
+  }
+  for (const item of bridge.listWorkspaceSessions(source.getProjectRoot()))
+    add(item);
+
+  const ids = new Set([normalizeSessionIdForLookup(sessionId)]);
+  for (const id of ids) {
+    for (const child of children.get(id) ?? []) ids.add(child);
+  }
+  return [...ids];
+}
+
+/** The archive coordinator holds every member until the move finishes. */
 export async function moveDaemonSession(params: {
-  sessionId: string;
+  sessionIds: string[];
   source: SessionService;
   target: SessionService;
   bridge: Pick<
     AcpSessionBridge,
-    'closeSession' | 'getSessionSummary' | 'hasSessionAttachments'
+    | 'closeSession'
+    | 'getSessionSummary'
+    | 'hasSessionAttachments'
+    | 'listWorkspaceSessions'
   >;
   assertCanMutate: () => void;
 }): Promise<void> {
-  const { sessionId, source, target, bridge, assertCanMutate } = params;
+  const { sessionIds, source, target, bridge, assertCanMutate } = params;
   const projectRoot = source.getProjectRoot();
+  const selected = new Set(sessionIds);
   const assertNoScheduledTasks = (tasks: readonly DurableCronTask[]) => {
+    for (const task of tasks) {
+      if (!task.sessionId) continue;
+      const id = normalizeSessionIdForLookup(task.sessionId);
+      if (selected.has(id)) throw new SessionMoveError(id, 'scheduled_task');
+    }
+  };
+  const assertNoAttachments = async (id: string, stored: string) => {
     if (
-      tasks.some(
-        (task) =>
-          task.sessionId !== undefined &&
-          normalizeSessionIdForLookup(task.sessionId) === sessionId,
-      )
+      (await bridge.hasSessionAttachments(id)) ||
+      (stored !== id && (await bridge.hasSessionAttachments(stored)))
     ) {
-      throw new SessionMoveError(sessionId, 'scheduled_task');
+      throw new SessionMoveError(id, 'attachments');
     }
   };
   assertNoScheduledTasks(await readCronTasks(projectRoot));
-  const persistedSessionId =
-    (await resolveSessionIdForRestore(source, sessionId)) ?? sessionId;
-  const assertNoAttachments = async () => {
-    if (
-      (await bridge.hasSessionAttachments(sessionId)) ||
-      (persistedSessionId !== sessionId &&
-        (await bridge.hasSessionAttachments(persistedSessionId)))
-    ) {
-      throw new SessionMoveError(sessionId, 'attachments');
+  const storedIds = new Map<string, string>();
+  for (const id of sessionIds) {
+    const persistedId = await resolveSessionIdForRestore(source, id);
+    const stored = persistedId ?? id;
+    storedIds.set(id, stored);
+    source.assertSessionMoveStorageCompatible(stored, target);
+    try {
+      const summary = bridge.getSessionSummary(id);
+      if (summary.sourceType === 'channel')
+        throw new SessionMoveError(id, 'channel');
+      if (
+        summary.hasActivePrompt ||
+        summary.pendingPromptCount ||
+        summary.hasRunningBackgroundTasks ||
+        (summary.activeWorkState !== undefined &&
+          summary.activeWorkState !== 'idle')
+      ) {
+        throw new SessionBusyError(id);
+      }
+    } catch (error) {
+      if (!isSessionNotFoundError(error)) throw error;
+      if ((error as SessionNotFoundError).code === 'session_closing')
+        throw error;
+      if (!persistedId) throw new SessionMoveError(id, 'not_found');
     }
-  };
-  source.assertSessionMoveStorageCompatible(persistedSessionId, target);
-  try {
-    if (bridge.getSessionSummary(sessionId).sourceType === 'channel') {
-      throw new SessionMoveError(sessionId, 'channel');
-    }
-  } catch (error) {
-    if (!isSessionNotFoundError(error)) throw error;
+    await source.assertSessionMoveSupported(stored, target);
+    await assertNoAttachments(id, stored);
   }
-  await source.assertSessionMoveSupported(persistedSessionId, target);
-  await assertNoAttachments();
-  assertCanMutate();
-  try {
-    await bridge.closeSession(sessionId, undefined, {
-      requireAgentClose: true,
-      requireIdle: true,
-    });
-  } catch (error) {
-    if (
-      !isSessionNotFoundError(error) ||
-      (error as SessionNotFoundError).code === 'session_closing'
-    ) {
-      throw error;
+  for (const id of sessionIds) {
+    assertCanMutate();
+    try {
+      await bridge.closeSession(id, undefined, {
+        requireAgentClose: true,
+        requireIdle: true,
+      });
+    } catch (error) {
+      if (
+        !isSessionNotFoundError(error) ||
+        (error as SessionNotFoundError).code === 'session_closing'
+      )
+        throw error;
     }
   }
-  const mutation = await runWithDaemonWriterLease({
-    action: 'move',
-    sessionId: persistedSessionId,
-    service: source,
-    mutate: async (assertOwnedAndUnchanged, assertCleanupOwned) => {
-      // A task binding that already checked the live session can still be
-      // publishing. Read under its write lock after the close has completed.
-      await updateCronTasks(projectRoot, (tasks) => {
-        assertNoScheduledTasks(tasks);
-        return tasks;
-      });
-      await assertNoAttachments();
-      await source.moveSessionToProject(persistedSessionId, target, {
-        assertStorageUnchanged: assertOwnedAndUnchanged,
-        assertCanMutate,
-        assertCleanupOwned,
-      });
-      return { value: undefined, mutationApplied: true };
-    },
-    mutationAppliedAfterError: async () => false,
-    afterMutationApplied: async () => {},
-  });
-  if (mutation.error !== undefined) throw mutation.error;
-}
 
+  const persisted = [...storedIds.values()].sort();
+  const writers: Array<{ check: () => Promise<void>; cleanup: () => void }> =
+    [];
+  const commit = async () => {
+    // A live session can spawn a child or publish a task binding during preflight.
+    const current = await sessionMoveIds(sessionIds[0]!, source, bridge);
+    if (
+      current.length !== selected.size ||
+      current.some((id) => !selected.has(id))
+    ) {
+      throw new SessionBusyError(sessionIds[0]!);
+    }
+    await updateCronTasks(projectRoot, (tasks) => {
+      assertNoScheduledTasks(tasks);
+      return tasks;
+    });
+    for (const [id, stored] of storedIds) await assertNoAttachments(id, stored);
+    await source.moveSessionsToProject(persisted, target, {
+      assertStorageUnchanged: async () => {
+        for (const writer of writers) await writer.check();
+      },
+      assertCanMutate,
+      assertCleanupOwned: () => {
+        for (const writer of writers) writer.cleanup();
+      },
+    });
+  };
+  const withWriter = async (index: number): Promise<void> => {
+    const mutation = await runWithDaemonWriterLease({
+      action: 'move',
+      sessionId: persisted[index]!,
+      service: source,
+      mutate: async (check, cleanup) => {
+        writers.push({ check, cleanup });
+        if (writers.length === persisted.length) await commit();
+        else await withWriter(index + 1);
+        return { value: undefined, mutationApplied: true };
+      },
+      mutationAppliedAfterError: async () => false,
+      afterMutationApplied: async () => {},
+    });
+    if (mutation.error !== undefined) throw mutation.error;
+  };
+  await withWriter(0);
+}
 export async function unarchiveDaemonSessions(params: {
   sessionIds: string[];
   service: SessionService;

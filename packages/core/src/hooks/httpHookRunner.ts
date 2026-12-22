@@ -485,6 +485,9 @@ export class HttpHookRunner {
       // Apply output length limit per Qwen Code spec
       output.systemMessage = this.truncateOutput(json['systemMessage']);
     }
+    if (typeof json['terminalSequence'] === 'string') {
+      output.terminalSequence = json['terminalSequence'];
+    }
     if ('decision' in json && typeof json['decision'] === 'string') {
       output.decision = json['decision'] as HookOutput['decision'];
     }
