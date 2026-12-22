@@ -1721,6 +1721,25 @@ mod tests {
     }
 
     #[test]
+    fn desktop_mcp_app_uses_only_the_runtime_and_srcdoc() {
+        let origin = Mutex::new(Some(Url::parse("http://127.0.0.1:49152/").unwrap()));
+        let previews = Mutex::new(HashMap::new());
+        let allowed = |url: &str| is_allowed_navigation(&Url::parse(url).unwrap(), &origin, &previews);
+        assert!(allowed("http://127.0.0.1:49152/mcp-app-sandbox?mode=desktop"));
+        assert!(allowed("about:srcdoc"));
+        for url in [
+            "http://localhost:49152/mcp-app-sandbox",
+            "http://127.0.0.1:53211/mcp-app-sandbox",
+            "http://a1b2c3d4-0000-0000-0000-000000000000.localhost:53211/mcp-app-sandbox",
+            "data:text/html;charset=utf-8;base64,SGVsbG8=",
+        ] {
+            assert!(!allowed(url), "unexpectedly allowed {url}");
+        }
+        *origin.lock().unwrap() = None;
+        assert!(!allowed("http://127.0.0.1:49152/mcp-app-sandbox?mode=desktop"));
+    }
+
+    #[test]
     fn allows_saved_preview_srcdoc_frames() {
         let preview_origins = Mutex::new(HashMap::new());
         for runtime_origin in [

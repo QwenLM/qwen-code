@@ -162,6 +162,83 @@ describe('MCP App sandbox', () => {
     );
   });
 
+  it('serves desktop srcdoc on the exact daemon host and accepts only its opaque child', async () => {
+    const app = makeApp();
+    const hostOrigin = 'http://127.0.0.1:4170';
+    const get = (host: string) =>
+      request(app)
+        .get('/mcp-app-sandbox')
+        .set('Host', host)
+        .query({ hostOrigin, mode: 'desktop' });
+    expect((await get('127.0.0.1:4171')).status).toBe(400);
+    expect((await get('localhost:4170')).status).toBe(400);
+    const response = await get('127.0.0.1:4170');
+    expect(response.status).toBe(200);
+    expect(response.headers['location']).toBeUndefined();
+    expect(response.headers['content-security-policy']).toContain(
+      "form-action 'none'",
+    );
+    const script = response.text.match(/<script>([\s\S]*?)<\/script>/)?.[1];
+    expect(script).toBeDefined();
+    const inner = {
+      setAttribute: vi.fn(),
+      style: {},
+      contentWindow: { postMessage: vi.fn() },
+    };
+    const parent = { postMessage: vi.fn() };
+    const addEventListener = vi.fn();
+    runInNewContext(script!, {
+      window: {
+        self: {},
+        top: {},
+        parent,
+        location: { origin: hostOrigin },
+        addEventListener,
+      },
+      document: { createElement: () => inner, body: { appendChild: vi.fn() } },
+    });
+    expect(inner.setAttribute).toHaveBeenCalledWith(
+      'sandbox',
+      'allow-scripts allow-forms',
+    );
+    const onMessage = addEventListener.mock.calls[0][1];
+    onMessage({
+      source: parent,
+      origin: 'http://other.localhost',
+      data: {
+        method: 'ui/notifications/sandbox-resource-ready',
+        params: { html: 'wrong' },
+      },
+    });
+    expect(inner).not.toHaveProperty('srcdoc');
+    onMessage({
+      source: parent,
+      origin: 'http://127.0.0.1:4170',
+      data: {
+        method: 'ui/notifications/sandbox-resource-ready',
+        params: { html: 'right' },
+      },
+    });
+    expect(inner).toHaveProperty('srcdoc', 'right');
+    parent.postMessage.mockClear();
+    onMessage({
+      source: inner.contentWindow,
+      origin: hostOrigin,
+      data: 'wrong',
+    });
+    onMessage({ source: {}, origin: 'null', data: 'wrong-peer' });
+    expect(parent.postMessage).not.toHaveBeenCalled();
+    onMessage({
+      source: inner.contentWindow,
+      origin: 'null',
+      data: 'right',
+    });
+    expect(parent.postMessage).toHaveBeenCalledWith(
+      'right',
+      'http://127.0.0.1:4170',
+    );
+  });
+
   it('never scrolls the proxy page around the App frame', async () => {
     const response = await request(makeApp())
       .get('/mcp-app-sandbox')
