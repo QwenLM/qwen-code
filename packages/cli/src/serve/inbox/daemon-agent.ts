@@ -458,7 +458,6 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
         runner?.stop(),
         restrictedRuntime?.closeAll(),
       ]);
-      await restrictedRuntime?.closeAll();
       runner = undefined;
     },
   };
