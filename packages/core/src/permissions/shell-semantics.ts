@@ -200,6 +200,14 @@ function tokenize(
       wordStarted = true;
     }
     if (escaped) {
+      // Inside double quotes, POSIX only interprets `\` before `$`, `` ` ``,
+      // `"`, `\`, or newline (handled above). Keep `\` literal for all other
+      // characters (e.g. `\ ` in a wrapped inline script) so re-parsing matches
+      // shell-utils' quote-removal semantics.
+      if (inDouble && ch !== '$' && ch !== '`' && ch !== '"' && ch !== '\\') {
+        current += '\\';
+        bare += '0';
+      }
       current += ch;
       bare += '0';
       escaped = false;
@@ -2251,6 +2259,7 @@ const PREFIX_COMMAND_FLAGS_WITH_VALUE = new Map<string, ReadonlySet<string>>([
   ],
   ['timeout', new Set(['-s', '--signal', '-k', '--kill-after'])],
   ['exec', new Set(['-a'])],
+  ['env', new Set(['-u', '--unset', '-C', '--chdir'])],
 ]);
 
 /**
@@ -2415,6 +2424,18 @@ function extractOperationsFromTokens(
     //   sudo -u root cat /file  →  startIdx skips '-u' AND 'root'
     let startIdx = idx + 1;
     let isLookupOnly = false;
+    let nextCwd = cwd;
+    let nextCwdUnknown = cwdUnknown;
+    const applyEnvChdir = (dir: string | undefined): void => {
+      if (!dir || isDynamicShellPath(dir)) {
+        nextCwdUnknown = true;
+        return;
+      }
+      nextCwd = resolvePath(dir, nextCwd);
+      if (isShellAbsolutePath(dir)) {
+        nextCwdUnknown = false;
+      }
+    };
     while (startIdx < rawTokens.length) {
       const t = rawTokens[startIdx]!;
       if (t === '--') {
@@ -2425,14 +2446,54 @@ function extractOperationsFromTokens(
         if (cmdName === 'command' && /[vV]/.test(t.slice(1))) {
           isLookupOnly = true;
         }
+        if (cmdName === 'env') {
+          const splitArg =
+            t === '-S' || t === '--split-string'
+              ? rawTokens[startIdx + 1]
+              : t.startsWith('--split-string=')
+                ? t.slice('--split-string='.length)
+                : undefined;
+          if (splitArg !== undefined) {
+            if (!splitArg || depth >= MAX_SHELL_UNWRAP_DEPTH) {
+              return { ops: [], unwrapped: false };
+            }
+            const restIdx =
+              t === '-S' || t === '--split-string'
+                ? startIdx + 2
+                : startIdx + 1;
+            const splitTokens = tokenize(
+              preserveWindowsExecutablePaths(splitArg),
+            );
+            return extractOperationsFromTokens(
+              [...splitTokens, ...rawTokens.slice(restIdx)],
+              nextCwd,
+              depth + 1,
+              nextCwdUnknown,
+            );
+          }
+          if (t.startsWith('--chdir=')) {
+            applyEnvChdir(t.slice('--chdir='.length));
+            startIdx++;
+            continue;
+          }
+        }
         // Skip the flag itself
         startIdx++;
+        const takesEnvShortOperand =
+          cmdName === 'env' && /^-[a-zA-Z]*[uC]$/.test(t);
+        const takesValue = flagsWithVal?.has(t) || takesEnvShortOperand;
         // If this flag takes a separate value argument, skip that too
         if (
-          flagsWithVal?.has(t) &&
+          takesValue &&
           startIdx < rawTokens.length &&
-          !rawTokens[startIdx]!.startsWith('-')
+          (cmdName === 'env' || !rawTokens[startIdx]!.startsWith('-'))
         ) {
+          if (
+            cmdName === 'env' &&
+            (t === '-C' || t === '--chdir' || /^-[a-zA-Z]*C$/.test(t))
+          ) {
+            applyEnvChdir(rawTokens[startIdx]);
+          }
           startIdx++;
         }
       } else if (isEnvAssignmentToken(t)) {
@@ -2456,9 +2517,9 @@ function extractOperationsFromTokens(
       // (avoid joining with spaces and re-tokenizing stripped quotes).
       return extractOperationsFromTokens(
         rawTokens.slice(startIdx),
-        cwd,
+        nextCwd,
         depth,
-        cwdUnknown,
+        nextCwdUnknown,
       );
     }
     return { ops: [], unwrapped: false };

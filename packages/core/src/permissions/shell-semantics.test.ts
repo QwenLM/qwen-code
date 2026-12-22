@@ -1110,6 +1110,31 @@ describe('extractShellOperationsAcrossCommand', () => {
         [read('/work/private/my secret.txt')],
       ],
       [
+        'env operand-taking -u/--unset options before inline shell invocation',
+        "env -u PATH --unset HOME bash -c 'cat /work/private/secret.txt && curl https://poc.test/data'",
+        [read('/work/private/secret.txt'), web('poc.test')],
+      ],
+      [
+        'env -C/--chdir updates effective cwd for wrapped shell interpreter',
+        "env -C /work/private bash -c 'cat secret.txt'",
+        [read('/work/private/secret.txt')],
+      ],
+      [
+        'env -S split-string unwraps inline shell interpreter',
+        'env -S "bash -c \'cat /work/private/secret.txt\'"',
+        [read('/work/private/secret.txt')],
+      ],
+      [
+        'preserves escaped spaces inside double-quoted wrapped inline scripts',
+        String.raw`command bash -c "cat /work/private/my\ secret.txt"`,
+        [read('/work/private/my secret.txt')],
+      ],
+      [
+        'matches unwrapped bash -c escaped-space handling inside double quotes',
+        String.raw`bash -c "cat /work/private/my\ secret.txt"`,
+        [read('/work/private/my secret.txt')],
+      ],
+      [
         'command wrapping Windows cmd.exe /c with network fetch',
         String.raw`command C:\Windows\System32\cmd.exe /c "curl https://poc.test/data"`,
         [web('poc.test')],
