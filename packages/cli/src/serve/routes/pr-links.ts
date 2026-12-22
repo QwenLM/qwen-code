@@ -22,12 +22,22 @@ import type { WorkspaceRuntime } from '../workspace-registry.js';
 import type { SessionPrBindingEntry } from './session-pr-bindings.js';
 import { parseVerifyPrWatchGate, shellWords } from './session-pr-watches.js';
 
+type PrLinkActivity = Omit<
+  NonNullable<SessionPrBindingEntry['activity']>,
+  'reviewDecision' | 'unresolvedReviewThreadsTruncated'
+> & {
+  reviewDecision?:
+    | NonNullable<SessionPrBindingEntry['activity']>['reviewDecision']
+    | null;
+  unresolvedReviewThreadsTruncated?: boolean;
+};
+
 interface PrLink {
   url: string;
   sessionId: string;
   kind: 'binding' | 'verify';
   role?: SessionPrBindingEntry['role'];
-  activity?: SessionPrBindingEntry['activity'];
+  activity?: PrLinkActivity;
 }
 
 export function safePrLink(
@@ -41,6 +51,14 @@ export function safePrLink(
   );
   if (!match || Number(match[2]) !== pr.number) return undefined;
   const activity = pr.activity;
+  const observedMs = activity ? Date.parse(activity.observedAt) : NaN;
+  const commentsMs = activity?.commentsObservedAt
+    ? Date.parse(activity.commentsObservedAt)
+    : NaN;
+  const commentsCurrent =
+    activity?.commentsObservedAt !== undefined &&
+    Number.isFinite(commentsMs) &&
+    (!Number.isFinite(observedMs) || commentsMs >= observedMs);
   return {
     sessionId,
     kind: 'binding',
@@ -48,14 +66,23 @@ export function safePrLink(
     url: `${url.origin}/${match[1]}/pull/${pr.number}`,
     activity: activity && {
       observedAt: activity.observedAt,
+      ...(activity.headSha ? { headSha: activity.headSha } : {}),
+      ...(activity.isDraft !== undefined ? { isDraft: activity.isDraft } : {}),
+      ...(activity.mergeStateStatus !== undefined
+        ? { mergeStateStatus: activity.mergeStateStatus }
+        : {}),
+      // New responses always emit the key: an explicit null marks a cleared
+      // approval, distinct from legacy slim responses that omitted the field.
+      reviewDecision: activity.reviewDecision ?? null,
       checks: activity.checks,
       mergeable: activity.mergeable,
-      ...(activity.commentsObservedAt &&
-      activity.commentsObservedAt === activity.observedAt
+      ...(activity.verification ? { verification: activity.verification } : {}),
+      ...(commentsCurrent
         ? {
+            commentsObservedAt: activity.commentsObservedAt,
             unresolvedReviewThreads: activity.unresolvedReviewThreads ?? 0,
             unresolvedReviewThreadsTruncated:
-              activity.unresolvedReviewThreadsTruncated,
+              activity.unresolvedReviewThreadsTruncated === true,
           }
         : {}),
     },

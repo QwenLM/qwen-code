@@ -361,7 +361,7 @@ describe('autofix-pr-settings-model', () => {
     expect(fallback.title).toBe(getAutofixPrSettingsMessages('en').title);
   });
 
-  it('translates every message key for every locale whose settings-list keys are translated', () => {
+  it('translates every message key for zh-CN, zh-TW and ru', () => {
     const en = getAutofixPrSettingsMessages('en');
     // Pure numeric formatters emit the same "${count} / ${max}" text in every
     // locale; every other key must differ from the English fallback tier.
