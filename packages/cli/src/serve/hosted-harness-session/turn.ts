@@ -226,12 +226,25 @@ export async function hostedApprovalForTurn(
       HOSTED_WORKSPACE_EXTERNAL_SHELL_PROFILE,
       'hosted-workspace-files/4',
     ].includes(session.toolProfile ?? '');
+  const readLiveApproval = async () => {
+    const current = await session.stores!.approvalSelection();
+    if (
+      current &&
+      session.toolProfile === HOSTED_WORKSPACE_EXTERNAL_SHELL_PROFILE &&
+      current.mode !== 'default' &&
+      current.mode !== 'auto-edit'
+    )
+      throw new Error(
+        'Hosted approval selection is unavailable for this tool profile.',
+      );
+    return current;
+  };
   const admission = admitted
     ? admitted.approvalSelection
     : await readHostedTurnApprovalSelection(
         session.managed,
         promptId,
-        live ? () => session.stores!.approvalSelection() : undefined,
+        live ? readLiveApproval : undefined,
       );
   const settings = admission
     ? (await hostedTurnApproval(
@@ -250,7 +263,7 @@ export async function hostedApprovalForTurn(
           readSettings: createHostedLiveApprovalReader(
             settings,
             admission,
-            () => session.stores!.approvalSelection(),
+            readLiveApproval,
           ),
         }
       : {}),
@@ -1461,6 +1474,8 @@ export function registerHostedPromptRoute({
                   'hosted-workspace-shell/4',
                   'hosted-workspace-files/3',
                   'hosted-workspace-files/4',
+                  HOSTED_WORKSPACE_EXTERNAL_FILES_PROFILE,
+                  HOSTED_WORKSPACE_EXTERNAL_SHELL_PROFILE,
                 ]
               : [
                   'hosted-workspace-files/1',
@@ -1474,6 +1489,9 @@ export function registerHostedPromptRoute({
                   'hosted-workspace-files/4',
                 ]
           ).includes(session.toolProfile ?? '') ||
+          (session.toolProfile === HOSTED_WORKSPACE_EXTERNAL_SHELL_PROFILE &&
+            approvalSelection.mode !== 'default' &&
+            approvalSelection.mode !== 'auto-edit') ||
           (approvalSelection.revision === 0 &&
             (approvalSelection.mode !== session.approval.mode ||
               !isDeepStrictEqual(
