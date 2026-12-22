@@ -450,6 +450,7 @@ export const AR_TRANSCRIPT_MESSAGES: Record<string, ArMessageValue> = {
       : 'الملف غير موجود في مساحة العمل',
   'turnOutputs.sourceChanged': 'تم تعديل الملف المصدر بعد النشر',
   'turnOutputs.sourceMissing': 'الملف المصدر غير موجود',
+  'turnOutputs.sourceUnavailable': 'الملف المصدر غير متاح',
   'turnOutputs.downloadCurrentSource': 'تنزيل المصدر الحالي',
   'turnOutputs.downloadSourceChanged': (v) =>
     `تنزيل ${v?.name ?? ''} (تم تعديل الملف المصدر بعد النشر)`,

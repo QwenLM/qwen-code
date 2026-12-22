@@ -638,7 +638,7 @@ export class SessionArtifactStore {
             }
             const stored: StoredArtifact = {
               ...artifact,
-              metadata: this.withLinkedWorkspaceSourceMetadata(
+              metadata: await this.withLinkedWorkspaceSourceMetadata(
                 artifact,
                 stripDerivedFromTitleMarker(artifact.metadata),
               ),
@@ -898,18 +898,19 @@ export class SessionArtifactStore {
     return undefined;
   }
 
-  private withLinkedWorkspaceSourceMetadata(
+  private async withLinkedWorkspaceSourceMetadata(
     artifact: NormalizedArtifact,
-    metadata: Record<string, string | number | boolean | null> | undefined,
-  ): Record<string, string | number | boolean | null> | undefined {
-    const sourceWorkspacePath = getTrustedSnapshotSourceWorkspacePath(artifact);
-    if (!sourceWorkspacePath) {
+    metadata: NormalizedArtifact['metadata'],
+  ): Promise<NormalizedArtifact['metadata']> {
+    if (
+      !metadata ||
+      (metadata[PUBLISHED_SOURCE_WORKSPACE_PATH_METADATA_KEY] === undefined &&
+        metadata[PUBLISHED_SOURCE_SHA256_METADATA_KEY] === undefined)
+    ) {
       return metadata;
     }
-    const stripSourceLink = ():
-      | Record<string, string | number | boolean | null>
-      | undefined => {
-      if (!metadata) return undefined;
+    const sourceWorkspacePath = getTrustedSnapshotSourceWorkspacePath(artifact);
+    const stripSourceLink = () => {
       const next = Object.fromEntries(
         Object.entries(metadata).filter(
           ([key]) => !isPublishedSourceLinkMetadataKey(key),
@@ -917,10 +918,11 @@ export class SessionArtifactStore {
       );
       return Object.keys(next).length > 0 ? next : undefined;
     };
-    const sourceSha256 = metadata?.[PUBLISHED_SOURCE_SHA256_METADATA_KEY];
+    const sourceSha256 = metadata[PUBLISHED_SOURCE_SHA256_METADATA_KEY];
     if (
-      typeof sourceSha256 !== 'string' ||
-      !/^[0-9a-f]{64}$/.test(sourceSha256)
+      !sourceWorkspacePath ||
+      !artifact.turnId ||
+      typeof sourceSha256 !== 'string'
     ) {
       return stripSourceLink();
     }
@@ -932,39 +934,44 @@ export class SessionArtifactStore {
     if (
       !source ||
       source.storage !== 'workspace' ||
+      source.kind !== 'html' ||
       source.workspacePath !== sourceWorkspacePath ||
-      source.status !== 'available'
+      source.status !== 'available' ||
+      source.metadata?.[WORKSPACE_CONTENT_SHA256_METADATA_KEY] !== sourceSha256
     ) {
       return stripSourceLink();
     }
-    if (
-      artifact.turnId &&
-      source.turnId !== artifact.turnId &&
-      !source.turnAttributions?.some(
-        (entry) =>
-          entry.turnId === artifact.turnId && entry.action !== 'removed',
-      )
-    ) {
-      return stripSourceLink();
-    }
-    const recordedSourceSha256 =
-      source.metadata?.[WORKSPACE_CONTENT_SHA256_METADATA_KEY];
-    if (recordedSourceSha256 !== sourceSha256) {
-      return stripSourceLink();
-    }
+    const revision = source.revision ?? 1;
+    const attributed = source.turnAttributions?.length
+      ? source.turnAttributions.some(
+          (entry) =>
+            entry.turnId === artifact.turnId &&
+            entry.action !== 'removed' &&
+            entry.revision === revision,
+        )
+      : source.turnId === artifact.turnId;
+    if (!attributed) return stripSourceLink();
+
+    // The source may have changed since the tool read it. Skip the stat
+    // shortcut and keep the saved preview even if the file is now unreadable.
+    const current = await getWorkspaceStatus(
+      sourceWorkspacePath,
+      this.getRealWorkspaceCwd(),
+    ).catch(() => undefined);
+    if (current?.sha256 !== sourceSha256) return stripSourceLink();
     return {
-      ...(metadata ?? {}),
+      ...metadata,
       [PUBLISHED_SOURCE_ARTIFACT_ID_METADATA_KEY]: source.id,
-      [PUBLISHED_SOURCE_REVISION_METADATA_KEY]: source.revision ?? 1,
+      [PUBLISHED_SOURCE_REVISION_METADATA_KEY]: revision,
     };
   }
 
-  private hasLinkedSnapshotForWorkspacePath(workspacePath: string): boolean {
+  private hasSavedLocalPreview(url: string | undefined): boolean {
+    if (!isFileArtifactUrl(url)) return false;
     for (const existing of this.artifacts.values()) {
       if (
-        getWebPreviewSnapshotId(existing) !== undefined &&
-        existing.metadata?.[PUBLISHED_SOURCE_WORKSPACE_PATH_METADATA_KEY] ===
-          workspacePath
+        getNonEmptyPublishedUrl(existing) === url &&
+        getWebPreviewSnapshotId(existing) !== undefined
       ) {
         return true;
       }
@@ -1037,11 +1044,7 @@ export class SessionArtifactStore {
   private findPublishedWorkspaceTarget(
     artifact: Pick<NormalizedArtifact, 'storage' | 'workspacePath'>,
   ): StoredArtifact | undefined {
-    if (
-      artifact.storage !== 'workspace' ||
-      !artifact.workspacePath ||
-      this.hasLinkedSnapshotForWorkspacePath(artifact.workspacePath)
-    ) {
+    if (artifact.storage !== 'workspace' || !artifact.workspacePath) {
       return undefined;
     }
     const managedId = managedIdForWorkspacePath(
@@ -1053,6 +1056,13 @@ export class SessionArtifactStore {
         existing.storage === 'published' &&
         existing.managedId === managedId
       ) {
+        // An earlier publication may have had no registered source yet.
+        if (
+          /\.html?$/i.test(artifact.workspacePath) &&
+          this.hasSavedLocalPreview(existing.url)
+        ) {
+          return undefined;
+        }
         return existing;
       }
     }
@@ -3901,6 +3911,7 @@ function getTrustedSnapshotSourceWorkspacePath(
 ): string | undefined {
   if (
     !artifact.trustedPublisher ||
+    !isFileArtifactUrl(getNonEmptyPublishedUrl(artifact)) ||
     getWebPreviewSnapshotId(artifact) === undefined
   ) {
     return undefined;
@@ -3908,7 +3919,7 @@ function getTrustedSnapshotSourceWorkspacePath(
   const sourceWorkspacePath =
     artifact.metadata?.[PUBLISHED_SOURCE_WORKSPACE_PATH_METADATA_KEY];
   return typeof sourceWorkspacePath === 'string' &&
-    sourceWorkspacePath.length > 0
+    /\.html?$/i.test(sourceWorkspacePath)
     ? sourceWorkspacePath
     : undefined;
 }

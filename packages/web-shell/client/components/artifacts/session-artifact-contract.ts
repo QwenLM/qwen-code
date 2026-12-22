@@ -23,12 +23,10 @@ export interface WebShellLinkedSourceArtifact {
   artifact?: WebShellSessionArtifact;
   /** Canonical workspace path recorded at publish time. */
   workspacePath: string;
-  /** Registered workspace artifact id recorded at publish time, when present. */
-  sourceArtifactId?: string;
-  /** Registered workspace revision recorded at publish time, when present. */
-  sourceRevision?: number;
-  /** Source content SHA-256 recorded at publish time, when present. */
-  sourceSha256?: string;
+  /** Store-verified identity and source bytes at publish time. */
+  sourceArtifactId: string;
+  sourceRevision: number;
+  sourceSha256: string;
   /** Relationship between the current workspace source and the published revision. */
   state: WebShellLinkedSourceState;
 }

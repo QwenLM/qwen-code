@@ -511,8 +511,8 @@ const ArtifactCard = memo(function ArtifactCard({
     [artifact, resolveMeta, sourceSessionId, turnId],
   );
   const openExternalLink = useExternalLinkOpener();
-  const { downloadable, downloading, handleDownload } = useArtifactCardDownload(
-    {
+  const { downloadable, downloading, handleDownload, sourceState } =
+    useArtifactCardDownload({
       artifact,
       sourceSessionId,
       workspaceCwd,
@@ -520,12 +520,11 @@ const ArtifactCard = memo(function ArtifactCard({
       onDownloadArtifact,
       t,
       onError,
-    },
-  );
+    });
   const linkedSource = artifact.linkedSource;
   const linkedSourceArtifact = linkedSource?.artifact;
   const size = formatArtifactSize(
-    linkedSourceArtifact?.sizeBytes ?? artifact.sizeBytes,
+    linkedSource ? linkedSourceArtifact?.sizeBytes : artifact.sizeBytes,
   );
   const blockedReason = getWorkspaceArtifactOpenBlockReason(artifact, t);
   const displayName =
@@ -585,21 +584,28 @@ const ArtifactCard = memo(function ArtifactCard({
     (artifact.storage !== 'managed' || hostOwnsArtifactPreview) &&
     (artifact.storage !== 'published' ||
       artifact.metadata?.['artifactType'] === 'web_preview_snapshot');
+  const sourceNotice =
+    linkedSource &&
+    (sourceState === 'missing'
+      ? t('turnOutputs.sourceMissing')
+      : !downloadable
+        ? t('turnOutputs.sourceUnavailable')
+        : sourceState === 'changed' && t('turnOutputs.sourceChanged'));
   const missingDownloadReason =
-    !downloadable &&
-    linkedSource?.state === 'missing' &&
-    (Boolean(workspaceActions) || Boolean(onDownloadArtifact))
-      ? t('turnOutputs.downloadSourceMissing', {
-          path: linkedSource.workspacePath,
-        })
+    linkedSource && !downloadable
+      ? sourceState === 'missing'
+        ? t('turnOutputs.downloadSourceMissing', {
+            path: linkedSource.workspacePath,
+          })
+        : t('turnOutputs.sourceUnavailable')
       : undefined;
   const downloadTitle =
-    linkedSource?.state === 'changed'
+    sourceState === 'changed'
       ? t('turnOutputs.downloadSourceChanged', { name: displayName })
       : `${t('common.download')} ${displayName}`;
   const downloadLabel = downloading
     ? t('common.downloading')
-    : linkedSource?.state === 'changed'
+    : sourceState === 'changed'
       ? t('turnOutputs.downloadCurrentSource')
       : t('common.download');
   const defaultDownloadAction = downloadable ? (
@@ -619,7 +625,7 @@ const ArtifactCard = memo(function ArtifactCard({
         type="button"
         className={styles.reviewButton}
         disabled
-        aria-label={`${t('common.download')} ${displayName}`}
+        aria-label={`${t('common.download')} ${displayName} — ${missingDownloadReason}`}
       >
         <DownloadIcon size={16} strokeWidth={1.8} aria-hidden="true" />
         {t('common.download')}
@@ -736,7 +742,9 @@ const ArtifactCard = memo(function ArtifactCard({
             {[
               resolvedMeta?.badge ||
                 (linkedSource
-                  ? getArtifactTypeLabel(linkedSourceArtifact ?? artifact)
+                  ? linkedSourceArtifact
+                    ? getArtifactTypeLabel(linkedSourceArtifact)
+                    : 'HTML'
                   : artifact.metadata?.['artifactType'] ===
                       'web_preview_snapshot'
                     ? t('webPreview.saved')
@@ -747,14 +755,9 @@ const ArtifactCard = memo(function ArtifactCard({
                 t('turnOutputs.artifactReference'),
               resolvedMeta?.subtitle,
               size,
-              linkedSource
-                ? linkedSource.state === 'changed'
-                  ? t('turnOutputs.sourceChanged')
-                  : linkedSource.state === 'missing'
-                    ? t('turnOutputs.sourceMissing')
-                    : undefined
-                : artifact.status === 'changed' &&
-                  t('turnOutputs.artifactChanged'),
+              !linkedSource &&
+                artifact.status === 'changed' &&
+                t('turnOutputs.artifactChanged'),
               (linkedSourceArtifact?.contentStatus ??
                 artifact.contentStatus) === 'oversized' &&
                 t('turnOutputs.artifactOversized'),
@@ -765,6 +768,9 @@ const ArtifactCard = memo(function ArtifactCard({
               .filter(Boolean)
               .join(' · ')}
           </div>
+          {sourceNotice && (
+            <div className={styles.sourceNotice}>{sourceNotice}</div>
+          )}
         </div>
         {showActions && <div className={styles.actions}>{actionsContent}</div>}
       </div>

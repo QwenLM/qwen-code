@@ -43,6 +43,7 @@ describe('ArtifactTool', () => {
       getFileSystemService: () => new StandardFileSystemService(),
       getTargetDir: () => workdir,
       isArtifactSnapshotsEnabled: () => true,
+      isRecordArtifactEnabled: () => true,
       getSessionId: () => 'artifact-session',
       storage: {
         getRuntimeBaseDir: () => path.join(outDir, 'runtime'),
@@ -514,6 +515,22 @@ describe('ArtifactTool', () => {
         .update(bomBytes)
         .digest('hex'),
     });
+  });
+
+  it('only passes local HTML source identity when recording is enabled', async () => {
+    const file = await writeFragment('report.html', '<p>report</p>');
+    for (const result of [
+      await run(file, makeTool({}, stubPublisher('host'))),
+      await run(file, makeTool({ isRecordArtifactEnabled: () => false })),
+      await publish('notes.md', '<p>notes</p>'),
+    ]) {
+      expect(result.artifacts?.[1]?.metadata?.['artifactType']).toBe(
+        'web_preview_snapshot',
+      );
+      expect(result.artifacts?.[1]?.metadata).not.toHaveProperty(
+        'qwen.published.sourceWorkspacePath',
+      );
+    }
   });
 
   it('omits source link metadata for files outside the workspace or under .qwen/tmp', async () => {

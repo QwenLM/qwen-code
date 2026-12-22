@@ -25,12 +25,10 @@ const PUBLISHED_SOURCE_ARTIFACT_ID_METADATA_KEY =
   'qwen.published.sourceArtifactId';
 const PUBLISHED_SOURCE_REVISION_METADATA_KEY = 'qwen.published.sourceRevision';
 
-interface SnapshotSourceLink {
-  workspacePath?: string;
-  sourceArtifactId?: string;
-  sourceSha256?: string;
-  sourceRevision?: number;
-}
+type SnapshotSourceLink = Omit<
+  WebShellLinkedSourceArtifact,
+  'artifact' | 'state'
+>;
 
 function isTrustedWebPreviewSnapshot(
   artifact: WebShellSessionArtifact,
@@ -73,68 +71,48 @@ function isSafeRelativeWorkspacePath(value: string): boolean {
 function getSnapshotSourceLink(
   artifact: WebShellSessionArtifact,
 ): SnapshotSourceLink | undefined {
-  if (!isTrustedWebPreviewSnapshot(artifact)) return undefined;
   const metadata = artifact.metadata;
-  if (!metadata) return undefined;
-  const rawPath = metadata[PUBLISHED_SOURCE_WORKSPACE_PATH_METADATA_KEY];
-  const trimmedPath = typeof rawPath === 'string' ? rawPath.trim() : '';
-  const workspacePath = isSafeRelativeWorkspacePath(trimmedPath)
-    ? trimmedPath
-    : undefined;
-  const rawSourceArtifactId =
-    metadata[PUBLISHED_SOURCE_ARTIFACT_ID_METADATA_KEY];
-  const sourceArtifactId =
-    typeof rawSourceArtifactId === 'string' &&
-    rawSourceArtifactId.trim().length > 0
-      ? rawSourceArtifactId.trim()
-      : undefined;
-  if (!workspacePath && !sourceArtifactId) return undefined;
-  const rawSha256 = metadata[PUBLISHED_SOURCE_SHA256_METADATA_KEY];
-  const sourceSha256 =
-    typeof rawSha256 === 'string' && /^[0-9a-f]{64}$/.test(rawSha256)
-      ? rawSha256
-      : undefined;
-  const rawRevision = metadata[PUBLISHED_SOURCE_REVISION_METADATA_KEY];
-  const sourceRevision =
-    typeof rawRevision === 'number' &&
-    Number.isSafeInteger(rawRevision) &&
-    rawRevision >= 1
-      ? rawRevision
-      : undefined;
-  return {
-    ...(workspacePath ? { workspacePath } : {}),
-    ...(sourceArtifactId ? { sourceArtifactId } : {}),
-    ...(sourceSha256 ? { sourceSha256 } : {}),
-    ...(sourceRevision !== undefined ? { sourceRevision } : {}),
-  };
+  if (
+    !metadata ||
+    artifact.kind !== 'html' ||
+    artifact.source !== 'tool' ||
+    artifact.toolName !== 'artifact' ||
+    !getSnapshotPublishedUrl(artifact)?.startsWith('file:')
+  ) {
+    return undefined;
+  }
+  const workspacePath = metadata[PUBLISHED_SOURCE_WORKSPACE_PATH_METADATA_KEY];
+  const sourceArtifactId = metadata[PUBLISHED_SOURCE_ARTIFACT_ID_METADATA_KEY];
+  const sourceSha256 = metadata[PUBLISHED_SOURCE_SHA256_METADATA_KEY];
+  const sourceRevision = metadata[PUBLISHED_SOURCE_REVISION_METADATA_KEY];
+  if (
+    typeof workspacePath !== 'string' ||
+    !isSafeRelativeWorkspacePath(workspacePath) ||
+    !/\.html?$/i.test(workspacePath) ||
+    typeof sourceArtifactId !== 'string' ||
+    !sourceArtifactId.trim() ||
+    typeof sourceSha256 !== 'string' ||
+    !/^[0-9a-f]{64}$/.test(sourceSha256) ||
+    typeof sourceRevision !== 'number' ||
+    !Number.isSafeInteger(sourceRevision) ||
+    sourceRevision < 1
+  ) {
+    return undefined;
+  }
+  return { workspacePath, sourceArtifactId, sourceSha256, sourceRevision };
 }
 
 function computeLinkedSourceState(
   source: WebShellSessionArtifact | undefined,
   link: SnapshotSourceLink,
 ): WebShellLinkedSourceState {
+  if (!source || source.status === 'missing') return 'missing';
+  const hash = source.metadata?.[WORKSPACE_CONTENT_SHA256_METADATA_KEY];
   if (
-    !source ||
-    source.status === 'missing' ||
-    source.contentStatus === 'unavailable' ||
-    source.contentStatus === 'none'
-  ) {
-    return 'missing';
-  }
-  if (source.status === 'changed') {
-    return 'changed';
-  }
-  const currentSha256 =
-    typeof source.metadata?.[WORKSPACE_CONTENT_SHA256_METADATA_KEY] === 'string'
-      ? source.metadata[WORKSPACE_CONTENT_SHA256_METADATA_KEY]
-      : undefined;
-  if (link.sourceSha256 && currentSha256) {
-    return currentSha256 === link.sourceSha256 ? 'current' : 'changed';
-  }
-  if (
-    link.sourceRevision !== undefined &&
-    source.revision !== undefined &&
-    source.revision !== link.sourceRevision
+    source.status === 'changed' ||
+    (source.revision !== undefined &&
+      source.revision !== link.sourceRevision) ||
+    (hash !== undefined && hash !== link.sourceSha256)
   ) {
     return 'changed';
   }
@@ -308,14 +286,9 @@ export function getArtifactsByTurn(
       }
     }
   }
-  const workspaceById = new Map<string, WebShellSessionArtifact>();
-  const workspaceArtifacts: WebShellSessionArtifact[] = [];
-  for (const artifact of artifacts) {
-    if (artifact.storage === 'workspace' && artifact.workspacePath) {
-      workspaceById.set(artifact.id, artifact);
-      workspaceArtifacts.push(artifact);
-    }
-  }
+  const artifactsById = new Map(
+    artifacts.map((artifact) => [artifact.id, artifact]),
+  );
 
   for (const [turnId, list] of byTurn) {
     const savedUrls = new Set<string>();
@@ -356,97 +329,55 @@ export function getArtifactsByTurn(
       );
     });
 
-    const consumedWorkspaceIds = new Set<string>();
-    const candidateLinks = new Map<string, WebShellLinkedSourceArtifact>();
-    const snapshotCountBySourceId = new Map<string, number>();
-    for (const artifact of filteredList) {
-      const link = getSnapshotSourceLink(artifact);
+    const candidates = new Map<string, WebShellLinkedSourceArtifact>();
+    const sourceCounts = new Map<string, number>();
+    for (const snapshot of filteredList) {
+      const link = getSnapshotSourceLink(snapshot);
       if (!link) continue;
-      let source: WebShellSessionArtifact | undefined;
-      if (link.sourceArtifactId) {
-        const byId = workspaceById.get(link.sourceArtifactId);
-        if (
-          byId &&
-          (!link.workspacePath ||
-            isSameWorkspacePath(
-              byId.workspacePath!,
-              link.workspacePath,
-              workspaceCwd,
-            ))
-        ) {
-          source = byId;
-        }
-        const workspacePath = source?.workspacePath ?? link.workspacePath;
-        if (!workspacePath) continue;
-        const targetKey = source?.id ?? link.sourceArtifactId;
-        snapshotCountBySourceId.set(
-          targetKey,
-          (snapshotCountBySourceId.get(targetKey) ?? 0) + 1,
-        );
-        candidateLinks.set(artifact.id, {
-          ...(source ? { artifact: source } : {}),
-          workspacePath,
-          sourceArtifactId: link.sourceArtifactId,
-          ...(link.sourceRevision !== undefined
-            ? { sourceRevision: link.sourceRevision }
-            : {}),
-          ...(link.sourceSha256 ? { sourceSha256: link.sourceSha256 } : {}),
-          state: computeLinkedSourceState(source, link),
-        });
-      } else if (link.workspacePath) {
-        source = workspaceArtifacts.find((candidate) =>
-          isSameWorkspacePath(
-            candidate.workspacePath!,
-            link.workspacePath!,
-            workspaceCwd,
-          ),
-        );
-        if (!source) continue;
-        snapshotCountBySourceId.set(
-          source.id,
-          (snapshotCountBySourceId.get(source.id) ?? 0) + 1,
-        );
-        candidateLinks.set(artifact.id, {
-          artifact: source,
-          workspacePath: source.workspacePath!,
-          ...(link.sourceRevision !== undefined
-            ? { sourceRevision: link.sourceRevision }
-            : {}),
-          ...(link.sourceSha256 ? { sourceSha256: link.sourceSha256 } : {}),
-          state: computeLinkedSourceState(source, link),
-        });
-      }
-    }
-
-    const linkedBySnapshotId = new Map<string, WebShellLinkedSourceArtifact>();
-    for (const [snapshotId, linked] of candidateLinks) {
-      const targetKey = linked.artifact?.id ?? linked.sourceArtifactId;
-      // If pairing is ambiguous (multiple snapshots in the same turn targeting
-      // the same source), show separate entries instead of guessing.
-      if (targetKey && (snapshotCountBySourceId.get(targetKey) ?? 0) > 1) {
-        continue;
-      }
-      linkedBySnapshotId.set(snapshotId, linked);
-      if (linked.artifact) {
-        consumedWorkspaceIds.add(linked.artifact.id);
-      }
-    }
-
-    if (linkedBySnapshotId.size === 0) {
-      byTurn.set(turnId, filteredList);
-      continue;
-    }
-
-    const grouped: WebShellSessionArtifact[] = [];
-    for (const artifact of filteredList) {
+      const source = artifactsById.get(link.sourceArtifactId);
+      // A genuinely missing source keeps its disabled download. A source from
+      // another turn or session must never be pulled into this turn.
       if (
-        artifact.storage === 'workspace' &&
-        consumedWorkspaceIds.has(artifact.id)
+        source &&
+        (!filteredList.includes(source) ||
+          source.storage !== 'workspace' ||
+          source.kind !== 'html' ||
+          source.workspacePath !== link.workspacePath ||
+          source.sessionId !== snapshot.sessionId)
       ) {
         continue;
       }
-      const linkedSource = linkedBySnapshotId.get(artifact.id);
-      grouped.push(linkedSource ? { ...artifact, linkedSource } : artifact);
+      candidates.set(snapshot.id, {
+        ...link,
+        artifact: source,
+        state: computeLinkedSourceState(source, link),
+      });
+      sourceCounts.set(
+        link.sourceArtifactId,
+        (sourceCounts.get(link.sourceArtifactId) ?? 0) + 1,
+      );
+    }
+
+    if (!candidates.size) {
+      byTurn.set(turnId, filteredList);
+      continue;
+    }
+    const grouped: WebShellSessionArtifact[] = [];
+    for (const artifact of filteredList) {
+      // Multiple retained previews for one source are ambiguous. Leave all
+      // of their cards, including the workspace file, independently usable.
+      if (
+        artifact.storage === 'workspace' &&
+        sourceCounts.get(artifact.id) === 1
+      ) {
+        continue;
+      }
+      const linkedSource = candidates.get(artifact.id);
+      grouped.push(
+        linkedSource && sourceCounts.get(linkedSource.sourceArtifactId) === 1
+          ? { ...artifact, linkedSource }
+          : artifact,
+      );
     }
     byTurn.set(turnId, grouped);
   }

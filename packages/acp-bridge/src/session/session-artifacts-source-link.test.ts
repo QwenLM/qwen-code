@@ -355,6 +355,94 @@ describe('SessionArtifactStore explicit source-to-snapshot linking', () => {
     }
   });
 
+  it('keeps a preview unlinked if the file changes after the publisher read', async () => {
+    const sessionId = 'source-race';
+    const store = new SessionArtifactStore({
+      sessionId,
+      workspaceCwd: workspace,
+      runtimeBaseDir: runtime,
+    });
+    const workspacePath = 'report.html';
+    const file = path.join(workspace, workspacePath);
+    const sourceHtml = '<p>v1</p>';
+    await fs.writeFile(file, sourceHtml);
+    await store.upsertMany([
+      {
+        title: workspacePath,
+        kind: 'html',
+        storage: 'workspace',
+        workspacePath,
+        source: 'tool',
+        toolName: 'write_file',
+        turnId: 'one',
+      },
+    ]);
+    const batch = await buildPublishBatch({
+      sessionId,
+      workspacePath,
+      sourceHtml,
+      turnId: 'one',
+    });
+    await fs.writeFile(file, '<p>v2</p>');
+    await store.upsertMany(batch, { trustedPublisher: true });
+    const { artifacts } = await store.list();
+    expect(artifacts.some((a) => a.storage === 'workspace')).toBe(true);
+    const snapshot = artifacts.find(
+      (a) => a.metadata?.['artifactType'] === 'web_preview_snapshot',
+    );
+    expect(snapshot?.metadata).toBeDefined();
+    expect(snapshot?.metadata).not.toHaveProperty(
+      PUBLISHED_SOURCE_ARTIFACT_ID_METADATA_KEY,
+    );
+  });
+
+  it('can register and link a file after an earlier standalone preview', async () => {
+    const sessionId = 'standalone-first';
+    const store = new SessionArtifactStore({
+      sessionId,
+      workspaceCwd: workspace,
+      runtimeBaseDir: runtime,
+    });
+    const workspacePath = 'report.html';
+    const sourceHtml = '<p>report</p>';
+    await fs.writeFile(path.join(workspace, workspacePath), sourceHtml);
+    const report = { sessionId, workspacePath, sourceHtml };
+    await store.upsertMany(
+      await buildPublishBatch({ ...report, turnId: 'one' }),
+      { trustedPublisher: true },
+    );
+    await store.upsertMany([
+      {
+        title: workspacePath,
+        kind: 'html',
+        storage: 'workspace',
+        workspacePath,
+        source: 'tool',
+        toolName: 'write_file',
+        turnId: 'two',
+      },
+    ]);
+    await store.upsertMany(
+      await buildPublishBatch({ ...report, turnId: 'two' }),
+      { trustedPublisher: true },
+    );
+    const { artifacts } = await store.list();
+    const source = artifacts.find((a) => a.storage === 'workspace');
+    expect(source).toBeDefined();
+    const previews = artifacts.filter(
+      (a) => a.metadata?.['artifactType'] === 'web_preview_snapshot',
+    );
+    expect(previews).toHaveLength(2);
+    expect(
+      previews.find((p) => p.turnId === 'one')?.metadata,
+    ).not.toHaveProperty(PUBLISHED_SOURCE_ARTIFACT_ID_METADATA_KEY);
+    expect(
+      previews.find((p) => p.turnId === 'two')?.metadata?.[
+        PUBLISHED_SOURCE_ARTIFACT_ID_METADATA_KEY
+      ],
+    ).toBe(source?.id);
+  });
+
   it('strips spoofed source-link metadata from untrusted callers and strips store-owned keys from tool input', async () => {
     const sessionId = 'session-trust-boundary';
     const store = new SessionArtifactStore({

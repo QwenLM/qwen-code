@@ -7,6 +7,7 @@
 import { describe, expect, it } from 'vitest';
 import type { DaemonSessionArtifact } from '@qwen-code/sdk/daemon';
 import type { ACPToolCall, Message } from '../../adapters/types';
+import type { WebShellSessionArtifact } from './session-artifact-contract';
 import {
   getArtifactsByTurn,
   getFileChangesByTurn,
@@ -49,7 +50,7 @@ function workspaceHtml(
 }
 
 function linkedSnapshot(
-  overrides: Partial<DaemonSessionArtifact> & {
+  overrides: Partial<WebShellSessionArtifact> & {
     id: string;
     publishedUrl: string;
     sourceWorkspacePath?: string;
@@ -57,7 +58,7 @@ function linkedSnapshot(
     sourceSha256?: string;
     sourceRevision?: number;
   },
-): DaemonSessionArtifact {
+): WebShellSessionArtifact {
   const {
     publishedUrl,
     sourceWorkspacePath,
@@ -304,6 +305,7 @@ describe('getArtifactsByTurn explicit source-to-snapshot grouping', () => {
       sourceWorkspacePath: 'a/report.html',
       sourceArtifactId: 'ws-a',
       sourceSha256: SHA_V1,
+      sourceRevision: 1,
     });
     const snapB = linkedSnapshot({
       id: 'snap-b',
@@ -313,6 +315,7 @@ describe('getArtifactsByTurn explicit source-to-snapshot grouping', () => {
       sourceWorkspacePath: 'b/report.html',
       sourceArtifactId: 'ws-b',
       sourceSha256: SHA_V1,
+      sourceRevision: 1,
     });
 
     const items = getArtifactsByTurn(messages, [
@@ -371,7 +374,43 @@ describe('getArtifactsByTurn explicit source-to-snapshot grouping', () => {
     expect(items?.every((item) => item.linkedSource === undefined)).toBe(true);
   });
 
-  it('links a snapshot published in a later turn back to a workspace source created in an earlier turn', () => {
+  it('keeps incomplete or mismatched links separate even when paths match', () => {
+    const messages = [userMessage('u1', 'Publish', 'turn-1')];
+    const source = workspaceHtml({
+      id: 'ws-report',
+      workspacePath: 'report.html',
+      turnId: 'turn-1',
+    });
+    const snapshot = {
+      id: 'snap',
+      turnId: 'turn-1',
+      publishedUrl: 'file:///runtime/artifacts/r/index.html',
+      sourceWorkspacePath: 'report.html',
+      sourceSha256: SHA_V1,
+    };
+    for (const preview of [
+      linkedSnapshot(snapshot),
+      linkedSnapshot({ ...snapshot, sourceArtifactId: source.id }),
+      linkedSnapshot({
+        ...snapshot,
+        sourceArtifactId: source.id,
+        sourceRevision: 1,
+        sourceWorkspacePath: 'other.html',
+      }),
+      linkedSnapshot({
+        ...snapshot,
+        sourceArtifactId: source.id,
+        sourceRevision: 1,
+        sessionId: 'other',
+      }),
+    ]) {
+      expect(getArtifactsByTurn(messages, [source, preview]).get('u1')).toEqual(
+        [source, preview],
+      );
+    }
+  });
+
+  it('does not borrow a workspace source from a different turn', () => {
     const messages = [
       userMessage('u1', 'Write report.html', 'turn-1'),
       userMessage('u2', 'Publish report.html', 'turn-2'),
@@ -396,11 +435,7 @@ describe('getArtifactsByTurn explicit source-to-snapshot grouping', () => {
     const byTurn = getArtifactsByTurn(messages, [source, snap]);
     expect(byTurn.get('u1')?.map((item) => item.id)).toEqual(['ws-report']);
     expect(byTurn.get('u2')?.map((item) => item.id)).toEqual(['snap-t2']);
-    expect(byTurn.get('u2')?.[0]?.linkedSource).toMatchObject({
-      artifact: source,
-      workspacePath: 'report.html',
-      state: 'current',
-    });
+    expect(byTurn.get('u2')?.[0]?.linkedSource).toBeUndefined();
   });
 
   it('shows separate entries when multiple snapshots in one turn ambiguously target the same workspace source', () => {

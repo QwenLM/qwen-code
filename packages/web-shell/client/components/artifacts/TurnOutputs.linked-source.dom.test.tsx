@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { Blob as NodeBlob } from 'node:buffer';
+import { createHash } from 'node:crypto';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -57,6 +59,7 @@ const originalRevokeObjectURL = Object.getOwnPropertyDescriptor(
 const mounted: Array<{ root: Root; container: HTMLElement }> = [];
 
 beforeEach(() => {
+  vi.stubGlobal('Blob', NodeBlob);
   workspaceRuntimeMock.enabled = true;
   readFileBytes.mockReset();
   stat.mockReset();
@@ -88,6 +91,7 @@ afterEach(() => {
   } else {
     Reflect.deleteProperty(URL, 'revokeObjectURL');
   }
+  vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
 
@@ -169,6 +173,10 @@ function makeLinkedCard(
       ...(source ? { artifact: source } : {}),
       workspacePath: 'reports/report.html',
       sourceArtifactId: 'ws-report',
+      sourceRevision: 1,
+      sourceSha256: createHash('sha256')
+        .update('<!doctype html><h1>Source</h1>')
+        .digest('hex'),
       state,
     },
   };
@@ -245,6 +253,40 @@ describe('TurnOutputs linked HTML source + saved preview card', () => {
       }),
     );
     anchorClick.mockRestore();
+  });
+
+  it('requires an explicit current-source download for a same-size edit after listing', async () => {
+    mockWorkspaceHtmlDownload('<!doctype html><h1>Edited</h1>');
+    const click = vi
+      .spyOn(HTMLAnchorElement.prototype, 'click')
+      .mockImplementation(() => {});
+    const container = renderOutputs([
+      makeLinkedCard('current', sourceHtmlArtifact),
+    ]);
+    const button = Array.from(container.querySelectorAll('button')).find(
+      (b) => b.textContent?.trim() === 'Download',
+    )!;
+    await act(async () => button.click());
+    expect(click).not.toHaveBeenCalled();
+    expect(button.textContent).toContain('Download current source');
+    await act(async () => button.click());
+    expect(click).toHaveBeenCalledTimes(1);
+    expect(readSessionArtifactContent).not.toHaveBeenCalled();
+  });
+
+  it('explains denied source access without disabling preview', () => {
+    const source = { ...sourceHtmlArtifact, canReadContent: false };
+    const container = renderOutputs([makeLinkedCard('current', source)]);
+    const buttons = Array.from(container.querySelectorAll('button'));
+    const download = buttons.find((b) => b.textContent?.trim() === 'Download');
+    expect(download?.disabled).toBe(true);
+    expect(download?.getAttribute('aria-label')).toContain(
+      'Source file unavailable',
+    );
+    expect(
+      buttons.find((b) => b.textContent?.trim() === 'Preview')?.disabled,
+    ).toBe(false);
+    expect(container.textContent).toContain('Source file unavailable');
   });
 
   it('shows a clear modified state on Download when the workspace source changed while keeping Preview on the saved version', async () => {

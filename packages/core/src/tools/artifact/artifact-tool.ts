@@ -41,7 +41,7 @@ import {
   deleteArtifactSnapshot,
   saveArtifactSnapshot,
 } from './artifact-snapshots.js';
-import { resolveWorkspaceArtifactPath } from './workspace-auto-record.js';
+import { buildWorkspaceArtifactMetadata } from './workspace-auto-record.js';
 
 function computeUtf8SourceSha256(
   content: string,
@@ -286,10 +286,12 @@ class ArtifactToolInvocation extends BaseToolInvocation<
       try {
         const sessionId = this.config.getSessionId();
         const runtimeBaseDir = this.config.storage.getRuntimeBaseDir();
-        const sourceWorkspacePath = resolveWorkspaceArtifactPath(
-          this.config,
-          file_path,
-        );
+        const source =
+          this.publisher.kind === 'local'
+            ? buildWorkspaceArtifactMetadata(this.config, file_path)
+            : null;
+        const sourceWorkspacePath =
+          source?.kind === 'html' ? source.workspacePath : undefined;
         const sourceSha256 = sourceWorkspacePath
           ? computeUtf8SourceSha256(fragment, sourceMeta)
           : undefined;
