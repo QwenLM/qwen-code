@@ -51,12 +51,12 @@ export interface PersistedWorkspaceHistory {
   sessionRuntimeBaseDir: string;
   chats: string;
   assertAvailable(): void;
-  assertCurrent(): Promise<void>;
+  assertCurrent(sessionId?: string): Promise<HistorySessionFile | undefined>;
 }
 
 export type ResolveHistory = ReturnType<typeof createHistoryResolver>;
 
-class UntrustedHistoryError extends Error {}
+export class UntrustedHistoryError extends Error {}
 
 export function hasWorkspacePathConflict(left: string, right: string): boolean {
   return (
@@ -78,8 +78,15 @@ function missingCheckout(cwd: string): boolean {
   return false;
 }
 
-async function checkLayout(chats: string) {
+interface HistorySessionFile {
+  storedId: string;
+  state: 'active' | 'archived';
+}
+
+async function checkLayout(chats: string, sessionId?: string) {
   const project = path.dirname(chats);
+  const fileName = sessionId && sessionId.toLowerCase() + '.jsonl';
+  let match: HistorySessionFile | undefined;
   for (const dir of [
     path.dirname(project),
     project,
@@ -99,8 +106,21 @@ async function checkLayout(chats: string) {
       ) {
         throw new Error('Invalid history entry');
       }
+      if (
+        sessionId &&
+        dir !== project &&
+        SESSION_FILE_PATTERN.test(entry.name) &&
+        entry.name.toLowerCase() === fileName
+      ) {
+        if (match) throw new SessionConflictError(sessionId);
+        match = {
+          storedId: entry.name.slice(0, -'.jsonl'.length),
+          state: dir === chats ? 'active' : 'archived',
+        };
+      }
     }
   }
+  return match;
 }
 
 export function createHistoryResolver(
@@ -119,11 +139,11 @@ export function createHistoryResolver(
       : selector;
     const cwd = scope.skippedRegistrations.get(workspaceId);
     if (!cwd) return undefined;
+    if (registry.getManagedEntryByWorkspaceId(workspaceId)) return undefined;
     if (selector !== workspaceId && selector !== cwd) {
       sendWorkspaceMismatch(res, registry);
       return null;
     }
-    if (registry.getManagedEntryByWorkspaceId(workspaceId)) return undefined;
     const root = scope.runtimeBaseDir;
     const binding = historyBinding(cwd, root);
     const chats = path.join(new Storage(cwd, root).getProjectDir(), 'chats');
@@ -144,7 +164,7 @@ export function createHistoryResolver(
         throw new Error('Workspace history unavailable');
       }
     };
-    const assertCurrent = async () => {
+    const assertCurrent = async (sessionId?: string) => {
       const snapshot = await store.read();
       const matches = snapshot.workspaces.filter(
         (dir) =>
@@ -163,8 +183,9 @@ export function createHistoryResolver(
       if (!evaluateDaemonWorkspaceTrust(policy, cwd).targetTrusted)
         throw new UntrustedHistoryError();
       assertAvailable();
-      await checkLayout(chats);
+      const match = await checkLayout(chats, sessionId);
       assertAvailable();
+      return match;
     };
     try {
       await assertCurrent();

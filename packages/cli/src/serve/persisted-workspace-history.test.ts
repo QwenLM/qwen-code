@@ -12,9 +12,12 @@ import request from 'supertest';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { GitWorktreeService } from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
+import { stableSessionArtifactId } from '@qwen-code/qwen-code-core/services/session-artifact-persistence.js';
+import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import { SessionOrganizationService } from '@qwen-code/qwen-code-core/services/session-organization-service.js';
 import * as historyReplay from '@qwen-code/serve/support/acp-integration/session/history-replay-page.js';
 import * as trust from '@qwen-code/serve/support/config/daemon-trust-policy.js';
+import { SessionNotFoundError } from './acp-session-bridge.js';
 import { registerSessionRoutes } from './routes/session.js';
 import {
   createApp,
@@ -79,9 +82,14 @@ function install(runtimeBaseDir = root) {
     primary: true,
     trusted: true,
     sessionRuntimeBaseDir: root,
-    bridge: {},
-  } as WorkspaceRuntime;
+    bridge: {
+      getSessionSummary(id: string) {
+        throw new SessionNotFoundError(id);
+      },
+    },
+  } as unknown as WorkspaceRuntime;
   const registry = createWorkspaceRegistry([primary]);
+  const coordinator = new SessionArchiveCoordinator();
   const id = workspaceRegistrationId(cwd);
   prefix = '/workspaces/' + id;
   app = express();
@@ -96,13 +104,13 @@ function install(runtimeBaseDir = root) {
       registry,
       () => busy,
     ),
-    archiveCoordinator: new SessionArchiveCoordinator(),
+    archiveCoordinator: coordinator,
     mutate: () => (_req, _res, next) => next(),
     sendBridgeError,
     sessionShellCommandEnabled: true,
     languageCodes: ['en'],
   });
-  return registry;
+  return { registry, coordinator };
 }
 
 beforeEach(async () => {
@@ -486,4 +494,212 @@ it('matches Windows workspace paths regardless of case without blocking siblings
   vi.spyOn(os, 'platform').mockReturnValue('win32');
   expect(hasWorkspacePathConflict('C:\\Repo', 'c:\\repo')).toBe(true);
   expect(hasWorkspacePathConflict('C:\\Repo', 'c:\\repo2')).toBe(false);
+});
+
+it.each(['active', 'archived'])(
+  'reads %s session details without modifying storage',
+  async (state) => {
+    const archived = state === 'archived';
+    const id = archived ? first.toUpperCase() : first;
+    const owner = archived ? path.join(cwd, '.qwen', 'worktrees', 'one') : cwd;
+    const file = write(id, archived, owner);
+    const timestamp = '2026-12-01T00:00:02.000Z';
+    const url = 'https://example.com/note';
+    const artifactId = stableSessionArtifactId(id, 'url:' + url);
+    const last = JSON.parse(
+      fs.readFileSync(file, 'utf8').trim().split('\n').at(-1)!,
+    ) as { uuid: string };
+    let parentUuid = last.uuid;
+    const append = (subtype: string, systemPayload: object) => {
+      const uuid = randomUUID();
+      fs.appendFileSync(
+        file,
+        JSON.stringify({
+          uuid,
+          parentUuid,
+          sessionId: id,
+          cwd: owner,
+          timestamp,
+          type: 'system',
+          subtype,
+          systemPayload,
+        }) + '\n',
+      );
+      parentUuid = uuid;
+    };
+    append('session_model', { modelId: 'saved-model', authType: 'openai' });
+    append('session_approval_mode', { mode: 'yolo' });
+    const snapshot = {
+      v: 2,
+      goal: {
+        goalId: 'goal-1',
+        revision: 2,
+        objective: 'Review saved note',
+        status: 'paused',
+        evidenceCursor: { recordId: parentUuid },
+        turnCount: 3,
+        activeTimeMs: 12_000,
+        tokensUsed: 1_500,
+        createdAt: 1_700_000_000_000,
+        updatedAt: 1_700_000_060_000,
+      },
+      activity: 'idle',
+    };
+    append('goal_state', { v: 2, cause: 'pause', snapshot });
+    append('session_artifact_snapshot', {
+      v: 2,
+      sessionId: id,
+      sequence: 1,
+      recordedAt: timestamp,
+      artifacts: [
+        {
+          id: artifactId,
+          title: 'Saved note',
+          kind: 'link',
+          storage: 'external_url',
+          url,
+          source: 'client',
+          status: 'available',
+          retention: 'restorable',
+          clientRetained: false,
+          createdAt: timestamp,
+          updatedAt: timestamp,
+        },
+      ],
+      tombstonedIds: [],
+      stickyEphemeralIds: [],
+    });
+    const files = fs.readdirSync(chats, { recursive: true });
+    const bytes = fs.readFileSync(file);
+    const target = archived ? '/workspaces/' + encodeURIComponent(cwd) : prefix;
+    const session = target + '/session/' + first;
+    const get = (resource: string) =>
+      request(app)
+        .get(session + '/' + resource)
+        .expect(200)
+        .expect('Cache-Control', 'no-store');
+    expect((await get('context')).body).toEqual({
+      v: 1,
+      source: 'persisted',
+      sessionId: first,
+      workspaceCwd: cwd,
+      persisted: { modelId: 'saved-model', approvalMode: 'yolo' },
+    });
+    expect((await get('goal')).body).toEqual({ source: 'persisted', snapshot });
+    expect((await get('artifact-library')).body).toMatchObject({
+      v: 1,
+      artifacts: [{ id: artifactId, title: 'Saved note', url }],
+      session: { archiveState: state },
+    });
+    expect(fs.readFileSync(file)).toEqual(bytes);
+    expect(fs.readdirSync(chats, { recursive: true })).toEqual(files);
+    expect(fs.existsSync(cwd)).toBe(false);
+  },
+);
+
+it.each(['context', 'goal', 'artifact-library'])(
+  'guards %s against archive transitions, live owners and conflicting copies',
+  async (resource) => {
+    write(first);
+    const { registry, coordinator } = install();
+    const get = () =>
+      request(app).get(prefix + '/session/' + first + '/' + resource);
+    await coordinator.runExclusiveMany([first.toUpperCase()], async () => {
+      expect((await get().expect(409)).body.code).toBe('session_archiving');
+    });
+    const owner = vi
+      .spyOn(registry, 'resolveLiveSessionOwner')
+      .mockReturnValue({
+        kind: 'found',
+        runtime: registry.primary,
+      });
+    const conflict = await get().expect(409);
+    expect(conflict.body.code).toBe('session_workspace_conflict');
+    expect(conflict.text).not.toContain(cwd);
+    expect(conflict.text).not.toContain(registry.primary.workspaceCwd);
+    expect(conflict.body).not.toHaveProperty('workspaceCwd');
+    expect(conflict.body).not.toHaveProperty('liveWorkspaceCwd');
+    owner.mockRestore();
+    write(first, true);
+    expect((await get().expect(409)).body.code).toBe('session_conflict');
+    trusted = false;
+    await get().expect(403);
+  },
+);
+
+it('discards archived details when the active archive generation changes', async () => {
+  write(first, true);
+  const file = path.join(chats, first + '.jsonl');
+  const read = vi
+    .spyOn(SessionService.prototype, 'readPersistedSessionContext')
+    .mockImplementationOnce(async () => {
+      fs.writeFileSync(file + '.archive-generation', randomUUID());
+      return { modelId: 'stale-model' };
+    });
+  const result = await request(app)
+    .get(prefix + '/session/' + first + '/context')
+    .expect(409);
+  expect(read).toHaveBeenCalledOnce();
+  expect(result.text).not.toContain('stale-model');
+});
+
+it('returns aliases to the online resolver when a skipped workspace is restored', async () => {
+  write(first);
+  const { registry } = install();
+  const alias = '/workspaces/' + encodeURIComponent(cwd + '/.');
+  const get = () => request(app).get(alias + '/session/' + first + '/context');
+  await get().expect(400);
+  fs.mkdirSync(cwd);
+  registry.add(
+    makeRuntime(cwd, {
+      workspaceId: workspaceRegistrationId(cwd),
+      sessionRuntimeBaseDir: root,
+      bridge: registry.primary.bridge,
+    }),
+  );
+  await get().expect(200);
+});
+
+it('accepts the original case of a legacy compact ID from the catalog', async () => {
+  const id = 'ABCDEF0123456789ABCDEF0123456789';
+  write(id);
+  const list = await request(app)
+    .get(prefix + '/sessions')
+    .expect(200);
+  expect(list.body.sessions[0].sessionId).toBe(id);
+  await request(app)
+    .get(prefix + '/session/' + id + '/context')
+    .expect(200);
+});
+
+it('rechecks trust after reading persisted context', async () => {
+  write(first);
+  vi.spyOn(
+    SessionService.prototype,
+    'readPersistedSessionContext',
+  ).mockImplementationOnce(async () => {
+    trusted = false;
+    return { modelId: 'stale-model' };
+  });
+  const result = await request(app)
+    .get(prefix + '/session/' + first + '/context')
+    .expect(403);
+  expect(result.text).not.toContain('stale-model');
+});
+
+it('does not authorize artifact removal or workspace-wide collection access', async () => {
+  write(first);
+  await request(app)
+    .delete(prefix + '/session/' + first + '/artifact-library/note')
+    .expect(400);
+  const collection = prefix + '/artifact-library';
+  await request(app).get(collection).expect(400);
+  await request(app)
+    .post(collection + '/query')
+    .send({ sessionIds: [first] })
+    .expect(400);
+  await request(app)
+    .post(collection + '/delete')
+    .send({ artifacts: [{ sessionId: first, artifactId: 'note' }] })
+    .expect(400);
 });

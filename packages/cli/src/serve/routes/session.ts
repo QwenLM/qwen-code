@@ -248,16 +248,11 @@ import {
 import {
   ArtifactLibraryRequestError,
   artifactLibraryMemberError,
-  removeWorkspaceLibraryArtifact,
   removeWorkspaceLibraryArtifacts,
   type ArtifactLibraryRemovalResult,
   type WorkspaceSessionArtifactsEnvelope,
 } from '../server/session-artifact-library.js';
-import {
-  WORKSPACE_SESSION_READ_SUFFIX,
-  readWorkspaceSessionResource,
-  sendWorkspaceSessionAttachmentResponse,
-} from '../server/workspace-session-context.js';
+import { registerWorkspaceResourceRoutes } from './session/workspace-resources.js';
 import {
   InvalidWorktreeRootError,
   type ParsedWorktreeRoot,
@@ -6184,122 +6179,23 @@ export function registerSessionRoutes(
     else app.post(route, handler);
   }
 
-  // Persisted workspace management neither borrows a session client identity
-  // nor loads cold sessions.
-  for (const operation of [
-    'read',
-    'remove',
-    'context',
-    'goal',
-    'attachments',
-    'attachment',
-  ] as const) {
-    const isArtifactOp = operation === 'read' || operation === 'remove';
-    const route =
-      '/workspaces/:workspace/session/:id' +
-      (isArtifactOp
-        ? '/artifact-library' + (operation === 'remove' ? '/:artifactId' : '')
-        : WORKSPACE_SESSION_READ_SUFFIX[operation]);
-    const handler: RequestHandler = async (req, res) => {
-      const sessionId = requireSessionId(req, res);
-      if (sessionId === null) return;
-      const attachmentId =
-        operation === 'attachment' ? req.params['attachmentId'] : undefined;
-      if (operation === 'attachment' && !attachmentId) {
-        res.status(400).json({ error: '`attachmentId` is required' });
-        return;
-      }
-      if (isArtifactOp && deps.sessionArtifactsPersistenceAvailable === false) {
-        res.status(409).json({
-          code: 'artifact_library_unavailable',
-          error: 'Artifact persistence is unavailable',
-        });
-        return;
-      }
-      try {
-        const runtime = await resolveQualifiedSessionRuntime(
-          req,
-          res,
-          route,
-          [sessionId],
-          'any',
-        );
-        if (!runtime) return;
-        const assertOpen = captureRuntimeGenerationAssertion(runtime);
-        const run = async () => {
-          assertOpen?.();
-          const liveOwner =
-            workspaceRegistry.resolveLiveSessionOwner(sessionId);
-          if (liveOwner.kind === 'unavailable') {
-            sendWorkspaceRuntimeUnavailable(res);
-            return undefined;
-          }
-          if (liveOwner.kind === 'ambiguous') {
-            sendAmbiguousSessionOwner(
-              res,
-              route,
-              sessionId,
-              liveOwner.runtimes,
-            );
-            return undefined;
-          }
-          if (liveOwner.kind === 'found' && liveOwner.runtime !== runtime) {
-            sendSessionWorkspaceConflict(
-              res,
-              route,
-              sessionId,
-              runtime,
-              liveOwner.runtime,
-            );
-            return undefined;
-          }
-          if (operation === 'remove')
-            workspaceArtifactCaches.get(runtime)?.invalidate(sessionId);
-          const result = await runWithWorkspaceRuntimeStorage(
-            runtime,
-            async () => {
-              if (operation === 'read')
-                return artifactCache(runtime).read(sessionId);
-              if (operation === 'remove') {
-                return removeWorkspaceLibraryArtifact(
-                  runtime,
-                  sessionId,
-                  req.params['artifactId']!,
-                  () => assertOpen?.(),
-                );
-              }
-              return readWorkspaceSessionResource(
-                operation,
-                runtime,
-                sessionId,
-                liveOwner.kind === 'found',
-                attachmentId,
-              );
-            },
-          );
-          assertOpen?.();
-          return result;
-        };
-        const result = await runOwnerRuntimeActivity(runtime, () =>
-          operation === 'remove'
-            ? archiveCoordinator.runExclusiveMany([sessionId], run)
-            : archiveCoordinator.runSharedMany([sessionId], run),
-        );
-        if (!result) return;
-        if (operation === 'attachment') {
-          sendWorkspaceSessionAttachmentResponse(res, result);
-          return;
-        }
-        res.status(200).set('Cache-Control', 'no-store').json(result);
-      } catch (error) {
-        if (isArtifactOp && sendArtifactValidationError(res, error)) return;
-        sendBridgeError(res, error, { route, sessionId });
-      }
-    };
-    if (operation === 'remove')
-      app.delete(route, mutate({ strict: true }), handler);
-    else app.get(route, handler);
-  }
+  registerWorkspaceResourceRoutes(app, {
+    resolveHistory: deps.resolveHistory,
+    sessionArtifactsPersistenceAvailable:
+      deps.sessionArtifactsPersistenceAvailable,
+    workspaceRegistry,
+    archiveCoordinator,
+    mutate,
+    daemonLog,
+    sendBridgeError,
+    sendArtifactValidationError,
+    captureRuntimeGenerationAssertion,
+    resolveQualifiedSessionRuntime,
+    runOwnerRuntimeActivity,
+    artifactCache,
+    invalidateArtifactCache: (runtime, id) =>
+      workspaceArtifactCaches.get(runtime)?.invalidate(id),
+  });
 
   app.get(
     '/session/:id/artifacts',

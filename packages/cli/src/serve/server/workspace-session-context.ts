@@ -18,6 +18,7 @@ import {
 } from '../acp-session-bridge.js';
 import { sessionAttachmentsRoots } from '../session-attachments-root.js';
 import type { WorkspaceRuntime } from '../workspace-registry.js';
+import type { PersistedWorkspaceHistory } from '../persisted-workspace-history.js';
 import { createWorkspaceRuntimeSessionService } from '../workspace-runtime-storage.js';
 
 export type WorkspaceSessionReadOp =
@@ -67,11 +68,11 @@ async function requireOwnedPersistedSessionId(
 }
 
 export async function readWorkspaceSessionContext(
-  runtime: WorkspaceRuntime,
+  runtime: WorkspaceRuntime | PersistedWorkspaceHistory,
   sessionId: string,
   live: boolean,
 ): Promise<WorkspaceSessionContext> {
-  if (live) {
+  if (live && 'bridge' in runtime) {
     const context = await runtime.bridge.getSessionContextStatus(sessionId);
     return { ...context, source: 'live' };
   }
@@ -89,11 +90,11 @@ export async function readWorkspaceSessionContext(
 }
 
 export async function readWorkspaceSessionGoal(
-  runtime: WorkspaceRuntime,
+  runtime: WorkspaceRuntime | PersistedWorkspaceHistory,
   sessionId: string,
   live: boolean,
 ): Promise<WorkspaceSessionGoal> {
-  if (live) {
+  if (live && 'bridge' in runtime) {
     const goal = await runtime.bridge.getSessionGoal(sessionId);
     return { source: 'live', snapshot: goal.snapshot };
   }

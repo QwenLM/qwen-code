@@ -42,6 +42,16 @@ the snapshot, cursor, replay, serialization and redaction pipeline. Check
 active ownership on every page, including continuations. History is never
 an execution registration and does not acquire a bridge.
 
+The workspace-qualified single-session Context, Goal and Artifact Library
+GETs also accept active or archived history. Resolve the unique on-disk UUID
+spelling across both directories under the shared archive coordinator.
+Use the persisted readers with disk index writes disabled. Artifact reads
+honor the persistence switch and return metadata only. Recorded approval
+mode describes past state and never grants execution permission. Recheck
+the registration, trust, live owner, transcript identity and archive
+generation before returning a no-store response. This does not enable
+archived transcript replay, batch libraries, streams or mutations.
+
 ## Verification and decisions
 
 Use an earlier CLI to record three sessions. Persist the secondary, archive
