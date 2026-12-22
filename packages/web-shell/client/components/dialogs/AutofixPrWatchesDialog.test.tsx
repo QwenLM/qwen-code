@@ -5,6 +5,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
@@ -1195,5 +1197,11 @@ describe('AutofixPrWatchesDialog', () => {
     for (const codeEl of codeEls) {
       expect(codeEl.getAttribute('dir')).toBe('ltr');
     }
+
+    const css = readFileSync(
+      resolve(__dirname, 'AutofixPrWatchesDialog.module.css'),
+      'utf8',
+    );
+    expect(css).toMatch(/\.emptyCommand\s*\{[^}]*white-space:\s*nowrap/);
   });
 });
