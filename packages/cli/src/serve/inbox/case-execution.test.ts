@@ -175,7 +175,9 @@ async function fixture(singleEvent = false) {
       _runtime: typeof rt,
       _sessionId: string,
       guard?: (phase: 'before_close' | 'after_close') => void,
-    ): Promise<{ ok: true } | { ok: false; reason: string }> => {
+    ): Promise<
+      { ok: true; maintenanceError?: string } | { ok: false; reason: string }
+    > => {
       guard?.('before_close');
       guard?.('after_close');
       return { ok: true };
@@ -284,6 +286,30 @@ async function fixture(singleEvent = false) {
     ingest,
     pass,
   };
+}
+
+async function archiveReady(
+  f: Awaited<ReturnType<typeof fixture>>,
+): Promise<ReturnType<typeof f.hooks>> {
+  f.sessions.length = 0;
+  Object.assign(f.settings.session, {
+    allowCreate: true,
+    useWorktree: false,
+    archive: 'on_completion',
+    archiveDelayMinutes: 1,
+  });
+  f.settings.limits.maxAttemptsPerCase = 3;
+  await f.decide({ action: 'create_session' });
+  await f.execute();
+  await f.decide();
+  await f.execute();
+  f.pass();
+  const h = f.hooks();
+  await h.reconcile(f.id);
+  vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 61000);
+  await h.reconcile(f.id);
+  await f.decide({ action: 'archive_session' });
+  return h;
 }
 
 it('runs S2 through S5 with one bounded prompt, no self-trigger, and accepts only complete latest evidence', async () => {
@@ -628,6 +654,87 @@ it.each(['succeeded', 'failed'] as const)(
     expect(reopened.work()).toEqual([]);
   },
 );
+
+it('records an applied archive with maintenance failure as succeeded with undo and receipt', async () => {
+  const f = await fixture();
+  const h = await archiveReady(f);
+  f.archiveSession.mockResolvedValueOnce({
+    ok: true,
+    maintenanceError: 'scheduled task lifecycle update failed',
+  });
+  expect((await f.execute()).state).toBe('running');
+  const audit = f.executor.listAudit()[0]!;
+  expect(audit).toMatchObject({
+    status: 'succeeded',
+    canUndo: true,
+    detail: expect.stringContaining('scheduled task lifecycle update failed'),
+  });
+  expect(f.open().journal(f.id).intents.at(-1)?.receipt?.sessionId).toBe(
+    f.current().sessionId,
+  );
+  await h.reconcile(f.id);
+  expect(f.current().state).toBe('completed');
+  expect((await f.executor.undo(audit.executionId)).status).toBe('undone');
+});
+
+it('keeps post-close admission valid when the closed target invalidates snapshots', async () => {
+  const f = await fixture();
+  const h = await archiveReady(f);
+  const original = f.deps.snapshot;
+  let closed = false;
+  f.deps.snapshot = (c) => (closed ? undefined : original(c));
+  const phases: string[] = [];
+  f.archiveSession.mockImplementationOnce(
+    async (_rt, _sid, assertAdmission) => {
+      assertAdmission!('before_close');
+      closed = true;
+      assertAdmission!('after_close');
+      phases.push('closed');
+      return { ok: true };
+    },
+  );
+  expect((await f.execute()).state).toBe('running');
+  expect(phases).toEqual(['closed']);
+  await h.reconcile(f.id);
+  expect(f.current().state).toBe('completed');
+});
+
+it('rejects changed PR evidence observed after close', async () => {
+  const f = await fixture();
+  await archiveReady(f);
+  const original = f.deps.snapshot;
+  let closed = false;
+  f.deps.snapshot = (c) => {
+    const snapshot = original(c);
+    return closed && snapshot
+      ? { ...snapshot, checks: 'failed' as const, conflict: true }
+      : snapshot;
+  };
+  f.archiveSession.mockImplementationOnce(
+    async (_rt, _sid, assertAdmission) => {
+      assertAdmission!('before_close');
+      closed = true;
+      expect(() => assertAdmission!('after_close')).toThrow();
+      return { ok: false, reason: 'evidence changed' };
+    },
+  );
+  expect((await f.execute()).state).toBe('awaiting_user');
+  expect(f.executor.listAudit()[0]?.status).toBe('failed');
+});
+
+it('registers an archive receipt from the strict result even when the proof rotates before acceptance', async () => {
+  const f = await fixture();
+  const h = await archiveReady(f);
+  const proof = vi.spyOn(f.executor, 'archiveProof').mockReturnValue(undefined);
+  expect((await f.execute()).state).toBe('running');
+  expect(f.open().journal(f.id).intents.at(-1)?.receipt?.sessionId).toBe(
+    f.current().sessionId,
+  );
+  await h.reconcile(f.id);
+  await h.reconcile(f.id);
+  expect(f.current().state).toBe('completed');
+  expect(proof).toHaveBeenCalled();
+});
 
 it('does not accept a transient acknowledgement and recovers a created UUID once', async () => {
   const f = await fixture();

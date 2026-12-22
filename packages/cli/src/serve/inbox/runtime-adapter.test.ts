@@ -5,13 +5,17 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { existsSync } from 'node:fs';
+import { existsSync, mkdirSync, rmSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import {
   SESSION_MODEL_PERSIST_DEFAULT_META_KEY,
   type SessionPrInfo,
 } from '@qwen-code/acp-bridge/bridgeTypes';
+import {
+  getCronFilePath,
+  updateCronTasks,
+} from '@qwen-code/qwen-code-core/services/cronTasksFile.js';
 import { describe, expect, it, vi } from 'vitest';
 import { PrRepairModelRouter } from '../server/pr-repair-model-router.js';
 import { DEFAULT_AUTOFIX_PR_REPAIR_CONFIG } from '../server/pr-watch-config.js';
@@ -21,6 +25,7 @@ import {
   type WorkspaceRegistry,
   type WorkspaceRuntime,
 } from '../workspace-registry.js';
+import { runWithWorkspaceRuntimeStorage } from '../workspace-runtime-storage.js';
 import type { InboxModelRoute } from './conversation-model.js';
 import type { InboxEvent } from './events.js';
 import * as fx from './inbox-fixtures.test-helper.js';
@@ -540,6 +545,70 @@ describe('createInboxRuntimeExecutorDeps', () => {
       eq(result, { ok: true });
       expect(phases[0]).toBe('before_close');
       expect(phases.at(-1)).toBe('after_close');
+      expect(existsSync(join(f.chatsDir, `${sid}.jsonl`))).toBe(false);
+      expect(existsSync(join(f.chatsDir, 'archive', `${sid}.jsonl`))).toBe(
+        true,
+      );
+    } finally {
+      await rm(f.base, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps an applied archive result when follow-up maintenance fails', async () => {
+    const rows: Array<ReturnType<typeof mkSum>> = [];
+    const f = await mkColdChats('inbox-archive-maint-', { sessions: rows });
+    try {
+      const sid = randomUUID();
+      await f.write(
+        `${sid}.jsonl`,
+        `${JSON.stringify({
+          uuid: 'record-1',
+          parentUuid: null,
+          sessionId: sid,
+          timestamp: '2024-01-01T00:00:00.000Z',
+          type: 'user',
+          message: { role: 'user', parts: [{ text: 'hello' }] },
+          cwd: f.ws,
+          version: '1.0.0',
+        })}\n`,
+      );
+      rows.push(mkSum({ sessionId: sid, workspaceCwd: f.ws }));
+      await runWithWorkspaceRuntimeStorage(f.rt, async () => {
+        await updateCronTasks(f.ws, () => [
+          {
+            id: 'bound',
+            cron: '0 9 * * *',
+            prompt: 'p',
+            recurring: true,
+            createdAt: 1_700_000_000_000,
+            lastFiredAt: null,
+            sessionId: sid,
+          },
+        ]);
+        const cronFile = getCronFilePath(f.ws);
+        rmSync(cronFile);
+        mkdirSync(cronFile);
+      });
+      (f.rt.bridge as unknown as Record<string, unknown>)['closeSession'] =
+        vi.fn(async () => {
+          rows.length = 0;
+        });
+      const rt = f.rt;
+      const registry = mkReg(rt, {
+        resolveLiveSessionOwner: (id: string) =>
+          id === sid && rows.length > 0
+            ? { kind: 'found' as const, runtime: rt }
+            : { kind: 'not_found' as const },
+      });
+      const deps = mkD(rt, {
+        workspaceRegistry: registry,
+        archiveCoordinator: new SessionArchiveCoordinator(),
+      });
+      const result = await deps.archiveSession(rt, sid, () => {});
+      expect(result).toMatchObject({
+        ok: true,
+        maintenanceError: expect.any(String),
+      });
       expect(existsSync(join(f.chatsDir, `${sid}.jsonl`))).toBe(false);
       expect(existsSync(join(f.chatsDir, 'archive', `${sid}.jsonl`))).toBe(
         true,

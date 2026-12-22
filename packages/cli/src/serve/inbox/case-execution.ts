@@ -156,10 +156,14 @@ export function createInboxCaseExecution(deps: InboxExecutionDeps) {
     }
     return rows;
   }
-  function context(c: InboxCase, revision: number) {
+  function context(
+    c: InboxCase,
+    revision: number,
+    suppliedSnapshot?: InboxPrSnapshot,
+  ) {
     const settings = authorized(c, revision);
     const journal = store.journal(c.id);
-    const snapshot = deps.snapshot(c);
+    const snapshot = suppliedSnapshot ?? deps.snapshot(c);
     check(snapshot);
     const result = inspectCaseResult(
       c,
@@ -324,6 +328,7 @@ export function createInboxCaseExecution(deps: InboxExecutionDeps) {
     const rt = runtime(workspaceId);
     let key: string | undefined;
     let attempted = false;
+    let pinnedContext: ReturnType<typeof context> | undefined;
     const guard = (phase: InboxArchiveAdmissionPhase = 'before_close') => {
       signal.throwIfAborted();
       const live = store.get(id);
@@ -335,7 +340,19 @@ export function createInboxCaseExecution(deps: InboxExecutionDeps) {
           d.settingsRevision === revision &&
           budgetCurrent() === true,
       );
-      const ctx = context(c, revision);
+      let ctx: ReturnType<typeof context>;
+      if (phase === 'after_close') {
+        authorized(c, revision);
+        const snapshot = deps.snapshot(c);
+        if (snapshot) ctx = context(c, revision, snapshot);
+        else {
+          check(pinnedContext);
+          ctx = pinnedContext;
+        }
+      } else {
+        ctx = context(c, revision);
+        pinnedContext = ctx;
+      }
       const { settings, policy, result, allowed, archive } = ctx;
       // Archiving closes the target before moving its transcript, so the
       // target can no longer satisfy S4's online-ownership probe afterwards.
@@ -442,7 +459,12 @@ export function createInboxCaseExecution(deps: InboxExecutionDeps) {
             check(
               audit?.status === 'succeeded' &&
                 key &&
-                executor.archiveProof(d.id)?.executionId === audit.executionId,
+                audit.actionId === d.id &&
+                audit.kind === 'archive_session' &&
+                audit.workspaceId === workspaceId &&
+                audit.sessionId === target &&
+                audit.source === 'autopilot' &&
+                audit.executionId.length > 0,
             );
             store.acknowledge(id, key, {
               id: audit.executionId,
