@@ -53,6 +53,7 @@ import {
   openNoFollow,
 } from '@qwen-code/qwen-code-core/noFollowOpen';
 import { writeStderrLine } from '../internal/stderrLine.js';
+import { CountTrackedMap } from './live-summary-tracking.js';
 
 export type DaemonSessionArtifactKind =
   | 'file'
@@ -286,6 +287,8 @@ interface SessionArtifactStoreOptions {
   worktreeRoot?:
     | string
     | (() => string | undefined | Promise<string | undefined>);
+  /** Invoked whenever `count()` changes (insert, delete, evict, restore, vanish). */
+  onCountChange?: () => void;
 }
 
 interface NormalizedArtifact extends DaemonSessionArtifact {
@@ -342,7 +345,7 @@ export class SessionArtifactStore {
   private readonly worktreeRootOption?:
     | string
     | (() => string | undefined | Promise<string | undefined>);
-  private readonly artifacts = new Map<string, StoredArtifact>();
+  private readonly artifacts: Map<string, StoredArtifact>;
   private readonly unmatchedWorkspaceDropLogState = new Map<
     string,
     { lastLoggedAt: number; suppressed: number }
@@ -377,6 +380,9 @@ export class SessionArtifactStore {
     this.maxArtifacts = options.maxArtifacts ?? 200;
     this.persistence = options.persistence;
     this.worktreeRootOption = options.worktreeRoot;
+    this.artifacts = options.onCountChange
+      ? new CountTrackedMap<string, StoredArtifact>(options.onCountChange)
+      : new Map<string, StoredArtifact>();
   }
 
   private async resolveConfiguredWorktreeRoot(): Promise<string | undefined> {
