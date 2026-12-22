@@ -52,7 +52,10 @@ function event(id: string, workspaceId = 'a'): InboxEvent {
     occurredAt: 1,
   };
 }
-function start(adapters?: InboxAgentAdapters) {
+function start(
+  adapters?: InboxAgentAdapters,
+  initialEvents: InboxEvent[] = [],
+) {
   const app = express();
   app.use(express.json());
   const runtimes = ['a', 'b', 'hidden', 'internal'].map((workspaceId) => ({
@@ -71,7 +74,7 @@ function start(adapters?: InboxAgentAdapters) {
     baseUrl: 'https://example.invalid/v1',
     envKey: 'LOCAL',
   };
-  let events: InboxEvent[] = [];
+  let events: InboxEvent[] = [...initialEvents];
   let notify: (() => void) | undefined;
   const agent = startDaemonInboxAgent(app, {
     registry,
@@ -362,6 +365,75 @@ it('retires superseded PR versions without blocking the bound current version', 
   expect(kept).toHaveLength(1);
   expect(kept[0].eventRefs).toEqual([{ id: 'pr', version: 'B' }]);
   expect(JSON.parse(readFileSync(journal, 'utf8')).pending).toEqual([]);
+});
+
+it('keeps a newer PR version pending when only a retired snapshot returns after restart', async () => {
+  const journal = join(home, 'audit.runner');
+  const casesFile = join(home, 'audit.cases');
+  const pr = (version: string): InboxEvent => ({
+    id: 'pr',
+    version,
+    workspaceId: 'a',
+    sessionId: 's',
+    summary: 'PR',
+    kind: 'pr_attention',
+    occurredAt: 1,
+  });
+  const a = pr('A');
+  const b = pr('B');
+  const source = { repository: 'github.com/o/r', pr: 7 };
+  const first = start({ resolvePr: () => undefined });
+  await first.enable();
+  first.emit(a);
+  await vi.waitFor(() =>
+    expect(JSON.parse(readFileSync(journal, 'utf8')).pending).toEqual([a]),
+  );
+  await stop();
+
+  const second = start({
+    resolvePr: (e: InboxEvent) => (e.version === 'B' ? source : undefined),
+    snapshot: () => ({ repository: 'github.com/o/r' }) as InboxPrSnapshot,
+    refresh: async () => true,
+  });
+  mkdirSync(casesFile);
+  second.emit(b);
+  await vi.waitFor(() => {
+    const state = JSON.parse(readFileSync(journal, 'utf8'));
+    expect(state.missing).toContain(JSON.stringify(['pr', 'A']));
+    expect(state.pending.map((e: InboxEvent) => e.version)).toEqual(['B']);
+  });
+  await stop();
+  rmSync(casesFile, { recursive: true, force: true });
+
+  let bound = false;
+  const third = start(
+    {
+      resolvePr: (e: InboxEvent) =>
+        e.version === 'A' || (bound && e.version === 'B') ? source : undefined,
+      snapshot: () => ({ repository: 'github.com/o/r' }) as InboxPrSnapshot,
+      refresh: async () => true,
+    },
+    [a],
+  );
+  await vi.advanceTimersByTimeAsync(10000);
+  const waiting = JSON.parse(readFileSync(journal, 'utf8'));
+  expect(waiting.pending.map((e: InboxEvent) => e.version)).toEqual(['B']);
+  expect(waiting.missing).toContain(JSON.stringify(['pr', 'A']));
+  expect(waiting.missing).not.toContain(JSON.stringify(['pr', 'B']));
+  expect((await third.get('/cases')).body.items).toEqual([]);
+  const status = (await third.get('/status')).body;
+  expect(status.queued).toBe(1);
+  expect(status.lastError).toBeUndefined();
+  bound = true;
+  third.emit(b);
+  await vi.waitFor(async () =>
+    expect((await third.get('/cases')).body.items).toHaveLength(1),
+  );
+  const items = (await third.get('/cases')).body.items;
+  expect(items[0].eventRefs).toEqual([{ id: 'pr', version: 'B' }]);
+  const accepted = JSON.parse(readFileSync(journal, 'utf8'));
+  expect(accepted.pending).toEqual([]);
+  expect(accepted.missing).toContain(JSON.stringify(['pr', 'A']));
 });
 
 it('isolates a damaged journal from settings and does not overwrite it', async () => {
