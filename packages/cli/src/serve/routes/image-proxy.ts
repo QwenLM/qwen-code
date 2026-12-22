@@ -37,7 +37,13 @@ export interface ImageProxyDeps {
 
 interface AcquiredHopDispatcher {
   dispatcher: Dispatcher;
-  owned: boolean;
+  release: () => void;
+}
+
+interface CachedProxyAgent {
+  agent: ProxyAgent;
+  active: number;
+  onIdleAfterClose?: () => void;
 }
 
 // node:dns/promises.lookup ignores AbortSignal on Node 22, so race it against
@@ -150,8 +156,9 @@ export function registerImageProxyRoutes(
   const maxBytes = deps.maxBytes ?? 10 * 1024 * 1024;
   const timeoutMs = deps.timeoutMs ?? 10_000;
   const env = deps.env ?? process.env;
-  const proxyAgents = new Map<string, ProxyAgent>();
+  const proxyAgents = new Map<string, CachedProxyAgent>();
   let closed = false;
+  let disposePromise: Promise<void> | undefined;
 
   const acquireHopDispatcher = (
     target: URL,
@@ -159,28 +166,51 @@ export function registerImageProxyRoutes(
   ): AcquiredHopDispatcher => {
     const proxyUrl = resolveProxyUrlForTarget(target, env);
     if (!proxyUrl) {
+      const agent = new Agent({
+        connect: { lookup: createPinnedLookup(pin) },
+      });
       return {
-        dispatcher: new Agent({
-          connect: { lookup: createPinnedLookup(pin) },
-        }),
-        owned: true,
+        dispatcher: agent,
+        release: () => {
+          void agent.destroy().catch(() => {});
+        },
       };
     }
     // Keep the validated hostname in CONNECT so domain-routing proxies and
     // corporate ACLs can match rules and undici preserves TLS SNI. Every hop
     // still passes assertPublicTarget before reaching the proxy.
     if (closed) {
+      const agent = new ProxyAgent({ uri: proxyUrl, proxyTunnel: true });
       return {
-        dispatcher: new ProxyAgent({ uri: proxyUrl, proxyTunnel: true }),
-        owned: true,
+        dispatcher: agent,
+        release: () => {
+          void agent.destroy().catch(() => {});
+        },
       };
     }
-    let agent = proxyAgents.get(proxyUrl);
-    if (!agent) {
-      agent = new ProxyAgent({ uri: proxyUrl, proxyTunnel: true });
-      proxyAgents.set(proxyUrl, agent);
+    let entry = proxyAgents.get(proxyUrl);
+    if (!entry) {
+      entry = {
+        agent: new ProxyAgent({ uri: proxyUrl, proxyTunnel: true }),
+        active: 0,
+      };
+      proxyAgents.set(proxyUrl, entry);
     }
-    return { dispatcher: agent, owned: false };
+    const cached = entry;
+    cached.active += 1;
+    let released = false;
+    return {
+      dispatcher: cached.agent,
+      release: () => {
+        if (released) return;
+        released = true;
+        cached.active -= 1;
+        if (closed && cached.active === 0) {
+          cached.onIdleAfterClose?.();
+          cached.onIdleAfterClose = undefined;
+        }
+      },
+    };
   };
 
   app.get('/image-proxy', async (req: Request, res: Response) => {
@@ -197,9 +227,7 @@ export function registerImageProxyRoutes(
     let timer: ReturnType<typeof setTimeout> | undefined;
     let activeDispatcher: AcquiredHopDispatcher | undefined;
     const releaseActiveDispatcher = () => {
-      if (activeDispatcher?.owned) {
-        void activeDispatcher.dispatcher.destroy().catch(() => {});
-      }
+      activeDispatcher?.release();
       activeDispatcher = undefined;
     };
     const resetTimer = () => {
@@ -358,10 +386,22 @@ export function registerImageProxyRoutes(
     }
   });
 
-  return async () => {
-    closed = true;
-    const agents = [...proxyAgents.values()];
-    proxyAgents.clear();
-    await Promise.allSettled(agents.map((agent) => agent.destroy()));
+  return () => {
+    disposePromise ??= (async () => {
+      closed = true;
+      const entries = [...proxyAgents.values()];
+      proxyAgents.clear();
+      await Promise.allSettled(
+        entries.map(async (entry) => {
+          if (entry.active > 0) {
+            await new Promise<void>((resolve) => {
+              entry.onIdleAfterClose = resolve;
+            });
+          }
+          await entry.agent.destroy();
+        }),
+      );
+    })();
+    return disposePromise;
   };
 }

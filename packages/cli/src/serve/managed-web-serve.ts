@@ -227,21 +227,25 @@ export async function runManagedWebServe(
   const close = (): Promise<void> => {
     closing ??= (async () => {
       imageProxyClosed = true;
-      await disposeImageProxy?.();
-      await new Promise<void>((resolve, reject) => {
-        for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const)
-          process.removeListener(signal, stop);
-        server.close((error) => {
-          finish(error ? 1 : 0);
-          if (error) reject(error);
-          else resolve();
+      const disposeImageProxyDone = disposeImageProxy?.();
+      try {
+        await new Promise<void>((resolve, reject) => {
+          for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const)
+            process.removeListener(signal, stop);
+          server.close((error) => {
+            finish(error ? 1 : 0);
+            if (error) reject(error);
+            else resolve();
+          });
+          server.closeAllConnections();
+          // Upgraded terminal sockets are not covered by closeAllConnections();
+          // destroy them so a connected terminal cannot block shutdown.
+          for (const socket of upgradedSockets) socket.destroy();
+          upgradedSockets.clear();
         });
-        server.closeAllConnections();
-        // Upgraded terminal sockets are not covered by closeAllConnections();
-        // destroy them so a connected terminal cannot block shutdown.
-        for (const socket of upgradedSockets) socket.destroy();
-        upgradedSockets.clear();
-      });
+      } finally {
+        await disposeImageProxyDone;
+      }
     })();
     return closing;
   };

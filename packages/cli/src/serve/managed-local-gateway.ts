@@ -533,14 +533,18 @@ export async function startManagedLocalGateway(
         imageProxyClosed = true;
         process.off('exit', cleanupDiscovery);
         cleanupDiscovery();
-        await disposeImageProxy?.();
-        await mcpAppSandboxHandle.stop();
-        for (const socket of upgradedSockets) {
-          socket.destroy();
+        const disposeImageProxyDone = disposeImageProxy?.();
+        try {
+          await mcpAppSandboxHandle.stop();
+          for (const socket of upgradedSockets) {
+            socket.destroy();
+          }
+          upgradedSockets.clear();
+          server.closeAllConnections();
+          await new Promise<void>((resolve) => server.close(() => resolve()));
+        } finally {
+          await disposeImageProxyDone;
         }
-        upgradedSockets.clear();
-        server.closeAllConnections();
-        await new Promise<void>((resolve) => server.close(() => resolve()));
       })();
       return closePromise;
     },

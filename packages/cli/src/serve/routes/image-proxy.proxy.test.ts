@@ -72,8 +72,10 @@ interface TunnelObservation {
 async function startTunnelingProxy(upstreamPort?: number): Promise<{
   port: number;
   connects: TunnelObservation[];
+  openSockets: () => number;
 }> {
   const connects: TunnelObservation[] = [];
+  let openSockets = 0;
   const server = createServer((_req, res) => {
     res.statusCode = 502;
     res.end();
@@ -83,6 +85,10 @@ async function startTunnelingProxy(upstreamPort?: number): Promise<{
       url: req.url,
       host: req.headers.host,
       proxyAuth: req.headers['proxy-authorization'],
+    });
+    openSockets += 1;
+    clientSocket.once('close', () => {
+      openSockets -= 1;
     });
     if (upstreamPort === undefined) {
       clientSocket.write('HTTP/1.1 502 Bad Gateway\r\n\r\n');
@@ -102,9 +108,10 @@ async function startTunnelingProxy(upstreamPort?: number): Promise<{
       }
     });
     clientSocket.on('error', () => upstream.destroy());
+    clientSocket.once('close', () => upstream.destroy());
   });
   const port = await listen(server);
-  return { port, connects };
+  return { port, connects, openSockets: () => openSockets };
 }
 
 describe('GET /image-proxy proxy environment handling', () => {
@@ -425,5 +432,84 @@ describe('GET /image-proxy proxy environment handling', () => {
     ).dispatcher;
     expect(postDisposeProxy).toBeInstanceOf(ProxyAgent);
     expect(postDisposeProxy).not.toBe(firstProxy);
+
+    // Each post-dispose request gets its own one-off ProxyAgent, proving the
+    // closed guard keeps them out of the cache map.
+    expect(
+      (
+        await clientFetch(
+          `${base}/image-proxy?url=${encodeURIComponent('https://img.example/6.png')}`,
+        )
+      ).status,
+    ).toBe(200);
+    const secondPostDisposeProxy = (
+      fetchSpy.mock.calls[5]![1] as RequestInit & { dispatcher?: unknown }
+    ).dispatcher;
+    expect(secondPostDisposeProxy).toBeInstanceOf(ProxyAgent);
+    expect(secondPostDisposeProxy).not.toBe(firstProxy);
+    expect(secondPostDisposeProxy).not.toBe(postDisposeProxy);
+  });
+
+  it('keeps an active cached proxied response alive across dispose and destroys its tunnel after streaming', async () => {
+    let releaseRest!: () => void;
+    const restGate = new Promise<void>((resolve) => {
+      releaseRest = resolve;
+    });
+    let upstreamStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      upstreamStarted = resolve;
+    });
+    const upstreamPort = await listen(
+      createServer(async (_req, res) => {
+        res.writeHead(200, {
+          'content-type': 'image/png',
+          'content-length': PNG.length,
+        });
+        res.write(PNG.subarray(0, 4));
+        upstreamStarted();
+        await restGate;
+        res.end(PNG.subarray(4));
+      }),
+    );
+    const tunnel = await startTunnelingProxy(upstreamPort);
+    const app = express();
+    const dispose = registerImageProxyRoutes(app, {
+      maxBytes: 1024,
+      timeoutMs: 2000,
+      env: { http_proxy: `http://127.0.0.1:${tunnel.port}` },
+    });
+    openDisposers.push(dispose);
+    const port = await listen(createServer(app));
+    const base = `http://127.0.0.1:${port}`;
+
+    const responsePromise = clientFetch(
+      `${base}/image-proxy?url=${encodeURIComponent('http://img.example/stream.png')}`,
+    );
+    await started;
+    const response = await responsePromise;
+    expect(response.status).toBe(200);
+    const reader = response.body!.getReader();
+    const first = await reader.read();
+    expect(Buffer.from(first.value!)).toEqual(PNG.subarray(0, 4));
+    expect(tunnel.openSockets()).toBe(1);
+
+    let disposed = false;
+    const disposePromise = dispose().then(() => {
+      disposed = true;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(disposed).toBe(false);
+    expect(tunnel.openSockets()).toBe(1);
+
+    releaseRest();
+    const chunks = [Buffer.from(first.value!)];
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      chunks.push(Buffer.from(value));
+    }
+    expect(Buffer.concat(chunks)).toEqual(PNG);
+    await disposePromise;
+    await vi.waitFor(() => expect(tunnel.openSockets()).toBe(0));
   });
 });
