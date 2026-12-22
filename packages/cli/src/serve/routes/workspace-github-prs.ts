@@ -46,6 +46,11 @@ import {
   sendGenerationClosedError,
 } from '../workspace-route-runtime.js';
 import { applyReadHeaders } from './workspace-file-read.js';
+import {
+  enrichPullRequestsWithPrWatchState,
+  resolvePrWatchLookupDirs,
+} from './workspace-github-prs-enrichment.js';
+import type { PrWatchUiDirOptions } from '../server/pr-watch-store.js';
 
 const DEFAULT_CACHE_TTL_MS = 60_000;
 const DEFAULT_STALE_TTL_MS = 300_000;
@@ -318,6 +323,10 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
     maxCacheEntries?: number;
     /** Clock override for deterministic cache tests. */
     now?: () => number;
+    /** Optional override for the PR watch state directory used to enrich open PR rows. */
+    prWatchDir?: string;
+    /** Observation-only UI watch dir options (managed-local scopes use baseDir + scopeKey). */
+    prWatchUiDirOptions?: PrWatchUiDirOptions;
   },
 ): { invalidatePrsCache: (cwd: string, prNumber?: number) => void } {
   const ttlMs = Math.max(0, deps.cacheTtlMs ?? DEFAULT_CACHE_TTL_MS);
@@ -834,17 +843,33 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
       runtime.generationGuard?.assertOpen();
       if (res.writableEnded || res.destroyed) return;
       switch (result.kind) {
-        case 'ok':
+        case 'ok': {
+          const primaryCwd =
+            deps.workspaceRegistry.listEntries?.().find((e) => e.primary)
+              ?.workspaceCwd ?? runtime.workspaceCwd;
+          const watchDirs = resolvePrWatchLookupDirs({
+            explicitDir: deps.prWatchDir,
+            sessionRuntimeBaseDir: runtime.sessionRuntimeBaseDir,
+            primaryWorkspaceCwd: primaryCwd,
+            uiWatchDirOptions: deps.prWatchUiDirOptions,
+          });
+          const pullRequests = await enrichPullRequestsWithPrWatchState(
+            result.pullRequests,
+            watchDirs,
+          );
+          runtime.generationGuard?.assertOpen();
+          if (res.writableEnded || res.destroyed) return;
           sendJsonWithWeakEtag(req, res, {
             v: 1,
             workspaceCwd: runtime.workspaceCwd,
             available: true,
-            pullRequests: result.pullRequests,
+            pullRequests,
             fetchedAt,
             truncated: result.pullRequests.length >= parsedQuery.value.limit,
             limit: parsedQuery.value.limit,
           });
           return;
+        }
         case 'not_a_repo':
           res.status(200).json({
             v: 1,

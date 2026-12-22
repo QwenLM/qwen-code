@@ -352,7 +352,7 @@ const allowedProcessEnvAccesses = normalizeAllowances([
       reason:
         'Managed Runtime startup selects its deployment-owned MCP and Hook manifests and the delegated cgroup root for process isolation from the process environment; definitions are then scoped by tenant and workspace. Extension preflight and Shell children copy only the target Runtime environment allowlist through managedExtensionEnvironment, with settings from the selected extension.',
       accesses: {
-        whole: 2,
+        whole: 1,
         'key:QWEN_MANAGED_HOOK_CGROUP_ROOT': 1,
         'key:QWEN_MANAGED_HOOK_CONFIG': 1,
         'key:QWEN_MANAGED_MCP_CONFIG': 1,
@@ -733,6 +733,14 @@ const allowedProcessEnvAccesses = normalizeAllowances([
         'key:QWEN_CODE_CLI': 1,
         'key:QWEN_CODE_MANAGED_NPM_PIN': 1,
       },
+    },
+  ],
+  [
+    'packages/cli/src/serve/routes/image-proxy.ts',
+    {
+      reason:
+        'The process-global /image-proxy route honors operator-configured outbound proxy settings (http_proxy/https_proxy/no_proxy) from the daemon process environment when callers omit deps.env.',
+      accesses: { whole: 1 },
     },
   ],
   [

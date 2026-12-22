@@ -74,8 +74,10 @@ import { DaemonHttpError } from './DaemonHttpError.js';
 import {
   abortTimeout,
   composeAbortSignals,
+  decodeAttachmentResponse,
   discardResponseBody,
   matchTurnEvent,
+  parseAttachmentListResponse,
   waitForAttachmentRequest,
 } from './client-utils.js';
 import type {
@@ -148,6 +150,7 @@ import type {
   DaemonAgentTrace,
   DaemonSessionContextStatus,
   DaemonWorkspaceSessionContext,
+  DaemonWorkspaceSessionGoal,
   DaemonArtifactLibrarySessionEnvelope,
   DaemonContinueSessionResult,
   DaemonSessionContextUsageStatus,
@@ -6074,64 +6077,51 @@ export class DaemonClient {
     );
   }
 
-  async readSessionAttachment(
+  /** @internal */
+  readAttachmentRequest(
+    path: string,
+    label: string,
+    opts?: { signal?: AbortSignal; clientId?: string },
+    mode: 'transport' | 'rest' = 'transport',
+  ): Promise<DaemonSessionAttachmentData> {
+    const init = {
+      method: 'GET',
+      headers: this.headers({}, opts?.clientId),
+      signal: opts?.signal,
+    };
+    return this.fetchWithTimeout(
+      `${this.baseUrl}${path}`,
+      init,
+      async (res) => {
+        if (!res.ok) throw await this.failOnError(res, label);
+        return decodeAttachmentResponse(res);
+      },
+      undefined,
+      mode,
+    );
+  }
+
+  readSessionAttachment(
     sessionId: string,
     attachmentId: string,
     opts?: { signal?: AbortSignal; clientId?: string },
   ): Promise<DaemonSessionAttachmentData> {
-    return await this.fetchWithTimeout(
-      `${this.baseUrl}/session/${urlEncode(sessionId)}/attachments/${urlEncode(attachmentId)}`,
-      {
-        method: 'GET',
-        headers: this.headers({}, opts?.clientId),
-        signal: opts?.signal,
-      },
-      async (res) => {
-        if (!res.ok) {
-          throw await this.failOnError(
-            res,
-            'GET /session/:id/attachments/:attachmentId',
-          );
-        }
-        const bytes = new Uint8Array(await res.arrayBuffer());
-        // This package also targets browsers, where Node's Buffer is absent.
-        // Chunking keeps the spread call below the engine's argument limit.
-        let binary = '';
-        for (let offset = 0; offset < bytes.length; offset += 0x8000) {
-          binary += String.fromCharCode(
-            ...bytes.subarray(offset, offset + 0x8000),
-          );
-        }
-        return {
-          data: btoa(binary),
-          mimeType:
-            res.headers.get('content-type') ?? 'application/octet-stream',
-        };
-      },
+    return this.readAttachmentRequest(
+      `/session/${urlEncode(sessionId)}/attachments/${urlEncode(attachmentId)}`,
+      'GET /session/:id/attachments/:attachmentId',
+      opts,
     );
   }
 
-  async listSessionAttachments(
+  listSessionAttachments(
     sessionId: string,
     opts?: { signal?: AbortSignal; clientId?: string },
   ): Promise<DaemonSessionAttachmentReference[]> {
-    return await this.fetchWithTimeout(
-      `${this.baseUrl}/session/${urlEncode(sessionId)}/attachments`,
-      {
-        method: 'GET',
-        headers: this.headers({}, opts?.clientId),
-        signal: opts?.signal,
-      },
-      async (res) => {
-        if (!res.ok) {
-          throw await this.failOnError(res, 'GET /session/:id/attachments');
-        }
-        const body = (await res.json()) as { attachments?: unknown };
-        return Array.isArray(body.attachments)
-          ? (body.attachments as DaemonSessionAttachmentReference[])
-          : [];
-      },
-    );
+    return this.jsonRequest<unknown>(
+      `/session/${urlEncode(sessionId)}/attachments`,
+      'GET /session/:id/attachments',
+      { signal: opts?.signal, clientId: opts?.clientId },
+    ).then(parseAttachmentListResponse);
   }
 
   async removeSessionAttachment(
@@ -11369,6 +11359,45 @@ export class WorkspaceDaemonClient {
       `/session/${urlEncode(sessionId)}/artifact-library`,
       'GET /workspaces/:workspace/session/:id/artifact-library',
       { mode: 'rest', signal: opts?.signal, clientId: opts?.clientId },
+    );
+  }
+
+  sessionGoal(
+    sessionId: string,
+    opts?: { signal?: AbortSignal; clientId?: string },
+  ): Promise<DaemonWorkspaceSessionGoal> {
+    return this.client.workspaceJsonRequest<DaemonWorkspaceSessionGoal>(
+      this.workspaceSelector,
+      `/session/${urlEncode(sessionId)}/goal`,
+      'GET /workspaces/:workspace/session/:id/goal',
+      { mode: 'rest', signal: opts?.signal, clientId: opts?.clientId },
+    );
+  }
+
+  listSessionAttachments(
+    sessionId: string,
+    opts?: { signal?: AbortSignal; clientId?: string },
+  ): Promise<DaemonSessionAttachmentReference[]> {
+    return this.client
+      .workspaceJsonRequest<unknown>(
+        this.workspaceSelector,
+        `/session/${urlEncode(sessionId)}/attachments`,
+        'GET /workspaces/:workspace/session/:id/attachments',
+        { mode: 'rest', signal: opts?.signal, clientId: opts?.clientId },
+      )
+      .then(parseAttachmentListResponse);
+  }
+
+  readSessionAttachment(
+    sessionId: string,
+    attachmentId: string,
+    opts?: { signal?: AbortSignal; clientId?: string },
+  ): Promise<DaemonSessionAttachmentData> {
+    return this.client.readAttachmentRequest(
+      `/workspaces/${this.workspaceSelector}/session/${urlEncode(sessionId)}/attachments/${urlEncode(attachmentId)}`,
+      'GET /workspaces/:workspace/session/:id/attachments/:attachmentId',
+      opts,
+      'rest',
     );
   }
 
