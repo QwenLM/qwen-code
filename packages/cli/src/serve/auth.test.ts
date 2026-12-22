@@ -372,6 +372,7 @@ function invokeAllowOrigin(
   handler: RequestHandler,
   req: {
     method?: string;
+    path?: string;
     headers?: Record<string, string | undefined>;
     socket?: { server?: unknown };
   } = {},
@@ -404,6 +405,7 @@ function invokeAllowOrigin(
   handler(
     {
       method: req.method ?? 'GET',
+      path: req.path ?? '/',
       headers: req.headers ?? {},
       socket: req.socket,
     } as unknown as Request,
@@ -713,6 +715,34 @@ describe('allowOriginCors (T2.4 #4514)', () => {
     expect(res.headers.get('access-control-max-age')).toBe('86400');
     expect(res.headers.get('access-control-expose-headers')).toBe(
       'Retry-After, ETag, X-Qwen-Event-Epoch, X-Qwen-SSE-Stream-Id, X-Qwen-Mux-Stream-Token, X-Request-Id, X-Trace-Id',
+    );
+  });
+
+  it('exposes the bundle filename and preserves ACP and unrelated route headers', () => {
+    const cors = allowOriginCors(
+      parseAllowOriginPatterns(['http://localhost:3000']),
+      { includeAcpHeaders: true },
+    );
+    const headers = { origin: 'http://localhost:3000' };
+    const bundle = invokeAllowOrigin(cors, {
+      path: '/workspaces/source/session/123/bundle',
+      headers,
+    });
+    expect(bundle.headers.get('access-control-expose-headers')).toContain(
+      'Content-Disposition',
+    );
+    expect(bundle.headers.get('access-control-expose-headers')).toContain(
+      'Acp-Connection-Id',
+    );
+    const other = invokeAllowOrigin(cors, {
+      path: '/session/123/prompt',
+      headers,
+    });
+    expect(other.headers.get('access-control-expose-headers')).not.toContain(
+      'Content-Disposition',
+    );
+    expect(other.headers.get('access-control-allow-headers')).not.toContain(
+      'Idempotency-Key',
     );
   });
 

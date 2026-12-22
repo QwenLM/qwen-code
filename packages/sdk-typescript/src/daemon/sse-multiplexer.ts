@@ -41,6 +41,11 @@ export interface RestSseMultiplexerOptions {
    * disable.
    */
   sseReadIdleTimeoutMs?: number;
+  /**
+   * Invoked after an idle stream closes with no remaining subscribers or
+   * pending opens so a bucket pool can evict unused multiplexers.
+   */
+  onIdleClose?: () => void;
 }
 
 export interface RestSseMultiplexer {
@@ -75,6 +80,8 @@ interface MuxStream {
   closed: boolean;
   lastActivityAt: number;
   cancelled?: boolean;
+  replaced?: boolean;
+  idleCloseNotified?: boolean;
 }
 
 let fallbackSubSeq = 0;
@@ -269,6 +276,7 @@ export function createRestSseMultiplexer(
   );
   let stream: MuxStream | undefined;
   let opening: Promise<MuxStream> | undefined;
+  const supersededOpens = new WeakSet<Promise<MuxStream>>();
   let openStartedAt = 0;
   let openCtrl: AbortController | undefined;
   let openWaiters = 0;
@@ -354,16 +362,40 @@ export function createRestSseMultiplexer(
     s.pendingPosts === 0 &&
     openWaiters === 0;
 
+  const notifyIdleCloseIfDone = (s: MuxStream) => {
+    if (
+      s.idleCloseNotified ||
+      s.cancelled ||
+      s.replaced ||
+      disposed ||
+      unavailable ||
+      stream ||
+      opening ||
+      openWaiters > 0 ||
+      s.pendingPosts > 0
+    ) {
+      return;
+    }
+    s.idleCloseNotified = true;
+    options?.onIdleClose?.();
+  };
+
+  const closeIdleStream = (s: MuxStream) => {
+    if (!isIdle(s)) return;
+    closeStream();
+    notifyIdleCloseIfDone(s);
+  };
+
   const scheduleIdle = (s: MuxStream) => {
     if (!isIdle(s)) return;
     clearIdle();
     if (idleMs <= 0 || isPageHidden()) {
-      closeStream();
+      closeIdleStream(s);
       return;
     }
     idleTimer = setTimeout(() => {
       idleTimer = undefined;
-      if (isIdle(s)) closeStream();
+      closeIdleStream(s);
     }, idleMs);
     unref(idleTimer);
   };
@@ -415,6 +447,7 @@ export function createRestSseMultiplexer(
       }
       for (const sub of s.subs.values()) finishSub(sub, err);
       s.subs.clear();
+      notifyIdleCloseIfDone(s);
     }
   };
 
@@ -423,6 +456,7 @@ export function createRestSseMultiplexer(
     if (stream === s) stream = undefined;
     if (s.closed) return;
     const silentMs = Math.max(0, Date.now() - s.lastActivityAt);
+    s.replaced = true;
     s.closed = true;
     s.ctrl.abort();
     const err = new DaemonSseIdleTimeoutError(
@@ -566,30 +600,66 @@ export function createRestSseMultiplexer(
         return stream;
       }
     }
-    if (
-      opening &&
-      minStreamActivityAt !== undefined &&
-      openStartedAt < minStreamActivityAt
-    ) {
-      openCtrl?.abort();
-      openCtrl = undefined;
-      opening = undefined;
-    }
-    const joining = opening !== undefined;
     openWaiters += 1;
     let acquired: MuxStream | undefined;
     try {
-      if (!opening) {
-        const p = connect(timeoutMs);
-        opening = p;
-        const clear = () => {
-          if (opening === p) opening = undefined;
-        };
-        p.then(clear, clear);
+      while (true) {
+        clearIdle();
+        if (disposed) throw new DaemonTransportClosedError();
+        if (unavailable) throw new SseMultiplexUnavailableError();
+        if (stream && !stream.closed) {
+          if (
+            minStreamActivityAt !== undefined &&
+            stream.lastActivityAt < minStreamActivityAt
+          ) {
+            replaceStaleStream(stream);
+          } else {
+            acquired = stream;
+            acquired.pendingPosts += 1;
+            return acquired;
+          }
+        }
+        if (
+          opening &&
+          minStreamActivityAt !== undefined &&
+          openStartedAt < minStreamActivityAt
+        ) {
+          supersededOpens.add(opening);
+          openCtrl?.abort();
+          openCtrl = undefined;
+          opening = undefined;
+        }
+        const joining = opening !== undefined;
+        if (!opening) {
+          const p = connect(timeoutMs);
+          opening = p;
+          const clear = () => {
+            if (opening === p) opening = undefined;
+          };
+          p.then(clear, clear);
+        }
+        const pending = opening;
+        const waitSignal = joining ? joinSignal : signal;
+        try {
+          acquired = await raceAbort(pending, waitSignal);
+          acquired.pendingPosts += 1;
+          return acquired;
+        } catch (err) {
+          // If another subscriber superseded our in-flight connect with a
+          // fresher replacement (foreground/online recovery), seamlessly
+          // re-await the replacement instead of surfacing an AbortError to an
+          // innocent co-waiter.
+          if (
+            supersededOpens.has(pending) &&
+            !waitSignal?.aborted &&
+            !joinSignal?.aborted &&
+            !disposed
+          ) {
+            continue;
+          }
+          throw err;
+        }
       }
-      acquired = await raceAbort(opening, joining ? joinSignal : signal);
-      acquired.pendingPosts += 1;
-      return acquired;
     } finally {
       openWaiters -= 1;
       // An orphaned connect failure must not leave the bucket latched
@@ -633,6 +703,7 @@ export function createRestSseMultiplexer(
       : postCtrl.signal;
 
     try {
+      let staleReplacements = 0;
       for (let attempt = 0; ; attempt += 1) {
         const s = await acquireStream(
           attempt ? joinSignal : opts.signal,
@@ -703,7 +774,14 @@ export function createRestSseMultiplexer(
           } catch (e) {
             drop(s, subId);
             if (s.cancelled) return;
-            if (s.closed && attempt === 0 && !joinSignal.aborted) continue;
+            if (
+              s.closed &&
+              !joinSignal.aborted &&
+              (attempt === 0 || (s.replaced && staleReplacements < 2))
+            ) {
+              if (s.replaced) staleReplacements += 1;
+              continue;
+            }
             // A proxy can allow the stream GET but block the token-bearing POST.
             if (!postSignal.aborted && e instanceof TypeError) {
               throw new SseMultiplexUnavailableError();
@@ -733,6 +811,10 @@ export function createRestSseMultiplexer(
           } catch (e) {
             drop(s, subId);
             if (s.cancelled) return;
+            if (s.replaced && !joinSignal.aborted && staleReplacements < 2) {
+              staleReplacements += 1;
+              continue;
+            }
             throw e;
           }
         } finally {
@@ -791,7 +873,7 @@ export function createRestSseMultiplexer(
       opts.signal?.removeEventListener('abort', onAbort);
       const stillOpen = s.subs.delete(sub.id);
       if (isIdle(s) && isPageHidden()) {
-        closeStream();
+        closeIdleStream(s);
       } else {
         if (stillOpen) void unsub(s, sub.id);
         scheduleIdle(s);

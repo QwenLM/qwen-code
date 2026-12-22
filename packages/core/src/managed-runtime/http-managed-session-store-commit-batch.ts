@@ -134,7 +134,10 @@ function heldBytes(entry: HeldCommit): number {
 export class CommitBatcher {
   /** Commits already applied by the authority and not yet sent. */
   private held: HeldCommit[] = [];
-  /** The batch on its way to the Store; nothing else may overtake it. */
+  /**
+   * The batch, or activation renewal, on its way to the Store; nothing else
+   * may overtake it.
+   */
   private inFlight: Promise<void> | undefined;
   /** A refused batch: the authority is ahead of the log, so appends stop. */
   private failure: Error | undefined;
@@ -295,23 +298,35 @@ export class CommitBatcher {
     );
   }
 
-  private async send(last?: HeldCommit): Promise<void> {
+  /**
+   * Runs `run` once nothing is on its way to the Store, and holds back
+   * batches until it answers. An activation renewal runs here: its reply is
+   * checked against the head it started from, which a batch landing
+   * meanwhile would move (#21802).
+   */
+  async alone<T>(run: () => Promise<T>): Promise<T> {
     while (this.inFlight !== undefined) await this.inFlight;
-    if (this.client.pendingAppend !== undefined)
-      await this.client.settleAppend();
-    const entries = last === undefined ? this.held : [...this.held, last];
-    this.held = [];
-    const sent = this.post(entries, last !== undefined);
-    const tracked = sent.then(
+    const result = run();
+    const tracked = result.then(
       () => undefined,
       () => undefined,
     );
     this.inFlight = tracked;
     try {
-      await sent;
+      return await result;
     } finally {
       if (this.inFlight === tracked) this.inFlight = undefined;
     }
+  }
+
+  private send(last?: HeldCommit): Promise<void> {
+    return this.alone(async () => {
+      if (this.client.pendingAppend !== undefined)
+        await this.client.settleAppend();
+      const entries = last === undefined ? this.held : [...this.held, last];
+      this.held = [];
+      await this.post(entries, last !== undefined);
+    });
   }
 
   /**

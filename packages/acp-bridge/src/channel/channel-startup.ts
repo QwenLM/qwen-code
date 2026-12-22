@@ -74,6 +74,7 @@ export interface ChannelStartupOptions {
   initialRuntimeEpoch: number;
   runtimeEpochSource: BridgeRuntimeEpochSource;
   delegateReadTextFileToClient: boolean;
+  desktopProject?: boolean;
   getSameHostStaging?: () => Promise<SameHostStagingCapability | undefined>;
   isExternalToolGuardRequired(): boolean;
   isShuttingDown(): boolean;
@@ -140,6 +141,7 @@ export function createChannelStartup({
   initialRuntimeEpoch,
   runtimeEpochSource,
   delegateReadTextFileToClient,
+  desktopProject,
   getSameHostStaging,
   isExternalToolGuardRequired,
   isShuttingDown,
@@ -342,6 +344,7 @@ export function createChannelStartup({
                   privateParentCapability,
                   delegateReadTextFileToClient,
                   sameHostStaging,
+                  desktopProject,
                 ),
               ),
               'during initialize',
