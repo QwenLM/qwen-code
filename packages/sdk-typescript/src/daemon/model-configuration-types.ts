@@ -32,6 +32,7 @@ export interface DaemonModelConfiguration {
   name?: string;
   baseUrl?: string;
   envKey?: string;
+  channelKey?: string;
   wireApi?: DaemonModelWireApi;
   scope?: DaemonModelConfigurationScope;
   contextWindowSize?: number;
