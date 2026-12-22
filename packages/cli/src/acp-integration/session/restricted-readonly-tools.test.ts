@@ -122,13 +122,13 @@ function modelResponse(
       }
   >,
   usageMetadata?: GenerateContentResponse['usageMetadata'],
-  finishReason?: FinishReason,
+  finishReason: FinishReason | null = FinishReason.STOP,
 ): GenerateContentResponse {
   return {
     candidates: [
       {
         content: { role: 'model', parts },
-        ...(finishReason ? { finishReason } : {}),
+        ...(finishReason !== null ? { finishReason } : {}),
       },
     ],
     ...(usageMetadata ? { usageMetadata } : {}),
@@ -409,6 +409,24 @@ describe('restricted read-only workspace tools', () => {
     );
   });
 
+  it('skips vendor directories even when addressed explicitly by path', () => {
+    const { ws } = createWorkspaceFixture();
+    const globResult = JSON.parse(
+      executeRestrictedReadOnlyTool(ws, 'glob', {
+        pattern: '**/*',
+        path: 'node_modules',
+      }),
+    );
+    expect(globResult.files).toEqual([]);
+    const grepResult = JSON.parse(
+      executeRestrictedReadOnlyTool(ws, 'grep_search', {
+        pattern: 'IN_NODE_MODULES',
+        path: 'node_modules/pkg',
+      }),
+    );
+    expect(grepResult.matches).toEqual([]);
+  });
+
   it('distinguishes an exact grep match cap from cross-file truncation', () => {
     const { ws } = createWorkspaceFixture();
     const matchingLines = Array.from(
@@ -638,62 +656,69 @@ describe('restricted read-only workspace tools', () => {
     expect(callIds).toEqual(['ro_1_0_1', 'ro_1_0_2']);
   });
 
-  it('fails closed when the model response stops abnormally (MAX_TOKENS) without committing history', async () => {
-    const { ws } = createWorkspaceFixture();
-    const { config, history, generateContent, recording } =
-      createMockConfig(ws);
-    const emitted: string[] = [];
-    const capture: RestrictedTurnCapture = {
-      promptId: 'p-truncated',
-      ceiling: 'read-only-workspace',
-    };
+  it.each([
+    [FinishReason.MAX_TOKENS, 'The cause of the failure is', 'MAX_TOKENS'],
+    [
+      FinishReason.FINISH_REASON_UNSPECIFIED,
+      'Throttling: TPM(1/1)',
+      'FINISH_REASON_UNSPECIFIED',
+    ],
+    [null, 'missing finish reason', 'missing'],
+  ] as const)(
+    'fails closed when the model response stops abnormally (%s) without committing history',
+    async (finishReason, partialText, expectedReason) => {
+      const { ws } = createWorkspaceFixture();
+      const { config, history, generateContent, recording } =
+        createMockConfig(ws);
+      const emitted: string[] = [];
+      const capture: RestrictedTurnCapture = {
+        promptId: 'p-truncated',
+        ceiling: 'read-only-workspace',
+      };
 
-    generateContent
-      .mockResolvedValueOnce(
-        modelResponse(
-          [
-            {
-              functionCall: {
-                id: 'c1',
-                name: 'read_file',
-                args: { path: 'README.md' },
+      generateContent
+        .mockResolvedValueOnce(
+          modelResponse(
+            [
+              {
+                functionCall: {
+                  id: 'c1',
+                  name: 'read_file',
+                  args: { path: 'README.md' },
+                },
               },
-            },
-          ],
-          undefined,
-          FinishReason.STOP,
-        ),
-      )
-      .mockResolvedValueOnce(
-        modelResponse(
-          [{ text: 'The cause of the failure is' }],
-          undefined,
-          FinishReason.MAX_TOKENS,
-        ),
-      );
+            ],
+            undefined,
+            FinishReason.STOP,
+          ),
+        )
+        .mockResolvedValueOnce(
+          modelResponse([{ text: partialText }], undefined, finishReason),
+        );
 
-    await expect(
-      runReadOnlyWorkspacePrompt(
-        config,
-        'Diagnose the failing check.',
-        'turn-truncated',
-        new AbortController().signal,
-        async (value) => {
-          emitted.push(value);
-        },
-        capture,
-      ),
-    ).rejects.toMatchObject({
-      code: -32000,
-      message: expect.stringContaining('MAX_TOKENS'),
-    });
-    expect(capture.generated).toBeUndefined();
-    expect(history).toHaveLength(0);
-    expect(emitted).toEqual([]);
-    expect(recording.recordUserMessage).not.toHaveBeenCalled();
-    expect(recording.recordAssistantTurn).not.toHaveBeenCalled();
-    expect(generateContent).toHaveBeenCalledTimes(2);
-  });
+      await expect(
+        runReadOnlyWorkspacePrompt(
+          config,
+          'Diagnose the failing check.',
+          'turn-truncated',
+          new AbortController().signal,
+          async (value) => {
+            emitted.push(value);
+          },
+          capture,
+        ),
+      ).rejects.toMatchObject({
+        code: -32000,
+        message: expect.stringContaining(expectedReason),
+      });
+      expect(capture.generated).toBeUndefined();
+      expect(history).toHaveLength(0);
+      expect(emitted).toEqual([]);
+      expect(recording.recordUserMessage).not.toHaveBeenCalled();
+      expect(recording.recordAssistantTurn).not.toHaveBeenCalled();
+      expect(generateContent).toHaveBeenCalledTimes(2);
+    },
+  );
 
   it.each(['write_file', 'edit', 'run_shell_command', 'web_fetch'])(
     'fails closed immediately when model requests forbidden tool %s without committing history',

@@ -504,6 +504,36 @@ it.skipIf(!existsSync(bundle) || process.platform !== 'linux')(
         'The cause of the failure is',
       );
 
+      // 6. Non-streaming error response with an unknown finish_reason fails closed.
+      const errorFinishKey = randomUUID();
+      const requestsBeforeErrorFinish = requests.length;
+      queue.push(() =>
+        toolCompletion([
+          {
+            id: 'error_finish_read',
+            name: 'read_file',
+            args: { path: 'src/service.ts' },
+          },
+        ]),
+      );
+      queue.push(() => textCompletion('Throttling: TPM(1/1)', 'error_finish'));
+      const errorFinish = await restored.runReadOnly(
+        {
+          key: errorFinishKey,
+          decisionId: randomUUID(),
+          action: 'dispatch_playbook',
+        },
+        'Diagnose the failing check.',
+        assertCurrent,
+      );
+      expect(errorFinish.terminal).toBe('error');
+      expect(errorFinish.ceiling).toBe('read-only-workspace');
+      expect(turns.completedTurn(workspaceId, errorFinishKey)).toBeUndefined();
+      expect(requests.length).toBe(requestsBeforeErrorFinish + 2);
+      expect(readFileSync(transcriptPath, 'utf8')).not.toContain(
+        'Throttling: TPM(1/1)',
+      );
+
       await restored.close();
       expect(existsSync(marker)).toBe(false);
     } finally {
