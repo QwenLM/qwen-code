@@ -908,7 +908,8 @@
   width: 15px;
   height: 15px;
   border-radius: 4px;
-  border: 1.5px solid var(--border, rgba(128, 128, 128, 0.45));
+  border: 1.5px solid
+    color-mix(in srgb, var(--muted-foreground, #9ca3af) 65%, transparent);
   background: var(--background);
   color: var(--primary-foreground, #ffffff);
   transition:
@@ -1098,6 +1099,6 @@
   }
 
   .filePath {
-    flex: 1 1 160px;
+    flex: 1 1 calc(100% - 72px);
   }
 }
