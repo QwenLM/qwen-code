@@ -1109,29 +1109,45 @@ case "${step}" in
 
   verify-managed-runtime-channels)
     scripts_dir="$(dirname "$0")/../../scripts"
+    gh_scripts_dir="$(dirname "$0")"
     bucket="${ALIYUN_OSS_BUCKET:-qwen-code-assets}"
     oss_public_base="https://${bucket}.oss-cn-hangzhou.aliyuncs.com"
     github_public_base="${GITHUB_SERVER_URL:-https://github.com}/${GITHUB_REPOSITORY}/releases/download"
     wait_seconds="${VERIFY_WAIT_SECONDS:-180}"
-    runtime_base="qwen-managed-agent-server-${RELEASE_VERSION}.jar"
 
-    for asset in "${runtime_base}" "${runtime_base}.sha256"; do
-      local_file="${MANAGED_RUNTIME_DIR:?}/${asset}"
-      if [[ ! -f "${local_file}" ]]; then
-        echo "::error::Local Managed runtime asset missing for channel verification: ${local_file}"
-        exit 1
-      fi
-      node "${scripts_dir}/managed-runtime-release.js" \
-        --check-url "${github_public_base}/${RELEASE_TAG}/${asset}" \
-        --file "${local_file}" \
+    if [[ -n "${REUSE_RUNTIME_VERSION:-}" ]]; then
+      node "${gh_scripts_dir}/managed-runtime-manifest.mjs" \
+        verify-reused-channels \
+        --runtime-version "${REUSE_RUNTIME_VERSION}" \
+        --server-sha256 "${REUSE_RUNTIME_SHA256:?}" \
+        --expected-size "${REUSE_RUNTIME_SIZE:?}" \
+        --repo "${GITHUB_REPOSITORY:?}" \
+        --oss-bucket "${bucket}" \
+        --verify-oss "${VERIFY_OSS_CHANNEL:-false}" \
+        --github-server-url "${GITHUB_SERVER_URL:-https://github.com}" \
+        --stream-jar "${STREAM_JAR:-true}" \
         --wait-seconds "${wait_seconds}"
-      if [[ "${VERIFY_OSS_CHANNEL:-false}" == "true" ]]; then
+    else
+      runtime_base="qwen-managed-agent-server-${RELEASE_VERSION}.jar"
+
+      for asset in "${runtime_base}" "${runtime_base}.sha256"; do
+        local_file="${MANAGED_RUNTIME_DIR:?}/${asset}"
+        if [[ ! -f "${local_file}" ]]; then
+          echo "::error::Local Managed runtime asset missing for channel verification: ${local_file}"
+          exit 1
+        fi
         node "${scripts_dir}/managed-runtime-release.js" \
-          --check-url "${oss_public_base}/releases/qwen-code/${RELEASE_TAG}/${asset}" \
+          --check-url "${github_public_base}/${RELEASE_TAG}/${asset}" \
           --file "${local_file}" \
           --wait-seconds "${wait_seconds}"
-      fi
-    done
+        if [[ "${VERIFY_OSS_CHANNEL:-false}" == "true" ]]; then
+          node "${scripts_dir}/managed-runtime-release.js" \
+            --check-url "${oss_public_base}/releases/qwen-code/${RELEASE_TAG}/${asset}" \
+            --file "${local_file}" \
+            --wait-seconds "${wait_seconds}"
+        fi
+      done
+    fi
     ;;
 
   dispatch-update)
@@ -1694,6 +1710,46 @@ BODY
         --file "${MANAGED_RUNTIME_DIR}/${asset}" \
         --wait-seconds "${wait_seconds}"
     done
+    ;;
+
+  resolve-managed-runtime-reuse)
+    gh_scripts_dir="$(dirname "$0")"
+    workflow_root="$(cd "${gh_scripts_dir}/../.." && pwd)"
+    node "${gh_scripts_dir}/managed-runtime-manifest.mjs" \
+      resolve-reuse \
+      --root "${PWD}" \
+      --ref "${RELEASE_SHA:?}" \
+      --workflow-root "${workflow_root}" \
+      --npm-tag "${NPM_TAG:?}" \
+      --release-tag "${RELEASE_TAG:?}" \
+      --release-version "${RELEASE_VERSION:?}" \
+      --repo "${GITHUB_REPOSITORY:?}" \
+      --oss-bucket "${ALIYUN_OSS_BUCKET:-qwen-code-assets}" \
+      --verify-oss "${VERIFY_OSS_CHANNEL:-true}" \
+      --github-server-url "${GITHUB_SERVER_URL:-https://github.com}" \
+      --github-api-url "${GITHUB_API_URL:-https://api.github.com}" \
+      --force-rebuild "${FORCE_REBUILD_MANAGED_RUNTIME:-false}" \
+      --github-output "${GITHUB_OUTPUT:?}"
+    ;;
+
+  pin-managed-runtime-manifest)
+    gh_scripts_dir="$(dirname "$0")"
+    node "${gh_scripts_dir}/managed-runtime-manifest.mjs" \
+      pin-manifest \
+      --manifest "${MANAGED_RUNTIME_MANIFEST_PATH:-packages/cli/src/serve/managed-runtime-manifest.json}" \
+      --runtime-version "${RUNTIME_VERSION:?}" \
+      --server-sha256 "${RUNTIME_SHA256:?}"
+    ;;
+
+  verify-pinned-managed-runtime-manifest)
+    gh_scripts_dir="$(dirname "$0")"
+    node "${gh_scripts_dir}/managed-runtime-manifest.mjs" \
+      verify-pinned-bundle \
+      --source-manifest "${MANAGED_RUNTIME_MANIFEST_PATH:-packages/cli/src/serve/managed-runtime-manifest.json}" \
+      --dist-manifest "${MANAGED_RUNTIME_DIST_MANIFEST_PATH:-packages/cli/dist/src/serve/managed-runtime-manifest.json}" \
+      --dist-dir "${MANAGED_RUNTIME_DIST_DIR:-dist}" \
+      --runtime-version "${RUNTIME_VERSION:?}" \
+      --server-sha256 "${RUNTIME_SHA256:?}"
     ;;
 
   *)
