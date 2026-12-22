@@ -547,6 +547,153 @@ describe('computeLiveFingerprint revision-driven caching and invalidation', () =
     expect(spy).toHaveBeenCalledTimes(3);
   });
 
+  it('survives a symlink retarget away and back (ABA) without serving the away-phase digest', async () => {
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'fp-aba-'));
+    tempDirs.push(tmp);
+    const home = await fs.realpath(
+      await fs
+        .mkdir(path.join(tmp, 'home'), { recursive: true })
+        .then(() => path.join(tmp, 'home')),
+    );
+    const away = await fs.realpath(
+      await fs
+        .mkdir(path.join(tmp, 'away'), { recursive: true })
+        .then(() => path.join(tmp, 'away')),
+    );
+    const link = path.join(tmp, 'link');
+    await fs.symlink(home, link);
+
+    const { bridge } = makeRealBridge(home);
+    const spawned = await bridge.spawnOrAttach({ workspaceCwd: home });
+    await bridge.updateSessionMetadata(spawned.sessionId, {
+      displayName: 'ABA session',
+    });
+
+    const fpHome = computeLiveFingerprint(bridge, home, true, false, 'active');
+    const fpLinkHome = computeLiveFingerprint(
+      bridge,
+      link,
+      true,
+      false,
+      'active',
+    );
+    expect(fpLinkHome).toBe(fpHome);
+    const verHome = bridge.getLiveSessionSummaryVersion!(link);
+    expect(verHome.workspaceMatched).toBe(true);
+
+    // A: retarget away with no bridge mutation at all.
+    await fs.unlink(link);
+    await fs.symlink(away, link);
+    const verAway = bridge.getLiveSessionSummaryVersion!(link);
+    expect(verAway.workspaceMatched).toBe(false);
+    const fpAway = computeLiveFingerprint(bridge, link, true, false, 'active');
+    expect(fpAway).not.toBe(fpHome);
+    expect(fpAway).toBe(
+      hashLiveSessions(
+        bridge,
+        bridge.listWorkspaceSessions(link),
+        true,
+        false,
+        'active',
+      ),
+    );
+
+    // B: retarget back, still with no bridge mutation. The revision returns to
+    // its home value, so the home-phase cache entry becomes valid again — it
+    // must yield the home digest, never the away-phase one.
+    await fs.unlink(link);
+    await fs.symlink(home, link);
+    const verBack = bridge.getLiveSessionSummaryVersion!(link);
+    expect(verBack.workspaceMatched).toBe(true);
+    expect(verBack.revision).toBe(verHome.revision);
+    const fpBack = computeLiveFingerprint(bridge, link, true, false, 'active');
+    expect(fpBack).not.toBe(fpAway);
+    expect(fpBack).toBe(fpHome);
+    expect(fpBack).toBe(
+      hashLiveSessions(
+        bridge,
+        bridge.listWorkspaceSessions(link),
+        true,
+        false,
+        'active',
+      ),
+    );
+
+    // A real mutation after the ABA round-trip must still invalidate.
+    await bridge.updateSessionMetadata(spawned.sessionId, {
+      displayName: 'ABA mutated',
+    });
+    const fpMutated = computeLiveFingerprint(
+      bridge,
+      link,
+      true,
+      false,
+      'active',
+    );
+    expect(fpMutated).not.toBe(fpBack);
+    expect(fpMutated).toBe(
+      hashLiveSessions(
+        bridge,
+        bridge.listWorkspaceSessions(link),
+        true,
+        false,
+        'active',
+      ),
+    );
+  });
+
+  it('keeps workspaces in separate cache slots even when the version hook ignores its workspace argument', () => {
+    // The hook contract is per-workspace, but a custom bridge may return a
+    // workspace-independent token. The cache key must still separate the
+    // workspaces, otherwise the second one reuses the first one's digest.
+    const rowsByWorkspace = new Map<string, BridgeSessionSummary[]>([
+      [WS_A, [summary('ws-a-1', { displayName: 'workspace A' })]],
+      [WS_B, [summary('ws-b-1', { displayName: 'workspace B' })]],
+    ]);
+    const listFn = vi.fn((cwd: string) => rowsByWorkspace.get(cwd) ?? []);
+    const bridge = {
+      listWorkspaceSessions: listFn,
+      // Deliberately ignores the workspace argument.
+      getLiveSessionSummaryVersion: () => ({
+        generation: 'gen-shared',
+        revision: 4,
+        workspaceMatched: true,
+      }),
+    } as unknown as AcpSessionBridge;
+
+    const fpA = computeLiveFingerprint(bridge, WS_A, true, false, 'active');
+    const fpB = computeLiveFingerprint(bridge, WS_B, true, false, 'active');
+    expect(fpA).not.toBe(fpB);
+    expect(fpA).toBe(
+      hashLiveSessions(
+        bridge,
+        rowsByWorkspace.get(WS_A)!,
+        true,
+        false,
+        'active',
+      ),
+    );
+    expect(fpB).toBe(
+      hashLiveSessions(
+        bridge,
+        rowsByWorkspace.get(WS_B)!,
+        true,
+        false,
+        'active',
+      ),
+    );
+
+    // Each workspace keeps its own slot: re-reading either one is a cache hit.
+    listFn.mockClear();
+    expect(computeLiveFingerprint(bridge, WS_A, true, false, 'active')).toBe(
+      fpA,
+    );
+    expect(computeLiveFingerprint(bridge, WS_B, true, false, 'active')).toBe(
+      fpB,
+    );
+    expect(listFn).not.toHaveBeenCalled();
+  });
+
   it('tracks pageSessionIds retirement fence transitions independently without re-projecting live sessions', () => {
     const sessions = [summary('s-1'), summary('s-2')];
     const fenced = new Set<string>();
