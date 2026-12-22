@@ -1,0 +1,455 @@
+// @vitest-environment jsdom
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type {
+  DaemonInboxCase,
+  DaemonInboxCaseDetail,
+  DaemonSessionSummary,
+} from '@qwen-code/sdk/daemon';
+import { I18nProvider } from '../../i18n';
+import { PREFERENCE_SIGNALS_STORAGE_KEY } from './inbox-preference-suggestions';
+
+const mocks = vi.hoisted(() => ({
+  scopedSessions: [] as DaemonSessionSummary[],
+  outerConnection: {
+    status: 'connected' as const,
+    sessionId: undefined as string | undefined,
+    workspaceCwd: '/repo/alpha',
+    clientId: 'outer-wave3',
+    sessionContext: undefined,
+    capabilities: {
+      workspaceCwd: '/repo/alpha',
+      workspaces: [
+        { id: 'alpha', cwd: '/repo/alpha', primary: true, trusted: true },
+      ],
+      features: ['session_live_state'],
+    },
+  },
+}));
+
+const mockClient = {
+  getInboxAgent: vi.fn(),
+  getInboxAgentSettings: vi.fn(),
+  getInboxAgentStatus: vi.fn(),
+  updateInboxAgentSettings: vi.fn(),
+  listInboxCases: vi.fn(),
+  getInboxCase: vi.fn(),
+  decideInboxCase: vi.fn(),
+  analyzeInbox: vi.fn(),
+  cancel: vi.fn(),
+  closeSession: vi.fn(),
+  archiveSessionsData: vi.fn(),
+  workspaceByCwd: () => ({ archiveSessionsData: vi.fn() }),
+  archiveStandaloneSessions: vi.fn(),
+  detachSession: vi.fn(),
+  listStandaloneSessionsPage: vi.fn(async () => ({ sessions: [] })),
+  getSessionsLiveState: vi.fn(),
+};
+
+const emptySessions: DaemonSessionSummary[] = [];
+const emptyCwds: string[] = [];
+const emptyStatusReport = { issues: [] };
+const mockActions = {
+  restoreWorktreeSession: vi.fn(),
+  cancel: vi.fn(),
+  releaseSession: vi.fn(),
+};
+const mockStatusResult = {
+  report: emptyStatusReport,
+  loading: false,
+  reload: vi.fn(),
+};
+const mockSessionResult = {
+  sessionId: undefined,
+  status: 'disconnected' as const,
+  messages: [],
+};
+const mockAvailability = { getSnapshot: () => 'available' as const };
+const mockCatalogController = { refreshWorkspace: vi.fn() };
+const mockLiveStateCoverage = { isEnabled: () => true };
+const mockReload = vi.fn();
+
+vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
+  useConnection: () => mocks.outerConnection,
+  useWorkspace: () => ({
+    capabilities: mocks.outerConnection.capabilities,
+    client: mockClient,
+  }),
+  useActions: () => mockActions,
+  useStatusReport: () => mockStatusResult,
+  useSession: () => mockSessionResult,
+  useDaemonAvailability: () => 'available' as const,
+  useDaemonAvailabilityController: () => mockAvailability,
+}));
+
+vi.mock('../../hooks/useScopedSessions', () => ({
+  useScopedSessions: () => ({
+    sessions: mocks.scopedSessions,
+    loading: false,
+    reload: mockReload,
+    error: null,
+    stale: false,
+  }),
+}));
+
+vi.mock('../../hooks/useOtherWorkspaceSessions', () => ({
+  useOtherWorkspaceSessions: () => ({
+    sessions: emptySessions,
+    reload: mockReload,
+    notReadyCwds: emptyCwds,
+  }),
+}));
+
+vi.mock('../../session-catalog/session-catalog-hooks', () => ({
+  useSessionCatalogController: () => mockCatalogController,
+  useWorkspaceLiveStateCoverage: () => mockLiveStateCoverage,
+}));
+
+vi.mock('../../hooks/useWebShellPortalRoot', () => ({
+  useWebShellPortalRoot: () => null,
+}));
+
+vi.mock('../autofixPr/AutofixPrContext', () => ({
+  useAutofixPrOptional: () => null,
+}));
+
+vi.mock('./EventInboxSidePane', () => ({
+  EventInboxSidePane: () => <div data-testid="side-pane" />,
+}));
+
+import { EventInboxPanel } from './EventInboxPanel';
+
+function makeCase(
+  id: string,
+  overrides: Partial<DaemonInboxCase> = {},
+): DaemonInboxCase {
+  return {
+    id,
+    workspaceId: 'alpha',
+    correlationKey: `pr:${id}`,
+    eventRefs: [{ id: `ev-${id}::pr_attention`, version: 'v1' }],
+    policyIds: ['triage'],
+    state: 'awaiting_user',
+    title: `Case ${id}`,
+    summary: `Summary ${id}`,
+    revision: 3,
+    attempts: 0,
+    createdAt: 1_000,
+    updatedAt: 121_000,
+    decision: {
+      id: `dec-${id}-3`,
+      caseRevision: 3,
+      settingsRevision: 1,
+      action: 'dispatch_playbook',
+      playbookId: 'diagnose_pr_readonly',
+      targetSessionId: `worker-${id}`,
+      reason: `Reason ${id}`,
+      expectedOutcome: 'Read-only report',
+    },
+    ...overrides,
+  };
+}
+
+describe('EventInboxPanel Wave 3 integration (S11 / S12)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    window.localStorage.removeItem(PREFERENCE_SIGNALS_STORAGE_KEY);
+    mocks.scopedSessions = [];
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        constructor(private cb: ResizeObserverCallback) {}
+        observe() {
+          this.cb(
+            [{ contentRect: { width: 1280 } } as ResizeObserverEntry],
+            this as unknown as ResizeObserver,
+          );
+        }
+        disconnect() {}
+      },
+    );
+    mockClient.getInboxAgent.mockResolvedValue({
+      models: [{ id: 'local', label: 'Local' }],
+      defaultModelId: 'local',
+      messages: [],
+    });
+    mockClient.getInboxAgentSettings.mockResolvedValue({
+      revision: 1,
+      settings: {
+        mode: 'assist',
+        workspaceIds: ['alpha'],
+        modelServiceId: 'local',
+        instructions: '',
+        session: { archiveDelayMinutes: 30 },
+        limits: {
+          maxModelCallsPerHour: 10,
+          maxSessionsCreatedPerDay: 2,
+          maxConcurrentCases: 2,
+          maxAttemptsPerCase: 2,
+        },
+        knowledge: [],
+        policies: [],
+      },
+      workspaceIds: ['alpha'],
+      modelServiceIds: ['local'],
+    });
+    mockClient.getInboxAgentStatus.mockResolvedValue({
+      mode: 'assist',
+      queued: 0,
+      running: 0,
+      callsLastHour: 0,
+      createdLastDay: 0,
+    });
+  });
+
+  afterEach(() => {
+    cleanup();
+    window.localStorage.removeItem(PREFERENCE_SIGNALS_STORAGE_KEY);
+    vi.unstubAllGlobals();
+  });
+
+  it('wires S11 safe preference draft suggestion after 3 distinct approvals without auto-saving', async () => {
+    const safeCases = [
+      makeCase('safe-1', { title: 'Safe PR 1' }),
+      makeCase('safe-2', { title: 'Safe PR 2' }),
+      makeCase('safe-3', { title: 'Safe PR 3' }),
+    ];
+    const unsafeCase = makeCase('unsafe-1', {
+      title: 'Archive PR 1',
+      decision: {
+        id: 'dec-unsafe-1',
+        caseRevision: 3,
+        settingsRevision: 1,
+        action: 'archive_session',
+        targetSessionId: 'sess-archive-1',
+        reason: 'Cleanup',
+        expectedOutcome: 'Archived',
+      },
+    });
+    const all = [unsafeCase, ...safeCases];
+    const details = new Map<string, DaemonInboxCaseDetail>(
+      all.map((entry) => [
+        entry.id,
+        {
+          case: entry,
+          history: [
+            {
+              at: 2_000,
+              state: 'awaiting_user',
+              reason: 'proposed',
+              decisionId: entry.decision?.id,
+            },
+          ],
+        },
+      ]),
+    );
+    mockClient.listInboxCases.mockResolvedValue({ items: all });
+    mockClient.getInboxCase.mockImplementation(async (id: string) =>
+      details.get(id),
+    );
+    mockClient.decideInboxCase.mockImplementation(async (id: string) => {
+      const current = details.get(id)!;
+      const next: DaemonInboxCase = {
+        ...current.case,
+        revision: current.case.revision + 1,
+        state: 'ready',
+      };
+      details.set(id, {
+        case: next,
+        history: [
+          ...current.history,
+          { at: 3_000, state: 'ready', reason: 'accept' },
+        ],
+      });
+      return next;
+    });
+
+    await act(async () => {
+      render(
+        <I18nProvider language="en">
+          <EventInboxPanel includeOtherWorkspaces onOpenSession={vi.fn()} />
+        </I18nProvider>,
+      );
+    });
+
+    expect(screen.queryByTestId('inbox-preference-suggestion-bar')).toBeNull();
+
+    // Approve unsafe archive_session + 2 safe cases: still below threshold (0px).
+    for (const title of ['Archive PR 1', 'Safe PR 1', 'Safe PR 2']) {
+      fireEvent.click(
+        await screen.findByRole('button', { name: new RegExp(title) }),
+      );
+      fireEvent.click(await screen.findByRole('button', { name: 'Approve' }));
+      await waitFor(() =>
+        expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull(),
+      );
+    }
+    expect(screen.queryByTestId('inbox-preference-suggestion-bar')).toBeNull();
+
+    // 3rd distinct safe approval surfaces compact draft suggestion bar with 0 PATCHes.
+    fireEvent.click(await screen.findByRole('button', { name: /Safe PR 3/ }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Approve' }));
+    const bar = await screen.findByTestId('inbox-preference-suggestion-bar');
+    expect(bar).toBeTruthy();
+    expect(mockClient.updateInboxAgentSettings).not.toHaveBeenCalled();
+
+    // Review draft opens Settings with unsaved assist/disabled policy draft.
+    fireEvent.click(within(bar).getByRole('button', { name: 'Review draft' }));
+    expect(
+      await screen.findByRole('button', { name: 'Save settings' }),
+    ).toBeTruthy();
+    expect(mockClient.updateInboxAgentSettings).not.toHaveBeenCalled();
+
+    // Return to decisions and dismiss suggestion permanently.
+    fireEvent.click(screen.getByRole('button', { name: 'Needs my decision' }));
+    const barAgain = await screen.findByTestId(
+      'inbox-preference-suggestion-bar',
+    );
+    fireEvent.click(within(barAgain).getByRole('button', { name: 'Not now' }));
+    await waitFor(() =>
+      expect(
+        screen.queryByTestId('inbox-preference-suggestion-bar'),
+      ).toBeNull(),
+    );
+    expect(mockClient.updateInboxAgentSettings).not.toHaveBeenCalled();
+  });
+
+  it('wires S12 outcome card with read-only recheck and trusted-workspace Open session', async () => {
+    const onOpenSession = vi.fn();
+    const verified = makeCase('done-1', {
+      state: 'completed',
+      sessionId: 'worker-done-1',
+      title: 'Verified Done PR',
+      attempts: 1,
+    });
+    const unverified = makeCase('done-2', {
+      state: 'completed',
+      title: 'Unverified Done PR',
+      attempts: 1,
+      decision: {
+        id: 'dec-done-2',
+        caseRevision: 3,
+        settingsRevision: 1,
+        action: 'create_session',
+        reason: 'Create',
+        expectedOutcome: 'Created',
+      },
+    });
+    mockClient.listInboxCases.mockImplementation(
+      async ({ state }: { state?: string }) =>
+        state === 'awaiting_user'
+          ? { items: [] }
+          : { items: [verified, unverified] },
+    );
+    mockClient.getInboxCase.mockImplementation(async (id: string) =>
+      id === 'done-1'
+        ? {
+            case: verified,
+            history: [
+              {
+                at: 10_000,
+                state: 'running',
+                reason: 'receipt',
+                decisionId: 'dec-done-1-3',
+              },
+              {
+                at: 60_000,
+                state: 'verifying',
+                reason: 'verify',
+                decisionId: 'dec-done-1-3',
+              },
+              {
+                at: 121_000,
+                state: 'completed',
+                reason: 'completed',
+                decisionId: 'dec-done-1-3',
+              },
+            ],
+          }
+        : {
+            case: unverified,
+            history: [
+              {
+                at: 121_000,
+                state: 'completed',
+                reason: 'completed',
+                decisionId: 'dec-done-2',
+              },
+            ],
+          },
+    );
+
+    await act(async () => {
+      render(
+        <I18nProvider language="en">
+          <EventInboxPanel
+            includeOtherWorkspaces
+            onOpenSession={onOpenSession}
+          />
+        </I18nProvider>,
+      );
+    });
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Completed' }));
+    fireEvent.click(
+      await screen.findByRole('button', { name: /Verified Done PR/ }),
+    );
+    const verifiedCard = await screen.findByTestId('inbox-case-outcome-card');
+    expect(verifiedCard.getAttribute('data-outcome-kind')).toBe(
+      'verified_completed',
+    );
+
+    const callsBeforeRecheck = mockClient.getInboxCase.mock.calls.length;
+    fireEvent.click(
+      within(verifiedCard).getByRole('button', { name: 'Re-check status' }),
+    );
+    await waitFor(() =>
+      expect(mockClient.getInboxCase.mock.calls.length).toBeGreaterThan(
+        callsBeforeRecheck,
+      ),
+    );
+    expect(mockClient.decideInboxCase).not.toHaveBeenCalled();
+
+    fireEvent.click(
+      within(verifiedCard).getByRole('button', { name: 'Open session' }),
+    );
+    expect(onOpenSession).toHaveBeenCalledWith('worker-done-1', '/repo/alpha');
+
+    // Switch to unverified completed case: warns anomaly, no Open session.
+    fireEvent.click(
+      await screen.findByRole('button', { name: /Unverified Done PR/ }),
+    );
+    await waitFor(() =>
+      expect(
+        screen
+          .getByTestId('inbox-case-outcome-card')
+          .getAttribute('data-outcome-kind'),
+      ).toBe('completed_unverified'),
+    );
+    expect(
+      screen
+        .getByTestId('inbox-case-outcome-card')
+        .getAttribute('data-outcome-anomaly'),
+    ).toBe('true');
+    expect(
+      within(screen.getByTestId('inbox-case-outcome-card')).queryByRole(
+        'button',
+        { name: 'Open session' },
+      ),
+    ).toBeNull();
+  });
+});

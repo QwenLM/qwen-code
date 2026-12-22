@@ -264,6 +264,22 @@ export function EventInboxPanel({
     const next = writeBriefingWatermark(scope, decisions.cases);
     setBriefingWatermark(next);
   }, [decisions.cases, scope]);
+  const handleOpenCaseSession = useCallback(
+    (workspaceId: string, sessionId: string) => {
+      const registered =
+        connection.capabilities?.workspaces ??
+        workspace.capabilities?.workspaces;
+      const targetCwd = registered?.find(
+        (entry) => entry.trusted && entry.id === workspaceId,
+      )?.cwd;
+      onOpenSession(sessionId, targetCwd);
+    },
+    [
+      connection.capabilities?.workspaces,
+      onOpenSession,
+      workspace.capabilities?.workspaces,
+    ],
+  );
   const sessionCatalogController = useSessionCatalogController(
     workspace.client,
   );
@@ -1217,6 +1233,7 @@ export function EventInboxPanel({
           briefing={briefing}
           onDismissBriefing={handleDismissBriefing}
           onRefreshSessions={handleRefreshAll}
+          onOpenSession={handleOpenCaseSession}
           onSelectedCaseChange={setSelectedCase}
           onViewContextChange={handleViewContextChange}
           onStatusChange={setSchedulerStatus}

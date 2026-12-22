@@ -42,6 +42,7 @@ import {
 import { InboxBriefingBar } from './InboxBriefingBar';
 import type { InboxBriefing } from './inbox-briefing';
 import { InboxCaseLayout } from './InboxCaseLayout';
+import { InboxCaseOutcomeCard } from './InboxCaseOutcomeCard';
 import { InboxCaseProgress } from './InboxCaseProgress';
 import { InboxCaseWakePicker } from './InboxCaseWakePicker';
 import { InboxDecisionCard } from './InboxDecisionCard';
@@ -181,6 +182,7 @@ export function InboxScheduler({
   briefing,
   onDismissBriefing,
   onRefreshSessions,
+  onOpenSession,
   onSelectedCaseChange,
   onViewContextChange,
   onStatusChange,
@@ -194,6 +196,7 @@ export function InboxScheduler({
   briefing?: InboxBriefing;
   onDismissBriefing?: () => void;
   onRefreshSessions?: () => void;
+  onOpenSession?: (workspaceId: string, sessionId: string) => void;
   onSelectedCaseChange?: (item: DaemonInboxCase | undefined) => void;
   onViewContextChange?: (bucket: Bucket, visibleCount: number) => void;
   onStatusChange?: (status: DaemonInboxAgentStatus | undefined) => void;
@@ -651,6 +654,12 @@ export function InboxScheduler({
         sessionBusy={selectedSessionBusy}
         onSet={(condition) => setCaseWake(detail.case, condition)}
         onClear={() => clearCaseWake(detail.case.workspaceId, detail.case.id)}
+      />
+      <InboxCaseOutcomeCard
+        detail={detail}
+        busy={busy}
+        onRecheck={() => openCase(detail.case.id)}
+        onOpenSession={onOpenSession}
       />
       <InboxCaseProgress item={detail.case} history={detail.history} />
     </div>

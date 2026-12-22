@@ -272,6 +272,7 @@ export function InboxAgent({
   briefing,
   onDismissBriefing,
   onRefreshSessions,
+  onOpenSession,
   onSelectedCaseChange,
   onViewContextChange,
   onStatusChange,
@@ -287,6 +288,7 @@ export function InboxAgent({
   briefing?: InboxBriefing;
   onDismissBriefing?: () => void;
   onRefreshSessions?: () => void;
+  onOpenSession?: (workspaceId: string, sessionId: string) => void;
   onSelectedCaseChange?: (item: DaemonInboxCase | undefined) => void;
   onViewContextChange?: (bucket: Bucket, visibleCount: number) => void;
   onStatusChange?: (status: DaemonInboxAgentStatus | undefined) => void;
@@ -694,6 +696,7 @@ export function InboxAgent({
           briefing={briefing}
           onDismissBriefing={onDismissBriefing}
           onRefreshSessions={onRefreshSessions}
+          onOpenSession={onOpenSession}
           onSelectedCaseChange={onSelectedCaseChange}
           onViewContextChange={onViewContextChange}
           onStatusChange={onStatusChange}
