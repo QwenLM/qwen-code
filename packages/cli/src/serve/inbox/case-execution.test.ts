@@ -556,6 +556,46 @@ it('admits a single approved maintenance turn covering four signals', async () =
   expect(f.admit).toHaveBeenCalledTimes(1);
 });
 
+it('checks capacity before marking a lost last-slot admission as not delivered', async () => {
+  const f = await fixture();
+  f.sessions.length = 0;
+  Object.assign(f.settings.session, {
+    allowCreate: true,
+    useWorktree: false,
+  });
+  f.settings.limits.maxAttemptsPerCase = 3;
+  await f.decide({ action: 'create_session' });
+  const supportsCalls: Array<{ reserved?: boolean } | undefined> = [];
+  const supports = f.supports as unknown as {
+    mockImplementation(
+      fn: (
+        workspaceId: string,
+        action: string,
+        sessionId?: string,
+        options?: { reserved?: boolean },
+      ) => boolean,
+    ): void;
+  };
+  supports.mockImplementation((_workspaceId, _action, _sessionId, options) => {
+    supportsCalls.push(options);
+    if (options?.reserved === true) return true;
+    return supportsCalls.length <= 2;
+  });
+  expect((await f.execute()).state).toBe('awaiting_user');
+  expect(f.admit).not.toHaveBeenCalled();
+  expect(f.store.journal(f.id).intents).toEqual([]);
+  expect(f.store.journal(f.id).feedback.at(-1)).toMatchObject({
+    outcome: 'not_delivered',
+  });
+  expect([...f.store.scheduling()].map((c) => c.id)).not.toContain(f.id);
+  expect(supportsCalls.at(-1)).toEqual({ reserved: false });
+  const reopened = f.open();
+  expect([...reopened.scheduling()].map((c) => c.id)).not.toContain(f.id);
+  expect(() =>
+    reopened.retry(f.id, reopened.get(f.id).case.revision),
+  ).not.toThrow();
+});
+
 it('serializes concurrent duplicates and recovers an uncertain admission by exact key after restart', async () => {
   const f = await fixture();
   await f.decide();
