@@ -41,6 +41,7 @@ export type CaseWakeReason =
   | 'until_reached'
   | 'session_idle'
   | 'session_missing'
+  | 'session_unknown'
   | 'case_updated';
 
 export interface CaseWakeEvaluation {
@@ -48,7 +49,7 @@ export interface CaseWakeEvaluation {
   reason?: CaseWakeReason;
 }
 
-export type CaseWakeSessionStatus = 'busy' | 'idle' | 'missing';
+export type CaseWakeSessionStatus = 'busy' | 'idle' | 'missing' | 'unknown';
 
 export interface CaseWakeContext {
   now?: number;
@@ -83,7 +84,7 @@ export function caseWakeKey(workspaceId: string, id: string): string {
 export function getCaseEventVersions(
   item: Pick<DaemonInboxCase, 'eventRefs'>,
 ): string[] {
-  return item.eventRefs
+  return (item.eventRefs ?? [])
     .map((ref) => JSON.stringify([ref.id, ref.version]))
     .sort();
 }
@@ -449,19 +450,39 @@ function sameEventVersions(
   return true;
 }
 
-export function evaluateCaseWake(
+export function isCaseAtLeastAsNew(
+  candidate: DaemonInboxCase,
+  current: DaemonInboxCase,
+): boolean {
+  if (
+    candidate.workspaceId !== current.workspaceId ||
+    candidate.id !== current.id
+  ) {
+    return false;
+  }
+  if (candidate.revision !== current.revision) {
+    return candidate.revision > current.revision;
+  }
+  if (candidate.updatedAt !== current.updatedAt) {
+    return candidate.updatedAt > current.updatedAt;
+  }
+  const candidateVersions = getCaseEventVersions(candidate).join('\u0000');
+  const currentVersions = getCaseEventVersions(current).join('\u0000');
+  if (candidateVersions === currentVersions) return true;
+  return (
+    candidateVersions.localeCompare(currentVersions, undefined, {
+      numeric: true,
+    }) > 0
+  );
+}
+
+function evaluateCaseWakeUnsafe(
   item: DaemonInboxCase,
   entry: CaseWakeEntry,
-  context: CaseWakeContext = {},
+  context: CaseWakeContext,
 ): CaseWakeEvaluation {
   if (item.state !== 'awaiting_user') {
     return { awake: true, reason: 'state_changed' };
-  }
-  if (entry.workspaceId !== item.workspaceId || entry.caseId !== item.id) {
-    return { awake: true, reason: 'revision_changed' };
-  }
-  if (item.revision !== entry.revision) {
-    return { awake: true, reason: 'revision_changed' };
   }
   const currentVersions = getCaseEventVersions(item);
   if (
@@ -502,7 +523,10 @@ export function evaluateCaseWake(
         if (status === 'idle') {
           return { awake: true, reason: 'session_idle' };
         }
-        return { awake: true, reason: 'session_missing' };
+        if (status === 'missing') {
+          return { awake: true, reason: 'session_missing' };
+        }
+        return { awake: true, reason: 'session_unknown' };
       }
       if (context.isSessionBusy) {
         return context.isSessionBusy(
@@ -512,13 +536,16 @@ export function evaluateCaseWake(
           ? { awake: false }
           : { awake: true, reason: 'session_idle' };
       }
-      return { awake: true, reason: 'session_missing' };
+      return { awake: true, reason: 'session_unknown' };
     }
     case 'case_updated': {
-      if (
-        !Number.isFinite(entry.condition.updatedAt) ||
-        item.updatedAt !== entry.condition.updatedAt
-      ) {
+      if (!Number.isFinite(entry.condition.updatedAt)) {
+        return { awake: true, reason: 'case_updated' };
+      }
+      if (item.updatedAt < entry.condition.updatedAt) {
+        return { awake: false };
+      }
+      if (item.updatedAt > entry.condition.updatedAt) {
         return { awake: true, reason: 'case_updated' };
       }
       if (!sameEventVersions(currentVersions, entry.condition.eventVersions)) {
@@ -531,6 +558,22 @@ export function evaluateCaseWake(
   }
 }
 
+export function evaluateCaseWake(
+  item: DaemonInboxCase,
+  entry: CaseWakeEntry,
+  context: CaseWakeContext = {},
+): CaseWakeEvaluation {
+  if (entry.workspaceId !== item.workspaceId || entry.caseId !== item.id) {
+    return { awake: true, reason: 'revision_changed' };
+  }
+  if (item.revision !== entry.revision) {
+    return item.revision < entry.revision
+      ? { awake: false }
+      : { awake: true, reason: 'revision_changed' };
+  }
+  return evaluateCaseWakeUnsafe(item, entry, context);
+}
+
 function latestCaseRevisions(
   items: readonly DaemonInboxCase[],
 ): DaemonInboxCase[] {
@@ -538,7 +581,7 @@ function latestCaseRevisions(
   for (const item of items) {
     const identity = JSON.stringify([item.workspaceId, item.id]);
     const previous = latest.get(identity);
-    if (!previous || item.revision > previous.revision) {
+    if (!previous || isCaseAtLeastAsNew(item, previous)) {
       latest.set(identity, item);
     }
   }
@@ -585,6 +628,10 @@ function sameWakeEntry(left: CaseWakeEntry, right: CaseWakeEntry): boolean {
   );
 }
 
+export function hasCaseWakeEntries(): boolean {
+  return Object.keys(syncCaseWakeCache()).length > 0;
+}
+
 export function hasPendingCaseWakes(
   items: readonly Pick<DaemonInboxCase, 'workspaceId' | 'id'>[],
 ): boolean {
@@ -629,7 +676,7 @@ export function partitionSnoozedCases(
     const evaluation = evaluateCaseWake(item, entry, context);
     if (evaluation.awake) {
       active.push(item);
-      if (evaluation.reason !== 'session_missing') {
+      if (evaluation.reason !== 'session_unknown') {
         resolvedWakes.push(entry);
       }
     } else {

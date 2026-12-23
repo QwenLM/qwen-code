@@ -2,6 +2,7 @@ import { expect, test, type Page } from '@playwright/test';
 import {
   makeSampleDecisionResponse,
   makeSampleDiscussionResponse,
+  makeSampleFileDiffResponse,
   makeSampleFilesPayload,
 } from '../test/pr-panel-fixtures';
 import {
@@ -24,12 +25,25 @@ const LONG_BOT_COMMENT = [
   'Line 12: FINAL_EXPANDED_SENTINEL_LINE verified across all 283 tests.',
 ].join('\n');
 
+const LONG_DIFF_LINE = `export const VERY_LONG_VERIFICATION_IDENTIFIER = '${'segment_'.repeat(32)}end';`;
+const SAMPLE_FILE_PATH = 'packages/core/src/utils/github-pr-decision.test.ts';
+const SAMPLE_PATCH = [
+  '@@ -38,4 +38,6 @@ describe("fallback binary", () => {',
+  '   const result = await fetchDecision();',
+  '-  expect(result.binary).toBeUndefined();',
+  '+  expect(result.binary ?? undefined).toBeUndefined();',
+  `+  ${LONG_DIFF_LINE}`,
+  '+  expect(result.ok).toBe(true);',
+].join('\n');
+
 async function setupPrPanelScenario(
   page: Page,
   baseURL: string,
   viewport: { width: number; height: number },
   extraQuery = '',
+  options: { includeFileDiffCapability?: boolean } = {},
 ) {
+  const includeFileDiffCapability = options.includeFileDiffCapability ?? true;
   await page.setViewportSize(viewport);
   const sessionId = 'pr-right-panel-e2e';
   const workspaceCwd = '/tmp/pr-right-panel';
@@ -70,7 +84,8 @@ async function setupPrPanelScenario(
         workspace_session_live_state workspace_session_metadata
         workspace_qualified_rest_core workspace_github_prs
         workspace_github_pr_files workspace_github_pr_decision
-        workspace_github_pr_actions workspace_github_pr_discussion`
+        workspace_github_pr_actions workspace_github_pr_discussion
+        ${includeFileDiffCapability ? 'workspace_github_pr_file_diff' : ''}`
         .split(/\s+/)
         .filter(Boolean),
     },
@@ -80,6 +95,7 @@ async function setupPrPanelScenario(
     decision: [] as string[],
     discussion: [] as string[],
     files: [] as string[],
+    fileDiff: [] as string[],
     commentsPost: [] as Array<{ url: string; body: Record<string, unknown> }>,
   };
 
@@ -172,7 +188,7 @@ async function setupPrPanelScenario(
       201,
     );
   });
-  await page.route('**/github/prs/21419/files*', async (route) => {
+  await page.route(/\/github\/prs\/21419\/files(\?|$)/, async (route) => {
     hits.files.push(route.request().url());
     await fulfillJson(
       route,
@@ -181,12 +197,34 @@ async function setupPrPanelScenario(
         deletions: 7,
         files: [
           {
-            path: 'packages/core/src/utils/github-pr-decision.test.ts',
+            path: SAMPLE_FILE_PATH,
             additions: 11,
             deletions: 7,
           },
         ],
       }),
+    );
+  });
+  await page.route(/\/github\/prs\/21419\/files\/diff(\?|$)/, async (route) => {
+    hits.fileDiff.push(route.request().url());
+    await fulfillJson(
+      route,
+      makeSampleFileDiffResponse(
+        {
+          path: SAMPLE_FILE_PATH,
+          additions: 11,
+          deletions: 7,
+          changes: 18,
+          patch: SAMPLE_PATCH,
+          truncated: true,
+          blobUrl: `https://github.com/QwenLM/qwen-code/blob/${HEAD_SHA}/${encodeURIComponent(SAMPLE_FILE_PATH)}`,
+        },
+        {
+          workspaceCwd,
+          prNumber: 21419,
+          headSha: HEAD_SHA,
+        },
+      ),
     );
   });
 
@@ -204,7 +242,7 @@ const openPrFromChat = (page: Page) =>
     .getByRole('link', { name: '#21419', exact: true })
     .click();
 
-test('opens PR in docked right panel from chat link, expands comments, adds to chat, comments inline, and lazy-loads Changes', async ({
+test('opens PR in docked right panel from chat link, expands comments, adds to chat, comments inline, and lazy-loads Changes @smoke', async ({
   page,
 }, testInfo) => {
   const { hits } = await setupPrPanelScenario(
@@ -255,12 +293,51 @@ test('opens PR in docked right panel from chat link, expands comments, adds to c
 
   await panel.getByTestId('pr-panel-tab-changes').click();
   await expect(panel.getByTestId('pr-panel-files-list')).toContainText(
-    'packages/core/src/utils/github-pr-decision.test.ts',
+    SAMPLE_FILE_PATH,
   );
   expect(hits.files[0]).toContain('repo=github.com%2FQwenLM%2Fqwen-code');
+  expect(hits.fileDiff).toHaveLength(0);
+
+  // Clicking Add to chat on a file must not expand its diff.
+  await panel.getByTestId('pr-panel-file-add-to-chat').click();
+  expect(hits.fileDiff).toHaveLength(0);
+  await expect(panel.getByTestId('pr-panel-file-diff')).toHaveCount(0);
+
+  // Clicking the file toggle lazily loads and expands the unified diff.
+  await panel.getByTestId('pr-panel-file-toggle').click();
+  const diffBox = panel.getByTestId('pr-panel-file-diff');
+  await expect(diffBox).toBeVisible();
+  await expect(diffBox).toContainText('@@ -38,4 +38,6 @@');
+  await expect(diffBox).toContainText('VERY_LONG_VERIFICATION_IDENTIFIER');
+  await expect(panel.getByTestId('pr-panel-file-diff-truncated')).toBeVisible();
+  expect(hits.fileDiff).toHaveLength(1);
+  expect(hits.fileDiff[0]).toContain('repo=github.com%2FQwenLM%2Fqwen-code');
+  expect(hits.fileDiff[0]).toContain(`headSha=${HEAD_SHA}`);
+
+  // Long diff line scrolls strictly inside the diff scroll container, keeping 0px page overflow.
+  const desktopOverflow = await page.evaluate(
+    () => document.documentElement.scrollWidth - window.innerWidth,
+  );
+  expect(desktopOverflow).toBeLessThanOrEqual(1);
+  const diffScrollMetrics = await panel
+    .getByTestId('pr-panel-file-diff-scroll')
+    .evaluate((el) => ({
+      scrollWidth: el.scrollWidth,
+      clientWidth: el.clientWidth,
+    }));
+  expect(diffScrollMetrics.scrollWidth).toBeGreaterThan(
+    diffScrollMetrics.clientWidth,
+  );
+
+  // Collapsing and re-expanding reuses the cached client diff without a second fetch.
+  await panel.getByTestId('pr-panel-file-toggle').click();
+  await expect(diffBox).toHaveCount(0);
+  await panel.getByTestId('pr-panel-file-toggle').click();
+  await expect(diffBox).toBeVisible();
+  expect(hits.fileDiff).toHaveLength(1);
 });
 
-test('opens PR right panel on mobile with 0px overflow and closes drawer on Add to chat', async ({
+test('opens PR right panel on mobile with 0px overflow (including expanded long diff) and closes drawer on Add to chat @smoke', async ({
   page,
 }, testInfo) => {
   await setupPrPanelScenario(page, String(testInfo.project.use.baseURL), {
@@ -276,6 +353,25 @@ test('opens PR right panel on mobile with 0px overflow and closes drawer on Add 
     ),
   ).toBeLessThanOrEqual(1);
 
+  await panel.getByTestId('pr-panel-tab-changes').click();
+  await panel.getByTestId('pr-panel-file-toggle').click();
+  await expect(panel.getByTestId('pr-panel-file-diff')).toBeVisible();
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth - window.innerWidth,
+    ),
+  ).toBeLessThanOrEqual(1);
+  const mobileDiffScroll = await panel
+    .getByTestId('pr-panel-file-diff-scroll')
+    .evaluate((el) => ({
+      scrollWidth: el.scrollWidth,
+      clientWidth: el.clientWidth,
+    }));
+  expect(mobileDiffScroll.scrollWidth).toBeGreaterThan(
+    mobileDiffScroll.clientWidth,
+  );
+
+  await panel.getByTestId('pr-panel-tab-summary').click();
   await panel.getByTestId('pr-discussion-add-to-chat-ic-501').click();
   await expect(panel).toBeHidden();
   // Touch hosts render a textarea carrying the attribute itself, while desktop
@@ -290,6 +386,26 @@ test('opens PR right panel on mobile with 0px overflow and closes drawer on Add 
         ),
     )
     .toContain('PR #21419 — @qwen-code-review-bot');
+});
+
+test('degrades Changes tab to plain file list without diff requests when daemon lacks file-diff capability @smoke', async ({
+  page,
+}, testInfo) => {
+  const { hits } = await setupPrPanelScenario(
+    page,
+    String(testInfo.project.use.baseURL),
+    { width: 1440, height: 900 },
+    '',
+    { includeFileDiffCapability: false },
+  );
+  await openPrFromChat(page);
+  const panel = page.getByTestId('pr-panel-view');
+  await panel.getByTestId('pr-panel-tab-changes').click();
+  await expect(panel.getByTestId('pr-panel-files-list')).toContainText(
+    SAMPLE_FILE_PATH,
+  );
+  await expect(panel.getByTestId('pr-panel-file-toggle')).toHaveCount(0);
+  expect(hits.fileDiff).toHaveLength(0);
 });
 
 test('opens PR right panel from session header PR entry through the PR dialog', async ({

@@ -4609,6 +4609,7 @@ export class Session implements SessionContext {
     );
     this.config.setFastModel?.(this.settings.merged.fastModel);
     this.config.setCompactionModel?.(this.settings.merged.compactionModel);
+    this.config.setVisionModel?.(this.settings.merged.visionModel);
     await this.config.setImageModel(this.settings.merged.imageModel);
   }
 

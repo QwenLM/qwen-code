@@ -8,6 +8,7 @@
 import type * as Sdk from '@qwen-code/sdk/daemon';
 import { useState } from 'react';
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -17,6 +18,13 @@ import {
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
 import { InboxScheduler } from './InboxScheduler';
+import {
+  caseWakeKey,
+  clearCaseWake,
+  getCaseEventVersions,
+  partitionSnoozedCases,
+  readCaseWakeMap,
+} from './inbox-case-wake';
 
 afterEach(cleanup);
 const settings: Sdk.DaemonInboxAgentSettings = {
@@ -117,6 +125,7 @@ function makeClient(
     } as unknown as Sdk.DaemonClient,
     getInboxAgentSettings,
     getInboxCase,
+    listInboxCases,
     decideInboxCase,
     previewInboxAgent,
     updateInboxAgentSettings,
@@ -147,10 +156,12 @@ async function openCase(title: string) {
 }
 function deferred<T>() {
   let resolve!: (value: T) => void;
-  const promise = new Promise<T>((res) => {
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
     resolve = res;
+    reject = rej;
   });
-  return { promise, resolve };
+  return { promise, resolve, reject };
 }
 
 describe('InboxScheduler', () => {
@@ -166,6 +177,7 @@ describe('InboxScheduler', () => {
       cases: [awaiting],
       available: true,
       refresh: vi.fn(),
+      revalidate: vi.fn(),
     };
     const onOpen = vi.fn();
     const onEvents = vi.fn();
@@ -193,7 +205,7 @@ describe('InboxScheduler', () => {
       <I18nProvider language="en">
         <InboxScheduler
           client={client}
-          decisions={{ ...snapshot, available: false }}
+          decisions={{ ...snapshot, available: false, reason: 'failed' }}
           open
           onOpen={onOpen}
           onEvents={onEvents}
@@ -205,6 +217,10 @@ describe('InboxScheduler', () => {
         screen.queryByRole('button', { name: /Deferred case/ }),
       ).toBeNull(),
     );
+    expect(screen.queryByText('No cases in this view')).toBeNull();
+    expect(screen.getByText("Couldn't load decisions.")).toBeTruthy();
+    fireEvent.click(button('Retry'));
+    expect(snapshot.revalidate).toHaveBeenCalled();
   });
 
   it('stops paginating when the server repeats a cursor without matching cases', async () => {
@@ -473,6 +489,183 @@ describe('InboxScheduler', () => {
     );
   });
 
+  it('disables Pause while the settings draft is open', async () => {
+    const assist = {
+      ...view,
+      settings: {
+        ...settings,
+        mode: 'assist' as const,
+        modelServiceId: 'model1',
+      },
+    };
+    const { client, getInboxAgentSettings } = makeClient([], {});
+    getInboxAgentSettings.mockResolvedValue(assist);
+    renderScheduler(client);
+    await waitFor(() => expect(button('Settings').disabled).toBe(false));
+    expect(button('Pause').disabled).toBe(false);
+    fireEvent.click(button('Settings'));
+    fireEvent.change(screen.getByLabelText('Instructions'), {
+      target: { value: 'draft' },
+    });
+    expect(button('Pause').disabled).toBe(true);
+    fireEvent.click(button('Needs my decision'));
+    expect(button('Pause').disabled).toBe(false);
+  });
+
+  it('keeps the open case detail after saving settings', async () => {
+    const item = makeCase();
+    const { client, getInboxCase, updateInboxAgentSettings } = makeClient(
+      [item],
+      {
+        [item.id]: {
+          case: item,
+          history: [{ at: 2, state: 'awaiting_user', reason: 'kept-detail' }],
+        },
+      },
+    );
+    renderScheduler(client);
+    await openCase('PR maintenance');
+    expect(await screen.findByText(/kept-detail/)).toBeTruthy();
+    expect(getInboxCase).toHaveBeenCalledTimes(1);
+    fireEvent.click(button('Settings'));
+    fireEvent.click(button('Save settings'));
+    await waitFor(() =>
+      expect(updateInboxAgentSettings).toHaveBeenCalledTimes(1),
+    );
+    await waitFor(() => expect(getInboxCase).toHaveBeenCalledTimes(2));
+    expect(await screen.findByText(/kept-detail/)).toBeTruthy();
+  });
+
+  it('clears the open case and reports saved when removing its project', async () => {
+    const item = makeCase({ id: 'case-a', workspaceId: 'alpha' });
+    const other = makeCase({
+      id: 'case-b',
+      title: 'Beta maintenance',
+      workspaceId: 'beta',
+    });
+    let authorized = ['alpha', 'beta'];
+    const snapshot = (): Sdk.DaemonInboxAgentSettingsView => ({
+      ...view,
+      revision: authorized.length === 2 ? 1 : 2,
+      settings: { ...settings, workspaceIds: [...authorized] },
+    });
+    const getSettings = vi.fn(() => Promise.resolve(snapshot()));
+    const getCase = vi.fn((id: string) => {
+      const found = [item, other].find(
+        (entry) => entry.id === id && authorized.includes(entry.workspaceId),
+      );
+      return found
+        ? Promise.resolve({
+            case: found,
+            history: [
+              { at: 2, state: 'awaiting_user', reason: `detail-${id}` },
+            ],
+          })
+        : Promise.reject(Object.assign(new Error('missing'), { status: 404 }));
+    });
+    const { client } = makeClient(
+      [item, other],
+      {},
+      {
+        getInboxAgentSettings: getSettings,
+        listInboxCases: vi.fn(() =>
+          Promise.resolve({
+            items: [item, other].filter((entry) =>
+              authorized.includes(entry.workspaceId),
+            ),
+          }),
+        ),
+        getInboxCase: getCase,
+        updateInboxAgentSettings: vi.fn(
+          ({ settings: next }: { settings: Sdk.DaemonInboxAgentSettings }) => {
+            authorized = [...next.workspaceIds];
+            return Promise.resolve(snapshot());
+          },
+        ),
+      },
+    );
+    renderScheduler(client);
+    await openCase('PR maintenance');
+    expect(await screen.findByText(/detail-case-a/)).toBeTruthy();
+    expect(getCase).toHaveBeenCalledTimes(1);
+    fireEvent.click(button('Settings'));
+    fireEvent.click(screen.getByLabelText('alpha'));
+    fireEvent.click(button('Save settings'));
+    expect(await screen.findByText('Settings saved')).toBeTruthy();
+    expect(screen.queryByText(/Request failed/)).toBeNull();
+    expect(screen.queryByText(/detail-case-a/)).toBeNull();
+    expect(await screen.findByText(/Beta maintenance/)).toBeTruthy();
+    expect(getCase).toHaveBeenCalledTimes(1);
+    expect(getSettings).toHaveBeenCalledTimes(1);
+  });
+
+  it('skips reloading an unauthorized open case on conflict and refresh', async () => {
+    const item = makeCase({ id: 'case-a', workspaceId: 'alpha' });
+    const removed: Sdk.DaemonInboxAgentSettingsView = {
+      ...view,
+      revision: 2,
+      settings: { ...settings, workspaceIds: ['beta'] },
+    };
+    const initial: Sdk.DaemonInboxAgentSettingsView = {
+      ...view,
+      revision: 1,
+      settings: { ...settings, workspaceIds: ['alpha', 'beta'] },
+    };
+    const {
+      client,
+      getInboxAgentSettings,
+      getInboxCase,
+      updateInboxAgentSettings,
+    } = makeClient([item], {
+      [item.id]: {
+        case: item,
+        history: [{ at: 2, state: 'awaiting_user', reason: 'detail-a' }],
+      },
+    });
+    getInboxAgentSettings
+      .mockResolvedValueOnce(initial)
+      .mockResolvedValue(removed);
+    updateInboxAgentSettings.mockRejectedValueOnce(
+      Object.assign(new Error('conflict'), { status: 409 }),
+    );
+    renderScheduler(client);
+    await openCase('PR maintenance');
+    expect(await screen.findByText(/detail-a/)).toBeTruthy();
+    getInboxCase.mockRejectedValue(
+      Object.assign(new Error('missing'), { status: 404 }),
+    );
+    fireEvent.click(button('Settings'));
+    fireEvent.click(button('Save settings'));
+    expect(await screen.findByText(/Changed elsewhere/)).toBeTruthy();
+    expect(screen.queryByText(/Request failed/)).toBeNull();
+    expect(getInboxCase).toHaveBeenCalledTimes(1);
+    fireEvent.click(button('Refresh'));
+    await waitFor(() => expect(button('Refresh').disabled).toBe(false));
+    expect(screen.queryByText(/Request failed/)).toBeNull();
+    expect(getInboxCase).toHaveBeenCalledTimes(1);
+  });
+
+  it('clears a displayed preview when the draft is edited', async () => {
+    const item = makeCase();
+    const { client, previewInboxAgent } = makeClient([item], {
+      [item.id]: { case: item, history: [] },
+    });
+    previewInboxAgent.mockResolvedValueOnce({
+      matches: [{ eventId: 'draft-match', policyIds: ['p'], mode: 'observe' }],
+    });
+    renderScheduler(client);
+    await openCase('PR maintenance');
+    await waitFor(() => expect(button('Settings').disabled).toBe(false));
+    fireEvent.click(button('Settings'));
+    fireEvent.click(button('Preview matches'));
+    expect(await screen.findByText(/draft-match/)).toBeTruthy();
+    fireEvent.change(screen.getByLabelText('Instructions'), {
+      target: { value: 'edited' },
+    });
+    expect(screen.queryByText(/draft-match/)).toBeNull();
+    expect(previewInboxAgent).toHaveBeenCalledTimes(1);
+  });
+
   it('clears a completed manual preview when the event snapshot changes', async () => {
     const v1 = {
       id: 'a',
@@ -597,6 +790,65 @@ describe('InboxScheduler', () => {
         expect.any(AbortSignal),
       ),
     );
+  });
+
+  it('ignores a late preview 409 after the event snapshot changed', async () => {
+    const v1 = {
+      id: 'a',
+      version: 'v1',
+      kind: 'pr_attention' as const,
+      workspaceId: 'alpha',
+      summary: 'A',
+      occurredAt: 1,
+    };
+    const v2 = {
+      id: 'b',
+      version: 'v2',
+      kind: 'pr_attention' as const,
+      workspaceId: 'alpha',
+      summary: 'B',
+      occurredAt: 2,
+    };
+    const { client, previewInboxAgent } = makeClient([], {});
+    const pending = deferred<Sdk.DaemonInboxAgentPreview>();
+    previewInboxAgent
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce({
+        matches: [
+          { eventId: 'fresh-match', policyIds: ['p'], mode: 'observe' },
+        ],
+      });
+    function Harness() {
+      const [open, setOpen] = useState(true);
+      const [events, setEvents] = useState<Sdk.DaemonInboxEvent[]>([v1]);
+      return (
+        <>
+          <I18nProvider language="en">
+            <InboxScheduler
+              client={client}
+              open={open}
+              onOpen={setOpen}
+              onEvents={vi.fn()}
+              events={events}
+            />
+          </I18nProvider>
+          <button type="button" onClick={() => setEvents([v1, v2])}>
+            Update evidence
+          </button>
+        </>
+      );
+    }
+    render(<Harness />);
+    await waitFor(() => expect(button('Settings').disabled).toBe(false));
+    fireEvent.click(button('Settings'));
+    fireEvent.click(button('Preview matches'));
+    fireEvent.click(button('Update evidence'));
+    pending.reject(Object.assign(new Error('stale'), { status: 409 }));
+    await waitFor(() => expect(button('Preview matches').disabled).toBe(false));
+    expect(screen.queryByText(/Switch to Manual/)).toBeNull();
+    expect(screen.queryByText(/Event versions changed/)).toBeNull();
+    fireEvent.click(button('Preview matches'));
+    expect(await screen.findByText(/fresh-match/)).toBeTruthy();
   });
 
   it('clears the stale manual notice when the event snapshot changes', async () => {
@@ -763,6 +1015,11 @@ describe('InboxScheduler', () => {
         expect(
           screen.queryByRole('button', { name: 'Redirect and replan' }),
         ).toBeNull();
+        expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+        expect(
+          screen.queryByRole('button', { name: 'Cancel case' }),
+        ).toBeNull();
+        expect(screen.getByRole('button', { name: /^back$/i })).toBeTruthy();
       });
       await waitFor(() => expect(decideInboxCase).toHaveBeenCalled());
     },
@@ -785,6 +1042,7 @@ describe('InboxScheduler', () => {
       cases: [awaiting],
       available: true,
       refresh: vi.fn(),
+      revalidate: vi.fn(),
     };
     const { client } = makeClient(
       [awaiting],
@@ -821,4 +1079,208 @@ describe('InboxScheduler', () => {
     expect(await screen.findByRole('button', { name: 'Reject' })).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull();
   });
+
+  it('binds a reminder set from a stale detail to the latest snapshot revision', async () => {
+    const oldCase = makeCase({
+      id: 'wake-stale',
+      title: 'Stale detail wake case',
+      revision: 1,
+      updatedAt: 2,
+    });
+    const newCase = makeCase({
+      id: 'wake-stale',
+      title: 'Stale detail wake case',
+      revision: 2,
+      updatedAt: 5,
+      eventRefs: [{ id: 'e1', version: 'v2' }],
+    });
+    const key = caseWakeKey('alpha', 'wake-stale');
+    clearCaseWake('alpha', 'wake-stale');
+    const snapshot = { cases: [oldCase], available: true, refresh: vi.fn() };
+    const { client, getInboxCase } = makeClient([oldCase], {
+      [oldCase.id]: { case: oldCase, history: [] },
+    });
+    const onOpen = vi.fn();
+    const onEvents = vi.fn();
+    const renderTree = (cases: Sdk.DaemonInboxCase[]) => (
+      <I18nProvider language="en">
+        <InboxScheduler
+          client={client}
+          decisions={{ ...snapshot, cases }}
+          open
+          onOpen={onOpen}
+          onEvents={onEvents}
+        />
+      </I18nProvider>
+    );
+    const { rerender } = render(renderTree([oldCase]));
+    await openCase('Stale detail wake case');
+    expect(getInboxCase).toHaveBeenCalledTimes(1);
+    await screen.findByTestId('inbox-case-wake-toggle');
+
+    rerender(renderTree([newCase]));
+    fireEvent.click(screen.getByTestId('inbox-case-wake-toggle'));
+    fireEvent.click(await screen.findByRole('button', { name: 'In 30 min' }));
+    await waitFor(() => expect(readCaseWakeMap()[key]).toBeDefined());
+    const entry = readCaseWakeMap()[key]!;
+    expect(entry.revision).toBe(2);
+    expect(entry.eventVersions).toEqual(getCaseEventVersions(newCase));
+    const partitioned = partitionSnoozedCases([newCase], readCaseWakeMap(), {
+      now: Date.now(),
+    });
+    expect(partitioned.active).toEqual([]);
+    expect(partitioned.snoozed).toHaveLength(1);
+    act(() => clearCaseWake('alpha', 'wake-stale'));
+  });
+
+  it('keeps a reminder set from a detail newer than the loaded list', async () => {
+    const listedCase = makeCase({
+      id: 'wake-newer',
+      title: 'Newer detail wake case',
+      revision: 1,
+      updatedAt: 2,
+    });
+    const detailCase = makeCase({
+      id: 'wake-newer',
+      title: 'Newer detail wake case',
+      revision: 2,
+      updatedAt: 5,
+      eventRefs: [{ id: 'e1', version: 'v2' }],
+    });
+    const key = caseWakeKey('alpha', 'wake-newer');
+    clearCaseWake('alpha', 'wake-newer');
+    const snapshot = {
+      cases: [listedCase],
+      available: true,
+      refresh: vi.fn(),
+    };
+    const { client } = makeClient([listedCase], {
+      [listedCase.id]: { case: detailCase, history: [] },
+    });
+    render(
+      <I18nProvider language="en">
+        <InboxScheduler
+          client={client}
+          decisions={snapshot}
+          open
+          onOpen={vi.fn()}
+          onEvents={vi.fn()}
+        />
+      </I18nProvider>,
+    );
+    await openCase('Newer detail wake case');
+    await screen.findByTestId('inbox-case-wake-toggle');
+    fireEvent.click(screen.getByTestId('inbox-case-wake-toggle'));
+    fireEvent.click(await screen.findByRole('button', { name: 'In 30 min' }));
+    await waitFor(() => expect(readCaseWakeMap()[key]).toBeDefined());
+    const entry = readCaseWakeMap()[key]!;
+    expect(entry.revision).toBe(2);
+    const partitioned = partitionSnoozedCases([listedCase], readCaseWakeMap(), {
+      now: Date.now(),
+    });
+    expect(partitioned.active).toEqual([]);
+    expect(partitioned.snoozed).toHaveLength(1);
+    expect(partitioned.resolvedWakes).toEqual([]);
+    act(() => clearCaseWake('alpha', 'wake-newer'));
+  });
+  it('does not reopen the detail when Back is pressed while a decision is pending', async () => {
+    const awaiting = makeCase({ id: 'awaiting', title: 'Awaiting case' });
+    const detail: Sdk.DaemonInboxCaseDetail = {
+      case: awaiting,
+      history: [
+        {
+          at: 1,
+          state: 'awaiting_user',
+          reason: 'ready',
+          decisionId: 'd1',
+        },
+      ],
+    };
+    const pending = deferred<Sdk.DaemonInboxCase>();
+    const decideInboxCase = vi.fn().mockReturnValue(pending.promise);
+    const { client, getInboxCase, listInboxCases } = makeClient(
+      [awaiting],
+      { [awaiting.id]: detail },
+      { decideInboxCase },
+    );
+    renderScheduler(client);
+    await openCase('Awaiting case');
+    fireEvent.click(await screen.findByRole('button', { name: 'Approve' }));
+    await waitFor(() => expect(decideInboxCase).toHaveBeenCalled());
+    fireEvent.click(screen.getByRole('button', { name: /^back$/i }));
+    expect(screen.queryByRole('button', { name: /^back$/i })).toBeNull();
+    await act(async () => {
+      pending.resolve(awaiting);
+    });
+    await waitFor(() =>
+      expect(screen.queryByRole('button', { name: /^back$/i })).toBeNull(),
+    );
+    expect(getInboxCase).toHaveBeenCalledTimes(1);
+    expect(listInboxCases).toHaveBeenCalledTimes(2);
+    expect(screen.getByRole('button', { name: /Awaiting case/ })).toBeTruthy();
+  });
+
+  it.each(['back', 'escape'] as const)(
+    'ignores a late detail response after closing the case with %s',
+    async (trigger) => {
+      const awaiting = makeCase({ id: 'awaiting', title: 'Awaiting case' });
+      const detail: Sdk.DaemonInboxCaseDetail = {
+        case: awaiting,
+        history: [
+          {
+            at: 1,
+            state: 'awaiting_user',
+            reason: 'ready',
+            decisionId: 'd1',
+          },
+        ],
+      };
+      const pending = deferred<Sdk.DaemonInboxCaseDetail>();
+      const getInboxCase = vi
+        .fn()
+        .mockResolvedValueOnce(detail)
+        .mockReturnValueOnce(pending.promise);
+      const { client, listInboxCases } = makeClient(
+        [awaiting],
+        { [awaiting.id]: detail },
+        { getInboxCase },
+      );
+      const closeDetailRef: { current: (() => void) | null } = {
+        current: null,
+      };
+      render(
+        <I18nProvider language="en">
+          <InboxScheduler
+            client={client}
+            open
+            onOpen={vi.fn()}
+            onEvents={vi.fn()}
+            closeDetailRef={closeDetailRef}
+          />
+        </I18nProvider>,
+      );
+      await openCase('Awaiting case');
+      expect(
+        await screen.findByRole('button', { name: 'Approve' }),
+      ).toBeTruthy();
+      fireEvent.click(button('Refresh'));
+      await waitFor(() => expect(getInboxCase).toHaveBeenCalledTimes(2));
+      if (trigger === 'back') {
+        fireEvent.click(screen.getByRole('button', { name: /^back$/i }));
+      } else {
+        act(() => closeDetailRef.current?.());
+      }
+      expect(screen.queryByRole('button', { name: /^back$/i })).toBeNull();
+      await act(async () => {
+        pending.resolve({ case: awaiting, history: [] });
+      });
+      expect(screen.queryByRole('button', { name: /^back$/i })).toBeNull();
+      await waitFor(() =>
+        expect(
+          screen.getByRole('button', { name: /Awaiting case/ }),
+        ).toBeTruthy(),
+      );
+      expect(listInboxCases).toHaveBeenCalledTimes(2);
+    },
+  );
 });

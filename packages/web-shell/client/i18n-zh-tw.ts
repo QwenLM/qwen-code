@@ -2682,6 +2682,14 @@ export const ZH_TW: Record<string, MessageValue> = {
   'turnOutputs.artifactContentUnavailable': '內容不可用',
   'turnOutputs.artifactUnavailable': (v) =>
     v?.path ? `工作區中未找到該檔案 · ${v.path}` : '工作區中未找到該檔案',
+  'turnOutputs.sourceChanged': '原始檔案發佈後已修改',
+  'turnOutputs.sourceMissing': '原始檔案已不存在',
+  'turnOutputs.sourceUnavailable': '原始檔案無法使用',
+  'turnOutputs.downloadCurrentSource': '下載目前原始檔案',
+  'turnOutputs.downloadSourceChanged': (v) =>
+    `下載 ${v?.name ?? ''}（工作區原始檔案在發佈後已修改）`,
+  'turnOutputs.downloadSourceMissing': (v) =>
+    v?.path ? `工作區中未找到原始檔案：${v.path}` : '工作區中未找到原始檔案',
   'sidebar.label': '工作區側邊欄',
   'sidebar.home': '首頁',
   'sidebar.channelSettings': '設定',
@@ -3539,7 +3547,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'slash.category.system': '系統',
   'language.changed': (v) => `UI 語言已切換為 ${v?.language ?? ''}`,
   'language.current': (v) => `當前 UI 語言：${v?.language ?? ''}`,
-  'language.invalid': '語言無效。可用值：en, zh-CN, zh-TW, ru, ar',
+  'language.invalid': '語言無效。可用值：en, zh-CN, zh-TW, ru, ar, ja',
   'language.options': '可用選項：',
   'language.set': '設定 UI 語言',
   'language.outputBusy': '工作階段忙碌時無法修改輸出語言，請在閒置後重試。',
@@ -3547,7 +3555,7 @@ export const ZH_TW: Record<string, MessageValue> = {
     'Goal 正在佔用會話或狀態仍在載入，暫時無法修改輸出語言。',
   'language.refreshFailed': 'UI 語言已儲存，但未能完全生效。',
   'language.usage':
-    '用法：/language ui [en|zh-CN|zh-TW|ru|ar] [--project|--global] | output <language>',
+    '用法：/language ui [en|zh-CN|zh-TW|ru|ar|ja] [--project|--global] | output <language>',
   'localCommand.noSession':
     '當前還沒有會話。請先傳送第一條訊息，再使用這個命令。',
   'localCommand.diffNoWorkspace': '當前還沒有可用於檢視變更的工作區。',

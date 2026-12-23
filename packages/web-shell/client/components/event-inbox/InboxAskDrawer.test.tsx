@@ -1064,7 +1064,7 @@ describe('InboxAskDrawer', () => {
     const en = askMessages(0);
     const keys = Object.keys(en).sort();
     expect(keys.length).toBeGreaterThan(15);
-    for (const index of [1, 2, 3, 4] as const) {
+    for (const index of [1, 2, 3, 4, 5] as const) {
       const locale = askMessages(index);
       expect(Object.keys(locale).sort()).toEqual(keys);
       for (const key of keys) {

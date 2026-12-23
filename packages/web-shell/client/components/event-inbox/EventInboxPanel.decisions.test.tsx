@@ -16,11 +16,14 @@ import {
 } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
+  DaemonClient,
   DaemonInboxCase,
   DaemonInboxCaseDetail,
   DaemonSessionSummary,
 } from '@qwen-code/sdk/daemon';
 import { I18nProvider } from '../../i18n';
+import { resolveInboxDecisionScope } from './event-inbox-attention';
+import { useInboxDecisionSnapshot } from './use-inbox-decision-snapshot';
 
 const mocks = vi.hoisted(() => ({
   scopedSessions: [] as DaemonSessionSummary[],
@@ -420,5 +423,108 @@ describe('EventInboxPanel integrated decisions workbench', () => {
     expect(
       screen.queryByRole('button', { name: 'Redirect and replan' }),
     ).toBeNull();
+  });
+
+  it('revalidates a cached decision snapshot when returning from all events', async () => {
+    const fresh = makeCase('fresh', { title: 'Fresh case' });
+    mockClient.listInboxCases.mockResolvedValue({ items: [] });
+    await act(async () => {
+      render(
+        <I18nProvider language="en">
+          <EventInboxPanel includeOtherWorkspaces onOpenSession={vi.fn()} />
+        </I18nProvider>,
+      );
+    });
+    expect(await screen.findByText('No cases in this view')).toBeTruthy();
+    expect(mockClient.listInboxCases).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole('button', { name: 'All events' }));
+    const decisionsButton = await screen.findByRole('button', {
+      name: 'Needs my decision',
+    });
+    mockClient.listInboxCases.mockResolvedValue({ items: [fresh] });
+    fireEvent.click(decisionsButton);
+    expect(
+      await screen.findByRole('button', { name: /Fresh case/ }),
+    ).toBeTruthy();
+    expect(mockClient.listInboxCases).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps the previous decision list when revalidation fails after a 503', async () => {
+    const active = makeCase('active', { title: 'Active decision' });
+    const done = makeCase('done', {
+      title: 'Finished work',
+      state: 'completed',
+      decision: undefined,
+    });
+    let awaitingCalls = 0;
+    mockClient.listInboxCases.mockImplementation(
+      async (query: { state?: string }) => {
+        if (query.state === 'awaiting_user') {
+          awaitingCalls += 1;
+          if (awaitingCalls === 1) return { items: [active] };
+          throw Object.assign(new Error('unavailable'), { status: 503 });
+        }
+        return { items: [done] };
+      },
+    );
+    await act(async () => {
+      render(
+        <I18nProvider language="en">
+          <EventInboxPanel includeOtherWorkspaces onOpenSession={vi.fn()} />
+        </I18nProvider>,
+      );
+    });
+    expect(
+      await screen.findByRole('button', { name: /Active decision/ }),
+    ).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Completed' }));
+    expect(
+      await screen.findByRole('button', { name: /Finished work/ }),
+    ).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Needs my decision' }));
+    await waitFor(() => expect(awaitingCalls).toBe(2));
+    expect(
+      await screen.findByRole('button', { name: /Active decision/ }),
+    ).toBeTruthy();
+    expect(screen.queryByText("Couldn't load decisions.")).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+    expect(screen.queryByText('No cases in this view')).toBeNull();
+  });
+
+  it('returns an auto-opened workbench to raw events when the scheduler is confirmed off', async () => {
+    mockClient.listInboxCases.mockResolvedValue({ items: [] });
+    const scope = resolveInboxDecisionScope(
+      mocks.outerConnection.capabilities.workspaces,
+    );
+    function SnapshotProbe() {
+      useInboxDecisionSnapshot(mockClient as unknown as DaemonClient, scope);
+      return null;
+    }
+    render(<SnapshotProbe />);
+    await waitFor(() =>
+      expect(mockClient.listInboxCases).toHaveBeenCalledTimes(1),
+    );
+    await act(async () => {});
+    mockClient.getInboxAgentStatus.mockResolvedValue({
+      mode: 'off',
+      queued: 0,
+      running: 0,
+      callsLastHour: 0,
+      createdLastDay: 0,
+    });
+    await act(async () => {
+      render(
+        <I18nProvider language="en">
+          <EventInboxPanel includeOtherWorkspaces onOpenSession={vi.fn()} />
+        </I18nProvider>,
+      );
+    });
+    await waitFor(() =>
+      expect(screen.queryByRole('region', { name: 'Inbox Agent' })).toBeNull(),
+    );
+    expect(screen.queryByText('No cases in this view')).toBeNull();
+    expect(
+      screen.getByTestId('event-inbox-list-pane').hasAttribute('inert'),
+    ).toBe(false);
   });
 });
