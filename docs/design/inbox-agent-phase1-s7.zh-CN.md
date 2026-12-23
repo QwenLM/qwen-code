@@ -4,7 +4,7 @@
 
 ## 范围
 
-手动助手无法查看或纠正调度任务。在 `packages/sdk-typescript` 实现 S0 七个操作，原位扩展 `packages/web-shell`。不改 daemon、调度、权限或持久化。
+手动助手无法查看或纠正调度任务。在 `packages/sdk-typescript` 实现 [S0](inbox-agent-phase1.zh-CN.md) 七个操作，原位扩展 `packages/web-shell`。不改 daemon、调度、权限或持久化。
 
 ## 决策
 

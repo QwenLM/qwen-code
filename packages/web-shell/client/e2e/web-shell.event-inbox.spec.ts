@@ -299,6 +299,8 @@ for (const width of [390, 1360]) {
     const previews: unknown[] = [];
     const patches: unknown[] = [];
     const filters: string[] = [];
+    let savedWorkspaces = [...settings.workspaceIds];
+    let removedCaseRequests = 0;
     await page.route('**/daemon/inbox/agent/**', (route) => {
       const req = route.request();
       const url = new URL(req.url());
@@ -368,11 +370,13 @@ for (const width of [390, 1360]) {
       switch (url.pathname.split('/').pop()) {
         case 'settings':
           if (req.method() === 'PATCH') {
-            patches.push(req.postDataJSON());
+            const payload = req.postDataJSON();
+            patches.push(payload);
             if (patches.length === 2)
               return route.fulfill({ status: 409, json: {} });
             if (patches.length === 3)
               return route.fulfill({ status: 400, json: {} });
+            savedWorkspaces = [...payload.settings.workspaceIds];
           }
           return reply({
             revision: 1 + patches.length,
@@ -380,6 +384,7 @@ for (const width of [390, 1360]) {
               ? {
                   ...settings,
                   mode: 'off',
+                  workspaceIds: savedWorkspaces,
                   instructions:
                     patches.length === 2 ? 'Other tab' : settings.instructions,
                 }
@@ -397,6 +402,7 @@ for (const width of [390, 1360]) {
           });
         case 'cases':
           filters.push(url.searchParams.get('state') ?? '');
+          if (!savedWorkspaces.includes('project')) return reply({ items: [] });
           if (url.searchParams.get('cursor') === 'a+b')
             return reply({
               items: [{ ...item, id: 'second', title: 'Second case' }],
@@ -421,6 +427,10 @@ for (const width of [390, 1360]) {
             ],
           });
         case 'u':
+          if (!savedWorkspaces.includes('project')) {
+            removedCaseRequests += 1;
+            return route.fulfill({ status: 404, json: {} });
+          }
           return reply({
             case: unconfirmed,
             history: [
@@ -558,6 +568,22 @@ for (const width of [390, 1360]) {
     expect(patches[2]).toEqual({
       revision: 3,
       settings: { ...settings, mode: 'off', instructions: 'invalid draft' },
+    });
+    await agent.getByRole('checkbox', { name: 'extra', exact: true }).click();
+    await agent.getByRole('checkbox', { name: 'project', exact: true }).click();
+    await button('Save settings').click();
+    await expect(agent).toContainText('Settings saved');
+    await expect(agent).not.toContainText('Request failed');
+    await expect(agent).not.toContainText('receipt_unknown');
+    expect(removedCaseRequests).toBe(0);
+    expect(patches[3]).toEqual({
+      revision: 3,
+      settings: {
+        ...settings,
+        mode: 'off',
+        workspaceIds: ['extra'],
+        instructions: 'invalid draft',
+      },
     });
     expect(writes).toHaveLength(2);
     await button('Raw events').click();

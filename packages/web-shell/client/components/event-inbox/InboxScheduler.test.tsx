@@ -452,6 +452,115 @@ describe('InboxScheduler', () => {
     expect(await screen.findByText(/kept-detail/)).toBeTruthy();
   });
 
+  it('clears the open case and reports saved when removing its project', async () => {
+    const item = makeCase({ id: 'case-a', workspaceId: 'alpha' });
+    const other = makeCase({
+      id: 'case-b',
+      title: 'Beta maintenance',
+      workspaceId: 'beta',
+    });
+    let authorized = ['alpha', 'beta'];
+    const snapshot = (): Sdk.DaemonInboxAgentSettingsView => ({
+      ...view,
+      revision: authorized.length === 2 ? 1 : 2,
+      settings: { ...settings, workspaceIds: [...authorized] },
+    });
+    const getSettings = vi.fn(() => Promise.resolve(snapshot()));
+    const getCase = vi.fn((id: string) => {
+      const found = [item, other].find(
+        (entry) => entry.id === id && authorized.includes(entry.workspaceId),
+      );
+      return found
+        ? Promise.resolve({
+            case: found,
+            history: [
+              { at: 2, state: 'awaiting_user', reason: `detail-${id}` },
+            ],
+          })
+        : Promise.reject(Object.assign(new Error('missing'), { status: 404 }));
+    });
+    const { client } = makeClient(
+      [item, other],
+      {},
+      {
+        getInboxAgentSettings: getSettings,
+        listInboxCases: vi.fn(() =>
+          Promise.resolve({
+            items: [item, other].filter((entry) =>
+              authorized.includes(entry.workspaceId),
+            ),
+          }),
+        ),
+        getInboxCase: getCase,
+        updateInboxAgentSettings: vi.fn(
+          ({ settings: next }: { settings: Sdk.DaemonInboxAgentSettings }) => {
+            authorized = [...next.workspaceIds];
+            return Promise.resolve(snapshot());
+          },
+        ),
+      },
+    );
+    renderScheduler(client);
+    await openCase('PR maintenance');
+    expect(await screen.findByText(/detail-case-a/)).toBeTruthy();
+    expect(getCase).toHaveBeenCalledTimes(1);
+    fireEvent.click(button('Settings'));
+    fireEvent.click(screen.getByLabelText('alpha'));
+    fireEvent.click(button('Save settings'));
+    expect(await screen.findByText('Settings saved')).toBeTruthy();
+    expect(screen.queryByText(/Request failed/)).toBeNull();
+    expect(screen.queryByText(/detail-case-a/)).toBeNull();
+    expect(await screen.findByText(/Beta maintenance/)).toBeTruthy();
+    expect(getCase).toHaveBeenCalledTimes(1);
+    expect(getSettings).toHaveBeenCalledTimes(1);
+  });
+
+  it('skips reloading an unauthorized open case on conflict and refresh', async () => {
+    const item = makeCase({ id: 'case-a', workspaceId: 'alpha' });
+    const removed: Sdk.DaemonInboxAgentSettingsView = {
+      ...view,
+      revision: 2,
+      settings: { ...settings, workspaceIds: ['beta'] },
+    };
+    const initial: Sdk.DaemonInboxAgentSettingsView = {
+      ...view,
+      revision: 1,
+      settings: { ...settings, workspaceIds: ['alpha', 'beta'] },
+    };
+    const {
+      client,
+      getInboxAgentSettings,
+      getInboxCase,
+      updateInboxAgentSettings,
+    } = makeClient([item], {
+      [item.id]: {
+        case: item,
+        history: [{ at: 2, state: 'awaiting_user', reason: 'detail-a' }],
+      },
+    });
+    getInboxAgentSettings
+      .mockResolvedValueOnce(initial)
+      .mockResolvedValue(removed);
+    updateInboxAgentSettings.mockRejectedValueOnce(
+      Object.assign(new Error('conflict'), { status: 409 }),
+    );
+    renderScheduler(client);
+    await openCase('PR maintenance');
+    expect(await screen.findByText(/detail-a/)).toBeTruthy();
+    getInboxCase.mockRejectedValue(
+      Object.assign(new Error('missing'), { status: 404 }),
+    );
+    fireEvent.click(button('Settings'));
+    fireEvent.click(button('Save settings'));
+    expect(await screen.findByText(/Changed elsewhere/)).toBeTruthy();
+    expect(screen.queryByText(/Request failed/)).toBeNull();
+    expect(getInboxCase).toHaveBeenCalledTimes(1);
+    fireEvent.click(button('Refresh'));
+    await waitFor(() => expect(button('Refresh').disabled).toBe(false));
+    expect(screen.queryByText(/Request failed/)).toBeNull();
+    expect(getInboxCase).toHaveBeenCalledTimes(1);
+  });
+
   it('clears a displayed preview when the draft is edited', async () => {
     const item = makeCase();
     const { client, previewInboxAgent } = makeClient([item], {

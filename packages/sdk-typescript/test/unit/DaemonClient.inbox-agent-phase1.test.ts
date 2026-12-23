@@ -105,9 +105,16 @@ const routes: Array<{
     response: view,
     invalid: [
       { policies: [{ ...policy, prSignals: [false] }] },
+      { policies: [{ ...policy, prSignals: [] }] },
+      {
+        policies: [
+          { ...policy, eventKinds: ['turn_errored'], prSignals: ['failingCi'] },
+        ],
+      },
       { policies: [{ ...policy, workspaceIds: ['other'] }] },
       { policies: [policy, policy] },
       { session: { ...settings.session, strategy: 'random' } },
+      { knowledge: [{ workspaceId: 'other', text: 'a' }] },
       { knowledge: [{ workspaceId: 'w', text: 'a', path: 'b' }] },
       { knowledge: [{ workspaceId: 'w' }] },
       ...[0, -1, 1.5].map((maxAttemptsPerCase) => ({

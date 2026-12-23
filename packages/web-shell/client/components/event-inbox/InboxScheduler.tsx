@@ -147,15 +147,16 @@ export function InboxScheduler({
     async (
       signal: AbortSignal,
       state: Filter,
-      id?: string,
+      selected?: Pick<DaemonInboxCase, 'id' | 'workspaceId'>,
       discover = false,
+      initial?: DaemonInboxAgentSettingsView,
     ) => {
       setDetail(undefined);
       setSession('');
       setPreview(undefined);
       setPage(undefined);
       setStatus(undefined);
-      const snapshot = await client.getInboxAgentSettings(signal);
+      const snapshot = initial ?? (await client.getInboxAgentSettings(signal));
       if (signal.aborted) return;
       setView(snapshot);
       if (discover) onOpen(true);
@@ -166,8 +167,11 @@ export function InboxScheduler({
       if (signal.aborted) return;
       setStatus(stats);
       setPage(cases);
-      if (id) {
-        const next = await client.getInboxCase(id, signal);
+      if (
+        selected &&
+        snapshot.settings.workspaceIds.includes(selected.workspaceId)
+      ) {
+        const next = await client.getInboxCase(selected.id, signal);
         if (!signal.aborted) setDetail(next);
       }
     },
@@ -230,7 +234,7 @@ export function InboxScheduler({
       if (reloadOnError || (conflict && reloadOnConflict)) {
         setView(undefined);
         try {
-          await load(signal, filter, item?.id);
+          await load(signal, filter, item);
         } catch {
           if (!signal.aborted) setNotice('failed');
         }
@@ -249,20 +253,20 @@ export function InboxScheduler({
         signal,
       );
       if (signal.aborted) return;
-      setView(saved);
       setEditing(false);
       setNotice('saved');
-      await load(signal, filter, item?.id);
+      await load(signal, filter, item, false, saved);
     });
   }
   function decide(choice: DaemonInboxCaseChoice['choice']) {
     if (!item) return;
-    const { id, revision } = item;
+    const selected = item;
+    const { id, revision } = selected;
     const submit = (request: DaemonInboxCaseChoice) => {
       void run(
         async (signal) => {
           await client.decideInboxCase(id, request, signal);
-          if (!signal.aborted) await load(signal, filter, id);
+          if (!signal.aborted) await load(signal, filter, selected);
         },
         { reloadOnError: true },
       );
@@ -358,9 +362,7 @@ export function InboxScheduler({
               size="sm"
               variant="ghost"
               disabled={busy}
-              onClick={() =>
-                void run((signal) => load(signal, filter, item?.id))
-              }
+              onClick={() => void run((signal) => load(signal, filter, item))}
             >
               {t('eventInbox.refresh')}
             </Button>
