@@ -132,6 +132,7 @@ import {
   defaultManagedRightPanelLabelKey,
   hasAnyManagedRightPanelSurface,
   isManagedRightPanelAvailable,
+  managedPanelFiles,
   markManagedPanelClosed,
   readPersistedManagedPanelSession,
   useManagedRightPanelLayout,
@@ -1066,9 +1067,16 @@ function ManagedSessionsContent({
     knownCapabilities.sessionId === sessionId
       ? knownCapabilities.capabilities
       : undefined);
+  const filesSummary =
+    sessionEnded || detail.signals?.session ? undefined : summary;
+  const panelFiles = useMemo(
+    () => managedPanelFiles(provider, sessionId, filesSummary),
+    [provider, sessionId, filesSummary],
+  );
   const rightPanelAvailable = isManagedRightPanelAvailable(
     provider,
     panelCapabilities,
+    panelFiles,
   );
   useEffect(() => {
     if (detail.summary && !rightPanelAvailable) setOutputTarget(undefined);
@@ -3516,6 +3524,15 @@ function ManagedSessionsContent({
                 }
                 hideWorkspaceIcon={!showManagedSessionHeader}
                 workspaceName={summary.workspace?.workspaceId}
+                onOpenFiles={
+                  panelFiles
+                    ? () =>
+                        openRightPanel({
+                          sessionId: summary.sessionId,
+                          kind: 'files',
+                        })
+                    : undefined
+                }
                 location={
                   showManagedSessionHeader
                     ? (() => {
@@ -3638,6 +3655,7 @@ function ManagedSessionsContent({
                           kind: defaultManagedRightPanelKind(
                             provider,
                             summary.capabilities,
+                            panelFiles,
                           ),
                         })
                       }
@@ -3646,6 +3664,7 @@ function ManagedSessionsContent({
                         defaultManagedRightPanelLabelKey(
                           provider,
                           summary.capabilities,
+                          panelFiles,
                         ),
                       )}
                     </Button>
@@ -4736,6 +4755,7 @@ function ManagedSessionsContent({
                   : provider.toolResults
               }
               provider={provider}
+              files={panelFiles}
               capabilities={panelCapabilities}
               running={Boolean(active)}
               sessionId={sessionId}
