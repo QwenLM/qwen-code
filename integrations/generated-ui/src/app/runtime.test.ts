@@ -587,7 +587,7 @@ describe('UiRuntime', () => {
     });
   });
 
-  describe('copy and download', () => {
+  describe('copy, download and send', () => {
     it('carries one effect from a click handler, including its microtasks', () => {
       const runtime = createRuntime();
       runtime.initialize(
@@ -595,12 +595,23 @@ describe('UiRuntime', () => {
          ui.on('export', 'click', () =>
            Promise.resolve().then(() =>
              ui.download('plans', 'text/csv', 'plan,payment\\n')));
+         ui.on('submit', 'click', () =>
+           ui.send('My values are R=' + ui.input('r').value + '.'));
          ui.on('look', 'click', () => ui.text('out', 'looked'));`,
         {},
       );
       expect(runtime.dispatch(event('copy'), {})).toEqual({
         patches: [],
         effect: { kind: 'copy', text: 'Total: 12.30' },
+        handled: true,
+      });
+      expect(
+        runtime.dispatch(event('submit'), {
+          r: { value: '1', checked: false },
+        }),
+      ).toEqual({
+        patches: [],
+        effect: { kind: 'send', text: 'My values are R=1.' },
         handled: true,
       });
       expect(runtime.dispatch(event('export'), {})).toEqual({
@@ -626,7 +637,8 @@ describe('UiRuntime', () => {
            try { call(); return 'ok'; }
            catch (error) { return error.name + ': ' + error.message; }
          }
-         const atInit = attempt(() => ui.copy('a'));
+         const atInit = attempt(() => ui.send('a'));
+         String.prototype.trim = () => 'forged';
          ui.on('field', 'input', () => ui.text('out', attempt(() => ui.copy('a'))));
          ui.on('run', 'click', () => {
            const results = [
@@ -637,8 +649,11 @@ describe('UiRuntime', () => {
              () => ui.download('x'.repeat(101), 'text/csv', 'a'),
              () => ui.download('a', 'text/html', 'a'),
              () => ui.download('a', 'text/plain', 'x'.repeat(${64 * 1024 + 1})),
+             () => ui.send(' \\n'),
+             () => ui.send(1),
+             () => ui.send('x'.repeat(${16 * 1024 + 1})),
              () => ui.copy('first'),
-             () => ui.copy('second'),
+             () => ui.send('second'),
            ].map(attempt);
            ui.text('out', JSON.stringify([atInit].concat(results)));
          });`,
@@ -657,7 +672,7 @@ describe('UiRuntime', () => {
       const round = runtime.dispatch(event('run'), {});
       expect(round.effect).toEqual({ kind: 'copy', text: 'first' });
       expect(JSON.parse(round.patches[0].value)).toEqual([
-        'Error: ui.copy can only be called while handling a click.',
+        'Error: ui.send can only be called while handling a click.',
         'TypeError: ui.copy needs non-empty text.',
         'TypeError: ui.copy needs non-empty text.',
         'RangeError: ui.copy text exceeds 16 KiB.',
@@ -665,8 +680,11 @@ describe('UiRuntime', () => {
         'RangeError: ui.download file name exceeds 100 characters.',
         'TypeError: ui.download supports text/csv, text/plain, application/json, text/markdown.',
         'RangeError: ui.download text exceeds 64 KiB.',
+        'TypeError: ui.send needs non-empty text.',
+        'TypeError: ui.send needs non-empty text.',
+        'RangeError: ui.send text exceeds 16 KiB.',
         'ok',
-        'Error: A click can copy or download only once.',
+        'Error: A click can copy, download or send only once.',
       ]);
     });
 

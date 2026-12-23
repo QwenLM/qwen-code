@@ -79,7 +79,6 @@ final class HarnessRequestChannel extends HttpClient {
             "/session/:id/prompt",
             "/session/:id/cancel",
             "/session/:id/status",
-            "/session/:id/events",
             "/session/:id/events/push",
             "/session/:id/transcript",
             "/session/:id/lifecycle",
