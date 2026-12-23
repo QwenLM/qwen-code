@@ -14,7 +14,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, expect, it } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import {
   createInboxCaseStore,
   type InboxCaseStore,
@@ -430,4 +430,60 @@ it('holds ambiguous turns until the interrupted dispatch is reconciled', () => {
   store.acknowledge(p.id, p.key, receipt);
   expect(store.ingest(turn).case.id).toBe(p.id);
   expect(store.list().items).toHaveLength(1);
+});
+it('batches startup recovery for multiple interrupted cases into one write', () => {
+  const p1 = dispatch();
+  const c2 = store.ingest({
+    ...signal,
+    source: { ...signal.source, pr: 8 },
+    event: { id: 'ci-8', version: '1' },
+  }).case;
+  store.analyze(c2.id, c2.revision);
+  const c3 = store.ingest({
+    ...signal,
+    source: { ...signal.source, pr: 9 },
+    event: { id: 'ci-9', version: '1' },
+  }).case;
+  store.analyze(c3.id, c3.revision);
+
+  const stringifySpy = vi.spyOn(JSON, 'stringify');
+  try {
+    store = open();
+    expect(stringifySpy).toHaveBeenCalledTimes(1);
+  } finally {
+    stringifySpy.mockRestore();
+  }
+  expect(store.get(p1.id).case.state).toBe('awaiting_user');
+  expect(store.get(c2.id).case.state).toBe('pending');
+  expect(store.get(c3.id).case.state).toBe('pending');
+  const reopened = open();
+  expect(reopened.get(p1.id).case.state).toBe('awaiting_user');
+  expect(reopened.get(c2.id).case.state).toBe('pending');
+  expect(reopened.get(c3.id).case.state).toBe('pending');
+});
+it('names the blocked session and case on reserve -> cancel -> turn ingest and unblocks on notDelivered', () => {
+  const p = dispatch();
+  const cancelled = store.decide(p.id, {
+    revision: store.get(p.id).case.revision,
+    choice: 'cancel',
+  });
+  expect(cancelled.state).toBe('cancelled');
+  store = open();
+  const turn = {
+    ...signal,
+    event: { id: 'turn', version: 'v' },
+    source: { sessionId: 's', turnId: 't' },
+  };
+  let err: unknown;
+  try {
+    store.ingest(turn);
+  } catch (e) {
+    err = e;
+  }
+  expect(err).toBeInstanceOf(Error);
+  expect(String(err)).toContain('409');
+  expect(String(err)).toContain('s');
+  expect(String(err)).toContain(p.id);
+  expect(store.notDelivered(p.id, p.key).state).toBe('cancelled');
+  expect(store.ingest(turn).accepted).toBe(true);
 });
