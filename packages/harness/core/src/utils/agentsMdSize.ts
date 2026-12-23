@@ -130,7 +130,7 @@ export function formatAgentsMdSizeWarning(
   snapshot: AgentsMdSizeSnapshot,
 ): string {
   return (
-    `Project AGENTS.md instruction chain reached the size budget (${snapshot.totalBytes.toLocaleString()} bytes >= ${snapshot.thresholdBytes.toLocaleString()} bytes). Large instructions may impact performance. This warning does not truncate content; consider shortening these files:\n` +
+    `Project AGENTS.md files reached the size warning threshold (${snapshot.totalBytes.toLocaleString()} bytes >= ${snapshot.thresholdBytes.toLocaleString()} bytes on disk). Automatic injection limits project AGENTS.md to 24 KiB per file and 32 KiB in total. Consider shortening these files:\n` +
     snapshot.files
       .map((file) => `  ${file.path} (${file.bytes.toLocaleString()} bytes)`)
       .join('\n')

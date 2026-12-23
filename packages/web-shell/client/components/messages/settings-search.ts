@@ -22,7 +22,8 @@ export type LocalSettingKey =
   | 'careMode'
   | 'arrowKeyHistory'
   | 'browserNotifications'
-  | 'readAloud';
+  | 'readAloud'
+  | 'markdownSelectionActions';
 export type SectionCardKey = 'live' | 'local-control' | 'model-management';
 
 export interface SearchableModelEntry {
@@ -92,13 +93,12 @@ export function isSettingVisibleInScope(
 ): boolean {
   if (
     setting.key === 'serve.newSessionModel' ||
-    setting.key === 'serve.subSessionModel'
+    setting.key === 'serve.subSessionModel' ||
+    setting.key === 'serve.newSessionEffort' ||
+    setting.key === 'serve.subSessionEffort'
   ) {
-    return (
-      scope === 'workspace' &&
-      workspaceSettingsWritable &&
-      isSettingWritableInScope(setting, scope)
-    );
+    if (scope === 'workspace' && !workspaceSettingsWritable) return false;
+    return isSettingWritableInScope(setting, scope);
   }
   if (setting.key === 'general.displayLanguage' && scope !== 'user') {
     return false;
@@ -112,7 +112,9 @@ export function isSettingVisibleInScope(
     return false;
   }
   if (setting.key === OUTPUT_LANGUAGE_SETTING_KEY && scope === 'workspace') {
-    return false;
+    return (
+      workspaceSettingsWritable && isSettingWritableInScope(setting, scope)
+    );
   }
   // Daemon-declared user-only settings (and the legacy fallback for older
   // daemons) must not render as editable workspace rows that answer 400.
@@ -287,6 +289,20 @@ export function matchesLocalSettingQuery(
       t('readAloud.settings.voice'),
       t('readAloud.settings.voiceAuto'),
       t('readAloud.settings.rate'),
+    ];
+    return terms.some((term) => term.toLowerCase().includes(normalizedQuery));
+  }
+  if (localKey === 'markdownSelectionActions') {
+    const terms = [
+      'ui.markdownSelectionActions',
+      'builtin:markdown-selection-actions',
+      'markdown',
+      'selection',
+      'annotation',
+      'template',
+      'quick action',
+      t('settings.markdownSelectionActions.title'),
+      t('settings.markdownSelectionActions.description'),
     ];
     return terms.some((term) => term.toLowerCase().includes(normalizedQuery));
   }

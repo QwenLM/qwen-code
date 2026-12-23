@@ -3,11 +3,8 @@ package com.alibaba.qwen.code.managedagent.harness;
 import com.alibaba.qwen.code.daemon.CancelManagedRuntime;
 import com.alibaba.qwen.code.daemon.CreateHarnessSession;
 import com.alibaba.qwen.code.daemon.DaemonApprovalMode;
-import com.alibaba.qwen.code.daemon.DaemonEvent;
 import com.alibaba.qwen.code.daemon.DaemonException;
 import com.alibaba.qwen.code.daemon.DaemonHttpException;
-import com.alibaba.qwen.code.daemon.GetHarnessTranscript;
-import com.alibaba.qwen.code.daemon.HarnessEventStream;
 import com.alibaba.qwen.code.daemon.HarnessSessionRef;
 import com.alibaba.qwen.code.daemon.HarnessSessionStatus;
 import com.alibaba.qwen.code.daemon.HostedHarnessClient;
@@ -17,7 +14,6 @@ import com.alibaba.qwen.code.daemon.LoadHarnessSession;
 import com.alibaba.qwen.code.daemon.ManagedSessionStoreConnection;
 import com.alibaba.qwen.code.daemon.PromptReceipt;
 import com.alibaba.qwen.code.daemon.SessionCreationOutcomeUnknownException;
-import com.alibaba.qwen.code.daemon.StreamHarnessEvents;
 import com.alibaba.qwen.code.daemon.SubmitHarnessTurn;
 import com.alibaba.qwen.code.managedagent.contracts.catalog.AgentDefinitionExtensions;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
@@ -834,13 +830,6 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
                 attached.getHarnessEventEpoch());
     }
 
-    @Override
-    public Admission submit(String tenantId, String sessionId,
-            String promptId,
-            List<Map<String, Object>> input, String payloadDigest) {
-        return doSubmit(tenantId, sessionId, promptId, input, payloadDigest, null);
-    }
-
     /** The pool keeps a leased prompt queued on its channel; this client sends it as it comes. */
     @Override
     public Admission submit(String tenantId, String sessionId, String promptId,
@@ -1141,11 +1130,6 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
     }
 
     @Override
-    public boolean supportsEventIngest() {
-        return sessionStore.isEnabled() && feature(HarnessFeature.EVENT_INGEST);
-    }
-
-    @Override
     public SideQueryTarget prepareSideQuery(String tenantId, String sessionId) {
         if (!supportsSideQueries()) {
             throw new ManagedAgentException(409, "unsupported_feature", "Hosted side queries are unavailable.");
@@ -1405,34 +1389,6 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
     }
 
     @Override
-    public SourceStream stream(String tenantId, String sessionId,
-            long lastEventId,
-            String eventEpoch) {
-        return doStream(tenantId, sessionId, lastEventId, eventEpoch);
-    }
-
-    private SourceStream doStream(String tenantId, String sessionId,
-            long lastEventId, String eventEpoch) {
-        HarnessSessionRef ref = attachment(tenantId, sessionId, false);
-        return openStream(client(), ref, lastEventId, eventEpoch);
-    }
-
-    @Override
-    public SourceStream observeStream(String tenantId, String sessionId, String bootId,
-            long lastEventId, String eventEpoch) {
-        requireShellApproval(sessions.requireSession(tenantId, sessionId));
-        HarnessSessionRef ref = attachments.get(attachmentKey(tenantId, sessionId));
-        if (bootId == null || ref == null || !bootId.equals(ref.getHarnessBootId())) {
-            throw new IllegalStateException("Original Harness attachment is unavailable");
-        }
-        HostedHarnessClient source = client();
-        if (!bootId.equals(source.capabilities().getBootId())) {
-            throw new IllegalStateException("Original Harness generation is unavailable");
-        }
-        return openStream(source, ref, lastEventId, eventEpoch);
-    }
-
-    @Override
     public void pushEvents(String tenantId, String sessionId, String holderBootId, String turnId,
             String promptId, String eventEpoch, long afterSequence, long deadlineNanos) {
         requireShellApproval(sessions.requireSession(tenantId, sessionId));
@@ -1458,49 +1414,6 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
             throw new IllegalStateException("Original Harness attachment is unavailable");
         }
         source.pushUnattachedEvents(sessionId, turnId, promptId, eventEpoch, afterSequence);
-    }
-
-    private SourceStream openStream(HostedHarnessClient source, HarnessSessionRef ref,
-            long lastEventId, String eventEpoch) {
-        HarnessEventStream stream = source.streamEvents(
-                StreamHarnessEvents.builder()
-                        .session(ref)
-                        .lastEventId(lastEventId)
-                        .eventEpoch(eventEpoch)
-                        .build());
-        return new SourceStream() {
-            @Override
-            public String eventEpoch() {
-                return stream.getEventEpoch();
-            }
-
-            @Override
-            public SourceEvent next() {
-                DaemonEvent event = stream.next();
-                return event == null ? null : new SourceEvent(event.getId(),
-                        event.getType(), event.getData(),
-                        event.getPromptId(), event.getMetadata());
-            }
-
-            @Override
-            public boolean recoveryBlocked(long afterEventId) {
-                var status = source.getStatus(ref);
-                Object blocked = status.getRaw().get("recoveryBlocked");
-                if (blocked != null && !(blocked instanceof Boolean)) {
-                    throw new IllegalStateException(
-                            "Hosted Harness recoveryBlocked is not a boolean");
-                }
-                return !status.hasActivePrompt() && Boolean.TRUE.equals(blocked)
-                        && source.getTranscript(GetHarnessTranscript.builder()
-                                .session(ref).cursor(Long.toString(afterEventId)).limit(1).build())
-                                .getEvents().isEmpty();
-            }
-
-            @Override
-            public void close() {
-                stream.close();
-            }
-        };
     }
 
     @Override

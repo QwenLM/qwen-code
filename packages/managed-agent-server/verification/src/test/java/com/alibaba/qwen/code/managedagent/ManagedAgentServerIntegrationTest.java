@@ -5,6 +5,7 @@ import com.alibaba.qwen.code.managedagent.api.TenantContextFilter;
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels;
+import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessHttpFailure;
 import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessRuntimeRecovery;
@@ -19,9 +20,11 @@ import com.alibaba.qwen.code.managedagent.model.StoreModels.MessagePage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationKind;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.ProjectedEvent;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionMutationKind;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnRecord;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedAgentStore;
 import com.alibaba.qwen.code.managedagent.session.HarnessCoordinator;
+import com.alibaba.qwen.code.managedagent.session.HarnessEventProjector;
 import com.alibaba.qwen.code.managedagent.session.ManagedAgentService;
 import com.alibaba.qwen.code.managedagent.session.SessionEventHub;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
@@ -38,6 +41,7 @@ import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.ApplicationContext;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
+import org.springframework.context.annotation.Lazy;
 import org.springframework.context.annotation.Primary;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -50,7 +54,6 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Clock;
 import java.time.Duration;
-import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -69,6 +72,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -3264,13 +3268,18 @@ class ManagedAgentServerIntegrationTest {
     static class FixtureConfiguration {
         @Bean
         @Primary
-        FixtureHarness fixtureHarness(@Qualifier("managedJdbcTemplate") JdbcTemplate jdbc) {
-            return new FixtureHarness(jdbc);
+        FixtureHarness fixtureHarness(@Qualifier("managedJdbcTemplate") JdbcTemplate jdbc,
+                @Lazy AgentStateStore store, HarnessEventProjector projector) {
+            return new FixtureHarness(jdbc, store, projector);
         }
     }
 
     static final class FixtureHarness implements HarnessConnector {
         static final String BOOT_ID = "11111111-1111-4111-8111-111111111111";
+        private final JdbcTemplate jdbc;
+        private final AgentStateStore store;
+        private final HarnessEventProjector projector;
+        private final Set<String> activePushes = ConcurrentHashMap.newKeySet();
         private final Map<String, String> promptIds =
                 new ConcurrentHashMap<>();
         private final AtomicInteger submits = new AtomicInteger();
@@ -3305,7 +3314,11 @@ class ManagedAgentServerIntegrationTest {
         /** H6b: the automation funnel this fixture answers for. */
         final AutomationHarnessFake automations;
 
-        FixtureHarness(JdbcTemplate jdbc) {
+        FixtureHarness(JdbcTemplate jdbc, AgentStateStore store,
+                HarnessEventProjector projector) {
+            this.jdbc = jdbc;
+            this.store = store;
+            this.projector = projector;
             automations = new AutomationHarnessFake((sessionId, schedule) -> {
                 String tenantId = jdbc.queryForObject("SELECT tenant_id FROM ma_session"
                         + " WHERE session_id = ?", String.class, sessionId);
@@ -3329,6 +3342,11 @@ class ManagedAgentServerIntegrationTest {
         public Attachment createOrLoad(String tenantId, String sessionId,
                 boolean created) {
             sessions.add(sessionId);
+            jdbc.update("UPDATE ma_session SET harness_instance_id = ?, harness_owner_boot_id = ?,"
+                    + " harness_placement_epoch = GREATEST(harness_placement_epoch, 1),"
+                    + " harness_placement_state = 'ACTIVE', is_harness_pull_held = 1"
+                    + " WHERE tenant_id = ? AND session_id = ?",
+                    BOOT_ID, BOOT_ID, tenantId, sessionId);
             // Keyed by tenant: a shared-scope fixture consumes its own arm;
             // another test's background claim can never steal it.
             return new Attachment(BOOT_ID,
@@ -3355,9 +3373,15 @@ class ManagedAgentServerIntegrationTest {
         }
 
         @Override
+        public String pullHolderBoot(String tenantId, String sessionId) {
+            return available ? BOOT_ID : null;
+        }
+
+        @Override
         public Admission submit(String tenantId, String sessionId,
                 String promptId,
-                List<Map<String, Object>> input, String payloadDigest) {
+                List<Map<String, Object>> input, String payloadDigest,
+                String ingestTurnId, BooleanSupplier dispatchLeased) {
             // The real Hosted Harness refuses with a 413 when EITHER the
             // serialized prompt OR its durable Session-store record exceeds
             // the inline limit; mirror both arms so the
@@ -3433,64 +3457,83 @@ class ManagedAgentServerIntegrationTest {
                     uncertainRetries.remove(sessionId);
                 }
             }
+            pushTurnAsync(tenantId, sessionId, ingestTurnId, promptId, "epoch-1", 0L);
             return new Admission(0, "epoch-1");
         }
 
         @Override
-        public SourceStream stream(String tenantId, String sessionId,
-                long lastEventId,
-                String eventEpoch) {
-            String promptId = promptIds.get(sessionId);
-            CountDownLatch gate = gates.get(sessionId);
-            Queue<SourceEvent> events = new ArrayDeque<>();
-            if (lastEventId < 1) {
-                events.add(new SourceEvent(1L, "session_update", Map.of(
-                        "update", Map.of(
-                                "sessionUpdate", "agent_message_chunk",
-                                "content", Map.of("type", "text", "text",
-                                        "hello"))), promptId, Map.of()));
-            }
-            if (lastEventId < 2) {
-                events.add(new SourceEvent(2L, "turn_complete", Map.of(
-                        "stopReason", "end_turn"), promptId, Map.of()));
-            }
-            return new SourceStream() {
-                @Override
-                public String eventEpoch() {
-                    return "epoch-1";
-                }
+        public void pushEvents(String tenantId, String sessionId, String holderBootId,
+                String turnId, String promptId, String eventEpoch,
+                long afterSequence, long deadlineNanos) {
+            pushTurnAsync(tenantId, sessionId, turnId, promptId, eventEpoch, afterSequence);
+        }
 
-                @Override
-                public SourceEvent next() {
-                    SourceEvent event = events.poll();
-                    if (event != null && event.id() == 2L) {
-                        if (gate != null) {
-                            try {
-                                gate.await(5, TimeUnit.SECONDS);
-                            } catch (InterruptedException error) {
-                                Thread.currentThread().interrupt();
-                                return null;
-                            }
+        private void pushTurnAsync(String tenantId, String sessionId, String turnId,
+                String promptId, String eventEpoch, long afterSequence) {
+            if (turnId == null || !activePushes.add(turnId)) {
+                return;
+            }
+            String harnessOwner = AgentStateStore.HARNESS_DISPATCH_OWNER_PREFIX + BOOT_ID;
+            Thread.startVirtualThread(() -> {
+                try {
+                    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+                    TurnRecord turn = null;
+                    while (System.nanoTime() < deadline) {
+                        turn = store.findTurn(tenantId, sessionId, turnId).orElse(null);
+                        if (turn == null) {
+                            return;
                         }
-                        if (cancelled.contains(sessionId)) {
-                            return new SourceEvent(2L, "turn_complete",
-                                    Map.of("stopReason", "cancelled"),
-                                    promptId, Map.of());
+                        if (harnessOwner.equals(turn.dispatchOwner())) {
+                            break;
                         }
+                        Thread.sleep(5);
                     }
-                    return event;
+                    if (turn == null || !harnessOwner.equals(turn.dispatchOwner())) {
+                        return;
+                    }
+                    long cursor = turn.harnessLastEventId() == null ? afterSequence
+                            : Math.max(afterSequence, turn.harnessLastEventId());
+                    if (cursor < 1L) {
+                        SourceEvent delta = new SourceEvent(1L, "session_update", Map.of(
+                                "update", Map.of(
+                                        "sessionUpdate", "agent_message_chunk",
+                                        "content", Map.of("type", "text", "text", "hello"))),
+                                promptId, Map.of());
+                        store.recordHarnessEvents(tenantId, sessionId, turnId, harnessOwner, eventEpoch,
+                                List.of(new HarnessEvent(1L, BOOT_ID + ":" + eventEpoch + ":1",
+                                        projector.project(delta, turnId))));
+                    }
+                    CountDownLatch gate = gates.get(sessionId);
+                    if (gate != null) {
+                        gate.await(5, TimeUnit.SECONDS);
+                    }
+                    if (cursor < 2L) {
+                        String stopReason = cancelled.contains(sessionId) ? "cancelled" : "end_turn";
+                        SourceEvent terminal = new SourceEvent(2L, "turn_complete",
+                                Map.of("stopReason", stopReason), promptId, Map.of());
+                        store.recordHarnessEvents(tenantId, sessionId, turnId, harnessOwner, eventEpoch,
+                                List.of(new HarnessEvent(2L, BOOT_ID + ":" + eventEpoch + ":2",
+                                        projector.project(terminal, turnId))));
+                    }
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                } catch (RuntimeException ignored) {
+                    // Lease lapsed or turn settled before this background push completed.
+                } finally {
+                    activePushes.remove(turnId);
                 }
-
-                @Override
-                public void close() {
-                }
-            };
+            });
         }
 
         @Override
         public void cancel(String tenantId, String sessionId) {
             cancelled.add(sessionId);
             cancels.incrementAndGet();
+        }
+
+        @Override
+        public void cancelOriginalTurn(String tenantId, String sessionId, String promptId) {
+            cancel(tenantId, sessionId);
         }
 
         @Override

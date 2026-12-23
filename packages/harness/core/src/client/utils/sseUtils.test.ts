@@ -182,4 +182,96 @@ describe('streamJsonSse', () => {
     });
     await iterator.return(undefined);
   });
+
+  it('switches to body-idle timeout on keepalive comments when enterIdleOnStreamActivity is enabled', async () => {
+    vi.useFakeTimers();
+    let streamController!: ReadableStreamDefaultController<Uint8Array>;
+    const response = new Response(
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          streamController = controller;
+        },
+      }),
+    );
+    const iterator = streamJsonSse<{ ok: boolean }>(response, 'stream', {
+      firstPayloadTimeoutMs: 50,
+      bodyIdleTimeoutMs: 50,
+      resetTimeoutOnStreamActivity: true,
+      enterIdleOnStreamActivity: true,
+    });
+
+    const next = iterator.next();
+    await vi.advanceTimersByTimeAsync(10);
+    streamController.enqueue(new TextEncoder().encode(':connected\n\n'));
+    await vi.advanceTimersByTimeAsync(40);
+    streamController.enqueue(new TextEncoder().encode(': keepalive\n\n'));
+    await vi.advanceTimersByTimeAsync(40);
+    streamController.enqueue(new TextEncoder().encode(': keepalive\n\n'));
+    await vi.advanceTimersByTimeAsync(40);
+    streamController.enqueue(new TextEncoder().encode('data: {"ok":true}\n\n'));
+
+    await expect(next).resolves.toEqual({
+      done: false,
+      value: { ok: true },
+    });
+    await iterator.return(undefined);
+  });
+
+  it('times out with stream idle timeout when keepalives stop after initial activity', async () => {
+    vi.useFakeTimers();
+    let streamController!: ReadableStreamDefaultController<Uint8Array>;
+    const response = new Response(
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          streamController = controller;
+        },
+      }),
+    );
+    const iterator = streamJsonSse(response, 'stream', {
+      firstPayloadTimeoutMs: 100,
+      bodyIdleTimeoutMs: 50,
+      resetTimeoutOnStreamActivity: true,
+      enterIdleOnStreamActivity: true,
+    });
+
+    const nextError = iterator.next().catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(10);
+    streamController.enqueue(new TextEncoder().encode(':connected\n\n'));
+    await vi.advanceTimersByTimeAsync(40);
+    streamController.enqueue(new TextEncoder().encode(': keepalive\n\n'));
+    await vi.advanceTimersByTimeAsync(50);
+
+    await expect(nextError).resolves.toMatchObject({
+      message: 'stream: stream idle timeout',
+      phase: 'stream_idle',
+    });
+  });
+
+  it('still fails with first payload timeout when no non-empty bytes arrive', async () => {
+    vi.useFakeTimers();
+    let streamController!: ReadableStreamDefaultController<Uint8Array>;
+    const response = new Response(
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          streamController = controller;
+        },
+      }),
+    );
+    const iterator = streamJsonSse(response, 'stream', {
+      firstPayloadTimeoutMs: 50,
+      bodyIdleTimeoutMs: 50,
+      resetTimeoutOnStreamActivity: true,
+      enterIdleOnStreamActivity: true,
+    });
+
+    const nextError = iterator.next().catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(30);
+    streamController.enqueue(new Uint8Array(0));
+    await vi.advanceTimersByTimeAsync(20);
+
+    await expect(nextError).resolves.toMatchObject({
+      message: 'stream: first payload timeout',
+      phase: 'first_payload',
+    });
+  });
 });

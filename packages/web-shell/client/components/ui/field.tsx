@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { Children, isValidElement, useMemo } from 'react';
 import { cva, type VariantProps } from 'class-variance-authority';
 
 import { cn } from '@/lib/utils';
@@ -56,9 +56,9 @@ const fieldVariants = cva(
       orientation: {
         vertical: 'flex-col *:w-full [&>.sr-only]:w-auto',
         horizontal:
-          'flex-row items-center has-[>[data-slot=field-content]]:items-start *:data-[slot=field-label]:flex-auto has-[>[data-slot=field-content]]:[&>[role=checkbox],[role=radio]]:mt-px',
+          'flex-row items-center data-[has-field-content=true]:items-start *:data-[slot=field-label]:flex-auto data-[has-field-content=true]:[&>[role=checkbox]]:mt-px data-[has-field-content=true]:[&>[role=radio]]:mt-px',
         responsive:
-          'flex-col *:w-full @md/field-group:flex-row @md/field-group:items-center @md/field-group:*:w-auto @md/field-group:has-[>[data-slot=field-content]]:items-start @md/field-group:*:data-[slot=field-label]:flex-auto [&>.sr-only]:w-auto @md/field-group:has-[>[data-slot=field-content]]:[&>[role=checkbox],[role=radio]]:mt-px',
+          'flex-col *:w-full @md/field-group:flex-row @md/field-group:items-center @md/field-group:*:w-auto @md/field-group:data-[has-field-content=true]:items-start @md/field-group:*:data-[slot=field-label]:flex-auto [&>.sr-only]:w-auto @md/field-group:data-[has-field-content=true]:[&>[role=checkbox]]:mt-px @md/field-group:data-[has-field-content=true]:[&>[role=radio]]:mt-px',
       },
     },
     defaultVariants: {
@@ -67,19 +67,34 @@ const fieldVariants = cva(
   },
 );
 
+function hasDirectFieldContent(children: React.ReactNode): boolean {
+  return Children.toArray(children).some(
+    (child) =>
+      isValidElement(child) &&
+      (child.type === FieldContent ||
+        (child.props as { 'data-slot'?: string } | null)?.['data-slot'] ===
+          'field-content'),
+  );
+}
+
 function Field({
   className,
   orientation = 'vertical',
+  children,
   ...props
 }: React.ComponentProps<'div'> & VariantProps<typeof fieldVariants>) {
+  const hasFieldContent = hasDirectFieldContent(children);
   return (
     <div
       role="group"
       data-slot="field"
       data-orientation={orientation}
+      data-has-field-content={hasFieldContent ? 'true' : undefined}
       className={cn(fieldVariants({ orientation }), className)}
       {...props}
-    />
+    >
+      {children}
+    </div>
   );
 }
 

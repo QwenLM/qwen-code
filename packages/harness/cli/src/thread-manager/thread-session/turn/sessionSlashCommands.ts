@@ -19,6 +19,7 @@ import {
   createUserMessage,
   partListUnionToString,
   pickQueryOverrides,
+  resolveInvokedSkillFromActivation,
 } from '@qwen-code/core';
 import type { CommandService } from '../../../services/CommandService.js';
 import {
@@ -157,11 +158,18 @@ export function createSessionSlashHandler(
         };
       }
       const permissionMode = config.getPermissionMode();
-      const commandMetadata = buildSlashCommandMetadataFromRawInvocation(input);
+      const commandMetadata = buildSlashCommandMetadataFromRawInvocation(
+        input,
+        (name) => name === slashCommandResult.skillActivation?.skillName,
+      );
       if (commandMetadata === null) {
         throw new Error('Expected a slash-command invocation.');
       }
       const expandedPrompt = partListUnionToString(slashCommandResult.content);
+      const invokedSkill = resolveInvokedSkillFromActivation(
+        config,
+        slashCommandResult.skillActivation,
+      );
       return {
         messages: [
           createUserMessage(commandMetadata, {
@@ -173,6 +181,7 @@ export function createSessionSlashHandler(
             isMeta: slashCommandResult.isMeta,
             origin: { kind: 'human' },
             permissionMode,
+            ...(invokedSkill ? { invokedSkill } : {}),
           }),
         ],
         shouldQuery: true,
