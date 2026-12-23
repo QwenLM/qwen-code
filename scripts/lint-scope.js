@@ -18,8 +18,9 @@ const SHELL_EXTENSION_RE = /\.(?:sh|bash|zsh)$/;
 const SHELL_PATH_RE = /^([^.]+|.*\.(sh|zsh|bash))$/;
 const SHELL_SHEBANG_RE =
   /^#!\s*(?:\/\S*\/)?(?:env(?:\s+-\S+)*\s+)?(?:sh|bash|zsh|dash|ksh|ash)(?:\s|$)/;
+// A case arm's `)` is command position too: `prod) . ./helper ;;`.
 const SOURCE_COMMAND_RE =
-  /(?:^[ \t]*|[;&|({][ \t]*|(?:^|[ \t;&|({])(?:if|then|elif|else|do|!)[ \t]+)(?:\.|source)[ \t]+(?:--[ \t]+)?/g;
+  /(?:^[ \t]*|[;&|({)][ \t]*|(?:^|[ \t;&|({])(?:if|then|elif|else|do|!)[ \t]+)(?:\.|source)[ \t]+(?:--[ \t]+)?/g;
 const SHELLCHECK_DIRECTIVE_RE = /^\s*#\s*shellcheck\b/;
 const SHELLCHECK_SOURCE_RE = /\bsource=([^\r\n]+)/g;
 

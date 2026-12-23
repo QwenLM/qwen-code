@@ -300,6 +300,11 @@ describe.skipIf(process.platform === 'win32')(
         'bin/entry',
         '#!/usr/bin/env sh\nfoo && source "${DIR}/helper" arg1\n',
       ],
+      [
+        'case-arm source',
+        'entry.sh',
+        '#!/bin/sh\ncase "$1" in prod) . ./helper ;; esac\n',
+      ],
     ])(
       'escalates when an extensionless helper is referenced via %s',
       async (_, entryPath, entryContent) => {
