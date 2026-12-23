@@ -77,7 +77,7 @@ vi.mock(
 vi.mock('@qwen-code/settings/config/settings.js', () => ({
   loadSettings: mocks.loadSettings,
 }));
-vi.mock('./proxy.js', () => ({
+vi.mock('@qwen-code/serve/support/commands/channel/proxy.js', () => ({
   resolveProxyUrl: mocks.resolveProxyUrl,
   createScopedProxyFetch: mocks.createScopedProxyFetch,
 }));

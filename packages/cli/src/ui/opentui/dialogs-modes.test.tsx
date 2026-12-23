@@ -1631,6 +1631,7 @@ describe('OpenTuiEffortDialog', () => {
     reasoningEffort: string | undefined,
     availableTerminalHeight?: number,
     subscription = false,
+    defaultEffort: 'high' | 'max' = capability.defaultEffort,
   ) {
     const setValue = vi.fn();
     const notify = vi.fn();
@@ -1645,7 +1646,7 @@ describe('OpenTuiEffortDialog', () => {
       getReasoningEffort: () => applied,
       setReasoningEffort,
       getResolvedModelConfig: () => ({
-        capabilities: { reasoning: capability },
+        capabilities: { reasoning: { ...capability, defaultEffort } },
         ...(subscription
           ? {
               thinkingStrength: [
@@ -1682,7 +1683,7 @@ describe('OpenTuiEffortDialog', () => {
     expect(queryRow('medium — ')).toBeNull();
     expect(queryRow('xhigh — ')).toBeNull();
     expect(rowText('high — ')).toBe(
-      '›1.high — Default — strong reasoning for hard tasks.',
+      '›1.high — Default — Strong reasoning for hard tasks.',
     );
     // No tier is configured, so the picker says so rather than implying that
     // the highlighted row is live.
@@ -1691,6 +1692,14 @@ describe('OpenTuiEffortDialog', () => {
         'No effort configured — using the model/provider default.',
       ),
     ).not.toBeNull();
+  });
+
+  it('focuses the model default without applying it until Enter', () => {
+    const harness = renderEffortDialog(undefined, undefined, false, 'max');
+    expect(isSelected('max — ')).toBe(true);
+    expect(harness.setValue).not.toHaveBeenCalled();
+    press('return');
+    expect(harness.setReasoningEffort).toHaveBeenCalledWith('max');
   });
 
   it('displays account budgets without applying them as request configuration', () => {
@@ -1702,14 +1711,11 @@ describe('OpenTuiEffortDialog', () => {
   });
 
   it('reports a configured tier the resolved model does not expose', () => {
-    // A global `model.reasoningEffort` carried over from another model reaches
-    // the picker; the `-1 -> 0` clamp must not pass it off as the selection.
     renderEffortDialog('xhigh');
 
     expect(
       screen.getByText(/xhigh is not available for this model/),
     ).not.toBeNull();
-    // ink clamps to the first row and lets that dim line carry the truth.
     expect(isSelected('high — ')).toBe(true);
   });
 
@@ -1717,6 +1723,8 @@ describe('OpenTuiEffortDialog', () => {
     const harness = renderEffortDialog('max');
 
     expect(isSelected('max — ')).toBe(true);
+    expect(rowText('high — ')).toContain('high — Default —');
+    expect(rowText('max — ')).not.toContain('Default —');
     press('down');
     expect(isSelected('high — ')).toBe(true);
     press('return');
