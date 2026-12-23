@@ -14993,8 +14993,7 @@ class QwenAgent implements Agent {
             .some((task) => task.taskId === taskId && task.canRetry)
         )
           return { retried: false };
-        await manager.retryDownload(taskId);
-        return { retried: true };
+        return { retried: await manager.retryDownload(taskId) };
       }
       case SERVE_CONTROL_EXT_METHODS.sessionWorkflowTaskAction: {
         const sessionId = params['sessionId'];
@@ -18444,13 +18443,14 @@ class QwenAgent implements Agent {
     if (generation && modelReasoning && !modelReasoning.toggleOnly) {
       clearReasoningRequestOverrides(generation, config);
     }
+    const resolved = generation
+      ? resolveReasoningForModel(config, generation)
+      : undefined;
     if (
       selection === REASONING_EFFORT_NONE ||
       (generation &&
-        getDeepSeekReasoningState(
-          generation,
-          resolveReasoningForModel(config, generation),
-        ))
+        (resolved?.profile === 'deepseek-anthropic' ||
+          getDeepSeekReasoningState(generation, resolved)))
     ) {
       applyReasoningSelection(config, selection);
     }

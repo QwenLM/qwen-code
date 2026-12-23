@@ -279,6 +279,7 @@ describe('useSlashCommandProcessor', () => {
     handleResume: vi.fn(),
     handleBranch: mockHandleBranch,
     openDeleteDialog: vi.fn(),
+    openArtifactsDialog: vi.fn(),
     openDiffDialog: vi.fn(),
     quit: mockSetQuittingMessages,
     setDebugMessage: vi.fn(),

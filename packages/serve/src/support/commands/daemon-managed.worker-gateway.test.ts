@@ -1,0 +1,399 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { ManagedLocalOpsStatusResponse } from '@qwen-code/sdk/daemon';
+import type { DaemonDiscoveryRecord } from '../../daemon-discovery.js';
+import { runDaemonRestart, type DaemonRestartDeps } from './daemon.js';
+import {
+  buildManagedLocalRestartPlan,
+  buildManagedLocalWorkerGatewayChildEnv,
+  fetchManagedLocalOpsDetail,
+  formatManagedLocalOpsDetail,
+} from './daemon-managed.js';
+
+const VALID_PROVIDER_TOKEN = 'provider-token-valid-1234567890';
+
+const tempDirs: string[] = [];
+
+async function makeTempDir(prefix: string): Promise<string> {
+  const dir = await mkdtemp(path.join(os.tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(async () => {
+  for (const dir of tempDirs.splice(0)) {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+function makeManagedRecord(
+  overrides: Partial<DaemonDiscoveryRecord> = {},
+): DaemonDiscoveryRecord {
+  return {
+    v: 1,
+    pid: 6170,
+    port: 4170,
+    hostname: '127.0.0.1',
+    url: 'http://127.0.0.1:4170',
+    workspaces: ['/tmp/project-4170'],
+    startupWorkspaces: ['/tmp/project-4170'],
+    primaryWorkspace: '/tmp/project-4170',
+    startedAt: '2026-12-23T00:00:00.000Z',
+    auth: 'bearer',
+    web: true,
+    requireAuth: true,
+    logPath: '/tmp/daemon.log',
+    managedLocal: {
+      enabled: true,
+      dataDirectory: '/tmp/managed-local-data',
+      approvalMode: 'default',
+    },
+    ...overrides,
+  };
+}
+
+function minimalOpsPayload(
+  workerGateway?: Record<string, unknown>,
+): Record<string, unknown> {
+  return {
+    schemaVersion: 1,
+    overallStatus: 'ok',
+    java: { status: 'up', actuatorStatus: 'UP' },
+    harness: { status: 'ok', state: 'ACCEPTING' },
+    ...(workerGateway ? { workerGateway } : {}),
+  };
+}
+
+describe('daemon-managed worker-gateway wiring', () => {
+  describe('buildManagedLocalWorkerGatewayChildEnv', () => {
+    it('defaults to off and normalizes valid opt-in env URLs', () => {
+      expect(buildManagedLocalWorkerGatewayChildEnv({})).toEqual({});
+      expect(
+        buildManagedLocalWorkerGatewayChildEnv({
+          QWEN_MANAGED_LOCAL_WORKER_GATEWAY: 'false',
+        }),
+      ).toEqual({
+        QWEN_MANAGED_LOCAL_WORKER_GATEWAY: 'false',
+      });
+      expect(
+        buildManagedLocalWorkerGatewayChildEnv({
+          QWEN_MANAGED_LOCAL_WORKER_GATEWAY_URL: 'https://gw.example.com/',
+        }),
+      ).toEqual({
+        QWEN_MANAGED_LOCAL_WORKER_GATEWAY_URL: 'https://gw.example.com',
+      });
+      expect(
+        buildManagedLocalWorkerGatewayChildEnv({
+          QWEN_MANAGED_LOCAL_WORKER_GATEWAY: 'true',
+          QWEN_MANAGED_LOCAL_WORKER_GATEWAY_ENTRY: ` ${process.execPath} `,
+        }),
+      ).toEqual({
+        QWEN_MANAGED_LOCAL_WORKER_GATEWAY_ENTRY: process.execPath,
+        QWEN_MANAGED_LOCAL_WORKER_GATEWAY: 'true',
+      });
+      expect(
+        buildManagedLocalWorkerGatewayChildEnv({
+          QWEN_MANAGED_LOCAL_WORKER_GATEWAY: 'false',
+          QWEN_MANAGED_LOCAL_WORKER_GATEWAY_URL: 'ftp://ignored.invalid',
+        }),
+      ).toEqual({
+        QWEN_MANAGED_LOCAL_WORKER_GATEWAY: 'false',
+      });
+      expect(
+        buildManagedLocalWorkerGatewayChildEnv({
+          QWEN_MANAGED_LOCAL_WORKER_GATEWAY_URL: 'https://gw.example.test',
+          QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PROVIDER_TOKEN: 'tiny',
+        }),
+      ).toEqual({
+        QWEN_MANAGED_LOCAL_WORKER_GATEWAY_URL: 'https://gw.example.test',
+        QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PROVIDER_TOKEN: 'tiny',
+      });
+    });
+
+    it('rejects invalid URLs, booleans, ports, port collisions, and missing spawn entry', () => {
+      expect(() =>
+        buildManagedLocalWorkerGatewayChildEnv({
+          QWEN_MANAGED_LOCAL_WORKER_GATEWAY_URL: 'ftp://gw.example.com',
+        }),
+      ).toThrow(/must use http:\/\/ or https:\/\//);
+      expect(() =>
+        buildManagedLocalWorkerGatewayChildEnv({
+          QWEN_MANAGED_LOCAL_WORKER_GATEWAY: 'true',
+        }),
+      ).toThrow(/Spawn mode requires entryPath/);
+
+      const invalidEnvs: NodeJS.ProcessEnv[] = [
+        { QWEN_MANAGED_LOCAL_WORKER_GATEWAY: 'maybe' },
+        {
+          QWEN_MANAGED_LOCAL_WORKER_GATEWAY: 'true',
+          QWEN_MANAGED_LOCAL_WORKER_GATEWAY_ENTRY: process.execPath,
+          QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PUBLIC_PORT: '99999',
+        },
+        {
+          QWEN_MANAGED_LOCAL_WORKER_GATEWAY: 'true',
+          QWEN_MANAGED_LOCAL_WORKER_GATEWAY_ENTRY: process.execPath,
+          QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PUBLIC_PORT: '18880',
+          QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PROVIDER_PORT: '18880',
+        },
+      ];
+      for (const env of invalidEnvs) {
+        expect(() => buildManagedLocalWorkerGatewayChildEnv(env)).toThrow(
+          /Invalid boolean value|Invalid worker gateway publicPort|conflicts with providerPort/,
+        );
+      }
+    });
+
+    it('validates entry files against the provided child cwd', async () => {
+      const cwd = await makeTempDir('worker-gateway-cwd-');
+      await writeFile(path.join(cwd, 'worker-gateway-cli.js'), '// entry\n');
+      expect(
+        buildManagedLocalWorkerGatewayChildEnv(
+          {
+            QWEN_MANAGED_LOCAL_WORKER_GATEWAY: 'true',
+            QWEN_MANAGED_LOCAL_WORKER_GATEWAY_ENTRY: 'worker-gateway-cli.js',
+          },
+          cwd,
+        ),
+      ).toMatchObject({
+        QWEN_MANAGED_LOCAL_WORKER_GATEWAY_ENTRY: 'worker-gateway-cli.js',
+      });
+      expect(() =>
+        buildManagedLocalWorkerGatewayChildEnv(
+          {
+            QWEN_MANAGED_LOCAL_WORKER_GATEWAY: 'true',
+            QWEN_MANAGED_LOCAL_WORKER_GATEWAY_ENTRY: 'worker-gateway-cli.js',
+          },
+          path.join(cwd, 'missing-cwd'),
+        ),
+      ).toThrow(/entry file does not exist/);
+    });
+  });
+
+  describe('buildManagedLocalRestartPlan & runDaemonRestart', () => {
+    it('fails invalid gateway configs before stopping or starting the daemon', async () => {
+      const record = makeManagedRecord();
+      const invalidEnvs: NodeJS.ProcessEnv[] = [
+        { QWEN_MANAGED_LOCAL_WORKER_GATEWAY: 'true' },
+        { QWEN_MANAGED_LOCAL_WORKER_GATEWAY: 'maybe' },
+        {
+          QWEN_MANAGED_LOCAL_WORKER_GATEWAY: 'true',
+          QWEN_MANAGED_LOCAL_WORKER_GATEWAY_ENTRY:
+            '/definitely/missing/worker-gateway-cli.js',
+        },
+        {
+          QWEN_MANAGED_LOCAL_WORKER_GATEWAY: 'true',
+          QWEN_MANAGED_LOCAL_WORKER_GATEWAY_ENTRY: process.execPath,
+          QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PUBLIC_HOST: '0.0.0.0',
+        },
+        {
+          QWEN_MANAGED_LOCAL_WORKER_GATEWAY: 'true',
+          QWEN_MANAGED_LOCAL_WORKER_GATEWAY_ENTRY: process.execPath,
+          QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PROXY_ORIGIN:
+            'https://proxy.example.test/prefix',
+        },
+        {
+          QWEN_MANAGED_LOCAL_WORKER_GATEWAY_URL: 'https://gw.example.test',
+          QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PROVIDER_URL:
+            'http://127.0.0.1:8781',
+          QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PROVIDER_TOKEN: 'short-token',
+          QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PROVIDER_ID: 'worker-gateway',
+        },
+        {
+          QWEN_MANAGED_LOCAL_WORKER_GATEWAY: 'true',
+          QWEN_MANAGED_LOCAL_WORKER_GATEWAY_ENTRY: process.execPath,
+          QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PUBLIC_PORT: '99999',
+        },
+        {
+          QWEN_MANAGED_LOCAL_WORKER_GATEWAY: 'true',
+          QWEN_MANAGED_LOCAL_WORKER_GATEWAY_ENTRY: process.execPath,
+          QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PUBLIC_PORT: '18880',
+          QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PROVIDER_PORT: '18880',
+        },
+        {
+          QWEN_MANAGED_LOCAL_WORKER_GATEWAY: 'true',
+          QWEN_MANAGED_LOCAL_WORKER_GATEWAY_ENTRY: process.execPath,
+          QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PUBLIC_PORT: '4170',
+          QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PROVIDER_PORT: '4171',
+          QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PROXY_PORT: '4172',
+        },
+      ];
+      const stderrSpy = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+      try {
+        for (const env of invalidEnvs) {
+          const plan = buildManagedLocalRestartPlan(
+            record,
+            {},
+            process.execPath,
+            ['cli.js'],
+            env,
+          );
+          expect('error' in plan).toBe(true);
+          const run = vi.fn(() => ({ status: 0 }));
+          const deps: DaemonRestartDeps = {
+            run,
+            entries: () => [],
+            hostedBy: () => false,
+            validateWorkspaces: async () => undefined,
+            rejectsToken: async () => false,
+          };
+          await expect(runDaemonRestart(record, plan, deps)).resolves.toBe(1);
+          expect(run).not.toHaveBeenCalled();
+        }
+      } finally {
+        stderrSpy.mockRestore();
+      }
+    });
+
+    it('accepts valid external and spawn gateway configs, including relative entries in the serve workspace cwd', async () => {
+      const record = makeManagedRecord();
+      const externalPlan = buildManagedLocalRestartPlan(
+        record,
+        {},
+        process.execPath,
+        ['cli.js'],
+        {
+          QWEN_MANAGED_LOCAL_WORKER_GATEWAY_URL: 'https://gw.example.com///',
+        },
+      );
+      expect('error' in externalPlan).toBe(false);
+      if (!('error' in externalPlan)) {
+        expect(
+          externalPlan.env?.['QWEN_MANAGED_LOCAL_WORKER_GATEWAY_URL'],
+        ).toBe('https://gw.example.com');
+      }
+
+      const spawnPlan = buildManagedLocalRestartPlan(
+        record,
+        {},
+        process.execPath,
+        ['cli.js'],
+        {
+          QWEN_MANAGED_LOCAL_WORKER_GATEWAY: 'true',
+          QWEN_MANAGED_LOCAL_WORKER_GATEWAY_ENTRY: process.execPath,
+          QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PROVIDER_TOKEN:
+            VALID_PROVIDER_TOKEN,
+          QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PUBLIC_PORT: '18880',
+          QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PROVIDER_PORT: '18881',
+          QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PROXY_PORT: '18882',
+        },
+      );
+      expect('error' in spawnPlan).toBe(false);
+      if (!('error' in spawnPlan)) {
+        expect(spawnPlan.env?.['QWEN_MANAGED_LOCAL_WORKER_GATEWAY']).toBe(
+          'true',
+        );
+        expect(spawnPlan.env?.['QWEN_MANAGED_LOCAL_WORKER_GATEWAY_ENTRY']).toBe(
+          process.execPath,
+        );
+      }
+
+      const wildcardWithManagementToken = buildManagedLocalRestartPlan(
+        record,
+        {},
+        process.execPath,
+        ['cli.js'],
+        {
+          QWEN_MANAGED_LOCAL_WORKER_GATEWAY: 'true',
+          QWEN_MANAGED_LOCAL_WORKER_GATEWAY_ENTRY: process.execPath,
+          QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PUBLIC_HOST: '0.0.0.0',
+          QWEN_MANAGED_LOCAL_WORKER_GATEWAY_MANAGEMENT_TOKEN:
+            'management-token-123456',
+          QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PROXY_ORIGIN:
+            'https://proxy.example.test',
+          QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PUBLIC_PORT: '18880',
+          QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PROVIDER_PORT: '18881',
+          QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PROXY_PORT: '18882',
+        },
+      );
+      expect('error' in wildcardWithManagementToken).toBe(false);
+
+      const workspaceDir = await makeTempDir('restart-ws-');
+      await writeFile(path.join(workspaceDir, 'gw.js'), '// entry\n');
+      const relativeRecord = makeManagedRecord({
+        workspaces: [workspaceDir],
+        startupWorkspaces: [workspaceDir],
+        primaryWorkspace: workspaceDir,
+      });
+      const relativePlan = buildManagedLocalRestartPlan(
+        relativeRecord,
+        {},
+        process.execPath,
+        ['cli.js'],
+        {
+          QWEN_MANAGED_LOCAL_WORKER_GATEWAY: 'true',
+          QWEN_MANAGED_LOCAL_WORKER_GATEWAY_ENTRY: 'gw.js',
+          QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PROVIDER_TOKEN:
+            VALID_PROVIDER_TOKEN,
+          QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PUBLIC_PORT: '18880',
+          QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PROVIDER_PORT: '18881',
+          QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PROXY_PORT: '18882',
+        },
+      );
+      expect('error' in relativePlan).toBe(false);
+    });
+  });
+
+  describe('ops detail workerGateway schema and display', () => {
+    it('validates workerGateway and shows spawn/external mode in text detail', async () => {
+      const record = makeManagedRecord();
+      const fetchWith = (payload: Record<string, unknown>) =>
+        fetchManagedLocalOpsDetail(
+          record,
+          true,
+          'tok',
+          1_500,
+          async () => new Response(JSON.stringify(payload), { status: 200 }),
+        );
+
+      const external = await fetchWith(
+        minimalOpsPayload({
+          enabled: true,
+          mode: 'external',
+          healthy: true,
+          publicUrl: 'http://127.0.0.1:8780',
+        }),
+      );
+      expect(typeof external).toBe('object');
+      expect(
+        formatManagedLocalOpsDetail(
+          record,
+          external as ManagedLocalOpsStatusResponse,
+          (value) => value,
+        ),
+      ).toContain('workerGateway=external:healthy(http://127.0.0.1:8780)');
+
+      const spawn = await fetchWith(
+        minimalOpsPayload({
+          enabled: true,
+          mode: 'spawn',
+          healthy: false,
+        }),
+      );
+      expect(typeof spawn).toBe('object');
+      expect(
+        formatManagedLocalOpsDetail(
+          record,
+          spawn as ManagedLocalOpsStatusResponse,
+          (value) => value,
+        ),
+      ).toContain('workerGateway=spawn:unhealthy');
+
+      const invalid = await fetchWith(
+        minimalOpsPayload({
+          enabled: true,
+          mode: 'bogus',
+          healthy: true,
+        }),
+      );
+      expect(invalid).toBe('invalid managed ops status response');
+    });
+  });
+});
