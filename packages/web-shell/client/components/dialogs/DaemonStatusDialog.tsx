@@ -112,6 +112,10 @@ import {
   DaemonCleanupSection,
   type DaemonCleanupClient,
 } from './DaemonCleanupSection';
+import {
+  DaemonModelPerformanceSection,
+  type DaemonModelPerformanceClient,
+} from './DaemonModelPerformanceSection';
 import { formatDaemonDiagnosticsSummary } from './daemon-status-export';
 import {
   DAEMON_HEALTH_POLL_INTERVAL_MS,
@@ -1285,6 +1289,9 @@ function DaemonStatusDialogInner({
     ? undefined
     : (workspace as { client?: DaemonUpdateStatusClient }).client;
   const cleanupClient = (workspace as { client?: DaemonCleanupClient }).client;
+  const modelPerfClient = (
+    workspace as { client?: DaemonModelPerformanceClient }
+  ).client;
   const runtimeStopClient = (
     workspace as { client?: DaemonWorkspaceRuntimeStopClient }
   ).client;
@@ -2793,6 +2800,7 @@ function DaemonStatusDialogInner({
           <DaemonPerfSummaryCard
             perf={resolvedOverloadReport.runtime.perf ?? report.runtime.perf}
           />
+          <DaemonModelPerformanceSection client={modelPerfClient} />
           <MetricsCharts
             series={report.runtime.metrics?.series ?? []}
             requestedGroup={metricsGroupRequest}

@@ -235,4 +235,11 @@ describe('OverviewModelControls', () => {
     });
     expect(dialog.textContent).toContain('Applied');
   });
+
+  it('renders nothing on narrow view when model controls are unavailable', () => {
+    props.modelsEnabled = false;
+    props.switchOnly = true;
+    render();
+    expect(document.body.firstElementChild?.childElementCount).toBe(0);
+  });
 });

@@ -90,7 +90,7 @@ public class ActionResponseCoordinator {
         long period = LeaseRenewalRunner.renewalPeriodMillis(
                 dispatch.getLeaseRenewInterval(), dispatch.getLeaseDuration());
         var renewal = runner.startFixedDelay(
-                period,
+                dispatch.getLeaseDuration(), period,
                 () -> sessions.renewLifecycleOperation(tenant, session, operation, owner,
                         op.claimGeneration(), dispatch.getLeaseDuration()),
                 error -> LOG.warn("Action response lease renewal failed operation={}", operation, error));

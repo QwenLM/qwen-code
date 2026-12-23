@@ -3806,6 +3806,15 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'auth.purpose.chat': 'المحادثة',
   'auth.purpose.chatHint':
     'استخدم هذا المزود للمحادثة. يُحتفظ بالنموذج الحالي عندما يكون مضمّنًا في التكوين.',
+  'auth.purpose.video': 'توليد الفيديو',
+  'auth.purpose.videoHint':
+    'اختر بروتوكول الفيديو المتوافق مع عنوان HTTPS هذا.',
+  'auth.videoProtocol': 'بروتوكول الفيديو',
+  'auth.videoBaseUrl.dashscope-video':
+    'أدخل عنوان API الأساسي مثل https://example.com/api/v1. يُضاف مسار video-synthesis تلقائيًا.',
+  'auth.videoBaseUrl.openai-videos':
+    'أدخل عنوان API الأساسي مثل https://example.com/v1 من دون ‎/videos.',
+  'model.setVideo': 'تعيين نموذج الفيديو',
   'auth.purpose.image': 'توليد الصور',
   'auth.purpose.voice': 'نسخ الصوت',
   'auth.purpose.realtime': 'الصوت المباشر',

@@ -2,6 +2,7 @@ package com.alibaba.qwen.code.managedagent.session;
 
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
+import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.repository.HarnessBootLeaseStore;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.Candidate;
@@ -15,6 +16,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
@@ -137,6 +139,49 @@ class HarnessWorkPollFreshClaimTest {
 
         assertThat(held.get(1, TimeUnit.SECONDS).claims())
                 .extracting(HarnessWorkPoll.ClaimOffer::sessionId).containsExactly("held");
+    }
+
+    @Test
+    void waitingTenantsTakeTurnsEvenWhenSlotsFreeOneAtATime() throws Exception {
+        var waiting = new ArrayList<>(List.of(unplaced("busy", "a1"), unplaced("busy", "a2"), unplaced("busy", "a3"),
+                unplaced("small", "b1")));
+        when(placements.findClaimCandidates(100)).thenAnswer(call -> List.copyOf(waiting));
+        when(placements.claim(any(), any(), any(), any(), any())).thenAnswer(call -> {
+            waiting.removeIf(candidate -> candidate.placement().sessionId().equals(call.getArgument(1)));
+            return new Claim(new Placement(call.getArgument(0), call.getArgument(1), "ws", "pod-b", "boot-b", 1,
+                    "ACTIVE"), 99, false);
+        });
+
+        assertThat(claimed(1)).containsExactly("a1");
+        assertThat(claimed(1)).containsExactly("b1");
+        // A lone tenant takes every slot, and one that starts waiting again joins behind it.
+        assertThat(claimed(1)).containsExactly("a2");
+        waiting.add(unplaced("small", "b2"));
+        assertThat(claimed(2)).containsExactly("a3", "b2");
+    }
+
+    @Test
+    void aRefusedClaimKeepsTheTenantsTurn() throws Exception {
+        when(placements.findClaimCandidates(100)).thenReturn(List.of(unplaced("busy", "a1"), unplaced("busy", "a2"),
+                unplaced("small", "b1")));
+        when(placements.claim(any(), any(), any(), any(), any())).thenAnswer(call -> {
+            if ("a1".equals(call.getArgument(1))) {
+                throw new ManagedAgentException(409, "harness_owner_still_live", "live");
+            }
+            return new Claim(new Placement(call.getArgument(0), call.getArgument(1), "ws", "pod-b", "boot-b", 1,
+                    "ACTIVE"), 99, false);
+        });
+
+        assertThat(claimed(1)).containsExactly("a2");
+    }
+
+    private List<String> claimed(int freeSlots) throws Exception {
+        return work.poll("test-token", poll(freeSlots)).get(1, TimeUnit.SECONDS).claims().stream()
+                .map(HarnessWorkPoll.ClaimOffer::sessionId).toList();
+    }
+
+    private static Candidate unplaced(String tenant, String session) {
+        return new Candidate(new Placement(tenant, session, "ws", null, null, 0, "UNASSIGNED"), false);
     }
 
     private static HarnessWorkPoll.Poll poll(int freeSlots) {
