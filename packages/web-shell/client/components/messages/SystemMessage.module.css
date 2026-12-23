@@ -89,19 +89,6 @@
   border: 0;
 }
 
-.recap {
-  gap: 0;
-  padding: 8px 12px;
-  border: 1px solid color-mix(in srgb, var(--agent-blue-500) 22%, var(--border));
-  border-radius: 8px;
-  background: color-mix(in srgb, var(--agent-blue-100) 42%, var(--background));
-  color: var(--agent-blue-500);
-}
-
-.recap::before {
-  display: none;
-}
-
 .modelSwitch {
   color: var(--foreground);
 }
@@ -209,4 +196,97 @@
 
 .backgroundResult .notificationIcon {
   margin-top: 0;
+}
+
+.backgroundTaskCompact {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+  min-height: 32px;
+  margin: 0;
+  padding: 5px 10px;
+  border: 1px solid color-mix(in srgb, var(--border) 65%, transparent);
+  background: color-mix(in srgb, var(--accent) 65%, transparent);
+  font-size: var(--web-shell-text-sm, 13px);
+  line-height: 1.4;
+  cursor: pointer;
+  transition: background-color 0.12s ease;
+}
+
+.backgroundTaskCompact:hover {
+  background: var(--accent);
+}
+
+.backgroundTaskCompact:focus-visible {
+  outline: 2px solid var(--ring, var(--foreground));
+  outline-offset: 1px;
+}
+
+.backgroundTaskRow {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  align-items: center;
+  gap: 6px;
+}
+
+.backgroundTaskExpanded .backgroundTaskRow {
+  align-items: flex-start;
+}
+
+.backgroundTaskExpanded .notificationIcon {
+  margin-top: calc((1.4em - 14px) / 2);
+}
+
+.backgroundTaskText {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.backgroundTaskTextExpanded {
+  min-width: 0;
+  flex: 1;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.backgroundTaskStatus {
+  margin-inline-start: auto;
+  flex-shrink: 0;
+  font-size: var(--web-shell-text-xs, 12px);
+  line-height: 1.2;
+  color: var(--muted-foreground);
+}
+
+.backgroundTaskChevron {
+  width: 12px;
+  height: 12px;
+  flex-shrink: 0;
+  color: var(--muted-foreground);
+  transition: transform 0.15s ease;
+}
+
+.backgroundTaskChevronExpanded {
+  margin-top: calc((1.4em - 12px) / 2);
+  transform: rotate(90deg);
+}
+
+:global([dir='rtl']) .backgroundTaskChevron {
+  transform: scaleX(-1);
+}
+
+:global([dir='rtl']) .backgroundTaskChevronExpanded {
+  transform: rotate(90deg);
+}
+
+.backgroundTaskMeta {
+  padding-inline-start: 20px;
+  font-size: var(--web-shell-text-xs, 12px);
+  line-height: 1.3;
+  color: var(--muted-foreground);
 }

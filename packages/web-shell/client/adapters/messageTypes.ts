@@ -9,10 +9,12 @@ import type {
   DaemonSessionArtifactInput,
   DaemonInputAnnotation,
   DaemonInputSourceAnnotation,
+  DaemonUserShellStatus,
   QwenAgentMessageMeta,
 } from '@qwen-code/sdk/daemon';
-
 import type { components } from '../components/managed/generated/managed-agent-api.js';
+
+export type { DaemonUserShellStatus };
 
 export interface AttachmentPreviewRequest {
   name: string;
@@ -80,6 +82,8 @@ export interface DaemonMessageToolCall {
   kind?: DaemonMessageToolKind;
   startTime?: number;
   endTime?: number;
+  /** 回答气泡的显示时间，与用于统计耗时的客户端时间分开。 */
+  answerTimestamp?: number;
   wasCancelled?: boolean;
   subContent?: string;
   /**
@@ -119,6 +123,8 @@ export interface DaemonMessageAuthor {
  */
 export interface DaemonMessageMeta {
   sourceRecordIds?: string[];
+  /** Content-part segment id when multiple bubbles share one item record id. */
+  segmentId?: string;
   localCommandId?: string;
   backgroundTurn?: DaemonBackgroundTurn;
   /**
@@ -221,6 +227,7 @@ export interface DaemonToolGroupMessage extends DaemonMessageMeta {
     beforeToolCallId?: string;
     parentToolCallId?: string;
     sourceRecordIds?: string[];
+    segmentId?: string;
   }>;
 }
 
@@ -252,6 +259,16 @@ export interface DaemonUserShellMessage extends DaemonMessageMeta {
   command: string;
   output: string;
   cwd?: string;
+  status?: DaemonUserShellStatus;
+  exitCode?: number | null;
+  signal?: number | string | null;
+  aborted?: boolean;
+  timedOut?: boolean;
+  truncated?: boolean;
+  durationMs?: number;
+  originatorClientId?: string;
+  executionId?: string;
+  error?: string;
 }
 
 export interface DaemonBtwMessage extends DaemonMessageMeta {

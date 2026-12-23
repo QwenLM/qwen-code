@@ -16,7 +16,7 @@ import {
   validateExecutionSandboxSelection,
 } from './execution-sandbox-settings.js';
 import { createMinimalSettings, loadSettings } from './settings.js';
-import { loadServeFastPathSettings } from '../serve/fast-path-settings.js';
+import { loadServeFastPathSettings } from '@qwen-code/serve/fast-path-settings.js';
 
 const restricted = { filesystem: 'read-only', network: 'closed' } as const;
 const writable = { filesystem: 'workspace-write', network: 'open' } as const;

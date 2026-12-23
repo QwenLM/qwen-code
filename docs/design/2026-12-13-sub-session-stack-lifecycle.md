@@ -130,10 +130,15 @@ Three rules keep the signal honest:
   (`up-to-date` or `unknown`). A retarget request is likewise satisfied once the
   downstream PR targets a different base.
 
-The base is the downstream's **creation** commit, which only a worktree
-creation or reset rewrites. A confirmed sync rebases the checkout but does not
-rewrite that sidecar, so `upstream-updated-stale` is creation-base-relative and
-can outlive a successful rebase. Clearing it on send would hide a genuinely
+The base is the downstream's **creation** commit: `worktree.baseCommit`, then
+`branch.baseCommit`, then the top-level `baseCommit` a plain session carries.
+That plain field is live-only per the SDK contract (not restored across a
+daemon restart), so a cold plain row has none and reports `unknown` until the
+session is live again; persisting it is a follow-up. The plain field comes
+last, so it can never override a meta value. Only a
+worktree creation or reset rewrites the base. A confirmed sync rebases the
+checkout but does not rewrite that sidecar, so `upstream-updated-stale` is
+creation-base-relative and can outlive a successful rebase. Clearing it on send would hide a genuinely
 stale base whenever the agent's rebase failed, so the signal stays until the
 recorded base advances.
 
@@ -164,6 +169,21 @@ and the prompt puts refs in a command position. A ref outside
 "read the base branch of upstream PR #N". An over-long ref is dropped too:
 cutting it would name a different, wrong ref.
 
+A dropped head ref removes the branch clause; it never substitutes the
+upstream's current checkout, which may have moved off the branch this edge
+depends on. The stale step then reads "Rebase this branch so it includes
+upstream commit `<sha>`" — the sha still comes from the matched binding. A
+merged binding whose declared `baseRefName` is unusable drops the base clause
+the same way and falls back to "read the base branch of upstream PR #N"; it
+never borrows the upstream's recorded `baseBranch`. A
+recorded base or checkout can be remote-qualified, so the prompt strips a
+leading `origin/` before adding its own and never reads `origin/origin/main`.
+This strip is `origin/` only: a legacy sidecar that recorded a prefix from a
+different remote keeps it as recorded, so the prompt would read
+`origin/<remote>/<branch>`. The stacked-base resolver now records the branch
+tail for every remote-tracking ref, so such a prefix comes from metadata
+written before that change or by another creation path.
+
 ## UI
 
 ### Anchor semantics
@@ -177,8 +197,13 @@ card. The confirmation previews the downstream session that receives the prompt.
 
 `SessionStackSyncCard` renders nothing without an actionable downstream. It
 renders one chip for the highest-priority downstream, with a `+N` suffix when
-more are pending. The queue advances after each sync. `unknown` and
-`up-to-date` children occupy no space.
+more are pending. The queue advances after each sync, and `+N` counts only
+pending members. Sent decisions are keyed by session, verdict, and upstream
+head; once every member is sent the card stays on the last one sent, so its
+result survives and the confirm button stays gone, while a later head advance
+makes the same member actionable again. Falling back to the first member would
+offer the same instruction a second time. `unknown`
+and `up-to-date` children occupy no space.
 
 The chip uses `GitCompareArrowsIcon`, an icon already in the bundle. Severity
 rides on the icon and the border, not on the label: an 11px amber or red label

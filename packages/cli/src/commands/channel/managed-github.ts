@@ -10,14 +10,17 @@ import {
 } from '@qwen-code/channel-github';
 import { loadSettings } from '../../config/settings.js';
 import { resolveProxyUrl } from './proxy.js';
-import { createManagedChannelCommand } from './managed-channel-command.js';
+import {
+  createManagedChannelCommand,
+  type ManagedChannelCommandSpec,
+} from './managed-channel-command.js';
 
 // H5f of #12827: the GitHub adapter on the managed path. An experimental,
 // explicitly selected entry: `qwen channel start` never picks it, and it
 // drives no model — it routes @mention comments into bound Sessions through
 // the control plane and posts the receipted replies back to the thread.
 
-export const managedGithubCommand = createManagedChannelCommand({
+export const managedGithubSpec: ManagedChannelCommandSpec = {
   command: 'managed-github <name>',
   adapterType: 'github',
   label: 'GitHub',
@@ -52,4 +55,7 @@ export const managedGithubCommand = createManagedChannelCommand({
       },
     });
   },
-});
+};
+
+export const managedGithubCommand =
+  createManagedChannelCommand(managedGithubSpec);

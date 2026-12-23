@@ -14,9 +14,11 @@ use crate::json::{
     parse_strict_iso8601_ms, scan_string_token, trim_js_line_bytes, write_json_f64, Depth1,
     Depth1Step, JsonParser,
 };
+use crate::platform::{
+    file_dev_ino, file_stamp, open_regular_nofollow, FileStamp, SafeOpen, USAGE_READ_BUF_SIZE,
+};
 #[cfg(not(unix))]
 use crate::platform::system_time_to_ms;
-use crate::platform::{file_dev_ino, file_stamp, open_regular_nofollow, FileStamp, SafeOpen};
 #[cfg(unix)]
 use crate::platform::{find_lf_fast, pread_at_unix};
 #[cfg(unix)]
@@ -38,7 +40,6 @@ impl From<io::Error> for UsageScanError {
 
 const MAX_USAGE_LINE_BYTES: usize = 128 * 1024 * 1024;
 
-const USAGE_READ_BUF_SIZE: usize = 256 * 1024;
 #[cfg(unix)]
 const USAGE_SINGLE_FILE_MT_MIN_BYTES: u64 = 16 * 1024 * 1024;
 #[cfg(unix)]
@@ -4197,6 +4198,7 @@ mod tests {
         super::parse_usage_discovery_manifest_checked(stdin_buf).expect("valid test manifest")
     }
 
+    #[cfg(unix)]
     #[allow(clippy::too_many_arguments)]
     fn scan_one_usage_file(
         idx: usize,
@@ -4752,6 +4754,7 @@ mod tests {
         assert_eq!(raw_last_top_level_timestamp(nested.as_bytes()), Ok(None));
     }
 
+    #[cfg(unix)]
     fn usage_result_bytes(result: &UsageFileResult) -> Vec<u8> {
         let mut out = Vec::new();
         write_usage_file_result(&mut out, result, None).unwrap();

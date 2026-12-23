@@ -79,79 +79,13 @@ import { CancelSentinelCollisionError } from './bridgeErrors.js';
 import {
   CANCEL_VOTE_SENTINEL,
   MultiClientPermissionMediator,
-} from './permissionMediator.js';
-import { SessionArtifactStore } from './sessionArtifacts.js';
+} from './permission/permissionMediator.js';
+import { SessionArtifactStore } from './session/sessionArtifacts.js';
 import {
   SESSION_ATTACHMENT_MAX_ITEM_BYTES,
   SessionAttachmentStore,
-} from './sessionAttachments.js';
-
-/**
- * Minimal-stub constructor for a `BridgeClient` whose only purpose is
- * to exercise `writeTextFile` / `readTextFile`. The 5 callback args
- * before `fileSystem` are filled with thrower-defaults so any test
- * that accidentally hits the permission path (instead of the fs path)
- * fails loudly instead of silently. F3 Commit 3 replaced the pre-F3
- * `registerPending` + `rollbackPending` callbacks with a single
- * `MultiClientPermissionMediator` reference; the test stub provides
- * a thrower-Mediator that fails any unexpected `request()` /
- * `vote()` / `forgetSession()` call.
- */
-function makeClient(
-  fileSystem?: BridgeFileSystem,
-  managedGuard?: {
-    resolveEntry: (sessionId?: string) => unknown;
-    ownsSession?: (sessionId: string) => boolean;
-    handler: ExternalToolGuardHandler;
-  },
-  currentSessionTask?: {
-    resolveEntry: (sessionId?: string) => unknown;
-    ownsSession?: (sessionId: string) => boolean;
-    handler: NonNullable<
-      import('./bridgeOptions.js').BridgeOptions['onCreateCurrentSessionScheduledTask']
-    >;
-  },
-): BridgeClient {
-  const noPermissionFlow = () => {
-    throw new Error('test: permission flow should not run in fs-path tests');
-  };
-  // Wenshao review #4335 / 3272581569 — `BridgeClient.mediator` is
-  // narrowed to `Pick<PermissionMediator, 'request'>`, so the
-  // thrower stub only needs to provide `request`. Eliminates the
-  // 5 unused-method placeholders the pre-narrowing version
-  // required (policy/vote/forgetSession/peekSessionFor/pendingCount).
-  const throwerMediator = { request: noPermissionFlow } as never;
-  return new BridgeClient(
-    (managedGuard?.resolveEntry ??
-      currentSessionTask?.resolveEntry ??
-      noPermissionFlow) as never, // resolveEntry
-    noPermissionFlow as never, // resolvePendingRestoreEvents
-    throwerMediator, // mediator (F3 Commit 3)
-    0, // permissionTimeoutMs (disabled)
-    Infinity, // maxPendingPerSession (disabled)
-    fileSystem,
-    undefined,
-    undefined,
-    undefined,
-    managedGuard?.ownsSession ??
-      currentSessionTask?.ownsSession ??
-      (() => true),
-    undefined,
-    undefined,
-    undefined,
-    undefined,
-    undefined,
-    () => false,
-    undefined,
-    undefined,
-    undefined,
-    managedGuard?.handler,
-    undefined,
-    undefined,
-    undefined,
-    currentSessionTask?.handler,
-  );
-}
+} from './session/sessionAttachments.js';
+import { makeClient } from './internal/bridge-client-test-fixtures.js';
 
 function makeLiveSpeakClient(
   handler: LiveSpeakToUserHandler,
@@ -285,7 +219,7 @@ describe('BridgeClient — background notification turn boundary', () => {
     expect(entry.goalTurnActive).toBe(false);
   });
 
-  it('publishes a real turn_complete for a goal-turn end signal', async () => {
+  it('publishes a single turn_complete for repeated goal-turn end signals', async () => {
     const sessionId = 'session-goal';
     const publish = vi.fn().mockReturnValue(true);
     const entry = { sessionId, events: { publish } };
@@ -300,14 +234,17 @@ describe('BridgeClient — background notification turn boundary', () => {
       Infinity,
     );
 
-    await client.extNotification('_qwencode/end_turn', {
-      sessionId,
+    const goal = { sessionId, source: 'goal' };
+    const end = {
+      ...goal,
       reason: 'end_turn',
-      source: 'goal',
       promptId: 'session-goal########3',
-    });
+    };
+    await client.extNotification('_qwencode/start_turn', goal);
+    await client.extNotification('_qwencode/end_turn', end);
+    await client.extNotification('_qwencode/end_turn', end);
 
-    expect(publish).toHaveBeenCalledWith({
+    expect(publish).toHaveBeenCalledExactlyOnceWith({
       type: 'turn_complete',
       promptId: 'session-goal########3',
       data: {
@@ -333,10 +270,11 @@ describe('BridgeClient — background notification turn boundary', () => {
       Infinity,
     );
 
+    const goal = { sessionId, source: 'goal' };
+    await client.extNotification('_qwencode/start_turn', goal);
     await client.extNotification('_qwencode/end_turn', {
-      sessionId,
+      ...goal,
       reason: 'end_turn',
-      source: 'goal',
     });
 
     expect(publish).not.toHaveBeenCalled();
@@ -1000,7 +938,7 @@ describe('BridgeClient — BridgeFileSystem injection seam (F1 step 5)', () => {
     // the ACP SDK serialized only `error.message` so SDK consumers
     // lost the discriminator and had to regex-match the message.
     //
-    // FsError lives in `cli/src/serve/fs/errors.ts` — acp-bridge can't
+    // FsError lives in `serve/src/fs/errors.ts` — acp-bridge can't
     // import it (cross-package dep inversion), so we synthesize the
     // shape directly here. The duck typing in
     // `preserveFsErrorOverAcp` keys on `err.name === 'FsError'` +

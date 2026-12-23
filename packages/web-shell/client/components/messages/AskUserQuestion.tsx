@@ -1205,7 +1205,7 @@ export function AskUserQuestion({
         <>
           {current ? (
             /* Question content */
-            <>
+            <div className={styles.content}>
               {/* Question text */}
               <p className={styles.text} id={questionTextId}>
                 {current.question}
@@ -1447,7 +1447,7 @@ export function AskUserQuestion({
                     );
                   })()}
               </div>
-            </>
+            </div>
           ) : null}
           <div className={styles.actions}>
             <p className={styles.shortcuts} title={shortcutHint}>

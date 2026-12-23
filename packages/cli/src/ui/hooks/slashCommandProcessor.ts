@@ -91,7 +91,7 @@ import {
 } from '../utils/textUtils.js';
 import { isPickerOnlyModelInvocation } from '../commands/modelCommand.js';
 import { quitCommand } from '../commands/quitCommand.js';
-import { useSubscriptionCommandVisibility } from './use-subscription-command-visibility.js';
+import { usePresentedCommands } from './use-presented-commands.js';
 import {
   type ExtensionUpdateAction,
   type ExtensionUpdateStatus,
@@ -196,6 +196,7 @@ export interface SlashCommandProcessorActions {
     visionModelMode?: boolean;
     compactionModelMode?: boolean;
     imageModelMode?: boolean;
+    videoModelMode?: boolean;
     persistScope?: 'workspace' | 'user';
   }) => void;
   openTrustDialog: () => void;
@@ -269,7 +270,7 @@ export const useSlashCommandProcessor = (
 
   const { stats: sessionStats, startNewSession } = useSessionStats();
   const [commands, setCommands] = useState<readonly SlashCommand[]>([]);
-  const availableCommands = useSubscriptionCommandVisibility(commands, config);
+  const availableCommands = usePresentedCommands(commands, config);
   const [recentCommands, setRecentCommands] = useState<
     ReadonlyMap<string, RecentSlashCommand>
   >(new Map());
@@ -608,22 +609,23 @@ export const useSlashCommandProcessor = (
   );
 
   useEffect(() => {
-    if (!config || config.getShellExecutionSandbox?.()) {
+    if (!config) {
       return;
     }
 
+    const sandboxed = Boolean(config.getShellExecutionSandbox?.());
     const listener = () => {
       reloadCommands();
     };
 
     (async () => {
-      const ideClient = await IdeClient.getInstance();
+      const ideClient = await IdeClient.getInstance({ sandboxed });
       ideClient.addStatusChangeListener(listener);
     })();
 
     return () => {
       (async () => {
-        const ideClient = await IdeClient.getInstance();
+        const ideClient = await IdeClient.getInstance({ sandboxed });
         ideClient.removeStatusChangeListener(listener);
       })();
     };
@@ -1412,9 +1414,12 @@ export const useSlashCommandProcessor = (
                         persistScope: result.persistScope,
                       });
                       return { type: 'handled' };
+                    case 'video-model':
                     case 'image-model':
                       actions.openModelDialog({
-                        imageModelMode: true,
+                        ...(result.dialog === 'video-model'
+                          ? { videoModelMode: true }
+                          : { imageModelMode: true }),
                         persistScope: result.persistScope,
                       });
                       return { type: 'handled' };

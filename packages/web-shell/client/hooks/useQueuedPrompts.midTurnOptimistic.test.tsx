@@ -30,6 +30,7 @@ const sdkMock = vi.hoisted(() => {
       getPendingPrompts: vi.fn(),
       removeMidTurnMessage: vi.fn(),
       sendMidTurnMessagesNow: vi.fn(),
+      reorderMidTurnMessages: vi.fn(),
     },
     injectedBatches: [] as Array<{
       sessionId: string;
@@ -103,6 +104,9 @@ interface HarnessOptions {
   sessionId?: string;
   streamingState?: DaemonStreamingState;
   canQueryMidTurn?: boolean;
+  shellCommandEnabled?: boolean;
+  holdQueuedPromptsLocally?: boolean;
+  canReorderMidTurn?: boolean;
 }
 
 function createHarness() {
@@ -137,12 +141,14 @@ function createHarness() {
       workspaceCwd: '/workspace',
       clientId: CLIENT_ID,
       canMutateMidTurn: true,
+      canReorderMidTurn: opts.canReorderMidTurn,
       canQueryMidTurn: opts.canQueryMidTurn ?? true,
       canQueryPendingPrompts: true,
       canInjectMidTurnMedia: true,
+      shellCommandEnabled: opts.shellCommandEnabled ?? true,
       streamingState: opts.streamingState ?? 'responding',
       sessionHasActivePrompt: false,
-      holdQueuedPromptsLocally: false,
+      holdQueuedPromptsLocally: opts.holdQueuedPromptsLocally ?? false,
       sessionActions: sdkMock.actions as never,
       store: stableStore as never,
       editorRef: stableEditorRef,
@@ -224,6 +230,64 @@ describe('useQueuedPrompts optimistic plain-text mid-turn submission', () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+  });
+
+  it('applies snapshot order to existing rows by ID and refreshes after a stale move', async () => {
+    const a = {
+      messageId: 'a',
+      text: 'same',
+      content: [{ type: 'image', data: 'aGVsbG8=', mimeType: 'image/png' }],
+    };
+    const b = { messageId: 'b', text: 'same' };
+    const snapshot = {
+      messages: [a, b],
+      settledMessageIds: [],
+      promotedMessageIds: [],
+    };
+    sdkMock.actions.getMidTurnMessages.mockResolvedValue(snapshot);
+    const harness = createHarness();
+    try {
+      await harness.render();
+      expect(harness.result().reorderQueuedPrompts).toBeUndefined();
+      const [first, second] = harness.result().queuedPrompts;
+      expect(first?.images).toHaveLength(1);
+      await harness.render({ canReorderMidTurn: true });
+      sdkMock.actions.reorderMidTurnMessages.mockResolvedValue({
+        reordered: true,
+      });
+      sdkMock.actions.getMidTurnMessages.mockResolvedValue({
+        ...snapshot,
+        messages: [b, a],
+      });
+      await act(async () =>
+        harness.result().reorderQueuedPrompts!('a', 'b', 'after'),
+      );
+      expect(sdkMock.actions.reorderMidTurnMessages).toHaveBeenCalledWith(
+        'a',
+        'b',
+        'after',
+        { sessionId: 'session-a' },
+      );
+      expect(harness.result().queuedPrompts).toEqual([second, first]);
+
+      sdkMock.actions.reorderMidTurnMessages.mockResolvedValue({
+        reordered: false,
+      });
+      sdkMock.actions.getMidTurnMessages.mockResolvedValue({
+        ...snapshot,
+        messages: [a],
+        settledMessageIds: ['b'],
+      });
+      await act(async () =>
+        harness.result().reorderQueuedPrompts!('b', 'a', 'after'),
+      );
+      expect(harness.result().queuedPrompts).toEqual([first]);
+      expect(sdkMock.actions.enqueueMidTurnMessage).not.toHaveBeenCalled();
+      expect(sdkMock.actions.removeMidTurnMessage).not.toHaveBeenCalled();
+      expect(sdkMock.actions.submitPrompt).not.toHaveBeenCalled();
+    } finally {
+      await harness.dispose();
+    }
   });
 
   const answer = formatAsyncUserReply('q1', { 0: 'June' });
@@ -626,6 +690,40 @@ describe('useQueuedPrompts optimistic plain-text mid-turn submission', () => {
         [{ data: 'aW1n', mimeType: 'image/png' }],
         { promptId: messageId },
         undefined,
+      );
+    } finally {
+      await harness.dispose();
+    }
+  });
+  it('inserts a bang prompt mid-turn when shell commands are unsupported', async () => {
+    const harness = createHarness();
+    try {
+      await harness.render({ shellCommandEnabled: false });
+      await act(async () => {
+        harness.result().enqueuePrompt('!ls');
+      });
+      expect(sdkMock.actions.enqueueMidTurnMessage).toHaveBeenCalledWith(
+        '!ls',
+        expect.objectContaining({ messageId: expect.any(String) }),
+      );
+    } finally {
+      await harness.dispose();
+    }
+  });
+  it('inserts a held bang prompt when shell commands are unsupported', async () => {
+    const harness = createHarness();
+    try {
+      await harness.render({
+        shellCommandEnabled: false,
+        holdQueuedPromptsLocally: true,
+      });
+      act(() => harness.result().enqueuePrompt('!ls'));
+      expect(sdkMock.actions.enqueueMidTurnMessage).not.toHaveBeenCalled();
+      const id = harness.result().queuedPrompts[0]!.id;
+      await act(async () => harness.result().insertQueuedPrompt(id));
+      expect(sdkMock.actions.enqueueMidTurnMessage).toHaveBeenCalledWith(
+        '!ls',
+        expect.objectContaining({ messageId: expect.any(String) }),
       );
     } finally {
       await harness.dispose();
