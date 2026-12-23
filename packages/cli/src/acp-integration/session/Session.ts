@@ -109,7 +109,10 @@ import { createUserPromptSubmitContextPart } from '@qwen-code/qwen-code-core/hoo
 import { runUserPromptSubmit } from '@qwen-code/qwen-code-core/hooks/user-prompt-submit.js';
 import { setHookTerminalSequenceSink } from '@qwen-code/qwen-code-core/hooks/hook-terminal-sequence.js';
 import { runPermissionDeniedHooks } from '@qwen-code/qwen-code-core/permissions/permission-denied-hooks.js';
-import { getChannelWorkflowOrigin } from '@qwen-code/qwen-code-core/utils/invocation-context.js';
+import {
+  getChannelWorkflowOrigin,
+  parsePromptClientType,
+} from '@qwen-code/qwen-code-core/utils/invocation-context.js';
 import { evaluateMediaPolicyToolCall } from '@qwen-code/qwen-code-core/omni/policy/model-access.js';
 
 import { Buffer } from 'node:buffer';
@@ -347,6 +350,7 @@ import {
   MANAGED_RUNTIME_OUTCOME_UNKNOWN,
   ManagedRuntimeOutcomeUnknownError,
 } from '@qwen-code/qwen-code-core/services/execution-environment.js';
+import { readGoalStages } from '@qwen-code/qwen-code-core/agents/team/goal-stages.js';
 import * as tt from './session-turn-timing.js';
 import { applyPermissionRequestHookUpdates } from '@qwen-code/qwen-code-core/core/permission-helpers.js';
 import {
@@ -2954,13 +2958,22 @@ export class Session implements SessionContext {
     this.goalProcessing = true;
     this.#activeWorkChanged();
     this.activeGoalTurn = turn;
-    const parts = buildGoalContinuationParts(
-      turn,
-      this.config.getToolRegistry?.(),
-    );
     let result: PromptResponse | undefined;
     await this.#emitGoalStartTurn(turn.permit.turnId);
     try {
+      const goalTurn = this.config.isGoalStagesEnabled?.()
+        ? {
+            ...turn,
+            goalStages: {
+              enabled: true,
+              stages: await readGoalStages(this.sessionId),
+            },
+          }
+        : turn;
+      const parts = buildGoalContinuationParts(
+        goalTurn,
+        this.config.getToolRegistry?.(),
+      );
       result = await this.prompt(
         {
           sessionId: this.sessionId,
@@ -7009,6 +7022,7 @@ export class Session implements SessionContext {
           }),
         channelWorkflowOrigin,
         backgroundWorkflowBlocked,
+        parsePromptClientType(params._meta?.['qwen.clientType']),
       );
     return goalTurn
       ? goalTurnContext.run(goalTurn.permit, execute)

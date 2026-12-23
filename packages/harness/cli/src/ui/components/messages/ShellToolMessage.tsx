@@ -28,10 +28,235 @@ import { ToolContainer } from './ToolContainer.js';
 import { FoldLevel, INDENT } from '../../constants/messageLayout.js';
 import { formatBytes, formatDuration } from '../../utils/formatters.js';
 import { useShellElapsedTime } from '../../hooks/useShellElapsedTime.js';
+import stripAnsi from 'strip-ansi';
 import { wrapAnsi } from '../../../ink/wrapAnsi.js';
 
 const DESCRIPTION_MAX_LINES = 2;
 const DESCRIPTION_MAX_CHARS = 160;
+const SHELL_PREVIEW_EXACT_WRAP_MAX_CHARS = 8192;
+const SHELL_PREVIEW_EXACT_WRAP_MAX_LINES = 200;
+const ESC_CHAR_CODE = 0x1b;
+const BEL_CHAR_CODE = 0x07;
+
+function isCsiParamByte(code: number): boolean {
+  return (
+    (code >= 0x30 && code <= 0x39) || // 0-9
+    code === 0x3b || // ;
+    code === 0x3a || // :
+    code === 0x3f // ?
+  );
+}
+
+/** Trim an incomplete trailing ESC / CSI / OSC sequence left by a raw slice. */
+function trimIncompleteAnsiTail(str: string): string {
+  const escIdx = str.lastIndexOf('\x1b');
+  if (escIdx === -1) return str;
+  if (escIdx === str.length - 1) return str.slice(0, escIdx);
+  const next = str.charCodeAt(escIdx + 1);
+  if (next === 0x5b) {
+    // '[' CSI: incomplete if all remaining bytes are param bytes
+    for (let i = escIdx + 2; i < str.length; i++) {
+      if (!isCsiParamByte(str.charCodeAt(i))) return str;
+    }
+    return str.slice(0, escIdx);
+  }
+  if (next === 0x5d) {
+    // ']' OSC: incomplete if no BEL terminator appears after ESC ]
+    for (let i = escIdx + 2; i < str.length; i++) {
+      if (str.charCodeAt(i) === BEL_CHAR_CODE) return str;
+    }
+    return str.slice(0, escIdx);
+  }
+  return str;
+}
+
+function isIncompleteCsiPrefix(str: string, escIdx: number, end: number): boolean {
+  if (escIdx + 1 >= end || str.charCodeAt(escIdx + 1) !== 0x5b) return false;
+  for (let i = escIdx + 2; i < end; i++) {
+    if (!isCsiParamByte(str.charCodeAt(i))) return false;
+  }
+  return true;
+}
+
+function isIncompleteOscPrefix(str: string, escIdx: number, end: number): boolean {
+  if (escIdx + 1 >= end || str.charCodeAt(escIdx + 1) !== 0x5d) return false;
+  for (let i = escIdx + 2; i < end; i++) {
+    const c = str.charCodeAt(i);
+    if (c === BEL_CHAR_CODE || c === ESC_CHAR_CODE) return false;
+  }
+  return true;
+}
+
+function visibleLength(line: string): number {
+  return line.includes('\x1b') ? stripAnsi(line).length : line.length;
+}
+
+function estimateWrappedLines(lines: readonly string[], width: number): number {
+  let total = 0;
+  for (let i = 0; i < lines.length; i++) {
+    const len = visibleLength(lines[i]);
+    total += len === 0 ? 1 : Math.max(1, Math.ceil(len / width));
+  }
+  return total;
+}
+
+/**
+ * Slice the start of a line up to `maxChars` without splitting a UTF-16
+ * surrogate pair or leaving an incomplete ANSI escape sequence at the cut.
+ */
+function safeSliceAnsiHead(line: string, maxChars: number): string {
+  if (line.length <= maxChars) return line;
+  let cut = maxChars;
+  if (cut > 0) {
+    const prev = line.charCodeAt(cut - 1);
+    if (prev >= 0xd800 && prev <= 0xdbff) cut--;
+  }
+  let out = line.slice(0, cut);
+  if (out.includes('\x1b')) {
+    out = trimIncompleteAnsiTail(out) + '\x1b[0m';
+  }
+  return out;
+}
+
+/**
+ * Slice the tail of a line up to `maxChars` without splitting a UTF-16
+ * surrogate pair or landing mid-way inside an ANSI CSI/OSC escape sequence.
+ */
+function safeSliceAnsiTail(line: string, maxChars: number): string {
+  if (line.length <= maxChars) return line;
+  let start = line.length - maxChars;
+  const code = line.charCodeAt(start);
+  if (code >= 0xdc00 && code <= 0xdfff) start++;
+
+  const lookbackStart = Math.max(0, start - 64);
+  const escIdx = line.lastIndexOf('\x1b', start - 1);
+  if (escIdx >= lookbackStart) {
+    if (isIncompleteCsiPrefix(line, escIdx, start)) {
+      // Advance past the CSI final byte (0x40..0x7e)
+      let i = start;
+      while (i < line.length) {
+        const c = line.charCodeAt(i);
+        i++;
+        if (c >= 0x40 && c <= 0x7e) break;
+      }
+      start = i;
+    } else if (isIncompleteOscPrefix(line, escIdx, start)) {
+      const bel = line.indexOf('\x07', start);
+      const st = line.indexOf('\x1b\\', start);
+      if (bel !== -1 && (st === -1 || bel < st)) {
+        start = bel + 1;
+      } else if (st !== -1) {
+        start = st + 2;
+      }
+    }
+  }
+  return line.slice(start);
+}
+
+function computeCompactShellPreview(
+  resultDisplay: string,
+  contentWidth: number,
+  isExecuting: boolean,
+  progressTotalLines: number | undefined,
+): { lines: string[]; hidden: number } {
+  const rawLines = resultDisplay.split('\n');
+  if (rawLines.length > 0 && rawLines[rawLines.length - 1] === '') {
+    rawLines.pop();
+  }
+
+  const needsPreslice =
+    resultDisplay.length > SHELL_PREVIEW_EXACT_WRAP_MAX_CHARS ||
+    rawLines.length > SHELL_PREVIEW_EXACT_WRAP_MAX_LINES;
+
+  let wrappedLines: string[];
+  let totalVisualLines: number;
+
+  if (!needsPreslice) {
+    wrappedLines = wrapAnsi(resultDisplay, contentWidth, {
+      hard: true,
+      wordWrap: false,
+      trim: false,
+    }).split('\n');
+    if (wrappedLines.length > 0 && wrappedLines[wrappedLines.length - 1] === '') {
+      wrappedLines.pop();
+    }
+    totalVisualLines = wrappedLines.length;
+  } else {
+    const charBudget = Math.max(
+      2048,
+      (Math.max(
+        SHELL_COMPACT_FOLD_THRESHOLD_COMPLETED,
+        SHELL_COMPACT_MAX_LINES_EXECUTING,
+      ) +
+        2) *
+        contentWidth *
+        4,
+    );
+    const previewRawCount = isExecuting
+      ? SHELL_COMPACT_MAX_LINES_EXECUTING + 1
+      : SHELL_COMPACT_FOLD_THRESHOLD_COMPLETED + 1;
+    const sliceStart = isExecuting
+      ? Math.max(0, rawLines.length - previewRawCount)
+      : 0;
+    const sliceEnd = isExecuting
+      ? rawLines.length
+      : Math.min(rawLines.length, previewRawCount);
+
+    let extraOmittedVisual = 0;
+    const boundedPreview = rawLines.slice(sliceStart, sliceEnd).map((line) => {
+      if (line.length <= charBudget) return line;
+      const sliced = isExecuting
+        ? safeSliceAnsiTail(line, charBudget)
+        : safeSliceAnsiHead(line, charBudget);
+      const omittedVisible = Math.max(
+        0,
+        visibleLength(line) - visibleLength(sliced),
+      );
+      extraOmittedVisual += Math.ceil(omittedVisible / contentWidth);
+      return sliced;
+    });
+
+    wrappedLines = wrapAnsi(boundedPreview.join('\n'), contentWidth, {
+      hard: true,
+      wordWrap: false,
+      trim: false,
+    }).split('\n');
+
+    const unseenEstimated = isExecuting
+      ? sliceStart > 0
+        ? estimateWrappedLines(rawLines.slice(0, sliceStart), contentWidth)
+        : 0
+      : sliceEnd < rawLines.length
+        ? estimateWrappedLines(rawLines.slice(sliceEnd), contentWidth)
+        : 0;
+    totalVisualLines =
+      wrappedLines.length + extraOmittedVisual + unseenEstimated;
+  }
+
+  if (!isExecuting) {
+    // Keep a four-line completed result intact. Longer results use the
+    // three-line preview, with the final result as the source of truth for
+    // the hidden count rather than potentially stale live progress.
+    const shouldCollapse =
+      totalVisualLines > SHELL_COMPACT_FOLD_THRESHOLD_COMPLETED;
+    return {
+      lines: shouldCollapse
+        ? wrappedLines.slice(0, SHELL_COMPACT_MAX_LINES_COMPLETED)
+        : wrappedLines,
+      hidden: shouldCollapse
+        ? Math.max(1, totalVisualLines - SHELL_COMPACT_MAX_LINES_COMPLETED)
+        : 0,
+    };
+  }
+
+  // A running result only contains a bounded tail window, so progress is
+  // the authoritative source for the total line count in this state.
+  const effectiveTotal = Math.max(totalVisualLines, progressTotalLines ?? 0);
+  return {
+    lines: wrappedLines.slice(-SHELL_COMPACT_MAX_LINES_EXECUTING),
+    hidden: Math.max(0, effectiveTotal - SHELL_COMPACT_MAX_LINES_EXECUTING),
+  };
+}
 
 const backgroundKey = formatCommand(Command.TOGGLE_BACKGROUND_SHELL);
 const expandKey = formatCommand(Command.SHOW_MORE_LINES);
@@ -171,43 +396,12 @@ export const ShellToolMessage: React.FC<ShellToolMessageProps> = ({
 
     if (typeof resultDisplay === 'string') {
       const contentWidth = Math.max(1, terminalWidth - INDENT.TOOL_PAYLOAD);
-      const allLines = wrapAnsi(resultDisplay, contentWidth, {
-        hard: true,
-        wordWrap: false,
-        trim: false,
-      }).split('\n');
-      if (allLines.length > 0 && allLines[allLines.length - 1] === '') {
-        allLines.pop();
-      }
-      if (!isExecuting) {
-        // Keep a four-line completed result intact. Longer results use the
-        // three-line preview, with the final result as the source of truth for
-        // the hidden count rather than potentially stale live progress.
-        const shouldCollapse =
-          allLines.length > SHELL_COMPACT_FOLD_THRESHOLD_COMPLETED;
-        return {
-          lines: shouldCollapse
-            ? allLines.slice(0, SHELL_COMPACT_MAX_LINES_COMPLETED)
-            : allLines,
-          hidden: shouldCollapse
-            ? allLines.length - SHELL_COMPACT_MAX_LINES_COMPLETED
-            : 0,
-        };
-      }
-
-      // A running result only contains a bounded tail window, so progress is
-      // the authoritative source for the total line count in this state.
-      const effectiveTotal = Math.max(
-        allLines.length,
-        shellProgress?.totalLines ?? 0,
+      return computeCompactShellPreview(
+        resultDisplay,
+        contentWidth,
+        isExecuting,
+        shellProgress?.totalLines,
       );
-      return {
-        lines: allLines.slice(-SHELL_COMPACT_MAX_LINES_EXECUTING),
-        hidden: Math.max(
-          0,
-          effectiveTotal - SHELL_COMPACT_MAX_LINES_EXECUTING,
-        ),
-      };
     }
 
     return { lines: null, hidden: 0 };
