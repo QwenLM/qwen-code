@@ -75,11 +75,41 @@ describe('McpTransportPool reconnects', () => {
     }
 
     await vi.advanceTimersByTimeAsync(3_000);
-    expect(sessions.map(({ at }) => at)).toEqual([[1, 3], [], []]);
+    expect(sessions.map(({ at }) => at)).toEqual([[1], [3], []]);
 
     up = true;
     await vi.advanceTimersByTimeAsync(600_000);
-    expect(sessions.map(({ at }) => at)).toEqual([[1, 3, 7], [7], [7]]);
+    expect(sessions.map(({ at }) => at)).toEqual([[1, 7], [3, 7], [7]]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('gives a session with a longer discovery timeout a turn', async () => {
+    const short = session(() => Promise.reject(new Error('Timed out')));
+    const long = session(() => Promise.resolve(true));
+    pool.reconnectLater(
+      'srv',
+      { ...HTTP, discoveryTimeoutMs: 100 },
+      {},
+      short.restore,
+    );
+    pool.reconnectLater('srv', HTTP, {}, long.restore);
+
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(long.at).toEqual([3]);
+    expect(short.at).toEqual([1, 3]);
+  });
+
+  it.each([
+    [503, 403],
+    [403, 503],
+  ])('stops after concurrent HTTP %i and %i failures', async (a, b) => {
+    pool.reconnectLater('srv', HTTP, {}, async () => true);
+    for (const status of [a, b]) {
+      pool.reconnectLater('srv', HTTP, {}, async () => {
+        throw new Error(`HTTP ${status}`);
+      });
+    }
+    await vi.advanceTimersByTimeAsync(1_000);
     expect(vi.getTimerCount()).toBe(0);
   });
 

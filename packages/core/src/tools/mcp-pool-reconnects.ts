@@ -135,14 +135,22 @@ export class McpPoolReconnects {
     try {
       // One session goes first: while the server is down, the others would
       // only repeat the failure.
-      for (const session of lost.waiting) {
-        if (await restore(session)) break;
+      for (const [owner, session] of lost.waiting) {
+        // Sessions can have different discovery timeouts. Give the next
+        // session the first attempt next round if this one times out.
+        lost.waiting.delete(owner);
+        lost.waiting.set(owner, session);
+        if (await restore([owner, session])) break;
       }
       // Then all at once: an event subscription waits only a short time after
       // another session has connected.
       const others = await Promise.allSettled([...lost.waiting].map(restore));
-      const failed = others.find(({ status }) => status === 'rejected');
-      if (failed) throw (failed as PromiseRejectedResult).reason;
+      for (const result of others) {
+        if (result.status === 'rejected' && this.isFinal(result.reason)) {
+          lost.waiting.clear();
+          break;
+        }
+      }
     } catch (error) {
       debugLogger.debug(`Attempt ${lost.attempts} to reconnect ${id} failed.`);
       if (this.isFinal(error)) lost.waiting.clear();
