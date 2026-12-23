@@ -22,10 +22,18 @@ export function ComposerStatusStack({
   goal,
   compression,
 }: ComposerStatusStackProps) {
+  const hasQueued =
+    queued.prompts.length > 0 || (queued.shellCommands?.length ?? 0) > 0;
+  const hasGoal = Boolean(goal?.snapshot.goal);
   return (
-    <div className={styles.root} data-testid="composer-status-stack">
+    <div
+      className={styles.root}
+      data-testid="composer-status-stack"
+      data-has-queued={hasQueued ? 'true' : undefined}
+      data-has-goal={hasGoal ? 'true' : undefined}
+    >
       <QueuedPromptDisplay {...queued} />
-      {goal?.snapshot.goal && <GoalStatusStrip {...goal} />}
+      {hasGoal && goal && <GoalStatusStrip {...goal} />}
       {compression && <ComposerCompressionStrip {...compression} />}
     </div>
   );
