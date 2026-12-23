@@ -239,6 +239,38 @@ describe('Session', () => {
       );
     });
 
+    it('ends a turn cancelled, without a StopFailure hook, when the session is disposed mid-stream', async () => {
+      const fireStopFailureEvent = vi.fn().mockResolvedValue(undefined);
+      mockConfig.getHookSystem = vi.fn().mockReturnValue({
+        fireStopFailureEvent,
+      });
+      mockConfig.hasHooksForEvent = vi
+        .fn()
+        .mockImplementation((name: string) => name === 'StopFailure');
+      let markStarted!: () => void;
+      const started = new Promise<void>((resolve) => {
+        markStarted = resolve;
+      });
+      let failStream!: (error: Error) => void;
+      const failure = new Promise<never>((_resolve, reject) => {
+        failStream = reject;
+      });
+      mockChat.sendMessageStream = vi.fn().mockResolvedValue(
+        (async function* () {
+          markStarted();
+          yield await failure;
+        })(),
+      );
+
+      const prompt = runPrompt();
+      await started;
+      session.dispose();
+      failStream(new Error('aborted'));
+
+      await expect(prompt).resolves.toEqual({ stopReason: 'cancelled' });
+      expect(fireStopFailureEvent).not.toHaveBeenCalled();
+    });
+
     it('does not publish rejected Todo arguments as a live plan', async () => {
       const execute = installPendingTodoTool();
       execute.mockResolvedValue({
