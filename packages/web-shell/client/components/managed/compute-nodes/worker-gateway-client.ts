@@ -489,9 +489,9 @@ export function buildWorkerEnrollCommand(
 ): string {
   const cleanOrigin = normalizeBaseUrl(gatewayOrigin);
   if (cleanOrigin) {
-    return `qwen worker connect --server ${cleanOrigin} --token ${enrollmentToken} --allow <path>`;
+    return `qwen worker connect --server ${cleanOrigin} --token ${enrollmentToken} --root <path> --start`;
   }
-  return `qwen worker connect --token ${enrollmentToken} --allow <path>`;
+  return `qwen worker connect --token ${enrollmentToken} --root <path> --start`;
 }
 
 export function createWorkerGatewayClient(

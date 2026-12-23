@@ -333,10 +333,10 @@ describe('worker-gateway-client', () => {
     expect(formatCountdownMmSs(125_000, 0)).toBe('02:05');
     expect(formatCountdownMmSs(0, 10_000)).toBe('00:00');
     expect(buildWorkerEnrollCommand('tok_123', 'https://gw.example.com/')).toBe(
-      'qwen worker connect --server https://gw.example.com --token tok_123 --allow <path>',
+      'qwen worker connect --server https://gw.example.com --token tok_123 --root <path> --start',
     );
     expect(buildWorkerEnrollCommand('tok_123')).toBe(
-      'qwen worker connect --token tok_123 --allow <path>',
+      'qwen worker connect --token tok_123 --root <path> --start',
     );
     expect(isCandidateEligible({ nodeId: 'a', score: 0.8 })).toBe(true);
     expect(
