@@ -19,7 +19,9 @@ const STUB =
   './client/components/dialogs/daemon-ops-messages.transcript-stub.ts';
 
 function transcriptStubPairs(): string[][] {
-  const source = readFileSync(CONFIG_PATH, 'utf8').replace(/^\s*\/\/.*$/gm, '');
+  const source = readFileSync(CONFIG_PATH, 'utf8')
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/\/\/.*$/gm, '');
   const start = source.indexOf('const TRANSCRIPT_STUBS = new Map(');
   if (start < 0) throw new Error('TRANSCRIPT_STUBS map not found');
   const end = source.indexOf('\n);', start);
@@ -41,6 +43,7 @@ describe('daemon-ops i18n catalog parity & transcript stub', () => {
       ['ZH_TW', daemonOpsReal.DAEMON_OPS_MESSAGES_ZH_TW],
       ['RU', daemonOpsReal.DAEMON_OPS_MESSAGES_RU],
       ['AR', daemonOpsReal.DAEMON_OPS_MESSAGES_AR],
+      ['JA', daemonOpsReal.DAEMON_OPS_MESSAGES_JA],
     ] as const) {
       expect(`${name}:${Object.keys(pack).sort().join(',')}`).toBe(
         `${name}:${enKeys.join(',')}`,
@@ -75,7 +78,7 @@ describe('daemon-ops i18n catalog parity & transcript stub', () => {
     for (const key of Object.keys(daemonOpsReal.DAEMON_OPS_MESSAGES_EN)) {
       const en = getTranslator('en')(key, vars);
       expect(en).not.toBe(key);
-      for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
+      for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar', 'ja'] as const) {
         const translated = getTranslator(language)(key, vars);
         expect(translated).not.toBe(key);
         expect(`${language}:${key}`).not.toBe(`${language}:${translated}`);

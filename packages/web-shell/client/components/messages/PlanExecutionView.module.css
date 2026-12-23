@@ -32,7 +32,10 @@
   background: var(--background);
   cursor: pointer;
   font: inherit;
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
 }
 
 .locateButton:hover {
@@ -65,13 +68,19 @@
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
 }
 
 .progressHeading strong,
 .overviewStat strong {
   color: var(--foreground);
-  font-size: 16px;
+  font-size: var(
+    --web-shell-text-lg,
+    calc(16px * var(--web-shell-font-scale, 1))
+  );
 }
 
 .progressTrack {
@@ -103,7 +112,10 @@
 
 .overviewStat span {
   color: var(--muted-foreground);
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
 }
 
 .overviewStat[data-attention='true'] strong {
@@ -415,7 +427,10 @@
 .nodeNumber {
   flex: none;
   color: var(--muted-foreground);
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   font-variant-numeric: tabular-nums;
 }
 
@@ -443,14 +458,20 @@
   flex-wrap: wrap;
   gap: 1px 12px;
   color: var(--muted-foreground);
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   font-variant-numeric: tabular-nums;
 }
 
 .nodeId {
   color: var(--muted-foreground);
   font-family: var(--font-mono, monospace);
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
 }
 
 .nodeStatus,
@@ -458,7 +479,10 @@
   padding: 1px 6px;
   border-radius: 999px;
   background: var(--secondary);
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
 }
 
 .completed {
@@ -483,7 +507,10 @@
 .nodeContent {
   min-width: 0;
   color: var(--foreground);
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 500;
   overflow-wrap: anywhere;
 }
@@ -498,7 +525,10 @@
   align-items: baseline;
   gap: 3px 6px;
   color: var(--muted-foreground);
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
 }
 
 /* `text-overflow` applies to a block container's own inline content, so
@@ -549,7 +579,10 @@
   background: var(--background);
   color: var(--foreground);
   cursor: pointer;
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   text-align: start;
   white-space: nowrap;
 }
@@ -614,7 +647,10 @@
 .executionMetrics,
 .executionOpen,
 .emptyExecutions {
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
 }
 
 .executionDescription {
@@ -672,7 +708,10 @@ button.nestedExecution[aria-disabled='true'] {
 
 .executionStatus {
   flex: 0 0 auto;
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
 }
 
 .nestedExecution {
@@ -688,7 +727,10 @@ button.nestedExecution[aria-disabled='true'] {
   border: 0;
   background: transparent;
   font: inherit;
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   text-align: start;
 }
 
@@ -738,7 +780,10 @@ button.nestedExecution:not(:disabled):focus-visible {
 
 .stepExecutionsTitle {
   color: var(--muted-foreground);
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 600;
 }
 
@@ -772,10 +817,13 @@ button.nestedExecution:not(:disabled):focus-visible {
    status colour, and this is the redundant *shape* channel beside it. */
 .nodeGlyph {
   flex: 0 0 auto;
-  width: 13px;
+  width: calc(13px * var(--web-shell-font-scale, 1));
   color: var(--muted-foreground);
   font-family: var(--font-mono, monospace);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   font-style: normal;
   line-height: 1;
   text-align: center;
@@ -788,10 +836,13 @@ button.nestedExecution:not(:disabled):focus-visible {
    pixel-identical to a healthy one. */
 .nodeAttentionMark {
   flex: 0 0 auto;
-  width: 13px;
+  width: calc(13px * var(--web-shell-font-scale, 1));
   color: var(--muted-foreground);
   font-family: var(--font-mono, monospace);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   font-style: normal;
   font-weight: 700;
   line-height: 1;
@@ -817,7 +868,10 @@ button.nestedExecution:not(:disabled):focus-visible {
   border-radius: var(--radius-sm);
   color: var(--muted-foreground);
   background: var(--muted);
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
 }
 
 /* Every motion opt-out in this view, kept in one place so a new animation has

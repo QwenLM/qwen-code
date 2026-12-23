@@ -649,6 +649,9 @@ export interface ToolResult {
    */
   persistedOutputFiles?: string[];
 
+  /** Reusable producer artifact to reference only if finalization cannot write. */
+  fallbackPersistedOutputFiles?: string[];
+
   /** Producer-owned reason and recovery handle, preserved as one unit. */
   recoveryText?: string;
 
@@ -1219,6 +1222,8 @@ export interface ToolEditConfirmationDetails {
 }
 
 export interface ToolConfirmationPayload {
+  /** Result of an operation committed by the trusted confirmation host. */
+  hostResult?: unknown;
   /** Execution permission displayed when approving a DAC plan. */
   expectedPlanExecutionMode?: string;
   // used to override `modifiedProposedContent` for modifiable tools in the
@@ -1226,6 +1231,9 @@ export interface ToolConfirmationPayload {
   newContent?: string;
   // used to provide custom cancellation message when outcome is Cancel
   cancelMessage?: string;
+  // Set on a Cancel the user did not choose: the request expired, the system
+  // withdrew it, or it failed. Recorded as that approval decision.
+  cancelReason?: 'expired' | 'aborted' | 'error';
   // Permission rules to persist when user selects ProceedAlwaysProject/User.
   // Populated by the tool's getConfirmationDetails() and read by
   // coreToolScheduler.handleConfirmationResponse() for persistence.
@@ -1309,6 +1317,7 @@ export interface AutoModeFallbackConfirmation {
     | 'consecutive_unavailable'
     | 'total_denial'
     | 'external_write'
+    | 'external_read'
     | 'external_directory'
     // A human-only safety floor, currently the `git commit --amend` guard.
     | 'safety_check';

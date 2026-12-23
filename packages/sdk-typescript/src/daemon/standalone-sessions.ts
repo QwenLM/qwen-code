@@ -459,6 +459,7 @@ export function parseStandaloneSummary(
     );
   }
   validateContext(summary, route);
+  validateOptionalString(summary, 'archivedAt', route);
   return summary as unknown as DaemonStandaloneSessionSummary;
 }
 

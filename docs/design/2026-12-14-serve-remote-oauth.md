@@ -95,6 +95,7 @@ All new routes are **process-global** and scoped exclusively to the **`primary` 
    - Requests without an `Authorization` header on the `primary` listener are checked via `credentials.verifyBrowserSession(req.headers.cookie, listener)`.
    - **Cookie CSRF guard**: Any cookie-authenticated non-safe method (`POST`, `PUT`, `PATCH`, `DELETE`) must carry an `Origin` matching the direct listener origin or `publicOrigin` (or `Sec-Fetch-Site: same-origin` when `Origin` is absent). Cross-origin requests (even from `--allow-origin` allowlisted origins) are rejected with `403`.
    - Valid OAuth cookie requests stamp `AUTHENTICATED_REQUEST = true`, granting full compatibility with `requestHasOperatorAuthority` and `mutationGate({ strict: true })`.
+   - When `allowBearer` is `false`, the Web Shell pairing invitation and exchange routes are not mounted, so the daemon never mints device credentials that the primary listener would reject; the `/web-shell/devices` list and revoke routes remain mounted and accept OAuth cookie sessions.
 2. **Same-Origin Middleware (`packages/cli/src/serve/server/self-origin.ts`)**:
    - `installRemoteSelfOriginMiddleware` accepts `credentials` and `trustedBrowserOrigin` (`publicOrigin`) so same-origin browser mutations behind a TLS-terminating proxy or direct HTTPS pass the CORS wall while preserving verified origin context for the Cookie CSRF guard.
 3. **WebSocket Upgrade (`packages/cli/src/serve/acp-http/index.ts`)**:
@@ -102,6 +103,8 @@ All new routes are **process-global** and scoped exclusively to the **`primary` 
    - On `primary` listener upgrades without a bearer subprotocol/header, validates the browser session cookie **only when a verified same-origin `Origin` header is present** (strict CSWSH defense).
 4. **Cold-Start Bootstrap (`packages/cli/src/serve/run-qwen-serve.ts`)**:
    - `createDelegatingServeApp` treats `/auth/oauth/config`, `/auth/oauth/login/*`, and `/auth/oauth/callback/*` as pre-auth routes and shares the same OAuth session authenticator across `bootstrapApp` and `runtimeApp`.
+   - During the bootstrap phase, OAuth login/callback routes mount the configured rate limiter when rate limiting is enabled, so login-initiation churn is throttled before the runtime app is ready.
+   - The bootstrap pre-auth limiter stays active while `bootstrapApp` remains the fallback after a recoverable runtime startup failure; it is disposed only during terminal server shutdown, with the runtime app's limiter disposed on per-runtime teardown.
 
 ### 5. Web Shell Integration
 
@@ -110,8 +113,10 @@ All new routes are **process-global** and scoped exclusively to the **`primary` 
   - When OAuth is enabled, displays provider sign-in buttons (`Sign in with <Label>`) as the primary action, performing a top-level navigation to `/auth/oauth/login/<id>?returnTo=...`.
   - When `allowBearer` is `true`, keeps the bearer token form available behind an explicit toggle (`Sign in with bearer token`); when `allowBearer` is `false`, hides the bearer input on the same-origin OAuth screen.
   - Localized across all 5 Web Shell languages (`en`, `zh-CN`, `zh-TW`, `ru`, `ar`).
+  - Transient `/auth/oauth/config` responses (`429`/`5xx`/network errors) clear the request latch so the next gate probe can retry; definitive answers (not configured / no providers) stay latched.
 - **`OAuthSessionCard.tsx` (mounted in `DaemonStatusDialog.tsx`)**:
   - Fetches `GET /auth/oauth/session`. Renders nothing when OAuth is not enabled (zero clutter for non-OAuth daemons).
+  - Snapshot loads are sequenced by request generation so a slower earlier response cannot overwrite a newer post-action refresh.
   - Shows signed-in provider, account identity, active browser sessions, individual revoke, "Sign out other devices", and "Sign out" (which posts `/auth/oauth/logout` and reloads back to `StandaloneAuth`).
   - All new UI strings added across all 5 Web Shell i18n catalogs (`en`, `zh-CN`, `zh-TW`, `ru`, `ar`).
 

@@ -166,7 +166,9 @@ const ENV_NAMES = [
 
 describe('trimModelsDevCatalog', () => {
   it('keeps limits from allowlisted providers and unions modalities across all of them, keyed by normalized id', () => {
-    expect(trimModelsDevCatalog(api, NOW)).toEqual({
+    const catalog = trimModelsDevCatalog(api, NOW);
+    expect(Object.keys(catalog.models)).toEqual(Object.keys(trimmed).sort());
+    expect(catalog).toEqual({
       source: MODELS_DEV_URL,
       fetchedAt: NOW,
       projection: MODEL_CATALOG_PROJECTION_VERSION,
@@ -854,17 +856,41 @@ describe('refreshModelCatalog', () => {
     expect(fs.existsSync(getModelCatalogCachePath())).toBe(false);
   });
 
-  it('skips the network while the cache is fresh', async () => {
+  it('revalidates at exactly 24 hours with a ten-second fetch deadline', async () => {
+    vi.useFakeTimers();
+    const expiry = Date.parse(NOW) + 24 * 60 * 60 * 1000;
+    vi.setSystemTime(expiry - 1);
     writeJson(getModelCatalogCachePath(), {
       source: MODELS_DEV_URL,
-      fetchedAt: new Date().toISOString(),
+      fetchedAt: NOW,
       projection: MODEL_CATALOG_PROJECTION_VERSION,
       models: { 'kept-model': { context: 7 } },
     });
 
     await refreshModelCatalog();
-
     expect(fetchMock).not.toHaveBeenCalled();
+
+    vi.setSystemTime(expiry);
+    const signal = new AbortController().signal;
+    const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(signal);
+    try {
+      fetchMock.mockResolvedValue(jsonResponse(api));
+      await refreshModelCatalog();
+      expect(timeout).toHaveBeenCalledWith(10_000);
+      expect(fetchMock.mock.calls[0]?.[1]?.signal).toBe(signal);
+    } finally {
+      timeout.mockRestore();
+    }
+  });
+
+  it('replaces malformed cache JSON without sending a validator', async () => {
+    const file = getModelCatalogCachePath();
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, '{"etag":"stale",');
+    fetchMock.mockResolvedValue(jsonResponse(api));
+    await refreshModelCatalog();
+    expect(fetchMock.mock.calls[0]?.[1]?.headers).toEqual({});
+    expect(readJson(file).models).toEqual(trimmed);
   });
 
   it('re-fetches a fresh cache that came from a different URL', async () => {

@@ -1,3 +1,5 @@
+import { isShadowDomPagePanel } from './components/panels/page-panel-registry';
+
 export interface WebShellShadowDomOptions {
   /** Isolate the plugin manager page body from host-page CSS. */
   plugins?: boolean;
@@ -15,17 +17,8 @@ export interface ResolvedWebShellShadowDomOptions {
   styles?: string;
 }
 
-const PLUGIN_SHADOW_PANELS = new Set([
-  'plugins',
-  'extensions',
-  'mcp',
-  'skills',
-  'agents',
-  'channels',
-]);
-
 export function isPluginShadowPanel(panel: string | null): boolean {
-  return panel !== null && PLUGIN_SHADOW_PANELS.has(panel);
+  return isShadowDomPagePanel(panel);
 }
 
 export function resolveWebShellShadowDom(
@@ -168,11 +161,12 @@ export function installWebShellShadowStyles(
   } catch {
     // Fall back to style elements in browsers without constructable sheets.
   }
+  const firstChild = shadowRoot.firstChild;
   const elements = styles.map((css) => {
     const style = shadowRoot.ownerDocument.createElement('style');
     style.dataset.qwenWebShellShadow = '';
     style.textContent = css;
-    shadowRoot.appendChild(style);
+    shadowRoot.insertBefore(style, firstChild);
     return style;
   });
   let released = false;
