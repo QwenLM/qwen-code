@@ -4,8 +4,16 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { resolveWorkerRole } from './worker-roles.js';
+
+const mocks = vi.hoisted(() => ({
+  runManagedRuntimeAttestationWorker: vi.fn(async () => {}),
+}));
+
+vi.mock('./managed-runtime-attestation-worker.js', () => ({
+  runManagedRuntimeAttestationWorker: mocks.runManagedRuntimeAttestationWorker,
+}));
 
 describe('resolveWorkerRole', () => {
   it.each([
@@ -43,5 +51,34 @@ describe('resolveWorkerRole', () => {
     [['prompt', 'managed-runtime-worker']],
   ])('names no role for %j', (argv) => {
     expect(resolveWorkerRole(argv)).toBeUndefined();
+  });
+
+  // The role, not the entry point, turns parsed arguments into the worker call,
+  // so dropping the third argument here silently disables the operator opt-in.
+  it('forwards the passthrough allowlist to the Runtime worker', async () => {
+    const runWorker = mocks.runManagedRuntimeAttestationWorker;
+    runWorker.mockClear();
+    await resolveWorkerRole([
+      'managed-runtime-worker',
+      '--container-boot',
+      '/boot.json',
+      '--passthrough-env',
+      'XDG_CONFIG_HOME',
+    ])!.run();
+    expect(runWorker).toHaveBeenCalledWith('/boot.json', undefined, {
+      passthroughEnv: ['XDG_CONFIG_HOME'],
+    });
+
+    runWorker.mockClear();
+    await resolveWorkerRole([
+      'managed-runtime-worker',
+      '--standby',
+      '--passthrough-env',
+      'CARGO_HOME',
+    ])!.run();
+    expect(runWorker).toHaveBeenCalledWith(undefined, undefined, {
+      standby: true,
+      passthroughEnv: ['CARGO_HOME'],
+    });
   });
 });

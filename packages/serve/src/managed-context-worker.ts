@@ -524,8 +524,13 @@ export function registerManagedContextRoutes(
   externalPublication?: ManagedExternalCapturePublisher,
   confinementQualified = false,
   preloaded?: ManagedContextPreloadedDependencies,
+  runtimeOptions?: { readonly passthroughEnv?: readonly string[] },
 ): ManagedToolExecutor {
   const boot = parseManagedContextBoot(bootDocument);
+  const passthroughEnv = runtimeOptions?.passthroughEnv;
+  const extensionEnvironmentOptions = passthroughEnv?.length
+    ? { passthroughEnv }
+    : undefined;
   if (isCsiFilesCapability(boot.capabilityDigest))
     throw new Error('Private CSI file profile requires its dedicated worker.');
   const installations = new ManagedContextInstallations(boot);
@@ -772,6 +777,7 @@ export function registerManagedContextRoutes(
             manifestEnv.mcpManifestPath,
           ),
         extensionProcesses,
+        extensionEnvironmentOptions,
       );
       mcp = eagerMcp;
       registerLazyManagedMcpRoutes(app, boot, eagerMcp);
@@ -801,6 +807,7 @@ export function registerManagedContextRoutes(
             manifestEnv.hookManifestPath,
           ),
         extensionProcesses,
+        extensionEnvironmentOptions,
       );
       hooks = eagerHooks;
       registerLazyManagedHookRoutes(app, boot, eagerHooks);
@@ -1101,6 +1108,7 @@ export function registerManagedContextRoutes(
         activations,
         requiresActivation,
         transport,
+        ...(passthroughEnv ? { passthroughEnv } : {}),
         admissionOpen,
         runtimeSessionKey,
         getHostEnv: () => process.env,

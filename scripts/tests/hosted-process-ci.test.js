@@ -83,6 +83,12 @@ const failoverArms = [
     ['--session-failover', '--harness-only'],
   ],
   [
+    'Run Harness-restart before-first-attempt E2E',
+    'test:e2e:managed-harness-restart-before-first-attempt',
+    ['--session-failover', '--harness-only', '--before-first-attempt'],
+    5,
+  ],
+  [
     'Run Harness-restart in-flight failover E2E',
     'test:e2e:managed-harness-restart-inflight-failover',
     ['--inflight-failover', '--harness-only'],
@@ -976,12 +982,13 @@ describe('Hosted real-process gates', () => {
     // and now that path too can fill all four ceilings, so a slow setup
     // must still leave the O4 gates time to run.
     ['hosted-harness-mysql', 316, 349, 33],
-    // Thirty deterministic E2E arms at 10 each plus the capped
+    // Thirty deterministic E2E arms at 10 each plus the
+    // before-first-attempt arm at 5 plus the capped
     // rewritten-command cgroup delegation at 10 plus the PR-watch
     // bound-session rig at 10 plus the managed-local serve smoke at 10;
     // the capped MySQL tool staging at 10; the allowance is ~13 minutes of
     // setup plus 2.
-    ['hosted-failover-e2e', 340, 355, 15],
+    ['hosted-failover-e2e', 345, 360, 15],
   ])(
     'keeps the %s job ceiling above its summed step ceilings',
     (name, steps, ceiling, allowance) => {
@@ -1135,7 +1142,7 @@ describe('Hosted real-process gates', () => {
 
   it.each(failoverArms)(
     'pins the %s arm into the Hosted failover job',
-    (stepName, script, flags) => {
+    (stepName, script, flags, minutes = 10) => {
       const job = java.jobs['hosted-failover-e2e'];
       const install = job.steps.find(
         (step) => step.name === 'Install MySQL binaries for the failover E2E',
@@ -1148,7 +1155,7 @@ describe('Hosted real-process gates', () => {
         `${stepName} must run after the MySQL binaries install`,
       ).toBeGreaterThan(job.steps.indexOf(install));
       expect(step.run).toContain(`npm run ${script}`);
-      expect(step['timeout-minutes'], stepName).toBe(10);
+      expect(step['timeout-minutes'], stepName).toBe(minutes);
       // An earlier arm's failure must not skip this one; a failed setup
       // step still does, through the install step's outcome.
       expect(step.if, stepName).toBe(
@@ -1177,6 +1184,7 @@ describe('Hosted real-process gates', () => {
         '--harness-only',
         '--freeze',
         '--frozen-control-plane',
+        '--before-first-attempt',
         '--g3-verify',
         '--big-output',
         '--loop-skill',

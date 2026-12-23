@@ -81,6 +81,8 @@ systemd 布局下，改为把这三个模型变量以纯 `KEY=value` 行写入 `
 
 在 Hosted Harness 进程上设置 `QWEN_HOSTED_HARNESS_MESSAGE_BODY_CACHE_MIB`，即可调整已校验消息正文的缓存预算。同一进程内的 Session 共享该预算，预算包含每条缓存记录的计费开销。Harness 在启动时读取该值，单位为 MiB，接受正整数。默认值为 `256`，值为空、无效或换算成字节后超出安全整数范围时也使用默认值。
 
+在同一进程上设置 `QWEN_HOSTED_HARNESS_RESOURCE_CACHE_ENTRIES`，即可调整每个驻留 Session 在内存中保留多少条最近使用的已校验资源，例如消息、工具输入和检查点。与消息正文的预算不同，这个上限对每个 Session 单独生效，因此调大时，内存占用会随驻留 Session 的数量成比例增加。调小可以节省内存，但工具调用较多的 Turn 和 Session 重新加载时会更多地读取存储。Harness 在启动时读取该值，接受正整数。默认值为 `256`，值为空或无效时也使用默认值。
+
 不使用 bootstrap 生成的文件时，选择一个 token 与 capability digest，让 Harness 和 Java 控制面使用相同值，并把 Harness 的 work poll 指向控制面：
 
 ```bash
