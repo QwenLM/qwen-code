@@ -18,7 +18,7 @@ import { memoryCommand } from './memory.js';
 import { extensionsCommand } from './extensions.js';
 import { authCommand } from './auth.js';
 import { hooksCommand } from './hooks.js';
-import { channelCommand } from './channel.js';
+import { channelCommand } from '@qwen-code/serve/support/commands/channel.js';
 import { boardCommand } from './board.js';
 import { serveCommand } from './serve.js';
 import { daemonCommand } from './daemon.js';

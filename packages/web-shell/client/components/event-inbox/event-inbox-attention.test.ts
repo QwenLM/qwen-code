@@ -18,7 +18,9 @@ import {
   type SessionCard,
 } from '../overview/overview-model';
 import {
+  deriveEventInboxAttention,
   deriveEventInboxAttentionCount,
+  useEventInboxAttention,
   useEventInboxAttentionCount,
   type EventInboxAttentionSession,
 } from './event-inbox-attention';
@@ -55,6 +57,81 @@ function session(
     ...overrides,
   };
 }
+
+describe('manual attention sources', () => {
+  it('keeps distinct workspace event IDs and aggregate-only PR watches', () => {
+    const permission = session({
+      isWaitingForPermission: true,
+      isWaitingForUserQuestion: true,
+    });
+    const question = session({
+      workspaceCwd: '/other',
+      isWaitingForUserQuestion: true,
+    });
+    const child = session({
+      workspaceCwd: '',
+      hasTurnError: true,
+      parentSessionId: 'parent',
+    });
+    const input = {
+      sessions: [permission, permission, question, child],
+      daemonIssues: [issue(), issue()],
+      prWatchNeedsHumanCount: 2.9,
+      ackMap: {},
+    };
+    const manual = deriveEventInboxAttention(input);
+    expect(manual.eventIds).toEqual(
+      new Set([
+        makeEventInboxId(
+          getSessionIdentity(permission),
+          'permission_requested',
+        ),
+        makeEventInboxId(getSessionIdentity(question), 'question_asked'),
+        makeEventInboxId(getSessionIdentity(child), 'sub_session_failed'),
+        makeEventInboxId(
+          'daemon-issue:channel_restore_failed:channels',
+          'daemon_issue',
+        ),
+      ]),
+    );
+    expect(manual.prWatchCount).toBe(2);
+    expect(manual.count).toBe(6);
+    expect(deriveEventInboxAttentionCount(input)).toBe(manual.count);
+  });
+
+  it('exposes standalone actions only while enabled', () => {
+    const client = {} as DaemonClient;
+    const { result, unmount, rerender } = renderHook(
+      (enabled: boolean) =>
+        useEventInboxAttention({
+          client,
+          enabled,
+          workspaceCwds: [],
+          sessions: [],
+          daemonIssues: [],
+          standaloneSessions: [
+            {
+              sessionId: 'solo',
+              isWaitingForPermission: true,
+            } as DaemonSessionSummary,
+          ],
+          prWatchNeedsHumanCount: 1,
+        }),
+      { initialProps: true },
+    );
+    expect(result.current.eventIds).toEqual(
+      new Set([makeEventInboxId('\0solo', 'permission_requested')]),
+    );
+    expect(result.current.count).toBe(2);
+    rerender(false);
+    expect(result.current).toEqual({
+      eventIds: new Set(),
+      count: 0,
+      prWatchCount: 0,
+    });
+    unmount();
+  });
+});
 
 describe('deriveEventInboxAttentionCount', () => {
   it('returns zero when there are no actionable signals', () => {

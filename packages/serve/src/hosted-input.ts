@@ -6,7 +6,10 @@
 
 import type { Part } from '@google/genai';
 import type { ManagedSession } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-assembly.js';
-import { assertManagedSessionDurableRef } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js';
+import {
+  assertManagedSessionDurableRef,
+  type ManagedSessionJsonValue,
+} from '@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js';
 
 export const HOSTED_ATTACHMENT_INPUT_BYTES = 8 * 1024 * 1024;
 const TEXT_EXTENSIONS = new Set([
@@ -164,6 +167,20 @@ export function parseHostedInput(value: unknown): {
   };
 }
 
+export async function readHostedInputBlocks(
+  session: ManagedSession,
+  contentRef: ManagedSessionJsonValue | undefined,
+): Promise<unknown> {
+  const ref = assertManagedSessionDurableRef(contentRef, 'Hosted input');
+  if (
+    ref.kind !== 'managed-input' ||
+    ref.schemaVersion !== 1 ||
+    ref.byteLength > HOSTED_ATTACHMENT_INPUT_BYTES
+  )
+    throw new Error('Invalid Hosted input reference.');
+  return JSON.parse((await session.resources.read(ref)).toString('utf8'));
+}
+
 export async function readHostedInput(
   session: ManagedSession,
   promptId: string,
@@ -182,17 +199,7 @@ export async function readHostedInput(
       parts: [{ text: fallbackText }],
       attachments: [],
     };
-  const ref = assertManagedSessionDurableRef(
-    accepted.payload['contentRef'],
-    'Hosted input',
-  );
-  if (
-    ref.kind !== 'managed-input' ||
-    ref.schemaVersion !== 1 ||
-    ref.byteLength > HOSTED_ATTACHMENT_INPUT_BYTES
-  )
-    throw new Error('Invalid Hosted input reference.');
   return parseHostedInput(
-    JSON.parse((await session.resources.read(ref)).toString('utf8')),
+    await readHostedInputBlocks(session, accepted.payload['contentRef']),
   );
 }

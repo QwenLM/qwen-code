@@ -38,6 +38,7 @@ import * as modelConfigRequests from './model-configuration-requests.js';
 import type * as Cleanup from './cleanup-types.js';
 import * as Inbox from './inbox-agent.js';
 import * as Scheduler from './inbox-scheduler-requests.js';
+import * as PromptLinks from './prompt-links.js';
 import * as ConflictPreflight from './git-conflict-preflight.js';
 import * as Compact from './session-compact.js';
 import * as Supervisor from './session-supervisor.js';
@@ -880,6 +881,8 @@ export interface PromptRequest {
    * instead of enqueueing a duplicate turn.
    */
   idempotencyKey?: string;
+  promptLinkId?: string;
+  promptLinkEdited?: boolean;
   [key: string]: unknown;
 }
 
@@ -1852,6 +1855,12 @@ export class DaemonClient {
 
   undoInboxAction(request: { executionId: string }, signal?: AbortSignal) {
     return this.jsonRequest(...Inbox.undoInboxActionRequest(request, signal));
+  }
+
+  promptLinks(): PromptLinks.DaemonPromptLinksClient {
+    return PromptLinks.createDaemonPromptLinksClient((path, label, opts) =>
+      this.jsonRequest(path, label, opts),
+    );
   }
 
   setInboxAutopilot(request: { enabled: boolean }, signal?: AbortSignal) {
@@ -5107,6 +5116,20 @@ export class DaemonClient {
     );
   }
 
+  async retryVideoDownload(
+    sessionId: string,
+    taskId: string,
+    clientId?: string,
+  ): Promise<{ retried: boolean }> {
+    return this.sessionTaskMutation(
+      sessionId,
+      taskId,
+      'retry-download',
+      {},
+      clientId,
+    );
+  }
+
   async sessionTaskCancel(
     sessionId: string,
     taskId: string,
@@ -5172,7 +5195,7 @@ export class DaemonClient {
   private async sessionTaskMutation<T>(
     sessionId: string,
     taskId: string,
-    route: 'cancel' | 'workflow-action',
+    route: 'cancel' | 'workflow-action' | 'retry-download',
     body: object,
     clientId?: string,
   ): Promise<T> {
@@ -6258,6 +6281,8 @@ export class DaemonClient {
       clientId?: string;
       messageId?: string;
       content?: PromptContentBlock[];
+      promptLinkId?: string;
+      promptLinkEdited?: boolean;
     },
   ): Promise<DaemonMidTurnMessageResult> {
     // Route through `fetchWithTimeout` like every other method so a hung daemon
@@ -6280,6 +6305,10 @@ export class DaemonClient {
             : {}),
           ...(opts?.content && opts.content.length > 0
             ? { content: opts.content }
+            : {}),
+          ...(opts?.promptLinkId ? { promptLinkId: opts.promptLinkId } : {}),
+          ...(opts?.promptLinkEdited !== undefined
+            ? { promptLinkEdited: opts.promptLinkEdited }
             : {}),
         }),
         signal: opts?.signal,

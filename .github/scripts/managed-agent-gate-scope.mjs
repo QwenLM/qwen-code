@@ -24,7 +24,6 @@ const SHARED_PATHS = [
 ];
 
 const BACKGROUND_PATHS = [
-  /^packages\/cli\/src\/commands\/channel(\.ts|\/)/,
   /^packages\/channels\/github\/src\/managed-/,
   /^integration-tests\/helpers\/hosted-/,
   /^integration-tests\/vitest\.hosted\.config\.ts$/,
