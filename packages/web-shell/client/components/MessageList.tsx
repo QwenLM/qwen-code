@@ -6614,11 +6614,8 @@ export const MessageList = memo(
       if (catchingUp) return;
       if (followPausedByUserRef.current) return;
       setShouldFollow(true);
-      requestAnimationFrame(() => {
-        if (!catchingUpRef.current && !followPausedByUserRef.current) {
-          scrollToBottom('auto');
-        }
-      });
+      // Follow before the resize-clamped scrollTop can be mistaken for a scroll up.
+      scrollToBottom('auto');
     }, [bottomOverlayInset, catchingUp, scrollToBottom, setShouldFollow]);
 
     const runningExecutionKey = useMemo(
