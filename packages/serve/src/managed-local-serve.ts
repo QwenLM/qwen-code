@@ -50,6 +50,7 @@ import {
   type ManagedLocalServeOptions,
 } from './managed-local-frontdoor-options.js';
 import { startManagedLocalGateway } from './managed-local-gateway.js';
+import { consumeExecveProcessStartedAt } from './daemon-identity.js';
 import {
   readManagedLocalRuntimeMetadata,
   resolveManagedLocalRuntime,
@@ -413,6 +414,10 @@ export async function runManagedLocalServe(
   finished: Promise<number>;
   close(): Promise<void>;
 }> {
+  const inheritedProcessStartedAt = consumeExecveProcessStartedAt();
+  const processStartedAt =
+    inheritedProcessStartedAt ??
+    new Date(Date.now() - Math.round(process.uptime() * 1000)).toISOString();
   if (
     !Number.isInteger(options.port) ||
     options.port < 0 ||
@@ -1283,6 +1288,7 @@ export async function runManagedLocalServe(
         env: restartEnv,
         token: frontDoorToken,
         managedLocalDbPassword: options.databasePassword,
+        processStartedAt,
         getPort: () => resolvedFrontDoorPort,
         close: async () => {
           if (closing) {
@@ -1330,6 +1336,9 @@ export async function runManagedLocalServe(
             ? { tokenQr: options.tokenQr }
             : {}),
           webShellDir,
+          ...(inheritedProcessStartedAt
+            ? { processStartedAt: inheritedProcessStartedAt }
+            : {}),
           restartForUpdate,
           daemonUpdateManualOnlyInstructions,
         })
@@ -1347,6 +1356,9 @@ export async function runManagedLocalServe(
             excludeChildEnvKey: (name) =>
               isManagedLocalDatabaseEnvKey(name, database),
             managedLocalEnvExclusions,
+            ...(inheritedProcessStartedAt
+              ? { processStartedAt: inheritedProcessStartedAt }
+              : {}),
             restartForUpdate,
             daemonUpdateManualOnlyInstructions,
           },

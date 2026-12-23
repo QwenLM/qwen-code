@@ -177,6 +177,48 @@ describe('daemon update restart', () => {
     );
   });
 
+  it('propagates processStartedAt as a PID-bound env marker and drops stale markers when omitted', async () => {
+    const launcher = join(directory, 'cli-entry.js');
+    await writeFile(launcher, '');
+    execve.mockReturnValue(undefined as never);
+
+    const restartWithStart = createDaemonUpdateRestarter({
+      argv: ['serve', '--managed', '--port', '0'],
+      env: {
+        QWEN_SERVE_PROCESS_STARTED_AT: '9999:2026-01-01T00:00:00.000Z',
+      },
+      processStartedAt: '2026-12-23T01:00:00.000Z',
+      getPort: () => 4176,
+      close: async () => {},
+    });
+    await restartWithStart!(launcher);
+    const [, , envWithStart] = execve.mock.calls[0] as [
+      string,
+      string[],
+      NodeJS.ProcessEnv,
+    ];
+    expect(envWithStart['QWEN_SERVE_PROCESS_STARTED_AT']).toBe(
+      `${process.pid}:2026-12-23T01:00:00.000Z`,
+    );
+
+    execve.mockClear();
+    const restartWithoutStart = createDaemonUpdateRestarter({
+      argv: ['serve', '--port', '0'],
+      env: {
+        QWEN_SERVE_PROCESS_STARTED_AT: '9999:2026-01-01T00:00:00.000Z',
+      },
+      getPort: () => 4177,
+      close: async () => {},
+    });
+    await restartWithoutStart!(launcher);
+    const [, , envWithoutStart] = execve.mock.calls[0] as [
+      string,
+      string[],
+      NodeJS.ProcessEnv,
+    ];
+    expect(envWithoutStart['QWEN_SERVE_PROCESS_STARTED_AT']).toBeUndefined();
+  });
+
   it.skipIf(process.platform === 'win32')(
     'executes the standalone shim and preserves trusted tokenless mode',
     async () => {

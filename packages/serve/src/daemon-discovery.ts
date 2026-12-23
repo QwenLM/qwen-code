@@ -63,6 +63,12 @@ export interface DaemonDiscoveryRecord {
   workspaces: string[];
   primaryWorkspace: string;
   startedAt: string;
+  /**
+   * When the current service image started, if this PID was replaced in place
+   * via `execve` self-update. `startedAt` retains the original process start
+   * time for OS process-identity verification across in-place restarts.
+   */
+  serviceStartedAt?: string;
   auth: DaemonDiscoveryAuth;
   tokenGenerated?: boolean;
   /**
@@ -399,6 +405,9 @@ function isValidRecord(value: unknown): value is DaemonDiscoveryRecord {
     ) &&
     typeof record['primaryWorkspace'] === 'string' &&
     typeof record['startedAt'] === 'string' &&
+    (record['serviceStartedAt'] === undefined ||
+      (typeof record['serviceStartedAt'] === 'string' &&
+        Number.isFinite(Date.parse(record['serviceStartedAt'])))) &&
     (record['auth'] === 'none' || record['auth'] === 'bearer') &&
     (record['tokenGenerated'] === undefined ||
       typeof record['tokenGenerated'] === 'boolean') &&

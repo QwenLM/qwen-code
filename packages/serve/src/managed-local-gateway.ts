@@ -36,6 +36,7 @@ import {
   removeDaemonDiscovery,
   writeDaemonDiscovery,
 } from './daemon-discovery.js';
+import { consumeExecveProcessStartedAt } from './daemon-identity.js';
 import {
   canonicalHost,
   formatHostForAuthority,
@@ -80,6 +81,8 @@ export interface ManagedLocalGatewayOptions {
   webShellDir?: string;
   discoveryDir?: string;
   qwenCodeVersion?: string;
+  /** Original process start time inherited across an in-place `execve` update. */
+  processStartedAt?: string;
   restartForUpdate?: (launcher: string) => Promise<void>;
   daemonUpdateManualOnlyInstructions?: (
     latestVersion: string,
@@ -239,6 +242,9 @@ async function listenWithBoundedRetry(
 export async function startManagedLocalGateway(
   options: ManagedLocalGatewayOptions,
 ): Promise<ManagedLocalGatewayHandle> {
+  const consumedProcessStartedAt = consumeExecveProcessStartedAt();
+  const inheritedProcessStartedAt =
+    options.processStartedAt ?? consumedProcessStartedAt;
   if (
     !Number.isInteger(options.port) ||
     options.port < 0 ||
@@ -506,7 +512,10 @@ export async function startManagedLocalGateway(
         workspaces: [workspacesRoot],
         startupWorkspaces: [workspacesRoot],
         primaryWorkspace: workspacesRoot,
-        startedAt: startedAtIso,
+        startedAt: inheritedProcessStartedAt ?? startedAtIso,
+        ...(inheritedProcessStartedAt
+          ? { serviceStartedAt: startedAtIso }
+          : {}),
         auth: 'bearer',
         web: true,
         requireAuth: true,

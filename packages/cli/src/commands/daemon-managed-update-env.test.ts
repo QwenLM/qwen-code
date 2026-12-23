@@ -4,17 +4,37 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { spawn } from 'node:child_process';
 import { createServer as createHttpServer } from 'node:http';
 import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  readDaemonDiscoveries,
+  writeDaemonDiscovery,
+  type DaemonDiscoveryRecord,
+} from '@qwen-code/serve/daemon-discovery.js';
+import {
+  DAEMON_UPDATE_PROCESS_STARTED_AT_ENV,
+  formatExecveProcessStartedAt,
+  listenerIdentityVerified,
+  processStartMatchesRecord,
+  processStartTime,
+} from '@qwen-code/serve/daemon-identity.js';
 import { setServeHost } from '@qwen-code/serve/host.js';
 import { startManagedLocalGateway } from '@qwen-code/serve/managed-local-gateway.js';
+import { runQwenServe } from '@qwen-code/serve/run-qwen-serve.js';
 import { createServeApp } from '@qwen-code/serve/server.js';
 import { getServeAppLifecycle } from '@qwen-code/serve/serve-app-lifecycle.js';
 import { tagListener } from '@qwen-code/serve/local-control/listener-identity.js';
-import { buildDaemonStartArgs, buildDaemonStartEnv } from './daemon.js';
+import yargs from 'yargs';
+import {
+  buildDaemonRestartPlan,
+  buildDaemonStartArgs,
+  buildDaemonStartEnv,
+  daemonCommand,
+} from './daemon.js';
 
 const mocks = vi.hoisted(() => ({
   check: vi.fn(),
@@ -288,6 +308,205 @@ describe.skipIf(process.platform === 'win32')(
         await getServeAppLifecycle(app)?.close();
         server.closeAllConnections();
         await new Promise<void>((resolve) => server.close(() => resolve()));
+      }
+    });
+
+    it('drops inherited QWEN_SERVE_PROCESS_STARTED_AT in buildDaemonStartEnv', () => {
+      const env = buildDaemonStartEnv(
+        {
+          [DAEMON_UPDATE_PROCESS_STARTED_AT_ENV]: formatExecveProcessStartedAt(
+            process.pid,
+            '2026-12-23T01:00:00.000Z',
+          ),
+        },
+        undefined,
+      );
+      expect(env[DAEMON_UPDATE_PROCESS_STARTED_AT_ENV]).toBeUndefined();
+    });
+
+    it('preserves >10m original process startedAt in dual-track runQwenServe discovery and records serviceStartedAt', async () => {
+      const originalStartMs = Date.now() - 30 * 60_000;
+      const originalStartIso = new Date(originalStartMs).toISOString();
+      process.env[DAEMON_UPDATE_PROCESS_STARTED_AT_ENV] =
+        formatExecveProcessStartedAt(process.pid, originalStartIso);
+
+      const handle = await runQwenServe(
+        {
+          hostname: '127.0.0.1',
+          mode: 'http-bridge',
+          port: 0,
+          workspace: rootDir,
+          token: TOKEN,
+          requireAuth: true,
+        },
+        {
+          installSignalHandlers: false,
+          preheatBridge: false,
+          managedLocalWeb: {
+            javaUrl: 'http://127.0.0.1:1',
+            signingKey: SIGNING_KEY,
+            tenantId: 'tenant-1',
+            actorId: 'actor-1',
+            productScope: 'local:test',
+            agentId: 'qwen-code',
+            dataDirectory: dataDir,
+          },
+          restartForUpdate: vi.fn(async () => {}),
+        },
+      );
+      try {
+        expect(
+          process.env[DAEMON_UPDATE_PROCESS_STARTED_AT_ENV],
+        ).toBeUndefined();
+        const boundPort = Number(new URL(handle.url).port);
+        const discoveryDir = path.join(rootDir, 'qwen-home', 'daemon');
+        const { entries } = readDaemonDiscoveries(discoveryDir);
+        const match = entries.find((e) => e.record.port === boundPort);
+        expect(match).toBeDefined();
+        expect(match!.record.startedAt).toBe(originalStartIso);
+        expect(match!.record.serviceStartedAt).toBeDefined();
+        expect(Date.parse(match!.record.serviceStartedAt!)).toBeGreaterThan(
+          originalStartMs + 25 * 60_000,
+        );
+        expect(
+          listenerIdentityVerified(
+            match!.record,
+            match!.record.pidNamespace,
+            () => true,
+            () => originalStartMs,
+          ),
+        ).toBe(true);
+        expect(
+          listenerIdentityVerified(
+            match!.record,
+            match!.record.pidNamespace,
+            () => true,
+            () => Date.now(),
+          ),
+        ).toBe(false);
+      } finally {
+        await handle.close();
+      }
+    });
+
+    it('lets daemon stop and restart manage a real process across a >10m in-place update while rejecting a recycled PID', async () => {
+      const discoveryDir = path.join(rootDir, 'qwen-home', 'daemon');
+      const fakeServe = path.join(rootDir, 'qwen-fake-serve.mjs');
+      await writeFile(
+        fakeServe,
+        [
+          "import { createServer } from 'node:http';",
+          "const server = createServer((_req, res) => { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ status: 'ok' })); });",
+          "server.listen(0, '127.0.0.1', () => { const a = server.address(); process.stdout.write(String(a.port) + '\\n'); });",
+          "process.on('SIGTERM', () => { server.close(() => process.exit(0)); });",
+        ].join('\n'),
+      );
+      const child = spawn(process.execPath, [fakeServe, 'serve', '--managed'], {
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      const port = await new Promise<number>((resolve, reject) => {
+        let buf = '';
+        child.stdout.on('data', (chunk: Buffer) => {
+          buf += chunk.toString('utf8');
+          const line = buf.split('\n')[0]?.trim();
+          if (line && /^\d+$/.test(line)) resolve(Number(line));
+        });
+        child.once('exit', (code) =>
+          reject(new Error(`fake serve exited early (${code})`)),
+        );
+      });
+      const osStartMs = processStartTime(child.pid!);
+      expect(osStartMs).toBeTypeOf('number');
+      const serviceStartedAt = new Date(osStartMs! + 30 * 60_000).toISOString();
+
+      // Control: if startedAt had been overwritten with +30m service boot time,
+      // OS process-start verification would reject the original PID.
+      expect(processStartMatchesRecord(serviceStartedAt, osStartMs)).toBe(
+        false,
+      );
+
+      // 1) PID reuse guard: record claims the daemon started 30m earlier than
+      //    the actual OS process currently holding child.pid -> daemon stop refuses.
+      const recycledRecord: DaemonDiscoveryRecord = {
+        v: 1,
+        pid: child.pid!,
+        port,
+        hostname: '127.0.0.1',
+        url: `http://127.0.0.1:${port}`,
+        workspaces: [rootDir],
+        primaryWorkspace: rootDir,
+        startedAt: new Date(osStartMs! - 30 * 60_000).toISOString(),
+        serviceStartedAt: new Date(osStartMs!).toISOString(),
+        auth: 'none',
+        managedLocal: { enabled: true, dataDirectory: dataDir },
+      };
+      writeDaemonDiscovery(recycledRecord, discoveryDir);
+      expect(listenerIdentityVerified(recycledRecord)).toBe(false);
+
+      const stderrSpy = vi
+        .spyOn(process.stderr, 'write')
+        .mockImplementation(() => true);
+      const stdoutSpy = vi
+        .spyOn(process.stdout, 'write')
+        .mockImplementation(() => true);
+      const savedExitCode = process.exitCode;
+      try {
+        process.exitCode = undefined;
+        await yargs(['daemon', 'stop', '--port', String(port)])
+          .command(daemonCommand)
+          .exitProcess(false)
+          .parseAsync();
+        expect(process.exitCode).toBe(1);
+        const errOut = stderrSpy.mock.calls.map(([c]) => String(c)).join('');
+        expect(errOut).toContain('start time does not match');
+        // Child process must NOT have been signaled.
+        expect(child.exitCode).toBeNull();
+
+        // 2) Preserved original process startedAt + newer serviceStartedAt (+30m):
+        //    both restart-plan identity check and daemon stop succeed!
+        const preservedRecord: DaemonDiscoveryRecord = {
+          ...recycledRecord,
+          startedAt: new Date(osStartMs!).toISOString(),
+          serviceStartedAt,
+        };
+        writeDaemonDiscovery(preservedRecord, discoveryDir);
+        expect(listenerIdentityVerified(preservedRecord)).toBe(true);
+        const restartPlan = buildDaemonRestartPlan(
+          preservedRecord,
+          {},
+          launcherBootstrap,
+        );
+        expect(restartPlan.error).toBeUndefined();
+
+        // daemon status --json exposes both original startedAt and newer serviceStartedAt.
+        stdoutSpy.mockClear();
+        process.exitCode = undefined;
+        await yargs(['daemon', 'status', '--port', String(port), '--json'])
+          .command(daemonCommand)
+          .exitProcess(false)
+          .parseAsync();
+        const statusJson = JSON.parse(
+          stdoutSpy.mock.calls.map(([c]) => String(c)).join(''),
+        ) as { startedAt: string; serviceStartedAt?: string };
+        expect(statusJson.startedAt).toBe(preservedRecord.startedAt);
+        expect(statusJson.serviceStartedAt).toBe(serviceStartedAt);
+
+        stderrSpy.mockClear();
+        process.exitCode = undefined;
+        await yargs(['daemon', 'stop', '--port', String(port)])
+          .command(daemonCommand)
+          .exitProcess(false)
+          .parseAsync();
+        expect(process.exitCode ?? 0).toBe(0);
+        await new Promise<void>((resolve) => {
+          if (child.exitCode !== null) resolve();
+          else child.once('exit', () => resolve());
+        });
+      } finally {
+        process.exitCode = savedExitCode;
+        stderrSpy.mockRestore();
+        stdoutSpy.mockRestore();
+        if (child.exitCode === null) child.kill('SIGKILL');
       }
     });
   },

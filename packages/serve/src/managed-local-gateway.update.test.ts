@@ -17,6 +17,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setServeHost } from './host.js';
 import express from 'express';
 import request from 'supertest';
+import { readDaemonDiscoveries } from './daemon-discovery.js';
+import {
+  DAEMON_UPDATE_PROCESS_STARTED_AT_ENV,
+  formatExecveProcessStartedAt,
+  listenerIdentityVerified,
+} from './daemon-identity.js';
 import {
   startManagedLocalGateway,
   type ManagedLocalGatewayHandle,
@@ -382,5 +388,57 @@ describe('managed-local pure gateway self-update routes', () => {
     const res = await request(app).get('/managed/boot').expect(200);
     expect(res.body.localUpdateAvailable).toBeUndefined();
     expect(res.body.managedOnly).toBeUndefined();
+  });
+
+  it('preserves inherited original process startedAt in discovery after >10m execve while recording serviceStartedAt and rejecting PID reuse', async () => {
+    const originalStartMs = Date.now() - 30 * 60_000;
+    const originalStartIso = new Date(originalStartMs).toISOString();
+    vi.stubEnv(
+      DAEMON_UPDATE_PROCESS_STARTED_AT_ENV,
+      formatExecveProcessStartedAt(process.pid, originalStartIso),
+    );
+
+    gateway = await startManagedLocalGateway({
+      ...baseGatewayOptions(),
+      restartForUpdate: vi.fn(async () => {}),
+    });
+
+    // Consumed once on boot so children never inherit it.
+    expect(process.env[DAEMON_UPDATE_PROCESS_STARTED_AT_ENV]).toBeUndefined();
+
+    const { entries } = readDaemonDiscoveries(discoveryDir);
+    expect(entries).toHaveLength(1);
+    const record = entries[0]!.record;
+    expect(record.startedAt).toBe(originalStartIso);
+    expect(record.serviceStartedAt).toBeDefined();
+    expect(Date.parse(record.serviceStartedAt!)).toBeGreaterThan(
+      originalStartMs + 25 * 60_000,
+    );
+
+    // /daemon/status uptime reflects the new service boot time, not the 30m old process.
+    const statusBody = (await (
+      await fetch(`${gateway.url}/daemon/status`, {
+        headers: { Authorization: `Bearer ${BROWSER_TOKEN}` },
+      })
+    ).json()) as { daemon: { uptimeMs: number } };
+    expect(statusBody.daemon.uptimeMs).toBeLessThan(60_000);
+
+    // Original PID (>10m old) remains manageable; a recycled PID started later is rejected.
+    expect(
+      listenerIdentityVerified(
+        record,
+        record.pidNamespace,
+        () => true,
+        () => originalStartMs,
+      ),
+    ).toBe(true);
+    expect(
+      listenerIdentityVerified(
+        record,
+        record.pidNamespace,
+        () => true,
+        () => Date.now(),
+      ),
+    ).toBe(false);
   });
 });

@@ -5,7 +5,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DaemonUpdateStatus } from '@qwen-code/sdk/daemon';
 import { I18nProvider } from '../../i18n';
 import { cleanupReact, flushReact, mountReact } from '../../test/reactHarness';
-import { UpdateControl } from './UpdateControl';
+import {
+  MANAGED_LOCAL_RESTART_UNREACHABLE_CAP_MS,
+  UpdateControl,
+} from './UpdateControl';
 
 const available: DaemonUpdateStatus = {
   state: 'available',
@@ -695,6 +698,7 @@ describe('UpdateControl', () => {
   });
 
   it('honors custom restartUnreachableCapMs beyond the 60s default for slow Managed restarts', async () => {
+    expect(MANAGED_LOCAL_RESTART_UNREACHABLE_CAP_MS).toBe(180_000);
     client.daemonUpdateStatus.mockResolvedValue(ready);
     client.restartDaemonForUpdate.mockResolvedValue(restarting);
     const container = mountReact(
@@ -705,7 +709,7 @@ describe('UpdateControl', () => {
           currentVersion="0.24.5"
           onError={onError}
           onRestarted={onRestarted}
-          restartUnreachableCapMs={180_000}
+          restartUnreachableCapMs={MANAGED_LOCAL_RESTART_UNREACHABLE_CAP_MS}
         />
       </I18nProvider>,
     );

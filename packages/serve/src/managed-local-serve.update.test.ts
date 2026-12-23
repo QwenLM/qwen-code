@@ -12,6 +12,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  DAEMON_UPDATE_PROCESS_STARTED_AT_ENV,
+  formatExecveProcessStartedAt,
+} from './daemon-identity.js';
+import {
   HOSTED_HARNESS_HEALTH_FILENAME,
   HOSTED_HARNESS_HEALTH_FORMAT,
 } from './hosted-harness-health.js';
@@ -290,11 +294,72 @@ describe('runManagedLocalServe update restart wiring', () => {
     expect(execEnv['QWEN_MANAGED_LOCAL_DB_PASSWORD']).toBe(
       'mysql-secret-from-env',
     );
+    expect(execEnv[DAEMON_UPDATE_PROCESS_STARTED_AT_ENV]).toMatch(
+      new RegExp(`^${process.pid}:\\d{4}-\\d{2}-\\d{2}T`),
+    );
 
     // Crucial: finished must NOT resolve before execve replaces the process.
     await new Promise((resolve) => setImmediate(resolve));
     expect(finishedSettled).toBe(false);
   });
+
+  it.each([false, true] as const)(
+    'consumes inherited >10m processStartedAt, forwards it to the front door without leaking to children, and preserves it across another execve (managedOnly=%s)',
+    async (managedOnly) => {
+      const originalStartIso = new Date(Date.now() - 30 * 60_000).toISOString();
+      vi.stubEnv(
+        DAEMON_UPDATE_PROCESS_STARTED_AT_ENV,
+        formatExecveProcessStartedAt(process.pid, originalStartIso),
+      );
+      await runManagedLocalServe(
+        {
+          port: 0,
+          hostname: '127.0.0.1',
+          dataDirectory: dataDir,
+          ...(managedOnly ? { managedOnly: true } : {}),
+        },
+        {
+          updateRestartArgv: [
+            'serve',
+            '--managed',
+            ...(managedOnly ? ['--managed-only'] : []),
+            '--port',
+            '0',
+          ],
+        },
+      );
+
+      // Consumed once at boot; neither process.env nor child processes retain it.
+      expect(process.env[DAEMON_UPDATE_PROCESS_STARTED_AT_ENV]).toBeUndefined();
+      for (const call of mocks.spawn.mock.calls) {
+        const childEnv = (call[2] as { env?: NodeJS.ProcessEnv })?.env;
+        expect(
+          childEnv?.[DAEMON_UPDATE_PROCESS_STARTED_AT_ENV],
+        ).toBeUndefined();
+      }
+
+      const frontDoorArgs = (
+        managedOnly
+          ? mocks.startGateway.mock.calls[0]![0]
+          : mocks.startWeb.mock.calls[0]![1]
+      ) as {
+        processStartedAt?: string;
+        restartForUpdate?: (launcher: string) => Promise<void>;
+      };
+      expect(frontDoorArgs.processStartedAt).toBe(originalStartIso);
+
+      mocks.execve.mockReturnValue(undefined as never);
+      await frontDoorArgs.restartForUpdate!(launcherFile);
+      const [, , nextEnv] = mocks.execve.mock.calls[0] as [
+        string,
+        string[],
+        NodeJS.ProcessEnv,
+      ];
+      expect(nextEnv[DAEMON_UPDATE_PROCESS_STARTED_AT_ENV]).toBe(
+        `${process.pid}:${originalStartIso}`,
+      );
+    },
+  );
 
   it.each([false, true] as const)(
     'requires manual update when an installed runtime relies on a bundled Java runtime (managedOnly=%s)',

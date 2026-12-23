@@ -658,6 +658,7 @@ export async function runCliEntry(
   if (managedUpdateVersion) {
     delete process.env['QWEN_CODE_MANAGED_NPM_UPDATE_VERSION'];
     delete process.env['QWEN_CODE_EXTERNAL_TOOL_GUARD_TOKEN'];
+    delete process.env['QWEN_SERVE_PROCESS_STARTED_AT'];
     const { installManagedNpmUpdate } = await import(
       './utils/managed-npm-update.js'
     );
@@ -673,6 +674,7 @@ export async function runCliEntry(
     // serve route keeps it until either the fast path or full serve handler
     // has captured it into daemon-local options.
     delete process.env['QWEN_CODE_EXTERNAL_TOOL_GUARD_TOKEN'];
+    delete process.env['QWEN_SERVE_PROCESS_STARTED_AT'];
   }
 
   if (route === 'version') {

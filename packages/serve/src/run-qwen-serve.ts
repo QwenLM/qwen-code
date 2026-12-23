@@ -439,6 +439,7 @@ import {
   daemonDiscoveryUrl,
   discoveryWorkspaceCwds,
 } from './daemon-discovery.js';
+import { consumeExecveProcessStartedAt } from './daemon-identity.js';
 
 // Reverse MCP channel; enabled only by explicit option or env opt-in.
 const QWEN_SERVE_CLIENT_MCP_OVER_WS_ENV = 'QWEN_SERVE_CLIENT_MCP_OVER_WS';
@@ -1879,6 +1880,8 @@ export interface RunQwenServeDeps {
   daemonUpdateManualOnlyInstructions?: (
     latestVersion: string,
   ) => readonly string[];
+  /** Original process start time inherited across an in-place `execve` update. */
+  processStartedAt?: string;
   /** Bridge instance; tests inject a fake. Defaults to a fresh real one. */
   bridge?: AcpSessionBridge;
   getDiskSpaceSnapshot?: () => DiskSpaceSnapshot;
@@ -3202,6 +3205,9 @@ async function runQwenServeImpl(
   // Embedded callers pass the credential through `optsIn`. Remove any ambient
   // copy before freezing runtime environments or starting auxiliary workers.
   delete process.env[EXTERNAL_TOOL_GUARD_TOKEN_ENV];
+  const consumedProcessStartedAt = consumeExecveProcessStartedAt();
+  const inheritedProcessStartedAt =
+    deps.processStartedAt ?? consumedProcessStartedAt;
   const channelDeliveryAuthorizations = new ChannelDeliveryAuthorizationStore();
   let shouldPreheat =
     optsIn.profile !== 'hosted-harness' &&
@@ -7771,6 +7777,8 @@ async function runQwenServeImpl(
               externalToolGuardToken: optsIn.externalToolGuard?.token,
               managedRuntimeBrokerUrl: opts.managedRuntimeBrokerUrl,
               managedRuntimeBrokerToken: opts.managedRuntimeBrokerToken,
+              processStartedAt:
+                inheritedProcessStartedAt ?? startup.processStartedAt,
               getPort: () => actualPort,
               close: () =>
                 closeDaemonForUpdateRestart({
@@ -11647,6 +11655,7 @@ async function runQwenServeImpl(
                   deps.managedLocalWeb.localOps?.databasePasswordProtected,
               })
             : undefined;
+          const serviceStartedAtIso = new Date().toISOString();
           discoveryTracker.publish({
             v: DAEMON_DISCOVERY_VERSION,
             pid: process.pid,
@@ -11659,7 +11668,10 @@ async function runQwenServeImpl(
               .map((workspace) => workspace.cwd),
             primaryWorkspace: boundWorkspace,
             conversationsDir: liveConversationWorkspace.rootPath,
-            startedAt: new Date().toISOString(),
+            startedAt: inheritedProcessStartedAt ?? serviceStartedAtIso,
+            ...(inheritedProcessStartedAt
+              ? { serviceStartedAt: serviceStartedAtIso }
+              : {}),
             auth: token ? 'bearer' : 'none',
             ...(generatedToken ? { tokenGenerated: true } : {}),
             web: opts.serveWebShell !== false,

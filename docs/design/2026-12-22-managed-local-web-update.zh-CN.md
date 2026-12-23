@@ -40,6 +40,7 @@
 - `packages/serve/src/managed-local-serve.ts`：
   - 新增可选参数 `deps?: ManagedLocalServeDeps`（`updateRestartArgv`、`restartForUpdate`）；`packages/cli/src/commands/serve.ts` 传入 `{ updateRestartArgv: process.argv.slice(2) }`。
   - 为 `shutdown()` 增加 `{ finishProcess?: boolean }`（默认 `true`）。当 `finishProcess: false` 时，完成前门排空、通道停止、后台任务取消、Hosted Harness 与 Java 顺序关闭、信号监听移除、`<dataDir>/.lock` 释放以及脱敏数据库环境变量还原，**但不 resolve `handle.finished`**（防止 `commands/serve.ts` 抢在 `process.execve` 之前执行 `process.exit(0)`）。
+  - 通过绑定 PID、消费一次即删的环境变量（`QWEN_SERVE_PROCESS_STARTED_AT=<pid>:<iso>`）在 `execve` 原地更新间传递原始 OS 进程启动时间。更新后，双轨（`run-qwen-serve.ts`）与纯 `--managed-only`（`managed-local-gateway.ts`）均保持发现记录的 `startedAt` 为原始进程启动时间，使运行超过 10 分钟后原地更新的实例仍可通过 `daemon stop` / `daemon restart` / `daemon status` 身份校验（同时保留对 PID 复用给其他进程的拒绝防护），并另行在 `serviceStartedAt` 中记录新版服务的启动时间。
   - 仅在传入 `execve` 的重启环境变量中合回 `scrubbedDatabaseEnv`（绝不泄漏给子进程）。
   - 若关闭前门遇到 worktree retention flush 错误（或监听仍未关闭），在停止子进程与释放数据目录锁之前中止本次更新重启，保持服务存活并回传错误。
   - 包裹重启器：若完成停机后 `execve` 本身抛错，兜底调用 `finish(1)`，避免进程永久挂起。

@@ -620,4 +620,34 @@ describe('daemon discovery records', () => {
       });
     }
   });
+
+  it('persists a valid serviceStartedAt and rejects malformed serviceStartedAt records', () => {
+    const withServiceStart = record({
+      port: 4210,
+      startedAt: '2026-12-23T01:00:00.000Z',
+      serviceStartedAt: '2026-12-23T01:25:00.000Z',
+    });
+    writeDaemonDiscovery(withServiceStart, dir);
+    expect(
+      readDaemonDiscoveries(dir).entries.map((entry) => entry.record),
+    ).toEqual([withServiceStart]);
+
+    fs.writeFileSync(
+      path.join(dir, 'daemon-4211.json'),
+      JSON.stringify({
+        ...record({ port: 4211 }),
+        serviceStartedAt: 'not-a-timestamp',
+      }),
+    );
+    fs.writeFileSync(
+      path.join(dir, 'daemon-4212.json'),
+      JSON.stringify({
+        ...record({ port: 4212 }),
+        serviceStartedAt: 12345,
+      }),
+    );
+    expect(
+      readDaemonDiscoveries(dir).entries.map((entry) => entry.record.port),
+    ).toEqual([4210]);
+  });
 });
