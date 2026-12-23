@@ -8,7 +8,7 @@
  * `BridgeOptions` and the daemon-host injection seam (`DaemonStatusProvider`)
  * for the ACP bridge factory. Lifted to `@qwen-code/acp-bridge` so the
  * bridge package owns the construction contract independently of
- * `cli/src/serve/`.
+ * `serve/src/`.
  */
 
 import type {
@@ -185,7 +185,7 @@ export type ExternalToolGuardHandler = (
  *
  * The bridge is intentionally agnostic about how its host computes
  * these cells; production `qwen serve` provides
- * `cli/src/serve/daemon-status-provider.ts` which wraps
+ * `serve/src/daemon-status-provider.ts` which wraps
  * `buildEnvStatusFromProcess` + `buildDaemonPreflightCells`. Future
  * Mode A / in-process consumers may omit the provider entirely; the
  * bridge falls back to idle placeholders so `getWorkspaceEnvStatus`
@@ -546,7 +546,7 @@ export interface BridgeOptions {
    * status cells (env snapshot, daemon preflight). Production
    * `qwen serve` provides
    * `createDaemonStatusProvider()` from
-   * `cli/src/serve/daemon-status-provider.ts`.
+   * `serve/src/daemon-status-provider.ts`.
    *
    * **When omitted**: the bridge returns idle placeholders for
    * `getWorkspaceEnvStatus` (full envelope with empty `cells: []`
@@ -601,7 +601,7 @@ export interface BridgeOptions {
    * IDE companion using the bridge directly), BridgeClient's inline
    * proxy is used — preserves the pre-F1 behavior verbatim so
    * existing test fixtures don't need updating and channels /
-   * IDE keep working without depending on `cli/src/serve/fs/`.
+   * IDE keep working without depending on `serve/src/fs/`.
    */
   fileSystem?: BridgeFileSystem;
   /**
@@ -790,7 +790,7 @@ export interface BridgeOptions {
    *
    * Backed by a process-scoped registry the serve layer populates on
    * `mcp_register` and clears on `mcp_unregister` / WS close (see
-   * `cli/src/serve/acp-http/client-mcp-sender-registry.ts`). When omitted
+   * `serve/src/acp-http/client-mcp-sender-registry.ts`). When omitted
    * (tests, Mode A consumers, channels / IDE companion), the child never
    * receives an SDK MCP runtime server, so the method is never called.
    */

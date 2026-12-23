@@ -2789,6 +2789,14 @@ export const ZH: Messages = {
   'turnOutputs.artifactContentUnavailable': '内容不可用',
   'turnOutputs.artifactUnavailable': (v) =>
     v?.path ? `工作区中未找到该文件 · ${v.path}` : '工作区中未找到该文件',
+  'turnOutputs.sourceChanged': '源文件发布后已修改',
+  'turnOutputs.sourceMissing': '源文件已不存在',
+  'turnOutputs.sourceUnavailable': '源文件不可用',
+  'turnOutputs.downloadCurrentSource': '下载当前源文件',
+  'turnOutputs.downloadSourceChanged': (v) =>
+    `下载 ${v?.name ?? ''}（工作区源文件在发布后已修改）`,
+  'turnOutputs.downloadSourceMissing': (v) =>
+    v?.path ? `工作区中未找到源文件：${v.path}` : '工作区中未找到源文件',
   'sidebar.label': '工作区侧边栏',
   'sidebar.home': '首页',
   'sidebar.channelSettings': '设置',
@@ -4216,6 +4224,18 @@ export const ZH: Messages = {
   'auth.purpose.chat': '对话',
   'auth.purpose.chatHint':
     '将此提供商用于对话。配置包含当前模型时会保留当前选择。',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'auth.purpose.video': '视频生成',
+        'auth.purpose.videoHint': '选择此 HTTPS 端点支持的视频生成协议。',
+        'auth.videoProtocol': '视频协议',
+        'auth.videoBaseUrl.dashscope-video':
+          '填写 API 基础地址，例如 https://example.com/api/v1。系统会自动拼接视频生成路径（video-synthesis）。',
+        'auth.videoBaseUrl.openai-videos':
+          '填写 API 基础地址，例如 https://example.com/v1，无需填写末尾的 /videos。',
+        'model.setVideo': '设置视频生成模型',
+      }),
   'auth.purpose.image': '生图',
   'auth.purpose.voice': '语音转写',
   'auth.purpose.realtime': '实时语音',

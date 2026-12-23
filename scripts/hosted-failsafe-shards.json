@@ -3,6 +3,7 @@
     "com.alibaba.qwen.code.managedagent.HostedAcpIT",
     "com.alibaba.qwen.code.managedagent.HostedAutomationFaultGatesIT",
     "com.alibaba.qwen.code.managedagent.HostedClientFilesRelayIT",
+    "com.alibaba.qwen.code.managedagent.HostedReasoningEffortProcessIT",
     "com.alibaba.qwen.code.managedagent.HostedSessionRelayFaultGatesIT",
     "com.alibaba.qwen.code.managedagent.HostedShellLifecycleRecoveryIT",
     "com.alibaba.qwen.code.managedagent.HostedSideQueryProcessIT",

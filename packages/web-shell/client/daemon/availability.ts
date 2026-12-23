@@ -12,13 +12,14 @@ import type {
 } from '@qwen-code/sdk/daemon';
 import {
   ServiceUnavailableError,
-  type DaemonUnavailableReason,
   type ServiceAvailabilityController,
   type ServiceAvailabilityState,
+  type ServiceUnavailableReason,
 } from '../utils/service-availability.js';
 
 export type DaemonAvailabilityState = ServiceAvailabilityState;
-export type { DaemonUnavailableReason };
+export type DaemonUnavailableReason = ServiceUnavailableReason;
+export type { ServiceUnavailableReason };
 
 export const DEFAULT_PROBE_TIMEOUTS_MS = [6_000, 10_000, 15_000] as const;
 
@@ -102,7 +103,7 @@ function retryAfterMsFrom(response: Response): number | undefined {
 /** One recovery loop for all requests owned by an active daemon connection. */
 export class DaemonAvailability implements ServiceAvailabilityController {
   private state: DaemonAvailabilityState = 'available';
-  private reason: DaemonUnavailableReason | undefined;
+  private reason: ServiceUnavailableReason | undefined;
   private listeners = new Set<() => void>();
   private timer?: ReturnType<typeof setTimeout>;
   private probe?: Promise<void>;
@@ -172,7 +173,7 @@ export class DaemonAvailability implements ServiceAvailabilityController {
 
   getSnapshot = (): DaemonAvailabilityState => this.state;
 
-  getReason = (): DaemonUnavailableReason | undefined => this.reason;
+  getReason = (): ServiceUnavailableReason | undefined => this.reason;
 
   subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener);
@@ -209,7 +210,7 @@ export class DaemonAvailability implements ServiceAvailabilityController {
 
   private publish(
     state: DaemonAvailabilityState,
-    reason?: DaemonUnavailableReason,
+    reason?: ServiceUnavailableReason,
     notifyWhenUnchanged = false,
   ) {
     if (this.disposed) return;
