@@ -517,6 +517,14 @@ describe('ManagedMcpRuntime bounded operation retention', () => {
     });
     expect(status.state).toBe('settled');
     expect(status.catalog).toEqual(catalog);
+    const stillUsable = await instance.invokeTool(
+      runtimeSessionId,
+      invoke(catalog, 'after-failed-replacement', 'alive'),
+    );
+    expect(stillUsable).toMatchObject({
+      state: 'settled',
+      response: { content: [{ type: 'text', text: 'ok:alive' }] },
+    });
   }, 30_000);
 
   it('replays a confirmed mcp-release success after receipt eviction and rejects mismatched retries', async () => {

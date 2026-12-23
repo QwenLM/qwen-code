@@ -1848,8 +1848,13 @@ export class ManagedToolExecutor {
           if (
             existing.version === 3 &&
             (existing.captureSink === prepared.sink ||
-              (existing.captureIdentity !== undefined &&
-                existing.captureIdentity === prepared.sink.identity))
+              (existing.capturePublisher ===
+                (prepared.publisher ?? this.capturePublisher) &&
+                existing.captureIdentity !== undefined &&
+                isDeepStrictEqual(
+                  existing.captureIdentity,
+                  prepared.sink.identity,
+                )))
           )
             return;
         }
