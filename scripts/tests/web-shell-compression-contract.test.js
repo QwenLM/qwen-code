@@ -41,11 +41,20 @@ function suffixMap(source, name) {
     new RegExp(`${name}(?:\\s*:[^=]+)? = \\{([\\s\\S]*?)\\}`),
   );
   expect(match).not.toBeNull();
-  const entries = [...match[1].matchAll(/(\w+)\s*:\s*'([^']+)'/g)].map(
-    ([, key, value]) => [key, value],
-  );
+  const withoutComments = match[1]
+    .replace(/\/\/[^\n]*/g, '')
+    .replace(/\/\*[\s\S]*?\*\//g, '');
+  const entries = [
+    ...withoutComments.matchAll(
+      /(?:^|,)\s*(?:'([^']+)'|"([^"]+)"|([A-Za-z_]\w*))\s*:\s*'([^']+)'/g,
+    ),
+  ].map(([, single, double, bare, value]) => [single ?? double ?? bare, value]);
   expect(entries.length).toBeGreaterThan(0);
-  expect(entries.length).toBe((match[1].match(/\w+\s*:/g) ?? []).length);
+  const declaredKeys = (
+    withoutComments.match(/(?:^|,)\s*(?:'[^']+'|"[^"]+"|[A-Za-z_]\w*)\s*:/g) ??
+    []
+  ).length;
+  expect(entries.length).toBe(declaredKeys);
   return Object.fromEntries(entries);
 }
 
