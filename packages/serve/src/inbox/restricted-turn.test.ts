@@ -213,3 +213,37 @@ it('does not send on stale authorization or admission write failure', async () =
   await expect(run()).rejects.toThrow();
   expect(extMethod).not.toHaveBeenCalled();
 });
+
+it('requires durable terminal receipts to be present in the restored ledger', async () => {
+  const { input, run, open, extMethod, rt } = await fixture();
+  const row = await run();
+  const turns = open();
+  expect(() =>
+    turns.assertLedgerTurnIds(input.sessionId, new Set([row.turnId!])),
+  ).not.toThrow();
+  expect(() => turns.assertLedgerTurnIds(input.sessionId, new Set())).toThrow();
+  expect(() =>
+    turns.assertLedgerTurnIds(input.sessionId, new Set(['other'])),
+  ).toThrow();
+  expect(() =>
+    turns.assertLedgerTurnIds(randomUUID(), new Set()),
+  ).not.toThrow();
+  const nextKey = randomUUID();
+  extMethod.mockImplementationOnce(async () => ({
+    sessionId: input.sessionId,
+    promptId: open().lookup(input.workspaceId, nextKey)!.promptId,
+    turnId: 'native-2',
+    terminal: 'error',
+  }));
+  const failed = await open().run(
+    { ...input, key: nextKey },
+    'more',
+    rt,
+    { extMethod },
+    () => {},
+  );
+  expect(failed.terminal).toBe('error');
+  expect(() =>
+    open().assertLedgerTurnIds(input.sessionId, new Set([row.turnId!])),
+  ).toThrow();
+});
