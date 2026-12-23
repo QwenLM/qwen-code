@@ -8,6 +8,7 @@ import { arPlural, ruPlural } from '../../utils/plural.js';
 import {
   ENVIRONMENT_TASK_MESSAGES_AR,
   ENVIRONMENT_TASK_MESSAGES_EN,
+  ENVIRONMENT_TASK_MESSAGES_JA,
   ENVIRONMENT_TASK_MESSAGES_RU,
   ENVIRONMENT_TASK_MESSAGES_ZH,
   ENVIRONMENT_TASK_MESSAGES_ZH_TW,
@@ -73,6 +74,60 @@ export const TASK_OBSERVABILITY_MESSAGES_EN: Record<string, MessageEntry> = {
   'tasks.obs.monitorCopyEvents': 'Copy events',
   'tasks.obs.monitorEventsCopied': 'Copied',
   'tasks.obs.monitorEventsFilterEmpty': 'No events match the current filter.',
+};
+export const TASK_OBSERVABILITY_MESSAGES_JA: Record<string, MessageEntry> = {
+  ...ENVIRONMENT_TASK_MESSAGES_JA,
+  'tasks.action.stopping': '停止中…',
+  'tasks.obs.processState': 'プロセスの状態',
+  'tasks.obs.state.R': '実行中 (R)',
+  'tasks.obs.state.S': 'スリープ中 (S)',
+  'tasks.obs.state.D': 'ディスク I/O 待機 (D)',
+  'tasks.obs.state.T': '一時停止中 (T)',
+  'tasks.obs.state.Z': 'ゾンビ (Z)',
+  'tasks.obs.cpuTime': 'CPU 時間',
+  'tasks.obs.cpuActive': (v) => `アクティブ (+${v?.['delta'] ?? ''})`,
+  'tasks.obs.cpuIdle': 'アイドル',
+  'tasks.obs.childProcesses': '子プロセス',
+  'tasks.obs.childProcessesOf': (v) =>
+    `子プロセス (${v?.['shown'] ?? 0} / ${v?.['total'] ?? 0})`,
+  'tasks.obs.quietFor': (v) => `出力がありません: ${v?.['duration'] ?? ''}`,
+  'tasks.obs.quietWarning':
+    'しばらく新しい出力がありません — 上のプロセス状態と CPU アクティビティを確認してください。',
+  'tasks.obs.redirectedNotice': (v) =>
+    `このコマンドには、次の宛先への stdout リダイレクトが含まれています: ${v?.['target'] ?? ''}; 出力はそちらに送られているため、ここでキャプチャされる出力は空になる場合があります。`,
+  'tasks.obs.followOn': '自動追従',
+  'tasks.obs.followPaused': '追従を一時停止',
+  'tasks.obs.filterPlaceholder': '出力を絞り込む…',
+  'tasks.obs.filterClear': 'フィルターをクリア',
+  'tasks.obs.filterMatches': (v) =>
+    `${v?.['matched'] ?? 0}/${v?.['total'] ?? 0} 行`,
+  'tasks.obs.filterEmpty': '現在のフィルターに一致する行はありません。',
+  'tasks.obs.loadMoreTail': '64 KB を読み込む',
+  'tasks.obs.loadingMoreTail': '読み込み中…',
+  'tasks.obs.downloadLog': 'ログをダウンロード',
+  'tasks.obs.stoppingNotice':
+    '停止シグナルを送信しました — プロセスの終了を待っています…',
+  'tasks.obs.monitorQuota': 'イベントクォータ',
+  'tasks.obs.monitorQuotaValue': (v) =>
+    `${v?.['count'] ?? 0} / ${v?.['max'] ?? 0}`,
+  'tasks.obs.monitorIdleCountdown': 'アイドルタイムアウト',
+  'tasks.obs.monitorIdleRemaining': (v) => `${v?.['remaining'] ?? ''} 残り`,
+  'tasks.obs.monitorIdleExpiring': 'まもなく期限切れ…',
+  'tasks.obs.monitorSinceLastEvent': '前回のイベントから',
+  'tasks.obs.monitorEventsTitle': '最近のイベント',
+  'tasks.obs.monitorEventsCount': (v) => `${v?.['count'] ?? 0} バッファ済み`,
+  'tasks.obs.monitorEventsFilterMatches': (v) =>
+    `${v?.['matched'] ?? 0}/${v?.['total'] ?? 0} 件のイベント`,
+  'tasks.obs.monitorEventsFilterPlaceholder': 'イベントをフィルター…',
+  'tasks.obs.monitorEventsEmpty': 'イベントはまだ発行されていません。',
+  'tasks.obs.monitorEventsUnsupported':
+    'このデーモンのバージョンはイベントバッファを公開していません。最近のモニターイベントを確認するには、デーモンをアップグレードしてください。',
+  'tasks.obs.monitorEventsLoadFailed':
+    '最近のモニターイベントを読み込めませんでした。',
+  'tasks.obs.monitorCopyEvents': 'イベントをコピー',
+  'tasks.obs.monitorEventsCopied': 'コピーしました',
+  'tasks.obs.monitorEventsFilterEmpty':
+    '現在のフィルターに一致するイベントはありません。',
 };
 
 export const TASK_OBSERVABILITY_MESSAGES_ZH: Record<string, MessageEntry> = {
