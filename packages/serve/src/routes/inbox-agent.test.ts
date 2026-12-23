@@ -988,4 +988,72 @@ describe('Inbox Agent HTTP', () => {
     });
     expect(dispatchPrompt).toHaveBeenCalledTimes(1);
   });
+
+  it('never exposes or registers Agent-only maintain_pr on manual routes', async () => {
+    const url = gh(55);
+    const cId = computePrEventId('ws-1', 's-conflict', url);
+    const rt = mkRt({
+      workspaceId: 'ws-1',
+      workspaceCwd: '/ws/1',
+      primary: true,
+      sessions: [
+        mkSum({
+          sessionId: 's-conflict',
+          workspaceCwd: '/ws/1',
+          prs: [conflictPr(55, url)],
+        }),
+      ],
+    });
+    const dispatchPrompt = vi.fn(async () => ({ ok: true as const }));
+    const { request, analyze } = await start({
+      runtimes: [rt],
+      initialEvents: [
+        {
+          id: cId,
+          version: 'v1',
+          kind: 'pr_attention',
+          workspaceId: 'ws-1',
+          sessionId: 's-conflict',
+          summary: 'PR #55 conflict',
+          occurredAt: 1,
+        },
+      ],
+      executorDeps: mkExec(rt, { dispatchPrompt }),
+    });
+    const exec = (actionId: string) =>
+      request(
+        { actionIds: [actionId], confirmed: true },
+        'test',
+        undefined,
+        '/execute',
+      );
+    analyze.mockResolvedValueOnce(
+      conflictPlanReply(cId, 55).replace('resolve_pr_conflict', 'maintain_pr'),
+    );
+    const blockedPlan = await (await request(input)).json();
+    expect(analyze.mock.calls[0]![1]).not.toContain('maintain_pr');
+    expect(blockedPlan.actions).toEqual([
+      expect.objectContaining({
+        eventId: cId,
+        kind: 'escalate_human',
+        executable: false,
+      }),
+    ]);
+    expect(
+      (await (await exec(blockedPlan.actions[0].actionId)).json()).results[0],
+    ).toMatchObject({ status: 'skipped_stale' });
+    expect(dispatchPrompt).not.toHaveBeenCalled();
+
+    analyze.mockResolvedValueOnce(conflictPlanReply(cId, 55));
+    const okPlan = await (await request(input)).json();
+    expect(okPlan.actions[0]).toMatchObject({
+      kind: 'dispatch_playbook',
+      playbookId: 'resolve_pr_conflict',
+      executable: true,
+    });
+    expect(
+      (await (await exec(okPlan.actions[0].actionId)).json()).results[0],
+    ).toMatchObject({ status: 'succeeded' });
+    expect(dispatchPrompt).toHaveBeenCalledTimes(1);
+  });
 });

@@ -106,7 +106,11 @@ export interface SelectedSkillInput {
 
 export type MessageOrigin =
   | { kind: 'human' }
-  | { kind: 'task-notification' }
+  | {
+      kind: 'task-notification';
+      producer?: 'session-task';
+      taskType?: 'local_bash' | 'local_agent' | 'monitor' | 'monitor_ws';
+    }
   | { kind: 'coordinator' }
   | {
       kind: 'peer';

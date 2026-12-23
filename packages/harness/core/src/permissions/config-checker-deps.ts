@@ -70,6 +70,23 @@ export function toSkillCheckerDeps(
   if (!('getSkill' in skill)) return skill;
   const skillManager = skill;
   return {
+    resolveSkillRuleTarget: (skillName) => {
+      const skill = skillManager.getSkill(skillName);
+      const canonicalName = skill?.name ?? skillName;
+      const allSkills =
+        typeof skillManager.getAllSkills === 'function'
+          ? skillManager.getAllSkills()
+          : undefined;
+      const peerNames = allSkills
+        ?.filter((other) => other.name !== canonicalName)
+        .map((other) => other.name);
+      return {
+        canonicalName,
+        directoryScope: skill?.directoryScope,
+        unqualifiedName: skill?.unqualifiedName,
+        peerNames,
+      };
+    },
     isAllowedForMainSession: (skillName) =>
       skillManager.isSkillAllowedForMainSession(skillName),
     isDisabled: (skillName) =>
@@ -97,13 +114,8 @@ export function createCheckerDepsForConfig(
     skill: toSkillCheckerDeps(config.getSkillManager()),
 
     mcpCall: {
-      // The registry is the wrong source: lazy mode unregisters the qualified
-      // tools after locking, leaving only the meta tools behind, so a registry
-      // lookup answers "unknown" for every tool the dispatcher can dispatch.
-      // And it must be the manager's *lazy* discovery index, the same view the
-      // dispatcher's execute reads: alwaysLoad tools are never dispatched
-      // through `mcp_call`, so the full index would answer "known" for names
-      // that a granted prompt then cannot run.
+      // 必须与 McpCallTool.execute 保持同一查询入口：懒加载模式不会将所有工具注册进
+      // ToolRegistry，而进入原生声明的在线模型可见 MCP 工具也仍允许通过 mcp_call 向后兼容调用。
       isKnownTool: (qualifiedName) =>
         config
           .getSessionMcpManager()

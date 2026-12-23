@@ -138,8 +138,10 @@ describe('workspace session model policy', () => {
     expect(rows).toHaveLength(2);
     expect(rows[0]).toMatchObject({
       type: 'enum',
-      writableScopes: ['workspace'],
+      writableScopes: ['workspace', 'user'],
       options: expect.arrayContaining([
+        expect.objectContaining({ value: 'last-used' }),
+        expect.objectContaining({ value: 'inherit' }),
         expect.objectContaining({ value: pin }),
       ]),
     });
@@ -152,7 +154,8 @@ describe('workspace session model policy', () => {
       ),
     ).toBe(false);
     for (const [key, value] of [
-      [primary, 'inherit'],
+      [primary, 'model-default'],
+      [child, 'last-used'],
       [child, 'chat'],
       [child, 'stale'],
     ])
@@ -160,6 +163,11 @@ describe('workspace session model policy', () => {
         .post(path)
         .send({ key, value, scope: 'workspace' })
         .expect(400);
+    expect(persistSetting).not.toHaveBeenCalled();
+    await request(app)
+      .post(path)
+      .send({ key: child, value: pin, scope: 'user' })
+      .expect(400);
     expect(persistSetting).not.toHaveBeenCalled();
     await request(app)
       .post(path)
@@ -180,7 +188,7 @@ describe('workspace session model policy', () => {
       expect.any(Function),
     );
   });
-  it('rejects global policy writes and masks stale workspace values', async () => {
+  it('allows global policy writes on the primary route and masks stale workspace values', async () => {
     const { app, persistSetting } = makeApp({
       userSettings,
       workspaceSettings: { serve: { subSessionModel: 'secret' } },
@@ -189,13 +197,22 @@ describe('workspace session model policy', () => {
     await request(app)
       .post(path)
       .send({ key: child, value: 'inherit', scope: 'user' })
-      .expect(400);
-    expect(persistSetting).not.toHaveBeenCalled();
+      .expect(200);
+    expect(persistSetting).toHaveBeenCalledWith(
+      '/workspace',
+      SettingScope.User,
+      child,
+      'inherit',
+    );
     const res = await request(app).get(path).expect(200);
     expect(
       res.body.settings.find((row: { key: string }) => row.key === child)
         .values,
-    ).toEqual({ effective: 'unavailable', workspace: 'unavailable' });
+    ).toEqual({
+      effective: 'unavailable',
+      userEffective: 'default',
+      workspace: 'unavailable',
+    });
   });
   it.each([pin, 'inherit'])(
     'selects a non-persisting startup channel: %s',
@@ -273,7 +290,7 @@ describe('workspace session model policy', () => {
     expect(fake.spawns[0]).not.toHaveProperty('startupConfig');
     launcher.stop();
   });
-  it('does not show or accept local pins for SSH or untrusted workspaces', async () => {
+  it('hides pins on SSH workspaces and blocks workspace writes on untrusted workspaces while keeping user scope', async () => {
     makeApp({ userSettings });
     const { app, persistSetting } = makeQualifiedApp({ sibling: 'ssh' });
     const path = '/workspaces/secondary/settings';
@@ -288,21 +305,54 @@ describe('workspace session model policy', () => {
     expect(persistSetting).not.toHaveBeenCalled();
     const untrusted = makeApp({
       userSettings,
+      workspaceSettings: { serve: { newSessionModel: 'secret' } },
       isWorkspaceTrusted: () => false,
     });
     const untrustedGet = await request(untrusted.app)
       .get('/workspace/settings')
       .expect(200);
-    const untrustedKeys = untrustedGet.body.settings.map(
-      (row: { key: string }) => row.key,
+    const untrustedPrimary = untrustedGet.body.settings.find(
+      (row: { key: string }) => row.key === primary,
     );
-    expect(untrustedKeys).not.toContain(primary);
-    expect(untrustedKeys).not.toContain(child);
+    expect(untrustedPrimary).toMatchObject({
+      writableScopes: ['workspace', 'user'],
+      values: { effective: 'default', userEffective: 'default' },
+    });
+    expect(untrustedPrimary.values).not.toHaveProperty('workspace');
     await request(untrusted.app)
       .post('/workspace/settings')
       .send({ key: child, scope: 'workspace', value: pin })
       .expect(403);
     expect(untrusted.persistSetting).not.toHaveBeenCalled();
+    await request(untrusted.app)
+      .post('/workspace/settings')
+      .send({ key: child, scope: 'user', value: pin })
+      .expect(200);
+    expect(untrusted.persistSetting).toHaveBeenCalledWith(
+      '/workspace',
+      SettingScope.User,
+      child,
+      pin,
+    );
+  });
+  it('hides and rejects primary effort policies when the policy env is unavailable', async () => {
+    const { app, persistSetting } = makeApp({
+      userSettings,
+      policyEnvAvailable: () => false,
+    });
+    const res = await request(app).get('/workspace/settings').expect(200);
+    const keys = res.body.settings.map((row: { key: string }) => row.key);
+    expect(keys).not.toContain('serve.newSessionEffort');
+    expect(keys).not.toContain('serve.subSessionEffort');
+    await request(app)
+      .post('/workspace/settings')
+      .send({
+        key: 'serve.newSessionEffort',
+        scope: 'workspace',
+        value: 'high',
+      })
+      .expect(400);
+    expect(persistSetting).not.toHaveBeenCalled();
   });
   it('keeps explicit child models on the legacy create path when a policy is set', async () => {
     const { launcher, fake } = setup('stale');

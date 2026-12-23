@@ -134,8 +134,9 @@ describe('CronManager — per-session scheduler', () => {
   it('follows a session rotation without restarting the scheduler', () => {
     const { manager, state } = makeManager('ses-A');
     manager.ensureStarted();
-    const { filter } = optionsFor(0);
+    const { filter, fireContext } = optionsFor(0);
 
+    expect(fireContext?.getSessionId?.()).toBe('ses-A');
     expect(filter!(makeTask({ createdBySessionId: 'ses-A' }), false)).toBe(true);
 
     // /resume, /clear and fork change the session id under a live Config. The
@@ -144,6 +145,7 @@ describe('CronManager — per-session scheduler', () => {
     // silently never fire.
     state.sessionId = 'ses-B';
 
+    expect(fireContext?.getSessionId?.()).toBe('ses-B');
     expect(filter!(makeTask({ createdBySessionId: 'ses-A' }), false)).toBe(false);
     expect(filter!(makeTask({ createdBySessionId: 'ses-B' }), false)).toBe(true);
     expect(schedulerSpy).toHaveBeenCalledTimes(1);
