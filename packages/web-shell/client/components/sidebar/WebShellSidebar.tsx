@@ -736,10 +736,11 @@ interface GroupMenuState {
 type SessionWorkspaceScope = SessionPrWorkspaceScope;
 
 export interface WebShellSidebarWorkspaceOverviewOptions {
-  /** Facets in workspace details. Defaults to every facet. */
+  /**
+   * Facet chips under an expanded workspace row. Defaults to every facet
+   * except hooks.
+   */
   items?: readonly WorkspaceOverviewItem[];
-  /** Set to false to omit the Hooks button from workspace details. */
-  showHooks?: boolean;
 }
 
 export type { WorkspaceManagementTarget, WorkspaceOverviewItem };
@@ -2752,13 +2753,10 @@ export function WebShellSidebar({
       connection.capabilities?.features?.includes('workspace_local_terminal'),
     ) && isLocalDaemon();
   const workspaceOverviewEnabled = workspaceOverview !== false;
-  const configuredOverviewItems =
-    (workspaceOverviewEnabled && workspaceOverview?.items) ||
-    DEFAULT_WORKSPACE_OVERVIEW_ITEMS;
   const workspaceOverviewItems =
-    workspaceOverviewEnabled && workspaceOverview?.showHooks === false
-      ? configuredOverviewItems.filter((item) => item !== 'hooks')
-      : configuredOverviewItems;
+    workspaceOverview === false
+      ? DEFAULT_WORKSPACE_OVERVIEW_ITEMS
+      : (workspaceOverview?.items ?? DEFAULT_WORKSPACE_OVERVIEW_ITEMS);
   const canExportSessions =
     connection.capabilities?.features?.includes('session_export') ?? false;
   const canExportWorkspaceSessions =

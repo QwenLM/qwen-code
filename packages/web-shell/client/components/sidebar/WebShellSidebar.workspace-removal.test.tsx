@@ -361,9 +361,18 @@ function renderSidebar(
       target: WorkspaceManagementTarget,
       workspaceCwd: string,
     ) => void;
-    workspaceOverview?: Parameters<
-      typeof WebShellSidebar
-    >[0]['workspaceOverview'];
+    workspaceOverview?:
+      | false
+      | {
+          items?: readonly (
+            | 'mcp'
+            | 'skills'
+            | 'extensions'
+            | 'channels'
+            | 'context'
+            | 'hooks'
+          )[];
+        };
     onNewWorktreeSession?: (cwd?: string) => void;
     onOpenAddWorkspace?: () => void;
     onOpenWorkspacesOverview?: () => void;
@@ -4498,7 +4507,7 @@ describe('WebShellSidebar workspace removal', () => {
     expect(workspaceGit).not.toHaveBeenCalled();
   });
 
-  it('fetches and shows the selected facets with Hooks opted out', async () => {
+  it('fetches and shows only the facets the embedder selected', async () => {
     const mcpServer = {
       kind: 'mcp_server',
       name: 'github',
@@ -4520,17 +4529,13 @@ describe('WebShellSidebar workspace removal', () => {
       initialized: true,
       skills: [],
     });
-    const workspaceHooks = vi.fn();
     const previous = workspace.client.workspaceByCwd.getMockImplementation();
     workspace.client.workspaceByCwd.mockImplementation((cwd: string) => ({
       ...(previous?.(cwd) ?? {}),
       workspaceMcp,
       workspaceSkills,
-      workspaceHooks,
     }));
-    renderSidebar({
-      workspaceOverview: { items: ['mcp', 'hooks'], showHooks: false },
-    });
+    renderSidebar({ workspaceOverview: { items: ['mcp'] } });
     await act(async () => {
       await Promise.resolve();
       await Promise.resolve();
@@ -4555,7 +4560,6 @@ describe('WebShellSidebar workspace removal', () => {
     );
     expect(workspaceMcp).toHaveBeenCalledTimes(1);
     expect(workspaceSkills).not.toHaveBeenCalled();
-    expect(workspaceHooks).not.toHaveBeenCalled();
     expect(rows).toHaveLength(1);
     expect(rows[0]?.getAttribute('data-web-shell-workspace-overview')).toBe(
       'mcp',

@@ -164,33 +164,6 @@ test('workspace-backed hosts retain project hooks checks', async ({
     .toBeGreaterThan(0);
 });
 
-test('embedded hosts can hide the workspace Hooks button', async ({
-  page,
-  baseURL,
-}, info) => {
-  await installMockDaemon(page, createWebShellDaemonScenario(), { baseURL });
-  const overview = page.getByRole('dialog', { name: 'qwen-web-shell-e2e' });
-  const hooks = overview.getByRole('button', { name: /^Manage Hooks/ });
-  const mcp = overview.getByRole('button', { name: /^Manage MCP/ });
-
-  for (const hideHooks of [false, true]) {
-    await page.goto(
-      `/e2e/navigation-rail-harness.html?minimal&light${hideHooks ? '&hide-workspace-hooks' : ''}`,
-    );
-    await page
-      .getByRole('complementary', { name: 'Workspace sidebar' })
-      .getByRole('button', { name: /^qwen-web-shell-e2e/ })
-      .hover();
-    await expect(mcp).toBeVisible();
-    await expect(hooks).toHaveCount(hideHooks ? 0 : 1);
-    await page.screenshot({
-      path: info.outputPath(
-        hideHooks ? 'hooks-hidden.png' : 'hooks-default.png',
-      ),
-    });
-  }
-});
-
 test('minimal navigation keeps the narrow drawer usable @smoke', async ({
   page,
   baseURL,
