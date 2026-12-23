@@ -121,9 +121,12 @@ describe('mergeSameHeadPrActivity comment-derived attribution slice', () => {
       observedAt: T1,
       commentsObservedAt: T0,
       approvedBy: ['stale-approver'],
+      approvedByTotal: 2,
       changesRequestedBy: ['stale-blocker'],
+      changesRequestedByTotal: 2,
       unresolvedReviewThreads: 1,
       unresolvedReviewThreadAuthors: [{ author: 'stale', count: 1 }],
+      unresolvedReviewThreadAuthorsTotal: 2,
       latestComment: { id: 'IC_old', createdAt: T0 },
     });
     const freshComments = at({
@@ -158,6 +161,7 @@ describe('mergeSameHeadPrActivity comment-derived attribution slice', () => {
       unresolvedReviewThreadAuthorsTotal: 6,
       latestComment: { id: 'IC_new', createdAt: T1 },
     });
+    expect(merged?.approvedByTotal).toBeUndefined();
   });
 
   it('clears stale attribution when the newer comment snapshot omits it', () => {
@@ -207,6 +211,17 @@ describe('mergeSameHeadPrActivity comment-derived attribution slice', () => {
     expect(zeroMerged?.unresolvedReviewThreads).toBe(0);
     expect(zeroMerged?.unresolvedReviewThreadAuthors).toBeUndefined();
     expect(zeroMerged?.unresolvedReviewThreadAuthorsTotal).toBeUndefined();
+
+    const sameCountOverlay = at({
+      observedAt: T1,
+      commentsObservedAt: T1,
+      unresolvedReviewThreads: 2,
+    });
+    const sameMerged = mergeSameHeadPrActivity(sameCountOverlay, withAuthors);
+    expect(sameMerged?.unresolvedReviewThreadAuthors).toEqual([
+      { author: 'alice', count: 2 },
+    ]);
+    expect(sameMerged?.unresolvedReviewThreadAuthorsTotal).toBe(2);
 
     const changedCountOverlay = at({
       observedAt: T1,

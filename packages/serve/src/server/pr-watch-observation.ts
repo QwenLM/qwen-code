@@ -181,8 +181,12 @@ export interface PrWatchObservation {
   reviewDecision?: SessionPrReviewDecision | null;
   /** Undefined means the review query did not run or omitted approvers; [] clears stored approvers. */
   approvedBy?: string[];
+  /** Distinct total approving reviewers when greater than the capped list. */
+  approvedByTotal?: number;
   /** Undefined means the review query did not run or omitted changes-requested reviewers; [] clears stored reviewers. */
   changesRequestedBy?: string[];
+  /** Distinct total changes-requested reviewers when greater than the capped list. */
+  changesRequestedByTotal?: number;
   /** Undefined means the comment query did not run or failed; null means none. */
   latestComment?: SessionPrCommentActivity | null;
   recentComments?: readonly SessionPrCommentActivity[];
@@ -196,6 +200,8 @@ export interface PrWatchObservation {
   unresolvedReviewThreadsTruncated?: boolean;
   /** Unresolved inline review threads grouped by initiating author (count descending, then login). */
   unresolvedReviewThreadAuthors?: SessionPrUnresolvedReviewThreadAuthor[];
+  /** Distinct total unresolved thread authors when greater than the capped list. */
+  unresolvedReviewThreadAuthorsTotal?: number;
   /** Untrusted failing rollup names, in rollup order. */
   failingChecks?: string[];
   /** Total distinct failing entries when greater than the capped list. */
@@ -1004,7 +1010,7 @@ export function detectPrTransitions(
   const rawApprovedTotal =
     persistedApprovedBy !== undefined
       ? hasApprovedByObservation
-        ? cleanApprovedBy!.length
+        ? (observation.approvedByTotal ?? cleanApprovedBy!.length)
         : (previous?.approvedByTotal ?? cleanApprovedBy!.length)
       : undefined;
   const persistedApprovedTotal =
@@ -1031,7 +1037,8 @@ export function detectPrTransitions(
   const rawChangesRequestedTotal =
     persistedChangesRequestedBy !== undefined
       ? hasChangesRequestedByObservation
-        ? cleanChangesRequestedBy!.length
+        ? (observation.changesRequestedByTotal ??
+          cleanChangesRequestedBy!.length)
         : (previous?.changesRequestedByTotal ?? cleanChangesRequestedBy!.length)
       : undefined;
   const persistedChangesRequestedTotal =
@@ -1078,7 +1085,8 @@ export function detectPrTransitions(
   const rawUnresolvedThreadAuthorsTotal =
     persistedUnresolvedThreadAuthors !== undefined
       ? normalizedUnresolvedThreads !== undefined
-        ? cleanUnresolvedThreadAuthors!.length
+        ? (observation.unresolvedReviewThreadAuthorsTotal ??
+          cleanUnresolvedThreadAuthors!.length)
         : (previous?.unresolvedReviewThreadAuthorsTotal ??
           cleanUnresolvedThreadAuthors!.length)
       : undefined;
@@ -2365,14 +2373,30 @@ export async function observeWorkspacePrBindings(
                           ),
                       }
                     : {}),
+                  ...(detection.state.unresolvedReviewThreadAuthorsTotal !==
+                  undefined
+                    ? {
+                        unresolvedReviewThreadAuthorsTotal:
+                          detection.state.unresolvedReviewThreadAuthorsTotal,
+                      }
+                    : {}),
                   ...(detection.state.approvedBy !== undefined
                     ? { approvedBy: [...detection.state.approvedBy] }
+                    : {}),
+                  ...(detection.state.approvedByTotal !== undefined
+                    ? { approvedByTotal: detection.state.approvedByTotal }
                     : {}),
                   ...(detection.state.changesRequestedBy !== undefined
                     ? {
                         changesRequestedBy: [
                           ...detection.state.changesRequestedBy,
                         ],
+                      }
+                    : {}),
+                  ...(detection.state.changesRequestedByTotal !== undefined
+                    ? {
+                        changesRequestedByTotal:
+                          detection.state.changesRequestedByTotal,
                       }
                     : {}),
                   ...(detection.state.reviewDecision !== undefined

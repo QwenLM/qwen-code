@@ -712,4 +712,130 @@ describe('pr-watch-observation approvedBy persistence', () => {
       { author: 'qwen-code-review-bot', count: 13 },
     ]);
   });
+
+  it('forwards overflow attribution totals to onAutofixObservation and keeps them in detectPrTransitions', async () => {
+    const watchDir = await fsp.mkdtemp(
+      path.join(os.tmpdir(), 'qwen-pr-watch-attr-totals-'),
+    );
+    tempDirs.push(watchDir);
+
+    const url = 'https://github.com/QwenLM/qwen-code/pull/19877';
+    const baseBindings = [
+      {
+        sessionId: 'session-1',
+        workspaceCwd: watchDir,
+        prs: [{ number: 19877, url, state: 'open' as const }],
+      },
+    ];
+    const forwarded: PrWatchObservation[] = [];
+    const viewPullRequest = vi.fn(async () => ({
+      kind: 'ok' as const,
+      view: {
+        url,
+        title: 'Test PR',
+        state: 'open' as const,
+        headSha: 'a'.repeat(40),
+        checks: 'passing' as const,
+        reviewDecision: 'changes_requested' as const,
+        failingChecks: [],
+      },
+    }));
+    const sevenApprovers = ['a1', 'a2', 'a3', 'a4', 'a5', 'a6', 'a7'];
+    const sevenRequesters = ['r1', 'r2', 'r3', 'r4', 'r5', 'r6', 'r7'];
+    const sevenAuthors = sevenApprovers.map((author) => ({
+      author,
+      count: 1,
+    }));
+
+    await observeWorkspacePrBindings(baseBindings, {
+      watchDir,
+      locks: new PathMutexRegistry(),
+      allowedHosts: new Set(['github.com']),
+      eventsForHost: () => new Set(),
+      viewWatchFingerprintsBatch: async () =>
+        new Map([
+          [
+            url,
+            {
+              kind: 'ok',
+              fingerprint: {
+                state: 'open',
+                headSha: 'a'.repeat(40),
+                status: 'status-v1',
+                remarks: 'remarks-v1',
+                inFlight: false,
+              },
+            },
+          ],
+        ]),
+      viewPullRequest,
+      viewCommentActivity: async () => ({
+        kind: 'ok',
+        reviewDecision: 'changes_requested',
+        unresolvedReviewThreads: 7,
+        unresolvedReviewThreadAuthors: sevenAuthors,
+        approvedBy: sevenApprovers,
+        changesRequestedBy: sevenRequesters,
+      }),
+      now: () => Date.parse(T0),
+    });
+    const first = await readPrWatchState(watchDir, IDENTITY);
+    expect(first.kind).toBe('state');
+    if (first.kind !== 'state') throw new Error('expected watch state');
+    expect(first.state.approvedBy).toHaveLength(5);
+    expect(first.state.approvedByTotal).toBe(7);
+    expect(first.state.changesRequestedByTotal).toBe(7);
+    expect(first.state.unresolvedReviewThreadAuthorsTotal).toBe(7);
+
+    await observeWorkspacePrBindings(baseBindings, {
+      watchDir,
+      locks: new PathMutexRegistry(),
+      allowedHosts: new Set(['github.com']),
+      eventsForHost: () => new Set(),
+      viewWatchFingerprintsBatch: async () =>
+        new Map([
+          [
+            url,
+            {
+              kind: 'ok',
+              fingerprint: {
+                state: 'open',
+                headSha: 'a'.repeat(40),
+                status: 'status-v2',
+                remarks: 'remarks-v1',
+                inFlight: false,
+              },
+            },
+          ],
+        ]),
+      viewPullRequest,
+      viewCommentActivity: async () => {
+        throw new Error('comment query should be skipped when remarks match');
+      },
+      onAutofixObservation: async (_u, obs) => {
+        forwarded.push(obs);
+      },
+      now: () => Date.parse(T1),
+    });
+    expect(forwarded).toHaveLength(1);
+    const forwardedObs = forwarded[0]!;
+    expect(forwardedObs.approvedBy).toHaveLength(5);
+    expect(forwardedObs.approvedByTotal).toBe(7);
+    expect(forwardedObs.changesRequestedBy).toHaveLength(5);
+    expect(forwardedObs.changesRequestedByTotal).toBe(7);
+    expect(forwardedObs.unresolvedReviewThreadAuthors).toHaveLength(5);
+    expect(forwardedObs.unresolvedReviewThreadAuthorsTotal).toBe(7);
+
+    const next = detectPrTransitions(
+      IDENTITY,
+      first.state,
+      forwardedObs,
+      T2,
+      new Set(),
+    );
+    expect(next.state.approvedBy).toEqual(['a1', 'a2', 'a3', 'a4', 'a5']);
+    expect(next.state.approvedByTotal).toBe(7);
+    expect(next.state.changesRequestedByTotal).toBe(7);
+    expect(next.state.unresolvedReviewThreadAuthorsTotal).toBe(7);
+  });
 });
