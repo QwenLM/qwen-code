@@ -76,6 +76,7 @@ describe('useInboxDecisionSnapshot', () => {
       { state: 'awaiting_user', limit: 100, cursor: 'next' },
     ]);
     const refresh = second.result.current.refresh;
+    const revalidate = second.result.current.revalidate;
     first.unmount();
     expect(listInboxCases.mock.calls[1][1]?.aborted).toBe(false);
     await act(async () =>
@@ -86,6 +87,7 @@ describe('useInboxDecisionSnapshot', () => {
       available: true,
       cases: [item('a'), item('b')],
       refresh,
+      revalidate,
     });
     expect(getInboxAgentStatus).toHaveBeenCalledTimes(1);
     const third = renderHook(useSnapshot);
@@ -95,6 +97,7 @@ describe('useInboxDecisionSnapshot', () => {
       available: true,
       cases: [],
       refresh,
+      revalidate,
     });
     expect(third.result.current).toBe(second.result.current);
     expect(getInboxAgentStatus).toHaveBeenCalledTimes(2);
@@ -453,11 +456,59 @@ describe('useInboxDecisionSnapshot', () => {
         callsLastHour: 0,
         createdLastDay: 0,
       })
-      .mockRejectedValueOnce(new Error('404'));
+      .mockRejectedValueOnce(
+        Object.assign(new Error('not found'), { status: 404 }),
+      );
     await act(async () => result.current.refresh());
-    expect(result.current).toMatchObject(unavailable);
+    expect(result.current).toMatchObject({
+      ...unavailable,
+      reason: 'off',
+    });
     await act(async () => result.current.refresh());
-    expect(result.current).toMatchObject(unavailable);
+    expect(result.current).toMatchObject({
+      ...unavailable,
+      reason: 'unsupported',
+    });
     expect(listInboxCases).toHaveBeenCalledTimes(1);
+  });
+
+  it('revalidates only when idle and retains the last snapshot on list failure', async () => {
+    const { client, getInboxAgentStatus, listInboxCases } = setup();
+    const first = Promise.withResolvers<DaemonInboxCasePage>();
+    listInboxCases
+      .mockReturnValueOnce(first.promise)
+      .mockRejectedValueOnce(new Error('service unavailable'));
+    const { result } = renderHook(() =>
+      useInboxDecisionSnapshot(client, 'scope'),
+    );
+    await act(async () => {});
+    result.current.revalidate();
+    expect(getInboxAgentStatus).toHaveBeenCalledTimes(1);
+    expect(listInboxCases).toHaveBeenCalledTimes(1);
+    await act(async () => first.resolve({ items: [item('a')] }));
+    expect(result.current).toMatchObject({
+      available: true,
+      cases: [item('a')],
+    });
+    await act(async () => result.current.revalidate());
+    expect(result.current).toMatchObject({
+      available: true,
+      cases: [item('a')],
+    });
+    expect(getInboxAgentStatus).toHaveBeenCalledTimes(2);
+    expect(listInboxCases).toHaveBeenCalledTimes(2);
+  });
+
+  it('reports a failed initial list load separately from off or unsupported', async () => {
+    const { client, listInboxCases } = setup();
+    listInboxCases.mockRejectedValueOnce(new Error('service unavailable'));
+    const { result } = renderHook(() =>
+      useInboxDecisionSnapshot(client, 'scope'),
+    );
+    await act(async () => {});
+    expect(result.current).toMatchObject({
+      ...unavailable,
+      reason: 'failed',
+    });
   });
 });

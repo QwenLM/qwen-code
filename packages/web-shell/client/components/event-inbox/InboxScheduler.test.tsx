@@ -125,6 +125,7 @@ function makeClient(
     } as unknown as Sdk.DaemonClient,
     getInboxAgentSettings,
     getInboxCase,
+    listInboxCases,
     decideInboxCase,
     previewInboxAgent,
     updateInboxAgentSettings,
@@ -176,6 +177,7 @@ describe('InboxScheduler', () => {
       cases: [awaiting],
       available: true,
       refresh: vi.fn(),
+      revalidate: vi.fn(),
     };
     const onOpen = vi.fn();
     const onEvents = vi.fn();
@@ -203,7 +205,7 @@ describe('InboxScheduler', () => {
       <I18nProvider language="en">
         <InboxScheduler
           client={client}
-          decisions={{ ...snapshot, available: false }}
+          decisions={{ ...snapshot, available: false, reason: 'failed' }}
           open
           onOpen={onOpen}
           onEvents={onEvents}
@@ -215,6 +217,10 @@ describe('InboxScheduler', () => {
         screen.queryByRole('button', { name: /Deferred case/ }),
       ).toBeNull(),
     );
+    expect(screen.queryByText('No cases in this view')).toBeNull();
+    expect(screen.getByText("Couldn't load decisions.")).toBeTruthy();
+    fireEvent.click(button('Retry'));
+    expect(snapshot.revalidate).toHaveBeenCalled();
   });
 
   it('stops paginating when the server repeats a cursor without matching cases', async () => {
@@ -1036,6 +1042,7 @@ describe('InboxScheduler', () => {
       cases: [awaiting],
       available: true,
       refresh: vi.fn(),
+      revalidate: vi.fn(),
     };
     const { client } = makeClient(
       [awaiting],
@@ -1176,4 +1183,104 @@ describe('InboxScheduler', () => {
     expect(partitioned.resolvedWakes).toEqual([]);
     act(() => clearCaseWake('alpha', 'wake-newer'));
   });
+  it('does not reopen the detail when Back is pressed while a decision is pending', async () => {
+    const awaiting = makeCase({ id: 'awaiting', title: 'Awaiting case' });
+    const detail: Sdk.DaemonInboxCaseDetail = {
+      case: awaiting,
+      history: [
+        {
+          at: 1,
+          state: 'awaiting_user',
+          reason: 'ready',
+          decisionId: 'd1',
+        },
+      ],
+    };
+    const pending = deferred<Sdk.DaemonInboxCase>();
+    const decideInboxCase = vi.fn().mockReturnValue(pending.promise);
+    const { client, getInboxCase, listInboxCases } = makeClient(
+      [awaiting],
+      { [awaiting.id]: detail },
+      { decideInboxCase },
+    );
+    renderScheduler(client);
+    await openCase('Awaiting case');
+    fireEvent.click(await screen.findByRole('button', { name: 'Approve' }));
+    await waitFor(() => expect(decideInboxCase).toHaveBeenCalled());
+    fireEvent.click(screen.getByRole('button', { name: /^back$/i }));
+    expect(screen.queryByRole('button', { name: /^back$/i })).toBeNull();
+    await act(async () => {
+      pending.resolve(awaiting);
+    });
+    await waitFor(() =>
+      expect(screen.queryByRole('button', { name: /^back$/i })).toBeNull(),
+    );
+    expect(getInboxCase).toHaveBeenCalledTimes(1);
+    expect(listInboxCases).toHaveBeenCalledTimes(2);
+    expect(screen.getByRole('button', { name: /Awaiting case/ })).toBeTruthy();
+  });
+
+  it.each(['back', 'escape'] as const)(
+    'ignores a late detail response after closing the case with %s',
+    async (trigger) => {
+      const awaiting = makeCase({ id: 'awaiting', title: 'Awaiting case' });
+      const detail: Sdk.DaemonInboxCaseDetail = {
+        case: awaiting,
+        history: [
+          {
+            at: 1,
+            state: 'awaiting_user',
+            reason: 'ready',
+            decisionId: 'd1',
+          },
+        ],
+      };
+      const pending = deferred<Sdk.DaemonInboxCaseDetail>();
+      const getInboxCase = vi
+        .fn()
+        .mockResolvedValueOnce(detail)
+        .mockReturnValueOnce(pending.promise);
+      const { client, listInboxCases } = makeClient(
+        [awaiting],
+        { [awaiting.id]: detail },
+        { getInboxCase },
+      );
+      const closeDetailRef: { current: (() => void) | null } = {
+        current: null,
+      };
+      render(
+        <I18nProvider language="en">
+          <InboxScheduler
+            client={client}
+            open
+            onOpen={vi.fn()}
+            onEvents={vi.fn()}
+            closeDetailRef={closeDetailRef}
+          />
+        </I18nProvider>,
+      );
+      await openCase('Awaiting case');
+      expect(
+        await screen.findByRole('button', { name: 'Approve' }),
+      ).toBeTruthy();
+      fireEvent.click(button('Refresh'));
+      await waitFor(() => expect(getInboxCase).toHaveBeenCalledTimes(2));
+      if (trigger === 'back') {
+        fireEvent.click(screen.getByRole('button', { name: /^back$/i }));
+      } else {
+        act(() => closeDetailRef.current?.());
+      }
+      expect(screen.queryByRole('button', { name: /^back$/i })).toBeNull();
+      await act(async () => {
+        pending.resolve({ case: awaiting, history: [] });
+      });
+      expect(screen.queryByRole('button', { name: /^back$/i })).toBeNull();
+      await waitFor(() =>
+        expect(
+          screen.getByRole('button', { name: /Awaiting case/ }),
+        ).toBeTruthy(),
+      );
+      expect(listInboxCases).toHaveBeenCalledTimes(2);
+    },
+  );
 });

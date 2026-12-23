@@ -12,22 +12,44 @@ import {
   isCaseAtLeastAsNew,
 } from './inbox-case-wake';
 
+export type InboxDecisionSnapshotReason = 'off' | 'failed' | 'unsupported';
+
 export interface InboxDecisionSnapshot {
   cases: readonly DaemonInboxCase[];
   available: boolean;
+  reason?: InboxDecisionSnapshotReason;
   refresh: () => void;
+  revalidate: () => void;
 }
 
 const unavailable = { cases: [], available: false } as const;
-const disabled: InboxDecisionSnapshot = { ...unavailable, refresh: () => {} };
+const disabled: InboxDecisionSnapshot = {
+  ...unavailable,
+  refresh: () => {},
+  revalidate: () => {},
+};
 const WAKE_REFRESH_INTERVAL_MS = 30_000;
 const stores = new WeakMap<DaemonClient, Map<string, DecisionStore>>();
 
 type ReadCasesResult =
   | { kind: 'ready'; cases: DaemonInboxCase[] }
-  | { kind: 'unavailable' };
+  | { kind: 'unavailable'; reason: InboxDecisionSnapshotReason };
 
-const unavailableResult: ReadCasesResult = { kind: 'unavailable' };
+const unavailableFor = (
+  reason: InboxDecisionSnapshotReason,
+): ReadCasesResult => ({
+  kind: 'unavailable',
+  reason,
+});
+
+function isNotFound(error: unknown) {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'status' in error &&
+    error.status === 404
+  );
+}
 
 async function readCases(
   client: DaemonClient,
@@ -36,25 +58,38 @@ async function readCases(
   if (
     typeof client.getInboxAgentStatus !== 'function' ||
     typeof client.listInboxCases !== 'function'
-  )
-    return unavailableResult;
-  const { mode } = await client.getInboxAgentStatus(signal);
-  if (mode === 'off') return unavailableResult;
+  ) {
+    return unavailableFor('unsupported');
+  }
+  let status;
+  try {
+    status = await client.getInboxAgentStatus(signal);
+  } catch (error) {
+    if (signal.aborted) return unavailableFor('failed');
+    return unavailableFor(isNotFound(error) ? 'unsupported' : 'failed');
+  }
+  if (signal.aborted) return unavailableFor('failed');
+  if (status.mode === 'off') return unavailableFor('off');
   const cases: DaemonInboxCase[] = [];
   const seen = new Set<string>();
   let cursor: string | undefined;
   do {
-    if (signal.aborted) return unavailableResult;
-    const page = await client.listInboxCases(
-      { state: 'awaiting_user', cursor, limit: 100 },
-      signal,
-    );
+    if (signal.aborted) return unavailableFor('failed');
+    let page;
+    try {
+      page = await client.listInboxCases(
+        { state: 'awaiting_user', cursor, limit: 100 },
+        signal,
+      );
+    } catch {
+      if (signal.aborted) return unavailableFor('failed');
+      return unavailableFor('failed');
+    }
+    if (signal.aborted) return unavailableFor('failed');
     cases.push(...page.items.filter((item) => item.state === 'awaiting_user'));
     cursor = page.nextCursor;
     if (cursor) {
-      if (seen.has(cursor)) {
-        throw new Error('inbox cases cursor cycle');
-      }
+      if (seen.has(cursor)) return unavailableFor('failed');
       seen.add(cursor);
     }
   } while (cursor);
@@ -69,9 +104,25 @@ class DecisionStore {
 
   constructor(private readonly client: DaemonClient) {}
 
-  private publish(cases: readonly DaemonInboxCase[], available: boolean) {
-    this.snapshot = { cases, available, refresh: this.refresh };
+  private publish(
+    cases: readonly DaemonInboxCase[],
+    available: boolean,
+    reason?: InboxDecisionSnapshotReason,
+  ) {
+    this.snapshot = {
+      cases,
+      available,
+      ...(reason ? { reason } : {}),
+      refresh: this.refresh,
+      revalidate: this.revalidate,
+    };
     for (const notify of this.listeners) notify();
+  }
+
+  private retryableFailure() {
+    if (this.snapshot.available) return;
+    if (this.snapshot.reason === 'failed' && !this.snapshot.available) return;
+    this.publish([], false, 'failed');
   }
 
   private refresh = () => {
@@ -86,15 +137,21 @@ class DecisionStore {
         if (signal.aborted) return;
         if (this.request === request) this.request = undefined;
         if (result.kind === 'unavailable') {
+          if (result.reason === 'failed') {
+            this.retryableFailure();
+            return;
+          }
           this.sourceUnavailable = true;
-          this.publish(unavailable.cases, false);
+          this.publish([], false, result.reason);
           return;
         }
+        this.sourceUnavailable = false;
         this.publish(result.cases, true);
       })
       .catch(() => {
         if (signal.aborted) return;
         if (this.request === request) this.request = undefined;
+        this.retryableFailure();
       });
   };
 
@@ -122,6 +179,11 @@ class DecisionStore {
     this.pollTimer = undefined;
   }
 
+  private revalidate = () => {
+    if (!this.listeners.size || this.request) return;
+    this.refresh();
+  };
+
   syncCase(item: DaemonInboxCase) {
     if (!this.snapshot.available) return;
     const matches = this.snapshot.cases.filter(
@@ -144,11 +206,15 @@ class DecisionStore {
     this.publish(nextCases, true);
   }
 
-  snapshot: InboxDecisionSnapshot = { ...unavailable, refresh: this.refresh };
+  snapshot: InboxDecisionSnapshot = {
+    ...unavailable,
+    refresh: this.refresh,
+    revalidate: this.revalidate,
+  };
 
   subscribe(notify: () => void, release: () => void) {
     this.listeners.add(notify);
-    if (!this.request) this.refresh();
+    this.revalidate();
     if (this.listeners.size === 1) this.startWakePolling();
     return () => {
       this.listeners.delete(notify);
@@ -157,7 +223,11 @@ class DecisionStore {
         this.request?.abort();
         this.request = undefined;
         this.sourceUnavailable = false;
-        this.snapshot = { ...unavailable, refresh: this.refresh };
+        this.snapshot = {
+          ...unavailable,
+          refresh: this.refresh,
+          revalidate: this.revalidate,
+        };
         release();
       }
     };
