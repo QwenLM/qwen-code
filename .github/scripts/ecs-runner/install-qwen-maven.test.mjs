@@ -12,7 +12,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
@@ -28,11 +28,15 @@ const referenceWorkflowPath = join(
 const ciWorkflowPath = join(repoRoot, '.github/workflows/ci.yml');
 
 const TEST_VERSION = '3.9.11';
+// The classworlds jar bin/mvn execs as its launcher classpath. Its version is
+// not derived from MAVEN_VERSION, so the workflow gate pins the same literal.
+const BOOT_JAR_REL = 'boot/plexus-classworlds-2.9.0.jar';
 
 function buildFixtureArchive(workDir, version = TEST_VERSION) {
   const srcRoot = join(workDir, `apache-maven-${version}`);
   mkdirSync(join(srcRoot, 'bin'), { recursive: true });
   mkdirSync(join(srcRoot, 'lib'), { recursive: true });
+  mkdirSync(join(srcRoot, 'boot'), { recursive: true });
   writeFileSync(
     join(srcRoot, 'bin', 'mvn'),
     `#!/usr/bin/env bash\necho "Apache Maven ${version}"\n`,
@@ -42,6 +46,7 @@ function buildFixtureArchive(workDir, version = TEST_VERSION) {
     join(srcRoot, 'lib', `maven-core-${version}.jar`),
     'fixture-jar-bytes',
   );
+  writeFileSync(join(srcRoot, BOOT_JAR_REL), 'fixture-jar-bytes');
   const archive = join(workDir, `apache-maven-${version}-bin.tar.gz`);
   const tar = spawnSync(
     'tar',
@@ -637,7 +642,7 @@ test('workflow Set up Maven step fails closed and writes no cache when all sourc
   }
 });
 
-test('workflow Set up Maven step falls back when exactly one preinstalled path is writable or the core jar is missing', () => {
+test('workflow Set up Maven step falls back when exactly one preinstalled path is writable or a required jar is missing', () => {
   const jarRel = `lib/maven-core-${TEST_VERSION}.jar`;
   // Each case locks down the whole installed tree, then violates exactly one
   // gate condition so a removed guard cannot hide behind another one. The
@@ -653,6 +658,7 @@ test('workflow Set up Maven step falls back when exactly one preinstalled path i
     { rel: 'lib', lockedMode: 0o555, violatingMode: 0o755 },
     { rel: jarRel, lockedMode: 0o444, violatingMode: 0o644 },
     { rel: jarRel, remove: true },
+    { rel: BOOT_JAR_REL, remove: true },
     // A locked tree reached through a symlink can only be rejected by the
     // leaf symlink guard.
     { rel: '', symlink: true },
@@ -671,7 +677,7 @@ test('workflow Set up Maven step falls back when exactly one preinstalled path i
       const target = rel ? join(dest, rel) : dest;
       if (remove) {
         // A real non-root uid needs parent write access to unlink the jar.
-        chmodSync(join(dest, 'lib'), 0o755);
+        chmodSync(dirname(target), 0o755);
         rmSync(target);
       } else if (!symlink) {
         // Owner write for a real non-root runner, group/world write for the
