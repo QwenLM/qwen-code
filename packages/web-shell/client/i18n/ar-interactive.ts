@@ -5272,6 +5272,8 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
     `المتبقي من الميزانية ${v?.['remaining'] ?? 0}، الاحتياطي ${v?.['reserve'] ?? 0}`,
   'channelEvents.openTarget': (v) => `فتح ${v?.['target'] ?? ''} على GitHub`,
   'channelEvents.openSession': 'فتح الجلسة',
+  'channelEvents.copySenderId': 'نسخ معرّف المرسل',
+  'channelEvents.senderIdCopied': 'تم نسخ معرّف المرسل',
 
   // Managed extensions messages (from components/managed/managed-extension-messages.ts)
   'managed.install.skillsTitle': 'المهارات المُدارة',
