@@ -276,15 +276,18 @@ describe('autofix-ci signature & guardrails', () => {
       ['+opts.skip = false || flag;', ['js_ts_test_skip']],
       ['+opts.skip = false;', []],
       ['+test("x", { skip: false && cond }, () => {})', []],
-      [
-        '+test("x", { skip: false as any || flag }, () => {})',
-        ['js_ts_test_skip'],
-      ],
+      ["+test('x',{skip:false as any||flag})", ['js_ts_test_skip']],
       ['+let skip = true;', ['js_ts_test_skip']],
       ['+skip = true;', ['js_ts_test_skip']],
       ['+skip ||= cond;', ['js_ts_test_skip']],
       ['+const skipTest = it.skip;', ['js_ts_test_skip']],
       ['+test("b", { [key]: true }, () => {})', ['js_ts_test_skip']],
+      ['+test.skip\n+.each([1])("x", () => {});', ['js_ts_test_skip']],
+      ['+test("x", { skip: false as boolean | undefined }, () => {})', []],
+      ["+test('x',{skip:false satisfies boolean|undefined})", []],
+      ['+opts.skip = false as const;', []],
+      ['+opts.skip = 0!;', []],
+      ['+opts.skip = false as const || flag;', ['js_ts_test_skip']],
     ];
     for (const [diff, expected] of cases) {
       expect(detectAddedTestSkips(diff)).toEqual(expected);
@@ -300,6 +303,9 @@ describe('autofix-ci signature & guardrails', () => {
       `+test("a", (t) => {\n+  t.\n+  .skip("x");\n+});`,
       `+test("a", (t) => {\n+  t.\n+  skip\n+  ("x");\n+});`,
       `diff --git a/src/foo.test.ts b/src/foo.test.ts\n--- a/src/foo.test.ts\n+++ b/src/foo.test.ts\n@@ -1 +1,3 @@\n+++ spoof\n+* flaky */ it.skip.each([1])("x", () => {})\n+it("y", { skip: true }, () => {})`,
+      `+const opts = {\n+  a: 1,\n+  skip,\n+};\n+test("x", opts, () => {});`,
+      `+test("a", (t) => {\n+  t\n+  .skip.each([1])("x");\n+});`,
+      `+test("a", (t) => {\n+  t\n+  [\n+  "skip"\n+  ]\n+  ("x");\n+});`,
     ]) {
       expect(detectAddedTestSkips(diff)).toEqual(['js_ts_test_skip']);
     }

@@ -197,7 +197,6 @@ describe('EventInboxSidePane embedded reporters and provider defaults', () => {
       autoConnect: true,
     });
   });
-
   it('never reports archived for a non-archived item and reports a not-yet-connected mount once', () => {
     mocks.innerConnection = {
       status: 'disconnected',
@@ -210,11 +209,9 @@ describe('EventInboxSidePane embedded reporters and provider defaults', () => {
     const { rerender, unmount } = render(
       pane({ onLiveSessionChange, onTerminalArchived }),
     );
-
     expect(onTerminalArchived).not.toHaveBeenCalled();
     expect(onLiveSessionChange).toHaveBeenCalledTimes(1);
     expect(onLiveSessionChange).toHaveBeenCalledWith(null);
-
     mocks.innerConnection = {
       status: 'connected',
       sessionId: 'sess-1',
@@ -228,7 +225,6 @@ describe('EventInboxSidePane embedded reporters and provider defaults', () => {
       isStandalone: false,
     });
     expect(onTerminalArchived).not.toHaveBeenCalled();
-
     mocks.innerConnection = {
       status: 'disconnected',
       sessionId: undefined,
@@ -238,11 +234,9 @@ describe('EventInboxSidePane embedded reporters and provider defaults', () => {
     rerender(pane({ onLiveSessionChange, onTerminalArchived }));
     expect(onTerminalArchived).toHaveBeenCalledExactlyOnceWith('sess-1');
     expect(onLiveSessionChange).toHaveBeenLastCalledWith(null);
-
     unmount();
     expect(onTerminalArchived).toHaveBeenCalledTimes(1);
   });
-
   it('clears the live session report when a connected pane unmounts', () => {
     const onLiveSessionChange = vi.fn();
     const { unmount } = render(pane({ onLiveSessionChange }));
@@ -251,12 +245,10 @@ describe('EventInboxSidePane embedded reporters and provider defaults', () => {
       workspaceCwd: '/repo/alpha',
       isStandalone: false,
     });
-
     unmount();
     expect(onLiveSessionChange).toHaveBeenLastCalledWith(null);
     expect(onLiveSessionChange).toHaveBeenCalledTimes(2);
   });
-
   it('reports standalone cards as standalone live sessions without a workspace path', () => {
     const standaloneCard: SessionCard = {
       ...card,
@@ -271,11 +263,9 @@ describe('EventInboxSidePane embedded reporters and provider defaults', () => {
       isStandalone: true,
     });
   });
-
   it('pins the session-id and archive clause guards of the shared presence hook', () => {
     const onLiveSessionChange = vi.fn();
     const onTerminalArchived = vi.fn();
-
     mocks.innerConnection = {
       status: 'connected',
       sessionId: 'other-sess',
@@ -288,7 +278,6 @@ describe('EventInboxSidePane embedded reporters and provider defaults', () => {
     expect(onLiveSessionChange).toHaveBeenCalledTimes(1);
     expect(onLiveSessionChange).toHaveBeenLastCalledWith(null);
     otherSession.unmount();
-
     onLiveSessionChange.mockClear();
     onTerminalArchived.mockClear();
     mocks.innerConnection = {
