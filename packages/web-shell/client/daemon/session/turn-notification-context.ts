@@ -38,6 +38,7 @@ export interface TurnNotificationContent {
 
 export interface TurnNotification extends TurnNotificationContent {
   key: string;
+  promptId?: string;
   outcome:
     | 'completed'
     | 'failed'
@@ -467,6 +468,7 @@ export function createTurnNotificationObserver(
           ...(sessionTitle ? { sessionTitle } : {}),
           ...(promptText ? { promptText } : {}),
           key: keyFor(scope, promptId),
+          promptId,
           outcome:
             event.type === 'turn_error'
               ? 'failed'

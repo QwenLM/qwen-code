@@ -37,7 +37,8 @@ export const VIEW_BASE_STYLE = [
     '--gu-muted:var(--color-text-secondary,GrayText);' +
     '--gu-surface:var(--color-background-secondary,color-mix(in srgb,CanvasText 6%,Canvas));' +
     '--gu-border:var(--color-border-primary,color-mix(in srgb,CanvasText 18%,transparent));' +
-    '--gu-accent:var(--color-ring-primary,AccentColor);' +
+    '--gu-accent:var(--color-background-inverse,AccentColor);' +
+    '--gu-accent-text:var(--color-text-inverse,AccentColorText);' +
     '--gu-danger:var(--color-text-danger,#d92d20);' +
     '--gu-radius:var(--border-radius-md,6px)}',
   'html{background:transparent;color:var(--gu-text)}',

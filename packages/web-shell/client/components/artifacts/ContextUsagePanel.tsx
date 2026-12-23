@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { RefreshCwIcon } from 'lucide-react';
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { LoaderCircleIcon, RefreshCwIcon } from 'lucide-react';
 import type {
   DaemonContextMemoryDetail,
   DaemonSessionActions,
@@ -10,6 +10,7 @@ import { isTransientSessionReadError } from '../../utils/sessionErrors';
 import { ContextUsageMessage } from '../messages/ContextUsageMessage';
 import { Button } from '../ui/button';
 import { ContextCompressionFeedback } from '../ContextCompressionFeedback';
+import { contextCompressionDisabledReasonMessageKey } from '../context-compression-ux-messages';
 import type {
   ContextCompressionControls,
   ContextUsageControls,
@@ -33,6 +34,50 @@ interface InFlightSourceRead {
   promise: Promise<ContextUsageReading | null>;
 }
 
+interface Samples {
+  at: Date;
+  model: string;
+  windowSize: number;
+  totals: number[];
+}
+
+function collect(usage: ContextUsageReading['usage']) {
+  const {
+    modelName: model,
+    contextWindowSize: windowSize,
+    totalTokens,
+  } = usage;
+  const at = new Date();
+  return (previous?: Samples): Samples | undefined => {
+    if (!Number.isFinite(totalTokens) || totalTokens <= 0) return undefined;
+    const totals =
+      previous?.model === model && previous.windowSize === windowSize
+        ? previous.totals
+        : [];
+    return {
+      at,
+      model,
+      windowSize,
+      totals:
+        usage.contextWindowKnown === false ||
+        !Number.isFinite(windowSize) ||
+        windowSize <= 0
+          ? []
+          : totals.at(-1) === totalTokens
+            ? totals
+            : [...totals.slice(-11), totalTokens],
+    };
+  };
+}
+
+function trendPoints({ totals, windowSize }: Samples) {
+  const max = Math.max(windowSize, ...totals);
+  const step = 70 / (totals.length - 1);
+  return totals
+    .map((total, i) => `${1 + step * i},${19 - (18 * total) / max}`)
+    .join(' ');
+}
+
 export function ContextUsagePanel({
   sessionActions,
   sessionId,
@@ -54,7 +99,11 @@ export function ContextUsagePanel({
   /** Backend-specific honesty annotations rendered above the reading. */
   notices?: ReactNode;
 }) {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
+  const id = useId();
+  const feedbackId = `${id}-compression-feedback`;
+  const disabledReasonId = `${id}-compression-disabled-reason`;
+  const [samples, setSamples] = useState<Samples>();
   const [status, setStatus] = useState<ContextUsageReading | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<false | 'transient' | 'hard'>(false);
@@ -80,11 +129,26 @@ export function ContextUsagePanel({
       compressionResult !== dismissedResult &&
       (compressionResult.kind !== 'completed' || !error),
   );
+  const disabledReason =
+    liveControls && !liveControls.compressing && !liveControls.canCompress
+      ? liveControls.disabledReason
+      : undefined;
+  const disabledReasonVisible = Boolean(disabledReason);
+  const disabledReasonText = disabledReason
+    ? t(contextCompressionDisabledReasonMessageKey(disabledReason))
+    : undefined;
 
+  const compressingSession = useRef<string | undefined>(undefined);
   useEffect(() => {
     if (compressionResult?.kind === 'completed') {
+      const completedHere = compressingSession.current === sessionId;
+      if (compressionResult.usage.sessionId !== sessionId) return;
       compressionRevision.current++;
       setStatus(compressionResult.usage);
+      // A retained result can restore the display, but has no collection time.
+      setSamples(
+        completedHere ? collect(compressionResult.usage.usage) : undefined,
+      );
       setError(false);
     } else if (
       sourceRef.current &&
@@ -94,7 +158,13 @@ export function ContextUsagePanel({
       // Managed compression results carry no usage payload; re-read instead.
       refreshRef.current(true);
     }
-  }, [compressionResult]);
+  }, [compressionResult, sessionId]);
+
+  useEffect(() => {
+    compressingSession.current = liveControls?.compressing
+      ? sessionId
+      : undefined;
+  }, [sessionId, liveControls?.compressing]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -116,11 +186,13 @@ export function ContextUsagePanel({
     let active = true;
     let pending = false;
     let queued = false;
+    setSamples(undefined);
     const previousResult = controlsRef.current?.result;
     setStatus((current) =>
       current?.sessionId === sessionId
         ? current
-        : previousResult?.kind === 'completed'
+        : previousResult?.kind === 'completed' &&
+            previousResult.usage.sessionId === sessionId
           ? previousResult.usage
           : null,
     );
@@ -190,7 +262,9 @@ export function ContextUsagePanel({
               : null;
         }
         if (!active || revision !== compressionRevision.current) return;
+        if (queued) return;
         setStatus(snapshot);
+        setSamples(snapshot ? collect(snapshot.usage) : undefined);
       } catch (err) {
         if (!active || revision !== compressionRevision.current) return;
         setError(isTransientSessionReadError(err) ? 'transient' : 'hard');
@@ -242,31 +316,71 @@ export function ContextUsagePanel({
               liveControls?.compressing
                 ? undefined
                 : !liveControls?.canCompress
-                  ? t('contextUsage.compressUnavailable')
+                  ? (disabledReasonText ??
+                    t('contextUsage.compressUnavailable'))
                   : loading
                     ? t('common.loading')
                     : undefined
             }
           >
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              disabled={!liveControls?.canCompress || loading}
-              onClick={() => void liveControls?.compress()}
-            >
-              {t(
-                liveControls?.compressing
-                  ? 'contextUsage.compressing'
-                  : 'contextUsage.compress',
-              )}
-            </Button>
+            {liveControls?.compressing ? (
+              liveControls.canCancel ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={Boolean(liveControls.cancelling)}
+                  onClick={() =>
+                    void (
+                      liveControls.cancel ?? liveControls.cancelCompress
+                    )?.()
+                  }
+                >
+                  {t(
+                    liveControls.cancelling
+                      ? 'contextCompressionUx.cancelling'
+                      : 'contextCompressionUx.cancel',
+                  )}
+                </Button>
+              ) : (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled
+                  aria-label={t('contextUsage.compressing')}
+                >
+                  <LoaderCircleIcon
+                    aria-hidden="true"
+                    className="size-3.5 animate-spin motion-reduce:animate-none"
+                  />
+                </Button>
+              )
+            ) : (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={!liveControls?.canCompress || loading}
+                aria-describedby={
+                  disabledReasonVisible ? disabledReasonId : undefined
+                }
+                onClick={() => void liveControls?.compress()}
+              >
+                {t('contextUsage.compress')}
+              </Button>
+            )}
           </span>
         </div>
       </div>
-      {(liveControls?.compressing || showCompressionResult) && (
+      {(liveControls?.compressing ||
+        showCompressionResult ||
+        disabledReasonVisible) && (
         <ContextCompressionFeedback
+          id={feedbackId}
+          disabledReasonId={disabledReasonId}
           controls={liveControls}
+          showResult={showCompressionResult}
           className={styles.feedback}
         />
       )}
@@ -274,6 +388,34 @@ export function ContextUsagePanel({
       {error === 'transient' && status && (
         <div className={styles.feedback} role="status">
           {t('contextUsage.previousReading')}
+        </div>
+      )}
+      {error !== 'hard' && hasReader && status && samples && (
+        <div className={styles.samples}>
+          <time dateTime={samples.at.toISOString()}>
+            {t('contextUsage.sampledAt', {
+              time: samples.at.toLocaleTimeString(language),
+            })}
+          </time>
+          {samples.totals.length > 1 && (
+            <span className={styles.trend}>
+              {t('contextUsage.samples', { count: samples.totals.length })}
+              <svg
+                viewBox="0 0 72 20"
+                width="72"
+                height="20"
+                role="img"
+                aria-label={samples.totals.join(' → ')}
+              >
+                <polyline
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.5"
+                  points={trendPoints(samples)}
+                />
+              </svg>
+            </span>
+          )}
         </div>
       )}
       {error === 'hard' ? (

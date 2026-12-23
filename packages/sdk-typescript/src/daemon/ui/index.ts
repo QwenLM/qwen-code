@@ -64,9 +64,11 @@ export type {
 } from './conformance.js';
 export {
   extractContentPart,
+  extractToolPhaseBreakdown,
   extractTranscriptTiming,
   getOutputText,
   isSensitiveKey as isDaemonUiSensitiveKey,
+  normalizeTranscriptTraceId,
   redactSensitiveFields as redactDaemonUiSensitiveFields,
   sanitizeTerminalText,
   stringifyJson,
@@ -83,6 +85,8 @@ export type {
   DaemonLoopStop,
   DaemonShellTranscriptBlock,
   DaemonTranscriptTimingMeta,
+  DaemonTranscriptToolPhaseBreakdown,
+  DaemonUserShellStatus,
   DaemonUserShellTranscriptBlock,
   DaemonPermissionTranscriptBlock,
   DaemonStatusTranscriptBlock,
@@ -127,6 +131,7 @@ export type {
   DaemonUiStatusEvent,
   DaemonUiTextEvent,
   DaemonUiUserResourceLinkEvent,
+  DaemonUiUserShellResultEvent,
   DaemonUiToolUpdateEvent,
   DaemonUiToolProvenance,
   // Session-meta events

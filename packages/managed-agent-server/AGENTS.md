@@ -5,182 +5,259 @@ the [repository AGENTS.md](../../AGENTS.md); its simplicity, design,
 self-audit, and PR requirements still apply. When changing another module,
 also read the instructions that apply there.
 
-## Scope and References
+## Scope and Architecture
 
 This is the standalone Spring Boot control plane for the Hosted Harness. Keep
 DataWorks and other product-specific integrations outside this module. Preserve
 the ownership boundary between control-plane lifecycle state, Runtime Broker
-execution bindings, and Hosted Harness execution.
+execution bindings, and Hosted Harness execution:
+
+- The reactor builds thirteen production modules, the `server-local` slim
+  packaging module, plus unpublished `verification`; preserve the dependency and
+  package-ownership matrix in the
+  [README module table](README.md#maven-modules-and-java-packages) and
+  `ModuleArchitectureTest` (each production Java package belongs to one module;
+  `contracts` and `runtime-*` stay free of Spring and SQL; `control-plane` stays
+  free of SQL; only `adapters` depends directly on the Java SDK, OSS, or
+  RocketMQ).
+- Keep `com.alibaba.qwen.code.runtimebroker.managedworkspace` on the JDK alone.
+  Treat caller-supplied Workspace IDs and directories as untrusted input: keep
+  working-directory checks lexical, never fall back to a default Workspace or
+  launch directory on explicit selection, keep missing/foreign/unreadable
+  Workspaces on one throw site, and expose only `WorkspaceException` status,
+  code, and message without stack traces or cross-tenant existence leaks.
+- Never silently fall back to in-memory state on a JDBC failure, and never treat
+  a persisted `READY` binding as proof that its Runtime process is alive.
+- `ClassSizeRatchetTest` caps production class sizes in `persistence` and
+  `runtime-broker` (`>= 800` lines must be pinned in
+  `verification/src/test/resources/class-size-ratchet.properties`). Ratchet
+  ceilings only go down: split growing classes instead of raising limits, and
+  lower or remove pins when classes shrink or move.
 
 Use the [README](README.md) for setup, authentication, deployment, and test
-profiles. Keep detailed procedures there rather than duplicating them here.
+profiles. Keep detailed operational procedures there rather than duplicating
+them here.
 
-## Library Reuse
+## Java Conventions and Protocol Invariants
 
-- Prefer JDK APIs and the declared Apache Commons libraries over new generic
+- Use short type names with explicit `import` statements across production
+  sources; keep fully qualified names only when a short name would collide.
+- Prefer JDK APIs and declared Apache Commons libraries over new generic
   helpers. Use `org.apache.commons.lang3.StringUtils` for null-safe blank checks
-  and truncation; do not introduce another string utility class or wrappers
-  that only repeat those operations.
-- Use Commons Codec `DigestUtils` for raw SHA-256 operations and
-  `getSha256Digest()` for incremental digest initialization. Keep streaming
-  limits, heartbeat checks, and length-prefixed inputs intact. Use `HmacUtils`
-  for HMAC with a fresh instance per call; preserve signature input bytes,
-  output encoding, constant-time comparisons, and exception mappings.
-- Use `StringUtils.isNumeric` when the existing validation accepts Unicode
-  digits. Keep ASCII-only protocol checks explicit.
-- Preserve UTF-8 encoding, digest prefixes, and the existing JSON
-  canonicalization rules.
-- Preserve domain-specific semantics: title `unicodeBlank` also recognizes
-  NBSP and BOM, so it is not interchangeable with `StringUtils.isBlank`.
-- Reuse fully configured `ObjectMapper` instances and inject existing Spring
-  components rather than constructing them for each call. Keep protocol JSON
-  configuration fixed; application-wide mapper settings must not change stored
-  bytes or digests.
-- Declare directly used libraries in this module's POM. Let Spring Boot manage
-  their versions rather than relying on sibling or storage SDK dependencies.
+  and truncation (`StringUtils.isNumeric` accepts Unicode digits, so keep
+  ASCII-only protocol checks such as `[1-9][0-9]*` explicit).
+- Declare directly used libraries in the consuming module's POM and let the
+  parent/Spring Boot manage versions rather than relying on transitive SDK
+  dependencies. Use bounded, named executors for platform thread pools and named
+  virtual-thread factories.
+- Reuse configured `ObjectMapper` instances and inject Spring components rather
+  than constructing them per call. Keep protocol JSON configuration fixed so
+  application-wide mapper settings cannot alter stored bytes or digests.
+- Server configuration properties use Lombok through the `server` POM's
+  annotation processor: keep accessors with normalization, defensive copying, or
+  fallback logic explicit, and keep Lombok out of runtime/executable JARs. Mark
+  nested settings classes declared outside `ManagedAgentProperties` with
+  `@NestedConfigurationProperty` so Spring configuration metadata includes them.
+- Closed domain records that cross wire, storage, or digest boundaries must
+  project through explicit wire maps (`wireValue()` / `toWire()`), never default
+  record serialization. Redact secrets and tokens in `toString()`, and never
+  enable Jackson default typing or fastjson2 AutoType.
+- Use Commons Codec `DigestUtils` (`getSha256Digest()` for incremental SHA-256)
+  and a fresh `HmacUtils` instance per HMAC call. Preserve UTF-8 encoding,
+  digest prefixes, streaming limits, heartbeat checks, length-prefixed inputs,
+  JSON canonicalization, constant-time comparisons, and exception mappings.
 
 ## Build and Verification
 
 The repository's General workflow delegates Java-only verification to this
 file. The policy below governs this module's local verification, including
-invoked skills, subagents, automations and PR follow-ups. Reference this
-section instead of copying its rules into prompts or monitoring skills such
-as `babysit-pr`. Changes in other packages still follow their applicable root
-and module rules, including the root build/typecheck requirement for
-cross-language changes.
+invoked skills, subagents, automations, and PR follow-ups. Reference this
+section instead of copying its rules into prompts or monitoring skills such as
+`babysit-pr`. Changes in other packages still follow their applicable root and
+module rules, including the root build/typecheck requirement for cross-language
+changes.
 
 ### Local validation scope and budget
 
-1. **Select by changed behavior.** Cover the current increment and affected
-   callers, contracts and consumers. A new commit SHA, rebase or review round
-   alone does not require repeating tests; inspect what actually changed.
-2. **Reuse valid evidence.** Do not repeat a successful check while its tested
-   source, tests, dependencies, toolchain, generated inputs and runtime
-   configuration remain applicable. Record the command, tested state and
-   outcome. When an input changes, rerun only checks whose evidence it
-   invalidates. Preserve failed attempts; an isolated pass does not clear an
-   unexplained wider failure.
-3. **Preflight the environment.** Check required toolchain versions, build
-   prerequisites and service configuration before expensive tests. Fix an
-   environment mismatch before retrying the affected check; a full suite is
-   not an environment diagnostic.
-4. **Share one local budget.** Unless the user explicitly sets another budget,
-   spend at most 10 minutes on this module's local verification per requested
-   change, including prerequisite setup, builds, tests and retries. Subagents
-   and review rounds share that budget; a new SHA or continuation message does
-   not reset it. Give commands a timeout bounded by the remaining budget. At
-   exhaustion, stop local checks, clean up task-owned resources and record
-   incomplete checks for CI. Do not silently extend the budget or keep adding
-   checks. This budget does not waive checks required for other changed packages.
-5. **Keep full gates in CI.** Local validation prioritizes focused regression
-   and the minimum real integration path. CI owns this module's required full
-   suites and profiles; do not weaken their selectors or coverage guards.
-   Report local passes, failures, skips and CI gaps separately. Until the
-   required CI gates pass on the revision being accepted, say acceptance is
-   pending; if CI does not cover a required check, keep that gap explicit.
-6. **Expand only with evidence.** Name a concrete failure, changed shared
-   contract or specific unresolved risk and the additional check that would
-   resolve it. "More confidence" alone is insufficient. Expansion remains
-   within the local budget; otherwise hand it to CI. Self-audit checks the
-   validity of evidence without automatically rerunning it.
+1. **Select by changed behavior and reuse valid evidence.** Cover the current
+   increment and affected callers, contracts, and consumers. Do not repeat a
+   passing check while its tested source, dependencies, toolchain, generated
+   inputs, and configuration remain unchanged; record the command, tested state,
+   and outcome, and preserve failed attempts (an isolated pass does not clear an
+   unexplained wider failure).
+2. **Preflight before running.** Verify toolchain versions, prerequisites, and
+   service configuration before expensive tests, and fix environment mismatches
+   before retrying.
+3. **Share one 10-minute local budget.** Unless the user explicitly sets another
+   budget, spend at most 10 minutes per requested change on this module's local
+   verification (including prerequisite builds, tests, and retries across
+   subagents and review rounds; a new SHA or continuation message does not reset
+   it). Bound command timeouts to the remaining budget. At exhaustion, stop
+   local checks, clean up task-owned resources, and record incomplete checks for
+   CI. This budget does not waive checks required for other changed packages.
+4. **Keep full gates in CI and expand only with evidence.** Local runs target
+   focused regressions and the minimum real integration path; expand only for a
+   concrete failure, changed shared contract, or specific unresolved risk within
+   budget. Self-audit verifies evidence validity without automatically rerunning
+   it. Report local passes, failures, skips, and pending CI gates separately,
+   and keep acceptance pending until required CI gates pass.
 
 ### Maven and MySQL checks
 
-Use JDK 21 and Maven 3.8.9 or newer; run Maven from this directory. This is the
-reactor parent. Production modules compile independently; all tests and fixtures
-live in `verification`. Preserve the dependency matrix in the
-[Maven modules design](../../docs/design/2026-10-29-managed-agent-maven-modules.md).
-Checkstyle and SpotBugs apply to every production module. Test reports and
-aggregate coverage live under `verification/target`; executable artifacts live
-under `server/target`. The verification module must never be installed or
-published.
+Use JDK 21 and Maven 3.8.9+ from this directory (reactor parent). Checkstyle and
+SpotBugs apply to every production module. Test and aggregate coverage reports
+live under `verification/target`; executable artifacts live under `server/target`
+and `server-local/target`. Never install or publish `verification`.
 
-Before testing, check the toolchain and that the installed sibling SDK matches
-the source being tested. Reuse a valid build; otherwise install it once into
-the task's isolated Maven repository to avoid another checkout's same-version
-artifact. Use the same task-specific `-Dmaven.repo.local` setting for installation
-and subsequent Maven commands (it may be supplied through `MAVEN_ARGS`):
+Install a matching build of the sibling Java SDK once into a task-isolated
+`-Dmaven.repo.local` (shared across install and subsequent Maven commands, e.g.
+via `MAVEN_ARGS`) so another checkout's same-version artifact cannot leak in:
 
 ```bash
-mvn -f ../sdk-java/qwencode/pom.xml -DskipTests -Dgpg.skip=true install
+mvn -f ../sdk-java/qwencode/pom.xml -DskipTests -Dgpg.skip=true -Dmaven.javadoc.skip=true install
 ```
 
-Native CSI conformance tests also load built Core and CLI JavaScript. When
-selecting those tests, check `packages/core/dist` and `packages/cli/dist` and
-build missing or stale prerequisites under the root dependency instructions.
-Maven does not build them. Setup and build time count toward the local budget.
+Maven does not build JavaScript prerequisites (setup time counts toward the
+local budget):
 
-For local Java changes, select the affected classes and their consumers:
+- Cross-language interop tests (e.g., `HttpRuntimeTransportTest`,
+  `SshRuntimeInteropTest`, `tool-v3-interop-server.mjs`) load
+  `packages/core/dist` and `packages/cli/dist` (`npm run build`).
+- Real-process Worker and `Hosted*` tests load `dist/cli.js` via
+  `qwen.cli.entry` (`npm run build && npm run bundle`).
+
+For local Java changes, run focused tests and **both** Checkstyle executions
+(default [qwen-code-checks.xml](../sdk-java/qwencode/qwen-code-checks.xml)
+excludes `com.alibaba.qwen.code.runtimebroker.**`, which is checked separately
+against [checkstyle.xml](../sdk-java/qwencode/checkstyle.xml)):
 
 ```bash
-mvn -Dtest=ChangedClassTest test checkstyle:check
+mvn -pl verification -am -Dtest=ChangedClassTest -Dsurefire.failIfNoSpecifiedTests=false test
+mvn checkstyle:check checkstyle:check@runtime-broker-checkstyle
 ```
 
-Replace `ChangedClassTest` with the affected test classes. Do not follow a
-successful focused run with unconditional local `mvn verify`. CI runs the full
-unit/H2 suite, Checkstyle and SpotBugs through `mvn verify`; broader local checks
-need the concrete evidence and remaining budget required by this module's policy.
-Java formatting and style follow the existing
-[Checkstyle rules](../sdk-java/qwencode/qwen-code-checks.xml). Justify any new SpotBugs
-exclusion in the PR; do not disable a gate to make verification pass.
+Include `ModuleArchitectureTest` when changing imports across modules or
+packages, and `ClassSizeRatchetTest` when touching `persistence` or
+`runtime-broker`. Do not follow a focused pass with unconditional local
+`mvn verify` (run `mvn compile spotbugs:check` when a focused static SpotBugs
+check is needed); justify any new `spotbugs-excludes.xml` entry in the PR and
+never disable a gate to pass verification.
 
-SQL, transaction, concurrency, or recovery changes require real MySQL evidence:
-locally select the affected `mysql-integration` cases against a disposable
-MySQL 8.4 database within budget, and leave the complete profile to CI. Hosted
-execution or failure recovery changes similarly need the relevant real-process
-path locally and the matching full Hosted/fault profiles in CI. Profiles are in
-[pom.xml](pom.xml). Focused local reports prove only their selected cases; the
-complete-source-tree report guard belongs to unfiltered full runs. Use the README and the repository's
-[Java workflow](../../.github/workflows/sdk-java.yml) for setup and profile
-parameters. H2 tests alone do not establish MySQL or process-recovery behavior.
-If the required real path cannot run locally within budget, record it as pending
-CI rather than substituting H2 or claiming acceptance.
+SQL, transaction, concurrency, or recovery changes require real MySQL 8.4
+evidence; Hosted execution or failure-recovery changes require the relevant
+real-process path locally and full Hosted/fault profiles in CI. Test profiles
+live in [verification/pom.xml](verification/pom.xml); see the README,
+[sdk-java.yml](../../.github/workflows/sdk-java.yml), and
+[managed-agent-gate.yml](../../.github/workflows/managed-agent-gate.yml) for
+parameters. Select focused `mysql-integration` Failsafe cases without rerunning
+the default Surefire H2 suite:
 
-Before MySQL tests, verify the effective server version, task-owned database
-URL/credentials and required permissions. Check settings needed by the selected
-cases: large-object tests require `max_allowed_packet >= 134217728`; the
-`mysql-integration` Linux CI containers disable native AIO with `--innodb-use-native-aio=0`; the MySQL leg also uses `--skip-log-bin`. Follow the workflow's
-actual startup settings and record local platform deviations. Multi-fork runs
-need a distinct MySQL instance per fork to isolate server-wide deadlock counters.
-Repair an invalid environment before running tests; report unavailable checks
-and remaining CI work explicitly. Hand-started disposable instances must follow
-the [disposable MySQL safety procedure](README.md#disposable-mysql-safety):
-capped output, paired start/stop, and a fail-closed presence check before
-datadir removal.
+```bash
+mvn -Pmysql-integration -Dqwen.ci.mysql-integration-only=true -Dit.test=ChangedMySqlIT \
+  -Dmysql.url='jdbc:mysql://127.0.0.1:3306/managed_agent_test?createDatabaseIfNotExist=true&allowPublicKeyRetrieval=true&useSSL=false' \
+  -Dmysql.user=root -Dmysql.password=... verify
+```
 
-For shared-contract or TypeScript-consumer changes, also follow the root
-build/typecheck requirements and run affected consumer tests. The local Maven
-work follows this module's budget; CI retains the full cross-language gates.
-Documentation-only changes need formatting and reference checks and do not
-invalidate unchanged Java test results.
+H2 tests alone do not establish MySQL or process-recovery behavior. If the
+required real path cannot run locally within budget, record it as pending CI
+rather than substituting H2 or claiming acceptance.
 
-Maven output under every module's `target/` is ignored by Git, ESLint and
-Prettier. Keep these exclusions when adding modules so generated reports and
-packaged fixtures are not linted or committed as source.
+Before MySQL tests, verify MySQL 8.4, task-owned credentials/permissions, and
+required server settings (`max_allowed_packet >= 134217728` for large-object
+cases; `--transaction-isolation=READ-COMMITTED` so raw test connections satisfy
+the session isolation contract; Linux CI uses `--innodb-use-native-aio=0` and
+`--skip-log-bin`;
+multi-fork runs require one MySQL instance per fork to isolate server-wide
+deadlock counters). Hand-started instances must follow the
+[disposable MySQL safety procedure](README.md#disposable-mysql-safety): capped
+output, paired start/stop with `--pid-file`, and a fail-closed presence check
+before datadir removal.
+
+For shared-contract or TypeScript-consumer changes — including edits under
+`contracts/` or `verification/src/test/resources/` (such as OpenAPI specs or
+`capability-parity` fixtures read directly by TypeScript suites) — also run the
+root build/typecheck and affected consumer tests. Even Java-only changes run
+`scripts/tests` meta-tests in CI; run `npm run test:scripts:unit` from the
+repository root when touching POMs, configuration descriptions, launchers,
+distribution templates, or module docs. Documentation-only changes need
+formatting and reference checks and do not invalidate unchanged Java evidence.
+Keep every module's `target/` excluded from Git, ESLint, and Prettier when
+adding modules.
 
 ## Code Review
 
 - Preserve each changed route's tenant isolation, actor checks, Workspace
   grants, and internal credentials. A tenant header alone must not authorize
-  protected Workspace or artifact access; preserve the documented loopback and
+  protected Workspace or artifact access; preserve loopback and
   signed-authentication boundaries.
-- Keep admitted operations and recovery decisions durable in SQL. Verify retry
-  idempotency and writer lease/generation checks across restarts: a stale owner
-  must not commit durable state or release a newer owner's resources.
-- Server and Broker use the
-  [shared schema baseline](persistence/src/main/resources/db/managed-schema/V1__managed_schema.sql).
-  Until the first formal Managed Agent release, edit this V1 baseline in place;
-  do not add V2+ migrations or increment the database schema version. Recreate
-  development catalogs after baseline changes rather than maintaining upgrades.
-  Keep initialization and validation consistent across Server and Broker. Preserve
-  refusal of legacy, partial, and foreign catalogs; do not revive archived
-  migrations or use Flyway repair/history edits to bypass that refusal. Follow
-  the README's current schema policy rather than assuming an upgrade path.
-- Public and WebShell API changes must keep the
+- Keep admitted operations and recovery decisions durable in SQL. Preserve
+  pull-only Harness scheduling and work-poll boot-lease renewal/writer bounds
+  (push-launch is retired). Verify retry idempotency, writer lease/generation
+  checks, and cross-replica coordination via SQL and `EventTransport` (with
+  RocketMQ soft-degrade and bounded producer retries — never rely on
+  single-node in-memory authority); preserve retryable HTTP 503
+  `tenant_guard_contended` semantics under contention.
+- Server and Broker share the
+  [V1 schema baseline](persistence/src/main/resources/db/managed-schema/V1__managed_schema.sql),
+  pinned by `ManagedSchema.FROZEN_V1_SHA256` (enforced at migration discovery
+  before fresh initialization or Flyway baseline); the loader folds ordered
+  `V2+` Flyway SQL migrations on top of it. Do not edit `V1__managed_schema.sql`
+  or any already-committed `V2+` migration in place — modifying a shipped
+  migration breaks Flyway checksum validation for existing `qwen serve --managed`
+  local H2 and MySQL catalogs, and PR CI enforces immutability
+  (`scripts/check-immutable-managed-schema.js`). Add a new incremental
+  `V<next>__<description>.sql` migration whose Flyway version sorts strictly
+  after the highest shipped migration instead (an intentional pre-GA breaking
+  reset requires a maintainer to apply the `breaking-managed-schema-reset` PR
+  label — adding or removing that label automatically re-evaluates the PR's
+  `Lint & Static` gate on the same SHA — re-pin `FROZEN_V1_SHA256` if V1
+  changes, and document the reset in release notes). Keep DDL conventions (no foreign
+  keys, `is_*` unsigned boolean columns, unsigned nonnegative counters/versions,
+  `pk_`/`uk_`/`idx_` naming, strict MySQL `sql_mode`) and `ManagedSchemaContract`
+  validation synchronized across Server and Broker. Preserve fail-closed refusal
+  of legacy, partial, foreign, history-only, tampered-V1, and unsupported future
+  catalogs; do not revive archived migrations or use Flyway repair/history edits
+  to bypass that refusal.
+- Older builds start without migrating on a database whose newer migrations
+  are all named `V<n>__compat_<description>.sql`; any unmarked one keeps the
+  future-catalog refusal. Mark a migration only when every build that ran before
+  it still runs after it: it only adds tables, nullable or defaulted columns, or
+  non-unique indexes; it adds no `UNIQUE` key or CHECK on existing columns; older
+  builds can safely ignore what the newer build writes (fence columns, for
+  example, disqualify it); and the newer build accepts rows older builds write
+  with the new columns at NULL or their defaults. Never rename an applied
+  migration to add or remove the marker. See the
+  [compatible migrations design](../../docs/design/2026-12-21-managed-schema-compatible-migrations.md).
+- Public, WebShell, and ACP API changes must keep the
   [OpenAPI contract](contracts/src/main/resources/openapi/managed-agent-public-api.openapi.json),
-  mapped routes, `SurfaceRegistry`, and contract tests consistent. Run
-  `ManagedAgentApiContractTest` and `SurfaceRegistryGateTest` for those changes.
+  mapped HTTP/WebSocket routes, `SurfaceRegistry`, `capability-parity` fixtures
+  (`verification/src/test/resources/capability-parity/`), and contract tests
+  (`ManagedAgentApiContractTest`, `SurfaceRegistryGateTest`) consistent.
   Regenerate WebShell types from the repository root with
-  `npm run generate:managed-agent-api --workspace=packages/web-shell` and verify
-  affected consumers; update the contract rather than hand-editing generated
-  types.
+  `npm run generate:managed-agent-api --workspace=packages/web-shell` instead of
+  hand-editing generated types.
+- Changes to `qwen.managed-agent.*` settings (`ManagedAgentProperties` or
+  `application.yml`) must keep
+  [configuration-descriptions.json](configuration-descriptions.json) and the
+  generated English/Chinese configuration reference docs in sync: clean-compile
+  `server` so Spring configuration metadata refreshes, then run
+  `node scripts/generate-managed-agent-configuration-reference.mjs` (CI verifies
+  with `--check`).
+- Cross-language protocol edits must update shared fixtures and conformance
+  tests together using independently computed expected digests:
+  - Workspace directory or `ContextBinding` encoding changes:
+    `packages/serve/src/managed-workspace-binding.ts`,
+    `packages/serve/src/contracts/managed-workspace-binding-v1.fixtures.json`,
+    `packages/serve/src/contracts/managed-context-v1.fixtures.json`, and
+    `ManagedContextEnvelopeConformanceTest` (keep unpaired-surrogate `\uXXXX`
+    escapes intact; do not rewrite those fixture files with `jq` or Go
+    `encoding/json`).
+  - `managed-tool-result/1` or Tool v3 route changes:
+    `packages/core/src/managed-runtime/managed-tool-result.ts`,
+    `packages/core/src/managed-runtime/contracts/managed-tool-result-v1.schema.json`,
+    `packages/core/src/managed-runtime/contracts/managed-tool-result-v1.fixtures.json`,
+    and `ManagedToolResultConformanceTest` (Tool v3 clients must refuse v2
+    answers and never retry refused v3 calls via v2).
+- Fault-gate tests (`-Pfault-gates` and `Hosted*FaultGatesIT`) inject faults
+  only through external boundaries (network, database link, process table);
+  never add fault-injection hooks to production code.

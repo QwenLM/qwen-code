@@ -25,7 +25,13 @@ import nodeModule from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { FatalError } from '@qwen-code/qwen-code-core/utils/errors.js';
+import {
+  getServeHost,
+  resetServeHost,
+  type ServeHost,
+} from '@qwen-code/serve/host.js';
 import { AlreadyReportedError } from './utils/errors.js';
+import { cliServeHost } from './serve-host.js';
 import { CHECKED_NODE_VERSION_ENV } from './utils/env-provenance.js';
 import { UPDATE_COMPLETE_EXIT_CODE } from './utils/processUtils.js';
 import { TOP_LEVEL_HELP_OPTIONS } from './config/top-level-options.js';
@@ -58,25 +64,29 @@ const mocks = vi.hoisted(() => ({
   mcpRemoveHandler: vi.fn(),
   getCliVersion: vi.fn(),
   installManagedNpmUpdate: vi.fn(),
+  ensureProcessManagedNpmVersionLease: vi.fn(async () => null),
   runWorkspaceRecoveryWorker: vi.fn(),
   runSessionSendMcp: vi.fn(),
   runManagedRuntimeAttestationWorker: vi.fn(),
   runManagedRuntimeBootstrap: vi.fn(),
 }));
 
-vi.mock('./serve/managed-runtime-bootstrap.js', () => ({
+vi.mock('@qwen-code/serve/managed-runtime-bootstrap.js', () => ({
   runManagedRuntimeBootstrap: mocks.runManagedRuntimeBootstrap,
 }));
 
-vi.mock('./commands/agents/session-send-mcp-server.js', () => ({
-  runSessionSendMcp: mocks.runSessionSendMcp,
-}));
+vi.mock(
+  '@qwen-code/serve/support/commands/agents/session-send-mcp-server.js',
+  () => ({
+    runSessionSendMcp: mocks.runSessionSendMcp,
+  }),
+);
 
-vi.mock('./serve/workspace-recovery-worker.js', () => ({
+vi.mock('@qwen-code/serve/workspace-recovery-worker.js', () => ({
   runWorkspaceRecoveryWorker: mocks.runWorkspaceRecoveryWorker,
 }));
 
-vi.mock('./serve/managed-runtime-attestation-worker.js', () => ({
+vi.mock('@qwen-code/serve/managed-runtime-attestation-worker.js', () => ({
   runManagedRuntimeAttestationWorker: mocks.runManagedRuntimeAttestationWorker,
 }));
 
@@ -88,7 +98,7 @@ vi.mock('./utils/bundled-chunk-resolver.js', () => ({
   installBundledChunkResolver: mocks.installBundledChunkResolver,
 }));
 
-vi.mock('./serve/fast-path.js', () => ({
+vi.mock('@qwen-code/serve/fast-path.js', () => ({
   tryRunServeFastPath: mocks.tryRunServeFastPath,
 }));
 
@@ -111,6 +121,8 @@ vi.mock('./utils/version.js', () => ({
 
 vi.mock('./utils/managed-npm-update.js', () => ({
   installManagedNpmUpdate: mocks.installManagedNpmUpdate,
+  ensureProcessManagedNpmVersionLease:
+    mocks.ensureProcessManagedNpmVersionLease,
 }));
 
 vi.mock('./commands/mcp.js', () => ({
@@ -174,9 +186,7 @@ describe('resolveBootstrapRoute', () => {
     expect(resolveBootstrapRoute(['mcp', '--version'])).toBe('version');
     expect(resolveBootstrapRoute(['serve', '--help'])).toBe('serve');
     expect(resolveBootstrapRoute(['mcp', '--help'])).toBe('mcp');
-    expect(resolveBootstrapRoute(['managed-runtime-worker'])).toBe(
-      'managed-runtime-worker',
-    );
+    expect(resolveBootstrapRoute(['managed-runtime-worker'])).toBe('worker');
     expect(
       resolveBootstrapRoute([
         'agents',
@@ -184,7 +194,7 @@ describe('resolveBootstrapRoute', () => {
         '--url',
         'http://127.0.0.1:4170/x/send',
       ]),
-    ).toBe('session-send-mcp');
+    ).toBe('worker');
     expect(
       resolveBootstrapRoute(['agents', 'join', 'https://hub/join/w']),
     ).toBe('default');
@@ -871,8 +881,29 @@ describe('runCliEntry', () => {
   it.each([
     ['managed-runtime-worker', '--help'],
     ['managed-runtime-worker', '--container-boot'],
+    ['managed-runtime-worker', '--port', '4096'],
+    ...['0', '-1', '65536', '4.5', '1e3', ''].map((port) => [
+      'managed-runtime-worker',
+      '--container-boot',
+      '/boot.json',
+      '--port',
+      port,
+    ]),
+    [
+      'managed-runtime-worker',
+      '--container-boot',
+      '/boot.json',
+      '--port',
+      '4096',
+      '--port',
+      '4097',
+    ],
     ['managed-runtime-worker', '--container-boot', '/boot.json', 'extra'],
     ['managed-runtime-worker', '/boot.json', '--container-boot'],
+    ['managed-runtime-worker', '--standby', '--standby'],
+    ['managed-runtime-worker', '--standby', '--container-boot', '/boot.json'],
+    ['managed-runtime-worker', '--standby', '--port', '4096'],
+    ['managed-runtime-worker', '--standby', 'extra'],
   ])('rejects invalid hidden Runtime worker arguments: %j', async (...argv) => {
     await runCliEntry(argv);
 
@@ -884,6 +915,35 @@ describe('runCliEntry', () => {
     expect(mocks.runManagedRuntimeAttestationWorker).not.toHaveBeenCalled();
   });
 
+  it('starts the Runtime worker in standby mode without starting the CLI', async () => {
+    process.env['QWEN_CODE_EXTERNAL_TOOL_GUARD_TOKEN'] = 'guard-secret';
+    mocks.runManagedRuntimeAttestationWorker.mockImplementationOnce(
+      async () => {
+        expect(
+          process.env['QWEN_CODE_EXTERNAL_TOOL_GUARD_TOKEN'],
+        ).toBeUndefined();
+      },
+    );
+    await runCliEntry(['managed-runtime-worker', '--standby']);
+    expect(mocks.runManagedRuntimeAttestationWorker).toHaveBeenCalledWith(
+      undefined,
+      undefined,
+      { standby: true },
+    );
+    expect(mocks.main).not.toHaveBeenCalled();
+  });
+
+  it('runs the worker role it routed to when the script path is repeated', async () => {
+    await runCliEntry([
+      '/repo/dist/cli.js',
+      '/repo/dist/cli.js',
+      'managed-runtime-worker',
+      '--standby',
+    ]);
+    expect(mocks.runManagedRuntimeAttestationWorker).toHaveBeenCalledOnce();
+    expect(mocks.main).not.toHaveBeenCalled();
+  });
+
   it('passes the boot file to the container worker without starting the CLI', async () => {
     await runCliEntry([
       'managed-runtime-worker',
@@ -892,9 +952,25 @@ describe('runCliEntry', () => {
     ]);
     expect(mocks.runManagedRuntimeAttestationWorker).toHaveBeenCalledWith(
       '/boot.json',
+      undefined,
     );
     expect(mocks.main).not.toHaveBeenCalled();
   });
+
+  it.each([
+    ['--container-boot', '/boot.json', '--port', '4096'],
+    ['--port=4096', '--container-boot', '/boot.json'],
+  ])(
+    'passes an explicit control port to the container worker',
+    async (...args) => {
+      await runCliEntry(['managed-runtime-worker', ...args]);
+      expect(mocks.runManagedRuntimeAttestationWorker).toHaveBeenCalledWith(
+        '/boot.json',
+        4096,
+      );
+      expect(mocks.main).not.toHaveBeenCalled();
+    },
+  );
 
   it('runs a managed update worker without starting the CLI', async () => {
     process.env['QWEN_CODE_MANAGED_NPM_UPDATE_VERSION'] = '2.0.0';
@@ -1517,10 +1593,19 @@ describe('bootstrap import boundaries', () => {
     const install = source.indexOf(
       'installBundledChunkResolver(import.meta.url)',
     );
-    const fastPathImport = source.indexOf("import('./serve/fast-path.js')");
+    const fastPathImport = source.indexOf("'@qwen-code/serve/fast-path.js'");
 
     expect(install).toBeGreaterThan(-1);
     expect(fastPathImport).toBeGreaterThan(install);
+  });
+
+  it('does not statically import the full gemini entry before the serve fast path can run', () => {
+    const cliSource = readFileSync('src/cli.ts', 'utf8');
+
+    expect(cliSource).not.toContain("import './llm.js'");
+    expect(cliSource).not.toContain("import { main } from './llm.js'");
+    expect(cliSource).not.toContain("process.argv[2] === 'serve'");
+    expect(cliSource).toContain("'@qwen-code/serve/fast-path.js'");
   });
 
   it('keeps fast-path-only dependencies out of static imports', () => {
@@ -2453,6 +2538,18 @@ describe('bootstrap error handling', () => {
     expect(output).toContain('run failed');
     expect(output).toContain('Error handler failed:');
     expect(output).toContain('handler failed');
+  });
+
+  it('installs the CLI serve host before the CLI runs', async () => {
+    resetServeHost();
+    let host: ServeHost | undefined;
+
+    await runCliEntryPoint(async () => {
+      host = getServeHost();
+    });
+
+    expect(host).toBe(cliServeHost);
+    resetServeHost();
   });
 
   it('wires stampCliEntryEnv into the entry point', () => {

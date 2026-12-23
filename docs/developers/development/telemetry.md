@@ -978,7 +978,7 @@ spans continue to use `gen_ai.conversation.id` for the same owning session ID.
   - **Attributes**: `session.id`, `qwen-code.prompt_id` (optional, inherited from parent tool/subagent/interaction or passed explicitly), `gen_ai.tool.name` (optional), `tool.call_id` (optional), `duration_ms`, `success`, `error`, `execution_status` ("success"/"error"/"cancelled"), `error_type`, `error.type`
 
 - `qwen-code.tool.blocked_on_user`: Time a tool spends waiting on user approval.
-  - **Attributes**: `session.id`, `qwen-code.prompt_id` (optional, inherited from parent tool/subagent/interaction or passed explicitly), `tool.name`, `tool.call_id`, `duration_ms`, `decision` ("proceed_once"/"proceed_always"/"cancel"/"aborted"/"auto_approved"/"parked"/"error"), `source` ("cli"/"ide"/"user"/"hook"/"auto"/"system")
+  - **Attributes**: `session.id`, `qwen-code.prompt_id` (optional, inherited from parent tool/subagent/interaction or passed explicitly), `tool.name`, `tool.call_id`, `duration_ms`, `decision` ("proceed_once"/"proceed_always"/"cancel"/"aborted"/"expired"/"auto_approved"/"parked"/"error"), `source` ("cli"/"ide"/"user"/"hook"/"auto"/"system")
 
 - `qwen-code.hook`: Wraps each pre/post-tool-use hook fire site.
   - **Attributes**: `session.id`, `hook_event` ("PreToolUse"/"PostToolUse"/"PostToolUseFailure"/"PostToolBatch"), `tool.name`, `tool.use_id` (optional), `is_interrupt` (boolean, optional), `duration_ms`, `success`, `should_proceed` (optional), `should_stop` (optional), `block_type` (optional), `error` (optional)

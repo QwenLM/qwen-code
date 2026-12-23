@@ -1,14 +1,15 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useWorkspace } from '@qwen-code/web-shell/daemon-react-sdk';
 import { useDaemonAvailability } from '../daemon/availability-context.js';
 import { createDaemonRestRequest } from '../daemon/rest-request.js';
 import { useI18n } from '../i18n';
+import type { PublicOAuthProviderType } from '../utils/oauth-login-url.js';
 import { Button } from './ui/button';
 
 export interface OAuthSessionItem {
   id: string;
   providerId: string;
-  providerType: 'github' | 'oidc';
+  providerType: PublicOAuthProviderType;
   subject: string;
   displayName: string;
   createdAt: number;
@@ -46,22 +47,26 @@ export function OAuthSessionCard({
   const [snapshot, setSnapshot] = useState<OAuthSessionSnapshot | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const requestIdRef = useRef(0);
 
   const loadSnapshot = useCallback(
     async (isCancelled?: () => boolean) => {
+      const requestId = ++requestIdRef.current;
+      const isStale = () =>
+        isCancelled?.() === true || requestId !== requestIdRef.current;
       try {
         const response = await createDaemonRestRequest(
           baseUrl,
           token,
           client,
         )('/auth/oauth/session', { method: 'GET' });
-        if (isCancelled?.()) return;
+        if (isStale()) return;
         if (!response.ok) {
           setSnapshot(null);
           return;
         }
         const data = (await response.json()) as Partial<OAuthSessionSnapshot>;
-        if (isCancelled?.()) return;
+        if (isStale()) return;
         if (data.enabled !== true || !Array.isArray(data.sessions)) {
           setSnapshot(null);
           return;

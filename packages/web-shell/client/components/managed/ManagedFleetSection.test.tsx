@@ -338,35 +338,43 @@ describe('ManagedFleetSection components', () => {
     expect(container.textContent).not.toContain('sessionsOverview.fleet.');
   });
 
-  it('renders localized partial-warning labels instead of raw tokens', () => {
-    const fleet: ManagedFleetState = {
-      snapshot: {
-        ...EMPTY_MANAGED_FLEET_SNAPSHOT,
-        sessions: [sampleSession],
-        partialWarnings: ['worktrees', 'localGit'],
-      },
-      loading: false,
-      error: null,
-      reload: vi.fn(async () => undefined),
-    };
-    renderWithProviders(
-      <ManagedFleetSection
-        fleet={fleet}
-        statusFilter="all"
-        searchQuery=""
-        showSectionHeader={false}
-        onOpenSession={vi.fn()}
-      />,
-      'zh-CN',
-    );
-    const warning = container.querySelector(
-      '[data-web-shell-managed-partial-warning]',
-    );
-    expect(warning?.textContent).toContain('工作树状态');
-    expect(warning?.textContent).toContain('共享本地 Git');
-    expect(warning?.textContent).not.toContain('worktrees');
-    expect(warning?.textContent).not.toContain('localGit');
-  });
+  it.each([
+    ['workspaces', '工作区列表'],
+    ['worktrees', '工作树状态'],
+    ['actions', '待处理操作'],
+    ['tasks', '任务列表'],
+    ['activity', '工具活动'],
+    ['localGit', '共享本地 Git'],
+  ] as const)(
+    'renders the localized partial-warning label instead of raw token %s',
+    (token, label) => {
+      const fleet: ManagedFleetState = {
+        snapshot: {
+          ...EMPTY_MANAGED_FLEET_SNAPSHOT,
+          sessions: [sampleSession],
+          partialWarnings: [token],
+        },
+        loading: false,
+        error: null,
+        reload: vi.fn(async () => undefined),
+      };
+      renderWithProviders(
+        <ManagedFleetSection
+          fleet={fleet}
+          statusFilter="all"
+          searchQuery=""
+          showSectionHeader={false}
+          onOpenSession={vi.fn()}
+        />,
+        'zh-CN',
+      );
+      const warning = container.querySelector(
+        '[data-web-shell-managed-partial-warning]',
+      );
+      expect(warning?.textContent).toContain(label);
+      expect(warning?.textContent).not.toContain(token);
+    },
+  );
 
   it('shows only the error notice (not empty state) when loading failed with no sessions and retries on click', () => {
     const reload = vi.fn(async () => undefined);
@@ -597,8 +605,8 @@ describe('ManagedFleetSection components', () => {
     ]);
   });
 
-  it('marks unenriched sessions, renders recovery reasons, and suppresses Stopping on settled tasks', () => {
-    const enriched: ManagedFleetSessionItem = {
+  it('marks unenriched sessions and renders recovery reasons with an empty task breakdown', () => {
+    const unenriched: ManagedFleetSessionItem = {
       ...sampleSession,
       tasksUnknown: true,
       recovery: {
@@ -615,32 +623,12 @@ describe('ManagedFleetSection components', () => {
         hasPrNeedsAction: false,
         hasPrMergedPendingCleanup: false,
       },
-      tasks: {
-        total: 1,
-        activeTotal: 0,
-        failedCount: 0,
-        childAgents: 0,
-        backgroundShells: 0,
-        monitors: 0,
-        workflows: 0,
-        automationRuns: 1,
-        channelDeliveries: 1,
-        other: 0,
-        items: [
-          {
-            taskId: 'task-done',
-            kind: 'background_shell',
-            state: 'completed',
-            stopRequested: true,
-            updatedAt: Date.now() - 1_000,
-          },
-        ],
-      },
+      tasks: EMPTY_MANAGED_TASK_BREAKDOWN,
     };
     const fleet: ManagedFleetState = {
       snapshot: {
         ...EMPTY_MANAGED_FLEET_SNAPSHOT,
-        sessions: [enriched],
+        sessions: [unenriched],
         enrichedSessionCount: 0,
         unenrichedSessionIds: new Set(['ms-owner-1']),
       },
@@ -674,6 +662,14 @@ describe('ManagedFleetSection components', () => {
       container.querySelector('[data-web-shell-managed-tasks-unknown]')
         ?.textContent,
     ).toContain('任务未检查');
+    expect(
+      container.querySelector('[data-web-shell-managed-tasks-truncated]'),
+    ).toBeNull();
+    expect(
+      container.querySelector(
+        '[data-web-shell-managed-task-pill="automation_run"]',
+      ),
+    ).toBeNull();
     const recoveryPill = container.querySelector(
       '[data-web-shell-managed-recovery="operator_required"]',
     );
@@ -681,6 +677,90 @@ describe('ManagedFleetSection components', () => {
     expect(
       recoveryPill?.getAttribute('data-web-shell-managed-recovery-reason'),
     ).toBe('recovery_evidence_unavailable');
+    expect(
+      container.querySelector('[data-web-shell-managed-shared-git]')
+        ?.textContent,
+    ).toContain('qwen-code');
+    expect(
+      container.querySelector('[data-web-shell-managed-tasks-toggle]'),
+    ).toBeNull();
+  });
+
+  it('renders enriched task kinds, truncated-task notice, localized task states, and suppresses Stopping on settled tasks', () => {
+    const enriched: ManagedFleetSessionItem = {
+      ...sampleSession,
+      tasksUnknown: false,
+      recovery: undefined,
+      tasks: {
+        total: 4,
+        activeTotal: 3,
+        failedCount: 0,
+        childAgents: 0,
+        backgroundShells: 0,
+        monitors: 1,
+        workflows: 0,
+        automationRuns: 1,
+        channelDeliveries: 1,
+        other: 0,
+        hasMore: true,
+        items: [
+          {
+            taskId: 'task-auto',
+            kind: 'automation_run',
+            state: 'running',
+            updatedAt: Date.now() - 1_000,
+          },
+          {
+            taskId: 'task-channel',
+            kind: 'channel_delivery',
+            state: 'paused',
+            updatedAt: Date.now() - 2_000,
+          },
+          {
+            taskId: 'task-monitor',
+            kind: 'monitor',
+            state: 'future_state',
+            updatedAt: Date.now() - 3_000,
+          },
+          {
+            taskId: 'task-done',
+            kind: 'background_shell',
+            state: 'completed',
+            stopRequested: true,
+            updatedAt: Date.now() - 4_000,
+          },
+        ],
+      },
+    };
+    const fleet: ManagedFleetState = {
+      snapshot: {
+        ...EMPTY_MANAGED_FLEET_SNAPSHOT,
+        sessions: [enriched],
+      },
+      loading: false,
+      error: null,
+      reload: vi.fn(async () => undefined),
+    };
+    renderWithProviders(
+      <ManagedFleetSection
+        fleet={fleet}
+        statusFilter="all"
+        searchQuery=""
+        showSectionHeader={false}
+        onOpenSession={vi.fn()}
+      />,
+      'zh-CN',
+    );
+    expect(
+      container.querySelector('[data-web-shell-managed-enrichment-notice]'),
+    ).toBeNull();
+    expect(
+      container.querySelector('[data-web-shell-managed-tasks-unknown]'),
+    ).toBeNull();
+    expect(
+      container.querySelector('[data-web-shell-managed-tasks-truncated]')
+        ?.textContent,
+    ).toContain('还有更多任务未加载');
     expect(
       container.querySelector(
         '[data-web-shell-managed-task-pill="automation_run"]',
@@ -691,10 +771,6 @@ describe('ManagedFleetSection components', () => {
         '[data-web-shell-managed-task-pill="channel_delivery"]',
       ),
     ).not.toBeNull();
-    expect(
-      container.querySelector('[data-web-shell-managed-shared-git]')
-        ?.textContent,
-    ).toContain('qwen-code');
     act(() => {
       container
         .querySelector<HTMLButtonElement>(
@@ -705,7 +781,18 @@ describe('ManagedFleetSection components', () => {
     const drawer = container.querySelector(
       '[data-web-shell-managed-tasks-drawer="ms-owner-1"]',
     );
-    expect(drawer?.textContent).not.toContain('Stopping');
+    expect(drawer?.textContent).not.toContain('停止中');
+    expect(
+      container.querySelector(
+        '[data-web-shell-managed-task-item="task-channel"]',
+      )?.textContent,
+    ).toContain('已暂停');
+    expect(
+      container.querySelector(
+        '[data-web-shell-managed-task-item="task-monitor"]',
+      )?.textContent,
+    ).toContain('未知状态');
+    expect(drawer?.textContent).not.toContain('future_state');
   });
 
   it('renders reused read-only PRs without creating Managed-scoped attention ack records', () => {

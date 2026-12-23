@@ -7,6 +7,7 @@
 import type React from 'react';
 import {
   forwardRef,
+  useCallback,
   useEffect,
   useImperativeHandle,
   useLayoutEffect,
@@ -61,6 +62,7 @@ export interface VoiceButtonProps {
 }
 
 export interface VoiceButtonHandle {
+  startHold: () => { release: () => void; abort: () => void } | undefined;
   /**
    * Finalize an active capture for a send: resolves with the final transcript
    * ('' when idle, empty, failed, or aborted) without inserting it — the
@@ -303,6 +305,7 @@ export const VoiceButton = forwardRef<VoiceButtonHandle, VoiceButtonProps>(
       errorMessage,
       start,
       stop,
+      releaseHold,
       abort,
       flush,
     } = useVoiceCapture({
@@ -367,9 +370,20 @@ export const VoiceButton = forwardRef<VoiceButtonHandle, VoiceButtonProps>(
       status === 'recording' ||
       status === 'transcribing';
 
+    const startDictation = useCallback(() => {
+      if (!voiceEnabled || disabled || isActive) return undefined;
+      setHasNoSpeech(false);
+      setPendingTranscript(null);
+      captureSessionKeyRef.current = sessionKeyRef.current;
+      captureOwnerKeyRef.current = targetRef.current?.ownerKey;
+      start();
+      return { release: releaseHold, abort };
+    }, [abort, disabled, isActive, releaseHold, start, voiceEnabled]);
+
     useImperativeHandle(
       ref,
       () => ({
+        startHold: startDictation,
         flush: async () => {
           const ownerKey = captureOwnerKeyRef.current;
           const captureSessionKey = captureSessionKeyRef.current;
@@ -393,7 +407,7 @@ export const VoiceButton = forwardRef<VoiceButtonHandle, VoiceButtonProps>(
           return text;
         },
       }),
-      [flush, isActive],
+      [flush, isActive, startDictation],
     );
     const isRecording = status === 'recording';
 
@@ -529,12 +543,8 @@ export const VoiceButton = forwardRef<VoiceButtonHandle, VoiceButtonProps>(
         stop();
       } else if (isConnecting) {
         abort();
-      } else if (!disabled) {
-        setHasNoSpeech(false);
-        setPendingTranscript(null);
-        captureSessionKeyRef.current = sessionKeyRef.current;
-        captureOwnerKeyRef.current = targetRef.current?.ownerKey;
-        start();
+      } else {
+        startDictation();
       }
     };
 
@@ -562,11 +572,7 @@ export const VoiceButton = forwardRef<VoiceButtonHandle, VoiceButtonProps>(
       } catch {
         // Pointer capture is best-effort; release on the button still works.
       }
-      setHasNoSpeech(false);
-      setPendingTranscript(null);
-      captureSessionKeyRef.current = sessionKeyRef.current;
-      captureOwnerKeyRef.current = targetRef.current?.ownerKey;
-      start();
+      startDictation();
     };
 
     const handlePointerUp = (event: React.PointerEvent<HTMLButtonElement>) => {

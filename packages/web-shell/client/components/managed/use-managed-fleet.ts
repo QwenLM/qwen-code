@@ -37,6 +37,44 @@ export interface SessionOverviewManagedProps {
 
 const MANAGED_FLEET_POLL_MS = 30_000;
 
+function createAbortError(): DOMException {
+  return new DOMException('Aborted', 'AbortError');
+}
+
+function isAbortError(error: unknown): boolean {
+  return (
+    (error instanceof DOMException && error.name === 'AbortError') ||
+    (error instanceof Error && error.name === 'AbortError')
+  );
+}
+
+function raceWithAbort<T>(
+  promise: Promise<T>,
+  signal: AbortSignal,
+): Promise<T> {
+  if (signal.aborted) {
+    promise.catch(() => undefined);
+    return Promise.reject(createAbortError());
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      promise.catch(() => undefined);
+      reject(createAbortError());
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(value);
+      },
+      (error: unknown) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(error);
+      },
+    );
+  });
+}
+
 export interface UseManagedFleetOptions {
   readonly provider?: ManagedAgentProvider;
   readonly seededWorkspaces?: readonly ManagedAgentWorkspace[];
@@ -76,6 +114,7 @@ export function useManagedFleet({
   const abortRef = useRef<AbortController | null>(null);
   const inFlightRef = useRef(false);
   const loadedRef = useRef(false);
+  const providerRef = useRef(provider);
   const latestOptionsRef = useRef({
     seededWorkspaces,
     currentSessionId,
@@ -132,6 +171,7 @@ export function useManagedFleet({
 
   useEffect(() => {
     if (!provider) {
+      providerRef.current = provider;
       abortRef.current?.abort();
       abortRef.current = null;
       inFlightRef.current = false;
@@ -140,6 +180,12 @@ export function useManagedFleet({
       setLoading(false);
       setError(null);
       return;
+    }
+    if (providerRef.current !== provider) {
+      providerRef.current = provider;
+      loadedRef.current = false;
+      setSnapshot(EMPTY_MANAGED_FLEET_SNAPSHOT);
+      setError(null);
     }
 
     void reload();
@@ -241,17 +287,18 @@ export function useOverviewManagedFleet({
     [onClearLocalSelection],
   );
   const localGitFailedRef = useRef(false);
-  const [gitReadFailure, setGitReadFailure] = useState(false);
   const gatedReadGit = useCallback(
-    async (cwd: string) => {
+    async (cwd: string, signal?: AbortSignal) => {
       if (!daemonAvailable || localGitFailedRef.current) return undefined;
+      if (signal?.aborted) throw createAbortError();
       const gitReader = workspaceClient?.workspaceByCwd?.(cwd);
       if (!gitReader?.workspaceGit) return undefined;
       try {
-        return await gitReader.workspaceGit({ wait: false });
-      } catch {
+        const probe = gitReader.workspaceGit({ wait: false });
+        return await (signal ? raceWithAbort(probe, signal) : probe);
+      } catch (error) {
+        if (isAbortError(error)) throw error;
         localGitFailedRef.current = true;
-        setGitReadFailure(true);
         return undefined;
       }
     },
@@ -268,7 +315,6 @@ export function useOverviewManagedFleet({
   );
   useEffect(() => {
     localGitFailedRef.current = false;
-    setGitReadFailure(false);
   }, [workspaceListKey]);
   const fleet = useManagedFleet({
     provider,
@@ -282,7 +328,6 @@ export function useOverviewManagedFleet({
   const { reload: reloadFleet } = fleet;
   const reload = useCallback(() => {
     localGitFailedRef.current = false;
-    setGitReadFailure(false);
     return reloadFleet();
   }, [reloadFleet]);
   const searchedManaged = useMemo(
@@ -311,7 +356,6 @@ export function useOverviewManagedFleet({
     enabled: Boolean(provider),
     fleet,
     reload,
-    gitReadFailure,
     providerFilter: activeProviderFilter,
     setProviderFilter: setFilter,
     managedCount: searchedManaged.length,

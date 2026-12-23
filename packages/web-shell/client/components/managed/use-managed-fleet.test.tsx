@@ -9,7 +9,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as React from 'react';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import type { DaemonWorkspaceCapability } from '@qwen-code/sdk/daemon';
+import type {
+  DaemonWorkspaceCapability,
+  DaemonWorkspaceGitStatus,
+} from '@qwen-code/sdk/daemon';
 import type {
   ManagedAgentProvider,
   ManagedAgentSessionSummary,
@@ -265,6 +268,44 @@ describe('useManagedFleet polling and lifecycle', () => {
       delete (document as { visibilityState?: string }).visibilityState;
     }
   });
+
+  it('clears the previous snapshot and surfaces loading when provider identity changes', async () => {
+    const providerA = makeListProvider(
+      vi.fn(async () => ({ sessions: [makeSession({ sessionId: 'ms-a' })] })),
+    );
+    const pendingB = deferred<{ sessions: ManagedAgentSessionSummary[] }>();
+    const providerB = makeListProvider(vi.fn(async () => pendingB.promise));
+    let latest: ManagedFleetState | undefined;
+    function Harness({ provider }: { provider: ManagedAgentProvider }) {
+      latest = useManagedFleet({ provider });
+      return null;
+    }
+    act(() => {
+      root.render(<Harness provider={providerA} />);
+    });
+    await flushPromises();
+    expect(latest?.snapshot.sessions.map((item) => item.sessionId)).toEqual([
+      'ms-a',
+    ]);
+    expect(latest?.loading).toBe(false);
+
+    act(() => {
+      root.render(<Harness provider={providerB} />);
+    });
+    await flushPromises();
+    expect(latest?.snapshot.sessions).toEqual([]);
+    expect(latest?.loading).toBe(true);
+    expect(latest?.error).toBeNull();
+
+    await act(async () => {
+      pendingB.reject(new Error('provider B down'));
+      await Promise.resolve();
+    });
+    await flushPromises();
+    expect(latest?.snapshot.sessions).toEqual([]);
+    expect(latest?.error?.message).toBe('provider B down');
+    expect(latest?.loading).toBe(false);
+  });
 });
 
 describe('useOverviewManagedFleet local git failure handling', () => {
@@ -377,7 +418,6 @@ describe('useOverviewManagedFleet local git failure handling', () => {
     await flushPromises();
 
     expect(workspaceGit).toHaveBeenCalledTimes(1);
-    expect(latest()?.gitReadFailure).toBe(true);
     expect(latest()?.fleet.snapshot.partialWarnings).toContain('localGit');
     expect(latest()?.fleet.snapshot.sessions).toHaveLength(1);
 
@@ -421,7 +461,6 @@ describe('useOverviewManagedFleet local git failure handling', () => {
     });
     await flushPromises();
     expect(workspaceGit).toHaveBeenCalledTimes(2);
-    expect(latest()?.gitReadFailure).toBe(true);
   });
 
   it('invokes workspaceGit with its workspace receiver intact', async () => {
@@ -429,10 +468,85 @@ describe('useOverviewManagedFleet local git failure handling', () => {
     setBehavior('ok');
     await flushPromises();
     expect(workspaceGit).toHaveBeenCalledTimes(1);
-    expect(latest()?.gitReadFailure).toBe(false);
     expect(latest()?.fleet.snapshot.partialWarnings).not.toContain('localGit');
     expect(
       latest()?.fleet.snapshot.sessions[0]?.git?.sharedLocalDirtyCount,
     ).toBe(2);
+  });
+
+  it('cancels a stalled local git probe on refresh without poisoning later probes', async () => {
+    const { latest, workspaceGit, localWorkspace, Harness, setBehavior } =
+      setupHarness();
+    setBehavior('ok');
+    const probeOne = deferred<DaemonWorkspaceGitStatus>();
+    const probeTwo = deferred<DaemonWorkspaceGitStatus>();
+    const probeThree = deferred<DaemonWorkspaceGitStatus>();
+    workspaceGit
+      .mockImplementationOnce(() => probeOne.promise)
+      .mockImplementationOnce(() => probeTwo.promise)
+      .mockImplementationOnce(() => probeThree.promise);
+
+    await flushPromises();
+    expect(workspaceGit).toHaveBeenCalledTimes(1);
+    expect(latest()?.fleet.loading).toBe(true);
+
+    let secondReload: Promise<void> = Promise.resolve();
+    act(() => {
+      secondReload = latest()!.reload();
+    });
+    await flushPromises();
+    expect(workspaceGit).toHaveBeenCalledTimes(2);
+
+    // A late rejection from the superseded probe must not poison the sticky
+    // failure flag for later probes.
+    probeOne.reject(new Error('stale git failure'));
+    await flushPromises();
+    await act(async () => {
+      probeTwo.resolve({
+        v: 2 as const,
+        workspaceCwd: '/home/dev/qwen-code',
+        branch: 'feat/shared',
+        unstaged: 2,
+      });
+      await secondReload;
+    });
+    await flushPromises();
+    expect(latest()?.fleet.snapshot.partialWarnings).not.toContain('localGit');
+    expect(
+      latest()?.fleet.snapshot.sessions[0]?.git?.sharedLocalDirtyCount,
+    ).toBe(2);
+
+    act(() => {
+      root.render(
+        <I18nProvider language="en">
+          <Harness
+            daemonAvailable={true}
+            localCards={[]}
+            registeredWorkspaces={[
+              localWorkspace,
+              {
+                ...localWorkspace,
+                id: 'local-2',
+                cwd: '/home/dev/other',
+                displayName: 'other',
+              },
+            ]}
+          />
+        </I18nProvider>,
+      );
+    });
+    await flushPromises();
+    expect(workspaceGit).toHaveBeenCalledTimes(3);
+    await act(async () => {
+      probeThree.resolve({
+        v: 2 as const,
+        workspaceCwd: '/home/dev/qwen-code',
+        branch: 'feat/shared',
+        unstaged: 1,
+      });
+      await Promise.resolve();
+    });
+    await flushPromises();
+    expect(latest()?.fleet.snapshot.partialWarnings).not.toContain('localGit');
   });
 });
