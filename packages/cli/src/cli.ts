@@ -17,6 +17,7 @@ import semver from 'semver';
 import type { ArgumentsCamelCase, Argv, Options } from 'yargs';
 import { isCompiledBun } from '@qwen-code/qwen-code-core/utils/runtime-info.js';
 import { FatalError } from '@qwen-code/qwen-code-core/utils/errors.js';
+import { resolveWorkerRole } from '@qwen-code/serve/worker-roles.js';
 import {
   DEFAULT_COMMAND,
   DEFAULT_COMMAND_DESC,
@@ -51,8 +52,7 @@ type BootstrapRoute =
   | 'serve'
   | 'mcp'
   | 'memory'
-  | 'managed-runtime-worker'
-  | 'session-send-mcp'
+  | 'worker'
   | 'help'
   | 'version'
   | 'default';
@@ -413,14 +413,13 @@ export function resolveBootstrapRoute(
   // every exact version token before `--`, and post-`--` tokens are
   // positional data the fast path persists verbatim.
   if (firstArg === 'memory') return 'memory';
-  if (firstArg === 'mcp') return 'mcp';
-  if (firstArg === 'managed-runtime-worker') {
-    return 'managed-runtime-worker';
+  if (firstArg === 'mcp') {
+    return 'mcp';
   }
-  // The daemon spawns `agents session-send-mcp --url <endpoint>` per agent
-  // run; its stdout is an MCP stream, so it skips normal startup entirely.
-  if (firstArg === 'agents' && argv[1] === 'session-send-mcp') {
-    return 'session-send-mcp';
+  // Checked after the version intercept above, which owns every exact version
+  // token before `--`.
+  if (resolveWorkerRole(argv)) {
+    return 'worker';
   }
 
   return 'default';
@@ -641,37 +640,9 @@ export async function runCliEntry(
     }
     return;
   }
-  if (
-    rawArgv[0] === 'managed-runtime-bootstrap' &&
-    (rawArgv.length === 1 ||
-      (rawArgv.length === 2 &&
-        ['--help', '--workspace-file-upload'].includes(rawArgv[1]!)))
-  ) {
-    const { runManagedRuntimeBootstrap } = await import(
-      '@qwen-code/serve/managed-runtime-bootstrap.js'
-    );
-    await runManagedRuntimeBootstrap(
-      rawArgv[1] === '--help',
-      rawArgv[1] === '--workspace-file-upload',
-    );
-    return;
-  }
-  if (
-    rawArgv.length === 2 &&
-    rawArgv[0] === 'managed-runtime-bootstrap-worker'
-  ) {
-    const { runManagedRuntimeBootstrapWorker } = await import(
-      '@qwen-code/serve/managed-runtime-ssh-worker.js'
-    );
-    await runManagedRuntimeBootstrapWorker(rawArgv[1]!);
-    return;
-  }
-  // Bundles enter here directly; the npm wrapper dispatches before loading CLI.
-  if (rawArgv.length === 1 && rawArgv[0] === '--workspace-recovery-worker') {
-    const { runWorkspaceRecoveryWorker } = await import(
-      '@qwen-code/serve/workspace-recovery-worker.js'
-    );
-    await runWorkspaceRecoveryWorker();
+  const workerRole = resolveWorkerRole(rawArgv);
+  if (workerRole?.skipsStartup) {
+    await workerRole.run();
     return;
   }
 
@@ -762,46 +733,10 @@ export async function runCliEntry(
   } else if (route === 'mcp') {
     await runMcpFastPath(argv);
     return;
-  } else if (route === 'managed-runtime-worker') {
-    const { parseManagedRuntimeWorkerOptions } = await import(
-      '@qwen-code/serve/managed-runtime-worker-options.js'
-    );
-    const options = parseManagedRuntimeWorkerOptions(argv.slice(1));
-    if (!options) {
-      writeStderrLine('Managed Runtime worker arguments are invalid.');
-      process.exitCode = 1;
-      return;
-    }
-    const { runManagedRuntimeAttestationWorker } = await import(
-      '@qwen-code/serve/managed-runtime-attestation-worker.js'
-    );
-    if (options.standby) {
-      await runManagedRuntimeAttestationWorker(undefined, undefined, {
-        standby: true,
-      });
-    } else {
-      await runManagedRuntimeAttestationWorker(
-        options.bootPath,
-        options.containerPort,
-      );
-    }
-    return;
-  } else if (route === 'session-send-mcp') {
-    // Nothing on this path may write to stdout (the MCP stream) or read
-    // settings: Codex starts MCP servers with a minimal environment.
-    const { readSessionSendMcpUrl } = await import(
-      './commands/agents/session-send-mcp.js'
-    );
-    const url = readSessionSendMcpUrl(argv.slice(2));
-    if (!url) {
-      writeStderrLine('Usage: qwen agents session-send-mcp --url <endpoint>');
-      process.exitCode = 1;
-      return;
-    }
-    const { runSessionSendMcp } = await import(
-      './commands/agents/session-send-mcp-server.js'
-    );
-    await runSessionSendMcp(url);
+  } else if (route === 'worker') {
+    // Normalized again, as resolveBootstrapRoute does, so that this matches the
+    // role it matched.
+    await resolveWorkerRole(normalizeServeFastPathArgv(argv))!.run();
     return;
   } else if (route === 'help') {
     await printTopLevelHelp();

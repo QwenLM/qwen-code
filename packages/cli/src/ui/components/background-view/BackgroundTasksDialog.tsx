@@ -195,6 +195,7 @@ function statusPresentation(status: EntryStatus): StatusPresentation | null {
 }
 
 function isStoppableEntry(entry: DialogEntry): boolean {
+  if (entry.kind === 'video') return false;
   return (
     entry.status === 'running' ||
     (entry.kind === 'workflow' && isActiveWorkflowStatus(entry.status))
@@ -263,6 +264,8 @@ function rowLabel(entry: DialogEntry, userBlocking: boolean): string {
         : '';
       return `[workflow] ${label}${phase}${counts}${approval}`;
     }
+    case 'video':
+      return `[video] ${entry.operation} · ${entry.phase} · ${entry.taskId}`;
     case 'dream':
       return formatDreamRowLabel(entry);
     default: {
@@ -493,6 +496,21 @@ const DetailBody: React.FC<{
           maxHeight={maxHeight}
           maxWidth={maxWidth}
         />
+      );
+    case 'video':
+      return (
+        <Box flexDirection="column">
+          <Text>{rowLabel(entry, false)}</Text>
+          {entry.outputs.map((item) => (
+            <Text key={item.role}>
+              {item.role} · {item.workspacePath ?? item.state}
+            </Text>
+          ))}
+          {entry.error && (
+            <Text>{sanitizeMultilineForDisplay(entry.error)}</Text>
+          )}
+          {entry.canRetry && <Text>/tasks retry {entry.taskId}</Text>}
+        </Box>
       );
     case 'dream':
       return (

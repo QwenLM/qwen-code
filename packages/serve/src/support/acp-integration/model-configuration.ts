@@ -41,7 +41,9 @@ import {
 import { getRequestModel } from '@qwen-code/qwen-code-core/core/request-model.js';
 import {
   isQwen4NativeEffortModel,
+  isQwenReasoningModel,
   isTieredEffortQwenPrefix,
+  qwenReasoningModelId,
 } from '@qwen-code/qwen-code-core/core/modalityDefaults.js';
 import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
 import type { SubscriptionThinkingStrength } from '@qwen-code/qwen-code-core/qwen/subscription-models.js';
@@ -411,11 +413,16 @@ export function getModelConfiguration(
           },
         }
       : modelId
-        ? (MODEL_CONFIGURATIONS[modelId] ??
-          (isTieredEffortQwenPrefix(modelId)
-            ? tieredQwenManifest(modelId)
-            : undefined))
+        ? qwenManifest(modelId)
         : undefined;
+}
+
+function qwenManifest(modelId: string) {
+  const id = qwenReasoningModelId(modelId);
+  return (
+    MODEL_CONFIGURATIONS[id] ??
+    (isTieredEffortQwenPrefix(id) ? tieredQwenManifest(id) : undefined)
+  );
 }
 
 /**
@@ -444,8 +451,7 @@ export function hasTieredManifestReasoning(
   modelId: string | undefined,
 ): boolean {
   if (!modelId) return false;
-  if (isTieredEffortQwenPrefix(modelId)) return true;
-  const entry = MODEL_CONFIGURATIONS[modelId]?.reasoning;
+  const entry = qwenManifest(modelId)?.reasoning;
   return !!entry && !entry.toggleOnly;
 }
 
@@ -537,11 +543,7 @@ export function isReasoningSelectionSupported(
     modelId,
     configuredReasoning,
   )?.reasoning;
-  if (!reasoning?.thinking) {
-    const normalized = modelId.toLowerCase();
-    if (normalized.startsWith('qwen') || normalized === 'coder-model')
-      return false;
-  }
+  if (!reasoning?.thinking && isQwenReasoningModel(modelId)) return false;
   if (selection === REASONING_EFFORT_DEFAULT) return true;
   if (selection === REASONING_EFFORT_NONE) {
     return reasoning?.canDisable !== false && !thinkingMandatory;
