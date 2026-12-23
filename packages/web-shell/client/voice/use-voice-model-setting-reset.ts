@@ -19,6 +19,7 @@ type Scope = 'workspace' | 'user';
 type RoutedModelWriteKey =
   | 'visionModel'
   | 'visionBridgeTimeoutMs'
+  | 'videoModel'
   | 'imageModel';
 type RevisionSetter = (update: (revision: number) => number) => void;
 type WorkspaceRevisionSetter = (
@@ -83,7 +84,10 @@ export function useVoiceModelSettingReset(params: {
         scope === 'user' ||
         target?.route === 'legacy-primary' ||
         // Standalone Settings exposes the primary's workspace model picker.
-        (sessionIsStandalone && (key === 'visionModel' || key === 'imageModel'))
+        (sessionIsStandalone &&
+          (key === 'visionModel' ||
+            key === 'imageModel' ||
+            key === 'videoModel'))
       ) {
         return setWorkspaceSetting(scope, key, value);
       }
@@ -102,7 +106,7 @@ export function useVoiceModelSettingReset(params: {
 
   const setValue = useCallback(
     (scope: Scope, key: string, value: unknown) =>
-      isVisionBridgeSetting(key) || key === 'imageModel'
+      isVisionBridgeSetting(key) || key === 'imageModel' || key === 'videoModel'
         ? writeModelSetting(scope, key as RoutedModelWriteKey, value)
         : setWorkspaceSetting(scope, key, value),
     [isVisionBridgeSetting, setWorkspaceSetting, writeModelSetting],
@@ -125,7 +129,10 @@ export function useVoiceModelSettingReset(params: {
 
   const unsetValue = useCallback(
     (scope: Scope, key: string) =>
-      isVisionBridgeSetting(key) || key === 'imageModel' || key === 'voiceModel'
+      isVisionBridgeSetting(key) ||
+      key === 'imageModel' ||
+      key === 'videoModel' ||
+      key === 'voiceModel'
         ? unsetTargetedModelSetting({
             client,
             target,

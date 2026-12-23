@@ -13,8 +13,9 @@ import type {
   DaemonInboxCasePage,
 } from '@qwen-code/sdk/daemon';
 import { useInboxDecisionSnapshot } from './use-inbox-decision-snapshot.js';
+import { getCaseEventVersions, setCaseWake } from './inbox-case-wake.js';
 
-function item(id: string): DaemonInboxCase {
+function item(id: string, revision = 1): DaemonInboxCase {
   return {
     id,
     workspaceId: 'w',
@@ -24,7 +25,7 @@ function item(id: string): DaemonInboxCase {
     eventRefs: [{ id, version: '1' }],
     policyIds: [],
     state: 'awaiting_user',
-    revision: 1,
+    revision,
     attempts: 0,
     createdAt: 1,
     updatedAt: 1,
@@ -86,7 +87,7 @@ describe('useInboxDecisionSnapshot', () => {
     expect(getInboxAgentStatus).toHaveBeenCalledTimes(1);
     const third = renderHook(useSnapshot);
     expect(third.result.current).toBe(second.result.current);
-    await act(async () => refresh());
+    await act(async () => {});
     expect(second.result.current).toEqual({
       available: true,
       cases: [],
@@ -94,13 +95,58 @@ describe('useInboxDecisionSnapshot', () => {
     });
     expect(third.result.current).toBe(second.result.current);
     expect(getInboxAgentStatus).toHaveBeenCalledTimes(2);
+    expect(listInboxCases).toHaveBeenCalledTimes(3);
+    await act(async () => refresh());
+    expect(getInboxAgentStatus).toHaveBeenCalledTimes(3);
+  });
+
+  it('revalidates a settled snapshot when a later subscriber joins', async () => {
+    const { client, listInboxCases } = setup();
+    listInboxCases
+      .mockResolvedValueOnce({ items: [item('old')] })
+      .mockResolvedValueOnce({ items: [item('fresh')] });
+    const useSnapshot = () => useInboxDecisionSnapshot(client, 'scope');
+    const first = renderHook(useSnapshot);
+    await act(async () => {});
+    expect(first.result.current.cases).toEqual([item('old')]);
+    expect(listInboxCases).toHaveBeenCalledTimes(1);
+    const second = renderHook(useSnapshot);
+    expect(second.result.current).toBe(first.result.current);
+    await act(async () => {});
+    expect(listInboxCases).toHaveBeenCalledTimes(2);
+    expect(second.result.current).toMatchObject({
+      available: true,
+      cases: [item('fresh')],
+    });
+    expect(first.result.current).toBe(second.result.current);
+  });
+
+  it('reuses an in-flight refresh for a subscriber that joins later', async () => {
+    const { client, listInboxCases, getInboxAgentStatus } = setup();
+    const pending = Promise.withResolvers<DaemonInboxCasePage>();
+    listInboxCases.mockReturnValueOnce(pending.promise);
+    const useSnapshot = () => useInboxDecisionSnapshot(client, 'scope');
+    const first = renderHook(useSnapshot);
+    const second = renderHook(useSnapshot);
+    await act(async () => {});
+    expect(getInboxAgentStatus).toHaveBeenCalledTimes(1);
+    expect(listInboxCases).toHaveBeenCalledTimes(1);
+    await act(async () => pending.resolve({ items: [item('shared')] }));
+    expect(second.result.current).toMatchObject({
+      available: true,
+      cases: [item('shared')],
+    });
+    expect(first.result.current).toBe(second.result.current);
   });
 
   it('isolates clients and scopes and disables reads with undefined scope', async () => {
     const a = setup();
     const b = setup();
-    a.listInboxCases.mockResolvedValueOnce({ items: [item('a')] });
-    b.listInboxCases.mockResolvedValueOnce({ items: [item('b')] });
+    let aCalls = 0;
+    a.listInboxCases.mockImplementation(async () => ({
+      items: ++aCalls <= 2 ? [item('a')] : [],
+    }));
+    b.listInboxCases.mockResolvedValue({ items: [item('b')] });
     const useSnapshot = (scope?: string) =>
       useInboxDecisionSnapshot(a.client, scope);
     const original = renderHook(() => useSnapshot('one'));
@@ -122,28 +168,50 @@ describe('useInboxDecisionSnapshot', () => {
     changing.rerender(undefined);
     changing.result.current.refresh();
     expect(changing.result.current).toMatchObject(unavailable);
-    expect(a.getInboxAgentStatus).toHaveBeenCalledTimes(2);
+    expect(a.getInboxAgentStatus).toHaveBeenCalledTimes(3);
     expect(original.result.current.cases).toEqual([item('a')]);
   });
 
-  it('reuses an in-flight request when asked while a plain refresh still restarts it', async () => {
+  it('marks a failed refresh separately from an empty result and retries when a subscriber joins', async () => {
     const { client, listInboxCases } = setup();
-    const pending = Promise.withResolvers<DaemonInboxCasePage>();
     listInboxCases
-      .mockReturnValueOnce(pending.promise)
-      .mockResolvedValueOnce({ items: [item('fresh')] });
-    const { result } = renderHook(() =>
-      useInboxDecisionSnapshot(client, 'scope'),
-    );
+      .mockResolvedValueOnce({ items: [item('a')] })
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce({ items: [] })
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce({ items: [item('a'), item('b')] });
+    const useSnapshot = () => useInboxDecisionSnapshot(client, 'scope');
+    const sidebar = renderHook(useSnapshot);
     await act(async () => {});
-    await act(async () => result.current.refresh({ reuseInFlight: true }));
-    expect(listInboxCases).toHaveBeenCalledTimes(1);
-    expect(listInboxCases.mock.calls[0][1]?.aborted).toBe(false);
-    await act(async () => pending.resolve({ items: [item('first')] }));
-    expect(result.current.cases).toEqual([item('first')]);
-    await act(async () => result.current.refresh({ reuseInFlight: true }));
-    expect(listInboxCases).toHaveBeenCalledTimes(2);
-    expect(result.current.cases).toEqual([item('fresh')]);
+    expect(sidebar.result.current).toMatchObject({
+      available: true,
+      cases: [item('a')],
+    });
+    expect(sidebar.result.current.failed).toBeUndefined();
+
+    await act(async () => sidebar.result.current.refresh());
+    expect(sidebar.result.current).toMatchObject(unavailable);
+    expect(sidebar.result.current.failed).toBe(true);
+
+    await act(async () => sidebar.result.current.refresh());
+    expect(sidebar.result.current).toMatchObject({
+      available: true,
+      cases: [],
+    });
+    expect(sidebar.result.current.failed).toBeUndefined();
+
+    await act(async () => sidebar.result.current.refresh());
+    expect(sidebar.result.current.failed).toBe(true);
+
+    const panel = renderHook(useSnapshot);
+    await act(async () => {});
+    expect(listInboxCases).toHaveBeenCalledTimes(5);
+    expect(sidebar.result.current).toMatchObject({
+      available: true,
+      cases: [item('a'), item('b')],
+    });
+    expect(sidebar.result.current.failed).toBeUndefined();
+    expect(panel.result.current).toBe(sidebar.result.current);
   });
 
   it('ignores superseded pages even when the transport ignores cancellation', async () => {
@@ -205,6 +273,56 @@ describe('useInboxDecisionSnapshot', () => {
     expect(result.current).toMatchObject(unavailable);
     await act(async () => result.current.refresh());
     expect(result.current.available).toBe(true);
+  });
+
+  it('refreshes subscribed snapshots on the wake cadence only while reminders are pending', async () => {
+    vi.useFakeTimers();
+    window.localStorage.clear();
+    try {
+      const { client, listInboxCases } = setup();
+      const waiting = item('wake', 7);
+      listInboxCases
+        .mockResolvedValueOnce({ items: [waiting] })
+        .mockResolvedValueOnce({ items: [item('wake', 8)] });
+      const { result, unmount } = renderHook(() =>
+        useInboxDecisionSnapshot(client, 'scope'),
+      );
+      await act(async () => {});
+      expect(result.current.cases).toEqual([waiting]);
+
+      await act(async () => {
+        vi.advanceTimersByTime(60_000);
+      });
+      await act(async () => {});
+      expect(listInboxCases).toHaveBeenCalledTimes(1);
+
+      act(() => {
+        setCaseWake(
+          waiting,
+          {
+            kind: 'case_updated',
+            updatedAt: waiting.updatedAt,
+            eventVersions: getCaseEventVersions(waiting),
+          },
+          10_000,
+        );
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(30_000);
+      });
+      await act(async () => {});
+      expect(listInboxCases).toHaveBeenCalledTimes(2);
+      expect(result.current.cases).toEqual([item('wake', 8)]);
+
+      unmount();
+      await act(async () => {
+        vi.advanceTimersByTime(90_000);
+      });
+      expect(listInboxCases).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+      window.localStorage.clear();
+    }
   });
 
   it('falls back without fetching cases when off or unsupported', async () => {

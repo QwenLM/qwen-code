@@ -110,7 +110,11 @@ import type {
 } from './event-inbox-types';
 import { InboxAgent, useInboxAgent } from './InboxAgent';
 import { InboxAskDrawer } from './InboxAskDrawer';
-import type { InboxAskScope, InboxAskTarget } from './inbox-ask-context';
+import type {
+  InboxAskManualHandoff,
+  InboxAskScope,
+  InboxAskTarget,
+} from './inbox-ask-context';
 import {
   computeInboxBriefing,
   readBriefingWatermark,
@@ -121,8 +125,7 @@ import { InboxRecovery } from './InboxRecovery';
 import { InboxViews, type Bucket } from './InboxScheduler';
 import {
   resolveInboxDecisionScope,
-  useCaseWakeContext,
-  useEventInboxAttention,
+  useEventInboxAttentionWithWakeContext,
 } from './event-inbox-attention';
 import { useInboxDecisionSnapshot } from './use-inbox-decision-snapshot';
 import { useAutofixPrOptional } from '../autofixPr/AutofixPrContext';
@@ -210,6 +213,9 @@ export function EventInboxPanel({
   const [agentOpen, setAgentOpen] = useState<Bucket | false>();
   const [askOpen, setAskOpen] = useState(false);
   const [manualTrigger, setManualTrigger] = useState(0);
+  const [manualHandoff, setManualHandoff] = useState<
+    InboxAskManualHandoff & { seq: number }
+  >();
   const [selectedCase, setSelectedCase] = useState<DaemonInboxCase>();
   const [agentViewContext, setAgentViewContext] = useState<{
     bucket: Bucket;
@@ -220,18 +226,16 @@ export function EventInboxPanel({
   const [briefingWatermark, setBriefingWatermark] =
     useState<InboxBriefingWatermark>();
   const watermarkScopeRef = useRef<string | undefined>(undefined);
-  const decisionsRef = useRef(decisions);
-  decisionsRef.current = decisions;
-  const reusedDecisionSnapshotRef = useRef(false);
   const showingAgent = Boolean(agent && agentOpen);
   const hasAgent = Boolean(agent);
   useEffect(() => {
     setAgentOpen(undefined);
     setAskOpen(false);
+    setManualTrigger(0);
+    setManualHandoff(undefined);
     setSelectedCase(undefined);
     watermarkScopeRef.current = undefined;
     setBriefingWatermark(undefined);
-    reusedDecisionSnapshotRef.current = decisionsRef.current.available;
   }, [workspace.client, scope]);
   useEffect(() => {
     if (!hasAgent || !decisions.available || agentOpen !== undefined) return;
@@ -247,17 +251,12 @@ export function EventInboxPanel({
     watermarkScopeRef.current = scope;
     const existing = readBriefingWatermark(scope);
     if (!existing) {
-      reusedDecisionSnapshotRef.current = false;
       const baseline = writeBriefingWatermark(scope, decisions.cases);
       setBriefingWatermark(baseline);
       return;
     }
     setBriefingWatermark(existing);
-    if (reusedDecisionSnapshotRef.current) {
-      reusedDecisionSnapshotRef.current = false;
-      refreshDecisions({ reuseInFlight: true });
-    }
-  }, [decisions.available, decisions.cases, refreshDecisions, scope]);
+  }, [decisions.available, decisions.cases, scope]);
   const handleViewContextChange = useCallback(
     (bucket: Bucket, visibleCount: number) => {
       setAgentViewContext((prev) =>
@@ -1077,14 +1076,16 @@ export function EventInboxPanel({
     () => [...sessionsByIdentity.values()],
     [sessionsByIdentity],
   );
-  const manualAttention = useEventInboxAttention({
-    client: workspace.client,
-    enabled: showingAgent,
-    workspaceCwds: pollableLiveStateWorkspaceCwds,
-    sessions: manualAttentionSessions,
-    daemonIssues,
-    prWatchNeedsHumanCount: prWatchSummary?.needsHumanCount ?? 0,
-  });
+  const { attention: manualAttention, wakeContext } =
+    useEventInboxAttentionWithWakeContext({
+      client: workspace.client,
+      enabled: showingAgent,
+      workspaces: registeredWorkspaces,
+      workspaceCwds: pollableLiveStateWorkspaceCwds,
+      sessions: manualAttentionSessions,
+      daemonIssues,
+      prWatchNeedsHumanCount: prWatchSummary?.needsHumanCount ?? 0,
+    });
   const alerts = useMemo(
     () =>
       showingAgent
@@ -1103,13 +1104,6 @@ export function EventInboxPanel({
         : [],
     [showingAgent, watches],
   );
-  const wakeContext = useCaseWakeContext({
-    client: workspace.client,
-    enabled: showingAgent,
-    workspaces: registeredWorkspaces,
-    workspaceCwds: pollableLiveStateWorkspaceCwds,
-    sessions: manualAttentionSessions,
-  });
   const briefing = useMemo(() => {
     if (!decisions.available || !scope) return undefined;
     const activeCount = schedulerStatus
@@ -1156,22 +1150,36 @@ export function EventInboxPanel({
           : {}),
       };
     }
+    const viewWorkspaceId =
+      workspaceFilter !== ALL_WORKSPACES_FILTER &&
+      workspaceFilter !== STANDALONE_WORKSPACE_FILTER
+        ? registeredWorkspaces?.find((entry) => entry.cwd === workspaceFilter)
+            ?.id
+        : undefined;
+    const selectedWorkspaceId = selectedItem?.card?.workspaceCwd
+      ? registeredWorkspaces?.find(
+          (entry) => entry.cwd === selectedItem.card?.workspaceCwd,
+        )?.id
+      : undefined;
     return {
       view: t(`eventInbox.tab.${activeTab}`),
       filter,
+      binding,
+      ...(viewWorkspaceId ? { workspaceId: viewWorkspaceId } : {}),
       searchQuery: searchQuery.trim() || undefined,
       visibleCount: visibleItems.length,
       ...(selectedItem
         ? {
             selected: {
               kind: 'event' as const,
-              id: selectedItem.id,
+              eventKind: selectedItem.kind,
               title: formatEventHeadline(selectedItem, t),
               summary:
                 selectedItem.card?.label ?? selectedItem.daemonIssue?.message,
-              workspaceId: selectedItem.card?.workspaceCwd || undefined,
+              ...(selectedWorkspaceId
+                ? { workspaceId: selectedWorkspaceId }
+                : {}),
               sessionId: selectedItem.card?.sessionId,
-              eventIds: [selectedItem.id],
             },
           }
         : {}),
@@ -1180,13 +1188,16 @@ export function EventInboxPanel({
     activeTab,
     agentViewContext.bucket,
     agentViewContext.visibleCount,
+    binding,
     filter,
+    registeredWorkspaces,
     searchQuery,
     selectedCase,
     selectedItem,
     showingAgent,
     t,
     visibleItems.length,
+    workspaceFilter,
   ]);
   const showSideOverlay = isNarrow && selectedItem !== undefined;
   const narrowOverlayRef = useRef<HTMLDivElement>(null);
@@ -1230,6 +1241,7 @@ export function EventInboxPanel({
           onViewContextChange={handleViewContextChange}
           onStatusChange={setSchedulerStatus}
           manualTrigger={manualTrigger}
+          manualHandoff={manualHandoff}
           attention={
             alerts.length || prAlerts.length ? (
               <details className="max-h-48 overflow-y-auto rounded-md border p-2">
@@ -1275,12 +1287,14 @@ export function EventInboxPanel({
           }
           onEvents={() => {
             setManualTrigger(0);
+            setManualHandoff(undefined);
             setAgentOpen(false);
             selectEventById(undefined);
             setActiveTab('all');
           }}
           onClose={() => {
             setManualTrigger(0);
+            setManualHandoff(undefined);
             setAgentOpen(false);
           }}
         />
@@ -1291,17 +1305,18 @@ export function EventInboxPanel({
           onClose={() => setAskOpen(false)}
           client={workspace.client}
           initial={agent}
+          workspaces={registeredWorkspaces}
           scopeDefault={askScopeDefault}
           target={askTarget}
           narrow={isNarrow}
-          onInspectEvent={(eventId) => {
-            setAskOpen(false);
-            setAgentOpen(false);
-            selectEventById(eventId);
-          }}
-          onOpenManual={() => {
+          onOpenManual={(handoff) => {
             setAskOpen(false);
             setAgentOpen('decisions');
+            setManualHandoff((prev) => ({
+              result: handoff.result,
+              model: handoff.model,
+              seq: (prev?.seq ?? 0) + 1,
+            }));
             setManualTrigger((value) => value + 1);
           }}
         />
@@ -1371,6 +1386,7 @@ export function EventInboxPanel({
                   title={t('eventInbox.agent.title')}
                   onClick={() => {
                     setManualTrigger(0);
+                    setManualHandoff(undefined);
                     void agent.refresh();
                     refreshDecisions();
                     setAgentOpen('decisions');
@@ -1419,6 +1435,7 @@ export function EventInboxPanel({
               onEvents={() => setActiveTab('all')}
               onSelect={(bucket) => {
                 setManualTrigger(0);
+                setManualHandoff(undefined);
                 setAgentOpen(bucket);
               }}
             />

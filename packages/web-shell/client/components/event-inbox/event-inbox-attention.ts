@@ -24,6 +24,7 @@ import {
 } from './event-inbox-model.js';
 import { groupInboxCases } from './inbox-case-groups.js';
 import {
+  clearResolvedCaseWakes,
   partitionSnoozedCases,
   useCaseWakeMap,
   type CaseWakeContext,
@@ -146,21 +147,7 @@ function attentionSession(
   };
 }
 
-export function useEventInboxAttentionCount(
-  input: Parameters<typeof useEventInboxAttention>[0],
-): number {
-  return useEventInboxAttention(input).count;
-}
-
-export function useEventInboxAttention({
-  client,
-  enabled,
-  workspaceCwds,
-  sessions,
-  standaloneSessions = EMPTY_STANDALONE_SESSIONS,
-  daemonIssues,
-  prWatchNeedsHumanCount,
-}: {
+export interface EventInboxAttentionInput {
   client: DaemonClient;
   enabled: boolean;
   workspaceCwds: readonly string[];
@@ -170,7 +157,22 @@ export function useEventInboxAttention({
   standaloneSessions?: readonly DaemonSessionSummary[];
   daemonIssues: readonly DaemonStatusReportIssue[];
   prWatchNeedsHumanCount: number;
-}) {
+}
+
+interface InboxCatalogStoreState {
+  store: ReturnType<typeof getSessionCatalogStore>;
+  cwds: string[];
+  version: number;
+}
+
+function useInboxCatalogStoreState({
+  client,
+  enabled,
+  workspaceCwds,
+}: Pick<
+  EventInboxAttentionInput,
+  'client' | 'enabled' | 'workspaceCwds'
+>): InboxCatalogStoreState {
   const store = useMemo(() => getSessionCatalogStore(client), [client]);
   const workspaceKey = useMemo(
     () => JSON.stringify(workspaceCwds),
@@ -180,10 +182,7 @@ export function useEventInboxAttention({
     () => JSON.parse(workspaceKey) as string[],
     [workspaceKey],
   );
-  const stableDaemonIssues =
-    daemonIssues.length > 0 ? daemonIssues : EMPTY_DAEMON_ISSUES;
   const [version, setVersion] = useState(0);
-
   useEffect(() => {
     if (!enabled) return;
     const bump = () => setVersion((value) => value + 1);
@@ -191,6 +190,30 @@ export function useEventInboxAttention({
       store.subscribeCatalog(bump),
       ...cwds.map((cwd) => store.subscribeLiveSessions(cwd, bump)),
     ];
+    return () => {
+      for (const unsubscribe of unsubscribers) unsubscribe();
+    };
+  }, [enabled, store, cwds]);
+  return { store, cwds, version };
+}
+
+function useInboxAttentionDerived(
+  {
+    enabled,
+    sessions,
+    standaloneSessions = EMPTY_STANDALONE_SESSIONS,
+    daemonIssues,
+    prWatchNeedsHumanCount,
+  }: EventInboxAttentionInput,
+  { store, cwds, version: catalogVersion }: InboxCatalogStoreState,
+) {
+  const stableDaemonIssues =
+    daemonIssues.length > 0 ? daemonIssues : EMPTY_DAEMON_ISSUES;
+  const [ackVersion, setAckVersion] = useState(0);
+
+  useEffect(() => {
+    if (!enabled) return;
+    const bump = () => setAckVersion((value) => value + 1);
     const onAckChange = () => bump();
     const onStorage = (event: StorageEvent) => {
       if (event.key !== null && event.key !== ACK_STORAGE_KEY) return;
@@ -199,18 +222,16 @@ export function useEventInboxAttention({
     window.addEventListener(INBOX_ACKS_CHANGED_EVENT, onAckChange);
     window.addEventListener('storage', onStorage);
     return () => {
-      for (const unsubscribe of unsubscribers) unsubscribe();
       window.removeEventListener(INBOX_ACKS_CHANGED_EVENT, onAckChange);
       window.removeEventListener('storage', onStorage);
     };
-  }, [enabled, store, cwds]);
+  }, [enabled]);
 
-  const derived = useMemo(() => {
+  return useMemo(() => {
+    void catalogVersion;
+    void ackVersion;
     if (!enabled)
-      return {
-        version,
-        attention: deriveEventInboxAttention({ sessions: [], ackMap: {} }),
-      };
+      return deriveEventInboxAttention({ sessions: [], ackMap: {} });
     const byIdentity = new Map<string, EventInboxAttentionSession>();
     for (const cwd of cwds) {
       for (const summary of store.peekWorkspaceSessions(cwd)) {
@@ -247,26 +268,34 @@ export function useEventInboxAttention({
         });
       }
     }
-    return {
-      version,
-      attention: deriveEventInboxAttention({
-        sessions: [...byIdentity.values()],
-        daemonIssues: stableDaemonIssues,
-        prWatchNeedsHumanCount,
-        ackMap: readInboxAckMap(),
-      }),
-    };
+    return deriveEventInboxAttention({
+      sessions: [...byIdentity.values()],
+      daemonIssues: stableDaemonIssues,
+      prWatchNeedsHumanCount,
+      ackMap: readInboxAckMap(),
+    });
   }, [
     enabled,
     store,
-    version,
+    catalogVersion,
+    ackVersion,
     cwds,
     sessions,
     standaloneSessions,
     stableDaemonIssues,
     prWatchNeedsHumanCount,
   ]);
-  return derived.attention;
+}
+
+export function useEventInboxAttentionCount(
+  input: EventInboxAttentionInput,
+): number {
+  return useEventInboxAttention(input).count;
+}
+
+export function useEventInboxAttention(input: EventInboxAttentionInput) {
+  const catalog = useInboxCatalogStoreState(input);
+  return useInboxAttentionDerived(input, catalog);
 }
 
 export interface CaseWakeWorkspaceRef {
@@ -280,6 +309,8 @@ export interface CaseWakeSessionInfo {
   sessionId: string;
   workspaceCwd?: string;
   hasActivePrompt?: boolean;
+  activeWorkState?: 'active' | 'idle' | 'unknown' | 'unsupported';
+  hasRunningBackgroundTasks?: boolean;
   isWaitingForPermission?: boolean;
   isWaitingForUserQuestion?: boolean;
 }
@@ -287,6 +318,8 @@ export interface CaseWakeSessionInfo {
 function isSessionBusyFlag(session: CaseWakeSessionInfo): boolean {
   return (
     session.hasActivePrompt === true ||
+    session.activeWorkState === 'active' ||
+    session.hasRunningBackgroundTasks === true ||
     session.isWaitingForPermission === true ||
     session.isWaitingForUserQuestion === true
   );
@@ -337,7 +370,6 @@ export function buildCaseWakeContext({
       }
       for (const live of store.getLiveSessions(cwd)) {
         const key = JSON.stringify([cwd, live.sessionId]);
-        if (!statusByKey.has(key)) continue;
         statusByKey.set(key, isSessionBusyFlag(live) ? 'busy' : 'idle');
       }
     }
@@ -353,6 +385,26 @@ export function buildCaseWakeContext({
   };
 }
 
+function useWakeContextFromCatalog({
+  workspaces,
+  sessions,
+  catalog,
+}: {
+  workspaces?: readonly CaseWakeWorkspaceRef[];
+  sessions: readonly CaseWakeSessionInfo[];
+  catalog: InboxCatalogStoreState;
+}): CaseWakeContext {
+  return useMemo(() => {
+    void catalog.version;
+    return buildCaseWakeContext({
+      workspaces,
+      sessions,
+      store: catalog.store,
+      workspaceCwds: catalog.cwds,
+    });
+  }, [workspaces, sessions, catalog.store, catalog.cwds, catalog.version]);
+}
+
 export function useCaseWakeContext({
   client,
   enabled,
@@ -366,37 +418,30 @@ export function useCaseWakeContext({
   workspaceCwds: readonly string[];
   sessions: readonly CaseWakeSessionInfo[];
 }): CaseWakeContext {
-  const store = useMemo(() => getSessionCatalogStore(client), [client]);
-  const workspaceKey = useMemo(
-    () => JSON.stringify(workspaceCwds),
-    [workspaceCwds],
-  );
-  const cwds = useMemo(
-    () => JSON.parse(workspaceKey) as string[],
-    [workspaceKey],
-  );
-  const [liveVersion, setLiveVersion] = useState(0);
-  useEffect(() => {
-    if (!enabled) return;
-    const bump = () => setLiveVersion((value) => value + 1);
-    const unsubscribers = [
-      store.subscribeCatalog(bump),
-      ...cwds.map((cwd) => store.subscribeLiveSessions(cwd, bump)),
-    ];
-    return () => {
-      for (const unsubscribe of unsubscribers) unsubscribe();
-    };
-  }, [enabled, store, cwds]);
+  const catalog = useInboxCatalogStoreState({
+    client,
+    enabled,
+    workspaceCwds,
+  });
+  return useWakeContextFromCatalog({ workspaces, sessions, catalog });
+}
 
-  return useMemo(() => {
-    void liveVersion;
-    return buildCaseWakeContext({
-      workspaces,
-      sessions,
-      store,
-      workspaceCwds: cwds,
-    });
-  }, [workspaces, sessions, store, cwds, liveVersion]);
+export function useEventInboxAttentionWithWakeContext(
+  input: EventInboxAttentionInput & {
+    workspaces?: readonly CaseWakeWorkspaceRef[];
+  },
+): {
+  attention: ReturnType<typeof deriveEventInboxAttention>;
+  wakeContext: CaseWakeContext;
+} {
+  const catalog = useInboxCatalogStoreState(input);
+  const attention = useInboxAttentionDerived(input, catalog);
+  const wakeContext = useWakeContextFromCatalog({
+    workspaces: input.workspaces,
+    sessions: input.sessions,
+    catalog,
+  });
+  return { attention, wakeContext };
 }
 
 export function useEventInboxBadgeAttentionCount({
@@ -422,39 +467,32 @@ export function useEventInboxBadgeAttentionCount({
     client,
     enabled ? resolveInboxDecisionScope(workspaces) : undefined,
   );
+  const { attention: manual, wakeContext } =
+    useEventInboxAttentionWithWakeContext({
+      client,
+      enabled,
+      workspaces,
+      workspaceCwds,
+      sessions,
+      standaloneSessions,
+      daemonIssues,
+      prWatchNeedsHumanCount,
+    });
   const wakeMap = useCaseWakeMap(enabled && decisions.available);
-  const wakeContext = useCaseWakeContext({
-    client,
-    enabled: enabled && decisions.available,
-    workspaces,
-    workspaceCwds,
-    sessions,
-  });
-  const manual = useEventInboxAttention({
-    client,
-    enabled,
-    workspaceCwds,
-    sessions,
-    standaloneSessions,
-    daemonIssues,
-    prWatchNeedsHumanCount,
-  });
+  const partitioned = useMemo(() => {
+    if (!enabled || !decisions.available) return undefined;
+    return partitionSnoozedCases(decisions.cases, wakeMap, wakeContext);
+  }, [enabled, decisions.available, decisions.cases, wakeMap, wakeContext]);
+
+  useEffect(() => {
+    if (partitioned?.resolvedWakes.length) {
+      clearResolvedCaseWakes(partitioned.resolvedWakes);
+    }
+  }, [partitioned]);
 
   return useMemo(() => {
     if (!enabled) return 0;
-    if (!decisions.available) return manual.count;
-    const { active } = partitionSnoozedCases(
-      decisions.cases,
-      wakeMap,
-      wakeContext,
-    );
-    return groupInboxCases(active).length + manual.count;
-  }, [
-    enabled,
-    decisions.available,
-    decisions.cases,
-    wakeMap,
-    wakeContext,
-    manual.count,
-  ]);
+    if (!partitioned) return manual.count;
+    return groupInboxCases(partitioned.active).length + manual.count;
+  }, [enabled, partitioned, manual.count]);
 }

@@ -6,7 +6,7 @@
 
 import { aotBundleDir } from '@qwen-code/qwen-code-core/utils/bundlePaths.js';
 import { getJsInterpreterCommand } from '@qwen-code/qwen-code-core/utils/runtime-info.js';
-import type { DaemonStatusResponse } from '../serve/daemon-status.js';
+import type { DaemonStatusResponse } from '@qwen-code/serve/daemon-status.js';
 import { commandMetadata } from './command-metadata.js';
 import { createDaemonCleanupCommand } from './daemon-cleanup.js';
 import { daemonLinkCommand } from './daemon-link.js';
@@ -18,7 +18,7 @@ import {
   pidResolvableHere,
   processStartMatchesRecord,
   processStartTime,
-} from '../serve/daemon-identity.js';
+} from '@qwen-code/serve/daemon-identity.js';
 export {
   listenerIdentityVerified,
   pidResolvableHere,
@@ -43,9 +43,9 @@ import {
   type DaemonDiscoveryEntry,
   type DaemonDiscoveryManagedLocalApprovalMode,
   type DaemonDiscoveryRecord,
-} from '../serve/daemon-discovery.js';
+} from '@qwen-code/serve/daemon-discovery.js';
 import { isFullyQualifiedPath } from '../config/storage-paths-lite.js';
-import { isLoopbackBind } from '../serve/loopback-binds.js';
+import { isLoopbackBind } from '@qwen-code/serve/loopback-binds.js';
 import {
   ignoreBrokenPipe,
   writeStderrLine,
@@ -76,7 +76,7 @@ import {
   type DaemonLogSource,
   type ManagedDatabaseCliOptionInput,
 } from './daemon-managed.js';
-import type { ManagedLocalDatabaseCliInput } from '../serve/managed-local-database.js';
+import type { ManagedLocalDatabaseCliInput } from '@qwen-code/serve/managed-local-database.js';
 import type { ManagedLocalOpsStatusResponse } from '@qwen-code/sdk/daemon';
 
 const HEALTH_TIMEOUT_MS = 1_000;
@@ -861,7 +861,7 @@ export async function canonicalizeStartWorkspaces(
   rawWorkspaces: readonly string[],
 ): Promise<string[]> {
   const { validateAndCanonicalizeWorkspaceInput } = await import(
-    '../serve/run-qwen-serve.js'
+    '@qwen-code/serve/run-qwen-serve.js'
   );
   return rawWorkspaces.map((workspace) =>
     validateAndCanonicalizeWorkspaceInput(path.resolve(workspace)),

@@ -4,10 +4,18 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { DaemonInboxAnalysis } from '@qwen-code/sdk/daemon';
+
 export type InboxAskScope = 'all' | 'view' | 'selected';
+
+export interface InboxAskManualHandoff {
+  result: DaemonInboxAnalysis;
+  model: string;
+}
 
 export interface InboxAskSelectedTarget {
   kind?: 'case' | 'event';
+  eventKind?: string;
   id?: string;
   title?: string;
   summary?: string;
@@ -20,6 +28,7 @@ export interface InboxAskSelectedTarget {
 export interface InboxAskTarget {
   view?: string;
   filter?: string;
+  binding?: string;
   workspaceId?: string;
   searchQuery?: string;
   visibleCount?: number;
@@ -98,6 +107,7 @@ export function hasInboxAskViewContext(target?: InboxAskTarget): boolean {
   return Boolean(
     sanitizeField(target.view, 80) ||
       sanitizeField(target.filter, 80) ||
+      sanitizeField(target.binding, 80) ||
       sanitizeField(target.workspaceId, 80) ||
       sanitizeField(target.searchQuery, 80) ||
       isValidVisibleCount(target.visibleCount),
@@ -116,10 +126,12 @@ function buildContextPayload(
     const payload: Record<string, unknown> = { scope: 'view' };
     const view = sanitizeField(target?.view, 80);
     const filter = sanitizeField(target?.filter, 80);
+    const binding = sanitizeField(target?.binding, 80);
     const workspaceId = sanitizeField(target?.workspaceId, 80);
     const searchQuery = sanitizeField(target?.searchQuery, 80);
     if (view) payload['view'] = view;
     if (filter) payload['filter'] = filter;
+    if (binding) payload['binding'] = binding;
     if (workspaceId) payload['workspaceId'] = workspaceId;
     if (searchQuery) payload['searchQuery'] = searchQuery;
     if (isValidVisibleCount(target?.visibleCount)) {
@@ -137,6 +149,7 @@ function buildContextPayload(
   if (raw.kind === 'case' || raw.kind === 'event') {
     selected['kind'] = raw.kind;
   }
+  const eventKind = sanitizeField(raw.eventKind, 40);
   const id = sanitizeField(raw.id, 80);
   const title = sanitizeField(raw.title, 120);
   const summary = sanitizeField(raw.summary, 200);
@@ -144,6 +157,7 @@ function buildContextPayload(
   const workspaceId = sanitizeField(raw.workspaceId, 80);
   const sessionId = sanitizeField(raw.sessionId, 80);
   const eventIds = sanitizeEventIds(raw.eventIds);
+  if (eventKind) selected['eventKind'] = eventKind;
   if (id) selected['id'] = id;
   if (title) selected['title'] = title;
   if (summary) selected['summary'] = summary;
@@ -162,7 +176,12 @@ function serializeBoundedContext(payload: Record<string, unknown>): string {
 
   const trimmed: Record<string, unknown> = { ...payload };
   if (trimmed['scope'] === 'view') {
-    for (const dropKey of ['searchQuery', 'filter', 'workspaceId'] as const) {
+    for (const dropKey of [
+      'searchQuery',
+      'binding',
+      'filter',
+      'workspaceId',
+    ] as const) {
       if (!(dropKey in trimmed)) continue;
       delete trimmed[dropKey];
       serialized = JSON.stringify(trimmed);
@@ -207,6 +226,15 @@ function serializeBoundedContext(payload: Record<string, unknown>): string {
   }
 
   return JSON.stringify({ scope: payload['scope'] });
+}
+
+export function buildInboxAskContextKey(
+  scope: InboxAskScope,
+  target?: InboxAskTarget,
+): string {
+  const payload = buildContextPayload(scope, target);
+  delete payload['visibleCount'];
+  return serializeBoundedContext(payload);
 }
 
 export function buildInboxAskPrompt(

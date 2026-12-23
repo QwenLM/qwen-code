@@ -33,6 +33,7 @@ import { groupInboxCases } from './inbox-case-groups';
 import {
   caseWakeKey,
   clearCaseWake,
+  clearResolvedCaseWakes,
   evaluateCaseWake,
   partitionSnoozedCases,
   setCaseWake,
@@ -84,6 +85,7 @@ async function readPage(
     filter === 'decisions' || filter === 'processing' || filter === 'done'
       ? buckets[filter]
       : [filter];
+  const seen = new Set<string>();
   for (;;) {
     const page = await client.listInboxCases(
       { state: states.length === 1 ? states[0] : undefined, cursor },
@@ -92,6 +94,8 @@ async function readPage(
     signal.throwIfAborted();
     const items = page.items.filter((item) => states.includes(item.state));
     if (items.length || !page.nextCursor) return { ...page, items };
+    if (seen.has(page.nextCursor)) return { items: [] };
+    seen.add(page.nextCursor);
     cursor = page.nextCursor;
   }
 }
@@ -158,6 +162,21 @@ async function fetchInboxEventSnapshot(
 }
 
 const row = 'flex flex-wrap items-center gap-1';
+
+function dispatchUnconfirmed(history: DaemonInboxCaseDetail['history']) {
+  for (let i = history.length - 1; i >= 0; i--) {
+    const reason = history[i]?.reason;
+    if (
+      reason === 'not_delivered' ||
+      reason === 'receipt' ||
+      reason === 'bound' ||
+      reason === 'late_receipt'
+    )
+      return false;
+    if (reason === 'intent' || reason === 'receipt_unknown') return true;
+  }
+  return false;
+}
 
 export function InboxViews({
   active,
@@ -244,7 +263,10 @@ export function InboxScheduler({
     revision: number;
     policy: DaemonInboxAgentPolicy;
   }>();
-  const [preview, setPreview] = useState<DaemonInboxAgentPreview>();
+  const [preview, setPreview] = useState<{
+    key: string;
+    value: DaemonInboxAgentPreview;
+  }>();
   const [notice, setNotice] = useState('');
   const preferenceSuggestions = useMemo(
     () => derivePreferenceSuggestions(view?.settings, preferenceState),
@@ -255,16 +277,61 @@ export function InboxScheduler({
   const settingsPanel = useRef<HTMLDivElement>(null);
   const decisionsRef = useRef(decisions);
   decisionsRef.current = decisions;
+  const openRef = useRef(open);
+  openRef.current = open;
   const item = detail?.case;
   const proposal = item?.decision;
-  const refs =
-    item?.eventRefs ??
-    events?.map(({ id, version }) => ({ id, version })) ??
-    [];
+  const refs = item
+    ? item.eventRefs.map((ref) => ({ ...ref, workspaceId: item.workspaceId }))
+    : (events?.map(({ id, version, workspaceId }) => ({
+        id,
+        version,
+        workspaceId,
+      })) ?? []);
+  const refKey = refs
+    .map(
+      ({ id, version, workspaceId }) => `${workspaceId ?? ''}/${id}@${version}`,
+    )
+    .join('\n');
+  const refKeyRef = useRef(refKey);
+  refKeyRef.current = refKey;
+  const lastRefKey = useRef(refKey);
+  const visiblePreview = preview?.key === refKey ? preview.value : undefined;
+  const last = detail?.history.at(-1);
+  const lastReason = last?.reason;
+  const rejected = lastReason === 'reject' && last?.decisionId === proposal?.id;
+  const actionable =
+    item?.state === 'awaiting_user' &&
+    !!proposal &&
+    (rejected || proposal.caseRevision === item.revision);
+  const manualNotice =
+    !proposal &&
+    (lastReason === 'human_review' ||
+      lastReason === 'pr_ready_to_merge' ||
+      lastReason === 'pr_merged_cleanup');
+  const diagnosisReady =
+    item?.state === 'awaiting_user' &&
+    !proposal &&
+    lastReason === 'readonly_diagnosis_ready';
+  const unconfirmed = detail ? dispatchUnconfirmed(detail.history) : false;
+  const canRetry =
+    !!item &&
+    !manualNotice &&
+    !diagnosisReady &&
+    (item.state === 'awaiting_user' ||
+      item.state === 'deferred' ||
+      item.state === 'ready');
+  const canCancel =
+    !!item && item.state !== 'completed' && item.state !== 'cancelled';
+  const showCancelRow = canCancel && !actionable;
+  const canAct = actionable || canRetry || showCancelRow;
   const useSnapshotDecisions = Boolean(
     decisions?.available && bucket === 'decisions' && filter === 'decisions',
   );
-  const { groups, allGroups, snoozed } = useMemo(() => {
+  const snapshotFailed = Boolean(
+    decisions?.failed && bucket === 'decisions' && filter === 'decisions',
+  );
+  const { groups, allGroups, snoozed, resolvedWakes } = useMemo(() => {
     const raw = useSnapshotDecisions
       ? (decisions?.cases ?? [])
       : (page?.items ?? []);
@@ -274,10 +341,16 @@ export function InboxScheduler({
         groups: groupInboxCases(partitioned.active),
         allGroups: groupInboxCases(raw),
         snoozed: partitioned.snoozed,
+        resolvedWakes: partitioned.resolvedWakes,
       };
     }
     const grouped = groupInboxCases(raw);
-    return { groups: grouped, allGroups: grouped, snoozed: [] };
+    return {
+      groups: grouped,
+      allGroups: grouped,
+      snoozed: [],
+      resolvedWakes: [],
+    };
   }, [
     bucket,
     decisions?.cases,
@@ -287,6 +360,12 @@ export function InboxScheduler({
     wakeContext,
     wakeMap,
   ]);
+
+  useEffect(() => {
+    if (resolvedWakes.length) {
+      clearResolvedCaseWakes(resolvedWakes);
+    }
+  }, [resolvedWakes]);
   const hasMore = !useSnapshotDecisions && Boolean(page?.nextCursor);
   const selectedGroup = useMemo(
     () =>
@@ -353,6 +432,15 @@ export function InboxScheduler({
     [onDetailOpenChange, closeDetailRef],
   );
 
+  useEffect(() => {
+    if (lastRefKey.current === refKey) return;
+    lastRefKey.current = refKey;
+    setPreview(undefined);
+    setNotice((current) =>
+      current === 'staleManual' || current === 'staleEvents' ? '' : current,
+    );
+  }, [refKey]);
+
   const load = useCallback(
     async (
       signal: AbortSignal,
@@ -360,11 +448,11 @@ export function InboxScheduler({
       id?: string,
       discover = false,
     ) => {
-      if (!id) setDetail(undefined);
+      setDetail(undefined);
       setPreview(undefined);
       const useSnapshot =
         state === 'decisions' && Boolean(decisionsRef.current?.available);
-      if (!useSnapshot) setPage(undefined);
+      setPage(undefined);
       setStatus(undefined);
       const snapshot = await client.getInboxAgentSettings(signal);
       if (signal.aborted) return;
@@ -390,6 +478,7 @@ export function InboxScheduler({
 
   useEffect(() => {
     const hasSnapshot = Boolean(decisionsRef.current?.available);
+    const discover = !hasSnapshot && !openRef.current;
     setView(undefined);
     setPage(undefined);
     setStatus(undefined);
@@ -404,7 +493,7 @@ export function InboxScheduler({
     controller.current = new AbortController();
     const { signal } = controller.current;
     setBusy(true);
-    void load(signal, start, undefined, !hasSnapshot)
+    void load(signal, start, undefined, discover)
       .catch((error) => {
         if (!signal.aborted && error?.status !== 404) setNotice('failed');
       })
@@ -416,8 +505,19 @@ export function InboxScheduler({
 
   async function run(
     operation: (signal: AbortSignal) => Promise<void>,
-    reloadOnError = false,
-    refreshDecisions = reloadOnError,
+    {
+      reloadOnError = false,
+      reloadOnConflict = true,
+      conflictNotice = 'conflict',
+      refreshDecisions = reloadOnError,
+      isCurrent,
+    }: {
+      reloadOnError?: boolean;
+      reloadOnConflict?: boolean;
+      conflictNotice?: string;
+      refreshDecisions?: boolean;
+      isCurrent?: () => boolean;
+    } = {},
   ) {
     if (busy) return;
     const request = new AbortController();
@@ -429,14 +529,16 @@ export function InboxScheduler({
     try {
       await operation(signal);
     } catch (error) {
-      if (signal.aborted) return;
+      if (signal.aborted || (isCurrent && !isCurrent())) return;
       const conflict =
         typeof error === 'object' &&
         error !== null &&
         'status' in error &&
         error.status === 409;
-      setNotice(conflict ? 'conflict' : 'failed');
-      if (reloadOnError || conflict) {
+      setNotice(
+        conflict ? (reloadOnConflict ? 'conflict' : conflictNotice) : 'failed',
+      );
+      if (reloadOnError || (conflict && reloadOnConflict)) {
         setPendingDraftPolicy(undefined);
         setView(undefined);
         try {
@@ -467,46 +569,72 @@ export function InboxScheduler({
         setNotice('saved');
         await load(signal, filter);
       },
-      false,
-      true,
+      { refreshDecisions: true },
     );
   }
 
   function decide(choice: DaemonInboxCaseChoice['choice'], sessionId?: string) {
-    if (!item || !proposal) return;
-    const base = { revision: item.revision, decisionId: proposal.id };
-    let payload: DaemonInboxCaseChoice;
+    if (!item) return;
+    const { id, revision } = item;
+    const approvedItem = item;
+    const submit = (
+      request: DaemonInboxCaseChoice,
+      approval?: {
+        item: DaemonInboxCase;
+        proposal: NonNullable<DaemonInboxCase['decision']>;
+      },
+    ) => {
+      setDetail(undefined);
+      void run(
+        async (signal) => {
+          const approvedEventKind = approval
+            ? resolveApprovalEventKind(
+                approval.item.workspaceId,
+                approval.item.eventRefs,
+                (await fetchInboxEventSnapshot(client, signal)) ?? events,
+              )
+            : undefined;
+          await client.decideInboxCase(id, request, signal);
+          if (approvedEventKind && approval) {
+            recordPreferenceApproval({
+              workspaceId: approval.item.workspaceId,
+              caseId: approval.item.id,
+              decisionId: approval.proposal.id,
+              action: approval.proposal.action,
+              playbookId: approval.proposal.playbookId,
+              eventKind: approvedEventKind,
+            });
+          }
+          if (!signal.aborted) await load(signal, filter, id);
+        },
+        { reloadOnError: true },
+      );
+    };
     if (choice === 'redirect') {
       const target = sessionId?.trim();
-      if (!target) return;
-      payload = { ...base, choice, sessionId: target };
-    } else {
-      payload = { ...base, choice };
+      if (!proposal || !target) return;
+      submit({
+        revision,
+        decisionId: proposal.id,
+        choice,
+        sessionId: target,
+      });
+      return;
     }
-    const approvedItem = item;
-    const approvedProposal = proposal;
-    void run(async (signal) => {
-      const approvedEventKind =
-        choice === 'accept'
-          ? resolveApprovalEventKind(
-              approvedItem.workspaceId,
-              approvedItem.eventRefs,
-              (await fetchInboxEventSnapshot(client, signal)) ?? events,
-            )
-          : undefined;
-      await client.decideInboxCase(approvedItem.id, payload, signal);
-      if (approvedEventKind) {
-        recordPreferenceApproval({
-          workspaceId: approvedItem.workspaceId,
-          caseId: approvedItem.id,
-          decisionId: approvedProposal.id,
-          action: approvedProposal.action,
-          playbookId: approvedProposal.playbookId,
-          eventKind: approvedEventKind,
-        });
-      }
-      if (!signal.aborted) await load(signal, filter, approvedItem.id);
-    }, true);
+    if (choice === 'cancel' || choice === 'retry') {
+      submit(
+        proposal
+          ? { revision, choice, decisionId: proposal.id }
+          : { revision, choice },
+      );
+      return;
+    }
+    if (proposal) {
+      submit(
+        { revision, choice, decisionId: proposal.id },
+        choice === 'accept' ? { item: approvedItem, proposal } : undefined,
+      );
+    }
   }
 
   function openCase(id: string) {
@@ -520,9 +648,24 @@ export function InboxScheduler({
 
   const caseList = (
     <div className="space-y-2">
-      {groups.length === 0 && (
-        <p>{filter === bucket ? t('eventInbox.home.empty') : label('empty')}</p>
-      )}
+      {groups.length === 0 &&
+        (snapshotFailed ? (
+          <div className="space-y-2">
+            <p role="status">{label('failed')}</p>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={busy}
+              onClick={() => decisions?.refresh()}
+            >
+              {label('retry')}
+            </Button>
+          </div>
+        ) : (
+          <p>
+            {filter === bucket ? t('eventInbox.home.empty') : label('empty')}
+          </p>
+        ))}
       {groups.map((group) => {
         const entry = group.items[0]!;
         const extra = group.items.length - 1;
@@ -652,7 +795,11 @@ export function InboxScheduler({
   const caseDetail = detail ? (
     <div className="mt-2 space-y-2">
       {selectedGroup && selectedGroup.items.length > 1 && (
-        <div className={row} role="group" aria-label={label('cases')}>
+        <div
+          className={`${row} min-w-0`}
+          role="group"
+          aria-label={label('cases')}
+        >
           {selectedGroup.items.map((member) => {
             const current =
               member.workspaceId === detail.case.workspaceId &&
@@ -663,6 +810,7 @@ export function InboxScheduler({
                 type="button"
                 size="xs"
                 variant={current ? 'secondary' : 'outline'}
+                className="h-auto max-w-full whitespace-normal text-start [overflow-wrap:anywhere]"
                 aria-pressed={current}
                 disabled={busy || current}
                 onClick={() => openCase(member.id)}
@@ -673,7 +821,42 @@ export function InboxScheduler({
           })}
         </div>
       )}
-      <InboxDecisionCard detail={detail} busy={busy} onDecide={decide} />
+      <InboxDecisionCard
+        detail={detail}
+        busy={busy}
+        onDecide={decide}
+        settingsRevision={view?.revision}
+        unconfirmed={unconfirmed}
+      />
+      {(canRetry || showCancelRow) && (
+        <div className={row}>
+          {canRetry && (
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={busy || unconfirmed}
+              onClick={() => decide('retry')}
+            >
+              {label('retry')}
+            </Button>
+          )}
+          {showCancelRow && (
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={busy}
+              onClick={() => decide('cancel')}
+            >
+              {label('cancel')}
+            </Button>
+          )}
+        </div>
+      )}
+      {unconfirmed && canAct && (
+        <p role="status" className="text-xs text-destructive">
+          {label('unconfirmed')}
+        </p>
+      )}
       <InboxCaseWakePicker
         item={detail.case}
         entry={activeWakeEntry}
@@ -701,6 +884,7 @@ export function InboxScheduler({
               setBucket(key);
               setFilter(key);
               setDetail(undefined);
+              setPage(undefined);
               if (key === 'decisions' && decisions?.available) {
                 decisions.refresh();
               } else {
@@ -734,8 +918,11 @@ export function InboxScheduler({
           {label('manual')}
         </Button>
       </div>
-      {open && (
-        <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-hidden [overflow-wrap:anywhere]">
+      {(open || view) && (
+        <div
+          hidden={!open}
+          className="flex min-h-0 flex-1 flex-col gap-2 overflow-hidden [overflow-wrap:anywhere]"
+        >
           <div className={`${row} shrink-0 text-xs text-muted-foreground`}>
             {status && (
               <span>
@@ -788,33 +975,37 @@ export function InboxScheduler({
               ref={settingsPanel}
               className="min-h-0 flex-1 space-y-2 overflow-y-auto"
             >
-              <p className="text-xs text-muted-foreground">
-                {label('evidence')}:{' '}
-                {refs.length
-                  ? refs.map((r) => `${r.id} @ ${r.version}`).join(', ')
-                  : label('select')}
-              </p>
               <InboxSchedulerSettings
                 view={view}
                 busy={busy}
                 draftPolicy={pendingDraftPolicy}
+                refs={refs}
                 onSave={save}
-                canPreview={refs.length > 0}
                 onEdit={() => setPreview(undefined)}
-                onPreview={(settings) =>
-                  void run(async (signal) => {
-                    const result = await client.previewInboxAgent(
-                      { settings, eventRefs: refs },
-                      signal,
-                    );
-                    if (!signal.aborted) setPreview(result);
-                  })
-                }
+                onPreview={(settings, eventRefs) => {
+                  const key = refKey;
+                  const isCurrent = () => key === refKeyRef.current;
+                  void run(
+                    async (signal) => {
+                      const result = await client.previewInboxAgent(
+                        { settings, eventRefs },
+                        signal,
+                      );
+                      if (!signal.aborted && isCurrent())
+                        setPreview({ key, value: result });
+                    },
+                    {
+                      reloadOnConflict: false,
+                      conflictNotice: item ? 'staleEvents' : 'staleManual',
+                      isCurrent,
+                    },
+                  );
+                }}
               />
-              {preview && (
+              {visiblePreview && (
                 <div role="status">
-                  {preview.matches.length
-                    ? preview.matches.map((match, i) => (
+                  {visiblePreview.matches.length
+                    ? visiblePreview.matches.map((match, i) => (
                         <p key={i}>
                           {match.eventId} ·{' '}
                           {t(`eventInbox.schedulerSettings.${match.mode}`)} ·{' '}

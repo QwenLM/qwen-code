@@ -12,8 +12,8 @@
 
 - G（S7 — 任务级稍后处理与条件唤醒）：
   - `inbox-case-wake.ts`：独立存储键 `qwen-web-shell-inbox-case-wakes-v1`，变更事件 `qwen:inbox-case-wakes-changed`，键格式 `caseWakeKey(workspaceId, id)`。支持 `CaseWakeCondition`：`{ kind: 'until'; until: number }`、`{ kind: 'session_idle'; sessionId: string; workspaceId: string }`、`{ kind: 'case_updated'; updatedAt: number; eventVersions: string[] }`。
-  - 导出 `readCaseWakeMap`、`setCaseWake`、`clearCaseWake`、`evaluateCaseWake(item: Case, entry: CaseWakeEntry, context: CaseWakeContext)`、`partitionSnoozedCases(items: readonly Case[], wakeMap: Readonly<CaseWakeMap>, context: CaseWakeContext)` 返回 `{ active: Case[]; snoozed: Array<{ item: Case; entry: CaseWakeEntry }> }`，以及 `useCaseWakeMap()`。
-  - 安全约束：当 `item.revision !== entry.revision`、`item.state !== 'awaiting_user'`、`until <= now`、目标会话变空闲或消失、或事件版本变化时一律自动早醒。绝不压制人工阻塞告警（权限、提问、未确认错误、daemon 告警）。后端 `defer` 保持原样且独立区分。
+  - 导出 `readCaseWakeMap`、`setCaseWake`、`clearCaseWake`、`clearResolvedCaseWakes`、`hasPendingCaseWakes`、`evaluateCaseWake(item: Case, entry: CaseWakeEntry, context: CaseWakeContext)`、`partitionSnoozedCases(items: readonly Case[], wakeMap: Readonly<CaseWakeMap>, context: CaseWakeContext)` 返回 `{ active: Case[]; snoozed: Array<{ item: Case; entry: CaseWakeEntry }>; resolvedWakes: CaseWakeEntry[] }`，以及 `useCaseWakeMap()`。分页重复行先按工作区和任务 ID 归并到最新修订再判断提醒；已履行的条目仅在仍为当前条目时清除，避免误删刚改设的新提醒。
+  - 安全约束：当 `item.revision !== entry.revision`、`item.state !== 'awaiting_user'`、`until <= now`、目标会话变空闲或消失、或事件版本变化时一律自动早醒。绝不压制人工阻塞告警（权限、提问、未确认错误、daemon 告警）。后端 `defer` 保持原样且独立区分。存在匹配当前已加载任务的待唤醒提醒时，共享决策快照每 30 秒刷新一次，覆盖收件箱面板关闭期间的更新。
   - `InboxCaseWakePicker.tsx`：参数 `{ item: Case; entry?: CaseWakeEntry; sessionBusy?: boolean; onSet: (condition: CaseWakeCondition) => void; onClear: () => void }`。提供 30 分钟后、2 小时后、明天上午、自定义合法未来时间（最多 30 天）、原会话空闲时（仅存在明确忙碌的 `item.sessionId` 时可选）与收到更新时；已有提醒时展示当前条件并支持一键立即唤醒。
 - H（S8 — 全局上下文问 AI 抽屉）：
   - `inbox-ask-context.ts`：导出 `InboxAskScope = 'all' | 'view' | 'selected'`、`InboxAskTarget` 与 `buildInboxAskPrompt(question: string, scope: InboxAskScope, target?: InboxAskTarget): string`，将范围元数据清晰标为只读上下文，并保留空输入/去空白校验。
