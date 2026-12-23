@@ -4901,10 +4901,10 @@ describe('managed-agent-server e2e runner', () => {
   // spawnSync blocks the event loop, so waitUntil's race cannot bound a
   // synchronous probe: the mysqladmin readiness probe carries its own
   // timeout, and the lease polls (writer and dispatch lease expiry, the
-  // model-round arm's second writer lease, and the approval fault arms'
-  // post-crash writer lease) derive each call's timeout from the remaining
-  // waitUntil budget rather than a site-local constant that can overshoot
-  // the declared budget several-fold.
+  // second writer lease of the model-round and before-first-attempt arms, and
+  // the approval fault arms' post-crash writer lease) derive each call's
+  // timeout from the remaining waitUntil budget rather than a site-local
+  // constant that can overshoot the declared budget several-fold.
   it('bounds every synchronous MySQL probe by the poll budget', () => {
     const source = read('scripts/run-managed-agent-server-e2e.ts');
     expect(source).toMatch(/spawnSync\(\s*mysqladmin,[\s\S]*?timeout: 10_000/);
@@ -4914,7 +4914,7 @@ describe('managed-agent-server e2e runner', () => {
     expect(
       source.match(/\(remainingMs\) =>\s*runMysql\([\s\S]*?remainingMs,/g),
       'every lease poll must derive the probe timeout from the waitUntil budget',
-    ).toHaveLength(4);
+    ).toHaveLength(5);
     // The frozen arm's snapshot fans one budget out over several
     // synchronous probes; each takes its share, not the whole budget.
     const fenced = source.slice(

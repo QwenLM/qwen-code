@@ -819,7 +819,12 @@ export class AgentCore {
    * (excluding AgentTool to prevent recursion). An explicit empty tools
    * array denies all tools.
    */
-  async prepareTools(): Promise<FunctionDeclaration[]> {
+  prepareTools(): Promise<FunctionDeclaration[]> {
+    // The first tool list is built before the reasoning loop enters this view.
+    return this.withRuntimeView(() => this.prepareToolsForCurrentModel());
+  }
+
+  private async prepareToolsForCurrentModel(): Promise<FunctionDeclaration[]> {
     const toolRegistry = this.runtimeContext.getToolRegistry();
     await toolRegistry.warmAll();
     const toolsList: FunctionDeclaration[] = [];

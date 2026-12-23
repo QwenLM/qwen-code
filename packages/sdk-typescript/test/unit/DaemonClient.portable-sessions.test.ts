@@ -185,6 +185,47 @@ describe('session bundles', () => {
     }
   });
 
+  it('requests registered files explicitly and exposes display paths from the preview only', async () => {
+    const entry = {
+      artifactId: '1',
+      title: '报告',
+      status: 'included',
+      file: { relativePath: '报告.md' },
+      relativePath: 'ignore',
+    };
+    const data = manifestPrefix({
+      artifactMode: 'partial',
+      artifacts: [entry, { ...summary.artifacts[2], status: 'missing' }],
+    });
+    const { workspace, requests } = setup(
+      () =>
+        new Response(data, { headers: { 'content-type': 'application/zip' } }),
+      [...features, 'workspace_session_bundle_export_files_v1'],
+    );
+    const download = await workspace.exportSessionBundle(sessionId, {
+      ...options,
+      includeArtifacts: true,
+    });
+    expect(requests.mock.calls[0]?.[0]).toContain('includeArtifacts=true');
+    expect(download.summary.artifacts).toEqual([
+      {
+        artifactId: '1',
+        title: '报告',
+        status: 'included',
+        relativePath: '报告.md',
+      },
+      { ...summary.artifacts[2], status: 'missing' },
+    ]);
+    await download.body.cancel();
+    await expect(
+      workspace.exportSessionBundle(sessionId, options),
+    ).rejects.toThrow('file selection');
+    const empty = manifestPrefix({ artifactMode: 'complete', artifacts: [] });
+    expect((await previewSessionBundle(new Blob([empty]))).artifactMode).toBe(
+      'complete',
+    );
+  });
+
   it('rejects a download from another session', async () => {
     const { workspace } = setup(
       () =>
@@ -212,7 +253,9 @@ describe('session bundles', () => {
         ...options,
         includeArtifacts: true,
       }),
-    ).rejects.toThrow('includeArtifacts');
+    ).rejects.toMatchObject({
+      capability: 'workspace_session_bundle_export_files_v1',
+    });
     await expect(
       workspace.exportSessionBundle(sessionId, {
         ...options,
@@ -256,7 +299,9 @@ describe('session imports', () => {
     const { workspace, requests } = setup(() => Response.json({}));
     await expect(
       workspace.importSessions(items, { ...config, includeArtifacts: true }),
-    ).rejects.toThrow('includeArtifacts');
+    ).rejects.toMatchObject({
+      capability: 'workspace_session_import_files_v1',
+    });
     await expect(
       workspace.importSessions(items, {
         ...config,
@@ -264,6 +309,38 @@ describe('session imports', () => {
       }),
     ).rejects.toThrow('registered workspace');
     expect(requests).not.toHaveBeenCalled();
+  });
+
+  it('uploads the explicit file selection to a capable destination', async () => {
+    const { workspace, requests } = setup(
+      () =>
+        Response.json({
+          ...imported('copy'),
+          artifacts: [
+            {
+              artifactId: '1',
+              title: 'Report',
+              status: 'restored',
+              relativePath: 'report.md',
+            },
+          ],
+        }),
+      [...features, 'workspace_session_import_files_v1'],
+    );
+    const config = {
+      ...options,
+      idPolicy: 'preserve' as const,
+      includeArtifacts: true,
+    };
+    const result = await workspace.importSessions(
+      [{ operationId: 'copy', file: new File(['bytes'], 'report.zip') }],
+      config,
+    );
+    const form = requests.mock.calls[0]![1].body as FormData;
+    expect(JSON.parse(String(form.get('options')))).toEqual(config);
+    expect(result[0]?.artifacts).toMatchObject([
+      { status: 'restored', relativePath: 'report.md' },
+    ]);
   });
 
   it('checks the requested operation and workspace before returning a receipt', async () => {

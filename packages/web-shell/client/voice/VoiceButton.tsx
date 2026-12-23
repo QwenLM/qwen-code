@@ -698,6 +698,7 @@ export const VoiceButton = forwardRef<VoiceButtonHandle, VoiceButtonProps>(
           onPointerCancel={handlePointerCancel}
           onContextMenu={handleContextMenu}
           disabled={Boolean(disabled) && !canCancel}
+          data-web-shell-voice-icon-btn=""
           data-web-shell-collapsed-voice-trigger={isCollapsed ? '' : undefined}
           aria-label={label}
           title={localizedError ?? noticeMessage ?? label}

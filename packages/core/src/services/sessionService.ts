@@ -5494,6 +5494,20 @@ export class SessionService {
     assertCleanupOwned?.();
     this.removeFileHistoryBackups(sessionId);
     assertCleanupOwned?.();
+    const videoRoot = path.join(this.storage.getProjectDir(), 'video-tasks');
+    if (fs.lstatSync(videoRoot, { throwIfNoEntry: false })?.isDirectory()) {
+      const videoJobs = path.join(
+        videoRoot,
+        Storage.sanitizePlanSessionId(sessionId),
+      );
+      Storage.assertPathWithinDirectory(
+        videoJobs,
+        videoRoot,
+        'Invalid video task directory.',
+      );
+      fs.rmSync(videoJobs, { recursive: true, force: true });
+    }
+    assertCleanupOwned?.();
     fs.rmSync(
       managedSessionResourceRoot(this.storage.getRuntimeBaseDir(), sessionId),
       { recursive: true, force: true },

@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { attachVideoTasks, hasLiveVideoTasks } from './session-video-tasks.js';
 import { UsageHistory } from '@qwen-code/qwen-code-core/telemetry/usage-history.js';
 import type { ChannelSample } from '@qwen-code/qwen-code-core/telemetry/model-channel.js';
 import type { HookProgress } from '@qwen-code/qwen-code-core/confirmation-bus/types.js';
@@ -108,7 +109,10 @@ import { createUserPromptSubmitContextPart } from '@qwen-code/qwen-code-core/hoo
 import { runUserPromptSubmit } from '@qwen-code/qwen-code-core/hooks/user-prompt-submit.js';
 import { setHookTerminalSequenceSink } from '@qwen-code/qwen-code-core/hooks/hook-terminal-sequence.js';
 import { runPermissionDeniedHooks } from '@qwen-code/qwen-code-core/permissions/permission-denied-hooks.js';
-import { getChannelWorkflowOrigin } from '@qwen-code/qwen-code-core/utils/invocation-context.js';
+import {
+  getChannelWorkflowOrigin,
+  parsePromptClientType,
+} from '@qwen-code/qwen-code-core/utils/invocation-context.js';
 import { evaluateMediaPolicyToolCall } from '@qwen-code/qwen-code-core/omni/policy/model-access.js';
 
 import { Buffer } from 'node:buffer';
@@ -346,6 +350,7 @@ import {
   MANAGED_RUNTIME_OUTCOME_UNKNOWN,
   ManagedRuntimeOutcomeUnknownError,
 } from '@qwen-code/qwen-code-core/services/execution-environment.js';
+import { readGoalStages } from '@qwen-code/qwen-code-core/agents/team/goal-stages.js';
 import * as tt from './session-turn-timing.js';
 import { applyPermissionRequestHookUpdates } from '@qwen-code/qwen-code-core/core/permission-helpers.js';
 import {
@@ -1506,7 +1511,7 @@ export interface BackgroundNotificationQueueItem {
   sentMessageContext?: string;
   taskId: string;
   status: string;
-  kind: 'agent' | 'monitor' | 'shell' | 'workflow' | 'peer';
+  kind: 'agent' | 'monitor' | 'shell' | 'workflow' | 'peer' | 'video';
   toolUseId?: string;
   todoWorkChainId?: string;
   label?: string;
@@ -2953,13 +2958,22 @@ export class Session implements SessionContext {
     this.goalProcessing = true;
     this.#activeWorkChanged();
     this.activeGoalTurn = turn;
-    const parts = buildGoalContinuationParts(
-      turn,
-      this.config.getToolRegistry?.(),
-    );
     let result: PromptResponse | undefined;
     await this.#emitGoalStartTurn(turn.permit.turnId);
     try {
+      const goalTurn = this.config.isGoalStagesEnabled?.()
+        ? {
+            ...turn,
+            goalStages: {
+              enabled: true,
+              stages: await readGoalStages(this.sessionId),
+            },
+          }
+        : turn;
+      const parts = buildGoalContinuationParts(
+        goalTurn,
+        this.config.getToolRegistry?.(),
+      );
       result = await this.prompt(
         {
           sessionId: this.sessionId,
@@ -4611,6 +4625,7 @@ export class Session implements SessionContext {
     this.config.setCompactionModel?.(this.settings.merged.compactionModel);
     this.config.setVisionModel?.(this.settings.merged.visionModel);
     await this.config.setImageModel(this.settings.merged.imageModel);
+    await this.config.setVideoModel?.(this.settings.merged.videoModel);
   }
 
   installPendingManagedConversationBinding(
@@ -4862,6 +4877,7 @@ export class Session implements SessionContext {
     return (
       !this.disposed &&
       (this.config.getBackgroundTaskRegistry().hasRunningTasks() ||
+        hasLiveVideoTasks(this.config) ||
         this.config.getBackgroundShellRegistry().hasRunningEntries() ||
         this.config.getWorkflowRunRegistry().hasRunningEntries() ||
         this.config
@@ -4940,6 +4956,8 @@ export class Session implements SessionContext {
       typeof options === 'object' && options.includeScheduledTasks === true;
     if (this.disposed && !includeDisposed) return [];
     const holds: ActiveWorkHoldV1[] = [];
+    if (hasLiveVideoTasks(this.config))
+      holds.push({ category: 'session', id: 'video-generation' });
     for (const agentId of this.config
       .getBackgroundTaskRegistry()
       .listUnfinalizedBackgroundAgentIds()) {
@@ -4947,7 +4965,11 @@ export class Session implements SessionContext {
     }
     const notificationIds = new Set<string>();
     for (const item of this.notificationQueue) {
-      if (item.kind === 'agent' || item.kind === 'workflow') {
+      if (
+        item.kind === 'agent' ||
+        item.kind === 'workflow' ||
+        item.kind === 'video'
+      ) {
         notificationIds.add(item.taskId);
       }
     }
@@ -5287,6 +5309,7 @@ export class Session implements SessionContext {
       this.#stopCronSchedulerInRuntime();
     }
 
+    this.#stopVideoTasks?.();
     this.config.getBackgroundTaskRegistry().abortAll({ notify: false });
     this.config.getBackgroundTaskRegistry().setNotificationCallback(undefined);
     if (this.#statusChangeCallback) {
@@ -6999,6 +7022,7 @@ export class Session implements SessionContext {
           }),
         channelWorkflowOrigin,
         backgroundWorkflowBlocked,
+        parsePromptClientType(params._meta?.['qwen.clientType']),
       );
     return goalTurn
       ? goalTurnContext.run(goalTurn.permit, execute)
@@ -11551,7 +11575,16 @@ export class Session implements SessionContext {
     );
   }
 
+  #stopVideoTasks?: () => void;
   #registerBackgroundNotificationCallbacks(): void {
+    if (this.clientCapabilities?._meta?.['qwen.videoArtifacts'] === true) {
+      this.#stopVideoTasks = attachVideoTasks(
+        this,
+        this.client,
+        () => this.#activeWorkChanged(),
+        () => this.disposed || this.closing,
+      );
+    }
     const backgroundRegistry = this.config.getBackgroundTaskRegistry();
     // Single-slot setter, so remember exactly what we installed and only ever
     // retract that. Under ACP nothing else claims the slot today, but a Session
@@ -11933,7 +11966,11 @@ export class Session implements SessionContext {
 
     const acceptance = this.#persistDaemonBackgroundNotification(item);
     this.backgroundNotificationAcceptances.set(item.taskId, acceptance);
-    if (item.kind === 'agent' || item.kind === 'workflow') {
+    if (
+      item.kind === 'agent' ||
+      item.kind === 'workflow' ||
+      item.kind === 'video'
+    ) {
       this.activeNotificationAcceptances.add(item.taskId);
       this.#activeWorkChanged();
     }
@@ -11944,7 +11981,11 @@ export class Session implements SessionContext {
         this.backgroundNotificationAcceptances.get(item.taskId) === acceptance
       ) {
         this.backgroundNotificationAcceptances.delete(item.taskId);
-        if (item.kind === 'agent' || item.kind === 'workflow') {
+        if (
+          item.kind === 'agent' ||
+          item.kind === 'workflow' ||
+          item.kind === 'video'
+        ) {
           this.activeNotificationAcceptances.delete(item.taskId);
           this.#activeWorkChanged();
         }

@@ -97,6 +97,12 @@ import {
 } from './managed-session-records.js';
 import { readManagedBranchCheckpoint } from './managed-session-resources.js';
 import {
+  ManagedSessionEventLog,
+  isOutlinedManagedSessionEvent,
+  outlineManagedSessionEvent,
+  type ManagedSessionEventOutline,
+} from './managed-session-event-log.js';
+import {
   MANAGED_SESSION_DEFAULT_MAX_ORDINARY_TRANSACTIONS,
   evictManagedSessionJournal,
 } from './managed-session-journal-eviction.js';
@@ -609,7 +615,7 @@ export class LocalManagedSessionAuthority {
     private readonly version: string,
     private readonly now: () => number,
     private readonly header: ManagedSessionHeader,
-    private readonly events: ManagedSessionEvent[],
+    initialEvents: readonly ManagedSessionEvent[],
     private readonly transactions: Map<
       string,
       ManagedSessionCommittedTransaction
@@ -629,6 +635,8 @@ export class LocalManagedSessionAuthority {
     this.canEvictOrdinaryTransactions = journal.lookupTransaction !== undefined;
     this.maxOrdinaryTransactions = Math.max(0, maxOrdinaryTransactions);
     this.recentDeltas = recentDeltaCache;
+    this.log = new ManagedSessionEventLog(this.eventInterner);
+    for (const event of initialEvents) this.log.push(event);
   }
 
   private writeFailure: Error | undefined;
@@ -660,20 +668,19 @@ export class LocalManagedSessionAuthority {
   private recoveryBlocked = false;
   private queue: Promise<unknown> = Promise.resolve();
   private retirementPreparation?: Promise<readonly unknown[]>;
-  private readonly eventIds = new Map<string, ManagedSessionEvent>();
+  private readonly log: ManagedSessionEventLog;
+  /** Outlines of the events `log` has compressed, in sequence order. */
+  private readonly sealedOutlines: ManagedSessionEventOutline[] = [];
   private readonly latestByKind = new Map<
     ManagedSessionEventKind,
     ManagedSessionEvent
   >();
   /**
-   * The first committed `tool.receipt` per execution call. Shell capture
-   * resolves a call's receipt on every accept; scanning the whole log for it
-   * made each call O(history).
+   * The sequence of the first committed `tool.receipt` per execution call.
+   * Shell capture resolves a call's receipt on every accept; scanning the
+   * whole log for it made each call O(history).
    */
-  private readonly receiptsByExecutionCall = new Map<
-    string,
-    ManagedSessionEvent
-  >();
+  private readonly receiptsByExecutionCall = new Map<string, number>();
   private readonly checkpointSequences = new Map<string, number>();
   private checkpoint: ManagedSessionCheckpoint | undefined;
   private hasContinuation = false;
@@ -794,7 +801,10 @@ export class LocalManagedSessionAuthority {
     return (
       this.compactedThrough > 0 ||
       this.hasEvictedDeltas ||
-      this.events.some((event) => event.kind !== 'activation.changed')
+      this.log.sealedThrough > 0 ||
+      this.log
+        .range(1, this.committed)
+        .some((event) => event.kind !== 'activation.changed')
     );
   }
 
@@ -1002,7 +1012,6 @@ export class LocalManagedSessionAuthority {
     }
     const branches = await authority.validateRecoveryFacts(initialEvents);
     for (const event of initialEvents) {
-      authority.eventIds.set(event.eventId, event);
       if (event.kind === 'domain.committed') {
         authority.recordDomainEvent(event);
       }
@@ -1096,11 +1105,11 @@ export class LocalManagedSessionAuthority {
   }
 
   hasCommittedEvent(eventId: string): boolean {
-    return this.eventIds.has(eventId);
+    return this.log.byId(eventId) !== undefined;
   }
 
   committedEvent(eventId: string): ManagedSessionEvent | undefined {
-    return this.eventIds.get(eventId);
+    return this.log.byId(eventId);
   }
 
   /**
@@ -1108,7 +1117,8 @@ export class LocalManagedSessionAuthority {
    * order a scan from sequence 1 would return.
    */
   committedReceipt(executionCallId: string): ManagedSessionEvent | undefined {
-    return this.receiptsByExecutionCall.get(executionCallId);
+    const sequence = this.receiptsByExecutionCall.get(executionCallId);
+    return sequence === undefined ? undefined : this.eventAtSequence(sequence);
   }
 
   /** Whether the message had already streamed when this event committed. */
@@ -1140,7 +1150,7 @@ export class LocalManagedSessionAuthority {
     ) {
       return;
     }
-    this.receiptsByExecutionCall.set(executionCallId, event);
+    this.receiptsByExecutionCall.set(executionCallId, event.sequence);
   }
 
   /**
@@ -1156,28 +1166,9 @@ export class LocalManagedSessionAuthority {
     return ids;
   }
 
-  private lowerBoundSequence(targetSequence: number): number {
-    let lo = 0;
-    let hi = this.events.length;
-    while (lo < hi) {
-      const mid = (lo + hi) >> 1;
-      if (this.events[mid]!.sequence < targetSequence) {
-        lo = mid + 1;
-      } else {
-        hi = mid;
-      }
-    }
-    return lo;
-  }
-
   private eventAtSequence(sequence: number): ManagedSessionEvent | undefined {
     if (sequence < 1 || sequence > this.committed) return undefined;
-    if (!this.hasEvictedDeltas) {
-      return this.events[sequence - 1];
-    }
-    const index = this.lowerBoundSequence(sequence);
-    const event = this.events[index];
-    return event?.sequence === sequence ? event : undefined;
+    return this.log.range(sequence, sequence)[0];
   }
 
   /**
@@ -1197,12 +1188,38 @@ export class LocalManagedSessionAuthority {
     const startSeq = Math.max(1, Math.ceil(fromSequence));
     const endSeq = Math.floor(toSequence);
     if (startSeq > endSeq) return [];
-    if (!this.hasEvictedDeltas) {
-      return this.events.slice(startSeq - 1, endSeq);
-    }
-    const lo = this.lowerBoundSequence(startSeq);
-    const hi = this.lowerBoundSequence(endSeq + 1);
-    return this.events.slice(lo, hi);
+    return this.log.range(startSeq, endSeq);
+  }
+
+  /**
+   * The committed prefix as every Turn reads it. Unlike
+   * {@link eventsInSequenceRange} it never decodes compressed history, so a
+   * read that runs on every Turn or tool call belongs here.
+   */
+  eventOutline(throughSequence: number): readonly ManagedSessionEventOutline[] {
+    const { sealedThrough } = this.log;
+    const sealed =
+      throughSequence >= sealedThrough
+        ? this.sealedOutlines
+        : this.sealedOutlines.filter(
+            (event) => event.sequence <= throughSequence,
+          );
+    return [
+      ...sealed,
+      ...this.log
+        .range(sealedThrough + 1, throughSequence)
+        .filter(isOutlinedManagedSessionEvent),
+    ];
+  }
+
+  /**
+   * The newest committed event that matches. The search starts at the newest
+   * event, so finding one of the current Turn decodes no compressed history.
+   */
+  findLastEvent(
+    matches: (event: ManagedSessionEvent) => boolean,
+  ): ManagedSessionEvent | undefined {
+    return this.log.findLast(matches);
   }
 
   /**
@@ -1221,15 +1238,12 @@ export class LocalManagedSessionAuthority {
       throw new ManagedSessionRecordError('readEvents limit must be positive.');
     }
     const startSeq = Math.max(1, (Math.floor(after) || 0) + 1);
-    const start = !this.hasEvictedDeltas
-      ? startSeq - 1
-      : this.lowerBoundSequence(startSeq);
-    const out: ManagedSessionEvent[] = [];
-    for (let index = start; index < this.events.length; index++) {
-      out.push(this.events[index]!);
-      if (out.length === limit) break;
-    }
-    return out;
+    return this.log.range(
+      startSeq,
+      this.committed,
+      // A fractional limit has never bounded this read.
+      Number.isInteger(limit) ? limit : undefined,
+    );
   }
 
   /**
@@ -1251,13 +1265,8 @@ export class LocalManagedSessionAuthority {
     const startSeq = Math.max(1, (Math.floor(after) || 0) + 1);
     const endSeq = Math.min(this.committed, startSeq + limit - 1);
     if (startSeq > endSeq) return [];
-    if (!this.hasEvictedDeltas) {
-      return this.events.slice(startSeq - 1, endSeq);
-    }
     const expectedCount = endSeq - startSeq + 1;
-    const lo = this.lowerBoundSequence(startSeq);
-    const hi = this.lowerBoundSequence(endSeq + 1);
-    const inMemory = this.events.slice(lo, hi);
+    const inMemory = this.log.range(startSeq, endSeq);
     if (inMemory.length === expectedCount) return inMemory;
     const merged: ManagedSessionEvent[] = [];
     let memIdx = 0;
@@ -2282,7 +2291,7 @@ export class LocalManagedSessionAuthority {
         preflight.forEach((event, index) => {
           const parsed = parseManagedSessionEvent(event);
           assertManagedSessionEventActor(parsed, INPUT_ACTORS[index]!.class);
-          if (this.eventIds.has(parsed.eventId)) {
+          if (this.hasCommittedEvent(parsed.eventId)) {
             throw new ManagedSessionConflictError(
               `event id ${parsed.eventId} is already committed.`,
             );
@@ -2314,15 +2323,16 @@ export class LocalManagedSessionAuthority {
             'The history compaction revision changed.',
           );
         if (maintenance.phase === 'admitted') {
+          const events = this.log.range(1, this.committed);
           const settled = new Set(
-            this.events
+            events
               .filter((event) => event.kind === 'turn.settled')
               .map((event) => event.payload['turnId']),
           );
           const now = this.now();
           if (
             maintenance.historyCutSequence > this.committed ||
-            this.events.some(
+            events.some(
               (event) =>
                 (event.kind === 'message.committed' &&
                   event.sequence > maintenance.historyCutSequence) ||
@@ -3545,13 +3555,15 @@ export class LocalManagedSessionAuthority {
    * the log or its resources are corrupt, and opening fails.
    */
   private async rebuildExtensionRecords(): Promise<void> {
-    const events = this.events.filter(
-      (event) =>
-        event.kind === 'domain.committed' &&
-        MANAGED_EXTENSION_RECORD_BODIES[
-          event.payload['domain'] as ManagedSessionDomain
-        ] !== undefined,
-    );
+    const events = this.log
+      .range(1, this.committed)
+      .filter(
+        (event) =>
+          event.kind === 'domain.committed' &&
+          MANAGED_EXTENSION_RECORD_BODIES[
+            event.payload['domain'] as ManagedSessionDomain
+          ] !== undefined,
+      );
     if (events.length > 0 && this.resources === undefined) {
       throw new ManagedSessionRecordError(
         'a resource store is required to read Stage H records.',
@@ -3900,7 +3912,7 @@ export class LocalManagedSessionAuthority {
     if (
       this.hasEvictedTransactions &&
       this.journal.lookupTransaction !== undefined &&
-      parsedEvents.some((event) => this.eventIds.has(event.eventId))
+      parsedEvents.some((event) => this.hasCommittedEvent(event.eventId))
     ) {
       const lookedUp = await this.journal.lookupTransaction(
         command.operation,
@@ -3981,7 +3993,7 @@ export class LocalManagedSessionAuthority {
           `event id ${event.eventId} is reserved for Stage H records.`,
         );
       }
-      if (this.eventIds.has(event.eventId)) {
+      if (this.hasCommittedEvent(event.eventId)) {
         throw new ManagedSessionConflictError(
           `event id ${event.eventId} is already committed.`,
         );
@@ -4098,8 +4110,7 @@ export class LocalManagedSessionAuthority {
   ): ManagedSessionCommitReceipt {
     this.lastRecordUuid = lastRecordUuid;
     for (const event of events) {
-      this.events.push(event);
-      this.eventIds.set(event.eventId, event);
+      this.log.push(event);
       this.indexCommittedEvent(event);
       if (event.kind === 'activation.changed') {
         this.activation = managedSessionActivationStateFrom(event);
@@ -4184,6 +4195,9 @@ export class LocalManagedSessionAuthority {
           }
         }
       }
+      if (events.some((event) => event.kind === 'turn.settled')) {
+        this.sealSettledHistory();
+      }
     }
     if (
       !isExtensionTx &&
@@ -4202,16 +4216,31 @@ export class LocalManagedSessionAuthority {
     return receipt;
   }
 
+  /**
+   * Compresses older history once a Turn settles, so a Turn never compresses
+   * its own events and a recovery that scans the whole log runs before any
+   * compression. Deltas of an unsettled Turn still have to be evicted, so
+   * nothing from the first of them on is compressed.
+   */
+  private sealSettledHistory(): void {
+    let before = Infinity;
+    for (const [first] of this.unsettledDeltasByTurn.values()) {
+      if (first !== undefined) before = Math.min(before, first.event.sequence);
+    }
+    for (const event of this.log.seal(before)) {
+      if (isOutlinedManagedSessionEvent(event)) {
+        this.sealedOutlines.push(outlineManagedSessionEvent(event));
+      }
+    }
+  }
+
   private evictSettledTurnDeltas(turnId: string): void {
     const settled = this.unsettledDeltasByTurn.get(turnId);
     if (settled === undefined || settled.length === 0) return;
     this.unsettledDeltasByTurn.delete(turnId);
-    const evictedSequences = new Set<number>();
     const evictedEvents: ManagedSessionEvent[] = [];
     for (const entry of settled) {
-      evictedSequences.add(entry.event.sequence);
       evictedEvents.push(entry.event);
-      this.eventIds.delete(entry.event.eventId);
       if (entry.commandKey !== undefined) {
         if (this.transactions.delete(entry.commandKey)) {
           this.hasEvictedTransactions = true;
@@ -4219,14 +4248,7 @@ export class LocalManagedSessionAuthority {
       }
     }
     this.recentDeltas.put(this, evictedEvents);
-    let write = this.lowerBoundSequence(evictedEvents[0]!.sequence);
-    for (let read = write; read < this.events.length; read++) {
-      const candidate = this.events[read]!;
-      if (!evictedSequences.has(candidate.sequence)) {
-        this.events[write++] = candidate;
-      }
-    }
-    this.events.length = write;
+    this.log.remove(evictedEvents);
     this.hasEvictedDeltas = true;
   }
 
