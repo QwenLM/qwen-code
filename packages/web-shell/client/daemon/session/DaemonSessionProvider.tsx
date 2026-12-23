@@ -4471,6 +4471,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                 turnNavigationStore.handleSessionEvent(
                   event.type,
                   activeSession,
+                  { replaying: replayingEvents },
                 );
               acceptedPermissions.observeEvent(activeSession.sessionId, event);
               if (event.type === 'session_messages_deleted') {
