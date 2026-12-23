@@ -358,4 +358,24 @@ describe('buildTrajectory background subagents across turns', () => {
     );
     expect(childRequest?.parentToolCallId).toBeUndefined();
   });
+
+  it('skips attribution when two suffix candidates match within the current turn', () => {
+    const promptId = backgroundPromptId('my-worker-call_1');
+    const trajectory = buildTrajectory([
+      block(textBlock('user')),
+      block(toolBlock('worker-call_1', { toolName: 'read_file' })),
+      block(toolBlock('call_1', { toolName: 'agent' })),
+      requestTiming({ promptId, durationMs: 200 }),
+    ]);
+
+    expect(
+      toolRow(trajectory.rows, 'worker-call_1').subagentSummary,
+    ).toBeUndefined();
+    expect(toolRow(trajectory.rows, 'call_1').subagentSummary).toBeUndefined();
+    const childRequest = trajectory.rows.find(
+      (row): row is TrajectoryRequestRow =>
+        row.kind === 'request' && row.depth === 1,
+    );
+    expect(childRequest?.parentToolCallId).toBeUndefined();
+  });
 });
