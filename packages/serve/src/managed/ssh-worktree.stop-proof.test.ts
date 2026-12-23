@@ -113,6 +113,141 @@ async function waitForProcessDead(
   throw new Error(`Timed out waiting for ${pgid ? 'pgid' : 'pid'} ${pid}`);
 }
 
+function runBootstrapChild(
+  entry: string,
+  request: unknown,
+  env: Record<string, string> = {},
+): Promise<{ stdout: string; stderr: string }> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [entry], {
+      env: { ...process.env, ...env },
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    if (child.pid) cleanupPids.add(child.pid);
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (chunk: Buffer) => {
+      stdout += chunk.toString('utf8');
+    });
+    child.stderr.on('data', (chunk: Buffer) => {
+      stderr += chunk.toString('utf8');
+    });
+    child.on('error', reject);
+    child.on('close', () => resolve({ stdout, stderr }));
+    child.stdin.end(JSON.stringify(request));
+  });
+}
+
+function parseBootstrapEnvelope(stdout: string): Record<string, unknown> {
+  const lines = stdout.trim().split('\n');
+  return JSON.parse(lines[lines.length - 1] ?? '') as Record<string, unknown>;
+}
+
+async function verifyLeaderGroupStillLive(exitCode: 0 | 1): Promise<void> {
+  const { base, rootsDir, entry, baseRequest, makePlan } =
+    await setupRegisteredRepo(`qwen-ssh-leader-${exitCode}-`);
+  const worktreeId = exitCode === 0 ? 'wt_leader0_0001' : 'wt_leader1_0001';
+  const plan = makePlan(worktreeId);
+  const step = {
+    operationId: plan.worktreeId,
+    generation: 1,
+    execution: `exec-leader-${exitCode}`,
+  };
+
+  const binDir = path.join(base, 'bin');
+  await fs.mkdir(binDir, { recursive: true });
+  const realGit = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
+  const leaderPidFile = path.join(base, 'leader.pid');
+  const childPidFile = path.join(base, 'child.pid');
+  const releaseFile = path.join(base, 'release');
+  const gitWrapper = path.join(binDir, 'git');
+  const leaderExit =
+    exitCode === 0 ? `exec ${JSON.stringify(realGit)} "$@"` : 'exit 1';
+  await fs.writeFile(
+    gitWrapper,
+    `#!/bin/sh
+prev=""
+for a in "$@"; do
+  if [ "$prev" = "worktree" ] && [ "$a" = "add" ]; then
+    echo "$$" > ${JSON.stringify(leaderPidFile)}
+    (
+      i=0
+      while [ ! -f ${JSON.stringify(releaseFile)} ] && [ "$i" -lt 400 ]; do
+        sleep 0.05
+        i=$((i + 1))
+      done
+    ) </dev/null >/dev/null 2>&1 &
+    echo "$!" > ${JSON.stringify(childPidFile)}
+    ${leaderExit}
+  fi
+  prev="$a"
+done
+exec ${JSON.stringify(realGit)} "$@"
+`,
+    { mode: 0o755 },
+  );
+
+  const response = await runBootstrapChild(
+    entry,
+    { ...baseRequest, operation: 'worktree-prepare', plan, step },
+    { PATH: `${binDir}:${process.env['PATH'] ?? ''}` },
+  );
+  const envelope = parseBootstrapEnvelope(response.stdout);
+  expect(envelope['ok']).toBe(false);
+  expect((envelope['error'] as Record<string, unknown>)['code']).toBe(
+    'ssh_runtime_outcome_unknown',
+  );
+
+  const leaderPid = Number((await waitForFile(leaderPidFile)).trim());
+  expect(leaderPid).toBeGreaterThan(0);
+  cleanupPgid.add(leaderPid);
+  const childPid = Number((await waitForFile(childPidFile)).trim());
+  expect(childPid).toBeGreaterThan(0);
+
+  const running = await executeSshBootstrap({
+    ...baseRequest,
+    operation: 'worktree-stop-proof',
+    plan,
+    step,
+  });
+  expect(running['stopped']).toBe(false);
+  expect(running['reason']).toBe('git-running');
+
+  await expect(
+    fs.lstat(
+      path.join(
+        rootsDir,
+        '.qwen-managed-worktrees',
+        `${plan.worktreeId}.ready`,
+      ),
+    ),
+  ).rejects.toThrow();
+  if (exitCode === 1) {
+    await expect(
+      fs.lstat(path.join(rootsDir, plan.worktreeRoot)),
+    ).rejects.toThrow();
+  }
+
+  await fs.writeFile(releaseFile, '');
+  await waitForProcessDead(leaderPid, true);
+  const stopped = await executeSshBootstrap({
+    ...baseRequest,
+    operation: 'worktree-stop-proof',
+    plan,
+    step,
+  });
+  expect(stopped['stopped']).toBe(true);
+  expect(stopped['reason']).toBe('process-gone');
+  await expect(
+    fs.lstat(
+      stepLeasePath(
+        path.join(rootsDir, '.qwen-managed-worktrees'),
+        plan.worktreeId,
+      ),
+    ),
+  ).rejects.toThrow();
+}
+
 async function setupRegisteredRepo(prefix: string) {
   const rawBase = await fs.mkdtemp(path.join(os.tmpdir(), prefix));
   const base = await fs.realpath(rawBase);
@@ -631,6 +766,98 @@ exec ${JSON.stringify(realGit)} "$@"
       });
       expect(afterGitExit['stopped']).toBe(true);
       expect(afterGitExit['reason']).toBe('process-gone');
+    });
+
+    it('aborts as outcome-unknown when the leader exits non-zero with a live group member', async () => {
+      await verifyLeaderGroupStillLive(1);
+    });
+
+    it('aborts as outcome-unknown when the leader exits zero with a live group member', async () => {
+      await verifyLeaderGroupStillLive(0);
+    });
+
+    it('keeps a live step running when queried from a different timezone', async () => {
+      const { base, entry, baseRequest, makePlan } =
+        await setupRegisteredRepo('qwen-ssh-tz-');
+      const plan = makePlan('wt_tz_0001');
+      const step = {
+        operationId: plan.worktreeId,
+        generation: 1,
+        execution: 'exec-tz',
+      };
+
+      const binDir = path.join(base, 'bin');
+      await fs.mkdir(binDir, { recursive: true });
+      const realGit = execFileSync('which', ['git'], {
+        encoding: 'utf8',
+      }).trim();
+      const enteredFile = path.join(base, 'config-entered');
+      const releaseFile = path.join(base, 'config-release');
+      const gitWrapper = path.join(binDir, 'git');
+      await fs.writeFile(
+        gitWrapper,
+        `#!/bin/sh
+for a in "$@"; do
+  if [ "$a" = "config" ]; then
+    echo "$$" > ${JSON.stringify(enteredFile)}
+    i=0
+    while [ ! -f ${JSON.stringify(releaseFile)} ] && [ "$i" -lt 1200 ]; do
+      sleep 0.05
+      i=$((i + 1))
+    done
+    break
+  fi
+done
+exec ${JSON.stringify(realGit)} "$@"
+`,
+        { mode: 0o755 },
+      );
+
+      const prepare = spawn(process.execPath, [entry], {
+        env: {
+          ...process.env,
+          TZ: 'Asia/Shanghai',
+          PATH: `${binDir}:${process.env['PATH'] ?? ''}`,
+        },
+        stdio: ['pipe', 'pipe', 'pipe'],
+      });
+      if (prepare.pid) cleanupPids.add(prepare.pid);
+      prepare.stdin.end(
+        JSON.stringify({
+          ...baseRequest,
+          operation: 'worktree-prepare',
+          plan,
+          step,
+        }),
+      );
+
+      const wrapperPid = Number((await waitForFile(enteredFile)).trim());
+      expect(wrapperPid).toBeGreaterThan(0);
+      cleanupPids.add(wrapperPid);
+
+      const query = await runBootstrapChild(
+        entry,
+        { ...baseRequest, operation: 'worktree-stop-proof', plan, step },
+        { TZ: 'UTC' },
+      );
+      const envelope = parseBootstrapEnvelope(query.stdout);
+      expect(envelope['ok']).toBe(true);
+      const result = envelope['result'] as Record<string, unknown>;
+      expect(result['stopped']).toBe(false);
+      expect(result['reason']).toBe('running');
+
+      prepare.kill('SIGKILL');
+      if (prepare.exitCode === null && prepare.signalCode === null) {
+        await new Promise<void>((resolve) =>
+          prepare.once('exit', () => resolve()),
+        );
+      }
+      try {
+        process.kill(wrapperPid, 'SIGKILL');
+      } catch {
+        // Already exited.
+      }
+      await waitForProcessDead(wrapperPid, false);
     });
   },
 );

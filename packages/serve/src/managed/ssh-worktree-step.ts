@@ -265,6 +265,10 @@ function linuxProcessGroupHasLiveMemberSync(pgid: number): boolean {
   return false;
 }
 
+function pinnedTimeEnv(): NodeJS.ProcessEnv {
+  return { TZ: 'UTC', LC_ALL: 'C', LANG: 'C' };
+}
+
 export async function currentBootId(): Promise<string | null> {
   try {
     if (process.platform === 'linux') {
@@ -274,9 +278,9 @@ export async function currentBootId(): Promise<string | null> {
     }
     if (process.platform === 'darwin') {
       const { stdout } = await execFileAsync(
-        'sysctl',
-        ['-n', 'kern.boottime'],
-        { timeout: 5_000 },
+        '/usr/sbin/sysctl',
+        ['-n', 'kern.bootsessionuuid'],
+        { timeout: 5_000, env: pinnedTimeEnv() },
       );
       return stdout.trim() || null;
     }
@@ -292,10 +296,15 @@ function processStartTimeSync(pid: number): string | null {
       return readLinuxProcStatSync(pid)?.startTime ?? null;
     }
     if (process.platform === 'darwin') {
-      const stdout = execFileSync('ps', ['-p', String(pid), '-o', 'lstart='], {
-        encoding: 'utf8',
-        timeout: 5_000,
-      });
+      const stdout = execFileSync(
+        '/bin/ps',
+        ['-p', String(pid), '-o', 'lstart='],
+        {
+          encoding: 'utf8',
+          timeout: 5_000,
+          env: pinnedTimeEnv(),
+        },
+      );
       return stdout.trim() || null;
     }
   } catch {
@@ -311,9 +320,9 @@ async function processStartTime(pid: number): Promise<string | null> {
     }
     if (process.platform === 'darwin') {
       const { stdout } = await execFileAsync(
-        'ps',
+        '/bin/ps',
         ['-p', String(pid), '-o', 'lstart='],
-        { timeout: 5_000 },
+        { timeout: 5_000, env: pinnedTimeEnv() },
       );
       return stdout.trim() || null;
     }
@@ -665,11 +674,17 @@ export async function runTrackedGit(options: {
             gitStart,
             250,
           );
-          if (exited) {
-            tracker.setGitExited();
-          } else {
+          if (!exited) {
             tracker.markGitStillLive();
+            reject(
+              makeError(
+                'ssh_runtime_outcome_unknown',
+                'The Git process group is still running after its leader exited.',
+              ),
+            );
+            return;
           }
+          tracker.setGitExited();
         } else {
           tracker.setGitIdle();
         }
