@@ -11,14 +11,14 @@ export type ServiceAvailabilityState =
   | 'unavailable'
   | 'auth-required';
 
-export type DaemonUnavailableReason =
+export type ServiceUnavailableReason =
   | 'offline'
   | 'unreachable'
   | 'auth-required';
 
 export interface ServiceAvailabilityController {
   getSnapshot(): ServiceAvailabilityState;
-  getReason?(): DaemonUnavailableReason | undefined;
+  getReason?(): ServiceUnavailableReason | undefined;
   subscribe(listener: () => void): () => void;
   assertAvailable(): void;
   getGeneration(): number;

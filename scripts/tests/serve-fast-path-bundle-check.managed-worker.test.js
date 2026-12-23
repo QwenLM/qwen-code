@@ -30,9 +30,7 @@ describe('Managed Runtime worker bundle closure check', () => {
   it('allows lightweight worker modules and dynamic imports of optional subsystems and toolset', () => {
     const metafile = makeMetafile({
       'dist/chunks/managed-runtime-attestation-worker.js': output({
-        inputs: [
-          'packages/cli/src/serve/managed-runtime-attestation-worker.ts',
-        ],
+        inputs: ['packages/serve/src/managed-runtime-attestation-worker.ts'],
         imports: [
           staticImport('dist/chunks/worker-core.js'),
           dynamicImport('dist/chunks/managed-runtime-toolset.js'),
@@ -41,20 +39,20 @@ describe('Managed Runtime worker bundle closure check', () => {
       }),
       'dist/chunks/worker-core.js': output({
         inputs: [
-          'packages/cli/src/serve/managed-context-worker.ts',
-          'packages/cli/src/serve/managed-runtime-tool-executor.ts',
-          'packages/cli/src/serve/managed-runtime-route-definitions.ts',
-          'packages/cli/src/serve/managed-mcp-control.ts',
-          'packages/cli/src/serve/managed-hook-control.ts',
-          'packages/cli/src/serve/managed-mcp-lazy.ts',
-          'packages/cli/src/serve/managed-hook-lazy.ts',
-          'packages/cli/src/serve/managed-runtime-provider-lazy.ts',
+          'packages/serve/src/managed-context-worker.ts',
+          'packages/serve/src/managed-runtime-tool-executor.ts',
+          'packages/serve/src/managed-runtime-route-definitions.ts',
+          'packages/serve/src/managed-mcp-control.ts',
+          'packages/serve/src/managed-hook-control.ts',
+          'packages/serve/src/managed-mcp-lazy.ts',
+          'packages/serve/src/managed-hook-lazy.ts',
+          'packages/serve/src/managed-runtime-provider-lazy.ts',
         ],
       }),
       'dist/chunks/managed-runtime-toolset.js': output({
         inputs: [
-          'packages/cli/src/serve/managed-tool-set-cache.ts',
-          'packages/cli/src/serve/managed-worker-tool-config.ts',
+          'packages/serve/src/managed-tool-set-cache.ts',
+          'packages/serve/src/managed-worker-tool-config.ts',
         ],
         imports: [
           dynamicImport('dist/chunks/tool-read-file.js'),
@@ -69,13 +67,13 @@ describe('Managed Runtime worker bundle closure check', () => {
       }),
       'dist/chunks/lazy-subsystems.js': output({
         inputs: [
-          'packages/cli/src/serve/managed-csi-worker.ts',
-          'packages/cli/src/serve/managed-external-storage.ts',
-          'packages/cli/src/serve/managed-runtime-terminal.ts',
-          'packages/cli/src/serve/managed-extension-runtime.ts',
-          'packages/cli/src/serve/managed-mcp-runtime.ts',
-          'packages/cli/src/serve/managed-hook-runtime.ts',
-          'packages/cli/src/serve/managed-runtime-provider-worker.ts',
+          'packages/serve/src/managed-csi-worker.ts',
+          'packages/serve/src/managed-external-storage.ts',
+          'packages/serve/src/managed-runtime-terminal.ts',
+          'packages/serve/src/managed-extension-runtime.ts',
+          'packages/serve/src/managed-mcp-runtime.ts',
+          'packages/serve/src/managed-hook-runtime.ts',
+          'packages/serve/src/managed-runtime-provider-worker.ts',
           'packages/core/src/config/config.ts',
           'node_modules/@modelcontextprotocol/sdk/dist/esm/client/index.js',
           'node_modules/zod/v4/core/index.js',
@@ -90,19 +88,17 @@ describe('Managed Runtime worker bundle closure check', () => {
   it('catches indirect static imports of Config and optional subsystems in the worker closure', () => {
     const metafile = makeMetafile({
       'dist/chunks/managed-runtime-attestation-worker.js': output({
-        inputs: [
-          'packages/cli/src/serve/managed-runtime-attestation-worker.ts',
-        ],
+        inputs: ['packages/serve/src/managed-runtime-attestation-worker.ts'],
         imports: [staticImport('dist/chunks/worker-routes.js')],
       }),
       'dist/chunks/worker-routes.js': output({
-        inputs: ['packages/cli/src/serve/managed-runtime-worker-routes.ts'],
+        inputs: ['packages/serve/src/managed-runtime-worker-routes.ts'],
         imports: [staticImport('dist/chunks/mcp-runtime.js')],
       }),
       'dist/chunks/mcp-runtime.js': output({
         bytes: 420_000,
         inputs: [
-          'packages/cli/src/serve/managed-mcp-runtime.ts',
+          'packages/serve/src/managed-mcp-runtime.ts',
           'node_modules/@modelcontextprotocol/sdk/dist/esm/client/index.js',
         ],
       }),
@@ -112,7 +108,7 @@ describe('Managed Runtime worker bundle closure check', () => {
       expect.arrayContaining([
         expect.objectContaining({
           label: 'Managed MCP runtime',
-          matchedInput: 'packages/cli/src/serve/managed-mcp-runtime.ts',
+          matchedInput: 'packages/serve/src/managed-mcp-runtime.ts',
           importPath: [
             'dist/chunks/managed-runtime-attestation-worker.js',
             'dist/chunks/worker-routes.js',
@@ -133,7 +129,7 @@ describe('Managed Runtime worker bundle closure check', () => {
     ['Core config runtime', 'packages/core/src/config/config.ts'],
     [
       'Managed Runtime lazy toolset',
-      'packages/cli/src/serve/managed-runtime-toolset.ts',
+      'packages/serve/src/managed-runtime-toolset.ts',
     ],
     ['Core shell tool runtime', 'packages/core/src/tools/shell.ts'],
     ['Core read-file tool runtime', 'packages/core/src/tools/read-file.ts'],
@@ -143,57 +139,51 @@ describe('Managed Runtime worker bundle closure check', () => {
     ['Core web-fetch tool runtime', 'packages/core/src/tools/web-fetch.ts'],
     [
       'Managed CSI worker runtime',
-      'packages/cli/src/serve/managed-csi-file-worker.ts',
+      'packages/serve/src/managed-csi-file-worker.ts',
     ],
+    ['Managed CSI worker runtime', 'packages/serve/src/managed-csi-mount.ts'],
+    ['Managed CSI worker runtime', 'packages/serve/src/managed-csi-worker.ts'],
     [
-      'Managed CSI worker runtime',
-      'packages/cli/src/serve/managed-csi-mount.ts',
-    ],
-    [
-      'Managed CSI worker runtime',
-      'packages/cli/src/serve/managed-csi-worker.ts',
+      'Managed external storage/publication runtime',
+      'packages/serve/src/managed-external-storage.ts',
     ],
     [
       'Managed external storage/publication runtime',
-      'packages/cli/src/serve/managed-external-storage.ts',
-    ],
-    [
-      'Managed external storage/publication runtime',
-      'packages/cli/src/serve/managed-external-publication.ts',
+      'packages/serve/src/managed-external-publication.ts',
     ],
     [
       'Managed interactive terminal runtime',
-      'packages/cli/src/serve/managed-runtime-terminal.ts',
+      'packages/serve/src/managed-runtime-terminal.ts',
     ],
     [
       'Managed interactive terminal runtime',
-      'packages/cli/src/serve/managed-terminal-routes.ts',
+      'packages/serve/src/managed-terminal-routes.ts',
     ],
     [
       'Managed interactive terminal runtime',
-      'packages/cli/src/serve/managed-user-shell-routes.ts',
+      'packages/serve/src/managed-user-shell-routes.ts',
     ],
     [
       'Managed extension runtime',
-      'packages/cli/src/serve/managed-extension-runtime.ts',
+      'packages/serve/src/managed-extension-runtime.ts',
     ],
     [
       'Managed extension runtime',
-      'packages/cli/src/serve/managed-extension-command-runtime.ts',
+      'packages/serve/src/managed-extension-command-runtime.ts',
     ],
     [
       'Managed extension runtime',
-      'packages/cli/src/serve/managed-extension-context-setup.ts',
+      'packages/serve/src/managed-extension-context-setup.ts',
     ],
     [
       'Managed extension runtime',
       'packages/core/src/extension/managed-package.ts',
     ],
-    ['Managed MCP runtime', 'packages/cli/src/serve/managed-mcp-runtime.ts'],
-    ['Managed Hook runtime', 'packages/cli/src/serve/managed-hook-runtime.ts'],
+    ['Managed MCP runtime', 'packages/serve/src/managed-mcp-runtime.ts'],
+    ['Managed Hook runtime', 'packages/serve/src/managed-hook-runtime.ts'],
     [
       'Managed provider worker runtime',
-      'packages/cli/src/serve/managed-runtime-provider-worker.ts',
+      'packages/serve/src/managed-runtime-provider-worker.ts',
     ],
     ['Ink TUI runtime', 'node_modules/ink/build/index.js'],
     ['React runtime', 'node_modules/react/index.js'],
@@ -214,9 +204,7 @@ describe('Managed Runtime worker bundle closure check', () => {
     (label, input) => {
       const metafile = makeMetafile({
         'dist/chunks/managed-runtime-attestation-worker.js': output({
-          inputs: [
-            'packages/cli/src/serve/managed-runtime-attestation-worker.ts',
-          ],
+          inputs: ['packages/serve/src/managed-runtime-attestation-worker.ts'],
           imports: [staticImport('dist/chunks/offender.js')],
         }),
         'dist/chunks/offender.js': output({ inputs: [input] }),
@@ -231,7 +219,7 @@ describe('Managed Runtime worker bundle closure check', () => {
   it('catches Core Config, eager tool classes, or heavy SDKs leaking into the lazy toolset or CSI composer closure', () => {
     const metafile = makeMetafile({
       'dist/chunks/managed-runtime-toolset.js': output({
-        inputs: ['packages/cli/src/serve/managed-tool-set-cache.ts'],
+        inputs: ['packages/serve/src/managed-tool-set-cache.ts'],
         imports: [staticImport('dist/chunks/leaked-config.js')],
       }),
       'dist/chunks/leaked-config.js': output({
@@ -243,7 +231,7 @@ describe('Managed Runtime worker bundle closure check', () => {
       }),
       'dist/chunks/managed-csi-file-composer.js': output({
         inputs: [
-          'packages/cli/src/serve/managed-csi-file-composer.ts',
+          'packages/serve/src/managed-csi-file-composer.ts',
           'packages/core/src/config/config.ts',
         ],
       }),
@@ -283,7 +271,7 @@ describe('Managed Runtime worker bundle closure check', () => {
         makeMetafile({
           'dist/chunks/managed-runtime-attestation-worker.js': output({
             inputs: [
-              'packages/cli/src/serve/managed-runtime-attestation-worker.ts',
+              'packages/serve/src/managed-runtime-attestation-worker.ts',
             ],
             imports: [staticImport('dist/chunks/config-chunk.js')],
           }),

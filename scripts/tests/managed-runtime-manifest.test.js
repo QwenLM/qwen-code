@@ -200,6 +200,29 @@ describe('managed-runtime-manifest P3 unit & behavioral tests', () => {
         'nightly',
       ),
     ).toBe(true);
+    expect(
+      isCandidateVersionAllowedForChannel(
+        '0.30.10-x-preview.1',
+        true,
+        'preview',
+      ),
+    ).toBe(false);
+    expect(
+      isCandidateVersionAllowedForChannel(
+        '0.30.10-x-preview.1',
+        true,
+        'nightly',
+      ),
+    ).toBe(false);
+    expect(
+      isCandidateVersionAllowedForChannel('0.30.10-rc.1', true, 'nightly'),
+    ).toBe(false);
+    expect(
+      isCandidateVersionAllowedForChannel('0.30.10-beta.2', true, 'nightly'),
+    ).toBe(false);
+    expect(
+      isCandidateVersionAllowedForChannel('0.30.10', true, 'nightly'),
+    ).toBe(false);
 
     expect(
       isCandidateVersionAllowedForChannel('0.30.10', false, 'unknown'),
@@ -512,11 +535,11 @@ esac
       fetchImpl: makeMockFetch(routes),
       logger: () => {},
     });
-    expect(resolved).toMatchObject({
+    expect(resolved).toEqual({
       runtimeVersion: '0.30.10',
       serverSha256: sha10,
       assetSize: jar10.length,
-      sourceTag: 'v0.30.10',
+      inputKey: expect.stringMatching(/^[a-f0-9]{64}$/),
     });
 
     // forceRebuild disables reuse.
@@ -732,7 +755,7 @@ esac
     const sourceManifest = join(dir, MANIFEST_RELATIVE_PATH);
     const distManifest = join(
       dir,
-      'packages/cli/dist/src/serve/managed-runtime-manifest.json',
+      'packages/serve/dist/managed-runtime-manifest.json',
     );
     const distDir = join(dir, 'dist');
     const chunkPath = join(distDir, 'chunks/managed-local-serve-ABC123.js');
@@ -823,7 +846,7 @@ esac
     // Bundle verification rejects missing dist manifest, unpinned bundle, and mismatched chunk.
     writeFileDeep(
       dir,
-      'packages/cli/dist/src/serve/managed-runtime-manifest.json',
+      'packages/serve/dist/managed-runtime-manifest.json',
       readFileSync(sourceManifest, 'utf8'),
     );
     writeFileDeep(

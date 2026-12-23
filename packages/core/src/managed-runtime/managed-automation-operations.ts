@@ -36,7 +36,7 @@ import {
 // — the identities the control plane and the Harness derive alike, the
 // definition digest, the input envelope, the turn text, and every revision
 // body the automation funnel commits. Writers go through the verb funnel
-// (packages/cli/src/serve/hosted-automation-session.ts), which serializes
+// (packages/serve/src/hosted-automation-session.ts), which serializes
 // these builders onto `commitExtensionRecord`. See
 // docs/design/2026-10-07-managed-automation-runtime.md.
 

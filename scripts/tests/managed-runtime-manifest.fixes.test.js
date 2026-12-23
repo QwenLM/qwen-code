@@ -608,6 +608,42 @@ describe('managed-runtime-manifest P3 review fixes', () => {
       }),
     ).rejects.toThrow(/SHA-256 mismatch/);
     expect(tamperCalls).toBe(1);
+
+    // 6. Non-ZIP payload with matching .sha256 fails immediately without retrying.
+    const nonZip = Buffer.from('NOT-A-ZIP-FILE-PAYLOAD');
+    const nonZipSha = sha256(nonZip);
+    let nonZipCalls = 0;
+    let nonZipSleeps = 0;
+    await expect(
+      verifyReusedRuntimeChannels({
+        runtimeVersion: '0.30.11',
+        expectedSha256: nonZipSha,
+        expectedSize: nonZip.length,
+        repo: 'QwenLM/qwen-code',
+        verifyOss: false,
+        streamJar: true,
+        waitSeconds: 30,
+        sleepImpl: async () => {
+          nonZipSleeps += 1;
+        },
+        nowImpl: () => 0,
+        fetchImpl: makeFetch({
+          [`GET ${ghBase}/${jarName}.sha256`]: {
+            body: `${nonZipSha}  ${jarName}\n`,
+          },
+          [`GET ${ghBase}/${jarName}`]: () => {
+            nonZipCalls += 1;
+            return new Response(nonZip, {
+              status: 200,
+              headers: { 'content-length': String(nonZip.length) },
+            });
+          },
+        }),
+        logger: () => {},
+      }),
+    ).rejects.toThrow(/ZIP magic 504b0304/);
+    expect(nonZipCalls).toBe(1);
+    expect(nonZipSleeps).toBe(0);
   });
 
   it('detects manual source manifest pins and draft runtime conflicts', async () => {
@@ -734,7 +770,7 @@ describe('managed-runtime-manifest P3 review fixes', () => {
     const sourceManifest = join(dir, MANIFEST_RELATIVE_PATH);
     const distManifest = join(
       dir,
-      'packages/cli/dist/src/serve/managed-runtime-manifest.json',
+      'packages/serve/dist/managed-runtime-manifest.json',
     );
     const distDir = join(dir, 'dist');
     const digest = 'd'.repeat(64);
@@ -755,7 +791,7 @@ describe('managed-runtime-manifest P3 review fixes', () => {
     // Compiled dist manifest mismatch fails closed.
     writeFileDeep(
       dir,
-      'packages/cli/dist/src/serve/managed-runtime-manifest.json',
+      'packages/serve/dist/managed-runtime-manifest.json',
       `${JSON.stringify(
         {
           schemaVersion: 1,
@@ -781,7 +817,7 @@ describe('managed-runtime-manifest P3 review fixes', () => {
     // Matching dist manifest but no pinned literal in bundled JS fails closed.
     writeFileDeep(
       dir,
-      'packages/cli/dist/src/serve/managed-runtime-manifest.json',
+      'packages/serve/dist/managed-runtime-manifest.json',
       readFileSync(sourceManifest, 'utf8'),
     );
     expect(() =>
