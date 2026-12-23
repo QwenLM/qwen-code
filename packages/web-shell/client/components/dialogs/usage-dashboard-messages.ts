@@ -129,4 +129,26 @@ export const usageDashboardMessages: Record<
     workspacesProgress: (completed, total) =>
       `مساحات العمل ${completed}/${total}`,
   },
+
+  ja: {
+    yesterday: '昨日',
+    date: '日付',
+    previousDay: '前日',
+    nextDay: '翌日',
+    history: '日次使用量',
+    cache: 'キャッシュ',
+    stageHistory: '利用履歴を読み込み中…',
+    stageLedgers: '利用台帳を読み込み中…',
+    stageDiscovering: 'セッションファイルを検索中…',
+    stageScanning: 'セッション記録をスキャン中…',
+    stageAggregating: '利用統計を集計中…',
+    scannedOfTotal: (scanned, total, percent) =>
+      `${scanned.toLocaleString()} / ${total.toLocaleString()} セッション (${percent}%)`,
+    scannedCount: (scanned) =>
+      `${scanned.toLocaleString()} セッションをスキャン済み`,
+    cachedFiles: (cached) => `キャッシュ ${cached.toLocaleString()} 件`,
+    skippedFiles: (skipped) => `スキップ ${skipped.toLocaleString()} 件`,
+    workspacesProgress: (completed, total) =>
+      `ワークスペース ${completed}/${total}`,
+  },
 };

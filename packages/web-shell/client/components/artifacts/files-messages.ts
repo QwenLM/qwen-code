@@ -38,6 +38,46 @@ export const FILES_MESSAGES_EN = {
   'files.sourceTooLarge':
     'This file exceeds the 4 MiB source preview limit. Use Download in the file menu to read it locally.',
 };
+export const FILES_MESSAGES_JA = {
+  'files.delete': 'ファイルを削除',
+  'files.deleteTitle': 'ファイルを削除しますか?',
+  'files.deleteWarning':
+    'ファイルを完全に削除します。この操作は元に戻せません。',
+  'files.copyRelativePath': '相対パスをコピー',
+  'files.copyAbsolutePath': '絶対パスをコピー',
+  'files.reference': '参照',
+  'files.title': 'ファイル',
+  'files.newFile': '新しいファイル',
+  'files.newFolder': '新しいフォルダー',
+  'files.deleteMenu': '削除',
+  'files.deleteFolderTitle': 'フォルダーを削除しますか?',
+  'files.deleteFolderWarning':
+    'このフォルダーとその中のすべての内容が完全に削除されます。この操作は元に戻せません。',
+  'files.deleting': '削除中…',
+  'files.name': '名前',
+  'files.create': '作成',
+  'files.creating': '作成中…',
+  'files.destination': '作成先',
+  'files.invalidName':
+    'スラッシュや制御文字を含まない単一の名前を入力してください。“.” と “..” は使用できません。',
+  'files.uploadTo': 'ファイルをドロップしてアップロード',
+  'files.description': 'ワークスペースのファイルを参照',
+  'files.filter': 'ファイルをフィルター…',
+  'files.noMatches': '読み込まれたパスに一致なし',
+  'files.resizeTree': 'ファイルプレビューとツリーのサイズ変更',
+  'files.toggleTree': 'ファイルツリーを表示/非表示',
+  'files.closePreview': 'ファイルプレビューを閉じる',
+  'files.emptyDirectory': '空のフォルダー',
+  'files.truncated': '最初の 2,000 件のみ表示されます',
+  'files.loadFailed': 'ファイルブラウザーを読み込めませんでした',
+  'files.previewFailed': 'ファイルをプレビューできませんでした',
+  'files.previewAttachmentFailed': '添付ファイルをプレビューできませんでした',
+  'files.reloadUnavailable':
+    '再読み込みすると、接続やホストページの状態が失われる可能性があります。ファイルを閉じ、アプリケーションの更新後に再度開いてください。',
+  'files.close': 'ファイルを閉じる',
+  'files.sourceTooLarge':
+    'このファイルはソースプレビューの上限 4 MiB を超えています。ファイルメニューの「ダウンロード」を使ってローカルで確認してください。',
+};
 
 export const FILES_MESSAGES_ZH = {
   'files.delete': '删除文件',
