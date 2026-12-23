@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { serveCommandMetadata } from '@qwen-code/serve/support/commands/serve-command-metadata.js';
+
 export const commandMetadata = {
   mcp: {
     command: 'mcp',
@@ -26,10 +28,7 @@ export const commandMetadata = {
     aliases: ['hook'],
     describe: 'List, diagnose, disable, enable and remove hooks.',
   },
-  channel: {
-    command: 'channel',
-    describe: 'Manage messaging channels (Telegram, Discord, etc.)',
-  },
+  channel: serveCommandMetadata.channel,
   board: {
     command: 'board',
     describe: 'Share work with other agents through a board',

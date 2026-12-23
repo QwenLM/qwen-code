@@ -940,6 +940,52 @@ const allowedProcessEnvAccesses = normalizeAllowances([
     },
   ],
   [
+    'packages/serve/src/support/commands/channel/reload.ts',
+    {
+      reason:
+        '`qwen channel reload` is a client command the user runs in a terminal, not daemon code: without the flags it takes the daemon URL and token from the environment of that terminal.',
+      accesses: {
+        'computed:QWEN_DAEMON_TOKEN_ENV': 1,
+        'computed:QWEN_DAEMON_URL_ENV': 1,
+        'computed:QWEN_SERVER_TOKEN_ENV': 1,
+      },
+    },
+  ],
+  [
+    'packages/serve/src/support/commands/channel/set.ts',
+    {
+      reason:
+        '`qwen channel set` is a client command the user runs in a terminal, not daemon code: without the flags it takes the daemon URL and token from the environment of that terminal.',
+      accesses: {
+        'computed:QWEN_DAEMON_TOKEN_ENV': 1,
+        'computed:QWEN_DAEMON_URL_ENV': 1,
+        'computed:QWEN_SERVER_TOKEN_ENV': 1,
+      },
+    },
+  ],
+  [
+    'packages/serve/src/support/commands/channel/status.ts',
+    {
+      reason:
+        '`qwen channel status --daemon-url` is a client command the user runs in a terminal, not daemon code: without --token it takes the daemon token from the environment of that terminal.',
+      accesses: {
+        'computed:QWEN_DAEMON_TOKEN_ENV': 1,
+        'computed:QWEN_SERVER_TOKEN_ENV': 1,
+      },
+    },
+  ],
+  [
+    'packages/serve/src/support/commands/channel/stop.ts',
+    {
+      reason:
+        '`qwen channel stop --daemon-url` is a client command the user runs in a terminal, not daemon code: without --token it takes the daemon token from the environment of that terminal.',
+      accesses: {
+        'computed:QWEN_DAEMON_TOKEN_ENV': 1,
+        'computed:QWEN_SERVER_TOKEN_ENV': 1,
+      },
+    },
+  ],
+  [
     'packages/serve/src/support/commands/review/lib/paths.ts',
     {
       reason:
