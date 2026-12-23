@@ -190,7 +190,9 @@ describe('useVoiceCapture', () => {
 
   it('resumes audio during the start gesture before mic permission resolves', async () => {
     const mic = deferGetUserMedia();
-    const resume = vi.fn(async () => {});
+    const resume = vi.fn(async () => {
+      MockAudioContext.latest!.state = 'running';
+    });
     class SuspendedAudioContext extends MockAudioContext {
       override state = 'suspended';
       override resume = resume;
