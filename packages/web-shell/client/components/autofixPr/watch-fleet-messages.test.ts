@@ -41,6 +41,7 @@ describe('watch-fleet i18n catalog parity & transcript stub', () => {
       ['ZH_TW', watchFleetReal.WATCH_FLEET_MESSAGES_ZH_TW],
       ['RU', watchFleetReal.WATCH_FLEET_MESSAGES_RU],
       ['AR', watchFleetReal.WATCH_FLEET_MESSAGES_AR],
+      ['JA', watchFleetReal.WATCH_FLEET_MESSAGES_JA],
     ] as const) {
       expect(`${name}:${Object.keys(pack).sort().join(',')}`).toBe(
         `${name}:${enKeys.join(',')}`,
@@ -84,7 +85,7 @@ describe('watch-fleet i18n catalog parity & transcript stub', () => {
     for (const key of Object.keys(watchFleetReal.WATCH_FLEET_MESSAGES_EN)) {
       const en = getTranslator('en')(key, vars);
       expect(en).not.toBe(key);
-      for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
+      for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar', 'ja'] as const) {
         const translated = getTranslator(language)(key, vars);
         expect(translated).not.toBe(key);
         expect(translated).not.toBe(en);
@@ -95,7 +96,7 @@ describe('watch-fleet i18n catalog parity & transcript stub', () => {
     }
   });
 
-  it.each(['en', 'zh-CN', 'zh-TW', 'ru', 'ar'] as const)(
+  it.each(['en', 'zh-CN', 'zh-TW', 'ru', 'ar', 'ja'] as const)(
     'renders PR selection labels and counts in %s',
     (language) => {
       const t = getTranslator(language);
