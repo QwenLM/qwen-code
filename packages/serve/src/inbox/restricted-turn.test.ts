@@ -274,4 +274,11 @@ it('fails closed on malformed, over-permissioned, or symlinked receipts', async 
   expect(() => turns.assertLedgerTurnIds(input.sessionId, set)).toThrow(
     'Restricted turn unavailable',
   );
+  unlinkSync(file);
+  const claim = JSON.parse(valid) as Record<string, unknown>;
+  delete claim['terminal'];
+  delete claim['turnId'];
+  writeFileSync(file, JSON.stringify(claim));
+  chmodSync(file, 0o600);
+  expect(() => turns.assertLedgerTurnIds(input.sessionId, set)).not.toThrow();
 });
