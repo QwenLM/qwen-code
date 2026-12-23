@@ -2635,6 +2635,7 @@ export default {
   'toolDisplayName.ReadMcpResource': 'Чтение ресурса MCP',
   'toolDisplayName.McpEvents': 'Просмотр событий MCP',
   'toolDisplayName.SubscribeMcpEvent': 'Подписка на событие MCP',
+  'toolDisplayName.VideoGen': 'Генерация видео',
   'toolDisplayName.ImageGen': 'Генерация изображения',
   'toolDisplayName.DownsampleImage': 'Понизить разрешение изображения',
   'toolDisplayName.DownscaleVideo': 'Понизить разрешение видео',

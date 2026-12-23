@@ -968,6 +968,7 @@ export interface WebShellCustomization {
   renderComposerTagTooltip?: ComposerTagRenderer;
   onComposerTagClick?: ComposerTagClickHandler;
   renderAssistantTurnFooter?: AssistantTurnFooterRenderer;
+  showHookStatisticsManageButton?: boolean;
   /**
    * Main-composer copy by semantic state, mirrored for the managed composer
    * when `alignManagedChatWithHost` is on. Omitted or blank entries retain the

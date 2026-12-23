@@ -78,7 +78,9 @@ describe('DELETE /workspace/settings', () => {
     expect(byKey.get('tools.workflowsEnabled')?.writableScopes).toEqual([
       'user',
     ]);
-    expect(byKey.get('general.outputLanguage')?.writableScopes).toEqual([]);
+    expect(byKey.get('general.outputLanguage')?.writableScopes).toEqual([
+      'workspace',
+    ]);
     expect(byKey.get('experimental.liveVoice.enabled')?.writableScopes).toEqual(
       [],
     );
@@ -614,7 +616,29 @@ describe('DELETE /workspaces/:workspace/settings', () => {
     );
   });
 
-  it('rejects user scope, untrusted workspace, workspace-restricted, read-only, and unknown keys', async () => {
+  it('refreshes only the selected runtime after resetting project output language', async () => {
+    const { app, setUserLanguage, persistSetting } = makeQualifiedApp();
+    const response = await request(app).delete(
+      '/workspaces/secondary/settings?scope=workspace&key=general.outputLanguage',
+    );
+    expect(response.status).toBe(200);
+    expect(persistSetting).toHaveBeenCalledWith(
+      '/selected-workspace',
+      SettingScope.Workspace,
+      'general.outputLanguage',
+      undefined,
+      expect.any(Function),
+    );
+    expect(setUserLanguage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        scope: 'workspace',
+        syncOutputLanguage: true,
+        outputOnly: true,
+      }),
+    );
+  });
+
+  it('rejects user scope, untrusted workspace, workspace-restricted, and unknown keys', async () => {
     const { app, persistSetting, invalidateServeFeaturesCache } =
       makeQualifiedApp();
 
@@ -635,13 +659,6 @@ describe('DELETE /workspaces/:workspace/settings', () => {
         )
       ).body.code,
     ).toBe('workspace_restricted_setting');
-    expect(
-      (
-        await request(app).delete(
-          '/workspaces/secondary/settings?scope=workspace&key=general.outputLanguage',
-        )
-      ).body.code,
-    ).toBe('disallowed_key');
     expect(
       (
         await request(app).delete(
@@ -772,7 +789,47 @@ describe('DELETE /workspaces/:workspace/settings', () => {
       type: 'settings_changed',
       data: { key: 'imageModel', value: undefined, scope: 'workspace' },
     });
+
+    for (const auxKey of ['fastModel', 'compactionModel', 'visionModel']) {
+      reloadModelProviders.mockClear();
+      const auxRes = await request(app).delete(
+        `/workspaces/secondary/settings?scope=workspace&key=${auxKey}`,
+      );
+      expect(auxRes.status).toBe(200);
+      expect(auxRes.body).toEqual({
+        key: auxKey,
+        scope: 'workspace',
+        unset: true,
+        requiresRestart: false,
+      });
+      expect(reloadModelProviders).toHaveBeenCalledExactlyOnceWith({
+        route: `DELETE /workspaces/:workspace/settings ${auxKey}`,
+        workspaceCwd: '/selected-workspace',
+      });
+    }
   });
+
+  it.each(['fastModel', 'compactionModel', 'visionModel'] as const)(
+    'syncs %s on primary DELETE /workspace/settings and surfaces requiresRestart on sync failure',
+    async (auxKey) => {
+      const { app, syncAuxModel } = makeApp({ imageSyncStatus: 'failed' });
+      const res = await request(app).delete(
+        `/workspace/settings?scope=user&key=${auxKey}`,
+      );
+      expect(res.status).toBe(200);
+      expect(syncAuxModel).toHaveBeenCalledWith(
+        SettingScope.User,
+        auxKey,
+        'DELETE /workspace/settings',
+      );
+      expect(res.body).toMatchObject({
+        key: auxKey,
+        scope: 'user',
+        unset: true,
+        requiresRestart: true,
+      });
+    },
+  );
 
   it('serializes qualified DELETE mcpServers with concurrent same-scope POST writes', async () => {
     const wsSettings = { mcpServers: { existing: { command: 'node' } } };

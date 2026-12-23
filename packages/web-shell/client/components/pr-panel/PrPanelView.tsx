@@ -8,6 +8,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   WORKSPACE_GITHUB_PR_ACTIONS_CAPABILITY,
   WORKSPACE_GITHUB_PR_DECISION_CAPABILITY,
+  WORKSPACE_GITHUB_PR_FILE_DIFF_CAPABILITY,
   changeWorkspaceGitHubPrState,
   disableWorkspaceGitHubPrAutoMerge,
   dismissWorkspaceGitHubPrReview,
@@ -91,6 +92,7 @@ import type {
   PrDiscussionData,
   PrDiscussionResponse,
 } from './pr-discussion-types.js';
+import type { PrFileDiffFetcher } from './pr-file-diff-types.js';
 import styles from './PrPanelView.module.css';
 
 export type PrPanelSection = 'summary' | 'changes';
@@ -133,6 +135,8 @@ export interface PrPanelViewProps {
     signal?: AbortSignal;
   }) => Promise<PrDiscussionResponse>;
   createComment?: (body: string) => Promise<PrCreateCommentResult>;
+  fileDiffSupported?: boolean;
+  fetchFileDiff?: PrFileDiffFetcher;
 }
 
 const WRITE_PERMS = new Set<DaemonGitHubRepoPermission>([
@@ -382,6 +386,8 @@ export function PrPanelView({
   discussionSupported = false,
   fetchDiscussion,
   createComment,
+  fileDiffSupported,
+  fetchFileDiff,
 }: PrPanelViewProps) {
   const { client, capabilities } = useWorkspace();
   const { t, language } = useI18n();
@@ -394,6 +400,11 @@ export function PrPanelView({
   const actionsSupported =
     capabilities?.features?.includes(WORKSPACE_GITHUB_PR_ACTIONS_CAPABILITY) ===
     true;
+  const effectiveFileDiffSupported =
+    fileDiffSupported ??
+    capabilities?.features?.includes(
+      WORKSPACE_GITHUB_PR_FILE_DIFF_CAPABILITY,
+    ) === true;
 
   const [tickNow, setTickNow] = useState(() => Math.floor(Date.now() / 1000));
   useEffect(() => {
@@ -420,6 +431,11 @@ export function PrPanelView({
   const [filesState, setFilesState] = useState<FilesLoadState>({
     kind: 'idle',
   });
+  const [diffHeadMismatch, setDiffHeadMismatch] = useState(false);
+  const [filesEpoch, setFilesEpoch] = useState(0);
+  const [manualRefreshEpoch, setManualRefreshEpoch] = useState(0);
+  const [pendingServerDiffRefresh, setPendingServerDiffRefresh] =
+    useState(false);
   const [fileFilterQuery, setFileFilterQuery] = useState('');
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{
@@ -453,6 +469,7 @@ export function PrPanelView({
   const headMismatchLatchedRef = useRef(false);
   const mismatchDecisionHeadRef = useRef<string | null | undefined>(undefined);
   const filesGenRef = useRef(0);
+  const readyFilesGenRef = useRef(0);
   const aliveRef = useRef(true);
   const clientRef = useRef(client);
   clientRef.current = client;
@@ -505,6 +522,8 @@ export function PrPanelView({
         ) {
           filesGenRef.current += 1;
           filesHeadShaRef.current = null;
+          readyFilesGenRef.current = 0;
+          setDiffHeadMismatch(false);
           setFilesState({ kind: 'idle' });
         }
         setDecisionResponse(data);
@@ -593,6 +612,8 @@ export function PrPanelView({
   const loadFiles = useCallback(async () => {
     const gen = ++filesGenRef.current;
     filesHeadShaRef.current = null;
+    readyFilesGenRef.current = 0;
+    setDiffHeadMismatch(false);
     setFilesState({ kind: 'loading' });
     try {
       for (let attempt = 0; attempt <= 1; attempt += 1) {
@@ -632,6 +653,8 @@ export function PrPanelView({
           return;
         }
         filesHeadShaRef.current = res.headSha || null;
+        readyFilesGenRef.current = gen;
+        setFilesEpoch((n) => n + 1);
         setFilesState({ kind: 'ready', data: res });
         return;
       }
@@ -648,6 +671,10 @@ export function PrPanelView({
     }
   }, [workspaceCwd, prNumber, repo]);
 
+  const activeFileDiffFetcher = effectiveFileDiffSupported
+    ? fetchFileDiff
+    : undefined;
+
   useEffect(() => {
     setActiveSection(initialSection);
   }, [initialSection, navigationSeq, prNumber, workspaceCwd]);
@@ -663,6 +690,7 @@ export function PrPanelView({
     setLoadingOlder(false);
     decisionHeadShaRef.current = null;
     filesHeadShaRef.current = null;
+    readyFilesGenRef.current = 0;
     headMismatchLatchedRef.current = false;
     mismatchDecisionHeadRef.current = undefined;
     postedCommentsRef.current = [];
@@ -671,7 +699,10 @@ export function PrPanelView({
     discussionRef.current = null;
     setDiscussion(null);
     setDiscussionError(null);
+    setDiffHeadMismatch(false);
     setFilesState({ kind: 'idle' });
+    setManualRefreshEpoch(0);
+    setPendingServerDiffRefresh(false);
     setFileFilterQuery('');
     setFeedback(null);
     setConfirmCloseOpen(false);
@@ -787,6 +818,8 @@ export function PrPanelView({
   );
 
   const handleRefreshAll = useCallback(() => {
+    setManualRefreshEpoch((n) => n + 1);
+    setPendingServerDiffRefresh(true);
     void loadDecision(true);
     void loadDiscussion(true);
     // Resolving a known mismatch must revalidate files even on Summary: when
@@ -797,9 +830,29 @@ export function PrPanelView({
     } else if (filesState.kind !== 'idle') {
       filesGenRef.current += 1;
       filesHeadShaRef.current = null;
+      readyFilesGenRef.current = 0;
+      setDiffHeadMismatch(false);
       setFilesState({ kind: 'idle' });
     }
   }, [activeSection, filesState.kind, loadDecision, loadDiscussion, loadFiles]);
+
+  const handleDiffHeadMismatch = useCallback(() => {
+    if (
+      readyFilesGenRef.current === 0 ||
+      filesGenRef.current !== readyFilesGenRef.current
+    ) {
+      return;
+    }
+    headMismatchLatchedRef.current = true;
+    if (
+      mismatchDecisionHeadRef.current === undefined ||
+      (mismatchDecisionHeadRef.current === null &&
+        decisionHeadShaRef.current !== null)
+    ) {
+      mismatchDecisionHeadRef.current = decisionHeadShaRef.current;
+    }
+    setDiffHeadMismatch(true);
+  }, []);
 
   const decision = decisionResponse?.decision;
   const effectivePrUrl = decision?.url || prUrl;
@@ -1032,6 +1085,7 @@ export function PrPanelView({
 
   const decisionHeadSha = decision?.headSha;
   const knownFilesHeadMismatch =
+    diffHeadMismatch ||
     (filesState.kind === 'error' && filesState.headMismatch === true) ||
     (filesState.kind === 'ready' &&
       decisionHeadSha !== undefined &&
@@ -1045,19 +1099,25 @@ export function PrPanelView({
   // A pending or failed reload leaves the decision head unchanged, so the block
   // holds. Files stay lazily unloaded on Summary, so agreement is not required.
   const filesAgreeWithDecision =
+    !refreshing &&
+    decisionError === null &&
     filesState.kind === 'ready' &&
     decisionHeadSha !== undefined &&
     Boolean(filesState.data.headSha) &&
     filesState.data.headSha === decisionHeadSha;
   if (knownFilesHeadMismatch) {
     headMismatchLatchedRef.current = true;
-    if (mismatchDecisionHeadRef.current === undefined) {
+    if (
+      mismatchDecisionHeadRef.current === undefined ||
+      (mismatchDecisionHeadRef.current === null &&
+        decisionHeadSha !== undefined)
+    ) {
       mismatchDecisionHeadRef.current = decisionHeadSha ?? null;
     }
   } else if (
     filesAgreeWithDecision ||
     (decisionHeadSha !== undefined &&
-      mismatchDecisionHeadRef.current !== undefined &&
+      mismatchDecisionHeadRef.current != null &&
       decisionHeadSha !== mismatchDecisionHeadRef.current)
   ) {
     headMismatchLatchedRef.current = false;
@@ -1773,6 +1833,7 @@ export function PrPanelView({
             fallbackAuthor={decision?.author}
             fallbackComments={decision?.recentComments}
             initialFragment={initialFragment}
+            navigationSeq={navigationSeq}
             onAddToChat={handleDiscussionAddToChat}
             canComment={Boolean(discussionSupported && createComment)}
             onSubmitComment={
@@ -1787,7 +1848,13 @@ export function PrPanelView({
         {activeSection === 'changes' && (
           <PrPanelChangesSection
             prNumber={prNumber}
+            prUrl={effectivePrUrl}
             filesState={filesState}
+            filesResetKey={`${workspaceCwd}:${prNumber}:${repo ?? ''}:${filesState.kind === 'ready' ? filesState.data.headSha : ''}:${filesEpoch}:${manualRefreshEpoch}`}
+            refreshServerDiffOnFirstExpand={pendingServerDiffRefresh}
+            onInitialDiffRefreshConsumed={() =>
+              setPendingServerDiffRefresh(false)
+            }
             fileFilterQuery={fileFilterQuery}
             onFileFilterChange={setFileFilterQuery}
             onRetry={() => {
@@ -1797,6 +1864,9 @@ export function PrPanelView({
                 void loadFiles();
               }
             }}
+            onRefreshPr={handleRefreshAll}
+            onDiffHeadMismatch={handleDiffHeadMismatch}
+            fetchFileDiff={activeFileDiffFetcher}
             onAddToChatText={onAddToChatText}
             formatFileAddToChat={formatFileAddToChat}
           />

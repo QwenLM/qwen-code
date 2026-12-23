@@ -38,8 +38,6 @@ interface SnapshotMessage {
     schemaVersion: number;
     documentId: string;
     activationId: string;
-    appliedSequence: number;
-    baseInputRevision: number;
     inputRevision: number;
     inputs: Record<string, { value: string; checked: boolean }>;
   };
@@ -60,7 +58,12 @@ test.afterAll(async () => {
   await sandbox?.close();
 });
 
-async function openCards(page: Page, testInfo: TestInfo, count = 1) {
+async function openCards(
+  page: Page,
+  testInfo: TestInfo,
+  count = 1,
+  cardInput = input,
+) {
   const scenario = createWebShellDaemonScenario({
     state: { _meta: { generatedUi: { version: 1, enabled: true } } },
     events: [
@@ -69,7 +72,7 @@ async function openCards(page: Page, testInfo: TestInfo, count = 1) {
         toolCallEvent(
           `generated-${index}`,
           'mcp__generated-ui__generated_ui_show',
-          input,
+          cardInput,
           {
             id: index + 2,
             rawOutput: {
@@ -78,9 +81,12 @@ async function openCards(page: Page, testInfo: TestInfo, count = 1) {
               serverName: 'generated-ui',
               resourceUri,
               html: appHtml,
-              toolResult,
-              toolArguments: input,
-              fallbackText: input.summary,
+              toolResult:
+                cardInput === input
+                  ? toolResult
+                  : sandbox.createShowResult(cardInput),
+              toolArguments: cardInput,
+              fallbackText: cardInput.summary,
             },
           },
         ),
@@ -134,7 +140,10 @@ async function openCards(page: Page, testInfo: TestInfo, count = 1) {
       'data-state',
       'ready',
     );
-    await expect(app(index).locator('#continue-analysis')).toBeEnabled();
+    // Nothing to send yet: the frame shows the title and the view alone.
+    await expect(app(index).locator('#title')).toBeVisible();
+    for (const id of ['#status', '#summary', '#continue-analysis'])
+      await expect(app(index).locator(id)).toBeHidden();
   }
   expect(workers).toHaveLength(count);
   return { daemon, scenario, app, cards };
@@ -149,27 +158,57 @@ function parameters(text: string): SnapshotMessage {
 
 const contextTag = 'Interactive view values: Parameter continuation fixture';
 
-test('sends applied parameters directly and offers them to the next message @smoke', async ({
+test('the stale-update notice cannot swallow the first Continue click', async ({
+  page,
+}, testInfo) => {
+  const { app, daemon } = await openCards(page, testInfo, 1, {
+    ...input,
+    html: '<input id="first"><input id="second"><output id="result"></output>',
+    css: 'input { display: block; }',
+    javascript:
+      'ui.on("first", "input", () => ui.text("result", "updated"));' +
+      'ui.on("second", "change", () => ui.text("result", "settled"));',
+  });
+  const view = app().frameLocator('#view');
+  // Change both fields within one task so the first Worker round goes stale.
+  await view.locator('#first').evaluate((first) => {
+    const doc = first.ownerDocument;
+    (first as HTMLInputElement).focus();
+    doc.execCommand('insertText', false, '7');
+    doc.querySelector<HTMLInputElement>('#second')!.focus();
+    doc.execCommand('insertText', false, '8');
+  });
+  await expect(app().locator('#notice')).toContainText('earlier parameters');
+  await expect(view.locator('#second')).toBeFocused();
+  const button = app().locator('#continue-analysis');
+  await button.scrollIntoViewIfNeeded();
+  const bounds = (await button.boundingBox())!;
+  // Use fixed pointer coordinates so a moving button cannot be retargeted.
+  await page.mouse.click(
+    bounds.x + bounds.width / 2,
+    bounds.y + bounds.height / 2,
+  );
+  await expect(app().locator('#continuation-status')).toHaveAttribute(
+    'data-state',
+    'accepted',
+  );
+  expect(daemon.promptRequests()).toHaveLength(1);
+  const request = daemon.promptRequests()[0];
+  const text = (request.body as { prompt: Array<{ text: string }> }).prompt[0]
+    .text;
+  expect(parameters(text).snapshot.inputs).toEqual({
+    first: { value: '7', checked: false },
+    second: { value: '8', checked: false },
+  });
+  await expect(view.locator('#result')).toHaveText('settled');
+  await expect(app().locator('#notice')).toBeHidden();
+});
+
+test('sends current parameters directly and offers them to the next message @smoke', async ({
   page,
 }, testInfo) => {
   const { app, daemon, scenario } = await openCards(page, testInfo);
   await page.setViewportSize({ width: 375, height: 900 });
-  // The card refits after the resize, so measure once the layout settles.
-  await expect
-    .poll(async () => {
-      const continueBounds = await app()
-        .locator('#continue-analysis')
-        .boundingBox();
-      const stopBounds = await app().locator('#stop').boundingBox();
-      if (!continueBounds || !stopBounds) return false;
-      return (
-        continueBounds.y >= stopBounds.y + stopBounds.height &&
-        continueBounds.x + continueBounds.width <= 375
-      );
-    })
-    .toBe(true);
-  await app().locator('#continue-analysis').scrollIntoViewIfNeeded();
-  await expect(app().locator('#continue-analysis')).toBeVisible();
   const screenshot = testInfo.outputPath('continuation-narrow.png');
   await page.screenshot({ path: screenshot, fullPage: true });
   await testInfo.attach('Generated UI fixture at 375px', {
@@ -184,10 +223,11 @@ test('sends applied parameters directly and offers them to the next message @smo
   const view = app().frameLocator('#view');
   await expect(view.locator('#bounded')).toHaveValue('10');
   await view.locator('#rate').fill('7');
-  await expect(app().locator('#continue-analysis')).toBeDisabled();
+  // The value counts before Calculate: no handler listens to this field.
+  await expect(app().locator('#continue-analysis')).toBeEnabled();
   await view.getByRole('button', { name: 'Calculate' }).click();
   await expect(view.locator('#answer')).toHaveText('14');
-  // Applied values settle into one removable composer tag for the next message.
+  // Changed values settle into one removable composer tag for the next message.
   await expect(composerTag).toHaveCount(1);
   expect(daemon.promptRequests()).toHaveLength(0);
   await expect(app().locator('#continue-analysis')).toBeEnabled();
@@ -233,11 +273,8 @@ test('sends applied parameters directly and offers them to the next message @smo
   ).toHaveCount(0);
   await page.setViewportSize({ width: 375, height: 900 });
   await app()
-    .locator('#continuation-help')
+    .locator('#continuation-status')
     .evaluate((element) => element.scrollIntoView({ block: 'center' }));
-  await expect(app().locator('#continuation-help')).toBeInViewport({
-    ratio: 1,
-  });
   await expect(app().locator('#continuation-status')).toBeInViewport({
     ratio: 1,
   });
@@ -256,6 +293,7 @@ test('keeps identical cards independent and explains a busy session @smoke', asy
 }, testInfo) => {
   const { app, daemon, cards } = await openCards(page, testInfo, 2);
   await cards.nth(0).scrollIntoViewIfNeeded();
+  await app(0).frameLocator('#view').locator('#rate').fill('3');
   await app(0).locator('#continue-analysis').click();
   await expect.poll(() => daemon.promptRequests().length).toBe(1);
   await expect(app(0).locator('#continuation-status')).toHaveAttribute(
@@ -265,6 +303,19 @@ test('keeps identical cards independent and explains a busy session @smoke', asy
 
   // The first request's turn is still running, so nothing is sent.
   await cards.nth(1).scrollIntoViewIfNeeded();
+  await app(1).frameLocator('#view').locator('#rate').fill('3');
+  // The button makes the last card taller, and the list scrolls to follow it.
+  let top: number | undefined;
+  await expect
+    .poll(
+      async () => {
+        const previous = top;
+        top = (await app(1).locator('#continue-analysis').boundingBox())?.y;
+        return top !== undefined && top === previous;
+      },
+      { intervals: [250] },
+    )
+    .toBe(true);
   await app(1).locator('#continue-analysis').click();
   await expect(app(1).locator('#continuation-status')).toHaveText(
     'Not sent. The session is busy. Wait for it to finish, then send the message again.',
@@ -288,18 +339,11 @@ test('rechecks the DOM at capture before sending @smoke', async ({
 }, testInfo) => {
   const { app, daemon } = await openCards(page, testInfo);
   const view = app().frameLocator('#view');
+  await view.locator('#rate').fill('7');
+  await expect(app().locator('#continue-analysis')).toBeEnabled();
   await view.locator('#rate').evaluate((element) => {
     (element as HTMLInputElement).value = '8';
   });
-  await expect(app().locator('#continue-analysis')).toBeEnabled();
-  await app().locator('#continue-analysis').click();
-  await expect(app().locator('#status')).toHaveAttribute('data-state', 'dirty');
-  await expect(app().locator('#continuation-status')).toContainText(
-    'Parameters are not ready',
-  );
-  expect(daemon.promptRequests()).toHaveLength(0);
-  await view.getByRole('button', { name: 'Calculate' }).click();
-  await expect(view.locator('#answer')).toHaveText('16');
   await app().locator('#continue-analysis').click();
   await expect.poll(() => daemon.promptRequests().length).toBe(1);
   expect(
@@ -327,6 +371,7 @@ test('keeps the real App RPC pending across the admission window', async ({
     await route.fallback();
   });
   try {
+    await app().frameLocator('#view').locator('#rate').fill('3');
     await app().locator('#continue-analysis').click();
     await expect.poll(() => dispatched).toBe(true);
     await page.clock.fastForward(61_000);
@@ -381,6 +426,7 @@ test('times out an unanswered App RPC at 210 seconds without resending an unknow
     await route.abort().catch(() => {});
   });
   try {
+    await app().frameLocator('#view').locator('#rate').fill('3');
     await app().locator('#continue-analysis').click();
     await expect.poll(() => attempts).toBe(1);
     const proxy = page

@@ -8,6 +8,7 @@ export const REMOTE_OAUTH_PROVIDER_TYPES = [
   'github',
   'oidc',
   'dingtalk',
+  'wechat',
 ] as const;
 
 export type RemoteOAuthProviderType =
@@ -92,10 +93,29 @@ export interface ResolvedDingTalkOAuthProvider {
   corpId?: string;
 }
 
+export interface ResolvedWeChatOAuthProvider {
+  id: string;
+  type: 'wechat';
+  label: string;
+  clientId: string;
+  clientSecret: string;
+  authBaseUrl: string;
+  apiBaseUrl: string;
+  scopes: readonly string[];
+  allowedSubjects: ReadonlySet<string>;
+}
+
 export type ResolvedRemoteOAuthProvider =
   | ResolvedGitHubOAuthProvider
   | ResolvedOidcOAuthProvider
-  | ResolvedDingTalkOAuthProvider;
+  | ResolvedDingTalkOAuthProvider
+  | ResolvedWeChatOAuthProvider;
+
+export type FetchOAuthJson = (
+  url: string,
+  init: RequestInit,
+  label: string,
+) => Promise<Record<string, unknown>>;
 
 export interface ResolvedRemoteOAuthConfig {
   enabled: true;

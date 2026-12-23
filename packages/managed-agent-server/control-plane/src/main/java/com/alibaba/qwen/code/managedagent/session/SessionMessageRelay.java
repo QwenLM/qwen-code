@@ -9,18 +9,24 @@ import com.alibaba.qwen.code.managedagent.repository.SessionMessageRelayStore.Me
 import com.alibaba.qwen.code.managedagent.repository.SessionMessageRelayStore.PendingMessage;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
 import org.springframework.stereotype.Service;
 
+import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.function.Supplier;
 
 /**
@@ -46,6 +52,7 @@ public class SessionMessageRelay {
     private static final int SCAN_LIMIT = 50;
     private static final int MAX_ATTEMPTS =
             SessionMessageRelayStore.MAX_ATTEMPTS;
+    /** A claim's life between renewals; a running step renews it every third of it. */
     private static final long LEASE_MS = 30_000;
     /** The gap for a wait on the other side — an attach, a busy parent. */
     private static final long HEARTBEAT_MS = 5_000;
@@ -61,26 +68,44 @@ public class SessionMessageRelay {
     private final ChildResultRelayStore records;
     private final HarnessConnector harness;
     private final ObjectMapper mapper;
+    private final ThreadPoolExecutor executor;
     private final Supplier<Long> clock;
+    private final long renewMillis;
     private final String owner = "message-relay-" + UUID.randomUUID();
+    private final LeaseRenewalRunner runner =
+            new LeaseRenewalRunner(owner, "message-relay-renewal");
 
     @Autowired
     public SessionMessageRelay(SessionMessageRelayStore store,
             ChildResultRelayStore records, HarnessConnector harness,
-            @Qualifier("managedAgentObjectMapper") ObjectMapper mapper) {
-        this(store, records, harness, mapper, System::currentTimeMillis);
+            @Qualifier("managedAgentObjectMapper") ObjectMapper mapper,
+            @Qualifier("messageRelayExecutor") ThreadPoolTaskExecutor pool) {
+        this(store, records, harness, mapper, pool.getThreadPoolExecutor(),
+                System::currentTimeMillis, LEASE_MS / 3);
     }
 
     SessionMessageRelay(SessionMessageRelayStore store,
             ChildResultRelayStore records, HarnessConnector harness,
-            ObjectMapper mapper, Supplier<Long> clock) {
+            ObjectMapper mapper, ThreadPoolExecutor executor,
+            Supplier<Long> clock, long renewMillis) {
         this.store = store;
         this.records = records;
         this.harness = harness;
         this.mapper = mapper;
+        this.executor = executor;
         this.clock = clock;
+        this.renewMillis = renewMillis;
     }
 
+    @PreDestroy
+    void stopRenewals() {
+        runner.close();
+    }
+
+    // The scan only hands its page to the pool, one task per Session tree,
+    // and never waits for it: one slow Session then holds its own tree's
+    // messages alone. See
+    // docs/design/2026-12-23-managed-relay-parallel-processing.md.
     @Scheduled(scheduler = "messageRelayScheduler", fixedDelayString =
             "${qwen.managed-agent.message-relay.scan-delay:2s}")
     public void scan() {
@@ -90,16 +115,32 @@ public class SessionMessageRelay {
         if (!harness.isAvailable()) {
             return;
         }
+        // Trees of the last page still wait for a thread: a new page would
+        // only pile up behind them.
+        if (!executor.getQueue().isEmpty()) {
+            return;
+        }
+        Map<String, List<PendingMessage>> trees = new LinkedHashMap<>();
         for (PendingMessage pending : store.findPendingMessages(owner,
-                clock.get(), SCAN_LIMIT)) {
-            try {
-                work(pending);
-            } catch (RuntimeException error) {
-                LOG.warn("session message relay failed tenant={} sender={}"
-                        + " message={} failure={}", pending.tenantId(),
-                        pending.senderSessionId(), pending.messageId(),
-                        error.getMessage(), error);
-            }
+                SCAN_LIMIT)) {
+            trees.computeIfAbsent(pending.tenantId() + '\n'
+                    + pending.rootSessionId(), key -> new ArrayList<>())
+                    .add(pending);
+        }
+        // Once per tree: this worker may claim its own live rows again, so
+        // the claim alone does not keep a running row from starting twice.
+        trees.forEach((tree, page) -> runner.dispatchOnce(executor, tree,
+                () -> page.forEach(this::relay)));
+    }
+
+    private void relay(PendingMessage pending) {
+        try {
+            work(pending);
+        } catch (RuntimeException error) {
+            LOG.warn("session message relay failed tenant={} sender={}"
+                    + " message={} failure={}", pending.tenantId(),
+                    pending.senderSessionId(), pending.messageId(),
+                    error.getMessage(), error);
         }
     }
 
@@ -107,10 +148,22 @@ public class SessionMessageRelay {
         long now = clock.get();
         MessageRow row = store.claim(pending.tenantId(),
                 pending.senderSessionId(), pending.messageId(), owner,
-                now + LEASE_MS, now);
-        if (row == null || row.nextRetryAt() > now) {
+                LEASE_MS, now);
+        if (row == null) {
             return;
         }
+        // One step can outlast the claim: a Session load alone takes minutes.
+        var renewal = runner.startFixedDelay(Duration.ofMillis(LEASE_MS),
+                renewMillis, () -> store.renew(row, owner, LEASE_MS),
+                error -> LOG.warn("session message relay claim renewal failed"
+                        + " tenant={} sender={} message={}", row.tenantId(),
+                        row.senderSessionId(), row.messageId(), error));
+        try (renewal) {
+            step(pending, row, now);
+        }
+    }
+
+    private void step(PendingMessage pending, MessageRow row, long now) {
         // The page is a snapshot: another worker can have advanced the
         // entry since, so the delivery and the body it decides by are the
         // ones committed now.
@@ -160,8 +213,7 @@ public class SessionMessageRelay {
                 // that work to be settled; after it a load starts nothing,
                 // and the entry proceeds, so the run's settlement, which
                 // waits on this entry, is never left waiting on it.
-                store.scheduleRetry(row, owner, now + HEARTBEAT_MS,
-                        now + LEASE_MS, now);
+                store.scheduleRetry(row, owner, HEARTBEAT_MS, LEASE_MS, now);
                 return;
             }
             if (row.attempts() >= MAX_ATTEMPTS) {
@@ -192,8 +244,7 @@ public class SessionMessageRelay {
                 // cold-open slots: a wait on either side, as for a command,
                 // never an attempt. A suspended or Action-parked child meets
                 // it on every step that reloads it.
-                store.scheduleRetry(row, owner, now + HEARTBEAT_MS,
-                        now + LEASE_MS, now);
+                store.scheduleRetry(row, owner, HEARTBEAT_MS, LEASE_MS, now);
                 return;
             }
             defer(row, pending.domain(), error, now);
@@ -292,8 +343,7 @@ public class SessionMessageRelay {
             if (!child.isTextual()) {
                 // A message to a child not yet attached is held (H4d-a
                 // decision 4): the attach is the child's own progress.
-                store.scheduleRetry(row, owner, now + HEARTBEAT_MS,
-                        now + LEASE_MS, now);
+                store.scheduleRetry(row, owner, HEARTBEAT_MS, LEASE_MS, now);
                 return;
             }
             target = child.textValue();
@@ -316,8 +366,7 @@ public class SessionMessageRelay {
                             "child task ended before its admission", now);
                     return;
                 }
-                store.scheduleRetry(row, owner, now + HEARTBEAT_MS,
-                        now + LEASE_MS, now);
+                store.scheduleRetry(row, owner, HEARTBEAT_MS, LEASE_MS, now);
                 return;
             }
         } else {
@@ -341,13 +390,11 @@ public class SessionMessageRelay {
             // One run's messages pass in send order: a younger one handed
             // over first would wake its turn ahead of the older. The hold
             // costs no attempt; the older one's give-up bounds it.
-            store.scheduleRetry(row, owner, now + HEARTBEAT_MS,
-                    now + LEASE_MS, now);
+            store.scheduleRetry(row, owner, HEARTBEAT_MS, LEASE_MS, now);
             return;
         }
         senderOperation(row, "handover", Map.of("targetSessionId", target));
-        store.advance(row, owner, "relaying", target, now, now + LEASE_MS,
-                now);
+        store.advance(row, owner, "relaying", target, 0, LEASE_MS, now);
         deliver(row, body, target, now);
     }
 
@@ -404,8 +451,8 @@ public class SessionMessageRelay {
                 if ("session_message_not_ready".equals(error.getErrorCode())) {
                     // A parent takes its child's message only once that
                     // child's run attached: held, never a failure.
-                    store.scheduleRetry(row, owner, now + HEARTBEAT_MS,
-                            now + LEASE_MS, now);
+                    store.scheduleRetry(row, owner, HEARTBEAT_MS,
+                            LEASE_MS, now);
                     return;
                 }
                 if ("session_message_record".equals(error.getErrorCode())
@@ -424,8 +471,7 @@ public class SessionMessageRelay {
             }
         }
         senderOperation(row, "accepted", Map.of("inputId", inputId));
-        store.advance(row, owner, "delivered", target, now + AWAIT_MS,
-                now + LEASE_MS, now);
+        store.advance(row, owner, "delivered", target, AWAIT_MS, LEASE_MS, now);
     }
 
     /**
@@ -456,8 +502,7 @@ public class SessionMessageRelay {
             // H4f: the consume would reload a child the Harness dropped and
             // start the message its stop is settling: it waits until that
             // work is settled, after which the reconciliation is harmless.
-            store.scheduleRetry(row, owner, now + AWAIT_MS, now + LEASE_MS,
-                    now);
+            store.scheduleRetry(row, owner, AWAIT_MS, LEASE_MS, now);
             return;
         }
         Map<String, Object> consume = new LinkedHashMap<>();
@@ -468,8 +513,7 @@ public class SessionMessageRelay {
             harness.runMessageOperation(row.tenantId(), target, consume);
         } catch (HarnessHttpFailure error) {
             if ("session_message_not_ready".equals(error.getErrorCode())) {
-                store.scheduleRetry(row, owner, now + AWAIT_MS,
-                        now + LEASE_MS, now);
+                store.scheduleRetry(row, owner, AWAIT_MS, LEASE_MS, now);
                 return;
             }
             if ("session_message_record".equals(error.getErrorCode())) {
@@ -480,7 +524,7 @@ public class SessionMessageRelay {
             }
             throw error;
         }
-        store.scheduleRetry(row, owner, now, now + LEASE_MS, now);
+        store.scheduleRetry(row, owner, 0, LEASE_MS, now);
     }
 
     private void senderOperation(MessageRow row, String kind,
@@ -522,8 +566,7 @@ public class SessionMessageRelay {
             SessionMessageRelayStore.CurrentRecord current, long now) {
         if (store.olderOpenCommand(row.tenantId(), row.senderSessionId(),
                 row.messageId())) {
-            store.scheduleRetry(row, owner, now + HEARTBEAT_MS,
-                    now + LEASE_MS, now);
+            store.scheduleRetry(row, owner, HEARTBEAT_MS, LEASE_MS, now);
             return;
         }
         String state = current.deliveryState();
@@ -536,8 +579,7 @@ public class SessionMessageRelay {
             if (lineage == null) {
                 // A command came only from a lineage Session, so a missing
                 // one cannot be proven undeliverable: wait, never reject.
-                store.scheduleRetry(row, owner, now + HEARTBEAT_MS,
-                        now + LEASE_MS, now);
+                store.scheduleRetry(row, owner, HEARTBEAT_MS, LEASE_MS, now);
                 return;
             }
             if (!body.required("childRunId").asText().equals(
@@ -556,8 +598,7 @@ public class SessionMessageRelay {
             }
             senderCommandOperation(row, "handover",
                     Map.of("targetSessionId", target));
-            store.advance(row, owner, "relaying", target, now,
-                    now + LEASE_MS, now);
+            store.advance(row, owner, "relaying", target, 0, LEASE_MS, now);
         }
         if ("unknown".equals(state)) {
             // The sender timed out after handover. Never execute it again.
@@ -617,8 +658,7 @@ public class SessionMessageRelay {
                 // is bounded by the Harness itself: a teardown that cannot
                 // finish escalates to hosted_session_teardown_blocked,
                 // which is a real fault here and spends the attempt budget.
-                store.scheduleRetry(row, owner, now + HEARTBEAT_MS,
-                        now + LEASE_MS, now);
+                store.scheduleRetry(row, owner, HEARTBEAT_MS, LEASE_MS, now);
                 return;
             }
             throw error;
@@ -705,8 +745,8 @@ public class SessionMessageRelay {
                     }
                 }
             } catch (RuntimeException settlement) {
-                store.defer(row, owner, now + MAX_BACKOFF_MS,
-                        settlement.getMessage(), now + LEASE_MS, now);
+                store.defer(row, owner, MAX_BACKOFF_MS,
+                        settlement.getMessage(), LEASE_MS, now);
                 return;
             }
             store.classify(row, owner, "unknown", error.getMessage(), now);
@@ -718,8 +758,7 @@ public class SessionMessageRelay {
         }
         long delay = Math.min(MAX_BACKOFF_MS,
                 1_000L * (1L << Math.min(row.attempts(), 8)));
-        store.defer(row, owner, now + delay, error.getMessage(),
-                now + LEASE_MS, now);
+        store.defer(row, owner, delay, error.getMessage(), LEASE_MS, now);
     }
 
     private JsonNode readJson(String content, String label) {

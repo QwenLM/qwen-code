@@ -5,6 +5,10 @@
  */
 
 import { createHash } from 'node:crypto';
+import {
+  INBOX_AGENT_PLAYBOOK_IDS,
+  INBOX_AGENT_PR_SIGNALS,
+} from '@qwen-code/settings/config/serve-inbox-agent-schema.js';
 import { z } from 'zod';
 import {
   clusterInboxEvents,
@@ -20,13 +24,7 @@ import {
 import { INBOX_PROMPT_MAX_BYTES } from './conversation-model.js';
 import type { TriageEvent } from './triage.js';
 
-export type InboxPlaybookId =
-  | 'resolve_pr_conflict'
-  | 'investigate_pr_ci'
-  | 'address_pr_review'
-  | 'post_merge_worktree_cleanup'
-  | 'retry_transient_error'
-  | 'summarize_sub_session';
+export type InboxPlaybookId = (typeof INBOX_AGENT_PLAYBOOK_IDS)[number];
 
 export type InboxActionKind =
   | 'archive_session'
@@ -85,14 +83,7 @@ const MAX_CONCURRENT_BATCHES = 3;
 const MAX_PROMPT_PRS = 8;
 const MAX_REPLY_CHARS = 64_000;
 
-const playbookIdSchema = z.enum([
-  'resolve_pr_conflict',
-  'investigate_pr_ci',
-  'address_pr_review',
-  'post_merge_worktree_cleanup',
-  'retry_transient_error',
-  'summarize_sub_session',
-]);
+export const playbookIdSchema = z.enum(INBOX_AGENT_PLAYBOOK_IDS);
 
 const actionKindSchema = z.enum([
   'archive_session',
@@ -108,17 +99,7 @@ const prEvidenceSchema = z.object({
   url: z.string().max(2048).optional(),
   role: z.enum(['create', 'review', 'verify', 'other']).optional(),
   status: z.enum(['pending', 'human', 'clear']),
-  signal: z
-    .enum([
-      'conflict',
-      'failingCi',
-      'changesRequested',
-      'unresolvedThreads',
-      'behind',
-      'mergeReady',
-      'merged',
-    ])
-    .optional(),
+  signal: z.enum(INBOX_AGENT_PR_SIGNALS).optional(),
   watching: z.boolean().optional(),
   failingChecks: z
     .array(z.string().transform((value) => value.slice(0, 80)))

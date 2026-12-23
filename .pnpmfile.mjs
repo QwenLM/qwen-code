@@ -50,6 +50,7 @@ export const workspacePackageNames = new Set([
   '@qwen-code/settings',
   '@qwen-code/web-shell',
   '@qwen-code/web-templates',
+  '@qwen-code/worker-gateway',
   'qwen-code-vscode-ide-companion',
 ]);
 
