@@ -15,7 +15,7 @@ import {
 import { supportsInboxPlaybook } from './case-plan.js';
 import { CaseError, createInboxCaseStore } from './case-store.js';
 import { deferred, mkEv, mkSum, prEv } from './inbox-fixtures.test-helper.js';
-import { playbookIdSchema } from './plan.js';
+import { MANUAL_INBOX_PLAYBOOK_IDS } from './plan.js';
 import {
   MAX_READONLY_DIAGNOSIS_SUMMARY_CHARS,
   READONLY_DIAGNOSIS_FALLBACK_SUMMARY,
@@ -211,9 +211,7 @@ async function createTurnFixture(
 
 describe('diagnose_pr_readonly playbook matching & legacy plan isolation', () => {
   it('matches all four actionable pr_attention signals and stays absent from legacy manual plan.ts', () => {
-    expect(playbookIdSchema.safeParse('diagnose_pr_readonly').success).toBe(
-      false,
-    );
+    expect(MANUAL_INBOX_PLAYBOOK_IDS).not.toContain('diagnose_pr_readonly');
     const prFact = (
       role: 'create' | 'review',
       signal:
