@@ -6,7 +6,7 @@
 
 A feature page should be able to display an existing interactive result without a chat message, tool call or selected session. Today `McpAppRuntime` owns both frame transport and privileged callbacks. Removing the session ID would not disable all effects, notably copy and download.
 
-S1 is internal to Web Shell. It provides a renderer and a browser fixture, not a product entry point, a public API, a model client or a new daemon route. Native page controls remain available independently of the view. A future page integration must supply page authorization, trusted runtime delivery and a bounded data snapshot before enabling this path.
+S1 provides an internal renderer and a browser fixture. S2 adds page authorization, trusted runtime delivery and a bounded data snapshot, but no product entry point or model client. Native page controls remain available independently of the view.
 
 ## Ownership and lifecycle
 
@@ -19,6 +19,14 @@ S1 is internal to Web Shell. It provides a renderer and a browser fixture, not a
 The caller maps model outages (e.g. HTTP 503, a lost connection or a timeout) to `unavailable`, not revocations or user cancellations. The renderer never probes the model or retries a generation. Supply the last successful result only for the same authorized scope. On an outage with no such result, show a short status alongside the native page without loading a frame. During a failed refresh, label the previous result and keep its Worker and inputs. A fresh result replaces it. Missing authority, wrong scope or read-only mode must not expose stale content, even during an outage.
 
 If only the summary survives, the trusted runtime is missing or the handshake fails, render the readable title and summary, not serialized tool output. Once initialized, the App handles invalid documents and execution failures within the sandbox. Sandbox transport fallback is not a model retry.
+
+## S2: authorized page host
+
+`GET /workspaces/:workspace/generated-ui/runtime?workspaceGeneration=…` is a selected-runtime read, not a session or primary-workspace route. The Web Shell asks only on explicit analysis, using the daemon REST transport and the ID and generation from capabilities. Require operator authority, an active trusted local runtime, its own environment and current settings. No Hosted, Managed, SSH, internal, bare, safe or sandboxed runtime. Reject unknown selectors, closed or changed generations, disabled or conflicting providers and unreadable policy. Serve only the installed App as non-cacheable JSON (1 MiB HTML limit), never a request path, workspace resource or MCP result. Recheck after reading. `HEAD` confirms the same policy and generation without retransmitting HTML; only 204 is affirmative. This grants local display, not permission to run a model or tools.
+
+The first input is the existing daemon-wide Usage dashboard, not workspace usage. Project only the selected range and fixed nonnegative numeric totals into a frozen snapshot. No names, paths, dates, identifiers, credentials or raw rows go to the analysis callback. Reject mismatched selections, incomplete data and timestamps outside the five-minute window. The page binds results to the daemon, authorization lifetime, workspace generation, selection and exact snapshot. Changing those inputs, closing, losing authority or reaching expiry clears the result and cancels pending work. The owning page must withdraw the host when hidden or notified of revocation; there is no background polling.
+
+An explicit request checks access before generation and again before publishing a result or using outage fallback. Only a model timeout, lost connection, HTTP 408/429 or 5xx can reuse the same live view. A runtime fetch failure, stale response, denial or invalid result cannot grant access. S2 exercises the host in the fixture; S3 supplies the real user action and model transport. No automatic analysis, durable cache or new dashboard API.
 
 ## Acceptance
 

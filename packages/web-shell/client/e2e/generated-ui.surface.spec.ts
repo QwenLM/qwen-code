@@ -17,16 +17,23 @@ test.afterAll(async () => {
 });
 
 test.beforeEach(async ({ page }) => {
-  await page.route('**/fixtures/runtime', (route) =>
-    route.fulfill({
-      json: {
-        scopeId: 'capacity',
-        appHtml: sandbox.appHtml,
-        baseUrl: sandbox.url,
-      },
-    }),
+  await page.route(
+    '**/workspaces/usage/generated-ui/runtime?workspaceGeneration=first',
+    (route) =>
+      route.request().method() === 'HEAD'
+        ? route.fulfill({ status: 204 })
+        : route.fulfill({
+            json: {
+              version: 1,
+              workspaceId: 'usage',
+              workspaceGeneration: 'first',
+              appHtml: sandbox.appHtml,
+            },
+          }),
   );
-  await page.goto('/e2e/fixtures/generated-ui-surface.html');
+  await page.goto(
+    `/e2e/fixtures/generated-ui-surface.html?port=${new URL(sandbox.url).port}`,
+  );
 });
 
 function capacity(rate: number) {
@@ -58,7 +65,23 @@ test('a model outage preserves the native page and the last live calculation wit
   const workers = view.locator('#workers');
   const apply = view.getByRole('button', { name: 'Calculate' });
   const answer = view.locator('#answer');
+  const firstRequest = page.waitForRequest('**/fixtures/analysis');
   await analyze.click();
+  expect((await firstRequest).postDataJSON()).toEqual({
+    scope: 'daemon',
+    range: 'week',
+    totalTokens: 100,
+    inputTokens: 80,
+    outputTokens: 20,
+    cachedTokens: 40,
+    thoughtsTokens: 4,
+    requests: 5,
+    sessions: 2,
+    toolCalls: 3,
+    linesAdded: 4,
+    linesRemoved: 1,
+    cacheReadRate: 0.5,
+  });
   await expect(page.getByRole('status')).toHaveText(
     'The model service is unavailable. Try again later.',
   );

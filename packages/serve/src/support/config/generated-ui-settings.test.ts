@@ -140,6 +140,20 @@ describe('bundled Generated UI candidate', () => {
     },
   );
 
+  it('does not discover an ancestor App when an installed bundle is incomplete', () => {
+    populate(fixture, [
+      'integrations/generated-ui/package.json',
+      'scripts/copy_bundle_assets.js',
+    ]);
+    populate(join(fixture, 'dist', 'generated-ui'));
+    resolveBundleDir.mockReturnValue(
+      join(fixture, 'node_modules', 'qwen', 'dist'),
+    );
+    expect(prepareBundledGeneratedUi(true, true)).toMatchObject({
+      unavailableReason: 'assets-missing',
+    });
+  });
+
   it('uses the built-in integration entry for a source launch without a product bundle', () => {
     populate(fixture, [
       'integrations/generated-ui/package.json',

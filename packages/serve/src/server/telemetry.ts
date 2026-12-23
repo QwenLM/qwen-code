@@ -1341,6 +1341,12 @@ function computeDaemonTelemetryRoute(
   }
   if (pluralWorkspacePrefix.test(path)) {
     const suffix = normalized;
+    if (
+      (method === 'GET' || method === 'HEAD') &&
+      suffix === '/workspace/generated-ui/runtime'
+    ) {
+      return { route: `${method} /workspaces/:workspace/generated-ui/runtime` };
+    }
     if (method === 'POST' && suffix === '/workspace/language') {
       return { route: 'POST /workspaces/:workspace/language' };
     }

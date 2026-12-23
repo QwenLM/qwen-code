@@ -901,6 +901,27 @@ describe('daemonTelemetryMiddleware — recordRequest seam', () => {
     },
   );
 
+  it.each(['GET', 'HEAD'])(
+    'attributes %s of the local view runtime to the selected workspace',
+    (method) => {
+      const res = mockRes(200);
+      daemonTelemetryMiddleware(() => '/workspace/secondary')(
+        mockReq(method, '/workspaces/ws-secondary/generated-ui/runtime'),
+        res,
+        vi.fn() as unknown as NextFunction,
+      );
+      res.emit('finish');
+      expect(coreMocks.withDaemonRequestSpan).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          method,
+          route: `${method} /workspaces/:workspace/generated-ui/runtime`,
+          workspaceHash: 'hash:/workspace/secondary',
+        }),
+        expect.any(Function),
+      );
+    },
+  );
+
   it('attributes plural workspace voice requests to the selected workspace', () => {
     const mw = daemonTelemetryMiddleware(() => '/workspace/secondary');
     for (const [method, path, route] of [

@@ -3472,6 +3472,20 @@ export function createServeApp(
     safeBody,
     sendBridgeError,
   });
+  if (webShellDir && !sandboxed && !hostedHarness && !deps.managedLocalWeb) {
+    mountLazyRoutes(app, {
+      match: (req) =>
+        /^\/workspaces\/[^/]+\/generated-ui\/runtime\/?$/i.test(req.path),
+      register: async (r) =>
+        (
+          await import('./routes/workspace-generated-ui.js')
+        ).registerWorkspaceGeneratedUi(r, {
+          workspaceRegistry,
+          trustedLoopbackMode,
+          daemonEnv: daemonEnvAtBoot,
+        }),
+    });
+  }
   registerWorkspaceGitRoutes(app, {
     boundWorkspace: primaryBoundWorkspace,
     bridge: primaryBridge,

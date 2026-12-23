@@ -6,13 +6,39 @@
 
 import { getJsInterpreterCommand } from '@qwen-code/qwen-code-core/utils/runtime-info.js';
 import { existsSync, statSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import type { BundledGeneratedUiConfig } from '@qwen-code/qwen-code-core/config/generated-ui.js';
 import { resolveBundleDir } from '@qwen-code/qwen-code-core/utils/bundlePaths.js';
 
 /** On by default; only an explicit `false` (or an invalid value) turns it off. */
 export function isGeneratedUiSettingEnabled(value: unknown): boolean {
   return value === undefined || value === true;
+}
+
+export function resolveGeneratedUiAssets() {
+  const directory = resolveBundleDir(import.meta.url);
+  const installed = {
+    assetsDir: join(directory, 'generated-ui'),
+    entry: 'main.js',
+  };
+  // Only a source checkout may fall back to repository assets. An incomplete
+  // installed bundle must not discover another App in an ancestor directory.
+  const root = directory.replace(
+    /[/\\]packages[/\\](?:serve|cli)[/\\](?:dist[/\\])?(?:src[/\\])?(?:support[/\\])?config$/,
+    '',
+  );
+  if (!root || root === directory || existsSync(installed.assetsDir))
+    return installed;
+  const source = join(root, 'integrations', 'generated-ui');
+  if (
+    !existsSync(join(source, 'package.json')) ||
+    !existsSync(join(root, 'scripts', 'copy_bundle_assets.js'))
+  )
+    return installed;
+  const product = join(root, 'dist', 'generated-ui');
+  return existsSync(product)
+    ? { assetsDir: product, entry: 'main.js' }
+    : { assetsDir: join(source, 'dist'), entry: 'bundled-main.js' };
 }
 
 export function prepareBundledGeneratedUi(
@@ -28,29 +54,7 @@ export function prepareBundledGeneratedUi(
       ...requested,
     };
   }
-  let directory = resolveBundleDir(import.meta.url);
-  let assetsDir = join(directory, 'generated-ui');
-  let entry = 'main.js';
-  if (!existsSync(assetsDir)) {
-    while (dirname(directory) !== directory) {
-      if (
-        existsSync(
-          join(directory, 'integrations', 'generated-ui', 'package.json'),
-        ) &&
-        existsSync(join(directory, 'scripts', 'copy_bundle_assets.js'))
-      ) {
-        const productAssets = join(directory, 'dist', 'generated-ui');
-        if (existsSync(productAssets)) {
-          assetsDir = productAssets;
-        } else {
-          assetsDir = join(directory, 'integrations', 'generated-ui', 'dist');
-          entry = 'bundled-main.js';
-        }
-        break;
-      }
-      directory = dirname(directory);
-    }
-  }
+  const { assetsDir, entry } = resolveGeneratedUiAssets();
   const required = [
     entry,
     'app.html',

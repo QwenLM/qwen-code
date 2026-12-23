@@ -1,32 +1,51 @@
-import { useState, type ComponentProps } from 'react';
+import { useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import '../../styles/globals.css';
 import { Button } from '../../components/ui/button';
+import { createDaemonRestRequest } from '../../daemon/rest-request';
 import { GeneratedUiSurface } from '../../generated-ui/GeneratedUiSurface';
+import { useGeneratedUiAnalysis } from '../../generated-ui/use-generated-ui-analysis';
 import { I18nProvider } from '../../i18n';
 import { ThemeProvider } from '../../themeContext';
 
-type Props = ComponentProps<typeof GeneratedUiSurface>;
-const host: NonNullable<Props['host']> = await fetch('./runtime').then(
-  (response) => response.json(),
-);
+const baseUrl = `http://127.0.0.1:${Number(new URLSearchParams(location.search).get('port'))}`;
+const request = createDaemonRestRequest(location.origin);
+const dashboard = {
+  generatedAt: new Date().toISOString(),
+  range: 'week' as const,
+  summary: {
+    totalTokens: 100,
+    inputTokens: 80,
+    outputTokens: 20,
+    cachedTokens: 40,
+    cacheReadRate: 0.5,
+    thoughtsTokens: 4,
+    requests: 5,
+    sessions: 2,
+    toolCalls: 3,
+    linesAdded: 4,
+    linesRemoved: 1,
+    privateField: 'hidden',
+  },
+  models: [{ model: 'private-model' }],
+};
 
 function Fixture() {
-  const [analysis, setAnalysis] = useState<Props['analysis']>();
   const [dark, setDark] = useState(false);
-  const [authorized, setAuthorized] = useState(true);
-  async function analyze() {
-    const response = await fetch('./analysis').catch(() => null);
-    if (!response || response.status === 503) {
-      setAnalysis((last) => ({ status: 'unavailable', view: last?.view }));
-      return;
-    }
-    if (!response.ok) {
-      setAuthorized(false);
-      return;
-    }
-    const result = await response.json();
-    setAnalysis({ status: 'ready', view: { scopeId: host.scopeId, result } });
+  const { surface, run, close } = useGeneratedUiAnalysis({
+    baseUrl,
+    request,
+    workspace: { id: 'usage', trusted: true, workspaceGeneration: 'first' },
+    usage: { range: 'week', dashboard },
+  });
+  function analyze() {
+    void run((data, signal) =>
+      fetch('./analysis', {
+        method: 'POST',
+        body: JSON.stringify(data),
+        signal,
+      }),
+    );
   }
   return (
     <ThemeProvider value={dark ? 'dark' : 'light'}>
@@ -41,20 +60,15 @@ function Fixture() {
               Native filter <input className="rounded border p-1" />
             </label>
             <div className="flex flex-wrap gap-2">
-              <Button onClick={() => void analyze()}>Analyze</Button>
+              <Button onClick={analyze}>Analyze</Button>
               <Button variant="outline" onClick={() => setDark(!dark)}>
                 Theme &amp; language
               </Button>
-              <Button variant="outline" onClick={() => setAnalysis(undefined)}>
+              <Button variant="outline" onClick={close}>
                 Close
               </Button>
             </div>
-            {analysis && (
-              <GeneratedUiSurface
-                host={authorized ? host : null}
-                analysis={analysis}
-              />
-            )}
+            {surface && <GeneratedUiSurface {...surface} />}
           </div>
         </main>
       </I18nProvider>
