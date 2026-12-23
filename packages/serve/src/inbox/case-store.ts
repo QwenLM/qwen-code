@@ -546,7 +546,7 @@ export function createInboxCaseStore(deps: Dependencies) {
         check(!d || !decisionId || d.id === decisionId);
         check(!manualNotice(row));
         check(['awaiting_user', 'deferred', 'ready'].includes(row.case.state));
-        check(!row.intents.some((i) => !i.receipt));
+        check(!unresolved(row));
         record(row, 'retry', 'pending');
         clearPlan(row);
         return save(row, 'pending', 'retry', d?.id);

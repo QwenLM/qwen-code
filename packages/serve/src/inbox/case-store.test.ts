@@ -194,6 +194,44 @@ it('allows cancelling a held case that has no decision', () => {
     store.decide(c.id, { revision: held.revision, choice: 'cancel' }).state,
   ).toBe('cancelled');
 });
+it('allows retrying a verified dispatch failure through the decision route', () => {
+  const c = store.ingest(signal).case;
+  const analysis = store.analyze(c.id, c.revision);
+  const proposed = store.propose(
+    c.id,
+    analysis.revision,
+    {
+      action: 'dispatch_playbook',
+      playbookId: 'diagnose_pr_readonly',
+      targetSessionId: 's',
+      settingsRevision: 1,
+      reason: 'fix',
+      expectedOutcome: 'green',
+    },
+    ['p'],
+    'automatic',
+  );
+  const { key } = store.reserve(
+    c.id,
+    proposed.revision,
+    proposed.decision!.id,
+    's',
+  );
+  const failed = store.recordFailure(c.id, key, {
+    id: 'failed-result',
+    sessionId: 's',
+    terminal: 'error',
+  });
+  expect(failed.state).toBe('awaiting_user');
+  expect(store.journal(c.id).intents.at(-1)?.failure).toBeDefined();
+  const retried = store.decide(c.id, {
+    revision: failed.revision,
+    choice: 'retry',
+  });
+  expect(retried.state).toBe('pending');
+  expect(retried.decision).toBeUndefined();
+});
+
 it('keeps retry blocked while delivery is unconfirmed', () => {
   const p = dispatch();
   store = open();
