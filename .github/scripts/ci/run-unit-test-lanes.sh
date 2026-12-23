@@ -345,8 +345,8 @@ suite_args=("$@")
 
 # The trusted base selected packages/web-shell: run its audited downstream unit
 # test closure (web-shell, vscode-ide-companion, CLI manifest tests, the serve
-# package's HTML export test, and web-shell/web-templates contract script
-# tests) across both Linux shards with normal failure propagation and RPC
+# package's HTML export and route tests, and web-shell/web-templates contract
+# script tests) across both Linux shards with normal failure propagation and RPC
 # retry handling.
 #
 # The classifier's manifest audit only sees package dependencies, so the
@@ -362,10 +362,6 @@ if [ "${QWEN_CI_WORKSPACE:-}" = 'packages/web-shell' ]; then
     npm run test:ci --workspace=packages/cli -- \
     src/commands/review/lib/manifest-repository-context.committed.test.ts \
     src/commands/channel/session-scope-parity.test.ts \
-    src/serve/routes/autofix-pr-watches.test.ts \
-    src/serve/routes/weixin-auth.test.ts \
-    src/serve/routes/workspace-settings-i18n.test.ts \
-    src/serve/routes/workspace-settings.test.ts \
     "${suite_args[@]}"
   cli_rc=$?
   if [ "$rc" -eq 0 ] && [ "$cli_rc" -ne 0 ]; then
@@ -374,6 +370,10 @@ if [ "${QWEN_CI_WORKSPACE:-}" = 'packages/web-shell' ]; then
   NODE_OPTIONS="$workspace_node_options" run_suite \
     npm run test:ci --workspace=packages/serve -- \
     src/support/ui/utils/export/formatters/html.test.ts \
+    src/routes/autofix-pr-watches.test.ts \
+    src/routes/weixin-auth.test.ts \
+    src/routes/workspace-settings-i18n.test.ts \
+    src/routes/workspace-settings.test.ts \
     "${suite_args[@]}"
   serve_rc=$?
   if [ "$rc" -eq 0 ] && [ "$serve_rc" -ne 0 ]; then

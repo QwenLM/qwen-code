@@ -6,6 +6,11 @@
 
 import { stat } from 'node:fs/promises';
 import {
+  emptyGoalSnapshot,
+  type GoalSnapshotV2,
+} from '../goals/goal-protocol.js';
+import { parseGoalStateRecordPayloadV2 } from '../goals/goal-reducer.js';
+import {
   isValidSessionApprovalModePayload,
   isValidSessionModelPayload,
   type ChatRecord,
@@ -17,7 +22,7 @@ export interface PersistedSessionContext {
   approvalMode?: string;
 }
 
-export async function readPersistedSessionContext(deps: {
+export interface PersistedTranscriptReadDeps {
   filePath: string;
   readIndex: (
     snapshot: Pick<
@@ -36,7 +41,11 @@ export async function readPersistedSessionContext(deps: {
     visit: (record: ChatRecord) => boolean | void | Promise<boolean | void>,
   ) => Promise<void>;
   assertUnchanged: (index: PersistedTranscriptIndex) => Promise<void>;
-}): Promise<PersistedSessionContext | undefined> {
+}
+
+async function readOwnedPhysicalIndex(
+  deps: PersistedTranscriptReadDeps,
+): Promise<PersistedTranscriptIndex | undefined> {
   let physical: PersistedTranscriptIndex;
   try {
     const { dev, ino, size, mtimeMs } = await stat(deps.filePath);
@@ -58,7 +67,23 @@ export async function readPersistedSessionContext(deps: {
       ownsSession = await deps.validateFirstRecord(record);
     },
   );
-  if (!ownsSession) return undefined;
+  return ownsSession ? physical : undefined;
+}
+
+export async function verifyPersistedSessionOwnership(
+  deps: PersistedTranscriptReadDeps,
+): Promise<boolean> {
+  const physical = await readOwnedPhysicalIndex(deps);
+  if (!physical) return false;
+  await deps.assertUnchanged(physical);
+  return true;
+}
+
+export async function readPersistedSessionContext(
+  deps: PersistedTranscriptReadDeps,
+): Promise<PersistedSessionContext | undefined> {
+  const physical = await readOwnedPhysicalIndex(deps);
+  if (!physical) return undefined;
   const index = await deps.readLogicalIndex(physical);
   const candidates: string[] = [];
   for (
@@ -96,4 +121,61 @@ export async function readPersistedSessionContext(deps: {
   });
   await deps.assertUnchanged(physical);
   return result;
+}
+
+export async function readOwnedPersistedSession<T>(lookup: {
+  findSessionIdIgnoringCase: () => Promise<string | undefined>;
+  isCaseConflict: (error: unknown) => boolean;
+  getLocation: (
+    storedId: string,
+  ) => Promise<'active' | 'archived' | 'conflict' | undefined>;
+  read: (storedId: string, location: 'active' | 'archived') => Promise<T>;
+}): Promise<{ storedId: string; value: T } | 'conflict' | undefined> {
+  let storedId: string | undefined;
+  try {
+    storedId = await lookup.findSessionIdIgnoringCase();
+  } catch (error) {
+    if (lookup.isCaseConflict(error)) return 'conflict';
+    throw error;
+  }
+  if (!storedId) return undefined;
+  const location = await lookup.getLocation(storedId);
+  if (!location || location === 'conflict') return location;
+  return { storedId, value: await lookup.read(storedId, location) };
+}
+
+export async function readPersistedSessionGoal(
+  deps: PersistedTranscriptReadDeps,
+): Promise<GoalSnapshotV2 | undefined> {
+  const physical = await readOwnedPhysicalIndex(deps);
+  if (!physical) return undefined;
+  const index = await deps.readLogicalIndex(physical);
+  const candidates: string[] = [];
+  for (
+    let position = index.runtimeUuids.length - 1;
+    position >= 0;
+    position--
+  ) {
+    const uuid = index.runtimeUuids[position]!;
+    const entry = index.byUuid.get(uuid);
+    if (entry?.type === 'system' && entry.subtype === 'goal_state') {
+      candidates.push(uuid);
+    }
+  }
+  let snapshot: GoalSnapshotV2 | undefined;
+  if (candidates.length > 0) {
+    await deps.readRecords(
+      index,
+      candidates,
+      ({ type, subtype, systemPayload }) => {
+        if (type !== 'system' || subtype !== 'goal_state') return true;
+        const payload = parseGoalStateRecordPayloadV2(systemPayload);
+        if (!payload) return true;
+        snapshot = { ...payload.snapshot, activity: 'idle' };
+        return false;
+      },
+    );
+  }
+  await deps.assertUnchanged(physical);
+  return snapshot ?? emptyGoalSnapshot();
 }

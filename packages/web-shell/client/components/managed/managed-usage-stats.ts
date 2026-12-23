@@ -130,6 +130,15 @@ function bucketOutputSpeedWindow(
   | { totalOutputSpeedTokens: number; totalOutputSpeedDurationMs: number }
   | undefined {
   const { timing } = bucket;
+  if (
+    typeof timing.totalOutputSpeedTokens === 'number' &&
+    typeof timing.totalOutputSpeedDurationMs === 'number'
+  ) {
+    return {
+      totalOutputSpeedTokens: timing.totalOutputSpeedTokens,
+      totalOutputSpeedDurationMs: timing.totalOutputSpeedDurationMs,
+    };
+  }
   if (timing.ttftCount === 0 && timing.generationCount === 0) {
     return { totalOutputSpeedTokens: 0, totalOutputSpeedDurationMs: 0 };
   }
@@ -216,8 +225,19 @@ function bucketGenerationMetrics(
     totalTtftMs: bucket.timing.totalTtftMs,
     totalGenerationDurationMs: bucket.timing.totalGenerationMs,
     totalThroughputOutputTokens: bucket.timing.throughputOutputTokens,
+    ...(typeof bucket.timing.totalTimedGenerationMs === 'number'
+      ? { totalTimedGenerationDurationMs: bucket.timing.totalTimedGenerationMs }
+      : {}),
     ...(effective ?? {}),
   };
+}
+
+function resolvePromptCount(stats: ManagedDiagnosticStats): number {
+  return typeof stats.promptCount === 'number' &&
+    Number.isSafeInteger(stats.promptCount) &&
+    stats.promptCount >= 0
+    ? stats.promptCount
+    : 0;
 }
 
 /**
@@ -226,17 +246,18 @@ function bucketGenerationMetrics(
  *
  * Fails closed when statistics are unsupported, unrecorded, or carry no known
  * token counts. Uses `statistics.totals` so truncated or omitted per-model
- * breakdowns still report complete session totals, leaves `promptCount` at `0`
- * (Managed tracks LLM requests rather than user turns), and marks
- * `cacheHitUnknown` when cache counts are absent or only cover part of the
- * session's input tokens (matching {@link TokenUsagePanel}).
+ * breakdowns still report complete session totals, exposes the server's
+ * authoritative `promptCount` when present, and marks `cacheHitUnknown` when
+ * cache counts are absent or only cover part of the session's input tokens
+ * (matching {@link TokenUsagePanel}).
  */
 export function managedDiagnosticStatsToUsageSnapshot(
   stats: ManagedDiagnosticStats,
 ): SessionUsageStatsSnapshot {
+  const promptCount = resolvePromptCount(stats);
   const empty: SessionUsageStatsSnapshot = {
     sessionId: stats.sessionId,
-    promptCount: 0,
+    promptCount,
     models: {},
   };
   if (
@@ -267,7 +288,7 @@ export function managedDiagnosticStatsToUsageSnapshot(
   }
   return {
     sessionId: stats.sessionId,
-    promptCount: 0,
+    promptCount,
     cacheHitUnknown,
     models,
   };
@@ -854,9 +875,10 @@ export function managedDiagnosticStatsToPanelSnapshot(
   labels?: ManagedUsagePanelLabels,
   options?: ManagedUsagePanelOptions,
 ): SessionUsagePanelSnapshot {
+  const promptCount = resolvePromptCount(stats);
   const empty: SessionUsagePanelSnapshot = {
     sessionId: stats.sessionId,
-    promptCount: 0,
+    promptCount,
     models: {},
   };
   const includeChildren = options?.includeChildren === true;
@@ -914,7 +936,7 @@ export function managedDiagnosticStatsToPanelSnapshot(
   );
   return {
     sessionId: stats.sessionId,
-    promptCount: 0,
+    promptCount,
     // Session-wide "nothing reported cache" marker, including a session whose
     // requests all failed without usage. Partial coverage rides the per-bucket
     // flags instead, so a mixed session keeps its measured-denominator bar.

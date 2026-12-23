@@ -565,7 +565,7 @@ class Issue13181QueryBudgetTest {
         assertThat(fixture.ledger.total()).isEqualTo(11);
         assertThat(fixture.ledger.count("coalesce(selected_approval_mode, approval_mode)")).isEqualTo(1);
         assertThat(fixture.ledger.count("coalesce(owner_actor_key, creator_actor_key)")).isEqualTo(1);
-        assertThat(fixture.ledger.count("select session_id, model_id, model_revision from ma_session")).isEqualTo(1);
+        assertThat(fixture.ledger.count("select session_id, model_id, model_revision, reasoning_effort from ma_session")).isEqualTo(1);
         assertThat(fixture.ledger.count("from ma_session_record r join ma_resource u")).isEqualTo(1);
         assertThat(fixture.ledger.count(
                 "approval_mode from ma_session"))
@@ -682,7 +682,7 @@ class Issue13181QueryBudgetTest {
                 "!scope_id is null")).isEqualTo(1);
         assertThat(fixture.ledger.count("coalesce(selected_approval_mode, approval_mode)")).isEqualTo(1);
         assertThat(fixture.ledger.count("coalesce(owner_actor_key, creator_actor_key)")).isEqualTo(1);
-        assertThat(fixture.ledger.count("select session_id, model_id, model_revision from ma_session")).isEqualTo(1);
+        assertThat(fixture.ledger.count("select session_id, model_id, model_revision, reasoning_effort from ma_session")).isEqualTo(1);
         assertThat(fixture.ledger.count("from ma_session_record r join ma_resource u")).isEqualTo(1);
         assertThat(fixture.ledger.count("from ma_workspace r join ma_workspace_access"))
                 .isEqualTo(1);
@@ -734,7 +734,7 @@ class Issue13181QueryBudgetTest {
                     "!scope_id is null")).isEqualTo(1);
             assertThat(fixture.ledger.count("coalesce(selected_approval_mode, approval_mode)")).isEqualTo(1);
             assertThat(fixture.ledger.count("coalesce(owner_actor_key, creator_actor_key)")).isEqualTo(1);
-            assertThat(fixture.ledger.count("select session_id, model_id, model_revision from ma_session")).isEqualTo(1);
+            assertThat(fixture.ledger.count("select session_id, model_id, model_revision, reasoning_effort from ma_session")).isEqualTo(1);
             assertThat(fixture.ledger.count("from ma_session_record r join ma_resource u")).isEqualTo(1);
             assertThat(fixture.ledger.count("from ma_session s left join ma_workspace", "creator_actor_key")).isEqualTo(1);
         }

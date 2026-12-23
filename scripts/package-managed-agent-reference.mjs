@@ -409,7 +409,7 @@ export async function createReferenceDistribution({
     'utf8',
   );
   const brokerClient = await readFile(
-    path.join(root, 'packages/cli/src/serve/managed-runtime-broker-client.ts'),
+    path.join(root, 'packages/serve/src/managed-runtime-broker-client.ts'),
     'utf8',
   );
   const applicationConfiguration = await readFile(
@@ -420,7 +420,7 @@ export async function createReferenceDistribution({
     'utf8',
   );
   const hostedHarnessContract = await readFile(
-    path.join(root, 'packages/cli/src/serve/hosted-harness-contract.ts'),
+    path.join(root, 'packages/serve/src/hosted-harness-contract.ts'),
     'utf8',
   );
   const serverPomText = await readFile(serverPom, 'utf8');

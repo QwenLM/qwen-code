@@ -116,10 +116,10 @@ export function buildTrajectory(
   // Request row still waiting for the round's usage; cleared once one lands so
   // a later round's counts cannot be read back onto it.
   let usageRowIndex: number | undefined;
-  // A leading standalone user_shell command opens a partial turn before the
+  // A leading standalone command or compaction marker opens a turn before the
   // first real prompt; the first prompt adopts that turn instead of opening a
   // second one.
-  let leadingShellOnly = false;
+  let leadingStandaloneOnly = false;
 
   const openTurn = (partial: boolean): TrajectoryTurn => {
     const created: TrajectoryTurn = {
@@ -134,7 +134,7 @@ export function buildTrajectory(
     turn = created;
     currentRequestIndex = undefined;
     usageRowIndex = undefined;
-    leadingShellOnly = false;
+    leadingStandaloneOnly = false;
     return created;
   };
 
@@ -173,8 +173,8 @@ export function buildTrajectory(
     recordId: string | undefined,
   ) => {
     const active = turn ?? openTurn(true);
-    if (leadingShellOnly && turn) turn.partial = true;
-    leadingShellOnly = false;
+    if (leadingStandaloneOnly && turn) turn.partial = true;
+    leadingStandaloneOnly = false;
     const subagentId =
       timing.subagentId ?? subagentIdFromPromptId(timing.promptId);
     const span = {
@@ -314,11 +314,15 @@ export function buildTrajectory(
 
   const addBlock = (block: DaemonTranscriptBlock) => {
     const depth = parentToolCallIdOf(block) ? 1 : 0;
-    const standaloneShell = block.kind === 'user_shell' && depth === 0;
+    const standalone =
+      depth === 0 &&
+      (block.kind === 'user_shell' ||
+        (block.kind === 'assistant' &&
+          block.meta?.['contextCompression'] !== undefined));
     if (block.kind === 'user' && depth === 0 && isTurnStart(block)) {
       const key = blockKey('user', block);
-      if (leadingShellOnly && turn) {
-        leadingShellOnly = false;
+      if (leadingStandaloneOnly && turn) {
+        leadingStandaloneOnly = false;
         turn.partial = false;
         turn.userRowKey = key;
         push({ kind: 'user', key, turnIndex: turn.index, depth, block });
@@ -330,19 +334,19 @@ export function buildTrajectory(
       return;
     }
     const hadTurn = turn !== undefined;
-    const active = turn ?? openTurn(!standaloneShell);
-    if (standaloneShell) {
-      if (!hadTurn) leadingShellOnly = true;
+    const active = turn ?? openTurn(!standalone);
+    if (standalone) {
+      if (!hadTurn) leadingStandaloneOnly = true;
     } else {
-      if (leadingShellOnly && turn) turn.partial = true;
-      leadingShellOnly = false;
+      if (leadingStandaloneOnly && turn) turn.partial = true;
+      leadingStandaloneOnly = false;
     }
     const base = {
       turnIndex: active.index,
       depth,
-      // A standalone shell command runs outside any model round, so it must
-      // not inherit the previous request's collapse group.
-      ...(depth === 0 && !standaloneShell && currentRequestIndex !== undefined
+      // A standalone shell or compaction marker runs outside any model
+      // round, so it must not inherit the previous request's collapse group.
+      ...(depth === 0 && !standalone && currentRequestIndex !== undefined
         ? { requestIndex: currentRequestIndex }
         : {}),
     };
@@ -396,8 +400,8 @@ export function buildTrajectory(
         : undefined;
     if (!phaseTimings && traceId === undefined) return;
     const active = turn ?? openTurn(true);
-    if (leadingShellOnly && turn) turn.partial = true;
-    leadingShellOnly = false;
+    if (leadingStandaloneOnly && turn) turn.partial = true;
+    leadingStandaloneOnly = false;
     if (traceId !== undefined) {
       active.traceId = traceId;
     }

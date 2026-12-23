@@ -57,6 +57,10 @@ public interface ManagedAgentSettings {
 
     public interface Diagnostics {
         boolean isExposeTraceId();
+
+        default boolean isPhaseTimingsPersistenceEnabled() {
+            return true;
+        }
     }
     public SessionStore getSessionStore();
     public ClientFiles getClientFiles();
@@ -83,6 +87,7 @@ public interface ManagedAgentSettings {
     public interface ModelOption {
         public String getModelId();
         public String getLabel();
+        public default List<String> getReasoningEfforts() { return List.of(); }
     }
     public interface Harness {
         public Duration getApprovalTimeout();

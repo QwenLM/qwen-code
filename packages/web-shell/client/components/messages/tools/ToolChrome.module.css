@@ -273,8 +273,15 @@
   width: calc(100% - 22px);
 }
 
+.groupWrap {
+  min-width: 0;
+  max-width: 100%;
+}
+
 .chatSummary {
   width: 100%;
+  max-width: 100%;
+  overflow: hidden;
   margin: 0;
   border: none;
   border-radius: 0;
@@ -381,7 +388,20 @@
 
 .chatSummaryIcon:has([data-slot='spinner']) {
   align-self: flex-start;
-  margin-top: calc(var(--web-shell-text-sm, 13px) * 0.75 - 7px);
+  margin-top: calc(
+    var(--web-shell-text-sm, calc(13px * var(--web-shell-font-scale, 1))) *
+      0.75 - 7px
+  );
+}
+
+.chatSummaryTextFailed {
+  color: var(--error-color);
+}
+
+.chatSummary:not([aria-disabled='true']):hover .chatSummaryTextFailed,
+.chatSummary:focus-visible .chatSummaryTextFailed,
+.chatSummary[aria-expanded='true'] .chatSummaryTextFailed {
+  color: var(--error-color);
 }
 
 .chatSummaryInline {
@@ -392,6 +412,10 @@
   max-width: 100%;
   color: inherit;
   vertical-align: bottom;
+}
+
+.chatSummaryInline .lineArg {
+  flex: 0 1 auto;
 }
 
 .chatSummaryTextActive {
@@ -427,7 +451,7 @@
   height: 14px;
   position: relative;
   flex-shrink: 0;
-  opacity: 0;
+  opacity: 0.55;
   transition: opacity 120ms ease;
 }
 
@@ -450,8 +474,17 @@
   opacity: 1;
 }
 
+.chatSummary:is(:disabled, [aria-disabled='true']) .chatChevronRight,
+.chatSummary:is(:disabled, [aria-disabled='true']) .chatChevronDown {
+  display: none;
+}
+
 .chatChevronRight {
   transform: none;
+}
+
+.chatChevronRightLive {
+  opacity: 0.45;
 }
 
 .chatChevronRight::before {
@@ -513,6 +546,15 @@
   );
   line-height: 1.45;
   font-weight: 400;
+}
+
+.lineMainFailed {
+  color: var(--error-color);
+}
+
+.lineExpandable.lineMainFailed:not([aria-disabled='true']):hover,
+.lineExpandable.lineMainFailed:focus-visible {
+  color: var(--error-color);
 }
 
 .icon {
@@ -592,7 +634,7 @@
   height: 12px;
   display: inline-block;
   flex-shrink: 0;
-  opacity: 0;
+  opacity: 0.55;
   transition: opacity 120ms ease;
 }
 
@@ -610,6 +652,10 @@
 
 .lineChevronRight::before {
   transform: rotate(-45deg);
+}
+
+.lineChevronDown {
+  opacity: 1;
 }
 
 .lineChevronDown::before {
@@ -902,9 +948,17 @@
   gap: 16px;
 }
 
+.shellBodyWaiting {
+  gap: 8px;
+}
+
 .shellOutput {
   color: var(--foreground);
   max-height: 200px;
+}
+
+.shellWaiting {
+  padding: 4px 0;
 }
 
 .shellOutput,
