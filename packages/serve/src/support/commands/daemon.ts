@@ -6,8 +6,8 @@
 
 import { aotBundleDir } from '@qwen-code/qwen-code-core/utils/bundlePaths.js';
 import { getJsInterpreterCommand } from '@qwen-code/qwen-code-core/utils/runtime-info.js';
-import type { DaemonStatusResponse } from '@qwen-code/serve/daemon-status.js';
-import { commandMetadata } from './command-metadata.js';
+import type { DaemonStatusResponse } from '../../daemon-status.js';
+import { serveCommandMetadata } from './serve-command-metadata.js';
 import { createDaemonCleanupCommand } from './daemon-cleanup.js';
 import { daemonLinkCommand } from './daemon-link.js';
 import { daemonWorkspaceCommand } from './daemon-workspace.js';
@@ -18,7 +18,7 @@ import {
   pidResolvableHere,
   processStartMatchesRecord,
   processStartTime,
-} from '@qwen-code/serve/daemon-identity.js';
+} from '../../daemon-identity.js';
 export {
   listenerIdentityVerified,
   pidResolvableHere,
@@ -43,15 +43,15 @@ import {
   type DaemonDiscoveryEntry,
   type DaemonDiscoveryManagedLocalApprovalMode,
   type DaemonDiscoveryRecord,
-} from '@qwen-code/serve/daemon-discovery.js';
-import { isFullyQualifiedPath } from '../config/storage-paths-lite.js';
-import { isLoopbackBind } from '@qwen-code/serve/loopback-binds.js';
+} from '../../daemon-discovery.js';
+import { isFullyQualifiedPath } from '@qwen-code/settings/config/storage-paths-lite.js';
+import { isLoopbackBind } from '../../loopback-binds.js';
 import {
   ignoreBrokenPipe,
   writeStderrLine,
   writeStdoutLine,
 } from '../utils/stdioHelpers.js';
-import { sanitizeTerminalText } from '../ui/utils/textUtils.js';
+import { sanitizeTerminalText } from '../utils/terminal-text.js';
 import {
   DAEMON_DETAIL_AUTH_REQUIRED,
   MANAGED_DB_PASSWORD_ARGV_WARNING,
@@ -76,7 +76,7 @@ import {
   type DaemonLogSource,
   type ManagedDatabaseCliOptionInput,
 } from './daemon-managed.js';
-import type { ManagedLocalDatabaseCliInput } from '@qwen-code/serve/managed-local-database.js';
+import type { ManagedLocalDatabaseCliInput } from '../../managed-local-database.js';
 import type { ManagedLocalOpsStatusResponse } from '@qwen-code/sdk/daemon';
 
 const HEALTH_TIMEOUT_MS = 1_000;
@@ -861,7 +861,7 @@ export async function canonicalizeStartWorkspaces(
   rawWorkspaces: readonly string[],
 ): Promise<string[]> {
   const { validateAndCanonicalizeWorkspaceInput } = await import(
-    '@qwen-code/serve/run-qwen-serve.js'
+    '../../run-qwen-serve.js'
   );
   return rawWorkspaces.map((workspace) =>
     validateAndCanonicalizeWorkspaceInput(path.resolve(workspace)),
@@ -2414,7 +2414,7 @@ const tokenCommand: CommandModule<unknown, TokenArgs> = {
 };
 
 export const daemonCommand: CommandModule = {
-  ...commandMetadata.daemon,
+  ...serveCommandMetadata.daemon,
   builder: (yargs: Argv) =>
     yargs
       .command(startCommand)

@@ -7,11 +7,11 @@
 import { describe, expect, it, vi } from 'vitest';
 import yargs, { type Argv } from 'yargs';
 import { serveCommand } from './serve.js';
-import { parseServeFastPathArgs } from '@qwen-code/serve/fast-path.js';
+import { parseServeFastPathArgs } from '../../fast-path.js';
 
 const mockRunQwenServe = vi.hoisted(() => vi.fn());
 
-vi.mock('@qwen-code/serve/run-qwen-serve.js', () => ({
+vi.mock('../../run-qwen-serve.js', () => ({
   runQwenServe: mockRunQwenServe,
 }));
 
