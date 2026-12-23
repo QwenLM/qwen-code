@@ -241,6 +241,7 @@ export const EVENT_INBOX_MESSAGES_JA: Record<string, MessageEntry> = {
   ...askMessages(5),
   ...briefingMessages(5),
   ...preferenceMessages(5),
+  ...outcomeMessages(5),
   'eventInbox.watchOverdue': '監視チェックが期限超過',
   'eventInbox.watchReadOnly':
     '読み取り専用: PR ウォッチを更新し、オーナーのセッションとワークスペースへのアクセスを確認します。',

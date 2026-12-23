@@ -48,6 +48,10 @@ vi.mock('./event-inbox-messages', async (importOriginal) => {
       ...original.EVENT_INBOX_MESSAGES_AR,
       ...outcomeMessages(4),
     },
+    EVENT_INBOX_MESSAGES_JA: {
+      ...original.EVENT_INBOX_MESSAGES_JA,
+      ...outcomeMessages(5),
+    },
   };
 });
 
@@ -453,12 +457,12 @@ describe('InboxCaseOutcomeCard', () => {
     expect(container.querySelectorAll('button')).toHaveLength(0);
   });
 
-  it('provides complete five-locale catalogs with zero simplified glyphs in zh-TW and renders across locales', () => {
+  it('provides complete locale catalogs with zero simplified glyphs in zh-TW and renders across locales', () => {
     const en = outcomeMessages(0);
     const enKeys = Object.keys(en).sort();
     expect(enKeys.length).toBeGreaterThan(15);
 
-    for (let index = 1; index < 5; index += 1) {
+    for (let index = 1; index < 6; index += 1) {
       const catalog = outcomeMessages(index);
       expect(Object.keys(catalog).sort()).toEqual(enKeys);
       for (const key of enKeys) {
@@ -483,6 +487,7 @@ describe('InboxCaseOutcomeCard', () => {
       ['zh-TW', '已驗證並完成'],
       ['ru', 'Завершено и проверено'],
       ['ar', 'مكتمل ومؤكّد'],
+      ['ja', '完了および確認済み'],
     ] as const) {
       const { unmount } = renderCard({ detail }, language);
       expect(screen.getByText(expectedTitle)).toBeTruthy();
