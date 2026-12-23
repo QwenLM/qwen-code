@@ -6,14 +6,20 @@
  */
 
 import { describe, expect, it, vi } from 'vitest';
+import { X509Certificate } from 'node:crypto';
 import { rootCertificates } from 'node:tls';
 import {
   resolveCertificateTrust,
   selectSystemRoots,
 } from './certificate-store.js';
 
-const systemRoot = rootCertificates[0];
-const secondRoot = rootCertificates[1];
+// The bundled store can lead with a root whose validity window has closed,
+// which selectSystemRoots correctly omits, so anchor on live roots.
+const liveRoots = rootCertificates.filter(
+  (pem) => Date.parse(new X509Certificate(pem).validTo) > Date.now(),
+);
+const systemRoot = liveRoots[0];
+const secondRoot = liveRoots[1];
 
 describe('resolveCertificateTrust', () => {
   it('merges a verified system root with default and extra certificates', () => {

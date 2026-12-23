@@ -6,14 +6,20 @@
  */
 
 import { describe, expect, it, vi } from 'vitest';
+import { X509Certificate } from 'node:crypto';
 import { rootCertificates } from 'node:tls';
 import {
   resolveCertificateTrust,
   selectSystemRoots,
 } from './certificate-store.js';
 
-const systemRoot = rootCertificates[0]!;
-const secondRoot = rootCertificates[1]!;
+// The bundled store can lead with a root whose validity window has closed,
+// which selectSystemRoots correctly omits, so anchor on live roots.
+const liveRoots = rootCertificates.filter(
+  (pem) => Date.parse(new X509Certificate(pem).validTo) > Date.now(),
+);
+const systemRoot = liveRoots[0]!;
+const secondRoot = liveRoots[1]!;
 
 describe('packages/core certificate-store', () => {
   it('merges distinct verified OS roots with default and extra certificates under Bun', () => {
@@ -135,5 +141,93 @@ describe('packages/core certificate-store', () => {
     expect(selection.certificateCount).toBe(2);
     expect(selection.ignoredCertificateCount).toBe(1);
     expect(selection.parseFailureCount).toBe(0);
+  });
+});
+
+// Self-signed roots over one EC key: the v1 shape comes from
+// `openssl x509 -req -signkey` with no `-extfile`, the v3 shapes from the
+// matching single-extension `-extfile`. Not real secrets.
+const ROOT_FIXTURES = {
+  v1NoExtensions: `-----BEGIN CERTIFICATE-----
+MIIBFzCBvgIJAKPuu6C8FgCeMAoGCCqGSM49BAMCMBQxEjAQBgNVBAMMCXRlc3Qt
+cm9vdDAeFw0yNjEyMjMxMTA3NDhaFw0zNjEyMjAxMTA3NDhaMBQxEjAQBgNVBAMM
+CXRlc3Qtcm9vdDBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABHFoskJqJUWztBGR
+6zEHKMSEsX8gPez6xmyw2IQo6f91uZStQWOIGt3cwNSkjCgvhdS3HqhbswEO4XL9
+8TtwAgQwCgYIKoZIzj0EAwIDSAAwRQIgXLPxma0+Tr2C3OgRtWmTplGEhp90TP2l
+ma60t5f8wp4CIQD2EVknLS/G+hyH7XEFCb1xOznGc21ZBc7zpejgTjCJLQ==
+-----END CERTIFICATE-----
+`,
+  v3KeyCertSignOnly: `-----BEGIN CERTIFICATE-----
+MIIBMDCB16ADAgECAgkA9u5sbZRWbKEwCgYIKoZIzj0EAwIwFDESMBAGA1UEAwwJ
+dGVzdC1yb290MB4XDTI2MTIyMzExMDc0OFoXDTM2MTIyMDExMDc0OFowFDESMBAG
+A1UEAwwJdGVzdC1yb290MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEcWiyQmol
+RbO0EZHrMQcoxISxfyA97PrGbLDYhCjp/3W5lK1BY4ga3dzA1KSMKC+F1LceqFuz
+AQ7hcv3xO3ACBKMSMBAwDgYDVR0PAQH/BAQDAgIEMAoGCCqGSM49BAMCA0gAMEUC
+IHmTzp0bB+67pIn11t88lbZFMcbdHTI+RX/zZyjbFOgIAiEA+kmqNAnhX1PGI8is
+KuQZd0zqgKWECh12z0ceY00/0g4=
+-----END CERTIFICATE-----
+`,
+  v3BasicConstraintsCaFalse: `-----BEGIN CERTIFICATE-----
+MIIBLjCB1aADAgECAgkAwBgSKzJp4EkwCgYIKoZIzj0EAwIwFDESMBAGA1UEAwwJ
+dGVzdC1yb290MB4XDTI2MTIyMzExMDc0OFoXDTM2MTIyMDExMDc0OFowFDESMBAG
+A1UEAwwJdGVzdC1yb290MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEcWiyQmol
+RbO0EZHrMQcoxISxfyA97PrGbLDYhCjp/3W5lK1BY4ga3dzA1KSMKC+F1LceqFuz
+AQ7hcv3xO3ACBKMQMA4wDAYDVR0TAQH/BAIwADAKBggqhkjOPQQDAgNIADBFAiEA
+jYNatXxbbC6WPmjbjOrFy+/PUp0pvjtHeqW/HWMcHg0CIDUWCpcaUEcfLJCEyWGe
+cmu77QROM6qNP3n2VUFL0ESB
+-----END CERTIFICATE-----
+`,
+  v3KeyUsageWithoutKeyCertSign: `-----BEGIN CERTIFICATE-----
+MIIBLzCB16ADAgECAgkAnZirWshvDqcwCgYIKoZIzj0EAwIwFDESMBAGA1UEAwwJ
+dGVzdC1yb290MB4XDTI2MTIyMzExMDc0OFoXDTM2MTIyMDExMDc0OFowFDESMBAG
+A1UEAwwJdGVzdC1yb290MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEcWiyQmol
+RbO0EZHrMQcoxISxfyA97PrGbLDYhCjp/3W5lK1BY4ga3dzA1KSMKC+F1LceqFuz
+AQ7hcv3xO3ACBKMSMBAwDgYDVR0PAQH/BAQDAgeAMAoGCCqGSM49BAMCA0cAMEQC
+IC8UTsSf8kgcjG9usnvnTYgUSMXoq8chg/4G6JNuS66bAiBx0UfBqUZ5tDPgomvu
+DZOmkcs+8gWtLHu7ZoYJSbTsWQ==
+-----END CERTIFICATE-----
+`,
+  v3SubjectKeyIdentifierOnly: `-----BEGIN CERTIFICATE-----
+MIIBPjCB5qADAgECAgkAiQIbtcvJj+owCgYIKoZIzj0EAwIwFDESMBAGA1UEAwwJ
+dGVzdC1yb290MB4XDTI2MTIyMzExMDc0OFoXDTM2MTIyMDExMDc0OFowFDESMBAG
+A1UEAwwJdGVzdC1yb290MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEcWiyQmol
+RbO0EZHrMQcoxISxfyA97PrGbLDYhCjp/3W5lK1BY4ga3dzA1KSMKC+F1LceqFuz
+AQ7hcv3xO3ACBKMhMB8wHQYDVR0OBBYEFGjCalib/db8PPT2Yhm1/L4TdpicMAoG
+CCqGSM49BAMCA0cAMEQCIBiz3pBF/x4vSBPSgcZIom1HqfgJfzCzGFLIFw2W9Zp2
+AiAtdoUdmDZajyArz2cb0PzznWGz71YeC6F7CF6Kgncqsg==
+-----END CERTIFICATE-----
+`,
+} as const;
+
+describe('selectSystemRoots trust-anchor purpose', () => {
+  it.each(['v1NoExtensions', 'v3KeyCertSignOnly'] as const)(
+    'anchors the %s root OpenSSL accepts',
+    (name) => {
+      const pem = ROOT_FIXTURES[name];
+      const selection = selectSystemRoots([pem]);
+
+      // The returned root is the matched BEGIN..END block, which excludes the
+      // fixture's trailing newline.
+      expect(selection.roots).toEqual([pem.trimEnd()]);
+      expect(selection.ignoredCertificateCount).toBe(0);
+      expect(selection.parseFailureCount).toBe(0);
+    },
+  );
+
+  it.each([
+    'v3BasicConstraintsCaFalse',
+    'v3KeyUsageWithoutKeyCertSign',
+    'v3SubjectKeyIdentifierOnly',
+  ] as const)('omits the %s root OpenSSL refuses', (name) => {
+    const selection = selectSystemRoots([ROOT_FIXTURES[name]]);
+
+    expect(selection.roots).toEqual([]);
+    expect(selection.ignoredCertificateCount).toBe(1);
+    expect(selection.parseFailureCount).toBe(0);
+  });
+
+  it('anchors roots that X509Certificate.ca reports as non-CA', () => {
+    expect(new X509Certificate(ROOT_FIXTURES.v1NoExtensions).ca).toBe(false);
+    expect(new X509Certificate(ROOT_FIXTURES.v3KeyCertSignOnly).ca).toBe(false);
   });
 });
