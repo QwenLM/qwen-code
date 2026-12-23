@@ -35,7 +35,7 @@ const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 test('isTrackedTestFile matches test and spec files across packages and scripts', () => {
   for (const path of [
     'packages/core/src/ide/ide-client.test.ts',
-    'packages/cli/src/serve/server.test.ts',
+    'packages/serve/src/server.test.ts',
     'packages/acp-bridge/src/bridge.test.ts',
     'packages/channels/base/src/ChannelBase.test.ts',
     'packages/web-shell/client/App.test.tsx',
@@ -49,8 +49,8 @@ test('isTrackedTestFile matches test and spec files across packages and scripts'
 
   for (const path of [
     'packages/core/src/ide/ide-client.ts',
-    'packages/cli/src/serve/server.test-helpers.ts',
-    'packages/cli/src/serve/__snapshots__/server.test.ts.snap',
+    'packages/serve/src/server.test-helpers.ts',
+    'packages/serve/src/__snapshots__/server.test.ts.snap',
     'packages/cli/dist/serve/server.test.js',
     'packages/cli/node_modules/pkg/foo.test.js',
     'packages/cli/src/foo.generated.ts',
@@ -79,7 +79,7 @@ test('parseNameStatus extracts status letters and unquoted non-ASCII paths from 
 
 test('suggestedSplitName inserts a <topic> segment before test/spec suffix', () => {
   assert.equal(
-    suggestedSplitName('packages/cli/src/serve/server.test.ts'),
+    suggestedSplitName('packages/serve/src/server.test.ts'),
     'server.<topic>.test.ts',
   );
   assert.equal(
@@ -136,7 +136,7 @@ test('evaluateTestFileSizes enforces green, yellow, and red zones accurately', (
     },
     // Green: existing oversized file with small assertion tweak (<= +30 net)
     {
-      path: 'packages/cli/src/serve/server.test.ts',
+      path: 'packages/serve/src/server.test.ts',
       status: 'M',
       headLines: 57472,
       added: HARD_MAX_NET_GROWTH + 5,
@@ -175,7 +175,7 @@ test('evaluateTestFileSizes enforces green, yellow, and red zones accurately', (
       deleted: 3000,
     },
     {
-      path: 'packages/cli/src/serve/server.ts',
+      path: 'packages/serve/src/server.ts',
       status: 'M',
       headLines: 4000,
       added: 500,
@@ -203,7 +203,7 @@ test('evaluateTestFileSizes enforces green, yellow, and red zones accurately', (
     [
       'packages/core/src/small-new.test.ts',
       'packages/cli/src/mid-small-edit.test.ts',
-      'packages/cli/src/serve/server.test.ts',
+      'packages/serve/src/server.test.ts',
       'packages/acp-bridge/src/bridge.test.ts',
     ],
   );
@@ -212,7 +212,7 @@ test('evaluateTestFileSizes enforces green, yellow, and red zones accurately', (
 test('renderAnnotations and renderSummary reflect blocking, advisory, and bypassed states', () => {
   const result = evaluateTestFileSizes([
     {
-      path: 'packages/cli/src/serve/server.test.ts',
+      path: 'packages/serve/src/server.test.ts',
       status: 'M',
       headLines: 57500,
       added: 60,
@@ -231,7 +231,7 @@ test('renderAnnotations and renderSummary reflect blocking, advisory, and bypass
   assert.equal(blocking.length, 2);
   assert.match(
     blocking[0],
-    /^::error file=packages\/cli\/src\/serve\/server\.test\.ts,line=1,title=Test file size limit::.*server\.<topic>\.test\.ts/,
+    /^::error file=packages\/serve\/src\/server\.test\.ts,line=1,title=Test file size limit::.*server\.<topic>\.test\.ts/,
   );
   assert.match(
     blocking[1],
@@ -241,13 +241,13 @@ test('renderAnnotations and renderSummary reflect blocking, advisory, and bypass
   const bypassed = renderAnnotations(result, { bypassed: true });
   assert.match(
     bypassed[0],
-    /^::warning file=packages\/cli\/src\/serve\/server\.test\.ts,line=1,title=Test file size limit \(bypassed\)::.*large-test-approved/,
+    /^::warning file=packages\/serve\/src\/server\.test\.ts,line=1,title=Test file size limit \(bypassed\)::.*large-test-approved/,
   );
 
   const summary = renderSummary(result);
   assert.match(
     summary,
-    /\| Blocked \| `packages\/cli\/src\/serve\/server\.test\.ts` \|/,
+    /\| Blocked \| `packages\/serve\/src\/server\.test\.ts` \|/,
   );
   assert.match(
     summary,
@@ -274,9 +274,9 @@ test('measure fetches merge base with partial clone, cleans up filter, and evalu
       if (args.includes('--name-status')) {
         return [
           'M',
-          'packages/cli/src/serve/server.test.ts',
+          'packages/serve/src/server.test.ts',
           'M',
-          'packages/cli/src/serve/server.ts',
+          'packages/serve/src/server.ts',
           'D',
           'packages/cli/src/old.test.ts',
           '',
@@ -284,8 +284,8 @@ test('measure fetches merge base with partial clone, cleans up filter, and evalu
       }
       if (args.includes('--numstat')) {
         return [
-          '90\t10\tpackages/cli/src/serve/server.test.ts',
-          '500\t0\tpackages/cli/src/serve/server.ts',
+          '90\t10\tpackages/serve/src/server.test.ts',
+          '500\t0\tpackages/serve/src/server.ts',
           '0\t1200\tpackages/cli/src/old.test.ts',
           '',
         ].join('\0');
@@ -302,7 +302,7 @@ test('measure fetches merge base with partial clone, cleans up filter, and evalu
   });
 
   assert.equal(resolved, mergeBase);
-  assert.deepEqual(readCalls, ['packages/cli/src/serve/server.test.ts']);
+  assert.deepEqual(readCalls, ['packages/serve/src/server.test.ts']);
   assert.equal(result.red.length, 1);
   assert.equal(result.red[0].netDelta, 80);
   assert.equal(result.red[0].baseLines, 2920);

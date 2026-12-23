@@ -100,9 +100,10 @@ export function listCases(
   if (state) query.set('state', state);
   if (cursor !== undefined) query.set('cursor', cursor);
   if (limit !== undefined) query.set('limit', String(limit));
+  const search = query.toString();
   return sendInboxScheduler(
     send,
-    query.size ? `cases?${query}` : 'cases',
+    search ? `cases?${search}` : 'cases',
     validators().page,
     signal,
   );

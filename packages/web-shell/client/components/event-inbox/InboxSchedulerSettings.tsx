@@ -15,12 +15,16 @@ import { Checkbox } from '../ui/checkbox';
 import { Input } from '../ui/input';
 import { Textarea } from '../ui/textarea';
 
+type Ref = { id: string; version: string; workspaceId?: string };
 type Props = {
   view: DaemonInboxAgentSettingsView;
   busy: boolean;
+  refs: Ref[];
   onSave: (settings: Settings) => void;
-  onPreview: (settings: Settings) => void;
-  canPreview: boolean;
+  onPreview: (
+    settings: Settings,
+    eventRefs: Array<{ id: string; version: string }>,
+  ) => void;
   onEdit: () => void;
 };
 type Policy = Settings['policies'][number];
@@ -53,11 +57,21 @@ export function InboxSchedulerSettings(props: Props) {
   return <Editor key={props.view.revision} {...props} />;
 }
 
-function Editor({ view, busy, canPreview, onEdit, onSave, onPreview }: Props) {
+function Editor({ view, busy, refs, onEdit, onSave, onPreview }: Props) {
   const { t } = useI18n();
   const label = (key: string) => t(`eventInbox.schedulerSettings.${key}`);
+  const schedulerLabel = (key: string) => t(`eventInbox.scheduler.${key}`);
   const [draft, setDraft] = useState(view.settings);
   const { workspaceIds, session, limits, knowledge, policies } = draft;
+  const previewRefs = refs.filter(
+    ({ workspaceId }) =>
+      workspaceId &&
+      view.workspaceIds.includes(workspaceId) &&
+      workspaceIds.includes(workspaceId),
+  );
+  const scopeExpanded = workspaceIds.some(
+    (id) => !view.settings.workspaceIds.includes(id),
+  );
   function edit(patch: Partial<Settings>) {
     setDraft({ ...draft, ...patch });
     onEdit();
@@ -194,11 +208,11 @@ function Editor({ view, busy, canPreview, onEdit, onSave, onPreview }: Props) {
         (!signals.length || kinds.includes('pr_attention'))
       );
     });
-  function submit(send: Props['onSave']) {
+  function normalized() {
     if (!valid || busy) return;
     const ids = (values: string[]) =>
       values.map((id) => id.trim()).filter(Boolean);
-    send({
+    return {
       ...draft,
       policies: policies.map((p) => {
         const signals = ids(p.prSignals ?? []);
@@ -209,13 +223,19 @@ function Editor({ view, busy, canPreview, onEdit, onSave, onPreview }: Props) {
           prSignals: signals.length ? signals : undefined,
         };
       }),
-    });
+    };
   }
   return (
     <fieldset
       disabled={busy}
       className="grid min-w-0 gap-3 text-xs [overflow-wrap:anywhere]"
     >
+      <p className="text-muted-foreground">
+        {schedulerLabel('evidence')}:{' '}
+        {previewRefs.length
+          ? previewRefs.map((r) => `${r.id} @ ${r.version}`).join(', ')
+          : schedulerLabel('select')}
+      </p>
       <div className={grid}>
         {select('mode', draft.mode, modes, (mode) => edit({ mode }))}
         {model('modelServiceId')}
@@ -434,13 +454,25 @@ function Editor({ view, busy, canPreview, onEdit, onSave, onPreview }: Props) {
           {label('invalid')}
         </p>
       )}
+      {scopeExpanded && (
+        <p role="status" className="text-destructive">
+          {label('previewScope')}
+        </p>
+      )}
       <div className={row}>
         <Button
           type="button"
           size="sm"
           variant="outline"
-          disabled={!valid || !canPreview}
-          onClick={() => submit(onPreview)}
+          disabled={!valid || scopeExpanded || !previewRefs.length}
+          onClick={() => {
+            const settings = normalized();
+            if (settings)
+              onPreview(
+                settings,
+                previewRefs.map(({ id, version }) => ({ id, version })),
+              );
+          }}
         >
           {label('preview')}
         </Button>
@@ -448,7 +480,10 @@ function Editor({ view, busy, canPreview, onEdit, onSave, onPreview }: Props) {
           type="button"
           size="sm"
           disabled={!valid}
-          onClick={() => submit(onSave)}
+          onClick={() => {
+            const settings = normalized();
+            if (settings) onSave(settings);
+          }}
         >
           {label('save')}
         </Button>

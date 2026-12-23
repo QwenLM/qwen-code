@@ -978,6 +978,17 @@ public class HarnessPlacementStoreTest {
     }
 
     @Test
+    void aBacklogCannotKeepAnotherTenantOutOfTheClaimCandidates() {
+        for (int demand = 1; demand <= 5; demand++) {
+            String tenant = demand <= 4 ? "busy" : "small";
+            jdbc.update("INSERT INTO ma_session (tenant_id, session_id, agent_id, harness_claim_requested_at,"
+                    + " gmt_create, gmt_modified) VALUES (?, ?, 'qwen-code', ?, 1, 1)", tenant, tenant + demand, demand);
+        }
+        assertThat(placements.findClaimCandidates(3)).extracting(c -> c.placement().sessionId())
+                .containsExactly("busy1", "small5", "busy2");
+    }
+
+    @Test
     void demandIsACandidateWhenUnplacedOrAfterWriterLeaseExpires() {
         tx.execute(status -> placements.recordDemand(TENANT, SESSION));
         assertThat(placements.findClaimCandidates(10)).containsExactly(new Candidate(unplaced(), false));
