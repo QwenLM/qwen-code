@@ -299,6 +299,9 @@ public class JdbcHarnessPlacementStore
                 + " AND h.head_kind = 'MANAGED_SESSION') THEN 1 ELSE 0 END FROM ma_session m"
                 + " WHERE m.harness_instance_id = ? AND m.harness_owner_boot_id = ? AND m.harness_placement_state = 'ACTIVE'"
                 + " AND m.harness_claim_reserved_until > " + ManagedSchemaTime.SQL_NOW
+                // A claim keeps its demand until its writer acquires, so without it the Turn that wanted the claim
+                // ended first and the claim must not count against the poller's slots.
+                + " AND (m.harness_claim_requested_at IS NOT NULL OR m.status <> 'ACTIVE')"
                 + " ORDER BY m.tenant_id, m.session_id LIMIT ?",
                 (row, index) -> new Claim(new Placement(row.getString(1), row.getString(2), row.getString(3),
                         row.getString(4), row.getString(5), row.getLong(6), row.getString(7)), row.getLong(8),
