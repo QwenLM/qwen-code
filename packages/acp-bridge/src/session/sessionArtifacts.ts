@@ -60,6 +60,7 @@ import {
   getWorkspaceStatus,
   isNotFoundError,
   isOutsidePath,
+  withWorkspaceContentHashMetadata,
   type WorkspaceStatusExpected,
 } from './workspace-artifact-status.js';
 import { CountTrackedMap } from './live-summary-tracking.js';
@@ -305,6 +306,12 @@ interface SessionArtifactStoreOptions {
 
 interface NormalizedArtifact extends DaemonSessionArtifact {
   identityKey: string;
+  // Only registration reads count. A status refresh can fill in the same
+  // metadata before a previously missing file is explicitly registered.
+  registeredWorkspaceContent?: {
+    sha256: string;
+    source: DaemonSessionArtifactSource;
+  };
   receivedSeq: number;
   retentionExplicit: boolean;
   retentionSource: DaemonSessionArtifactSource;
@@ -668,6 +675,7 @@ export class SessionArtifactStore {
       validationStrict?: boolean;
       persistenceStrict?: boolean;
       trustedPublisher?: boolean;
+      fromReplay?: boolean;
     } = {},
   ): Promise<SessionArtifactMutationResult> {
     return this.enqueue(async () => {
@@ -691,6 +699,11 @@ export class SessionArtifactStore {
                 ++this.receivedSeq,
                 options.trustedPublisher === true,
               );
+              // Replay needs today's digest to detect later edits, but it
+              // cannot establish what the tool wrote in the original turn.
+              if (options.fromReplay) {
+                delete normalized.registeredWorkspaceContent;
+              }
               if (
                 normalized.toolName === 'video_gen' &&
                 normalized.workspacePath
@@ -1901,7 +1914,11 @@ export class SessionArtifactStore {
       sequence,
       recordedAt,
       changes: durableChanges.map((change) =>
-        toPersistedChange(change, recordedAt),
+        toPersistedChange(
+          change,
+          recordedAt,
+          this.artifacts.get(change.artifactId),
+        ),
       ),
       artifactCount: restorableCount,
     };
@@ -2544,6 +2561,9 @@ export class SessionArtifactStore {
       id,
       identityKey,
       receivedSeq,
+      registeredWorkspaceContent: workspaceStatus?.sha256
+        ? { sha256: workspaceStatus.sha256, source }
+        : undefined,
       retentionExplicit,
       retentionSource: source,
       trustedPublisher,
@@ -3040,6 +3060,7 @@ function mergeBatchArtifact(
     revision: existing.revision ?? next.revision,
     status: next.status,
     sizeBytes: mergeSizeBytes(existing, next),
+    registeredWorkspaceContent: next.registeredWorkspaceContent,
     metadata: stripDerivedFromTitleMarker(
       refreshDisplay ? stripExpandedFromDirectoryMarker(metadata) : metadata,
     ),
@@ -3089,6 +3110,7 @@ function mergeArtifact(
   const publishedUpdate = publishedUpgrade || publishedRefresh;
   const next: StoredArtifact = {
     ...existing,
+    registeredWorkspaceContent: incoming.registeredWorkspaceContent,
     id: publishedUpdate ? incoming.id : existing.id,
     identityKey: publishedUpdate ? incoming.identityKey : existing.identityKey,
     kind: publishedUpdate ? incoming.kind : existing.kind,
@@ -3234,10 +3256,11 @@ function mergeArtifact(
     next.turnAttributions = cloneTurnAttributions(existing.turnAttributions);
   }
 
-  const changed = !publicArtifactsEqual(
-    toPublicArtifact(existing),
-    toPublicArtifact(next),
-  );
+  const changed =
+    (workspaceContentRegisteredBy(next) !== undefined &&
+      next.registeredWorkspaceContent?.sha256 !==
+        existing.registeredWorkspaceContent?.sha256) ||
+    !publicArtifactsEqual(toPublicArtifact(existing), toPublicArtifact(next));
   if (changed) {
     next.updatedAt = now;
   }
@@ -3647,12 +3670,19 @@ function mergeMetadata(
   existing: DaemonSessionArtifact,
   incoming: NormalizedArtifact,
 ): Record<string, string | number | boolean | null> | undefined {
-  // A file write from another producer only re-baselines the content.
+  // A client registering a replayed tool output supplies fresh file
+  // information. Keep unrelated metadata owned by the original producer.
   const fingerprintsOnly = incoming.source !== existing.source;
+  const clientRegistration =
+    existing.storage === 'workspace' &&
+    incoming.source === 'client' &&
+    incoming.registeredWorkspaceContent !== undefined;
   if (
     !incoming.metadata ||
     incoming.source === 'hook' ||
-    (fingerprintsOnly && !isWorkspaceAutoRecordInput(incoming))
+    (fingerprintsOnly &&
+      !isWorkspaceAutoRecordInput(incoming) &&
+      !clientRegistration)
   ) {
     return existing.metadata;
   }
@@ -3958,13 +3988,29 @@ function workspaceExpectedFromArtifact(
   };
 }
 
+function workspaceContentRegisteredBy(artifact: StoredArtifact) {
+  const content = artifact.registeredWorkspaceContent;
+  return artifact.storage === 'workspace' &&
+    content &&
+    content.sha256 ===
+      artifact.metadata?.[WORKSPACE_CONTENT_SHA256_METADATA_KEY]
+    ? content.source
+    : undefined;
+}
+
 function toPersistedChange(
   change: SessionArtifactChange,
   recordedAt: string,
+  stored: StoredArtifact | undefined,
 ): SessionArtifactEventRecordPayload['changes'][number] {
+  const registeredBy =
+    change.action !== 'removed' && stored
+      ? workspaceContentRegisteredBy(stored)
+      : undefined;
   return {
     action: change.action,
     artifactId: change.artifactId,
+    ...(registeredBy ? { workspaceContentRegisteredBy: registeredBy } : {}),
     ...(change.artifact
       ? { artifact: toPersistedArtifact(change.artifact, recordedAt) }
       : {}),
@@ -4851,44 +4897,6 @@ function inferKind(input: {
   if (ext === '.ipynb') return 'notebook';
   if (isOfficeDocumentExtension(ext)) return 'document';
   return input.workspacePath ? 'file' : 'other';
-}
-
-function withWorkspaceContentHashMetadata(
-  metadata: Record<string, string | number | boolean | null> | undefined,
-  workspaceStatus:
-    | {
-        status: DaemonSessionArtifactStatus;
-        sha256?: string;
-        mtimeMs?: number;
-        sizeBytes?: number;
-      }
-    | undefined,
-): Record<string, string | number | boolean | null> | undefined {
-  if (
-    workspaceStatus?.status !== 'available' ||
-    (workspaceStatus.sha256 === undefined &&
-      workspaceStatus.sizeBytes === undefined)
-  ) {
-    return metadata;
-  }
-  // The recorded size is the only baseline left when the file was too large to
-  // hash, so it must be stored even without a sha256.
-  const next = {
-    ...(metadata ?? {}),
-    ...(workspaceStatus.sha256
-      ? { [WORKSPACE_CONTENT_SHA256_METADATA_KEY]: workspaceStatus.sha256 }
-      : {}),
-    ...(workspaceStatus.mtimeMs !== undefined
-      ? { [WORKSPACE_CONTENT_MTIME_MS_METADATA_KEY]: workspaceStatus.mtimeMs }
-      : {}),
-    ...(workspaceStatus.sizeBytes !== undefined
-      ? {
-          [WORKSPACE_CONTENT_SIZE_BYTES_METADATA_KEY]:
-            workspaceStatus.sizeBytes,
-        }
-      : {}),
-  };
-  return next;
 }
 
 function recordedWorkspaceSizeBytes(

@@ -15,7 +15,10 @@ import {
 import { HourlyUsage } from './HourlyUsage';
 import { TokenHeatmap } from './TokenHeatmap';
 import { SvgLineChart } from './SvgLineChart';
-import { usageDashboardMessages } from './usage-dashboard-messages';
+import {
+  usageDashboardMessages,
+  type UsageDashboardMessages,
+} from './usage-dashboard-messages';
 import styles from './UsageDashboardTab.module.css';
 
 // The heatmap window as one semantic constant: the sub-label uses the month
@@ -119,6 +122,24 @@ export interface UsageDashboardSnapshot {
   hourly?: UsageDashboardHourly;
 }
 
+export type UsageDashboardProgressStage =
+  | 'history'
+  | 'ledgers'
+  | 'discovering'
+  | 'scanning'
+  | 'aggregating';
+
+export interface UsageDashboardProgressState {
+  stage: UsageDashboardProgressStage;
+  scannedFiles?: number;
+  totalFiles?: number;
+  cachedFiles?: number;
+  skippedFiles?: number;
+  completedRoots?: number;
+  totalRoots?: number;
+  elapsedMs?: number;
+}
+
 export interface UsageDashboardDayControls {
   date: string | undefined;
   onSelectDay: (day: string) => void;
@@ -130,6 +151,8 @@ export interface UsageDashboardViewProps {
   snapshot: UsageDashboardSnapshot | undefined;
   loading: boolean;
   error: Error | null | undefined;
+  /** Optional scan-stage progress for backends that report it (daemon usage scan). */
+  progress?: UsageDashboardProgressState;
   range: UsageDashboardRange;
   onRangeChange: (range: UsageDashboardRange) => void;
   onRefresh: () => void;
@@ -323,6 +346,200 @@ function MiniBars({
   );
 }
 
+const INLINE_PROGRESS_DELAY_MS = 300;
+
+function useDelayedFlag(
+  active: boolean,
+  delayMs: number,
+  resetKey: string,
+): boolean {
+  const [visible, setVisible] = useState(false);
+  useEffect(() => {
+    setVisible(false);
+    if (!active) return;
+    const timer = setTimeout(() => setVisible(true), delayMs);
+    return () => clearTimeout(timer);
+  }, [active, delayMs, resetKey]);
+  return visible;
+}
+
+function useLoadingElapsedSeconds(
+  loading: boolean,
+  serverElapsedMs: number | undefined,
+  queryKey: string,
+): number {
+  const startedAtRef = useRef<number | null>(null);
+  const [elapsedSec, setElapsedSec] = useState(0);
+
+  useEffect(() => {
+    if (!loading) {
+      startedAtRef.current = null;
+      setElapsedSec(0);
+      return;
+    }
+    startedAtRef.current = Date.now();
+    setElapsedSec(0);
+    const timer = setInterval(() => {
+      if (startedAtRef.current === null) return;
+      setElapsedSec(
+        Math.max(0, Math.floor((Date.now() - startedAtRef.current) / 1000)),
+      );
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [loading, queryKey]);
+
+  useEffect(() => {
+    if (!loading || serverElapsedMs === undefined || serverElapsedMs <= 0) {
+      return;
+    }
+    const serverOrigin = Date.now() - serverElapsedMs;
+    if (startedAtRef.current === null || serverOrigin < startedAtRef.current) {
+      startedAtRef.current = serverOrigin;
+    }
+    setElapsedSec((prev) => Math.max(prev, Math.floor(serverElapsedMs / 1000)));
+  }, [loading, serverElapsedMs, queryKey]);
+
+  return elapsedSec;
+}
+
+function stageLabelFor(
+  progress: UsageDashboardProgressState | undefined,
+  fallbackLabel: string,
+  labels: UsageDashboardMessages,
+): string {
+  if (!progress) return fallbackLabel;
+  switch (progress.stage) {
+    case 'history':
+      return labels.stageHistory;
+    case 'ledgers':
+      return labels.stageLedgers;
+    case 'discovering':
+      return labels.stageDiscovering;
+    case 'scanning':
+      return labels.stageScanning;
+    case 'aggregating':
+      return labels.stageAggregating;
+    default:
+      return fallbackLabel;
+  }
+}
+
+function UsageLoadingProgress({
+  progress,
+  elapsedSec,
+  fallbackLabel,
+  labels,
+  compact = false,
+}: {
+  progress?: UsageDashboardProgressState;
+  elapsedSec: number;
+  fallbackLabel: string;
+  labels: UsageDashboardMessages;
+  compact?: boolean;
+}) {
+  const stageLabel = stageLabelFor(progress, fallbackLabel, labels);
+
+  let determinateValue: number | undefined;
+  let determinateMax: number | undefined;
+  let percent: number | undefined;
+  if (
+    progress?.stage === 'scanning' &&
+    progress.totalFiles !== undefined &&
+    progress.totalFiles > 0
+  ) {
+    determinateMax = progress.totalFiles;
+    determinateValue = Math.min(progress.scannedFiles ?? 0, determinateMax);
+    percent = Math.min(
+      100,
+      Math.round((determinateValue / determinateMax) * 100),
+    );
+  } else if (
+    progress?.stage === 'ledgers' &&
+    progress.totalRoots !== undefined &&
+    progress.totalRoots > 1
+  ) {
+    determinateMax = progress.totalRoots;
+    determinateValue = Math.min(progress.completedRoots ?? 0, determinateMax);
+    percent = Math.min(
+      100,
+      Math.round((determinateValue / determinateMax) * 100),
+    );
+  }
+
+  const details: string[] = [];
+  if (progress) {
+    const scanned = progress.scannedFiles ?? 0;
+    if (
+      progress.totalFiles !== undefined &&
+      progress.totalFiles > 0 &&
+      (progress.stage === 'scanning' || scanned > 0)
+    ) {
+      const pct = Math.min(
+        100,
+        Math.round(
+          (Math.min(scanned, progress.totalFiles) / progress.totalFiles) * 100,
+        ),
+      );
+      details.push(labels.scannedOfTotal(scanned, progress.totalFiles, pct));
+    } else if (scanned > 0) {
+      details.push(labels.scannedCount(scanned));
+    }
+    if (progress.cachedFiles && progress.cachedFiles > 0) {
+      details.push(labels.cachedFiles(progress.cachedFiles));
+    }
+    if (progress.skippedFiles && progress.skippedFiles > 0) {
+      details.push(labels.skippedFiles(progress.skippedFiles));
+    }
+    if (progress.totalRoots !== undefined && progress.totalRoots > 1) {
+      details.push(
+        labels.workspacesProgress(
+          Math.min(progress.completedRoots ?? 0, progress.totalRoots),
+          progress.totalRoots,
+        ),
+      );
+    }
+  }
+
+  return (
+    <div className={compact ? styles.progressBanner : styles.progressCard}>
+      <div className={styles.progressHeader}>
+        <span className={styles.progressStage} role="status" aria-live="polite">
+          {stageLabel}
+        </span>
+        {elapsedSec >= 1 && (
+          <span className={styles.progressElapsed} dir="ltr" aria-hidden="true">
+            {elapsedSec}s
+          </span>
+        )}
+      </div>
+      <div
+        className={styles.progressTrack}
+        role="progressbar"
+        aria-label={stageLabel}
+        {...(determinateMax !== undefined && determinateValue !== undefined
+          ? {
+              'aria-valuemin': 0,
+              'aria-valuemax': determinateMax,
+              'aria-valuenow': determinateValue,
+            }
+          : {})}
+      >
+        <div
+          className={
+            percent !== undefined
+              ? styles.progressFill
+              : styles.progressFillIndeterminate
+          }
+          style={percent !== undefined ? { width: `${percent}%` } : undefined}
+        />
+      </div>
+      {details.length > 0 && (
+        <div className={styles.progressMeta}>{details.join(' · ')}</div>
+      )}
+    </div>
+  );
+}
+
 /**
  * Backend-neutral usage dashboard view shared by single-host Daemon Status and
  * multi-tenant Managed Service Status. Keeps zero daemon SDK coupling while
@@ -332,6 +549,7 @@ export function UsageDashboardView({
   snapshot,
   loading,
   error,
+  progress,
   range,
   onRangeChange,
   onRefresh,
@@ -347,6 +565,19 @@ export function UsageDashboardView({
 }: UsageDashboardViewProps) {
   const { t, language } = useI18n();
   const labels = usageDashboardMessages[language];
+  const queryKey = `${range}:${dayControls?.date ?? ''}`;
+  const elapsedSec = useLoadingElapsedSeconds(
+    loading,
+    progress?.elapsedMs,
+    queryKey,
+  );
+  const delayedInlineLoading = useDelayedFlag(
+    loading && Boolean(snapshot),
+    INLINE_PROGRESS_DELAY_MS,
+    queryKey,
+  );
+  const showInlineProgress =
+    loading && (delayedInlineLoading || progress !== undefined);
   const [expanded, setExpanded] = useState(false);
   const [lastToday, setLastToday] = useState<string>();
   const [selectedDimensionId, setSelectedDimensionId] = useState<string>();
@@ -454,7 +685,14 @@ export function UsageDashboardView({
       <div className={styles.usage}>
         {periodToggle}
         {loading ? (
-          <div className={styles.state}>{t('daemon.usage.loading')}</div>
+          <div className={styles.state}>
+            <UsageLoadingProgress
+              progress={progress}
+              elapsedSec={elapsedSec}
+              fallbackLabel={t('daemon.usage.loading')}
+              labels={labels}
+            />
+          </div>
         ) : error ? (
           <div className={styles.state}>
             <div>
@@ -572,6 +810,15 @@ export function UsageDashboardView({
     <div className={styles.usage} aria-busy={loading}>
       {periodToggle}
       {notice}
+      {showInlineProgress && (
+        <UsageLoadingProgress
+          progress={progress}
+          elapsedSec={elapsedSec}
+          fallbackLabel={t('daemon.usage.loading')}
+          labels={labels}
+          compact
+        />
+      )}
 
       <header className={styles.hero}>
         <div className={styles.heroMain}>

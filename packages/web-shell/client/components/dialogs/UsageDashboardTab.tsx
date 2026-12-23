@@ -62,7 +62,7 @@ function adaptDaemonDashboard(
 export function UsageDashboardTab() {
   const [range, setRange] = useState<DaemonUsageRange>('today');
   const [date, setDate] = useState<string>();
-  const { dashboard, loading, error, reload } = useUsageDashboard({
+  const { dashboard, loading, error, reload, progress } = useUsageDashboard({
     range,
     date,
     heatmapDays: USAGE_DASHBOARD_HEATMAP_DAYS,
@@ -79,6 +79,7 @@ export function UsageDashboardTab() {
       snapshot={snapshot}
       loading={loading}
       error={error}
+      progress={progress}
       range={range}
       onRangeChange={setRange}
       onRefresh={() => void reload()}

@@ -227,6 +227,8 @@ import {
   registerGoalsRoutes,
   registerWorkspaceQualifiedGoalsRoutes,
 } from './routes/goals.js';
+import { PromptLinkStore } from './prompt-link-store.js';
+import { registerPromptLinksRoutes } from './routes/prompt-links.js';
 import { registerWorkspaceAgentRoutes } from './routes/workspace-agents.js';
 import { registerSessionAgentSquadRoutes } from './routes/session-agent-squads.js';
 import {
@@ -395,6 +397,10 @@ import {
   isLocalTerminalAvailable,
 } from './local-path-open.js';
 import type { WorkspaceRegistrationStore } from './workspace-registration-store.js';
+import {
+  createHistoryResolver,
+  type HistoryScope,
+} from './persisted-workspace-history.js';
 import {
   registerWorkspaceGitRoutes,
   registerWorkspaceQualifiedGitRoutes,
@@ -887,6 +893,7 @@ export interface ServeAppDeps extends ServeHealthMonitorDeps {
   ) => Promise<WorkspaceRuntime>;
   runWorkspaceTrustOperation?: <T>(operation: () => Promise<T>) => Promise<T>;
   workspaceRegistrationStore?: WorkspaceRegistrationStore;
+  persistedHistory?: HistoryScope;
   workspaceRuntimeRemoval?: WorkspaceRuntimeRemovalController;
   primaryWorkspaceTrusted?: boolean;
   primaryRuntimeEnv?: WorkspaceRuntimeEnvMetadata;
@@ -1318,6 +1325,10 @@ export function createServeApp(
     !sandboxed &&
     deps.createWorkspaceRuntime !== undefined &&
     (deps.gitWorkspaceCloneAvailable ?? isGitAvailable());
+  const localPathOpenAvailable =
+    deps.localPathOpenAvailable ?? isLocalPathOpenAvailable();
+  const localFileOpenAvailable =
+    !sandboxed && localPathOpenAvailable && isLoopbackBind(opts.hostname);
   const { languageCodes, currentServeFeatures, ...serveFeatures } =
     createServeFeatures({
       opts,
@@ -1476,8 +1487,8 @@ export function createServeApp(
           )
         );
       },
-      localPathOpenAvailable:
-        deps.localPathOpenAvailable ?? isLocalPathOpenAvailable(),
+      localPathOpenAvailable,
+      localFileOpenAvailable,
       localTerminalOpenAvailable:
         deps.localTerminalOpenAvailable ?? isLocalTerminalAvailable(),
       workspaceTrustHotReloadAvailable:
@@ -3493,6 +3504,8 @@ export function createServeApp(
     daemonEnv: daemonEnvAtBoot,
   });
   registerWorkspaceLocalOpenRoutes(app, {
+    localFileOpenAvailable,
+    trustedLoopbackMode,
     workspaceRegistry,
     mutate,
   });
@@ -3844,7 +3857,12 @@ export function createServeApp(
   const workspaceGitCloner = gitWorkspaceCloneAvailable
     ? createWorkspaceGitCloner()
     : undefined;
+  const historyScope =
+    !sandboxed && !hostedHarness && (authConfigured || trustedLoopbackMode)
+      ? deps.persistedHistory
+      : undefined;
   const workspaceManagementHandle = registerWorkspaceManagementRoutes(app, {
+    historyRoot: historyScope?.runtimeBaseDir,
     maxRegisteredWorkspaces,
     workspaceRegistry,
     mutate,
@@ -4231,6 +4249,9 @@ export function createServeApp(
       ? { repairModelRouter: deps.repairModelRouter }
       : {}),
   });
+  const promptLinkStore = new PromptLinkStore({
+    onWarn: (msg, detail) => daemonLog?.warn(msg, detail),
+  });
   if (!sandboxed && !hostedHarness) {
     registerPortableSessionRoutes(
       app,
@@ -4244,6 +4265,15 @@ export function createServeApp(
     );
   }
   const { resolveSubagentSessionRuntime } = registerSessionRoutes(app, {
+    resolveHistory:
+      historyScope && deps.workspaceRegistrationStore
+        ? createHistoryResolver(
+            historyScope,
+            deps.workspaceRegistrationStore,
+            workspaceRegistry,
+            workspaceManagementHandle.historyUnavailable,
+          )
+        : undefined,
     sessionArtifactsPersistenceAvailable:
       deps.sessionArtifactsPersistenceAvailable !== false,
     boundWorkspace: primaryBoundWorkspace,
@@ -4273,6 +4303,7 @@ export function createServeApp(
     daemonLog,
     sseAdmissionCaps,
     channelDeliveryAuthorizations: deps.channelDeliveryAuthorizations,
+    promptLinkStore,
     promptDeadlineMs: opts.promptDeadlineMs,
     sessionShellCommandEnabled,
     executionSandbox: deps.executionSandbox,
@@ -4578,6 +4609,7 @@ export function createServeApp(
     workspaceRegistry,
     conversationRuntimeActivity,
   });
+  registerPromptLinksRoutes(app, { store: promptLinkStore, mutate, safeBody });
 
   // The primary workspace's /autofix-pr watches, read from the clone's files
   // (as `qwen autofix-pr status` lists them). Read-only.
@@ -4699,7 +4731,7 @@ export function createServeApp(
   });
 
   mountLazyRoutes(app, {
-    match: (req) => /^\/usage\/dashboard\/?$/i.test(req.path),
+    match: (req) => /^\/usage\/dashboard(?:\/progress)?\/?$/i.test(req.path),
     register: async (r) =>
       (await import('./routes/usage-stats.js')).registerUsageStatsRoutes(r, {
         getLedgerRuntimeBaseDirs: () => [
@@ -4956,6 +4988,8 @@ export function createServeApp(
     hostname: opts.hostname,
     sessionShellCommandEnabled,
     workspaceRememberLane,
+    isLiveSessionActive: (sessionId) =>
+      liveCoordinator.isActiveSession(sessionId),
     ...(liveConversationWorkspaceForRoutes
       ? {
           liveSessionIsolation: {
@@ -4963,8 +4997,6 @@ export function createServeApp(
               liveConversationWorkspaceForRoutes.materializeConversationDirectory(
                 sessionId,
               ),
-            isSessionActive: (sessionId: string) =>
-              liveCoordinator.isActiveSession(sessionId),
           },
         }
       : {}),

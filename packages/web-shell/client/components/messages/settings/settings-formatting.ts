@@ -43,6 +43,8 @@ export const AUX_MODEL_SETTING_KEYS = new Set([
 export const SESSION_DEFAULT_MODEL_KEYS = new Set([
   'serve.newSessionModel',
   'serve.subSessionModel',
+  'serve.newSessionEffort',
+  'serve.subSessionEffort',
 ]);
 export const SUB_DIALOG_KEYS = new Set([
   ...AUX_MODEL_SETTING_KEYS,
@@ -228,6 +230,7 @@ export const LOCAL_SETTING_IDS = {
   arrowKeyHistory: 'builtin:arrow-key-history',
   browserNotifications: 'builtin:browser-notifications',
   readAloud: 'builtin:read-aloud',
+  markdownSelectionActions: 'builtin:markdown-selection-actions',
 } as const;
 
 export type LocalSettingItem = {

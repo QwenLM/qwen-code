@@ -17,6 +17,7 @@ import type { ManagedSession } from '@qwen-code/qwen-code-core/managed-runtime/m
 import {
   assertManagedSessionDurableRef,
   type ManagedSessionDurableRef,
+  type ManagedSessionEvent,
 } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js';
 import type { ChatRecord } from '@qwen-code/qwen-code-core/services/chatRecordingService.js';
 import { withInteractionSpan } from '@qwen-code/qwen-code-core/telemetry/session-tracing.js';
@@ -354,11 +355,43 @@ export async function hostedOriginalPromptText(
     : undefined;
 }
 
+// A control plane that lost the admission reply submits the prompt again. It
+// must read as the replay it is, not as a second Turn beside the running one.
+async function rememberRecoveredAdmission(
+  session: HostedSession,
+  promptId: string,
+  accepted: ManagedSessionEvent | undefined,
+): Promise<void> {
+  if (!accepted?.payload['admissionRef'] || session.admissions.has(promptId))
+    return;
+  try {
+    const admission = object(
+      JSON.parse(
+        (
+          await session.managed.resources.read(
+            accepted.payload[
+              'admissionRef'
+            ] as unknown as ManagedSessionDurableRef,
+          )
+        ).toString('utf8'),
+      ),
+    );
+    if (typeof admission?.['digest'] === 'string')
+      rememberHostedAdmission(session, promptId, {
+        digest: admission['digest'],
+        lastEventId: accepted.sequence,
+      });
+  } catch {
+    // Let executeHostedTurn surface invalid admission records through its normal error path.
+  }
+}
+
 export async function startHostedRecoveredTurn(
   session: HostedSession,
   sessionId: string,
   cwd: string,
-  resume: { promptId: string; text: string; parts: Part[] },
+  /** Without `parts` or a saved request the Turn starts from its prompt. */
+  resume: { promptId: string; text: string; parts?: Part[] },
   brokerOptions: HostedWorkspaceBrokerOptions | undefined,
   resumeApproval?: RestoredHostedApprovalContinuation,
   resumeModel?: HostedModelRequest,
@@ -403,6 +436,7 @@ export async function startHostedRecoveredTurn(
     digest: '',
     abort,
   };
+  await rememberRecoveredAdmission(session, resume.promptId, accepted);
   let resolveReady!: () => void;
   let rejectReady!: (cause: unknown) => void;
   const ready = new Promise<void>((resolve, reject) => {
@@ -519,6 +553,22 @@ const crashBeforeCommitSession =
   process.env['QWEN_E2E_CRASH_BEFORE_ASSISTANT_COMMIT'];
 
 let crashBeforeCommitFired = false;
+
+// The same for the window before the first model attempt
+// (QWEN_E2E_CRASH_BEFORE_MODEL_ATTEMPT=<sessionId>): the input is accepted, its
+// record is still held, and nothing was sent to the model.
+const crashBeforeAttemptSession =
+  process.env['QWEN_E2E_CRASH_BEFORE_MODEL_ATTEMPT'];
+
+// The hold still observes the Turn's abort signal: a leaked flag must not park
+// a real Session uncancellably.
+function holdForCrash(signal: AbortSignal): Promise<never> {
+  return new Promise<never>((_resolve, reject) => {
+    const release = (): void => reject(signal.reason ?? new Error('aborted'));
+    if (signal.aborted) release();
+    else signal.addEventListener('abort', release, { once: true });
+  });
+}
 
 export async function executeHostedTurn(
   session: HostedSession,
@@ -827,10 +877,7 @@ export async function executeHostedTurn(
     async (modelScope) =>
       harness.run(async () => {
         const committedSequence = authority.committedSequence;
-        const turnEvents = authority.eventsInSequenceRange(
-          1,
-          committedSequence,
-        );
+        const turnEvents = authority.eventOutline(committedSequence);
         const { records: projected, modelRecords: rawModelRecords } =
           await session.managed.sink.projectTurnRecords(
             committedSequence,
@@ -865,21 +912,35 @@ export async function executeHostedTurn(
             isUserPrompt = true;
           }
         }
+        const resumed = Boolean(
+          resumeFromToolResults || resumeApproval || resumeModel,
+        );
+        const restarted = onResumeReady !== undefined && !resumed;
+        // The lost host may have stored this Turn's own record already.
+        const ownInput = restarted
+          ? projected.findLast(
+              (entry) =>
+                entry.type === 'user' && entry.daemonPromptId === promptId,
+            )
+          : undefined;
         const history = (
           session.toolProfile
             ? modelRecords.filter(
                 (entry) =>
                   entry.type === 'system' ||
                   settledPrompts.has(entry.daemonPromptId) ||
-                  ((resumeFromToolResults || resumeApproval || resumeModel) &&
-                    entry.daemonPromptId === promptId),
+                  (resumed && entry.daemonPromptId === promptId),
               )
             : modelRecords
-        ).filter((entry) => !isExcludedHostedRecord(entry, unanswered));
+        ).filter(
+          (entry) =>
+            entry.uuid !== ownInput?.uuid &&
+            !isExcludedHostedRecord(entry, unanswered),
+        );
         let parentUuid =
           projected.at(-1)?.uuid ??
           lastManagedProjectedRecordUuid(turnEvents, committedSequence);
-        if (!resumeFromToolResults && !resumeApproval && !resumeModel) {
+        if (!resumed && !ownInput) {
           const continuation = isHostedWakeContinuationId(promptId);
           const inputRecord = record(
             session,
@@ -897,7 +958,16 @@ export async function executeHostedTurn(
             promptId,
             true,
           );
-          if (initialQueued?.length)
+          // The lost host may also have claimed a later message, which must
+          // not pass for the one that started this Turn.
+          if (
+            initialQueued?.length &&
+            (!restarted ||
+              isDeepStrictEqual(
+                parseHostedInput(initialQueued[0].input),
+                promptInput,
+              ))
+          )
             inputRecord.uuid = `${initialQueued[0].id}:${initialQueued[0].revision}`;
           // The model attempt follows with no effect in between, so the two
           // commits share a transaction. A workflow runs before its next
@@ -1075,8 +1145,7 @@ export async function executeHostedTurn(
             throw new HostedToolRecoveryRequiredError(cause);
           }
           onResumeReady?.();
-        }
-        if (resumeModel && !resumeModel.pendingToolResults) onResumeReady?.();
+        } else onResumeReady?.();
         let state: 'completed' | 'cancelled' | 'error' = 'completed';
         let stopReason = 'end_turn';
         const resumeTokenCounts = session.lastTurnTokenCounts;
@@ -1104,6 +1173,12 @@ export async function executeHostedTurn(
                 event.payload['source'] === 'hosted-harness',
             ) ??
               false);
+          if (crashBeforeAttemptSession === sessionId) {
+            writeStderrLineSafe(
+              `qwen serve: E2E holding turn before its first model attempt for Session ${sessionId} prompt ${promptId}`,
+            );
+            await holdForCrash(abort.signal);
+          }
           const result =
             workflowLaunch !== undefined
               ? await runHostedWorkflowTurn({
@@ -1273,21 +1348,14 @@ export async function executeHostedTurn(
             // The stream's Finished marker is already durable (the model layer's
             // finally committed a usage-only output_committed); the assistant
             // message.committed below is not. Hold here so the runner crashes this
-            // generation inside the B3a window and the next one must reissue. The
-            // hold still observes the Turn's abort signal: a leaked flag must not
-            // park a real Session uncancellably, so a cancel/deadline/daemon abort
-            // rejects into the enclosing catch and settles the Turn instead.
+            // generation inside the B3a window and the next one must reissue. A
+            // cancel/deadline/daemon abort rejects into the enclosing catch and
+            // settles the Turn instead.
             crashBeforeCommitFired = true;
             writeStderrLineSafe(
               `qwen serve: E2E holding finished turn before assistant commit for Session ${sessionId} prompt ${promptId}`,
             );
-            await new Promise<never>((_resolve, reject) => {
-              const release = (): void =>
-                reject(abort.signal.reason ?? new Error('aborted'));
-              if (abort.signal.aborted) release();
-              else
-                abort.signal.addEventListener('abort', release, { once: true });
-            });
+            await holdForCrash(abort.signal);
           }
           if (!result.outputCommitted)
             await commit(
