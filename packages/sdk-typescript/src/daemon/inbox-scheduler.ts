@@ -85,6 +85,14 @@ function createValidators() {
     policyShape(v) && (!v.prSignals || v.eventKinds.includes('pr_attention'));
   const note = object({ workspaceId: id, text: id });
   const file = object({ workspaceId: id, path: id });
+  const learning = object({
+    enabled: flag,
+    maxEpisodes: (v): v is number => limit(v) && v <= 10000,
+    retentionDays: (v): v is number => limit(v) && v <= 365,
+    minPatternSupport: (v): v is number => count(v) && v >= 3,
+    minAgreementRate: (v): v is number =>
+      typeof v === 'number' && Number.isFinite(v) && v >= 0.5 && v <= 1,
+  });
   const settings = object({
     mode,
     modelServiceId: optional(id),
@@ -110,22 +118,22 @@ function createValidators() {
       (v): v is Value<typeof note> | Value<typeof file> => note(v) || file(v),
     ),
     policies: array(policy),
+    learning: optional(learning),
   });
-  const view = parse(
-    object({
-      revision: count,
-      settings: (s): s is Value<typeof settings> =>
-        settings(s) &&
-        (s.mode === 'off' || !!s.modelServiceId) &&
-        new Set(s.policies.map((p) => p.id)).size === s.policies.length &&
-        s.knowledge.every((k) => s.workspaceIds.includes(k.workspaceId)) &&
-        s.policies.every((p) =>
-          p.workspaceIds.every((w) => s.workspaceIds.includes(w)),
-        ),
-      workspaceIds: ids,
-      modelServiceIds: ids,
-    }),
-  );
+  const viewCheck = object({
+    revision: count,
+    settings: (s): s is Value<typeof settings> =>
+      settings(s) &&
+      (s.mode === 'off' || !!s.modelServiceId) &&
+      new Set(s.policies.map((p) => p.id)).size === s.policies.length &&
+      s.knowledge.every((k) => s.workspaceIds.includes(k.workspaceId)) &&
+      s.policies.every((p) =>
+        p.workspaceIds.every((w) => s.workspaceIds.includes(w)),
+      ),
+    workspaceIds: ids,
+    modelServiceIds: ids,
+  });
+  const view = parse(viewCheck);
   const status = parse(
     object({
       mode,
@@ -179,6 +187,8 @@ function createValidators() {
   );
   return {
     view,
+    isView: viewCheck,
+    isPolicy: policy,
     status,
     page,
     preview,
@@ -199,6 +209,9 @@ export function validators() {
 }
 export type DaemonInboxAgentSettingsView = ReturnType<Validators['view']>;
 export type DaemonInboxAgentSettings = DaemonInboxAgentSettingsView['settings'];
+export type DaemonInboxLearningSettings = NonNullable<
+  DaemonInboxAgentSettings['learning']
+>;
 export type DaemonInboxAgentPolicy =
   DaemonInboxAgentSettings['policies'][number];
 export type DaemonInboxAgentStatus = ReturnType<Validators['status']>;

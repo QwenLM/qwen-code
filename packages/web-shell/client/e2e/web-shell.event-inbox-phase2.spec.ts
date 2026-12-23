@@ -1,0 +1,549 @@
+import { expect, test } from './utils/test';
+import {
+  createWebShellDaemonScenario,
+  installMockDaemon,
+} from './utils/mockDaemon';
+
+const workspaceCwd = '/tmp/event-inbox-phase2-e2e/project';
+
+function createBaseSessions() {
+  return [
+    {
+      sessionId: 'idle-session',
+      displayName: 'Baseline chat',
+      hasActivePrompt: false,
+      workspaceCwd,
+      clientCount: 1,
+      updatedAt: '2026-12-22T10:00:00.000Z',
+      branch: { name: 'main', baseBranch: 'main' },
+    },
+  ];
+}
+
+const basePolicy = {
+  id: 'p1',
+  name: 'CI triage',
+  enabled: true,
+  workspaceIds: ['project'],
+  eventKinds: ['pr_attention'],
+  prSignals: ['failingCi'],
+  instructions: 'Diagnose CI failures',
+  mode: 'assist' as const,
+  allowedActions: ['dispatch_playbook' as const],
+  allowedPlaybooks: ['diagnose_pr_readonly'],
+};
+
+const baseSettings = {
+  mode: 'assist' as const,
+  modelServiceId: 'model1',
+  workspaceIds: ['project'],
+  instructions: 'Stay read-only on diagnosis',
+  session: {
+    strategy: 'prefer_existing' as const,
+    allowCreate: false,
+    useWorktree: false,
+    archive: 'never' as const,
+    archiveDelayMinutes: 30,
+  },
+  limits: {
+    maxConcurrentTasks: 3,
+    maxTasksPerWorkspace: 2,
+    maxConcurrentDecisions: 2,
+    maxModelCallsPerHour: 60,
+    maxNewSessionsPerDay: 10,
+    maxAttemptsPerCase: 2,
+  },
+  knowledge: [],
+  policies: [basePolicy],
+  learning: {
+    enabled: true,
+    maxEpisodes: 2000,
+    retentionDays: 90,
+    minPatternSupport: 5,
+    minAgreementRate: 0.8,
+  },
+};
+
+const sampleEpisode = {
+  id: 'ep-1',
+  source: 'live' as const,
+  workspaceId: 'project',
+  correlationKey: 'pr:42',
+  eventKind: 'pr_attention',
+  prSignals: ['failingCi'],
+  sessionOwnership: 'developer' as const,
+  hadActiveWatch: true,
+  proposedAction: 'dispatch_playbook' as const,
+  proposedPlaybook: 'diagnose_pr_readonly',
+  proposedMode: 'assist' as const,
+  policyIds: ['p1'],
+  humanAction: 'reject' as const,
+  outcome: 'escalated' as const,
+  caseId: 'case-1',
+  decisionId: 'dec-1',
+  summary: 'Operator rejected mirror flake diagnosis',
+  recordedAt: 1730000000000,
+};
+
+const sampleReplayReport = {
+  id: 'rep-1',
+  corpusDigest: 'a'.repeat(64),
+  workspaceIds: ['project'],
+  sampleCount: 6,
+  matchedCount: 5,
+  eligibleCount: 4,
+  agreementRate: 0.83,
+  exactActionMatchCount: 4,
+  falsePositiveCount: 2,
+  conflictCount: 0,
+  estimatedHumanDelta: -3,
+  estimatedCallsSaved: 1,
+  modeShiftCounts: {
+    toObserve: 2,
+    toAssist: 1,
+    toAutomatic: 0,
+    unchanged: 3,
+  },
+  samples: [
+    {
+      episodeId: 'ep-1',
+      eventKind: 'pr_attention',
+      prSignals: ['failingCi'],
+      baselineMode: 'assist' as const,
+      candidateMode: 'observe' as const,
+      baselineAllowed: true,
+      candidateAllowed: true,
+      humanAction: 'reject' as const,
+      verdict: 'false_positive' as const,
+    },
+  ],
+  computedAt: 1730000005000,
+};
+
+const viewports = [
+  { label: 'desktop', width: 1360, height: 900 },
+  { label: 'mobile', width: 390, height: 844 },
+] as const;
+
+for (const vp of viewports) {
+  test(`Inbox Agent Phase 2 ${vp.label} (${vp.width}x${vp.height}): learning proposals, S11 replay, experience, backfill, two-step manage, and 0px overflow`, async ({
+    page,
+  }, testInfo) => {
+    await page.setViewportSize({ width: vp.width, height: vp.height });
+    await installMockDaemon(
+      page,
+      createWebShellDaemonScenario({
+        workspaceCwd,
+        sessionId: 'idle-session',
+        sessions: createBaseSessions(),
+        capabilities: {
+          workspaces: [
+            { id: 'project', cwd: workspaceCwd, trusted: true, primary: true },
+          ],
+        },
+      }),
+      { baseURL: String(testInfo.project.use.baseURL) },
+    );
+
+    let revision = 1;
+    let proposalStatus: 'pending' | 'accepted' | 'rolled_back' = 'pending';
+    let firstDecideConflict = true;
+    const experiences: Array<{
+      id: string;
+      workspaceId: string;
+      eventKinds: string[];
+      prSignals?: string[];
+      title: string;
+      guidance: string;
+      evidenceEpisodeIds: string[];
+      status: 'active' | 'stale' | 'disabled';
+      createdAt: number;
+      updatedAt: number;
+    }> = [
+      {
+        id: 'exp-1',
+        workspaceId: 'project',
+        eventKinds: ['pr_attention'],
+        prSignals: ['failingCi'],
+        title: 'Ignore transient mirror errors',
+        guidance: 'Wait for retry before escalating mirror CI flakes.',
+        evidenceEpisodeIds: ['ep-1'],
+        status: 'active',
+        createdAt: 1730000001000,
+        updatedAt: 1730000002000,
+      },
+    ];
+    let episodes = [sampleEpisode];
+    const decideBodies: unknown[] = [];
+    const applyBodies: unknown[] = [];
+
+    const currentSettingsView = () => ({
+      revision,
+      settings: baseSettings,
+      workspaceIds: ['project'],
+      modelServiceIds: ['model1'],
+    });
+    const currentProposal = () => ({
+      id: 'prop-1',
+      kind: 'tighten_policy' as const,
+      workspaceId: 'project',
+      status: proposalStatus,
+      targetPolicyId: 'p1',
+      draftPolicy: { ...basePolicy, mode: 'observe' as const },
+      rationale: 'Repeated rejections on failingCi mirror flakes.',
+      evidenceEpisodeIds: ['ep-1'],
+      supportCount: 6,
+      agreementRate: 0.83,
+      contradictionCount: 1,
+      replaySummary: {
+        corpusDigest: sampleReplayReport.corpusDigest,
+        sampleCount: sampleReplayReport.sampleCount,
+        matchedCount: sampleReplayReport.matchedCount,
+        eligibleCount: sampleReplayReport.eligibleCount,
+        agreementRate: sampleReplayReport.agreementRate,
+        exactActionMatchCount: sampleReplayReport.exactActionMatchCount,
+        falsePositiveCount: sampleReplayReport.falsePositiveCount,
+        conflictCount: sampleReplayReport.conflictCount,
+        estimatedHumanDelta: sampleReplayReport.estimatedHumanDelta,
+        estimatedCallsSaved: sampleReplayReport.estimatedCallsSaved,
+        modeShiftCounts: sampleReplayReport.modeShiftCounts,
+        computedAt: sampleReplayReport.computedAt,
+      },
+      settingsRevision: revision,
+      previousPolicy: basePolicy,
+      createdAt: 1730000001000,
+      updatedAt: 1730000002000,
+    });
+
+    await page.route('**/daemon/inbox/agent', (route) =>
+      route.fulfill({
+        json: { models: [{ id: 'model1', label: 'Model 1' }], messages: [] },
+      }),
+    );
+    await page.route('**/daemon/inbox/agent/**', (route) => {
+      const req = route.request();
+      const url = new URL(req.url());
+      const sub = url.pathname.replace(/^.*\/daemon\/inbox\/agent/, '');
+      const method = req.method();
+      const reply = (json: unknown, status = 200) =>
+        route.fulfill({ status, json });
+
+      if (sub === '/settings' && method === 'GET') {
+        return reply(currentSettingsView());
+      }
+      if (sub === '/status' && method === 'GET') {
+        return reply({
+          mode: 'assist',
+          queued: 0,
+          running: 0,
+          callsLastHour: 2,
+          createdLastDay: 0,
+        });
+      }
+      if (sub === '/cases' && method === 'GET') {
+        return reply({ items: [] });
+      }
+      if (sub === '/learning/proposals' && method === 'GET') {
+        const statusFilter = url.searchParams.get('status');
+        const p = currentProposal();
+        return reply({
+          items: !statusFilter || statusFilter === p.status ? [p] : [],
+        });
+      }
+      if (sub === '/learning/proposals/prop-1/decide' && method === 'POST') {
+        decideBodies.push(req.postDataJSON());
+        if (firstDecideConflict) {
+          firstDecideConflict = false;
+          revision = 2;
+          return reply({ error: 'stale revision' }, 409);
+        }
+        proposalStatus = 'accepted';
+        revision += 1;
+        return reply({
+          proposal: currentProposal(),
+          settingsView: currentSettingsView(),
+        });
+      }
+      if (sub === '/learning/proposals/prop-1/rollback' && method === 'POST') {
+        proposalStatus = 'rolled_back';
+        revision += 1;
+        return reply({
+          proposal: currentProposal(),
+          settingsView: currentSettingsView(),
+        });
+      }
+      if (sub === '/learning/replay' && method === 'POST') {
+        return reply(sampleReplayReport);
+      }
+      if (sub === '/learning/experience' && method === 'GET') {
+        const st = url.searchParams.get('status');
+        return reply({
+          items: st ? experiences.filter((e) => e.status === st) : experiences,
+        });
+      }
+      if (sub === '/learning/experience' && method === 'POST') {
+        const body = req.postDataJSON() as {
+          id?: string;
+          workspaceId: string;
+          eventKinds: string[];
+          prSignals?: string[];
+          title: string;
+          guidance: string;
+          evidenceEpisodeIds?: string[];
+          status?: 'active' | 'stale' | 'disabled';
+        };
+        const existingIdx = body.id
+          ? experiences.findIndex((e) => e.id === body.id)
+          : -1;
+        const saved = {
+          id: body.id ?? `exp-${experiences.length + 1}`,
+          workspaceId: body.workspaceId,
+          eventKinds: body.eventKinds,
+          ...(body.prSignals ? { prSignals: body.prSignals } : {}),
+          title: body.title,
+          guidance: body.guidance,
+          evidenceEpisodeIds: body.evidenceEpisodeIds ?? [],
+          status: body.status ?? 'active',
+          createdAt: 1730000003000,
+          updatedAt: 1730000004000,
+        };
+        if (existingIdx >= 0) experiences[existingIdx] = saved;
+        else experiences.push(saved);
+        return reply(saved);
+      }
+      if (sub.startsWith('/learning/experience/') && method === 'DELETE') {
+        const id = decodeURIComponent(
+          sub.slice('/learning/experience/'.length),
+        );
+        const idx = experiences.findIndex((e) => e.id === id);
+        if (idx >= 0) experiences.splice(idx, 1);
+        return reply({ deleted: true });
+      }
+      if (sub === '/learning/episodes' && method === 'GET') {
+        return reply({ items: episodes });
+      }
+      if (sub === '/learning/backfill' && method === 'POST') {
+        return reply({
+          scannedSessions: 8,
+          addedEpisodes: 3,
+          skippedDuplicates: 5,
+        });
+      }
+      if (sub === '/learning/episodes' && method === 'DELETE') {
+        const deletedCount = episodes.length;
+        episodes = [];
+        return reply({ deletedCount });
+      }
+      if (sub === '/manage' && method === 'POST') {
+        const body = req.postDataJSON() as { message: string };
+        if (body.message.toLowerCase().includes('why')) {
+          return reply({
+            kind: 'answer',
+            answer: 'Policy p1 matched case-1 due to failingCi.',
+            citations: {
+              caseIds: ['case-1'],
+              episodeIds: ['ep-1'],
+              policyIds: ['p1'],
+            },
+          });
+        }
+        return reply({
+          kind: 'proposal',
+          proposal: {
+            id: 'mp-1',
+            settingsRevision: revision,
+            operation: 'upsert_policy',
+            summary: 'Tighten p1 to observe mode',
+            diffPreview: '- mode: assist\n+ mode: observe',
+            replayReport: sampleReplayReport,
+            expiresAt: Date.now() + 600_000,
+          },
+        });
+      }
+      if (sub === '/manage/apply' && method === 'POST') {
+        applyBodies.push(req.postDataJSON());
+        revision += 1;
+        return reply({
+          applied: true,
+          settingsView: currentSettingsView(),
+        });
+      }
+      return route.fulfill({ status: 404, json: {} });
+    });
+
+    const assertZeroOverflow = async () => {
+      const regionOverflow = await page
+        .getByRole('region', { name: 'Inbox Agent' })
+        .evaluate((el) => el.scrollWidth - el.clientWidth);
+      const docOverflow = await page.evaluate(
+        () =>
+          document.documentElement.scrollWidth -
+          document.documentElement.clientWidth,
+      );
+      expect(regionOverflow).toBeLessThanOrEqual(1);
+      expect(docOverflow).toBeLessThanOrEqual(1);
+    };
+
+    await page.goto('/event-inbox');
+    const agent = page.getByRole('region', { name: 'Inbox Agent' });
+    await expect(agent).toBeVisible();
+
+    // Open Learning tab
+    await agent.getByTestId('inbox-scheduler-tab-learning').click();
+    const proposalCard = agent.getByTestId('inbox-proposal-card-prop-1');
+    await expect(proposalCard).toBeVisible();
+    await expect(
+      proposalCard.getByTestId('inbox-learning-fp-badge'),
+    ).toContainText('2');
+
+    // Run S11 live replay and inspect samples
+    await proposalCard
+      .getByRole('button', { name: 'Run S11 replay', exact: true })
+      .click();
+    await expect(
+      proposalCard.getByTestId('inbox-learning-replay-samples'),
+    ).toContainText('False positive');
+    await assertZeroOverflow();
+
+    // First Accept hits 409 conflict -> refreshes to revision 2 without replaying
+    await proposalCard
+      .getByRole('button', { name: 'Accept', exact: true })
+      .click();
+    await expect(agent.getByTestId('inbox-learning-notice')).toContainText(
+      '409',
+    );
+    expect(decideBodies).toEqual([{ settingsRevision: 1, choice: 'accept' }]);
+
+    // Second Accept uses refreshed revision 2 and succeeds -> Rollback works
+    await proposalCard
+      .getByRole('button', { name: 'Accept', exact: true })
+      .click();
+    await expect(agent.getByTestId('inbox-learning-notice')).toContainText(
+      'Proposal accepted',
+    );
+    expect(decideBodies[1]).toEqual({ settingsRevision: 2, choice: 'accept' });
+
+    await agent.getByLabel('Proposal status').selectOption('accepted');
+    await expect(proposalCard).toBeVisible();
+    await proposalCard
+      .getByRole('button', { name: 'Rollback', exact: true })
+      .click();
+    await expect(agent.getByTestId('inbox-learning-notice')).toContainText(
+      'rolled back',
+    );
+
+    // Experience CRUD + Backfill + Clear
+    const expCard = agent.getByTestId('inbox-experience-card-exp-1');
+    await expect(expCard).toContainText('ep-1');
+    await expCard.getByRole('button', { name: 'Stale', exact: true }).click();
+    await expect(expCard).toContainText('Stale');
+
+    const backfill = agent.getByTestId('inbox-backfill-panel');
+    await backfill
+      .getByRole('button', { name: 'Backfill history', exact: true })
+      .click();
+    await expect(agent.getByTestId('inbox-backfill-result')).toContainText('8');
+    await assertZeroOverflow();
+
+    // Two-step conversational management via bottom Manage bar
+    const manageBar = agent.getByTestId('inbox-manage-bar');
+    const manageInput = manageBar.getByLabel('Manage policies and learning');
+    await manageInput.fill('Why did p1 fire?');
+    await manageBar.getByRole('button', { name: 'Send', exact: true }).click();
+    await expect(manageBar.getByTestId('inbox-manage-answer')).toContainText(
+      'Policy p1 matched case-1',
+    );
+    await expect(manageBar.getByTestId('inbox-manage-citations')).toContainText(
+      'case:case-1',
+    );
+    expect(applyBodies).toHaveLength(0);
+
+    await manageInput.fill('Tighten p1 to observe');
+    await manageBar.getByRole('button', { name: 'Send', exact: true }).click();
+    const manageProposal = manageBar.getByTestId('inbox-manage-proposal');
+    await expect(manageProposal).toContainText('Tighten p1 to observe');
+    await expect(
+      manageProposal.getByTestId('inbox-learning-fp-badge'),
+    ).toContainText('2');
+    expect(applyBodies).toHaveLength(0);
+    await assertZeroOverflow();
+
+    await manageProposal
+      .getByRole('button', { name: 'Confirm & apply', exact: true })
+      .click();
+    await expect(manageBar.getByTestId('inbox-manage-notice')).toContainText(
+      'Change applied',
+    );
+    expect(applyBodies).toEqual([{ proposalId: 'mp-1', settingsRevision: 4 }]);
+    await assertZeroOverflow();
+  });
+
+  test(`Inbox Agent Phase 2 ${vp.label} (${vp.width}x${vp.height}): gracefully hides Learning & Manage when Phase 1 daemon returns 404`, async ({
+    page,
+  }, testInfo) => {
+    await page.setViewportSize({ width: vp.width, height: vp.height });
+    await installMockDaemon(
+      page,
+      createWebShellDaemonScenario({
+        workspaceCwd,
+        sessionId: 'idle-session',
+        sessions: createBaseSessions(),
+        capabilities: {
+          workspaces: [
+            { id: 'project', cwd: workspaceCwd, trusted: true, primary: true },
+          ],
+        },
+      }),
+      { baseURL: String(testInfo.project.use.baseURL) },
+    );
+    await page.route('**/daemon/inbox/agent', (route) =>
+      route.fulfill({
+        json: { models: [{ id: 'model1', label: 'Model 1' }], messages: [] },
+      }),
+    );
+    await page.route('**/daemon/inbox/agent/**', (route) => {
+      const sub = new URL(route.request().url()).pathname.replace(
+        /^.*\/daemon\/inbox\/agent/,
+        '',
+      );
+      if (sub === '/settings') {
+        const { learning: _omit, ...phase1Settings } = baseSettings;
+        return route.fulfill({
+          json: {
+            revision: 1,
+            settings: phase1Settings,
+            workspaceIds: ['project'],
+            modelServiceIds: ['model1'],
+          },
+        });
+      }
+      if (sub === '/status') {
+        return route.fulfill({
+          json: {
+            mode: 'assist',
+            queued: 0,
+            running: 0,
+            callsLastHour: 0,
+            createdLastDay: 0,
+          },
+        });
+      }
+      if (sub === '/cases') return route.fulfill({ json: { items: [] } });
+      return route.fulfill({ status: 404, json: {} });
+    });
+
+    await page.goto('/event-inbox');
+    const agent = page.getByRole('region', { name: 'Inbox Agent' });
+    await expect(agent).toBeVisible();
+    await expect(
+      agent.getByRole('button', { name: 'Needs my decision', exact: true }),
+    ).toBeVisible();
+    await expect(
+      agent.getByRole('button', { name: 'Settings', exact: true }),
+    ).toBeVisible();
+    await expect(agent.getByTestId('inbox-scheduler-tab-learning')).toHaveCount(
+      0,
+    );
+    await expect(agent.getByTestId('inbox-manage-bar')).toHaveCount(0);
+  });
+}

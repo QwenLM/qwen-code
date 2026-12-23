@@ -27,11 +27,14 @@ import type {
   DaemonInboxEvent,
 } from '@qwen-code/sdk/daemon';
 import { useI18n } from '../../i18n';
+import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
 import { groupInboxCases } from './inbox-case-groups';
 import { InboxCaseLayout } from './InboxCaseLayout';
 import { InboxCaseProgress } from './InboxCaseProgress';
 import { InboxDecisionCard } from './InboxDecisionCard';
+import { InboxLearningPanel } from './InboxLearningPanel';
+import { InboxManageBar } from './InboxManageBar';
 import { InboxSchedulerSettings } from './InboxSchedulerSettings';
 import type { InboxDecisionSnapshot } from './use-inbox-decision-snapshot';
 
@@ -50,6 +53,16 @@ const buckets = {
 } satisfies Record<string, DaemonInboxCase['state'][]>;
 export type Bucket = keyof typeof buckets;
 type Filter = Bucket | DaemonInboxCase['state'];
+type SchedulerTab = 'cases' | 'settings' | 'learning';
+
+function isNotFound(error: unknown): boolean {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'status' in error &&
+    (error as { status?: unknown }).status === 404
+  );
+}
 
 async function readPage(
   client: DaemonClient,
@@ -157,7 +170,10 @@ export function InboxScheduler({
   const [filter, setFilter] = useState<Filter>(start);
   const [detail, setDetail] = useState<DaemonInboxCaseDetail>();
   const [staleDetail, setStaleDetail] = useState(false);
-  const [editing, setEditing] = useState(false);
+  const [tab, setTab] = useState<SchedulerTab>('cases');
+  const [learningAvailable, setLearningAvailable] = useState(false);
+  const [pendingProposalCount, setPendingProposalCount] = useState(0);
+  const [learningRefreshToken, setLearningRefreshToken] = useState(0);
   const [preview, setPreview] = useState<{
     key: string;
     value: DaemonInboxAgentPreview;
@@ -262,15 +278,15 @@ export function InboxScheduler({
 
   useEffect(() => {
     if (settingsPanel.current) settingsPanel.current.scrollTop = 0;
-  }, [editing, notice]);
+  }, [tab, notice]);
 
   useLayoutEffect(() => {
-    const isOpen = open && !editing && Boolean(detail);
+    const isOpen = open && tab === 'cases' && Boolean(detail);
     onDetailOpenChange?.(isOpen);
     if (closeDetailRef) {
       closeDetailRef.current = isOpen ? closeDetail : null;
     }
-  }, [open, editing, detail, onDetailOpenChange, closeDetailRef, closeDetail]);
+  }, [open, tab, detail, onDetailOpenChange, closeDetailRef, closeDetail]);
 
   useLayoutEffect(
     () => () => {
@@ -288,6 +304,33 @@ export function InboxScheduler({
       current === 'staleManual' || current === 'staleEvents' ? '' : current,
     );
   }, [refKey]);
+
+  const probeLearning = useCallback(
+    async (signal: AbortSignal) => {
+      if (!client.inboxLearning) {
+        setLearningAvailable(false);
+        setPendingProposalCount(0);
+        return;
+      }
+      try {
+        const result = await client.inboxLearning.listInboxProposals(
+          { status: 'pending' },
+          signal,
+        );
+        if (signal.aborted) return;
+        setLearningAvailable(true);
+        setPendingProposalCount(result.items.length);
+      } catch (error) {
+        if (signal.aborted) return;
+        if (isNotFound(error)) {
+          setLearningAvailable(false);
+          setPendingProposalCount(0);
+          setTab((current) => (current === 'learning' ? 'cases' : current));
+        }
+      }
+    },
+    [client],
+  );
 
   const load = useCallback(
     async (
@@ -311,12 +354,16 @@ export function InboxScheduler({
       const snapshot = initial ?? (await client.getInboxAgentSettings(signal));
       if (signal.aborted) return;
       setView(snapshot);
-      if (discover && snapshot.settings.mode === 'off') return;
+      if (discover && snapshot.settings.mode === 'off') {
+        await probeLearning(signal);
+        return;
+      }
       const [stats, cases] = await Promise.all([
         client.getInboxAgentStatus(signal),
         useSnapshot
           ? Promise.resolve(undefined)
           : readPage(client, signal, state),
+        probeLearning(signal),
       ]);
       if (signal.aborted) return;
       if (discover && stats.mode !== 'off') onOpen(true);
@@ -336,7 +383,7 @@ export function InboxScheduler({
         }
       }
     },
-    [client, onOpen, closeDetail],
+    [client, onOpen, closeDetail, probeLearning],
   );
 
   useEffect(() => {
@@ -349,7 +396,9 @@ export function InboxScheduler({
     setNotice('');
     setBucket(start);
     setFilter(start);
-    setEditing(false);
+    setTab('cases');
+    setLearningAvailable(false);
+    setPendingProposalCount(0);
     onOpen(hasSnapshot);
     if (!client.getInboxAgentSettings) return () => controller.current?.abort();
     controller.current = new AbortController();
@@ -424,7 +473,7 @@ export function InboxScheduler({
           signal,
         );
         if (signal.aborted) return;
-        setEditing(false);
+        setTab('cases');
         setNotice('saved');
         await load(signal, filter, item, false, saved);
       },
@@ -480,6 +529,32 @@ export function InboxScheduler({
       }
     });
   }
+
+  const handleLearningUnavailable = useCallback(() => {
+    setLearningAvailable(false);
+    setPendingProposalCount(0);
+    setTab((current) => (current === 'learning' ? 'cases' : current));
+  }, []);
+
+  const handleRefreshSettings = useCallback(
+    async (signal?: AbortSignal) => {
+      const snapshot = await client.getInboxAgentSettings(signal);
+      if (!signal?.aborted) {
+        setView(snapshot);
+        decisionsRef.current?.refresh();
+      }
+      return snapshot;
+    },
+    [client],
+  );
+
+  const handleLearningSettingsUpdated = useCallback(
+    (updated: DaemonInboxAgentSettingsView) => {
+      setView(updated);
+      decisionsRef.current?.refresh();
+    },
+    [],
+  );
 
   if (!open && !view && !notice) return null;
 
@@ -648,13 +723,13 @@ export function InboxScheduler({
     <>
       <div className={`${row} shrink-0`}>
         <InboxViews
-          active={open && !editing ? bucket : undefined}
+          active={open && tab === 'cases' ? bucket : undefined}
           busy={busy}
           onEvents={onEvents}
           onSelect={(key) => {
             onOpen(true);
             setPreview(undefined);
-            setEditing(false);
+            setTab('cases');
             if (key !== bucket || (!useSnapshotDecisions && !page)) {
               setBucket(key);
               setFilter(key);
@@ -673,15 +748,38 @@ export function InboxScheduler({
         />
         <Button
           size="sm"
-          variant={open && editing ? 'secondary' : 'ghost'}
+          variant={open && tab === 'settings' ? 'secondary' : 'ghost'}
           disabled={!view || busy}
           onClick={() => {
             onOpen(true);
-            setEditing(true);
+            setTab('settings');
           }}
         >
           {label('settings')}
         </Button>
+        {learningAvailable && (
+          <Button
+            size="sm"
+            variant={open && tab === 'learning' ? 'secondary' : 'ghost'}
+            disabled={!view || busy}
+            data-testid="inbox-scheduler-tab-learning"
+            onClick={() => {
+              onOpen(true);
+              setPreview(undefined);
+              setTab('learning');
+            }}
+          >
+            <span>{label('learning')}</span>
+            {pendingProposalCount > 0 && (
+              <Badge
+                variant="secondary"
+                className="ms-1 px-1.5 py-0 text-[10px]"
+              >
+                {pendingProposalCount}
+              </Badge>
+            )}
+          </Button>
+        )}
         <Button
           size="sm"
           variant={open ? 'ghost' : 'secondary'}
@@ -712,7 +810,7 @@ export function InboxScheduler({
               <Button
                 size="sm"
                 variant="outline"
-                disabled={busy || editing}
+                disabled={busy || tab === 'settings'}
                 onClick={() => save({ ...view.settings, mode: 'off' })}
               >
                 {label('pause')}
@@ -723,6 +821,7 @@ export function InboxScheduler({
               variant="ghost"
               disabled={busy}
               onClick={() => {
+                setLearningRefreshToken((n) => n + 1);
                 decisions?.refresh();
                 void run((signal) => load(signal, filter, item));
               }}
@@ -745,7 +844,7 @@ export function InboxScheduler({
               {t('common.loading')}
             </p>
           )}
-          {editing && view ? (
+          {tab === 'settings' && view ? (
             <div
               ref={settingsPanel}
               className="min-h-0 flex-1 space-y-2 overflow-y-auto"
@@ -790,6 +889,18 @@ export function InboxScheduler({
                 </div>
               )}
             </div>
+          ) : tab === 'learning' && view && learningAvailable ? (
+            <div className="min-h-0 flex-1 overflow-y-auto">
+              <InboxLearningPanel
+                client={client}
+                view={view}
+                onSettingsUpdated={handleLearningSettingsUpdated}
+                onRefreshSettings={handleRefreshSettings}
+                onUnavailable={handleLearningUnavailable}
+                onPendingCountChange={setPendingProposalCount}
+                refreshToken={learningRefreshToken}
+              />
+            </div>
           ) : (
             <>
               {bucket === 'decisions' ? (
@@ -828,6 +939,19 @@ export function InboxScheduler({
                 onBack={closeDetail}
               />
             </>
+          )}
+          {learningAvailable && view && (
+            <InboxManageBar
+              client={client}
+              view={view}
+              onSettingsUpdated={handleLearningSettingsUpdated}
+              onApplied={() => setLearningRefreshToken((n) => n + 1)}
+              onConflictRefresh={async (signal) => {
+                setLearningRefreshToken((n) => n + 1);
+                await handleRefreshSettings(signal);
+              }}
+              onUnavailable={handleLearningUnavailable}
+            />
           )}
         </div>
       )}
