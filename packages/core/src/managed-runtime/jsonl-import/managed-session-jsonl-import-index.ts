@@ -9,7 +9,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import type { TranscriptRecordType } from '../../utils/transcript-records.js';
 
-export const PASS1_RECORD_STRIDE = 28;
+export const PASS1_RECORD_STRIDE = 32;
 const PASS1_SPILL_BUFFER_RECORDS = 2048;
 const PASS1_READ_PAGE_BYTES = PASS1_SPILL_BUFFER_RECORDS * PASS1_RECORD_STRIDE;
 
@@ -33,6 +33,7 @@ export interface Pass1RecordView {
   lineOffset: number;
   lineLength: number;
   approxBytes: number;
+  fragmentIndex: number;
   packedMeta: number;
   parentFirstIdx: number;
   nextFragIdx: number;
@@ -288,10 +289,10 @@ export class UnresolvedParentBuffer {
 }
 
 /**
- * Fixed-stride (28 bytes/record) Pass 1 metadata store. Keeps up to
- * `inMemoryLimit` records in a compact flat Buffer (~2.8 MiB per 100k records)
+ * Fixed-stride (32 bytes/record) Pass 1 metadata store. Keeps up to
+ * `inMemoryLimit` records in a compact flat Buffer (~3.2 MiB per 100k records)
  * and spills seamlessly to a temporary binary file beyond that threshold with
- * O(1) seek and aligned 2048-record page reads.
+ * O(1) seek and aligned 2048-record (64 KiB) page reads.
  */
 export class Pass1RecordStore {
   private memBuf = Buffer.allocUnsafe(0);
@@ -322,6 +323,7 @@ export class Pass1RecordStore {
     lineOffset: number,
     lineLength: number,
     approxBytes: number,
+    fragmentIndex: number,
     packedMeta: number,
     parentFirstIdx: number,
   ): Promise<number> {
@@ -336,6 +338,7 @@ export class Pass1RecordStore {
           lineOffset,
           lineLength,
           approxBytes,
+          fragmentIndex,
           packedMeta,
           parentFirstIdx,
           -1,
@@ -353,6 +356,7 @@ export class Pass1RecordStore {
       lineOffset,
       lineLength,
       approxBytes,
+      fragmentIndex,
       packedMeta,
       parentFirstIdx,
       -1,
@@ -363,7 +367,7 @@ export class Pass1RecordStore {
 
   async setParentFirstIdx(idx: number, parentFirstIdx: number): Promise<void> {
     if (!this.spilled) {
-      this.memBuf.writeInt32LE(parentFirstIdx, idx * PASS1_RECORD_STRIDE + 20);
+      this.memBuf.writeInt32LE(parentFirstIdx, idx * PASS1_RECORD_STRIDE + 24);
       return;
     }
     if (
@@ -372,7 +376,7 @@ export class Pass1RecordStore {
     ) {
       this.spillWriteBuf.writeInt32LE(
         parentFirstIdx,
-        (idx - this.spillBufferedStart) * PASS1_RECORD_STRIDE + 20,
+        (idx - this.spillBufferedStart) * PASS1_RECORD_STRIDE + 24,
       );
       return;
     }
@@ -381,14 +385,14 @@ export class Pass1RecordStore {
       this.ioScratch,
       0,
       4,
-      idx * PASS1_RECORD_STRIDE + 20,
+      idx * PASS1_RECORD_STRIDE + 24,
     );
     this.readPageStartByte = -1;
   }
 
   async setNextFragIdx(idx: number, nextFragIdx: number): Promise<void> {
     if (!this.spilled) {
-      this.memBuf.writeInt32LE(nextFragIdx, idx * PASS1_RECORD_STRIDE + 24);
+      this.memBuf.writeInt32LE(nextFragIdx, idx * PASS1_RECORD_STRIDE + 28);
       return;
     }
     if (
@@ -397,7 +401,7 @@ export class Pass1RecordStore {
     ) {
       this.spillWriteBuf.writeInt32LE(
         nextFragIdx,
-        (idx - this.spillBufferedStart) * PASS1_RECORD_STRIDE + 24,
+        (idx - this.spillBufferedStart) * PASS1_RECORD_STRIDE + 28,
       );
       return;
     }
@@ -406,7 +410,7 @@ export class Pass1RecordStore {
       this.ioScratch,
       0,
       4,
-      idx * PASS1_RECORD_STRIDE + 24,
+      idx * PASS1_RECORD_STRIDE + 28,
     );
     this.readPageStartByte = -1;
   }
@@ -525,6 +529,7 @@ export class Pass1RecordStore {
     lineOffset: number,
     lineLength: number,
     approxBytes: number,
+    fragmentIndex: number,
     packedMeta: number,
     parentFirstIdx: number,
     nextFragIdx: number,
@@ -532,9 +537,10 @@ export class Pass1RecordStore {
     buf.writeDoubleLE(lineOffset, byteOffset);
     buf.writeUInt32LE(lineLength >>> 0, byteOffset + 8);
     buf.writeUInt32LE(approxBytes >>> 0, byteOffset + 12);
-    buf.writeUInt32LE(packedMeta >>> 0, byteOffset + 16);
-    buf.writeInt32LE(parentFirstIdx, byteOffset + 20);
-    buf.writeInt32LE(nextFragIdx, byteOffset + 24);
+    buf.writeUInt32LE(fragmentIndex >>> 0, byteOffset + 16);
+    buf.writeUInt32LE(packedMeta >>> 0, byteOffset + 20);
+    buf.writeInt32LE(parentFirstIdx, byteOffset + 24);
+    buf.writeInt32LE(nextFragIdx, byteOffset + 28);
   }
 
   private decodeFrom(
@@ -545,24 +551,25 @@ export class Pass1RecordStore {
     out.lineOffset = buf.readDoubleLE(byteOffset);
     out.lineLength = buf.readUInt32LE(byteOffset + 8);
     out.approxBytes = buf.readUInt32LE(byteOffset + 12);
-    out.packedMeta = buf.readUInt32LE(byteOffset + 16);
-    out.parentFirstIdx = buf.readInt32LE(byteOffset + 20);
-    out.nextFragIdx = buf.readInt32LE(byteOffset + 24);
+    out.fragmentIndex = buf.readUInt32LE(byteOffset + 16);
+    out.packedMeta = buf.readUInt32LE(byteOffset + 20);
+    out.parentFirstIdx = buf.readInt32LE(byteOffset + 24);
+    out.nextFragIdx = buf.readInt32LE(byteOffset + 28);
   }
 }
 
 /**
  * Compact Pass 2 active-entry storage backed exclusively by flat TypedArrays
- * (~10 MiB for 500k active records; zero per-record JS objects retained).
+ * (~12 MiB for 500k active records; 32-bit fragment counters prevent wrap).
  */
 export class ActiveEntryStore {
   fragLineOffsets: Float64Array;
   fragLineLengths: Uint32Array;
-  fragIndices: Uint16Array;
+  fragIndices: Uint32Array;
   fragCount = 0;
 
   entryFragStarts: Uint32Array;
-  entryFragCounts: Uint16Array;
+  entryFragCounts: Uint32Array;
   entryApproxBytes: Uint32Array;
   entryCount = 0;
 
@@ -570,9 +577,9 @@ export class ActiveEntryStore {
     const cap = Math.max(16, initialCapacity);
     this.fragLineOffsets = new Float64Array(cap);
     this.fragLineLengths = new Uint32Array(cap);
-    this.fragIndices = new Uint16Array(cap);
+    this.fragIndices = new Uint32Array(cap);
     this.entryFragStarts = new Uint32Array(cap);
-    this.entryFragCounts = new Uint16Array(cap);
+    this.entryFragCounts = new Uint32Array(cap);
     this.entryApproxBytes = new Uint32Array(cap);
   }
 
@@ -589,7 +596,7 @@ export class ActiveEntryStore {
       const nextLen = new Uint32Array(nextCap);
       nextLen.set(this.fragLineLengths);
       this.fragLineLengths = nextLen;
-      const nextIdx = new Uint16Array(nextCap);
+      const nextIdx = new Uint32Array(nextCap);
       nextIdx.set(this.fragIndices);
       this.fragIndices = nextIdx;
     }
@@ -609,7 +616,7 @@ export class ActiveEntryStore {
       const nextStarts = new Uint32Array(nextCap);
       nextStarts.set(this.entryFragStarts);
       this.entryFragStarts = nextStarts;
-      const nextCounts = new Uint16Array(nextCap);
+      const nextCounts = new Uint32Array(nextCap);
       nextCounts.set(this.entryFragCounts);
       this.entryFragCounts = nextCounts;
       const nextBytes = new Uint32Array(nextCap);
@@ -691,38 +698,38 @@ export class CompactTurnTable {
 }
 
 export function packRecordMeta(
-  fragmentIndex: number,
   type: TranscriptRecordType,
   subtypeCode: number,
   turnResultStateCode: number,
   hasCompressedHistory: boolean,
+  hasCustomTitle: boolean,
 ): number {
   return (
-    ((fragmentIndex & 0xffff) |
-      ((TYPE_TO_CODE[type] & 0x3) << 16) |
-      ((subtypeCode & 0xff) << 18) |
-      ((turnResultStateCode & 0x3) << 26) |
-      ((hasCompressedHistory ? 1 : 0) << 28)) >>>
+    ((TYPE_TO_CODE[type] & 0x3) |
+      ((subtypeCode & 0xff) << 2) |
+      ((turnResultStateCode & 0x3) << 10) |
+      ((hasCompressedHistory ? 1 : 0) << 12) |
+      ((hasCustomTitle ? 1 : 0) << 13)) >>>
     0
   );
 }
 
-export function unpackFragmentIndex(packed: number): number {
-  return packed & 0xffff;
-}
-
 export function unpackType(packed: number): TranscriptRecordType {
-  return CODE_TO_TYPE[(packed >>> 16) & 0x3]!;
+  return CODE_TO_TYPE[packed & 0x3]!;
 }
 
 export function unpackSubtypeCode(packed: number): number {
-  return (packed >>> 18) & 0xff;
+  return (packed >>> 2) & 0xff;
 }
 
 export function unpackTurnResultStateCode(packed: number): number {
-  return (packed >>> 26) & 0x3;
+  return (packed >>> 10) & 0x3;
 }
 
 export function unpackHasCompressedHistory(packed: number): boolean {
-  return ((packed >>> 28) & 0x1) === 1;
+  return ((packed >>> 12) & 0x1) === 1;
+}
+
+export function unpackHasCustomTitle(packed: number): boolean {
+  return ((packed >>> 13) & 0x1) === 1;
 }

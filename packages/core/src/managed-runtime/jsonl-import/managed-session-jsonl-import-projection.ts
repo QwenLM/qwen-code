@@ -25,6 +25,10 @@ export const MAX_TOOL_INPUT_BYTES = 4 * 1024;
 export const MAX_TOOL_PREVIEW_BYTES = 8 * 1024;
 export const MAX_TOOL_PREVIEW_LINES = 200;
 export const MAX_TURN_INPUT_JSON_BYTES = 64 * 1024;
+export const MAX_IMPORTED_TITLE_BYTES = 4 * 1024;
+export const MAX_IMPORTED_ATTACHMENTS_PER_MESSAGE = 64;
+export const MAX_ATTACHMENT_MIME_TYPE_BYTES = 128;
+export const DEFAULT_MAX_TURN_DISPLAY_BYTES = 8 * 1024 * 1024;
 
 const MAX_SHELL_PATH_BYTES = 8 * 1024;
 const MAX_SHELL_LIST_ENTRIES = 32;
@@ -107,6 +111,7 @@ export interface PublicTurnProjectionResult {
   readonly toolDetails: Readonly<Record<string, ImportedWebShellToolDetails>>;
   readonly truncatedDisplayItems: number;
   readonly closedDanglingToolCalls: number;
+  readonly turnDisplayTruncated: boolean;
 }
 
 export interface DanglingToolCall {
@@ -320,9 +325,10 @@ function filterToolInput(
 ): {
   readonly input: Record<string, unknown> | null;
   readonly inputStatus: 'available' | 'too_large' | 'unavailable';
+  readonly inputBytes: number;
 } {
   if (!isPlainObject(args)) {
-    return { input: null, inputStatus: 'unavailable' };
+    return { input: null, inputStatus: 'unavailable', inputBytes: 0 };
   }
   let candidate: Record<string, unknown> = args;
   if (name === 'read_file' || name === 'run_shell_command') {
@@ -343,12 +349,11 @@ function filterToolInput(
     }
     candidate = allowed;
   }
-  if (
-    Buffer.byteLength(JSON.stringify(candidate), 'utf8') > MAX_TOOL_INPUT_BYTES
-  ) {
-    return { input: null, inputStatus: 'too_large' };
+  const inputBytes = Buffer.byteLength(JSON.stringify(candidate), 'utf8');
+  if (inputBytes > MAX_TOOL_INPUT_BYTES) {
+    return { input: null, inputStatus: 'too_large', inputBytes: 0 };
   }
-  return { input: candidate, inputStatus: 'available' };
+  return { input: candidate, inputStatus: 'available', inputBytes };
 }
 
 function extractResponseText(response: Record<string, unknown>): string | null {
@@ -434,9 +439,18 @@ function boundMessageParts(
   return { parts: bounded, truncated };
 }
 
+function sanitizeMimeType(raw: unknown): string {
+  const mime =
+    typeof raw === 'string' && raw.length > 0
+      ? raw
+      : 'application/octet-stream';
+  return truncateUtf8ByBytes(mime, MAX_ATTACHMENT_MIME_TYPE_BYTES).text;
+}
+
 function extractUserContent(record: ChatRecord): {
   readonly text: string;
   readonly attachments: ReadonlyArray<Record<string, unknown>>;
+  readonly omittedAttachmentCount: number;
 } {
   const projected = projectUserTranscriptForDisplay(record);
   const textPieces: string[] = [];
@@ -448,6 +462,7 @@ function extractUserContent(record: ChatRecord): {
     if (stripped.length > 0) textPieces.push(stripped);
   }
   const attachments: Array<Record<string, unknown>> = [];
+  let omittedAttachmentCount = 0;
   for (const part of projected.parts) {
     if (!isPlainObject(part)) continue;
     if (
@@ -456,28 +471,34 @@ function extractUserContent(record: ChatRecord): {
     ) {
       if (part['text'].length > 0) textPieces.push(part['text']);
     } else if (isPlainObject(part['inlineData'])) {
-      const mimeType =
-        typeof part['inlineData']['mimeType'] === 'string'
-          ? part['inlineData']['mimeType']
-          : 'application/octet-stream';
-      attachments.push({
-        type: mimeType.startsWith('image/') ? 'image' : 'resource',
-        mimeType,
-        omittedOnImport: true,
-      });
+      if (attachments.length < MAX_IMPORTED_ATTACHMENTS_PER_MESSAGE) {
+        const mimeType = sanitizeMimeType(part['inlineData']['mimeType']);
+        attachments.push({
+          type: mimeType.startsWith('image/') ? 'image' : 'resource',
+          mimeType,
+          omittedOnImport: true,
+        });
+      } else {
+        omittedAttachmentCount += 1;
+      }
     } else if (isPlainObject(part['fileData'])) {
-      const mimeType =
-        typeof part['fileData']['mimeType'] === 'string'
-          ? part['fileData']['mimeType']
-          : 'application/octet-stream';
-      attachments.push({
-        type: mimeType.startsWith('image/') ? 'image' : 'resource',
-        mimeType,
-        omittedOnImport: true,
-      });
+      if (attachments.length < MAX_IMPORTED_ATTACHMENTS_PER_MESSAGE) {
+        const mimeType = sanitizeMimeType(part['fileData']['mimeType']);
+        attachments.push({
+          type: mimeType.startsWith('image/') ? 'image' : 'resource',
+          mimeType,
+          omittedOnImport: true,
+        });
+      } else {
+        omittedAttachmentCount += 1;
+      }
     }
   }
-  return { text: textPieces.join('\n'), attachments };
+  return {
+    text: textPieces.join('\n'),
+    attachments,
+    omittedAttachmentCount,
+  };
 }
 
 function buildBoundedTurnInput(
@@ -485,6 +506,7 @@ function buildBoundedTurnInput(
   attachments: ReadonlyArray<Record<string, unknown>>,
 ): ReadonlyArray<Record<string, unknown>> {
   const blocks: Array<Record<string, unknown>> = [];
+  let currentBytes = 2; // '[]'
   if (text.length > 0) {
     const overhead = Buffer.byteLength(
       JSON.stringify([{ type: 'text', text: '' }]),
@@ -495,16 +517,19 @@ function buildBoundedTurnInput(
       Math.max(0, MAX_TURN_INPUT_JSON_BYTES - overhead),
       DISPLAY_TRUNCATION_SUFFIX,
     );
-    blocks.push({ type: 'text', text: bounded.text });
+    const block = { type: 'text', text: bounded.text };
+    blocks.push(block);
+    currentBytes += Buffer.byteLength(JSON.stringify(block), 'utf8');
   }
   for (const attachment of attachments) {
-    const next = [...blocks, attachment];
-    if (
-      Buffer.byteLength(JSON.stringify(next), 'utf8') <=
-      MAX_TURN_INPUT_JSON_BYTES
-    ) {
-      blocks.push(attachment);
+    const itemBytes =
+      (blocks.length > 0 ? 1 : 0) +
+      Buffer.byteLength(JSON.stringify(attachment), 'utf8');
+    if (currentBytes + itemBytes > MAX_TURN_INPUT_JSON_BYTES) {
+      break;
     }
+    blocks.push(attachment);
+    currentBytes += itemBytes;
   }
   return blocks;
 }
@@ -527,62 +552,120 @@ interface PendingToolCall {
   shellResult: ImportedWebShellShellResult | undefined;
 }
 
-export function buildPublicTurnProjection(input: {
-  readonly turnIndex: number;
-  readonly turnId: string;
-  readonly promptId: string;
-  readonly records: readonly ChatRecord[];
-  readonly turnStatus: 'COMPLETED' | 'CANCELLED' | 'FAILED';
-  readonly fallbackTimestampMs: number;
-}): PublicTurnProjectionResult {
-  const {
-    turnIndex,
-    turnId,
-    promptId,
-    records,
-    turnStatus,
-    fallbackTimestampMs,
-  } = input;
-  const firstTs = normalizeTimestamp(
-    records[0]?.timestamp,
-    fallbackTimestampMs,
-  ).ms;
-  let lastTs = firstTs;
-  const messages: ImportedPublicMessage[] = [];
-  const toolCallsById = new Map<string, PendingToolCall>();
-  const toolCallsByItemId = new Map<string, PendingToolCall>();
-  const toolDetails: Record<string, ImportedWebShellToolDetails> = {};
-  let turnInputBlocks: ReadonlyArray<Record<string, unknown>> = [];
-  let userMessageCount = 0;
-  let assistantMessageCount = 0;
-  let truncatedDisplayItems = 0;
-  let closedDanglingToolCalls = 0;
+function estimateMessageBytes(
+  parts: readonly ImportedPublicPart[],
+  attributesBytes: number,
+): number {
+  let bytes = 256 + attributesBytes;
+  for (const part of parts) {
+    bytes += 160 + Buffer.byteLength(part.text, 'utf8');
+  }
+  return bytes;
+}
 
-  const messageStatus: 'completed' | 'cancelled' | 'failed' =
-    turnStatus === 'CANCELLED'
-      ? 'cancelled'
-      : turnStatus === 'FAILED'
-        ? 'failed'
-        : 'completed';
+/**
+ * Incremental turn projector that consumes records one at a time so Pass 2
+ * never needs to retain an entire oversized turn's raw ChatRecords in memory,
+ * and enforces a per-turn projected display byte ceiling (`maxTurnDisplayBytes`)
+ * so adversarial single-turn transcripts cannot OOM a shared worker.
+ */
+export class PublicTurnProjector {
+  private readonly turnIndex: number;
+  private readonly turnId: string;
+  private readonly promptId: string;
+  private readonly turnStatus: 'COMPLETED' | 'CANCELLED' | 'FAILED';
+  private readonly fallbackTimestampMs: number;
+  private readonly maxTurnDisplayBytes: number;
+  private readonly messageStatus: 'completed' | 'cancelled' | 'failed';
+  private firstTs: number | undefined;
+  private lastTs: number;
+  private readonly messages: ImportedPublicMessage[] = [];
+  private readonly toolCallsById = new Map<string, PendingToolCall>();
+  private readonly toolCallsByItemId = new Map<string, PendingToolCall>();
+  private turnInputBlocks: ReadonlyArray<Record<string, unknown>> = [];
+  private userMessageCount = 0;
+  private assistantMessageCount = 0;
+  private truncatedDisplayItems = 0;
+  private closedDanglingToolCalls = 0;
+  private projectedBytes = 0;
+  private turnDisplayTruncated = false;
 
-  for (const record of records) {
-    const ts = normalizeTimestamp(record.timestamp, lastTs).ms;
-    lastTs = Math.max(lastTs, ts);
+  constructor(input: {
+    readonly turnIndex: number;
+    readonly turnId: string;
+    readonly promptId: string;
+    readonly turnStatus: 'COMPLETED' | 'CANCELLED' | 'FAILED';
+    readonly fallbackTimestampMs: number;
+    readonly maxTurnDisplayBytes?: number;
+  }) {
+    this.turnIndex = input.turnIndex;
+    this.turnId = input.turnId;
+    this.promptId = input.promptId;
+    this.turnStatus = input.turnStatus;
+    this.fallbackTimestampMs = input.fallbackTimestampMs;
+    this.maxTurnDisplayBytes = Math.max(
+      1024,
+      input.maxTurnDisplayBytes ?? DEFAULT_MAX_TURN_DISPLAY_BYTES,
+    );
+    this.lastTs = normalizeTimestamp(undefined, input.fallbackTimestampMs).ms;
+    this.messageStatus =
+      input.turnStatus === 'CANCELLED'
+        ? 'cancelled'
+        : input.turnStatus === 'FAILED'
+          ? 'failed'
+          : 'completed';
+  }
+
+  push(record: ChatRecord): void {
+    const ts = normalizeTimestamp(
+      record.timestamp,
+      this.firstTs === undefined ? this.fallbackTimestampMs : this.lastTs,
+    ).ms;
+    if (this.firstTs === undefined) {
+      this.firstTs = ts;
+      this.lastTs = ts;
+    } else {
+      this.lastTs = Math.max(this.lastTs, ts);
+    }
 
     if (
       record.type === 'user' &&
       (record.subtype === undefined ||
         record.subtype === 'mid_turn_user_message')
     ) {
-      const { text, attachments } = extractUserContent(record);
-      if (userMessageCount === 0 && record.subtype === undefined) {
-        turnInputBlocks = buildBoundedTurnInput(text, attachments);
+      const { text, attachments, omittedAttachmentCount } =
+        extractUserContent(record);
+      if (this.userMessageCount === 0 && record.subtype === undefined) {
+        this.turnInputBlocks = buildBoundedTurnInput(text, attachments);
       }
       const itemId =
-        userMessageCount === 0
-          ? `item_${turnId}_input`
-          : `item_${turnId}_input_${userMessageCount}`;
-      userMessageCount += 1;
+        this.userMessageCount === 0
+          ? `item_${this.turnId}_input`
+          : `item_${this.turnId}_input_${this.userMessageCount}`;
+      this.userMessageCount += 1;
+
+      if (
+        this.messages.length > 0 &&
+        this.projectedBytes >= this.maxTurnDisplayBytes
+      ) {
+        this.turnDisplayTruncated = true;
+        this.truncatedDisplayItems += 1;
+        return;
+      }
+
+      const attributes: Record<string, unknown> =
+        attachments.length > 0 || omittedAttachmentCount > 0
+          ? {
+              ...(attachments.length > 0
+                ? { inputAttachments: attachments }
+                : {}),
+              ...(omittedAttachmentCount > 0 ? { omittedAttachmentCount } : {}),
+            }
+          : {};
+      const attributesBytes =
+        attachments.length > 0 || omittedAttachmentCount > 0
+          ? Buffer.byteLength(JSON.stringify(attributes), 'utf8')
+          : 2;
       const rawParts: ImportedPublicPart[] =
         text.length > 0
           ? [
@@ -595,21 +678,39 @@ export function buildPublicTurnProjection(input: {
               },
             ]
           : [];
-      const bounded = boundMessageParts(rawParts);
-      if (bounded.truncated) truncatedDisplayItems += 1;
-      messages.push({
+      const perMessageLimit = Math.min(
+        Math.max(0, MAX_IMPORTED_MESSAGE_BYTES - attributesBytes),
+        Math.max(
+          0,
+          this.maxTurnDisplayBytes - this.projectedBytes - attributesBytes,
+        ),
+      );
+      const bounded = boundMessageParts(rawParts, perMessageLimit);
+      if (bounded.truncated || omittedAttachmentCount > 0) {
+        this.truncatedDisplayItems += 1;
+        if (
+          bounded.truncated &&
+          perMessageLimit < MAX_IMPORTED_MESSAGE_BYTES - attributesBytes
+        ) {
+          this.turnDisplayTruncated = true;
+        }
+      }
+      this.projectedBytes += estimateMessageBytes(
+        bounded.parts,
+        attributesBytes,
+      );
+      this.messages.push({
         itemId,
-        turnId,
+        turnId: this.turnId,
         type: 'message',
         role: 'user',
         status: 'completed',
-        attributes:
-          attachments.length > 0 ? { inputAttachments: attachments } : {},
+        attributes,
         parts: bounded.parts,
         createdAt: ts,
         updatedAt: ts,
       });
-      continue;
+      return;
     }
 
     if (record.type === 'assistant' && record.subtype === undefined) {
@@ -637,7 +738,7 @@ export function buildPublicTurnProjection(input: {
             const id =
               typeof call['id'] === 'string' && call['id'].length > 0
                 ? call['id']
-                : `${turnId}_call_${toolCallsByItemId.size + recordCalls.length + 1}`;
+                : `${this.turnId}_call_${this.toolCallsByItemId.size + recordCalls.length + 1}`;
             recordCalls.push({ id, name, args: call['args'] });
           }
         }
@@ -645,47 +746,75 @@ export function buildPublicTurnProjection(input: {
 
       if (reasoningPieces.length > 0 || outputPieces.length > 0) {
         const itemId =
-          assistantMessageCount === 0
-            ? `item_${turnId}_assistant`
-            : `item_${turnId}_assistant_${assistantMessageCount}`;
-        assistantMessageCount += 1;
-        const rawParts: ImportedPublicPart[] = [];
-        if (reasoningPieces.length > 0) {
-          rawParts.push({
-            partId: `part_${itemId}_reasoning`,
-            type: 'reasoning',
-            text: reasoningPieces.join(''),
+          this.assistantMessageCount === 0
+            ? `item_${this.turnId}_assistant`
+            : `item_${this.turnId}_assistant_${this.assistantMessageCount}`;
+        this.assistantMessageCount += 1;
+        if (
+          this.messages.length > 0 &&
+          this.projectedBytes + 512 > this.maxTurnDisplayBytes
+        ) {
+          this.projectedBytes = Math.max(
+            this.projectedBytes,
+            this.maxTurnDisplayBytes,
+          );
+          this.turnDisplayTruncated = true;
+          this.truncatedDisplayItems += 1;
+        } else {
+          const rawParts: ImportedPublicPart[] = [];
+          if (reasoningPieces.length > 0) {
+            rawParts.push({
+              partId: `part_${itemId}_reasoning`,
+              type: 'reasoning',
+              text: reasoningPieces.join(''),
+              createdAt: ts,
+              updatedAt: ts,
+            });
+          }
+          if (outputPieces.length > 0) {
+            rawParts.push({
+              partId: `part_${itemId}_output_text`,
+              type: 'output_text',
+              text: outputPieces.join(''),
+              createdAt: ts,
+              updatedAt: ts,
+            });
+          }
+          const remaining = Math.max(
+            0,
+            this.maxTurnDisplayBytes - this.projectedBytes,
+          );
+          const budget = Math.min(MAX_IMPORTED_MESSAGE_BYTES, remaining);
+          const bounded = boundMessageParts(rawParts, budget);
+          if (bounded.truncated) {
+            this.truncatedDisplayItems += 1;
+            if (budget < MAX_IMPORTED_MESSAGE_BYTES) {
+              this.turnDisplayTruncated = true;
+            }
+          }
+          this.projectedBytes += estimateMessageBytes(bounded.parts, 2);
+          this.messages.push({
+            itemId,
+            turnId: this.turnId,
+            type: 'message',
+            role: 'assistant',
+            status: this.messageStatus,
+            attributes: {},
+            parts: bounded.parts,
             createdAt: ts,
             updatedAt: ts,
           });
         }
-        if (outputPieces.length > 0) {
-          rawParts.push({
-            partId: `part_${itemId}_output_text`,
-            type: 'output_text',
-            text: outputPieces.join(''),
-            createdAt: ts,
-            updatedAt: ts,
-          });
-        }
-        const bounded = boundMessageParts(rawParts);
-        if (bounded.truncated) truncatedDisplayItems += 1;
-        messages.push({
-          itemId,
-          turnId,
-          type: 'message',
-          role: 'assistant',
-          status: messageStatus,
-          attributes: {},
-          parts: bounded.parts,
-          createdAt: ts,
-          updatedAt: ts,
-        });
       }
 
       for (const call of recordCalls) {
-        const idx = toolCallsByItemId.size;
-        const itemId = `item_${turnId}_tool_${idx}`;
+        if (this.projectedBytes >= this.maxTurnDisplayBytes) {
+          this.turnDisplayTruncated = true;
+          this.truncatedDisplayItems += 1;
+          continue;
+        }
+        const idx = this.toolCallsByItemId.size;
+        const itemId = `item_${this.turnId}_tool_${idx}`;
         const filtered = filterToolInput(call.name, call.args);
         const pending: PendingToolCall = {
           itemId,
@@ -704,11 +833,12 @@ export function buildPublicTurnProjection(input: {
           mediaOmitted: false,
           shellResult: undefined,
         };
-        toolCallsById.set(call.id, pending);
-        toolCallsByItemId.set(itemId, pending);
-        messages.push({
+        this.toolCallsById.set(call.id, pending);
+        this.toolCallsByItemId.set(itemId, pending);
+        this.projectedBytes += 512 + filtered.inputBytes;
+        this.messages.push({
           itemId,
-          turnId,
+          turnId: this.turnId,
           type: 'tool_call',
           role: 'assistant',
           status: 'completed',
@@ -718,7 +848,7 @@ export function buildPublicTurnProjection(input: {
           updatedAt: ts,
         });
       }
-      continue;
+      return;
     }
 
     if (record.type === 'tool_result') {
@@ -732,7 +862,7 @@ export function buildPublicTurnProjection(input: {
         }
         const resp = part['functionResponse'];
         const callId = typeof resp['id'] === 'string' ? resp['id'] : '';
-        const pending = callId ? toolCallsById.get(callId) : undefined;
+        const pending = callId ? this.toolCallsById.get(callId) : undefined;
         if (!pending) continue;
 
         pending.answered = true;
@@ -748,6 +878,12 @@ export function buildPublicTurnProjection(input: {
           pending.shellResult = extractShellResult(
             matchingMeta['resultDisplay'],
           );
+          if (pending.shellResult) {
+            this.projectedBytes +=
+              512 +
+              Buffer.byteLength(pending.shellResult.text, 'utf8') +
+              Buffer.byteLength(pending.shellResult.output, 'utf8');
+          }
         }
         let rawText = extractResponseText(responseObj);
         if (
@@ -767,12 +903,14 @@ export function buildPublicTurnProjection(input: {
           const boundedOut = boundPreview(rawText);
           pending.output = boundedOut;
           pending.truncated = pending.truncated || boundedOut !== rawText;
+          this.projectedBytes += Buffer.byteLength(boundedOut, 'utf8');
         }
         const recordedError = responseObj['error'];
         if (typeof recordedError === 'string') {
           const boundedErr = boundPreview(recordedError);
           pending.error = boundedErr;
           pending.truncated = pending.truncated || boundedErr !== recordedError;
+          this.projectedBytes += Buffer.byteLength(boundedErr, 'utf8');
         }
         pending.truncated =
           pending.truncated ||
@@ -806,59 +944,81 @@ export function buildPublicTurnProjection(input: {
     }
   }
 
-  // Finalize tool_call message attributes, statuses, and O(1) toolDetails.
-  const finalMessages = messages.map((msg) => {
-    if (msg.type !== 'tool_call') return msg;
-    const call = toolCallsByItemId.get(msg.itemId);
-    if (!call) return msg;
-    if (!call.answered) {
-      call.status = 'cancelled';
-      call.error = DANGLING_TOOL_CALL_ERROR;
-      closedDanglingToolCalls += 1;
-    }
-    const finalStatus: 'completed' | 'cancelled' | 'failed' =
-      call.status === 'in_progress' ? 'cancelled' : call.status;
-    toolDetails[call.itemId] = {
-      input: call.input,
-      inputStatus: call.inputStatus,
-      output: call.output,
-      error: call.error,
-      truncated: call.truncated,
-      resultStatus: !call.answered
-        ? 'unavailable'
-        : call.omitted
-          ? 'omitted'
-          : 'available',
-      mediaOmitted: call.mediaOmitted,
-      ...(call.shellResult ? { shellResult: call.shellResult } : {}),
-    };
-    return {
-      ...msg,
-      status: finalStatus,
-      updatedAt: call.updatedAt,
-      attributes: {
-        toolCallId: call.toolCallId,
-        name: call.name,
+  finish(): PublicTurnProjectionResult {
+    const toolDetails: Record<string, ImportedWebShellToolDetails> = {};
+    const finalMessages = this.messages.map((msg) => {
+      if (msg.type !== 'tool_call') return msg;
+      const call = this.toolCallsByItemId.get(msg.itemId);
+      if (!call) return msg;
+      if (!call.answered) {
+        call.status = 'cancelled';
+        call.error = DANGLING_TOOL_CALL_ERROR;
+        this.closedDanglingToolCalls += 1;
+      }
+      const finalStatus: 'completed' | 'cancelled' | 'failed' =
+        call.status === 'in_progress' ? 'cancelled' : call.status;
+      toolDetails[call.itemId] = {
+        input: call.input,
+        inputStatus: call.inputStatus,
+        output: call.output,
+        error: call.error,
+        truncated: call.truncated,
+        resultStatus: !call.answered
+          ? 'unavailable'
+          : call.omitted
+            ? 'omitted'
+            : 'available',
+        mediaOmitted: call.mediaOmitted,
+        ...(call.shellResult ? { shellResult: call.shellResult } : {}),
+      };
+      return {
+        ...msg,
         status: finalStatus,
-      },
-    };
-  });
+        updatedAt: call.updatedAt,
+        attributes: {
+          toolCallId: call.toolCallId,
+          name: call.name,
+          status: finalStatus,
+        },
+      };
+    });
 
-  return {
-    turn: {
-      turnIndex,
-      turnId,
-      promptId,
-      input: turnInputBlocks,
-      status: turnStatus,
-      createdAt: firstTs,
-      completedAt: lastTs,
-    },
-    messages: finalMessages,
-    toolDetails,
-    truncatedDisplayItems,
-    closedDanglingToolCalls,
-  };
+    const firstTs =
+      this.firstTs ??
+      normalizeTimestamp(undefined, this.fallbackTimestampMs).ms;
+    return {
+      turn: {
+        turnIndex: this.turnIndex,
+        turnId: this.turnId,
+        promptId: this.promptId,
+        input: this.turnInputBlocks,
+        status: this.turnStatus,
+        createdAt: firstTs,
+        completedAt: Math.max(firstTs, this.lastTs),
+      },
+      messages: finalMessages,
+      toolDetails,
+      truncatedDisplayItems: this.truncatedDisplayItems,
+      closedDanglingToolCalls: this.closedDanglingToolCalls,
+      turnDisplayTruncated: this.turnDisplayTruncated,
+    };
+  }
+}
+
+export function buildPublicTurnProjection(input: {
+  readonly turnIndex: number;
+  readonly turnId: string;
+  readonly promptId: string;
+  readonly records: readonly ChatRecord[];
+  readonly turnStatus: 'COMPLETED' | 'CANCELLED' | 'FAILED';
+  readonly fallbackTimestampMs: number;
+  readonly maxTurnDisplayBytes?: number;
+}): PublicTurnProjectionResult {
+  const projector = new PublicTurnProjector(input);
+  for (const record of input.records) {
+    projector.push(record);
+  }
+  return projector.finish();
 }
 
 function stripOversizedToolResultForHotJournal(
@@ -1317,8 +1477,12 @@ export function buildNormalizedCustomTitleRecord(input: {
     timestampMs,
   } = input;
   const ts = normalizeTimestamp(undefined, timestampMs);
+  const boundedTitle = truncateUtf8ByBytes(
+    title,
+    MAX_IMPORTED_TITLE_BYTES,
+  ).text;
   const payload: CustomTitleRecordPayload = {
-    customTitle: title,
+    customTitle: boundedTitle,
     ...(titleSource ? { titleSource } : {}),
   };
   const record: ChatRecord = {
@@ -1341,38 +1505,45 @@ export function buildNormalizedCustomTitleRecord(input: {
   );
 }
 
+export function trackOpenFunctionCalls(
+  record: ChatRecord,
+  open: Map<string, DanglingToolCall>,
+): void {
+  const parts = record.message?.parts ?? [];
+  if (record.type === 'assistant') {
+    for (const part of parts) {
+      if (!isPlainObject(part) || !isPlainObject(part['functionCall'])) {
+        continue;
+      }
+      const call = part['functionCall'];
+      const id = typeof call['id'] === 'string' ? call['id'] : '';
+      const name = typeof call['name'] === 'string' ? call['name'] : '';
+      if (id.length > 0 && name.length > 0) {
+        open.set(id, { id, name });
+      }
+    }
+  } else if (record.type === 'tool_result') {
+    for (const part of parts) {
+      if (!isPlainObject(part) || !isPlainObject(part['functionResponse'])) {
+        continue;
+      }
+      const id =
+        typeof part['functionResponse']['id'] === 'string'
+          ? part['functionResponse']['id']
+          : '';
+      if (id.length > 0) {
+        open.delete(id);
+      }
+    }
+  }
+}
+
 export function collectOpenFunctionCalls(
   records: readonly ChatRecord[],
 ): DanglingToolCall[] {
   const open = new Map<string, DanglingToolCall>();
   for (const record of records) {
-    const parts = record.message?.parts ?? [];
-    if (record.type === 'assistant') {
-      for (const part of parts) {
-        if (!isPlainObject(part) || !isPlainObject(part['functionCall'])) {
-          continue;
-        }
-        const call = part['functionCall'];
-        const id = typeof call['id'] === 'string' ? call['id'] : '';
-        const name = typeof call['name'] === 'string' ? call['name'] : '';
-        if (id.length > 0 && name.length > 0) {
-          open.set(id, { id, name });
-        }
-      }
-    } else if (record.type === 'tool_result') {
-      for (const part of parts) {
-        if (!isPlainObject(part) || !isPlainObject(part['functionResponse'])) {
-          continue;
-        }
-        const id =
-          typeof part['functionResponse']['id'] === 'string'
-            ? part['functionResponse']['id']
-            : '';
-        if (id.length > 0) {
-          open.delete(id);
-        }
-      }
-    }
+    trackOpenFunctionCalls(record, open);
   }
   return [...open.values()];
 }

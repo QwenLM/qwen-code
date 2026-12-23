@@ -22,8 +22,8 @@ import {
   PARENT_MISSING,
   PARENT_ROOT,
   Pass1RecordStore,
-  unpackFragmentIndex,
   unpackHasCompressedHistory,
+  unpackHasCustomTitle,
   unpackSubtypeCode,
   unpackTurnResultStateCode,
   unpackType,
@@ -34,17 +34,21 @@ import {
 import {
   buildNormalizedCustomTitleRecord,
   buildNormalizedTurnResultRecord,
-  buildPublicTurnProjection,
   buildSyntheticBoundedCompactionRecord,
   buildSyntheticDanglingToolResultRecord,
   CARRIED_IMPORT_SYSTEM_SUBTYPES,
-  collectOpenFunctionCalls,
+  DEFAULT_MAX_TURN_DISPLAY_BYTES,
   deterministicPromptId,
   deterministicTurnId,
   MAX_HOT_TOOL_RESULT_BYTES,
+  MAX_IMPORTED_TITLE_BYTES,
   normalizeHotMessageRecord,
   normalizeSourceCompactionRecord,
   normalizeTimestamp,
+  PublicTurnProjector,
+  trackOpenFunctionCalls,
+  truncateUtf8ByBytes,
+  type DanglingToolCall,
   type ImportedPublicMessage,
   type ImportedPublicTurn,
   type ImportedWebShellToolDetails,
@@ -52,10 +56,14 @@ import {
 
 export {
   boundPreview,
+  DEFAULT_MAX_TURN_DISPLAY_BYTES,
   deterministicPromptId,
   deterministicTurnId,
+  MAX_ATTACHMENT_MIME_TYPE_BYTES,
   MAX_HOT_TOOL_RESULT_BYTES,
+  MAX_IMPORTED_ATTACHMENTS_PER_MESSAGE,
   MAX_IMPORTED_MESSAGE_BYTES,
+  MAX_IMPORTED_TITLE_BYTES,
   MAX_TOOL_INPUT_BYTES,
   MAX_TOOL_PREVIEW_BYTES,
   MAX_TOOL_PREVIEW_LINES,
@@ -75,6 +83,25 @@ export const DEFAULT_HOT_JOURNAL_MAX_BYTES = 16 * 1024 * 1024;
 export const MAX_HOT_JOURNAL_BYTES_CAP = 32 * 1024 * 1024;
 export const DEFAULT_HOT_JOURNAL_MAX_TURNS = 200;
 export const DEFAULT_PUBLIC_BATCH_TURNS = 50;
+export const DEFAULT_PUBLIC_BATCH_MAX_BYTES = 8 * 1024 * 1024;
+export const MAX_DIAGNOSTIC_SUBTYPE_BYTES = 128;
+
+const MAX_SUBTURN_READ_WINDOW_BYTES = 2 * 1024 * 1024;
+const ESTIMATED_TURN_RESULT_BYTES = 512;
+const ESTIMATED_SYNTHETIC_COMPACTION_BYTES = 1024;
+const ESTIMATED_TITLE_OVERHEAD_BYTES = 256;
+const MAX_TRACKED_DIAGNOSTIC_SUBTYPES = 255;
+
+const KNOWN_IMPORT_SUBTYPES: readonly string[] = [
+  'session_clear',
+  'chat_compression',
+  'custom_title',
+  'turn_result',
+  'mid_turn_user_message',
+  'code_mode_tool_result',
+  'tool_loop_end',
+  ...CARRIED_IMPORT_SYSTEM_SUBTYPES,
+];
 
 const TURN_STATUS_TO_PUBLIC = ['COMPLETED', 'CANCELLED', 'FAILED'] as const;
 const TURN_STATUS_TO_RESULT = ['completed', 'cancelled', 'error'] as const;
@@ -162,6 +189,8 @@ export interface PlanManagedSessionJsonlImportOptions {
   readonly hotJournalMaxTurns?: number;
   readonly maxHotToolResultBytes?: number;
   readonly publicBatchTurns?: number;
+  readonly publicBatchMaxBytes?: number;
+  readonly maxTurnDisplayBytes?: number;
   readonly fallbackTimestampMs?: number;
   readonly signal?: AbortSignal;
   readonly onIndexProgress?: (progress: {
@@ -354,6 +383,23 @@ function extractCustomTitle(record: TranscriptRecordInput): {
   };
 }
 
+function sanitizeSubtypeForTracking(
+  subtype: string | undefined,
+): string | undefined {
+  if (subtype === undefined) return undefined;
+  if (
+    subtype.length > MAX_DIAGNOSTIC_SUBTYPE_BYTES ||
+    Buffer.byteLength(subtype, 'utf8') > MAX_DIAGNOSTIC_SUBTYPE_BYTES
+  ) {
+    return 'unknown';
+  }
+  return subtype;
+}
+
+function hasNonEmptyCustomTitle(record: TranscriptRecordInput): boolean {
+  return extractCustomTitle(record).customTitle !== undefined;
+}
+
 function hasValidCompressedHistory(record: TranscriptRecordInput): boolean {
   if (record.type !== 'system' || record.subtype !== 'chat_compression') {
     return false;
@@ -403,6 +449,14 @@ export async function planManagedSessionJsonlImport(
     1,
     options.publicBatchTurns ?? DEFAULT_PUBLIC_BATCH_TURNS,
   );
+  const publicBatchMaxBytes = Math.max(
+    1,
+    options.publicBatchMaxBytes ?? DEFAULT_PUBLIC_BATCH_MAX_BYTES,
+  );
+  const maxTurnDisplayBytes = Math.max(
+    1024,
+    options.maxTurnDisplayBytes ?? DEFAULT_MAX_TURN_DISPLAY_BYTES,
+  );
   const fallbackTimestampMs = options.fallbackTimestampMs ?? Date.now();
   const version = options.version ?? 'imported';
 
@@ -410,30 +464,49 @@ export async function planManagedSessionJsonlImport(
   try {
     const hasher = createHash('sha256');
     const diagnostics = new Map<string, SessionImportDiagnostic>();
+    const trackedDiagnosticSubtypes = new Set<string>();
     const uuidTable = new UuidIndexTable();
     const unresolvedParents = new UnresolvedParentBuffer();
     const subtypeToCode = new Map<string, number>();
     const codeToSubtype: Array<string | undefined> = [undefined];
-    const customTitlesByEntryIdx = new Map<
-      number,
-      {
-        readonly customTitle: string;
-        readonly titleSource: 'auto' | 'manual' | undefined;
+
+    const recordUnsupportedSubtype = (
+      rawSubtype: string | undefined,
+      fallbackType: string,
+    ): void => {
+      const sanitized = sanitizeSubtypeForTracking(rawSubtype) ?? fallbackType;
+      let keySubtype = sanitized;
+      if (!trackedDiagnosticSubtypes.has(keySubtype)) {
+        if (trackedDiagnosticSubtypes.size >= MAX_TRACKED_DIAGNOSTIC_SUBTYPES) {
+          keySubtype = 'unknown';
+        } else {
+          trackedDiagnosticSubtypes.add(keySubtype);
+        }
       }
-    >();
+      addDiagnosticCount(
+        diagnostics,
+        'unsupported_subtype_skipped',
+        1,
+        keySubtype,
+      );
+    };
 
     const internSubtype = (subtype: string | undefined): number => {
-      if (subtype === undefined) return 0;
-      const existing = subtypeToCode.get(subtype);
+      const sanitized = sanitizeSubtypeForTracking(subtype);
+      if (sanitized === undefined) return 0;
+      const existing = subtypeToCode.get(sanitized);
       if (existing !== undefined) return existing;
       if (codeToSubtype.length >= 255) {
         return 255;
       }
       const next = codeToSubtype.length;
-      subtypeToCode.set(subtype, next);
-      codeToSubtype.push(subtype);
+      subtypeToCode.set(sanitized, next);
+      codeToSubtype.push(sanitized);
       return next;
     };
+    for (const knownSubtype of KNOWN_IMPORT_SUBTYPES) {
+      internSubtype(knownSubtype);
+    }
 
     let totalBytes = 0;
     let totalRecordCount = 0;
@@ -512,12 +585,7 @@ export async function planManagedSessionJsonlImport(
         const rec = validated.record;
         if (!isTranscriptConversationRecord(rec)) {
           skippedUnsupportedRecords += 1;
-          addDiagnosticCount(
-            diagnostics,
-            'unsupported_subtype_skipped',
-            1,
-            rec.subtype ?? rec.type,
-          );
+          recordUnsupportedSubtype(rec.subtype, rec.type);
           continue;
         }
 
@@ -538,22 +606,18 @@ export async function planManagedSessionJsonlImport(
           }
         }
 
-        const { customTitle, titleSource } = extractCustomTitle(rec);
-        if (customTitle !== undefined) {
-          customTitlesByEntryIdx.set(entryIdx, { customTitle, titleSource });
-        }
-
         const packedMeta = packRecordMeta(
-          fragIdx,
           rec.type,
           internSubtype(rec.subtype),
           extractTurnResultStateCode(rec),
           hasValidCompressedHistory(rec),
+          hasNonEmptyCustomTitle(rec),
         );
         await pass1Store.push(
           lineOffset,
           effectiveLen,
           approxPerFragment,
+          fragIdx,
           packedMeta,
           parentFirstIdx,
         );
@@ -699,6 +763,7 @@ export async function planManagedSessionJsonlImport(
       lineOffset: 0,
       lineLength: 0,
       approxBytes: 0,
+      fragmentIndex: 0,
       packedMeta: 0,
       parentFirstIdx: PARENT_ROOT,
       nextFragIdx: -1,
@@ -762,8 +827,7 @@ export async function planManagedSessionJsonlImport(
 
     let activeFragmentCount = 0;
     let hasUserOrAssistant = false;
-    let resolvedTitle: string | undefined;
-    let resolvedTitleSource: 'auto' | 'manual' | undefined;
+    let lastCustomTitlePass1Idx = -1;
     let lastCompressionPass1Idx = -1;
     let lastCompressionTurnIdx = -1;
     let lastCompressionEntryOffset = 0;
@@ -786,7 +850,7 @@ export async function planManagedSessionJsonlImport(
         activeEntries.pushFragment(
           recView.lineOffset,
           recView.lineLength,
-          unpackFragmentIndex(recView.packedMeta),
+          recView.fragmentIndex,
         );
         fragCount += 1;
         approxBytes += recView.approxBytes;
@@ -805,17 +869,22 @@ export async function planManagedSessionJsonlImport(
     ): Promise<{
       readonly fragCount: number;
       readonly approxBytes: number;
+      readonly hasCustomTitle: boolean;
     }> => {
       let fragCount = 0;
       let approxBytes = 0;
+      let hasCustomTitle = false;
       let cur = firstIdx;
       while (cur >= 0) {
         await pass1Store.readInto(cur, recView);
         fragCount += 1;
         approxBytes += recView.approxBytes;
+        if (unpackHasCustomTitle(recView.packedMeta)) {
+          hasCustomTitle = true;
+        }
         cur = recView.nextFragIdx;
       }
-      return { fragCount, approxBytes };
+      return { fragCount, approxBytes, hasCustomTitle };
     };
 
     for (let i = activeStart; i < chainLen; i += 1) {
@@ -843,21 +912,15 @@ export async function planManagedSessionJsonlImport(
         const { fragCount } = await countPass1EntryFragments(firstIdx);
         activeFragmentCount += fragCount;
         skippedUnsupportedRecords += 1;
-        addDiagnosticCount(
-          diagnostics,
-          'unsupported_subtype_skipped',
-          1,
-          subtype ?? type,
-        );
+        recordUnsupportedSubtype(subtype, type);
         continue;
       }
       if (cls === 'custom_title') {
-        const { fragCount } = await countPass1EntryFragments(firstIdx);
+        const { fragCount, hasCustomTitle } =
+          await countPass1EntryFragments(firstIdx);
         activeFragmentCount += fragCount;
-        const titleMeta = customTitlesByEntryIdx.get(firstIdx);
-        if (titleMeta) {
-          resolvedTitle = titleMeta.customTitle;
-          resolvedTitleSource = titleMeta.titleSource;
+        if (hasCustomTitle) {
+          lastCustomTitlePass1Idx = firstIdx;
         }
         continue;
       }
@@ -873,12 +936,7 @@ export async function planManagedSessionJsonlImport(
           lastCompressionApproxBytes = approxBytes;
         } else {
           skippedUnsupportedRecords += 1;
-          addDiagnosticCount(
-            diagnostics,
-            'unsupported_subtype_skipped',
-            1,
-            'chat_compression',
-          );
+          recordUnsupportedSubtype('chat_compression', 'system');
         }
         continue;
       }
@@ -887,7 +945,10 @@ export async function planManagedSessionJsonlImport(
         const { activeEntryIdx, fragCount, approxBytes } =
           await appendPass1EntryToActiveStore(firstIdx);
         activeFragmentCount += fragCount;
-        currentTurnIdx = turns.push(activeEntryIdx, approxBytes);
+        currentTurnIdx = turns.push(
+          activeEntryIdx,
+          approxBytes + ESTIMATED_TURN_RESULT_BYTES,
+        );
         turnLastResultPass1Idxs.push(-1);
         continue;
       }
@@ -941,7 +1002,52 @@ export async function planManagedSessionJsonlImport(
       );
     }
 
-    // Decide cold/hot split (Cases 1, 2, 3 from design section 5.4).
+    // Resolve the single winning session title on demand so Pass 1 never holds
+    // title strings in memory across branch or title floods.
+    let effectiveTitle: string | undefined;
+    let effectiveTitleSource: 'auto' | 'manual' | undefined;
+    const trimmedOverrideTitle = options.overrideTitle?.trim();
+    if (trimmedOverrideTitle && trimmedOverrideTitle.length > 0) {
+      effectiveTitle = truncateUtf8ByBytes(
+        trimmedOverrideTitle,
+        MAX_IMPORTED_TITLE_BYTES,
+      ).text;
+      effectiveTitleSource = 'manual';
+    } else if (lastCustomTitlePass1Idx >= 0) {
+      const savedEntryCount = activeEntries.entryCount;
+      const savedFragCount = activeEntries.fragCount;
+      const { activeEntryIdx } = await appendPass1EntryToActiveStore(
+        lastCustomTitlePass1Idx,
+      );
+      const loadedTitle = await loadActiveEntries(
+        source,
+        activeEntries,
+        [activeEntryIdx],
+        options.signal,
+      );
+      activeEntries.entryCount = savedEntryCount;
+      activeEntries.fragCount = savedFragCount;
+      const titleRecord = loadedTitle.get(activeEntryIdx);
+      if (titleRecord) {
+        const extracted = extractCustomTitle(titleRecord);
+        if (extracted.customTitle !== undefined) {
+          effectiveTitle = truncateUtf8ByBytes(
+            extracted.customTitle,
+            MAX_IMPORTED_TITLE_BYTES,
+          ).text;
+          effectiveTitleSource = extracted.titleSource;
+        }
+      }
+    }
+
+    const titleBudgetBytes =
+      effectiveTitle && effectiveTitle.length > 0
+        ? Buffer.byteLength(effectiveTitle, 'utf8') +
+          ESTIMATED_TITLE_OVERHEAD_BYTES
+        : 0;
+
+    // Decide cold/hot split (Cases 1, 2, 3 from design section 5.4), accounting
+    // for normalized `turn_result` settlement, compaction anchor, and title.
     let totalHotBytes = 0;
     for (let t = 0; t < turns.count; t += 1) {
       totalHotBytes += turns.hotBytes[t]!;
@@ -950,10 +1056,16 @@ export async function planManagedSessionJsonlImport(
     let hotStartTurnIndex: number;
     let hotAnchorEntryIdx = -1;
     let firstHotTurnEntryOffset = 0;
+    const boundedTailMaxBytes = Math.max(
+      1,
+      hotJournalMaxBytes -
+        titleBudgetBytes -
+        ESTIMATED_SYNTHETIC_COMPACTION_BYTES,
+    );
 
     if (
       lastCompressionPass1Idx < 0 &&
-      totalHotBytes <= hotJournalMaxBytes &&
+      totalHotBytes + titleBudgetBytes <= hotJournalMaxBytes &&
       turns.count <= hotJournalMaxTurns
     ) {
       hotBoundaryKind = 'full_history';
@@ -972,7 +1084,7 @@ export async function planManagedSessionJsonlImport(
           candidateStartTurn = lastCompressionTurnIdx + 1;
         }
       }
-      let tailBytes = lastCompressionApproxBytes;
+      let tailBytes = lastCompressionApproxBytes + titleBudgetBytes;
       for (let t = candidateStartTurn; t < turns.count; t += 1) {
         if (t === candidateStartTurn && candidateEntryOffset > 0) {
           const base = turns.entryStarts[t]!;
@@ -980,6 +1092,7 @@ export async function planManagedSessionJsonlImport(
           for (let e = base + candidateEntryOffset; e < end; e += 1) {
             tailBytes += activeEntries.entryApproxBytes[e]!;
           }
+          tailBytes += ESTIMATED_TURN_RESULT_BYTES;
         } else {
           tailBytes += turns.hotBytes[t]!;
         }
@@ -996,7 +1109,7 @@ export async function planManagedSessionJsonlImport(
         hotBoundaryKind = 'bounded_tail_window';
         hotStartTurnIndex = selectBoundedTailStartTurn(
           turns,
-          hotJournalMaxBytes,
+          boundedTailMaxBytes,
           hotJournalMaxTurns,
         );
       }
@@ -1004,7 +1117,7 @@ export async function planManagedSessionJsonlImport(
       hotBoundaryKind = 'bounded_tail_window';
       hotStartTurnIndex = selectBoundedTailStartTurn(
         turns,
-        hotJournalMaxBytes,
+        boundedTailMaxBytes,
         hotJournalMaxTurns,
       );
     }
@@ -1036,30 +1149,43 @@ export async function planManagedSessionJsonlImport(
       );
     }
 
+    // Build deterministic byte-and-turn-bounded public batch boundaries before
+    // releasing Pass 1 turn byte arrays so resume checkpoints remain stable.
+    const batchStartsList: number[] = [];
+    let currentBatchTurns = 0;
+    let currentBatchEstBytes = 0;
+    for (let t = 0; t < turns.count; t += 1) {
+      const estTurnBytes = Math.min(turns.hotBytes[t]!, maxTurnDisplayBytes);
+      if (
+        currentBatchTurns === 0 ||
+        currentBatchTurns >= publicBatchTurns ||
+        currentBatchEstBytes + estTurnBytes > publicBatchMaxBytes
+      ) {
+        batchStartsList.push(t);
+        currentBatchTurns = 1;
+        currentBatchEstBytes = estTurnBytes;
+      } else {
+        currentBatchTurns += 1;
+        currentBatchEstBytes += estTurnBytes;
+      }
+    }
+    let batchTurnStarts = Uint32Array.from(batchStartsList);
+
     // Pass 1 is complete; release the temporary spill store, shrink typed arrays
     // to exact active size, and drop all Pass 1 auxiliary structures.
     const spilledIndexToDisk = pass1Store.isSpilled;
     await pass1Store.close();
     activeEntries.trimToFit();
     turns.trimForPass2();
-    customTitlesByEntryIdx.clear();
     turnLastResultPass1Idxs.length = 0;
     chainFirstIdxs = new Int32Array(0);
 
-    const trimmedOverrideTitle = options.overrideTitle?.trim();
-    const effectiveTitle =
-      trimmedOverrideTitle && trimmedOverrideTitle.length > 0
-        ? trimmedOverrideTitle
-        : resolvedTitle;
-    const effectiveTitleSource =
-      trimmedOverrideTitle && trimmedOverrideTitle.length > 0
-        ? 'manual'
-        : resolvedTitleSource;
     const totalTurns = turns.count;
-    const publicBatchCount = Math.ceil(totalTurns / publicBatchTurns);
+    const publicBatchCount = batchTurnStarts.length;
 
     // Track Pass 2 metrics per turnIndex so in-process retries do not double-count.
     const truncatedByTurn = new Map<number, number>();
+    const turnDisplayTruncatedTurns = new Set<number>();
     const publicDanglingByTurn = new Map<number, number>();
     const hotDanglingByTurn = new Map<number, number>();
 
@@ -1092,8 +1218,11 @@ export async function planManagedSessionJsonlImport(
           batchIndex += 1
         ) {
           streamOptions?.signal?.throwIfAborted();
-          const turnStart = batchIndex * publicBatchTurns;
-          const turnEnd = Math.min(totalTurns, turnStart + publicBatchTurns);
+          const turnStart = batchTurnStarts[batchIndex]!;
+          const turnEnd =
+            batchIndex + 1 < publicBatchCount
+              ? batchTurnStarts[batchIndex + 1]!
+              : totalTurns;
           const projectedTurns: ImportedPublicTurn[] = [];
           const projectedMessages: ImportedPublicMessage[] = [];
           const projectedToolDetails: Record<
@@ -1103,79 +1232,94 @@ export async function planManagedSessionJsonlImport(
           let batchTruncatedDisplayItems = 0;
           let batchClosedDanglingToolCalls = 0;
 
-          // Read and project turns in bounded raw-byte windows (<= 4 MiB) so a
-          // single batch of multi-MB turns never buffers all raw ChatRecords at once.
-          const MAX_READ_WINDOW_BYTES = 4 * 1024 * 1024;
-          let windowStart = turnStart;
-          while (windowStart < turnEnd) {
-            let windowEnd = windowStart;
-            let windowBytes = 0;
-            const neededEntries: number[] = [];
-            while (windowEnd < turnEnd) {
-              const base = turns.entryStarts[windowEnd]!;
-              const count = turns.entryCounts[windowEnd]!;
-              let turnBytes = 0;
-              for (let e = 0; e < count; e += 1) {
-                const entryIdx = base + e;
-                const fStart = activeEntries.entryFragStarts[entryIdx]!;
-                const fCount = activeEntries.entryFragCounts[entryIdx]!;
-                for (let f = 0; f < fCount; f += 1) {
-                  turnBytes += activeEntries.fragLineLengths[fStart + f]!;
-                }
-              }
-              if (
-                windowEnd > windowStart &&
-                windowBytes + turnBytes > MAX_READ_WINDOW_BYTES
-              ) {
-                break;
-              }
-              for (let e = 0; e < count; e += 1) {
-                neededEntries.push(base + e);
-              }
-              windowBytes += turnBytes;
-              windowEnd += 1;
+          // Stream entries across [turnStart, turnEnd) in <= 2 MiB sub-windows
+          // into an incremental per-turn projector so even a single oversized
+          // turn never materializes all raw ChatRecords in memory at once.
+          let curTurn = turnStart;
+          let curEntryOffset = 0;
+          let projector: PublicTurnProjector | undefined;
+
+          const finalizeTurn = (t: number, proj: PublicTurnProjector): void => {
+            const projected = proj.finish();
+            if (projected.truncatedDisplayItems > 0) {
+              truncatedByTurn.set(t, projected.truncatedDisplayItems);
+            } else {
+              truncatedByTurn.delete(t);
             }
+            if (projected.turnDisplayTruncated) {
+              turnDisplayTruncatedTurns.add(t);
+            } else {
+              turnDisplayTruncatedTurns.delete(t);
+            }
+            if (projected.closedDanglingToolCalls > 0) {
+              publicDanglingByTurn.set(t, projected.closedDanglingToolCalls);
+            } else {
+              publicDanglingByTurn.delete(t);
+            }
+            batchTruncatedDisplayItems += projected.truncatedDisplayItems;
+            batchClosedDanglingToolCalls += projected.closedDanglingToolCalls;
+            projectedTurns.push(projected.turn);
+            projectedMessages.push(...projected.messages);
+            Object.assign(projectedToolDetails, projected.toolDetails);
+          };
+
+          while (curTurn < turnEnd) {
+            streamOptions?.signal?.throwIfAborted();
+            const windowEntries = collectSubTurnWindow(
+              activeEntries,
+              turns,
+              curTurn,
+              curEntryOffset,
+              turnEnd,
+              false,
+            );
 
             const loaded = await loadEntries(
-              neededEntries,
+              windowEntries,
               streamOptions?.signal,
             );
-            for (let t = windowStart; t < windowEnd; t += 1) {
-              const base = turns.entryStarts[t]!;
-              const count = turns.entryCounts[t]!;
-              const records: ChatRecord[] = [];
-              for (let e = 0; e < count; e += 1) {
-                const rec = loaded.get(base + e);
+            let consumed = 0;
+            while (curTurn < turnEnd) {
+              if (!projector) {
+                projector = new PublicTurnProjector({
+                  turnIndex: curTurn,
+                  turnId: deterministicTurnId(curTurn),
+                  promptId: deterministicPromptId(
+                    options.targetSessionId,
+                    curTurn,
+                  ),
+                  turnStatus:
+                    TURN_STATUS_TO_PUBLIC[turns.statusCodes[curTurn]!]!,
+                  fallbackTimestampMs,
+                  maxTurnDisplayBytes,
+                });
+              }
+              const base = turns.entryStarts[curTurn]!;
+              const count = turns.entryCounts[curTurn]!;
+              while (
+                curEntryOffset < count &&
+                consumed < windowEntries.length
+              ) {
+                const entryIdx = base + curEntryOffset;
+                const rec = loaded.get(entryIdx);
                 if (rec) {
-                  records.push(rec);
-                  loaded.delete(base + e);
+                  loaded.delete(entryIdx);
+                  projector.push(rec);
                 }
+                curEntryOffset += 1;
+                consumed += 1;
               }
-              const projected = buildPublicTurnProjection({
-                turnIndex: t,
-                turnId: deterministicTurnId(t),
-                promptId: deterministicPromptId(options.targetSessionId, t),
-                records,
-                turnStatus: TURN_STATUS_TO_PUBLIC[turns.statusCodes[t]!]!,
-                fallbackTimestampMs,
-              });
-              if (projected.truncatedDisplayItems > 0) {
-                truncatedByTurn.set(t, projected.truncatedDisplayItems);
-              } else {
-                truncatedByTurn.delete(t);
+              if (curEntryOffset < count) {
+                break;
               }
-              if (projected.closedDanglingToolCalls > 0) {
-                publicDanglingByTurn.set(t, projected.closedDanglingToolCalls);
-              } else {
-                publicDanglingByTurn.delete(t);
+              finalizeTurn(curTurn, projector);
+              projector = undefined;
+              curTurn += 1;
+              curEntryOffset = 0;
+              if (consumed >= windowEntries.length) {
+                break;
               }
-              batchTruncatedDisplayItems += projected.truncatedDisplayItems;
-              batchClosedDanglingToolCalls += projected.closedDanglingToolCalls;
-              projectedTurns.push(projected.turn);
-              projectedMessages.push(...projected.messages);
-              Object.assign(projectedToolDetails, projected.toolDetails);
             }
-            windowStart = windowEnd;
           }
 
           yield {
@@ -1262,64 +1406,82 @@ export async function planManagedSessionJsonlImport(
           if (item) yield item;
         }
 
-        // 2. Stream hot turns in bounded batches so Pass 2 never buffers all hot turns at once.
-        for (
-          let turnStart = hotStartTurnIndex;
-          turnStart < totalTurns;
-          turnStart += publicBatchTurns
-        ) {
-          streamOptions?.signal?.throwIfAborted();
-          const turnEnd = Math.min(totalTurns, turnStart + publicBatchTurns);
-          const needed: number[] = [];
-          for (let t = turnStart; t < turnEnd; t += 1) {
-            const base = turns.entryStarts[t]!;
-            const count = turns.entryCounts[t]!;
-            const offset =
-              t === hotStartTurnIndex ? firstHotTurnEntryOffset : 0;
-            for (let e = offset; e < count; e += 1) {
-              needed.push(base + e);
-            }
-            const resIdx = turns.resultEntryIdxs[t]!;
-            if (resIdx >= 0) {
-              needed.push(resIdx);
-            }
-          }
-          const loaded = await loadEntries(needed, streamOptions?.signal);
+        // 2. Stream hot turns in <= 2 MiB sub-windows and track open tool calls
+        // incrementally so even a single oversized hot turn never buffers all
+        // raw or normalized records in memory.
+        let curTurn = hotStartTurnIndex;
+        let curEntryOffset = curTurn < totalTurns ? firstHotTurnEntryOffset : 0;
+        let openCalls = new Map<string, DanglingToolCall>();
 
-          for (let t = turnStart; t < turnEnd; t += 1) {
-            const turnId = deterministicTurnId(t);
-            const promptId = deterministicPromptId(options.targetSessionId, t);
-            const base = turns.entryStarts[t]!;
-            const count = turns.entryCounts[t]!;
-            const offset =
-              t === hotStartTurnIndex ? firstHotTurnEntryOffset : 0;
-            const turnRecords: ChatRecord[] = [];
-            for (let e = offset; e < count; e += 1) {
-              const raw = loaded.get(base + e);
-              if (!raw) continue;
-              const normalized = normalizeHotMessageRecord({
-                record: raw,
-                targetSessionId: options.targetSessionId,
-                parentUuid: prevHotUuid,
-                promptId,
-                cwd: options.cwd,
-                version,
-                fallbackTimestampMs: lastTsMs,
-                maxHotToolResultBytes:
-                  hotBoundaryKind === 'bounded_tail_window'
-                    ? maxHotToolResultBytes
-                    : Number.MAX_SAFE_INTEGER,
-              });
-              turnRecords.push(normalized);
-              const item = emit(normalized);
-              if (item) yield item;
+        while (curTurn < totalTurns) {
+          streamOptions?.signal?.throwIfAborted();
+          const windowEntries = collectSubTurnWindow(
+            activeEntries,
+            turns,
+            curTurn,
+            curEntryOffset,
+            totalTurns,
+            true,
+          );
+
+          const loaded = await loadEntries(
+            windowEntries,
+            streamOptions?.signal,
+          );
+          let windowCursor = 0;
+          while (curTurn < totalTurns) {
+            const turnId = deterministicTurnId(curTurn);
+            const promptId = deterministicPromptId(
+              options.targetSessionId,
+              curTurn,
+            );
+            const base = turns.entryStarts[curTurn]!;
+            const count = turns.entryCounts[curTurn]!;
+            while (
+              curEntryOffset < count &&
+              windowCursor < windowEntries.length
+            ) {
+              const entryIdx = base + curEntryOffset;
+              const raw = loaded.get(entryIdx);
+              if (raw) {
+                loaded.delete(entryIdx);
+                const normalized = normalizeHotMessageRecord({
+                  record: raw,
+                  targetSessionId: options.targetSessionId,
+                  parentUuid: prevHotUuid,
+                  promptId,
+                  cwd: options.cwd,
+                  version,
+                  fallbackTimestampMs: lastTsMs,
+                  maxHotToolResultBytes:
+                    hotBoundaryKind === 'bounded_tail_window'
+                      ? maxHotToolResultBytes
+                      : Number.MAX_SAFE_INTEGER,
+                });
+                trackOpenFunctionCalls(normalized, openCalls);
+                const item = emit(normalized);
+                if (item) yield item;
+              }
+              curEntryOffset += 1;
+              windowCursor += 1;
+            }
+            if (curEntryOffset < count) {
+              break;
+            }
+
+            const resIdx = turns.resultEntryIdxs[curTurn]!;
+            let sourceResult: ChatRecord | undefined;
+            if (resIdx >= 0) {
+              sourceResult = loaded.get(resIdx);
+              loaded.delete(resIdx);
+              windowCursor += 1;
             }
 
             // Close any dangling functionCall in this hot turn so LLM API
             // history invariants hold on subsequent turns.
-            const danglingCalls = collectOpenFunctionCalls(turnRecords);
-            if (danglingCalls.length > 0) {
-              hotDanglingByTurn.set(t, danglingCalls.length);
+            if (openCalls.size > 0) {
+              const danglingCalls = [...openCalls.values()];
+              hotDanglingByTurn.set(curTurn, danglingCalls.length);
               const syntheticClose = buildSyntheticDanglingToolResultRecord({
                 targetSessionId: options.targetSessionId,
                 turnId,
@@ -1332,25 +1494,32 @@ export async function planManagedSessionJsonlImport(
               });
               const item = emit(syntheticClose);
               if (item) yield item;
+            } else {
+              hotDanglingByTurn.delete(curTurn);
             }
 
             // Emit normalized `turn_result` (`turn.settled`) so Hosted Harness
             // `settledPrompts` admits every hot turn into model history.
-            const resIdx = turns.resultEntryIdxs[t]!;
-            const sourceResult = resIdx >= 0 ? loaded.get(resIdx) : undefined;
             const normalizedResult = buildNormalizedTurnResultRecord({
               targetSessionId: options.targetSessionId,
               turnId,
               promptId,
               parentUuid: prevHotUuid,
               sourceRecord: sourceResult,
-              state: TURN_STATUS_TO_RESULT[turns.statusCodes[t]!]!,
+              state: TURN_STATUS_TO_RESULT[turns.statusCodes[curTurn]!]!,
               cwd: options.cwd,
               version,
               timestampMs: lastTsMs,
             });
             const settledItem = emit(normalizedResult);
             if (settledItem) yield settledItem;
+
+            openCalls = new Map<string, DanglingToolCall>();
+            curTurn += 1;
+            curEntryOffset = 0;
+            if (windowCursor >= windowEntries.length) {
+              break;
+            }
           }
         }
 
@@ -1398,6 +1567,13 @@ export async function planManagedSessionJsonlImport(
             );
           }
         }
+        const reportDiagnostics = [...diagnostics.values()];
+        if (turnDisplayTruncatedTurns.size > 0) {
+          reportDiagnostics.push({
+            code: 'turn_display_truncated',
+            count: turnDisplayTruncatedTurns.size,
+          });
+        }
         return {
           sourceSessionId,
           activeRecords: activeRecordCount,
@@ -1410,7 +1586,7 @@ export async function planManagedSessionJsonlImport(
           hotBoundaryKind,
           truncatedDisplayItems,
           closedDanglingToolCalls,
-          diagnostics: [...diagnostics.values()],
+          diagnostics: reportDiagnostics,
         };
       },
 
@@ -1418,14 +1594,16 @@ export async function planManagedSessionJsonlImport(
         await pass1Store.close();
         activeEntries.fragLineOffsets = new Float64Array(0);
         activeEntries.fragLineLengths = new Uint32Array(0);
-        activeEntries.fragIndices = new Uint16Array(0);
+        activeEntries.fragIndices = new Uint32Array(0);
         activeEntries.entryFragStarts = new Uint32Array(0);
-        activeEntries.entryFragCounts = new Uint16Array(0);
+        activeEntries.entryFragCounts = new Uint32Array(0);
         turns.entryStarts = new Uint32Array(0);
         turns.entryCounts = new Uint32Array(0);
         turns.statusCodes = new Uint8Array(0);
         turns.resultEntryIdxs = new Int32Array(0);
+        batchTurnStarts = new Uint32Array(0);
         truncatedByTurn.clear();
+        turnDisplayTruncatedTurns.clear();
         publicDanglingByTurn.clear();
         hotDanglingByTurn.clear();
       },
@@ -1434,6 +1612,75 @@ export async function planManagedSessionJsonlImport(
     await pass1Store.close();
     throw error;
   }
+}
+
+function getEntryRawLineBytes(
+  activeEntries: ActiveEntryStore,
+  entryIdx: number,
+): number {
+  const fStart = activeEntries.entryFragStarts[entryIdx]!;
+  const fCount = activeEntries.entryFragCounts[entryIdx]!;
+  let bytes = 0;
+  for (let f = 0; f < fCount; f += 1) {
+    bytes += activeEntries.fragLineLengths[fStart + f]!;
+  }
+  return bytes;
+}
+
+function collectSubTurnWindow(
+  activeEntries: ActiveEntryStore,
+  turns: CompactTurnTable,
+  startTurn: number,
+  startOffset: number,
+  endTurn: number,
+  includeTurnResult: boolean,
+): number[] {
+  const windowEntries: number[] = [];
+  let windowBytes = 0;
+  let lastSingleLineOffset = -1;
+  let scanTurn = startTurn;
+  let scanOffset = startOffset;
+  while (scanTurn < endTurn) {
+    const base = turns.entryStarts[scanTurn]!;
+    const count = turns.entryCounts[scanTurn]!;
+    while (scanOffset < count) {
+      const entryIdx = base + scanOffset;
+      const fStart = activeEntries.entryFragStarts[entryIdx]!;
+      const fCount = activeEntries.entryFragCounts[entryIdx]!;
+      const isSameLine =
+        fCount === 1 &&
+        activeEntries.fragLineOffsets[fStart] === lastSingleLineOffset;
+      const entryBytes = isSameLine
+        ? 0
+        : getEntryRawLineBytes(activeEntries, entryIdx);
+      if (
+        windowEntries.length > 0 &&
+        !isSameLine &&
+        windowBytes + entryBytes > MAX_SUBTURN_READ_WINDOW_BYTES
+      ) {
+        break;
+      }
+      windowEntries.push(entryIdx);
+      windowBytes += entryBytes;
+      lastSingleLineOffset =
+        fCount === 1 ? activeEntries.fragLineOffsets[fStart]! : -1;
+      scanOffset += 1;
+    }
+    if (scanOffset < count) {
+      break;
+    }
+    if (includeTurnResult) {
+      const resIdx = turns.resultEntryIdxs[scanTurn]!;
+      if (resIdx >= 0) {
+        windowEntries.push(resIdx);
+        windowBytes += getEntryRawLineBytes(activeEntries, resIdx);
+        lastSingleLineOffset = -1;
+      }
+    }
+    scanTurn += 1;
+    scanOffset = 0;
+  }
+  return windowEntries;
 }
 
 function selectBoundedTailStartTurn(
