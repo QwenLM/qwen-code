@@ -6648,6 +6648,7 @@ export type LocalFileActionRequest = {
   applicationId?: string;
 };
 export type LocalFileActionResult = {
+  opened?: boolean;
   applications?: Array<{
     id: string;
     name: string;
