@@ -459,6 +459,9 @@ describe('Managed local startup supervision', () => {
             path.delimiter,
           ),
         ).toContain(directory);
+        expect(
+          harnessSpawnOptions?.env?.['QWEN_MANAGED_LOCAL_TELEMETRY_DIR'],
+        ).toBe(path.join(directory, 'telemetry', 'sessions'));
         expect(mocks.startWeb).toHaveBeenCalledWith(
           expect.objectContaining({
             workspace: process.cwd(),

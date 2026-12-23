@@ -589,6 +589,7 @@ export class LoggingContentGenerator implements ContentGenerator {
     const executionId = randomUUID();
     const retrySnapshot = snapshotRetryMetadata();
     const isInternal = isInternalPromptId(userPromptId);
+    const timingExcluded = isAuxiliaryRequestTiming();
     const contextUsage = this.snapshotContextUsage(req, isInternal);
 
     const ownerSessionId = this.config.getSessionId();
@@ -712,6 +713,7 @@ export class LoggingContentGenerator implements ContentGenerator {
         success: !cancelled,
         cancelled,
         ...usageSpanMetadata(response.usageMetadata, this.generatorAuthType),
+        ...(timingExcluded ? { timingExcluded: true } : {}),
         durationMs: Date.now() - startTime,
         responseId: response.responseId || undefined,
         responseModel: response.modelVersion || undefined,
@@ -737,6 +739,7 @@ export class LoggingContentGenerator implements ContentGenerator {
       endLLMRequestSpan(llmSpan, {
         success: false,
         cancelled,
+        ...(timingExcluded ? { timingExcluded: true } : {}),
         durationMs,
         error: cancelled
           ? API_CALL_ABORTED_SPAN_STATUS_MESSAGE
@@ -801,6 +804,7 @@ export class LoggingContentGenerator implements ContentGenerator {
     const executionId = randomUUID();
     const retrySnapshot = snapshotRetryMetadata();
     const isInternal = isInternalPromptId(userPromptId);
+    const timingExcluded = isAuxiliaryRequestTiming();
     const contextUsage = this.snapshotContextUsage(req, isInternal);
 
     const ownerSessionId = this.config.getSessionId();
@@ -916,6 +920,7 @@ export class LoggingContentGenerator implements ContentGenerator {
       endLLMRequestSpan(llmSpan, {
         success: false,
         cancelled,
+        ...(timingExcluded ? { timingExcluded: true } : {}),
         durationMs,
         error: cancelled
           ? API_CALL_ABORTED_SPAN_STATUS_MESSAGE
@@ -971,6 +976,7 @@ export class LoggingContentGenerator implements ContentGenerator {
         retrySnapshot,
         exchange.controller,
         observation,
+        timingExcluded,
       ),
       spanContext,
     );
@@ -1085,6 +1091,7 @@ export class LoggingContentGenerator implements ContentGenerator {
     retrySnapshot?: ReturnType<typeof snapshotRetryMetadata>,
     exchangeController?: GenAiExchangeController,
     observation?: ReturnType<typeof startModelInvocationObservation>,
+    timingExcluded?: boolean,
   ): AsyncGenerator<GenerateContentResponse> {
     const isInternal = isInternalPromptId(userPromptId);
     // Skip collecting full responses for internal prompts to avoid memory
@@ -1175,6 +1182,7 @@ export class LoggingContentGenerator implements ContentGenerator {
               success: false,
               cancelled,
               ...usageSpanMetadata(lastUsageMetadata, this.generatorAuthType),
+              ...(timingExcluded ? { timingExcluded: true } : {}),
               ttftMs,
               generationMs,
               firstVisibleOffsetMs:
@@ -1472,6 +1480,7 @@ export class LoggingContentGenerator implements ContentGenerator {
           success: !errorOccurred && !cancelled && streamCompleted,
           cancelled,
           ...usageSpanMetadata(lastUsageMetadata, this.generatorAuthType),
+          ...(timingExcluded ? { timingExcluded: true } : {}),
           ttftMs,
           generationMs,
           firstVisibleOffsetMs,

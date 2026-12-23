@@ -103,6 +103,8 @@ export interface LLMRequestMetadata {
   outputTokens?: number;
   /** Raw provider candidates token count before reasoning normalization. */
   candidatesTokenCount?: number;
+  /** True when auxiliary request timing excludes this span from speed metrics. */
+  timingExcluded?: boolean;
   /**
    * Tokens served from the provider's prompt cache (Anthropic
    * cache_read_input_tokens, OpenAI prompt_tokens_details.cached_tokens, etc).
@@ -1098,6 +1100,9 @@ export function endLLMRequestSpan(
       }
       if (metadata.thoughtsTokenCount !== undefined) {
         endAttributes['thoughts_token_count'] = metadata.thoughtsTokenCount;
+      }
+      if (metadata.timingExcluded === true) {
+        endAttributes['timing_excluded'] = true;
       }
       if (metadata.subagentName !== undefined) {
         endAttributes['subagent_name'] = metadata.subagentName;

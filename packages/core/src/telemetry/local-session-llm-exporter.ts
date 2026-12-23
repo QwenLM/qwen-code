@@ -223,6 +223,7 @@ export function spanToOtelLlmRequestRecord(
     ...(ttftMs !== undefined ? { ttftMs } : {}),
     ...(generationMs !== undefined ? { generationMs } : {}),
     ...(firstVisibleOffsetMs !== undefined ? { firstVisibleOffsetMs } : {}),
+    ...(attrs['timing_excluded'] === true ? { timingExcluded: true } : {}),
     outcome: resolveRequestOutcome(attrs, identity?.cancelled),
     ...(attempt !== undefined ? { attempt } : {}),
     ...(inputTokens !== undefined ? { inputTokens } : {}),

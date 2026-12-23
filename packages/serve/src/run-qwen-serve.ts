@@ -764,7 +764,16 @@ function hasChromeExtensionOrigin(origins: readonly string[] | undefined) {
   );
 }
 
-function createDaemonTelemetryRuntimeConfig(
+export function resolveDaemonLocalSessionTraceDir(
+  profile: string | undefined,
+  env: NodeJS.ProcessEnv,
+): string | undefined {
+  return profile === 'hosted-harness'
+    ? env['QWEN_MANAGED_LOCAL_TELEMETRY_DIR']?.trim() || undefined
+    : undefined;
+}
+
+export function createDaemonTelemetryRuntimeConfig(
   telemetry: TelemetrySettings,
   cliVersion: string,
   daemonSessionId: string,
@@ -5432,10 +5441,10 @@ async function runQwenServeImpl(
     // Must settle before initializeDaemonMetrics(): metrics.getMeter() caches
     // a noop meter permanently if called before the SDK registers the global
     // MeterProvider. This runs in the deferred runtime load, off the fast path.
-    const localSessionTraceDir =
-      opts.profile === 'hosted-harness'
-        ? telemetryEnv['QWEN_MANAGED_LOCAL_TELEMETRY_DIR']?.trim() || undefined
-        : undefined;
+    const localSessionTraceDir = resolveDaemonLocalSessionTraceDir(
+      opts.profile,
+      telemetryEnv,
+    );
     await core.initializeTelemetry(
       createDaemonTelemetryRuntimeConfig(
         daemonTelemetrySettings,

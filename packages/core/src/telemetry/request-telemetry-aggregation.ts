@@ -7,6 +7,10 @@
 import { createHash } from 'node:crypto';
 import type { GenerateContentResponseUsageMetadata } from '@google/genai';
 import { UsageHistory, type UsageHistorySnapshot } from './usage-history.js';
+import {
+  isAuxiliaryTimingPromptId,
+  isInternalPromptId,
+} from '../utils/internalPromptIds.js';
 
 export const LEGACY_MIN_THROUGHPUT_WINDOW_MS = 100;
 export const DEFAULT_TIMING_SAMPLE_CAP = 200;
@@ -36,6 +40,7 @@ export interface OtelLlmRequestRecord {
   readonly ttftMs?: number;
   readonly generationMs?: number;
   readonly firstVisibleOffsetMs?: number;
+  readonly timingExcluded?: boolean;
   readonly outcome: OtelLlmRequestOutcome;
   readonly attempt?: number;
   readonly inputTokens?: number;
@@ -253,39 +258,31 @@ export function aggregatePerRequestTelemetry(
 
   for (const record of sorted) {
     const isRetry = (record.attempt ?? 1) > 1;
-    const isAuxiliary =
-      record.source === 'compression' || record.source === 'hook';
+    const isInternalPrompt = isInternalPromptId(record.promptId);
+    const isAuxiliaryTimingPrompt = isAuxiliaryTimingPromptId(record.promptId);
 
     if (record.outcome !== 'cancelled') {
       const publicTurnId =
-        record.source === 'main' && record.promptId
+        record.source === 'main' && !isInternalPrompt && record.promptId
           ? (options.turnIdByPromptId?.get(record.promptId) ?? record.promptId)
           : undefined;
-      if (publicTurnId && !seenTurns.has(publicTurnId)) {
-        seenTurns.add(publicTurnId);
-        history.beginTurn(publicTurnId, publicTurnId, record.startedAt);
-      }
-
-      if (record.source === 'main' && record.model) {
-        if (lastMainModel !== undefined && lastMainModel !== record.model) {
-          history.mark('modelChange', record.at);
+      if (!isInternalPrompt) {
+        if (publicTurnId && !seenTurns.has(publicTurnId)) {
+          seenTurns.add(publicTurnId);
+          history.beginTurn(publicTurnId, publicTurnId, record.startedAt);
         }
-        lastMainModel = record.model;
-      }
 
-      if (isRetry) {
-        history.mark('retry', record.at);
-      }
-
-      if (record.source === 'compression') {
-        if (record.outcome === 'success') {
-          const compressionKey = record.promptId ?? record.executionId;
-          if (!seenCompressions.has(compressionKey)) {
-            seenCompressions.add(compressionKey);
-            history.mark('compression', record.at);
+        if (record.source === 'main' && record.model) {
+          if (lastMainModel !== undefined && lastMainModel !== record.model) {
+            history.mark('modelChange', record.at);
           }
+          lastMainModel = record.model;
         }
-      } else if (!isAuxiliary) {
+
+        if (isRetry) {
+          history.mark('retry', record.at);
+        }
+
         history.request(
           record.startedAt,
           record.durationMs,
@@ -295,6 +292,14 @@ export function aggregatePerRequestTelemetry(
           record.source === 'subagent' ? record.subagentName : undefined,
           record.model,
         );
+      }
+
+      if (record.source === 'compression' && record.outcome === 'success') {
+        const compressionKey = record.promptId ?? record.executionId;
+        if (!seenCompressions.has(compressionKey)) {
+          seenCompressions.add(compressionKey);
+          history.mark('compression', record.at);
+        }
       }
     }
 
@@ -324,7 +329,8 @@ export function aggregatePerRequestTelemetry(
 
     if (
       record.outcome === 'success' &&
-      !isAuxiliary &&
+      !isAuxiliaryTimingPrompt &&
+      record.timingExcluded !== true &&
       isNonNegativeFinite(record.ttftMs) &&
       isNonNegativeFinite(record.generationMs)
     ) {

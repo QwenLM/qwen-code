@@ -5,7 +5,14 @@
  */
 
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import {
+  lstat,
+  mkdir,
+  mkdtemp,
+  rm,
+  symlink,
+  writeFile,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import express from 'express';
@@ -40,14 +47,21 @@ describe('mountManagedLocalTelemetry', () => {
     }
   });
 
-  it('does not mount telemetry routes on external gateways without localOps + dataDirectory', async () => {
-    const app = express();
-    mountManagedLocalTelemetry(app, createBaseOptions());
-
-    const res = await request(app).get(
-      '/managed/local/telemetry/sessions/sess-1',
-    );
-    expect(res.status).toBe(404);
+  it('does not mount telemetry routes without both localOps and dataDirectory', async () => {
+    for (const options of [
+      createBaseOptions(),
+      createBaseOptions({ dataDirectory: '/tmp/qwen-data-only' }),
+      createBaseOptions({
+        localOps: { startedAt: new Date().toISOString() },
+      }),
+    ]) {
+      const app = express();
+      mountManagedLocalTelemetry(app, options);
+      const res = await request(app).get(
+        '/managed/local/telemetry/sessions/sess-1',
+      );
+      expect(res.status).toBe(404);
+    }
   });
 
   it('validates sessionId, returns empty aggregate for missing files, refuses symlinks, and aggregates persisted spans', async () => {
@@ -145,8 +159,14 @@ describe('mountManagedLocalTelemetry', () => {
     expect(populated.body.usageHistory.turns[0]).not.toHaveProperty('tools');
 
     const outside = path.join(dataDir, 'outside.jsonl');
-    await writeFile(outside, `${lines}\n`);
-    await symlink(outside, path.join(telemetryDir, 'sess-sym.jsonl'));
+    const symlinkLines = lines.replaceAll(
+      '"sessionId":"sess-1"',
+      '"sessionId":"sess-sym"',
+    );
+    await writeFile(outside, `${symlinkLines}\n`);
+    const symlinkPath = path.join(telemetryDir, 'sess-sym.jsonl');
+    await symlink(outside, symlinkPath);
+    expect((await lstat(symlinkPath)).isSymbolicLink()).toBe(true);
     const symRes = await request(app).get(
       '/managed/local/telemetry/sessions/sess-sym',
     );

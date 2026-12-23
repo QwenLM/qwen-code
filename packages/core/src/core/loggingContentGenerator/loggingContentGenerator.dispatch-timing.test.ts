@@ -18,6 +18,7 @@ import { AuthType } from '../contentGenerator.js';
 import { LoggingContentGenerator } from './index.js';
 import { markRequestDispatched } from './request-dispatch.js';
 import { logApiResponse } from '../../telemetry/loggers.js';
+import { endLLMRequestSpan } from '../../telemetry/index.js';
 import { withAuxiliaryRequestTiming } from '../../utils/auxiliary-request-context.js';
 
 vi.mock('../../telemetry/loggers.js', async (importOriginal) => {
@@ -286,6 +287,10 @@ describe('LoggingContentGenerator dispatch timing', () => {
         runStream(makeGenerator({ stream }), 'session-1########2'),
       );
       expect(loggedResponses().at(-1)?.timing_excluded).toBe(true);
+      expect(endLLMRequestSpan).toHaveBeenLastCalledWith(
+        expect.anything(),
+        expect.objectContaining({ timingExcluded: true }),
+      );
     } finally {
       dateNowSpy.mockRestore();
       performanceNowSpy.mockRestore();

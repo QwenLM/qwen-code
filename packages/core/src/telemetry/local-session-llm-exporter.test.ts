@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { lstatSync } from 'node:fs';
 import {
   appendFile,
   mkdtemp,
@@ -54,6 +55,7 @@ import {
   endLLMRequestSpan,
   startLLMRequestSpanWithContext,
 } from './session-tracing.js';
+import { registerLocalLlmSpanIdentity } from './local-span-identity.js';
 import type { TelemetryRuntimeConfig } from './runtime-config.js';
 import { TelemetryTarget } from './index.js';
 
@@ -180,6 +182,7 @@ describe('local-session-llm-exporter', () => {
           'gen_ai.usage.input_tokens': 500,
           'gen_ai.usage.output_tokens': 50,
           'llm_request.source': 'compression',
+          timing_excluded: true,
           success: false,
           failure_reason: 'cancelled',
         },
@@ -187,6 +190,7 @@ describe('local-session-llm-exporter', () => {
     );
     expect(withoutCache?.cachedTokens).toBeUndefined();
     expect(withoutCache?.source).toBe('compression');
+    expect(withoutCache?.timingExcluded).toBe(true);
     expect(withoutCache?.outcome).toBe('cancelled');
   });
 
@@ -371,10 +375,26 @@ describe('local-session-llm-exporter', () => {
     const afterPartial = await readLocalSessionLlmRecords(dir, 'sess-compact');
     expect(afterPartial.records).toHaveLength(3);
 
-    // Symlink target must be refused via O_NOFOLLOW
+    // Symlink target must be refused via O_NOFOLLOW even with matching valid JSONL.
     const externalFile = path.join(dir, 'outside.txt');
-    await writeFile(externalFile, '{"v":1}\n', 'utf8');
-    await symlink(externalFile, path.join(dir, 'sess-symlink.jsonl'));
+    await writeFile(
+      externalFile,
+      `${JSON.stringify({
+        v: 1,
+        executionId: 'exec-symlink-outside',
+        sessionId: 'sess-symlink',
+        source: 'main',
+        model: 'qwen3-coder-plus',
+        startedAt: 1_700_000_000_000,
+        at: 1_700_000_000_100,
+        durationMs: 100,
+        outcome: 'success',
+      })}\n`,
+      'utf8',
+    );
+    const symlinkPath = path.join(dir, 'sess-symlink.jsonl');
+    await symlink(externalFile, symlinkPath);
+    expect(lstatSync(symlinkPath).isSymbolicLink()).toBe(true);
     const symlinkRead = await readLocalSessionLlmRecords(dir, 'sess-symlink');
     expect(symlinkRead.records).toEqual([]);
 
@@ -796,6 +816,26 @@ describe('local-session-llm-exporter', () => {
     expect(byId.get('exec-success-failure')?.failureReason).toBeUndefined();
     const filePath = resolveSessionTelemetryFilePath(dir, 's-reason')!;
     expect(await readFile(filePath, 'utf8')).not.toContain(rawSecret);
+  });
+
+  it('gives a contradictory cancelled=false identity precedence over a cancelled failure_reason', () => {
+    const span = fakeReadableSpan({
+      attributes: {
+        'session.id': 'sess-contradictory',
+        execution_id: 'exec-contradictory',
+        'gen_ai.request.model': 'mock-model',
+        'llm_request.source': 'main',
+        success: false,
+        failure_reason: 'cancelled',
+      },
+    });
+    registerLocalLlmSpanIdentity(span, {
+      sessionId: 'sess-contradictory',
+      executionId: 'exec-contradictory',
+      cancelled: false,
+      failureReason: 'cancelled',
+    });
+    expect(spanToOtelLlmRequestRecord(span)?.outcome).toBe('error');
   });
 
   it('keeps full raw errorType for failure kinds when error_type is truncated', async () => {

@@ -169,7 +169,7 @@ describe('request-telemetry-aggregation', () => {
           ttftMs: undefined,
           generationMs: undefined,
         }),
-        // Compression attempt (retry + success): counted once in compression, not in turns or contextTokens
+        // Compression attempts keep UsageHistory request/timing parity with Daemon while compression mark dedupes
         makeRecord({
           executionId: 'exec-comp-1',
           promptId: 'compression-1',
@@ -240,7 +240,7 @@ describe('request-telemetry-aggregation', () => {
         },
       ],
     });
-    expect(aggregate.timingSamplesByModel[coderKey]).toHaveLength(1);
+    expect(aggregate.timingSamplesByModel[coderKey]).toHaveLength(3);
     expect(aggregate.timingSamplesByModel[maxKey]).toHaveLength(1);
     expect(aggregate.generationByModel[maxKey]?.totalOutputSpeedTokens).toBe(
       200,
@@ -251,12 +251,12 @@ describe('request-telemetry-aggregation', () => {
 
     expect(aggregate.usageHistory.minutes).toHaveLength(2);
     expect(aggregate.usageHistory.minutes[0]).toMatchObject({
-      requests: 2,
+      requests: 4,
       errors: 1,
       retry: 1,
       compression: 1,
       modelChange: 0,
-      contextTokens: 2_000,
+      contextTokens: 150,
       cacheInput: 2_000,
       cached: 1_500,
     });
@@ -287,6 +287,117 @@ describe('request-telemetry-aggregation', () => {
       },
     ]);
     expect(aggregate.usageHistory.turns[0]).not.toHaveProperty('tools');
+  });
+
+  it('mirrors Local Daemon internal-prompt and auxiliary-timing filters', () => {
+    const base = 1_700_000_040_000;
+    const key = managedModelTelemetryKey('qwen3-coder-plus');
+    const baseRecord = {
+      startedAt: base + 1_000,
+      at: base + 1_400,
+      durationMs: 400,
+      ttftMs: 100,
+      generationMs: 200,
+      inputTokens: 1_000,
+      outputTokens: 10,
+      cachedTokens: undefined,
+    };
+    const run = (
+      overrides: Partial<OtelLlmRequestRecord> & { executionId: string },
+    ) =>
+      aggregatePerRequestTelemetry(
+        [makeRecord({ ...baseRecord, ...overrides })],
+        { sessionId: 'sess-1' },
+      );
+
+    const classifier = run({
+      executionId: 'exec-classifier',
+      promptId: 'side-query:permission_classifier_stage1',
+    });
+    expect(classifier.usageHistory.minutes).toEqual([]);
+    expect(classifier.usageHistory.turns).toEqual([]);
+    expect(classifier.timingSamplesByModel[key] ?? []).toHaveLength(0);
+    expect(classifier.generationByModel[key]).toBeUndefined();
+
+    const forked = run({
+      executionId: 'exec-forked',
+      promptId: 'forked_query',
+    });
+    expect(forked.usageHistory.minutes).toEqual([]);
+    expect(forked.usageHistory.turns).toEqual([]);
+    expect(forked.timingSamplesByModel[key] ?? []).toHaveLength(0);
+
+    const mainWithClassifier = aggregatePerRequestTelemetry(
+      [
+        makeRecord({
+          ...baseRecord,
+          executionId: 'exec-main',
+          promptId: 'prompt-main',
+        }),
+        makeRecord({
+          ...baseRecord,
+          executionId: 'exec-side',
+          promptId: 'side-query:permission_classifier_stage1',
+          startedAt: base + 1_500,
+          at: base + 1_900,
+          inputTokens: 2_500,
+        }),
+      ],
+      { sessionId: 'sess-1' },
+    );
+    expect(mainWithClassifier.usageHistory.minutes).toMatchObject([
+      { requests: 1, contextTokens: 1_000 },
+    ]);
+    expect(mainWithClassifier.usageHistory.turns).toHaveLength(1);
+    expect(mainWithClassifier.usageHistory.turns[0]?.requests).toBe(1);
+    expect(mainWithClassifier.timingSamplesByModel[key]).toHaveLength(1);
+
+    const compression = run({
+      executionId: 'exec-compression',
+      promptId: 'operation-uuid-compress',
+      source: 'compression',
+      inputTokens: 5_000,
+    });
+    expect(compression.usageHistory.minutes).toMatchObject([
+      { requests: 1, compression: 1, contextTokens: 5_000 },
+    ]);
+    expect(compression.usageHistory.turns).toEqual([]);
+    expect(compression.timingSamplesByModel[key]).toHaveLength(1);
+
+    const excludedCompression = run({
+      executionId: 'exec-compression-excluded',
+      promptId: 'operation-uuid-compress',
+      source: 'compression',
+      inputTokens: 5_000,
+      timingExcluded: true,
+    });
+    expect(excludedCompression.usageHistory.minutes).toMatchObject([
+      { requests: 1, compression: 1, contextTokens: 5_000 },
+    ]);
+    expect(excludedCompression.timingSamplesByModel[key] ?? []).toHaveLength(0);
+
+    const compressCommand = run({
+      executionId: 'exec-compress-command',
+      promptId: 'compress-123',
+      source: 'compression',
+      inputTokens: 5_000,
+    });
+    expect(compressCommand.usageHistory.minutes).toMatchObject([
+      { requests: 1, compression: 1, contextTokens: 5_000 },
+    ]);
+    expect(compressCommand.timingSamplesByModel[key] ?? []).toHaveLength(0);
+
+    const hook = run({
+      executionId: 'exec-hook',
+      promptId: 'prompt_hook',
+      source: 'hook',
+      inputTokens: 800,
+    });
+    expect(hook.usageHistory.minutes).toMatchObject([
+      { requests: 1, contextTokens: 800 },
+    ]);
+    expect(hook.usageHistory.turns).toEqual([]);
+    expect(hook.timingSamplesByModel[key]).toHaveLength(1);
   });
 
   it('caps timing samples, failure samples, and attempts and marks truncation', () => {
