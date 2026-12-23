@@ -792,7 +792,7 @@ class ChildResultRelayTest {
                 "close_debt", "owner", now + 30_000, 0, 0, null, now, now));
         relay.scan();
         verify(store).scheduleRetry(any(RelayRow.class), anyString(),
-                Mockito.eq(now + 300_000L), anyLong(), anyLong());
+                Mockito.eq(300_000L), anyLong(), anyLong());
         verify(childCloses, never()).admitChildClose(anyString(), anyString(),
                 anyString(), anyString());
     }
@@ -1861,7 +1861,8 @@ class ChildResultRelayTest {
         return new JdbcChildWorkspaceStore.Row(TENANT, PARENT, RUN, WORKSPACE_ID,
                 "workspace", 1, "storage", ".", ".", ".", "b".repeat(40),
                 result, null, null, state, finish, outcome, conflicts, null,
-                null, null, 1, 0, 0, 0, 0, JdbcChildWorkspaceStore.WORKTREE);
+                null, null, 1, 0, 0, 0, 0, JdbcChildWorkspaceStore.WORKTREE,
+                true);
     }
 
     // ---- #13753 I3: snapshot runs ----
@@ -1878,7 +1879,8 @@ class ChildResultRelayTest {
         return new JdbcChildWorkspaceStore.Row(TENANT, PARENT, RUN, WORKSPACE_ID,
                 "workspace", 1, "storage", ".", ".", ".", "b".repeat(40),
                 null, null, null, state, finish, outcome, List.of(), null,
-                null, null, 1, 0, 0, 0, 0, JdbcChildWorkspaceStore.SNAPSHOT);
+                null, null, 1, 0, 0, 0, 0, JdbcChildWorkspaceStore.SNAPSHOT,
+                true);
     }
 
     private static JdbcChildWorkspaceStore.Row withFinish(
@@ -1893,7 +1895,7 @@ class ChildResultRelayTest {
                 row.outcomeCode(), row.conflictPaths(), row.lastError(),
                 row.claimedBy(), row.claimedUntil(), row.claimGeneration(),
                 row.attempts(), row.nextRetryAt(), row.createdAt(),
-                row.updatedAt(), row.workspaceMode());
+                row.updatedAt(), row.workspaceMode(), row.due());
     }
 
     private static ManagedAgentException refusal(String code) {
@@ -1912,7 +1914,7 @@ class ChildResultRelayTest {
         // Preparing: looked at again on the heartbeat, at no cost, with
         // the Git left to the child Workspace scan.
         verify(store).scheduleRetry(any(RelayRow.class), anyString(),
-                Mockito.eq(now + 5_000L), anyLong(), anyLong());
+                Mockito.eq(5_000L), anyLong(), anyLong());
         verify(store, never()).defer(any(RelayRow.class), anyString(),
                 anyLong(), any(), anyLong(), anyLong());
         verify(sessions, never()).createChildSession(anyString(), anyString(),
@@ -1941,7 +1943,7 @@ class ChildResultRelayTest {
                         JdbcChildWorkspaceStore.PREPARING, null, null));
         relay.scan();
         verify(store).scheduleRetry(any(RelayRow.class), anyString(),
-                Mockito.eq(now + 5_000L), anyLong(), anyLong());
+                Mockito.eq(5_000L), anyLong(), anyLong());
         verify(sessions, never()).createChildSession(anyString(), anyString(),
                 anyString(), anyString(), anyString(), Mockito.anyBoolean());
 
@@ -2301,7 +2303,7 @@ class ChildResultRelayTest {
         verify(childWorkspaces, Mockito.times(1)).requestFinish(TENANT,
                 PARENT, RUN, JdbcChildWorkspaceStore.MERGE);
         verify(store).scheduleRetry(any(RelayRow.class), anyString(),
-                Mockito.eq(now + 5_000L), anyLong(), anyLong());
+                Mockito.eq(5_000L), anyLong(), anyLong());
         assertThat(harness.operations).isEmpty();
     }
 
@@ -2319,7 +2321,7 @@ class ChildResultRelayTest {
         assertThat(row.get().state()).isEqualTo("watching");
         assertThat(harness.operations).isEmpty();
         verify(store).scheduleRetry(any(RelayRow.class), anyString(),
-                Mockito.eq(now + 5_000L), anyLong(), anyLong());
+                Mockito.eq(5_000L), anyLong(), anyLong());
         verify(childCloses).admitChildClose(TENANT, PARENT, CHILD, RUN);
 
         when(childWorkspaces.find(TENANT, PARENT, RUN)).thenReturn(
@@ -2389,7 +2391,7 @@ class ChildResultRelayTest {
                 JdbcChildWorkspaceStore.MERGE);
         verify(childCloses).admitChildClose(TENANT, PARENT, CHILD, RUN);
         verify(store).scheduleRetry(any(RelayRow.class), anyString(),
-                Mockito.eq(now + 5_000L), anyLong(), anyLong());
+                Mockito.eq(5_000L), anyLong(), anyLong());
         assertThat(harness.operations).isEmpty();
         assertThat(row.get().state()).isEqualTo("watching");
 
@@ -2512,7 +2514,7 @@ class ChildResultRelayTest {
                         null));
         relay.scan();
         verify(store).scheduleRetry(any(RelayRow.class), anyString(),
-                Mockito.eq(now + 300_000L), anyLong(), anyLong());
+                Mockito.eq(300_000L), anyLong(), anyLong());
         // The merge is asked all the same, so a parent's close meanwhile
         // pins the work; the close it needs waits for a host that can.
         verify(childWorkspaces, atLeastOnce()).requestFinish(TENANT, PARENT, RUN,
@@ -2644,7 +2646,7 @@ class ChildResultRelayTest {
         verify(childWorkspaces).requestFinish(TENANT, PARENT, RUN,
                 JdbcChildWorkspaceStore.MERGE);
         verify(store).scheduleRetry(any(RelayRow.class), anyString(),
-                Mockito.eq(now + 300_000L), anyLong(), anyLong());
+                Mockito.eq(300_000L), anyLong(), anyLong());
         assertThat(harness.operations).isEmpty();
     }
 
@@ -2777,7 +2779,7 @@ class ChildResultRelayTest {
                 JdbcChildWorkspaceStore.MERGE);
         verify(childCloses).admitChildClose(TENANT, PARENT, CHILD, RUN);
         verify(store).scheduleRetry(any(RelayRow.class), anyString(),
-                Mockito.eq(now + 300_000L), anyLong(), anyLong());
+                Mockito.eq(300_000L), anyLong(), anyLong());
         verify(store, never()).defer(any(RelayRow.class), anyString(),
                 anyLong(), any(), anyLong(), anyLong());
         assertThat(harness.operations).isEmpty();
@@ -2790,7 +2792,7 @@ class ChildResultRelayTest {
                         JdbcChildWorkspaceStore.MERGE, null, List.of(), null));
         relay.scan();
         verify(store, Mockito.times(2)).scheduleRetry(any(RelayRow.class),
-                anyString(), Mockito.eq(now + 300_000L), anyLong(), anyLong());
+                anyString(), Mockito.eq(300_000L), anyLong(), anyLong());
         assertThat(harness.operations).isEmpty();
     }
 
@@ -2845,7 +2847,7 @@ class ChildResultRelayTest {
                 anyString(), anyString());
         verify(childCloses).admitChildClose(TENANT, PARENT, CHILD, RUN);
         verify(store).scheduleRetry(any(RelayRow.class), anyString(),
-                Mockito.eq(now + 5_000L), anyLong(), anyLong());
+                Mockito.eq(5_000L), anyLong(), anyLong());
         assertThat(harness.operations).isEmpty();
         assertThat(row.get().state()).isEqualTo("watching");
 
@@ -2913,7 +2915,7 @@ class ChildResultRelayTest {
         assertThat(harness.operations).isEmpty();
         assertThat(row.get().state()).isEqualTo("watching");
         verify(store).scheduleRetry(any(RelayRow.class), anyString(),
-                Mockito.eq(now + 5_000L), anyLong(), anyLong());
+                Mockito.eq(5_000L), anyLong(), anyLong());
         when(childWorkspaces.find(TENANT, PARENT, RUN)).thenReturn(
                 workspaceRow(JdbcChildWorkspaceStore.CONFLICTED,
                         JdbcChildWorkspaceStore.MERGE, "conflicted",

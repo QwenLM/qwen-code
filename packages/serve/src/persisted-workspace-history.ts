@@ -138,9 +138,14 @@ async function checkLayout(chats: string, sessionId?: string) {
     if (!stat.isDirectory())
       throw new HistoryUnavailableError('Invalid history directory');
     if (dir === path.dirname(project)) continue;
-    for (const entry of await fs.promises.readdir(dir, {
-      withFileTypes: true,
-    })) {
+    let entries: fs.Dirent[];
+    try {
+      entries = await fs.promises.readdir(dir, { withFileTypes: true });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
+      throw error;
+    }
+    for (const entry of entries) {
       if (
         entry.isSymbolicLink() ||
         (SESSION_FILE_PATTERN.test(entry.name) && !entry.isFile())
@@ -270,26 +275,23 @@ export async function verifyHistorySession(
 ) {
   if (!SESSION_FILE_PATTERN.test(id + '.jsonl'))
     throw new SessionNotFoundError(id);
-  const active = path.join(history.chats, id + '.jsonl');
-  const archived = path.join(history.chats, 'archive', id + '.jsonl');
-  const file = state === 'active' ? active : archived;
-  const stat = fs.lstatSync(file, { throwIfNoEntry: false });
-  if (!stat) {
-    if (
-      state === 'active' &&
-      fs.lstatSync(archived, { throwIfNoEntry: false })
-    ) {
-      await verifyHistorySession(history, id, 'archived');
+  const match = await checkLayout(history.chats, id);
+  if (!match) throw new SessionNotFoundError(id);
+  if (match.state !== state) {
+    if (state === 'active') {
+      await verifyHistorySession(history, match.storedId, 'archived');
       throw new SessionArchivedError(id);
     }
     throw new SessionNotFoundError(id);
   }
-  if (
-    !stat.isFile() ||
-    stat.nlink !== 1 ||
-    fs.lstatSync(file === active ? archived : active, { throwIfNoEntry: false })
-  )
-    throw new SessionConflictError(id);
+  if (match.storedId !== id) throw new SessionNotFoundError(id);
+  const file =
+    state === 'active'
+      ? path.join(history.chats, id + '.jsonl')
+      : path.join(history.chats, 'archive', id + '.jsonl');
+  const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+  if (!stat) throw new SessionNotFoundError(id);
+  if (!stat.isFile() || stat.nlink !== 1) throw new SessionConflictError(id);
   const identity = readSessionArchiveReadIdentity(file, true);
   if (!identity) throw new SessionNotFoundError(id);
   const { records, complete } = await readLinesWithIntegrity<{
