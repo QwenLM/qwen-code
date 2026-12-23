@@ -81,6 +81,8 @@ In pull mode (`QWEN_MANAGED_HARNESS_WORK_URL` set), the Hosted Harness binds no 
 
 Set `QWEN_HOSTED_HARNESS_MESSAGE_BODY_CACHE_MIB` on the Hosted Harness process to change the memory budget for caching verified message bodies. The budget is shared across Sessions in that process and includes each cache entry's accounting overhead. The Harness reads it at startup as a positive integer in MiB. The default is `256`, including when the value is empty, invalid, or too large to represent exactly in bytes.
 
+Set `QWEN_HOSTED_HARNESS_RESOURCE_CACHE_ENTRIES` on the same process to change how many recently used verified resources, such as messages, tool inputs and checkpoints, each resident Session keeps in memory. Unlike the message budget, this limit applies to every Session separately, so raising it costs memory in proportion to the number of resident Sessions. Lowering it saves memory, but Turns with many tool calls and Session reloads then read more from the store. The Harness reads it at startup as a positive integer. The default is `256`, including when the value is empty or invalid.
+
 Without the bootstrap's files, choose one token and capability digest, give the same values to the Harness and the Java control plane, and point the Harness work poll at the control plane:
 
 ```bash

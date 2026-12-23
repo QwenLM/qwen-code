@@ -6551,6 +6551,32 @@ export function registerSessionRoutes(
   );
 
   app.post(
+    '/session/:id/tasks/:taskId/retry-download',
+    mutate({ strict: true }),
+    withOwnerMutableSession(
+      'POST /session/:id/tasks/:taskId/retry-download',
+      async (req, res, sessionId, runtime) => {
+        const taskId = req.params['taskId'];
+        if (!taskId || !runtime.trusted || !runtime.bridge.retryVideoDownload) {
+          res.status(200).json({ retried: false });
+          return;
+        }
+        const clientId = parseClientIdHeader(req, res);
+        if (clientId === null) return;
+        res
+          .status(200)
+          .json(
+            await runtime.bridge.retryVideoDownload(
+              sessionId,
+              taskId,
+              clientId !== undefined ? { clientId } : undefined,
+            ),
+          );
+      },
+    ),
+  );
+
+  app.post(
     '/session/:id/tasks/:taskId/workflow-action',
     mutate({ strict: true }),
     withOwnerMutableSession(
