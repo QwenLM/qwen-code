@@ -3,6 +3,7 @@ import { arPlural } from '../utils/plural.js';
 import type { ArMessageValue } from './ar-transcript.js';
 import { WEB_SHELL_LANGUAGES } from '../i18n-language.js';
 import { OAUTH_SESSION_MESSAGES_AR } from '../components/oauth-session-messages.js';
+import { REMOTE_ACCESS_APPROVAL_MESSAGES_AR } from '../components/remote-access-approval-messages.js';
 
 /**
  * Arabic translations for interactive Web Shell surfaces (composers, panels,
@@ -13,6 +14,7 @@ import { OAUTH_SESSION_MESSAGES_AR } from '../components/oauth-session-messages.
  */
 export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   ...OAUTH_SESSION_MESSAGES_AR,
+  ...REMOTE_ACCESS_APPROVAL_MESSAGES_AR,
   'runningCommands.history.succeeded': (v) => `نجح: ${v?.count}`,
   'runningCommands.history.failed': (v) => `فشل: ${v?.count}`,
   'runningCommands.history.cancelled': (v) => `أُلغي: ${v?.count}`,
@@ -205,6 +207,8 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
     ),
   'daemon.connection.paused':
     'تعذر الوصول إلى الخدمة. تم إيقاف التحديث التلقائي مؤقتًا أثناء إعادة الاتصال.',
+  'daemon.connection.offline':
+    'أنت غير متصل بالإنترنت حاليًا. ستُستأنف إعادة الاتصال تلقائيًا عند عودة الشبكة.',
   'daemon.connection.authRequired':
     'فشلت مصادقة الخدمة. تحقق من بيانات اعتمادك؛ التحديث التلقائي متوقف مؤقتًا.',
   'daemon.connection.unavailable': 'تعذر الوصول إلى الخدمة.',
@@ -251,6 +255,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'managed.more': 'تحميل المزيد',
   'managed.titleSearch': 'البحث في عناوين الجلسات',
   'managed.titleSearchPlaceholder': 'تصفية حسب العنوان…',
+  'managed.searchTruncated': 'يتم عرض أبرز النتائج. عدّل البحث لعرض المزيد.',
   'managed.prompt': 'أرسل رسالة إلى الوكيل المُدار',
   'managed.queue.title': 'الرسائل في قائمة الانتظار',
   'managed.queue.paused': 'متوقف مؤقتًا',
@@ -425,7 +430,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'managed.permissionRules.description':
     'تنتمي القواعد إلى هذه المحادثة. عدّلها أثناء الخمول. للرفض الأولوية، ويتطلب السؤال الصريح موافقتك دائمًا، حتى في وضع YOLO.',
   'managed.permissionRules.syntax':
-    'قاعدة واحدة في كل سطر: Read أو Bash(git status*) أو WebFetch(domain:example.com) أو mcp__server__tool. قواعد المسارات غير مدعومة. حتى 32 لكل قائمة و64 إجمالًا.',
+    'قاعدة واحدة في كل سطر: Read أو Bash(git status*) أو WebFetch(domain:example.com) أو mcp__server__tool. قواعد المسارات غير مدعومة. حتى 64 في السماح و32 في كل من السؤال والرفض و64 إجمالًا.',
   'managed.permissionRules.allow': 'سماح',
   'managed.permissionRules.ask': 'السؤال كل مرة',
   'managed.permissionRules.deny': 'رفض',
@@ -671,6 +676,11 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'gitMode.worktree': 'شجرة عمل (Worktree)',
   'gitMode.worktreeDesc': 'ينشئ نسخة معزولة عند إرسال رسالتك الأولى',
   'gitMode.confirmBranch': 'إنشاء فرع',
+  'gitMode.worktreeBaseRefLabel': 'المرجع الأساسي',
+  'gitMode.worktreeBaseRefPlaceholder': 'origin/main',
+  'gitMode.worktreeHint':
+    'اختياري — اترك المرجع فارغًا لاستخدام HEAD الحالي، واترك الفرع فارغًا للبقاء منفصلًا',
+  'gitMode.confirmWorktree': 'إنشاء worktree',
   'gitMode.resetToCurrent': 'إعادة التعيين إلى الفرع الحالي',
   'gitLog.title': 'السجل',
   'gitLog.subtitle': (v) => `${v?.['count'] ?? 0} إيداعات`,
@@ -776,6 +786,10 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'sessionsOverview.bindPrFailed': 'فشل ربط طلب السحب',
   'sessionsOverview.bindPrUnavailable':
     'مساحة العمل هذه ليست مستودع git، لذا لا يمكن البحث عن أرقام PR. الصق رابط PR الكامل بدلًا من ذلك.',
+  'sessionsOverview.boundPrsLabel': 'طلبات السحب المرتبطة',
+  'sessionsOverview.unbindPrAction': (v) =>
+    `إزالة طلب السحب #${v?.['number'] ?? ''}`,
+  'sessionsOverview.unbindPrFailed': 'فشل إلغاء ربط طلب السحب',
   'workspace.paneLabel': (v) => `مساحة العمل: ${v?.['name'] ?? ''}`,
   'agent.back': 'رجوع',
   'agent.builtInBadge': '(مدمج)',
@@ -2090,6 +2104,23 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
     'صفحة حية. يؤدي فتح رابط من رسالة سابقة إلى عرض محتواه الحالي، وليس نسخة محفوظة.',
   'webPreview.invalidUrl':
     'استخدم عنوان تطوير HTTP/HTTPS منفصلًا باسم مضيف أو عنوان IPv4، دون بيانات تسجيل دخول. لا يمكن معاينة عناوين Web Shell والخدمة الخلفية.',
+  'webPreview.inspect': 'فحص',
+  'webPreview.inspectHint':
+    'انقر فوق أي عنصر في المعاينة لإرسال محدد CSS وHTML الخاص به إلى المحادثة',
+  'webPreview.inspectLoopbackOnly':
+    'يتوفر الفحص لخوادم التطوير المحلية فقط (localhost / 127.0.0.1)',
+  'webPreview.inspectActive':
+    'وضع الفحص نشط — انقر على عنصر لإرساله إلى المحادثة (Shift+نقر للاختيار المتعدد، Esc للإلغاء).',
+  'webPreview.diagnostics': 'وحدة التحكم',
+  'webPreview.diagnosticsHint':
+    'التقاط أخطاء وحدة التحكم واستثناءات وقت التشغيل من هذه المعاينة',
+  'webPreview.diagnosticsEmpty': 'لم يتم التقاط أي تحذيرات أو أخطاء تشغيل بعد.',
+  'webPreview.sendDiagnostics': 'إرسال إلى المحادثة',
+  'webPreview.clearDiagnostics': 'مسح التشخيصات الملتقطة',
+  'webPreview.bridgeFailed': 'تعذر بدء جسر فحص المعاينة المحلية.',
+  'webPreview.stopCapture': 'إيقاف الالتقاط',
+  'webPreview.stopCaptureHint':
+    'إلغاء جلسة جسر الفحص والعودة إلى المعاينة المباشرة',
   'terminal.title': 'الطرفية',
   'terminal.open': 'فتح طرفية',
   'terminal.notice.exited': (v) =>
@@ -2606,6 +2637,8 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
     'افتح دردشة أخرى أولًا لحذف الجلسة الحالية التي بلا مساحة عمل',
   'sidebar.deleteConfirmDescription': (v) =>
     `حذف "${v?.['name'] ?? ''}"؟ لا يمكن التراجع عن هذا الإجراء.`,
+  'sidebar.deleteConfirmWorktreeHint':
+    'تُحذف مساحات العمل المُدارة النظيفة تلقائيًا، بينما تبقى مساحات العمل التي بها تغييرات غير مُثبتة على القرص.',
   'sidebar.clients': (v) =>
     arPlural(
       v?.['count'],
@@ -2663,9 +2696,6 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'sidebar.sessionPrRefreshingFor': (v) =>
     `جارٍ تحديث PR رقم ${v?.['number'] ?? ''}`,
   'sidebar.sessionPrRefreshFailed': 'فشل التحديث. يتم عرض اللقطة السابقة.',
-  'sidebar.sessionPrActionsMenu': 'إجراءات PR',
-  'sidebar.sessionPrActionsMenuFor': (v) =>
-    `إجراءات PR رقم ${v?.['number'] ?? ''}`,
   'sidebar.sessionPrUpdateBranch': 'تحديث الفرع',
   'sidebar.sessionPrUpdatingBranch': 'جارٍ التحديث…',
   'sidebar.sessionPrUpdateBranchFor': (v) =>
@@ -2680,7 +2710,6 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
     'سيؤدي دمج الفرع الأساسي على GitHub إلى تشغيل CI جديد وقد يُلغي الموافقات الحالية حسب قواعد المستودع.',
   'sidebar.sessionPrUpdateBranchConfirmAction': 'تحديث الفرع',
   'sidebar.sessionPrDismissReview': 'رفض طلب التعديل…',
-  'sidebar.sessionPrDismissReviewMenu': 'رفض طلبات التعديل…',
   'sidebar.sessionPrDismissReviewTitle': (v) =>
     `رفض طلبات التعديل على PR رقم ${v?.['number'] ?? ''}`,
   'sidebar.sessionPrDismissReviewDesc':
@@ -2735,6 +2764,10 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
     'يحتوي طلب السحب هذا على تعارضات دمج يجب حلها قبل الدمج.',
   'sidebar.sessionPrMergeBlockedHint':
     'لم تكتمل قواعد الدمج أو الفحوصات بعد. قد يرفض GitHub الدمج المباشر؛ يمكنك تفعيل الدمج التلقائي بدلاً من ذلك.',
+  'sidebar.sessionPrMergeUnstableHint':
+    'تم استيفاء قواعد الدمج المطلوبة، لكن بعض الفحوصات غير المطلوبة لا تزال قيد التشغيل أو فشلت. لا يتوفر الدمج التلقائي في هذه الحالة — يمكنك الدمج الآن أو الانتظار حتى تكتمل هذه الفحوصات.',
+  'sidebar.sessionPrMergeUnstableQueueHint':
+    'تم استيفاء قواعد الدمج المطلوبة، لكن بعض الفحوصات غير المطلوبة لا تزال قيد التشغيل أو فشلت. فعّل الدمج التلقائي لإضافة طلب السحب هذا إلى قائمة انتظار الدمج للفرع الأساسي.',
   'sidebar.sessionPrMergeHeadLabel': (v) => `الالتزام ${v?.['sha'] ?? ''}`,
   'sidebar.sessionPrMergeCommitTitleLabel': 'عنوان الالتزام (اختياري)',
   'sidebar.sessionPrMergeCommitTitlePlaceholder':
@@ -2742,6 +2775,8 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'sidebar.sessionPrMergeCommitMessageLabel': 'وصف الالتزام (اختياري)',
   'sidebar.sessionPrMergeCommitMessagePlaceholder':
     'رسالة التزام إضافية اختيارية…',
+  'sidebar.sessionPrMergeCommitMessageTruncatedHint':
+    'تم اقتطاع المعاينة عند 4,000 حرف؛ اتركها دون تعديل لاستخدام الرسالة الافتراضية الكاملة من GitHub.',
   'sidebar.sessionPrMergeNow': 'دمج الآن',
   'sidebar.sessionPrMerging': 'جارٍ الدمج…',
   'sidebar.sessionPrMergeSucceeded': 'تم دمج طلب السحب.',
@@ -2885,6 +2920,12 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'queue.cleared': 'تم مسح قائمة الانتظار.',
   'queue.deleteTip': 'إزالة من قائمة الانتظار',
   'queue.editTip': 'إزالة من قائمة الانتظار وإعادة التعديل',
+  'queue.shellEdit': 'تعديل أمر الصدفة',
+  'queue.shellEditTip': 'إزالة من قائمة الانتظار ووضع الأمر في حقل الإدخال',
+  'queue.shellDelete': 'إزالة أمر الصدفة',
+  'queue.shellDeleteTip': 'إزالة أمر الصدفة هذا من قائمة الانتظار',
+  'shellHistory.quickLabel': 'أوامر الصدفة الأخيرة',
+  'shellHistory.quickHint': 'انقر لوضعه في حقل الإدخال لتعديله',
   'queue.submitting': 'جارٍ الإرسال...',
   'queue.midTurnQueued': 'في قائمة الانتظار...',
   'queue.serverQueued': 'في قائمة الانتظار على الخادم...',
@@ -3047,11 +3088,12 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'localCommand.prsNoWorkspace': 'لا تتوفر مساحة عمل بعد لعرض طلبات السحب لها.',
   'localCommand.prsUnsupported':
     'لا تدعم هذه الخدمة الخلفية عرض قائمة طلبات السحب.',
-  'prCommand.usage': 'الاستخدام: /pr <number | url>',
+  'prCommand.usage':
+    'الاستخدام: /pr [number | url | ~number | unbind <number | url>]',
   'prCommand.noneBound': 'لا توجد طلبات سحب مرتبطة بهذه الجلسة.',
   'prCommand.boundList': (v) => `طلبات السحب المرتبطة: ${v?.list ?? ''}`,
   'prCommand.invalidRef':
-    'مرجع طلب السحب غير صالح. الاستخدام: /pr <number | url>',
+    'مرجع طلب السحب غير صالح. الاستخدام: /pr [number | url | ~number | unbind <number | url>]',
   'prCommand.resolveFailed': (v) =>
     `تعذر تحليل طلب السحب #${v?.number ?? ''} عبر gh. مرّر رابط طلب السحب الكامل بدلًا من ذلك.`,
   'prCommand.ghUnavailable':
@@ -3063,6 +3105,18 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'prCommand.bindFailed': (v) => `فشل ربط طلب السحب #${v?.number ?? ''}.`,
   'prCommand.bindFailedWithMessage': (v) =>
     `فشل ربط طلب السحب #${v?.number ?? ''}: ${v?.message ?? ''}`,
+  'prCommand.unbound': (v) =>
+    `تم إلغاء ربط طلب السحب #${v?.number ?? ''} بهذه الجلسة: ${v?.url ?? ''}`,
+  'prCommand.notBound': (v) =>
+    `طلب السحب #${v?.number ?? ''} غير مرتبط بهذه الجلسة.`,
+  'prCommand.urlMismatch': (v) =>
+    `طلب السحب #${v?.number ?? ''} مرتبط برابط مختلف في هذه الجلسة: ${v?.url ?? ''}`,
+  'prCommand.unbindFailed': (v) =>
+    `فشل إلغاء ربط طلب السحب #${v?.number ?? ''}.`,
+  'prCommand.unbindFailedWithMessage': (v) =>
+    `فشل إلغاء ربط طلب السحب #${v?.number ?? ''}: ${v?.message ?? ''}`,
+  'prCommand.unbindUnsupported':
+    'لا تدعم هذه الخدمة الخلفية إلغاء ربط طلبات السحب.',
   'prCommand.readFailed': 'تعذر قراءة ارتباطات طلبات السحب لهذه الجلسة.',
   'prCommand.attachmentsUnsupported': 'أزل المرفقات قبل استخدام /pr.',
   'local.agents': 'إدارة الوكلاء الفرعيين',
@@ -3727,6 +3781,10 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'model.pin': 'إضافة إلى المفضلة',
   'model.unpin': 'إزالة من المفضلة',
   'model.section': 'النموذج',
+  'model.alias': 'اسم محلي',
+  'model.samples': 'عينات غير كافية',
+  'model.success': 'نسبة النجاح',
+  'model.ttft': (v) => `متوسط زمن أول رمز ${v?.['ms']} مللي ثانية`,
   'model.search': 'البحث عن النماذج',
   'reasoning.options': 'الخيارات',
   'reasoning.thinking': 'التفكير',
@@ -3746,6 +3804,15 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'auth.purpose.chat': 'المحادثة',
   'auth.purpose.chatHint':
     'استخدم هذا المزود للمحادثة. يُحتفظ بالنموذج الحالي عندما يكون مضمّنًا في التكوين.',
+  'auth.purpose.video': 'توليد الفيديو',
+  'auth.purpose.videoHint':
+    'اختر بروتوكول الفيديو المتوافق مع عنوان HTTPS هذا.',
+  'auth.videoProtocol': 'بروتوكول الفيديو',
+  'auth.videoBaseUrl.dashscope-video':
+    'أدخل عنوان API الأساسي مثل https://example.com/api/v1. يُضاف مسار video-synthesis تلقائيًا.',
+  'auth.videoBaseUrl.openai-videos':
+    'أدخل عنوان API الأساسي مثل https://example.com/v1 من دون ‎/videos.',
+  'model.setVideo': 'تعيين نموذج الفيديو',
   'auth.purpose.image': 'توليد الصور',
   'auth.purpose.voice': 'نسخ الصوت',
   'auth.purpose.realtime': 'الصوت المباشر',
@@ -4092,39 +4159,6 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'stream.retryStatusTitle': (v) =>
     `إعادة المحاولة ${v?.['attempt'] ?? 0} من ${v?.['maxRetries'] ?? 0} خلال ${v?.['remaining'] ?? '0s'}`,
   'stream.tokens': (v) => `${v?.['count'] ?? 0} رمز`,
-  'waitingGame.title': 'استرخِ قليلًا',
-  'waitingGame.activityTitle': 'نشاط الأسئلة والأجوبة',
-  'waitingGame.usageTitle': 'استخدام الرموز',
-  'waitingGame.openActivity': 'فتح نشاط المهمة',
-  'waitingGame.startGame': 'بدء لعبة عشوائية',
-  'waitingGame.backToHeatmap': 'العودة إلى النشاط',
-  'waitingGame.heatmap': 'النشاط',
-  'waitingGame.tokens': 'الاستخدام',
-  'waitingGame.heatmapTooltip': (v) =>
-    `${v?.['time'] ?? ''} · ${v?.['count'] ?? 0} س/ج`,
-  'waitingGame.jumpToMessage': 'انقر لتحديد الموقع',
-  'waitingGame.tokenTotal': 'إجمالي الرموز',
-  'waitingGame.tokenInput': 'الإدخال',
-  'waitingGame.tokenOutput': 'الإخراج',
-  'waitingGame.tokenCached': 'المخزّن مؤقتًا',
-  'waitingGame.tokenContext': 'السياق',
-  'waitingGame.tokenEmpty': 'لا توجد بيانات رموز بعد',
-  'waitingGame.snakeControls':
-    'الأسهم / WASD للالتفاف · Space للإيقاف المؤقت · Esc للإغلاق',
-  'waitingGame.collapse': 'طي',
-  'waitingGame.region': 'لعبة الانتظار المصغرة',
-  'waitingGame.score': (v) => `النتيجة ${v?.['score'] ?? 0}`,
-  'waitingGame.best': (v) => `الأفضل ${v?.['score'] ?? 0}`,
-  'waitingGame.controls':
-    '↑↓ للتحرك · → للتسريع · ← للتدوير · Space إيقاف/استئناف · إكمال عمود +50',
-  'waitingGame.paused': 'متوقفة مؤقتًا',
-  'waitingGame.pausedHint': 'اضغط Space للاستئناف',
-  'waitingGame.gameOver': 'انتهت اللعبة',
-  'waitingGame.restart': 'اللعب مرة أخرى',
-  'waitingGame.cleared': (v) =>
-    `تم مسح ${v?.['count'] ?? 0} · +${v?.['score'] ?? 0}`,
-  'waitingGame.mute': 'كتم صوت اللعبة',
-  'waitingGame.unmute': 'إلغاء كتم صوت اللعبة',
   'theme.current': (v) => `الحالي: ${v?.['theme'] ?? ''}`,
   'theme.auto': 'تلقائي',
   'theme.dark': 'داكن',

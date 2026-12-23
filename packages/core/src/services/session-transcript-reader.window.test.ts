@@ -6,10 +6,11 @@
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Storage } from '../config/storage.js';
 import { content, modelText, userText } from '../test-utils/model-fixtures.js';
 import type { ChatRecord } from './chatRecordingService.js';
+import { noteColdNativeSelectAccess } from './session-transcript-native-warm.js';
 import { getApiHistoryPromptId } from './session-api-history.js';
 import { SessionService } from './sessionService.js';
 import { setSessionTranscriptMaxIndexBytesForTest } from './session-transcript-compactor.js';
@@ -21,6 +22,7 @@ import {
   setSessionTranscriptIndexBuildModeHookForTest,
   setSessionTranscriptPersistedIndexCacheMinBytesForTest,
   setSessionTranscriptMaxLineBytesForTest,
+  setSessionTranscriptMaxIndexEstimateBytesForTest,
   type TranscriptIndexBuildModeEvent,
 } from './session-transcript-reader.js';
 
@@ -166,6 +168,37 @@ describe('Session transcript window', () => {
       const turns = await turnIndex();
       expect(turns.turns.map((turn) => turn.turnId)).toEqual(['u2']);
       expect(turns).not.toHaveProperty('gaps');
+    });
+
+    it('does not retry an over-cap index refusal after a prior native read', async () => {
+      const reader = newReader();
+      const file = await writeRecords(chain('one', 'reply one'));
+      noteColdNativeSelectAccess(file, await fs.stat(file), 60_000);
+      const tail = [record('u2', 'a1', 'two'), record('a2', 'u2', 'reply')];
+      await appendRecords(file, ...tail);
+      setSessionTranscriptMaxIndexBytesForTest(
+        jsonBytes(...tail) + tail.length,
+      );
+      setSessionTranscriptMaxIndexEstimateBytesForTest(128);
+
+      const page = vi.spyOn(reader, 'readPage');
+      await expect(reader.readPage(sessionId)).rejects.toMatchObject({
+        name: 'SessionTranscriptTooLargeError',
+        dimension: 'index',
+      });
+      expect(page).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not serve a cached window as complete persisted session state', async () => {
+      await writeOverCap(chain('one', 'reply one', 'two', 'reply two'), 2);
+      expect((await readPage()).gaps[0]?.reason).toBe('transcript_window');
+
+      await expect(
+        svc().readPersistedSessionGoal(sessionId),
+      ).rejects.toMatchObject({
+        name: 'SessionTranscriptTooLargeError',
+        dimension: 'snapshot',
+      });
     });
 
     it('keeps windowed reads separate from persisted complete indexes', async () => {

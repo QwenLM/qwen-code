@@ -837,4 +837,55 @@ describe('TerminalPanel', () => {
       }),
     );
   });
+
+  it('cancels reconnect backoff immediately when the browser comes back online', async () => {
+    vi.useFakeTimers();
+    const ws1 = await render();
+    act(() => ws1.open());
+
+    // First close schedules 500ms backoff; second close without opening escalates to 1,000ms.
+    await act(async () => ws1.closeWith(1006));
+    await act(async () => vi.advanceTimersByTimeAsync(500));
+    expect(FakeWebSocket.instances).toHaveLength(2);
+    const ws2 = FakeWebSocket.instances[1]!;
+    await act(async () => ws2.closeWith(1006));
+    expect(FakeWebSocket.instances).toHaveLength(2);
+
+    // Mid-backoff, browser regains connectivity -> reconnect immediately without waiting 1,000ms.
+    await act(async () => {
+      window.dispatchEvent(new Event('online'));
+    });
+    expect(FakeWebSocket.instances).toHaveLength(3);
+
+    // Backoff delay was also reset to the initial 500ms interval.
+    const ws3 = FakeWebSocket.instances[2]!;
+    await act(async () => ws3.closeWith(1006));
+    await act(async () => vi.advanceTimersByTimeAsync(499));
+    expect(FakeWebSocket.instances).toHaveLength(3);
+    await act(async () => vi.advanceTimersByTimeAsync(1));
+    expect(FakeWebSocket.instances).toHaveLength(4);
+  });
+
+  it('parks on waitUntilAvailable immediately after an unexpected close when daemon is unavailable so recovery reconnects without backoff lag', async () => {
+    vi.useFakeTimers();
+    availabilityMock.enabled = true;
+    const ws = await render();
+    act(() => ws.open());
+
+    availabilityMock.controller.check.mockImplementationOnce(async () => {
+      availabilityMock.available = false;
+    });
+    await act(async () => ws.closeWith(1006));
+
+    // Must already be registered on waitUntilAvailable without waiting for RECONNECT_INITIAL_MS.
+    expect(availabilityMock.resumes.size).toBe(1);
+    expect(FakeWebSocket.instances).toHaveLength(1);
+
+    await act(async () => {
+      availabilityMock.available = true;
+      for (const resume of availabilityMock.resumes) resume();
+      availabilityMock.resumes.clear();
+    });
+    expect(FakeWebSocket.instances).toHaveLength(2);
+  });
 });

@@ -581,7 +581,16 @@ function mockConfirmingTool(
         title: name,
         questions:
           type === 'ask_user_question'
-            ? [{ header: 'Continue?', question: 'Continue?' }]
+            ? [
+                {
+                  header: 'Continue?',
+                  question: 'Continue?',
+                  options: [
+                    { label: 'Yes', description: 'Continue' },
+                    { label: 'No', description: 'Stop' },
+                  ],
+                },
+              ]
             : undefined,
         onConfirm,
       }),
@@ -1361,6 +1370,9 @@ export function setupSessionTests() {
       getAllConfiguredModels: vi.fn().mockReturnValue([]),
       reloadModelProvidersConfig: vi.fn(),
       setImageModel: vi.fn(),
+      setFastModel: vi.fn(),
+      setCompactionModel: vi.fn(),
+      setVisionModel: vi.fn(),
       isCronEnabled: vi.fn().mockReturnValue(false),
       getSessionTokenLimit: vi.fn().mockReturnValue(0),
       getStopHookBlockingCap: vi.fn().mockReturnValue(8),
@@ -1411,9 +1423,6 @@ export function setupSessionTests() {
       // Threaded into resolveDeferredToolCall so the ACP bridge applies the
       // same depth-gated AgentTool re-admission as the terminal scheduler.
       getMaxSubagentDepth: vi.fn().mockReturnValue(5),
-      // Keep the production loop defaults when teardown restores mocks.
-      isUnifiedAgentLoopEnabled: vi.fn(() => true),
-      isEventBusAgentLoopEnabled: vi.fn(() => true),
       // Read by the real LlmClient; each reads as an unset setting.
       applyReasoningOverrides: vi.fn(),
       getAdvisorModel: vi.fn(),
@@ -1508,6 +1517,14 @@ export function setupSessionTests() {
       mockConfig,
       mockClient,
       mockSettings,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { _meta: { 'qwen.structuredQuestions': true } },
     );
   });
 

@@ -272,10 +272,12 @@ function isUnrecognizedDaemonDebug(
 
 // Resubmitting a prompt the daemon stopped for loop protection tends to
 // re-loop, so no retry affordance is offered for these turn errors.
+// A Goal quota failure is reported to the host, but has no user prompt to replay.
 export function isRetryableTurnErrorKind(
   errorKind: string | undefined,
+  code?: string,
 ): boolean {
-  return errorKind !== 'loop_detected';
+  return errorKind !== 'loop_detected' && code !== 'goal_subscription_quota';
 }
 
 function getErrorDisplayText(
@@ -1500,7 +1502,7 @@ export function transcriptBlocksToDaemonMessages(
           variant: 'error',
           retryable:
             errorBlock.source === 'turn_error' &&
-            isRetryableTurnErrorKind(errorKind),
+            isRetryableTurnErrorKind(errorKind, errorBlock.code),
           ...(backgroundTurn ? { backgroundTurn } : {}),
           timestamp: blockTime,
           sourceBlockIds: [block.id],
@@ -1806,6 +1808,7 @@ function mergeToolCall(
   );
   target.content = source.content ?? target.content;
   target.endTime = source.endTime ?? target.endTime;
+  target.answerTimestamp = source.answerTimestamp ?? target.answerTimestamp;
   target.wasCancelled = source.wasCancelled ?? target.wasCancelled;
   if (options.replaceRawOutput !== false) {
     target.rawOutput = source.rawOutput ?? target.rawOutput;
@@ -1896,6 +1899,13 @@ export function daemonToolBlockToToolCall(
     isBackgroundAgent && (!safeToolProjection || !isComplete);
   const toolName =
     resolveToolCallName(block.toolName, block.rawInput) || 'unknown';
+  const answerTimestamp =
+    block.status === 'completed' && isAskUserQuestionToolName(toolName)
+      ? (block.completedAt ??
+        (block.startedAt !== undefined && block.durationMs !== undefined
+          ? block.startedAt + block.durationMs
+          : block.serverTimestamp))
+      : undefined;
 
   return {
     callId: block.toolCallId,
@@ -1922,6 +1932,7 @@ export function daemonToolBlockToToolCall(
     startTime: block.createdAt,
     endTime:
       isComplete && !forceBackgroundPending ? block.updatedAt : undefined,
+    ...(answerTimestamp !== undefined ? { answerTimestamp } : {}),
     ...(isCancelledStatus(block.status) ? { wasCancelled: true } : {}),
     ...(content ? { content } : {}),
     sourceBlockIds: [block.id],

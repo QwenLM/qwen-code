@@ -9,8 +9,13 @@ import type {
   DaemonTextTranscriptBlock,
   DaemonToolTranscriptBlock,
   DaemonTranscriptTimingMeta,
+  DaemonUserShellTranscriptBlock,
 } from '@qwen-code/sdk/daemon';
 import { buildTrajectory } from './buildTrajectory';
+import {
+  buildTrajectoryLayout,
+  visibleTrajectoryRows,
+} from './buildTrajectoryLayout';
 import type { TrajectoryEntry, TrajectoryRequestRow } from './types';
 
 const SESSION = 'sess-1';
@@ -59,8 +64,30 @@ function toolBlock(
   };
 }
 
+function userShellBlock(
+  over: Partial<DaemonUserShellTranscriptBlock> = {},
+): DaemonUserShellTranscriptBlock {
+  const id = over.id ?? nextId();
+  return {
+    id,
+    kind: 'user_shell',
+    command: 'pwd',
+    text: '/workspace\n',
+    status: 'completed',
+    exitCode: 0,
+    clientReceivedAt: 0,
+    createdAt: 0,
+    updatedAt: 0,
+    segmentId: `${id}:shell`,
+    ...over,
+  };
+}
+
 const block = (
-  b: DaemonTextTranscriptBlock | DaemonToolTranscriptBlock,
+  b:
+    | DaemonTextTranscriptBlock
+    | DaemonToolTranscriptBlock
+    | DaemonUserShellTranscriptBlock,
 ): TrajectoryEntry => ({ kind: 'block', block: b });
 
 function requestTiming(
@@ -548,6 +575,162 @@ describe('buildTrajectory', () => {
       // The second turn has no request frame yet, so its message belongs to no
       // request rather than inheriting the first turn's.
       expect(rows.at(-1)?.requestIndex).toBeUndefined();
+    });
+
+    it('keeps a standalone shell row outside the previous request group', () => {
+      const shell = userShellBlock({ id: 'shell-1', segmentId: 'cmd-1' });
+      const trajectory = buildTrajectory([
+        block(textBlock('user', { id: 'u1' })),
+        requestTiming(),
+        block(textBlock('assistant', { id: 'a1' })),
+        block(shell),
+      ]);
+
+      expect(trajectory.turns).toHaveLength(1);
+      expect(
+        trajectory.rows.map((row) => [row.kind, row.requestIndex]),
+      ).toEqual([
+        ['user', undefined],
+        ['request', 1],
+        ['message', 1],
+        ['other', undefined],
+      ]);
+      const shellRow = trajectory.rows.find((row) => row.kind === 'other');
+      const assistantRow = trajectory.rows.find(
+        (row) => row.kind === 'message',
+      );
+      const requestRow = trajectory.rows.find((row) => row.kind === 'request');
+      expect(shellRow?.key).toBe('other:cmd-1');
+      const layout = buildTrajectoryLayout(trajectory);
+      const visible = new Set(
+        visibleTrajectoryRows(
+          layout,
+          layout.rows,
+          new Set([requestRow!.key]),
+        ).map((entry) => entry.key),
+      );
+      expect(visible.has(shellRow!.key)).toBe(true);
+      expect(visible.has(assistantRow!.key)).toBe(false);
+    });
+
+    it('keeps a compaction row outside the previous request group', () => {
+      const compaction = textBlock('assistant', {
+        id: 'compaction-1',
+        meta: {
+          contextCompression: {
+            phase: 'done',
+            originalTokenCount: 200,
+            newTokenCount: 80,
+            originalTokenCountIsEstimated: false,
+            newTokenCountIsEstimated: true,
+          },
+        },
+      });
+      const trajectory = buildTrajectory([
+        block(textBlock('user', { id: 'u1' })),
+        requestTiming(),
+        block(textBlock('assistant', { id: 'a1' })),
+        block(compaction),
+      ]);
+
+      const compactionRow = trajectory.rows.find(
+        (row) =>
+          row.kind === 'message' &&
+          row.block.kind === 'assistant' &&
+          row.block.id === 'compaction-1',
+      );
+      const assistantRow = trajectory.rows.find(
+        (row) =>
+          row.kind === 'message' &&
+          row.block.kind === 'assistant' &&
+          row.block.id === 'a1',
+      );
+      const requestRow = trajectory.rows.find((row) => row.kind === 'request');
+      expect(compactionRow?.requestIndex).toBeUndefined();
+      expect(assistantRow?.requestIndex).toBe(1);
+      const layout = buildTrajectoryLayout(trajectory);
+      const visible = new Set(
+        visibleTrajectoryRows(
+          layout,
+          layout.rows,
+          new Set([requestRow!.key]),
+        ).map((entry) => entry.key),
+      );
+      expect(visible.has(compactionRow!.key)).toBe(true);
+      expect(visible.has(assistantRow!.key)).toBe(false);
+    });
+
+    it('lets the first real prompt adopt a leading standalone shell turn', () => {
+      const shell = userShellBlock({ id: 'shell-first', segmentId: 'cmd-0' });
+      const prompt = textBlock('user', { id: 'u1' });
+      const { turns, rows } = buildTrajectory([
+        block(shell),
+        block(prompt),
+        block(textBlock('assistant', { id: 'a1' })),
+      ]);
+
+      expect(turns).toHaveLength(1);
+      expect(turns[0]).toMatchObject({ index: 1, partial: false });
+      expect(turns[0]?.userRowKey).toBe(
+        rows.find((row) => row.kind === 'user')?.key,
+      );
+      expect(rows.map((row) => row.kind)).toEqual(['other', 'user', 'message']);
+      expect(rows.map((row) => row.requestIndex)).toEqual([
+        undefined,
+        undefined,
+        undefined,
+      ]);
+      expect(turns[0]?.rowKeys).toEqual(rows.map((row) => row.key));
+    });
+
+    it('lets the first real prompt adopt a leading compaction turn', () => {
+      const compaction = textBlock('assistant', {
+        id: 'compaction-leading',
+        meta: {
+          contextCompression: {
+            phase: 'done',
+            originalTokenCount: 200,
+            newTokenCount: 80,
+            originalTokenCountIsEstimated: false,
+            newTokenCountIsEstimated: true,
+          },
+        },
+      });
+      const prompt = textBlock('user', { id: 'u1' });
+      const { turns, rows } = buildTrajectory([
+        block(compaction),
+        block(prompt),
+      ]);
+
+      expect(turns).toHaveLength(1);
+      expect(turns[0]).toMatchObject({ index: 1, partial: false });
+      expect(turns[0]?.userRowKey).toBe(
+        rows.find((row) => row.kind === 'user')?.key,
+      );
+      expect(rows.map((row) => row.kind)).toEqual(['message', 'user']);
+      expect(rows.every((row) => row.turnIndex === turns[0]?.index)).toBe(true);
+      expect(turns[0]?.rowKeys).toEqual(rows.map((row) => row.key));
+    });
+
+    it('does not mark a shell-only turn as partial', () => {
+      const { turns, rows } = buildTrajectory([
+        block(userShellBlock({ id: 'shell-only', segmentId: 'cmd-only' })),
+      ]);
+
+      expect(turns).toHaveLength(1);
+      expect(turns[0]).toMatchObject({ index: 1, partial: false });
+      expect(turns[0]?.userRowKey).toBeUndefined();
+      expect(rows.map((row) => row.kind)).toEqual(['other']);
+    });
+
+    it('marks a shell-first turn partial when a request arrives without a prompt', () => {
+      const { turns } = buildTrajectory([
+        block(userShellBlock({ id: 'shell-mid', segmentId: 'cmd-mid' })),
+        requestTiming(),
+      ]);
+
+      expect(turns).toHaveLength(1);
+      expect(turns[0]?.partial).toBe(true);
     });
   });
 

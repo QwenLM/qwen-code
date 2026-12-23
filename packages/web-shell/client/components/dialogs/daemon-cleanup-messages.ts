@@ -58,6 +58,8 @@ export const DAEMON_CLEANUP_MESSAGES_EN: Record<string, MessageEntry> = {
     'A cleanup pass is already running. Wait for it to finish and try again.',
   'daemon.cleanup.errorGeneric': (v) => `Cleanup failed: ${v?.['error'] ?? ''}`,
   'daemon.cleanup.selectAtLeastOne': 'Select at least one category.',
+  'daemon.cleanup.scopeNote':
+    'Automatic cleanup covers ephemeral agent-worktrees only, not session .qwen/worktrees.',
   'daemon.cleanup.worktreesShortcut': 'Clean up worktrees',
 };
 
@@ -105,6 +107,8 @@ export const DAEMON_CLEANUP_MESSAGES_ZH: Record<string, MessageEntry> = {
     '已有清理任务正在执行，请等待其完成后再试。',
   'daemon.cleanup.errorGeneric': (v) => `清理失败：${v?.['error'] ?? ''}`,
   'daemon.cleanup.selectAtLeastOne': '请至少选择一个分类。',
+  'daemon.cleanup.scopeNote':
+    '自动清理仅覆盖临时 agent-worktrees，不清理会话 .qwen/worktrees。',
   'daemon.cleanup.worktreesShortcut': '清理工作树',
 };
 
@@ -152,6 +156,8 @@ export const DAEMON_CLEANUP_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'daemon.cleanup.errorInProgress': '已有清理工作正在執行，請稍候完成後再試。',
   'daemon.cleanup.errorGeneric': (v) => `清理失敗：${v?.['error'] ?? ''}`,
   'daemon.cleanup.selectAtLeastOne': '請至少選擇一個分類。',
+  'daemon.cleanup.scopeNote':
+    '自動清理僅涵蓋暫存 agent-worktrees，不清理會話 .qwen/worktrees。',
   'daemon.cleanup.worktreesShortcut': '清理工作樹',
 };
 
@@ -201,6 +207,8 @@ export const DAEMON_CLEANUP_MESSAGES_RU: Record<string, MessageEntry> = {
     'Очистка уже выполняется. Дождитесь завершения и повторите попытку.',
   'daemon.cleanup.errorGeneric': (v) => `Ошибка очистки: ${v?.['error'] ?? ''}`,
   'daemon.cleanup.selectAtLeastOne': 'Выберите хотя бы одну категорию.',
+  'daemon.cleanup.scopeNote':
+    'Автоочистка охватывает только временные agent-worktrees, а не сессионные .qwen/worktrees.',
   'daemon.cleanup.worktreesShortcut': 'Очистить рабочие деревья',
 };
 
@@ -249,5 +257,7 @@ export const DAEMON_CLEANUP_MESSAGES_AR: Record<string, MessageEntry> = {
     'هناك عملية تنظيف قيد التشغيل بالفعل. انتظر اكتمالها ثم أعد المحاولة.',
   'daemon.cleanup.errorGeneric': (v) => `فشل التنظيف: ${v?.['error'] ?? ''}`,
   'daemon.cleanup.selectAtLeastOne': 'اختر فئة واحدة على الأقل.',
+  'daemon.cleanup.scopeNote':
+    'يشمل التنظيف التلقائي مجلدات agent-worktrees المؤقتة فقط، لا .qwen/worktrees الخاصة بالجلسات.',
   'daemon.cleanup.worktreesShortcut': 'تنظيف أشجار العمل',
 };

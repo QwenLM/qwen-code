@@ -34,6 +34,15 @@ export function sessionUpdate(update: Record<string, unknown>): DaemonEvent {
   } as unknown as DaemonEvent;
 }
 
+// Daemon tool calls and results have distinct record IDs but share a call ID.
+// A segment ID would identify a separate Managed tool occurrence on each frame.
+function toolRecordMeta(recordId: string) {
+  return {
+    qwenTranscript: { sourceRecordIds: [recordId] },
+    'qwen.session.recordId': recordId,
+  };
+}
+
 export function recordMeta(recordId: string): Record<string, unknown> {
   return {
     qwenTranscript: { sourceRecordIds: [recordId], segmentId: `${recordId}:0` },
@@ -84,7 +93,7 @@ export function transcriptEvents(turns: number, firstTurn = 1): DaemonEvent[] {
         title: `ReadFile: note-${turn}.txt`,
         kind: 'read',
         rawInput: { file_path: `/workspace/demo/note-${turn}.txt` },
-        _meta: { toolName: 'read_file', ...recordMeta(`rec-${turn}-call`) },
+        _meta: { toolName: 'read_file', ...toolRecordMeta(`rec-${turn}-call`) },
       }),
       sessionUpdate({
         sessionUpdate: 'agent_message_chunk',
@@ -106,7 +115,10 @@ export function transcriptEvents(turns: number, firstTurn = 1): DaemonEvent[] {
         sessionUpdate: 'tool_call_update',
         toolCallId: callId,
         status: 'completed',
-        _meta: { toolName: 'read_file', ...recordMeta(`rec-${turn}-result`) },
+        _meta: {
+          toolName: 'read_file',
+          ...toolRecordMeta(`rec-${turn}-result`),
+        },
       }),
     );
   }

@@ -47,6 +47,7 @@ import {
   captureStashCreateSafe,
   classifyGitIndexLockFailure,
   probeWorktreeCarryPreflightRefusal,
+  withRefreshedShadowIndex,
   type WorktreeGitLockDetails,
 } from './git-index-lock.js';
 
@@ -2413,7 +2414,11 @@ export class GitWorktreeService {
       );
     } else {
       untrackedFiles = await this.listUntrackedFiles(repoTop);
-      removedPaths = await this.listDeletedToDirectory(repoTop);
+      removedPaths = await withRefreshedShadowIndex(
+        this.sourceRepoPath,
+        layout ? { knownIndexPath: layout.indexPath } : undefined,
+        (indexFilePath) => this.listDeletedToDirectory(repoTop, indexFilePath),
+      );
     }
     return {
       stashCommit,
@@ -2438,13 +2443,25 @@ export class GitWorktreeService {
    * from `git status --porcelain -z` deletion entries whose path lstats as
    * a directory; fail-open (an unreadable status yields no explicit removals).
    */
-  private async listDeletedToDirectory(repoTop: string): Promise<string[]> {
+  private async listDeletedToDirectory(
+    repoTop: string,
+    indexFilePath?: string,
+  ): Promise<string[]> {
     let raw: string;
     try {
       const { simpleGit } = await loadSimpleGit();
-      raw = await simpleGit(repoTop)
-        .env(gitEnv())
-        .raw(['--no-optional-locks', 'status', '--porcelain', '-z']);
+      const git = indexFilePath
+        ? simpleGit(repoTop, { allowEnvironment: ['GIT_INDEX_FILE'] }).env({
+            ...gitEnv(),
+            GIT_INDEX_FILE: indexFilePath,
+          })
+        : simpleGit(repoTop).env(gitEnv());
+      raw = await git.raw([
+        '--no-optional-locks',
+        'status',
+        '--porcelain',
+        '-z',
+      ]);
     } catch {
       return [];
     }
@@ -2805,7 +2822,12 @@ export class GitWorktreeService {
   async removeDeletedToDirectoryFiles(targetCwd: string): Promise<string[]> {
     const repoTop = await this.getRepoTopLevel().catch(() => null);
     if (repoTop === null) return [];
-    const removedPaths = await this.listDeletedToDirectory(repoTop);
+    const layout = await this.repoLayout.get().catch(() => null);
+    const removedPaths = await withRefreshedShadowIndex(
+      this.sourceRepoPath,
+      layout ? { knownIndexPath: layout.indexPath } : undefined,
+      (indexFilePath) => this.listDeletedToDirectory(repoTop, indexFilePath),
+    );
     if (removedPaths.length === 0) return [];
     const targetTop =
       (await new GitWorktreeService(targetCwd)
@@ -3986,6 +4008,12 @@ export class GitWorktreeService {
        * `WorktreeInfo.branch` is `''` while detached.
        */
       detached?: boolean;
+      /**
+       * Named creation only: create the worktree on this branch instead of
+       * the default `worktree-<slug>` ref. Callers validate the name; an
+       * already-existing branch is still refused below.
+       */
+      branchName?: string;
     },
   ): Promise<CreateWorktreeResult> {
     const signal = options?.signal;
@@ -4018,7 +4046,9 @@ export class GitWorktreeService {
         baseBranch ||
         (await raceWithAbort(signal, () => this.getCurrentBranch()));
       const detached = options?.detached === true;
-      const branchName = detached ? '' : worktreeBranchForSlug(slug);
+      const branchName = detached
+        ? ''
+        : (options?.branchName ?? worktreeBranchForSlug(slug));
 
       if (!detached) {
         // Refuse to clobber a pre-existing branch with the same name. Use
@@ -4251,11 +4281,14 @@ export class GitWorktreeService {
    * session without the worktree's tracked edits (R13-1).
    */
   async createStashSnapshot(checkoutPath: string): Promise<string> {
-    const { simpleGit } = await loadSimpleGit();
-    const git = simpleGit(checkoutPath, {
-      errors: carryApplyErrorDetection,
-    }).env(gitEnv());
-    return (await git.stash(['create'])).trim();
+    const captured = await captureStashCreateSafe(
+      checkoutPath,
+      carryApplyErrorDetection,
+    );
+    if (captured.captureError !== null) {
+      throw new Error(captured.captureError);
+    }
+    return captured.stashCommit;
   }
 
   /**
@@ -5415,6 +5448,9 @@ export class GitWorktreeService {
        * tell "the agent committed here" from "the base itself is
        * unreachable" (a tag checkout, or a branch since moved/deleted). */
       baseCommit?: string;
+      /** Named branch the worktree was created on, when creation used a
+       * custom name instead of the default slug-derived ref. */
+      branchName?: string;
     } = {},
   ): Promise<{
     success: boolean;
@@ -5450,7 +5486,7 @@ export class GitWorktreeService {
       };
     }
     const worktreePath = this.getUserWorktreePath(slug);
-    const branchName = worktreeBranchForSlug(slug);
+    const branchName = options.branchName ?? worktreeBranchForSlug(slug);
     // Refuse to remove a checkout that EXISTS but cannot be verified as a
     // registered worktree of this repo (R11-18). With the `.git` link missing,
     // git's upward discovery answers for the ENCLOSING repo: the detached

@@ -27,6 +27,23 @@ import type {
   SessionPrState,
   SessionPrVerification,
 } from '../services/session-pr-service.js';
+import {
+  buildHeadPrListArgs,
+  headBranchName,
+  matchesPrHeadSpec,
+  parseHeadPullRequests,
+  parsePrHeadSpec,
+  pickBranchPullRequestMatch,
+  type HeadPullRequestsSnapshot,
+  type PullRequestHeadMatch,
+} from './github-prs-head.js';
+
+export {
+  matchesPrHeadSpec,
+  parsePrHeadSpec,
+  type HeadPullRequestsSnapshot,
+  type PullRequestHeadMatch,
+};
 
 export { sanitizeBoundedText };
 
@@ -492,7 +509,7 @@ export const MAX_PR_LIST_SEARCH_LENGTH = 256;
 export type GitHubPullRequestListState = 'open' | 'closed' | 'merged' | 'all';
 
 const GH_PR_LIST_FIELDS =
-  'number,title,url,author,headRefName,baseRefName,isDraft,reviewDecision,statusCheckRollup,updatedAt,state';
+  'number,title,url,author,headRefName,baseRefName,headRefOid,mergeable,isDraft,reviewDecision,statusCheckRollup,updatedAt,state';
 
 const GH_PR_LIST_FIELDS_SLIM = 'number,url,headRefName,baseRefName,state';
 
@@ -521,6 +538,8 @@ export interface GitHubPullRequest {
    * when gh reports none (a deleted base, or a field set that predates it).
    */
   baseRefName?: string;
+  headSha?: string;
+  mergeable?: 'mergeable' | 'conflicting' | 'unknown';
   state: GitHubPullRequestState;
   reviewDecision: GitHubPullRequestReviewDecision | null;
   /** Aggregated CI rollup — the raw per-check array stays on the daemon. */
@@ -1081,6 +1100,8 @@ interface GhPrListEntry {
   author?: { login?: string } | null;
   headRefName?: string;
   baseRefName?: string;
+  headRefOid?: string;
+  mergeable?: unknown;
   isDraft?: boolean;
   state?: string;
   reviewDecision?: string | null;
@@ -1105,6 +1126,20 @@ function mapEntry(entry: GhPrListEntry): GitHubPullRequest | null {
       state = entry.isDraft ? 'draft' : 'open';
       break;
   }
+  const headSha =
+    typeof entry.headRefOid === 'string' && entry.headRefOid.trim() !== ''
+      ? entry.headRefOid.trim()
+      : undefined;
+  const rawMergeable =
+    typeof entry.mergeable === 'string' ? entry.mergeable.toUpperCase() : '';
+  const mergeable: GitHubPullRequest['mergeable'] =
+    rawMergeable === 'MERGEABLE'
+      ? 'mergeable'
+      : rawMergeable === 'CONFLICTING'
+        ? 'conflicting'
+        : rawMergeable === 'UNKNOWN'
+          ? 'unknown'
+          : undefined;
   return {
     number: entry.number,
     title: entry.title ?? '',
@@ -1112,6 +1147,8 @@ function mapEntry(entry: GhPrListEntry): GitHubPullRequest | null {
     author: entry.author?.login ?? '',
     headRefName: entry.headRefName ?? '',
     ...(entry.baseRefName ? { baseRefName: entry.baseRefName } : {}),
+    ...(headSha ? { headSha } : {}),
+    ...(mergeable ? { mergeable } : {}),
     state,
     reviewDecision: mapReviewDecision(entry.reviewDecision),
     checks: aggregateChecks(entry.statusCheckRollup),
@@ -4014,11 +4051,18 @@ export interface GitHubPullRequestCommentActivity {
   /** GitHub's review decision for the PR; `null` when reported as no decision. */
   reviewDecision?: GitHubPullRequestReviewDecision | null;
   latestComment?: SessionPrCommentActivity;
+  /**
+   * Every comment candidate in the bounded query window (oldest→newest) so
+   * callers can select the newest actionable comment when the latest is
+   * bot/self noise. Slicing this further would let a burst of noise inside the
+   * window hide an older human comment once the baseline moves past it.
+   */
+  recentComments?: SessionPrCommentActivity[];
   /** Latest sandboxed verification summary parsed from the recent issue-comment window. */
   verification?: SessionPrVerification;
   /** Unresolved submitted inline review threads in the last-100 window (0 when all resolved). */
   unresolvedReviewThreads?: number;
-  /** True when unresolvedReviewThreads > 0 and earlier review threads exist outside the window. */
+  /** True whenever earlier review threads exist outside the window, so the count is a lower bound (possibly 0). */
   unresolvedReviewThreadsTruncated?: true;
   /** True whenever earlier review threads exist outside the last-100 window, even if all visible threads are resolved. */
   reviewThreadsHasPreviousPage?: true;
@@ -4132,6 +4176,7 @@ function parseGhPrCommentActivityRecord(
         ...(excerpt !== undefined ? { excerpt } : {}),
       }
     : undefined;
+  const recentComments = candidates.map((candidate) => candidate.comment);
   const verification = parseSandboxedVerificationFromComments(
     issueCommentNodes.filter(
       (node): node is PrCommentInsightInput =>
@@ -4181,9 +4226,7 @@ function parseGhPrCommentActivityRecord(
         (pageInfo as Record<string, unknown>)['hasPreviousPage'] === true
       ) {
         reviewThreadsHasPreviousPage = true;
-        if (count > 0) {
-          unresolvedReviewThreadsTruncated = true;
-        }
+        unresolvedReviewThreadsTruncated = true;
       }
     }
   }
@@ -4255,6 +4298,7 @@ function parseGhPrCommentActivityRecord(
   return {
     ...(reviewDecision !== undefined ? { reviewDecision } : {}),
     ...(latestComment ? { latestComment } : {}),
+    ...(recentComments.length > 0 ? { recentComments } : {}),
     ...(verification ? { verification } : {}),
     ...(unresolvedReviewThreads !== undefined
       ? { unresolvedReviewThreads }
@@ -4657,9 +4701,31 @@ export async function fetchCurrentBranchPullRequest(
     // gh exits non-zero both when the branch has no PR and on real
     // failures (timeout, rate limit, auth); only the no-PR message
     // is a proved absence — anything else fails closed as `error`.
-    return /no pull requests found/i.test(stderr)
+    if (!/no pull requests found/i.test(stderr)) return { status: 'error' };
+    // Fork checkouts without a fork upstream (or tracking `origin/main`) get
+    // "no pull requests found" from parameterless `gh pr view`; resolve by the
+    // checked-out branch name before treating the branch as PR-less.
+    const branch = await fetchCurrentBranchName(gitRoot);
+    if (branch === undefined) return { status: 'none' };
+    const headSnapshot = await fetchPullRequestsForHead(
+      gitRoot,
+      branch,
+      undefined,
+      env,
+    );
+    if (headSnapshot.status === 'error') return { status: 'error' };
+    const match = pickBranchPullRequestMatch(headSnapshot.prs, branch);
+    return match === undefined
       ? { status: 'none' }
-      : { status: 'error' };
+      : {
+          status: 'pr',
+          number: match.number,
+          url: match.url,
+          state: match.state,
+          ...(match.headRefName !== undefined
+            ? { headRefName: match.headRefName }
+            : {}),
+        };
   }
   try {
     const parsed = JSON.parse(stdout) as {
@@ -4686,6 +4752,36 @@ export async function fetchCurrentBranchPullRequest(
   } catch {
     return { status: 'error' };
   }
+}
+
+/**
+ * Lists the repo's PRs whose head branch matches `head` (`owner:branch` or
+ * `branch`). `gh pr list --head` matches the branch name (`headRefName`)
+ * without an `owner:` prefix, so only the branch part is passed to gh.
+ */
+export async function fetchPullRequestsForHead(
+  cwd: string,
+  head: string,
+  repo?: string,
+  env?: Readonly<Record<string, string | undefined>>,
+): Promise<HeadPullRequestsSnapshot> {
+  const branch = headBranchName(head);
+  const gitRoot = findGitRoot(cwd);
+  if (!gitRoot || branch === '') return { status: 'error' };
+  const childEnv = ghEnv(env);
+  const { error, stdout } = await execTrackedGhSubprocess(
+    resolveGhBinary(childEnv, gitRoot),
+    buildHeadPrListArgs(branch, repo),
+    {
+      cwd: gitRoot,
+      timeout: GH_TIMEOUT_MS,
+      maxBuffer: GH_MAX_BUFFER,
+      env: childEnv,
+    },
+  );
+  if (error) return { status: 'error' };
+  const prs = parseHeadPullRequests(stdout);
+  return prs === undefined ? { status: 'error' } : { status: 'ok', prs };
 }
 
 /**

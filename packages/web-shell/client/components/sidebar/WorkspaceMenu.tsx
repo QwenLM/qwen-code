@@ -20,6 +20,7 @@ import {
   EllipsisVerticalIcon,
   ExternalLinkIcon,
   FolderClosedIcon,
+  FolderGit2Icon,
   FolderOpenIcon,
   GitBranchIcon,
   GitForkIcon,
@@ -67,6 +68,7 @@ export interface WorkspaceMenuActions {
   openInManaged?: () => void;
   openInManagedState?: 'open' | 'import' | 'importing';
   openPullRequests?: () => void;
+  openWorktrees?: () => void;
   createGroup?: () => void;
   moveUp?: () => void;
   moveDown?: () => void;
@@ -119,6 +121,7 @@ export function hasWorkspaceMenuActions(
       actions.newWorktreeSession ||
       actions.openInManaged ||
       actions.openPullRequests ||
+      actions.openWorktrees ||
       actions.createGroup ||
       actions.moveUp ||
       actions.moveDown ||
@@ -206,6 +209,22 @@ export function WorkspaceMenu({
     ]);
   }
   const primary: ReactNode[] = [];
+  if (actions.newSession) {
+    primary.push(
+      <DropdownMenuItem key="new" onSelect={actions.newSession}>
+        <SquarePenIcon />
+        {t('sidebar.newTask')}
+      </DropdownMenuItem>,
+    );
+  }
+  if (actions.newWorktreeSession) {
+    primary.push(
+      <DropdownMenuItem key="worktree" onSelect={actions.newWorktreeSession}>
+        <GitForkIcon />
+        {t('sidebar.newWorktreeTask')}
+      </DropdownMenuItem>,
+    );
+  }
   if (actions.rename) {
     primary.push(
       <DropdownMenuItem key="rename" onSelect={actions.rename}>
@@ -238,22 +257,6 @@ export function WorkspaceMenu({
       </DropdownMenuItem>,
     );
   }
-  if (actions.newSession) {
-    primary.push(
-      <DropdownMenuItem key="new" onSelect={actions.newSession}>
-        <SquarePenIcon />
-        {t('sidebar.newTask')}
-      </DropdownMenuItem>,
-    );
-  }
-  if (actions.newWorktreeSession) {
-    primary.push(
-      <DropdownMenuItem key="worktree" onSelect={actions.newWorktreeSession}>
-        <GitForkIcon />
-        {t('sidebar.newWorktreeTask')}
-      </DropdownMenuItem>,
-    );
-  }
   if (actions.openInManaged) {
     const managedState = actions.openInManagedState ?? 'import';
     primary.push(
@@ -282,6 +285,18 @@ export function WorkspaceMenu({
       >
         <GitPullRequestIcon />
         {t('githubPrs.title')}
+      </DropdownMenuItem>,
+    );
+  }
+  if (actions.openWorktrees) {
+    primary.push(
+      <DropdownMenuItem
+        key="worktrees"
+        data-web-shell-workspace-menu-worktrees
+        onSelect={actions.openWorktrees}
+      >
+        <FolderGit2Icon />
+        {t('branchPicker.action.worktrees')}
       </DropdownMenuItem>,
     );
   }

@@ -412,6 +412,11 @@ export interface CompressOptions {
   force: boolean;
   config: Config;
   onPreparedCompaction?: (candidate: ChatCompressionCandidate) => Promise<void>;
+  /** Include the caller's recovery turn in admission, before any completion effects. */
+  prepareRetry?: (summary: Content[]) => {
+    history: Content[];
+    overhead: number;
+  };
   restoreRecentFiles?: boolean;
   getExistingTranscriptPath?: () => Promise<string | undefined>;
   /**
@@ -1975,6 +1980,7 @@ export class ChatCompressionService {
     let extraHistory: Content[] = [];
     let canCalculateNewTokenCount = false;
     let restorationTokenCount = 0;
+    let retryOverhead = 0;
 
     if (!isSummaryEmpty) {
       const transcriptPath = await opts.getExistingTranscriptPath?.();
@@ -2143,6 +2149,7 @@ export class ChatCompressionService {
         !usedCacheSharing &&
         !opts.requestPayloadTooLarge &&
         !opts.repetitiveToolCalls &&
+        !opts.prepareRetry &&
         !coldInputReduced &&
         typeof compressionInputTokenCount === 'number' &&
         compressionInputTokenCount > 0 &&
@@ -2193,8 +2200,12 @@ export class ChatCompressionService {
           curatedHistory,
           slimmingConfig.imageTokenEstimate,
         );
+        // The recovery turn and the provider's system/tool remainder both
+        // occupy the retry window, even when one is much larger than the other.
+        const retry = opts.prepareRetry?.(extraHistory);
+        retryOverhead = retry?.overhead ?? 0;
         const estimatedNewVisibleTokenCount = estimateContentTokens(
-          extraHistory,
+          retry?.history ?? extraHistory,
           slimmingConfig.imageTokenEstimate,
         );
         if (
@@ -2267,7 +2278,8 @@ export class ChatCompressionService {
       // The summary lands in the main model's history, so its window bounds it
       // too even when a larger compaction model produced it.
       opts.repetitiveToolCalls || coldToolCallsFolded
-        ? newTokenCount >= Math.min(budgetWindow, reactiveContextCeiling)
+        ? newTokenCount >= budgetWindow ||
+          newTokenCount + retryOverhead >= reactiveContextCeiling
         : newTokenCount > originalHistoryTokenCount
     ) {
       return {
