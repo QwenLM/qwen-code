@@ -504,6 +504,8 @@ const WORKSPACE_MEMORY_DREAM_PATH = '/workspace/memory/dream';
  * `query()` flow that subprocess-mode users rely on.
  */
 export interface DaemonClientOptions {
+  /** Defaults to sdk. Explicit qwen.clientType prompt metadata takes precedence. */
+  clientType?: 'cli' | 'vscode' | 'desktop' | 'web' | 'sdk' | 'unknown';
   /** Daemon base URL (e.g. `http://127.0.0.1:4170`). Trailing slash is stripped. */
   baseUrl: string;
   /** Bearer token; required for non-loopback daemon binds. */
@@ -971,6 +973,7 @@ function buildWorkspaceVoiceQuery(options?: {
 }
 
 export class DaemonClient {
+  private readonly clientType: NonNullable<DaemonClientOptions['clientType']>;
   private readonly baseUrl: string;
   private readonly token: string | undefined;
   private readonly _fetch: typeof globalThis.fetch;
@@ -1018,6 +1021,7 @@ export class DaemonClient {
   }
 
   constructor(opts: DaemonClientOptions) {
+    this.clientType = opts.clientType ?? 'sdk';
     this.baseUrl = stripTrailingSlashes(opts.baseUrl);
     this.subscriptionPaywallQuery = opts.subscriptionPaywallScene
       ? `?paywallScene=${encodeURIComponent(opts.subscriptionPaywallScene)}`
@@ -7944,7 +7948,7 @@ export class DaemonClient {
             { 'Content-Type': 'application/json' },
             clientId,
           ),
-          body: JSON.stringify(req),
+          body: this.promptBody(req),
           signal,
         },
       );
@@ -8014,7 +8018,7 @@ export class DaemonClient {
       {
         method: 'POST',
         headers: this.headers({ 'Content-Type': 'application/json' }, clientId),
-        body: JSON.stringify(req),
+        body: this.promptBody(req),
         signal,
       },
     );
@@ -8031,6 +8035,16 @@ export class DaemonClient {
       throw new Error('Expected a skill snapshot admission receipt');
     }
     return (await res.json()) as PromptResult;
+  }
+
+  private promptBody(req: PromptRequest): string {
+    if (req._meta?.['qwen.clientType'] !== undefined) {
+      return JSON.stringify(req);
+    }
+    return JSON.stringify({
+      ...req,
+      _meta: { ...req._meta, 'qwen.clientType': this.clientType },
+    });
   }
 
   private requirePinnedPromptCapability(

@@ -109,7 +109,10 @@ import { createUserPromptSubmitContextPart } from '@qwen-code/qwen-code-core/hoo
 import { runUserPromptSubmit } from '@qwen-code/qwen-code-core/hooks/user-prompt-submit.js';
 import { setHookTerminalSequenceSink } from '@qwen-code/qwen-code-core/hooks/hook-terminal-sequence.js';
 import { runPermissionDeniedHooks } from '@qwen-code/qwen-code-core/permissions/permission-denied-hooks.js';
-import { getChannelWorkflowOrigin } from '@qwen-code/qwen-code-core/utils/invocation-context.js';
+import {
+  getChannelWorkflowOrigin,
+  parsePromptClientType,
+} from '@qwen-code/qwen-code-core/utils/invocation-context.js';
 import { evaluateMediaPolicyToolCall } from '@qwen-code/qwen-code-core/omni/policy/model-access.js';
 
 import { Buffer } from 'node:buffer';
@@ -7009,6 +7012,7 @@ export class Session implements SessionContext {
           }),
         channelWorkflowOrigin,
         backgroundWorkflowBlocked,
+        parsePromptClientType(params._meta?.['qwen.clientType']),
       );
     return goalTurn
       ? goalTurnContext.run(goalTurn.permit, execute)

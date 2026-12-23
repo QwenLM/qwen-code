@@ -1110,6 +1110,7 @@ describe('runChannelDaemonWorker', () => {
     });
 
     expect(sdk.DaemonClient).toHaveBeenCalledWith({
+      clientType: 'unknown',
       baseUrl: 'http://127.0.0.1:4170',
       token: 'secret-token',
     });
@@ -1935,6 +1936,7 @@ describe('runChannelDaemonWorker', () => {
     });
 
     expect(sdk.DaemonClient).toHaveBeenCalledWith({
+      clientType: 'unknown',
       baseUrl: 'https://127.0.0.1:4170',
     });
   });
@@ -1960,6 +1962,7 @@ describe('runChannelDaemonWorker', () => {
     });
 
     expect(sdk.DaemonClient).toHaveBeenCalledWith({
+      clientType: 'unknown',
       baseUrl: 'https://[::1]:4170',
     });
   });
@@ -1995,6 +1998,7 @@ describe('runChannelDaemonWorker', () => {
     });
 
     expect(sdk.DaemonClient).toHaveBeenCalledWith({
+      clientType: 'unknown',
       baseUrl: `https://${ownAddress}:4170`,
     });
   });
@@ -2033,6 +2037,7 @@ describe('runChannelDaemonWorker', () => {
     });
 
     expect(sdk.DaemonClient).toHaveBeenCalledWith({
+      clientType: 'unknown',
       baseUrl: 'http://127.0.0.2:4170',
     });
   });
@@ -2081,6 +2086,7 @@ describe('runChannelDaemonWorker', () => {
         loadDaemonSdk: async () => sdk,
       });
       expect(sdk.DaemonClient).toHaveBeenCalledWith({
+        clientType: 'unknown',
         baseUrl: 'http://127.0.0.2:4170',
       });
     } finally {
@@ -2103,6 +2109,7 @@ describe('runChannelDaemonWorker', () => {
     });
 
     expect(sdk.DaemonClient).toHaveBeenCalledWith({
+      clientType: 'unknown',
       baseUrl: 'http://localhost:4170',
     });
   });

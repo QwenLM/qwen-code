@@ -166,6 +166,7 @@ async function handleAttach(argv: AttachArgs): Promise<void> {
     if (shuttingDown) return;
     const client = new DaemonClient({
       baseUrl: target.record.url,
+      clientType: 'cli',
       // Empty string suppresses the SDK's ambient QWEN_SERVER_TOKEN fallback.
       token: resolved.token ?? '',
     });
