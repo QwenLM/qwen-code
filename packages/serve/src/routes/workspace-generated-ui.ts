@@ -6,7 +6,7 @@
 
 import { realpath } from 'node:fs/promises';
 import { join } from 'node:path';
-import type { Application } from 'express';
+import type { Application, RequestHandler } from 'express';
 import {
   BUNDLED_GENERATED_UI_SERVER as server,
   BUNDLED_GENERATED_UI_TOOL as tool,
@@ -23,7 +23,16 @@ import {
   openNoFollowWithParentIdentity,
   readRangeAsync,
 } from '@qwen-code/qwen-code-core/noFollowOpen';
-import { requestHasOperatorAuthority } from '../auth.js';
+import {
+  createPrimaryRuntimeCredentialGate,
+  requestHasOperatorAuthority,
+} from '../auth.js';
+import { CompletionError } from '../inbox/conversation-model.js';
+import {
+  generateUsageView,
+  usageModel,
+  usageRequest,
+} from '../generated-ui-usage.js';
 import {
   isGeneratedUiSettingEnabled,
   resolveGeneratedUiAssets,
@@ -113,19 +122,27 @@ export function registerWorkspaceGeneratedUi(
     workspaceRegistry,
     trustedLoopbackMode,
     daemonEnv,
+    modelEnv,
+    strictGate,
+    runtimeToken,
   }: {
     workspaceRegistry: WorkspaceRegistry;
     trustedLoopbackMode: boolean;
     daemonEnv: Readonly<NodeJS.ProcessEnv>;
+    modelEnv: Readonly<NodeJS.ProcessEnv>;
+    strictGate: RequestHandler;
+    runtimeToken?: string;
   },
 ) {
-  app.get('/workspaces/:workspace/generated-ui/runtime', async (req, res) => {
+  const primary = createPrimaryRuntimeCredentialGate(runtimeToken);
+  const busy = new Set<string>();
+  const handle: RequestHandler = async (req, res) => {
     res.set('Cache-Control', 'no-store');
     if (!requestHasOperatorAuthority(req, trustedLoopbackMode)) {
       res.status(403).json({ code: 'operator_required' });
       return;
     }
-    const workspaceId = req.params.workspace;
+    const workspaceId = req.params['workspace'];
     const entry = workspaceRegistry.getEntryByWorkspaceId(workspaceId);
     if (!entry) return sendWorkspaceMismatch(res, workspaceRegistry);
     const runtime = getActiveWorkspaceRuntime(entry);
@@ -147,25 +164,88 @@ export function registerWorkspaceGeneratedUi(
       res.status(403).json({ code: 'generated_ui_unavailable' });
       return;
     }
-    try {
-      const appHtml = req.method === 'HEAD' ? undefined : await readAppHtml();
+    const authorized = () => {
       if (
         workspaceRegistry.getEntryByWorkspaceId(workspaceId) !== entry ||
         getActiveWorkspaceRuntime(entry) !== runtime ||
         entry.current?.guard.id !== workspaceGeneration
-      )
-        return sendWorkspaceRuntimeUnavailable(res, entry);
+      ) {
+        sendWorkspaceRuntimeUnavailable(res, entry);
+        return false;
+      }
       if (!runtime.trusted || !allowed(runtime, daemonEnv)) {
         res.status(403).json({ code: 'generated_ui_unavailable' });
-      } else if (req.method === 'HEAD') {
-        res.status(204).end();
-      } else if (appHtml) {
-        res.json({ version: 1, workspaceId, workspaceGeneration, appHtml });
-      } else {
-        res.status(503).json({ code: 'generated_ui_unavailable' });
+        return false;
+      }
+      return true;
+    };
+    try {
+      if (req.method !== 'POST') {
+        const appHtml = req.method === 'HEAD' ? undefined : await readAppHtml();
+        if (!authorized()) return;
+        if (req.method === 'HEAD') res.status(204).end();
+        else if (appHtml)
+          res.json({ version: 1, workspaceId, workspaceGeneration, appHtml });
+        else res.status(503).json({ code: 'generated_ui_unavailable' });
+        return;
+      }
+      if (!primary(req)) {
+        res.status(403).json({ code: 'operator_required' });
+        return;
+      }
+      if (!authorized()) return;
+      const input = usageRequest.safeParse(req.body);
+      if (!input.success) {
+        res.status(400).json({ code: 'invalid_usage_request' });
+        return;
+      }
+      if (busy.has(workspaceId)) {
+        res.status(429).json({ code: 'usage_analysis_busy' });
+        return;
+      }
+      const route = usageModel(runtime.workspaceCwd, modelEnv);
+      if (!route) {
+        res.status(409).json({ code: 'usage_model_unconfigured' });
+        return;
+      }
+      busy.add(workspaceId);
+      const controller = new AbortController();
+      const cancel = () => controller.abort();
+      res.once('close', cancel);
+      const timer = setTimeout(cancel, 55_000);
+      try {
+        const result = await generateUsageView(
+          route,
+          input.data,
+          controller.signal,
+        );
+        if (res.destroyed || !authorized()) return;
+        if (controller.signal.aborted)
+          res.status(504).json({ code: 'usage_model_timeout' });
+        else if (!result) res.status(422).json({ code: 'invalid_usage_view' });
+        else res.json(result);
+      } catch (error) {
+        if (res.destroyed || !authorized()) return;
+        let status = 422;
+        if (controller.signal.aborted) status = 504;
+        else if (error instanceof CompletionError) {
+          if (error.code === 'rateLimited') status = 429;
+          else if (error.code === 'timeout') status = 504;
+          else if (error.code === 'unavailable')
+            status = error.httpStatus && error.httpStatus < 500 ? 403 : 503;
+        }
+        res.status(status).json({ code: 'usage_analysis_failed' });
+      } finally {
+        clearTimeout(timer);
+        res.off('close', cancel);
+        busy.delete(workspaceId);
       }
     } catch {
-      res.status(503).json({ code: 'generated_ui_unavailable' });
+      res
+        .status(req.method === 'POST' ? 403 : 503)
+        .json({ code: 'generated_ui_unavailable' });
     }
-  });
+  };
+  app.get('/workspaces/:workspace/generated-ui/runtime', handle);
+  app.post('/workspaces/:workspace/generated-ui/usage', strictGate, handle);
 }

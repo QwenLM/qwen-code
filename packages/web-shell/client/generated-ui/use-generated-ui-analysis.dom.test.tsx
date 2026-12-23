@@ -222,10 +222,14 @@ it('releases a stalled request at the model deadline even if the transport ignor
   try {
     const started = Promise.withResolvers<void>();
     const delayed = Promise.withResolvers<Response>();
-    const running = hook.result.current.run(async () => {
-      started.resolve();
-      return delayed.promise;
+    let running: Promise<void>;
+    act(() => {
+      running = hook.result.current.run(async () => {
+        started.resolve();
+        return delayed.promise;
+      });
     });
+    expect(hook.result.current.attempt).toBe('running');
     await started.promise;
     await act(async () => {
       deadline.abort(new DOMException('timeout', 'TimeoutError'));
@@ -246,9 +250,12 @@ it('aborts in-flight generation on close, ignores late results and coalesces dup
   const hook = renderHook(() => useGeneratedUiAnalysis(page));
   const delayed = Promise.withResolvers<Response>();
   const start = Promise.withResolvers<AbortSignal>();
-  const running = hook.result.current.run(async (_data, signal) => {
-    start.resolve(signal);
-    return delayed.promise;
+  let running!: Promise<void>;
+  act(() => {
+    running = hook.result.current.run(async (_data, signal) => {
+      start.resolve(signal);
+      return delayed.promise;
+    });
   });
   const signal = await start.promise;
   const duplicate = vi.fn(success);
@@ -279,7 +286,10 @@ it('cannot let late denial or an old callback affect a new authorization lifetim
   const delayed = Promise.withResolvers<Response>();
   page.request.mockReturnValueOnce(delayed.promise);
   const old = hook.result.current.run;
-  const running = old(success);
+  let running!: Promise<void>;
+  act(() => {
+    running = old(success);
+  });
   hook.rerender({ ...page, request: fixture().request });
   await act(() => hook.result.current.run(success));
   delayed.resolve(status(403));

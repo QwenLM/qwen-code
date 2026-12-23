@@ -1054,6 +1054,7 @@ function DaemonStatusDialogInner({
   onOpenSession,
   onOpenWorktrees,
   currentSessionId,
+  usageWorkspaceCwd,
   managedLocalOpsEnabled = hasManagedAppMarker(),
 }: {
   onChangeTarget: (daemonOrigin: string, token?: string) => boolean | void;
@@ -1070,6 +1071,7 @@ function DaemonStatusDialogInner({
   onOpenSession?: (sessionId: string, workspaceCwd?: string) => void;
   onOpenWorktrees?: () => void;
   currentSessionId?: string;
+  usageWorkspaceCwd?: string;
   managedLocalOpsEnabled?: boolean;
 }) {
   const { t, language, isRtl } = useI18n();
@@ -1523,6 +1525,18 @@ function DaemonStatusDialogInner({
   const loading = summary.loading || full.loading;
   const availability = useDaemonAvailability();
   const unavailable = availability !== 'available';
+  const usageWorkspaces =
+    standalone &&
+    !managedOpsActive &&
+    !unavailable &&
+    usageWorkspaceCwd &&
+    workspace.status === 'connected'
+      ? workspace.capabilities?.workspaces?.filter(
+          (item) => item.cwd === usageWorkspaceCwd,
+        )
+      : undefined;
+  const usageWorkspace =
+    usageWorkspaces?.length === 1 ? usageWorkspaces[0] : undefined;
 
   // Pick the fresher overload source between summary and full: compare
   // timestamps first so a failed poll retaining a strictly newer summary
@@ -2765,7 +2779,21 @@ function DaemonStatusDialogInner({
               <div className={styles.empty}>{t('daemon.usage.failed')}</div>
             }
           >
-            <UsageDashboardTab />
+            <UsageDashboardTab
+              key={workspace.baseUrl}
+              analysisHost={
+                usageWorkspace?.trusted &&
+                usageWorkspace.workspaceGeneration &&
+                !usageWorkspace.kind &&
+                !usageWorkspace.ssh
+                  ? {
+                      workspace: usageWorkspace,
+                      baseUrl: workspace.baseUrl,
+                      request: managedOpsRequester,
+                    }
+                  : undefined
+              }
+            />
           </ErrorBoundary>
         </div>
       )}
@@ -2897,6 +2925,7 @@ export function DaemonStatusDialog({
   onOpenSession,
   onOpenWorktrees,
   currentSessionId,
+  usageWorkspaceCwd,
   managedLocalOpsEnabled,
 }: {
   onChangeTarget?: (daemonOrigin: string, token?: string) => boolean | void;
@@ -2911,6 +2940,7 @@ export function DaemonStatusDialog({
   onOpenSession?: (sessionId: string, workspaceCwd?: string) => void;
   onOpenWorktrees?: () => void;
   currentSessionId?: string;
+  usageWorkspaceCwd?: string;
   managedLocalOpsEnabled?: boolean;
 } = {}) {
   const { t } = useI18n();
@@ -2938,6 +2968,7 @@ export function DaemonStatusDialog({
         onOpenSession={onOpenSession}
         onOpenWorktrees={onOpenWorktrees}
         currentSessionId={currentSessionId}
+        usageWorkspaceCwd={usageWorkspaceCwd}
         managedLocalOpsEnabled={managedLocalOpsEnabled}
       />
     </ErrorBoundary>

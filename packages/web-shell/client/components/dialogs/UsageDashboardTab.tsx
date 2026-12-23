@@ -4,7 +4,13 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useRef, useState } from 'react';
+import { useContext, useEffect, useId, useRef, useState } from 'react';
+import { McpAppReadOnlyContext } from '../../mcpAppHostContext';
+import type { GeneratedUiPage } from '../../generated-ui/use-generated-ui-analysis';
+import { ErrorBoundary } from '../ErrorBoundary';
+import { Button } from '../ui/button';
+import { UsageAnalysis } from './UsageAnalysis';
+import { usageAnalysisMessages } from './usage-analysis-messages';
 import {
   useUsageDashboard,
   type DaemonUsageRange,
@@ -209,8 +215,24 @@ function MiniBars({
  * charts for the range. Mounts only when the tab is active, so the aggregate
  * loads on demand; the daemon caches it per range.
  */
-export function UsageDashboardTab() {
+export function UsageDashboardTab({
+  analysisHost,
+}: { analysisHost?: Omit<GeneratedUiPage, 'usage'> } = {}) {
   const { t, language } = useI18n();
+  const analysisLabels = usageAnalysisMessages[language];
+  const analysisId = useId();
+  const [analyze, setAnalyze] = useState(false);
+  const readOnly = useContext(McpAppReadOnlyContext);
+  const showAnalysis =
+    !readOnly && import.meta.env.MODE !== 'transcript' && Boolean(analysisHost);
+  useEffect(() => {
+    if (!analyze) return;
+    const hide = () => {
+      if (document.hidden) setAnalyze(false);
+    };
+    document.addEventListener('visibilitychange', hide);
+    return () => document.removeEventListener('visibilitychange', hide);
+  }, [analyze]);
   const labels = usageDashboardMessages[language];
   const [range, setRange] = useState<DaemonUsageRange>('today');
   const [date, setDate] = useState<string>();
@@ -439,15 +461,55 @@ export function UsageDashboardTab() {
             {t('daemon.usage.tokensConsumed')}
           </div>
         </div>
-        <button
-          type="button"
-          className={styles.refresh}
-          onClick={() => void reload()}
-          disabled={loading}
-        >
-          {t('daemon.refresh')}
-        </button>
+        <div className={styles.heroActions}>
+          {showAnalysis && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="pointer-coarse:min-h-11"
+              aria-expanded={analyze}
+              aria-controls={analyze ? analysisId : undefined}
+              onClick={() => setAnalyze(!analyze)}
+            >
+              {analysisLabels.title}
+            </Button>
+          )}
+          <button
+            type="button"
+            className={styles.refresh}
+            onClick={() => void reload()}
+            disabled={loading}
+          >
+            {t('daemon.refresh')}
+          </button>
+        </div>
       </header>
+      {showAnalysis && analyze && analysisHost && !loading && (
+        <ErrorBoundary
+          label="usage-analysis"
+          fallback={<p role="status">{analysisLabels.failed}</p>}
+        >
+          <UsageAnalysis
+            key={JSON.stringify([
+              analysisHost.workspace.id,
+              analysisHost.workspace.workspaceGeneration,
+              range,
+              date,
+              dashboard.generatedAt,
+            ])}
+            id={analysisId}
+            page={{
+              ...analysisHost,
+              usage: {
+                dashboard,
+                range,
+                date: date === 'yesterday' ? yesterday : date,
+              },
+            }}
+          />
+        </ErrorBoundary>
+      )}
 
       <div className={styles.stats}>
         <Stat label={t('daemon.usage.sessions')} value={summary.sessions} />

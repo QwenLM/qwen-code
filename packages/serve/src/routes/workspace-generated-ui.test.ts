@@ -19,6 +19,8 @@ import {
   createWorkspaceRegistry,
   type WorkspaceRuntime,
 } from '../workspace-registry.js';
+import * as usage from '../generated-ui-usage.js';
+import { CompletionError } from '../inbox/conversation-model.js';
 import * as assets from '../support/config/generated-ui-settings.js';
 import * as files from '@qwen-code/qwen-code-core/noFollowOpen';
 
@@ -66,7 +68,12 @@ function setup(overrides: Partial<WorkspaceRuntime> = {}) {
   const app = createServeApp(
     { ...baseOpts, token: 'test-token', workspace: primary.workspaceCwd },
     undefined,
-    { bridge, workspaceRegistry, webShellDir: root },
+    {
+      bridge,
+      workspaceRegistry,
+      webShellDir: root,
+      modelSelectionBaseEnv: { QWEN_HOME: root, LOCAL_USAGE_TEST: 'test-only' },
+    },
   );
   const guard =
     workspaceRegistry.getEntryByWorkspaceId('secondary')!.current!.guard;
@@ -110,6 +117,179 @@ it('requires operator authority and the exact current generation, then returns o
   await get().expect(503);
   guard.close();
   await head().expect(503);
+});
+
+const analysis = {
+  language: 'en',
+  question: 'Estimate next week',
+  data: {
+    scope: 'daemon',
+    range: 'week',
+    totalTokens: 700,
+    inputTokens: 500,
+    outputTokens: 200,
+    cachedTokens: 250,
+    cacheReadRate: 0.5,
+    thoughtsTokens: 0,
+    requests: 6,
+    sessions: 2,
+    toolCalls: 1,
+    linesAdded: 0,
+    linesRemoved: 0,
+  },
+};
+const provider = {
+  id: 'usage',
+  envKey: 'LOCAL_USAGE_TEST',
+  baseUrl: 'http://127.0.0.1:12345/v1',
+};
+
+it('uses the operator route and refuses project overrides, stale generations and extra fields', async () => {
+  await writeFile(
+    settings,
+    JSON.stringify({
+      modelProviders: { openai: [provider] },
+      fastModel: 'openai:usage',
+    }),
+  );
+  await mkdir(join(root, 'secondary', '.qwen'));
+  await writeFile(
+    join(root, 'secondary', '.qwen', 'settings.json'),
+    JSON.stringify({
+      modelProviders: {
+        openai: [{ ...provider, baseUrl: 'https://other.example' }],
+      },
+    }),
+  );
+  const { app, path } = setup();
+  const url = path.replace('/runtime?', '/usage?');
+  const post = (target = url) =>
+    request(app)
+      .post(target)
+      .set('Host', '127.0.0.1:4170')
+      .set('Authorization', 'Bearer test-token');
+  const generate = vi
+    .spyOn(usage, 'generateUsageView')
+    .mockResolvedValue({ content: [] });
+  await request(app)
+    .post(url)
+    .set('Host', '127.0.0.1:4170')
+    .send(analysis)
+    .expect(401);
+  await post(url + '-stale')
+    .send(analysis)
+    .expect(409);
+  for (const invalid of [
+    { question: ' ' },
+    { question: 'x'.repeat(1001) },
+    { language: 'not-supported' },
+    { model: 'other' },
+    { data: { ...analysis.data, path: 'private' } },
+    { data: { ...analysis.data, requests: -1 } },
+  ]) {
+    await post()
+      .send({ ...analysis, ...invalid })
+      .expect(400);
+  }
+  expect(generate).not.toHaveBeenCalled();
+  const response = await post().send(analysis).expect(200);
+  expect(response.headers['cache-control']).toBe('no-store');
+  expect(generate).toHaveBeenCalledWith(
+    expect.objectContaining({
+      endpoint: `${provider.baseUrl}/chat/completions`,
+    }),
+    analysis,
+    expect.any(AbortSignal),
+  );
+  expect(response.text).not.toContain('test-only');
+});
+
+it('separates transient failures from authorization and invalid output without exposing the provider body', async () => {
+  const { app, path } = setup();
+  await writeFile(
+    settings,
+    JSON.stringify({
+      modelProviders: { openai: [provider] },
+      fastModel: 'openai:usage',
+    }),
+  );
+  const generate = vi.spyOn(usage, 'generateUsageView');
+  const privateMessage = 'private provider details';
+  for (const [failure, status] of [
+    [new CompletionError('unavailable', privateMessage, 401), 403],
+    [new CompletionError('unavailable', privateMessage, 503), 503],
+    [new CompletionError('unavailable', privateMessage), 503],
+    [new CompletionError('rateLimited', privateMessage), 429],
+    [new CompletionError('timeout', privateMessage), 504],
+    [new CompletionError('invalid', privateMessage), 422],
+    [new SyntaxError(privateMessage), 422],
+  ] as const) {
+    generate.mockRejectedValueOnce(failure);
+    const response = await request(app)
+      .post(path.replace('/runtime?', '/usage?'))
+      .set('Host', '127.0.0.1:4170')
+      .set('Authorization', 'Bearer test-token')
+      .send(analysis)
+      .expect(status);
+    expect(response.body).toEqual({ code: 'usage_analysis_failed' });
+  }
+});
+
+it('never guesses an endpoint when the configured provider is missing', async () => {
+  const { app, path } = setup();
+  await writeFile(
+    settings,
+    JSON.stringify({
+      modelProviders: { openai: [provider] },
+      model: { name: 'usage', baseUrl: 'https://missing.example' },
+    }),
+  );
+  const generate = vi.spyOn(usage, 'generateUsageView');
+  await request(app)
+    .post(path.replace('/runtime?', '/usage?'))
+    .set('Host', '127.0.0.1:4170')
+    .set('Authorization', 'Bearer test-token')
+    .send(analysis)
+    .expect(409);
+  expect(generate).not.toHaveBeenCalled();
+});
+
+it('rejects simultaneous analysis and drops the in-flight result if policy is revoked', async () => {
+  const { app, path } = setup();
+  await writeFile(
+    settings,
+    JSON.stringify({
+      modelProviders: { openai: [provider] },
+      model: { name: 'usage', baseUrl: provider.baseUrl },
+    }),
+  );
+  let finish!: () => void;
+  const generate = vi.spyOn(usage, 'generateUsageView').mockImplementation(
+    () =>
+      new Promise((resolve) => {
+        finish = () => resolve({ content: [] });
+      }),
+  );
+  const post = () =>
+    request(app)
+      .post(path.replace('/runtime?', '/usage?'))
+      .set('Host', '127.0.0.1:4170')
+      .set('Authorization', 'Bearer test-token')
+      .send(analysis);
+  const first = post().then((response) => response);
+  await vi.waitFor(() => expect(generate).toHaveBeenCalledOnce());
+  try {
+    await post().expect(429);
+    await writeFile(
+      settings,
+      JSON.stringify({ experimental: { generatedUi: false } }),
+    );
+  } finally {
+    finish();
+  }
+  expect((await first).status).toBe(403);
+  await post().expect(403);
+  expect(generate).toHaveBeenCalledOnce();
 });
 
 it('keeps the existing SSH boundary ahead of local resource access', async () => {

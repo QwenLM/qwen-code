@@ -21,7 +21,7 @@ import { usageSnapshot, type UsageSelection } from './usage-snapshot';
 
 type Surface = ComponentProps<typeof GeneratedUiSurface>;
 type Snapshot = NonNullable<ReturnType<typeof usageSnapshot>>;
-interface Page {
+export interface GeneratedUiPage {
   baseUrl: string;
   /** Use a stable REST binding for one daemon and credential lifetime. */
   request: ReturnType<typeof createDaemonRestRequest>;
@@ -93,7 +93,15 @@ async function generate(
   }
 }
 
-export function useGeneratedUiAnalysis(page: Page | null) {
+type Attempt = 'idle' | 'running' | 'failed' | 'expired';
+
+export function useGeneratedUiAnalysis(page: GeneratedUiPage | null): {
+  surface: Surface | undefined;
+  run: (analyze: Analyze) => Promise<void>;
+  close: () => void;
+  ready: boolean;
+  attempt: Attempt;
+} {
   const readOnly = useContext(McpAppReadOnlyContext);
   const workspace = page?.workspace;
   const snapshot =
@@ -122,6 +130,7 @@ export function useGeneratedUiAnalysis(page: Page | null) {
     null,
   );
   const pending = useRef<AbortController | null>(null);
+  const [attempt, setAttempt] = useState<Attempt>('idle');
   const [current, setCurrent] = useState<{
     owner: typeof owner;
     surface: Surface;
@@ -134,10 +143,12 @@ export function useGeneratedUiAnalysis(page: Page | null) {
     pending.current?.abort();
     pending.current = null;
     setCurrent(undefined);
+    setAttempt('idle');
   }
 
   useLayoutEffect(() => {
     setCurrent(undefined);
+    setAttempt('idle');
     if (!expiresAt) return;
     active.current = { owner };
     const timer = setTimeout(() => {
@@ -145,6 +156,7 @@ export function useGeneratedUiAnalysis(page: Page | null) {
       pending.current?.abort();
       pending.current = null;
       setCurrent(undefined);
+      setAttempt('expired');
     }, expiresAt - Date.now());
     return () => {
       clearTimeout(timer);
@@ -173,6 +185,7 @@ export function useGeneratedUiAnalysis(page: Page | null) {
       return;
     const controller = new AbortController();
     pending.current = controller;
+    setAttempt('running');
     const { signal } = controller;
     const { id, workspaceGeneration } = workspace;
     const path = `/workspaces/${encodeURIComponent(id)}/generated-ui/runtime?workspaceGeneration=${encodeURIComponent(workspaceGeneration)}`;
@@ -213,13 +226,13 @@ export function useGeneratedUiAnalysis(page: Page | null) {
           !runtime.appHtml.trim() ||
           new TextEncoder().encode(runtime.appHtml).length > 1024 * 1024
         )
-          return close();
+          throw new Error('Invalid runtime');
         host = { scopeId, baseUrl: page.baseUrl, appHtml: runtime.appHtml };
       }
       if (signal.aborted || Date.now() >= snapshot.expiresAt) return;
       const result = await generate(analyze, snapshot.data, signal);
       if (signal.aborted) return;
-      if (!result) return close();
+      if (!result) throw new Error('Invalid analysis');
       await access('HEAD');
       if (signal.aborted || Date.now() >= snapshot.expiresAt) return;
       const analysis: Surface['analysis'] =
@@ -228,11 +241,21 @@ export function useGeneratedUiAnalysis(page: Page | null) {
           : { status: 'ready', view: { scopeId, result } };
       binding.surface = { host, analysis };
       setCurrent({ owner, surface: binding.surface });
+      setAttempt('idle');
     } catch {
-      if (!signal.aborted) close();
+      if (!signal.aborted) {
+        close();
+        setAttempt('failed');
+      }
     } finally {
       if (pending.current === controller) pending.current = null;
     }
   }
-  return { surface, run, close };
+  return {
+    surface,
+    run,
+    close,
+    ready: Boolean(snapshot) && attempt !== 'expired',
+    attempt,
+  };
 }

@@ -3475,7 +3475,9 @@ export function createServeApp(
   if (webShellDir && !sandboxed && !hostedHarness && !deps.managedLocalWeb) {
     mountLazyRoutes(app, {
       match: (req) =>
-        /^\/workspaces\/[^/]+\/generated-ui\/runtime\/?$/i.test(req.path),
+        /^\/workspaces\/[^/]+\/generated-ui\/(?:runtime|usage)\/?$/i.test(
+          req.path,
+        ),
       register: async (r) =>
         (
           await import('./routes/workspace-generated-ui.js')
@@ -3483,6 +3485,9 @@ export function createServeApp(
           workspaceRegistry,
           trustedLoopbackMode,
           daemonEnv: daemonEnvAtBoot,
+          modelEnv: deps.modelSelectionBaseEnv ?? daemonEnvAtBoot,
+          runtimeToken: opts.token,
+          strictGate: mutate({ strict: true }),
         }),
     });
   }

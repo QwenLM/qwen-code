@@ -901,12 +901,16 @@ describe('daemonTelemetryMiddleware — recordRequest seam', () => {
     },
   );
 
-  it.each(['GET', 'HEAD'])(
-    'attributes %s of the local view runtime to the selected workspace',
-    (method) => {
+  it.each([
+    ['GET', 'runtime'],
+    ['HEAD', 'runtime'],
+    ['POST', 'usage'],
+  ])(
+    'attributes %s of the local view to the selected workspace',
+    (method, operation) => {
       const res = mockRes(200);
       daemonTelemetryMiddleware(() => '/workspace/secondary')(
-        mockReq(method, '/workspaces/ws-secondary/generated-ui/runtime'),
+        mockReq(method, `/workspaces/ws-secondary/generated-ui/${operation}`),
         res,
         vi.fn() as unknown as NextFunction,
       );
@@ -914,7 +918,7 @@ describe('daemonTelemetryMiddleware — recordRequest seam', () => {
       expect(coreMocks.withDaemonRequestSpan).toHaveBeenLastCalledWith(
         expect.objectContaining({
           method,
-          route: `${method} /workspaces/:workspace/generated-ui/runtime`,
+          route: `${method} /workspaces/:workspace/generated-ui/${operation}`,
           workspaceHash: 'hash:/workspace/secondary',
         }),
         expect.any(Function),

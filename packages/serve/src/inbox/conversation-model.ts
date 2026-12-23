@@ -74,6 +74,7 @@ export class CompletionError extends Error {
   constructor(
     readonly code: CompletionErrorCode,
     message = 'Inbox model failed',
+    readonly httpStatus?: number,
   ) {
     super(message);
     this.name = 'CompletionError';
@@ -498,6 +499,7 @@ async function completeWithOptions(
     throw new CompletionError(
       response.ok ? 'invalid' : 'unavailable',
       'Inbox model failed',
+      response.status,
     );
   }
   const chunks: Uint8Array[] = [];
