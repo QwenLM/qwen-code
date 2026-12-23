@@ -15,6 +15,7 @@ import {
   readFile,
   realpath,
   rm,
+  utimes,
   writeFile,
 } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -522,8 +523,17 @@ describe('workspace session history export', () => {
         'workspaceContentRegisteredBy',
       );
       expect((await store.list()).artifacts).toMatchObject([
-        { workspacePath: report },
+        { workspacePath: report, status: 'available' },
       ]);
+      await writeFile(file, 'next-edit');
+      await utimes(file, 1, 1);
+      expect((await store.list()).artifacts[0]?.status).toBe('changed');
+      await writeFile(file, 'new-files');
+      await utimes(file, 2, 2);
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 6_000);
+      expect((await store.list()).artifacts[0]?.status).toBe('available');
+      clock.mockRestore();
+
       const { manifest, records } = await unpack((await requestFiles()).body);
       expect(manifest).toMatchObject({
         artifactMode: 'partial',

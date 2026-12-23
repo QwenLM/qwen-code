@@ -698,10 +698,12 @@ export class SessionArtifactStore {
                 item,
                 ++this.receivedSeq,
                 options.trustedPublisher === true,
-                // Replaying a past tool result can restore its card, but the
-                // file on disk today may have been edited since that turn.
-                { hashWorkspaceContent: !options.fromReplay },
               );
+              // Replay needs today's digest to detect later edits, but it
+              // cannot establish what the tool wrote in the original turn.
+              if (options.fromReplay) {
+                delete normalized.registeredWorkspaceContent;
+              }
               if (
                 normalized.toolName === 'video_gen' &&
                 normalized.workspacePath
