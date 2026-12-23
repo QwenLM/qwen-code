@@ -244,10 +244,6 @@ public final class LocalProcessRuntimeProvisioner
      * redirection and optional pre-spawn Linux cgroup enrollment.
      */
     public LocalProcessRuntimeProvisioner withWarmPoolSize(int poolSize) {
-        return withWarmPoolSize(poolSize, false);
-    }
-
-    public LocalProcessRuntimeProvisioner withWarmPoolSize(int poolSize, boolean optimizeStandbyForSize) {
         if (poolSize < 0 || poolSize > LocalWarmWorkerPool.MAX_POOL_SIZE) {
             throw new IllegalArgumentException("Warm worker pool size must be between 0 and "
                     + LocalWarmWorkerPool.MAX_POOL_SIZE);
@@ -258,8 +254,7 @@ public final class LocalProcessRuntimeProvisioner
         if (poolSize == 0) {
             return installWarmPool(null);
         }
-        return installWarmPool(new LocalWarmWorkerPool(
-                () -> standbyWorkerProcess(optimizeStandbyForSize), poolSize));
+        return installWarmPool(new LocalWarmWorkerPool(this::workerProcess, poolSize));
     }
 
     int warmPoolReadyCount() {
@@ -920,10 +915,6 @@ public final class LocalProcessRuntimeProvisioner
     }
 
     private ProcessBuilder workerProcess() {
-        return workerProcess(false);
-    }
-
-    private ProcessBuilder workerProcess(boolean optimizeForSize) {
         // The ephemeral provisioner has no durable store to create the state
         // directory, and ProcessBuilder.start fails on a missing working
         // directory. Ensure it here, immediately before spawn, so create()
@@ -950,37 +941,25 @@ public final class LocalProcessRuntimeProvisioner
                 .redirectError(ProcessBuilder.Redirect.DISCARD);
         removeControlPlaneEnvironment(builder.environment());
         builder.command(buildWorkerCommand(command, builder.environment(),
-                applyDefaultNodeHeapLimit, optimizeForSize));
+                applyDefaultNodeHeapLimit));
         return builder;
     }
 
-    private ProcessBuilder standbyWorkerProcess(boolean optimizeForSize) {
-        return workerProcess(optimizeForSize);
-    }
-
     static final String WORKER_MAX_OLD_SPACE_SIZE_FLAG = "--max-old-space-size=512";
-    static final String WORKER_OPTIMIZE_FOR_SIZE_FLAG = "--optimize-for-size";
 
     static List<String> buildWorkerCommand(List<String> baseCommand, Map<String, String> environment,
-            boolean applyDefaultHeapLimit, boolean optimizeForSize) {
+            boolean applyDefaultHeapLimit) {
         if (baseCommand.size() < 2) {
             return baseCommand;
         }
-        boolean addOptimizeForSize = optimizeForSize
-                && !baseCommand.contains(WORKER_OPTIMIZE_FOR_SIZE_FLAG);
         boolean addDefaultHeapLimit = applyDefaultHeapLimit
                 && !hasExplicitOldSpaceLimit(baseCommand, environment);
-        if (!addOptimizeForSize && !addDefaultHeapLimit) {
+        if (!addDefaultHeapLimit) {
             return baseCommand;
         }
-        List<String> resolved = new ArrayList<>(baseCommand.size() + 2);
+        List<String> resolved = new ArrayList<>(baseCommand.size() + 1);
         resolved.add(baseCommand.get(0));
-        if (addOptimizeForSize) {
-            resolved.add(WORKER_OPTIMIZE_FOR_SIZE_FLAG);
-        }
-        if (addDefaultHeapLimit) {
-            resolved.add(WORKER_MAX_OLD_SPACE_SIZE_FLAG);
-        }
+        resolved.add(WORKER_MAX_OLD_SPACE_SIZE_FLAG);
         resolved.addAll(baseCommand.subList(1, baseCommand.size()));
         return resolved;
     }

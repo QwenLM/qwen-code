@@ -478,6 +478,9 @@ export function selectShellCapturePublisher(
         publisher: selected,
       };
     },
+    discardWorkerRun(executionCallId) {
+      remotePublishers.discardWorkerRun?.(executionCallId);
+    },
     releaseExecution(executionCallId) {
       remotePublishers.releaseExecution(executionCallId);
     },
@@ -498,6 +501,12 @@ function wrapExternalPublicationPublisher(
     get hasInstalledPublication() {
       return fallback.hasInstalledPublication;
     },
+    get retiresOnDrainProof() {
+      return (
+        externalPublication.retiresOnDrainProof === true ||
+        fallback.retiresOnDrainProof === true
+      );
+    },
     async prepare(request) {
       if (
         !request.capture.background &&
@@ -515,10 +524,15 @@ function wrapExternalPublicationPublisher(
         publisher: prepared.publisher ?? fallback,
       };
     },
-    discardWorkerRun(executionCallId) {
-      fallback.discardWorkerRun?.(executionCallId);
+    async discardWorkerRun(executionCallId) {
+      if (externalPublication.hasExecution(executionCallId)) {
+        await externalPublication.discardWorkerRun?.(executionCallId);
+        return;
+      }
+      await fallback.discardWorkerRun?.(executionCallId);
     },
     releaseExecution(executionCallId) {
+      externalPublication.releaseExecution?.(executionCallId);
       fallback.releaseExecution?.(executionCallId);
     },
   };
@@ -903,7 +917,13 @@ export function registerManagedContextRoutes(
         if (!isActive()) return false;
         const binding = installations.installed(reference.sessionId);
         if (!binding || binding.cwdRelative !== cwdRelative) return false;
-        return mount.revalidateDirectory(cwdRelative);
+        if (!(await mount.revalidateDirectory(cwdRelative))) return false;
+        const current = installations.installed(reference.sessionId);
+        return (
+          isActive() &&
+          current !== undefined &&
+          current.cwdRelative === cwdRelative
+        );
       };
       const createBaseToolSet = async (): Promise<ManagedToolSet> => ({
         ...cache.getOrCreate({

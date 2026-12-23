@@ -448,4 +448,22 @@ describe('managed-runtime-http', () => {
     expect(result.status).toBe(200);
     expect(JSON.parse(result.body)).toEqual({ body: { value: '你好世界' } });
   });
+
+  it('runs global middleware before matched routes and rejects path-scoped use()', async () => {
+    const app = createManagedRuntimeHttpApp();
+    const order: string[] = [];
+    expect(() => app.use('/scoped', () => {})).toThrow('path-scoped app.use()');
+    app.use((_req: Request, _res: Response, next: () => void) => {
+      order.push('global');
+      next();
+    });
+    app.post('/ordered', (_req: Request, res: Response) => {
+      order.push('route');
+      res.status(200).json({ ok: true });
+    });
+    const { port } = await startServer(app);
+    const response = await sendRaw(port, 'POST', '/ordered', {});
+    expect(response.status).toBe(200);
+    expect(order).toEqual(['global', 'route']);
+  });
 });

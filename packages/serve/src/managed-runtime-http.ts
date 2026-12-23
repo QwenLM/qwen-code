@@ -610,7 +610,11 @@ export function createManagedRuntimeHttpApp(): Application {
       }
     }
 
-    if (matchedChains.length === 0 && globalMiddleware.length === 0) {
+    const chains =
+      globalMiddleware.length > 0
+        ? [{ params: {}, handlers: globalMiddleware }, ...matchedChains]
+        : matchedChains;
+    if (chains.length === 0) {
       rawRes.statusCode = 404;
       rawRes.end();
       return;
@@ -624,8 +628,8 @@ export function createManagedRuntimeHttpApp(): Application {
       handlerIndex: number,
       currentError?: unknown,
     ): void => {
-      if (chainIndex < matchedChains.length) {
-        const chain = matchedChains[chainIndex]!;
+      if (chainIndex < chains.length) {
+        const chain = chains[chainIndex]!;
         req.params = chain.params;
         const handlers = chain.handlers;
         for (let i = handlerIndex; i < handlers.length; i++) {
@@ -666,40 +670,6 @@ export function createManagedRuntimeHttpApp(): Application {
         return;
       }
 
-      const globalOffset = chainIndex - matchedChains.length;
-      if (globalOffset === 0) {
-        for (let i = handlerIndex; i < globalMiddleware.length; i++) {
-          const fn = globalMiddleware[i]!;
-          const isErrorHandler = fn.length === 4;
-          if (currentError !== undefined && !isErrorHandler) continue;
-          if (currentError === undefined && isErrorHandler) continue;
-
-          let nextCalled = false;
-          const next: NextFunction = (nextErr?: unknown) => {
-            if (nextCalled) return;
-            nextCalled = true;
-            runPipeline(chainIndex, i + 1, nextErr);
-          };
-
-          try {
-            const ret: unknown = isErrorHandler
-              ? (fn as ErrorRequestHandler)(currentError, req, res, next)
-              : (fn as RequestHandler)(req, res, next);
-            if (
-              ret &&
-              typeof (ret as PromiseLike<unknown>).then === 'function'
-            ) {
-              (ret as PromiseLike<unknown>).then(undefined, (err: unknown) => {
-                next(err ?? new Error('Middleware rejected.'));
-              });
-            }
-          } catch (err) {
-            next(err ?? new Error('Middleware threw.'));
-          }
-          return;
-        }
-      }
-
       if (rawRes.writableEnded) return;
       if (currentError !== undefined) {
         if (!rawRes.headersSent) {
@@ -735,12 +705,14 @@ export function createManagedRuntimeHttpApp(): Application {
     put: (pattern: string, ...handlers: HandlerInput[]) =>
       registerRoute('PUT', pattern, handlers),
     use: (...args: unknown[]) => {
-      const handlers = flattenHandlers(
-        (typeof args[0] === 'string'
-          ? args.slice(1)
-          : args) as readonly HandlerInput[],
+      if (typeof args[0] === 'string') {
+        throw new Error(
+          'Managed Runtime HTTP router does not support path-scoped app.use().',
+        );
+      }
+      globalMiddleware.push(
+        ...flattenHandlers(args as readonly HandlerInput[]),
       );
-      globalMiddleware.push(...handlers);
       return app;
     },
   }) as unknown as Application;

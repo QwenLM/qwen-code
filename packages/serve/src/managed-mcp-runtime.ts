@@ -9,7 +9,9 @@ import {
   type ManagedExtensionEnvironmentOptions,
 } from './managed-extension-environment.js';
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import {
   DEFAULT_INHERITED_ENV_VARS,
@@ -118,6 +120,7 @@ const MAX_OPERATIONS = 1024;
 const MAX_EVICTED_OPERATIONS = 4096;
 const MAX_EVICTED_REPLAY_BYTES = 8 * 1024 * 1024;
 const MAX_EVICTED_REPLAY_ENTRIES = 4096;
+const MAX_SPOOLED_REPLAY_BYTES = 64 * 1024 * 1024;
 const MAX_MANIFEST_BYTES = 1024 * 1024;
 const MAX_RESULT_BYTES = 60 * 1024;
 const MAX_CATALOG_CATEGORY_BYTES = 16 * 1024;
@@ -323,11 +326,14 @@ export class ManagedMcpRuntime {
     {
       readonly runtimeSessionId: string;
       readonly fingerprint: string;
-      readonly view: ManagedMcpOperationView;
+      view?: ManagedMcpOperationView;
+      path?: string;
       readonly bytes: number;
     }
   >();
   private evictedReplayBytes = 0;
+  private spooledReplayBytes = 0;
+  private replaySpoolDirectory: string | undefined;
   private readonly gates = new ManagedOperationGrantGate();
   private readonly fileHistorySessions = new Set<string>();
   private generation = 0;
@@ -601,8 +607,10 @@ export class ManagedMcpRuntime {
         return structuredClone(existing.view);
       }
       const replay = this.evictedReplays.get(key);
-      if (replay?.runtimeSessionId === runtimeSessionId)
-        return structuredClone(replay.view);
+      if (replay?.runtimeSessionId === runtimeSessionId) {
+        const view = this.replayView(replay);
+        if (view) return structuredClone(view);
+      }
       return {
         operationId: control.targetOperationId,
         state: 'outcome_unknown',
@@ -635,7 +643,8 @@ export class ManagedMcpRuntime {
           replay.fingerprint !== content
         )
           throw new ManagedMcpError('managed_mcp_operation_conflict');
-        return structuredClone(replay.view);
+        const view = this.replayView(replay);
+        if (view) return structuredClone(view);
       }
       return {
         operationId: control.operationId,
@@ -649,7 +658,13 @@ export class ManagedMcpRuntime {
         replay.fingerprint !== content
       )
         throw new ManagedMcpError('managed_mcp_operation_conflict');
-      return structuredClone(replay.view);
+      const view = this.replayView(replay);
+      if (view) return structuredClone(view);
+      return {
+        operationId: control.operationId,
+        state: 'outcome_unknown',
+        error: { code: 'managed_mcp_outcome_evicted' },
+      };
     }
     if (this.fileHistorySessions.has(runtimeSessionId))
       throw new ManagedMcpError('managed_mcp_file_history_active');
@@ -846,6 +861,13 @@ export class ManagedMcpRuntime {
         this.closeConnection(entry),
       ),
     );
+    if (this.replaySpoolDirectory) {
+      rmSync(this.replaySpoolDirectory, { recursive: true, force: true });
+      this.replaySpoolDirectory = undefined;
+    }
+    this.evictedReplays.clear();
+    this.evictedReplayBytes = 0;
+    this.spooledReplayBytes = 0;
   }
 
   private assertScope(key: ManagedSessionKey): void {
@@ -1508,30 +1530,107 @@ export class ManagedMcpRuntime {
     }
   }
 
+  private ensureReplaySpool(): string {
+    this.replaySpoolDirectory ??= mkdtempSync(
+      join(tmpdir(), 'qwen-mcp-replay-'),
+    );
+    return this.replaySpoolDirectory;
+  }
+
+  private spillReplay(
+    opKey: string,
+    entry: {
+      runtimeSessionId: string;
+      fingerprint: string;
+      view?: ManagedMcpOperationView;
+      path?: string;
+      readonly bytes: number;
+    },
+  ): boolean {
+    if (!entry.view) return false;
+    const directory = this.ensureReplaySpool();
+    const file = join(
+      directory,
+      `${createHash('sha256').update(opKey, 'utf8').digest('hex')}.json`,
+    );
+    try {
+      writeFileSync(file, JSON.stringify(entry.view), { mode: 0o600 });
+    } catch {
+      return false;
+    }
+    this.evictedReplayBytes -= entry.bytes;
+    entry.view = undefined;
+    entry.path = file;
+    this.spooledReplayBytes += entry.bytes;
+    return true;
+  }
+
+  private removeEvictedReplay(opKey: string): void {
+    const entry = this.evictedReplays.get(opKey);
+    if (!entry) return;
+    this.evictedReplays.delete(opKey);
+    if (entry.view) this.evictedReplayBytes -= entry.bytes;
+    else if (entry.path) {
+      this.spooledReplayBytes -= entry.bytes;
+      rmSync(entry.path, { force: true });
+    }
+  }
+
+  private enforceSpoolBudget(): void {
+    while (this.spooledReplayBytes > MAX_SPOOLED_REPLAY_BYTES) {
+      let victim: string | undefined;
+      for (const [opKey, entry] of this.evictedReplays) {
+        if (entry.path) {
+          victim = opKey;
+          break;
+        }
+      }
+      if (victim === undefined) break;
+      this.removeEvictedReplay(victim);
+    }
+  }
+
+  private replayView(entry: {
+    view?: ManagedMcpOperationView;
+    path?: string;
+  }): ManagedMcpOperationView | undefined {
+    if (entry.view) return entry.view;
+    if (!entry.path) return undefined;
+    try {
+      return JSON.parse(
+        readFileSync(entry.path, 'utf8'),
+      ) as ManagedMcpOperationView;
+    } catch {
+      return undefined;
+    }
+  }
+
   private rememberEvictedReplay(
     opKey: string,
     runtimeSessionId: string,
     fingerprint: string,
     view: ManagedMcpOperationView,
   ): void {
-    const previous = this.evictedReplays.get(opKey);
-    if (previous) {
-      this.evictedReplays.delete(opKey);
-      this.evictedReplayBytes -= previous.bytes;
-    }
+    if (this.evictedReplays.has(opKey)) this.removeEvictedReplay(opKey);
     const cloned = structuredClone(view);
     const bytes = Buffer.byteLength(JSON.stringify(cloned));
     if (bytes > MAX_EVICTED_REPLAY_BYTES) return;
-    while (
-      this.evictedReplays.size > 0 &&
-      (this.evictedReplays.size >= MAX_EVICTED_REPLAY_ENTRIES ||
-        this.evictedReplayBytes + bytes > MAX_EVICTED_REPLAY_BYTES)
-    ) {
-      const oldestKey = this.evictedReplays.keys().next().value;
-      if (oldestKey === undefined) break;
-      const oldest = this.evictedReplays.get(oldestKey)!;
-      this.evictedReplays.delete(oldestKey);
-      this.evictedReplayBytes -= oldest.bytes;
+    while (this.evictedReplays.size > 0) {
+      if (this.evictedReplays.size >= MAX_EVICTED_REPLAY_ENTRIES) {
+        const oldestKey = this.evictedReplays.keys().next().value;
+        if (oldestKey === undefined) break;
+        this.removeEvictedReplay(oldestKey);
+        continue;
+      }
+      if (this.evictedReplayBytes + bytes <= MAX_EVICTED_REPLAY_BYTES) break;
+      let spilled = false;
+      for (const [oldestKey, oldest] of this.evictedReplays) {
+        if (oldest.view && this.spillReplay(oldestKey, oldest)) {
+          spilled = true;
+          break;
+        }
+      }
+      if (!spilled) break;
     }
     this.evictedReplays.set(opKey, {
       runtimeSessionId,
@@ -1540,6 +1639,7 @@ export class ManagedMcpRuntime {
       bytes,
     });
     this.evictedReplayBytes += bytes;
+    this.enforceSpoolBudget();
   }
 
   private settled(

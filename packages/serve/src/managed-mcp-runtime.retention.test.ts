@@ -33,7 +33,12 @@ const sessionKey = {
   workspaceId: 'workspace-ret',
   sessionId: 'session-ret',
 };
+const secondSessionKey = {
+  ...sessionKey,
+  sessionId: 'session-ret-2',
+};
 const runtimeSessionId = 'mcp:session-ret';
+const secondRuntimeSessionId = 'mcp:session-ret-2';
 const definitionDigest = 'c'.repeat(64);
 
 const countingServerCode = String.raw`
@@ -48,7 +53,20 @@ createInterface({input:process.stdin}).on('line', line => {
   } else if (req.method === 'tools/list') {
     send(req.id, {tools:[{name:'count',inputSchema:{type:'object'}}]});
   } else if (req.method === 'resources/list') {
-    send(req.id, {resources:[]});
+    send(req.id, {
+      resources: process.env.BIG_BYTES
+        ? [{ uri: 'memory://big', name: 'big' }]
+        : [],
+    });
+  } else if (req.method === 'resources/read') {
+    send(req.id, {
+      contents: [
+        {
+          uri: req.params.uri,
+          text: 'x'.repeat(Number(process.env.BIG_BYTES ?? 0) || 1),
+        },
+      ],
+    });
   } else if (req.method === 'prompts/list') {
     send(req.id, {prompts:[]});
   } else if (req.method === 'tools/call') {
@@ -76,9 +94,10 @@ afterEach(async () => {
 function grant(
   operationId: string,
   domain: OperationGrant['domain'] = 'mcp_configuration',
+  key = sessionKey,
 ): OperationGrant {
   return {
-    sessionKey,
+    sessionKey: key,
     operationId,
     domain,
     operationRevision: 1,
@@ -103,6 +122,7 @@ function definition(
   serverId: string,
   counterFile: string,
   serverRevision = 1,
+  extraEnv: Record<string, string> = {},
 ): ManagedMcpDefinition {
   return {
     tenantId: sessionKey.tenantId,
@@ -113,7 +133,7 @@ function definition(
     transport: 'stdio',
     command: process.execPath,
     args: ['--input-type=module', '-e', countingServerCode],
-    env: { COUNTER: counterFile },
+    env: { COUNTER: counterFile, ...extraEnv },
   };
 }
 
@@ -122,7 +142,10 @@ function createRuntime(
 ): ManagedMcpRuntime {
   const instance = new ManagedMcpRuntime(
     { ...sessionKey, workspaceGeneration: '1' },
-    async (id) => (id === runtimeSessionId ? directory : undefined),
+    async (id) =>
+      id === runtimeSessionId || id === secondRuntimeSessionId
+        ? directory
+        : undefined,
     { version: 1, servers } satisfies ManagedMcpManifest,
   );
   runtimes.push(instance);
@@ -132,13 +155,14 @@ function createRuntime(
 async function settled(
   instance: ManagedMcpRuntime,
   control: ManagedMcpControl,
+  activeRuntimeSessionId = runtimeSessionId,
 ): Promise<ManagedMcpOperationView> {
-  let view = await instance.control(runtimeSessionId, control);
+  let view = await instance.control(activeRuntimeSessionId, control);
   await vi.waitFor(
     async () => {
-      view = await instance.control(runtimeSessionId, {
+      view = await instance.control(activeRuntimeSessionId, {
         kind: 'mcp-status',
-        sessionKey,
+        sessionKey: control.sessionKey,
         operationId: `${control.operationId}-status`,
         targetOperationId: control.operationId,
       });
@@ -525,6 +549,84 @@ describe('ManagedMcpRuntime bounded operation retention', () => {
       state: 'settled',
       response: { content: [{ type: 'text', text: 'ok:alive' }] },
     });
+  }, 30_000);
+
+  it('keeps raw results recoverable after another session exceeds the memory replay budget', async () => {
+    const counter1 = path.join(directory, 'raw-spool-1.log');
+    const counter2 = path.join(directory, 'raw-spool-2.log');
+    await writeFile(counter1, '');
+    await writeFile(counter2, '');
+    const instance = createRuntime([
+      definition('server-1', counter1, 1, { BIG_BYTES: '59000' }),
+      definition('server-2', counter2, 1, { BIG_BYTES: '59000' }),
+    ]);
+    const first = (
+      await settled(instance, {
+        kind: 'mcp-configure',
+        sessionKey,
+        operationId: 'cfg-raw-1',
+        serverId: 'server-1',
+        serverRevision: 1,
+        configRevision: 1,
+        definitionDigest,
+        grant: grant('cfg-raw-1'),
+      })
+    ).catalog!;
+    const second = (
+      await settled(
+        instance,
+        {
+          kind: 'mcp-configure',
+          sessionKey: secondSessionKey,
+          operationId: 'cfg-raw-2',
+          serverId: 'server-2',
+          serverRevision: 1,
+          configRevision: 1,
+          definitionDigest,
+          grant: grant('cfg-raw-2', 'mcp_configuration', secondSessionKey),
+        },
+        secondRuntimeSessionId,
+      )
+    ).catalog!;
+    const raw = (
+      catalog: ManagedMcpCatalog,
+      operationId: string,
+      key: typeof sessionKey,
+    ) => ({
+      kind: 'mcp-invoke' as const,
+      sessionKey: key,
+      operationId,
+      serverId: catalog.serverId,
+      serverRevision: catalog.serverRevision,
+      configRevision: catalog.configRevision,
+      connectionGeneration: catalog.connectionGeneration,
+      catalogRevision: catalog.catalogRevision,
+      request: { kind: 'resource_read' as const, uri: 'memory://big' },
+      grant: grant(operationId, 'mcp_operation', key),
+    });
+    const firstRaw = await settled(instance, raw(first, 'raw-a', sessionKey));
+    expect(firstRaw.state).toBe('settled');
+    expect(firstRaw.response?.['contents']).toEqual([
+      { uri: 'memory://big', text: 'x'.repeat(59000) },
+    ]);
+    for (let i = 1; i <= 150; i += 1) {
+      const view = await settled(
+        instance,
+        raw(second, `raw-b-${i}`, secondSessionKey),
+        secondRuntimeSessionId,
+      );
+      expect(view.state).toBe('settled');
+    }
+    const status = await instance.control(runtimeSessionId, {
+      kind: 'mcp-status',
+      sessionKey,
+      operationId: 'status-raw-a',
+      targetOperationId: 'raw-a',
+    });
+    expect(status.state).toBe('settled');
+    expect(status.response?.['contents']).toEqual([
+      { uri: 'memory://big', text: 'x'.repeat(59000) },
+    ]);
   }, 30_000);
 
   it('replays a confirmed mcp-release success after receipt eviction and rejects mismatched retries', async () => {

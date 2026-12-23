@@ -352,16 +352,35 @@ describe('managed-worker-tool-config', () => {
       finalize,
     };
     let preparedCount = 0;
-    let releaseBarrier!: () => void;
-    const barrier = new Promise<void>((resolve) => {
-      releaseBarrier = resolve;
+    let releaseFirst!: () => void;
+    let releaseSecond!: () => void;
+    let markSecondPreparing!: () => void;
+    const firstGate = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    const secondGate = new Promise<void>((resolve) => {
+      releaseSecond = resolve;
+    });
+    const secondPreparing = new Promise<void>((resolve) => {
+      markSecondPreparing = resolve;
     });
     const discardWorkerRun = vi.fn();
     const prepare = vi.fn(async () => {
       preparedCount += 1;
-      if (preparedCount === 2) releaseBarrier();
-      await barrier;
-      return { identity, sink: sink as never };
+      if (preparedCount === 1) {
+        await firstGate;
+        return { identity, sink: sink as never };
+      }
+      markSecondPreparing();
+      releaseFirst();
+      await secondGate;
+      // The remote publisher re-parses a fresh identity object per request
+      // and returns a distinct first-entry sink while sharing one channel.
+      const clonedIdentity = structuredClone(identity);
+      return {
+        identity: clonedIdentity,
+        sink: { ...sink, identity: clonedIdentity } as never,
+      };
     });
     let runs = 0;
     const executor = new ManagedToolExecutor(
@@ -394,18 +413,24 @@ describe('managed-worker-tool-config', () => {
       toolName: ToolNames.SHELL,
       input,
     };
-    const [first, second] = await Promise.all([
-      executor.executeV3(request),
-      executor.executeV3(request),
-    ]);
+    const firstPromise = executor.executeV3(request);
+    const secondPromise = executor.executeV3(request);
+    await secondPreparing;
+    const first = await firstPromise;
     expect(first).toMatchObject({
       state: 'settled',
       result: { executionStatus: 'success' },
     });
+    // Let the retry resume only after the first entry has settled and cleared
+    // captureSink, so the identity value branch is the only match.
+    expect(executor.statusV3(reference).state).toBe('settled');
+    releaseSecond();
+    const second = await secondPromise;
     expect(second).toMatchObject({
       state: 'settled',
       result: { executionStatus: 'success' },
     });
+    expect(second.result).toEqual(first.result);
     expect(runs).toBe(1);
     expect(finalize).toHaveBeenCalledTimes(1);
     expect(discardWorkerRun).not.toHaveBeenCalled();

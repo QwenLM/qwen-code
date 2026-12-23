@@ -1814,6 +1814,7 @@ export class ManagedToolExecutor {
         if (pendingLoad?.cancelled) {
           if (this.entries.has(reference.callId))
             return this.executeV3(request);
+          await this.releaseCancelledCapture(capture);
           return this.settleCancelledV3(
             reference,
             toolName,
@@ -1821,6 +1822,7 @@ export class ManagedToolExecutor {
             inputJson,
             capture,
             request.measure,
+            this.capturePublisher,
           );
         }
         this.assertLegacySession(reference.sessionId);
@@ -1893,6 +1895,7 @@ export class ManagedToolExecutor {
             inputJson,
             capture,
             request.measure,
+            prepared.publisher ?? this.capturePublisher,
           );
         }
         const entry: JournalEntry = {
@@ -3064,6 +3067,21 @@ export class ManagedToolExecutor {
     return join(entry, reference, toolName, inputJson);
   }
 
+  private async releaseCancelledCapture(
+    capture: LocalShellCaptureRequest['capture'],
+  ): Promise<void> {
+    for (const entry of this.entries.values()) {
+      if (
+        entry.version === 3 &&
+        entry.v3Capture?.executionCallId === capture.executionCallId
+      )
+        return;
+    }
+    const publisher = this.capturePublisher;
+    await publisher?.discardWorkerRun?.(capture.executionCallId);
+    publisher?.releaseExecution?.(capture.executionCallId);
+  }
+
   private settleCancelledV3(
     reference: ManagedToolReference,
     toolName: string,
@@ -3071,6 +3089,7 @@ export class ManagedToolExecutor {
     inputJson: string,
     capture: LocalShellCaptureRequest['capture'],
     measure?: true,
+    capturePublisher?: ManagedShellCapturePublisher,
   ): ManagedToolV3View {
     const entry: JournalEntry = {
       version: 3,
@@ -3080,6 +3099,7 @@ export class ManagedToolExecutor {
       input,
       inputJson,
       v3Capture: capture,
+      capturePublisher,
       state: 'prepared',
       lastSequence: 0,
       controller: new AbortController(),
