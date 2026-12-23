@@ -69,7 +69,7 @@ const AUTH_HEADER_UNQUOTED_RE =
 // `SCRAM-SHA-256`, …) carry credentials after the scheme word; the known
 // scheme branch above stops at whitespace, so consume through end of line.
 const AUTH_HEADER_UNKNOWN_SCHEME_RE =
-  /\b((?:proxy-)?authorization\s*[:=]\s*)(?!(?:Bearer|Basic|Token|Digest)\b)(?!\[REDACTED\]|["']|\\+["']|\\+u002[27])([A-Za-z0-9!#$%&'*+.^_`|~-]+[ \t]+)([^\r\n]+)/gi;
+  /\b((?:proxy-)?authorization\s*[:=]\s*)(?!(?:Bearer|Basic|Token|Digest)\b)(?!\[REDACTED\]|["']|\\+["']|\\+u002[27])([A-Za-z0-9!#$%&'*+.^_`|~-]+[ \t]+)([^\r\n]+?)/gi;
 // Matches multi-pair HTTP Cookie / Set-Cookie headers (`Cookie: a=1; b="x y"`)
 // without crossing into subsequent space-separated log fields. Space-containing
 // cookie pair names (`api key`, multi-word keys of any length) are handled
@@ -811,6 +811,14 @@ function isPreservedDiagnosticField(
   return PRESERVED_QUOTED_FIELD_KEY_RE.test(line.slice(keyStart, eq));
 }
 
+// Only punctuation that precedes a quoted field value starts a field quote;
+// prose apostrophes (`don't`, `it's`) must not flip quote parity.
+function isFieldQuoteOpener(line: string, index: number): boolean {
+  let i = index - 1;
+  while (i >= 0 && (line[i] === ' ' || line[i] === '\t')) i -= 1;
+  return i < 0 || '=:([{,'.includes(line[i]!);
+}
+
 // The unescaped plain-quote char enclosing `position`, or null when outside.
 // A log message that merely mentions `authorization:` inside a quoted field
 // must not have its closing quote treated as a credential opener, or the
@@ -826,7 +834,7 @@ function enclosingPlainQuote(line: string, position: number): string | null {
     }
     if (inQuote !== null) {
       if (ch === inQuote) inQuote = null;
-    } else if (ch === '"' || ch === "'") {
+    } else if ((ch === '"' || ch === "'") && isFieldQuoteOpener(line, i)) {
       inQuote = ch;
     }
     i += 1;
@@ -1009,9 +1017,42 @@ function redactAuthorizationQuotedValues(line: string): string {
   return changed ? chunks.join('') : line;
 }
 
+interface PlainQuoteSpan {
+  open: number;
+  close: number;
+}
+
+function collectPlainQuoteSpans(line: string): PlainQuoteSpan[] {
+  const spans: PlainQuoteSpan[] = [];
+  let inQuote: string | null = null;
+  let open = -1;
+  let i = 0;
+  while (i < line.length) {
+    const ch = line[i]!;
+    if (ch === '\\') {
+      i += 2;
+      continue;
+    }
+    if (inQuote !== null) {
+      if (ch === inQuote) {
+        spans.push({ open, close: i });
+        inQuote = null;
+      }
+    } else if ((ch === '"' || ch === "'") && isFieldQuoteOpener(line, i)) {
+      inQuote = ch;
+      open = i;
+    }
+    i += 1;
+  }
+  if (inQuote !== null) spans.push({ open, close: line.length });
+  return spans;
+}
+
 function redactUnknownSchemeAuthHeaders(line: string): string {
   let out = '';
   let cursor = 0;
+  let spans: PlainQuoteSpan[] | null = null;
+  let spanIndex = 0;
   AUTH_HEADER_UNKNOWN_SCHEME_RE.lastIndex = 0;
   for (
     let match = AUTH_HEADER_UNKNOWN_SCHEME_RE.exec(line);
@@ -1020,20 +1061,15 @@ function redactUnknownSchemeAuthHeaders(line: string): string {
   ) {
     if (match.index < cursor) continue;
     const prefixEnd = match.index + match[1]!.length;
-    const quote = enclosingPlainQuote(line, match.index);
-    let end = line.length;
-    if (quote !== null) {
-      let j = match.index + 1;
-      while (j < line.length) {
-        if (line[j] === '\\') {
-          j += 2;
-          continue;
-        }
-        if (line[j] === quote) break;
-        j += 1;
-      }
-      end = j < line.length ? j : line.length;
+    if (spans === null) spans = collectPlainQuoteSpans(line);
+    while (spanIndex < spans.length && spans[spanIndex]!.close < match.index) {
+      spanIndex += 1;
     }
+    const span = spans[spanIndex];
+    let end =
+      span && match.index > span.open && match.index < span.close
+        ? span.close
+        : line.length;
     if (end <= prefixEnd) end = prefixEnd;
     out += line.slice(cursor, match.index) + match[1]! + '[REDACTED]';
     cursor = end;

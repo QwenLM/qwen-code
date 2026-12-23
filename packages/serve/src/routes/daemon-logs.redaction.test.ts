@@ -346,6 +346,33 @@ describe('daemon log redaction escape boundaries', () => {
     const perfMs = performance.now() - perfStart;
     expect(manyEscapedOut).not.toContain('perfAuthSecret');
     expect(perfMs).toBeLessThan(500);
+    const proseApostropheUnknownScheme = redactDaemonLogText(
+      [
+        String.raw`it's authorization: OAuth realm=it's oauthTailSecret status=200`,
+        String.raw`don't authorization: Negotiate token1 can't token2TailSecret status=200`,
+        String.raw`message="x" don't authorization: Negotiate credHeadSecret it's credTailSecret status=200`,
+        String.raw`don't authorization: Negotiate sec'retTailSecret status=200`,
+      ].join('\n'),
+    );
+    for (const secret of [
+      'oauthTailSecret',
+      'token2TailSecret',
+      'credHeadSecret',
+      'credTailSecret',
+      'retTailSecret',
+    ]) {
+      expect(proseApostropheUnknownScheme).not.toContain(secret);
+    }
+    const repeatedUnknownSchemeLine =
+      String.raw`note="authorization: Negotiate aB" `.repeat(20000);
+    const unknownSchemePerfStart = performance.now();
+    redactDaemonLogText(repeatedUnknownSchemeLine);
+    expect(performance.now() - unknownSchemePerfStart).toBeLessThan(500);
+    const repeatedApostropheLine =
+      String.raw`it's authorization: Negotiate aB `.repeat(20000);
+    const apostrophePerfStart = performance.now();
+    redactDaemonLogText(repeatedApostropheLine);
+    expect(performance.now() - apostrophePerfStart).toBeLessThan(500);
     const multiCookie = redactDaemonLogText(
       String.raw`note="Cookie: sid=1" headers="Cookie: a=\"secondCookieSecret\"" status=502`,
     );
