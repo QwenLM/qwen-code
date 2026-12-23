@@ -825,11 +825,6 @@ public class HarnessPoolConnector implements HarnessConnector {
     }
 
     @Override
-    public boolean supportsEventIngest() {
-        return feature(HarnessFeature.EVENT_INGEST);
-    }
-
-    @Override
     public SideQueryTarget prepareSideQuery(String tenant, String session) {
         if (closed || !supportsSideQueries()) {
             throw new ManagedAgentException(503, "harness_unavailable", "No side-query Harness is available.");
@@ -1196,12 +1191,6 @@ public class HarnessPoolConnector implements HarnessConnector {
 
     @Override
     public Admission submit(String tenant, String session, String prompt, List<Map<String, Object>> input,
-            String digest) {
-        return call(tenant, session, leaf -> leaf.submit(tenant, session, prompt, input, digest));
-    }
-
-    @Override
-    public Admission submit(String tenant, String session, String prompt, List<Map<String, Object>> input,
             String digest, String ingestTurn, BooleanSupplier dispatchLeased) {
         Selected selected = select(tenant, session, true);
         return selected.channel().transport().whileLeased(dispatchLeased, () -> call(selected,
@@ -1218,11 +1207,6 @@ public class HarnessPoolConnector implements HarnessConnector {
     public Admission cancelManagedRuntime(String tenant, String session, String prompt, String checkpoint,
             String activation) {
         return call(tenant, session, leaf -> leaf.cancelManagedRuntime(tenant, session, prompt, checkpoint, activation));
-    }
-
-    @Override
-    public SourceStream stream(String tenant, String session, long last, String epoch) {
-        throw new UnsupportedOperationException("Hosted Harness event streaming is unavailable in pull mode");
     }
 
     @Override
@@ -1428,10 +1412,5 @@ public class HarnessPoolConnector implements HarnessConnector {
     @Override
     public Attachment cachedRecoveryAttachment(String tenant, String session) {
         return observe(tenant, session, null, leaf -> leaf.cachedRecoveryAttachment(tenant, session));
-    }
-
-    @Override
-    public SourceStream observeStream(String tenant, String session, String boot, long last, String epoch) {
-        throw new UnsupportedOperationException("Hosted Harness event streaming is unavailable in pull mode");
     }
 }
