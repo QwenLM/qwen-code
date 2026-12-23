@@ -43,13 +43,21 @@ const TRANSIENT_HTTP_STATUS_PATTERNS: RegExp[] = [
 
 const AUTH_STATUS_PATTERN = /(^|\D)40[13](\D|$)/;
 
+/** Errors for a refused login that carry no HTTP status. */
+const AUTH_ERROR_NAMES = new Set([
+  'InsufficientScopeError',
+  'McpOAuthReauthRequiredError',
+  'UnauthorizedError',
+]);
+
 /** A 401 or 403, which stays until someone signs in or grants access. */
 export function isAuthError(error: unknown): boolean {
+  if (error instanceof Error && AUTH_ERROR_NAMES.has(error.name)) return true;
   const status = getErrorStatus(error);
   if (status !== undefined) return status === 401 || status === 403;
   const code = (error as { code?: unknown } | null)?.code;
   if (code === 401 || code === 403) return true;
-  return /\b(?:HTTP(?:\/\S+)?\s+|status(?: code)?[:=]?\s*)40[13]\b|\b(?:401 Unauthorized|403 Forbidden)\b/i.test(
+  return /\b(?:HTTP(?:\/\S+)?\s+|status(?: code)?(?:[:=]\s*|\s+))40[13]\b|\b(?:401 Unauthorized|403 Forbidden)\b/i.test(
     getErrorMessage(error),
   );
 }

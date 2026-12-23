@@ -4,8 +4,18 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import {
+  InsufficientScopeError,
+  SdkErrorCode,
+  SdkHttpError,
+  UnauthorizedError,
+} from '@modelcontextprotocol/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Config, MCPServerConfig } from '../config/config.js';
+import {
+  McpOAuthReauthRequiredError,
+  McpOAuthRefreshUnavailableError,
+} from '../mcp/silent-oauth-client-provider.js';
 import type { WorkspaceContext } from '../utils/workspaceContext.js';
 import { BudgetExhaustedError } from './mcp-client-manager.js';
 import { SETTLED_AFTER_MS } from './mcp-pool-reconnects.js';
@@ -55,13 +65,18 @@ describe('McpTransportPool reconnects', () => {
     expect(at).toHaveLength(8 + 120);
   });
 
-  it.each([401, 403])('retries a timeout for unpooled-%i', async (index) => {
-    const timeout = new Error(
-      `Timed out after 5000ms: unpooled spawn for srv::unpooled-${index}`,
-    );
+  it.each([
+    ['a timeout for unpooled-401', new Error('spawn for srv::unpooled-401')],
+    ['a timeout for unpooled-403', new Error('spawn for srv::unpooled-403')],
+    ['a timeout for status401', new Error('spawn for status401::unpooled-1')],
+    [
+      'an unavailable login service',
+      new McpOAuthRefreshUnavailableError('srv'),
+    ],
+  ])('retries %s', async (_, error) => {
     const restore = vi
       .fn()
-      .mockRejectedValueOnce(timeout)
+      .mockRejectedValueOnce(error)
       .mockResolvedValue(true);
     pool.reconnectLater('srv', HTTP, {}, restore);
     await vi.advanceTimersByTimeAsync(3_000);
@@ -177,7 +192,19 @@ describe('McpTransportPool reconnects', () => {
     ['a 401', new Error('Error POSTing to endpoint (HTTP 401)')],
     ['a 403', new Error('Error POSTing to endpoint (HTTP 403)')],
     ['a status without a message', Object.assign(new Error(), { status: 403 })],
-    ['an SDK HTTP error', Object.assign(new Error(), { code: 401 })],
+    ['an SSE error', Object.assign(new Error(), { code: 401 })],
+    [
+      'an HTTP error of the MCP client',
+      new SdkHttpError(SdkErrorCode.ClientHttpNotImplemented, 'refused', {
+        status: 401,
+      }),
+    ],
+    [
+      'missing access rights',
+      new InsufficientScopeError({ requiredScope: 'read' }),
+    ],
+    ['a login that cannot be renewed', new McpOAuthReauthRequiredError('srv')],
+    ['a missing login', new UnauthorizedError()],
     ['a budget refusal', new BudgetExhaustedError('srv', 1, 1)],
   ])('stops at %s', async (_, error) => {
     const first = session(() => Promise.reject(error));
