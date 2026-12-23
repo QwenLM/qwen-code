@@ -355,6 +355,37 @@ describe('withToolLevelRules', () => {
     }
   });
 
+  it.each([undefined, 'allow', 'ask'] as const)(
+    'retains independent safety under a tool rule only for hook ask=%s',
+    async (behavior) => {
+      const safety: ToolPermissionResult = {
+        kind: 'ask',
+        reason: {
+          message: 'Protected path',
+          attribution: { type: 'safetyCheck', reason: 'protected' },
+          blockedPath: '/repo/.git/hooks/pre-commit',
+        },
+      };
+      const ruleSet = rules({ ask: { userSettings: ['Write'] } });
+      const ctx = {
+        ...contextFor('Write', ruleSet),
+        ...(behavior ? { preToolUseHookVerdict: { behavior } } : {}),
+      };
+      const result = await withToolLevelRules(
+        'Write',
+        checkerReturning(safety),
+      ).check({}, ctx);
+      if (behavior === 'ask') {
+        expect(result).toBe(safety);
+      } else {
+        expect(result).toMatchObject({
+          kind: 'ask',
+          reason: { attribution: { type: 'rule' } },
+        });
+      }
+    },
+  );
+
   it('shows the rule ask even when the self-check allows', async () => {
     // develop parity: `ask: ["Read"]` prompts every Read — a self-check that
     // merely allows is not an objection that may overrule the user's rule.
@@ -577,6 +608,45 @@ describe('withHookAsk', () => {
     }
   });
 
+  it('preserves safety findings and execution metadata beneath hook approval', async () => {
+    const safety: ToolPermissionResult = {
+      kind: 'ask',
+      reason: {
+        message: 'Protected path',
+        attribution: {
+          type: 'safetyCheck',
+          reason: 'protected',
+          safetyCheckKind: 'protectedPath',
+        },
+        blockedPath: '/repo/.git/hooks/pre-commit',
+      },
+      extra: { shellExecutionCwd: '/repo/subdir' },
+    };
+    const result = await withHookAsk(returning(safety)).check(
+      {},
+      ctxWithHookAsk(),
+    );
+    expect(result).toMatchObject({
+      kind: 'ask',
+      reason: safety.reason,
+      extra: { shellExecutionCwd: '/repo/subdir', preToolUseHookAsk: true },
+    });
+  });
+
+  it('does not replace the input-collecting interaction with hook authorization', async () => {
+    const interaction: ToolPermissionResult = {
+      kind: 'ask',
+      reason: {
+        message: 'Answer?',
+        attribution: { type: 'interaction', reason: 'collect input' },
+      },
+      extra: { promptInput: { questions: [] } },
+    };
+    expect(
+      await withHookAsk(returning(interaction)).check({}, ctxWithHookAsk()),
+    ).toBe(interaction);
+  });
+
   it('stays inert when the hook said something else', async () => {
     const ctx = {
       ...contextFor('Bash', rules()),
@@ -636,7 +706,10 @@ describe('bypass-immune asks and the rule wrappers', () => {
       { command: 'rm -rf ~' },
       ctx,
     );
-    expect(result).toBe(catastrophic);
+    expect(result).toMatchObject({
+      ...catastrophic,
+      extra: { preToolUseHookAsk: true },
+    });
   });
 
   it('a deny rule still wins over it', async () => {

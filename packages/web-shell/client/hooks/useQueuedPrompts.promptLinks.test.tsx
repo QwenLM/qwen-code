@@ -1,0 +1,434 @@
+// @vitest-environment jsdom
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  useQueuedPrompts,
+  type UseQueuedPromptsResult,
+} from './useQueuedPrompts';
+import type { DaemonStreamingState } from '@qwen-code/web-shell/daemon-react-sdk';
+import { getTranslator } from '../i18n';
+
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+
+const sdkMock = vi.hoisted(() => {
+  const pendingEventListeners = new Set<() => void>();
+  const mock = {
+    actions: {
+      uploadAttachment: vi.fn(),
+      removeAttachment: vi.fn(),
+      enqueueMidTurnMessage: vi.fn(),
+      getMidTurnMessages: vi.fn(),
+      submitPrompt: vi.fn(),
+      sendPrompt: vi.fn(),
+      removePendingPrompt: vi.fn(),
+      getPendingPrompts: vi.fn(),
+      removeMidTurnMessage: vi.fn(),
+      sendMidTurnMessagesNow: vi.fn(),
+    },
+    injectedBatches: [] as Array<{
+      sessionId: string;
+      messages: readonly string[];
+      messageIds?: readonly string[];
+      originatorClientId?: string;
+    }>,
+    consumeInjected: vi.fn(),
+    pendingEvents: [] as Array<Record<string, unknown>>,
+    ownerVersion: 0,
+    pendingEventListeners,
+    publishPendingEvents: (events: Array<Record<string, unknown>>) => {
+      mock.pendingEvents = events;
+      for (const listener of [...pendingEventListeners]) listener();
+    },
+  };
+  return mock;
+});
+
+vi.mock('@qwen-code/web-shell/daemon-react-sdk', async () => {
+  const actual = await vi.importActual<
+    typeof import('@qwen-code/web-shell/daemon-react-sdk')
+  >('@qwen-code/web-shell/daemon-react-sdk');
+  return {
+    ...actual,
+    useDaemonMidTurnInjected: () => ({
+      batches: sdkMock.injectedBatches,
+      consume: sdkMock.consumeInjected,
+    }),
+    useDaemonSessionOwnerGuard: () => ({
+      capture: () => {
+        const version = sdkMock.ownerVersion;
+        return { isCurrent: () => sdkMock.ownerVersion === version };
+      },
+    }),
+    subscribePendingPromptEvents: (listener: () => void) => {
+      sdkMock.pendingEventListeners.add(listener);
+      return () => {
+        sdkMock.pendingEventListeners.delete(listener);
+      };
+    },
+    getPendingPromptEvents: () => sdkMock.pendingEvents,
+    subscribePendingPromptVersion: () => () => {},
+    getPendingPromptVersion: () => 0,
+    consumePendingPromptEvents: (handled: readonly unknown[]) => {
+      if (handled.length === 0) return;
+      const handledSet = new Set(handled);
+      const next = sdkMock.pendingEvents.filter(
+        (event) => !handledSet.has(event),
+      );
+      if (next.length === sdkMock.pendingEvents.length) return;
+      sdkMock.publishPendingEvents(next);
+    },
+  };
+});
+
+interface HarnessOptions {
+  canQueryMidTurn?: boolean;
+  canQueryPendingPrompts?: boolean;
+  streamingState?: DaemonStreamingState;
+  sessionHasActivePrompt?: boolean;
+  holdQueuedPromptsLocally?: boolean;
+  onRestorePromptLink?: (restore: {
+    promptLink: { promptLinkId: string; promptLinkEdited: boolean };
+    appliedText: string;
+    fillToken: string;
+    sessionId?: string;
+  }) => void;
+}
+
+function createHarness() {
+  const container = document.createElement('div');
+  document.body.appendChild(container);
+  const root: Root = createRoot(container);
+  let latest: UseQueuedPromptsResult | undefined;
+
+  const stableStore = {
+    appendLocalUserMessage: vi.fn(),
+    dispatch: vi.fn(),
+  };
+  const stableEditor = {
+    getText: vi.fn(() => ''),
+    setText: vi.fn(),
+    restoreImages: vi.fn(),
+    restoreFiles: vi.fn(),
+    restoreInputAnnotations: vi.fn(),
+    focus: vi.fn(),
+  };
+  const stableEditorRef = { current: stableEditor } as never;
+  const stableT = getTranslator('en') as never;
+  const stableReportError = vi.fn();
+  const restorePromptLink = vi.fn();
+  const stableWorkspaceFileActions = {
+    stat: vi.fn(async () => ({
+      type: 'file',
+      sizeBytes: 5,
+      modifiedMs: 1,
+    })),
+    readFileBytes: vi.fn(async (path: string) => ({
+      kind: 'file_bytes',
+      path,
+      offset: 0,
+      sizeBytes: 5,
+      returnedBytes: 5,
+      truncated: false,
+      contentBase64: btoa('hello'),
+    })),
+  };
+
+  function TestComponent(opts: HarnessOptions) {
+    latest = useQueuedPrompts({
+      connected: true,
+      writeBlocked: false,
+      sessionId: 'session-a',
+      workspaceCwd: '/workspace',
+      clientId: 'client-self',
+      canMutateMidTurn: true,
+      canQueryMidTurn: opts.canQueryMidTurn ?? true,
+      canQueryPendingPrompts: opts.canQueryPendingPrompts ?? true,
+      canInjectMidTurnMedia: true,
+      workspaceFileActions: stableWorkspaceFileActions as never,
+      streamingState: opts.streamingState ?? 'responding',
+      sessionHasActivePrompt: opts.sessionHasActivePrompt ?? false,
+      holdQueuedPromptsLocally: opts.holdQueuedPromptsLocally ?? false,
+      sessionActions: sdkMock.actions as never,
+      store: stableStore as never,
+      editorRef: stableEditorRef,
+      reportError: stableReportError,
+      t: stableT,
+      onRestorePromptLink: opts.onRestorePromptLink ?? restorePromptLink,
+    });
+    return null;
+  }
+
+  const render = async (opts: HarnessOptions) => {
+    await act(async () => {
+      root.render(<TestComponent {...opts} />);
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+  };
+
+  const dispose = async () => {
+    await act(async () => {
+      root.unmount();
+    });
+    container.remove();
+  };
+
+  return {
+    render,
+    dispose,
+    result: () => {
+      if (!latest) throw new Error('harness not rendered');
+      return latest;
+    },
+    editor: stableEditor,
+    reportError: stableReportError,
+    restorePromptLink,
+  };
+}
+
+const promptLink = {
+  promptLinkId: 'abcdefghijklmnop',
+  promptLinkEdited: true,
+};
+
+describe('useQueuedPrompts prompt-link attribution', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    sdkMock.ownerVersion = 0;
+    sdkMock.actions.enqueueMidTurnMessage.mockImplementation(
+      (_message: string, opts?: { messageId?: string }) =>
+        Promise.resolve({ accepted: true, messageId: opts?.messageId }),
+    );
+    sdkMock.actions.uploadAttachment.mockResolvedValue({
+      type: 'image',
+      attachmentId: 'media-1',
+      mimeType: 'image/png',
+      size: 3,
+    });
+    sdkMock.actions.removeAttachment.mockResolvedValue(true);
+    sdkMock.actions.getMidTurnMessages.mockResolvedValue({
+      messages: [],
+      settledMessageIds: [],
+      promotedMessageIds: [],
+    });
+    sdkMock.actions.submitPrompt.mockResolvedValue({ promptId: 'prompt-1' });
+    sdkMock.actions.sendPrompt.mockResolvedValue(undefined);
+    sdkMock.actions.getPendingPrompts.mockResolvedValue({
+      pendingPrompts: [],
+    });
+    sdkMock.actions.removeMidTurnMessage.mockResolvedValue({ removed: true });
+    sdkMock.actions.removePendingPrompt.mockResolvedValue({ removed: true });
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    sdkMock.injectedBatches = [];
+    sdkMock.pendingEvents = [];
+  });
+
+  it('forwards attribution when a session_idle rejection falls back to submitPrompt', async () => {
+    let rejectAdmission: (() => void) | undefined;
+    sdkMock.actions.enqueueMidTurnMessage.mockImplementationOnce(
+      (_message: string, opts?: { onAdmissionStarted?: () => void }) =>
+        new Promise((resolve) => {
+          opts?.onAdmissionStarted?.();
+          rejectAdmission = () =>
+            resolve({ accepted: false, reason: 'session_idle' });
+        }),
+    );
+    const harness = createHarness();
+    try {
+      await harness.render({
+        streamingState: 'responding',
+        sessionHasActivePrompt: true,
+      });
+      for (let i = 0; i < 3; i += 1) {
+        await act(async () => {
+          await Promise.resolve();
+        });
+      }
+      await act(async () => {
+        harness
+          .result()
+          .enqueuePrompt(
+            'edited tracked prompt',
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            'edited tracked prompt',
+            undefined,
+            promptLink,
+          );
+      });
+      expect(sdkMock.actions.enqueueMidTurnMessage).toHaveBeenCalledOnce();
+      expect(sdkMock.actions.enqueueMidTurnMessage).toHaveBeenCalledWith(
+        'edited tracked prompt',
+        expect.objectContaining({
+          promptLinkId: promptLink.promptLinkId,
+          promptLinkEdited: true,
+        }),
+      );
+      await act(async () => {
+        rejectAdmission?.();
+        for (let i = 0; i < 4; i += 1) await Promise.resolve();
+      });
+      expect(sdkMock.actions.submitPrompt).toHaveBeenCalledWith(
+        'edited tracked prompt',
+        expect.objectContaining({
+          promptLinkId: promptLink.promptLinkId,
+          promptLinkEdited: true,
+          sessionId: 'session-a',
+        }),
+      );
+    } finally {
+      await harness.dispose();
+    }
+  });
+
+  it('forwards attribution when a legacy mid-turn rejection falls back to submitPrompt', async () => {
+    sdkMock.actions.enqueueMidTurnMessage.mockResolvedValueOnce({
+      accepted: false,
+    });
+    const harness = createHarness();
+    try {
+      await harness.render({
+        canQueryMidTurn: false,
+        streamingState: 'responding',
+        sessionHasActivePrompt: true,
+      });
+      await act(async () => {
+        harness
+          .result()
+          .enqueuePrompt(
+            'legacy fallback prompt',
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            'legacy fallback prompt',
+            undefined,
+            promptLink,
+          );
+      });
+      await act(async () => {
+        for (let i = 0; i < 4; i += 1) await Promise.resolve();
+      });
+      expect(sdkMock.actions.enqueueMidTurnMessage).toHaveBeenCalledWith(
+        'legacy fallback prompt',
+        expect.objectContaining({
+          promptLinkId: promptLink.promptLinkId,
+          promptLinkEdited: true,
+        }),
+      );
+      expect(sdkMock.actions.submitPrompt).toHaveBeenCalledWith(
+        'legacy fallback prompt',
+        expect.objectContaining({
+          promptLinkId: promptLink.promptLinkId,
+          promptLinkEdited: true,
+        }),
+      );
+    } finally {
+      await harness.dispose();
+    }
+  });
+
+  it('re-arms attribution with a fill token when editing a queued prompt restores it', async () => {
+    const harness = createHarness();
+    try {
+      await harness.render({
+        streamingState: 'idle',
+        sessionHasActivePrompt: false,
+        holdQueuedPromptsLocally: true,
+      });
+      await act(async () => {
+        harness
+          .result()
+          .enqueuePrompt(
+            'edited tracked prompt',
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            'edited tracked prompt',
+            undefined,
+            promptLink,
+          );
+        await Promise.resolve();
+      });
+      const row = harness.result().queuedPrompts[0];
+      expect(row?.text).toBe('edited tracked prompt');
+      await act(async () => {
+        await harness.result().editQueuedPrompt(row!.id);
+        for (let i = 0; i < 4; i += 1) await Promise.resolve();
+      });
+      expect(harness.editor.setText).toHaveBeenCalledWith(
+        'edited tracked prompt',
+        { fillToken: expect.stringMatching(/^prompt-link-fill-/) },
+      );
+      expect(harness.restorePromptLink).toHaveBeenCalledWith({
+        promptLink,
+        appliedText: '',
+        fillToken: expect.stringMatching(/^prompt-link-fill-/),
+        sessionId: 'session-a',
+      });
+    } finally {
+      await harness.dispose();
+    }
+  });
+
+  it('forwards attribution to sendPrompt for hosts without native queue routes', async () => {
+    sdkMock.actions.sendPrompt.mockImplementationOnce(
+      async (_text: string, opts?: { onAdmitted?: () => void }) => {
+        opts?.onAdmitted?.();
+      },
+    );
+    const harness = createHarness();
+    try {
+      await harness.render({
+        canQueryPendingPrompts: false,
+        streamingState: 'idle',
+        sessionHasActivePrompt: false,
+      });
+      await act(async () => {
+        harness
+          .result()
+          .enqueuePrompt(
+            'tracked draft',
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            'tracked draft',
+            undefined,
+            promptLink,
+          );
+        await Promise.resolve();
+      });
+      expect(sdkMock.actions.sendPrompt).toHaveBeenCalledWith(
+        'tracked draft',
+        expect.objectContaining({
+          promptLinkId: promptLink.promptLinkId,
+          promptLinkEdited: true,
+        }),
+      );
+    } finally {
+      await harness.dispose();
+    }
+  });
+});

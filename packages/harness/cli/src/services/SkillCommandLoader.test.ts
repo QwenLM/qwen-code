@@ -8,11 +8,13 @@
 import { vi, describe, it, expect, beforeEach } from 'vitest';
 import { SkillCommandLoader } from './SkillCommandLoader.js';
 import { SlashCommandResolver } from './SlashCommandResolver.js';
+import { parseSlashCommand } from '../utils/commands.js';
 import { CommandKind } from '../ui/commands/types.js';
 import {
   activateInlineSkill,
   executeForkedSkillDirect,
   SkillCallLifecycle,
+  SkillManager,
   withSkillInputProvenance,
 } from '@qwen-code/core';
 
@@ -111,6 +113,46 @@ describe('SkillCommandLoader', () => {
       kind: CommandKind.SKILL,
       autoExecute: true,
     });
+  });
+
+  it('requires the qualified name even when directory skills share a display name', async () => {
+    const manager = new SkillManager();
+    for (const scope of [
+      'apps/web',
+      'apps/api',
+      'apps/web admin',
+      'web admin',
+    ]) {
+      const skillRoot = `/repo/${scope}/.qwen/skills/deploy`;
+      manager.addDynamicSkills(skillRoot, [
+        {
+          name: 'deploy',
+          displayName: 'deploy',
+          directoryScope: scope,
+          skillRoot,
+          location: `${skillRoot}/SKILL.md`,
+          description: 'Deploy',
+          body: 'Deploy',
+        },
+      ]);
+    }
+    mockConfig.getSkillManager.mockReturnValue(manager);
+    const commands = await new SkillCommandLoader(mockConfig).loadCommands(
+      new AbortController().signal,
+    );
+    expect(
+      parseSlashCommand('/deploy', commands).commandToExecute,
+    ).toBeUndefined();
+    for (const name of [
+      'apps/web:deploy',
+      'apps/api:deploy',
+      'apps/web admin:deploy',
+      'web admin:deploy',
+    ]) {
+      const parsed = parseSlashCommand(`/${name} staging`, commands);
+      expect(parsed.commandToExecute?.name).toBe(name);
+      expect(parsed.args).toBe('staging');
+    }
   });
 
   it.each(['human', 'synthetic', 'rewritten'] as const)(
@@ -235,6 +277,8 @@ describe('SkillCommandLoader', () => {
   });
 
   it('should return submit_prompt for inline skills and show info message', async () => {
+    mockContext.messages = [];
+    const scopedVariantReminder = '<system-reminder>Directory-scoped variants of the "inline-skill" skill exist in this repo:</system-reminder>';
     const mockSkills = [{ name: 'inline-skill', description: 'Inline skill' }];
     mockSkillManager.getDisplayableSkills.mockReturnValue(mockSkills);
     mockSkillManager.getSkill.mockReturnValue(mockSkills[0]);
@@ -245,6 +289,7 @@ describe('SkillCommandLoader', () => {
         metadataContent: '<command-name>/inline-skill</command-name>',
         userMessageContent: 'skill instructions here',
         skillBodyContent: 'skill instructions here',
+        scopedVariantReminder,
         llmContent: 'Skill activated.',
         returnDisplay: 'Skill **inline-skill** activated.',
         isMeta: true,
@@ -268,10 +313,8 @@ describe('SkillCommandLoader', () => {
       skillActivation: {
         skillName: 'inline-skill',
         activationSource: 'slash_command',
-        telemetryData: expect.objectContaining({
-          skill_body_dedup_hit: true,
-          skill_body_dedup_saved_chars: 256,
-        }),
+        scopedVariantReminder,
+        bodyDedupHit: true,
       },
     });
 
@@ -280,6 +323,10 @@ describe('SkillCommandLoader', () => {
       { type: 'info', text: 'Skill **inline-skill** activated.' },
       expect.any(Number),
     );
+    // Only the invocation metadata is staged now. The input processor places
+    // the reminder after the body for both TUI and headless slash commands.
+    expect(mockContext.messages).toHaveLength(1);
+    expect(mockContext.messages[0].message.content).toContain('/inline-skill');
   });
 
   it('should return error message when inline skill activation fails', async () => {

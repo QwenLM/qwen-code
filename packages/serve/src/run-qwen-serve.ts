@@ -2231,6 +2231,8 @@ export function currentServeFeaturesForRunQwenServe(
     // path (serve-features.ts) so the bootstrap `/capabilities` window doesn't
     // briefly under-report them.
     ...hostCapabilities,
+    localFileOpenAvailable:
+      hostCapabilities.localPathOpenAvailable && isLoopbackBind(opts.hostname),
     workspaceRuntimeAvailable,
     // The production wiring below always registers these, so the bootstrap
     // envelope must not under-report them either — the runtime envelope
@@ -6265,7 +6267,20 @@ async function runQwenServeImpl(
         assertGenerationOpen?.();
         const fresh = loadSettingsForPersistence(workspace);
         assertGenerationOpen?.();
-        if (generationModelConfiguration && generationKey) {
+        if (
+          scope === WORKSPACE_SETTING_SCOPE &&
+          key === 'general.outputLanguage'
+        ) {
+          const { persistWorkspaceOutputLanguage } = await import(
+            './support/i18n/languageUtils.js'
+          );
+          assertGenerationOpen?.();
+          persistWorkspaceOutputLanguage(workspace, value, () =>
+            fresh.setValue(scope, key, value, assertGenerationOpen, {
+              throwOnWriteFailure: true,
+            }),
+          );
+        } else if (generationModelConfiguration && generationKey) {
           fresh.setValues(
             generationModelConfiguration.buildGenerationModelSettingsWrites(
               fresh,
@@ -9078,6 +9093,9 @@ async function runQwenServeImpl(
         runtime.DISABLED_LOAD_ADMISSION_SNAPSHOT,
       getDiskSpaceSnapshot: diskSpace.getSnapshot,
       getHostMemorySnapshot: hostMemory.getSnapshot,
+      ...(buildRuntimeGlobalLayersSnapshot !== undefined
+        ? { globalLayersSnapshot: buildRuntimeGlobalLayersSnapshot }
+        : {}),
       getHostResourceLimitsSnapshot: hostResources.getSnapshot,
       getChildHeapPolicySnapshot: () => managedChildHeapPolicy?.snapshot(),
       ...(childHeapPolicy
