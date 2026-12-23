@@ -14,6 +14,7 @@ import type { SessionMetrics } from '../telemetry/uiTelemetry.js';
 import {
   commitUsageBeforeTranscriptDeletion,
   persistSessionUsage,
+  persistUsageBeforeTranscriptDeletion,
   prepareUsageBeforeTranscriptDeletion,
   type UsageSummaryRecord,
 } from './usageHistoryService.js';
@@ -794,6 +795,142 @@ describe('usage salvage incremental coverage index', () => {
     expect(getUsageCoverageIndexStatsForTesting().streamingFallbackScans).toBe(
       1,
     );
+  });
+
+  it('deduplicates salvage for transcripts whose header omits cwd (project undefined)', async () => {
+    const dir = path.join(homeDir, 'projects', 'salvage-proj', 'chats');
+    fs.mkdirSync(dir, { recursive: true });
+    const transcriptPath = path.join(dir, 'sess-no-cwd.jsonl');
+    const startIso = '2026-12-23T10:00:00.000Z';
+    const endIso = '2026-12-23T10:00:30.000Z';
+    const lines = [
+      JSON.stringify({
+        uuid: 'u1',
+        parentUuid: null,
+        sessionId: 'sess-no-cwd',
+        timestamp: startIso,
+        type: 'user',
+        message: { role: 'user', parts: [{ text: 'hi' }] },
+      }),
+      JSON.stringify({
+        uuid: 'u2',
+        parentUuid: 'u1',
+        sessionId: 'sess-no-cwd',
+        timestamp: endIso,
+        type: 'system',
+        subtype: 'ui_telemetry',
+        systemPayload: {
+          uiEvent: {
+            'event.name': 'qwen-code.api_response',
+            'event.timestamp': endIso,
+            model: 'qwen-max',
+            duration_ms: 10,
+            input_token_count: 80,
+            output_token_count: 20,
+            cached_content_token_count: 0,
+            thoughts_token_count: 0,
+            total_token_count: 100,
+          },
+        },
+      }),
+    ];
+    fs.writeFileSync(transcriptPath, `${lines.join('\n')}\n`, 'utf8');
+
+    const prepared = await prepareUsageBeforeTranscriptDeletion(transcriptPath);
+    expect(prepared).not.toBeNull();
+    expect(prepared!.record.project).toBeUndefined();
+    expect(
+      isTranscriptCoveredInUsageHistorySync(usageFile, prepared!.record),
+    ).toBe(false);
+    expect(commitUsageBeforeTranscriptDeletion(prepared!)).toBe(true);
+
+    const firstLines = fs
+      .readFileSync(usageFile, 'utf8')
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line) as UsageSummaryRecord);
+    expect(firstLines).toHaveLength(1);
+    expect(firstLines[0]?.project).toBeUndefined();
+
+    // Both sync and async coverage arms must match the persisted
+    // missing-project record, while another project stays isolated.
+    expect(
+      isTranscriptCoveredInUsageHistorySync(usageFile, prepared!.record),
+    ).toBe(true);
+    expect(
+      await isTranscriptCoveredInUsageHistoryAsync(usageFile, prepared!.record),
+    ).toBe(true);
+    expect(
+      isTranscriptCoveredInUsageHistorySync(usageFile, {
+        ...prepared!.record,
+        project: '/other/project',
+      }),
+    ).toBe(false);
+
+    await expect(
+      persistUsageBeforeTranscriptDeletion(transcriptPath),
+    ).resolves.toBe(false);
+    expect(fs.readFileSync(usageFile, 'utf8').trim().split('\n')).toHaveLength(
+      1,
+    );
+  });
+
+  it('treats a null cwd project the same as the pre-index coverage check', async () => {
+    const existing = makeRecord({
+      sessionId: 'sess-null-cwd',
+      project: null as unknown as string,
+      transcriptRebuild: true,
+    });
+    await writeFile(usageFile, `${JSON.stringify(existing)}\n`, 'utf8');
+    const probe = makeRecord({
+      sessionId: 'sess-null-cwd',
+      project: null as unknown as string,
+      transcriptRebuild: true,
+      startTime: existing.startTime + 100,
+      timestamp: existing.timestamp - 100,
+    });
+    expect(isTranscriptAlreadyCovered(existing, probe)).toBe(true);
+    expect(isTranscriptCoveredInUsageHistorySync(usageFile, probe)).toBe(true);
+    expect(await isTranscriptCoveredInUsageHistoryAsync(usageFile, probe)).toBe(
+      true,
+    );
+  });
+
+  it('treats EPERM on a directory path as missing but rethrows EPERM on a file', async () => {
+    const rec = makeRecord({ sessionId: 'eperm', runScoped: true });
+    const epermError = () => {
+      const error = new Error(
+        'EPERM: operation not permitted, open',
+      ) as NodeJS.ErrnoException;
+      error.code = 'EPERM';
+      return error;
+    };
+
+    // Windows rejects opening a directory with EPERM instead of returning a
+    // handle that fails the isFile() check like POSIX.
+    vi.spyOn(fs, 'openSync').mockImplementationOnce(() => {
+      throw epermError();
+    });
+    expect(isTranscriptCoveredInUsageHistorySync(homeDir, rec)).toBe(false);
+    vi.spyOn(fs.promises, 'open').mockRejectedValueOnce(epermError());
+    expect(await isTranscriptCoveredInUsageHistoryAsync(homeDir, rec)).toBe(
+      false,
+    );
+
+    // A plain permission failure on a regular file stays an error, matching
+    // the pre-index read path.
+    const usageFileWithData = path.join(homeDir, 'eperm-file.jsonl');
+    fs.writeFileSync(usageFileWithData, `${JSON.stringify(rec)}\n`, 'utf8');
+    vi.spyOn(fs, 'openSync').mockImplementationOnce(() => {
+      throw epermError();
+    });
+    expect(() =>
+      isTranscriptCoveredInUsageHistorySync(usageFileWithData, rec),
+    ).toThrow(/EPERM/);
+    vi.spyOn(fs.promises, 'open').mockRejectedValueOnce(epermError());
+    await expect(
+      isTranscriptCoveredInUsageHistoryAsync(usageFileWithData, rec),
+    ).rejects.toThrow(/EPERM/);
   });
 
   it('returns false safely for missing files or directories', async () => {

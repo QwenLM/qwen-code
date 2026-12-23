@@ -55,11 +55,16 @@ interface CoverageEntry {
 
 interface ProjectedCoverageRecord {
   sessionId: string;
-  project: string;
+  project: string | null | undefined;
   legacy: boolean;
   startTime: number;
   timestamp: number;
 }
+
+type CoverageBySession = Map<
+  string,
+  Map<string | null | undefined, CoverageEntry>
+>;
 
 interface CoverageIndexCacheEntry {
   dev: bigint;
@@ -72,7 +77,7 @@ interface CoverageIndexCacheEntry {
   headAnchorBytes: Buffer;
   tailAnchorOffset: number;
   tailAnchorBytes: Buffer;
-  committedBySession: Map<string, Map<string, CoverageEntry>>;
+  committedBySession: CoverageBySession;
   keyCount: number;
   trailingRecords: ProjectedCoverageRecord[];
 }
@@ -135,9 +140,10 @@ function fileStamp(st: fs.BigIntStats): string {
 function projectCoverageRecord(
   record: UsageSummaryRecord,
 ): ProjectedCoverageRecord | undefined {
+  const project = record.project as unknown;
   if (
     typeof record.sessionId !== 'string' ||
-    typeof record.project !== 'string'
+    (project !== undefined && project !== null && typeof project !== 'string')
   ) {
     return undefined;
   }
@@ -169,7 +175,7 @@ function projectCoverageRecord(
 }
 
 function foldProjectedRecord(
-  bySession: Map<string, Map<string, CoverageEntry>>,
+  bySession: CoverageBySession,
   projected: ProjectedCoverageRecord,
 ): number {
   let byProject = bySession.get(projected.sessionId);
@@ -209,8 +215,8 @@ function foldProjectedRecord(
 }
 
 function mergeCoverageDelta(
-  target: Map<string, Map<string, CoverageEntry>>,
-  delta: Map<string, Map<string, CoverageEntry>>,
+  target: CoverageBySession,
+  delta: CoverageBySession,
 ): number {
   let addedKeys = 0;
   for (const [sessionId, deltaProjects] of delta) {
@@ -729,9 +735,21 @@ function classifyCacheAgainstStat(
   return 'exact';
 }
 
-function isMissingOrDirError(error: unknown): boolean {
+function isMissingOrDirectoryError(key: string, error: unknown): boolean {
   const code = (error as NodeJS.ErrnoException)?.code;
-  return code === 'ENOENT' || code === 'ENOTDIR' || code === 'EISDIR';
+  if (code === 'ENOENT' || code === 'ENOTDIR' || code === 'EISDIR') {
+    return true;
+  }
+  // Windows rejects opening a directory with EPERM/EACCES instead of yielding
+  // a handle that fails the isFile() check as POSIX does.
+  if (code === 'EPERM' || code === 'EACCES') {
+    try {
+      return fs.statSync(key).isDirectory();
+    } catch {
+      return false;
+    }
+  }
+  return false;
 }
 
 function isSameFileGrowth(
@@ -747,7 +765,7 @@ function isSameFileGrowth(
 }
 
 function createDeltaCollector(cached: CoverageIndexCacheEntry) {
-  const deltaBySession = new Map<string, Map<string, CoverageEntry>>();
+  const deltaBySession: CoverageBySession = new Map();
   let deltaNewKeys = 0;
   return {
     deltaBySession,
@@ -771,7 +789,7 @@ function applyIncrementalOutcome(
   cached: CoverageIndexCacheEntry,
   before: fs.BigIntStats,
   outcome: RangeScanOutcome,
-  deltaBySession: Map<string, Map<string, CoverageEntry>>,
+  deltaBySession: CoverageBySession,
 ): boolean {
   cached.keyCount += mergeCoverageDelta(
     cached.committedBySession,
@@ -797,7 +815,7 @@ function applyIncrementalOutcome(
 function buildCacheEntry(
   before: fs.BigIntStats,
   outcome: RangeScanOutcome,
-  committedBySession: Map<string, Map<string, CoverageEntry>>,
+  committedBySession: CoverageBySession,
   keyCount: number,
 ): CoverageIndexCacheEntry {
   return {
@@ -893,7 +911,7 @@ function refreshCoverageSync(
 
     // Full rebuild from byte 0.
     coverageCache.delete(key);
-    const committedBySession = new Map<string, Map<string, CoverageEntry>>();
+    const committedBySession: CoverageBySession = new Map();
     let keyCount = 0;
     const outcome = scanRangeSync({
       fd,
@@ -1049,7 +1067,7 @@ async function refreshCoverageAsync(
     }
 
     // Full rebuild from byte 0 (streaming + cooperative yields).
-    const committedBySession = new Map<string, Map<string, CoverageEntry>>();
+    const committedBySession: CoverageBySession = new Map();
     let keyCount = 0;
     const outcome = await scanRangeAsync({
       handle,
@@ -1121,7 +1139,7 @@ async function ensureCoverageLoadedAsync(
       return await refreshCoverageAsync(handle, key);
     } catch (error) {
       coverageCache.delete(key);
-      if (isMissingOrDirError(error)) {
+      if (isMissingOrDirectoryError(key, error)) {
         return { kind: 'missing' };
       }
       throw error;
@@ -1165,7 +1183,8 @@ export async function isTranscriptCoveredInUsageHistoryAsync(
     if (!st.isFile()) return false;
     return await streamingMatchAsync(handle, key, target, Number(st.size));
   } catch (error) {
-    if (isMissingOrDirError(error)) {
+    if (isMissingOrDirectoryError(key, error)) {
+      coverageCache.delete(key);
       return false;
     }
     debugLogger.debug(
@@ -1204,7 +1223,7 @@ export function isTranscriptCoveredInUsageHistorySync(
     return streamingMatchSync(fd, key, target, Number(latest.size));
   } catch (error) {
     coverageCache.delete(key);
-    if (isMissingOrDirError(error)) {
+    if (isMissingOrDirectoryError(key, error)) {
       return false;
     }
     throw error;
