@@ -857,6 +857,14 @@ const allowedProcessEnvAccesses = normalizeAllowances([
     },
   ],
   [
+    'packages/serve/src/support/commands/agents/session-send-mcp-server.ts',
+    {
+      reason:
+        'The session_send MCP server is a process of its own: the daemon starts it for one agent run and passes the per-run bearer token (QWEN_SESSION_SEND_TOKEN) in its environment. Both functions default their env argument to it.',
+      accesses: { whole: 2 },
+    },
+  ],
+  [
     'packages/serve/src/support/commands/autofix-pr/schedule.ts',
     {
       reason:
