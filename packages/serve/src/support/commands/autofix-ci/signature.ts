@@ -1466,7 +1466,7 @@ const JS_SKIP_SHORTHAND_LINE_RE =
   /=\s*\{\s*(?:[^{},]*,\s*)*(?:skip|todo|skipIf|runIf)\s*(?=\s*[,}])/;
 
 const JS_SKIP_ALIAS_RE =
-  /(?:^|[;\s{(=!:,])(?:(?:const|let|var)\s*\{\s*(?:[^{}=]*,\s*)?(?:skip|todo|skipIf|runIf)\b[^{}=]*\}\s*(?::\s*[A-Za-z_$][\w$]*)?\s*=\s*\(?\s*(?:it|test|describe|t|ctx|context|this)\b|(?:it|test|describe)(?:\s+as\s+[^;()\n]+)?\s*\)?\s*(?:\??\.\s*(?:skip|todo|skipIf|runIf)\b|(?:\?\.)?\s*\[\s*['"`](?:skip|todo|skipIf|runIf)['"`]\s*\]))/;
+  /(?:^|[;\s{(=!:,])(?:(?:const|let|var)\s*\{\s*(?:[^{}=]*,\s*)?(?:skip|todo|skipIf|runIf)\b[^{}=]*\}\s*(?::\s*[A-Za-z_$][\w$]*)?\s*=\s*\(?\s*(?:it|test|describe|t|ctx|context|this)\b|(?:it|test|describe|t|ctx|context|this)(?:\s+as\s+[^;()\n]+)?\s*\)?\s*(?:\??\.\s*(?:skip|todo|skipIf|runIf)\b|(?:\?\.)?\s*\[\s*['"`](?:skip|todo|skipIf|runIf)['"`]\s*\]))/;
 
 const JS_SKIP_COMPUTED_OPTION_RE =
   /(?:^|[,\s{])\[\s*[^\]]+\s*\]\s*:\s*(?!(?:(?:false|null|undefined)\b|0(?![.\w]))(?:\s*!|\s+(?:as|satisfies)\s+[A-Za-z_$][\w$]*(?:\s*\[\])?(?:\s*<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>)?(?:\s*[|&]\s*[A-Za-z_$][\w$]*(?:\s*\[\])?(?:\s*<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>)?)*|\s*&&\s*(?:\([^;{}()]*\)|[^|,;()}\]])+)*\s*(?:[,;}\])]|$))\S/;
@@ -1497,7 +1497,9 @@ const PENDING_CALL_OPEN_RE =
 
 const JS_SKIP_SHORTHAND_MEMBER_RE =
   /^\s*(?:\[\s*)?['"`]?(?:skip|todo|skipIf|runIf)['"`]?\s*\]?\s*(?=[,}]|$)/;
-const JS_OBJECT_LITERAL_OPEN_RE = /(?:=\s*\{|\breturn\s*\{|\?\s*\{)/;
+const JS_OBJECT_LITERAL_OPEN_RE =
+  /(?:=\s*\{|\breturn\s*\{|\?\s*\{|(?:&&|\|\|)\s*\{)/;
+const JS_PAREN_OBJECT_OPEN_RE = /=\s*\(\s*\{/;
 const JS_SKIP_BRACKET_KEY_LINE_RE =
   /^\s*['"`](?:skip|todo|skipIf|runIf)['"`]\s*,?\s*$/;
 
@@ -1791,6 +1793,8 @@ function detectJsTestSkipsInSource(
   let pendingSkipCall = false;
   let pendingObjectBraceDepth = 0;
   let pendingObjectOpen = false;
+  let pendingParenObject = false;
+  let pendingParenShorthandHit = false;
   let pendingBracketKey = false;
   let inTemplate = false;
   let templateBraceDepths: number[] = [];
@@ -1799,7 +1803,9 @@ function detectJsTestSkipsInSource(
   for (
     let idx = 0;
     idx < lines.length &&
-    (idx + 1 <= maxAdded || jsCallState.callStack.length > 0);
+    (idx + 1 <= maxAdded ||
+      jsCallState.callStack.length > 0 ||
+      pendingParenObject);
     idx++
   ) {
     const lineNo = idx + 1;
@@ -1832,11 +1838,16 @@ function detectJsTestSkipsInSource(
     const bracketKeyLine: boolean =
       pendingBracketKey && JS_SKIP_BRACKET_KEY_LINE_RE.test(lines[idx]!);
     const inShorthandObject = pendingObjectBraceDepth > 0;
+    const shorthandMemberLine =
+      inShorthandObject && JS_SKIP_SHORTHAND_MEMBER_RE.test(sanitized);
+    if (isAdded && shorthandMemberLine && pendingParenObject) {
+      pendingParenShorthandHit = true;
+    }
     if (
       isAdded &&
       (bracketKeyLine ||
         bareSkipLine ||
-        (inShorthandObject && JS_SKIP_SHORTHAND_MEMBER_RE.test(sanitized)) ||
+        (shorthandMemberLine && !pendingParenObject) ||
         (prevTestRoot && PENDING_ROOT_SKIP_RE.test(sanitized)) ||
         (prevTestContext && PENDING_CONTEXT_SKIP_RE.test(sanitized)) ||
         (prevContextDot && PENDING_BARE_CONTEXT_SKIP_RE.test(sanitized)) ||
@@ -1857,16 +1868,30 @@ function detectJsTestSkipsInSource(
       !bracketKeyLine &&
       sanitized.trim() === '[' &&
       (prevTestRoot || prevTestContext || prevContextDot);
-    const shorthandOpen =
+    const parenObjectOpen =
       pendingObjectBraceDepth === 0
+        ? JS_PAREN_OBJECT_OPEN_RE.exec(sanitized)
+        : null;
+    const shorthandOpen =
+      pendingObjectBraceDepth === 0 && !parenObjectOpen
         ? JS_OBJECT_LITERAL_OPEN_RE.exec(sanitized)
         : null;
     const braceOnlyOpen: boolean =
       pendingObjectBraceDepth === 0 &&
+      !parenObjectOpen &&
       !shorthandOpen &&
       pendingObjectOpen &&
       sanitized.trimStart().startsWith('{');
-    if (shorthandOpen) {
+    if (parenObjectOpen) {
+      pendingParenObject = true;
+      pendingParenShorthandHit = false;
+      let depth = 0;
+      for (let k = parenObjectOpen.index; k < sanitized.length; k++) {
+        if (sanitized[k] === '{') depth++;
+        else if (sanitized[k] === '}') depth--;
+      }
+      pendingObjectBraceDepth = Math.max(0, depth);
+    } else if (shorthandOpen) {
       let depth = 0;
       for (let k = shorthandOpen.index; k < sanitized.length; k++) {
         if (sanitized[k] === '{') depth++;
@@ -1887,11 +1912,22 @@ function detectJsTestSkipsInSource(
           pendingObjectBraceDepth = Math.max(0, pendingObjectBraceDepth - 1);
       }
     }
+    if (pendingParenObject && pendingObjectBraceDepth === 0) {
+      if (
+        pendingParenShorthandHit &&
+        !/\}\s*(?:[=:][^)]*)?\)\s*(?::[^;\n]*)?=>/.test(sanitized)
+      ) {
+        hits.add('js_ts_test_skip');
+      }
+      pendingParenObject = false;
+      pendingParenShorthandHit = false;
+    }
     pendingObjectOpen =
       pendingObjectBraceDepth === 0 &&
+      !parenObjectOpen &&
       !shorthandOpen &&
       !braceOnlyOpen &&
-      /[=?]\s*$/.test(sanitized);
+      /(?:[=?]|&&|\|\|)\s*$/.test(sanitized);
     if (scanJsTestCallsOnLine(jsCallState, sanitized, isAdded)) {
       hits.add('js_ts_test_skip');
     }
@@ -1948,6 +1984,8 @@ export function detectAddedTestSkips(
   let pendingSkipCall = false;
   let pendingObjectBraceDepth = 0;
   let pendingObjectOpen = false;
+  let pendingParenObject = false;
+  let pendingParenShorthandHit = false;
   let pendingBracketKey = false;
   let inJsTemplate = false;
   let jsTemplateBraceDepths: number[] = [];
@@ -1964,6 +2002,8 @@ export function detectAddedTestSkips(
     pendingSkipCall = false;
     pendingObjectBraceDepth = 0;
     pendingObjectOpen = false;
+    pendingParenObject = false;
+    pendingParenShorthandHit = false;
     pendingBracketKey = false;
     inJsTemplate = false;
     jsTemplateBraceDepths = [];
@@ -2079,11 +2119,16 @@ export function detectAddedTestSkips(
       const bracketKeyLine: boolean =
         pendingBracketKey && JS_SKIP_BRACKET_KEY_LINE_RE.test(rawContent);
       const inShorthandObject = pendingObjectBraceDepth > 0;
+      const shorthandMemberLine =
+        inShorthandObject && JS_SKIP_SHORTHAND_MEMBER_RE.test(sanitized);
+      if (isAdded && shorthandMemberLine && pendingParenObject) {
+        pendingParenShorthandHit = true;
+      }
       if (
         isAdded &&
         (bracketKeyLine ||
           bareSkipLine ||
-          (inShorthandObject && JS_SKIP_SHORTHAND_MEMBER_RE.test(sanitized)) ||
+          (shorthandMemberLine && !pendingParenObject) ||
           (prevTestRoot && PENDING_ROOT_SKIP_RE.test(sanitized)) ||
           (prevTestContext && PENDING_CONTEXT_SKIP_RE.test(sanitized)) ||
           (prevContextDot && PENDING_BARE_CONTEXT_SKIP_RE.test(sanitized)) ||
@@ -2104,16 +2149,30 @@ export function detectAddedTestSkips(
         !bracketKeyLine &&
         sanitized.trim() === '[' &&
         (prevTestRoot || prevTestContext || prevContextDot);
-      const shorthandOpen =
+      const parenObjectOpen =
         pendingObjectBraceDepth === 0
+          ? JS_PAREN_OBJECT_OPEN_RE.exec(sanitized)
+          : null;
+      const shorthandOpen =
+        pendingObjectBraceDepth === 0 && !parenObjectOpen
           ? JS_OBJECT_LITERAL_OPEN_RE.exec(sanitized)
           : null;
       const braceOnlyOpen: boolean =
         pendingObjectBraceDepth === 0 &&
+        !parenObjectOpen &&
         !shorthandOpen &&
         pendingObjectOpen &&
         sanitized.trimStart().startsWith('{');
-      if (shorthandOpen) {
+      if (parenObjectOpen) {
+        pendingParenObject = true;
+        pendingParenShorthandHit = false;
+        let depth = 0;
+        for (let k = parenObjectOpen.index; k < sanitized.length; k++) {
+          if (sanitized[k] === '{') depth++;
+          else if (sanitized[k] === '}') depth--;
+        }
+        pendingObjectBraceDepth = Math.max(0, depth);
+      } else if (shorthandOpen) {
         let depth = 0;
         for (let k = shorthandOpen.index; k < sanitized.length; k++) {
           if (sanitized[k] === '{') depth++;
@@ -2134,11 +2193,22 @@ export function detectAddedTestSkips(
             pendingObjectBraceDepth = Math.max(0, pendingObjectBraceDepth - 1);
         }
       }
+      if (pendingParenObject && pendingObjectBraceDepth === 0) {
+        if (
+          pendingParenShorthandHit &&
+          !/\}\s*(?:[=:][^)]*)?\)\s*(?::[^;\n]*)?=>/.test(sanitized)
+        ) {
+          hits.add('js_ts_test_skip');
+        }
+        pendingParenObject = false;
+        pendingParenShorthandHit = false;
+      }
       pendingObjectOpen =
         pendingObjectBraceDepth === 0 &&
+        !parenObjectOpen &&
         !shorthandOpen &&
         !braceOnlyOpen &&
-        /[=?]\s*$/.test(sanitized);
+        /(?:[=?]|&&|\|\|)\s*$/.test(sanitized);
       if (scanJsTestCallsOnLine(jsCallState, sanitized, isAdded)) {
         hits.add('js_ts_test_skip');
       }
