@@ -470,6 +470,7 @@ import {
 import {
   loadSettings,
   SettingScope,
+  type GlobalSettingsLayersSnapshot,
 } from '@qwen-code/settings/config/settings.js';
 import { runWithoutDebugLogSession } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import { getModelProvidersOwnerScope } from '@qwen-code/settings/config/modelProvidersScope.js';
@@ -637,6 +638,11 @@ export interface ServeAppDeps extends ServeHealthMonitorDeps {
   bridge?: AcpSessionBridge;
   /** Optional worktree standby pool manager (tests/embeds may inject). */
   worktreeStandbyPools?: WorktreeStandbyPoolManager;
+  /**
+   * Pre-read global settings layers reused by restart-recovery config checks
+   * so multi-workspace startup does not re-read user settings per workspace.
+   */
+  globalLayersSnapshot?: GlobalSettingsLayersSnapshot;
   executionSandbox?: ExecutionSandboxSettings;
   /**
    * Enables resident management of scheduled-task-owned sessions: a periodic
@@ -4258,7 +4264,12 @@ export function createServeApp(
     mutate,
     sendBridgeError,
     getLoadAdmissionSnapshot: healthMonitors.getLoadAdmissionSnapshot,
+    getHostMemorySnapshot: healthMonitors.getHostMemorySnapshot,
     worktreeStandbyPools,
+    ...(deps.globalLayersSnapshot !== undefined
+      ? { globalLayersSnapshot: deps.globalLayersSnapshot }
+      : {}),
+    daemonEnv: daemonEnvAtBoot,
     daemonLog,
     sseAdmissionCaps,
     channelDeliveryAuthorizations: deps.channelDeliveryAuthorizations,
