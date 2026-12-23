@@ -73,6 +73,7 @@ function liveApiResponse(inputTokens: number): UiEvent {
 interface FakeConfigCalls {
   startNewSession: Array<[string, unknown]>;
   rebuildTurnBoundaries: number;
+  rebuildLeaves: Array<string | null | undefined>;
   clientInitialize: number;
   swapBegin: number;
   swapCommit: number;
@@ -90,6 +91,7 @@ function createFakeConfig(options?: {
   const calls: FakeConfigCalls = {
     startNewSession: [],
     rebuildTurnBoundaries: 0,
+    rebuildLeaves: [],
     clientInitialize: 0,
     swapBegin: 0,
     swapCommit: 0,
@@ -125,8 +127,9 @@ function createFakeConfig(options?: {
     getTargetDir: () => '/tmp/fake-target',
     getGoalRuntimeReady: async () => {},
     getChatRecordingService: () => ({
-      rebuildTurnBoundaries: () => {
+      rebuildTurnBoundaries: (_messages: unknown, leaf?: string | null) => {
         calls.rebuildTurnBoundaries += 1;
+        calls.rebuildLeaves.push(leaf);
       },
       finalize: () => {},
       flush: async () => {},
@@ -252,6 +255,22 @@ describe('handleResumeSession', () => {
       .calls[0]?.[0] as Array<{ type: string }>;
     // The replay always ends with the done event.
     expect(replay.at(-1)?.type).toBe('done');
+  });
+
+  it('rebuilds turn boundaries from the persisted leaf, not a merged telemetry record', async () => {
+    const { config, calls } = createFakeConfig();
+    const host = createFakeHost(config);
+    // Telemetry events merged after the persisted leaf make messages.at(-1) a
+    // record that is not in the main transcript, so the rebuild must receive
+    // the persisted leaf explicitly.
+    const session = emptySession();
+    session.lastCompletedUuid = 'persisted-leaf';
+    vi.spyOn(SessionService.prototype, 'loadSession').mockResolvedValue(
+      session as never,
+    );
+    await handleResumeSession(host, 'target-session');
+
+    expect(calls.rebuildLeaves).toEqual(['persisted-leaf']);
   });
 
   it('shows the title a SessionStart hook gave the resumed session', async () => {

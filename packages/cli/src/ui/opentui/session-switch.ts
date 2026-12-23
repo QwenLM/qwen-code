@@ -183,7 +183,10 @@ export async function handleResumeSession(
     // Rebuild turn boundary tracking so rewind works within resumed sessions.
     config
       .getChatRecordingService()
-      ?.rebuildTurnBoundaries(sessionData.conversation.messages);
+      ?.rebuildTurnBoundaries(
+        sessionData.conversation.messages,
+        sessionData.lastCompletedUuid,
+      );
     await config.getGeminiClient()?.initialize?.();
 
     const recovered = await config.loadPausedBackgroundAgents(sessionId);
