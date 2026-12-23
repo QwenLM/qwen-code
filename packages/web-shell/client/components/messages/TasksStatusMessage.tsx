@@ -17,6 +17,7 @@ import type {
   DaemonSessionTaskWithWorkflowStatus,
   DaemonSessionWorkflowTasksStatus,
 } from '@qwen-code/sdk/daemon';
+import { VideoTaskRow } from './VideoTaskRow';
 import { isSessionDisconnectedError } from '../../utils/sessionErrors';
 import {
   computeAgentTreeInfo,
@@ -445,6 +446,13 @@ export function TasksStatusMessage({
       shouldIncludeWorkflows ? actions.getWorkflowTasks() : actions.getTasks(),
     [actions, shouldIncludeWorkflows],
   );
+  const [videoTasks, setVideoTasks] = useState(message.snapshot.videoTasks);
+  const videos =
+    taskView === 'all'
+      ? (videoTasks ?? []).filter(
+          (v) => v.sessionId === message.snapshot.sessionId,
+        )
+      : [];
   const [allTasks, setAllTasks] = useState(message.snapshot.tasks);
   const tasks = useMemo(
     () => tasksForView(allTasks, taskView),
@@ -470,7 +478,10 @@ export function TasksStatusMessage({
   } | null>(null);
 
   useEffect(() => {
-    if (syncSnapshot) setAllTasks(message.snapshot.tasks);
+    if (syncSnapshot) {
+      setAllTasks(message.snapshot.tasks);
+      setVideoTasks(message.snapshot.videoTasks);
+    }
   }, [message.snapshot, syncSnapshot]);
 
   useEffect(() => {
@@ -514,6 +525,7 @@ export function TasksStatusMessage({
           ) {
             return;
           }
+          setVideoTasks(snapshot.videoTasks);
           setAllTasks(snapshot.tasks);
           onTasksChange?.(snapshot);
           setRefreshError(false);
@@ -915,7 +927,7 @@ export function TasksStatusMessage({
     }
   }
 
-  if (tasks.length === 0) {
+  if (tasks.length === 0 && videos.length === 0) {
     return (
       <div
         className={
@@ -996,7 +1008,9 @@ export function TasksStatusMessage({
           {!embedded && (
             <div className={styles.sectionTitle}>
               {t('tasks.title')}{' '}
-              <span className={styles.secondary}>({tasks.length})</span>
+              <span className={styles.secondary}>
+                ({tasks.length + videos.length})
+              </span>
             </div>
           )}
           {!documentMode && !embedded && hiddenAbove > 0 && (
@@ -1004,6 +1018,15 @@ export function TasksStatusMessage({
               {t('tasks.moreAbove', { count: hiddenAbove })}
             </div>
           )}
+          {videos.map((task) => (
+            <VideoTaskRow
+              key={task.taskId}
+              task={task}
+              retryDownload={
+                documentMode ? undefined : actions.retryVideoDownload
+              }
+            />
+          ))}
           {listTasks.map((task, visibleIndex) => {
             const index = listOffset + visibleIndex;
             const selected = !documentMode && index === clampedSelectedIndex;
