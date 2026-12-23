@@ -786,7 +786,11 @@ export class AnthropicContentGenerator implements ContentGenerator {
     // Compute per-request: `Config.setModel()` mutates contentGeneratorConfig
     // in place, so a constructor-time cache could go stale on a runtime
     // model switch. The detector is cheap (URL parse + string compare).
-    const reasoningCapabilities = this.getReasoningCapabilities();
+    const reasoningConfig = this.getReasoningConfig();
+    const reasoningCapabilities = resolveReasoningForModel(
+      this.cliConfig,
+      reasoningConfig,
+    );
     const profile = reasoningCapabilities?.profile;
     if (profile === 'anthropic-manual' && thinking?.type === 'enabled') {
       const budget = Math.min(thinking.budget_tokens, sampling.max_tokens - 1);
@@ -799,8 +803,8 @@ export class AnthropicContentGenerator implements ContentGenerator {
       }
     } else if (
       profile === 'deepseek-anthropic' &&
-      !isDeepSeekAnthropicHostname(this.contentGeneratorConfig) &&
-      resolveReasoningDeclaration(this.cliConfig, this.getReasoningConfig()) ===
+      !isDeepSeekAnthropicHostname(reasoningConfig) &&
+      resolveReasoningDeclaration(this.cliConfig, reasoningConfig) ===
         undefined &&
       thinking?.type === 'enabled'
     ) {
@@ -815,19 +819,18 @@ export class AnthropicContentGenerator implements ContentGenerator {
         // Drop output_config too, which otherwise re-enables thinking on
         // default-ON routes; known-disableable hosts get an explicit off.
         thinking =
-          isOpenRouterHostname({
-            baseUrl: resolveEffectiveBaseUrl(this.contentGeneratorConfig),
-          }) && reasoningCapabilities?.canDisable !== false
+          isOpenRouterHostname(reasoningConfig) &&
+          reasoningCapabilities?.canDisable !== false
             ? { type: 'disabled' }
             : undefined;
         outputConfig = undefined;
       }
     }
     const isDeepSeek =
-      isDeepSeekAnthropicHostname(this.contentGeneratorConfig) ||
+      isDeepSeekAnthropicHostname(reasoningConfig) ||
       (profile
         ? profile === 'deepseek-anthropic'
-        : isDeepSeekAnthropicProvider(this.contentGeneratorConfig));
+        : isDeepSeekAnthropicProvider(reasoningConfig));
     const thinkingEnabled = !!thinking && thinking.type !== 'disabled';
 
     // On DeepSeek the converter must keep history aligned with the top-level
@@ -846,9 +849,7 @@ export class AnthropicContentGenerator implements ContentGenerator {
     // Proxy-hosted Claude: a non-DeepSeek backend on a non-native base URL.
     // Its wire shape is Anthropic's, while its history may carry thinking
     // blocks recorded by another provider without a signature.
-    const isNativeAnthropic = isAnthropicNativeBaseUrl(
-      this.contentGeneratorConfig,
-    );
+    const isNativeAnthropic = isAnthropicNativeBaseUrl(reasoningConfig);
     const isProxyHostedClaude = !isDeepSeek && !isNativeAnthropic;
     const demoteForeignThoughtToText =
       isProxyHostedClaude &&
@@ -1111,10 +1112,9 @@ export class AnthropicContentGenerator implements ContentGenerator {
     if (request.config?.thinkingConfig?.includeThoughts === false) {
       return undefined;
     }
-    const reasoning = getEffectiveReasoning(
-      this.getReasoningConfig(),
-      this.getReasoningCapabilities(),
-    );
+    const config = this.getReasoningConfig();
+    const resolved = resolveReasoningForModel(this.cliConfig, config);
+    const reasoning = getEffectiveReasoning(config, resolved);
     if (reasoning === false || reasoning === undefined) {
       return undefined;
     }
@@ -1122,8 +1122,8 @@ export class AnthropicContentGenerator implements ContentGenerator {
     if (effort === undefined) {
       return undefined;
     }
-    if (this.getReasoningCapabilities()?.profile) return effort;
-    if (isDeepSeekAnthropicHostname(this.contentGeneratorConfig)) {
+    if (resolved?.profile) return effort;
+    if (isDeepSeekAnthropicHostname(config)) {
       // DeepSeek's anthropic-compatible output_config.effort runs low, high
       // and max, folding medium and xhigh into high. Map on the client too so
       // the debug log names the tier that actually runs; warn once when the
@@ -1160,9 +1160,14 @@ export class AnthropicContentGenerator implements ContentGenerator {
   }
 
   private getReasoningConfig(): ContentGeneratorConfig {
-    return this.contentGeneratorConfig.authType
-      ? this.contentGeneratorConfig
-      : { ...this.contentGeneratorConfig, authType: AuthType.USE_ANTHROPIC };
+    const config = this.contentGeneratorConfig;
+    if (config.authType && config.baseUrl) return config;
+    // The SDK resolves ANTHROPIC_BASE_URL at construction, not per request.
+    return {
+      ...config,
+      authType: config.authType ?? AuthType.USE_ANTHROPIC,
+      baseUrl: config.baseUrl || this.client.baseURL,
+    };
   }
 
   private getReasoningCapabilities() {
@@ -1233,17 +1238,14 @@ export class AnthropicContentGenerator implements ContentGenerator {
     request: GenerateContentParameters,
     effectiveEffort: ReasoningEffort | undefined,
   ): AnthropicThinkingParam | undefined {
-    const resolved = this.getReasoningCapabilities();
+    const config = this.getReasoningConfig();
+    const resolved = resolveReasoningForModel(this.cliConfig, config);
     // Official DeepSeek Messages API and OpenRouter's Anthropic Messages route
     // default DeepSeek thinking to ON when both `thinking` and `output_config`
     // are omitted, so disabling requires an explicit `{ type: 'disabled' }`
     // unless thinking is mandatory.
-    const effectiveBaseUrl = resolveEffectiveBaseUrl(
-      this.contentGeneratorConfig,
-    );
     const disabledThinking: AnthropicThinkingParam | undefined =
-      (isDeepSeekOfficialBaseUrl(effectiveBaseUrl) ||
-        isOpenRouterHostname({ baseUrl: effectiveBaseUrl })) &&
+      (isDeepSeekAnthropicHostname(config) || isOpenRouterHostname(config)) &&
       resolved?.profile === 'deepseek-anthropic' &&
       resolved.canDisable !== false
         ? { type: 'disabled' }
@@ -1253,10 +1255,7 @@ export class AnthropicContentGenerator implements ContentGenerator {
       return disabledThinking;
     }
 
-    const reasoning = getEffectiveReasoning(
-      this.getReasoningConfig(),
-      resolved,
-    );
+    const reasoning = getEffectiveReasoning(config, resolved);
     const requestBudgetCap = request.config?.thinkingConfig?.thinkingBudget;
     const applyRequestBudgetCap = (budgetTokens: number): number =>
       typeof requestBudgetCap === 'number' && requestBudgetCap > 0
