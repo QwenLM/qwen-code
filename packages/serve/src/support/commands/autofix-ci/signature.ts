@@ -1457,7 +1457,7 @@ const JS_TEST_CALL_AT_POS_RE =
   /^(?:it|test|describe)\s*(?:\??\.\s*(?:concurrent|sequential))*\s*(?:(\??\.\s*(?:each|for)(?:\s*<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>)?\s*(?:\?\.)?\s*(?:\(|`[^`]*`\s*(?:\s*<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>)?\s*(?:\?\.)?\s*\(|`))|(?:\s*<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>)?\s*(?:\?\.)?\s*\()/;
 
 const JS_SKIP_OPTION_RE =
-  /(?:^|[,\s{])(?:\[\s*)?['"`]?(?:(?:skip|todo)['"`]?\s*\]?\s*:\s*(?!(?:(?:\(\s*)*(?:(?:false|null|undefined)\b|-?(?:0n|0(?:[xX]0+|[bB]0+|[oO]0+)?(?![.\w]))))(?:\s*!|\s*\)+|\s+(?:as|satisfies)\s+(?:(?:readonly|keyof|typeof)\s+)*(?:\([^()\n]*\)(?:\s*\[\])?|[A-Za-z_$][\w$]*(?:\s*\[\])?(?:\s*<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>)?)(?:\s*[|&]\s*(?:(?:readonly|keyof|typeof)\s+)*(?:\([^()\n]*\)(?:\s*\[\])?|[A-Za-z_$][\w$]*(?:\s*\[\])?(?:\s*<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>)?))*|\s*&&\s*(?:[^|,;()}\]]+|\((?:[^;{}()]|\((?:[^;{}()]|\([^;{}()]*\))*\))*\))+)*\s*(?:[,;}\])]|$))\S|(?:skipIf|runIf)['"`]?\s*\]?\s*:\s*\S)/;
+  /(?:^|[,\s{])(?:\[\s*)?['"`]?(?:(?:skip|todo)['"`]?\s*\]?\s*:\s*(?!(?:(?:\(\s*)*(?:(?:false|null|undefined)\b|[+-]?(?:0n|0(?:[xX]0+|[bB]0+|[oO]0+|\.0+)?(?![.\w]))))(?:\s*!|\s*\)+|\s+(?:as|satisfies)\s+(?:(?:readonly|keyof|typeof)\s+)*(?:\([^()\n]*\)(?:\s*\[\])?|[A-Za-z_$][\w$]*(?:\s*\[\])?(?:\s*<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>)?)(?:\s*[|&]\s*(?:(?:readonly|keyof|typeof)\s+)*(?:\([^()\n]*\)(?:\s*\[\])?|[A-Za-z_$][\w$]*(?:\s*\[\])?(?:\s*<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>)?))*|\s*&&\s*(?:[^|,;()}\]]+|\((?:[^;{}()]|\((?:[^;{}()]|\([^;{}()]*\))*\))*\))+)*\s*(?:[,;}\])]|$))\S|(?:skipIf|runIf)['"`]?\s*\]?\s*:\s*\S)/;
 
 const JS_SKIP_OPTION_SHORTHAND_RE =
   /(?:^|,)\s*(?:\[\s*)?['"`]?(?:skip|todo|skipIf|runIf)['"`]?\s*\]?\s*(?=\s*(?:[,}]|$))/;
@@ -1469,10 +1469,10 @@ const JS_SKIP_ALIAS_RE =
   /(?:^|[;\s{(=!:,])(?:(?:const|let|var)\s*\{\s*(?:[^{}]*,\s*)?(?:skip|todo|skipIf|runIf)\b[^{}]*\}\s*(?::\s*[A-Za-z_$][\w$]*)?\s*=\s*\(?\s*(?:it|test|describe|t|ctx|context|this)\b|(?:<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>\s*)?(?:it|test|describe|t|ctx|context|this)(?:\s+(?:as|satisfies)\s+(?:\([^()\n]*\)|[^;()\n])+)?\s*\)*\s*!*\s*(?:\??\.\s*(?:skip|todo|skipIf|runIf)\b|(?:\?\.)?\s*\[\s*['"`](?:skip|todo|skipIf|runIf)['"`]\s*\]))/;
 
 const JS_SKIP_COMPUTED_OPTION_RE =
-  /(?:^|[,\s{])\[\s*[^\]]+\s*\]\s*:\s*(?!(?:(?:\(\s*)*(?:(?:false|null|undefined)\b|-?(?:0n|0(?:[xX]0+|[bB]0+|[oO]0+)?(?![.\w]))))(?:\s*!|\s*\)+|\s+(?:as|satisfies)\s+(?:(?:readonly|keyof|typeof)\s+)*(?:\([^()\n]*\)(?:\s*\[\])?|[A-Za-z_$][\w$]*(?:\s*\[\])?(?:\s*<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>)?)(?:\s*[|&]\s*(?:(?:readonly|keyof|typeof)\s+)*(?:\([^()\n]*\)(?:\s*\[\])?|[A-Za-z_$][\w$]*(?:\s*\[\])?(?:\s*<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>)?))*|\s*&&\s*(?:[^|,;()}\]]+|\((?:[^;{}()]|\((?:[^;{}()]|\([^;{}()]*\))*\))*\))+)*\s*(?:[,;}\])]|$))\S/;
+  /(?:^|[,\s{])\[\s*[^\]]+\s*\]\s*:\s*(?!(?:(?:\(\s*)*(?:(?:false|null|undefined)\b|[+-]?(?:0n|0(?:[xX]0+|[bB]0+|[oO]0+|\.0+)?(?![.\w]))))(?:\s*!|\s*\)+|\s+(?:as|satisfies)\s+(?:(?:readonly|keyof|typeof)\s+)*(?:\([^()\n]*\)(?:\s*\[\])?|[A-Za-z_$][\w$]*(?:\s*\[\])?(?:\s*<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>)?)(?:\s*[|&]\s*(?:(?:readonly|keyof|typeof)\s+)*(?:\([^()\n]*\)(?:\s*\[\])?|[A-Za-z_$][\w$]*(?:\s*\[\])?(?:\s*<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>)?))*|\s*&&\s*(?:[^|,;()}\]]+|\((?:[^;{}()]|\((?:[^;{}()]|\([^;{}()]*\))*\))*\))+)*\s*(?:[,;}\])]|$))\S/;
 
 const JS_SKIP_ASSIGN_RE =
-  /(?:^|[;\s{])(?:(?:(?:const|let|var)\s+)?(?:skip|todo|skipIf|runIf)\b|(?:[A-Za-z_$][\w$]*|this)(?:\s*(?:(?:\?\.|\.)\s*[A-Za-z_$][\w$]*|\[\s*['"`][^'"`]*['"`]\s*\]))*\s*(?:(?:\?\.|\.)\s*['"`]?|\[\s*['"`]?)(?:skip|todo|skipIf|runIf)['"`]?)\s*\]?\s*(?:\|\||&&|\?\?)?\s*=(?!=)\s*(?!(?:(?:\(\s*)*(?:(?:false|null|undefined)\b|-?(?:0n|0(?:[xX]0+|[bB]0+|[oO]0+)?(?![.\w]))))(?:\s*!|\s*\)+|\s+(?:as|satisfies)\s+(?:(?:readonly|keyof|typeof)\s+)*(?:\([^()\n]*\)(?:\s*\[\])?|[A-Za-z_$][\w$]*(?:\s*\[\])?(?:\s*<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>)?)(?:\s*[|&]\s*(?:(?:readonly|keyof|typeof)\s+)*(?:\([^()\n]*\)(?:\s*\[\])?|[A-Za-z_$][\w$]*(?:\s*\[\])?(?:\s*<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>)?))*|\s*&&\s*(?:[^|,;()}\]]+|\((?:[^;{}()]|\((?:[^;{}()]|\([^;{}()]*\))*\))*\))+)*\s*(?:[,;}\])]|$))\S/;
+  /(?:^|[;\s{])(?:(?:(?:const|let|var)\s+)?(?:skip|todo|skipIf|runIf)\b|(?:[A-Za-z_$][\w$]*|this)(?:\s*(?:(?:\?\.|\.)\s*[A-Za-z_$][\w$]*|\[\s*['"`][^'"`]*['"`]\s*\]))*\s*(?:(?:\?\.|\.)\s*['"`]?|\[\s*['"`]?)(?:skip|todo|skipIf|runIf)['"`]?)\s*\]?\s*(?:\|\||&&|\?\?)?\s*=(?!=)\s*(?!(?:(?:\(\s*)*(?:(?:false|null|undefined)\b|[+-]?(?:0n|0(?:[xX]0+|[bB]0+|[oO]0+|\.0+)?(?![.\w]))))(?:\s*!|\s*\)+|\s+(?:as|satisfies)\s+(?:(?:readonly|keyof|typeof)\s+)*(?:\([^()\n]*\)(?:\s*\[\])?|[A-Za-z_$][\w$]*(?:\s*\[\])?(?:\s*<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>)?)(?:\s*[|&]\s*(?:(?:readonly|keyof|typeof)\s+)*(?:\([^()\n]*\)(?:\s*\[\])?|[A-Za-z_$][\w$]*(?:\s*\[\])?(?:\s*<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>)?))*|\s*&&\s*(?:[^|,;()}\]]+|\((?:[^;{}()]|\((?:[^;{}()]|\([^;{}()]*\))*\))*\))+)*\s*(?:[,;}\])]|$))\S/;
 
 const PENDING_TEST_ROOT_RE =
   /(?:^|[;\s{(=!:,])(?:it|test|describe)(?:\s*\??\.\s*(?:concurrent|sequential))*\s*\??\.?\s*$/;
@@ -1516,7 +1516,15 @@ function isSkipDestructuringParameter(line: string): boolean {
   );
 }
 
-function hasShorthandObjectExpression(line: string): boolean {
+type ShorthandExpressionAnalysis = {
+  immediate: boolean;
+  trackVar: string | null;
+};
+
+function analyzeShorthandObjectExpression(
+  line: string,
+): ShorthandExpressionAnalysis {
+  let trackVar: string | null = null;
   const re = new RegExp(SHORTHAND_OBJECT_BLOCK_RE.source, 'g');
   for (const match of line.matchAll(re)) {
     const content = match[1]!;
@@ -1533,27 +1541,65 @@ function hasShorthandObjectExpression(line: string): boolean {
     if (/(?:^|[;\s{])(?:const|let|var)\s*$/.test(before)) continue;
     if (/\bfunction\b[^(]*\([^()]*$/.test(before)) continue;
     const prev = before.slice(-1);
-    if (!'=,('.includes(prev)) continue;
-    if (prev === '(') {
-      const lineBefore = line.slice(0, match.index);
-      if (/\b(?:expect|assert)\s*\(/.test(lineBefore)) continue;
-      const beforeParen = before.slice(0, -1).trimEnd();
-      if (/[A-Za-z0-9_$\])]$/.test(beforeParen)) {
-        const hasTestCall =
-          /\b(?:test|it|describe)\b[\w$]*(?:\.[A-Za-z_$][\w$]*)*\s*\(/.test(
-            lineBefore,
-          );
-        const optAssignment =
-          /(?:^|[;\s{])(?:const|let|var)\s+[\w$]*opt[\w$]*\s*=/i.test(before);
-        if (!hasTestCall && !optAssignment) continue;
-      }
-    }
+    if (!'=,(?&|'.includes(prev)) continue;
     if (/^(?:\s*(?:[=:][^)]*)?\)+\s*(?::[^;\n]*)?(?:=>|\{))/.test(after)) {
       continue;
     }
-    return true;
+    const assignmentVarMatch =
+      /(?:^|[;\s{])(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=/.exec(before);
+    const assignmentVar = assignmentVarMatch?.[1] ?? null;
+    const lineBefore = line.slice(0, match.index);
+    const hasTestCall =
+      /\b(?:test|it|describe)\b[\w$]*(?:\.[A-Za-z_$][\w$]*)*\s*\(/.test(
+        lineBefore,
+      );
+    if (prev === '(') {
+      if (/\b(?:expect|assert)\s*\(/.test(lineBefore)) continue;
+      const beforeParen = before.slice(0, -1).trimEnd();
+      if (/[A-Za-z0-9_$\])]$/.test(beforeParen)) {
+        if (hasTestCall) return { immediate: true, trackVar: null };
+        if (assignmentVar) {
+          if (/opt/i.test(assignmentVar)) {
+            return { immediate: true, trackVar: null };
+          }
+          trackVar = assignmentVar;
+        }
+        continue;
+      }
+      if (beforeParen.endsWith('=>')) {
+        return { immediate: true, trackVar: null };
+      }
+      if (assignmentVar) {
+        if (/opt/i.test(assignmentVar)) {
+          return { immediate: true, trackVar: null };
+        }
+        trackVar = assignmentVar;
+      }
+      continue;
+    }
+    if (prev === '=') {
+      if (!assignmentVar) continue;
+      if (/opt/i.test(assignmentVar)) {
+        return { immediate: true, trackVar: null };
+      }
+      trackVar = assignmentVar;
+      continue;
+    }
+    if (prev === ',') {
+      if (hasTestCall) return { immediate: true, trackVar: null };
+      if (assignmentVar) {
+        if (/opt/i.test(assignmentVar)) {
+          return { immediate: true, trackVar: null };
+        }
+        trackVar = assignmentVar;
+      }
+      continue;
+    }
+    if (prev === '?' || prev === '&' || prev === '|') {
+      if (assignmentVar) trackVar = assignmentVar;
+    }
   }
-  return false;
+  return { immediate: false, trackVar };
 }
 
 type DestructureAliasState = {
@@ -1685,20 +1731,22 @@ function trackDestructureAlias(
 type CastAliasState = {
   active: boolean;
   hasAdded: boolean;
+  hasRoot: boolean;
 };
 
-const CAST_ALIAS_START_RE =
-  /=(?!=)\s*\(*\s*(?:<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>\s*)?(?:it|test|describe|t|ctx|context|this)(?:\s+(?:as|satisfies)(?:\s+(?:\([^()\n]*\)|[^;()\n])+)?)?\s*\)*\s*!*\s*$/;
+const CAST_ALIAS_ROOT_RE = /\b(?:it|test|describe|t|ctx|context|this)\b/;
+const CAST_ALIAS_START_RE = /=(?!=)/;
 const CAST_ALIAS_ACCESS_RE =
   /(?:\??\.\s*(?:skip|todo|skipIf|runIf)\b|(?:\?\.)?\s*\[\s*['"`](?:skip|todo|skipIf|runIf)['"`]\s*\])/;
 
 function createCastAliasState(): CastAliasState {
-  return { active: false, hasAdded: false };
+  return { active: false, hasAdded: false, hasRoot: false };
 }
 
 function resetCastAliasState(state: CastAliasState): void {
   state.active = false;
   state.hasAdded = false;
+  state.hasRoot = false;
 }
 
 function trackCastAlias(
@@ -1707,7 +1755,6 @@ function trackCastAlias(
   isAdded: boolean,
 ): boolean {
   if (state.active) {
-    if (isAdded) state.hasAdded = true;
     if (
       /(?:^|[;{}])\s*(?:const|let|var|function|class|import|export)\b/.test(
         sanitized,
@@ -1716,16 +1763,30 @@ function trackCastAlias(
       resetCastAliasState(state);
       return false;
     }
-    const hit = CAST_ALIAS_ACCESS_RE.test(sanitized) && state.hasAdded;
+    if (isAdded) state.hasAdded = true;
+    if (CAST_ALIAS_ROOT_RE.test(sanitized)) state.hasRoot = true;
+    const hit =
+      CAST_ALIAS_ACCESS_RE.test(sanitized) && state.hasAdded && state.hasRoot;
     if (hit || sanitized.includes(';')) {
       resetCastAliasState(state);
       return hit;
     }
     return false;
   }
+  if (CAST_ALIAS_ACCESS_RE.test(sanitized)) return false;
   if (CAST_ALIAS_START_RE.test(sanitized)) {
-    state.active = true;
-    state.hasAdded = isAdded;
+    const rhs = sanitized.slice(sanitized.indexOf('=') + 1);
+    if (/\b(?:it|test|describe|t|ctx|context|this)\b/.test(rhs)) {
+      state.active = true;
+      state.hasAdded = isAdded;
+      state.hasRoot = true;
+      return false;
+    }
+    if (/^\s*\(*\s*(?:<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>\s*)?\s*$/.test(rhs)) {
+      state.active = true;
+      state.hasAdded = isAdded;
+      state.hasRoot = false;
+    }
   }
   return false;
 }
@@ -2032,12 +2093,14 @@ function detectJsTestSkipsInSource(
   let pendingParenShorthandHit = false;
   let pendingParenAwaitArrow = false;
   let pendingParenAwaitHit = false;
+  let pendingOpenParen = false;
   let pendingBracketKey = false;
   let inTemplate = false;
   let templateBraceDepths: number[] = [];
   let inBlockComment = false;
   const destructureAliasState = createDestructureAliasState();
   const castAliasState = createCastAliasState();
+  const pendingOptionVars = new Set<string>();
   const lines = source.split('\n');
   for (
     let idx = 0;
@@ -2046,6 +2109,8 @@ function detectJsTestSkipsInSource(
       jsCallState.callStack.length > 0 ||
       pendingParenObject ||
       pendingParenAwaitArrow ||
+      pendingObjectOpen ||
+      pendingOptionVars.size > 0 ||
       destructureAliasState.depth > 0 ||
       destructureAliasState.awaitRoot ||
       destructureAliasState.awaitOpen ||
@@ -2098,8 +2163,24 @@ function detectJsTestSkipsInSource(
       PENDING_BARE_SKIP_LINE_RE.test(sanitized);
     const bracketKeyLine: boolean =
       pendingBracketKey && JS_SKIP_BRACKET_KEY_LINE_RE.test(lines[idx]!);
-    const shorthandExprLine =
-      isAdded && hasShorthandObjectExpression(sanitized);
+    const shorthandAnalysis = analyzeShorthandObjectExpression(sanitized);
+    if (isAdded && shorthandAnalysis.trackVar) {
+      pendingOptionVars.add(shorthandAnalysis.trackVar);
+    }
+    const shorthandExprLine = isAdded && shorthandAnalysis.immediate;
+    if (
+      pendingOptionVars.size > 0 &&
+      /\b(?:test|it|describe)\b[\w$]*(?:\.[A-Za-z_$][\w$]*)*\s*\(/.test(
+        sanitized,
+      )
+    ) {
+      for (const name of pendingOptionVars) {
+        if (new RegExp(`\\b${name}\\b`).test(sanitized)) {
+          hits.add('js_ts_test_skip');
+          break;
+        }
+      }
+    }
     const inShorthandObject = pendingObjectBraceDepth > 0;
     const shorthandMemberLine =
       inShorthandObject && JS_SKIP_SHORTHAND_MEMBER_RE.test(sanitized);
@@ -2163,6 +2244,10 @@ function detectJsTestSkipsInSource(
       }
       pendingObjectBraceDepth = Math.max(0, depth);
     } else if (braceOnlyOpen) {
+      if (pendingOpenParen) {
+        pendingParenObject = true;
+        pendingParenShorthandHit = false;
+      }
       let depth = 0;
       for (let k = sanitized.indexOf('{'); k < sanitized.length; k++) {
         if (sanitized[k] === '{') depth++;
@@ -2172,8 +2257,10 @@ function detectJsTestSkipsInSource(
     } else if (pendingObjectBraceDepth > 0) {
       for (const ch of sanitized) {
         if (ch === '{') pendingObjectBraceDepth++;
-        else if (ch === '}')
+        else if (ch === '}') {
           pendingObjectBraceDepth = Math.max(0, pendingObjectBraceDepth - 1);
+          if (pendingObjectBraceDepth === 0) break;
+        }
       }
     }
     if (pendingParenObject && pendingObjectBraceDepth === 0) {
@@ -2195,7 +2282,8 @@ function detectJsTestSkipsInSource(
       !parenObjectOpen &&
       !shorthandOpen &&
       !braceOnlyOpen &&
-      /(?:[=?]|&&|\|\|)\s*$/.test(sanitized);
+      /(?:[=?(]|&&|\|\|)\s*$/.test(sanitized);
+    pendingOpenParen = pendingObjectOpen && /\(\s*$/.test(sanitized);
     if (scanJsTestCallsOnLine(jsCallState, sanitized, isAdded)) {
       hits.add('js_ts_test_skip');
     }
@@ -2203,10 +2291,19 @@ function detectJsTestSkipsInSource(
       const destructuringParam = isSkipDestructuringParameter(sanitized);
       for (const { label, re, matchesFile } of ADDED_SKIP_PATTERNS) {
         if (!matchesFile(file)) continue;
-        if (re === JS_SKIP_OPTION_RE && destructuringParam) continue;
+        if (re === JS_SKIP_OPTION_RE) {
+          if (destructuringParam) continue;
+          if (pendingParenObject) {
+            if (re.test(sanitized)) pendingParenShorthandHit = true;
+            continue;
+          }
+        }
         if (re.test(sanitized)) hits.add(label);
       }
     }
+  }
+  if (pendingParenAwaitArrow && pendingParenAwaitHit) {
+    hits.add('js_ts_test_skip');
   }
   return [...hits];
 }
@@ -2258,6 +2355,7 @@ export function detectAddedTestSkips(
   let pendingParenShorthandHit = false;
   let pendingParenAwaitArrow = false;
   let pendingParenAwaitHit = false;
+  let pendingOpenParen = false;
   let pendingBracketKey = false;
   let inJsTemplate = false;
   let jsTemplateBraceDepths: number[] = [];
@@ -2266,6 +2364,7 @@ export function detectAddedTestSkips(
   let inPyTripleQuote: '"""' | "'''" | null = null;
   const destructureAliasState = createDestructureAliasState();
   const castAliasState = createCastAliasState();
+  const pendingOptionVars = new Set<string>();
   const resetLineState = () => {
     jsCallState.callStack.length = 0;
     jsCallState.awaitingEachCall = false;
@@ -2276,12 +2375,14 @@ export function detectAddedTestSkips(
     pendingSkipCall = false;
     pendingObjectBraceDepth = 0;
     pendingObjectOpen = false;
+    pendingOpenParen = false;
     pendingParenObject = false;
     pendingParenShorthandHit = false;
     pendingParenAwaitArrow = false;
     pendingParenAwaitHit = false;
     resetDestructureAliasState(destructureAliasState);
     resetCastAliasState(castAliasState);
+    pendingOptionVars.clear();
     pendingBracketKey = false;
     inJsTemplate = false;
     jsTemplateBraceDepths = [];
@@ -2413,8 +2514,24 @@ export function detectAddedTestSkips(
         PENDING_BARE_SKIP_LINE_RE.test(sanitized);
       const bracketKeyLine: boolean =
         pendingBracketKey && JS_SKIP_BRACKET_KEY_LINE_RE.test(rawContent);
-      const shorthandExprLine =
-        isAdded && hasShorthandObjectExpression(sanitized);
+      const shorthandAnalysis = analyzeShorthandObjectExpression(sanitized);
+      if (isAdded && shorthandAnalysis.trackVar) {
+        pendingOptionVars.add(shorthandAnalysis.trackVar);
+      }
+      const shorthandExprLine = isAdded && shorthandAnalysis.immediate;
+      if (
+        pendingOptionVars.size > 0 &&
+        /\b(?:test|it|describe)\b[\w$]*(?:\.[A-Za-z_$][\w$]*)*\s*\(/.test(
+          sanitized,
+        )
+      ) {
+        for (const name of pendingOptionVars) {
+          if (new RegExp(`\\b${name}\\b`).test(sanitized)) {
+            hits.add('js_ts_test_skip');
+            break;
+          }
+        }
+      }
       const inShorthandObject = pendingObjectBraceDepth > 0;
       const shorthandMemberLine =
         inShorthandObject && JS_SKIP_SHORTHAND_MEMBER_RE.test(sanitized);
@@ -2478,6 +2595,10 @@ export function detectAddedTestSkips(
         }
         pendingObjectBraceDepth = Math.max(0, depth);
       } else if (braceOnlyOpen) {
+        if (pendingOpenParen) {
+          pendingParenObject = true;
+          pendingParenShorthandHit = false;
+        }
         let depth = 0;
         for (let k = sanitized.indexOf('{'); k < sanitized.length; k++) {
           if (sanitized[k] === '{') depth++;
@@ -2487,8 +2608,10 @@ export function detectAddedTestSkips(
       } else if (pendingObjectBraceDepth > 0) {
         for (const ch of sanitized) {
           if (ch === '{') pendingObjectBraceDepth++;
-          else if (ch === '}')
+          else if (ch === '}') {
             pendingObjectBraceDepth = Math.max(0, pendingObjectBraceDepth - 1);
+            if (pendingObjectBraceDepth === 0) break;
+          }
         }
       }
       if (pendingParenObject && pendingObjectBraceDepth === 0) {
@@ -2512,7 +2635,8 @@ export function detectAddedTestSkips(
         !parenObjectOpen &&
         !shorthandOpen &&
         !braceOnlyOpen &&
-        /(?:[=?]|&&|\|\|)\s*$/.test(sanitized);
+        /(?:[=?(]|&&|\|\|)\s*$/.test(sanitized);
+      pendingOpenParen = pendingObjectOpen && /\(\s*$/.test(sanitized);
       if (scanJsTestCallsOnLine(jsCallState, sanitized, isAdded)) {
         hits.add('js_ts_test_skip');
       }
@@ -2521,12 +2645,21 @@ export function detectAddedTestSkips(
       const destructuringParam = isSkipDestructuringParameter(sanitized);
       for (const { label, re, matchesFile } of ADDED_SKIP_PATTERNS) {
         if (currentFile !== undefined && !matchesFile(currentFile)) continue;
-        if (re === JS_SKIP_OPTION_RE && destructuringParam) continue;
+        if (re === JS_SKIP_OPTION_RE) {
+          if (destructuringParam) continue;
+          if (pendingParenObject) {
+            if (re.test(sanitized)) pendingParenShorthandHit = true;
+            continue;
+          }
+        }
         if (re.test(sanitized)) {
           hits.add(label);
         }
       }
     }
+  }
+  if (pendingParenAwaitArrow && pendingParenAwaitHit) {
+    hits.add('js_ts_test_skip');
   }
   flushSourceFile();
   return [...hits];
