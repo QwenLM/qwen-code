@@ -54,6 +54,12 @@ describe('read-only history attachments', () => {
     expect(await read()).toBeUndefined();
     expect(await fs.readdir(base)).toEqual([]);
     await put(directory, 'ok');
+    await put(root, 'outside');
+    await put(directory, 'leading', ' note.ts');
+    if (process.platform !== 'win32') {
+      await put(directory, 'reserved', 'con');
+    }
+    expect(await list()).toMatchObject([{ attachmentId: name, size: 2 }]);
     for (const id of ['../note.ts', 'a\\note.ts', ' note.ts', 'con']) {
       expect(await read(id)).toBeUndefined();
     }
@@ -94,6 +100,63 @@ describe('read-only history attachments', () => {
     expect(await list()).toMatchObject([{ attachmentId: name, size: 6 }]);
     vi.spyOn(fs, 'readdir').mockRejectedValueOnce(failure);
     expect((await read())?.data.toString()).toBe('legacy');
+  });
+
+  it('reports storage unavailable when no fallback succeeds', async () => {
+    await put(directory, 'primary');
+    await put(path.join(fallback, 'session-canonical'), 'legacy');
+    const failure = Object.assign(new Error('unavailable'), { code: 'EIO' });
+    vi.spyOn(fs, 'readdir').mockRejectedValueOnce(failure);
+    await expect(listHistoryAttachments(primary(), ids)).rejects.toThrow(
+      'Session attachment storage unavailable',
+    );
+    vi.spyOn(fs, 'readdir').mockRejectedValueOnce(failure);
+    await expect(readHistoryAttachment(primary(), ids, name)).rejects.toThrow(
+      'Session attachment storage unavailable',
+    );
+    vi.spyOn(fs, 'readdir')
+      .mockRejectedValueOnce(failure)
+      .mockRejectedValueOnce(failure);
+    await expect(list()).rejects.toThrow(
+      'Session attachment storage unavailable',
+    );
+  });
+
+  it('accepts a differently-cased configured anchor on case-insensitive volumes', async () => {
+    const askedAnchor = path.join(base, 'Configured');
+    const storedAnchor = path.join(base, 'configured');
+    const casedRoot = path.join(askedAnchor, 'project', 'attachments');
+    await put(path.join(casedRoot, 'session-canonical'), 'primary');
+    const realRealpath = fs.realpath.bind(fs);
+    const realLstat = fs.lstat.bind(fs);
+    vi.spyOn(fs, 'realpath').mockImplementation((async (
+      target: Parameters<typeof fs.realpath>[0],
+      options?: Parameters<typeof fs.realpath>[1],
+    ) => {
+      const resolved = String(await realRealpath(target, options));
+      return resolved.startsWith(askedAnchor)
+        ? storedAnchor + resolved.slice(askedAnchor.length)
+        : resolved;
+    }) as typeof fs.realpath);
+    vi.spyOn(fs, 'lstat').mockImplementation(((
+      target: Parameters<typeof fs.lstat>[0],
+      options?: Parameters<typeof fs.lstat>[1],
+    ) => {
+      const filePath = String(target);
+      const mapped = filePath.startsWith(storedAnchor)
+        ? askedAnchor + filePath.slice(storedAnchor.length)
+        : filePath;
+      return realLstat(mapped, options as never);
+    }) as typeof fs.lstat);
+    const location = { root: casedRoot, anchor: askedAnchor };
+    expect(await listHistoryAttachments(location, ['canonical'])).toMatchObject(
+      [{ attachmentId: name, size: 7 }],
+    );
+    expect(
+      (
+        await readHistoryAttachment(location, ['canonical'], name)
+      )?.data.toString(),
+    ).toBe('primary');
   });
 
   it('never substitutes fallback bytes when the primary file cannot be opened', async () => {
