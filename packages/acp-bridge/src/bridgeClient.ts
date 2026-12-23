@@ -1628,6 +1628,7 @@ export class BridgeClient implements Client {
         batch.artifacts,
         {
           trustedPublisher: batch.trustedPublisher,
+          fromReplay: true,
         },
         batch.turn,
       );
@@ -1648,7 +1649,7 @@ export class BridgeClient implements Client {
       const ingested = await this.upsertAndPublishArtifactsReady(
         entry,
         prepared.artifacts,
-        { trustedPublisher: prepared.trustedPublisher },
+        { trustedPublisher: prepared.trustedPublisher, fromReplay: true },
         prepared.turn,
       );
       if (!ingested) throw new Error('Artifact ingestion failed.');
