@@ -25242,6 +25242,8 @@ export function App({
     const onGlobalShortcut = (e: KeyboardEvent) => {
       if (interactionBlocked || isWebTerminalTarget(e)) return;
       if (e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) {
+        if ((e.key === 'l' || e.key === 'y') && hasOpenModalSurface(portalRoot))
+          return;
         if (e.key === 'l') {
           e.preventDefault();
           handleClearScreen();
@@ -25262,7 +25264,7 @@ export function App({
     };
     window.addEventListener('keydown', onGlobalShortcut, true);
     return () => window.removeEventListener('keydown', onGlobalShortcut, true);
-  }, [interactionBlocked, handleClearScreen, handleRetry, store, t]);
+  }, [interactionBlocked, handleClearScreen, handleRetry, portalRoot]);
 
   // The sidebar footer buttons for Session Overview and Split View; the view
   // hotkeys below run these same callbacks.
