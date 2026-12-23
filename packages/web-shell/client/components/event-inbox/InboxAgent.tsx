@@ -694,6 +694,7 @@ export function InboxAgent({
     <section
       className="absolute inset-0 z-30 flex bg-background text-sm"
       aria-label={t('eventInbox.agent.title')}
+      data-testid="event-inbox-agent"
       onKeyDown={(event) => {
         if (event.key === 'Escape' && !event.nativeEvent.isComposing) {
           event.stopPropagation();

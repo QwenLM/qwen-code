@@ -127,6 +127,7 @@ export function InboxViews({
           variant={active === key ? 'secondary' : 'ghost'}
           aria-pressed={active === key}
           disabled={key !== 'events' && busy}
+          data-testid={`event-inbox-view-${key}`}
           onClick={() => (key === 'events' ? onEvents() : onSelect(key))}
         >
           {key === 'done'
@@ -533,7 +534,7 @@ export function InboxScheduler({
   if (!open && !view && !notice) return null;
 
   const caseList = (
-    <div className="space-y-2">
+    <div className="space-y-2" data-testid="event-inbox-scheduler-list">
       {groups.length === 0 &&
         (snapshotFailed ? (
           <div className="space-y-2">

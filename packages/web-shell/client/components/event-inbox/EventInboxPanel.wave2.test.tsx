@@ -728,6 +728,13 @@ describe('EventInboxPanel Wave 2 integration (S7 / S8 / S10)', () => {
     const retry = screen.getByRole('button', { name: 'Retry' });
     expect(retry).toBeTruthy();
 
+    const toolbar = screen.getByTestId('event-inbox-refresh');
+    toolbar.focus();
+    fireEvent.keyDown(toolbar, { key: 'Tab' });
+    fireEvent.keyDown(toolbar, { key: 'Shift' });
+    fireEvent.keyDown(toolbar, { key: 'Tab', shiftKey: true });
+    retry.focus();
+    fireEvent.keyDown(retry, { key: 'Enter' });
     mockClient.listInboxCases.mockResolvedValue({ items: [c1, c2] });
     fireEvent.pointerDown(retry);
     fireEvent.click(retry);
@@ -738,6 +745,9 @@ describe('EventInboxPanel Wave 2 integration (S7 / S8 / S10)', () => {
       name: 'Inbox briefing',
     });
     expect(briefingRegion.textContent).toContain('1 new decision');
+    expect(document.activeElement).toBe(
+      screen.getByTestId('event-inbox-new-decisions-toggle'),
+    );
     expect(
       screen.queryByText('Request failed. Refresh to check the current state.'),
     ).toBeNull();

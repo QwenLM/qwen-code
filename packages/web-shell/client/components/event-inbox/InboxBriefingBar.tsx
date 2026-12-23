@@ -81,6 +81,7 @@ export function InboxBriefingBar({
           aria-expanded={expanded}
           aria-controls={listId}
           title={summaryText}
+          data-testid="event-inbox-new-decisions-toggle"
           onClick={() => setExpanded((current) => !current)}
         >
           {expanded ? (

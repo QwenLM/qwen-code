@@ -226,6 +226,7 @@ export function EventInboxPanel({
   const [briefingWatermark, setBriefingWatermark] =
     useState<InboxBriefingWatermark>();
   const watermarkScopeRef = useRef<string | undefined>(undefined);
+  const retryFocusRef = useRef(false);
   const decisionsSnapshotRef = useRef(decisions);
   decisionsSnapshotRef.current = decisions;
   const mountSnapshotRef = useRef(decisions);
@@ -284,6 +285,28 @@ export function EventInboxPanel({
   );
 
   const rootRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (!retryFocusRef.current || !decisions.available) return;
+    if (!showingAgent && agentOpen !== false) return;
+    retryFocusRef.current = false;
+    const root = rootRef.current;
+    if (!root) return;
+    const target = showingAgent
+      ? (root.querySelector<HTMLElement>(
+          '[data-testid="event-inbox-new-decisions-toggle"]',
+        ) ??
+        root.querySelector<HTMLElement>(
+          '[data-testid="event-inbox-scheduler-list"] button:not([disabled])',
+        ) ??
+        root.querySelector<HTMLElement>(
+          '[data-testid="event-inbox-agent"] button:not([disabled])',
+        ))
+      : (root.querySelector<HTMLElement>(
+          '[data-testid="event-inbox-view-decisions"]',
+        ) ??
+        root.querySelector<HTMLElement>('[data-testid="event-inbox-refresh"]'));
+    target?.focus();
+  }, [agentOpen, decisions.available, showingAgent]);
   const [containerWidth, setContainerWidth] = useState<number>(() =>
     typeof window !== 'undefined' ? window.innerWidth : 1280,
   );
@@ -1207,7 +1230,16 @@ export function EventInboxPanel({
     workspaceFilter,
   ]);
   const showSideOverlay = isNarrow && selectedItem !== undefined;
-  const markRawViewInteraction = (target: EventTarget | null) => {
+  const markRawViewInteraction = (target: EventTarget | null, key?: string) => {
+    if (
+      key === 'Tab' ||
+      key === 'Shift' ||
+      key === 'Control' ||
+      key === 'Alt' ||
+      key === 'Meta'
+    ) {
+      return;
+    }
     if (
       target instanceof Element &&
       target.closest('[data-testid="event-inbox-snapshot-failure"]')
@@ -1343,7 +1375,9 @@ export function EventInboxPanel({
         aria-hidden={showSideOverlay || showingAgent || undefined}
         inert={showSideOverlay || showingAgent || undefined}
         onPointerDownCapture={(event) => markRawViewInteraction(event.target)}
-        onKeyDownCapture={(event) => markRawViewInteraction(event.target)}
+        onKeyDownCapture={(event) =>
+          markRawViewInteraction(event.target, event.key)
+        }
         data-testid="event-inbox-list-pane"
       >
         <header className={styles.inboxHeader}>
@@ -1561,7 +1595,10 @@ export function EventInboxPanel({
                 type="button"
                 size="xs"
                 variant="outline"
-                onClick={() => refreshDecisions()}
+                onClick={() => {
+                  retryFocusRef.current = true;
+                  refreshDecisions();
+                }}
               >
                 {t('eventInbox.scheduler.retry')}
               </Button>
