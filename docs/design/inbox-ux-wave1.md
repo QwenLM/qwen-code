@@ -4,7 +4,7 @@
 
 ## Proposal and scope
 
-At `0566c6e11e41` raw events open first. Scheduler discovery can open cases inside Agent, but the sidebar counts other signals. Surface the decisions directly without starting analysis. Keep manual events, settings, previews, Agent and scoped batch actions accessible. No new execution powers, policy, model calls or protocol changes. See the phase one design.
+At `0566c6e11e41` raw events open first. Scheduler discovery can open cases inside Agent, but the sidebar counts other signals. Surface the decisions directly without starting analysis. Keep manual events, settings, previews, Agent and scoped batch actions accessible. No new execution powers, policy, model calls or protocol changes. See [phase one](inbox-agent-phase1.md).
 
 ## Composition contract
 

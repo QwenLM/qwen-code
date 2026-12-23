@@ -274,10 +274,13 @@ export function InboxScheduler({
     async (
       signal: AbortSignal,
       state: Filter,
-      id?: string,
+      selected?: Pick<DaemonInboxCase, 'id' | 'workspaceId'>,
       discover = false,
+      initial?: DaemonInboxAgentSettingsView,
     ) => {
-      if (!id) {
+      if (selected) {
+        setStaleDetail(true);
+      } else {
         setDetail(undefined);
         setStaleDetail(false);
       }
@@ -286,7 +289,7 @@ export function InboxScheduler({
         state === 'decisions' && Boolean(decisionsRef.current?.available);
       setPage(undefined);
       setStatus(undefined);
-      const snapshot = await client.getInboxAgentSettings(signal);
+      const snapshot = initial ?? (await client.getInboxAgentSettings(signal));
       if (signal.aborted) return;
       setView(snapshot);
       if (discover && snapshot.settings.mode === 'off') return;
@@ -300,11 +303,16 @@ export function InboxScheduler({
       if (discover && stats.mode !== 'off') onOpen(true);
       setStatus(stats);
       if (cases) setPage(cases);
-      if (id) {
-        const next = await client.getInboxCase(id, signal);
-        if (!signal.aborted) {
+      if (selected) {
+        if (snapshot.settings.workspaceIds.includes(selected.workspaceId)) {
+          const next = await client.getInboxCase(selected.id, signal);
+          if (!signal.aborted) {
+            setStaleDetail(false);
+            setDetail(next);
+          }
+        } else {
+          setDetail(undefined);
           setStaleDetail(false);
-          setDetail(next);
         }
       }
     },
@@ -376,7 +384,7 @@ export function InboxScheduler({
       if (reloadOnError || (conflict && reloadOnConflict)) {
         setView(undefined);
         try {
-          await load(signal, filter, item?.id);
+          await load(signal, filter, item);
         } catch {
           if (!signal.aborted) setNotice('failed');
         }
@@ -397,10 +405,9 @@ export function InboxScheduler({
           signal,
         );
         if (signal.aborted) return;
-        setView(saved);
         setEditing(false);
         setNotice('saved');
-        await load(signal, filter, item?.id);
+        await load(signal, filter, item, false, saved);
       },
       { refreshDecisions: true },
     );
@@ -408,13 +415,14 @@ export function InboxScheduler({
 
   function decide(choice: DaemonInboxCaseChoice['choice'], sessionId?: string) {
     if (!item) return;
-    const { id, revision } = item;
+    const selected = item;
+    const { id, revision } = selected;
     const submit = (request: DaemonInboxCaseChoice) => {
       setStaleDetail(true);
       void run(
         async (signal) => {
           await client.decideInboxCase(id, request, signal);
-          if (!signal.aborted) await load(signal, filter, id);
+          if (!signal.aborted) await load(signal, filter, selected);
         },
         { reloadOnError: true },
       );
@@ -675,7 +683,7 @@ export function InboxScheduler({
               disabled={busy}
               onClick={() => {
                 decisions?.refresh();
-                void run((signal) => load(signal, filter, item?.id));
+                void run((signal) => load(signal, filter, item));
               }}
             >
               {t('eventInbox.refresh')}
