@@ -52,6 +52,9 @@ public interface SessionMessageRelayStore {
     public MessageRow claim(String tenantId, String senderSessionId,
             String messageId, String owner, long leaseMillis, long now);
 
+    /** Keeps a running step's claim alive; false once the row was taken over or settled. */
+    public boolean renew(MessageRow row, String owner, long leaseMillis);
+
     public MessageRow find(String tenantId, String senderSessionId, String messageId);
 
     public void advance(MessageRow row, String owner, String state, String targetSessionId,
