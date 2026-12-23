@@ -52,6 +52,7 @@ export type {
   SDKControlMcpStatusRequest,
   SDKControlGetContextUsageRequest,
   SDKControlAccountInfoRequest,
+  BYOKProviderInfo,
   SDKHookCallbackRequest,
   SDKControlMcpMessageRequest,
   SDKControlRewindFilesRequest,

@@ -1082,6 +1082,76 @@ describe('main-session style: reminder decision matches prompt section', () => {
     expect(getMainSessionBaseSystemPrompt(config)).toContain('todo_write');
   });
 
+  it('includes Goal Stages guidance only when goalStagesEnabled is true for main sessions', () => {
+    const baseline = getCoreSystemPrompt();
+    const disabled = getCoreSystemPrompt(
+      undefined,
+      undefined,
+      undefined,
+      'interactive',
+      undefined,
+      false,
+      false,
+      { goalStagesEnabled: false },
+    );
+    expect(disabled).toBe(baseline);
+    expect(baseline).not.toContain('**Goal Stages:**');
+
+    const subagent = getCoreSystemPrompt(
+      undefined,
+      undefined,
+      undefined,
+      'interactive',
+      undefined,
+      false,
+      false,
+      { goalStagesEnabled: true, mainSession: false },
+    );
+    expect(subagent).toBe(baseline);
+
+    const enabledDirect = getCoreSystemPrompt(
+      undefined,
+      undefined,
+      undefined,
+      'interactive',
+      undefined,
+      false,
+      false,
+      { goalStagesEnabled: true },
+    );
+    expect(enabledDirect).toContain('**Goal Stages:**');
+    expect(enabledDirect).toContain('task_create');
+    expect(enabledDirect).toContain('blockedBy');
+    expect(enabledDirect).toContain('metadata.pendingAction');
+
+    const enabledCodeMode = getCoreSystemPrompt(
+      undefined,
+      undefined,
+      undefined,
+      'interactive',
+      undefined,
+      false,
+      true,
+      { goalStagesEnabled: true },
+    );
+    expect(enabledCodeMode).toContain('**Goal Stages:**');
+
+    const mainConfigOff = {
+      ...headlessConfig(),
+      isGoalStagesEnabled: () => false,
+    };
+    const mainConfigOn = {
+      ...headlessConfig(),
+      isGoalStagesEnabled: () => true,
+    };
+    expect(getMainSessionBaseSystemPrompt(mainConfigOff)).not.toContain(
+      '**Goal Stages:**',
+    );
+    expect(getMainSessionBaseSystemPrompt(mainConfigOn)).toContain(
+      '**Goal Stages:**',
+    );
+  });
+
   it('describes the admitted tool execution sandbox instead of the host process', () => {
     const config = {
       ...headlessConfig(),

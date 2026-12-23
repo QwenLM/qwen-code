@@ -25,18 +25,21 @@
         </div>
       </div>
       <footer hidden>
-        <button id="continue-analysis" class="primary" type="button" disabled>
+        <button id="continue-analysis" class="primary" type="button" hidden>
           Continue analysis with current parameters
         </button>
+        <button id="fix-view" class="primary" type="button" hidden>
+          Ask the assistant to fix this view
+        </button>
         <p
-          id="continuation-status"
+          id="message-status"
           role="status"
           aria-live="polite"
           data-state="idle"
           hidden
         ></p>
       </footer>
-      <!-- An update triggered by blur must not move Continue before pointer-up. -->
+      <!-- Below the view: notices that appear mid-interaction must not move it. -->
       <p id="notice" role="status" aria-live="polite" hidden></p>
     </main>
     <!-- APP_SCRIPT -->

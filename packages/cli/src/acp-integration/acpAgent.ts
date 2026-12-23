@@ -662,7 +662,6 @@ import {
   SESSION_INITIALIZATION_TIMEOUT_ERROR_KIND,
   SESSION_STARTUP_SUBSCRIPTION_MODEL_META_KEY,
   SESSION_MODEL_PERSIST_DEFAULT_META_KEY,
-  TODO_STOP_GUARD_QUEUE_RELEASE_METHOD,
   isValidTrustedModelPrompt,
   type ClientMcpOverWsRuntimeConfig,
   type BridgeConversationDirectoryExpectation,
@@ -10673,7 +10672,6 @@ class QwenAgent implements Agent {
     return (
       method === PROMPT_CANCEL_METHOD ||
       method === MID_TURN_SEND_NOW_METHOD ||
-      method === TODO_STOP_GUARD_QUEUE_RELEASE_METHOD ||
       method === SKIP_RETRY_DELAY_EXT_METHOD ||
       method.startsWith('qwen/control/session/') ||
       method.startsWith('qwen/status/session/') ||
@@ -11009,32 +11007,6 @@ class QwenAgent implements Agent {
         }
         this.sessions.get(sessionId)?.sendMidTurnInputNow();
         return {};
-      }
-      case TODO_STOP_GUARD_QUEUE_RELEASE_METHOD: {
-        const sessionId = params['sessionId'];
-        const promptId = params['promptId'];
-        if (typeof sessionId !== 'string' || sessionId.length === 0) {
-          throw RequestError.invalidParams(
-            undefined,
-            'Invalid or missing sessionId',
-          );
-        }
-        if (typeof promptId !== 'string' || promptId.length === 0) {
-          throw RequestError.invalidParams(
-            undefined,
-            'Invalid or missing promptId',
-          );
-        }
-        const session = this.sessions.get(sessionId);
-        if (!session) {
-          throw RequestError.invalidParams(
-            undefined,
-            `Session not found for id: ${sessionId}`,
-          );
-        }
-        return {
-          released: session.releaseTodoStopGuardQueuedPromptWait(promptId),
-        };
       }
       case 'qwen/providers/list': {
         return {
@@ -14044,7 +14016,6 @@ class QwenAgent implements Agent {
             validateTrust();
           }
 
-          session.hardSuspendTodoStopGuard();
           await waitForSessionDrain(
             session.waitForActiveTurnsToSettle(),
             SESSION_DRAIN_TIMEOUT_MS,
@@ -14251,12 +14222,7 @@ class QwenAgent implements Agent {
           throw err;
         }
         const current = config.getApprovalMode();
-        if (current === 'plan') {
-          if (previous !== 'plan') {
-            session.clearActiveTodoPlanRevision();
-          }
-          session.clearTodoStopGuardTrust();
-        } else if (previous === 'plan') {
+        if ((current === 'plan') !== (previous === 'plan')) {
           session.clearActiveTodoPlanRevision();
         }
         return {
@@ -17099,10 +17065,10 @@ class QwenAgent implements Agent {
               if (reloadedSessionMode !== previousMode) {
                 try {
                   config.setApprovalMode(reloadedSessionMode);
-                  if (reloadedSessionMode === 'plan') {
-                    session.clearActiveTodoPlanRevision();
-                    session.clearTodoStopGuardTrust();
-                  } else if (previousMode === 'plan') {
+                  if (
+                    reloadedSessionMode === 'plan' ||
+                    previousMode === 'plan'
+                  ) {
                     session.clearActiveTodoPlanRevision();
                   }
                   this.sessionApprovalModeConverged.set(
