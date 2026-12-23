@@ -8,7 +8,7 @@
 
 ## 组合契约
 
-在 `packages/web-shell/client/components/event-inbox` 内使用 SDK 类型（下文 `Case` 指 `DaemonInboxCase`）。各切片独立维护 6 个新文件（模型、模型单测、组件、CSS Module、组件单测、五语文案 `0..4`，顺序同 `schedulerMessages`）。父侧合流负责注册文案并接线进 `InboxScheduler`、`InboxSchedulerSettings`、`InboxAgent` 与 `EventInboxPanel`；各切片不得修改共享文件。
+在 `packages/web-shell/client/components/event-inbox` 内使用 SDK 类型（下文 `Case` 指 `DaemonInboxCase`）。各切片独立维护 6 个新文件（模型、模型单测、组件、CSS Module、组件单测、六语文案 `0..5`，顺序同 `schedulerMessages`）。父侧合流负责注册文案并接线进 `InboxScheduler`、`InboxSchedulerSettings`、`InboxAgent` 与 `EventInboxPanel`；各切片不得修改共享文件。
 
 - J（S11 — 用户处理偏好与策略草稿推荐）：
   - `inbox-preference-suggestions.ts`：独立存储键 `qwen-web-shell-inbox-preference-signals-v1`，变更事件 `qwen:inbox-preference-signals-changed`，上限 `MAX_PREFERENCE_EVENTS = 200` 与 `MAX_DISMISSED_PATTERNS = 100`。

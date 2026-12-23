@@ -161,6 +161,11 @@ export const MANAGED_AGENT_PUBLIC_ROUTE_PROXY = '/v1/agents';
 // the dev page blanks. Same hazard the `/voice` and `/live` entries document.
 export const BRAND_ROUTE_PROXY = '^/brand/?$';
 
+// Exact-path inbox event snapshot (`GET /daemon/inbox`). A bare prefix would
+// also capture nested routes; without this entry the SPA fallback answers with
+// index.html in dev and preference approvals silently miss the event kind.
+export const DAEMON_INBOX_ROUTE_PROXY = '^/daemon/inbox/?$';
+
 // The local-files bridge upgrades here for secondary-workspace sessions;
 // without a ws-enabled entry the upgrade is never forwarded in dev and the
 // bridge hangs in `connecting`.
@@ -352,6 +357,7 @@ export default defineConfig(({ command }) => ({
       '/daemon/status': daemonProxy,
       '/daemon/cleanup': daemonProxy,
       '/daemon/inbox/agent': daemonProxy,
+      [DAEMON_INBOX_ROUTE_PROXY]: daemonProxy,
       '/remote-access': daemonProxy,
       '/standalone/sessions': daemonProxy,
       '/session': daemonProxy,

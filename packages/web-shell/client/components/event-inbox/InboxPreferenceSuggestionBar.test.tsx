@@ -41,6 +41,10 @@ vi.mock('./event-inbox-messages', async (importOriginal) => {
       ...original.EVENT_INBOX_MESSAGES_AR,
       ...preferenceMessages(4),
     },
+    EVENT_INBOX_MESSAGES_JA: {
+      ...original.EVENT_INBOX_MESSAGES_JA,
+      ...preferenceMessages(5),
+    },
   };
 });
 
@@ -166,7 +170,7 @@ describe('InboxPreferenceSuggestionBar', () => {
     );
   });
 
-  it('renders localized strings across zh-CN, zh-TW, ru, and ar locales', () => {
+  it('renders localized strings across zh-CN, zh-TW, ru, ar, and ja locales', () => {
     const suggestion = makeSuggestion();
     const cases: Array<[WebShellLanguage, string, string, string]> = [
       [
@@ -193,6 +197,12 @@ describe('InboxPreferenceSuggestionBar', () => {
         'مراجعة المسودة',
         'ليس الآن',
       ],
+      [
+        'ja',
+        '承認 3 回 · PR の確認が必要 (CI の失敗) → プレイブックを実行 · diagnose_pr_readonly',
+        '下書きを確認',
+        '今はしない',
+      ],
     ];
 
     for (const [language, summary, reviewLabel, dismissLabel] of cases) {
@@ -204,8 +214,10 @@ describe('InboxPreferenceSuggestionBar', () => {
     }
   });
 
-  it('provides complete five-locale messages with valid placeholders, plurals, and zero simplified glyphs in zh-TW', () => {
-    const catalogs = [0, 1, 2, 3, 4].map((index) => preferenceMessages(index));
+  it('provides complete six-locale messages with valid placeholders, plurals, and zero simplified glyphs in zh-TW', () => {
+    const catalogs = [0, 1, 2, 3, 4, 5].map((index) =>
+      preferenceMessages(index),
+    );
     const enKeys = Object.keys(catalogs[0]!).sort();
     expect(enKeys.length).toBeGreaterThanOrEqual(20);
 

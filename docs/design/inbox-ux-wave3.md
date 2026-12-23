@@ -8,7 +8,7 @@ Built on [wave two](inbox-ux-wave2.md) (`cbac779db63f`), Wave 3 closes the loop 
 
 ## Composition contract
 
-Within `packages/web-shell/client/components/event-inbox`, use SDK types (`Case` means `DaemonInboxCase`). Each slice owns its 6 files (model, model tests, component, CSS Module, component tests, five-locale messages `0..4` matching `schedulerMessages`). Parent integration registers messages and wires leaves into `InboxScheduler`, `InboxSchedulerSettings`, `InboxAgent`, and `EventInboxPanel`; leaf slices must not edit shared files.
+Within `packages/web-shell/client/components/event-inbox`, use SDK types (`Case` means `DaemonInboxCase`). Each slice owns its 6 files (model, model tests, component, CSS Module, component tests, six-locale messages `0..5` matching `schedulerMessages`). Parent integration registers messages and wires leaves into `InboxScheduler`, `InboxSchedulerSettings`, `InboxAgent`, and `EventInboxPanel`; leaf slices must not edit shared files.
 
 - J (S11 — user handling preferences and draft policy recommendations):
   - `inbox-preference-suggestions.ts`: isolated storage key `qwen-web-shell-inbox-preference-signals-v1`, change event `qwen:inbox-preference-signals-changed`, cap `MAX_PREFERENCE_EVENTS = 200` and `MAX_DISMISSED_PATTERNS = 100`.

@@ -12,7 +12,14 @@ type MessageEntry =
 
 const labels: Record<
   string,
-  [MessageEntry, MessageEntry, MessageEntry, MessageEntry, MessageEntry]
+  [
+    MessageEntry,
+    MessageEntry,
+    MessageEntry,
+    MessageEntry,
+    MessageEntry,
+    MessageEntry,
+  ]
 > = {
   region: [
     'Handling preference suggestion',
@@ -20,6 +27,7 @@ const labels: Record<
     '處理偏好建議',
     'Рекомендация правила',
     'اقتراح قاعدة معالجة',
+    '処理の好みの提案',
   ],
   summary: [
     (v) =>
@@ -36,6 +44,8 @@ const labels: Record<
       const count = v?.['count'] ?? 0;
       return `تمت الموافقة ${count} ${arPlural(count, 'مرات', 'مرة', 'مرتين', 'مرات', 'مرةً', 'مرة')} · ${v?.['event'] ?? ''} → ${v?.['action'] ?? ''}`;
     },
+    (v) =>
+      `承認 ${v?.['count'] ?? 0} 回 · ${v?.['event'] ?? ''} → ${v?.['action'] ?? ''}`,
   ],
   reviewDraft: [
     'Review draft',
@@ -43,14 +53,23 @@ const labels: Record<
     '檢視草稿',
     'Проверить черновик',
     'مراجعة المسودة',
+    '下書きを確認',
   ],
-  notNow: ['Not now', '暂不需要', '暫不需要', 'Не сейчас', 'ليس الآن'],
+  notNow: [
+    'Not now',
+    '暂不需要',
+    '暫不需要',
+    'Не сейчас',
+    'ليس الآن',
+    '今はしない',
+  ],
   'action.dispatch_playbook': [
     'Dispatch playbook',
     '派发剧本',
     '派發劇本',
     'Запустить сценарий',
     'تشغيل خطة العمل',
+    'プレイブックを実行',
   ],
   'action.create_session': [
     'Create session',
@@ -58,6 +77,7 @@ const labels: Record<
     '新增工作階段',
     'Создать сеанс',
     'إنشاء جلسة',
+    'セッションを作成',
   ],
   'action.dismiss_event': [
     'Dismiss event',
@@ -65,6 +85,7 @@ const labels: Record<
     '忽略事件',
     'Скрыть событие',
     'تجاهل الحدث',
+    'イベントを無視',
   ],
   'event.permission_requested': [
     'Permission request',
@@ -72,6 +93,7 @@ const labels: Record<
     '權限核准',
     'Запрос разрешения',
     'طلب إذن',
+    '権限リクエスト',
   ],
   'event.question_asked': [
     'Question asked',
@@ -79,6 +101,7 @@ const labels: Record<
     '等待回覆',
     'Ожидание ответа',
     'سؤال بانتظار الرد',
+    '回答を待機中',
   ],
   'event.turn_errored': [
     'Turn failed',
@@ -86,6 +109,7 @@ const labels: Record<
     '回合錯誤',
     'Ошибка шага',
     'خطأ في الجولة',
+    'ターンの失敗',
   ],
   'event.sub_session_failed': [
     'Sub-session failed',
@@ -93,6 +117,7 @@ const labels: Record<
     '子工作階段錯誤',
     'Ошибка подсеанса',
     'فشل الجلسة الفرعية',
+    'サブセッションの失敗',
   ],
   'event.turn_completed': [
     'Turn completed',
@@ -100,6 +125,7 @@ const labels: Record<
     '回合完成',
     'Шаг завершён',
     'اكتمال الجولة',
+    'ターン完了',
   ],
   'event.sub_session_completed': [
     'Sub-session completed',
@@ -107,6 +133,7 @@ const labels: Record<
     '子工作階段完成',
     'Подсеанс завершён',
     'اكتمال الجلسة الفرعية',
+    'サブセッション完了',
   ],
   'event.pr_attention': [
     'PR attention',
@@ -114,6 +141,7 @@ const labels: Record<
     'PR 待處理',
     'Внимание к PR',
     'طلب سحب يحتاج متابعة',
+    'PR の確認が必要',
   ],
   'event.pr_ready_to_merge': [
     'PR ready to merge',
@@ -121,6 +149,7 @@ const labels: Record<
     'PR 已可合併',
     'PR готов к слиянию',
     'طلب السحب جاهز للدمج',
+    'PR はマージ可能',
   ],
   'event.pr_merged_cleanup': [
     'PR merged cleanup',
@@ -128,6 +157,7 @@ const labels: Record<
     'PR 合併收尾',
     'Очистка после слияния PR',
     'تنظيف بعد دمج طلب السحب',
+    'マージ済み PR の整理',
   ],
   'event.daemon_issue': [
     'Daemon alert',
@@ -135,6 +165,7 @@ const labels: Record<
     'Daemon 警示',
     'Предупреждение daemon',
     'تنبيه الخدمة',
+    'デーモンアラート',
   ],
   'signal.conflict': [
     'Merge conflict',
@@ -142,14 +173,23 @@ const labels: Record<
     '合併衝突',
     'Конфликт слияния',
     'تعارض دمج',
+    'マージ競合',
   ],
-  'signal.failingCi': ['Failing CI', 'CI 失败', 'CI 失敗', 'Сбой CI', 'فشل CI'],
+  'signal.failingCi': [
+    'Failing CI',
+    'CI 失败',
+    'CI 失敗',
+    'Сбой CI',
+    'فشل CI',
+    'CI の失敗',
+  ],
   'signal.changesRequested': [
     'Changes requested',
     '评审要求修改',
     '審查要求修改',
     'Запрошены правки',
     'مطلوب تعديلات',
+    '変更リクエスト',
   ],
   'signal.unresolvedThreads': [
     'Unresolved threads',
@@ -157,6 +197,7 @@ const labels: Record<
     '未解決評論',
     'Нерешённые обсуждения',
     'محادثات غير محلولة',
+    '未解決のスレッド',
   ],
   'signal.behind': [
     'Branch behind',
@@ -164,6 +205,7 @@ const labels: Record<
     '分支落後',
     'Ветка отстаёт',
     'الفرع متأخر',
+    'ブランチが遅延',
   ],
   'signal.mergeReady': [
     'Ready to merge',
@@ -171,8 +213,16 @@ const labels: Record<
     '可合併',
     'Готов к слиянию',
     'جاهز للدمج',
+    'マージ可能',
   ],
-  'signal.merged': ['Merged', '已合并', '已合併', 'Слит', 'تم الدمج'],
+  'signal.merged': [
+    'Merged',
+    '已合并',
+    '已合併',
+    'Слит',
+    'تم الدمج',
+    'マージ済み',
+  ],
 };
 
 export function preferenceMessages(

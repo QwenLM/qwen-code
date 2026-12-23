@@ -557,13 +557,14 @@ describe('EventInboxPanel Wave 2 integration (S7 / S8 / S10)', () => {
     sidebar.unmount();
   });
 
-  it('shows a failure with retry instead of an empty list when the decision snapshot refresh fails, and retries on reopen', async () => {
+  it('focuses the briefing toggle after retrying a failed snapshot that recovers new decisions', async () => {
     const c1 = makeCase('fail-1', { title: 'Failure Base Case' });
     const c2 = makeCase('fail-2', {
       title: 'Recovered Arrival Case',
       updatedAt: 5_000,
     });
-    mockClient.listInboxCases.mockResolvedValue({ items: [c1] });
+    writeBriefingWatermark('["alpha"]', [c1], 1_500);
+    mockClient.listInboxCases.mockRejectedValue(new Error('offline'));
 
     const sidebar = renderHook(() =>
       useInboxDecisionSnapshot(
@@ -571,76 +572,8 @@ describe('EventInboxPanel Wave 2 integration (S7 / S8 / S10)', () => {
         '["alpha"]',
       ),
     );
-    await waitFor(() => expect(sidebar.result.current.available).toBe(true));
+    await waitFor(() => expect(sidebar.result.current.reason).toBe('failed'));
 
-    const first = render(
-      <I18nProvider language="en">
-        <EventInboxPanel includeOtherWorkspaces onOpenSession={vi.fn()} />
-      </I18nProvider>,
-    );
-    expect(
-      await screen.findByRole('button', { name: /Failure Base Case/ }),
-    ).toBeTruthy();
-    await waitFor(() =>
-      expect(
-        mockClient.listInboxCases.mock.calls.length,
-      ).toBeGreaterThanOrEqual(2),
-    );
-    await waitFor(() =>
-      expect(
-        window.localStorage.getItem(BRIEFING_WATERMARK_STORAGE_KEY),
-      ).toBeTruthy(),
-    );
-    await act(async () => {});
-    first.unmount();
-
-    const failing = Promise.withResolvers<DaemonInboxCasePage>();
-    mockClient.listInboxCases.mockReturnValueOnce(failing.promise);
-    let second: ReturnType<typeof render> | undefined;
-    await act(async () => {
-      second = render(
-        <I18nProvider language="en">
-          <EventInboxPanel includeOtherWorkspaces onOpenSession={vi.fn()} />
-        </I18nProvider>,
-      );
-    });
-    await waitFor(() =>
-      expect(
-        (
-          screen.getByRole('button', {
-            name: /Failure Base Case/,
-          }) as HTMLButtonElement
-        ).disabled,
-      ).toBe(false),
-    );
-    await act(async () => failing.reject(new Error('offline')));
-
-    expect(
-      await screen.findByText(
-        'Request failed. Refresh to check the current state.',
-      ),
-    ).toBeTruthy();
-    expect(screen.queryByText('No cases in this view')).toBeNull();
-    expect(
-      screen.queryByRole('button', { name: /Failure Base Case/ }),
-    ).toBeNull();
-    expect(sidebar.result.current.available).toBe(false);
-    expect(sidebar.result.current.failed).toBe(true);
-
-    const retryFailure = Promise.withResolvers<DaemonInboxCasePage>();
-    mockClient.listInboxCases.mockReturnValueOnce(retryFailure.promise);
-    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
-    await act(async () => retryFailure.reject(new Error('still offline')));
-    await act(async () => {});
-    expect(
-      await screen.findByText(
-        'Request failed. Refresh to check the current state.',
-      ),
-    ).toBeTruthy();
-    second!.unmount();
-
-    const callsBeforeReopen = mockClient.listInboxCases.mock.calls.length;
-    mockClient.listInboxCases.mockResolvedValue({ items: [c1, c2] });
     await act(async () => {
       render(
         <I18nProvider language="en">
@@ -648,107 +581,84 @@ describe('EventInboxPanel Wave 2 integration (S7 / S8 / S10)', () => {
         </I18nProvider>,
       );
     });
-    const briefingRegion = await screen.findByRole('region', {
-      name: 'Inbox briefing',
-    });
-    expect(briefingRegion.textContent).toContain('1 new decision');
-    expect(
-      await screen.findByRole('button', { name: /Recovered Arrival Case/ }),
-    ).toBeTruthy();
-    expect(
-      screen.queryByText('Request failed. Refresh to check the current state.'),
-    ).toBeNull();
-    expect(mockClient.listInboxCases).toHaveBeenCalledTimes(
-      callsBeforeReopen + 1,
-    );
-    sidebar.unmount();
-  });
-
-  it('shows snapshot failure and retry in the raw event view when the list fails before the agent initializes', async () => {
-    const c1 = makeCase('raw-1', { title: 'Raw Base Case' });
-    const c2 = makeCase('raw-2', {
-      title: 'Raw Recovered Case',
-      updatedAt: 5_000,
-    });
-    mockClient.listInboxCases.mockResolvedValue({ items: [c1] });
-
-    const sidebar = renderHook(() =>
-      useInboxDecisionSnapshot(
-        mockClient as unknown as DaemonClient,
-        '["alpha"]',
-      ),
-    );
-    await waitFor(() => expect(sidebar.result.current.available).toBe(true));
-
-    const first = render(
-      <I18nProvider language="en">
-        <EventInboxPanel includeOtherWorkspaces onOpenSession={vi.fn()} />
-      </I18nProvider>,
-    );
-    expect(
-      await screen.findByRole('button', { name: /Raw Base Case/ }),
-    ).toBeTruthy();
-    await waitFor(() =>
-      expect(
-        window.localStorage.getItem(BRIEFING_WATERMARK_STORAGE_KEY),
-      ).toBeTruthy(),
-    );
-    await act(async () => {});
-    first.unmount();
-
-    const agentDeferred = Promise.withResolvers<{
-      models: Array<{ id: string; label: string }>;
-      defaultModelId?: string;
-      messages: Array<{ role: 'user' | 'assistant'; text: string }>;
-    }>();
-    mockClient.getInboxAgent.mockReturnValueOnce(agentDeferred.promise);
-    mockClient.listInboxCases.mockRejectedValueOnce(new Error('offline'));
-    await act(async () => {
-      render(
-        <I18nProvider language="en">
-          <EventInboxPanel includeOtherWorkspaces onOpenSession={vi.fn()} />
-        </I18nProvider>,
-      );
-    });
-    await waitFor(() => expect(sidebar.result.current.failed).toBe(true));
-    await act(async () =>
-      agentDeferred.resolve({
-        models: [{ id: 'local', label: 'Local Model' }],
-        defaultModelId: 'local',
-        messages: [],
-      }),
-    );
-
-    expect(
-      await screen.findByText(
-        'Request failed. Refresh to check the current state.',
-      ),
-    ).toBeTruthy();
+    expect(await screen.findByText("Couldn't load decisions.")).toBeTruthy();
     expect(screen.queryByText('Inbox is clear')).toBeNull();
     const retry = screen.getByRole('button', { name: 'Retry' });
-    expect(retry).toBeTruthy();
 
     mockClient.listInboxCases.mockResolvedValue({ items: [c1, c2] });
     fireEvent.pointerDown(retry);
     fireEvent.click(retry);
     expect(
-      await screen.findByRole('button', { name: /Raw Recovered Case/ }),
+      await screen.findByRole('button', { name: /Recovered Arrival Case/ }),
     ).toBeTruthy();
     const briefingRegion = await screen.findByRole('region', {
       name: 'Inbox briefing',
     });
     expect(briefingRegion.textContent).toContain('1 new decision');
-    expect(
-      screen.queryByText('Request failed. Refresh to check the current state.'),
-    ).toBeNull();
+    expect(document.activeElement).toBe(
+      screen.getByTestId('event-inbox-new-decisions-toggle'),
+    );
+    expect(screen.queryByText("Couldn't load decisions.")).toBeNull();
+    sidebar.unmount();
+  });
+
+  it('shows raw snapshot failure and keeps focus on a header control while settings load after keyboard retry', async () => {
+    const c1 = makeCase('raw-1', { title: 'Raw Base Case' });
+    mockClient.listInboxCases.mockRejectedValue(new Error('offline'));
+
+    const sidebar = renderHook(() =>
+      useInboxDecisionSnapshot(
+        mockClient as unknown as DaemonClient,
+        '["alpha"]',
+      ),
+    );
+    await waitFor(() => expect(sidebar.result.current.reason).toBe('failed'));
+
+    await act(async () => {
+      render(
+        <I18nProvider language="en">
+          <EventInboxPanel includeOtherWorkspaces onOpenSession={vi.fn()} />
+        </I18nProvider>,
+      );
+    });
+    expect(await screen.findByText("Couldn't load decisions.")).toBeTruthy();
+    expect(screen.queryByText('Inbox is clear')).toBeNull();
+    const retry = screen.getByRole('button', { name: 'Retry' });
+
+    const toolbar = screen.getByTestId('event-inbox-refresh');
+    toolbar.focus();
+    fireEvent.keyDown(toolbar, { key: 'Tab' });
+    fireEvent.keyDown(toolbar, { key: 'Shift' });
+    fireEvent.keyDown(toolbar, { key: 'Tab', shiftKey: true });
+    retry.focus();
+    fireEvent.keyDown(retry, { key: 'Enter' });
+    mockClient.listInboxCases.mockResolvedValue({ items: [c1] });
+    const settings = Promise.withResolvers<typeof defaultAgentSettingsView>();
+    mockClient.getInboxAgentSettings.mockReturnValueOnce(settings.promise);
+    fireEvent.pointerDown(retry);
+    fireEvent.click(retry);
+
+    const caseButton = (await screen.findByRole('button', {
+      name: /Raw Base Case/,
+    })) as HTMLButtonElement;
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        screen.getByTestId('event-inbox-ask-ai-button'),
+      ),
+    );
+    expect(caseButton.disabled).toBe(true);
+    await act(async () => settings.resolve(defaultAgentSettingsView));
+    await waitFor(() => expect(caseButton.disabled).toBe(false));
+    expect(document.activeElement).toBe(
+      screen.getByTestId('event-inbox-ask-ai-button'),
+    );
+    expect(screen.queryByRole('region', { name: 'Inbox briefing' })).toBeNull();
     sidebar.unmount();
   });
 
   it('keeps the normal raw event fallback when the inbox assistant is unsupported', async () => {
     mockClient.getInboxAgent.mockRejectedValue(new Error('no agent route'));
-    mockClient.listInboxCases.mockRejectedValue(
-      Object.assign(new Error('not found'), { status: 404 }),
-    );
+    mockClient.listInboxCases.mockRejectedValue(new Error('service down'));
     await act(async () => {
       render(
         <I18nProvider language="en">
@@ -757,8 +667,7 @@ describe('EventInboxPanel Wave 2 integration (S7 / S8 / S10)', () => {
       );
     });
     expect(await screen.findByText('Inbox is clear')).toBeTruthy();
-    expect(
-      screen.queryByText('Request failed. Refresh to check the current state.'),
-    ).toBeNull();
+    expect(screen.queryByTestId('event-inbox-snapshot-failure')).toBeNull();
+    expect(screen.queryByText("Couldn't load decisions.")).toBeNull();
   });
 });
