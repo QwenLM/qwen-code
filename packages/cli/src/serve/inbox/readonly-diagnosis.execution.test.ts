@@ -116,12 +116,30 @@ function makeSnapshot(
     checks?: 'failed' | 'passed' | 'pending';
     changesRequested?: boolean;
     eventKind?: 'pr_attention' | 'pr_ready_to_merge' | 'pr_merged_cleanup';
+    closed?: boolean;
   } = {},
 ): InboxPrSnapshot {
   const head = opts.head ?? HEAD_A;
   const checks = opts.checks ?? 'failed';
   const changesRequested = opts.changesRequested ?? false;
   const eventKind = opts.eventKind ?? 'pr_attention';
+  if (opts.closed)
+    return {
+      workspaceId,
+      repository: 'github.com/org/repo',
+      number: 42,
+      head,
+      checksHead: head,
+      checks: 'pending',
+      conflict: false,
+      behind: false,
+      changesRequested: false,
+      threads: [],
+      complete: true,
+      coveredRefs: [event],
+      facts: [],
+      closed: true,
+    };
   return {
     workspaceId,
     repository: 'github.com/org/repo',
@@ -188,6 +206,7 @@ async function setupExecution(
     opts.terminal ?? 'completed';
   let checks: 'failed' | 'passed' | 'pending' = 'failed';
   let changesRequested = false;
+  let closed = false;
   let eventKind: 'pr_attention' | 'pr_ready_to_merge' | 'pr_merged_cleanup' =
     'pr_attention';
   let head = HEAD_A;
@@ -371,15 +390,40 @@ async function setupExecution(
     dispatchReadOnly: f.runtime.runReadOnlyTurn,
     lookupReadOnly: f.runtime.lookupReadOnlyTurn,
   });
+  const archiveProofs = new Map<
+    string,
+    NonNullable<ReturnType<InboxExecutionDeps['executor']['archiveProof']>>
+  >();
+  const archiveCalls: unknown[] = [];
+  let archiveSeq = 0;
   const executorPartial: Pick<
     InboxExecutionDeps['executor'],
-    'withTargetLock' | 'archiveProof'
+    'withTargetLock' | 'archiveProof' | 'isAutopilotSuppressed'
   > = {
     withTargetLock: async (_w, _t, _d, fn) => {
-      await fn(vi.fn());
+      await fn(async (candidate, reserve, assertCurrent) => {
+        archiveCalls.push(candidate);
+        if (!reserve()) return undefined;
+        assertCurrent();
+        archiveSeq += 1;
+        const audit = {
+          actionId: candidate.actionId,
+          kind: 'archive_session',
+          source: 'autopilot',
+          status: 'succeeded',
+          executionId: `archive-${archiveSeq}`,
+          workspaceId: candidate.workspaceId,
+          sessionId: candidate.sessionId,
+        } as unknown as NonNullable<
+          ReturnType<InboxExecutionDeps['executor']['archiveProof']>
+        >;
+        archiveProofs.set(candidate.actionId, audit);
+        return audit;
+      });
       return true;
     },
-    archiveProof: () => undefined,
+    archiveProof: (actionId) => archiveProofs.get(actionId),
+    isAutopilotSuppressed: () => false,
   };
   const executor = executorPartial as unknown as InboxExecutionDeps['executor'];
 
@@ -408,6 +452,7 @@ async function setupExecution(
           checks,
           changesRequested,
           eventKind,
+          closed,
         }),
       result: () =>
         makeSnapshot(f.workspaceId, devSession, eventRef, {
@@ -415,6 +460,7 @@ async function setupExecution(
           checks,
           changesRequested,
           eventKind,
+          closed,
         }),
       restricted: adm,
     });
@@ -470,11 +516,15 @@ async function setupExecution(
     initial,
     calls,
     workerPrompts,
+    archiveCalls,
     settings,
     runStep,
     runCreate,
     headA,
     commitWorkspace,
+    setClosed: () => {
+      closed = true;
+    },
     transitionEvent: (
       kind: 'pr_attention' | 'pr_ready_to_merge' | 'pr_merged_cleanup',
       version: string,
@@ -993,6 +1043,39 @@ describe('end-to-end read-only diagnosis execution, dedup, green completion & cr
     expect(ctx.calls).toHaveLength(1);
   });
 
+  it('moves a read-only diagnosis to manual handling when the PR is confirmed closed', async () => {
+    const ctx = await setupExecution();
+    const ac = new AbortController();
+    await ctx.runCreate(ac.signal);
+    await ctx.runStep(
+      ac.signal,
+      planReply({
+        action: 'dispatch_playbook',
+        playbookId: RESTRICTED_READONLY_PLAYBOOK_ID,
+      }),
+    );
+    ctx.setClosed();
+    await ctx.execution.reconcile(ctx.initial.id);
+    const after = ctx.store.get(ctx.initial.id);
+    expect(after.case.state).toBe('awaiting_user');
+    expect(after.history.at(-1)?.reason).toBe('pr_closed_before_verification');
+    expect(after.case.summary).toBe('CI failed on unit tests');
+    expect(ctx.store.journal(ctx.initial.id).diagnosedHead).toBeUndefined();
+    expect(ctx.execution.work()).toEqual([]);
+    expect(ctx.calls).toHaveLength(1);
+    const restarted = ctx.makeStore();
+    await ctx
+      .makeExecution(
+        restarted,
+        createInboxRestrictedAdmission({
+          registry: ctx.f.registry,
+          stateDir: ctx.f.stateDir,
+        }),
+      )
+      .reconcile(ctx.initial.id);
+    expect(restarted.get(ctx.initial.id).case.state).toBe('awaiting_user');
+  });
+
   it('completes a ready case directly when no policy authorizes archive', async () => {
     const ctx = await setupExecution();
     const ac = new AbortController();
@@ -1041,14 +1124,14 @@ describe('end-to-end read-only diagnosis execution, dedup, green completion & cr
     expect(pendingDetail.history.at(-1)?.reason).toBe('archive_review');
     expect(ctx.store.journal(ctx.initial.id).verified?.head).toBe(ctx.headA);
 
-    await ctx.runStep(
-      ac.signal,
-      (prompt) => {
-        expect(prompt).toContain('"action":"archive_session"');
-        return planReply({ action: 'escalate_human' });
-      },
-      false,
-    );
-    expect(ctx.store.get(ctx.initial.id).case.state).toBe('awaiting_user');
+    let archivePrompt = '';
+    await ctx.runStep(ac.signal, (prompt) => {
+      archivePrompt = prompt;
+      return planReply({ action: 'archive_session' });
+    });
+    expect(archivePrompt).toContain('"action":"archive_session"');
+    expect(ctx.archiveCalls).toHaveLength(1);
+    await ctx.execution.reconcile(ctx.initial.id);
+    expect(ctx.store.get(ctx.initial.id).case.state).toBe('completed');
   });
 });

@@ -1019,6 +1019,44 @@ it('refreshes a running read-only case when the PR merges before settlement', as
   expect(reader.result(workspaceId, receipt)?.head).toBe(head);
 });
 
+it('refreshes a running read-only case only after independently confirming the PR closed', async () => {
+  const {
+    store,
+    c,
+    binding,
+    inbox,
+    rt,
+    sessionId,
+    remote,
+    respond,
+    workspaceId,
+    reader,
+    receipt,
+    running,
+    deps,
+    turns,
+  } = await setupRunningReadOnly();
+  inbox.observePrs(rt, sessionId, [{ ...binding, state: 'closed' }]);
+  const updated = store.get(c.id).case;
+  expect(updated.state).toBe(running.state);
+  expect(inbox.current()).toEqual([]);
+  const negative = createInboxPrEvidence({
+    ...deps,
+    completedTurn: turns.completedTurn,
+  });
+  expect(await negative.refresh(updated)).toBe(false);
+  remote.pr.state = 'CLOSED';
+  await respond();
+  expect(await reader.refresh(updated)).toBe(true);
+  expect(reader.snapshot(updated)).toMatchObject({
+    closed: true,
+    head,
+    repository: 'github.com/org/repo',
+    number: 7,
+  });
+  expect(reader.result(workspaceId, receipt)?.closed).toBe(true);
+});
+
 it('refreshes and verifies a pending archive-review case on a ready event', async () => {
   const {
     e,
@@ -1101,6 +1139,31 @@ it('refreshes and verifies a pending archive-review case on a ready event', asyn
   expect(await reader.refresh(updated)).toBe(true);
   expect(
     inspectCaseResult(updated, reader.snapshot(updated)!, [], {
+      allowReady: true,
+    }),
+  ).toMatchObject({ current: true, passed: true, actionable: false });
+
+  const archiveAnalyzing = store.analyze(c.id, updated.revision);
+  const readyDecision = store.propose(
+    c.id,
+    archiveAnalyzing.revision,
+    {
+      settingsRevision: 1,
+      action: 'archive_session',
+      targetSessionId: sessionId,
+      reason: 'archive',
+      expectedOutcome: 'archive',
+    },
+    ['policy'],
+    'automatic',
+    { head, threads: ['thread'], signals: [] },
+  );
+  expect(readyDecision.state).toBe('ready');
+  expect(store.journal(c.id).verified?.head).toBe(head);
+  const readyCase = store.get(c.id).case;
+  expect(await reader.refresh(readyCase)).toBe(true);
+  expect(
+    inspectCaseResult(readyCase, reader.snapshot(readyCase)!, [], {
       allowReady: true,
     }),
   ).toMatchObject({ current: true, passed: true, actionable: false });
