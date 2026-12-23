@@ -18,6 +18,22 @@ export const CARE_MODE_MESSAGES_EN: Record<string, MessageEntry> = {
   'careMode.feature.largeTargets': 'Large buttons',
   'careMode.feature.visibleActions': 'Always-visible actions',
 };
+export const CARE_MODE_MESSAGES_JA: Record<string, MessageEntry> = {
+  'careMode.title': 'ケアモード',
+  'careMode.description':
+    'ワンクリックの高齢者向けプリセット: 文字を大きく、コントラストを高く、ボタンを大きく、音声入力を目立たせ、メッセージ操作を常に表示します。',
+  'careMode.statusOn': 'オン',
+  'careMode.statusOff': 'オフ',
+  'careMode.toggleAria': 'Care モードを切り替え',
+  'careMode.quickLabelOn': 'ケアモード: オン',
+  'careMode.quickLabelOff': 'ケアモード',
+  'careMode.quickActionTurnOff': 'Care モードをオフにする',
+  'careMode.quickActionTurnOn': 'Care モードをオンにする',
+  'careMode.feature.largeText': '大きな文字と間隔',
+  'careMode.feature.highContrast': 'ハイコントラスト',
+  'careMode.feature.largeTargets': '大きなボタン',
+  'careMode.feature.visibleActions': '常に表示する操作',
+};
 
 export const CARE_MODE_MESSAGES_ZH: Record<string, MessageEntry> = {
   'careMode.title': '关怀模式',

@@ -27,6 +27,7 @@ const LANGUAGES: readonly WebShellLanguage[] = [
   'zh-TW',
   'ru',
   'ar',
+  'ja',
 ];
 
 const IDENTICAL_TO_EN_ALLOWED = new Set<string>([
@@ -42,6 +43,7 @@ describe('workspace-prs-s2-messages', () => {
       ['ZH_TW', realModule.WORKSPACE_PRS_S2_MESSAGES_ZH_TW],
       ['RU', realModule.WORKSPACE_PRS_S2_MESSAGES_RU],
       ['AR', realModule.WORKSPACE_PRS_S2_MESSAGES_AR],
+      ['JA', realModule.WORKSPACE_PRS_S2_MESSAGES_JA],
     ] as const) {
       expect(Object.keys(catalog).sort(), `${name} key parity`).toEqual(enKeys);
     }
