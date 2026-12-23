@@ -33,6 +33,80 @@ export const DEFAULT_MAX_TURN_DISPLAY_BYTES = 8 * 1024 * 1024;
 const MAX_SHELL_PATH_BYTES = 8 * 1024;
 const MAX_SHELL_LIST_ENTRIES = 32;
 const MAX_SAFE_SHELL_INT = 9_007_199_254_740_991;
+const PUBLIC_TURN_ENVELOPE_BYTES = 512;
+const PUBLIC_USER_MSG_ENVELOPE_BYTES = 512;
+const PUBLIC_ASSISTANT_MSG_ENVELOPE_BYTES = 640;
+const PUBLIC_TOOL_CALL_OVERHEAD_BYTES = 768;
+const PUBLIC_ATTACHMENT_OVERHEAD_BYTES = 200;
+const PUBLIC_TOOL_RESULT_ENVELOPE_BYTES = 1024;
+
+export function estimateRecordPublicExtraBytes(
+  record: {
+    readonly type: string;
+    readonly subtype?: string;
+    readonly message?: { readonly parts?: readonly unknown[] };
+  },
+  approxPerFragment: number,
+): number {
+  if (record.type === 'user') {
+    if (
+      record.subtype !== undefined &&
+      record.subtype !== 'mid_turn_user_message'
+    ) {
+      return 0;
+    }
+    const parts = record.message?.parts ?? [];
+    let attachmentCount = 0;
+    for (const part of parts) {
+      if (
+        isPlainObject(part) &&
+        (isPlainObject(part['inlineData']) || isPlainObject(part['fileData']))
+      ) {
+        attachmentCount += 1;
+        if (attachmentCount >= MAX_IMPORTED_ATTACHMENTS_PER_MESSAGE) break;
+      }
+    }
+    const attachmentBytes = attachmentCount * PUBLIC_ATTACHMENT_OVERHEAD_BYTES;
+    if (record.subtype === undefined) {
+      const turnInputCopy = Math.min(
+        MAX_TURN_INPUT_JSON_BYTES,
+        approxPerFragment + attachmentBytes + 256,
+      );
+      return (
+        PUBLIC_TURN_ENVELOPE_BYTES +
+        PUBLIC_USER_MSG_ENVELOPE_BYTES +
+        turnInputCopy +
+        attachmentBytes
+      );
+    }
+    return PUBLIC_USER_MSG_ENVELOPE_BYTES + attachmentBytes;
+  }
+  if (record.type === 'assistant' && record.subtype === undefined) {
+    const parts = record.message?.parts ?? [];
+    let functionCallCount = 0;
+    for (const part of parts) {
+      if (isPlainObject(part) && isPlainObject(part['functionCall'])) {
+        functionCallCount += 1;
+      }
+    }
+    return (
+      PUBLIC_ASSISTANT_MSG_ENVELOPE_BYTES +
+      functionCallCount * PUBLIC_TOOL_CALL_OVERHEAD_BYTES
+    );
+  }
+  if (
+    record.type === 'tool_result' &&
+    (record.subtype === undefined ||
+      record.subtype === 'code_mode_tool_result' ||
+      record.subtype === 'tool_loop_end')
+  ) {
+    return (
+      Math.min(approxPerFragment, MAX_TOOL_PREVIEW_BYTES) +
+      PUBLIC_TOOL_RESULT_ENVELOPE_BYTES
+    );
+  }
+  return 0;
+}
 
 const DISPLAY_TRUNCATION_SUFFIX =
   '\n[truncated on import; original message exceeded 2 MiB display limit]';

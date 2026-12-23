@@ -14,6 +14,7 @@ import {
 } from './managed-session-jsonl-import-index.js';
 import {
   createBufferJsonlSource,
+  DEFAULT_PUBLIC_BATCH_MAX_BYTES,
   MAX_ATTACHMENT_MIME_TYPE_BYTES,
   MAX_DIAGNOSTIC_SUBTYPE_BYTES,
   MAX_IMPORTED_ATTACHMENTS_PER_MESSAGE,
@@ -190,13 +191,14 @@ describe('managed-session-jsonl-import limits & edge cases', () => {
     }
     const jsonl = toJsonl(records);
 
+    const batchMaxBytes = 14 * 1024;
     const plan = await planManagedSessionJsonlImport(
       createBufferJsonlSource(jsonl),
       {
         targetSessionId: TARGET_SESSION_ID,
         cwd: '/w',
         publicBatchTurns: 50,
-        publicBatchMaxBytes: 10 * 1024,
+        publicBatchMaxBytes: batchMaxBytes,
       },
     );
     const resumed = await planManagedSessionJsonlImport(
@@ -205,7 +207,7 @@ describe('managed-session-jsonl-import limits & edge cases', () => {
         targetSessionId: TARGET_SESSION_ID,
         cwd: '/w',
         publicBatchTurns: 50,
-        publicBatchMaxBytes: 10 * 1024,
+        publicBatchMaxBytes: batchMaxBytes,
       },
     );
     try {
@@ -213,11 +215,116 @@ describe('managed-session-jsonl-import limits & edge cases', () => {
       expect(resumed.publicBatchCount).toBe(plan.publicBatchCount);
       const allBatches = await collectPublicBatches(plan);
       expect(allBatches.map((b) => b.turns.length)).toEqual([2, 2, 2]);
+      for (const batch of allBatches) {
+        expect(
+          Buffer.byteLength(JSON.stringify(batch), 'utf8'),
+        ).toBeLessThanOrEqual(batchMaxBytes);
+      }
       const resumedBatches = await collectPublicBatches(resumed, 1);
       expect(resumedBatches).toEqual(allBatches.slice(1));
     } finally {
       await plan.close();
       await resumed.close();
+    }
+
+    // Repro for R1-2: 45 small turns with 90k user + 90k assistant text must
+    // account for emitted turn.input + envelopes and never exceed default 8 MiB.
+    const denseRecords: Array<Record<string, unknown>> = [];
+    const userPayload = 'x'.repeat(90_000);
+    const assistantPayload = 'y'.repeat(90_000);
+    let densePrev: string | null = null;
+    for (let t = 0; t < 45; t += 1) {
+      const u = `du-${t}`;
+      const a = `da-${t}`;
+      denseRecords.push(
+        userRec(u, densePrev, userPayload),
+        assistantRec(a, u, assistantPayload),
+      );
+      densePrev = a;
+    }
+    const densePlan = await planManagedSessionJsonlImport(
+      createBufferJsonlSource(toJsonl(denseRecords)),
+      {
+        targetSessionId: TARGET_SESSION_ID,
+        cwd: '/w',
+        fallbackTimestampMs: 0,
+      },
+    );
+    try {
+      expect(densePlan.publicBatchCount).toBeGreaterThan(1);
+      const denseBatches = await collectPublicBatches(densePlan);
+      expect(denseBatches.reduce((sum, b) => sum + b.turns.length, 0)).toBe(45);
+      for (const batch of denseBatches) {
+        expect(
+          Buffer.byteLength(JSON.stringify(batch), 'utf8'),
+        ).toBeLessThanOrEqual(DEFAULT_PUBLIC_BATCH_MAX_BYTES);
+      }
+    } finally {
+      await densePlan.close();
+    }
+
+    // Tool-heavy multi-turn batch must account for tool_call + toolDetails overhead.
+    const toolRecords: Array<Record<string, unknown>> = [];
+    let toolPrev: string | null = null;
+    for (let t = 0; t < 12; t += 1) {
+      const u = `tu-${t}`;
+      const a = `ta-${t}`;
+      const tr = `ttr-${t}`;
+      toolRecords.push(
+        userRec(u, toolPrev, `Run tools ${t}`),
+        rawRec({
+          uuid: a,
+          parentUuid: u,
+          type: 'assistant',
+          message: {
+            role: 'model',
+            parts: Array.from({ length: 4 }, (_, idx) => ({
+              functionCall: {
+                id: `call-${t}-${idx}`,
+                name: 'read_file',
+                args: { path: `src/file_${t}_${idx}.ts` },
+              },
+            })),
+          },
+        }),
+        rawRec({
+          uuid: tr,
+          parentUuid: a,
+          type: 'tool_result',
+          message: {
+            role: 'user',
+            parts: Array.from({ length: 4 }, (_, idx) => ({
+              functionResponse: {
+                id: `call-${t}-${idx}`,
+                name: 'read_file',
+                response: { output: `content-${t}-${idx}` },
+              },
+            })),
+          },
+        }),
+      );
+      toolPrev = tr;
+    }
+    const tightToolBatchMax = 16 * 1024;
+    const toolPlan = await planManagedSessionJsonlImport(
+      createBufferJsonlSource(toJsonl(toolRecords)),
+      {
+        targetSessionId: TARGET_SESSION_ID,
+        cwd: '/w',
+        publicBatchMaxBytes: tightToolBatchMax,
+      },
+    );
+    try {
+      expect(toolPlan.publicBatchCount).toBeGreaterThan(1);
+      const toolBatches = await collectPublicBatches(toolPlan);
+      expect(toolBatches.reduce((sum, b) => sum + b.turns.length, 0)).toBe(12);
+      for (const batch of toolBatches) {
+        expect(
+          Buffer.byteLength(JSON.stringify(batch), 'utf8'),
+        ).toBeLessThanOrEqual(tightToolBatchMax);
+      }
+    } finally {
+      await toolPlan.close();
     }
   });
 
@@ -600,6 +707,102 @@ describe('managed-session-jsonl-import limits & edge cases', () => {
         targetSessionId: TARGET_SESSION_ID,
         cwd: '/w',
       }),
+    ).rejects.toMatchObject({
+      name: 'ManagedSessionJsonlImportError',
+      code: 'empty_import_transcript',
+    });
+  });
+
+  it('skips oversized multi-fragment logical records instead of materializing them in Pass 2', async () => {
+    // 1. Oversized multi-fragment assistant record inside a multi-turn session
+    // is skipped with diagnostic while surrounding turns import intact.
+    const multiFragRecords: Array<Record<string, unknown>> = [
+      userRec('u1', null, 'First turn'),
+    ];
+    for (let i = 0; i < 6; i += 1) {
+      multiFragRecords.push(assistantRec('a-giant', 'u1', 'X'.repeat(2_000)));
+    }
+    multiFragRecords.push(
+      userRec('u2', 'a-giant', 'Second turn'),
+      assistantRec('a2', 'u2', 'Healthy reply'),
+    );
+    const plan = await planManagedSessionJsonlImport(
+      createBufferJsonlSource(toJsonl(multiFragRecords)),
+      {
+        targetSessionId: TARGET_SESSION_ID,
+        cwd: '/w',
+        maxLineBytes: 8_192,
+      },
+    );
+    try {
+      const batches = await collectPublicBatches(plan);
+      expect(batches[0]!.turns).toHaveLength(2);
+      const texts = batches[0]!.messages.flatMap((m) =>
+        m.parts.map((p) => p.text),
+      );
+      expect(texts).toEqual(['First turn', 'Second turn', 'Healthy reply']);
+      const hot = await collectHotRecords(plan);
+      expect(hot.some((e) => e.record.uuid === 'a-giant')).toBe(false);
+      const report = plan.buildReport();
+      expect(report.skippedOversizedLines).toBe(1);
+      expect(report.diagnostics).toContainEqual({
+        code: 'oversized_logical_record_skipped',
+        count: 1,
+      });
+    } finally {
+      await plan.close();
+    }
+
+    // 2. Glued-line amplification: 2 tiny fragments sharing one UUID placed on
+    // 2 separate large glued lines whose combined physical bytes > maxLineBytes.
+    const padLine1 =
+      JSON.stringify(assistantRec('pad-1', 'u1', 'P'.repeat(4_500))) +
+      JSON.stringify(assistantRec('a-glued-amp', 'u1', 'part1'));
+    const padLine2 =
+      JSON.stringify(assistantRec('pad-2', 'u1', 'Q'.repeat(4_500))) +
+      JSON.stringify(assistantRec('a-glued-amp', 'u1', 'part2'));
+    const gluedJsonl =
+      `${JSON.stringify(userRec('u1', null, 'Turn 1'))}\n` +
+      `${padLine1}\n${padLine2}\n` +
+      `${JSON.stringify(assistantRec('a-end', 'a-glued-amp', 'Tail'))}\n`;
+    const gluedPlan = await planManagedSessionJsonlImport(
+      createBufferJsonlSource(gluedJsonl),
+      {
+        targetSessionId: TARGET_SESSION_ID,
+        cwd: '/w',
+        maxLineBytes: 8_192,
+      },
+    );
+    try {
+      const batches = await collectPublicBatches(gluedPlan);
+      const texts = batches[0]!.messages.flatMap((m) =>
+        m.parts.map((p) => p.text),
+      );
+      expect(texts).toEqual(['Turn 1', 'Tail']);
+      expect(gluedPlan.buildReport().diagnostics).toContainEqual({
+        code: 'oversized_logical_record_skipped',
+        count: 1,
+      });
+    } finally {
+      await gluedPlan.close();
+    }
+
+    // 3. Transcript whose only user turn-start exceeds maxLineBytes across
+    // duplicate-UUID fragments rejects cleanly with empty_import_transcript.
+    const onlyOversizedUser: Array<Record<string, unknown>> = [];
+    for (let i = 0; i < 6; i += 1) {
+      onlyOversizedUser.push(userRec('u-giant', null, 'U'.repeat(2_000)));
+    }
+    onlyOversizedUser.push(assistantRec('a-orphan', 'u-giant', 'Reply'));
+    await expect(
+      planManagedSessionJsonlImport(
+        createBufferJsonlSource(toJsonl(onlyOversizedUser)),
+        {
+          targetSessionId: TARGET_SESSION_ID,
+          cwd: '/w',
+          maxLineBytes: 8_192,
+        },
+      ),
     ).rejects.toMatchObject({
       name: 'ManagedSessionJsonlImportError',
       code: 'empty_import_transcript',

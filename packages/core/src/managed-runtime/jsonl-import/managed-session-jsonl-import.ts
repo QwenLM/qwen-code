@@ -24,6 +24,7 @@ import {
   Pass1RecordStore,
   unpackHasCompressedHistory,
   unpackHasCustomTitle,
+  unpackPublicExtraBytes,
   unpackSubtypeCode,
   unpackTurnResultStateCode,
   unpackType,
@@ -40,8 +41,10 @@ import {
   DEFAULT_MAX_TURN_DISPLAY_BYTES,
   deterministicPromptId,
   deterministicTurnId,
+  estimateRecordPublicExtraBytes,
   MAX_HOT_TOOL_RESULT_BYTES,
   MAX_IMPORTED_TITLE_BYTES,
+  MAX_TURN_INPUT_JSON_BYTES,
   normalizeHotMessageRecord,
   normalizeSourceCompactionRecord,
   normalizeTimestamp,
@@ -91,6 +94,7 @@ const ESTIMATED_TURN_RESULT_BYTES = 512;
 const ESTIMATED_SYNTHETIC_COMPACTION_BYTES = 1024;
 const ESTIMATED_TITLE_OVERHEAD_BYTES = 256;
 const MAX_TRACKED_DIAGNOSTIC_SUBTYPES = 255;
+const PUBLIC_BATCH_ENVELOPE_BYTES = 256;
 
 const KNOWN_IMPORT_SUBTYPES: readonly string[] = [
   'session_clear',
@@ -612,6 +616,7 @@ export async function planManagedSessionJsonlImport(
           extractTurnResultStateCode(rec),
           hasValidCompressedHistory(rec),
           hasNonEmptyCustomTitle(rec),
+          estimateRecordPublicExtraBytes(rec, approxPerFragment),
         );
         await pass1Store.push(
           lineOffset,
@@ -840,28 +845,63 @@ export async function planManagedSessionJsonlImport(
       readonly activeEntryIdx: number;
       readonly fragCount: number;
       readonly approxBytes: number;
+      readonly publicExtraBytes: number;
+      readonly oversized: boolean;
     }> => {
-      const fragStart = activeEntries.fragCount;
+      const savedFragCount = activeEntries.fragCount;
       let fragCount = 0;
       let approxBytes = 0;
+      let physicalLineBytes = 0;
+      let prevLineOffset = -1;
+      let publicExtraBytes = 0;
+      let oversized = false;
       let cur = firstIdx;
       while (cur >= 0) {
         await pass1Store.readInto(cur, recView);
-        activeEntries.pushFragment(
-          recView.lineOffset,
-          recView.lineLength,
-          recView.fragmentIndex,
-        );
         fragCount += 1;
         approxBytes += recView.approxBytes;
+        if (recView.lineOffset !== prevLineOffset) {
+          physicalLineBytes += recView.lineLength;
+          prevLineOffset = recView.lineOffset;
+        }
+        if (
+          fragCount > 1 &&
+          (approxBytes > maxLineBytes || physicalLineBytes > maxLineBytes)
+        ) {
+          oversized = true;
+        }
+        if (!oversized) {
+          activeEntries.pushFragment(
+            recView.lineOffset,
+            recView.lineLength,
+            recView.fragmentIndex,
+          );
+          publicExtraBytes += unpackPublicExtraBytes(recView.packedMeta);
+        }
         cur = recView.nextFragIdx;
       }
+      if (oversized) {
+        activeEntries.fragCount = savedFragCount;
+        return {
+          activeEntryIdx: -1,
+          fragCount,
+          approxBytes,
+          publicExtraBytes: 0,
+          oversized: true,
+        };
+      }
       const activeEntryIdx = activeEntries.commitEntry(
-        fragStart,
+        savedFragCount,
         fragCount,
         approxBytes,
       );
-      return { activeEntryIdx, fragCount, approxBytes };
+      return {
+        activeEntryIdx,
+        fragCount,
+        approxBytes,
+        publicExtraBytes,
+        oversized: false,
+      };
     };
 
     const countPass1EntryFragments = async (
@@ -870,21 +910,31 @@ export async function planManagedSessionJsonlImport(
       readonly fragCount: number;
       readonly approxBytes: number;
       readonly hasCustomTitle: boolean;
+      readonly oversized: boolean;
     }> => {
       let fragCount = 0;
       let approxBytes = 0;
+      let physicalLineBytes = 0;
+      let prevLineOffset = -1;
       let hasCustomTitle = false;
       let cur = firstIdx;
       while (cur >= 0) {
         await pass1Store.readInto(cur, recView);
         fragCount += 1;
         approxBytes += recView.approxBytes;
+        if (recView.lineOffset !== prevLineOffset) {
+          physicalLineBytes += recView.lineLength;
+          prevLineOffset = recView.lineOffset;
+        }
         if (unpackHasCustomTitle(recView.packedMeta)) {
           hasCustomTitle = true;
         }
         cur = recView.nextFragIdx;
       }
-      return { fragCount, approxBytes, hasCustomTitle };
+      const oversized =
+        fragCount > 1 &&
+        (approxBytes > maxLineBytes || physicalLineBytes > maxLineBytes);
+      return { fragCount, approxBytes, hasCustomTitle, oversized };
     };
 
     for (let i = activeStart; i < chainLen; i += 1) {
@@ -916,19 +966,33 @@ export async function planManagedSessionJsonlImport(
         continue;
       }
       if (cls === 'custom_title') {
-        const { fragCount, hasCustomTitle } =
+        const { fragCount, hasCustomTitle, oversized } =
           await countPass1EntryFragments(firstIdx);
         activeFragmentCount += fragCount;
-        if (hasCustomTitle) {
+        if (oversized) {
+          skippedOversizedLines += 1;
+          addDiagnosticCount(
+            diagnostics,
+            'oversized_logical_record_skipped',
+            1,
+          );
+        } else if (hasCustomTitle) {
           lastCustomTitlePass1Idx = firstIdx;
         }
         continue;
       }
       if (cls === 'chat_compression') {
-        const { fragCount, approxBytes } =
+        const { fragCount, approxBytes, oversized } =
           await countPass1EntryFragments(firstIdx);
         activeFragmentCount += fragCount;
-        if (hasCompressedHistory) {
+        if (oversized) {
+          skippedOversizedLines += 1;
+          addDiagnosticCount(
+            diagnostics,
+            'oversized_logical_record_skipped',
+            1,
+          );
+        } else if (hasCompressedHistory) {
           lastCompressionPass1Idx = firstIdx;
           lastCompressionTurnIdx = currentTurnIdx;
           lastCompressionEntryOffset =
@@ -942,12 +1006,21 @@ export async function planManagedSessionJsonlImport(
       }
 
       if (type === 'user' && subtype === undefined) {
-        const { activeEntryIdx, fragCount, approxBytes } =
-          await appendPass1EntryToActiveStore(firstIdx);
-        activeFragmentCount += fragCount;
+        const appended = await appendPass1EntryToActiveStore(firstIdx);
+        activeFragmentCount += appended.fragCount;
+        if (appended.oversized) {
+          skippedOversizedLines += 1;
+          addDiagnosticCount(
+            diagnostics,
+            'oversized_logical_record_skipped',
+            1,
+          );
+          continue;
+        }
         currentTurnIdx = turns.push(
-          activeEntryIdx,
-          approxBytes + ESTIMATED_TURN_RESULT_BYTES,
+          appended.activeEntryIdx,
+          appended.approxBytes + ESTIMATED_TURN_RESULT_BYTES,
+          appended.approxBytes + appended.publicExtraBytes,
         );
         turnLastResultPass1Idxs.push(-1);
         continue;
@@ -961,26 +1034,46 @@ export async function planManagedSessionJsonlImport(
       }
 
       if (cls === 'turn_result') {
-        const { fragCount } = await countPass1EntryFragments(firstIdx);
+        const { fragCount, oversized } =
+          await countPass1EntryFragments(firstIdx);
         activeFragmentCount += fragCount;
         turns.statusCodes[currentTurnIdx] =
           turnResultStateCode === 2 ? 1 : turnResultStateCode === 3 ? 2 : 0;
-        turnLastResultPass1Idxs[currentTurnIdx] = firstIdx;
+        if (oversized) {
+          skippedOversizedLines += 1;
+          addDiagnosticCount(
+            diagnostics,
+            'oversized_logical_record_skipped',
+            1,
+          );
+        } else {
+          turnLastResultPass1Idxs[currentTurnIdx] = firstIdx;
+        }
         continue;
       }
 
-      const { fragCount, approxBytes } =
-        await appendPass1EntryToActiveStore(firstIdx);
-      activeFragmentCount += fragCount;
+      const appended = await appendPass1EntryToActiveStore(firstIdx);
+      activeFragmentCount += appended.fragCount;
+      if (appended.oversized) {
+        skippedOversizedLines += 1;
+        addDiagnosticCount(diagnostics, 'oversized_logical_record_skipped', 1);
+        continue;
+      }
       turns.entryCounts[currentTurnIdx] =
         turns.entryCounts[currentTurnIdx]! + 1;
       turns.hotBytes[currentTurnIdx] =
-        turns.hotBytes[currentTurnIdx]! + approxBytes;
+        turns.hotBytes[currentTurnIdx]! + appended.approxBytes;
       turns.cappedHotBytes[currentTurnIdx] =
         turns.cappedHotBytes[currentTurnIdx]! +
         (type === 'tool_result'
-          ? Math.min(approxBytes, maxHotToolResultBytes)
-          : approxBytes);
+          ? Math.min(appended.approxBytes, maxHotToolResultBytes)
+          : appended.approxBytes);
+      if (cls !== 'carried_system') {
+        turns.publicEstBytes[currentTurnIdx] =
+          turns.publicEstBytes[currentTurnIdx]! +
+          appended.approxBytes +
+          appended.publicExtraBytes;
+      }
     }
 
     const droppedBranchRecords = Math.max(
@@ -1151,11 +1244,16 @@ export async function planManagedSessionJsonlImport(
 
     // Build deterministic byte-and-turn-bounded public batch boundaries before
     // releasing Pass 1 turn byte arrays so resume checkpoints remain stable.
+    const maxSingleTurnPublicBytes =
+      maxTurnDisplayBytes + MAX_TURN_INPUT_JSON_BYTES + 64 * 1024;
     const batchStartsList: number[] = [];
     let currentBatchTurns = 0;
-    let currentBatchEstBytes = 0;
+    let currentBatchEstBytes = PUBLIC_BATCH_ENVELOPE_BYTES;
     for (let t = 0; t < turns.count; t += 1) {
-      const estTurnBytes = Math.min(turns.hotBytes[t]!, maxTurnDisplayBytes);
+      const estTurnBytes = Math.min(
+        turns.publicEstBytes[t]!,
+        maxSingleTurnPublicBytes,
+      );
       if (
         currentBatchTurns === 0 ||
         currentBatchTurns >= publicBatchTurns ||
@@ -1163,7 +1261,7 @@ export async function planManagedSessionJsonlImport(
       ) {
         batchStartsList.push(t);
         currentBatchTurns = 1;
-        currentBatchEstBytes = estTurnBytes;
+        currentBatchEstBytes = PUBLIC_BATCH_ENVELOPE_BYTES + estTurnBytes;
       } else {
         currentBatchTurns += 1;
         currentBatchEstBytes += estTurnBytes;
@@ -1856,5 +1954,6 @@ async function loadActiveEntries(
         : aggregateTranscriptRecordFragments(validatedFragments);
     result.set(entryIdx, aggregated as ChatRecord);
   }
+  parsedLines.clear();
   return result;
 }

@@ -652,9 +652,14 @@ export class CompactTurnTable {
   resultEntryIdxs = new Int32Array(0);
   hotBytes = new Float64Array(0);
   cappedHotBytes = new Float64Array(0);
+  publicEstBytes = new Float64Array(0);
   count = 0;
 
-  push(entryStart: number, initialBytes: number): number {
+  push(
+    entryStart: number,
+    initialHotBytes: number,
+    initialPublicEstBytes: number,
+  ): number {
     if (this.count >= this.entryStarts.length) {
       const nextCap = Math.max(this.entryStarts.length * 2, 64);
       const nextStarts = new Uint32Array(nextCap);
@@ -675,14 +680,18 @@ export class CompactTurnTable {
       const nextCapped = new Float64Array(nextCap);
       nextCapped.set(this.cappedHotBytes);
       this.cappedHotBytes = nextCapped;
+      const nextPublic = new Float64Array(nextCap);
+      nextPublic.set(this.publicEstBytes);
+      this.publicEstBytes = nextPublic;
     }
     const idx = this.count;
     this.entryStarts[idx] = entryStart;
     this.entryCounts[idx] = 1;
     this.statusCodes[idx] = 0;
     this.resultEntryIdxs[idx] = -1;
-    this.hotBytes[idx] = initialBytes;
-    this.cappedHotBytes[idx] = initialBytes;
+    this.hotBytes[idx] = initialHotBytes;
+    this.cappedHotBytes[idx] = initialHotBytes;
+    this.publicEstBytes[idx] = initialPublicEstBytes;
     this.count += 1;
     return idx;
   }
@@ -694,6 +703,7 @@ export class CompactTurnTable {
     this.resultEntryIdxs = this.resultEntryIdxs.slice(0, this.count);
     this.hotBytes = new Float64Array(0);
     this.cappedHotBytes = new Float64Array(0);
+    this.publicEstBytes = new Float64Array(0);
   }
 }
 
@@ -703,13 +713,19 @@ export function packRecordMeta(
   turnResultStateCode: number,
   hasCompressedHistory: boolean,
   hasCustomTitle: boolean,
+  publicExtraBytes = 0,
 ): number {
+  const extraBlocks =
+    publicExtraBytes > 0
+      ? Math.min(0x3ffff, Math.ceil(publicExtraBytes / 64))
+      : 0;
   return (
     ((TYPE_TO_CODE[type] & 0x3) |
       ((subtypeCode & 0xff) << 2) |
       ((turnResultStateCode & 0x3) << 10) |
       ((hasCompressedHistory ? 1 : 0) << 12) |
-      ((hasCustomTitle ? 1 : 0) << 13)) >>>
+      ((hasCustomTitle ? 1 : 0) << 13) |
+      (extraBlocks << 14)) >>>
     0
   );
 }
@@ -732,4 +748,8 @@ export function unpackHasCompressedHistory(packed: number): boolean {
 
 export function unpackHasCustomTitle(packed: number): boolean {
   return ((packed >>> 13) & 0x1) === 1;
+}
+
+export function unpackPublicExtraBytes(packed: number): number {
+  return ((packed >>> 14) & 0x3ffff) * 64;
 }
