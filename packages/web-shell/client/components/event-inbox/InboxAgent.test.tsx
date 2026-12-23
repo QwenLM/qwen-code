@@ -192,6 +192,51 @@ const mount = (cl: unknown, o?: Partial<Sdk.DaemonInboxAgentState>) =>
 const selAll = () => btn('Select all executable');
 
 describe('InboxAgent Copilot UI', () => {
+  it('reads past unrelated pages, narrows by state and keeps manual analysis explicit', async () => {
+    const done = { id: 'done', title: 'Finished work', state: 'completed' };
+    const active = { id: 'active', title: 'Check changes', state: 'verifying' };
+    const pages = vi
+      .fn()
+      .mockResolvedValueOnce({ items: [] })
+      .mockResolvedValueOnce({ items: [done], nextCursor: 'a+b' })
+      .mockResolvedValueOnce({ items: [active, done] })
+      .mockResolvedValueOnce({ items: [] })
+      .mockResolvedValueOnce({ items: [active, done] });
+    const client = mkClient({
+      getInboxAgentSettings: vi
+        .fn()
+        .mockResolvedValue({ settings: { mode: 'assist' } }),
+      getInboxAgentStatus: vi.fn().mockResolvedValue({ mode: 'assist' }),
+      listInboxCases: pages,
+      getInboxCase: vi.fn().mockResolvedValue({
+        case: { ...active, policyIds: [], eventRefs: [] },
+        history: [{ at: 1000, state: 'verifying', reason: 'verify' }],
+      }),
+    });
+    mount(client, { defaultModelId: 'model-b' });
+    await screen.findByText('No cases in this view');
+    click(btn('In progress'));
+    click(await screen.findByText('Check changes'));
+    const history = await screen.findByText('History');
+    expect(history.closest('details')?.open).toBe(false);
+    expect(screen.queryByText('Finished work')).toBeNull();
+    expect(pages.mock.calls[2][0]).toEqual({ cursor: 'a+b' });
+    click(screen.getByText('Filters'));
+    fireEvent.change(screen.getByLabelText('Cases'), {
+      target: { value: 'running' },
+    });
+    await screen.findByText('No matches');
+    expect(pages.mock.calls[3][0].state).toBe('running');
+    click(btn('Completed'));
+    await screen.findByText('Finished work');
+    expect(screen.queryByText('Check changes')).toBeNull();
+    click(btn('Manual'));
+    expect((screen.getByRole('combobox') as HTMLSelectElement).value).toBe(
+      'model-b',
+    );
+    expect(client.analyzeInbox).not.toHaveBeenCalled();
+  });
+
   it('pre-selects matching defaultModelId, ignores unmatched defaultModelId, and keeps manual switches', () => {
     const client = mkClient();
     const { rerender } = mount(client, { defaultModelId: 'model-b' });
