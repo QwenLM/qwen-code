@@ -24,9 +24,10 @@ it('persists mergedEvents for undo suppression across manual re-archive and rest
   const dir = fs.mkdtempSync(join(tmpdir(), 'inbox-merged-'));
   dirs.push(dir);
   const archiveSession = vi.fn(async () => ({ ok: true as const }));
+  const runtime = { workspaceId: 'ws-1' };
   const deps: InboxExecutorDeps<{ workspaceId: string }> = {
     auditFilePath: join(dir, 'audit.json'),
-    getTrustedRuntime: () => ({ workspaceId: 'ws-1' }),
+    getTrustedRuntime: () => runtime,
     isEventVersionCurrent: () => true,
     isSessionIdle: async () => true,
     hasActivePrWatch: async () => false,
@@ -88,4 +89,16 @@ it('persists mergedEvents for undo suppression across manual re-archive and rest
   });
   expect(reserve).not.toHaveBeenCalled();
   expect(archiveSession).not.toHaveBeenCalled();
+  await ex2.withTargetLock('ws-1', 's1', 'dec-fresh', async (doArchive) => {
+    const fresh = await doArchive(
+      {
+        ...cand('dec-fresh', 'evt-fresh', 'v6', 'autopilot'),
+        mergedEvents: [{ eventId: 'evt-fresh-2', eventVersion: 'v7' }],
+      },
+      reserve,
+      () => {},
+    );
+    expect(fresh?.status).toBe('succeeded');
+  });
+  expect(reserve).toHaveBeenCalledOnce();
 });
