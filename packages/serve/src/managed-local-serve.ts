@@ -191,10 +191,15 @@ export function managedLocalJavaEnvironment(
   approvalMode: ManagedLocalApprovalMode = 'default',
   assetManifestPaths?: { mcpManifestPath: string; hookManifestPath: string },
   database: ManagedLocalDatabaseConfig = { engine: 'h2' },
-  options?: { internalPort?: number },
+  options?: {
+    internalPort?: number;
+    externalWorkspaceCompanionEnabled?: boolean;
+  },
 ): NodeJS.ProcessEnv {
   const resolvedApprovalMode = parseManagedLocalApprovalMode(approvalMode);
   const internalPort = options?.internalPort;
+  const externalWorkspaceCompanionEnabled =
+    options?.externalWorkspaceCompanionEnabled === true;
   const sessionStoreBaseUrl =
     internalPort !== undefined
       ? `http://127.0.0.1:${internalPort}`
@@ -272,6 +277,11 @@ export function managedLocalJavaEnvironment(
             'qwen.managed-agent.internal-server.port': String(internalPort),
           }
         : {}),
+      ...(externalWorkspaceCompanionEnabled
+        ? {
+            'qwen.managed-agent.runtime-broker.external-workspace-companion-enabled': true,
+          }
+        : {}),
     }),
     SPRING_PROFILES_ACTIVE: 'managed-local',
     SERVER_ADDRESS: '127.0.0.1',
@@ -313,6 +323,9 @@ export function managedLocalJavaEnvironment(
     QWEN_MANAGED_AGENT_RUNTIME_BROKER_ENABLED: 'true',
     QWEN_MANAGED_AGENT_RUNTIME_BROKER_TOKEN: state.brokerToken,
     QWEN_MANAGED_AGENT_RUNTIME_PROVISIONER: 'local-process',
+    ...(externalWorkspaceCompanionEnabled
+      ? { QWEN_MANAGED_AGENT_EXTERNAL_WORKSPACE_COMPANION_ENABLED: 'true' }
+      : {}),
     QWEN_MANAGED_AGENT_RUNTIME_DURABLE_LOCAL_PROCESS: 'true',
     QWEN_MANAGED_AGENT_RUNTIME_TRUSTED_LOCAL_REBOOT_RECOVERY: 'false',
     QWEN_MANAGED_AGENT_RUNTIME_VERIFIED_WORKSPACE_RECOVERY_ENABLED: 'true',
@@ -902,6 +915,12 @@ export async function runManagedLocalServe(
       .catch(() => {});
     pendingWorkerGatewayStartup = trackedWorkerGatewayStartup;
     workerGateway = await workerGatewayStartupPromise;
+    const workerGatewayJavaEnv =
+      buildManagedLocalWorkerGatewayJavaEnv(workerGateway);
+    const externalWorkspaceCompanionEnabled =
+      workerGatewayJavaEnv[
+        'QWEN_MANAGED_AGENT_EXTERNAL_WORKSPACE_COMPANION_ENABLED'
+      ] === 'true';
     const javaEnv = managedLocalJavaEnvironment(
       state,
       directory,
@@ -910,14 +929,18 @@ export async function runManagedLocalServe(
       approvalMode,
       assetManifestPaths,
       database,
-      channelInternalPort !== undefined
-        ? { internalPort: channelInternalPort }
+      channelInternalPort !== undefined || externalWorkspaceCompanionEnabled
+        ? {
+            ...(channelInternalPort !== undefined
+              ? { internalPort: channelInternalPort }
+              : {}),
+            ...(externalWorkspaceCompanionEnabled
+              ? { externalWorkspaceCompanionEnabled: true }
+              : {}),
+          }
         : undefined,
     );
-    Object.assign(
-      javaEnv,
-      buildManagedLocalWorkerGatewayJavaEnv(workerGateway),
-    );
+    Object.assign(javaEnv, workerGatewayJavaEnv);
     const aotEnabled = shouldEnableManagedLocalAot(
       runtime.serverJar,
       javaEnv,

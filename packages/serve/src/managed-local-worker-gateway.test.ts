@@ -4,12 +4,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { EventEmitter } from 'node:events';
 import { existsSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import http from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import { PassThrough } from 'node:stream';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { collectManagedLocalOpsStatus } from './managed-local-diagnostics.js';
 import {
@@ -171,6 +173,7 @@ describe('managed-local-worker-gateway', () => {
       QWEN_MANAGED_AGENT_EXTERNAL_RUNTIME_PROVIDER_TOKEN: 'tok_ext_2',
       QWEN_MANAGED_WORKER_GATEWAY_PROVIDER_ID: 'worker-gateway',
       QWEN_MANAGED_AGENT_EXTERNAL_RUNTIME_PROVIDER_ID: 'worker-gateway',
+      QWEN_MANAGED_AGENT_EXTERNAL_WORKSPACE_COMPANION_ENABLED: 'true',
     });
 
     healthyFlag = false;
@@ -227,7 +230,10 @@ describe('managed-local-worker-gateway', () => {
 
     const childScript = `
       const http = require('node:http');
-      const port = Number(process.env.WORKER_GATEWAY_PUBLIC_PORT);
+      const net = require('node:net');
+      const publicPort = Number(process.env.WORKER_GATEWAY_PUBLIC_PORT);
+      const providerPort = Number(process.env.WORKER_GATEWAY_PROVIDER_PORT);
+      const proxyPort = Number(process.env.WORKER_GATEWAY_PROXY_PORT);
       const server = http.createServer((req, res) => {
         if (req.url === '/healthz') {
           res.setHeader('Content-Type', 'application/json');
@@ -237,11 +243,29 @@ describe('managed-local-worker-gateway', () => {
         res.statusCode = 404;
         res.end();
       });
-      server.listen(port, '127.0.0.1', () => {
-        process.stdout.write('gateway-ready\\n');
-      });
+      const providerServer = net.createServer();
+      const proxyServer = net.createServer();
+      let listening = 0;
+      const onListening = () => {
+        listening += 1;
+        if (listening === 3) {
+          process.stdout.write(
+            '[worker-gateway] listening public=http://127.0.0.1:' + publicPort +
+            ' provider=http://127.0.0.1:' + providerPort +
+            ' proxy=http://127.0.0.1:' + proxyPort + '\\n',
+          );
+          process.stdout.write('gateway-ready\\n');
+        }
+      };
+      server.listen(publicPort, '127.0.0.1', onListening);
+      providerServer.listen(providerPort, '127.0.0.1', onListening);
+      proxyServer.listen(proxyPort, '127.0.0.1', onListening);
       process.once('SIGTERM', () => {
-        server.close(() => process.exit(0));
+        server.close(() => {
+          providerServer.close();
+          proxyServer.close();
+          process.exit(0);
+        });
       });
     `;
 
@@ -280,6 +304,12 @@ describe('managed-local-worker-gateway', () => {
       pid: handle.pid,
     });
     expect(outputs.join('')).toContain('gateway-ready');
+    expect(buildManagedLocalWorkerGatewayJavaEnv(handle)).toMatchObject({
+      QWEN_MANAGED_AGENT_EXTERNAL_RUNTIME_PROVIDER_URL: `http://127.0.0.1:${providerPort}`,
+      QWEN_MANAGED_AGENT_EXTERNAL_RUNTIME_PROVIDER_TOKEN: 'spawn_tok_1',
+      QWEN_MANAGED_AGENT_EXTERNAL_RUNTIME_PROVIDER_ID: 'worker-gateway',
+      QWEN_MANAGED_AGENT_EXTERNAL_WORKSPACE_COMPANION_ENABLED: 'true',
+    });
 
     const health = await probeWorkerGatewayHealth(handle.publicUrl!);
     expect(health.ok).toBe(true);
@@ -326,13 +356,31 @@ describe('managed-local-worker-gateway', () => {
 
     const stubbornScript = `
       const http = require('node:http');
-      const port = Number(process.env.WORKER_GATEWAY_PUBLIC_PORT);
+      const net = require('node:net');
+      const publicPort = Number(process.env.WORKER_GATEWAY_PUBLIC_PORT);
+      const providerPort = Number(process.env.WORKER_GATEWAY_PROVIDER_PORT);
+      const proxyPort = Number(process.env.WORKER_GATEWAY_PROXY_PORT);
       process.on('SIGTERM', () => {});
       const server = http.createServer((req, res) => {
         res.setHeader('Content-Type', 'application/json');
         res.end(JSON.stringify({ ok: true }));
       });
-      server.listen(port, '127.0.0.1');
+      const providerServer = net.createServer();
+      const proxyServer = net.createServer();
+      let listening = 0;
+      const onListening = () => {
+        listening += 1;
+        if (listening === 3) {
+          process.stdout.write(
+            '[worker-gateway] listening public=http://127.0.0.1:' + publicPort +
+            ' provider=http://127.0.0.1:' + providerPort +
+            ' proxy=http://127.0.0.1:' + proxyPort + '\\n',
+          );
+        }
+      };
+      server.listen(publicPort, '127.0.0.1', onListening);
+      providerServer.listen(providerPort, '127.0.0.1', onListening);
+      proxyServer.listen(proxyPort, '127.0.0.1', onListening);
     `;
 
     const config = resolveManagedLocalWorkerGatewayConfig({
@@ -502,9 +550,12 @@ describe('managed-local-worker-gateway', () => {
     const nestedDataDir = path.join(tempDir, 'live-run');
     const exitScript = `
       const http = require('node:http');
+      const net = require('node:net');
       const fs = require('node:fs');
       const path = require('node:path');
-      const port = Number(process.env.WORKER_GATEWAY_PUBLIC_PORT);
+      const publicPort = Number(process.env.WORKER_GATEWAY_PUBLIC_PORT);
+      const providerPort = Number(process.env.WORKER_GATEWAY_PROVIDER_PORT);
+      const proxyPort = Number(process.env.WORKER_GATEWAY_PROXY_PORT);
       const dbDir = path.dirname(process.env.WORKER_GATEWAY_DB_PATH);
       const server = http.createServer((req, res) => {
         if (req.url === '/healthz') {
@@ -520,7 +571,22 @@ describe('managed-local-worker-gateway', () => {
         res.statusCode = 404;
         res.end();
       });
-      server.listen(port, '127.0.0.1');
+      const providerServer = net.createServer();
+      const proxyServer = net.createServer();
+      let listening = 0;
+      const onListening = () => {
+        listening += 1;
+        if (listening === 3) {
+          process.stdout.write(
+            '[worker-gateway] listening public=http://127.0.0.1:' + publicPort +
+            ' provider=http://127.0.0.1:' + providerPort +
+            ' proxy=http://127.0.0.1:' + proxyPort + '\\n',
+          );
+        }
+      };
+      server.listen(publicPort, '127.0.0.1', onListening);
+      providerServer.listen(providerPort, '127.0.0.1', onListening);
+      proxyServer.listen(proxyPort, '127.0.0.1', onListening);
     `;
     let unexpectedExitCode: number | null | undefined;
     let resolveExit!: () => void;
@@ -552,6 +618,214 @@ describe('managed-local-worker-gateway', () => {
     await exitSeen;
     expect(unexpectedExitCode).toBe(7);
     expect(handle.getStatus().healthy).toBe(false);
+  });
+
+  it('does not treat a pre-existing /healthz responder as spawn readiness (immediate and delayed response timings)', async () => {
+    const createOccupiedServer = (delayMs: number) => {
+      let healthHits = 0;
+      const server = http.createServer((req, res) => {
+        if (req.url === '/healthz') {
+          healthHits += 1;
+          const respond = () => {
+            res.statusCode = 200;
+            res.setHeader('Content-Type', 'application/json');
+            res.end(JSON.stringify({ status: 'ok' }));
+          };
+          if (delayMs > 0) {
+            setTimeout(respond, delayMs);
+          } else {
+            respond();
+          }
+          return;
+        }
+        res.statusCode = 404;
+        res.end();
+      });
+      return {
+        server,
+        getHealthHits: () => healthHits,
+      };
+    };
+
+    const failingBindScript = `
+      const http = require('node:http');
+      const net = require('node:net');
+      const publicPort = Number(process.env.WORKER_GATEWAY_PUBLIC_PORT);
+      const providerPort = Number(process.env.WORKER_GATEWAY_PROVIDER_PORT);
+      const proxyPort = Number(process.env.WORKER_GATEWAY_PROXY_PORT);
+      const server = http.createServer((_req, res) => res.end('{}'));
+      server.once('error', (err) => {
+        process.stderr.write('bind failed: ' + err.code + '\\n');
+        process.exit(1);
+      });
+      server.listen(publicPort, '127.0.0.1', () => {
+        const providerServer = net.createServer();
+        const proxyServer = net.createServer();
+        let listening = 0;
+        const ready = () => {
+          listening += 1;
+          if (listening === 2) {
+            process.stdout.write(
+              '[worker-gateway] listening public=http://127.0.0.1:' + publicPort +
+              ' provider=http://127.0.0.1:' + providerPort +
+              ' proxy=http://127.0.0.1:' + proxyPort + '\\n',
+            );
+          }
+        };
+        providerServer.listen(providerPort, '127.0.0.1', ready);
+        proxyServer.listen(proxyPort, '127.0.0.1', ready);
+      });
+      process.on('SIGTERM', () => process.exit(0));
+    `;
+
+    for (const delayMs of [0, 150]) {
+      const occupied = createOccupiedServer(delayMs);
+      await new Promise<void>((resolve) =>
+        occupied.server.listen(0, '127.0.0.1', () => resolve()),
+      );
+      cleanups.push(
+        () =>
+          new Promise<void>((resolve) =>
+            occupied.server.close(() => resolve()),
+          ),
+      );
+      const addr = occupied.server.address();
+      const occupiedPort = typeof addr === 'object' && addr ? addr.port : 0;
+      const providerPort = await allocateFreePort();
+      const proxyPort = await allocateFreePort();
+
+      const config = resolveManagedLocalWorkerGatewayConfig({
+        enabled: true,
+        command: process.execPath,
+        args: ['-e', failingBindScript],
+        publicPort: occupiedPort,
+        providerPort,
+        proxyPort,
+        providerToken: 'spawn_tok_occupied',
+      });
+
+      await expect(
+        startManagedLocalWorkerGateway(config, {
+          readyTimeoutMs: 3_000,
+          pollIntervalMs: 20,
+        }),
+      ).rejects.toThrow(
+        /exited prematurely \(exit code 1\): bind failed: EADDRINUSE/,
+      );
+      expect(occupied.getHealthHits()).toBe(0);
+    }
+  });
+
+  it('accepts the gateway listening announcement for wildcard bind hosts normalized to 127.0.0.1', async () => {
+    const publicPort = await allocateFreePort();
+    const providerPort = await allocateFreePort();
+    const proxyPort = await allocateFreePort();
+    const config = resolveManagedLocalWorkerGatewayConfig({
+      enabled: true,
+      publicHost: '0.0.0.0',
+      publicPort,
+      providerHost: '::',
+      providerPort,
+      proxyHost: '::',
+      proxyPort,
+      entryPath: '/opt/gw.js',
+      providerToken: 'spawn_tok_wildcard',
+    });
+    const child =
+      new EventEmitter() as unknown as import('node:child_process').ChildProcess;
+    Object.assign(child, {
+      pid: 12345,
+      stdout: new PassThrough(),
+      stderr: new PassThrough(),
+    });
+    child.kill = vi.fn(() => {
+      child.emit('exit', 0, 'SIGTERM');
+      return true;
+    });
+    const fetchImpl = vi.fn(
+      async () =>
+        new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+    );
+    const spawnImpl = (() => {
+      setImmediate(() => {
+        (child.stdout as PassThrough).write(
+          `[worker-gateway] listening public=http://127.0.0.1:${publicPort} provider=http://127.0.0.1:${providerPort} proxy=http://127.0.0.1:${proxyPort}\n`,
+        );
+      });
+      return child;
+    }) as unknown as typeof import('node:child_process').spawn;
+    const handle = await startManagedLocalWorkerGateway(config, {
+      spawnImpl,
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+      readyTimeoutMs: 1_000,
+      pollIntervalMs: 10,
+    });
+    expect(handle.getStatus().healthy).toBe(true);
+    await handle.stop();
+  });
+
+  it('fails when a spawned child announces listening and then exits before health readiness completes', async () => {
+    const publicPort = await allocateFreePort();
+    const providerPort = await allocateFreePort();
+    const proxyPort = await allocateFreePort();
+
+    const announceThenExitScript = `
+      const http = require('node:http');
+      const net = require('node:net');
+      const publicPort = Number(process.env.WORKER_GATEWAY_PUBLIC_PORT);
+      const providerPort = Number(process.env.WORKER_GATEWAY_PROVIDER_PORT);
+      const proxyPort = Number(process.env.WORKER_GATEWAY_PROXY_PORT);
+      const server = http.createServer((_req, res) => {
+        setTimeout(() => {
+          if (!res.writableEnded) {
+            res.end(JSON.stringify({ ok: true }));
+          }
+        }, 500);
+      });
+      const providerServer = net.createServer();
+      const proxyServer = net.createServer();
+      let listening = 0;
+      const onListening = () => {
+        listening += 1;
+        if (listening === 3) {
+          process.stdout.write(
+            '[worker-gateway] listening public=http://127.0.0.1:' + publicPort +
+            ' provider=http://127.0.0.1:' + providerPort +
+            ' proxy=http://127.0.0.1:' + proxyPort + '\\n',
+          );
+          setTimeout(() => {
+            process.stderr.write('late crash after listen\\n');
+            process.exit(3);
+          }, 30);
+        }
+      };
+      server.listen(publicPort, '127.0.0.1', onListening);
+      providerServer.listen(providerPort, '127.0.0.1', onListening);
+      proxyServer.listen(proxyPort, '127.0.0.1', onListening);
+    `;
+
+    const config = resolveManagedLocalWorkerGatewayConfig({
+      enabled: true,
+      command: process.execPath,
+      args: ['-e', announceThenExitScript],
+      publicPort,
+      providerPort,
+      proxyPort,
+      providerToken: 'spawn_tok_announce_exit',
+    });
+
+    await expect(
+      startManagedLocalWorkerGateway(config, {
+        readyTimeoutMs: 3_000,
+        pollIntervalMs: 20,
+        healthTimeoutMs: 1_000,
+      }),
+    ).rejects.toThrow(
+      /exited prematurely \(exit code 3\): late crash after listen/,
+    );
   });
 
   it('emits workerGateway status in collectManagedLocalOpsStatus only when opted in', async () => {

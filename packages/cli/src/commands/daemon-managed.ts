@@ -36,6 +36,7 @@ import {
 } from '@qwen-code/serve/managed-local-storage-doctor.js';
 import {
   MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS,
+  resolveManagedLocalWorkerGatewayConfig,
   validateManagedLocalWorkerGatewayUrl,
   type ManagedLocalWorkerGatewayStatus,
 } from '@qwen-code/serve/managed-local-worker-gateway.js';
@@ -52,9 +53,11 @@ import {
 
 export const MANAGED_START_TIMEOUT_MS = 120_000;
 export const MANAGED_START_READY_TIMEOUT_MS = 120_000;
-// Covers front-door close + 2 sequential children (Hosted Harness + Java/H2)
-// each with a 35s stopChild grace period, plus 5s margin.
-export const MANAGED_STOP_TIMEOUT_MS = 75_000;
+// Covers front-door close, managed channel shutdown, pending worker-gateway
+// startup, the optional worker-gateway stop (up to 5s), and 2 sequential
+// children (Hosted Harness + Java/H2) each with a 35s stopChild grace period,
+// plus margin.
+export const MANAGED_STOP_TIMEOUT_MS = 90_000;
 export const DAEMON_DETAIL_AUTH_REQUIRED =
   'auth required; set QWEN_SERVER_TOKEN';
 export const DAEMON_DETAIL_INVALID_TOKEN =
@@ -904,6 +907,20 @@ export function buildManagedLocalRestartPlan(
   applyManagedDatabaseChildEnv(env, dbCli, cwd);
   try {
     Object.assign(env, buildManagedLocalWorkerGatewayChildEnv({}, env));
+    const workerGatewayConfig = resolveManagedLocalWorkerGatewayConfig({}, env);
+    if (workerGatewayConfig.mode === 'spawn') {
+      for (const [label, port] of [
+        ['publicPort', workerGatewayConfig.publicPort],
+        ['providerPort', workerGatewayConfig.providerPort],
+        ['proxyPort', workerGatewayConfig.proxyPort],
+      ] as const) {
+        if (port === record.port) {
+          return {
+            error: `Worker gateway ${label} (${port}) conflicts with daemon port ${record.port}.`,
+          };
+        }
+      }
+    }
   } catch (error) {
     return {
       error: error instanceof Error ? error.message : String(error),
@@ -1500,13 +1517,17 @@ export function formatManagedLocalOpsDetail(
   const workerGateway = extractOptionalWorkerGatewayStatus(ops);
   if (workerGateway?.enabled) {
     const healthLabel = workerGateway.healthy ? 'healthy' : 'unhealthy';
+    const modePrefix =
+      workerGateway.mode && workerGateway.mode !== 'disabled'
+        ? `${workerGateway.mode}:`
+        : '';
     const target = workerGateway.publicUrl
       ? sanitize(workerGateway.publicUrl).trim()
       : '';
     parts.push(
       target
-        ? `workerGateway=${healthLabel}(${target})`
-        : `workerGateway=${healthLabel}`,
+        ? `workerGateway=${modePrefix}${healthLabel}(${target})`
+        : `workerGateway=${modePrefix}${healthLabel}`,
     );
   }
 
@@ -1558,11 +1579,13 @@ export function buildManagedLocalWorkerGatewayChildEnv(
   if (explicitUrl) {
     result[MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.url] =
       validateManagedLocalWorkerGatewayUrl(explicitUrl, '--worker-gateway-url');
-    return result;
-  }
-  if (input.workerGateway === true) {
+  } else if (input.workerGateway === true) {
     result[MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.enabled] = 'true';
   }
+  // Validate the complete config (boolean flags, host/port range and
+  // collisions, required spawn entry) before a caller ever stops a running
+  // daemon or spawns a replacement child process.
+  resolveManagedLocalWorkerGatewayConfig({}, result);
   return result;
 }
 
@@ -1579,8 +1602,12 @@ function extractOptionalWorkerGatewayStatus(
   if (record['enabled'] !== true) {
     return undefined;
   }
+  const mode = record['mode'];
   return {
     enabled: true,
+    ...(mode === 'external' || mode === 'spawn' || mode === 'disabled'
+      ? { mode }
+      : {}),
     healthy: record['healthy'] === true,
     ...(typeof record['publicUrl'] === 'string'
       ? { publicUrl: record['publicUrl'] }

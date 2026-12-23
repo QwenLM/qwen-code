@@ -557,6 +557,10 @@ export function buildManagedLocalWorkerGatewayJavaEnv(
     return {};
   }
   const hasProviderEndpoint = Boolean(handle.providerUrl);
+  const hasProviderToken = Boolean(handle.config.providerToken?.trim());
+  const hasProviderId = Boolean(handle.config.providerId?.trim());
+  const externalProviderReady =
+    hasProviderEndpoint && hasProviderToken && hasProviderId;
   return {
     ...(handle.publicUrl
       ? { QWEN_MANAGED_WORKER_GATEWAY_PUBLIC_URL: handle.publicUrl }
@@ -588,6 +592,9 @@ export function buildManagedLocalWorkerGatewayJavaEnv(
           QWEN_MANAGED_AGENT_EXTERNAL_RUNTIME_PROVIDER_ID:
             handle.config.providerId,
         }
+      : {}),
+    ...(externalProviderReady
+      ? { QWEN_MANAGED_AGENT_EXTERNAL_WORKSPACE_COMPANION_ENABLED: 'true' }
       : {}),
   };
 }
@@ -726,6 +733,70 @@ export async function probeWorkerGatewayHealth(
   }
 }
 
+const WORKER_GATEWAY_LISTENING_LINE_RE =
+  /\[worker-gateway\]\s+listening\s+public=(\S+)\s+provider=(\S+)\s+proxy=(\S+)/;
+
+function normalizeOriginUrl(raw: string): string | null {
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return null;
+    }
+    let host = parsed.hostname;
+    if (host === '0.0.0.0' || host === '::' || host === '[::]') {
+      host = '127.0.0.1';
+    }
+    const port = parsed.port || (parsed.protocol === 'https:' ? '443' : '80');
+    return `${parsed.protocol}//${host}:${port}`;
+  } catch {
+    return null;
+  }
+}
+
+function isWorkerGatewayListeningLine(
+  line: string,
+  config: ManagedLocalWorkerGatewaySpawnConfig,
+): boolean {
+  const match = WORKER_GATEWAY_LISTENING_LINE_RE.exec(line);
+  if (!match) return false;
+  const publicOrigin = normalizeOriginUrl(match[1]!);
+  const providerOrigin = normalizeOriginUrl(match[2]!);
+  const proxyOrigin = normalizeOriginUrl(match[3]!);
+  const expectedPublicOrigin = normalizeOriginUrl(config.publicUrl);
+  const expectedProviderOrigin = normalizeOriginUrl(config.providerUrl);
+  const expectedProxyOrigin = normalizeOriginUrl(config.proxyOrigin);
+  return (
+    publicOrigin !== null &&
+    providerOrigin !== null &&
+    proxyOrigin !== null &&
+    publicOrigin === expectedPublicOrigin &&
+    providerOrigin === expectedProviderOrigin &&
+    proxyOrigin === expectedProxyOrigin
+  );
+}
+
+async function waitForStartupPhase<T>(
+  promise: Promise<T>,
+  deadline: number,
+  timeoutMessage: string,
+): Promise<T> {
+  const remaining = Math.max(1, deadline - Date.now());
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(timeoutMessage)), remaining);
+        timer.unref();
+      }),
+    ]);
+  } finally {
+    if (timer) {
+      clearTimeout(timer);
+    }
+  }
+}
+
 export async function startManagedLocalWorkerGateway(
   config: ManagedLocalWorkerGatewayConfig,
   options: StartManagedLocalWorkerGatewayOptions = {},
@@ -832,6 +903,7 @@ export async function startManagedLocalWorkerGateway(
   });
 
   let stderrTail = '';
+  let stdoutBuffer = '';
   let exited = false;
   let exitCode: number | null = null;
   let exitSignal: NodeJS.Signals | null = null;
@@ -839,6 +911,24 @@ export async function startManagedLocalWorkerGateway(
   let stopping = false;
   let healthy = false;
   let stopPromise: Promise<void> | undefined;
+  let listeningConfirmed = false;
+  let resolveListening: (() => void) | undefined;
+  const listeningPromise = new Promise<void>((resolve) => {
+    resolveListening = resolve;
+  });
+  let startupActive = true;
+  let startupFailureSent = false;
+  let triggerStartupFailure: ((error: Error) => void) | undefined;
+  const startupFailure = new Promise<never>((_, reject) => {
+    triggerStartupFailure = (error: Error) => {
+      if (startupFailureSent) return;
+      startupFailureSent = true;
+      reject(error);
+    };
+  });
+  // Prevent an unhandled rejection if the child exits after startup completes
+  // while the race promise still exists.
+  startupFailure.catch(() => {});
 
   const appendTail = (chunk: string): void => {
     stderrTail += chunk;
@@ -847,9 +937,60 @@ export async function startManagedLocalWorkerGateway(
     }
   };
 
+  const exitDiagnostic = (): Error => {
+    if (spawnError) {
+      return new Error(`Worker gateway failed to spawn: ${spawnError.message}`);
+    }
+    const reason =
+      exitSignal !== null
+        ? `signal ${exitSignal}`
+        : `exit code ${exitCode ?? 'unknown'}`;
+    const tail = stderrTail.trim();
+    return new Error(
+      tail
+        ? `Worker gateway exited prematurely (${reason}): ${tail}`
+        : `Worker gateway exited prematurely (${reason}).`,
+    );
+  };
+
+  const failStartupIfActive = (): void => {
+    if (!startupActive) return;
+    if (spawnError || exited) {
+      triggerStartupFailure?.(exitDiagnostic());
+    }
+  };
+
   child.stdout?.on('data', (buf: Buffer | string) => {
     const text = typeof buf === 'string' ? buf : buf.toString('utf8');
     options.onOutput?.('stdout', text);
+    if (listeningConfirmed) {
+      return;
+    }
+    stdoutBuffer += text;
+    let newlineIndex = stdoutBuffer.indexOf('\n');
+    while (newlineIndex >= 0) {
+      const line = stdoutBuffer.slice(0, newlineIndex).replace(/\r$/, '');
+      stdoutBuffer = stdoutBuffer.slice(newlineIndex + 1);
+      if (isWorkerGatewayListeningLine(line, config)) {
+        listeningConfirmed = true;
+        resolveListening?.();
+        stdoutBuffer = '';
+        return;
+      }
+      newlineIndex = stdoutBuffer.indexOf('\n');
+    }
+    if (
+      isWorkerGatewayListeningLine(stdoutBuffer, config) ||
+      isWorkerGatewayListeningLine(stdoutBuffer.trimEnd(), config)
+    ) {
+      listeningConfirmed = true;
+      resolveListening?.();
+      stdoutBuffer = '';
+      return;
+    }
+    if (stdoutBuffer.length > 16_384) {
+      stdoutBuffer = stdoutBuffer.slice(-4_096);
+    }
   });
   child.stderr?.on('data', (buf: Buffer | string) => {
     const text = typeof buf === 'string' ? buf : buf.toString('utf8');
@@ -862,6 +1003,7 @@ export async function startManagedLocalWorkerGateway(
       spawnError = error;
       exited = true;
       healthy = false;
+      failStartupIfActive();
       resolve();
     });
     child.once('exit', (code, signal) => {
@@ -872,6 +1014,7 @@ export async function startManagedLocalWorkerGateway(
       if (!stopping) {
         options.onUnexpectedExit?.(code, signal);
       }
+      failStartupIfActive();
       resolve();
     });
   });
@@ -906,46 +1049,124 @@ export async function startManagedLocalWorkerGateway(
       timeoutMs: healthTimeoutMs,
       fetchImpl,
     });
+    if (exited || spawnError) {
+      healthy = false;
+      return {
+        ok: false,
+        url: result.url,
+        latencyMs: result.latencyMs,
+        error: 'Worker gateway process has exited.',
+      };
+    }
     healthy = result.ok;
     return result;
   };
 
   if (waitForReady) {
+    const onAbort = () => {
+      triggerStartupFailure?.(
+        new Error(`Worker gateway (${config.publicUrl}) startup aborted.`),
+      );
+    };
+    if (options.signal?.aborted) {
+      onAbort();
+    } else {
+      options.signal?.addEventListener('abort', onAbort, { once: true });
+    }
+    const deadline = Date.now() + readyTimeoutMs;
     try {
-      await waitForHealthReady({
-        label: `Worker gateway (${config.publicUrl})`,
-        probe: () =>
-          probeWorkerGatewayHealth(config.publicUrl, {
-            healthPath: config.healthPath,
-            timeoutMs: healthTimeoutMs,
-            fetchImpl,
-            signal: options.signal,
-          }),
-        readyTimeoutMs,
-        pollIntervalMs,
-        signal: options.signal,
-        checkAbortEarly: () => {
-          if (spawnError) {
-            return `Worker gateway failed to spawn: ${spawnError.message}`;
+      if (spawnError || exited) {
+        failStartupIfActive();
+      }
+      // Wait for this child to confirm it bound all three configured listener
+      // ports before probing /healthz. A pre-existing process on the same port
+      // can answer /healthz immediately (or after a delay) while the new child
+      // fails with EADDRINUSE; gating on the child's own listening announcement
+      // prevents treating that foreign response as readiness.
+      if (!listeningConfirmed) {
+        await waitForStartupPhase(
+          Promise.race([listeningPromise, startupFailure]),
+          deadline,
+          `Worker gateway (${config.publicUrl}) did not confirm listening on its configured ports within ${readyTimeoutMs}ms.`,
+        );
+      }
+      if (spawnError || exited) {
+        throw exitDiagnostic();
+      }
+      if (options.signal?.aborted) {
+        throw new Error(
+          `Worker gateway (${config.publicUrl}) startup aborted.`,
+        );
+      }
+      let lastError = 'not ready';
+      while (true) {
+        if (spawnError || exited) {
+          throw exitDiagnostic();
+        }
+        if (options.signal?.aborted) {
+          throw new Error(
+            `Worker gateway (${config.publicUrl}) startup aborted.`,
+          );
+        }
+        const remainingBeforeProbe = deadline - Date.now();
+        if (remainingBeforeProbe <= 0) {
+          throw new Error(
+            `Worker gateway (${config.publicUrl}) did not become healthy within ${readyTimeoutMs}ms: ${lastError}`,
+          );
+        }
+        const result = await waitForStartupPhase(
+          Promise.race([
+            probeWorkerGatewayHealth(config.publicUrl, {
+              healthPath: config.healthPath,
+              timeoutMs: Math.min(healthTimeoutMs, remainingBeforeProbe),
+              fetchImpl,
+              signal: options.signal,
+            }),
+            startupFailure,
+          ]),
+          deadline,
+          `Worker gateway (${config.publicUrl}) did not become healthy within ${readyTimeoutMs}ms: ${lastError}`,
+        );
+        if (result.ok) {
+          // Give a pending child exit event one turn to be delivered before
+          // committing to the ready state, then re-check exit and abort.
+          await new Promise<void>((resolve) => setImmediate(resolve));
+          if (spawnError || exited) {
+            throw exitDiagnostic();
           }
-          if (exited) {
-            const reason =
-              exitSignal !== null
-                ? `signal ${exitSignal}`
-                : `exit code ${exitCode ?? 'unknown'}`;
-            const tail = stderrTail.trim();
-            return tail
-              ? `Worker gateway exited prematurely (${reason}): ${tail}`
-              : `Worker gateway exited prematurely (${reason}).`;
+          if (options.signal?.aborted) {
+            throw new Error(
+              `Worker gateway (${config.publicUrl}) startup aborted.`,
+            );
           }
-          return undefined;
-        },
-      });
-      healthy = true;
+          healthy = true;
+          break;
+        }
+        lastError = result.error ?? `HTTP ${result.status ?? 'unknown'}`;
+        if (Date.now() >= deadline) {
+          throw new Error(
+            `Worker gateway (${config.publicUrl}) did not become healthy within ${readyTimeoutMs}ms: ${lastError}`,
+          );
+        }
+        const remaining = Math.max(0, deadline - Date.now());
+        await waitForStartupPhase(
+          Promise.race([
+            sleep(Math.min(pollIntervalMs, remaining), options.signal),
+            startupFailure,
+          ]),
+          deadline,
+          `Worker gateway (${config.publicUrl}) did not become healthy within ${readyTimeoutMs}ms: ${lastError}`,
+        );
+      }
     } catch (error) {
       await stop();
       throw error;
+    } finally {
+      options.signal?.removeEventListener('abort', onAbort);
+      startupActive = false;
     }
+  } else {
+    startupActive = false;
   }
 
   return {

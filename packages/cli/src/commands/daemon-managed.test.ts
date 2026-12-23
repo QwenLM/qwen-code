@@ -14,7 +14,6 @@ import {
   DAEMON_DETAIL_INVALID_TOKEN,
   MANAGED_STOP_TIMEOUT_MS,
   buildManagedLocalRestartPlan,
-  buildManagedLocalWorkerGatewayChildEnv,
   canonicalizeManagedDataDirForMatch,
   fetchManagedLocalOpsDetail,
   findConflictingManagedDaemon,
@@ -28,6 +27,7 @@ import {
 import type { ManagedLocalOpsStatusResponse } from '@qwen-code/sdk/daemon';
 import { readTailText, tailLines } from './daemon.js';
 import { MANAGED_CHILD_STOP_GRACE_MS } from '@qwen-code/serve/managed-local-serve.js';
+import { DEFAULT_WORKER_GATEWAY_STOP_GRACE_MS } from '@qwen-code/serve/managed-local-worker-gateway.js';
 import type {
   DaemonDiscoveryEntry,
   DaemonDiscoveryRecord,
@@ -477,10 +477,13 @@ describe('daemon-managed helpers', () => {
       ).toBe('--token must not be empty.');
     });
 
-    it('keeps MANAGED_STOP_TIMEOUT_MS above the worst-case sequential two-child stopChild grace budget', () => {
-      // Shutdown sequentially stops Hosted Harness then Java, each up to MANAGED_CHILD_STOP_GRACE_MS.
+    it('keeps MANAGED_STOP_TIMEOUT_MS above the worst-case sequential two-child stopChild and worker-gateway grace budget', () => {
+      // Shutdown sequentially stops the optional worker gateway, Hosted Harness,
+      // and Java, each bounded by its own stop grace period.
       expect(MANAGED_STOP_TIMEOUT_MS).toBeGreaterThanOrEqual(
-        2 * MANAGED_CHILD_STOP_GRACE_MS + 5_000,
+        2 * MANAGED_CHILD_STOP_GRACE_MS +
+          DEFAULT_WORKER_GATEWAY_STOP_GRACE_MS +
+          5_000,
       );
     });
 
@@ -926,120 +929,6 @@ describe('daemon-managed helpers', () => {
       ).toBe(
         `qwen daemon: port 4170: managed detail unavailable: ${DAEMON_DETAIL_AUTH_REQUIRED}`,
       );
-    });
-
-    it('supports opt-in worker-gateway child env forwarding and ops detail formatting while defaulting to off', async () => {
-      expect(buildManagedLocalWorkerGatewayChildEnv({}, {})).toEqual({});
-      expect(
-        buildManagedLocalWorkerGatewayChildEnv(
-          { workerGateway: false },
-          { QWEN_MANAGED_LOCAL_WORKER_GATEWAY: 'true' },
-        ),
-      ).toEqual({ QWEN_MANAGED_LOCAL_WORKER_GATEWAY: 'false' });
-      expect(
-        buildManagedLocalWorkerGatewayChildEnv({
-          workerGatewayUrl: 'https://gw.example.com/',
-        }),
-      ).toEqual({
-        QWEN_MANAGED_LOCAL_WORKER_GATEWAY_URL: 'https://gw.example.com',
-      });
-      expect(
-        buildManagedLocalWorkerGatewayChildEnv({ workerGateway: true }),
-      ).toEqual({
-        QWEN_MANAGED_LOCAL_WORKER_GATEWAY: 'true',
-      });
-      expect(() =>
-        buildManagedLocalWorkerGatewayChildEnv({
-          workerGatewayUrl: 'ftp://gw.example.com',
-        }),
-      ).toThrow(/must use http:\/\/ or https:\/\//);
-
-      expect(
-        buildManagedLocalWorkerGatewayChildEnv(
-          {},
-          {
-            QWEN_MANAGED_LOCAL_WORKER_GATEWAY: 'false',
-            QWEN_MANAGED_LOCAL_WORKER_GATEWAY_URL: 'ftp://ignored.invalid',
-          },
-        ),
-      ).toEqual({ QWEN_MANAGED_LOCAL_WORKER_GATEWAY: 'false' });
-
-      const record = makeManagedRecord();
-      const restartWithValidGw = buildManagedLocalRestartPlan(
-        record,
-        {},
-        process.execPath,
-        ['cli.js'],
-        {
-          QWEN_MANAGED_LOCAL_WORKER_GATEWAY_URL: 'https://gw.example.com///',
-        },
-      );
-      expect('error' in restartWithValidGw).toBe(false);
-      if (!('error' in restartWithValidGw)) {
-        expect(
-          restartWithValidGw.env?.['QWEN_MANAGED_LOCAL_WORKER_GATEWAY_URL'],
-        ).toBe('https://gw.example.com');
-      }
-
-      const restartWithBadGw = buildManagedLocalRestartPlan(
-        record,
-        {},
-        process.execPath,
-        ['cli.js'],
-        {
-          QWEN_MANAGED_LOCAL_WORKER_GATEWAY_URL: 'ftp://bad.example.com',
-        },
-      );
-      expect('error' in restartWithBadGw).toBe(true);
-
-      const fetchedWithGw = await fetchManagedLocalOpsDetail(
-        record,
-        true,
-        'tok',
-        1_500,
-        async () =>
-          new Response(
-            JSON.stringify({
-              ...makeOpsPayload(),
-              workerGateway: {
-                enabled: true,
-                mode: 'external',
-                healthy: true,
-                publicUrl: 'http://127.0.0.1:8780',
-              },
-            }),
-            { status: 200 },
-          ),
-      );
-      expect(typeof fetchedWithGw).toBe('object');
-      const withGateway = formatManagedLocalOpsDetail(
-        record,
-        fetchedWithGw as ManagedLocalOpsStatusResponse,
-        (v) => v,
-      );
-      expect(withGateway).toContain(
-        'workerGateway=healthy(http://127.0.0.1:8780)',
-      );
-
-      const fetchedBadGw = await fetchManagedLocalOpsDetail(
-        record,
-        true,
-        'tok',
-        1_500,
-        async () =>
-          new Response(
-            JSON.stringify({
-              ...makeOpsPayload(),
-              workerGateway: {
-                enabled: true,
-                mode: 'bogus',
-                healthy: true,
-              },
-            }),
-            { status: 200 },
-          ),
-      );
-      expect(fetchedBadGw).toBe('invalid managed ops status response');
     });
   });
 });

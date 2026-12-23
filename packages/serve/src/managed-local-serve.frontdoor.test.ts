@@ -224,6 +224,57 @@ describe('managedLocalJavaEnvironment front-door isolation and approval mode', (
       ),
     ).toThrow(/Hosted Workspace Shell requires a deployment default/u);
   });
+
+  it('wires the external-workspace companion switch into both Java env and Spring JSON only when opted in', () => {
+    const baseEnv = managedLocalJavaEnvironment(
+      sampleState(),
+      '/private/data',
+      {
+        java: '/package/jre/bin/java',
+        serverJar: '/package/server.jar',
+        cliEntry: '/package/cli.js',
+      },
+      [],
+      'default',
+    );
+    expect(
+      baseEnv['QWEN_MANAGED_AGENT_EXTERNAL_WORKSPACE_COMPANION_ENABLED'],
+    ).toBeUndefined();
+    expect(
+      JSON.parse(baseEnv['SPRING_APPLICATION_JSON']!) as Record<
+        string,
+        unknown
+      >,
+    ).not.toHaveProperty(
+      'qwen.managed-agent.runtime-broker.external-workspace-companion-enabled',
+    );
+
+    const companionEnv = managedLocalJavaEnvironment(
+      sampleState(),
+      '/private/data',
+      {
+        java: '/package/jre/bin/java',
+        serverJar: '/package/server.jar',
+        cliEntry: '/package/cli.js',
+      },
+      [],
+      'default',
+      undefined,
+      { engine: 'h2' },
+      { externalWorkspaceCompanionEnabled: true },
+    );
+    expect(
+      companionEnv['QWEN_MANAGED_AGENT_EXTERNAL_WORKSPACE_COMPANION_ENABLED'],
+    ).toBe('true');
+    expect(
+      JSON.parse(companionEnv['SPRING_APPLICATION_JSON']!) as Record<
+        string,
+        unknown
+      >,
+    ).toMatchObject({
+      'qwen.managed-agent.runtime-broker.external-workspace-companion-enabled': true,
+    });
+  });
 });
 
 describe('runManagedLocalServe front-door parity', () => {
