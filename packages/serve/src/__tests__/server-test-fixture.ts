@@ -689,6 +689,7 @@ const EXPECTED_STAGE1_FEATURES = [
   'session_archive',
   'session_archive_idle_guard',
   'session_delete_idle_guard',
+  'session_delete_include_children',
   'session_storage_conflict_repair',
   'session_metadata',
   'session_organization',
@@ -1450,6 +1451,8 @@ interface FakeBridgeOpts {
 interface FakeCloseSessionOpts {
   reason?: string;
   requireAgentClose?: boolean;
+  forDeletion?: boolean;
+  requireIdle?: boolean;
 }
 
 interface FakeBridge extends AcpSessionBridge {

@@ -11,7 +11,7 @@ import * as path from 'node:path';
 import { TaskCreateTool } from './task-create.js';
 import type { ApprovalMode, Config } from '../config/config.js';
 import { runWithTeammateIdentity } from '../agents/team/identity.js';
-import { listTasks } from '../agents/team/tasks.js';
+import { getTask, listTasks } from '../agents/team/tasks.js';
 
 const DEFAULT_MODE = 'default' as ApprovalMode;
 const PLAN_MODE = 'plan' as ApprovalMode;
@@ -164,5 +164,98 @@ describe('TaskCreateTool', () => {
     expect((details as { prompt: string }).prompt).toContain(
       'The full instruction text a teammate will execute.',
     );
+  });
+
+  // ─── Goal stages mode ─────────────────────────────────────
+
+  it('creates tasks in session-scoped goal stages list and defaults permission to allow', async () => {
+    const goalStagesConfig = {
+      getTeamContext: () => null,
+      getApprovalMode: () => DEFAULT_MODE,
+      isGoalStagesEnabled: () => true,
+      getSessionId: () => 'Session_42',
+    } as unknown as Config;
+    const goalStagesTool = new TaskCreateTool(goalStagesConfig);
+    const invocation = goalStagesTool.build({
+      subject: 'Stage 1: Research',
+      description: 'Collect baseline data',
+      metadata: { summary: 'Initial scope' },
+    });
+
+    await expect(invocation.getDefaultPermission()).resolves.toBe('allow');
+    const result = await invocation.execute(new AbortController().signal);
+    expect(result.error).toBeUndefined();
+    const tasks = await listTasks('goal-session-42');
+    expect(tasks).toHaveLength(1);
+    expect(tasks[0]?.subject).toBe('Stage 1: Research');
+  });
+
+  it("keeps 'ask' permission and team list when an active team coexists with goal stages", async () => {
+    const bothConfig = {
+      getTeamContext: () => ({ teamName: 'active-team' }),
+      getApprovalMode: () => DEFAULT_MODE,
+      isGoalStagesEnabled: () => true,
+      getSessionId: () => 'Session_42',
+    } as unknown as Config;
+    const bothTool = new TaskCreateTool(bothConfig);
+    const invocation = bothTool.build({
+      subject: 'Team task',
+      description: 'Execute in team',
+    });
+
+    await expect(invocation.getDefaultPermission()).resolves.toBe('ask');
+    const result = await invocation.execute(new AbortController().signal);
+    expect(result.error).toBeUndefined();
+    await expect(listTasks('active-team')).resolves.toHaveLength(1);
+    await expect(listTasks('goal-session-42')).resolves.toEqual([]);
+  });
+
+  it('persists deduplicated blockedBy edges and mirrors blocks onto existing upstream tasks', async () => {
+    const goalStagesConfig = {
+      getTeamContext: () => null,
+      getApprovalMode: () => DEFAULT_MODE,
+      isGoalStagesEnabled: () => true,
+      getSessionId: () => 'Session_dag',
+    } as unknown as Config;
+    const goalStagesTool = new TaskCreateTool(goalStagesConfig);
+
+    const firstRes = await goalStagesTool
+      .build({
+        subject: 'Stage 1',
+        description: 'Plan work',
+      })
+      .execute(new AbortController().signal);
+    expect(firstRes.error).toBeUndefined();
+
+    const secondInvocation = goalStagesTool.build({
+      subject: 'Stage 2',
+      description: 'Execute plan',
+      blockedBy: ['1', '1', '999'],
+    });
+    await expect(secondInvocation.getDefaultPermission()).resolves.toBe(
+      'allow',
+    );
+    const secondRes = await secondInvocation.execute(
+      new AbortController().signal,
+    );
+    expect(secondRes.error).toBeUndefined();
+
+    const stage1 = await getTask('goal-session-dag', '1');
+    const stage2 = await getTask('goal-session-dag', '2');
+    expect(stage1?.blocks).toEqual(['2']);
+    expect(stage2?.blockedBy).toEqual(['1']);
+  });
+
+  it('rejects invalid task IDs in blockedBy without creating a task', async () => {
+    const result = await tool
+      .build({
+        subject: 'Bad dep',
+        description: 'Should fail validation',
+        blockedBy: ['../escape'],
+      })
+      .execute(new AbortController().signal);
+    expect(result.error).toBeDefined();
+    expect(result.llmContent).toContain('Invalid task ID');
+    await expect(listTasks('test-team')).resolves.toEqual([]);
   });
 });
