@@ -394,6 +394,17 @@ const SHORT_ACTION_LABELS: Record<
     askedQuestions: 'أسئلة',
     otherTools: 'استدعاءات أخرى',
   },
+
+  ja: {
+    editedFiles: '編集',
+    ranCommands: 'コマンド',
+    readFiles: '読み取り',
+    searched: '検索',
+    ranAgents: 'エージェント',
+    updatedTodos: 'タスク更新',
+    askedQuestions: '質問',
+    otherTools: 'その他',
+  },
 };
 
 function formatDesktopActionText(
@@ -644,8 +655,6 @@ export function TurnCollapseLabel({
       t,
       language,
     );
-  // Keep the JSX export check inline so the export build removes DesktopActions.
-  const isHtmlExport = typeof __QWEN_HTML_EXPORT__ !== 'undefined';
 
   const desktopTokenMetric = tokenMetricText(turnCollapse, t, true);
   const hasDesktopMetrics = Boolean(desktopTokenMetric || displayDuration);
@@ -667,6 +676,8 @@ export function TurnCollapseLabel({
           )}
         </span>
       )}
+      {/* Tested inline: through a variable, the export bundle keeps the
+          desktop branch and outgrows its size limit. */}
       {executionSummary &&
         (typeof __QWEN_HTML_EXPORT__ !== 'undefined' ? (
           renderTurnExecutionSummary(executionSummary, true, false)
@@ -707,7 +718,9 @@ export function TurnCollapseLabel({
   return (
     <span
       className={turnCollapseStyles.processedLabel}
-      title={isHtmlExport ? fallbackTitle : undefined}
+      title={
+        typeof __QWEN_HTML_EXPORT__ !== 'undefined' ? fallbackTitle : undefined
+      }
     >
       <span className={turnCollapseStyles.desktopPrimaryRow}>
         {desktopSummary}

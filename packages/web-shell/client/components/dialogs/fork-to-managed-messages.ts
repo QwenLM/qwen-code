@@ -74,6 +74,73 @@ export const FORK_TO_MANAGED_MESSAGES_EN: Record<string, MessageEntry> = {
   'forkToManaged.errorManagedUnavailable':
     'The local Managed service is currently unavailable.',
 };
+export const FORK_TO_MANAGED_MESSAGES_JA: Record<string, MessageEntry> = {
+  'sidebar.forkToManaged': 'Managed にフォーク',
+  'forkToManaged.title': 'Managed セッションにフォーク',
+  'forkToManaged.description':
+    'この Local セッションのコンテキストを簡潔にまとめ、機密情報を伏せた引き継ぎをもとに、新しい Managed セッションを作成します。',
+  'forkToManaged.readOnlyNoticeTitle': '元のローカルセッションは変更されません',
+  'forkToManaged.readOnlyNoticeBody':
+    'ローカル JSONL トランスクリプトは厳密に読み取り専用で、変更・アーカイブ・削除はされません。',
+  'forkToManaged.loadingPreview': '限定コンテキストの要約を抽出中…',
+  'forkToManaged.retryPreview': '再試行',
+  'forkToManaged.sourceSessionLabel': 'ソース ローカルセッション',
+  'forkToManaged.targetWorkspaceLabel': '対象の Managed ワークスペース',
+  'forkToManaged.targetWorkspacePlaceholder': 'マネージドワークスペースを選択',
+  'forkToManaged.matchExactPath': 'ディレクトリパスによる一致',
+  'forkToManaged.matchDisplayName': 'ワークスペース名による提案',
+  'forkToManaged.matchDefault':
+    '完全に一致するディレクトリがありません — デフォルトを選択しました',
+  'forkToManaged.matchNone':
+    '一致するディレクトリがありません — 対象のワークスペースを選択してください',
+  'forkToManaged.noWorkspaces':
+    'セッションを作成できる Managed ワークスペースがありません。まず Managed ワークスペースをインポートまたは作成してください。',
+  'forkToManaged.sessionTitleLabel': '新しいManagedセッションのタイトル',
+  'forkToManaged.sessionTitlePlaceholder':
+    'Managed セッションのタイトルを入力してください',
+  'forkToManaged.handoffContextLabel': '引き継ぎコンテキストのプレビュー',
+  'forkToManaged.handoffContextHint':
+    'マネージドセッションを作成する前に、要約を確認または編集してください。',
+  'forkToManaged.byteCounter': (vars) =>
+    `使用 ${vars?.used ?? '0 B'} / 上限 ${vars?.limit ?? '32 KiB'}`,
+  'forkToManaged.byteLimitExceeded': (vars) =>
+    `コンテキストがシリアライズ上限 ${vars?.limit ?? '32 KiB'} を超えています。続行する前にテキストを短くしてください。`,
+  'forkToManaged.badgeTruncated': '割り当て上限に切り詰めました',
+  'forkToManaged.badgeWindowed': '最近のテールウィンドウ',
+  'forkToManaged.badgeMessages': (vars) =>
+    `${vars?.included ?? 0} / ${vars?.total ?? 0} 件のメッセージ`,
+  'forkToManaged.badgeRedacted': (vars) =>
+    `${vars?.count ?? 0} 件の認証情報をマスキングしました`,
+  'forkToManaged.badgeToolOutputsStripped': (vars) =>
+    `${vars?.count ?? 0} 件のツール出力を除去`,
+  'forkToManaged.deliveryModeLabel': 'Managed セッションの開始方法',
+  'forkToManaged.deliveryModeDraftTitle': '入力欄に下書きとして開く（推奨）',
+  'forkToManaged.deliveryModeDraftDesc':
+    'クリーンな Managed セッションを作成し、引き継ぎサマリーを入力欄に配置します。送信前に内容を確認したり、指示を追加したりできます。',
+  'forkToManaged.deliveryModeSubmitTitle': '作成してすぐに送信',
+  'forkToManaged.deliveryModeSubmitDesc':
+    'Managed セッションを作成し、引き継ぎサマリーを最初のターンとしてすぐに送信します。',
+  'forkToManaged.cancel': 'キャンセル',
+  'forkToManaged.confirmDraft': 'フォークして下書きを開く',
+  'forkToManaged.confirmSubmit': 'フォークして送信',
+  'forkToManaged.forking': 'Managed セッションを作成中…',
+  'forkToManaged.errorPreviewFailed':
+    'この Local セッションのフォークプレビューを読み込めませんでした。',
+  'forkToManaged.errorSubmitFailed':
+    'Managed セッションを作成できませんでした。',
+  'forkToManaged.errorUntrustedWorkspace':
+    'このローカルワークスペースは信頼されていないため、マネージドにフォークできません。',
+  'forkToManaged.errorSessionNotFound':
+    'このワークスペースにローカルセッションのトランスクリプトが見つかりませんでした。',
+  'forkToManaged.errorInvalidSource':
+    'ローカルセッションのトランスクリプトは読み取り可能な通常ファイルではありません。',
+  'forkToManaged.errorTargetUnavailable':
+    '選択した Managed ワークスペースは、現在新しいセッションを受け付けられません。',
+  'forkToManaged.errorIdempotencyConflict':
+    'この送信キーは、異なるパラメーターのフォーク要求で既に使用されています。編集内容を確認して再試行してください。',
+  'forkToManaged.errorManagedUnavailable':
+    'ローカルの Managed サービスは現在利用できません。',
+};
 
 export const FORK_TO_MANAGED_MESSAGES_ZH: Record<string, MessageEntry> = {
   'sidebar.forkToManaged': 'Fork 到托管会话',
