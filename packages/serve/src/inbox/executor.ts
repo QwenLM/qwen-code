@@ -5,7 +5,7 @@
  */
 
 import { createHash, randomUUID } from 'node:crypto';
-import { closeSync, fstatSync, mkdirSync, readSync } from 'node:fs';
+import { closeSync, fstatSync, mkdirSync, readSync, type Stats } from 'node:fs';
 import { dirname } from 'node:path';
 import { atomicWriteFileSync } from '@qwen-code/qwen-code-core/utils/atomicFileWrite.js';
 import { openSyncNoFollow } from '@qwen-code/qwen-code-core/utils/no-follow-open.js';
@@ -439,6 +439,107 @@ function computeIdempotencyKey(candidate: StoredCandidate): string {
   return `inbox:${digest}`;
 }
 
+function restoreAuditFromFd(
+  fd: number,
+  size: number,
+  maxAuditEntries: number,
+  maxSuppressionEntries: number,
+):
+  | {
+      entries: InboxAuditEntry[];
+      suppressions: InboxAuditEntry[];
+      lifts: string[];
+      pending: InboxAuditEntry[];
+    }
+  | undefined {
+  const bytes = Buffer.alloc(size);
+  let offset = 0;
+  while (offset < size) {
+    const n = readSync(fd, bytes, offset, size - offset, offset);
+    if (n === 0) break;
+    offset += n;
+  }
+  if (offset !== size) return undefined;
+  const parsed = auditSnapshotSchema.safeParse(
+    JSON.parse(bytes.toString('utf8')),
+  );
+  if (!parsed.success) return undefined;
+  const pendingIds = new Set(
+    (parsed.data.pending ?? []).map((entry) => entry.executionId),
+  );
+  const seen = new Set<string>();
+  const seenArchiveTargets = new Set<string>();
+  const restored: InboxAuditEntry[] = [];
+  for (const entry of parsed.data.entries) {
+    if (seen.has(entry.executionId)) continue;
+    seen.add(entry.executionId);
+    if (
+      entry.kind === 'archive_session' &&
+      (entry.status === 'succeeded' || entry.status === 'undone')
+    ) {
+      const key = makeTargetKey(entry.workspaceId, entry.sessionId);
+      if (seenArchiveTargets.has(key)) {
+        entry.canUndo = false;
+      } else {
+        seenArchiveTargets.add(key);
+      }
+    }
+    restored.push(entry);
+  }
+  let normalCount = 0;
+  for (const entry of restored) {
+    if (!pendingIds.has(entry.executionId)) normalCount++;
+  }
+  for (
+    let i = restored.length - 1;
+    i >= 0 && normalCount > maxAuditEntries;
+    i--
+  ) {
+    if (!pendingIds.has(restored[i].executionId)) {
+      restored.splice(i, 1);
+      normalCount--;
+    }
+  }
+  const suppressionSource =
+    parsed.data.suppressions ??
+    parsed.data.entries.filter((entry) => entry.status === 'undone');
+  const seenSuppression = new Set<string>();
+  const suppressions: InboxAuditEntry[] = [];
+  for (const entry of suppressionSource) {
+    if (seenSuppression.has(entry.executionId)) continue;
+    seenSuppression.add(entry.executionId);
+    suppressions.push({ ...entry, canUndo: false });
+    if (suppressions.length >= maxSuppressionEntries) break;
+  }
+  const suppressionTargets = new Set(
+    suppressions.map((entry) =>
+      makeTargetKey(entry.workspaceId, entry.sessionId),
+    ),
+  );
+  const lifts = (parsed.data.lifts ?? []).filter((key) =>
+    suppressionTargets.has(key),
+  );
+  const seenPending = new Set<string>();
+  const pending: InboxAuditEntry[] = [];
+  for (const entry of parsed.data.pending ?? []) {
+    if (seenPending.has(entry.executionId)) continue;
+    seenPending.add(entry.executionId);
+    pending.push({ ...entry });
+    if (pending.length >= maxSuppressionEntries) break;
+  }
+  return { entries: restored, suppressions, lifts, pending };
+}
+
+function isReadableAuditStat(stat: Stats, maxAuditFileBytes: number): boolean {
+  return (
+    stat.isFile() &&
+    stat.size > 0 &&
+    stat.size <= maxAuditFileBytes &&
+    (process.platform === 'win32' ||
+      ((stat.mode & 0o077) === 0 && stat.uid === process.getuid?.()))
+  );
+}
+
 function restoreAudit(
   filePath: string,
   maxAuditEntries: number,
@@ -460,91 +561,15 @@ function restoreAudit(
   try {
     fd = openSyncNoFollow(filePath, { nonBlocking: true });
     const stat = fstatSync(fd);
-    if (
-      !stat.isFile() ||
-      stat.size === 0 ||
-      stat.size > maxAuditFileBytes ||
-      (process.platform !== 'win32' &&
-        (Boolean(stat.mode & 0o077) || stat.uid !== process.getuid?.()))
-    ) {
-      return empty;
-    }
-    const bytes = Buffer.alloc(stat.size);
-    let offset = 0;
-    while (offset < stat.size) {
-      const n = readSync(fd, bytes, offset, stat.size - offset, offset);
-      if (n === 0) break;
-      offset += n;
-    }
-    if (offset !== stat.size) return empty;
-    const parsed = auditSnapshotSchema.safeParse(
-      JSON.parse(bytes.toString('utf8')),
+    if (!isReadableAuditStat(stat, maxAuditFileBytes)) return empty;
+    return (
+      restoreAuditFromFd(
+        fd,
+        stat.size,
+        maxAuditEntries,
+        maxSuppressionEntries,
+      ) ?? empty
     );
-    if (!parsed.success) return empty;
-    const pendingIds = new Set(
-      (parsed.data.pending ?? []).map((entry) => entry.executionId),
-    );
-    const seen = new Set<string>();
-    const seenArchiveTargets = new Set<string>();
-    const restored: InboxAuditEntry[] = [];
-    for (const entry of parsed.data.entries) {
-      if (seen.has(entry.executionId)) continue;
-      seen.add(entry.executionId);
-      if (
-        entry.kind === 'archive_session' &&
-        (entry.status === 'succeeded' || entry.status === 'undone')
-      ) {
-        const key = makeTargetKey(entry.workspaceId, entry.sessionId);
-        if (seenArchiveTargets.has(key)) {
-          entry.canUndo = false;
-        } else {
-          seenArchiveTargets.add(key);
-        }
-      }
-      restored.push(entry);
-    }
-    let normalCount = 0;
-    for (const entry of restored) {
-      if (!pendingIds.has(entry.executionId)) normalCount++;
-    }
-    for (
-      let i = restored.length - 1;
-      i >= 0 && normalCount > maxAuditEntries;
-      i--
-    ) {
-      if (!pendingIds.has(restored[i].executionId)) {
-        restored.splice(i, 1);
-        normalCount--;
-      }
-    }
-    const suppressionSource =
-      parsed.data.suppressions ??
-      parsed.data.entries.filter((entry) => entry.status === 'undone');
-    const seenSuppression = new Set<string>();
-    const suppressions: InboxAuditEntry[] = [];
-    for (const entry of suppressionSource) {
-      if (seenSuppression.has(entry.executionId)) continue;
-      seenSuppression.add(entry.executionId);
-      suppressions.push({ ...entry, canUndo: false });
-      if (suppressions.length >= maxSuppressionEntries) break;
-    }
-    const suppressionTargets = new Set(
-      suppressions.map((entry) =>
-        makeTargetKey(entry.workspaceId, entry.sessionId),
-      ),
-    );
-    const lifts = (parsed.data.lifts ?? []).filter((key) =>
-      suppressionTargets.has(key),
-    );
-    const seenPending = new Set<string>();
-    const pending: InboxAuditEntry[] = [];
-    for (const entry of parsed.data.pending ?? []) {
-      if (seenPending.has(entry.executionId)) continue;
-      seenPending.add(entry.executionId);
-      pending.push({ ...entry });
-      if (pending.length >= maxSuppressionEntries) break;
-    }
-    return { entries: restored, suppressions, lifts, pending };
   } catch {
     return empty;
   } finally {
@@ -731,6 +756,17 @@ export function createInboxActionExecutor<TRuntime = unknown>(
     }
   }
 
+  let proofCache:
+    | {
+        dev: number;
+        ino: number;
+        mtimeMs: number;
+        size: number;
+        entries: InboxAuditEntry[];
+        suppressions: InboxAuditEntry[];
+      }
+    | undefined;
+
   function serializeAuditSnapshot(entries: readonly InboxAuditEntry[]): string {
     return JSON.stringify({
       version: 1,
@@ -741,36 +777,79 @@ export function createInboxActionExecutor<TRuntime = unknown>(
     });
   }
 
+  function planAuditSnapshot(entries: readonly InboxAuditEntry[]): {
+    entries: InboxAuditEntry[];
+    serialized: string;
+  } {
+    let serialized = serializeAuditSnapshot(entries);
+    if (Buffer.byteLength(serialized, 'utf8') <= maxAuditFileBytes) {
+      return { entries: [...entries], serialized };
+    }
+    // Evict oldest completed entries first so pending and confirmed undo
+    // suppression records always fit within the restorable snapshot limit.
+    const pendingIds = new Set(pendingUndos.map((p) => p.executionId));
+    const trimmed = [...entries];
+    for (let i = trimmed.length - 1; i >= 0; i--) {
+      const entry = trimmed[i]!;
+      if (entry.canUndo || pendingIds.has(entry.executionId)) continue;
+      trimmed.splice(i, 1);
+      serialized = serializeAuditSnapshot(trimmed);
+      if (Buffer.byteLength(serialized, 'utf8') <= maxAuditFileBytes) {
+        return { entries: trimmed, serialized };
+      }
+    }
+    throw new Error('Audit snapshot exceeds capacity');
+  }
+
+  function ensureArchiveAuditCapacity(candidate: StoredCandidate): void {
+    const probe = makeAuditEntry(
+      candidate,
+      'succeeded',
+      now(),
+      '\\'.repeat(MAX_DETAIL_LENGTH),
+    );
+    const projected = [
+      probe,
+      ...auditEntries.map((existing) =>
+        existing.canUndo &&
+        existing.kind === 'archive_session' &&
+        existing.workspaceId === probe.workspaceId &&
+        existing.sessionId === probe.sessionId
+          ? { ...existing, canUndo: false }
+          : existing,
+      ),
+    ];
+    const pendingIds = new Set(pendingUndos.map((p) => p.executionId));
+    let normalCount = 0;
+    for (const entry of projected) {
+      if (!pendingIds.has(entry.executionId)) normalCount++;
+    }
+    for (
+      let i = projected.length - 1;
+      i >= 0 && normalCount > maxAuditEntries;
+      i--
+    ) {
+      if (!pendingIds.has(projected[i]!.executionId)) {
+        projected.splice(i, 1);
+        normalCount--;
+      }
+    }
+    planAuditSnapshot(projected);
+  }
+
   function writeAuditSnapshot(): void {
     if (!auditFilePath) return;
-    let entries = auditEntries;
-    let serialized = serializeAuditSnapshot(entries);
-    if (Buffer.byteLength(serialized, 'utf8') > maxAuditFileBytes) {
-      // Evict oldest completed entries first so pending and confirmed undo
-      // suppression records always fit within the restorable snapshot limit.
-      const pendingIds = new Set(pendingUndos.map((p) => p.executionId));
-      const trimmed = [...auditEntries];
-      for (let i = trimmed.length - 1; i >= 0; i--) {
-        const entry = trimmed[i]!;
-        if (entry.canUndo || pendingIds.has(entry.executionId)) continue;
-        trimmed.splice(i, 1);
-        serialized = serializeAuditSnapshot(trimmed);
-        if (Buffer.byteLength(serialized, 'utf8') <= maxAuditFileBytes) {
-          entries = trimmed;
-          break;
-        }
-      }
-      if (Buffer.byteLength(serialized, 'utf8') > maxAuditFileBytes) {
-        throw new Error('Audit snapshot exceeds capacity');
-      }
-      auditEntries.splice(0, auditEntries.length, ...entries);
+    const planned = planAuditSnapshot(auditEntries);
+    if (planned.entries.length !== auditEntries.length) {
+      auditEntries.splice(0, auditEntries.length, ...planned.entries);
     }
     mkdirSync(dirname(auditFilePath), { recursive: true, mode: 0o700 });
-    atomicWriteFileSync(auditFilePath, serialized, {
+    atomicWriteFileSync(auditFilePath, planned.serialized, {
       mode: 0o600,
       forceMode: true,
       noFollow: true,
     });
+    proofCache = undefined;
   }
 
   function persistAudit(): void {
@@ -1264,13 +1343,54 @@ export function createInboxActionExecutor<TRuntime = unknown>(
   return {
     archiveProof(actionId) {
       if (!auditFilePath) return;
-      const { entries, suppressions } = restoreAudit(
-        auditFilePath,
-        maxAuditEntries,
-        maxSuppressionEntries,
-        maxAuditFileBytes,
-      );
-      return [...entries, ...suppressions].find(
+      let fd: number | undefined;
+      let entries: InboxAuditEntry[];
+      let suppressions: InboxAuditEntry[];
+      try {
+        fd = openSyncNoFollow(auditFilePath, { nonBlocking: true });
+        const stat = fstatSync(fd);
+        if (!isReadableAuditStat(stat, maxAuditFileBytes)) {
+          proofCache = undefined;
+          return;
+        }
+        if (
+          proofCache &&
+          proofCache.dev === stat.dev &&
+          proofCache.ino === stat.ino &&
+          proofCache.mtimeMs === stat.mtimeMs &&
+          proofCache.size === stat.size
+        ) {
+          entries = proofCache.entries;
+          suppressions = proofCache.suppressions;
+        } else {
+          const parsed = restoreAuditFromFd(
+            fd,
+            stat.size,
+            maxAuditEntries,
+            maxSuppressionEntries,
+          );
+          if (!parsed) {
+            proofCache = undefined;
+            return;
+          }
+          proofCache = {
+            dev: stat.dev,
+            ino: stat.ino,
+            mtimeMs: stat.mtimeMs,
+            size: stat.size,
+            entries: parsed.entries,
+            suppressions: parsed.suppressions,
+          };
+          entries = parsed.entries;
+          suppressions = parsed.suppressions;
+        }
+      } catch {
+        proofCache = undefined;
+        return;
+      } finally {
+        if (fd !== undefined) closeSync(fd);
+      }
+      const match = [...entries, ...suppressions].find(
         (e) =>
           e.actionId === actionId &&
           e.kind === 'archive_session' &&
@@ -1279,6 +1399,7 @@ export function createInboxActionExecutor<TRuntime = unknown>(
             e.status === 'undone' ||
             e.status === 'failed'),
       );
+      return match ? { ...match } : undefined;
     },
     async withTargetLock(workspaceId, sessionId, decisionId, run) {
       const key = makeTargetKey(workspaceId, sessionId);
@@ -1321,6 +1442,7 @@ export function createInboxActionExecutor<TRuntime = unknown>(
             )
           )
             return;
+          ensureArchiveAuditCapacity(candidate);
           writeAuditSnapshot();
           if (reserve() !== true) return;
           const result = await deps.archiveSession(
