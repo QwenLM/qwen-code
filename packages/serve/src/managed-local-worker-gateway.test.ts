@@ -4,14 +4,19 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { existsSync } from 'node:fs';
+import { mkdtemp, rm } from 'node:fs/promises';
 import http from 'node:http';
 import net from 'node:net';
+import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { collectManagedLocalOpsStatus } from './managed-local-diagnostics.js';
 import {
   buildManagedLocalWorkerGatewayJavaEnv,
   buildManagedLocalWorkerGatewaySpawnEnv,
   MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS,
+  MAX_WORKER_GATEWAY_HEALTH_BODY_BYTES,
   probeWorkerGatewayHealth,
   resolveManagedLocalWorkerGatewayConfig,
   startManagedLocalWorkerGateway,
@@ -145,6 +150,23 @@ describe('managed-local-worker-gateway', () => {
     });
     expect(buildManagedLocalWorkerGatewayJavaEnv(handle)).toEqual({
       QWEN_MANAGED_WORKER_GATEWAY_PUBLIC_URL: `http://127.0.0.1:${port}`,
+      QWEN_MANAGED_WORKER_GATEWAY_PROVIDER_TOKEN: 'tok_ext_2',
+      QWEN_MANAGED_WORKER_GATEWAY_PROVIDER_ID: 'worker-gateway',
+    });
+
+    const withProvider = resolveManagedLocalWorkerGatewayConfig({
+      url: `http://127.0.0.1:${port}`,
+      providerUrl: `http://127.0.0.1:${port}`,
+      providerToken: 'tok_ext_2',
+    });
+    const withProviderHandle = await startManagedLocalWorkerGateway(
+      withProvider,
+      { waitForReady: false },
+    );
+    expect(buildManagedLocalWorkerGatewayJavaEnv(withProviderHandle)).toEqual({
+      QWEN_MANAGED_WORKER_GATEWAY_PUBLIC_URL: `http://127.0.0.1:${port}`,
+      QWEN_MANAGED_WORKER_GATEWAY_PROVIDER_URL: `http://127.0.0.1:${port}`,
+      QWEN_MANAGED_AGENT_EXTERNAL_RUNTIME_PROVIDER_URL: `http://127.0.0.1:${port}`,
       QWEN_MANAGED_WORKER_GATEWAY_PROVIDER_TOKEN: 'tok_ext_2',
       QWEN_MANAGED_AGENT_EXTERNAL_RUNTIME_PROVIDER_TOKEN: 'tok_ext_2',
       QWEN_MANAGED_WORKER_GATEWAY_PROVIDER_ID: 'worker-gateway',
@@ -334,5 +356,251 @@ describe('managed-local-worker-gateway', () => {
     if (handle.pid !== undefined) {
       expect(isPidAlive(handle.pid)).toBe(false);
     }
+  });
+
+  it('rejects host port/credential injection and colliding spawn bind ports while accepting IPv6 literals', () => {
+    expect(() =>
+      resolveManagedLocalWorkerGatewayConfig({
+        enabled: true,
+        entryPath: '/opt/worker-gateway/dist/cli.js',
+        publicHost: '127.0.0.1:9999',
+      }),
+    ).toThrow(/expected a hostname, IPv4, or IPv6 literal without a port/);
+
+    expect(() =>
+      resolveManagedLocalWorkerGatewayConfig({
+        enabled: true,
+        entryPath: '/opt/worker-gateway/dist/cli.js',
+        publicHost: 'user@127.0.0.1',
+      }),
+    ).toThrow(/Invalid worker gateway publicHost/);
+
+    expect(() =>
+      resolveManagedLocalWorkerGatewayConfig({
+        enabled: true,
+        entryPath: '/opt/worker-gateway/dist/cli.js',
+        publicPort: 18880,
+        providerPort: 18880,
+        proxyPort: 18882,
+      }),
+    ).toThrow(/publicPort \(18880\) conflicts with providerPort \(18880\)/);
+
+    expect(() =>
+      resolveManagedLocalWorkerGatewayConfig({
+        enabled: true,
+        entryPath: '/opt/worker-gateway/dist/cli.js',
+        publicHost: '0.0.0.0',
+        publicPort: 18881,
+        providerHost: '127.0.0.1',
+        providerPort: 18881,
+        proxyPort: 18882,
+      }),
+    ).toThrow(/publicPort \(18881\) conflicts with providerPort \(18881\)/);
+
+    const ipv6 = resolveManagedLocalWorkerGatewayConfig({
+      enabled: true,
+      entryPath: '/opt/worker-gateway/dist/cli.js',
+      publicHost: '[::1]',
+      publicPort: 18890,
+      providerHost: '::1',
+      providerPort: 18891,
+      proxyHost: '::1',
+      proxyPort: 18892,
+    });
+    expect(ipv6.mode).toBe('spawn');
+    if (ipv6.mode === 'spawn') {
+      expect(ipv6.publicUrl).toBe('http://[::1]:18890');
+      expect(ipv6.providerUrl).toBe('http://[::1]:18891');
+      expect(ipv6.proxyOrigin).toBe('http://[::1]:18892');
+    }
+  });
+
+  it('creates missing dbPath parent directory before spawning, enforces bounded /healthz body, respects pre-aborted signal, and reports unexpected exit', async () => {
+    const tempDir = await mkdtemp(path.join(os.tmpdir(), 'wg-spawn-dir-'));
+    cleanups.push(() => rm(tempDir, { recursive: true, force: true }));
+
+    // 1. Pre-aborted signal never invokes spawnImpl or creates dbPath directory
+    const aborted = new AbortController();
+    aborted.abort();
+    const spawnSpy = vi.fn();
+    const abortedConfig = resolveManagedLocalWorkerGatewayConfig({
+      enabled: true,
+      dataDirectory: path.join(tempDir, 'aborted-run'),
+      entryPath: '/opt/worker-gateway/dist/cli.js',
+      publicPort: 18910,
+      providerPort: 18911,
+      proxyPort: 18912,
+    });
+    await expect(
+      startManagedLocalWorkerGateway(abortedConfig, {
+        signal: aborted.signal,
+        spawnImpl:
+          spawnSpy as unknown as typeof import('node:child_process').spawn,
+      }),
+    ).rejects.toThrow(/startup aborted/);
+    expect(spawnSpy).not.toHaveBeenCalled();
+    expect(
+      existsSync(path.join(tempDir, 'aborted-run', 'worker-gateway')),
+    ).toBe(false);
+
+    // 2. Bounded /healthz body rejects oversized payloads
+    const oversizedServer = http.createServer((_req, res) => {
+      res.statusCode = 200;
+      res.setHeader('Content-Type', 'text/plain');
+      res.end('x'.repeat(MAX_WORKER_GATEWAY_HEALTH_BODY_BYTES + 1024));
+    });
+    await new Promise<void>((resolve) =>
+      oversizedServer.listen(0, '127.0.0.1', () => resolve()),
+    );
+    cleanups.push(
+      () =>
+        new Promise<void>((resolve) => oversizedServer.close(() => resolve())),
+    );
+    const overAddr = oversizedServer.address();
+    const overPort =
+      typeof overAddr === 'object' && overAddr ? overAddr.port : 0;
+    const overHealth = await probeWorkerGatewayHealth(
+      `http://127.0.0.1:${overPort}`,
+    );
+    expect(overHealth.ok).toBe(false);
+    expect(overHealth.error).toContain('byte limit');
+
+    // 2b. /healthz does not follow HTTP redirects (manual redirect policy)
+    let redirectTargetHits = 0;
+    const redirectServer = http.createServer((req, res) => {
+      if (req.url === '/healthz') {
+        res.statusCode = 302;
+        res.setHeader('Location', '/secret-internal');
+        res.end();
+        return;
+      }
+      redirectTargetHits += 1;
+      res.statusCode = 200;
+      res.end(JSON.stringify({ ok: true }));
+    });
+    await new Promise<void>((resolve) =>
+      redirectServer.listen(0, '127.0.0.1', () => resolve()),
+    );
+    cleanups.push(
+      () =>
+        new Promise<void>((resolve) => redirectServer.close(() => resolve())),
+    );
+    const redirAddr = redirectServer.address();
+    const redirPort =
+      typeof redirAddr === 'object' && redirAddr ? redirAddr.port : 0;
+    const redirHealth = await probeWorkerGatewayHealth(
+      `http://127.0.0.1:${redirPort}`,
+    );
+    expect(redirHealth.ok).toBe(false);
+    expect(redirHealth.status).toBe(302);
+    expect(redirectTargetHits).toBe(0);
+
+    // 3. Real spawn creates dbPath parent dir and surfaces unexpected exit
+    const publicPort = await allocateFreePort();
+    const providerPort = await allocateFreePort();
+    const proxyPort = await allocateFreePort();
+    const nestedDataDir = path.join(tempDir, 'live-run');
+    const exitScript = `
+      const http = require('node:http');
+      const fs = require('node:fs');
+      const path = require('node:path');
+      const port = Number(process.env.WORKER_GATEWAY_PUBLIC_PORT);
+      const dbDir = path.dirname(process.env.WORKER_GATEWAY_DB_PATH);
+      const server = http.createServer((req, res) => {
+        if (req.url === '/healthz') {
+          res.setHeader('Content-Type', 'application/json');
+          res.end(JSON.stringify({ ok: fs.existsSync(dbDir) }));
+          return;
+        }
+        if (req.url === '/crash') {
+          res.end('bye');
+          setTimeout(() => process.exit(7), 20);
+          return;
+        }
+        res.statusCode = 404;
+        res.end();
+      });
+      server.listen(port, '127.0.0.1');
+    `;
+    let unexpectedExitCode: number | null | undefined;
+    let resolveExit!: () => void;
+    const exitSeen = new Promise<void>((resolve) => {
+      resolveExit = resolve;
+    });
+    const cfg = resolveManagedLocalWorkerGatewayConfig({
+      enabled: true,
+      dataDirectory: nestedDataDir,
+      command: process.execPath,
+      args: ['-e', exitScript],
+      publicPort,
+      providerPort,
+      proxyPort,
+      providerToken: 'spawn_tok_dir',
+    });
+    const handle = await startManagedLocalWorkerGateway(cfg, {
+      readyTimeoutMs: 8_000,
+      pollIntervalMs: 30,
+      onUnexpectedExit: (code) => {
+        unexpectedExitCode = code;
+        resolveExit();
+      },
+    });
+    cleanups.push(() => handle.stop());
+    expect(existsSync(path.join(nestedDataDir, 'worker-gateway'))).toBe(true);
+    expect(handle.getStatus().healthy).toBe(true);
+    await fetch(`${handle.publicUrl}/crash`).catch(() => {});
+    await exitSeen;
+    expect(unexpectedExitCode).toBe(7);
+    expect(handle.getStatus().healthy).toBe(false);
+  });
+
+  it('emits workerGateway status in collectManagedLocalOpsStatus only when opted in', async () => {
+    const tempDir = await mkdtemp(path.join(os.tmpdir(), 'wg-ops-status-'));
+    cleanups.push(() => rm(tempDir, { recursive: true, force: true }));
+
+    const baseOpts = {
+      javaUrl: 'http://127.0.0.1:19999',
+      signingKey: 'test-signing-key-1234',
+      tenantId: 'tenant-1',
+      actorId: 'actor-1',
+      productScope: 'local:test',
+      agentId: 'qwen-code',
+      dataDirectory: tempDir,
+      localOps: {
+        startedAt: '2026-12-23T00:00:00.000Z',
+      },
+    };
+    const mockFetch: typeof fetch = async () =>
+      new Response(JSON.stringify({ status: 'UP' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+
+    const withoutGw = await collectManagedLocalOpsStatus(baseOpts, {
+      fetchImpl: mockFetch,
+    });
+    expect('workerGateway' in withoutGw).toBe(false);
+
+    const withGw = await collectManagedLocalOpsStatus(
+      {
+        ...baseOpts,
+        localOps: {
+          ...baseOpts.localOps,
+          probeWorkerGatewayStatus: async () => ({
+            enabled: true,
+            mode: 'external',
+            healthy: true,
+            publicUrl: 'http://127.0.0.1:8780',
+          }),
+        },
+      },
+      { fetchImpl: mockFetch },
+    );
+    expect(withGw.workerGateway).toEqual({
+      enabled: true,
+      mode: 'external',
+      healthy: true,
+      publicUrl: 'http://127.0.0.1:8780',
+    });
   });
 });

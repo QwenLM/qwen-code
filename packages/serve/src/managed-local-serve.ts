@@ -494,6 +494,7 @@ export async function runManagedLocalServe(
   let pendingFallbackCleanup: Promise<void> | undefined;
   let pendingStartupMetaWrite: Promise<void> | undefined;
   let pendingChannelStartup: Promise<unknown> | undefined;
+  let pendingWorkerGatewayStartup: Promise<unknown> | undefined;
   let cdsTraining: ManagedLocalCdsTrainingHandle | undefined;
   let managedChannels: ManagedLocalChannelSupervisorHandle | undefined;
   let workerGateway: ManagedLocalWorkerGatewayHandle | undefined;
@@ -529,6 +530,7 @@ export async function runManagedLocalServe(
       // adapter cleanly deregisters its channel row on SIGTERM.
       await cleanup(async () => pendingChannelStartup);
       await cleanup(async () => managedChannels?.stopAll());
+      await cleanup(async () => pendingWorkerGatewayStartup);
       await cleanup(async () => workerGateway?.stop());
       // Wait for any in-flight extraction, cache-fallback cleanup, startup
       // metadata write, or background CDS training to finish before releasing
@@ -839,13 +841,67 @@ export async function runManagedLocalServe(
     const harnessChild = startHarness(false);
     const serverLogPath = path.join(directory, 'logs', 'server.log');
     const startedAt = new Date().toISOString();
-    workerGateway = await startManagedLocalWorkerGateway(
-      resolveManagedLocalWorkerGatewayConfig(
-        { dataDirectory: directory },
-        launcherBaseEnv,
-      ),
-      { baseEnv: launcherBaseEnv, signal: shutdownAbort.signal },
+    const workerGatewayConfig = resolveManagedLocalWorkerGatewayConfig(
+      { dataDirectory: directory },
+      launcherBaseEnv,
     );
+    if (workerGatewayConfig.mode === 'spawn') {
+      const reservedPorts = new Set<number>([options.port, state.javaPort]);
+      if (channelInternalPort !== undefined) {
+        reservedPorts.add(channelInternalPort);
+      }
+      for (const [label, port] of [
+        ['publicPort', workerGatewayConfig.publicPort],
+        ['providerPort', workerGatewayConfig.providerPort],
+        ['proxyPort', workerGatewayConfig.proxyPort],
+      ] as const) {
+        if (reservedPorts.has(port)) {
+          throw new Error(
+            `Worker gateway ${label} (${port}) conflicts with a Managed local service port.`,
+          );
+        }
+      }
+    }
+    const workerGatewayLogPath = path.join(
+      directory,
+      'logs',
+      'worker-gateway.log',
+    );
+    const workerGatewayStartupPromise = startManagedLocalWorkerGateway(
+      workerGatewayConfig,
+      {
+        baseEnv: harnessBaseEnv,
+        signal: shutdownAbort.signal,
+        onOutput: (_stream, chunk) => {
+          try {
+            appendFileSync(workerGatewayLogPath, chunk, {
+              encoding: 'utf8',
+              mode: 0o600,
+            });
+          } catch {
+            // Best-effort log capture for opt-in worker-gateway child output.
+          }
+        },
+        onUnexpectedExit: (code, sig) => {
+          if (closing) return;
+          const detail = `worker-gateway exited unexpectedly (${sig ?? code}). See ${workerGatewayLogPath}`;
+          appendLifecycleLog(workerGatewayLogPath, detail);
+          writeStderrLine(`qwen serve --managed: ${detail}`);
+        },
+      },
+    );
+    const trackedWorkerGatewayStartup = workerGatewayStartupPromise
+      .then((handle) => {
+        workerGateway = handle;
+      })
+      .finally(() => {
+        if (pendingWorkerGatewayStartup === trackedWorkerGatewayStartup) {
+          pendingWorkerGatewayStartup = undefined;
+        }
+      })
+      .catch(() => {});
+    pendingWorkerGatewayStartup = trackedWorkerGatewayStartup;
+    workerGateway = await workerGatewayStartupPromise;
     const javaEnv = managedLocalJavaEnvironment(
       state,
       directory,
@@ -1150,6 +1206,18 @@ export async function runManagedLocalServe(
       process.env['QWEN_SERVER_TOKEN'],
       state.publicToken,
     );
+    const workerGatewaySecrets: string[] = [];
+    if (workerGateway.config.mode !== 'disabled') {
+      if (workerGateway.config.providerToken) {
+        workerGatewaySecrets.push(workerGateway.config.providerToken);
+      }
+      if (
+        workerGateway.config.mode === 'spawn' &&
+        workerGateway.config.managementToken
+      ) {
+        workerGatewaySecrets.push(workerGateway.config.managementToken);
+      }
+    }
     const redactedSecrets = [
       ...new Set([
         frontDoorToken,
@@ -1160,6 +1228,7 @@ export async function runManagedLocalServe(
         state.writerBindingKey,
         state.runtimeCredentialKey,
         ...databaseSecrets,
+        ...workerGatewaySecrets,
       ]),
     ];
     const managedLocalWeb = {
@@ -1192,6 +1261,16 @@ export async function runManagedLocalServe(
           : {}),
         harnessToken: state.harnessToken,
         redactedSecrets,
+        ...(workerGateway.enabled
+          ? {
+              probeWorkerGatewayStatus: async () => {
+                const active = workerGateway;
+                if (!active || !active.enabled) return undefined;
+                await active.probeHealth();
+                return active.getStatus();
+              },
+            }
+          : {}),
         runtimeInfo: {
           ...runtimeMetadata,
           approvalMode,

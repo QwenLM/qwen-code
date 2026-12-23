@@ -439,6 +439,7 @@ export async function prepareManagedStartChildEnv(
     delete env['QWEN_SERVER_TOKEN'];
   }
   applyManagedDatabaseChildEnv(env, managedConfig);
+  Object.assign(env, buildManagedLocalWorkerGatewayChildEnv({}, env));
   await resolveManagedLocalDatabaseConfig(managedConfig, {
     ...deps,
     env,
@@ -901,6 +902,13 @@ export function buildManagedLocalRestartPlan(
     delete env['QWEN_SERVER_TOKEN'];
   }
   applyManagedDatabaseChildEnv(env, dbCli, cwd);
+  try {
+    Object.assign(env, buildManagedLocalWorkerGatewayChildEnv({}, env));
+  } catch (error) {
+    return {
+      error: error instanceof Error ? error.message : String(error),
+    };
+  }
 
   const stopArgs = [...prefix, 'daemon', 'stop', '--port', String(record.port)];
   if (options.force) stopArgs.push('--force');
@@ -1308,6 +1316,22 @@ function isManagedLocalOpsStatus(
     }
   }
 
+  const workerGateway = value['workerGateway'];
+  if (workerGateway !== undefined) {
+    if (
+      !isRecord(workerGateway) ||
+      typeof workerGateway['enabled'] !== 'boolean' ||
+      (workerGateway['mode'] !== 'disabled' &&
+        workerGateway['mode'] !== 'external' &&
+        workerGateway['mode'] !== 'spawn') ||
+      typeof workerGateway['healthy'] !== 'boolean' ||
+      (workerGateway['publicUrl'] !== undefined &&
+        typeof workerGateway['publicUrl'] !== 'string')
+    ) {
+      return false;
+    }
+  }
+
   return true;
 }
 
@@ -1506,14 +1530,31 @@ export function buildManagedLocalWorkerGatewayChildEnv(
   if (input.workerGateway === false) {
     return { [MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.enabled]: 'false' };
   }
+  const explicitUrl = input.workerGatewayUrl?.trim();
+  const rawEnvEnabled =
+    env[MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.enabled]?.trim();
+  if (
+    input.workerGateway !== true &&
+    !explicitUrl &&
+    rawEnvEnabled &&
+    ['0', 'false', 'no', 'off'].includes(rawEnvEnabled.toLowerCase())
+  ) {
+    return { [MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.enabled]: rawEnvEnabled };
+  }
   const result: Record<string, string> = {};
   for (const key of Object.values(MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS)) {
     const val = env[key]?.trim();
-    if (val) {
+    if (!val) continue;
+    if (
+      key === MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.url ||
+      key === MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.providerUrl ||
+      key === MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.proxyOrigin
+    ) {
+      result[key] = validateManagedLocalWorkerGatewayUrl(val, key);
+    } else {
       result[key] = val;
     }
   }
-  const explicitUrl = input.workerGatewayUrl?.trim();
   if (explicitUrl) {
     result[MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.url] =
       validateManagedLocalWorkerGatewayUrl(explicitUrl, '--worker-gateway-url');

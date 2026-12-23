@@ -6,6 +6,7 @@
 
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
+import { mkdirSync } from 'node:fs';
 import path from 'node:path';
 
 export const DEFAULT_WORKER_GATEWAY_HOST = '127.0.0.1';
@@ -17,6 +18,7 @@ export const DEFAULT_WORKER_GATEWAY_READY_TIMEOUT_MS = 15_000;
 export const DEFAULT_WORKER_GATEWAY_HEALTH_TIMEOUT_MS = 2_000;
 export const DEFAULT_WORKER_GATEWAY_POLL_INTERVAL_MS = 150;
 export const DEFAULT_WORKER_GATEWAY_STOP_GRACE_MS = 5_000;
+export const MAX_WORKER_GATEWAY_HEALTH_BODY_BYTES = 64 * 1024;
 const MAX_DIAGNOSTIC_TAIL_CHARS = 4_000;
 
 export const MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS = Object.freeze({
@@ -220,16 +222,60 @@ function normalizeHost(
     readTrimmed(explicit) ??
     readTrimmed(envValue) ??
     DEFAULT_WORKER_GATEWAY_HOST;
-  if (/[\s/?#]/.test(value)) {
+  // eslint-disable-next-line no-control-regex
+  if (/[\s/?#@\\\u0000-\u001f\u007f]/.test(value)) {
+    throw new Error(`Invalid ${label} "${value}".`);
+  }
+  if (value.includes(':')) {
+    const bare =
+      value.startsWith('[') && value.endsWith(']') ? value.slice(1, -1) : value;
+    const colonCount = (bare.match(/:/g) ?? []).length;
+    if (colonCount < 2 || !/^[0-9a-fA-F:.]+$/.test(bare)) {
+      throw new Error(
+        `Invalid ${label} "${value}": expected a hostname, IPv4, or IPv6 literal without a port.`,
+      );
+    }
+    return bare;
+  }
+  if (value.startsWith('[') || value.endsWith(']')) {
     throw new Error(`Invalid ${label} "${value}".`);
   }
   return value;
 }
 
-function formatOrigin(host: string, port: number): string {
+function formatOrigin(host: string, port: number, label: string): string {
   const formattedHost =
     host.includes(':') && !host.startsWith('[') ? `[${host}]` : host;
-  return `http://${formattedHost}:${port}`;
+  const candidate = `http://${formattedHost}:${port}`;
+  const validated = validateManagedLocalWorkerGatewayUrl(candidate, label);
+  const parsed = new URL(validated);
+  if (parsed.port !== String(port)) {
+    throw new Error(`Invalid ${label}: "${candidate}".`);
+  }
+  return validated;
+}
+
+function isWildcardBindHost(host: string): boolean {
+  const normalized = host.replace(/^\[|\]$/g, '').toLowerCase();
+  return (
+    normalized === '0.0.0.0' ||
+    normalized === '::' ||
+    normalized === '0:0:0:0:0:0:0:0'
+  );
+}
+
+function bindAddressesCollide(
+  hostA: string,
+  portA: number,
+  hostB: string,
+  portB: number,
+): boolean {
+  if (portA !== portB) {
+    return false;
+  }
+  const a = hostA.replace(/^\[|\]$/g, '').toLowerCase();
+  const b = hostB.replace(/^\[|\]$/g, '').toLowerCase();
+  return a === b || isWildcardBindHost(a) || isWildcardBindHost(b);
 }
 
 export function validateManagedLocalWorkerGatewayUrl(
@@ -372,12 +418,38 @@ export function resolveManagedLocalWorkerGatewayConfig(
     'worker gateway proxyPort',
   );
 
-  const publicUrl = formatOrigin(publicHost, publicPort);
-  const providerUrl = formatOrigin(providerHost, providerPort);
+  if (
+    bindAddressesCollide(publicHost, publicPort, providerHost, providerPort)
+  ) {
+    throw new Error(
+      `Worker gateway publicPort (${publicPort}) conflicts with providerPort (${providerPort}).`,
+    );
+  }
+  if (bindAddressesCollide(publicHost, publicPort, proxyHost, proxyPort)) {
+    throw new Error(
+      `Worker gateway publicPort (${publicPort}) conflicts with proxyPort (${proxyPort}).`,
+    );
+  }
+  if (bindAddressesCollide(providerHost, providerPort, proxyHost, proxyPort)) {
+    throw new Error(
+      `Worker gateway providerPort (${providerPort}) conflicts with proxyPort (${proxyPort}).`,
+    );
+  }
+
+  const publicUrl = formatOrigin(
+    publicHost,
+    publicPort,
+    'worker gateway public URL',
+  );
+  const providerUrl = formatOrigin(
+    providerHost,
+    providerPort,
+    'worker gateway provider URL',
+  );
   const proxyOrigin =
     readTrimmed(input.proxyOrigin) ??
     readTrimmed(env[MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.proxyOrigin]) ??
-    formatOrigin(proxyHost, proxyPort);
+    formatOrigin(proxyHost, proxyPort, 'worker gateway proxy origin');
 
   const entryPath =
     readTrimmed(input.entryPath) ??
@@ -484,6 +556,7 @@ export function buildManagedLocalWorkerGatewayJavaEnv(
   if (!handle.enabled || handle.config.mode === 'disabled') {
     return {};
   }
+  const hasProviderEndpoint = Boolean(handle.providerUrl);
   return {
     ...(handle.publicUrl
       ? { QWEN_MANAGED_WORKER_GATEWAY_PUBLIC_URL: handle.publicUrl }
@@ -501,13 +574,61 @@ export function buildManagedLocalWorkerGatewayJavaEnv(
       ? {
           QWEN_MANAGED_WORKER_GATEWAY_PROVIDER_TOKEN:
             handle.config.providerToken,
-          QWEN_MANAGED_AGENT_EXTERNAL_RUNTIME_PROVIDER_TOKEN:
-            handle.config.providerToken,
+          ...(hasProviderEndpoint
+            ? {
+                QWEN_MANAGED_AGENT_EXTERNAL_RUNTIME_PROVIDER_TOKEN:
+                  handle.config.providerToken,
+              }
+            : {}),
         }
       : {}),
     QWEN_MANAGED_WORKER_GATEWAY_PROVIDER_ID: handle.config.providerId,
-    QWEN_MANAGED_AGENT_EXTERNAL_RUNTIME_PROVIDER_ID: handle.config.providerId,
+    ...(hasProviderEndpoint
+      ? {
+          QWEN_MANAGED_AGENT_EXTERNAL_RUNTIME_PROVIDER_ID:
+            handle.config.providerId,
+        }
+      : {}),
   };
+}
+
+async function readBoundedHealthText(
+  response: Response,
+  maxBytes: number,
+): Promise<{ ok: true; text: string } | { ok: false; error: string }> {
+  const body = response.body;
+  if (!body) {
+    const text = await response.text();
+    if (Buffer.byteLength(text, 'utf8') > maxBytes) {
+      return {
+        ok: false,
+        error: `Health check response exceeded ${maxBytes} byte limit.`,
+      };
+    }
+    return { ok: true, text };
+  }
+  const reader = body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        return {
+          ok: false,
+          error: `Health check response exceeded ${maxBytes} byte limit.`,
+        };
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return { ok: true, text: Buffer.concat(chunks).toString('utf8') };
 }
 
 export async function probeWorkerGatewayHealth(
@@ -521,8 +642,10 @@ export async function probeWorkerGatewayHealth(
 ): Promise<WorkerGatewayHealthResult> {
   const healthPath = normalizeHealthPath(options.healthPath);
   const url = `${baseUrl.replace(/\/+$/, '')}${healthPath}`;
-  const timeoutMs =
-    options.timeoutMs ?? DEFAULT_WORKER_GATEWAY_HEALTH_TIMEOUT_MS;
+  const timeoutMs = Math.max(
+    1,
+    Math.floor(options.timeoutMs ?? DEFAULT_WORKER_GATEWAY_HEALTH_TIMEOUT_MS),
+  );
   const fetchImpl = options.fetchImpl ?? fetch;
   const startedAt = Date.now();
   const timeoutSignal = AbortSignal.timeout(timeoutMs);
@@ -533,13 +656,28 @@ export async function probeWorkerGatewayHealth(
   try {
     const response = await fetchImpl(url, {
       method: 'GET',
+      redirect: 'manual',
       headers: {
         Accept: 'application/json',
         'Cache-Control': 'no-store',
       },
       signal,
     });
-    const text = await response.text();
+    const bounded = await readBoundedHealthText(
+      response,
+      MAX_WORKER_GATEWAY_HEALTH_BODY_BYTES,
+    );
+    const latencyMs = Date.now() - startedAt;
+    if (!bounded.ok) {
+      return {
+        ok: false,
+        url,
+        status: response.status,
+        latencyMs,
+        error: bounded.error,
+      };
+    }
+    const text = bounded.text;
     let body: Record<string, unknown> | undefined;
     if (text.trim().length > 0) {
       try {
@@ -551,7 +689,6 @@ export async function probeWorkerGatewayHealth(
         // Non-JSON 2xx healthz responses are still accepted.
       }
     }
-    const latencyMs = Date.now() - startedAt;
     if (!response.ok) {
       return {
         ok: false,
@@ -623,6 +760,11 @@ export async function startManagedLocalWorkerGateway(
     options.pollIntervalMs ?? DEFAULT_WORKER_GATEWAY_POLL_INTERVAL_MS;
 
   if (config.mode === 'external') {
+    if (options.signal?.aborted) {
+      throw new Error(
+        `External worker gateway (${config.publicUrl}) startup aborted.`,
+      );
+    }
     let healthy = false;
     const probeHealth = async (): Promise<WorkerGatewayHealthResult> => {
       const result = await probeWorkerGatewayHealth(config.publicUrl, {
@@ -669,9 +811,16 @@ export async function startManagedLocalWorkerGateway(
     };
   }
 
+  if (options.signal?.aborted) {
+    throw new Error(`Worker gateway (${config.publicUrl}) startup aborted.`);
+  }
+
   const spawnImpl = options.spawnImpl ?? spawn;
   const stopGraceMs =
     options.stopGraceMs ?? DEFAULT_WORKER_GATEWAY_STOP_GRACE_MS;
+  if (config.dbPath !== ':memory:' && !config.dbPath.startsWith('file:')) {
+    mkdirSync(path.dirname(config.dbPath), { recursive: true, mode: 0o700 });
+  }
   const childEnv = buildManagedLocalWorkerGatewaySpawnEnv(
     config,
     options.baseEnv,
@@ -866,7 +1015,7 @@ async function stopChildProcess(
   hasExited: () => boolean,
   stopGraceMs: number,
 ): Promise<void> {
-  if (hasExited()) {
+  if (hasExited() || child.pid === undefined) {
     await exitPromise;
     return;
   }
