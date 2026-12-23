@@ -76,8 +76,8 @@ Extract pure projection helpers into `packages/cli/src/acp-integration/mcp-statu
 ### 5. Web Shell Display (`packages/web-shell`)
 
 - `McpManagerPage.tsx`: `isManagedServerVisible` already allows only `extension`, `workspace_settings`, and `user_settings`, so `configOrigin: 'bundled'` is automatically excluded from editable/removable MCP settings management.
-- `useAtMentionSources.ts`: the `@` MCP resource provider skips `configOrigin: 'bundled'` and pool-only diagnostic rows (`entryCount` present with no display `config`) so it never exposes an empty expandable resource directory for a server absent from the workspace Config.
-- `workspaceOverviewModel.ts`: `summarizeMcp` excludes `configOrigin: 'bundled'` and pool-only diagnostic rows (`entryCount` present with no display `config`) from configured/connected/failed/disabled counts, keeping the sidebar summary aligned with the MCP management page and stable while a built-in or session-injected pooled process starts or drains.
+- `useAtMentionSources.ts`: the `@` MCP resource provider skips `configOrigin: 'bundled'` and runtime-only pool diagnostic rows (`configOrigin: 'runtime'`, `entryCount` present, and no display `config`) so it never exposes an empty expandable resource directory for a server absent from the workspace Config. Configured extension servers whose display `config` was stripped still stay selectable because their `configOrigin` is `extension`.
+- `workspaceOverviewModel.ts`: `summarizeMcp` excludes `configOrigin: 'bundled'` and runtime-only pool diagnostic rows (`configOrigin: 'runtime'`, `entryCount` present, and no display `config`) from configured/connected/failed/disabled counts, keeping the sidebar summary aligned with the MCP management page and stable while a built-in or session-injected pooled process starts or drains, without dropping configured extension servers that omit display `config`.
 - `McpStatusMessage.tsx`:
   - Render `t('mcp.source.bundled')` for `configOrigin === 'bundled'`.
   - Render `t('mcp.status.standby')` when `mcpStatus === 'connected'` and `transportState === 'standby'`.

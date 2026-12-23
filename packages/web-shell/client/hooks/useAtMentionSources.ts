@@ -719,11 +719,15 @@ export function createMcpResourcesProvider(
           .filter(
             (server) =>
               !server.disabled &&
-              // Bundled / pool-only diagnostic rows are absent from the
-              // workspace Config; resource lookup would only fail with
+              // Bundled / runtime-only pool diagnostic rows are absent from
+              // the workspace Config; resource lookup would only fail with
               // "MCP server not configured".
               server.configOrigin !== 'bundled' &&
-              !(server.config === undefined && server.entryCount !== undefined),
+              !(
+                server.configOrigin === 'runtime' &&
+                server.config === undefined &&
+                server.entryCount !== undefined
+              ),
           )
           .map((server): AtMentionItem => {
             const safeName = sanitizeInsertText(server.name);

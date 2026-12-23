@@ -109,7 +109,7 @@ describe('useAtMentionSources helpers', () => {
     ).toMatchObject([{ label: 'package.json' }]);
     expect(globWorkspace).toHaveBeenCalledTimes(1);
   });
-  it('skips bundled and pool-only diagnostic MCP rows in @ resource suggestions', async () => {
+  it('skips bundled and runtime-only pool diagnostic MCP rows in @ resource suggestions', async () => {
     const loadMcpStatus = vi.fn().mockResolvedValue({
       servers: [
         {
@@ -146,6 +146,17 @@ describe('useAtMentionSources helpers', () => {
         },
         {
           kind: 'mcp_server',
+          name: 'configured-extension',
+          disabled: false,
+          configOrigin: 'extension',
+          entryCount: 1,
+          transport: 'stdio',
+          status: 'ok',
+          mcpStatus: 'connected',
+          resourceCount: 1,
+        },
+        {
+          kind: 'mcp_server',
           name: 'docs',
           disabled: false,
           resourceCount: 2,
@@ -166,6 +177,7 @@ describe('useAtMentionSources helpers', () => {
       signal: new AbortController().signal,
     });
     expect(items.map((item) => item.label)).toEqual([
+      'configured-extension',
       'configured-pooled',
       'docs',
     ]);

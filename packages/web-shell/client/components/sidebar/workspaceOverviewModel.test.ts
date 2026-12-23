@@ -287,7 +287,7 @@ describe('summarizeMcp', () => {
     });
   });
 
-  it('excludes bundled and pool-only diagnostic servers from configured counts', () => {
+  it('excludes bundled and runtime-only pool diagnostic servers from configured counts', () => {
     const summary = summarizeMcp(
       mcpStatus({
         servers: [
@@ -310,6 +310,12 @@ describe('summarizeMcp', () => {
             entryCount: 1,
             config: { command: 'node', args: ['server.js'] },
           }),
+          server({
+            name: 'configured-extension',
+            mcpStatus: 'connected',
+            configOrigin: 'extension',
+            entryCount: 1,
+          }),
           server({ name: 'a', mcpStatus: 'connected' }),
         ],
       }),
@@ -317,8 +323,8 @@ describe('summarizeMcp', () => {
     expect(summary).toEqual({
       initialized: true,
       discoveryState: 'completed',
-      configured: 2,
-      connected: 2,
+      configured: 3,
+      connected: 3,
       failed: 0,
       disabled: 0,
     });
