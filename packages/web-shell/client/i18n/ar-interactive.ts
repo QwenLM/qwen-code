@@ -1,4 +1,5 @@
 import { WORKSPACE_HOOKS_MESSAGES_AR } from '../components/dialogs/workspace-hooks-messages.js';
+import { PORTABLE_SESSION_MESSAGES_AR } from '../components/dialogs/portable-session-messages.js';
 import { arPlural } from '../utils/plural.js';
 import type { ArMessageValue } from './ar-transcript.js';
 import { WEB_SHELL_LANGUAGES } from '../i18n-language.js';
@@ -215,6 +216,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'localControl.connectionRetry': 'انقطع الاتصال. أعد المحاولة لتحديث رمز QR.',
   'daemon.connection.retry': 'إعادة محاولة الاتصال',
   ...WORKSPACE_HOOKS_MESSAGES_AR,
+  ...PORTABLE_SESSION_MESSAGES_AR,
   'sidebar.overview.hooksBroken': (v) =>
     `عدد الخطافات: ${v?.count ?? 0}، المعطوبة منها: ${v?.broken ?? 0}. افتح إدارة الخطافات لتعطيلها أو إصلاحها.`,
   'hooks.source.user': 'المستخدم',
@@ -996,6 +998,10 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'docx.invalid': 'تعذرت معاينة مستند DOCX هذا. يمكنك تنزيل الملف الأصلي.',
   'docx.timeout':
     'استغرقت معاينة هذا المستند وقتًا طويلًا جدًا. نزّل الملف الأصلي أو حاول مرة أخرى.',
+  'artifact.openWith': 'فتح باستخدام',
+  'artifact.openFolder': 'فتح المجلد المحتوي',
+  'artifact.saveAs': 'حفظ باسم…',
+  'artifact.videoDecodeFailed': 'تعذّر تشغيل الفيديو في المتصفح.',
   'artifact.openLink': 'فتح الرابط',
   'artifact.longDocument': 'الملف كبير. يُعرض المصدر افتراضيًا.',
   'artifact.renderFullPreview': 'عرض المعاينة الكاملة',
@@ -3776,6 +3782,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'model.unavailable': 'النماذج غير متاحة؛ سيُستخدم افتراضي الخدمة الخلفية.',
   'model.none': 'لا توجد نماذج متاحة',
   'model.select': 'اختيار النموذج',
+  'model.manage': 'إدارة النماذج',
   'model.favorites': 'المفضلة',
   'model.recent': 'المستخدمة مؤخرًا',
   'model.pin': 'إضافة إلى المفضلة',
@@ -5343,6 +5350,8 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'managed.install.discarded':
     'تم تجاهل المسودة. تبقى أي مراجعات محفوظة للحزم أو الإعدادات متاحة في مساحة العمل هذه.',
   'restartRecovery.dismiss': 'تجاهل',
+  'restartRecovery.circuitBroken':
+    'توقف الاستئناف التلقائي بعد تكرار الأعطال. راجع المهمة قبل المتابعة أو التجاهل.',
   'restartRecovery.dismissAll': 'تجاهل الكل',
   'restartRecovery.dismissFailed': 'تعذر التجاهل',
   'restartRecovery.dismissBatchStopped':

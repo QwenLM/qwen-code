@@ -5,6 +5,7 @@
  */
 
 import type { ExecutionSandboxSettings } from '@qwen-code/settings/config/execution-sandbox-settings.js';
+import type { GlobalSettingsLayersSnapshot } from '@qwen-code/settings/config/settings.js';
 import {
   getServeSandboxSessionRequestError,
   sessionModelRequest,
@@ -282,6 +283,8 @@ import {
   classifyPromptRequest,
   type SessionPromptAdmission,
 } from './session-prompt-admission.js';
+import type { PromptLinkStore } from '../prompt-link-store.js';
+import { preparePromptLinkSentRecorder } from './prompt-links.js';
 import {
   prefetchBridgeTranscriptTailUuid,
   withPrimedTranscriptTailUuid,
@@ -395,6 +398,11 @@ import {
   MAX_RESTART_RECOVERY_WINDOW_MS,
   readRestartRecoveryState,
 } from '../restart-recovery-scan.js';
+import type { HostMemorySnapshot } from '../host-memory-monitor.js';
+import {
+  attachRestartRecoveryAutoContinue,
+  createColdRecoverySessionRestorer,
+} from '../restart-recovery/auto-continue.js';
 import { RestartRecoveryCache } from '../restart-recovery-cache.js';
 import { getServeAppLifecycleController } from '../serve-app-lifecycle.js';
 import {
@@ -453,10 +461,14 @@ interface RegisterSessionRoutesDeps {
   mutate: (opts?: { strict?: boolean }) => RequestHandler;
   sendBridgeError: SendBridgeError;
   getLoadAdmissionSnapshot?: () => LoadAdmissionSnapshot;
+  getHostMemorySnapshot?: () => HostMemorySnapshot;
+  globalLayersSnapshot?: GlobalSettingsLayersSnapshot;
+  daemonEnv?: Readonly<NodeJS.ProcessEnv>;
   worktreeStandbyPools?: WorktreeStandbyPoolManager;
   daemonLog?: DaemonLogger;
   sseAdmissionCaps?: SseAdmissionCaps;
   channelDeliveryAuthorizations?: ChannelDeliveryAuthorizationStore;
+  promptLinkStore?: PromptLinkStore;
   promptDeadlineMs?: number;
   sessionShellCommandEnabled: boolean;
   sessionArtifactsPersistenceAvailable?: boolean;
@@ -6538,6 +6550,32 @@ export function registerSessionRoutes(
   );
 
   app.post(
+    '/session/:id/tasks/:taskId/retry-download',
+    mutate({ strict: true }),
+    withOwnerMutableSession(
+      'POST /session/:id/tasks/:taskId/retry-download',
+      async (req, res, sessionId, runtime) => {
+        const taskId = req.params['taskId'];
+        if (!taskId || !runtime.trusted || !runtime.bridge.retryVideoDownload) {
+          res.status(200).json({ retried: false });
+          return;
+        }
+        const clientId = parseClientIdHeader(req, res);
+        if (clientId === null) return;
+        res
+          .status(200)
+          .json(
+            await runtime.bridge.retryVideoDownload(
+              sessionId,
+              taskId,
+              clientId !== undefined ? { clientId } : undefined,
+            ),
+          );
+      },
+    ),
+  );
+
+  app.post(
     '/session/:id/tasks/:taskId/workflow-action',
     mutate({ strict: true }),
     withOwnerMutableSession(
@@ -7086,6 +7124,16 @@ export function registerSessionRoutes(
           body,
           runtime,
         );
+        const recordPromptLinkSent = preparePromptLinkSentRecorder(
+          deps.promptLinkStore,
+          req,
+          res,
+          body,
+          sessionId,
+          runtime,
+          (msg, detail) => daemonLog?.warn(msg, detail),
+        );
+        if (recordPromptLinkSent === null) return;
 
         const abort = new AbortController();
         let responseFinished = false;
@@ -7381,9 +7429,10 @@ export function registerSessionRoutes(
                   signal: abort.signal,
                   onPromptId: (promptId) =>
                     addDaemonRequestAttribute('qwen-code.prompt_id', promptId),
-                  onPromptAdmitted: () => {
+                  onPromptAdmitted: (promptId) => {
                     onPromptAdmitted?.();
                     recordInputHistory();
+                    recordPromptLinkSent(promptId);
                   },
                 },
               ),
@@ -7419,6 +7468,7 @@ export function registerSessionRoutes(
           return;
         }
         recordInputHistory();
+        recordPromptLinkSent(admission.promptId);
         res.status(202).json({
           skillDigest: admission.skillDigest,
           sessionSkillEffectsChecked: admission.sessionSkillEffectsChecked,
@@ -9612,6 +9662,15 @@ export function registerSessionRoutes(
     })
     .strict();
 
+  const restoreColdRecoverySession = createColdRecoverySessionRestorer({
+    archiveCoordinator,
+    requestedSessionIdAdmission,
+    captureRuntimeGenerationAssertion,
+    daemonLog,
+    materializeLiveConversationDirectory:
+      deps.materializeLiveConversationDirectory,
+  });
+
   app.post(
     '/sessions/recovery/continue',
     mutate({ strict: true }),
@@ -9753,24 +9812,10 @@ export function registerSessionRoutes(
               failureCache: recoveryContinueFailureCache,
               isCancelled,
               restoreFor: (historyPageSize) =>
-                restoreSessionCore({
-                  action: 'load',
+                restoreColdRecoverySession({
                   runtime,
-                  workspaceCwd: runtime.workspaceCwd,
                   sessionId: requested.sessionId,
-                  archiveCoordinator,
-                  requestedSessionIdAdmission,
-                  assertRuntimeGenerationOpen:
-                    captureRuntimeGenerationAssertion(runtime),
-                  daemonLog,
-                  materializeLiveConversationDirectory:
-                    deps.materializeLiveConversationDirectory,
                   historyPageSize,
-                  liveReplayMode: undefined,
-                  compactedReplayMode: undefined,
-                  clientId: undefined,
-                  approvalMode: undefined,
-                  restoreSource: {},
                   isCancelled,
                 }),
             });
@@ -9975,6 +10020,24 @@ export function registerSessionRoutes(
     isSessionNotFoundError,
     logSessionRoutingFailure,
     inspectRestartRecoverySession,
+  });
+
+  attachRestartRecoveryAutoContinue(app, {
+    workspaceRegistry,
+    restartRecoveryCache,
+    archiveCoordinator,
+    failureCache: recoveryContinueFailureCache,
+    createSessionService: createWorkspaceRuntimeSessionService,
+    inspectSession: inspectRestartRecoverySession,
+    restoreSession: restoreColdRecoverySession,
+    onSessionRestored: deps.onSessionRestored,
+    getLoadAdmissionSnapshot,
+    getHostMemorySnapshot: deps.getHostMemorySnapshot,
+    ...(deps.globalLayersSnapshot !== undefined
+      ? { globalLayersSnapshot: deps.globalLayersSnapshot }
+      : {}),
+    ...(deps.daemonEnv !== undefined ? { environment: deps.daemonEnv } : {}),
+    daemonLog,
   });
 
   const workspaceSessionInfoHandler =
@@ -10516,6 +10579,16 @@ export function registerSessionRoutes(
         // originator for SSE echo routing. `null` = malformed id (already answered).
         const clientId = parseClientIdHeader(req, res);
         if (clientId === null) return;
+        const recordPromptLinkSent = preparePromptLinkSentRecorder(
+          deps.promptLinkStore,
+          req,
+          res,
+          body,
+          sessionId,
+          runtime,
+          (msg, detail) => daemonLog?.warn(msg, detail),
+        );
+        if (recordPromptLinkSent === null) return;
         let alreadyRecordedMidTurn = false;
         if (typeof messageId === 'string') {
           const previous = runtime.bridge.getMidTurnMessages(
@@ -10540,6 +10613,11 @@ export function registerSessionRoutes(
             ...(mediaBlocks ? { content: mediaBlocks } : {}),
           },
         );
+        if (result.accepted && !alreadyRecordedMidTurn && !result.duplicate)
+          recordPromptLinkSent(
+            result.messageId,
+            result.messageId ? `${sessionId}:${result.messageId}` : undefined,
+          );
         if (trimmed.length > 0 && result.accepted && !alreadyRecordedMidTurn) {
           await runWithWorkspaceRuntimeStorage(runtime, () =>
             appendWorkspaceInputHistory(
