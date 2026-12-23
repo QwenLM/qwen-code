@@ -49,6 +49,7 @@ import {
 } from './ComposerReasoningControls';
 import { useModelHoverCard } from './ModelHoverCard';
 import { useComposerHover, useDesktopModelReveal } from './use-composer-hover';
+import { useMobileEditingFocus } from './use-mobile-editing-focus';
 import { useComposerEffort, type SelectionResult } from './use-composer-effort';
 import type {
   DaemonReasoningControls,
@@ -127,6 +128,7 @@ import { getWorkflowModeControlState } from './workflow-mode-control-state';
 import { planSlashSectionRows } from '../utils/slashSectionPlan';
 import { getModelDisplayName } from '../utils/modelDisplay';
 import type { ComposerModelHint } from '../utils/composerModels';
+import type { PromptLinkFillMarker } from '../utils/prompt-link-fill';
 import { pastedTextTitle } from '../utils/largePaste';
 import type { ContextCompressionControls } from '../hooks/useContextUsageControls';
 import { ContextUsagePopover } from './ContextUsagePopover';
@@ -304,6 +306,8 @@ interface ChatEditorProps {
     metadata?: ComposerSubmitMetadata,
   ) => boolean | void;
   onInputTextChange?: (text: string) => void;
+  onPromptLinkFillMarkers?: (markers: readonly PromptLinkFillMarker[]) => void;
+  onDraftReplaced?: () => void;
   onAttachmentsChange?: (hasAttachments: boolean) => void;
   btwEnabled?: boolean;
   onCycleMode?: () => void;
@@ -1927,6 +1931,8 @@ export const ChatEditor = memo(
     const {
       onSubmit,
       onInputTextChange,
+      onPromptLinkFillMarkers,
+      onDraftReplaced,
       onAttachmentsChange,
       btwEnabled = false,
       onCycleMode,
@@ -2225,6 +2231,8 @@ export const ChatEditor = memo(
         ? () => prepareVoiceSubmitRef.current()
         : undefined,
       onInputTextChange,
+      onPromptLinkFillMarkers,
+      onDraftReplaced,
       onCycleMode,
       cycleModeOnTab,
       onToggleShortcuts,
@@ -2855,6 +2863,7 @@ export const ChatEditor = memo(
       },
     };
     const [mobileFocused, setMobileFocused] = useState(false);
+    const mobileFocus = useMobileEditingFocus();
     const [expandedEditor, setExpandedEditor] = useState(false);
     const expandedSelectionRef = useRef<[number, number]>([0, 0]);
     const BranchPickerPopoverComponent =
@@ -3468,7 +3477,7 @@ export const ChatEditor = memo(
     // One renderer per chip so the toolbar, the row under the composer, and the
     // mobile row share them: the toolbar drops a label when its width budget is
     // tight, while the rows have a budget of their own and always keep it.
-    const renderWorkspaceSelector = (compact: boolean) =>
+    const renderWorkspaceSelector = (compact: boolean, paired = false) =>
       workspaces && onSelectWorkspace ? (
         <WorkspaceSelector
           workspaces={workspaces}
@@ -3483,7 +3492,7 @@ export const ChatEditor = memo(
           selectedStandalone={selectedStandaloneTarget}
           className={`${styles.toolBtn} ${styles.workspaceSelectTrigger} ${
             compact ? styles.workspaceSelectTriggerCompact : ''
-          }`}
+          }${paired ? ` ${styles.workspaceSelectTriggerPaired}` : ''}`}
           onSelectWorkspace={onSelectWorkspace}
           onSelectHostedWorkspace={onSelectHostedWorkspace}
           contentSide={core.mobileComposer ? 'bottom' : 'top'}
@@ -3533,6 +3542,8 @@ export const ChatEditor = memo(
               type="button"
               className={styles.gitBranchChipButton}
               data-web-shell-context-picker-trigger
+              data-web-shell-git-branch-wrap
+              data-web-shell-git-branch-builtin
               aria-label={gitBranchAriaLabel(gitBranch, gitStatus, t)}
               {...touchDownGuard}
             >
@@ -3938,19 +3949,31 @@ export const ChatEditor = memo(
       options?: { compactGit?: boolean; includeWorkspace?: boolean },
     ) => {
       const includeWorkspace = options?.includeWorkspace ?? true;
+      const indicatorName =
+        includeWorkspace && workspaceIndicatorVisible
+          ? workspaceName
+          : undefined;
+      const paired =
+        Boolean(indicatorName) ||
+        ((inToolbar ? gitChipInToolbar : gitBranchVisible) &&
+          Boolean(gitBranch && hasGitBranchControl)) ||
+        Boolean(!inToolbar && gitContextControl);
       return (
         <>
           {includeWorkspace &&
             (inToolbar ? workspaceChipInToolbar : workspaceSelectVisible) &&
-            renderWorkspaceSelector(inToolbar && !showWorkspaceSelectLabel)}
-          {includeWorkspace && workspaceIndicatorVisible && workspaceName && (
+            renderWorkspaceSelector(
+              inToolbar && !showWorkspaceSelectLabel,
+              paired,
+            )}
+          {indicatorName && (
             <WorkspaceIndicator
-              name={workspaceName}
-              title={workspaceTitle ?? workspaceName}
+              name={indicatorName}
+              title={workspaceTitle ?? indicatorName}
               color={workspaceColor}
               compact={!showWorkspaceLabel}
               ariaLabel={t('workspace.paneLabel', {
-                name: workspaceName,
+                name: indicatorName,
               })}
             />
           )}
@@ -5067,7 +5090,13 @@ export const ChatEditor = memo(
               onDelete={deleteHistoryEntry}
             />
           )}
-          <div className={styles.content} data-web-shell-composer-content>
+          <div
+            className={styles.content}
+            data-web-shell-composer-content
+            data-mobile-editing-active={
+              mobileFocused || mobileFocus.keysFocused ? 'true' : undefined
+            }
+          >
             {core.pastedImages.length > 0 && (
               <div className={styles.images} data-web-shell-composer-images>
                 {core.pastedImages.map((img, i) => {
@@ -5363,7 +5392,14 @@ export const ChatEditor = memo(
                   !mobileFollowupSuggestion &&
                   core.mobileComposer.value === ''
                 }
+                data-has-collapse-composer={
+                  !mobileFocused && onCollapseComposer ? 'true' : undefined
+                }
+                data-has-context-row={
+                  mobileContextRowVisible ? 'true' : undefined
+                }
                 data-mobile-layout={mobileLayoutTier}
+                {...mobileFocus.actionsProps}
               >
                 {mobileContextRowVisible && (
                   <div
@@ -5381,6 +5417,7 @@ export const ChatEditor = memo(
                 <div
                   className={styles.mobileEditingKeys}
                   data-web-shell-mobile-editing-keys
+                  {...mobileFocus.keysProps}
                 >
                   <button
                     type="button"

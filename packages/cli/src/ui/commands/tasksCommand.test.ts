@@ -106,7 +106,10 @@ describe('tasksCommand', () => {
   });
 
   it('lists partially delivered videos and retries only the failed download of a known task', async () => {
-    const retryDownload = vi.fn();
+    const retryDownload = vi
+      .fn()
+      .mockResolvedValueOnce(true)
+      .mockResolvedValue(false);
     const list = () => [
       {
         taskId: 'vid_a',
@@ -134,8 +137,13 @@ describe('tasksCommand', () => {
     });
     await tasksCommand.action!(context, 'retry vid_b');
     expect(retryDownload).not.toHaveBeenCalled();
-    await tasksCommand.action!(context, 'retry vid_a');
+    expect(await tasksCommand.action!(context, 'retry vid_a')).toMatchObject({
+      messageType: 'info',
+    });
     expect(retryDownload).toHaveBeenCalledExactlyOnceWith('vid_a');
+    expect(await tasksCommand.action!(context, 'retry vid_a')).toMatchObject({
+      messageType: 'error',
+    });
   });
 
   it('opts in to running during streaming', () => {

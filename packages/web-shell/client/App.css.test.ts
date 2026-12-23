@@ -411,7 +411,7 @@ describe('Collapsed composer FAB contract', () => {
       );
       if (
         normalized.includes(
-          ".welcome .content:not(:focus-within) .mobileEditingActions[data-mobile-layout='narrow']:not(:has([data-web-shell-mobile-collapse-composer]))",
+          ".welcome .content:not(:focus-within) .mobileEditingActions[data-mobile-layout='narrow']:not([data-has-collapse-composer='true'])",
         )
       ) {
         welcomeHideIdleActions.push(declarations(rule));

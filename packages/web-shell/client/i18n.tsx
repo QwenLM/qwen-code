@@ -1408,6 +1408,10 @@ const EN: Messages = {
   ...(import.meta.env.MODE === 'transcript'
     ? {}
     : ({
+        'artifact.openWith': 'Open with',
+        'artifact.openFolder': 'Open containing folder',
+        'artifact.saveAs': 'Save as…',
+        'artifact.videoDecodeFailed': 'This browser could not play the video.',
         'composerMobile.expand': 'Expand editor',
         'composerMobile.tapOrHold': 'Type or hold to talk',
         'composerMobile.advancedMode': 'Switch to advanced mode',
@@ -1536,6 +1540,8 @@ const EN: Messages = {
   'restartRecovery.inFlight': 'Process interrupted',
   'restartRecovery.daemonShutdown': 'Daemon restarted',
   'restartRecovery.interrupted': 'Interrupted',
+  'restartRecovery.circuitBroken':
+    'Auto-continue paused after repeated crashes. Review before continuing or dismissing.',
   'restartRecovery.cancellationNeedsConversation':
     'Open the conversation to confirm this cancellation.',
   'restartRecovery.notContinuable':

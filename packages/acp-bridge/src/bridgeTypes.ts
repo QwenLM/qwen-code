@@ -3305,6 +3305,10 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
 
   /** Flush pending transcript writes for a live session. */
   flushSessionTranscript?(sessionId: string): Promise<void>;
+  /** Committed registrations without refreshing the filesystem or pruning entries. */
+  getCommittedSessionArtifacts?(
+    sessionId: string,
+  ): Promise<DaemonSessionArtifact[]>;
 
   /** Read a sparse page of persisted navigation turns through the ACP child. */
   getSessionTurnIndexPage(
@@ -3493,6 +3497,8 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
      * remembered `scope: 'workspace'` language for later Managed channels.
      */
     workspaceOverrideRemoved?: boolean;
+    /** Refresh project instructions without changing the UI locale. */
+    outputOnly?: boolean;
   }): Promise<{
     language: string;
     sessions: number;
@@ -3671,7 +3677,12 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
       eventDetailMode?: LiveReplayMode;
       content?: readonly BridgePromptContentBlock[];
     },
-  ): { accepted: boolean; messageId?: string; reason?: 'session_idle' };
+  ): {
+    accepted: boolean;
+    messageId?: string;
+    reason?: 'session_idle';
+    duplicate?: boolean;
+  };
 
   createSessionAttachmentUpload(
     sessionId: string,
