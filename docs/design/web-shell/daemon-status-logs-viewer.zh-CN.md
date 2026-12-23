@@ -76,11 +76,11 @@
   - `403 logs_connection_unsupported`，或配置运行时令牌后由全局认证中间件返回的 `401` → 提示需主 Daemon 连接与运行时凭据。
   - `403 log_path_rejected` → 提示日志路径安全校验未通过。
   - `200 { available: false, reason: 'stderr_only' | 'log_unavailable' }` → 清晰展示对应状态说明。
-- **样式与多语言**：独立 CSS Module 全部采用 `--web-shell-text-*` 字号缩放 token（零裸 `px` 字号），日志等宽视口独立横纵滚动（`max-height: 360px`），在 `390px` 移动端无外层横向溢出。文案独立存放于 `daemon-logs-messages.ts`（覆盖 `en` / `zh-CN` / `zh-TW` / `ru` / `ar` 5 套语言），并在 `vite.lib.config.ts` 注册 transcript stub。
+- **样式与多语言**：独立 CSS Module 全部采用 `--web-shell-text-*` 字号缩放 token（零裸 `px` 字号），日志等宽视口独立横纵滚动（`max-height: 360px`），在 `390px` 移动端无外层横向溢出。文案独立存放于 `daemon-logs-messages.ts`（覆盖 `en` / `zh-CN` / `zh-TW` / `ru` / `ar` / `ja` 6 套语言），并在 `vite.lib.config.ts` 注册 transcript stub。
 
 ## 验证计划与验收标准
 
 - 后端单测（`packages/serve/src/routes/daemon-logs.test.ts`）：主连接与凭据 `403`、参数校验 `400`、`stderr-only`/缺失文件 `200`、软链与目录 `403`、`512 KiB` UTF-8 尾读截断、多行堆栈解析、级别与字面搜索、凭据脱敏正负断言/防侧信道/线性耗时断言。
 - SDK 单测（`packages/sdk-typescript/test/unit/DaemonClient.logs.test.ts`）：REST 通道、参数编码、`AbortSignal` 与 HTTP 错误码透传。
-- Web Shell 单测（`DaemonLogsViewerCard.test.tsx`、`daemon-logs-contracts.test.ts`、`raw-px-font-size-ratchet.test.ts`）：默认折叠零请求、展开/过滤/中止竞态、复制日志、404/403/`stderr-only` 降级、非英语 locale 渲染、5 语言与 transcript stub 一致性、零裸 `px` 字号违规。
+- Web Shell 单测（`DaemonLogsViewerCard.test.tsx`、`daemon-logs-contracts.test.ts`、`raw-px-font-size-ratchet.test.ts`）：默认折叠零请求、展开/过滤/中止竞态、复制日志、404/403/`stderr-only` 降级、非英语 locale 渲染、6 语言与 transcript stub 一致性、零裸 `px` 字号违规。
 - 全仓构建、typecheck、Prettier、Oxlint/ESLint，以及隔离真实 `qwen serve` + Chromium 桌面/移动（`390px`）端到端验证。

@@ -76,11 +76,11 @@ Non-sensitive fields such as `tokens=1500`, `max_tokens=4096`, `maxTokens=4096`,
   - `403 logs_connection_unsupported`, or `401` from the global auth middleware when the runtime token is missing or wrong → primary-connection/credential notice.
   - `403 log_path_rejected` → safety-verification error notice.
   - `200 { available: false, reason: 'stderr_only' | 'log_unavailable' }` → clear mode/availability notice.
-- **Styling & i18n**: Dedicated CSS module using only `--web-shell-text-*` scale tokens (zero raw-px font-size declarations) and an isolated horizontally/vertically scrollable monospace viewport (`max-height: 360px`) safe at `390px` mobile width. Strings live in `daemon-logs-messages.ts` across all 5 locales (`en`, `zh-CN`, `zh-TW`, `ru`, `ar`) with a transcript stub registered in `vite.lib.config.ts`.
+- **Styling & i18n**: Dedicated CSS module using only `--web-shell-text-*` scale tokens (zero raw-px font-size declarations) and an isolated horizontally/vertically scrollable monospace viewport (`max-height: 360px`) safe at `390px` mobile width. Strings live in `daemon-logs-messages.ts` across all 6 locales (`en`, `zh-CN`, `zh-TW`, `ru`, `ar`, `ja`) with a transcript stub registered in `vite.lib.config.ts`.
 
 ## Validation Plan & Acceptance Criteria
 
 - Backend unit tests (`packages/serve/src/routes/daemon-logs.test.ts`): primary/credential `403`, parameter validation `400`, `stderr-only` / missing file `200`, symlink/directory `403`, bounded `512 KiB` UTF-8 tail read, multiline stack parsing, level/literal search, positive/negative redaction + anti-probe search + linear-time ReDoS budget.
 - SDK unit tests (`packages/sdk-typescript/test/unit/DaemonClient.logs.test.ts`): REST transport, query encoding, `AbortSignal`, HTTP error code preservation.
-- Web Shell unit tests (`DaemonLogsViewerCard.test.tsx`, `daemon-logs-contracts.test.ts`, `raw-px-font-size-ratchet.test.ts`): collapsed zero-request baseline, expand/filter/abort race, clipboard copy, 404/403/`stderr-only` degradation, non-English locale rendering, 5-locale + transcript stub parity, zero raw-px font-size regressions.
+- Web Shell unit tests (`DaemonLogsViewerCard.test.tsx`, `daemon-logs-contracts.test.ts`, `raw-px-font-size-ratchet.test.ts`): collapsed zero-request baseline, expand/filter/abort race, clipboard copy, 404/403/`stderr-only` degradation, non-English locale rendering, 6-locale + transcript stub parity, zero raw-px font-size regressions.
 - Full workspace build, typecheck, Prettier, Oxlint/ESLint, and real isolated `qwen serve` + Chromium desktop/mobile (`390px`) end-to-end check.
