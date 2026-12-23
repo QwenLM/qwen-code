@@ -103,6 +103,104 @@ export const PR_PANEL_MESSAGES_EN: Record<string, MessageEntry> = {
   'prPanel.changes.diffRegionAria': (v) =>
     `Unified diff for ${v?.['path'] ?? ''}`,
 };
+export const PR_PANEL_MESSAGES_JA: Record<string, MessageEntry> = {
+  'prPanel.tabs.ariaLabel': 'プルリクエストのセクション',
+  'prPanel.tabs.summary': '概要',
+  'prPanel.tabs.changes': '変更',
+  'prPanel.actions.copyLink': 'PR リンクをコピー',
+  'prPanel.actions.linkCopied': 'PR リンクをコピーしました',
+  'prPanel.actions.copyFailed': 'PR リンクをコピーできません',
+  'prPanel.actions.openInPanel': 'パネルで開く',
+  'prPanel.actions.openInPanelFor': (v) =>
+    `PR を開く #${v?.['number'] ?? ''} 右パネル内`,
+  'prPanel.actions.moreActions': 'PR のその他の操作',
+  'prPanel.actions.editLabels': 'ラベルを編集',
+  'prPanel.actions.closePrConfirmPrompt': (v) =>
+    `プルリクエストを閉じる #${v?.['number'] ?? ''}?`,
+  'prPanel.actions.addToChat': 'チャットに追加',
+  'prPanel.actions.addReportToChatAria': (v) =>
+    `追加 ${v?.['name'] ?? ''} チャットに報告`,
+  'prPanel.actions.addFileToChatAria': (v) =>
+    `追加 ${v?.['path'] ?? ''} でチャット`,
+  'prPanel.actions.addCommentToChatAria': (v) =>
+    `@ でコメントを追加${v?.['author'] ?? ''} でチャット`,
+  'prPanel.actions.addBodyToChatAria': 'プルリクエストの説明をチャットに追加',
+  'prPanel.actions.addThreadToChatAria': (v) =>
+    `レビュースレッドを追加: ${v?.['path'] ?? ''} でチャット`,
+  'prPanel.decisionUnsupported': 'PR 判定ビューには新しいデーモンが必要です。',
+  'prPanel.checks.toggleAria': 'CI チェックの詳細を表示/非表示',
+  'prPanel.checks.passingOnly': (v) => `${v?.['passing'] ?? 0} 成功`,
+  'prPanel.checks.failingCount': (v) => `${v?.['failing'] ?? 0} 失敗中`,
+  'prPanel.checks.pendingCount': (v) => `${v?.['pending'] ?? 0} 保留中`,
+  'prPanel.discussion.heading': 'ディスカッション',
+  'prPanel.discussion.loading': 'ディスカッションを読み込み中…',
+  'prPanel.discussion.error': 'ディスカッション全体の読み込みに失敗しました。',
+  'prPanel.discussion.retry': '再試行',
+  'prPanel.discussion.empty': '説明や議論はまだありません。',
+  'prPanel.discussion.filterAria': 'ディスカッション項目をフィルター',
+  'prPanel.discussion.filter.all': 'すべて',
+  'prPanel.discussion.filter.unresolved': (v) =>
+    `未解決のスレッド (${v?.['count'] ?? 0})`,
+  'prPanel.discussion.filter.comments': 'コメントとレビュー',
+  'prPanel.discussion.filterEmpty':
+    '選択したフィルターに一致する項目はありません。',
+  'prPanel.discussion.openedBy': (v) =>
+    `@${v?.['author'] ?? ''} がこのプルリクエストを作成しました`,
+  'prPanel.discussion.noDescription': '説明はありません。',
+  'prPanel.discussion.minimized': '非表示のコメント',
+  'prPanel.discussion.truncatedBody':
+    'コンテンツを省略しました — 全文は GitHub で開いて確認してください。',
+  'prPanel.discussion.expand': '展開',
+  'prPanel.discussion.collapse': '折りたたむ',
+  'prPanel.discussion.openCommentAria': 'GitHub でコメントを開く',
+  'prPanel.discussion.loadOlder': '古いコメントを読み込む',
+  'prPanel.discussion.loadingOlder': '以前のコメントを読み込み中…',
+  'prPanel.discussion.fallbackNotice':
+    'PR サマリーの最近の抜粋を表示しています。',
+  'prPanel.discussion.reviewsTruncated': '一部の古いレビューは省略されました。',
+  'prPanel.discussion.threadsTruncated':
+    '一部のレビュースレッドは省略されました。',
+  'prPanel.discussion.thread.resolved': '解決済み',
+  'prPanel.discussion.thread.unresolved': '未解決',
+  'prPanel.discussion.thread.outdated': '古い',
+  'prPanel.discussion.thread.showDiff': '差分を表示',
+  'prPanel.discussion.thread.hideDiff': '差分を非表示',
+  'prPanel.discussion.thread.showThread': (v) =>
+    `解決済みスレッドを表示 (${v?.['count'] ?? 0})`,
+  'prPanel.discussion.thread.hideThread': 'スレッドを非表示',
+  'prPanel.discussion.thread.commentsTruncated':
+    '他の返信は省略されています — GitHub で開いてください。',
+  'prPanel.discussion.thread.generalFile': 'スレッドを確認',
+  'prPanel.discussion.composer.placeholder': 'コメントを入力…',
+  'prPanel.discussion.composer.ariaLabel': 'このプルリクエストにコメントを追加',
+  'prPanel.discussion.composer.submit': 'コメント',
+  'prPanel.discussion.composer.submitting': 'コメント中…',
+  'prPanel.discussion.composer.hint': 'Cmd/Ctrl+Enter で送信',
+  'prPanel.discussion.composer.failed': 'コメントを投稿できませんでした。',
+  'prPanel.changes.expandDiffAria': (v) => `${v?.['path'] ?? ''} の差分を展開`,
+  'prPanel.changes.collapseDiffAria': (v) =>
+    `${v?.['path'] ?? ''} の差分を折りたたむ`,
+  'prPanel.changes.loadingDiff': '差分を読み込み中…',
+  'prPanel.changes.diffError': 'ファイルの差分を読み込めませんでした。',
+  'prPanel.changes.diffHeadMismatch':
+    'このプルリクエストに新しいコミットがあります。更新して最新の差分を表示してください。',
+  'prPanel.changes.diffNotFound':
+    'このファイルの差分は、このプルリクエストではもう利用できません。',
+  'prPanel.changes.diffRetry': '再試行',
+  'prPanel.changes.diffRefresh': '更新',
+  'prPanel.changes.binaryOrEmpty':
+    'バイナリファイル、または表示できるテキスト差分がありません。',
+  'prPanel.changes.renamedWithoutChanges':
+    'ファイル名のみ変更され、内容に変更はありません。',
+  'prPanel.changes.renamedFrom': (v) => `${v?.['path'] ?? ''} から名前を変更`,
+  'prPanel.changes.diffTooLarge':
+    '差分が大きすぎるため、ここには表示できません。',
+  'prPanel.changes.diffTruncated':
+    '差分を省略しました — すべての変更は GitHub で開いて確認してください。',
+  'prPanel.changes.viewOnGitHub': 'GitHub で表示',
+  'prPanel.changes.diffRegionAria': (v) =>
+    `${v?.['path'] ?? ''} のユニファイド差分`,
+};
 
 export const PR_PANEL_MESSAGES_ZH: Record<string, MessageEntry> = {
   'prPanel.tabs.ariaLabel': '拉取请求视图',

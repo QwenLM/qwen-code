@@ -286,3 +286,59 @@ export const OVERVIEW_PR_BATCH_MESSAGES_AR: Record<string, MessageEntry> = {
   'sessionsOverview.prBatch.pending.prompt':
     'إرسال الأمر غير مؤكد؛ ربما تنفذ الجلسة هذا الأمر بالفعل',
 };
+
+export const OVERVIEW_PR_BATCH_MESSAGES_JA: Record<string, MessageEntry> = {
+  'sessionsOverview.progress.prFailingVerification': '検証に失敗',
+  'sessionsOverview.prSubFilter.label': 'PR のブロック要因',
+  'sessionsOverview.prSubFilter.toggle': 'PR フィルター',
+  'sessionsOverview.prSubFilter.all': 'すべての PR',
+  'sessionsOverview.prSubFilter.conflict': '競合',
+  'sessionsOverview.prSubFilter.failingCi': 'CI 失敗',
+  'sessionsOverview.prSubFilter.failingVerification': '検証に失敗',
+  'sessionsOverview.prSubFilter.review': 'レビューコメント',
+  'sessionsOverview.prSubFilter.mergeReady': 'マージ可能',
+  'sessionsOverview.prBatch.trigger': 'PR 指示を一括送信',
+  'sessionsOverview.prBatch.title': 'PR 指示を一括送信',
+  'sessionsOverview.prBatch.description':
+    '選択したアイドル状態のセッションに、PR メンテナンス用のプロンプトを送信します。モデルの切り替え (任意) はこのセッションにのみ適用され、デフォルトモデルは変更されません。',
+  'sessionsOverview.prBatch.templateLabel': 'プロンプトテンプレート',
+  'sessionsOverview.prBatch.template.triple_fix': '3段階の完全修正',
+  'sessionsOverview.prBatch.template.conflict': '競合を解決',
+  'sessionsOverview.prBatch.template.ci_and_verify': 'CI と検証を修正',
+  'sessionsOverview.prBatch.template.review_comments': 'レビューコメントに対応',
+  'sessionsOverview.prBatch.template.custom': 'カスタム',
+  'sessionsOverview.prBatch.promptLabel': 'プロンプトのプレビュー',
+  'sessionsOverview.prBatch.promptPlaceholder':
+    '対象の各セッションに送信する指示を入力…',
+  'sessionsOverview.prBatch.modelLabel': '実行モデル (任意)',
+  'sessionsOverview.prBatch.modelHint':
+    'このセッションにのみ適用されます。デフォルトモデルは変更されません。',
+  'sessionsOverview.prBatch.keepCurrentModel': '現在のセッションモデルを維持',
+  'sessionsOverview.prBatch.sessionsLabel': (v) =>
+    `対象セッション (${v?.['count'] ?? 0})`,
+  'sessionsOverview.prBatch.summary': (v) =>
+    `${v?.['total'] ?? 0} 件中 ${v?.['succeeded'] ?? 0} 件を送信、${v?.['failed'] ?? 0} 件が失敗${
+      Number(v?.['pending'] ?? 0) > 0 ? `、${v?.['pending']} 件が未確認` : ''
+    }`,
+  'sessionsOverview.prBatch.confirm': (v) => `送信 (${v?.['count'] ?? 0})`,
+  'sessionsOverview.prBatch.abort': '残りを停止',
+  'sessionsOverview.prBatch.retryFailed': (v) =>
+    `失敗分を再試行 (${v?.['count'] ?? 0})`,
+  'sessionsOverview.prBatch.status.eligible': '送信可能',
+  'sessionsOverview.prBatch.status.running': '送信中…',
+  'sessionsOverview.prBatch.status.succeeded': '送信済み',
+  'sessionsOverview.prBatch.status.failed': '失敗',
+  'sessionsOverview.prBatch.status.pending': '未確認',
+  'sessionsOverview.prBatch.status.aborted': '停止済み',
+  'sessionsOverview.prBatch.skip.busy': 'スキップ: 使用中または入力待ち',
+  'sessionsOverview.prBatch.skip.managed_only':
+    'スキップ: ここでは利用できません',
+  'sessionsOverview.prBatch.skip.no_workspace': 'スキップ: ワークスペースなし',
+  'sessionsOverview.prBatch.fail.modelSwitch':
+    'モデルの切り替えに失敗したため、プロンプトは送信されませんでした',
+  'sessionsOverview.prBatch.fail.prompt': 'プロンプトの送信に失敗しました',
+  'sessionsOverview.prBatch.pending.modelSwitch':
+    'モデルの切り替えを確認できません。モデルはすでに変更されている可能性があり、プロンプトは送信されていません',
+  'sessionsOverview.prBatch.pending.prompt':
+    'プロンプトの送信を確認できません。セッションがすでにこのプロンプトを実行している可能性があります',
+};
