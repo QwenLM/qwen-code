@@ -7,6 +7,13 @@
 // Traductions françaises pour Qwen Code CLI
 
 export default {
+  Usage: 'Utilisation',
+  Account: 'Compte',
+  'Subscription plan': 'Abonnement',
+  'Remaining credits': 'Crédits restants',
+  'Credits exhausted': 'Crédits épuisés',
+  'Estimated weekly reset': 'Réinitialisation prévue',
+  'Weekly reset': 'Réinitialisation hebdo.',
   user: 'utilisateur',
   assistant: 'assistant',
   thinking: 'réflexion',
@@ -246,6 +253,8 @@ export default {
     'Impossible de revenir à un tour qui a été compressé. Essayez un tour plus récent.',
   'Cannot rewind the conversation to this turn: it no longer matches the model history (for example, after a retry). Try a more recent turn.':
     "Impossible de ramener la conversation à ce tour : il ne correspond plus à l'historique du modèle (par exemple après une nouvelle tentative). Essayez un tour plus récent.",
+  'Cannot safely restore {{files}}. The files changed or their history is incomplete.':
+    'Restauration de {{files}} impossible en toute sécurité. Les fichiers ont changé ou leur historique est incomplet.',
   'File restore is unavailable for this turn (no captured file changes, or this turn predates the current session).':
     'La restauration des fichiers est indisponible pour ce tour (aucune modification capturée, ou ce tour est antérieur à la session actuelle).',
   '(+{{insertions}} -{{deletions}} in {{count}} file)':
@@ -1977,8 +1986,10 @@ export default {
     '(Utilisez les flèches ↑ ↓ pour naviguer, Enter pour sélectionner, Ctrl+C pour quitter)\n',
   'Switch to plan mode or exit plan mode':
     'Passer en mode plan ou quitter le mode plan',
-  'Set how hard reasoning-capable models think ({{tiers}}); mapped and clamped per provider.':
-    "Définit l'intensité de réflexion des modèles compatibles avec le raisonnement ({{tiers}}) ; mappée et limitée selon le fournisseur.",
+  'Set the reasoning effort for the current model.':
+    'Définir le niveau de raisonnement du modèle actuel.',
+  'The current model does not expose reasoning effort tiers.':
+    'Le modèle actuel ne permet pas de choisir le niveau de raisonnement.',
   'Exited plan mode. Previous approval mode restored.':
     "Mode plan quitté. Mode d'approbation précédent restauré.",
   'Enabled plan mode. The agent will analyze and plan without executing tools.':

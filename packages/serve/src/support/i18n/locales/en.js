@@ -8,6 +8,13 @@
 // The key serves as both the translation key and the default English text
 
 export default {
+  Usage: 'Usage',
+  Account: 'Account',
+  'Subscription plan': 'Subscription plan',
+  'Remaining credits': 'Remaining credits',
+  'Credits exhausted': 'Credits exhausted',
+  'Estimated weekly reset': 'Estimated weekly reset',
+  'Weekly reset': 'Weekly reset',
   user: 'user',
   assistant: 'assistant',
   thinking: 'thinking',
@@ -311,6 +318,8 @@ export default {
   'toolDisplayName.ExitWorktree': 'toolDisplayName.ExitWorktree',
   'toolDisplayName.Workflow': 'toolDisplayName.Workflow',
   'toolDisplayName.ReadMcpResource': 'toolDisplayName.ReadMcpResource',
+  'toolDisplayName.McpEvents': 'toolDisplayName.McpEvents',
+  'toolDisplayName.SubscribeMcpEvent': 'toolDisplayName.SubscribeMcpEvent',
   'toolDisplayName.ImageGen': 'toolDisplayName.ImageGen',
   'toolDisplayName.DownsampleImage': 'toolDisplayName.DownsampleImage',
   'toolDisplayName.DownscaleVideo': 'toolDisplayName.DownscaleVideo',
@@ -521,6 +530,8 @@ export default {
     'Cannot rewind to a turn that was compressed. Try a more recent turn.',
   'Cannot rewind the conversation to this turn: it no longer matches the model history (for example, after a retry). Try a more recent turn.':
     'Cannot rewind the conversation to this turn: it no longer matches the model history (for example, after a retry). Try a more recent turn.',
+  'Cannot safely restore {{files}}. The files changed or their history is incomplete.':
+    'Cannot safely restore {{files}}. The files changed or their history is incomplete.',
   'File restore is unavailable for this turn (no captured file changes, or this turn predates the current session).':
     'File restore is unavailable for this turn (no captured file changes, or this turn predates the current session).',
   '(+{{insertions}} -{{deletions}} in {{count}} file)':
@@ -1720,8 +1731,8 @@ export default {
     'Switch the model for this session (--fast for suggestion model, --voice for voice transcription model, [model-id] to switch immediately).',
   'Switch the model for this session (--fast for suggestion model, --voice for voice transcription model, --vision for the vision bridge model, --project to persist to project settings, --global to persist to user settings, [model-id] to switch immediately, or [model-id] [prompt] to run a one-off prompt on another model; the inline prompt is sent verbatim without @file expansion).':
     'Switch the model for this session (--fast for suggestion model, --voice for voice transcription model, --vision for the vision bridge model, --project to persist to project settings, --global to persist to user settings, [model-id] to switch immediately, or [model-id] [prompt] to run a one-off prompt on another model; the inline prompt is sent verbatim without @file expansion).',
-  'Switch the model for this session (--fast for suggestion model, --voice for voice transcription model, --vision for the vision bridge model, --compaction for chat compression model, --image for the image generation model, --project to persist to project settings, --global to persist to user settings, [model-id] to switch immediately, or [model-id] [prompt] to run a one-off prompt on another model; the inline prompt is sent verbatim without @file expansion).':
-    'Switch the model for this session (--fast for suggestion model, --voice for voice transcription model, --vision for the vision bridge model, --compaction for chat compression model, --image for the image generation model, --project to persist to project settings, --global to persist to user settings, [model-id] to switch immediately, or [model-id] [prompt] to run a one-off prompt on another model; the inline prompt is sent verbatim without @file expansion).',
+  'Switch the model for this session (--fast for suggestion model, --voice for voice transcription model, --vision for the vision bridge model, --compaction for chat compression model, --image for the image generation model, --video for the video generation model, --project to persist to project settings, --global to persist to user settings, [model-id] to switch immediately, or [model-id] [prompt] to run a one-off prompt on another model; the inline prompt is sent verbatim without @file expansion).':
+    'Switch the model for this session (--fast for suggestion model, --voice for voice transcription model, --vision for the vision bridge model, --compaction for chat compression model, --image for the image generation model, --video for the video generation model, --project to persist to project settings, --global to persist to user settings, [model-id] to switch immediately, or [model-id] [prompt] to run a one-off prompt on another model; the inline prompt is sent verbatim without @file expansion).',
   "Inline one-shot override isn't supported in this mode — run '/model {{model}}' first, then send your prompt.":
     "Inline one-shot override isn't supported in this mode — run '/model {{model}}' first, then send your prompt.",
   "Inline one-shot override can't switch providers. '{{model}}' belongs to a different provider — run '/model {{model}}' first, then send your prompt.":
@@ -1745,6 +1756,15 @@ export default {
     'Persist the model selection to the user settings (global scope)',
   'Select Fast Model': 'Select Fast Model',
   'Select Vision Model': 'Select Vision Model',
+  'Video API': 'Video API',
+  'Video Model': 'Video Model',
+  'Select Video Model': 'Select Video Model',
+  'Selected video model is unavailable.':
+    'Selected video model is unavailable.',
+  'Set the model used to generate videos':
+    'Set the model used to generate videos',
+  'Choose a unique video route with /model --video. Set videoOnly, videoProtocol, an HTTPS baseUrl and envKey in modelProviders.':
+    'Choose a unique video route with /model --video. Set videoOnly, videoProtocol, an HTTPS baseUrl and envKey in modelProviders.',
   'Select Image Model': 'Select Image Model',
   'Select Compaction Model': 'Select Compaction Model',
   'Select Voice Model': 'Select Voice Model',
@@ -2684,8 +2704,10 @@ export default {
     '(Use ↑ ↓ arrows to navigate, Enter to select, Ctrl+C to exit)\n',
   'Switch to plan mode or exit plan mode':
     'Switch to plan mode or exit plan mode',
-  'Set how hard reasoning-capable models think ({{tiers}}); mapped and clamped per provider.':
-    'Set how hard reasoning-capable models think ({{tiers}}); mapped and clamped per provider.',
+  'Set the reasoning effort for the current model.':
+    'Set the reasoning effort for the current model.',
+  'The current model does not expose reasoning effort tiers.':
+    'The current model does not expose reasoning effort tiers.',
   'Choose the output style that shapes how responses are written ({{styles}}, or a custom style name).':
     'Choose the output style that shapes how responses are written ({{styles}}, or a custom style name).',
   'It is saved but does not apply while this workspace is untrusted.':

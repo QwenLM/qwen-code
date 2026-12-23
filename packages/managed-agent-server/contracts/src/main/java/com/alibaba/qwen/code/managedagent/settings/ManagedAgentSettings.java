@@ -50,6 +50,18 @@ public interface ManagedAgentSettings {
     public Automation getAutomation();
     public Channels getChannels();
     public EventTransport getEventTransport();
+
+    default Diagnostics getDiagnostics() {
+        return () -> true;
+    }
+
+    public interface Diagnostics {
+        boolean isExposeTraceId();
+
+        default boolean isPhaseTimingsPersistenceEnabled() {
+            return true;
+        }
+    }
     public SessionStore getSessionStore();
     public ClientFiles getClientFiles();
     public ToolPublication getToolPublication();
@@ -75,6 +87,7 @@ public interface ManagedAgentSettings {
     public interface ModelOption {
         public String getModelId();
         public String getLabel();
+        public default List<String> getReasoningEfforts() { return List.of(); }
     }
     public interface Harness {
         public Duration getApprovalTimeout();

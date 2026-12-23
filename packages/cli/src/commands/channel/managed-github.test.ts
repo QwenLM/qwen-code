@@ -6,7 +6,7 @@
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-vi.mock('./runtime.js', () => ({
+vi.mock('@qwen-code/serve/support/commands/channel/runtime.js', () => ({
   loadChannelsConfig: vi.fn(() => ({})),
   parseConfiguredChannels: vi.fn(
     async (
@@ -29,7 +29,7 @@ vi.mock('@qwen-code/settings/config/settings.js', () => ({
     merged: { proxy: 'http://proxy.internal:8080' },
   })),
 }));
-vi.mock('./proxy.js', () => ({
+vi.mock('@qwen-code/serve/support/commands/channel/proxy.js', () => ({
   resolveProxyUrl: vi.fn(() => 'http://proxy.internal:8080'),
 }));
 

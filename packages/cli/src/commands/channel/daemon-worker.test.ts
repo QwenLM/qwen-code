@@ -9,7 +9,7 @@ import {
   CHANNEL_PROMPT_META_KEY,
 } from '@qwen-code/channel-base';
 import type { ChannelBoundSessions } from '@qwen-code/channel-base';
-import { CHANNEL_BOUND_RELAY_META_KEY } from '../../serve/channel-worker-prompt-authorization.js';
+import { CHANNEL_BOUND_RELAY_META_KEY } from '@qwen-code/serve/channel-worker-prompt-authorization.js';
 
 const mockCanonicalizeWorkspace = vi.hoisted(() => vi.fn((p: string) => p));
 const mockLoadChannelsConfig = vi.hoisted(() => vi.fn());
@@ -282,11 +282,11 @@ vi.mock('@qwen-code/settings/config/settings.js', () => ({
   loadSettings: mockLoadSettings,
 }));
 
-vi.mock('./proxy.js', () => ({
+vi.mock('@qwen-code/serve/support/commands/channel/proxy.js', () => ({
   resolveProxyUrl: mockResolveProxyUrl,
 }));
 
-vi.mock('./runtime.js', () => ({
+vi.mock('@qwen-code/serve/support/commands/channel/runtime.js', () => ({
   createChannel: mockCreateChannel,
   daemonChannelLoopPath: mockDaemonChannelLoopPath,
   daemonChannelStateDir: mockDaemonChannelStateDir,
@@ -304,10 +304,13 @@ vi.mock('./runtime.js', () => ({
   sessionsPath: mockSessionsPath,
 }));
 
-vi.mock('./observed-contact-store.js', () => ({
-  OBSERVED_CONTACT_MAX_FRESH_WITHIN_SECONDS: 365 * 24 * 60 * 60,
-  ObservedChannelContactStore: mockObservedContactStore,
-}));
+vi.mock(
+  '@qwen-code/serve/support/commands/channel/observed-contact-store.js',
+  () => ({
+    OBSERVED_CONTACT_MAX_FRESH_WITHIN_SECONDS: 365 * 24 * 60 * 60,
+    ObservedChannelContactStore: mockObservedContactStore,
+  }),
+);
 
 vi.mock('@qwen-code/channel-base', async (importOriginal) => {
   const actual =
@@ -335,7 +338,7 @@ import {
   daemonWorkerCommand,
   runChannelDaemonWorker,
 } from './daemon-worker.js';
-import { isOwnInterfaceAddress } from '../../serve/local-bind-addresses.js';
+import { isOwnInterfaceAddress } from '@qwen-code/serve/local-bind-addresses.js';
 
 const parsedTelegram = {
   name: 'telegram',
