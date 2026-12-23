@@ -69,7 +69,7 @@ import {
   type ModelPruneOutcome,
 } from './microcompaction-apply.js';
 import { buildLegacyRelevantAutoMemoryPrompt } from '../memory/recall.js';
-import { getExtractNoopSkipTurns } from '../memory/extract-cadence.js';
+import { extractSkipBudget } from '../memory/extract-cadence.js';
 import { isBelowCompactionWarn } from '../services/chatCompressionService.js';
 import { slimCompactionInput } from '../services/compactionInputSlimming.js';
 import {
@@ -3731,7 +3731,7 @@ export class LlmClient {
         sessionId,
         history,
         config: this.config,
-        ...(getExtractNoopSkipTurns() > 0 && {
+        ...(extractSkipBudget() > 0 && {
           // The next prompt's known base; see isBelowCompactionWarn.
           belowCompactionWarn: isBelowCompactionWarn(
             this.config,

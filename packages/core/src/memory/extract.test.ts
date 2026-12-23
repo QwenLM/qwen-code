@@ -106,6 +106,47 @@ describe('auto-memory extraction', () => {
     });
   });
 
+  it('consumes a valid incremental no-op and retries an unconfirmed tail', async () => {
+    vi.stubEnv('QWEN_CODE_MEMORY_INCREMENTAL_EXTRACT', '1');
+    const module = await import('./incremental-extract.js');
+    const execute = vi.spyOn(module, 'extractIncrementally');
+    const params = {
+      projectRoot,
+      sessionId: 'session-1',
+      config: mockConfig,
+      history: [{ role: 'user', parts: [{ text: 'only this time' }] }],
+    };
+    const empty = {
+      touchedTopics: [],
+      touchedProjectScope: false,
+      touchedUserScope: false,
+      hasToolActivity: false,
+    };
+    try {
+      execute.mockResolvedValueOnce(empty);
+      expect((await runAutoMemoryExtract(params)).cursor.processedOffset).toBe(
+        1,
+      );
+      await runAutoMemoryExtract(params);
+      expect(execute).toHaveBeenCalledTimes(1);
+      const update = { role: 'user', parts: [{ text: 'new rule' }] };
+      params.history.push(update);
+      execute.mockRejectedValueOnce(new Error('invalid proposal'));
+      await expect(runAutoMemoryExtract(params)).rejects.toThrow(
+        'invalid proposal',
+      );
+      execute.mockResolvedValueOnce(empty);
+      expect((await runAutoMemoryExtract(params)).cursor.processedOffset).toBe(
+        2,
+      );
+      expect(execute.mock.lastCall?.[3]).toEqual([update]);
+      expect(runAutoMemoryExtractionByAgent).not.toHaveBeenCalled();
+    } finally {
+      execute.mockRestore();
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('updates cursor and avoids duplicate writes for repeated extraction', async () => {
     vi.mocked(runAutoMemoryExtractionByAgent).mockResolvedValue({
       touchedTopics: [],

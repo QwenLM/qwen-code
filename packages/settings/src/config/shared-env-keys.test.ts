@@ -5,7 +5,10 @@
  */
 
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { EXTRACT_NOOP_SKIP_TURNS_ENV } from '@qwen-code/qwen-code-core/memory/extract-cadence.js';
+import {
+  EXTRACT_NOOP_SKIP_TURNS_ENV,
+  INCREMENTAL_EXTRACT_ENV,
+} from '@qwen-code/qwen-code-core/memory/extract-cadence.js';
 import {
   acquireInheritedLoaderEnvScrub,
   clearLoaderKeyRejectionReporterIfCurrent,
@@ -67,6 +70,7 @@ describe('PROJECT_ENV_HARDCODED_EXCLUSIONS', () => {
     expect(PROJECT_ENV_HARDCODED_EXCLUSIONS).toContain(
       EXTRACT_NOOP_SKIP_TURNS_ENV,
     );
+    expect(PROJECT_ENV_HARDCODED_EXCLUSIONS).toContain(INCREMENTAL_EXTRACT_ENV);
   });
 
   // The name-only lock is a deployment policy: a repo-shipped .env, or a

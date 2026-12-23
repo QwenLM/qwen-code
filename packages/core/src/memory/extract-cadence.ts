@@ -42,3 +42,13 @@ export function getExtractNoopSkipTurns(): number {
   if (!raw || !/^\d+$/.test(raw)) return 0;
   return Math.min(Number(raw), MAX_EXTRACT_NOOP_SKIP_TURNS);
 }
+
+export const INCREMENTAL_EXTRACT_ENV = 'QWEN_CODE_MEMORY_INCREMENTAL_EXTRACT';
+
+export function incrementalExtractionEnabled(): boolean {
+  return process.env[INCREMENTAL_EXTRACT_ENV] === '1';
+}
+
+export function extractSkipBudget(): number {
+  return incrementalExtractionEnabled() ? 1 : getExtractNoopSkipTurns();
+}

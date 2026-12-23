@@ -77,7 +77,8 @@ import {
 import {
   EXTRACT_CADENCE_MAX_PENDING_ENTRIES,
   EXTRACT_TAIL_ENTRIES,
-  getExtractNoopSkipTurns,
+  extractSkipBudget,
+  incrementalExtractionEnabled,
 } from './extract-cadence.js';
 import {
   runManagedAutoMemoryDream,
@@ -710,6 +711,8 @@ export class MemoryManager {
     {
       projectRoot: string;
       armed: boolean;
+      projectMemoryOwner?: ProjectMemoryOwner;
+      timer?: NodeJS.Timeout;
       skips: number;
       lastExtractedLength: number;
       /**
@@ -1233,6 +1236,15 @@ export class MemoryManager {
     const owner =
       params.projectMemoryOwner ?? params.config?.getProjectMemoryOwner?.();
     if (owner) params = { ...params, projectMemoryOwner: owner };
+    const prior = this.extractCadence.get(params.sessionId);
+    if (
+      incrementalExtractionEnabled() &&
+      prior &&
+      (prior.projectRoot !== params.projectRoot ||
+        !isDeepStrictEqual(prior.projectMemoryOwner, owner))
+    ) {
+      this.discardExtractCadence(params.sessionId);
+    }
     const wroteUserMemory = latestHistoryWritesToUserMemory(params.history);
     if (
       historyWritesToMemory(
@@ -1279,6 +1291,11 @@ export class MemoryManager {
       } as never;
     }
 
+    if (prior?.timer) {
+      clearTimeout(prior.timer);
+      delete prior.timer;
+    }
+
     if (!options.bypassCadence && this.shouldSkipForCadence(params)) {
       const record = makeTaskRecord(
         'extract',
@@ -1287,8 +1304,9 @@ export class MemoryManager {
       );
       this.storeWith(record, {
         status: 'skipped',
-        progressText:
-          'Skipped: the last extraction saved nothing and recent turns still fit its window.',
+        progressText: incrementalExtractionEnabled()
+          ? 'Pending: combining recent turns for memory extraction.'
+          : 'Skipped: the last extraction saved nothing and recent turns still fit its window.',
         metadata: {
           skippedReason: 'cadence',
           historyLength: params.history.length,
@@ -1446,7 +1464,7 @@ export class MemoryManager {
    * {@link recordCadenceOutcome}).
    */
   private shouldSkipForCadence(params: ScheduleExtractParams): boolean {
-    const budget = getExtractNoopSkipTurns();
+    const budget = extractSkipBudget();
     const state = this.extractCadence.get(params.sessionId);
     if (budget === 0 || !state?.armed || state.skips >= budget) return false;
     // The pressure gate lives in `runExtract`, so a pressured turn can never
@@ -1473,6 +1491,37 @@ export class MemoryManager {
       pendingEntries > EXTRACT_CADENCE_MAX_PENDING_ENTRIES
     ) {
       return false;
+    }
+    if (incrementalExtractionEnabled()) {
+      const pending = params.history.slice(pendingFrom);
+      if (
+        pending.some(
+          (message) =>
+            message.role === 'user' &&
+            message.parts?.some(
+              (part) =>
+                part.text &&
+                /\b(?:remember|forget|always|never|correction|actually|instead|from now on)\b|记住|记下|更正|纠正|以后|长期|今后|改为|改成|永久|固定|约定|忘掉/iu.test(
+                  part.text,
+                ),
+            ),
+        )
+      )
+        return false;
+      // 首次提取建立游标。后续普通回合借用现有快照和关闭时的补提取路径。
+      const sessionId = params.sessionId;
+      const timer = setTimeout(() => {
+        const current = this.extractCadence.get(sessionId);
+        if (current?.timer !== timer || !current.pending) return;
+        delete current.timer;
+        void this.flushPendingExtract(
+          sessionId,
+          (current.pending.config?.getMemoryAgentTimeoutMinutes?.() ?? 2) *
+            60_000,
+        );
+      }, 30_000);
+      timer.unref();
+      state.timer = timer;
     }
     state.skips += 1;
     state.pending = this.stampExtractSeq({
@@ -1517,7 +1566,7 @@ export class MemoryManager {
       }
     }
     if (startEpoch !== this.cadenceDiscardEpoch) return;
-    if (getExtractNoopSkipTurns() === 0) {
+    if (extractSkipBudget() === 0) {
       this.extractCadence.delete(params.sessionId);
       return;
     }
@@ -1577,8 +1626,11 @@ export class MemoryManager {
       runSeq < this.seqOfExtractParams(previous);
     this.extractCadence.set(params.sessionId, {
       projectRoot: params.projectRoot,
+      projectMemoryOwner: params.projectMemoryOwner,
       armed:
-        result.extractorEngaged === true && result.touchedTopics.length === 0,
+        incrementalExtractionEnabled() ||
+        (result.extractorEngaged === true && result.touchedTopics.length === 0),
+      ...(carry && carried?.timer && { timer: carried.timer }),
       skips: carry ? (carried?.skips ?? 0) : 0,
       lastExtractedLength: params.history.length,
       lastSettledSeq: runSeq,
@@ -1668,7 +1720,10 @@ export class MemoryManager {
    */
   discardExtractCadence(...sessionIds: string[]): void {
     this.cadenceDiscardEpoch += 1;
-    for (const sessionId of sessionIds) this.extractCadence.delete(sessionId);
+    for (const sessionId of sessionIds) {
+      clearTimeout(this.extractCadence.get(sessionId)?.timer);
+      this.extractCadence.delete(sessionId);
+    }
   }
 
   /**
@@ -1694,6 +1749,8 @@ export class MemoryManager {
     ) {
       return;
     }
+    clearTimeout(state.timer);
+    delete state.timer;
     delete state.pending;
   }
 
@@ -3391,6 +3448,7 @@ export class MemoryManager {
   resetExtractStateForTests(): void {
     MemoryManager.activeExtracts.clear();
     MemoryManager.extractQueued.clear();
+    for (const entry of this.extractCadence.values()) clearTimeout(entry.timer);
     this.extractCadence.clear();
     this.extractFlushRuns.clear();
     // Bump (never re-zero) the discard epoch: a run that started before the

@@ -13,7 +13,11 @@ import {
   ensureAutoMemoryScaffold,
   ensureUserAutoMemoryScaffold,
 } from './store.js';
-import { runAutoMemoryExtractionByAgent } from './extractionAgentPlanner.js';
+import { incrementalExtractionEnabled } from './extract-cadence.js';
+import {
+  runAutoMemoryExtractionByAgent,
+  uncoveredParkedPrefix,
+} from './extractionAgentPlanner.js';
 import {
   rebuildProjectMemoryIndexLocked,
   rebuildManagedAutoMemoryIndex,
@@ -259,13 +263,31 @@ export async function runAutoMemoryExtract(
   const lateMismatch = getSessionMismatchResult(params.sessionId, config, now);
   if (lateMismatch) return lateMismatch;
 
-  const agentResult = await runAutoMemoryExtractionByAgent(
-    config,
-    params.projectRoot,
-    params.skippedHistory,
-    params.abortSignal,
-    owner,
-  );
+  let incremental;
+  if (incrementalExtractionEnabled()) {
+    const { extractIncrementally } = await import('./incremental-extract.js');
+    const tail = params.history.slice(startOffset);
+    const prefix = params.skippedHistory
+      ? uncoveredParkedPrefix(params.skippedHistory, tail)
+      : [];
+    incremental = await extractIncrementally(
+      config,
+      params.projectRoot,
+      params.sessionId,
+      prefix.length ? [...prefix, ...tail] : tail,
+      owner,
+      params.abortSignal,
+    );
+  }
+  const agentResult =
+    incremental ??
+    (await runAutoMemoryExtractionByAgent(
+      config,
+      params.projectRoot,
+      params.skippedHistory,
+      params.abortSignal,
+      owner,
+    ));
 
   const { failure, touchedTopics, touchedProjectScope, touchedUserScope } =
     agentResult;
@@ -302,6 +324,7 @@ export async function runAutoMemoryExtract(
     });
   }
   if (failure) throw failure.error;
+  if (incremental) params.abortSignal?.throwIfAborted();
 
   if (touchedTopics.length > 0) {
     await bumpMetadata(
@@ -314,7 +337,9 @@ export async function runAutoMemoryExtract(
   }
 
   const madeGenuineProgress =
-    agentResult.touchedTopics.length > 0 || agentResult.hasToolActivity;
+    incremental !== undefined ||
+    agentResult.touchedTopics.length > 0 ||
+    agentResult.hasToolActivity;
 
   const cursor: AutoMemoryExtractCursor = {
     sessionId: params.sessionId,

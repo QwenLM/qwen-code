@@ -1,0 +1,27 @@
+# Incremental managed memory extraction
+
+[English](incremental-memory-extraction.md) | [简体中文](incremental-memory-extraction.zh-CN.md)
+
+## Goal and rollout
+
+Repeatedly asking a model to review tool output, find topics and edit files can cost several model requests per answer. Reduce background requests and tokens while keeping corrections available quickly. Measure the time to the final answer independently because extraction already runs in the background.
+
+Set `QWEN_CODE_MEMORY_INCREMENTAL_EXTRACT=1` in the process environment for the experiment. It takes precedence over the independent no-op cadence experiment. Project environment files cannot enable it. Leaving it unset keeps the existing path. Manual memory operations, retrieval, skills and extensions keep their existing behavior. No new store or migration is required.
+
+## Scheduling
+
+The first successful extraction establishes a cursor. Within the existing history, memory pressure and compaction limits, park one subsequent ordinary turn per session. Run on the next turn or flush that snapshot after 30 seconds. The timer starts on scheduling, runs independently of the foreground loop and does not keep the process alive. Explicit memory and correction cues in English and Chinese bypass batching. An active extraction still serializes work in the project queue.
+
+Reuse the existing close flush and discard boundaries. A manual memory write skips its own extraction and preserves the earlier pending snapshot. Replaced snapshots and changed sessions, owners or projects cannot trigger a stale write. Process exit or a history reset can discard a pending turn before its timer fires. Other languages and implicit corrections may wait until the next batch.
+
+## Decision and commit
+
+Read the unprocessed user statements and any uncovered parked prefix. Drop tool responses, model output, reminders, async hook context and exact progress-only or retry prompts. Return a local no-op when no statements remain. For a normal batch, provide up to eight matching private topics and ask for up to six changes in a single structured side query. This uses the configured fast model when available and otherwise the session model.
+
+Require a verbatim passage and check the document format, scope, duplicate bodies, secrets and candidate IDs. The model cannot name a file path. The runtime creates one fact per topic and limits incremental edits to its generated topics. It uses the scoped file tools, rechecks the selected version before an edit and preserves protected paths, permissions and index maintenance. A valid no-op advances the cursor. A failed or partial write leaves the batch retryable and uses existing index repair. The file operations are not an atomic transaction.
+
+Inputs over 16,000 characters, detected references to previous results, an unavailable user scan and proposed edits to legacy topics use the existing extractor. These paths may take multiple requests. The structured path treats tool observations as session context. It can miss facts implied by earlier context or accept an incidental project identifier.
+
+## Acceptance and follow-up
+
+Check scheduling races, correction priority, duplicate suppression, version conflicts, permission denial, cancellation and retry. Pair multi-turn sessions with identical tool data and isolated memory roots. Require fewer extraction requests and tokens, check durable rules and one-off instructions, then exercise each rule in a fresh session. Report foreground time, time until background work settles and complete answer accuracy separately. Evaluate implicit corrections, long-term recall, provider support and foreground latency before considering default enablement.
