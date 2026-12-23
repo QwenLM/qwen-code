@@ -56,9 +56,12 @@ describe('aot-preview-release', () => {
       expect(formatAotPreviewTag('v0.30.8-preview.0')).toBe(
         'bun-aot-preview-v0.30.8-preview.0',
       );
+      expect(formatAotPreviewTag('0.30.8-r2')).toBe(
+        'bun-aot-preview-v0.30.8-r2',
+      );
     });
 
-    it.each(['0.30.8-r2', '0.30.8-r', 'latest', '0.30.8+meta'])(
+    it.each(['0.30.8-r0', '0.30.8-r', 'latest', '0.30.8+meta'])(
       'rejects invalid or reserved-suffix version %s',
       (version) => {
         expect(() => formatAotPreviewTag(version)).toThrow(

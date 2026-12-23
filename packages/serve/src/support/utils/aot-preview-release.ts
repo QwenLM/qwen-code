@@ -60,14 +60,11 @@ export function parseAotPreviewTag(raw: string): ParsedAotPreviewTag | null {
 
 export function formatAotPreviewTag(version: string): string {
   const bare = version.startsWith('v') ? version.slice(1) : version;
-  if (
-    RESERVED_REVISION_SUFFIX_RE.test(bare) ||
-    !CONCRETE_VERSION_RE.test(bare) ||
-    semver.valid(bare) === null
-  ) {
+  const parsed = parseAotPreviewTag(`${AOT_PREVIEW_TAG_PREFIX}${bare}`);
+  if (!parsed) {
     throw new Error(`Invalid Bun AOT preview version: ${version}`);
   }
-  return `${AOT_PREVIEW_TAG_PREFIX}${bare}`;
+  return parsed.tag;
 }
 
 export function aotPreviewArchiveName(target: string): string {
