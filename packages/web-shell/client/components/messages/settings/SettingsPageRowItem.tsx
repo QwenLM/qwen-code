@@ -17,6 +17,7 @@ import {
 import { ArrowKeyHistoryContext } from '../../../WebShellContexts';
 import { useBrowserNotificationSettings } from '../../../browser-turn-notifications';
 import { ReadAloudSettingsRow } from '../../../read-aloud/ReadAloudSettingsRow';
+import { MarkdownSelectionActionsSettingsRow } from '../../artifacts/MarkdownSelectionActionsSettingsRow';
 import { LiveVoiceSettingsCard } from '../../../live/LiveVoiceSettingsCard';
 import { AppearanceSettings } from '../../../themes/AppearanceSettings';
 import type { UseLiveVoiceSetupResult } from '../../../live/useLiveVoiceSetup';
@@ -606,6 +607,14 @@ export function SettingsPageRowItem({
       <div key={item.localKey}>
         {separator}
         <ReadAloudSettingsRow />
+      </div>
+    );
+  }
+  if (item.type === 'local' && item.localKey === 'markdownSelectionActions') {
+    return (
+      <div key={item.localKey}>
+        {separator}
+        <MarkdownSelectionActionsSettingsRow />
       </div>
     );
   }
