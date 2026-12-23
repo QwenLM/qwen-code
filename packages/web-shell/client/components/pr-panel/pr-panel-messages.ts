@@ -213,6 +213,20 @@ export const PR_PANEL_MESSAGES_JA: Record<string, MessageEntry> = {
   'prPanel.changes.viewOnGitHub': 'GitHub で表示',
   'prPanel.changes.diffRegionAria': (v) =>
     `${v?.['path'] ?? ''} のユニファイド差分`,
+  'prPanel.files.viewedCount': (v) =>
+    `${v?.['viewed'] ?? 0}/${v?.['total'] ?? 0} 閲覧済み`,
+  'prPanel.files.viewedCountPartial': (v) => `${v?.['viewed'] ?? 0} 閲覧済み`,
+  'prPanel.files.markViewedAria': (v) =>
+    `${v?.['path'] ?? ''} を閲覧済みにする`,
+  'prPanel.files.unmarkViewedAria': (v) =>
+    `${v?.['path'] ?? ''} の閲覧済みを解除`,
+  'prPanel.files.viewedTooltip': 'GitHub で閲覧済み',
+  'prPanel.files.markViewedTooltip': '閲覧済みにする',
+  'prPanel.files.dismissedBadge': '変更あり',
+  'prPanel.files.dismissedTooltip': '前回の閲覧後に変更されたファイルです',
+  'prPanel.files.viewedSyncFailed': 'GitHub で閲覧状態を更新できませんでした。',
+  'prPanel.files.viewedForbidden':
+    '権限がありません: GitHub で閲覧状態を更新できません。',
 };
 
 export const PR_PANEL_MESSAGES_ZH: Record<string, MessageEntry> = {
