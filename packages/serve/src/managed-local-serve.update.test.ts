@@ -530,6 +530,12 @@ describe('runManagedLocalServe update restart wiring', () => {
     const retentionError = new WorktreeRetentionFlushError([
       new Error('worktree ownership flush failed'),
     ]);
+    // Isolate the retention clause from the listener-still-open fallback.
+    const startedFrontDoor = await (mocks.startWeb.mock.results[0]!
+      .value as Promise<{
+      server?: { listening?: boolean };
+    }>);
+    if (startedFrontDoor.server) startedFrontDoor.server.listening = false;
     frontDoorClose.mockRejectedValueOnce(retentionError);
     let finishedSettled = false;
     void handle.finished.then(() => {
