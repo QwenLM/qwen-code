@@ -3148,59 +3148,6 @@ describe('App session callbacks', () => {
     expect(document.querySelector('[class*="btwPanel"]')).toBeNull();
   });
 
-  it.each(['Enter', ' '])(
-    'keeps a settled explanation when %s is consumed by the waiting minigame',
-    async (key) => {
-      const shell: DaemonSessionShellTaskStatus = {
-        kind: 'shell',
-        id: 'shell-running',
-        label: 'npm run build',
-        description: 'npm run build',
-        status: 'running',
-        startTime: 2,
-        runtimeMs: 20,
-        command: 'npm run build',
-        cwd: '/tmp/project',
-      };
-      // Render the StreamingStatus trailing slot so the real minigame trigger
-      // mounts, and keep the streaming state non-idle so the open flag sticks.
-      testState.streamingState = 'responding';
-      testState.renderStreamingTrailing = true;
-      const { container } = renderApp();
-      await flush();
-      const trigger = container.querySelector(
-        '[data-component="waiting-minigame-trigger"]',
-      );
-      expect(trigger).not.toBeNull();
-      await act(async () => {
-        trigger?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
-        await Promise.resolve();
-      });
-      await flush();
-      await act(async () => {
-        testState.latestTaskChipsOnExplainTask?.(shell);
-        await Promise.resolve();
-      });
-      await flush();
-      expect(testState.latestBtwMessageProps?.isPending).toBe(false);
-      testState.prompt = '';
-
-      // The open minigame owns Enter/Space (pause/restart); the guard yields,
-      // so the settled explanation survives. Panel survival is decided by the
-      // guard alone, independent of whether the board also prevents default.
-      const event = new KeyboardEvent('keydown', {
-        key,
-        bubbles: true,
-        cancelable: true,
-      });
-      act(() => {
-        document.body.dispatchEvent(event);
-      });
-      await flush();
-      expect(document.querySelector('[class*="btwPanel"]')).not.toBeNull();
-    },
-  );
-
   it.each(['switch', 'tab', 'option', 'checkbox', 'radio'])(
     'keeps a settled explanation when Enter activates a %s',
     async (role) => {

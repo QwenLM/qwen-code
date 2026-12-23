@@ -39,6 +39,7 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { glob } from 'glob';
 import fs from 'node:fs';
+import * as yaml from 'yaml';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const defaultRoot = join(__dirname, '..');
@@ -48,6 +49,527 @@ const defaultRoot = join(__dirname, '..');
 // staleness check with a blind spot.
 export const BUNDLED_SKILL_TEST_FILE_RE =
   /\.(?:test|spec)\.(?:d\.)?[cm]?[jt]sx?(?:\.map)?$/;
+
+export const BUNDLED_SKILLS_MANIFEST_VERSION = 1;
+export const BUNDLED_SKILLS_MANIFEST_FILENAME = 'bundled-skills-manifest.json';
+
+// Mirrors HookEventName in packages/core/src/hooks/types.ts; held in sync by
+// scripts/tests/bundled-skills-manifest.test.ts.
+export const BUNDLED_SKILL_HOOK_EVENTS = new Set([
+  'PreToolUse',
+  'PostToolUse',
+  'PostToolUseFailure',
+  'PostToolBatch',
+  'Notification',
+  'UserPromptSubmit',
+  'UserPromptExpansion',
+  'SessionStart',
+  'Stop',
+  'MessageDisplay',
+  'SubagentStart',
+  'SubagentStop',
+  'PreCompact',
+  'PostCompact',
+  'SessionEnd',
+  'SessionDelete',
+  'PermissionRequest',
+  'PermissionDenied',
+  'StopFailure',
+  'TodoCreated',
+  'TodoCompleted',
+  'InstructionsLoaded',
+  'FileChanged',
+]);
+
+const SKILL_NAME_PATTERN = /^[\p{L}\p{N}_:.-]+$/u;
+const SKILL_FRONTMATTER_RE = /^---\n([\s\S]*?)\n---(?:\n|$)([\s\S]*)$/;
+const YAML_PARSE_OPTIONS = {
+  schema: 'core',
+  customTags: (tags) =>
+    tags.filter((tag) => {
+      const uri = typeof tag === 'string' ? tag : tag.tag;
+      return (
+        uri !== 'tag:yaml.org,2002:timestamp' &&
+        uri !== 'tag:yaml.org,2002:binary' &&
+        uri !== 'timestamp' &&
+        uri !== 'binary'
+      );
+    }),
+};
+
+function sanitizeYamlValue(value) {
+  if (value === null) return undefined;
+  if (value instanceof Date) return value.toISOString();
+  if (value instanceof Uint8Array) return new TextDecoder().decode(value);
+  if (value && typeof value === 'object' && !Array.isArray(value)) {
+    return stripNullYamlValues(value);
+  }
+  if (Array.isArray(value)) {
+    return value.map(sanitizeYamlValue).filter((v) => v !== undefined);
+  }
+  return value;
+}
+
+function stripNullYamlValues(obj) {
+  const cleaned = Object.create(null);
+  for (const [key, value] of Object.entries(obj)) {
+    const sanitized = sanitizeYamlValue(value);
+    if (sanitized !== undefined) {
+      cleaned[key] = sanitized;
+    }
+  }
+  return cleaned;
+}
+
+function parseSimpleYamlValue(value) {
+  if (value === 'true') return true;
+  if (value === 'false') return false;
+  if (value === 'null') return null;
+  if (value === '') return '';
+  if (value.startsWith('"') && value.endsWith('"') && value.length >= 2) {
+    return value.slice(1, -1).replace(/\\"/g, '"').replace(/\\\\/g, '\\');
+  }
+  const num = Number(value);
+  if (!Number.isNaN(num) && Number.isFinite(num)) return num;
+  return value;
+}
+
+function parseSimpleYaml(yamlString) {
+  const lines = yamlString
+    .split('\n')
+    .filter((line) => line.trim() && !line.trim().startsWith('#'));
+  const result = Object.create(null);
+  let currentKey = '';
+  let currentArray = [];
+  let inArray = false;
+  let currentObject = Object.create(null);
+  let inObject = false;
+  let objectKey = '';
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (line.startsWith('  - ')) {
+      if (!inArray) {
+        inArray = true;
+        currentArray = [];
+      }
+      currentArray.push(parseSimpleYamlValue(line.substring(4).trim()));
+      continue;
+    }
+    if (inArray && !line.startsWith('  - ')) {
+      result[currentKey] = currentArray;
+      inArray = false;
+      currentArray = [];
+      currentKey = '';
+    }
+    if (line.startsWith('  ') && inObject) {
+      const [key, ...valueParts] = line.trim().split(':');
+      currentObject[key.trim()] = parseSimpleYamlValue(
+        valueParts.join(':').trim(),
+      );
+      continue;
+    }
+    if (inObject && !line.startsWith('  ')) {
+      result[objectKey] = currentObject;
+      inObject = false;
+      currentObject = Object.create(null);
+      objectKey = '';
+    }
+    if (line.includes(':')) {
+      const [key, ...valueParts] = line.split(':');
+      const value = valueParts.join(':').trim();
+      if (value === '') {
+        currentKey = key.trim();
+        if (i + 1 < lines.length) {
+          const nextLine = lines[i + 1];
+          if (nextLine.startsWith('  - ')) continue;
+          if (nextLine.startsWith('  ')) {
+            inObject = true;
+            objectKey = currentKey;
+            currentObject = Object.create(null);
+            currentKey = '';
+            continue;
+          }
+        }
+      } else {
+        result[key.trim()] = parseSimpleYamlValue(value);
+      }
+    }
+  }
+  if (inArray) result[currentKey] = currentArray;
+  if (inObject) result[objectKey] = currentObject;
+  return result;
+}
+
+function parseFrontmatterYaml(yamlString) {
+  try {
+    const result = yaml.parse(yamlString, YAML_PARSE_OPTIONS);
+    if (result && typeof result === 'object' && !Array.isArray(result)) {
+      return stripNullYamlValues(result);
+    }
+  } catch {
+    // Match packages/core/src/utils/yaml-parser.ts fallback behavior.
+  }
+  return stripNullYamlValues(parseSimpleYaml(yamlString));
+}
+
+function isPlainRecord(value) {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function normalizeManifestTimeout(value) {
+  return typeof value === 'number' && Number.isFinite(value)
+    ? value
+    : undefined;
+}
+
+function normalizeManifestString(value) {
+  return typeof value === 'string' ? value : undefined;
+}
+
+function normalizeManifestShell(value) {
+  if (value === 'powershell') return 'powershell';
+  if (value) return 'bash';
+  return undefined;
+}
+
+function normalizeManifestOnFailure(value) {
+  return value === 'continue' || value === 'block' ? value : undefined;
+}
+
+function normalizeManifestHeaders(value) {
+  if (!isPlainRecord(value)) return undefined;
+  return Object.fromEntries(
+    Object.entries(value).filter(([, item]) => typeof item === 'string'),
+  );
+}
+
+function normalizeManifestAllowedEnvVars(value) {
+  if (!Array.isArray(value)) return undefined;
+  return value.filter((item) => typeof item === 'string');
+}
+
+function parseSkillHooksForManifest(hooksRaw) {
+  const hooks = {};
+  for (const [eventName, matchersRaw] of Object.entries(hooksRaw)) {
+    if (
+      !BUNDLED_SKILL_HOOK_EVENTS.has(eventName) ||
+      !Array.isArray(matchersRaw)
+    ) {
+      continue;
+    }
+    const matchers = [];
+    for (const matcherRaw of matchersRaw) {
+      if (!isPlainRecord(matcherRaw)) continue;
+      const matcherHooksRaw = matcherRaw.hooks;
+      if (!Array.isArray(matcherHooksRaw)) continue;
+      const matcher = matcherRaw.matcher;
+      if (matcher !== undefined && typeof matcher !== 'string') continue;
+      const parsedHooks = [];
+      for (const hookRaw of matcherHooksRaw) {
+        if (!isPlainRecord(hookRaw)) continue;
+        const timeout = normalizeManifestTimeout(hookRaw.timeout);
+        const statusMessage = normalizeManifestString(hookRaw.statusMessage);
+        const ifCondition = normalizeManifestString(hookRaw.if);
+        if (hookRaw.type === 'command') {
+          const args = hookRaw.args;
+          if (
+            typeof hookRaw.command !== 'string' ||
+            (args !== undefined &&
+              (!Array.isArray(args) ||
+                !args.every((item) => typeof item === 'string') ||
+                hookRaw.command.trim().length === 0))
+          ) {
+            continue;
+          }
+          const rawOnFailure =
+            hookRaw.async === true && hookRaw.onFailure === 'block'
+              ? undefined
+              : hookRaw.onFailure;
+          const onFailure = normalizeManifestOnFailure(rawOnFailure);
+          const shell = normalizeManifestShell(hookRaw.shell);
+          parsedHooks.push({
+            type: 'command',
+            command: hookRaw.command,
+            ...(args !== undefined ? { args } : {}),
+            ...(timeout !== undefined ? { timeout } : {}),
+            ...(statusMessage !== undefined ? { statusMessage } : {}),
+            ...(typeof hookRaw.enabled === 'boolean'
+              ? { enabled: hookRaw.enabled }
+              : {}),
+            ...(shell !== undefined ? { shell } : {}),
+            ...(onFailure !== undefined ? { onFailure } : {}),
+            ...(ifCondition !== undefined ? { if: ifCondition } : {}),
+            ...(hookRaw.once === true ? { once: true } : {}),
+          });
+        } else if (hookRaw.type === 'http') {
+          const url = normalizeManifestString(hookRaw.url);
+          if (url === undefined) continue;
+          const headers = normalizeManifestHeaders(hookRaw.headers);
+          const allowedEnvVars = normalizeManifestAllowedEnvVars(
+            hookRaw.allowedEnvVars,
+          );
+          const onFailure = normalizeManifestOnFailure(hookRaw.onFailure);
+          parsedHooks.push({
+            type: 'http',
+            url,
+            ...(headers !== undefined ? { headers } : {}),
+            ...(allowedEnvVars !== undefined ? { allowedEnvVars } : {}),
+            ...(timeout !== undefined ? { timeout } : {}),
+            ...(statusMessage !== undefined ? { statusMessage } : {}),
+            ...(typeof hookRaw.enabled === 'boolean'
+              ? { enabled: hookRaw.enabled }
+              : {}),
+            ...(onFailure !== undefined ? { onFailure } : {}),
+            ...(ifCondition !== undefined ? { if: ifCondition } : {}),
+            ...(hookRaw.once === true ? { once: true } : {}),
+          });
+        }
+      }
+      if (parsedHooks.length > 0) {
+        matchers.push({
+          ...(matcher !== undefined ? { matcher } : {}),
+          hooks: parsedHooks,
+        });
+      }
+    }
+    if (matchers.length > 0) {
+      hooks[eventName] = matchers;
+    }
+  }
+  return hooks;
+}
+
+function parseBundledSkillEntry(content, dirName) {
+  const normalizedContent = content
+    .replace(/^\uFEFF/, '')
+    .replace(/\r\n/g, '\n')
+    .replace(/\r/g, '\n');
+  const match = normalizedContent.match(SKILL_FRONTMATTER_RE);
+  if (!match) {
+    throw new Error('Invalid format: missing YAML frontmatter');
+  }
+  const [, frontmatterYaml, body] = match;
+  const frontmatter = parseFrontmatterYaml(frontmatterYaml);
+
+  const nameRaw = frontmatter['name'];
+  const descriptionRaw = frontmatter['description'];
+  if (nameRaw == null || nameRaw === '') {
+    throw new Error('Missing "name" in frontmatter');
+  }
+  if (descriptionRaw == null || descriptionRaw === '') {
+    throw new Error('Missing "description" in frontmatter');
+  }
+
+  const name = String(nameRaw);
+  if (!SKILL_NAME_PATTERN.test(name)) {
+    throw new Error(
+      `"name" must match ${SKILL_NAME_PATTERN} (letters, digits, _, :, ., -); got "${name}"`,
+    );
+  }
+  const description = String(descriptionRaw);
+
+  let allowedTools;
+  if (frontmatter['allowedTools'] != null) {
+    if (!Array.isArray(frontmatter['allowedTools'])) {
+      throw new Error('"allowedTools" must be an array');
+    }
+    allowedTools = frontmatter['allowedTools'].map(String);
+  }
+
+  let hooks;
+  const hooksRaw = frontmatter['hooks'];
+  if (
+    hooksRaw !== undefined &&
+    typeof hooksRaw === 'object' &&
+    hooksRaw !== null &&
+    !Array.isArray(hooksRaw)
+  ) {
+    hooks = parseSkillHooksForManifest(hooksRaw);
+  }
+
+  let model;
+  if (frontmatter['model'] !== undefined) {
+    if (typeof frontmatter['model'] !== 'string') {
+      throw new Error('"model" must be a string');
+    }
+    const trimmed = frontmatter['model'].trim();
+    if (trimmed !== '' && trimmed !== 'inherit') {
+      model = trimmed;
+    }
+  }
+
+  const argumentHint =
+    typeof frontmatter['argument-hint'] === 'string'
+      ? frontmatter['argument-hint']
+      : undefined;
+  const whenToUse =
+    typeof frontmatter['when_to_use'] === 'string'
+      ? frontmatter['when_to_use']
+      : undefined;
+  const disableModelInvocationRaw = frontmatter['disable-model-invocation'];
+  const disableModelInvocation =
+    disableModelInvocationRaw === true || disableModelInvocationRaw === 'true'
+      ? true
+      : undefined;
+  const userInvocableRaw = frontmatter['user-invocable'];
+  const userInvocable =
+    userInvocableRaw === true || userInvocableRaw === 'true'
+      ? true
+      : userInvocableRaw === false || userInvocableRaw === 'false'
+        ? false
+        : undefined;
+
+  let paths;
+  const pathsRaw = frontmatter['paths'];
+  if (pathsRaw !== undefined && pathsRaw !== null) {
+    if (!Array.isArray(pathsRaw)) {
+      throw new Error('"paths" must be an array of glob patterns');
+    }
+    const cleaned = pathsRaw
+      .map((p) => String(p).trim())
+      .filter((p) => p.length > 0);
+    for (const pattern of cleaned) {
+      const normalized = pattern.replace(/\\/g, '/');
+      if (normalized.startsWith('/') || /^[A-Za-z]:/.test(normalized)) {
+        throw new Error(
+          `"paths" entry "${pattern}" looks absolute; patterns are project-root-relative — drop the leading slash / drive letter`,
+        );
+      }
+      if (normalized.split('/').some((seg) => seg === '..')) {
+        throw new Error(
+          `"paths" entry "${pattern}" contains a ".." segment that escapes the project root; patterns must stay within the project`,
+        );
+      }
+    }
+    if (cleaned.length > 0) {
+      paths = cleaned;
+    }
+  }
+
+  const priorityRaw = frontmatter['priority'];
+  const priority =
+    typeof priorityRaw === 'number' && Number.isFinite(priorityRaw)
+      ? priorityRaw
+      : undefined;
+
+  const validationErrors = [];
+  if (name.trim() === '') validationErrors.push('"name" cannot be empty');
+  if (description.trim() === '') {
+    validationErrors.push('"description" cannot be empty');
+  }
+  if (validationErrors.length > 0) {
+    throw new Error(`Validation failed: ${validationErrors.join(', ')}`);
+  }
+
+  const warnings = [];
+  if (body.trim() === '') {
+    warnings.push('Skill body is empty');
+  }
+
+  return {
+    dirName,
+    relativeFilePath: `${dirName}/SKILL.md`,
+    name,
+    description,
+    ...(allowedTools !== undefined ? { allowedTools } : {}),
+    ...(model !== undefined ? { model } : {}),
+    ...(hooks !== undefined ? { hooks } : {}),
+    ...(userInvocable !== undefined ? { userInvocable } : {}),
+    ...(disableModelInvocation !== undefined ? { disableModelInvocation } : {}),
+    ...(argumentHint !== undefined ? { argumentHint } : {}),
+    ...(whenToUse !== undefined ? { whenToUse } : {}),
+    ...(paths !== undefined ? { paths } : {}),
+    ...(priority !== undefined ? { priority } : {}),
+    ...(warnings.length > 0 ? { warnings } : {}),
+  };
+}
+
+/**
+ * Pre-parses all bundled SKILL.md frontmatter files under `bundledDir` into a
+ * compact manifest so runtime cold discovery avoids reading and YAML-parsing
+ * every bundled skill body.
+ */
+export function buildBundledSkillsManifest(bundledDir) {
+  const skills = [];
+  const parseErrors = [];
+
+  if (!existsSync(bundledDir)) {
+    return {
+      version: BUNDLED_SKILLS_MANIFEST_VERSION,
+      skills,
+      parseErrors,
+    };
+  }
+
+  const entries = fs
+    .readdirSync(bundledDir, { withFileTypes: true })
+    .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+
+  for (const entry of entries) {
+    if (
+      /\.backup-\d+-\d+$/.test(entry.name) ||
+      /\.installing-\d+-\d+$/.test(entry.name)
+    ) {
+      continue;
+    }
+
+    const isDir = entry.isDirectory();
+    const isLink = entry.isSymbolicLink();
+    if (!isDir && !isLink) continue;
+
+    const skillDir = join(bundledDir, entry.name);
+    if (isLink) {
+      try {
+        if (!statSync(skillDir).isDirectory()) continue;
+      } catch {
+        continue;
+      }
+    }
+
+    const skillFile = join(skillDir, 'SKILL.md');
+    if (!existsSync(skillFile)) continue;
+
+    const relativeFilePath = `${entry.name}/SKILL.md`;
+    let raw;
+    try {
+      raw = readFileSync(skillFile, 'utf8');
+    } catch (error) {
+      parseErrors.push({
+        relativeFilePath,
+        message: `Failed to read skill file: ${error instanceof Error ? error.message : 'Unknown error'}`,
+        code: 'FILE_ERROR',
+      });
+      continue;
+    }
+
+    try {
+      skills.push(parseBundledSkillEntry(raw, entry.name));
+    } catch (error) {
+      parseErrors.push({
+        relativeFilePath,
+        message: `Failed to parse skill file: ${error instanceof Error ? error.message : 'Unknown error'}`,
+        code: 'PARSE_ERROR',
+      });
+    }
+  }
+
+  return {
+    version: BUNDLED_SKILLS_MANIFEST_VERSION,
+    skills,
+    parseErrors,
+  };
+}
+
+export function writeBundledSkillsManifest(bundledDir) {
+  const manifest = buildBundledSkillsManifest(bundledDir);
+  writeFileSync(
+    join(bundledDir, BUNDLED_SKILLS_MANIFEST_FILENAME),
+    `${JSON.stringify(manifest)}\n`,
+    'utf8',
+  );
+  return manifest;
+}
 
 /**
  * The digest of every review source this bundle was built from.
@@ -591,6 +1113,7 @@ export function copyBundleAssets({ root = defaultRoot } = {}) {
         sourcePath === join(bundledSkillsDir, 'browser-use') ||
         sourcePath === join(bundledSkillsDir, 'computer-use'),
     });
+    writeBundledSkillsManifest(destBundledDir);
     console.log('Copied bundled skills to dist/bundled/');
   } else {
     console.warn(
