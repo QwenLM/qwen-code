@@ -32,6 +32,8 @@ import {
   IMAGE_SEARCH_DISPLAY_NAME,
   IMAGE_SEARCH_PARAM_QUERY,
   IMAGE_SEARCH_TOOL_NAME,
+  IMAGE_UNDERSTAND_DISPLAY_NAME,
+  IMAGE_UNDERSTAND_TOOL_NAME,
   NOTEBOOK_EDIT_DISPLAY_NAME,
   NOTEBOOK_EDIT_TOOL_NAME,
   ASK_USER_DISPLAY_NAME,
@@ -365,6 +367,22 @@ export function getToolUseDisplayMetadata(
         description: prompt
           ? `${Array.isArray(input['images']) && input['images'].length > 0 ? 'Editing' : 'Generating'} image: "${prompt.slice(0, 80)}${prompt.length > 80 ? '...' : ''}"`
           : describeInput(input),
+      };
+    }
+
+    case IMAGE_UNDERSTAND_TOOL_NAME: {
+      const images = input['images'];
+      const count = Array.isArray(images) ? images.length : 0;
+      const summary = count
+        ? `Analyzing ${count} ${count === 1 ? 'image' : 'images'}`
+        : 'Analyzing images';
+      const question = getStringArg(input, 'question')?.trim();
+      const preview =
+        question &&
+        `${question.slice(0, 80)}${question.length > 80 ? '...' : ''}`;
+      return {
+        displayName: IMAGE_UNDERSTAND_DISPLAY_NAME,
+        description: preview ? `${summary} · ${preview}` : summary,
       };
     }
 

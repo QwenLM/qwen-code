@@ -281,6 +281,8 @@ describe('settings presentation aliases', () => {
       'setting:usage-statistics': 'privacy.usageStatisticsEnabled',
       'setting:new-session-model': 'serve.newSessionModel',
       'setting:sub-session-model': 'serve.subSessionModel',
+      'setting:new-session-effort': 'serve.newSessionEffort',
+      'setting:sub-session-effort': 'serve.subSessionEffort',
       'setting:fast-model': 'fastModel',
       'setting:compaction-model': 'compactionModel',
       'setting:advisor-model': 'advisorModel',

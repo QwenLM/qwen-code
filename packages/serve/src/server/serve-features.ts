@@ -78,6 +78,7 @@ interface CreateServeFeaturesDeps {
   workspaceRuntimeAvailable: () => boolean;
   workspaceRuntimeStopAvailable?: () => boolean;
   localPathOpenAvailable?: boolean;
+  localFileOpenAvailable?: boolean;
   localTerminalOpenAvailable?: boolean;
   workspaceTrustHotReloadAvailable?: boolean;
   isPrimaryWorkspaceTrusted?: () => boolean;
@@ -132,6 +133,7 @@ export function createServeFeatures(
     workspaceRuntimeAvailable,
     workspaceRuntimeStopAvailable,
     localPathOpenAvailable,
+    localFileOpenAvailable,
     localTerminalOpenAvailable,
     workspaceTrustHotReloadAvailable,
   } = deps;
@@ -207,6 +209,7 @@ export function createServeFeatures(
         workspaceRuntimeStopAvailable:
           workspaceRuntimeStopAvailable?.() === true,
         localPathOpenAvailable,
+        localFileOpenAvailable,
         localTerminalOpenAvailable,
         workspaceTrustHotReloadAvailable,
         acpHttpEnabled: currentAcpHttpEnabled,

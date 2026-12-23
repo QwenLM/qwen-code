@@ -7,6 +7,106 @@
 // Traduccions en català per al CLI de Qwen Code per Jordi Mas i Hernàndez <jmas@softcatala.org>
 
 export default {
+  'Video service quota or balance exhausted. Check your credits and billing.':
+    'S’ha exhaurit la quota o el saldo del servei de vídeo. Comproveu els crèdits i la facturació.',
+  'Reopen this session to resume tracking.':
+    'Torneu a obrir la sessió per reprendre el seguiment.',
+  'Reopen this session to resume downloading.':
+    'Torneu a obrir la sessió per reprendre la baixada.',
+  'Invalid video status response. Check the Base URL and video protocol, then reopen this session to resume.':
+    'Resposta d’estat de vídeo no vàlida. Comproveu l’URL base i el protocol de vídeo i torneu a obrir la sessió.',
+  'Video task {{taskId}} completed.': 'Tasca de vídeo {{taskId}} completada.',
+  'Video task {{taskId}} partially completed.':
+    'Tasca de vídeo {{taskId}} completada parcialment.',
+  'Video task {{taskId}} failed.': 'Ha fallat la tasca de vídeo {{taskId}}.',
+  'Browse files with /artifacts.': 'Exploreu els fitxers amb /artifacts.',
+  'Video file': 'Fitxer de vídeo',
+  'Last frame': 'Últim fotograma',
+  'No failed video download to retry.':
+    'No hi ha baixades de vídeo fallides per tornar a intentar.',
+  'Video download retry started.': 'S’ha reiniciat la baixada del vídeo.',
+  'Could not retry the video download.':
+    'No s’ha pogut tornar a baixar el vídeo.',
+  'No background tasks.': 'No hi ha tasques en segon pla.',
+  'Background tasks ({{count}} total)':
+    'Tasques en segon pla ({{count}} en total)',
+  'Tip: focus the Background tasks pill in the footer (use ↓ from an empty composer) and press Enter for the interactive dialog with detail view + live updates.':
+    'Consell: amb el camp buit, premeu ↓ per seleccionar les tasques al peu i després Retorn per veure els detalls i el progrés en directe.',
+  videos: 'vídeos',
+  'text to video': 'text a vídeo',
+  'frames to video': 'fotogrames a vídeo',
+  'reference to video': 'referència a vídeo',
+  'video editing': 'edició de vídeo',
+  'video extension': 'extensió de vídeo',
+  submitting: 's’està enviant',
+  submission_unknown: 'enviament sense confirmar',
+  queued: 'a la cua',
+  running: 'en execució',
+  downloading: 's’està baixant',
+  download_failed: 'ha fallat la baixada',
+  publishing: 's’està publicant',
+  partial: 'completada parcialment',
+  completed: 'completada',
+  failed: 'ha fallat',
+  unavailable: 'no disponible',
+  paused: 'en pausa',
+  pending: 'pendent',
+  saved: 'desat',
+  registered: 'registrat',
+  '1 task done': '1 tasca completada',
+  '{{count}} tasks done': '{{count}} tasques completades',
+  'Video generation failed or was canceled.':
+    'La generació del vídeo ha fallat o s’ha cancel·lat.',
+  'Remote video task is no longer available.':
+    'La tasca de vídeo remota ja no està disponible.',
+  'Video saved. Last frame unavailable.':
+    'S’ha desat el vídeo. L’últim fotograma no està disponible.',
+  'Last frame saved. Video unavailable.':
+    'S’ha desat l’últim fotograma. El vídeo no està disponible.',
+  'Some generated files could not be downloaded.':
+    'No s’han pogut baixar alguns fitxers generats.',
+  'Video task tracking paused. Reopen this session to retry.':
+    'S’ha aturat el seguiment del vídeo. Torneu a obrir la sessió per tornar-ho a provar.',
+  'Restore the original video route and credentials to resume.':
+    'Restaureu la configuració de vídeo i les credencials originals per continuar.',
+  'Restore video service authorization to resume.':
+    'Restaureu l’autorització del servei de vídeo per continuar.',
+  'Status temporarily unavailable. Retrying.':
+    'Estat temporalment no disponible. S’està tornant a provar.',
+  'File saved. Reopen this session to retry artifact registration.':
+    'S’ha desat el fitxer. Torneu a obrir la sessió per tornar a registrar l’artefacte.',
+  'Saved output is missing or has changed.':
+    'Falta el fitxer desat o ha canviat.',
+  'File saved. Retrying artifact registration.':
+    'S’ha desat el fitxer. S’està tornant a registrar l’artefacte.',
+  'Submission unconfirmed. No provider task ID was received. Background tracking is inactive. Do not resubmit before checking the provider.':
+    'Enviament sense confirmar. No s’ha rebut l’identificador de la tasca del proveïdor. El seguiment en segon pla està inactiu. Consulteu el proveïdor abans de tornar-la a enviar.',
+  Artifacts: 'Artefactes',
+  'Browse files produced across workspace sessions':
+    'Explora els fitxers generats a les sessions de l’espai de treball',
+  'Current session': 'Sessió actual',
+  'Previous sessions': 'Sessions anteriors',
+  '↑↓ Select · Enter Open · Space Preview · Esc Close':
+    '↑↓ Selecciona · Retorn Obre · Espai Previsualitza · Esc Tanca',
+  '↑↓ Select · Enter Open · Esc Back':
+    '↑↓ Selecciona · Retorn Obre · Esc Torna',
+  'Esc Back': 'Esc Torna',
+  'Loading artifacts…': 'S’estan carregant els artefactes…',
+  'No matching artifacts': 'Cap artefacte coincident',
+  'No artifacts in this workspace':
+    'No hi ha artefactes en aquest espai de treball',
+  'Some sessions could not be read.': 'No s’han pogut llegir algunes sessions.',
+  'Artifacts are unavailable in this workspace.':
+    'Els artefactes no estan disponibles en aquest espai de treball.',
+  'File changed or unavailable. Check the original path and file type.':
+    'El fitxer ha canviat o no està disponible. Comproveu el camí original i el tipus de fitxer.',
+  'Opening files requires a local desktop.':
+    'Cal un escriptori local per obrir fitxers.',
+  'Could not open this file. Check the path and default application.':
+    'No s’ha pogut obrir el fitxer. Comproveu el camí i l’aplicació predeterminada.',
+  'PNG preview unavailable. Press Esc, then Enter to open locally.':
+    'No es pot previsualitzar el PNG. Premeu Esc i després Retorn per obrir-lo localment.',
+  'toolDisplayName.VideoGen': 'Generació de vídeo',
   Usage: 'Ús',
   Account: 'Compte',
   'Subscription plan': 'Pla de subscripció',

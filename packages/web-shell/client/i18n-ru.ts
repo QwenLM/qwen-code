@@ -55,6 +55,7 @@ import { MONITOR_MESSAGES_RU } from './components/monitor/monitor-messages.js';
 import { WORKTREE_LOCK_MESSAGES_RU } from './components/dialogs/worktree-lock-messages.js';
 import { LIVE_COMMAND_MESSAGES } from './components/messages/live-command-messages.js';
 import { TASK_OBSERVABILITY_MESSAGES_RU } from './components/tasks/task-observability-messages.js';
+import { NEW_SESSION_POLICY_MESSAGES_RU } from './components/new-session-policy-messages.js';
 import { PORTABLE_SESSION_MESSAGES_RU } from './components/dialogs/portable-session-messages.js';
 import { GOAL_STAGES_MESSAGES_RU } from './components/workflow/goal-stages-messages.js';
 import { EVENT_INBOX_MESSAGES_RU } from './components/event-inbox/event-inbox-messages.js';
@@ -135,6 +136,7 @@ export const RU: Messages = {
   ...WORKTREE_LOCK_MESSAGES_RU,
   ...LIVE_COMMAND_MESSAGES.ru,
   ...TASK_OBSERVABILITY_MESSAGES_RU,
+  ...NEW_SESSION_POLICY_MESSAGES_RU,
   ...PORTABLE_SESSION_MESSAGES_RU,
   ...GOAL_STAGES_MESSAGES_RU,
   ...EVENT_INBOX_MESSAGES_RU,

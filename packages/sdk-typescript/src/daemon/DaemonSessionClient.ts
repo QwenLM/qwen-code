@@ -1373,6 +1373,8 @@ export class DaemonSessionClient {
       eventDetailMode?: 'full' | 'summary';
       messageId?: string;
       content?: PromptContentBlock[];
+      promptLinkId?: string;
+      promptLinkEdited?: boolean;
     },
   ): Promise<DaemonMidTurnMessageResult> {
     return this.client.enqueueMidTurnMessage(this.sessionId, message, {
@@ -1383,6 +1385,10 @@ export class DaemonSessionClient {
       ...(opts?.messageId ? { messageId: opts.messageId } : {}),
       ...(opts?.content && opts.content.length > 0
         ? { content: opts.content }
+        : {}),
+      ...(opts?.promptLinkId ? { promptLinkId: opts.promptLinkId } : {}),
+      ...(opts?.promptLinkEdited !== undefined
+        ? { promptLinkEdited: opts.promptLinkEdited }
         : {}),
       ...(this.clientId ? { clientId: this.clientId } : {}),
     });

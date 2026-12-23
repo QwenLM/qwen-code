@@ -32,6 +32,14 @@ import type { DaemonHostMemorySnapshot } from './host-memory-types.js';
 import type { DaemonHostResourceLimitsSnapshot } from './host-resource-limits-types.js';
 import type { DaemonTreeMemoryPressure } from './memory-pressure-types.js';
 import type { DaemonWorkspaceRemovalActivity } from './workspace-removal-types.js';
+import type { DaemonWorkspaceNewSessionPolicyPreview } from './workspace-new-session-policy.js';
+
+export type {
+  DaemonWorkspaceNewSessionEffortMode,
+  DaemonWorkspaceNewSessionModelMode,
+  DaemonWorkspaceNewSessionPolicyPreview,
+  DaemonWorkspaceNewSessionPolicyScope,
+} from './workspace-new-session-policy.js';
 
 export type {
   DaemonWorkspaceRemovalActivity,
@@ -755,11 +763,26 @@ export interface DaemonGitHubPullRequestList {
   limit?: number;
 }
 
+export type DaemonGitHubPullRequestFileViewedState =
+  | 'VIEWED'
+  | 'UNVIEWED'
+  | 'DISMISSED';
+
+export type DaemonGitHubPullRequestViewedStateStatus =
+  | 'available'
+  | 'partial'
+  | 'unavailable';
+
 /** One changed file within a pull request's file list. */
 export interface DaemonGitHubPullRequestFile {
   path: string;
   additions: number;
   deletions: number;
+  /**
+   * GitHub's native per-viewer file viewed state (`VIEWED` / `UNVIEWED` /
+   * `DISMISSED`). Omitted when unavailable or unrecognized.
+   */
+  viewedState?: DaemonGitHubPullRequestFileViewedState;
 }
 
 /** Response from `GET /workspaces/:workspace/github/prs/:number/files`. */
@@ -776,6 +799,10 @@ export interface DaemonGitHubPullRequestFiles {
   deletions: number;
   /** The PR head commit (`headRefOid`), for scoping commit fallback. */
   headSha: string;
+  /** GraphQL PR node ID (e.g. `PR_kwDO...`) when returned by GitHub. */
+  prNodeId?: string;
+  /** Authoritative read status for per-file `viewedState`. */
+  viewedStateStatus?: DaemonGitHubPullRequestViewedStateStatus;
 }
 
 /** Response from `POST /workspaces/:workspace/github/prs/create`. */
@@ -2965,6 +2992,7 @@ export interface DaemonWorkspaceProvidersStatus {
   initialized: boolean;
   acpChannelLive?: boolean;
   current?: DaemonWorkspaceProviderCurrent;
+  newSessionPolicy?: DaemonWorkspaceNewSessionPolicyPreview;
   approvalMode?: DaemonApprovalMode;
   providers: DaemonWorkspaceProviderStatus[];
   errors?: DaemonStatusCell[];
@@ -4700,6 +4728,7 @@ export type {
 } from './settings-types.js';
 
 export type {
+  DaemonModelCatalog,
   DaemonModelConfiguration,
   DaemonModelConfigurationPatch,
   DaemonModelConfigurationPurpose,
@@ -5272,6 +5301,7 @@ export interface DaemonMidTurnMessageResult {
   accepted: boolean;
   messageId?: string;
   reason?: 'session_idle';
+  duplicate?: boolean;
 }
 
 export interface DaemonRemoveMidTurnMessageResult {
@@ -6666,3 +6696,18 @@ export type {
   AutofixFleetCollisionGroupSummary,
   PrWatchAuditPhase,
 } from './autofix-fleet-types.js';
+
+export type LocalFileActionRequest = {
+  path: string;
+  action: 'applications' | 'open' | 'reveal';
+  applicationId?: string;
+};
+export type LocalFileActionResult = {
+  opened?: boolean;
+  applications?: Array<{
+    id: string;
+    name: string;
+    icon?: string;
+    isDefault: boolean;
+  }>;
+};

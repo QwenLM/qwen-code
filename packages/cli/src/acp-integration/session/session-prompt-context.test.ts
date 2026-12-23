@@ -36,6 +36,7 @@ import * as fsSync from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { Session } from './Session.js';
+import { getPromptClientType } from '@qwen-code/qwen-code-core/utils/invocation-context.js';
 import * as sessionReferences from '../../runtime/session-references.js';
 
 import { TEXT_ATTACHMENT_METADATA } from '@qwen-code/qwen-code-core/services/text-attachment-context.js';
@@ -243,6 +244,28 @@ describe('Session', () => {
 
       expect(result.stopReason).toBe('end_turn');
       expect(result._meta?.['qwen.branchPoint']).toEqual(branchPoint);
+    });
+
+    it.each([
+      ['web', 'web'],
+      ['vscode', 'vscode'],
+      ['spoofed', 'unknown'],
+    ])('scopes daemon sender %s to one prompt', async (sender, expected) => {
+      const observed: Array<string | undefined> = [];
+      mockChat.sendMessageStream = vi.fn().mockImplementation(() => {
+        observed.push(getPromptClientType());
+        return Promise.resolve(createEmptyStream());
+      });
+      await session.prompt(
+        {
+          sessionId: 'test-session-id',
+          prompt: [{ type: 'text', text: 'hello' }],
+          _meta: { 'qwen.clientType': sender },
+        },
+        { version: 1, sessionId: 'test-session-id', promptId: 'daemon-id' },
+      );
+      expect(observed).toEqual([expected]);
+      expect(getPromptClientType()).toBeUndefined();
     });
 
     it('installs a trusted daemon context only for the root prompt', async () => {

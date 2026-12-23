@@ -56,6 +56,7 @@ import { MONITOR_MESSAGES_EN } from './components/monitor/monitor-messages.js';
 import { WORKTREE_LOCK_MESSAGES_EN } from './components/dialogs/worktree-lock-messages.js';
 import { LIVE_COMMAND_MESSAGES } from './components/messages/live-command-messages.js';
 import { TASK_OBSERVABILITY_MESSAGES_EN } from './components/tasks/task-observability-messages.js';
+import { NEW_SESSION_POLICY_MESSAGES_EN } from './components/new-session-policy-messages.js';
 import { PORTABLE_SESSION_MESSAGES_EN } from './components/dialogs/portable-session-messages.js';
 import { GOAL_STAGES_MESSAGES_EN } from './components/workflow/goal-stages-messages.js';
 import { EVENT_INBOX_MESSAGES_EN } from './components/event-inbox/event-inbox-messages.js';
@@ -1409,6 +1410,10 @@ const EN: Messages = {
   ...(import.meta.env.MODE === 'transcript'
     ? {}
     : ({
+        'artifact.openWith': 'Open with',
+        'artifact.openFolder': 'Open containing folder',
+        'artifact.saveAs': 'Save as…',
+        'artifact.videoDecodeFailed': 'This browser could not play the video.',
         'composerMobile.expand': 'Expand editor',
         'composerMobile.tapOrHold': 'Type or hold to talk',
         'composerMobile.advancedMode': 'Switch to advanced mode',
@@ -2765,6 +2770,15 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
         'webPreview.stopCapture': 'Stop capture',
         'webPreview.stopCaptureHint':
           'Revoke the inspector bridge session and return to the direct preview',
+        'artifact.selectionPromptPlaceholder': 'Ask Qwen about this selection…',
+        'artifact.selectionPromptLabel': 'Instruction for selected text',
+        'artifact.selectionAddToChat': 'Add to chat',
+        'artifact.selectionActionRemove': 'Remove this',
+        'artifact.selectionActionRemovePrefix': 'Remove this: ',
+        'artifact.selectionActionGoDeeper': 'Go deeper',
+        'artifact.selectionActionGoDeeperPrefix': 'Go deeper on this: ',
+        'artifact.selectionActionRephrase': 'Rephrase',
+        'artifact.selectionActionRephrasePrefix': 'Rephrase this: ',
       } satisfies Messages)),
   'terminal.title': 'Terminal',
   'terminal.open': 'Open a terminal',
@@ -3277,6 +3291,38 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     : {
         'sidebar.deleteConfirmWorktreeHint':
           'Managed worktrees are removed automatically when clean; worktrees with uncommitted changes stay on disk.',
+        'sidebar.deleteConfirmIncludeChildren': (v) => {
+          const n = Number(v?.count ?? 0);
+          const count = `${n}${v?.atLeast ? '+' : ''}`;
+          const noun = n === 1 && !v?.atLeast ? 'sub-session' : 'sub-sessions';
+          return `Also delete ${count} ${noun}`;
+        },
+        'sidebar.bulkDeleteConfirmIncludeChildren': (v) => {
+          const n = Number(v?.count ?? 0);
+          const count = `${n}${v?.atLeast ? '+' : ''}`;
+          const noun = n === 1 && !v?.atLeast ? 'sub-session' : 'sub-sessions';
+          return `Also delete ${count} unselected ${noun}`;
+        },
+        'sidebar.deleteConfirmIncludeChildrenUnknown':
+          'Also delete sub-sessions (discovery incomplete)',
+        'sidebar.deleteConfirmActiveChildrenWarning': (v) => {
+          const n = Number(v?.count ?? 0);
+          const count = `${n}${v?.atLeast ? '+' : ''}`;
+          const single = n === 1 && !v?.atLeast;
+          return `${count} ${single ? 'sub-session is' : 'sub-sessions are'} still active. Deleting this session lets ${single ? 'it' : 'them'} keep running, but results cannot be delivered back.`;
+        },
+        'sidebar.deleteConfirmProtectedChildrenSkipped': (v) => {
+          const n = Number(v?.count ?? 0);
+          const count = `${n}${v?.atLeast ? '+' : ''}`;
+          const noun = n === 1 && !v?.atLeast ? 'sub-session' : 'sub-sessions';
+          return `${count} active or protected ${noun} will be skipped.`;
+        },
+        'sidebar.deleteConfirmIncludesCurrentChildHint':
+          'Includes the session currently open in this tab, which will close after deletion.',
+        'sidebar.deleteChildrenSkippedNotice': (v) => {
+          const n = Number(v?.count ?? 0);
+          return `Deleted parent session; skipped ${n} active or protected ${n === 1 ? 'sub-session' : 'sub-sessions'}.`;
+        },
       }),
   'sidebar.clients': (v) => `${v?.count ?? 0} client(s)`,
   'sidebar.running': 'Running',
@@ -6244,6 +6290,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   ...WORKTREE_LOCK_MESSAGES_EN,
   ...LIVE_COMMAND_MESSAGES.en,
   ...TASK_OBSERVABILITY_MESSAGES_EN,
+  ...NEW_SESSION_POLICY_MESSAGES_EN,
   ...PORTABLE_SESSION_MESSAGES_EN,
   ...GOAL_STAGES_MESSAGES_EN,
   ...EVENT_INBOX_MESSAGES_EN,
