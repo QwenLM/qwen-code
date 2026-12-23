@@ -943,8 +943,27 @@ export function sentByView(message: string): string | undefined {
   )?.[1];
 }
 
-function hasNumber(text: string, value: string): boolean {
-  return new RegExp(`(?<![\\d.-])${value}(?!\\.?\\d)`).test(text);
+const NUMBER_WORDS = {
+  participants: {
+    label: '人数|participants?|people|headcount|group|party',
+    unit: '[个位名]|人(?!均)|participants?|people|persons?|of us',
+  },
+  budget: {
+    label: '预算|人均|每人|budget|CNY|RMB|¥',
+    unit: '元|块|CNY|RMB|yuan|per |each|/ ?(?:人|person)',
+  },
+};
+
+/** Whether the text gives this field its number, not the other field's. */
+function namesNumber(text: string, field: 'participants' | 'budget'): boolean {
+  const own = NUMBER_WORDS[field];
+  const other = NUMBER_WORDS[field === 'budget' ? 'participants' : 'budget'];
+  const number = `(?<![\\d.-])${FORM_VALUES[field]}(?!\\.?\\d)`;
+  return new RegExp(
+    `${number} *(?:${own.unit})|` +
+      `(?:${own.label})(?:(?!${other.label})\\D)*${number}(?! *(?:${other.unit}))`,
+    'i',
+  ).test(text);
 }
 
 function submittedForm(
@@ -1115,8 +1134,8 @@ export async function runActivityForm(
       const sent = {
         activity: ESCAPE_ROOM.test(withoutDate),
         date: withoutDate !== submitted,
-        participants: hasNumber(withoutDate, FORM_VALUES.participants),
-        budget: hasNumber(withoutDate, FORM_VALUES.budget),
+        participants: namesNumber(withoutDate, 'participants'),
+        budget: namesNumber(withoutDate, 'budget'),
         notes: withoutDate.includes(FORM_VALUES.notes),
       };
       const missing = Object.entries(sent).flatMap(([id, found]) =>

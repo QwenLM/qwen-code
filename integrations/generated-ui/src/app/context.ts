@@ -3,7 +3,7 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-import type { CaptureResult } from './controller.js';
+import type { Capture } from './controller.js';
 
 /** The host bounds the complete message, including its instructions and JSON. */
 const MESSAGE_LIMIT = 16 * 1024;
@@ -11,7 +11,7 @@ const MESSAGE_LIMIT = 16 * 1024;
 /** Formats captured values for the composer or for a reviewed message. */
 export function buildContextText(
   title: string,
-  capture: Extract<CaptureResult, { ok: true }>,
+  capture: Capture,
   mode: 'context' | 'continue' = 'context',
 ): string | undefined {
   const inputs = Object.fromEntries(

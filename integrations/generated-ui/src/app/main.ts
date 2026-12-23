@@ -10,8 +10,13 @@ import {
 } from '@modelcontextprotocol/ext-apps';
 import { z } from 'zod';
 import { ViewController } from './controller.js';
-import type { CaptureResult, ViewState, ViewStateHost } from './controller.js';
-import { sweep } from '../contracts.js';
+import type {
+  Capture,
+  CaptureResult,
+  ViewState,
+  ViewStateHost,
+} from './controller.js';
+import { NON_BLANK_TEXT, sweep } from '../contracts.js';
 import { buildContextText } from './context.js';
 import { translator, type MessageKey } from './messages.js';
 import { DOWNLOAD_TYPES, MAX_STATE_BYTES } from './runtime-contract.js';
@@ -78,6 +83,8 @@ let canSyncContext = false;
 let contextTimer: ReturnType<typeof setTimeout> | undefined;
 let capturingContext = false;
 let syncedContext = '';
+// The values of the view's last accepted message; never offered again.
+let deliveredContext = '';
 // Saves are sent only after the saved state was read.
 let canSaveState = false;
 let effectUnavailable = false;
@@ -195,12 +202,13 @@ function fixText(error: string): string {
 }
 
 /**
- * Sends one message for the user's click: text the view composed, which the
- * host sends at once, or a request to continue or repair, which it reviews first.
+ * Sends one message for the user's click: text the view composed from the
+ * values in `sent`, which the host sends at once, or a request to continue or
+ * repair, which it reviews first.
  */
-async function sendMessage(text: string, byView: boolean): Promise<void> {
+async function sendMessage(text: string, sent?: Capture): Promise<void> {
   if (pendingMessage) return;
-  if (!text.trim()) {
+  if (!NON_BLANK_TEXT.test(text)) {
     messageNote = 'message.notSent';
     messageDetail = '';
     renderMessage();
@@ -210,15 +218,12 @@ async function sendMessage(text: string, byView: boolean): Promise<void> {
   const previous = messageState;
   pendingMessage = attempt;
   messageState = 'pending';
-  messageNote = byView ? undefined : 'message.waitingFix';
+  messageNote = sent ? undefined : 'message.waitingFix';
   messageDetail = '';
   renderMessage();
-  // A view asks from inside its round, which settles right after.
-  await Promise.resolve();
-  if (pendingMessage !== attempt) return;
-  // The message speaks for the current values; do not attach them again.
-  clearTimeout(contextTimer);
-  if (byView) takeContext();
+  // The message speaks for the values it was written from; do not attach them.
+  const sentContext = (sent && buildContextText(documentTitle, sent)) ?? '';
+  if (sent) syncedContext = sentContext;
   let result: { isError?: boolean; _meta?: Record<string, unknown> } = {
     isError: true,
   };
@@ -230,7 +235,7 @@ async function sendMessage(text: string, byView: boolean): Promise<void> {
           {
             type: 'text',
             text,
-            ...(byView ? { _meta: { [VIEW_MESSAGE]: true } } : {}),
+            ...(sent ? { _meta: { [VIEW_MESSAGE]: true } } : {}),
           },
         ],
       },
@@ -247,7 +252,8 @@ async function sendMessage(text: string, byView: boolean): Promise<void> {
   if (!result.isError) {
     messageState = 'accepted';
     // The view's own message already shows in the conversation.
-    messageNote = byView ? undefined : 'message.accepted';
+    messageNote = sent ? undefined : 'message.accepted';
+    if (sent) deliveredContext = sentContext;
   } else if (
     outcome === 'cancelled' ||
     outcome === 'expired' ||
@@ -269,8 +275,8 @@ async function sendMessage(text: string, byView: boolean): Promise<void> {
     messageNote = 'message.unconfirmed';
   }
   // The host drops the values it holds once a message is on its way.
-  if (byView && messageState !== 'accepted') {
-    syncedContext = '';
+  if (sent && messageState !== 'accepted') {
+    syncedContext = deliveredContext;
     scheduleContextSync();
   }
   renderMessage();
@@ -293,7 +299,7 @@ function continueWithParameters(): void {
     renderMessage();
     return;
   }
-  void sendMessage(text, false);
+  void sendMessage(text);
 }
 
 async function createWorker(): Promise<Worker> {
@@ -322,10 +328,9 @@ async function createWorker(): Promise<Worker> {
   }
 }
 
-/** The current values as context, unless the host already has them. */
-function takeContext(): string | undefined {
-  if (!canSyncContext || !state.edited || state.phase !== 'ready')
-    return undefined;
+/** Offers the current values as context, unless the host already has them. */
+function syncContext(): void {
+  if (!canSyncContext || !state.edited || state.phase !== 'ready') return;
   // Capturing publishes the state again; that publish must not reschedule.
   capturingContext = true;
   let capture: CaptureResult;
@@ -334,16 +339,10 @@ function takeContext(): string | undefined {
   } finally {
     capturingContext = false;
   }
-  if (!capture.ok) return undefined;
+  if (!capture.ok) return;
   const text = buildContextText(documentTitle, capture);
-  if (text === undefined || text === syncedContext) return undefined;
+  if (text === undefined || text === syncedContext) return;
   syncedContext = text;
-  return text;
-}
-
-function syncContext(): void {
-  const text = takeContext();
-  if (text === undefined) return;
   void app
     .updateModelContext({ content: [{ type: 'text', text }] })
     .catch(() => {
@@ -421,12 +420,12 @@ const stateHost: ViewStateHost = {
   },
 };
 
-function performEffect(effect: UiEffect): void {
+function performEffect(effect: UiEffect, capture: Capture): void {
   const capabilities = app.getHostCapabilities();
   let request: Promise<unknown> | undefined;
   if (effect.kind === 'send') {
     // The user must be able to read all of what is sent for them.
-    if (canMessage) request = sendMessage(sweep(effect.text), true);
+    if (canMessage) request = sendMessage(sweep(effect.text), capture);
   } else if (effect.kind === 'copy') {
     if (capabilities?.experimental?.[COPY_CAPABILITY])
       request = hostRequest(COPY_WRITE, { text: effect.text }, z.object({}));
@@ -503,7 +502,7 @@ app.onteardown = async () => {
 };
 fixView.addEventListener('click', () => {
   if (!fixView.disabled && failure !== undefined)
-    void sendMessage(fixText(failure), false);
+    void sendMessage(fixText(failure));
 });
 continueView.addEventListener('click', () => {
   if (!continueView.disabled) continueWithParameters();

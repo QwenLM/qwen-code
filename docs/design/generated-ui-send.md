@@ -81,12 +81,14 @@ is not a slash command.
 line is shown as a label, **Sent from: RGB values**, through the same reference
 annotation that labels attached values. Before sending, the App removes
 characters a reader cannot see, such as direction overrides, by the rule it
-already applies to titles, so nothing in the message is hidden from the user.
+already applies to titles, so nothing in the message is hidden from the user. A
+text with nothing visible left is not sent.
 
 **Values above the composer.** Changed values are still attached to the next
-message the user types. A message from the view already speaks for the current
-values, so sending it removes the tag and marks those values as delivered. When
-the message is not accepted, the App offers the values again.
+message the user types. A message from the view already speaks for the values of
+its click, so sending it removes the tag and marks those values as delivered,
+even when another click is already waiting. When the message is not accepted,
+the App offers the values again, unless an earlier message delivered them.
 
 **Outcomes.** The card shows nothing when the message is accepted, because the
 conversation does. It says when nothing was sent, with the host's reason, and
@@ -140,18 +142,19 @@ with its unit, no JSON and no instructions. The handler checks the fields first.
 
 - Interpreter tests: accepted text, blank and oversized text, calls outside a
   click, and a second effect in one click.
-- App tests: one request per click, the mark, invisible characters removed,
-  values not attached again after sending and offered again after a refusal,
-  every outcome, and failure or teardown while waiting.
+- App tests: one request per click, the mark, invisible characters removed, a
+  text with nothing visible left, values not attached again after sending (also
+  with a second click waiting) and offered again after a refusal, every outcome,
+  and failure or teardown while waiting.
 - Host tests: the prompt and its label, no dialog for the bundled card, a dialog
   for an unmarked message and for any other App, a title with quotes and line
   breaks, and the message of cards recorded earlier.
 - Browser tests with the real frame, Worker and sandbox: a click that also
-  commits the focused field, keyboard activation, reviewed submission from a
-  manually installed card, a busy session, slow admission, a timeout, and
-  parking a card after sending.
-- Acceptance: the activity form is submitted through its own button, and the
-  answer uses all five values.
+  commits the focused field, a double click, keyboard activation, reviewed
+  submission from a manually installed card, a busy session, slow admission, a
+  timeout, and parking a card after sending.
+- Acceptance: the activity form is submitted through its own button, the message
+  names each number for its own field, and the answer uses all five values.
 
 ## Acceptance criteria
 

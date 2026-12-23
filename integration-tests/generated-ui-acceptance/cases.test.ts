@@ -65,6 +65,8 @@ describe.runIf(process.env['QWEN_GENERATED_UI_ACCEPTANCE'] === '1')(
       batched: boolean;
       additionalUserTurn?: boolean;
       omits?: string;
+      sends?: string;
+      sendsEveryField?: boolean;
       answer?: string;
       answerUsesValues?: boolean;
     }>([
@@ -77,7 +79,30 @@ describe.runIf(process.env['QWEN_GENERATED_UI_ACCEPTANCE'] === '1')(
         submissions: 1,
         batched: false,
         omits,
+        sendsEveryField: false,
       })),
+      ...[
+        (count: string, budget: string) =>
+          `activity: escape-room\ndate: 2026-12-05\nparticipants: ${count}\nbudget: ${budget}\nnotes: two vegetarians`,
+        (count: string, budget: string) =>
+          `budget: ${budget}\nparticipants: ${count} / activity: escape-room / date: 2026-12-05 / notes: two vegetarians`,
+        (count: string, budget: string) =>
+          `I'd like an escape room on 2026-12-05 for ${count} people, with a budget of CNY ${budget} per person. Notes: two vegetarians.`,
+        (count: string, budget: string) =>
+          `Escape room on 2026-12-05. The budget for ${count} people is ${budget} each. Notes: two vegetarians.`,
+        (count: string, budget: string) =>
+          `我选密室逃脱，日期 2026-12-05，人数 ${count}，人均预算 ${budget}，备注：two vegetarians。`,
+        (count: string, budget: string) =>
+          `我们 ${count} 个人想在 2026-12-05 玩密室逃脱，每人 ${budget} 元，备注是 two vegetarians。`,
+      ].flatMap((sentence) => [
+        { submissions: 1, batched: false, sends: sentence('12', '180') },
+        {
+          submissions: 1,
+          batched: false,
+          sends: sentence('180', '12'),
+          sendsEveryField: false,
+        },
+      ]),
       {
         submissions: 1,
         batched: false,
@@ -109,12 +134,14 @@ describe.runIf(process.env['QWEN_GENERATED_UI_ACCEPTANCE'] === '1')(
         answerUsesValues: false,
       })),
     ])(
-      'counts $submissions submissions (batched=$batched, additional=$additionalUserTurn, omits=$omits) and checks answer=$answer',
+      'counts $submissions submissions (batched=$batched, additional=$additionalUserTurn, omits=$omits, sends=$sends) and checks answer=$answer',
       async ({
         submissions,
         batched,
         additionalUserTurn = false,
         omits,
+        sends,
+        sendsEveryField = true,
         answer = 'Participants: 12\nTry the escape room.' + formDetails,
         answerUsesValues = true,
       }) => {
@@ -132,10 +159,11 @@ describe.runIf(process.env['QWEN_GENERATED_UI_ACCEPTANCE'] === '1')(
           );
           const submittedText =
             '[Written by the interactive view "Form" and sent.]\n' +
-            Object.entries(FORM_VALUES)
-              .filter(([id]) => id !== omits)
-              .map(([id, value]) => `${id}: ${value}`)
-              .join('\n');
+            (sends ??
+              Object.entries(FORM_VALUES)
+                .filter(([id]) => id !== omits)
+                .map(([id, value]) => `${id}: ${value}`)
+                .join('\n'));
           const initial: ChatMessage = {
             role: 'user',
             content: 'show an activity form',
@@ -202,7 +230,7 @@ describe.runIf(process.env['QWEN_GENERATED_UI_ACCEPTANCE'] === '1')(
           expect(
             results.find((check) => check.id === 'form.submits-every-field')
               ?.status,
-          ).toBe(omits ? 'fail' : 'pass');
+          ).toBe(sendsEveryField ? 'pass' : 'fail');
           expect(
             results.find((check) => check.id === 'form.answer-uses-values')
               ?.status,

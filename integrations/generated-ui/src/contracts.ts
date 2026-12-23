@@ -17,7 +17,7 @@ export const MAX_RESULT_CHARS = 24_000;
 export const MAX_RESULT_BYTES = 24_000;
 /** Names one card for its saved view state; not part of the document hash. */
 export const CARD_ID = /^gc_[A-Za-z0-9_-]{16,64}$/;
-const NON_BLANK_TEXT = /[^\s\u200c\u200d]/u;
+export const NON_BLANK_TEXT = /[^\s\u200c\u200d]/u;
 const textSchema = z.string({
   error: (issue) =>
     issue.code === 'invalid_type' ? 'Expected text.' : undefined,

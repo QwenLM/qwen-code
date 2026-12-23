@@ -8,7 +8,12 @@ import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createShowResult, parseToolResult } from '../contracts.js';
 import type { GeneratedDocument } from '../contracts.js';
-import type { CaptureResult, ViewState, ViewStateHost } from './controller.js';
+import type {
+  Capture,
+  CaptureResult,
+  ViewState,
+  ViewStateHost,
+} from './controller.js';
 import type { UiEffect } from './runtime-contract.js';
 
 const presentation = vi.hoisted(() => ({
@@ -16,7 +21,9 @@ const presentation = vi.hoisted(() => ({
   onDocument: undefined as ((document: GeneratedDocument) => void) | undefined,
   capture: vi.fn<() => CaptureResult>(),
   stateHost: undefined as ViewStateHost | undefined,
-  onEffect: undefined as ((effect: UiEffect) => void) | undefined,
+  onEffect: undefined as
+    | ((effect: UiEffect, capture: Capture) => void)
+    | undefined,
   onEvent: undefined as
     | ((event: {
         id: string;
@@ -132,11 +139,13 @@ const continueView = () =>
   document.getElementById('continue-analysis') as HTMLButtonElement;
 const messageState = () =>
   document.getElementById('message-status')!.dataset['state'];
-const send = (text = 'My RGB values are R=1, G=2, B=3.') =>
-  presentation.onEffect!({ kind: 'send', text });
+const perform = (effect: UiEffect, value = '8') =>
+  presentation.onEffect!(effect, capture(value));
+const send = (text = 'My RGB values are R=1, G=2, B=3.', value?: string) =>
+  perform({ kind: 'send', text }, value);
 const failed = (error = 'Script error: ReferenceError: total.') =>
   present({ phase: 'error', viewAvailable: false, error });
-const capture = (value = '8'): Extract<CaptureResult, { ok: true }> => ({
+const capture = (value = '8'): Capture => ({
   ok: true,
   snapshot: {
     schemaVersion: 1,
@@ -215,19 +224,69 @@ describe('keep chatting with the current values', () => {
     expect(bridge.updateModelContext).not.toHaveBeenCalled();
   });
 
-  it('does not attach values the view just sent, until they change', async () => {
+  it.each([false, true])(
+    'does not attach values the view just sent, until they change (queued click: %s)',
+    async (queuedClick) => {
+      await withContextHost();
+      const pending = deferred();
+      bridge.sendMessage.mockReturnValue(pending.promise);
+      ready();
+      send();
+      if (queuedClick) {
+        presentation.capture.mockReturnValue({ ok: false, reason: 'busy' });
+        present({ phase: 'running', edited: true });
+        await Promise.resolve();
+        send();
+        presentation.capture.mockReturnValue(capture());
+      }
+      present({ edited: true });
+      pending.resolve({});
+      await vi.waitFor(() => expect(messageState()).toBe('accepted'));
+      expect(bridge.sendMessage).toHaveBeenCalledOnce();
+      await new Promise((resolve) => setTimeout(resolve, 1200));
+      expect(bridge.updateModelContext).not.toHaveBeenCalled();
+      presentation.capture.mockReturnValue(capture('9'));
+      present({ edited: true });
+      await vi.waitFor(
+        () => expect(bridge.updateModelContext).toHaveBeenCalledTimes(1),
+        { timeout: 3000 },
+      );
+    },
+  );
+
+  it('does not attach delivered values again when a later click is refused', async () => {
     await withContextHost();
     ready();
     send();
-    await vi.waitFor(() => expect(bridge.sendMessage).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(messageState()).toBe('accepted'));
+    bridge.sendMessage.mockResolvedValue({
+      isError: true,
+      _meta: { 'qwen-code/message-review': 'failed' },
+    });
+    send();
+    await vi.waitFor(() => expect(text('message-status')).toBe('Not sent.'));
     await new Promise((resolve) => setTimeout(resolve, 1200));
     expect(bridge.updateModelContext).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['another message is pending', 'My rate is 9.'],
+    ['it had no visible text', '\u200d'],
+  ])('still attaches values of a click when %s', async (_, ignored) => {
+    await withContextHost();
+    bridge.sendMessage.mockReturnValue(deferred().promise);
+    ready();
+    if (ignored !== '\u200d') send();
+    send(ignored, '9');
     presentation.capture.mockReturnValue(capture('9'));
     present({ edited: true });
     await vi.waitFor(
-      () => expect(bridge.updateModelContext).toHaveBeenCalledTimes(1),
+      () => expect(bridge.updateModelContext).toHaveBeenCalledOnce(),
       { timeout: 3000 },
     );
+    expect(
+      bridge.updateModelContext.mock.calls[0][0].content[0].text,
+    ).toContain('"value": "9"');
   });
 
   it.each([
@@ -411,15 +470,18 @@ describe('messages from the view', () => {
     );
   });
 
-  it('sends nothing when no visible text is left', async () => {
-    ready();
-    send('\u200b \u202e');
-    expect(text('message-status')).toBe('Not sent.');
-    await Promise.resolve();
-    expect(bridge.sendMessage).not.toHaveBeenCalled();
-    send();
-    await vi.waitFor(() => expect(bridge.sendMessage).toHaveBeenCalledOnce());
-  });
+  it.each(['\u200b \u202e', '\u200d', '\u200c\n\u200d '])(
+    'sends nothing when no visible text is left: %j',
+    async (invisible) => {
+      ready();
+      send(invisible);
+      expect(text('message-status')).toBe('Not sent.');
+      await Promise.resolve();
+      expect(bridge.sendMessage).not.toHaveBeenCalled();
+      send();
+      await vi.waitFor(() => expect(bridge.sendMessage).toHaveBeenCalledOnce());
+    },
+  );
 
   it.each([
     ['cancelled', undefined, 'Not sent.'],
@@ -831,8 +893,8 @@ describe('copy and download from a click', () => {
       experimental: { 'qwen-code/generated-ui-copy': {} },
     });
     ready();
-    presentation.onEffect!(copy);
-    presentation.onEffect!(download);
+    perform(copy);
+    perform(download);
     expect(bridge.request).toHaveBeenCalledWith(
       {
         method: 'qwen-code/generated-ui-copy/write',
@@ -860,7 +922,7 @@ describe('copy and download from a click', () => {
     bridge.getHostCapabilities.mockReturnValue({ downloadFile: {} });
     ready();
     for (const filename of ['run.bat', 'notes.MD'])
-      presentation.onEffect!({
+      perform({
         kind: 'download',
         filename,
         mimeType: filename === 'run.bat' ? 'text/plain' : 'text/markdown',
@@ -878,7 +940,7 @@ describe('copy and download from a click', () => {
   it('encodes a download name containing an unpaired surrogate', () => {
     bridge.getHostCapabilities.mockReturnValue({ downloadFile: {} });
     ready();
-    presentation.onEffect!({ ...download, filename: '📈report\uD83D' });
+    perform({ ...download, filename: '📈report\uD83D' });
     expect(bridge.downloadFile).toHaveBeenCalledWith({
       contents: [
         {
@@ -896,12 +958,12 @@ describe('copy and download from a click', () => {
   it('says so when the host does not support the action', () => {
     bridge.getHostCapabilities.mockReturnValue({ downloadFile: {} });
     ready();
-    presentation.onEffect!(copy);
+    perform(copy);
     expect(bridge.request).not.toHaveBeenCalled();
     expect(notice().textContent).toBe(
       'This host does not support this action.',
     );
-    presentation.onEffect!(download);
+    perform(download);
     expect(notice().hidden).toBe(true);
   });
 

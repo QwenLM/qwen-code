@@ -240,6 +240,37 @@ test('sends what the view wrote as an ordinary message @smoke', async ({
   });
 });
 
+test('clicking twice sends once and does not attach the sent values again', async ({
+  page,
+}, testInfo) => {
+  const { app, daemon } = await openCards(page, testInfo, 1, {
+    ...input,
+    // The first round is slow, so the second click waits behind it.
+    javascript:
+      'var slow = true; ui.on("send", "click", function () {' +
+      ' for (var end = Date.now() + 100; slow && Date.now() < end; );' +
+      ' slow = false; ui.send("My rate is " + ui.input("rate").value + "."); });',
+  });
+  const composerTag = page.locator('[data-web-shell-composer-tag]', {
+    hasText: contextTag,
+  });
+  const status = app().locator('#message-status');
+  const view = app().frameLocator('#view');
+  const button = view.getByRole('button', { name: 'Send rate' });
+  await view.locator('#rate').fill('8');
+  await button.dblclick();
+  await expect(status).toHaveAttribute('data-state', 'accepted');
+  await page.waitForTimeout(1_200);
+  await expect(composerTag).toHaveCount(0);
+
+  // A click after the message was accepted meets the turn it started.
+  await button.click();
+  await expect(status).toContainText('Not sent. The session is busy.');
+  await page.waitForTimeout(1_200);
+  await expect(composerTag).toHaveCount(0);
+  expect(daemon.promptRequests()).toHaveLength(1);
+});
+
 test('sends from a native button activated with the keyboard', async ({
   page,
 }, testInfo) => {

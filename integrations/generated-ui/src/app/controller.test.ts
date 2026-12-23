@@ -29,7 +29,10 @@ const event = {
 const inputs = { rate: { value: '7', checked: false } };
 const controllers: ViewController[] = [];
 
-function harness(stateHost?: ViewStateHost, onEffect?: (e: UiEffect) => void) {
+function harness(
+  stateHost?: ViewStateHost,
+  onEffect?: ConstructorParameters<typeof ViewController>[5],
+) {
   const worker = {
     postMessage: vi.fn(),
     terminate: vi.fn(),
@@ -691,8 +694,26 @@ describe('current parameter snapshots', () => {
       h.complete();
       h.controller.event(click);
       h.reply({ sequence: 2, patches: [], execution: 'handled', effect: copy });
-      expect(onEffect).toHaveBeenCalledExactlyOnceWith(copy);
+      expect(onEffect).toHaveBeenCalledOnce();
+      expect(onEffect.mock.lastCall![0]).toEqual(copy);
       expect(h.state().effectDropped).toBeUndefined();
+    });
+
+    it('hands over the values of the click’s round while another click waits', async () => {
+      const onEffect = vi.fn();
+      const h = harness(undefined, onEffect);
+      await h.controller.receive(createShowResult(document));
+      h.complete();
+      h.controller.event(click);
+      h.controller.event(click);
+      h.reply({ sequence: 2, patches: [], execution: 'handled', effect: copy });
+      expect(h.state().phase).toBe('running');
+      h.complete(3);
+      expect(h.state().phase).toBe('ready');
+      expect(onEffect).toHaveBeenCalledExactlyOnceWith(
+        copy,
+        h.controller.captureSnapshot(),
+      );
     });
 
     it('forwards a send only for a trusted button activation', async () => {
@@ -709,7 +730,8 @@ describe('current parameter snapshots', () => {
 
       h.controller.event({ ...click, id: 'send', sendAllowed: true });
       h.reply({ sequence: 3, patches: [], execution: 'handled', effect: send });
-      expect(onEffect).toHaveBeenCalledExactlyOnceWith(send);
+      expect(onEffect).toHaveBeenCalledOnce();
+      expect(onEffect.mock.lastCall![0]).toEqual(send);
     });
 
     it.each(['applied', 'superseded'] as const)(
@@ -738,7 +760,8 @@ describe('current parameter snapshots', () => {
           execution: 'handled',
           effect: copy,
         });
-        expect(onEffect).toHaveBeenCalledExactlyOnceWith(copy);
+        expect(onEffect).toHaveBeenCalledOnce();
+        expect(onEffect.mock.lastCall![0]).toEqual(copy);
         expect(h.state().effectDropped).toBeUndefined();
       },
     );
