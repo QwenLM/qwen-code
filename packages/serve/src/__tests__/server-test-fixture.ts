@@ -745,6 +745,7 @@ const EXPECTED_STAGE1_FEATURES = [
   'workspace_github_pr_decision',
   'workspace_github_pr_actions',
   'workspace_github_pr_discussion',
+  'workspace_github_pr_file_diff',
   'workspace_git_log_exclude_refs',
   'workspace_git_worktrees',
   'workspace_git_check_ignore',
@@ -796,6 +797,7 @@ const EXPECTED_STAGE1_FEATURES = [
   'workspace_persisted_transcript',
   'workspace_session_export',
   'workspace_session_bundle_export_v1',
+  'workspace_session_bundle_export_files_v1',
   'workspace_session_import_v1',
   'workspace_archived_session_export',
   'workspace_session_live_state',
@@ -904,6 +906,7 @@ const EXPECTED_REGISTERED_FEATURES = [
       f !== 'workspace_github_pr_decision' &&
       f !== 'workspace_github_pr_actions' &&
       f !== 'workspace_github_pr_discussion' &&
+      f !== 'workspace_github_pr_file_diff' &&
       f !== 'workspace_git_log_exclude_refs' &&
       f !== 'workspace_git_worktrees' &&
       f !== 'workspace_git_check_ignore' &&
@@ -951,6 +954,7 @@ const EXPECTED_REGISTERED_FEATURES = [
       f !== 'workspace_persisted_transcript' &&
       f !== 'workspace_session_export' &&
       f !== 'workspace_session_bundle_export_v1' &&
+      f !== 'workspace_session_bundle_export_files_v1' &&
       f !== 'workspace_session_import_v1' &&
       f !== 'workspace_archived_session_export' &&
       f !== 'workspace_session_live_state' &&
@@ -988,6 +992,7 @@ const EXPECTED_REGISTERED_FEATURES = [
   'workspace_github_pr_decision',
   'workspace_github_pr_actions',
   'workspace_github_pr_discussion',
+  'workspace_github_pr_file_diff',
   'workspace_git_log_exclude_refs',
   'workspace_git_worktrees',
   'workspace_git_check_ignore',
@@ -1047,6 +1052,7 @@ const EXPECTED_REGISTERED_FEATURES = [
   'workspace_runtime_stop',
   'workspace_directories',
   'workspace_local_open',
+  'workspace_local_file_open',
   'workspace_local_terminal',
   'workspace_qualified_rest_core',
   'workspace_qualified_voice',
@@ -1061,6 +1067,7 @@ const EXPECTED_REGISTERED_FEATURES = [
   'workspace_persisted_transcript',
   'workspace_session_export',
   'workspace_session_bundle_export_v1',
+  'workspace_session_bundle_export_files_v1',
   'workspace_session_import_v1',
   'workspace_archived_session_export',
   'workspace_session_live_state',

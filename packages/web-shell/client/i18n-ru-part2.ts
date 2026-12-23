@@ -131,6 +131,10 @@ export const RU_PART2: Record<
     'Не удалось открыть предпросмотр этого DOCX. Можно скачать оригинал.',
   'docx.timeout':
     'Предпросмотр документа занял слишком много времени. Скачайте оригинал или повторите попытку.',
+  'artifact.openWith': 'Открыть с помощью',
+  'artifact.openFolder': 'Открыть папку файла',
+  'artifact.saveAs': 'Сохранить как…',
+  'artifact.videoDecodeFailed': 'Браузер не смог воспроизвести видео.',
   'artifact.openLink': 'Открыть ссылку',
   'artifact.longDocument': 'Файл большой. По умолчанию показан исходник.',
   'artifact.renderFullPreview': 'Полный предпросмотр',
@@ -385,6 +389,8 @@ export const RU_PART2: Record<
   'restartRecovery.inFlight': 'Процесс прерван',
   'restartRecovery.daemonShutdown': 'Перезапуск daemon',
   'restartRecovery.interrupted': 'Прервано',
+  'restartRecovery.circuitBroken':
+    'Автопродолжение остановлено после серии сбоев. Проверьте задачу перед продолжением или пропуском.',
   'restartRecovery.cancellationNeedsConversation':
     'Откройте разговор, чтобы подтвердить отмену.',
   'restartRecovery.notContinuable': 'Задача больше не ждёт восстановления.',

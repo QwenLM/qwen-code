@@ -2,7 +2,7 @@
 
 [English](html-source-preview-card.md) | [简体中文](html-source-preview-card.zh-CN.md)
 
-**Status: proposed.** [#21987](https://github.com/QwenLM/qwen-code/issues/21987) concerns the local HTML publisher with workspace artifact registration and saved previews enabled. This proposal changes how Web Shell presents a pair, not what either artifact owns or how long it lives.
+**Status: implemented.** [#21987](https://github.com/QwenLM/qwen-code/issues/21987) concerns the local HTML publisher with workspace artifact registration and saved previews enabled. This design changes how Web Shell presents a pair, not what either artifact owns or how long it lives.
 
 ## What the user sees
 

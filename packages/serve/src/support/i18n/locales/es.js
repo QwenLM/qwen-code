@@ -304,6 +304,7 @@ export default {
   'toolDisplayName.McpEvents': 'Eventos MCP',
   'toolDisplayName.SubscribeMcpEvent': 'Suscribirse a evento MCP',
   'toolDisplayName.ImageGen': 'Generar imagen',
+  'toolDisplayName.VideoGen': 'Generar vídeo',
   'toolDisplayName.DownsampleImage': 'Reducir imagen',
   'toolDisplayName.DownscaleVideo': 'Reducir vídeo',
   'toolDisplayName.DownsampleAudio': 'Reducir audio',

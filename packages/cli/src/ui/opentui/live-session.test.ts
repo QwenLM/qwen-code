@@ -919,6 +919,36 @@ describe('livePromptEvents', () => {
     expect(group.tools[0].detailedDisplay).not.toContain(output);
   });
 
+  it('delivers a journaled video notice only on model admission', async () => {
+    const delivery = vi.fn();
+    const send = vi.fn(function* (...args: unknown[]) {
+      expect(delivery).not.toHaveBeenCalled();
+      (args[3] as { onPromptAdmitted?: () => void }).onPromptAdmitted?.();
+      yield { type: 'content', value: 'ok' };
+    });
+    const config = Object.assign(createFakeConfig(send), {
+      getChatRecordingService: () => ({
+        recordBackgroundNotificationDelivery: delivery,
+      }),
+    });
+    await drain(
+      livePromptEvents(config, 'saved.mp4', undefined, {
+        promptId: 'notice',
+        recordedVideoTaskId: 'video:completed',
+      }),
+    );
+    expect(send).toHaveBeenCalledExactlyOnceWith(
+      'saved.mp4',
+      expect.any(AbortSignal),
+      'notice',
+      expect.objectContaining({
+        type: SendMessageType.Notification,
+        userTurn: { promptId: 'notice' },
+      }),
+    );
+    expect(delivery).toHaveBeenCalledExactlyOnceWith('video:completed', true);
+  });
+
   it('forwards string prompts as an explicit UserQuery send', async () => {
     const sendMessageStream = vi.fn(function* () {});
     const config = createFakeConfig(sendMessageStream);

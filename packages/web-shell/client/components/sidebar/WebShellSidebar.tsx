@@ -176,6 +176,7 @@ import {
   useSessionPrBindController,
 } from '../dialogs/BindSessionPrDialog';
 import { MoveSessionDialog } from '../dialogs/MoveSessionDialog';
+import { usePortableSessions } from './usePortableSessions';
 import { DialogShell } from '../dialogs/DialogShell';
 import {
   resolveWorkspaceRemovalMenuAction,
@@ -249,9 +250,12 @@ import { sessionMatchesSource as matchesSessionSource } from './sessionSearch';
 import { SessionSearchDialog } from './SessionSearchDialog';
 import { useLivePresence } from '../../live/live-presence';
 import {
+  resolveInboxDecisionScope,
   selectEventInboxWorkspaceCwds,
-  useEventInboxAttentionCount,
+  useEventInboxAttention,
 } from '../event-inbox/event-inbox-attention';
+import { groupInboxCases } from '../event-inbox/inbox-case-groups';
+import { useInboxDecisionSnapshot } from '../event-inbox/use-inbox-decision-snapshot';
 import { buildEventInboxNavEntry } from '../event-inbox/event-inbox-nav-entry';
 import { useStandaloneAttentionSessions } from '../event-inbox/use-standalone-attention-sessions';
 import {
@@ -2069,6 +2073,7 @@ export function WebShellSidebar({
   const primaryPagedSessions = useWorkspaceSessionPages({
     client: workspace.client,
     query: catalogQuery,
+    capabilities: workspace.capabilities,
     workspaceCwd: primaryWorkspaceCwd,
     firstPageSessions: primaryFirstPageSessions,
     firstPageNextCursor: primaryFirstPageNextCursor,
@@ -4106,7 +4111,17 @@ export function WebShellSidebar({
     }
     return undefined;
   }, [completedUnreadIds, getIdentityForSession, statusSessions]);
-  const eventInboxAttentionCount = useEventInboxAttentionCount({
+  const inboxDecisions = useInboxDecisionSnapshot(
+    workspace.client,
+    eventInboxNavigationEnabled
+      ? resolveInboxDecisionScope(
+          providedWorkspaces ??
+            connection.capabilities?.workspaces ??
+            workspace.capabilities?.workspaces,
+        )
+      : undefined,
+  );
+  const manualInboxAttention = useEventInboxAttention({
     client: workspace.client,
     enabled: eventInboxNavigationEnabled,
     workspaceCwds: eventInboxWorkspaceCwds,
@@ -4115,6 +4130,17 @@ export function WebShellSidebar({
     daemonIssues: daemonIssues ?? [],
     prWatchNeedsHumanCount: prWatchSummary?.needsHumanCount ?? 0,
   });
+  const eventInboxAttentionCount = useMemo(
+    () =>
+      (inboxDecisions.available
+        ? groupInboxCases(inboxDecisions.cases).length
+        : 0) + manualInboxAttention.count,
+    [
+      inboxDecisions.available,
+      inboxDecisions.cases,
+      manualInboxAttention.count,
+    ],
+  );
   const collapsedSessionStatusLabel = collapsedSessionStatus
     ? t(
         collapsedSessionStatus === 'approval'
@@ -6784,6 +6810,14 @@ export function WebShellSidebar({
   }, [connection.capabilities, workspace.capabilities, workspaces]);
 
   const navigationBase = useWebShellNavigation()?.basePath;
+  const { bundleAction, importAction, portableDialog } = usePortableSessions({
+    client: workspace.client,
+    baseUrl: workspaceOrderScope,
+    features: workspaceFeatures,
+    workspaces: sidebarWorkspaces,
+    onOpenSession: handleLoadSession,
+    onRefresh: sessionCatalogController.refreshWorkspace,
+  });
   const buildSessionActions = useCallback(
     (
       session: DaemonSessionSummary,
@@ -6997,6 +7031,16 @@ export function WebShellSidebar({
             setMoveCandidate(session);
           },
         });
+      if (
+        !standalone &&
+        trusted &&
+        !isLiveSession &&
+        !isScheduledTaskSession(session) &&
+        sessionActionItems.has('export')
+      ) {
+        const bundle = bundleAction(session, busy || running);
+        if (bundle) items.push(bundle);
+      }
       const bindPrItem: SessionActionSheetItem | null =
         !standalone &&
         sessionActionItems.has('bindPr') &&
@@ -7141,6 +7185,7 @@ export function WebShellSidebar({
       menuGroupsWorkspaceCwd,
       getMoveTargets,
       moveSubmitting,
+      bundleAction,
       canMutateSessionMetadata,
       handleBindPrFromMenu,
       buildAutofixMenuActions,
@@ -9888,6 +9933,7 @@ export function WebShellSidebar({
             onClose={bindPrDialog.close}
           />
         )}
+        {portableDialog}
         {moveCandidate && (
           <MoveSessionDialog
             targets={getMoveTargets(moveCandidate)}
@@ -11216,6 +11262,9 @@ export function WebShellSidebar({
                                       workspaceIndex >= 0 &&
                                       orderedProjectWorkspaces.length > 1;
                                     const menuActions: WorkspaceMenuActions = {
+                                      importSessions: overloadPaused
+                                        ? undefined
+                                        : importAction(ws),
                                       ...(canTrust
                                         ? {
                                             trust: () =>

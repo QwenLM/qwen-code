@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { serveCommandMetadata } from '@qwen-code/serve/support/commands/serve-command-metadata.js';
+
 export const commandMetadata = {
   mcp: {
     command: 'mcp',
@@ -26,27 +28,14 @@ export const commandMetadata = {
     aliases: ['hook'],
     describe: 'List, diagnose, disable, enable and remove hooks.',
   },
-  channel: {
-    command: 'channel',
-    describe: 'Manage messaging channels (Telegram, Discord, etc.)',
-  },
+  channel: serveCommandMetadata.channel,
   board: {
     command: 'board',
     describe: 'Share work with other agents through a board',
   },
-  serve: {
-    command: 'serve',
-    describe:
-      'Run Qwen Code as a local HTTP daemon (Stage 1 experimental: --http-bridge)',
-  },
-  daemon: {
-    command: 'daemon',
-    describe: 'Inspect and control local qwen serve daemons',
-  },
-  attach: {
-    command: 'attach',
-    describe: 'Attach a terminal to a running daemon session',
-  },
+  serve: serveCommandMetadata.serve,
+  daemon: serveCommandMetadata.daemon,
+  attach: serveCommandMetadata.attach,
   sessions: {
     command: 'sessions',
     describe: 'Manage Qwen Code sessions',
