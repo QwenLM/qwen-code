@@ -14,6 +14,7 @@ import * as messages from './context-compression-ux-messages';
 import {
   CONTEXT_COMPRESSION_UX_MESSAGES_AR,
   CONTEXT_COMPRESSION_UX_MESSAGES_EN,
+  CONTEXT_COMPRESSION_UX_MESSAGES_JA,
   CONTEXT_COMPRESSION_UX_MESSAGES_RU,
   CONTEXT_COMPRESSION_UX_MESSAGES_ZH,
   CONTEXT_COMPRESSION_UX_MESSAGES_ZH_TW,
@@ -57,6 +58,9 @@ describe('context compression UX messages', () => {
     expect(getTranslator('ar')('contextCompressionUx.compressing')).toBe(
       'جارٍ ضغط السياق…',
     );
+    expect(getTranslator('ja')('contextCompressionUx.compressing')).toBe(
+      'コンテキストを圧縮中…',
+    );
     expect(
       getTranslator('en')('contextCompressionUx.elapsedSeconds', {
         seconds: 5,
@@ -96,6 +100,7 @@ describe('context compression UX messages', () => {
       ['ZH_TW', CONTEXT_COMPRESSION_UX_MESSAGES_ZH_TW],
       ['RU', CONTEXT_COMPRESSION_UX_MESSAGES_RU],
       ['AR', CONTEXT_COMPRESSION_UX_MESSAGES_AR],
+      ['JA', CONTEXT_COMPRESSION_UX_MESSAGES_JA],
     ] as const) {
       expect(`${name}:${Object.keys(catalog).sort().join(',')}`).toBe(
         `${name}:${enKeys.join(',')}`,
@@ -136,7 +141,7 @@ describe('context compression UX messages', () => {
           enA !== enB,
       );
       if (activeParams.length > 0) interpolatedKeyCount += 1;
-      for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
+      for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar', 'ja'] as const) {
         const translatedA = getTranslator(language)(key, varsA);
         const translatedB = getTranslator(language)(key, varsB);
         expect(translatedA, `${language}:${key}`).not.toBe(key);
