@@ -200,6 +200,7 @@ describe('managed-local worker-gateway config validation edge cases', () => {
       expect(fileUriConfig.dbPath).toBe(validFileUri);
       for (const invalidFileUri of [
         'file://remote.example.test/tmp/worker.db',
+        `file://LOCALHOST${path.join(root, 'upper.db')}?mode=rwc`,
         'file:%E0%A4%A',
       ]) {
         expect(() =>
@@ -210,6 +211,47 @@ describe('managed-local worker-gateway config validation edge cases', () => {
           }),
         ).toThrow(/Invalid worker gateway dbPath file URI/);
       }
+      for (const memoryUri of [
+        `file:${directoryTarget}?mode=memory`,
+        'file:?mode=memory',
+      ]) {
+        const memoryUriConfig = resolveManagedLocalWorkerGatewayConfig({
+          enabled: true,
+          entryPath: process.execPath,
+          dbPath: memoryUri,
+        });
+        expect(memoryUriConfig.mode).toBe('spawn');
+        if (memoryUriConfig.mode !== 'spawn') {
+          throw new Error('Expected spawn config');
+        }
+        expect(memoryUriConfig.dbPath).toBe(memoryUri);
+      }
+      expect(() =>
+        resolveManagedLocalWorkerGatewayConfig({
+          enabled: true,
+          entryPath: process.execPath,
+          dbPath: `file:${path.join(root, 'missing-dir', 'new.db')}?mode=rwc`,
+        }),
+      ).toThrow(/dbPath parent is not a directory/);
+      expect(() =>
+        resolveManagedLocalWorkerGatewayConfig({
+          enabled: true,
+          entryPath: process.execPath,
+          dbPath: `file:${path.join(root, 'not-created.db')}?mode=rw`,
+        }),
+      ).toThrow(/dbPath target is not a regular file/);
+      const existingRwUri = `file:${path.join(root, 'existing-rw.db')}?mode=rw`;
+      await writeFile(path.join(root, 'existing-rw.db'), '');
+      const existingRwConfig = resolveManagedLocalWorkerGatewayConfig({
+        enabled: true,
+        entryPath: process.execPath,
+        dbPath: existingRwUri,
+      });
+      expect(existingRwConfig.mode).toBe('spawn');
+      if (existingRwConfig.mode !== 'spawn') {
+        throw new Error('Expected spawn config');
+      }
+      expect(existingRwConfig.dbPath).toBe(existingRwUri);
       const memoryConfig = resolveManagedLocalWorkerGatewayConfig({
         enabled: true,
         entryPath: process.execPath,

@@ -398,9 +398,11 @@ function resolveWorkerGatewayDbPath(rawPath: string, cwd: string): string {
   }
   const isFileUri = rawPath.startsWith('file:');
   let filePath = rawPath;
+  let fileMode: string | undefined;
   if (isFileUri) {
     let rest = rawPath.slice('file:'.length);
     const suffixIndex = rest.search(/[?#]/);
+    const query = suffixIndex === -1 ? '' : rest.slice(suffixIndex);
     if (suffixIndex !== -1) {
       rest = rest.slice(0, suffixIndex);
     }
@@ -408,7 +410,7 @@ function resolveWorkerGatewayDbPath(rawPath: string, cwd: string): string {
       const slashIndex = rest.indexOf('/', 2);
       const authority =
         slashIndex === -1 ? rest.slice(2) : rest.slice(2, slashIndex);
-      if (authority && authority.toLowerCase() !== 'localhost') {
+      if (authority && authority !== 'localhost') {
         throw new Error(
           `Invalid worker gateway dbPath file URI: "${rawPath}".`,
         );
@@ -419,6 +421,34 @@ function resolveWorkerGatewayDbPath(rawPath: string, cwd: string): string {
       filePath = decodeURIComponent(rest);
     } catch {
       throw new Error(`Invalid worker gateway dbPath file URI: "${rawPath}".`);
+    }
+    if (query.startsWith('?')) {
+      for (const part of query.slice(1).split('&')) {
+        const equalsIndex = part.indexOf('=');
+        const key = (
+          equalsIndex === -1 ? part : part.slice(0, equalsIndex)
+        ).toLowerCase();
+        if (key !== 'mode') {
+          continue;
+        }
+        const value = equalsIndex === -1 ? '' : part.slice(equalsIndex + 1);
+        try {
+          fileMode = decodeURIComponent(value).toLowerCase();
+        } catch {
+          throw new Error(
+            `Invalid worker gateway dbPath file URI: "${rawPath}".`,
+          );
+        }
+      }
+    }
+    if (
+      fileMode !== undefined &&
+      !['memory', 'ro', 'rw', 'rwc'].includes(fileMode)
+    ) {
+      throw new Error(`Invalid worker gateway dbPath file URI: "${rawPath}".`);
+    }
+    if (fileMode === 'memory') {
+      return rawPath;
     }
     if (!filePath) {
       throw new Error(`Invalid worker gateway dbPath file URI: "${rawPath}".`);
@@ -464,6 +494,47 @@ function resolveWorkerGatewayDbPath(rawPath: string, cwd: string): string {
     throw new Error(
       `Worker gateway dbPath target is not a regular file: "${rawPath}" (resolved to "${resolved}").`,
     );
+  }
+  if (isFileUri) {
+    if (fileMode === 'ro' || fileMode === 'rw') {
+      throw new Error(
+        `Worker gateway dbPath target is not a regular file: "${rawPath}" (resolved to "${resolved}").`,
+      );
+    }
+    const parent = path.dirname(resolved);
+    let parentInfo;
+    try {
+      parentInfo = statSync(parent);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      let parentLink;
+      if (code === 'ENOENT' || code === 'ENOTDIR') {
+        try {
+          parentLink = lstatSync(parent);
+        } catch (lstatError) {
+          const lstatCode = (lstatError as NodeJS.ErrnoException).code;
+          if (lstatCode !== 'ENOENT' && lstatCode !== 'ENOTDIR') {
+            throw lstatError;
+          }
+        }
+      }
+      if (
+        parentLink?.isSymbolicLink() ||
+        code === 'ENOENT' ||
+        code === 'ENOTDIR'
+      ) {
+        throw new Error(
+          `Worker gateway dbPath parent is not a directory: "${rawPath}" (parent "${parent}").`,
+        );
+      }
+      throw error;
+    }
+    if (!parentInfo.isDirectory()) {
+      throw new Error(
+        `Worker gateway dbPath parent is not a directory: "${rawPath}" (parent "${parent}").`,
+      );
+    }
+    return returnPath;
   }
   let ancestor = path.dirname(resolved);
   for (;;) {
