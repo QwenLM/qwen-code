@@ -1521,7 +1521,21 @@ export interface BackgroundNotificationQueueItem {
   };
 }
 
+function notificationForModel(
+  item: QueuedBackgroundNotification,
+  text = item.modelText,
+): string {
+  if (item.enqueuedAt === undefined) return text;
+  const delay = Date.now() - item.enqueuedAt;
+  if (delay < 60_000) return text;
+  return text.replace(
+    /<\/task-notification>\s*$/,
+    `<delivery-delay-ms>${delay}</delivery-delay-ms>\n<delivery-note>This result was queued. Check whether it is still relevant before acting.</delivery-note>\n$&`,
+  );
+}
+
 interface QueuedBackgroundNotification extends BackgroundNotificationQueueItem {
+  enqueuedAt?: number;
   channelWorkflowOrigin?: ChannelWorkflowOrigin;
   continuesTodoStopGuardWorkChain: boolean;
   recordedBy?: ChatRecordingService;
@@ -5305,6 +5319,7 @@ export class Session implements SessionContext {
         .clearStatusChangeCallback(this.#statusChangeCallback);
       this.#statusChangeCallback = undefined;
     }
+    this.config.getMonitorRegistry().abortAll?.({ notify: false });
     this.config.getMonitorRegistry().setNotificationCallback(undefined);
     if (this.#monitorStatusChangeCallback) {
       this.config
@@ -5313,6 +5328,7 @@ export class Session implements SessionContext {
       this.#monitorStatusChangeCallback = undefined;
     }
     const shellRegistry = this.config.getBackgroundShellRegistry();
+    shellRegistry.abortAll?.('session_dispose');
     shellRegistry.setNotificationCallback(undefined);
     if (this.#shellStatusChangeCallback) {
       shellRegistry.clearStatusChangeCallback(this.#shellStatusChangeCallback);
@@ -11816,6 +11832,9 @@ export class Session implements SessionContext {
   }
 
   #enqueueBackgroundNotification(item: QueuedBackgroundNotification): void {
+    if (item.kind === 'shell' || item.kind === 'agent') {
+      item.enqueuedAt ??= Date.now();
+    }
     const backgroundQueue = this.notificationQueue.filter(
       (queued) => queued.kind !== 'peer',
     );
@@ -12308,7 +12327,7 @@ export class Session implements SessionContext {
           },
         );
       }
-      parts.push({ text: item.modelText });
+      parts.push({ text: notificationForModel(item) });
       await this.#emitBackgroundNotificationDisplay(item);
     }
     if (parts.length > 0) this.#activeWorkChanged();
@@ -12723,7 +12742,9 @@ export class Session implements SessionContext {
             }
             this.pendingExternalAgentContext.delete(`send:${item.taskId}`);
           }
-          const notificationParts: Part[] = [{ text: modelText }];
+          const notificationParts: Part[] = [
+            { text: notificationForModel(item, modelText) },
+          ];
           if (droppedSummary) {
             notificationParts.unshift({ text: droppedSummary.modelText });
           }

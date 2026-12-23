@@ -27,6 +27,7 @@ type MessageEntry =
 export const TASK_OBSERVABILITY_MESSAGES_EN: Record<string, MessageEntry> = {
   ...ENVIRONMENT_TASK_MESSAGES_EN,
   'tasks.action.stopping': 'Stopping…',
+  'tasks.detail.signal': 'Signal',
   'tasks.obs.processState': 'Process state',
   'tasks.obs.state.R': 'Running (R)',
   'tasks.obs.state.S': 'Sleeping (S)',
@@ -80,6 +81,7 @@ export const TASK_OBSERVABILITY_MESSAGES_EN: Record<string, MessageEntry> = {
 export const TASK_OBSERVABILITY_MESSAGES_JA: Record<string, MessageEntry> = {
   ...ENVIRONMENT_TASK_MESSAGES_JA,
   'tasks.action.stopping': '停止中…',
+  'tasks.detail.signal': 'シグナル',
   'tasks.obs.processState': 'プロセスの状態',
   'tasks.obs.state.R': '実行中 (R)',
   'tasks.obs.state.S': 'スリープ中 (S)',
@@ -137,6 +139,7 @@ export const TASK_OBSERVABILITY_MESSAGES_JA: Record<string, MessageEntry> = {
 export const TASK_OBSERVABILITY_MESSAGES_ZH: Record<string, MessageEntry> = {
   ...ENVIRONMENT_TASK_MESSAGES_ZH,
   'tasks.action.stopping': '正在停止…',
+  'tasks.detail.signal': '信号',
   'tasks.obs.processState': '进程状态',
   'tasks.obs.state.R': '运行中 (R)',
   'tasks.obs.state.S': '休眠等待 (S)',
@@ -191,6 +194,7 @@ export const TASK_OBSERVABILITY_MESSAGES_ZH: Record<string, MessageEntry> = {
 export const TASK_OBSERVABILITY_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   ...ENVIRONMENT_TASK_MESSAGES_ZH_TW,
   'tasks.action.stopping': '正在停止…',
+  'tasks.detail.signal': '訊號',
   'tasks.obs.processState': '處理程序狀態',
   'tasks.obs.state.R': '執行中 (R)',
   'tasks.obs.state.S': '休眠等待 (S)',
@@ -245,6 +249,7 @@ export const TASK_OBSERVABILITY_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
 export const TASK_OBSERVABILITY_MESSAGES_RU: Record<string, MessageEntry> = {
   ...ENVIRONMENT_TASK_MESSAGES_RU,
   'tasks.action.stopping': 'Остановка…',
+  'tasks.detail.signal': 'Сигнал',
   'tasks.obs.processState': 'Состояние процесса',
   'tasks.obs.state.R': 'Выполняется (R)',
   'tasks.obs.state.S': 'Ожидание (S)',
@@ -301,6 +306,7 @@ export const TASK_OBSERVABILITY_MESSAGES_RU: Record<string, MessageEntry> = {
 export const TASK_OBSERVABILITY_MESSAGES_AR: Record<string, MessageEntry> = {
   ...ENVIRONMENT_TASK_MESSAGES_AR,
   'tasks.action.stopping': 'جارٍ الإيقاف…',
+  'tasks.detail.signal': 'الإشارة',
   'tasks.obs.processState': 'حالة العملية',
   'tasks.obs.state.R': 'قيد التشغيل (R)',
   'tasks.obs.state.S': 'في وضع السكون (S)',

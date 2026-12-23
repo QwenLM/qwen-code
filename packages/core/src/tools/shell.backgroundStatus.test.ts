@@ -79,6 +79,7 @@ describe('background shell status sidecar (integration, real spawn)', () => {
 
     const mockConfig = {
       getCoreTools: vi.fn().mockReturnValue([]),
+      getDisabledTools: () => new Set(),
       getPermissionsAllow: vi.fn().mockReturnValue([]),
       getPermissionsAsk: vi.fn().mockReturnValue([]),
       getPermissionsDeny: vi.fn().mockReturnValue([]),
@@ -131,6 +132,44 @@ describe('background shell status sidecar (integration, real spawn)', () => {
     tmpDirs = [];
   });
 
+  it('only blocks intentional sleep for a complete running shell id in this registry', () => {
+    const shellId = 'bg_a1b2c3d4';
+    const check = (reason: string) =>
+      shellTool.validateToolParams({
+        command: `sleep 5 # intentional-sleep: ${reason}`,
+        is_background: false,
+      });
+    expect(check(shellId)).toBeNull();
+    registry.register({
+      shellId,
+      command: 'npm test',
+      cwd,
+      status: 'running',
+      startTime: Date.now(),
+      outputPath: join(cwd, 'shell.output'),
+      abortController: new AbortController(),
+    });
+    const rejection = check(`等待（${shellId}）结束`);
+    expect(rejection).toContain(`Do not sleep or poll for ${shellId}`);
+    expect(rejection).not.toContain('<task-notification>');
+    registry.setNotificationCallback(vi.fn());
+    expect(check(`wait for ${shellId}.`)).toContain(
+      `<task-notification> for ${shellId}`,
+    );
+    for (const reason of [
+      'GitHub API rate limit cooldown',
+      'wait for remote CI build',
+      '等待远端测试完成',
+      'wait for background watcher',
+      'wait for bg_12345678',
+      `x${shellId} ${shellId}0 ${shellId}_extra ${shellId}-other`,
+    ]) {
+      expect(check(reason)).toBeNull();
+    }
+    registry.complete(shellId, 0, Date.now());
+    expect(check(shellId)).toBeNull();
+  });
+
   it('reports running (with pid) while a quiet child keeps the output file empty, then completed', async () => {
     // A child that produces no output for its whole life — the #7626
     // scenario in miniature. Before the sidecar, the model's only
@@ -144,6 +183,12 @@ describe('background shell status sidecar (integration, real spawn)', () => {
     const statusPath = extractPath(text, 'status file');
     const outputPath = extractPath(text, 'output file');
 
+    expect(text).not.toMatch(
+      /task-notification|Background tasks|\/tasks|footer/,
+    );
+    expect(text).toContain(
+      `task_stop({ task_id: '${extractPath(text, 'id')}' })`,
+    );
     const running = readStatus(statusPath);
     expect(running['status']).toBe('running');
     expect(typeof running['pid']).toBe('number');
@@ -166,14 +211,30 @@ describe('background shell status sidecar (integration, real spawn)', () => {
   });
 
   it('reports failed with the exit reason for a non-zero exit', async () => {
+    const notify = vi.fn();
+    registry.setNotificationCallback(notify);
     const invocation = shellTool.build({
       command: `node -e "process.exit(3)"`,
       is_background: true,
     });
     const result = await invocation.execute(new AbortController().signal);
-    const statusPath = extractPath(String(result.llmContent), 'status file');
+    const text = String(result.llmContent);
+    const statusPath = extractPath(text, 'status file');
+    const id = extractPath(text, 'id');
+    expect(text).toContain(
+      `<task-notification> for ${id} will arrive automatically`,
+    );
+    expect(text).toContain('Do not sleep or poll');
+    expect(text).toContain('end your turn');
+    expect(text).toContain(`task_stop({ task_id: '${id}' })`);
+    expect(text).not.toMatch(/Background tasks|\/tasks|footer/);
 
     await waitFor(() => readStatus(statusPath)['status'] !== 'running');
+    expect(notify).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.stringContaining('<task-notification>'),
+      expect.objectContaining({ shellId: id }),
+    );
     const settled = readStatus(statusPath);
     expect(settled['status']).toBe('failed');
     expect(String(settled['error'])).toContain('3');

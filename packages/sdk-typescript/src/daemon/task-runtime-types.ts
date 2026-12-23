@@ -24,6 +24,7 @@ export interface DaemonSessionShellTaskStatus {
   cwd: string;
   pid?: number;
   exitCode?: number;
+  signal?: string | number;
   error?: string;
   toolUseId?: string;
 }

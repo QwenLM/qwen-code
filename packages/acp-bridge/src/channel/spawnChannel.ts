@@ -594,6 +594,9 @@ function wrapSpawnedChildAsChannel(
           },
         }
       : {}),
+    setShutdownPreparation: (prepare) => {
+      trackedChild.prepareShutdown = prepare;
+    },
     kill: () => trackedChild.terminate(),
     killSync: () => trackedChild.killSync(),
     exited: trackedChild.exited,

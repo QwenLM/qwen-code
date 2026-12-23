@@ -1000,6 +1000,71 @@ describe('BackgroundShellRegistry', () => {
       }
     });
 
+    it.each([
+      [
+        { exitCode: 3, signal: null },
+        { exitCode: 3 },
+        '<exit-code>3</exit-code>',
+      ],
+      [{ exitCode: null, signal: 15 }, { signal: 15 }, '<signal>15</signal>'],
+      [
+        { exitCode: null, signal: 'SIGTERM' },
+        { signal: 'SIGTERM' },
+        '<signal>SIGTERM</signal>',
+      ],
+    ] as const)(
+      'preserves the observed failure outcome %j',
+      (outcome, fields, xml) => {
+        const notify = vi.fn();
+        reg.setNotificationCallback(notify);
+        const e = addDir('a');
+        reg.fail('a', 'failure', 2000, outcome);
+        expect(reg.get('a')).toMatchObject({ status: 'failed', ...fields });
+        const persisted = readEvictedShellTaskFromDisk(
+          dirname(e.statusPath),
+          'a',
+        );
+        expect(persisted).toMatchObject({ status: 'failed', ...fields });
+        const message = notify.mock.calls[0][1];
+        expect(message).toContain(xml);
+        expect(message).toContain(
+          '<completed-at>1970-01-01T00:00:02.000Z</completed-at>',
+        );
+        expect(message).not.toContain(
+          outcome.signal ? '<exit-code>' : '<signal>',
+        );
+      },
+    );
+
+    it('marks only interruptions before abort and preserves the first cause', () => {
+      const e = addDir('a');
+      const failed = addDir('b');
+      const stopping = addDir('c');
+      reg.requestCancel('c');
+      reg.fail('b', 'terminated by signal 15', 1500);
+      let reason: unknown;
+      e.abortController.signal.addEventListener('abort', () => {
+        reason = readStatus(e.statusPath)['interruptedBy'];
+      });
+      reg.abortAll('daemon_shutdown');
+      reg.abortAll('session_dispose');
+      reg.fail('a', 'late exit', 2000);
+      expect(reason).toBe('daemon_shutdown');
+      expect(
+        readEvictedShellTaskFromDisk(dirname(e.statusPath), 'a'),
+      ).toMatchObject({
+        status: 'cancelled',
+        interruptedBy: 'daemon_shutdown',
+      });
+      expect(readStatus(failed.statusPath)).not.toHaveProperty('interruptedBy');
+      expect(readStatus(stopping.statusPath)).toMatchObject({
+        status: 'cancelled',
+      });
+      expect(readStatus(stopping.statusPath)).not.toHaveProperty(
+        'interruptedBy',
+      );
+    });
+
     it('writes cancelled for every running entry on abortAll', () => {
       const a = addDir('a');
       const b = addDir('b');

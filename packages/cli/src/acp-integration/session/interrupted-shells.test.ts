@@ -1,0 +1,88 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { reportInterruptedShells } from './interrupted-shells.js';
+import {
+  mockChat,
+  mockChatRecordingService as recorder,
+  mockConfig,
+  session,
+  setupSessionTests,
+} from './__tests__/session-test-fixture.js';
+
+describe('interrupted shell restore', () => {
+  setupSessionTests();
+  let temp: string;
+  let dir: string;
+  beforeEach(async () => {
+    temp = await mkdtemp(join(tmpdir(), 'shell-restore-'));
+    mockConfig.storage.getProjectTempDir = () => temp;
+    dir = join(temp, 'background-shells', mockConfig.getSessionId());
+    await mkdir(dir, { recursive: true });
+  });
+  afterEach(async () => {
+    await rm(temp, { recursive: true, force: true });
+  });
+
+  async function seed(id: string, status: string, interruptedBy?: string) {
+    await writeFile(
+      join(dir, `shell-${id}.status`),
+      JSON.stringify({
+        id,
+        status,
+        interruptedBy,
+        command: 'build',
+        cwd: temp,
+        startTime: 100,
+        endTime: 200,
+      }),
+    );
+  }
+
+  it('does not infer interruptions from unmarked, invalid or failed records', async () => {
+    await seed('bg_aaaa0000', 'cancelled');
+    await seed('bg_aaaa0001', 'failed', 'daemon_shutdown');
+    await seed('bg_aaaa0002', 'cancelled', 'other');
+    await seed('bg_aaaa0003', 'running');
+    await writeFile(join(dir, 'shell-bg_aaaa0004.status'), '{');
+    await reportInterruptedShells(mockConfig, session);
+    expect(recorder.readActiveTranscriptChain).not.toHaveBeenCalled();
+    expect(recorder.recordBackgroundTaskCompleted).not.toHaveBeenCalled();
+  });
+
+  it('reports only new interruptions once without enqueueing a model turn', async () => {
+    const id = 'bg_aaaa0001';
+    await seed(id, 'cancelled', 'session_dispose');
+    await seed('bg_aaaa0002', 'cancelled', 'daemon_shutdown');
+    const updates = vi.spyOn(session, 'sendUpdate');
+    const prior = {
+      subtype: 'notification',
+      systemPayload: {
+        backgroundTask: { kind: 'shell', taskId: 'bg_aaaa0002' },
+      },
+    };
+    recorder.readActiveTranscriptChain.mockResolvedValueOnce([prior]);
+    await reportInterruptedShells(mockConfig, session);
+    const payload = recorder.recordBackgroundTaskCompleted.mock.calls[0][0];
+    expect(payload).toMatchObject({
+      displayText: expect.stringContaining('session close'),
+      backgroundTask: { kind: 'shell', status: 'cancelled', taskId: id },
+    });
+    recorder.readActiveTranscriptChain.mockResolvedValueOnce([
+      prior,
+      { subtype: 'background_task_completed', systemPayload: payload },
+    ]);
+    await reportInterruptedShells(mockConfig, session);
+    expect(recorder.recordBackgroundTaskCompleted).toHaveBeenCalledTimes(1);
+    expect(updates).toHaveBeenCalledTimes(1);
+    expect(recorder.recordNotification).not.toHaveBeenCalled();
+    expect(mockChat.sendMessageStream).not.toHaveBeenCalled();
+  });
+});

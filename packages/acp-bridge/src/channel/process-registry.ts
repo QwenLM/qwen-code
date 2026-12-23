@@ -41,6 +41,7 @@ export interface ProcessAttachmentOptions {
 }
 
 export interface TrackedChildProcess {
+  prepareShutdown?: () => Promise<unknown>;
   readonly exited: Promise<AcpChannelExitInfo | undefined>;
   readonly registryReleased: Promise<void>;
   terminate(): Promise<void>;
@@ -114,7 +115,7 @@ export class ProcessRegistry {
     if (this.shutdownPromise) return this.shutdownPromise;
     this.draining = true;
     this.shutdownPromise = Promise.allSettled(
-      [...this.children].map((child) => child.terminate()),
+      [...this.children].map((child) => child.terminate(true)),
     ).then((results) => {
       const failures = results.flatMap((result) =>
         result.status === 'rejected' ? [result.reason] : [],
@@ -164,6 +165,7 @@ export class ProcessRegistry {
 }
 
 class TrackedChild implements TrackedChildProcess {
+  prepareShutdown?: () => Promise<unknown>;
   private resolveRegistryReleased!: () => void;
   readonly registryReleased = new Promise<void>((resolve) => {
     this.resolveRegistryReleased = resolve;
@@ -209,7 +211,7 @@ class TrackedChild implements TrackedChildProcess {
     });
   }
 
-  terminate(): Promise<void> {
+  terminate(daemonShutdown = false): Promise<void> {
     if (this.terminatePromise) return this.terminatePromise;
     this.terminating = true;
     if (this.releasePollTimer) {
@@ -217,7 +219,7 @@ class TrackedChild implements TrackedChildProcess {
       this.releasePollTimer = undefined;
     }
     const termination = this.ownsProcessTree
-      ? this.terminateTree()
+      ? this.terminateTree(daemonShutdown)
       : this.terminateDirectChild();
     this.terminatePromise = termination.finally(() => {
       this.terminationSettled = true;
@@ -369,7 +371,7 @@ class TrackedChild implements TrackedChildProcess {
     }
   }
 
-  private async terminateTree(): Promise<void> {
+  private async terminateTree(daemonShutdown: boolean): Promise<void> {
     if (this.exitedSettled && (process.platform === 'win32' || this.released)) {
       return;
     }
@@ -382,13 +384,30 @@ class TrackedChild implements TrackedChildProcess {
       await this.terminateWindowsTree(rootPid);
       return;
     }
-    await this.terminatePosixTree(rootPid);
+    await this.terminatePosixTree(rootPid, daemonShutdown);
   }
 
-  private async terminatePosixTree(rootPid: number): Promise<void> {
+  private async terminatePosixTree(
+    rootPid: number,
+    daemonShutdown: boolean,
+  ): Promise<void> {
     const startedAt = Date.now();
     if (!this.rootHasExited) {
       await this.mergeAsynchronousSnapshot(rootPid, true);
+    }
+    // Descendants receive TERM first. Let the private ACP owner settle its
+    // shells before their exit callbacks can report a spurious signal failure.
+    if (
+      daemonShutdown &&
+      this.prepareShutdown &&
+      !this.forceKillRequested &&
+      !this.rootHasExited
+    ) {
+      try {
+        await waitForPromise(this.prepareShutdown(), 500);
+      } catch {
+        // A broken channel must never prevent process-tree cleanup.
+      }
     }
     let escalated = this.forceKillRequested;
     let rootSignalled = this.signalKnownGroups(

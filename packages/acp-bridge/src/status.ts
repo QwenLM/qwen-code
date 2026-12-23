@@ -199,6 +199,10 @@ export type BridgeModRowAnswer =
 /** Wake an active model-retry backoff wait in the child session runtime. */
 export const SKIP_RETRY_DELAY_EXT_METHOD = '_qwencode/skip_retry_delay';
 
+/** Private channel capability and RPC. Acknowledged before tree termination. */
+export const PREPARE_SHUTDOWN_EXT_METHOD =
+  'qwen/control/channel/prepare_shutdown';
+
 /**
  * Control-plane (mutation) ACP extMethods introduced in Mutation control.
  * Distinct from `SERVE_STATUS_EXT_METHODS` so reviewers can grep mutation
@@ -1018,6 +1022,7 @@ export interface ServeSessionShellTaskStatus {
   cwd: string;
   pid?: number;
   exitCode?: number;
+  signal?: string | number;
   error?: string;
   toolUseId?: string;
 }

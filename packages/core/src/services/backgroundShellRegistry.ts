@@ -209,8 +209,10 @@ export interface ShellTask extends TaskBase {
   /** OS pid once spawned; absent if registration happens before spawn. */
   pid?: number;
   status: BackgroundShellStatus;
-  /** Exit code on `completed`. */
+  interruptedBy?: 'daemon_shutdown' | 'session_dispose';
+  /** Process exit code when available, including non-zero exits. */
   exitCode?: number;
+  signal?: string | number;
   /** Error message on `failed`. */
   error?: string;
   /**
@@ -260,6 +262,7 @@ export function statusFilePathFor(outputFile: string): string {
 export interface PersistedShellTaskSidecar {
   id: string;
   status: Exclude<BackgroundShellStatus, 'running'>;
+  interruptedBy?: ShellTask['interruptedBy'];
   command: string;
   description: string;
   cwd: string;
@@ -267,6 +270,7 @@ export interface PersistedShellTaskSidecar {
   endTime?: number;
   pid?: number;
   exitCode?: number;
+  signal?: string | number;
   error?: string;
   toolUseId?: string;
   outputFile: string;
@@ -405,6 +409,11 @@ export function readEvictedShellTaskFromDisk(
     return {
       id: shellId,
       status,
+      ...(status === 'cancelled' &&
+      (parsed['interruptedBy'] === 'daemon_shutdown' ||
+        parsed['interruptedBy'] === 'session_dispose')
+        ? { interruptedBy: parsed['interruptedBy'] }
+        : {}),
       command,
       description: rawDescription || command,
       cwd,
@@ -416,6 +425,10 @@ export function readEvictedShellTaskFromDisk(
       ...(typeof parsed['exitCode'] === 'number' &&
       Number.isFinite(parsed['exitCode'])
         ? { exitCode: parsed['exitCode'] }
+        : {}),
+      ...(typeof parsed['signal'] === 'string' ||
+      (typeof parsed['signal'] === 'number' && parsed['signal'] > 0)
+        ? { signal: parsed['signal'] }
         : {}),
       ...(typeof parsed['error'] === 'string'
         ? { error: parsed['error'] }
@@ -478,6 +491,10 @@ export class BackgroundShellRegistry {
    */
   setRegisterCallback(cb: BackgroundShellRegisterCallback | undefined): void {
     this.registerCallback = cb;
+  }
+
+  get hasNotificationCallback(): boolean {
+    return this.notificationCallback !== undefined;
   }
 
   setNotificationCallback(
@@ -583,11 +600,21 @@ export class BackgroundShellRegistry {
     this.fireStatusChange(entry);
   }
 
-  fail(shellId: string, error: string, endTime: number): void {
+  fail(
+    shellId: string,
+    error: string,
+    endTime: number,
+    outcome?: {
+      exitCode: number | null;
+      signal: number | NodeJS.Signals | null;
+    },
+  ): void {
     const entry = this.entries.get(shellId);
     if (!entry || entry.status !== 'running') return;
     entry.status = 'failed';
     entry.error = error;
+    if (outcome?.exitCode != null) entry.exitCode = outcome.exitCode;
+    if (outcome?.signal) entry.signal = outcome.signal;
     entry.endTime = endTime;
     this.writeStatusFile(entry);
     this.emitNotification(entry);
@@ -693,6 +720,8 @@ export class BackgroundShellRegistry {
       payload['endTime'] = new Date(entry.endTime).toISOString();
     }
     if (entry.exitCode !== undefined) payload['exitCode'] = entry.exitCode;
+    if (entry.signal !== undefined) payload['signal'] = entry.signal;
+    if (entry.interruptedBy) payload['interruptedBy'] = entry.interruptedBy;
     if (entry.error !== undefined) payload['error'] = entry.error;
     try {
       // 0o600 + forceMode + noFollow: the sidecar embeds the full
@@ -775,6 +804,14 @@ export class BackgroundShellRegistry {
     }
     if (entry.exitCode !== undefined) {
       xmlParts.push(`<exit-code>${entry.exitCode}</exit-code>`);
+    }
+    if (entry.signal !== undefined) {
+      xmlParts.push(`<signal>${escapeXml(String(entry.signal))}</signal>`);
+    }
+    if (entry.endTime !== undefined) {
+      xmlParts.push(
+        `<completed-at>${new Date(entry.endTime).toISOString()}</completed-at>`,
+      );
     }
     if (entry.error) {
       xmlParts.push(
@@ -866,11 +903,14 @@ export class BackgroundShellRegistry {
    * current subscriber just re-pulls the registry regardless of the entry
    * argument.
    */
-  abortAll(): void {
+  abortAll(reason?: ShellTask['interruptedBy']): void {
     const endTime = Date.now();
     let lastCancelled: BackgroundShellEntry | undefined;
     for (const entry of Array.from(this.entries.values())) {
       if (entry.status !== 'running') continue;
+      if (reason && !entry.abortController.signal.aborted) {
+        entry.interruptedBy = reason;
+      }
       this.settleAsCancelled(entry, endTime);
       // Suppressed, not deferred: marking the entry notified is what keeps a
       // later rebind from replaying a shutdown cancellation, and matches the

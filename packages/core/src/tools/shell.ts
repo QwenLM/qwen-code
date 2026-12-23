@@ -153,12 +153,26 @@ function getShellOutputThreshold(config: Config): number {
  * launch paths (`executeBackground` and the foreground→background
  * promote), so the two copies cannot drift (#7626).
  */
-function statusFileGuidance(statusPath: string): string {
-  return (
-    `status file: ${statusPath}\n` +
-    `To check whether this process is still running, Read the status file (status: running|completed|failed|cancelled). ` +
-    `Do NOT infer liveness from the output file: programs often block-buffer stdout when not attached to a TTY, so an empty output file is normal while the process is alive (for live output, re-run with e.g. \`python -u\` or \`stdbuf -oL\`).`
-  );
+function statusFileGuidance(config: Config, statusPath: string): string {
+  return [
+    `status file: ${statusPath}`,
+    'The status file reports running|completed|failed|cancelled. Do NOT infer liveness from the output file: programs often block-buffer stdout, so an empty file is normal (for live output, use `python -u` or `stdbuf -oL`).',
+    config.isInteractive()
+      ? 'To inspect: /tasks or the interactive Background tasks dialog (focus the footer Background tasks pill, then Enter).'
+      : 'To inspect: read the output file after completion or on request.',
+  ].join('\n');
+}
+
+function runningShellGuidance(config: Config, id: string): string {
+  const stop = `To stop the now-background process: \`task_stop({ task_id: '${id}' })\`.`;
+  if (!config.getBackgroundShellRegistry().hasNotificationCallback) {
+    return `Do not sleep or poll for ${id}. Check the status file when needed.\n${stop}`;
+  }
+  const next =
+    goalTurnContext.getStore() && config.isInteractive()
+      ? `If nothing else can progress until this command exits, end this turn by calling update_goal with status="waiting", task_id="${id}" and a reason. A plain reply triggers another Goal turn. After notification, read the terminal status file once to verify the exit. Do not wait for persistent servers or watchers.`
+      : 'If you have no independent work left, tell the user what is running and end your turn.';
+  return `A <task-notification> for ${id} will arrive automatically on exit. Do not sleep or poll.\n${next}\n${stop}`;
 }
 
 /**
@@ -2487,11 +2501,13 @@ type BlockedSleepPatternDetails = {
   description: string;
   isStandalone: boolean;
   intentionalSleepRejection?: string;
+  runningShellId?: string;
 };
 
 function detectBlockedSleepPatternDetails(
   command: string,
   monitorAvailable: boolean,
+  config?: Config,
 ): BlockedSleepPatternDetails | null {
   // Strip trailing shell comments first; otherwise `sleep 5 # wait` would
   // present `# wait` as the suffix, which `getSleepSequentialSeparator`
@@ -2555,6 +2571,11 @@ function detectBlockedSleepPatternDetails(
           ' for longer waits.',
       };
     }
+    const registry = config?.getBackgroundShellRegistry();
+    const runningShellId = reason
+      .split(/[^\w-]+/)
+      .find((id) => registry?.get(id)?.status === 'running');
+    if (runningShellId) return { description, isStandalone, runningShellId };
     debugLogger.debug('intentional sleep allowed', {
       durationSeconds: secs,
       reason,
@@ -5137,7 +5158,10 @@ export class ShellToolInvocation extends BaseToolInvocation<
       if (cls.status === 'completed') {
         registry.complete(shellId, info.exitCode as number, info.endTime);
       } else {
-        registry.fail(shellId, cls.failMsg as string, info.endTime);
+        registry.fail(shellId, cls.failMsg as string, info.endTime, {
+          exitCode: info.exitCode,
+          signal: info.signal,
+        });
       }
     };
     promoteArtifacts.onSettleWired = (info) => {
@@ -5215,19 +5239,16 @@ export class ShellToolInvocation extends BaseToolInvocation<
       ? `Status: ${postPromoteFinalStatus ?? 'settled'}. PID: ${result.pid ?? '(unknown)'}.`
       : `Status: running. PID: ${result.pid ?? '(unknown)'}.`;
     const statusPath = statusFilePathFor(outputPath);
-    const inspectLine = `To inspect: \`/tasks\` (text), the Background tasks dialog (↓ + Enter on the footer pill), or \`Read\` the output file directly.`;
-    const stopLine = postPromoteSettleObserved
-      ? `Process has already exited; no \`task_stop\` needed (the entry is observable in \`/tasks\` for inspection).`
-      : `To stop the now-background process: \`task_stop({ task_id: '${shellId}' })\`.`;
     const llmContent = [
       promoteReason?.forUserMessage === true
         ? `Foreground command "${commandToExecute}" was moved to the background as ${shellId}, without being interrupted, so that a message from the user could reach you.`
         : `Foreground command "${commandToExecute}" promoted to background as ${shellId}.`,
       statusLine,
       `Output snapshot at promote time saved to: ${outputPath}`,
-      statusFileGuidance(statusPath),
-      inspectLine,
-      stopLine,
+      statusFileGuidance(this.config, statusPath),
+      postPromoteSettleObserved
+        ? 'Process has already exited.'
+        : runningShellGuidance(this.config, shellId),
     ].join('\n');
 
     debugLogger.debug(
@@ -5471,7 +5492,10 @@ export class ShellToolInvocation extends BaseToolInvocation<
               : isSignalTermination(result.signal)
                 ? `terminated by signal ${result.signal}`
                 : `exited with code ${result.exitCode}`;
-            registry.fail(shellId, reason, endTime);
+            registry.fail(shellId, reason, endTime, {
+              exitCode: result.exitCode,
+              signal: result.signal,
+            });
           } else {
             registry.complete(shellId, result.exitCode ?? 0, endTime);
           }
@@ -5492,10 +5516,8 @@ export class ShellToolInvocation extends BaseToolInvocation<
       `id: ${shellId}\n` +
       pidLine +
       `output file: ${outputPath}\n` +
-      (goalTurnContext.getStore() && this.config.isInteractive()
-        ? `status file: ${statusPath}\nIf nothing else can progress until this command exits, end this turn by calling update_goal with status="waiting", task_id="${shellId}" and a reason. This is how to wait for the completion notification. A plain reply triggers another Goal turn. Do not poll. After notification, read the terminal status file once to verify the exit. Do not wait for persistent servers or watchers.\n`
-        : `${statusFileGuidance(statusPath)}\n`) +
-      `To inspect: /tasks (text) or the interactive Background tasks dialog (focus the footer Background tasks pill, then Enter — detail view + live updates). Read the output file directly to view the captured output.`;
+      `${statusFileGuidance(this.config, statusPath)}\n` +
+      runningShellGuidance(this.config, shellId);
     return {
       llmContent,
       ...(getCurrentToolCallSource()?.kind === 'code_mode' && {
@@ -6857,8 +6879,12 @@ export class ShellTool extends BaseDeclarativeTool<
       const sleepPattern = detectBlockedSleepPatternDetails(
         strippedCommand,
         monitorAvailable,
+        this.config,
       );
       if (sleepPattern !== null) {
+        if (sleepPattern.runningShellId) {
+          return `Blocked: ${sleepPattern.description}. ${runningShellGuidance(this.config, sleepPattern.runningShellId)}`;
+        }
         const intentionalSleepGuidance =
           sleepPattern.intentionalSleepRejection ??
           (sleepPattern.isStandalone

@@ -106,6 +106,10 @@ class TaskStopInvocation extends BaseToolInvocation<
     // observable via `/tasks` (text), the interactive Background tasks
     // dialog (focus the footer Background tasks pill, then Enter), and
     // the on-disk output file.
+    const dialog = this.config.isInteractive?.()
+      ? 'the interactive Background tasks dialog (focus the footer Background tasks pill, then Enter)'
+      : '';
+    const statusSurface = dialog ? ` via /tasks (text) or ${dialog}` : '';
     const shellRegistry = this.config.getBackgroundShellRegistry();
     const shellEntry = shellRegistry.get(taskId);
     if (shellEntry) {
@@ -120,7 +124,7 @@ class TaskStopInvocation extends BaseToolInvocation<
       return {
         llmContent:
           `Cancellation requested for background shell "${taskId}". ` +
-          `Final status will be visible via /tasks (text) or the interactive Background tasks dialog (focus the footer Background tasks pill, then Enter) once the process drains; ` +
+          `Final status will be available${statusSurface} once the process drains; ` +
           `captured output remains at ${shellEntry.outputPath}.\n` +
           `Command: ${shellEntry.command}`,
         ...codeModeFields(() => ({
@@ -146,9 +150,9 @@ class TaskStopInvocation extends BaseToolInvocation<
           // child process exits), `monitorRegistry.cancel()` settles the
           // entry synchronously — the cancelled state is observable right
           // now, no drain phrasing.
-          `Monitor "${taskId}" cancelled. ` +
-          `Status is visible via /tasks (text) or the interactive Background tasks dialog (focus the footer Background tasks pill, then Enter).\n` +
-          `Command: ${monitorEntry.command}`,
+          `Monitor "${taskId}" cancelled.` +
+          (statusSurface ? ` Status is visible${statusSurface}.` : '') +
+          `\nCommand: ${monitorEntry.command}`,
         ...codeModeFields(() => ({
           task_id: taskId,
           kind: 'monitor',
@@ -219,9 +223,8 @@ class TaskStopInvocation extends BaseToolInvocation<
         llmContent:
           `Cancellation requested for ${memoryRecord.taskType} task "${taskId}". ` +
           `The fork agent is being aborted; task state will settle as it ` +
-          `unwinds. Status is visible via the ` +
-          `interactive Background tasks dialog (focus the footer Background ` +
-          `tasks pill, then Enter).`,
+          `unwinds.` +
+          (dialog ? ` Status is visible via ${dialog}.` : ''),
         ...codeModeFields(() => ({
           task_id: taskId,
           kind: memoryRecord.taskType,
@@ -285,7 +288,7 @@ export class TaskStopTool extends BaseDeclarativeTool<
       },
       true, // isOutputMarkdown
       false, // canUpdateOutput
-      true, // shouldDefer — stopping tasks is infrequent
+      false, // shouldDefer
       false, // alwaysLoad
       'task stop cancel kill background',
     );

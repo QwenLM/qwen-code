@@ -303,6 +303,7 @@ import {
   type SessionExecutionEngine,
 } from '@qwen-code/qwen-code-core/services/session-execution-engine.js';
 import { buildShellTaskRuntimeStatus } from './session/shell-task-runtime.js';
+import { reportInterruptedShells } from './session/interrupted-shells.js';
 import { expandHomeDir } from '@qwen-code/qwen-code-core/utils/paths.js';
 import { getBtwSession } from '@qwen-code/qwen-code-core/agents/btw-session.js';
 import { logUserFeedback } from '@qwen-code/qwen-code-core/telemetry/loggers.js';
@@ -549,6 +550,7 @@ import {
   STATUS_SCHEMA_VERSION,
   SERVE_CONTROL_EXT_METHODS,
   SERVE_STATUS_EXT_METHODS,
+  PREPARE_SHUTDOWN_EXT_METHOD,
   SKIP_RETRY_DELAY_EXT_METHOD,
   mapDomainErrorToErrorKind,
   type AcpPreflightKind,
@@ -4404,6 +4406,7 @@ class QwenAgent implements Agent {
     const configList = [...configs];
     const writerTerminals: Array<Promise<void>> = [];
     for (const config of configList) {
+      config.getBackgroundShellRegistry?.()?.abortAll?.('daemon_shutdown');
       // A Managed session's Runtime worker stops before its log is handed
       // off, so no call outlives the log; other writers close at once.
       if (config.getSessionExecutionEngine?.() === 'managed') {
@@ -6066,6 +6069,9 @@ class QwenAgent implements Agent {
       : undefined;
 
     const responseMeta: Record<string, unknown> = {
+      ...(this.isTrustedManagedParent()
+        ? { [PREPARE_SHUTDOWN_EXT_METHOD]: 1 }
+        : {}),
       ...(args._meta?.[SESSION_RETIREMENT_RECEIPT_META_KEY] === 1
         ? { [SESSION_RETIREMENT_RECEIPT_META_KEY]: 1 }
         : {}),
@@ -7476,6 +7482,7 @@ class QwenAgent implements Agent {
     config: Config,
     session: Session,
   ): Promise<void> {
+    await reportInterruptedShells(config, session);
     await config.loadPausedBackgroundAgents(config.getSessionId());
     session.pendingRecoveredAgentsNotice =
       config.consumePendingRecoveredAgentsNotice();
@@ -10692,7 +10699,8 @@ class QwenAgent implements Agent {
             }
           : params;
       if (
-        (method === SERVE_CONTROL_EXT_METHODS.sessionBackgroundNotification ||
+        (method === PREPARE_SHUTDOWN_EXT_METHOD ||
+          method === SERVE_CONTROL_EXT_METHODS.sessionBackgroundNotification ||
           method === SERVE_CONTROL_EXT_METHODS.sessionExternalRecord) &&
         this.privateParentState !== 'trusted'
       ) {
@@ -10700,6 +10708,16 @@ class QwenAgent implements Agent {
           undefined,
           'This operation requires a trusted private ACP parent',
         );
+      }
+      if (method === PREPARE_SHUTDOWN_EXT_METHOD) {
+        this.managedShuttingDown = true;
+        for (const owner of this.sessions.values()) {
+          owner
+            .getConfig()
+            .getBackgroundShellRegistry()
+            .abortAll('daemon_shutdown');
+        }
+        return {};
       }
       const sessionId = normalizedParams['sessionId'];
       const session =
