@@ -15,14 +15,18 @@ import { Checkbox } from '../ui/checkbox';
 import { Input } from '../ui/input';
 import { Textarea } from '../ui/textarea';
 
+type Ref = { id: string; version: string; workspaceId?: string };
 type Props = {
   view: DaemonInboxAgentSettingsView;
   busy: boolean;
+  refs: Ref[];
   onSave: (settings: Settings) => void;
-  onPreview: (settings: Settings) => void;
-  canPreview: boolean;
+  onPreview: (
+    settings: Settings,
+    eventRefs: Array<{ id: string; version: string }>,
+  ) => void;
   onEdit: () => void;
-  draftPolicy?: { key: number; policy: Policy };
+  draftPolicy?: { key: number; revision: number; policy: Policy };
 };
 type Policy = Settings['policies'][number];
 const actions: Policy['allowedActions'] = [
@@ -51,10 +55,15 @@ function relativePath(path: string) {
 }
 
 export function InboxSchedulerSettings(props: Props) {
+  const draftPolicy =
+    props.draftPolicy && props.draftPolicy.revision === props.view.revision
+      ? props.draftPolicy
+      : undefined;
   return (
     <Editor
-      key={`${props.view.revision}:${props.draftPolicy?.key ?? 0}`}
+      key={`${props.view.revision}:${draftPolicy?.key ?? 0}`}
       {...props}
+      draftPolicy={draftPolicy}
     />
   );
 }
@@ -62,7 +71,7 @@ export function InboxSchedulerSettings(props: Props) {
 function Editor({
   view,
   busy,
-  canPreview,
+  refs,
   onEdit,
   onSave,
   onPreview,
@@ -70,8 +79,10 @@ function Editor({
 }: Props) {
   const { t } = useI18n();
   const label = (key: string) => t(`eventInbox.schedulerSettings.${key}`);
+  const schedulerLabel = (key: string) => t(`eventInbox.scheduler.${key}`);
   const [draft, setDraft] = useState<Settings>(() =>
-    draftPolicy
+    draftPolicy &&
+    !view.settings.policies.some((entry) => entry.id === draftPolicy.policy.id)
       ? {
           ...view.settings,
           policies: [...view.settings.policies, draftPolicy.policy],
@@ -79,6 +90,15 @@ function Editor({
       : view.settings,
   );
   const { workspaceIds, session, limits, knowledge, policies } = draft;
+  const previewRefs = refs.filter(
+    ({ workspaceId }) =>
+      workspaceId &&
+      view.workspaceIds.includes(workspaceId) &&
+      workspaceIds.includes(workspaceId),
+  );
+  const scopeExpanded = workspaceIds.some(
+    (id) => !view.settings.workspaceIds.includes(id),
+  );
   function edit(patch: Partial<Settings>) {
     setDraft({ ...draft, ...patch });
     onEdit();
@@ -215,11 +235,11 @@ function Editor({
         (!signals.length || kinds.includes('pr_attention'))
       );
     });
-  function submit(send: Props['onSave']) {
+  function normalized() {
     if (!valid || busy) return;
     const ids = (values: string[]) =>
       values.map((id) => id.trim()).filter(Boolean);
-    send({
+    return {
       ...draft,
       policies: policies.map((p) => {
         const signals = ids(p.prSignals ?? []);
@@ -230,13 +250,19 @@ function Editor({
           prSignals: signals.length ? signals : undefined,
         };
       }),
-    });
+    };
   }
   return (
     <fieldset
       disabled={busy}
       className="grid min-w-0 gap-3 text-xs [overflow-wrap:anywhere]"
     >
+      <p className="text-muted-foreground">
+        {schedulerLabel('evidence')}:{' '}
+        {previewRefs.length
+          ? previewRefs.map((r) => `${r.id} @ ${r.version}`).join(', ')
+          : schedulerLabel('select')}
+      </p>
       <div className={grid}>
         {select('mode', draft.mode, modes, (mode) => edit({ mode }))}
         {model('modelServiceId')}
@@ -455,13 +481,25 @@ function Editor({
           {label('invalid')}
         </p>
       )}
+      {scopeExpanded && (
+        <p role="status" className="text-destructive">
+          {label('previewScope')}
+        </p>
+      )}
       <div className={row}>
         <Button
           type="button"
           size="sm"
           variant="outline"
-          disabled={!valid || !canPreview}
-          onClick={() => submit(onPreview)}
+          disabled={!valid || scopeExpanded || !previewRefs.length}
+          onClick={() => {
+            const settings = normalized();
+            if (settings)
+              onPreview(
+                settings,
+                previewRefs.map(({ id, version }) => ({ id, version })),
+              );
+          }}
         >
           {label('preview')}
         </Button>
@@ -469,7 +507,10 @@ function Editor({
           type="button"
           size="sm"
           disabled={!valid}
-          onClick={() => submit(onSave)}
+          onClick={() => {
+            const settings = normalized();
+            if (settings) onSave(settings);
+          }}
         >
           {label('save')}
         </Button>

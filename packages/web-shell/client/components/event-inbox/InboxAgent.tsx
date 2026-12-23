@@ -33,8 +33,23 @@ import { WebShellTranscript } from '../WebShellTranscript';
 import { InboxAutopilotControl } from './InboxAutopilotControl';
 import type { InboxBriefing } from './inbox-briefing';
 import type { CaseWakeContext } from './inbox-case-wake';
+import type { InboxAskManualHandoff } from './inbox-ask-context';
 import { InboxScheduler, type Bucket } from './InboxScheduler';
 import type { InboxDecisionSnapshot } from './use-inbox-decision-snapshot';
+
+export function canInspectInboxSource(
+  event: DaemonInboxEvent,
+  workspaces?: readonly DaemonWorkspaceCapability[],
+): boolean {
+  return Boolean(
+    event.workspaceId &&
+      event.sessionId &&
+      !['.', '..'].includes(event.sessionId) &&
+      workspaces?.some(
+        (entry) => entry.trusted && entry.id === event.workspaceId,
+      ),
+  );
+}
 
 function isExecutableAction(action: DaemonInboxProposedAction): boolean {
   return (
@@ -278,6 +293,7 @@ export function InboxAgent({
   onViewContextChange,
   onStatusChange,
   manualTrigger = 0,
+  manualHandoff,
 }: {
   onEvents?: () => void;
   onExitInbox?: () => void;
@@ -295,6 +311,7 @@ export function InboxAgent({
   onViewContextChange?: (bucket: Bucket, visibleCount: number) => void;
   onStatusChange?: (status: DaemonInboxAgentStatus | undefined) => void;
   manualTrigger?: number;
+  manualHandoff?: InboxAskManualHandoff & { seq: number };
   client: DaemonClient;
   initial: InboxAgentInitial;
   workspaces?: readonly DaemonWorkspaceCapability[];
@@ -357,12 +374,66 @@ export function InboxAgent({
   const planGenRef = useRef(0);
   const list = useRef<HTMLDivElement>(null);
   const backButton = useRef<HTMLButtonElement>(null);
+  const appliedHandoffRef = useRef(0);
 
   useEffect(() => {
     if (userSelectedModel.current || model) return;
     const next = resolveDefaultModelId(initial);
     if (next) setModel(next);
   }, [initial, model]);
+
+  useEffect(() => {
+    if (!manualHandoff || manualHandoff.seq <= appliedHandoffRef.current) {
+      return;
+    }
+    appliedHandoffRef.current = manualHandoff.seq;
+    planGenRef.current += 1;
+    pending.current?.abort();
+    pending.current = null;
+    setBusy(false);
+    if (initial.models.some((entry) => entry.id === manualHandoff.model)) {
+      userSelectedModel.current = true;
+      setModel(manualHandoff.model);
+    }
+    setQuestion('');
+    setSource(undefined);
+    setFailed(false);
+    setResult(manualHandoff.result);
+    setSelectedActionIds(
+      defaultSelectedActionIds(manualHandoff.result.actions),
+    );
+    setActionOutcomes({});
+    setExecuteError(false);
+    setExecutableLimit(DEFAULT_VISIBLE_ACTIONS);
+    setEscalationLimit(DEFAULT_VISIBLE_ACTIONS);
+    setDeferredLimit(DEFAULT_VISIBLE_ACTIONS);
+    const nextActions = manualHandoff.result.actions ?? [];
+    const nextEscalationCount = nextActions.filter(
+      (action) => action.kind === 'escalate_human',
+    ).length;
+    const nextDeferredCount = nextActions.filter(
+      (action) =>
+        !isExecutableAction(action) && action.kind !== 'escalate_human',
+    ).length;
+    const knownEventIds = new Set(
+      manualHandoff.result.events.map((event) => event.id),
+    );
+    const nextGroupEventCount = manualHandoff.result.groups.reduce(
+      (sum, group) =>
+        sum +
+        [...new Set(group.eventIds)].filter((id) => knownEventIds.has(id))
+          .length,
+      0,
+    );
+    setEscalationsExpanded(nextEscalationCount <= AUTO_COLLAPSE_THRESHOLD);
+    setDeferredExpanded(nextDeferredCount <= AUTO_COLLAPSE_THRESHOLD);
+    setGroupsExpanded(
+      nextActions.length === 0 ||
+        nextGroupEventCount <= AUTO_COLLAPSE_THRESHOLD,
+    );
+    setExpandedGroupKeys(new Set());
+    setSchedulerOpen(false);
+  }, [initial.models, manualHandoff]);
 
   useEffect(() => {
     if (!source) backButton.current?.focus();
@@ -604,16 +675,8 @@ export function InboxAgent({
   }
 
   const events = new Map(result?.events.map((event) => [event.id, event]));
-  const trusted = new Set(
-    workspaces?.filter((w) => w.trusted).map((w) => w.id),
-  );
   const canInspect = (event: DaemonInboxEvent) =>
-    Boolean(
-      event.workspaceId &&
-        trusted.has(event.workspaceId) &&
-        event.sessionId &&
-        !['.', '..'].includes(event.sessionId),
-    );
+    canInspectInboxSource(event, workspaces);
   const inspecting = source && canInspect(source);
   useEffect(() => {
     if (source && !inspecting) setSource(undefined);
@@ -1426,7 +1489,7 @@ export function InboxAgent({
   );
 }
 
-function SourcePreview({
+export function SourcePreview({
   client,
   source,
   onBack,

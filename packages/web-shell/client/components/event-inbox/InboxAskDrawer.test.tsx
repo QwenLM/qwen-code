@@ -20,6 +20,7 @@ import type {
   DaemonClient,
   DaemonInboxAgentState,
   DaemonInboxAnalysis,
+  DaemonWorkspaceCapability,
 } from '@qwen-code/sdk/daemon';
 import { I18nProvider, type WebShellLanguage } from '../../i18n';
 import { WebShellPortalRootContext } from '../../portalRoot';
@@ -86,7 +87,24 @@ const TARGET_WITH_SELECTION: InboxAskTarget = {
   },
 };
 
+const TRUSTED_WORKSPACES: DaemonWorkspaceCapability[] = [
+  { id: 'ws-alpha', cwd: '/repo/alpha', primary: true, trusted: true },
+  { id: 'ws-beta', cwd: '/repo/beta', primary: false, trusted: false },
+];
+
 function makeClient(overrides: Record<string, unknown> = {}) {
+  const getSessionTranscriptPage = vi.fn().mockResolvedValue({
+    events: [
+      {
+        type: 'session_update',
+        data: {
+          sessionUpdate: 'agent_message_chunk',
+          content: { type: 'text', text: 'Readonly session transcript body' },
+        },
+      },
+    ],
+    hasMore: false,
+  });
   return {
     analyzeInbox: vi.fn(),
     executeInboxActions: vi.fn(),
@@ -94,6 +112,8 @@ function makeClient(overrides: Record<string, unknown> = {}) {
     decideInboxCase: vi.fn(),
     updateInboxAgentSettings: vi.fn(),
     setInboxAutopilot: vi.fn(),
+    workspaceById: vi.fn(() => ({ getSessionTranscriptPage })),
+    getSessionTranscriptPage,
     ...overrides,
   };
 }
@@ -433,15 +453,15 @@ describe('InboxAskDrawer', () => {
     await waitFor(() => expect(client.analyzeInbox).toHaveBeenCalledTimes(1));
   });
 
-  it('renders plain-text answer, human/watch/info groups with event inspection, and read-only action summary with manual handoff', async () => {
+  it('renders plain-text answer, human/watch/info groups with in-drawer read-only source preview, and passes analysis plus model to manual handoff', async () => {
+    const analysis = makeAnalysis();
     const client = makeClient({
-      analyzeInbox: vi.fn().mockResolvedValue(makeAnalysis()),
+      analyzeInbox: vi.fn().mockResolvedValue(analysis),
     });
-    const onInspectEvent = vi.fn();
     const onOpenManual = vi.fn();
     const { onClose } = renderDrawer({
       client: client as unknown as DaemonClient,
-      onInspectEvent,
+      workspaces: TRUSTED_WORKSPACES,
       onOpenManual,
     });
 
@@ -471,8 +491,29 @@ describe('InboxAskDrawer', () => {
 
     expect(screen.queryByTestId('inbox-ask-event-evt-hallucinated')).toBeNull();
     fireEvent.click(screen.getByTestId('inbox-ask-event-evt-1'));
-    expect(onInspectEvent).toHaveBeenCalledWith('evt-1');
+    await waitFor(() =>
+      expect(screen.getByText('Readonly session transcript body')).toBeTruthy(),
+    );
+    expect(client.workspaceById).toHaveBeenCalledWith('ws-alpha');
+    expect(client.getSessionTranscriptPage).toHaveBeenCalledWith(
+      'sess-7',
+      expect.objectContaining({ direction: 'backward', limit: 250 }),
+    );
     expect(onClose).not.toHaveBeenCalled();
+    fireEvent.keyDown(screen.getByTestId('inbox-source-back'), {
+      key: 'Escape',
+      code: 'Escape',
+    });
+    expect(onClose).not.toHaveBeenCalled();
+    expect(screen.queryByTestId('inbox-source-back')).toBeNull();
+    expect(screen.getByTestId('inbox-ask-answer')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('inbox-ask-event-evt-1'));
+    await waitFor(() =>
+      expect(screen.getByTestId('inbox-source-back')).toBeTruthy(),
+    );
+    fireEvent.click(screen.getByTestId('inbox-source-back'));
+    expect(screen.getByTestId('inbox-ask-answer')).toBeTruthy();
+    expect(screen.queryByTestId('inbox-source-back')).toBeNull();
 
     const actionsSection = screen.getByTestId('inbox-ask-actions');
     expect(within(actionsSection).queryByRole('checkbox')).toBeNull();
@@ -485,8 +526,60 @@ describe('InboxAskDrawer', () => {
 
     fireEvent.click(screen.getByTestId('inbox-ask-open-manual'));
     expect(onOpenManual).toHaveBeenCalledTimes(1);
+    expect(onOpenManual).toHaveBeenCalledWith({
+      result: analysis,
+      model: 'model-b',
+    });
     expect(client.executeInboxActions).not.toHaveBeenCalled();
     expect(client.decideInboxCase).not.toHaveBeenCalled();
+  });
+
+  it('keeps unresolvable or untrusted source references as inert text inside the drawer', async () => {
+    const client = makeClient({
+      analyzeInbox: vi.fn().mockResolvedValue(
+        makeAnalysis({
+          events: [
+            {
+              id: 'evt-untrusted',
+              version: 'v1',
+              kind: 'pr_attention',
+              workspaceId: 'ws-beta',
+              sessionId: 'sess-untrusted',
+              summary: 'Untrusted workspace event',
+              occurredAt: T0,
+            },
+          ],
+          groups: [
+            {
+              title: 'Untrusted group',
+              reason: 'Not inspectable',
+              disposition: 'watch',
+              eventIds: ['evt-untrusted'],
+            },
+          ],
+          actions: [],
+        }),
+      ),
+    });
+    const { onClose } = renderDrawer({
+      client: client as unknown as DaemonClient,
+      workspaces: TRUSTED_WORKSPACES,
+    });
+
+    fireEvent.change(screen.getByTestId('inbox-ask-input'), {
+      target: { value: 'Check untrusted' },
+    });
+    fireEvent.click(screen.getByTestId('inbox-ask-submit'));
+
+    await waitFor(() =>
+      expect(screen.getByTestId('inbox-ask-answer')).toBeTruthy(),
+    );
+    const eventNode = screen.getByTestId('inbox-ask-event-evt-untrusted');
+    expect(eventNode.tagName).toBe('DIV');
+    expect(eventNode.textContent).toContain('Untrusted workspace event');
+    expect(client.workspaceById).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(screen.getByTestId('inbox-ask-input')).toBeTruthy();
   });
 
   it('omits onOpenManual handoff when no executable actions exist', async () => {
@@ -738,7 +831,7 @@ describe('InboxAskDrawer', () => {
     expect(clientB.analyzeInbox).not.toHaveBeenCalled();
   });
 
-  it('renders static events when onInspectEvent is omitted and paginates large groups/actions', async () => {
+  it('renders inert static events without trusted workspaces and paginates large groups/actions', async () => {
     const manyEvents = Array.from({ length: 12 }, (_, i) => ({
       id: `evt-${i}`,
       version: 'v1',
@@ -797,6 +890,107 @@ describe('InboxAskDrawer', () => {
     }
     expect(screen.getByTestId('inbox-ask-event-evt-11')).toBeTruthy();
     expect(screen.getByTestId('inbox-ask-action-act-9')).toBeTruthy();
+  });
+
+  it('clears a stale answer when the selection target changes while keeping it across visible count updates', async () => {
+    const client = makeClient({
+      analyzeInbox: vi
+        .fn()
+        .mockResolvedValue(makeAnalysis({ answer: 'Answer for case-7' })),
+    });
+    const { rerenderDrawer } = renderDrawer({
+      client: client as unknown as DaemonClient,
+      scopeDefault: 'selected',
+      target: TARGET_WITH_SELECTION,
+    });
+
+    fireEvent.change(screen.getByTestId('inbox-ask-input'), {
+      target: { value: 'What is waiting?' },
+    });
+    fireEvent.click(screen.getByTestId('inbox-ask-submit'));
+    await waitFor(() =>
+      expect(screen.getByText('Answer for case-7')).toBeTruthy(),
+    );
+
+    rerenderDrawer({
+      target: { ...TARGET_WITH_SELECTION, visibleCount: 9 },
+    });
+    expect(screen.getByText('Answer for case-7')).toBeTruthy();
+
+    rerenderDrawer({ open: false });
+    rerenderDrawer({
+      open: true,
+      target: {
+        ...TARGET_WITH_SELECTION,
+        selected: { ...TARGET_WITH_SELECTION.selected, id: 'case-8' },
+      },
+    });
+    await waitFor(() =>
+      expect(screen.queryByText('Answer for case-7')).toBeNull(),
+    );
+    expect(screen.queryByText('What is waiting?')).toBeNull();
+    expect(screen.queryByTestId('inbox-ask-answer')).toBeNull();
+  });
+
+  it('preserves a draft typed while the submitted question is in flight', async () => {
+    let resolveReply: ((value: DaemonInboxAnalysis) => void) | undefined;
+    const client = makeClient({
+      analyzeInbox: vi.fn(
+        () =>
+          new Promise<DaemonInboxAnalysis>((resolve) => {
+            resolveReply = resolve;
+          }),
+      ),
+    });
+    renderDrawer({ client: client as unknown as DaemonClient });
+
+    const input = screen.getByTestId('inbox-ask-input') as HTMLInputElement;
+    fireEvent.change(input, { target: { value: 'First question' } });
+    fireEvent.click(screen.getByTestId('inbox-ask-submit'));
+    expect(screen.getByTestId('inbox-ask-loading')).toBeTruthy();
+
+    fireEvent.change(input, { target: { value: 'Second question draft' } });
+    await act(async () => {
+      resolveReply?.(makeAnalysis({ answer: 'First answer' }));
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(screen.getByText('First answer')).toBeTruthy());
+    expect(input.value).toBe('Second question draft');
+  });
+
+  it('syncs completed turns into manual history with append or reset', async () => {
+    const append = vi.fn();
+    const replace = vi.fn();
+    const client = makeClient({
+      analyzeInbox: vi
+        .fn()
+        .mockResolvedValueOnce(makeAnalysis({ answer: 'First answer' }))
+        .mockResolvedValueOnce(
+          makeAnalysis({ answer: 'Fresh answer', reset: true }),
+        ),
+    });
+    renderDrawer({
+      client: client as unknown as DaemonClient,
+      initial: { ...makeInitial(), append, replace },
+    });
+
+    const input = screen.getByTestId('inbox-ask-input');
+    fireEvent.change(input, { target: { value: 'First question' } });
+    fireEvent.click(screen.getByTestId('inbox-ask-submit'));
+    await waitFor(() => expect(screen.getByText('First answer')).toBeTruthy());
+    expect(append).toHaveBeenCalledWith([
+      { role: 'user', text: 'First question' },
+      { role: 'assistant', text: 'First answer' },
+    ]);
+    expect(replace).not.toHaveBeenCalled();
+
+    fireEvent.change(input, { target: { value: 'Fresh question' } });
+    fireEvent.click(screen.getByTestId('inbox-ask-submit'));
+    await waitFor(() => expect(screen.getByText('Fresh answer')).toBeTruthy());
+    expect(replace).toHaveBeenCalledWith([
+      { role: 'user', text: 'Fresh question' },
+      { role: 'assistant', text: 'Fresh answer' },
+    ]);
   });
 
   it('shows an error alert on failed submit, keeps the question for retry, and clears stale errors on reopen', async () => {

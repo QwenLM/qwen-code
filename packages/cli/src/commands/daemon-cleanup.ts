@@ -15,14 +15,14 @@ import {
   removeDaemonToken,
   type DaemonDiscoveryEntry,
   type DaemonDiscoveryRecord,
-} from '../serve/daemon-discovery.js';
+} from '@qwen-code/serve/daemon-discovery.js';
 import {
   DAEMON_CLEANUP_CATEGORIES,
   isDaemonCleanupCategory,
   type DaemonCleanupCategory,
   type DaemonCleanupReport,
   type DaemonCleanupSnapshot,
-} from '../serve/daemon-cleanup.js';
+} from '@qwen-code/serve/daemon-cleanup.js';
 import {
   ignoreBrokenPipe,
   sanitizeDaemonLogLine,

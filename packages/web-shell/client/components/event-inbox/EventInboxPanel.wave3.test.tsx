@@ -58,6 +58,7 @@ const mockClient = {
   listInboxCases: vi.fn(),
   getInboxCase: vi.fn(),
   decideInboxCase: vi.fn(),
+  requestRest: vi.fn(),
   analyzeInbox: vi.fn(),
   cancel: vi.fn(),
   closeSession: vi.fn(),
@@ -263,6 +264,11 @@ describe('EventInboxPanel Wave 3 integration (S11 / S12)', () => {
       callsLastHour: 0,
       createdLastDay: 0,
     });
+    mockClient.requestRest.mockResolvedValue({
+      ok: false,
+      status: 404,
+      json: async () => ({}),
+    } as Response);
   });
 
   afterEach(() => {
@@ -307,6 +313,18 @@ describe('EventInboxPanel Wave 3 integration (S11 / S12)', () => {
       ]),
     );
     mockClient.listInboxCases.mockResolvedValue({ items: all });
+    mockClient.requestRest.mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        events: all.map((entry) => ({
+          id: entry.eventRefs[0]?.id,
+          version: entry.eventRefs[0]?.version,
+          kind: 'pr_attention',
+          workspaceId: entry.workspaceId,
+        })),
+      }),
+    } as Response);
     mockClient.getInboxCase.mockImplementation(async (id: string) =>
       details.get(id),
     );

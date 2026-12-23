@@ -17,12 +17,14 @@ export interface InboxBriefingBarProps {
   briefing: InboxBriefing;
   onSelectCase: (id: string) => void;
   onDismiss: () => void;
+  busy?: boolean;
 }
 
 export function InboxBriefingBar({
   briefing,
   onSelectCase,
   onDismiss,
+  busy,
 }: InboxBriefingBarProps) {
   const { t } = useI18n();
   const listId = useId();
@@ -116,6 +118,7 @@ export function InboxBriefingBar({
               <button
                 type="button"
                 className={styles.caseButton}
+                disabled={busy}
                 onClick={() => onSelectCase(item.id)}
               >
                 <span className={styles.caseTitle}>

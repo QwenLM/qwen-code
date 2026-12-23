@@ -1,0 +1,494 @@
+// @vitest-environment jsdom
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import type {
+  DaemonClient,
+  DaemonInboxAgentPolicy,
+  DaemonInboxAgentSettings,
+  DaemonInboxAgentSettingsView,
+  DaemonInboxCase,
+  DaemonInboxCaseDetail,
+  DaemonInboxEvent,
+} from '@qwen-code/sdk/daemon';
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { I18nProvider } from '../../i18n';
+import { InboxScheduler } from './InboxScheduler';
+import {
+  PREFERENCE_SIGNALS_STORAGE_KEY,
+  buildDraftPolicyFromSuggestion,
+  derivePreferenceSuggestions,
+  recordPreferenceApproval,
+} from './inbox-preference-suggestions';
+import type { InboxDecisionSnapshot } from './use-inbox-decision-snapshot';
+
+const CLIENT = {
+  workspaceIds: ['alpha'],
+  modelServiceIds: ['model1'],
+};
+
+function makeSettings(
+  overrides: Partial<DaemonInboxAgentSettings> = {},
+): DaemonInboxAgentSettings {
+  return {
+    mode: 'assist',
+    modelServiceId: 'model1',
+    workspaceIds: ['alpha'],
+    instructions: '',
+    session: {
+      strategy: 'prefer_existing',
+      allowCreate: true,
+      useWorktree: true,
+      archive: 'never',
+      archiveDelayMinutes: 30,
+    },
+    limits: {
+      maxConcurrentTasks: 3,
+      maxTasksPerWorkspace: 2,
+      maxConcurrentDecisions: 2,
+      maxModelCallsPerHour: 60,
+      maxNewSessionsPerDay: 10,
+      maxAttemptsPerCase: 2,
+    },
+    knowledge: [],
+    policies: [],
+    ...overrides,
+  };
+}
+
+function makeView(
+  revision = 1,
+  policies: DaemonInboxAgentPolicy[] = [],
+): DaemonInboxAgentSettingsView {
+  return {
+    revision,
+    ...CLIENT,
+    settings: makeSettings({ policies }),
+  };
+}
+
+function makeCase(overrides: Partial<DaemonInboxCase> = {}): DaemonInboxCase {
+  return {
+    id: 'case-1',
+    workspaceId: 'alpha',
+    correlationKey: 'key:1',
+    eventRefs: [{ id: 'ev-1', version: 'v1' }],
+    policyIds: ['triage'],
+    state: 'awaiting_user',
+    title: 'Case 1',
+    summary: 'Summary 1',
+    revision: 3,
+    attempts: 0,
+    createdAt: 1_000,
+    updatedAt: 2_000,
+    decision: {
+      id: 'dec-1',
+      caseRevision: 3,
+      settingsRevision: 1,
+      action: 'create_session',
+      reason: 'Reason 1',
+      expectedOutcome: 'Outcome 1',
+    },
+    ...overrides,
+  };
+}
+
+function resetPreferenceStorage() {
+  window.localStorage.clear();
+  window.dispatchEvent(
+    new StorageEvent('storage', { key: PREFERENCE_SIGNALS_STORAGE_KEY }),
+  );
+  derivePreferenceSuggestions(makeSettings());
+}
+
+function storedEvents() {
+  const raw = window.localStorage.getItem(PREFERENCE_SIGNALS_STORAGE_KEY);
+  if (!raw) return [];
+  return (
+    JSON.parse(raw) as {
+      events: Array<{ eventKind: string; action: string; workspaceId: string }>;
+    }
+  ).events;
+}
+
+function seedApprovals() {
+  for (let i = 0; i < 3; i += 1) {
+    recordPreferenceApproval({
+      workspaceId: 'alpha',
+      caseId: `seed-${i}`,
+      decisionId: `dec-${i}`,
+      action: 'create_session',
+      eventKind: 'turn_errored',
+      approvedAt: 1_000 + i,
+    });
+  }
+}
+
+function makeClient() {
+  const detail: DaemonInboxCaseDetail = { case: makeCase(), history: [] };
+  return {
+    getInboxAgentSettings: vi.fn(async () => makeView()),
+    getInboxAgentStatus: vi.fn(async () => ({
+      mode: 'assist' as const,
+      queued: 0,
+      running: 0,
+      callsLastHour: 0,
+      createdLastDay: 0,
+    })),
+    listInboxCases: vi.fn(async () => ({ items: [] })),
+    getInboxCase: vi.fn(async () => detail),
+    decideInboxCase: vi.fn(async () => detail.case),
+    updateInboxAgentSettings: vi.fn(async () => makeView()),
+    previewInboxAgent: vi.fn(async () => ({ matches: [] })),
+    requestRest: vi.fn(
+      async () =>
+        ({
+          ok: false,
+          status: 404,
+          json: async () => ({}),
+        }) as Response,
+    ),
+  };
+}
+
+function inboxSnapshotResponse(events: unknown[]) {
+  return {
+    ok: true,
+    status: 200,
+    json: async () => ({ events }),
+  } as Response;
+}
+
+function renderScheduler({
+  client,
+  cases,
+  events,
+}: {
+  client: ReturnType<typeof makeClient>;
+  cases: DaemonInboxCase[];
+  events?: DaemonInboxEvent[];
+}) {
+  const decisions: InboxDecisionSnapshot = {
+    available: true,
+    cases,
+    refresh: vi.fn(),
+  };
+  render(
+    <I18nProvider language="en">
+      <InboxScheduler
+        client={client as unknown as DaemonClient}
+        open
+        onOpen={vi.fn()}
+        onEvents={vi.fn()}
+        start="decisions"
+        decisions={decisions}
+        events={events}
+      />
+    </I18nProvider>,
+  );
+}
+
+async function approveCase(client: ReturnType<typeof makeClient>) {
+  fireEvent.click(await screen.findByRole('button', { name: /Case 1/ }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Approve' }));
+  await waitFor(() => expect(client.decideInboxCase).toHaveBeenCalledTimes(1));
+  await waitFor(() =>
+    expect(client.getInboxAgentStatus).toHaveBeenCalledTimes(2),
+  );
+}
+
+describe('InboxScheduler preference suggestions', () => {
+  beforeEach(() => {
+    resetPreferenceStorage();
+  });
+
+  afterEach(() => {
+    cleanup();
+    resetPreferenceStorage();
+  });
+
+  it('does not record an approval when no event snapshot is available', async () => {
+    const client = makeClient();
+    renderScheduler({ client, cases: [makeCase()] });
+
+    await approveCase(client);
+
+    expect(storedEvents()).toEqual([]);
+  });
+
+  it('records approvals from the daemon inbox event snapshot when no analysis events are passed', async () => {
+    const client = makeClient();
+    client.requestRest.mockResolvedValueOnce(
+      inboxSnapshotResponse([
+        {
+          id: 'ev-1',
+          version: 'v1',
+          kind: 'turn_errored',
+          workspaceId: 'alpha',
+          summary: 'Turn failed',
+          occurredAt: 1_000,
+        },
+      ]),
+    );
+    renderScheduler({ client, cases: [makeCase()] });
+
+    await approveCase(client);
+
+    expect(client.requestRest).toHaveBeenCalledWith(
+      '/daemon/inbox',
+      expect.objectContaining({ method: 'GET' }),
+    );
+    expect(storedEvents()).toEqual([
+      expect.objectContaining({
+        workspaceId: 'alpha',
+        eventKind: 'turn_errored',
+        action: 'create_session',
+      }),
+    ]);
+  });
+
+  it('prefers the live daemon inbox snapshot over a stale analysis snapshot', async () => {
+    const client = makeClient();
+    client.requestRest.mockResolvedValueOnce(
+      inboxSnapshotResponse([
+        {
+          id: 'ev-1',
+          version: 'v1',
+          kind: 'turn_completed',
+          workspaceId: 'alpha',
+        },
+      ]),
+    );
+    const staleEvents: DaemonInboxEvent[] = [
+      {
+        id: 'ev-1',
+        version: 'v1',
+        kind: 'turn_errored',
+        workspaceId: 'alpha',
+        summary: 'Turn failed',
+        occurredAt: 1_000,
+      },
+    ];
+    renderScheduler({ client, cases: [makeCase()], events: staleEvents });
+
+    await approveCase(client);
+
+    expect(storedEvents()).toEqual([
+      expect.objectContaining({ eventKind: 'turn_completed' }),
+    ]);
+  });
+
+  it('falls back to analysis events when the live inbox snapshot request rejects', async () => {
+    const client = makeClient();
+    client.requestRest.mockRejectedValueOnce(new Error('network down'));
+    const events: DaemonInboxEvent[] = [
+      {
+        id: 'ev-1',
+        version: 'v1',
+        kind: 'turn_errored',
+        workspaceId: 'alpha',
+        summary: 'Turn failed',
+        occurredAt: 1_000,
+      },
+    ];
+    renderScheduler({ client, cases: [makeCase()], events });
+
+    await approveCase(client);
+
+    expect(storedEvents()).toEqual([
+      expect.objectContaining({ eventKind: 'turn_errored' }),
+    ]);
+  });
+
+  it('ignores malformed or invalid daemon inbox snapshots instead of guessing', async () => {
+    const client = makeClient();
+    client.requestRest.mockResolvedValueOnce(
+      inboxSnapshotResponse([{ id: 'ev-1', kind: 'turn_errored' }]),
+    );
+    renderScheduler({ client, cases: [makeCase()] });
+
+    await approveCase(client);
+
+    expect(storedEvents()).toEqual([]);
+  });
+
+  it('does not record an approval for a stale version or a different workspace', async () => {
+    const client = makeClient();
+    const events: DaemonInboxEvent[] = [
+      {
+        id: 'ev-1',
+        version: 'v0',
+        kind: 'turn_errored',
+        workspaceId: 'alpha',
+        summary: 'Turn failed',
+        occurredAt: 1_000,
+      },
+      {
+        id: 'ev-1',
+        version: 'v1',
+        kind: 'turn_completed',
+        workspaceId: 'beta',
+        summary: 'Turn completed',
+        occurredAt: 1_000,
+      },
+    ];
+    renderScheduler({ client, cases: [makeCase()], events });
+
+    await approveCase(client);
+
+    expect(storedEvents()).toEqual([]);
+  });
+
+  it('records the uniquely matched event kind when workspace, id, and version align', async () => {
+    const client = makeClient();
+    const events: DaemonInboxEvent[] = [
+      {
+        id: 'ev-1',
+        version: 'v0',
+        kind: 'turn_completed',
+        workspaceId: 'alpha',
+        summary: 'Turn completed',
+        occurredAt: 1_000,
+      },
+      {
+        id: 'ev-1',
+        version: 'v1',
+        kind: 'turn_errored',
+        workspaceId: 'alpha',
+        summary: 'Turn failed',
+        occurredAt: 1_000,
+      },
+    ];
+    renderScheduler({ client, cases: [makeCase()], events });
+
+    await approveCase(client);
+
+    expect(storedEvents()).toEqual([
+      expect.objectContaining({
+        workspaceId: 'alpha',
+        eventKind: 'turn_errored',
+        action: 'create_session',
+      }),
+    ]);
+  });
+
+  it('does not record when matched refs disagree on the event kind', async () => {
+    const client = makeClient();
+    const mixedCase = makeCase({
+      eventRefs: [
+        { id: 'ev-1', version: 'v1' },
+        { id: 'ev-2', version: 'v1' },
+      ],
+    });
+    client.getInboxCase.mockResolvedValue({
+      case: mixedCase,
+      history: [],
+    });
+    const events: DaemonInboxEvent[] = [
+      {
+        id: 'ev-1',
+        version: 'v1',
+        kind: 'turn_errored',
+        workspaceId: 'alpha',
+        summary: 'Turn failed',
+        occurredAt: 1_000,
+      },
+      {
+        id: 'ev-2',
+        version: 'v1',
+        kind: 'permission_requested',
+        workspaceId: 'alpha',
+        summary: 'Permission required',
+        occurredAt: 1_000,
+      },
+    ];
+    renderScheduler({
+      client,
+      cases: [mixedCase],
+      events,
+    });
+
+    await approveCase(client);
+
+    expect(storedEvents()).toEqual([]);
+  });
+
+  it('keeps unsaved edits when Settings is clicked again from the review draft', async () => {
+    seedApprovals();
+    const client = makeClient();
+    renderScheduler({ client, cases: [] });
+
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Review draft' }),
+    );
+    const tasks = screen.getByLabelText('Concurrent tasks') as HTMLInputElement;
+    expect(tasks.value).toBe('3');
+    expect((screen.getByLabelText('Policy ID') as HTMLInputElement).value).toBe(
+      'pref-alpha-turn-errored-create-session',
+    );
+
+    fireEvent.change(tasks, { target: { value: '7' } });
+    expect(tasks.value).toBe('7');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
+    expect(
+      (screen.getByLabelText('Concurrent tasks') as HTMLInputElement).value,
+    ).toBe('7');
+    expect((screen.getByLabelText('Policy ID') as HTMLInputElement).value).toBe(
+      'pref-alpha-turn-errored-create-session',
+    );
+  });
+
+  it('reloads the latest settings without re-appending the draft after a 409 conflict', async () => {
+    seedApprovals();
+    const client = makeClient();
+    const draftPolicy = buildDraftPolicyFromSuggestion(
+      derivePreferenceSuggestions(makeSettings())[0]!,
+      [],
+    );
+    client.getInboxAgentSettings
+      .mockResolvedValueOnce(makeView(1, []))
+      .mockResolvedValueOnce(makeView(2, [draftPolicy]));
+    client.updateInboxAgentSettings.mockRejectedValueOnce(
+      Object.assign(new Error('conflict'), { status: 409 }),
+    );
+    renderScheduler({ client, cases: [] });
+
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Review draft' }),
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Save settings' }));
+
+    await waitFor(() =>
+      expect(client.updateInboxAgentSettings).toHaveBeenCalledTimes(1),
+    );
+    await waitFor(() =>
+      expect(client.getInboxAgentSettings).toHaveBeenCalledTimes(2),
+    );
+    await screen.findByText(
+      'Changed elsewhere. Review the latest state before deciding.',
+    );
+
+    const policyIds = screen
+      .getAllByLabelText('Policy ID')
+      .map((input) => (input as HTMLInputElement).value);
+    expect(policyIds).toEqual([draftPolicy.id]);
+    expect(
+      (
+        screen.getByRole('button', {
+          name: 'Save settings',
+        }) as HTMLButtonElement
+      ).disabled,
+    ).toBe(false);
+  });
+});

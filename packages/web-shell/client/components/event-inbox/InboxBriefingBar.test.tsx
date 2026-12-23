@@ -77,10 +77,12 @@ function renderBar(
     language = 'en',
     onSelectCase = vi.fn(),
     onDismiss = vi.fn(),
+    busy = false,
   }: {
     language?: WebShellLanguage;
     onSelectCase?: (id: string) => void;
     onDismiss?: () => void;
+    busy?: boolean;
   } = {},
 ) {
   const view = render(
@@ -89,6 +91,7 @@ function renderBar(
         briefing={briefing}
         onSelectCase={onSelectCase}
         onDismiss={onDismiss}
+        busy={busy}
       />
     </I18nProvider>,
   );
@@ -241,6 +244,37 @@ describe('InboxBriefingBar', () => {
     fireEvent.click(screen.getByRole('button', { name: '5 new decisions' }));
     expect(screen.getByRole('list').querySelectorAll('button')).toHaveLength(5);
     expect(screen.queryByText(/more/i)).toBeNull();
+  });
+
+  it('disables case buttons while busy and restores them when idle', () => {
+    const onSelectCase = vi.fn();
+    const briefing: InboxBriefing = {
+      newCases: [makeCase('c1'), makeCase('c2')],
+      manualCount: 0,
+      hasChanges: true,
+    };
+    const { rerender } = renderBar(briefing, { onSelectCase, busy: true });
+    fireEvent.click(screen.getByRole('button', { name: '2 new decisions' }));
+    const caseButtons = screen
+      .getByRole('list')
+      .querySelectorAll<HTMLButtonElement>('button');
+    expect([...caseButtons].every((button) => button.disabled)).toBe(true);
+    for (const button of caseButtons) fireEvent.click(button);
+    expect(onSelectCase).not.toHaveBeenCalled();
+
+    rerender(
+      <I18nProvider language="en">
+        <InboxBriefingBar
+          briefing={briefing}
+          onSelectCase={onSelectCase}
+          onDismiss={vi.fn()}
+          busy={false}
+        />
+      </I18nProvider>,
+    );
+    expect([...caseButtons].every((button) => !button.disabled)).toBe(true);
+    fireEvent.click(caseButtons[1]!);
+    expect(onSelectCase).toHaveBeenCalledWith('c2');
   });
 
   it('renders localized strings across zh-CN, zh-TW, ru, and ar locales', () => {

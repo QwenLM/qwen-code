@@ -138,13 +138,13 @@ describe('InboxPreferenceSuggestionBar', () => {
     const suggestion = makeSuggestion({
       eventKind: 'custom_event_kind',
       prSignal: undefined,
-      action: 'defer',
+      action: 'dismiss_event',
       playbookId: undefined,
       approvalCount: 4,
     });
     renderBar([suggestion]);
     expect(screen.getByRole('region').textContent).toContain(
-      'Approved 4× · custom_event_kind → Defer',
+      'Approved 4× · custom_event_kind → Dismiss event',
     );
   });
 
@@ -248,5 +248,22 @@ describe('InboxPreferenceSuggestionBar', () => {
     for (const [, value] of fontSizeMatches) {
       expect(value).toContain('--web-shell-font-scale');
     }
+  });
+
+  it('wraps the full summary and workspace instead of clipping them at narrow widths', () => {
+    const css = readFileSync(
+      resolve(__dirname, './InboxPreferenceSuggestionBar.module.css'),
+      'utf8',
+    );
+    expect(css).not.toMatch(/@media\s*\(max-width/);
+    expect(css).not.toMatch(/@container\s*\(max-width/);
+    expect(css).toMatch(/\.content\s*\{[^}]*flex-wrap\s*:\s*wrap/);
+    expect(css).toMatch(
+      /\.summary\s*\{[^}]*white-space\s*:\s*normal[^}]*overflow-wrap\s*:\s*anywhere/,
+    );
+    expect(css).toMatch(
+      /\.workspace\s*\{[^}]*white-space\s*:\s*normal[^}]*overflow-wrap\s*:\s*anywhere/,
+    );
+    expect(css).not.toMatch(/\.workspace\s*\{[^}]*display\s*:\s*none/);
   });
 });

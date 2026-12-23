@@ -175,6 +175,8 @@ describe('release.yml Managed runtime P1 workflow structure & security boundarie
       has_runtime: '${{ steps.build.outputs.has_runtime }}',
       artifact_id: '${{ steps.upload.outputs.artifact-id }}',
       asset_sha256: '${{ steps.build.outputs.asset_sha256 }}',
+      asset_size: '${{ steps.build.outputs.asset_size }}',
+      input_key: '${{ steps.build.outputs.managed_runtime_input_key }}',
     });
   });
 
@@ -233,13 +235,21 @@ describe('release.yml Managed runtime P1 workflow structure & security boundarie
     expect(body).not.toContain('-DreuseForks=false');
   });
 
-  it('enforces Draft-then-Publish and dual-channel verification order in publish', () => {
+  it('enforces Draft-then-Publish, manifest pinning, and dual-channel verification order in publish', () => {
     const steps = releaseYaml.jobs.publish.steps;
     const idx = (name) => steps.findIndex((s) => s.name === name);
 
-    const verifyArchives = idx('Verify Standalone Archives');
+    const pushBranch = idx('Conditionally push release branch');
     const downloadRuntime = idx('Download Managed runtime artifact');
     const verifyRuntime = idx('Verify Managed runtime artifact');
+    const verifyReusedPreBuild = idx(
+      'Verify reused Managed runtime channels (pre-build)',
+    );
+    const pinManifest = idx('Pin Managed runtime manifest');
+    const buildPackage = idx('Build Bundle and Prepare Package');
+    const verifyPinnedManifest = idx('Verify pinned Managed runtime manifest');
+    const buildArchives = idx('Build Standalone Archives');
+    const verifyArchives = idx('Verify Standalone Archives');
     const rendererPublish = idx('Publish export renderer to Aliyun OSS');
     const ossAuth = idx('Authenticate to Aliyun via OIDC for Managed runtime');
     const ossUpload = idx('Publish Managed runtime to Aliyun OSS');
@@ -251,10 +261,16 @@ describe('release.yml Managed runtime P1 workflow structure & security boundarie
     );
     const dispatchUpdate = idx('Trigger ECS runner qwen update');
 
-    expect(verifyArchives).toBeGreaterThan(-1);
-    expect(downloadRuntime).toBeGreaterThan(verifyArchives);
+    expect(pushBranch).toBeGreaterThan(-1);
+    expect(downloadRuntime).toBeGreaterThan(pushBranch);
     expect(verifyRuntime).toBe(downloadRuntime + 1);
-    expect(rendererPublish).toBeGreaterThan(verifyRuntime);
+    expect(verifyReusedPreBuild).toBe(verifyRuntime + 1);
+    expect(pinManifest).toBe(verifyReusedPreBuild + 1);
+    expect(buildPackage).toBe(pinManifest + 1);
+    expect(verifyPinnedManifest).toBeGreaterThan(buildPackage);
+    expect(buildArchives).toBe(verifyPinnedManifest + 1);
+    expect(verifyArchives).toBeGreaterThan(buildArchives);
+    expect(rendererPublish).toBeGreaterThan(verifyArchives);
     expect(ossAuth).toBeGreaterThan(rendererPublish);
     expect(ossUpload).toBe(ossAuth + 1);
     expect(stageDraft).toBeGreaterThan(ossUpload);
@@ -263,17 +279,55 @@ describe('release.yml Managed runtime P1 workflow structure & security boundarie
     expect(verifyChannels).toBe(ghPublish + 1);
     expect(dispatchUpdate).toBe(verifyChannels + 1);
 
+    // build_managed_runtime skips only when prepare verified a reusable runtime.
+    expect(releaseYaml.jobs.build_managed_runtime.if).toBe(
+      "${{ needs.prepare.outputs.managed_runtime_reuse_version == '' }}",
+    );
+    const reuseStep = releaseYaml.jobs.prepare.steps.find(
+      (s) => s.name === 'Resolve reusable Managed runtime',
+    );
+    expect(reuseStep).toBeDefined();
+    expect(reuseStep['continue-on-error']).toBe(true);
+    expect(reuseStep.env.GITHUB_TOKEN).toBe('${{ github.token }}');
+    expect(reuseStep.run).toBe(
+      '.release-workflow/.github/scripts/run-release-step.sh resolve-managed-runtime-reuse',
+    );
+
     // Download uses immutable artifact-id from build_managed_runtime.
     expect(steps[downloadRuntime].with['artifact-ids']).toBe(
       '${{ needs.build_managed_runtime.outputs.artifact_id }}',
     );
-    // OIDC step uses exact sts.aliyuncs.com audience and is scoped to official non-dry-run.
+    // Pre-build reused channel check streams the full JAR bytes before pinning.
+    expect(steps[verifyReusedPreBuild].env.STREAM_JAR).toBe('true');
+    // Pin step passes write-scoped token and size/reuse inputs so reuse mode
+    // can authoritatively check draft conflicts and both paths enforce the CLI size limit.
+    expect(steps[pinManifest].env.GITHUB_TOKEN).toBe('${{ github.token }}');
+    expect(steps[pinManifest].env.REUSE_RUNTIME_VERSION).toBe(
+      '${{ needs.prepare.outputs.managed_runtime_reuse_version }}',
+    );
+    expect(steps[pinManifest].env.RUNTIME_SIZE).toContain(
+      'needs.build_managed_runtime.outputs.asset_size',
+    );
+    // Draft staging and final publish verify the runtime pin marker.
+    expect(steps[stageDraft].env.MANAGED_RUNTIME_INPUT_KEY).toBe(
+      '${{ needs.build_managed_runtime.outputs.input_key }}',
+    );
+    expect(steps[ghPublish].env.MANAGED_RUNTIME_INPUT_KEY).toBe(
+      '${{ needs.build_managed_runtime.outputs.input_key }}',
+    );
+    expect(steps[ghPublish].env.MANAGED_RUNTIME_SHA256).toBe(
+      '${{ needs.build_managed_runtime.outputs.asset_sha256 }}',
+    );
+    // OIDC step uses exact sts.aliyuncs.com audience and is scoped to official non-dry-run fresh builds.
     expect(steps[ossAuth].with.audience).toBe('sts.aliyuncs.com');
     expect(steps[ossAuth].if).toContain(
       "github.repository == 'QwenLM/qwen-code'",
     );
     expect(steps[ossAuth].if).toContain(
       "needs.prepare.outputs.is_dry_run == 'false'",
+    );
+    expect(steps[ossAuth].if).toContain(
+      "needs.build_managed_runtime.outputs.has_runtime == 'true'",
     );
     // Draft staging uses run-scoped github.token; only final publish uses CI_BOT_PAT.
     expect(steps[stageDraft].env.GITHUB_TOKEN).toBe('${{ github.token }}');

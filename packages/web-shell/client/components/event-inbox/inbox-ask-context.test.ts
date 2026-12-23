@@ -6,6 +6,7 @@
 
 import { describe, expect, it } from 'vitest';
 import {
+  buildInboxAskContextKey,
   buildInboxAskPrompt,
   hasInboxAskSelection,
   hasInboxAskViewContext,
@@ -16,11 +17,13 @@ import {
 const FULL_TARGET: InboxAskTarget = {
   view: 'Needs my decision',
   filter: 'PR',
+  binding: 'exclude:source:review',
   workspaceId: 'ws-alpha',
   searchQuery: 'ci failed',
   visibleCount: 4,
   selected: {
     kind: 'case',
+    eventKind: 'permission_requested',
     id: 'case-42',
     title: 'Fix PR #42 failing checks',
     summary: 'Unit shard 3 timed out on Linux.',
@@ -70,6 +73,7 @@ describe('inbox-ask-context', () => {
       scope: 'view',
       view: 'Needs my decision',
       filter: 'PR',
+      binding: 'exclude:source:review',
       workspaceId: 'ws-alpha',
       searchQuery: 'ci failed',
       visibleCount: 4,
@@ -97,6 +101,7 @@ describe('inbox-ask-context', () => {
       scope: 'selected',
       selected: {
         kind: 'case',
+        eventKind: 'permission_requested',
         id: 'case-42',
         title: 'Fix PR #42 failing checks',
         summary: 'Unit shard 3 timed out on Linux.',
@@ -184,6 +189,29 @@ describe('inbox-ask-context', () => {
     expect(String(parseHeaderJson(escapedView)['view'])).toMatch(/^V\\/);
     expect(parseHeaderJson(escapedView)['visibleCount']).toBe(123456);
     expect(parseHeaderJson(escapedView)['searchQuery']).toBeUndefined();
+  });
+
+  it('keys answer freshness on scope and target without volatile visible counts', () => {
+    const base = buildInboxAskContextKey('selected', FULL_TARGET);
+    expect(base).toContain('case-42');
+    expect(
+      buildInboxAskContextKey('selected', { ...FULL_TARGET, visibleCount: 9 }),
+    ).toBe(base);
+    expect(
+      buildInboxAskContextKey('selected', {
+        ...FULL_TARGET,
+        selected: { ...FULL_TARGET.selected, id: 'case-43' },
+      }),
+    ).not.toBe(base);
+    expect(
+      buildInboxAskContextKey('view', {
+        ...FULL_TARGET,
+        binding: 'only:role:review',
+      }),
+    ).not.toBe(buildInboxAskContextKey('view', FULL_TARGET));
+    expect(buildInboxAskContextKey('all', FULL_TARGET)).toBe(
+      buildInboxAskContextKey('all', undefined),
+    );
   });
 
   it('detects selection and view context accurately', () => {

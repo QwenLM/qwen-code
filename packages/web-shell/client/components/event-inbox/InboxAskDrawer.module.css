@@ -69,6 +69,10 @@
   overflow-wrap: anywhere;
 }
 
+.hidden {
+  display: none;
+}
+
 .body {
   flex: 1 1 auto;
   min-height: 0;

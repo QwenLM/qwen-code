@@ -10,14 +10,17 @@ import {
   cleanup,
   fireEvent,
   render,
+  renderHook,
   screen,
   waitFor,
   within,
 } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
+  DaemonClient,
   DaemonInboxCase,
   DaemonInboxCaseDetail,
+  DaemonInboxCasePage,
   DaemonSessionSummary,
 } from '@qwen-code/sdk/daemon';
 import { I18nProvider } from '../../i18n';
@@ -26,6 +29,7 @@ import {
   writeBriefingWatermark,
 } from './inbox-briefing';
 import { CASE_WAKE_STORAGE_KEY } from './inbox-case-wake';
+import { useInboxDecisionSnapshot } from './use-inbox-decision-snapshot';
 
 const mocks = vi.hoisted(() => ({
   scopedSessions: [] as DaemonSessionSummary[],
@@ -85,6 +89,25 @@ const mockAvailability = { getSnapshot: () => 'available' as const };
 const mockCatalogController = { refreshWorkspace: vi.fn() };
 const mockLiveStateCoverage = { isEnabled: () => true };
 const mockReload = vi.fn();
+const defaultAgentSettingsView = {
+  revision: 1,
+  settings: {
+    mode: 'assist',
+    workspaceIds: ['alpha'],
+    modelServiceId: 'local',
+    instructions: '',
+    budgets: {
+      maxModelCallsPerHour: 10,
+      maxSessionsCreatedPerDay: 2,
+      maxConcurrentCases: 2,
+      maxAttemptsPerCase: 2,
+    },
+    knowledge: [],
+    policies: [],
+  },
+  workspaceIds: ['alpha'],
+  modelServiceIds: ['local'],
+};
 
 vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
   useConnection: () => mocks.outerConnection,
@@ -189,25 +212,9 @@ describe('EventInboxPanel Wave 2 integration (S7 / S8 / S10)', () => {
       defaultModelId: 'local',
       messages: [],
     });
-    mockClient.getInboxAgentSettings.mockResolvedValue({
-      revision: 1,
-      settings: {
-        mode: 'assist',
-        workspaceIds: ['alpha'],
-        modelServiceId: 'local',
-        instructions: '',
-        budgets: {
-          maxModelCallsPerHour: 10,
-          maxSessionsCreatedPerDay: 2,
-          maxConcurrentCases: 2,
-          maxAttemptsPerCase: 2,
-        },
-        knowledge: [],
-        policies: [],
-      },
-      workspaceIds: ['alpha'],
-      modelServiceIds: ['local'],
-    });
+    mockClient.getInboxAgentSettings.mockResolvedValue(
+      defaultAgentSettingsView,
+    );
     mockClient.getInboxAgentStatus.mockResolvedValue({
       mode: 'assist',
       queued: 1,
@@ -376,5 +383,246 @@ describe('EventInboxPanel Wave 2 integration (S7 / S8 / S10)', () => {
     expect(call.question).toContain('Ask Target Case');
     expect(await screen.findByText('Scoped analysis result.')).toBeTruthy();
     expect(screen.getByText('Human review group')).toBeTruthy();
+  });
+
+  it('refreshes a reused decision snapshot on revisit so new cases reach the briefing while the sidebar stays mounted', async () => {
+    const c1 = makeCase('reuse-1', { title: 'Initial Reused Case' });
+    const c2 = makeCase('reuse-2', {
+      title: 'Arrived While Away',
+      updatedAt: 5_000,
+    });
+    mockClient.listInboxCases.mockResolvedValue({ items: [c1] });
+
+    // A sidebar-like subscriber stays mounted across the panel open/close cycle.
+    const sidebar = renderHook(() =>
+      useInboxDecisionSnapshot(
+        mockClient as unknown as DaemonClient,
+        '["alpha"]',
+      ),
+    );
+    await waitFor(() => expect(sidebar.result.current.available).toBe(true));
+    expect(mockClient.listInboxCases).toHaveBeenCalledTimes(1);
+
+    const first = render(
+      <I18nProvider language="en">
+        <EventInboxPanel includeOtherWorkspaces onOpenSession={vi.fn()} />
+      </I18nProvider>,
+    );
+    expect(
+      await screen.findByRole('button', { name: /Initial Reused Case/ }),
+    ).toBeTruthy();
+    expect(screen.queryByRole('region', { name: 'Inbox briefing' })).toBeNull();
+    expect(
+      window.localStorage.getItem(BRIEFING_WATERMARK_STORAGE_KEY),
+    ).toBeTruthy();
+    await waitFor(() =>
+      expect(
+        mockClient.listInboxCases.mock.calls.length,
+      ).toBeGreaterThanOrEqual(2),
+    );
+    await act(async () => {});
+    const callsBeforeRevisit = mockClient.listInboxCases.mock.calls.length;
+    first.unmount();
+
+    mockClient.listInboxCases.mockResolvedValue({ items: [c1, c2] });
+    await act(async () => {
+      render(
+        <I18nProvider language="en">
+          <EventInboxPanel includeOtherWorkspaces onOpenSession={vi.fn()} />
+        </I18nProvider>,
+      );
+    });
+    const briefingRegion = await screen.findByRole('region', {
+      name: 'Inbox briefing',
+    });
+    expect(briefingRegion.textContent).toContain('1 new decision');
+    expect(mockClient.listInboxCases).toHaveBeenCalledTimes(
+      callsBeforeRevisit + 1,
+    );
+    expect(
+      await within(briefingRegion).findByRole('button', {
+        name: /1 new decision/,
+      }),
+    ).toBeTruthy();
+    expect(
+      await screen.findByRole('button', { name: /Arrived While Away/ }),
+    ).toBeTruthy();
+    sidebar.unmount();
+  });
+
+  it('disables briefing case buttons while the scheduler is busy and restores them once loading completes', async () => {
+    const c1 = makeCase('busy-1', { title: 'Initial Busy Case' });
+    const c2 = makeCase('busy-2', {
+      title: 'Queued Busy Case',
+      updatedAt: 5_000,
+    });
+    mockClient.listInboxCases.mockResolvedValue({ items: [c1] });
+
+    const sidebar = renderHook(() =>
+      useInboxDecisionSnapshot(
+        mockClient as unknown as DaemonClient,
+        '["alpha"]',
+      ),
+    );
+    await waitFor(() => expect(sidebar.result.current.available).toBe(true));
+
+    const first = render(
+      <I18nProvider language="en">
+        <EventInboxPanel includeOtherWorkspaces onOpenSession={vi.fn()} />
+      </I18nProvider>,
+    );
+    expect(
+      await screen.findByRole('button', { name: /Initial Busy Case/ }),
+    ).toBeTruthy();
+    await waitFor(() =>
+      expect(
+        mockClient.listInboxCases.mock.calls.length,
+      ).toBeGreaterThanOrEqual(2),
+    );
+    await act(async () => {});
+    first.unmount();
+
+    mockClient.listInboxCases.mockResolvedValue({ items: [c1, c2] });
+    mockClient.getInboxCase.mockResolvedValue({
+      case: c2,
+      history: [],
+    } satisfies DaemonInboxCaseDetail);
+    const settings = Promise.withResolvers<typeof defaultAgentSettingsView>();
+    mockClient.getInboxAgentSettings.mockReturnValue(settings.promise);
+
+    await act(async () => {
+      render(
+        <I18nProvider language="en">
+          <EventInboxPanel includeOtherWorkspaces onOpenSession={vi.fn()} />
+        </I18nProvider>,
+      );
+    });
+    const briefingRegion = await screen.findByRole('region', {
+      name: 'Inbox briefing',
+    });
+    fireEvent.click(
+      await within(briefingRegion).findByRole('button', {
+        name: /1 new decision/,
+      }),
+    );
+    const caseButton = await within(briefingRegion).findByRole('button', {
+      name: /Queued Busy Case/,
+    });
+    expect((caseButton as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(caseButton);
+    expect(mockClient.getInboxCase).not.toHaveBeenCalled();
+
+    await act(async () => settings.resolve(defaultAgentSettingsView));
+    await waitFor(() =>
+      expect((caseButton as HTMLButtonElement).disabled).toBe(false),
+    );
+    fireEvent.click(caseButton);
+    await waitFor(() =>
+      expect(mockClient.getInboxCase).toHaveBeenCalledTimes(1),
+    );
+    expect(mockClient.getInboxCase.mock.calls[0]?.[0]).toBe('busy-2');
+    sidebar.unmount();
+  });
+
+  it('shows a failure with retry instead of an empty list when the decision snapshot refresh fails, and retries on reopen', async () => {
+    const c1 = makeCase('fail-1', { title: 'Failure Base Case' });
+    const c2 = makeCase('fail-2', {
+      title: 'Recovered Arrival Case',
+      updatedAt: 5_000,
+    });
+    mockClient.listInboxCases.mockResolvedValue({ items: [c1] });
+
+    const sidebar = renderHook(() =>
+      useInboxDecisionSnapshot(
+        mockClient as unknown as DaemonClient,
+        '["alpha"]',
+      ),
+    );
+    await waitFor(() => expect(sidebar.result.current.available).toBe(true));
+
+    const first = render(
+      <I18nProvider language="en">
+        <EventInboxPanel includeOtherWorkspaces onOpenSession={vi.fn()} />
+      </I18nProvider>,
+    );
+    expect(
+      await screen.findByRole('button', { name: /Failure Base Case/ }),
+    ).toBeTruthy();
+    await waitFor(() =>
+      expect(
+        mockClient.listInboxCases.mock.calls.length,
+      ).toBeGreaterThanOrEqual(2),
+    );
+    await act(async () => {});
+    first.unmount();
+
+    const failing = Promise.withResolvers<DaemonInboxCasePage>();
+    mockClient.listInboxCases.mockReturnValueOnce(failing.promise);
+    let second: ReturnType<typeof render> | undefined;
+    await act(async () => {
+      second = render(
+        <I18nProvider language="en">
+          <EventInboxPanel includeOtherWorkspaces onOpenSession={vi.fn()} />
+        </I18nProvider>,
+      );
+    });
+    await waitFor(() =>
+      expect(
+        (
+          screen.getByRole('button', {
+            name: /Failure Base Case/,
+          }) as HTMLButtonElement
+        ).disabled,
+      ).toBe(false),
+    );
+    await act(async () => failing.reject(new Error('offline')));
+
+    expect(
+      await screen.findByText(
+        'Request failed. Refresh to check the current state.',
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByText('No cases in this view')).toBeNull();
+    expect(
+      screen.queryByRole('button', { name: /Failure Base Case/ }),
+    ).toBeNull();
+    expect(sidebar.result.current.available).toBe(false);
+    expect(sidebar.result.current.failed).toBe(true);
+
+    const retryFailure = Promise.withResolvers<DaemonInboxCasePage>();
+    mockClient.listInboxCases.mockReturnValueOnce(retryFailure.promise);
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await act(async () => retryFailure.reject(new Error('still offline')));
+    await act(async () => {});
+    expect(
+      await screen.findByText(
+        'Request failed. Refresh to check the current state.',
+      ),
+    ).toBeTruthy();
+    second!.unmount();
+
+    const callsBeforeReopen = mockClient.listInboxCases.mock.calls.length;
+    mockClient.listInboxCases.mockResolvedValue({ items: [c1, c2] });
+    await act(async () => {
+      render(
+        <I18nProvider language="en">
+          <EventInboxPanel includeOtherWorkspaces onOpenSession={vi.fn()} />
+        </I18nProvider>,
+      );
+    });
+    const briefingRegion = await screen.findByRole('region', {
+      name: 'Inbox briefing',
+    });
+    expect(briefingRegion.textContent).toContain('1 new decision');
+    expect(
+      await screen.findByRole('button', { name: /Recovered Arrival Case/ }),
+    ).toBeTruthy();
+    expect(
+      screen.queryByText('Request failed. Refresh to check the current state.'),
+    ).toBeNull();
+    expect(mockClient.listInboxCases).toHaveBeenCalledTimes(
+      callsBeforeReopen + 1,
+    );
+    sidebar.unmount();
   });
 });

@@ -6,6 +6,7 @@
  */
 
 import type { DaemonInboxAgentSettingsView } from '@qwen-code/sdk/daemon';
+import type { ComponentProps } from 'react';
 import {
   cleanup,
   fireEvent,
@@ -24,7 +25,7 @@ const view: DaemonInboxAgentSettingsView = {
   modelServiceIds: ['model1', 'model2'],
   settings: {
     mode: 'off',
-    workspaceIds: [],
+    workspaceIds: ['alpha'],
     instructions: '',
     session: {
       strategy: 'prefer_existing',
@@ -45,24 +46,27 @@ const view: DaemonInboxAgentSettingsView = {
     knowledge: [],
   },
 };
-function setup() {
+function setup(
+  over: Partial<ComponentProps<typeof InboxSchedulerSettings>> = {},
+) {
   const props = {
     onEdit: vi.fn(),
     onSave: vi.fn(),
     onPreview: vi.fn(),
     busy: false,
-    canPreview: true,
+    refs: [{ id: 'e', version: 'v1', workspaceId: 'alpha' }],
     view,
+    ...over,
   };
-  const editor = (over: Partial<typeof props>) => (
+  const editor = (next: Partial<typeof props>) => (
     <I18nProvider language="en">
-      <InboxSchedulerSettings {...props} {...over} />
+      <InboxSchedulerSettings {...props} {...next} />
     </I18nProvider>
   );
   const { rerender } = render(editor({}));
   return {
     ...props,
-    update: (over: Partial<typeof props>) => rerender(editor(over)),
+    update: (next: Partial<typeof props>) => rerender(editor(next)),
   };
 }
 function change(name: string, value: string) {
@@ -80,10 +84,11 @@ describe('InboxSchedulerSettings', () => {
     expect(onSave).not.toHaveBeenCalled();
     change('Decision model', 'model1');
     change('New session model', 'model2');
-    fireEvent.click(screen.getByLabelText('alpha'));
     change('Concurrent tasks', '4');
     change('Archive delay (min)', '0');
-    expect(onEdit).toHaveBeenCalledTimes(6);
+    expect(onEdit).toHaveBeenCalledTimes(5);
+    expect(screen.getByText(/Event versions: e @ v1/)).toBeTruthy();
+    expect(screen.queryByText(/eventInbox\.schedulerSettings\./)).toBeNull();
     click('Add knowledge');
     change('Source', 'path');
     change('Project-relative path', 'docs/guide.md');
@@ -123,18 +128,47 @@ describe('InboxSchedulerSettings', () => {
         },
       ],
     };
-    expect(onPreview).toHaveBeenCalledWith(expected);
+    expect(onPreview).toHaveBeenCalledWith(expected, [
+      { id: 'e', version: 'v1' },
+    ]);
     click('Save settings');
     expect(onSave).toHaveBeenCalledWith(expected);
     change('PR signals', '');
     click('Save settings');
     expect(onSave.mock.calls[1][0].policies[0].prSignals).toBeUndefined();
   });
+  it('previews only references in authorized draft projects and disables an empty selection', () => {
+    const { onPreview } = setup({
+      refs: [
+        { id: 'a', version: 'v1', workspaceId: 'alpha' },
+        { id: 'b', version: 'v2', workspaceId: 'beta' },
+        { id: 'c', version: 'v3' },
+      ],
+      view: {
+        ...view,
+        settings: { ...view.settings, workspaceIds: ['alpha'] },
+      },
+    });
+    expect(screen.getByText(/a @ v1/)).toBeTruthy();
+    expect(screen.queryByText(/b @ v2/)).toBeNull();
+    click('Preview matches');
+    expect(onPreview).toHaveBeenCalledWith(
+      expect.objectContaining({ workspaceIds: ['alpha'] }),
+      [{ id: 'a', version: 'v1' }],
+    );
+    fireEvent.click(screen.getByLabelText('alpha'));
+    expect(
+      (
+        screen.getByRole('button', {
+          name: 'Preview matches',
+        }) as HTMLButtonElement
+      ).disabled,
+    ).toBe(true);
+  });
   it('rejects escaping knowledge paths and PR signals without pr_attention', () => {
     const { onPreview, onSave } = setup();
     const disabled = (name: string) =>
       (screen.getByRole('button', { name }) as HTMLButtonElement).disabled;
-    fireEvent.click(screen.getByLabelText('alpha'));
     click('Add knowledge');
     change('Source', 'path');
     for (const path of ['../secret', '/etc/passwd']) {
@@ -160,6 +194,38 @@ describe('InboxSchedulerSettings', () => {
       'failingCi',
     ]);
   });
+  it('shows translated evidence labels and empty guidance', () => {
+    setup({ refs: [] });
+    expect(
+      screen.getByText(
+        'Event versions: Open a case or run manual analysis to preview.',
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByText(/eventInbox\.schedulerSettings\./)).toBeNull();
+  });
+  it('disables preview when the draft adds projects until they are saved', () => {
+    const { onSave } = setup();
+    const preview = () =>
+      screen.getByRole('button', {
+        name: 'Preview matches',
+      }) as HTMLButtonElement;
+    const save = () =>
+      screen.getByRole('button', {
+        name: 'Save settings',
+      }) as HTMLButtonElement;
+    expect(preview().disabled).toBe(false);
+    fireEvent.click(screen.getByLabelText('beta'));
+    expect(preview().disabled).toBe(true);
+    expect(save().disabled).toBe(false);
+    expect(
+      screen.getByText(
+        'Save project access before previewing newly added projects.',
+      ),
+    ).toBeTruthy();
+    fireEvent.click(screen.getByLabelText('beta'));
+    expect(preview().disabled).toBe(false);
+    expect(onSave).not.toHaveBeenCalled();
+  });
   it('blocks invalid limits and unavailable models, and resets drafts on revision changes', () => {
     const { onSave, onPreview, update } = setup();
     change('Concurrent tasks', '0');
@@ -170,7 +236,7 @@ describe('InboxSchedulerSettings', () => {
     update({ view: { ...view, modelServiceIds: ['model2'] } });
     click('Save settings');
     expect(onSave).not.toHaveBeenCalled();
-    update({ view: { ...view, revision: 2 }, canPreview: false });
+    update({ view: { ...view, revision: 2 }, refs: [] });
     click('Preview matches');
     expect(onPreview).not.toHaveBeenCalled();
     click('Save settings');
@@ -178,5 +244,64 @@ describe('InboxSchedulerSettings', () => {
     update({ busy: true });
     click('Save settings');
     expect(onSave).toHaveBeenCalledTimes(1);
+  });
+  it('applies draftPolicy only for the matching revision and never duplicates an existing policy ID', () => {
+    const policy = {
+      id: 'pref-draft',
+      name: 'Assist: turn_errored -> create_session',
+      enabled: false,
+      workspaceIds: ['alpha'],
+      eventKinds: ['turn_errored'],
+      instructions: '',
+      mode: 'assist' as const,
+      allowedActions: ['create_session' as const],
+      allowedPlaybooks: [],
+    };
+    const editable: DaemonInboxAgentSettingsView = {
+      ...view,
+      revision: 5,
+      settings: {
+        ...view.settings,
+        mode: 'assist',
+        modelServiceId: 'model1',
+        workspaceIds: ['alpha'],
+        policies: [],
+      },
+    };
+    const { onSave, update } = setup();
+
+    update({
+      view: editable,
+      draftPolicy: { key: 1, revision: 5, policy },
+    });
+    expect((screen.getByLabelText('Policy ID') as HTMLInputElement).value).toBe(
+      'pref-draft',
+    );
+
+    // A reloaded revision drops the stale pre-fill and shows the latest settings.
+    update({
+      view: { ...editable, revision: 6 },
+      draftPolicy: { key: 1, revision: 5, policy },
+    });
+    expect(screen.queryByRole('group', { name: 'Policy 1' })).toBeNull();
+    click('Save settings');
+    expect(onSave).toHaveBeenLastCalledWith(
+      expect.objectContaining({ policies: [] }),
+    );
+
+    // If the latest settings already contain the draft policy ID, keep one copy.
+    update({
+      view: {
+        ...editable,
+        revision: 7,
+        settings: { ...editable.settings, policies: [policy] },
+      },
+      draftPolicy: { key: 2, revision: 7, policy },
+    });
+    expect(screen.queryByRole('group', { name: 'Policy 2' })).toBeNull();
+    click('Save settings');
+    expect(onSave).toHaveBeenLastCalledWith(
+      expect.objectContaining({ policies: [policy] }),
+    );
   });
 });

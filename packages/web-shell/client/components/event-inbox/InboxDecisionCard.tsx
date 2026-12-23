@@ -22,6 +22,8 @@ type Props = {
     choice: DaemonInboxCaseChoice['choice'],
     sessionId?: string,
   ) => void;
+  settingsRevision?: number;
+  unconfirmed?: boolean;
 };
 
 function canApprove(proposal: DaemonInboxDecision) {
@@ -43,7 +45,11 @@ function canApprove(proposal: DaemonInboxDecision) {
   }
 }
 
-function Redirect({ busy, onDecide }: Pick<Props, 'busy' | 'onDecide'>) {
+function Redirect({
+  busy,
+  locked,
+  onDecide,
+}: Pick<Props, 'busy' | 'onDecide'> & { locked?: boolean }) {
   const { t } = useI18n();
   const [session, setSession] = useState('');
   return (
@@ -51,7 +57,7 @@ function Redirect({ busy, onDecide }: Pick<Props, 'busy' | 'onDecide'>) {
       <Input
         className="h-8 min-w-0 flex-1 basis-36"
         value={session}
-        disabled={busy}
+        disabled={busy || locked}
         aria-label={t('eventInbox.scheduler.session')}
         placeholder={t('eventInbox.scheduler.session')}
         onChange={(e) => setSession(e.target.value)}
@@ -60,7 +66,7 @@ function Redirect({ busy, onDecide }: Pick<Props, 'busy' | 'onDecide'>) {
         type="button"
         size="sm"
         variant="outline"
-        disabled={busy || !session.trim()}
+        disabled={busy || locked || !session.trim()}
         onClick={() => onDecide('redirect', session.trim())}
       >
         {t('eventInbox.scheduler.redirect')}
@@ -69,7 +75,13 @@ function Redirect({ busy, onDecide }: Pick<Props, 'busy' | 'onDecide'>) {
   );
 }
 
-export function InboxDecisionCard({ detail, busy, onDecide }: Props) {
+export function InboxDecisionCard({
+  detail,
+  busy,
+  onDecide,
+  settingsRevision,
+  unconfirmed,
+}: Props) {
   const { t } = useI18n();
   const label = (key: string) => t(`eventInbox.decision.${key}`);
   const scheduler = (key: string) => t(`eventInbox.scheduler.${key}`);
@@ -91,7 +103,13 @@ export function InboxDecisionCard({ detail, busy, onDecide }: Props) {
   const choices = rejected
     ? (['cancel'] as const)
     : (['accept', 'reject', 'defer', 'cancel'] as const);
-  const approvable = !rejected && proposal && canApprove(proposal);
+  const approvable =
+    !rejected &&
+    !unconfirmed &&
+    proposal &&
+    canApprove(proposal) &&
+    settingsRevision !== undefined &&
+    proposal.settingsRevision === settingsRevision;
   return (
     <article
       className={`${styles.card} space-y-2 rounded-md border p-3 text-sm`}
@@ -205,6 +223,7 @@ export function InboxDecisionCard({ detail, busy, onDecide }: Props) {
               proposal.id,
             ])}
             busy={busy}
+            locked={Boolean(unconfirmed)}
             onDecide={onDecide}
           />
         </>

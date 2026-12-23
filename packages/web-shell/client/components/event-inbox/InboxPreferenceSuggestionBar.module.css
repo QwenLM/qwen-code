@@ -24,11 +24,12 @@
 
 .content {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
+  flex-wrap: wrap;
   gap: 0.375rem;
   flex: 1 1 8rem;
   min-width: 0;
-  overflow: hidden;
+  overflow: visible;
 }
 
 .icon {
@@ -37,11 +38,12 @@
 }
 
 .summary {
-  flex: 1 1 auto;
+  flex: 1 1 12rem;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow: visible;
+  text-overflow: clip;
+  white-space: normal;
+  overflow-wrap: anywhere;
   font-size: var(
     --web-shell-text-xs,
     calc(12px * var(--web-shell-font-scale, 1))
@@ -52,11 +54,12 @@
 
 .workspace {
   flex: 0 1 auto;
-  max-width: 28%;
+  max-width: 100%;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow: visible;
+  text-overflow: clip;
+  white-space: normal;
+  overflow-wrap: anywhere;
   color: var(--muted-foreground);
   font-size: var(
     --web-shell-text-xs,
@@ -88,10 +91,4 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-}
-
-@media (max-width: 480px) {
-  .workspace {
-    display: none;
-  }
 }
