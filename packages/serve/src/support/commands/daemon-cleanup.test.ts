@@ -9,10 +9,10 @@ import * as http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import * as loadUndiciModule from '@qwen-code/serve/support/utils/load-undici.js';
+import * as loadUndiciModule from '../utils/load-undici.js';
 import { describe, expect, it, vi } from 'vitest';
 import yargs from 'yargs';
-import type { DaemonDiscoveryEntry } from '@qwen-code/serve/daemon-discovery.js';
+import type { DaemonDiscoveryEntry } from '../../daemon-discovery.js';
 import {
   CLEANUP_DISPATCHER_TIMEOUT_MS,
   CLEANUP_REQUEST_TIMEOUT_MS,

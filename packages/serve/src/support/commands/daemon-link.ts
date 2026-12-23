@@ -8,9 +8,9 @@ import type { Argv, CommandModule } from 'yargs';
 import {
   readDaemonDiscoveries,
   resolveDaemonDiscoveryDir,
-} from '@qwen-code/serve/daemon-discovery.js';
-import type * as GrantStoreModule from '@qwen-code/serve/daemon-link-grants.js';
-import type * as LinkStoreModule from '@qwen-code/serve/daemon-links.js';
+} from '../../daemon-discovery.js';
+import type * as GrantStoreModule from '../../daemon-link-grants.js';
+import type * as LinkStoreModule from '../../daemon-links.js';
 import {
   ignoreBrokenPipe,
   writeStderrLine,
@@ -82,7 +82,7 @@ async function grantsFile(port: number | undefined) {
         : `More than one daemon discovery record matches port ${port}.`,
     );
   }
-  const store = await import('@qwen-code/serve/daemon-link-grants.js');
+  const store = await import('../../daemon-link-grants.js');
   return {
     store,
     filePath: store.daemonLinkGrantsPath(candidates[0]!.record, discoveryDir),
@@ -101,7 +101,7 @@ function run(
 
 function withLinks(action: (store: LinkStore) => Promise<void>) {
   return report(async () => {
-    await action(await import('@qwen-code/serve/daemon-links.js'));
+    await action(await import('../../daemon-links.js'));
   });
 }
 
@@ -232,9 +232,7 @@ const listCommand: CommandModule<unknown, TargetArgs> = {
     'List the daemons linked from here and the grants other daemons hold',
   handler: (argv) =>
     report(async () => {
-      const { readDaemonLinks } = await import(
-        '@qwen-code/serve/daemon-links.js'
-      );
+      const { readDaemonLinks } = await import('../../daemon-links.js');
       const links = readDaemonLinks();
       writeStdoutLine(links.length === 0 ? 'No links.' : 'Links:');
       for (const link of links) {

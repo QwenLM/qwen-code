@@ -7,7 +7,7 @@
 import type { Argv, CommandModule } from 'yargs';
 import * as fs from 'node:fs';
 import type { Agent } from 'undici';
-import { loadUndici } from '@qwen-code/serve/support/utils/load-undici.js';
+import { loadUndici } from '../utils/load-undici.js';
 import {
   readDaemonDiscoveries,
   readDaemonToken,
@@ -15,14 +15,14 @@ import {
   removeDaemonToken,
   type DaemonDiscoveryEntry,
   type DaemonDiscoveryRecord,
-} from '@qwen-code/serve/daemon-discovery.js';
+} from '../../daemon-discovery.js';
 import {
   DAEMON_CLEANUP_CATEGORIES,
   isDaemonCleanupCategory,
   type DaemonCleanupCategory,
   type DaemonCleanupReport,
   type DaemonCleanupSnapshot,
-} from '@qwen-code/serve/daemon-cleanup.js';
+} from '../../daemon-cleanup.js';
 import {
   ignoreBrokenPipe,
   sanitizeDaemonLogLine,
