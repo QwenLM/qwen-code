@@ -136,9 +136,10 @@ export class TranscriptWriterHandle {
 
   recordFileHistorySnapshot(
     entry: Omit<FileHistorySnapshotEntry, 'type'>,
+    durable = false,
   ): Promise<void> {
     this.assertActive();
-    return this.state.writer.recordFileHistorySnapshot(entry);
+    return this.state.writer.recordFileHistorySnapshot(entry, durable);
   }
 
   recordContentReplacement(

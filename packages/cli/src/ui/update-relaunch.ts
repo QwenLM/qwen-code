@@ -54,10 +54,16 @@ export async function updateBeforeRelaunch(
       writeStderrLine(result.info.message);
       const installationInfo = getInstallationInfo(projectRoot, true);
       if (installationInfo.isStandalone && installationInfo.standaloneDir) {
-        const standaloneResult = await performStandaloneUpdate(
-          installationInfo.standaloneDir,
-          result.info.update.latest,
-        );
+        const standaloneResult = result.info.update.releaseTag
+          ? await performStandaloneUpdate(
+              installationInfo.standaloneDir,
+              result.info.update.latest,
+              { releaseTag: result.info.update.releaseTag },
+            )
+          : await performStandaloneUpdate(
+              installationInfo.standaloneDir,
+              result.info.update.latest,
+            );
         writeStderrLine(
           t(
             standaloneResult === 'deferred'

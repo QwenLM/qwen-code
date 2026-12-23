@@ -65,9 +65,6 @@ public interface HarnessConnector extends AutoCloseable {
 
     public default boolean supportsSideQueries() { return false; }
 
-    /** Whether the Harness can push an admitted Turn's events (event-ingest/1). */
-    public default boolean supportsEventIngest() { return false; }
-
     /**
      * Whether a work-pull poller with this instance and boot may claim: a live poller recorded with
      * {@link #recordHolderPoller} whose capabilities satisfy the shared active feature contract.
@@ -395,19 +392,14 @@ public interface HarnessConnector extends AutoCloseable {
         return false;
     }
 
-    public Admission submit(String tenantId, String sessionId, String promptId,
-            List<Map<String, Object>> input, String payloadDigest);
-
     /**
-     * Submits and asks the Harness to push the Turn's events; see {@link #supportsEventIngest()}. A prompt queued
+     * Submits a Turn and asks the Harness to push its events via event ingest. A prompt queued
      * for the Harness's poll keeps waiting there for as long as {@code dispatchLeased} reports the Turn's dispatch
      * lease held.
      */
-    public default Admission submit(String tenantId, String sessionId, String promptId,
+    public Admission submit(String tenantId, String sessionId, String promptId,
             List<Map<String, Object>> input, String payloadDigest, String ingestTurnId,
-            BooleanSupplier dispatchLeased) {
-        throw new UnsupportedOperationException("Hosted event ingest is unavailable");
-    }
+            BooleanSupplier dispatchLeased);
 
     public default Admission continueManagedRuntime(String tenantId,
             String sessionId, String promptId, String checkpointId,
@@ -420,15 +412,6 @@ public interface HarnessConnector extends AutoCloseable {
             String promptId, String checkpointId, String activationId) {
         throw new UnsupportedOperationException(
                 "Managed Runtime cancellation is unavailable");
-    }
-
-    public SourceStream stream(String tenantId, String sessionId, long lastEventId,
-            String eventEpoch);
-
-    /** Reads only an existing original attachment; it must never load or take over execution. */
-    public default SourceStream observeStream(String tenantId, String sessionId, String bootId,
-            long lastEventId, String eventEpoch) {
-        throw new UnsupportedOperationException("Read-only Harness observation is unavailable");
     }
 
     public default void resolveAction(
@@ -586,18 +569,5 @@ public interface HarnessConnector extends AutoCloseable {
         public boolean ephemeralDelta() {
             return deltaSeq > 0;
         }
-    }
-
-    public interface SourceStream extends AutoCloseable {
-        public String eventEpoch();
-
-        public SourceEvent next();
-
-        public default boolean recoveryBlocked(long afterEventId) {
-            return false;
-        }
-
-        @Override
-        public void close();
     }
 }

@@ -14,7 +14,6 @@
  *
  * Spec reference: attachment/08-compact-recovery.md §4.2 – §4.4
  *
- *   createPlanAttachmentIfNeeded()  — restore plan file content (§4.2)
  *   createSkillAttachmentIfNeeded() — restore invoked skill content (§4.4)
  */
 
@@ -24,10 +23,7 @@ import {
   estimateTextTokens,
   limitTextToTokenBudget,
 } from '../../utils/tokenCalculation.js';
-import {
-  PlanFileReferenceAttachment,
-  InvokedSkillsAttachment,
-} from '../types.js';
+import { InvokedSkillsAttachment } from '../types.js';
 
 // ---------------------------------------------------------------------------
 // Token budget constants (mirroring spec §4.4)
@@ -44,33 +40,6 @@ const SKILL_TRUNCATION_NOTICE =
 
 const TRUNCATED_PREFIX_BUDGET =
   PER_SKILL_MAX_TOKENS - estimateTextTokens(SKILL_TRUNCATION_NOTICE);
-
-// ---------------------------------------------------------------------------
-// createPlanAttachmentIfNeeded
-// ---------------------------------------------------------------------------
-
-/**
- * Create a PlanFileReferenceAttachment for the current plan file, if any.
- *
- * Called after compact to restore the plan content into the new context so
- * the model knows the approved plan without re-reading it.
- *
- * @param planFilePath - Absolute path to the plan file.
- * @param planContent  - Current plan file content (caller reads from disk).
- * @returns The attachment, or null if no plan content is available.
- */
-export function createPlanAttachmentIfNeeded(
-  planFilePath: string | undefined,
-  planContent: string | undefined,
-): PlanFileReferenceAttachment | null {
-  if (!planFilePath || !planContent || !planContent.trim()) return null;
-
-  return new PlanFileReferenceAttachment({
-    type: 'plan_file_reference',
-    planFilePath,
-    planContent,
-  });
-}
 
 // ---------------------------------------------------------------------------
 // createSkillAttachmentIfNeeded

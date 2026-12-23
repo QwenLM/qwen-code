@@ -117,8 +117,6 @@ export class PluginCommandLifecycle {
           undefined,
           undefined,
           undefined,
-          undefined,
-          undefined,
           attribution,
         );
       } else {
@@ -127,8 +125,6 @@ export class PluginCommandLifecycle {
           input,
           content,
           this.id,
-          undefined,
-          undefined,
           undefined,
           undefined,
           undefined,

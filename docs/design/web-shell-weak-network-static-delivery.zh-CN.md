@@ -6,7 +6,7 @@
 
 - **日期**：2026-12-21
 - **状态**：已随 PR [#21605](https://github.com/QwenLM/qwen-code/pull/21605) 合入 `main`（`8e968fed7d5a`）。
-- **已实现**：构建期 Brotli/Gzip 预压缩插件（`packages/web-shell/static-compression-build.ts` 并接入 `packages/web-shell/vite.config.ts`）、`scripts/copy_bundle_assets.js` 随包复制根文件 `.br`/`.gz` 伴随产物、`scripts/prepare-package.js` 在 `--host-runtime` 桌面运行时打包中裁剪 `.br` 仅保留 `.gz` + 原文以稳居 161 MiB 上限之下、`packages/serve/src/web-shell-static.ts` 中的 RFC 9110 静态内容协商、以及 `packages/web-shell/client/index.html` 中的两阶段慢网/离线 Boot Watchdog。
+- **已实现**：构建期 Brotli/Gzip 预压缩插件（`packages/web-shell/static-compression-build.ts` 并接入 `packages/web-shell/vite.config.ts`）、`scripts/copy_bundle_assets.js` 随包复制根文件 `.br`/`.gz` 伴随产物、`scripts/prepare-package.js` 在 `--host-runtime` 桌面运行时打包中裁剪 `.br` 仅保留 `.gz` + 原文以稳居 164 MiB 上限之下、`packages/serve/src/web-shell-static.ts` 中的 RFC 9110 静态内容协商、以及 `packages/web-shell/client/index.html` 中的两阶段慢网/离线 Boot Watchdog。
 - **已验证**：单元测试（`packages/web-shell`：8 个套件 / 217 条用例；`packages/cli`：5 个套件 / 331 条用例；`scripts/tests/package-assets.test.js`）、双包生产构建、`node scripts/copy_bundle_assets.js` 产出的 `dist/web-shell/` 伴随文件逐字节核对、TypeScript 类型检查、`oxlint`/`eslint`/`prettier`、`verify-publish-artifacts.mjs`、隔离真实 daemon 上的 `curl` 线上传输字节与条件请求校验，以及真实 Chromium CDP 弱网限速下的前后双臂 A/B 对比验证。
 
 ## 问题陈述
@@ -92,7 +92,7 @@
 ## 约束与风险
 
 - **构建耗时**：对 `packages/web-shell/dist/` 下 399 个符合条件的产物并发执行 Brotli q6 + Gzip level 9（最多 8 并发 worker）仅在约 2.7 分钟的 `web-shell` 生产构建中增加数秒；dev server 启动零影响（仅 `command === 'build'` 挂载）。
-- **磁盘与发布包体占用**：`packages/web-shell/dist/assets/` 下新增 `.br`（`7.38 MiB`）+ `.gz`（`8.34 MiB`）伴随文件合计约 `15.7 MiB`，会随 `dist/web-shell/` 进入 npm CLI 分发包（原生工具已拆入可选平台包）。对于桌面端 `--host-runtime` 打包（`scripts/prepare-package.js` 中 `npmDistribution: false`，需在 `dist/vendor` 保留跨平台原生二进制），`prepare-package.js` 会裁剪 `dist/web-shell/**/*.br`、保留 `.gz` 与原文件，在 161 MiB 解包上限下释放约 `7.4 MiB` 余量，同时保证本机 localhost 与局域网纯 HTTP 客户端均可命中预压缩。`@qwen-code/web-shell` 独立 npm 库包的 `package.json` `files` 仅含 `NOTICES.txt`、`dist/*.js` 和 `dist/types`，且 `vite.lib.config.ts` 不加载 `staticCompression()`，发布面零污染。
+- **磁盘与发布包体占用**：`packages/web-shell/dist/assets/` 下新增 `.br`（`7.38 MiB`）+ `.gz`（`8.34 MiB`）伴随文件合计约 `15.7 MiB`，会随 `dist/web-shell/` 进入 npm CLI 分发包（原生工具已拆入可选平台包）。对于桌面端 `--host-runtime` 打包（`scripts/prepare-package.js` 中 `npmDistribution: false`，需在 `dist/vendor` 保留跨平台原生二进制），`prepare-package.js` 会裁剪 `dist/web-shell/**/*.br`、保留 `.gz` 与原文件，在 164 MiB 解包上限下释放约 `7.4 MiB` 余量，同时保证本机 localhost 与局域网纯 HTTP 客户端均可命中预压缩。`@qwen-code/web-shell` 独立 npm 库包的 `package.json` `files` 仅含 `NOTICES.txt`、`dist/*.js` 和 `dist/types`，且 `vite.lib.config.ts` 不加载 `staticCompression()`，发布面零污染。
 - **`Vary`、缓存与 `Range`**：所有支持协商的资源一律返回 `Vary: Accept-Encoding`（含 `identity`），防止共享缓存跨编码串用；不带 `If-Range` 的普通 `Range` 请求绕过预压缩以保证 `206 Partial Content` 字节区间与原始文件一致；任何存在的 `If-Range`（匹配或不匹配、弱或强、HTTP-date、空串或畸形）均与托管 HTML 一致 fail-closed（`acceptRanges: false`），返回完整协商表示，而非切片或在拒绝 identity 时误返 `406`。
 - **路径与符号链接安全**：直访 `.br`/`.gz`、dotfile、`..`、空字节与反斜杠一律返回 `404`；通过 `lstat` 拒绝伴随文件符号链接，并通过 `realpath` 校验原文件与伴随文件均不逃逸 `rootDir`。发送伴随文件失败时在写错误响应前清除 `Content-Encoding`、`ETag` 与 `Cache-Control`，避免 `500` 纯文本响应被误标为 `br` 或被缓存为 `immutable`。
 - **`managedApp` 动态 HTML**：`managedApp` 依赖动态注入 `<meta name="qwen-managed-app" content="true">`，直接发送静态 `index.html.br` 会丢失该标记；按源 HTML 内容精确缓存压缩后 Buffer 既保证语义完整又支持文件热更新自动失效。

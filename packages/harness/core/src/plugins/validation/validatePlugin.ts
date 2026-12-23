@@ -682,6 +682,8 @@ function countComponents(
     (plugin.outputStylesPaths?.length ?? 0) +
     (plugin.workflowsPath ? 1 : 0) +
     (plugin.workflowsPaths?.length ?? 0) +
+    (plugin.rulesPath ? 1 : 0) +
+    (plugin.rulesPaths?.length ?? 0) +
     (plugin.binPath ? 1 : 0);
   return enumerable + structural;
 }
@@ -701,12 +703,14 @@ async function validateLoadedPathContainment(
     plugin.commandsPath,
     plugin.agentsPath,
     plugin.skillsPath,
+    plugin.rulesPath,
     plugin.outputStylesPath,
     plugin.workflowsPath,
     plugin.binPath,
     ...(plugin.commandsPaths ?? []),
     ...(plugin.agentsPaths ?? []),
     ...(plugin.skillsPaths ?? []),
+    ...(plugin.rulesPaths ?? []),
     ...(plugin.outputStylesPaths ?? []),
     ...(plugin.workflowsPaths ?? []),
     ...commandMetadataPaths,

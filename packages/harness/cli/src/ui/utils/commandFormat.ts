@@ -45,8 +45,14 @@ export function formatCommandInput(commandName: string, args: string): string {
  *
  * Returns `null` if the input does not look like a slash command.
  */
-export function formatRawCommandInput(rawInvocation: string): string | null {
-  return buildSlashCommandMetadataFromRawInvocation(rawInvocation);
+export function formatRawCommandInput(
+  rawInvocation: string,
+  isDirectorySkill?: (name: string) => boolean,
+): string | null {
+  return buildSlashCommandMetadataFromRawInvocation(
+    rawInvocation,
+    isDirectorySkill,
+  );
 }
 
 /**
