@@ -16,7 +16,7 @@ import {
   useRef,
   useState,
 } from 'react';
-import { Box, Text } from 'ink';
+import { Box, Text, useIsScreenReaderEnabled } from 'ink';
 import type {
   AvailableModel as CoreAvailableModel,
   Config,
@@ -310,6 +310,7 @@ export function ModelDialog({
   availableTerminalHeight,
 }: ModelDialogProps): React.JSX.Element {
   const config = useContext(ConfigContext);
+  const screenReader = useIsScreenReaderEnabled();
   const uiState = useContext(UIStateContext);
   const settings = useSettings();
   const subscriptionSignedIn = useSubscriptionSignedIn();
@@ -1471,6 +1472,9 @@ export function ModelDialog({
             borderLeft={false}
             borderRight={false}
             borderColor={theme.border.default}
+            borderBackgroundColor={
+              screenReader ? undefined : theme.background.surface
+            }
           />
           {highlightedEntry.authType === AuthType.QWEN_OAUTH &&
             !highlightedEntry.isRuntime && (

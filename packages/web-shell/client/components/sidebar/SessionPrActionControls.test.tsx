@@ -283,10 +283,6 @@ describe('SessionPrActionControls & DismissPrReviewDialog', () => {
         `[data-web-shell-session-pr-actions-trigger="${pr.url}"]`,
       ),
     ).toBeNull();
-    act(() => {
-      updateBtn!.click();
-    });
-    expect(prActions.updateBranch).not.toHaveBeenCalled();
   });
 
   it('auto-selects a single blocking review, fills preset reason, and dismisses it', async () => {

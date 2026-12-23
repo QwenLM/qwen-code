@@ -1,4 +1,5 @@
 import { WORKSPACE_HOOKS_MESSAGES_AR } from '../components/dialogs/workspace-hooks-messages.js';
+import { PORTABLE_SESSION_MESSAGES_AR } from '../components/dialogs/portable-session-messages.js';
 import { arPlural } from '../utils/plural.js';
 import type { ArMessageValue } from './ar-transcript.js';
 import { WEB_SHELL_LANGUAGES } from '../i18n-language.js';
@@ -215,6 +216,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'localControl.connectionRetry': 'انقطع الاتصال. أعد المحاولة لتحديث رمز QR.',
   'daemon.connection.retry': 'إعادة محاولة الاتصال',
   ...WORKSPACE_HOOKS_MESSAGES_AR,
+  ...PORTABLE_SESSION_MESSAGES_AR,
   'sidebar.overview.hooksBroken': (v) =>
     `عدد الخطافات: ${v?.count ?? 0}، المعطوبة منها: ${v?.broken ?? 0}. افتح إدارة الخطافات لتعطيلها أو إصلاحها.`,
   'hooks.source.user': 'المستخدم',

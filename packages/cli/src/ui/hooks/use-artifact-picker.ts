@@ -11,7 +11,7 @@ import { t } from '../../i18n/index.js';
 import {
   isLocalPathOpenAvailable,
   openPathLocally,
-} from '../../serve/local-path-open.js';
+} from '@qwen-code/serve/local-path-open.js';
 import {
   sanitizeFilenameForDisplay,
   truncateToWidth,

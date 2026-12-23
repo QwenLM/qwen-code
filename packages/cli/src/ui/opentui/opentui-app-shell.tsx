@@ -60,7 +60,7 @@ import { useGitBranchName } from '../hooks/useGitBranchName.js';
 import { useStatusLineState } from '../hooks/useStatusLine.js';
 import type { StatusLinePresetConfig } from '../statusLinePresets.js';
 import { useStatusLinePreviewHeight } from '../hooks/use-status-line-preview-height.js';
-import { useSubscriptionCommandVisibility } from '../hooks/use-subscription-command-visibility.js';
+import { usePresentedCommands } from '../hooks/use-presented-commands.js';
 import { isNarrowWidth } from '../utils/isNarrowWidth.js';
 import {
   MessageType,
@@ -372,10 +372,7 @@ export function OpenTuiApp(props: OpenTuiAppProps) {
   const [commandList, setCommandList] = useState<readonly SlashCommand[]>(
     commands ?? [],
   );
-  const presentedCommands = useSubscriptionCommandVisibility(
-    commandList,
-    config,
-  );
+  const presentedCommands = usePresentedCommands(commandList, config);
 
   const notify = useCallback((text: string) => setNoticeText(text), []);
 

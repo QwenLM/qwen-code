@@ -8,7 +8,7 @@
 
 ## 目录结构与启动
 
-沿用已有打包产物，向独立打包脚本传入 `--runtime bun --bun-aot` 和通过 `npm pack @oven/bun-linux-x64@1.5.0` 或 `npm pack @oven/bun-darwin-aarch64@1.5.0` 获取的对应压缩包。独立文件名后缀为 `-bun-aot-preview`，清单字段为 `flavor: "bun-aot-preview"`。启动器将应用参数传给 `lib/qwen-aot`，渲染器可以独立选择。保留 JS 文件和 `bun/bin/bun` 供 JS 子进程使用。这样会增加磁盘占用，也能避免依赖全局解释器。以安装后的可执行文件为基准定位外部工作进程、原生模块和内置工具。强制要求 V8 堆内存限制的用户继续使用 Node。
+沿用已有打包产物，向独立打包脚本传入 `--runtime bun --bun-aot` 和通过 `npm pack @oven/bun-linux-x64@1.5.0` 或 `npm pack @oven/bun-darwin-aarch64@1.5.0` 获取的对应压缩包。独立文件名后缀为 `-bun-aot-preview`，清单字段为 `flavor: "bun-aot-preview"`。启动器将应用参数传给 `lib/qwen-aot`，渲染器可以独立选择。保留 `bun/bin/bun`、独立 JS 工作进程以及 `lib/execution-worker.js` 可达的 `lib/chunks/` 供离线 JS 子进程使用；在 `bun compile` 完成后裁剪仅 CLI 可达、外部工作进程不可达的 chunk，并将 `lib/cli.js` 替换为转发到 `lib/qwen-aot` 的薄入口。在 `lib/opentui-assets/` 完整时避免在 `lib/node_modules/` 中重复打包 OpenTUI 原生库，并在非 macOS 目标中跳过 macOS `.sb` 沙箱配置文件。完成上述精简后，`lib/qwen-aot`（约 287 MiB 未压缩 / 123 MiB gzip）与 `bun/bin/bun`（约 152 MiB 未压缩 / 76 MiB gzip）仍占 Linux x64 归档约 199 MiB（约 85%），因此在随包附带独立离线 Bun 1.5.0 解释器的前提下，压缩归档的结构性下限约为 225 MiB（解压约 538 MiB）。以安装后的可执行文件为基准定位外部工作进程、原生模块和内置工具。强制要求 V8 堆内存限制的用户继续使用 Node。
 
 ## 安装与更新
 

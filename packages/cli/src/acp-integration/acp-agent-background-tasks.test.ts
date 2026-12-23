@@ -315,7 +315,10 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
   it('only retries a failed video download in the trusted owning session', async () => {
     const sessionId = '11111111-1111-1111-1111-111111111111';
     const config = await setupSessionMocks(sessionId);
-    const retryDownload = vi.fn();
+    const retryDownload = vi
+      .fn()
+      .mockResolvedValueOnce(true)
+      .mockResolvedValue(false);
     const isTrustedFolder = vi.fn(() => true);
     const task = { taskId: 'vid_1', canRetry: false };
     Object.assign(config, {
@@ -343,6 +346,7 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       isTrustedFolder.mockReturnValue(true);
       await expect(retry()).resolves.toEqual({ retried: true });
       expect(retryDownload).toHaveBeenCalledExactlyOnceWith(task.taskId);
+      await expect(retry()).resolves.toEqual({ retried: false });
     } finally {
       mockConnectionState.resolve();
       await running;

@@ -14,7 +14,7 @@ import {
   WORKSPACE_CONTENT_SIZE_BYTES_METADATA_KEY,
   type PersistedSessionArtifact,
 } from '@qwen-code/qwen-code-core/services/session-artifact-persistence.js';
-import { isLocalMediaOrDocument } from '../../serve/local-path-open.js';
+import { isLocalMediaOrDocument } from '@qwen-code/serve/local-path-open.js';
 
 export type WorkspaceArtifact = PersistedSessionArtifact & {
   workspacePath: string;

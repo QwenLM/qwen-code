@@ -14781,10 +14781,15 @@ describe('message group deletion', () => {
   });
 
   describe('conditional GET ETag / 304 caching', () => {
-    it('sends If-None-Match and reuses cloned payloads on 304 for /capabilities, /workspace/:ws/sessions, and /workspaces/:ws/sessions', async () => {
-      const capsPayload = {
+    it('sends If-None-Match and reuses cloned payloads on 304 for /capabilities, /workspace/:ws/sessions (legacy), and /workspaces/:ws/sessions (qualified)', async () => {
+      const legacyCapsPayload = {
+        v: 1,
+        features: ['session_catalog_batch'],
+      };
+      const qualifiedCapsPayload = {
         v: 1,
         features: ['session_catalog_batch', 'workspace_qualified_rest_core'],
+        workspaces: [{ id: 'a', cwd: '/work/a', primary: true, trusted: true }],
       };
       const wsPage = {
         sessions: [{ sessionId: 's1', workspaceCwd: '/work/a' }],
@@ -14792,20 +14797,25 @@ describe('message group deletion', () => {
       const qualifiedPage = {
         sessions: [{ sessionId: 's2', workspaceCwd: '/work/a' }],
       };
+      let advertiseQualified = false;
       const { fetch, calls } = recordingFetch((req) => {
         const inm = req.headers['if-none-match'];
         if (req.url === 'http://daemon/capabilities') {
-          if (inm === 'W/"caps-1"') {
+          const etag = advertiseQualified ? 'W/"caps-2"' : 'W/"caps-1"';
+          const payload = advertiseQualified
+            ? qualifiedCapsPayload
+            : legacyCapsPayload;
+          if (inm === etag) {
             return new Response(null, {
               status: 304,
-              headers: { ETag: 'W/"caps-1"' },
+              headers: { ETag: etag },
             });
           }
-          return new Response(JSON.stringify(capsPayload), {
+          return new Response(JSON.stringify(payload), {
             status: 200,
             headers: {
               'Content-Type': 'application/json',
-              ETag: 'W/"caps-1"',
+              ETag: etag,
             },
           });
         }
@@ -14847,10 +14857,12 @@ describe('message group deletion', () => {
       const firstCaps = await client.capabilities();
       firstCaps.features.push('mutated-by-caller');
       const secondCaps = await client.capabilities();
-      expect(secondCaps).toEqual(capsPayload);
+      expect(secondCaps).toEqual(legacyCapsPayload);
       expect(calls[0]!.headers['if-none-match']).toBeUndefined();
       expect(calls[1]!.headers['if-none-match']).toBe('W/"caps-1"');
 
+      // Legacy daemon without workspace_qualified_rest_core keeps using the
+      // singular /workspace/:id/sessions path and caches its ETag.
       const firstWs = await client.listWorkspaceSessionsPage('/work/a');
       firstWs.sessions.push({
         sessionId: 'mutated',
@@ -14858,26 +14870,18 @@ describe('message group deletion', () => {
       });
       const secondWs = await client.listWorkspaceSessionsPage('/work/a');
       expect(secondWs).toEqual(wsPage);
+      expect(calls[2]!.url).toBe(
+        'http://daemon/workspace/%2Fwork%2Fa/sessions?size=20',
+      );
       expect(calls[2]!.headers['if-none-match']).toBeUndefined();
       expect(calls[3]!.headers['if-none-match']).toBe('W/"ws-1"');
-
-      const firstQualified = await client
-        .workspaceByCwd('/work/a')
-        .listWorkspaceSessionsPage();
-      const secondQualified = await client
-        .workspaceByCwd('/work/a')
-        .listWorkspaceSessionsPage();
-      expect(firstQualified).toEqual(qualifiedPage);
-      expect(secondQualified).toEqual(qualifiedPage);
-      expect(calls[4]!.headers['if-none-match']).toBeUndefined();
-      expect(calls[5]!.headers['if-none-match']).toBe('W/"q-1"');
 
       // A payload delivered by a 304 must itself be a fresh clone: mutating it
       // must not poison the retained entry that later 304 reads replay.
       secondCaps.features.push('mutated-after-304');
       const thirdCaps = await client.capabilities();
-      expect(thirdCaps).toEqual(capsPayload);
-      expect(calls[6]!.headers['if-none-match']).toBe('W/"caps-1"');
+      expect(thirdCaps).toEqual(legacyCapsPayload);
+      expect(calls[4]!.headers['if-none-match']).toBe('W/"caps-1"');
 
       secondWs.sessions.push({
         sessionId: 'mutated-after-304',
@@ -14885,7 +14889,27 @@ describe('message group deletion', () => {
       });
       const thirdWs = await client.listWorkspaceSessionsPage('/work/a');
       expect(thirdWs).toEqual(wsPage);
-      expect(calls[7]!.headers['if-none-match']).toBe('W/"ws-1"');
+      expect(calls[5]!.headers['if-none-match']).toBe('W/"ws-1"');
+
+      // Once workspace_qualified_rest_core is advertised, listWorkspaceSessionsPage
+      // unifies onto /workspaces/:workspace/sessions and shares its ETag cache
+      // with workspaceByCwd(...).listWorkspaceSessionsPage().
+      advertiseQualified = true;
+      await client.capabilities();
+      const firstQualified = await client
+        .workspaceByCwd('/work/a')
+        .listWorkspaceSessionsPage();
+      const secondQualified = await client.listWorkspaceSessionsPage('/work/a');
+      expect(firstQualified).toEqual(qualifiedPage);
+      expect(secondQualified).toEqual(qualifiedPage);
+      expect(calls[7]!.url).toBe(
+        'http://daemon/workspaces/%2Fwork%2Fa/sessions?size=20',
+      );
+      expect(calls[7]!.headers['if-none-match']).toBeUndefined();
+      expect(calls[8]!.url).toBe(
+        'http://daemon/workspaces/%2Fwork%2Fa/sessions?size=20',
+      );
+      expect(calls[8]!.headers['if-none-match']).toBe('W/"q-1"');
     });
 
     it('updates cache on 200 with new ETag, drops cache when ETag disappears or on error, and rejects unsolicited 304', async () => {

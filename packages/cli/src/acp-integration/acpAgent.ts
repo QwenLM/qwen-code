@@ -14994,8 +14994,7 @@ class QwenAgent implements Agent {
             .some((task) => task.taskId === taskId && task.canRetry)
         )
           return { retried: false };
-        await manager.retryDownload(taskId);
-        return { retried: true };
+        return { retried: await manager.retryDownload(taskId) };
       }
       case SERVE_CONTROL_EXT_METHODS.sessionWorkflowTaskAction: {
         const sessionId = params['sessionId'];
@@ -16767,6 +16766,7 @@ class QwenAgent implements Agent {
             if (config !== this.config) updateSubscriptionCatalog(config);
             config.setFastModel?.(merged.fastModel);
             config.setCompactionModel?.(merged.compactionModel);
+            config.setVisionModel?.(merged.visionModel);
             await config.setImageModel(merged.imageModel);
             await config.setVideoModel?.(merged.videoModel);
             configsRefreshed += 1;
@@ -17003,6 +17003,7 @@ class QwenAgent implements Agent {
             }
             config.setFastModel?.(newMerged.fastModel);
             config.setCompactionModel?.(newMerged.compactionModel);
+            config.setVisionModel?.(newMerged.visionModel);
 
             const reloadSwitch = resolveHotReloadModelSwitch(
               changed,
@@ -19108,6 +19109,7 @@ class QwenAgent implements Agent {
         baseUrlLayers.syncHostConfig(this, config, settings.merged);
         config.setFastModel?.(settings.merged.fastModel);
         config.setCompactionModel?.(settings.merged.compactionModel);
+        config.setVisionModel?.(settings.merged.visionModel);
         await config.setImageModel(settings.merged.imageModel);
         await config.setVideoModel?.(settings.merged.videoModel);
         if (options.deferWorkspaceActivation !== true) {

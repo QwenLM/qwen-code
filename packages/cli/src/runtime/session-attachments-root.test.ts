@@ -10,11 +10,11 @@ import { tmpdir } from 'node:os';
 import { expect, it, vi } from 'vitest';
 import type { Config } from '@qwen-code/qwen-code-core/config/config.js';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import { resolveVideoAttachment } from './session-attachments-root.js';
 import {
-  resolveVideoAttachment,
   sessionAttachmentsRoots,
   SESSION_ATTACHMENTS_ROOT_ENV,
-} from './session-attachments-root.js';
+} from '@qwen-code/serve/session-attachments-root.js';
 
 it('only resolves media in the originating workspace session attachment directory', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'qwen-video-attachments-'));
@@ -26,7 +26,7 @@ it('only resolves media in the originating workspace session attachment director
       getTargetDir: () => root,
     } as unknown as Config;
     const dir = path.join(
-      sessionAttachmentsRoots(root, root, undefined).root,
+      sessionAttachmentsRoots(root, root).root,
       'session-original',
     );
     const file = path.join(dir, 'start.png');

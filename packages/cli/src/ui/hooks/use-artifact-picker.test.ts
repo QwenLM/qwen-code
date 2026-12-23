@@ -11,10 +11,10 @@ import type { Config } from '@qwen-code/qwen-code-core/config/config.js';
 import {
   isLocalPathOpenAvailable,
   openPathLocally,
-} from '../../serve/local-path-open.js';
+} from '@qwen-code/serve/local-path-open.js';
 import { useArtifactPicker } from './use-artifact-picker.js';
 
-vi.mock('../../serve/local-path-open.js', () => ({
+vi.mock('@qwen-code/serve/local-path-open.js', () => ({
   isLocalPathOpenAvailable: vi.fn(() => true),
   openPathLocally: vi.fn(),
 }));
