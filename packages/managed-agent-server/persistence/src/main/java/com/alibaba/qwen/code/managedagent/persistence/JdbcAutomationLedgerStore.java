@@ -329,7 +329,8 @@ public class JdbcAutomationLedgerStore
     public long claim(String tenantId, String scheduleId, String owner,
             long leaseMillis, long now) {
         int claimed = jdbc.update("UPDATE ma_schedule"
-                        + " SET lease_owner = ?, lease_until = " + ManagedSchemaTime.SQL_NOW + " + ?,"
+                        + " SET lease_owner = ?, lease_until = LEAST(" + ManagedSchemaTime.SQL_NOW
+                        + " + ?, " + Long.MAX_VALUE + "),"
                         + " fence = fence + 1, gmt_modified = ?"
                         + " WHERE tenant_id = ? AND schedule_id = ?"
                         + " AND (lease_until IS NULL OR lease_until < " + ManagedSchemaTime.SQL_NOW + ")",

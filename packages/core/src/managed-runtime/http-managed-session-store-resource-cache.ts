@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { parsePositiveIntegerEnv } from '../utils/env.js';
 import type { ManagedSessionDurableRef } from './managed-session-records.js';
 
 export interface VerifiedResourceEntry {
@@ -11,7 +12,12 @@ export interface VerifiedResourceEntry {
   readonly bytes: Buffer;
 }
 
-const MAX_CACHED_RESOURCES = 512;
+// Covers what most Turns read back. Every resident Session holds its own cache,
+// so the memory this allows grows with the number of Sessions.
+const MAX_CACHED_RESOURCES = parsePositiveIntegerEnv(
+  process.env['QWEN_HOSTED_HARNESS_RESOURCE_CACHE_ENTRIES'],
+  256,
+);
 const MAX_CACHED_RESOURCE_BYTES = 32 * 1024 * 1024;
 const MAX_SINGLE_CACHED_RESOURCE_BYTES = 4 * 1024 * 1024;
 
