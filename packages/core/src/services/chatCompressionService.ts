@@ -13,6 +13,7 @@ import {
   type GenerateTextResult,
 } from '../core/baseLlmClient.js';
 import { isQwenFamilyWireModel } from '../core/modalityDefaults.js';
+import { resolveReasoningForModel } from '../core/reasoning-overrides.js';
 import { AuthType } from '../core/contentGenerator.js';
 import type { LlmChat } from '../core/llm-chat.js';
 import {
@@ -1057,24 +1058,19 @@ export class ChatCompressionService {
     // identity, and the post-compact image restoration block reads it
     // afterwards.
     let coldToolCallsFolded = Boolean(opts.repetitiveToolCalls);
+    let stripThoughtSignatures = false;
+    const slimColdInput = (capText: boolean) =>
+      slimCompactionInput(sideQueryHistory, undefined, {
+        ...(capText
+          ? { maxTextChars: PAYLOAD_OVERFLOW_SIDE_QUERY_TEXT_CAP }
+          : {}),
+        stripUnsignedThoughts: true,
+        stripThoughtSignatures,
+        foldCompletedToolCalls: coldToolCallsFolded,
+      });
     let coldInput: ReturnType<typeof slimCompactionInput> | undefined;
-    const getColdInput = () => {
-      coldInput ??= slimCompactionInput(
-        sideQueryHistory,
-        undefined,
-        opts.requestPayloadTooLarge
-          ? {
-              maxTextChars: PAYLOAD_OVERFLOW_SIDE_QUERY_TEXT_CAP,
-              stripUnsignedThoughts: true,
-              foldCompletedToolCalls: coldToolCallsFolded,
-            }
-          : {
-              stripUnsignedThoughts: true,
-              foldCompletedToolCalls: coldToolCallsFolded,
-            },
-      );
-      return coldInput;
-    };
+    const getColdInput = () =>
+      (coldInput ??= slimColdInput(Boolean(opts.requestPayloadTooLarge)));
 
     // Hoist the system prompt so the guard can include it in the estimate.
     const systemInstruction = buildCompressionSystemPrompt(
@@ -1249,11 +1245,7 @@ export class ChatCompressionService {
     const reduceColdInput = (): Content[] =>
       opts.requestPayloadTooLarge && !coldToolCallsFolded
         ? getColdInput().slimmedHistory
-        : slimCompactionInput(sideQueryHistory, undefined, {
-            maxTextChars: PAYLOAD_OVERFLOW_SIDE_QUERY_TEXT_CAP,
-            stripUnsignedThoughts: true,
-            foldCompletedToolCalls: coldToolCallsFolded,
-          }).slimmedHistory;
+        : slimColdInput(true).slimmedHistory;
     // A context-length rejection means the estimate ran low for this request.
     // The one retry is sized from the local estimate alone. The rejection's
     // prose is read only for a window it states, which can only make the
@@ -1596,6 +1588,17 @@ export class ChatCompressionService {
 
     if (!summaryResult) {
       abortSignal.throwIfAborted();
+      // DeepSeek Messages drops thinking with includeThoughts:false. A prior
+      // window check may have cached input for a different summary route.
+      if (
+        sideQueryOnMainRoute &&
+        compactionAuthType === AuthType.USE_ANTHROPIC &&
+        resolveReasoningForModel(config, contentGeneratorConfig)?.profile ===
+          'deepseek-anthropic'
+      ) {
+        stripThoughtSignatures = true;
+        coldInput = undefined;
+      }
       const slim = getColdInput();
       if (
         slim.stats.imagesStripped > 0 ||
@@ -1609,7 +1612,7 @@ export class ChatCompressionService {
           .debug(
             `[chat-compression] slimmed ${slim.stats.imagesStripped} image(s), ` +
               `${slim.stats.documentsStripped} document(s), stripped ` +
-              `${slim.stats.thoughtsStripped} unsigned thought part(s), ` +
+              `${slim.stats.thoughtsStripped} thought part(s), ` +
               `folded ${slim.stats.foldedToolCalls} completed tool call(s), and ` +
               `truncated ${slim.stats.textPartsTruncated} text part(s) in ` +
               `side-query payload`,
@@ -1672,13 +1675,7 @@ export class ChatCompressionService {
             getRepetitiveToolCallsErrorInfo(error).isRepetitiveToolCalls
           ) {
             coldToolCallsFolded = true;
-            const folded = slimCompactionInput(sideQueryHistory, undefined, {
-              ...(coldTextReduced
-                ? { maxTextChars: PAYLOAD_OVERFLOW_SIDE_QUERY_TEXT_CAP }
-                : {}),
-              stripUnsignedThoughts: true,
-              foldCompletedToolCalls: true,
-            });
+            const folded = slimColdInput(coldTextReduced);
             if (folded.stats.foldedToolCalls > 0) {
               config
                 .getDebugLogger()
