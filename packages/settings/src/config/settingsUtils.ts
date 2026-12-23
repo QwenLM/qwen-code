@@ -315,6 +315,7 @@ export const WORKSPACE_RESTRICTED_SETTINGS = [
   { section: 'serve', key: 'autofixPr' },
   // A repository must not opt the daemon into background session archiving.
   { section: 'serve', key: 'inboxAutopilot' },
+  { section: 'serve', key: 'inboxAgent' },
   { section: 'ui', key: 'allowedApprovalModes' },
 ] as const satisfies ReadonlyArray<{
   readonly section: keyof Settings;

@@ -123,9 +123,9 @@ public interface HarnessPlacementStore {
     public boolean abandonClaim(String tenant, String session, String instance, String boot, long epoch);
 
     /**
-     * Sessions with claim demand, no live reservation and no live writer, oldest demand first: placed Sessions
-     * ready for takeover, Sessions never placed, and Sessions pending close, archive or delete while their
-     * operation's claim lasts.
+     * Sessions with claim demand, no live reservation and no live writer: placed Sessions ready for takeover,
+     * Sessions never placed, and Sessions pending close, archive or delete while their operation's claim lasts.
+     * Every tenant's oldest demand comes first, then every tenant's second oldest, and so on.
      */
     public List<Candidate> findClaimCandidates(int limit);
 
