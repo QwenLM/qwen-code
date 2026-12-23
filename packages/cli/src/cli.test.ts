@@ -71,7 +71,7 @@ const mocks = vi.hoisted(() => ({
   runManagedRuntimeBootstrap: vi.fn(),
 }));
 
-vi.mock('./serve/managed-runtime-bootstrap.js', () => ({
+vi.mock('@qwen-code/serve/managed-runtime-bootstrap.js', () => ({
   runManagedRuntimeBootstrap: mocks.runManagedRuntimeBootstrap,
 }));
 
@@ -79,11 +79,11 @@ vi.mock('./commands/agents/session-send-mcp-server.js', () => ({
   runSessionSendMcp: mocks.runSessionSendMcp,
 }));
 
-vi.mock('./serve/workspace-recovery-worker.js', () => ({
+vi.mock('@qwen-code/serve/workspace-recovery-worker.js', () => ({
   runWorkspaceRecoveryWorker: mocks.runWorkspaceRecoveryWorker,
 }));
 
-vi.mock('./serve/managed-runtime-attestation-worker.js', () => ({
+vi.mock('@qwen-code/serve/managed-runtime-attestation-worker.js', () => ({
   runManagedRuntimeAttestationWorker: mocks.runManagedRuntimeAttestationWorker,
 }));
 
@@ -95,7 +95,7 @@ vi.mock('./utils/bundled-chunk-resolver.js', () => ({
   installBundledChunkResolver: mocks.installBundledChunkResolver,
 }));
 
-vi.mock('./serve/fast-path.js', () => ({
+vi.mock('@qwen-code/serve/fast-path.js', () => ({
   tryRunServeFastPath: mocks.tryRunServeFastPath,
 }));
 
@@ -1573,10 +1573,19 @@ describe('bootstrap import boundaries', () => {
     const install = source.indexOf(
       'installBundledChunkResolver(import.meta.url)',
     );
-    const fastPathImport = source.indexOf("import('./serve/fast-path.js')");
+    const fastPathImport = source.indexOf("'@qwen-code/serve/fast-path.js'");
 
     expect(install).toBeGreaterThan(-1);
     expect(fastPathImport).toBeGreaterThan(install);
+  });
+
+  it('does not statically import the full gemini entry before the serve fast path can run', () => {
+    const cliSource = readFileSync('src/cli.ts', 'utf8');
+
+    expect(cliSource).not.toContain("import './llm.js'");
+    expect(cliSource).not.toContain("import { main } from './llm.js'");
+    expect(cliSource).not.toContain("process.argv[2] === 'serve'");
+    expect(cliSource).toContain("'@qwen-code/serve/fast-path.js'");
   });
 
   it('keeps fast-path-only dependencies out of static imports', () => {

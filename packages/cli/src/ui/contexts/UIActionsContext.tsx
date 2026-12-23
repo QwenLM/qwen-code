@@ -67,6 +67,7 @@ export interface UIActions {
     visionModelMode?: boolean;
     compactionModelMode?: boolean;
     imageModelMode?: boolean;
+    videoModelMode?: boolean;
   }) => void;
   openArenaDialog: (type: Exclude<ArenaDialogType, null>) => void;
   closeArenaDialog: () => void;

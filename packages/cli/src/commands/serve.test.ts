@@ -15,12 +15,12 @@ import {
   MAX_RING_MAX_BYTES,
 } from '@qwen-code/acp-bridge/eventBus';
 import {
-  maybeOpenWebShellBrowser,
   serveCommand,
   validateHostedHarnessPullFlags,
   validateManagedLocalFlags,
   validateManagedWebFlags,
 } from './serve.js';
+import { maybeOpenWebShellBrowser } from '@qwen-code/serve/web-shell-browser.js';
 
 const mockOpenBrowserSecurely = vi.hoisted(() => vi.fn());
 const mockShouldLaunchBrowser = vi.hoisted(() => vi.fn(() => true));
@@ -47,13 +47,13 @@ vi.mock('@qwen-code/qwen-code-core/utils/secure-browser-launcher.js', () => ({
   shouldLaunchBrowser: mockShouldLaunchBrowser,
 }));
 vi.mock('qrcode-terminal', () => ({ default: mockQr }));
-vi.mock('../serve/run-qwen-serve.js', () => ({
+vi.mock('@qwen-code/serve/run-qwen-serve.js', () => ({
   runQwenServe: mockRunQwenServe,
 }));
-vi.mock('../serve/managed-web-serve.js', () => ({
+vi.mock('@qwen-code/serve/managed-web-serve.js', () => ({
   runManagedWebServe: mockRunManagedWebServe,
 }));
-vi.mock('../serve/managed-local-serve.js', () => ({
+vi.mock('@qwen-code/serve/managed-local-serve.js', () => ({
   runManagedLocalServe: mockRunManagedLocalServe,
 }));
 const mockListLanCandidates = vi.hoisted(() =>
@@ -62,18 +62,21 @@ const mockListLanCandidates = vi.hoisted(() =>
 const mockListExplicitCandidates = vi.hoisted(() =>
   vi.fn((): Array<{ interfaceName: string; address: string }> => []),
 );
-vi.mock('../serve/local-control/lan-interfaces.js', async (importOriginal) => {
-  const actual =
-    await importOriginal<
-      typeof import('../serve/local-control/lan-interfaces.js')
-    >();
-  return {
-    ...actual,
-    listLanCandidates: mockListLanCandidates,
-    listExplicitCandidates: mockListExplicitCandidates,
-  };
-});
-vi.mock('../serve/open-with-auth.js', () => ({
+vi.mock(
+  '@qwen-code/serve/local-control/lan-interfaces.js',
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import('@qwen-code/serve/local-control/lan-interfaces.js')
+      >();
+    return {
+      ...actual,
+      listLanCandidates: mockListLanCandidates,
+      listExplicitCandidates: mockListExplicitCandidates,
+    };
+  },
+);
+vi.mock('@qwen-code/serve/open-with-auth.js', () => ({
   applyOpenWithAuth: mockApplyOpenWithAuth,
 }));
 
@@ -1845,6 +1848,74 @@ describe('serve rate limit env parsing', () => {
         managedOnly: true,
       }),
     );
+  });
+
+  it('rejects --reset-local-storage without --managed before dispatch', async () => {
+    vi.spyOn(process, 'exit').mockImplementation((code) => {
+      throw new Error(`process.exit(${code}) called`);
+    });
+    const stderrWrites: string[] = [];
+    vi.spyOn(process.stderr, 'write').mockImplementation((chunk) => {
+      stderrWrites.push(String(chunk));
+      return true;
+    });
+
+    const handler = serveCommand.handler;
+    if (!handler) throw new Error('serve handler missing');
+    const argv = buildParser().parseSync('--reset-local-storage');
+    expect(argv['reset-local-storage']).toBe(true);
+    expect(buildParser().parseSync('')['reset-local-storage']).toBe(false);
+
+    await expect(
+      handler(argv as Parameters<typeof handler>[0]),
+    ).rejects.toThrow('process.exit(1) called');
+    expect(stderrWrites.join('')).toContain(
+      'qwen serve: --reset-local-storage requires --managed.',
+    );
+    expect(mockRunQwenServe).not.toHaveBeenCalled();
+    expect(mockRunManagedLocalServe).not.toHaveBeenCalled();
+  });
+
+  it('validates and dispatches --reset-local-storage for default and --managed-only modes', async () => {
+    vi.spyOn(process, 'exit').mockImplementation((code) => {
+      throw new Error(`process.exit(${code}) called`);
+    });
+    expect(
+      buildParser().parseSync('--managed --reset-local-storage'),
+    ).toMatchObject({ managed: true, 'reset-local-storage': true });
+    expect(buildParser().parseSync('--managed')['reset-local-storage']).toBe(
+      false,
+    );
+
+    const handler = serveCommand.handler;
+    if (!handler) throw new Error('serve handler missing');
+    for (const [flags, expected] of [
+      [
+        ['--managed', '--reset-local-storage', '--port=0'],
+        { port: 0, resetLocalStorage: true },
+      ],
+      [
+        ['--managed', '--managed-only', '--reset-local-storage', '--port=0'],
+        { port: 0, managedOnly: true, resetLocalStorage: true },
+      ],
+    ] as const) {
+      expect(() => validateManagedLocalFlags([...flags])).not.toThrow();
+      mockRunManagedLocalServe.mockResolvedValueOnce({
+        url: 'http://127.0.0.1:4170',
+        finished: Promise.resolve(0),
+        close: vi.fn(),
+      });
+      await expect(
+        handler(
+          buildParser().parseSync([...flags]) as Parameters<typeof handler>[0],
+        ),
+      ).rejects.toThrow('process.exit(1) called');
+      expect(mockRunManagedLocalServe).toHaveBeenLastCalledWith(
+        expect.objectContaining(expected),
+      );
+    }
+    expect(mockRunManagedLocalServe).toHaveBeenCalledTimes(2);
+    expect(mockRunQwenServe).not.toHaveBeenCalled();
   });
 });
 

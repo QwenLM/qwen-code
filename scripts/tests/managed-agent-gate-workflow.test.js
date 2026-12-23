@@ -1,6 +1,5 @@
 import { spawnSync } from 'node:child_process';
 import {
-  chmodSync,
   copyFileSync,
   mkdirSync,
   mkdtempSync,
@@ -74,7 +73,7 @@ describe('Managed Agent gate scope', () => {
   it.each([
     'packages/acp-bridge/src/session/session-control-plane.ts',
     'packages/serve/src/support/runtime/workspace-remember-errors.ts',
-    'packages/cli/src/serve/server.ts',
+    'packages/serve/src/server.ts',
     'packages/cli/src/commands/serve.ts',
     'packages/core/src/managed-runtime/runtime.ts',
     'scripts/run-java-daemon-sdk-e2e.ts',
@@ -128,7 +127,7 @@ describe('Managed Agent gate scope', () => {
         encoding: 'utf8',
       }).stdout;
     expect(run('docs/a.md\0packages/sdk-java/x\0')).toBe('java\n');
-    expect(run('packages/sdk-java/x\0packages/cli/src/serve/server.ts\0')).toBe(
+    expect(run('packages/sdk-java/x\0packages/serve/src/server.ts\0')).toBe(
       'both\n',
     );
     expect(run('docs/a.md\0')).toBe('none\n');
@@ -280,6 +279,7 @@ describe('Managed Agent gate triggers', () => {
       with: {
         ref: '${{ needs.scope.outputs.sha }}',
         tier: '${{ needs.scope.outputs.tier }}',
+        linux_only: true,
       },
     });
   });
@@ -480,6 +480,7 @@ describe('Managed Agent gate required check', () => {
       const result = spawnSync('bash', ['-c', report], {
         env: {
           PATH: process.env.PATH,
+          GITHUB_STEP_SUMMARY: '/dev/null',
           SCOPE_RESULT: scope,
           TIER: tier,
           COVERAGE: coverage,
@@ -509,6 +510,7 @@ describe('Managed Agent gate required check', () => {
     const result = spawnSync('bash', ['-c', report], {
       env: {
         PATH: process.env.PATH,
+        GITHUB_STEP_SUMMARY: '/dev/null',
         SCOPE_RESULT: 'success',
         TIER: tier,
         COVERAGE: 'both',
@@ -533,28 +535,25 @@ describe('Managed Agent gate tier selection', () => {
   // a direct PR lookup supplies the fork fallback's head sha (HEAD_SHA unless
   // FAKE_PR_HEAD_SHA) and head ref; a jobs lookup reports FAKE_FULL
   // membership.
-  writeFileSync(
-    join(dir, 'gh'),
-    [
-      '#!/usr/bin/env bash',
-      'if [[ -n "${FAKE_FAIL:-}" && "$2" == *"${FAKE_FAIL}"* ]]; then exit 22; fi',
-      'case "$2" in',
-      '  */check-runs*check_name=Managed%20Agent%20full%20suite*) printf "%s" "${FAKE_URLS}" ;;',
-      '  */check-runs*) exit 5 ;;',
-      '  */pulls/*) printf \'%s\\t%s\\n\' "${FAKE_PR_HEAD_SHA:-${HEAD_SHA}}" "${FAKE_HEAD_REF:-feature}" ;;',
-      '  */actions/runs/*/jobs*) id="${2%/jobs*}"; id="${id##*/}"; [[ " ${FAKE_FULL:-} " == *" ${id} "* ]] && echo true || echo false ;;',
-      '  */actions/runs/*) id="${2##*/}"; for p in ${FAKE_EVENTS}; do if [[ "${p%%=*}" == "${id}" ]]; then rec="${p#*=}"; event="${rec%%:*}"; rest="${rec#*:}"; if [[ "${rest}" == *:* ]]; then prs="${rest%%:*}"; branch="${rest#*:}"; else prs="${rest}"; branch=""; fi; [[ -n "${prs}" ]] || prs=-; printf \'%s\\t%s\\t%s\\n\' "${event}" "${prs}" "${branch}"; fi; done ;;',
-      'esac',
-    ].join('\n'),
-  );
-  chmodSync(join(dir, 'gh'), 0o755);
+  const fakeGh = [
+    'gh() {',
+    'if [[ -n "${FAKE_FAIL:-}" && "$2" == *"${FAKE_FAIL}"* ]]; then return 22; fi',
+    'case "$2" in',
+    '  */check-runs*check_name=Managed%20Agent%20full%20suite*) printf "%s" "${FAKE_URLS}" ;;',
+    '  */check-runs*) return 5 ;;',
+    '  */pulls/*) printf \'%s\\t%s\\n\' "${FAKE_PR_HEAD_SHA:-${HEAD_SHA}}" "${FAKE_HEAD_REF:-feature}" ;;',
+    '  */actions/runs/*/jobs*) id="${2%/jobs*}"; id="${id##*/}"; [[ " ${FAKE_FULL:-} " == *" ${id} "* ]] && echo true || echo false ;;',
+    '  */actions/runs/*) id="${2##*/}"; for p in ${FAKE_EVENTS}; do if [[ "${p%%=*}" == "${id}" ]]; then rec="${p#*=}"; event="${rec%%:*}"; rest="${rec#*:}"; if [[ "${rest}" == *:* ]]; then prs="${rest%%:*}"; branch="${rest#*:}"; else prs="${rest}"; branch=""; fi; [[ -n "${prs}" ]] || prs=-; printf \'%s\\t%s\\t%s\\n\' "${event}" "${prs}" "${branch}"; fi; done ;;',
+    'esac',
+    '}',
+  ].join('\n');
 
   const runTier = (env) => {
     const output = join(dir, 'output');
     writeFileSync(output, '');
-    const result = spawnSync('bash', ['-c', tierScript], {
+    const result = spawnSync('bash', ['-c', `${fakeGh}\n${tierScript}`], {
       env: {
-        PATH: `${dir}:${process.env.PATH}`,
+        PATH: process.env.PATH,
         GITHUB_OUTPUT: output,
         REPO: 'QwenLM/qwen-code',
         RUN_ID: '100',
@@ -735,8 +734,20 @@ describe('Managed Agent gate tier selection', () => {
 });
 
 describe('SDK Java fast tier', () => {
-  const legs = (tier) =>
-    evaluate(sdkJava.jobs.test.strategy.matrix.include, { inputs: { tier } });
+  const legs = (tier, linux_only) =>
+    evaluate(sdkJava.jobs.test.strategy.matrix.include, {
+      inputs: { tier, linux_only },
+    });
+
+  it('uses the full Linux suite on approval and retains the release default', () => {
+    expect(legs('full', gate.jobs.suite.with.linux_only)).toEqual([
+      { os: 'ubuntu-latest', java: '21' },
+    ]);
+    expect(sdkJava.on.workflow_call.inputs.linux_only).toMatchObject({
+      type: 'boolean',
+      default: false,
+    });
+  });
 
   it('keeps only the Linux Java 21 leg on the fast tier', () => {
     expect(legs('fast')).toEqual([{ os: 'ubuntu-latest', java: '21' }]);
