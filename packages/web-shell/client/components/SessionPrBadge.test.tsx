@@ -342,7 +342,7 @@ describe('SessionPrBadge', () => {
       makeAutofixCtx([pending]),
       errCtx,
     ];
-    for (const lang of ['en', 'zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
+    for (const lang of ['en', 'zh-CN', 'zh-TW', 'ru', 'ar', 'ja'] as const) {
       for (const compact of [false, true]) {
         for (const ctx of contexts) {
           const dom = renderBadge([pr(9500)], compact, ctx, undefined, lang);
