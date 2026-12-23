@@ -91,7 +91,7 @@ import {
 } from '../utils/textUtils.js';
 import { isPickerOnlyModelInvocation } from '../commands/modelCommand.js';
 import { quitCommand } from '../commands/quitCommand.js';
-import { useSubscriptionCommandVisibility } from './use-subscription-command-visibility.js';
+import { usePresentedCommands } from './use-presented-commands.js';
 import {
   type ExtensionUpdateAction,
   type ExtensionUpdateStatus,
@@ -125,6 +125,7 @@ function serializeHistoryItemForRecording(
 
 const SLASH_COMMAND_ROOTS_HIDE_INVOCATION = new Set([
   'auth',
+  'artifacts',
   'diff',
   'editor',
   'help',
@@ -196,6 +197,7 @@ export interface SlashCommandProcessorActions {
     visionModelMode?: boolean;
     compactionModelMode?: boolean;
     imageModelMode?: boolean;
+    videoModelMode?: boolean;
     persistScope?: 'workspace' | 'user';
   }) => void;
   openTrustDialog: () => void;
@@ -219,6 +221,7 @@ export interface SlashCommandProcessorActions {
   openHooksDialog: () => void;
   openStatsDialog: () => void;
   openRewindSelector: (origin?: 'slash-command') => void;
+  openArtifactsDialog: () => void;
   openDiffDialog: () => void;
   openHelpDialog: () => void;
   clearPendingState: () => void;
@@ -269,7 +272,7 @@ export const useSlashCommandProcessor = (
 
   const { stats: sessionStats, startNewSession } = useSessionStats();
   const [commands, setCommands] = useState<readonly SlashCommand[]>([]);
-  const availableCommands = useSubscriptionCommandVisibility(commands, config);
+  const availableCommands = usePresentedCommands(commands, config);
   const [recentCommands, setRecentCommands] = useState<
     ReadonlyMap<string, RecentSlashCommand>
   >(new Map());
@@ -1413,9 +1416,12 @@ export const useSlashCommandProcessor = (
                         persistScope: result.persistScope,
                       });
                       return { type: 'handled' };
+                    case 'video-model':
                     case 'image-model':
                       actions.openModelDialog({
-                        imageModelMode: true,
+                        ...(result.dialog === 'video-model'
+                          ? { videoModelMode: true }
+                          : { imageModelMode: true }),
                         persistScope: result.persistScope,
                       });
                       return { type: 'handled' };
@@ -1486,6 +1492,9 @@ export const useSlashCommandProcessor = (
                           ? 'slash-command'
                           : undefined,
                       );
+                      return { type: 'handled' };
+                    case 'artifacts':
+                      actions.openArtifactsDialog();
                       return { type: 'handled' };
                     case 'diff':
                       actions.openDiffDialog();

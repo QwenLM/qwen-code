@@ -17,6 +17,7 @@ import {
 import { ArrowKeyHistoryContext } from '../../../WebShellContexts';
 import { useBrowserNotificationSettings } from '../../../browser-turn-notifications';
 import { ReadAloudSettingsRow } from '../../../read-aloud/ReadAloudSettingsRow';
+import { MarkdownSelectionActionsSettingsRow } from '../../artifacts/MarkdownSelectionActionsSettingsRow';
 import { LiveVoiceSettingsCard } from '../../../live/LiveVoiceSettingsCard';
 import { AppearanceSettings } from '../../../themes/AppearanceSettings';
 import type { UseLiveVoiceSetupResult } from '../../../live/useLiveVoiceSetup';
@@ -52,6 +53,7 @@ import {
   SESSION_RECAP_SETTING_KEY,
 } from '../../../settings';
 import { FontSizeSettingsControl } from '../../../typography/FontSizeSettingsControl';
+import { ChatNoiseModeSettingsRow } from '../../../chat-noise-mode/ChatNoiseModeSettingsRow';
 import {
   formatDefaultSettingValue,
   isSettingHonoredInScope,
@@ -259,11 +261,12 @@ function SettingControl({
   }
 
   if (setting.key === OUTPUT_LANGUAGE_SETTING_KEY) {
-    // Model output language is a user-level preference applied by the
-    // language command (which rewrites output-language.md and refreshes
-    // running sessions); an empty value means follow the user's input. The
-    // combobox offers the supported names but still accepts any language.
-    const effective = String(value ?? '').trim();
+    // Only user preferences go through the session's language command.
+    const scopedValue =
+      scope === 'user'
+        ? (setting.values.user ?? setting.values.userEffective ?? value)
+        : value;
+    const effective = String(scopedValue ?? '').trim();
     return (
       <OutputLanguageCombobox
         name={setting.key}
@@ -272,7 +275,12 @@ function SettingControl({
         options={setting.options ?? []}
         placeholder={t('settings.placeholder.general.outputLanguage')}
         disabled={disabled}
-        onCommit={(next) => onOutputLanguageChange(String(next ?? '').trim())}
+        onCommit={(next) => {
+          const language = String(next ?? '').trim();
+          return scope === 'workspace'
+            ? onSetValue(setting.key, language || 'auto')
+            : onOutputLanguageChange(language);
+        }}
       />
     );
   }
@@ -301,7 +309,7 @@ function SettingControl({
         size="sm"
         disabled={disabled}
         title={title}
-        className="max-w-[260px] min-w-0"
+        className="max-w-[min(260px,100%)] min-w-0 @2xl/field-group:w-[260px]"
         onClick={() => onSubDialog(setting.key, scope)}
       >
         <span className="truncate">
@@ -586,11 +594,27 @@ export function SettingsPageRowItem({
       </div>
     );
   }
+  if (item.type === 'local' && item.localKey === 'chatNoiseMode') {
+    return (
+      <div key={item.localKey}>
+        {separator}
+        <ChatNoiseModeSettingsRow />
+      </div>
+    );
+  }
   if (item.type === 'local' && item.localKey === 'readAloud') {
     return (
       <div key={item.localKey}>
         {separator}
         <ReadAloudSettingsRow />
+      </div>
+    );
+  }
+  if (item.type === 'local' && item.localKey === 'markdownSelectionActions') {
+    return (
+      <div key={item.localKey}>
+        {separator}
+        <MarkdownSelectionActionsSettingsRow />
       </div>
     );
   }
@@ -814,7 +838,7 @@ export function SettingsPageRowItem({
         control={
           // Keep the control mounted while saving: unmounting it would drop
           // the draft and defeat the rollback on a rejected write.
-          <div className="flex flex-wrap items-center justify-end gap-2 max-md:justify-start">
+          <div className="flex max-w-full flex-wrap items-center justify-start gap-2 @xl/field-group:justify-end">
             {isBusy && <Spinner />}
             <SettingControl
               setting={setting}

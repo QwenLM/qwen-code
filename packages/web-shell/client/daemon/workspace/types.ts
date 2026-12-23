@@ -124,6 +124,7 @@ import type {
   DaemonStatusReportDetail,
   DaemonStatusRequestOptions,
   DaemonUsageDashboard,
+  DaemonUsageDashboardProgressResponse,
   DaemonUsageRange,
   DaemonWriteMemoryRequest,
   DaemonWriteMemoryResult,
@@ -164,6 +165,7 @@ export interface DaemonInitialCapabilities {
 }
 
 export interface DaemonWorkspaceProviderProps {
+  clientType?: 'web' | 'desktop' | 'vscode';
   baseUrl: string;
   token?: string;
   workspaceCwd?: string;
@@ -779,6 +781,9 @@ export interface DaemonWorkspaceActions
     heatmapDays?: number;
     refresh?: boolean;
   }): Promise<DaemonUsageDashboard>;
+  loadUsageDashboardProgress?(opts?: {
+    signal?: AbortSignal;
+  }): Promise<DaemonUsageDashboardProgressResponse>;
 
   // Skills
   loadSkillsStatus(): Promise<DaemonWorkspaceSkillsStatus>;

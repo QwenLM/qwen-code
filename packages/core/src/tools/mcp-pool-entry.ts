@@ -257,6 +257,12 @@ export class PoolEntry {
     private readonly opts: PoolEntryOptions,
     private readonly onClosed: (id: ConnectionId) => void,
     private readonly aggregateStatusByName: (name: string) => MCPServerStatus,
+    /**
+     * True only when this entry was registered by the bundled
+     * generated-ui provider. Session-injected same-name servers leave
+     * this false so workspace status does not mislabel them as bundled.
+     */
+    readonly bundledGeneratedUi: boolean = false,
   ) {
     // Capture rather than recompute from the caller-owned config object: a
     // later in-place mutation must not make an old transport appear current.

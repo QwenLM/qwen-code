@@ -865,8 +865,8 @@
 
 .templateSummary {
   font-size: var(
-    --web-shell-text-2xs,
-    calc(11px * var(--web-shell-font-scale, 1))
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
   );
   color: var(--muted-foreground);
   line-height: 1.35;

@@ -8,12 +8,13 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   disposeSessionEventQueue,
+  drainSubagentSdkEvents,
   enqueueSubagentSdkEvent,
   type QueryEvent,
 } from '@qwen-code/core';
 import {
   drainBackgroundSubagentEvents,
-  isBackgroundAgentTask,
+  isStreamedBackgroundTask,
   isBackgroundSubagentEvent,
   type BackgroundSubagentTaskIdentity,
 } from './backgroundSubagentEvents.js';
@@ -135,6 +136,33 @@ describe('background subagent event filter', () => {
     expect(drainBackgroundSubagentEvents(SESSION_ID, IDENTITY)).toEqual([]);
   });
 
+  it('forwards a nested stop to the owning Agent while retaining the Bash launch ID', () => {
+    const event = systemEvent(
+      'stop',
+      'task_notification',
+      'bash-id',
+      'bash-launch',
+    );
+    enqueueSubagentSdkEvent(SESSION_ID, event, 'child-stop-call');
+    expect(drainBackgroundSubagentEvents(SESSION_ID, IDENTITY)).toEqual([]);
+    expect(
+      drainSubagentSdkEvents(SESSION_ID, (_, id) => id === 'child-stop-call'),
+    ).toEqual([event]);
+    const started = systemEvent(
+      'start',
+      'task_started',
+      'bash-id',
+      'bash-launch',
+    );
+    enqueueSubagentSdkEvent(SESSION_ID, started, 'toolu-parent');
+    enqueueSubagentSdkEvent(SESSION_ID, event, 'toolu-parent');
+    expect(drainBackgroundSubagentEvents(SESSION_ID, IDENTITY)).toEqual([
+      started,
+      event,
+    ]);
+    expect(drainBackgroundSubagentEvents(SESSION_ID, IDENTITY)).toEqual([]);
+  });
+
   it('background_tasks_changed 只在存在后台任务身份时补投', () => {
     const changed = systemEvent('changed', 'background_tasks_changed');
 
@@ -149,30 +177,44 @@ describe('background subagent event filter', () => {
 });
 
 describe('background agent task guard', () => {
-  it('只接受仍在后台运行的 Agent 任务', () => {
+  it('识别应独立投递事件的后台 Agent、Bash 与 Monitor', () => {
     expect(
-      isBackgroundAgentTask({
+      isStreamedBackgroundTask({
         type: 'local_agent',
         isBackgrounded: true,
       }),
     ).toBe(true);
     expect(
-      isBackgroundAgentTask({
+      isStreamedBackgroundTask({
         type: 'in_process_teammate',
         isBackgrounded: true,
       }),
     ).toBe(true);
     expect(
-      isBackgroundAgentTask({
+      isStreamedBackgroundTask({
         type: 'local_agent',
         isBackgrounded: false,
       }),
     ).toBe(false);
     expect(
-      isBackgroundAgentTask({
+      isStreamedBackgroundTask({
         type: 'local_bash',
+        kind: 'bash',
         isBackgrounded: true,
       }),
-    ).toBe(false);
+    ).toBe(true);
+    expect(
+      isStreamedBackgroundTask({
+        type: 'local_bash',
+        kind: 'monitor',
+        isBackgrounded: true,
+      }),
+    ).toBe(true);
+    expect(
+      isStreamedBackgroundTask({
+        type: 'monitor_ws',
+        isBackgrounded: true,
+      }),
+    ).toBe(true);
   });
 });

@@ -122,6 +122,10 @@ function requestTimingFrame(
   sessionId: string,
   statistics: ManagedStatisticsSnapshot,
   sample: ManagedRecentSample,
+  override?: {
+    readonly recordId?: string;
+    readonly subagentId?: string;
+  },
 ): DaemonEvent {
   const startedAt = Math.max(0, sample.at - sample.durationMs);
   const model = resolveModelLabel(statistics, sample.modelKey);
@@ -135,10 +139,13 @@ function requestTimingFrame(
         sessionUpdate: 'agent_message_chunk',
         content: { type: 'text', text: '' },
         _meta: {
-          'qwen.session.recordId': sample.executionId,
+          'qwen.session.recordId': override?.recordId ?? sample.executionId,
           timing: {
             kind: 'request',
             executionId: sample.executionId,
+            ...(override?.subagentId !== undefined
+              ? { subagentId: override.subagentId }
+              : {}),
             model,
             durationMs: sample.durationMs,
             startedAt,
@@ -300,5 +307,68 @@ export function planManagedRequestTimingInsertions(
     insertions.push({ afterEventIndex: anchor, startedAt, frames });
   }
 
+  return insertions;
+}
+
+/**
+ * Projects a child session's main-source `statistics.recent[]` into depth-1
+ * subagent request timing frames anchored against the child's emitted frames.
+ * Requests that precede the first emitted child event (or belong to a child
+ * with no emitted blocks, such as an immediate failure) anchor at `-1` so they
+ * sit immediately after the spawning parent tool call. Never emits usage
+ * frames, keeping child token counts off main-session rows.
+ */
+export function planManagedSubagentRequestTimingInsertions(
+  parentSessionId: string,
+  subagentId: string,
+  recordIdPrefix: string,
+  stats: ManagedDiagnosticStats | undefined,
+  childTranscriptEvents: readonly ManagedAgentSessionEvent[],
+  emittedIndexByTranscriptIndex: ReadonlyMap<number, number>,
+): PositionedRequestFrame[] {
+  if (!isUsableStats(stats)) return [];
+  const { statistics } = stats;
+  const mainSamples = statistics.recent.filter(
+    (sample) => sample.source === 'main',
+  );
+  if (mainSamples.length === 0) return [];
+
+  const timedEvents: Array<{ at: number; emittedIndex: number }> = [];
+  for (let i = 0; i < childTranscriptEvents.length; i += 1) {
+    const emittedIndex = emittedIndexByTranscriptIndex.get(i);
+    if (emittedIndex === undefined) continue;
+    const ev = childTranscriptEvents[i]!;
+    if (typeof ev.at !== 'number' || !Number.isFinite(ev.at) || ev.at <= 0) {
+      continue;
+    }
+    timedEvents.push({ at: ev.at, emittedIndex });
+  }
+
+  const sorted = [...mainSamples].sort((a, b) => {
+    const startA = Math.max(0, a.at - a.durationMs);
+    const startB = Math.max(0, b.at - b.durationMs);
+    return startA - startB || a.at - b.at;
+  });
+
+  const insertions: PositionedRequestFrame[] = [];
+  for (const sample of sorted) {
+    const startedAt = Math.max(0, sample.at - sample.durationMs);
+    let anchor = -1;
+    for (const entry of timedEvents) {
+      if (entry.at <= startedAt) {
+        anchor = entry.emittedIndex;
+      }
+    }
+    insertions.push({
+      afterEventIndex: anchor,
+      startedAt,
+      frames: [
+        requestTimingFrame(parentSessionId, statistics, sample, {
+          recordId: `${recordIdPrefix}:${encodeURIComponent(sample.executionId)}`,
+          subagentId,
+        }),
+      ],
+    });
+  }
   return insertions;
 }

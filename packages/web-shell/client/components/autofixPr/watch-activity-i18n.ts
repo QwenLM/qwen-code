@@ -28,6 +28,28 @@ const en = {
     closed: 'PR closed',
   },
 };
+const ja = {
+  title: '最近のアクティビティ',
+  lastFix: '前回の修正',
+  labels: {
+    scheduled: '監視をスケジュールしました',
+    resumed: '監視を再スケジュールしました',
+    stopped: '監視を停止しました',
+    ciFailed: 'CI の失敗を検出しました',
+    review: '新しいレビューまたはコメント',
+    fixStarted: '修正の試行を開始しました',
+    completed: '修正エージェントが完了しました',
+    failed: '修正エージェントが失敗しました',
+    cancelled: '修正をキャンセルしました',
+    abandoned: '修正のハートビートが期限切れまたは無効です',
+    lostSnapshot: '修正をブロックしました: スナップショットがありません',
+    unclaimed: '取得前に修正を中止',
+    pushed: '変更をプッシュしました',
+    needsHuman: '人による判断が必要です',
+    merged: 'PR マージ済み',
+    closed: 'PR クローズ済み',
+  },
+};
 
 export const watchActivity: Record<WebShellLanguage, typeof en> = {
   en,
@@ -119,4 +141,6 @@ export const watchActivity: Record<WebShellLanguage, typeof en> = {
       closed: 'أُغلق طلب السحب',
     },
   },
+
+  ja,
 };
