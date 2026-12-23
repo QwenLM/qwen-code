@@ -680,3 +680,122 @@ test('falls back to native NODE_USE_ENV_PROXY when bundled undici is absent', as
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('run-with-openai-proxy.sh enables NODE_USE_ENV_PROXY for egress when bundled undici is absent', async (t) => {
+  if (!process.allowedNodeEnvironmentFlags.has('--use-env-proxy')) {
+    t.skip('Node version does not support --use-env-proxy');
+    return;
+  }
+  const dir = mkdtempSync(join(tmpdir(), 'proxy-wrapper-env-proxy-'));
+  const proxyHits = [];
+  const upstreamHits = [];
+  const upstream = createServer((req, res) => {
+    upstreamHits.push({
+      method: req.method,
+      url: req.url,
+      authorization: req.headers.authorization,
+    });
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end('{"via":"env-proxy"}');
+  });
+  const forwardProxy = createServer((req, res) => {
+    proxyHits.push(`HTTP ${req.method} ${req.url}`);
+    upstreamHits.push({
+      method: req.method,
+      url: new URL(req.url).pathname,
+      authorization: req.headers.authorization,
+    });
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end('{"via":"env-proxy"}');
+  });
+  try {
+    upstream.listen(0, '127.0.0.1');
+    await once(upstream, 'listening');
+    const upstreamPort = upstream.address().port;
+    forwardProxy.on('connect', (req, clientSocket, head) => {
+      proxyHits.push(`CONNECT ${req.url}`);
+      const target = connect(upstreamPort, '127.0.0.1', () => {
+        clientSocket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+        if (head.length > 0) target.write(head);
+        target.pipe(clientSocket);
+        clientSocket.pipe(target);
+      });
+      target.on('error', () => clientSocket.destroy());
+      clientSocket.on('error', () => target.destroy());
+    });
+    forwardProxy.listen(0, '127.0.0.1');
+    await once(forwardProxy, 'listening');
+    const forwardPort = forwardProxy.address().port;
+
+    const childScript = join(dir, 'child.cjs');
+    const outFile = join(dir, 'out.json');
+    writeFileSync(
+      childScript,
+      `const fs = require("node:fs");
+(async () => {
+  const res = await fetch(process.env.OPENAI_BASE_URL + "/chat/completions", {
+    method: "POST",
+    headers: {
+      authorization: "Bearer " + process.env.OPENAI_API_KEY,
+      "content-type": "application/json",
+    },
+    body: "{}",
+  });
+  fs.writeFileSync(${JSON.stringify(outFile)}, JSON.stringify({
+    status: res.status,
+    body: await res.text(),
+    nodeUseEnvProxy: process.env.NODE_USE_ENV_PROXY ?? null,
+  }));
+})().catch((e) => { console.error(e); process.exit(1); });
+`,
+    );
+
+    const env = {
+      ...process.env,
+      TMPDIR: dir,
+      HTTP_PROXY: `http://127.0.0.1:${forwardPort}`,
+      NO_PROXY: 'internal.invalid',
+      UNDICI_MODULE: join(dir, 'missing-undici'),
+      UPSTREAM_OPENAI_API_KEY: 'real-upstream-secret',
+      UPSTREAM_OPENAI_BASE_URL: 'http://upstream.invalid/v1',
+    };
+    delete env.HTTPS_PROXY;
+    delete env.https_proxy;
+    delete env.http_proxy;
+    delete env.ALL_PROXY;
+    delete env.all_proxy;
+    delete env.NODE_USE_ENV_PROXY;
+
+    const child = spawn('bash', [proxyWrapper, process.execPath, childScript], {
+      env,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (chunk) => {
+      stdout += chunk.toString('utf8');
+    });
+    child.stderr.on('data', (chunk) => {
+      stderr += chunk.toString('utf8');
+    });
+    const [code] = await once(child, 'close');
+    assert.equal(code, 0, stderr || stdout);
+    const out = JSON.parse(readFileSync(outFile, 'utf8'));
+    assert.equal(out.status, 200);
+    assert.equal(out.body, '{"via":"env-proxy"}');
+    assert.equal(out.nodeUseEnvProxy, null);
+    assert.equal(proxyHits.length, 1);
+    assert.match(proxyHits[0], /upstream\.invalid/);
+    assert.deepEqual(upstreamHits, [
+      {
+        method: 'POST',
+        url: '/v1/chat/completions',
+        authorization: 'Bearer real-upstream-secret',
+      },
+    ]);
+  } finally {
+    forwardProxy.close();
+    upstream.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
