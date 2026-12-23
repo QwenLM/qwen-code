@@ -259,11 +259,12 @@ function SettingControl({
   }
 
   if (setting.key === OUTPUT_LANGUAGE_SETTING_KEY) {
-    // Model output language is a user-level preference applied by the
-    // language command (which rewrites output-language.md and refreshes
-    // running sessions); an empty value means follow the user's input. The
-    // combobox offers the supported names but still accepts any language.
-    const effective = String(value ?? '').trim();
+    // Only user preferences go through the session's language command.
+    const scopedValue =
+      scope === 'user'
+        ? (setting.values.user ?? setting.values.userEffective ?? value)
+        : value;
+    const effective = String(scopedValue ?? '').trim();
     return (
       <OutputLanguageCombobox
         name={setting.key}
@@ -272,7 +273,12 @@ function SettingControl({
         options={setting.options ?? []}
         placeholder={t('settings.placeholder.general.outputLanguage')}
         disabled={disabled}
-        onCommit={(next) => onOutputLanguageChange(String(next ?? '').trim())}
+        onCommit={(next) => {
+          const language = String(next ?? '').trim();
+          return scope === 'workspace'
+            ? onSetValue(setting.key, language || 'auto')
+            : onOutputLanguageChange(language);
+        }}
       />
     );
   }

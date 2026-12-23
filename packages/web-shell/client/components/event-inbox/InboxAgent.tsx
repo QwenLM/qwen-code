@@ -29,6 +29,8 @@ import { Checkbox } from '../ui/checkbox';
 import { Input } from '../ui/input';
 import { WebShellTranscript } from '../WebShellTranscript';
 import { InboxAutopilotControl } from './InboxAutopilotControl';
+import { InboxScheduler, type Bucket } from './InboxScheduler';
+import type { InboxDecisionSnapshot } from './use-inbox-decision-snapshot';
 
 function isExecutableAction(action: DaemonInboxProposedAction): boolean {
   return (
@@ -256,7 +258,17 @@ export function InboxAgent({
   workspaces,
   narrow,
   onClose,
+  onEvents = onClose,
+  onExitInbox,
+  decisions,
+  start,
+  attention,
 }: {
+  onEvents?: () => void;
+  onExitInbox?: () => void;
+  start?: Bucket;
+  decisions?: InboxDecisionSnapshot;
+  attention?: React.ReactNode;
   client: DaemonClient;
   initial: InboxAgentInitial;
   workspaces?: readonly DaemonWorkspaceCapability[];
@@ -264,6 +276,11 @@ export function InboxAgent({
   onClose: () => void;
 }) {
   const { t } = useI18n();
+  const [schedulerOpen, setSchedulerOpen] = useState(
+    Boolean(decisions?.available),
+  );
+  const [caseDetailOpen, setCaseDetailOpen] = useState(false);
+  const closeCaseDetailRef = useRef<(() => void) | null>(null);
   const actionIdPrefix = useId();
   const [model, setModel] = useState(() => resolveDefaultModelId(initial));
   const userSelectedModel = useRef(false);
@@ -498,6 +515,7 @@ export function InboxAgent({
       if (!controller.signal.aborted) setExecuteError(true);
     } finally {
       executingRef.current = null;
+      decisions?.refresh();
       if (!controller.signal.aborted) setExecuting(false);
     }
   }
@@ -544,6 +562,7 @@ export function InboxAgent({
       }
     } finally {
       undoingRefs.current.delete(executionId);
+      decisions?.refresh();
       if (!controller.signal.aborted) {
         setUndoingIds((prev) => {
           if (!prev.has(executionId)) return prev;
@@ -571,6 +590,10 @@ export function InboxAgent({
     if (source && !inspecting) setSource(undefined);
   }, [inspecting, source]);
   function back() {
+    if (schedulerOpen && closeCaseDetailRef.current) {
+      closeCaseDetailRef.current();
+      return;
+    }
     if (source && inspecting) {
       setSource(undefined);
       return;
@@ -594,16 +617,30 @@ export function InboxAgent({
       <div
         className={`${narrow && inspecting ? 'hidden' : 'flex'} min-h-0 min-w-0 flex-1 flex-col gap-3 p-3`}
       >
-        <header className="flex flex-wrap items-center gap-2">
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            aria-label={t('common.back')}
-            ref={backButton}
-            onClick={back}
-          >
-            <ArrowLeftIcon size={16} />
-          </Button>
+        <header className="flex shrink-0 flex-wrap items-center gap-2">
+          {!schedulerOpen ? (
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              aria-label={t('common.back')}
+              ref={backButton}
+              onClick={back}
+            >
+              <ArrowLeftIcon size={16} />
+            </Button>
+          ) : onExitInbox && !caseDetailOpen ? (
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              aria-label={t('common.back')}
+              title={t('common.back')}
+              data-testid="event-inbox-back"
+              ref={backButton}
+              onClick={onExitInbox}
+            >
+              <ArrowLeftIcon size={16} />
+            </Button>
+          ) : null}
           <strong>{t('eventInbox.agent.title')}</strong>
           <InboxAutopilotControl
             client={client}
@@ -612,7 +649,22 @@ export function InboxAgent({
             onUpdated={initial.setAutopilot}
           />
         </header>
-        <div className="min-h-0 flex-1 overflow-y-auto [overflow-wrap:anywhere]">
+        <InboxScheduler
+          client={client}
+          decisions={decisions}
+          start={start}
+          attention={attention}
+          open={schedulerOpen}
+          onOpen={setSchedulerOpen}
+          onEvents={onEvents}
+          onDetailOpenChange={setCaseDetailOpen}
+          closeDetailRef={closeCaseDetailRef}
+          events={result?.events}
+        />
+        <div
+          hidden={schedulerOpen}
+          className="min-h-0 flex-1 overflow-y-auto [overflow-wrap:anywhere]"
+        >
           <div
             ref={list}
             className="max-h-64 space-y-2 overflow-y-auto"
@@ -1249,17 +1301,17 @@ export function InboxAgent({
               );
             })()}
         </div>
-        <p className="text-xs text-muted-foreground">
+        <p hidden={schedulerOpen} className="text-xs text-muted-foreground">
           {hasActionPlan
             ? t('eventInbox.agent.noticeCopilot')
             : t('eventInbox.agent.notice')}
         </p>
-        {failed && (
+        {!schedulerOpen && failed && (
           <p role="alert" className="text-xs text-destructive">
             {t('eventInbox.agent.failed')}
           </p>
         )}
-        {initial.models.length > 0 && (
+        {!schedulerOpen && initial.models.length > 0 && (
           <>
             <select
               className="h-9 w-full rounded-md border bg-background px-2 text-foreground"
