@@ -410,6 +410,7 @@ it('keeps workflow metadata only for trusted history and always strips skill bod
   const page = await request(app).get(route).expect(200);
   expect(page.body.events[0].data.availableCommands).toEqual(commands);
   expect(page.text).not.toContain('availableSkillDetails');
+  expect(page.text).not.toContain('private');
   trusted = false;
   await request(app)
     .get(route)
@@ -437,7 +438,8 @@ it('denies live, execution, alias and non-history routes', async () => {
     '/workspaces/' + encodeURIComponent(cwd) + '/sessions/live-state',
     '/workspaces/0123456789abcdef/sessions',
   ]) {
-    expect((await request(app).get(route)).status).toBeGreaterThanOrEqual(400);
+    const result = await request(app).get(route).expect(400);
+    expect(result.body.code).toBe('workspace_mismatch');
   }
   await request(app)
     .post(prefix + '/sessions/delete')
@@ -467,11 +469,21 @@ it('rejects revoked trust, pending registration, reappearance and forgotten regi
   await list().expect(400);
 });
 
-it('refuses a different runtime root, conflicting project names and redirected storage', async () => {
+it('refuses a different runtime root, recreated root inode, nested workspaces and redirected storage', async () => {
   const file = write(first);
   const other = cwd.replace('repo-one', 'repo_one');
   const list = () => request(app).get(prefix + '/sessions');
   install(store.primaryWorkspace);
+  await list().expect(400);
+  const { registry } = install();
+  const nested = path.join(cwd, 'nested');
+  registry.add(
+    makeRuntime(nested, {
+      workspaceId: workspaceRegistrationId(nested),
+      sessionRuntimeBaseDir: root,
+      bridge: registry.primary.bridge,
+    }),
+  );
   await list().expect(400);
   install();
   await store.add(other);
@@ -479,6 +491,123 @@ it('refuses a different runtime root, conflicting project names and redirected s
   await store.removeById(workspaceRegistrationId(other));
   fs.symlinkSync(file, path.join(chats, second + '.jsonl'));
   await list().expect(400);
+  fs.unlinkSync(path.join(chats, second + '.jsonl'));
+
+  const runtimeDir = path.join(root, 'recreated-runtime');
+  fs.mkdirSync(runtimeDir);
+  await store.removeById(workspaceRegistrationId(cwd));
+  fs.mkdirSync(cwd);
+  await store.add(cwd, undefined, 256, undefined, runtimeDir);
+  fs.rmdirSync(cwd);
+  install(runtimeDir);
+  await list().expect(200);
+  fs.rmSync(runtimeDir, { recursive: true, force: true });
+  fs.mkdirSync(runtimeDir);
+  await list().expect(400);
+});
+
+it.skipIf(process.platform === 'win32')(
+  'rejects a missing checkout whose ancestor directory was replaced by a symlink',
+  async () => {
+    const parent = path.join(root, 'parent');
+    const sibling = path.join(root, 'sibling');
+    const leaf = path.join(parent, 'leaf');
+    fs.mkdirSync(leaf, { recursive: true });
+    fs.mkdirSync(sibling, { recursive: true });
+    await store.add(leaf, undefined, 256, undefined, root);
+    fs.rmSync(parent, { recursive: true, force: true });
+    fs.symlinkSync(sibling, parent);
+    const saved = cwd;
+    cwd = leaf;
+    try {
+      install();
+      const result = await request(app)
+        .get(prefix + '/sessions')
+        .expect(400);
+      expect(result.body.code).toBe('workspace_mismatch');
+    } finally {
+      cwd = saved;
+    }
+  },
+);
+
+it('maps post-read history revalidation failures to 403 and 400 on catalog and transcript routes', async () => {
+  write(first);
+  write(second, true);
+  const originalList = SessionService.prototype.listSessions;
+  const originalSearch = SessionService.prototype.searchSessionContent;
+  const originalReplay = historyReplay.replayTranscriptRecordPage;
+  const expectCode = async (route: string, status: number, code: string) => {
+    expect((await request(app).get(route).expect(status)).body.code).toBe(code);
+  };
+
+  vi.spyOn(SessionService.prototype, 'listSessions').mockImplementationOnce(
+    async function (this: SessionService, ...args) {
+      const result = await originalList.apply(this, args);
+      trusted = false;
+      return result;
+    },
+  );
+  await expectCode(prefix + '/sessions', 403, 'untrusted_workspace');
+
+  trusted = true;
+  vi.spyOn(SessionService.prototype, 'listSessions').mockImplementationOnce(
+    async function (this: SessionService, ...args) {
+      const result = await originalList.apply(this, args);
+      busy = true;
+      return result;
+    },
+  );
+  await expectCode(
+    prefix + '/sessions?archiveState=archived',
+    400,
+    'workspace_mismatch',
+  );
+  busy = false;
+
+  vi.spyOn(
+    SessionService.prototype,
+    'searchSessionContent',
+  ).mockImplementationOnce(async function (this: SessionService, ...args) {
+    const result = await originalSearch.apply(this, args);
+    trusted = false;
+    return result;
+  });
+  await expectCode(
+    prefix + '/sessions/search?q=hello',
+    403,
+    'untrusted_workspace',
+  );
+
+  trusted = true;
+  vi.spyOn(historyReplay, 'replayTranscriptRecordPage').mockImplementationOnce(
+    async (...args) => {
+      const result = await originalReplay(...args);
+      trusted = false;
+      return result;
+    },
+  );
+  await expectCode(
+    prefix + '/session/' + first + '/transcript',
+    403,
+    'untrusted_workspace',
+  );
+
+  trusted = true;
+  const policy = (folderTrustEnabled: boolean) => ({
+    revision: 'test',
+    folderTrustEnabled,
+    ideTrust: undefined,
+    trustedFolders: {},
+  });
+  vi.spyOn(trust, 'readDaemonTrustPolicySnapshot')
+    .mockResolvedValueOnce(policy(false))
+    .mockResolvedValueOnce(policy(true));
+  await expectCode(
+    prefix + '/session/' + first + '/turn-index',
+    403,
+    'untrusted_workspace',
+  );
 });
 
 it('rejects a foreign head even when its storage folder collides', async () => {
@@ -730,31 +859,38 @@ it.each(['active', 'archived'])(
       .expect('Cache-Control', 'no-store');
     expect(initial.body).toEqual({ source: 'persisted', attachments: [image] });
 
-    vi.stubEnv(SESSION_ATTACHMENTS_ROOT_ENV, path.join(root, 'uploads'));
-    const configured = sessionAttachmentsRoots(cwd, root).root;
-    const note = await new SessionAttachmentStore(
-      configured,
-      first,
-    ).putAttachment(Buffer.from('new note'), 'text/plain', 'note.txt');
-    const byPath = `/workspaces/${encodeURIComponent(cwd)}/session/${first}/attachments`;
-    const list = await request(app).get(byPath).expect(200);
-    expect(list.body.attachments).toHaveLength(2);
-    expect(list.body.attachments).toEqual(
-      expect.arrayContaining([image, note]),
+    const externalUploads = fs.realpathSync(
+      fs.mkdtempSync(path.join(os.tmpdir(), 'serve-history-uploads-')),
     );
-    await request(app)
-      .get(byPath + '/note.txt')
-      .expect(200, 'new note');
-    const legacy = await request(app)
-      .get(byId + '/diagram.png')
-      .expect(200)
-      .expect('Content-Type', 'image/png')
-      .expect('Content-Length', String(bytes.length))
-      .expect('Content-Disposition', 'attachment')
-      .expect('X-Content-Type-Options', 'nosniff')
-      .expect('Cache-Control', 'no-store');
-    expect(legacy.body).toEqual(bytes);
-    expect(fs.existsSync(cwd)).toBe(false);
+    try {
+      vi.stubEnv(SESSION_ATTACHMENTS_ROOT_ENV, externalUploads);
+      const configured = sessionAttachmentsRoots(cwd, root).root;
+      const note = await new SessionAttachmentStore(
+        configured,
+        first,
+      ).putAttachment(Buffer.from('new note'), 'text/plain', 'note.txt');
+      const byPath = `/workspaces/${encodeURIComponent(cwd)}/session/${first}/attachments`;
+      const list = await request(app).get(byPath).expect(200);
+      expect(list.body.attachments).toHaveLength(2);
+      expect(list.body.attachments).toEqual(
+        expect.arrayContaining([image, note]),
+      );
+      await request(app)
+        .get(byPath + '/note.txt')
+        .expect(200, 'new note');
+      const legacy = await request(app)
+        .get(byId + '/diagram.png')
+        .expect(200)
+        .expect('Content-Type', 'image/png')
+        .expect('Content-Length', String(bytes.length))
+        .expect('Content-Disposition', 'attachment')
+        .expect('X-Content-Type-Options', 'nosniff')
+        .expect('Cache-Control', 'no-store');
+      expect(legacy.body).toEqual(bytes);
+      expect(fs.existsSync(cwd)).toBe(false);
+    } finally {
+      fs.rmSync(externalUploads, { recursive: true, force: true });
+    }
   },
 );
 

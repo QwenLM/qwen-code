@@ -14,13 +14,10 @@ import {
 } from '@qwen-code/qwen-code-core/services/session-archive-write-fence.js';
 import { SessionTranscriptChangedError } from '@qwen-code/qwen-code-core/services/session-writer-lease.js';
 import { runWithoutDebugLogSession } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
-import {
-  SessionConflictError,
-  SessionNotFoundError,
-} from '../../acp-session-bridge.js';
+import { SessionNotFoundError } from '../../acp-session-bridge.js';
 import type { DaemonLogger } from '../../daemon-logger.js';
 import {
-  UntrustedHistoryError,
+  sendHistoryAccessError,
   verifyHistorySession,
   type PersistedWorkspaceHistory,
 } from '../../persisted-workspace-history.js';
@@ -36,16 +33,8 @@ import {
   sendWorkspaceSessionAttachmentResponse,
   type WorkspaceSessionReadOp,
 } from '../../server/workspace-session-context.js';
-import type {
-  WorkspaceRegistry,
-  WorkspaceRuntime,
-} from '../../workspace-registry.js';
-import {
-  sendDaemonDrainingError,
-  sendUntrustedWorkspaceResponse,
-  sendWorkspaceMismatch,
-  sendWorkspaceRuntimeUnavailable,
-} from '../../workspace-route-runtime.js';
+import type { WorkspaceRuntime } from '../../workspace-registry.js';
+import { sendWorkspaceRuntimeUnavailable } from '../../workspace-route-runtime.js';
 import { runWithWorkspaceRuntimeStorage } from '../../workspace-runtime-storage.js';
 import {
   sendAmbiguousSessionOwnerResponse,
@@ -57,13 +46,13 @@ interface ResourceRouteDeps
   extends Pick<
     SessionTranscriptRouteDeps,
     | 'resolveHistory'
+    | 'workspaceRegistry'
     | 'resolveQualifiedSessionRuntime'
     | 'captureRuntimeGenerationAssertion'
     | 'archiveCoordinator'
     | 'mutate'
     | 'sendBridgeError'
   > {
-  workspaceRegistry: WorkspaceRegistry;
   daemonLog?: DaemonLogger;
   sessionArtifactsPersistenceAvailable?: boolean;
   artifactCache(runtime: WorkspaceRuntime): WorkspaceArtifactCache;
@@ -80,23 +69,8 @@ async function readHistoryResource(
   sessionId: string,
   operation: 'read' | WorkspaceSessionReadOp,
   attachmentId: string | undefined,
-  res: Response,
-  registry: WorkspaceRegistry,
 ) {
-  const current = async () => {
-    try {
-      return await source.assertCurrent(sessionId);
-    } catch (error) {
-      if (error instanceof SessionConflictError) throw error;
-      if (sendDaemonDrainingError(res, error)) return;
-      if (error instanceof UntrustedHistoryError)
-        sendUntrustedWorkspaceResponse(res);
-      else sendWorkspaceMismatch(res, registry);
-      return;
-    }
-  };
-  const selected = await current();
-  if (res.headersSent) return;
+  const selected = await source.assertCurrent(sessionId);
   if (!selected) throw new SessionNotFoundError(sessionId);
   const { storedId, state } = selected;
   // Archive generations always live beside the active transcript.
@@ -124,8 +98,7 @@ async function readHistoryResource(
       attachmentId,
     );
   }
-  const latest = await current();
-  if (res.headersSent) return;
+  const latest = await source.assertCurrent(sessionId);
   const after = lstatSync(file, { bigint: true, throwIfNoEntry: false });
   if (
     latest?.storedId !== storedId ||
@@ -239,8 +212,6 @@ export function registerWorkspaceResourceRoutes(
                     sessionId,
                     operation,
                     attachmentId,
-                    res,
-                    workspaceRegistry,
                   ),
                 ),
               );
@@ -314,6 +285,7 @@ export function registerWorkspaceResourceRoutes(
           });
           return;
         }
+        if (sendHistoryAccessError(res, error, workspaceRegistry)) return;
         if (isArtifactOp && sendArtifactValidationError(res, error)) return;
         sendBridgeError(res, error, { route, sessionId });
       }

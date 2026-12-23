@@ -34,6 +34,7 @@ import {
 } from '../../session-tool-calls.js';
 import type {
   WorkspaceEntry,
+  WorkspaceRegistry,
   WorkspaceRuntime,
 } from '../../workspace-registry.js';
 import type { SendBridgeError } from '../../server/error-response.js';
@@ -47,6 +48,7 @@ import {
   runWithWorkspaceRuntimeStorage,
 } from '../../workspace-runtime-storage.js';
 import {
+  sendHistoryAccessError,
   verifyHistorySession,
   type PersistedWorkspaceHistory,
   type ResolveHistory,
@@ -128,6 +130,7 @@ type TranscriptSource = WorkspaceRuntime | PersistedWorkspaceHistory;
 
 export interface SessionTranscriptRouteDeps {
   resolveHistory?: ResolveHistory;
+  workspaceRegistry: WorkspaceRegistry;
   archiveCoordinator: SessionArchiveCoordinator;
   exportChannel?: string;
   mutate: (opts?: { strict?: boolean }) => RequestHandler;
@@ -163,6 +166,7 @@ export function registerSessionTranscriptRoutes(
   deps: SessionTranscriptRouteDeps,
 ): void {
   const {
+    workspaceRegistry,
     archiveCoordinator,
     exportChannel,
     mutate,
@@ -1008,6 +1012,7 @@ export function registerSessionTranscriptRoutes(
       if (payload === undefined) return;
       sendTranscriptRoutePayload(res, payload);
     } catch (err) {
+      if (sendHistoryAccessError(res, err, workspaceRegistry)) return;
       sendBridgeError(res, err, {
         route,
         sessionId,
@@ -1237,6 +1242,7 @@ export function registerSessionTranscriptRoutes(
       if (payload === undefined) return;
       sendTranscriptRoutePayload(res, payload);
     } catch (err) {
+      if (sendHistoryAccessError(res, err, workspaceRegistry)) return;
       sendBridgeError(res, err, { route, sessionId });
     }
   };

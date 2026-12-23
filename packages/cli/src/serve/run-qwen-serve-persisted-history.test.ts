@@ -348,4 +348,47 @@ describe('runQwenServe persistedHistory runtimeOutputDir alignment', () => {
         .sessions,
     ).toMatchObject([{ sessionId }]);
   });
+
+  it.skipIf(process.platform === 'win32')(
+    'refuses persisted workspace restore when the saved directory is replaced by a symlink',
+    async () => {
+      handle = await startServe();
+      const addRes = await fetch(`${handle.url}/workspaces`, {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({ cwd: secondaryDir, persist: true }),
+      });
+      expect(addRes.status).toBe(201);
+      const secondaryId = workspaceRegistrationId(secondaryDir);
+
+      const sessionId = randomUUID();
+      writeCompletedSession(qwenHome, secondaryDir, sessionId, false);
+
+      await handle.close();
+      handle = undefined;
+
+      const redirected = path.join(rootDir, 'redirected-secondary');
+      fs.renameSync(secondaryDir, redirected);
+      fs.symlinkSync(redirected, secondaryDir);
+
+      handle = await startServe();
+      const listRes = await fetch(
+        `${handle.url}/workspaces/${secondaryId}/sessions`,
+        { headers: authHeaders },
+      );
+      expect(listRes.status).toBe(400);
+      expect(((await listRes.json()) as { code?: string }).code).toBe(
+        'workspace_mismatch',
+      );
+
+      const redirectedRes = await fetch(
+        `${handle.url}/workspaces/${encodeURIComponent(redirected)}/sessions`,
+        { headers: authHeaders },
+      );
+      expect(redirectedRes.status).toBe(400);
+      expect(((await redirectedRes.json()) as { code?: string }).code).toBe(
+        'workspace_mismatch',
+      );
+    },
+  );
 });

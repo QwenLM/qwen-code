@@ -419,7 +419,10 @@ import {
   workspaceTranscriptCursorExceedsLimit,
 } from './session/transcript-routes.js';
 
-import type { ResolveHistory } from '../persisted-workspace-history.js';
+import {
+  sendHistoryAccessError,
+  type ResolveHistory,
+} from '../persisted-workspace-history.js';
 import {
   isReadOnlyWorkspaceInspection,
   runWorkspaceInspectionWithLogPolicy,
@@ -5302,6 +5305,7 @@ export function registerSessionRoutes(
 
   registerSessionTranscriptRoutes(app, {
     resolveHistory: deps.resolveHistory,
+    workspaceRegistry,
     archiveCoordinator,
     exportChannel: deps.exportChannel,
     mutate,
@@ -8875,17 +8879,7 @@ export function registerSessionRoutes(
           res.off('close', onResponseClosed);
         }
       } catch (err) {
-        if (
-          err &&
-          typeof err === 'object' &&
-          (err as { code?: unknown }).code === 'daemon_draining'
-        ) {
-          res.status(503).json({
-            error: 'The daemon is draining and no longer accepts work.',
-            code: 'daemon_draining',
-          });
-          return;
-        }
+        if (sendHistoryAccessError(res, err, workspaceRegistry)) return;
         if (err instanceof InvalidCursorError) {
           res.status(400).json({
             error: err.message,
@@ -9017,17 +9011,7 @@ export function registerSessionRoutes(
           res.off('close', onResponseClosed);
         }
       } catch (err) {
-        if (
-          err &&
-          typeof err === 'object' &&
-          (err as { code?: unknown }).code === 'daemon_draining'
-        ) {
-          res.status(503).json({
-            error: 'The daemon is draining and no longer accepts work.',
-            code: 'daemon_draining',
-          });
-          return;
-        }
+        if (sendHistoryAccessError(res, err, workspaceRegistry)) return;
         writeStderrLine(
           `qwen serve: failed to search sessions for workspace ${safeLogValue(
             key,

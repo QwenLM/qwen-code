@@ -35,6 +35,7 @@ import {
 } from './workspace-registration-store.js';
 import type { WorkspaceRegistry } from './workspace-registry.js';
 import {
+  sendDaemonDrainingError,
   sendUntrustedWorkspaceResponse,
   sendWorkspaceMismatch,
 } from './workspace-route-runtime.js';
@@ -56,7 +57,44 @@ export interface PersistedWorkspaceHistory {
 
 export type ResolveHistory = ReturnType<typeof createHistoryResolver>;
 
-export class UntrustedHistoryError extends Error {}
+export class UntrustedHistoryError extends Error {
+  constructor() {
+    super('Workspace is not trusted');
+    this.name = 'UntrustedHistoryError';
+  }
+}
+
+export class HistoryUnavailableError extends Error {
+  constructor(message = 'Workspace history unavailable') {
+    super(message);
+    this.name = 'HistoryUnavailableError';
+  }
+}
+
+function isDaemonDrainingError(error: unknown): boolean {
+  return (
+    Boolean(error) &&
+    typeof error === 'object' &&
+    (error as { code?: unknown }).code === 'daemon_draining'
+  );
+}
+
+export function sendHistoryAccessError(
+  res: Response,
+  error: unknown,
+  registry: WorkspaceRegistry,
+): boolean {
+  if (sendDaemonDrainingError(res, error)) return true;
+  if (error instanceof UntrustedHistoryError) {
+    sendUntrustedWorkspaceResponse(res);
+    return true;
+  }
+  if (error instanceof HistoryUnavailableError) {
+    sendWorkspaceMismatch(res, registry);
+    return true;
+  }
+  return false;
+}
 
 export function hasWorkspacePathConflict(left: string, right: string): boolean {
   return (
@@ -95,7 +133,8 @@ async function checkLayout(chats: string, sessionId?: string) {
   ]) {
     const stat = fs.lstatSync(dir, { throwIfNoEntry: false });
     if (!stat) continue;
-    if (!stat.isDirectory()) throw new Error('Invalid history directory');
+    if (!stat.isDirectory())
+      throw new HistoryUnavailableError('Invalid history directory');
     if (dir === path.dirname(project)) continue;
     for (const entry of await fs.promises.readdir(dir, {
       withFileTypes: true,
@@ -104,7 +143,7 @@ async function checkLayout(chats: string, sessionId?: string) {
         entry.isSymbolicLink() ||
         (SESSION_FILE_PATTERN.test(entry.name) && !entry.isFile())
       ) {
-        throw new Error('Invalid history entry');
+        throw new HistoryUnavailableError('Invalid history entry');
       }
       if (
         sessionId &&
@@ -161,38 +200,52 @@ export function createHistoryResolver(
               hasWorkspacePathConflict(entry.workspaceCwd, cwd),
           )
       ) {
-        throw new Error('Workspace history unavailable');
+        throw new HistoryUnavailableError('Workspace history unavailable');
       }
     };
     const assertCurrent = async (sessionId?: string) => {
-      const snapshot = await store.read();
-      const matches = snapshot.workspaces.filter(
-        (dir) =>
-          workspaceRegistrationId(dir) === workspaceId ||
-          sanitizeCwd(dir) === sanitizeCwd(cwd),
-      );
-      if (
-        matches.length !== 1 ||
-        matches[0] !== cwd ||
-        workspaceRegistrationId(cwd) !== workspaceId ||
-        snapshot.historyBindings?.[workspaceId] !== binding
-      ) {
-        throw new Error('Unverified workspace registration');
+      try {
+        const snapshot = await store.read();
+        const matches = snapshot.workspaces.filter(
+          (dir) =>
+            workspaceRegistrationId(dir) === workspaceId ||
+            sanitizeCwd(dir) === sanitizeCwd(cwd),
+        );
+        if (
+          matches.length !== 1 ||
+          matches[0] !== cwd ||
+          workspaceRegistrationId(cwd) !== workspaceId ||
+          snapshot.historyBindings?.[workspaceId] !== binding
+        ) {
+          throw new HistoryUnavailableError(
+            'Unverified workspace registration',
+          );
+        }
+        const policy = await readDaemonTrustPolicySnapshot();
+        if (!evaluateDaemonWorkspaceTrust(policy, cwd).targetTrusted)
+          throw new UntrustedHistoryError();
+        assertAvailable();
+        const match = await checkLayout(chats, sessionId);
+        assertAvailable();
+        return match;
+      } catch (err) {
+        if (
+          err instanceof SessionConflictError ||
+          err instanceof UntrustedHistoryError ||
+          err instanceof HistoryUnavailableError ||
+          isDaemonDrainingError(err)
+        ) {
+          throw err;
+        }
+        throw new HistoryUnavailableError();
       }
-      const policy = await readDaemonTrustPolicySnapshot();
-      if (!evaluateDaemonWorkspaceTrust(policy, cwd).targetTrusted)
-        throw new UntrustedHistoryError();
-      assertAvailable();
-      const match = await checkLayout(chats, sessionId);
-      assertAvailable();
-      return match;
     };
     try {
       await assertCurrent();
     } catch (err) {
-      if (err instanceof UntrustedHistoryError)
-        sendUntrustedWorkspaceResponse(res);
-      else sendWorkspaceMismatch(res, registry);
+      if (!sendHistoryAccessError(res, err, registry)) {
+        sendWorkspaceMismatch(res, registry);
+      }
       return null;
     }
     return {

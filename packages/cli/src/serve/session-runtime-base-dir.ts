@@ -12,6 +12,7 @@ import type {
 } from '@qwen-code/settings/config/settings.js';
 import {
   expandsAgainstHome,
+  isFullyQualifiedPath,
   resolveConfigPathLite,
 } from '@qwen-code/settings/config/storage-paths-lite.js';
 
@@ -52,11 +53,7 @@ export function resolvePersistedHistoryRuntimeBaseDir(
   if (configuredDir !== undefined && configuredDir !== '') {
     if (typeof configuredDir !== 'string') return undefined;
     const workspaceIndependent =
-      expandsAgainstHome(configuredDir) ||
-      (process.platform === 'win32'
-        ? /^[a-zA-Z]:[\\/]/.test(configuredDir) ||
-          configuredDir.startsWith('\\\\')
-        : path.isAbsolute(configuredDir));
+      expandsAgainstHome(configuredDir) || isFullyQualifiedPath(configuredDir);
     if (!workspaceIndependent) return undefined;
   }
   return resolveSessionRuntimeBaseDir(workspace, configuredDir, env);

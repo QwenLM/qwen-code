@@ -93,7 +93,13 @@ async function withHistoryDirectory<T>(
       if (current === base && anchor !== base) chain.set(anchor, stat);
     }
     const resolved = await fs.realpath(directory);
-    if (path.relative(path.dirname(directory), path.dirname(resolved))) {
+    const parentDir = path.dirname(directory);
+    const expectedParent = chain.get(parentDir) ?? (await recheck(parentDir));
+    const resolvedParent = await recheck(path.dirname(resolved));
+    if (
+      !resolvedParent.isDirectory() ||
+      !isSameFileIdentity(expectedParent, resolvedParent)
+    ) {
       throw new HistoryAttachmentUnsafeError();
     }
     // A case-insensitive lookup can reach the stored ID before its turn.
