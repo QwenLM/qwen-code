@@ -869,6 +869,27 @@ describe('runAutoMemoryExtractionByAgent', () => {
     );
   });
 
+  it('instructs the extraction agent to avoid dated run logs, update topics in place, and keep workspace operational facts in project memory', async () => {
+    await extract([], { written: false });
+
+    const call = forkedCall();
+    expect(call?.systemPrompt).toContain(
+      'Distinguish durable project constraints from one-off execution or run outcomes',
+    );
+    expect(call?.systemPrompt).toContain(
+      'update the existing topic file in place instead of creating a dated or revision-suffixed sibling file',
+    );
+    expect(call?.systemPrompt).toContain(
+      'Keep workspace-bound operational facts and rules (project-specific node IDs, workspace IDs, or workspace-only workflows) in PROJECT memory, never in USER memory.',
+    );
+    expect(call?.taskPrompt).toContain(
+      'Prefer updating an existing writable memory file in place over creating a duplicate or a dated/revision-suffixed sibling file',
+    );
+    expect(call?.taskPrompt).toContain(
+      'Keep workspace-bound operational facts, IDs, and workflows in PROJECT memory; reserve USER memory for cross-project user facts and portable preferences.',
+    );
+  });
+
   it('passes index protection only for the extraction agent', async () => {
     await extract([]);
     const permissionManager = forkedCall()?.config.getPermissionManager?.();
