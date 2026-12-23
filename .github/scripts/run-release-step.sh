@@ -1564,13 +1564,48 @@ BODY
       run_event="$(jq -r '.event // ""' <<< "${selected_run}")"
       run_branch="$(jq -r '.head_branch // ""' <<< "${selected_run}")"
       run_status="$(jq -r '.status // "unknown"' <<< "${selected_run}")"
-      run_conclusion="$(jq -r '.conclusion // "null"' <<< "${selected_run}")"
       run_url="$(jq -r '.html_url // ""' <<< "${selected_run}")"
+      gate_attempt=""
+      if [[ "${GITHUB_EVENT_NAME:-}" == "schedule" && "${is_main_ref}" == "true" && ( "${run_status}" == "queued" || "${run_status}" == "in_progress" ) ]]; then
+        gate_attempt="$(jq -r '.run_attempt // empty' <<< "${selected_run}")"
+        if [[ ! "${run_id}" =~ ^[1-9][0-9]*$ || ! "${gate_attempt}" =~ ^[1-9][0-9]*$ ]]; then
+          echo "::error::Cannot identify the pending Managed Agent gate run and attempt for ${release_sha}."
+          exit 1
+        fi
+        echo "::notice::Waiting for Managed Agent gate ${run_id} (attempt ${gate_attempt}) for ${release_sha}: ${run_url}"
+        for ((poll = 0; poll < 20; poll++)); do
+          sleep 30
+          selected_run="$(query_github_api_json "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}" 'type == "object" and (.status | type == "string")')"
+          if ! jq -e --arg id "${run_id}" --arg attempt "${gate_attempt}" --arg sha "${release_sha}" '
+            (.id | tostring) == $id and (.run_attempt | tostring) == $attempt
+            and .head_sha == $sha and .event == "push" and .head_branch == "main"
+          ' <<< "${selected_run}" >/dev/null; then
+            echo "::error::Managed Agent gate ${run_id} changed identity while waiting for ${release_sha}; refusing to release."
+            exit 1
+          fi
+          run_status="$(jq -r '.status' <<< "${selected_run}")"
+          if [[ "${run_status}" != "queued" && "${run_status}" != "in_progress" ]]; then
+            break
+          fi
+        done
+      fi
+      run_conclusion="$(jq -r '.conclusion // "null"' <<< "${selected_run}")"
       if [[ "${run_status}" != "completed" || "${run_conclusion}" != "success" ]]; then
         echo "::error::Managed Agent gate is not green for ${release_sha} (run ${run_id}: status=${run_status}, conclusion=${run_conclusion}, url=${run_url}). Wait for it to pass or fix main before cutting a release (or pass force_skip_tests=true for an emergency override)."
         exit 1
       fi
       run_java_state="$(classify_managed_agent_gate_run "${run_id}")"
+      if [[ -n "${gate_attempt}" ]]; then
+        # The run-level jobs endpoint includes successes retained by a partial
+        # rerun. Make sure it didn't switch to a newer attempt during that read.
+        current_run="$(query_github_api_json "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}" 'type == "object" and (.status | type == "string")')"
+        if ! jq -e --arg attempt "${gate_attempt}" '
+          (.run_attempt | tostring) == $attempt and .status == "completed" and .conclusion == "success"
+        ' <<< "${current_run}" >/dev/null; then
+          echo "::error::Managed Agent gate ${run_id} changed while verifying Java jobs; refusing to release."
+          exit 1
+        fi
+      fi
       case "${run_java_state}" in
         executed)
           echo "Managed Agent Java gate passed for ${release_sha} (run ${run_id}: ${run_url})."
