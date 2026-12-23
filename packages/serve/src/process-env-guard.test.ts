@@ -154,9 +154,10 @@ const allowedProcessEnvAccesses = normalizeAllowances([
     'packages/serve/src/hosted-harness-session/turn.ts',
     {
       reason:
-        'The packaged finished-before-commit fault arm sets QWEN_E2E_CRASH_BEFORE_ASSISTANT_COMMIT=<sessionId> on the Harness generation that must crash, so the turn holds after its stream Finished marker is durable but before the assistant output commits. Test-only, read once and fires once.',
+        'The packaged finished-before-commit fault arm sets QWEN_E2E_CRASH_BEFORE_ASSISTANT_COMMIT=<sessionId> on the Harness generation that must crash, so the turn holds after its stream Finished marker is durable but before the assistant output commits. The before-first-attempt arm sets QWEN_E2E_CRASH_BEFORE_MODEL_ATTEMPT=<sessionId> the same way, so the turn holds before its first model attempt. Test-only, read once.',
       accesses: {
         'key:QWEN_E2E_CRASH_BEFORE_ASSISTANT_COMMIT': 1,
+        'key:QWEN_E2E_CRASH_BEFORE_MODEL_ATTEMPT': 1,
       },
     },
   ],
@@ -849,6 +850,14 @@ const allowedProcessEnvAccesses = normalizeAllowances([
     },
   ],
   [
+    'packages/serve/src/support/commands/agents/session-send-mcp-server.ts',
+    {
+      reason:
+        'The session_send MCP server is a process of its own: the daemon starts it for one agent run and passes the per-run bearer token (QWEN_SESSION_SEND_TOKEN) in its environment. Both functions default their env argument to it.',
+      accesses: { whole: 2 },
+    },
+  ],
+  [
     'packages/serve/src/support/commands/autofix-pr/schedule.ts',
     {
       reason:
@@ -928,6 +937,52 @@ const allowedProcessEnvAccesses = normalizeAllowances([
         'key:HTTP_PROXY': 1,
         'key:http_proxy': 1,
         'key:https_proxy': 1,
+      },
+    },
+  ],
+  [
+    'packages/serve/src/support/commands/channel/reload.ts',
+    {
+      reason:
+        '`qwen channel reload` is a client command the user runs in a terminal, not daemon code: without the flags it takes the daemon URL and token from the environment of that terminal.',
+      accesses: {
+        'computed:QWEN_DAEMON_TOKEN_ENV': 1,
+        'computed:QWEN_DAEMON_URL_ENV': 1,
+        'computed:QWEN_SERVER_TOKEN_ENV': 1,
+      },
+    },
+  ],
+  [
+    'packages/serve/src/support/commands/channel/set.ts',
+    {
+      reason:
+        '`qwen channel set` is a client command the user runs in a terminal, not daemon code: without the flags it takes the daemon URL and token from the environment of that terminal.',
+      accesses: {
+        'computed:QWEN_DAEMON_TOKEN_ENV': 1,
+        'computed:QWEN_DAEMON_URL_ENV': 1,
+        'computed:QWEN_SERVER_TOKEN_ENV': 1,
+      },
+    },
+  ],
+  [
+    'packages/serve/src/support/commands/channel/status.ts',
+    {
+      reason:
+        '`qwen channel status --daemon-url` is a client command the user runs in a terminal, not daemon code: without --token it takes the daemon token from the environment of that terminal.',
+      accesses: {
+        'computed:QWEN_DAEMON_TOKEN_ENV': 1,
+        'computed:QWEN_SERVER_TOKEN_ENV': 1,
+      },
+    },
+  ],
+  [
+    'packages/serve/src/support/commands/channel/stop.ts',
+    {
+      reason:
+        '`qwen channel stop --daemon-url` is a client command the user runs in a terminal, not daemon code: without --token it takes the daemon token from the environment of that terminal.',
+      accesses: {
+        'computed:QWEN_DAEMON_TOKEN_ENV': 1,
+        'computed:QWEN_SERVER_TOKEN_ENV': 1,
       },
     },
   ],
