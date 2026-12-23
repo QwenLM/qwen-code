@@ -11,6 +11,7 @@ import {
   extractionStatements,
 } from './incremental-extract.js';
 import { getAutoMemoryRoot, getUserAutoMemoryRoot } from './paths.js';
+import { autoMemoryRecallPart } from './request-context.js';
 import { parseAutoMemoryTopicDocument } from './structured-scan.js';
 
 const mocks = vi.hoisted(() => ({
@@ -57,6 +58,7 @@ describe('incremental memory extraction', () => {
     type: 'project',
     name: 'Release checklist',
     fact: 'For every release use the blue checklist.',
+    evidence: 'For every release',
     category: 'practice_standard',
     keywords: ['release', 'checklist'],
   };
@@ -106,6 +108,17 @@ describe('incremental memory extraction', () => {
     ).toEqual(['keep']);
     await ask('继续');
     expect(mocks.predict).not.toHaveBeenCalled();
+  });
+
+  it('excludes recall by provenance and keeps identical user-authored text', () => {
+    const text = 'The default build target is now mobile.';
+    const recalled = autoMemoryRecallPart(text);
+    expect(
+      extractionStatements([
+        { role: 'user', parts: [recalled] },
+        { role: 'user', parts: [{ text }, recalled] },
+      ]),
+    ).toEqual([text]);
   });
 
   it('does not call tools for valid no-ops or duplicate facts', async () => {
@@ -178,7 +191,9 @@ describe('incremental memory extraction', () => {
 
   it('reconciles partial tool failures without reporting completion', async () => {
     const fact = 'Always build first.';
-    mocks.predict.mockResolvedValue({ changes: [change, { ...change, fact }] });
+    mocks.predict.mockResolvedValue({
+      changes: [change, { ...change, fact, evidence: 'Always' }],
+    });
     mocks.run
       .mockResolvedValueOnce({ executionStatus: 'success' })
       .mockRejectedValueOnce(new Error('write failed'));
@@ -191,6 +206,129 @@ describe('incremental memory extraction', () => {
   it('delegates an explicit reference to an earlier result', async () => {
     expect(await ask('请记住刚才查到的表结构')).toBeUndefined();
     expect(mocks.predict).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['Tenant 7642', 'Tenant 7642'],
+    ['Account 921', '921'],
+    ['Tenant 7642', 'Tenant'],
+    ['项目 4388', '项目'],
+    ['Ticket 55', 'Ticket ... always use'],
+    ['Ticket 55. Always use UTC.', 'Ticket ... Always use'],
+    ['Always use UTC.', 'use ... Always'],
+    ['Workspace north', ''],
+    ['Team Echo.', 'Team Echo'],
+    ['环境甲', '今后默认'],
+    ['/var/local/app', ' / '],
+  ])(
+    'drops an ungrounded topic %s before tool execution',
+    async (fact, evidence) => {
+      mocks.predict.mockResolvedValue({
+        changes: [{ ...change, fact, evidence }],
+      });
+      const result = await ask(fact + ', just check the current status.');
+      expect(result?.touchedTopics).toEqual([]);
+      expect(result?.failure).toBeUndefined();
+      expect(mocks.run).not.toHaveBeenCalled();
+      expect(mocks.predict).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.each([
+    ['Always use tenant 7642 for invoice reports.', 'Always use'],
+    ['今后默认使用环境甲。', '默认使用'],
+    ['默认端口是 8088。', '默认端口是'],
+    ['Default to 8088.', 'Default to'],
+    ['更正代码规范，行宽从 100 永久改为 80。', '更正代码规范……永久改为'],
+    [
+      'Always use A unless asked otherwise.',
+      'Always use ... unless asked otherwise',
+    ],
+    ['Our team maintains the routing library.', 'maintains'],
+    ['Nuestro equipo mantiene el archivo.', 'mantiene'],
+  ])(
+    'saves a grounded fact without persisting its evidence field: %s',
+    async (fact, evidence) => {
+      mocks.predict.mockResolvedValue({
+        changes: [{ ...change, fact, evidence }],
+      });
+      await ask(fact);
+      expect(mocks.run).toHaveBeenCalledOnce();
+      const { content } = mocks.run.mock.calls[0][1].args;
+      expect(content).toContain(fact);
+      expect(content).not.toContain('evidence:');
+    },
+  );
+
+  it.each([
+    [
+      '按团队长期发布约定，构建前必须先测试。',
+      '按团队长期发布约定',
+      '构建前必须先测试。',
+    ],
+    [
+      '更正团队约定，默认分支改为 trunk。',
+      '更正团队约定，默认分支改为',
+      '团队约定，默认分支改为 trunk。',
+    ],
+    [
+      '更正一下，团队约定改成绿色，取消旧要求。',
+      '更正一下，团队约定改成……取消旧要求',
+      '团队约定改成绿色，取消旧要求。',
+    ],
+    [
+      'Standing rule: keep the last two builds.',
+      'Standing rule',
+      'keep the last two builds.',
+    ],
+  ])(
+    'recovers an adjacent or overlapping qualifier from %s',
+    async (full, evidence, fact) => {
+      mocks.predict.mockResolvedValue({
+        changes: [{ ...change, fact, evidence }],
+      });
+      await ask('Ticket 42. ' + full + ' Check the current status.');
+      const { content } = mocks.run.mock.calls[0][1].args;
+      expect(content.trim().endsWith(full)).toBe(true);
+      expect(content).not.toContain('Ticket 42');
+    },
+  );
+
+  it.each(['. ', '\n', ', run a check on ', ' '])(
+    'does not join unrelated fragments separated by %j',
+    async (gap) => {
+      const evidence = 'Always use UTC';
+      const fact = 'Tenant 99';
+      mocks.predict.mockResolvedValue({
+        changes: [{ ...change, fact, evidence }],
+      });
+      await ask(evidence + gap + fact);
+      expect(mocks.run).not.toHaveBeenCalled();
+    },
+  );
+
+  it('does not borrow evidence from a sibling rule or delegate a discarded legacy edit', async () => {
+    const fact = 'Release checklist 42';
+    mocks.load.mockResolvedValue([
+      {
+        body: 'Handwritten release checklist',
+        scope: 'project',
+        title: 'Release checklist',
+        type: 'project',
+        description: 'Release checklist',
+        keywords: ['release', 'checklist'],
+        usageScenarios: [],
+        filename: 'handwritten.md',
+        relativePath: 'project/handwritten.md',
+      },
+    ]);
+    mocks.predict.mockResolvedValue({
+      changes: [{ ...change, fact, target: 1 }, change],
+    });
+    const result = await ask(fact + '. ' + change.fact);
+    expect(result?.touchedTopics).toEqual(['project']);
+    expect(mocks.run).toHaveBeenCalledOnce();
+    expect(mocks.run.mock.calls[0][1].args.content).toContain(change.fact);
   });
 
   it('routes private identity to the user root', async () => {
