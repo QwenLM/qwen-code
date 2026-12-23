@@ -1797,6 +1797,7 @@ export function PrPanelView({
             fallbackAuthor={decision?.author}
             fallbackComments={decision?.recentComments}
             initialFragment={initialFragment}
+            navigationSeq={navigationSeq}
             onAddToChat={handleDiscussionAddToChat}
             canComment={Boolean(discussionSupported && createComment)}
             onSubmitComment={
