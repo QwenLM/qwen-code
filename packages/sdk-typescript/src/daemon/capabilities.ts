@@ -45,6 +45,8 @@ export const WORKSPACE_GITHUB_PR_ACTIONS_CAPABILITY =
   'workspace_github_pr_actions' as const;
 export const WORKSPACE_GITHUB_PR_DISCUSSION_CAPABILITY =
   'workspace_github_pr_discussion' as const;
+export const WORKSPACE_GITHUB_PR_FILE_DIFF_CAPABILITY =
+  'workspace_github_pr_file_diff' as const;
 
 export const SERVE_CAPABILITY_REGISTRY = {
   health: { since: 'v1' },
@@ -394,6 +396,10 @@ export const SERVE_CAPABILITY_REGISTRY = {
   // threads with cursor pagination), and `POST .../comments` posts a new issue
   // comment in place.
   workspace_github_pr_discussion: { since: 'v1' },
+  // `GET /workspaces/:workspace/github/prs/:number/files/diff?path=...` loads
+  // one changed file's bounded unified diff patch on demand so the Changes tab
+  // never fetches all patches upfront for large PRs.
+  workspace_github_pr_file_diff: { since: 'v1' },
   // `GET /workspaces/:workspace/git/log?exclude=<ref,ref>` excludes commits
   // reachable from the listed single refs from the log window, so the change
   // overview can drop commits already covered by a bound PR. A separate tag
@@ -634,6 +640,7 @@ export const SERVE_CAPABILITY_REGISTRY = {
   // the tag so clients hide the Open-locally affordance instead of
   // surfacing a guaranteed launch failure.
   workspace_local_open: { since: 'v1' },
+  workspace_local_file_open: { since: 'v1' },
   // The daemon host can open a terminal window in a workspace directory
   // (`open -a Terminal` on macOS, wt.exe/cmd.exe on Windows, a common
   // terminal emulator on a Linux host with a display). Headless hosts omit
@@ -682,6 +689,7 @@ export const SERVE_CAPABILITY_REGISTRY = {
   // route from the legacy primary-workspace export capability.
   workspace_session_export: { since: 'v1' },
   workspace_session_bundle_export_v1: { since: 'v1' },
+  workspace_session_bundle_export_files_v1: { since: 'v1' },
   workspace_session_import_v1: { since: 'v1' },
   // Workspace-qualified full session export from archived persisted storage.
   // This remains independent from active export so older daemons cannot ignore

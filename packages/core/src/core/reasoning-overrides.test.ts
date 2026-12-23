@@ -1128,7 +1128,7 @@ describe('prompt reasoning snapshots', () => {
   );
 });
 
-it('defaults subscription routes to medium and honors explicit Chat declarations', () => {
+it('leaves undeclared subscription effort unset and honors explicit Chat declarations', () => {
   const subscriptionRoute = {
     model: 'future-served-model',
     authType: AuthType.QWEN_SUBSCRIPTION,
@@ -1136,7 +1136,7 @@ it('defaults subscription routes to medium and honors explicit Chat declarations
   };
   expect(
     resolveReasoningCapabilities(subscriptionRoute, undefined),
-  ).toMatchObject({ defaultEffort: 'medium', disableField: 'enable_thinking' });
+  ).toBeUndefined();
   expect(
     resolveReasoningCapabilities(
       { ...subscriptionRoute, authType: AuthType.USE_OPENAI },

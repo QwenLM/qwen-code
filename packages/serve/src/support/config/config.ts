@@ -1343,6 +1343,10 @@ export async function loadCliConfig(
     lspDisabled?: true;
     /** A host that supplies every tool the model sees; see `ConfigParameters`. */
     localToolsDisabled?: true;
+    /** A host that publishes text in windows; see `ConfigParameters`. */
+    streamReadBatching?: true;
+    /** A host that never reuses a finished turn; see `ConfigParameters`. */
+    cacheSafeParamsCaptureDisabled?: true;
     sessionRestore?: {
       projectionSource: (
         sessionId: string,
@@ -1374,6 +1378,7 @@ export async function loadCliConfig(
       advisorModel: undefined,
       visionModel: undefined,
       imageModel: undefined,
+      videoModel: undefined,
       modelFallbacks: undefined,
     };
   }
@@ -2313,6 +2318,9 @@ export async function loadCliConfig(
     sessionRestoreProjectionSource: boundSessionRestoreProjectionSource,
     sessionExecutionEngine: hostPolicy?.executionEngine,
     localToolsDisabled: hostPolicy?.localToolsDisabled === true,
+    streamReadBatching: hostPolicy?.streamReadBatching === true,
+    cacheSafeParamsCaptureDisabled:
+      hostPolicy?.cacheSafeParamsCaptureDisabled === true,
     managedRuntimeEnvironment: hostPolicy?.managedRuntimeEnvironment,
     onManagedEngineQuarantine: hostPolicy?.onManagedEngineQuarantine,
     embeddingModel: DEFAULT_QWEN_EMBEDDING_MODEL,
@@ -2699,6 +2707,7 @@ export async function loadCliConfig(
     visionModel: settings.visionModel || undefined,
     compactionModel: settings.compactionModel || undefined,
     imageModel: settings.imageModel || undefined,
+    videoModel: settings.videoModel || undefined,
     visionBridgeTimeoutMs: settings.visionBridgeTimeoutMs,
     modelFallbacks: modelConfiguration
       ? []

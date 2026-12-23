@@ -1,3 +1,4 @@
+import { InlineVideoTask } from './VideoTaskRow';
 import { MachineText } from '../ui/machine-text';
 import {
   memo,
@@ -1970,6 +1971,13 @@ export const ToolLine = memo(function ToolLine({
           />
         </div>
       )}
+      {import.meta.env.MODE !== 'transcript' &&
+        tool.toolName.toLowerCase() === 'video_gen' && (
+          <InlineVideoTask
+            toolCallId={tool.callId}
+            receipt={extractText(tool)}
+          />
+        )}
       {!hideHeader && (
         <div
           className={`${styles.lineMain} ${interactive ? styles.lineExpandable : ''} ${mcpSummary?.phase === 'failed' ? styles.lineMainFailed : ''}`}
@@ -2311,7 +2319,10 @@ const ThoughtLineHeader = memo(function ThoughtLineHeader({
           {t(isStreaming ? 'thinking.running' : 'thinking.done')}
         </span>
       </button>
-      {(language === 'zh-CN' || language === 'zh-TW' || language === 'ar') &&
+      {(language === 'zh-CN' ||
+        language === 'zh-TW' ||
+        language === 'ar' ||
+        language === 'ja') &&
         translateContent !== undefined &&
         generateContent && (
           <ThinkingTranslateButton

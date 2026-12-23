@@ -629,7 +629,9 @@ export class ToolRegistry {
       return false;
     }
     return (
-      name !== ToolNames.IMAGE_GEN || this.config.isImageGenerationEnabled()
+      (name !== ToolNames.IMAGE_GEN ||
+        this.config.isImageGenerationEnabled()) &&
+      (name !== ToolNames.VIDEO_GEN || this.config.isVideoGenerationEnabled())
     );
   }
 

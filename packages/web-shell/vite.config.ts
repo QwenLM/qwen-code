@@ -199,7 +199,7 @@ function developmentCsp(requestUrl: string): string {
     "style-src 'self' 'unsafe-inline'",
     "font-src 'self' data:",
     "img-src 'self' data: blob:",
-    "media-src 'self' data:",
+    "media-src 'self' data: blob:",
     `connect-src 'self' ${connectOrigins.join(' ')}`.trim(),
     "worker-src 'self' blob:",
     "base-uri 'none'",
@@ -253,7 +253,11 @@ export default defineConfig(({ command }) => ({
       configureServer: configureDevelopmentMiddleware,
       configurePreviewServer: configureDevelopmentMiddleware,
     },
-    ...(command === 'build' ? [staticCompression()] : []),
+    // CI unit-test trees transfer via tar.xz; precompressed .br/.gz companions
+    // are incompressible and unused by test shards, inflating the artifact by ~33 MiB.
+    ...(command === 'build' && process.env['QWEN_CI_TEST_TREE'] !== '1'
+      ? [staticCompression()]
+      : []),
   ],
   worker: {
     plugins: () => [exceljsBrowser()],

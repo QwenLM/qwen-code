@@ -36,7 +36,9 @@ import { WorkspaceSessionHistory } from './session-portability/workspace-session
 import { parseSessionGenerationEvent } from './sessionGenerationEvent.js';
 import * as modelConfigRequests from './model-configuration-requests.js';
 import type * as Cleanup from './cleanup-types.js';
-import * as InboxAgent from './inbox-agent.js';
+import * as Inbox from './inbox-agent.js';
+import * as Scheduler from './inbox-scheduler-requests.js';
+import * as PromptLinks from './prompt-links.js';
 import * as Supervisor from './session-supervisor.js';
 import type {
   DaemonSessionTitleSuggestionOptions,
@@ -112,6 +114,7 @@ import {
   applyCapabilitiesCacheUpdate,
   bindTransportMultiplexCapability,
   createCapabilitiesCacheState,
+  normalizeWorkspaceCwd,
   parseAttachmentChunkCapability,
   resetCapabilitiesCache,
   seedCapabilitiesCache,
@@ -420,7 +423,9 @@ import type {
   DaemonWorkspaceSettingWriteOptions,
   DaemonWorkspacePermissionsStatus,
   DaemonSettingUpdateResult,
-  DaemonModelConfiguration,
+  DaemonModelCatalog,
+  LocalFileActionRequest,
+  LocalFileActionResult,
   DaemonModelConfigurationPatch,
   DaemonModelPreferences,
   DaemonModelPreferencesPatch,
@@ -570,7 +575,7 @@ const VOICE_TRANSCRIPTION_DEFAULT_TIMEOUT_MS = 65_000;
 const GITHUB_SETUP_DEFAULT_TIMEOUT_MS = 90_000;
 const CHANNEL_NOTIFY_DEFAULT_TIMEOUT_MS = 35_000;
 // Keep in sync with DEFAULT_ENSURE_TIMEOUT_MS in
-// packages/cli/src/serve/workspace-runtime-coordinator.ts.
+// packages/serve/src/workspace-runtime-coordinator.ts.
 const WORKSPACE_RUNTIME_ENSURE_SERVER_DEADLINE_MS = 60_000;
 const WORKSPACE_RUNTIME_ENSURE_CLIENT_HEADROOM_MS = 2_000;
 const WORKSPACE_RUNTIME_ENSURE_TIMEOUT_MS =
@@ -876,6 +881,8 @@ export interface PromptRequest {
    * instead of enqueueing a duplicate turn.
    */
   idempotencyKey?: string;
+  promptLinkId?: string;
+  promptLinkEdited?: boolean;
   [key: string]: unknown;
 }
 
@@ -1788,44 +1795,76 @@ export class DaemonClient {
     return Supervisor.followUpSession(send, is409, workspaceId, req, signal);
   }
 
-  getInboxAgent(
+  getInboxAgentSettings(signal?: AbortSignal) {
+    return Scheduler.getSettings(this.jsonRequest.bind(this), signal);
+  }
+
+  updateInboxAgentSettings(
+    request: Scheduler.DaemonInboxSettingsUpdate,
     signal?: AbortSignal,
-  ): Promise<InboxAgent.DaemonInboxAgentState> {
-    return this.jsonRequest(...InboxAgent.getInboxAgentRequest(signal));
+  ) {
+    return Scheduler.saveSettings(this.jsonRequest.bind(this), request, signal);
+  }
+
+  getInboxAgentStatus(signal?: AbortSignal) {
+    return Scheduler.getStatus(this.jsonRequest.bind(this), signal);
+  }
+
+  listInboxCases(query?: Scheduler.DaemonInboxCaseQuery, signal?: AbortSignal) {
+    return Scheduler.listCases(this.jsonRequest.bind(this), query, signal);
+  }
+
+  getInboxCase(id: string, signal?: AbortSignal) {
+    return Scheduler.getCase(this.jsonRequest.bind(this), id, signal);
+  }
+
+  decideInboxCase(
+    id: string,
+    request: Scheduler.DaemonInboxCaseChoice,
+    signal?: AbortSignal,
+  ) {
+    return Scheduler.decide(this.jsonRequest.bind(this), id, request, signal);
+  }
+
+  previewInboxAgent(
+    request: Scheduler.DaemonInboxPreviewRequest,
+    signal?: AbortSignal,
+  ) {
+    return Scheduler.previewAgent(this.jsonRequest.bind(this), request, signal);
+  }
+
+  getInboxAgent(signal?: AbortSignal) {
+    return this.jsonRequest(...Inbox.getInboxAgentRequest(signal));
   }
 
   analyzeInbox(
     request: { modelServiceId: string; question?: string },
     signal?: AbortSignal,
-  ): Promise<InboxAgent.DaemonInboxAnalysis> {
-    return this.jsonRequest(...InboxAgent.analyzeInboxRequest(request, signal));
+  ) {
+    return this.jsonRequest(...Inbox.analyzeInboxRequest(request, signal));
   }
 
   executeInboxActions(
     request: { actionIds: string[]; confirmed: true; modelServiceId?: string },
     signal?: AbortSignal,
-  ): Promise<InboxAgent.DaemonInboxExecuteResult> {
+  ) {
     return this.jsonRequest(
-      ...InboxAgent.executeInboxActionsRequest(request, signal),
+      ...Inbox.executeInboxActionsRequest(request, signal),
     );
   }
 
-  undoInboxAction(
-    request: { executionId: string },
-    signal?: AbortSignal,
-  ): Promise<InboxAgent.DaemonInboxUndoResult> {
-    return this.jsonRequest(
-      ...InboxAgent.undoInboxActionRequest(request, signal),
+  undoInboxAction(request: { executionId: string }, signal?: AbortSignal) {
+    return this.jsonRequest(...Inbox.undoInboxActionRequest(request, signal));
+  }
+
+  promptLinks(): PromptLinks.DaemonPromptLinksClient {
+    return PromptLinks.createDaemonPromptLinksClient((path, label, opts) =>
+      this.jsonRequest(path, label, opts),
     );
   }
 
-  setInboxAutopilot(
-    request: { enabled: boolean },
-    signal?: AbortSignal,
-  ): Promise<InboxAgent.DaemonInboxAutopilotResult> {
-    return this.jsonRequest(
-      ...InboxAgent.setInboxAutopilotRequest(request, signal),
-    );
+  setInboxAutopilot(request: { enabled: boolean }, signal?: AbortSignal) {
+    return this.jsonRequest(...Inbox.setInboxAutopilotRequest(request, signal));
   }
 
   /** Read the daemon cleanup controller status and supported categories. */
@@ -4042,10 +4081,24 @@ export class DaemonClient {
       options,
       DEFAULT_SESSION_LIST_PAGE_SIZE,
     );
+    const useQualifiedRoute =
+      this.transport.type === 'rest' &&
+      this.capabilitiesCache.capabilityFeatures?.features.has(
+        'workspace_qualified_rest_core',
+      ) === true &&
+      // The plural route enforces workspace trust; untrusted (or unlisted)
+      // workspaces keep the singular route's historical read semantics.
+      this.capabilitiesCache.trustedWorkspaceCwds?.has(
+        normalizeWorkspaceCwd(workspaceCwd),
+      ) === true;
     // ACP session/list cannot express live-only or custom ordering.
     return await this.jsonRequest<DaemonSessionListPage>(
-      `/workspace/${urlEncode(workspaceCwd)}/sessions${suffix}`,
-      'GET /workspace/sessions',
+      useQualifiedRoute
+        ? `/workspaces/${urlEncode(workspaceCwd)}/sessions${suffix}`
+        : `/workspace/${urlEncode(workspaceCwd)}/sessions${suffix}`,
+      useQualifiedRoute
+        ? 'GET /workspaces/:workspace/sessions'
+        : 'GET /workspace/sessions',
       {
         ...(options?.liveOnly ||
         options?.groupByParent ||
@@ -5056,6 +5109,20 @@ export class DaemonClient {
     );
   }
 
+  async retryVideoDownload(
+    sessionId: string,
+    taskId: string,
+    clientId?: string,
+  ): Promise<{ retried: boolean }> {
+    return this.sessionTaskMutation(
+      sessionId,
+      taskId,
+      'retry-download',
+      {},
+      clientId,
+    );
+  }
+
   async sessionTaskCancel(
     sessionId: string,
     taskId: string,
@@ -5121,7 +5188,7 @@ export class DaemonClient {
   private async sessionTaskMutation<T>(
     sessionId: string,
     taskId: string,
-    route: 'cancel' | 'workflow-action',
+    route: 'cancel' | 'workflow-action' | 'retry-download',
     body: object,
     clientId?: string,
   ): Promise<T> {
@@ -6207,6 +6274,8 @@ export class DaemonClient {
       clientId?: string;
       messageId?: string;
       content?: PromptContentBlock[];
+      promptLinkId?: string;
+      promptLinkEdited?: boolean;
     },
   ): Promise<DaemonMidTurnMessageResult> {
     // Route through `fetchWithTimeout` like every other method so a hung daemon
@@ -6229,6 +6298,10 @@ export class DaemonClient {
             : {}),
           ...(opts?.content && opts.content.length > 0
             ? { content: opts.content }
+            : {}),
+          ...(opts?.promptLinkId ? { promptLinkId: opts.promptLinkId } : {}),
+          ...(opts?.promptLinkEdited !== undefined
+            ? { promptLinkEdited: opts.promptLinkEdited }
             : {}),
         }),
         signal: opts?.signal,
@@ -6770,10 +6843,7 @@ export class DaemonClient {
     );
   }
 
-  async imageModelConfigurations(): Promise<{
-    models: DaemonModelConfiguration[];
-    modelCatalogWarning?: string;
-  }> {
+  async imageModelConfigurations(): Promise<DaemonModelCatalog> {
     return this.jsonRequest(
       '/workspace/image-models',
       'GET /workspace/image-models',
@@ -6792,8 +6862,11 @@ export class DaemonClient {
     return modelConfigRequests.updatePrimaryModelPrefs(this, patch);
   }
 
-  async modelConfigurations(): Promise<{ models: DaemonModelConfiguration[] }> {
-    return this.jsonRequest('/workspace/models', 'GET /workspace/models');
+  async modelConfigurations(scene?: 'video'): Promise<DaemonModelCatalog> {
+    return this.jsonRequest(
+      scene === 'video' ? '/workspace/models?scene=video' : '/workspace/models',
+      'GET /workspace/models',
+    );
   }
 
   /** @internal */
@@ -9328,6 +9401,17 @@ export class WorkspaceDaemonClient extends WorkspaceSessionHistory {
     );
   }
 
+  localFileAction(
+    request: LocalFileActionRequest,
+  ): Promise<LocalFileActionResult> {
+    return this.client.workspaceJsonRequest(
+      this.workspaceSelector,
+      '/open-file',
+      'POST /workspaces/:workspace/open-file',
+      { method: 'POST', body: request, mode: 'rest' },
+    );
+  }
+
   /**
    * Ask the daemon host to open a terminal window in this workspace's
    * directory (Terminal.app/wt.exe/a Linux terminal emulator). Only
@@ -9597,15 +9681,15 @@ export class WorkspaceDaemonClient extends WorkspaceSessionHistory {
     );
   }
 
-  imageModelConfigurations(): Promise<{
-    models: DaemonModelConfiguration[];
-    modelCatalogWarning?: string;
-  }> {
+  imageModelConfigurations(): Promise<DaemonModelCatalog> {
     return this.get('/image-models', 'GET /workspaces/:workspace/image-models');
   }
 
-  modelConfigurations(): Promise<{ models: DaemonModelConfiguration[] }> {
-    return this.get('/models', 'GET /workspaces/:workspace/models');
+  modelConfigurations(scene?: 'video'): Promise<DaemonModelCatalog> {
+    return this.get(
+      scene === 'video' ? '/models?scene=video' : '/models',
+      'GET /workspaces/:workspace/models',
+    );
   }
 
   updateModelConfiguration(

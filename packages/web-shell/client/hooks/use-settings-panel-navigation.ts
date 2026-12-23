@@ -113,7 +113,7 @@ export function dispatchSettingsSubDialog(
     reloadProviders: () => Promise<unknown>;
     setModelSettingScope: (scope: SettingsScope) => void;
     setModelDialogMode: (
-      mode: 'advisor' | 'compaction' | 'image' | 'fast' | 'vision',
+      mode: 'advisor' | 'compaction' | 'video' | 'image' | 'fast' | 'vision',
     ) => void;
     openVoiceModelPicker: (
       scope: SettingsScope,
@@ -131,7 +131,7 @@ export function dispatchSettingsSubDialog(
   if (key !== 'voiceModel') {
     deps.setModelSettingWorkspaceCwd(deps.settingsWorkspaceCwd);
   }
-  if (key === 'advisorModel' || key === 'imageModel') {
+  if (key === 'advisorModel' || key === 'imageModel' || key === 'videoModel') {
     if (key === 'advisorModel') {
       // Advisor is user-only, so it always reads the session catalogs and must
       // refresh them even when a Settings workspace is selected.
@@ -139,7 +139,13 @@ export function dispatchSettingsSubDialog(
       void deps.reloadProviders();
     }
     deps.setModelSettingScope(scope);
-    deps.setModelDialogMode(key === 'advisorModel' ? 'advisor' : 'image');
+    deps.setModelDialogMode(
+      key === 'advisorModel'
+        ? 'advisor'
+        : key === 'videoModel'
+          ? 'video'
+          : 'image',
+    );
   } else if (key === 'fastModel') {
     deps.setModelSettingScope(scope);
     deps.setModelDialogMode('fast');
@@ -256,6 +262,11 @@ export function useSettingsPanelNavigation({
     openPanel('settings', { category: 'Daemon', ...(scope ? { scope } : {}) });
   }, [openPanel, settingsInitialScope]);
 
+  const handleOpenModelSettings = useCallback(() => {
+    setSettingsInitialCategory('Model');
+    openPanel('settings', { category: 'Model' });
+  }, [openPanel]);
+
   const handleOpenDaemonStatus = useCallback(() => {
     closeMobileDrawer();
     setDaemonStatusTabRequest((prev) => ({
@@ -271,6 +282,7 @@ export function useSettingsPanelNavigation({
     syncFromSettingsRoute,
     handleSettingsNavigationChange,
     handleOpenLocalControlSettings,
+    handleOpenModelSettings,
     handleOpenDaemonStatus,
   };
 }
