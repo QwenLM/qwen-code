@@ -103,12 +103,12 @@ public interface AutomationLedgerStore {
 
     public int countLive(String tenantId, String sessionId);
 
-    public List<ScheduleRow> findArmed(long now, int limit);
+    public List<ScheduleRow> findArmed(int limit);
 
     public List<ScheduleRow> findFiringSchedules(long now, int limit);
 
     public long claim(String tenantId, String scheduleId, String owner,
-            long leaseUntil, long now);
+            long leaseMillis, long now);
 
     public void release(String tenantId, String scheduleId, String owner,
             long fence, long now);

@@ -509,4 +509,107 @@ describe('WatchCompactRow', () => {
     );
     expect(row()?.textContent).toContain('Interrupted');
   });
+
+  it('renders optional quickAction slot on the collapsed row without expanding', async () => {
+    const onQuick = vi.fn();
+    await render(
+      <WatchCompactRow
+        kind="catalog-only"
+        item={makeCatalogItem({ bucket: 'ready_to_merge' })}
+        quickAction={
+          <button
+            type="button"
+            data-testid="custom-quick-merge"
+            onClick={onQuick}
+          >
+            Merge
+          </button>
+        }
+      />,
+    );
+    expect(details()).toBeNull();
+    const btn = container?.querySelector<HTMLButtonElement>(
+      '[data-testid="custom-quick-merge"]',
+    );
+    await click(btn ?? null);
+    expect(onQuick).toHaveBeenCalledTimes(1);
+    expect(details()).toBeNull();
+  });
+
+  it('includes Verification failed text in collapsed catalog-only activity meta when hasFailingVerification is set', async () => {
+    await render(
+      <WatchCompactRow
+        kind="catalog-only"
+        item={makeCatalogItem({
+          bucket: 'needs_human',
+          hasFailingVerification: true,
+          activity: {
+            observedAt: '2026-12-19T00:00:00Z',
+            checks: 'passing',
+            reviewDecision: 'approved',
+          },
+        })}
+      />,
+    );
+    // Collapsed row has no expanded WatchFleetPrBadges, so text must come from activityParts meta.
+    expect(details()).toBeNull();
+    expect(row()?.textContent).toContain('Verification failed');
+  });
+
+  it('shows Verification failed in collapsed meta for watch and link-only rows with current-head failure', async () => {
+    const head = 'a'.repeat(40);
+    const observedAt = '2026-12-19T00:00:00Z';
+    const verification = {
+      status: 'failed' as const,
+      headSha: head.slice(0, 7),
+      updatedAt: observedAt,
+    };
+    await render(
+      <WatchCompactRow
+        kind="watch"
+        row={makeWatchRow({
+          watch: makeWatch({ headSha: head }),
+          activity: {
+            observedAt,
+            headSha: head,
+            checks: 'passing',
+            reviewDecision: 'approved',
+            verification: {
+              ...verification,
+              headSha: verification.headSha.toUpperCase(),
+            },
+          },
+        })}
+      />,
+    );
+    expect(details()).toBeNull();
+    expect(row()?.textContent).toContain('Verification failed');
+
+    const baseLink = makeLinkGroup().links[0]!;
+    const group: WatchCompactRowLinkGroup = {
+      ...makeLinkGroup(),
+      links: [
+        {
+          ...baseLink,
+          role: 'fix',
+          activity: {
+            observedAt,
+            headSha: head,
+            checks: 'passing',
+            mergeable: 'mergeable',
+            verification,
+          },
+        },
+      ],
+    };
+    await render(
+      <WatchCompactRow
+        kind="link-only"
+        group={group}
+        onOpenSession={vi.fn()}
+      />,
+    );
+    expect(details()).toBeNull();
+    expect(row()?.textContent).toContain('Verification failed');
+  });
 });

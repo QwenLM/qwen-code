@@ -26,6 +26,7 @@ import {
 } from '../ui/dialog';
 import { Field, FieldDescription, FieldLabel } from '../ui/field';
 import { Input } from '../ui/input';
+import { VideoEndpointHint } from './VideoEndpointHint';
 import styles from './ModelProviderEditDialog.module.css';
 
 const ENV_KEY_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
@@ -37,6 +38,7 @@ const EDITABLE_PURPOSES: readonly DaemonModelEditablePurpose[] = [
   'fast',
   'vision',
   'image',
+  'video',
   'voice',
 ];
 
@@ -53,6 +55,7 @@ export interface ModelProviderEditDialogEntry {
 
 export interface ModelProviderEditDialogProps {
   open: boolean;
+  editImmediately?: boolean;
   onOpenChange: (open: boolean) => void;
   onRestoreFocus?: () => void;
   onSavedKey?: (nextKey: string) => void;
@@ -75,7 +78,14 @@ interface ProviderEditDraft {
   envKey: string;
   wireApi: DaemonModelWireApi;
   purpose: DaemonModelEditablePurpose;
+  videoProtocol: NonNullable<DaemonModelConfiguration['videoProtocol']>;
   contextWindowSize: string;
+}
+
+interface ProviderEditDraftState {
+  draft: ProviderEditDraft;
+  baseline: DaemonModelConfiguration;
+  originKey?: string;
 }
 
 function isOpenAiConfiguration(config: DaemonModelConfiguration): boolean {
@@ -112,6 +122,7 @@ function createInitialDraft(
     envKey: config.envKey ?? '',
     wireApi: resolveInitialWireApi(config),
     purpose: resolveInitialPurpose(config),
+    videoProtocol: config.videoProtocol ?? 'dashscope-video',
     contextWindowSize: config.contextWindowSize?.toString() ?? '',
   };
 }
@@ -155,6 +166,7 @@ function formatPurposeLabel(
   purpose: DaemonModelConfigurationPurpose,
 ): string {
   if (purpose === 'chat') return t('auth.purpose.chat');
+  if (purpose === 'video') return t('auth.purpose.video');
   if (purpose === 'image') return t('auth.purpose.image');
   if (purpose === 'voice') return t('auth.purpose.voice');
   if (purpose === 'fast') return t('settings.models.purpose.fast');
@@ -171,38 +183,85 @@ function formatWireApiLabel(
     : t('settings.models.wireApi.chatCompletions');
 }
 
+function rebaseDraftForExternalUpdate(
+  state: ProviderEditDraftState,
+  nextConfig: DaemonModelConfiguration,
+): ProviderEditDraftState {
+  const prevInitial = createInitialDraft(state.baseline);
+  const nextInitial = createInitialDraft(nextConfig);
+  return {
+    baseline: nextConfig,
+    draft: {
+      name:
+        state.draft.name === prevInitial.name
+          ? nextInitial.name
+          : state.draft.name,
+      baseUrl:
+        state.draft.baseUrl === prevInitial.baseUrl
+          ? nextInitial.baseUrl
+          : state.draft.baseUrl,
+      envKey:
+        state.draft.envKey === prevInitial.envKey
+          ? nextInitial.envKey
+          : state.draft.envKey,
+      wireApi:
+        state.draft.wireApi === prevInitial.wireApi
+          ? nextInitial.wireApi
+          : state.draft.wireApi,
+      videoProtocol:
+        state.draft.videoProtocol === prevInitial.videoProtocol
+          ? nextInitial.videoProtocol
+          : state.draft.videoProtocol,
+      purpose:
+        state.draft.purpose === prevInitial.purpose
+          ? nextInitial.purpose
+          : state.draft.purpose,
+      contextWindowSize:
+        state.draft.contextWindowSize === prevInitial.contextWindowSize
+          ? nextInitial.contextWindowSize
+          : state.draft.contextWindowSize,
+    },
+  };
+}
+
 function buildConfigurationPatch(
-  config: DaemonModelConfiguration,
+  baseline: DaemonModelConfiguration,
   draft: ProviderEditDraft,
+  liveConfig: DaemonModelConfiguration = baseline,
 ): DaemonModelConfigurationPatch {
   const patch: DaemonModelConfigurationPatch = {};
   const trimmedName = draft.name.trim();
-  const initialName = (config.name ?? '').trim();
+  const initialName = (baseline.name ?? '').trim();
   if (trimmedName !== initialName) {
     patch.name = trimmedName || null;
   }
 
   const trimmedBaseUrl = draft.baseUrl.trim().replace(/\/$/, '');
-  const initialBaseUrl = (config.baseUrl ?? '').trim().replace(/\/$/, '');
+  const initialBaseUrl = (baseline.baseUrl ?? '').trim().replace(/\/$/, '');
   if (trimmedBaseUrl !== initialBaseUrl) {
     patch.baseUrl = trimmedBaseUrl || null;
   }
 
   const trimmedEnvKey = draft.envKey.trim();
-  const initialEnvKey = (config.envKey ?? '').trim();
+  const initialEnvKey = (baseline.envKey ?? '').trim();
   if (trimmedEnvKey !== initialEnvKey) {
     patch.envKey = trimmedEnvKey || null;
   }
 
-  if (isOpenAiConfiguration(config)) {
-    const initialWireApi = resolveInitialWireApi(config);
+  if (isOpenAiConfiguration(liveConfig)) {
+    const initialWireApi = resolveInitialWireApi(baseline);
     if (draft.wireApi !== initialWireApi) {
       patch.wireApi = draft.wireApi;
     }
   }
 
-  if (config.purpose !== 'realtime') {
-    const initialPurpose = resolveInitialPurpose(config);
+  if (liveConfig.purpose !== 'realtime') {
+    if (
+      draft.purpose === 'video' &&
+      draft.videoProtocol !== baseline.videoProtocol
+    )
+      patch.videoProtocol = draft.videoProtocol;
+    const initialPurpose = resolveInitialPurpose(baseline);
     if (draft.purpose !== initialPurpose) {
       patch.purpose = draft.purpose;
     }
@@ -211,19 +270,20 @@ function buildConfigurationPatch(
   const nextWindow = draft.contextWindowSize.trim()
     ? Number(draft.contextWindowSize.trim())
     : null;
-  const initialWindow = config.contextWindowSize ?? null;
+  const initialWindow = baseline.contextWindowSize ?? null;
   if (nextWindow !== initialWindow) {
     patch.contextWindowSize = nextWindow;
   }
 
   if (Object.keys(patch).length === 0) {
-    patch.contextWindowSize = nextWindow;
+    patch.contextWindowSize = liveConfig.contextWindowSize ?? null;
   }
   return patch;
 }
 
 export function ModelProviderEditDialog({
   open,
+  editImmediately,
   onOpenChange,
   onRestoreFocus,
   onSavedKey,
@@ -231,21 +291,37 @@ export function ModelProviderEditDialog({
   busy,
   onUpdateConfiguration,
   onUpdateContextWindow,
-  onTestConnection,
+  onTestConnection: testConnection,
 }: ModelProviderEditDialogProps) {
   const { t, language } = useI18n();
   const baseId = useId();
   const configuration = entry?.configuration;
   const configKey = configuration?.key;
   const [draftsByKey, setDraftsByKey] = useState<
-    Record<string, ProviderEditDraft>
-  >({});
+    Record<string, ProviderEditDraftState>
+  >(() =>
+    editImmediately && configuration
+      ? {
+          [configuration.key]: {
+            draft: createInitialDraft(configuration),
+            baseline: configuration,
+          },
+        }
+      : {},
+  );
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState('');
   const [saveNotice, setSaveNotice] = useState<{
     key: string;
     message: string;
   } | null>(null);
+  const [externalChangeNoticeKey, setExternalChangeNoticeKey] = useState<
+    string | null
+  >(null);
+  const [prevTarget, setPrevTarget] = useState<{
+    open: boolean;
+    key: string | undefined;
+  }>({ open, key: configKey });
   const [testing, setTesting] = useState(false);
   const [probeResult, setProbeResult] = useState<
     DaemonModelConnectionTestResult | undefined
@@ -262,6 +338,47 @@ export function ModelProviderEditDialog({
     setProbeError('');
   };
 
+  if (prevTarget.open !== open || prevTarget.key !== configKey) {
+    const previousKey = prevTarget.key;
+    const stayedOpen = prevTarget.open && open;
+    setPrevTarget({ open, key: configKey });
+    if (!open) {
+      if (externalChangeNoticeKey !== null) setExternalChangeNoticeKey(null);
+    } else if (
+      stayedOpen &&
+      previousKey &&
+      configKey &&
+      previousKey !== configKey &&
+      configuration
+    ) {
+      const existing = draftsByKey[previousKey];
+      if (
+        existing &&
+        !draftsByKey[configKey] &&
+        existing.baseline.authType === configuration.authType &&
+        existing.baseline.modelId === configuration.modelId &&
+        (!existing.baseline.scope ||
+          !configuration.scope ||
+          existing.baseline.scope === configuration.scope)
+      ) {
+        setDraftsByKey((prev) => {
+          const current = prev[previousKey];
+          if (!current || prev[configKey]) return prev;
+          const copy = { ...prev };
+          delete copy[previousKey];
+          copy[configKey] = {
+            ...rebaseDraftForExternalUpdate(current, configuration),
+            originKey: current.originKey ?? previousKey,
+          };
+          return copy;
+        });
+        if (!saving) {
+          setExternalChangeNoticeKey(configKey);
+        }
+      }
+    }
+  }
+
   useEffect(() => {
     setSavedKeyOverride((prev) =>
       prev && configKey && prev.nextKey === configKey ? undefined : prev,
@@ -277,22 +394,34 @@ export function ModelProviderEditDialog({
     }
   }, [open]);
 
-  const draft = configKey ? draftsByKey[configKey] : undefined;
+  const draftState = configKey ? draftsByKey[configKey] : undefined;
+  const draft = draftState?.draft;
+  const onTestConnection =
+    configuration?.purpose === 'video' || draft?.purpose === 'video'
+      ? undefined
+      : testConnection;
   const setCurrentDraft = (
     updater: (
       prev: ProviderEditDraft | undefined,
     ) => ProviderEditDraft | undefined,
   ) => {
-    if (!configKey) return;
+    if (!configKey || !configuration) return;
     setDraftsByKey((prev) => {
-      const nextValue = updater(prev[configKey]);
+      const existing = prev[configKey];
+      const nextValue = updater(existing?.draft);
       if (nextValue === undefined) {
         if (!(configKey in prev)) return prev;
         const copy = { ...prev };
         delete copy[configKey];
         return copy;
       }
-      return { ...prev, [configKey]: nextValue };
+      return {
+        ...prev,
+        [configKey]: {
+          draft: nextValue,
+          baseline: existing?.baseline ?? configuration,
+        },
+      };
     });
   };
 
@@ -336,7 +465,10 @@ export function ModelProviderEditDialog({
   const baseUrlValid =
     !draft || !canEditFull || isValidBaseUrlInput(draft.baseUrl);
   const envKeyValid =
-    !draft || !canEditFull || isValidEnvKeyInput(draft.envKey);
+    !draft ||
+    !canEditFull ||
+    draft.envKey.trim() === (configuration?.envKey ?? '').trim() ||
+    isValidEnvKeyInput(draft.envKey);
   const windowValid =
     !draft || isValidContextWindowInput(draft.contextWindowSize);
   const voiceWireValid = !(
@@ -348,14 +480,33 @@ export function ModelProviderEditDialog({
     draft.purpose === 'voice' &&
     draft.wireApi === 'responses'
   );
+  const patch =
+    canEditFull && configuration && draft
+      ? buildConfigurationPatch(
+          draftState?.baseline ?? configuration,
+          draft,
+          configuration,
+        )
+      : undefined;
   const formValid =
-    baseUrlValid && envKeyValid && windowValid && voiceWireValid;
+    baseUrlValid &&
+    envKeyValid &&
+    windowValid &&
+    voiceWireValid &&
+    (!patch || Object.keys(patch).length > 0);
 
   const startEditing = () => {
     if (!configuration) return;
-    setCurrentDraft(() => createInitialDraft(configuration));
+    setDraftsByKey((prev) => ({
+      ...prev,
+      [configuration.key]: {
+        draft: createInitialDraft(configuration),
+        baseline: configuration,
+      },
+    }));
     setSaveError('');
     setSaveNotice(null);
+    setExternalChangeNoticeKey(null);
   };
 
   const handleTestConnection = () => {
@@ -404,30 +555,40 @@ export function ModelProviderEditDialog({
     setSaving(true);
     setSaveError('');
     const submittedKey = configuration.key;
-    const request = onUpdateConfiguration
-      ? onUpdateConfiguration(
-          activeKey,
-          buildConfigurationPatch(configuration, draft),
-        )
-      : onUpdateContextWindow!(
-          activeKey,
-          draft.contextWindowSize.trim()
-            ? Number(draft.contextWindowSize.trim())
-            : null,
-        );
+    const request =
+      onUpdateConfiguration && patch
+        ? onUpdateConfiguration(activeKey, patch)
+        : onUpdateContextWindow!(
+            activeKey,
+            draft.contextWindowSize.trim()
+              ? Number(draft.contextWindowSize.trim())
+              : null,
+          );
     request
       .then((result) => {
+        if (editImmediately) {
+          onOpenChange(false);
+          return;
+        }
         const nextKey = result.key ?? activeKey;
         if (result.key && result.key !== submittedKey) {
           setSavedKeyOverride({ forKey: submittedKey, nextKey: result.key });
-          onSavedKey?.(result.key);
+        }
+        if (nextKey) {
+          onSavedKey?.(nextKey);
         }
         setDraftsByKey((prev) => {
           const copy = { ...prev };
           delete copy[submittedKey];
           if (nextKey !== submittedKey) delete copy[nextKey];
+          for (const [entryKey, entryState] of Object.entries(copy)) {
+            if (entryState.originKey === submittedKey) {
+              delete copy[entryKey];
+            }
+          }
           return copy;
         });
+        setExternalChangeNoticeKey(null);
         setProbeResult(undefined);
         setProbeError('');
         setSaveNotice({
@@ -471,67 +632,185 @@ export function ModelProviderEditDialog({
     )
   ) : null;
 
+  const envKeyField = draft && (
+    <Field>
+      <FieldLabel htmlFor={`${baseId}-env-key`}>
+        {t('settings.models.credentialEnv')}
+      </FieldLabel>
+      <Input
+        id={`${baseId}-env-key`}
+        dir="ltr"
+        value={draft.envKey}
+        placeholder="OPENAI_API_KEY"
+        disabled={saving || busy}
+        aria-invalid={!envKeyValid}
+        aria-describedby={envKeyValid ? undefined : `${baseId}-env-key-error`}
+        onChange={(event) => {
+          invalidateProbe();
+          setCurrentDraft((prev) =>
+            prev ? { ...prev, envKey: event.target.value } : prev,
+          );
+        }}
+      />
+      {!envKeyValid && (
+        <FieldDescription id={`${baseId}-env-key-error`}>
+          {t(
+            draft.envKey.trim().length > MAX_ENV_KEY_LENGTH
+              ? 'settings.models.envKeyTooLong'
+              : 'settings.models.invalidEnvKey',
+          )}
+        </FieldDescription>
+      )}
+    </Field>
+  );
+  const wireApiField = draft && openAi && (
+    <Field>
+      <FieldLabel htmlFor={`${baseId}-wire-api`}>
+        {t('settings.models.wireApi')}
+      </FieldLabel>
+      <select
+        id={`${baseId}-wire-api`}
+        className={styles.select}
+        value={draft.wireApi}
+        disabled={saving || busy}
+        onChange={(event) => {
+          invalidateProbe();
+          setCurrentDraft((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  wireApi: event.target.value as DaemonModelWireApi,
+                }
+              : prev,
+          );
+        }}
+      >
+        <option value="chat-completions">
+          {t('settings.models.wireApi.chatCompletions')}
+        </option>
+        <option value="responses">
+          {t('settings.models.wireApi.responses')}
+        </option>
+      </select>
+    </Field>
+  );
+  const windowField = draft && (
+    <Field>
+      <FieldLabel htmlFor={`${baseId}-window`}>
+        {t('settings.models.editWindow')}
+      </FieldLabel>
+      <Input
+        id={`${baseId}-window`}
+        value={draft.contextWindowSize}
+        inputMode="numeric"
+        placeholder={t('common.auto')}
+        disabled={saving || busy}
+        aria-invalid={!windowValid}
+        aria-describedby={`${baseId}-window-hint`}
+        onChange={(event) =>
+          setCurrentDraft((prev) =>
+            prev ? { ...prev, contextWindowSize: event.target.value } : prev,
+          )
+        }
+      />
+      <FieldDescription id={`${baseId}-window-hint`}>
+        {windowValid
+          ? t('settings.models.windowHint')
+          : t('auth.advanced.tokenLimitInvalid', {
+              field: t('auth.advanced.contextWindow'),
+            })}
+      </FieldDescription>
+    </Field>
+  );
+
   return (
     <Dialog open={open && entry !== undefined} onOpenChange={onOpenChange}>
       {entry && (
         <DialogContent
+          className={`min-w-0 grid-cols-[minmax(0,1fr)] sm:max-w-[min(45rem,calc(100%-2rem))] ${draft ? 'grid-rows-[auto_minmax(0,1fr)]' : ''}`}
           onCloseAutoFocus={(event) => {
             event.preventDefault();
             onRestoreFocus?.();
           }}
         >
-          <DialogHeader>
+          <DialogHeader className="pe-6">
             <DialogTitle>
               {t('settings.models.providerConfiguration')}
             </DialogTitle>
-            <DialogDescription>{entry.name}</DialogDescription>
+            <DialogDescription className="break-all">
+              {draft ? entry.modelId : entry.name}
+              {draft && configuration?.scope && (
+                <>
+                  {' '}
+                  ·{' '}
+                  {t(
+                    configuration.scope === 'workspace'
+                      ? 'settings.modelPreferences.source.workspace'
+                      : 'settings.modelPreferences.source.user',
+                  )}
+                </>
+              )}
+            </DialogDescription>
           </DialogHeader>
 
-          <div className={styles.summary}>
-            <span>
-              <bdi className={styles.modelId} dir="ltr">
-                {entry.modelId}
-              </bdi>
-              {entry.details.map((detail) => ` · ${detail}`)}
-            </span>
-            {entry.description && <span>{entry.description}</span>}
-            {displayBaseUrl && (
+          {!draft && (
+            <div className={styles.summary}>
               <span>
-                {t('settings.models.endpoint')}{' '}
-                <bdi className={styles.modelBaseUrl} dir="ltr">
-                  {displayBaseUrl}
+                <bdi className={styles.modelId} dir="ltr">
+                  {entry.modelId}
                 </bdi>
+                {entry.details.map((detail) => ` · ${detail}`)}
               </span>
-            )}
-            {displayEnvKey && (
-              <span>
-                {t('settings.models.credentialEnv')}{' '}
-                <code>{displayEnvKey}</code>
-              </span>
-            )}
-            {displayWireApi && (
-              <span>
-                {t('settings.models.wireApi')}{' '}
-                {formatWireApiLabel(t, displayWireApi)}
-              </span>
-            )}
-            {configuration?.scope && (
-              <span>
-                {t('settings.models.scope')}{' '}
-                {t(
-                  configuration.scope === 'workspace'
-                    ? 'settings.modelPreferences.source.workspace'
-                    : 'settings.modelPreferences.source.user',
-                )}
-              </span>
-            )}
-            {configuration && configuration.purpose !== 'chat' && (
-              <span>{formatPurposeLabel(t, configuration.purpose)}</span>
-            )}
-            {configuration?.canEditContextWindow === false && (
-              <span>{t('settings.models.ambiguousWindow')}</span>
-            )}
-          </div>
+              {entry.description && <span>{entry.description}</span>}
+              {displayBaseUrl && (
+                <span>
+                  {t('settings.models.endpoint')}{' '}
+                  <bdi className={styles.modelBaseUrl} dir="ltr">
+                    {displayBaseUrl}
+                  </bdi>
+                </span>
+              )}
+              {displayEnvKey && (
+                <span>
+                  {t('settings.models.credentialEnv')}{' '}
+                  <code>{displayEnvKey}</code>
+                </span>
+              )}
+              {configuration?.purpose === 'video' ? (
+                <span>
+                  {t('auth.videoProtocol')}{' '}
+                  {configuration.videoProtocol === 'openai-videos'
+                    ? 'OpenAI-compatible Videos'
+                    : configuration.videoProtocol === 'dashscope-video'
+                      ? 'DashScope Video'
+                      : t('model.notSet')}
+                </span>
+              ) : (
+                displayWireApi && (
+                  <span>
+                    {t('settings.models.wireApi')}{' '}
+                    {formatWireApiLabel(t, displayWireApi)}
+                  </span>
+                )
+              )}
+              {configuration?.scope && (
+                <span>
+                  {t('settings.models.scope')}{' '}
+                  {t(
+                    configuration.scope === 'workspace'
+                      ? 'settings.modelPreferences.source.workspace'
+                      : 'settings.modelPreferences.source.user',
+                  )}
+                </span>
+              )}
+              {configuration && configuration.purpose !== 'chat' && (
+                <span>{formatPurposeLabel(t, configuration.purpose)}</span>
+              )}
+              {configuration?.canEditContextWindow === false && (
+                <span>{t('settings.models.ambiguousWindow')}</span>
+              )}
+            </div>
+          )}
 
           {configuration && draft === undefined && (
             <>
@@ -614,99 +893,8 @@ export function ModelProviderEditDialog({
                     />
                   </Field>
 
-                  <Field>
-                    <FieldLabel htmlFor={`${baseId}-base-url`}>
-                      {t('settings.models.endpoint')}
-                    </FieldLabel>
-                    <Input
-                      id={`${baseId}-base-url`}
-                      type="url"
-                      dir="ltr"
-                      value={draft.baseUrl}
-                      placeholder="https://api.openai.com/v1"
-                      disabled={saving || busy}
-                      aria-invalid={!baseUrlValid}
-                      aria-describedby={
-                        baseUrlValid ? undefined : `${baseId}-base-url-error`
-                      }
-                      onChange={(event) => {
-                        invalidateProbe();
-                        setCurrentDraft((prev) =>
-                          prev
-                            ? { ...prev, baseUrl: event.target.value }
-                            : prev,
-                        );
-                      }}
-                    />
-                    {!baseUrlValid && (
-                      <FieldDescription id={`${baseId}-base-url-error`}>
-                        {t('settings.models.invalidBaseUrl')}
-                      </FieldDescription>
-                    )}
-                  </Field>
-
-                  <Field>
-                    <FieldLabel htmlFor={`${baseId}-env-key`}>
-                      {t('settings.models.credentialEnv')}
-                    </FieldLabel>
-                    <Input
-                      id={`${baseId}-env-key`}
-                      dir="ltr"
-                      value={draft.envKey}
-                      placeholder="OPENAI_API_KEY"
-                      disabled={saving || busy}
-                      aria-invalid={!envKeyValid}
-                      aria-describedby={
-                        envKeyValid ? undefined : `${baseId}-env-key-error`
-                      }
-                      onChange={(event) => {
-                        invalidateProbe();
-                        setCurrentDraft((prev) =>
-                          prev ? { ...prev, envKey: event.target.value } : prev,
-                        );
-                      }}
-                    />
-                    {!envKeyValid && (
-                      <FieldDescription id={`${baseId}-env-key-error`}>
-                        {t('settings.models.invalidEnvKey')}
-                      </FieldDescription>
-                    )}
-                  </Field>
-
                   <div className={styles.fieldRow}>
-                    {openAi && (
-                      <Field>
-                        <FieldLabel htmlFor={`${baseId}-wire-api`}>
-                          {t('settings.models.wireApi')}
-                        </FieldLabel>
-                        <select
-                          id={`${baseId}-wire-api`}
-                          className={styles.select}
-                          value={draft.wireApi}
-                          disabled={saving || busy}
-                          onChange={(event) => {
-                            invalidateProbe();
-                            setCurrentDraft((prev) =>
-                              prev
-                                ? {
-                                    ...prev,
-                                    wireApi: event.target
-                                      .value as DaemonModelWireApi,
-                                  }
-                                : prev,
-                            );
-                          }}
-                        >
-                          <option value="chat-completions">
-                            {t('settings.models.wireApi.chatCompletions')}
-                          </option>
-                          <option value="responses">
-                            {t('settings.models.wireApi.responses')}
-                          </option>
-                        </select>
-                      </Field>
-                    )}
-
+                    {draft.purpose !== 'video' && wireApiField}
                     {configuration.purpose !== 'realtime' && (
                       <Field>
                         <FieldLabel htmlFor={`${baseId}-purpose`}>
@@ -738,7 +926,79 @@ export function ModelProviderEditDialog({
                         </select>
                       </Field>
                     )}
+                    {draft.purpose === 'video' && (
+                      <Field>
+                        <FieldLabel>{t('auth.videoProtocol')}</FieldLabel>
+                        <select
+                          aria-label={t('auth.videoProtocol')}
+                          className={styles.select}
+                          value={draft.videoProtocol}
+                          disabled={saving || busy}
+                          onChange={(event) => {
+                            const videoProtocol = event.target
+                              .value as ProviderEditDraft['videoProtocol'];
+                            setCurrentDraft((prev) =>
+                              prev ? { ...prev, videoProtocol } : prev,
+                            );
+                          }}
+                        >
+                          <option value="dashscope-video">
+                            DashScope Video
+                          </option>
+                          <option value="openai-videos">
+                            OpenAI-compatible Videos
+                          </option>
+                        </select>
+                      </Field>
+                    )}
                   </div>
+
+                  <Field>
+                    <FieldLabel htmlFor={`${baseId}-base-url`}>
+                      {t('settings.models.endpoint')}
+                    </FieldLabel>
+                    <Input
+                      id={`${baseId}-base-url`}
+                      type="url"
+                      dir="ltr"
+                      value={draft.baseUrl}
+                      placeholder={
+                        draft.purpose === 'video' &&
+                        draft.videoProtocol === 'dashscope-video'
+                          ? 'https://example.com/api/v1'
+                          : 'https://api.openai.com/v1'
+                      }
+                      disabled={saving || busy}
+                      aria-invalid={!baseUrlValid}
+                      aria-describedby={
+                        !baseUrlValid
+                          ? `${baseId}-base-url-error`
+                          : draft.purpose === 'video'
+                            ? `${baseId}-video-base-hint`
+                            : undefined
+                      }
+                      onChange={(event) => {
+                        invalidateProbe();
+                        setCurrentDraft((prev) =>
+                          prev
+                            ? { ...prev, baseUrl: event.target.value }
+                            : prev,
+                        );
+                      }}
+                    />
+                    {draft.purpose === 'video' && (
+                      <VideoEndpointHint
+                        id={`${baseId}-video-base-hint`}
+                        protocol={draft.videoProtocol}
+                        baseUrl={draft.baseUrl}
+                      />
+                    )}
+                    {!baseUrlValid && (
+                      <FieldDescription id={`${baseId}-base-url-error`}>
+                        {t('settings.models.invalidBaseUrl')}
+                      </FieldDescription>
+                    )}
+                  </Field>
 
                   {!voiceWireValid && (
                     <p role="alert" className={styles.probeError}>
@@ -748,80 +1008,92 @@ export function ModelProviderEditDialog({
                 </>
               )}
 
-              <Field>
-                <FieldLabel htmlFor={`${baseId}-window`}>
-                  {t('settings.models.editWindow')}
-                </FieldLabel>
-                <Input
-                  id={`${baseId}-window`}
-                  value={draft.contextWindowSize}
-                  inputMode="numeric"
-                  placeholder={t('common.auto')}
-                  disabled={saving || busy}
-                  aria-invalid={!windowValid}
-                  aria-describedby={`${baseId}-window-hint`}
-                  onChange={(event) =>
-                    setCurrentDraft((prev) =>
-                      prev
-                        ? { ...prev, contextWindowSize: event.target.value }
-                        : prev,
-                    )
-                  }
-                />
-                <FieldDescription id={`${baseId}-window-hint`}>
-                  {windowValid
-                    ? t('settings.models.windowHint')
-                    : t('auth.advanced.tokenLimitInvalid', {
-                        field: t('auth.advanced.contextWindow'),
-                      })}
-                </FieldDescription>
-              </Field>
-
-              {saveError && (
-                <p role="alert" className="text-sm text-destructive">
-                  {saveError}
-                </p>
+              {canEditFull && draft.purpose === 'video' ? (
+                <details className={styles.advanced}>
+                  <summary
+                    className={
+                      !envKeyValid || !windowValid
+                        ? 'text-destructive'
+                        : undefined
+                    }
+                  >
+                    {t('settings.models.advanced')}
+                    {draft.envKey && draft.envKey === configuration.envKey && (
+                      <span className="ms-2 text-xs font-normal text-muted-foreground">
+                        {t('settings.models.savedReference')}
+                      </span>
+                    )}
+                  </summary>
+                  {envKeyField}
+                  <div className={styles.fieldRow}>
+                    {wireApiField}
+                    {windowField}
+                  </div>
+                </details>
+              ) : (
+                <>
+                  {canEditFull && envKeyField}
+                  {windowField}
+                </>
               )}
 
-              <div className={styles.actionRow}>
-                <Button
-                  type="submit"
-                  size="sm"
-                  aria-label={`${t('common.save')} ${configLabel}`}
-                  disabled={!formValid || saving || busy}
-                >
-                  {t('common.save')}
-                </Button>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  disabled={saving || busy}
-                  aria-label={`${t('settings.models.cancel')} ${configLabel}`}
-                  onClick={() => {
-                    setCurrentDraft(() => undefined);
-                    setSaveError('');
-                  }}
-                >
-                  {t('settings.models.cancel')}
-                </Button>
-                {onTestConnection && (
+              <div className={styles.footer}>
+                {externalChangeNoticeKey === configKey && (
+                  <p role="status" className={styles.probeHint}>
+                    {t('settings.models.externalChangeNotice')}
+                  </p>
+                )}
+
+                {saveError && (
+                  <p
+                    role="alert"
+                    className="text-sm text-destructive wrap-anywhere"
+                  >
+                    {saveError}
+                  </p>
+                )}
+
+                <div className={styles.actionRow}>
+                  <Button
+                    type="submit"
+                    size="sm"
+                    aria-label={`${t('common.save')} ${configLabel}`}
+                    disabled={!formValid || saving || busy}
+                  >
+                    {t('common.save')}
+                  </Button>
                   <Button
                     type="button"
                     variant="outline"
                     size="sm"
-                    disabled={
-                      busy || saving || testing || hasUnsavedConnectionEdits
-                    }
-                    onClick={handleTestConnection}
+                    disabled={saving || busy}
+                    aria-label={`${t('settings.models.cancel')} ${configLabel}`}
+                    onClick={() => {
+                      if (editImmediately) return onOpenChange(false);
+                      setExternalChangeNoticeKey(null);
+                      setCurrentDraft(() => undefined);
+                      setSaveError('');
+                    }}
                   >
-                    {testing
-                      ? t('settings.models.testingConnection')
-                      : t('settings.models.testConnection')}
+                    {t('settings.models.cancel')}
                   </Button>
-                )}
+                  {onTestConnection && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={
+                        busy || saving || testing || hasUnsavedConnectionEdits
+                      }
+                      onClick={handleTestConnection}
+                    >
+                      {testing
+                        ? t('settings.models.testingConnection')
+                        : t('settings.models.testConnection')}
+                    </Button>
+                  )}
+                </div>
               </div>
-
               {hasUnsavedConnectionEdits && onTestConnection && (
                 <p className={styles.probeHint}>
                   {t('settings.models.testSaveFirst')}

@@ -277,6 +277,22 @@ export function requestPermissionWithAbort(
   });
 }
 
+/**
+ * The log-safe ACP channel reduces a rejected permission request to its generic
+ * code label and keeps only the bounded `data.hint`, so the daemon's actionable
+ * reason has to be read back from there. An unguarded channel leaves the reason
+ * inside `message`, where appending it again would duplicate it.
+ */
+export function permissionFailureHint(error: unknown): string {
+  const shape = error as
+    | { message?: string; data?: { hint?: string } }
+    | null
+    | undefined;
+  const hint = shape?.data?.hint;
+  if (typeof hint !== 'string' || hint.length === 0) return '';
+  return shape?.message?.includes(hint) ? '' : `: ${hint}`;
+}
+
 export function resolvePermissionOutcome(
   response: RequestPermissionResponse & { answers?: Record<string, string> },
   offeredOptions: readonly PermissionOption[],

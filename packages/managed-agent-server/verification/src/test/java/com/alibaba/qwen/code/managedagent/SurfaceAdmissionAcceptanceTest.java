@@ -952,6 +952,13 @@ public class SurfaceAdmissionAcceptanceTest {
                         .header(TenantContextFilter.HEADER, tenant))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.id").value(actorless));
+        // Authenticated Workspace READER is admitted to read user-message receipts (404 domain miss, not 403/session_not_found).
+        mvc.perform(get("/v1/agents/sessions/" + ARTIFACT_SESSION
+                        + "/user-messages/umsg_00000000-0000-4000-8000-000000000000")
+                        .header(TenantContextFilter.HEADER, ARTIFACT_TENANT)
+                        .principal(actor(ARTIFACT_TENANT, READER)))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.error.code").value("user_message_not_found"));
     }
 
     @Test
@@ -1845,6 +1852,7 @@ public class SurfaceAdmissionAcceptanceTest {
         String session = artifactArm ? ARTIFACT_SESSION : bound;
         Map<String, String> variables = new LinkedHashMap<>();
         variables.put("sessionId", session);
+        variables.put("messageId", "umsg_00000000-0000-4000-8000-000000000000");
         variables.put("queryId", "11111111-1111-4111-8111-111111111111");
         variables.put("operationId", (entry.capabilities().contains(Capability.MCP_MANAGEMENT) || entry.capabilities().contains(Capability.EXTENSION_CONFIG_GET)
                 || entry.capabilities().contains(Capability.EXTENSION_CONFIG_APPLY))
@@ -2189,6 +2197,7 @@ public class SurfaceAdmissionAcceptanceTest {
                     SESSION_CONTEXT_USAGE, SESSION_COMPONENT_TIMINGS, SESSION_TURN_TIMELINE,
                     SESSION_MODEL_STATISTICS, SESSION_ACTIVITY_STATS ->
                     "{\"sessionId\":\"" + session + "\"}";
+            case MODEL_HEALTH -> "{}";
             case SESSION_ACTIVITY -> "{\"sessionId\":\"" + session + "\",\"kind\":\"tools\"}";
             case MCP_MANAGEMENT -> {
                 if (entry == SurfaceRegistry.WEBSHELL_MCP_MANAGEMENT) {
@@ -2237,17 +2246,22 @@ public class SurfaceAdmissionAcceptanceTest {
                     + "\"eventEpoch\":\"epoch\",\"turnId\":\"turn\","
                     + "\"promptId\":\"prompt\",\"afterSequence\":0,"
                     + "\"throughSequence\":0,\"events\":[]}";
-            case STORE_TRANSACTION_COMMIT -> "{\"workspaceId\":\"ws\","
-                    + "\"writerId\":\"writer-probe\",\"writerGeneration\":1,"
-                    + "\"expectedJournalRevision\":0,"
-                    + "\"expectedCommittedSequence\":0,\"transactionId\":"
-                    + "\"tx-probe\",\"operation\":\"probe\",\"commandId\":"
-                    + "\"cmd-probe\",\"contentDigest\":\"" + digest()
-                    + "\",\"firstSequence\":0,\"lastSequence\":0,"
-                    + "\"eventCount\":0,\"eventsDigest\":\"" + digest()
-                    + "\",\"activationEpoch\":0,\"recordCount\":1,"
-                    + "\"recordBytesBase64\":\"eA==\",\"recordDigest\":\""
-                    + digest() + "\"}";
+            case STORE_TRANSACTION_COMMIT -> {
+                String commit = "{\"workspaceId\":\"ws\","
+                        + "\"writerId\":\"writer-probe\",\"writerGeneration\":1,"
+                        + "\"expectedJournalRevision\":0,"
+                        + "\"expectedCommittedSequence\":0,\"transactionId\":"
+                        + "\"tx-probe\",\"operation\":\"probe\",\"commandId\":"
+                        + "\"cmd-probe\",\"contentDigest\":\"" + digest()
+                        + "\",\"firstSequence\":0,\"lastSequence\":0,"
+                        + "\"eventCount\":0,\"eventsDigest\":\"" + digest()
+                        + "\",\"activationEpoch\":0,\"recordCount\":1,"
+                        + "\"recordBytesBase64\":\"eA==\",\"recordDigest\":\""
+                        + digest() + "\"}";
+                yield entry == SurfaceRegistry.INTERNAL_TRANSACTION_COMMIT_BATCH
+                        ? "{\"transactions\":[" + commit + "]}"
+                        : commit;
+            }
             case STORE_RECOVERY_IMAGE_PUBLISH -> "{\"workspaceId\":\"ws\","
                     + "\"writerId\":\"writer-probe\",\"writerGeneration\":1,"
                     + "\"imageId\":\"image-probe\",\"expectedJournalRevision\":1,"

@@ -1385,6 +1385,26 @@ describe('build artifact — transcript entry (#11031)', () => {
     expect(interactive).toContain('Нет строк, соответствующих поиску.');
   });
 
+  it('keeps image-proxy-auth stubbed in the transcript bundle so tldts stays in interactive only', () => {
+    const config = readFileSync(
+      resolve(__dirname, '../vite.lib.config.ts'),
+      'utf8',
+    );
+    expect(config).toContain(
+      "'./client/components/messages/image-proxy-auth.ts'",
+    );
+    expect(config).toContain(
+      "'./client/components/messages/image-proxy-auth.transcript-stub.ts'",
+    );
+
+    const transcript = readTranscriptBundle();
+    expect(transcript).not.toContain('evervault');
+    expect(transcript).not.toContain('allowPrivateDomains');
+
+    const interactive = readPackageJavascript();
+    expect(interactive).toContain('allowPrivateDomains');
+  });
+
   it('keeps all eight CI zero-daemon bundle-gate markers alive in the built daemon package', () => {
     const daemonBundle = readPackageJavascript();
     for (const marker of [

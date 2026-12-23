@@ -170,6 +170,34 @@ sequence the live stream resumes after.
   while copying the recorded text unchanged. `tool_result_updated`, lifecycle
   and context events produce no block frames (result text is S6's surface;
   turn boundaries derive from user rows).
+- **Context compactions are recorded and projected.** When a compression
+  operation settles as `compressed`, the server appends one idempotent
+  `context.compacted` public event keyed by the compaction revision, carrying
+  the recorded `contextCompression` metadata (`phase: 'done'` token counts,
+  estimate flags, and optional warning) parsed from the single verified read of
+  the persisted candidate or its manifest; candidates over the inline resource
+  limit are reassembled from their ordered part resources first. Metadata is read best-effort before settlement and a
+  valid payload rides the same store transaction that settles the operation
+  and releases the next-turn barrier; that transaction locks the Session row
+  before updating the operation, keeping the Session → operation order shared
+  with extension-configuration idle checks. The message projection
+  materializes it as a turn-less `context_compaction` item; the adapter emits
+  an `agent_message_chunk` frame with the recorded `_meta.contextCompression`
+  and a readable compression sentence. The shared trajectory analysis renders
+  the Context `↓` point and the row keeps its recorded identity; malformed
+  metadata without non-negative integer counts produces no marker rather than a
+  fabricated one. Like a standalone shell row, a compaction row does not
+  inherit the previous model request's collapse group. Live compaction events
+  keep their sequence; the view coalesces overlapping waits onto the highest
+  pending sequence and polls with a cancellable retry (200 ms apart) whose
+  probe budget is shared across the whole wait. A probe read failure ends the
+  wait and refreshes for the current sequence, while a failure for an older
+  sequence after a newer one arrived continues probing the newer target. After
+  15 probes without a refresh the view refreshes to show already-covered rows:
+  when the target advanced since that round began it gives the newer sequence
+  another round, and a sequence that stayed unchanged across the round stops
+  after that refresh and is picked up by the next live event or manual
+  refresh, so no timer runs indefinitely.
 - **Standalone shell rows stay outside model requests.** A completed
   `user_shell` row runs while the Session is idle, so it carries no request
   index and does not inherit the previous model round's collapse group; a
@@ -242,6 +270,9 @@ createManagedTrajectoryLiveFeed(provider, sessionId, opts) // AsyncIterable<Daem
   refresh through `onTurnSettled({ resetLiveOverlays: false })` so the
   completed command loads from the transcript item page without disturbing
   running tool overlays.
+- `context_compacted` likewise asks for a window refresh through
+  `onTurnSettled({ resetLiveOverlays: false })` so its materialized item and
+  compression marker load from the transcript item page.
 - Turn settlement (`completed`/`failed`/`cancelled`) triggers **one** bounded
   activity read; for each pending call with an observed start and an available
   measurement it emits an ended frame (`executionStatus`/`outcome` from the

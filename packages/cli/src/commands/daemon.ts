@@ -6,7 +6,7 @@
 
 import { aotBundleDir } from '@qwen-code/qwen-code-core/utils/bundlePaths.js';
 import { getJsInterpreterCommand } from '@qwen-code/qwen-code-core/utils/runtime-info.js';
-import type { DaemonStatusResponse } from '../serve/daemon-status.js';
+import type { DaemonStatusResponse } from '@qwen-code/serve/daemon-status.js';
 import { commandMetadata } from './command-metadata.js';
 import { createDaemonCleanupCommand } from './daemon-cleanup.js';
 import { daemonLinkCommand } from './daemon-link.js';
@@ -18,7 +18,7 @@ import {
   pidResolvableHere,
   processStartMatchesRecord,
   processStartTime,
-} from '../serve/daemon-identity.js';
+} from '@qwen-code/serve/daemon-identity.js';
 export {
   listenerIdentityVerified,
   pidResolvableHere,
@@ -43,9 +43,9 @@ import {
   type DaemonDiscoveryEntry,
   type DaemonDiscoveryManagedLocalApprovalMode,
   type DaemonDiscoveryRecord,
-} from '../serve/daemon-discovery.js';
+} from '@qwen-code/serve/daemon-discovery.js';
 import { isFullyQualifiedPath } from '../config/storage-paths-lite.js';
-import { isLoopbackBind } from '../serve/loopback-binds.js';
+import { isLoopbackBind } from '@qwen-code/serve/loopback-binds.js';
 import {
   ignoreBrokenPipe,
   writeStderrLine,
@@ -54,21 +54,29 @@ import {
 import { sanitizeTerminalText } from '../ui/utils/textUtils.js';
 import {
   DAEMON_DETAIL_AUTH_REQUIRED,
+  MANAGED_DB_PASSWORD_ARGV_WARNING,
   MANAGED_START_READY_TIMEOUT_MS,
   MANAGED_START_TIMEOUT_MS,
   MANAGED_STOP_TIMEOUT_MS,
+  addManagedDatabaseOptions,
+  appendManagedDatabaseStartArgs,
   buildDaemonDetailHeaders,
   buildManagedLocalRestartPlan,
   fetchManagedLocalOpsDetail,
   findConflictingManagedDaemon,
   formatManagedLocalOpsDetail,
   formatManagedStartSummary,
+  hasAnyManagedDatabaseCliOption,
   openNoFollowRegularFile,
+  prepareManagedStartChildEnv,
   probeManagedLocalFrontDoorReady,
   resolveManagedLocalLogFile,
+  validateManagedLocalRestartDatabase,
   validateManagedStartOptions,
   type DaemonLogSource,
+  type ManagedDatabaseCliOptionInput,
 } from './daemon-managed.js';
+import type { ManagedLocalDatabaseCliInput } from '@qwen-code/serve/managed-local-database.js';
 import type { ManagedLocalOpsStatusResponse } from '@qwen-code/sdk/daemon';
 
 const HEALTH_TIMEOUT_MS = 1_000;
@@ -133,7 +141,7 @@ interface StopArgs {
   force?: boolean;
 }
 
-interface RestartArgs {
+interface RestartArgs extends ManagedDatabaseCliOptionInput {
   port?: number;
   token?: string;
   web?: boolean;
@@ -141,7 +149,7 @@ interface RestartArgs {
   force?: boolean;
 }
 
-interface StartArgs {
+interface StartArgs extends ManagedDatabaseCliOptionInput {
   port?: number;
   hostname: string;
   workspace?: string | string[];
@@ -690,6 +698,9 @@ export function buildDaemonStartArgs(options: {
   managedDataDir?: string;
   managedApprovalMode?: DaemonDiscoveryManagedLocalApprovalMode;
   managedOnly?: boolean;
+  managedDbUrl?: string;
+  managedDbUsername?: string;
+  managedDbPasswordFile?: string;
 }): { command: string; args: string[] } {
   const childArgs = [
     'serve',
@@ -707,6 +718,7 @@ export function buildDaemonStartArgs(options: {
     if (options.managedApprovalMode !== undefined) {
       childArgs.push('--managed-approval-mode', options.managedApprovalMode);
     }
+    appendManagedDatabaseStartArgs(childArgs, options);
     if (options.managedOnly) {
       childArgs.push('--managed-only');
     } else {
@@ -849,7 +861,7 @@ export async function canonicalizeStartWorkspaces(
   rawWorkspaces: readonly string[],
 ): Promise<string[]> {
   const { validateAndCanonicalizeWorkspaceInput } = await import(
-    '../serve/run-qwen-serve.js'
+    '@qwen-code/serve/run-qwen-serve.js'
   );
   return rawWorkspaces.map((workspace) =>
     validateAndCanonicalizeWorkspaceInput(path.resolve(workspace)),
@@ -942,6 +954,22 @@ async function handleStart(argv: StartArgs): Promise<void> {
       'qwen daemon: --token is visible in this shell process list; prefer QWEN_SERVER_TOKEN.',
     );
   }
+  if (managedConfig.managed && managedConfig.databasePassword !== undefined) {
+    writeStderrLine(`qwen daemon: ${MANAGED_DB_PASSWORD_ARGV_WARNING}`);
+  }
+
+  const env = buildDaemonStartEnv(process.env, token);
+  if (managedConfig.managed) {
+    try {
+      await prepareManagedStartChildEnv(env, managedConfig, token, spawnCwd);
+    } catch (error) {
+      writeStderrLine(
+        `qwen daemon: ${error instanceof Error ? error.message : String(error)}`,
+      );
+      process.exitCode = 1;
+      return;
+    }
+  }
 
   const discoveredEntries = readDaemonDiscoveries().entries;
   if (managedConfig.managed) {
@@ -996,16 +1024,12 @@ async function handleStart(argv: StartArgs): Promise<void> {
           managedDataDir: managedConfig.managedDataDir,
           managedApprovalMode: managedConfig.managedApprovalMode,
           managedOnly: managedConfig.managedOnly,
+          managedDbUrl: managedConfig.databaseUrl,
+          managedDbUsername: managedConfig.databaseUsername,
+          managedDbPasswordFile: managedConfig.databasePasswordFile,
         }
       : {}),
   });
-  const env = buildDaemonStartEnv(process.env, token);
-  if (managedConfig.managed && token === undefined) {
-    // An inherited empty/whitespace QWEN_SERVER_TOKEN would make
-    // `serve --managed` fail explicit-token validation instead of reusing
-    // `state.json`'s persisted loopback publicToken.
-    delete env['QWEN_SERVER_TOKEN'];
-  }
   let child: ReturnType<typeof spawn>;
   try {
     child = spawn(command, args, {
@@ -1747,11 +1771,12 @@ export interface DaemonRestartPlan {
   startArgs?: string[];
   workspaces?: string[];
   env?: NodeJS.ProcessEnv;
+  managedDatabaseCli?: ManagedLocalDatabaseCliInput;
 }
 
 export function buildDaemonRestartPlan(
   record: DaemonDiscoveryRecord,
-  options: {
+  options: ManagedDatabaseCliOptionInput & {
     token?: string;
     web?: boolean;
     requireAuth?: boolean;
@@ -1760,6 +1785,7 @@ export function buildDaemonRestartPlan(
   entry: string,
   execArgv: readonly string[] = process.execArgv,
   baseEnv: NodeJS.ProcessEnv = process.env,
+  cwd: string = process.cwd(),
 ): DaemonRestartPlan {
   let protocol = '';
   try {
@@ -1787,7 +1813,14 @@ export function buildDaemonRestartPlan(
       command,
       prefix,
       baseEnv,
+      cwd,
     );
+  }
+  const managedDbFlag = hasAnyManagedDatabaseCliOption(options);
+  if (managedDbFlag) {
+    return {
+      error: `${managedDbFlag} is only supported when restarting a managed-local daemon.`,
+    };
   }
 
   // `workspaces` also holds the registrations restored at boot. Replaying
@@ -1943,6 +1976,10 @@ export interface DaemonRestartDeps {
   hostedBy(pid: number): boolean;
   validateWorkspaces(workspaces: readonly string[]): Promise<unknown>;
   rejectsToken(record: DaemonDiscoveryRecord, token: string): Promise<boolean>;
+  validateManagedDatabase?: (
+    record: DaemonDiscoveryRecord,
+    plan: DaemonRestartPlan,
+  ) => Promise<void>;
 }
 
 const defaultRestartDeps: DaemonRestartDeps = {
@@ -1957,6 +1994,8 @@ const defaultRestartDeps: DaemonRestartDeps = {
   },
   validateWorkspaces: canonicalizeStartWorkspaces,
   rejectsToken: (record, token) => daemonRejectsToken(record, token),
+  validateManagedDatabase: (record, plan) =>
+    validateManagedLocalRestartDatabase(record, plan),
 };
 
 /**
@@ -2011,6 +2050,21 @@ export async function runDaemonRestart(
         'Restart keeps the daemon credential; pass its current token, or stop it and start it with the new one.',
     );
     return 1;
+  }
+  if (record.managedLocal?.enabled) {
+    try {
+      await (
+        deps.validateManagedDatabase ??
+        defaultRestartDeps.validateManagedDatabase!
+      )(record, plan);
+    } catch (error) {
+      writeStderrLine(
+        `qwen daemon: cannot restart: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+      return 1;
+    }
   }
 
   // Preserve an opted-in persisted token across the instance change. The
@@ -2116,6 +2170,10 @@ async function handleRestart(argv: RestartArgs): Promise<void> {
       web: argv.web,
       requireAuth: argv['require-auth'],
       force: argv.force,
+      'managed-db-url': argv['managed-db-url'],
+      'managed-db-username': argv['managed-db-username'],
+      'managed-db-password': argv['managed-db-password'],
+      'managed-db-password-file': argv['managed-db-password-file'],
     },
     entry,
   );
@@ -2126,82 +2184,85 @@ const startCommand: CommandModule<unknown, StartArgs> = {
   command: 'start',
   describe: 'Start a local qwen serve daemon in the background',
   builder: (yargs: Argv) =>
-    yargs
-      .option('port', {
-        type: 'number',
-        describe: 'TCP port (default 4170; 0 picks an ephemeral port)',
-      })
-      .option('hostname', {
-        type: 'string',
-        default: '127.0.0.1',
-        describe: 'Interface to bind',
-      })
-      .option('workspace', {
-        type: 'string',
-        array: true,
-        requiresArg: true,
-        describe:
-          'Workspace path; repeat for multiple; defaults to the current directory',
-      })
-      .option('conversations-dir', {
-        type: 'string',
-        requiresArg: true,
-        describe:
-          'Absolute Conversations working-directory root (overrides QWEN_CONVERSATIONS_DIR)',
-      })
-      .option('web', {
-        type: 'boolean',
-        default: true,
-        describe: 'Serve the Web Shell; use --no-web for API-only',
-      })
-      .option('require-auth', {
-        type: 'boolean',
-        default: false,
-        describe: 'Require the bearer token even on loopback',
-      })
-      .option('token', {
-        type: 'string',
-        describe: 'Bearer token for the child; prefer QWEN_SERVER_TOKEN',
-      })
-      .option('save-token', {
-        type: 'boolean',
-        default: false,
-        describe: 'Persist the bearer token in a 0600 sidecar for daemon token',
-      })
-      .option('wait', {
-        type: 'boolean',
-        default: false,
-        describe: 'Wait until the daemon runtime is serving before returning',
-      })
-      .option('json', {
-        type: 'boolean',
-        default: false,
-        describe: 'Output a JSON summary',
-      })
-      .option('managed', {
-        type: 'boolean',
-        default: false,
-        describe:
-          'Start local Managed Agent (`qwen serve --managed`) in the background',
-      })
-      .option('managed-data-dir', {
-        type: 'string',
-        requiresArg: true,
-        describe:
-          'Private persistent data directory for --managed (defaults to <Qwen home>/managed-local)',
-      })
-      .option('managed-approval-mode', {
-        type: 'string',
-        requiresArg: true,
-        describe:
-          'Deployment default approval mode for --managed Hosted Sessions: "default" or "auto-edit"',
-      })
-      .option('managed-only', {
-        type: 'boolean',
-        default: false,
-        describe:
-          'Start --managed without Local Daemon workspaces (requires --managed)',
-      }),
+    addManagedDatabaseOptions(
+      yargs
+        .option('port', {
+          type: 'number',
+          describe: 'TCP port (default 4170; 0 picks an ephemeral port)',
+        })
+        .option('hostname', {
+          type: 'string',
+          default: '127.0.0.1',
+          describe: 'Interface to bind',
+        })
+        .option('workspace', {
+          type: 'string',
+          array: true,
+          requiresArg: true,
+          describe:
+            'Workspace path; repeat for multiple; defaults to the current directory',
+        })
+        .option('conversations-dir', {
+          type: 'string',
+          requiresArg: true,
+          describe:
+            'Absolute Conversations working-directory root (overrides QWEN_CONVERSATIONS_DIR)',
+        })
+        .option('web', {
+          type: 'boolean',
+          default: true,
+          describe: 'Serve the Web Shell; use --no-web for API-only',
+        })
+        .option('require-auth', {
+          type: 'boolean',
+          default: false,
+          describe: 'Require the bearer token even on loopback',
+        })
+        .option('token', {
+          type: 'string',
+          describe: 'Bearer token for the child; prefer QWEN_SERVER_TOKEN',
+        })
+        .option('save-token', {
+          type: 'boolean',
+          default: false,
+          describe:
+            'Persist the bearer token in a 0600 sidecar for daemon token',
+        })
+        .option('wait', {
+          type: 'boolean',
+          default: false,
+          describe: 'Wait until the daemon runtime is serving before returning',
+        })
+        .option('json', {
+          type: 'boolean',
+          default: false,
+          describe: 'Output a JSON summary',
+        })
+        .option('managed', {
+          type: 'boolean',
+          default: false,
+          describe:
+            'Start local Managed Agent (`qwen serve --managed`) in the background',
+        })
+        .option('managed-data-dir', {
+          type: 'string',
+          requiresArg: true,
+          describe:
+            'Private persistent data directory for --managed (defaults to <Qwen home>/managed-local)',
+        })
+        .option('managed-approval-mode', {
+          type: 'string',
+          requiresArg: true,
+          describe:
+            'Deployment default approval mode for --managed Hosted Sessions: "default" or "auto-edit"',
+        })
+        .option('managed-only', {
+          type: 'boolean',
+          default: false,
+          describe:
+            'Start --managed without Local Daemon workspaces (requires --managed)',
+        }),
+    ),
   handler: async (argv) => {
     await handleStart(argv);
   },
@@ -2295,32 +2356,34 @@ const restartCommand: CommandModule<unknown, RestartArgs> = {
   describe:
     'Restart a local qwen serve daemon on its recorded port and workspaces',
   builder: (yargs: Argv) =>
-    yargs
-      .option('port', {
-        type: 'number',
-        describe: 'Daemon port; required when more than one is registered',
-      })
-      .option('token', {
-        type: 'string',
-        describe:
-          'Bearer token for the restarted daemon; a running bearer daemon must accept it. Prefer QWEN_SERVER_TOKEN',
-      })
-      .option('web', {
-        type: 'boolean',
-        describe:
-          'Serve the Web Shell; defaults to the recorded mode, use --no-web for API-only',
-      })
-      .option('require-auth', {
-        type: 'boolean',
-        describe:
-          'Require the bearer token even on loopback; defaults to the recorded setting',
-      })
-      .option('force', {
-        type: 'boolean',
-        default: false,
-        describe:
-          'Pass --force to daemon stop: confirm the Windows hard kill, or SIGKILL a POSIX daemon that does not exit after SIGTERM',
-      }),
+    addManagedDatabaseOptions(
+      yargs
+        .option('port', {
+          type: 'number',
+          describe: 'Daemon port; required when more than one is registered',
+        })
+        .option('token', {
+          type: 'string',
+          describe:
+            'Bearer token for the restarted daemon; a running bearer daemon must accept it. Prefer QWEN_SERVER_TOKEN',
+        })
+        .option('web', {
+          type: 'boolean',
+          describe:
+            'Serve the Web Shell; defaults to the recorded mode, use --no-web for API-only',
+        })
+        .option('require-auth', {
+          type: 'boolean',
+          describe:
+            'Require the bearer token even on loopback; defaults to the recorded setting',
+        })
+        .option('force', {
+          type: 'boolean',
+          default: false,
+          describe:
+            'Pass --force to daemon stop: confirm the Windows hard kill, or SIGKILL a POSIX daemon that does not exit after SIGTERM',
+        }),
+    ),
   handler: async (argv) => {
     await handleRestart(argv);
   },

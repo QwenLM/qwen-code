@@ -549,6 +549,28 @@ describe('buildSessionTasksStatus monitor correlation', () => {
     expect('recentEvents' in task).toBe(false);
   });
 
+  it('names the source of an MCP event subscription and omits it otherwise', () => {
+    const base = {
+      kind: 'monitor',
+      id: 'mon_0123456789abcdef',
+      description: 'new issues',
+      status: 'running',
+      startTime: 1_000,
+      command: 'MCP events: tracker / issue.created',
+      eventCount: 0,
+      lastEventTime: 1_000,
+      droppedLines: 0,
+    } as MonitorTask;
+    const source = {
+      type: 'mcp_events' as const,
+      server: 'tracker',
+      event: 'issue.created',
+    };
+
+    expect(serializedMonitor({ ...base, source }).source).toEqual(source);
+    expect('source' in serializedMonitor(base)).toBe(false);
+  });
+
   it('forwards monitor maxEvents, idleTimeoutMs, cwd, and copies non-empty recentEvents', () => {
     const sourceEvents = [
       { at: 1_100, line: 'build started' },

@@ -417,7 +417,7 @@ async function setupAuditFleetScenario(
               'github.com/acme/widgets#403',
             ],
             sharedFiles: [
-              'packages/cli/src/serve/routes/autofix-pr-fleet.ts',
+              'packages/serve/src/routes/autofix-pr-fleet.ts',
               'packages/web-shell/client/components/autofixPr/watch-fleet-model.ts',
             ],
             activePrKey: 'github.com/acme/widgets#402',

@@ -92,7 +92,7 @@ describe('formatWorktreeGitLockedMessage', () => {
   });
 
   it('formats localized messages across all shipped Web Shell locales', async () => {
-    for (const lang of ['zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
+    for (const lang of ['zh-CN', 'zh-TW', 'ru', 'ar', 'ja'] as const) {
       await loadLanguage(lang);
       const t = getTranslator(lang);
       const live = formatWorktreeGitLockedMessage(t, {
@@ -147,7 +147,7 @@ describe('formatWorktreeGitLockedMessage', () => {
       ) {
         expect(en).toContain('appears');
       }
-      for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
+      for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar', 'ja'] as const) {
         await loadLanguage(language);
         const translated = getTranslator(language)(key, vars);
         expect(translated).not.toBe(key);
