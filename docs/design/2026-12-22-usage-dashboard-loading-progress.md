@@ -50,8 +50,8 @@ Previously:
 ### 3. Daemon Progress Endpoint (`packages/cli`)
 
 - **Route ownership**: Both `GET /usage/dashboard` and `GET /usage/dashboard/progress` are read-only process-global + registered-trusted-workspaces aggregate routes; trust filtering is unchanged.
-- `packages/cli/src/serve/server.ts` widens the lazy route matcher to `/^\/usage\/dashboard(?:\/progress)?\/?$/i`.
-- `packages/cli/src/serve/routes/usage-stats.ts`:
+- `packages/serve/src/server.ts` widens the lazy route matcher to `/^\/usage\/dashboard(?:\/progress)?\/?$/i`.
+- `packages/serve/src/routes/usage-stats.ts`:
   - `GET /usage/dashboard` remains unchanged pure JSON, reusing existing coalescing, 60s memory cache, and 10m SWR.
   - `InFlightRefresh` stores `startedAt` and `progress` (updated in-place via `onProgress`), and `loadUsageHourly` tracks an `activeHourlyCount` / `activeHourlyStartedAt` counter.
   - `GET /usage/dashboard/progress` (`Cache-Control: no-store`) reads memory in O(1): returns `{ active: true, progress: { ...progress, elapsedMs } }` while a load or hourly aggregation is active, or `{ active: false }` when idle. Background Overview prefetches and visible Usage tab loads share the exact same `InFlightRefresh` automatically.

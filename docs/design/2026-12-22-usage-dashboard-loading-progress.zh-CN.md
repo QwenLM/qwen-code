@@ -50,8 +50,8 @@
 ### 3. Daemon 进度接口（`packages/cli`）
 
 - **路由归属**：`GET /usage/dashboard` 与 `GET /usage/dashboard/progress` 均为只读的进程全局 + 已注册受信任工作区聚合路由，不改变信任过滤边界。
-- `packages/cli/src/serve/server.ts` 扩展懒挂载匹配为 `/^\/usage\/dashboard(?:\/progress)?\/?$/i`。
-- `packages/cli/src/serve/routes/usage-stats.ts`：
+- `packages/serve/src/server.ts` 扩展懒挂载匹配为 `/^\/usage\/dashboard(?:\/progress)?\/?$/i`。
+- `packages/serve/src/routes/usage-stats.ts`：
   - `GET /usage/dashboard` 保持原有纯 JSON 实现、请求合并、60s 内存缓存与 10m SWR 不变。
   - `InFlightRefresh` 记录 `startedAt` 与 `progress`（经 `onProgress` 原地更新），`loadUsageHourly` 维护 `activeHourlyCount` / `activeHourlyStartedAt`。
   - 新增 `GET /usage/dashboard/progress`（`Cache-Control: no-store`），纯内存 O(1) 返回：加载或小时聚合进行中返回 `{ active: true, progress: { ...progress, elapsedMs } }`，空闲返回 `{ active: false }`。Overview 后台预热与 Usage 页天然共享同一 `InFlightRefresh`。
