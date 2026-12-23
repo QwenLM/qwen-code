@@ -5,19 +5,38 @@
  */
 
 import {
+  DEFAULT_INBOX_AGENT_LEARNING,
   INBOX_AGENT_ACTION_IDS,
   INBOX_AGENT_EVENT_KINDS,
   INBOX_AGENT_MODES,
   INBOX_AGENT_NON_DISPATCH_ACTION_IDS,
   INBOX_AGENT_PLAYBOOK_IDS,
   INBOX_AGENT_PR_SIGNALS,
+  inboxAgentActionSchema,
+  inboxAgentEventKindSchema,
+  inboxAgentModeSchema,
+  inboxAgentPlaybookSchema,
+  inboxAgentPrSignalSchema,
   inboxAgentSettingsSchema,
+  resolveInboxAgentLearningSettings,
 } from '@qwen-code/settings/config/serve-inbox-agent-schema.js';
 import { expect, it } from 'vitest';
 import { playbookIdSchema } from './plan.js';
 
 it('keeps serve and settings inbox-agent vocabularies aligned', () => {
   expect(playbookIdSchema.options).toEqual([...INBOX_AGENT_PLAYBOOK_IDS]);
+  expect(inboxAgentModeSchema.options).toEqual([...INBOX_AGENT_MODES]);
+  expect(inboxAgentEventKindSchema.options).toEqual([
+    ...INBOX_AGENT_EVENT_KINDS,
+  ]);
+  expect(inboxAgentPrSignalSchema.options).toEqual([...INBOX_AGENT_PR_SIGNALS]);
+  expect(inboxAgentPlaybookSchema.options).toEqual([
+    ...INBOX_AGENT_PLAYBOOK_IDS,
+  ]);
+  expect(inboxAgentActionSchema.options).toEqual([...INBOX_AGENT_ACTION_IDS]);
+  expect(resolveInboxAgentLearningSettings()).toEqual(
+    DEFAULT_INBOX_AGENT_LEARNING,
+  );
   expect(
     new Set([...INBOX_AGENT_NON_DISPATCH_ACTION_IDS, 'dispatch_playbook']),
   ).toEqual(new Set(INBOX_AGENT_ACTION_IDS));

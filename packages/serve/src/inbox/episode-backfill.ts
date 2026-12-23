@@ -1,0 +1,813 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { closeSync, fstatSync, lstatSync, readSync } from 'node:fs';
+import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
+import { parsePullRequestViewUrlParts } from '@qwen-code/qwen-code-core/utils/github-prs.js';
+import { openSyncNoFollow } from '@qwen-code/qwen-code-core/utils/no-follow-open.js';
+import {
+  inboxAgentActionSchema,
+  inboxAgentPlaybookSchema,
+  inboxAgentPrSignalSchema,
+  type InboxAgentAction,
+  type InboxAgentEventKind,
+  type InboxAgentLearningSettings,
+  type InboxAgentPlaybook,
+  type InboxAgentPrSignal,
+} from '@qwen-code/settings/config/serve-inbox-agent-schema.js';
+import { z } from 'zod';
+import type { WorkspaceRuntimeProvenance } from '../managed-scratch-workspace.js';
+import { isInternalWorkspaceRuntime } from '../workspace-runtime-visibility.js';
+import {
+  InboxEpisodeError,
+  sanitizeInboxEpisodeSummary,
+  type InboxEpisodeHumanAction,
+  type InboxEpisodeInput,
+  type InboxEpisodeOutcome,
+  type InboxEpisodeSessionOwnership,
+  type InboxEpisodeStore,
+} from './episode-store.js';
+
+export const MIN_BACKFILL_SINCE_DAYS = 1;
+export const MAX_BACKFILL_SINCE_DAYS = 90;
+export const MIN_BACKFILL_MAX_SESSIONS = 1;
+export const MAX_BACKFILL_MAX_SESSIONS = 200;
+
+const DAY_MS = 86_400_000;
+const MAX_WORKSPACES_PER_REQUEST = 64;
+const MAX_SIDECAR_FILE_BYTES = 1024 * 1024;
+const MAX_AUDIT_FILE_BYTES = 4 * 1024 * 1024;
+const MAX_CASE_FILE_BYTES = 16 * 1024 * 1024;
+const SAFE_SESSION_ID_RE = /^(?!\.\.?$)[\w.-]{1,160}$/;
+const HAS_CONTROL_CHAR_RE = /\p{Cc}/u;
+
+const opaqueId = z
+  .string()
+  .min(1)
+  .max(512)
+  .refine(
+    (value) => value.trim().length > 0 && !HAS_CONTROL_CHAR_RE.test(value),
+  );
+
+export const inboxEpisodeBackfillRequestSchema = z
+  .strictObject({
+    workspaceIds: z.array(opaqueId).min(1).max(MAX_WORKSPACES_PER_REQUEST),
+    sinceDays: z
+      .int()
+      .min(MIN_BACKFILL_SINCE_DAYS)
+      .max(MAX_BACKFILL_SINCE_DAYS),
+    maxSessions: z
+      .int()
+      .min(MIN_BACKFILL_MAX_SESSIONS)
+      .max(MAX_BACKFILL_MAX_SESSIONS),
+  })
+  .refine(
+    (value) => new Set(value.workspaceIds).size === value.workspaceIds.length,
+    'Duplicate workspaceIds are not allowed',
+  );
+
+export type InboxEpisodeBackfillRequest = z.infer<
+  typeof inboxEpisodeBackfillRequestSchema
+>;
+
+export interface InboxEpisodeBackfillResult {
+  scannedSessions: number;
+  addedEpisodes: number;
+  skippedDuplicates: number;
+}
+
+export interface BackfillTrustedRuntime {
+  readonly workspaceId: string;
+  readonly workspaceCwd: string;
+  readonly trusted: boolean;
+  readonly sessionRuntimeBaseDir?: string;
+  readonly provenance?: WorkspaceRuntimeProvenance;
+  readonly generationGuard?: { readonly closed?: boolean };
+}
+
+export interface InboxEpisodeBackfillDeps {
+  store: Pick<InboxEpisodeStore, 'appendBatch'>;
+  learning: () => InboxAgentLearningSettings;
+  isWorkspaceAuthorized: (workspaceId: string) => boolean;
+  resolveTrustedRuntime: (
+    workspaceId: string,
+  ) => BackfillTrustedRuntime | undefined;
+  resolveWorkspaceRepoUrl?: (
+    runtime: BackfillTrustedRuntime,
+  ) => Promise<string | undefined> | string | undefined;
+  auditFilePath?: string;
+  caseFilePath?: string;
+  now?: () => number;
+}
+
+const prActivitySchema = z.object({
+  observedAt: z.string().optional(),
+  commentsObservedAt: z.string().optional(),
+  isDraft: z.boolean().optional(),
+  mergeable: z.enum(['mergeable', 'conflicting', 'unknown']).optional(),
+  mergeStateStatus: z.string().optional(),
+  checks: z.enum(['none', 'passing', 'failing', 'pending']).optional(),
+  reviewDecision: z
+    .enum(['approved', 'changes_requested', 'review_required'])
+    .optional(),
+  unresolvedReviewThreads: z.number().int().nonnegative().optional(),
+});
+
+const sidecarPrSchema = z.object({
+  number: z.number().int().positive(),
+  url: z
+    .string()
+    .min(1)
+    .max(512)
+    .refine(
+      (value) => value.trim().length > 0 && !HAS_CONTROL_CHAR_RE.test(value),
+    ),
+  createdAt: z.string().optional(),
+  state: z.enum(['open', 'merged', 'closed']).optional(),
+  source: z.string().optional(),
+  role: z.string().optional(),
+  activity: prActivitySchema.optional(),
+});
+
+const auditEntrySchema = z.object({
+  executionId: opaqueId,
+  kind: z.enum(['archive_session', 'dispatch_playbook']),
+  workspaceId: opaqueId,
+  sessionId: opaqueId,
+  eventId: opaqueId,
+  title: z.string(),
+  status: z.enum([
+    'succeeded',
+    'skipped_stale',
+    'skipped_busy',
+    'skipped_watching',
+    'failed',
+    'undone',
+  ]),
+  executedAt: z.number().finite().nonnegative(),
+  undoneAt: z.number().finite().nonnegative().optional(),
+  source: z.enum(['manual', 'autopilot']).optional(),
+});
+
+const auditSnapshotSchema = z.object({
+  version: z.literal(1),
+  entries: z.array(z.unknown()),
+});
+
+const correlationKeySchema = z
+  .string()
+  .min(1)
+  .max(1024)
+  .refine(
+    (value) => value.trim().length > 0 && !HAS_CONTROL_CHAR_RE.test(value),
+  );
+
+const caseJournalEntrySchema = z.object({
+  evidence: z
+    .object({
+      signals: z.array(z.string()).optional(),
+    })
+    .optional(),
+  case: z.object({
+    id: opaqueId,
+    correlationKey: correlationKeySchema,
+    workspaceId: opaqueId,
+    policyIds: z.array(opaqueId),
+    state: z.string(),
+    title: z.string(),
+    updatedAt: z.number().int().nonnegative(),
+    decision: z
+      .object({
+        id: opaqueId,
+        action: z.string(),
+        playbookId: z.string().optional(),
+      })
+      .optional(),
+  }),
+  history: z
+    .array(
+      z.object({
+        at: z.number().int().nonnegative(),
+        state: z.string(),
+        reason: z.string(),
+        decisionId: opaqueId.optional(),
+      }),
+    )
+    .optional(),
+  feedback: z.array(
+    z.object({
+      caseId: opaqueId,
+      decisionId: opaqueId,
+      feedback: z.string(),
+      outcome: z.string(),
+      at: z.number().int().nonnegative(),
+    }),
+  ),
+  intents: z
+    .array(
+      z.object({
+        decisionId: opaqueId,
+        action: z.string(),
+        playbookId: z.string().optional(),
+      }),
+    )
+    .optional(),
+});
+
+function readBoundedRegularFile(
+  filePath: string,
+  maxBytes: number,
+  requirePrivateOwner: boolean,
+): string | undefined {
+  let fd: number | undefined;
+  try {
+    fd = openSyncNoFollow(filePath, { nonBlocking: true });
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || stat.size === 0 || stat.size > maxBytes) {
+      return undefined;
+    }
+    if (
+      requirePrivateOwner &&
+      (stat.nlink !== 1 ||
+        (process.platform !== 'win32' &&
+          (Boolean(stat.mode & 0o077) || stat.uid !== process.getuid?.())))
+    ) {
+      return undefined;
+    }
+    const bytes = Buffer.alloc(stat.size);
+    let offset = 0;
+    while (offset < stat.size) {
+      const n = readSync(fd, bytes, offset, stat.size - offset, offset);
+      if (n === 0) break;
+      offset += n;
+    }
+    if (offset !== stat.size) return undefined;
+    return bytes.toString('utf8');
+  } catch {
+    return undefined;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+}
+
+function normalizeRepoCanonicalKey(url: string): string | undefined {
+  const parts = parsePullRequestViewUrlParts(url);
+  if (parts) {
+    return `${parts.host.toLowerCase()}/${parts.owner.toLowerCase()}/${parts.repo.toLowerCase()}`;
+  }
+  try {
+    const parsed = new URL(url);
+    const segments = parsed.pathname
+      .replace(/^\/+|\/+$/g, '')
+      .replace(/\.git$/i, '')
+      .split('/');
+    if (segments.length >= 2) {
+      return `${parsed.host.toLowerCase()}/${segments[0]!.toLowerCase()}/${segments[1]!.toLowerCase()}`;
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
+function parseTimestampMs(raw: string | undefined): number | undefined {
+  if (!raw) return undefined;
+  const parsed = Date.parse(raw);
+  if (!Number.isFinite(parsed) || parsed < 0) return undefined;
+  return Math.floor(parsed);
+}
+
+function classifySidecarPr(pr: z.infer<typeof sidecarPrSchema>): {
+  eventKind: InboxAgentEventKind;
+  prSignals: InboxAgentPrSignal[];
+  outcome: InboxEpisodeOutcome;
+} | null {
+  if (pr.state === 'merged') {
+    return {
+      eventKind: 'pr_merged_cleanup',
+      prSignals: ['merged'],
+      outcome: 'completed',
+    };
+  }
+  if (pr.state !== 'open' || !pr.activity) return null;
+  const a = pr.activity;
+  const signals: InboxAgentPrSignal[] = [];
+  if (a.mergeable === 'conflicting') signals.push('conflict');
+  if (a.checks === 'failing') signals.push('failingCi');
+  if (a.reviewDecision === 'changes_requested') {
+    signals.push('changesRequested');
+  }
+  if ((a.unresolvedReviewThreads ?? 0) > 0) {
+    signals.push('unresolvedThreads');
+  }
+  if (a.mergeStateStatus === 'behind') signals.push('behind');
+  if (signals.length > 0) {
+    return {
+      eventKind: 'pr_attention',
+      prSignals: signals,
+      outcome: 'escalated',
+    };
+  }
+  const observedAt = parseTimestampMs(a.observedAt);
+  const commentsObservedAt = parseTimestampMs(a.commentsObservedAt);
+  const fresh =
+    observedAt !== undefined &&
+    commentsObservedAt !== undefined &&
+    commentsObservedAt >= observedAt;
+  if (
+    fresh &&
+    !a.isDraft &&
+    a.checks !== 'pending' &&
+    a.reviewDecision !== 'review_required' &&
+    (a.mergeStateStatus === 'clean' || a.mergeStateStatus === 'has_hooks')
+  ) {
+    return {
+      eventKind: 'pr_ready_to_merge',
+      prSignals: ['mergeReady'],
+      outcome: 'escalated',
+    };
+  }
+  return null;
+}
+
+function mapOwnershipFromPr(
+  pr: z.infer<typeof sidecarPrSchema>,
+): InboxEpisodeSessionOwnership {
+  if (pr.role === 'review' || pr.role === 'verify' || pr.source === 'review') {
+    return 'none';
+  }
+  if (pr.source === 'create' || pr.source === 'worktree') {
+    return 'developer';
+  }
+  return 'none';
+}
+
+function parseSidecarPrList(
+  raw: string,
+): Array<z.infer<typeof sidecarPrSchema>> {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return [];
+  }
+  const list = Array.isArray(parsed)
+    ? parsed
+    : parsed &&
+        typeof parsed === 'object' &&
+        Array.isArray((parsed as { prs?: unknown }).prs)
+      ? (parsed as { prs: unknown[] }).prs
+      : undefined;
+  if (!list) return [];
+  const results: Array<z.infer<typeof sidecarPrSchema>> = [];
+  for (const item of list) {
+    const valid = sidecarPrSchema.safeParse(item);
+    if (valid.success) results.push(valid.data);
+  }
+  return results;
+}
+
+interface SidecarCandidate {
+  workspaceId: string;
+  runtime: BackfillTrustedRuntime;
+  sessionId: string;
+  prPath: string;
+  mtimeMs: number;
+}
+
+function collectSidecarCandidates(
+  runtime: BackfillTrustedRuntime,
+): SidecarCandidate[] {
+  if (!runtime.sessionRuntimeBaseDir) return [];
+  const service = new SessionService(runtime.workspaceCwd, {
+    runtimeBaseDir: runtime.sessionRuntimeBaseDir,
+  });
+  const bySession = new Map<string, SidecarCandidate>();
+  for (const archiveState of ['active', 'archived'] as const) {
+    let sessionIds: string[];
+    try {
+      sessionIds = service.listSessionIdsWithPrSidecar(archiveState);
+    } catch {
+      continue;
+    }
+    for (const sessionId of sessionIds) {
+      if (!SAFE_SESSION_ID_RE.test(sessionId)) continue;
+      const prPath = service.getPrSessionPathForArchiveState(
+        sessionId,
+        archiveState,
+      );
+      let stat;
+      try {
+        stat = lstatSync(prPath);
+      } catch {
+        continue;
+      }
+      if (
+        stat.isSymbolicLink() ||
+        !stat.isFile() ||
+        stat.size === 0 ||
+        stat.size > MAX_SIDECAR_FILE_BYTES
+      ) {
+        continue;
+      }
+      const mtimeMs = Math.floor(stat.mtimeMs);
+      const existing = bySession.get(sessionId);
+      if (!existing || mtimeMs > existing.mtimeMs) {
+        bySession.set(sessionId, {
+          workspaceId: runtime.workspaceId,
+          runtime,
+          sessionId,
+          prPath,
+          mtimeMs,
+        });
+      }
+    }
+  }
+  return [...bySession.values()];
+}
+
+function scanAuditLog(
+  auditFilePath: string | undefined,
+  authorizedWorkspaceIds: ReadonlySet<string>,
+  sinceMs: number,
+): InboxEpisodeInput[] {
+  if (!auditFilePath) return [];
+  const raw = readBoundedRegularFile(auditFilePath, MAX_AUDIT_FILE_BYTES, true);
+  if (!raw) return [];
+  let parsedJson: unknown;
+  try {
+    parsedJson = JSON.parse(raw);
+  } catch {
+    return [];
+  }
+  const snapshot = auditSnapshotSchema.safeParse(parsedJson);
+  if (!snapshot.success) return [];
+  const episodes: InboxEpisodeInput[] = [];
+  for (const rawEntry of snapshot.data.entries) {
+    const parsedEntry = auditEntrySchema.safeParse(rawEntry);
+    if (!parsedEntry.success) continue;
+    const entry = parsedEntry.data;
+    if (!authorizedWorkspaceIds.has(entry.workspaceId)) continue;
+    const recordedAt = Math.floor(entry.undoneAt ?? entry.executedAt);
+    if (recordedAt < sinceMs) continue;
+    const humanAction: InboxEpisodeHumanAction =
+      entry.status === 'undone'
+        ? 'undo'
+        : entry.kind === 'archive_session' &&
+            entry.status === 'succeeded' &&
+            entry.source !== 'autopilot'
+          ? 'manual_archive'
+          : entry.status === 'succeeded'
+            ? 'accept'
+            : 'none';
+    const outcome: InboxEpisodeOutcome =
+      entry.status === 'undone'
+        ? 'reverted'
+        : entry.status === 'succeeded'
+          ? 'completed'
+          : entry.status === 'skipped_stale'
+            ? 'expired'
+            : 'cancelled';
+    episodes.push({
+      source: 'backfill',
+      workspaceId: entry.workspaceId,
+      correlationKey: JSON.stringify([
+        entry.workspaceId,
+        'audit',
+        entry.sessionId,
+        entry.eventId,
+      ]),
+      eventKind:
+        entry.kind === 'archive_session' ? 'pr_merged_cleanup' : 'pr_attention',
+      prSignals: entry.kind === 'archive_session' ? ['merged'] : [],
+      sessionOwnership: 'developer',
+      hadActiveWatch: entry.status === 'skipped_watching',
+      proposedAction: entry.kind,
+      policyIds: [],
+      humanAction,
+      outcome,
+      summary: sanitizeInboxEpisodeSummary(entry.title),
+      recordedAt,
+    });
+  }
+  return episodes;
+}
+
+function parseOptionalAction(value: unknown): InboxAgentAction | undefined {
+  const parsed = inboxAgentActionSchema.safeParse(value);
+  return parsed.success ? parsed.data : undefined;
+}
+
+function parseOptionalPlaybook(value: unknown): InboxAgentPlaybook | undefined {
+  const parsed = inboxAgentPlaybookSchema.safeParse(value);
+  return parsed.success ? parsed.data : undefined;
+}
+
+function parsePrSignals(
+  raw: readonly string[] | undefined,
+): InboxAgentPrSignal[] {
+  if (!raw) return [];
+  const valid: InboxAgentPrSignal[] = [];
+  for (const signal of raw) {
+    const parsed = inboxAgentPrSignalSchema.safeParse(signal);
+    if (parsed.success) valid.push(parsed.data);
+  }
+  return valid;
+}
+
+function deriveCaseEventKind(
+  correlationKey: string,
+  prSignals: readonly InboxAgentPrSignal[],
+): InboxAgentEventKind {
+  try {
+    const tuple = JSON.parse(correlationKey) as unknown;
+    if (Array.isArray(tuple) && tuple[1] === 'pr') {
+      if (prSignals.includes('merged')) return 'pr_merged_cleanup';
+      if (prSignals.length === 1 && prSignals[0] === 'mergeReady') {
+        return 'pr_ready_to_merge';
+      }
+      return 'pr_attention';
+    }
+  } catch {
+    // Non-JSON correlation keys default below.
+  }
+  return 'turn_errored';
+}
+
+function mapFeedbackHumanAction(
+  feedback: string,
+): InboxEpisodeHumanAction | undefined {
+  switch (feedback) {
+    case 'accept':
+    case 'reject':
+    case 'redirect':
+    case 'defer':
+    case 'cancel':
+    case 'undo':
+      return feedback;
+    default:
+      return undefined;
+  }
+}
+
+function mapFeedbackOutcome(
+  humanAction: InboxEpisodeHumanAction,
+  caseState: string,
+): InboxEpisodeOutcome {
+  if (humanAction === 'undo') return 'reverted';
+  if (humanAction === 'cancel') return 'cancelled';
+  if (humanAction === 'accept') {
+    return caseState === 'completed' ? 'completed' : 'escalated';
+  }
+  return 'escalated';
+}
+
+function scanCaseJournal(
+  caseFilePath: string | undefined,
+  authorizedWorkspaceIds: ReadonlySet<string>,
+  sinceMs: number,
+): InboxEpisodeInput[] {
+  if (!caseFilePath) return [];
+  const raw = readBoundedRegularFile(caseFilePath, MAX_CASE_FILE_BYTES, true);
+  if (!raw) return [];
+  let parsedJson: unknown;
+  try {
+    parsedJson = JSON.parse(raw);
+  } catch {
+    return [];
+  }
+  if (!Array.isArray(parsedJson)) return [];
+  const episodes: InboxEpisodeInput[] = [];
+  for (const item of parsedJson) {
+    const parsed = caseJournalEntrySchema.safeParse(item);
+    if (!parsed.success) continue;
+    const row = parsed.data;
+    if (!authorizedWorkspaceIds.has(row.case.workspaceId)) continue;
+    const prSignals = parsePrSignals(row.evidence?.signals);
+    const eventKind = deriveCaseEventKind(row.case.correlationKey, prSignals);
+    const summary = sanitizeInboxEpisodeSummary(row.case.title);
+    const intentsByDecision = new Map(
+      (row.intents ?? []).map((intent) => [intent.decisionId, intent]),
+    );
+
+    for (const fb of row.feedback) {
+      if (fb.at < sinceMs) continue;
+      const humanAction = mapFeedbackHumanAction(fb.feedback);
+      if (!humanAction) continue;
+      const intent = intentsByDecision.get(fb.decisionId);
+      const proposedAction = parseOptionalAction(
+        intent?.action ??
+          (row.case.decision?.id === fb.decisionId
+            ? row.case.decision.action
+            : undefined),
+      );
+      const proposedPlaybook = parseOptionalPlaybook(
+        intent?.playbookId ??
+          (row.case.decision?.id === fb.decisionId
+            ? row.case.decision.playbookId
+            : undefined),
+      );
+      episodes.push({
+        source: 'backfill',
+        workspaceId: row.case.workspaceId,
+        correlationKey: row.case.correlationKey,
+        eventKind,
+        prSignals,
+        sessionOwnership: 'developer',
+        hadActiveWatch: false,
+        ...(proposedAction ? { proposedAction } : {}),
+        ...(proposedPlaybook ? { proposedPlaybook } : {}),
+        policyIds: row.case.policyIds,
+        humanAction,
+        outcome: mapFeedbackOutcome(humanAction, row.case.state),
+        caseId: row.case.id,
+        decisionId: fb.decisionId,
+        summary,
+        recordedAt: Math.floor(fb.at),
+      });
+    }
+
+    for (const hist of row.history ?? []) {
+      if (hist.at < sinceMs || hist.reason !== 'readonly_diagnosis_ready') {
+        continue;
+      }
+      const histIntent = hist.decisionId
+        ? intentsByDecision.get(hist.decisionId)
+        : undefined;
+      const histPlaybook = parseOptionalPlaybook(
+        histIntent?.playbookId ??
+          (hist.decisionId && row.case.decision?.id === hist.decisionId
+            ? row.case.decision.playbookId
+            : undefined),
+      );
+      episodes.push({
+        source: 'backfill',
+        workspaceId: row.case.workspaceId,
+        correlationKey: row.case.correlationKey,
+        eventKind,
+        prSignals,
+        sessionOwnership: 'agent_private',
+        hadActiveWatch: false,
+        proposedAction: 'dispatch_playbook',
+        ...(histPlaybook ? { proposedPlaybook: histPlaybook } : {}),
+        policyIds: row.case.policyIds,
+        humanAction: 'none',
+        outcome: 'readonly_diagnosis_ready',
+        caseId: row.case.id,
+        ...(hist.decisionId ? { decisionId: hist.decisionId } : {}),
+        summary,
+        recordedAt: Math.floor(hist.at),
+      });
+    }
+  }
+  return episodes;
+}
+
+export function createInboxEpisodeBackfill(deps: InboxEpisodeBackfillDeps) {
+  const now = deps.now ?? Date.now;
+
+  function resolveAuthorizedRuntime(
+    workspaceId: string,
+  ): BackfillTrustedRuntime {
+    if (!deps.isWorkspaceAuthorized(workspaceId)) {
+      throw new InboxEpisodeError(403, 'Workspace not authorized');
+    }
+    const runtime = deps.resolveTrustedRuntime(workspaceId);
+    if (
+      !runtime ||
+      !runtime.trusted ||
+      runtime.workspaceId !== workspaceId ||
+      isInternalWorkspaceRuntime(runtime) ||
+      runtime.generationGuard?.closed
+    ) {
+      throw new InboxEpisodeError(403, 'Workspace not authorized');
+    }
+    return runtime;
+  }
+
+  return async function backfill(
+    rawRequest: unknown,
+  ): Promise<InboxEpisodeBackfillResult> {
+    const parsed = inboxEpisodeBackfillRequestSchema.safeParse(rawRequest);
+    if (!parsed.success) {
+      throw new InboxEpisodeError(400, 'Invalid backfill request');
+    }
+    if (!deps.learning().enabled) {
+      throw new InboxEpisodeError(403, 'Inbox learning is disabled');
+    }
+    const { workspaceIds, sinceDays, maxSessions } = parsed.data;
+    const runtimes = new Map<string, BackfillTrustedRuntime>();
+    for (const workspaceId of workspaceIds) {
+      runtimes.set(workspaceId, resolveAuthorizedRuntime(workspaceId));
+    }
+
+    const nowMs = now();
+    const sinceMs = nowMs - sinceDays * DAY_MS;
+    const repoKeys = new Map<string, string | undefined>();
+    if (deps.resolveWorkspaceRepoUrl) {
+      for (const [workspaceId, runtime] of runtimes) {
+        const repoUrl = await deps.resolveWorkspaceRepoUrl(runtime);
+        repoKeys.set(
+          workspaceId,
+          repoUrl ? normalizeRepoCanonicalKey(repoUrl) : undefined,
+        );
+      }
+    }
+
+    const allSidecars: SidecarCandidate[] = [];
+    for (const [workspaceId, runtime] of runtimes) {
+      if (resolveAuthorizedRuntime(workspaceId) !== runtime) {
+        throw new InboxEpisodeError(403, 'Workspace not authorized');
+      }
+      allSidecars.push(...collectSidecarCandidates(runtime));
+    }
+
+    allSidecars.sort(
+      (a, b) =>
+        b.mtimeMs - a.mtimeMs ||
+        a.workspaceId.localeCompare(b.workspaceId) ||
+        a.sessionId.localeCompare(b.sessionId),
+    );
+    const selectedSidecars = allSidecars.slice(0, maxSessions);
+    const candidates: InboxEpisodeInput[] = [];
+
+    for (const sidecar of selectedSidecars) {
+      if (resolveAuthorizedRuntime(sidecar.workspaceId) !== sidecar.runtime) {
+        throw new InboxEpisodeError(403, 'Workspace not authorized');
+      }
+      const raw = readBoundedRegularFile(
+        sidecar.prPath,
+        MAX_SIDECAR_FILE_BYTES,
+        false,
+      );
+      if (!raw) continue;
+      const expectedRepoKey = repoKeys.get(sidecar.workspaceId);
+      for (const pr of parseSidecarPrList(raw)) {
+        const prRepoKey = normalizeRepoCanonicalKey(pr.url);
+        if (expectedRepoKey && prRepoKey !== expectedRepoKey) continue;
+        const classified = classifySidecarPr(pr);
+        if (!classified) continue;
+        const recordedAt =
+          parseTimestampMs(pr.activity?.observedAt) ??
+          parseTimestampMs(pr.createdAt) ??
+          sidecar.mtimeMs;
+        if (recordedAt < sinceMs) continue;
+        const repoSegment = prRepoKey ?? pr.url;
+        candidates.push({
+          source: 'backfill',
+          workspaceId: sidecar.workspaceId,
+          correlationKey: JSON.stringify([
+            sidecar.workspaceId,
+            'pr',
+            repoSegment,
+            pr.number,
+          ]),
+          eventKind: classified.eventKind,
+          prSignals: classified.prSignals,
+          sessionOwnership: mapOwnershipFromPr(pr),
+          hadActiveWatch: false,
+          policyIds: [],
+          humanAction: 'none',
+          outcome: classified.outcome,
+          summary: sanitizeInboxEpisodeSummary(
+            `Backfill PR #${pr.number} (${classified.prSignals.join(', ')})`,
+          ),
+          recordedAt,
+        });
+      }
+    }
+
+    const authorizedSet = new Set(workspaceIds);
+    candidates.push(
+      ...scanAuditLog(deps.auditFilePath, authorizedSet, sinceMs),
+    );
+    candidates.push(
+      ...scanCaseJournal(deps.caseFilePath, authorizedSet, sinceMs),
+    );
+
+    if (!deps.learning().enabled) {
+      throw new InboxEpisodeError(403, 'Inbox learning is disabled');
+    }
+    for (const [workspaceId, runtime] of runtimes) {
+      if (resolveAuthorizedRuntime(workspaceId) !== runtime) {
+        throw new InboxEpisodeError(403, 'Workspace not authorized');
+      }
+    }
+
+    const { addedEpisodes, skippedDuplicates } =
+      deps.store.appendBatch(candidates);
+
+    return {
+      scannedSessions: selectedSidecars.length,
+      addedEpisodes,
+      skippedDuplicates,
+    };
+  };
+}
+
+export type InboxEpisodeBackfillRunner = ReturnType<
+  typeof createInboxEpisodeBackfill
+>;

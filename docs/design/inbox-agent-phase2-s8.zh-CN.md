@@ -1,0 +1,66 @@
+# Inbox Agent 第二阶段 S8：行为账本、实时采集钩子与显式历史回溯
+
+[English](inbox-agent-phase2-s8.md) | [简体中文](inbox-agent-phase2-s8.zh-CN.md)
+
+状态：已在本地分支 `pr/inbox-p2-1-episodes` 基于 `origin/main`（`f870a356ad24`）完成实现，并随第二阶段 S0 共享契约一同提交。守护进程接线与事件挂接按切片写边界留待 V2-P2 统一完成。
+
+## 范围
+
+实现[第二阶段共享契约](inbox-agent-phase2.zh-CN.md)中的 S8 切片：
+
+1. **仅操作者可写的 `serve.inboxAgent.learning` 配置扩展**：
+   - 变更 `packages/settings/src/config/serve-inbox-agent-schema.ts` 及同步生成的 `packages/vscode-ide-companion/schemas/settings.schema.json`。
+   - 新增可选 `learning`（`z.strictObject`），通过 `DEFAULT_INBOX_AGENT_LEARNING` 与 `resolveInboxAgentLearningSettings(...)` 提供默认值 `{ enabled: false, maxEpisodes: 2000, retentionDays: 90, minPatternSupport: 5, minAgreementRate: 0.8 }`。
+   - 强制边界校验：`maxEpisodes` 为 `1..10000` 整数、`retentionDays` 为 `1..365` 整数、`minPatternSupport` 为 `>= 3` 整数、`minAgreementRate` 为 `[0.5, 1.0]` 内有限小数，严格拒绝未知字段。
+   - `DEFAULT_INBOX_AGENT_SETTINGS` 保持省略 `learning`，确保第一阶段既有配置与严格 SDK 校验器 100% 兼容。
+2. **私有单写者 `InboxEpisode` 行为账本与实时采集记录器**：
+   - `packages/serve/src/inbox/episode-store.ts`。
+   - 通过 `resolveInboxEpisodesFilePath` 落盘于守护进程私有收件箱目录（项目目录外，与审计文件同级），以 `0700` 目录与 `0600` 无跟随原子写（`atomicWriteFileSync(..., { mode: 0o600, forceMode: true, noFollow: true })`）持久化 `{ version: 1, episodes }`。
+   - 加载路径使用 `O_NOFOLLOW` 非阻塞打开，校验常规单链接文件、属主 UID、`mode & 0o077 === 0`、文件体积上限、Schema 合法性及 ID/去重键唯一性。
+   - 严格遵循 S0 全部 19 个 `InboxEpisode` 字段。`sanitizeInboxEpisodeSummary` 清除 Unicode 控制字符（`\p{Cc}`）、规整为单行、脱敏常见凭据字面量，并按 Unicode 码点截断至 `<= 256`。
+   - 支持按 `retentionDays` 与 FIFO `maxEpisodes` 自动淘汰（优先淘汰最老 `(recordedAt, seq)`）；只读查询自动隐藏过期记录而不写盘。
+   - 按确定性 `(source, workspaceId, correlationKey, recordedAt)` 去重键保证写入幂等。
+   - 工作区撤权立即不可见：每次读取实时复核 `visible(workspaceId)`，针对不可见工作区的定向查询返回 `403`。
+   - 不透明键集游标分页（`v1:<base64url>`），按 `(recordedAt desc, id desc)` 稳定排序，默认 `25`、最大 `100`。
+   - 支持按 `workspaceId` 或全局 `clear(workspaceId?)` 清空样本。
+   - 无副作用实时采集记录器（`createInboxEpisodeRecorder`），导出 `recordLive`、`recordCaseDecision`、`recordExecutorAction` 与 `recordCaseOutcome`：`learning.enabled === false` 或工作区未授权时零落盘，写盘失败全部捕获并交由 `onError` 处理，绝不抛断核心执行主流程。
+3. **显式触发的历史回溯**：
+   - `packages/serve/src/inbox/episode-backfill.ts`。
+   - 仅响应显式调用，严格校验非空去重 `workspaceIds`、`sinceDays`（`1..90`）、`maxSessions`（`1..200`），拒绝未知字段（`400`）。
+   - `learning.enabled === false` 或任一目标工作区未授权、不可信、为内部运行时（`live-conversation`）或代际已关闭时直接 fail-closed 返回 `403`（零扫描零落盘）。
+   - 仅在可信运行时只读扫描三类白名单元数据：
+     1. 既有会话 PR 旁路元数据（`active`/`archived` 下 `*.pr.json`，受 `maxSessions` 限制、`O_NOFOLLOW`、仅提取白名单字段——绝不读取 `latestComment` 正文、`.jsonl` 聊天转录或 `.env` 文件；支持通过规范仓库 URL 匹配隔离跨项目 `chatsDir` 碰撞）。
+     2. 既有私有收件箱审计日志（`auditFilePath`，`O_NOFOLLOW` + 属主/权限校验）。
+     3. 既有私有案例日志（`caseFilePath`，`O_NOFOLLOW` + 属主/权限校验），提取操作者反馈（`accept`/`reject`/`redirect`/`defer`/`cancel`/`undo`）与 `readonly_diagnosis_ready` 里程碑。
+   - 按 `(source, workspaceId, correlationKey, recordedAt)` 幂等去重，返回 `{ scannedSessions, addedEpisodes, skippedDuplicates }`。
+4. **独立 HTTP 控制面路由模块**：
+   - `packages/serve/src/routes/inbox-agent-learning-episodes.ts`。
+   - 注册三个接口：
+     - `GET /daemon/inbox/agent/learning/episodes`
+     - `POST /daemon/inbox/agent/learning/backfill`
+     - `DELETE /daemon/inbox/agent/learning/episodes`
+   - 全量启用 `Cache-Control: no-store`、`strictGate` 与主守护进程凭证门禁，逐次复核参数（`400`）、工作区可见性与授权（`403`），并对存储/依赖故障返回脱敏 `503`。
+
+## 范围外（留待 V2-P2 与其他并行切片）
+
+- `server.ts`、`daemon-agent.ts`、`case-store.ts`、`executor.ts`、`case-execution.ts` 的生产接线（留待 V2-P2）。
+- `knowledge.ts`、`policy.ts`、`packages/sdk-typescript/`、`packages/web-shell/`（归属 S9–S12 与 SDK/UI 切片）。
+
+## 供 V2-P2 使用的导出接线接口
+
+- `packages/settings/src/config/serve-inbox-agent-schema.ts`：
+  - `DEFAULT_INBOX_AGENT_LEARNING`、`inboxAgentLearningSchema`、`resolveInboxAgentLearningSettings`、`InboxAgentLearningSettings`
+- `packages/serve/src/inbox/episode-store.ts`：
+  - `resolveInboxEpisodesFilePath(auditFilePath)`
+  - `createInboxEpisodeStore({ file, visible, learning, now? })`
+  - `createInboxEpisodeRecorder({ store, learning, visible, now?, onError? })`
+  - `sanitizeInboxEpisodeSummary`、`computeInboxEpisodeDedupKey`、`inboxEpisodeSchema`、`InboxEpisodeError`
+- `packages/serve/src/inbox/episode-backfill.ts`：
+  - `createInboxEpisodeBackfill({ store, learning, isWorkspaceAuthorized, resolveTrustedRuntime, resolveWorkspaceRepoUrl?, auditFilePath?, caseFilePath?, now? })`
+  - `inboxEpisodeBackfillRequestSchema`
+- `packages/serve/src/routes/inbox-agent-learning-episodes.ts`：
+  - `registerInboxAgentLearningEpisodeRoutes(app, { runtimeToken?, strictGate, store, backfill, isWorkspaceVisible })`
+
+## 验证
+
+已通过单元测试、Express 路由测试、全仓构建、`generate:settings-schema` 漂移校验、类型检查、Prettier/Oxlint/ESLint 及 `ts-file-size-ratchet` 检查。生产守护进程接线与真实端到端验证留待 V2-P2 执行。

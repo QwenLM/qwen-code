@@ -577,6 +577,42 @@
                 ],
                 "additionalProperties": false
               }
+            },
+            "learning": {
+              "type": "object",
+              "properties": {
+                "enabled": {
+                  "type": "boolean"
+                },
+                "maxEpisodes": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 10000
+                },
+                "retentionDays": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 365
+                },
+                "minPatternSupport": {
+                  "type": "integer",
+                  "minimum": 3,
+                  "maximum": 9007199254740991
+                },
+                "minAgreementRate": {
+                  "type": "number",
+                  "minimum": 0.5,
+                  "maximum": 1
+                }
+              },
+              "required": [
+                "enabled",
+                "maxEpisodes",
+                "retentionDays",
+                "minPatternSupport",
+                "minAgreementRate"
+              ],
+              "additionalProperties": false
             }
           },
           "required": [

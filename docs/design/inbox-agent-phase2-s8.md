@@ -1,0 +1,66 @@
+# Inbox Agent phase 2 S8: behavior episode ledger, live capture hooks, and opt-in backfill
+
+[English](inbox-agent-phase2-s8.md) | [简体中文](inbox-agent-phase2-s8.zh-CN.md)
+
+Status: implemented on branch `pr/inbox-p2-1-episodes` based on `origin/main` (`f870a356ad24`), bundled with the Phase 2 S0 shared contract. Daemon route/event wiring is intentionally deferred to V2-P2 to preserve disjoint slice write boundaries.
+
+## Scope
+
+Implements Slice S8 of the [Phase 2 shared contract](inbox-agent-phase2.md):
+
+1. **Operator-only `serve.inboxAgent.learning` settings extension**:
+   - `packages/settings/src/config/serve-inbox-agent-schema.ts` and regenerated `packages/vscode-ide-companion/schemas/settings.schema.json`.
+   - Adds optional `learning` (`z.strictObject`) with defaults `{ enabled: false, maxEpisodes: 2000, retentionDays: 90, minPatternSupport: 5, minAgreementRate: 0.8 }` via `DEFAULT_INBOX_AGENT_LEARNING` and `resolveInboxAgentLearningSettings(...)`.
+   - Enforces bounds: `maxEpisodes` integer `1..10000`, `retentionDays` integer `1..365`, `minPatternSupport` integer `>= 3`, `minAgreementRate` finite number in `[0.5, 1.0]`, and rejects unknown fields.
+   - `DEFAULT_INBOX_AGENT_SETTINGS` intentionally omits `learning` so Phase 1 configurations and strict Phase 1 SDK validators remain 100% compatible.
+2. **Private single-writer `InboxEpisode` ledger and live capture recorder**:
+   - `packages/serve/src/inbox/episode-store.ts`.
+   - Persists `{ version: 1, episodes }` outside project roots (resolved alongside the daemon private inbox audit file via `resolveInboxEpisodesFilePath`) using `0700` parent directory and `0600` atomic no-follow writes (`atomicWriteFileSync(..., { mode: 0o600, forceMode: true, noFollow: true })`).
+   - Load path opens with `O_NOFOLLOW` + non-blocking check, verifying regular single-link file, owner UID, `mode & 0o077 === 0`, bounded size, schema validity, and unique IDs/dedup keys.
+   - Enforces the exact 19-field S0 `InboxEpisode` schema. `sanitizeInboxEpisodeSummary` strips Unicode control characters (`\p{Cc}`), collapses whitespace to a single line, redacts common credential literals, and truncates to `<= 256` Unicode code points.
+   - Automatic eviction by `retentionDays` and FIFO `maxEpisodes` (oldest `(recordedAt, seq)` dropped first). Read paths hide expired records without mutating disk.
+   - Deterministic `(source, workspaceId, correlationKey, recordedAt)` deduplication key guarantees idempotent inserts.
+   - Immediate visibility filtering on workspace revocation (`visible(workspaceId)` checked on every read; scoped queries for invisible workspaces return `403`).
+   - Opaque keyset cursor pagination (`v1:<base64url>`) sorted by `(recordedAt desc, id desc)`, default limit `25`, max `100`.
+   - Supports per-workspace or global `clear(workspaceId?)`.
+   - Side-effect-free live capture recorder (`createInboxEpisodeRecorder`) exposing `recordLive`, `recordCaseDecision`, `recordExecutorAction`, and `recordCaseOutcome`: zero disk writes when `learning.enabled === false` or workspace is unauthorized, and all write errors are caught and routed to `onError` so core execution is never disrupted.
+3. **Explicit opt-in historical backfill**:
+   - `packages/serve/src/inbox/episode-backfill.ts`.
+   - Runs only on explicit invocation with strict payload validation: unique non-empty `workspaceIds`, `sinceDays` (`1..90`), `maxSessions` (`1..200`), rejecting unknown fields (`400`).
+   - Fails closed (`403`, zero reads/writes) if `learning.enabled === false` or any requested workspace is unauthorized, untrusted, internal (`live-conversation`), or has a closed generation guard.
+   - Strictly read-only scan of three allowlisted metadata sources inside trusted runtimes:
+     1. Existing session PR sidecars (`*.pr.json` in `active`/`archived`, bounded by `maxSessions`, `O_NOFOLLOW`, allowlisted fields only — never reads `latestComment` bodies, `.jsonl` chat transcripts, or `.env` files; optional canonical repo URL matching prevents cross-project `chatsDir` collisions).
+     2. Existing private inbox audit log (`auditFilePath`, `O_NOFOLLOW` + owner/mode checks).
+     3. Existing private case journal (`caseFilePath`, `O_NOFOLLOW` + owner/mode checks), extracting operator feedback (`accept`/`reject`/`redirect`/`defer`/`cancel`/`undo`) and `readonly_diagnosis_ready` milestones.
+   - Deduplicates idempotently via `(source, workspaceId, correlationKey, recordedAt)` and returns `{ scannedSessions, addedEpisodes, skippedDuplicates }`.
+4. **Focused HTTP control-plane route module**:
+   - `packages/serve/src/routes/inbox-agent-learning-episodes.ts`.
+   - Registers:
+     - `GET /daemon/inbox/agent/learning/episodes`
+     - `POST /daemon/inbox/agent/learning/backfill`
+     - `DELETE /daemon/inbox/agent/learning/episodes`
+   - Every route applies `Cache-Control: no-store`, `strictGate`, primary daemon credential gate, strict query/body validation (`400`), live workspace visibility/authorization checks (`403`), and sanitized `503` error responses.
+
+## Out of scope (deferred to V2-P2 and parallel slices)
+
+- Wiring into `server.ts`, `daemon-agent.ts`, `case-store.ts`, `executor.ts`, `case-execution.ts` (deferred to V2-P2).
+- `knowledge.ts`, `policy.ts`, `packages/sdk-typescript/`, and `packages/web-shell/` (owned by S9–S12 / SDK & UI slices).
+
+## Wiring interfaces for V2-P2
+
+- `packages/settings/src/config/serve-inbox-agent-schema.ts`:
+  - `DEFAULT_INBOX_AGENT_LEARNING`, `inboxAgentLearningSchema`, `resolveInboxAgentLearningSettings`, `InboxAgentLearningSettings`
+- `packages/serve/src/inbox/episode-store.ts`:
+  - `resolveInboxEpisodesFilePath(auditFilePath)`
+  - `createInboxEpisodeStore({ file, visible, learning, now? })`
+  - `createInboxEpisodeRecorder({ store, learning, visible, now?, onError? })`
+  - `sanitizeInboxEpisodeSummary`, `computeInboxEpisodeDedupKey`, `inboxEpisodeSchema`, `InboxEpisodeError`
+- `packages/serve/src/inbox/episode-backfill.ts`:
+  - `createInboxEpisodeBackfill({ store, learning, isWorkspaceAuthorized, resolveTrustedRuntime, resolveWorkspaceRepoUrl?, auditFilePath?, caseFilePath?, now? })`
+  - `inboxEpisodeBackfillRequestSchema`
+- `packages/serve/src/routes/inbox-agent-learning-episodes.ts`:
+  - `registerInboxAgentLearningEpisodeRoutes(app, { runtimeToken?, strictGate, store, backfill, isWorkspaceVisible })`
+
+## Verification
+
+Verified locally via unit and Express route tests, full workspace build, `generate:settings-schema` drift check, typecheck, prettier/oxlint/eslint, and `ts-file-size-ratchet`. Production daemon wiring and live end-to-end verification remain covered by V2-P2.
