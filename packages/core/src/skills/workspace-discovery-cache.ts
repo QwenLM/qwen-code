@@ -22,6 +22,7 @@ interface Snapshot {
 interface InFlightScanResult {
   skills: SkillConfig[];
   errors: unknown[];
+  stampsStable: boolean;
 }
 
 interface InFlightScanEntry {
@@ -78,20 +79,28 @@ export async function discoverWorkspaceSkills(
   onError: (error?: unknown) => void,
 ): Promise<SkillConfig[]> {
   if (reuse) {
-    const previous = snapshots.get(key);
-    if (
-      previous &&
-      (await unchanged(previous.stamps)) &&
-      snapshots.get(key) === previous
-    ) {
-      snapshots.delete(key);
-      snapshots.set(key, previous);
-      debugLogger.debug(`Reusing ${previous.skills.length} skills from ${dir}`);
-      return copySkills(previous.skills);
-    }
-    const existingInFlight = inFlightScans.get(key);
-    if (existingInFlight) {
+    while (true) {
+      const previous = snapshots.get(key);
+      if (
+        previous &&
+        (await unchanged(previous.stamps)) &&
+        snapshots.get(key) === previous
+      ) {
+        snapshots.delete(key);
+        snapshots.set(key, previous);
+        debugLogger.debug(
+          `Reusing ${previous.skills.length} skills from ${dir}`,
+        );
+        return copySkills(previous.skills);
+      }
+      const existingInFlight = inFlightScans.get(key);
+      if (!existingInFlight) break;
       const result = await existingInFlight.promise;
+      if (!result.stampsStable) {
+        // The in-flight scan saw a file change and could not publish; run a
+        // fresh scan instead of handing its stale result out.
+        continue;
+      }
       for (const error of result.errors) {
         onError(error);
       }
@@ -121,11 +130,9 @@ export async function discoverWorkspaceSkills(
     // Only publish a complete scan bracketed by matching metadata and no
     // intervening watcher invalidation, including absent manifests inside
     // already existing skill directories.
-    if (
-      !failed &&
-      (await unchanged(stamps)) &&
-      invalidationEpoch === startEpoch
-    ) {
+    const stampsStable =
+      (await unchanged(stamps)) && invalidationEpoch === startEpoch;
+    if (!failed && stampsStable) {
       snapshots.set(key, {
         dirKey,
         stamps,
@@ -139,7 +146,7 @@ export async function discoverWorkspaceSkills(
     } else {
       debugLogger.debug(`Not caching ${dir}: scan failed=${failed}`);
     }
-    return { skills, errors };
+    return { skills, errors, stampsStable };
   };
 
   if (!reuse) {

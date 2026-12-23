@@ -7,6 +7,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import type { Config } from '@qwen-code/qwen-code-core/config/config.js';
 import { containsEnvReference } from '@qwen-code/qwen-code-core/config/workspace-env-references.js';
 import type {
@@ -22,7 +23,10 @@ import {
   type SkillWatcherAcquirer,
 } from '@qwen-code/qwen-code-core/skills/shared-skill-watcher.js';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
-import { findEnvFiles } from '../../config/environment.js';
+import {
+  findEnvFiles,
+  getProcessEnvWriteGeneration,
+} from '../../config/environment.js';
 import { isGeneratedUiSettingEnabled } from '../../config/generated-ui-settings.js';
 import { applyHooksReload } from '../../config/hot-reload.js';
 import { LoadedSettings, SettingScope } from '../../config/settings.js';
@@ -117,18 +121,9 @@ function hookSettingsHaveEnvReferences(settings: LoadedSettings): boolean {
   );
 }
 
-function computeSettingsFilesStamp(
-  settings: LoadedSettings,
+function computeSettingsPathsStamp(
+  paths: readonly string[],
 ): string | undefined {
-  if (!isRealLoadedSettings(settings)) {
-    return undefined;
-  }
-  const paths = [
-    settings.system.path,
-    settings.systemDefaults.path,
-    settings.user.path,
-    settings.workspace.path,
-  ];
   const parts: string[] = [];
   for (const filePath of paths) {
     const stamp = statPathStamp(filePath);
@@ -137,12 +132,44 @@ function computeSettingsFilesStamp(
     }
     parts.push(`${path.resolve(filePath)}=${stamp}`);
   }
-  const ideTrust = ideContextStore.get()?.workspaceState?.isTrusted;
-  parts.push(
-    `trusted=${String(settings.isTrusted)}`,
-    `ideTrust=${String(ideTrust)}`,
-  );
   return parts.join('|');
+}
+
+function settingsFilePathsForLoad(
+  settings: LoadedSettings,
+  loadDir: string,
+): string[] | undefined {
+  if (
+    !isRealLoadedSettings(settings) ||
+    !settings.system?.path ||
+    !settings.systemDefaults?.path ||
+    !settings.user?.path
+  ) {
+    return undefined;
+  }
+  return [
+    settings.system.path,
+    settings.systemDefaults.path,
+    settings.user.path,
+    new Storage(loadDir).getWorkspaceSettingsPath(),
+  ];
+}
+
+function computeSettingsFilesStamp(
+  settings: LoadedSettings,
+): string | undefined {
+  if (!isRealLoadedSettings(settings)) {
+    return undefined;
+  }
+  const filesStamp = computeSettingsPathsStamp([
+    settings.system.path,
+    settings.systemDefaults.path,
+    settings.user.path,
+    settings.workspace.path,
+  ]);
+  if (filesStamp === undefined) return undefined;
+  const ideTrust = ideContextStore.get()?.workspaceState?.isTrusted;
+  return `${filesStamp}|trusted=${String(settings.isTrusted)}|ideTrust=${String(ideTrust)}`;
 }
 
 function setBoundedLru<K, V>(
@@ -179,7 +206,9 @@ export class AcpWorkspaceSessionCache implements WorkspaceSessionCache {
     string,
     WorkspaceAutoMemoryIndexSnapshot
   >();
-  private appliedOwnWorkspaceEnv: { key: string; stamp: string } | undefined;
+  private appliedOwnWorkspaceEnv:
+    | { key: string; stamp: string; envGeneration: number }
+    | undefined;
   private readonly activeWatcherLeases = new Set<SharedSkillWatcherLease>();
   private readonly watcherAcquirer: SkillWatcherAcquirer;
 
@@ -310,6 +339,14 @@ export class AcpWorkspaceSessionCache implements WorkspaceSessionCache {
     return computeSettingsFilesStamp(settings);
   }
 
+  getSettingsFilesStampForLoad(
+    settings: LoadedSettings,
+    loadDir: string,
+  ): string | undefined {
+    const paths = settingsFilePathsForLoad(settings, loadDir);
+    return paths === undefined ? undefined : computeSettingsPathsStamp(paths);
+  }
+
   computeOwnWorkspaceEnvStamp(
     workspaceDir: string,
     settings: LoadedSettings,
@@ -346,7 +383,9 @@ export class AcpWorkspaceSessionCache implements WorkspaceSessionCache {
     const key = canonicalWorkspacePath(workspaceDir);
     return (
       this.appliedOwnWorkspaceEnv?.key === key &&
-      this.appliedOwnWorkspaceEnv.stamp === stamp
+      this.appliedOwnWorkspaceEnv.stamp === stamp &&
+      this.appliedOwnWorkspaceEnv.envGeneration ===
+        getProcessEnvWriteGeneration()
     );
   }
 
@@ -356,6 +395,7 @@ export class AcpWorkspaceSessionCache implements WorkspaceSessionCache {
     this.appliedOwnWorkspaceEnv = {
       key: canonicalWorkspacePath(workspaceDir),
       stamp,
+      envGeneration: getProcessEnvWriteGeneration(),
     };
   }
 
@@ -498,7 +538,7 @@ export async function reconcileSessionSettingsBeforePublish(
                 ? settings.workspace?.settings?.env
                 : undefined,
             );
-            if (ownEnvStamp !== undefined) {
+            if (ownEnvStamp !== undefined && !envReload.envFileReadFailed) {
               workspaceSessionCache.markOwnWorkspaceEnvApplied(
                 config.getTargetDir(),
                 ownEnvStamp,
@@ -573,7 +613,7 @@ export async function reconcileSessionSettingsBeforePublish(
         settings.merged,
         settings.isTrusted ? settings.workspace?.settings?.env : undefined,
       );
-      if (ownEnvStamp !== undefined) {
+      if (ownEnvStamp !== undefined && !envReload.envFileReadFailed) {
         workspaceSessionCache.markOwnWorkspaceEnvApplied(
           config.getTargetDir(),
           ownEnvStamp,
@@ -675,8 +715,8 @@ export async function reconcileSessionHooksBeforePublish(params: {
     const revision = getModelPreferencesReloadRevision();
     const filesValid = areSettingsFilesStillUnchanged();
     const readStampStale =
-      postConfigRequestSettings !== undefined &&
-      postConfigRequestSettings.readStamp !== undefined &&
+      postConfigRequestSettings === undefined ||
+      postConfigRequestSettings.readStamp === undefined ||
       workspaceSessionCache.getSettingsFilesStamp(
         postConfigRequestSettings.settings,
       ) !== postConfigRequestSettings.readStamp;
@@ -686,12 +726,28 @@ export async function reconcileSessionHooksBeforePublish(params: {
       (postConfigRequestSettings.filesValidAtRead && !filesValid) ||
       readStampStale
     ) {
+      // Sign before and after the read: a save landing between the read and a
+      // post-read stamp must not let stale settings pass as verified.
+      const stampBefore = workspaceSessionCache.getSettingsFilesStampForLoad(
+        settings,
+        workspaceRoot,
+      );
       const loaded = loadRequestSettings(workspaceRoot);
+      const stampAfter = workspaceSessionCache.getSettingsFilesStampForLoad(
+        settings,
+        workspaceRoot,
+      );
+      const loadedStamp = workspaceSessionCache.getSettingsFilesStamp(loaded);
       postConfigRequestSettings = {
         settings: loaded,
         modelPreferencesRevision: revision,
         filesValidAtRead: filesValid,
-        readStamp: workspaceSessionCache.getSettingsFilesStamp(loaded),
+        readStamp:
+          stampBefore !== undefined &&
+          stampBefore === stampAfter &&
+          loadedStamp !== undefined
+            ? loadedStamp
+            : undefined,
       };
     }
     return postConfigRequestSettings.settings;

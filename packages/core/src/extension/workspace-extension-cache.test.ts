@@ -25,6 +25,7 @@ import { SubagentError, SubagentErrorCode } from '../subagents/types.js';
 import { ExtensionManager } from './extensionManager.js';
 import {
   cloneExtensionForSnapshot,
+  cloneMcpServersMap,
   type ExtensionManagerCacheSnapshot,
 } from './workspace-extension-cache.js';
 
@@ -969,6 +970,33 @@ describe('workspace extension cache review regressions (round 3)', () => {
     await cold.refreshCache();
     // The baseline walks only loader inputs; unrelated packaged assets no
     // longer exhaust the watched-path budget and disable reuse.
+    expect(cold.exportCacheSnapshot()).not.toBeNull();
+  });
+
+  it('preserves an own __proto__ MCP server entry when cloning the map', () => {
+    const source = Object.fromEntries([
+      ['demo', new MCPServerConfig('node', ['a'])],
+      ['__proto__', new MCPServerConfig('node', ['b'])],
+    ]) as Record<string, MCPServerConfig>;
+    expect(Object.hasOwn(source, '__proto__')).toBe(true);
+    const cloned = cloneMcpServersMap(source);
+    expect(Object.getPrototypeOf(cloned)).toBe(Object.prototype);
+    expect(Object.hasOwn(cloned, '__proto__')).toBe(true);
+    expect(Object.keys(cloned).sort()).toEqual(['__proto__', 'demo']);
+    expect(cloned['__proto__']?.args).toEqual(['b']);
+  });
+
+  it('declines snapshot export after a name-filtered refresh until a full refresh', async () => {
+    writeExtension('alpha', {});
+    writeExtension('beta', {});
+    const cold = manager();
+    await cold.refreshCache();
+    expect(cold.exportCacheSnapshot()).not.toBeNull();
+
+    await cold.refreshCache({ names: ['alpha'] });
+    expect(cold.exportCacheSnapshot()).toBeNull();
+
+    await cold.refreshCache();
     expect(cold.exportCacheSnapshot()).not.toBeNull();
   });
 });

@@ -246,7 +246,9 @@ function walkWatchedDirectory(
   }
   for (const entry of entries) {
     if (SKIPPED_DIR_NAMES.has(entry.name)) {
-      continue;
+      // The loaders glob these trees without this exclusion, so declining the
+      // snapshot is safer than silently missing changes inside them.
+      return false;
     }
     const childPath = path.join(dirPath, entry.name);
     if (entry.isDirectory() || entry.isSymbolicLink()) {
@@ -387,13 +389,13 @@ function watchPortableHookExecutables(
   root: string,
   stamps: Map<string, string>,
 ): boolean {
+  const hooksPath = path.join(root, 'hooks.json');
+  const { text, decline } = readRegularContainedText(hooksPath, root);
+  if (decline) return false;
+  if (text === undefined) return true;
   let parsed: unknown;
   try {
-    parsed = JSON.parse(
-      fs
-        .readFileSync(path.join(root, 'hooks.json'), 'utf8')
-        .replace(/^\uFEFF/, ''),
-    );
+    parsed = JSON.parse(text.replace(/^\uFEFF/, ''));
   } catch {
     return true;
   }
@@ -445,24 +447,41 @@ const NATIVE_MANIFEST_PLACEHOLDERS = new Set([
  * active. File stamps cannot see that: an unset variable that later becomes
  * defined changes no watched file. Decline to cache such extensions.
  */
+function readRegularContainedText(
+  filePath: string,
+  root: string,
+): { text?: string; decline: boolean } {
+  try {
+    const stat = fs.lstatSync(filePath);
+    if (!stat.isFile()) return { decline: true };
+    const realFile = fs.realpathSync.native(filePath);
+    const realRoot = fs.realpathSync.native(root);
+    if (
+      realFile !== realRoot &&
+      !realFile.startsWith(`${realRoot}${path.sep}`)
+    ) {
+      return { decline: true };
+    }
+    return { text: fs.readFileSync(filePath, 'utf8'), decline: false };
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    return { decline: code !== 'ENOENT' && code !== 'ENOTDIR' };
+  }
+}
+
 function declaresEnvironmentVariables(
   format: Extension['format'],
   paths: readonly string[],
+  root: string,
 ): boolean {
   const placeholders =
     format === 'agent-plugins-v1'
       ? AGENT_PLUGIN_PLACEHOLDERS
       : NATIVE_MANIFEST_PLACEHOLDERS;
   for (const file of paths) {
-    let text: string;
-    try {
-      text = fs.readFileSync(file, 'utf8');
-    } catch (error) {
-      // A missing manifest/mcp file is not read by this extension format; any
-      // other read failure means the guard cannot inspect it, so decline.
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return true;
-      continue;
-    }
+    const { text, decline } = readRegularContainedText(file, root);
+    if (decline) return true;
+    if (text === undefined) continue;
     let parsed: unknown;
     try {
       // Match the loader's UTF-8 BOM handling; an unparseable file we cannot
@@ -528,11 +547,14 @@ export function cloneMcpServerConfig(server: MCPServerConfig): MCPServerConfig {
 export function cloneMcpServersMap(
   servers: Record<string, MCPServerConfig>,
 ): Record<string, MCPServerConfig> {
-  const result: Record<string, MCPServerConfig> = {};
-  for (const [name, server] of Object.entries(servers)) {
-    result[name] = cloneMcpServerConfig(server);
-  }
-  return result;
+  // Object.fromEntries defines own properties, so a server literally named
+  // `__proto__` stays an enumerable entry instead of mutating the prototype.
+  return Object.fromEntries(
+    Object.entries(servers).map(([name, server]) => [
+      name,
+      cloneMcpServerConfig(server),
+    ]),
+  );
 }
 
 function restorePortableHookMarkers(
@@ -787,6 +809,7 @@ export function exportExtensionManagerCacheSnapshot(
               path.join(extension.path, '.mcp.json'),
             ]
           : [path.join(extension.path, EXTENSIONS_CONFIG_FILENAME)],
+        extension.path,
       )
     ) {
       return null;

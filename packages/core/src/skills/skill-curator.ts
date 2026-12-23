@@ -27,7 +27,7 @@ export const AUTO_SKILL_ARCHIVE_AFTER_MS = 90 * 24 * 60 * 60 * 1000;
 
 const MAX_CURATOR_COOLDOWN_ENTRIES = 256;
 const curatorCooldownByProjectRoot = new Map<string, number>();
-const inFlightAutoCuratorRuns = new Set<string>();
+const inFlightAutoCuratorRuns = new Map<string, Promise<void>>();
 
 function recordCuratorCooldown(projectRoot: string, checkedAtMs: number): void {
   const key = path.resolve(projectRoot);
@@ -456,6 +456,21 @@ async function ensureSafeQwenRoot(paths: CuratorPaths): Promise<void> {
   }
 }
 
+async function assertSafeQwenRootIfExists(paths: CuratorPaths): Promise<void> {
+  let stat;
+  try {
+    stat = await fs.lstat(paths.qwenRoot);
+  } catch (error) {
+    if (isMissing(error)) return;
+    throw error;
+  }
+  if (!stat.isDirectory() || stat.isSymbolicLink()) {
+    throw new Error(
+      `Auto-skill curator refuses unsafe path ${paths.qwenRoot}.`,
+    );
+  }
+}
+
 async function ensureSafeDirectory(directory: string): Promise<void> {
   await fs.mkdir(directory, { recursive: true });
   const stat = await fs.lstat(directory);
@@ -755,13 +770,22 @@ export async function maybeRunAutoSkillCurator(
   ) {
     return { status: 'not_due' };
   }
-  if (inFlightAutoCuratorRuns.has(normalizedRoot)) {
+  const existingRun = inFlightAutoCuratorRuns.get(normalizedRoot);
+  if (existingRun) {
+    // Wait for the active maintenance pass so a scanning session never races
+    // an archive/pin move, then report not_due like any other cooldown hit.
+    await existingRun.catch(() => undefined);
     return { status: 'not_due' };
   }
 
-  inFlightAutoCuratorRuns.add(normalizedRoot);
+  let settleRun!: () => void;
+  const runDone = new Promise<void>((resolve) => {
+    settleRun = resolve;
+  });
+  inFlightAutoCuratorRuns.set(normalizedRoot, runDone);
   try {
     const paths = getCuratorPaths(projectRoot);
+    await assertSafeQwenRootIfExists(paths);
     // Fast path: readState is safe unlocked (atomic-rename writes prevent torn
     // reads), so most boots return not_due without paying for the lock.
     const unlocked = await readState(paths.statePath);
@@ -829,7 +853,10 @@ export async function maybeRunAutoSkillCurator(
     recordCuratorCooldown(normalizedRoot, nowMs);
     return result;
   } finally {
-    inFlightAutoCuratorRuns.delete(normalizedRoot);
+    if (inFlightAutoCuratorRuns.get(normalizedRoot) === runDone) {
+      inFlightAutoCuratorRuns.delete(normalizedRoot);
+    }
+    settleRun();
   }
 }
 

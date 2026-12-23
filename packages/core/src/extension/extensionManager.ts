@@ -2103,11 +2103,10 @@ export class ExtensionManager {
     // Only a full refresh establishes a baseline. A name-filtered refresh leaves
     // the cache partial, so claiming the whole directory is up to date would let
     // `refreshCacheIfSourcesChanged` report "unchanged" over a partial set.
-    if (dirFingerprintBeforeLoad !== undefined) {
-      this.lastSourceFingerprint = this.sourceFingerprint(
-        dirFingerprintBeforeLoad,
-      );
-    }
+    this.lastSourceFingerprint =
+      dirFingerprintBeforeLoad === undefined
+        ? undefined
+        : this.sourceFingerprint(dirFingerprintBeforeLoad);
     return adopted;
   }
 
@@ -2304,6 +2303,7 @@ export class ExtensionManager {
   }
 
   hydrateFromCacheSnapshot(snapshot: ExtensionManagerCacheSnapshot): boolean {
+    if (this.turnReaders > 0) return false;
     return hydrateExtensionManagerFromCacheSnapshot(
       {
         workspaceDir: this.workspaceDir,
@@ -2747,17 +2747,21 @@ export class ExtensionManager {
         config.settings?.length
       ) {
         if (options.capturePreLoadStamps !== false) {
-          // These two files live outside the extension root, so sample them
-          // before `getEnvContents()` reads the stored values into the
-          // runtime MCP servers.
-          this.preLoadStamps.set(
-            extension,
-            captureExtensionSettingsBaseline(
-              this.preLoadStamps.get(extension),
-              this.getWorkspaceEnvFilePath(extension.id, context.workspaceDir),
-              this.getUserSettingsDirectory(extension.name),
-            ),
-          );
+          try {
+            this.preLoadStamps.set(
+              extension,
+              captureExtensionSettingsBaseline(
+                this.preLoadStamps.get(extension),
+                this.getWorkspaceEnvFilePath(
+                  extension.id,
+                  context.workspaceDir,
+                ),
+                this.getUserSettingsDirectory(extension.name),
+              ),
+            );
+          } catch {
+            this.preLoadStamps.set(extension, null);
+          }
         }
         try {
           const stored = await getEnvContents(
