@@ -27986,11 +27986,13 @@ export function App({
       case 'settings': {
         const renderSettingsPanel = (
           panelSettingsState: SettingsMessageSettingsState,
+          refreshOptions?: { includeWorkspaceScope?: boolean },
         ) => (
           <SettingsMessage
             settingsState={withPolicyPreviewRefresh(
               panelSettingsState,
               sessionActions,
+              refreshOptions,
             )}
             presentation={settingsPresentation}
             embedded
@@ -28089,7 +28091,9 @@ export function App({
             reloadRef={secondarySettingsReloadRef}
             liveSetup={liveSidebarEnabled ? undefined : liveSetup}
             onSettingsChange={setSecondarySettingsSnapshot}
-            render={renderSettingsPanel}
+            render={(state) =>
+              renderSettingsPanel(state, { includeWorkspaceScope: false })
+            }
           />
         ) : (
           renderSettingsPanel(targetedWorkspaceSettingsState)

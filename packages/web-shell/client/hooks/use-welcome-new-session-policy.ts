@@ -427,7 +427,13 @@ export function withPolicyPreviewRefresh<
 >(
   settingsState: T,
   sessionActions: Parameters<typeof refreshPolicyPreviewAfterSettingSave>[0],
+  options: { includeWorkspaceScope?: boolean } = {},
 ): T {
+  const includeWorkspaceScope = options.includeWorkspaceScope ?? true;
+  const refreshAfterSave = async (scope: 'workspace' | 'user', key: string) => {
+    if (!includeWorkspaceScope && scope === 'workspace') return;
+    await refreshPolicyPreviewAfterSettingSave(sessionActions, key);
+  };
   const setValue = settingsState.setValue;
   const unsetValue = settingsState.unsetValue;
   const wrapped = {
@@ -440,7 +446,7 @@ export function withPolicyPreviewRefresh<
             value: unknown,
           ) => {
             const result = await setValue(scope, key, value);
-            await refreshPolicyPreviewAfterSettingSave(sessionActions, key);
+            await refreshAfterSave(scope, key);
             return result;
           },
         }
@@ -449,7 +455,7 @@ export function withPolicyPreviewRefresh<
       ? {
           unsetValue: async (scope: 'workspace' | 'user', key: string) => {
             const result = await unsetValue(scope, key);
-            await refreshPolicyPreviewAfterSettingSave(sessionActions, key);
+            await refreshAfterSave(scope, key);
             return result;
           },
         }
