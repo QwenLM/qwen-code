@@ -917,3 +917,80 @@ it('recovers seen fingerprints after a cold restart without a snapshot', async (
   expect(accept).toHaveBeenCalledTimes(1);
   await inbox.stop();
 });
+
+it('persists a pending recovery before a failing startup recoverRef', () => {
+  const file = join(root, 'runner.json');
+  const fingerprint = (id: string) => (id === 'pr' ? 'fp-1' : undefined);
+  let events: InboxEvent[] = [];
+  let notify: (() => void) | undefined;
+  const options = (
+    restored: boolean,
+    recoverRef?: InboxRunnerOptions['recoverRef'],
+  ): InboxRunnerOptions => {
+    const accept = vi.fn<InboxRunnerOptions['accept']>(() => true);
+    return {
+      file,
+      inbox: {
+        current: () => events,
+        subscribe(listener) {
+          notify = listener;
+          return () => {
+            notify = undefined;
+          };
+        },
+        fingerprint,
+        refs: () => events,
+        restored,
+      },
+      settings: () => ({
+        revision: 1,
+        mode: 'automatic',
+        workspaceIds: ['a'],
+        limits: {
+          maxConcurrentDecisions: 2,
+          maxConcurrentTasks: 2,
+          maxTasksPerWorkspace: 1,
+          maxModelCallsPerHour: 60,
+          maxNewSessionsPerDay: 10,
+          maxAttemptsPerCase: 2,
+        },
+      }),
+      trusted: () => true,
+      recoverRef,
+      accept,
+      work: () => [],
+      decide: vi.fn<InboxRunnerOptions['decide']>(async () => {}),
+      execute: vi.fn<InboxRunnerOptions['execute']>(async () => {}),
+    };
+  };
+  runner = startInboxAgentRunner(options(false));
+  events = [event('v1')];
+  notify?.();
+  expect(JSON.parse(readFileSync(file, 'utf8')).seen).toContain(
+    JSON.stringify(['pr', 'v1']),
+  );
+  runner.stop();
+
+  events = [event('v2')];
+  const failed = vi.fn<NonNullable<InboxRunnerOptions['recoverRef']>>(() => {
+    throw new Error('write failed');
+  });
+  runner = startInboxAgentRunner(options(false, failed));
+  expect(failed).toHaveBeenCalled();
+  const afterFailure = JSON.parse(readFileSync(file, 'utf8'));
+  expect(afterFailure.recovering).toEqual(['pr']);
+  expect(afterFailure.seen).toContain(JSON.stringify(['pr', 'v1']));
+  runner.stop();
+
+  const recovered = vi.fn<NonNullable<InboxRunnerOptions['recoverRef']>>();
+  const third = options(true, recovered);
+  runner = startInboxAgentRunner(third);
+  expect(recovered).toHaveBeenCalledWith(
+    { id: 'pr', version: 'v1' },
+    { id: 'pr', version: 'v2' },
+  );
+  expect(third.accept).not.toHaveBeenCalled();
+  const afterRestart = JSON.parse(readFileSync(file, 'utf8'));
+  expect(afterRestart.seen).toContain(JSON.stringify(['pr', 'v2']));
+  expect(afterRestart.recovering).toEqual([]);
+});

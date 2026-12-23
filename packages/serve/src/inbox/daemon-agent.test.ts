@@ -894,6 +894,64 @@ it.each(['missing', 'seen', 'baseline'] as const)(
   },
 );
 
+it('keeps a pre-enable baseline across an unrelated admission and restored restart', async () => {
+  const adapters = {
+    resolvePr: (event: InboxEvent) => ({
+      repository: 'github.com/o/r',
+      pr: event.id === 'other' ? 8 : 7,
+    }),
+  };
+  const fingerprint = (id: string) =>
+    id === 'pr' ? 'fp-a' : id === 'other' ? 'fp-b' : undefined;
+  const a: InboxEvent = {
+    id: 'pr',
+    version: 'v1',
+    workspaceId: 'a',
+    sessionId: 's',
+    summary: 'PR ready',
+    kind: 'pr_ready_to_merge',
+    occurredAt: 1,
+  };
+  const b: InboxEvent = {
+    id: 'other',
+    version: 'w1',
+    workspaceId: 'a',
+    sessionId: 's',
+    summary: 'PR attention',
+    kind: 'pr_attention',
+    occurredAt: 1,
+  };
+  const c: InboxEvent = {
+    id: 'third',
+    version: 'x1',
+    workspaceId: 'a',
+    sessionId: 's',
+    summary: 'PR attention',
+    kind: 'pr_attention',
+    occurredAt: 1,
+  };
+  const first = start(adapters, [a], { fingerprint, restored: false });
+  await first.enable();
+  expect((await first.get('/cases')).body.items).toEqual([]);
+  await stop();
+  const journal = join(home, 'audit.runner');
+  const second = start(adapters, [], { fingerprint, restored: false });
+  second.emit(b);
+  expect((await second.get('/cases')).body.items).toMatchObject([
+    { state: 'pending' },
+  ]);
+  expect(JSON.parse(readFileSync(journal, 'utf8')).recovering).toContain('pr');
+  await stop();
+  const third = start(adapters, [b], { fingerprint, restored: true });
+  third.emit(b, c);
+  expect((await third.get('/cases')).body.items).toHaveLength(2);
+  expect(JSON.parse(readFileSync(journal, 'utf8')).recovering).toContain('pr');
+  third.emit(b, c, { ...a, version: 'v3' });
+  const items = (await third.get('/cases')).body.items;
+  expect(items).toHaveLength(2);
+  expect(JSON.parse(readFileSync(journal, 'utf8')).recovering).toEqual([]);
+});
+
 it('isolates a damaged journal from settings and does not overwrite it', async () => {
   const file = join(home, 'audit.cases');
   writeFileSync(file, '{', { mode: 0o600 });

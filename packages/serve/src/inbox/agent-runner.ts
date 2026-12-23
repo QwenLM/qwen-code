@@ -207,7 +207,42 @@ export function startInboxAgentRunner(options: InboxRunnerOptions) {
     const closed = new Set(inbox.closedIds?.() ?? []);
     const recovering = new Set(state.recovering ?? []);
     let recoveringChanged = false;
+    const unfiltered = inbox.refs?.() ?? events;
+    const liveRefs = new Set(unfiltered.map(ref));
+    const versionById = new Map(unfiltered.map((e) => [e.id, e.version]));
     const currentById = new Map(snapshot.map((e) => [e.id, e]));
+    for (const raw of state.baseline) {
+      const stored = parseRef(raw);
+      if (!stored || closed.has(stored.id)) continue;
+      const event = currentById.get(stored.id);
+      if (event?.version === stored.version) continue;
+      if (
+        !baselineRecovered.has(stored.id) &&
+        !recovering.has(stored.id) &&
+        inbox.restored !== true
+      ) {
+        recovering.add(stored.id);
+        recoveringChanged = true;
+      }
+    }
+    for (const raw of state.seen) {
+      const stored = parseRef(raw);
+      if (!stored || closed.has(stored.id) || liveRefs.has(raw)) continue;
+      if (
+        !seenRecovered.has(stored.id) &&
+        !recovering.has(stored.id) &&
+        inbox.restored !== true
+      ) {
+        recovering.add(stored.id);
+        recoveringChanged = true;
+      }
+    }
+    if (recoveringChanged) {
+      state = { ...state, recovering: [...recovering] };
+      needsFlush = true;
+      save(state);
+      needsFlush = false;
+    }
     const baseline = [...state.baseline];
     const baselineFingerprints = { ...state.baselineFingerprints };
     const detachedBaseline: string[] = [];
@@ -221,6 +256,7 @@ export function startInboxAgentRunner(options: InboxRunnerOptions) {
         i--;
         delete baselineFingerprints[stored.id];
         baselineRecovered.delete(stored.id);
+        if (recovering.delete(stored.id)) recoveringChanged = true;
         baselineChanged = true;
         continue;
       }
@@ -229,6 +265,7 @@ export function startInboxAgentRunner(options: InboxRunnerOptions) {
       const fingerprint = inbox.fingerprint?.(event.id);
       if (event.version === stored.version) {
         baselineRecovered.add(stored.id);
+        if (recovering.delete(stored.id)) recoveringChanged = true;
         if (
           fingerprint !== undefined &&
           baselineFingerprints[stored.id] === undefined
@@ -239,19 +276,22 @@ export function startInboxAgentRunner(options: InboxRunnerOptions) {
         continue;
       }
       const storedFingerprint = baselineFingerprints[stored.id];
-      if (
-        inbox.restored !== true &&
+      const awaitingBaselineRecovery =
         !baselineRecovered.has(stored.id) &&
+        (recovering.has(stored.id) || inbox.restored !== true);
+      if (
+        awaitingBaselineRecovery &&
         fingerprint !== undefined &&
         storedFingerprint !== undefined &&
         storedFingerprint === fingerprint
       ) {
         options.recoverRef?.(
           { id: stored.id, version: stored.version },
-          { id: event.id, version: event.version },
+          { id: stored.id, version: event.version },
         );
         baseline[i] = ref(event);
         baselineRecovered.add(stored.id);
+        if (recovering.delete(stored.id)) recoveringChanged = true;
         baselineChanged = true;
       } else if (
         fingerprint !== undefined &&
@@ -262,6 +302,7 @@ export function startInboxAgentRunner(options: InboxRunnerOptions) {
         i--;
         delete baselineFingerprints[stored.id];
         baselineRecovered.delete(stored.id);
+        if (recovering.delete(stored.id)) recoveringChanged = true;
         detachedBaseline.push(storedRef);
         baselineChanged = true;
       }
@@ -277,9 +318,6 @@ export function startInboxAgentRunner(options: InboxRunnerOptions) {
       };
       needsFlush = true;
     }
-    const unfiltered = inbox.refs?.() ?? events;
-    const liveRefs = new Set(unfiltered.map(ref));
-    const versionById = new Map(unfiltered.map((e) => [e.id, e.version]));
     const seenFingerprints = { ...state.seenFingerprints };
     const seen = new Set<string>();
     const staleSeen: Array<{
@@ -371,13 +409,13 @@ export function startInboxAgentRunner(options: InboxRunnerOptions) {
       }
       seenChanged = true;
     }
-    const retainedSeenIds = new Set<string>();
-    for (const raw of seen) {
+    const retainedRecoveryIds = new Set<string>();
+    for (const raw of [...baseline, ...seen]) {
       const parsed = parseRef(raw);
-      if (parsed) retainedSeenIds.add(parsed.id);
+      if (parsed) retainedRecoveryIds.add(parsed.id);
     }
     for (const id of [...recovering]) {
-      if (!retainedSeenIds.has(id)) {
+      if (!retainedRecoveryIds.has(id)) {
         recovering.delete(id);
         recoveringChanged = true;
       }
@@ -482,8 +520,19 @@ export function startInboxAgentRunner(options: InboxRunnerOptions) {
         if (fingerprint !== undefined)
           nextSeenFingerprints[event.id] = fingerprint;
       }
+      const acceptedIds = new Set(acceptedEvents.map((event) => event.id));
       const nextSeen = new Set<string>();
       const nextRecovering = new Set<string>();
+      for (const raw of state.baseline) {
+        const parsed = parseRef(raw);
+        if (
+          parsed &&
+          recovering.has(parsed.id) &&
+          !baselineRecovered.has(parsed.id) &&
+          !acceptedIds.has(parsed.id)
+        )
+          nextRecovering.add(parsed.id);
+      }
       for (const entry of state.seen) {
         if (liveRefs.has(entry)) {
           nextSeen.add(entry);
