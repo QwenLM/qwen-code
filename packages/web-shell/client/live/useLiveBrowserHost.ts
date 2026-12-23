@@ -136,7 +136,10 @@ export interface UseLiveBrowserHostResult {
   /** Must run inside a user gesture: it asks for the microphone. */
   connect: (options?: { takeover?: boolean }) => void;
   disconnect: () => void;
-  muteLocally: (update: DaemonLiveMuteUpdate) => void;
+  muteLocally: (
+    update: DaemonLiveMuteUpdate,
+  ) => ((ack: DaemonLiveStatus) => void) | undefined;
+  localMute?: DaemonLiveMuteUpdate;
   /** What the model can see, and when it last looked. */
   screenShare: LiveScreenShareState;
   /** Must run inside a user gesture: it asks which screen to share. */
@@ -175,7 +178,7 @@ interface HostResources {
   worklet?: AudioWorkletNode;
   sink?: GainNode;
   player?: PcmPlayer;
-  pendingMute?: DaemonLiveMuteUpdate;
+  localMute?: DaemonLiveMuteUpdate;
 }
 
 function closeReasonFor(
@@ -226,6 +229,7 @@ export function useLiveBrowserHost({
   const { language } = useI18n();
   const [errorMessage, setErrorMessage] = useState<HostErrorMessage>();
   const [captureMode, setCaptureMode] = useState<LiveCaptureMode>();
+  const [localMute, setLocalMute] = useState<DaemonLiveMuteUpdate>();
   const [screenShare, setScreenShare] = useState<LiveScreenShareState>(() => ({
     supported: canShareScreen(),
     sharing: false,
@@ -385,6 +389,7 @@ export function useLiveBrowserHost({
     setScreenFeed({ supported: false, phase: 'idle' });
     const resources = resourcesRef.current;
     resourcesRef.current = {};
+    setLocalMute(undefined);
     if (resources.processor) resources.processor.onaudioprocess = null;
     resources.processor?.disconnect();
     if (resources.worklet) {
@@ -449,23 +454,39 @@ export function useLiveBrowserHost({
   const muteLocally = useCallback((update: DaemonLiveMuteUpdate) => {
     const resources = resourcesRef.current;
     const status = statusRef.current;
-    if (!status) return;
-    // A mute takes effect before the next audio callback. Unmute waits for
-    // the ordered host.state, even when the preceding HTTP mute failed.
-    const pending = (resources.pendingMute ??= {});
-    if (update.inputMuted === false) delete pending.inputMuted;
-    if (update.outputMuted === false) delete pending.outputMuted;
-    if (!update.inputMuted && !update.outputMuted) return;
+    if (!status) return undefined;
+    // A push has no request ID: it may acknowledge an older mute/unmute pair.
+    // Keep a local mute until this tab's explicit unmute succeeds.
+    const local = { ...resources.localMute };
     if (update.inputMuted) {
-      pending.inputMuted = true;
+      local.inputMuted = true;
       inputLevelRef.current = SILENT_INPUT;
     }
     if (update.outputMuted) {
-      pending.outputMuted = true;
+      local.outputMuted = true;
       resources.player?.setMuted(true);
     }
-    statusRef.current = { ...status, ...pending };
-    onStatusRef.current?.(statusRef.current);
+    resources.localMute = local;
+    setLocalMute(local);
+    if (update.inputMuted !== false && update.outputMuted !== false)
+      return undefined;
+    return (ack: DaemonLiveStatus) => {
+      if (
+        resourcesRef.current.localMute !== local ||
+        ack.callId !== status.callId
+      )
+        return;
+      const next = { ...local };
+      if (update.inputMuted === false && ack.inputMuted === false)
+        delete next.inputMuted;
+      if (update.outputMuted === false && ack.outputMuted === false)
+        delete next.outputMuted;
+      resources.localMute = next;
+      setLocalMute(next);
+      resources.player?.setMuted(
+        Boolean(next.outputMuted || statusRef.current?.outputMuted),
+      );
+    };
   }, []);
 
   const connect = useCallback(
@@ -673,6 +694,8 @@ export function useLiveBrowserHost({
           );
         };
 
+        // A new lease can initially see the *previous* host's stopping call.
+        let carriedCall = false;
         ws.onmessage = (event: MessageEvent) => {
           if (!isCurrent()) return;
           if (typeof event.data !== 'string') {
@@ -692,14 +715,8 @@ export function useLiveBrowserHost({
             case 'host.welcome':
             case 'host.state': {
               const status = message['status'] as DaemonLiveStatus | undefined;
-              const previous = statusRef.current?.state;
-              const hadCall =
-                previous &&
-                (previous === 'starting' ||
-                  previous === 'stopping' ||
-                  STREAMING_STATES.has(previous));
               if (
-                hadCall &&
+                carriedCall &&
                 status &&
                 (status.state === 'idle' ||
                   status.state === 'error' ||
@@ -721,22 +738,26 @@ export function useLiveBrowserHost({
                 typeof message['epoch'] === 'number' &&
                 message['epoch'] !== epochRef.current
               ) {
-                if (hadCall) stopSharingScreen();
+                if (carriedCall) stopSharingScreen();
                 else stopScreenFeed();
                 epochRef.current = message['epoch'];
               }
               if (status) {
+                if (
+                  status.state === 'starting' ||
+                  STREAMING_STATES.has(status.state)
+                )
+                  carriedCall = true;
                 if (status.state === 'stopping') stopSharingScreen();
                 if (!STREAMING_STATES.has(status.state)) stopScreenFeed();
-                const pending = resourcesRef.current.pendingMute;
-                if (pending) {
-                  if (status.inputMuted) delete pending.inputMuted;
-                  if (status.outputMuted) delete pending.outputMuted;
-                }
-                const effective = pending ? { ...status, ...pending } : status;
-                statusRef.current = effective;
-                player.setMuted(effective.outputMuted === true);
-                onStatusRef.current?.(effective);
+                statusRef.current = status;
+                player.setMuted(
+                  Boolean(
+                    resourcesRef.current.localMute?.outputMuted ||
+                      status.outputMuted,
+                  ),
+                );
+                onStatusRef.current?.(status);
               }
               if (message['type'] === 'host.welcome') {
                 feedSupportedRef.current = message['screenFeedV1'] === true;
@@ -923,6 +944,7 @@ export function useLiveBrowserHost({
           if (
             ws.readyState !== WebSocket.OPEN ||
             !status ||
+            resourcesRef.current.localMute?.inputMuted ||
             status.inputMuted === true
           ) {
             // No socket, or muted: the meter reads zero rather than freezing
@@ -1010,6 +1032,7 @@ export function useLiveBrowserHost({
     connect,
     disconnect,
     muteLocally,
+    localMute,
     screenShare,
     startSharingScreen,
     stopSharingScreen,

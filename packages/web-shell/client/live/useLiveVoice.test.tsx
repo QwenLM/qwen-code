@@ -183,6 +183,26 @@ describe('useLiveVoice', () => {
       expect(mocks.liveStatus).toHaveBeenCalledTimes(3);
     });
 
+    it('keeps a confirmed call controllable when the start response fails late', async () => {
+      mocks.liveStatus.mockResolvedValue(idle);
+      await act(async () => root.render(<Harness />));
+      mocks.client.startLive.mockImplementationOnce(async () => {
+        browserHostMock.onStatus?.({
+          ...idle,
+          state: 'listening',
+          callId: 'established',
+        });
+        throw new Error('request timed out');
+      });
+      await act(async () => live.start('new'));
+      expect(live.status).toMatchObject({
+        state: 'listening',
+        callId: 'established',
+        message: 'request timed out',
+      });
+      expect(live.mutating).toBe(false);
+    });
+
     it('refreshes on demand, visibility and focus but skips hidden ticks and focus', async () => {
       const visibility = vi.spyOn(document, 'visibilityState', 'get');
       mocks.liveStatus.mockResolvedValue(idle);

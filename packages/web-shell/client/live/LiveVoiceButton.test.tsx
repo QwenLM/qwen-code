@@ -759,6 +759,17 @@ describe('LiveVoiceButton as a browser Host', () => {
     expect(mocks.result.browserHost.connect).toHaveBeenCalledWith({
       takeover: true,
     });
+    mocks.result.browserHost.phase = 'connected';
+    act(() => mounted.at(-1)!.root.render(<LiveVoiceButton />));
+    mocks.result.browserHost.phase = 'idle';
+    mocks.result.status = {
+      ...mocks.result.status,
+      state: 'idle',
+      host: undefined,
+    };
+    act(() => mounted.at(-1)!.root.render(<LiveVoiceButton />));
+    expect(mocks.result.browserHost.connect).toHaveBeenCalledOnce();
+    expect(mocks.result.start).not.toHaveBeenCalled();
   });
 
   it.each([false, true])(
@@ -784,6 +795,10 @@ describe('LiveVoiceButton as a browser Host', () => {
       });
 
       mocks.result.browserHost.phase = 'connected';
+      mocks.result.status.state = 'stopping';
+      act(() => mounted.at(-1)!.root.render(<LiveVoiceButton {...props} />));
+      expect(mocks.result.start).not.toHaveBeenCalled();
+      mocks.result.status = { ...mocks.result.status, state: 'idle' };
       act(() => mounted.at(-1)!.root.render(<LiveVoiceButton {...props} />));
       expect(mocks.result.start).toHaveBeenCalledExactlyOnceWith('new');
     },

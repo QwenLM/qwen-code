@@ -205,9 +205,8 @@ export function useLiveVoice(): UseLiveVoiceResult {
       setLoading(false);
       setMutating(true);
       try {
-        const result = operation();
         const pollGeneration = pollGenerationRef.current;
-        const next = await result;
+        const next = await operation();
         if (
           mountedRef.current &&
           generationRef.current === mutationGeneration &&
@@ -226,7 +225,8 @@ export function useLiveVoice(): UseLiveVoiceResult {
               ? error.message
               : String(error);
           setStatus((previous) =>
-            action === 'mute' && previous
+            previous &&
+            (action === 'mute' || (action === 'start' && previous.callId))
               ? { ...previous, message }
               : unavailableStatus(message),
           );
@@ -329,9 +329,11 @@ export function useLiveVoice(): UseLiveVoiceResult {
   const { muteLocally } = browserHost;
   const setMute = useCallback(
     async (update: DaemonLiveMuteUpdate) =>
-      mutate('mute', () => {
-        muteLocally(update);
-        return workspace.client.setLiveMute(update);
+      mutate('mute', async () => {
+        const confirmUnmute = muteLocally(update);
+        const next = await workspace.client.setLiveMute(update);
+        confirmUnmute?.(next);
+        return next;
       }),
     [mutate, muteLocally, workspace.client],
   );
@@ -380,7 +382,9 @@ export function useLiveVoice(): UseLiveVoiceResult {
     browserHost,
     status:
       availability === 'available'
-        ? status
+        ? localHost && browserHost.localMute
+          ? { ...status, ...browserHost.localMute }
+          : status
         : unavailableStatus(
             t(
               availability === 'auth-required'

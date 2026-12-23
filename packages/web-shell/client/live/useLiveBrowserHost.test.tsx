@@ -999,9 +999,13 @@ describe('useLiveBrowserHost', () => {
     expect(ws.audio()).toHaveLength(1);
     expect(MockAudioContext.sources).toHaveLength(1);
 
-    act(() => host!.muteLocally({ inputMuted: true, outputMuted: true }));
+    act(() => {
+      host!.muteLocally({ inputMuted: true, outputMuted: true });
+    });
     expect(MockAudioContext.sources[0]?.stop).toHaveBeenCalledOnce();
-    for (const muted of [false, true]) {
+    // Old mute/unmute frames from a previous toggle can arrive after the
+    // latest HTTP request was sent, in order but on a different transport.
+    for (const muted of [false, true, false, true]) {
       act(() => push(muted));
       speak();
       ws.receiveAudio(1, [1]);
@@ -1009,14 +1013,40 @@ describe('useLiveBrowserHost', () => {
       expect(MockAudioContext.sources).toHaveLength(1);
       expect(host!.inputLevel.current.level).toBe(0);
     }
-    act(() => host!.muteLocally({ inputMuted: false, outputMuted: false }));
+    let confirm!: NonNullable<
+      ReturnType<UseLiveBrowserHostResult['muteLocally']>
+    >;
+    act(() => {
+      confirm = host!.muteLocally({ inputMuted: false, outputMuted: false })!;
+      push(false);
+    });
     speak();
     expect(ws.audio()).toHaveLength(1);
-    act(() => push(false));
+    act(() =>
+      confirm({
+        v: 1,
+        state: 'speaking',
+        available: true,
+        shortcut: '',
+        inputMuted: false,
+        outputMuted: false,
+      }),
+    );
     speak();
     ws.receiveAudio(1, [1]);
     expect(ws.audio()).toHaveLength(2);
     expect(MockAudioContext.sources).toHaveLength(2);
+  });
+
+  it('keeps a fresh lease while the previous host finishes stopping', async () => {
+    await render();
+    const ws = await connected({ takeover: true });
+    act(() => {
+      ws.receive({ type: 'host.state', epoch: 1, status: status('stopping') });
+      ws.receive({ type: 'host.state', epoch: 2, status: status('idle') });
+    });
+    expect(track.stop).not.toHaveBeenCalled();
+    expect(host!.phase).toBe('connected');
   });
 
   it.each(['idle', 'error', 'unavailable'])(

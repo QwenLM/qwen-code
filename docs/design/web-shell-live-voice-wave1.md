@@ -20,7 +20,9 @@ reconnect, or change dictation.
 
 - **Media and controls.** In `useLiveBrowserHost`, gate outgoing audio and
   mute the player synchronously on local mute. A stale status must not undo
-  the user's choice. Do not resume on a failed mute. In `useLiveVoice` and
+  the user's choice. Keep this tab muted even if the request fails or another
+  controller unmutes the daemon. Only a confirmed local unmute or release of
+  the browser host clears that protection. In `useLiveVoice` and
   `LiveVoiceButton`, keep controls usable during reads, allow stop to take
   priority over a pending action, and release local media without waiting for
   HTTP. Do not let late results revive a stopped call. Only the owning tab

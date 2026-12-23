@@ -328,6 +328,14 @@ export const LiveVoiceButton = forwardRef<
       }
     }
     if (browserHost.phase !== 'idle') autoConnectRequested.current = false;
+    if (
+      browserHost.phase === 'connected' &&
+      statusActive &&
+      status?.state !== 'stopping' &&
+      !reconnectOwnHost.current
+    ) {
+      autoStartPending.current = false;
+    }
     if (autoStartPending.current && !autoConnectRequested.current) {
       connectBrowserHostIfNeeded(true);
     }
@@ -339,6 +347,7 @@ export const LiveVoiceButton = forwardRef<
     connectBrowserHostIfNeeded,
     browserHost.phase,
     statusActive,
+    status?.state,
     providerBlocked,
   ]);
   useEffect(() => {
@@ -404,7 +413,8 @@ export const LiveVoiceButton = forwardRef<
       status?.blocker === 'host_disconnected');
   const canCancel =
     connecting ||
-    (starting && !active) ||
+    (!active && (starting || mode === 'self')) ||
+    (status?.state === 'stopping' && mode === 'self') ||
     (status?.state === 'starting' &&
       (mode === 'self' || requestedStart.current));
   const changeOpen = (nextOpen: boolean) => {
