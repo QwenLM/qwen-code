@@ -291,13 +291,7 @@ interface ComputePrSuggestionsParams {
 }
 
 function isFixSubmitKind(kind: string): boolean {
-  return (
-    kind === 'conflict' ||
-    kind === 'ci' ||
-    kind === 'review' ||
-    kind === 'all' ||
-    kind === 'deep'
-  );
+  return kind !== 'comment' && kind !== 'analyze';
 }
 
 function isConflictSubmitKind(kind: string, hasConflict: boolean): boolean {

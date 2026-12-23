@@ -320,4 +320,54 @@ describe('PrSuggestions C2+C4+C5 integrated flow', () => {
     await Promise.resolve();
     expect(submit).not.toHaveBeenCalled();
   });
+
+  it('precompresses non-read-only changes requested fix actions before dispatch', async () => {
+    const compactSession = vi.fn(async () => undefined);
+    const submit = vi.fn((_prompt: string, commit?: () => void) => {
+      commit?.();
+      return true;
+    });
+    const session = makeConflictSession();
+    Object.assign(session.prs![0]!.activity!, {
+      mergeable: 'clean',
+      mergeStateStatus: 'clean',
+      checks: 'passing',
+      reviewDecision: 'changes_requested',
+    });
+
+    render(
+      <Harness
+        session={session}
+        language="en"
+        options={{
+          watch: null,
+          fill: vi.fn(() => true),
+          submit,
+          clear: vi.fn(),
+          precompress: {
+            sessionId: 'sess-conflict-int',
+            workspaceCwd: '/repo/qwen-code',
+            tokenCount: 329_118,
+            contextWindow: 400_000,
+            cooldownStore: new Map(),
+            compactSession,
+          },
+        }}
+      />,
+    );
+
+    const detailButton = Array.from(
+      screen.getByTestId('details').querySelectorAll('button'),
+    ).find((btn) => btn.textContent?.includes('Apply requests & push'));
+    expect(detailButton).toBeTruthy();
+    fireEvent.click(detailButton!);
+
+    await waitFor(() => {
+      expect(compactSession).toHaveBeenCalledTimes(1);
+      expect(submit).toHaveBeenCalledTimes(1);
+    });
+    expect(compactSession.mock.invocationCallOrder[0]!).toBeLessThan(
+      submit.mock.invocationCallOrder[0]!,
+    );
+  });
 });

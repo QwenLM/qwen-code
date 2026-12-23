@@ -4,7 +4,7 @@
 
 ## Status
 
-Implemented locally on `feat/conflict-c1-c5-integrated` (based on `origin/main` `0a63eeae7475`).
+Implemented on `feat/conflict-c1-c5-integrated` (PR #21946), synced with `origin/main`.
 
 ## Problem Statement
 
@@ -35,7 +35,7 @@ Live profiling of a real PR conflict event in Daemon Web Shell (`session 67aa096
 
 ## Proposed Solution & Design Decisions
 
-### C1: Worktree Default Base Freshness (`packages/serve/routes/session/worktree-default-base.ts`)
+### C1: Worktree Default Base Freshness (`packages/serve/src/routes/session/worktree-default-base.ts`)
 
 - `inspectWorktreeBaseFreshness(workspaceCwd)` runs local-only git probes (`--no-optional-locks`, `NO_EXEC_CONFIG`, 5s timeout, fail-open) to resolve `refs/remotes/origin/HEAD` (fallback `origin/main`, `origin/master`), compute `behindCount` / `aheadCount`, and detect `isShallow` / `unrelatedHistories`.
 - `resolveDefaultWorktreeBase(args)` upgrades the base commit to `remoteDefaultCommit` (setting `carryDirtyState: false`) **only** when all four safety invariants hold:
@@ -49,10 +49,10 @@ Live profiling of a real PR conflict event in Daemon Web Shell (`session 67aa096
 
 - **Core preflight (`packages/core/src/utils/git-conflict-preflight.ts`)**: Runs `git merge-tree --write-tree --name-only --no-messages -z <baseSha> <headSha>` with strict ref validation (`isSafeGitBaseRef`), bounded file list (`maxFiles = 30`), `behindCount` / `aheadCount`, `isShallow`, and `partialCloneFilter`. When `merge-base` is absent or `merge-tree` reports unrelated histories on a shallow repository, returns `status: 'unavailable', reason: 'shallow_unrelated_histories'` instead of generic `'error'`.
 - **Shared prompt builder (`packages/core/src/utils/pr-conflict-prompt.ts`)**: Zero-Node-dependency 5-language (`en`, `zh-CN`, `zh-TW`, `ru`, `ar`) prompt builder injecting branch context, behind count, bounded conflicted file list, safe shallow deepen instructions (explicitly forbidding `--allow-unrelated-histories`), `git diff --name-only --diff-filter=U` guardrail, deleted/renamed symbol reference check, targeted verification, post-push `mergeable` re-read, and no-auto-merge guardrail. Consumed by `inbox/plan.ts` and `autofix-central-driver.ts`, and mirrored without Node imports in `packages/web-shell/client/components/status-actions/pr-messages.ts`.
-- **Daemon read route (`packages/serve/routes/workspace-git-conflict-preflight.ts`)**: `GET /workspaces/:workspace/git/conflict-preflight` (`selected-runtime` ownership, strict trust & generation guard, no primary fallback). Optional `sessionId` resolves and verifies the owned managed worktree (containment + `git-common-dir` + strict sidecar + marker + `gitdir` back-pointer) and fails closed with `400 invalid_session_worktree`.
+- **Daemon read route (`packages/serve/src/routes/workspace-git-conflict-preflight.ts`)**: `GET /workspaces/:workspace/git/conflict-preflight` (`selected-runtime` ownership, strict trust & generation guard, no primary fallback). Optional `sessionId` resolves and verifies the owned managed worktree (containment + `git-common-dir` + strict sidecar + marker + `gitdir` back-pointer) and fails closed with `400 invalid_session_worktree`.
 - **SDK & Web Shell wiring**: `WorkspaceDaemonClient.getGitConflictPreflight` (`packages/sdk-typescript/src/daemon/git-conflict-preflight.ts`) is wired into `App.tsx` via `createWorkspaceConflictPreflightFetcher` (`pr-suggestion-runtime.ts`) and consumed fail-open inside `usePrSuggestions`.
 
-### C3: Fast Bind & Unknown-Mergeable Refresh (`packages/serve/server/session-pr-fast-refresh.ts`)
+### C3: Fast Bind & Unknown-Mergeable Refresh (`packages/serve/src/server/session-pr-fast-refresh.ts`)
 
 - `SessionPrFastRefreshScheduler` schedules a debounced single-PR refresh (`bindDelayMs = 6_000`) when `PATCH /session/:id/metadata` or `PATCH /workspaces/:workspace/session/:id/metadata` persists a newly bound PR.
 - Whenever a single-PR refresh or periodic sweep observes an open PR with `mergeable === 'unknown'`, schedules bounded short-backoff retries (`[20_000, 60_000]` ms, max 2 attempts per `(workspace, sessionId, prNumber, headSha)`), bounded by LRU map capacity (`maxTrackedKeys = 512`), generation/draining checks, in-flight deduplication, and `.unref()` timers cleaned up on `dispose()` / `stopWatch()`.
@@ -79,9 +79,9 @@ Live profiling of a real PR conflict event in Daemon Web Shell (`session 67aa096
 
 ## Validation Plan & Acceptance Criteria
 
-1. **Unit & integration tests**: Focused Vitest suites across `packages/core`, `packages/sdk-typescript`, `packages/cli`, and `packages/web-shell` covering C1–C5 and cross-slice integration (`PrSuggestions.integrated.test.tsx`, `pr-suggestion-runtime.test.ts`).
+1. **Unit & integration tests**: Focused Vitest suites across `packages/core`, `packages/sdk-typescript`, `packages/serve`, and `packages/web-shell` covering C1–C5 and cross-slice integration (`PrSuggestions.integrated.test.tsx`, `pr-suggestion-runtime.test.ts`).
 2. **Real git verification**: Real temporary git repositories verifying both multi-file `merge-tree` conflict detection and real shallow disjoint-history (`shallow_unrelated_histories`) detection, plus clean vs dirty vs ahead worktree base upgrade invariants.
-3. **Build, typecheck & static gates**: Workspace builds (`core` → `acp-bridge` → `sdk-typescript` → `cli` → `web-shell`), `tsc --noEmit`, `sdk-typescript` `typecheck:public-surface`, `scripts/ts-file-size-ratchet.mjs --base 0a63eeae7475`, Oxlint, ESLint, and Prettier all pass with 0 errors.
+3. **Build, typecheck & static gates**: Workspace builds (`core` → `acp-bridge` → `sdk-typescript` → `cli` → `serve` → `web-shell`), `tsc --noEmit`, `sdk-typescript` `typecheck:public-surface`, `scripts/ts-file-size-ratchet.mjs --base origin/main`, Oxlint, ESLint, and Prettier all pass with 0 errors.
 4. **Target operational metrics**:
    - Clean default worktree lag behind `origin/main`: `0` commits (down from `404`).
    - PR bind → conflict surfaced latency: `≤ 30–60s` (down from `9m 37s`).

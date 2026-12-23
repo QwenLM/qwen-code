@@ -4,7 +4,7 @@
 
 ## 状态
 
-已在本地集成分支 `feat/conflict-c1-c5-integrated` 完成实现（基于 `origin/main` `0a63eeae7475`）。
+已在集成分支 `feat/conflict-c1-c5-integrated`（PR #21946）完成实现，并已同步 `origin/main`。
 
 ## 问题背景
 
@@ -35,7 +35,7 @@
 
 ## 方案与设计决策
 
-### C1：Worktree 默认基线新鲜度（`packages/serve/routes/session/worktree-default-base.ts`）
+### C1：Worktree 默认基线新鲜度（`packages/serve/src/routes/session/worktree-default-base.ts`）
 
 - `inspectWorktreeBaseFreshness(workspaceCwd)` 仅用本地 git 探测（`--no-optional-locks`、`NO_EXEC_CONFIG`、5s 超时、fail-open）解析 `refs/remotes/origin/HEAD`（依次回退 `origin/main`、`origin/master`），计算 `behindCount` / `aheadCount`，并识别 `isShallow` / `unrelatedHistories`。
 - `resolveDefaultWorktreeBase(args)` **仅在同时满足四条安全不变量** 时升级至 `remoteDefaultCommit`（并置 `carryDirtyState: false`）：
@@ -49,10 +49,10 @@
 
 - **Core 预检（`packages/core/src/utils/git-conflict-preflight.ts`）**：执行 `git merge-tree --write-tree --name-only --no-messages -z <baseSha> <headSha>`，带严格 ref 校验（`isSafeGitBaseRef`）、文件列表上限（`maxFiles = 30`）、`behindCount` / `aheadCount`、`isShallow` 与 `partialCloneFilter`。当浅克隆无共同祖先或 `merge-tree` 报 unrelated histories 时显式返回 `status: 'unavailable', reason: 'shallow_unrelated_histories'`，不再笼统归为 `'error'`。
 - **共享提示词生成器（`packages/core/src/utils/pr-conflict-prompt.ts`）**：零 Node 依赖的 5 语言（`en` / `zh-CN` / `zh-TW` / `ru` / `ar`）结构化模板，注入分支名、落后提交数、有界冲突文件清单、安全浅克隆 deepen 恢复步骤（**明令禁止 `--allow-unrelated-histories`**）、`git diff --name-only --diff-filter=U` 护栏、删除/重命名符号新增引用复核、受影响范围验证、推后回读 `mergeable` 与禁止自动合并。被 `inbox/plan.ts`、`autofix-central-driver.ts` 复用，并在 `packages/web-shell/client/components/status-actions/pr-messages.ts` 中保持无 Node 依赖的同语义镜像。
-- **Daemon 只读路由（`packages/serve/routes/workspace-git-conflict-preflight.ts`）**：`GET /workspaces/:workspace/git/conflict-preflight`（`selected-runtime` 归属，严格校验 workspace 信任与 generation，绝不回落 primary runtime）。传 `sessionId` 时执行受控 worktree 完整归属校验（containment + `git-common-dir` + strict sidecar + marker + `gitdir` 反向指针），失败 fail-closed 返回 `400 invalid_session_worktree`。
+- **Daemon 只读路由（`packages/serve/src/routes/workspace-git-conflict-preflight.ts`）**：`GET /workspaces/:workspace/git/conflict-preflight`（`selected-runtime` 归属，严格校验 workspace 信任与 generation，绝不回落 primary runtime）。传 `sessionId` 时执行受控 worktree 完整归属校验（containment + `git-common-dir` + strict sidecar + marker + `gitdir` 反向指针），失败 fail-closed 返回 `400 invalid_session_worktree`。
 - **SDK 与 Web Shell 贯通**：在 `WorkspaceDaemonClient` 暴露 `getGitConflictPreflight`（`packages/sdk-typescript/src/daemon/git-conflict-preflight.ts`），经 `pr-suggestion-runtime.ts`（`createWorkspaceConflictPreflightFetcher`）在 `App.tsx` 接入 `usePrSuggestions`（fail-open）。
 
-### C3：PR 绑定快速首刷与 `unknown` 短退避复查（`packages/serve/server/session-pr-fast-refresh.ts`）
+### C3：PR 绑定快速首刷与 `unknown` 短退避复查（`packages/serve/src/server/session-pr-fast-refresh.ts`）
 
 - `SessionPrFastRefreshScheduler` 在 `PATCH /session/:id/metadata` 与 `PATCH /workspaces/:workspace/session/:id/metadata` 持久化新绑定 PR 后调度一次防抖单 PR 刷新（`bindDelayMs = 6_000`）。
 - 当单点刷新或周期观测返回 open PR 且 `mergeable === 'unknown'` 时，按 `[20_000, 60_000]` ms（每 `(workspace, sessionId, prNumber, headSha)` 最多 2 次）短退避复查；受 LRU 容量上限（`maxTrackedKeys = 512`）、generation/draining 守卫、并发去重及 `.unref()` 定时器保护，`dispose()` / `stopWatch()` 统一回收。
@@ -79,9 +79,9 @@
 
 ## 验证计划与验收标准
 
-1. **单元与跨片联调测试**：覆盖 `packages/core`、`packages/sdk-typescript`、`packages/cli`、`packages/web-shell` 全部 C1–C5 用例及新增联调测试（`PrSuggestions.integrated.test.tsx`、`pr-suggestion-runtime.test.ts`）。
+1. **单元与跨片联调测试**：覆盖 `packages/core`、`packages/sdk-typescript`、`packages/serve`、`packages/web-shell` 全部 C1–C5 用例及新增联调测试（`PrSuggestions.integrated.test.tsx`、`pr-suggestion-runtime.test.ts`）。
 2. **真实 Git 行为验证**：在真实临时仓库验证多文件 `merge-tree` 冲突预检、真实浅克隆断链（`shallow_unrelated_histories`）识别，以及干净/脏工作区/领先提交下的 worktree 基线升级不变量。
-3. **构建、类型与静态门禁**：顺依赖链完成构建（`core` → `acp-bridge` → `sdk-typescript` → `cli` → `web-shell`）、`tsc --noEmit`、`sdk-typescript` `typecheck:public-surface`、`scripts/ts-file-size-ratchet.mjs --base 0a63eeae7475`、Oxlint、ESLint、Prettier 全部 0 错。
+3. **构建、类型与静态门禁**：顺依赖链完成构建（`core` → `acp-bridge` → `sdk-typescript` → `cli` → `serve` → `web-shell`）、`tsc --noEmit`、`sdk-typescript` `typecheck:public-surface`、`scripts/ts-file-size-ratchet.mjs --base origin/main`、Oxlint、ESLint、Prettier 全部 0 错。
 4. **核心运行态指标目标**：
    - 干净新建默认 worktree 相对 `origin/main` 落后数：`0`（原 `404`）。
    - PR 绑定到冲突事件出现延迟：`≤ 30–60s`（原 `9m 37s`）。
