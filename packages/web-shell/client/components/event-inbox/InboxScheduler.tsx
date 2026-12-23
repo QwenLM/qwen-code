@@ -53,6 +53,7 @@ import {
   recordPreferenceApproval,
   resolveApprovalEventKind,
   usePreferenceStoreState,
+  type ApprovalEventKindSource,
 } from './inbox-preference-suggestions';
 import { InboxSchedulerSettings } from './InboxSchedulerSettings';
 import type { InboxDecisionSnapshot } from './use-inbox-decision-snapshot';
@@ -92,6 +93,67 @@ async function readPage(
     const items = page.items.filter((item) => states.includes(item.state));
     if (items.length || !page.nextCursor) return { ...page, items };
     cursor = page.nextCursor;
+  }
+}
+
+function parseInboxEventSnapshot(
+  value: unknown,
+): ApprovalEventKindSource[] | undefined {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return undefined;
+  }
+  const events = (value as { events?: unknown }).events;
+  if (!Array.isArray(events)) return undefined;
+  const parsed: ApprovalEventKindSource[] = [];
+  for (const entry of events) {
+    if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) {
+      continue;
+    }
+    const record = entry as Record<string, unknown>;
+    const { id, version, kind, workspaceId } = record;
+    if (
+      typeof id !== 'string' ||
+      id.length === 0 ||
+      typeof version !== 'string' ||
+      version.length === 0 ||
+      typeof kind !== 'string' ||
+      kind.length === 0 ||
+      (workspaceId !== undefined && typeof workspaceId !== 'string')
+    ) {
+      continue;
+    }
+    parsed.push(
+      workspaceId === undefined
+        ? { id, version, kind }
+        : { id, version, kind, workspaceId },
+    );
+  }
+  if (events.length > 0 && parsed.length === 0) return undefined;
+  return parsed;
+}
+
+async function fetchInboxEventSnapshot(
+  client: DaemonClient,
+  signal?: AbortSignal,
+): Promise<ApprovalEventKindSource[] | undefined> {
+  if (typeof client.requestRest !== 'function') return undefined;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 10_000);
+  const onAbort = () => controller.abort();
+  if (signal?.aborted) controller.abort();
+  else signal?.addEventListener('abort', onAbort, { once: true });
+  try {
+    const response = await client.requestRest('/daemon/inbox', {
+      method: 'GET',
+      signal: controller.signal,
+    });
+    if (!response.ok) return undefined;
+    return parseInboxEventSnapshot(await response.json());
+  } catch {
+    return undefined;
+  } finally {
+    clearTimeout(timeout);
+    signal?.removeEventListener('abort', onAbort);
   }
 }
 
@@ -423,15 +485,15 @@ export function InboxScheduler({
     }
     const approvedItem = item;
     const approvedProposal = proposal;
-    const approvedEventKind =
-      choice === 'accept'
-        ? resolveApprovalEventKind(
-            approvedItem.workspaceId,
-            approvedItem.eventRefs,
-            events,
-          )
-        : undefined;
     void run(async (signal) => {
+      const approvedEventKind =
+        choice === 'accept'
+          ? resolveApprovalEventKind(
+              approvedItem.workspaceId,
+              approvedItem.eventRefs,
+              (await fetchInboxEventSnapshot(client, signal)) ?? events,
+            )
+          : undefined;
       await client.decideInboxCase(approvedItem.id, payload, signal);
       if (approvedEventKind) {
         recordPreferenceApproval({

@@ -150,7 +150,23 @@ function makeClient() {
     decideInboxCase: vi.fn(async () => detail.case),
     updateInboxAgentSettings: vi.fn(async () => makeView()),
     previewInboxAgent: vi.fn(async () => ({ matches: [] })),
+    requestRest: vi.fn(
+      async () =>
+        ({
+          ok: false,
+          status: 404,
+          json: async () => ({}),
+        }) as Response,
+    ),
   };
+}
+
+function inboxSnapshotResponse(events: unknown[]) {
+  return {
+    ok: true,
+    status: 200,
+    json: async () => ({ events }),
+  } as Response;
 }
 
 function renderScheduler({
@@ -203,6 +219,102 @@ describe('InboxScheduler preference suggestions', () => {
 
   it('does not record an approval when no event snapshot is available', async () => {
     const client = makeClient();
+    renderScheduler({ client, cases: [makeCase()] });
+
+    await approveCase(client);
+
+    expect(storedEvents()).toEqual([]);
+  });
+
+  it('records approvals from the daemon inbox event snapshot when no analysis events are passed', async () => {
+    const client = makeClient();
+    client.requestRest.mockResolvedValueOnce(
+      inboxSnapshotResponse([
+        {
+          id: 'ev-1',
+          version: 'v1',
+          kind: 'turn_errored',
+          workspaceId: 'alpha',
+          summary: 'Turn failed',
+          occurredAt: 1_000,
+        },
+      ]),
+    );
+    renderScheduler({ client, cases: [makeCase()] });
+
+    await approveCase(client);
+
+    expect(client.requestRest).toHaveBeenCalledWith(
+      '/daemon/inbox',
+      expect.objectContaining({ method: 'GET' }),
+    );
+    expect(storedEvents()).toEqual([
+      expect.objectContaining({
+        workspaceId: 'alpha',
+        eventKind: 'turn_errored',
+        action: 'create_session',
+      }),
+    ]);
+  });
+
+  it('prefers the live daemon inbox snapshot over a stale analysis snapshot', async () => {
+    const client = makeClient();
+    client.requestRest.mockResolvedValueOnce(
+      inboxSnapshotResponse([
+        {
+          id: 'ev-1',
+          version: 'v1',
+          kind: 'turn_completed',
+          workspaceId: 'alpha',
+        },
+      ]),
+    );
+    const staleEvents: DaemonInboxEvent[] = [
+      {
+        id: 'ev-1',
+        version: 'v1',
+        kind: 'turn_errored',
+        workspaceId: 'alpha',
+        summary: 'Turn failed',
+        occurredAt: 1_000,
+      },
+    ];
+    renderScheduler({ client, cases: [makeCase()], events: staleEvents });
+
+    await approveCase(client);
+
+    expect(storedEvents()).toEqual([
+      expect.objectContaining({ eventKind: 'turn_completed' }),
+    ]);
+  });
+
+  it('falls back to analysis events when the live inbox snapshot request rejects', async () => {
+    const client = makeClient();
+    client.requestRest.mockRejectedValueOnce(new Error('network down'));
+    const events: DaemonInboxEvent[] = [
+      {
+        id: 'ev-1',
+        version: 'v1',
+        kind: 'turn_errored',
+        workspaceId: 'alpha',
+        summary: 'Turn failed',
+        occurredAt: 1_000,
+      },
+    ];
+    renderScheduler({ client, cases: [makeCase()], events });
+
+    await approveCase(client);
+
+    expect(storedEvents()).toEqual([
+      expect.objectContaining({ eventKind: 'turn_errored' }),
+    ]);
+  });
+
+  it('ignores malformed or invalid daemon inbox snapshots instead of guessing', async () => {
+    const client = makeClient();
+    client.requestRest.mockResolvedValueOnce(
+      inboxSnapshotResponse([{ id: 'ev-1', kind: 'turn_errored' }]),
+    );
     renderScheduler({ client, cases: [makeCase()] });
 
     await approveCase(client);

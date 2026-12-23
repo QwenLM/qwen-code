@@ -250,22 +250,20 @@ describe('InboxPreferenceSuggestionBar', () => {
     }
   });
 
-  it('keeps the full summary and workspace readable and wrapped on narrow viewports', () => {
+  it('wraps the full summary and workspace instead of clipping them at narrow widths', () => {
     const css = readFileSync(
       resolve(__dirname, './InboxPreferenceSuggestionBar.module.css'),
       'utf8',
     );
-    const narrow = css.match(
-      /@media\s*\(max-width:\s*480px\)\s*\{([\s\S]*)\}\s*$/,
-    );
-    expect(narrow).not.toBeNull();
-    const block = narrow![1]!;
-    expect(block).not.toMatch(/display\s*:\s*none/);
-    expect(block).toMatch(
+    expect(css).not.toMatch(/@media\s*\(max-width/);
+    expect(css).not.toMatch(/@container\s*\(max-width/);
+    expect(css).toMatch(/\.content\s*\{[^}]*flex-wrap\s*:\s*wrap/);
+    expect(css).toMatch(
       /\.summary\s*\{[^}]*white-space\s*:\s*normal[^}]*overflow-wrap\s*:\s*anywhere/,
     );
-    expect(block).toMatch(
+    expect(css).toMatch(
       /\.workspace\s*\{[^}]*white-space\s*:\s*normal[^}]*overflow-wrap\s*:\s*anywhere/,
     );
+    expect(css).not.toMatch(/\.workspace\s*\{[^}]*display\s*:\s*none/);
   });
 });
