@@ -227,6 +227,48 @@ describe('McpClientManager automatic reconnect', () => {
     expect(conn.on).not.toHaveBeenCalled();
   });
 
+  it('ignores direct discovery on a permanently closed session', async () => {
+    const { manager, config, acquire, reconnectLater } = setup(onlySrv, http);
+    await manager.stop();
+    Object.assign(config, { isShutdownRequested: () => true });
+    acquire.mockRejectedValue(new Error('offline'));
+    await manager.discoverMcpToolsForServer('srv', config);
+    expect(acquire).not.toHaveBeenCalled();
+    expect(reconnectLater).not.toHaveBeenCalled();
+  });
+
+  it.each(['remove', 'disconnect'])(
+    'cancels a waiting runtime add on %s',
+    async (action) => {
+      const write = vi.fn();
+      const { manager, acquire, conn, reconnectLater } = await lost(
+        {
+          assertGeneratedUiServerNotReplaced: vi.fn(),
+          getSettingsMcpServers: () => ({}),
+          addRuntimeMcpServer: write,
+          removeRuntimeMcpServer: () => true,
+        },
+        http,
+      );
+      let finish!: (value: typeof conn) => void;
+      acquire.mockReturnValueOnce(new Promise((resolve) => (finish = resolve)));
+      const restore = reconnectLater.mock.calls[0][3]();
+      await vi.waitFor(() => expect(acquire).toHaveBeenCalledTimes(2));
+      const add = manager.addRuntimeMcpServer('srv', http, 'client');
+      if (action === 'remove') {
+        await manager.removeRuntimeMcpServer('srv', 'client');
+      } else {
+        await manager.disconnectServer('srv');
+      }
+      finish(conn);
+      await expect(add).rejects.toThrow(/cancelled/);
+      await restore;
+      expect(write).not.toHaveBeenCalled();
+      expect(acquire).toHaveBeenCalledTimes(2);
+      expect(conn.release).toHaveBeenCalledOnce();
+    },
+  );
+
   it('does not resume a waiting runtime add after stop', async () => {
     const { manager, acquire, conn, reconnectLater } = await lost({}, http);
     let finish!: (value: typeof conn) => void;

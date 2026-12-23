@@ -608,6 +608,7 @@ export class McpClientManager {
   private discoveryInFlight?: Promise<void>;
   private readonly disconnectedDuringDiscovery = new Set<string>();
   private readonly poolRestores = new Map<string, Promise<void>>();
+  private readonly cancelledRestores = new WeakSet<Promise<void>>();
   private poolRestoresEnabled = true;
 
   /**
@@ -1792,6 +1793,7 @@ export class McpClientManager {
     cliConfig: Config,
     options: { incremental?: boolean } = {},
   ): Promise<void> {
+    if (cliConfig.isShutdownRequested?.()) return Promise.resolve();
     // Re-entrancy guard : if a pass is in flight, return the
     // same promise so the caller awaits the in-flight resolution
     // instead of triggering a parallel pass that races on
@@ -2304,6 +2306,15 @@ export class McpClientManager {
     this.warnArmed = true;
   }
 
+  private cancelPoolRestore(name: string): void {
+    const task = this.poolRestores.get(name);
+    if (task) {
+      this.cancelledRestores.add(task);
+      this.poolRestores.delete(name);
+    }
+    this.pool?.cancelReconnects(this, name);
+  }
+
   /**
    * Disconnects a specific MCP server.
    * @param serverName The name of the server to disconnect.
@@ -2312,8 +2323,7 @@ export class McpClientManager {
     if (this.discoveryInFlight) {
       this.disconnectedDuringDiscovery.add(serverName);
     }
-    this.poolRestores.delete(serverName);
-    this.pool?.cancelReconnects(this, serverName);
+    this.cancelPoolRestore(serverName);
     // Stop health check for this server
     this.stopHealthCheck(serverName);
     if (serverName === BUNDLED_GENERATED_UI_SERVER) {
@@ -3519,6 +3529,11 @@ export class McpClientManager {
     const restoring = this.poolRestores.get(name);
     if (restoring) {
       await restoring.catch(() => undefined);
+      if (this.cancelledRestores.has(restoring)) {
+        throw new McpServerSpawnFailedError(name, {
+          stderr: 'Runtime add cancelled during MCP recovery.',
+        });
+      }
       if (!this.poolRestoresEnabled) {
         throw new McpServerSpawnFailedError(name, {
           stderr: 'Session stopped while waiting for MCP recovery.',
@@ -3852,6 +3867,7 @@ export class McpClientManager {
     if (!wasRuntime) {
       return { name, skipped: true, reason: 'not_present' };
     }
+    this.cancelPoolRestore(name);
 
     // Detect whether this was shadowing a settings-layer entry
     const settingsServers = this.cliConfig.getSettingsMcpServers() ?? {};

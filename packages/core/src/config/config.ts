@@ -8421,6 +8421,10 @@ export class Config {
     return this.toolRegistry;
   }
 
+  isShutdownRequested(): boolean {
+    return this.shutdownRequested;
+  }
+
   /**
    * Shuts down the Config and releases all resources.
    * This method is idempotent and safe to call multiple times.
