@@ -4624,6 +4624,7 @@ function ManagedSessionsContent({
                       currentModel={
                         selectedModel ?? modelContext?.modelId ?? undefined
                       }
+                      currentModelSessionId={currentSummary.sessionId}
                       running={isManagedSessionRunning(currentSummary.phase)}
                       active={interactive}
                       onOpen={() =>

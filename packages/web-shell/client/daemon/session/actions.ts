@@ -456,6 +456,7 @@ export function getConnectionAfterSessionClear(
   const next = { ...current };
   if (!clearedSessionId || current.sessionId === clearedSessionId) {
     delete next.sessionId;
+    delete next.currentModelSessionId;
     delete next.runtimeStopped;
     delete next.runtimeStopPersistenceUnconfirmed;
     delete next.capacityRecovery;
@@ -2706,6 +2707,9 @@ export function createDaemonSessionActions({
                 priorModelMutation === modelMutationGeneration
                   ? {
                       currentModel,
+                      currentModelSessionId: currentModel
+                        ? current.sessionId
+                        : undefined,
                       contextWindow:
                         models.models.find((model) => model.id === currentModel)
                           ?.contextWindow ??
@@ -2751,6 +2755,7 @@ export function createDaemonSessionActions({
                       currentModel: providers.current?.authType
                         ? currentModel
                         : undefined,
+                      currentModelSessionId: undefined,
                       contextWindow: providers.current?.authType
                         ? (contextWindow ??
                           (current.currentModel === currentModel
@@ -2805,7 +2810,12 @@ export function createDaemonSessionActions({
             ) {
               return current;
             }
-            return { ...current, currentModel: modelId, reasoning: undefined };
+            return {
+              ...current,
+              currentModel: modelId,
+              currentModelSessionId: current.sessionId,
+              reasoning: undefined,
+            };
           });
         }
         const configCurrent = beginSessionConfigRead(
@@ -3673,6 +3683,10 @@ export function createDaemonSessionActions({
           if (context.sessionId !== session.sessionId)
             return { ...current, workflowModeStatus: 'unknown' };
           const currentMode = getModeFromSessionContext(context);
+          const sessionCurrentModel =
+            current.models === models
+              ? getModelFromSessionContext(context)
+              : undefined;
           return {
             ...applyConfigOptions(current, context.state.configOptions ?? []),
             context: {
@@ -3686,10 +3700,10 @@ export function createDaemonSessionActions({
               currentMode !== undefined
                 ? getPlanExecutionMode(context)
                 : current.planExecutionMode,
-            currentModel:
-              current.models === models
-                ? (getModelFromSessionContext(context) ?? current.currentModel)
-                : current.currentModel,
+            currentModel: sessionCurrentModel ?? current.currentModel,
+            ...(sessionCurrentModel !== undefined
+              ? { currentModelSessionId: context.sessionId }
+              : {}),
             reasoning: mapSessionContextReasoning(context),
           };
         });

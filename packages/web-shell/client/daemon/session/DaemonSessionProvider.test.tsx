@@ -5029,6 +5029,7 @@ describe('DaemonSessionProvider', () => {
     });
 
     expect(connection?.currentModel).toBe('session-current(USE_OPENAI)');
+    expect(connection?.currentModelSessionId).toBe('session-1');
     expect(connection?.contextWindow).toBe(20_000);
     expect(connection?.models).toEqual([
       expect.objectContaining({

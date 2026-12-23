@@ -8584,6 +8584,33 @@ describe('createDaemonSessionActions', () => {
     expect(getConnection().planExecutionMode).toBeUndefined();
   });
 
+  it('attributes a context model to its session and keeps it when the context omits one', async () => {
+    const session = createMockSession('session-a');
+    const { actions, getConnection } = createActionsHarness({
+      session,
+      connection: {
+        status: 'connected',
+        sessionId: 'session-a',
+        currentModel: 'outgoing-model',
+        currentModelSessionId: 'session-old',
+      },
+    });
+    const context = contextStatus('session-a');
+    context.state.models = { currentModelId: 'target-model' };
+    session.context.mockResolvedValueOnce(context);
+    await actions.getContext();
+    expect(getConnection().currentModel).toBe('target-model');
+    expect(getConnection().currentModelSessionId).toBe('session-a');
+
+    session.context.mockResolvedValueOnce({
+      ...contextStatus('session-a'),
+      state: {},
+    });
+    await actions.getContext();
+    expect(getConnection().currentModel).toBe('target-model');
+    expect(getConnection().currentModelSessionId).toBe('session-a');
+  });
+
   it('keeps the selected Plan permission when an older context read finishes later', async () => {
     const session = createMockSession('session-a');
     const staleContext = createDeferred<ReturnType<typeof contextStatus>>();
