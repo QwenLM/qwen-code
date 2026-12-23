@@ -1,3 +1,5 @@
+export const QUEUE_COMPACTION_FLOOR = 1024;
+
 export class Stream<T> implements AsyncIterable<T> {
   private returned: (() => void) | undefined;
   private queue: Array<T | undefined> = [];
@@ -28,7 +30,7 @@ export class Stream<T> implements AsyncIterable<T> {
         this.queue = [];
         this.queueHead = 0;
       } else if (
-        this.queueHead >= 1024 &&
+        this.queueHead >= QUEUE_COMPACTION_FLOOR &&
         this.queueHead * 2 >= this.queue.length
       ) {
         this.queue = this.queue.slice(this.queueHead);
