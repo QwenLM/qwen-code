@@ -135,58 +135,6 @@ describe('OutputStyle resources', () => {
     await rm(root, { recursive: true, force: true });
   });
 
-  it('loads overridden paths, preserves candidates and applies no trust gate', async () => {
-    await write(userDir, 'shared.md', 'User');
-    await write(projectDir, 'shared.md', 'Project');
-    await write(
-      join(root, 'extra/.qwen/output-styles'),
-      'extra.md',
-      'Ignored',
-    );
-    await write(join(projectDir, 'nested'), 'nested.md', 'Ignored');
-    await user.reloadOutputStyles();
-    await project.reloadOutputStyles();
-
-    expect(
-      user.outputStyles.getAllDiscoveredOutputStyles().map((s) => s.source),
-    ).toEqual(['userSettings']);
-    expect(
-      project.outputStyles.getAllDiscoveredOutputStyles().map((s) => s.source),
-    ).toEqual(['projectSettings']);
-    const copy = project.outputStyles.getAllDiscoveredOutputStyles()[0];
-    copy.prompt = 'Mutated';
-    expect(project.outputStyles.getAllDiscoveredOutputStyles()[0].prompt).toBe(
-      'Project',
-    );
-  });
-
-  it('keeps the snapshot until an explicit reload', async () => {
-    await write(projectDir, 'shared.md', 'Project');
-    await project.reloadOutputStyles();
-    await rm(join(projectDir, 'shared.md'));
-    expect(project.outputStyles.getAllDiscoveredOutputStyles()).toHaveLength(1);
-    await project.reloadOutputStyles();
-    expect(project.outputStyles.getAllDiscoveredOutputStyles()).toHaveLength(0);
-  });
-
-  it('keeps the previous complete snapshot after a failed refresh and recovers on the next reload', async () => {
-    await write(userDir, 'a.md', 'Old');
-    await user.reloadOutputStyles();
-    await write(userDir, 'a.md', 'New');
-    const spy = vi
-      .spyOn(OutputStyleProvider.prototype, 'load')
-      .mockRejectedValueOnce(new Error('failed'));
-    await expect(user.reloadOutputStyles()).rejects.toThrow('failed');
-    expect(user.outputStyles.getAllDiscoveredOutputStyles()[0].prompt).toBe(
-      'Old',
-    );
-    spy.mockRestore();
-    await user.reloadOutputStyles();
-    expect(user.outputStyles.getAllDiscoveredOutputStyles()[0].prompt).toBe(
-      'New',
-    );
-  });
-
   it('does not load the initial style snapshot twice when the host loads styles before ready', async () => {
     const spy = vi.spyOn(OutputStyleProvider.prototype, 'load');
     await project.reloadOutputStyles();

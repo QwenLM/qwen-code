@@ -8,6 +8,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { checkExhaustive } from '@qwen-code/core';
 import type { TextBuffer } from '../components/shared/text-buffer.js';
+import type { ModelNextActionSuggestions } from '../contexts/UIStateContext.js';
 
 export type NextActionKind = 'model';
 
@@ -24,11 +25,7 @@ export interface NextActionSuggestionSet {
   items: NextActionSuggestion[];
 }
 
-export interface ModelNextActionSuggestionSet {
-  id: number;
-  promptId: string;
-  items: readonly string[];
-}
+export type ModelNextActionSuggestionSet = ModelNextActionSuggestions;
 
 export interface UseNextActionSuggestionsOptions {
   buffer: TextBuffer;
@@ -168,8 +165,6 @@ function acceptStateReducer(
   }
 }
 
-const MODEL_SUGGESTION_PREFIX_RE = /^\s*(?:\d+[.)]|[-\u2022])\s*/u;
-
 const SECURITY_L2_RE =
   /(?:\bL2\b.{0,24}(?:review|scan|security|审查|扫描|安全)|(?:review|scan|security|审查|扫描|安全).{0,24}\bL2\b|lightweight\s+(?:review|scan)|轻量(?:级)?(?:审查|扫描|检查))/iu;
 const SECURITY_L3_RE =
@@ -205,7 +200,7 @@ export function getModelNextActionSuggestions(
 
   const seen = new Set<string>();
   const items = modelSuggestions.items
-    .map((item) => item.replace(MODEL_SUGGESTION_PREFIX_RE, '').trim())
+    .map((item) => item.trim())
     .filter((item) => {
       if (!item || seen.has(item)) {
         return false;
