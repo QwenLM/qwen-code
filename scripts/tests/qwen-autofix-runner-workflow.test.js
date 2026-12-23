@@ -2830,7 +2830,7 @@ describe('qwen-autofix workflow', () => {
     }
   });
 
-  it('resolver adds the CLI for a serve support module only when asked for tests', () => {
+  it('resolver adds the CLI for serve source changes only when asked for tests', () => {
     const run = (files, ...args) =>
       execFileSync(
         'bash',
@@ -2839,15 +2839,17 @@ describe('qwen-autofix workflow', () => {
       )
         .trim()
         .split('\n');
-    // It has no test of its own; the CLI's shutdown suites cover it.
-    const support =
-      'packages/serve/src/support/commands/channel/disconnect-channels.ts';
-    expect(run([support], '--tests')).toEqual([
-      'packages/cli',
-      'packages/serve',
-    ]);
-    expect(run([support])).toEqual(['packages/serve']);
-    expect(run(['packages/serve/src/fast-path.ts'], '--tests')).toEqual([
+    for (const changed of [
+      'packages/serve/src/support/commands/channel/disconnect-channels.ts',
+      'packages/serve/src/fast-path.ts',
+    ]) {
+      expect(run([changed], '--tests')).toEqual([
+        'packages/cli',
+        'packages/serve',
+      ]);
+      expect(run([changed])).toEqual(['packages/serve']);
+    }
+    expect(run(['packages/serve/package.json'], '--tests')).toEqual([
       'packages/serve',
     ]);
   });
