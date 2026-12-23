@@ -96,6 +96,7 @@ export interface AdvertiseFeatureToggles {
   workspaceRuntimeAvailable?: boolean;
   workspaceRuntimeStopAvailable?: boolean;
   localPathOpenAvailable?: boolean;
+  localFileOpenAvailable?: boolean;
   localTerminalOpenAvailable?: boolean;
   /**
    * Whether the HTTP ACP surface is enabled (default on; opts out via
@@ -369,6 +370,10 @@ export const CONDITIONAL_SERVE_FEATURES: ReadonlyMap<
     (toggles) => toggles.localPathOpenAvailable === true,
   ],
   [
+    'workspace_local_file_open',
+    (toggles) => toggles.localFileOpenAvailable === true,
+  ],
+  [
     'workspace_local_terminal',
     (toggles) => toggles.localTerminalOpenAvailable === true,
   ],
@@ -519,6 +524,7 @@ function applyExecutionSandboxFeatureToggles(
     workspaceDirectoriesAvailable: false,
     nativeDirectoryPickerAvailable: false,
     localPathOpenAvailable: false,
+    localFileOpenAvailable: false,
     localTerminalOpenAvailable: false,
     workspaceTrustHotReloadAvailable: false,
     webTerminalAvailable: false,

@@ -227,6 +227,8 @@ import {
   registerGoalsRoutes,
   registerWorkspaceQualifiedGoalsRoutes,
 } from './routes/goals.js';
+import { PromptLinkStore } from './prompt-link-store.js';
+import { registerPromptLinksRoutes } from './routes/prompt-links.js';
 import { registerWorkspaceAgentRoutes } from './routes/workspace-agents.js';
 import { registerSessionAgentSquadRoutes } from './routes/session-agent-squads.js';
 import {
@@ -1318,6 +1320,10 @@ export function createServeApp(
     !sandboxed &&
     deps.createWorkspaceRuntime !== undefined &&
     (deps.gitWorkspaceCloneAvailable ?? isGitAvailable());
+  const localPathOpenAvailable =
+    deps.localPathOpenAvailable ?? isLocalPathOpenAvailable();
+  const localFileOpenAvailable =
+    !sandboxed && localPathOpenAvailable && isLoopbackBind(opts.hostname);
   const { languageCodes, currentServeFeatures, ...serveFeatures } =
     createServeFeatures({
       opts,
@@ -1476,8 +1482,8 @@ export function createServeApp(
           )
         );
       },
-      localPathOpenAvailable:
-        deps.localPathOpenAvailable ?? isLocalPathOpenAvailable(),
+      localPathOpenAvailable,
+      localFileOpenAvailable,
       localTerminalOpenAvailable:
         deps.localTerminalOpenAvailable ?? isLocalTerminalAvailable(),
       workspaceTrustHotReloadAvailable:
@@ -3493,6 +3499,8 @@ export function createServeApp(
     daemonEnv: daemonEnvAtBoot,
   });
   registerWorkspaceLocalOpenRoutes(app, {
+    localFileOpenAvailable,
+    trustedLoopbackMode,
     workspaceRegistry,
     mutate,
   });
@@ -4231,6 +4239,9 @@ export function createServeApp(
       ? { repairModelRouter: deps.repairModelRouter }
       : {}),
   });
+  const promptLinkStore = new PromptLinkStore({
+    onWarn: (msg, detail) => daemonLog?.warn(msg, detail),
+  });
   if (!sandboxed && !hostedHarness) {
     registerPortableSessionRoutes(
       app,
@@ -4273,6 +4284,7 @@ export function createServeApp(
     daemonLog,
     sseAdmissionCaps,
     channelDeliveryAuthorizations: deps.channelDeliveryAuthorizations,
+    promptLinkStore,
     promptDeadlineMs: opts.promptDeadlineMs,
     sessionShellCommandEnabled,
     executionSandbox: deps.executionSandbox,
@@ -4578,6 +4590,7 @@ export function createServeApp(
     workspaceRegistry,
     conversationRuntimeActivity,
   });
+  registerPromptLinksRoutes(app, { store: promptLinkStore, mutate, safeBody });
 
   // The primary workspace's /autofix-pr watches, read from the clone's files
   // (as `qwen autofix-pr status` lists them). Read-only.

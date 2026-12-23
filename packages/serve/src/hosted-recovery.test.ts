@@ -34,6 +34,8 @@ import {
   findHostedCommittedModelOutput,
   publishHostedModelRequest,
 } from './hosted-model-recovery.js';
+import { verifyWorkspaceRestore } from './hosted-harness-session/workspace-restore.js';
+import type { HostedSession } from './hosted-harness-session/session-state.js';
 import { HostedTextDeltaStream } from './hosted-text-deltas.js';
 import {
   HOSTED_WORKSPACE_FILE_PROFILE,
@@ -723,6 +725,51 @@ it('declares the nested refs the commit would parse from a model request', async
     const header = f.session.authority.sessionHeader;
     expect(nestedRefs).toEqual([header.definitionRef, header.rootSnapshotRef]);
     expect(nestedRefs).toEqual(collectNestedResourceRefs(ref!, bytes));
+  } finally {
+    await f.session.close();
+  }
+});
+
+it('verifies a saved model request on load only until its Turn settles', async () => {
+  const f = await fixture();
+  try {
+    await new ManagedHookActivationController(f.session).runTurn(
+      f.promptId,
+      async (scope) => {
+        const finish = await scope.beginMainAttempt(
+          'fixture',
+          await publishHostedModelRequest(
+            f.session,
+            createHostedModelRequest(
+              f.session,
+              f.promptId,
+              prepared,
+              0,
+              false,
+              undefined,
+              { bootId: 'source-boot', eventEpoch: 'source-epoch' },
+            ),
+          ),
+        );
+        await finish(true, {});
+      },
+    );
+    const read = f.session.resources.read.bind(f.session.resources);
+    vi.spyOn(f.session.resources, 'read').mockImplementation((ref) =>
+      ref.kind === 'hosted-model-request'
+        ? Promise.reject(new Error('lost model request'))
+        : read(ref),
+    );
+    const verify = () =>
+      verifyWorkspaceRestore(
+        { managed: f.session } as HostedSession,
+        new Map(),
+        { publish: vi.fn(), read },
+        f.session.authority.committedSequence,
+      );
+    await expect(verify()).rejects.toThrow('lost model request');
+    await f.terminal();
+    await expect(verify()).resolves.toBe(false);
   } finally {
     await f.session.close();
   }
