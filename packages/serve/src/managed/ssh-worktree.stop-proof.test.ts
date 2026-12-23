@@ -545,11 +545,16 @@ describe.skipIf(!['linux', 'darwin'].includes(process.platform))(
       expect(rebooted['stopped']).toBe(true);
       expect(rebooted['reason']).toBe('host-rebooted');
 
-      // Zero, negative, and out-of-range int32 PIDs/PGIDs (e.g. gitPgid: 0
-      // where kill(-0, 0) would probe the caller's own process group, or
-      // 2**32 which libuv truncates to 0) must be rejected as unreadable
-      // rather than passed to process.kill.
-      for (const badRecord of [
+      // Zero, negative, fractional, and out-of-range int32 PIDs/PGIDs (e.g.
+      // gitPgid: 0 where kill(-0, 0) would probe the caller's own process
+      // group, or 2**32 which libuv truncates to 0) must be rejected as
+      // unreadable rather than passed to process.kill. Cases that set only
+      // gitPid or only gitPgid keep the two read checks independently pinned.
+      const badRecords: Array<{
+        pid: number;
+        gitPid?: number;
+        gitPgid: number | null;
+      }> = [
         { pid: 2 ** 32, gitPgid: null },
         { pid: 99999999, gitPgid: 2 ** 32 },
         { pid: 2 ** 32 - 1, gitPgid: null },
@@ -558,7 +563,10 @@ describe.skipIf(!['linux', 'darwin'].includes(process.platform))(
         { pid: -1, gitPgid: null },
         { pid: 1.5, gitPgid: null },
         { pid: 99999999, gitPgid: 1.5 },
-      ]) {
+        { pid: 99999999, gitPid: 1.5, gitPgid: 99999999 },
+        { pid: 99999999, gitPid: 99999999, gitPgid: 1.5 },
+      ];
+      for (const badRecord of badRecords) {
         const overflowStep = {
           operationId: 'op_pid_overflow_01',
           generation: 4,
@@ -582,7 +590,7 @@ describe.skipIf(!['linux', 'darwin'].includes(process.platform))(
             bootId: currentBoot,
             processStart: null,
             gitState: badRecord.gitPgid !== null ? 'running' : 'idle',
-            gitPid: badRecord.gitPgid,
+            gitPid: badRecord.gitPid ?? badRecord.gitPgid,
             gitPgid: badRecord.gitPgid,
             gitStart: null,
           }),
