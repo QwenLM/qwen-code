@@ -200,7 +200,7 @@ So the client's chain takes ordered surface stop policies (`SendMessageOptions.s
 - a policy returns the request to continue with, and the chain sends it as it sends a Stop-hook continuation (`Hook`, under the turn's prompt id, with its own tool budget), or returns nothing and the next policy is asked;
 - when the Stop hook's blocking cap ends the turn, the policies are told (`onStopHookCap`) and not asked.
 
-ACP passes one policy, the Todo Stop Guard. The current turn's background results and input queued mid-turn are no longer continued at a stop point: ACP takes them at a tool boundary as before, and otherwise they start the next turn, a background-notification turn or the host's next prompt. The other surfaces pass no policy and do not change.
+ACP passes one policy, the Todo Stop Guard. (The guard was removed on 2026-12-23. ACP still passes one policy, which never continues the turn: it reports the response's usage and lets a prompt keep the input it took.) The current turn's background results and input queued mid-turn are no longer continued at a stop point: ACP takes them at a tool boundary as before, and otherwise they start the next turn, a background-notification turn or the host's next prompt. The other surfaces pass no policy and do not change.
 
 ### The setting
 
