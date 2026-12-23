@@ -105,7 +105,7 @@ describe('serve bridge idle cleanup', () => {
     const prompt = agentTools(state).find((entry) => entry.name === 'prompt')!;
     const stop = startSessionCleanup(state);
     try {
-      const pending = prompt.handler({ prompt: 'long running tool' }, undefined);
+      const pending = prompt.handler({ prompt: 'slow tool' }, undefined);
       await vi.advanceTimersByTimeAsync(35 * MINUTE);
       expect(state.eventStreams.get('session')).toBe(stream);
       stream.activeCollector!.resolve();
