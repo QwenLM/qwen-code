@@ -53,6 +53,7 @@ import type { ReadResourceResult } from '@modelcontextprotocol/sdk/types.js';
 // mcp-pool-key.ts is pure utility (hash + string concat) with no
 // runtime side effects, so a static value import is fine.
 import { connectionIdOf } from './mcp-pool-key.js';
+import type { PooledConnection } from './mcp-pool-entry.js';
 import type { ConnectionId } from './mcp-pool-events.js';
 import {
   collectExpandedMcpSecretValues,
@@ -606,18 +607,14 @@ export class McpClientManager {
    */
   private discoveryInFlight?: Promise<void>;
   private readonly poolRestores = new Map<string, Promise<void>>();
-  private poolRestoresEnabled = true;
-
   /**
-   * set true by
-   * `stop()` when its 5s shutdown-grace timer wins the race against
-   * `discoveryInFlight`. The in-flight discovery pass checks this
-   * flag before calling `pooledConnections.set(...)` so a late-
-   * resolving `pool.acquire` (whose 30s default timeout exceeds the
-   * shutdown cap) doesn't orphan an entry by re-populating the Map
-   * after `releaseAllPooledConnections` cleared it.
+   * Cancels the pooled connection attempts of each server. An attempt that
+   * outlives its disconnect, removal or replacement must not reach the
+   * session, where a newer server may already use the same name.
    */
-  private stopTimedOut = false;
+  private readonly poolAttempts = new Map<string, AbortController>();
+  /** Set by `stop()`; the next discovery pass clears it. */
+  private poolStopped = false;
   private bundledLazyRegistered = false;
   private bundledStaticRegistered = false;
   private bundledLazyConfigKey?: string;
@@ -1491,7 +1488,17 @@ export class McpClientManager {
     }
     if (this.pool && !isSdkMcpServerConfig(serverConfig)) {
       const previous = this.pooledConnections.get(serverName);
+      // A running pass does not return to a server whose attempt was cancelled.
+      const missed =
+        this.discoveryInFlight && !this.poolAttempts.has(serverName);
       await this.discoverAllMcpToolsViaPool(cliConfig);
+      if (missed) {
+        await this.restorePooledConnection(serverName).catch((err) =>
+          debugLogger.error(
+            `Pool acquire failed for ${serverName}: ${redactMcpServerError(serverName, getErrorMessage(err))}`,
+          ),
+        );
+      }
       if (
         reconnect &&
         previous &&
@@ -1810,19 +1817,8 @@ export class McpClientManager {
     { incremental }: { incremental?: boolean },
   ): Promise<void> {
     if (!this.pool) return; // unreachable; caller already gates
-    // reset the
-    // shutdown-timeout flag at the START of every discovery pass. The
-    // flag is sticky — it persists across `stop()` calls until
-    // explicitly reset. Without this reset, a manager that survived
-    // one timed-out shutdown (e.g., a slow MCP server during SIGTERM
-    // exceeding the 5s grace cap) would then enter every subsequent
-    // discovery pass with the guard already true, silently calling
-    // `conn.release()` and skipping `pooledConnections.set(...)` for
-    // every server — the manager would appear to discover servers but
-    // none would be reachable for subsequent tool calls. A fresh
-    // discovery pass means we're past any prior shutdown phase.
-    this.stopTimedOut = false;
-    this.poolRestoresEnabled = true;
+    // A manager can be used again after `stop()`.
+    this.poolStopped = false;
     this.discoveryState = MCPDiscoveryState.IN_PROGRESS;
     // also write the
     // module-global `mcpDiscoveryState`. Pre-fix the pool path only
@@ -1844,9 +1840,6 @@ export class McpClientManager {
       // A concurrent acquire for the same session can replace its own view.
       if (this.poolRestores.size)
         await Promise.allSettled(this.poolRestores.values());
-      const sessionId = this.cliConfig.getSessionId();
-      const promptRegistry = this.cliConfig.getPromptRegistry();
-      const resourceRegistry = this.cliConfig.getResourceRegistry();
       const servers = this.getEffectiveMcpServers();
       for (const name of [...this.clients.keys()]) {
         if (!cliConfig.isFirstPartyRuntimeMcpServer?.(name)) continue;
@@ -1973,34 +1966,7 @@ export class McpClientManager {
             return;
           }
           try {
-            const conn = await this.pool!.acquire(
-              name,
-              config,
-              sessionId,
-              this.toolRegistry,
-              promptRegistry,
-              resourceRegistry,
-            );
-            // skip
-            // the set if shutdown already passed its 5s grace cap and
-            // released pool connections. A late-resolving pool.acquire
-            // (whose own 30s stdio timeout exceeds the shutdown cap)
-            // would otherwise repopulate `pooledConnections` AFTER
-            // `releaseAllPooledConnections` cleared it — orphan entry
-            // (refcount never reaches 0, drain timer never fires).
-            // Release the just-acquired connection so the pool's
-            // refcount drops back to where it would have been if the
-            // acquire had been refused.
-            if (this.stopTimedOut) {
-              try {
-                conn.release();
-              } catch {
-                /* best effort — shutdown in progress */
-              }
-              return;
-            }
-            this.attachPooledConnectionLifecycle(name, conn);
-            this.pooledConnections.set(name, conn);
+            await this.connectPooled(name, config);
           } catch (err) {
             // Pool acquire failure for one server is non-fatal for
             // siblings (matches the legacy `discoverMcpToolsForServer`
@@ -2049,9 +2015,12 @@ export class McpClientManager {
   // A restart only republishes the catalog to sessions still subscribed to
   // the entry. Reacquire a missing handle without discovering unrelated servers.
   async restorePooledConnection(name: string): Promise<void> {
-    if (!this.poolRestoresEnabled) return;
-    const pool = this.pool;
-    if (!pool || this.pooledConnections.has(name) || this.clients.has(name))
+    if (
+      this.poolStopped ||
+      !this.pool ||
+      this.pooledConnections.has(name) ||
+      this.clients.has(name)
+    )
       return;
     const pending = this.poolRestores.get(name);
     if (pending) return pending;
@@ -2068,35 +2037,22 @@ export class McpClientManager {
       const server = this.getEffectiveMcpServers()[name];
       return server && !isSdkMcpServerConfig(server) ? server : undefined;
     };
+    const signal = this.poolAttemptSignal(name);
     const task: Promise<void> = Promise.resolve(this.discoveryInFlight)
       .then(async () => {
         if (
-          this.poolRestores.get(name) !== task ||
+          signal.aborted ||
           this.pooledConnections.has(name) ||
           this.clients.has(name)
         )
           return;
         const server = eligibleServer();
         if (!server) return;
-        const conn = await pool.acquire(
-          name,
-          server,
-          config.getSessionId(),
-          this.toolRegistry,
-          config.getPromptRegistry(),
-          config.getResourceRegistry(),
-        );
-        const current = eligibleServer();
-        if (
-          this.poolRestores.get(name) !== task ||
-          !current ||
-          connectionIdOf(name, current) !== conn.transportId
-        ) {
-          conn.release();
-          return;
-        }
-        this.attachPooledConnectionLifecycle(name, conn);
-        this.pooledConnections.set(name, conn);
+        const conn = await this.connectPooled(name, server, signal, (id) => {
+          const current = eligibleServer();
+          return !!current && connectionIdOf(name, current) === id;
+        });
+        if (!conn) return;
         this.eventEmitter?.emit('mcp-client-update', this.clients);
       })
       .finally(() => {
@@ -2105,6 +2061,56 @@ export class McpClientManager {
       });
     this.poolRestores.set(name, task);
     return task;
+  }
+
+  private poolAttemptSignal(name: string): AbortSignal {
+    if (this.poolStopped) return AbortSignal.abort();
+    let attempts = this.poolAttempts.get(name);
+    if (!attempts) {
+      attempts = new AbortController();
+      this.poolAttempts.set(name, attempts);
+    }
+    return attempts.signal;
+  }
+
+  private cancelPoolAttempts(name: string): void {
+    this.poolAttempts.get(name)?.abort();
+    this.poolAttempts.delete(name);
+    this.poolRestores.delete(name);
+  }
+
+  /**
+   * Connects a server through the pool and keeps the handle. Returns undefined
+   * if the attempt was cancelled, or if `isCurrent` rejects the connection.
+   */
+  private async connectPooled(
+    name: string,
+    config: MCPServerConfig,
+    signal = this.poolAttemptSignal(name),
+    isCurrent: (id: ConnectionId) => boolean = () => true,
+  ): Promise<PooledConnection | undefined> {
+    let conn: PooledConnection;
+    try {
+      conn = await this.pool!.acquire(
+        name,
+        config,
+        this.cliConfig.getSessionId(),
+        this.toolRegistry,
+        this.cliConfig.getPromptRegistry(),
+        this.cliConfig.getResourceRegistry(),
+        { signal },
+      );
+    } catch (err) {
+      if (signal.aborted) return undefined;
+      throw err;
+    }
+    if (signal.aborted || !isCurrent(conn.transportId)) {
+      conn.release();
+      return undefined;
+    }
+    this.attachPooledConnectionLifecycle(name, conn);
+    this.pooledConnections.set(name, conn);
+    return conn;
   }
 
   private attachPooledConnectionLifecycle(
@@ -2150,11 +2156,12 @@ export class McpClientManager {
    */
   async stop(): Promise<void> {
     // A workspace restart can still see this session until teardown finishes.
-    this.poolRestoresEnabled = false;
+    this.poolStopped = true;
     // Stop all health checks first
     this.stopAllHealthChecks();
     this.resetBundledGeneratedUiState(false);
-    this.poolRestores.clear();
+    for (const name of [...this.poolAttempts.keys()])
+      this.cancelPoolAttempts(name);
 
     // drain
     // the in-flight pool discovery pass BEFORE releasing pool refs.
@@ -2194,26 +2201,11 @@ export class McpClientManager {
       // the loop open — it does NOT prevent the callback from
       // executing if other refs keep the loop alive.
       let graceTimer: ReturnType<typeof setTimeout> | undefined;
-      // The `stopTimedOut` flag is set synchronously inside
-      // the grace-timer callback below — i.e. the instant the timer
-      // fires (when `Promise.race` resolves via the timeout branch)
-      // and BEFORE `stop()` proceeds to `releaseAllPooledConnections`.
-      // Any in-flight `pool.acquire` callback that resolves between
-      // the grace timeout firing and the release loop running sees
-      // the gate at line ~1572 and skips the `pooledConnections.set`,
-      // preventing the orphan-entry bug described below. Previously the
-      // comment said "set BEFORE the race" which misled readers into
-      // expecting a synchronous pre-set; the line citation `~1539`
-      // was also stale (the consumer guard is at ~1572).
-      // Pre-fix: a slow `pool.acquire` (stdio default 30s timeout)
-      // that resolved at 8s did `pooledConnections.set` AFTER the
-      // release loop had cleared the Map — orphan entry in the pool.
       try {
         await Promise.race([
           this.discoveryInFlight,
           new Promise<void>((resolve) => {
             graceTimer = setTimeout(() => {
-              this.stopTimedOut = true;
               debugLogger.debug(
                 'stop(): in-flight discovery did not settle within 5s grace; proceeding',
               );
@@ -2279,7 +2271,7 @@ export class McpClientManager {
    * @param serverName The name of the server to disconnect.
    */
   async disconnectServer(serverName: string): Promise<void> {
-    this.poolRestores.delete(serverName);
+    this.cancelPoolAttempts(serverName);
     // Stop health check for this server
     this.stopHealthCheck(serverName);
     if (serverName === BUNDLED_GENERATED_UI_SERVER) {
@@ -3648,6 +3640,13 @@ export class McpClientManager {
       }
     }
 
+    // An attempt for another target must not finish after this one.
+    const overlay = this.cliConfig.getRuntimeMcpServers?.()[name];
+    if (!overlay || connectionIdOf(name, overlay) !== newConnId) {
+      this.cancelPoolAttempts(name);
+    }
+    const signal = this.poolAttemptSignal(name);
+
     // Release existing connection for this name (if replacing with
     // different fingerprint)
     const replaced = this.pooledConnections.has(name) || this.clients.has(name);
@@ -3687,19 +3686,8 @@ export class McpClientManager {
     try {
       if (this.pool && !isSdkMcpServerConfig(config)) {
         // Pool mode: acquire through the shared pool
-        const sessionId = this.cliConfig.getSessionId();
-        const promptRegistry = this.cliConfig.getPromptRegistry();
-        const resourceRegistry = this.cliConfig.getResourceRegistry();
-        const conn = await this.pool.acquire(
-          name,
-          config,
-          sessionId,
-          this.toolRegistry,
-          promptRegistry,
-          resourceRegistry,
-        );
-        this.attachPooledConnectionLifecycle(name, conn);
-        this.pooledConnections.set(name, conn);
+        const conn = await this.connectPooled(name, config, signal);
+        if (!conn) throw new Error('MCP connection attempt was cancelled.');
         this.eventEmitter?.emit('mcp-client-update', this.clients);
         toolCount = conn.toolsSnapshot.length;
       } else {
@@ -3729,6 +3717,16 @@ export class McpClientManager {
         toolCount = this.toolRegistry.getToolsByServer(name).length;
       }
     } catch (err) {
+      // The server was removed, or a newer attempt owns this name by now.
+      if (
+        signal.aborted &&
+        (this.poolAttempts.has(name) ||
+          !this.cliConfig.getRuntimeMcpServers?.()[name])
+      ) {
+        throw new McpServerSpawnFailedError(name, {
+          stderr: getErrorMessage(err),
+        });
+      }
       // Spawn failed — roll back Config overlay + budget reservation
       this.cliConfig.removeRuntimeMcpServer(name);
       if (budget) {
@@ -3797,6 +3795,8 @@ export class McpClientManager {
     if (!wasRuntime) {
       return { name, skipped: true, reason: 'not_present' };
     }
+
+    this.cancelPoolAttempts(name);
 
     // Detect whether this was shadowing a settings-layer entry
     const settingsServers = this.cliConfig.getSettingsMcpServers() ?? {};
@@ -4139,7 +4139,7 @@ export class McpClientManager {
             NOOP_POOL_RESOURCE_REGISTRY,
             { bundledGeneratedUi: true },
           );
-          if (epoch !== this.bundledEpoch || this.stopTimedOut) {
+          if (epoch !== this.bundledEpoch || this.poolStopped) {
             try {
               conn.release();
             } catch {

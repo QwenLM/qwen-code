@@ -139,6 +139,8 @@ sequenceDiagram
     P-->>S: PooledConnection { id, serverName, entryIndex, client, toolsSnapshot, promptsSnapshot, on, off, release }
 ```
 
+`acquire` also accepts an abort signal. The session aborts it when the server is disconnected, removed or replaced, or when the session stops. An acquire that finishes after that rejects without registering anything: a connection that no other session uses is closed, a shared one stays with the other sessions.
+
 ### `release` + drain
 
 ```mermaid

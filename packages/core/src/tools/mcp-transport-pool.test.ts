@@ -722,12 +722,9 @@ describe('McpTransportPool', () => {
       // Entry is gone from both the forward and reverse indices.
       expect(pool.getSnapshot().total).toBe(0);
       expect(pool.getSnapshot().byName['srv']).toBeUndefined();
-      // The legacy unpooled discover() registers tools into the session
-      // registry inside the await window, before cancellation is detectable,
-      // so the W77 fix rolls them back via `view.teardown()` →
-      // `removeMcpToolsByServer`; otherwise they would remain in the closed
-      // session's registry.
-      expect(r.spies.removeMcpToolsByServer).toHaveBeenCalledWith('srv');
+      expect(r.spies.registerTool).not.toHaveBeenCalled();
+      // It removes by name, which may belong to a newer server.
+      expect(r.spies.removeMcpToolsByServer).not.toHaveBeenCalled();
     });
   });
 

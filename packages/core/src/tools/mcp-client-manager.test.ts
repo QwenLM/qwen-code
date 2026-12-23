@@ -354,6 +354,7 @@ describe('McpClientManager', () => {
       expect.anything(),
       expect.anything(),
       expect.anything(),
+      { signal: expect.any(AbortSignal) },
     );
     // Critical inverse invariant: pool path must NOT also spawn its
     // own McpClient (would double-spawn one process per session).
@@ -405,6 +406,7 @@ describe('McpClientManager', () => {
       expect.anything(),
       expect.anything(),
       expect.anything(),
+      { signal: expect.any(AbortSignal) },
     );
     expect(McpClient).not.toHaveBeenCalled();
   });
@@ -508,8 +510,7 @@ describe('McpClientManager', () => {
     // Pre-W108 a single hung MCP server could block daemon SIGTERM for the
     // full 30s acquire timeout; now an outer Promise.race against a 5s grace
     // timer caps the wait. With a never-settling discoveryInFlight, stop()
-    // must resolve past 5s AND set the W115 stopTimedOut flag so a
-    // late-resolving pool.acquire skips its pooledConnections.set.
+    // must resolve past 5s.
     vi.useFakeTimers();
     try {
       const { manager } = poolManager();
@@ -522,27 +523,20 @@ describe('McpClientManager', () => {
       const stopPromise = manager.stop();
       await vi.advanceTimersByTimeAsync(5_100);
       await expect(stopPromise).resolves.toBeUndefined();
-      expect(priv<boolean>(manager, 'stopTimedOut')).toBe(true);
     } finally {
       vi.useRealTimers();
     }
   });
 
-  it('discovery resets stopTimedOut so manager remains usable after a timed-out shutdown (W118)', async () => {
-    // Pre-W118 stopTimedOut was sticky: once set by a 5s grace timeout,
-    // every later pass released/skipped each acquired connection, so the
-    // manager could never reattach pooled servers. Now each pass resets it.
+  it('a new discovery pass connects again after a shutdown (W118)', async () => {
     const { config, manager } = poolManager(
       () => ({ srv: {} }),
       vi.fn().mockResolvedValue(mkConn('srv')),
     );
 
-    // Simulate a prior timed-out shutdown that set the sticky flag.
-    Object.assign(manager, { stopTimedOut: true });
+    await manager.stop();
 
     await manager.discoverAllMcpTools(config);
-    expect(priv<boolean>(manager, 'stopTimedOut')).toBe(false);
-    // Connection MUST be tracked, not silently released by the flag guard.
     expect(priv(manager, 'pooledConnections').has('srv')).toBe(true);
   });
 

@@ -1,0 +1,239 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import * as GenAiLib from '@google/genai';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Config, MCPServerConfig } from '../config/config.js';
+import { PromptRegistry } from '../prompts/prompt-registry.js';
+import { ResourceRegistry } from '../resources/resource-registry.js';
+import { makeFakeConfig } from '../test-utils/config.js';
+import type { WorkspaceContext } from '../utils/workspaceContext.js';
+import {
+  getMCPServerStatus,
+  MCPServerStatus,
+  removeMCPServerStatus,
+} from './mcp-status.js';
+import { McpTransportPool } from './mcp-transport-pool.js';
+import { WorkspaceMcpBudget } from './mcp-workspace-budget.js';
+import { ToolRegistry } from './tool-registry.js';
+
+/** Every connection made, oldest first. */
+const connections: Array<{ open: boolean }> = [];
+const connect = vi.fn();
+
+vi.mock('@modelcontextprotocol/client', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@modelcontextprotocol/client')>()),
+  Client: vi.fn(() => {
+    let connection: { open: boolean } | undefined;
+    return {
+      connect: vi.fn(async () => {
+        await connect();
+        connection = { open: true };
+        connections.push(connection);
+      }),
+      close: vi.fn(async () => {
+        if (connection) connection.open = false;
+      }),
+      registerCapabilities: vi.fn(),
+      setRequestHandler: vi.fn(),
+      setNotificationHandler: vi.fn(),
+      getServerCapabilities: () => ({ tools: {} }),
+      getInstructions: vi.fn(),
+      listTools: async () => ({ tools: [{ name: 'ping' }] }),
+    };
+  }),
+}));
+vi.mock('@modelcontextprotocol/client/stdio', () => ({
+  StdioClientTransport: vi.fn(() => ({ close: async () => {} })),
+}));
+vi.mock('@google/genai', async (importOriginal) => ({
+  ...(await importOriginal<typeof GenAiLib>()),
+  mcpToTool: vi.fn(),
+}));
+
+const http = (path: string) =>
+  ({ httpUrl: `http://127.0.0.1:9/${path}` }) as MCPServerConfig;
+const stdio = (command: string) => ({ command }) as MCPServerConfig;
+const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
+const openConnections = () => connections.filter(({ open }) => open).length;
+const isConnected = () =>
+  getMCPServerStatus('srv') === MCPServerStatus.CONNECTED;
+
+/** Holds the next connection attempt until the returned function is called. */
+function holdNextConnect(): () => void {
+  let finish!: () => void;
+  const held = new Promise<void>((resolve) => (finish = resolve));
+  connect.mockImplementationOnce(() => held);
+  return finish;
+}
+
+describe('a pooled MCP connection attempt that is no longer wanted', () => {
+  let pool: McpTransportPool;
+  let budget: WorkspaceMcpBudget;
+
+  beforeEach(() => {
+    connections.length = 0;
+    connect.mockReset();
+    vi.mocked(GenAiLib.mcpToTool).mockImplementation(
+      () =>
+        ({
+          tool: async () => ({
+            functionDeclarations: [
+              { name: 'ping', parametersJsonSchema: { type: 'object' } },
+            ],
+          }),
+        }) as unknown as GenAiLib.CallableTool,
+    );
+    budget = new WorkspaceMcpBudget({ clientBudget: 2, mode: 'enforce' });
+    pool = new McpTransportPool({ isTrustedFolder: () => false } as Config, {
+      workspaceContext: {} as WorkspaceContext,
+      debugMode: false,
+      drainDelayMs: 0,
+      budget,
+    });
+  });
+
+  afterEach(async () => {
+    await pool.drainAll();
+    removeMCPServerStatus('srv');
+  });
+
+  function openSession(sessionId = 'a', servers = {}) {
+    const config = makeFakeConfig({ mcpServers: servers, sessionId });
+    config.setMcpTransportPool(pool);
+    const registry = new ToolRegistry(config);
+    const prompts = new PromptRegistry();
+    const resources = new ResourceRegistry();
+    Object.assign(config, {
+      getToolRegistry: () => registry,
+      getPromptRegistry: () => prompts,
+      getResourceRegistry: () => resources,
+    });
+    const manager = registry.getMcpClientManager();
+    return {
+      config,
+      registry,
+      manager,
+      add: (server: MCPServerConfig) =>
+        manager.addRuntimeMcpServer('srv', server, 'client'),
+      remove: () => manager.removeRuntimeMcpServer('srv', 'client'),
+      hasTool: () => !!registry.getTool('mcp__srv__ping'),
+      server: () => config.getRuntimeMcpServers()['srv'],
+    };
+  }
+
+  describe.each([
+    ['HTTP', http],
+    ['stdio', stdio],
+  ])('over %s', (_, target) => {
+    it('keeps the tools of the server that replaced it', async () => {
+      const session = openSession();
+      await session.add(target('old'));
+      await session.manager.disconnectServer('srv');
+      await settle();
+      const finish = holdNextConnect();
+      const restore = session.manager.restorePooledConnection('srv');
+      await vi.waitFor(() => expect(connect).toHaveBeenCalledTimes(2));
+
+      await session.remove();
+      await session.add(target('new'));
+      finish();
+      await restore;
+      await settle();
+
+      expect(session.hasTool()).toBe(true);
+      expect(openConnections()).toBe(1);
+      expect(isConnected()).toBe(true);
+    });
+
+    it.each(['removed first', 'replaced directly'])(
+      'closes a first connection that is still pending when %s',
+      async (order) => {
+        const session = openSession();
+        const finish = holdNextConnect();
+        const first = session.add(target('old'));
+        first.catch(() => undefined);
+
+        if (order === 'removed first') await session.remove();
+        await session.add(target('new'));
+        finish();
+        await expect(first).rejects.toThrow(/cancelled/);
+        await settle();
+
+        expect(session.hasTool()).toBe(true);
+        expect(session.server()).toEqual(target('new'));
+        expect(openConnections()).toBe(1);
+        expect(isConnected()).toBe(true);
+        expect(budget.getReservedSlots()).toEqual(['srv']);
+      },
+    );
+
+    it.each(['disconnect', 'stop'] as const)(
+      'leaves nothing of a pending add behind after %s',
+      async (action) => {
+        const session = openSession();
+        const finish = holdNextConnect();
+        const add = session.add(target('old'));
+        add.catch(() => undefined);
+
+        if (action === 'stop') await session.manager.stop();
+        else await session.manager.disconnectServer('srv');
+        finish();
+        await expect(add).rejects.toThrow(/cancelled/);
+        await settle();
+
+        expect(session.hasTool()).toBe(false);
+        expect(session.server()).toBeUndefined();
+        expect(openConnections()).toBe(0);
+        expect(budget.getReservedSlots()).toEqual([]);
+      },
+    );
+
+    it('comes back when it is enabled again before it was connected', async () => {
+      const session = openSession('a', { srv: target('old') });
+      const finish = holdNextConnect();
+      const discovery = session.registry.discoverMcpTools();
+      await vi.waitFor(() => expect(connect).toHaveBeenCalledOnce());
+
+      await session.registry.disableMcpServer('srv');
+      session.config.setExcludedMcpServers([]);
+      const enabled = session.registry.discoverToolsForServer('srv');
+      finish();
+      await Promise.all([discovery, enabled]);
+      await settle();
+
+      expect(session.hasTool()).toBe(true);
+      expect(openConnections()).toBe(1);
+    });
+
+    it('lets two adds of the same server succeed', async () => {
+      const session = openSession();
+      const finish = holdNextConnect();
+      const adds = [session.add(target('same')), session.add(target('same'))];
+      finish();
+      await Promise.all(adds);
+
+      expect(session.hasTool()).toBe(true);
+    });
+  });
+
+  it('leaves a shared connection to the other session', async () => {
+    const [a, b] = [openSession('a'), openSession('b')];
+    const finish = holdNextConnect();
+    const adds = [a.add(stdio('shared')), b.add(stdio('shared'))];
+    adds[0].catch(() => undefined);
+
+    await a.remove();
+    finish();
+    await expect(adds[0]).rejects.toThrow(/cancelled/);
+    await adds[1];
+    await settle();
+
+    expect([a.hasTool(), b.hasTool()]).toEqual([false, true]);
+    expect([connect.mock.calls.length, openConnections()]).toEqual([1, 1]);
+    expect(isConnected()).toBe(true);
+  });
+});

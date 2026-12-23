@@ -93,6 +93,11 @@ export interface McpTransportPoolOptions {
   budget?: WorkspaceMcpBudget;
 }
 
+interface AcquireOptions {
+  bundledGeneratedUi?: boolean;
+  signal?: AbortSignal;
+}
+
 /**
  * Workspace-scoped shared MCP transport pool.
  *
@@ -220,6 +225,9 @@ export class McpTransportPool {
    *   into THIS session, not the pool's shared state.
    * @param sessionPromptRegistry Same for prompts.
    * @param sessionResourceRegistry Same for resources.
+   * @param options.signal Aborting it before the connection is ready rejects
+   *   the acquire. Nothing is registered, and the connection is left to other
+   *   sessions or closed.
    */
   async acquire(
     serverName: string,
@@ -228,13 +236,14 @@ export class McpTransportPool {
     sessionToolRegistry: PoolSessionToolRegistry,
     sessionPromptRegistry: SessionPromptRegistry,
     sessionResourceRegistry: SessionResourceRegistry,
-    options?: { bundledGeneratedUi?: boolean },
+    options?: AcquireOptions,
   ): Promise<PooledConnection> {
     if (this.draining) {
       throw new Error(
         `McpTransportPool is draining; refusing acquire for ${serverName} (session ${sessionId})`,
       );
     }
+    options?.signal?.throwIfAborted();
 
     // For pooled transports, fast-path attach to an existing entry
     // — that entry's prior reservation already covers the slot, no
@@ -438,8 +447,8 @@ export class McpTransportPool {
     // below catches. NOTE: a `releaseSession` that fires BEFORE
     // spawnEntry's `entries.set` is still a residual race — the reverse
     // index has the id but `entries.get(id)` is `undefined` so
-    // `releaseSession`'s loop skips. Closing that window requires
-    // per-session cancellation plumbing (tracked as a follow-up).
+    // `releaseSession`'s loop skips. A caller closes that window by
+    // aborting `options.signal`.
     this.indexAttach(sessionId, id);
 
     let entry: PoolEntry;
@@ -464,6 +473,13 @@ export class McpTransportPool {
       throw new Error(
         `PoolEntry ${id} torn down before attach (concurrent release)`,
       );
+    }
+
+    if (options?.signal?.aborted) {
+      // Another acquire of this session may hold the entry by now.
+      if (!entry.refs.has(sessionId)) this.indexDetach(sessionId, id);
+      if (entry.refs.size === 0) entry.startDrainTimer(this.opts.drainDelayMs);
+      options.signal.throwIfAborted();
     }
 
     try {
@@ -1206,7 +1222,7 @@ export class McpTransportPool {
     sessionToolRegistry: PoolSessionToolRegistry,
     sessionPromptRegistry: SessionPromptRegistry,
     sessionResourceRegistry: SessionResourceRegistry,
-    options?: { bundledGeneratedUi?: boolean },
+    options?: AcquireOptions,
   ): Promise<PooledConnection> {
     const entryIndex = this.allocateEntryIndex(serverName);
     const id: ConnectionId =
@@ -1269,14 +1285,8 @@ export class McpTransportPool {
           }
         }
       },
-      // aggregator
-      // delegates to McpClient.getStatus() instead of hardcoded
-      // CONNECTED. After `forceShutdown` flips client to
-      // DISCONNECTED, the global serverStatuses Map gets the
-      // correct value rather than a permanently-stale CONNECTED
-      // (which would mislead operators reading the global map
-      // for unpooled servers).
-      () => client.getStatus(),
+      // Another connection with this name can outlive this one.
+      (name) => this.aggregateStatusByName(name),
       options?.bundledGeneratedUi === true,
     );
 
@@ -1344,15 +1354,14 @@ export class McpTransportPool {
       // that the / fix routes registration through `attach`'s
       // snapshot-replay path, no direct registry mutation has happened
       // yet at this point — `attach` is the only side-effecting call
-      // below. `view.teardown` is still defensive in case a future
-      // refactor moves registration earlier; it's a cheap no-op when
-      // nothing has been registered for this server.
-      if (this.draining || !this.entries.has(id) || entry.isTerminated()) {
-        try {
-          view.teardown();
-        } catch {
-          /* best effort — view may already be torn down */
-        }
+      // below. Do not tear the view down here: it removes by server name,
+      // which can belong to a newer connection of this session.
+      if (
+        this.draining ||
+        !this.entries.has(id) ||
+        entry.isTerminated() ||
+        options?.signal?.aborted
+      ) {
         try {
           await entry.forceShutdown('manual');
         } catch {
@@ -1398,7 +1407,8 @@ export class McpTransportPool {
       // against future restructuring).
       this.indexDetach(sessionId, id);
       try {
-        await client.disconnect();
+        // forceShutdown has published the status, siblings included.
+        await client.disconnect({ suppressStatusUpdate: true });
       } catch {
         /* best effort */
       }
