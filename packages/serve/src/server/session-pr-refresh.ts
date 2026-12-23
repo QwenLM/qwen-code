@@ -1686,7 +1686,7 @@ export async function refreshWorkspaceSessionPrStates(
 }
 
 export type RefreshBoundSessionPrResult =
-  | { kind: 'ok'; pr: SessionPrInfo }
+  | { kind: 'ok'; pr: SessionPrInfo; rateLimited?: boolean }
   | {
       kind: 'error';
       status: 400 | 403 | 404 | 409 | 503;
@@ -1736,11 +1736,20 @@ export async function refreshBoundSessionPr(
     signal?: AbortSignal;
     suppressTransitionFiles?: Set<string>;
     viewFailures?: Map<string, PrWatchViewFailureStreak>;
+    automatic?: boolean;
+    observePrs?: SessionPrRefreshOptions['observePrs'];
     now?: () => number;
   },
 ): Promise<RefreshBoundSessionPrResult> {
   const service = createWorkspaceRuntimeSessionService(runtime);
-  const location = await service.getSessionLocation(sessionId);
+  let location = await service.getSessionLocation(sessionId);
+  if (
+    location === undefined &&
+    options.automatic &&
+    runtime.bridge.hasSessionOrPendingRegistration(sessionId)
+  ) {
+    location = 'active';
+  }
   if (location === 'conflict' || location === undefined) {
     return sessionPrRefreshError(
       404,
@@ -1818,6 +1827,7 @@ export async function refreshBoundSessionPr(
 
   const now = options.now ?? Date.now;
   let commentsObserved = false;
+  const rateLimitedScopes = new Set<string>();
   const observation = await observeWorkspacePrBindings(
     [
       {
@@ -1833,6 +1843,10 @@ export async function refreshBoundSessionPr(
       eventsForHost: options.prWatch.eventsForHost,
       env: runtime.env.effectiveEnv,
       viewPullRequest: options.prWatch.viewPullRequest,
+      viewFailures: options.automatic ? options.viewFailures : undefined,
+      viewActionsJobFailure: options.prWatch.viewActionsJobFailure,
+      viewWorkflowRunSupplements: options.prWatch.viewWorkflowRunSupplements,
+      resolveSelfComments: options.prWatch.resolveSelfComments,
       ...(options.prWatch.viewCommentActivity
         ? { viewCommentActivity: options.prWatch.viewCommentActivity }
         : {}),
@@ -1848,6 +1862,7 @@ export async function refreshBoundSessionPr(
         ? { suppressTransitionFiles: options.suppressTransitionFiles }
         : {}),
       ...(options.signal ? { signal: options.signal } : {}),
+      rateLimitedScopes,
       onCommentsObserved: () => {
         commentsObserved = true;
       },
@@ -1877,7 +1892,9 @@ export async function refreshBoundSessionPr(
   }
   // An explicit user refresh that succeeded clears any periodic backoff streak
   // so subsequent background sweeps also resume immediately.
-  options.viewFailures?.delete(prWatchFileKey(identity));
+  if (!options.automatic && !rateLimitedScopes.size) {
+    options.viewFailures?.delete(prWatchFileKey(identity));
+  }
 
   const projection =
     terminalWatchProjection ??
@@ -1965,7 +1982,18 @@ export async function refreshBoundSessionPr(
       'The committed pull request snapshot could not be read back.',
     );
   }
-  return { kind: 'ok', pr: toSessionPrInfo(pr) };
+  if (updated && location === 'active' && committed.status === 'ok') {
+    options.observePrs?.(
+      runtime,
+      sessionId,
+      committed.prs.map(toSessionPrInfo),
+    );
+  }
+  return {
+    kind: 'ok',
+    pr: toSessionPrInfo(pr),
+    ...(rateLimitedScopes.size ? { rateLimited: true } : {}),
+  };
 }
 
 /**
@@ -2110,7 +2138,7 @@ export function startSessionPrRefreshTimer(deps: {
   const isDraining = (): boolean =>
     disposed || stopped || shutdownController.signal.aborted;
   const fastRefresh = createSessionPrFastRefreshScheduler({
-    refreshBoundPr: (r, id, n) => refreshNow(r, id, n),
+    refreshBoundPr: (r, id, n) => refreshNow(r, id, n, true),
     isRuntimeCurrent: (r) =>
       !r.generationGuard?.closed &&
       deps.workspaceRegistry.listAll().includes(r),
@@ -2144,12 +2172,12 @@ export function startSessionPrRefreshTimer(deps: {
     }
   };
   const tick = async (): Promise<void> => {
-    if (tickRunning || shutdownController.signal.aborted) return;
+    if (tickRunning || isDraining()) return;
     tickRunning = true;
     let endTask: (() => void) | undefined;
     try {
       while (running) await tickIdle();
-      if (shutdownController.signal.aborted) return;
+      if (isDraining()) return;
       running = true;
       endTask = deps.trackBackgroundTask?.('pr-refresh-tick');
       // Anchor the watch deadline at the tick start (master §1).
@@ -2462,6 +2490,7 @@ export function startSessionPrRefreshTimer(deps: {
     runtime: WorkspaceRuntime,
     sessionId: string,
     prNumber: number,
+    automatic = false,
   ): Promise<RefreshBoundSessionPrResult> => {
     const disabled = (): RefreshBoundSessionPrResult =>
       sessionPrRefreshError(
@@ -2508,9 +2537,12 @@ export function startSessionPrRefreshTimer(deps: {
             ? { suppressTransitionFiles: pendingSwitchFiles }
             : {}),
           viewFailures: prWatchViewFailures,
+          automatic,
+          observePrs: deps.observePrs,
           now: deps.now,
         });
-        fastRefresh.observeRefreshResult(runtime, sessionId, prNumber, res);
+        if (!automatic)
+          fastRefresh.observeRefreshResult(runtime, sessionId, prNumber, res);
         return res;
       } finally {
         endTask?.();

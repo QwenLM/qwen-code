@@ -118,7 +118,7 @@ export function createSessionPrFastRefreshScheduler(
       : DEFAULT_PR_FAST_REFRESH_MAX_TRACKED_KEYS;
 
   const pendingTimers = new Map<string, TimerHandle>();
-  const inFlight = new Set<string>();
+  const inFlight = new Map<string, { rebound: boolean }>();
   const unknownAttempts = new Map<string, number>();
   let disposed = false;
 
@@ -159,35 +159,39 @@ export function createSessionPrFastRefreshScheduler(
     }
   };
 
-  const scheduleOnUnknownMergeable = (
+  const cancelPending = (key: string) => {
+    const handle = pendingTimers.get(key);
+    if (handle !== undefined) cancelTimer(handle);
+    pendingTimers.delete(key);
+  };
+
+  function schedule(
     runtime: WorkspaceRuntime,
     sessionId: string,
     prNumber: number,
-    headSha?: string,
-  ): void => {
-    if (unknownBackoffMs.length === 0) return;
+    retry?: { head: string; attempts: number },
+  ): void {
     if (!isValidPrNumber(prNumber) || !isEligible(runtime)) return;
-    const prKey = makePrKey(runtime, sessionId, prNumber);
-    if (pendingTimers.has(prKey) || inFlight.has(prKey)) return;
-
-    const scheduledHead = headSha ?? '';
-    const attemptKey = `${prKey}\0${scheduledHead}`;
-    const attempts = getAttempts(attemptKey);
-    if (attempts >= unknownBackoffMs.length) return;
-
-    const delayMs = unknownBackoffMs[attempts]!;
+    const key = makePrKey(runtime, sessionId, prNumber);
+    const active = inFlight.get(key);
+    if (active) {
+      if (!retry) active.rebound = true;
+      return;
+    }
+    if (retry && pendingTimers.has(key)) return;
+    const delay = retry ? unknownBackoffMs[retry.attempts] : bindDelayMs;
+    if (delay === undefined) return;
+    cancelPending(key);
     let fired = false;
     const handle = scheduleTimer(() => {
       fired = true;
-      pendingTimers.delete(prKey);
-      if (!isEligible(runtime) || inFlight.has(prKey)) return;
-
-      const currentAttempts = getAttempts(attemptKey);
-      if (currentAttempts >= unknownBackoffMs.length) return;
-      const nextAttemptCount = currentAttempts + 1;
-      recordAttempt(attemptKey, nextAttemptCount);
-
-      inFlight.add(prKey);
+      pendingTimers.delete(key);
+      if (!isEligible(runtime)) return;
+      const flight = { rebound: false };
+      inFlight.set(key, flight);
+      // The LRU can evict this head while the timer or the network request is pending.
+      const count = retry ? retry.attempts + 1 : 0;
+      if (retry) recordAttempt(`${key}\0${retry.head}`, count);
       void (async () => {
         let result: RefreshBoundSessionPrResult;
         try {
@@ -195,108 +199,67 @@ export function createSessionPrFastRefreshScheduler(
         } catch {
           return;
         } finally {
-          inFlight.delete(prKey);
+          inFlight.delete(key);
         }
         if (!isEligible(runtime)) return;
-        if (
-          result.kind === 'ok' &&
-          result.pr.state === 'open' &&
-          result.pr.activity?.mergeable === 'unknown'
-        ) {
-          const observedHead = result.pr.activity.headSha ?? '';
-          const nextHead = observedHead !== '' ? observedHead : scheduledHead;
-          if (scheduledHead === '' && observedHead !== '') {
-            const observedKey = `${prKey}\0${observedHead}`;
-            if (getAttempts(observedKey) < nextAttemptCount) {
-              recordAttempt(observedKey, nextAttemptCount);
-            }
+        if (result.kind === 'error') {
+          if (flight.rebound && result.code === 'pr_refresh_not_committed') {
+            schedule(runtime, sessionId, prNumber);
           }
-          scheduleOnUnknownMergeable(
-            runtime,
-            sessionId,
-            prNumber,
-            nextHead || undefined,
-          );
-        }
-      })();
-    }, delayMs);
-    handle?.unref?.();
-    if (!fired && !disposed) {
-      pendingTimers.set(prKey, handle);
-    }
-  };
-
-  const scheduleOnBind: ScheduleBoundSessionPrBindRefresh = (
-    runtime,
-    sessionId,
-    prNumber,
-  ) => {
-    if (!isValidPrNumber(prNumber) || !isEligible(runtime)) return;
-    const prKey = makePrKey(runtime, sessionId, prNumber);
-    if (inFlight.has(prKey)) return;
-
-    const existing = pendingTimers.get(prKey);
-    if (existing !== undefined) {
-      cancelTimer(existing);
-      pendingTimers.delete(prKey);
-    }
-
-    let fired = false;
-    const handle = scheduleTimer(() => {
-      fired = true;
-      pendingTimers.delete(prKey);
-      if (!isEligible(runtime) || inFlight.has(prKey)) return;
-
-      inFlight.add(prKey);
-      void (async () => {
-        let result: RefreshBoundSessionPrResult;
-        try {
-          result = await deps.refreshBoundPr(runtime, sessionId, prNumber);
-        } catch {
           return;
-        } finally {
-          inFlight.delete(prKey);
         }
-        if (!isEligible(runtime)) return;
         if (
-          result.kind === 'ok' &&
-          result.pr.state === 'open' &&
-          result.pr.activity?.mergeable === 'unknown'
-        ) {
-          scheduleOnUnknownMergeable(
-            runtime,
-            sessionId,
-            prNumber,
-            result.pr.activity.headSha,
-          );
+          result.rateLimited ||
+          result.pr.state !== 'open' ||
+          result.pr.activity?.mergeable !== 'unknown'
+        )
+          return;
+        const head = result.pr.activity.headSha || retry?.head || '';
+        if (retry && (!retry.head || retry.head === head)) {
+          const headKey = `${key}\0${head}`;
+          recordAttempt(headKey, Math.max(count, getAttempts(headKey)));
         }
+        scheduleOnUnknownMergeable(runtime, sessionId, prNumber, head);
       })();
-    }, bindDelayMs);
+    }, delay);
     handle?.unref?.();
-    if (!fired && !disposed) {
-      pendingTimers.set(prKey, handle);
-    }
-  };
+    if (!fired && !disposed) pendingTimers.set(key, handle);
+  }
 
-  const observeRefreshResult = (
+  const scheduleOnBind: ScheduleBoundSessionPrBindRefresh = (runtime, id, n) =>
+    schedule(runtime, id, n);
+
+  function scheduleOnUnknownMergeable(
     runtime: WorkspaceRuntime,
     sessionId: string,
     prNumber: number,
-    result: RefreshBoundSessionPrResult,
-  ): void => {
-    if (
-      result.kind === 'ok' &&
-      result.pr.state === 'open' &&
-      result.pr.activity?.mergeable === 'unknown'
-    ) {
-      scheduleOnUnknownMergeable(
-        runtime,
-        sessionId,
-        prNumber,
-        result.pr.activity.headSha,
-      );
-    }
-  };
+    head = '',
+  ): void {
+    const key = makePrKey(runtime, sessionId, prNumber);
+    schedule(runtime, sessionId, prNumber, {
+      head,
+      attempts: getAttempts(`${key}\0${head}`),
+    });
+  }
+
+  const observeRefreshResult: SessionPrFastRefreshScheduler['observeRefreshResult'] =
+    (runtime, sessionId, prNumber, result) => {
+      if (
+        result.kind === 'ok' &&
+        !result.rateLimited &&
+        result.pr.state === 'open' &&
+        result.pr.activity?.mergeable === 'unknown'
+      ) {
+        scheduleOnUnknownMergeable(
+          runtime,
+          sessionId,
+          prNumber,
+          result.pr.activity.headSha,
+        );
+      } else {
+        cancelPending(makePrKey(runtime, sessionId, prNumber));
+      }
+    };
 
   const unknownHandlerFor =
     (runtime: WorkspaceRuntime): UnknownMergeableHandler =>

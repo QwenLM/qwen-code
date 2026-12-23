@@ -34,6 +34,16 @@ import {
   notifyUnknownMergeableStates,
 } from './session-pr-fast-refresh.js';
 
+vi.mock(
+  '@qwen-code/qwen-code-core/utils/github-pr-issues.js',
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import('@qwen-code/qwen-code-core/utils/github-pr-issues.js')
+    >()),
+    fetchGitHubPullRequestIssues: vi.fn(async () => ({ kind: 'unavailable' })),
+  }),
+);
+
 const tempDirs: string[] = [];
 
 function makeRuntime(
@@ -354,6 +364,27 @@ describe('createSessionPrFastRefreshScheduler', () => {
     scheduler.dispose();
   });
 
+  it('rechecks a binding replaced while its previous view was in flight', async () => {
+    vi.useFakeTimers();
+    const runtime = makeRuntime();
+    let release!: (result: RefreshBoundSessionPrResult) => void;
+    const first = new Promise<RefreshBoundSessionPrResult>((resolve) => {
+      release = resolve;
+    });
+    const refreshBoundPr = vi
+      .fn()
+      .mockReturnValueOnce(first)
+      .mockResolvedValue(okPr(42, { mergeable: 'mergeable' }));
+    const scheduler = createSessionPrFastRefreshScheduler({ refreshBoundPr });
+    scheduler.scheduleOnBind(runtime, 's', 42);
+    await vi.advanceTimersByTimeAsync(6000);
+    scheduler.scheduleOnBind(runtime, 's', 42);
+    release(errResult(503, 'pr_refresh_not_committed'));
+    await vi.advanceTimersByTimeAsync(6000);
+    expect(refreshBoundPr).toHaveBeenCalledTimes(2);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it('skips scheduling and firing when generation closes, runtime is stale, or daemon is draining', async () => {
     vi.useFakeTimers();
     const refreshBoundPr = vi.fn(async () =>
@@ -437,6 +468,48 @@ describe('createSessionPrFastRefreshScheduler', () => {
     await vi.advanceTimersByTimeAsync(10 * 60_000);
     expect(refreshBoundPr).toHaveBeenCalledTimes(1);
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('keeps a pending retry bounded even if another head evicts its history', async () => {
+    vi.useFakeTimers();
+    const runtime = makeRuntime();
+    const refreshBoundPr = vi.fn(
+      async (_r: WorkspaceRuntime, _s: string, n: number) =>
+        okPr(n, { mergeable: 'unknown', headSha: 'same' }),
+    );
+    const scheduler = createSessionPrFastRefreshScheduler({
+      refreshBoundPr,
+      maxTrackedKeys: 1,
+    });
+    for (const n of [1, 2])
+      scheduler.scheduleOnUnknownMergeable(runtime, 's', n, 'same');
+    await vi.advanceTimersByTimeAsync(200_000);
+    expect(refreshBoundPr.mock.calls.map(([, , n]) => n)).toEqual([1, 2, 1, 2]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('cancels scheduled retries after a definitive observation or rate limit', async () => {
+    vi.useFakeTimers();
+    const runtime = makeRuntime();
+    const refreshBoundPr = vi.fn(async () => errResult());
+    const scheduler = createSessionPrFastRefreshScheduler({ refreshBoundPr });
+    for (const n of [1, 2, 3, 4])
+      scheduler.scheduleOnUnknownMergeable(runtime, 's', n, 'a');
+    const partial = okPr(4, { mergeable: 'unknown', headSha: 'a' });
+    if (partial.kind === 'ok')
+      scheduler.observeRefreshResult(runtime, 's', 4, {
+        ...partial,
+        rateLimited: true,
+      });
+    scheduler.observeRefreshResult(
+      runtime,
+      's',
+      1,
+      okPr(1, { mergeable: 'conflicting' }),
+    );
+    scheduler.observeRefreshResult(runtime, 's', 2, errResult());
+    await vi.advanceTimersByTimeAsync(25_000);
+    expect(refreshBoundPr).toHaveBeenCalledExactlyOnceWith(runtime, 's', 3);
   });
 
   it('evicts the oldest tracked head key once maxTrackedKeys is exceeded', async () => {
@@ -525,125 +598,143 @@ describe('createSessionPrFastRefreshScheduler', () => {
     ]);
   });
 
-  it('wires startSessionPrRefreshTimer scheduleBindRefresh through 6s refresh and 20s unknown backoff into persisted conflicting state', async () => {
-    const root = await fsp.mkdtemp(
-      path.join(os.tmpdir(), 'qwen-fast-refresh-timer-'),
-    );
-    tempDirs.push(root);
-    const workspaceCwd = path.join(root, 'repo');
-    const runtimeBaseDir = path.join(root, 'runtime');
-    const watchDir = path.join(root, 'watch');
-    await fsp.mkdir(workspaceCwd, { recursive: true });
-    await fsp.mkdir(runtimeBaseDir, { recursive: true });
-    await fsp.mkdir(watchDir, { recursive: true });
+  it.each(['persisted', 'live before first prompt'])(
+    'publishes conflict to the sidecar and inbox after 6s + 20s (%s)',
+    async (mode) => {
+      const root = await fsp.mkdtemp(
+        path.join(os.tmpdir(), 'qwen-fast-refresh-timer-'),
+      );
+      tempDirs.push(root);
+      const workspaceCwd = path.join(root, 'repo');
+      const runtimeBaseDir = path.join(root, 'runtime');
+      const watchDir = path.join(root, 'watch');
+      await fsp.mkdir(workspaceCwd, { recursive: true });
+      await fsp.mkdir(runtimeBaseDir, { recursive: true });
+      await fsp.mkdir(watchDir, { recursive: true });
 
-    const sessionId = '44444444-4444-4444-8444-444444444444';
-    const runtime = {
-      workspaceId: randomUUID(),
-      workspaceCwd,
-      sessionRuntimeBaseDir: runtimeBaseDir,
-      primary: true,
-      trusted: true,
-      generationGuard: createWorkspaceGenerationGuard(),
-      env: { mode: 'parent-process', overlayKeys: [], effectiveEnv: {} },
-      bridge: {
-        markSessionCatalogChanged: vi.fn(),
-        listWorkspaceSessions: () => [],
-      } as unknown as AcpSessionBridge,
-    } as unknown as WorkspaceRuntime;
+      const sessionId = '44444444-4444-4444-8444-444444444444';
+      const runtime = {
+        workspaceId: randomUUID(),
+        workspaceCwd,
+        sessionRuntimeBaseDir: runtimeBaseDir,
+        primary: true,
+        trusted: true,
+        generationGuard: createWorkspaceGenerationGuard(),
+        env: { mode: 'parent-process', overlayKeys: [], effectiveEnv: {} },
+        bridge: {
+          markSessionCatalogChanged: vi.fn(),
+          listWorkspaceSessions: () => [],
+          hasSessionOrPendingRegistration: (id: string) =>
+            mode !== 'persisted' && id === sessionId,
+        } as unknown as AcpSessionBridge,
+      } as unknown as WorkspaceRuntime;
 
-    const service = createWorkspaceRuntimeSessionService(runtime);
-    const prPath = service.getPrSessionPathForArchiveState(sessionId, 'active');
-    const transcriptPath = prPath.replace(/\.pr\.json$/, '.jsonl');
-    await fsp.mkdir(path.dirname(prPath), { recursive: true });
-    await fsp.writeFile(
-      transcriptPath,
-      `${JSON.stringify({
-        uuid: randomUUID(),
-        parentUuid: null,
+      const service = createWorkspaceRuntimeSessionService(runtime);
+      const prPath = service.getPrSessionPathForArchiveState(
         sessionId,
-        cwd: workspaceCwd,
-        timestamp: '2026-12-22T07:08:00.000Z',
-        type: 'user',
-        message: { role: 'user', parts: [{ text: 'hello' }] },
-      })}\n`,
-      'utf8',
-    );
-    await upsertSessionPr(prPath, {
-      number: 21894,
-      url: 'https://github.com/QwenLM/qwen-code/pull/21894',
-      state: 'open',
-    });
-
-    const headSha = 'c'.repeat(40);
-    let nowMs = Date.parse('2026-12-22T07:08:53.000Z');
-    const now = () => nowMs;
-    const viewPullRequest = vi
-      .fn()
-      .mockResolvedValueOnce({
-        kind: 'ok' as const,
-        view: {
-          url: 'https://github.com/QwenLM/qwen-code/pull/21894',
-          title: 'Unified changes',
-          state: 'open' as const,
-          headSha,
-          checks: 'passing' as const,
-          failingChecks: [],
-        },
-      })
-      .mockResolvedValueOnce({
-        kind: 'ok' as const,
-        view: {
-          url: 'https://github.com/QwenLM/qwen-code/pull/21894',
-          title: 'Unified changes',
-          state: 'open' as const,
-          headSha,
-          mergeable: 'conflicting' as const,
-          checks: 'passing' as const,
-          failingChecks: [],
-        },
+        'active',
+      );
+      const transcriptPath = prPath.replace(/\.pr\.json$/, '.jsonl');
+      await fsp.mkdir(path.dirname(prPath), { recursive: true });
+      if (mode === 'persisted')
+        await fsp.writeFile(
+          transcriptPath,
+          `${JSON.stringify({
+            uuid: randomUUID(),
+            parentUuid: null,
+            sessionId,
+            cwd: workspaceCwd,
+            timestamp: '2026-12-22T07:08:00.000Z',
+            type: 'user',
+            message: { role: 'user', parts: [{ text: 'hello' }] },
+          })}\n`,
+          'utf8',
+        );
+      await upsertSessionPr(prPath, {
+        number: 21894,
+        url: 'https://github.com/QwenLM/qwen-code/pull/21894',
+        state: 'open',
       });
 
-    vi.useFakeTimers();
-    const handle = startSessionPrRefreshTimer({
-      workspaceRegistry: createWorkspaceRegistry([runtime]),
-      env: { QWEN_SESSION_PR_REFRESH_MINUTES: '5' },
-      observationEnabled: true,
-      now,
-      getPrWatchDeps: () => ({
-        watchDir,
-        locks: new PathMutexRegistry(),
-        allowedHosts: new Set(['github.com']),
-        viewPullRequest,
+      const headSha = 'c'.repeat(40);
+      let nowMs = Date.parse('2026-12-22T07:08:53.000Z');
+      const now = () => nowMs;
+      const viewPullRequest = vi
+        .fn()
+        .mockResolvedValueOnce({
+          kind: 'ok' as const,
+          view: {
+            url: 'https://github.com/QwenLM/qwen-code/pull/21894',
+            title: 'Unified changes',
+            state: 'open' as const,
+            headSha,
+            checks: 'passing' as const,
+            failingChecks: [],
+          },
+        })
+        .mockResolvedValueOnce({
+          kind: 'ok' as const,
+          view: {
+            url: 'https://github.com/QwenLM/qwen-code/pull/21894',
+            title: 'Unified changes',
+            state: 'open' as const,
+            headSha,
+            mergeable: 'conflicting' as const,
+            checks: 'passing' as const,
+            failingChecks: [],
+          },
+        });
+
+      const observePrs = vi.fn();
+      vi.useFakeTimers();
+      const handle = startSessionPrRefreshTimer({
+        workspaceRegistry: createWorkspaceRegistry([runtime]),
+        env: { QWEN_SESSION_PR_REFRESH_MINUTES: '5' },
+        observationEnabled: true,
+        observePrs,
         now,
-      }),
-    })!;
-    try {
-      handle.scheduleBindRefresh?.(runtime, sessionId, 21894);
+        getPrWatchDeps: () => ({
+          watchDir,
+          locks: new PathMutexRegistry(),
+          allowedHosts: new Set(['github.com']),
+          viewPullRequest,
+          now,
+        }),
+      })!;
+      try {
+        handle.scheduleBindRefresh?.(runtime, sessionId, 21894);
 
-      nowMs += DEFAULT_PR_BIND_FAST_REFRESH_DELAY_MS;
-      await vi.advanceTimersByTimeAsync(DEFAULT_PR_BIND_FAST_REFRESH_DELAY_MS);
-      await handle.whenIdle();
-      expect(viewPullRequest).toHaveBeenCalledTimes(1);
-      expect((await readSessionPrs(prPath))?.[0]?.activity?.mergeable).toBe(
-        'unknown',
-      );
+        nowMs += DEFAULT_PR_BIND_FAST_REFRESH_DELAY_MS;
+        await vi.advanceTimersByTimeAsync(
+          DEFAULT_PR_BIND_FAST_REFRESH_DELAY_MS,
+        );
+        await handle.whenIdle();
+        expect(viewPullRequest).toHaveBeenCalledTimes(1);
+        expect((await readSessionPrs(prPath))?.[0]?.activity?.mergeable).toBe(
+          'unknown',
+        );
 
-      nowMs += DEFAULT_PR_UNKNOWN_MERGEABLE_BACKOFF_MS[0]!;
-      await vi.advanceTimersByTimeAsync(
-        DEFAULT_PR_UNKNOWN_MERGEABLE_BACKOFF_MS[0]!,
-      );
-      await handle.whenIdle();
-      expect(viewPullRequest).toHaveBeenCalledTimes(2);
-      expect((await readSessionPrs(prPath))?.[0]?.activity?.mergeable).toBe(
-        'conflicting',
-      );
-    } finally {
-      vi.useRealTimers();
-      handle.dispose();
-      await handle.stopWatch();
-    }
-  });
+        nowMs += DEFAULT_PR_UNKNOWN_MERGEABLE_BACKOFF_MS[0]!;
+        await vi.advanceTimersByTimeAsync(
+          DEFAULT_PR_UNKNOWN_MERGEABLE_BACKOFF_MS[0]!,
+        );
+        await handle.whenIdle();
+        expect(viewPullRequest).toHaveBeenCalledTimes(2);
+        expect((await readSessionPrs(prPath))?.[0]?.activity?.mergeable).toBe(
+          'conflicting',
+        );
+        expect(observePrs).toHaveBeenLastCalledWith(runtime, sessionId, [
+          expect.objectContaining({
+            activity: expect.objectContaining({ mergeable: 'conflicting' }),
+          }),
+        ]);
+      } finally {
+        vi.useRealTimers();
+        handle.dispose();
+        await handle.stopWatch();
+      }
+    },
+  );
 
   it('notifies onUnknownMergeable when background projection sees mergeableObserved=unknown and cancels pending retries on stopWatch', async () => {
     const root = await fsp.mkdtemp(
@@ -741,8 +832,11 @@ describe('createSessionPrFastRefreshScheduler', () => {
         viewPullRequest,
       }),
     })!;
+    const initial = vi.getTimerCount();
     handle.scheduleBindRefresh?.(runtime, sessionId, 99);
+    expect(vi.getTimerCount()).toBe(initial + 1);
     await handle.stopWatch();
+    expect(vi.getTimerCount()).toBe(0);
     await vi.advanceTimersByTimeAsync(60_000);
     expect(viewPullRequest).not.toHaveBeenCalled();
   });

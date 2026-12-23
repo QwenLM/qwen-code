@@ -60,8 +60,9 @@ export function buildWorkspaceGitConflictPreflightRequest(
   opts: DaemonGitConflictPreflightRequestOptions,
 ] {
   const params = new URLSearchParams();
-  if (options?.sessionId) params.set('sessionId', options.sessionId);
-  if (options?.baseRef) params.set('baseRef', options.baseRef);
+  if (options?.sessionId !== undefined)
+    params.set('sessionId', options.sessionId);
+  if (options?.baseRef !== undefined) params.set('baseRef', options.baseRef);
   const qs = params.toString();
   return [
     qs ? `/git/conflict-preflight?${qs}` : '/git/conflict-preflight',

@@ -16,7 +16,10 @@ export interface DaemonSessionCompactResult {
   beforeBytes: number;
   afterBytes: number;
   savedBytes: number;
-  removedRecords: number;
+  removedRecords: {
+    attributionSnapshots: number;
+    redundantReanchors: number;
+  };
   rewiredParentUuids: number;
   migratedAttributionSidecar: boolean;
 }

@@ -20,14 +20,11 @@ import {
   NO_EXEC_CONFIG,
   readFirstLineNoFollow,
 } from '@qwen-code/qwen-code-core/utils/gitUtils.js';
-import {
-  assertWorktreeRootContainment,
-  parseWorktreeRoot,
-} from '@qwen-code/qwen-code-core/utils/worktree-root.js';
+import { assertWorktreeRootContainment } from '@qwen-code/qwen-code-core/utils/worktree-root.js';
 import { parseCallerSuppliedSessionId } from '@qwen-code/serve/support/config/session-id.js';
 import type { BridgeSessionExecutionSnapshot } from '@qwen-code/acp-bridge/bridgeTypes';
 import type { SendBridgeError } from '../server/error-response.js';
-import { tryReadRuntimeWorktreeRoot } from '../server/worktree-root.js';
+import { readRuntimeWorktreeRootForRoute } from '../server/worktree-root.js';
 import type {
   WorkspaceRegistry,
   WorkspaceRuntime,
@@ -43,6 +40,7 @@ const execFileAsync = promisify(execFile);
 const ROUTE_LABEL = 'GET /workspaces/:workspace/git/conflict-preflight';
 
 async function gitRevParseRealpath(
+  runtime: WorkspaceRuntime,
   cwd: string,
   flag: '--show-toplevel' | '--git-common-dir' | '--absolute-git-dir',
 ): Promise<string | null> {
@@ -54,7 +52,7 @@ async function gitRevParseRealpath(
         cwd,
         encoding: 'utf8',
         timeout: 15_000,
-        env: gitEnv(),
+        env: gitEnv(runtime.env?.effectiveEnv),
         windowsHide: true,
       },
     );
@@ -74,9 +72,14 @@ async function verifyOwnedManagedWorktree(
   sessionId: string,
   candidateWorktreeReal: string,
 ): Promise<boolean> {
-  const parsedWorktreeRoot =
-    tryReadRuntimeWorktreeRoot(runtime) ?? parseWorktreeRoot(undefined);
+  let parsedWorktreeRoot;
+  try {
+    parsedWorktreeRoot = readRuntimeWorktreeRootForRoute(runtime);
+  } catch {
+    return false;
+  }
   const repoTop = await gitRevParseRealpath(
+    runtime,
     canonicalWorkspace,
     '--show-toplevel',
   );
@@ -124,9 +127,9 @@ async function verifyOwnedManagedWorktree(
 
   const [workspaceCommonDir, candidateCommonDir, candidateGitDir] =
     await Promise.all([
-      gitRevParseRealpath(canonicalWorkspace, '--git-common-dir'),
-      gitRevParseRealpath(candidateWorktreeReal, '--git-common-dir'),
-      gitRevParseRealpath(candidateWorktreeReal, '--absolute-git-dir'),
+      gitRevParseRealpath(runtime, canonicalWorkspace, '--git-common-dir'),
+      gitRevParseRealpath(runtime, candidateWorktreeReal, '--git-common-dir'),
+      gitRevParseRealpath(runtime, candidateWorktreeReal, '--absolute-git-dir'),
     ]);
   if (
     workspaceCommonDir === null ||
@@ -193,10 +196,12 @@ async function resolveSessionConflictPreflightCwd(
     }
   }
 
-  const sidecarPath =
-    createWorkspaceRuntimeSessionService(runtime).getWorktreeSessionPath(
-      sessionId,
-    );
+  const service = createWorkspaceRuntimeSessionService(runtime);
+  const location = snapshot
+    ? 'active'
+    : await service.getSessionLocation(sessionId);
+  if (location === 'conflict' || location === 'archived') return { ok: false };
+  const sidecarPath = service.getWorktreeSessionPath(sessionId);
   const sidecarResult = await readWorktreeSessionStrict(sidecarPath);
   if (sidecarResult.state === 'invalid') {
     return { ok: false };
@@ -240,7 +245,7 @@ async function resolveSessionConflictPreflightCwd(
 
   // Missing sidecar: if the live snapshot claims a worktree without a valid
   // sidecar, fail closed instead of falling back to the primary workspace tree.
-  if (snapshot?.worktree) {
+  if (snapshot?.worktree || !location) {
     return { ok: false };
   }
 
@@ -328,6 +333,7 @@ export function registerWorkspaceQualifiedGitConflictPreflightRoutes(
       const result = await runPreflight(targetCwd, {
         ...(baseRef !== undefined ? { baseRef } : {}),
         signal: abort.signal,
+        env: runtime.env?.effectiveEnv,
       });
       runtime.generationGuard?.assertOpen();
       if (!res.destroyed) {

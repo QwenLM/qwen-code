@@ -18,7 +18,7 @@ function makeCompactResult(
     beforeBytes: 204800,
     afterBytes: 64000,
     savedBytes: 140800,
-    removedRecords: 12,
+    removedRecords: { attributionSnapshots: 10, redundantReanchors: 2 },
     rewiredParentUuids: 2,
     migratedAttributionSidecar: false,
     ...overrides,
@@ -67,7 +67,7 @@ describe('DaemonClient.compactSession / WorkspaceDaemonClient.compactSession', (
       sessionId: 'sess-ws',
       status: 'already_compact',
       savedBytes: 0,
-      removedRecords: 0,
+      removedRecords: { attributionSnapshots: 0, redundantReanchors: 0 },
     });
     const fetch = vi
       .fn<typeof globalThis.fetch>()

@@ -38,6 +38,7 @@ export interface GitConflictPreflightOptions {
   maxFiles?: number;
   timeoutMs?: number;
   signal?: AbortSignal;
+  env?: Readonly<NodeJS.ProcessEnv>;
 }
 
 export interface GitConflictPreflightBase {
@@ -183,8 +184,10 @@ function normalizeTimeoutMs(timeoutMs: number | undefined): number {
   );
 }
 
+type GitContext = { cwd: string; env: NodeJS.ProcessEnv };
+
 async function runGit(
-  cwd: string,
+  { cwd, env }: GitContext,
   args: readonly string[],
   deadlineMs: number,
   signal?: AbortSignal,
@@ -206,7 +209,7 @@ async function runGit(
         maxBuffer: GIT_MAX_BUFFER,
         timeout: remainingMs,
         signal,
-        env: gitEnv(),
+        env,
         windowsHide: true,
       },
     );
@@ -275,7 +278,7 @@ interface BaseRefCandidate {
 }
 
 async function resolveBaseRef(
-  cwd: string,
+  context: GitContext,
   requestedBaseRef: string | undefined,
   deadlineMs: number,
   signal?: AbortSignal,
@@ -335,7 +338,7 @@ async function resolveBaseRef(
     }
   } else {
     const sym = await runGit(
-      cwd,
+      context,
       ['symbolic-ref', '--quiet', 'refs/remotes/origin/HEAD'],
       deadlineMs,
       signal,
@@ -379,7 +382,7 @@ async function resolveBaseRef(
     if (seenRevs.has(candidate.rev)) continue;
     seenRevs.add(candidate.rev);
     const verified = await runGit(
-      cwd,
+      context,
       ['rev-parse', '--verify', '--quiet', `${candidate.rev}^{commit}`],
       deadlineMs,
       signal,
@@ -404,7 +407,7 @@ async function resolveBaseRef(
 }
 
 async function readPartialCloneFilter(
-  cwd: string,
+  context: GitContext,
   remoteName: string | undefined,
   deadlineMs: number,
   signal?: AbortSignal,
@@ -419,7 +422,7 @@ async function readPartialCloneFilter(
       : ['origin'];
   for (const remote of remotes) {
     const res = await runGit(
-      cwd,
+      context,
       ['config', '--get', `remote.${remote}.partialclonefilter`],
       deadlineMs,
       signal,
@@ -457,6 +460,7 @@ export async function preflightMergeConflicts(
   cwd: string,
   options?: GitConflictPreflightOptions,
 ): Promise<GitConflictPreflightResult> {
+  const context = { cwd, env: gitEnv(options?.env) };
   const maxFiles = normalizeMaxFiles(options?.maxFiles);
   const timeoutMs = normalizeTimeoutMs(options?.timeoutMs);
   const signal = options?.signal;
@@ -470,7 +474,7 @@ export async function preflightMergeConflicts(
   }
 
   const headRes = await runGit(
-    cwd,
+    context,
     ['rev-parse', '--verify', 'HEAD^{commit}'],
     deadlineMs,
     signal,
@@ -496,12 +500,17 @@ export async function preflightMergeConflicts(
 
   const [headRefRes, shallowRes] = await Promise.all([
     runGit(
-      cwd,
+      context,
       ['symbolic-ref', '--quiet', '--short', 'HEAD'],
       deadlineMs,
       signal,
     ),
-    runGit(cwd, ['rev-parse', '--is-shallow-repository'], deadlineMs, signal),
+    runGit(
+      context,
+      ['rev-parse', '--is-shallow-repository'],
+      deadlineMs,
+      signal,
+    ),
   ]);
   if (headRefRes.kind === 'timeout' || shallowRes.kind === 'timeout') {
     return unavailable('timeout', { headSha, isShallow: false });
@@ -517,7 +526,7 @@ export async function preflightMergeConflicts(
     shallowRes.kind === 'ok' && shallowRes.stdout.trim() === 'true';
 
   const baseResolved = await resolveBaseRef(
-    cwd,
+    context,
     options?.baseRef,
     deadlineMs,
     signal,
@@ -538,7 +547,7 @@ export async function preflightMergeConflicts(
   }
 
   const filterRes = await readPartialCloneFilter(
-    cwd,
+    context,
     baseResolved.kind === 'ok' ? baseResolved.remoteName : 'origin',
     deadlineMs,
     signal,
@@ -571,7 +580,7 @@ export async function preflightMergeConflicts(
   };
 
   const mergeBaseRes = await runGit(
-    cwd,
+    context,
     ['merge-base', baseSha, headSha],
     deadlineMs,
     signal,
@@ -593,7 +602,7 @@ export async function preflightMergeConflicts(
   }
 
   const countRes = await runGit(
-    cwd,
+    context,
     ['rev-list', '--left-right', '--count', `${baseSha}...${headSha}`],
     deadlineMs,
     signal,
@@ -612,7 +621,7 @@ export async function preflightMergeConflicts(
   const aheadCount = Number(countMatch[2]);
 
   const mergeTreeRes = await runGit(
-    cwd,
+    context,
     [
       'merge-tree',
       '--write-tree',

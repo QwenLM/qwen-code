@@ -52,6 +52,24 @@ describe('WorkspaceDaemonClient.getGitConflictPreflight', () => {
     client.dispose();
   });
 
+  it('does not turn explicitly empty values into a workspace-default probe', async () => {
+    const fetch = vi
+      .fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(
+        Response.json({ code: 'invalid_session_id' }, { status: 400 }),
+      );
+    const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
+    await expect(
+      client
+        .workspaceByCwd('ws')
+        .getGitConflictPreflight({ sessionId: '', baseRef: '' }),
+    ).rejects.toMatchObject({ status: 400 });
+    expect(fetch.mock.calls[0]?.[0]).toBe(
+      'http://daemon/workspaces/ws/git/conflict-preflight?sessionId=&baseRef=',
+    );
+    client.dispose();
+  });
+
   it('omits query parameters when called without options', async () => {
     const payload: DaemonGitConflictPreflightResult = {
       v: 1,

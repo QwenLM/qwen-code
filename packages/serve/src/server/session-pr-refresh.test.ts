@@ -10364,6 +10364,11 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
       await handle.whenIdle();
       expect(view).toHaveBeenCalledTimes(1);
 
+      handle.scheduleBindRefresh?.(trustedRuntime, SESSION_A, 42);
+      await vi.advanceTimersByTimeAsync(6_000);
+      await handle.whenIdle();
+      expect(view).toHaveBeenCalledTimes(1);
+
       // Upstream recovers while still inside the 15-minute backoff window;
       // explicit manual refresh MUST still invoke gh and succeed.
       mode = 'ok';

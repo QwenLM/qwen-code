@@ -218,6 +218,40 @@ describe('GET /workspaces/:workspace/git/conflict-preflight', () => {
     expect(preflight).not.toHaveBeenCalled();
   });
 
+  it('honors each runtime’s Git discovery ceiling inside a parent repository', async () => {
+    const { repo, mainHead } = initConflictRepo();
+    const sub = path.join(repo, 'subdir');
+    fs.mkdirSync(sub);
+    const app = express();
+    const scoped = {
+      ...makeRuntime('nested', sub),
+      env: {
+        mode: 'parent-process' as const,
+        overlayKeys: [],
+        effectiveEnv: {
+          ...process.env,
+          GIT_CEILING_DIRECTORIES: fs.realpathSync(repo),
+        },
+      },
+    };
+    registerWorkspaceQualifiedGitConflictPreflightRoutes(app, {
+      workspaceRegistry: createWorkspaceRegistry([
+        makeRuntime('primary', repo),
+        scoped,
+      ]),
+      sendBridgeError,
+    });
+    const primary = await request(app).get(
+      '/workspaces/primary/git/conflict-preflight',
+    );
+    expect(primary.body.headSha).toBe(mainHead);
+    const nested = await request(app).get(
+      '/workspaces/nested/git/conflict-preflight',
+    );
+    expect(nested.body.reason).toBe('not_a_git_repo');
+    expect(nested.body.headSha).toBeUndefined();
+  });
+
   it('resolves an owned session worktree safely and runs real conflict preflight in it', async () => {
     const { repo, worktreePath } = initConflictRepo();
     const canonicalRepo = fs.realpathSync(repo);
@@ -352,7 +386,7 @@ describe('GET /workspaces/:workspace/git/conflict-preflight', () => {
           workspaceCwd: canonicalRepo,
           originalBranch: 'main',
           originalHeadCommit: 'a'.repeat(40),
-          worktreeRemoved: { archiveKey: 'snap-1.tar.gz' },
+          worktreeRemoved: { archiveKey: 'snap-1.worktree-snapshot.tar.gz' },
         }),
       );
       const removedRes = await request(app).get(
@@ -363,9 +397,20 @@ describe('GET /workspaces/:workspace/git/conflict-preflight', () => {
 
       // A non-worktree sessionId in the workspace safely runs against the workspace root.
       const plainSessionId = '55555555-5555-4555-8555-555555555555';
-      const plainRes = await request(app).get(
-        `/workspaces/ws-wt/git/conflict-preflight?sessionId=${plainSessionId}&baseRef=main`,
+      const plainUrl = `/workspaces/ws-wt/git/conflict-preflight?sessionId=${plainSessionId}&baseRef=main`;
+      const unknown = await request(app).get(plainUrl);
+      expect(unknown.status).toBe(400);
+      expect(unknown.body.code).toBe('invalid_session_worktree');
+      const service = createWorkspaceRuntimeSessionService(rt);
+      const transcript = path.join(
+        service.getChatsDirForArchiveState('active'),
+        `${plainSessionId}.jsonl`,
       );
+      fs.writeFileSync(
+        transcript,
+        `${JSON.stringify({ uuid: plainSessionId, sessionId: plainSessionId, cwd: canonicalRepo, type: 'user', timestamp: new Date().toISOString(), message: { role: 'user', parts: [{ text: 'hello' }] } })}\n`,
+      );
+      const plainRes = await request(app).get(plainUrl);
       expect(plainRes.status).toBe(200);
       expect(plainRes.body).toMatchObject({
         v: 1,
@@ -373,6 +418,10 @@ describe('GET /workspaces/:workspace/git/conflict-preflight', () => {
         baseRef: 'main',
         headRef: 'main',
       });
+      const archived = service.getChatsDirForArchiveState('archived');
+      fs.mkdirSync(archived, { recursive: true });
+      fs.renameSync(transcript, path.join(archived, path.basename(transcript)));
+      expect((await request(app).get(plainUrl)).status).toBe(400);
     } finally {
       if (origHome === undefined) delete process.env['QWEN_HOME'];
       else process.env['QWEN_HOME'] = origHome;
