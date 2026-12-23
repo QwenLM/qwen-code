@@ -737,9 +737,18 @@ describe('decision & discussion SWR caches + weak ETag / 304 routes', () => {
       expect(fetchWorkspaceDecision).toHaveBeenCalledTimes(3),
     );
     replacePrimaryRuntime(registry, 'rev-3');
-    const freshPromise = request(app).get(
-      '/workspaces/primary/github/prs/43/decision',
-    );
+    const freshPromise = request(app)
+      .get('/workspaces/primary/github/prs/43/decision')
+      .then((res) => res);
+    await vi
+      .waitFor(
+        () =>
+          expect(
+            fetchWorkspaceDecision.mock.calls.length,
+          ).toBeGreaterThanOrEqual(4),
+        { timeout: 500 },
+      )
+      .catch(() => {});
     resolveOld({
       kind: 'ok',
       decision: sampleDecision({ number: 43, title: 'gen2-slow' }),
@@ -802,9 +811,18 @@ describe('decision & discussion SWR caches + weak ETag / 304 routes', () => {
       expect(fetchWorkspaceDiscussion).toHaveBeenCalledTimes(3),
     );
     replacePrimaryRuntime(registry, 'rev-3');
-    const freshPromise = request(app).get(
-      '/workspaces/primary/github/prs/43/discussion',
-    );
+    const freshPromise = request(app)
+      .get('/workspaces/primary/github/prs/43/discussion')
+      .then((res) => res);
+    await vi
+      .waitFor(
+        () =>
+          expect(
+            fetchWorkspaceDiscussion.mock.calls.length,
+          ).toBeGreaterThanOrEqual(4),
+        { timeout: 500 },
+      )
+      .catch(() => {});
     resolveOld(sampleDiscussion('gen2-slow'));
     const [, fresh] = await Promise.all([oldPromise, freshPromise]);
     expect(fresh.status).toBe(200);
