@@ -530,18 +530,17 @@ function computePrSuggestions({
       conflictOptimistic.isResolving({
         sessionId: session.sessionId,
         prNumber: target.number,
+        headSha: attention.headSha,
         observedAt,
         hasConflict: attention.hasConflict,
       });
 
-    if (needDetails) {
-      const detailActions = promptsByKind
-        .filter(({ kind }) => !resolvingConflict || !isFixSubmitKind(kind))
-        .map(({ kind, prompt }) => ({
-          kind,
-          label: `PR #${target.number}: ${text.labels[kind]}`,
-          prompt,
-        }));
+    if (needDetails && !resolvingConflict) {
+      const detailActions = promptsByKind.map(({ kind, prompt }) => ({
+        kind,
+        label: `PR #${target.number}: ${text.labels[kind]}`,
+        prompt,
+      }));
       detailsResult = (
         <FollowupSuggestions
           key={owner + key}
@@ -558,6 +557,7 @@ function computePrSuggestions({
                   conflictOptimistic.markResolving({
                     sessionId: session.sessionId,
                     prNumber: target.number,
+                    headSha: attention.headSha,
                     observedAt,
                   });
                 } else {
@@ -768,6 +768,7 @@ export function usePrSuggestions(
           snapshot: {
             sessionId: session.sessionId,
             prNumber: activeConflictPr.number,
+            headSha: activeConflictPr.activity?.headSha,
             observedAt: activeConflictPr.activity?.observedAt,
             hasConflict: true,
           },

@@ -201,10 +201,8 @@ describe('PrSuggestions C2+C4+C5 integrated flow', () => {
     expect(submit).toHaveBeenCalledTimes(1);
 
     expect(screen.getByText('Resolving…')).toBeTruthy();
-    expect(detailsContainer.textContent).not.toContain(
-      'Resolve conflicts & push',
-    );
-    expect(detailsContainer.textContent).toContain('Summarize');
+    expect(detailsContainer.querySelectorAll('button')).toHaveLength(0);
+    expect(screen.getByTestId('bar').textContent).toContain('Summarize');
     rerender(
       <Harness
         session={makeConflictSession(t0)}
@@ -231,9 +229,24 @@ describe('PrSuggestions C2+C4+C5 integrated flow', () => {
     );
     expect(screen.getByText('Resolving…')).toBeTruthy();
 
+    const nextHead = makeConflictSession(t0);
+    Object.assign(nextHead.prs![0]!.activity!, { headSha: 'b'.repeat(40) });
+    rerender(
+      <Harness session={nextHead} language="en" options={baseOptions} />,
+    );
+    expect(screen.queryByText('Resolving…')).toBeNull();
+    const retried = Array.from(
+      detailsContainer.querySelectorAll('button'),
+    ).find((btn) => btn.textContent?.includes('Resolve conflicts & push'));
+    expect(retried).toBeTruthy();
+    fireEvent.click(retried!);
+    expect(submit).toHaveBeenCalledTimes(2);
+    expect(screen.getByText('Resolving…')).toBeTruthy();
+
     // Once observedAt advances to t1, optimistic resolving clears automatically
     const refreshedSession = makeConflictSession(t1);
     Object.assign(refreshedSession.prs![0]!.activity!, {
+      headSha: 'b'.repeat(40),
       checks: 'failing',
       failingChecks: ['lint'],
     });

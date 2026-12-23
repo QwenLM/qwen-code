@@ -19,6 +19,7 @@ export interface PrConflictBarSummary {
 export interface PrConflictOptimisticTarget {
   readonly sessionId: string;
   readonly prNumber: number;
+  readonly headSha?: string;
 }
 
 export interface PrConflictOptimisticEntry extends PrConflictOptimisticTarget {
@@ -195,6 +196,7 @@ export function markPrConflictResolving(
   next.set(key, {
     sessionId: target.sessionId,
     prNumber: target.prNumber,
+    headSha: target.headSha,
     observedAt: target.observedAt.trim(),
     markedAt: now,
     expiresAt: now + ttlMs,
@@ -233,8 +235,7 @@ export function reconcilePrConflictOptimisticState(
     if (
       snapshot &&
       key === targetKey &&
-      (!snapshot.hasConflict ||
-        hasObservedAtAdvanced(entry.observedAt, snapshot.observedAt))
+      !isPrConflictResolving(state, snapshot, now)
     ) {
       changed = true;
       continue;
@@ -255,7 +256,7 @@ export function isPrConflictResolving(
   );
   if (!entry) return false;
   if (now >= entry.expiresAt) return false;
-  if (!snapshot.hasConflict) return false;
+  if (!snapshot.hasConflict || entry.headSha !== snapshot.headSha) return false;
   if (hasObservedAtAdvanced(entry.observedAt, snapshot.observedAt)) {
     return false;
   }
@@ -294,6 +295,7 @@ export function usePrConflictOptimisticState(
   const snapshot = options?.snapshot;
   const snapshotSessionId = snapshot?.sessionId;
   const snapshotPrNumber = snapshot?.prNumber;
+  const snapshotHeadSha = snapshot?.headSha;
   const snapshotObservedAt = snapshot?.observedAt;
   const snapshotHasConflict = snapshot?.hasConflict;
 
@@ -315,6 +317,7 @@ export function usePrConflictOptimisticState(
         {
           sessionId: snapshotSessionId,
           prNumber: snapshotPrNumber,
+          headSha: snapshotHeadSha,
           observedAt: snapshotObservedAt,
           hasConflict: snapshotHasConflict,
         },
@@ -324,6 +327,7 @@ export function usePrConflictOptimisticState(
   }, [
     snapshotSessionId,
     snapshotPrNumber,
+    snapshotHeadSha,
     snapshotObservedAt,
     snapshotHasConflict,
   ]);
