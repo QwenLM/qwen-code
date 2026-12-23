@@ -350,6 +350,7 @@ export type ArtifactPanelTab =
       sourceSessionId: string;
       sourceTurnId?: string;
       sourceToolCallIds?: readonly string[];
+      initialScope?: 'turn' | 'uncommitted';
       artifactId?: string;
       selectedPath?: string;
       toolCallId?: string;

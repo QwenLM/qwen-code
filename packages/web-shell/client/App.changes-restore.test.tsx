@@ -1,0 +1,123 @@
+// @vitest-environment jsdom
+import { describe, expect, it, vi } from 'vitest';
+import { act } from 'react';
+import { mockWorkspace, renderApp, flush } from './test/app-fixture';
+
+describe('App unified Changes restore', () => {
+  it('preserves an Uncommitted initial scope through pending review hydration', async () => {
+    const baseWorkspace = mockWorkspace.client.workspaceByCwd();
+    const workspaceGitDiff = vi.fn().mockResolvedValue({
+      available: true,
+      filesCount: 1,
+      linesAdded: 1,
+      linesRemoved: 0,
+      hiddenCount: 0,
+      files: [
+        {
+          path: 'src/old.ts',
+          added: 1,
+          removed: 0,
+          isBinary: false,
+          isUntracked: false,
+          isDeleted: false,
+        },
+      ],
+    });
+    mockWorkspace.client.workspaceByCwd.mockReturnValue({
+      ...baseWorkspace,
+      workspaceGitDiff,
+    });
+    mockWorkspace.client.listSessionArtifacts.mockResolvedValue({
+      v: 1,
+      sessionId: 'historical-session',
+      artifacts: [],
+      generatedAt: '2026-08-26T00:00:00.000Z',
+      limits: { maxArtifacts: 100 },
+    });
+    mockWorkspace.capabilities = {
+      workspaceCwd: '/tmp/project',
+      workspaces: [
+        {
+          id: 'primary',
+          cwd: '/tmp/project',
+          primary: true,
+          trusted: true,
+        },
+      ],
+    } as typeof mockWorkspace.capabilities;
+    mockWorkspace.client.getSessionTranscriptPage.mockResolvedValue({
+      v: 1,
+      sessionId: 'historical-session',
+      events: [
+        {
+          v: 1,
+          type: 'session_update',
+          data: {
+            sessionUpdate: 'tool_call',
+            toolCallId: 'write-old',
+            title: 'Write old file',
+            status: 'completed',
+            rawInput: {
+              file_path: 'src/old.ts',
+              content: 'export const old = true;\n',
+            },
+            _meta: { toolName: 'write_file' },
+          },
+        },
+      ],
+      hasMore: false,
+    });
+    window.localStorage.setItem(
+      'qwen-code-web-shell-right-panel-state',
+      JSON.stringify({
+        '/tmp/project\0session-1': {
+          open: true,
+          activeTabId: 'file:/tmp/project:README.md',
+          tabs: [
+            {
+              id: 'file:/tmp/project:README.md',
+              kind: 'file',
+              title: 'README.md',
+              workspacePath: 'README.md',
+              workspaceCwd: '/tmp/project',
+              workspaceId: 'primary',
+            },
+            {
+              id: 'review:historical-session:user-old',
+              kind: 'review',
+              title: 'Old review',
+              sourceTurnId: 'user-old',
+              sourceSessionId: 'historical-session',
+              sourceToolCallIds: ['write-old'],
+              initialScope: 'uncommitted',
+              workspaceCwd: '/tmp/project',
+              workspaceId: 'primary',
+            },
+          ],
+        },
+      }),
+    );
+
+    const { container } = renderApp({
+      rightPanel: { items: ['review', 'changeOverview'] },
+    });
+    await flush();
+    act(() => {
+      container
+        .querySelector<HTMLButtonElement>('button[title="Old review"]')
+        ?.click();
+    });
+    await vi.waitFor(async () => {
+      await flush();
+      expect(workspaceGitDiff).toHaveBeenCalled();
+      const scopeTabs = Array.from(
+        container.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
+      );
+      const uncommitted = scopeTabs.find((tab) =>
+        tab.textContent?.includes('Uncommitted'),
+      );
+      expect(uncommitted).toBeDefined();
+      expect(uncommitted?.getAttribute('aria-selected')).toBe('true');
+    });
+  });
+});

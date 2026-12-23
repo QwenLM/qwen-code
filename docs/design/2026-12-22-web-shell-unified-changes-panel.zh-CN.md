@@ -139,7 +139,7 @@ Web Shell 会话右侧面板在 `+` 菜单和空态卡片中并排暴露了两�
   - `packages/web-shell/client/components/artifacts/ArtifactPanel.test.tsx` 与 `ArtifactPanel.shell-fidelity.test.tsx`
   - `packages/web-shell/client/components/dialogs/GitDiffDialog.test.tsx`
   - `packages/web-shell/client/components/rtl-code-direction.css.test.ts`
-  - `packages/web-shell/client/App.test.tsx` 与 `packages/web-shell/client/AppTasksAndWorkflows.test.tsx`
+  - `packages/web-shell/client/App.test.tsx`、`App.changes-restore.test.tsx` 与 `AppTasksAndWorkflows.test.tsx`
   - `packages/web-shell/client/i18n.test.ts` 与 `packages/web-shell/client/styles/secondary-typography.test.ts`
 - 构建、typecheck、lint、文件行数棘轮（`scripts/ts-file-size-ratchet.mjs`）与目录
   形状检查（`scripts/check-folder-shape.mjs`）。

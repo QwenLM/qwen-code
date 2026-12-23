@@ -168,7 +168,7 @@ Fallback and chrome rules:
   - `packages/web-shell/client/components/artifacts/ArtifactPanel.test.tsx` & `ArtifactPanel.shell-fidelity.test.tsx`
   - `packages/web-shell/client/components/dialogs/GitDiffDialog.test.tsx`
   - `packages/web-shell/client/components/rtl-code-direction.css.test.ts`
-  - `packages/web-shell/client/App.test.tsx` & `packages/web-shell/client/AppTasksAndWorkflows.test.tsx`
+  - `packages/web-shell/client/App.test.tsx`, `App.changes-restore.test.tsx` & `AppTasksAndWorkflows.test.tsx`
   - `packages/web-shell/client/i18n.test.ts` & `packages/web-shell/client/styles/secondary-typography.test.ts`
 - Build, typecheck, lint, ratchet (`scripts/ts-file-size-ratchet.mjs`), and
   folder shape (`scripts/check-folder-shape.mjs`).
