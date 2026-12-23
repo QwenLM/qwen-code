@@ -2508,13 +2508,16 @@ function DaemonStatusDialogInner({
                               className="h-auto min-h-11 min-w-11 px-0 whitespace-normal sm:min-h-7"
                               data-testid="daemon-runtime-background-tasks-jump"
                               aria-label={`${t('daemon.issue.action.sessions')}: ${t('daemon.runtime.backgroundTaskSessions')} ${backgroundCount}`}
-                              onClick={() =>
+                              onClick={() => {
+                                if (summaryStrictlyFresher && !full.loading) {
+                                  void fullReload();
+                                }
                                 navigateToSection({
                                   tab: 'diagnostics',
                                   section: 'sessions',
                                   sessionFilter: 'background',
-                                })
-                              }
+                                });
+                              }}
                             >
                               {backgroundCount}
                             </Button>

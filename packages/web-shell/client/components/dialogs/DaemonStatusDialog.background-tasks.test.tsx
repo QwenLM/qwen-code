@@ -13,6 +13,7 @@ import { makeDaemonStatusReport } from './daemon-status-test-fixtures';
 import { DaemonStatusDialog } from './DaemonStatusDialog';
 
 const report = makeDaemonStatusReport();
+const reloadFull = vi.fn();
 const client = { closeSession: vi.fn(), cancel: vi.fn() };
 vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
   useWorkspace: () => ({
@@ -21,7 +22,17 @@ vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
     status: 'connected',
   }),
   useWorkspaceActions: () => ({ loadUsageDashboard: async () => ({}) }),
-  useStatusReport: () => ({ report, reload: vi.fn() }),
+  useStatusReport: ({ detail }: { detail: string }) =>
+    detail === 'full'
+      ? { report, reload: reloadFull }
+      : {
+          report: {
+            ...report,
+            full: undefined,
+            generatedAt: '2026-07-04T08:01:00Z',
+          },
+          reload: vi.fn(),
+        },
 }));
 vi.mock('../RemoteAccessSettingsCard', () => ({
   RemoteAccessSettingsCard: () => null,
@@ -93,7 +104,9 @@ it('jumps to sessions with tasks and offers Release only on idle sessions', () =
   expect(get('daemon-runtime-background-tasks').textContent).toBe(
     '2 (1 background-only)',
   );
+  expect(reloadFull).not.toHaveBeenCalled();
   act(() => get('daemon-runtime-background-tasks-jump').click());
+  expect(reloadFull).toHaveBeenCalledOnce();
   expect(
     get('diagnostics-session-filter-background').getAttribute('aria-pressed'),
   ).toBe('true');
