@@ -478,6 +478,7 @@ describe('case wake context and sidebar badge parity', () => {
   it('uses trusted live-state rows even when absent from loaded catalog pages', () => {
     const store = {
       peekWorkspaceSessions: () => [],
+      hasLiveSessions: (cwd: string) => cwd === '/repo/alpha',
       getLiveSessions: (cwd: string) =>
         cwd === '/repo/alpha'
           ? [
@@ -500,7 +501,23 @@ describe('case wake context and sidebar badge parity', () => {
       workspaceCwds: ['/repo/alpha'],
     });
     expect(context.getSessionStatus?.('alpha', 'live-only')).toBe('busy');
-    expect(context.getSessionStatus?.('beta', 'live-only')).toBe('missing');
+    expect(context.getSessionStatus?.('alpha', 'absent')).toBe('missing');
+    expect(context.getSessionStatus?.('beta', 'live-only')).toBe('unknown');
+  });
+
+  it('reports unknown session status until workspace data is loaded', () => {
+    const store = {
+      peekWorkspaceSessions: () => [],
+      hasLiveSessions: () => false,
+      getLiveSessions: () => [],
+    } as unknown as ReturnType<typeof getSessionCatalogStore>;
+    const context = buildCaseWakeContext({
+      workspaces,
+      sessions: [],
+      store,
+      workspaceCwds: ['/repo/alpha'],
+    });
+    expect(context.getSessionStatus?.('alpha', 'absent')).toBe('unknown');
   });
 
   it('refreshes a pending case-updated reminder in the mounted sidebar badge hook', async () => {

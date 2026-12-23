@@ -1580,4 +1580,45 @@ describe('JavaManagedAgentClient', () => {
       }),
     );
   });
+
+  it('posts model health queries to /model-health/query with optional workspaceId', async () => {
+    const snapshot = {
+      v: 1,
+      generatedAt: 1000,
+      windowMs: 900_000,
+      activeSessionWindowMs: 300_000,
+      routes: [],
+    };
+    const fetchImpl = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify(snapshot), { status: 200 }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify(snapshot), { status: 200 }),
+      );
+    const client = new JavaManagedAgentClient({
+      baseUrl: 'https://product.example',
+      fetch: fetchImpl,
+    });
+
+    await expect(client.queryModelHealth()).resolves.toEqual(snapshot);
+    await expect(
+      client.queryModelHealth({ workspaceId: 'ws-1' }),
+    ).resolves.toEqual(snapshot);
+
+    expect(fetchImpl).toHaveBeenNthCalledWith(
+      1,
+      'https://product.example/api/agent/web-shell/v1/model-health/query',
+      expect.objectContaining({ method: 'POST', body: '{}' }),
+    );
+    expect(fetchImpl).toHaveBeenNthCalledWith(
+      2,
+      'https://product.example/api/agent/web-shell/v1/model-health/query',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({ workspaceId: 'ws-1' }),
+      }),
+    );
+  });
 });

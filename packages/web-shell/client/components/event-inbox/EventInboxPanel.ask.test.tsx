@@ -289,6 +289,12 @@ describe('EventInboxPanel Ask AI integration', () => {
         .getByTestId('inbox-action-checkbox-act-a')
         .getAttribute('data-state'),
     ).toBe('checked');
+    const manualDraft = screen.getByLabelText(
+      'Ask about these events…',
+    ) as HTMLInputElement;
+    fireEvent.change(manualDraft, {
+      target: { value: 'Manual draft not sent yet' },
+    });
 
     fireEvent.click(screen.getByTestId('event-inbox-ask-ai-button'));
     fireEvent.change(screen.getByTestId('inbox-ask-model'), {
@@ -326,8 +332,118 @@ describe('EventInboxPanel Ask AI integration', () => {
     expect(screen.getByTestId('inbox-agent-approve-run').textContent).toContain(
       '(1)',
     );
+    expect(
+      (screen.getByLabelText('Ask about these events…') as HTMLInputElement)
+        .value,
+    ).toBe('Manual draft not sent yet');
     expect(mockClient.executeInboxActions).not.toHaveBeenCalled();
     expect(mockClient.decideInboxCase).not.toHaveBeenCalled();
+  });
+
+  it('invalidates the manual plan when the drawer answer is closed without handoff, even with no executable actions', async () => {
+    mocks.scopedSessions = [makeSession()];
+    const planA = makeAnalysis({
+      answer: 'Manual plan A answer',
+      actions: [action('act-manual-a')],
+    });
+    const planB = makeAnalysis({
+      answer: 'Fresh reset B answer',
+      reset: true,
+      events: [],
+      groups: [],
+      actions: [
+        action('act-defer-b', {
+          kind: 'defer',
+          title: 'Defer B',
+          executable: false,
+        }),
+      ],
+    });
+    mockClient.analyzeInbox
+      .mockResolvedValueOnce(planA)
+      .mockResolvedValueOnce(planB);
+
+    await act(async () => {
+      renderPanel();
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Inbox Agent' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Analyze' }));
+    await waitFor(() =>
+      expect(screen.getByTestId('inbox-action-item-act-manual-a')).toBeTruthy(),
+    );
+
+    fireEvent.click(screen.getByTestId('event-inbox-ask-ai-button'));
+    fireEvent.change(screen.getByTestId('inbox-ask-input'), {
+      target: { value: 'Give me a fresh read' },
+    });
+    fireEvent.click(screen.getByTestId('inbox-ask-submit'));
+    await waitFor(() =>
+      expect(screen.getByTestId('inbox-ask-answer')).toBeTruthy(),
+    );
+    expect(screen.getByTestId('inbox-ask-answer').textContent).toContain(
+      'Fresh reset B answer',
+    );
+    expect(screen.queryByTestId('inbox-ask-open-manual')).toBeNull();
+    fireEvent.click(screen.getByTestId('inbox-ask-close'));
+
+    expect(screen.queryByTestId('inbox-ask-drawer')).toBeNull();
+    expect(screen.queryByText(/Manual plan A answer/)).toBeNull();
+    expect(screen.queryByTestId('inbox-action-item-act-manual-a')).toBeNull();
+    expect(screen.queryByTestId('inbox-agent-action-plan')).toBeNull();
+    expect(screen.queryByTestId('inbox-agent-approve-run')).toBeNull();
+    expect(screen.getByText(/Fresh reset B answer/)).toBeTruthy();
+    expect(mockClient.executeInboxActions).not.toHaveBeenCalled();
+    expect(mockClient.decideInboxCase).not.toHaveBeenCalled();
+  });
+
+  it('clears a stale drawer result after manual re-analysis and blocks stale handoff', async () => {
+    mocks.scopedSessions = [makeSession()];
+    const drawerPlanA = makeAnalysis({
+      answer: 'Drawer plan A answer',
+      actions: [action('act-drawer-a')],
+    });
+    const manualPlanB = makeAnalysis({
+      answer: 'Manual plan B answer',
+      reset: true,
+      events: [],
+      groups: [],
+      actions: [],
+    });
+    mockClient.analyzeInbox
+      .mockResolvedValueOnce(drawerPlanA)
+      .mockResolvedValueOnce(manualPlanB);
+
+    await act(async () => {
+      renderPanel();
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Inbox Agent' }));
+    fireEvent.click(screen.getByTestId('event-inbox-ask-ai-button'));
+    fireEvent.change(screen.getByTestId('inbox-ask-input'), {
+      target: { value: 'Drawer plan question' },
+    });
+    fireEvent.click(screen.getByTestId('inbox-ask-submit'));
+    await waitFor(() =>
+      expect(screen.getByTestId('inbox-ask-open-manual')).toBeTruthy(),
+    );
+    fireEvent.click(screen.getByTestId('inbox-ask-open-manual'));
+    await waitFor(() =>
+      expect(screen.getByTestId('inbox-action-item-act-drawer-a')).toBeTruthy(),
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Analyze' }));
+    await waitFor(() =>
+      expect(screen.getByText(/Manual plan B answer/)).toBeTruthy(),
+    );
+    expect(screen.queryByTestId('inbox-action-item-act-drawer-a')).toBeNull();
+
+    fireEvent.click(screen.getByTestId('event-inbox-ask-ai-button'));
+    await waitFor(() =>
+      expect(screen.getByTestId('inbox-ask-drawer')).toBeTruthy(),
+    );
+    expect(screen.queryByTestId('inbox-ask-answer')).toBeNull();
+    expect(screen.queryByTestId('inbox-ask-actions')).toBeNull();
+    expect(screen.queryByTestId('inbox-ask-open-manual')).toBeNull();
+    expect(mockClient.analyzeInbox).toHaveBeenCalledTimes(2);
   });
 
   it('sends registered workspace ids and event kinds for selected queue events without local paths', async () => {

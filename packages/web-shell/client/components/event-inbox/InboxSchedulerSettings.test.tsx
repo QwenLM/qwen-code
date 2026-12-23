@@ -182,6 +182,7 @@ describe('InboxSchedulerSettings', () => {
     fireEvent.click(policy.getByLabelText('alpha'));
     change('Policy ID', 'p');
     change('Policy name', 'PR');
+    expect(disabled('Save settings')).toBe(true);
     change('Event kinds', 'turn_errored');
     change('PR signals', 'failingCi');
     expect(disabled('Save settings')).toBe(true);
@@ -193,6 +194,33 @@ describe('InboxSchedulerSettings', () => {
     expect(onSave.mock.calls[0][0].policies[0].prSignals).toEqual([
       'failingCi',
     ]);
+  });
+  it('rejects a policy workspace deselected from the draft', () => {
+    const { onSave } = setup();
+    fireEvent.click(screen.getAllByLabelText('beta')[0]!);
+    click('Add policy');
+    const policy = within(screen.getByRole('group', { name: 'Policy 1' }));
+    fireEvent.click(policy.getByLabelText('beta'));
+    change('Policy ID', 'p');
+    change('Policy name', 'PR');
+    change('Event kinds', 'pr_attention');
+    expect(
+      (
+        screen.getByRole('button', {
+          name: 'Save settings',
+        }) as HTMLButtonElement
+      ).disabled,
+    ).toBe(false);
+    fireEvent.click(screen.getAllByLabelText('beta')[0]!);
+    expect(
+      (
+        screen.getByRole('button', {
+          name: 'Save settings',
+        }) as HTMLButtonElement
+      ).disabled,
+    ).toBe(true);
+    click('Save settings');
+    expect(onSave).not.toHaveBeenCalled();
   });
   it('shows translated evidence labels and empty guidance', () => {
     setup({ refs: [] });

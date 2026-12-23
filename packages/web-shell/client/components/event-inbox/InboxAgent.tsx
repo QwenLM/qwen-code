@@ -286,12 +286,15 @@ export function InboxAgent({
   wakeContext,
   briefing,
   onDismissBriefing,
+  onRetryDecisions,
   onRefreshSessions,
   onSelectedCaseChange,
   onViewContextChange,
   onStatusChange,
   manualTrigger = 0,
   manualHandoff,
+  analysisSequence,
+  onAnalysisCommitted,
 }: {
   onEvents?: () => void;
   onExitInbox?: () => void;
@@ -302,12 +305,15 @@ export function InboxAgent({
   wakeContext?: CaseWakeContext;
   briefing?: InboxBriefing;
   onDismissBriefing?: () => void;
+  onRetryDecisions?: () => void;
   onRefreshSessions?: () => void;
   onSelectedCaseChange?: (item: DaemonInboxCase | undefined) => void;
   onViewContextChange?: (bucket: Bucket, visibleCount: number) => void;
   onStatusChange?: (status: DaemonInboxAgentStatus | undefined) => void;
   manualTrigger?: number;
   manualHandoff?: InboxAskManualHandoff & { seq: number };
+  analysisSequence?: number;
+  onAnalysisCommitted?: () => number;
   client: DaemonClient;
   initial: InboxAgentInitial;
   workspaces?: readonly DaemonWorkspaceCapability[];
@@ -371,6 +377,9 @@ export function InboxAgent({
   const list = useRef<HTMLDivElement>(null);
   const backButton = useRef<HTMLButtonElement>(null);
   const appliedHandoffRef = useRef(0);
+  const resultSeqRef = useRef(0);
+  const latestSequenceRef = useRef(analysisSequence ?? 0);
+  latestSequenceRef.current = analysisSequence ?? latestSequenceRef.current;
 
   useEffect(() => {
     if (userSelectedModel.current || model) return;
@@ -383,6 +392,15 @@ export function InboxAgent({
       return;
     }
     appliedHandoffRef.current = manualHandoff.seq;
+    const handoffSequence =
+      manualHandoff.analysisSequence ?? latestSequenceRef.current;
+    if (
+      analysisSequence !== undefined &&
+      handoffSequence !== latestSequenceRef.current
+    ) {
+      return;
+    }
+    resultSeqRef.current = handoffSequence;
     planGenRef.current += 1;
     pending.current?.abort();
     pending.current = null;
@@ -391,7 +409,6 @@ export function InboxAgent({
       userSelectedModel.current = true;
       setModel(manualHandoff.model);
     }
-    setQuestion('');
     setSource(undefined);
     setFailed(false);
     setResult(manualHandoff.result);
@@ -429,7 +446,26 @@ export function InboxAgent({
     );
     setExpandedGroupKeys(new Set());
     setSchedulerOpen(false);
-  }, [initial.models, manualHandoff]);
+  }, [initial.models, manualHandoff, analysisSequence]);
+
+  useEffect(() => {
+    if (analysisSequence === undefined) return;
+    if (resultSeqRef.current === analysisSequence) return;
+    planGenRef.current += 1;
+    pending.current?.abort();
+    pending.current = null;
+    setBusy(false);
+    setResult(undefined);
+    setSource(undefined);
+    setFailed(false);
+    setSelectedActionIds(new Set());
+    setActionOutcomes({});
+    setExecuteError(false);
+    setExecutableLimit(DEFAULT_VISIBLE_ACTIONS);
+    setEscalationLimit(DEFAULT_VISIBLE_ACTIONS);
+    setDeferredLimit(DEFAULT_VISIBLE_ACTIONS);
+    setExpandedGroupKeys(new Set());
+  }, [analysisSequence]);
 
   useEffect(() => {
     if (!source) backButton.current?.focus();
@@ -507,6 +543,12 @@ export function InboxAgent({
         controller.signal,
       );
       if (controller.signal.aborted) return;
+      const committedSequence = onAnalysisCommitted?.();
+      if (committedSequence !== undefined) {
+        resultSeqRef.current = committedSequence;
+      } else if (analysisSequence !== undefined) {
+        resultSeqRef.current = latestSequenceRef.current;
+      }
       const turn = [
         { role: 'user' as const, text: text || t('eventInbox.agent.analyze') },
         { role: 'assistant' as const, text: reply.answer },
@@ -694,6 +736,7 @@ export function InboxAgent({
     <section
       className="absolute inset-0 z-30 flex bg-background text-sm"
       aria-label={t('eventInbox.agent.title')}
+      data-testid="event-inbox-agent"
       onKeyDown={(event) => {
         if (event.key === 'Escape' && !event.nativeEvent.isComposing) {
           event.stopPropagation();
@@ -756,6 +799,7 @@ export function InboxAgent({
           wakeContext={wakeContext}
           briefing={briefing}
           onDismissBriefing={onDismissBriefing}
+          onRetryDecisions={onRetryDecisions}
           onRefreshSessions={onRefreshSessions}
           onSelectedCaseChange={onSelectedCaseChange}
           onViewContextChange={onViewContextChange}

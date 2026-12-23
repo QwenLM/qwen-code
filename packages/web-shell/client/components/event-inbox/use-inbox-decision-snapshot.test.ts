@@ -12,7 +12,10 @@ import type {
   DaemonInboxCase,
   DaemonInboxCasePage,
 } from '@qwen-code/sdk/daemon';
-import { useInboxDecisionSnapshot } from './use-inbox-decision-snapshot.js';
+import {
+  syncInboxDecisionCase,
+  useInboxDecisionSnapshot,
+} from './use-inbox-decision-snapshot.js';
 import { getCaseEventVersions, setCaseWake } from './inbox-case-wake.js';
 
 function item(id: string, revision = 1): DaemonInboxCase {
@@ -73,6 +76,7 @@ describe('useInboxDecisionSnapshot', () => {
       { state: 'awaiting_user', limit: 100, cursor: 'next' },
     ]);
     const refresh = second.result.current.refresh;
+    const revalidate = second.result.current.revalidate;
     first.unmount();
     expect(listInboxCases.mock.calls[1][1]?.aborted).toBe(false);
     await act(async () =>
@@ -83,6 +87,7 @@ describe('useInboxDecisionSnapshot', () => {
       available: true,
       cases: [item('a'), item('b')],
       refresh,
+      revalidate,
     });
     expect(getInboxAgentStatus).toHaveBeenCalledTimes(1);
     const third = renderHook(useSnapshot);
@@ -92,6 +97,7 @@ describe('useInboxDecisionSnapshot', () => {
       available: true,
       cases: [],
       refresh,
+      revalidate,
     });
     expect(third.result.current).toBe(second.result.current);
     expect(getInboxAgentStatus).toHaveBeenCalledTimes(2);
@@ -172,59 +178,28 @@ describe('useInboxDecisionSnapshot', () => {
     expect(original.result.current.cases).toEqual([item('a')]);
   });
 
-  it('marks a failed refresh separately from an empty result and retries when a subscriber joins', async () => {
+  it('reports a failed initial load and retries when a subscriber joins', async () => {
     const { client, listInboxCases } = setup();
     listInboxCases
-      .mockResolvedValueOnce({ items: [item('a')] })
-      .mockRejectedValueOnce(new Error('offline'))
-      .mockResolvedValueOnce({ items: [] })
       .mockRejectedValueOnce(new Error('offline'))
       .mockResolvedValueOnce({ items: [item('a'), item('b')] });
     const useSnapshot = () => useInboxDecisionSnapshot(client, 'scope');
     const sidebar = renderHook(useSnapshot);
     await act(async () => {});
     expect(sidebar.result.current).toMatchObject({
-      available: true,
-      cases: [item('a')],
+      ...unavailable,
+      reason: 'failed',
     });
-    expect(sidebar.result.current.failed).toBeUndefined();
-
-    await act(async () => sidebar.result.current.refresh());
-    expect(sidebar.result.current).toMatchObject(unavailable);
-    expect(sidebar.result.current.failed).toBe(true);
-
-    await act(async () => sidebar.result.current.refresh());
-    expect(sidebar.result.current).toMatchObject({
-      available: true,
-      cases: [],
-    });
-    expect(sidebar.result.current.failed).toBeUndefined();
-
-    await act(async () => sidebar.result.current.refresh());
-    expect(sidebar.result.current.failed).toBe(true);
 
     const panel = renderHook(useSnapshot);
     await act(async () => {});
-    expect(listInboxCases).toHaveBeenCalledTimes(5);
+    expect(listInboxCases).toHaveBeenCalledTimes(2);
     expect(sidebar.result.current).toMatchObject({
       available: true,
       cases: [item('a'), item('b')],
     });
-    expect(sidebar.result.current.failed).toBeUndefined();
+    expect(sidebar.result.current.reason).toBeUndefined();
     expect(panel.result.current).toBe(sidebar.result.current);
-  });
-
-  it('treats a missing inbox route as unsupported instead of a failed refresh', async () => {
-    const { client, listInboxCases } = setup();
-    listInboxCases.mockRejectedValueOnce(
-      Object.assign(new Error('not found'), { status: 404 }),
-    );
-    const { result } = renderHook(() =>
-      useInboxDecisionSnapshot(client, 'scope'),
-    );
-    await act(async () => {});
-    expect(result.current).toMatchObject(unavailable);
-    expect(result.current.failed).toBeUndefined();
   });
 
   it('ignores superseded pages even when the transport ignores cancellation', async () => {
@@ -265,7 +240,7 @@ describe('useInboxDecisionSnapshot', () => {
     expect(listInboxCases).toHaveBeenCalledTimes(2);
   });
 
-  it('drops stale and partial totals on failure or a cursor cycle and can recover', async () => {
+  it('keeps the last complete snapshot on transient failure or a cursor cycle and recovers', async () => {
     const { client, listInboxCases } = setup();
     listInboxCases
       .mockResolvedValueOnce({ items: [item('old')] })
@@ -280,12 +255,163 @@ describe('useInboxDecisionSnapshot', () => {
     await act(async () => {});
     expect(result.current.cases).toEqual([item('old')]);
     await act(async () => result.current.refresh());
-    expect(result.current).toMatchObject(unavailable);
+    expect(result.current).toMatchObject({
+      available: true,
+      cases: [item('old')],
+    });
     await act(async () => result.current.refresh());
     expect(listInboxCases).toHaveBeenCalledTimes(6);
-    expect(result.current).toMatchObject(unavailable);
+    expect(result.current).toMatchObject({
+      available: true,
+      cases: [item('old')],
+    });
     await act(async () => result.current.refresh());
     expect(result.current.available).toBe(true);
+  });
+
+  it('keeps polling after a transient failure and reloads the full snapshot on recovery', async () => {
+    vi.useFakeTimers();
+    window.localStorage.clear();
+    try {
+      const { client, listInboxCases } = setup();
+      const snoozed = item('a', 7);
+      const sibling = item('b', 2);
+      const recovered = item('a', 8);
+      listInboxCases
+        .mockResolvedValueOnce({ items: [snoozed, sibling] })
+        .mockRejectedValueOnce(new Error('transient network failure'))
+        .mockResolvedValueOnce({ items: [recovered, sibling] });
+      const { result } = renderHook(() =>
+        useInboxDecisionSnapshot(client, 'scope'),
+      );
+      await act(async () => {});
+      expect(result.current.cases).toEqual([snoozed, sibling]);
+      act(() => {
+        setCaseWake(
+          snoozed,
+          {
+            kind: 'case_updated',
+            updatedAt: snoozed.updatedAt,
+            eventVersions: getCaseEventVersions(snoozed),
+          },
+          10_000,
+        );
+      });
+
+      await act(async () => {
+        vi.advanceTimersByTime(30_000);
+      });
+      await act(async () => {});
+      expect(result.current).toMatchObject({
+        available: true,
+        cases: [snoozed, sibling],
+      });
+      expect(listInboxCases).toHaveBeenCalledTimes(2);
+
+      await act(async () => {
+        vi.advanceTimersByTime(30_000);
+      });
+      await act(async () => {});
+      expect(listInboxCases).toHaveBeenCalledTimes(3);
+      expect(result.current.cases).toEqual([recovered, sibling]);
+    } finally {
+      vi.useRealTimers();
+      window.localStorage.clear();
+    }
+  });
+
+  it('skips timer polls while a paginated refresh is still in flight', async () => {
+    vi.useFakeTimers();
+    window.localStorage.clear();
+    try {
+      const { client, listInboxCases } = setup();
+      const waiting = item('wake', 7);
+      const page1 = Promise.withResolvers<DaemonInboxCasePage>();
+      const page2 = Promise.withResolvers<DaemonInboxCasePage>();
+      listInboxCases
+        .mockResolvedValueOnce({ items: [waiting] })
+        .mockReturnValueOnce(page1.promise)
+        .mockReturnValueOnce(page2.promise);
+      const { result } = renderHook(() =>
+        useInboxDecisionSnapshot(client, 'scope'),
+      );
+      await act(async () => {});
+      expect(result.current.cases).toEqual([waiting]);
+      act(() => {
+        setCaseWake(
+          waiting,
+          {
+            kind: 'case_updated',
+            updatedAt: waiting.updatedAt,
+            eventVersions: getCaseEventVersions(waiting),
+          },
+          10_000,
+        );
+      });
+
+      await act(async () => {
+        vi.advanceTimersByTime(30_000);
+      });
+      expect(listInboxCases).toHaveBeenCalledTimes(2);
+      const firstSignal = listInboxCases.mock.calls[1][1];
+      expect(firstSignal?.aborted).toBe(false);
+
+      await act(async () => {
+        vi.advanceTimersByTime(16_000);
+        page1.resolve({ items: [item('other', 1)], nextCursor: 'p2' });
+      });
+      await act(async () => {});
+      expect(listInboxCases).toHaveBeenCalledTimes(3);
+      const secondSignal = listInboxCases.mock.calls[2][1];
+      expect(secondSignal?.aborted).toBe(false);
+
+      await act(async () => {
+        vi.advanceTimersByTime(30_000);
+      });
+      expect(listInboxCases).toHaveBeenCalledTimes(3);
+      expect(firstSignal?.aborted).toBe(false);
+      expect(secondSignal?.aborted).toBe(false);
+
+      await act(async () => {
+        page2.resolve({ items: [item('wake', 8)] });
+      });
+      await act(async () => {});
+      expect(result.current.cases).toEqual([item('other', 1), item('wake', 8)]);
+      expect(listInboxCases).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+      window.localStorage.clear();
+    }
+  });
+
+  it('merges the newest open-detail case into the shared snapshot without downgrading', async () => {
+    const { client, listInboxCases } = setup();
+    const oldCase = { ...item('detail', 3), updatedAt: 2, title: 'old' };
+    const other = item('other', 1);
+    const detail = {
+      ...item('detail', 3),
+      updatedAt: 5,
+      title: 'new',
+      eventRefs: [{ id: 'detail', version: 'v2' }],
+    };
+    listInboxCases
+      .mockResolvedValueOnce({ items: [oldCase, other] })
+      .mockResolvedValue({ items: [oldCase, other] });
+    const first = renderHook(() => useInboxDecisionSnapshot(client, 'scope'));
+    const second = renderHook(() => useInboxDecisionSnapshot(client, 'scope'));
+    await act(async () => {});
+    expect(first.result.current.cases).toEqual([oldCase, other]);
+
+    await act(async () => {
+      syncInboxDecisionCase(client, detail);
+    });
+    expect(first.result.current.cases).toEqual([other, detail]);
+    expect(second.result.current).toBe(first.result.current);
+
+    await act(async () => {
+      syncInboxDecisionCase(client, { ...oldCase, title: 'stale' });
+    });
+    expect(first.result.current.cases).toEqual([other, detail]);
   });
 
   it('refreshes subscribed snapshots on the wake cadence only while reminders are pending', async () => {
@@ -354,11 +480,59 @@ describe('useInboxDecisionSnapshot', () => {
         callsLastHour: 0,
         createdLastDay: 0,
       })
-      .mockRejectedValueOnce(new Error('404'));
+      .mockRejectedValueOnce(
+        Object.assign(new Error('not found'), { status: 404 }),
+      );
     await act(async () => result.current.refresh());
-    expect(result.current).toMatchObject(unavailable);
+    expect(result.current).toMatchObject({
+      ...unavailable,
+      reason: 'off',
+    });
     await act(async () => result.current.refresh());
-    expect(result.current).toMatchObject(unavailable);
+    expect(result.current).toMatchObject({
+      ...unavailable,
+      reason: 'unsupported',
+    });
     expect(listInboxCases).toHaveBeenCalledTimes(1);
+  });
+
+  it('revalidates only when idle and retains the last snapshot on list failure', async () => {
+    const { client, getInboxAgentStatus, listInboxCases } = setup();
+    const first = Promise.withResolvers<DaemonInboxCasePage>();
+    listInboxCases
+      .mockReturnValueOnce(first.promise)
+      .mockRejectedValueOnce(new Error('service unavailable'));
+    const { result } = renderHook(() =>
+      useInboxDecisionSnapshot(client, 'scope'),
+    );
+    await act(async () => {});
+    result.current.revalidate();
+    expect(getInboxAgentStatus).toHaveBeenCalledTimes(1);
+    expect(listInboxCases).toHaveBeenCalledTimes(1);
+    await act(async () => first.resolve({ items: [item('a')] }));
+    expect(result.current).toMatchObject({
+      available: true,
+      cases: [item('a')],
+    });
+    await act(async () => result.current.revalidate());
+    expect(result.current).toMatchObject({
+      available: true,
+      cases: [item('a')],
+    });
+    expect(getInboxAgentStatus).toHaveBeenCalledTimes(2);
+    expect(listInboxCases).toHaveBeenCalledTimes(2);
+  });
+
+  it('reports a failed initial list load separately from off or unsupported', async () => {
+    const { client, listInboxCases } = setup();
+    listInboxCases.mockRejectedValueOnce(new Error('service unavailable'));
+    const { result } = renderHook(() =>
+      useInboxDecisionSnapshot(client, 'scope'),
+    );
+    await act(async () => {});
+    expect(result.current).toMatchObject({
+      ...unavailable,
+      reason: 'failed',
+    });
   });
 });

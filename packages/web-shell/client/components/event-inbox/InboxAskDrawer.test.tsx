@@ -831,6 +831,36 @@ describe('InboxAskDrawer', () => {
     expect(clientB.analyzeInbox).not.toHaveBeenCalled();
   });
 
+  it('clears a result when the selected model changes so handoff cannot attribute it to another model', async () => {
+    const client = makeClient({
+      analyzeInbox: vi
+        .fn()
+        .mockResolvedValue(makeAnalysis({ answer: 'Model B answer' })),
+    });
+    renderDrawer({
+      client: client as unknown as DaemonClient,
+      onOpenManual: vi.fn(),
+    });
+
+    fireEvent.change(screen.getByTestId('inbox-ask-input'), {
+      target: { value: 'Archive recommendation?' },
+    });
+    fireEvent.click(screen.getByTestId('inbox-ask-submit'));
+    await waitFor(() =>
+      expect(screen.getByText('Model B answer')).toBeTruthy(),
+    );
+    expect(screen.getByTestId('inbox-ask-open-manual')).toBeTruthy();
+
+    fireEvent.change(screen.getByTestId('inbox-ask-model'), {
+      target: { value: 'model-a' },
+    });
+    expect(screen.queryByText('Model B answer')).toBeNull();
+    expect(screen.queryByTestId('inbox-ask-answer')).toBeNull();
+    expect(screen.queryByTestId('inbox-ask-open-manual')).toBeNull();
+    expect(client.executeInboxActions).not.toHaveBeenCalled();
+    expect(client.analyzeInbox).toHaveBeenCalledTimes(1);
+  });
+
   it('renders inert static events without trusted workspaces and paginates large groups/actions', async () => {
     const manyEvents = Array.from({ length: 12 }, (_, i) => ({
       id: `evt-${i}`,
@@ -1034,7 +1064,7 @@ describe('InboxAskDrawer', () => {
     const en = askMessages(0);
     const keys = Object.keys(en).sort();
     expect(keys.length).toBeGreaterThan(15);
-    for (const index of [1, 2, 3, 4] as const) {
+    for (const index of [1, 2, 3, 4, 5] as const) {
       const locale = askMessages(index);
       expect(Object.keys(locale).sort()).toEqual(keys);
       for (const key of keys) {

@@ -69,18 +69,20 @@ function createValidators() {
     'deferred',
     'cancelled',
   );
-  const policy = object({
+  const policyShape = object({
     id,
     name: id,
     enabled: flag,
     workspaceIds: nonempty,
     eventKinds: nonempty,
-    prSignals: optional(ids),
+    prSignals: optional(nonempty),
     instructions: text,
     mode,
     allowedActions: array(action),
     allowedPlaybooks: ids,
   });
+  const policy = (v: unknown): v is Value<typeof policyShape> =>
+    policyShape(v) && (!v.prSignals || v.eventKinds.includes('pr_attention'));
   const note = object({ workspaceId: id, text: id });
   const file = object({ workspaceId: id, path: id });
   const settings = object({
@@ -116,6 +118,7 @@ function createValidators() {
         settings(s) &&
         (s.mode === 'off' || !!s.modelServiceId) &&
         new Set(s.policies.map((p) => p.id)).size === s.policies.length &&
+        s.knowledge.every((k) => s.workspaceIds.includes(k.workspaceId)) &&
         s.policies.every((p) =>
           p.workspaceIds.every((w) => s.workspaceIds.includes(w)),
         ),

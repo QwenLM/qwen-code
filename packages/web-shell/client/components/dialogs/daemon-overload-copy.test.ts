@@ -32,6 +32,7 @@ const SUSTAIN_UNITS: Record<
   // wrong inflection and red a correct plural-aware rendering.
   ru: { samples: 'замер', seconds: 'с' },
   ar: { samples: 'قياسات', seconds: 'ث' },
+  ja: { samples: 'ティック', seconds: 's' },
 };
 
 const THRESHOLD_LABELS: Record<WebShellLanguage, [string, string]> = {
@@ -40,6 +41,7 @@ const THRESHOLD_LABELS: Record<WebShellLanguage, [string, string]> = {
   'zh-TW': ['觸發', '恢復'],
   ru: ['Порог', 'Восстановление'],
   ar: ['التفعيل', 'الاستعادة'],
+  ja: ['トリガー', '復旧'],
 };
 
 const CUTOFF = /(?:>=|≥|超过|超過)\s*(\d+)(?=[\s\u2069]*(?:ms|мс|مللي ثانية))/g;
@@ -205,7 +207,7 @@ describe('daemon-overload-copy', () => {
       }
 
       // R2-14: verify the Avg column header explicitly qualifies "all requests".
-      expect(copy.slowRoutesColAvg).toMatch(/all|总|總|все|الكل/i);
+      expect(copy.slowRoutesColAvg).toMatch(/all|总|總|все|الكل|全体/i);
 
       // Resolve helpers distinguish refusal cooldown vs poll-hint pause.
       expect(

@@ -377,10 +377,11 @@ export function buildCaseWakeContext({
   return {
     getSessionStatus: (workspaceId: string, sessionId: string) => {
       const targetCwd = cwdByWorkspaceId.get(workspaceId);
-      if (!targetCwd) return 'missing';
-      return (
-        statusByKey.get(JSON.stringify([targetCwd, sessionId])) ?? 'missing'
-      );
+      if (!targetCwd) return 'unknown';
+      const status = statusByKey.get(JSON.stringify([targetCwd, sessionId]));
+      if (status) return status;
+      if (store?.hasLiveSessions(targetCwd)) return 'missing';
+      return 'unknown';
     },
   };
 }

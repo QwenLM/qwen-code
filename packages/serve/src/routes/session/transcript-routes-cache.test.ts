@@ -26,6 +26,7 @@ import type { WorkspaceFileSystemFactory } from '../../fs/index.js';
 import { gzipJsonResponses } from '../../gzip-response.js';
 import { sendBridgeError } from '../../server/error-response.js';
 import { registerSessionRoutes } from '../session.js';
+import { DEFAULT_MAX_ENTRIES } from './transcript-response-cache.js';
 
 function makeBridge(): AcpSessionBridge {
   return {
@@ -622,5 +623,109 @@ describe('transcript routes ETag, cache, single-flight, and flush coalescing', (
     expect(changed.headers['content-encoding']).toBe('gzip');
     expect(changed.headers['etag']).toMatch(/^W\/"tr-[A-Za-z0-9_-]{27}"$/);
     expect(changed.headers['etag']).not.toBe(etag);
+  });
+
+  it('keeps GET /session/:id/transcript and workspace variant ETags stable across cold/live-idle transitions and volatile summary metadata churn', async () => {
+    const { sessionId, runtime, app } = setup();
+    await writeSessionTranscript(workspaceCwd, sessionId);
+    const readSpy = vi.spyOn(SessionTranscriptReader.prototype, 'readPage');
+
+    const cold = await request(app).get(`/session/${sessionId}/transcript`);
+    expect(cold.status).toBe(200);
+    const coldEtag = cold.headers['etag'];
+    expect(coldEtag).toMatch(/^W\/"tr-[A-Za-z0-9_-]{27}"$/);
+    expect(readSpy).toHaveBeenCalledTimes(1);
+
+    // Transition cold -> live-idle and churn volatile summary metadata that
+    // transcript responses never read or return.
+    let tick = 1;
+    vi.mocked(runtime.bridge.getSessionSummary).mockImplementation((id) => ({
+      ...liveSummary(id, workspaceCwd, false),
+      updatedAt: `2026-12-21T00:00:0${tick}.000Z`,
+      recencyAt: `2026-12-21T00:00:0${tick}.000Z`,
+      displayName: `Title ${tick}`,
+      pendingPromptCount: tick,
+      hasRunningBackgroundTasks: tick % 2 === 0,
+    }));
+
+    const liveIdle304 = await request(app)
+      .get(`/session/${sessionId}/transcript`)
+      .set('If-None-Match', coldEtag);
+    expect(liveIdle304.status).toBe(304);
+    expect(liveIdle304.headers['etag']).toBe(coldEtag);
+    expect(readSpy).toHaveBeenCalledTimes(1);
+
+    tick = 2;
+    const churn304 = await request(app)
+      .get(`/session/${sessionId}/transcript`)
+      .set('If-None-Match', coldEtag);
+    expect(churn304.status).toBe(304);
+    expect(readSpy).toHaveBeenCalledTimes(1);
+
+    // Workspace-scoped variant also serves 304 across summary metadata churn.
+    const wsFirst = await request(app).get(
+      `/workspaces/primary/session/${sessionId}/transcript`,
+    );
+    expect(wsFirst.status).toBe(200);
+    const wsEtag = wsFirst.headers['etag'];
+    expect(wsEtag).toMatch(/^W\/"tr-[A-Za-z0-9_-]{27}"$/);
+    tick = 3;
+    const wsSecond = await request(app)
+      .get(`/workspaces/primary/session/${sessionId}/transcript`)
+      .set('If-None-Match', wsEtag);
+    expect(wsSecond.status).toBe(304);
+    expect(readSpy).toHaveBeenCalledTimes(2);
+
+    // Flipping activePrompt changes finalizeDangling and must invalidate ETag.
+    vi.mocked(runtime.bridge.getSessionSummary).mockImplementation((id) =>
+      liveSummary(id, workspaceCwd, true),
+    );
+    const active200 = await request(app)
+      .get(`/session/${sessionId}/transcript`)
+      .set('If-None-Match', coldEtag);
+    expect(active200.status).toBe(200);
+    expect(active200.headers['etag']).toMatch(/^W\/"tr-[A-Za-z0-9_-]{27}"$/);
+    expect(active200.headers['etag']).not.toBe(coldEtag);
+    expect(readSpy).toHaveBeenCalledTimes(3);
+  });
+
+  it('serves 304 without reading disk for validated content-dependent beforeRecordId queries even after body cache eviction', async () => {
+    const { sessionId, app } = setup();
+    await writeSessionTranscript(workspaceCwd, sessionId);
+    const readSpy = vi.spyOn(SessionTranscriptReader.prototype, 'readPage');
+
+    const initial = await request(app).get(
+      `/session/${sessionId}/transcript?beforeRecordId=a1&limit=10`,
+    );
+    expect(initial.status).toBe(200);
+    const etag = initial.headers['etag'];
+    expect(etag).toMatch(/^W\/"tr-[A-Za-z0-9_-]{27}"$/);
+    expect(readSpy).toHaveBeenCalledTimes(1);
+
+    // Evict the original body entry by inserting one more distinct key than
+    // TranscriptResponseCache holds; deriving the count from the cache
+    // capacity keeps the premise true if the capacity is tuned later.
+    for (let i = 1; i <= DEFAULT_MAX_ENTRIES + 1; i += 1) {
+      const fill = await request(app).get(
+        `/session/${sessionId}/transcript?limit=${10 + i}`,
+      );
+      expect(fill.status).toBe(200);
+    }
+    const readsBeforeConditional = readSpy.mock.calls.length;
+
+    const revalidated = await request(app)
+      .get(`/session/${sessionId}/transcript?beforeRecordId=a1&limit=10`)
+      .set('If-None-Match', etag);
+    expect(revalidated.status).toBe(304);
+    expect(revalidated.headers['etag']).toBe(etag);
+    expect(readSpy).toHaveBeenCalledTimes(readsBeforeConditional);
+
+    // Confirm the original body entry really is gone: an unconditional refetch
+    // must read from disk again instead of being served by the body cache.
+    const refetched = await request(app).get(
+      `/session/${sessionId}/transcript?beforeRecordId=a1&limit=10`,
+    );
+    expect(refetched.status).toBe(200);
+    expect(readSpy).toHaveBeenCalledTimes(readsBeforeConditional + 1);
   });
 });
