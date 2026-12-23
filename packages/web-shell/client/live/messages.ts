@@ -24,6 +24,7 @@ export const LIVE_MESSAGES_EN: Record<string, LiveMessage> = {
   'live.feed.error': 'Screen feed failed. Share again to retry.',
   'live.more': 'More',
   'live.captions': 'Captions',
+  'live.captions.you': 'You',
   'live.feed.keepOpen': 'Keep this page and call open for live screen sharing.',
   'live.title': 'Live Voice',
   'live.open': 'Open Live Voice',
@@ -196,6 +197,7 @@ export const LIVE_MESSAGES_JA: Record<string, LiveMessage> = {
     '画面の配信に失敗しました。再度共有してやり直してください。',
   'live.more': 'その他',
   'live.captions': '字幕',
+  'live.captions.you': 'あなた',
   'live.feed.keepOpen':
     'ライブ画面共有を行うには、このページと通話を開いたままにしてください。',
   'live.title': 'ライブ音声',
@@ -371,6 +373,7 @@ export const LIVE_MESSAGES_ZH: Record<string, LiveMessage> = {
   'live.feed.error': '画面连接失败，请重新共享。',
   'live.more': '更多',
   'live.captions': '字幕',
+  'live.captions.you': '你',
   'live.feed.keepOpen': '实时共享画面时，请保持页面和通话开启。',
   'live.title': '实时语音',
   'live.open': '打开实时语音',
@@ -533,6 +536,7 @@ export const LIVE_MESSAGES_RU: Record<string, LiveMessage> = {
     'Трансляция экрана не удалась. Поделитесь снова, чтобы повторить.',
   'live.more': 'Ещё',
   'live.captions': 'Субтитры',
+  'live.captions.you': 'Вы',
   'live.feed.keepOpen':
     'Держите эту страницу и звонок открытыми для живой демонстрации экрана.',
   'live.title': 'Live Voice',
@@ -709,6 +713,7 @@ export const LIVE_MESSAGES_AR: Record<string, LiveMessage> = {
   'live.feed.error': 'فشل بث الشاشة. شارك مجدداً للمحاولة مرة أخرى.',
   'live.more': 'المزيد',
   'live.captions': 'الترجمة النصية',
+  'live.captions.you': 'أنت',
   'live.feed.keepOpen':
     'أبقِ هذه الصفحة والمكالمة مفتوحتين لمشاركة الشاشة المباشرة.',
   'live.title': 'الصوت المباشر',

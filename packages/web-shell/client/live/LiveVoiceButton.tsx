@@ -9,6 +9,7 @@ import {
   MicOffIcon,
   Volume2Icon,
   VolumeXIcon,
+  ClosedCaptionIcon,
   PhoneOffIcon,
   MonitorIcon,
   MonitorOffIcon,
@@ -151,6 +152,7 @@ export const LiveVoiceButton = forwardRef<
   // Flips a couple of times a second at most (the hook holds it), so state is
   // fine here; the level itself never goes through React.
   const [inputDropping, setInputDropping] = useState(false);
+  const [captionsFor, setCaptionsFor] = useState<string>();
   const [internalOpen, setInternalOpen] = useState(false);
   const [starting, setStarting] = useState(false);
   const wasDialogOpen = useRef(false);
@@ -160,6 +162,15 @@ export const LiveVoiceButton = forwardRef<
   const requestedStart = useRef(false);
   const dialogOpen = open ?? internalOpen;
   const statusActive = isActive(status);
+  const captionCallId = status?.callId ?? '';
+  const captionsOn = statusActive && captionsFor === captionCallId;
+  const captions =
+    dialogOpen && captionsOn
+      ? [
+          { speaker: t('live.captions.you'), text: status?.transcript },
+          { speaker: 'Qwen', text: status?.caption },
+        ].filter(({ text }) => text?.trim())
+      : [];
   const mode: LiveHostMode = !status?.host
     ? 'none'
     : status.host.kind !== 'browser'
@@ -198,6 +209,9 @@ export const LiveVoiceButton = forwardRef<
       setInputDropping(false);
     }
   }, [statusActive]);
+  useEffect(() => {
+    setCaptionsFor(undefined);
+  }, [statusActive, captionCallId]);
   useEffect(() => {
     if (
       !(
@@ -759,6 +773,29 @@ export const LiveVoiceButton = forwardRef<
               </div>
             ) : null}
 
+            {active ? (
+              <div className={styles.captionRegion} aria-live="polite">
+                {captions.length > 0 ? (
+                  <div className={styles.captions} data-live-captions>
+                    {captions.map(({ speaker, text }) => (
+                      <div className={styles.captionRow} key={speaker}>
+                        <strong aria-hidden="true">{speaker}</strong>
+                        <div
+                          className={styles.captionText}
+                          role="region"
+                          aria-label={speaker}
+                          tabIndex={0}
+                          dir="auto"
+                        >
+                          <span>{text}</span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
+
             <div className={styles.controls}>
               {active ? (
                 <>
@@ -823,6 +860,22 @@ export const LiveVoiceButton = forwardRef<
                         ? t('live.unmuteOutput')
                         : t('live.muteOutput')}
                     </span>
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="icon"
+                    className={styles.roundControl}
+                    aria-label={t('live.captions')}
+                    title={t('live.captions')}
+                    aria-pressed={captionsOn}
+                    data-live-captions-toggle
+                    onClick={() =>
+                      setCaptionsFor(captionsOn ? undefined : captionCallId)
+                    }
+                  >
+                    <ClosedCaptionIcon aria-hidden="true" />
+                    <span className="sr-only">{t('live.captions')}</span>
                   </Button>
                   <Button
                     variant="destructive"
