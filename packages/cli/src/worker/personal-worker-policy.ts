@@ -232,11 +232,15 @@ export async function evaluateDirectoryAccess(
   try {
     canonical = await fs.realpath(trimmed);
   } catch {
+    const insideMissing = await isNonSymlinkMissingWithinRoots(
+      trimmed,
+      canonicalRoots,
+    );
     return {
       exists: false,
       isDirectory: false,
       allowed: false,
-      reason: 'path_not_found',
+      reason: insideMissing ? 'path_not_found' : 'outside_allowed_roots',
     };
   }
   if (!isPathWithinRoots(canonical, canonicalRoots)) {
@@ -285,6 +289,47 @@ export async function evaluateDirectoryAccess(
     allowed: true,
     canonicalPath: canonical,
   };
+}
+
+async function isNonSymlinkMissingWithinRoots(
+  absolutePath: string,
+  canonicalRoots: readonly string[],
+): Promise<boolean> {
+  // Collapse dangling symlinks and unreadable entries to the opaque
+  // outside_allowed_roots reason so symlink target existence outside
+  // allowedRoots is never disclosed.
+  try {
+    await fs.lstat(absolutePath);
+    return false;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+      return false;
+    }
+  }
+  let current = path.dirname(absolutePath);
+  for (;;) {
+    try {
+      await fs.lstat(current);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+        return false;
+      }
+      const parent = path.dirname(current);
+      if (parent === current) {
+        return false;
+      }
+      current = parent;
+      continue;
+    }
+    try {
+      const realAncestor = await fs.realpath(current);
+      return isPathWithinRoots(realAncestor, canonicalRoots);
+    } catch {
+      // Existing ancestor failed realpath (e.g., dangling symlink in ancestor
+      // chain or unreadable directory); never traverse past it.
+      return false;
+    }
+  }
 }
 
 export async function verifyContainedDirectory(

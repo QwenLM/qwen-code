@@ -39,9 +39,16 @@ export interface ConnectPersonalWorkerOptions {
   signal?: AbortSignal;
 }
 
+function assertPairingNotCancelled(signal?: AbortSignal): void {
+  if (signal?.aborted) {
+    throw new Error('Personal worker pairing cancelled.');
+  }
+}
+
 export async function connectPersonalWorker(
   options: ConnectPersonalWorkerOptions,
 ): Promise<PersonalWorkerConfig> {
+  assertPairingNotCancelled(options.signal);
   const onLog = options.onLog ?? ((msg) => process.stdout.write(`${msg}\n`));
   const normalizedUrl = normalizeServerUrl(
     options.serverUrl,
@@ -60,93 +67,106 @@ export async function connectPersonalWorker(
   }
   const clientVersion = await getCliVersion();
   const displayName = options.displayName?.trim() || os.hostname();
+  assertPairingNotCancelled(options.signal);
 
   let nodeId: string;
   let deviceToken: string;
   let resolvedDisplayName = displayName;
 
-  if (options.enrollmentToken?.trim()) {
-    const enrolled = await enrollWithToken(
-      normalizedUrl,
-      options.enrollmentToken.trim(),
-      {
+  try {
+    if (options.enrollmentToken?.trim()) {
+      const enrolled = await enrollWithToken(
+        normalizedUrl,
+        options.enrollmentToken.trim(),
+        {
+          displayName,
+          clientVersion,
+          fetchImpl: options.fetchImpl,
+          signal: options.signal,
+        },
+      );
+      nodeId = enrolled.nodeId;
+      deviceToken = enrolled.deviceToken;
+      resolvedDisplayName = enrolled.displayName || displayName;
+    } else {
+      const started = await startDevicePairing(normalizedUrl, {
         displayName,
         clientVersion,
         fetchImpl: options.fetchImpl,
-      },
-    );
-    nodeId = enrolled.nodeId;
-    deviceToken = enrolled.deviceToken;
-    resolvedDisplayName = enrolled.displayName || displayName;
-  } else {
-    const started = await startDevicePairing(normalizedUrl, {
-      displayName,
-      clientVersion,
-      fetchImpl: options.fetchImpl,
-    });
-    const baseOrigin = new URL(normalizedUrl).origin;
-    const rawVerificationPath =
-      typeof started.verificationPath === 'string' &&
-      started.verificationPath.startsWith('/') &&
-      !started.verificationPath.startsWith('//')
-        ? started.verificationPath
-        : '/personal-workers/pair';
-    const candidateUrl = new URL(rawVerificationPath, `${normalizedUrl}/`);
-    const verificationUrl =
-      candidateUrl.origin === baseOrigin
-        ? candidateUrl.toString()
-        : `${normalizedUrl}/personal-workers/pair`;
-    onLog(`Approve this Personal Worker in your browser:`);
-    onLog(`  URL:  ${verificationUrl}`);
-    onLog(`  Code: ${started.userCode}`);
+        signal: options.signal,
+      });
+      assertPairingNotCancelled(options.signal);
+      const baseOrigin = new URL(normalizedUrl).origin;
+      const rawVerificationPath =
+        typeof started.verificationPath === 'string' &&
+        started.verificationPath.startsWith('/') &&
+        !started.verificationPath.startsWith('//')
+          ? started.verificationPath
+          : '/personal-workers/pair';
+      const candidateUrl = new URL(rawVerificationPath, `${normalizedUrl}/`);
+      const verificationUrl =
+        candidateUrl.origin === baseOrigin
+          ? candidateUrl.toString()
+          : `${normalizedUrl}/personal-workers/pair`;
+      onLog(`Approve this Personal Worker in your browser:`);
+      onLog(`  URL:  ${verificationUrl}`);
+      onLog(`  Code: ${started.userCode}`);
 
-    const pollIntervalMs = Math.max(
-      1_000,
-      Math.trunc((started.pollIntervalSeconds || 3) * 1_000),
-    );
-    let approved:
-      | { nodeId: string; deviceToken: string; displayName: string }
-      | undefined;
-    while (!approved) {
-      if (options.signal?.aborted) {
-        throw new Error('Personal worker pairing cancelled.');
-      }
-      await delayMs(pollIntervalMs, options.signal);
-      if (options.signal?.aborted) {
-        throw new Error('Personal worker pairing cancelled.');
-      }
-      const polled = await pollDevicePairing(
-        normalizedUrl,
-        started.deviceCode,
-        {
-          fetchImpl: options.fetchImpl,
-        },
+      const rawIntervalSeconds =
+        typeof started.pollIntervalSeconds === 'number' &&
+        Number.isFinite(started.pollIntervalSeconds)
+          ? started.pollIntervalSeconds
+          : 3;
+      const pollIntervalMs = Math.min(
+        60_000,
+        Math.max(1_000, Math.trunc(rawIntervalSeconds * 1_000)),
       );
-      if (polled.status === 'pending') {
-        continue;
-      }
-      if (polled.status === 'denied') {
-        throw new Error('Personal worker pairing request was denied.');
-      }
-      if (polled.status === 'expired') {
-        throw new Error('Personal worker pairing code expired.');
-      }
-      if (!polled.nodeId || !polled.deviceToken) {
-        throw new Error(
-          'Personal worker pairing approved without device credentials.',
+      let approved:
+        | { nodeId: string; deviceToken: string; displayName: string }
+        | undefined;
+      while (!approved) {
+        assertPairingNotCancelled(options.signal);
+        await delayMs(pollIntervalMs, options.signal);
+        assertPairingNotCancelled(options.signal);
+        const polled = await pollDevicePairing(
+          normalizedUrl,
+          started.deviceCode,
+          {
+            fetchImpl: options.fetchImpl,
+            signal: options.signal,
+          },
         );
+        assertPairingNotCancelled(options.signal);
+        if (polled.status === 'pending') {
+          continue;
+        }
+        if (polled.status === 'denied') {
+          throw new Error('Personal worker pairing request was denied.');
+        }
+        if (polled.status === 'expired') {
+          throw new Error('Personal worker pairing code expired.');
+        }
+        if (!polled.nodeId || !polled.deviceToken) {
+          throw new Error(
+            'Personal worker pairing approved without device credentials.',
+          );
+        }
+        approved = {
+          nodeId: polled.nodeId,
+          deviceToken: polled.deviceToken,
+          displayName: polled.displayName || displayName,
+        };
       }
-      approved = {
-        nodeId: polled.nodeId,
-        deviceToken: polled.deviceToken,
-        displayName: polled.displayName || displayName,
-      };
+      nodeId = approved.nodeId;
+      deviceToken = approved.deviceToken;
+      resolvedDisplayName = approved.displayName;
     }
-    nodeId = approved.nodeId;
-    deviceToken = approved.deviceToken;
-    resolvedDisplayName = approved.displayName;
+  } catch (error) {
+    assertPairingNotCancelled(options.signal);
+    throw error;
   }
 
+  assertPairingNotCancelled(options.signal);
   const config: PersonalWorkerConfig = {
     version: 1,
     serverUrl: normalizedUrl,
@@ -222,9 +242,17 @@ export const workerCommand: CommandModule = {
             }),
         async (argv) => {
           const controller = new AbortController();
-          const onSignal = () => controller.abort();
-          process.once('SIGINT', onSignal);
-          process.once('SIGTERM', onSignal);
+          let signalExitCode = 130;
+          const onSigInt = () => {
+            signalExitCode = 130;
+            controller.abort();
+          };
+          const onSigTerm = () => {
+            signalExitCode = 143;
+            controller.abort();
+          };
+          process.once('SIGINT', onSigInt);
+          process.once('SIGTERM', onSigTerm);
           try {
             const roots = Array.isArray(argv.root)
               ? argv.root.map((entry) => String(entry))
@@ -240,12 +268,19 @@ export const workerCommand: CommandModule = {
               configPath: argv.config,
               signal: controller.signal,
             });
-            if (argv.start) {
+            if (argv.start && !controller.signal.aborted) {
               await runWorkerAgent(config, controller.signal);
             }
+          } catch (error) {
+            if (controller.signal.aborted) {
+              process.stderr.write('Personal worker pairing cancelled.\n');
+              process.exitCode = signalExitCode;
+              return;
+            }
+            throw error;
           } finally {
-            process.removeListener('SIGINT', onSignal);
-            process.removeListener('SIGTERM', onSignal);
+            process.removeListener('SIGINT', onSigInt);
+            process.removeListener('SIGTERM', onSigTerm);
           }
         },
       )

@@ -63,6 +63,11 @@ const ALL_MANAGED_TOOL_NAMES: readonly string[] = [
   ...MANAGED_TOOL_FACTORIES.keys(),
 ];
 
+const SHELL_CAPABLE_MANAGED_TOOL_NAMES: ReadonlySet<string> = new Set([
+  ShellTool.Name,
+  ManagedAutomationGateTool.Name,
+]);
+
 export const RESIDENT_MANAGED_TOOL_NAMES: readonly string[] = [
   ReadFileTool.Name,
   WriteFileTool.Name,
@@ -322,7 +327,9 @@ export class ManagedToolSetCache {
     const allowedNames = resident
       ? RESIDENT_MANAGED_TOOL_NAMES
       : disableShell
-        ? ALL_MANAGED_TOOL_NAMES.filter((name) => name !== ShellTool.Name)
+        ? ALL_MANAGED_TOOL_NAMES.filter(
+            (name) => !SHELL_CAPABLE_MANAGED_TOOL_NAMES.has(name),
+          )
         : ALL_MANAGED_TOOL_NAMES;
 
     const tools = new LazyManagedToolMap(allowedNames, (toolName) => {

@@ -32,6 +32,7 @@ import {
 import {
   RuntimePresenceLease,
   probeRuntimePresence,
+  retireDrainedRuntimePresence,
   stopRuntimePresence,
 } from './personal-worker-runtime-presence.js';
 import {
@@ -184,6 +185,7 @@ export async function startDevicePairing(
     displayName?: string;
     clientVersion: string;
     fetchImpl?: typeof fetch;
+    signal?: AbortSignal;
   },
 ): Promise<DevicePairingStartResponse> {
   const fetcher = options.fetchImpl ?? fetch;
@@ -196,6 +198,7 @@ export async function startDevicePairing(
       clientVersion: options.clientVersion,
       protocolVersion: PERSONAL_WORKER_PROTOCOL_VERSION,
     }),
+    signal: options.signal,
   });
   return readJsonOrThrow<DevicePairingStartResponse>(response);
 }
@@ -203,13 +206,14 @@ export async function startDevicePairing(
 export async function pollDevicePairing(
   serverUrl: string,
   deviceCode: string,
-  options?: { fetchImpl?: typeof fetch },
+  options?: { fetchImpl?: typeof fetch; signal?: AbortSignal },
 ): Promise<DevicePairingPollResponse> {
   const fetcher = options?.fetchImpl ?? fetch;
   const response = await fetcher(`${serverUrl}/v1/worker/v1/pairing/poll`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ deviceCode }),
+    signal: options?.signal,
   });
   return readJsonOrThrow<DevicePairingPollResponse>(response);
 }
@@ -221,6 +225,7 @@ export async function enrollWithToken(
     displayName?: string;
     clientVersion: string;
     fetchImpl?: typeof fetch;
+    signal?: AbortSignal;
   },
 ): Promise<WorkerEnrollResponse> {
   const fetcher = options.fetchImpl ?? fetch;
@@ -234,13 +239,14 @@ export async function enrollWithToken(
       clientVersion: options.clientVersion,
       protocolVersion: PERSONAL_WORKER_PROTOCOL_VERSION,
     }),
+    signal: options.signal,
   });
   return readJsonOrThrow<WorkerEnrollResponse>(response);
 }
 
 export async function rotateWorkerToken(
   config: PersonalWorkerConfig,
-  options?: { fetchImpl?: typeof fetch },
+  options?: { fetchImpl?: typeof fetch; signal?: AbortSignal },
 ): Promise<WorkerRotateTokenResponse> {
   const fetcher = options?.fetchImpl ?? fetch;
   const response = await fetcher(
@@ -252,6 +258,7 @@ export async function rotateWorkerToken(
         'Content-Type': 'application/json',
       },
       body: '{}',
+      signal: options?.signal,
     },
   );
   return readJsonOrThrow<WorkerRotateTokenResponse>(response);
@@ -274,6 +281,10 @@ export class PersonalWorkerAgent {
   readonly #preferLongPoll: boolean;
   readonly #runtimes = new Map<string, ManagedLocalRuntime>();
   readonly #pendingProvisions = new Map<string, PendingProvisionEntry>();
+  readonly #remoteRetireTimers = new Map<
+    string,
+    ReturnType<typeof setTimeout>
+  >();
   #stopped = false;
   #internalAbort: AbortController | undefined;
   #runtimesDrainedWaiter: (() => void) | undefined;
@@ -422,6 +433,10 @@ export class PersonalWorkerAgent {
   async stop(): Promise<void> {
     this.#stopped = true;
     this.#internalAbort?.abort();
+    for (const timer of this.#remoteRetireTimers.values()) {
+      clearTimeout(timer);
+    }
+    this.#remoteRetireTimers.clear();
     const runtimes = [...this.#runtimes.values()];
     this.#runtimes.clear();
     await Promise.allSettled(
@@ -822,22 +837,29 @@ export class PersonalWorkerAgent {
       handle,
       presence,
     };
-    presence.setStopHandler(async () => {
-      if (record.retireTimer) {
-        clearTimeout(record.retireTimer);
-        record.retireTimer = undefined;
-      }
-      if (this.#runtimes.get(boot.runtimeInstanceId) === record) {
-        this.#runtimes.delete(boot.runtimeInstanceId);
-      }
-      try {
-        await handle.close();
+    presence.setStopHandler(
+      async () => {
+        if (record.retireTimer) {
+          clearTimeout(record.retireTimer);
+          record.retireTimer = undefined;
+        }
+        if (this.#runtimes.get(boot.runtimeInstanceId) === record) {
+          this.#runtimes.delete(boot.runtimeInstanceId);
+        }
+        try {
+          await handle.close();
+          return { stopped: true };
+        } catch {
+          this.#notifyIfDrained();
+          return { stopped: false, reason: 'runtime_close_failed' };
+        }
+      },
+      () => {
         this.#notifyIfDrained();
-        return { stopped: true };
-      } catch {
-        this.#notifyIfDrained();
-        return { stopped: false, reason: 'runtime_close_failed' };
-      }
+      },
+    );
+    presence.setRetireDrainedHandler(() => {
+      this.#scheduleDrainedRuntimeRetirement(boot.runtimeInstanceId);
     });
     this.#runtimes.set(boot.runtimeInstanceId, record);
 
@@ -902,6 +924,12 @@ export class PersonalWorkerAgent {
         { error: 'runtimeInstanceId is required.' },
         'invalid_stop_request',
       );
+    }
+
+    const pendingRemoteTimer = this.#remoteRetireTimers.get(runtimeInstanceId);
+    if (pendingRemoteTimer) {
+      clearTimeout(pendingRemoteTimer);
+      this.#remoteRetireTimers.delete(runtimeInstanceId);
     }
 
     const local = this.#runtimes.get(runtimeInstanceId);
@@ -1042,7 +1070,9 @@ export class PersonalWorkerAgent {
       ) {
         const parsed = parseJsonObject(result.body);
         if (parsed?.['state'] === 'drained') {
-          this.#scheduleDrainedRuntimeRetirement(runtimeInstanceId);
+          await this.#scheduleDrainedRuntimeRetirementOrNotifyOwner(
+            runtimeInstanceId,
+          );
         }
       }
       return {
@@ -1103,6 +1133,30 @@ export class PersonalWorkerAgent {
       canonicalRoot: target.canonicalRoot,
       denied: !target.allowShell,
     };
+  }
+
+  async #scheduleDrainedRuntimeRetirementOrNotifyOwner(
+    runtimeInstanceId: string,
+  ): Promise<void> {
+    if (this.#runtimes.has(runtimeInstanceId)) {
+      this.#scheduleDrainedRuntimeRetirement(runtimeInstanceId);
+      return;
+    }
+    const outcome = await retireDrainedRuntimePresence(runtimeInstanceId);
+    if (outcome.outcome === 'scheduled' || outcome.outcome === 'absent') {
+      return;
+    }
+    if (this.#remoteRetireTimers.has(runtimeInstanceId) || this.#stopped) {
+      return;
+    }
+    // Fallback when an older peer process owns the runtime and does not
+    // implement `retire_drained`: wait the grace window, then stop via presence.
+    const timer = setTimeout(() => {
+      this.#remoteRetireTimers.delete(runtimeInstanceId);
+      void stopRuntimePresence(runtimeInstanceId).catch(() => {});
+    }, this.#drainedRuntimeRetireMs);
+    timer.unref?.();
+    this.#remoteRetireTimers.set(runtimeInstanceId, timer);
   }
 
   #scheduleDrainedRuntimeRetirement(runtimeInstanceId: string): void {

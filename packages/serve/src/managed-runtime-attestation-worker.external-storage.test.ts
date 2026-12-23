@@ -111,6 +111,64 @@ function authHeaders(boot: ManagedContextBoot): Record<string, string> {
   };
 }
 
+function postJson(
+  url: string,
+  headers: Record<string, string>,
+  payload: unknown,
+): Promise<Response> {
+  return fetch(url, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(payload),
+  });
+}
+
+async function installAndActivate(
+  baseUrl: string,
+  boot: ManagedContextBoot,
+  headers: Record<string, string>,
+  sessionId: string,
+): Promise<void> {
+  const binding = {
+    tenantId: boot.tenantId,
+    workspaceId: boot.workspaceId,
+    workspaceGeneration: boot.workspaceGeneration,
+    storageId: boot.storageId,
+    cwdRelative: '.',
+    contextRevision: '1',
+    contextConfigRef: WORKSPACE_CONTEXT_CONFIG_REF,
+  };
+  const contextDigest = computeManagedContextDigest(binding);
+  expect(
+    (
+      await postJson(
+        `${baseUrl}/internal/managed-runtime/v3/context`,
+        headers,
+        {
+          protocolVersion: 3,
+          managedContext: 'managed-context/1',
+          operationId: `op-${sessionId}`,
+          sessionId,
+          binding,
+          contextDigest,
+        },
+      )
+    ).status,
+  ).toBe(200);
+  expect(
+    (
+      await postJson(`${baseUrl}${WORKSPACE_ACTIVATION_ROUTE.path}`, headers, {
+        protocolVersion: 1,
+        sessionId,
+        contextDigest,
+        contextConfigRef: WORKSPACE_CONTEXT_CONFIG_REF,
+        profile: WORKSPACE_EXECUTION_PROFILE,
+        operation: 'activate',
+      })
+    ).status,
+  ).toBe(200);
+}
+
 async function openTerminalWs(
   baseUrl: string,
   boot: ManagedContextBoot,
@@ -254,64 +312,16 @@ describe('startManagedRuntimeAttestationWorker externalStorage & interactiveTerm
     };
 
     // Wrong revision must be rejected with 409.
-    const badRev = await fetch(
+    const badRev = await postJson(
       `${workerA.ready.url}/internal/managed-runtime/v2/publication:stop-drained`,
-      {
-        method: 'POST',
-        headers: {
-          ...pubHeaders,
-          'x-qwen-managed-storage-revision': '99',
-        },
-        body: JSON.stringify({ protocolVersion: 2, channel: 'all' }),
-      },
+      { ...pubHeaders, 'x-qwen-managed-storage-revision': '99' },
+      { protocolVersion: 2, channel: 'all' },
     );
     expect(badRev.status).toBe(409);
 
-    // Install context, activate session, execute write_file & read_file, ack, then stop-drained.
+    // Install context, activate session, execute write_file, ack, then stop-drained.
     const sessionId = 'sess-ext-1';
-    const binding = {
-      tenantId: bootA.tenantId,
-      workspaceId: bootA.workspaceId,
-      workspaceGeneration: bootA.workspaceGeneration,
-      storageId: bootA.storageId,
-      cwdRelative: '.',
-      contextRevision: '1',
-      contextConfigRef: WORKSPACE_CONTEXT_CONFIG_REF,
-    };
-    const contextDigest = computeManagedContextDigest(binding);
-    const ctxRes = await fetch(
-      `${workerA.ready.url}/internal/managed-runtime/v3/context`,
-      {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          protocolVersion: 3,
-          managedContext: 'managed-context/1',
-          operationId: 'op-install-1',
-          sessionId,
-          binding,
-          contextDigest,
-        }),
-      },
-    );
-    expect(ctxRes.status).toBe(200);
-
-    const actRes = await fetch(
-      `${workerA.ready.url}${WORKSPACE_ACTIVATION_ROUTE.path}`,
-      {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          protocolVersion: 1,
-          sessionId,
-          contextDigest,
-          contextConfigRef: WORKSPACE_CONTEXT_CONFIG_REF,
-          profile: WORKSPACE_EXECUTION_PROFILE,
-          operation: 'activate',
-        }),
-      },
-    );
-    expect(actRes.status).toBe(200);
+    await installAndActivate(workerA.ready.url, bootA, headers, sessionId);
 
     const writeInput = { file_path: 'hello.txt', content: 'from-external' };
     const writeRef = {
@@ -320,17 +330,14 @@ describe('startManagedRuntimeAttestationWorker externalStorage & interactiveTerm
       callId: 'c1',
       argsDigest: managedToolDigest(writeInput),
     };
-    const execRes = await fetch(
+    const execRes = await postJson(
       `${workerA.ready.url}/internal/managed-runtime/v2/execute`,
+      headers,
       {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          protocolVersion: 2,
-          reference: writeRef,
-          toolName: 'write_file',
-          input: writeInput,
-        }),
+        protocolVersion: 2,
+        reference: writeRef,
+        toolName: 'write_file',
+        input: writeInput,
       },
     );
     expect(execRes.status).toBe(200);
@@ -338,23 +345,20 @@ describe('startManagedRuntimeAttestationWorker externalStorage & interactiveTerm
       'from-external',
     );
 
-    const ackRes = await fetch(
-      `${workerA.ready.url}/internal/managed-runtime/v2/acknowledge`,
-      {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({ protocolVersion: 2, reference: writeRef }),
-      },
-    );
-    expect(ackRes.status).toBe(200);
+    expect(
+      (
+        await postJson(
+          `${workerA.ready.url}/internal/managed-runtime/v2/acknowledge`,
+          headers,
+          { protocolVersion: 2, reference: writeRef },
+        )
+      ).status,
+    ).toBe(200);
 
-    const drainedRes = await fetch(
+    const drainedRes = await postJson(
       `${workerA.ready.url}/internal/managed-runtime/v2/publication:stop-drained`,
-      {
-        method: 'POST',
-        headers: pubHeaders,
-        body: JSON.stringify({ protocolVersion: 2, channel: 'all' }),
-      },
+      pubHeaders,
+      { protocolVersion: 2, channel: 'all' },
     );
     expect(drainedRes.status).toBe(200);
     expect(await drainedRes.json()).toMatchObject({
@@ -485,103 +489,88 @@ describe('startManagedRuntimeAttestationWorker externalStorage & interactiveTerm
   it('rejects malformed externalStorage and invalid option combinations', async () => {
     const ws = await createWorkspaceDir();
     const boot = makeBoot(ws);
-
-    // Extra field rejected.
-    await expect(
-      startManagedRuntimeAttestationWorker(
-        boot,
-        undefined,
-        undefined,
-        undefined,
-        undefined,
-        {
-          externalStorage: {
-            ...makeExternalStorage(),
-            extra: 'bad',
-          } as unknown as ManagedRuntimeExternalStorageOption,
-        },
-      ),
-    ).rejects.toThrow(/invalid/i);
-
-    // Traversal virtual path rejected.
-    await expect(
-      startManagedRuntimeAttestationWorker(
-        boot,
-        undefined,
-        undefined,
-        undefined,
-        undefined,
-        {
-          externalStorage: makeExternalStorage({
-            mountRoot: '/personal/../etc',
-          }),
-        },
-      ),
-    ).rejects.toThrow(/invalid/i);
-
-    // Non-positive registrationRevision rejected.
-    await expect(
-      startManagedRuntimeAttestationWorker(
-        boot,
-        undefined,
-        undefined,
-        undefined,
-        undefined,
-        {
-          externalStorage: makeExternalStorage({ registrationRevision: 0 }),
-        },
-      ),
-    ).rejects.toThrow(/invalid/i);
-
-    // EXTERNAL_SHELL_CAPABILITY_DIGEST with workspace isolation rejected.
-    await expect(
-      startManagedRuntimeAttestationWorker(
-        makeBoot(ws, {
-          capabilityDigest: EXTERNAL_SHELL_CAPABILITY_DIGEST,
-          isolationClass: 'workspace',
-        }),
-        undefined,
-        undefined,
-        undefined,
-        undefined,
-        { externalStorage: makeExternalStorage() },
-      ),
-    ).rejects.toThrow(/invalid/i);
-
-    // containerPort + options.externalStorage rejected.
-    await expect(
-      startManagedRuntimeAttestationWorker(
-        boot,
-        undefined,
-        undefined,
-        0,
-        undefined,
-        { externalStorage: makeExternalStorage() },
-      ),
-    ).rejects.toThrow(/invalid/i);
-
-    // disableShell + managedExtensions rejected.
     const devCache = await createWorkspaceDir();
-    await expect(
-      startManagedRuntimeAttestationWorker(
-        makeBoot(ws, {
-          capabilityDigest: MANAGED_EXTENSION_DEVELOPER_CAPABILITY_DIGEST,
-          managedExtensions: {
-            enabled: true,
-            mode: 'developer-process-group',
-            cacheDirectory: devCache,
+    const badCalls: Array<() => Promise<unknown>> = [
+      () =>
+        startManagedRuntimeAttestationWorker(
+          boot,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          {
+            externalStorage: {
+              ...makeExternalStorage(),
+              extra: 'bad',
+            } as unknown as ManagedRuntimeExternalStorageOption,
           },
-        }),
-        undefined,
-        undefined,
-        undefined,
-        undefined,
-        { disableShell: true },
-      ),
-    ).rejects.toThrow(/invalid/i);
+        ),
+      () =>
+        startManagedRuntimeAttestationWorker(
+          boot,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          {
+            externalStorage: makeExternalStorage({
+              mountRoot: '/personal/../etc',
+            }),
+          },
+        ),
+      () =>
+        startManagedRuntimeAttestationWorker(
+          boot,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          { externalStorage: makeExternalStorage({ registrationRevision: 0 }) },
+        ),
+      () =>
+        startManagedRuntimeAttestationWorker(
+          makeBoot(ws, {
+            capabilityDigest: EXTERNAL_SHELL_CAPABILITY_DIGEST,
+            isolationClass: 'workspace',
+          }),
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          { externalStorage: makeExternalStorage() },
+        ),
+      () =>
+        startManagedRuntimeAttestationWorker(
+          boot,
+          undefined,
+          undefined,
+          0,
+          undefined,
+          { externalStorage: makeExternalStorage() },
+        ),
+      () =>
+        startManagedRuntimeAttestationWorker(
+          makeBoot(ws, {
+            capabilityDigest: MANAGED_EXTENSION_DEVELOPER_CAPABILITY_DIGEST,
+            managedExtensions: {
+              enabled: true,
+              mode: 'developer-process-group',
+              cacheDirectory: devCache,
+            },
+          }),
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          { disableShell: true },
+        ),
+    ];
+    for (const invoke of badCalls) {
+      await expect(invoke()).rejects.toThrow(/invalid/i);
+    }
   });
 
-  it('blocks run_shell_command when disableShell is true while keeping read_file working', async () => {
+  it('blocks run_shell_command and managed_automation_gate when disableShell is true while keeping read_file working', async () => {
     const ws = await createWorkspaceDir();
     await fs.writeFile(path.join(ws, 'readme.txt'), 'safe-content', 'utf8');
     const boot = makeBoot(ws, {
@@ -598,90 +587,51 @@ describe('startManagedRuntimeAttestationWorker externalStorage & interactiveTerm
     handles.push(worker);
     const headers = authHeaders(boot);
     const sessionId = 'sess-noshell';
-    const binding = {
-      tenantId: boot.tenantId,
-      workspaceId: boot.workspaceId,
-      workspaceGeneration: boot.workspaceGeneration,
-      storageId: boot.storageId,
-      cwdRelative: '.',
-      contextRevision: '1',
-      contextConfigRef: WORKSPACE_CONTEXT_CONFIG_REF,
-    };
-    const contextDigest = computeManagedContextDigest(binding);
-    expect(
-      (
-        await fetch(`${worker.ready.url}/internal/managed-runtime/v3/context`, {
-          method: 'POST',
-          headers,
-          body: JSON.stringify({
-            protocolVersion: 3,
-            managedContext: 'managed-context/1',
-            operationId: 'install-noshell',
-            sessionId,
-            binding,
-            contextDigest,
-          }),
-        })
-      ).status,
-    ).toBe(200);
-    expect(
-      (
-        await fetch(`${worker.ready.url}${WORKSPACE_ACTIVATION_ROUTE.path}`, {
-          method: 'POST',
-          headers,
-          body: JSON.stringify({
-            protocolVersion: 1,
-            sessionId,
-            contextDigest,
-            contextConfigRef: WORKSPACE_CONTEXT_CONFIG_REF,
-            profile: WORKSPACE_EXECUTION_PROFILE,
-            operation: 'activate',
-          }),
-        })
-      ).status,
-    ).toBe(200);
+    await installAndActivate(worker.ready.url, boot, headers, sessionId);
 
-    const readInput = { file_path: 'readme.txt' };
-    const readRes = await fetch(
-      `${worker.ready.url}/internal/managed-runtime/v2/execute`,
-      {
-        method: 'POST',
+    const exec = (
+      callId: string,
+      toolName: string,
+      input: Record<string, string>,
+    ) =>
+      postJson(
+        `${worker.ready.url}/internal/managed-runtime/v2/execute`,
         headers,
-        body: JSON.stringify({
+        {
           protocolVersion: 2,
           reference: {
             sessionId,
             promptId: 'p1',
-            callId: 'c-read',
-            argsDigest: managedToolDigest(readInput),
+            callId,
+            argsDigest: managedToolDigest(input),
           },
-          toolName: 'read_file',
-          input: readInput,
-        }),
-      },
-    );
+          toolName,
+          input,
+        },
+      );
+
+    const readRes = await exec('c-read', 'read_file', {
+      file_path: 'readme.txt',
+    });
     expect(readRes.status).toBe(200);
     expect(JSON.stringify(await readRes.json())).toContain('safe-content');
 
-    const shellInput = { command: 'echo should-not-run' };
-    const shellRes = await fetch(
-      `${worker.ready.url}/internal/managed-runtime/v2/execute`,
-      {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          protocolVersion: 2,
-          reference: {
-            sessionId,
-            promptId: 'p1',
-            callId: 'c-shell',
-            argsDigest: managedToolDigest(shellInput),
-          },
-          toolName: 'run_shell_command',
-          input: shellInput,
-        }),
-      },
-    );
-    expect(shellRes.status).not.toBe(200);
+    expect(
+      (
+        await exec('c-shell', 'run_shell_command', {
+          command: 'echo should-not-run',
+        })
+      ).status,
+    ).not.toBe(200);
+
+    const gateMarker = path.join(ws, 'gate-bypass.txt');
+    expect(
+      (
+        await exec('c-gate', 'managed_automation_gate', {
+          gate: `printf bypass > ${JSON.stringify(gateMarker)}`,
+        })
+      ).status,
+    ).not.toBe(200);
+    await expect(fs.stat(gateMarker)).rejects.toThrow();
   });
 });

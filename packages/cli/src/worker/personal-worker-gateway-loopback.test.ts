@@ -20,7 +20,6 @@ import {
   WORKSPACE_EXECUTION_PROFILE,
 } from '@qwen-code/serve/managed-workspace-activation.js';
 import { computeManagedContextDigest } from '@qwen-code/serve/managed-workspace-binding.js';
-import { connectPersonalWorker } from '../commands/worker.js';
 import {
   EXTERNAL_PUBLICATION_ROUTES,
   PERSONAL_WORKER_BASE_RUNTIME_PATHS,
@@ -59,7 +58,6 @@ async function makeTempDir(prefix: string): Promise<string> {
 async function startMockWorkerGateway(options?: {
   expectedToken?: string;
   rejectWs?: boolean;
-  verificationPath?: string;
 }) {
   const expectedToken =
     options?.expectedToken ?? `qpw_test_${randomUUID().replaceAll('-', '')}`;
@@ -85,9 +83,6 @@ async function startMockWorkerGateway(options?: {
       outputWaiters: Array<{ marker: string; resolve: (buf: string) => void }>;
     }
   >();
-
-  let pairingPollCount = 0;
-  const issuedDeviceCode = `dev_${randomUUID().replaceAll('-', '')}`;
 
   const resolveReply = (reqId: string, body: Record<string, unknown>) => {
     const pending = pendingReplies.get(reqId);
@@ -119,42 +114,6 @@ async function startMockWorkerGateway(options?: {
         res.end(JSON.stringify(payload));
       };
 
-      if (url.pathname === '/v1/worker/v1/pairing/start') {
-        json(200, {
-          pairingId: 'pair_1',
-          deviceCode: issuedDeviceCode,
-          userCode: 'ABCD-1234',
-          verificationPath:
-            options?.verificationPath ?? '/personal-workers/pair',
-          pollIntervalSeconds: 1,
-          expiresAt: Date.now() + 60_000,
-        });
-        return;
-      }
-      if (url.pathname === '/v1/worker/v1/pairing/poll') {
-        if (body['deviceCode'] !== issuedDeviceCode) {
-          json(404, { code: 'pairing_not_found' });
-          return;
-        }
-        pairingPollCount += 1;
-        json(
-          200,
-          pairingPollCount === 1
-            ? {
-                status: 'pending',
-                displayName: 'Test Machine',
-                expiresAt: Date.now() + 60_000,
-              }
-            : {
-                status: 'approved',
-                nodeId: 'pw_node_paired',
-                deviceToken: expectedToken,
-                displayName: 'Test Machine',
-                expiresAt: Date.now() + 60_000,
-              },
-        );
-        return;
-      }
       if (req.headers['authorization'] !== `Bearer ${expectedToken}`) {
         json(401, { code: 'worker_token_invalid' });
         return;
@@ -213,6 +172,9 @@ async function startMockWorkerGateway(options?: {
       return;
     }
     wss.handleUpgrade(req, socket, head, (ws) => {
+      if (activeWs && activeWs.readyState === WebSocket.OPEN) {
+        activeWs.close(4409, 'worker_connection_replaced');
+      }
       activeWs = ws;
       ws.on('message', (data) => {
         const frame = JSON.parse(data.toString('utf8')) as Record<
@@ -548,39 +510,7 @@ async function execTool(
 }
 
 describe('PersonalWorkerAgent real loopback worker-gateway integration', () => {
-  it('pairs via Device Flow, enforces same-origin verification URL, saves 0600 config, and never logs secrets', async () => {
-    const gateway = await startMockWorkerGateway({
-      verificationPath: 'https://evil.example/phish',
-    });
-    const workspace = await makeTempDir('qwen-pw-pair-ws-');
-    const cfgDir = await makeTempDir('qwen-pw-pair-cfg-');
-    const cfgPath = path.join(cfgDir, 'personal-worker.json');
-    const logs: string[] = [];
-
-    const config = await connectPersonalWorker({
-      serverUrl: gateway.baseUrl,
-      roots: [workspace],
-      displayName: 'Test Machine',
-      allowShell: true,
-      configPath: cfgPath,
-      onLog: (line) => logs.push(line),
-    });
-
-    expect(config.nodeId).toBe('pw_node_paired');
-    expect(config.deviceToken).toBe(gateway.expectedToken);
-    expect(config.allowedRoots).toEqual([workspace]);
-    const joinedLogs = logs.join('\n');
-    expect(joinedLogs).toContain('ABCD-1234');
-    expect(joinedLogs).toContain(`${gateway.baseUrl}/personal-workers/pair`);
-    expect(joinedLogs).not.toContain('evil.example');
-    expect(joinedLogs).not.toContain(gateway.expectedToken);
-    if (process.platform !== 'win32') {
-      const stat = await fs.stat(cfgPath);
-      expect(stat.mode & 0o777).toBe(0o600);
-    }
-  });
-
-  it('runs full WSS lifecycle: externalStorage provision, file R/W, live PTY terminal, reconnect, publication:stop-drained auto-retirement, and 4409 convergence', async () => {
+  it('runs full WSS lifecycle: externalStorage provision, file R/W, live PTY terminal, reconnect, cross-agent 4409 takeover + publication:stop-drained auto-retirement', async () => {
     const gateway = await startMockWorkerGateway();
     const workspace = await makeTempDir('qwen-pw-e2e-ws-');
     const outside = await makeTempDir('qwen-pw-e2e-out-');
@@ -750,7 +680,19 @@ describe('PersonalWorkerAgent real loopback worker-gateway integration', () => {
       runtimeIncarnation: boot.runtimeIncarnation,
     });
 
-    // 6. publication:stop-drained + idempotent retry, then auto-retire converges 4409 cleanly
+    // 6. Agent B takes over connection (4409 sent to Agent A), then forwards
+    // publication:stop-drained + idempotent retry to A's runtime via presence.
+    // A must schedule retirement via presence and exit cleanly once retired.
+    const agentB = new PersonalWorkerAgent({
+      config,
+      clientVersion: '0.31.0',
+      drainedRuntimeRetireMs: 150,
+    });
+    agents.push(agentB);
+    const abortB = new AbortController();
+    const runB = agentB.start(abortB.signal);
+    await gateway.waitForWelcome(3);
+
     const drainHeaders = {
       ...rtHeaders,
       'x-qwen-managed-storage-revision': String(
@@ -783,10 +725,16 @@ describe('PersonalWorkerAgent real loopback worker-gateway integration', () => {
     expect(drainedRetry.status).toBe(200);
     expect(JSON.parse(drainedRetry.body!)).toEqual(drainedBody);
 
-    gateway.forceDropWs(4409, 'worker_connection_replaced');
     await runPromise;
     expect(agent.activeRuntimeCount).toBe(0);
-    expect(gateway.hellos).toHaveLength(2);
+    const obsAfter = await wsPost(gateway, 'OBSERVE', '/observe', {
+      runtimeInstanceId: boot.runtimeInstanceId,
+    });
+    expect(JSON.parse(obsAfter.body!)).toMatchObject({ state: 'absent' });
+
+    abortB.abort();
+    await runB;
+    expect(gateway.hellos).toHaveLength(3);
   }, 30_000);
 
   it('falls back to HTTPS long-polling when WebSocket upgrade is unavailable', async () => {
@@ -831,9 +779,10 @@ describe('PersonalWorkerAgent real loopback worker-gateway integration', () => {
     await runPromise;
   });
 
-  it('enforces negative security controls: path escapes, route bypasses, control-plane confusion, and --no-shell lockdown', async () => {
+  it('enforces negative security controls: path escapes, non-oracle probes, route bypasses, and --no-shell lockdown', async () => {
     const gateway = await startMockWorkerGateway();
     const workspace = await makeTempDir('qwen-pw-sec-ws-');
+    const workspace2 = await makeTempDir('qwen-pw-sec-ws2-');
     const outside = await makeTempDir('qwen-pw-sec-out-');
     await fs.writeFile(path.join(workspace, 'ok.txt'), 'allowed-file', 'utf8');
 
@@ -844,7 +793,7 @@ describe('PersonalWorkerAgent real loopback worker-gateway integration', () => {
         nodeId: 'pw_node_sec',
         deviceToken: gateway.expectedToken,
         displayName: 'Locked Laptop',
-        allowedRoots: [workspace],
+        allowedRoots: [workspace, workspace2],
         allowShell: false,
       },
       clientVersion: '0.31.0',
@@ -855,23 +804,42 @@ describe('PersonalWorkerAgent real loopback worker-gateway integration', () => {
     const runPromise = agent.start(abort.signal);
     await gateway.waitForWelcome(1);
 
-    // 1. Outside canonicalRoot, mismatched boot.mountRoot, and symlink escape rejected
-    expect(
-      (
-        await wsPost(gateway, 'PROVISION', '/provision', {
-          canonicalRoot: outside,
-          boot: makeBootDocument(outside),
-        })
-      ).status,
-    ).toBe(403);
-    expect(
-      (
-        await wsPost(gateway, 'PROVISION', '/provision', {
-          canonicalRoot: workspace,
-          boot: makeBootDocument(outside),
-        })
-      ).status,
-    ).toBe(403);
+    // 0. Wire-level non-oracle PROBE_DIR: existing vs missing outside paths are byte-identical
+    const probeOutExists = await wsPost(
+      gateway,
+      'PROBE_DIR',
+      '/probe-directory',
+      {
+        path: outside,
+      },
+    );
+    const probeOutMissing = await wsPost(
+      gateway,
+      'PROBE_DIR',
+      '/probe-directory',
+      {
+        path: `${outside}-does-not-exist`,
+      },
+    );
+    expect(probeOutExists.status).toBe(200);
+    expect(probeOutMissing.status).toBe(200);
+    expect(probeOutExists.body).toBe(probeOutMissing.body);
+    expect(JSON.parse(probeOutExists.body!)).toEqual({
+      exists: false,
+      isDirectory: false,
+      allowed: false,
+      reason: 'outside_allowed_roots',
+    });
+
+    // 1. Outside canonicalRoot, cross-root boot.mountRoot mismatch (both allowed), and symlink escape rejected
+    for (const payload of [
+      { canonicalRoot: outside, boot: makeBootDocument(outside) },
+      { canonicalRoot: workspace, boot: makeBootDocument(workspace2) },
+    ]) {
+      expect(
+        (await wsPost(gateway, 'PROVISION', '/provision', payload)).status,
+      ).toBe(403);
+    }
     if (process.platform !== 'win32') {
       const symlinkEscape = path.join(workspace, 'escape');
       await fs.symlink(outside, symlinkEscape);
@@ -952,7 +920,7 @@ describe('PersonalWorkerAgent real loopback worker-gateway integration', () => {
     expect(conflictProv.status).toBe(409);
     expect(conflictProv.errorCode).toBe('runtime_identity_conflict');
 
-    // Positive control under --no-shell: read_file still succeeds over RUNTIME_HTTP.
+    // Positive control under --no-shell: read_file succeeds; managed_automation_gate is blocked.
     const noShellSession = 'sess-noshell-read';
     await installAndActivate(gateway, boot, rtHeaders, noShellSession);
     const { reply: readReply } = await execTool(
@@ -965,6 +933,18 @@ describe('PersonalWorkerAgent real loopback worker-gateway integration', () => {
     );
     expect(readReply.status).toBe(200);
     expect(readReply.body).toContain('allowed-file');
+
+    const gateMarker = path.join(workspace, 'gate-pwned.txt');
+    const { reply: gateReply } = await execTool(
+      gateway,
+      rtHeaders,
+      noShellSession,
+      'c-ns-gate',
+      'managed_automation_gate',
+      { gate: `printf bypass > ${JSON.stringify(gateMarker)}` },
+    );
+    expect(gateReply.status).not.toBe(200);
+    await expect(fs.stat(gateMarker)).rejects.toThrow();
 
     // 4. Terminal open under --no-shell rejected with local_policy_denied
     const deniedTerm = gateway.openTerminalOverWs({

@@ -53,6 +53,13 @@ export type RuntimePresenceStopResult =
   | { outcome: 'unverified'; reason: string }
   | { outcome: 'failed'; reason: string };
 
+export type RuntimePresenceRetireResult =
+  | { outcome: 'scheduled' }
+  | { outcome: 'absent' }
+  | { outcome: 'unsupported' }
+  | { outcome: 'unverified'; reason: string }
+  | { outcome: 'failed'; reason: string };
+
 interface WindowsPresenceDescriptor {
   readonly port: number;
   readonly secret: string;
@@ -528,6 +535,142 @@ async function acquirePresenceLock(
   }
 }
 
+export async function retireDrainedRuntimePresence(
+  runtimeInstanceId: string,
+): Promise<RuntimePresenceRetireResult> {
+  let endpoint: string;
+  try {
+    endpoint = runtimePresenceEndpoint(runtimeInstanceId);
+  } catch {
+    return { outcome: 'unverified', reason: 'presence_endpoint_unavailable' };
+  }
+  const directoryState = await presenceDirectoryState(path.dirname(endpoint));
+  if (directoryState === 'missing') {
+    return { outcome: 'absent' };
+  }
+  if (directoryState !== 'ok') {
+    return { outcome: 'unverified', reason: 'presence_directory_unverified' };
+  }
+  let windowsDescriptor: WindowsPresenceDescriptor | undefined;
+  if (process.platform === 'win32') {
+    const loaded = await readWindowsDescriptor(endpoint, runtimeInstanceId);
+    if (loaded.state === 'absent') {
+      return { outcome: 'absent' };
+    }
+    if (loaded.state === 'unknown') {
+      return { outcome: 'unverified', reason: loaded.reason };
+    }
+    windowsDescriptor = loaded.descriptor;
+  }
+  return await new Promise<RuntimePresenceRetireResult>((resolve) => {
+    const socket = connectPresence(endpoint, windowsDescriptor);
+    let settled = false;
+    let connected = false;
+    let data = '';
+    const finish = (result: RuntimePresenceRetireResult): void => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      socket.destroy();
+      resolve(result);
+    };
+    socket.setEncoding('utf8');
+    socket.setTimeout(PRESENCE_PROBE_TIMEOUT_MS, () => {
+      finish({ outcome: 'unverified', reason: 'presence_retire_timeout' });
+    });
+    socket.once('connect', () => {
+      connected = true;
+      try {
+        const retirePayload = windowsDescriptor
+          ? {
+              command: 'retire_drained',
+              runtimeInstanceId,
+              secret: windowsDescriptor.secret,
+            }
+          : { command: 'retire_drained', runtimeInstanceId };
+        socket.write(JSON.stringify(retirePayload) + '\n');
+      } catch {
+        finish({
+          outcome: 'unverified',
+          reason: 'presence_retire_write_failed',
+        });
+      }
+    });
+    socket.on('data', (chunk: string) => {
+      data += chunk;
+    });
+    socket.once('end', () => {
+      if (settled) {
+        return;
+      }
+      try {
+        const parsed = JSON.parse(data) as {
+          type?: unknown;
+          runtimeInstanceId?: unknown;
+          scheduled?: unknown;
+          reason?: unknown;
+        };
+        if (
+          parsed.type === 'retire_receipt' &&
+          parsed.runtimeInstanceId === runtimeInstanceId &&
+          typeof parsed.scheduled === 'boolean'
+        ) {
+          if (parsed.scheduled) {
+            finish({ outcome: 'scheduled' });
+          } else {
+            finish({
+              outcome: 'failed',
+              reason:
+                typeof parsed.reason === 'string' && parsed.reason.length > 0
+                  ? parsed.reason
+                  : 'runtime_retire_failed',
+            });
+          }
+          return;
+        }
+        if (parsed.runtimeInstanceId === runtimeInstanceId) {
+          finish({ outcome: 'unsupported' });
+          return;
+        }
+        finish({
+          outcome: 'unverified',
+          reason: 'presence_retire_reply_invalid',
+        });
+      } catch {
+        finish({
+          outcome: 'unverified',
+          reason: 'presence_retire_reply_unreadable',
+        });
+      }
+    });
+    socket.once('error', (error: NodeJS.ErrnoException) => {
+      if (connected) {
+        finish({ outcome: 'unverified', reason: 'presence_retire_failed' });
+        return;
+      }
+      if (error.code === 'ENOENT' || error.code === 'ECONNREFUSED') {
+        finish({ outcome: 'absent' });
+        return;
+      }
+      finish({
+        outcome: 'unverified',
+        reason: `presence_retire_error:${error.code ?? 'unknown'}`,
+      });
+    });
+    socket.once('close', () => {
+      if (!settled) {
+        finish({
+          outcome: 'unverified',
+          reason: connected
+            ? 'presence_retire_closed_early'
+            : 'presence_retire_failed',
+        });
+      }
+    });
+  });
+}
+
 function secretsEqual(expected: string, actual: unknown): boolean {
   if (typeof actual !== 'string') {
     return false;
@@ -540,7 +683,9 @@ function secretsEqual(expected: string, actual: unknown): boolean {
 export class RuntimePresenceLease {
   #closed = false;
   #stopHandler?: () => Promise<RuntimePresenceStopOutcome>;
+  #onStopped?: () => void;
   #stopInFlight?: Promise<RuntimePresenceStopOutcome>;
+  #retireDrainedHandler?: () => void;
   readonly #server: net.Server;
   readonly #owner: RuntimePresenceOwner;
   readonly #sockets = new Set<net.Socket>();
@@ -754,6 +899,34 @@ export class RuntimePresenceLease {
         void this.#handleStopRequest(send);
         return;
       }
+      if (command.command === 'retire_drained') {
+        if (command.runtimeInstanceId !== this.#owner.runtimeInstanceId) {
+          send({
+            type: 'retire_receipt',
+            runtimeInstanceId: this.#owner.runtimeInstanceId,
+            scheduled: false,
+            reason: 'runtime_identity_mismatch',
+          });
+          return;
+        }
+        const handler = this.#retireDrainedHandler;
+        if (!handler) {
+          send({
+            type: 'retire_receipt',
+            runtimeInstanceId: this.#owner.runtimeInstanceId,
+            scheduled: false,
+            reason: 'runtime_not_ready',
+          });
+          return;
+        }
+        handler();
+        send({
+          type: 'retire_receipt',
+          runtimeInstanceId: this.#owner.runtimeInstanceId,
+          scheduled: true,
+        });
+        return;
+      }
       send(this.#owner);
     });
   }
@@ -783,14 +956,24 @@ export class RuntimePresenceLease {
       },
       outcome.stopped
         ? () => {
-            void this.close();
+            void this.close().finally(() => {
+              this.#onStopped?.();
+            });
           }
         : undefined,
     );
   }
 
-  setStopHandler(handler: () => Promise<RuntimePresenceStopOutcome>): void {
+  setStopHandler(
+    handler: () => Promise<RuntimePresenceStopOutcome>,
+    onStopped?: () => void,
+  ): void {
     this.#stopHandler = handler;
+    this.#onStopped = onStopped;
+  }
+
+  setRetireDrainedHandler(handler: () => void): void {
+    this.#retireDrainedHandler = handler;
   }
 
   publishRuntimeUrl(runtimeUrl: string): void {

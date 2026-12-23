@@ -109,13 +109,30 @@ describe('personal-worker-policy', () => {
       ),
     ).toMatchObject({ allowed: false, reason: 'invalid_path' });
 
-    // Direct outside path rejected without disclosing host existence or canonicalPath.
-    const outRes = await evaluateDirectoryAccess(outsideDir, [allowedRoot]);
-    expect(outRes).toEqual({
+    // Outside existing vs missing paths return byte-identical opaque responses (no existence oracle).
+    const opaqueOutside = {
       exists: false,
       isDirectory: false,
       allowed: false,
       reason: 'outside_allowed_roots',
+    };
+    expect(await evaluateDirectoryAccess(outsideDir, [allowedRoot])).toEqual(
+      opaqueOutside,
+    );
+    expect(
+      await evaluateDirectoryAccess(`${outsideDir}-nonexistent`, [allowedRoot]),
+    ).toEqual(opaqueOutside);
+
+    // Ordinary missing child inside allowedRoot still reports path_not_found.
+    expect(
+      await evaluateDirectoryAccess(path.join(allowedRoot, 'missing-child'), [
+        allowedRoot,
+      ]),
+    ).toEqual({
+      exists: false,
+      isDirectory: false,
+      allowed: false,
+      reason: 'path_not_found',
     });
 
     // Control characters / NUL rejected.
@@ -125,14 +142,26 @@ describe('personal-worker-policy', () => {
 
     if (process.platform !== 'win32') {
       const escapeLink = path.join(allowedRoot, 'escape-link');
+      const danglingLink = path.join(allowedRoot, 'dangling-link');
       await fs.symlink(outsideDir, escapeLink);
-      const symlinkRes = await evaluateDirectoryAccess(escapeLink, [
-        allowedRoot,
-      ]);
-      expect(symlinkRes).toMatchObject({
-        allowed: false,
-        reason: 'outside_allowed_roots',
-      });
+      await fs.symlink(`${outsideDir}-missing`, danglingLink);
+      expect(await evaluateDirectoryAccess(escapeLink, [allowedRoot])).toEqual(
+        opaqueOutside,
+      );
+      expect(
+        await evaluateDirectoryAccess(danglingLink, [allowedRoot]),
+      ).toEqual(opaqueOutside);
+      expect(
+        await evaluateDirectoryAccess(path.join(escapeLink, 'nested-missing'), [
+          allowedRoot,
+        ]),
+      ).toEqual(opaqueOutside);
+      expect(
+        await evaluateDirectoryAccess(
+          path.join(danglingLink, 'nested-missing'),
+          [allowedRoot],
+        ),
+      ).toEqual(opaqueOutside);
       expect(
         await verifyContainedDirectory(escapeLink, allowedRoot),
       ).toBeNull();
