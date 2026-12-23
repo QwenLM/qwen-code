@@ -8,7 +8,7 @@
  * `BridgeOptions` and the daemon-host injection seam (`DaemonStatusProvider`)
  * for the ACP bridge factory. Lifted to `@qwen-code/acp-bridge` so the
  * bridge package owns the construction contract independently of
- * `cli/src/serve/`.
+ * `serve/src/`.
  */
 
 import type {
@@ -33,7 +33,10 @@ import type {
 } from './status.js';
 import type { BridgeFileSystem } from './bridgeFileSystem.js';
 import type { JournalGrowthSessionLimit } from './replay/replayWindowLimits.js';
-import type { PromptLedgerRecord } from './replay/prompt-ledger.js';
+import type {
+  PromptLedgerEntry,
+  PromptLedgerRecord,
+} from './replay/prompt-ledger.js';
 import type { SharedSessionReaper } from './session/shared-session-reaper.js';
 import type {
   BridgeSpawnRequest,
@@ -82,6 +85,12 @@ export type DiagnosticLineSink = (
  */
 export interface PromptLedgerSink {
   appendSync(sessionId: string, record: PromptLedgerRecord): void;
+  /**
+   * Optional side-entry append for metadata records such as
+   * `awaiting_user_input`. Best-effort; absent on sinks that only persist
+   * core prompt records.
+   */
+  appendEntrySync?(sessionId: string, entry: PromptLedgerEntry): void;
   /**
    * Uuid of the transcript's last record right now, or `undefined` when
    * there is no transcript evidence (fresh session, unreadable file). The
@@ -185,7 +194,7 @@ export type ExternalToolGuardHandler = (
  *
  * The bridge is intentionally agnostic about how its host computes
  * these cells; production `qwen serve` provides
- * `cli/src/serve/daemon-status-provider.ts` which wraps
+ * `serve/src/daemon-status-provider.ts` which wraps
  * `buildEnvStatusFromProcess` + `buildDaemonPreflightCells`. Future
  * Mode A / in-process consumers may omit the provider entirely; the
  * bridge falls back to idle placeholders so `getWorkspaceEnvStatus`
@@ -546,7 +555,7 @@ export interface BridgeOptions {
    * status cells (env snapshot, daemon preflight). Production
    * `qwen serve` provides
    * `createDaemonStatusProvider()` from
-   * `cli/src/serve/daemon-status-provider.ts`.
+   * `serve/src/daemon-status-provider.ts`.
    *
    * **When omitted**: the bridge returns idle placeholders for
    * `getWorkspaceEnvStatus` (full envelope with empty `cells: []`
@@ -601,7 +610,7 @@ export interface BridgeOptions {
    * IDE companion using the bridge directly), BridgeClient's inline
    * proxy is used — preserves the pre-F1 behavior verbatim so
    * existing test fixtures don't need updating and channels /
-   * IDE keep working without depending on `cli/src/serve/fs/`.
+   * IDE keep working without depending on `serve/src/fs/`.
    */
   fileSystem?: BridgeFileSystem;
   /**
@@ -790,7 +799,7 @@ export interface BridgeOptions {
    *
    * Backed by a process-scoped registry the serve layer populates on
    * `mcp_register` and clears on `mcp_unregister` / WS close (see
-   * `cli/src/serve/acp-http/client-mcp-sender-registry.ts`). When omitted
+   * `serve/src/acp-http/client-mcp-sender-registry.ts`). When omitted
    * (tests, Mode A consumers, channels / IDE companion), the child never
    * receives an SDK MCP runtime server, so the method is never called.
    */

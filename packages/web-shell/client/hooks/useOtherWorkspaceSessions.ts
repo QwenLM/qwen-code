@@ -20,6 +20,7 @@ import {
 import { useSessionCatalogQueries } from '../session-catalog/session-catalog-hooks';
 import {
   getSessionCatalogStore,
+  resolveSessionCatalogRouteKind,
   type SessionCatalogQuery,
 } from '../session-catalog/session-catalog-store';
 
@@ -88,10 +89,15 @@ export function useOtherWorkspaceSessions(
           .map((entry) => entry.cwd)
       : [],
   );
+  const capabilities = workspace.capabilities;
   const queries = useMemo<SessionCatalogQuery[]>(
     () =>
       (JSON.parse(targetsKey) as string[]).map((workspaceCwd) => ({
-        routeKind: 'legacy',
+        routeKind: resolveSessionCatalogRouteKind(
+          client,
+          capabilities,
+          workspaceCwd,
+        ),
         workspaceCwd,
         options: {
           pageSize: SESSION_LIST_PAGE_SIZE,
@@ -99,7 +105,7 @@ export function useOtherWorkspaceSessions(
           sourceType,
         },
       })),
-    [sourceType, targetsKey],
+    [capabilities, client, sourceType, targetsKey],
   );
   const snapshots = useSessionCatalogQueries(client, queries, {
     autoLoad: true,

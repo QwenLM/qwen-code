@@ -32,8 +32,6 @@ export interface OpenPrPanelRequest {
   section?: PrPanelSection;
   fragment?: string;
   workspaceCwd?: string;
-  gitCwd?: string;
-  gitSessionId?: string;
 }
 
 export type PrLinkOpener = (request: OpenPrPanelRequest) => boolean;

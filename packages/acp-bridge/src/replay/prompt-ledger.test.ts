@@ -26,9 +26,14 @@ import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import * as noFollowOpen from '@qwen-code/qwen-code-core/utils/no-follow-open.js';
 import { UNVERIFIABLE_IDENTITY_CODE } from '@qwen-code/qwen-code-core/utils/no-follow-open.js';
 import {
+  appendPromptLedgerAutoContinueAttempt,
+  appendPromptLedgerAwaitingUserInput,
   appendPromptLedgerRecord,
   appendPromptLedgerRecoveryDismissed,
   danglingInFlightPromptIds,
+  isPromptLedgerAutoContinueAttemptRecord,
+  isPromptLedgerAwaitingUserInputRecord,
+  isPromptLedgerRecord,
   isPromptLedgerRecoveryDismissedRecord,
   isPromptLedgerTerminalRecord,
   readPromptLedgerEntriesAsync,
@@ -843,5 +848,131 @@ describe('appendPromptLedgerRecoveryDismissed + readPromptLedgerEntriesAsync', (
       vi.doUnmock('node:fs');
       vi.resetModules();
     }
+  });
+});
+
+describe('auto_continue_attempt, awaiting_user_input, and awaitingUserInput terminal metadata', () => {
+  it('persists side-entries visibly to readPromptLedgerEntriesAsync while keeping readPromptLedgerRecordsAsync backward compatible', async () => {
+    const filePath = ledgerPath('auto-continue-and-awaiting');
+    appendPromptLedgerRecord(filePath, {
+      v: 1,
+      promptId: 'p1',
+      state: 'in_flight',
+      at: 1000,
+    });
+    appendPromptLedgerAwaitingUserInput(filePath, {
+      promptId: 'p1',
+      pending: true,
+      at: 1100,
+    });
+    appendPromptLedgerAwaitingUserInput(filePath, {
+      promptId: 'p1',
+      pending: false,
+      at: 1200,
+    });
+    appendPromptLedgerAutoContinueAttempt(filePath, {
+      promptId: 'p1',
+      cause: 'in_flight',
+      attempt: 1,
+      at: 1300,
+    });
+    appendPromptLedgerRecord(filePath, {
+      v: 1,
+      promptId: 'p2',
+      terminal: 'error',
+      code: 'daemon_shutdown',
+      awaitingUserInput: true,
+      at: 1400,
+    });
+
+    const entries = await readPromptLedgerEntriesAsync(filePath);
+    expect(entries).toEqual([
+      { v: 1, promptId: 'p1', state: 'in_flight', at: 1000 },
+      {
+        v: 1,
+        kind: 'awaiting_user_input',
+        promptId: 'p1',
+        pending: true,
+        at: 1100,
+      },
+      {
+        v: 1,
+        kind: 'awaiting_user_input',
+        promptId: 'p1',
+        pending: false,
+        at: 1200,
+      },
+      {
+        v: 1,
+        kind: 'auto_continue_attempt',
+        promptId: 'p1',
+        cause: 'in_flight',
+        attempt: 1,
+        at: 1300,
+      },
+      {
+        v: 1,
+        promptId: 'p2',
+        terminal: 'error',
+        code: 'daemon_shutdown',
+        awaitingUserInput: true,
+        at: 1400,
+      },
+    ]);
+    expect(isPromptLedgerAwaitingUserInputRecord(entries[1]!)).toBe(true);
+    expect(isPromptLedgerAutoContinueAttemptRecord(entries[3]!)).toBe(true);
+    expect(isPromptLedgerRecord(entries[1]!)).toBe(false);
+    expect(isPromptLedgerRecord(entries[3]!)).toBe(false);
+    expect(isPromptLedgerRecord(entries[4]!)).toBe(true);
+
+    const records = await readPromptLedgerRecordsAsync(filePath);
+    expect(records).toEqual([
+      { v: 1, promptId: 'p1', state: 'in_flight', at: 1000 },
+      {
+        v: 1,
+        promptId: 'p2',
+        terminal: 'error',
+        code: 'daemon_shutdown',
+        awaitingUserInput: true,
+        at: 1400,
+      },
+    ]);
+  });
+
+  it('validates auto_continue_attempt and awaiting_user_input arguments', () => {
+    const filePath = ledgerPath('auto-continue-validation');
+    appendPromptLedgerRecord(filePath, {
+      v: 1,
+      promptId: 'p1',
+      state: 'in_flight',
+      at: 1000,
+    });
+    expect(() =>
+      appendPromptLedgerAutoContinueAttempt(filePath, {
+        promptId: '',
+        cause: 'in_flight',
+        attempt: 1,
+      }),
+    ).toThrow(RangeError);
+    expect(() =>
+      appendPromptLedgerAutoContinueAttempt(filePath, {
+        promptId: 'p1',
+        cause: 'in_flight',
+        attempt: -1,
+      }),
+    ).toThrow(RangeError);
+    expect(() =>
+      appendPromptLedgerAwaitingUserInput(filePath, {
+        promptId: '',
+        pending: true,
+      }),
+    ).toThrow(RangeError);
+    expect(() =>
+      appendPromptLedgerAutoContinueAttempt(ledgerPath('does-not-exist'), {
+        promptId: 'p1',
+        cause: 'in_flight',
+        attempt: 1,
+      }),
+    ).toThrow(expect.objectContaining({ code: 'ENOENT' }));
   });
 });

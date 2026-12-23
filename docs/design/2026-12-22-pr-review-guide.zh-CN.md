@@ -18,7 +18,7 @@ Web Shell 已具备右侧栏 PR 面板（`PrPanelView`，基于 `workspace_githu
    - 定义精简清晰的导览结构：`headSha`、`baseSha?`、`generatedAt`、`model?`、`summary`、按阅读顺序排列的 `stops`（含 `id`、`title`、`summary`、`files`、`changes`、可选 `lookClosely` 风险/决策标注、可选 `questions`）、`mechanicalFiles`、`totalFiles` 与 `filesTruncated?`。
    - 确定性识别机械改动文件（锁文件、快照、生成/压缩产物、零行差纯重命名）并自动折叠出主导览。
    - 对模型输出实施严格归一化与边界裁剪：去重、过滤幻觉路径、用 GitHub 权威数据回填文件状态与增删行数，并**兜底 100% 变更文件覆盖**（模型漏掉的任何真实变更文件都会自动补齐，绝不静默丢文件）。
-2. **Daemon 工作区级生成、单飞去重与按 `headSha` 持久化缓存（`packages/cli/src/serve`）**：
+2. **Daemon 工作区级生成、单飞去重与按 `headSha` 持久化缓存（`packages/serve/src`）**：
    - 直接复用本仓现有工作区无状态生成通道（`runtime.bridge.generateWorkspaceContent`），严格控制 Prompt UTF-8 字节预算（`<= 28,000` 字节，稳低于 `GENERATION_MAX_PROMPT_BYTES = 32 KiB`）；复用现有 GitHub CLI 辅助函数（`resolveWorkspacePullRequestUrl`、`ghHostDispatch`、`runGhRaw`）拉取有界 PR 元数据与分页补丁（最多 3 页 / 300 文件，单文件补丁截断，严禁在无界内存中缓存全量 diff）。
    - 同一 `(workspaceId, host, repo, prNumber, headSha)` 的并发 `POST` 请求通过引用计数**单飞合并**（in-flight dedup）。
    - 按 `(workspaceId, host, repo, prNumber)` 将导览结果持久化至 `<runtime.sessionRuntimeBaseDir>/serve/pr-review-guides/`（目录权限 `0700`，文件权限 `0600` 且原子 `noFollow` 写入，单 PR 与总文件数均设上限），按 `headSha` 索引。

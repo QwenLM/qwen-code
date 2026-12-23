@@ -153,14 +153,6 @@ export function validateReasoningCapabilities(
   declaration: unknown,
 ): ResolvedReasoning | undefined {
   if (declaration === undefined) {
-    if (route.authType === 'qwen-subscription') {
-      return {
-        thinking: true,
-        efforts: ['low', 'medium', 'xhigh'],
-        defaultEffort: 'medium',
-        disableField: 'enable_thinking',
-      };
-    }
     return (
       getBuiltinDeepSeekReasoning(route) ??
       getBuiltinGeminiReasoning(route) ??
@@ -472,6 +464,7 @@ export function getEffectiveReasoning(
   const model = getRequestModel(generation);
   const knownDeepSeek =
     (resolved.profile === 'deepseek-openai' ||
+      resolved.profile === 'deepseek-anthropic' ||
       (resolved.profile === undefined &&
         isDeepSeekEstablishedHost(generation.baseUrl, model))) &&
     getBuiltinDeepSeekReasoning({ ...generation, model });
@@ -481,6 +474,7 @@ export function getEffectiveReasoning(
       effort,
       model,
       generation.baseUrl,
+      generation.authType,
     ) as ReasoningEffort;
   return effort
     ? {

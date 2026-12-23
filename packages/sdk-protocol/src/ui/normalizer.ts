@@ -1468,7 +1468,14 @@ function normalizeToolUpdate(
       ? redactSensitiveFields(update['locations'])
       : undefined;
   const toolCallId = getString(update, 'toolCallId');
-  const status = getString(update, 'status');
+  const wireStatus = getString(update, 'status');
+  // ACP has no cancelled tool status. Only trust the producer's metadata.
+  const status =
+    wireStatus === 'failed' &&
+    toolName?.startsWith('mcp__') &&
+    metadata?.['wasCancelled'] === true
+      ? 'cancelled'
+      : wireStatus;
   if (!toolCallId) {
     return {
       ...base,

@@ -35,8 +35,6 @@ export interface PrReviewGuideSectionProps {
   prNumber: number;
   prUrl?: string;
   repo?: string;
-  gitCwd?: string;
-  gitSessionId?: string;
   currentHeadSha?: string;
   supported: boolean;
   hidden?: boolean;
@@ -92,8 +90,6 @@ export function PrReviewGuideSection({
   prNumber,
   prUrl,
   repo,
-  gitCwd,
-  gitSessionId,
   currentHeadSha,
   supported,
   hidden = false,
@@ -152,8 +148,6 @@ export function PrReviewGuideSection({
     setError(null);
 
     const opts: DaemonWorkspacePrReviewGuideFetchOptions = {
-      ...(gitCwd ? { cwd: gitCwd } : {}),
-      ...(gitSessionId ? { sessionId: gitSessionId } : {}),
       ...(repo ? { repo } : {}),
       ...(headShaRef.current ? { headSha: headShaRef.current } : {}),
       signal: controller.signal,
@@ -194,7 +188,7 @@ export function PrReviewGuideSection({
         setLoading(false);
       }
     }
-  }, [gitCwd, gitSessionId, prNumber, repo, supported, workspaceCwd]);
+  }, [prNumber, repo, supported, workspaceCwd]);
 
   const handleGenerate = useCallback(
     async (force = false) => {
@@ -209,8 +203,6 @@ export function PrReviewGuideSection({
       setError(null);
 
       const opts: DaemonWorkspacePrReviewGuideGenerateOptions = {
-        ...(gitCwd ? { cwd: gitCwd } : {}),
-        ...(gitSessionId ? { sessionId: gitSessionId } : {}),
         ...(repo ? { repo } : {}),
         ...(force ? { force: true } : {}),
         signal: controller.signal,
@@ -252,13 +244,13 @@ export function PrReviewGuideSection({
         }
       }
     },
-    [generating, gitCwd, gitSessionId, prNumber, repo, supported, workspaceCwd],
+    [generating, prNumber, repo, supported, workspaceCwd],
   );
 
   // Reset local state only when the PR identity changes; an explicit refresh
   // (`refreshSeq`) keeps the current guide visible while re-checking cache.
   useEffect(() => {
-    const nextIdentity = `${workspaceCwd}\0${prNumber}\0${repo ?? ''}\0${gitCwd ?? ''}\0${gitSessionId ?? ''}`;
+    const nextIdentity = `${workspaceCwd}\0${prNumber}\0${repo ?? ''}`;
     const identityChanged = identityRef.current !== nextIdentity;
     identityRef.current = nextIdentity;
     readAbortRef.current?.abort();
@@ -274,16 +266,7 @@ export function PrReviewGuideSection({
     if (supported) {
       void loadCachedGuide();
     }
-  }, [
-    gitCwd,
-    gitSessionId,
-    loadCachedGuide,
-    prNumber,
-    refreshSeq,
-    repo,
-    supported,
-    workspaceCwd,
-  ]);
+  }, [loadCachedGuide, prNumber, refreshSeq, repo, supported, workspaceCwd]);
 
   const guide = response?.guide ?? null;
   const effectiveHeadSha = currentHeadSha || response?.currentHeadSha;

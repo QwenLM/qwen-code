@@ -25,9 +25,26 @@ import {
 
 const sessionId = 'worker';
 const workspaceCwd = '/secondary';
-const connection = {
+const connection: {
+  sessionId: string;
+  workspaceCwd: string;
+  clientId?: string;
+  currentModel?: string;
+  models?: Array<{ id: string; label: string }>;
+  status: string;
+  capabilities: {
+    features: string[];
+    workspaces: Array<{ cwd: string; trusted: boolean; primary?: boolean }>;
+  };
+} = {
   sessionId,
   workspaceCwd,
+  clientId: 'client-1',
+  currentModel: 'qwen3.8-max',
+  models: [
+    { id: 'qwen3.8-max', label: 'Qwen 3.8 Max' },
+    { id: 'qwen3-coder-flash', label: 'Qwen3 Coder Flash' },
+  ],
   status: 'connected',
   capabilities: {
     features: ['session_pr_refresh', 'session_pr_actions', 'session_pr_merge'],
@@ -39,13 +56,17 @@ const connection = {
 };
 const sendPrompt = vi.fn();
 const workspaceByCwd = vi.fn();
+const mockClient: {
+  workspaceByCwd: typeof workspaceByCwd;
+  setSessionModel?: ReturnType<typeof vi.fn>;
+} = { workspaceByCwd };
 vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
   useSession: () => ({
     connection,
     actions: { sendPrompt },
     promptStatus: 'idle',
   }),
-  useWorkspace: () => ({ client: { workspaceByCwd } }),
+  useWorkspace: () => ({ client: mockClient }),
 }));
 
 const now = Date.now();
@@ -164,6 +185,54 @@ describe('inbox PR owner and freshness', () => {
     }
   });
 
+  it('preselects and resets the playbook recommended by the PR signal', () => {
+    const conflict = {
+      ...pr,
+      activity: { ...pr.activity!, mergeable: 'conflicting' as const },
+    };
+    const changesRequested = {
+      ...pr,
+      activity: {
+        observedAt: pr.activity!.observedAt,
+        headSha: pr.activity!.headSha,
+        reviewDecision: 'changes_requested' as const,
+      },
+    };
+    const unresolvedThreads = {
+      ...pr,
+      activity: {
+        observedAt: pr.activity!.observedAt,
+        headSha: pr.activity!.headSha,
+        commentsObservedAt: pr.activity!.observedAt,
+        unresolvedReviewThreads: 2,
+      },
+    };
+    const view = (props: ReturnType<typeof scenario>) => (
+      <I18nProvider language="en">
+        <EventInboxPrActions {...props} />
+      </I18nProvider>
+    );
+    const select = () =>
+      screen.getByTestId('event-inbox-pr-playbook-select') as HTMLSelectElement;
+    const { rerender, unmount } = render(view(scenario([conflict])));
+    try {
+      fireEvent.click(screen.getByTestId('event-inbox-pr-triple-fix'));
+      expect(select().value).toBe('fix_conflicts');
+
+      fireEvent.change(select(), { target: { value: 'triple_fix' } });
+      rerender(view(scenario([pr])));
+      expect(select().value).toBe('fix_ci_and_verify');
+
+      rerender(view(scenario([changesRequested])));
+      expect(select().value).toBe('address_review');
+
+      rerender(view(scenario([unresolvedThreads])));
+      expect(select().value).toBe('address_review');
+    } finally {
+      unmount();
+    }
+  });
+
   it('submits a confirmed conflict prompt once and suppresses another action until settlement', async () => {
     const conflict = {
       ...pr,
@@ -192,5 +261,130 @@ describe('inbox PR owner and freshness', () => {
       await request.promise;
     });
     unmount();
+  });
+
+  it('dispatches triple-fix playbook with transient model switch and fails closed on switch errors', async () => {
+    sendPrompt.mockReset();
+    const order: string[] = [];
+    const setSessionModel = vi.fn(async () => {
+      order.push('switch');
+      return {};
+    });
+    mockClient.setSessionModel = setSessionModel;
+    sendPrompt.mockImplementation(async () => {
+      order.push('send');
+    });
+
+    const { unmount } = render(
+      <I18nProvider language="en">
+        <EventInboxPrActions {...scenario([pr])} />
+      </I18nProvider>,
+    );
+    try {
+      fireEvent.click(screen.getByTestId('event-inbox-pr-triple-fix'));
+      fireEvent.change(screen.getByTestId('event-inbox-pr-playbook-select'), {
+        target: { value: 'triple_fix' },
+      });
+      const modelSelect = screen.getByTestId(
+        'event-inbox-pr-model-select',
+      ) as HTMLSelectElement;
+      fireEvent.change(modelSelect, { target: { value: 'qwen3-coder-flash' } });
+      await act(async () => {
+        fireEvent.click(screen.getByTestId('event-inbox-pr-playbook-send'));
+      });
+
+      expect(setSessionModel).toHaveBeenCalledWith(
+        sessionId,
+        'qwen3-coder-flash',
+        'client-1',
+        { persistDefault: false },
+      );
+      expect(sendPrompt).toHaveBeenCalledTimes(1);
+      expect(sendPrompt).toHaveBeenCalledWith(
+        expect.stringMatching(/acme\/tools\/pull\/42.*adversarial audit/i),
+      );
+      expect(order).toEqual(['switch', 'send']);
+      expect(screen.queryByRole('alert')).toBeNull();
+
+      // Fail-closed: model switch rejection must abort before sendPrompt.
+      sendPrompt.mockClear();
+      setSessionModel.mockRejectedValueOnce(new Error('quota exhausted'));
+      fireEvent.click(screen.getByTestId('event-inbox-pr-triple-fix'));
+      fireEvent.change(screen.getByTestId('event-inbox-pr-model-select'), {
+        target: { value: 'qwen3-coder-flash' },
+      });
+      await act(async () => {
+        fireEvent.click(screen.getByTestId('event-inbox-pr-playbook-send'));
+      });
+      expect(sendPrompt).not.toHaveBeenCalled();
+      expect(screen.getByRole('alert').textContent).toContain(
+        'quota exhausted',
+      );
+    } finally {
+      delete mockClient.setSessionModel;
+      unmount();
+    }
+  });
+
+  it('degrades gracefully without setSessionModel when keeping current model, and fails closed when override is selected', async () => {
+    sendPrompt.mockReset();
+    delete mockClient.setSessionModel;
+    sendPrompt.mockResolvedValue(undefined);
+
+    const { unmount } = render(
+      <I18nProvider language="en">
+        <EventInboxPrActions {...scenario([pr])} />
+      </I18nProvider>,
+    );
+    try {
+      // Keeping current session model dispatches directly even on older daemons.
+      fireEvent.click(screen.getByTestId('event-inbox-pr-triple-fix'));
+      fireEvent.change(screen.getByTestId('event-inbox-pr-playbook-select'), {
+        target: { value: 'fix_ci_and_verify' },
+      });
+      await act(async () => {
+        fireEvent.click(screen.getByTestId('event-inbox-pr-playbook-send'));
+      });
+      expect(sendPrompt).toHaveBeenCalledTimes(1);
+      expect(sendPrompt).toHaveBeenCalledWith(
+        expect.stringMatching(/failing CI checks/i),
+      );
+      expect(screen.queryByRole('alert')).toBeNull();
+
+      // Selecting an override model on an older daemon fails closed without sending.
+      sendPrompt.mockClear();
+      fireEvent.click(screen.getByTestId('event-inbox-pr-triple-fix'));
+      fireEvent.change(screen.getByTestId('event-inbox-pr-model-select'), {
+        target: { value: 'qwen3-coder-flash' },
+      });
+      await act(async () => {
+        fireEvent.click(screen.getByTestId('event-inbox-pr-playbook-send'));
+      });
+      expect(sendPrompt).not.toHaveBeenCalled();
+      expect(screen.getByRole('alert').textContent).toContain('unavailable');
+    } finally {
+      unmount();
+    }
+  });
+
+  it('builds model options from the session connection', () => {
+    const { unmount } = render(
+      <I18nProvider language="en">
+        <EventInboxPrActions {...scenario([pr])} />
+      </I18nProvider>,
+    );
+    try {
+      fireEvent.click(screen.getByTestId('event-inbox-pr-triple-fix'));
+      const modelSelect = screen.getByTestId(
+        'event-inbox-pr-model-select',
+      ) as HTMLSelectElement;
+      expect([...modelSelect.options].map((option) => option.value)).toEqual([
+        '',
+        'qwen3.8-max',
+        'qwen3-coder-flash',
+      ]);
+    } finally {
+      unmount();
+    }
   });
 });

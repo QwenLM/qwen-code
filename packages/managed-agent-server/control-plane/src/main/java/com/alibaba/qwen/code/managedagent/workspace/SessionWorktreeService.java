@@ -16,6 +16,8 @@ import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.fasterxml.jackson.databind.JsonNode;
 import jakarta.annotation.PreDestroy;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
@@ -24,12 +26,14 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
 
 @Service
 public class SessionWorktreeService {
+    private static final Logger LOG = LoggerFactory.getLogger(SessionWorktreeService.class);
     private static final long LEASE_MS = 120_000;
     private final SessionWorktreeStore store;
     private final WorkspaceExecutionStore execution;
@@ -166,7 +170,10 @@ public class SessionWorktreeService {
         if (row == null) {
             return;
         }
-        var renewal = runner.startFixedDelay(LEASE_MS / 3, () -> store.renew(row, owner, LEASE_MS), ignored -> {});
+        var renewal = runner.startFixedDelay(Duration.ofMillis(LEASE_MS), LEASE_MS / 3,
+                () -> store.renew(row, owner, LEASE_MS),
+                error -> LOG.warn("Session worktree lease renewal failed tenant={} session={}",
+                        row.tenantId(), row.sessionId(), error));
         boolean preparing = "PREPARING".equals(row.state());
         try (renewal) {
             if (preparing && !store.active(row) && row.identityJson() == null) {
