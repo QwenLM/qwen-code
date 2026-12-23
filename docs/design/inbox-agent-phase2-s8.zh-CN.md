@@ -2,7 +2,7 @@
 
 [English](inbox-agent-phase2-s8.md) | [简体中文](inbox-agent-phase2-s8.zh-CN.md)
 
-状态：已在本地分支 `pr/inbox-p2-1-episodes` 基于 `origin/main`（`f870a356ad24`）完成实现，并随第二阶段 S0 共享契约一同提交。守护进程接线与事件挂接按切片写边界留待 V2-P2 统一完成。
+状态：已在本地分支 `pr/inbox-p2-1-episodes` 基于 `origin/main`（`868f245d2e72`）完成实现，并随第二阶段 S0 共享契约一同提交。守护进程接线与事件挂接按切片写边界留待 V2-P2 统一完成。
 
 ## 范围
 
@@ -30,9 +30,9 @@
    - `learning.enabled === false` 或任一目标工作区未授权、不可信、为内部运行时（`live-conversation`）或代际已关闭时直接 fail-closed 返回 `403`（零扫描零落盘）。
    - 仅在可信运行时只读扫描三类白名单元数据：
      1. 既有会话 PR 旁路元数据（`active`/`archived` 下 `*.pr.json`，受 `maxSessions` 限制、`O_NOFOLLOW`、仅提取白名单字段——绝不读取 `latestComment` 正文、`.jsonl` 聊天转录或 `.env` 文件；支持通过规范仓库 URL 匹配隔离跨项目 `chatsDir` 碰撞）。
-     2. 既有私有收件箱审计日志（`auditFilePath`，`O_NOFOLLOW` + 属主/权限校验）。
-     3. 既有私有案例日志（`caseFilePath`，`O_NOFOLLOW` + 属主/权限校验），提取操作者反馈（`accept`/`reject`/`redirect`/`defer`/`cancel`/`undo`）与 `readonly_diagnosis_ready` 里程碑。
-   - 按 `(source, workspaceId, correlationKey, recordedAt)` 幂等去重，返回 `{ scannedSessions, addedEpisodes, skippedDuplicates }`。
+     2. 既有私有收件箱审计日志（`auditFilePath`，`O_NOFOLLOW` + 属主/权限校验）。审计条目本身不保存原始事件类型；回溯将 `archive_session` 映射为 `pr_merged_cleanup`（`merged` 信号），将 `dispatch_playbook` 映射为 `pr_attention`。
+     3. 既有私有案例日志（`caseFilePath`，`O_NOFOLLOW` + 属主/权限校验），提取操作者反馈（`accept`/`reject`/`redirect`/`defer`/`cancel`/`undo`）与 `readonly_diagnosis_ready` 里程碑。仅导入 PR 相关的案例条目：案例日志不保存其他关联键对应的事件类型，因此非 PR 条目会被跳过，而不会错误归类为 `turn_errored`。
+   - 按 `(source, workspaceId, correlationKey, recordedAt)` 幂等去重，返回 `{ scannedSessions, addedEpisodes, skippedDuplicates }`。幂等性对时间戳稳定：开放 PR 候选将 `activity.observedAt` 记为 `recordedAt`，若守护进程的 PR 刷新在两次回溯之间推进了旁路元数据的观测时间戳，同一 PR 会产生新的样本（事件采样语义，受保留期与容量上限约束）；已合并 PR 的旁路元数据（观测时间戳不再推进，缺失时回退到 `createdAt`）、审计条目与案例反馈使用稳定时间戳，可跨重复回溯去重。
 4. **独立 HTTP 控制面路由模块**：
    - `packages/serve/src/routes/inbox-agent-learning-episodes.ts`。
    - 注册三个接口：
@@ -56,7 +56,7 @@
   - `createInboxEpisodeRecorder({ store, learning, visible, now?, onError? })`
   - `sanitizeInboxEpisodeSummary`、`computeInboxEpisodeDedupKey`、`inboxEpisodeSchema`、`InboxEpisodeError`
 - `packages/serve/src/inbox/episode-backfill.ts`：
-  - `createInboxEpisodeBackfill({ store, learning, isWorkspaceAuthorized, resolveTrustedRuntime, resolveWorkspaceRepoUrl?, auditFilePath?, caseFilePath?, now? })`
+  - `createInboxEpisodeBackfill({ store, learning, isWorkspaceAuthorized, resolveTrustedRuntime, resolveWorkspaceRepoUrl?, auditFilePath?, caseFilePath?, now? })` —— `resolveTrustedRuntime` 必须在多次 await 之间为同一工作区返回相同对象引用；扫描中途的撤权复核按对象同一性比较。
   - `inboxEpisodeBackfillRequestSchema`
 - `packages/serve/src/routes/inbox-agent-learning-episodes.ts`：
   - `registerInboxAgentLearningEpisodeRoutes(app, { runtimeToken?, strictGate, store, backfill, isWorkspaceVisible })`

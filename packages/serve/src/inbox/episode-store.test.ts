@@ -7,6 +7,7 @@
 import {
   chmodSync,
   existsSync,
+  linkSync,
   lstatSync,
   mkdtempSync,
   readFileSync,
@@ -99,6 +100,17 @@ describe('episode-store', () => {
       MAX_INBOX_EPISODE_SUMMARY_CODE_POINTS,
     );
     expect(truncated.endsWith('…')).toBe(true);
+
+    expect(
+      sanitizeInboxEpisodeSummary(
+        'before -----BEGIN PRIVATE KEY----- secret -----END PRIVATE KEY----- after',
+      ),
+    ).toBe('before [REDACTED] after');
+    expect(
+      sanitizeInboxEpisodeSummary(
+        `-----BEGIN PRIVATE KEY----- ${'A'.repeat(200_000)}`,
+      ),
+    ).toBe('[REDACTED]');
   });
 
   it('persists with 0600 mode, reloads cleanly, and rejects unsafe or corrupt files', () => {
@@ -290,6 +302,89 @@ describe('episode-store', () => {
     expect(store.size()).toBe(2);
     expect(store.clear()).toEqual({ deletedCount: 2 });
     expect(store.size()).toBe(0);
+  });
+
+  it('canonicalizes prSignals, accepts long correlation keys, and refuses hard-linked or control-char stores', () => {
+    const dir = makeTempDir('episodes-canonical-');
+    const file = join(dir, 'episodes.json');
+    const nowMs = 1_700_000_000_000;
+    const learning: InboxAgentLearningSettings = {
+      ...DEFAULT_INBOX_AGENT_LEARNING,
+      enabled: true,
+    };
+    const store = createInboxEpisodeStore({
+      file,
+      visible: () => true,
+      learning: () => learning,
+      now: () => nowMs,
+    });
+
+    const first = store.append(
+      baseEpisode({
+        prSignals: ['unresolvedThreads', 'failingCi', 'failingCi', 'conflict'],
+        recordedAt: nowMs,
+      }),
+    );
+    expect(first.episode?.prSignals).toEqual([
+      'conflict',
+      'failingCi',
+      'unresolvedThreads',
+    ]);
+
+    const longAuditKey = JSON.stringify([
+      'w'.repeat(512),
+      'audit',
+      's'.repeat(512),
+      'e'.repeat(512),
+    ]);
+    expect(longAuditKey.length).toBeGreaterThan(1024);
+    const longKey = store.append(
+      baseEpisode({
+        correlationKey: longAuditKey,
+        recordedAt: nowMs + 1,
+      }),
+    );
+    expect(longKey.added).toBe(true);
+    expect(longKey.episode?.correlationKey).toBe(longAuditKey);
+
+    expect(() =>
+      store.append(
+        baseEpisode({
+          correlationKey: 'k'.repeat(4097),
+          recordedAt: nowMs + 2,
+        }),
+      ),
+    ).toThrowError(expect.objectContaining({ status: 400 }));
+
+    const reload = () =>
+      createInboxEpisodeStore({
+        file,
+        visible: () => true,
+        learning: () => learning,
+        now: () => nowMs,
+      });
+    expect(reload().size()).toBe(2);
+
+    if (process.platform !== 'win32') {
+      const hardLink = join(dir, 'episodes-hardlink.json');
+      linkSync(file, hardLink);
+      expect(() =>
+        createInboxEpisodeStore({
+          file: hardLink,
+          visible: () => true,
+          learning: () => learning,
+          now: () => nowMs,
+        }),
+      ).toThrowError(InboxEpisodeError);
+    }
+
+    const snapshot = JSON.parse(readFileSync(file, 'utf8')) as {
+      version: number;
+      episodes: Array<Record<string, unknown>>;
+    };
+    snapshot.episodes[0]!['summary'] = 'bad\u0007summary';
+    writeFileSync(file, JSON.stringify(snapshot), { mode: 0o600 });
+    expect(reload).toThrowError(InboxEpisodeError);
   });
 
   it('live recorder writes nothing when disabled or unauthorized and never throws on write failure', () => {

@@ -23,6 +23,7 @@ import type { WorkspaceRuntimeProvenance } from '../managed-scratch-workspace.js
 import { isInternalWorkspaceRuntime } from '../workspace-runtime-visibility.js';
 import {
   InboxEpisodeError,
+  MAX_INBOX_EPISODE_CORRELATION_KEY_LENGTH,
   sanitizeInboxEpisodeSummary,
   type InboxEpisodeHumanAction,
   type InboxEpisodeInput,
@@ -40,6 +41,8 @@ const DAY_MS = 86_400_000;
 const MAX_WORKSPACES_PER_REQUEST = 64;
 const MAX_SIDECAR_FILE_BYTES = 1024 * 1024;
 const MAX_AUDIT_FILE_BYTES = 4 * 1024 * 1024;
+// Matches SESSION_PR_URL_MAX_LENGTH in core's session-pr-service.
+const MAX_SIDECAR_PR_URL_LENGTH = 2048;
 const MAX_CASE_FILE_BYTES = 16 * 1024 * 1024;
 const SAFE_SESSION_ID_RE = /^(?!\.\.?$)[\w.-]{1,160}$/;
 const HAS_CONTROL_CHAR_RE = /\p{Cc}/u;
@@ -121,7 +124,7 @@ const sidecarPrSchema = z.object({
   url: z
     .string()
     .min(1)
-    .max(512)
+    .max(MAX_SIDECAR_PR_URL_LENGTH)
     .refine(
       (value) => value.trim().length > 0 && !HAS_CONTROL_CHAR_RE.test(value),
     ),
@@ -160,7 +163,7 @@ const auditSnapshotSchema = z.object({
 const correlationKeySchema = z
   .string()
   .min(1)
-  .max(1024)
+  .max(MAX_INBOX_EPISODE_CORRELATION_KEY_LENGTH)
   .refine(
     (value) => value.trim().length > 0 && !HAS_CONTROL_CHAR_RE.test(value),
   );
@@ -521,20 +524,21 @@ function parsePrSignals(
 function deriveCaseEventKind(
   correlationKey: string,
   prSignals: readonly InboxAgentPrSignal[],
-): InboxAgentEventKind {
+): InboxAgentEventKind | undefined {
+  let tuple: unknown;
   try {
-    const tuple = JSON.parse(correlationKey) as unknown;
-    if (Array.isArray(tuple) && tuple[1] === 'pr') {
-      if (prSignals.includes('merged')) return 'pr_merged_cleanup';
-      if (prSignals.length === 1 && prSignals[0] === 'mergeReady') {
-        return 'pr_ready_to_merge';
-      }
-      return 'pr_attention';
-    }
+    tuple = JSON.parse(correlationKey);
   } catch {
-    // Non-JSON correlation keys default below.
+    return undefined;
   }
-  return 'turn_errored';
+  if (!Array.isArray(tuple) || tuple[1] !== 'pr') {
+    return undefined;
+  }
+  if (prSignals.includes('merged')) return 'pr_merged_cleanup';
+  if (prSignals.length === 1 && prSignals[0] === 'mergeReady') {
+    return 'pr_ready_to_merge';
+  }
+  return 'pr_attention';
 }
 
 function mapFeedbackHumanAction(
@@ -588,6 +592,7 @@ function scanCaseJournal(
     if (!authorizedWorkspaceIds.has(row.case.workspaceId)) continue;
     const prSignals = parsePrSignals(row.evidence?.signals);
     const eventKind = deriveCaseEventKind(row.case.correlationKey, prSignals);
+    if (!eventKind) continue;
     const summary = sanitizeInboxEpisodeSummary(row.case.title);
     const intentsByDecision = new Map(
       (row.intents ?? []).map((intent) => [intent.decisionId, intent]),

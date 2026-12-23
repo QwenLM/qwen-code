@@ -25,6 +25,7 @@ import {
 import { z } from 'zod';
 
 export const MAX_INBOX_EPISODE_SUMMARY_CODE_POINTS = 256;
+export const MAX_INBOX_EPISODE_CORRELATION_KEY_LENGTH = 4096;
 export const DEFAULT_INBOX_EPISODE_PAGE_LIMIT = 25;
 export const MAX_INBOX_EPISODE_PAGE_LIMIT = 100;
 
@@ -35,7 +36,7 @@ const HAS_CONTROL_CHAR_RE = /\p{Cc}/u;
 const STRIP_CONTROL_CHAR_RE = /\p{Cc}/gu;
 const WHITESPACE_RE = /\s+/g;
 const SENSITIVE_SUMMARY_PATTERNS: readonly RegExp[] = [
-  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g,
+  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/g,
   /\bBearer\s+[A-Za-z0-9._~+/=-]{8,}\b/gi,
   /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b/g,
   /\b(?:sk-[A-Za-z0-9_-]{16,}|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16})\b/g,
@@ -52,7 +53,7 @@ const opaqueId = z
 const correlationKeySchema = z
   .string()
   .min(1)
-  .max(1024)
+  .max(MAX_INBOX_EPISODE_CORRELATION_KEY_LENGTH)
   .refine(
     (value) => value.trim().length > 0 && !HAS_CONTROL_CHAR_RE.test(value),
   );

@@ -2,7 +2,7 @@
 
 [English](inbox-agent-phase2-s8.md) | [简体中文](inbox-agent-phase2-s8.zh-CN.md)
 
-Status: implemented on branch `pr/inbox-p2-1-episodes` based on `origin/main` (`f870a356ad24`), bundled with the Phase 2 S0 shared contract. Daemon route/event wiring is intentionally deferred to V2-P2 to preserve disjoint slice write boundaries.
+Status: implemented on branch `pr/inbox-p2-1-episodes` based on `origin/main` (`868f245d2e72`), bundled with the Phase 2 S0 shared contract. Daemon route/event wiring is intentionally deferred to V2-P2 to preserve disjoint slice write boundaries.
 
 ## Scope
 
@@ -30,9 +30,9 @@ Implements Slice S8 of the [Phase 2 shared contract](inbox-agent-phase2.md):
    - Fails closed (`403`, zero reads/writes) if `learning.enabled === false` or any requested workspace is unauthorized, untrusted, internal (`live-conversation`), or has a closed generation guard.
    - Strictly read-only scan of three allowlisted metadata sources inside trusted runtimes:
      1. Existing session PR sidecars (`*.pr.json` in `active`/`archived`, bounded by `maxSessions`, `O_NOFOLLOW`, allowlisted fields only — never reads `latestComment` bodies, `.jsonl` chat transcripts, or `.env` files; optional canonical repo URL matching prevents cross-project `chatsDir` collisions).
-     2. Existing private inbox audit log (`auditFilePath`, `O_NOFOLLOW` + owner/mode checks).
-     3. Existing private case journal (`caseFilePath`, `O_NOFOLLOW` + owner/mode checks), extracting operator feedback (`accept`/`reject`/`redirect`/`defer`/`cancel`/`undo`) and `readonly_diagnosis_ready` milestones.
-   - Deduplicates idempotently via `(source, workspaceId, correlationKey, recordedAt)` and returns `{ scannedSessions, addedEpisodes, skippedDuplicates }`.
+     2. Existing private inbox audit log (`auditFilePath`, `O_NOFOLLOW` + owner/mode checks). Audit entries do not persist the originating event kind; `archive_session` maps to `pr_merged_cleanup` with the `merged` signal and `dispatch_playbook` maps to `pr_attention`.
+     3. Existing private case journal (`caseFilePath`, `O_NOFOLLOW` + owner/mode checks), extracting operator feedback (`accept`/`reject`/`redirect`/`defer`/`cancel`/`undo`) and `readonly_diagnosis_ready` milestones. Only PR-correlated rows are imported: the journal does not persist an authoritative event kind for other correlations, so non-PR rows are skipped instead of being misclassified as `turn_errored`.
+   - Deduplicates idempotently via `(source, workspaceId, correlationKey, recordedAt)` and returns `{ scannedSessions, addedEpisodes, skippedDuplicates }`. Idempotency is timestamp-stable: open-PR candidates record `activity.observedAt` as `recordedAt`, so if a daemon refresh advances the sidecar observation timestamp between runs, the same PR yields a new episode (event-sampling semantics bounded by retention and capacity); merged PR sidecars (whose observation timestamp no longer advances, falling back to `createdAt`), audit entries, and case feedback use stable timestamps and deduplicate across repeated backfills.
 4. **Focused HTTP control-plane route module**:
    - `packages/serve/src/routes/inbox-agent-learning-episodes.ts`.
    - Registers:
@@ -56,7 +56,7 @@ Implements Slice S8 of the [Phase 2 shared contract](inbox-agent-phase2.md):
   - `createInboxEpisodeRecorder({ store, learning, visible, now?, onError? })`
   - `sanitizeInboxEpisodeSummary`, `computeInboxEpisodeDedupKey`, `inboxEpisodeSchema`, `InboxEpisodeError`
 - `packages/serve/src/inbox/episode-backfill.ts`:
-  - `createInboxEpisodeBackfill({ store, learning, isWorkspaceAuthorized, resolveTrustedRuntime, resolveWorkspaceRepoUrl?, auditFilePath?, caseFilePath?, now? })`
+  - `createInboxEpisodeBackfill({ store, learning, isWorkspaceAuthorized, resolveTrustedRuntime, resolveWorkspaceRepoUrl?, auditFilePath?, caseFilePath?, now? })` — `resolveTrustedRuntime` must return the same object reference for a workspace across awaits; the mid-scan revocation check compares object identity.
   - `inboxEpisodeBackfillRequestSchema`
 - `packages/serve/src/routes/inbox-agent-learning-episodes.ts`:
   - `registerInboxAgentLearningEpisodeRoutes(app, { runtimeToken?, strictGate, store, backfill, isWorkspaceVisible })`
