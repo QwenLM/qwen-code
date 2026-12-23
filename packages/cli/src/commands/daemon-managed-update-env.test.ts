@@ -69,6 +69,7 @@ describe.skipIf(process.platform === 'win32')(
     let savedCliEnv: string | undefined;
     let savedPinEnv: string | undefined;
     let savedQwenHome: string | undefined;
+    let savedRuntimeDir: string | undefined;
 
     beforeEach(async () => {
       vi.clearAllMocks();
@@ -109,10 +110,13 @@ describe.skipIf(process.platform === 'win32')(
       savedCliEnv = process.env['QWEN_CODE_CLI'];
       savedPinEnv = process.env['QWEN_CODE_MANAGED_NPM_PIN'];
       savedQwenHome = process.env['QWEN_HOME'];
+      savedRuntimeDir = process.env['QWEN_RUNTIME_DIR'];
+      const isolatedHome = path.join(rootDir, 'qwen-home');
       process.env['QWEN_CODE_CLI'] = childEnv['QWEN_CODE_CLI'];
       process.env['QWEN_CODE_MANAGED_NPM_PIN'] =
         childEnv['QWEN_CODE_MANAGED_NPM_PIN'];
-      process.env['QWEN_HOME'] = path.join(rootDir, 'qwen-home');
+      process.env['QWEN_HOME'] = isolatedHome;
+      process.env['QWEN_RUNTIME_DIR'] = isolatedHome;
 
       mocks.settings.mockReturnValue({ merged: { general: {} } });
       mocks.check.mockResolvedValue({
@@ -178,6 +182,11 @@ describe.skipIf(process.platform === 'win32')(
         delete process.env['QWEN_HOME'];
       } else {
         process.env['QWEN_HOME'] = savedQwenHome;
+      }
+      if (savedRuntimeDir === undefined) {
+        delete process.env['QWEN_RUNTIME_DIR'];
+      } else {
+        process.env['QWEN_RUNTIME_DIR'] = savedRuntimeDir;
       }
       setServeHost({ getVersion: async () => 'unknown' });
       await rm(rootDir, { recursive: true, force: true });
