@@ -1457,7 +1457,7 @@ const JS_TEST_CALL_AT_POS_RE =
   /^(?:it|test|describe)\s*(?:\??\.\s*(?:concurrent|sequential))*\s*(?:(\??\.\s*(?:each|for)(?:\s*<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>)?\s*(?:\?\.)?\s*(?:\(|`[^`]*`\s*(?:\s*<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>)?\s*(?:\?\.)?\s*\(|`))|(?:\s*<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>)?\s*(?:\?\.)?\s*\()/;
 
 const JS_SKIP_OPTION_RE =
-  /(?:^|[,\s{])(?:\[\s*)?['"`]?(?:(?:skip|todo)['"`]?\s*\]?\s*:\s*(?!(?:(?:false|null|undefined)\b|0(?![.\w]))(?:\s*!|\s+(?:as|satisfies)\s+[A-Za-z_$][\w$]*(?:\s*\[\])?(?:\s*<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>)?(?:\s*[|&]\s*[A-Za-z_$][\w$]*(?:\s*\[\])?(?:\s*<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>)?)*|\s*&&\s*(?:\([^;{}()]*\)|[^|,;()}\]])+)*\s*(?:[,;}\])]|$))\S|(?:skipIf|runIf)['"`]?\s*\]?\s*:\s*\S)/;
+  /(?:^|[,\s{])(?:\[\s*)?['"`]?(?:(?:skip|todo)['"`]?\s*\]?\s*:\s*(?!(?:(?:false|null|undefined)\b|0(?![.\w])|\(\s*(?:false|null|undefined)\s*\))(?:\s*!|\s+(?:as|satisfies)\s+(?:\([^()\n]*(?:\([^()\n]*\)[^()\n]*)*\)|(?:(?:readonly|keyof|typeof)\s+)?[A-Za-z_$][\w$]*(?:\s*\[\])?(?:\s*<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>)?)(?:\s*[|&]\s*(?:\([^()\n]*(?:\([^()\n]*\)[^()\n]*)*\)|(?:(?:readonly|keyof|typeof)\s+)?[A-Za-z_$][\w$]*(?:\s*\[\])?(?:\s*<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>)?))*|\s*&&\s*(?:\((?:[^;{}()]|\([^;{}()]*\))*\)|[^|,;()}\]])+)*\s*(?:[,;}\])]|$))\S|(?:skipIf|runIf)['"`]?\s*\]?\s*:\s*\S)/;
 
 const JS_SKIP_OPTION_SHORTHAND_RE =
   /(?:^|,)\s*(?:\[\s*)?['"`]?(?:skip|todo|skipIf|runIf)['"`]?\s*\]?\s*(?=\s*(?:[,}]|$))/;
@@ -1466,13 +1466,13 @@ const JS_SKIP_SHORTHAND_LINE_RE =
   /=\s*\{\s*(?:[^{},]*,\s*)*(?:skip|todo|skipIf|runIf)\s*(?=\s*[,}])/;
 
 const JS_SKIP_ALIAS_RE =
-  /(?:^|[;\s{(=!:,])(?:(?:const|let|var)\s*\{\s*(?:[^{}=]*,\s*)?(?:skip|todo|skipIf|runIf)\b[^{}=]*\}\s*(?::\s*[A-Za-z_$][\w$]*)?\s*=\s*\(?\s*(?:it|test|describe|t|ctx|context|this)\b|(?:it|test|describe|t|ctx|context|this)(?:\s+as\s+[^;()\n]+)?\s*\)?\s*(?:\??\.\s*(?:skip|todo|skipIf|runIf)\b|(?:\?\.)?\s*\[\s*['"`](?:skip|todo|skipIf|runIf)['"`]\s*\]))/;
+  /(?:^|[;\s{(=!:,])(?:(?:const|let|var)\s*\{\s*(?:[^{}]*,\s*)?(?:skip|todo|skipIf|runIf)\b[^{}]*\}\s*(?::\s*[A-Za-z_$][\w$]*)?\s*=\s*\(?\s*(?:it|test|describe|t|ctx|context|this)\b|(?:it|test|describe|t|ctx|context|this)(?:\s+as\s+(?:\((?:[^()\n]|\([^()\n]*\))*\)|[^;()\n])+)?\s*\)?\s*!?\s*(?:\??\.\s*(?:skip|todo|skipIf|runIf)\b|(?:\?\.)?\s*\[\s*['"`](?:skip|todo|skipIf|runIf)['"`]\s*\]))/;
 
 const JS_SKIP_COMPUTED_OPTION_RE =
-  /(?:^|[,\s{])\[\s*[^\]]+\s*\]\s*:\s*(?!(?:(?:false|null|undefined)\b|0(?![.\w]))(?:\s*!|\s+(?:as|satisfies)\s+[A-Za-z_$][\w$]*(?:\s*\[\])?(?:\s*<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>)?(?:\s*[|&]\s*[A-Za-z_$][\w$]*(?:\s*\[\])?(?:\s*<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>)?)*|\s*&&\s*(?:\([^;{}()]*\)|[^|,;()}\]])+)*\s*(?:[,;}\])]|$))\S/;
+  /(?:^|[,\s{])\[\s*[^\]]+\s*\]\s*:\s*(?!(?:(?:false|null|undefined)\b|0(?![.\w])|\(\s*(?:false|null|undefined)\s*\))(?:\s*!|\s+(?:as|satisfies)\s+(?:\([^()\n]*(?:\([^()\n]*\)[^()\n]*)*\)|(?:(?:readonly|keyof|typeof)\s+)?[A-Za-z_$][\w$]*(?:\s*\[\])?(?:\s*<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>)?)(?:\s*[|&]\s*(?:\([^()\n]*(?:\([^()\n]*\)[^()\n]*)*\)|(?:(?:readonly|keyof|typeof)\s+)?[A-Za-z_$][\w$]*(?:\s*\[\])?(?:\s*<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>)?))*|\s*&&\s*(?:\((?:[^;{}()]|\([^;{}()]*\))*\)|[^|,;()}\]])+)*\s*(?:[,;}\])]|$))\S/;
 
 const JS_SKIP_ASSIGN_RE =
-  /(?:^|[;\s{])(?:(?:(?:const|let|var)\s+)?(?:skip|todo|skipIf|runIf)\b|(?:[A-Za-z_$][\w$]*|this)(?:\s*(?:(?:\?\.|\.)\s*[A-Za-z_$][\w$]*|\[\s*['"`][^'"`]*['"`]\s*\]))*\s*(?:(?:\?\.|\.)\s*['"`]?|\[\s*['"`]?)(?:skip|todo|skipIf|runIf)['"`]?)\s*\]?\s*(?:\|\||&&|\?\?)?\s*=(?!=)\s*(?!(?:(?:false|null|undefined)\b|0(?![.\w]))(?:\s*!|\s+(?:as|satisfies)\s+[A-Za-z_$][\w$]*(?:\s*\[\])?(?:\s*<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>)?(?:\s*[|&]\s*[A-Za-z_$][\w$]*(?:\s*\[\])?(?:\s*<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>)?)*|\s*&&\s*(?:\([^;{}()]*\)|[^|,;()}\]])+)*\s*(?:[,;}\])]|$))\S/;
+  /(?:^|[;\s{])(?:(?:(?:const|let|var)\s+)?(?:skip|todo|skipIf|runIf)\b|(?:[A-Za-z_$][\w$]*|this)(?:\s*(?:(?:\?\.|\.)\s*[A-Za-z_$][\w$]*|\[\s*['"`][^'"`]*['"`]\s*\]))*\s*(?:(?:\?\.|\.)\s*['"`]?|\[\s*['"`]?)(?:skip|todo|skipIf|runIf)['"`]?)\s*\]?\s*(?:\|\||&&|\?\?)?\s*=(?!=)\s*(?!(?:(?:false|null|undefined)\b|0(?![.\w])|\(\s*(?:false|null|undefined)\s*\))(?:\s*!|\s+(?:as|satisfies)\s+(?:\([^()\n]*(?:\([^()\n]*\)[^()\n]*)*\)|(?:(?:readonly|keyof|typeof)\s+)?[A-Za-z_$][\w$]*(?:\s*\[\])?(?:\s*<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>)?)(?:\s*[|&]\s*(?:\([^()\n]*(?:\([^()\n]*\)[^()\n]*)*\)|(?:(?:readonly|keyof|typeof)\s+)?[A-Za-z_$][\w$]*(?:\s*\[\])?(?:\s*<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>)?))*|\s*&&\s*(?:\((?:[^;{}()]|\([^;{}()]*\))*\)|[^|,;()}\]])+)*\s*(?:[,;}\])]|$))\S/;
 
 const PENDING_TEST_ROOT_RE =
   /(?:^|[;\s{(=!:,])(?:it|test|describe)(?:\s*\??\.\s*(?:concurrent|sequential))*\s*\??\.?\s*$/;
@@ -1715,11 +1715,19 @@ function scanJsTestCallsOnLine(
       continue;
     }
     if (ch === '(') {
+      if (top.inOptionsObject && top.braceDepth === 1) {
+        top.optionText += ch;
+        top.optionAddedByChar.push(lineIsAdded);
+      }
       top.parenDepth++;
       i++;
       continue;
     }
     if (ch === ')') {
+      if (top.inOptionsObject && top.braceDepth === 1) {
+        top.optionText += ch;
+        top.optionAddedByChar.push(lineIsAdded);
+      }
       top.parenDepth--;
       if (top.parenDepth <= 0) {
         state.callStack.pop();
@@ -1760,7 +1768,7 @@ function scanJsTestCallsOnLine(
       i++;
       continue;
     }
-    if (top.parenDepth === 1 && top.braceDepth === 1 && top.inOptionsObject) {
+    if (top.braceDepth === 1 && top.inOptionsObject) {
       top.optionText += ch;
       top.optionAddedByChar.push(lineIsAdded);
     }

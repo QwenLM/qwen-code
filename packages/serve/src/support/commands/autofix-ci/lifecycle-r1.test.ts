@@ -713,6 +713,7 @@ describe('autofix-ci R1 lifecycle regressions', () => {
       `a nested bracket skip assignment|116|nested.test.js|test('a', () => {});\n|this.opts['skip'] = true;\ntest('a', () => {});\n`,
       `a logical skip assignment|117|logical.test.js|test('a', () => {});\n|const opts = {};\nopts.skip ||= true;\ntest('a', () => {});\n`,
       `a reassigned shorthand skip variable|118|var.test.js|let skip = false;\ntest('a', { skip }, () => {});\n|let skip = true;\ntest('a', { skip }, () => {});\n`,
+      `a non-null alias skip|119|alias.test.ts|test('a', () => {});\n|const skipTest = it!.skip;\nskipTest('a', () => {});\n`,
     ].map((row) => {
       const [name, n, file, base, ...candidateParts] = row.split('|');
       const candidate = candidateParts.join('|');
