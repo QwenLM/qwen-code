@@ -572,6 +572,118 @@ it.skipIf(!existsSync(bundle) || process.platform !== 'linux')(
         );
       }
 
+      // 8. Mixed raw responses with a valid primary tool call plus hidden
+      //    secondary/legacy tool calls must fail closed after one request.
+      for (const [label, responder] of [
+        [
+          'mixed-choices',
+          () => ({
+            id: `cmpl-${randomUUID().slice(0, 8)}`,
+            model: 'local',
+            object: 'chat.completion',
+            created: 1,
+            choices: [
+              {
+                index: 0,
+                message: {
+                  role: 'assistant',
+                  content: 'primary mixed text',
+                  tool_calls: [
+                    {
+                      id: 'mixed_primary',
+                      type: 'function',
+                      function: {
+                        name: 'read_file',
+                        arguments: JSON.stringify({ path: 'src/service.ts' }),
+                      },
+                    },
+                  ],
+                },
+                finish_reason: 'tool_calls',
+              },
+              {
+                index: 1,
+                message: {
+                  role: 'assistant',
+                  content: 'secondary mixed text',
+                  tool_calls: [
+                    {
+                      id: 'mixed_secondary',
+                      type: 'function',
+                      function: {
+                        name: 'list_directory',
+                        arguments: JSON.stringify({ path: '.' }),
+                      },
+                    },
+                  ],
+                },
+                finish_reason: 'tool_calls',
+              },
+            ],
+            usage: {
+              prompt_tokens: 100,
+              completion_tokens: 20,
+              total_tokens: 120,
+            },
+          }),
+        ],
+        [
+          'modern-plus-legacy',
+          () => ({
+            id: `cmpl-${randomUUID().slice(0, 8)}`,
+            model: 'local',
+            object: 'chat.completion',
+            created: 1,
+            choices: [
+              {
+                index: 0,
+                message: {
+                  role: 'assistant',
+                  content: 'dual shape text',
+                  tool_calls: [
+                    {
+                      id: 'dual_modern',
+                      type: 'function',
+                      function: {
+                        name: 'read_file',
+                        arguments: JSON.stringify({ path: 'src/service.ts' }),
+                      },
+                    },
+                  ],
+                  function_call: {
+                    name: 'list_directory',
+                    arguments: JSON.stringify({ path: '.' }),
+                  },
+                },
+                finish_reason: 'tool_calls',
+              },
+            ],
+            usage: {
+              prompt_tokens: 100,
+              completion_tokens: 20,
+              total_tokens: 120,
+            },
+          }),
+        ],
+      ] as const) {
+        const key = randomUUID();
+        const before = requests.length;
+        queue.push(responder);
+        const outcome = await restored.runReadOnly(
+          { key, decisionId: randomUUID(), action: 'dispatch_playbook' },
+          `Check ${label} response.`,
+          assertCurrent,
+        );
+        expect(outcome.terminal).toBe('error');
+        expect(outcome.ceiling).toBe('read-only-workspace');
+        expect(turns.completedTurn(workspaceId, key)).toBeUndefined();
+        expect(requests.length).toBe(before + 1);
+        const transcriptText = readFileSync(transcriptPath, 'utf8');
+        expect(transcriptText).not.toContain('primary mixed text');
+        expect(transcriptText).not.toContain('secondary mixed text');
+        expect(transcriptText).not.toContain('dual shape text');
+      }
+
       await restored.close();
       expect(existsSync(marker)).toBe(false);
     } finally {
