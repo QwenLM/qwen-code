@@ -60,6 +60,7 @@ export interface InboxAuditEntry {
   sessionId: string;
   eventId: string;
   eventVersion: string;
+  mergedEvents?: ReadonlyArray<{ eventId: string; eventVersion: string }>;
   title: string;
   status: InboxAuditStatus;
   detail?: string;
@@ -212,6 +213,15 @@ const auditEntrySchema = z
     sessionId: z.string().max(MAX_ID_LENGTH),
     eventId: z.string().max(MAX_ID_LENGTH),
     eventVersion: z.string().max(MAX_ID_LENGTH),
+    mergedEvents: z
+      .array(
+        z.strictObject({
+          eventId: z.string().min(1).max(MAX_ID_LENGTH),
+          eventVersion: z.string().min(1).max(MAX_ID_LENGTH),
+        }),
+      )
+      .max(16)
+      .optional(),
     title: z.string().max(MAX_TITLE_LENGTH),
     status: z.enum([
       'succeeded',
@@ -542,6 +552,14 @@ function makeAuditEntry(
     sessionId: candidate.sessionId,
     eventId: candidate.eventId,
     eventVersion: candidate.eventVersion,
+    ...(candidate.mergedEvents && candidate.mergedEvents.length > 0
+      ? {
+          mergedEvents: candidate.mergedEvents.map((ref) => ({
+            eventId: ref.eventId,
+            eventVersion: ref.eventVersion,
+          })),
+        }
+      : {}),
     title: candidate.title,
     status,
     ...(detail !== undefined ? { detail } : {}),
@@ -646,6 +664,9 @@ export function createInboxActionExecutor<TRuntime = unknown>(
         if (entry.kind !== 'archive_session') continue;
         if (entry.status === 'undone') {
           undoneEventVersions.add(`${entry.eventId}\0${entry.eventVersion}`);
+          for (const ref of entry.mergedEvents ?? []) {
+            undoneEventVersions.add(`${ref.eventId}\0${ref.eventVersion}`);
+          }
         }
         if (entry.status === 'succeeded' || entry.status === 'undone') {
           const key = makeTargetKey(entry.workspaceId, entry.sessionId);
@@ -950,12 +971,14 @@ export function createInboxActionExecutor<TRuntime = unknown>(
     try {
       if (
         candidate.source === 'autopilot' &&
-        isAutopilotSuppressed({
-          workspaceId: candidate.workspaceId,
-          sessionId: candidate.sessionId,
-          eventId: candidate.eventId,
-          eventVersion: candidate.eventVersion,
-        })
+        [candidate, ...(candidate.mergedEvents ?? [])].some((r) =>
+          isAutopilotSuppressed({
+            workspaceId: candidate.workspaceId,
+            sessionId: candidate.sessionId,
+            eventId: r.eventId,
+            eventVersion: r.eventVersion,
+          }),
+        )
       ) {
         return finish(
           'skipped_stale',
