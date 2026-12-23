@@ -60,6 +60,7 @@ import {
   getWorkspaceStatus,
   isNotFoundError,
   isOutsidePath,
+  withWorkspaceContentHashMetadata,
   type WorkspaceStatusExpected,
 } from './workspace-artifact-status.js';
 import { CountTrackedMap } from './live-summary-tracking.js';
@@ -4894,44 +4895,6 @@ function inferKind(input: {
   if (ext === '.ipynb') return 'notebook';
   if (isOfficeDocumentExtension(ext)) return 'document';
   return input.workspacePath ? 'file' : 'other';
-}
-
-function withWorkspaceContentHashMetadata(
-  metadata: Record<string, string | number | boolean | null> | undefined,
-  workspaceStatus:
-    | {
-        status: DaemonSessionArtifactStatus;
-        sha256?: string;
-        mtimeMs?: number;
-        sizeBytes?: number;
-      }
-    | undefined,
-): Record<string, string | number | boolean | null> | undefined {
-  if (
-    workspaceStatus?.status !== 'available' ||
-    (workspaceStatus.sha256 === undefined &&
-      workspaceStatus.sizeBytes === undefined)
-  ) {
-    return metadata;
-  }
-  // The recorded size is the only baseline left when the file was too large to
-  // hash, so it must be stored even without a sha256.
-  const next = {
-    ...(metadata ?? {}),
-    ...(workspaceStatus.sha256
-      ? { [WORKSPACE_CONTENT_SHA256_METADATA_KEY]: workspaceStatus.sha256 }
-      : {}),
-    ...(workspaceStatus.mtimeMs !== undefined
-      ? { [WORKSPACE_CONTENT_MTIME_MS_METADATA_KEY]: workspaceStatus.mtimeMs }
-      : {}),
-    ...(workspaceStatus.sizeBytes !== undefined
-      ? {
-          [WORKSPACE_CONTENT_SIZE_BYTES_METADATA_KEY]:
-            workspaceStatus.sizeBytes,
-        }
-      : {}),
-  };
-  return next;
 }
 
 function recordedWorkspaceSizeBytes(
