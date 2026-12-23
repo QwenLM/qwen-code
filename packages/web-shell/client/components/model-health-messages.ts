@@ -105,7 +105,7 @@ const JA_MESSAGES: ModelHealthMessages = {
   sourceProviderDetail: 'ソース: モデルプロバイダー',
   sourceLocalDetail: 'ソース: ローカル 15 分の観測',
   baselineOnlyDetail:
-    '過去のベースライン (24h) · 直近 15 分のライブトラフィックなし',
+    '過去のベースライン (24時間) · 直近 15 分のリアルタイムトラフィックなし',
   baselineShort: '24h',
   localFaultOverrideDetail: 'このデーモンでローカルの障害を検出しました',
   statusHealthy: '正常',
@@ -122,8 +122,8 @@ const JA_MESSAGES: ModelHealthMessages = {
     `エラー: ${errors}/${requests} (${pct}%)`,
   errorRatePctOnly: (pct) => `エラー率: ${pct}%`,
   retryRateLabel: (retries, requests, pct) =>
-    `リトライ: ${retries}/${requests} (${pct}%)`,
-  retryRatePctOnly: (pct) => `リトライ率: ${pct}%`,
+    `再試行: ${retries}/${requests} (${pct}%)`,
+  retryRatePctOnly: (pct) => `再試行率: ${pct}%`,
   cacheReadRateLabel: (pct) => `キャッシュ読み取り: ${pct}%`,
   errorCountShort: (count) => `err×${count}`,
   errorPctShort: (pct) => `err ${pct}%`,
