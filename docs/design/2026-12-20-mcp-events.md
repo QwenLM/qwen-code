@@ -55,6 +55,8 @@ A new setting, `experimental.mcpEvents` (boolean, default `false`, requires a re
 
 `McpClient` passes an `EventsClientExtension` to the SDK client it creates, and exposes it. Other callers of the client factory (`qwen mcp list`, the exported connect helper) pass nothing. No webhook is configured, so the SDK chooses between push and poll.
 
+A server may offer nothing but events. Discovery otherwise treats a server without tools, prompts and resources as failed. While Events are active, a server that advertises the extension stays connected with nothing registered. This holds only when all three listings came back empty: a listing that failed also looks empty, so a server whose listing fails still counts as failed. Where Events are not active, such a server has nothing to offer and still counts as failed.
+
 Qwen Code writes no Events protocol code: listing, delivery, retries, duplicates and cursors are the SDK's.
 
 ### 3. Subscriptions

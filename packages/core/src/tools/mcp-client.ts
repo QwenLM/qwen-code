@@ -1029,10 +1029,14 @@ export class McpClient {
       // requests by JSON-RPC id) to save round-trips per server at startup.
       // Each helper retries transient errors internally, then swallows
       // permanent errors and returns [], so Promise.all never rejects here.
-      const pageOptions = discoveryPageOptions(
-        this.serverConfig,
-        opts?.discoveryStartedAt,
-      );
+      let listingFailed = false;
+      const onFailure = () => {
+        listingFailed = true;
+      };
+      const pageOptions = {
+        ...discoveryPageOptions(this.serverConfig, opts?.discoveryStartedAt),
+        onFailure,
+      };
       const [prompts, resources, toolDiscovery] = await Promise.all([
         listMcpPrompts(this.serverName, this.client, pageOptions),
         listMcpResources(this.serverName, this.client, pageOptions),
@@ -1041,7 +1045,7 @@ export class McpClient {
           this.serverConfig,
           this.client,
           cliConfig,
-          { applyConfigFilters: opts?.applyConfigFilters ?? true },
+          { applyConfigFilters: opts?.applyConfigFilters ?? true, onFailure },
         ),
       ]);
       const tools = applyListingAppResourceUi(toolDiscovery.tools, resources);
@@ -1050,7 +1054,10 @@ export class McpClient {
         prompts.length === 0 &&
         tools.length === 0 &&
         resources.length === 0 &&
-        !toolDiscovery.hadVisibilityFilteredTools
+        !toolDiscovery.hadVisibilityFilteredTools &&
+        // A server may offer nothing but events. A failed listing also comes
+        // back empty, and says nothing about what the server offers.
+        (listingFailed || !this.events?.client.supported)
       ) {
         throw new Error(DISCOVERY_EMPTY_SENTINEL);
       }
@@ -2102,7 +2109,11 @@ async function discoverToolsWithMetadata(
   cliConfig: Config,
   // `relist`, after the server reported a change: skip the SDK's cached
   // listing, and report a failed listing instead of returning no tools.
-  opts?: { applyConfigFilters?: boolean; relist?: boolean },
+  opts?: {
+    applyConfigFilters?: boolean;
+    relist?: boolean;
+    onFailure?: () => void;
+  },
 ): Promise<ToolDiscoveryResult> {
   try {
     const { mcpToTool } = await import('@google/genai');
@@ -2327,6 +2338,7 @@ async function discoverToolsWithMetadata(
   } catch (error) {
     if (opts?.relist) throw error;
     if (!isMethodNotFound(error)) {
+      opts?.onFailure?.();
       debugLogger.error(
         `Error discovering tools from ${mcpServerName}: ${redactMcpServerError(
           mcpServerName,
@@ -2454,6 +2466,8 @@ export interface ListPagesOptions {
    * always requested.
    */
   deadline?: number;
+  /** Called when the listing fails; it still returns an empty list. */
+  onFailure?: () => void;
 }
 
 /**
@@ -2647,6 +2661,7 @@ export async function listMcpPrompts(
     // It's okay if this fails, not all servers will have prompts.
     // Don't log an error if the method is not found, which is a common case.
     if (!isMethodNotFound(error)) {
+      options?.onFailure?.();
       debugLogger.error(
         `Error discovering prompts from ${mcpServerName}: ${redactMcpServerError(
           mcpServerName,
@@ -2785,6 +2800,7 @@ export async function listMcpResources(
     // when the method is simply absent (the common case for tool-only
     // servers).
     if (!isMethodNotFound(error)) {
+      options?.onFailure?.();
       debugLogger.error(
         `Error discovering resources from ${mcpServerName}: ${redactMcpServerError(
           mcpServerName,

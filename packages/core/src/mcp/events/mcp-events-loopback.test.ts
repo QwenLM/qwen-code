@@ -7,12 +7,13 @@
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { MCPServerConfig } from '../../config/config.js';
+import type { Config, MCPServerConfig } from '../../config/config.js';
 import type { PromptRegistry } from '../../prompts/prompt-registry.js';
 import { MonitorRegistry } from '../../services/monitorRegistry.js';
 import { McpClient } from '../../tools/mcp-client.js';
 import {
   addMCPStatusChangeListener,
+  MCPServerStatus,
   removeMCPServerStatus,
   removeMCPStatusChangeListener,
 } from '../../tools/mcp-status.js';
@@ -46,9 +47,13 @@ interface Received {
 
 /**
  * A 2026-07-28 Streamable HTTP server with one poll-only event type. Every
- * poll returns the events after the cursor it was sent.
+ * poll returns the events after the cursor it was sent. It has no other methods,
+ * except that `failing` answers with an internal error.
  */
-async function startServer() {
+async function startServer(
+  extensions: object = { [EVENTS]: {} },
+  failing?: string,
+) {
   const received: Received[] = [];
   let emitted = 0;
   const server = createServer(async (request, response) => {
@@ -68,7 +73,7 @@ async function startServer() {
         return reply({
           result: {
             supportedVersions: ['2026-07-28'],
-            capabilities: { extensions: { [EVENTS]: {} } },
+            capabilities: { extensions },
             ttlMs: 0,
             cacheScope: 'private',
             ...complete,
@@ -112,7 +117,12 @@ async function startServer() {
         });
       }
       default:
-        return reply({ error: { code: -32601, message: 'Method not found' } });
+        return reply({
+          error:
+            message.method === failing
+              ? { code: -32603, message: 'Internal error' }
+              : { code: -32601, message: 'Method not found' },
+        });
     }
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -173,6 +183,39 @@ describe('MCP Events with the SDK client', () => {
     expect(declaredEvents(server.received)).toBeUndefined();
     expect(client.getEvents()).toBeUndefined();
   });
+
+  it('keeps a server that offers only events connected', async () => {
+    const server = await startServer();
+    const { client } = newClient(server.url, { mcpEvents: true });
+    await client.connect();
+
+    await expect(client.discoverAndReturn({} as Config)).resolves.toEqual({
+      tools: [],
+      prompts: [],
+      resources: [],
+    });
+    expect(client.getStatus()).toBe(MCPServerStatus.CONNECTED);
+  });
+
+  it.each([
+    ['declares no Events', {}, undefined, true],
+    ['is used while the feature is off', undefined, undefined, false],
+    ['cannot list its tools', undefined, 'tools/list', true],
+    ['cannot list its prompts', undefined, 'prompts/list', true],
+    ['cannot list its resources', undefined, 'resources/list', true],
+  ])(
+    'still fails an empty server that %s',
+    async (_name, extensions, failing, mcpEvents) => {
+      const server = await startServer(extensions, failing);
+      const { client } = newClient(server.url, { mcpEvents });
+      await client.connect();
+
+      await expect(client.discoverAndReturn({} as Config)).rejects.toThrow(
+        'No prompts, tools, or resources found on the server.',
+      );
+      expect(client.getStatus()).toBe(MCPServerStatus.DISCONNECTED);
+    },
+  );
 
   it('delivers polled events and subscribes again from the cursor after a reconnect', async () => {
     const server = await startServer();

@@ -254,7 +254,7 @@ The feature is off by default and works in the interactive terminal UI and in AC
 }
 ```
 
-Events need a server that supports the `io.modelcontextprotocol/events` extension, connected with the 2026-07-28 protocol. For Stdio and `httpUrl` servers that means `"versionNegotiation": "auto"` (see [Automatic protocol negotiation](#automatic-protocol-negotiation)).
+Events need a server that supports the `io.modelcontextprotocol/events` extension, connected with the 2026-07-28 protocol. For Stdio and `httpUrl` servers that means `"versionNegotiation": "auto"` (see [Automatic protocol negotiation](#automatic-protocol-negotiation)). A server that offers only events, without tools, prompts or resources, works too; it shows as connected only in sessions where this feature is on.
 
 For a shared MCP connection in ACP (stdio and WebSocket by default), enable `experimental.mcpEvents` in both the ACP process's startup settings and the session settings. To enable it at startup, set it in your user settings or in the workspace where `qwen serve` or `qwen --acp` starts, then restart that process. A setting in a different workspace opened by the session controls the session's tools. The shared connection follows the startup setting.
 
