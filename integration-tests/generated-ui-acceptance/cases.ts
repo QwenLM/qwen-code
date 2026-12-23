@@ -1044,11 +1044,8 @@ export async function runActivityForm(
       const clickMark = beforeClick.length;
       const turnsBefore = Math.max(0, ...beforeClick.map(userTurns));
       const submission = () => submittedParameters(env, clickMark, turnsBefore);
-      // First attempt straight after typing, at a person's pace: a zero-delay
-      // synthetic click releases the button inside the few milliseconds the
-      // host disables it while the edited field loses focus, so the browser
-      // drops the click. It counts only if it reaches a submitted model request
-      // without another click.
+      // First attempt straight after typing, at a person's pace. It counts only
+      // if it reaches a submitted model request without another click.
       await button.click({ delay: HUMAN_CLICK_MS });
       // A click that changes nothing within 5 s did nothing; one that started a
       // send gets the host's review and admission windows to settle.

@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { UseHistoryManagerReturn } from './useHistoryManager.js';
 import {
   type BackgroundNotificationKind,
   type DroppedNotificationTally,
@@ -107,4 +108,21 @@ export function prepareShellNotifications(
     );
     if (index > 0) pending.unshift(...pending.splice(index, 1));
   }
+}
+
+export function createVideoNotifier(
+  addItem: UseHistoryManagerReturn['addItem'],
+  admitNotification: (item: QueuedNotification) => void,
+) {
+  return (taskId: string, message: string) => {
+    addItem({ type: 'notification', text: message }, Date.now());
+    admitNotification({
+      kind: 'video',
+      taskId,
+      displayText: message,
+      modelText: message,
+      sendMessageType: SendMessageType.Notification,
+      displayed: true,
+    });
+  };
 }
