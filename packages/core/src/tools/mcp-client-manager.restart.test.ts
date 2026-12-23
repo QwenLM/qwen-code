@@ -30,6 +30,8 @@ function setup(
   const conn = {
     transportId: connectionIdOf('srv', server),
     client: { getStatus: () => MCPServerStatus.CONNECTED },
+    toolsSnapshot: [],
+    updateConfig: vi.fn(),
     release: vi.fn(),
     on: vi.fn(),
     off: vi.fn(),
@@ -45,6 +47,7 @@ function setup(
     cancelReconnects,
   } as unknown as McpTransportPool;
   const registry = {
+    getToolsByServer: () => [],
     removeMcpToolsByServer: vi.fn(),
   } as unknown as ToolRegistry;
   const manager = new McpClientManager(config, registry, { pool });
@@ -211,6 +214,60 @@ describe('McpClientManager automatic reconnect', () => {
 
     expect(reconnectLater).not.toHaveBeenCalled();
   });
+
+  it('releases a successful discovery that finishes after disconnect', async () => {
+    const { manager, acquire, conn, config } = setup(onlySrv, http);
+    acquire.mockImplementationOnce(async () => {
+      await Promise.resolve();
+      await manager.disconnectServer('srv');
+      return conn;
+    });
+    await manager.discoverAllMcpTools(config);
+    expect(conn.release).toHaveBeenCalledOnce();
+    expect(conn.on).not.toHaveBeenCalled();
+  });
+
+  it('does not resume a waiting runtime add after stop', async () => {
+    const { manager, acquire, conn, reconnectLater } = await lost({}, http);
+    let finish!: (value: typeof conn) => void;
+    acquire.mockReturnValueOnce(new Promise((resolve) => (finish = resolve)));
+    const restore = reconnectLater.mock.calls[0][3]();
+    await vi.waitFor(() => expect(acquire).toHaveBeenCalledTimes(2));
+    const add = manager.addRuntimeMcpServer('srv', http, 'client');
+    await manager.stop();
+    finish(conn);
+    await expect(add).rejects.toThrow(/Session stopped/);
+    await restore;
+    expect(acquire).toHaveBeenCalledTimes(2);
+    expect(conn.release).toHaveBeenCalledOnce();
+  });
+
+  it.each(['add', 'restore'])(
+    'shares one acquire when runtime %s starts first',
+    async (first) => {
+      const { manager, acquire, conn, reconnectLater } = await lost(
+        {
+          assertGeneratedUiServerNotReplaced: vi.fn(),
+          getSettingsMcpServers: () => ({}),
+          addRuntimeMcpServer: vi.fn(),
+        },
+        http,
+      );
+      let finish!: (value: typeof conn) => void;
+      acquire.mockReturnValueOnce(new Promise((resolve) => (finish = resolve)));
+      const restore = reconnectLater.mock.calls[0][3];
+      const add = () => manager.addRuntimeMcpServer('srv', http, 'client');
+      const pending = first === 'add' ? add() : restore();
+      await vi.waitFor(() => expect(acquire).toHaveBeenCalledTimes(2));
+      const other = first === 'add' ? restore() : add();
+      await Promise.resolve();
+      finish(conn);
+      await Promise.all([pending, other]);
+      expect(acquire).toHaveBeenCalledTimes(2);
+      await manager.disconnectServer('srv');
+      expect(conn.release).toHaveBeenCalledOnce();
+    },
+  );
 
   it('honors a disconnect during the OAuth probe for this discovery only', async () => {
     const { manager, acquire, reconnectLater, config } = setup(onlySrv, http);

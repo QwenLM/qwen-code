@@ -1994,7 +1994,10 @@ export class McpClientManager {
             // Release the just-acquired connection so the pool's
             // refcount drops back to where it would have been if the
             // acquire had been refused.
-            if (this.stopTimedOut) {
+            if (
+              this.stopTimedOut ||
+              this.disconnectedDuringDiscovery.has(name)
+            ) {
               try {
                 conn.release();
               } catch {
@@ -3512,6 +3515,17 @@ export class McpClientManager {
     originatorClientId: string,
     options?: { firstParty?: boolean },
   ): Promise<AddRuntimeMcpServerResult> {
+    // A restore may already be acquiring the handle this add can reuse.
+    const restoring = this.poolRestores.get(name);
+    if (restoring) {
+      await restoring.catch(() => undefined);
+      if (!this.poolRestoresEnabled) {
+        throw new McpServerSpawnFailedError(name, {
+          stderr: 'Session stopped while waiting for MCP recovery.',
+          timeout: false,
+        });
+      }
+    }
     this.cliConfig.assertGeneratedUiServerNotReplaced({ [name]: config });
 
     const firstParty =
@@ -3721,18 +3735,28 @@ export class McpClientManager {
         const sessionId = this.cliConfig.getSessionId();
         const promptRegistry = this.cliConfig.getPromptRegistry();
         const resourceRegistry = this.cliConfig.getResourceRegistry();
-        const conn = await this.pool.acquire(
-          name,
-          config,
-          sessionId,
-          this.toolRegistry,
-          promptRegistry,
-          resourceRegistry,
-        );
-        this.attachPooledConnectionLifecycle(name, conn);
-        this.pooledConnections.set(name, conn);
-        this.eventEmitter?.emit('mcp-client-update', this.clients);
-        toolCount = conn.toolsSnapshot.length;
+        const task = this.pool
+          .acquire(
+            name,
+            config,
+            sessionId,
+            this.toolRegistry,
+            promptRegistry,
+            resourceRegistry,
+          )
+          .then((conn) => {
+            this.attachPooledConnectionLifecycle(name, conn);
+            this.pooledConnections.set(name, conn);
+            this.eventEmitter?.emit('mcp-client-update', this.clients);
+            toolCount = conn.toolsSnapshot.length;
+          });
+        this.poolRestores.set(name, task);
+        try {
+          await task;
+        } finally {
+          if (this.poolRestores.get(name) === task)
+            this.poolRestores.delete(name);
+        }
       } else {
         // Standalone mode: create a per-session McpClient
         const sdkCallback = isSdkMcpServerConfig(config)
