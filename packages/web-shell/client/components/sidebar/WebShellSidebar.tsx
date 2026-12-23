@@ -7382,6 +7382,9 @@ export function WebShellSidebar({
                 time: archivedTime,
               })
             : '';
+        const hasArchivedCardMeta = Boolean(
+          prBadge || goalMarker || scheduledTaskMarker || gitIcon,
+        );
         return withDetails(
           <div
             className={cx(
@@ -7390,6 +7393,7 @@ export function WebShellSidebar({
               styles.archivedCardRow,
               busy && styles.busySession,
             )}
+            data-has-meta={hasArchivedCardMeta ? 'true' : undefined}
             onMouseEnter={(event) =>
               measureSessionTitleScroll(event.currentTarget)
             }
@@ -7733,6 +7737,9 @@ export function WebShellSidebar({
           )}
           data-session-tree-depth={tree ? tree.depth : undefined}
           data-session-tree-last-child={tree?.isLastChild ? 'true' : undefined}
+          data-has-tree-toggle={
+            tree && tree.childCount > 0 ? 'true' : undefined
+          }
           scrollTitle={!useActionSheet}
           active={isSelected}
           running={running && !backgroundRunning}
@@ -10688,7 +10695,7 @@ export function WebShellSidebar({
                 </>
               )}
               {!liveView && !hideProjectHeader && (
-                <div className={styles.projectsHeader}>
+                <div className={styles.projectsHeader} data-has-actions="true">
                   {activityDateMode ? (
                     <span
                       className={styles.projectsHeaderToggle}
@@ -11390,12 +11397,13 @@ export function WebShellSidebar({
                                     const showWorkspaceMenu =
                                       !lockedWorkspaceCwd ||
                                       Boolean(menuActions.createGroup);
+                                    const collapseInlineNewTask =
+                                      isTouchActions &&
+                                      isUltraNarrowHost &&
+                                      showWorkspaceMenu &&
+                                      Boolean(effectiveMenuActions.newSession);
                                     const showInlineNewTask =
-                                      ws.trusted &&
-                                      (!isTouchActions ||
-                                        !isUltraNarrowHost ||
-                                        !showWorkspaceMenu ||
-                                        !effectiveMenuActions.newSession);
+                                      ws.trusted && !collapseInlineNewTask;
                                     const touchGitSummary = gitStatus
                                       ? gitStatusPhrases(
                                           deriveStatus(gitStatus),
@@ -11430,7 +11438,7 @@ export function WebShellSidebar({
                                             }
                                             type="button"
                                             title={t('sidebar.newTask')}
-                                            aria-label={t('sidebar.newTask')}
+                                            aria-label={`${t('sidebar.newTask')}: ${workspaceLabel(ws)}`}
                                             disabled={newSessionDisabled}
                                             onClick={(event) => {
                                               event.preventDefault();

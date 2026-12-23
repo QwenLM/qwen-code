@@ -848,14 +848,14 @@ button.livePendingSession:hover {
 
 @media (hover: hover) and (pointer: fine) {
   .projectsHeaderActions,
-  .projectsHeader:has(.projectsHeaderActions) .projectsHeaderToggle svg {
+  .projectsHeader[data-has-actions='true'] .projectsHeaderToggle svg {
     opacity: 0;
     pointer-events: none;
   }
 
   .projectsHeader:hover .projectsHeaderActions,
   .projectsHeader:has(:focus-visible) .projectsHeaderActions,
-  .projectsHeader:has(.projectsHeaderActions):is(:hover, :has(:focus-visible))
+  .projectsHeader[data-has-actions='true']:is(:hover, :focus-within)
     .projectsHeaderToggle
     svg {
     opacity: 1;
@@ -2106,19 +2106,21 @@ button.livePendingSession:hover {
   justify-content: flex-end;
 }
 
+.sessionMetaSlot {
+  padding-inline-end: 10px;
+}
+
 @supports (selector(:has(*))) {
-  .sessionMetaSlot:not(
-    :has(
-      .sessionLoading,
-      .sessionAttention,
-      .sessionRetryingBadge,
-      .sessionErrorBadge,
-      .sessionContinuation,
-      .sessionGitIcon,
-      .sessionSourceIcon
-    )
+  .sessionMetaSlot:has(
+    .sessionLoading,
+    .sessionAttention,
+    .sessionRetryingBadge,
+    .sessionErrorBadge,
+    .sessionContinuation,
+    .sessionGitIcon,
+    .sessionSourceIcon
   ) {
-    padding-inline-end: 10px;
+    padding-inline-end: 0;
   }
 }
 
@@ -2682,23 +2684,22 @@ button.livePendingSession:hover {
 }
 
 .sidebar[data-action-sheet]
-  .detailedRow:not(:has(.sessionTreeToggle))
+  .detailedRow:not([data-has-tree-toggle='true'])
   .sessionText {
   align-self: end;
   line-height: 1.23077;
 }
 
-/* Keep the full PR hit area below the title while raising its label.
-   Limit :has() invalidation to the metadata elements rendered by SessionRowMeta. */
+/* Keep the full PR hit area below the title while raising its label. */
 .sidebar[data-action-sheet]
-  .detailedRow:not(:has(.sessionTreeToggle))
+  .detailedRow:not([data-has-tree-toggle='true'])
   .sessionSecondaryMeta
   > :where(span, time, button, a) {
   margin-block-end: 10px;
 }
 
 .sidebar[data-action-sheet]:not([data-ultra-narrow])
-  .detailedRow:not(:has(.sessionTreeToggle))
+  .detailedRow:not([data-has-tree-toggle='true'])
   .sessionSecondaryMeta
   > [data-web-shell-pr-badge] {
   margin-block-end: 0;
@@ -2734,7 +2735,7 @@ button.livePendingSession:hover {
 }
 
 .sidebar[data-action-sheet]
-  .detailedRow:not(:has(.sessionTreeToggle))
+  .detailedRow:not([data-has-tree-toggle='true'])
   .sessionBackgroundTag {
   align-self: end;
 }
@@ -3909,8 +3910,7 @@ button.livePendingSession:hover {
   color: var(--foreground);
 }
 
-.archivedRow.archivedCardRow:not(:has(.archivedCardMeta:not(:empty)))
-  .archivedCardTitle {
+.archivedRow.archivedCardRow:not([data-has-meta='true']) .archivedCardTitle {
   grid-column: 1 / 4;
 }
 
@@ -4255,14 +4255,22 @@ button.livePendingSession:hover {
 .moreMenu .footerPrimary:empty,
 .moreMenu .footerVersion > div:empty,
 .moreMenu .moreBridgeSection > div:empty,
-.moreMenu [data-web-shell-more-section='views']:not(:has(button)),
-.moreMenu [data-web-shell-more-section='bridge']:not(:has(button)),
-.moreMenu
-  [data-web-shell-more-section='appearance']:not(
-    :has(button, [data-web-shell-font-scale-switcher])
-  ),
-.moreMenu [data-web-shell-more-section='meta']:not(:has(.version, button)) {
+.moreMenu [data-web-shell-more-section='views'],
+.moreMenu [data-web-shell-more-section='bridge'],
+.moreMenu [data-web-shell-more-section='appearance'],
+.moreMenu [data-web-shell-more-section='meta'] {
   display: none;
+}
+
+.moreMenu [data-web-shell-more-section='views']:has(button),
+.moreMenu [data-web-shell-more-section='bridge']:has(button),
+.moreMenu
+  [data-web-shell-more-section='appearance']:has(
+    button,
+    [data-web-shell-font-scale-switcher]
+  ),
+.moreMenu [data-web-shell-more-section='meta']:has(.version, button) {
+  display: flex;
 }
 
 .moreMenu .footerVersion > div:not(:empty),
@@ -4362,11 +4370,15 @@ button.livePendingSession:hover {
   background: var(--sidebar-border);
 }
 
+.moreMenu:not(.navigationSheet) .moreMenuDivider {
+  display: none;
+}
+
 .moreMenu:not(.navigationSheet)
   .moreMenuDivider:has(
-    + .footer:not(:has(button, .version, [data-web-shell-font-scale-switcher]))
+    + .footer :is(button, .version, [data-web-shell-font-scale-switcher])
   ) {
-  display: none;
+  display: block;
 }
 
 .moreMenu .footerButton[aria-current='page'],
