@@ -4,6 +4,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import {
+  subscriptionQuotaFromError,
+  type SubscriptionQuotaDisplay,
+} from '../utils/subscription-quota.js';
 import { getTurnSkillSnapshot } from '../skills/turn-skill-snapshot.js';
 import type {
   LlmPreparedRequestCallback,
@@ -573,6 +577,7 @@ export interface SendMessageOptions {
    * `interruption.cause` names a non-error stop with host-specific wording.
    */
   getInterruptedGoalPauseReason?: (interruption?: {
+    subscriptionQuota?: SubscriptionQuotaDisplay;
     failure?: string;
     cause?: 'stop-hook-cap';
   }) => string;
@@ -4305,6 +4310,7 @@ export class LlmClient {
       pauseReason?: string,
       failure?: string,
       cause?: 'stop-hook-cap',
+      subscriptionQuota?: SubscriptionQuotaDisplay,
     ) => {
       if (
         goalPermitReleased ||
@@ -4341,6 +4347,7 @@ export class LlmClient {
                 pauseReason ??
                 options?.getInterruptedGoalPauseReason?.({
                   failure,
+                  ...(subscriptionQuota ? { subscriptionQuota } : {}),
                   ...(cause ? { cause } : {}),
                 }) ??
                 (cause === 'stop-hook-cap'
@@ -4372,8 +4379,14 @@ export class LlmClient {
       pauseReason?: string,
       failure?: string,
       cause?: 'stop-hook-cap',
+      subscriptionQuota?: SubscriptionQuotaDisplay,
     ) => {
-      await releaseGoalPermitOnInterruptedExit(pauseReason, failure, cause);
+      await releaseGoalPermitOnInterruptedExit(
+        pauseReason,
+        failure,
+        cause,
+        subscriptionQuota,
+      );
       closeGoalStateEvents();
       return takePendingGoalEvents();
     };
@@ -4785,6 +4798,8 @@ export class LlmClient {
       for (const goalEvent of await finalizeInterruptedGoalTurn(
         undefined,
         getErrorMessage(error),
+        undefined,
+        subscriptionQuotaFromError(error),
       )) {
         yield goalEvent;
       }
@@ -4874,6 +4889,8 @@ export class LlmClient {
       for (const goalEvent of await finalizeInterruptedGoalTurn(
         undefined,
         getErrorMessage(error),
+        undefined,
+        subscriptionQuotaFromError(error),
       )) {
         yield goalEvent;
       }
@@ -6084,6 +6101,10 @@ export class LlmClient {
               event.type === LlmEventType.Error
                 ? event.value.error?.message
                 : undefined,
+              undefined,
+              event.type === LlmEventType.Error
+                ? event.value.error?.subscriptionQuota
+                : undefined,
             )) {
               yield goalEvent;
             }
@@ -6534,7 +6555,11 @@ export class LlmClient {
         if (queuedGoalTurnKey) {
           goalRuntime.beginTurn(queuedGoalTurnKey);
         }
-        await goalRuntime.finishTurn(goalPermit);
+        if (goalOrigin === 'user') {
+          await goalRuntime.finishTurn(goalPermit, { completedUserTurn: true });
+        } else {
+          await goalRuntime.finishTurn(goalPermit);
+        }
         goalPermitReleased = true;
         for (const goalEvent of takePendingGoalEvents()) {
           yield goalEvent;
@@ -6681,6 +6706,8 @@ export class LlmClient {
       for (const goalEvent of await finalizeInterruptedGoalTurn(
         undefined,
         getErrorMessage(error),
+        undefined,
+        subscriptionQuotaFromError(error),
       )) {
         yield goalEvent;
       }

@@ -7,6 +7,13 @@
 // Chinese translations for Qwen Code CLI
 
 export default {
+  Usage: '用量',
+  Account: '账号',
+  'Subscription plan': '套餐类型',
+  'Remaining credits': '剩余额度',
+  'Credits exhausted': '额度已耗尽',
+  'Estimated weekly reset': '预计周额度重置时间',
+  'Weekly reset': '周额度重置时间',
   user: '用户',
   assistant: '助手',
   thinking: '思考',
@@ -2511,8 +2518,9 @@ export default {
   '(Use ↑ ↓ arrows to navigate, Enter to select, Ctrl+C to exit)\n':
     '(使用 ↑ ↓ 箭头导航，Enter 选择，Ctrl+C 退出)\n',
   'Switch to plan mode or exit plan mode': '切换到计划模式或退出计划模式',
-  'Set how hard reasoning-capable models think ({{tiers}}); mapped and clamped per provider.':
-    '设置具备推理能力的模型思考的强度（{{tiers}}）；按各提供方进行映射与钳制。',
+  'Set the reasoning effort for the current model.': '设置当前模型的思考强度。',
+  'The current model does not expose reasoning effort tiers.':
+    '当前模型不支持选择思考强度。',
   'Choose the output style that shapes how responses are written ({{styles}}, or a custom style name).':
     '选择用于塑造回答表达方式的输出风格（{{styles}}，或自定义风格名称）。',
   'It is saved but does not apply while this workspace is untrusted.':

@@ -5,7 +5,6 @@
  */
 
 import { Box, Text, useIsScreenReaderEnabled } from 'ink';
-import { getDialogSurfaceColor } from '../utils/theme-background.js';
 import { IdeIntegrationNudge } from '../IdeIntegrationNudge.js';
 import { CommandFormatMigrationNudge } from '../CommandFormatMigrationNudge.js';
 import { FolderTrustDialog } from './FolderTrustDialog.js';
@@ -65,7 +64,7 @@ import { getDialogMaxHeight } from '../utils/layoutUtils.js';
 import { STATUS_LINE_COMPOSER_ROWS } from '../status-line-model.js';
 import { isStatusLineDialogActive } from '../status-line-dialog-active.js';
 import {
-  getReasoningEffortsForConfig,
+  getConfiguredModelReasoning,
   getThinkingStrengthForConfig,
   getReasoningEffortForDisplay,
 } from '../../acp-integration/model-configuration.js';
@@ -394,7 +393,7 @@ export const DialogManager = ({
       <Box flexDirection="column">
         <EffortDialog
           currentEffort={getReasoningEffortForDisplay(config)}
-          efforts={getReasoningEffortsForConfig(config)}
+          reasoning={getConfiguredModelReasoning(config)}
           thinkingStrength={getThinkingStrengthForConfig(config)}
           onSelect={uiActions.handleEffortSelect}
         />
@@ -512,7 +511,7 @@ export const DialogManager = ({
     return (
       <Box
         flexDirection="column"
-        backgroundColor={screenReader ? undefined : getDialogSurfaceColor()}
+        backgroundColor={screenReader ? undefined : theme.background.surface}
       >
         <PermissionsDialog
           onExit={uiActions.closePermissionsDialog}
