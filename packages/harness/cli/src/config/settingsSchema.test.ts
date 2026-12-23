@@ -235,7 +235,7 @@ describe('SettingsSchema', () => {
       expect(definition?.options?.map((o) => o.value)).toEqual(['low', 'full']);
     });
 
-    it('defines the interactive UI language without changing the AI response language', () => {
+    it('keeps interactive UI language separate from the hot-reloadable reply language', () => {
       const definition = getSettingsSchema().ui.properties.language;
 
       expect(definition).toMatchObject({
@@ -249,7 +249,10 @@ describe('SettingsSchema', () => {
         'zh-CN',
         'en',
       ]);
-      expect(getSettingsSchema().language).toBeDefined();
+      expect(getSettingsSchema().language).toMatchObject({
+        requiresRestart: false,
+        showInDialog: false,
+      });
       expect(getDialogSettingKeys()).toContain('ui.language');
     });
 

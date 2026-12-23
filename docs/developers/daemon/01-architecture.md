@@ -21,11 +21,11 @@ flowchart LR
     end
 
     subgraph daemon["qwen serve process (primary workspace plus optional session runtimes)"]
-        EXP["Express app<br/>(packages/cli/src/serve/server.ts)"]
+        EXP["Express app<br/>(packages/serve/src/server.ts)"]
         BR["AcpBridge<br/>(packages/acp-bridge/src/bridge.ts)"]
         MED["MultiClientPermissionMediator<br/>(F3)"]
         EB["EventBus per session<br/>(eventBus.ts)"]
-        FS["WorkspaceFileSystem<br/>(cli/src/serve/fs/)"]
+        FS["WorkspaceFileSystem<br/>(serve/src/fs/)"]
     end
 
     subgraph child["ACP child process (qwen --acp)"]
@@ -63,7 +63,7 @@ The daemon process and the ACP child are connected by an `AcpChannel` (default: 
 
 ```mermaid
 flowchart TB
-    subgraph serve["packages/cli/src/serve"]
+    subgraph serve["packages/serve/src"]
         RQS["run-qwen-serve.ts<br/>(bootstrap)"]
         SRV["server.ts (Express)"]
         CAP["capabilities.ts"]
@@ -139,7 +139,7 @@ flowchart TB
     DC --> AUTHF
 ```
 
-Three trust boundaries matter: the HTTP edge (`serve/auth.ts` middleware chain), the bridge-to-ACP-child boundary (NDJSON over stdio, no auth; the child trusts the bridge implicitly), and the agent-to-MCP-server boundary (the agent may invoke tools that touch the host).
+Three trust boundaries matter: the HTTP edge (`packages/serve/src/auth.ts` middleware chain), the bridge-to-ACP-child boundary (NDJSON over stdio, no auth; the child trusts the bridge implicitly), and the agent-to-MCP-server boundary (the agent may invoke tools that touch the host).
 
 ## Workflow 1: HTTP request lifecycle
 
@@ -330,17 +330,17 @@ The two-phase shutdown matters because in-flight HTTP requests, in-flight SSE su
 
 | Concern              | File                                                        |
 | -------------------- | ----------------------------------------------------------- |
-| Bootstrap            | `packages/cli/src/serve/run-qwen-serve.ts`                  |
-| Express app          | `packages/cli/src/serve/server.ts`                          |
-| Capability registry  | `packages/cli/src/serve/capabilities.ts`                    |
-| Auth middleware      | `packages/cli/src/serve/auth.ts`                            |
+| Bootstrap            | `packages/serve/src/run-qwen-serve.ts`                      |
+| Express app          | `packages/serve/src/server.ts`                              |
+| Capability registry  | `packages/serve/src/capabilities.ts`                        |
+| Auth middleware      | `packages/serve/src/auth.ts`                                |
 | Bridge               | `packages/acp-bridge/src/bridge.ts`                         |
 | BridgeClient         | `packages/acp-bridge/src/bridgeClient.ts`                   |
 | Permission mediator  | `packages/acp-bridge/src/permissionMediator.ts`             |
 | EventBus             | `packages/acp-bridge/src/eventBus.ts`                       |
 | MCP transport pool   | `packages/core/src/tools/mcp-transport-pool.ts`             |
 | Workspace MCP budget | `packages/core/src/tools/mcp-workspace-budget.ts`           |
-| Workspace FS         | `packages/cli/src/serve/fs/`                                |
+| Workspace FS         | `packages/serve/src/fs/`                                    |
 | SDK DaemonClient     | `packages/sdk-typescript/src/daemon/DaemonClient.ts`        |
 | SDK SessionClient    | `packages/sdk-typescript/src/daemon/DaemonSessionClient.ts` |
 | Event schema         | `packages/sdk-typescript/src/daemon/events.ts`              |

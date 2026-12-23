@@ -24,6 +24,7 @@ import {
   type ManagedSessionEvent,
   type ManagedSessionKey,
 } from './managed-session-records.js';
+import type { ManagedSessionEventOutline } from './managed-session-event-log.js';
 import {
   readManagedSessionLog,
   type LocalManagedSessionAuthority,
@@ -43,6 +44,7 @@ import {
   readManagedBranchCheckpoint,
 } from './managed-session-resources.js';
 import type {
+  ManagedSessionAppendOptions,
   ManagedSessionJournalScan,
   ManagedSessionResourceStore,
 } from './managed-session-storage.js';
@@ -371,6 +373,7 @@ export class ManagedSessionMessageProjection {
       diagnostics?: readonly ManagedInvocationObservation[];
     },
     actor: ManagedSessionActor,
+    options?: ManagedSessionAppendOptions,
   ): Promise<{ receipt: ManagedSessionCommitReceipt; messageId: string }> {
     const record = input.record;
     if (typeof record.uuid !== 'string' || record.uuid.length === 0) {
@@ -422,6 +425,7 @@ export class ManagedSessionMessageProjection {
         },
       }),
       actor,
+      options,
     );
     return { receipt, messageId: record.uuid };
   }
@@ -473,12 +477,12 @@ export class ManagedSessionMessageProjection {
    */
   async projectTurnRecords(
     throughSequence?: number,
-    events?: readonly ManagedSessionEvent[],
+    events?: readonly ManagedSessionEventOutline[],
     options?: { fromLastCompaction?: ManagedCompactionSkipOption },
   ): Promise<ProjectedManagedTurnRecords> {
     const sequence = throughSequence ?? this.authority.committedSequence;
     return projectManagedTurnRecords(
-      events ?? this.authority.eventsInSequenceRange(1, sequence),
+      events ?? this.authority.eventOutline(sequence),
       this.resources,
       sequence,
       {
@@ -498,7 +502,7 @@ export class ManagedSessionMessageProjection {
   ): Promise<ChatRecord[]> {
     const sequence = throughSequence ?? this.authority.committedSequence;
     return projectManagedModelRecords(
-      this.authority.eventsInSequenceRange(1, sequence),
+      this.authority.eventOutline(sequence),
       this.resources,
       sequence,
       {
@@ -522,8 +526,11 @@ export interface ProjectedManagedTurnRecords {
   readonly modelRecords: ChatRecord[];
 }
 
+/** A whole event of a journal scan, or the outline a live Session keeps. */
+type ProjectedEvent = ManagedSessionEvent | ManagedSessionEventOutline;
+
 async function scanManagedModelEvents(
-  events: Iterable<ManagedSessionEvent>,
+  events: Iterable<ProjectedEvent>,
   resources: ManagedSessionResourceStore,
   throughSequence: number,
   options: {
@@ -567,15 +574,17 @@ async function scanManagedModelEvents(
     | { sequence: number; record: ChatRecord }
     | undefined;
   if (options.includeCompactions && options.fromLastCompaction) {
-    let lastCompaction: ManagedSessionEvent | undefined;
-    for (const event of eventList as readonly ManagedSessionEvent[]) {
+    let lastCompaction:
+      | (ProjectedEvent & { kind: 'context.compacted' })
+      | undefined;
+    for (const event of eventList) {
       if (event.sequence > throughSequence) break;
       if (event.kind === 'context.compacted') lastCompaction = event;
     }
     if (lastCompaction !== undefined) {
       const ref = assertManagedSessionDurableRef(
         lastCompaction.payload['summaryRef'],
-        `${lastCompaction.kind} event ${lastCompaction.eventId} body`,
+        `${lastCompaction.kind} event ${lastCompaction.sequence} body`,
       );
       const body =
         readInlineBodies &&
@@ -608,14 +617,16 @@ async function scanManagedModelEvents(
       }
       continue;
     }
-    const branch = await readManagedBranchCheckpoint(
-      event,
-      resources,
-      (id) => checkpoints.get(id),
-      throughSequence,
-    );
-    if (event.kind === 'checkpoint.committed')
+    let branch: ChatRecord | undefined;
+    if (event.kind === 'checkpoint.committed') {
+      branch = await readManagedBranchCheckpoint(
+        event,
+        resources,
+        (id) => checkpoints.get(id),
+        throughSequence,
+      );
       checkpoints.set(event.payload['checkpointId'] as string, event.sequence);
+    }
     if (branch !== undefined) {
       await flush();
       onRecord(branch, false);
@@ -630,10 +641,10 @@ async function scanManagedModelEvents(
       (options.includeCompactions && event.kind === 'context.compacted')
     ) {
       const isCompaction = event.kind === 'context.compacted';
-      const ref = assertManagedSessionDurableRef(
-        event.payload[isCompaction ? 'summaryRef' : 'contentRef'],
-        `${event.kind} event ${event.eventId} body`,
-      );
+      // Parsing the event already validated the ref.
+      const ref = event.payload[
+        isCompaction ? 'summaryRef' : 'contentRef'
+      ] as unknown as ManagedSessionDurableRef;
       if (
         readInlineBodies &&
         ref.kind === MANAGED_MESSAGE_KIND &&
@@ -655,7 +666,7 @@ async function scanManagedModelEvents(
 
 /** Pure journal projection shared by live Sessions and frozen side queries. */
 export async function projectManagedModelRecords(
-  events: Iterable<ManagedSessionEvent>,
+  events: Iterable<ProjectedEvent>,
   resources: ManagedSessionResourceStore,
   throughSequence: number,
   options: {
@@ -686,7 +697,7 @@ export async function projectManagedModelRecords(
  * twice.
  */
 export async function projectManagedTurnRecords(
-  events: Iterable<ManagedSessionEvent>,
+  events: Iterable<ProjectedEvent>,
   resources: ManagedSessionResourceStore,
   throughSequence: number,
   options: {

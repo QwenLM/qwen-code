@@ -653,6 +653,11 @@ public final class HostedHarnessClient implements AutoCloseable {
                 && !capabilities().getFeatures().contains("model-selection/1")) {
             throw new DaemonException("Hosted model selection is unavailable");
         }
+        if (request.getModelSelection() != null
+                && request.getModelSelection().containsKey("reasoningEffort")
+                && !capabilities().getFeatures().contains("reasoning-effort/1")) {
+            throw new DaemonException("Hosted reasoning effort is unavailable");
+        }
         if (request.getApprovalSelection() != null
                 && !capabilities().getFeatures().contains("approval-selection/1")) {
             throw new DaemonException("Hosted approval selection is unavailable");
@@ -1235,6 +1240,12 @@ public final class HostedHarnessClient implements AutoCloseable {
         HarnessSessionRef ref = requireSessionRef(session);
         if (!capabilities().getFeatures().contains("context-compression/1")) {
             throw new DaemonProtocolException("Hosted context compression capability is required");
+        }
+        Object selection = body == null ? null : body.get("modelSelection");
+        if (selection instanceof Map<?, ?>
+                && ((Map<?, ?>) selection).get("reasoningEffort") != null
+                && !capabilities().getFeatures().contains("reasoning-effort/1")) {
+            throw new DaemonProtocolException("Hosted reasoning effort capability is required");
         }
         String operation = "POST /session/:id/context/compress";
         HttpSupport.Response response = sendMutation(sessionPath(ref.getHarnessSessionId()) + "/context/compress",

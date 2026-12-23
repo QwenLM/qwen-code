@@ -19,7 +19,7 @@ import {
   unescapePath,
 } from '../utils/paths.js';
 import { getMemoryBaseDir } from '../memory/paths.js';
-import { type Config } from '../config/config.js';
+import type { Config } from '../config/config.js';
 import type { PermissionDecision } from '../permissions/types.js';
 import {
   DEFAULT_FILE_FILTERING_OPTIONS,

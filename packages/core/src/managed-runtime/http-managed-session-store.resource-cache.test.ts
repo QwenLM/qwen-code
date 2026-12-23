@@ -7,7 +7,7 @@
 import { createHash } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createHttpManagedSessionStores } from './http-managed-session-store.js';
 import { VerifiedResourceCache } from './http-managed-session-store-resource-cache.js';
 import type { ManagedSessionDurableRef } from './managed-session-records.js';
@@ -46,6 +46,11 @@ function messageRef(
 }
 
 describe('VerifiedResourceCache', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.resetModules();
+  });
+
   it('holds a small resource in its own exact-size memory, not a shared pool slab', () => {
     const cache = new VerifiedResourceCache();
     const { ref, bytes } = messageRef('res-small', 'a small cached body');
@@ -56,6 +61,34 @@ describe('VerifiedResourceCache', () => {
     expect(cached.byteOffset).toBe(0);
     expect(cached.buffer).not.toBe(bytes.buffer);
   });
+
+  it.each([
+    [undefined, 256],
+    ['64', 64],
+    ['0', 256],
+    ['many', 256],
+  ])(
+    'with the entry limit set to %s, keeps the %i most recently used resources',
+    async (value, limit) => {
+      vi.stubEnv('QWEN_HOSTED_HARNESS_RESOURCE_CACHE_ENTRIES', value);
+      vi.resetModules();
+      const { VerifiedResourceCache: Cache } = await import(
+        './http-managed-session-store-resource-cache.js'
+      );
+      const cache = new Cache();
+      const add = (index: number) => {
+        const { ref, bytes } = messageRef(`res-${index}`, `body ${index}`);
+        cache.set(ref, bytes);
+      };
+      for (let index = 0; index < limit; index++) add(index);
+      expect(cache.get('res-0')).toBeDefined();
+      add(limit);
+      expect(cache.peek('res-0')).toBeDefined();
+      expect(cache.peek('res-1')).toBeUndefined();
+      expect(cache.peek('res-2')).toBeDefined();
+      expect(cache.peek(`res-${limit}`)).toBeDefined();
+    },
+  );
 });
 
 describe('HttpManagedSessionResourceStore.readMessageBodies cache', () => {
@@ -194,6 +227,96 @@ describe('HttpManagedSessionResourceStore.readMessageBodies cache', () => {
         ['res-msg-3', 'res-msg-4'],
       ]);
       expect(singleReadCount).toBe(0);
+    } finally {
+      await stores.stopLocal();
+    }
+  });
+});
+
+describe('HttpManagedSessionResourceStore committed resource cache', () => {
+  let server: Server | undefined;
+
+  afterEach(async () => {
+    if (server) {
+      await new Promise<void>((resolve) => server!.close(() => resolve()));
+      server = undefined;
+    }
+  });
+
+  it('keeps committed bodies a Turn reads back, but not write-only ones', async () => {
+    const published = new Map<string, { kind: string; bytes: Buffer }>();
+    const reads: string[] = [];
+    server = createServer(async (req, res) => {
+      await readBody(req);
+      const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+      const headers = { 'Cache-Control': 'no-store' };
+      if (url.pathname.endsWith('/writers:acquire')) {
+        res.writeHead(200, { ...headers, 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            writerGeneration: 1,
+            leaseUntil: Date.now() + 60_000,
+            journalRevision: 0,
+            committedSequence: 0,
+            lastCommitDigest: null,
+            activationEpoch: 0,
+          }),
+        );
+        return;
+      }
+      const id = url.pathname.split('/resources/')[1] ?? '';
+      const resource = published.get(id);
+      if (req.method !== 'GET' || resource === undefined) {
+        res.writeHead(404, { ...headers, 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ code: 'not_found' }));
+        return;
+      }
+      reads.push(id);
+      res.writeHead(200, {
+        ...headers,
+        'Content-Type': 'application/octet-stream',
+        'X-Qwen-Resource-Kind': resource.kind,
+        'X-Qwen-Resource-Schema-Version': '1',
+        'X-Qwen-Resource-Digest': createHash('sha256')
+          .update(resource.bytes)
+          .digest('hex'),
+      });
+      res.end(resource.bytes);
+    });
+    await new Promise<void>((resolve) =>
+      server!.listen(0, '127.0.0.1', resolve),
+    );
+    const stores = createHttpManagedSessionStores({
+      baseUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+      sessionKey: SESSION_KEY,
+      writerId: 'writer-1',
+      writerToken: WRITER_TOKEN,
+    });
+    try {
+      await stores.journalStore.open({ sessionKey: SESSION_KEY });
+      const resources = stores.resourceStore as typeof stores.resourceStore & {
+        releaseCommitted(refs: readonly ManagedSessionDurableRef[]): void;
+      };
+      const refs = await Promise.all(
+        (
+          [
+            ['message', 'managed-message'],
+            ['request', 'hosted-model-request'],
+            ['usage', 'managed-hosted-model-usage-v2'],
+          ] as const
+        ).map(async ([id, kind]) => {
+          const bytes = Buffer.from(`{"${id}":true}`);
+          published.set(id, { kind, bytes });
+          return resources.publish(kind, bytes, id);
+        }),
+      );
+      resources.releaseCommitted(refs);
+
+      for (const ref of refs)
+        expect((await resources.read(ref)).toString('utf8')).toBe(
+          `{"${ref.resourceId}":true}`,
+        );
+      expect(reads).toEqual(['request', 'usage']);
     } finally {
       await stores.stopLocal();
     }
