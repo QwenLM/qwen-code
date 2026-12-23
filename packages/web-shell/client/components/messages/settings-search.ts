@@ -92,13 +92,12 @@ export function isSettingVisibleInScope(
 ): boolean {
   if (
     setting.key === 'serve.newSessionModel' ||
-    setting.key === 'serve.subSessionModel'
+    setting.key === 'serve.subSessionModel' ||
+    setting.key === 'serve.newSessionEffort' ||
+    setting.key === 'serve.subSessionEffort'
   ) {
-    return (
-      scope === 'workspace' &&
-      workspaceSettingsWritable &&
-      isSettingWritableInScope(setting, scope)
-    );
+    if (scope === 'workspace' && !workspaceSettingsWritable) return false;
+    return isSettingWritableInScope(setting, scope);
   }
   if (setting.key === 'general.displayLanguage' && scope !== 'user') {
     return false;
@@ -112,7 +111,9 @@ export function isSettingVisibleInScope(
     return false;
   }
   if (setting.key === OUTPUT_LANGUAGE_SETTING_KEY && scope === 'workspace') {
-    return false;
+    return (
+      workspaceSettingsWritable && isSettingWritableInScope(setting, scope)
+    );
   }
   // Daemon-declared user-only settings (and the legacy fallback for older
   // daemons) must not render as editable workspace rows that answer 400.

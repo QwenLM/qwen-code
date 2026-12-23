@@ -42,6 +42,10 @@ import { SESSION_ARTIFACT_PERSISTENCE_VERSION } from './session-artifact-persist
 import { SESSION_FILE_PATTERN } from './session-cursor-utils.js';
 import { remapForkPromptId } from './session-fork-record-remap.js';
 
+// Versioned references use the source tool's path rules to identify the file.
+const PORTABLE_TOOL_ARTIFACT_METADATA =
+  'qwen-code:portable-tool-artifact-id-v1';
+
 function pick<T extends object, K extends keyof T>(
   value: T,
   ...keys: K[]
@@ -183,13 +187,27 @@ function portableMessage(
       ) {
         throw new Error('Invalid session tool call.');
       }
+      const portableArgs =
+        args &&
+        refs.toolArguments(
+          args,
+          cwd,
+          name,
+          id,
+          part.partMetadata?.[PORTABLE_TOOL_ARTIFACT_METADATA],
+        );
       return {
         ...next,
         functionCall: {
           name,
           id: id && remap(id),
-          args: args && refs.toolArguments(args, cwd, name, id),
+          args: portableArgs?.args,
         },
+        ...(portableArgs?.artifactId && {
+          partMetadata: {
+            [PORTABLE_TOOL_ARTIFACT_METADATA]: portableArgs.artifactId,
+          },
+        }),
       };
     }
     if (part.functionResponse) {
@@ -537,8 +555,7 @@ export function preparePortableSession(
   const refs = new PortableArtifactReferences(
     journal.artifacts,
     sourceSessionId,
-    options?.skippedReasons,
-    options?.restoredArtifacts,
+    options,
   );
   const cwd = options?.cwd ?? '.';
   const taskIds = new Map<string, string>();
@@ -667,13 +684,26 @@ export function preparePortableSession(
       cwd: tail.cwd,
       version: tail.version,
       type: 'system',
-      subtype: 'session_artifact_snapshot',
+      subtype: options ? 'session_artifact_event' : 'session_artifact_snapshot',
       systemPayload: {
         v: SESSION_ARTIFACT_PERSISTENCE_VERSION,
         sessionId,
         sequence: 1,
         recordedAt: journal.last.timestamp,
-        artifacts: snapshot,
+        // Register only files restored by the destination. A portable snapshot
+        // alone cannot attest to the contents of a local workspace file.
+        ...(options
+          ? {
+              changes: snapshot.map((artifact) => ({
+                action: 'created' as const,
+                artifactId: artifact.id,
+                artifact,
+                ...(artifact.storage === 'workspace' && {
+                  workspaceContentRegisteredBy: 'import' as const,
+                }),
+              })),
+            }
+          : { artifacts: snapshot }),
       },
     });
   }

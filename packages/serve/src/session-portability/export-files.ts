@@ -54,6 +54,8 @@ async function stageWorkspaceFile(
     typeof recorded === 'number' ? recorded : artifact.sizeBytes;
   if (expectedSize !== undefined && expectedSize !== before.size)
     return 'changed';
+  const expected = artifact.metadata?.[WORKSPACE_CONTENT_SHA256_METADATA_KEY];
+  if (typeof expected !== 'string') return 'unsupported';
   const hash = createHash('sha256');
   const output = await open(dest, 'wx', 0o600);
   try {
@@ -71,14 +73,13 @@ async function stageWorkspaceFile(
     } while (offset < before.size);
     const after = await lstat(resolved);
     const digest = hash.digest('hex');
-    const expected = artifact.metadata?.[WORKSPACE_CONTENT_SHA256_METADATA_KEY];
     if (
       before.dev !== after.dev ||
       before.ino !== after.ino ||
       before.ctimeMs !== after.ctimeMs ||
       before.mtimeMs !== after.mtimeMs ||
       after.size !== offset ||
-      (expected && digest !== expected)
+      digest !== expected
     )
       return 'changed';
     return {
@@ -104,7 +105,7 @@ async function stageFile(
   const workspace = artifact.storage === 'workspace';
   if (artifact.storage === 'external_url') return 'reference';
   if (!workspace && !getWebPreviewSnapshotId(artifact)) return 'unsupported';
-  if (artifact.status !== 'available') return artifact.status;
+  if (!workspace && artifact.status !== 'available') return artifact.status;
   const relativePath = workspace ? artifact.workspacePath : 'index.html';
   if (
     !relativePath ||
@@ -203,13 +204,20 @@ export async function stageArtifacts(
           active.workspacePath !== original.workspacePath ||
           active.managedId !== original.managedId ||
           active.revision !== original.revision ||
-          active.updatedAt !== original.updatedAt))
+          // Refreshing workspace status can update updatedAt without a new registration.
+          (original.storage === 'workspace'
+            ? active.createdAt !== original.createdAt
+            : active.updatedAt !== original.updatedAt)))
     ) {
       artifacts.push({ ...item, status: 'changed' });
       partial = true;
       continue;
     }
-    if (active && active.status !== 'available') {
+    if (
+      original.storage !== 'workspace' &&
+      active &&
+      active.status !== 'available'
+    ) {
       artifacts.push({ ...item, status: active.status });
       partial = true;
       continue;

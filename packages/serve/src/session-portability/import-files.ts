@@ -21,10 +21,13 @@ import {
 } from '@qwen-code/qwen-code-core/tools/artifact/artifact-snapshots.js';
 import {
   MAX_ARTIFACT_BYTES,
+  sanitizeArtifactTitle,
   validateSelfContained,
+  wrapArtifactHtml,
 } from '@qwen-code/qwen-code-core/tools/artifact/html.js';
 import type { ToolArtifact } from '@qwen-code/qwen-code-core/tools/tools.js';
-import type { WorkspaceFileSystem } from '../fs/index.js';
+import { isFsError, type WorkspaceFileSystem } from '../fs/index.js';
+import { isPortableArtifactPath } from './artifact-path.js';
 import { check, type PortableContext } from './bundle.js';
 import { fileDigest, type readBundle } from './input.js';
 
@@ -63,7 +66,7 @@ async function destination(
 
 async function existing(file: string) {
   try {
-    return await lstat(file);
+    return await lstat(file, { bigint: true });
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
     return undefined;
@@ -114,9 +117,19 @@ export async function restoreFiles(
     const staged = bundle.files.get(item.file.entry);
     check(staged);
     if (artifact.storage === 'workspace') {
+      check(
+        fs.deleteFileIfUnchanged,
+        'unsupported_workspace',
+        'This workspace does not support file restore.',
+        403,
+      );
       needed += item.file.sizeBytes;
       const relative = path.posix.join(prefix, item.file.relativePath);
-      check(relative.length <= 500);
+      check(
+        relative.length <= 500 && isPortableArtifactPath(relative),
+        'invalid_artifact_path',
+        'The destination file path is too long or too deeply nested.',
+      );
       const target = await destination(fs, root, relative);
       check(
         !(await existing(target)),
@@ -163,9 +176,24 @@ export async function restoreFiles(
         if (directories.has(parent)) continue;
         const dir = await destination(fs, root, parent);
         const stat = await existing(dir);
+        const priorIndex =
+          parent === prefix
+            ? created.findIndex(
+                (entry) =>
+                  'relativePath' in entry &&
+                  !entry.content &&
+                  entry.relativePath === parent,
+              )
+            : -1;
+        const prior = created[priorIndex];
         if (stat) {
           check(
-            parent !== prefix && stat.isDirectory(),
+            stat.isDirectory() &&
+              (parent !== prefix ||
+                (prior &&
+                  'relativePath' in prior &&
+                  prior.dev === String(stat.dev) &&
+                  prior.ino === String(stat.ino))),
             'file_already_exists',
             'A destination directory is in use.',
             409,
@@ -178,8 +206,24 @@ export async function restoreFiles(
             'Local directories are required.',
             403,
           );
-          await fs.createDirectory(dir);
+          try {
+            await fs.createDirectory(dir);
+          } catch (error) {
+            // Only shared parents may have been created by a concurrent import.
+            if (
+              parent === prefix ||
+              !isFsError(error) ||
+              error.kind !== 'file_already_exists' ||
+              !(
+                await existing(await destination(fs, root, parent))
+              )?.isDirectory()
+            )
+              throw error;
+            directories.add(parent);
+            continue;
+          }
           const { dev, ino } = await identity(dir);
+          if (priorIndex >= 0) created.splice(priorIndex, 1);
           created.push({ relativePath: parent, dev, ino });
           // A retry reuses the reserved ID and must recognize its own directory.
           await checkpoint();
@@ -206,15 +250,23 @@ export async function restoreFiles(
           .mtimeMs,
       };
     } else {
-      const html = new TextDecoder('utf-8', {
+      const fragment = new TextDecoder('utf-8', {
         fatal: true,
         ignoreBOM: true,
       }).decode(await readFile(staged));
-      check(validateSelfContained(html) === null);
+      check(validateSelfContained(fragment) === null);
+      const title = sanitizeArtifactTitle(artifact.title);
+      const html = wrapArtifactHtml(fragment, title);
+      check(
+        Buffer.byteLength(html) <= MAX_ARTIFACT_BYTES,
+        'artifact_too_large',
+        'The restored webpage exceeds the size limit.',
+        413,
+      );
       ctx.assertCurrent();
       const snapshot = await saveArtifactSnapshot(
         html,
-        artifact.title,
+        title,
         '',
         sessionId,
         runtime.sessionRuntimeBaseDir,
@@ -266,22 +318,15 @@ export async function checkImportFiles(
       const target = await destination(fs, root, item.relativePath);
       const { dev, ino, ctime } = await identity(target);
       check(dev === item.dev && ino === item.ino);
-      if (item.content) {
+      if (item.content && rollback) {
+        check(fs.deleteFileIfUnchanged);
+        ctx.assertCurrent();
+        await fs.deleteFileIfUnchanged(target, { dev, ino, ...item.content });
+      } else if (item.content) {
         check(
           ctime === item.content.ctime &&
             (await fileDigest(target)) === item.content.digest,
         );
-        if (rollback) {
-          const latest = await identity(target);
-          check(
-            fs.deleteFile &&
-              latest.dev === dev &&
-              latest.ino === ino &&
-              latest.ctime === ctime,
-          );
-          ctx.assertCurrent();
-          await fs.deleteFile(target);
-        }
       } else if (rollback) {
         ctx.assertCurrent();
         await rmdir(target);
@@ -289,7 +334,13 @@ export async function checkImportFiles(
     } catch (error) {
       // A directory this operation created can now hold unrelated files.
       const code = (error as NodeJS.ErrnoException).code;
-      if (rollback && (code === 'ENOENT' || code === 'ENOTEMPTY')) continue;
+      if (
+        rollback &&
+        (code === 'ENOENT' ||
+          code === 'ENOTEMPTY' ||
+          (isFsError(error) && error.kind === 'path_not_found'))
+      )
+        continue;
       changed = true;
     }
   }
