@@ -157,7 +157,9 @@ export function useSettingsModelActions({
               .workspaceByCwd(targetCwd)
               .updateModelConfiguration(key, patch)
           : await client.updateModelConfiguration(key, patch);
-        await reloadModelManagementCatalogs(false);
+        await reloadModelManagementCatalogs(
+          patch.baseUrl !== undefined || patch.wireApi !== undefined,
+        );
         return result;
       } finally {
         if (modelActionTokenRef.current === token) setModelActionBusy(false);

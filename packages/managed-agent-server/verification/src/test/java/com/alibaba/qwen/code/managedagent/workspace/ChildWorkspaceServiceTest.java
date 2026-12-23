@@ -1239,15 +1239,13 @@ class ChildWorkspaceServiceTest {
     }
 
     @Test
-    void theScanTheMigrationGateAndTheHoldSweepReadThroughIndexes() {
-        // None of the three tables is pruned: each read must key on what it
+    void theScanAndTheMigrationGateReadThroughIndexes() {
+        // The table is not pruned: each read must key on what it
         // filters, not scan the accumulated history.
         assertThat(indexColumns("ma_operation", "idx_ma_operation_due"))
                 .containsExactly("operation_kind", "delivery_state", "available_at");
         assertThat(indexColumns("ma_operation", "idx_ma_operation_storage"))
                 .containsExactly("storage_id", "operation_kind", "state");
-        assertThat(indexColumns("ma_storage_owner", "idx_execution_lease_maintenance"))
-                .containsExactly("maintenance_id");
     }
 
     private List<String> indexColumns(String table, String index) {

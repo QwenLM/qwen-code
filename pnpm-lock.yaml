@@ -99,6 +99,9 @@ importers:
       '@qwen-code/sdk-protocol':
         specifier: workspace:*
         version: link:packages/sdk-protocol
+      '@qwen-code/serve':
+        specifier: workspace:*
+        version: link:packages/serve
       '@qwen-code/web-shell':
         specifier: workspace:*
         version: link:packages/web-shell
@@ -860,6 +863,9 @@ importers:
       ansi-regex:
         specifier: 6.2.2
         version: 6.2.2
+      busboy:
+        specifier: ^1.6.0
+        version: 1.6.0
       chalk:
         specifier: ^4.1.2
         version: 4.1.2
@@ -1020,6 +1026,9 @@ importers:
       '@types/archiver':
         specifier: ^6.0.3
         version: 6.0.3
+      '@types/busboy':
+        specifier: ^1.5.4
+        version: 1.5.5
       '@types/command-exists':
         specifier: ^1.2.3
         version: 1.2.3
@@ -2099,12 +2108,21 @@ importers:
 
   packages/serve:
     dependencies:
+      '@a2a-js/sdk':
+        specifier: ^1.1.0
+        version: 1.1.0(@grpc/grpc-js@1.14.5)(express@5.2.1(supports-color@7.2.0))
       '@agentclientprotocol/sdk':
         specifier: ^0.22.1
         version: 0.22.1(zod@4.6.6)
       '@google/genai':
         specifier: 2.6.0
         version: 2.6.0(@modelcontextprotocol/sdk@1.32.2(supports-color@7.2.0)(zod@4.6.6))(supports-color@7.2.0)
+      '@modelcontextprotocol/sdk':
+        specifier: ^1.32.2
+        version: 1.32.2(supports-color@7.2.0)(zod@4.6.6)
+      '@opentelemetry/api':
+        specifier: ^1.9.0
+        version: 1.9.0
       '@qwen-code/acp-bridge':
         specifier: workspace:*
         version: link:../acp-bridge
@@ -2159,12 +2177,36 @@ importers:
       ansi-regex:
         specifier: 6.2.2
         version: 6.2.2
+      busboy:
+        specifier: ^1.6.0
+        version: 1.6.0
+      chokidar:
+        specifier: 4.0.3
+        version: 4.0.3
       command-exists:
         specifier: ^1.2.9
         version: 1.2.9
+      dotenv:
+        specifier: ^17.1.0
+        version: 17.4.2
+      express:
+        specifier: ^5.2.1
+        version: 5.2.1(supports-color@7.2.0)
+      glob:
+        specifier: ^14.0.6
+        version: 14.0.6
+      minimatch:
+        specifier: ^11.0.8
+        version: 11.0.8
       proper-lockfile:
         specifier: ^4.1.2
         version: 4.1.2
+      qrcode:
+        specifier: ^1.5.4
+        version: 1.5.4
+      qrcode-terminal:
+        specifier: ^0.12.0
+        version: 0.12.0
       remark-gfm:
         specifier: ^4.0.0
         version: 4.0.1(supports-color@7.2.0)
@@ -2177,6 +2219,12 @@ importers:
       saxes:
         specifier: 6.0.0
         version: 6.0.0
+      semver:
+        specifier: ^7.7.2
+        version: 7.8.5
+      shell-quote:
+        specifier: ^1.12.0
+        version: 1.12.0
       string-width:
         specifier: ^7.1.0
         version: 7.2.0
@@ -2186,6 +2234,9 @@ importers:
       strip-json-comments:
         specifier: ^3.1.1
         version: 3.1.1
+      tar:
+        specifier: ^8.0.2
+        version: 8.1.3
       undici:
         specifier: 7.30.2
         version: 7.30.2
@@ -2195,22 +2246,85 @@ importers:
       ws:
         specifier: ^8.23.0
         version: 8.23.1
+      yaml:
+        specifier: ^2.8.1
+        version: 2.9.0
+      yargs:
+        specifier: ^17.7.2
+        version: 17.7.2
+      yauzl:
+        specifier: ^3.4.0
+        version: 3.4.0
+      yazl:
+        specifier: ^3.3.1
+        version: 3.3.1
       zod:
         specifier: ^4.6.6
         version: 4.6.6
     devDependencies:
+      '@types/archiver':
+        specifier: ^6.0.3
+        version: 6.0.3
+      '@types/busboy':
+        specifier: ^1.5.4
+        version: 1.5.5
       '@types/command-exists':
         specifier: ^1.2.3
         version: 1.2.3
+      '@types/express':
+        specifier: ^5.0.3
+        version: 5.0.3
+      '@types/node':
+        specifier: ^22.0.0
+        version: 22.20.1
+      '@types/proper-lockfile':
+        specifier: ^4.1.4
+        version: 4.1.4
+      '@types/qrcode':
+        specifier: ^1.5.6
+        version: 1.5.6
+      '@types/qrcode-terminal':
+        specifier: ^0.12.2
+        version: 0.12.2
+      '@types/semver':
+        specifier: ^7.7.0
+        version: 7.7.1
+      '@types/supertest':
+        specifier: ^6.0.3
+        version: 6.0.3
+      '@types/ws':
+        specifier: ^8.5.0
+        version: 8.18.1
       '@types/yargs':
         specifier: ^17.0.32
         version: 17.0.33
+      '@types/yauzl':
+        specifier: ^2.9.1
+        version: 2.10.3
+      '@types/yazl':
+        specifier: ^3.3.0
+        version: 3.3.1
+      ajv:
+        specifier: ^8.17.1
+        version: 8.20.0
+      archiver:
+        specifier: ^7.0.1
+        version: 7.0.1
+      esbuild:
+        specifier: ^0.25.0
+        version: 0.25.12
+      jsdom:
+        specifier: ^26.1.0
+        version: 26.1.0(supports-color@7.2.0)
+      supertest:
+        specifier: ^7.2.2
+        version: 7.2.2(supports-color@7.2.0)
       typescript:
         specifier: 5.8.3
         version: 5.8.3
       vitest:
         specifier: ^3.1.1
-        version: 3.2.7(@types/debug@4.1.13)(@types/node@20.19.1)(jiti@2.7.0)(jsdom@26.1.0(supports-color@7.2.0))(lightningcss@1.32.0)(msw@2.10.4(@types/node@20.19.1)(typescript@5.8.3))(supports-color@7.2.0)(tsx@4.20.3)(yaml@2.9.0)
+        version: 3.2.7(@types/debug@4.1.13)(@types/node@22.20.1)(jiti@2.7.0)(jsdom@26.1.0(supports-color@7.2.0))(lightningcss@1.32.0)(msw@2.10.4(@types/node@22.20.1)(typescript@5.8.3))(supports-color@7.2.0)(tsx@4.20.3)(yaml@2.9.0)
 
   packages/settings:
     dependencies:
@@ -6132,6 +6246,9 @@ packages:
   '@types/browserify@12.0.40':
     resolution: {integrity: sha512-vH5hW7Kt2OoSkCDLzCATlG43lrA2sMIVDvN5PaXsMBPxR4aZSdGJj3de6Z8O8cglnTWp6GuPE0B2HKHi0E4T0w==}
 
+  '@types/busboy@1.5.5':
+    resolution: {integrity: sha512-IwqrfVFxWa23c4WeE7uZswssCqGfvnl5Q7b1pdshbT3HaQDa3UIbJx5BAxtcj9nZYX9tVDArM9TUv9SpvORbpQ==}
+
   '@types/chai@5.2.2':
     resolution: {integrity: sha512-8kB30R7Hwqf40JPiKhVzodJs2Qc1ZJ5zuT3uzw5Hq/dhNCl3G3l83jfpdI1e20BP348+fV7VIL/+FxaXkqBmWg==}
 
@@ -7369,6 +7486,10 @@ packages:
   bundle-name@4.1.0:
     resolution: {integrity: sha512-tjwM5exMg6BGRI+kNmTntNsvdZS1X8BFYS6tnJ2hdH0kVxM6/eVZ2xy+FqStSWvYmtfFMDLIxurorHwDKfDz5Q==}
     engines: {node: '>=18'}
+
+  busboy@1.6.0:
+    resolution: {integrity: sha512-8SFQbg/0hQ9xy3UNTB0YEnsNBbWfhf7RtnzpL7TkBiTBRfrQ9Fxcnz7VJsleJpyp6rVLvXiuORqjlHi5q+PYuA==}
+    engines: {node: '>=10.16.0'}
 
   bytes@3.1.2:
     resolution: {integrity: sha512-/Nf7TyzTx6S3yRJObOAV7956r8cr2+Oj8AC5dt8wSP3BQAoeX58NoHyCU8P8zGkNXStjTSi6fzO6F0pBdcYbEg==}
@@ -11910,6 +12031,10 @@ packages:
   stream-splicer@2.0.1:
     resolution: {integrity: sha512-Xizh4/NPuYSyAXyT7g8IvdJ9HJpxIGL9PjyhtywCZvvP0OPIdqyrr4dMikeuvY8xahpdKEBlBTySe583totajg==}
 
+  streamsearch@1.1.0:
+    resolution: {integrity: sha512-Mcc5wHehp9aXz1ax6bZUyY5afg9u2rv5cqQI3mRrYkGC8rW2hM02jWuwjtL++LS5qinSyhj2QfLyNsuc+VsExg==}
+    engines: {node: '>=10.0.0'}
+
   streamx@2.23.0:
     resolution: {integrity: sha512-kn+e44esVfn2Fa/O0CPFcex27fjIL6MkVae0Mm6q+E6f0hWv578YCERbv+4m02cjxvDsPKLnmxral/rR6lBMAg==}
 
@@ -12361,6 +12486,7 @@ packages:
 
   tw-animate-css@1.4.0:
     resolution: {integrity: sha512-7bziOlRqH0hJx80h/3mbicLW7o8qLsH5+RaLR2t+OHM3D0JlWGODQKQ4cxbK7WlvmUxpcj6Kgu6EKqjrGFe3QQ==}
+    deprecated: Versions prior to 1.5.0 are no longer maintained. Please update to version 1.5.0+
 
   type-check@0.4.0:
     resolution: {integrity: sha512-XleUoc9uwGXqjWwXaUTZAmzMcFZ5858QA2vvx1Ur5xIcixXIP+8LnFDgRplU30us6teqdlskFfu+ae4K79Ooew==}
@@ -16631,6 +16757,10 @@ snapshots:
       '@types/insert-module-globals': 7.0.6
       '@types/node': 22.20.1
 
+  '@types/busboy@1.5.5':
+    dependencies:
+      '@types/node': 22.20.1
+
   '@types/chai@5.2.2':
     dependencies:
       '@types/deep-eql': 4.0.2
@@ -18285,6 +18415,10 @@ snapshots:
   bundle-name@4.1.0:
     dependencies:
       run-applescript: 7.0.0
+
+  busboy@1.6.0:
+    dependencies:
+      streamsearch: 1.1.0
 
   bytes@3.1.2: {}
 
@@ -23945,6 +24079,8 @@ snapshots:
     dependencies:
       inherits: 2.0.4
       readable-stream: 2.3.8
+
+  streamsearch@1.1.0: {}
 
   streamx@2.23.0:
     dependencies:

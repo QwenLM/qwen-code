@@ -219,7 +219,7 @@ describe('BridgeClient — background notification turn boundary', () => {
     expect(entry.goalTurnActive).toBe(false);
   });
 
-  it('publishes a real turn_complete for a goal-turn end signal', async () => {
+  it('publishes a single turn_complete for repeated goal-turn end signals', async () => {
     const sessionId = 'session-goal';
     const publish = vi.fn().mockReturnValue(true);
     const entry = { sessionId, events: { publish } };
@@ -234,14 +234,17 @@ describe('BridgeClient — background notification turn boundary', () => {
       Infinity,
     );
 
-    await client.extNotification('_qwencode/end_turn', {
-      sessionId,
+    const goal = { sessionId, source: 'goal' };
+    const end = {
+      ...goal,
       reason: 'end_turn',
-      source: 'goal',
       promptId: 'session-goal########3',
-    });
+    };
+    await client.extNotification('_qwencode/start_turn', goal);
+    await client.extNotification('_qwencode/end_turn', end);
+    await client.extNotification('_qwencode/end_turn', end);
 
-    expect(publish).toHaveBeenCalledWith({
+    expect(publish).toHaveBeenCalledExactlyOnceWith({
       type: 'turn_complete',
       promptId: 'session-goal########3',
       data: {
@@ -267,10 +270,11 @@ describe('BridgeClient — background notification turn boundary', () => {
       Infinity,
     );
 
+    const goal = { sessionId, source: 'goal' };
+    await client.extNotification('_qwencode/start_turn', goal);
     await client.extNotification('_qwencode/end_turn', {
-      sessionId,
+      ...goal,
       reason: 'end_turn',
-      source: 'goal',
     });
 
     expect(publish).not.toHaveBeenCalled();
@@ -934,7 +938,7 @@ describe('BridgeClient — BridgeFileSystem injection seam (F1 step 5)', () => {
     // the ACP SDK serialized only `error.message` so SDK consumers
     // lost the discriminator and had to regex-match the message.
     //
-    // FsError lives in `cli/src/serve/fs/errors.ts` — acp-bridge can't
+    // FsError lives in `serve/src/fs/errors.ts` — acp-bridge can't
     // import it (cross-package dep inversion), so we synthesize the
     // shape directly here. The duck typing in
     // `preserveFsErrorOverAcp` keys on `err.name === 'FsError'` +

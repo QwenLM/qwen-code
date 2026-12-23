@@ -427,24 +427,29 @@ public class ManagedAgentService implements UserMessagePolicy {
         requireModelActor(actorId);
         var options = store.workspaceSessionOptions(tenantId, agentId);
         if (externalFilesConfiguration && !externalExecutionConfiguration) {
+            boolean modelSelection = "qwen-code".equals(agentId)
+                    && (workspaces.externalFilesAvailable() || workspaces.externalShellAvailable())
+                    && !store.modelOptions().isEmpty() && harness.supportsModelSelection();
             return new WebShellSessionOptions(options.approvalMode(), options.availableApprovalModes(),
-                    false, false, harness.supportsSessionSkills(),
-                    "qwen-code".equals(agentId)
-                            && (workspaces.externalFilesAvailable() || workspaces.externalShellAvailable())
-                            && !store.modelOptions().isEmpty() && harness.supportsModelSelection());
+                    false, false, harness.supportsSessionSkills(), modelSelection,
+                    modelSelection && harness.supportsReasoningEffort());
         }
         if ("qwen-code".equals(agentId) && store.workspaceShellEnabled() && harness.supportsApprovalSelection()) {
             List<String> available = WorkspaceToolProfiles.creationApprovalModes(
                     WorkspaceToolProfiles.SHELL, false, options.approvalMode(), true);
+            boolean modelSelection = store.workspaceFilesEnabled() && !store.modelOptions().isEmpty()
+                    && harness.supportsModelSelection();
             return new WebShellSessionOptions(options.approvalMode(), available,
                     harness.supportsPlanMode(), harness.supportsInputAttachments(), harness.supportsSessionSkills(),
-                    store.workspaceFilesEnabled() && !store.modelOptions().isEmpty() && harness.supportsModelSelection());
+                    modelSelection, modelSelection && harness.supportsReasoningEffort());
         }
+        boolean modelSelection = "qwen-code".equals(agentId) && store.workspaceFilesEnabled()
+                && !store.modelOptions().isEmpty() && harness.supportsModelSelection();
         return new WebShellSessionOptions(options.approvalMode(), options.availableApprovalModes(),
                 harness.supportsPlanMode() && harness.supportsAgentDefinitionApprovalSelection()
                         && options.planModeSupported(),
                 harness.supportsInputAttachments(), harness.supportsSessionSkills(),
-                "qwen-code".equals(agentId) && store.workspaceFilesEnabled() && !store.modelOptions().isEmpty() && harness.supportsModelSelection());
+                modelSelection, modelSelection && harness.supportsReasoningEffort());
     }
 
     public WebShellSessionModels queryWebShellSessionModels(String tenantId, String actorId,
@@ -455,17 +460,31 @@ public class ManagedAgentService implements UserMessagePolicy {
                 && !store.modelOptions().isEmpty() && harness.supportsModelSelection();
         return new WebShellSessionModels(store.modelOptions(),
                 store.findModelSelections(tenantId, List.of(sessionId)).getOrDefault(sessionId,
-                        new WebShellModelSelection(null, 0)), supported);
+                        new WebShellModelSelection(null, 0)), supported,
+                supported && harness.supportsReasoningEffort());
     }
 
     public WebShellModelChangeResult changeWebShellSessionModel(String tenantId, String actorId,
             String sessionId, String key, String modelId, long expectedRevision) {
+        return changeWebShellSessionModel(tenantId, actorId, sessionId, key, modelId, expectedRevision, null);
+    }
+
+    public WebShellModelChangeResult changeWebShellSessionModel(String tenantId, String actorId,
+            String sessionId, String key, String modelId, long expectedRevision, String reasoningEffort) {
         requireModelActor(actorId);
         validateIdempotencyKey(key);
-        String digest = digests.digest(Map.of("sessionId", sessionId, "modelId", modelId,
+        if (reasoningEffort != null && !SessionModelConfig.isValidReasoningEffort(reasoningEffort)) {
+            throw new ManagedAgentException(400, "invalid_reasoning_effort", "Invalid reasoning effort.");
+        }
+        Map<String, Object> semantic = new LinkedHashMap<>(Map.of("sessionId", sessionId, "modelId", modelId,
                 "expectedRevision", expectedRevision));
+        if (reasoningEffort != null) {
+            semantic.put("reasoningEffort", reasoningEffort);
+        }
+        String digest = digests.digest(semantic);
         return store.changeSessionModel(tenantId, actorId, sessionId, key, digest, modelId,
-                expectedRevision, harness.supportsModelSelection());
+                expectedRevision, harness.supportsModelSelection(), reasoningEffort,
+                harness.supportsReasoningEffort());
     }
 
     public WebShellSessionApproval queryWebShellSessionApproval(String tenantId, String actorId, String sessionId) {
@@ -561,8 +580,15 @@ public class ManagedAgentService implements UserMessagePolicy {
     }
 
     private void requireModelConfiguration(SessionModelConfig configuration) {
-        if (configuration != null && !harness.supportsModelConfiguration()) {
-            throw new ManagedAgentException(409, "unsupported_feature", "Session model configuration is unavailable.");
+        if (configuration != null) {
+            if (!harness.supportsModelConfiguration()) {
+                throw new ManagedAgentException(409, "unsupported_feature",
+                        "Session model configuration is unavailable.");
+            }
+            if (configuration.reasoningEffort() != null && !harness.supportsReasoningEffort()) {
+                throw new ManagedAgentException(409, "unsupported_feature",
+                        "Session reasoning effort configuration is unavailable.");
+            }
         }
     }
 
@@ -706,6 +732,18 @@ public class ManagedAgentService implements UserMessagePolicy {
             List<ManagedExtensionPackages.Pin> extensionPins,
             SessionWorktreeService.Request worktree, SessionModelConfig modelConfig,
             String memoryStoreId, String requestedToolProfile, String sessionId) {
+        return createWorkspaceSession(tenantId, actorId, idempotencyKey, agentId, agentRevision, title,
+                metadata, blocks, selection, approvalMode, planMode, skills, modelId, extensionPins,
+                worktree, modelConfig, memoryStoreId, requestedToolProfile, sessionId, null);
+    }
+
+    public CommandAdmission createWorkspaceSession(String tenantId, String actorId, String idempotencyKey,
+            String agentId, String agentRevision, String title, Map<String, Object> metadata,
+            List<InputBlock> blocks, WorkspaceSelection selection, String approvalMode, Boolean planMode,
+            List<Map<String, Object>> skills, String modelId,
+            List<ManagedExtensionPackages.Pin> extensionPins,
+            SessionWorktreeService.Request worktree, SessionModelConfig modelConfig,
+            String memoryStoreId, String requestedToolProfile, String sessionId, String reasoningEffort) {
         validateIdempotencyKey(idempotencyKey);
         if (sessionId != null && !SESSION_ID.matcher(sessionId).matches()) {
             throw new ManagedAgentException(400, "invalid_session_id",
@@ -713,8 +751,15 @@ public class ManagedAgentService implements UserMessagePolicy {
         }
         validateMemoryBinding(actorId, memoryStoreId);
         requireRequestedToolProfile(agentId, requestedToolProfile);
-        if (modelId != null && modelConfig != null) {
+        if ((modelId != null || reasoningEffort != null) && modelConfig != null) {
             throw new ManagedAgentException(400, "invalid_model_config", "Choose either a model ID or a complete configuration.");
+        }
+        if (reasoningEffort != null && modelId == null) {
+            throw new ManagedAgentException(400, "invalid_reasoning_effort",
+                    "Reasoning effort requires selecting a catalog model.");
+        }
+        if (reasoningEffort != null && !SessionModelConfig.isValidReasoningEffort(reasoningEffort)) {
+            throw new ManagedAgentException(400, "invalid_reasoning_effort", "Invalid reasoning effort.");
         }
         var additions = AgentDefinitionExtensions.sessionSkills(skills);
         if (actorId == null || actorId.isEmpty()) {
@@ -748,6 +793,9 @@ public class ManagedAgentService implements UserMessagePolicy {
         }
         if (modelId != null) {
             semantic.put("modelId", modelId);
+        }
+        if (reasoningEffort != null) {
+            semantic.put("reasoningEffort", reasoningEffort);
         }
         if (modelConfig != null) {
             semantic.put("modelConfigDigest", modelConfig.digest());
@@ -786,6 +834,10 @@ public class ManagedAgentService implements UserMessagePolicy {
         if (modelId != null && (!"qwen-code".equals(agentId) || !harness.supportsModelSelection())) {
             throw new ManagedAgentException(409, "unsupported_feature",
                     "Initial model selection is unavailable for this Agent.");
+        }
+        if (reasoningEffort != null && (!"qwen-code".equals(agentId) || !harness.supportsReasoningEffort())) {
+            throw new ManagedAgentException(409, "unsupported_feature",
+                    "Initial reasoning effort selection is unavailable for this Agent.");
         }
         if (!additions.isEmpty() && !harness.supportsSessionSkills()) {
             throw new ManagedAgentException(409, "unsupported_feature",
@@ -897,6 +949,8 @@ public class ManagedAgentService implements UserMessagePolicy {
                     .publicChildrenSupported(harness.supportsPublicChildAgents())
                     .sessionSkillsSupported(harness.supportsSessionSkills())
                     .modelId(modelId)
+                    .reasoningEffort(reasoningEffort)
+                    .reasoningEffortSupported(harness.supportsReasoningEffort())
                     .extensionPins(extensionPins)
                     .extensionSelection(extensionSelection)
                     .extensionLifecycleProfiles(extensionLifecycleProfiles)
@@ -1959,8 +2013,13 @@ public class ManagedAgentService implements UserMessagePolicy {
                                 && mayChangeContext(session, contextShaped, grants, executable))
                         .toList()
                 : List.of();
-        List<String> lineageIds = Stream.concat(publicChildIds.stream(),
-                planModeEligible.stream().map(SessionRecord::sessionId)).distinct().toList();
+        List<String> externalApprovalIds = sessions.stream()
+                .filter(session -> WorkspaceToolProfiles.isExternal(session.toolProfile())
+                        && WorkspaceToolProfiles.supportsApprovalSelection(session))
+                .map(SessionRecord::sessionId).toList();
+        List<String> lineageIds = Stream.concat(
+                Stream.concat(publicChildIds.stream(), planModeEligible.stream().map(SessionRecord::sessionId)),
+                externalApprovalIds.stream()).distinct().toList();
         Map<String, StoreModels.SessionLineage> childLineages = lineageIds.isEmpty()
                 ? Map.of() : store.findChildLineages(tenantId, lineageIds);
         List<String> externalPackageCandidateIds = publicChildAgentsSupported
@@ -1999,6 +2058,8 @@ public class ManagedAgentService implements UserMessagePolicy {
                         approvalSelections.get(session.sessionId()), approvalSupported
                                 && WorkspaceToolProfiles.supportsApprovalSelection(session)
                                 && (session.agentDefinitionDigest() == null || definitionApprovalSupported)
+                                && !(WorkspaceToolProfiles.isExternal(session.toolProfile())
+                                        && childLineages.containsKey(session.sessionId()))
                                 && lifecycleOwners.contains(session.sessionId()), worktrees.get(session.sessionId()),
                         publicChildAgentsSupported,
                         childLineages.containsKey(session.sessionId()),
@@ -2646,6 +2707,10 @@ public class ManagedAgentService implements UserMessagePolicy {
 
     public SessionRecord authorizeUserMessageActor(String tenantId, String actorId, String sessionId) {
         return inputPolicy.authorizeUserMessageActor(tenantId, actorId, sessionId);
+    }
+
+    public SessionRecord authorizeUserMessageRead(String tenantId, String actorId, String sessionId) {
+        return inputPolicy.authorizeUserMessageRead(tenantId, actorId, sessionId);
     }
 
     public SessionRecord authorizeUserMessages(String tenantId, String actorId, String sessionId) {
