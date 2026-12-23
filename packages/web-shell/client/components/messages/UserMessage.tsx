@@ -70,6 +70,11 @@ import styles from './UserMessage.module.css';
 // Keep in sync with `.chatContentCollapsed` max-height in UserMessage.module.css.
 const COLLAPSED_USER_MESSAGE_MAX_HEIGHT_PX = 400;
 
+// A long prompt at the edge of the virtual window can mount at full height,
+// collapse, leave the window and immediately mount again. Reuse its last
+// measurement until the observer checks the current width.
+const overflowingPrompts = new WeakSet<object>();
+
 interface UserMessageImage {
   data: string;
   mimeType: string;
@@ -86,6 +91,7 @@ interface UserMessageFile {
 
 interface UserMessageProps {
   content: string;
+  overflowKey?: object;
   source?: string;
   images?: UserMessageImage[];
   files?: UserMessageFile[];
@@ -438,6 +444,7 @@ function SenderLine({
 
 export const UserMessage = memo(function UserMessage({
   content,
+  overflowKey,
   source,
   images,
   files,
@@ -470,7 +477,19 @@ export const UserMessage = memo(function UserMessage({
   } = useWebShellCustomization();
   const contentRef = useRef<HTMLDivElement>(null);
   const [expanded, setExpanded] = useState(false);
-  const [heightOverflowing, setHeightOverflowing] = useState(false);
+  const [heightOverflowing, setHeightOverflowing] = useState(
+    () => !!overflowKey && overflowingPrompts.has(overflowKey),
+  );
+  const updateOverflow = useCallback(
+    (overflowing: boolean) => {
+      if (overflowKey && !documentMode && !editing) {
+        if (overflowing) overflowingPrompts.add(overflowKey);
+        else overflowingPrompts.delete(overflowKey);
+      }
+      setHeightOverflowing(overflowing);
+    },
+    [overflowKey, documentMode, editing],
+  );
   // The draft lives here so opening the editor always starts from the message
   // as recorded, not from a stale keystroke the user cancelled earlier.
   const [draft, setDraft] = useState(content);
@@ -689,10 +708,8 @@ export const UserMessage = memo(function UserMessage({
   const measureOverflow = useCallback(() => {
     const el = contentRef.current;
     if (!el) return;
-    setHeightOverflowing(
-      el.scrollHeight > COLLAPSED_USER_MESSAGE_MAX_HEIGHT_PX,
-    );
-  }, []);
+    updateOverflow(el.scrollHeight > COLLAPSED_USER_MESSAGE_MAX_HEIGHT_PX);
+  }, [updateOverflow]);
 
   const summarizedCommand = autofixPrCommand !== null;
   // The generation above handles variant changes without resetting aliases.
@@ -733,7 +750,7 @@ export const UserMessage = memo(function UserMessage({
     // needs a scrollHeight read to distinguish overflow from a 400px fit.
     const observer = new ResizeObserver(([entry]) => {
       if (entry.contentRect.height < COLLAPSED_USER_MESSAGE_MAX_HEIGHT_PX) {
-        setHeightOverflowing(false);
+        updateOverflow(false);
       } else {
         measureOverflow();
       }
@@ -748,6 +765,7 @@ export const UserMessage = memo(function UserMessage({
     automaticTriggerSource,
     autofixPrCommand,
     measureOverflow,
+    updateOverflow,
   ]);
 
   const retryLabel =

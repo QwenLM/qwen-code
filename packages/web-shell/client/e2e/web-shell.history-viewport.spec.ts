@@ -3,6 +3,7 @@ import {
   createWebShellDaemonScenario,
   installMockDaemon,
   replayCompleteEvent,
+  sessionUpdateEvent,
 } from './utils/mockDaemon';
 
 function recordEvent(record: number, text = `HISTORY ${record}`) {
@@ -49,12 +50,30 @@ async function historyScenario(
   page: import('@playwright/test').Page,
   baseURL: string | undefined,
   pageRecords: number,
+  splitTools?: 'plain' | 'virtual',
 ) {
   await page.setViewportSize({ width: 1600, height: 900 });
   const count = pageRecords * 12;
   const sessionId = `history-navigation-${pageRecords}`;
-  const live = Array.from({ length: 40 }, (_, index) =>
-    recordEvent(count + index, `LIVE ${count + index}`),
+  const event = (id: number) => {
+    const record = recordEvent(id, id >= count ? `LIVE ${id}` : undefined);
+    if (!splitTools || id < count - 1 || id > count + 1) return record;
+    return sessionUpdateEvent(
+      {
+        sessionUpdate: 'tool_call',
+        toolCallId: `read-${id}`,
+        toolName: 'read_file',
+        status: 'completed',
+        title: 'Read report.csv',
+        kind: 'read',
+        _meta: record.data.update._meta,
+      },
+      record.id,
+    );
+  };
+  const live = Array.from(
+    { length: splitTools === 'virtual' ? 240 : 40 },
+    (_, index) => event(count + index),
   );
   const scenario = createWebShellDaemonScenario({ sessionId, events: live });
   scenario.capabilities.features.push(
@@ -63,7 +82,7 @@ async function historyScenario(
   );
   const daemon = await installMockDaemon(page, scenario, { baseURL });
   const requests: Array<{ limit: number; anchored: boolean }> = [];
-  let hold = false;
+  let hold = !!splitTools;
   let release: (() => void) | undefined;
   await page.route(`${baseURL}/**`, async (route) => {
     const url = new URL(route.request().url());
@@ -79,13 +98,13 @@ async function historyScenario(
           state: scenario.state,
           compactedReplay: live,
           liveJournal: [],
-          lastEventId: count + 60,
+          lastEventId: count + live.length + 20,
           historyHasMore: true,
           historyAnchorRecordId: `record-${count}`,
         },
       });
     } else if (url.pathname.endsWith('/turn-index')) {
-      const totalTurns = (count + 40) / 2;
+      const totalTurns = (count + live.length) / 2;
       const limit = Number(url.searchParams.get('limit'));
       const start = Number(
         url.searchParams.get('start') ?? Math.max(0, totalTurns - limit),
@@ -122,7 +141,7 @@ async function historyScenario(
         : boundary + (after ? 1 : 0);
       const end = backward
         ? boundary
-        : Math.min(count + 40, start + pageRecords);
+        : Math.min(count + live.length, start + pageRecords);
       requests.push({
         limit: Number(url.searchParams.get('limit')),
         anchored: !!at,
@@ -136,10 +155,10 @@ async function historyScenario(
           v: 1,
           sessionId,
           events: Array.from({ length: end - start }, (_, index) =>
-            recordEvent(start + index),
+            event(start + index),
           ),
-          hasMore: backward ? start > 0 : end < count + 40,
-          ...((backward ? start > 0 : end < count + 40)
+          hasMore: backward ? start > 0 : end < count + live.length,
+          ...((backward ? start > 0 : end < count + live.length)
             ? { nextCursor: backward ? `before:${start}` : `after:${end}` }
             : {}),
           ...(at ? { targetRecordId: at, hasOlder: start > 0 } : {}),
@@ -300,6 +319,72 @@ test('continuous history prefetches one page at a time without displaying it @sm
   await expect.poll(() => requests).toHaveLength(2);
   await expect(page.locator('[data-history-viewport="live"]')).toBeVisible();
 });
+
+for (const layout of ['plain', 'virtual'] as const) {
+  test(`keeps the reading position when a page extends the first tool group in a ${layout} list @smoke`, async ({
+    page,
+    baseURL,
+  }) => {
+    const size = layout === 'virtual' ? 80 : 16;
+    const { count, requests, release } = await historyScenario(
+      page,
+      baseURL,
+      size,
+      layout,
+    );
+    const list = page.locator('[data-web-shell-message-list]');
+    const prompt = list.getByText(`LIVE ${count + 2}`, { exact: true });
+    await expect.poll(() => requests.length).toBe(1);
+    await expect
+      .poll(() => list.evaluate((el) => el.scrollTop))
+      .toBeGreaterThan(160);
+    if (layout === 'plain') {
+      await list.evaluate((el) => {
+        el.scrollTop = 120;
+      });
+      await expect.poll(() => list.evaluate((el) => el.scrollTop)).toBe(120);
+    }
+    await list.hover();
+    await page.mouse.wheel(0, -100000);
+    await expect.poll(() => list.evaluate((el) => el.scrollTop)).toBe(0);
+    await expect(prompt).toBeInViewport();
+    const measure = await prompt.evaluateHandle((el) => {
+      const row = el.closest<HTMLElement>('[data-message-row-key]')!;
+      const root = row.closest('[data-web-shell-message-list]')!;
+      const key = row.dataset.messageRowKey;
+      const top = row.getBoundingClientRect().top;
+      let peak = 0;
+      let frame = 0;
+      function sample() {
+        const anchor = Array.from(
+          root.querySelectorAll<HTMLElement>('[data-message-row-key]'),
+        ).find((item) => item.dataset.messageRowKey === key);
+        peak = anchor
+          ? Math.max(peak, Math.abs(anchor.getBoundingClientRect().top - top))
+          : Infinity;
+        frame = requestAnimationFrame(sample);
+      }
+      sample();
+      return () => {
+        cancelAnimationFrame(frame);
+        return peak;
+      };
+    });
+    release();
+    await expect.poll(() => requests.length).toBe(2);
+    await expect(list).toContainText(`HISTORY ${count - 2}`);
+    await expect(prompt).toBeInViewport();
+    const peak = await measure.evaluate(async (stop) => {
+      await new Promise(requestAnimationFrame);
+      await new Promise(requestAnimationFrame);
+      return stop();
+    });
+    expect(peak).toBeLessThanOrEqual(2);
+    await page.mouse.wheel(0, -100000);
+    await expect(list).toContainText(`HISTORY ${count - size - 1}`);
+    await expect.poll(() => requests.length).toBe(3);
+  });
+}
 
 for (const pageRecords of [16, 200]) {
   test(`global turn navigation preserves the reading row across bounded ${pageRecords}-record pages @smoke`, async ({

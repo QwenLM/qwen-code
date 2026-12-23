@@ -70,8 +70,9 @@ missing after five pages, show live content as before.
 
 ## One-page prefetch experiment
 
-After the chat commits a 100-record page, request the next older page if one
-is available. Keep only the response promise. Scrolling up can use it while
+Once the chat accepts a 100-record page and advances its cursor, request the
+next older page without waiting for the list to render. Keep only the
+response promise. Scrolling up can use it while
 it is pending or after it resolves. Only the regular page loader renders the
 records, checks retention limits and advances the cursor. A completed
 prefetch alone must never trigger another request.
@@ -89,3 +90,25 @@ The SDK cannot cancel a request already on the
 wire, so switching chats can waste bandwidth. Verify the extra transfer on
 visits without scrolling, the delay at the top of the list, and that the
 last page stops prefetching. Other page sizes and timeline reads are unchanged.
+
+## Reading across page boundaries
+
+Keep the viewport offsets of several visible messages while loading history.
+Use the latest reading position if the reader keeps scrolling. A tool group
+at the page boundary may merge with earlier calls and change identity. Before
+painting the longer list, align a surviving message whose height is unchanged.
+Only correct the displacement that remains after browser or virtual list
+anchoring. Explicit navigation cancels the pending correction.
+
+When a long prompt leaves the virtual window, remember whether it needed a
+collapse control for the lifetime of that message. Start at the collapsed
+height on remount and let the resize observer recheck the available space.
+This prevents the full and collapsed heights from repeatedly moving the
+row in and out of the window.
+
+Scroll rapidly to the top of a conversation with tool calls spanning a page
+boundary. Repeat for consecutive pages in both plain and virtual lists.
+Check each frame after the scroll stops. The same unchanged messages should
+stay within two CSS pixels of their previous positions.
+Stop with a long prompt just outside the window. Check that the scrollbar
+settles and that widening the view can still remove the collapse control.

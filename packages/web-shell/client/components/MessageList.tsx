@@ -1,5 +1,13 @@
 import { getSourcesByTurn } from './sources/sourceEntries';
 import {
+  captureHistoryPosition,
+  type HistoryPosition,
+  HistoryScrollSnapshot,
+  historyRange,
+  restoreHistoryPosition,
+  waitForHistoryRow,
+} from './HistoryScrollSnapshot';
+import {
   forwardRef,
   memo,
   useContext,
@@ -4360,6 +4368,24 @@ export const MessageList = memo(
       isResponding,
       latestTurnAwaitsAgentSummary,
     ]);
+    // A page can start with the end of an earlier turn. Give its completed
+    // answer the usual footer space before its prompt arrives. Turn-specific
+    // controls still require the actual prompt.
+    const splitAnswerId = useMemo(() => {
+      if (!hasOlderHistory) return;
+      const next = displayItems.findIndex(
+        (item) => item.type === 'message' && isTurnStartMessage(item.message),
+      );
+      if (
+        next <= 0 ||
+        (gateBackgroundAgentStatus &&
+          turnHasActiveBackgroundAgent(displayItems, 0, next - 1))
+      )
+        return;
+      const answer =
+        displayItems[findFinalAnswerIndex(displayItems, -1, next - 1, false)];
+      return answer?.type === 'message' ? answer.message.id : undefined;
+    }, [displayItems, hasOlderHistory, gateBackgroundAgentStatus]);
     const latestFinalAssistantTurnId = useMemo(() => {
       let latest: string | undefined;
       for (const turnId of finalAssistantTurnIdByAssistantId.values()) {
@@ -4594,18 +4620,28 @@ export const MessageList = memo(
       position: string | number;
       pages: number;
     } | null>(null);
+    const beforePrepend = useRef<HistoryPosition | null>(null);
+    // /recap pins local messages above the actual paging boundary.
+    const historyHead = messages.find(
+      (message) => !message?.id.startsWith('local-'),
+    )?.id;
     const [olderHistoryAnchor, setOlderHistoryAnchor] = useState<{
-      scrollHeight: number;
-      scrollTop: number;
+      position: HistoryPosition;
+      head?: string;
+      ready?: () => void;
       messageCount: number;
       virtual: boolean;
       settled: boolean;
       generation: number;
-      rowKey?: string;
-      rowTop?: number;
+      fallbackKey?: string;
     } | null>(null);
     const restoringOlderHistoryRef = useRef(false);
     restoringOlderHistoryRef.current = olderHistoryAnchor?.virtual === true;
+    // A prefetched page may reach the external store before React commits
+    // the scroll handler's state. Install the anchor before consuming it.
+    useLayoutEffect(() => {
+      olderHistoryAnchor?.ready?.();
+    }, [olderHistoryAnchor]);
     const mergedMessageCountRef = useRef(mergedMessages.length);
     useLayoutEffect(() => {
       mergedMessageCountRef.current = mergedMessages.length;
@@ -5383,6 +5419,24 @@ export const MessageList = memo(
     // Reuse the plain rows' sizes so the same offset still identifies the
     // same content, including when the reader is halfway through a table.
     const virtualScrollActive = useRef(useVirtualScroll);
+    const prepended =
+      !!olderHistoryAnchor && historyHead !== olderHistoryAnchor.head;
+    const historyRowIndex = useMemo(() => {
+      if (!useVirtualScroll || !prepended || !olderHistoryAnchor) return -1;
+      const keys = new Set(
+        olderHistoryAnchor.position.rows.map((row) => row.key),
+      );
+      const index = virtualizerItems.findIndex((item) =>
+        keys.has(getDisplayItemVirtualKey(item)),
+      );
+      return index < 0 ? -1 : index + headerOffset;
+    }, [
+      useVirtualScroll,
+      prepended,
+      olderHistoryAnchor,
+      virtualizerItems,
+      headerOffset,
+    ]);
     const virtualizer = useVirtualizer({
       ...initialReading,
       initialOffset: () =>
@@ -5398,6 +5452,7 @@ export const MessageList = memo(
         if (
           entry ||
           !shouldFollow.current ||
+          olderHistoryLoadInFlight.current ||
           restoringOlderHistoryRef.current ||
           frozenViewportRef.current ||
           !element.ownerDocument.defaultView?.ResizeObserver
@@ -5413,6 +5468,9 @@ export const MessageList = memo(
         );
       },
       overscan,
+      ...(historyRowIndex >= 0
+        ? { rangeExtractor: (range) => historyRange(range, historyRowIndex) }
+        : {}),
       anchorTo: 'end',
       useFlushSync: false,
       useAnimationFrameWithResizeObserver: true,
@@ -5438,7 +5496,12 @@ export const MessageList = memo(
     const measureVirtualRow = useCallback(
       (node: HTMLDivElement | null) => {
         virtualizer.measureElement(node);
-        if (!node || !restoringOlderHistoryRef.current) return;
+        if (
+          !node ||
+          (!olderHistoryLoadInFlight.current &&
+            !restoringOlderHistoryRef.current)
+        )
+          return;
         const index = Number(node.dataset.index);
         if (
           Number.isFinite(index) &&
@@ -5450,18 +5513,22 @@ export const MessageList = memo(
       [getItemKey, virtualizer],
     );
     useLayoutEffect(() => {
-      if (!olderHistoryAnchor) return;
-      const current = containerRef.current;
       if (
-        olderHistoryAnchor.rowKey &&
-        !hasVisibleRowKey(olderHistoryAnchor.rowKey)
-      ) {
+        !olderHistoryAnchor ||
+        olderHistoryAnchor.generation !== olderHistoryLoadGeneration.current
+      )
+        return;
+      const current = containerRef.current;
+      const position = beforePrepend.current ?? olderHistoryAnchor.position;
+      const { rows } = position;
+      const firstRow = rows[0];
+      if (firstRow && !hasVisibleRowKey(firstRow.key)) {
         // The anchor row can vanish because its turn collapsed while the page
         // was loading (a turn completed by pagination). Re-expand that turn so
         // the anchor can be restored instead of dropping the reader's position.
         const anchorTurnId = turnIdOfMessageRow(
           rawMessagesRef.current,
-          olderHistoryAnchor.rowKey,
+          firstRow.key,
         );
         if (
           anchorTurnId !== undefined &&
@@ -5480,22 +5547,22 @@ export const MessageList = memo(
             setPaginatedExpandedTurns((prev) =>
               prev.has(anchorTurnId) ? prev : new Set(prev).add(anchorTurnId),
             );
-            // A page extending the turn's aggregated run re-keys the captured
-            // row, so anchor on the turn's user row instead: the re-expanded
-            // turn always renders it, and the restore path then adjusts the
-            // scroll position rather than dropping the anchor.
             setOlderHistoryAnchor((anchor) =>
-              anchor ? { ...anchor, rowKey: `msg:${anchorTurnId}` } : anchor,
+              anchor
+                ? { ...anchor, fallbackKey: `msg:${anchorTurnId}` }
+                : anchor,
             );
             return;
           }
+          discardOlderHistoryAnchor();
+          return;
         }
         // Or the anchor row vanished because the prepended page grew a
         // background-round run past MIN_FOLDED_BACKGROUND_ROUNDS and folded
         // the anchor into a newly-collapsed group. Re-expand that group unless
         // the user explicitly collapsed it so the reader's position holds.
-        if (olderHistoryAnchor.rowKey.startsWith('msg:')) {
-          const anchorMsgId = olderHistoryAnchor.rowKey.slice('msg:'.length);
+        if (firstRow.key.startsWith('msg:')) {
+          const anchorMsgId = firstRow.key.slice('msg:'.length);
           const collapsedBgGroupId = findCollapsedBackgroundRoundGroupId(
             visibleItems,
             anchorMsgId,
@@ -5515,21 +5582,27 @@ export const MessageList = memo(
           if (expandForAnchor(visibleItems, anchorMsgId)) return;
         }
         if (
-          olderHistoryAnchor.generation === olderHistoryLoadGeneration.current
+          !rows.slice(1).some((row) => hasVisibleRowKey(row.key)) &&
+          !(
+            olderHistoryAnchor.fallbackKey &&
+            hasVisibleRowKey(olderHistoryAnchor.fallbackKey)
+          )
         ) {
           discardOlderHistoryAnchor();
+          return;
         }
-        return;
       }
-      if (!olderHistoryAnchor.settled) return;
+      if (!olderHistoryAnchor.settled && !prepended) return;
       if (!current) {
         olderHistoryLoadInFlight.current = false;
         setOlderHistoryAnchor(null);
         return;
       }
-      const unchanged = olderHistoryAnchor.virtual
-        ? mergedMessages.length === olderHistoryAnchor.messageCount
-        : current.scrollHeight === olderHistoryAnchor.scrollHeight;
+      const unchanged =
+        !prepended &&
+        (olderHistoryAnchor.virtual
+          ? mergedMessages.length === olderHistoryAnchor.messageCount
+          : current.scrollHeight === position.scrollHeight);
       if (unchanged) {
         olderHistoryLoadInFlight.current = false;
         if (olderHistoryAnchorFrame.current !== undefined) return;
@@ -5566,42 +5639,33 @@ export const MessageList = memo(
         cancelAnimationFrame(olderHistoryAnchorFrame.current);
         olderHistoryAnchorFrame.current = undefined;
       }
-      olderHistoryAnchorFrame.current = requestAnimationFrame(() => {
-        olderHistoryAnchorFrame.current = undefined;
-        if (
-          olderHistoryAnchor.generation !== olderHistoryLoadGeneration.current
-        ) {
-          return;
-        }
-        if (
-          olderHistoryAnchor.rowKey &&
-          !hasVisibleRowKey(olderHistoryAnchor.rowKey)
-        ) {
+      restoreHistoryPosition(current, position, olderHistoryAnchor.fallbackKey);
+      if (!olderHistoryAnchor.settled) return;
+      if (
+        useVirtualScroll &&
+        historyRowIndex >= 0 &&
+        Math.abs(current.scrollTop - (virtualizer.scrollOffset ?? 0)) > 1
+      ) {
+        olderHistoryAnchorFrame.current = requestAnimationFrame(() => {
+          olderHistoryAnchorFrame.current = undefined;
+          if (
+            olderHistoryAnchor.generation !== olderHistoryLoadGeneration.current
+          )
+            return;
           olderHistoryLoadInFlight.current = false;
           setOlderHistoryAnchor(null);
-          return;
-        }
-        const anchorRow = olderHistoryAnchor.rowKey
-          ? Array.from(
-              current.querySelectorAll<HTMLElement>('[data-message-row-key]'),
-            ).find(
-              (row) => row.dataset.messageRowKey === olderHistoryAnchor.rowKey,
-            )
-          : undefined;
-        if (anchorRow && olderHistoryAnchor.rowTop !== undefined) {
-          current.scrollTop +=
-            anchorRow.getBoundingClientRect().top - olderHistoryAnchor.rowTop;
-        } else {
-          current.scrollTop =
-            olderHistoryAnchor.scrollTop +
-            Math.max(0, current.scrollHeight - olderHistoryAnchor.scrollHeight);
-        }
-        olderHistoryLoadInFlight.current = false;
-        setOlderHistoryAnchor(null);
-      });
+        });
+        return;
+      }
+      olderHistoryLoadInFlight.current = false;
+      setOlderHistoryAnchor(null);
     }, [
       discardOlderHistoryAnchor,
       hasVisibleRowKey,
+      prepended,
+      historyRowIndex,
+      useVirtualScroll,
+      virtualizer,
       mergedMessages.length,
       olderHistoryAnchor,
       visibleItems,
@@ -5975,7 +6039,7 @@ export const MessageList = memo(
     }, [visibleItems, headerOffset, performScrollToRow, expandContainer]);
 
     const loadOlderHistory = useCallback(
-      async (allowRetry = false, force = false) => {
+      async (userInitiated = false, force = false) => {
         const el = containerRef.current;
         if (
           !el ||
@@ -5983,7 +6047,7 @@ export const MessageList = memo(
           loadingOlderHistory ||
           olderHistoryLoadInFlight.current ||
           (historyPaginationError && !force) ||
-          (olderHistoryRetryBlocked.current && !allowRetry)
+          (olderHistoryRetryBlocked.current && !userInitiated)
         ) {
           return;
         }
@@ -5995,65 +6059,23 @@ export const MessageList = memo(
           olderHistoryAnchorFrame.current = undefined;
         }
         setSuppressOlderHistoryLoadingStatus(!force);
-        let virtualAnchor:
-          | {
-              rowKey: string;
-              rowTop: number;
-            }
-          | undefined;
         if (useVirtualScroll) {
-          // Pick the first `msg:` row (matching the non-virtual path below) so
-          // a leading `bgr:` / `tc:` collapse row never becomes an unresolvable
-          // anchor when older history extends that group.
-          let anchorIdx = headerOffset;
-          const currentVisibleItems = scrollToMessageState.current.visibleItems;
-          for (let i = 0; i < currentVisibleItems.length; i++) {
-            if (
-              getDisplayItemVirtualKey(currentVisibleItems[i]!).startsWith(
-                'msg:',
-              )
-            ) {
-              anchorIdx = headerOffset + i;
-              break;
-            }
-          }
-          const firstMessageKey = String(getItemKey(anchorIdx));
-          let remainingFrames = OLDER_HISTORY_ANCHOR_WAIT_FRAMES;
-          virtualAnchor = await new Promise<
-            | {
-                rowKey: string;
-                rowTop: number;
-              }
-            | undefined
-          >((resolve) => {
-            const waitForTopRange = () => {
-              olderHistoryAnchorWaitFrame.current = undefined;
-              if (
-                generation !== olderHistoryLoadGeneration.current ||
-                containerRef.current !== el ||
-                !hasVisibleRowKey(firstMessageKey) ||
-                remainingFrames-- <= 0
-              ) {
-                resolve(undefined);
-                return;
-              }
-              const firstMessageRow = Array.from(
-                el.querySelectorAll<HTMLElement>('[data-message-row-key]'),
-              ).find((row) => row.dataset.messageRowKey === firstMessageKey);
-              if (firstMessageRow) {
-                resolve({
-                  rowKey: firstMessageKey,
-                  rowTop: firstMessageRow.getBoundingClientRect().top,
-                });
-              } else {
-                olderHistoryAnchorWaitFrame.current =
-                  requestAnimationFrame(waitForTopRange);
-              }
-            };
-            olderHistoryAnchorWaitFrame.current =
-              requestAnimationFrame(waitForTopRange);
-          });
-          if (!virtualAnchor) {
+          // A leading tool group can change its key when the page arrives.
+          const first = scrollToMessageState.current.visibleItems.findIndex(
+            (item) => getDisplayItemVirtualKey(item).startsWith('msg:'),
+          );
+          const key = String(getItemKey(headerOffset + Math.max(0, first)));
+          const topMounted = await waitForHistoryRow(
+            el,
+            key,
+            olderHistoryAnchorWaitFrame,
+            OLDER_HISTORY_ANCHOR_WAIT_FRAMES,
+            () =>
+              generation === olderHistoryLoadGeneration.current &&
+              containerRef.current === el &&
+              hasVisibleRowKey(key),
+          );
+          if (!topMounted) {
             if (generation === olderHistoryLoadGeneration.current) {
               olderHistoryLoadInFlight.current = false;
               pendingOlderHistoryTopLoad.current = undefined;
@@ -6062,37 +6084,30 @@ export const MessageList = memo(
             return;
           }
         }
-        const previousHeight = el.scrollHeight;
-        const previousTop = el.scrollTop;
-        const viewportTop = el.getBoundingClientRect().top;
-        const anchorRow = virtualAnchor
-          ? undefined
-          : Array.from(
-              el.querySelectorAll<HTMLElement>('[data-message-row-key]'),
-            ).find((row) => {
-              const key = row.dataset.messageRowKey;
-              return (
-                key !== undefined &&
-                key.startsWith('msg:') &&
-                row.getBoundingClientRect().bottom > viewportTop
-              );
-            });
+        const position = captureHistoryPosition(el);
+        beforePrepend.current = null;
         followPausedByUserRef.current = true;
-        setOlderHistoryAnchor({
-          scrollHeight: previousHeight,
-          scrollTop: previousTop,
+        const anchor = {
+          position,
+          head: historyHead,
           messageCount: mergedMessages.length,
           virtual: useVirtualScroll,
           settled: false,
           generation,
-          ...(virtualAnchor ??
-            (anchorRow
-              ? {
-                  rowKey: anchorRow.dataset.messageRowKey,
-                  rowTop: anchorRow.getBoundingClientRect().top,
-                }
-              : {})),
-        });
+        };
+        if (userInitiated) {
+          await new Promise<void>((ready) => {
+            setOlderHistoryAnchor({ ...anchor, ready });
+          });
+          if (
+            generation !== olderHistoryLoadGeneration.current ||
+            containerRef.current !== el
+          )
+            return;
+        } else {
+          // Underfill already runs during layout, with no reading offset to lose.
+          setOlderHistoryAnchor(anchor);
+        }
         try {
           // Remember which messages were on screen before the page arrives so
           // a turn the daemon split across pages (tail shown first, head
@@ -6134,6 +6149,7 @@ export const MessageList = memo(
         loadingOlderHistory,
         onLoadOlderHistory,
         historyPaginationError,
+        historyHead,
         getItemKey,
         hasVisibleRowKey,
         headerOffset,
@@ -6153,14 +6169,7 @@ export const MessageList = memo(
     useLayoutEffect(() => {
       const pending = pendingPaginationTurnCompares.current;
       if (pending.size === 0) return;
-      // Skip locally-injected messages (recap ids `local-*`): /recap re-pins
-      // them at index 0 on every render and pagination cannot move them, so
-      // they never reflect a page landing and would pin the head-change check
-      // forever, wedging split-turn detection for the rest of the session.
-      const first = messages.find(
-        (message) => !message?.id.startsWith('local-'),
-      );
-      if (!first) return;
+      if (!historyHead) return;
       const oldest = pending.entries().next().value;
       if (!oldest) return;
       const [generation, compare] = oldest;
@@ -6171,7 +6180,7 @@ export const MessageList = memo(
       // Compare raw message ids, not the compact-mode aggregate ids: a page
       // that extends an aggregated run re-keys the synthetic summary id, but
       // the run members keep their daemon ids.
-      if (compare.ids.has(first.id)) return;
+      if (compare.ids.has(historyHead)) return;
       const newTurnIds: string[] = [];
       for (let i = 0; i < messages.length; i++) {
         const message = messages[i];
@@ -6224,7 +6233,7 @@ export const MessageList = memo(
           if (message) remaining.ids.add(message.id);
         }
       }
-    }, [messages]);
+    }, [historyHead, messages]);
 
     useEffect(() => {
       const pendingGeneration = pendingOlderHistoryTopLoad.current;
@@ -6909,6 +6918,7 @@ export const MessageList = memo(
               showAssistantActions={
                 displayItem.message.role === 'assistant' &&
                 (agentReply ||
+                  splitAnswerId === displayItem.message.id ||
                   finalAssistantTurnIdByAssistantId.has(displayItem.message.id))
               }
               assistantFooterAlwaysVisible={
@@ -6919,6 +6929,7 @@ export const MessageList = memo(
               showAssistantBranch={
                 displayItem.message.role === 'assistant' &&
                 !agentReply &&
+                finalAssistantTurnId !== undefined &&
                 !isResponding &&
                 branchRecordId !== undefined
               }
@@ -7007,6 +7018,7 @@ export const MessageList = memo(
         visibleItems,
         flashTarget,
         finalAssistantTurnIdByAssistantId,
+        splitAnswerId,
         latestFinalAssistantTurnId,
         assistantFeedbackEnabled,
         assistantFeedbackHeadById,
@@ -7039,8 +7051,14 @@ export const MessageList = memo(
 
     const getRowClassName = useCallback(
       (item?: DisplayItem): string | undefined =>
-        item ? getChatRowClassName(item) : undefined,
-      [],
+        collapseEnabled &&
+        item?.type === 'message' &&
+        item.message.id === splitAnswerId
+          ? styles.turnAnswerRow
+          : item
+            ? getChatRowClassName(item)
+            : undefined,
+      [collapseEnabled, splitAnswerId],
     );
     const autoScrollContentSignal = useVirtualScroll
       ? totalVirtualSize
@@ -7219,6 +7237,12 @@ export const MessageList = memo(
               data-web-shell-message-list
               onClickCapture={handleDisclosureClickCapture}
             >
+              <HistoryScrollSnapshot
+                head={historyHead}
+                list={containerRef}
+                pending={!!olderHistoryAnchor}
+                position={beforePrepend}
+              />
               {showLoadingSkeleton && (
                 <LoadingTranscriptSkeleton label={t('editor.sessionLoading')} />
               )}
