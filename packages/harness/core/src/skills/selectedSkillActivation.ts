@@ -14,7 +14,6 @@ import {
 } from '../protocol/transcript/conversions.js';
 import { isWorkflowSkill } from '../workflows/workflow-skills.js';
 import {
-  buildSkillTelemetryData,
   activateInlineSkill,
 } from './inlineSkillActivation.js';
 import type { DirectSkillActivation } from './skillActivationTelemetry.js';
@@ -145,8 +144,18 @@ export async function activateSelectedSkills(
     }
     messages.push(
       createUserMessage(outcome.result.metadataContent),
-      createUserMessage(outcome.result.skillBodyContent, { isMeta: true }),
+      createUserMessage(outcome.result.skillBodyContent, {
+        isMeta: true,
+        ...(outcome.result.invokedSkill
+          ? { invokedSkill: outcome.result.invokedSkill }
+          : {}),
+      }),
     );
+    if (outcome.result.scopedVariantReminder) {
+      messages.push(
+        createUserMessage(outcome.result.scopedVariantReminder, { isMeta: true }),
+      );
+    }
     call.markInjected();
     await call.succeed({
       success: true,
@@ -157,10 +166,8 @@ export async function activateSelectedSkills(
       skillName: skill.name,
       activationSource: 'selected_skills',
       commit: outcome.result.commit,
-      telemetryData: {
-        ...buildSkillTelemetryData(skill),
-        ...outcome.result.dedupTelemetry,
-      },
+      bodyDedupHit:
+        outcome.result.dedupTelemetry?.['skill_body_dedup_hit'] === true,
     });
     for (const tool of skill.allowedTools ?? []) allowedTools.add(tool);
     if (skill.model) model = skill.model;

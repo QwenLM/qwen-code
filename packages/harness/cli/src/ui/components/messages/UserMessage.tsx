@@ -38,6 +38,9 @@ export const UserMessage: React.FC<UserMessageProps> = ({ text, width }) => {
       .split('\n')
       .map((line) => {
         const transformations = calculateTransformationsForLine(line);
+        if (transformations.length === 0) {
+          return line;
+        }
         // We pass a cursor position of [-1, -1] so that no transformations are expanded (e.g. images remain collapsed)
         const { transformedLine } = calculateTransformedLine(
           line,

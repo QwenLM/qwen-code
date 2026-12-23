@@ -86,6 +86,7 @@ export {
 };
 
 import { Storage } from '../config/storage.js';
+import { migrateSessionWorkflowArtifacts } from '../agents/workflow-artifact-migration.js';
 import { removeWorktreeSidecarsAndSnapshotsSync } from './worktree-snapshot-prune.js';
 import {
   commitUsageBeforeTranscriptDeletion,
@@ -460,6 +461,8 @@ export interface SessionTranscriptParentIdentity {
  * Pagination options for listing sessions.
  */
 export interface ListSessionsOptions {
+  /** Apply per-request visibility before consuming a page or search slot. */
+  includeSession?: (sessionId: string) => Promise<boolean>;
   /**
    * Cursor for pagination, as returned by {@link ListSessionsResult.nextCursor}.
    * Either the composite `"<mtime>|<name>"` form, or the legacy numeric mtime
@@ -3235,7 +3238,11 @@ export class SessionService {
     const matchingNames = fileNames.filter((name) =>
       SESSION_FILE_PATTERN.test(name),
     );
-    if (forCatalog && matchingNames.length >= getRustSessionScanMinFiles()) {
+    if (
+      forCatalog &&
+      !options.includeSession &&
+      matchingNames.length >= getRustSessionScanMinFiles()
+    ) {
       const rustResult = await this.listSessionsWithRustCatalog({
         ...options,
         chatsDir,
@@ -3378,7 +3385,13 @@ export class SessionService {
         }
         throw error;
       }
-      if (item) items.push(item);
+      if (
+        item &&
+        (!options.includeSession ||
+          (file.name === item.sessionId + '.jsonl' &&
+            (await options.includeSession(item.sessionId))))
+      )
+        items.push(item);
     }
     signal?.throwIfAborted();
     if (isArchived) await this.archiveMeta.all(items, signal);
@@ -5993,6 +6006,21 @@ export class SessionService {
         assertCleanupOwned();
         await clearRuntimeStatus(runtimeStatus);
         await this.removeSessionOrganization(sessionId, assertCleanupOwned);
+      }
+      try {
+        assertCleanupOwned();
+        await migrateSessionWorkflowArtifacts(
+          this.storage,
+          target.storage,
+          moves.map(({ sessionId }) => sessionId),
+          {
+            assertCleanupOwned,
+            warn: (message) => this.warn(`moveSessions: ${message}`),
+          },
+        );
+      } catch (error) {
+        assertCleanupOwned();
+        this.warn(`moveSessions: failed to move workflow artifacts: ${error}`);
       }
     } finally {
       try {

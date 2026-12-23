@@ -7,6 +7,105 @@
 // Japanese translations for Qwen Code CLI
 
 export default {
+  'Video service quota or balance exhausted. Check your credits and billing.':
+    '動画サービスの利用枠または残高が不足しています。利用枠と請求内容を確認してください。',
+  'Reopen this session to resume tracking.':
+    'セッションを開き直して追跡を再開してください。',
+  'Reopen this session to resume downloading.':
+    'セッションを開き直してダウンロードを再開してください。',
+  'Invalid video status response. Check the Base URL and video protocol, then reopen this session to resume.':
+    '動画の状態応答が無効です。ベース URL と動画プロトコルを確認し、セッションを開き直してください。',
+  'Video task {{taskId}} completed.': '動画タスク {{taskId}} が完了しました。',
+  'Video task {{taskId}} partially completed.':
+    '動画タスク {{taskId}} が一部完了しました。',
+  'Video task {{taskId}} failed.': '動画タスク {{taskId}} が失敗しました。',
+  'Browse files with /artifacts.': '/artifacts でファイルを確認できます。',
+  'Video file': '動画ファイル',
+  'Last frame': '最終フレーム',
+  'No failed video download to retry.':
+    '再試行できる動画ダウンロードはありません。',
+  'Video download retry started.': '動画の再ダウンロードを開始しました。',
+  'Could not retry the video download.':
+    '動画を再ダウンロードできませんでした。',
+  'No background tasks.': 'バックグラウンドタスクはありません。',
+  'Background tasks ({{count}} total)':
+    'バックグラウンドタスク（計 {{count}} 件）',
+  'Tip: focus the Background tasks pill in the footer (use ↓ from an empty composer) and press Enter for the interactive dialog with detail view + live updates.':
+    'ヒント：空の入力欄で ↓ を押して下部のバックグラウンドタスクを選択し、Enter で詳細と進捗を表示します。',
+  videos: '動画',
+  'text to video': 'テキストから動画',
+  'frames to video': 'フレームから動画',
+  'reference to video': '参照素材から動画',
+  'video editing': '動画編集',
+  'video extension': '動画延長',
+  submitting: '送信中',
+  submission_unknown: '送信結果不明',
+  queued: '待機中',
+  running: '実行中',
+  downloading: 'ダウンロード中',
+  download_failed: 'ダウンロード失敗',
+  publishing: '公開中',
+  partial: '一部完了',
+  completed: '完了',
+  failed: '失敗',
+  unavailable: '利用不可',
+  paused: '一時停止中',
+  pending: '保留中',
+  saved: '保存済み',
+  registered: '登録済み',
+  '1 task done': '1 件のタスクが完了',
+  '{{count}} tasks done': '{{count}} 件のタスクが完了',
+  'Video generation failed or was canceled.':
+    '動画生成が失敗したかキャンセルされました。',
+  'Remote video task is no longer available.':
+    'リモートの動画タスクは利用できなくなりました。',
+  'Video saved. Last frame unavailable.':
+    '動画を保存しました。最終フレームは利用できません。',
+  'Last frame saved. Video unavailable.':
+    '最終フレームを保存しました。動画は利用できません。',
+  'Some generated files could not be downloaded.':
+    '一部の生成ファイルをダウンロードできませんでした。',
+  'Video task tracking paused. Reopen this session to retry.':
+    '動画タスクの追跡を一時停止しました。セッションを開き直して再試行してください。',
+  'Restore the original video route and credentials to resume.':
+    '再開するには元の動画サービス設定と認証情報を復元してください。',
+  'Restore video service authorization to resume.':
+    '再開するには動画サービスの認証を復元してください。',
+  'Status temporarily unavailable. Retrying.':
+    '一時的に状態を取得できません。再試行しています。',
+  'File saved. Reopen this session to retry artifact registration.':
+    'ファイルを保存しました。セッションを開き直して成果物の登録を再試行してください。',
+  'Saved output is missing or has changed.':
+    '保存したファイルが見つからないか変更されています。',
+  'File saved. Retrying artifact registration.':
+    'ファイルを保存しました。成果物の登録を再試行しています。',
+  'Submission unconfirmed. No provider task ID was received. Background tracking is inactive. Do not resubmit before checking the provider.':
+    '送信は未確認です。プロバイダーのタスク ID がなく、バックグラウンド追跡は無効です。プロバイダーに確認するまで再送しないでください。',
+  Artifacts: '成果物',
+  'Browse files produced across workspace sessions':
+    'ワークスペースの各セッションで生成されたファイルを表示',
+  'Current session': '現在のセッション',
+  'Previous sessions': '過去のセッション',
+  '↑↓ Select · Enter Open · Space Preview · Esc Close':
+    '↑↓ 選択 · Enter 開く · Space プレビュー · Esc 閉じる',
+  '↑↓ Select · Enter Open · Esc Back': '↑↓ 選択 · Enter 開く · Esc 戻る',
+  'Esc Back': 'Esc 戻る',
+  'Loading artifacts…': '成果物を読み込み中…',
+  'No matching artifacts': '一致する成果物がありません',
+  'No artifacts in this workspace': 'このワークスペースに成果物はありません',
+  'Some sessions could not be read.':
+    '一部のセッションを読み込めませんでした。',
+  'Artifacts are unavailable in this workspace.':
+    'このワークスペースでは成果物を利用できません。',
+  'File changed or unavailable. Check the original path and file type.':
+    'ファイルが変更されたか利用できません。元のパスとファイル形式を確認してください。',
+  'Opening files requires a local desktop.':
+    'ファイルを開くにはローカルのデスクトップ環境が必要です。',
+  'Could not open this file. Check the path and default application.':
+    'ファイルを開けません。パスと既定のアプリを確認してください。',
+  'PNG preview unavailable. Press Esc, then Enter to open locally.':
+    'PNG をプレビューできません。Esc、Enter の順に押すとローカルで開きます。',
+  'toolDisplayName.VideoGen': '動画生成',
   Usage: '使用量',
   Account: 'アカウント',
   'Subscription plan': '契約プラン',
