@@ -43,12 +43,15 @@ describe('pathRulesFor — the UI usability and accessibility rule', () => {
     // must remain governed (segment boundaries matter).
     ['src/components/build/BuildStatus.tsx', true],
     ['packages/web/src/components/build/BuildStatus.tsx', true],
+    ['packages/web/src/build/Widget.tsx', true],
+    ['apps/admin/src/out/index.css', true],
     ['src/components/test-panel/Panel.tsx', true],
     ['src/components/latest/Banner.css', true],
     ['src/components/contest/Card.tsx', true],
     ['src/components/myvendor/Modal.tsx', true],
     ['src/testing-panel/App.tsx', true],
     ['src/test-utils-panel/App.tsx', true],
+    ['src/components/Contest.tsx', true],
     // Non-UI code and static HTML stay silent.
     ['src/utils/format.ts', false],
     ['src/utils/format.js', false],
@@ -63,6 +66,17 @@ describe('pathRulesFor — the UI usability and accessibility rule', () => {
     ['src/components/Button.test.tsx', false],
     ['src/components/Button.spec.jsx', false],
     ['src/components/Button.test-utils.tsx', false],
+    ['src/components/Button.test-helpers.tsx', false],
+    ['src/components/Button.test_helpers.tsx', false],
+    ['packages/web-shell/client/voice/useVoiceCapture.test-helpers.tsx', false],
+    [
+      'packages/web-shell/client/components/messages/context-usage-message.test-helpers.tsx',
+      false,
+    ],
+    [
+      'packages/web-shell/client/components/artifacts/trajectory-panel-test-helpers.tsx',
+      false,
+    ],
     ['src/components/Button.mobile.spec.tsx', false],
     ['src/components/Button.stories.tsx', false],
     ['src/components/Button.story.svelte', false],
