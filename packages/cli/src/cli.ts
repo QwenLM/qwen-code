@@ -686,7 +686,8 @@ export async function runCliEntry(
   }
 
   const isRuntimeWorker =
-    route === 'worker' && argv[0] === 'managed-runtime-worker';
+    route === 'worker' &&
+    normalizeServeFastPathArgv(argv)[0] === 'managed-runtime-worker';
   if (route === 'serve' || route === 'default' || isRuntimeWorker) {
     // The bin launcher only enables the cache for its in-process fast paths;
     // direct `node dist/cli.js serve`, default CLI, and managed-runtime-worker
