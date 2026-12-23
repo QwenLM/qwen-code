@@ -742,6 +742,24 @@ export function createJavaManagedAgentProvider(
         };
       },
     },
+    modelHealth: {
+      async query(request, options) {
+        const snapshot = await client.queryModelHealth(
+          request,
+          options?.signal,
+        );
+        if (
+          snapshot.v !== 1 ||
+          typeof snapshot.generatedAt !== 'number' ||
+          typeof snapshot.windowMs !== 'number' ||
+          typeof snapshot.activeSessionWindowMs !== 'number' ||
+          !Array.isArray(snapshot.routes)
+        ) {
+          throw new Error('Invalid Managed model health snapshot');
+        }
+        return snapshot;
+      },
+    },
     modelChange: {
       async queryOptions(sessionId, request) {
         const result = await client.getSessionModels(sessionId, request.signal);
