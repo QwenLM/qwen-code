@@ -25242,9 +25242,7 @@ export function App({
     const onGlobalShortcut = (e: KeyboardEvent) => {
       if (interactionBlocked || isWebTerminalTarget(e)) return;
       if (e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) {
-        if ((e.key === 'l' || e.key === 'y') && hasOpenModalSurface(portalRoot))
-          return;
-        if (e.key === 'l') {
+        if (e.key === 'l' && !hasOpenModalSurface(portalRoot)) {
           e.preventDefault();
           handleClearScreen();
           return;
@@ -25255,7 +25253,7 @@ export function App({
           e.preventDefault();
           return;
         }
-        if (e.key === 'y') {
+        if (e.key === 'y' && !hasOpenModalSurface(portalRoot)) {
           e.preventDefault();
           handleRetry();
           return;
