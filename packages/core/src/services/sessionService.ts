@@ -86,6 +86,7 @@ export {
 };
 
 import { Storage } from '../config/storage.js';
+import { migrateSessionWorkflowArtifacts } from '../agents/workflow-artifact-migration.js';
 import {
   buildWorktreeSnapshotDirIndex,
   removeWorktreeSidecarsAndSnapshots,
@@ -6008,6 +6009,21 @@ export class SessionService {
         assertCleanupOwned();
         await clearRuntimeStatus(runtimeStatus);
         await this.removeSessionOrganization(sessionId, assertCleanupOwned);
+      }
+      try {
+        assertCleanupOwned();
+        await migrateSessionWorkflowArtifacts(
+          this.storage,
+          target.storage,
+          moves.map(({ sessionId }) => sessionId),
+          {
+            assertCleanupOwned,
+            warn: (message) => this.warn(`moveSessions: ${message}`),
+          },
+        );
+      } catch (error) {
+        assertCleanupOwned();
+        this.warn(`moveSessions: failed to move workflow artifacts: ${error}`);
       }
     } finally {
       try {
