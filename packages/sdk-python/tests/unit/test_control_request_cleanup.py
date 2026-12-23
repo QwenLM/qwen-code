@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import gc
+import weakref
 from dataclasses import replace
 from typing import Any
 
@@ -152,19 +153,27 @@ async def test_timeout_during_failed_drain_does_not_leave_unhandled_exception() 
     warnings: list[dict[str, Any]] = []
     loop.set_exception_handler(lambda _loop, context: warnings.append(context))
     transport.block = True
-    task = asyncio.create_task(result.supported_commands())
+    task: asyncio.Task[dict[str, Any] | None] | None = asyncio.create_task(
+        result.supported_commands()
+    )
     try:
         await asyncio.wait_for(transport.entered.wait(), timeout=1)
+        future_ref = weakref.ref(
+            next(iter(result._pending_control_requests.values())).future
+        )
         await _wait_for(lambda: not result._pending_control_requests)
         transport.release.set()
         with pytest.raises(
             ConnectionResetError, match="controlled delayed drain failure"
         ):
+            assert task is not None
             await task
+        # Release the traceback so the loop can report an unobserved exception.
         task = None
         gc.collect()
         await asyncio.sleep(0)
         assert not warnings
+        assert future_ref() is None
         assert not result.is_closed()
     finally:
         transport.release.set()
