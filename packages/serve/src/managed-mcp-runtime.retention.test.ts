@@ -374,4 +374,152 @@ describe('ManagedMcpRuntime bounded operation retention', () => {
     });
     expect(instance.hasUnsettledExtensionOperations()).toBe(false);
   }, 30_000);
+
+  it('keeps a live configuration receipt and catalog recoverable across 1,024 newer operations', async () => {
+    const counterFile = path.join(directory, 'calls-config.log');
+    await writeFile(counterFile, '');
+    const instance = createRuntime([definition('server-1', counterFile)]);
+    const configured = await settled(instance, {
+      kind: 'mcp-configure',
+      sessionKey,
+      operationId: 'cfg-1',
+      serverId: 'server-1',
+      serverRevision: 1,
+      configRevision: 1,
+      definitionDigest,
+      grant: grant('cfg-1'),
+    });
+    const catalog = configured.catalog!;
+
+    for (let i = 0; i < 1024; i += 1) {
+      const view = await instance.invokeTool(
+        runtimeSessionId,
+        invoke(catalog, `after-config-${i}`, `cfg-${i}`),
+      );
+      expect(view.state).toBe('settled');
+    }
+
+    const status = await instance.control(runtimeSessionId, {
+      kind: 'mcp-status',
+      sessionKey,
+      operationId: 'config-status',
+      targetOperationId: 'cfg-1',
+    });
+    expect(status.state).toBe('settled');
+    expect(status.catalog).toEqual(catalog);
+
+    const usable = await instance.invokeTool(
+      runtimeSessionId,
+      invoke(catalog, 'after-config-threshold', 'final'),
+    );
+    expect(usable.state).toBe('settled');
+
+    const revalidated = await settled(instance, {
+      kind: 'mcp-discover',
+      sessionKey,
+      operationId: 'revalidate-same-connection',
+      serverId: catalog.serverId,
+      serverRevision: catalog.serverRevision,
+      connectionGeneration: catalog.connectionGeneration,
+      revalidate: true,
+      grant: grant('cfg-1'),
+    });
+    expect(revalidated.state).toBe('settled');
+    expect(revalidated.catalog?.connectionGeneration).toBe(
+      catalog.connectionGeneration,
+    );
+  }, 30_000);
+
+  it('replays a confirmed mcp-release success after receipt eviction and rejects mismatched retries', async () => {
+    const counter1 = path.join(directory, 'calls-release-1.log');
+    const counter2 = path.join(directory, 'calls-release-2.log');
+    await writeFile(counter1, '');
+    await writeFile(counter2, '');
+    const instance = createRuntime([
+      definition('server-1', counter1),
+      definition('server-2', counter2),
+    ]);
+    const first = (
+      await settled(instance, {
+        kind: 'mcp-configure',
+        sessionKey,
+        operationId: 'cfg-1',
+        serverId: 'server-1',
+        serverRevision: 1,
+        configRevision: 1,
+        definitionDigest,
+        grant: grant('cfg-1'),
+      })
+    ).catalog!;
+    const second = (
+      await settled(instance, {
+        kind: 'mcp-configure',
+        sessionKey,
+        operationId: 'cfg-2',
+        serverId: 'server-2',
+        serverRevision: 1,
+        configRevision: 1,
+        definitionDigest,
+        grant: grant('cfg-2'),
+      })
+    ).catalog!;
+
+    const releaseInput: ManagedMcpControl = {
+      kind: 'mcp-release',
+      sessionKey,
+      operationId: 'cfg-1:release',
+      serverId: 'server-1',
+      serverRevision: 1,
+      connectionGeneration: first.connectionGeneration,
+      grant: grant('cfg-1'),
+    };
+    const released = await settled(instance, releaseInput);
+    expect(released).toMatchObject({
+      operationId: 'cfg-1:release',
+      state: 'settled',
+      response: { released: true },
+    });
+
+    for (let i = 0; i < 1024; i += 1) {
+      const view = await instance.invokeTool(
+        runtimeSessionId,
+        invoke(second, `release-evict-${i}`, `r-${i}`, 'cfg-2'),
+      );
+      expect(view.state).toBe('settled');
+    }
+
+    const status = await instance.control(runtimeSessionId, {
+      kind: 'mcp-status',
+      sessionKey,
+      operationId: 'release-status',
+      targetOperationId: releaseInput.operationId,
+    });
+    expect(status).toEqual(released);
+
+    expect(await instance.control(runtimeSessionId, releaseInput)).toEqual(
+      released,
+    );
+
+    await expect(
+      instance.control(runtimeSessionId, {
+        ...releaseInput,
+        connectionGeneration: first.connectionGeneration + 1,
+        grant: grant('cfg-1'),
+      }),
+    ).rejects.toMatchObject({ code: 'managed_mcp_operation_conflict' });
+    await expect(
+      instance.control('other-runtime-session', releaseInput),
+    ).rejects.toMatchObject({ code: 'managed_mcp_operation_conflict' });
+    expect(
+      await instance.control('other-runtime-session', {
+        kind: 'mcp-status',
+        sessionKey,
+        operationId: 'release-status-other',
+        targetOperationId: releaseInput.operationId,
+      }),
+    ).toEqual({
+      operationId: releaseInput.operationId,
+      state: 'outcome_unknown',
+    });
+  }, 30_000);
 });

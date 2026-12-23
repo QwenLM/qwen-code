@@ -96,6 +96,7 @@ interface Connection {
 interface Operation {
   readonly fingerprint: string;
   readonly runtimeSessionId: string;
+  readonly kind: ManagedMcpControl['kind'];
   readonly operationId: string;
   readonly sessionId: string;
   control?: ManagedMcpControl;
@@ -298,10 +299,16 @@ export class ManagedMcpRuntime {
   private readonly operations = new Map<string, Operation>();
   // Keep lightweight dedupe tombstones (64-byte SHA-256 fingerprint + session)
   // when heavy settled receipts are evicted past MAX_OPERATIONS so retrying an
-  // already-executed call never re-invokes the underlying MCP tool.
+  // already-executed call never re-invokes the underlying MCP tool. Confirmed
+  // `mcp-release` successes also keep their tiny replay view so delayed drain
+  // retries can still observe `released: true`.
   private readonly evictedOperations = new Map<
     string,
-    { readonly runtimeSessionId: string; readonly fingerprint: string }
+    {
+      readonly runtimeSessionId: string;
+      readonly fingerprint: string;
+      readonly replayView?: ManagedMcpOperationView;
+    }
   >();
   private readonly gates = new ManagedOperationGrantGate();
   private readonly fileHistorySessions = new Set<string>();
@@ -562,17 +569,25 @@ export class ManagedMcpRuntime {
     )
       throw new ManagedMcpError('managed_mcp_tool_requires_execution');
     if (control.kind === 'mcp-status' || control.kind === 'mcp-cancel') {
-      const existing = this.operations.get(
-        `${scope(control.sessionKey)}\0${control.targetOperationId}`,
-      );
-      if (!existing || existing.runtimeSessionId !== runtimeSessionId)
-        return {
-          operationId: control.targetOperationId,
-          state: 'outcome_unknown',
-        };
-      // SDK servers suppress replies after native cancellation. Keep observing
-      // the original request so cancellation cannot destroy settlement evidence.
-      return structuredClone(existing.view);
+      const key = `${scope(control.sessionKey)}\0${control.targetOperationId}`;
+      const existing = this.operations.get(key);
+      if (existing) {
+        if (existing.runtimeSessionId !== runtimeSessionId)
+          return {
+            operationId: control.targetOperationId,
+            state: 'outcome_unknown',
+          };
+        // SDK servers suppress replies after native cancellation. Keep observing
+        // the original request so cancellation cannot destroy settlement evidence.
+        return structuredClone(existing.view);
+      }
+      const evicted = this.evictedOperations.get(key);
+      if (evicted?.runtimeSessionId === runtimeSessionId && evicted.replayView)
+        return structuredClone(evicted.replayView);
+      return {
+        operationId: control.targetOperationId,
+        state: 'outcome_unknown',
+      };
     }
     if (!('grant' in control)) throw new ManagedMcpError('managed_mcp_invalid');
     const key = `${scope(control.sessionKey)}\0${control.operationId}`;
@@ -594,6 +609,7 @@ export class ManagedMcpRuntime {
         evicted.fingerprint !== content
       )
         throw new ManagedMcpError('managed_mcp_operation_conflict');
+      if (evicted.replayView) return structuredClone(evicted.replayView);
       return {
         operationId: control.operationId,
         state: 'outcome_unknown',
@@ -684,6 +700,7 @@ export class ManagedMcpRuntime {
     const operation: Operation = {
       fingerprint: content,
       runtimeSessionId,
+      kind: control.kind,
       operationId: control.operationId,
       sessionId: control.sessionKey.sessionId,
       control,
@@ -1380,20 +1397,46 @@ export class ManagedMcpRuntime {
     }
   }
 
+  private isRecoverableConfigure(operation: Operation): boolean {
+    if (operation.kind !== 'mcp-configure') return false;
+    const catalog = operation.view.catalog;
+    if (!catalog || operation.view.state !== 'settled') return false;
+    const connection = this.connections.get(
+      bindingKey(
+        operation.runtimeSessionId,
+        catalog.serverId,
+        catalog.serverRevision,
+        catalog.connectionGeneration,
+      ),
+    );
+    return connection !== undefined && !connection.closed;
+  }
+
   private pruneSettledOperations(): void {
     if (this.operations.size < MAX_OPERATIONS) return;
     for (const [opKey, entry] of this.operations) {
       if (this.operations.size < MAX_OPERATIONS) break;
       // Only evict settled receipts; running and outcome_unknown entries may
       // still represent unsettled extension holds or slow-release closes.
-      // Preserve a compact fingerprint tombstone so retries never re-execute.
-      if (entry.view.state === 'settled') {
-        this.evictedOperations.set(opKey, {
-          runtimeSessionId: entry.runtimeSessionId,
-          fingerprint: entry.fingerprint,
-        });
-        this.operations.delete(opKey);
-      }
+      if (entry.view.state !== 'settled') continue;
+      // Keep configuration receipts whose connection is still recoverable
+      // (e.g. a parked session) queryable so HostedMcpSession.install can
+      // compare the original catalog and revalidate the same connection.
+      if (this.isRecoverableConfigure(entry)) continue;
+      // Preserve a compact fingerprint tombstone so retries never re-execute;
+      // confirmed `mcp-release` successes retain their tiny replay view so a
+      // delayed drain retry still observes `released: true`.
+      const replayView =
+        entry.kind === 'mcp-release' &&
+        entry.view.response?.['released'] === true
+          ? entry.view
+          : undefined;
+      this.evictedOperations.set(opKey, {
+        runtimeSessionId: entry.runtimeSessionId,
+        fingerprint: entry.fingerprint,
+        ...(replayView ? { replayView: structuredClone(replayView) } : {}),
+      });
+      this.operations.delete(opKey);
     }
   }
 
