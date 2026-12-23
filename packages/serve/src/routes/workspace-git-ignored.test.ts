@@ -1016,4 +1016,26 @@ describe('getGitIgnoredPaths caching and invalidation', () => {
     expect(second).toEqual(['a.log', 'a.tmp']);
     expect(exec).toHaveBeenCalledTimes(2);
   });
+
+  it('caches repos whose .git/config exceeds 64 KiB', async () => {
+    const cfgPath = path.join(repo, '.git', 'config');
+    const stanzas = Array.from(
+      { length: 1200 },
+      (_, i) =>
+        `[branch "p-${i}"]\n\tremote = origin\n\tmerge = refs/heads/p-${i}\n`,
+    ).join('');
+    await fs.writeFile(path.join(repo, '.gitignore'), '*.log\n');
+    await fs.appendFile(cfgPath, stanzas);
+    expect((await fs.stat(cfgPath)).size).toBeGreaterThan(64 * 1024);
+
+    const exec = vi.mocked(execFile);
+    exec.mockClear();
+    expect(
+      await getGitIgnoredPaths(repo, ['a.log', 'a.ts'], process.env),
+    ).toEqual(['a.log']);
+    expect(
+      await getGitIgnoredPaths(repo, ['a.log', 'a.ts'], process.env),
+    ).toEqual(['a.log']);
+    expect(exec).toHaveBeenCalledTimes(1);
+  });
 });

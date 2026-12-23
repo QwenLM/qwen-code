@@ -325,6 +325,25 @@ interface WorkspaceStatusExpected {
   sha256?: string | number | boolean | null;
 }
 
+const UNMATCHED_WORKSPACE_DROP_LOG_WINDOW_MS = 60_000;
+const MAX_UNMATCHED_WORKSPACE_DROP_LOG_KEYS = 256;
+
+function normalizeUnmatchedWorkspaceDropKey(
+  workspacePath: string | undefined,
+): string {
+  const normalized = (workspacePath ?? '')
+    .replace(/\\/g, '/')
+    .replace(/\/+/g, '/')
+    .replace(/^(?:\.\/)+/, '');
+  const worktreeMatch = normalized.match(
+    /^(.*\/)?(\.qwen\/worktrees\/[^/]+|\.worktrees\/[^/]+)(?:\/|$)/,
+  );
+  if (worktreeMatch) {
+    return `${worktreeMatch[1] ?? ''}${worktreeMatch[2]}`;
+  }
+  return normalized;
+}
+
 export class SessionArtifactStore {
   private readonly sessionId: string;
   private readonly workspaceCwd: string;
@@ -335,6 +354,10 @@ export class SessionArtifactStore {
     | string
     | (() => string | undefined | Promise<string | undefined>);
   private readonly artifacts: Map<string, StoredArtifact>;
+  private readonly unmatchedWorkspaceDropLogState = new Map<
+    string,
+    { lastLoggedAt: number; suppressed: number }
+  >();
   private receivedSeq = 0;
   private insertSeq = 0;
   private persistenceSeq = 0;
@@ -489,6 +512,42 @@ export class SessionArtifactStore {
     return this.artifacts.size;
   }
 
+  private logUnmatchedWorkspaceDrop(workspacePath: string | undefined): void {
+    const key = normalizeUnmatchedWorkspaceDropKey(workspacePath);
+    const now = Date.now();
+    const existing = this.unmatchedWorkspaceDropLogState.get(key);
+    if (
+      existing &&
+      now >= existing.lastLoggedAt &&
+      now - existing.lastLoggedAt < UNMATCHED_WORKSPACE_DROP_LOG_WINDOW_MS
+    ) {
+      existing.suppressed += 1;
+      this.unmatchedWorkspaceDropLogState.delete(key);
+      this.unmatchedWorkspaceDropLogState.set(key, existing);
+      return;
+    }
+    const suppressed = existing?.suppressed ?? 0;
+    if (existing) {
+      this.unmatchedWorkspaceDropLogState.delete(key);
+    } else if (
+      this.unmatchedWorkspaceDropLogState.size >=
+      MAX_UNMATCHED_WORKSPACE_DROP_LOG_KEYS
+    ) {
+      const oldest = this.unmatchedWorkspaceDropLogState.keys().next().value;
+      if (oldest !== undefined) {
+        this.unmatchedWorkspaceDropLogState.delete(oldest);
+      }
+    }
+    this.unmatchedWorkspaceDropLogState.set(key, {
+      lastLoggedAt: now,
+      suppressed: 0,
+    });
+    const suffix = suppressed > 0 ? ` suppressed=${suppressed}` : '';
+    writeStderrLine(
+      `[artifacts] session=${this.sessionId} action=dropped reason="unmatched workspace update" workspacePath=${JSON.stringify(workspacePath ?? '')}${suffix}`,
+    );
+  }
+
   async get(artifactId: string): Promise<DaemonSessionArtifact | undefined> {
     return this.enqueue(async () => {
       const artifact = this.artifacts.get(artifactId);
@@ -527,9 +586,7 @@ export class SessionArtifactStore {
       for (const input of inputs) {
         try {
           if (await this.isUnmatchedWorkspaceUpdate(input)) {
-            writeStderrLine(
-              `[artifacts] session=${this.sessionId} action=dropped reason="unmatched workspace update" workspacePath=${JSON.stringify(input.workspacePath ?? '')}`,
-            );
+            this.logUnmatchedWorkspaceDrop(input.workspacePath);
             continue;
           }
           const expanded = await this.expandWorkspaceDirectoryInput(input);
