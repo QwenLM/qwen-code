@@ -137,6 +137,12 @@ describe('InboxEvents', () => {
     expect(inbox.current(visible)[0]?.kind).toBe('pr_merged_cleanup');
     inbox.prs('a', 's', [{ ...pr, state: 'closed' }]);
     expect(inbox.current(visible)).toHaveLength(1);
+    expect(inbox.closedIds()).toHaveLength(1);
+    const closedRevision = inbox.revision;
+    inbox.prs('a', 's', [{ ...pr, state: 'closed' }]);
+    expect(inbox.revision).toBe(closedRevision);
+    inbox.prs('a', 's', [pr]);
+    expect(inbox.closedIds()).toEqual([]);
   });
   it('bounds event count and rejects corrupt or oversized snapshots', () => {
     const inbox = new InboxEvents();

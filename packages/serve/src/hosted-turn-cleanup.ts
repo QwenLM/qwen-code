@@ -108,12 +108,12 @@ export async function oweHostedTurnCleanup(
     broker.runtimeSessionId,
   );
   const existing = session.authority
-    .eventsInSequenceRange(1, session.authority.committedSequence)
+    .eventOutline(session.authority.committedSequence)
+    .filter((event) => event.kind === 'hosted.cleanup')
     .findLast(
       (event) =>
-        event.kind === 'hosted.cleanup' &&
-        (event.payload['cleanupId'] === cleanupId ||
-          event.payload['cleanupId'] === originalId),
+        event.payload['cleanupId'] === cleanupId ||
+        event.payload['cleanupId'] === originalId,
     );
   if (existing) {
     if (existing.payload['state'] !== 'owed')
@@ -162,11 +162,10 @@ export async function confirmReplacedHostedTurnOwner(
     broker.runtimeSessionId,
   );
   const existing = session.authority
-    .eventsInSequenceRange(1, session.authority.committedSequence)
-    .findLast(
-      (event) =>
-        event.kind === 'hosted.cleanup' &&
-        [originalId, cleanupId].includes(event.payload['cleanupId'] as string),
+    .eventOutline(session.authority.committedSequence)
+    .filter((event) => event.kind === 'hosted.cleanup')
+    .findLast((event) =>
+      [originalId, cleanupId].includes(event.payload['cleanupId'] as string),
     );
   if (existing?.payload['state'] !== 'owed') return false;
   const descriptor = await readDescriptor(
@@ -231,8 +230,7 @@ async function readDescriptor(
 
 export function hasHostedCleanupDebt(session: ManagedSession): boolean {
   const states = new Map<string, unknown>();
-  for (const event of session.authority.eventsInSequenceRange(
-    1,
+  for (const event of session.authority.eventOutline(
     session.authority.committedSequence,
   ))
     if (event.kind === 'hosted.cleanup')
@@ -248,7 +246,7 @@ export async function hasHostedCleanupDebtExcluding(
   const snapshotSequence = authority.committedSequence;
   const latest = new Map(
     authority
-      .eventsInSequenceRange(1, snapshotSequence)
+      .eventOutline(snapshotSequence)
       .filter((event) => event.kind === 'hosted.cleanup')
       .map((event) => [event.payload['cleanupId'], event]),
   );
@@ -368,7 +366,7 @@ export async function backgroundSuspensionCertificate(
   if (held === 0) return false;
   const latest = new Map(
     authority
-      .eventsInSequenceRange(1, sequence)
+      .eventOutline(sequence)
       .filter((event) => event.kind === 'hosted.cleanup')
       .map((event) => [event.payload['cleanupId'], event]),
   );
@@ -390,7 +388,7 @@ export async function hasBlockingHostedCleanupDebt(
   const sequence = session.authority.committedSequence;
   const latest = new Map(
     session.authority
-      .eventsInSequenceRange(1, sequence)
+      .eventOutline(sequence)
       .filter((event) => event.kind === 'hosted.cleanup')
       .map((event) => [event.payload['cleanupId'], event]),
   );
@@ -420,24 +418,36 @@ export async function reconcileHostedTurnCleanup(
   drain = false,
   excludedPromptId?: string,
 ): Promise<HostedCleanupResult> {
-  const events = session.authority.eventsInSequenceRange(
-    1,
+  const events = session.authority.eventOutline(
     session.authority.committedSequence,
   );
-  const latest = new Map<string, (typeof events)[number]>();
+  const latest = new Map<
+    string,
+    (typeof events)[number] & { kind: 'hosted.cleanup' }
+  >();
   const states = new Map<string, 'owed' | 'confirmed'>();
   const held = new Map<string, HostedCleanupHold>();
   for (const event of events)
     if (event.kind === 'hosted.cleanup')
       latest.set(event.payload['cleanupId'] as string, event);
+  const own = promptId
+    ? cleanupIdentity(promptId, hostedRuntimeSessionId(promptId))
+    : undefined;
   for (const [cleanupId, event] of latest) {
+    const state = event.payload['state'] as 'owed' | 'confirmed';
+    // Every tool Turn leaves a descriptor behind, so choose before reading.
+    if (
+      own
+        ? cleanupId !== own.cleanupId && cleanupId !== own.originalId
+        : state !== 'owed'
+    )
+      continue;
     const descriptor = await readDescriptor(
       session,
       event.payload['descriptorRef'],
     );
     if (promptId && descriptor.promptId !== promptId) continue;
     if (descriptor.promptId === excludedPromptId) continue;
-    const state = event.payload['state'] as 'owed' | 'confirmed';
     states.set(descriptor.promptId, state);
     if (state !== 'owed') continue;
     if (

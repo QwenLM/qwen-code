@@ -663,7 +663,7 @@ describe('Composer shell alignment and compact icon contrast', () => {
       {
         at: '@container (min-width: 270px)',
         selectors: [
-          ".editorShell .mobileEditingActions[data-idle='true']:not(:has(:focus-visible)) ~ .inputRow .editorArea .mobileTextarea::placeholder",
+          ".editorShell .mobileEditingActions[data-idle='true']:not([data-focus-visible='true']) ~ .inputRow .editorArea .mobileTextarea::placeholder",
         ],
         decls: ['white-space: nowrap', 'text-overflow: ellipsis'],
       },
@@ -672,13 +672,13 @@ describe('Composer shell alignment and compact icon contrast', () => {
     const collapseArea = entries(
       (selector) =>
         selector ===
-        '&:has([data-web-shell-mobile-collapse-composer]) ~ .inputRow .editorArea',
+        "&[data-has-collapse-composer='true'] ~ .inputRow .editorArea",
     );
     expect(collapseArea).toEqual([
       {
         at: '@container (min-width: 270px)',
         selectors: [
-          '&:has([data-web-shell-mobile-collapse-composer]) ~ .inputRow .editorArea',
+          "&[data-has-collapse-composer='true'] ~ .inputRow .editorArea",
         ],
         decls: ['margin-inline-end: 132px'],
       },

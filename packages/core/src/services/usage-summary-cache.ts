@@ -23,12 +23,35 @@ import type { UsageSummaryRecord } from './usageHistoryService.js';
 const version = 2;
 const filename = `usage-summary.v${version}.json`;
 const maxBytes = 64 * 1024 * 1024;
-const defaultLimits = { maxEntries: 10_000, maxEntryBytes: 4 * 1024 * 1024 };
-let limits = defaultLimits;
+export interface UsageSummaryCacheLimits {
+  maxEntries: number;
+  maxEntryBytes: number;
+  historyMaxEntries: number;
+  historyMaxBytes: number;
+}
+export const DEFAULT_USAGE_SUMMARY_CACHE_LIMITS: Readonly<UsageSummaryCacheLimits> =
+  Object.freeze({
+    maxEntries: 10_000,
+    maxEntryBytes: 4 * 1024 * 1024,
+    historyMaxEntries: 50_000,
+    historyMaxBytes: 256 * 1024 * 1024,
+  });
+let limits: UsageSummaryCacheLimits = { ...DEFAULT_USAGE_SUMMARY_CACHE_LIMITS };
 export function setUsageSummaryCacheLimitsForTest(
-  overrides?: Partial<typeof defaultLimits>,
+  overrides?: Partial<UsageSummaryCacheLimits>,
 ): void {
-  limits = { ...defaultLimits, ...overrides };
+  if (!overrides) {
+    limits = { ...DEFAULT_USAGE_SUMMARY_CACHE_LIMITS };
+    return;
+  }
+  limits = {
+    ...DEFAULT_USAGE_SUMMARY_CACHE_LIMITS,
+    ...overrides,
+    historyMaxEntries:
+      overrides.historyMaxEntries ??
+      overrides.maxEntries ??
+      DEFAULT_USAGE_SUMMARY_CACHE_LIMITS.historyMaxEntries,
+  };
 }
 
 type JsonObject = Record<string, unknown>;
@@ -165,6 +188,15 @@ const RAW_KEYS = new Set([
   'fpMtimeNanos',
   'floatInputAbs',
 ]);
+const SIDECAR_STAMP_KEYS = new Set([
+  'size',
+  'dev',
+  'ino',
+  'mtimeSecs',
+  'mtimeNanos',
+  'mtimeMs',
+  'ctimeNs',
+]);
 const DISK_ENTRY_KEYS = new Set([
   'ctime',
   'size',
@@ -173,6 +205,7 @@ const DISK_ENTRY_KEYS = new Set([
   'nativeMtimeNanos',
   'dev',
   'ino',
+  'sidecarStamp',
   'projectKey',
   'beforeMs',
   'afterMs',
@@ -377,6 +410,23 @@ function isRawRustData(v: unknown): boolean {
   );
 }
 
+function isSidecarStamp(v: unknown): v is UsageFileStamp {
+  if (!isObj(v) || !onlyKeys(v, SIDECAR_STAMP_KEYS)) return false;
+  const hasNativeMtime = isInt(v['mtimeSecs']) && isInt(v['mtimeNanos']);
+  if (!hasNativeMtime && !isNum(v['mtimeMs'])) return false;
+  return (
+    isInt(v['size']) &&
+    v['size'] >= 0 &&
+    isId(v['dev']) &&
+    isId(v['ino']) &&
+    v['ino'] !== '0' &&
+    isOptInt(v['mtimeSecs']) &&
+    isOptInt(v['mtimeNanos']) &&
+    isOptNum(v['mtimeMs']) &&
+    isOptStr(v['ctimeNs'])
+  );
+}
+
 interface DiskUsageSummaryCacheEntry {
   ctime?: string;
   size: number;
@@ -385,6 +435,7 @@ interface DiskUsageSummaryCacheEntry {
   nativeMtimeNanos?: number;
   dev: string;
   ino: string;
+  sidecarStamp?: UsageFileStamp;
   projectKey?: string;
   beforeMs?: number;
   afterMs?: number;
@@ -409,6 +460,7 @@ function isDiskEntry(v: unknown): v is DiskUsageSummaryCacheEntry {
     isOptInt(v['nativeMtimeNanos']) &&
     isId(v['dev']) &&
     isId(v['ino']) &&
+    (v['sidecarStamp'] === undefined || isSidecarStamp(v['sidecarStamp'])) &&
     hasValidScope(v) &&
     isOptBool(v['executionIdsOmitted']) &&
     isOptBool(v['hasRequestExecutionIds']) &&
@@ -439,6 +491,7 @@ export interface PersistedUsageSummaryCacheEntry {
   nativeMtimeNanos?: number;
   dev?: string;
   ino?: string;
+  sidecarStamp?: UsageFileStamp;
   projectKey?: string;
   beforeMs?: number;
   afterMs?: number;
@@ -742,6 +795,7 @@ export async function readPersistedUsageSummaryCache(
       if (r) {
         if (
           entry.summarized !== undefined ||
+          entry.sidecarStamp !== undefined ||
           entry.projectKey !== `${r.sessionId}\0${r.cwd}` ||
           entry.beforeMs !== undefined ||
           entry.futureOwnedRequestIdsKey !== undefined ||
@@ -891,9 +945,17 @@ export async function writePersistedUsageSummaryCache(
     for (const [key, entry] of sorted) {
       if (lines.length > limits.maxEntries) break;
       if (!entry.dev || !entry.ino || entry.ino === '0') continue;
+      if (
+        entry.sidecarStamp !== undefined &&
+        (!entry.sidecarStamp.dev ||
+          !entry.sidecarStamp.ino ||
+          entry.sidecarStamp.ino === '0')
+      )
+        continue;
       const { rawRustData, summarized, ...meta } = entry;
       const compact =
         rawRustData !== undefined &&
+        meta.sidecarStamp === undefined &&
         summarized !== null &&
         meta.beforeMs === undefined &&
         meta.futureOwnedRequestIdsKey === undefined &&
@@ -982,7 +1044,7 @@ export async function loadPersistedUsageHistoryCached(
   filter: (record: UsageSummaryRecord) => boolean,
 ): Promise<UsageSummaryRecord[]> {
   return loadPersistedUsageHistoryIncremental(file, filter, {
-    maxEntries: limits.maxEntries,
-    maxBytes,
+    maxEntries: limits.historyMaxEntries,
+    maxBytes: limits.historyMaxBytes,
   });
 }

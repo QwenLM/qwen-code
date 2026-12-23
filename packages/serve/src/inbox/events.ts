@@ -9,6 +9,7 @@ import type {
   BridgeSessionSummary,
   SessionPrInfo,
 } from '@qwen-code/acp-bridge/bridgeTypes';
+import type { INBOX_AGENT_EVENT_KINDS } from '@qwen-code/settings/config/serve-inbox-agent-schema.js';
 import { z } from 'zod';
 import type { DaemonStatusIssue } from '../daemon-status.js';
 
@@ -33,7 +34,7 @@ const labels = {
   pr_ready_to_merge: 'Pull request ready to merge',
   pr_merged_cleanup: 'Pull request merged',
   daemon_issue: 'Daemon health issue',
-};
+} satisfies Record<(typeof INBOX_AGENT_EVENT_KINDS)[number], string>;
 
 type Kind = keyof typeof labels;
 const identifier = z.string().regex(/^[\w.-]{1,160}$/);
@@ -69,6 +70,7 @@ function hash(value: unknown): string {
 export class InboxEvents {
   private readonly rows = new Map<string, Row>();
   private readonly running = new Map<string, string>();
+  private readonly closed = new Set<string>();
   readonly restored: boolean;
   revision = 0;
 
@@ -88,6 +90,17 @@ export class InboxEvents {
 
   fingerprintOf(id: string): string | undefined {
     return this.rows.get(id)?.fingerprint;
+  }
+
+  refs(): Array<Pick<InboxEvent, 'id' | 'version'>> {
+    return [...this.rows.values()].map(({ id, version }) => ({
+      id,
+      version,
+    }));
+  }
+
+  closedIds(): string[] {
+    return [...this.closed];
   }
 
   current(visible: ReadonlySet<string>): InboxEvent[] {
@@ -294,9 +307,19 @@ export class InboxEvents {
       const previous = this.rows.get(id);
       if (previous) this.observed.delete(previous);
       const fields = { workspaceId, sessionId, pr: number };
-      if (source === 'review' || state === 'closed') this.remove(id);
-      else if (state === 'merged')
-        this.put(id, 'pr_merged_cleanup', number, fields);
+      if (source === 'review' || state === 'closed') {
+        const had = this.rows.has(id);
+        this.remove(id);
+        if (!this.closed.has(id)) {
+          if (this.closed.size >= limit)
+            this.closed.delete(this.closed.values().next().value!);
+          this.closed.add(id);
+          if (!had) this.revision++;
+        }
+        continue;
+      }
+      if (this.closed.delete(id)) this.revision++;
+      if (state === 'merged') this.put(id, 'pr_merged_cleanup', number, fields);
       else if (state === 'open' && a) {
         const threads = a.unresolvedReviewThreads ?? 0;
         const fresh =

@@ -124,6 +124,122 @@ export const MONITOR_MESSAGES_EN: Messages = {
   'subSessionFleet.chip.remoteWaiting': (v) =>
     num(v, 'count') === 1 ? '1 run waiting' : `${num(v, 'count')} runs waiting`,
 };
+export const MONITOR_MESSAGES_JA: Messages = {
+  'monitor.title': 'ライブモニター',
+  'monitor.summary.active': (v) => `${num(v, 'count')} アクティブ`,
+  'monitor.summary.attention': (v) => `${num(v, 'count')} 注意`,
+  'monitor.summary.error': (v) =>
+    num(v, 'count') === 1 ? '1 件のエラー' : `${num(v, 'count')} 件のエラー`,
+  'monitor.summary.running': (v) => `${num(v, 'count')} 実行中`,
+  'monitor.summary.background': (v) => `${num(v, 'count')} バックグラウンド`,
+  'monitor.view.active': 'すべてアクティブ',
+  'monitor.view.attention': '注意とエラー',
+  'monitor.view.workspace': 'ワークスペース別',
+  'monitor.view.lineage': '親 / 子',
+  'monitor.showIdle': 'アイドルを表示',
+  'monitor.hideIdle': 'アクティブのみ',
+  'monitor.status.needsApproval': '承認が必要',
+  'monitor.status.askUserQuestion': '回答が必要',
+  'monitor.status.error': 'ターンエラー',
+  'monitor.status.running': '実行中',
+  'monitor.status.background': 'バックグラウンド',
+  'monitor.status.idle': 'アイドル',
+  'monitor.card.current': '現在',
+  'monitor.card.standalone': 'スタンドアロン',
+  'monitor.card.queued': (v) => `${num(v, 'count')} 件待機中`,
+  'monitor.card.parent': (v) => `親: ${str(v, 'name')}`,
+  'monitor.card.children': (v) =>
+    num(v, 'count') === 1
+      ? '1 件のサブセッション'
+      : `${num(v, 'count')} サブセッション`,
+  'monitor.card.open': '開く',
+  'monitor.card.stop': '停止',
+  'monitor.card.stopAction': (v) => `停止: ${str(v, 'name')}`,
+  'monitor.card.stopping': '停止中…',
+  'monitor.card.stopFailed': 'ターンを停止できませんでした。',
+  'monitor.card.lineage': 'リネージ',
+  'monitor.card.selectForSplit': (v) => `選択 ${str(v, 'name')} 分割表示用`,
+  'monitor.card.prCiFailing': (v) =>
+    num(v, 'count') > 0 ? `CI 失敗 (${num(v, 'count')})` : 'CI 失敗',
+  'monitor.card.prCiPending': (v) =>
+    num(v, 'count') > 0 ? `CI 待機中 (${num(v, 'count')})` : 'CI 待機中',
+  'monitor.card.prConflict': '競合',
+  'monitor.card.prChangesRequested': '変更要求あり',
+  'monitor.card.prApproved': '承認済み',
+  'monitor.card.prThreads': (v) =>
+    num(v, 'count') === 1 ? '1 件のスレッド' : `${num(v, 'count')} スレッド`,
+  'monitor.split.selectedCount': (v) =>
+    `${num(v, 'count')}/${num(v, 'max')} 選択中`,
+  'monitor.split.openSelected': (v) => `分割ビューで開く (${num(v, 'count')})`,
+  'monitor.split.openTop': (v) => `上位を分割 ${num(v, 'count')}`,
+  'monitor.split.clearSelection': '選択をクリア',
+  'monitor.split.limitHint': (v) => `最大 ${num(v, 'max')} ペイン`,
+  'monitor.lineage.focusNotice': (v) =>
+    `フォーカス中のファミリー: ${str(v, 'name')}`,
+  'monitor.lineage.clearFocus': 'すべてのファミリーを表示',
+  'monitor.lineage.independent': '独立したセッション',
+  'monitor.lineage.parentMissing': (v) => `親 ${str(v, 'id')}`,
+  'monitor.lineage.clusterSummary': (v) =>
+    `${num(v, 'active')} アクティブ · ${num(v, 'attention')} 注意 · ${num(v, 'total')} 合計`,
+  'monitor.workspace.groupCount': (v) =>
+    num(v, 'attention') > 0
+      ? `${num(v, 'total')} · ${num(v, 'attention')} 注意`
+      : `${num(v, 'total')}`,
+  'monitor.empty.activeTitle': '現在アクティブなセッションはありません',
+  'monitor.empty.activeBody':
+    '実行中、待機中、エラー、およびバックグラウンドのセッションは、ライブ状態を通じてここに自動的に表示されます。',
+  'monitor.empty.showIdleAction': '最近のアイドルセッションを表示',
+  'monitor.empty.attentionTitle': '対応が必要なセッションはありません',
+  'monitor.empty.attentionBody':
+    '監視中のすべてのセッションは正常に実行されており、保留中の承認、質問、失敗はありません。',
+  'monitor.empty.filteredTitle': '一致するセッションがありません',
+  'monitor.empty.filteredBody':
+    'フィルターを調整またはクリアしてみてください。',
+  'monitor.loadError': 'セッションの読み込みに失敗しました。',
+  'subSessionFleet.summary': (v) =>
+    `${num(v, 'completed')}/${num(v, 'total')} 完了`,
+  'subSessionFleet.progressLabel': (v) =>
+    `サブセッション群の進捗: ${num(v, 'completed')} 件完了、 ${num(v, 'running')} 件実行中、${num(v, 'waiting')} 待機中, ${num(v, 'failed')} 件失敗 / 全 ${num(v, 'total')}`,
+  'subSessionFleet.count.completed': (v) => `${num(v, 'count')} 完了`,
+  'subSessionFleet.count.running': (v) => `${num(v, 'count')} 実行中`,
+  'subSessionFleet.count.waiting': (v) => `${num(v, 'count')} 待機中`,
+  'subSessionFleet.count.failed': (v) => `${num(v, 'count')} 失敗`,
+  'subSessionFleet.filter.all': 'すべて',
+  'subSessionFleet.filter.running': '実行中',
+  'subSessionFleet.filter.waiting': '待機中',
+  'subSessionFleet.filter.failed': '失敗',
+  'subSessionFleet.filter.completed': '完了',
+  'subSessionFleet.filterEmpty':
+    'このステータスに一致するサブセッションはありません。',
+  'subSessionFleet.filterReset': 'すべて表示',
+  'subSessionFleet.stopAction': (v) => `停止: ${str(v, 'name')}`,
+  'subSessionFleet.stopShort': '停止',
+  'subSessionFleet.stopping': '停止中…',
+  'subSessionFleet.stopFailed': 'サブセッションを停止できませんでした。',
+  'subSessionFleet.chip.title': (v) =>
+    `サブセッション群 (${num(v, 'completed')}/${num(v, 'total')})`,
+  'subSessionFleet.openPanel': 'フリートパネル',
+  'subSessionFleet.chip.running': (v) =>
+    num(v, 'running') === 1
+      ? `1 件のサブセッション (${num(v, 'completed')}/${num(v, 'total')})`
+      : `${num(v, 'running')} サブセッション (${num(v, 'completed')}/${num(v, 'total')})`,
+  'subSessionFleet.chip.runningFailed': (v) =>
+    num(v, 'running') === 1
+      ? `1 件のサブセッション · ${num(v, 'failed')} 失敗 (${num(v, 'completed')}/${num(v, 'total')})`
+      : `${num(v, 'running')} サブセッション · ${num(v, 'failed')} 失敗 (${num(v, 'completed')}/${num(v, 'total')})`,
+  'subSessionFleet.chip.waiting': (v) =>
+    num(v, 'waiting') === 1
+      ? `1 件のサブセッションが待機中 (${num(v, 'completed')}/${num(v, 'total')})`
+      : `${num(v, 'waiting')} 件のサブセッションが待機中 (${num(v, 'completed')}/${num(v, 'total')})`,
+  'subSessionFleet.chip.failed': (v) =>
+    num(v, 'failed') === 1
+      ? `1 件のサブセッションが失敗 (${num(v, 'completed')}/${num(v, 'total')})`
+      : `${num(v, 'failed')} 件のサブセッションが失敗 (${num(v, 'completed')}/${num(v, 'total')})`,
+  'subSessionFleet.chip.remoteWaiting': (v) =>
+    num(v, 'count') === 1
+      ? '1 件の実行が待機中'
+      : `${num(v, 'count')} 件の実行が待機中`,
+};
 
 export const MONITOR_MESSAGES_ZH: Messages = {
   'monitor.title': '实时监控墙',

@@ -53,6 +53,20 @@ export const RU_PART4: Record<
     `Удалить «${v?.name ?? ''}»? Это действие нельзя отменить.`,
   'sidebar.deleteConfirmWorktreeHint':
     'Чистые управляемые worktree удаляются автоматически; worktree с незафиксированными изменениями остаются на диске.',
+  'sidebar.deleteConfirmIncludeChildren': (v) =>
+    `Также удалить ${v?.count ?? 0}${v?.atLeast ? '+' : ''} ${ruPlural(v?.count, 'подсессию', 'подсессии', 'подсессий')}`,
+  'sidebar.bulkDeleteConfirmIncludeChildren': (v) =>
+    `Также удалить ${v?.count ?? 0}${v?.atLeast ? '+' : ''} ${ruPlural(v?.count, 'невыбранную подсессию', 'невыбранные подсессии', 'невыбранных подсессий')}`,
+  'sidebar.deleteConfirmIncludeChildrenUnknown':
+    'Также удалить подсессии (поиск не завершён)',
+  'sidebar.deleteConfirmActiveChildrenWarning': (v) =>
+    `${v?.count ?? 0}${v?.atLeast ? '+' : ''} ${ruPlural(v?.count, 'подсессия всё ещё активна', 'подсессии всё ещё активны', 'подсессий всё ещё активны')}. После удаления этой сессии работа продолжится, но вернуть результаты не удастся.`,
+  'sidebar.deleteConfirmProtectedChildrenSkipped': (v) =>
+    `${v?.count ?? 0}${v?.atLeast ? '+' : ''} ${ruPlural(v?.count, 'активная или защищённая подсессия будет пропущена', 'активные или защищённые подсессии будут пропущены', 'активных или защищённых подсессий будут пропущены')}.`,
+  'sidebar.deleteConfirmIncludesCurrentChildHint':
+    'Включает открытую сейчас подсессию; после удаления она будет закрыта.',
+  'sidebar.deleteChildrenSkippedNotice': (v) =>
+    `Родительская сессия удалена; пропущено ${v?.count ?? 0} ${ruPlural(v?.count, 'активная или защищённая подсессия', 'активные или защищённые подсессии', 'активных или защищённых подсессий')}.`,
   'sidebar.clients': (v) =>
     `${v?.count ?? 0} ${ruPlural(v?.count, 'клиент', 'клиента', 'клиентов')}`,
   'sidebar.running': 'Выполняется',
@@ -428,7 +442,8 @@ export const RU_PART4: Record<
   'slash.category.system': 'Системные команды',
   'language.changed': (v) => `Язык UI изменён на ${v?.language ?? ''}`,
   'language.current': (v) => `Текущий язык UI: ${v?.language ?? ''}`,
-  'language.invalid': 'Недопустимый язык. Доступно: en, zh-CN, zh-TW, ru, ar',
+  'language.invalid':
+    'Недопустимый язык. Доступно: en, zh-CN, zh-TW, ru, ar, ja',
   'language.options': 'Доступные варианты:',
   'language.set': 'Задать язык UI',
   'language.outputBusy':
@@ -438,7 +453,7 @@ export const RU_PART4: Record<
   'language.refreshFailed':
     'Язык UI сохранён, но не удалось применить его полностью.',
   'language.usage':
-    'Использование: /language ui [en|zh-CN|zh-TW|ru|ar] [--project|--global] | output <language>',
+    'Использование: /language ui [en|zh-CN|zh-TW|ru|ar|ja] [--project|--global] | output <language>',
   'localCommand.noSession':
     'Пока нет активной сессии. Отправьте первое сообщение, прежде чем использовать эту команду.',
   'localCommand.diffNoWorkspace':

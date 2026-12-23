@@ -55,6 +55,13 @@ function event(id: string, workspaceId = 'a'): InboxEvent {
 function start(
   adapters?: InboxAgentAdapters,
   initialEvents: InboxEvent[] = [],
+  capabilities?: {
+    durable?: () => boolean;
+    fingerprint?: (id: string) => string | undefined;
+    refs?: () => ReadonlyArray<Pick<InboxEvent, 'id' | 'version'>>;
+    closedIds?: () => readonly string[];
+    restored?: boolean;
+  },
 ) {
   const app = express();
   app.use(express.json());
@@ -100,6 +107,15 @@ function start(
           notify = undefined;
         };
       },
+      ...(capabilities
+        ? {
+            durable: capabilities.durable ?? (() => true),
+            fingerprint: capabilities.fingerprint ?? (() => undefined),
+            refs: capabilities.refs ?? (() => events),
+            closedIds: capabilities.closedIds ?? (() => []),
+            restored: capabilities.restored ?? false,
+          }
+        : {}),
     },
   });
   stop = agent.stop;
@@ -190,6 +206,385 @@ it('baselines each workspace and hides cases after trust loss', async () => {
   expect(readFileSync(join(home, 'audit.runner'), 'utf8')).not.toContain(
     'private',
   );
+});
+
+it('forwards collector durability to the runner', async () => {
+  let durable = true;
+  const f = start(undefined, [], { durable: () => durable });
+  await f.enable();
+  durable = false;
+  const held = event('held');
+  f.emit(held);
+  expect((await f.get('/cases')).body.items).toEqual([]);
+  expect((await f.get('/status')).body.queued).toBe(0);
+  durable = true;
+  f.emit(held);
+  expect((await f.get('/cases')).body.items).toMatchObject([
+    { state: 'awaiting_user' },
+  ]);
+});
+
+it('forwards collector fingerprints across restart so cancelled notices do not re-open', async () => {
+  const adapters = {
+    resolvePr: () => ({ repository: 'github.com/o/r', pr: 7 }),
+  };
+  const fingerprint = (id: string) => (id === 'pr' ? 'fp-1' : undefined);
+  const notice: InboxEvent = {
+    id: 'pr',
+    version: 'v1',
+    workspaceId: 'a',
+    sessionId: 's',
+    summary: 'PR ready',
+    kind: 'pr_ready_to_merge',
+    occurredAt: 1,
+  };
+  const first = start(adapters, [], { fingerprint, restored: false });
+  await first.enable();
+  first.emit(notice);
+  const item = (await first.get('/cases')).body.items[0];
+  expect(item).toMatchObject({
+    state: 'awaiting_user',
+    eventRefs: [{ id: 'pr', version: 'v1' }],
+  });
+  await first.api
+    .post(`${base}/cases/${item.id}/decision`)
+    .set(auth)
+    .send({ revision: item.revision, choice: 'cancel' })
+    .expect(200);
+  await stop();
+  const second = start(adapters, [{ ...notice, version: 'v2' }], {
+    fingerprint,
+    restored: false,
+  });
+  const items = (await second.get('/cases')).body.items;
+  expect(items).toMatchObject([{ id: item.id, state: 'cancelled' }]);
+  expect(items).toHaveLength(1);
+});
+
+it('realigns open case refs with recovered seen versions through daemon wiring', async () => {
+  const adapters = {
+    resolvePr: () => ({ repository: 'github.com/o/r', pr: 7 }),
+  };
+  const fingerprint = (id: string) => (id === 'pr' ? 'fp-1' : undefined);
+  const attention: InboxEvent = {
+    id: 'pr',
+    version: 'v1',
+    workspaceId: 'a',
+    sessionId: 's',
+    summary: 'PR attention',
+    kind: 'pr_attention',
+    occurredAt: 1,
+  };
+  const first = start(adapters, [], { fingerprint, restored: false });
+  await first.enable();
+  first.emit(attention);
+  const before = (await first.get('/cases')).body.items[0];
+  expect(before).toMatchObject({
+    state: 'pending',
+    eventRefs: [{ id: 'pr', version: 'v1' }],
+  });
+  await stop();
+  const second = start(adapters, [], { fingerprint, restored: false });
+  expect((await second.get('/cases')).body.items).toMatchObject([
+    {
+      id: before.id,
+      state: 'pending',
+      revision: before.revision,
+      eventRefs: [{ id: 'pr', version: 'v1' }],
+    },
+  ]);
+  second.emit({ ...attention, version: 'v2' });
+  const items = (await second.get('/cases')).body.items;
+  expect(items).toMatchObject([
+    {
+      id: before.id,
+      state: 'pending',
+      revision: before.revision,
+      eventRefs: [{ id: 'pr', version: 'v2' }],
+    },
+  ]);
+  expect(items).toHaveLength(1);
+});
+
+it('dedups a cold-start late notice and admits a real close and reopen', async () => {
+  const adapters = {
+    resolvePr: () => ({ repository: 'github.com/o/r', pr: 7 }),
+  };
+  const fingerprint = (id: string) => (id === 'pr' ? 'fp-1' : undefined);
+  const notice: InboxEvent = {
+    id: 'pr',
+    version: 'v1',
+    workspaceId: 'a',
+    sessionId: 's',
+    summary: 'PR ready',
+    kind: 'pr_ready_to_merge',
+    occurredAt: 1,
+  };
+  const first = start(adapters, [], { fingerprint, restored: false });
+  await first.enable();
+  first.emit(notice);
+  const item = (await first.get('/cases')).body.items[0];
+  await first.api
+    .post(`${base}/cases/${item.id}/decision`)
+    .set(auth)
+    .send({ revision: item.revision, choice: 'cancel' })
+    .expect(200);
+  await stop();
+  const second = start(adapters, [], { fingerprint, restored: false });
+  expect((await second.get('/cases')).body.items).toMatchObject([
+    { id: item.id, state: 'cancelled' },
+  ]);
+  second.emit({ ...notice, version: 'v2' });
+  expect((await second.get('/cases')).body.items).toMatchObject([
+    { id: item.id, state: 'cancelled' },
+  ]);
+  expect((await second.get('/cases')).body.items).toHaveLength(1);
+  second.emit();
+  second.emit({ ...notice, version: 'v3' });
+  const reopened = (await second.get('/cases')).body.items;
+  expect(reopened).toHaveLength(2);
+  expect(reopened).toContainEqual(
+    expect.objectContaining({ id: item.id, state: 'cancelled' }),
+  );
+  expect(reopened).toContainEqual(
+    expect.objectContaining({ state: 'awaiting_user' }),
+  );
+});
+
+it('accepts a new notification when the fingerprint changes after a cold restart', async () => {
+  const adapters = {
+    resolvePr: () => ({ repository: 'github.com/o/r', pr: 7 }),
+  };
+  let currentFingerprint = 'fp-1';
+  const fingerprint = (id: string) =>
+    id === 'pr' ? currentFingerprint : undefined;
+  const notice: InboxEvent = {
+    id: 'pr',
+    version: 'v1',
+    workspaceId: 'a',
+    sessionId: 's',
+    summary: 'PR ready',
+    kind: 'pr_ready_to_merge',
+    occurredAt: 1,
+  };
+  const first = start(adapters, [], { fingerprint, restored: false });
+  await first.enable();
+  first.emit(notice);
+  const item = (await first.get('/cases')).body.items[0];
+  await first.api
+    .post(`${base}/cases/${item.id}/decision`)
+    .set(auth)
+    .send({ revision: item.revision, choice: 'cancel' })
+    .expect(200);
+  await stop();
+  currentFingerprint = 'fp-2';
+  const second = start(adapters, [], { fingerprint, restored: false });
+  second.emit({ ...notice, version: 'v2' });
+  const items = (await second.get('/cases')).body.items;
+  expect(items).toHaveLength(2);
+  expect(items).toContainEqual(
+    expect.objectContaining({ id: item.id, state: 'cancelled' }),
+  );
+  expect(items).toContainEqual(
+    expect.objectContaining({ state: 'awaiting_user' }),
+  );
+});
+
+it('retries ref recovery after a transient case journal failure', async () => {
+  const adapters = {
+    resolvePr: () => ({ repository: 'github.com/o/r', pr: 7 }),
+  };
+  const fingerprint = (id: string) => (id === 'pr' ? 'fp-1' : undefined);
+  const attention: InboxEvent = {
+    id: 'pr',
+    version: 'v1',
+    workspaceId: 'a',
+    sessionId: 's',
+    summary: 'PR attention',
+    kind: 'pr_attention',
+    occurredAt: 1,
+  };
+  const first = start(adapters, [], { fingerprint, restored: false });
+  await first.enable();
+  first.emit(attention);
+  const before = (await first.get('/cases')).body.items[0];
+  await stop();
+  const second = start(adapters, [], { fingerprint, restored: false });
+  const casesFile = join(home, 'audit.cases');
+  rmSync(casesFile);
+  mkdirSync(casesFile);
+  second.emit({ ...attention, version: 'v2' });
+  expect((await second.get('/cases')).body.items).toMatchObject([
+    {
+      id: before.id,
+      state: 'pending',
+      revision: before.revision,
+      eventRefs: [{ id: 'pr', version: 'v1' }],
+    },
+  ]);
+  expect(
+    JSON.parse(readFileSync(join(home, 'audit.runner'), 'utf8')).seen,
+  ).toContain(JSON.stringify(['pr', 'v1']));
+  rmSync(casesFile, { recursive: true, force: true });
+  second.emit({ ...attention, version: 'v2' });
+  const items = (await second.get('/cases')).body.items;
+  expect(items).toMatchObject([
+    {
+      id: before.id,
+      state: 'pending',
+      revision: before.revision,
+      eventRefs: [{ id: 'pr', version: 'v2' }],
+    },
+  ]);
+  expect(items).toHaveLength(1);
+  expect((await second.get('/status')).body.lastError).toBeUndefined();
+});
+
+it('admits a reopen after a cold-start close observation', async () => {
+  const adapters = {
+    resolvePr: () => ({ repository: 'github.com/o/r', pr: 7 }),
+  };
+  const fingerprint = (id: string) => (id === 'pr' ? 'fp-1' : undefined);
+  const notice: InboxEvent = {
+    id: 'pr',
+    version: 'v1',
+    workspaceId: 'a',
+    sessionId: 's',
+    summary: 'PR ready',
+    kind: 'pr_ready_to_merge',
+    occurredAt: 1,
+  };
+  const first = start(adapters, [], { fingerprint, restored: false });
+  await first.enable();
+  first.emit(notice);
+  const item = (await first.get('/cases')).body.items[0];
+  await first.api
+    .post(`${base}/cases/${item.id}/decision`)
+    .set(auth)
+    .send({ revision: item.revision, choice: 'cancel' })
+    .expect(200);
+  await stop();
+  let closed: string[] = [];
+  const second = start(adapters, [], {
+    fingerprint,
+    restored: false,
+    closedIds: () => closed,
+  });
+  closed = ['pr'];
+  second.emit();
+  closed = [];
+  second.emit({ ...notice, version: 'v2' });
+  const items = (await second.get('/cases')).body.items;
+  expect(items).toHaveLength(2);
+  expect(items).toContainEqual(
+    expect.objectContaining({ id: item.id, state: 'cancelled' }),
+  );
+  expect(items).toContainEqual(
+    expect.objectContaining({ state: 'awaiting_user' }),
+  );
+});
+
+it('keeps an unseen notice recovering across another admission and restart', async () => {
+  const adapters = {
+    resolvePr: (event: InboxEvent) => ({
+      repository: 'github.com/o/r',
+      pr: event.id === 'other' ? 8 : 7,
+    }),
+  };
+  const fingerprint = (id: string) =>
+    id === 'pr' ? 'fp-a' : id === 'other' ? 'fp-b' : undefined;
+  const notice: InboxEvent = {
+    id: 'pr',
+    version: 'v1',
+    workspaceId: 'a',
+    sessionId: 's',
+    summary: 'PR ready',
+    kind: 'pr_ready_to_merge',
+    occurredAt: 1,
+  };
+  const other: InboxEvent = {
+    id: 'other',
+    version: 'w1',
+    workspaceId: 'a',
+    sessionId: 's',
+    summary: 'PR attention',
+    kind: 'pr_attention',
+    occurredAt: 1,
+  };
+  const first = start(adapters, [], { fingerprint, restored: false });
+  await first.enable();
+  first.emit(notice);
+  const item = (await first.get('/cases')).body.items[0];
+  await first.api
+    .post(`${base}/cases/${item.id}/decision`)
+    .set(auth)
+    .send({ revision: item.revision, choice: 'cancel' })
+    .expect(200);
+  await stop();
+  const second = start(adapters, [], { fingerprint, restored: false });
+  second.emit(other);
+  expect((await second.get('/cases')).body.items).toMatchObject([
+    { id: item.id, state: 'cancelled' },
+    { state: 'pending' },
+  ]);
+  const journal = join(home, 'audit.runner');
+  expect(JSON.parse(readFileSync(journal, 'utf8')).recovering).toEqual(['pr']);
+  await stop();
+  const third = start(adapters, [other], { fingerprint, restored: true });
+  third.emit(other, { ...notice, version: 'v2' });
+  const items = (await third.get('/cases')).body.items;
+  expect(items).toHaveLength(2);
+  expect(items).toContainEqual(
+    expect.objectContaining({ id: item.id, state: 'cancelled' }),
+  );
+  expect(items).toContainEqual(expect.objectContaining({ state: 'pending' }));
+  expect(JSON.parse(readFileSync(journal, 'utf8'))).toMatchObject({
+    recovering: [],
+  });
+});
+
+it('recovers a persisted cold-start version after a case write failure and restart', async () => {
+  const adapters = {
+    resolvePr: () => ({ repository: 'github.com/o/r', pr: 7 }),
+  };
+  const fingerprint = (id: string) => (id === 'pr' ? 'fp-1' : undefined);
+  const notice: InboxEvent = {
+    id: 'pr',
+    version: 'v1',
+    workspaceId: 'a',
+    sessionId: 's',
+    summary: 'PR ready',
+    kind: 'pr_ready_to_merge',
+    occurredAt: 1,
+  };
+  const first = start(adapters, [], { fingerprint, restored: false });
+  await first.enable();
+  first.emit(notice);
+  const item = (await first.get('/cases')).body.items[0];
+  await first.api
+    .post(`${base}/cases/${item.id}/decision`)
+    .set(auth)
+    .send({ revision: item.revision, choice: 'cancel' })
+    .expect(200);
+  await stop();
+  const second = start(adapters, [], { fingerprint, restored: false });
+  const casesFile = join(home, 'audit.cases');
+  const savedCases = readFileSync(casesFile, 'utf8');
+  rmSync(casesFile);
+  mkdirSync(casesFile);
+  second.emit({ ...notice, version: 'v2' });
+  await stop();
+  rmSync(casesFile, { recursive: true, force: true });
+  writeFileSync(casesFile, savedCases, { mode: 0o600 });
+  const third = start(adapters, [{ ...notice, version: 'v2' }], {
+    fingerprint,
+    restored: true,
+  });
+  const items = (await third.get('/cases')).body.items;
+  expect(items).toMatchObject([{ id: item.id, state: 'cancelled' }]);
+  const journal = JSON.parse(readFileSync(join(home, 'audit.runner'), 'utf8'));
+  expect(journal.seen).toContain(JSON.stringify(['pr', 'v2']));
+  expect(journal.recovering).toEqual([]);
 });
 
 it('retains unresolved PR versions across eviction and restart without blocking human notifications', async () => {
@@ -498,6 +893,64 @@ it.each(['missing', 'seen', 'baseline'] as const)(
     expect(items[0].eventRefs).toEqual([{ id: 'pr', version: 'B' }]);
   },
 );
+
+it('keeps a pre-enable baseline across an unrelated admission and restored restart', async () => {
+  const adapters = {
+    resolvePr: (event: InboxEvent) => ({
+      repository: 'github.com/o/r',
+      pr: event.id === 'other' ? 8 : 7,
+    }),
+  };
+  const fingerprint = (id: string) =>
+    id === 'pr' ? 'fp-a' : id === 'other' ? 'fp-b' : undefined;
+  const a: InboxEvent = {
+    id: 'pr',
+    version: 'v1',
+    workspaceId: 'a',
+    sessionId: 's',
+    summary: 'PR ready',
+    kind: 'pr_ready_to_merge',
+    occurredAt: 1,
+  };
+  const b: InboxEvent = {
+    id: 'other',
+    version: 'w1',
+    workspaceId: 'a',
+    sessionId: 's',
+    summary: 'PR attention',
+    kind: 'pr_attention',
+    occurredAt: 1,
+  };
+  const c: InboxEvent = {
+    id: 'third',
+    version: 'x1',
+    workspaceId: 'a',
+    sessionId: 's',
+    summary: 'PR attention',
+    kind: 'pr_attention',
+    occurredAt: 1,
+  };
+  const first = start(adapters, [a], { fingerprint, restored: false });
+  await first.enable();
+  expect((await first.get('/cases')).body.items).toEqual([]);
+  await stop();
+  const journal = join(home, 'audit.runner');
+  const second = start(adapters, [], { fingerprint, restored: false });
+  second.emit(b);
+  expect((await second.get('/cases')).body.items).toMatchObject([
+    { state: 'pending' },
+  ]);
+  expect(JSON.parse(readFileSync(journal, 'utf8')).recovering).toContain('pr');
+  await stop();
+  const third = start(adapters, [b], { fingerprint, restored: true });
+  third.emit(b, c);
+  expect((await third.get('/cases')).body.items).toHaveLength(2);
+  expect(JSON.parse(readFileSync(journal, 'utf8')).recovering).toContain('pr');
+  third.emit(b, c, { ...a, version: 'v3' });
+  const items = (await third.get('/cases')).body.items;
+  expect(items).toHaveLength(2);
+  expect(JSON.parse(readFileSync(journal, 'utf8')).recovering).toEqual([]);
+});
 
 it('isolates a damaged journal from settings and does not overwrite it', async () => {
   const file = join(home, 'audit.cases');

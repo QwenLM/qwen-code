@@ -20,9 +20,11 @@ import {
 } from '@qwen-code/qwen-code-core/services/worktree-snapshot-service.js';
 import { WorktreeSnapshotPruneError } from '@qwen-code/qwen-code-core/services/worktree-snapshot-prune.js';
 import {
+  createSessionRuntimeBaseIndex,
   inspectSessionRuntimeLiveness,
   readWorktreeSessionStrict,
   writeWorktreeSession,
+  type SessionRuntimeBaseIndex,
 } from '@qwen-code/qwen-code-core/services/worktreeSessionService.js';
 import {
   assertWorktreeRootContainment,
@@ -46,8 +48,15 @@ import {
   type WorktreeCleanupPlan,
 } from './worktree-orphan-cleanup.js';
 import { releaseDetachedSnapshotAnchorIfUnused } from './worktree-snapshot-anchor-cleanup.js';
+import {
+  InvalidPersistedSessionTimestampError,
+  WorkspaceRetentionIdleGuard,
+  computeWorkspaceRetentionFsFingerprint,
+  isSingleEntrySessionError,
+  withIdleGuardReset,
+} from './worktree-retention-idle-guard.js';
 import { registerWorkspaceRetention } from './worktree-retention-scheduler.js';
-import { selectWorktreeEvictionOrder } from './worktree-retention-priority.js';
+import { selectWorktreeEvictionOrderRecheckingOwners } from './worktree-retention-priority.js';
 import { hasOpenOwnedSessionPr } from './worktree-retention-pr-guard.js';
 import {
   isRetentionSweepEnabled,
@@ -335,6 +344,7 @@ async function retentionRootForRepoTop(
 async function ownerProcessActive(
   sessionId: string,
   sidecar: { originalCwd: string; worktreePath: string; workspaceCwd?: string },
+  runtimeBaseIndex?: SessionRuntimeBaseIndex,
 ): Promise<boolean> {
   try {
     const roots = [
@@ -345,11 +355,17 @@ async function ownerProcessActive(
     const normalized = normalizeSessionIdForLookup(sessionId);
     const ids =
       normalized === sessionId ? [sessionId] : [sessionId, normalized];
+    const effectiveIndex =
+      runtimeBaseIndex ??
+      (ids.length > 1 ? createSessionRuntimeBaseIndex() : undefined);
     for (const candidateId of ids) {
       const inspected = await inspectSessionRuntimeLiveness(
         candidateId,
         roots,
-        { scanProjectRoots: false },
+        {
+          scanProjectRoots: false,
+          ...(effectiveIndex ? { runtimeBaseIndex: effectiveIndex } : {}),
+        },
       );
       if (inspected === 'active' || inspected === 'unknown') {
         return true;
@@ -529,7 +545,9 @@ async function candidateActivityNs(
   if (promptTime !== undefined) {
     const milliseconds = Date.parse(promptTime);
     if (!Number.isFinite(milliseconds)) {
-      throw new Error('invalid persisted session timestamp');
+      throw new InvalidPersistedSessionTimestampError(
+        'invalid persisted session timestamp',
+      );
     }
     return BigInt(milliseconds) * 1_000_000n;
   }
@@ -562,6 +580,7 @@ async function collectEligible(
   coordinator: SessionArchiveCoordinator,
   report: WorktreeRetentionReport,
   coordinated?: CoordinatedSharedRootContext,
+  runtimeBaseIndex?: SessionRuntimeBaseIndex,
 ): Promise<{
   candidates: WorktreeCleanupPlan[];
   presentSessionIds: ReadonlySet<string>;
@@ -570,15 +589,33 @@ async function collectEligible(
     dir: string;
     archiveState: 'active' | 'archived';
   }>;
+  protectedBridgeIds: string[];
+  protectedBridgeCheckedStates: ReadonlyMap<string, string>;
 }> {
   const effectiveHolders: readonly RetentionScopeDescriptor[] = coordinated
     ? coordinated.repoSiblings
     : [scope];
   const siblingSidecarDirs = coordinated?.siblingSidecarDirs ?? [];
+  const effectiveRuntimeBaseIndex =
+    runtimeBaseIndex ?? createSessionRuntimeBaseIndex();
+  const runtimeRoots = scope.repoTop
+    ? [scope.runtime.workspaceCwd, scope.repoTop]
+    : [scope.runtime.workspaceCwd];
   const isSessionLive = (id: string) =>
     isSessionLiveAcrossHolders(effectiveHolders, id);
   const isSessionPinned = createPinnedAcrossHoldersChecker(effectiveHolders);
   const boundSessions = await boundSessionIdsAcrossHolders(effectiveHolders);
+  const protectedBridgeCheckedStates = new Map<string, string>();
+  const recordProtectedBridge = (
+    id: string,
+    live: boolean,
+    fenced: boolean,
+  ): void => {
+    protectedBridgeCheckedStates.set(
+      id,
+      `${live ? '1' : '0'}:${fenced ? '1' : '0'}`,
+    );
+  };
   const candidates: Array<{
     plan: WorktreeCleanupPlan;
     lockKey: string;
@@ -606,6 +643,9 @@ async function collectEligible(
     }
     scannedDirectories.push({ dir: directory, archiveState });
     entriesByState.set(archiveState, entries);
+    if (archiveState === 'active') {
+      effectiveRuntimeBaseIndex.seedChatsDirectory(directory, entries);
+    }
     for (const entry of entries) {
       let id: string | undefined;
       if (entry.endsWith('.worktree.json')) {
@@ -641,16 +681,38 @@ async function collectEligible(
       if (seen.has(sessionId)) continue;
       seen.add(sessionId);
       const caseVariants = locationsByLowerId.get(sessionId.toLowerCase());
-      const location = await service.getMaintainableSessionLocation(sessionId);
+      let location: Awaited<
+        ReturnType<typeof service.getMaintainableSessionLocation>
+      >;
+      try {
+        location = await service.getMaintainableSessionLocation(sessionId);
+      } catch (error) {
+        if (isSingleEntrySessionError(error)) {
+          report.skipped.push(
+            error instanceof Error ? error.message : String(error),
+          );
+          continue;
+        }
+        throw error;
+      }
       const otherState = archiveState === 'active' ? 'archived' : 'active';
-      const otherSidecar = await fs
-        .lstat(
+      let otherSidecar: Awaited<ReturnType<typeof fs.lstat>> | null;
+      try {
+        otherSidecar = await fs.lstat(
           service.getWorktreeSessionPathForArchiveState(sessionId, otherState),
-        )
-        .catch((error: unknown) => {
-          if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+        );
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+          otherSidecar = null;
+        } else if (isSingleEntrySessionError(error)) {
+          report.skipped.push(
+            `unreadable worktree sidecar for ${sessionId}: ${error instanceof Error ? error.message : String(error)}`,
+          );
+          continue;
+        } else {
           throw error;
-        });
+        }
+      }
       if (
         (caseVariants?.size ?? 0) > 1 ||
         location !== archiveState ||
@@ -665,7 +727,10 @@ async function collectEligible(
         service,
         sessionId,
         scope.runtime.workspaceCwd,
-        { worktreeRoot: scope.worktreeRoot.normalized },
+        {
+          runtimeRoots,
+          worktreeRoot: scope.worktreeRoot.normalized,
+        },
       );
       if (!plan || plan.sidecar.worktreeRemoved !== undefined) continue;
       const planRoot = resolveManagedWorktreePath(
@@ -677,15 +742,29 @@ async function collectEligible(
         throw new Error('management root is not attested to this runtime');
       }
       if (isSessionLive(sessionId)) {
+        recordProtectedBridge(
+          sessionId,
+          true,
+          isSessionRetirementFencedAcrossHolders(effectiveHolders, sessionId),
+        );
         continue;
       }
       if (isSessionRetirementFencedAcrossHolders(effectiveHolders, sessionId)) {
+        recordProtectedBridge(sessionId, false, true);
         continue;
       }
       if (hasRegisteredWorkspaceInsideCheckout(registry, plan.lockKey)) {
         continue;
       }
-      if (await ownerProcessActive(sessionId, plan.sidecar)) continue;
+      if (
+        await ownerProcessActive(
+          sessionId,
+          plan.sidecar,
+          effectiveRuntimeBaseIndex,
+        )
+      ) {
+        continue;
+      }
       if (await isSessionPinned(sessionId)) continue;
       const release = await acquireWorktreeCleanupLock(plan);
       try {
@@ -699,9 +778,18 @@ async function collectEligible(
               siblingSidecarDirs,
               isClaimWorkspaceLive.bind(undefined, registry),
             );
-            const claimed =
-              isSessionLive(sessionId) ||
-              isSessionBound(boundSessions, sessionId);
+            const liveNow = isSessionLive(sessionId);
+            if (liveNow) {
+              recordProtectedBridge(
+                sessionId,
+                true,
+                isSessionRetirementFencedAcrossHolders(
+                  effectiveHolders,
+                  sessionId,
+                ),
+              );
+            }
+            const claimed = liveNow || isSessionBound(boundSessions, sessionId);
             if (!claimed && ownership.ok) return 'eligible';
             if (claimed) return 'ineligible';
             return (await reconcileUnrecordedRemovedWorktree(
@@ -732,22 +820,50 @@ async function collectEligible(
       } finally {
         release();
       }
+      let activityNs: bigint;
+      try {
+        activityNs = await candidateActivityNs(service, plan);
+      } catch (error) {
+        if (
+          isSingleEntrySessionError(error) ||
+          error instanceof InvalidPersistedSessionTimestampError
+        ) {
+          report.skipped.push(
+            `session activity timestamp unavailable for ${sessionId}: ${error instanceof Error ? error.message : String(error)}`,
+          );
+          continue;
+        }
+        throw error;
+      }
       candidates.push({
         plan,
         lockKey: plan.lockKey,
-        activityNs: await candidateActivityNs(service, plan),
+        activityNs,
         archiveState,
       });
     }
   }
-  const ordered = await selectWorktreeEvictionOrder(candidates, scope.limit, {
-    cleanArchived: scope.cleanArchived,
-  });
+  const freshRuntimeBaseIndex = createSessionRuntimeBaseIndex();
+  const ordered = await selectWorktreeEvictionOrderRecheckingOwners(
+    candidates,
+    scope.limit,
+    {
+      cleanArchived: scope.cleanArchived,
+      isOwnerActive: (candidate) =>
+        ownerProcessActive(
+          candidate.plan.sessionId,
+          candidate.plan.sidecar,
+          freshRuntimeBaseIndex,
+        ),
+    },
+  );
   return {
     candidates: ordered.map((entry) => entry.plan),
     presentSessionIds: seen,
     referencedArchiveKeys: sidecarIndex.referencedArchiveKeys,
     scannedDirectories,
+    protectedBridgeIds: [...protectedBridgeCheckedStates.keys()].sort(),
+    protectedBridgeCheckedStates,
   };
 }
 
@@ -1403,16 +1519,26 @@ export async function sweepWorktreeRetentionOnce(
     preloadedScopes?: RetentionScope[];
     pruneSnapshots?: boolean;
     coordination?: SharedRootCoordinationOptions;
+    runtimeBaseIndex?: SessionRuntimeBaseIndex;
+    idleGuard?: WorkspaceRetentionIdleGuard;
+    forceRescan?: boolean;
   },
-): Promise<WorktreeRetentionReport & { prunedSnapshots?: boolean }> {
-  return runWithWorkspaceRuntimeStorage(runtime, () =>
-    sweepWorktreeRetentionOnceInStorage(
-      runtime,
-      registry,
-      coordinator,
-      canContinue,
-      failureBackoff,
-      options,
+): Promise<
+  WorktreeRetentionReport & {
+    prunedSnapshots?: boolean;
+    idleSkipped?: boolean;
+  }
+> {
+  return withIdleGuardReset(options?.idleGuard, () =>
+    runWithWorkspaceRuntimeStorage(runtime, () =>
+      sweepWorktreeRetentionOnceInStorage(
+        runtime,
+        registry,
+        coordinator,
+        canContinue,
+        failureBackoff,
+        options,
+      ),
     ),
   );
 }
@@ -1427,16 +1553,32 @@ async function sweepWorktreeRetentionOnceInStorage(
     preloadedScopes?: RetentionScope[];
     pruneSnapshots?: boolean;
     coordination?: SharedRootCoordinationOptions;
+    runtimeBaseIndex?: SessionRuntimeBaseIndex;
+    idleGuard?: WorkspaceRetentionIdleGuard;
+    forceRescan?: boolean;
   },
-): Promise<WorktreeRetentionReport & { prunedSnapshots?: boolean }> {
-  const report: WorktreeRetentionReport & { prunedSnapshots?: boolean } = {
+): Promise<
+  WorktreeRetentionReport & {
+    prunedSnapshots?: boolean;
+    idleSkipped?: boolean;
+  }
+> {
+  const report: WorktreeRetentionReport & {
+    prunedSnapshots?: boolean;
+    idleSkipped?: boolean;
+  } = {
     removed: [],
     skipped: [],
     issues: [],
   };
+  const idleGuard = options?.idleGuard;
+  const resetIdle = (): typeof report => {
+    idleGuard?.reset();
+    return report;
+  };
   if (!runtime.trusted) {
     report.skipped.push('runtime is not trusted');
-    return report;
+    return resetIdle();
   }
   await runtime.waitForBranchWorktreeRecovery?.();
   if (!assertCurrentRuntime(registry, runtime, canContinue)) {
@@ -1445,16 +1587,18 @@ async function sweepWorktreeRetentionOnceInStorage(
       `qwen serve: retention inactive workspace=${safeLogValue(runtime.workspaceCwd)} id=${safeLogValue(runtime.workspaceId)} state=${safeLogValue(entry?.state)} identityMatch=${safeLogValue(entry?.current?.runtime === runtime)} guardClosed=${safeLogValue(entry?.current?.guard.closed)}`,
     );
     report.skipped.push('runtime is not active');
-    return report;
+    return resetIdle();
   }
   let scopes: RetentionScope[] | undefined;
   if (options?.preloadedScopes !== undefined) {
-    if (!isRetentionSweepEnabled(readRetentionSettings(runtime))) return report;
+    if (!isRetentionSweepEnabled(readRetentionSettings(runtime))) {
+      return resetIdle();
+    }
     scopes = options.preloadedScopes;
   } else {
     scopes = await loadScopes(runtime, registry);
   }
-  if (!scopes) return report;
+  if (!scopes) return resetIdle();
   const admittedEntries = new Map(
     registry
       .listEntries()
@@ -1465,7 +1609,7 @@ async function sweepWorktreeRetentionOnceInStorage(
     report.skipped.push(
       `retention settings cannot be read for this root: ${scope.settingsError}`,
     );
-    return report;
+    return resetIdle();
   }
   if (
     !scope?.root ||
@@ -1477,7 +1621,7 @@ async function sweepWorktreeRetentionOnceInStorage(
     )
   ) {
     report.skipped.push('management root cannot be uniquely attested');
-    return report;
+    return resetIdle();
   }
   const sharedRoot = evaluateSharedRootCoordination(
     scope,
@@ -1488,14 +1632,38 @@ async function sweepWorktreeRetentionOnceInStorage(
     report.skipped.push(
       `retention settings cannot be read for this root: ${sharedRoot.error}`,
     );
-    return report;
+    return resetIdle();
   }
   if (sharedRoot.kind === 'refused') {
     report.skipped.push(sharedRoot.reason);
-    return report;
+    return resetIdle();
   }
   const coordinated =
     sharedRoot.kind === 'coordinated' ? sharedRoot.context : undefined;
+  const effectiveHolders: readonly RetentionScopeDescriptor[] = coordinated
+    ? coordinated.repoSiblings
+    : [scope];
+  if (idleGuard && options?.forceRescan) {
+    idleGuard.reset();
+  }
+  const preFsFingerprint = idleGuard
+    ? await computeWorkspaceRetentionFsFingerprint({
+        scope,
+        registry,
+        coordinated,
+      })
+    : undefined;
+  if (
+    idleGuard &&
+    !options?.forceRescan &&
+    !options?.pruneSnapshots &&
+    (failureBackoff === undefined || failureBackoff.size === 0) &&
+    preFsFingerprint !== undefined &&
+    idleGuard.shouldSkip(preFsFingerprint, effectiveHolders, Date.now())
+  ) {
+    report.idleSkipped = true;
+    return report;
+  }
   const service = createWorkspaceRuntimeSessionService(runtime);
   let candidates: WorktreeCleanupPlan[];
   let presentSessionIds: ReadonlySet<string>;
@@ -1504,6 +1672,8 @@ async function sweepWorktreeRetentionOnceInStorage(
     dir: string;
     archiveState: 'active' | 'archived';
   }>;
+  let protectedBridgeIds: string[];
+  let protectedBridgeCheckedStates: ReadonlyMap<string, string>;
   let bindingPersisted = false;
   let snapshotPruneChanged = false;
   try {
@@ -1515,12 +1685,16 @@ async function sweepWorktreeRetentionOnceInStorage(
         coordinator,
         report,
         coordinated,
+        options?.runtimeBaseIndex,
       );
       candidates = collected.candidates;
       presentSessionIds = collected.presentSessionIds;
       referencedArchiveKeys = collected.referencedArchiveKeys;
       scannedDirectories = collected.scannedDirectories;
+      protectedBridgeIds = collected.protectedBridgeIds;
+      protectedBridgeCheckedStates = collected.protectedBridgeCheckedStates;
     } catch (error) {
+      idleGuard?.reset();
       report.issues.push(
         error instanceof Error ? error.message : String(error),
       );
@@ -1636,46 +1810,65 @@ async function sweepWorktreeRetentionOnceInStorage(
     }
     if (
       options?.pruneSnapshots &&
-      scannedDirectories.length > 0 &&
       assertCurrentRuntime(registry, runtime, canContinue)
     ) {
-      try {
-        const pruned = await pruneWorktreeSnapshots({
-          directories: scannedDirectories,
-          referencedArchiveKeys,
-          repoDir: scope.repoTop,
-          withSnapshotConsumers: scope.repoTop
-            ? (operation, resolvedRepoCommonDir) =>
-                withWorkspaceSnapshotConsumers(
-                  registry,
-                  scope.repoTop!,
-                  operation,
-                  resolvedRepoCommonDir,
-                )
-            : undefined,
-        });
+      if (scannedDirectories.length === 0) {
         report.prunedSnapshots = true;
-        if (pruned.removedFiles > 0) {
-          snapshotPruneChanged = true;
-          writeStderrLine(
-            `qwen serve: worktree snapshot prune workspace=${safeLogValue(runtime.workspaceCwd)} removedGroups=${pruned.removedGroups} freedBytes=${pruned.freedBytes}`,
-          );
-        }
-      } catch (error) {
-        if (error instanceof WorktreeSnapshotPruneError) {
-          if (error.partialReport.removedFiles > 0) {
+      } else {
+        try {
+          const pruned = await pruneWorktreeSnapshots({
+            directories: scannedDirectories,
+            referencedArchiveKeys,
+            repoDir: scope.repoTop,
+            withSnapshotConsumers: scope.repoTop
+              ? (operation, resolvedRepoCommonDir) =>
+                  withWorkspaceSnapshotConsumers(
+                    registry,
+                    scope.repoTop!,
+                    operation,
+                    resolvedRepoCommonDir,
+                  )
+              : undefined,
+          });
+          report.prunedSnapshots = true;
+          if (pruned.removedFiles > 0) {
             snapshotPruneChanged = true;
+            writeStderrLine(
+              `qwen serve: worktree snapshot prune workspace=${safeLogValue(runtime.workspaceCwd)} removedGroups=${pruned.removedGroups} freedBytes=${pruned.freedBytes}`,
+            );
           }
-          const { removedGroups, removedFiles, freedBytes } =
-            error.partialReport;
-          writeStderrLine(
-            `qwen serve: worktree snapshot prune partial=true workspace=${safeLogValue(runtime.workspaceCwd)} removedGroups=${removedGroups} removedFiles=${removedFiles} freedBytes=${freedBytes}`,
+        } catch (error) {
+          if (error instanceof WorktreeSnapshotPruneError) {
+            if (error.partialReport.removedFiles > 0) {
+              snapshotPruneChanged = true;
+            }
+            const { removedGroups, removedFiles, freedBytes } =
+              error.partialReport;
+            writeStderrLine(
+              `qwen serve: worktree snapshot prune partial=true workspace=${safeLogValue(runtime.workspaceCwd)} removedGroups=${removedGroups} removedFiles=${removedFiles} freedBytes=${freedBytes}`,
+            );
+          }
+          report.issues.push(
+            `snapshot prune failed: ${error instanceof Error ? error.message : String(error)}`,
           );
         }
-        report.issues.push(
-          `snapshot prune failed: ${error instanceof Error ? error.message : String(error)}`,
-        );
       }
+    }
+    if (idleGuard) {
+      await idleGuard.finalizeAfterSweep({
+        canEnterIdle:
+          candidates.length === 0 &&
+          report.removed.length === 0 &&
+          report.issues.length === 0 &&
+          !bindingPersisted &&
+          !snapshotPruneChanged &&
+          (failureBackoff === undefined || failureBackoff.size === 0),
+        preFsFingerprint,
+        fingerprintInput: { scope, registry, coordinated },
+        effectiveHolders,
+        protectedBridgeIds,
+        protectedBridgeCheckedStates,
+      });
     }
     return report;
   } finally {
@@ -1730,9 +1923,11 @@ export function startWorktreeRetention(
     `qwen serve: worktree retention scheduler start workspace=${safeLogValue(runtime.workspaceCwd)}`,
   );
   invalidateRetentionRepoTopCache(registry, runtime.workspaceCwd);
+  const idleGuard = new WorkspaceRetentionIdleGuard(intervalMs);
   const controller = registerWorkspaceRetention<
     RetentionScope,
-    RetentionFailureBackoff
+    RetentionFailureBackoff,
+    SessionRuntimeBaseIndex
   >(
     registry,
     {
@@ -1750,6 +1945,7 @@ export function startWorktreeRetention(
         failureBackoff,
         shouldPruneSnapshots,
         coordination,
+        cycleOptions,
       ) => {
         const result = await sweepWorktreeRetentionOnce(
           runtime,
@@ -1761,12 +1957,16 @@ export function startWorktreeRetention(
             preloadedScopes,
             pruneSnapshots: shouldPruneSnapshots,
             coordination,
+            runtimeBaseIndex: cycleOptions?.cycleContext,
+            idleGuard,
+            forceRescan: cycleOptions?.freshDiscovery === true,
           },
         );
         return {
           skipped: result.skipped,
           issues: result.issues,
           prunedSnapshots: result.prunedSnapshots === true,
+          idleSkipped: result.idleSkipped === true,
         };
       },
     },
@@ -1776,6 +1976,7 @@ export function startWorktreeRetention(
           cacheMode: options?.fresh ? 'refresh' : 'use',
         }),
       snapshotPruneIntervalMs: SNAPSHOT_PRUNE_INTERVAL_MS,
+      createCycleContext: () => createSessionRuntimeBaseIndex(),
     },
     resolvedOptions,
   );

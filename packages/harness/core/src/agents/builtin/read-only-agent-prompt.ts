@@ -15,11 +15,28 @@
 
 import {
   EDIT_TOOL_NAME,
+  GLOB_TOOL_NAME,
+  GREP_TOOL_NAME,
   SHELL_TOOL_NAME,
   POWERSHELL_TOOL_NAME,
   WRITE_FILE_TOOL_NAME,
 } from '../../tools/tool-names.js';
-import type { ToolRegistry } from '../../tools/tool-registry.js';
+
+/** Search tools, with the shell command to recommend when one is unavailable. */
+const SEARCH_TOOLS = [
+  {
+    tool: GLOB_TOOL_NAME,
+    purpose: 'broad file pattern matching',
+    shellCommand: 'find',
+    powerShellCommand: 'Get-ChildItem',
+  },
+  {
+    tool: GREP_TOOL_NAME,
+    purpose: 'searching file contents with regex',
+    shellCommand: 'grep',
+    powerShellCommand: 'Select-String',
+  },
+] as const;
 
 /**
  * Shell commands the read-only agents may run.
@@ -63,14 +80,48 @@ This is a READ-ONLY ${taskKind} task. You are STRICTLY PROHIBITED from:
 Your role is EXCLUSIVELY to ${roleSentence} You do NOT have access to file editing tools - attempting to edit files will fail.`;
 }
 
+/**
+ * Resolves how each search capability is reached in this invocation: the
+ * dedicated tool when declared, otherwise its command in the preferred shell
+ * (Bash over PowerShell). A capability with neither is omitted.
+ */
+export function resolveSearchTools(toolNames?: ReadonlySet<string>) {
+  const hasTool = (name: string) => toolNames?.has(name) ?? true;
+  const shellName = hasTool(SHELL_TOOL_NAME)
+    ? SHELL_TOOL_NAME
+    : POWERSHELL_TOOL_NAME;
+  const hasShell = hasTool(shellName);
+  const searchTools = SEARCH_TOOLS.flatMap((entry) => {
+    if (hasTool(entry.tool)) {
+      return { name: entry.tool, purpose: entry.purpose, viaShell: false };
+    }
+    if (!hasShell) return [];
+    return {
+      name:
+        shellName === POWERSHELL_TOOL_NAME
+          ? entry.powerShellCommand
+          : entry.shellCommand,
+      purpose: entry.purpose,
+      viaShell: true,
+    };
+  });
+  return {
+    shellName,
+    searchTools,
+    /** Commands to add to the read-only allowlist via `renderShellRules`. */
+    shellFallbacks: searchTools
+      .filter(({ viaShell }) => viaShell)
+      .map(({ name }) => name),
+  };
+}
+
 /** Renders shell-specific examples for the invocation's available tools. */
 export function renderShellRules(
   extraReadOnlyCommands: readonly string[] = [],
-  toolRegistry?: Pick<ToolRegistry, 'hasToolEnabled'>,
+  toolNames?: ReadonlySet<string>,
 ): string[] {
   return [SHELL_TOOL_NAME, POWERSHELL_TOOL_NAME].flatMap((shellName) => {
-    const enabled =
-      toolRegistry?.hasToolEnabled(shellName) ?? shellName === SHELL_TOOL_NAME;
+    const enabled = toolNames?.has(shellName) ?? shellName === SHELL_TOOL_NAME;
     if (!enabled) return [];
     const isBash = shellName === SHELL_TOOL_NAME;
     const allowed = [
@@ -87,7 +138,7 @@ export function renderShellRules(
               'Select-Object -First/-Last',
             ]),
         // Explore routes search fallbacks through Bash when both are available.
-        ...(isBash || !toolRegistry?.hasToolEnabled(SHELL_TOOL_NAME)
+        ...(isBash || !toolNames?.has(SHELL_TOOL_NAME)
           ? extraReadOnlyCommands
           : []),
       ]),

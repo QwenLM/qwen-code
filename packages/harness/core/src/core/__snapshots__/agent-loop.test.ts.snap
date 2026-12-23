@@ -155,7 +155,7 @@ The following skills are available for use with the Skill tool:
   "sessionGuidance": "# Session-specific guidance
 - If you need the user to run a shell command themselves (e.g., an interactive login like \`gh auth login\`), suggest they type \`! <command>\` in the prompt — the \`!\` prefix runs the command in this session so its output lands directly in the conversation.
 - Skills, plugins, and other resources may be stored in the user resource directory (\`<config-dir>\`) or the current project directory.
-- When the user types \`/<skill-name>\`, invoke it via Skill. Only use skills listed in the user-invocable skills section — don't guess.",
+- When the user types \`/<skill-name>\`, invoke it via Skill if it appears in the available skills reminder.",
   "workflowDescription": "Execute a workflow script that orchestrates multiple subagents deterministically. Workflows run in the background — this tool returns immediately with a task ID, and a <task-notification> arrives when the workflow completes. Use /workflows to watch live progress.
 
 ONLY call this tool when the user has explicitly opted into multi-agent orchestration. Workflows can spawn dozens of agents and consume a large amount of tokens; the user must request that scale, not have it inferred. Explicit opt-in means one of:

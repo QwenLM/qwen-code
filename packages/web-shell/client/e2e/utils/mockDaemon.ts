@@ -920,7 +920,7 @@ function matchWorkspaceSessionsRoute(
 }
 
 const DAEMON_PATH_SEGMENTS: readonly string[] = [
-  '/(?:health|daemon/status|capabilities|workspace-order|brand|auth/subscription|workspace-path-suggestions|remote-workspace-path-suggestions|remote-workspaces|workspaces|session|goals)',
+  '/(?:health|daemon/status|daemon/inbox/agent(?:/status|/cases)?|capabilities|workspace-order|brand|auth/subscription|workspace-path-suggestions|remote-workspace-path-suggestions|remote-workspaces|workspaces|session|goals)',
   '/file/?',
   '/permission/[^/?#]+/?',
   '/standalone/sessions(?:/[^/?#]+(?:/(?:load|resume|repair-directory|metadata|export))?/?)?',
@@ -976,6 +976,13 @@ function isDaemonRoute(method: string, path: string): boolean {
     return true;
   }
   if (method === 'GET' && path === '/auth/subscription') return true;
+  if (
+    method === 'GET' &&
+    (path === '/daemon/inbox/agent/status' ||
+      path === '/daemon/inbox/agent/cases')
+  ) {
+    return true;
+  }
   if (method === 'GET' && /^\/autofix-pr\/watch-diagnostics\/?$/.test(path)) {
     return true;
   }
@@ -1378,6 +1385,21 @@ async function handleDaemonRoute(
   }
   if (method === 'GET' && path === '/health') {
     await json(route, { status: 'ok' });
+    return;
+  }
+  if (method === 'GET' && path === '/daemon/inbox/agent/status') {
+    // The sidebar decision snapshot probes scheduler status on every page.
+    await json(route, {
+      mode: 'off',
+      queued: 0,
+      running: 0,
+      callsLastHour: 0,
+      createdLastDay: 0,
+    });
+    return;
+  }
+  if (method === 'GET' && path === '/daemon/inbox/agent/cases') {
+    await json(route, { items: [] });
     return;
   }
   if (method === 'GET' && /^\/autofix-pr\/watch-diagnostics\/?$/.test(path)) {

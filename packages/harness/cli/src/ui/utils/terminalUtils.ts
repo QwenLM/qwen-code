@@ -46,6 +46,17 @@ function shouldUseGnuScreenColorFallback(): boolean {
  */
 export function getColorDepth(): number {
   const useGnuScreenColorFallback = shouldUseGnuScreenColorFallback();
+  const isAppleTerm = process.env['TERM_PROGRAM'] === 'Apple_Terminal';
+
+  // macOS Terminal.app only supports 8-bit (256-color) SGR; it ignores or
+  // misparses 24-bit 38;2/48;2 sequences even when TERM=xterm-256color or
+  // COLORTERM=truecolor is inherited from shell profiles.
+  if (isAppleTerm) {
+    const stdoutDepth = process.stdout.getColorDepth
+      ? process.stdout.getColorDepth()
+      : 8;
+    return Math.min(stdoutDepth, 8);
+  }
 
   // COLORTERM=truecolor is the de-facto standard signal for 24-bit support.
   // Many terminals set this (iTerm2, GNOME Terminal, VS Code, etc.).
