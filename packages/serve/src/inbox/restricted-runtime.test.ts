@@ -32,6 +32,7 @@ import {
   resolveInboxRestrictedModel,
   resolveRestrictedCliBundle,
 } from './restricted-runtime.js';
+import { connectRestrictedThread } from './restricted-thread.js';
 import {
   createRuntimeFixture,
   validAgentSettings,
@@ -748,6 +749,38 @@ describe('concurrency, idle reclamation, authorization revocation, and internal 
     await expect(f.admission.admit(op)).rejects.toBeInstanceOf(
       RestrictedNotDeliveredError,
     );
+    expect(f.runtime.activeCount()).toBe(0);
+    expect(existsSync(join(f.stateDir, 'restricted-admission', op.key))).toBe(
+      false,
+    );
+    expect(await f.admission.lookup(f.workspaceId, op.key)).toBeUndefined();
+  });
+
+  it('releases an uncommitted claim when authorization is revoked during a pre-spawn handshake', async () => {
+    const f = await createRuntimeFixture({
+      connectImpl: connectRestrictedThread,
+    });
+    let entered!: () => void;
+    let release!: () => void;
+    const reservationStarted = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    const reservationGate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    f.ids.reserveCreate = async () => {
+      entered();
+      await reservationGate;
+      return { release() {} };
+    };
+    const op = f.makeOp();
+    const pending = f.admission.admit(op);
+    await reservationStarted;
+    f.setAgentSettings(validAgentSettings(f.workspaceId, { mode: 'off' }));
+    const revoking = f.runtime.reconcileAuthorization();
+    release();
+    await revoking;
+    await expect(pending).rejects.toBeInstanceOf(RestrictedNotDeliveredError);
     expect(f.runtime.activeCount()).toBe(0);
     expect(existsSync(join(f.stateDir, 'restricted-admission', op.key))).toBe(
       false,

@@ -103,6 +103,37 @@ export async function connectRestrictedThread(
   guard: () => void,
   signal?: AbortSignal,
 ): Promise<RestrictedThreadConnection> {
+  let spawned = false;
+  try {
+    return await connectRestrictedThreadImpl(
+      options,
+      runtime,
+      sessionId,
+      sourceId,
+      restore,
+      guard,
+      () => {
+        spawned = true;
+      },
+      signal,
+    );
+  } catch (error) {
+    throw spawned || isRestrictedNotDeliveredError(error)
+      ? error
+      : new RestrictedNotDeliveredError(error);
+  }
+}
+
+async function connectRestrictedThreadImpl(
+  options: RestrictedThreadConnectOptions,
+  runtime: WorkspaceRuntime,
+  sessionId: string,
+  sourceId: string,
+  restore: boolean,
+  guard: () => void,
+  onSpawn: () => void,
+  signal?: AbortSignal,
+): Promise<RestrictedThreadConnection> {
   const {
     workspaceCwd: cwd,
     sessionRuntimeBaseDir: runtimeBaseDir,
@@ -179,6 +210,7 @@ export async function connectRestrictedThread(
           GIT_CONFIG_VALUE_0: 'false',
         },
       });
+      onSpawn();
       child.stderr!.resume();
       let closed = false;
       let active = false;
