@@ -72,6 +72,11 @@ export interface PromptLedgerTerminalRecord {
   /** Machine-readable cause: `daemon_shutdown`, `channel_closed`, `daemon_lost`, ... */
   code?: string;
   stopReason?: string;
+  /**
+   * True when the session had a pending permission/elicitation prompt at
+   * teardown time. Omitted when false to keep ordinary records compact.
+   */
+  awaitingUserInput?: boolean;
   at: number;
 }
 
@@ -93,14 +98,67 @@ export interface PromptLedgerRecoveryDismissedRecord {
   at: number;
 }
 
+/**
+ * Persistent write-ahead mark for daemon-initiated automatic restart
+ * continuation. Invisible to {@link readPromptLedgerRecordsAsync}; consumed by
+ * restart recovery scanning to enforce write-ahead idempotency and track
+ * crash-loop attempts across restarts.
+ */
+export interface PromptLedgerAutoContinueAttemptRecord {
+  v: 1;
+  kind: 'auto_continue_attempt';
+  promptId: string;
+  cause: string;
+  /**
+   * 1-based unplanned crash recovery attempt number for the current unfinished
+   * turn, or `0` for planned restarts (`daemon_shutdown`).
+   */
+  attempt: number;
+  at: number;
+}
+
+/**
+ * Persistent marker emitted when a live main-turn prompt enters or leaves a
+ * pending permission/elicitation wait. Invisible to
+ * {@link readPromptLedgerRecordsAsync}; allows restart auto-continuation to
+ * skip sessions that were awaiting user input even after a SIGKILL crash.
+ */
+export interface PromptLedgerAwaitingUserInputRecord {
+  v: 1;
+  kind: 'awaiting_user_input';
+  promptId: string;
+  pending: boolean;
+  at: number;
+}
+
 export type PromptLedgerEntry =
   | PromptLedgerRecord
-  | PromptLedgerRecoveryDismissedRecord;
+  | PromptLedgerRecoveryDismissedRecord
+  | PromptLedgerAutoContinueAttemptRecord
+  | PromptLedgerAwaitingUserInputRecord;
 
 export function isPromptLedgerRecoveryDismissedRecord(
   entry: PromptLedgerEntry,
 ): entry is PromptLedgerRecoveryDismissedRecord {
   return 'kind' in entry && entry.kind === 'recovery_dismissed';
+}
+
+export function isPromptLedgerAutoContinueAttemptRecord(
+  entry: PromptLedgerEntry,
+): entry is PromptLedgerAutoContinueAttemptRecord {
+  return 'kind' in entry && entry.kind === 'auto_continue_attempt';
+}
+
+export function isPromptLedgerAwaitingUserInputRecord(
+  entry: PromptLedgerEntry,
+): entry is PromptLedgerAwaitingUserInputRecord {
+  return 'kind' in entry && entry.kind === 'awaiting_user_input';
+}
+
+export function isPromptLedgerRecord(
+  entry: PromptLedgerEntry,
+): entry is PromptLedgerRecord {
+  return !('kind' in entry);
 }
 
 export function isPromptLedgerTerminalRecord(
@@ -187,12 +245,14 @@ function coercePromptLedgerRecord(
   }
   const code = record['code'];
   const stopReason = record['stopReason'];
+  const awaitingUserInput = record['awaitingUserInput'];
   return {
     v: 1,
     promptId,
     terminal,
     ...(typeof code === 'string' ? { code } : {}),
     ...(typeof stopReason === 'string' ? { stopReason } : {}),
+    ...(awaitingUserInput === true ? { awaitingUserInput: true } : {}),
     at,
   };
 }
@@ -203,30 +263,57 @@ function coercePromptLedgerEntry(
   if (typeof value !== 'object' || value === null) return undefined;
   const record = value as Record<string, unknown>;
   const at = record['at'];
-  if (
-    record['v'] === 1 &&
-    record['kind'] === 'recovery_dismissed' &&
-    typeof at === 'number' &&
-    Number.isFinite(at)
-  ) {
-    return { v: 1, kind: 'recovery_dismissed', at };
+  if (record['v'] === 1 && typeof at === 'number' && Number.isFinite(at)) {
+    if (record['kind'] === 'recovery_dismissed') {
+      return { v: 1, kind: 'recovery_dismissed', at };
+    }
+    if (
+      record['kind'] === 'auto_continue_attempt' &&
+      typeof record['promptId'] === 'string' &&
+      record['promptId'].length > 0 &&
+      typeof record['cause'] === 'string' &&
+      record['cause'].length > 0 &&
+      typeof record['attempt'] === 'number' &&
+      Number.isInteger(record['attempt']) &&
+      record['attempt'] >= 0
+    ) {
+      return {
+        v: 1,
+        kind: 'auto_continue_attempt',
+        promptId: record['promptId'],
+        cause: record['cause'],
+        attempt: record['attempt'],
+        at,
+      };
+    }
+    if (
+      record['kind'] === 'awaiting_user_input' &&
+      typeof record['promptId'] === 'string' &&
+      record['promptId'].length > 0 &&
+      typeof record['pending'] === 'boolean'
+    ) {
+      return {
+        v: 1,
+        kind: 'awaiting_user_input',
+        promptId: record['promptId'],
+        pending: record['pending'],
+        at,
+      };
+    }
   }
   return coercePromptLedgerRecord(value);
 }
 
-/**
- * Append a `recovery_dismissed` watermark to an existing regular ledger file
- * without following symlinks, blocking on FIFOs, or creating missing files.
- * Synchronous by design so a caller can run its final admission guard and the
- * append in one event-loop turn, leaving no window for a prompt admission to
- * land its `in_flight` record before the watermark.
- */
-export function appendPromptLedgerRecoveryDismissed(
+function appendExistingLedgerEntrySync(
   filePath: string,
-  at: number = Date.now(),
+  entry:
+    | PromptLedgerRecoveryDismissedRecord
+    | PromptLedgerAutoContinueAttemptRecord
+    | PromptLedgerAwaitingUserInputRecord,
+  label: string,
 ): void {
-  if (!Number.isFinite(at) || Math.abs(at) > 8.64e15) {
-    throw new RangeError(`Invalid dismissal timestamp: ${String(at)}`);
+  if (!Number.isFinite(entry.at) || Math.abs(entry.at) > 8.64e15) {
+    throw new RangeError(`Invalid ${label} timestamp: ${String(entry.at)}`);
   }
   const fd = openSyncNoFollowWrite(filePath, {
     access: 'append',
@@ -277,13 +364,8 @@ export function appendPromptLedgerRecoveryDismissed(
       }
     }
 
-    const record: PromptLedgerRecoveryDismissedRecord = {
-      v: 1,
-      kind: 'recovery_dismissed',
-      at,
-    };
     const payload = Buffer.from(
-      `${needsSeal ? '\n' : ''}${JSON.stringify(record)}\n`,
+      `${needsSeal ? '\n' : ''}${JSON.stringify(entry)}\n`,
       'utf8',
     );
     let offset = 0;
@@ -295,7 +377,7 @@ export function appendPromptLedgerRecoveryDismissed(
         payload.length - offset,
       );
       if (bytesWritten === 0) {
-        throw new Error(`Short write while appending dismissal to ${filePath}`);
+        throw new Error(`Short write while appending ${label} to ${filePath}`);
       }
       offset += bytesWritten;
     }
@@ -311,6 +393,90 @@ export function appendPromptLedgerRecoveryDismissed(
       }
     }
   }
+}
+
+/**
+ * Append a `recovery_dismissed` watermark to an existing regular ledger file
+ * without following symlinks, blocking on FIFOs, or creating missing files.
+ * Synchronous by design so a caller can run its final admission guard and the
+ * append in one event-loop turn, leaving no window for a prompt admission to
+ * land its `in_flight` record before the watermark.
+ */
+export function appendPromptLedgerRecoveryDismissed(
+  filePath: string,
+  at: number = Date.now(),
+): void {
+  appendExistingLedgerEntrySync(
+    filePath,
+    { v: 1, kind: 'recovery_dismissed', at },
+    'dismissal',
+  );
+}
+
+/**
+ * Append a write-ahead `auto_continue_attempt` marker to an existing regular
+ * ledger file before initiating an automatic restart continuation.
+ */
+export function appendPromptLedgerAutoContinueAttempt(
+  filePath: string,
+  input: {
+    promptId: string;
+    cause: string;
+    attempt: number;
+    at?: number;
+  },
+): void {
+  if (input.promptId.length === 0) {
+    throw new RangeError('Invalid auto_continue_attempt promptId');
+  }
+  if (input.cause.length === 0) {
+    throw new RangeError('Invalid auto_continue_attempt cause');
+  }
+  if (!Number.isInteger(input.attempt) || input.attempt < 0) {
+    throw new RangeError(
+      `Invalid auto_continue_attempt attempt: ${String(input.attempt)}`,
+    );
+  }
+  appendExistingLedgerEntrySync(
+    filePath,
+    {
+      v: 1,
+      kind: 'auto_continue_attempt',
+      promptId: input.promptId,
+      cause: input.cause,
+      attempt: input.attempt,
+      at: input.at ?? Date.now(),
+    },
+    'auto_continue_attempt',
+  );
+}
+
+/**
+ * Append an `awaiting_user_input` marker to an existing regular ledger file
+ * when a live main-turn prompt enters or exits a pending permission wait.
+ */
+export function appendPromptLedgerAwaitingUserInput(
+  filePath: string,
+  input: {
+    promptId: string;
+    pending: boolean;
+    at?: number;
+  },
+): void {
+  if (input.promptId.length === 0) {
+    throw new RangeError('Invalid awaiting_user_input promptId');
+  }
+  appendExistingLedgerEntrySync(
+    filePath,
+    {
+      v: 1,
+      kind: 'awaiting_user_input',
+      promptId: input.promptId,
+      pending: input.pending,
+      at: input.at ?? Date.now(),
+    },
+    'awaiting_user_input',
+  );
 }
 
 /** Options for {@link readPromptLedgerRecordsAsync}. */
@@ -496,10 +662,7 @@ export async function readPromptLedgerRecordsAsync(
   options?: ReadPromptLedgerOptions,
 ): Promise<PromptLedgerRecord[]> {
   const entries = await readPromptLedgerEntriesAsync(filePath, options);
-  return entries.filter(
-    (entry): entry is PromptLedgerRecord =>
-      !isPromptLedgerRecoveryDismissedRecord(entry),
-  );
+  return entries.filter(isPromptLedgerRecord);
 }
 
 /**

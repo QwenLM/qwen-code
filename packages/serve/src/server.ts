@@ -227,6 +227,8 @@ import {
   registerGoalsRoutes,
   registerWorkspaceQualifiedGoalsRoutes,
 } from './routes/goals.js';
+import { PromptLinkStore } from './prompt-link-store.js';
+import { registerPromptLinksRoutes } from './routes/prompt-links.js';
 import { registerWorkspaceAgentRoutes } from './routes/workspace-agents.js';
 import { registerSessionAgentSquadRoutes } from './routes/session-agent-squads.js';
 import {
@@ -474,6 +476,7 @@ import {
 import {
   loadSettings,
   SettingScope,
+  type GlobalSettingsLayersSnapshot,
 } from '@qwen-code/settings/config/settings.js';
 import { runWithoutDebugLogSession } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import { getModelProvidersOwnerScope } from '@qwen-code/settings/config/modelProvidersScope.js';
@@ -641,6 +644,11 @@ export interface ServeAppDeps extends ServeHealthMonitorDeps {
   bridge?: AcpSessionBridge;
   /** Optional worktree standby pool manager (tests/embeds may inject). */
   worktreeStandbyPools?: WorktreeStandbyPoolManager;
+  /**
+   * Pre-read global settings layers reused by restart-recovery config checks
+   * so multi-workspace startup does not re-read user settings per workspace.
+   */
+  globalLayersSnapshot?: GlobalSettingsLayersSnapshot;
   executionSandbox?: ExecutionSandboxSettings;
   /**
    * Enables resident management of scheduled-task-owned sessions: a periodic
@@ -4235,6 +4243,9 @@ export function createServeApp(
       ? { repairModelRouter: deps.repairModelRouter }
       : {}),
   });
+  const promptLinkStore = new PromptLinkStore({
+    onWarn: (msg, detail) => daemonLog?.warn(msg, detail),
+  });
   if (!sandboxed && !hostedHarness) {
     registerPortableSessionRoutes(
       app,
@@ -4277,10 +4288,16 @@ export function createServeApp(
     mutate,
     sendBridgeError,
     getLoadAdmissionSnapshot: healthMonitors.getLoadAdmissionSnapshot,
+    getHostMemorySnapshot: healthMonitors.getHostMemorySnapshot,
     worktreeStandbyPools,
+    ...(deps.globalLayersSnapshot !== undefined
+      ? { globalLayersSnapshot: deps.globalLayersSnapshot }
+      : {}),
+    daemonEnv: daemonEnvAtBoot,
     daemonLog,
     sseAdmissionCaps,
     channelDeliveryAuthorizations: deps.channelDeliveryAuthorizations,
+    promptLinkStore,
     promptDeadlineMs: opts.promptDeadlineMs,
     sessionShellCommandEnabled,
     executionSandbox: deps.executionSandbox,
@@ -4586,6 +4603,7 @@ export function createServeApp(
     workspaceRegistry,
     conversationRuntimeActivity,
   });
+  registerPromptLinksRoutes(app, { store: promptLinkStore, mutate, safeBody });
 
   // The primary workspace's /autofix-pr watches, read from the clone's files
   // (as `qwen autofix-pr status` lists them). Read-only.

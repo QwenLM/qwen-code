@@ -1140,7 +1140,11 @@ export async function main() {
 
   // Initialize output language file before config loads to ensure it's included in context
   if (!isBareMode(argv.bare)) {
-    initializeLlmOutputLanguage(settings.merged.general?.outputLanguage);
+    initializeLlmOutputLanguage(
+      settings.system?.settings.general?.outputLanguage ??
+        settings.user?.settings.general?.outputLanguage ??
+        settings.systemDefaults?.settings.general?.outputLanguage,
+    );
   }
 
   {

@@ -876,6 +876,9 @@ export class LlmClient {
   private pendingAddedMcpTools = new Map<string, DeferredToolSummary>();
   private pendingRemovedMcpToolNames = new Set<string>();
   private readonly imageReminder = new ImageGenerationReminder();
+  private readonly videoReminder = new ImageGenerationReminder(
+    ToolNames.VIDEO_GEN,
+  );
   private announcedMcpServerInstructions = new Map<string, string>();
   private pendingMcpServerInstructions = new Map<string, string>();
   private warnedAboutUnreachableEagerTools = false;
@@ -3382,6 +3385,7 @@ export class LlmClient {
       // Compaction retains the session, including any not-yet-announced change.
       if (sessionStartSource !== SessionStartSource.Compact) {
         this.imageReminder.reset(this.config);
+        this.videoReminder.reset(this.config);
       }
       this.startupGitStatus.applyIfSettled(chat);
 
@@ -5366,6 +5370,7 @@ export class LlmClient {
           debugLogger.warn('drainPendingAddedMcpToolsReminder failed', error);
         }
         this.imageReminder.drain(this.config, this.getChat());
+        this.videoReminder.drain(this.config, this.getChat());
         try {
           await this.drainSkillAndCommandReminders();
         } catch (error) {
