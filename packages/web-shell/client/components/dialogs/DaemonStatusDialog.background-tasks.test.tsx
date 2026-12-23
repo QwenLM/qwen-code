@@ -29,6 +29,34 @@ vi.mock('../RemoteAccessSettingsCard', () => ({
 
 afterEach(cleanupReact);
 
+it('keeps the global count without a dead jump for internal-only tasks', () => {
+  report.runtime.activity = {
+    activePrompts: 0,
+    runningBackgroundTaskSessions: 1,
+    backgroundOnlySessions: 1,
+    lastActivityAt: null,
+    idleSinceMs: null,
+  };
+  report.full = {
+    sessions: [],
+    acpConnections: [],
+    workspace: {},
+    auth: { supportedDeviceFlowProviders: [], pendingDeviceFlowCount: 0 },
+  };
+  const root = mountReact(
+    <I18nProvider language="en">
+      <DaemonStatusDialog />
+    </I18nProvider>,
+  );
+  expect(
+    root.querySelector('[data-testid="daemon-runtime-background-tasks"]')
+      ?.textContent,
+  ).toBe('1 (1 background-only)');
+  expect(
+    root.querySelector('[data-testid="daemon-runtime-background-tasks-jump"]'),
+  ).toBeNull();
+});
+
 it('jumps to sessions with tasks and offers Release only on idle sessions', () => {
   report.runtime.activity = {
     activePrompts: 1,

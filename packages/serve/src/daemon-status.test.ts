@@ -1480,6 +1480,7 @@ describe('buildDaemonStatusResponse', () => {
         sessions: [
           {
             sessionId: 'internal-session',
+            hasRunningBackgroundTasks: true,
             workspaceCwd: internalCwd,
             createdAt: '2026-08-14T00:00:00.000Z',
             clientCount: 1,
@@ -1529,6 +1530,8 @@ describe('buildDaemonStatusResponse', () => {
     const response = await buildDaemonStatusResponse('summary', options);
 
     expect(response.runtime.sessions.active).toBe(8);
+    expect(response.runtime.activity.runningBackgroundTaskSessions).toBe(1);
+    expect(response.runtime.activity.backgroundOnlySessions).toBe(1);
     expect(response.runtime.activity.activePrompts).toBe(4);
     expect(response.runtime.activity.queuedPrompts).toBe(2);
     expect(response.workspaces).toBeUndefined();

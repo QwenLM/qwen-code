@@ -2496,7 +2496,11 @@ function DaemonStatusDialogInner({
                       valueClassName={styles.wrapRowValue}
                       value={
                         <span data-testid="daemon-runtime-background-tasks">
-                          {backgroundSessions > 0 ? (
+                          {backgroundSessions > 0 &&
+                          fullTargetMatchesSelection &&
+                          fullReport?.full?.sessions.some(
+                            (session) => session.hasRunningBackgroundTasks,
+                          ) ? (
                             <Button
                               type="button"
                               variant="link"
@@ -2515,7 +2519,7 @@ function DaemonStatusDialogInner({
                               {backgroundCount}
                             </Button>
                           ) : (
-                            0
+                            backgroundCount
                           )}
                         </span>
                       }
