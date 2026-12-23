@@ -17,8 +17,13 @@ import {
 } from '@qwen-code/settings/config/serve-inbox-agent-schema.js';
 
 type AgentDeps = Parameters<typeof startDaemonInboxAgent>[1];
-type BootSettings = Omit<Parameters<typeof inboxRoutes>[0], 'env'> & {
-  serve?: { inboxAgent?: unknown };
+type BootLayers = {
+  merged: Omit<Parameters<typeof inboxRoutes>[0], 'env'> & {
+    serve?: { inboxAgent?: unknown };
+  };
+  user: {
+    originalSettings?: { serve?: { inboxAgent?: unknown } };
+  };
 };
 
 export function mountDaemonInboxAgent(args: {
@@ -36,7 +41,7 @@ export function mountDaemonInboxAgent(args: {
   executor: AgentDeps['executor'];
   adapters?: InboxAgentAdapters;
   isClosing(): boolean;
-  liveSettingsAtBoot?: BootSettings;
+  bootLayers?: BootLayers;
   env: NodeJS.ProcessEnv;
 }): void {
   const {
@@ -48,21 +53,24 @@ export function mountDaemonInboxAgent(args: {
     executor,
     adapters,
     isClosing,
-    liveSettingsAtBoot,
+    bootLayers,
     env,
   } = args;
   const boot = (() => {
-    if (!liveSettingsAtBoot) return undefined;
+    if (!bootLayers) return undefined;
     try {
+      const settings = inboxAgentSettingsSchema.parse(
+        bootLayers.user.originalSettings?.serve?.inboxAgent ??
+          DEFAULT_INBOX_AGENT_SETTINGS,
+      );
+      if (settings.mode !== 'off') return undefined;
       return {
-        settings: inboxAgentSettingsSchema.parse(
-          liveSettingsAtBoot.serve?.inboxAgent ?? DEFAULT_INBOX_AGENT_SETTINGS,
-        ),
+        settings,
         routes: inboxRoutes({
-          modelProviders: liveSettingsAtBoot.modelProviders,
-          providerProtocol: liveSettingsAtBoot.providerProtocol,
-          ...(typeof liveSettingsAtBoot.fastModel === 'string'
-            ? { fastModel: liveSettingsAtBoot.fastModel }
+          modelProviders: bootLayers.merged.modelProviders,
+          providerProtocol: bootLayers.merged.providerProtocol,
+          ...(typeof bootLayers.merged.fastModel === 'string'
+            ? { fastModel: bootLayers.merged.fastModel }
             : {}),
           env,
         }),

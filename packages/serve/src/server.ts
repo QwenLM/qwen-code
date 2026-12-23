@@ -1959,13 +1959,18 @@ export function createServeApp(
       skipWorkspaceSettings: true,
       workspaceTrusted: false,
     }).merged;
-  const liveSettingsAtBoot = (() => {
+  const loadedSettingsAtBoot = (() => {
     try {
-      return loadLiveSettings();
+      return loadSettings(primaryBoundWorkspace, {
+        skipLoadEnvironment: true,
+        skipWorkspaceSettings: true,
+        workspaceTrusted: false,
+      });
     } catch {
       return undefined;
     }
   })();
+  const liveSettingsAtBoot = loadedSettingsAtBoot?.merged;
   // The collaboration opt-in is workspace-scoped like the feature itself:
   // every surface resolves it from the same per-workspace merge a hosted
   // session sees (workspace scope wins), and the env var stays the
@@ -3303,7 +3308,7 @@ export function createServeApp(
         executor: inboxAgentHandle.executor,
         adapters: deps.inboxAgentAdapters,
         isClosing: () => runtimeStopsClosing,
-        liveSettingsAtBoot,
+        bootLayers: loadedSettingsAtBoot,
         env: deps.modelSelectionBaseEnv ?? daemonEnvAtBoot,
       });
     }
