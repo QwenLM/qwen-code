@@ -5,12 +5,22 @@
  */
 
 import { arPlural, ruPlural } from '../../utils/plural.js';
+import { inboxSettingsMessages } from './inbox-settings-messages.js';
+import { schedulerMessages } from './inbox-scheduler-messages.js';
+import { homeMessages } from './inbox-home-messages.js';
+import { decisionMessages } from './inbox-decision-messages.js';
+import { progressMessages } from './inbox-progress-messages.js';
 
 type MessageEntry =
   | string
   | ((vars?: Record<string, string | number>) => string);
 
 export const EVENT_INBOX_MESSAGES_EN: Record<string, MessageEntry> = {
+  ...inboxSettingsMessages.en,
+  ...schedulerMessages(0),
+  ...homeMessages(0),
+  ...decisionMessages(0),
+  ...progressMessages(0),
   'eventInbox.watchOverdue': 'Watch check overdue',
   'eventInbox.watchReadOnly':
     'Read-only: refresh PR watches and check the owner session and workspace access.',
@@ -21,6 +31,31 @@ export const EVENT_INBOX_MESSAGES_EN: Record<string, MessageEntry> = {
   'eventInbox.fix': 'Fix PR…',
   'eventInbox.fixPrompt': (v) =>
     `Check the current head of ${v?.['pr']}. Address this signal: ${v?.['name']}. Verify the changes and report results. Do not merge or dismiss reviews.`,
+  'eventInbox.mergedGroup.title': (v) =>
+    `Merged PR sessions to clean up (${v?.['count'] ?? 0})`,
+  'eventInbox.mergedGroup.expand': 'Expand',
+  'eventInbox.mergedGroup.collapse': 'Collapse',
+  'eventInbox.mergedGroup.ackAll': 'Mark all done',
+  'eventInbox.mergedGroup.batchCleanup': (v) =>
+    `Batch clean up (${v?.['count'] ?? 0})`,
+  'eventInbox.playbook.trigger': 'Triple fix…',
+  'eventInbox.playbook.selectLabel': 'Repair playbook',
+  'eventInbox.playbook.modelLabel': 'Execution model',
+  'eventInbox.playbook.keepSessionModel': 'Keep current session model',
+  'eventInbox.playbook.transientHint':
+    'Switches model for this session only without changing your default model.',
+  'eventInbox.playbook.tripleFix': 'Full triple-stage fix',
+  'eventInbox.playbook.tripleFixPrompt': (v) =>
+    `Check the current head of ${v?.['pr']}. First resolve review comments, CI failures, and merge conflicts (current signal: ${v?.['name']}). Next run multiple self-audit and adversarial audit passes until clean. Finally verify with realistic local end-to-end checks and report results. Do not merge or dismiss reviews.`,
+  'eventInbox.playbook.fixConflicts': 'Resolve merge conflicts',
+  'eventInbox.playbook.fixConflictsPrompt': (v) =>
+    `Check the current head of ${v?.['pr']} (${v?.['name']}). Merge the latest base branch, resolve all merge conflicts cleanly, verify build and affected tests, and report results. Do not merge.`,
+  'eventInbox.playbook.fixCiAndVerify': 'Fix CI & verify',
+  'eventInbox.playbook.fixCiAndVerifyPrompt': (v) =>
+    `Check the current head of ${v?.['pr']} (${v?.['name']}). Diagnose and fix failing CI checks, verify locally with matching build and tests, and report results. Do not merge.`,
+  'eventInbox.playbook.addressReview': 'Address review comments',
+  'eventInbox.playbook.addressReviewPrompt': (v) =>
+    `Check the current head of ${v?.['pr']} (${v?.['name']}). Review and address all unresolved review comments, verify the changes locally, and report results. Do not merge or dismiss reviews.`,
   'eventInbox.title': 'Event Inbox',
   'eventInbox.agent.title': 'Inbox Agent',
   'eventInbox.agent.model': 'Select assistant model',
@@ -186,8 +221,225 @@ export const EVENT_INBOX_MESSAGES_EN: Record<string, MessageEntry> = {
   'eventInbox.side.removedWorktreeUnsupported':
     'This session’s worktree was removed on disk.',
 };
+export const EVENT_INBOX_MESSAGES_JA: Record<string, MessageEntry> = {
+  ...inboxSettingsMessages.ja,
+  ...schedulerMessages(5),
+  ...homeMessages(5),
+  ...decisionMessages(5),
+  ...progressMessages(5),
+  'eventInbox.watchOverdue': '監視チェックが期限超過',
+  'eventInbox.watchReadOnly':
+    '読み取り専用: PR ウォッチを更新し、オーナーのセッションとワークスペースへのアクセスを確認します。',
+  'eventInbox.dismissUnavailable': '永続的な非表示は利用できません。',
+  'eventInbox.navTitle': 'イベント受信トレイ',
+  'eventInbox.navAttention': (v) =>
+    `イベント受信トレイ · ${v?.['count'] ?? 0} 件が対応必要`,
+  'eventInbox.fix': 'PR を修正…',
+  'eventInbox.fixPrompt': (v) =>
+    `現在のヘッドを確認: ${v?.['pr']}。このシグナルに対処してください: ${v?.['name']}. 変更を検証して結果を報告してください。レビューをマージしたり却下したりしないでください。`,
+  'eventInbox.mergedGroup.title': (v) =>
+    `整理対象のマージ済み PR セッション (${v?.['count'] ?? 0})`,
+  'eventInbox.mergedGroup.expand': '展開',
+  'eventInbox.mergedGroup.collapse': '折りたたむ',
+  'eventInbox.mergedGroup.ackAll': 'すべて完了にする',
+  'eventInbox.mergedGroup.batchCleanup': (v) =>
+    `一括整理 (${v?.['count'] ?? 0})`,
+  'eventInbox.playbook.trigger': 'トリプル修正…',
+  'eventInbox.playbook.selectLabel': '修復プレイブック',
+  'eventInbox.playbook.modelLabel': '実行モデル',
+  'eventInbox.playbook.keepSessionModel': '現在のセッションモデルを維持',
+  'eventInbox.playbook.transientHint':
+    'デフォルトモデルを変更せず、このセッションのみモデルを切り替えます。',
+  'eventInbox.playbook.tripleFix': '3段階の完全修正',
+  'eventInbox.playbook.tripleFixPrompt': (v) =>
+    `${v?.['pr']} の現在のヘッドを確認してください。まずレビューコメント、CI の失敗、マージ競合を解決します（現在のシグナル: ${v?.['name']}）。次に、問題がなくなるまで自己監査と敵対的監査を複数回実行します。最後に、実際の利用に近いローカルのエンドツーエンド検証で確認し、結果を報告してください。PR のマージやレビューの却下はしないでください。`,
+  'eventInbox.playbook.fixConflicts': 'マージ競合を解決',
+  'eventInbox.playbook.fixConflictsPrompt': (v) =>
+    `${v?.['pr']} (${v?.['name']}) の現在のヘッドを確認してください。最新のベースブランチをマージして競合をすべて解決し、ビルドと影響を受けるテストを検証して結果を報告してください。PR はマージしないでください。`,
+  'eventInbox.playbook.fixCiAndVerify': 'CI を修正して検証',
+  'eventInbox.playbook.fixCiAndVerifyPrompt': (v) =>
+    `${v?.['pr']} (${v?.['name']}) の現在のヘッドを確認してください。失敗した CI チェックの原因を調べて修正し、対応するビルドとテストをローカルで実行して検証し、結果を報告してください。PR はマージしないでください。`,
+  'eventInbox.playbook.addressReview': 'レビューコメントに対応',
+  'eventInbox.playbook.addressReviewPrompt': (v) =>
+    `${v?.['pr']} (${v?.['name']}) の現在のヘッドを確認してください。未解決のレビューコメントをすべて確認して対応し、変更をローカルで検証して結果を報告してください。PR のマージやレビューの却下はしないでください。`,
+  'eventInbox.title': 'イベント受信トレイ',
+  'eventInbox.agent.title': '受信トレイエージェント',
+  'eventInbox.agent.model': 'アシスタントモデルを選択',
+  'eventInbox.agent.notice':
+    '読み取り専用です。分析または質問を行った場合にのみ、フィルターに関係なく、許可されたすべてのワークスペースのイベント要約が選択したモデルに送信されます。',
+  'eventInbox.agent.noticeCopilot':
+    '分析は読み取り専用です。提案された操作は承認後にのみ実行されます。分析や質問を行う際は、フィルターに関係なく、許可されたすべてのワークスペースのイベント概要が選択したモデルに送信されます。',
+  'eventInbox.agent.analyze': '分析',
+  'eventInbox.agent.ask': '質問',
+  'eventInbox.agent.question': 'これらのイベントについて質問…',
+  'eventInbox.agent.you': 'あなた',
+  'eventInbox.agent.human': '人間の対応が必要',
+  'eventInbox.agent.watch': '監視',
+  'eventInbox.agent.info': '参考情報',
+  'eventInbox.agent.failed': '分析に失敗しました。もう一度お試しください。',
+  'eventInbox.agent.unavailable': 'セッションのプレビューはありません。',
+  'eventInbox.agent.statsTotal': (v) => `${v?.['count'] ?? 0} 件のイベント`,
+  'eventInbox.agent.statsClustered': (v) => `${v?.['count'] ?? 0} 件分類済み`,
+  'eventInbox.agent.statsAutoClean': (v) => `${v?.['count'] ?? 0} 自動クリーン`,
+  'eventInbox.agent.statsSuppressed': (v) =>
+    `${v?.['count'] ?? 0} 件のアクティブを非表示`,
+  'eventInbox.agent.actionPlanTitle': '提案されたアクション',
+  'eventInbox.agent.selectAll': '実行可能なものをすべて選択',
+  'eventInbox.agent.clearSelection': 'クリア',
+  'eventInbox.agent.approveAndRun': (v) =>
+    `承認して実行 (${v?.['count'] ?? 0})`,
+  'eventInbox.agent.executing': '実行中…',
+  'eventInbox.agent.executeFailed': '実行に失敗しました。再試行してください。',
+  'eventInbox.agent.executionUnavailable':
+    'このデーモンではアクションを実行できません。',
+  'eventInbox.agent.promptPreviewLabel': '送信するプロンプト',
+  'eventInbox.agent.inspectSource': 'セッションをプレビュー',
+  'eventInbox.agent.escalationsTitle': '人間の判断が必要',
+  'eventInbox.agent.deferredTitle': '延期 / 手動のみ',
+  'eventInbox.agent.readOnlyBadge': '読み取り専用',
+  'eventInbox.agent.kind.archive_session': 'セッションをアーカイブ',
+  'eventInbox.agent.kind.dispatch_playbook': 'ディスパッチプレイブック',
+  'eventInbox.agent.kind.escalate_human': '人間へのエスカレーション',
+  'eventInbox.agent.kind.defer': '保留',
+  'eventInbox.agent.risk.low': '低リスク',
+  'eventInbox.agent.risk.medium': '中程度のリスク',
+  'eventInbox.agent.risk.high': '高リスク',
+  'eventInbox.agent.status.succeeded': '成功',
+  'eventInbox.agent.status.skipped_stale': 'スキップ (情報が古い)',
+  'eventInbox.agent.status.skipped_busy': 'スキップ (使用中)',
+  'eventInbox.agent.status.skipped_watching': 'スキップ (監視中)',
+  'eventInbox.agent.status.failed': '失敗',
+  'eventInbox.agent.status.undone': '取り消し済み',
+  'eventInbox.agent.auditTitle': (v) => `実行した操作 (${v?.['count'] ?? 0})`,
+  'eventInbox.agent.undo': '元に戻す',
+  'eventInbox.agent.undoFailed':
+    '元に戻せませんでした。もう一度お試しください。',
+  'eventInbox.agent.groupsTitle': (v) => `グループ (${v?.['count'] ?? 0})`,
+  'eventInbox.agent.showMore': (v) => `表示 ${v?.['count'] ?? 0} 件追加`,
+  'eventInbox.agent.autopilotOn': 'オートパイロット: オン',
+  'eventInbox.agent.autopilotOff': 'オートパイロット: オフ',
+  'eventInbox.agent.autopilotHint':
+    'マージ済み PR のセッションが落ち着いた時点で、モデルを呼び出さずに自動でアーカイブします。いつでも元に戻せます。',
+  'eventInbox.agent.autopilotCount': (v) =>
+    `${v?.['count'] ?? 0} 自動アーカイブ済み`,
+  'eventInbox.agent.autopilotFailed':
+    'オートパイロットを更新できませんでした。',
+  'eventInbox.agent.autopilotOverridden':
+    '設定を保存しましたが、現在は優先度の高い設定により制限されています。',
+  'eventInbox.agent.autopilotBadge': '自動',
+  'eventInbox.subtitle':
+    'セッションをその場で処理できる状態遷移トリアージキュー',
+  'eventInbox.tab.inbox': '受信トレイ',
+  'eventInbox.tab.all': 'すべてのアクティビティ',
+  'eventInbox.tab.resolved': '解決済み',
+  'eventInbox.filter.all': 'すべて',
+  'eventInbox.filter.blocking': 'ブロック中',
+  'eventInbox.filter.error': 'エラー',
+  'eventInbox.filter.completed': '完了済み',
+  'eventInbox.filter.pr': 'PR イベント',
+  'eventInbox.filter.ops': 'バックグラウンドと操作',
+  'eventInbox.searchPlaceholder': 'イベント、セッション、ブランチ、PR を検索…',
+  'eventInbox.workspaceAll': 'すべてのワークスペース',
+  'eventInbox.workspaceStandalone': 'スタンドアロン',
+  'eventInbox.archiveMerged': '表示中のマージ済みセッションをアーカイブ',
+  'eventInbox.releaseIdle': '表示中のアイドル状態のセッションを解放',
+  'eventInbox.archiveSelected': '選択したイベントのセッションをアーカイブ',
+  'eventInbox.releaseSelected':
+    '選択したアイドル状態のセッションのメモリを解放',
+  'eventInbox.stopSelected': '選択した実行中のセッションを停止',
+  'eventInbox.ackSelected': '選択したイベントを完了にする',
+  'eventInbox.refresh': '更新',
+  'eventInbox.binding.all': 'すべての PR バインディング',
+  'eventInbox.binding.exclude': 'レビュー/検証を除外',
+  'eventInbox.binding.only': 'レビュー/検証のみ',
+  'eventInbox.binding.merged': 'マージ済みレビュー/検証',
+  'eventInbox.binding.onlyField': 'バインディングによる PR を含める',
+  'eventInbox.binding.excludeField': 'バインディングで PR を除外',
+  'eventInbox.restore': '再度開く',
+  'eventInbox.batchDone': '完了としてマーク済み',
+  'eventInbox.undo': '元に戻す',
+  'eventInbox.clear': 'ローカル無視設定をクリア',
+  'eventInbox.clearConfirm':
+    'このブラウザー内のすべてのワークスペースのローカル無視設定をクリアしますか？ まだアクティブなイベントは再表示されます。',
+  'eventInbox.ackVisible': '表示中の対象イベントを完了にする',
+  'eventInbox.ackVisibleCount': (v) => `完了 (${v?.['count'] ?? 0})`,
+  'eventInbox.severity.p0': 'P0 ブロッキング',
+  'eventInbox.severity.p1': 'P1 アクション',
+  'eventInbox.severity.p2': 'P2 アクティビティ',
+  'eventInbox.liveEdge': '新規',
+  'eventInbox.occurrences': (v) => `×${v?.['count'] ?? 1} 回`,
+  'eventInbox.durationSec': (v) => `${v?.['seconds'] ?? 0}秒`,
+  'eventInbox.durationMin': (v) => `${v?.['minutes'] ?? 0}分`,
+  'eventInbox.parentSession': (v) => `親: ${v?.['name'] ?? ''}`,
+  'eventInbox.kind.permission_requested': '承認を待機中',
+  'eventInbox.kind.question_asked': '回答を待機中',
+  'eventInbox.kind.sub_session_failed': 'サブセッションが失敗しました',
+  'eventInbox.kind.turn_errored': 'ターンが失敗しました',
+  'eventInbox.kind.daemon_issue': 'デーモンアラート',
+  'eventInbox.kind.pr_attention': (v) =>
+    `PR #${v?.['pr'] ?? ''} には対応が必要です`,
+  'eventInbox.kind.sub_session_completed': 'サブセッションが完了しました',
+  'eventInbox.kind.turn_completed': 'ターン完了',
+  'eventInbox.kind.pr_merged_cleanup': (v) =>
+    `PR #${v?.['pr'] ?? ''} マージ済み — アーカイブ可能`,
+  'eventInbox.kind.pr_ready_to_merge': (v) =>
+    `PR #${v?.['pr'] ?? ''} 件がマージ可能`,
+  'eventInbox.kind.background_running': 'アクティブ / バックグラウンド作業',
+  'eventInbox.kind.session_idle_resident': 'メモリ上でアイドル (解放可能)',
+  'eventInbox.prTransition': (v) =>
+    `変更: ${v?.['from'] ?? ''} → ${v?.['to'] ?? ''}`,
+  'eventInbox.resolved.auto_resolved': '自動解決済み',
+  'eventInbox.resolved.acked': '完了としてマーク済み',
+  'eventInbox.empty.inboxTitle': '受信トレイは空です',
+  'eventInbox.empty.inboxDescription':
+    '新しい承認、エラー、ターン完了、PRの通知がここに自動的に表示されます。',
+  'eventInbox.empty.allTitle': '一致するイベントなし',
+  'eventInbox.empty.allDescription':
+    '検索クエリをクリアするか、ワークスペースやカテゴリのフィルターを切り替えてみてください。',
+  'eventInbox.empty.resolvedTitle': '解決済みのイベントはまだありません',
+  'eventInbox.empty.resolvedDescription':
+    '処理済みの承認、解消されたエラー、確認済みの項目がここに表示されます。',
+  'eventInbox.side.placeholderTitle': 'その場で処理するイベントを選択',
+  'eventInbox.side.placeholderDescription':
+    '左側のイベントカードをクリックすると、受信トレイから移動せずにここでセッションを確認して操作できます。',
+  'eventInbox.side.startTriage': 'トリアージを開始',
+  'eventInbox.side.queuePosition': (v) =>
+    `${v?.['current'] ?? 0} / ${v?.['total'] ?? 0} 件`,
+  'eventInbox.side.previous': '前のイベント',
+  'eventInbox.side.next': '次のイベント',
+  'eventInbox.side.doneAndNext': '完了して次へ',
+  'eventInbox.side.doneAndNextHint':
+    'このイベントを完了にして次の項目に進む (Alt+E)',
+  'eventInbox.side.ack': '完了',
+  'eventInbox.side.ackHint': 'このイベントを完了にする',
+  'eventInbox.side.stop': '停止',
+  'eventInbox.side.release': 'リリース',
+  'eventInbox.side.archive': 'アーカイブ',
+  'eventInbox.side.openFull': 'メインビューで開く',
+  'eventInbox.side.close': 'ペインを閉じる',
+  'eventInbox.side.backToInbox': '受信トレイに戻る',
+  'eventInbox.side.resizeHandle':
+    'イベント受信トレイとセッションペインのサイズ変更',
+  'eventInbox.side.actionFailed': (v) =>
+    `アクションに失敗しました: ${v?.['error'] ?? ''}`,
+  'eventInbox.side.paneError': 'セッションペインでエラーが発生しました',
+  'eventInbox.side.eventResolvedBanner':
+    'このイベントは解決済みです — ここで続行するか、次の項目に進むことができます。',
+  'eventInbox.side.daemonIssueTitle': 'デーモン運用アラート',
+  'eventInbox.side.daemonIssueCode': (v) => `コード: ${v?.['code'] ?? ''}`,
+  'eventInbox.side.openDaemonStatus': 'デーモンの状態を開く',
+  'eventInbox.side.liveVoiceUnsupported':
+    'Realtime 音声セッションはメインの音声ワークスペースで開きます。',
+  'eventInbox.side.removedWorktreeUnsupported':
+    'このセッションのワークツリーはディスク上から削除されました。',
+};
 
 export const EVENT_INBOX_MESSAGES_ZH: Record<string, MessageEntry> = {
+  ...inboxSettingsMessages['zh-CN'],
+  ...schedulerMessages(1),
+  ...homeMessages(1),
+  ...decisionMessages(1),
+  ...progressMessages(1),
   'eventInbox.watchOverdue': '看守检查已逾期',
   'eventInbox.watchReadOnly':
     '只读：请刷新 PR 看守并检查所属会话和工作区权限。',
@@ -198,6 +450,30 @@ export const EVENT_INBOX_MESSAGES_ZH: Record<string, MessageEntry> = {
   'eventInbox.fix': '修复 PR…',
   'eventInbox.fixPrompt': (v) =>
     `核对 ${v?.['pr']} 的最新提交，处理以下问题：${v?.['name']}。验证改动并报告结果。不要合并或撤销评审。`,
+  'eventInbox.mergedGroup.title': (v) =>
+    `已合入待清理会话 (${v?.['count'] ?? 0})`,
+  'eventInbox.mergedGroup.expand': '展开',
+  'eventInbox.mergedGroup.collapse': '收起',
+  'eventInbox.mergedGroup.ackAll': '全部已读',
+  'eventInbox.mergedGroup.batchCleanup': (v) =>
+    `批量清理 (${v?.['count'] ?? 0})`,
+  'eventInbox.playbook.trigger': '三段式修复…',
+  'eventInbox.playbook.selectLabel': '修复剧本',
+  'eventInbox.playbook.modelLabel': '执行模型',
+  'eventInbox.playbook.keepSessionModel': '保持会话当前模型',
+  'eventInbox.playbook.transientHint': '仅在本次会话瞬态切换，不修改默认模型。',
+  'eventInbox.playbook.tripleFix': '三段式全套修复',
+  'eventInbox.playbook.tripleFixPrompt': (v) =>
+    `核对 ${v?.['pr']} 的最新提交，先处理评论、CI 报错与冲突（当前信号：${v?.['name']}），然后做多轮无方向审计与对抗审计直至没有问题，最后在本地构造真实场景验证并汇报结果。不要合并或撤销评审。`,
+  'eventInbox.playbook.fixConflicts': '解决合并冲突',
+  'eventInbox.playbook.fixConflictsPrompt': (v) =>
+    `核对 ${v?.['pr']} 的最新提交（${v?.['name']}），合入最新基线并解决全部合并冲突，验证构建与受影响测试后汇报结果。不要合并。`,
+  'eventInbox.playbook.fixCiAndVerify': '修复 CI 并验证',
+  'eventInbox.playbook.fixCiAndVerifyPrompt': (v) =>
+    `核对 ${v?.['pr']} 的最新提交（${v?.['name']}），定位并修复失败的 CI 检查，在本地运行对应构建与测试验证后汇报结果。不要合并。`,
+  'eventInbox.playbook.addressReview': '处理评审意见',
+  'eventInbox.playbook.addressReviewPrompt': (v) =>
+    `核对 ${v?.['pr']} 的最新提交（${v?.['name']}），逐条核实并修复未解决的评审意见，在本地验证改动后汇报结果。不要合并或撤销评审。`,
   'eventInbox.title': '事件收件箱',
   'eventInbox.agent.title': '收件箱助手',
   'eventInbox.agent.model': '选择助手模型',
@@ -360,6 +636,11 @@ export const EVENT_INBOX_MESSAGES_ZH: Record<string, MessageEntry> = {
 };
 
 export const EVENT_INBOX_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
+  ...inboxSettingsMessages['zh-TW'],
+  ...schedulerMessages(2),
+  ...homeMessages(2),
+  ...decisionMessages(2),
+  ...progressMessages(2),
   'eventInbox.watchOverdue': '監看檢查已逾期',
   'eventInbox.watchReadOnly':
     '唯讀：請重新整理 PR 監看並檢查所屬工作階段和工作區權限。',
@@ -370,6 +651,31 @@ export const EVENT_INBOX_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'eventInbox.fix': '修復 PR…',
   'eventInbox.fixPrompt': (v) =>
     `核對 ${v?.['pr']} 的最新提交，處理以下問題：${v?.['name']}。驗證變更並報告結果。不要合併或撤銷審查。`,
+  'eventInbox.mergedGroup.title': (v) =>
+    `已合併待清理工作階段 (${v?.['count'] ?? 0})`,
+  'eventInbox.mergedGroup.expand': '展開',
+  'eventInbox.mergedGroup.collapse': '收合',
+  'eventInbox.mergedGroup.ackAll': '全部已讀',
+  'eventInbox.mergedGroup.batchCleanup': (v) =>
+    `批次清理 (${v?.['count'] ?? 0})`,
+  'eventInbox.playbook.trigger': '三段式修復…',
+  'eventInbox.playbook.selectLabel': '修復劇本',
+  'eventInbox.playbook.modelLabel': '執行模型',
+  'eventInbox.playbook.keepSessionModel': '保持工作階段目前模型',
+  'eventInbox.playbook.transientHint':
+    '僅於本次工作階段暫時切換，不變更預設模型。',
+  'eventInbox.playbook.tripleFix': '三段式全套修復',
+  'eventInbox.playbook.tripleFixPrompt': (v) =>
+    `核對 ${v?.['pr']} 的最新提交，先處理評論、CI 錯誤與衝突（目前訊號：${v?.['name']}），接著進行多輪全面審計與對抗審計直至沒有問題，最後於本機構建真實情境驗證並回報結果。不要合併或撤銷審查。`,
+  'eventInbox.playbook.fixConflicts': '解決合併衝突',
+  'eventInbox.playbook.fixConflictsPrompt': (v) =>
+    `核對 ${v?.['pr']} 的最新提交（${v?.['name']}），合併最新基準分支並解決全部合併衝突，驗證建置與受影響測試後回報結果。不要合併。`,
+  'eventInbox.playbook.fixCiAndVerify': '修復 CI 並驗證',
+  'eventInbox.playbook.fixCiAndVerifyPrompt': (v) =>
+    `核對 ${v?.['pr']} 的最新提交（${v?.['name']}），定位並修復失敗的 CI 檢查，於本機執行對應建置與測試驗證後回報結果。不要合併。`,
+  'eventInbox.playbook.addressReview': '處理審查意見',
+  'eventInbox.playbook.addressReviewPrompt': (v) =>
+    `核對 ${v?.['pr']} 的最新提交（${v?.['name']}），逐條核實並修復未解決的審查意見，於本機驗證變更後回報結果。不要合併或撤銷審查。`,
   'eventInbox.title': '事件收件匣',
   'eventInbox.agent.title': '收件匣助手',
   'eventInbox.agent.model': '選擇助手模型',
@@ -532,6 +838,11 @@ export const EVENT_INBOX_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
 };
 
 export const EVENT_INBOX_MESSAGES_RU: Record<string, MessageEntry> = {
+  ...inboxSettingsMessages.ru,
+  ...schedulerMessages(3),
+  ...homeMessages(3),
+  ...decisionMessages(3),
+  ...progressMessages(3),
   'eventInbox.watchOverdue': 'Проверка PR просрочена',
   'eventInbox.watchReadOnly':
     'Только чтение: обновите наблюдение за PR, проверьте сеанс владельца и доступ к рабочей области.',
@@ -542,6 +853,31 @@ export const EVENT_INBOX_MESSAGES_RU: Record<string, MessageEntry> = {
   'eventInbox.fix': 'Исправить PR…',
   'eventInbox.fixPrompt': (v) =>
     `Проверь последний коммит ${v?.['pr']}. Устрани проблему: ${v?.['name']}. Проверь изменения и сообщи результат. Не выполняй слияние и не отменяй отзывы.`,
+  'eventInbox.mergedGroup.title': (v) =>
+    `Слитые сеансы PR к очистке (${v?.['count'] ?? 0})`,
+  'eventInbox.mergedGroup.expand': 'Развернуть',
+  'eventInbox.mergedGroup.collapse': 'Свернуть',
+  'eventInbox.mergedGroup.ackAll': 'Отметить все',
+  'eventInbox.mergedGroup.batchCleanup': (v) =>
+    `Очистить все (${v?.['count'] ?? 0})`,
+  'eventInbox.playbook.trigger': 'Полный цикл…',
+  'eventInbox.playbook.selectLabel': 'Сценарий исправления',
+  'eventInbox.playbook.modelLabel': 'Модель выполнения',
+  'eventInbox.playbook.keepSessionModel': 'Текущая модель сеанса',
+  'eventInbox.playbook.transientHint':
+    'Переключает модель только для этого сеанса без изменения модели по умолчанию.',
+  'eventInbox.playbook.tripleFix': 'Полное 3-этапное исправление',
+  'eventInbox.playbook.tripleFixPrompt': (v) =>
+    `Проверь последний коммит ${v?.['pr']}. Сначала устрани замечания ревью, ошибки CI и конфликты (сигнал: ${v?.['name']}). Затем проведи несколько проходов самоаудита и состязательного аудита до чистого результата. В конце проверь локально на реальном сценарии и сообщи итоги. Не выполняй слияние и не отменяй отзывы.`,
+  'eventInbox.playbook.fixConflicts': 'Устранить конфликты слияния',
+  'eventInbox.playbook.fixConflictsPrompt': (v) =>
+    `Проверь последний коммит ${v?.['pr']} (${v?.['name']}). Подтяни базовую ветку, устрани все конфликты слияния, проверь сборку и затронутые тесты и сообщи результат. Не выполняй слияние.`,
+  'eventInbox.playbook.fixCiAndVerify': 'Исправить CI и проверить',
+  'eventInbox.playbook.fixCiAndVerifyPrompt': (v) =>
+    `Проверь последний коммит ${v?.['pr']} (${v?.['name']}). Найди и исправь упавшие проверки CI, проверь сборку и тесты локально и сообщи результат. Не выполняй слияние.`,
+  'eventInbox.playbook.addressReview': 'Обработать замечания ревью',
+  'eventInbox.playbook.addressReviewPrompt': (v) =>
+    `Проверь последний коммит ${v?.['pr']} (${v?.['name']}). Разбери и исправь все нерешённые замечания ревью, проверь изменения локально и сообщи результат. Не выполняй слияние и не отменяй отзывы.`,
   'eventInbox.title': 'Входящие события',
   'eventInbox.agent.title': 'Помощник по событиям',
   'eventInbox.agent.model': 'Выберите модель помощника',
@@ -716,6 +1052,11 @@ export const EVENT_INBOX_MESSAGES_RU: Record<string, MessageEntry> = {
 };
 
 export const EVENT_INBOX_MESSAGES_AR: Record<string, MessageEntry> = {
+  ...inboxSettingsMessages.ar,
+  ...schedulerMessages(4),
+  ...homeMessages(4),
+  ...decisionMessages(4),
+  ...progressMessages(4),
   'eventInbox.watchOverdue': 'تأخر فحص المراقبة',
   'eventInbox.watchReadOnly':
     'للقراءة فقط: حدّث مراقبة طلبات السحب وتحقق من جلسة المالك وصلاحيات مساحة العمل.',
@@ -736,6 +1077,31 @@ export const EVENT_INBOX_MESSAGES_AR: Record<string, MessageEntry> = {
   'eventInbox.fix': 'إصلاح طلب السحب…',
   'eventInbox.fixPrompt': (v) =>
     `تحقق من أحدث تغيير في ${v?.['pr']} وعالج المشكلة: ${v?.['name']}. اختبر التغييرات وأبلغ بالنتيجة. لا تدمج ولا ترفض المراجعات.`,
+  'eventInbox.mergedGroup.title': (v) =>
+    `جلسات طلبات السحب المدمجة للتنظيف (${v?.['count'] ?? 0})`,
+  'eventInbox.mergedGroup.expand': 'توسيع',
+  'eventInbox.mergedGroup.collapse': 'طي',
+  'eventInbox.mergedGroup.ackAll': 'تحديد الكل كمُنجَز',
+  'eventInbox.mergedGroup.batchCleanup': (v) =>
+    `تنظيف مجمّع (${v?.['count'] ?? 0})`,
+  'eventInbox.playbook.trigger': 'إصلاح شامل…',
+  'eventInbox.playbook.selectLabel': 'خطة الإصلاح',
+  'eventInbox.playbook.modelLabel': 'نموذج التنفيذ',
+  'eventInbox.playbook.keepSessionModel': 'الإبقاء على نموذج الجلسة الحالي',
+  'eventInbox.playbook.transientHint':
+    'يبدّل النموذج لهذه الجلسة فقط دون تغيير النموذج الافتراضي.',
+  'eventInbox.playbook.tripleFix': 'إصلاح شامل بثلاث مراحل',
+  'eventInbox.playbook.tripleFixPrompt': (v) =>
+    `تحقق من أحدث تغيير في ${v?.['pr']}. عالج أولاً ملاحظات المراجعة وأخطاء CI والتعارضات (الإشارة: ${v?.['name']}). ثم نفّذ عدة جولات تدقيق ذاتي وتدقيق نقدي حتى يصفو الكود. أخيراً تحقّق محلياً بسيناريو واقعي وأبلغ بالنتائج. لا تدمج ولا ترفض المراجعات.`,
+  'eventInbox.playbook.fixConflicts': 'حل تعارضات الدمج',
+  'eventInbox.playbook.fixConflictsPrompt': (v) =>
+    `تحقق من أحدث تغيير في ${v?.['pr']} (${v?.['name']}). ادمج أحدث فرع أساسي وحل جميع التعارضات، وتحقق من البناء والاختبارات المتأثرة ثم أبلغ بالنتيجة. لا تدمج.`,
+  'eventInbox.playbook.fixCiAndVerify': 'إصلاح CI والتحقق',
+  'eventInbox.playbook.fixCiAndVerifyPrompt': (v) =>
+    `تحقق من أحدث تغيير في ${v?.['pr']} (${v?.['name']}). شخّص وأصلح فحوصات CI الفاشلة، وتحقق محلياً بالبناء والاختبارات المطابقة ثم أبلغ بالنتيجة. لا تدمج.`,
+  'eventInbox.playbook.addressReview': 'معالجة ملاحظات المراجعة',
+  'eventInbox.playbook.addressReviewPrompt': (v) =>
+    `تحقق من أحدث تغيير في ${v?.['pr']} (${v?.['name']}). راجع وعالج جميع ملاحظات المراجعة غير المحلولة، وتحقق من التغييرات محلياً ثم أبلغ بالنتيجة. لا تدمج ولا ترفض المراجعات.`,
   'eventInbox.title': 'صندوق الأحداث',
   'eventInbox.agent.title': 'مساعد الأحداث',
   'eventInbox.agent.model': 'اختر نموذج المساعد',

@@ -153,6 +153,7 @@ import type {
   DaemonTranscriptBlock,
   DaemonSessionMonitorTaskStatus,
   DaemonSessionShellTaskStatus,
+  DaemonVideoTaskSnapshot,
   DaemonSessionTaskWithWorkflowStatus,
   DaemonSessionSubSessionTaskStatus,
   DaemonSessionWorkflowTaskStatus,
@@ -242,6 +243,7 @@ import {
 import { useModelRefresh } from './hooks/useModelRefresh';
 import { BackgroundStatusHost } from './components/BackgroundStatusHost';
 import { SessionDetailsHost } from './components/SessionDetailsHost';
+import { VideoTasksContext } from './components/messages/VideoTaskRow';
 import { WorkflowDetailsProvider } from './workflowDetailsContext';
 import { createToolRevealStore, ToolRevealProvider } from './toolRevealContext';
 import { findMonitorTaskForTool } from './utils/monitorTasks';
@@ -287,6 +289,7 @@ import {
   peekKnownSessionDisplayName,
   peekSessionCatalogSummary,
   rememberSessionDisplayName,
+  resolveSessionCatalogRouteKind,
   SESSION_CATALOG_TRAILING_REFRESH_MS,
   type SessionCatalogQuery,
 } from './session-catalog/session-catalog-store';
@@ -437,11 +440,11 @@ import {
   isTopOverlay,
   useOverlayLayer,
 } from './components/overlays/overlay-stack';
-import {
-  ModelDialog,
-  type ModelDialogModel,
-  type ModelDialogMode,
+import type {
+  ModelDialogModel,
+  ModelDialogMode,
 } from './components/dialogs/ModelDialog';
+import { generationOptions, useModelPicker } from './settings/use-model-picker';
 import { ModelFallbacksDialog } from './components/dialogs/ModelFallbacksDialog';
 import { WorkspaceHooksDialog } from './components/dialogs/WorkspaceHooksDialog';
 import { registerHooksManageDialog } from './components/messages/hook-manage-dialog';
@@ -656,6 +659,7 @@ import {
   matchAuxSlashModelCommand,
   readCurrentModelSettings,
   reloadModelSettingsAfterWrite,
+  runAuxModelSettingWrite,
   settingsKeyToModelDialogMode,
   unsetModelSettingForTarget,
   writeModelSettingForTarget,
@@ -1001,6 +1005,7 @@ import {
   type CommandDisplayCategoryOrder,
 } from './utils/commandDisplay';
 import { WebShellPortalRootContext } from './portalRoot';
+import { ChatNavigationProvider } from './chatNavigationContext';
 import {
   ArrowKeyHistoryProvider,
   CompactModeContext,
@@ -1063,17 +1068,6 @@ const BOUND_RUN_SWITCH_TIMEOUT_MS = 30_000;
 
 const HIDE_TIPS_SETTING_KEY = 'ui.hideTips';
 const NOOP = () => {};
-
-/** Maps each ModelDialogMode to its i18n title key — single source of truth. */
-const MODE_TITLE_KEY: Record<ModelDialogMode, string> = {
-  main: 'model.select',
-  fast: 'model.setFast',
-  compaction: 'model.setCompaction',
-  voice: 'model.setVoice',
-  advisor: 'model.setAdvisor',
-  image: 'model.setImage',
-  vision: 'model.setVision',
-};
 
 function normalizeHiddenCommand(command: string): string {
   return command.trim().replace(/^\/+/, '').toLowerCase();
@@ -1375,7 +1369,7 @@ export interface WebShellProps extends ThemePresetOptions {
   settings?: WebShellSettingsOptions;
   /** Model add/delete interactions across WebShell. Not a backend permission policy. */
   modelManagement?: WebShellModelManagementOptions;
-  /** Host-owned header and per-model display content in composer pickers. */
+  /** Host-owned header, model rows, details and management action in composer pickers. */
   modelPicker?: WebShellModelPickerOptions;
   /** Extra catalog models shown disabled in the composer picker. */
   unavailableModels?: readonly WebShellUnavailableModel[];
@@ -1445,7 +1439,9 @@ export interface WebShellProps extends ThemePresetOptions {
     | 'ru'
     | 'ru-ru'
     | 'ar'
-    | 'ar-sa';
+    | 'ar-sa'
+    | 'ja'
+    | 'ja-jp';
   /** Called when `/language ui` changes the web-shell UI language. */
   onLanguageChange?: (language: WebShellLanguage) => void;
   /**
@@ -4143,7 +4139,7 @@ export function App({
     connection.sessionId,
     sessionActions,
   ]);
-  const customization = useMemo(
+  const hostCustomization = useMemo(
     () => ({
       onRefreshModels,
       modelPicker,
@@ -4236,10 +4232,6 @@ export function App({
       fileUploadDirectory,
       fileDropAction,
     ],
-  );
-  const mainChatCustomization = useMemo(
-    () => ({ ...customization, hostOwnsEditDiffPreview }),
-    [customization, hostOwnsEditDiffPreview],
   );
   const CustomFooter = renderFooter;
   const CustomComposerHeader = renderComposerHeader;
@@ -4838,7 +4830,6 @@ export function App({
   const hideGoalsEntry = sidebarEntryOff('ui.sidebar.showGoals');
   const hideArtifactsEntry = sidebarEntryOff('ui.sidebar.showArtifacts');
   const showModelHealth =
-    !managedMode &&
     workspaceSettings.find((s) => s.key === 'ui.showModelHealth')?.values
       .effective === true;
   const showModelChannels =
@@ -5077,6 +5068,7 @@ export function App({
       client: workspace.client,
       sessionId: connection.sessionId,
       sessionContextKind: connection.sessionContext?.kind,
+      capabilities: workspace.capabilities,
       logicalSessionKey,
       connectionStatus: connection.status,
       loadingTranscript: connection.loadingTranscript,
@@ -5104,6 +5096,7 @@ export function App({
     sessionOwnerGuard,
     sessionHasActivePrompt,
     setWorktreeResolvedSessionId,
+    workspace.capabilities,
     workspace.client,
   ]);
   // Active workspace: the connected workspace session's workspace, else the
@@ -6169,6 +6162,7 @@ export function App({
     refreshAfterMutation: refreshSideTaskArchive,
   } = useSideTaskArchiveCatalog({
     client: workspace.client,
+    capabilities: workspace.capabilities,
     scopeKey: logicalSessionKey,
     parentSessionId: connection.sessionId,
     workspaceCwd: connection.workspaceCwd,
@@ -6656,7 +6650,11 @@ export function App({
     void loadSessionCatalogOnce(
       workspace.client,
       {
-        routeKind: 'legacy',
+        routeKind: resolveSessionCatalogRouteKind(
+          workspace.client,
+          workspace.capabilities,
+          workspaceCwd,
+        ),
         workspaceCwd,
         options: {
           pageSize: SESSION_LIST_PAGE_SIZE,
@@ -6708,6 +6706,7 @@ export function App({
     sideTaskCatalogRefreshNonce,
     sideTasksAvailable,
     t,
+    workspace.capabilities,
     workspace.client,
   ]);
   const getMaxArtifactPanelWidth = useCallback(() => {
@@ -9098,7 +9097,8 @@ export function App({
         // the transcript already on screen, and no task registry entry can
         // hydrate a pending tab for it. A rendering of its own is a
         // follow-up; until then there is nothing to open.
-        if (turn.kind === 'peer') return;
+        // Video files already have individual artifact tabs.
+        if (turn.kind === 'peer' || turn.kind === 'video') return;
         const tab: ArtifactPanelTab =
           turn.kind === 'workflow'
             ? {
@@ -9861,6 +9861,15 @@ export function App({
       ? trustedLiveWorkspaces.map((entry) => entry.cwd)
       : activePromptWorkspaceCwd,
   );
+  const [videoTasks, setVideoTasks] = useState<DaemonVideoTaskSnapshot[]>([]);
+  const videoTaskContext = useMemo(
+    () => ({
+      tasks: videoTasks.filter((t) => t.sessionId === connection.sessionId),
+      retryDownload: sessionActions.retryVideoDownload,
+      refresh: () => setBackgroundTasksRefreshTrigger((x) => x + 1),
+    }),
+    [videoTasks, connection.sessionId, sessionActions.retryVideoDownload],
+  );
   const sessionTasks = useBackgroundTasks(
     connection.sessionId,
     taskActivityKey,
@@ -9873,6 +9882,7 @@ export function App({
     setTaskSnapshotAt,
     connection.freshEmptySession === true,
     (liveBgTasks ?? currentSessionSummary?.hasRunningBackgroundTasks) === true,
+    setVideoTasks,
   );
   // Bumped after a `/send` so its chip shows without waiting for the event.
   const [subSessionTasksRefresh, setSubSessionTasksRefresh] = useState(0);
@@ -11960,6 +11970,7 @@ export function App({
     syncFromSettingsRoute,
     handleSettingsNavigationChange,
     handleOpenLocalControlSettings,
+    handleOpenModelSettings,
     handleOpenDaemonStatus,
   } = useSettingsPanelNavigation({
     activePanel,
@@ -11970,6 +11981,30 @@ export function App({
     closeMobileDrawer,
     setDaemonStatusTabRequest,
   });
+  const customization = useMemo<typeof hostCustomization>(() => {
+    if (!standalone || managedMode || !projectFeaturesAvailable)
+      return hostCustomization;
+    return {
+      ...hostCustomization,
+      modelPicker: {
+        onManageModels: ({ workspaceCwd }) => {
+          setSettingsWorkspaceCwd(workspaceCwd);
+          handleOpenModelSettings();
+        },
+        ...hostCustomization.modelPicker,
+      },
+    };
+  }, [
+    hostCustomization,
+    standalone,
+    managedMode,
+    projectFeaturesAvailable,
+    handleOpenModelSettings,
+  ]);
+  const mainChatCustomization = useMemo(
+    () => ({ ...customization, hostOwnsEditDiffPreview }),
+    [customization, hostOwnsEditDiffPreview],
+  );
   const openFullPage = useCallback(
     (view: MainView, page: WebShellPage) => {
       splitClassificationGenerationRef.current += 1;
@@ -13431,7 +13466,11 @@ export function App({
       const page = await loadSessionCatalogOnce(
         workspace.client,
         {
-          routeKind: 'legacy',
+          routeKind: resolveSessionCatalogRouteKind(
+            workspace.client,
+            workspace.capabilities,
+            activeConnection.workspaceCwd,
+          ),
           workspaceCwd: activeConnection.workspaceCwd,
           options: { pageSize: 200 },
         },
@@ -13452,7 +13491,7 @@ export function App({
     } catch {
       // The live session_metadata_updated event remains the primary path.
     }
-  }, [sessionOwnerGuard, workspace.client]);
+  }, [sessionOwnerGuard, workspace.capabilities, workspace.client]);
   const refreshActiveSessionDisplayNameRef = useRef(
     refreshActiveSessionDisplayName,
   );
@@ -16710,6 +16749,7 @@ export function App({
   });
   const { modelHealthById, refreshModelHealth } = useDaemonModelHealth({
     enabled:
+      !managedMode &&
       showModelHealth &&
       connection.status === 'connected' &&
       Boolean(workspace?.actions?.loadDaemonModelHealth),
@@ -16742,6 +16782,11 @@ export function App({
   );
   const reloadModelConfigurations = modelConfigurations.reload;
   const [modelCatalogVersion, setModelCatalogVersion] = useState(0);
+  const videoModelConfigurations = useModelConfigurations(
+    projectFeaturesAvailable && modelDialogMode === 'video',
+    scopedCatalogActive ? modelSettingWorkspaceCwd : activeWorkspaceCwd,
+    'video',
+  );
   const imageModelConfigurations = useImageModelConfigurations(
     projectFeaturesAvailable && modelDialogMode === 'image',
     scopedCatalogActive ? modelSettingWorkspaceCwd : activeWorkspaceCwd,
@@ -16979,12 +17024,25 @@ export function App({
     if (mainView !== 'split' && mainVoiceTarget?.route === 'legacy-primary') {
       return workspaceSettings;
     }
+    const stripPrimaryAuxModels =
+      mainView !== 'split' &&
+      !sessionIsStandalone &&
+      mainVoiceTarget?.route === 'workspace-qualified';
+    const qualifiedAuxOverrides = stripPrimaryAuxModels
+      ? (qualifiedWorkspaceSettings?.settings.filter(
+          (setting) =>
+            setting.key === 'fastModel' || setting.key === 'compactionModel',
+        ) ?? [])
+      : [];
     const replaceRecapSetting = recapUsesUserSetting || !!qualifiedRecapSetting;
     const settings = workspaceSettings.filter(
       (setting) =>
         setting.key !== 'voiceModel' &&
+        (!stripPrimaryAuxModels ||
+          (setting.key !== 'fastModel' && setting.key !== 'compactionModel')) &&
         (setting.key !== SESSION_RECAP_SETTING_KEY || !replaceRecapSetting) &&
-        (setting.key !== 'imageModel' || sessionIsStandalone) &&
+        ((setting.key !== 'imageModel' && setting.key !== 'videoModel') ||
+          sessionIsStandalone) &&
         (!isVisionBridgeSetting(setting.key) ||
           (sessionIsStandalone && setting.key === 'visionModel')),
     );
@@ -17011,9 +17069,12 @@ export function App({
       settings.push(qualifiedVoiceSetting);
     }
     settings.push(
+      ...qualifiedAuxOverrides,
       ...(qualifiedWorkspaceSettings?.settings.filter(
         (setting) =>
-          isVisionBridgeSetting(setting.key) || setting.key === 'imageModel',
+          isVisionBridgeSetting(setting.key) ||
+          setting.key === 'imageModel' ||
+          setting.key === 'videoModel',
       ) ?? []),
     );
     return settings;
@@ -17105,6 +17166,7 @@ export function App({
     compactionUserScopeSet,
     currentAdvisorModel,
     currentImageModel,
+    currentVideoModel,
     currentModelFallbacks,
   } = useMemo(
     () =>
@@ -17181,37 +17243,6 @@ export function App({
       t,
     ],
   );
-  useEffect(() => {
-    if (modelDialogMode !== 'image') return;
-    if (imageModelConfigurations.error)
-      pushToast('error', imageModelConfigurations.error.message);
-    else if (imageModelConfigurations.data?.modelCatalogWarning)
-      pushToast('warning', imageModelConfigurations.data.modelCatalogWarning);
-  }, [
-    modelDialogMode,
-    imageModelConfigurations.data,
-    imageModelConfigurations.error,
-    pushToast,
-  ]);
-  const imageModels = imageModelConfigurations.models.flatMap((model) =>
-    model.imageModel
-      ? [
-          {
-            id: model.imageModel,
-            disabled:
-              model.authType === 'qwen-subscription' &&
-              Boolean(imageModelConfigurations.error),
-            baseModelId: model.modelId,
-            label: model.name ?? model.modelId,
-            authType: model.authType,
-            channelKey: model.channelKey,
-            baseUrl: model.baseUrl,
-            envKey: model.envKey,
-            contextWindow: model.contextWindowSize,
-          },
-        ]
-      : [],
-  );
   useLayoutEffect(() => {
     modelDialogModeRef.current = modelDialogMode;
     showFallbacksDialogRef.current = showFallbacksDialog;
@@ -17232,6 +17263,7 @@ export function App({
     voiceFeaturesRef,
     writeVoiceModelForTarget,
     openVoiceModelPicker,
+    reloadVoicePicker,
     handleVoiceModelSelect,
     cancelPendingSettingsVoicePicker,
     isPendingSettingsVoicePicker,
@@ -17295,6 +17327,17 @@ export function App({
   const onLanguageResolvedRef = useRef(onLanguageResolved);
   onLanguageResolvedRef.current = onLanguageResolved;
 
+  const importLegacyMode = browserAppearance?.importLegacyMode;
+  useLayoutEffect(() => {
+    if (!importLegacyMode || !themeSetting) return;
+    const { workspace, user, effective } = themeSetting.values;
+    importLegacyMode(
+      workspace !== undefined || user !== undefined
+        ? themeSettingToWebShellTheme(effective)
+        : undefined,
+    );
+  }, [importLegacyMode, themeSetting]);
+
   useLayoutEffect(() => {
     if (providedTheme) {
       setSelectedTheme(providedTheme);
@@ -17302,7 +17345,6 @@ export function App({
     }
     const settingTheme = themeSettingToWebShellTheme(
       themeSetting?.values.effective,
-      hasBrowserAppearance ? WebShellThemeId.Dark : undefined,
     );
     if (settingTheme) {
       setSelectedTheme(settingTheme);
@@ -17310,7 +17352,7 @@ export function App({
       // without handing it a new opinion — the value stays settings-owned.
       onThemeResolvedRef.current?.(settingTheme);
     }
-  }, [providedTheme, themeSetting?.values.effective, hasBrowserAppearance]);
+  }, [providedTheme, themeSetting?.values.effective]);
 
   useEffect(() => {
     if (providedLanguage !== undefined) {
@@ -17827,7 +17869,7 @@ export function App({
     const retryableTurnError =
       lastTurnError &&
       lastTurnError.kind === 'error' &&
-      isRetryableTurnErrorKind(lastTurnError.errorKind)
+      isRetryableTurnErrorKind(lastTurnError.errorKind, lastTurnError.code)
         ? lastTurnError
         : undefined;
     if (retryableTurnError) {
@@ -23390,9 +23432,17 @@ export function App({
               return true;
             }
             const auxSlashAction = matchAuxSlashModelCommand(modelArg);
+            if (auxSlashAction?.kind === 'invalid-option') {
+              pushToast(
+                'error',
+                t('model.invalidOption', { option: auxSlashAction.option }),
+              );
+              return true;
+            }
+            const auxScopeWorkspace = auxSlashAction?.scope === 'workspace';
             if (
               !workspaceContextActive &&
-              (auxSlashAction !== null ||
+              (auxScopeWorkspace ||
                 /^(?:--voice|--vision)(?:\s|$)/.test(modelArg))
             ) {
               pushToast('info', t('session.workspaceActionUnavailable'));
@@ -23402,17 +23452,60 @@ export function App({
               if (settingsDialogKeyRef.current === auxSlashAction.settingKey) {
                 settingsDialogKeyRef.current = undefined;
               }
+              setModelSettingScope(auxSlashAction.scope);
+              setModelSettingWorkspaceCwd(undefined);
               setModelDialogMode(auxSlashAction.mode);
               return true;
             }
-            if (auxSlashAction?.kind === 'submit-prompt') {
-              if (commandBlocked) return enqueueBlockedCommand(text);
-              return submitPromptFromEditor(
-                text,
-                images,
-                files,
-                `Failed to send /model --${auxSlashAction.mode}`,
-              );
+            if (
+              auxSlashAction?.kind === 'set' ||
+              auxSlashAction?.kind === 'unset'
+            ) {
+              if (!projectFeaturesAvailable && auxScopeWorkspace) {
+                pushToast('info', t('session.workspaceActionUnavailable'));
+                return true;
+              }
+              const owner = sessionOwnerGuard.capture();
+              const label =
+                auxSlashAction.mode === 'fast'
+                  ? 'fast model'
+                  : 'compaction model';
+              runAuxModelSettingWrite({
+                mode: auxSlashAction.mode,
+                write:
+                  auxSlashAction.kind === 'unset'
+                    ? unsetTargetedSettingValue(
+                        auxSlashAction.scope,
+                        auxSlashAction.settingKey,
+                      )
+                    : writeModelSetting(
+                        auxSlashAction.scope,
+                        auxSlashAction.settingKey,
+                        auxSlashAction.modelId,
+                      ),
+                isOwnerCurrent: () => owner.isCurrent(),
+                onRequiresRestart: () =>
+                  store.dispatch([
+                    {
+                      type: 'status',
+                      promptId: `local-command:${randomUUID()}`,
+                      text: t('settings.requiresRestart'),
+                    },
+                  ]),
+                reload: async () => {
+                  await reloadTargetedWorkspaceSettings();
+                  if (auxSlashAction.mode === 'fast') {
+                    await (
+                      scopedCatalogActive
+                        ? settingsCatalogProviders.reload
+                        : reloadProviders
+                    )();
+                  }
+                },
+                onError: (error) =>
+                  reportError(error, `Failed to switch ${label}`),
+              });
+              return true;
             }
             if (modelArg === '--voice') {
               if (echoOrDeferLocalCommand(text, images)) return true;
@@ -24422,10 +24515,16 @@ export function App({
       openVoiceModelPicker,
       writeVoiceModelForTarget,
       writeModelSetting,
+      unsetTargetedSettingValue,
+      projectFeaturesAvailable,
       mainVoiceTarget,
       mainVoiceTargetRef,
       voiceFeaturesRef,
       reloadQualifiedWorkspaceSettings,
+      reloadTargetedWorkspaceSettings,
+      reloadProviders,
+      scopedCatalogActive,
+      settingsCatalogProviders.reload,
       showContextUsage,
       resolvedBackendCaps,
       backendCompressContext,
@@ -24493,7 +24592,11 @@ export function App({
         const page = await loadSessionCatalogOnce(
           workspace.client,
           {
-            routeKind: 'legacy',
+            routeKind: resolveSessionCatalogRouteKind(
+              workspace.client,
+              workspace.capabilities,
+              workspaceCwd,
+            ),
             workspaceCwd,
             options: {
               pageSize: SESSION_LIST_PAGE_SIZE,
@@ -24532,6 +24635,7 @@ export function App({
     createSideTask,
     forgetDetailsChildren,
     t,
+    workspace.capabilities,
     workspace.client,
   ]);
 
@@ -24992,7 +25096,10 @@ export function App({
             if (
               nextTurnError &&
               nextTurnError.kind === 'error' &&
-              isRetryableTurnErrorKind(nextTurnError.errorKind)
+              isRetryableTurnErrorKind(
+                nextTurnError.errorKind,
+                nextTurnError.code,
+              )
             ) {
               rearmFailedTurnErrorRetry(
                 nextTurnError,
@@ -25688,7 +25795,7 @@ export function App({
     bumpCatalogVersion: bumpModelCatalogVersion,
     reloadModelConfigurations,
     reloadProviders,
-    reloadWorkspaceSettings,
+    reloadWorkspaceSettings: reloadTargetedWorkspaceSettings,
     reloadSecondaryModelConfigurations: secondaryModelConfigurations.reload,
     reloadSecondaryProviders: settingsCatalogProviders.reload,
     sessionOwnerGuard,
@@ -25788,126 +25895,85 @@ export function App({
   const handleAuxCommandModelSelect = useCallback(
     (kind: 'fast' | 'compaction', modelId: string) => {
       const settingKey = kind === 'fast' ? 'fastModel' : 'compactionModel';
-      const label = kind === 'fast' ? 'fast model' : 'compaction model';
       const pickerModels =
         kind === 'fast' ? fastPickerModels : compactionPickerModels;
       if (
-        !projectFeaturesAvailable ||
+        (!projectFeaturesAvailable && modelSettingScope === 'workspace') ||
         ((kind === 'compaction' || scopedCatalogActive) &&
           pickerModels.some((m) => m.id === modelId && m.disabled))
       )
         return;
-      const invokedFromSettings = settingsDialogKeyRef.current === settingKey;
-      if (
-        invokedFromSettings ||
-        !workspaceContextActive ||
-        (modelSettingWorkspaceCwd && modelSettingScope === 'workspace') ||
-        (kind === 'fast' && modelId === '')
-      ) {
-        const owner = sessionOwnerGuard.capture();
-        const write =
+      const owner = sessionOwnerGuard.capture();
+      const write = (
+        scope: 'workspace' | 'user',
+        _key: string,
+        value: unknown,
+      ) =>
+        mainVoiceTarget?.route === 'workspace-qualified'
+          ? writeModelSetting(scope, settingKey, value)
+          : setWorkspaceSetting(scope, settingKey, value);
+      runAuxModelSettingWrite({
+        mode: kind,
+        write:
           modelId === ''
             ? unsetModelSettingForTarget({
                 client: workspace.client,
                 scope: modelSettingScope,
                 key: settingKey,
                 targetWorkspaceCwd: modelSettingWorkspaceCwd,
-                fallbackUnset: unsetWorkspaceSetting,
+                fallbackUnset: unsetTargetedSettingValue,
               })
-            : writeScopedModelSetting(settingKey, modelId);
-        void write
-          .then((result) => {
-            if (owner.isCurrent() && result?.requiresRestart) {
-              store.dispatch([
-                {
-                  type: 'status',
-                  promptId: `local-command:${randomUUID()}`,
-                  text: t('settings.requiresRestart'),
-                },
-              ]);
-            }
-            const reloads: Array<Promise<unknown>> = [reloadAfterModelWrite()];
-            if (kind === 'fast') {
-              reloads.push(
-                (scopedCatalogActive
-                  ? settingsCatalogProviders.reload
-                  : reloadProviders)(),
-              );
-            }
-            void Promise.all(reloads).catch((error: unknown) => {
-              console.warn(
-                `[web-shell] failed to reload after ${label} save`,
-                error,
-              );
-            });
-          })
-          .catch((error: unknown) => {
-            if (owner.isCurrent())
-              reportError(error, `Failed to switch ${label}`);
-          });
-        return;
-      }
-      if (
-        streamingState !== 'idle' ||
-        sessionHasActivePromptRef.current ||
-        isGoalGateBlocked()
-      ) {
-        blockCommand();
-        return;
-      }
-      // Close the panel before sending: `/model --fast` and `/model --compaction`
-      // run a real turn whose response lands in the message list.
-      closePanel();
-      const scopeFlag =
-        modelSettingScope === 'user' ? ' --global' : ' --project';
-      const command =
-        kind === 'compaction' && modelId === ''
-          ? `/model --compaction clear${scopeFlag}`
-          : `/model --${kind} ${modelId}${scopeFlag}`;
-      const owner = { current: sessionOwnerGuard.capture() };
-      sendPrompt(command, undefined, undefined, {
-        ownerRef: owner,
-        suppressSessionTitle: true,
-        suppressInputHistory: true,
-      })
-        .then(() => {
-          if (!owner.current.isCurrent()) return;
-          reloadWorkspaceSettings().catch((err: unknown) => {
-            console.warn(
-              `[web-shell] failed to reload workspace settings after ${label} switch`,
-              err,
-            );
-          });
-        })
-        .catch((error: unknown) => {
-          if (!owner.current.isCurrent()) return;
-          reportError(error, `Failed to switch ${label}`);
-        });
+            : writeScopedModelSetting(settingKey, modelId, write),
+        isOwnerCurrent: () => owner.isCurrent(),
+        onRequiresRestart: () =>
+          store.dispatch([
+            {
+              type: 'status',
+              promptId: `local-command:${randomUUID()}`,
+              text: t('settings.requiresRestart'),
+            },
+          ]),
+        reload: () =>
+          Promise.all([
+            reloadAfterModelWrite(reloadTargetedWorkspaceSettings),
+            ...(kind === 'fast'
+              ? [
+                  (scopedCatalogActive
+                    ? settingsCatalogProviders.reload
+                    : reloadProviders)(),
+                ]
+              : []),
+          ]),
+        onError: (error) =>
+          reportError(
+            error,
+            `Failed to switch ${
+              kind === 'fast' ? 'fast model' : 'compaction model'
+            }`,
+          ),
+      });
     },
     [
-      blockCommand,
-      closePanel,
       compactionPickerModels,
       fastPickerModels,
-      sendPrompt,
-      streamingState,
-      reportError,
-      reloadProviders,
-      reloadWorkspaceSettings,
-      reloadAfterModelWrite,
+      mainVoiceTarget?.route,
       modelSettingScope,
       modelSettingWorkspaceCwd,
+      projectFeaturesAvailable,
+      reloadAfterModelWrite,
+      reloadProviders,
+      reloadTargetedWorkspaceSettings,
+      reportError,
       scopedCatalogActive,
       sessionOwnerGuard,
+      setWorkspaceSetting,
       settingsCatalogProviders.reload,
       store,
       t,
-      isGoalGateBlocked,
-      projectFeaturesAvailable,
-      unsetWorkspaceSetting,
+      unsetTargetedSettingValue,
       workspace.client,
+      writeModelSetting,
       writeScopedModelSetting,
-      workspaceContextActive,
     ],
   );
 
@@ -25950,39 +26016,50 @@ export function App({
     ],
   );
 
-  const imageModelsReady =
-    !imageModelConfigurations.loading &&
-    !imageModelConfigurations.error &&
-    imageModelConfigurations.data !== undefined;
+  const generationModels = {
+    imageModel: generationOptions(
+      t,
+      'imageModel',
+      imageModelConfigurations,
+      currentImageModel,
+    ),
+    videoModel: generationOptions(
+      t,
+      'videoModel',
+      videoModelConfigurations,
+      currentVideoModel,
+    ),
+  };
   const handleRoleModelSelect = (
-    key: 'advisorModel' | 'imageModel',
+    key: 'advisorModel' | 'imageModel' | 'videoModel',
     value: string,
   ) => {
     if (
       !projectFeaturesAvailable ||
       (key === 'advisorModel' && !roleModelsReady) ||
-      (key === 'imageModel' && !imageModelsReady) ||
-      !(
-        key === 'advisorModel'
-          ? advisorModels
-          : [{ id: '' }, ...imageModels.filter((model) => !model.disabled)]
-      ).some((model) => model.id === value)
+      !(key === 'advisorModel'
+        ? advisorModels.some((model) => model.id === value)
+        : generationModels[key].some(
+            (model) => !model.disabled && model.id === value,
+          ))
     )
       return;
     const owner = sessionOwnerGuard.capture();
     const save = writeScopedModelSetting(key, value, (scope, k, v) =>
-      key === 'imageModel'
-        ? writeModelSetting(scope, 'imageModel', v)
+      key !== 'advisorModel'
+        ? writeModelSetting(scope, key, v)
         : setWorkspaceSetting(scope, k, v),
     );
     void save
       .then(async (result) => {
         if (
           owner.isCurrent() &&
-          (key === 'imageModel' || modelSettingWorkspaceCwd)
+          (key !== 'advisorModel' || modelSettingWorkspaceCwd)
         ) {
           await reloadAfterModelWrite(
-            key === 'imageModel' ? reloadTargetedWorkspaceSettings : undefined,
+            key !== 'advisorModel'
+              ? reloadTargetedWorkspaceSettings
+              : undefined,
           ).catch((err: unknown) => {
             console.warn(
               `[web-shell] failed to reload settings after ${key} save`,
@@ -26004,7 +26081,13 @@ export function App({
         if (owner.isCurrent())
           reportError(
             error,
-            t(key === 'imageModel' ? 'model.setImage' : 'model.setAdvisor'),
+            t(
+              key === 'videoModel'
+                ? 'model.setVideo'
+                : key === 'imageModel'
+                  ? 'model.setImage'
+                  : 'model.setAdvisor',
+            ),
           );
       });
   };
@@ -26045,23 +26128,8 @@ export function App({
     ...(scopedCatalogActive
       ? { fast: fastPickerModels, vision: visionPickerModels }
       : {}),
-    image: imageModelsReady
-      ? [
-          { id: '', label: t('model.disabled') },
-          ...(typeof currentImageModel === 'string' &&
-          currentImageModel &&
-          !imageModels.some((model) => model.id === currentImageModel)
-            ? [
-                {
-                  id: currentImageModel,
-                  label: currentImageModel.split('\0')[0],
-                  disabled: true,
-                },
-              ]
-            : []),
-          ...imageModels,
-        ]
-      : [],
+    video: generationModels.videoModel,
+    image: generationModels.imageModel,
   };
   const fastCanUseMain = modelSettingScope === 'user' || !fastUserScopeSet;
   const modelDialogDefaultLabel: Partial<Record<ModelDialogMode, string>> = {
@@ -26080,6 +26148,7 @@ export function App({
             (model) => model.id === `${currentAdvisorModel}\0`,
           )?.id ?? currentAdvisorModel)
         : '',
+    video: typeof currentVideoModel === 'string' ? currentVideoModel : '',
     image: typeof currentImageModel === 'string' ? currentImageModel : '',
   };
 
@@ -26091,7 +26160,44 @@ export function App({
     vision: handleVisionModelSelect,
     advisor: (id) => handleRoleModelSelect('advisorModel', id),
     image: (id) => handleRoleModelSelect('imageModel', id),
+    video: (id) => handleRoleModelSelect('videoModel', id),
   };
+
+  const { adding, addTitle, handleAuxiliarySaved, closeAdd, picker } =
+    useModelPicker({
+      t,
+      modelDialogMode,
+      setModelDialogMode,
+      modelDialogModels,
+      modelHandlers,
+      modelDialogDefaultLabel,
+      modelDialogCurrent,
+      modelRefresh,
+      mainModelFilter,
+      connectionModels: connection.models ?? [],
+      projectFeaturesAvailable,
+      scopedCatalogActive,
+      pickerProvidersState,
+      providersState,
+      modelConfigurations,
+      imageModelConfigurations,
+      videoModelConfigurations,
+      reloadVoicePicker,
+      reloadModelManagementCatalogs,
+      sessionOwnerGuard,
+      secondarySettingsWorkspaceCwd,
+      settingsModelProps,
+      modelActionBusy,
+      handleTestModelConnection,
+      handleModelConfigurationUpdate,
+      pushToast,
+      canAdd:
+        modelDialogMode !== null &&
+        settingsDialogKeyRef.current === `${modelDialogMode}Model` &&
+        modelManagementPolicy.allowAdd &&
+        isItemVisible('builtin:model-management', settingsPresentation) &&
+        isSettingVisible(settingsDialogKeyRef.current, settingsPresentation),
+    });
 
   // Once every settings-launched model surface is closed (the model picker via
   // modelDialogMode, the fallbacks dialog, or the Add Model / auth dialog),
@@ -28437,62 +28543,7 @@ export function App({
               />
             </DialogShell>
           )}
-          {modelDialogMode &&
-            (projectFeaturesAvailable || modelDialogMode === 'main') && (
-            <DialogShell
-              title={t(MODE_TITLE_KEY[modelDialogMode])}
-              size="lg"
-              onClose={() => setModelDialogMode(null)}
-            >
-              <ModelDialog
-                mode={modelDialogMode}
-                modelRefresh={
-                  modelDialogMode === 'main' ? modelRefresh : undefined
-                }
-                models={modelDialogModels[modelDialogMode]}
-                loading={
-                  modelDialogMode === 'advisor'
-                    ? providersState.loading || modelConfigurations.loading
-                    : modelDialogMode === 'image'
-                      ? imageModelConfigurations.loading
-                      : scopedCatalogActive &&
-                          (modelDialogMode === 'fast' ||
-                            modelDialogMode === 'compaction' ||
-                            modelDialogMode === 'vision')
-                        ? pickerProvidersState.loading
-                        : modelDialogMode === 'compaction' &&
-                            (connection.models ?? []).length === 0 &&
-                            providersState.loading
-                }
-                error={
-                  modelDialogMode === 'advisor'
-                    ? (providersState.error ?? modelConfigurations.error)
-                    : modelDialogMode === 'image'
-                      ? imageModelConfigurations.error
-                      : scopedCatalogActive &&
-                          (modelDialogMode === 'fast' ||
-                            modelDialogMode === 'compaction' ||
-                            modelDialogMode === 'vision')
-                        ? pickerProvidersState.error
-                        : modelDialogMode === 'compaction' &&
-                            (connection.models ?? []).length === 0
-                          ? providersState.error
-                          : undefined
-                }
-                filterModel={
-                  modelDialogMode === 'main' ? mainModelFilter : undefined
-                }
-                defaultOptionLabel={modelDialogDefaultLabel[modelDialogMode]}
-                currentModelId={modelDialogCurrent[modelDialogMode]}
-                onSelect={(modelId) => {
-                  if (modelDialogMode) {
-                    modelHandlers[modelDialogMode](modelId);
-                  }
-                  setModelDialogMode(null);
-                }}
-              />
-            </DialogShell>
-          )}
+          {picker}
           {!managedMode && showApprovalModeDialog && (
             <DialogShell
               title={t('mode.select')}
@@ -28670,8 +28721,14 @@ export function App({
               }}
             />
           )}
-          {modelManagementPolicy.allowAdd && showAuthDialog && (
+          {modelManagementPolicy.allowAdd && (showAuthDialog || adding) && (
             <AuthMessage
+              key={adding?.mode ?? 'auth'}
+              auxiliary={adding ? {
+                mode: adding.mode,
+                title: addTitle,
+                onSaved: handleAuxiliarySaved,
+              } : undefined}
               dialog
               standalone={isDesktopShell() && sessionIsStandalone}
               allowAdd={modelManagementPolicy.allowAdd}
@@ -28693,7 +28750,7 @@ export function App({
                     : { type: 'status', promptId: `local-command:${randomUUID()}`, text },
                 ]);
               }}
-              onClose={handleCloseAuthDialog}
+              onClose={adding ? closeAdd : handleCloseAuthDialog}
             />
           )}
           {projectFeaturesAvailable && showFallbacksDialog && (
@@ -29125,7 +29182,7 @@ export function App({
                   theme={selectedTheme}
                   onThemeChange={(theme) => {
                     handleThemeChange(theme);
-                    if (workspaceContextActive) {
+                    if (!hasBrowserAppearance && workspaceContextActive) {
                       void setWorkspaceSetting(
                         'workspace',
                         THEME_SETTING_KEY,
@@ -30785,14 +30842,18 @@ export function App({
                               <TurnCallsProvider
                                 onOpen={showToolCalls ? openTurnCalls : undefined}
                               >
-                                {messageListContent}
+                                <ChatNavigationProvider>
+                                  {messageListContent}
+                                </ChatNavigationProvider>
                               </TurnCallsProvider>
                             );
                             const messageListWithWorkflowDetails = (
                               <WorkflowDetailsProvider tasks={sessionTasks}>
-                                <ToolRevealProvider store={toolRevealStore}>
-                                  {messageListWithTurnCalls}
-                                </ToolRevealProvider>
+                                <VideoTasksContext.Provider value={videoTaskContext}>
+                                  <ToolRevealProvider store={toolRevealStore}>
+                                    {messageListWithTurnCalls}
+                                  </ToolRevealProvider>
+                                </VideoTasksContext.Provider>
                               </WorkflowDetailsProvider>
                             );
                             const messageListWithSubagentDetails = (

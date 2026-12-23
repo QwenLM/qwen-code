@@ -7,12 +7,14 @@
 /**
  * Wire types for the `qwen serve` daemon HTTP API.
  *
- * These mirror the shapes emitted by `packages/cli/src/serve` but are
+ * These mirror the shapes emitted by `packages/serve/src` but are
  * defined SDK-side to avoid an SDK→CLI dependency. The shapes are stable
  * once the capabilities envelope's `v` advances; bumping `v` is what
  * signals breaking wire changes (per the design doc).
  */
 
+import type { DaemonVideoTaskSnapshot } from './video-task.js';
+export type { DaemonVideoTaskSnapshot } from './video-task.js';
 import {
   PERMISSION_MODES,
   type PermissionMode,
@@ -1003,7 +1005,7 @@ export interface DaemonStatusReportSession {
 
 /**
  * One time-bucketed sample in the Daemon Status metrics series. **Manual mirror
- * of `packages/cli/src/serve/daemon-metrics-ring.ts` → `DaemonMetricsBucket`;
+ * of `packages/serve/src/daemon-metrics-ring.ts` → `DaemonMetricsBucket`;
  * keep the two field lists in sync.** Each bucket covers a fixed window: the
  * request/token counters, the `*P50Ms`/`*P95Ms` percentiles, the
  * `llmApiErrors`/`llmApiRetries` counters, and `promptsCompleted` aggregate
@@ -1591,7 +1593,7 @@ export interface DaemonBackgroundTurn {
    * It is not a task: its `taskId` is the message id, and `tasks/cancel`
    * does not answer to it.
    */
-  kind: 'agent' | 'monitor' | 'shell' | 'workflow' | 'peer';
+  kind: 'agent' | 'monitor' | 'shell' | 'workflow' | 'peer' | 'video';
   toolUseId?: string;
   sourceTurnId?: string;
   label?: string;
@@ -4033,6 +4035,7 @@ export type DaemonSessionTaskWithWorkflowStatus =
   | DaemonSessionWorkflowTaskStatus;
 
 export interface DaemonSessionTasksStatus {
+  videoTasks?: DaemonVideoTaskSnapshot[];
   v: 1;
   sessionId: string;
   now: number;
@@ -4075,6 +4078,7 @@ export interface DaemonAgentTrace {
 }
 
 export interface DaemonSessionWorkflowTasksStatus {
+  videoTasks?: DaemonVideoTaskSnapshot[];
   v: 1;
   sessionId: string;
   now: number;
@@ -6076,7 +6080,8 @@ export interface DaemonAuthProviderInstallRequest {
   advancedConfig?: {
     /** Replace all advanced form controls; omitted fields otherwise stay unchanged. */
     replaceExisting?: boolean;
-    purpose?: 'image' | 'voice';
+    purpose?: 'image' | 'voice' | 'video' | 'auxiliary';
+    videoProtocol?: 'dashscope-video' | 'openai-videos';
     enableThinking?: boolean;
     multimodal?: {
       image?: boolean;

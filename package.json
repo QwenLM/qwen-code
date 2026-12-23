@@ -183,7 +183,7 @@
     "react-dom": "^19.2.4",
     "@types/react": "^19.2.0",
     "@types/react-dom": "^19.2.0",
-    "axios": "^1.20.0",
+    "axios": "~1.21.0",
     "@grpc/grpc-js": "^1.14.5",
     "react-markdown": "^9.0.0"
   },
@@ -206,6 +206,7 @@
     "@qwen-code/qwen-code-core": "file:packages/core",
     "@qwen-code/sdk": "file:packages/sdk-typescript",
     "@qwen-code/sdk-protocol": "file:packages/sdk-protocol",
+    "@qwen-code/serve": "file:packages/serve",
     "@qwen-code/web-shell": "file:packages/web-shell",
     "@qwen-code/web-templates": "file:packages/web-templates",
     "@types/chrome": "^0.1.32",

@@ -3629,7 +3629,12 @@ describe('Server Config (config.ts)', () => {
         network: 'closed' as const,
       },
     });
-    /** The tools a sandboxed session admits, in registration order. */
+    /**
+     * The tools a sandboxed session admits in every mode, in registration
+     * order. Non-bare sessions additionally register WEB_FETCH (before
+     * ASK_USER_QUESTION when interactive); bare sessions register no web
+     * tools, matching the non-sandbox path.
+     */
     const ADMITTED_TOOLS = [
       ToolNames.SHELL,
       ToolNames.TASK_STOP,
@@ -3707,6 +3712,7 @@ describe('Server Config (config.ts)', () => {
         expect(SkillManager.prototype.refreshCache).toHaveBeenCalled();
         expect(registeredToolNames()).toEqual([
           ...ADMITTED_TOOLS,
+          ToolNames.WEB_FETCH,
           ToolNames.ASK_USER_QUESTION,
         ]);
         expect(ToolRegistry.prototype.discoverAllTools).not.toHaveBeenCalled();
@@ -3778,6 +3784,8 @@ describe('Server Config (config.ts)', () => {
         ToolNames.EXEC,
         ToolNames.GLOB,
         ToolNames.LS,
+        ToolNames.WEB_FETCH,
+        ToolNames.WEB_SEARCH,
         ToolNames.ASK_USER_QUESTION,
         ToolNames.STRUCTURED_OUTPUT,
       ]);
@@ -14492,6 +14500,29 @@ describe('Model Switching and Config Updates', () => {
   });
 
   describe('getMcpServers cascade with runtime overlay', () => {
+    it('reports server config changes after the session config has been updated', () => {
+      const config = liveMcpConfig({ tracker: { command: 'old-tracker' } });
+      const changes: Array<[boolean, string | undefined]> = [];
+      config.onMcpServerConfigChange(() => {
+        changes.push([
+          config.isMcpServerDisabled('tracker'),
+          config.getMcpServers()?.['tracker']?.command,
+        ]);
+      });
+
+      config.setExcludedMcpServers(['tracker']);
+      config.setExcludedMcpServers([]);
+      config.setMcpServers({ tracker: { command: 'new-tracker' } });
+      config.setMcpServers({});
+
+      expect(changes).toEqual([
+        [true, 'old-tracker'],
+        [false, 'old-tracker'],
+        [false, 'new-tracker'],
+        [false, undefined],
+      ]);
+    });
+
     /** Settings `shared` runs settings-cmd; the runtime overlay runs runtime-cmd. */
     const overlaidShared = () => {
       const config = liveMcpConfig({

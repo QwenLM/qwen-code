@@ -401,7 +401,7 @@ public class HarnessCoordinator {
         Runnable cancelOnLostLease = tracer.wrap(() -> cancelAdmittedTurn(
                 tenantId, sessionId, turnId, true));
         var renewal = runner.startFixedRate(
-                renewInterval.toMillis(),
+                leaseDuration, renewInterval.toMillis(),
                 () -> store.renewTurn(tenantId, sessionId, turnId, owner,
                         leaseDuration),
                 () -> executor.execute(cancelOnLostLease),

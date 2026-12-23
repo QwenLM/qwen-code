@@ -114,6 +114,126 @@ export const MANAGED_EXTENSION_MESSAGES_EN = {
   'managed.install.discarded':
     'The draft was discarded. Any saved package or settings revisions remain available in this workspace.',
 } as const;
+export const MANAGED_EXTENSION_MESSAGES_JA = {
+  'managed.install.skillsTitle': 'マネージドスキル',
+  'managed.extensions.title': 'マネージド拡張機能',
+  'managed.extensions.description':
+    '固定パッケージを公開し、バージョンを選択して、アイドル状態のセッションに適用します。',
+  'managed.extensions.selectSession':
+    'ワークスペースとセッションを選択して拡張機能を管理してください。',
+  'managed.extensions.unsupported':
+    'このターゲットではパッケージ拡張機能を利用できません。',
+  'managed.extensions.source':
+    '元の Git、npm、ディレクトリまたはアーカイブのソース',
+  'managed.extensions.ref': 'ソースのリビジョン (任意)',
+  'managed.extensions.target': '対象プラットフォーム',
+  'managed.extensions.publish': 'パッケージを公開',
+  'managed.extensions.new': '新しい拡張機能',
+  'managed.extensions.update': '選択した拡張機能を更新',
+  'managed.extensions.apply': '選択を適用',
+  'managed.extensions.retry': '元のリクエストを再試行',
+  'managed.extensions.continue': '元の操作を続行',
+  'managed.extensions.recover': '前のバージョンを復元',
+  'managed.extensions.settings': '設定',
+  'managed.extensions.settingsDescription':
+    '環境設定をすべて入力してください。保存された値は表示されません。',
+  'managed.extensions.addSetting': '設定を追加',
+  'managed.extensions.key': '環境変数',
+  'managed.extensions.value': '値',
+  'managed.extensions.saveSettings': '設定のリビジョンを保存',
+  'managed.extensions.useSettings': '保存された設定リビジョンを使用',
+  'managed.extensions.settingsRevision': '設定のリビジョン (任意)',
+  'managed.extensions.installed': 'インストール済み',
+  'managed.extensions.pending': '適用待ち',
+  'managed.extensions.active': 'アクティブ',
+  'managed.extensions.preparing': '準備中',
+  'managed.extensions.prepared': '適用可能',
+  'managed.extensions.committed': '適用中',
+  'managed.extensions.recovery_required': '復旧がブロックされました',
+  'managed.extensions.failed': '失敗',
+  'managed.extensions.empty':
+    'このワークスペースで公開されたパッケージはありません。',
+  'managed.extensions.failedRequest':
+    'リクエストを確認できませんでした。ステータスを更新するか、元のリクエストを再試行してください。',
+  'managed.extensions.localPublisher':
+    'オリジナルソースを準備するには、接続済みのデーモンが必要です。',
+  'managed.install.title': 'スキルまたは MCP 接続をインストール',
+  'managed.install.description':
+    'このワークスペースにバージョンを保存し、選択したアイドル状態のセッションにのみ適用します。',
+  'managed.install.kind': 'インストールソース',
+  'managed.install.kind.skill': 'スキルアーカイブ',
+  'managed.install.kind.extension': '拡張機能のアーカイブ',
+  'managed.install.kind.mcp': 'MCP 設定',
+  'managed.install.name': '名前（アーカイブの場合は任意）',
+  'managed.install.serverName': 'MCP サーバー名',
+  'managed.install.archive': 'ZIP または tar.gz アーカイブ',
+  'managed.install.transport': 'トランスポート',
+  'managed.install.command': '実行可能なコマンド',
+  'managed.install.arguments': '引数 (JSON 文字列配列)',
+  'managed.install.environment': '環境 (JSON オブジェクト)',
+  'managed.install.url': 'MCP サーバー URL',
+  'managed.install.headers': 'ヘッダー (JSON オブジェクト)',
+  'managed.install.secretHelp':
+    '以下でシークレット設定名を宣言してください。引数、環境変数、URL、ヘッダーで ${NAME} を使用し、値はそのパスワード欄にのみ入力してください。',
+  'managed.install.secretKeys': 'シークレット設定名（カンマ区切り）',
+  'managed.install.workspaceCredentials':
+    'ワークスペースのサービス認証情報は、このワークスペース内の許可された実行で使用できます。保存された値が表示されることはありません。',
+  'managed.install.keepSettings': '現在選択中の保存済み設定リビジョンを保持',
+  'managed.install.updateTarget': '新しいパッケージまたは更新対象',
+  'managed.install.install': '現在のセッションにインストール',
+  'managed.install.complete': '選択したセッションにインストールしました。',
+  'managed.install.savedNotApplied':
+    'インストールが確認できませんでした。保存されたパッケージが利用可能な場合があります。別のインストールを開始する前に、元のリクエストを確認するか再試行してください。',
+  'managed.install.recoverBeforeEdit':
+    '以前のインストールの復旧が必要です。この接続を変更する前に、編集をキャンセルして元のインストールに戻してください。',
+  'managed.install.required.source':
+    '続行するには、元の入力を選択するか再作成してください。そのダイジェストが保存されたリクエストと一致する必要があります。',
+  'managed.install.required.settings':
+    '続行するには、認証情報の値をすべて入力してください。再読み込み後は値は保持されません。',
+  'managed.install.stage.publish': 'パッケージのバージョンを保存中…',
+  'managed.install.stage.settings':
+    'パッケージを保存しました。設定を準備しています…',
+  'managed.install.stage.apply':
+    'パッケージを保存しました。選択したセッションに適用しています…',
+  'managed.install.reviewAgain': '現在の選択を確認',
+  'managed.install.inspect': 'パッケージを検査',
+  'managed.install.packageSource': 'バージョン付きパッケージ',
+  'managed.install.staticSource': '静的セッションスナップショット',
+  'managed.install.staticHelp':
+    '静的 Skill スナップショットは固定されたままです。ベースのスナップショットを変更するには、別途認定されたパッケージ Skill をインストールするか、新しいセッションを作成してください。',
+  'managed.install.ownedMcp':
+    'この接続はパッケージに属しています。個別のサーバー定義ではなく、パッケージ設定を編集してください。',
+  'managed.install.editMcp': '接続設定を編集',
+  'managed.install.files': 'パッケージファイル',
+  'managed.install.truncated': 'ファイル一覧は省略されています。',
+  'managed.install.review': 'パッケージを確認',
+  'managed.install.reviewed':
+    '現在の選択を読み込みました。保存されたパッケージを適用するには、元のインストールを再度確認してください。',
+  'managed.install.invalidInput':
+    'ソースを準備できませんでした。アーカイブ、設定フィールド、宣言された設定を確認してください。',
+  'managed.install.redacted':
+    '保存された環境変数/ヘッダーの直接指定値は非表示になっています。確認する前に、再度入力するか、宣言済みのシークレットプレースホルダーに置き換えてください。',
+  'managed.install.createMcp': 'MCP 接続を作成',
+  'managed.install.packageEditUnavailable':
+    'このパッケージは単一の接続として開けませんでした。複合拡張機能は「拡張機能」ページで管理してください。',
+  'managed.install.replacePackage':
+    'このセッションで選択したパッケージ全体が更新されます。他のセッションは選択したバージョンを維持します。',
+  'managed.runtimeSkills.title': '現在のワークスペースからインポート',
+  'managed.runtimeSkills.description':
+    '選択したランタイムでプロジェクトのスキルをスキャンし、変更不可のスナップショットを確認してから、このセッションに明示的にインストールします。',
+  'managed.runtimeSkills.scan': '現在のランタイムをスキャン',
+  'managed.runtimeSkills.empty':
+    '現在のランタイムにプロジェクトスキルが見つかりませんでした。',
+  'managed.runtimeSkills.shadowed': '優先度の低いソース',
+  'managed.runtimeSkills.incompatible':
+    'このスキルはサポートされていないメタデータを使用しています。',
+  'managed.runtimeSkills.failed':
+    'ランタイムのソースを確認できませんでした。元の操作を確認してください。ソースやランタイムの所有者が変更された場合は、明示的な新しいスキャンとスナップショットが必要です。',
+  'managed.install.discardDraft': '下書きを破棄; 保存済みのバージョンは保持',
+  'managed.install.discarded':
+    '下書きを破棄しました。保存済みのパッケージや設定のリビジョンは、このワークスペースで引き続き利用できます。',
+};
+
 export const MANAGED_EXTENSION_MESSAGES_ZH: Record<
   keyof typeof MANAGED_EXTENSION_MESSAGES_EN,
   string
