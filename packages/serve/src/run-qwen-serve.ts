@@ -9091,6 +9091,9 @@ async function runQwenServeImpl(
         runtime.DISABLED_LOAD_ADMISSION_SNAPSHOT,
       getDiskSpaceSnapshot: diskSpace.getSnapshot,
       getHostMemorySnapshot: hostMemory.getSnapshot,
+      ...(buildRuntimeGlobalLayersSnapshot !== undefined
+        ? { globalLayersSnapshot: buildRuntimeGlobalLayersSnapshot }
+        : {}),
       getHostResourceLimitsSnapshot: hostResources.getSnapshot,
       getChildHeapPolicySnapshot: () => managedChildHeapPolicy?.snapshot(),
       ...(childHeapPolicy
