@@ -704,8 +704,8 @@ describe('ci-build-cache CLI', () => {
     },
   );
 
-  it('ships current runtime outputs without CLI/core test copies or compiler state', () => {
-    const fixture = makeFixture(['cli', 'core', 'other']);
+  it('ships current runtime outputs without CLI/core/serve test copies or compiler state', () => {
+    const fixture = makeFixture(['cli', 'core', 'serve', 'other']);
     const { repo } = fixture;
     try {
       const ci = parse(readFileSync('.github/workflows/ci.yml', 'utf8'));
@@ -718,8 +718,14 @@ describe('ci-build-cache CLI', () => {
         'index.d.ts',
         'index.d.ts.map',
       ];
-      for (const name of ['cli', 'core']) {
-        const dir = join(repo, 'packages', name, 'dist/src/nested');
+      const outputDirs = [
+        'packages/cli/dist/src/nested',
+        'packages/core/dist/src/nested',
+        'packages/serve/dist',
+        'packages/serve/dist/nested',
+      ];
+      for (const outputDir of outputDirs) {
+        const dir = join(repo, outputDir);
         mkdirSync(dir, { recursive: true });
         for (const file of files) {
           writeFileSync(join(dir, file), 'runtime');
@@ -748,9 +754,9 @@ describe('ci-build-cache CLI', () => {
       }).split('\n');
       expect(listed.some((p) => p.endsWith('.tsbuildinfo'))).toBe(false);
       expect(listed.filter((p) => p.includes('.test.'))).toEqual([otherTest]);
-      for (const name of ['cli', 'core']) {
+      for (const outputDir of outputDirs) {
         for (const file of files)
-          expect(listed).toContain(`packages/${name}/dist/src/nested/${file}`);
+          expect(listed).toContain(`${outputDir}/${file}`);
       }
       expect(
         execFileSync('tar', ['-xOJf', artifact, 'packages/cli/dist/out.js'], {

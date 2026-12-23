@@ -988,12 +988,15 @@ export class LoadedSettings {
   ): void {
     const dirtyScopes = new Set<SettingScope>();
     const prunedWrites = new Set<string>();
+    const updatesByScope = new Map<SettingScope, Record<string, unknown>>();
     for (const write of writes) {
       const value =
         write.key === 'model.name' && typeof write.value === 'string'
           ? stripRuntimeSnapshotPrefix(write.value)
           : write.value;
       const settingsFile = this.forScope(write.scope);
+      const updates = updatesByScope.get(write.scope) ?? {};
+      updatesByScope.set(write.scope, updates);
       if (value === undefined) {
         deleteNestedPropertySafe(settingsFile.settings, write.key, {
           pruneEmptyParents: true,
@@ -1010,12 +1013,14 @@ export class LoadedSettings {
             write.key,
             undefined,
           );
+          setNestedPropertySafe(updates, write.key, undefined);
           prunedWrites.add(`${write.scope}\0${write.key}`);
           dirtyScopes.add(write.scope);
         }
       } else {
         setNestedPropertySafe(settingsFile.settings, write.key, value);
         setNestedPropertySafe(settingsFile.originalSettings, write.key, value);
+        setNestedPropertySafe(updates, write.key, value);
         dirtyScopes.add(write.scope);
       }
     }
@@ -1034,9 +1039,14 @@ export class LoadedSettings {
         )
           ? ['model', 'preferences']
           : undefined;
-        saveSettings(this.forScope(scope), undefined, replacePath, {
-          throwOnWriteFailure: true,
-        });
+        saveSettings(
+          this.forScope(scope),
+          updatesByScope.get(scope) ?? {},
+          replacePath,
+          {
+            throwOnWriteFailure: true,
+          },
+        );
       } catch (err) {
         for (const uncommittedScope of scopeList.slice(i)) {
           this.reloadScopeFromDisk(uncommittedScope);
