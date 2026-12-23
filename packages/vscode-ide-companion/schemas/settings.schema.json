@@ -590,6 +590,31 @@
           ],
           "additionalProperties": false,
           "description": "User-only Inbox Agent configuration. Off by default; independent of Inbox Autopilot."
+        },
+        "restartRecovery": {
+          "description": "Controlled opt-in automatic continuation of interrupted sessions after a qwen serve daemon restart. Disabled by default and fails closed when any settings file cannot be read or decoded. Honored from user, system, and system-defaults settings only — workspace settings cannot enable automatic continuation.",
+          "type": "object",
+          "properties": {
+            "autoContinue": {
+              "description": "Opt-in switch to automatically continue eligible interrupted sessions after a daemon restart. Defaults to false.",
+              "type": "boolean",
+              "default": false
+            },
+            "maxConcurrency": {
+              "description": "Maximum number of interrupted sessions automatically continued concurrently per workspace.",
+              "type": "number",
+              "default": 3,
+              "minimum": 1,
+              "maximum": 4
+            },
+            "cooldownMs": {
+              "description": "Delay in milliseconds after workspace activation before automatic continuation begins, and backoff interval when deferred by host load pressure.",
+              "type": "number",
+              "default": 5000,
+              "minimum": 0,
+              "maximum": 300000
+            }
+          }
         }
       }
     },

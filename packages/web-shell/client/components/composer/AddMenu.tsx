@@ -1,5 +1,6 @@
 import {
   useCallback,
+  useContext,
   useEffect,
   useId,
   useLayoutEffect,
@@ -17,6 +18,7 @@ import {
   GitBranchIcon,
   HistoryIcon,
   ImageIcon,
+  Link2Icon,
   MessageCircleIcon,
   MessageCircleQuestionIcon,
   PaperclipIcon,
@@ -28,7 +30,8 @@ import {
   UploadIcon,
   XIcon,
 } from 'lucide-react';
-import { useI18n } from '../../i18n';
+import { useI18n, type WebShellLanguage } from '../../i18n';
+import { PromptLinkManagerContext } from '../../config/standalone';
 import type { CommandInfo } from '../../adapters/types';
 import {
   getSlashCommandCompletionResult,
@@ -146,6 +149,36 @@ type MobilePage =
 const ADD_MENU_SEARCH_DEBOUNCE_MS = 150;
 const ACTION_ROW_CLASS =
   'min-h-[52px] gap-[10px] rounded-[10px] p-[6px] font-normal';
+
+const PROMPT_LINK_MENU_COPY: Record<
+  WebShellLanguage,
+  { readonly label: string; readonly description: string }
+> = {
+  en: {
+    label: 'Prompt links',
+    description: 'Share a tracked draft link or check usage',
+  },
+  'zh-CN': {
+    label: '提示词链接',
+    description: '生成可追踪分享链接或查看使用状态',
+  },
+  'zh-TW': {
+    label: '提示詞連結',
+    description: '產生可追蹤分享連結或查看使用狀態',
+  },
+  ru: {
+    label: 'Ссылки на запросы',
+    description: 'Поделиться ссылкой или проверить статус',
+  },
+  ar: {
+    label: 'روابط الطلبات',
+    description: 'مشاركة رابط قابل للتتبع أو متابعة الاستخدام',
+  },
+  ja: {
+    label: 'プロンプトリンク',
+    description: '追跡可能な共有リンクを作成または使用状況を確認',
+  },
+};
 
 function ActionContent({
   icon,
@@ -412,6 +445,8 @@ export function AddMenu({
   onOpenChange,
 }: AddMenuProps) {
   const { t, language } = useI18n();
+  const openPromptLinksManager = useContext(PromptLinkManagerContext);
+  const promptLinkMenuCopy = PROMPT_LINK_MENU_COPY[language];
   const workflowDescriptionId = useId();
   const actionDescriptionId = useId();
   const workflowControl = workflow
@@ -1000,6 +1035,23 @@ export function AddMenu({
                     )}
                     {!disabled &&
                       !mobileActions.shellMode &&
+                      openPromptLinksManager &&
+                      !simpleMode && (
+                        <Button
+                          variant="ghost"
+                          className={`${mobileRowClass} ${ACTION_ROW_CLASS}`}
+                          data-testid="composer-add-menu-prompt-links"
+                          onClick={() => closeAndRun(openPromptLinksManager)}
+                        >
+                          <ActionContent
+                            icon={<Link2Icon />}
+                            label={promptLinkMenuCopy.label}
+                            description={promptLinkMenuCopy.description}
+                          />
+                        </Button>
+                      )}
+                    {!disabled &&
+                      !mobileActions.shellMode &&
                       btw &&
                       !simpleMode && (
                         <Button
@@ -1262,6 +1314,7 @@ export function AddMenu({
           >
             {disabled ? null : !anyAvailable ? (
               (simpleMode || !btw) &&
+              (simpleMode || !openPromptLinksManager) &&
               !onHistory &&
               !workflowControl &&
               !(shell && !simpleMode) &&
@@ -1604,6 +1657,29 @@ export function AddMenu({
                     </span>
                   </span>
                   <span className="text-xs text-muted-foreground">Ctrl+R</span>
+                </DropdownMenuItem>
+              </>
+            ) : null}
+            {!disabled &&
+            openPromptLinksManager &&
+            !simpleMode &&
+            !shellModeActive ? (
+              <>
+                {(anyAvailable ||
+                  (!simpleMode && Boolean(btw)) ||
+                  Boolean(onHistory)) && (
+                  <DropdownMenuSeparator className={menuStyles.separator} />
+                )}
+                <DropdownMenuItem
+                  className={ACTION_ROW_CLASS}
+                  data-testid="composer-add-menu-prompt-links"
+                  onSelect={() => closeAndRun(openPromptLinksManager)}
+                >
+                  <ActionContent
+                    icon={<Link2Icon />}
+                    label={promptLinkMenuCopy.label}
+                    description={promptLinkMenuCopy.description}
+                  />
                 </DropdownMenuItem>
               </>
             ) : null}

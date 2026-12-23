@@ -1855,10 +1855,11 @@ jobs:
     # need only the bundled CLI, the server jar and a runner-private mysqld,
     # not its MySQL service. The rewritten-command arm delegates its own
     # cgroup root below. Each arm also runs when an earlier one failed.
-    # Ceilings: 30 arms × 10 + the capped cgroup delegation × 10 + the
-    # PR-watch bound-session rig × 10 + the managed-local serve smoke × 10 +
-    # MySQL setup × 10 = 340, plus 15 minutes for the remaining setup steps.
-    timeout-minutes: 355
+    # Ceilings: 30 arms × 10 + the before-first-attempt arm × 5 + the capped
+    # cgroup delegation × 10 + the PR-watch bound-session rig × 10 + the
+    # managed-local serve smoke × 10 + MySQL setup × 10 = 345, plus 15 minutes
+    # for the remaining setup steps. A GitHub-hosted job cannot exceed 360.
+    timeout-minutes: 360
     env:
       DISK_FLOOR_MIN_FREE_KB: '8388608'
       QWEN_E2E_EXTENSION_CGROUP_ROOT: '/sys/fs/cgroup/a3-command-rewrite-${{ github.run_id }}-${{ github.run_attempt }}'
@@ -2096,6 +2097,13 @@ jobs:
         timeout-minutes: 10
         run: >-
           npm run test:e2e:managed-harness-restart-failover
+      # The replacement dies with a Turn admitted and no model attempt made; a
+      # third Harness must start that Turn from its prompt.
+      - name: 'Run Harness-restart before-first-attempt E2E'
+        if: "${{ !cancelled() && steps.failover_prerequisites.outcome == 'success' }}"
+        timeout-minutes: 5
+        run: >-
+          npm run test:e2e:managed-harness-restart-before-first-attempt
       - name: 'Run Harness-restart in-flight failover E2E'
         if: "${{ !cancelled() && steps.failover_prerequisites.outcome == 'success' }}"
         timeout-minutes: 10

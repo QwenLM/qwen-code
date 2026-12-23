@@ -5348,6 +5348,8 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'managed.install.discarded':
     'تم تجاهل المسودة. تبقى أي مراجعات محفوظة للحزم أو الإعدادات متاحة في مساحة العمل هذه.',
   'restartRecovery.dismiss': 'تجاهل',
+  'restartRecovery.circuitBroken':
+    'توقف الاستئناف التلقائي بعد تكرار الأعطال. راجع المهمة قبل المتابعة أو التجاهل.',
   'restartRecovery.dismissAll': 'تجاهل الكل',
   'restartRecovery.dismissFailed': 'تعذر التجاهل',
   'restartRecovery.dismissBatchStopped':

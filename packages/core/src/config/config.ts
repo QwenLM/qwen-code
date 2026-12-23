@@ -1201,7 +1201,10 @@ export interface ConfigParameters {
   toolInvocationGuard?: ToolInvocationGuard;
   /** Host policy: register no local tools, because the host supplies them all. */
   localToolsDisabled?: boolean;
-  /** Host policy: read model streams in batches; the host shows text in windows. */
+  /**
+   * Host policy: read model streams in batches and join text that is already
+   * decoded; the host shows text in windows.
+   */
   streamReadBatching?: boolean;
   /**
    * Host policy: do not save the history of each finished turn for suggestions,

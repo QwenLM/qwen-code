@@ -59,6 +59,7 @@ import {
   reconcileMaxTokens,
   parsePositiveIntegerEnvValue,
 } from '../tokenLimits.js';
+import { mergeDecodedText } from '../stream-text-merging.js';
 import { setToolCallPreparations } from '../tool-call-preparation.js';
 import { InvalidStreamError } from '../invalid-stream-error.js';
 import { parseToolCallArguments } from '../tool-call-arguments.js';
@@ -483,7 +484,10 @@ export class AnthropicContentGenerator implements ContentGenerator {
         perRequestAc.abort();
       }
     }
-    return drainThenCleanup();
+    const output = drainThenCleanup();
+    return this.cliConfig.batchesStreamReads?.()
+      ? mergeDecodedText(output, () => perRequestAc.abort())
+      : output;
   }
 
   async embedContent(
