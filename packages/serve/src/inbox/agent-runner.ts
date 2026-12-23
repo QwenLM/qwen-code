@@ -28,6 +28,7 @@ const journal = z.object({
   baselineFingerprints: z.record(z.string(), z.string()).optional(),
   seen: z.array(z.string()),
   seenFingerprints: z.record(z.string(), z.string()).optional(),
+  recovering: z.array(z.string()).optional(),
   pending: z.array(
     z.object({
       id: z.string(),
@@ -60,6 +61,7 @@ export interface InboxRunnerOptions {
   inbox: Pick<DaemonInbox, 'current' | 'subscribe'> & {
     fingerprint?: (id: string) => string | undefined;
     refs?: () => ReadonlyArray<Pick<InboxEvent, 'id' | 'version'>>;
+    closedIds?: () => readonly string[];
     restored?: boolean;
     durable?: () => boolean;
   };
@@ -202,6 +204,9 @@ export function startInboxAgentRunner(options: InboxRunnerOptions) {
       };
       needsFlush = true;
     }
+    const closed = new Set(inbox.closedIds?.() ?? []);
+    const recovering = new Set(state.recovering ?? []);
+    let recoveringChanged = false;
     const currentById = new Map(snapshot.map((e) => [e.id, e]));
     const baseline = [...state.baseline];
     const baselineFingerprints = { ...state.baselineFingerprints };
@@ -211,6 +216,14 @@ export function startInboxAgentRunner(options: InboxRunnerOptions) {
       const storedRef = baseline[i]!;
       const stored = parseRef(storedRef);
       if (!stored) continue;
+      if (closed.has(stored.id)) {
+        baseline.splice(i, 1);
+        i--;
+        delete baselineFingerprints[stored.id];
+        baselineRecovered.delete(stored.id);
+        baselineChanged = true;
+        continue;
+      }
       const event = currentById.get(stored.id);
       if (!event) continue;
       const fingerprint = inbox.fingerprint?.(event.id);
@@ -281,9 +294,17 @@ export function startInboxAgentRunner(options: InboxRunnerOptions) {
         seen.add(raw);
         continue;
       }
+      if (closed.has(stored.id)) {
+        delete seenFingerprints[stored.id];
+        seenRecovered.add(stored.id);
+        if (recovering.delete(stored.id)) recoveringChanged = true;
+        seenChanged = true;
+        continue;
+      }
       if (liveRefs.has(raw)) {
         seen.add(raw);
         seenRecovered.add(stored.id);
+        if (recovering.delete(stored.id)) recoveringChanged = true;
         const fingerprint = inbox.fingerprint?.(stored.id);
         if (
           fingerprint !== undefined &&
@@ -297,9 +318,16 @@ export function startInboxAgentRunner(options: InboxRunnerOptions) {
       const liveVersion = versionById.get(stored.id);
       const oldFingerprint = seenFingerprints[stored.id];
       const fingerprint = inbox.fingerprint?.(stored.id);
+      const awaitingRecovery =
+        !seenRecovered.has(stored.id) &&
+        (recovering.has(stored.id) || inbox.restored !== true);
       if (liveVersion === undefined) {
-        if (inbox.restored !== true && !seenRecovered.has(stored.id)) {
+        if (awaitingRecovery) {
           seen.add(raw);
+          if (!recovering.has(stored.id)) {
+            recovering.add(stored.id);
+            recoveringChanged = true;
+          }
           continue;
         }
         staleSeen.push({
@@ -310,14 +338,14 @@ export function startInboxAgentRunner(options: InboxRunnerOptions) {
             : {}),
         });
         delete seenFingerprints[stored.id];
+        if (recovering.delete(stored.id)) recoveringChanged = true;
         seenRecovered.delete(stored.id);
         seenChanged = true;
         continue;
       }
       const storedFingerprint = seenFingerprints[stored.id];
       if (
-        inbox.restored !== true &&
-        !seenRecovered.has(stored.id) &&
+        awaitingRecovery &&
         fingerprint !== undefined &&
         storedFingerprint !== undefined &&
         storedFingerprint === fingerprint
@@ -327,6 +355,7 @@ export function startInboxAgentRunner(options: InboxRunnerOptions) {
           { id: stored.id, version: liveVersion },
         );
         seen.add(ref({ id: stored.id, version: liveVersion }));
+        if (recovering.delete(stored.id)) recoveringChanged = true;
         seenRecovered.add(stored.id);
       } else {
         staleSeen.push({
@@ -337,12 +366,29 @@ export function startInboxAgentRunner(options: InboxRunnerOptions) {
             : {}),
         });
         delete seenFingerprints[stored.id];
+        if (recovering.delete(stored.id)) recoveringChanged = true;
         seenRecovered.delete(stored.id);
       }
       seenChanged = true;
     }
-    if (seenChanged) {
-      state = { ...state, seen: [...seen], seenFingerprints };
+    const retainedSeenIds = new Set<string>();
+    for (const raw of seen) {
+      const parsed = parseRef(raw);
+      if (parsed) retainedSeenIds.add(parsed.id);
+    }
+    for (const id of [...recovering]) {
+      if (!retainedSeenIds.has(id)) {
+        recovering.delete(id);
+        recoveringChanged = true;
+      }
+    }
+    if (seenChanged || recoveringChanged) {
+      state = {
+        ...state,
+        seen: [...seen],
+        seenFingerprints,
+        recovering: [...recovering],
+      };
       needsFlush = true;
     }
     const current = new Map(events.map((e) => [ref(e), e.workspaceId]));
@@ -437,22 +483,35 @@ export function startInboxAgentRunner(options: InboxRunnerOptions) {
           nextSeenFingerprints[event.id] = fingerprint;
       }
       const nextSeen = new Set<string>();
+      const nextRecovering = new Set<string>();
       for (const entry of state.seen) {
         if (liveRefs.has(entry)) {
           nextSeen.add(entry);
           continue;
         }
         const parsed = parseRef(entry);
+        if (parsed === undefined) continue;
+        const awaitingRecovery =
+          !seenRecovered.has(parsed.id) &&
+          (recovering.has(parsed.id) || inbox.restored !== true);
         if (
-          parsed !== undefined &&
-          (retrying.has(parsed.id) ||
-            (inbox.restored !== true &&
-              !seenRecovered.has(parsed.id) &&
-              !versionById.has(parsed.id)))
-        )
+          retrying.has(parsed.id) ||
+          (!versionById.has(parsed.id) && awaitingRecovery)
+        ) {
           nextSeen.add(entry);
+          if (
+            recovering.has(parsed.id) &&
+            !seenRecovered.has(parsed.id) &&
+            !versionById.has(parsed.id)
+          )
+            nextRecovering.add(parsed.id);
+        }
       }
-      for (const entry of accepted) nextSeen.add(entry);
+      for (const entry of accepted) {
+        nextSeen.add(entry);
+        const parsed = parseRef(entry);
+        if (parsed) nextRecovering.delete(parsed.id);
+      }
       state = {
         ...state,
         ...(superseded.size
@@ -462,6 +521,7 @@ export function startInboxAgentRunner(options: InboxRunnerOptions) {
           : {}),
         seen: [...nextSeen],
         seenFingerprints: nextSeenFingerprints,
+        recovering: [...nextRecovering],
         pending: remaining,
       };
       needsFlush = true;
@@ -649,6 +709,7 @@ export function startInboxAgentRunner(options: InboxRunnerOptions) {
         needsFlush = false;
       }
       for (const item of launches) launch(item.row, item.revision);
+      if (lastError === 'Inbox reconciliation failed') lastError = undefined;
       running = tasks.size + decisions;
     } catch {
       lastError = 'Inbox reconciliation failed';

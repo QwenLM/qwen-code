@@ -70,6 +70,7 @@ function hash(value: unknown): string {
 export class InboxEvents {
   private readonly rows = new Map<string, Row>();
   private readonly running = new Map<string, string>();
+  private readonly closed = new Set<string>();
   readonly restored: boolean;
   revision = 0;
 
@@ -96,6 +97,10 @@ export class InboxEvents {
       id,
       version,
     }));
+  }
+
+  closedIds(): string[] {
+    return [...this.closed];
   }
 
   current(visible: ReadonlySet<string>): InboxEvent[] {
@@ -302,9 +307,19 @@ export class InboxEvents {
       const previous = this.rows.get(id);
       if (previous) this.observed.delete(previous);
       const fields = { workspaceId, sessionId, pr: number };
-      if (source === 'review' || state === 'closed') this.remove(id);
-      else if (state === 'merged')
-        this.put(id, 'pr_merged_cleanup', number, fields);
+      if (source === 'review' || state === 'closed') {
+        const had = this.rows.has(id);
+        this.remove(id);
+        if (!this.closed.has(id)) {
+          if (this.closed.size >= limit)
+            this.closed.delete(this.closed.values().next().value!);
+          this.closed.add(id);
+          if (!had) this.revision++;
+        }
+        continue;
+      }
+      if (this.closed.delete(id)) this.revision++;
+      if (state === 'merged') this.put(id, 'pr_merged_cleanup', number, fields);
       else if (state === 'open' && a) {
         const threads = a.unresolvedReviewThreads ?? 0;
         const fresh =

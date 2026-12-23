@@ -59,6 +59,7 @@ function start(
     durable?: () => boolean;
     fingerprint?: (id: string) => string | undefined;
     refs?: () => ReadonlyArray<Pick<InboxEvent, 'id' | 'version'>>;
+    closedIds?: () => readonly string[];
     restored?: boolean;
   },
 ) {
@@ -111,6 +112,7 @@ function start(
             durable: capabilities.durable ?? (() => true),
             fingerprint: capabilities.fingerprint ?? (() => undefined),
             refs: capabilities.refs ?? (() => events),
+            closedIds: capabilities.closedIds ?? (() => []),
             restored: capabilities.restored ?? false,
           }
         : {}),
@@ -435,6 +437,154 @@ it('retries ref recovery after a transient case journal failure', async () => {
     },
   ]);
   expect(items).toHaveLength(1);
+  expect((await second.get('/status')).body.lastError).toBeUndefined();
+});
+
+it('admits a reopen after a cold-start close observation', async () => {
+  const adapters = {
+    resolvePr: () => ({ repository: 'github.com/o/r', pr: 7 }),
+  };
+  const fingerprint = (id: string) => (id === 'pr' ? 'fp-1' : undefined);
+  const notice: InboxEvent = {
+    id: 'pr',
+    version: 'v1',
+    workspaceId: 'a',
+    sessionId: 's',
+    summary: 'PR ready',
+    kind: 'pr_ready_to_merge',
+    occurredAt: 1,
+  };
+  const first = start(adapters, [], { fingerprint, restored: false });
+  await first.enable();
+  first.emit(notice);
+  const item = (await first.get('/cases')).body.items[0];
+  await first.api
+    .post(`${base}/cases/${item.id}/decision`)
+    .set(auth)
+    .send({ revision: item.revision, choice: 'cancel' })
+    .expect(200);
+  await stop();
+  let closed: string[] = [];
+  const second = start(adapters, [], {
+    fingerprint,
+    restored: false,
+    closedIds: () => closed,
+  });
+  closed = ['pr'];
+  second.emit();
+  closed = [];
+  second.emit({ ...notice, version: 'v2' });
+  const items = (await second.get('/cases')).body.items;
+  expect(items).toHaveLength(2);
+  expect(items).toContainEqual(
+    expect.objectContaining({ id: item.id, state: 'cancelled' }),
+  );
+  expect(items).toContainEqual(
+    expect.objectContaining({ state: 'awaiting_user' }),
+  );
+});
+
+it('keeps an unseen notice recovering across another admission and restart', async () => {
+  const adapters = {
+    resolvePr: (event: InboxEvent) => ({
+      repository: 'github.com/o/r',
+      pr: event.id === 'other' ? 8 : 7,
+    }),
+  };
+  const fingerprint = (id: string) =>
+    id === 'pr' ? 'fp-a' : id === 'other' ? 'fp-b' : undefined;
+  const notice: InboxEvent = {
+    id: 'pr',
+    version: 'v1',
+    workspaceId: 'a',
+    sessionId: 's',
+    summary: 'PR ready',
+    kind: 'pr_ready_to_merge',
+    occurredAt: 1,
+  };
+  const other: InboxEvent = {
+    id: 'other',
+    version: 'w1',
+    workspaceId: 'a',
+    sessionId: 's',
+    summary: 'PR attention',
+    kind: 'pr_attention',
+    occurredAt: 1,
+  };
+  const first = start(adapters, [], { fingerprint, restored: false });
+  await first.enable();
+  first.emit(notice);
+  const item = (await first.get('/cases')).body.items[0];
+  await first.api
+    .post(`${base}/cases/${item.id}/decision`)
+    .set(auth)
+    .send({ revision: item.revision, choice: 'cancel' })
+    .expect(200);
+  await stop();
+  const second = start(adapters, [], { fingerprint, restored: false });
+  second.emit(other);
+  expect((await second.get('/cases')).body.items).toMatchObject([
+    { id: item.id, state: 'cancelled' },
+    { state: 'pending' },
+  ]);
+  const journal = join(home, 'audit.runner');
+  expect(JSON.parse(readFileSync(journal, 'utf8')).recovering).toEqual(['pr']);
+  await stop();
+  const third = start(adapters, [other], { fingerprint, restored: true });
+  third.emit(other, { ...notice, version: 'v2' });
+  const items = (await third.get('/cases')).body.items;
+  expect(items).toHaveLength(2);
+  expect(items).toContainEqual(
+    expect.objectContaining({ id: item.id, state: 'cancelled' }),
+  );
+  expect(items).toContainEqual(expect.objectContaining({ state: 'pending' }));
+  expect(JSON.parse(readFileSync(journal, 'utf8'))).toMatchObject({
+    recovering: [],
+  });
+});
+
+it('recovers a persisted cold-start version after a case write failure and restart', async () => {
+  const adapters = {
+    resolvePr: () => ({ repository: 'github.com/o/r', pr: 7 }),
+  };
+  const fingerprint = (id: string) => (id === 'pr' ? 'fp-1' : undefined);
+  const notice: InboxEvent = {
+    id: 'pr',
+    version: 'v1',
+    workspaceId: 'a',
+    sessionId: 's',
+    summary: 'PR ready',
+    kind: 'pr_ready_to_merge',
+    occurredAt: 1,
+  };
+  const first = start(adapters, [], { fingerprint, restored: false });
+  await first.enable();
+  first.emit(notice);
+  const item = (await first.get('/cases')).body.items[0];
+  await first.api
+    .post(`${base}/cases/${item.id}/decision`)
+    .set(auth)
+    .send({ revision: item.revision, choice: 'cancel' })
+    .expect(200);
+  await stop();
+  const second = start(adapters, [], { fingerprint, restored: false });
+  const casesFile = join(home, 'audit.cases');
+  const savedCases = readFileSync(casesFile, 'utf8');
+  rmSync(casesFile);
+  mkdirSync(casesFile);
+  second.emit({ ...notice, version: 'v2' });
+  await stop();
+  rmSync(casesFile, { recursive: true, force: true });
+  writeFileSync(casesFile, savedCases, { mode: 0o600 });
+  const third = start(adapters, [{ ...notice, version: 'v2' }], {
+    fingerprint,
+    restored: true,
+  });
+  const items = (await third.get('/cases')).body.items;
+  expect(items).toMatchObject([{ id: item.id, state: 'cancelled' }]);
+  const journal = JSON.parse(readFileSync(join(home, 'audit.runner'), 'utf8'));
+  expect(journal.seen).toContain(JSON.stringify(['pr', 'v2']));
+  expect(journal.recovering).toEqual([]);
 });
 
 it('retains unresolved PR versions across eviction and restart without blocking human notifications', async () => {
