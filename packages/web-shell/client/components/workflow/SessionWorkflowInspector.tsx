@@ -285,27 +285,18 @@ export function SessionWorkflowInspector({
 
   useEffect(() => {
     if (!isPlayingTimeline) return;
-    if (effectiveTab !== 'graph' || maxFrameIndex === 0) {
+    if (effectiveTab !== 'graph' || maxFrameIndex === 0 || isLiveGraphFrame) {
       setIsPlayingTimeline(false);
       return;
     }
     const timer = window.setInterval(() => {
       setPinnedFrameIndex((prev) => {
-        const current = prev === null ? maxFrameIndex : prev;
-        if (current >= maxFrameIndex) {
-          setIsPlayingTimeline(false);
-          return null;
-        }
-        const next = current + 1;
-        if (next >= maxFrameIndex) {
-          setIsPlayingTimeline(false);
-          return null;
-        }
-        return next;
+        const next = (prev ?? maxFrameIndex) + 1;
+        return next >= maxFrameIndex ? null : next;
       });
     }, TIMELINE_PLAY_INTERVAL_MS);
     return () => window.clearInterval(timer);
-  }, [effectiveTab, isPlayingTimeline, maxFrameIndex]);
+  }, [effectiveTab, isLiveGraphFrame, isPlayingTimeline, maxFrameIndex]);
 
   // Only derive a replay projection when actually scrubbing a historical frame
   // on the Graph tab — live frame reuses `projection` with 0 extra builds.
