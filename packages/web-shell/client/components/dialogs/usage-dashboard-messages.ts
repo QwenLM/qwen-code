@@ -48,4 +48,13 @@ export const usageDashboardMessages = {
     history: 'الاستخدام اليومي',
     cache: 'التخزين المؤقت',
   },
+
+  ja: {
+    yesterday: '昨日',
+    date: '日付',
+    previousDay: '前日',
+    nextDay: '翌日',
+    history: '日次使用量',
+    cache: 'キャッシュ',
+  },
 } satisfies Record<WebShellLanguage, Record<string, string>>;
