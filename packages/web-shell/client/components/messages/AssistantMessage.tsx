@@ -715,7 +715,8 @@ export const ThinkingMessage = memo(function ThinkingMessage({
                 !documentMode &&
                 (language === 'zh-CN' ||
                   language === 'zh-TW' ||
-                  language === 'ar') &&
+                  language === 'ar' ||
+                  language === 'ja') &&
                 !thinkingActive &&
                 generateContent !== undefined
               }
@@ -821,7 +822,9 @@ export function ThinkingTranslateButton({
               ? 'Simplified Chinese'
               : language === 'ar'
                 ? 'Arabic'
-                : 'English';
+                : language === 'ja'
+                  ? 'Japanese'
+                  : 'English';
         const prompt =
           mode === 'explain-shell'
             ? `Explain the following shell command in ${targetLanguage}. Describe what it does and call out any notable risks. Be concise and output only the explanation.\n\n\`\`\`shell\n${content}\n\`\`\``

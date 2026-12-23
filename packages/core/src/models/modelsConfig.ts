@@ -819,9 +819,14 @@ export class ModelsConfig {
           `Model '${modelId}' not found for authType '${authType}'`,
         );
       }
-      if (model.imageOnly || model.voiceOnly || model.realtimeOnly) {
+      if (
+        model.videoOnly ||
+        model.imageOnly ||
+        model.voiceOnly ||
+        model.realtimeOnly
+      ) {
         throw new Error(
-          `${model.imageOnly ? 'Image' : model.voiceOnly ? 'Voice' : 'Realtime'}-only model '${modelId}' cannot be used as the primary model`,
+          `${model.videoOnly ? 'Video' : model.imageOnly ? 'Image' : model.voiceOnly ? 'Voice' : 'Realtime'}-only model '${modelId}' cannot be used as the primary model`,
         );
       }
 
@@ -1427,9 +1432,14 @@ export class ModelsConfig {
         `Model '${modelId}' is no longer configured for authType '${authType}'. Select an available model.`,
       );
     }
-    if (resolved?.imageOnly || resolved?.voiceOnly || resolved?.realtimeOnly) {
+    if (
+      resolved?.videoOnly ||
+      resolved?.imageOnly ||
+      resolved?.voiceOnly ||
+      resolved?.realtimeOnly
+    ) {
       throw new Error(
-        `${resolved.imageOnly ? 'Image' : resolved.voiceOnly ? 'Voice' : 'Realtime'}-only model '${modelId}' cannot be used as the primary model`,
+        `${resolved.videoOnly ? 'Video' : resolved.imageOnly ? 'Image' : resolved.voiceOnly ? 'Voice' : 'Realtime'}-only model '${modelId}' cannot be used as the primary model`,
       );
     }
 

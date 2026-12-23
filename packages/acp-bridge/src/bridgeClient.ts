@@ -43,6 +43,7 @@ import {
   STAGED_WRITE_MAX_BYTES,
   STAGED_WRITE_META_KEY,
 } from './utils/same-host-staging.js';
+import { GOAL_QUOTA_ERROR_CODE, publishGoalQuotaError } from './goal-quota.js';
 import type { BridgeEvent, EventBus } from './eventBus.js';
 // Wire constants shared with the child-side caller (`Session.ts`) and, for the
 // SSE event type, the SDK validator + browser consumer — single sources of truth
@@ -66,6 +67,7 @@ import {
 import type {
   BackgroundNotificationTurn,
   BridgeSessionState,
+  BridgeSessionSummary,
   BridgeWorkspaceGenerationNotificationEvent,
   BridgeGenerationNotificationEvent,
   BridgePendingInteraction,
@@ -253,7 +255,7 @@ const MAX_CHANNEL_DELIVERY_FIELD_CHARS = 2048;
 const MAX_CHANNEL_DELIVERY_ERROR_CHARS = 500;
 
 /**
- * Duck-type check for `FsError` from `cli/src/serve/fs/errors.ts`.
+ * Duck-type check for `FsError` from `serve/src/fs/errors.ts`.
  * FsError lives in `cli`, but this class lives in `acp-bridge` — a
  * direct import would invert the dependency. Uses `.name`-based duck
  * typing (same pattern as `mapDomainErrorToErrorKind` in status.ts).
@@ -835,6 +837,9 @@ export interface BridgeClientSessionEntry {
   goalTurnId?: string;
   /** Goal preempted by an RPC prompt, still owed its terminal event. */
   retiringGoalTurnId?: string;
+  turnError?: BridgeSessionSummary['turnError'];
+  turnErrorEvent?: BridgeEvent;
+  retryAllowed?: boolean;
   backgroundTurn?: BackgroundNotificationTurn;
   /** Live model-retry backoff state; cleared on terminal/clear frames. */
   retryStatus?: SessionRetryStatus;
@@ -1623,6 +1628,7 @@ export class BridgeClient implements Client {
         batch.artifacts,
         {
           trustedPublisher: batch.trustedPublisher,
+          fromReplay: true,
         },
         batch.turn,
       );
@@ -1643,7 +1649,7 @@ export class BridgeClient implements Client {
       const ingested = await this.upsertAndPublishArtifactsReady(
         entry,
         prepared.artifacts,
-        { trustedPublisher: prepared.trustedPublisher },
+        { trustedPublisher: prepared.trustedPublisher, fromReplay: true },
         prepared.turn,
       );
       if (!ingested) throw new Error('Artifact ingestion failed.');
@@ -1818,6 +1824,27 @@ export class BridgeClient implements Client {
     method: string,
     params: Record<string, unknown>,
   ): Promise<Record<string, unknown>> {
+    if (method === '_qwencode/publish_video_artifact') {
+      const sessionId = params['sessionId'];
+      const turnId = params['turnId'];
+      if (
+        typeof sessionId !== 'string' ||
+        typeof turnId !== 'string' ||
+        !this.ownsSession(sessionId)
+      )
+        return { accepted: false };
+      const entry = this.resolveEntry(sessionId);
+      if (!entry?.artifactWorkspaceReady) return { accepted: false };
+      await entry.prepareArtifactWorkspace?.();
+      if (
+        !this.ownsSession(sessionId) ||
+        this.resolveEntry(sessionId) !== entry
+      )
+        return { accepted: false };
+      const result = await entry.artifacts.publishVideoArtifact(params);
+      this.publishArtifactChanges(entry, result.changes, { promptId: turnId });
+      return { accepted: true, artifactId: result.artifactId };
+    }
     if (method === WORKFLOW_ANCESTOR_TRUST_METHOD) {
       return this.handleWorkflowAncestorTrust(params);
     }
@@ -3407,6 +3434,11 @@ export class BridgeClient implements Client {
           : undefined;
       if (entry.goalTurnId !== goalTurnId) clearGoalTurn(entry, this.mediator);
       clearSessionRetryStatus(entry);
+      // A resumed Goal supersedes its own failure, not an unrelated prompt's.
+      if (entry.turnError?.code === GOAL_QUOTA_ERROR_CODE) {
+        delete entry.turnError;
+        delete entry.turnErrorEvent;
+      }
       entry.goalTurnActive = true;
       entry.goalTurnId = goalTurnId;
       this.onGoalTurnStart?.(sessionId);
@@ -3425,7 +3457,7 @@ export class BridgeClient implements Client {
       // A malformed Goal terminal must not pin future loads to live replay
       // or strand the queue when its turn_complete cannot be published.
       if (source === 'goal' && !retiringGoal) {
-        if (turnId !== entry.goalTurnId) return;
+        if (!entry.goalTurnActive || turnId !== entry.goalTurnId) return;
         clearGoalTurn(entry, this.mediator);
         this.onAutomaticTurnEnded?.(sessionId);
       }
@@ -3447,7 +3479,19 @@ export class BridgeClient implements Client {
           return;
         }
         if (retiringGoal) delete entry.retiringGoalTurnId;
-        clearSessionRetryStatus(entry);
+        else clearSessionRetryStatus(entry);
+        if (
+          publishGoalQuotaError(
+            entry,
+            promptId,
+            params['subscriptionQuota'],
+            retiringGoal,
+          )
+        )
+          return;
+        // The terminal folds the journal. Never append an older prompt error
+        // after this Goal's successful output on a bounded reload.
+        if (!retiringGoal && reason === 'end_turn') delete entry.turnErrorEvent;
         entry.events.publish({
           type: 'turn_complete',
           promptId,

@@ -794,7 +794,7 @@ describe('shouldShowStep', () => {
 });
 
 describe('providerMatchesCredentials', () => {
-  it.each(['IMAGE', 'VOICE'])(
+  it.each(['IMAGE', 'VIDEO', 'VOICE'])(
     'recognizes custom %s credentials only at their own endpoint',
     (purpose) => {
       const baseUrl = 'https://media.example/v1';

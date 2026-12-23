@@ -16,6 +16,7 @@ import {
 import {
   MANAGED_LOCAL_OPS_MESSAGES_AR,
   MANAGED_LOCAL_OPS_MESSAGES_EN,
+  MANAGED_LOCAL_OPS_MESSAGES_JA,
   MANAGED_LOCAL_OPS_MESSAGES_RU,
   MANAGED_LOCAL_OPS_MESSAGES_ZH,
   MANAGED_LOCAL_OPS_MESSAGES_ZH_TW,
@@ -404,12 +405,14 @@ describe('managed-local-ops-diagnostics helpers', () => {
       MANAGED_LOCAL_OPS_MESSAGES_ZH_TW,
       MANAGED_LOCAL_OPS_MESSAGES_RU,
       MANAGED_LOCAL_OPS_MESSAGES_AR,
+      MANAGED_LOCAL_OPS_MESSAGES_JA,
     ]) {
       expect(Object.keys(catalog).sort()).toEqual(enKeys);
     }
     expect(Object.keys(managedLocalOpsStub).sort()).toEqual([
       'MANAGED_LOCAL_OPS_MESSAGES_AR',
       'MANAGED_LOCAL_OPS_MESSAGES_EN',
+      'MANAGED_LOCAL_OPS_MESSAGES_JA',
       'MANAGED_LOCAL_OPS_MESSAGES_RU',
       'MANAGED_LOCAL_OPS_MESSAGES_ZH',
       'MANAGED_LOCAL_OPS_MESSAGES_ZH_TW',

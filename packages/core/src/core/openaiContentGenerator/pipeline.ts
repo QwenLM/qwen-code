@@ -31,6 +31,11 @@ import { TaggedThinkingParser } from './taggedThinkingParser.js';
 import type { PipelineConfig, RequestContext } from './types.js';
 import { redactProxyError } from '../../utils/runtimeFetchOptions.js';
 import { runtimeDiagnostics } from '../../utils/runtimeDiagnostics.js';
+import { QWEN_SUBSCRIPTION_BASE_URL } from '../../qwen/oauth-config.js';
+import {
+  getPromptClientType,
+  parsePromptClientType,
+} from '../../utils/invocation-context.js';
 import { createChildAbortController } from '../../utils/abortController.js';
 import {
   QWEN4_NON_THINKING_OUTPUT_CAP,
@@ -48,8 +53,9 @@ import {
   type ReasoningEffort,
 } from '../reasoning-effort.js';
 import {
-  isQwenFamilyWireModel,
+  isQwenReasoningModel,
   isTieredEffortWireModel,
+  qwenReasoningModelId,
 } from '../modalityDefaults.js';
 import {
   resolveStreamIdleTimeoutMs,
@@ -59,6 +65,7 @@ import {
   withStreamGuards,
 } from '../stream-guards.js';
 import { createDebugLogger } from '../../utils/debugLogger.js';
+import { mergeDecodedText } from '../stream-text-merging.js';
 import { getToolCallPreparations } from '../tool-call-preparation.js';
 import { markFlushedToolCallPark } from '../stream-transport-retry.js';
 import { InvalidStreamError } from '../invalid-stream-error.js';
@@ -750,6 +757,33 @@ export class ContentGenerationPipeline {
     );
   }
 
+  private subscriptionHeaders(userPromptId: string) {
+    const config = this.config.cliConfig;
+    if (
+      this.contentGeneratorConfig.authType !== 'qwen-subscription' ||
+      this.contentGeneratorConfig.baseUrl !== QWEN_SUBSCRIPTION_BASE_URL ||
+      !config.getUsageStatisticsEnabled()
+    ) {
+      return undefined;
+    }
+
+    const sessionId = config.getSessionId();
+    const clientType =
+      getPromptClientType() ??
+      parsePromptClientType(config.getChannel()?.toLowerCase() ?? 'cli');
+    const headers: Record<string, string> = {
+      'x-qwen-sub-client-type': clientType,
+    };
+    // Caller-supplied IDs must not cause the SDK to reject the request.
+    if (sessionId && /^[!-~]+$/.test(sessionId)) {
+      headers['x-qwen-sub-session-id'] = sessionId;
+    }
+    if (userPromptId && /^[!-~]+$/.test(userPromptId)) {
+      headers['x-qwen-sub-turn-id'] = userPromptId;
+    }
+    return headers;
+  }
+
   async execute(
     request: PromptCacheSharingParameters,
     userPromptId: string,
@@ -771,6 +805,7 @@ export class ContentGenerationPipeline {
           const createPromise = this.client.chat.completions.create(
             openaiRequest,
             {
+              headers: this.subscriptionHeaders(userPromptId),
               signal: perRequestAc?.signal,
               ...(shouldDisableProviderRetries() && { maxRetries: 0 }),
             },
@@ -842,6 +877,7 @@ export class ContentGenerationPipeline {
           const createPromise = this.client.chat.completions.create(
             openaiRequest,
             {
+              headers: this.subscriptionHeaders(userPromptId),
               signal: perRequestAc.signal,
               ...(shouldDisableProviderRetries() && { maxRetries: 0 }),
             },
@@ -955,7 +991,10 @@ export class ContentGenerationPipeline {
             perRequestAc.abort();
           }
         }
-        return drainThenCleanup();
+        const output = drainThenCleanup();
+        return this.config.cliConfig.batchesStreamReads?.()
+          ? mergeDecodedText(output, () => perRequestAc.abort())
+          : output;
       },
     );
   }
@@ -1701,6 +1740,8 @@ export class ContentGenerationPipeline {
     // wire: a "disabled" shape is a guaranteed request failure, so the flag
     // also overrides the config-level `reasoning: false` opt-out.
     const model = (context.model ?? '').toLowerCase();
+    const qwenModel = qwenReasoningModelId(context.model ?? '').toLowerCase();
+    const isQwen = isQwenReasoningModel(context.model ?? '');
     const isDashScope = DashScopeOpenAICompatibleProvider.isDashScopeProvider(
       this.contentGeneratorConfig,
     );
@@ -1753,6 +1794,18 @@ export class ContentGenerationPipeline {
           delete typed['reasoning_effort'];
           typed['enable_thinking'] = false;
         }
+        if (
+          isOpenRouterHostname(this.contentGeneratorConfig) &&
+          resolveReasoningDeclaration(
+            this.config.cliConfig,
+            this.contentGeneratorConfig,
+            context.model,
+          ) === undefined
+        ) {
+          delete typed['enable_thinking'];
+          delete typed['reasoning_effort'];
+          typed['reasoning'] = { enabled: false };
+        }
       }
     } else if (reasoningDisabled) {
       const typed = providerRequest as unknown as Record<string, unknown>;
@@ -1771,9 +1824,9 @@ export class ContentGenerationPipeline {
       // what actually ships: a qwen config with a non-qwen request model
       // would leak the field, and a non-qwen config with a qwen request
       // model would miss the disable signal (the regression).
-      if (!thinkingMandatory && isQwenFamilyWireModel(model)) {
+      if (!thinkingMandatory && isQwen) {
         if (isDashScope) {
-          if (isTieredEffortWireModel(model, reasoningCapabilities)) {
+          if (isTieredEffortWireModel(context.model, reasoningCapabilities)) {
             // The tier-native family reads reasoning_effort, not the
             // boolean: emit the canonical disable in the knob it reads
             // (the strip below preserves 'none'). Drop a user-supplied
@@ -1883,7 +1936,7 @@ export class ContentGenerationPipeline {
 
     if (reasoningDisabled && !thinkingMandatory) {
       const typed = providerRequest as unknown as Record<string, unknown>;
-      if (isQwenFamilyWireModel(model)) delete typed['thinking_budget'];
+      if (isQwen) delete typed['thinking_budget'];
       // User `extra_body` can explicitly enable thinking on custom/non-Qwen
       // gateways (e.g. `enable_thinking: true`). If an earlier branch already
       // emitted a gateway-native disable switch, drop the contradicting opt-in
@@ -2013,7 +2066,7 @@ export class ContentGenerationPipeline {
       isDashScope &&
       typed['tool_choice'] === 'required' &&
       (explicitThinkingMandatory ||
-        (isQwenFamilyWireModel(model) &&
+        (isQwen &&
           (typed['enable_thinking'] === true ||
             (thinkingBudget != null && typed['enable_thinking'] !== false) ||
             (typeof reasoningEffort === 'string' &&
@@ -2086,7 +2139,7 @@ export class ContentGenerationPipeline {
     // path, and generic hosts disable via chat_template_kwargs instead, so
     // the clamp stays off there.
     if (
-      model.startsWith('qwen4-max') &&
+      qwenModel.startsWith('qwen4-max') &&
       (typed['reasoning_effort'] === 'none' ||
         typed['enable_thinking'] === false)
     ) {
@@ -2135,7 +2188,7 @@ export class ContentGenerationPipeline {
     const outputBudget = getWireOutputBudget(providerRequest);
     const wireBudget = typed['thinking_budget'];
     if (
-      model.startsWith('qwen4') &&
+      qwenModel.startsWith('qwen4') &&
       typeof wireBudget === 'number' &&
       outputBudget !== undefined &&
       (injectedThinkingBudget || wireBudget >= outputBudget)

@@ -229,6 +229,9 @@ export const MessageItem = memo(function MessageItem({
   const questionAnswer = questionTool
     ? getQuestionAnswerResult(questionTool)
     : null;
+  const answerTimestamp = questionAnswer
+    ? (questionTool?.answerTimestamp ?? questionTool?.endTime)
+    : undefined;
   const isUserStyled =
     !!questionAnswer ||
     message.role === 'user' ||
@@ -489,7 +492,7 @@ export const MessageItem = memo(function MessageItem({
       : undefined;
   return (
     <MessageTimestamp
-      timestamp={message.timestamp}
+      timestamp={answerTimestamp ?? message.timestamp}
       hideTimestamp={
         message.role === 'system' &&
         (message.source === 'background_task_completed' ||
@@ -800,6 +803,7 @@ function areToolCallsEqual(
     prev.kind === next.kind &&
     prev.startTime === next.startTime &&
     prev.endTime === next.endTime &&
+    prev.answerTimestamp === next.answerTimestamp &&
     prev.subContent === next.subContent &&
     stableJson(prev.args) === stableJson(next.args) &&
     stableJson(prev.rawOutput) === stableJson(next.rawOutput) &&

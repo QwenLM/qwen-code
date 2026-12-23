@@ -87,6 +87,7 @@ public interface ManagedAgentSettings {
     public interface ModelOption {
         public String getModelId();
         public String getLabel();
+        public default List<String> getReasoningEfforts() { return List.of(); }
     }
     public interface Harness {
         public Duration getApprovalTimeout();
@@ -214,7 +215,6 @@ public interface ManagedAgentSettings {
         public Duration getReadGrantRecheckInterval();
         public Duration getHeartbeatInterval();
         public Duration getStreamTimeout();
-        public Duration getBatchInterval();
         public Duration getMaterializeInterval();
         public Duration getDeltaMaterializeDelay();
         public int getBatchMaxEvents();
