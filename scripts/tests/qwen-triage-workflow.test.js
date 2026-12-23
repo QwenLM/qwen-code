@@ -4668,7 +4668,10 @@ describe('qwen-triage verify hardening', () => {
   it('binds the model proxy to an ephemeral port and authenticates it', () => {
     const runStep = step('Run verification agent');
     expect(runStep).not.toContain('proxy_port=8787');
-    expect(runStep).toContain("server.listen(0, '127.0.0.1'");
+    expect(runStep).toContain('OPENAI_PROXY_PORT=0');
+    expect(runStep).toContain(
+      'git cat-file blob "$BASE_OID:.github/scripts/ci/review-openai-proxy.cjs" > "$proxy_script"',
+    );
     expect(runStep).toContain('QWEN_PROXY_NONCE');
     expect(runStep).toContain('!= "$proxy_nonce"');
     expect(runStep).toContain('kill -0 "$OPENAI_PROXY_PID"');
@@ -15002,7 +15005,13 @@ describe('qwen-triage verify maintainer-review round', () => {
   // real proxy and issue real requests.
   it('rejects unauthenticated calls to the model proxy', () => {
     const runStep = stepIn('verify', 'Run verification agent');
-    const proxy = runStep.match(/<<'NODE'\n([\s\S]*?)\n\s*NODE\n/)?.[1];
+    expect(runStep).toContain(
+      'git cat-file blob "$BASE_OID:.github/scripts/ci/review-openai-proxy.cjs" > "$proxy_script"',
+    );
+    const proxy = readFileSync(
+      '.github/scripts/ci/review-openai-proxy.cjs',
+      'utf8',
+    );
     expect(proxy).toBeTruthy();
 
     const dir = mkdtempSync(join(tmpdir(), 'verify-proxy-'));
@@ -15083,13 +15092,16 @@ describe('qwen-triage verify maintainer-review round', () => {
 
   it('routes verify proxy through multi-upstream pool and fails over on 429 across distinct base paths', () => {
     const runStep = stepIn('verify', 'Run verification agent');
-    expect(runStep).toContain('OPENAI_UPSTREAM_POOL_FILE="$pool_file"');
-    expect(runStep).toContain('OPENAI_UPSTREAM_POOL_OFFSET="half"');
-    const match = runStep.match(
-      /cat > "\$proxy_script" <<'NODE'\n([\s\S]*?)\n\s*NODE/,
+    expect(runStep).toContain('UPSTREAM_POOL_FILE="$pool_file"');
+    expect(runStep).toContain('UPSTREAM_POOL_OFFSET="half"');
+    expect(runStep).toContain('OPENAI_PROXY_CHAT_ONLY=1');
+    expect(runStep).toContain(
+      'git cat-file blob "$BASE_OID:.github/scripts/ci/review-openai-proxy.cjs" > "$proxy_script"',
     );
-    expect(match).not.toBeNull();
-    const proxyCode = match[1].replace(/^ {10}/gm, '');
+    const proxyCode = readFileSync(
+      '.github/scripts/ci/review-openai-proxy.cjs',
+      'utf8',
+    );
     const dir = mkdtempSync(join(tmpdir(), 'verify-proxy-pool-test-'));
     try {
       writeFileSync(join(dir, 'proxy.js'), proxyCode);
@@ -15122,9 +15134,9 @@ describe('qwen-triage verify maintainer-review round', () => {
         'P0="$(cat "$1/p0.port")"; P1="$(cat "$1/p1.port")"',
         'printf \'[{"id":"pai-1","baseUrl":"http://127.0.0.1:%s/api/predict/pai_ai_gw/v1","apiKey":"k-pai","weight":50,"selfHostedOnly":true},{"id":"bl-1","baseUrl":"http://127.0.0.1:%s/compatible-mode/v1","apiKey":"k-bl","weight":50,"selfHostedOnly":true}]\' "$P0" "$P1" > "$1/pool.json"',
         'REVIEW_OPENAI_BASE_URL="http://127.0.0.1:$P1/compatible-mode/v1" REVIEW_OPENAI_API_KEY=fallback \\',
-        '  OPENAI_UPSTREAM_POOL_FILE="$1/pool.json" OPENAI_UPSTREAM_POOL_SEED=100 OPENAI_UPSTREAM_POOL_OFFSET=half \\',
-        '  OPENAI_UPSTREAM_POOL_RUNNER_ENV=self-hosted OPENAI_PROXY_INFO_FILE="$1/info" \\',
-        '  QWEN_PROXY_NONCE=n1 PROXY_TOKEN=t1 node "$1/proxy.js" "$1/px.port" & PX=$!',
+        '  UPSTREAM_POOL_FILE="$1/pool.json" UPSTREAM_POOL_SEED=100 UPSTREAM_POOL_OFFSET=half \\',
+        '  UPSTREAM_POOL_RUNNER_ENV=self-hosted OPENAI_PROXY_INFO_FILE="$1/info" \\',
+        '  OPENAI_PROXY_CHAT_ONLY=1 QWEN_PROXY_NONCE=n1 PROXY_TOKEN=t1 node "$1/proxy.js" "$1/px.port" & PX=$!',
         'for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s "$1/px.port" ] && break; sleep 0.2; done',
         'P="$(cat "$1/px.port")"',
         'echo "info=$(cat "$1/info")"',
@@ -15175,7 +15187,13 @@ describe('qwen-triage verify maintainer-review round', () => {
   // response, so the client sat on a silent socket.
   it('treats the verify proxy watchdog as idle and ends a stalled response', () => {
     const runStep = stepIn('verify', 'Run verification agent');
-    const proxy = runStep.match(/<<'NODE'\n([\s\S]*?)\n\s*NODE\n/)?.[1];
+    expect(runStep).toContain(
+      'git cat-file blob "$BASE_OID:.github/scripts/ci/review-openai-proxy.cjs" > "$proxy_script"',
+    );
+    const proxy = readFileSync(
+      '.github/scripts/ci/review-openai-proxy.cjs',
+      'utf8',
+    );
     expect(proxy).toBeTruthy();
     const out = runProxyWatchdogTest(proxy);
     // 20 chunks at 200 ms span 4 s, longer than the 1.5 s idle window, yet
@@ -15343,16 +15361,20 @@ describe('qwen-triage verify maintainer-review round', () => {
   it('does not forward upstream error text to the agent', () => {
     // Both lanes share the proxy design and must both keep upstream
     // topology out of the agent's error text.
-    for (const [jobName, stepName] of [
-      ['verify', 'Run verification agent'],
-      ['tmux-testing', 'Run tmux real-user testing'],
-    ]) {
-      const runStep = stepIn(jobName, stepName);
-      expect(runStep).toContain(
-        "res.end('proxy error: upstream request failed",
-      );
-      expect(runStep).not.toContain('proxy error: ${error instanceof Error');
-    }
+    const verifyStep = stepIn('verify', 'Run verification agent');
+    expect(verifyStep).toContain(
+      'git cat-file blob "$BASE_OID:.github/scripts/ci/review-openai-proxy.cjs" > "$proxy_script"',
+    );
+    const sharedProxy = readFileSync(
+      '.github/scripts/ci/review-openai-proxy.cjs',
+      'utf8',
+    );
+    expect(sharedProxy).toContain('if (!res.headersSent) res.writeHead(502);');
+    expect(sharedProxy).not.toContain('proxy error: ${error instanceof Error');
+
+    const tmuxStep = stepIn('tmux-testing', 'Run tmux real-user testing');
+    expect(tmuxStep).toContain("res.end('proxy error: upstream request failed");
+    expect(tmuxStep).not.toContain('proxy error: ${error instanceof Error');
   });
 });
 

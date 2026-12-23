@@ -5566,7 +5566,7 @@ jobs:
           unset ACTIONS_RUNTIME_TOKEN ACTIONS_RUNTIME_URL ACTIONS_CACHE_URL
 
           start_openai_proxy() {
-            local proxy_port proxy_dir proxy_script proxy_nonce port_file pool_file info_file
+            local proxy_port proxy_dir proxy_script proxy_nonce port_file key_file pool_file info_file
             # PR lifecycle code ran before this step and could have left a
             # server listening on a fixed port: the real proxy would then die
             # with EADDRINUSE while the health probe succeeded against the
@@ -5582,7 +5582,9 @@ jobs:
             trap '[ -n "${OPENAI_PROXY_PID:-}" ] && kill "$OPENAI_PROXY_PID" 2>/dev/null || true; rm -rf "${OPENAI_PROXY_DIR:-}" 2>/dev/null || true' EXIT
             proxy_script="${proxy_dir}/qwen-openai-proxy.js"
             port_file="${proxy_dir}/qwen-openai-proxy.port"
+            key_file="${proxy_dir}/qwen-openai-proxy.key"
             info_file="${proxy_dir}/qwen-openai-proxy.info"
+            (umask 077 && printf '%s' "$REVIEW_OPENAI_API_KEY" > "$key_file")
             pool_file=""
             if [ -n "${QWEN_OPENAI_POOL_JSON:-}" ]; then
               pool_file="${proxy_dir}/qwen-openai-pool.json"
@@ -5599,414 +5601,24 @@ jobs:
             PROXY_TOKEN="$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')"
             export PROXY_TOKEN
             rm -f "$port_file" "$info_file"
-            cat > "$proxy_script" <<'NODE'
-          const http = require('node:http');
-          const { readFileSync, writeFileSync } = require('node:fs');
-          const { Readable } = require('node:stream');
+            # Read the shared proxy directly from the content-addressed base
+            # OID (no smudge filters, never from the PR-writable working tree).
+            git cat-file blob "$BASE_OID:.github/scripts/ci/review-openai-proxy.cjs" > "$proxy_script"
 
-          const portFile = process.argv[2];
-          const baseUrl = process.env.REVIEW_OPENAI_BASE_URL;
-          const apiKey = process.env.REVIEW_OPENAI_API_KEY;
-          const poolFile = process.env.OPENAI_UPSTREAM_POOL_FILE;
-          const infoFile = process.env.OPENAI_PROXY_INFO_FILE;
-          const nonce = process.env.QWEN_PROXY_NONCE;
-          const token = process.env.PROXY_TOKEN;
-          const SAFE_ID_RE = /^[A-Za-z0-9._-]{1,128}$/;
-          const sanitizeId = (value, fallback = '') => {
-            if (typeof value !== 'string') return fallback;
-            const trimmed = value.trim();
-            return SAFE_ID_RE.test(trimmed) ? trimmed : fallback;
-          };
-
-          const parseWeightOverrides = (raw) => {
-            const byId = new Map();
-            const positional = [];
-            if (typeof raw !== 'string' || !raw.trim()) return { byId, positional };
-            const parts = raw.split(',').map((p) => p.trim()).filter(Boolean);
-            let allPositional = parts.length > 0;
-            for (const part of parts) {
-              const eq = part.indexOf('=');
-              if (eq > 0) {
-                allPositional = false;
-                const id = part.slice(0, eq).trim();
-                const val = Number(part.slice(eq + 1).trim());
-                if (id && Number.isFinite(val) && val >= 0) byId.set(id, Math.floor(val));
-              } else {
-                const val = Number(part);
-                if (Number.isFinite(val) && val >= 0) positional.push(Math.floor(val));
-                else allPositional = false;
-              }
-            }
-            return { byId, positional: allPositional ? positional : [] };
-          };
-
-          const gcd = (a, b) => {
-            let x = Math.abs(a), y = Math.abs(b);
-            while (y !== 0) { const t = x % y; x = y; y = t; }
-            return x || 1;
-          };
-
-          const pickInitialSticky = (slots, seedRaw, offsetRaw) => {
-            if (slots.length <= 1) return 0;
-            const weights = slots.map((s) => Math.max(1, Math.floor(s.weight || 1)));
-            const divisor = weights.reduce((acc, w) => gcd(acc, w), weights[0]);
-            const rem = weights.map((w) => Math.max(1, Math.floor(w / divisor)));
-            const cycle = [];
-            let left = rem.reduce((a, b) => a + b, 0);
-            while (left > 0) {
-              for (let i = 0; i < rem.length; i++) {
-                if (rem[i] > 0) { cycle.push(i); rem[i]--; left--; }
-              }
-            }
-            const seed = typeof seedRaw === 'string' && /^\d+$/.test(seedRaw.trim())
-              ? Number.parseInt(seedRaw.trim(), 10)
-              : Math.floor(Math.random() * cycle.length);
-            let offset = 0;
-            if (offsetRaw === 'half') offset = Math.max(1, Math.floor(slots.length / 2));
-            else if (typeof offsetRaw === 'string' && /^-?\d+$/.test(offsetRaw.trim())) offset = Number.parseInt(offsetRaw.trim(), 10);
-            return cycle[(((seed + offset) % cycle.length) + cycle.length) % cycle.length];
-          };
-
-          const loadUpstreams = () => {
-            const runnerEnv = (process.env.OPENAI_UPSTREAM_POOL_RUNNER_ENV || '').trim();
-            const overrides = parseWeightOverrides(process.env.OPENAI_UPSTREAM_POOL_WEIGHTS);
-            const list = [];
-            if (poolFile) {
-              try {
-                const parsed = JSON.parse(readFileSync(poolFile, 'utf8'));
-                if (Array.isArray(parsed)) {
-                  for (let i = 0; i < parsed.length; i++) {
-                    const entry = parsed[i];
-                    if (!entry || typeof entry !== 'object') continue;
-                    if (entry.selfHostedOnly === true && runnerEnv !== 'self-hosted') continue;
-                    const rawUrl = typeof entry.baseUrl === 'string' ? entry.baseUrl.trim() : '';
-                    const rawKey = typeof entry.apiKey === 'string' ? entry.apiKey.trim() : '';
-                    if (!rawUrl || !rawKey) continue;
-                    let parsedUrl;
-                    try { parsedUrl = new URL(rawUrl); } catch { continue; }
-                    if ((parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') || !parsedUrl.host) continue;
-                    const id = sanitizeId(entry.id, `slot-${i + 1}`);
-                    let weight = typeof entry.weight === 'number' && Number.isFinite(entry.weight) && entry.weight >= 0
-                      ? Math.floor(entry.weight)
-                      : 1;
-                    if (overrides.byId.has(id)) weight = overrides.byId.get(id);
-                    else if (i < overrides.positional.length) weight = overrides.positional[i];
-                    if (weight <= 0) continue;
-                    list.push({
-                      id,
-                      origin: parsedUrl.origin,
-                      hostname: parsedUrl.hostname,
-                      basePath: parsedUrl.pathname.replace(/\/+$/, ''),
-                      apiKey: rawKey,
-                      weight,
-                      cooldownUntil: 0,
-                    });
-                  }
-                }
-              } catch (err) {
-                console.error(`ignoring unreadable OPENAI_UPSTREAM_POOL_FILE: ${err.message}`);
-              }
-            }
-            if (list.length === 0 && baseUrl && apiKey) {
-              const parsedUrl = new URL(baseUrl);
-              list.push({
-                id: 'default',
-                origin: parsedUrl.origin,
-                hostname: parsedUrl.hostname,
-                basePath: parsedUrl.pathname.replace(/\/+$/, ''),
-                apiKey,
-                weight: 1,
-                cooldownUntil: 0,
-              });
-            }
-            return list;
-          };
-
-          const upstreams = loadUpstreams();
-          if (upstreams.length === 0 || !portFile || !nonce || !token) {
-            console.error('missing proxy configuration');
-            process.exit(1);
-          }
-
-          let stickyIndex = pickInitialSticky(
-            upstreams,
-            process.env.OPENAI_UPSTREAM_POOL_SEED,
-            process.env.OPENAI_UPSTREAM_POOL_OFFSET,
-          );
-          const cooldownMs = Number(process.env.OPENAI_PROXY_COOLDOWN_MS || 60_000);
-          const maxBufferBytes = Number(process.env.OPENAI_PROXY_MAX_BUFFER_BYTES || 64 * 1024 * 1024);
-          const RETRYABLE_STATUSES = new Set([429, 502, 503, 504, 529]);
-          const AUTH_FAILOVER_STATUSES = new Set([401, 403]);
-          const buildAttemptOrder = () => {
-            const now = Date.now();
-            const ready = [];
-            const cooling = [];
-            for (let step = 0; step < upstreams.length; step++) {
-              const idx = (stickyIndex + step) % upstreams.length;
-              if (upstreams[idx].cooldownUntil <= now) ready.push(idx);
-              else cooling.push(idx);
-            }
-            cooling.sort((a, b) => upstreams[a].cooldownUntil - upstreams[b].cooldownUntil);
-            return [...ready, ...cooling];
-          };
-          const parseRetryAfterMs = (headerValue) => {
-            if (typeof headerValue !== 'string') return cooldownMs;
-            const trimmed = headerValue.trim();
-            if (/^\d+(\.\d+)?$/.test(trimmed)) {
-              const ms = Math.round(Number(trimmed) * 1000);
-              if (Number.isFinite(ms) && ms > 0) return Math.min(Math.max(ms, 1000), 120_000);
-            }
-            return cooldownMs;
-          };
-          const readRequestBody = async (req, limitBytes) => {
-            const chunks = [];
-            let total = 0;
-            for await (const chunk of req) {
-              const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-              total += buf.length;
-              if (total > limitBytes) {
-                const err = new Error('request body exceeds proxy buffer limit');
-                err.code = 'BODY_TOO_LARGE';
-                throw err;
-              }
-              chunks.push(buf);
-            }
-            return Buffer.concat(chunks, total);
-          };
-
-          let requestSeq = 0;
-
-          const server = http.createServer(async (req, res) => {
-            if (req.url === '/__health') {
-              // Identity, not just liveness: a squatter cannot know the nonce.
-              res.writeHead(200, { 'content-type': 'text/plain' });
-              res.end(nonce);
-              return;
-            }
-
-            let timer;
-            let reqSeq = 0;
-            let clientClosed = false;
-            let activeController = null;
-            res.on('close', () => {
-              clientClosed = true;
-              clearTimeout(timer);
-              if (activeController) activeController.abort();
-            });
-            try {
-              const incoming = new URL(req.url || '/', 'http://127.0.0.1');
-              if (req.method !== 'POST' || !incoming.pathname.endsWith('/chat/completions')) {
-                res.writeHead(403, { 'content-type': 'text/plain' });
-                res.end('proxy: only POST /chat/completions is allowed\n');
-                return;
-              }
-
-              // Only the agent knows this run's token; anything else on the
-              // runner that finds the port cannot get the key used.
-              if (req.headers.authorization !== `Bearer ${token}`) {
-                res.writeHead(401, { 'content-type': 'text/plain' });
-                res.end('proxy: unauthorized\n');
-                return;
-              }
-
-              reqSeq = ++requestSeq;
-              let bufferedBody = null;
-              if (upstreams.length > 1) {
-                try {
-                  bufferedBody = await readRequestBody(req, maxBufferBytes);
-                } catch (err) {
-                  if (err && err.code === 'BODY_TOO_LARGE') {
-                    res.writeHead(413, { 'content-type': 'text/plain' });
-                    res.end('proxy: request body too large\n');
-                    return;
-                  }
-                  throw err;
-                }
-                if (clientClosed) return;
-              }
-
-              const order = upstreams.length > 1 ? buildAttemptOrder() : [0];
-              for (let attempt = 0; attempt < order.length; attempt++) {
-                const idx = order[attempt];
-                const slot = upstreams[idx];
-                const hasNext = attempt + 1 < order.length;
-                const nextSlot = hasNext ? upstreams[order[attempt + 1]] : null;
-
-                const target = new URL(slot.origin);
-                if (upstreams.length > 1) {
-                  target.pathname = `${slot.basePath}/chat/completions`;
-                } else {
-                  let reqPath = incoming.pathname;
-                  if (
-                    slot.basePath &&
-                    slot.basePath !== '/' &&
-                    reqPath !== slot.basePath &&
-                    !reqPath.startsWith(`${slot.basePath}/`)
-                  ) {
-                    reqPath = `${slot.basePath}${reqPath.startsWith('/') ? '' : '/'}${reqPath}`;
-                  }
-                  target.pathname = reqPath;
-                }
-                target.search = incoming.search;
-
-                const headers = new Headers(req.headers);
-                headers.delete('host');
-                headers.delete('content-length');
-                headers.set('authorization', `Bearer ${slot.apiKey}`);
-
-                const init = bufferedBody !== null
-                  ? { method: req.method, headers, body: bufferedBody }
-                  : { method: req.method, headers, body: req, duplex: 'half' };
-
-                const controller = new AbortController();
-                activeController = controller;
-                timer = setTimeout(() => controller.abort(), 120_000);
-                let upstream;
-                try {
-                  upstream = await fetch(target, { ...init, signal: controller.signal });
-                } catch (error) {
-                  clearTimeout(timer);
-                  const isAbort = error instanceof Error && error.name === 'AbortError';
-                  if (upstreams.length > 1 && hasNext && !clientClosed) {
-                    slot.cooldownUntil = Date.now() + cooldownMs;
-                    console.error(
-                      `[openai-proxy] req=${reqSeq} status=${isAbort ? 504 : 502} request_id=- upstream=${slot.id} failover_to=${nextSlot.id} cooldown_ms=${cooldownMs}`,
-                    );
-                    continue;
-                  }
-                  if (isAbort) {
-                    const upstreamTag = upstreams.length > 1 ? ` upstream=${slot.id}` : '';
-                    console.error(`[openai-proxy] req=${reqSeq} status=504 request_id=-${upstreamTag}`);
-                    res.writeHead(504, { 'content-type': 'text/plain' });
-                    res.end('proxy error: upstream request timed out\n');
-                    return;
-                  }
-                  throw error;
-                }
-                const requestId =
-                  sanitizeId(upstream.headers.get('x-dashscope-request-id')) ||
-                  sanitizeId(upstream.headers.get('x-request-id')) ||
-                  sanitizeId(upstream.headers.get('request-id'));
-
-                const isRetryable = RETRYABLE_STATUSES.has(upstream.status);
-                const isAuthFailover = AUTH_FAILOVER_STATUSES.has(upstream.status);
-                if (upstreams.length > 1 && (isRetryable || isAuthFailover)) {
-                  const cd = isAuthFailover
-                    ? cooldownMs * 5
-                    : parseRetryAfterMs(upstream.headers.get('retry-after'));
-                  slot.cooldownUntil = Date.now() + cd;
-                  if (hasNext && !clientClosed) {
-                    clearTimeout(timer);
-                    upstream.body?.cancel?.().catch(() => {});
-                    console.error(
-                      `[openai-proxy] req=${reqSeq} status=${upstream.status} request_id=${requestId || '-'} upstream=${slot.id} failover_to=${nextSlot.id} cooldown_ms=${cd}`,
-                    );
-                    continue;
-                  }
-                }
-
-                if (upstreams.length > 1 && upstream.status >= 200 && upstream.status < 300) {
-                  stickyIndex = idx;
-                }
-                const upstreamTag = upstreams.length > 1 ? ` upstream=${slot.id}` : '';
-                console.error(
-                  `[openai-proxy] req=${reqSeq} status=${upstream.status} request_id=${requestId || '-'}${upstreamTag}`,
-                );
-                // NOTE: the timer is deliberately NOT cleared here. fetch()
-                // resolves on HEADERS, and the armed timer doubles as the
-                // first idle window for the body; the per-chunk handler below
-                // refreshes it. Clearing it here would leave no guard on an
-                // upstream that sends headers and then stalls.
-                const responseHeaders = {};
-                upstream.headers.forEach((value, key) => {
-                  const lower = key.toLowerCase();
-                  if (lower !== 'content-encoding' && lower !== 'content-length') {
-                    responseHeaders[key] = value;
-                  }
-                });
-                res.writeHead(upstream.status, responseHeaders);
-                if (upstream.body) {
-                  let loggedResponseId = Boolean(requestId);
-                  let responseProbe = '';
-                  const body = Readable.fromWeb(upstream.body);
-                  const done = () => clearTimeout(timer);
-                  body.on('end', done);
-                  // When the idle watchdog fires mid-body it aborts the
-                  // upstream, which surfaces here as an error: tear down the
-                  // downstream response too, or the client sits on a silent
-                  // socket until its own idle timer.
-                  body.on('error', () => {
-                    done();
-                    res.destroy();
-                  });
-                  body.pipe(res);
-                  // Idle, not total: qwen tolerates minutes of silence inside
-                  // one stream (DEFAULT_STREAM_IDLE_TIMEOUT_MS), so a total
-                  // cap would cut healthy long completions. Refresh per chunk;
-                  // attached after pipe() because a 'data' listener flips the
-                  // stream to flowing mode.
-                  body.on('data', (chunk) => {
-                    clearTimeout(timer);
-                    timer = setTimeout(() => controller.abort(), 120_000);
-                    if (!loggedResponseId && responseProbe.length < 2048) {
-                      responseProbe += Buffer.from(chunk)
-                        .subarray(0, 2048 - responseProbe.length)
-                        .toString('utf8');
-                      const match = responseProbe.match(
-                        /"id"\s*:\s*"([A-Za-z0-9._-]{1,128})"/,
-                      );
-                      if (match) {
-                        loggedResponseId = true;
-                        console.error(`[openai-proxy] req=${reqSeq} response_id=${match[1]}`);
-                      }
-                    }
-                  });
-                } else {
-                  clearTimeout(timer);
-                  res.end();
-                }
-                return;
-              }
-            } catch (error) {
-              clearTimeout(timer);
-              if (reqSeq > 0) {
-                console.error(`[openai-proxy] req=${reqSeq} status=502 error=upstream_failed`);
-              }
-              // The message can carry resolved hosts, IPs and TLS detail.
-              // The agent needs to know the call failed, not the topology.
-              console.error('proxy upstream failure:', error);
-              if (!res.headersSent) {
-                res.writeHead(502, { 'content-type': 'text/plain' });
-                res.end('proxy error: upstream request failed\n');
-              } else {
-                res.destroy();
-              }
-            }
-          });
-
-          // Port 0: let the OS choose, then publish it where only root can write.
-          server.listen(0, '127.0.0.1', () => {
-            if (infoFile) {
-              const primary = upstreams[stickyIndex];
-              const summary = upstreams.length > 1
-                ? `pool:${primary.id}(${stickyIndex + 1}/${upstreams.length})@${primary.hostname}`
-                : primary.hostname;
-              writeFileSync(infoFile, summary);
-            }
-            writeFileSync(portFile, String(server.address().port));
-          });
-          NODE
-
-            REVIEW_OPENAI_API_KEY="$REVIEW_OPENAI_API_KEY" \
-              REVIEW_OPENAI_BASE_URL="$REVIEW_OPENAI_BASE_URL" \
-              OPENAI_UPSTREAM_POOL_FILE="$pool_file" \
-              OPENAI_UPSTREAM_POOL_WEIGHTS="${QWEN_OPENAI_POOL_WEIGHTS:-}" \
-              OPENAI_UPSTREAM_POOL_SEED="${PR_NUMBER:-}" \
-              OPENAI_UPSTREAM_POOL_OFFSET="half" \
-              OPENAI_UPSTREAM_POOL_RUNNER_ENV="${RUNNER_ENVIRONMENT:-}" \
+            UPSTREAM_API_KEY_FILE="$key_file" \
+              UPSTREAM_BASE_URL="$REVIEW_OPENAI_BASE_URL" \
+              UPSTREAM_POOL_FILE="$pool_file" \
+              UPSTREAM_POOL_WEIGHTS="${QWEN_OPENAI_POOL_WEIGHTS:-}" \
+              UPSTREAM_POOL_SEED="${PR_NUMBER:-}" \
+              UPSTREAM_POOL_OFFSET="half" \
+              UPSTREAM_POOL_RUNNER_ENV="${RUNNER_ENVIRONMENT:-}" \
+              OPENAI_PROXY_PORT=0 \
+              OPENAI_PROXY_PORT_FILE="$port_file" \
               OPENAI_PROXY_INFO_FILE="$info_file" \
+              OPENAI_PROXY_TIMEOUT_MS=120000 \
+              OPENAI_PROXY_CHAT_ONLY=1 \
               QWEN_PROXY_NONCE="$proxy_nonce" \
-              node "$proxy_script" "$port_file" &
+              node "$proxy_script" &
             OPENAI_PROXY_PID=$!
             trap 'kill "$OPENAI_PROXY_PID" 2>/dev/null || true; rm -rf "${OPENAI_PROXY_DIR:-}" 2>/dev/null || true' EXIT
 
@@ -6035,7 +5647,7 @@ jobs:
               echo "::error::OpenAI proxy did not become ready (or another process answered on its port)"
               exit 1
             fi
-            [ -n "$pool_file" ] && rm -f -- "$pool_file"
+            rm -f -- "$key_file" ${pool_file:+"$pool_file"}
             if [ -s "$info_file" ]; then
               echo "openai_upstream=$(cat "$info_file")"
             fi

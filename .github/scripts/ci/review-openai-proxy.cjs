@@ -27,12 +27,19 @@ if (!isAllowedBindHost(bindHost)) {
 }
 
 const token = process.env.PROXY_TOKEN;
+const healthResponse = process.env.QWEN_PROXY_NONCE || 'ok';
 const upstreamKey = process.env.UPSTREAM_API_KEY_FILE
   ? fs.readFileSync(process.env.UPSTREAM_API_KEY_FILE, 'utf8').trim()
-  : process.env.UPSTREAM_API_KEY;
+  : process.env.UPSTREAM_API_KEY || process.env.REVIEW_OPENAI_API_KEY;
+const fallbackBaseUrl =
+  process.env.UPSTREAM_BASE_URL || process.env.REVIEW_OPENAI_BASE_URL;
 const poolFile = process.env.UPSTREAM_POOL_FILE;
-const portFile = process.env.OPENAI_PROXY_PORT_FILE;
+const portFile = process.env.OPENAI_PROXY_PORT_FILE || process.argv[2];
 const infoFile = process.env.OPENAI_PROXY_INFO_FILE;
+const chatOnly =
+  process.env.OPENAI_PROXY_CHAT_ONLY === '1' ||
+  (!process.env.UPSTREAM_BASE_URL &&
+    Boolean(process.env.REVIEW_OPENAI_BASE_URL));
 const SAFE_ID_RE = /^[A-Za-z0-9._-]{1,128}$/;
 
 function sanitizeSlotId(value, fallback) {
@@ -184,8 +191,8 @@ function loadUpstreams() {
       );
     }
   }
-  if (upstreams.length === 0 && process.env.UPSTREAM_BASE_URL && upstreamKey) {
-    const parsedUrl = new URL(process.env.UPSTREAM_BASE_URL);
+  if (upstreams.length === 0 && fallbackBaseUrl && upstreamKey) {
+    const parsedUrl = new URL(fallbackBaseUrl);
     upstreams.push({
       id: 'default',
       origin: parsedUrl.origin,
@@ -212,7 +219,10 @@ let stickyIndex = pickInitialStickyIndex(
   process.env.UPSTREAM_POOL_OFFSET,
 );
 const tokenBuf = Buffer.from(String(token));
-const timeoutMs = Number(process.env.OPENAI_PROXY_TIMEOUT_MS || 600_000);
+const defaultTimeoutMs = process.argv[2] ? 120_000 : 600_000;
+const timeoutMs = Number(
+  process.env.OPENAI_PROXY_TIMEOUT_MS || defaultTimeoutMs,
+);
 const cooldownMs = Number(process.env.OPENAI_PROXY_COOLDOWN_MS || 60_000);
 const maxBufferBytes = Number(
   process.env.OPENAI_PROXY_MAX_BUFFER_BYTES || 64 * 1024 * 1024,
@@ -359,13 +369,19 @@ const server = http.createServer(async (req, res) => {
   }
   if (req.method === 'GET' && incoming.pathname === '/__health') {
     res.writeHead(200, { 'content-type': 'text/plain' });
-    res.end('ok');
+    res.end(healthResponse);
     return;
   }
-  const upstreamSuffix =
-    req.method === 'POST'
-      ? ALLOWED_ENDPOINTS.get(incoming.pathname)
-      : undefined;
+  let upstreamSuffix;
+  if (req.method === 'POST') {
+    if (chatOnly) {
+      if (/^(\/[A-Za-z0-9._-]+)*\/chat\/completions$/.test(incoming.pathname)) {
+        upstreamSuffix = '/chat/completions';
+      }
+    } else {
+      upstreamSuffix = ALLOWED_ENDPOINTS.get(incoming.pathname);
+    }
+  }
   if (!upstreamSuffix) {
     res.writeHead(403);
     res.end();
@@ -546,7 +562,10 @@ const server = http.createServer(async (req, res) => {
     }
   }
 });
-server.listen(Number(process.env.OPENAI_PROXY_PORT ?? 8080), bindHost, () => {
+const listenPort = Number(
+  process.env.OPENAI_PROXY_PORT ?? (process.argv[2] ? 0 : 8080),
+);
+server.listen(listenPort, bindHost, () => {
   if (infoFile) {
     const primary = upstreams[stickyIndex];
     const summary =
