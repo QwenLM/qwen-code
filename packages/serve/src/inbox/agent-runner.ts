@@ -233,13 +233,13 @@ export function startInboxAgentRunner(options: InboxRunnerOptions) {
         storedFingerprint !== undefined &&
         storedFingerprint === fingerprint
       ) {
-        baseline[i] = ref(event);
-        baselineRecovered.add(stored.id);
-        baselineChanged = true;
         options.recoverRef?.(
           { id: stored.id, version: stored.version },
           { id: event.id, version: event.version },
         );
+        baseline[i] = ref(event);
+        baselineRecovered.add(stored.id);
+        baselineChanged = true;
       } else if (
         fingerprint !== undefined &&
         storedFingerprint !== undefined &&
@@ -298,6 +298,10 @@ export function startInboxAgentRunner(options: InboxRunnerOptions) {
       const oldFingerprint = seenFingerprints[stored.id];
       const fingerprint = inbox.fingerprint?.(stored.id);
       if (liveVersion === undefined) {
+        if (inbox.restored !== true && !seenRecovered.has(stored.id)) {
+          seen.add(raw);
+          continue;
+        }
         staleSeen.push({
           id: stored.id,
           ref: raw,
@@ -318,12 +322,12 @@ export function startInboxAgentRunner(options: InboxRunnerOptions) {
         storedFingerprint !== undefined &&
         storedFingerprint === fingerprint
       ) {
-        seen.add(ref({ id: stored.id, version: liveVersion }));
-        seenRecovered.add(stored.id);
         options.recoverRef?.(
           { id: stored.id, version: stored.version },
           { id: stored.id, version: liveVersion },
         );
+        seen.add(ref({ id: stored.id, version: liveVersion }));
+        seenRecovered.add(stored.id);
       } else {
         staleSeen.push({
           id: stored.id,
@@ -439,7 +443,13 @@ export function startInboxAgentRunner(options: InboxRunnerOptions) {
           continue;
         }
         const parsed = parseRef(entry);
-        if (parsed !== undefined && retrying.has(parsed.id))
+        if (
+          parsed !== undefined &&
+          (retrying.has(parsed.id) ||
+            (inbox.restored !== true &&
+              !seenRecovered.has(parsed.id) &&
+              !versionById.has(parsed.id)))
+        )
           nextSeen.add(entry);
       }
       for (const entry of accepted) nextSeen.add(entry);
