@@ -113,7 +113,7 @@ describe('ManagedAcpConversation (fresh-session probe, mode labels, i18n, and Cl
     storeSpies.save.mockResolvedValue(true);
   });
 
-  it('probes capabilities on a fresh session before the first message so attachments work on submit', async () => {
+  async function openFreshSession(embeddedContext: boolean) {
     const encoder = new TextEncoder();
     const controls = new Map<
       string,
@@ -173,7 +173,7 @@ describe('ManagedAcpConversation (fresh-session probe, mode labels, i18n, and Cl
               protocolVersion: 1,
               agentCapabilities: {
                 loadSession: true,
-                promptCapabilities: { image: true, embeddedContext: true },
+                promptCapabilities: { image: true, embeddedContext },
               },
             },
           },
@@ -214,6 +214,39 @@ describe('ManagedAcpConversation (fresh-session probe, mode labels, i18n, and Cl
       ).not.toBeNull();
     });
 
+    return posted;
+  }
+
+  it.each([false, true])(
+    'gates TSV paste on embedded context rather than image support (%s)',
+    async (embeddedContext) => {
+      const posted = await openFreshSession(embeddedContext);
+      const editor = container.querySelector<HTMLElement>('.cm-content')!;
+      const paste = new Event('paste', { bubbles: true, cancelable: true });
+      Object.defineProperty(paste, 'clipboardData', {
+        value: {
+          types: ['text/plain'],
+          files: [],
+          items: [],
+          getData: (type: string) =>
+            type === 'text/plain' ? 'Id\tCity\n01\tOslo' : '',
+        },
+      });
+      act(() => {
+        editor.focus();
+        editor.dispatchEvent(paste);
+      });
+      expect(
+        Boolean(document.querySelector('[data-web-shell-table-paste]')),
+      ).toBe(embeddedContext);
+      expect(posted.some((frame) => frame['method'] === 'session/prompt')).toBe(
+        false,
+      );
+    },
+  );
+
+  it('probes capabilities on a fresh session before the first message so attachments work on submit', async () => {
+    const posted = await openFreshSession(true);
     // Drop a text file onto the composer before any session exists and submit as the first message.
     const editor = container.querySelector<HTMLElement>(
       '[data-web-shell-composer-editor]',

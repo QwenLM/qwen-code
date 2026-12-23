@@ -1,0 +1,219 @@
+import { useState } from 'react';
+import { useI18n } from '../../i18n';
+import { writeClipboardText } from '../../utils/clipboard';
+import { Button } from '../ui/button';
+import { type DataResult, resultTsv, spreadsheetCell } from './data-result';
+import { dataResultMessages } from './data-result-messages';
+import { sanitizeControlChars } from './toolFormatting';
+
+type View = 'rows' | 'fields' | 'sql' | 'original';
+
+function CopyResult({ label, text }: { label: string; text: () => string }) {
+  const { t } = useI18n();
+  const [status, setStatus] = useState<'pending' | 'copied' | 'copyFailed'>();
+  const copy = async () => {
+    setStatus('pending');
+    try {
+      await writeClipboardText(text());
+      setStatus('copied');
+    } catch {
+      setStatus('copyFailed');
+    }
+  };
+  return (
+    <div className="ms-auto flex flex-wrap items-center gap-2">
+      <span role="status" className="text-muted-foreground">
+        {status && status !== 'pending' && t(`trajectory.inspector.${status}`)}
+      </span>
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        aria-disabled={status === 'pending'}
+        onClick={() => {
+          if (status !== 'pending') void copy();
+        }}
+      >
+        {label}
+      </Button>
+    </div>
+  );
+}
+
+export function DataResultCard({
+  result,
+  original,
+}: {
+  result: DataResult;
+  original: string;
+}) {
+  const { language } = useI18n();
+  const m = dataResultMessages[language];
+  const [view, setView] = useState<View>('rows');
+  const {
+    columns,
+    rows,
+    totalRows,
+    truncated,
+    source,
+    revision,
+    resultId,
+    displaySql,
+  } = result;
+  const labels = {
+    rows: m.rows,
+    fields: m.fields,
+    sql: 'SQL',
+    original: m.original,
+  };
+  const fields = view === 'fields';
+  const headers = fields ? [m.name, m.type] : columns.map(({ name }) => name);
+  const values = fields ? columns.map(({ name, type }) => [name, type]) : rows;
+  const sql = displaySql && sanitizeControlChars(displaySql);
+  return (
+    <div className="min-w-0 space-y-2 text-xs text-foreground [overflow-wrap:anywhere]">
+      <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1 tabular-nums">
+        {(truncated || totalRows !== undefined) && (
+          <strong>{truncated ? m.preview : m.complete}</strong>
+        )}
+        <span>
+          {m.shown}:{' '}
+          <bdi dir="ltr">
+            {rows.length}
+            {totalRows !== undefined && ` / ${totalRows}`}
+          </bdi>
+        </span>
+        {totalRows === undefined && <span>{m.unknown}</span>}
+      </div>
+      {(source || resultId || revision) && (
+        <div className="flex flex-wrap gap-x-3 gap-y-1 text-muted-foreground">
+          {source && (
+            <span>
+              {m.source}: <bdi>{sanitizeControlChars(source)}</bdi>
+            </span>
+          )}
+          {resultId && (
+            <span>
+              ID: <bdi>{sanitizeControlChars(resultId)}</bdi>
+            </span>
+          )}
+          {revision && (
+            <span>
+              {m.revision}: <bdi>{sanitizeControlChars(revision)}</bdi>
+            </span>
+          )}
+        </div>
+      )}
+      <div className="flex flex-wrap items-center gap-1">
+        {(['rows', 'fields', 'sql', 'original'] as const).map(
+          (key) =>
+            (key !== 'sql' || sql) && (
+              <Button
+                type="button"
+                key={key}
+                variant={view === key ? 'secondary' : 'ghost'}
+                size="sm"
+                aria-pressed={view === key}
+                className="aria-pressed:underline aria-pressed:underline-offset-4"
+                onClick={() => setView(key)}
+              >
+                {labels[key]}
+              </Button>
+            ),
+        )}
+        {view !== 'original' && (
+          <CopyResult
+            key={view}
+            label={
+              view === 'sql' ? m.copySql : fields ? m.copyFields : m.copyRows
+            }
+            text={() =>
+              view === 'sql' && sql ? sql : resultTsv(result, fields)
+            }
+          />
+        )}
+      </div>
+      <div
+        key={view}
+        tabIndex={0}
+        role="region"
+        aria-label={labels[view]}
+        onCopy={(event) => {
+          if (view !== 'rows' && !fields) return;
+          const selection = event.currentTarget.ownerDocument.getSelection();
+          if (
+            !selection ||
+            selection.isCollapsed ||
+            !event.currentTarget.contains(selection.anchorNode) ||
+            !event.currentTarget.contains(selection.focusNode)
+          )
+            return;
+          event.preventDefault();
+          event.clipboardData.setData(
+            'text/plain',
+            selection.toString().replace(/[^\n\t]+/g, spreadsheetCell),
+          );
+        }}
+        className="max-h-72 overflow-auto rounded-md border border-border focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      >
+        {view === 'original' || view === 'sql' ? (
+          <pre dir="ltr" className="m-0 whitespace-pre-wrap p-2 font-mono">
+            {view === 'original' ? sanitizeControlChars(original) : sql}
+          </pre>
+        ) : (
+          <table
+            className="w-full border-collapse text-start tabular-nums"
+            aria-label={labels[view]}
+          >
+            <thead className="sticky top-0 bg-muted">
+              <tr>
+                {headers.map((header, i) => (
+                  <th
+                    key={i}
+                    scope="col"
+                    className="min-w-16 px-2 py-1.5 text-start font-medium"
+                  >
+                    <bdi className="block max-w-60 truncate">
+                      {sanitizeControlChars(header)}
+                    </bdi>
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {values.length === 0 && (
+                <tr>
+                  <td
+                    colSpan={headers.length}
+                    className="p-3 text-center text-muted-foreground"
+                  >
+                    {m.empty}
+                  </td>
+                </tr>
+              )}
+              {values.map((row, i) => (
+                <tr
+                  className="border-t border-border hover:bg-muted/50"
+                  key={i}
+                >
+                  {row.map((value, j) => (
+                    <td
+                      className="max-w-80 whitespace-pre-wrap px-2 py-1.5 align-top"
+                      key={j}
+                    >
+                      {value === null ? (
+                        <i className="text-muted-foreground">NULL</i>
+                      ) : (
+                        <bdi>{sanitizeControlChars(String(value))}</bdi>
+                      )}
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </div>
+    </div>
+  );
+}
