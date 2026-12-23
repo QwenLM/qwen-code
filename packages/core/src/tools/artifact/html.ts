@@ -36,6 +36,8 @@ const ARTIFACT_CSP_META = `<meta http-equiv="Content-Security-Policy" content="$
 const ARTIFACT_CHARSET_META = '<meta charset="utf-8">';
 const ARTIFACT_VIEWPORT_META =
   '<meta name="viewport" content="width=device-width, initial-scale=1">';
+const ARTIFACT_HEAD_WITH_VIEWPORT = `\n${ARTIFACT_CHARSET_META}\n${ARTIFACT_VIEWPORT_META}\n${ARTIFACT_CSP_META}`;
+const ARTIFACT_SYNTHESIZED_HEAD = `<head>${ARTIFACT_HEAD_WITH_VIEWPORT}`;
 
 /** Minimal CSS reset injected into bare body-only fragments so they look sane. */
 const CSS_RESET = `*,*::before,*::after{box-sizing:border-box}
@@ -371,17 +373,20 @@ export function wrapArtifactHtml(
   const doctypePrefix = doctypeTag ? '' : '<!doctype html>\n';
   const preambleEnd = headTag ? headTag.end : pos;
   const preamble = source.slice(0, preambleEnd);
+  // The exact protected head we generated was outside the original budget.
+  const preambleForLimit =
+    headTag && source.startsWith(ARTIFACT_SYNTHESIZED_HEAD, pos)
+      ? source.slice(0, pos)
+      : preamble;
   const unsafePreamble =
     preamble.includes('\x1b') ||
-    byteLength(doctypePrefix) + byteLength(preamble) > MAX_PREAMBLE_BYTES;
+    byteLength(doctypePrefix) + byteLength(preambleForLimit) >
+      MAX_PREAMBLE_BYTES;
 
   if ((!doctypeTag && !htmlTag && !headTag && !bodyTag) || unsafePreamble) {
     return `<!doctype html>
 <html lang="en">
-<head>
-${ARTIFACT_CHARSET_META}
-${ARTIFACT_VIEWPORT_META}
-${ARTIFACT_CSP_META}
+${ARTIFACT_SYNTHESIZED_HEAD}
 <title>${safeTitle}</title>
 <style>${CSS_RESET}</style>
 </head>
@@ -403,9 +408,7 @@ ${source}
       (headContents.startsWith(
         `\n${ARTIFACT_CHARSET_META}\n${ARTIFACT_CSP_META}`,
       ) ||
-        headContents.startsWith(
-          `\n${ARTIFACT_CHARSET_META}\n${ARTIFACT_VIEWPORT_META}\n${ARTIFACT_CSP_META}`,
-        ))
+        headContents.startsWith(ARTIFACT_HEAD_WITH_VIEWPORT))
     ) {
       return doctypePrefix + source;
     }
@@ -414,11 +417,7 @@ ${source}
     return `${doctypePrefix}${preamble}\n${ARTIFACT_CHARSET_META}\n${ARTIFACT_CSP_META}${titleTag}${trailingNewline}${headContents}`;
   }
 
-  const injectedHead = `<head>
-${ARTIFACT_CHARSET_META}
-${ARTIFACT_VIEWPORT_META}
-${ARTIFACT_CSP_META}${titleTag}
-`;
+  const injectedHead = `${ARTIFACT_SYNTHESIZED_HEAD}${titleTag}\n`;
   return `${doctypePrefix}${preamble}${injectedHead}${source.slice(pos)}`;
 }
 

@@ -40,6 +40,7 @@ import {
 } from '@qwen-code/qwen-code-core/tools/artifact/artifact-snapshots.js';
 import {
   ARTIFACT_META_CSP,
+  MAX_ARTIFACT_BYTES,
   wrapArtifactHtml,
 } from '@qwen-code/qwen-code-core/tools/artifact/html.js';
 import {
@@ -857,15 +858,30 @@ describe('importing files with a session', () => {
     await expect(readFile(dest)).rejects.toMatchObject({ code: 'ENOENT' });
     expect(await service.getSessionLocation(id)).toBeUndefined();
   });
-  it.each([false, true])(
-    'saves offline HTML with the standard CSP (already wrapped=%s)',
-    async (wrapped) => {
+  it.each(['plain', 'wrapped', 'at limit'])(
+    'saves a %s offline snapshot with the standard CSP',
+    async (scenario) => {
       const { source, target, transcript, raw, upload, download, service } =
         await setup();
-      const fragment = '<html><body><p>报告</p></body></html>';
-      const html = wrapArtifactHtml(fragment, 'Report');
+      const prefix = '<!doctype html><html><!--';
+      const preamble =
+        scenario === 'at limit'
+          ? prefix.padEnd(900 - '-->'.length, 'x') + '-->'
+          : '<html>';
+      const fragment = preamble + '<body><p>报告</p></body></html>';
+      let html = wrapArtifactHtml(fragment, 'Report');
+      if (scenario === 'at limit') {
+        const padding = 'x'.repeat(
+          MAX_ARTIFACT_BYTES - Buffer.byteLength(html),
+        );
+        html = wrapArtifactHtml(
+          fragment.replace('</p>', padding + '</p>'),
+          'Report',
+        );
+        expect(Buffer.byteLength(html)).toBe(MAX_ARTIFACT_BYTES);
+      }
       const snapshot = await saveArtifactSnapshot(
-        wrapped ? html : fragment,
+        scenario === 'plain' ? fragment : html,
         'Report',
         'https://example.org',
         id,

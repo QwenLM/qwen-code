@@ -173,6 +173,21 @@ describe('artifact html helpers', () => {
       expect(wrapArtifactHtml(html, 'Report')).toBe(html);
     });
 
+    it.each([895, 900])(
+      'keeps a generated head after a %i-byte preamble stable on reimport',
+      (length) => {
+        const prefix = '<!doctype html><html><!--';
+        const preamble = prefix.padEnd(length - '-->'.length, 'x') + '-->';
+        const html = wrapArtifactHtml(
+          preamble + '<body>Report</body></html>',
+          'Report',
+        );
+        expect(html.startsWith(preamble + '<head>')).toBe(true);
+        expect(html).toContain(ARTIFACT_META_CSP);
+        expect(wrapArtifactHtml(html, 'Report')).toBe(html);
+      },
+    );
+
     it('still inserts the policy before a script when a later tag matches', () => {
       const policy = `<meta http-equiv="Content-Security-Policy" content="${ARTIFACT_META_CSP}">`;
       const html = wrapArtifactHtml(
