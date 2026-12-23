@@ -36,14 +36,41 @@ function numberConstant(source, name) {
   return Number(match[1]);
 }
 
+function objectBody(source, name) {
+  const header = source.match(new RegExp(`${name}(?:\\s*:[^=]+)? = \\{`));
+  expect(header).not.toBeNull();
+  let i = header.index + header[0].length;
+  let depth = 1;
+  let body = '';
+  while (i < source.length && depth > 0) {
+    if (source.startsWith('/*', i)) {
+      const end = source.indexOf('*/', i + 2);
+      expect(end).not.toBe(-1);
+      i = end + 2;
+      body += ' ';
+      continue;
+    }
+    if (source.startsWith('//', i)) {
+      const end = source.indexOf('\n', i + 2);
+      i = end === -1 ? source.length : end;
+      body += ' ';
+      continue;
+    }
+    const ch = source[i];
+    if (ch === '{') depth += 1;
+    else if (ch === '}') {
+      depth -= 1;
+      if (depth === 0) break;
+    }
+    body += ch;
+    i += 1;
+  }
+  expect(depth).toBe(0);
+  return body;
+}
+
 function suffixMap(source, name) {
-  const match = source.match(
-    new RegExp(`${name}(?:\\s*:[^=]+)? = \\{([\\s\\S]*?)\\}`),
-  );
-  expect(match).not.toBeNull();
-  const withoutComments = match[1]
-    .replace(/\/\*[\s\S]*?\*\//g, '')
-    .replace(/\/\/[^\n]*/g, '');
+  const withoutComments = objectBody(source, name);
   const entries = [
     ...withoutComments.matchAll(
       /(?:^|,)\s*(?:'([^']+)'|"([^"]+)"|([A-Za-z_]\w*))\s*:\s*'([^']+)'/g,
@@ -51,8 +78,9 @@ function suffixMap(source, name) {
   ].map(([, single, double, bare, value]) => [single ?? double ?? bare, value]);
   expect(entries.length).toBeGreaterThan(0);
   const declaredKeys = (
-    withoutComments.match(/(?:^|,)\s*(?:'[^']+'|"[^"]+"|[A-Za-z_]\w*)\s*:/g) ??
-    []
+    withoutComments.match(
+      /(?:^|,)\s*(?:'[^']+'|"[^"]+"|[A-Za-z_]\w*|\[[^\]\n]+\])\s*:/g,
+    ) ?? []
   ).length;
   expect(entries.length).toBe(declaredKeys);
   return Object.fromEntries(entries);
@@ -93,6 +121,44 @@ describe('Web Shell build/serve compression contract parity', () => {
       br: '.br',
       gzip: '.gz',
     });
+  });
+
+  it('extracts suffix maps past comments containing braces', () => {
+    const blockCommentBraces = `export const COMPANION_SUFFIXES = {
+  /* map { br, gzip } naming */
+  br: '.br',
+  gzip: '.gz',
+} as const;`;
+    expect(suffixMap(blockCommentBraces, 'COMPANION_SUFFIXES')).toEqual({
+      br: '.br',
+      gzip: '.gz',
+    });
+
+    const lineCommentBraces = `const ENCODING_FILE_SUFFIX: Record<string, string> = {
+  // map { br, gzip }
+  br: '.br',
+  gzip: '.gz',
+};`;
+    expect(suffixMap(lineCommentBraces, 'ENCODING_FILE_SUFFIX')).toEqual({
+      br: '.br',
+      gzip: '.gz',
+    });
+  });
+
+  it('rejects suffix entries that are not plain literal keys and values', () => {
+    const computedKey = `export const COMPANION_SUFFIXES = {
+  [ZSTD_KEY]: '.zst',
+  br: '.br',
+  gzip: '.gz',
+} as const;`;
+    expect(() => suffixMap(computedKey, 'COMPANION_SUFFIXES')).toThrow();
+
+    const identifierValue = `export const COMPANION_SUFFIXES = {
+  br: '.br',
+  gzip: '.gz',
+  zstd: ZSTD_SUFFIX,
+} as const;`;
+    expect(() => suffixMap(identifierValue, 'COMPANION_SUFFIXES')).toThrow();
   });
 
   it('keeps the minimum compression size and managed HTML Brotli quality in sync', () => {
