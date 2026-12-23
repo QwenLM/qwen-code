@@ -69,7 +69,8 @@
   overflow-wrap: anywhere;
 }
 
-.hidden {
+.body.hidden,
+.footer.hidden {
   display: none;
 }
 

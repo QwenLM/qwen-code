@@ -214,6 +214,19 @@ describe('useInboxDecisionSnapshot', () => {
     expect(panel.result.current).toBe(sidebar.result.current);
   });
 
+  it('treats a missing inbox route as unsupported instead of a failed refresh', async () => {
+    const { client, listInboxCases } = setup();
+    listInboxCases.mockRejectedValueOnce(
+      Object.assign(new Error('not found'), { status: 404 }),
+    );
+    const { result } = renderHook(() =>
+      useInboxDecisionSnapshot(client, 'scope'),
+    );
+    await act(async () => {});
+    expect(result.current).toMatchObject(unavailable);
+    expect(result.current.failed).toBeUndefined();
+  });
+
   it('ignores superseded pages even when the transport ignores cancellation', async () => {
     const { client, listInboxCases } = setup();
     const stale = Promise.withResolvers<DaemonInboxCasePage>();
