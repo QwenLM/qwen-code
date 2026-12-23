@@ -442,7 +442,7 @@ describe('RemoteComputeNodesCard & Pairing/Workspace flows', () => {
       '[data-testid="worker-pairing-dialog"]',
     );
     expect(dialog).not.toBeNull();
-    expect(dialog!.textContent).toContain('qwen worker connect');
+    expect(dialog!.textContent).toContain('qwen worker connect --server');
     // The browser never initiates or polls a device-code session; the CLI owns that flow.
     expect(findButtonByText(dialog!, 'Generate device code')).toBeUndefined();
 

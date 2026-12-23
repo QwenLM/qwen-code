@@ -173,7 +173,7 @@ export const COMPUTE_NODES_MESSAGES_EN: ComputeNodesMessages = {
   pairingTabDeviceCode: 'Device code',
   pairingTabEnrollmentToken: 'Enrollment token',
   pairingDeviceCodeHint:
-    'Start pairing by running qwen worker connect on the remote device, then enter and approve the code shown in its terminal. The CLI claims the pairing session and stores the device credentials.',
+    'Start pairing by running qwen worker connect --server <gateway-address> on the remote device (use a gateway address reachable from that device), then enter and approve the code shown in its terminal. The CLI claims the pairing session and stores the device credentials.',
   pairingApproveSectionTitle: 'Approve or deny a device code',
   pairingUserCodeLabel: 'User code',
   pairingUserCodePlaceholder: 'ABCD-EFGH',
@@ -291,7 +291,7 @@ export const COMPUTE_NODES_MESSAGES_ZH: ComputeNodesMessages = {
   pairingTabDeviceCode: '设备码配对',
   pairingTabEnrollmentToken: '注册令牌',
   pairingDeviceCodeHint:
-    '请在远端设备执行 qwen worker connect 发起配对，然后在下方填入并批准终端显示的配对码。设备凭据由 CLI 完成认领并保存。',
+    '请在远端设备执行 qwen worker connect --server <网关地址>（使用远端设备可访问的网关地址）发起配对，然后在下方填入并批准终端显示的配对码。设备凭据由 CLI 完成认领并保存。',
   pairingApproveSectionTitle: '批准或拒绝设备配对码',
   pairingUserCodeLabel: '设备配对码',
   pairingUserCodePlaceholder: 'ABCD-EFGH',
