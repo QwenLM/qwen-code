@@ -36,6 +36,7 @@ import { InboxDecisionCard } from './InboxDecisionCard';
 import { InboxLearningPanel } from './InboxLearningPanel';
 import { InboxManageBar } from './InboxManageBar';
 import { InboxSchedulerSettings } from './InboxSchedulerSettings';
+import { isNotFound } from './inbox-error-status';
 import type { InboxDecisionSnapshot } from './use-inbox-decision-snapshot';
 
 const buckets = {
@@ -54,15 +55,6 @@ const buckets = {
 export type Bucket = keyof typeof buckets;
 type Filter = Bucket | DaemonInboxCase['state'];
 type SchedulerTab = 'cases' | 'settings' | 'learning';
-
-function isNotFound(error: unknown): boolean {
-  return (
-    typeof error === 'object' &&
-    error !== null &&
-    'status' in error &&
-    (error as { status?: unknown }).status === 404
-  );
-}
 
 async function readPage(
   client: DaemonClient,
@@ -798,12 +790,19 @@ export function InboxScheduler({
           className="flex min-h-0 flex-1 flex-col gap-2 overflow-hidden [overflow-wrap:anywhere]"
         >
           <div className={`${row} shrink-0 text-xs text-muted-foreground`}>
-            {status && (
-              <span>
-                {t(`eventInbox.schedulerSettings.${status.mode}`)} ·{' '}
-                {label('queued')} {status.queued} · {label('running')}{' '}
-                {status.running} · {label('calls')} {status.callsLastHour} ·{' '}
-                {label('created')} {status.createdLastDay}
+            {(view || status) && (
+              <span data-testid="inbox-scheduler-status">
+                {t(
+                  `eventInbox.schedulerSettings.${view?.settings.mode ?? status?.mode}`,
+                )}
+                {status && (
+                  <>
+                    {' '}
+                    · {label('queued')} {status.queued} · {label('running')}{' '}
+                    {status.running} · {label('calls')} {status.callsLastHour} ·{' '}
+                    {label('created')} {status.createdLastDay}
+                  </>
+                )}
               </span>
             )}
             {view && view.settings.mode !== 'off' && (

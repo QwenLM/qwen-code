@@ -11,6 +11,14 @@ import {
   type DaemonInboxAgentSettingsView,
   type DaemonInboxDecision,
 } from './inbox-scheduler.js';
+import {
+  array,
+  choice,
+  object,
+  optional,
+  parse as parseResponse,
+  type Check,
+} from './inbox-validators.js';
 
 export type DaemonInboxAgentMode = DaemonInboxAgentSettings['mode'];
 export type DaemonInboxEpisodeSource = 'live' | 'backfill';
@@ -401,32 +409,8 @@ export interface DaemonInboxLearningClient {
   ): Promise<DaemonInboxManageApplyResult>;
 }
 
-type Check<T> = (value: unknown) => value is T;
-type Fields = Record<string, Check<unknown>>;
-
-function object<T>(fields: Fields): Check<T> {
-  const entries = Object.entries(fields);
-  return (v): v is T =>
-    typeof v === 'object' &&
-    v !== null &&
-    !Array.isArray(v) &&
-    Object.keys(v).every((k) => Object.hasOwn(fields, k)) &&
-    entries.every(([k, check]) => check((v as Record<string, unknown>)[k]));
-}
-function optional<T>(check: Check<T>): Check<T | undefined> {
-  return (v): v is T | undefined => v === undefined || check(v);
-}
-function array<T>(check: Check<T>): Check<T[]> {
-  return (v): v is T[] => Array.isArray(v) && v.every(check);
-}
-function choice<T extends string>(...values: T[]): Check<T> {
-  return (v): v is T => values.includes(v as T);
-}
 function parse<T>(check: Check<T>) {
-  return (v: unknown): T => {
-    if (!check(v)) throw new Error('Invalid Inbox Learning response');
-    return v;
-  };
+  return parseResponse(check, 'Invalid Inbox Learning response');
 }
 
 function createLearningValidators() {
@@ -476,7 +460,7 @@ function createLearningValidators() {
     'disabled',
   );
 
-  const episode = object<DaemonInboxEpisode>({
+  const episode = object({
     id,
     source: choice<DaemonInboxEpisodeSource>('live', 'backfill'),
     workspaceId: id,
@@ -517,7 +501,7 @@ function createLearningValidators() {
     recordedAt: count,
   });
 
-  const experience = object<DaemonInboxExperienceEntry>({
+  const experience = object({
     id,
     workspaceId: id,
     eventKinds: nonemptyIds,
@@ -530,7 +514,7 @@ function createLearningValidators() {
     updatedAt: count,
   });
 
-  const experienceDraft = object<DaemonInboxExperienceDraft>({
+  const experienceDraft = object({
     workspaceId: optional(id),
     eventKinds: nonemptyIds,
     prSignals: optional(ids),
@@ -540,14 +524,14 @@ function createLearningValidators() {
     status: optional(experienceStatus),
   });
 
-  const modeShiftCounts = object<DaemonInboxReplayModeShiftCounts>({
+  const modeShiftCounts = object({
     toObserve: count,
     toAssist: count,
     toAutomatic: count,
     unchanged: count,
   });
 
-  const replaySample = object<DaemonInboxReplaySample>({
+  const replaySample = object({
     episodeId: id,
     eventKind: id,
     prSignals: ids,
@@ -568,7 +552,7 @@ function createLearningValidators() {
   const replaySamples = (v: unknown): v is DaemonInboxReplaySample[] =>
     array(replaySample)(v) && v.length <= 50;
 
-  const replaySummary = object<DaemonInboxReplaySummary>({
+  const replaySummary = object({
     id: optional(id),
     corpusDigest: id,
     workspaceIds: optional(ids),
@@ -586,7 +570,7 @@ function createLearningValidators() {
     computedAt: count,
   });
 
-  const replayReport = object<DaemonInboxReplayReport>({
+  const replayReport = object({
     id,
     corpusDigest: id,
     workspaceIds: ids,
@@ -604,7 +588,7 @@ function createLearningValidators() {
     computedAt: count,
   });
 
-  const proposal = object<DaemonInboxPolicyProposal>({
+  const proposal = object({
     id,
     kind: choice<DaemonInboxProposalKind>(
       'create_policy',
@@ -639,13 +623,13 @@ function createLearningValidators() {
     updatedAt: count,
   });
 
-  const citations = object<DaemonInboxManageCitations>({
+  const citations = object({
     caseIds: ids,
     episodeIds: ids,
     policyIds: ids,
   });
 
-  const manageProposal = object<DaemonInboxManagementProposal>({
+  const manageProposal = object({
     id,
     settingsRevision: count,
     operation: choice<DaemonInboxManageOperation>(
@@ -663,26 +647,26 @@ function createLearningValidators() {
     expiresAt: count,
   });
 
-  const manageAnswer = object<DaemonInboxManageAnswerResponse>({
+  const manageAnswer = object({
     kind: choice('answer'),
     answer: text,
     citations,
   });
 
-  const manageProposalReply = object<DaemonInboxManageProposalResponse>({
+  const manageProposalReply = object({
     kind: choice('proposal'),
     proposal: manageProposal,
   });
 
   const decideCheck = (proposalId: string) =>
-    object<DaemonInboxProposalDecideResult>({
+    object({
       proposal: (v): v is DaemonInboxPolicyProposal =>
         proposal(v) && v.id === proposalId,
       settingsView: optional(isView),
     });
 
   const rollbackCheck = (proposalId: string) =>
-    object<DaemonInboxProposalRollbackResult>({
+    object({
       proposal: (v): v is DaemonInboxPolicyProposal =>
         proposal(v) && v.id === proposalId,
       settingsView: isView,
@@ -690,35 +674,29 @@ function createLearningValidators() {
 
   return {
     episodePage: parse(
-      object<DaemonInboxEpisodePage>({
+      object({
         items: array(episode),
         nextCursor: optional(id),
       }),
     ),
     backfillResult: parse(
-      object<DaemonInboxBackfillResult>({
+      object({
         scannedSessions: count,
         addedEpisodes: count,
         skippedDuplicates: count,
       }),
     ),
-    clearEpisodesResult: parse(
-      object<DaemonInboxClearEpisodesResult>({ deletedCount: count }),
-    ),
-    experienceList: parse(
-      object<DaemonInboxExperienceList>({ items: array(experience) }),
-    ),
+    clearEpisodesResult: parse(object({ deletedCount: count })),
+    experienceList: parse(object({ items: array(experience) })),
     experienceEntry: parse(experience),
     experienceDeleteResult: parse(
-      object<DaemonInboxExperienceDeleteResult>({
+      object({
         deleted: (v): v is true => v === true,
       }),
     ),
-    proposalList: parse(
-      object<DaemonInboxProposalList>({ items: array(proposal) }),
-    ),
+    proposalList: parse(object({ items: array(proposal) })),
     mineProposalsResult: parse(
-      object<DaemonInboxMineProposalsResult>({
+      object({
         created: array(proposal),
         skippedExisting: count,
       }),
@@ -731,7 +709,7 @@ function createLearningValidators() {
         manageAnswer(v) || manageProposalReply(v),
     ),
     manageApplyResult: parse(
-      object<DaemonInboxManageApplyResult>({
+      object({
         applied: (v): v is true => v === true,
         settingsView: optional(isView),
         proposal: optional(proposal),

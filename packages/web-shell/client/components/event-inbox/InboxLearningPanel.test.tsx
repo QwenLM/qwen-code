@@ -408,7 +408,7 @@ describe('Phase 2 Inbox Learning & Management UI', () => {
       );
     });
 
-    // Add new experience
+    // Add new experience: Cancel never saves
     fireEvent.click(screen.getByRole('button', { name: 'Add experience' }));
     const form = screen.getByTestId('inbox-experience-form');
     fireEvent.change(within(form).getByLabelText('Title'), {
@@ -417,8 +417,24 @@ describe('Phase 2 Inbox Learning & Management UI', () => {
     fireEvent.change(within(form).getByLabelText('Guidance'), {
       target: { value: 'Always verify PR base branch.' },
     });
+    const upsertsBeforeCancel = vi.mocked(inboxLearning.upsertInboxExperience)
+      .mock.calls.length;
+    fireEvent.click(within(form).getByRole('button', { name: 'Cancel' }));
+    expect(
+      vi.mocked(inboxLearning.upsertInboxExperience).mock.calls.length,
+    ).toBe(upsertsBeforeCancel);
+    expect(screen.queryByTestId('inbox-experience-form')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Add experience' }));
+    const reopenedForm = screen.getByTestId('inbox-experience-form');
+    fireEvent.change(within(reopenedForm).getByLabelText('Title'), {
+      target: { value: 'New rule' },
+    });
+    fireEvent.change(within(reopenedForm).getByLabelText('Guidance'), {
+      target: { value: 'Always verify PR base branch.' },
+    });
     fireEvent.click(
-      within(form).getByRole('button', { name: 'Save experience' }),
+      within(reopenedForm).getByRole('button', { name: 'Save experience' }),
     );
     await waitFor(() => {
       expect(inboxLearning.upsertInboxExperience).toHaveBeenCalledWith(
@@ -431,8 +447,12 @@ describe('Phase 2 Inbox Learning & Management UI', () => {
       );
     });
 
-    // Delete experience
+    // Delete experience requires a second confirmation
     fireEvent.click(within(expCard).getByRole('button', { name: 'Delete' }));
+    expect(inboxLearning.deleteInboxExperience).not.toHaveBeenCalled();
+    fireEvent.click(
+      within(expCard).getByRole('button', { name: 'Confirm delete' }),
+    );
     await waitFor(() => {
       expect(inboxLearning.deleteInboxExperience).toHaveBeenCalledWith(
         'exp-1',
@@ -440,9 +460,12 @@ describe('Phase 2 Inbox Learning & Management UI', () => {
       );
     });
 
-    // Backfill bounds validation (days > 90 disables button)
+    // Backfill bounds validation: days > 90 and sessions > 200 disable button
     const backfill = screen.getByTestId('inbox-backfill-panel');
     const daysInput = within(backfill).getByLabelText('Since days (1–90)');
+    const maxSessionsInput = within(backfill).getByLabelText(
+      'Max sessions (1–200)',
+    );
     const triggerBtn = within(backfill).getByRole('button', {
       name: 'Backfill history',
     });
@@ -450,10 +473,14 @@ describe('Phase 2 Inbox Learning & Management UI', () => {
     expect((triggerBtn as HTMLButtonElement).disabled).toBe(true);
     fireEvent.change(daysInput, { target: { value: '14' } });
     expect((triggerBtn as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.change(maxSessionsInput, { target: { value: '201' } });
+    expect((triggerBtn as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.change(maxSessionsInput, { target: { value: '200' } });
+    expect((triggerBtn as HTMLButtonElement).disabled).toBe(false);
     fireEvent.click(triggerBtn);
     await waitFor(() => {
       expect(inboxLearning.backfillInboxEpisodes).toHaveBeenCalledWith(
-        { workspaceIds: ['alpha'], sinceDays: 14, maxSessions: 50 },
+        { workspaceIds: ['alpha'], sinceDays: 14, maxSessions: 200 },
         expect.any(AbortSignal),
       );
     });
@@ -503,29 +530,48 @@ describe('Phase 2 Inbox Learning & Management UI', () => {
     ).toContain('case:case-1');
     expect(inboxLearning.applyInboxAgentProposal).not.toHaveBeenCalled();
 
-    // Two-step proposal with S11 replay and explicit confirm
-    vi.mocked(inboxLearning.askInboxAgentManager).mockResolvedValueOnce({
-      kind: 'proposal',
+    // Two-step proposal with S11 replay; bound revision differs from view revision
+    const proposalReply = {
+      kind: 'proposal' as const,
       proposal: {
         id: 'mp-1',
-        settingsRevision: 3,
-        operation: 'upsert_policy',
+        settingsRevision: 9,
+        operation: 'upsert_policy' as const,
         summary: 'Tighten p1 to observe',
         diffPreview: '- mode: assist\n+ mode: observe',
         replayReport: sampleReplay,
         expiresAt: Date.now() + 600_000,
       },
-    });
+    };
+    vi.mocked(inboxLearning.askInboxAgentManager).mockResolvedValueOnce(
+      proposalReply,
+    );
     fireEvent.change(input, { target: { value: 'Tighten p1 to observe' } });
     fireEvent.click(sendBtn);
-    const proposalBox = await screen.findByTestId('inbox-manage-proposal');
+    let proposalBox = await screen.findByTestId('inbox-manage-proposal');
     expect(proposalBox.textContent).toContain('Tighten p1 to observe');
     expect(
       within(proposalBox).getByTestId('inbox-learning-fp-badge').textContent,
     ).toContain('2');
     expect(inboxLearning.applyInboxAgentProposal).not.toHaveBeenCalled();
 
+    // Cancel never sends the apply request
+    fireEvent.click(
+      within(proposalBox).getByRole('button', { name: 'Cancel' }),
+    );
+    expect(inboxLearning.applyInboxAgentProposal).not.toHaveBeenCalled();
+    expect(screen.queryByTestId('inbox-manage-proposal')).toBeNull();
+
+    vi.mocked(inboxLearning.askInboxAgentManager).mockResolvedValueOnce(
+      proposalReply,
+    );
+    fireEvent.change(input, { target: { value: 'Tighten p1 to observe' } });
+    fireEvent.click(sendBtn);
+    proposalBox = await screen.findByTestId('inbox-manage-proposal');
+
     // Confirm apply -> 409 conflict does NOT replay and refreshes settings
+    const settingsCallsBefore = vi.mocked(client.getInboxAgentSettings).mock
+      .calls.length;
     vi.mocked(inboxLearning.applyInboxAgentProposal).mockRejectedValueOnce(
       Object.assign(new Error('Conflict'), { status: 409 }),
     );
@@ -537,9 +583,14 @@ describe('Phase 2 Inbox Learning & Management UI', () => {
         '409',
       );
     });
+    await waitFor(() => {
+      expect(
+        vi.mocked(client.getInboxAgentSettings).mock.calls.length,
+      ).toBeGreaterThan(settingsCallsBefore);
+    });
     expect(inboxLearning.applyInboxAgentProposal).toHaveBeenCalledTimes(1);
     expect(inboxLearning.applyInboxAgentProposal).toHaveBeenCalledWith(
-      { proposalId: 'mp-1', settingsRevision: 3 },
+      { proposalId: 'mp-1', settingsRevision: 9 },
       expect.any(AbortSignal),
     );
     expect(screen.queryByTestId('inbox-manage-proposal')).toBeNull();
@@ -560,20 +611,370 @@ describe('Phase 2 Inbox Learning & Management UI', () => {
       </I18nProvider>,
     );
 
+    const save = () =>
+      fireEvent.click(screen.getByRole('button', { name: 'Save settings' }));
+
     fireEvent.change(screen.getByLabelText('Max episodes (1–10000)'), {
       target: { value: '10001' },
     });
-    fireEvent.click(screen.getByRole('button', { name: 'Save settings' }));
+    save();
     expect(onSave).not.toHaveBeenCalled();
-
     fireEvent.change(screen.getByLabelText('Max episodes (1–10000)'), {
       target: { value: '1500' },
     });
-    fireEvent.click(screen.getByRole('button', { name: 'Save settings' }));
+    save();
     expect(onSave).toHaveBeenCalledWith(
       expect.objectContaining({
         learning: expect.objectContaining({ maxEpisodes: 1500 }),
       }),
+    );
+
+    onSave.mockClear();
+    fireEvent.change(screen.getByLabelText('Retention days (1–365)'), {
+      target: { value: '366' },
+    });
+    save();
+    expect(onSave).not.toHaveBeenCalled();
+    fireEvent.change(screen.getByLabelText('Retention days (1–365)'), {
+      target: { value: '365' },
+    });
+    save();
+    expect(onSave).toHaveBeenCalledWith(
+      expect.objectContaining({
+        learning: expect.objectContaining({ retentionDays: 365 }),
+      }),
+    );
+
+    onSave.mockClear();
+    fireEvent.change(screen.getByLabelText('Min pattern support (>= 3)'), {
+      target: { value: '2' },
+    });
+    save();
+    expect(onSave).not.toHaveBeenCalled();
+    fireEvent.change(screen.getByLabelText('Min pattern support (>= 3)'), {
+      target: { value: '3' },
+    });
+    save();
+    expect(onSave).toHaveBeenCalledWith(
+      expect.objectContaining({
+        learning: expect.objectContaining({ minPatternSupport: 3 }),
+      }),
+    );
+
+    onSave.mockClear();
+    fireEvent.change(screen.getByLabelText('Min agreement rate (0.5–1.0)'), {
+      target: { value: '1.5' },
+    });
+    save();
+    expect(onSave).not.toHaveBeenCalled();
+    fireEvent.change(screen.getByLabelText('Min agreement rate (0.5–1.0)'), {
+      target: { value: '0.5' },
+    });
+    save();
+    expect(onSave).toHaveBeenCalledWith(
+      expect.objectContaining({
+        learning: expect.objectContaining({ minAgreementRate: 0.5 }),
+      }),
+    );
+  });
+
+  it('binds replay details to the edited candidate and restores original warning after cancel', async () => {
+    const { client, inboxLearning } = createMockClient();
+    render(
+      <I18nProvider language="en">
+        <InboxScheduler
+          client={client}
+          open={true}
+          onOpen={vi.fn()}
+          onEvents={vi.fn()}
+        />
+      </I18nProvider>,
+    );
+
+    fireEvent.click(await screen.findByTestId('inbox-scheduler-tab-learning'));
+    const card = await screen.findByTestId('inbox-proposal-card-prop-1');
+    expect(
+      within(card).getByTestId('inbox-learning-fp-badge').textContent,
+    ).toContain('2');
+
+    fireEvent.click(
+      within(card).getByRole('button', { name: 'Edit & accept' }),
+    );
+    const editor = await screen.findByTestId('inbox-proposal-editor-prop-1');
+    fireEvent.change(within(editor).getByLabelText('Policy name'), {
+      target: { value: 'Draft name' },
+    });
+    fireEvent.change(within(editor).getByLabelText('Mode'), {
+      target: { value: 'off' },
+    });
+    vi.mocked(inboxLearning.replayInboxPolicy).mockResolvedValueOnce({
+      ...sampleReplay,
+      id: 'rep-2',
+      falsePositiveCount: 0,
+      samples: [],
+    });
+    fireEvent.click(
+      within(card).getByRole('button', { name: 'Run S11 replay' }),
+    );
+    await waitFor(() => {
+      expect(inboxLearning.replayInboxPolicy).toHaveBeenCalledTimes(1);
+    });
+    expect(within(card).queryByTestId('inbox-learning-fp-badge')).toBeNull();
+    expect(
+      within(card).queryByTestId('inbox-learning-replay-samples'),
+    ).toBeNull();
+
+    fireEvent.click(within(editor).getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByTestId('inbox-proposal-editor-prop-1')).toBeNull();
+    expect(inboxLearning.decideInboxProposal).not.toHaveBeenCalled();
+    expect(
+      within(card).getByTestId('inbox-learning-fp-badge').textContent,
+    ).toContain('2');
+
+    fireEvent.click(
+      within(card).getByRole('button', { name: 'Edit & accept' }),
+    );
+    const reopened = await screen.findByTestId('inbox-proposal-editor-prop-1');
+    expect(
+      (within(reopened).getByLabelText('Policy name') as HTMLInputElement)
+        .value,
+    ).toBe('CI triage');
+  });
+
+  it('shows draft experience title, guidance, and scope before accepting a candidate', async () => {
+    const candidate: DaemonInboxPolicyProposal = {
+      ...pendingProposal,
+      id: 'prop-exp',
+      kind: 'experience_candidate',
+      targetPolicyId: undefined,
+      draftPolicy: undefined,
+      previousPolicy: null,
+      rationale: 'Support rationale only',
+      draftExperience: {
+        workspaceId: 'beta',
+        eventKinds: ['pr_attention', 'pr_review_requested'],
+        prSignals: ['failingCi'],
+        title: 'Verify PR base branch',
+        guidance: 'Check the base branch before merging.',
+        evidenceEpisodeIds: ['ep-1'],
+        status: 'active',
+      },
+    };
+    const { client } = createMockClient({
+      listInboxProposals: vi.fn().mockResolvedValue({ items: [candidate] }),
+    });
+    render(
+      <I18nProvider language="en">
+        <InboxScheduler
+          client={client}
+          open={true}
+          onOpen={vi.fn()}
+          onEvents={vi.fn()}
+        />
+      </I18nProvider>,
+    );
+
+    fireEvent.click(await screen.findByTestId('inbox-scheduler-tab-learning'));
+    const card = await screen.findByTestId('inbox-proposal-card-prop-exp');
+    const draft = within(card).getByTestId(
+      'inbox-proposal-experience-prop-exp',
+    );
+    expect(draft.textContent).toContain('Verify PR base branch');
+    expect(draft.textContent).toContain(
+      'Check the base branch before merging.',
+    );
+    expect(draft.textContent).toContain('beta');
+    expect(draft.textContent).toContain('pr_attention');
+    expect(card.textContent).toContain('Support rationale only');
+  });
+
+  it('binds clear confirmation to the first-click workspace and resets on filter change', async () => {
+    const { client, inboxLearning } = createMockClient();
+    vi.mocked(client.getInboxAgentSettings).mockResolvedValue({
+      ...baseView,
+      settings: { ...baseView.settings, workspaceIds: ['alpha', 'beta'] },
+    });
+    render(
+      <I18nProvider language="en">
+        <InboxScheduler
+          client={client}
+          open={true}
+          onOpen={vi.fn()}
+          onEvents={vi.fn()}
+        />
+      </I18nProvider>,
+    );
+
+    fireEvent.click(await screen.findByTestId('inbox-scheduler-tab-learning'));
+    const filter = await screen.findByLabelText('Filter by project');
+    const backfill = screen.getByTestId('inbox-backfill-panel');
+
+    fireEvent.click(
+      within(backfill).getByRole('button', { name: 'Clear samples' }),
+    );
+    expect(
+      within(backfill).getByTestId('inbox-clear-scope').textContent,
+    ).toContain('All authorized projects');
+    fireEvent.click(within(backfill).getByRole('button', { name: 'Cancel' }));
+    expect(inboxLearning.clearInboxEpisodes).not.toHaveBeenCalled();
+
+    fireEvent.change(filter, { target: { value: 'alpha' } });
+    await waitFor(() => {
+      expect(inboxLearning.listInboxProposals).toHaveBeenLastCalledWith(
+        expect.objectContaining({ workspaceId: 'alpha' }),
+        expect.any(AbortSignal),
+      );
+    });
+    fireEvent.click(
+      within(backfill).getByRole('button', { name: 'Clear samples' }),
+    );
+    expect(
+      within(backfill).getByTestId('inbox-clear-scope').textContent,
+    ).toContain('alpha');
+    fireEvent.change(filter, { target: { value: 'beta' } });
+    expect(
+      within(backfill).queryByRole('button', { name: 'Confirm clear' }),
+    ).toBeNull();
+    expect(inboxLearning.clearInboxEpisodes).not.toHaveBeenCalled();
+
+    await waitFor(() => {
+      expect(inboxLearning.listInboxProposals).toHaveBeenLastCalledWith(
+        expect.objectContaining({ workspaceId: 'beta' }),
+        expect.any(AbortSignal),
+      );
+    });
+    fireEvent.change(filter, { target: { value: 'alpha' } });
+    await waitFor(() => {
+      expect(inboxLearning.listInboxProposals).toHaveBeenLastCalledWith(
+        expect.objectContaining({ workspaceId: 'alpha' }),
+        expect.any(AbortSignal),
+      );
+    });
+    fireEvent.click(
+      within(backfill).getByRole('button', { name: 'Clear samples' }),
+    );
+    fireEvent.click(
+      within(backfill).getByRole('button', { name: 'Confirm clear' }),
+    );
+    await waitFor(() => {
+      expect(inboxLearning.clearInboxEpisodes).toHaveBeenCalledWith(
+        { workspaceId: 'alpha' },
+        expect.any(AbortSignal),
+      );
+    });
+  });
+
+  it('shows and submits every allowed action in the proposal editor', async () => {
+    const proposal: DaemonInboxPolicyProposal = {
+      ...pendingProposal,
+      draftPolicy: {
+        ...basePolicy,
+        mode: 'observe',
+        allowedActions: ['defer', 'resume_session', 'complete_case'],
+      },
+    };
+    const { client, inboxLearning } = createMockClient({
+      listInboxProposals: vi.fn().mockResolvedValue({ items: [proposal] }),
+    });
+    render(
+      <I18nProvider language="en">
+        <InboxScheduler
+          client={client}
+          open={true}
+          onOpen={vi.fn()}
+          onEvents={vi.fn()}
+        />
+      </I18nProvider>,
+    );
+
+    fireEvent.click(await screen.findByTestId('inbox-scheduler-tab-learning'));
+    const card = await screen.findByTestId('inbox-proposal-card-prop-1');
+    fireEvent.click(
+      within(card).getByRole('button', { name: 'Edit & accept' }),
+    );
+    const editor = await screen.findByTestId('inbox-proposal-editor-prop-1');
+    expect(
+      within(editor)
+        .getByRole('checkbox', { name: 'resume_session' })
+        .getAttribute('aria-checked'),
+    ).toBe('true');
+    expect(
+      within(editor)
+        .getByRole('checkbox', { name: 'complete_case' })
+        .getAttribute('aria-checked'),
+    ).toBe('true');
+
+    fireEvent.click(
+      within(editor).getByRole('checkbox', { name: 'resume_session' }),
+    );
+    fireEvent.click(
+      within(editor).getByRole('button', { name: 'Confirm edited policy' }),
+    );
+    await waitFor(() => {
+      expect(inboxLearning.decideInboxProposal).toHaveBeenCalledWith(
+        'prop-1',
+        expect.objectContaining({
+          choice: 'accept',
+          editedPolicy: expect.objectContaining({
+            allowedActions: ['defer', 'complete_case'],
+          }),
+        }),
+        expect.any(AbortSignal),
+      );
+    });
+  });
+
+  it('updates the scheduler top bar with the committed mode after a manage apply', async () => {
+    const { client, inboxLearning } = createMockClient();
+    vi.mocked(inboxLearning.askInboxAgentManager).mockResolvedValueOnce({
+      kind: 'proposal',
+      proposal: {
+        id: 'mp-2',
+        settingsRevision: 3,
+        operation: 'patch_mode',
+        summary: 'Switch to automatic mode',
+        diffPreview: '- mode: assist\n+ mode: automatic',
+        expiresAt: Date.now() + 600_000,
+      },
+    });
+    vi.mocked(inboxLearning.applyInboxAgentProposal).mockResolvedValueOnce({
+      applied: true,
+      settingsView: {
+        ...baseView,
+        revision: 4,
+        settings: { ...baseView.settings, mode: 'automatic' },
+      },
+    });
+    render(
+      <I18nProvider language="en">
+        <InboxScheduler
+          client={client}
+          open={true}
+          onOpen={vi.fn()}
+          onEvents={vi.fn()}
+        />
+      </I18nProvider>,
+    );
+
+    const status = await screen.findByTestId('inbox-scheduler-status');
+    expect(status.textContent).toContain('Require confirmation');
+    const manageBar = await screen.findByTestId('inbox-manage-bar');
+    const input = within(manageBar).getByLabelText(
+      'Manage policies and learning',
+    );
+    fireEvent.change(input, { target: { value: 'Switch to automatic mode' } });
+    fireEvent.click(within(manageBar).getByRole('button', { name: 'Send' }));
+    const proposalBox = await screen.findByTestId('inbox-manage-proposal');
+    fireEvent.click(
+      within(proposalBox).getByRole('button', { name: 'Confirm & apply' }),
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId('inbox-manage-notice').textContent).toContain(
+        'Change applied',
+      );
+    });
+    expect(screen.getByTestId('inbox-scheduler-status').textContent).toContain(
+      'Automatic within grants',
     );
   });
 });

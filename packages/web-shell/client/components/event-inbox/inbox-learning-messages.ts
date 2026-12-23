@@ -419,6 +419,14 @@ const labels: Record<string, [string, string, string, string, string, string]> =
       '経験を保存',
     ],
     deleteExperience: ['Delete', '删除', '刪除', 'Удалить', 'حذف', '削除'],
+    confirmDeleteExperience: [
+      'Confirm delete',
+      '确认删除',
+      '確認刪除',
+      'Подтвердить удаление',
+      'تأكيد الحذف',
+      '削除を確定',
+    ],
     markActive: ['Active', '启用', '啟用', 'Активировать', 'تفعيل', '有効化'],
     markStale: [
       'Stale',
@@ -518,6 +526,14 @@ const labels: Record<string, [string, string, string, string, string, string]> =
       'Подтвердить очистку',
       'تأكيد المسح',
       '消去を確定',
+    ],
+    clearScope: [
+      'Clear scope',
+      '清空范围',
+      '清空範圍',
+      'Область очистки',
+      'نطاق المسح',
+      '消去範囲',
     ],
     clearedNotice: [
       'Samples cleared',

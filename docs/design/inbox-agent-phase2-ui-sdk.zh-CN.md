@@ -46,10 +46,10 @@ Inbox Agent 第二阶段契约在 `/daemon/inbox/agent/learning/*` 与 `/daemon/
 
 1. **旧版守护进程 `404` 优雅降级（`InboxScheduler.tsx`）**：在 `getInboxAgentSettings` 成功后探测 `client.inboxLearning.listInboxProposals({ status: 'pending' }, signal)`。若第一阶段守护进程返回 `404` 或客户端未挂载 `inboxLearning`，则静默隐藏 `Learning` 标签页与底部 `InboxManageBar`，保证第一阶段调度器与手动 Copilot 100% 兼容。
 2. **`Learning` 标签页（`InboxLearningPanel.tsx`、`inbox-learning-messages.ts`）**：
-   - **策略提案列表**：按工作区和状态筛选；展示支持样本数、一致率、反例数、`falsePositiveCount > 0` 醒目警示徽章、可折叠证据案例列表、内嵌 S11 回放摘要与按需 `Run S11 replay` 逐样本对比，以及 `Accept` / `Edit & accept` / `Dismiss` / `Snooze` / `Rollback`。遇 `409` 修订号冲突时刷新最新配置与提案列表，绝不静默重放过期变更。
-   - **经验知识列表**：按状态筛选、限定已授权工作区新建/编辑条目、展示来源 `evidenceEpisodeIds`、支持 `Active` / `Stale` / `Disable` 状态切换与删除。
-   - **显式历史回溯与样本清空**：提供已授权工作区多选、`sinceDays`（`1..90`）与 `maxSessions`（`1..200`）边界校验、显式 `Backfill history` 触发及扫描/新增/跳过统计、分页样本浏览与两步确认清空样本。
-3. **底部自然语言管理栏（`InboxManageBar.tsx`）**：在调度模式启用且检测到第二阶段端点时固定在底部。提交到 `POST /daemon/inbox/agent/manage`，分别渲染带真实 `caseIds` / `episodeIds` / `policyIds` 引用的纯文本只读答复，或展示 `operation`、`summary`、`diffPreview`、内嵌 S11 回放影响（含误触发警示）与过期时间的两步确认卡片，经操作者显式点击确认后携带当前 `settingsRevision` 调用 `POST /daemon/inbox/agent/manage/apply`（遇 `409` 刷新不重放）。
+   - **策略提案列表**：按工作区和状态筛选；展示支持样本数、一致率、反例数、`falsePositiveCount > 0` 醒目警示徽章、可折叠证据案例列表、内嵌 S11 回放摘要与按需 `Run S11 replay` 逐样本对比，以及 `Accept` / `Edit & accept` / `Dismiss` / `Snooze` / `Rollback`。回放结果与候选策略及配置修订号绑定，取消编辑或冲突刷新后不会覆盖原提案摘要。`experience_candidate` 提案在采纳前展示待写入经验的标题、指导内容、适用范围与事件类型。遇 `409` 修订号冲突时刷新最新配置与提案列表，绝不静默重放过期变更。
+   - **经验知识列表**：按状态筛选、限定已授权工作区新建/编辑条目、展示来源 `evidenceEpisodeIds`、支持 `Active` / `Stale` / `Disable` 状态切换与两步确认删除。
+   - **显式历史回溯与样本清空**：提供已授权工作区多选、`sinceDays`（`1..90`）与 `maxSessions`（`1..200`）边界校验、显式 `Backfill history` 触发及扫描/新增/跳过统计、分页样本浏览与两步确认清空样本。清空确认绑定首次点击时的工作区范围并在按钮旁展示，筛选或授权范围变化时撤销确认。
+3. **底部自然语言管理栏（`InboxManageBar.tsx`）**：在检测到第二阶段端点时固定在底部，可随可用高度收缩并保留操作行。提交到 `POST /daemon/inbox/agent/manage`，分别渲染带真实 `caseIds` / `episodeIds` / `policyIds` 引用的纯文本只读答复，或展示 `operation`、`summary`、`diffPreview`、内嵌 S11 回放影响（含误触发警示）与过期时间的两步确认卡片，经操作者显式点击确认后携带提案绑定的 `settingsRevision` 调用 `POST /daemon/inbox/agent/manage/apply`（遇 `409` 刷新不重放）；顶栏模式采用已提交配置。
 4. **`InboxSchedulerSettings.tsx` 可选学习配置块**：仅当第二阶段守护进程返回 `view.settings.learning` 时展示可折叠学习参数编辑与范围校验；第一阶段守护进程省略该字段时行为完全不变。
 5. **响应式零溢出**：统一使用 `min-w-0`、`max-w-full`、`flex-wrap` 与局部 `overflow-x-auto` 容器，确保桌面端（`1360x900`）与移动端（`390x844`）均为 `0px` 横向溢出。
 

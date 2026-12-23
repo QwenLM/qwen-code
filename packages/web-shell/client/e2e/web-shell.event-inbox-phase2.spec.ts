@@ -1,3 +1,9 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 import { expect, test } from './utils/test';
 import {
   createWebShellDaemonScenario,
@@ -351,7 +357,7 @@ for (const vp of viewports) {
           kind: 'proposal',
           proposal: {
             id: 'mp-1',
-            settingsRevision: revision,
+            settingsRevision: 7,
             operation: 'upsert_policy',
             summary: 'Tighten p1 to observe mode',
             diffPreview: '- mode: assist\n+ mode: observe',
@@ -469,12 +475,23 @@ for (const vp of viewports) {
     await assertZeroOverflow();
 
     await manageProposal
+      .getByRole('button', { name: 'Cancel', exact: true })
+      .click();
+    await expect(manageBar.getByTestId('inbox-manage-proposal')).toHaveCount(0);
+    expect(applyBodies).toHaveLength(0);
+
+    await manageInput.fill('Tighten p1 to observe');
+    await manageBar.getByRole('button', { name: 'Send', exact: true }).click();
+    await expect(manageBar.getByTestId('inbox-manage-proposal')).toContainText(
+      'Tighten p1 to observe',
+    );
+    await manageProposal
       .getByRole('button', { name: 'Confirm & apply', exact: true })
       .click();
     await expect(manageBar.getByTestId('inbox-manage-notice')).toContainText(
       'Change applied',
     );
-    expect(applyBodies).toEqual([{ proposalId: 'mp-1', settingsRevision: 4 }]);
+    expect(applyBodies).toEqual([{ proposalId: 'mp-1', settingsRevision: 7 }]);
     await assertZeroOverflow();
   });
 
@@ -547,3 +564,121 @@ for (const vp of viewports) {
     await expect(agent.getByTestId('inbox-manage-bar')).toHaveCount(0);
   });
 }
+
+test('Inbox Agent Phase 2 landscape (844x390): manage confirmation stays reachable without horizontal overflow', async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 844, height: 390 });
+  await installMockDaemon(
+    page,
+    createWebShellDaemonScenario({
+      workspaceCwd,
+      sessionId: 'idle-session',
+      sessions: createBaseSessions(),
+      capabilities: {
+        workspaces: [
+          { id: 'project', cwd: workspaceCwd, trusted: true, primary: true },
+        ],
+      },
+    }),
+    { baseURL: String(testInfo.project.use.baseURL) },
+  );
+  const applyBodies: unknown[] = [];
+  const settingsView = (revision: number) => ({
+    revision,
+    settings: baseSettings,
+    workspaceIds: ['project'],
+    modelServiceIds: ['model1'],
+  });
+  await page.route('**/daemon/inbox/agent', (route) =>
+    route.fulfill({
+      json: { models: [{ id: 'model1', label: 'Model 1' }], messages: [] },
+    }),
+  );
+  await page.route('**/daemon/inbox/agent/**', (route) => {
+    const req = route.request();
+    const url = new URL(req.url());
+    const sub = url.pathname.replace(/^.*\/daemon\/inbox\/agent/, '');
+    const method = req.method();
+    const reply = (json: unknown, status = 200) =>
+      route.fulfill({ status, json });
+    if (sub === '/settings' && method === 'GET') return reply(settingsView(4));
+    if (sub === '/status' && method === 'GET') {
+      return reply({
+        mode: 'assist',
+        queued: 0,
+        running: 0,
+        callsLastHour: 1,
+        createdLastDay: 0,
+      });
+    }
+    if (sub === '/cases' && method === 'GET') return reply({ items: [] });
+    if (sub === '/learning/proposals' && method === 'GET') {
+      return reply({ items: [] });
+    }
+    if (sub === '/learning/experience' && method === 'GET') {
+      return reply({ items: [] });
+    }
+    if (sub === '/learning/episodes' && method === 'GET') {
+      return reply({ items: [] });
+    }
+    if (sub === '/manage' && method === 'POST') {
+      return reply({
+        kind: 'proposal',
+        proposal: {
+          id: 'mp-landscape',
+          settingsRevision: 9,
+          operation: 'upsert_policy',
+          summary: 'Tighten p1 to observe mode',
+          diffPreview: '- mode: assist\n+ mode: observe',
+          replayReport: sampleReplayReport,
+          expiresAt: Date.now() + 600_000,
+        },
+      });
+    }
+    if (sub === '/manage/apply' && method === 'POST') {
+      applyBodies.push(req.postDataJSON());
+      return reply({ applied: true, settingsView: settingsView(5) });
+    }
+    return route.fulfill({ status: 404, json: {} });
+  });
+
+  await page.goto('/event-inbox');
+  const agent = page.getByRole('region', { name: 'Inbox Agent' });
+  await expect(agent).toBeVisible();
+  const manageBar = agent.getByTestId('inbox-manage-bar');
+  await manageBar
+    .getByLabel('Manage policies and learning')
+    .fill('Tighten p1 to observe');
+  await manageBar.getByRole('button', { name: 'Send', exact: true }).click();
+  const proposal = manageBar.getByTestId('inbox-manage-proposal');
+  await expect(proposal).toBeVisible();
+  const confirm = proposal.getByRole('button', {
+    name: 'Confirm & apply',
+    exact: true,
+  });
+  const cancel = proposal.getByRole('button', { name: 'Cancel', exact: true });
+  await expect(confirm).toBeVisible();
+  await expect(cancel).toBeVisible();
+  for (const button of [confirm, cancel]) {
+    const box = await button.boundingBox();
+    expect(box).not.toBeNull();
+    expect(box!.y).toBeGreaterThanOrEqual(0);
+    expect(box!.y + box!.height).toBeLessThanOrEqual(390);
+    expect(box!.x + box!.width).toBeLessThanOrEqual(844);
+  }
+  const docOverflow = await page.evaluate(
+    () =>
+      document.documentElement.scrollWidth -
+      document.documentElement.clientWidth,
+  );
+  expect(docOverflow).toBeLessThanOrEqual(1);
+
+  await confirm.click();
+  await expect(manageBar.getByTestId('inbox-manage-notice')).toContainText(
+    'Change applied',
+  );
+  expect(applyBodies).toEqual([
+    { proposalId: 'mp-landscape', settingsRevision: 9 },
+  ]);
+});

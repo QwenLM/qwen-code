@@ -4,39 +4,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-type Check<T> = (value: unknown) => value is T;
-type Value<C> = C extends Check<infer T> ? T : never;
-type Fields = Record<string, Check<unknown>>;
-type Shape<F extends Fields> = {
-  [K in keyof F as undefined extends Value<F[K]> ? never : K]: Value<F[K]>;
-} & {
-  [K in keyof F as undefined extends Value<F[K]> ? K : never]?: Value<F[K]>;
-};
-
-function object<F extends Fields>(fields: F): Check<Shape<F>> {
-  const entries = Object.entries(fields);
-  return (v): v is Shape<F> =>
-    typeof v === 'object' &&
-    v !== null &&
-    !Array.isArray(v) &&
-    Object.keys(v).every((k) => Object.hasOwn(fields, k)) &&
-    entries.every(([k, check]) => check((v as Record<string, unknown>)[k]));
-}
-function optional<T>(check: Check<T>): Check<T | undefined> {
-  return (v): v is T | undefined => v === undefined || check(v);
-}
-function array<T>(check: Check<T>): Check<T[]> {
-  return (v): v is T[] => Array.isArray(v) && v.every(check);
-}
-function choice<T extends string>(...values: T[]): Check<T> {
-  return (v): v is T => values.includes(v as T);
-}
-function parse<T>(check: Check<T>) {
-  return (v: unknown): T => {
-    if (!check(v)) throw new Error('Invalid Inbox Agent response');
-    return v;
-  };
-}
+import {
+  array,
+  choice,
+  object,
+  optional,
+  parse,
+  type Value,
+} from './inbox-validators.js';
 function createValidators() {
   const text = (v: unknown): v is string => typeof v === 'string';
   const id = (v: unknown): v is string => text(v) && v.length > 0;

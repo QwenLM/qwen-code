@@ -15,17 +15,10 @@ import { useI18n } from '../../i18n';
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
-import { ReplaySummaryBlock } from './InboxLearningPanel';
+import { errorStatus } from './inbox-error-status';
+import { ReplaySummaryBlock } from './ReplaySummaryBlock';
 
 const row = 'flex min-w-0 flex-wrap items-center gap-1.5';
-
-function errorStatus(error: unknown): number | undefined {
-  if (typeof error === 'object' && error !== null && 'status' in error) {
-    const status = (error as { status?: unknown }).status;
-    return typeof status === 'number' ? status : undefined;
-  }
-  return undefined;
-}
 
 export function InboxManageBar({
   client,
@@ -145,7 +138,7 @@ export function InboxManageBar({
 
   return (
     <div
-      className="min-w-0 max-w-full shrink-0 space-y-2 border-t pt-2 text-xs [overflow-wrap:anywhere]"
+      className="flex min-h-0 min-w-0 max-w-full flex-col gap-2 border-t pt-2 text-xs [overflow-wrap:anywhere]"
       data-testid="inbox-manage-bar"
     >
       {notice && (
@@ -164,7 +157,7 @@ export function InboxManageBar({
 
       {reply && (
         <div
-          className="flex max-h-72 min-w-0 max-w-full flex-col gap-2 rounded-md border bg-background p-2.5"
+          className="flex min-h-0 max-h-72 min-w-0 max-w-full flex-col gap-2 rounded-md border bg-background p-2.5"
           data-testid={
             reply.kind === 'answer'
               ? 'inbox-manage-answer'
@@ -270,7 +263,7 @@ export function InboxManageBar({
       )}
 
       <form
-        className="flex min-w-0 max-w-full gap-1.5"
+        className="flex min-w-0 max-w-full shrink-0 gap-1.5"
         onSubmit={(event) => {
           event.preventDefault();
           void submitMessage();
