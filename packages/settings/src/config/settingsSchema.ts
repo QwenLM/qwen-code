@@ -16,6 +16,7 @@ import {
 import { SKILL_SETTINGS_PROPERTIES } from './skill-settings-schema.js';
 import { MANAGED_SETTINGS_SCHEMA } from './managed-settings-schema.js';
 import { SERVE_AUTOFIX_PR_SETTING } from './serve-autofix-pr-schema.js';
+import { SERVE_INBOX_AGENT_SETTING } from './serve-inbox-agent-schema.js';
 import { SERVE_INBOX_AUTOPILOT_SETTING } from './serve-inbox-autopilot-schema.js';
 import { SERVE_OAUTH_SETTING_SCHEMA } from './serve-oauth-settings-schema.js';
 import { AUTOFIX_PR_SETTINGS_SCHEMA } from './settings-schema-autofix-pr.js';
@@ -480,6 +481,7 @@ const SETTINGS_SCHEMA = {
       oauth: SERVE_OAUTH_SETTING_SCHEMA,
       autofixPr: SERVE_AUTOFIX_PR_SETTING,
       inboxAutopilot: SERVE_INBOX_AUTOPILOT_SETTING,
+      inboxAgent: SERVE_INBOX_AGENT_SETTING,
     },
   },
 
@@ -1974,6 +1976,17 @@ const SETTINGS_SCHEMA = {
     default: '',
     description:
       'Model used by the built-in image_gen tool. Set with /model --image. The selected route must set supportsImageGeneration: true (or legacy imageOnly: true) in modelProviders.',
+    showInDialog: false,
+  },
+
+  videoModel: {
+    type: 'string',
+    label: 'Video Model',
+    category: 'Model',
+    requiresRestart: false,
+    default: '',
+    description:
+      'Model for video_gen. Configure videoOnly, videoProtocol, baseUrl and envKey in modelProviders, then select with /model --video.',
     showInDialog: false,
   },
 

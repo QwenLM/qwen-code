@@ -24,8 +24,10 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /** The shipped distribution stands in for an older build facing a database a newer build migrated. */
 class ManagedSchemaCompatibleMigrationTest {
-    static final String COMPATIBLE_V10 = "V10__compat_add_turn_note.sql";
-    static final String V10_SQL =
+    static final int NEXT_VERSION = Integer.parseInt(ManagedSchema.latestVersion()) + 1;
+    static final int FOLLOWING_VERSION = NEXT_VERSION + 1;
+    static final String COMPATIBLE_NEXT = "V" + NEXT_VERSION + "__compat_add_turn_note.sql";
+    static final String NEXT_SQL =
             """
             ALTER TABLE ma_turn ADD COLUMN turn_note VARCHAR(64) NULL;
 
@@ -39,13 +41,16 @@ class ManagedSchemaCompatibleMigrationTest {
                 PRIMARY KEY (note_id)
             ) ENGINE=InnoDB;
             """;
-    static final String REQUIRED_COLUMN_V10 = "V10__compat_add_required_note.sql";
+    static final String REQUIRED_COLUMN_NEXT =
+            "V" + NEXT_VERSION + "__compat_add_required_note.sql";
     static final String REQUIRED_COLUMN_SQL =
             "ALTER TABLE ma_turn ADD COLUMN required_note VARCHAR(64) NOT NULL;\n";
-    static final String LITERAL_NULL_DEFAULT_V10 = "V10__compat_add_literal_null_note.sql";
+    static final String LITERAL_NULL_DEFAULT_NEXT =
+            "V" + NEXT_VERSION + "__compat_add_literal_null_note.sql";
     static final String LITERAL_NULL_DEFAULT_SQL =
             "ALTER TABLE ma_turn ADD COLUMN literal_note VARCHAR(64) NOT NULL DEFAULT 'NULL';\n";
-    static final String DROPPED_COLUMN_V10 = "V10__compat_drop_turn_column.sql";
+    static final String DROPPED_COLUMN_NEXT =
+            "V" + NEXT_VERSION + "__compat_drop_turn_column.sql";
     static final String DROPPED_COLUMN_SQL =
             "ALTER TABLE ma_turn DROP COLUMN payload_digest;\n";
 
@@ -53,7 +58,7 @@ class ManagedSchemaCompatibleMigrationTest {
     void shippedDistributionStartsOnACompatibleNewerSchemaWithoutMigrating(@TempDir Path tempDir)
             throws Exception {
         DataSource source = source();
-        applyNewer(source, tempDir, Map.of(COMPATIBLE_V10, V10_SQL));
+        applyNewer(source, tempDir, Map.of(COMPATIBLE_NEXT, NEXT_SQL));
         var history = history(source);
 
         startShipped(source);
@@ -68,11 +73,12 @@ class ManagedSchemaCompatibleMigrationTest {
     void refusesTheSameNewerMigrationWithoutTheCompatibleMarker(@TempDir Path tempDir)
             throws Exception {
         DataSource source = source();
-        applyNewer(source, tempDir, Map.of("V10__add_turn_note.sql", V10_SQL));
+        applyNewer(source, tempDir, Map.of("V" + NEXT_VERSION + "__add_turn_note.sql", NEXT_SQL));
 
         assertThatThrownBy(() -> startShipped(source))
                 .isInstanceOf(IllegalStateException.class)
-                .hasMessageContaining("Database schema version 10 is newer than or unsupported");
+                .hasMessageContaining(
+                        "Database schema version " + NEXT_VERSION + " is newer than or unsupported");
         assertThatThrownBy(() -> ManagedSchema.validate(source))
                 .isInstanceOf(IllegalStateException.class);
     }
@@ -80,9 +86,10 @@ class ManagedSchemaCompatibleMigrationTest {
     @Test
     void refusesACompatibleMigrationThatDidNotSucceed(@TempDir Path tempDir) throws Exception {
         DataSource source = source();
-        applyNewer(source, tempDir, Map.of(COMPATIBLE_V10, V10_SQL));
+        applyNewer(source, tempDir, Map.of(COMPATIBLE_NEXT, NEXT_SQL));
         new JdbcTemplate(source).update(
-                "UPDATE flyway_schema_history SET success = FALSE WHERE version = '10'");
+                "UPDATE flyway_schema_history SET success = FALSE WHERE version = ?",
+                String.valueOf(NEXT_VERSION));
 
         assertThatThrownBy(() -> startShipped(source))
                 .isInstanceOf(IllegalStateException.class)
@@ -96,13 +103,16 @@ class ManagedSchemaCompatibleMigrationTest {
             throws Exception {
         DataSource source = source();
         var migrations = new LinkedHashMap<String, String>();
-        migrations.put(COMPATIBLE_V10, V10_SQL);
-        migrations.put("V11__add_turn_flag.sql", "ALTER TABLE ma_turn ADD COLUMN turn_flag INT NULL;\n");
+        migrations.put(COMPATIBLE_NEXT, NEXT_SQL);
+        migrations.put(
+                "V" + FOLLOWING_VERSION + "__add_turn_flag.sql",
+                "ALTER TABLE ma_turn ADD COLUMN turn_flag INT NULL;\n");
         applyNewer(source, tempDir, migrations);
 
         assertThatThrownBy(() -> startShipped(source))
                 .isInstanceOf(IllegalStateException.class)
-                .hasMessageContaining("Database schema version 10 is newer than or unsupported")
+                .hasMessageContaining(
+                        "Database schema version " + NEXT_VERSION + " is newer than or unsupported")
                 .hasMessageContaining("only when every newer migration is marked compatible");
     }
 
@@ -110,7 +120,7 @@ class ManagedSchemaCompatibleMigrationTest {
     void refusesACompatibleMigrationThatAddsARequiredColumnWithoutADefault(@TempDir Path tempDir)
             throws Exception {
         DataSource source = source();
-        applyNewer(source, tempDir, Map.of(REQUIRED_COLUMN_V10, REQUIRED_COLUMN_SQL));
+        applyNewer(source, tempDir, Map.of(REQUIRED_COLUMN_NEXT, REQUIRED_COLUMN_SQL));
 
         assertRequiredColumnRefused(source);
     }
@@ -123,7 +133,7 @@ class ManagedSchemaCompatibleMigrationTest {
                 source,
                 tempDir,
                 Map.of(
-                        REQUIRED_COLUMN_V10,
+                        REQUIRED_COLUMN_NEXT,
                         "ALTER TABLE ma_turn ADD COLUMN required_note VARCHAR(64) NOT NULL DEFAULT NULL;\n"));
 
         assertRequiredColumnRefused(source);
@@ -138,7 +148,7 @@ class ManagedSchemaCompatibleMigrationTest {
     void admitsACompatibleMigrationWithLiteralStringNullDefault(@TempDir Path tempDir)
             throws Exception {
         DataSource source = source();
-        applyNewer(source, tempDir, Map.of(LITERAL_NULL_DEFAULT_V10, LITERAL_NULL_DEFAULT_SQL));
+        applyNewer(source, tempDir, Map.of(LITERAL_NULL_DEFAULT_NEXT, LITERAL_NULL_DEFAULT_SQL));
 
         assertLiteralNullDefaultAdmitted(source);
     }
@@ -158,17 +168,22 @@ class ManagedSchemaCompatibleMigrationTest {
             applyNewer(
                     source,
                     tempDir.resolve(ddlCase[0]),
-                    Map.of("V10__add_turn_index.sql", ddlCase[1]));
+                    Map.of("V" + NEXT_VERSION + "__add_turn_index.sql", ddlCase[1]));
 
             assertThatThrownBy(() -> startShipped(source))
                     .as(ddlCase[0] + " flyway")
                     .isInstanceOf(IllegalStateException.class)
-                    .hasMessageContaining("Database schema version 10 is newer than or unsupported");
+                    .hasMessageContaining(
+                            "Database schema version "
+                                    + NEXT_VERSION
+                                    + " is newer than or unsupported");
             assertThatThrownBy(() -> ManagedSchema.initialize(source))
                     .as(ddlCase[0] + " initialize")
                     .isInstanceOf(IllegalStateException.class)
                     .hasRootCauseMessage(
-                            "Database schema version 10 is newer than or unsupported by this server"
+                            "Database schema version "
+                                    + NEXT_VERSION
+                                    + " is newer than or unsupported by this server"
                                     + " distribution (latest supported: "
                                     + ManagedSchema.latestVersion()
                                     + "); an older distribution starts only when every newer"
@@ -177,7 +192,9 @@ class ManagedSchemaCompatibleMigrationTest {
                     .as(ddlCase[0] + " validate")
                     .isInstanceOf(IllegalStateException.class)
                     .hasRootCauseMessage(
-                            "Database schema version 10 is newer than or unsupported by this server"
+                            "Database schema version "
+                                    + NEXT_VERSION
+                                    + " is newer than or unsupported by this server"
                                     + " distribution (latest supported: "
                                     + ManagedSchema.latestVersion()
                                     + "); an older distribution starts only when every newer"
@@ -195,7 +212,10 @@ class ManagedSchemaCompatibleMigrationTest {
                     PRIMARY KEY (note_id)
                 ) ENGINE=InnoDB;
                 """;
-        applyNewer(source, tempDir, Map.of("V10__compat_add_rogue_table.sql", rogueTableSql));
+        applyNewer(
+                source,
+                tempDir,
+                Map.of("V" + NEXT_VERSION + "__compat_add_rogue_table.sql", rogueTableSql));
 
         assertThatThrownBy(() -> startShipped(source))
                 .isInstanceOf(IllegalStateException.class)
@@ -219,14 +239,16 @@ class ManagedSchemaCompatibleMigrationTest {
         applyNewerWithFlywayOnly(
                 droppedColumnSource,
                 tempDir.resolve("drop-column"),
-                Map.of(DROPPED_COLUMN_V10, DROPPED_COLUMN_SQL));
+                Map.of(DROPPED_COLUMN_NEXT, DROPPED_COLUMN_SQL));
         assertDroppedColumnRefused(droppedColumnSource);
 
         DataSource droppedTableSource = source();
         applyNewerWithFlywayOnly(
                 droppedTableSource,
                 tempDir.resolve("drop-table"),
-                Map.of("V10__compat_drop_public_event.sql", "DROP TABLE ma_public_event;\n"));
+                Map.of(
+                        "V" + NEXT_VERSION + "__compat_drop_public_event.sql",
+                        "DROP TABLE ma_public_event;\n"));
         assertThatThrownBy(() -> startShipped(droppedTableSource))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessage("Managed schema validation failed")
@@ -246,7 +268,7 @@ class ManagedSchemaCompatibleMigrationTest {
     void ignoresFlywaySchemaCreationRowAndRefusesUnrecognizedRepeatableMigration(
             @TempDir Path tempDir) throws Exception {
         DataSource source = source();
-        applyNewer(source, tempDir, Map.of(COMPATIBLE_V10, V10_SQL));
+        applyNewer(source, tempDir, Map.of(COMPATIBLE_NEXT, NEXT_SQL));
         JdbcTemplate jdbc = new JdbcTemplate(source);
         jdbc.update(
                 "INSERT INTO flyway_schema_history (installed_rank, version, description, type,"
@@ -283,7 +305,7 @@ class ManagedSchemaCompatibleMigrationTest {
     void refusesMissingShippedMigrationEvenWhenNewerMigrationIsCompatible(@TempDir Path tempDir)
             throws Exception {
         DataSource source = source();
-        applyNewer(source, tempDir.resolve("applied"), Map.of(COMPATIBLE_V10, V10_SQL));
+        applyNewer(source, tempDir.resolve("applied"), Map.of(COMPATIBLE_NEXT, NEXT_SQL));
 
         List<ManagedSchema.MigrationScript> shipped = ManagedSchema.migrations();
         ManagedSchema.MigrationScript omitted = shipped.get(shipped.size() - 2);
@@ -313,7 +335,7 @@ class ManagedSchemaCompatibleMigrationTest {
     @Test
     void refusesACompatibleNewerCatalogWithoutFlywayHistory() {
         DataSource source = source();
-        List<ManagedSchema.MigrationScript> chain = newerChain(Map.of(COMPATIBLE_V10, V10_SQL));
+        List<ManagedSchema.MigrationScript> chain = newerChain(Map.of(COMPATIBLE_NEXT, NEXT_SQL));
         ManagedSchema.initialize(source, chain, ManagedSchema.canonicalTargetTables(chain));
 
         assertThatThrownBy(() -> startShipped(source))
