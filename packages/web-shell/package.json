@@ -1,6 +1,6 @@
 {
   "name": "@qwen-code/web-shell",
-  "version": "0.30.6",
+  "version": "0.31.0",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/QwenLM/qwen-code.git",
@@ -93,6 +93,7 @@
     "shiki": "^1.29.2",
     "ssf": "0.11.2",
     "tailwind-merge": "^3.6.0",
+    "tldts": "^6.1.86",
     "turndown": "^7.2.4",
     "vaul": "^1.1.2"
   },

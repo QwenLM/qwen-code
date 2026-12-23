@@ -866,11 +866,16 @@ describe('EventInboxPanel', () => {
     );
 
     expect(screen.getByText('事件收件箱')).toBeTruthy();
-    const cards = await screen.findAllByTestId('event-inbox-card');
-    expect(cards).toHaveLength(3);
+    const primaryCards = await screen.findAllByTestId('event-inbox-card');
+    expect(primaryCards).toHaveLength(2);
+    expect(
+      screen
+        .getByTestId('event-inbox-merged-group')
+        .getAttribute('data-expanded'),
+    ).toBe('false');
 
     // Click voice error card -> fallback detail + Open in main view.
-    const voiceCard = cards.find(
+    const voiceCard = primaryCards.find(
       (el) => el.getAttribute('data-event-kind') === 'turn_errored',
     )!;
     fireEvent.click(voiceCard);
@@ -885,7 +890,7 @@ describe('EventInboxPanel', () => {
     );
 
     // Click daemon issue card -> diagnostic card + Open Daemon Status.
-    const issueCard = cards.find(
+    const issueCard = primaryCards.find(
       (el) => el.getAttribute('data-event-kind') === 'daemon_issue',
     )!;
     fireEvent.click(issueCard);
@@ -895,7 +900,9 @@ describe('EventInboxPanel', () => {
     fireEvent.click(screen.getByTestId('event-inbox-open-daemon-status'));
     expect(onOpenDaemonStatus).toHaveBeenCalledTimes(1);
 
-    // Inline archive action on merged PR cleanup card.
+    // Expand merged PR cleanup group -> reveals merged card and inline archive action.
+    fireEvent.click(screen.getByTestId('event-inbox-merged-group-toggle'));
+    expect(screen.getAllByTestId('event-inbox-card')).toHaveLength(3);
     const archiveBtn = screen.getByTestId('event-inbox-card-archive');
     fireEvent.click(archiveBtn);
     expect(mocks.archiveSessionsData).not.toHaveBeenCalled();
@@ -918,6 +925,10 @@ describe('EventInboxPanel', () => {
         hasTurnError: true,
       }),
     ];
+    // Collide the outer workspace session id with the standalone card so a
+    // misreported standalone live report would incorrectly suspend outer SSE.
+    mocks.outerConnection.sessionId = 'st-err-1';
+    mocks.outerConnection.sessionContext = undefined;
 
     render(
       <I18nProvider language="en">
@@ -935,6 +946,7 @@ describe('EventInboxPanel', () => {
     const lastMount = mocks.mountedProviders.at(-1);
     expect(lastMount?.workspaceCwd).toBeUndefined();
     expect(lastMount?.sessionContext).toEqual({ kind: 'standalone' });
+    expect(mocks.suspendOuterSseCalls.at(-1)).toBe(false);
 
     const splitter = screen.getByTestId('event-inbox-splitter');
     expect(splitter.getAttribute('aria-valuenow')).toBe('40');

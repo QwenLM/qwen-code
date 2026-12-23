@@ -258,6 +258,29 @@ describe('countActiveOverviewFilters and sort helpers', () => {
     ).toBe(6);
   });
 
+  it('counts stack grouping and stack-only as local view filters', () => {
+    const base = {
+      statusFilter: 'all' as SessionOverviewFilter,
+      excludedWorkspaceCount: 0,
+      model: '',
+      channel: '',
+      groupByParent: false,
+      sorting: [],
+    };
+    expect(countActiveOverviewFilters({ ...base, groupByStack: true })).toBe(1);
+    expect(countActiveOverviewFilters({ ...base, stackOnly: true })).toBe(1);
+    expect(
+      countActiveOverviewFilters({
+        ...base,
+        groupByStack: true,
+        stackOnly: true,
+      }),
+    ).toBe(2);
+    expect(countActiveOverviewFilters({ ...base, groupByParent: true })).toBe(
+      1,
+    );
+  });
+
   it('excludes inapplicable filter sections when counting active filters', () => {
     expect(
       countActiveOverviewFilters({
@@ -731,6 +754,69 @@ describe('OverviewMobileToolbar & OverviewFilterSheet', () => {
     expect(props.onExcludedWorkspaceCwdsChange).not.toHaveBeenCalled();
     expect(props.onStatusFilterChange).not.toHaveBeenCalled();
   });
+
+  it('offers stack grouping and stack-only controls in the filter sheet and resets them', () => {
+    const onGroupByStackChange = vi.fn();
+    const onStackOnlyChange = vi.fn();
+    renderToolbar({
+      statusFilter: 'all',
+      excludedWorkspaceCwds: new Set(),
+      groupByParent: false,
+      groupByStack: false,
+      stackOnly: false,
+      onGroupByStackChange,
+      onStackOnlyChange,
+      sorting: [],
+    });
+
+    clickSel(container, '[data-web-shell-overview-mobile-filter-trigger]');
+    const sheet = byAttr(portalRoot, '[data-web-shell-overview-filter-sheet]');
+    clickSel(sheet, '[data-web-shell-overview-sheet-group="stack"]');
+    expect(onGroupByStackChange).toHaveBeenCalledWith(true);
+    const stackOnlyButton = byAttr<HTMLButtonElement>(
+      sheet,
+      '[data-web-shell-overview-sheet-stack-only]',
+    );
+    expect(stackOnlyButton.getAttribute('aria-pressed')).toBe('false');
+    act(() => stackOnlyButton.click());
+    expect(onStackOnlyChange).toHaveBeenCalledWith(true);
+
+    onGroupByStackChange.mockClear();
+    onStackOnlyChange.mockClear();
+    renderToolbar({
+      statusFilter: 'all',
+      excludedWorkspaceCwds: new Set(),
+      groupByParent: false,
+      groupByStack: true,
+      stackOnly: true,
+      onGroupByStackChange,
+      onStackOnlyChange,
+      sorting: [],
+    });
+    expect(
+      byAttr(container, '[data-web-shell-overview-mobile-filter-count]')
+        .textContent,
+    ).toBe('2');
+    const activeSheet = byAttr(
+      portalRoot,
+      '[data-web-shell-overview-filter-sheet]',
+    );
+    expect(
+      byAttr(
+        activeSheet,
+        '[data-web-shell-overview-sheet-group="stack"]',
+      ).getAttribute('aria-pressed'),
+    ).toBe('true');
+    expect(
+      byAttr<HTMLButtonElement>(
+        activeSheet,
+        '[data-web-shell-overview-sheet-stack-only]',
+      ).getAttribute('aria-pressed'),
+    ).toBe('true');
+    clickSel(activeSheet, '[data-web-shell-overview-filter-reset]');
+    expect(onGroupByStackChange).toHaveBeenCalledWith(false);
+    expect(onStackOnlyChange).toHaveBeenCalledWith(false);
+  });
 });
 
 describe('OverviewModelControls switchOnly mode', () => {
@@ -945,6 +1031,81 @@ describe('SessionOverviewPanel narrow viewport wiring', () => {
         (b) => b.textContent === 'Switch model',
       ),
     ).toBeDefined();
+  });
+
+  it('keeps the view switch in the mobile toolbar and hides list-only filters in cards view', async () => {
+    await mountOverview(true);
+    expect(
+      container.querySelector('[data-testid="overview-view-list"]'),
+    ).not.toBeNull();
+    const cardsSwitch = container.querySelector(
+      '[data-testid="overview-view-cards"]',
+    ) as HTMLButtonElement | null;
+    expect(cardsSwitch).not.toBeNull();
+    expect(
+      container.querySelector('[data-web-shell-overview-mobile-quick-filters]'),
+    ).not.toBeNull();
+
+    clickSel(container, '[data-testid="overview-view-cards"]');
+    expect(
+      container.querySelector('[data-testid="live-monitor-grid"]'),
+    ).not.toBeNull();
+    expect(
+      container.querySelector('[data-web-shell-overview-mobile-quick-filters]'),
+    ).toBeNull();
+    expect(
+      container.querySelector('[data-web-shell-overview-mobile-toolbar]'),
+    ).not.toBeNull();
+    expect(cardsSwitch?.getAttribute('data-state')).toBe('on');
+  });
+
+  it('drops the active mobile triage filter and renders all searched cards in cards view', async () => {
+    sessionsState = {
+      loading: false,
+      sessions: [
+        {
+          sessionId: 'q-1',
+          workspaceCwd: '/ws-primary',
+          displayName: 'Question session',
+          updatedAt: '2026-12-17T10:00:00.000Z',
+          hasActivePrompt: true,
+          isWaitingForUserQuestion: true,
+        },
+        {
+          sessionId: 'p-1',
+          workspaceCwd: '/ws-primary',
+          displayName: 'Plain session',
+          updatedAt: '2026-12-17T09:00:00.000Z',
+          hasActivePrompt: true,
+        },
+      ],
+    };
+    await mountOverview(true);
+    clickSel(container, '[data-web-shell-overview-triage-filter="question"]');
+    expect(
+      Array.from(
+        container.querySelectorAll('[data-web-shell-session-title]'),
+      ).map((el) => el.textContent?.trim()),
+    ).toEqual(['Question session']);
+
+    clickSel(container, '[data-testid="overview-view-cards"]');
+    expect(
+      container.querySelector('[data-testid="live-monitor-grid"]'),
+    ).not.toBeNull();
+    expect(
+      container.querySelectorAll('[data-testid="live-monitor-card"]'),
+    ).toHaveLength(2);
+    expect(
+      container.querySelector('[data-web-shell-overview-triage]'),
+    ).toBeNull();
+    clickSel(container, '[data-web-shell-overview-mobile-filter-trigger]');
+    const sheet = byAttr(portalRoot, '[data-web-shell-overview-filter-sheet]');
+    expect(
+      byAttr(sheet, '[data-web-shell-overview-filter-apply]').textContent,
+    ).toBe('Done');
+    expect(
+      sheet.querySelector('[data-web-shell-overview-sheet-section="status"]'),
+    ).toBeNull();
   });
 
   it('keeps the full desktop toolbar intact at 768px and above', async () => {

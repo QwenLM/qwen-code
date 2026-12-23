@@ -24,6 +24,13 @@ function arPlural(count, zero, one, two, few, many, other) {
 }
 
 export default {
+  Usage: 'الاستخدام',
+  Account: 'الحساب',
+  'Subscription plan': 'خطة الاشتراك',
+  'Remaining credits': 'الرصيد المتبقي',
+  'Credits exhausted': 'نفد الرصيد',
+  'Estimated weekly reset': 'التجديد الأسبوعي المتوقع',
+  'Weekly reset': 'التجديد الأسبوعي',
   user: 'مستخدم',
   assistant: 'مساعد',
   thinking: 'تفكير',
@@ -341,6 +348,8 @@ export default {
   'toolDisplayName.ExitWorktree': 'خروج من Worktree',
   'toolDisplayName.Workflow': 'سير العمل',
   'toolDisplayName.ReadMcpResource': 'قراءة مورد MCP',
+  'toolDisplayName.McpEvents': 'عرض أحداث MCP',
+  'toolDisplayName.SubscribeMcpEvent': 'الاشتراك في حدث MCP',
   'toolDisplayName.ImageGen': 'توليد صورة',
   'toolDisplayName.DownsampleImage': 'تقليل دقة الصورة',
   'toolDisplayName.DownscaleVideo': 'تقليل دقة الفيديو',
@@ -452,7 +461,6 @@ export default {
   Auth: 'المصادقة',
   Model: 'النموذج',
   'Fast Model': 'النموذج السريع',
-  'Agent Loop': 'حلقة الوكيل',
   Sandbox: 'بيئة العزل',
   'Session ID': 'معرّف الجلسة',
   'Base URL': 'عنوان URL الأساسي',
@@ -547,6 +555,8 @@ export default {
     'لا يمكن الإرجاع إلى جولة تم ضغطها. جرّب جولة أحدث.',
   'Cannot rewind the conversation to this turn: it no longer matches the model history (for example, after a retry). Try a more recent turn.':
     'لا يمكن إرجاع المحادثة إلى هذه الجولة: لم تعد تطابق سجل النموذج (مثلاً بعد إعادة محاولة). جرّب جولة أحدث.',
+  'Cannot safely restore {{files}}. The files changed or their history is incomplete.':
+    'لا يمكن استعادة {{files}} بأمان. تغيّرت الملفات أو أن سجلها غير مكتمل.',
   'File restore is unavailable for this turn (no captured file changes, or this turn predates the current session).':
     'استعادة الملفات غير متاحة لهذه الجولة (لا توجد تغييرات ملفات مسجلة، أو أن هذه الجولة تسبق الجلسة الحالية).',
   '(+{{insertions}} -{{deletions}} in {{count}} file)':
@@ -1503,11 +1513,12 @@ export default {
     'لم تطابق أي إدخالات ذاكرة تلقائية مدارة: {{query}}',
   'Bind a GitHub pull request to this session':
     'ربط طلب سحب GitHub (PR) بهذه الجلسة',
-  'Usage: /pr <number | url>': 'الاستخدام: /pr <number | url>',
+  'Usage: /pr [number | url | ~number | unbind <number | url>]':
+    'الاستخدام: /pr [number | url | ~number | unbind <number | url>]',
   'No PRs bound to this session.': 'لا توجد طلبات سحب (PR) مرتبطة بهذه الجلسة.',
   'Bound PRs: {{list}}': 'طلبات السحب المرتبطة: {{list}}',
-  'Invalid PR reference. Usage: /pr <number | url>':
-    'مرجع طلب سحب غير صالح. الاستخدام: /pr <number | url>',
+  'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url>]':
+    'مرجع طلب سحب غير صالح. الاستخدام: /pr [number | url | ~number | unbind <number | url>]',
   'Could not resolve PR #{{number}} via gh. Pass the full PR URL instead.':
     'تعذّر تحليل طلب السحب #{{number}} عبر gh. مرّر رابط طلب السحب الكامل بدلاً من ذلك.',
   'Bound PR #{{number}} to this session: {{url}}':
@@ -1517,6 +1528,14 @@ export default {
   'Failed to bind PR #{{number}}.': 'فشل ربط طلب السحب #{{number}}.',
   'Failed to bind PR #{{number}}: {{message}}':
     'فشل ربط طلب السحب #{{number}}: {{message}}',
+  'Unbound PR #{{number}} from this session: {{url}}':
+    'تم إلغاء ربط طلب السحب #{{number}} بهذه الجلسة: {{url}}',
+  'PR #{{number}} is not bound to this session.':
+    'طلب السحب #{{number}} غير مرتبط بهذه الجلسة.',
+  'PR #{{number}} is bound to a different URL on this session: {{url}}':
+    'طلب السحب #{{number}} مرتبط برابط مختلف في هذه الجلسة: {{url}}',
+  'Failed to unbind PR #{{number}}: {{message}}':
+    'فشل إلغاء ربط طلب السحب #{{number}}: {{message}}',
   'Could not read the PR bindings for this session.':
     'تعذّرت قراءة ارتباطات طلبات السحب لهذه الجلسة.',
   'GitHub CLI (gh) is unavailable or timed out. Pass the full PR URL to bind without it.':
@@ -1666,8 +1685,8 @@ export default {
     'تبديل النموذج لهذه الجلسة (--fast لنموذج الاقتراحات، --voice لنموذج التفريغ الصوتي، أو [model-id] للتبديل فورًا).',
   'Switch the model for this session (--fast for suggestion model, --voice for voice transcription model, --vision for the vision bridge model, --project to persist to project settings, --global to persist to user settings, [model-id] to switch immediately, or [model-id] [prompt] to run a one-off prompt on another model; the inline prompt is sent verbatim without @file expansion).':
     'تبديل النموذج لهذه الجلسة (--fast لنموذج الاقتراحات، --voice لنموذج التفريغ الصوتي، --vision لنموذج جسر الرؤية، --project للحفظ في إعدادات المشروع، --global للحفظ في إعدادات المستخدم، [model-id] للتبديل فورًا، أو [model-id] [prompt] لتشغيل مطالبة لمرة واحدة على نموذج آخر؛ تُرسل المطالبة المضمنة حرفيًا دون توسيع @file).',
-  'Switch the model for this session (--fast for suggestion model, --voice for voice transcription model, --vision for the vision bridge model, --compaction for chat compression model, --image for the image generation model, --project to persist to project settings, --global to persist to user settings, [model-id] to switch immediately, or [model-id] [prompt] to run a one-off prompt on another model; the inline prompt is sent verbatim without @file expansion).':
-    'تبديل النموذج لهذه الجلسة (--fast لنموذج الاقتراحات، --voice لنموذج التفريغ الصوتي، --vision لنموذج جسر الرؤية، --compaction لنموذج ضغط المحادثة، --image لنموذج توليد الصور، --project للحفظ في إعدادات المشروع، --global للحفظ في إعدادات المستخدم، [model-id] للتبديل فورًا، أو [model-id] [prompt] لتشغيل مطالبة لمرة واحدة على نموذج آخر؛ تُرسل المطالبة المضمنة حرفيًا دون توسيع @file).',
+  'Switch the model for this session (--fast for suggestion model, --voice for voice transcription model, --vision for the vision bridge model, --compaction for chat compression model, --image for the image generation model, --video for the video generation model, --project to persist to project settings, --global to persist to user settings, [model-id] to switch immediately, or [model-id] [prompt] to run a one-off prompt on another model; the inline prompt is sent verbatim without @file expansion).':
+    'تبديل النموذج لهذه الجلسة (--fast لنموذج الاقتراحات، --voice لنموذج التفريغ الصوتي، --vision لنموذج جسر الرؤية، --compaction لنموذج ضغط المحادثة، --image لنموذج توليد الصور، --video لنموذج توليد الفيديو، --project للحفظ في إعدادات المشروع، --global للحفظ في إعدادات المستخدم، [model-id] للتبديل فورًا، أو [model-id] [prompt] لتشغيل مطالبة لمرة واحدة على نموذج آخر؛ تُرسل المطالبة المضمنة حرفيًا دون توسيع @file).',
   "Inline one-shot override isn't supported in this mode — run '/model {{model}}' first, then send your prompt.":
     "التبديل المضمن لمرة واحدة غير مدعوم في هذا الوضع — شغّل '/model {{model}}' أولاً، ثم أرسل مطالبتك.",
   "Inline one-shot override can't switch providers. '{{model}}' belongs to a different provider — run '/model {{model}}' first, then send your prompt.":
@@ -1690,6 +1709,14 @@ export default {
     'حفظ اختيار النموذج في إعدادات المستخدم (النطاق العام)',
   'Select Fast Model': 'اختر النموذج السريع',
   'Select Vision Model': 'اختر نموذج الرؤية',
+  'Video API': 'واجهة الفيديو',
+  'Video Model': 'نموذج الفيديو',
+  'Select Video Model': 'اختيار نموذج الفيديو',
+  'Selected video model is unavailable.': 'نموذج الفيديو المحدد غير متاح.',
+  'Set the model used to generate videos':
+    'تعيين النموذج المستخدم لتوليد الفيديو',
+  'Choose a unique video route with /model --video. Set videoOnly, videoProtocol, an HTTPS baseUrl and envKey in modelProviders.':
+    'اضبط videoOnly وvideoProtocol وbaseUrl عبر HTTPS وenvKey في modelProviders ثم استخدم /model --video لاختيار نموذج فيديو فريد.',
   'Select Image Model': 'اختر نموذج الصور',
   'Select Compaction Model': 'اختر نموذج الضغط',
   'Select Voice Model': 'اختر نموذج الصوت',
@@ -2622,8 +2649,10 @@ export default {
     '(استخدم الأسهم ↑ ↓ للتنقل، وEnter للاختيار، وCtrl+C للخروج)\n',
   'Switch to plan mode or exit plan mode':
     'التبديل إلى وضع التخطيط أو الخروج منه',
-  'Set how hard reasoning-capable models think ({{tiers}}); mapped and clamped per provider.':
-    'ضبط عمق تفكير النماذج القادرة على الاستدلال ({{tiers}})؛ يتم تحويله وتقييده حسب كل مزوّد.',
+  'Set the reasoning effort for the current model.':
+    'اضبط مستوى الاستدلال للنموذج الحالي.',
+  'The current model does not expose reasoning effort tiers.':
+    'لا يدعم النموذج الحالي اختيار مستوى الاستدلال.',
   'Choose the output style that shapes how responses are written ({{styles}}, or a custom style name).':
     'اختر نمط الإخراج الذي يحدد أسلوب كتابة الردود ({{styles}}، أو اسم نمط مخصص).',
   'It is saved but does not apply while this workspace is untrusted.':

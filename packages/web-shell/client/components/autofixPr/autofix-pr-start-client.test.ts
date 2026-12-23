@@ -565,4 +565,58 @@ describe('executeBatchWatchStarts', () => {
       ],
     });
   });
+
+  it('keeps the paused marker on a failed batch start beside a successful target', async () => {
+    const summary = await executeBatchWatchStarts({
+      targets: [1, 2].map(makeTarget),
+      startOne: async (target) =>
+        target.prNumber === 2
+          ? {
+              ok: false,
+              transport: 'rest',
+              error: 'All PR watches are paused.',
+              paused: true,
+            }
+          : { ok: true, transport: 'rest' },
+    });
+
+    expect(summary.started).toBe(1);
+    expect(summary.failed).toEqual([
+      {
+        prNumber: 2,
+        prUrl: 'https://github.com/acme/widgets/pull/2',
+        error: 'All PR watches are paused.',
+        paused: true,
+      },
+    ]);
+  });
+
+  it('counts an already-in-flight target as failed instead of started', async () => {
+    const summary = await executeBatchWatchStarts({
+      targets: [1, 2].map(makeTarget),
+      startOne: async (target) =>
+        target.prNumber === 1
+          ? {
+              ok: true,
+              transport: 'rest',
+              queued: false,
+              alreadyInFlight: true,
+            }
+          : { ok: true, transport: 'rest', queued: false },
+    });
+
+    expect(summary).toEqual({
+      total: 2,
+      started: 1,
+      queued: 0,
+      degradedCount: 0,
+      failed: [
+        {
+          prNumber: 1,
+          prUrl: 'https://github.com/acme/widgets/pull/1',
+          error: 'Already starting',
+        },
+      ],
+    });
+  });
 });

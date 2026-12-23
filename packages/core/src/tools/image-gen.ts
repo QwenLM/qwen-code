@@ -203,7 +203,7 @@ export class ImageGenTool extends BaseDeclarativeTool<
       },
       true,
       false,
-      false,
+      true, // shouldDefer
       false,
       'image generation picture poster illustration',
     );

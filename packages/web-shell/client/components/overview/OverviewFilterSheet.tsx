@@ -6,7 +6,7 @@
 
 import { useId, useRef, type Dispatch, type SetStateAction } from 'react';
 import type { SortingState } from '@tanstack/react-table';
-import { XIcon } from 'lucide-react';
+import { FunnelIcon, XIcon } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import { Button } from '../ui/button';
 import { Checkbox } from '../ui/checkbox';
@@ -38,6 +38,8 @@ export interface OverviewActiveFilterState {
   readonly model: string;
   readonly channel: string;
   readonly groupByParent: boolean;
+  readonly groupByStack?: boolean;
+  readonly stackOnly?: boolean;
   readonly sorting: SortingState;
   readonly workspaceFilterApplicable?: boolean;
   readonly modelFilterApplicable?: boolean;
@@ -51,6 +53,8 @@ export function countActiveOverviewFilters({
   model,
   channel,
   groupByParent,
+  groupByStack = false,
+  stackOnly = false,
   sorting,
   workspaceFilterApplicable = true,
   modelFilterApplicable = true,
@@ -63,7 +67,10 @@ export function countActiveOverviewFilters({
   if (workspaceFilterApplicable && excludedWorkspaceCount > 0) count += 1;
   if (modelFilterApplicable && model !== '') count += 1;
   if (modelFilterApplicable && channel !== '') count += 1;
-  if (localViewControlsApplicable && groupByParent) count += 1;
+  if (localViewControlsApplicable && (groupByParent || groupByStack)) {
+    count += 1;
+  }
+  if (localViewControlsApplicable && stackOnly) count += 1;
   if (localViewControlsApplicable && sorting.length > 0) count += 1;
   return count;
 }
@@ -121,6 +128,10 @@ export interface OverviewFilterSheetProps {
   readonly modelFilter?: OverviewMobileModelFilter;
   readonly groupByParent: boolean;
   readonly onGroupByParentChange: (enabled: boolean) => void;
+  readonly groupByStack?: boolean;
+  readonly onGroupByStackChange?: (enabled: boolean) => void;
+  readonly stackOnly?: boolean;
+  readonly onStackOnlyChange?: (enabled: boolean) => void;
   readonly sorting: SortingState;
   readonly onSortingChange: (next: SortingState) => void;
   readonly pageSize?: number;
@@ -146,6 +157,10 @@ export function OverviewFilterSheet({
   modelFilter,
   groupByParent,
   onGroupByParentChange,
+  groupByStack = false,
+  onGroupByStackChange,
+  stackOnly = false,
+  onStackOnlyChange,
   sorting,
   onSortingChange,
   pageSize,
@@ -171,6 +186,8 @@ export function OverviewFilterSheet({
     model: modelFilter?.model ?? '',
     channel: modelFilter?.channel ?? '',
     groupByParent,
+    groupByStack,
+    stackOnly,
     sorting,
     workspaceFilterApplicable: showWorkspaceSection,
     modelFilterApplicable: showModelSection,
@@ -189,6 +206,8 @@ export function OverviewFilterSheet({
       if (modelFilter && modelFilter.model !== '') modelFilter.onModel('');
       if (modelFilter && modelFilter.channel !== '') modelFilter.onChannel('');
       if (groupByParent) onGroupByParentChange(false);
+      if (groupByStack) onGroupByStackChange?.(false);
+      if (stackOnly) onStackOnlyChange?.(false);
       if (sorting.length > 0) onSortingChange([]);
     }
   };
@@ -205,8 +224,11 @@ export function OverviewFilterSheet({
     {
       value: 'flat',
       label: t('sessionsOverview.mobile.groupFlat'),
-      active: !groupByParent,
-      onSelect: () => onGroupByParentChange(false),
+      active: !groupByParent && !groupByStack,
+      onSelect: () => {
+        if (groupByParent) onGroupByParentChange(false);
+        if (groupByStack) onGroupByStackChange?.(false);
+      },
     },
     {
       value: 'parent',
@@ -214,7 +236,17 @@ export function OverviewFilterSheet({
       active: groupByParent,
       onSelect: () => onGroupByParentChange(true),
     },
-  ] as const;
+    ...(onGroupByStackChange
+      ? [
+          {
+            value: 'stack',
+            label: t('sessionsOverview.groupByStack'),
+            active: groupByStack,
+            onSelect: () => onGroupByStackChange(true),
+          },
+        ]
+      : []),
+  ];
 
   const sortingOptions: ReadonlyArray<{
     readonly value: OverviewSortMode;
@@ -476,6 +508,20 @@ export function OverviewFilterSheet({
                   </Button>
                 ))}
               </div>
+              {onStackOnlyChange && (
+                <Button
+                  type="button"
+                  variant={stackOnly ? 'secondary' : 'outline'}
+                  className="mt-2 w-full"
+                  aria-pressed={stackOnly}
+                  title={t('sessionsOverview.stackOnlyHint')}
+                  data-web-shell-overview-sheet-stack-only
+                  onClick={() => onStackOnlyChange(!stackOnly)}
+                >
+                  <FunnelIcon data-icon="inline-start" />
+                  {t('sessionsOverview.stackOnly')}
+                </Button>
+              )}
             </section>
           )}
 

@@ -54,6 +54,54 @@ function makeWatchEntry(
   return [...indexed.values()][0]!;
 }
 
+describe('watch health', () => {
+  it.each([
+    'initializing',
+    'watching',
+    'fixing',
+    'degraded',
+    'stalled',
+    'needs_human',
+    'paused',
+    'completed',
+    undefined,
+  ] as const)('does not batch restart a scheduled watch (%s)', (health) => {
+    const watchEntry = makeWatchEntry({ health, checkedRecently: false });
+    const items = classifyOpenPrFleet(
+      [
+        {
+          prUrl: watchEntry.watch.url,
+          prNumber: 42,
+          watchEntry,
+          prState: 'open',
+        },
+      ],
+      true,
+    );
+    expect(items).toHaveLength(1);
+    expect(selectBatchWatchTargets(items)).toEqual([]);
+    if (health && items.length) expect(items[0]?.isAutonomous).toBe(false);
+  });
+
+  it('prefers the derived fixing phase when paused health reports a fresh fix', () => {
+    const watchEntry = makeWatchEntry({
+      health: 'paused',
+      fix: { attempt: 'a1', startedAt: '2026-12-15T00:00:00Z', fresh: true },
+    });
+    expect(watchEntry.phase).toBe('fixing');
+    const [item] = classifyOpenPrFleet([
+      {
+        prUrl: watchEntry.watch.url,
+        prNumber: 42,
+        watchEntry,
+        prState: 'open',
+      },
+    ]);
+    expect(item?.bucket).toBe('fixing');
+    expect(item?.isActivelyWatched).toBe(true);
+  });
+});
+
 describe('Strict watch readiness', () => {
   const watchEntry = makeWatchEntry({ strict: true });
   const activity = {
@@ -666,6 +714,70 @@ describe('classifyPrDecisionBucket & classifyOpenPrFleet', () => {
     expect(targets.map((item) => item.prNumber)).toEqual([15, 12, 11]);
   });
 
+  it('maps non-active health watches to attention without marking them unwatched and preserves ready_to_merge', () => {
+    const pausedReady = makeWatchEntry({
+      health: 'paused',
+      checkedRecently: false,
+    });
+    const stalled = makeWatchEntry({
+      health: 'stalled',
+      checkedRecently: false,
+      pr: 43,
+      url: 'https://github.com/acme/widgets/pull/43',
+    });
+    const fleet = classifyOpenPrFleet(
+      [
+        {
+          prNumber: 42,
+          prUrl: pausedReady.watch.url,
+          prState: 'open',
+          watchEntry: pausedReady,
+          fleetItem: {
+            prKey: 'github.com/acme/widgets#42',
+            prNumber: 42,
+            state: 'paused',
+            autonomous: true,
+          },
+          activity: {
+            reviewDecision: 'approved',
+            checks: 'passing',
+            mergeable: 'mergeable',
+            unresolvedReviewThreads: 0,
+            isDraft: false,
+          },
+        },
+        {
+          prNumber: 43,
+          prUrl: stalled.watch.url,
+          prState: 'open',
+          watchEntry: stalled,
+          fleetItem: {
+            prKey: 'github.com/acme/widgets#43',
+            prNumber: 43,
+            state: 'watching',
+          },
+        },
+      ],
+      true,
+    );
+    expect(fleet.find((i) => i.prNumber === 42)).toMatchObject({
+      bucket: 'ready_to_merge',
+      isActivelyWatched: false,
+    });
+    expect(fleet.find((i) => i.prNumber === 43)).toMatchObject({
+      bucket: 'needs_human',
+      isActivelyWatched: false,
+    });
+    expect(summarizeWatchFleetBuckets(fleet)).toMatchObject({
+      all: 2,
+      readyToMerge: 1,
+      needsHuman: 1,
+      unwatched: 0,
+    });
+    expect(matchesWatchFleetFilter('needs_human', 'needs_human')).toBe(true);
+    expect(matchesWatchFleetFilter('needs_human', 'unwatched')).toBe(false);
+  });
+
   it('parses optional Slice 7 audit extensions backward-compatibly and guards ready_to_merge by headSha', () => {
     const parsed = parseAutofixPrFleetSnapshot({
       v: 1,
@@ -817,5 +929,61 @@ describe('classifyPrDecisionBucket & classifyOpenPrFleet', () => {
     expect(
       selectBatchWatchTargets(fleet).map((item) => item.prNumber),
     ).not.toContain(20);
+  });
+
+  it('classifies matching-head verification failure as needs_human and conservatively blocks ready_to_merge on non-passed verification', () => {
+    const HEAD = 'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2';
+    const ready = {
+      observedAt: '2026-12-19T00:00:00Z',
+      headSha: HEAD,
+      isDraft: false,
+      reviewDecision: 'approved',
+      checks: 'passing',
+      unresolvedReviewThreads: 0,
+      mergeable: 'mergeable',
+      mergeStateStatus: 'clean',
+    };
+    const withVerify = (
+      status: 'failed' | 'running' | 'inconclusive' | 'incomplete' | 'passed',
+      headSha = HEAD,
+    ) => ({
+      ...ready,
+      verification: { status, headSha, updatedAt: '2026-12-19T00:01:00Z' },
+    });
+
+    // Matching-head verification failure → needs_human, never ready_to_merge.
+    expect(
+      classifyPrDecisionBucket({ activity: withVerify('failed', 'A1B2C3D') }),
+    ).toBe('needs_human');
+
+    // Non-passed current-head statuses conservatively block ready_to_merge.
+    for (const status of ['running', 'inconclusive', 'incomplete'] as const) {
+      expect(
+        classifyPrDecisionBucket({ activity: withVerify(status) }),
+      ).not.toBe('ready_to_merge');
+    }
+
+    // Passed current-head and stale-head failures do not block ready_to_merge.
+    expect(classifyPrDecisionBucket({ activity: withVerify('passed') })).toBe(
+      'ready_to_merge',
+    );
+    expect(
+      classifyPrDecisionBucket({
+        activity: withVerify('failed', 'b'.repeat(40)),
+      }),
+    ).toBe('ready_to_merge');
+
+    // classifyOpenPrFleet exposes hasFailingVerification accurately.
+    const [item] = classifyOpenPrFleet([
+      {
+        prNumber: 901,
+        prUrl: 'https://github.com/acme/widgets/pull/901',
+        prState: 'open',
+        workspaceCwd: '/repo',
+        activity: withVerify('failed', 'a1b2c3d'),
+      },
+    ]);
+    expect(item?.bucket).toBe('needs_human');
+    expect(item?.hasFailingVerification).toBe(true);
   });
 });

@@ -9,7 +9,249 @@ import type {
   DaemonSessionPrCommentActivity,
   DaemonSessionPrInfo,
   DaemonSessionPrReviewDecision,
+  DaemonSessionPrVerification,
 } from '@qwen-code/sdk/daemon';
+
+const HEX_SHA_RE = /^[0-9a-f]{7,64}$/i;
+
+/**
+ * Case-insensitive 7–64 hex prefix match between two commit SHAs.
+ */
+export function matchesHexShaPrefix(
+  a: string | null | undefined,
+  b: string | null | undefined,
+): boolean {
+  const first = typeof a === 'string' ? a.trim() : '';
+  const second = typeof b === 'string' ? b.trim() : '';
+  if (!first || !second) return false;
+  if (!HEX_SHA_RE.test(first) || !HEX_SHA_RE.test(second)) return false;
+  const firstLower = first.toLowerCase();
+  const secondLower = second.toLowerCase();
+  return (
+    firstLower.startsWith(secondLower) || secondLower.startsWith(firstLower)
+  );
+}
+
+export function hasFailingVerificationForHead(
+  activity:
+    | Pick<DaemonSessionPrActivity, 'headSha' | 'verification'>
+    | undefined,
+  fallbackHeadSha?: string,
+): boolean {
+  const verification = activity?.verification;
+  if (!verification) return false;
+  const head = activity?.headSha ?? fallbackHeadSha;
+  return (
+    typeof verification.status === 'string' &&
+    verification.status.trim().toLowerCase() === 'failed' &&
+    matchesHexShaPrefix(verification.headSha, head)
+  );
+}
+
+function parseTimestamp(value: string | undefined): number {
+  const ms = Date.parse(value ?? '');
+  return Number.isFinite(ms) ? ms : NaN;
+}
+
+export type MergeablePrActivity = Omit<
+  DaemonSessionPrActivity,
+  'unresolvedReviewThreadsTruncated'
+> & {
+  unresolvedReviewThreadsTruncated?: boolean;
+};
+
+function activityFreshnessMs(activity: MergeablePrActivity): number {
+  const observed = parseTimestamp(activity.observedAt);
+  const comments = parseTimestamp(activity.commentsObservedAt);
+  if (!Number.isFinite(observed) && !Number.isFinite(comments)) return NaN;
+  return Math.max(
+    Number.isFinite(observed) ? observed : -Infinity,
+    Number.isFinite(comments) ? comments : -Infinity,
+  );
+}
+
+function normalizeMergedPrActivity(
+  activity: MergeablePrActivity | undefined,
+): DaemonSessionPrActivity | undefined {
+  if (!activity) return undefined;
+  if (activity.unresolvedReviewThreadsTruncated !== false) {
+    return activity as DaemonSessionPrActivity;
+  }
+  const { unresolvedReviewThreadsTruncated: _cleared, ...normalized } =
+    activity;
+  return normalized;
+}
+
+function pickFresherVerification(
+  left: DaemonSessionPrVerification | undefined,
+  right: DaemonSessionPrVerification | undefined,
+  headSha: string | undefined,
+): DaemonSessionPrVerification | undefined {
+  if (!left) return right;
+  if (!right) return left;
+  if (headSha) {
+    const leftMatches = matchesHexShaPrefix(left.headSha, headSha);
+    const rightMatches = matchesHexShaPrefix(right.headSha, headSha);
+    if (leftMatches !== rightMatches) return leftMatches ? left : right;
+  }
+  const leftMs = parseTimestamp(left.updatedAt);
+  const rightMs = parseTimestamp(right.updatedAt);
+  if (Number.isFinite(leftMs) || Number.isFinite(rightMs)) {
+    if (!Number.isFinite(leftMs)) return right;
+    if (!Number.isFinite(rightMs)) return left;
+    if (rightMs > leftMs) return right;
+    if (leftMs > rightMs) return left;
+  }
+  if (right.status === 'failed' && left.status !== 'failed') return right;
+  return left;
+}
+
+function mergeSameHeadPrActivityRaw(
+  primary: MergeablePrActivity | undefined,
+  fallback: MergeablePrActivity | undefined,
+): MergeablePrActivity | undefined {
+  if (!primary) return fallback;
+  if (!fallback) return primary;
+  const primaryMs = activityFreshnessMs(primary);
+  const fallbackMs = activityFreshnessMs(fallback);
+  const comparable = Number.isFinite(primaryMs) && Number.isFinite(fallbackMs);
+  if (
+    primary.headSha &&
+    fallback.headSha &&
+    !matchesHexShaPrefix(primary.headSha, fallback.headSha)
+  ) {
+    if (comparable && fallbackMs > primaryMs) return fallback;
+    if (!Number.isFinite(primaryMs) && Number.isFinite(fallbackMs)) {
+      return fallback;
+    }
+    return primary;
+  }
+  const preferPrimary = !comparable || primaryMs >= fallbackMs;
+  const base = preferPrimary ? fallback : primary;
+  const overlay = preferPrimary ? primary : fallback;
+  const overlayMs = preferPrimary ? primaryMs : fallbackMs;
+  const baseMs = preferPrimary ? fallbackMs : primaryMs;
+  const overlayDefined = Object.fromEntries(
+    Object.entries(overlay).filter(([, value]) => value !== undefined),
+  ) as Partial<MergeablePrActivity>;
+  const merged: MergeablePrActivity = { ...base, ...overlayDefined };
+  if (
+    (!comparable || primaryMs === fallbackMs) &&
+    (primary.reviewDecision === null || fallback.reviewDecision === null)
+  ) {
+    merged.reviewDecision = null;
+  }
+  if (
+    merged.isDraft === true &&
+    overlay.isDraft === undefined &&
+    Number.isFinite(overlayMs) &&
+    (!Number.isFinite(baseMs) || overlayMs >= baseMs) &&
+    overlay.mergeStateStatus !== undefined &&
+    overlay.mergeStateStatus !== 'draft' &&
+    overlay.mergeStateStatus !== 'unknown'
+  ) {
+    merged.isDraft = false;
+  }
+  const overlayCommentsMs = parseTimestamp(overlay.commentsObservedAt);
+  const baseCommentsMs = parseTimestamp(base.commentsObservedAt);
+  if (
+    Number.isFinite(baseCommentsMs) &&
+    Number.isFinite(overlayCommentsMs) &&
+    baseCommentsMs > overlayCommentsMs
+  ) {
+    merged.commentsObservedAt = base.commentsObservedAt;
+    if (base.unresolvedReviewThreads !== undefined) {
+      merged.unresolvedReviewThreads = base.unresolvedReviewThreads;
+    } else {
+      delete merged.unresolvedReviewThreads;
+    }
+    if (base.unresolvedReviewThreadsTruncated !== undefined) {
+      merged.unresolvedReviewThreadsTruncated =
+        base.unresolvedReviewThreadsTruncated;
+    } else {
+      delete merged.unresolvedReviewThreadsTruncated;
+    }
+    if (base.latestComment !== undefined) {
+      merged.latestComment = base.latestComment;
+    } else {
+      delete merged.latestComment;
+    }
+  } else if (
+    Number.isFinite(overlayCommentsMs) &&
+    (!Number.isFinite(baseCommentsMs) || overlayCommentsMs > baseCommentsMs)
+  ) {
+    if (overlay.unresolvedReviewThreads === undefined) {
+      delete merged.unresolvedReviewThreads;
+    }
+    if (overlay.unresolvedReviewThreadsTruncated !== true) {
+      merged.unresolvedReviewThreadsTruncated = false;
+    }
+  } else if (
+    overlay.unresolvedReviewThreadsTruncated === false ||
+    (base.unresolvedReviewThreadsTruncated === false &&
+      (!comparable || primaryMs === fallbackMs) &&
+      (!Number.isFinite(overlayCommentsMs) ||
+        overlayCommentsMs === baseCommentsMs))
+  ) {
+    merged.unresolvedReviewThreadsTruncated = false;
+  }
+  const verification = pickFresherVerification(
+    primary.verification,
+    fallback.verification,
+    merged.headSha,
+  );
+  if (verification !== undefined) {
+    merged.verification = verification;
+  } else {
+    delete merged.verification;
+  }
+  return merged;
+}
+
+/**
+ * Merge two PR activity snapshots when they describe the same HEAD (or one
+ * side omits HEAD): defined fields on the newer snapshot take precedence while
+ * missing fields from the other snapshot are preserved. Verification is
+ * chosen by its own `updatedAt`, an explicit `reviewDecision: null` clears a
+ * stale cached approval on tie, and differing HEADs keep the newer snapshot.
+ * A fresh non-draft merge state or complete thread sample also clears stale
+ * draft/truncation markers omitted by older slim responses.
+ */
+export function mergeSameHeadPrActivity(
+  primary: MergeablePrActivity | undefined,
+  fallback: MergeablePrActivity | undefined,
+): DaemonSessionPrActivity | undefined {
+  return normalizeMergedPrActivity(
+    mergeSameHeadPrActivityRaw(primary, fallback),
+  );
+}
+
+/**
+ * Resolve the freshest activity across several snapshots (e.g. watch row
+ * session cache, fresh `/pr-links` bindings, and catalog sessions). Equal
+ * timestamps prefer earlier arguments.
+ */
+export function mergePrActivitySnapshots(
+  snapshots: ReadonlyArray<MergeablePrActivity | undefined>,
+): DaemonSessionPrActivity | undefined {
+  const present = snapshots.filter(
+    (snapshot): snapshot is MergeablePrActivity => snapshot !== undefined,
+  );
+  if (present.length === 0) return undefined;
+  const sorted = [...present].sort((a, b) => {
+    const aMs = activityFreshnessMs(a);
+    const bMs = activityFreshnessMs(b);
+    if (!Number.isFinite(aMs) && !Number.isFinite(bMs)) return 0;
+    if (!Number.isFinite(aMs)) return -1;
+    if (!Number.isFinite(bMs)) return 1;
+    return aMs - bMs;
+  });
+  let merged: MergeablePrActivity | undefined;
+  for (const snapshot of sorted) {
+    merged = mergeSameHeadPrActivityRaw(merged, snapshot);
+  }
+  return normalizeMergedPrActivity(merged);
+}
 
 const STORAGE_KEY = 'qwen.webShell.prAttentionAck.v1';
 const MAX_ENTRIES = 500;
@@ -50,6 +292,11 @@ export interface PrAttentionState {
   approvedBy: string[];
   hasNewComment: boolean;
   latestComment?: DaemonSessionPrCommentActivity;
+  verification?: DaemonSessionPrVerification;
+  /** True when `verification.headSha` matches the PR's current `headSha` (case-insensitive). */
+  verificationMatchesHead: boolean;
+  /** True when `verification` matches the current `headSha` and `status === 'failed'`. */
+  hasFailingVerification: boolean;
   hasRemoteUpdate: boolean;
   headSha?: string;
   observedAt?: string;
@@ -554,6 +801,8 @@ export function derivePrAttention(
       approvedByCount: 0,
       approvedBy: [],
       hasNewComment: false,
+      verificationMatchesHead: false,
+      hasFailingVerification: false,
       hasRemoteUpdate: false,
       commentsStale: false,
     };
@@ -643,7 +892,6 @@ export function derivePrAttention(
       ? activity.unresolvedReviewThreads
       : 0;
   const unresolvedReviewThreadsTruncated =
-    unresolvedReviewThreadsCount > 0 &&
     activity.unresolvedReviewThreadsTruncated === true;
   const noOtherMergeBlocker =
     !isDraft &&
@@ -653,6 +901,7 @@ export function derivePrAttention(
     activity.reviewDecision !== 'changes_requested' &&
     activity.reviewDecision !== 'review_required' &&
     hasFreshCommentObservation &&
+    !unresolvedReviewThreadsTruncated &&
     unresolvedReviewThreadsCount === 0;
   const isMergeReady = Boolean(
     noOtherMergeBlocker &&
@@ -664,6 +913,14 @@ export function derivePrAttention(
   );
   const isMergeBlocked = Boolean(
     noOtherMergeBlocker && activity.mergeStateStatus === 'blocked',
+  );
+  const verification = activity.verification;
+  const verificationMatchesHead = matchesHexShaPrefix(
+    verification?.headSha,
+    activity.headSha,
+  );
+  const hasFailingVerification = Boolean(
+    verificationMatchesHead && verification?.status === 'failed',
   );
   return {
     isDraft,
@@ -686,6 +943,9 @@ export function derivePrAttention(
     approvedBy,
     hasNewComment: commentIsNew,
     ...(latestComment ? { latestComment } : {}),
+    ...(verification ? { verification } : {}),
+    verificationMatchesHead,
+    hasFailingVerification,
     hasRemoteUpdate,
     ...(activity.headSha ? { headSha: activity.headSha } : {}),
     observedAt: activity.observedAt,

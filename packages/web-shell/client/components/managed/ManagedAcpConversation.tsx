@@ -1387,7 +1387,7 @@ export function ManagedAcpConversation(props: ManagedAcpConversationProps) {
   return (
     <ChatSurface
       controller={controller}
-      composerProps={{ attachmentsEnabled }}
+      composerProps={{ attachmentsEnabled, shellModeEnabled: false }}
       composerFooter={composerFooter}
       onComposerSubmit={(text, images, files, commit) => {
         // A history reload can recover a lost reply. Keep the submitted draft from being sent again.

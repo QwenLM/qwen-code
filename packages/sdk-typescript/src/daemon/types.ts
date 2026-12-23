@@ -7,7 +7,7 @@
 /**
  * Wire types for the `qwen serve` daemon HTTP API.
  *
- * These mirror the shapes emitted by `packages/cli/src/serve` but are
+ * These mirror the shapes emitted by `packages/serve/src` but are
  * defined SDK-side to avoid an SDK→CLI dependency. The shapes are stable
  * once the capabilities envelope's `v` advances; bumping `v` is what
  * signals breaking wire changes (per the design doc).
@@ -27,6 +27,8 @@ import type {
 } from './extension-status-types.js';
 import type { DaemonDiskSpaceSnapshot } from './disk-space-types.js';
 import type { DaemonHostMemorySnapshot } from './host-memory-types.js';
+import type { DaemonHostResourceLimitsSnapshot } from './host-resource-limits-types.js';
+import type { DaemonTreeMemoryPressure } from './memory-pressure-types.js';
 import type { DaemonWorkspaceRemovalActivity } from './workspace-removal-types.js';
 
 export type {
@@ -39,6 +41,7 @@ import type {
   DaemonStatusReportSecurity,
 } from './status-report-types.js';
 export type { DaemonStatusReportIssue } from './status-report-types.js';
+import type { DaemonSessionPrVerification } from './session-pr-types.js';
 import type { DaemonSessionSubSessionTaskStatus } from './sub-session-tasks.js';
 import type { DaemonWorkspaceCapability } from './workspace-capability.js';
 import type { DaemonWorkspaceProviderModel } from './workspace-provider-model.js';
@@ -57,6 +60,7 @@ import type {
   DaemonSessionShellTaskStatus,
 } from './task-runtime-types.js';
 import type { DaemonWorktreeInfo } from './worktree-types.js';
+import type { DaemonFollowupSuggestionData } from './events.js';
 
 export type {
   DaemonSessionTurnBookmark,
@@ -98,6 +102,7 @@ export type {
   KnownDaemonSessionArtifactTurnAction,
 } from './session-artifacts.js';
 export type * from './session-pr-types.js';
+export type * from './session-portability/types.js';
 
 export type DaemonMode = 'http-bridge' | 'native';
 
@@ -234,6 +239,10 @@ export type GoalControlRequest =
 
 export interface GoalStateResponse {
   snapshot: GoalSnapshotV2;
+}
+
+export interface DaemonWorkspaceSessionGoal extends GoalStateResponse {
+  source: 'live' | 'persisted';
 }
 
 export interface DaemonProtocolVersions {
@@ -588,10 +597,22 @@ export interface DaemonGitBranchesResult {
 
 export type {
   DaemonGitWorktree,
+  DaemonGitWorktreeArtifacts,
   DaemonGitWorktreeRemoveResult,
+  DaemonGitWorktreeSessionSummary,
   DaemonGitWorktreeStatus,
+  DaemonGitWorktreeTerminalPrState,
   DaemonGitWorktreesResult,
 } from './git-worktree-types.js';
+
+export type {
+  DaemonGitWorktreeStatusBatchAvailable,
+  DaemonGitWorktreeStatusBatchError,
+  DaemonGitWorktreeStatusBatchItem,
+  DaemonGitWorktreeStatusBatchRequest,
+  DaemonGitWorktreeStatusBatchUnavailable,
+  DaemonGitWorktreeStatusesResult,
+} from './git-worktree-status-types.js';
 
 /** Response from `POST /workspaces/:workspace/git/checkout` (2xx body). */
 export interface DaemonGitCheckoutResult {
@@ -670,6 +691,11 @@ export interface DaemonGitHubPullRequest {
   author: string;
   headRefName: string;
   baseRefName?: string;
+  headSha?: string;
+  mergeable?: 'mergeable' | 'conflicting' | 'unknown';
+  unresolvedReviewThreads?: number;
+  unresolvedReviewThreadsTruncated?: true;
+  verification?: DaemonSessionPrVerification;
   state: 'open' | 'draft' | 'merged' | 'closed';
   reviewDecision: DaemonGitHubPullRequestReviewDecision | null;
   checks: DaemonGitHubPullRequestChecks;
@@ -785,6 +811,12 @@ export interface DaemonCapabilities {
    * additive to v=1; older v=1 daemons omit it.
    */
   qwenCodeVersion?: string;
+  /**
+   * Shell chosen by the daemon host for direct `!` command execution.
+   * Clients use it for shell-specific argument quoting; older daemons omit it
+   * and clients must not assume a shell quoting contract when it is absent.
+   */
+  shell?: 'bash' | 'powershell' | 'cmd';
   /**
    * Process-wide live-state polling interval in milliseconds. Older daemons
    * omit it; polling consumers should default to 5000 ms.
@@ -971,7 +1003,7 @@ export interface DaemonStatusReportSession {
 
 /**
  * One time-bucketed sample in the Daemon Status metrics series. **Manual mirror
- * of `packages/cli/src/serve/daemon-metrics-ring.ts` → `DaemonMetricsBucket`;
+ * of `packages/serve/src/daemon-metrics-ring.ts` → `DaemonMetricsBucket`;
  * keep the two field lists in sync.** Each bucket covers a fixed window: the
  * request/token counters, the `*P50Ms`/`*P95Ms` percentiles, the
  * `llmApiErrors`/`llmApiRetries` counters, and `promptsCompleted` aggregate
@@ -1255,6 +1287,7 @@ export interface DaemonStatusReport {
     };
     diskSpace?: DaemonDiskSpaceSnapshot;
     hostMemory?: DaemonHostMemorySnapshot;
+    hostResources?: DaemonHostResourceLimitsSnapshot;
     channel: DaemonStatusChannelSnapshot;
     // Mirrors the daemon's ChannelWorkerSnapshot. `state` and `signal` are
     // widened to string to avoid coupling the wire type to the daemon's unions.
@@ -1424,6 +1457,12 @@ export interface DaemonStatusReport {
         heapRatio: number;
         heapLimitBytes: number;
       };
+      /**
+       * Additive process-tree pressure (root plus sampled ACP children).
+       * Present only when at least one child contributed a reading; absent on
+       * daemons predating #21008.
+       */
+      treePressure?: DaemonTreeMemoryPressure;
     };
     cleanup?: DaemonCleanupSnapshot;
     /** Optional daemon-process performance counters. */
@@ -1524,6 +1563,8 @@ export interface DaemonSessionMoveResult {
   sessionId: string;
   /** The target workspace, which now owns the session. */
   workspaceCwd: string;
+  /** The requested session and its moved descendants. Omitted for a single move. */
+  movedSessionIds?: string[];
 }
 
 /** Branch metadata returned when a session is created with a new branch. */
@@ -1683,6 +1724,14 @@ export interface DaemonRestoredSession extends DaemonSession {
    * `GET /session/:id/artifacts`.
    */
   artifacts?: DaemonSessionArtifact[];
+  /**
+   * Persisted follow-up suggestion for the session's latest completed turn,
+   * embedded by newer daemons on idle `POST /session/:id/load` responses so
+   * returning, cold-loaded, and cross-tab clients can restore suggestions
+   * without re-running the model. Absent on older daemons, active turns, or
+   * sessions with no fresh persisted suggestion.
+   */
+  followupSuggestion?: DaemonFollowupSuggestionData;
   /** True when persisted replay could only be reconstructed partially. */
   partial?: true;
   /** Diagnostic for a partial persisted replay. */
@@ -2257,6 +2306,8 @@ export interface DaemonUnarchiveSessionsResult {
 export interface SessionMetadataResult {
   displayName?: string;
   prs?: DaemonSessionPrInfo[];
+  /** Present when an `unbindPr` request removed a binding; omitted when nothing matched. */
+  unboundPr?: DaemonSessionPrInfo;
 }
 
 type OpenStringUnion<T extends string> = T | (string & {});
@@ -2534,10 +2585,19 @@ export type DaemonMcpTransport =
   | 'sdk'
   | 'unknown';
 
+export type DaemonMcpTransportState = 'live' | 'standby';
+
 export interface DaemonWorkspaceMcpServerStatus extends DaemonStatusCell {
   kind: 'mcp_server';
   name: string;
   mcpStatus?: DaemonMcpServerRuntimeStatus;
+  /**
+   * Whether a connected server currently holds a live backing transport
+   * (`'live'`) or is a lazily registered bundled declaration with no running
+   * subprocess (`'standby'`). Present on new daemons whenever `mcpStatus` is
+   * `'connected'`; absent on older daemons or when not connected.
+   */
+  transportState?: DaemonMcpTransportState;
   transport: DaemonMcpTransport;
   disabled: boolean;
   hasOAuthTokens?: boolean;
@@ -2552,7 +2612,8 @@ export interface DaemonWorkspaceMcpServerStatus extends DaemonStatusCell {
     | 'project_mcp_json'
     | 'system_settings'
     | 'extension'
-    | 'runtime';
+    | 'runtime'
+    | 'bundled';
   removable?: boolean;
   config?: {
     command?: string;
@@ -2587,6 +2648,21 @@ export interface DaemonWorkspaceMcpServerStatus extends DaemonStatusCell {
    * Absent on older daemons.
    */
   disabledReason?: 'config' | 'budget';
+  /**
+   * Pool-mode workspaces can hold multiple entries under the same server name
+   * when sessions inject distinct fingerprints. Absent when
+   * `QWEN_SERVE_NO_MCP_POOL=1` disables the pool or on older daemons.
+   */
+  entryCount?: number;
+  /**
+   * Per-entry breakdown for pooled servers. `entryIndex` is an opaque integer
+   * assigned at entry creation; `refs` is the count of attached sessions.
+   */
+  entrySummary?: ReadonlyArray<{
+    entryIndex: number;
+    refs: number;
+    status: DaemonMcpServerRuntimeStatus;
+  }>;
 }
 
 /** Budget enforcement mode for MCP client guardrails. */
@@ -3500,6 +3576,21 @@ export interface DaemonSessionContextStatus {
     cancellationConfirmationId?: string;
   };
 }
+
+export type DaemonWorkspaceSessionContext =
+  | ({ source: 'live' } & DaemonSessionContextStatus)
+  | {
+      v: 1;
+      source: 'persisted';
+      sessionId: string;
+      workspaceCwd: string;
+      /** Historical metadata only. Absent fields were not recorded. */
+      persisted: {
+        modelId?: string;
+        /** Display only; not an execution permission or live configuration. */
+        approvalMode?: string;
+      };
+    };
 
 export type DaemonContinueSessionResult =
   | {
@@ -4571,24 +4662,24 @@ export interface DaemonSkillMutationResult {
 
 export type {
   DaemonSettingDescriptor,
+  DaemonFastModelDiagnostic,
+  DaemonFastModelIssue,
   DaemonWorkspaceSettingsStatus,
   DaemonWorkspaceSettingWriteOptions,
   DaemonSettingUpdateResult,
 } from './settings-types.js';
 
-export interface DaemonModelConfiguration {
-  key: string;
-  authType: string;
-  modelId: string;
-  name?: string;
-  baseUrl?: string;
-  envKey?: string;
-  contextWindowSize?: number;
-  canEditContextWindow?: boolean;
-  purpose: 'chat' | 'image' | 'voice' | 'realtime';
-  imageModel?: string;
-  advisorModel?: string;
-}
+export type {
+  DaemonModelConfiguration,
+  DaemonModelConfigurationPatch,
+  DaemonModelConfigurationPurpose,
+  DaemonModelConfigurationScope,
+  DaemonModelConfigurationUpdateResult,
+  DaemonModelConnectionTestCode,
+  DaemonModelConnectionTestResult,
+  DaemonModelEditablePurpose,
+  DaemonModelWireApi,
+} from './model-configuration-types.js';
 
 export type DaemonModelPreferenceScope = 'user' | 'workspace';
 export type DaemonModelPreferenceEffort = Exclude<
@@ -4654,12 +4745,6 @@ export interface DaemonModelPreferencesPatch {
   }>;
 }
 
-export interface DaemonModelConfigurationUpdateResult {
-  updated: true;
-  requiresRestart: boolean;
-  runtimeSync?: DaemonModelProviderRuntimeSyncResult;
-}
-
 /** Identifies a configured model to remove from `modelProviders`. */
 export interface DaemonModelDeleteRequest {
   key?: string;
@@ -4694,6 +4779,7 @@ export interface DaemonVoiceModelDescriptor {
   contextWindow?: number;
   id: string;
   authType?: string;
+  channelKey?: string;
   transport: DaemonVoiceTransport;
 }
 
@@ -5991,7 +6077,8 @@ export interface DaemonAuthProviderInstallRequest {
   advancedConfig?: {
     /** Replace all advanced form controls; omitted fields otherwise stay unchanged. */
     replaceExisting?: boolean;
-    purpose?: 'image' | 'voice';
+    purpose?: 'image' | 'voice' | 'video' | 'auxiliary';
+    videoProtocol?: 'dashscope-video' | 'openai-videos';
     enableThinking?: boolean;
     multimodal?: {
       image?: boolean;
@@ -6533,7 +6620,13 @@ export type {
 
 export type {
   ManagedLocalLogSource,
+  ManagedLocalOpsBackupMeta,
+  ManagedLocalOpsControlPlane,
+  ManagedLocalOpsControlPlaneDataSource,
+  ManagedLocalOpsControlPlaneJvm,
+  ManagedLocalOpsHarnessSuspension,
   ManagedLocalOpsLogsResponse,
+  ManagedLocalOpsRuntimeConfig,
   ManagedLocalOpsStatusResponse,
   ManagedLocalOpsWorkerItem,
 } from './managed-local-ops-types.js';

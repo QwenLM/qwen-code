@@ -4,6 +4,7 @@ import com.alibaba.qwen.code.managedagent.VerificationFixtures;
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.AcquireWriterRequest;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.PublishToolResultRequest;
+import com.alibaba.qwen.code.managedagent.contracts.workspace.StorageIdentityReader;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationKind;
@@ -86,7 +87,7 @@ class ManagedLockScopeConcurrencyMySqlIT {
                 "sha256:" + "d".repeat(64), "close", "close-digest").operation());
         var claimed = transactions.execute(status -> agents.claimOperation(TENANT, session, admitted.operationId(),
                 "owner", Duration.ofMinutes(1)).orElseThrow());
-        assertWithoutGuardWait("answered", "runtime_placement", () -> transactions.executeWithoutResult(status ->
+        assertWithoutGuardWait("answered", "placement", () -> transactions.executeWithoutResult(status ->
                 agents.markOperationAnswered(TENANT, session, claimed.operationId(), "owner", claimed.claimGeneration())));
         assertThat(jdbc.queryForObject("SELECT budget_exempt_attempt FROM ma_operation WHERE operation_id = ?",
                 Integer.class, claimed.operationId())).isEqualTo(1);
@@ -108,7 +109,7 @@ class ManagedLockScopeConcurrencyMySqlIT {
                 new AcquireWriterRequest("workspace", "writer", 60_000L)));
         var request = new PublishToolResultRequest("workspace", "writer", 1, "result",
                 "managed-tool-result-content", 1, 1, DigestUtils.sha256Hex(new byte[] {1}), "AQ==");
-        assertWithoutGuardWait("inline-result", "output_publication", () -> transactions.executeWithoutResult(status ->
+        assertWithoutGuardWait("inline-result", "publication", () -> transactions.executeWithoutResult(status ->
                 journal.publishToolResult(TENANT, "journal-session", TOKEN, request)));
     }
 
@@ -158,7 +159,7 @@ class ManagedLockScopeConcurrencyMySqlIT {
     void lifecycleRenewDoesNotWaitForUnrelatedTenantPlacement() throws Exception {
         var fixture = new WorkspaceLifecycleStoreTest.Fixture(database.source());
         var operation = fixture.admit(OperationKind.CLOSE);
-        assertWithoutGuardWait("lifecycle-renew", "runtime_placement", "tenant", () ->
+        assertWithoutGuardWait("lifecycle-renew", "placement", "tenant", () ->
                 assertThat(fixture.transactions.<Boolean>execute(status -> fixture.store.renewLifecycleOperation(
                         "tenant", fixture.session, operation.operationId(), operation.leaseOwner(),
                         operation.claimGeneration(), Duration.ofSeconds(30)))).isTrue());
@@ -523,6 +524,40 @@ class ManagedLockScopeConcurrencyMySqlIT {
     }
 
     /**
+     * A tenant guard and its local-storage host sentinel are adjacent keys in the
+     * unique business-key index. Acquiring them in sorted order keeps concurrent
+     * cold inserts from forming the record/gap lock cycle that deadlocked
+     * concurrent first workspace creation.
+     */
+    @Test
+    void concurrentTenantAndHostSentinelColdCreationDoesNotDeadlock() throws Exception {
+        var identity = new StorageIdentityReader.Identity("/workspace", "test-host", "1", "1", "1970-01-01T00:00:00Z");
+        DataSource source = pausedAfterFirstProbes(database.source(), new CyclicBarrier(2));
+        var probing = new ManagedSchemaJdbcTemplate(source);
+        var locking = isolated("READ_COMMITTED", source);
+        List<Throwable> failures = new ArrayList<>();
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            List<Future<?>> callers = List.of(
+                    executor.submit(() -> locking.executeWithoutResult(status ->
+                            LocalStorageOwners.lockGuards(probing, TENANT, identity))),
+                    executor.submit(() -> locking.executeWithoutResult(status ->
+                            LocalStorageOwners.lockGuards(probing, TENANT, identity))));
+            for (Future<?> caller : callers) {
+                try {
+                    caller.get(10, TimeUnit.SECONDS);
+                } catch (ExecutionException failure) {
+                    failures.add(failure.getCause());
+                }
+            }
+        }
+        assertThat(failures).isEmpty();
+        assertThat(jdbc.queryForList("SELECT tenant_id FROM ma_tenant_guard"
+                + " WHERE guard_domain = 'placement' AND tenant_id IN (?, ?)", String.class,
+                TENANT, "local-storage-host/test-host"))
+                .containsExactlyInAnyOrder(TENANT, "local-storage-host/test-host");
+    }
+
+    /**
      * Creating and holding the very first row on an empty table under READ COMMITTED
      * acquires only a record lock and does not block an independent tenant or Session.
      */
@@ -650,7 +685,7 @@ class ManagedLockScopeConcurrencyMySqlIT {
     private void assertWithoutGuardWait(String label, String domain, String tenant, Runnable operation) throws Exception {
         try (Connection blocker = database.source().getConnection(); var executor = Executors.newVirtualThreadPerTaskExecutor()) {
             blocker.setAutoCommit(false);
-            if ("runtime_placement".equals(domain)) {
+            if ("placement".equals(domain)) {
                 JdbcRuntimeBindingRepository.lockPlacementDomain(blocker, tenant);
             } else {
                 new TransactionTemplate(new DataSourceTransactionManager(database.source())).executeWithoutResult(status ->

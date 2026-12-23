@@ -8,7 +8,7 @@
  * `BridgeOptions` and the daemon-host injection seam (`DaemonStatusProvider`)
  * for the ACP bridge factory. Lifted to `@qwen-code/acp-bridge` so the
  * bridge package owns the construction contract independently of
- * `cli/src/serve/`.
+ * `serve/src/`.
  */
 
 import type {
@@ -23,24 +23,25 @@ import {
 } from '@qwen-code/qwen-code-core/subSessionConstants';
 import type { SubSessionQuery } from '@qwen-code/qwen-code-core/subSessionConstants';
 import type { SessionExecutionEngine } from '@qwen-code/qwen-code-core/services/session-execution-engine.js';
-import type { ChannelFactory } from './channel.js';
-import type { PermissionPolicy } from './permission.js';
-import type { PermissionAuditPublisher } from './permissionMediator.js';
+import type { ChannelFactory } from './channel/channel.js';
+import type { PermissionPolicy } from './permission/permission.js';
+import type { PermissionAuditPublisher } from './permission/permissionMediator.js';
 import type {
   ServePreflightCell,
   ServeSessionWorkflowTaskStatus,
   ServeWorkspaceEnvStatus,
 } from './status.js';
 import type { BridgeFileSystem } from './bridgeFileSystem.js';
-import type { JournalGrowthSessionLimit } from './replayWindowLimits.js';
-import type { PromptLedgerRecord } from './prompt-ledger.js';
+import type { JournalGrowthSessionLimit } from './replay/replayWindowLimits.js';
+import type { PromptLedgerRecord } from './replay/prompt-ledger.js';
+import type { SharedSessionReaper } from './session/shared-session-reaper.js';
 import type {
   BridgeSpawnRequest,
   BridgeRestoreSessionRequest,
   BridgeSessionTranscriptPage,
   BridgeSessionTranscriptPageRequest,
 } from './bridgeTypes.js';
-import type { WorkflowAncestorTrustHandler } from './workflow-ancestor-trust.js';
+import type { WorkflowAncestorTrustHandler } from './session/workflow-ancestor-trust.js';
 
 export type BridgeExecutionEngine = SessionExecutionEngine;
 // The ACP host writes this receipt and the Bridge checks it: one definition.
@@ -184,7 +185,7 @@ export type ExternalToolGuardHandler = (
  *
  * The bridge is intentionally agnostic about how its host computes
  * these cells; production `qwen serve` provides
- * `cli/src/serve/daemon-status-provider.ts` which wraps
+ * `serve/src/daemon-status-provider.ts` which wraps
  * `buildEnvStatusFromProcess` + `buildDaemonPreflightCells`. Future
  * Mode A / in-process consumers may omit the provider entirely; the
  * bridge falls back to idle placeholders so `getWorkspaceEnvStatus`
@@ -352,6 +353,11 @@ export interface BridgeOptions {
    * lifecycle operations.
    */
   sessionLifecycle?: BridgeSessionLifecycle;
+  /**
+   * Optional diagnostic callback invoked when an ACP control-plane status/RPC
+   * call settles or times out. Callback errors are ignored.
+   */
+  onControlRpcOutcome?: (outcome: { timedOut: boolean }) => void;
   /**
    * Per-session SSE replay ring depth. Sets `ringSize` on every
    * `new EventBus(...)` the bridge constructs (both fresh sessions
@@ -540,7 +546,7 @@ export interface BridgeOptions {
    * status cells (env snapshot, daemon preflight). Production
    * `qwen serve` provides
    * `createDaemonStatusProvider()` from
-   * `cli/src/serve/daemon-status-provider.ts`.
+   * `serve/src/daemon-status-provider.ts`.
    *
    * **When omitted**: the bridge returns idle placeholders for
    * `getWorkspaceEnvStatus` (full envelope with empty `cells: []`
@@ -595,7 +601,7 @@ export interface BridgeOptions {
    * IDE companion using the bridge directly), BridgeClient's inline
    * proxy is used — preserves the pre-F1 behavior verbatim so
    * existing test fixtures don't need updating and channels /
-   * IDE keep working without depending on `cli/src/serve/fs/`.
+   * IDE keep working without depending on `serve/src/fs/`.
    */
   fileSystem?: BridgeFileSystem;
   /**
@@ -685,6 +691,12 @@ export interface BridgeOptions {
    */
   sessionReapIntervalMs?: number;
   /**
+   * Optional daemon-wide shared session reaper scheduler. When provided,
+   * the bridge participates in the shared timer only while it holds one or
+   * more active sessions, avoiding per-workspace idle timers.
+   */
+  sharedSessionReaper?: SharedSessionReaper;
+  /**
    * A session with zero SSE subscribers and no active prompt that has
    * not received a heartbeat for this many milliseconds is reaped.
    * Note: `clientIds.size` is intentionally NOT checked — the reaper
@@ -711,9 +723,8 @@ export interface BridgeOptions {
    * `0` (the default for direct bridge embedders) preserves the original
    * behavior: close fires immediately when the session is idle. Library
    * consumers embedding the bridge directly are unaffected unless they opt in
-   * by setting this value. `qwen serve` defaults this to `90000` (90 s) for
-   * both prompt-settle and last-client-detach retention (at most four
-   * detached-retained entries per workspace runtime); pass
+   * by setting this value. `qwen serve` defaults this to `300000` (5 min) for
+   * both prompt-settle and last-client-detach retention; pass
    * `--session-prompt-settled-close-grace-ms 0` to restore immediate close.
    *
    * The grace hold lives in `entryIsAutoCloseCandidate`, which gates
@@ -723,6 +734,25 @@ export interface BridgeOptions {
    * the hold for detached-retained entries.
    */
   sessionPromptSettledCloseGraceMs?: number;
+  /**
+   * Maximum number of detached idle sessions retained hot within the
+   * `sessionPromptSettledCloseGraceMs` window per workspace bridge.
+   *
+   * `0` disables detached retention (immediate close on last detach);
+   * `Infinity` allows retention up to `maxSessions - 1`. When omitted,
+   * bridges configured with an explicit `maxSessions` (and `qwen serve`)
+   * adaptively derive `clamp(Math.floor(maxSessions / 4), 4, 16)`, while
+   * direct bridge embedders that omit both keep the legacy cap of `4`.
+   */
+  maxDetachedRetainedSessions?: number;
+  /**
+   * Short TTL (in ms) for reusing a recently refreshed `generatedUi` receipt
+   * during warm session attaches when no context/MCP/config/workspace
+   * invalidation has occurred. `0` (default for direct bridge embedders)
+   * always re-queries the owner on attach; `qwen serve` enables a short
+   * window (`15000` ms) invalidated immediately on config/MCP/workspace reload.
+   */
+  generatedUiRefreshCacheTtlMs?: number;
   /**
    * Maximum number of concurrent live sessions (including in-flight spawns and
    * cold restores) hosted by a single ACP child process for this workspace.
@@ -760,7 +790,7 @@ export interface BridgeOptions {
    *
    * Backed by a process-scoped registry the serve layer populates on
    * `mcp_register` and clears on `mcp_unregister` / WS close (see
-   * `cli/src/serve/acp-http/client-mcp-sender-registry.ts`). When omitted
+   * `serve/src/acp-http/client-mcp-sender-registry.ts`). When omitted
    * (tests, Mode A consumers, channels / IDE companion), the child never
    * receives an SDK MCP runtime server, so the method is never called.
    */
@@ -775,15 +805,42 @@ export interface BridgeOptions {
    * reports itself unavailable (daemon-only).
    */
   onCreateSubSession?: CreateSubSessionHandler;
+  previewDesktopProject?: (input: unknown) => {
+    readonly request: Readonly<
+      import('./bridgeTypes.js').DesktopProjectRequest
+    >;
+    commit(
+      assertActive: () => void,
+    ): Promise<import('./bridgeTypes.js').DesktopProjectResult>;
+  };
   onQuerySubSessions?: (
     info: { callerSessionId: string } & SubSessionQuery,
     signal: AbortSignal,
   ) => Promise<Record<string, unknown>>;
+  /** Probe for a source workspace, or read one page pinned to its generation. */
+  onSessionReference?: (request: {
+    sessionId: string;
+    workspaceGeneration?: string;
+    cursor?: string;
+  }) => Promise<
+    | { workspaceGeneration: string }
+    | { text: string; truncated: boolean; nextCursor?: string }
+    | undefined
+  >;
   /** Resolve the destination shown in the caller's one-time approval. */
   onResolveSubSessionWorkspace?: ResolveSubSessionWorkspaceHandler;
   /** Handles a trusted `cron_create` request to bind a durable task to the
    * caller's currently executing daemon session. */
   onCreateCurrentSessionScheduledTask?: CurrentSessionScheduledTaskCreateHandler;
+  onUpdateAutofixWatch?: (request: {
+    callerSessionId: string;
+    action: 'register' | 'disable';
+    prUrl: string;
+    task: string;
+    autonomous: boolean;
+    takeOver?: boolean;
+    assertCallerPromptActive: () => void;
+  }) => Promise<void>;
   /** Handles one child-initiated Channel delivery attempt. The bridge
    * authenticates the session and publishes the sanitized result event. */
   onChannelDelivery?: ChannelDeliveryHandler;

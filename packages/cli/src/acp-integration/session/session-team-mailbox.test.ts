@@ -800,7 +800,6 @@ describe('Session', () => {
     });
 
     it('uses Teammate on the unified loop and Notification for other results', async () => {
-      mockConfig.isUnifiedAgentLoopEnabled = vi.fn().mockReturnValue(true);
       const send = vi.fn(() => createEmptyStream());
       Object.assign(mockLlmClient, { sendMessageStream: send });
       await report('Unified teammate report.');

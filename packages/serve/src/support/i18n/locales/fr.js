@@ -7,6 +7,13 @@
 // Traductions françaises pour Qwen Code CLI
 
 export default {
+  Usage: 'Utilisation',
+  Account: 'Compte',
+  'Subscription plan': 'Abonnement',
+  'Remaining credits': 'Crédits restants',
+  'Credits exhausted': 'Crédits épuisés',
+  'Estimated weekly reset': 'Réinitialisation prévue',
+  'Weekly reset': 'Réinitialisation hebdo.',
   user: 'utilisateur',
   assistant: 'assistant',
   thinking: 'réflexion',
@@ -146,7 +153,6 @@ export default {
   OS: 'OS',
   Model: 'Modèle',
   'Fast Model': 'Modèle rapide',
-  'Agent Loop': 'Boucle agent',
   Sandbox: 'Bac à sable',
   'Session ID': 'ID de session',
   'Base URL': 'Base URL',
@@ -247,6 +253,8 @@ export default {
     'Impossible de revenir à un tour qui a été compressé. Essayez un tour plus récent.',
   'Cannot rewind the conversation to this turn: it no longer matches the model history (for example, after a retry). Try a more recent turn.':
     "Impossible de ramener la conversation à ce tour : il ne correspond plus à l'historique du modèle (par exemple après une nouvelle tentative). Essayez un tour plus récent.",
+  'Cannot safely restore {{files}}. The files changed or their history is incomplete.':
+    'Restauration de {{files}} impossible en toute sécurité. Les fichiers ont changé ou leur historique est incomplet.',
   'File restore is unavailable for this turn (no captured file changes, or this turn predates the current session).':
     'La restauration des fichiers est indisponible pour ce tour (aucune modification capturée, ou ce tour est antérieur à la session actuelle).',
   '(+{{insertions}} -{{deletions}} in {{count}} file)':
@@ -1978,8 +1986,10 @@ export default {
     '(Utilisez les flèches ↑ ↓ pour naviguer, Enter pour sélectionner, Ctrl+C pour quitter)\n',
   'Switch to plan mode or exit plan mode':
     'Passer en mode plan ou quitter le mode plan',
-  'Set how hard reasoning-capable models think ({{tiers}}); mapped and clamped per provider.':
-    "Définit l'intensité de réflexion des modèles compatibles avec le raisonnement ({{tiers}}) ; mappée et limitée selon le fournisseur.",
+  'Set the reasoning effort for the current model.':
+    'Définir le niveau de raisonnement du modèle actuel.',
+  'The current model does not expose reasoning effort tiers.':
+    'Le modèle actuel ne permet pas de choisir le niveau de raisonnement.',
   'Exited plan mode. Previous approval mode restored.':
     "Mode plan quitté. Mode d'approbation précédent restauré.",
   'Enabled plan mode. The agent will analyze and plan without executing tools.':
@@ -2098,11 +2108,12 @@ export default {
     'Aucune entrée de mémoire automatique gérée ne correspond à : {{query}}',
   'Bind a GitHub pull request to this session':
     'Lier une pull request GitHub à cette session',
-  'Usage: /pr <number | url>': 'Utilisation : /pr <numéro | url>',
+  'Usage: /pr [number | url | ~number | unbind <number | url>]':
+    'Utilisation : /pr [numéro | url | ~numéro | unbind <numéro | url>]',
   'No PRs bound to this session.': 'Aucune PR liée à cette session.',
   'Bound PRs: {{list}}': 'PR liées : {{list}}',
-  'Invalid PR reference. Usage: /pr <number | url>':
-    'Référence de PR invalide. Utilisation : /pr <numéro | url>',
+  'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url>]':
+    'Référence de PR invalide. Utilisation : /pr [numéro | url | ~numéro | unbind <numéro | url>]',
   'Could not resolve PR #{{number}} via gh. Pass the full PR URL instead.':
     'Impossible de résoudre la PR #{{number}} via gh. Indiquez l’URL complète de la PR.',
   'Bound PR #{{number}} to this session: {{url}}':
@@ -2112,6 +2123,14 @@ export default {
   'Failed to bind PR #{{number}}.': 'Échec de la liaison de la PR #{{number}}.',
   'Failed to bind PR #{{number}}: {{message}}':
     'Échec de la liaison de la PR #{{number}} : {{message}}',
+  'Unbound PR #{{number}} from this session: {{url}}':
+    'PR #{{number}} dissociée de cette session : {{url}}',
+  'PR #{{number}} is not bound to this session.':
+    'La PR #{{number}} n’est pas liée à cette session.',
+  'PR #{{number}} is bound to a different URL on this session: {{url}}':
+    'La PR #{{number}} est liée à une autre URL dans cette session : {{url}}',
+  'Failed to unbind PR #{{number}}: {{message}}':
+    'Échec de la dissociation de la PR #{{number}} : {{message}}',
   'Could not read the PR bindings for this session.':
     'Impossible de lire les liaisons PR de cette session.',
   'GitHub CLI (gh) is unavailable or timed out. Pass the full PR URL to bind without it.':

@@ -24,6 +24,7 @@ import type {
 import {
   getSessionCatalogQueryKey,
   getSessionCatalogStore,
+  resolveSessionCatalogRouteKind,
   SESSION_CATALOG_CREATED_SYNC_DEBOUNCE_MS,
   type OptimisticCreatedSessionInput,
   type SessionCatalogQuery,
@@ -43,6 +44,7 @@ interface SessionCatalogHookOptions {
 
 interface SessionCatalogQueriesOptions extends SessionCatalogHookOptions {
   pollQueries?: (query: SessionCatalogQuery, index: number) => boolean;
+  retainStagedPage?: (query: SessionCatalogQuery, index: number) => boolean;
 }
 
 export interface WebShellSessionsOptions extends SessionCatalogHookOptions {
@@ -137,6 +139,7 @@ export function useSessionCatalogQueries(
     maxAgeMs,
     pollIntervalMs,
     pollQueries,
+    retainStagedPage,
   } = options;
   const store = useMemo(() => getSessionCatalogStore(client), [client]);
   const queriesKey = queries.map(getSessionCatalogQueryKey).join('\n');
@@ -158,10 +161,11 @@ export function useSessionCatalogQueries(
           .join('');
   const cachedSnapshots = useRef<readonly SessionCatalogSnapshot[]>([]);
   const subscriptionOptions = useCallback(
-    (poll: boolean) => ({
+    (poll: boolean, retain: boolean) => ({
       autoLoad,
       ...(maxAgeMs !== undefined ? { maxAgeMs } : {}),
       ...(pollIntervalMs !== undefined && poll ? { pollIntervalMs } : {}),
+      ...(retain ? { excludeFromStagedRefresh: true } : {}),
     }),
     [autoLoad, maxAgeMs, pollIntervalMs],
   );
@@ -181,7 +185,10 @@ export function useSessionCatalogQueries(
           unsubscribe: store.subscribe(
             query,
             listener,
-            subscriptionOptions(poll),
+            subscriptionOptions(
+              poll,
+              retainStagedPage?.(query, index) ?? false,
+            ),
           ),
           poll,
         };
@@ -192,7 +199,7 @@ export function useSessionCatalogQueries(
         for (const entry of entries) entry.unsubscribe();
       };
     },
-    [enabled, stableQueries, store, subscriptionOptions],
+    [enabled, stableQueries, store, subscriptionOptions, retainStagedPage],
   );
   // Only the queries whose poll bit actually flipped are re-subscribed: a full
   // fan-out teardown would restart every other workspace's poll schedule and
@@ -210,13 +217,13 @@ export function useSessionCatalogQueries(
       entry.unsubscribe = store.subscribe(
         query,
         active.listener,
-        subscriptionOptions(poll),
+        subscriptionOptions(poll, retainStagedPage?.(query, index) ?? false),
       );
       entry.poll = poll;
       changed = true;
     });
     if (changed) active.listener();
-  }, [pollMask, stableQueries, store, subscriptionOptions]);
+  }, [pollMask, stableQueries, store, subscriptionOptions, retainStagedPage]);
   const getSnapshot = useCallback(() => {
     if (!enabled || stableQueries.length === 0) {
       cachedSnapshots.current = EMPTY_SNAPSHOTS;
@@ -583,6 +590,11 @@ export function useSessionCatalogController(client: DaemonClient) {
           store.invalidateWorkspace(workspaceCwd);
         });
       },
+      clearPendingSessionTitle(workspaceCwd: string, sessionId: string) {
+        update(() => {
+          store.clearPendingSessionTitle(workspaceCwd, sessionId);
+        });
+      },
       setPendingSessionTitle(
         workspaceCwd: string,
         sessionId: string,
@@ -684,16 +696,21 @@ export function useWebShellSessions(options: WebShellSessionsOptions = {}) {
       view,
     ],
   );
+  const routeKind = resolveSessionCatalogRouteKind(
+    workspace.client,
+    workspace.capabilities,
+    workspaceCwd,
+  );
   const query = useMemo<SessionCatalogQuery | undefined>(
     () =>
       workspaceCwd
         ? {
-            routeKind: 'legacy',
+            routeKind,
             workspaceCwd,
             options: listOptions,
           }
         : undefined,
-    [listOptions, workspaceCwd],
+    [listOptions, routeKind, workspaceCwd],
   );
   const result = useSessionCatalogQuery(workspace.client, query, {
     autoLoad,

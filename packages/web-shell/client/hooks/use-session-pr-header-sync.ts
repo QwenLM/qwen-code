@@ -22,7 +22,9 @@ import type {
 import {
   loadSessionCatalogOnce,
   peekSessionCatalogSummary,
+  resolveSessionCatalogRouteKind,
   subscribeSessionCatalogWorkspacePages,
+  type SessionCatalogRouteCapabilities,
 } from '../session-catalog/session-catalog-store';
 import { canonicalSessionPrUrl } from '../utils/pr-command';
 
@@ -123,6 +125,11 @@ function mergePrActivity(
       nextActivity.latestComment = other.latestComment;
     } else {
       delete nextActivity.latestComment;
+    }
+    if (other.verification !== undefined) {
+      nextActivity.verification = other.verification;
+    } else {
+      delete nextActivity.verification;
     }
     // The daemon advances `commentsObservedAt` only alongside a valid
     // thread-count observation (pr-watch-observation.ts), so the stamp and the
@@ -468,6 +475,7 @@ function fetchStandaloneStatus(
 
 interface RestoreSessionStatusOptions extends SessionStatusSetters {
   sessionContextKind: string | undefined;
+  capabilities?: SessionCatalogRouteCapabilities;
   connectionStatus: string;
   loadingTranscript: boolean | undefined;
   catchingUp: boolean | undefined;
@@ -534,7 +542,11 @@ export function restoreSessionStatusSummary(
       return loadSessionCatalogOnce(
         client,
         {
-          routeKind: 'legacy',
+          routeKind: resolveSessionCatalogRouteKind(
+            client,
+            options.capabilities,
+            summary.workspaceCwd,
+          ),
           workspaceCwd: summary.workspaceCwd,
           options: { pageSize: 200 },
         },

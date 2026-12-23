@@ -27,9 +27,14 @@ import {
   POOLED_TRANSPORTS_DEFAULT,
   type McpTransportKind,
 } from './mcp-pool-key.js';
-import { SessionMcpView } from './session-mcp-view.js';
+import {
+  SessionMcpView,
+  type SessionPromptRegistry,
+  type SessionResourceRegistry,
+  type SessionToolRegistry,
+} from './session-mcp-view.js';
+import { isMcpEventsActive } from '../mcp/events/register-event-tools.js';
 import type { PromptRegistry } from '../prompts/prompt-registry.js';
-import type { ResourceRegistry } from '../resources/resource-registry.js';
 import type { ToolRegistry } from './tool-registry.js';
 import type { WorkspaceContext } from '../utils/workspaceContext.js';
 import type { WorkspaceMcpBudget } from './mcp-workspace-budget.js';
@@ -44,6 +49,14 @@ import {
 import { BudgetExhaustedError } from './mcp-client-manager.js';
 
 const debugLogger = createDebugLogger('McpPool');
+
+/**
+ * Session-owned tool registry accepted by the pool: the `SessionMcpView`
+ * contract plus the `mcpStatusIsolated` flag the unpooled `McpClient` reads.
+ * Prompt/resource registries need only their `SessionMcpView` contract.
+ */
+type PoolSessionToolRegistry = SessionToolRegistry &
+  Pick<ToolRegistry, 'mcpStatusIsolated'>;
 
 /**
  * Pool-wide configuration. Caller (typically `QwenAgent` in daemon
@@ -212,9 +225,10 @@ export class McpTransportPool {
     serverName: string,
     cfg: MCPServerConfig,
     sessionId: string,
-    sessionToolRegistry: ToolRegistry,
-    sessionPromptRegistry: PromptRegistry,
-    sessionResourceRegistry: ResourceRegistry,
+    sessionToolRegistry: PoolSessionToolRegistry,
+    sessionPromptRegistry: SessionPromptRegistry,
+    sessionResourceRegistry: SessionResourceRegistry,
+    options?: { bundledGeneratedUi?: boolean },
   ): Promise<PooledConnection> {
     if (this.draining) {
       throw new Error(
@@ -361,6 +375,7 @@ export class McpTransportPool {
           sessionToolRegistry,
           sessionPromptRegistry,
           sessionResourceRegistry,
+          options,
         );
       } catch (err) {
         // Only release if THIS acquire actually reserved a new slot.
@@ -382,7 +397,7 @@ export class McpTransportPool {
     // spawning the entry. Await its completion, then attach.
     let inFlight = this.spawnInFlight.get(id);
     if (!inFlight) {
-      const spawnPromise = this.spawnEntry(serverName, cfg, id);
+      const spawnPromise = this.spawnEntry(serverName, cfg, id, options);
       // Order of cleanup matters: `finally` removes the in-flight
       // promise from `spawnInFlight` BEFORE the catch block runs the
       // budget rollback, so `hasNameSibling` (which inspects
@@ -641,6 +656,9 @@ export class McpTransportPool {
       string,
       {
         entryCount: number;
+        liveTransports: Set<McpTransportKind>;
+        allTransports: Set<McpTransportKind>;
+        allBundledGeneratedUi: boolean;
         entrySummary: Array<{
           entryIndex: number;
           refs: number;
@@ -667,9 +685,18 @@ export class McpTransportPool {
       }
       const row = byName.get(entry.serverName) ?? {
         entryCount: 0,
+        liveTransports: new Set<McpTransportKind>(),
+        allTransports: new Set<McpTransportKind>(),
+        allBundledGeneratedUi: true,
         entrySummary: [],
       };
       row.entryCount += 1;
+      row.allTransports.add(entry.transportKind);
+      if (status === MCPServerStatus.CONNECTED) {
+        row.liveTransports.add(entry.transportKind);
+      }
+      row.allBundledGeneratedUi =
+        row.allBundledGeneratedUi && entry.bundledGeneratedUi === true;
       row.entrySummary.push({
         entryIndex: entry.entryIndex,
         refs: entry.refs.size,
@@ -677,10 +704,26 @@ export class McpTransportPool {
       });
       byName.set(entry.serverName, row);
     }
+    const outByName: McpPoolSnapshot['byName'] = {};
+    for (const [name, row] of byName) {
+      // Prefer live entries so a disconnected sibling of another
+      // transport cannot make the live row's transport depend on
+      // insertion order. Mixed transports collapse to 'unknown'.
+      const kinds =
+        row.liveTransports.size > 0 ? row.liveTransports : row.allTransports;
+      const transport: McpTransportKind =
+        kinds.size === 1 ? [...kinds][0] : 'unknown';
+      outByName[name] = {
+        entryCount: row.entryCount,
+        transport,
+        ...(row.allBundledGeneratedUi ? { bundledGeneratedUi: true } : {}),
+        entrySummary: row.entrySummary,
+      };
+    }
     return {
       total,
       subprocessCount,
-      byName: Object.fromEntries(byName.entries()),
+      byName: outByName,
     };
   }
 
@@ -863,9 +906,9 @@ export class McpTransportPool {
     serverName: string,
     cfg: MCPServerConfig,
     sessionId: string,
-    sessionToolRegistry: ToolRegistry,
-    sessionPromptRegistry: PromptRegistry,
-    sessionResourceRegistry: ResourceRegistry,
+    sessionToolRegistry: PoolSessionToolRegistry,
+    sessionPromptRegistry: SessionPromptRegistry,
+    sessionResourceRegistry: SessionResourceRegistry,
   ): PooledConnection {
     const view = new SessionMcpView(
       sessionToolRegistry,
@@ -951,6 +994,7 @@ export class McpTransportPool {
     serverName: string,
     cfg: MCPServerConfig,
     id: ConnectionId,
+    options?: { bundledGeneratedUi?: boolean },
   ): Promise<PoolEntry> {
     const entryIndex = this.allocateEntryIndex(serverName);
     const transport = mcpTransportOf(cfg);
@@ -963,7 +1007,7 @@ export class McpTransportPool {
       // McpClient's `discoverAndReturn` (commit 1) is pure. Passing
       // placeholders that throw on use would catch any regression
       // where a pool path accidentally fell back to legacy `discover()`.
-      poisonedToolRegistry(serverName),
+      poisonedToolRegistry(serverName, isMcpEventsActive(this.cliConfig)),
       poisonedPromptRegistry(serverName),
       this.opts.workspaceContext,
       this.opts.debugMode,
@@ -1005,6 +1049,7 @@ export class McpTransportPool {
       entryOpts,
       onClosedForThisEntry,
       (name) => this.aggregateStatusByName(name),
+      options?.bundledGeneratedUi === true,
     );
     entryRef.current = entry;
 
@@ -1158,9 +1203,10 @@ export class McpTransportPool {
     serverName: string,
     cfg: MCPServerConfig,
     sessionId: string,
-    sessionToolRegistry: ToolRegistry,
-    sessionPromptRegistry: PromptRegistry,
-    sessionResourceRegistry: ResourceRegistry,
+    sessionToolRegistry: PoolSessionToolRegistry,
+    sessionPromptRegistry: SessionPromptRegistry,
+    sessionResourceRegistry: SessionResourceRegistry,
+    options?: { bundledGeneratedUi?: boolean },
   ): Promise<PooledConnection> {
     const entryIndex = this.allocateEntryIndex(serverName);
     const id: ConnectionId =
@@ -1231,6 +1277,7 @@ export class McpTransportPool {
       // (which would mislead operators reading the global map
       // for unpooled servers).
       () => client.getStatus(),
+      options?.bundledGeneratedUi === true,
     );
 
     try {
@@ -1380,6 +1427,12 @@ export interface McpPoolSnapshot {
     string,
     {
       entryCount: number;
+      transport?: McpTransportKind;
+      /**
+       * True only when every entry under this name was registered by the
+       * bundled generated-ui provider.
+       */
+      bundledGeneratedUi?: boolean;
       entrySummary: Array<{
         entryIndex: number;
         refs: number;
@@ -1410,10 +1463,15 @@ export interface DrainResult {
  * where a pool entry accidentally falls back to legacy `discover()`
  * (which would write to these registries instead of returning a
  * snapshot) immediately surfaces as a loud error rather than
- * cross-contaminating sessions.
+ * cross-contaminating sessions. `mcpEvents` decides whether the shared
+ * connection declares MCP Events; each session still subscribes on its own.
  */
-function poisonedToolRegistry(serverName: string): ToolRegistry {
+function poisonedToolRegistry(
+  serverName: string,
+  mcpEvents: boolean,
+): ToolRegistry {
   return {
+    mcpEvents,
     registerTool() {
       throw new Error(
         `Pool invariant violated: poisoned ToolRegistry for ${serverName} ` +

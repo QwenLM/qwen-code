@@ -25,12 +25,15 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.context.SmartLifecycle;
 import org.springframework.stereotype.Service;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Deque;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -58,7 +61,7 @@ import java.util.function.LongSupplier;
  */
 @Service
 @ConditionalOnProperty(prefix = "qwen.managed-agent.session-store", name = "enabled", havingValue = "true")
-public class HarnessWorkPoll {
+public class HarnessWorkPoll implements SmartLifecycle {
     public static final long MAX_WAIT_MILLIS = 20_000;
     // The tick wakes a waiter as soon as it has work; a waiter still checks this often on its own, which covers
     // what no tick reads, such as a writer lease that lapses under recorded demand.
@@ -108,8 +111,11 @@ public class HarnessWorkPoll {
     private final ConcurrentMap<String, BootRenewal> bootRenewals = new ConcurrentHashMap<>();
     // One poll of this instance claims at a time, so the others never build loads for and queue on the same candidates.
     private final ReentrantLock claiming = new ReentrantLock();
+    // Tenants waiting for a claim, the longest unserved first; guarded by claiming.
+    private final Set<String> rotation = new LinkedHashSet<>();
     // A poll skipped its claims while another claimed; that one wakes every poll again when it ends.
     private final AtomicBoolean claimsSkipped = new AtomicBoolean();
+    private final AtomicBoolean running = new AtomicBoolean(true);
     private DemandMark demand;
     private int ticks;
     private volatile PackagePreparationLinks links;
@@ -290,8 +296,42 @@ public class HarnessWorkPoll {
         this.actionParkingMetrics = value == null ? ActionParkingMetrics.NOOP : value;
     }
 
+    @Override
+    public void start() {
+        running.set(true);
+    }
+
+    @Override
+    public void stop() {
+        if (!running.compareAndSet(true, false)) {
+            return;
+        }
+        releaseOpenWaiters();
+    }
+
+    @Override
+    public boolean isRunning() {
+        return running.get();
+    }
+
+    @Override
+    public int getPhase() {
+        // Stop before WebServerGracefulShutdownLifecycle (DEFAULT_PHASE - 1024) so idle long-poll
+        // requests complete immediately instead of stalling Tomcat graceful shutdown up to 20 s.
+        return SmartLifecycle.DEFAULT_PHASE;
+    }
+
+    private void releaseOpenWaiters() {
+        for (Map.Entry<ProcessKey, Waiter> entry : waiters.entrySet()) {
+            if (waiters.remove(entry.getKey(), entry.getValue())) {
+                entry.getValue().reply().complete(Reply.EMPTY);
+            }
+        }
+    }
+
     @PreDestroy
     void shutdown() {
+        stop();
         poller.shutdownNow();
         attempts.shutdownNow();
     }
@@ -299,6 +339,9 @@ public class HarnessWorkPoll {
     /** Answers with claims at once when there are any, otherwise when one appears or the wait elapses. */
     public CompletableFuture<Reply> poll(String token, Poll poll) {
         byte[] capabilities = authenticate(token, poll);
+        if (!running.get()) {
+            return CompletableFuture.completedFuture(Reply.EMPTY);
+        }
         harness.recordHolderPoller(poll.instanceId(), poll.bootId(), capabilities);
         Long bootEpoch = poll.features().contains(BOOT_LEASE_FEATURE) ? renewBootLease(poll) : null;
         if (poll.suspension() != null) {
@@ -324,6 +367,13 @@ public class HarnessWorkPoll {
         Waiter older = waiters.put(key, waiter);
         if (older != null) {
             older.reply().complete(Reply.EMPTY);
+        }
+        if (!running.get()) {
+            if (waiters.remove(key, waiter)) {
+                waiter.reply().complete(Reply.EMPTY);
+            }
+            return bootEpoch == null ? waiter.reply()
+                    : waiter.reply().thenApply(answer -> answer.withBootLeaseEpoch(bootEpoch));
         }
         submitAttempt(() -> attempt(waiter));
         return bootEpoch == null ? waiter.reply()
@@ -631,21 +681,30 @@ public class HarnessWorkPoll {
             }
         }
         try {
-            for (Candidate candidate : placements.findClaimCandidates(MAX_SLOTS)) {
-                if (offers.size() >= poll.freeSlots()) {
-                    break;
+            List<Candidate> candidates = placements.findClaimCandidates(MAX_SLOTS);
+            if (!fresh) {
+                // A crashed process never polls again, so nothing is reserved for it.
+                return candidates.stream().anyMatch(candidate -> serves(next(poll, candidate), candidate))
+                        ? Offers.HAND_BACK : new Offers(offers, answer);
+            }
+            Map<String, Deque<Candidate>> waiting = new LinkedHashMap<>();
+            candidates.forEach(candidate -> waiting.computeIfAbsent(candidate.placement().tenantId(),
+                    tenant -> new ArrayDeque<>()).add(candidate));
+            // A tenant that starts waiting joins behind those already waiting, so none is passed over for good.
+            rotation.retainAll(waiting.keySet());
+            rotation.addAll(waiting.keySet());
+            while (!waiting.isEmpty() && offers.size() < poll.freeSlots()) {
+                String tenant = rotation.stream().filter(waiting::containsKey).findFirst().orElseThrow();
+                ClaimOffer offer = claim(poll, waiting.get(tenant).remove());
+                if (waiting.get(tenant).isEmpty()) {
+                    waiting.remove(tenant);
                 }
-                if (!fresh) {
-                    // A crashed process never polls again, so nothing is reserved for it.
-                    if (serves(next(poll, candidate), candidate)) {
-                        return Offers.HAND_BACK;
-                    }
-                    continue;
-                }
-                ClaimOffer offer = claim(poll, candidate);
                 if (offer != null) {
                     offers.add(offer);
                     answer = true;
+                    // Only a claim uses up the tenant's place.
+                    rotation.remove(tenant);
+                    rotation.add(tenant);
                 }
             }
         } finally {

@@ -62,8 +62,16 @@ if (process.env.HTTPS_PROXY || process.env.HTTP_PROXY) {
     );
     setGlobalDispatcher(new EnvHttpProxyAgent());
   } catch (error) {
-    console.error('Cannot configure proxy egress:', error.message);
-    process.exit(1);
+    // Node >=22.21 supports native env proxy via NODE_USE_ENV_PROXY=1 when
+    // npm's bundled undici path is absent (e.g. disposable runner images).
+    const nativeEnvProxy =
+      (process.env.NODE_USE_ENV_PROXY === '1' ||
+        process.execArgv.includes('--use-env-proxy')) &&
+      process.allowedNodeEnvironmentFlags.has('--use-env-proxy');
+    if (!nativeEnvProxy) {
+      console.error('Cannot configure proxy egress:', error.message);
+      process.exit(1);
+    }
   }
 }
 const ALLOWED_ENDPOINTS = new Map([

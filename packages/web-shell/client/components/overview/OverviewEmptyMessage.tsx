@@ -13,6 +13,7 @@ export interface OverviewEmptyMessageProps {
   readonly cardCount: number;
   readonly searchQuery: string;
   readonly statusFilter: string;
+  readonly stackOnly?: boolean;
   readonly excludedWorkspaceCount: number;
 }
 
@@ -22,6 +23,7 @@ export function OverviewEmptyMessage({
   cardCount,
   searchQuery,
   statusFilter,
+  stackOnly = false,
   excludedWorkspaceCount,
 }: OverviewEmptyMessageProps) {
   const { t } = useI18n();
@@ -34,6 +36,7 @@ export function OverviewEmptyMessage({
           : cardCount ||
               searchQuery.trim() ||
               statusFilter !== 'all' ||
+              stackOnly ||
               excludedWorkspaceCount
             ? t('sessionsOverview.noData')
             : t('sessionsOverview.empty')}

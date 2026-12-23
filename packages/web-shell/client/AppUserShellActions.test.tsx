@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
 import { act } from 'react';
 import {
   editorClear,
@@ -31,6 +31,26 @@ function latestShellActions(): ShellActions | undefined {
 }
 
 describe('App user shell card actions', () => {
+  beforeEach(() => {
+    mockWorkspace.capabilities = {
+      ...mockWorkspace.capabilities,
+      features: [
+        ...(mockWorkspace.capabilities?.features ?? []),
+        'session_shell_command',
+      ],
+    } as typeof mockWorkspace.capabilities;
+  });
+  it('hides shell rerun and edit actions when the capability is off', () => {
+    mockWorkspace.capabilities = {
+      ...mockWorkspace.capabilities,
+      features: [],
+    } as typeof mockWorkspace.capabilities;
+    renderApp();
+    const actions = latestShellActions();
+    expect(actions?.onRerunCommand).toBeUndefined();
+    expect(actions?.onEditCommand).toBeUndefined();
+    expect(actions?.onCancelCommand).toEqual(expect.any(Function));
+  });
   it('runs again directly without consuming the draft or attached image', async () => {
     renderApp();
     const actions = latestShellActions();
@@ -55,6 +75,17 @@ describe('App user shell card actions', () => {
     expect(editorClear).not.toHaveBeenCalled();
   });
 
+  it('reruns a multiline shell command through sendShellCommand', async () => {
+    renderApp();
+    await act(async () => {
+      latestShellActions()?.onRerunCommand?.('git\nstatus');
+    });
+    await flush();
+    expect(mockSessionActions.sendShellCommand).toHaveBeenCalledWith(
+      'git\nstatus',
+    );
+    expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
+  });
   it('saves the current draft to history before filling a command for editing', async () => {
     renderApp();
     const actions = latestShellActions();
