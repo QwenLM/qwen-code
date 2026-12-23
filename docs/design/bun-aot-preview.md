@@ -12,7 +12,7 @@ After the existing bundle step, use the standalone packager with `--runtime bun 
 
 ## Installation and updates
 
-Extract into a separate prefix. Invoke its `bin/qwen` directly. Verify target, flavor, digest, version, interpreter and executable before swapping directories. Preserve the previous directory for rollback. Leave the default wrapper, shell configuration and npm install alone. Use the existing Node command to opt out.
+Extract into a separate prefix. Invoke its `bin/qwen` directly. Automatic update checks and `bin/qwen update` query only the isolated GitHub Releases feed for non-draft `bun-aot-preview-v<version>[-r<revision>]` releases that include both the matching `qwen-code-<target>-bun-aot-preview.tar.gz` archive and `SHA256SUMS`; they never consult npm dist-tags or Aliyun OSS (`sync-release-to-oss.yml` stays isolated to stable `v*` releases). When multiple revisions exist for the highest semver release, discovery selects the highest `-r<revision>` tag and forwards it through `qwen update`, `/update`, relaunch updates, background auto-update, and `qwen serve` daemon self-updates; explicit `--target-version` accepts either a concrete version or a full `bun-aot-preview-v<version>[-r<revision>]` tag on AOT installs. Verify target, flavor, digest, version, interpreter and executable before swapping directories. Preserve the previous directory for rollback. Leave the default wrapper, shell configuration and npm install alone. Use the existing Node command to opt out.
 
 ## Acceptance and open work
 

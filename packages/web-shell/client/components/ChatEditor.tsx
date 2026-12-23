@@ -425,6 +425,8 @@ interface ChatEditorProps {
   contextUsageControls?: ContextCompressionControls;
   modelRefresh?: ModelRefreshState;
   modelHealthById?: ReadonlyMap<string, WebShellModelRouteHealth>;
+  /** Optional Welcome-draft policy provenance line appended to the model trigger tooltip. */
+  modelPolicyHint?: string;
   onRefreshModelHealth?: () => void | Promise<void>;
   modelShortcutsKey?: string;
   modelRoutes?: ReadonlyMap<string, string>;
@@ -2004,6 +2006,7 @@ export const ChatEditor = memo(
       contextUsageControls,
       modelRefresh,
       modelHealthById,
+      modelPolicyHint,
       onRefreshModelHealth,
       modelPickerScope,
       modelShortcutsKey,
@@ -4383,11 +4386,16 @@ export const ChatEditor = memo(
               itemTooltipMount={mountUnavailableModelTooltip}
               modelPicker={modelPicker}
               pickerContext={pickerContext}
-              tooltip={buildModelTriggerTooltip(
-                modelLabel,
-                modelHealthById?.get(currentModel),
-                language,
-              )}
+              tooltip={(() => {
+                const baseTooltip = buildModelTriggerTooltip(
+                  modelLabel,
+                  modelHealthById?.get(currentModel),
+                  language,
+                );
+                return modelPolicyHint
+                  ? `${baseTooltip}\n${modelPolicyHint}`
+                  : baseTooltip;
+              })()}
               recentChoices={recent.length > 0 ? recent : null}
               reasoningControls={reasoningControls}
               currentReasoning={reasoning}
@@ -4420,6 +4428,7 @@ export const ChatEditor = memo(
                   icon={<ModelIcon />}
                   health={modelHealthById?.get(currentModel)}
                   language={language}
+                  policyHint={modelPolicyHint}
                 />
               }
             />
