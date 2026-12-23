@@ -11,16 +11,14 @@ import {
   TestRig,
   applyContainerSandboxNoProxy,
   fakeServerHostOptions,
+  sharedLoopRoundCount,
 } from '../test-helper.js';
 import {
   startFakeOpenAIServer,
   type FakeOpenAIServer,
 } from '../fake-openai-server.js';
 
-describe.each([
-  { loop: 'legacy', shared: false },
-  { loop: 'shared', shared: true },
-])('DW04: persistent headless Workflow mode ($loop)', ({ shared }) => {
+describe('DW04: persistent headless Workflow mode', () => {
   let rig: TestRig;
   let server: FakeOpenAIServer;
   let restoreProxy: () => void;
@@ -34,7 +32,6 @@ describe.each([
       'home/settings.json',
       JSON.stringify({
         tools: { workflowsEnabled: true },
-        experimental: { unifiedAgentLoop: shared },
         security: { auth: { selectedType: 'openai' } },
         memory: {
           enableManagedAutoMemory: false,
@@ -57,7 +54,7 @@ describe.each([
       join(rig.testDir!, 'system.json'),
     );
     vi.stubEnv('QWEN_CODE_DISABLE_WORKFLOWS', '0');
-    vi.stubEnv('QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP', '0');
+    vi.stubEnv('QWEN_DEBUG_LOG_FILE', '1');
     server = await startFakeOpenAIServer(
       () => ({ content: 'DW04_HEADLESS_DONE' }),
       fakeServerHostOptions(),
@@ -124,6 +121,9 @@ describe.each([
     server.requests.splice(0);
     await rig.run('DW04_OFF_RESUME ordinary input', ...args, '--resume', id);
     expect(current()).toContain('Workflow mode is off for this session.');
+    expect(sharedLoopRoundCount(join(rig.testDir!, 'runtime'))).toBeGreaterThan(
+      0,
+    );
   }, 150_000);
 
   it('leaves absent mode off without inventing keyword provenance', async () => {

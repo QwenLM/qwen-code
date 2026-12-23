@@ -39,13 +39,17 @@ function envelope(
 ) {
   return `Command: ${cmd}\nDirectory: (root)\nOutput: ${output}\n${footer}`;
 }
-function render(value: ACPToolCall, documentMode = false) {
+function render(
+  value: ACPToolCall,
+  documentMode = false,
+  language: 'en' | 'ar' = 'en',
+) {
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
   act(() =>
     root.render(
-      <I18nProvider language="en">
+      <I18nProvider language={language}>
         <TranscriptRenderModeProvider
           value={documentMode ? 'document' : 'interactive'}
         >
@@ -77,6 +81,30 @@ function result(overrides: Record<string, unknown> = {}) {
 }
 
 describe('shell result presentation', () => {
+  it('renders a lightweight background-shell summary in document mode', () => {
+    const container = render(
+      tool('', {
+        rawOutput: [
+          'Background shell started.',
+          'id: bg_watch01',
+          'To inspect: /tasks',
+        ].join('\n'),
+      }),
+      true,
+    );
+    expect(container.textContent).toBe('Shell · bg_watch01');
+  });
+
+  it.each([
+    { text: 'health OK', dir: 'ltr' },
+    { text: '', dir: null },
+  ])('document-mode output carries dir=$dir', ({ text, dir }) => {
+    const container = render(tool(text), true);
+    expect(
+      container.querySelector('[class*="expandedOutput"]')?.getAttribute('dir'),
+    ).toBe(dir);
+  });
+
   it('does not open an empty execution details list for elapsed-only metadata', () => {
     render(
       tool('', {
@@ -161,6 +189,49 @@ describe('shell result presentation', () => {
     render(tool('', { content: undefined, status: 'in_progress' }));
     expect(container.textContent).toContain('Waiting for output…');
     expect(container.textContent).not.toContain('Output is unavailable');
+    const pre = container.querySelector('[class*="shellDetails"] > pre');
+    expect(pre?.className).toContain('shellWaiting');
+    expect(pre?.className).not.toContain('shellOutput');
+    expect(
+      container.querySelector('[class*="shellBody"]')?.className,
+    ).toContain('shellBodyWaiting');
+  });
+  it.each(['completed', 'cancelled', 'failed'] as const)(
+    'keeps output styling and spacing for %s cards with empty output',
+    (status) => {
+      render(tool('', { content: undefined, status }));
+      const pre = container.querySelector('[class*="shellDetails"] > pre');
+      expect(pre?.className).toContain('shellOutput');
+      expect(pre?.className).not.toContain('shellWaiting');
+      expect(
+        container.querySelector('[class*="shellBody"]')?.className,
+      ).not.toContain('shellBodyWaiting');
+    },
+  );
+  it('keeps output styling and spacing once a running card has output', () => {
+    render(tool('health OK', { status: 'in_progress' }));
+    const pre = container.querySelector('[class*="shellDetails"] > pre');
+    expect(pre?.className).toContain('shellOutput');
+    expect(pre?.className).not.toContain('shellWaiting');
+    expect(
+      container.querySelector('[class*="shellBody"]')?.className,
+    ).not.toContain('shellBodyWaiting');
+  });
+  it('keeps settled spacing when a sticky cancellation outlives the active status', () => {
+    render(
+      tool('', {
+        content: undefined,
+        status: 'in_progress',
+        wasCancelled: true,
+      }),
+    );
+    expect(container.textContent).toContain('Cancelled');
+    const pre = container.querySelector('[class*="shellDetails"] > pre');
+    expect(pre?.className).toContain('shellOutput');
+    expect(pre?.className).not.toContain('shellWaiting');
+    expect(
+      container.querySelector('[class*="shellBody"]')?.className,
+    ).not.toContain('shellBodyWaiting');
   });
   it.each([
     ['cancelled', null],
@@ -304,6 +375,65 @@ describe('shell result presentation', () => {
     render(tool('', { rawOutput: result() }));
     expect(container.querySelector('.lucide-circle-check')).not.toBeNull();
     expect(container.querySelector('.lucide-circle-x')).toBeNull();
+  });
+
+  it('keeps shell result paths left-to-right in an RTL transcript', () => {
+    const directory = '/workspace/project';
+    const outputFile = '/tmp/output.txt';
+    const transcript = render(
+      tool('', {
+        rawOutput: result({ directory, outputFiles: [outputFile] }),
+      }),
+      true,
+    );
+    transcript.dir = 'rtl';
+    const values = Array.from(transcript.querySelectorAll('dd'));
+    expect(values.find((value) => value.textContent === directory)?.dir).toBe(
+      'ltr',
+    );
+    expect(values.find((value) => value.textContent === outputFile)?.dir).toBe(
+      'ltr',
+    );
+  });
+
+  it('leaves the Arabic waiting placeholder to the shell direction', () => {
+    render(
+      tool('', { content: undefined, status: 'in_progress' }),
+      false,
+      'ar',
+    );
+    const pre = container.querySelector('[class*="shellDetails"] > pre');
+    expect(pre?.textContent).toBe('في انتظار المخرجات…');
+    expect(pre?.getAttribute('dir')).toBeNull();
+  });
+
+  it('leaves the Arabic empty-output placeholder to the shell direction', () => {
+    render(tool('', { content: undefined }), false, 'ar');
+    const pre = container.querySelector('[class*="shellDetails"] > pre');
+    expect(pre?.textContent).toBe('المخرجات غير متوفرة لاستدعاء الأداة هذا.');
+    expect(pre?.getAttribute('dir')).toBeNull();
+  });
+
+  it('pins command, output and notices LTR in an RTL shell', () => {
+    render(
+      tool('', {
+        rawOutput: result({ notices: ['This foreground command ran for 90s'] }),
+      }),
+      false,
+      'ar',
+    );
+    container.dir = 'rtl';
+    expect(
+      container
+        .querySelector('[class*="shellSection"] pre')
+        ?.getAttribute('dir'),
+    ).toBe('ltr');
+    const pres = container.querySelectorAll('[class*="shellDetails"] > pre');
+    expect(pres).toHaveLength(2);
+    expect(pres[0].textContent).toBe('health OK');
+    expect(pres[0].getAttribute('dir')).toBe('ltr');
+    expect(pres[1].textContent).toBe('This foreground command ran for 90s');
+    expect(pres[1].getAttribute('dir')).toBe('ltr');
   });
 
   it('keeps long-running notices outside output and copies stdout only', async () => {

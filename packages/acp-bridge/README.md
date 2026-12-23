@@ -59,7 +59,7 @@ Lift history (#4175 Mode B daemon roadmap):
   `maxSessions`, `eventRingSize`, `permissionResponseTimeoutMs`,
   persistence callbacks, etc.) plus the `DaemonStatusProvider`
   injection seam for daemon-host env / preflight cells (production
-  impl in `cli/src/serve/daemon-status-provider.ts`) and the F1
+  impl in `serve/src/daemon-status-provider.ts`) and the F1
   `BridgeFileSystem` injection seam for the ACP fs proxy.
   `delegateReadTextFileToClient` defaults to `true`; same-host daemon callers
   may set it to `false` so child text reads use the regular CLI filesystem
@@ -120,11 +120,19 @@ Both variants are stable across the F1 lift.
 
 ## Backward compatibility
 
+For explicit user close, the session control plane cancels ordinary turn
+permissions as `agent_cancelled` before native close drains the turn. Lifecycle
+shutdown resolves them as `session_closed`; ACP can preserve eligible unanswered
+questions when restoration is enabled even if that response precedes the native
+abort. Detached workflow approvals keep their existing `session_closed` cleanup.
+Idle-only close does not cancel work, and workspace-runtime stop keeps lifecycle
+intent. Existing routes, permission reason values and public APIs are unchanged.
+
 CLI code imports event-bus and in-memory channel primitives directly from
 `@qwen-code/acp-bridge/eventBus` and
 `@qwen-code/acp-bridge/inMemoryChannel`.
 
-`packages/cli/src/serve/acp-session-bridge.ts` remains as the CLI-local
+`packages/serve/src/acp-session-bridge.ts` remains as the CLI-local
 compatibility facade for the broader bridge surface, forwarding previously
 exported symbols (`createHttpAcpBridge`, `defaultSpawnChannelFactory`,
 `BridgeClient`, typed errors, and type aliases) from the lifted subpaths.

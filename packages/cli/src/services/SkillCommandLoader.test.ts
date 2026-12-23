@@ -14,15 +14,11 @@ import { existsSync, mkdtempSync, rmSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CommandKind, type CommandContext } from '../ui/commands/types.js';
-import {
-  buildSkillLlmContent,
-  type Config,
-  type SkillConfig,
-} from '@qwen-code/qwen-code-core';
+import type { Config, SkillConfig } from '@qwen-code/qwen-code-core';
+import { buildSkillLlmContent } from '@qwen-code/qwen-code-core/tools/skill-utils.js';
 
 const recordAutoSkillUsageMock = vi.hoisted(() => vi.fn());
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@qwen-code/qwen-code-core')>()),
+vi.mock('@qwen-code/qwen-code-core/skills/skill-curator.js', () => ({
   recordAutoSkillUsage: recordAutoSkillUsageMock,
 }));
 
@@ -253,6 +249,7 @@ describe('SkillCommandLoader', () => {
     expect(commands[0].source).toBe('skill-dir-command');
     expect(commands[0].modelInvocable).toBe(true);
     expect(commands[0].skillDetail?.filePath).toBe(skill.filePath);
+    expect(commands[0].skillDetail).not.toHaveProperty('body');
 
     await recordAutoSkillCommandUsage(mockConfig, commands[0]);
     expect(recordAutoSkillUsageMock).toHaveBeenCalledWith('/test/project', {
@@ -824,6 +821,48 @@ describe('SkillCommandLoader', () => {
       disabled = new Set<string>();
       const third = await loader.loadCommands(signal);
       expect(third.map((c) => c.name)).toEqual(['foo']);
+    });
+
+    it('reports a skill whose body cannot be read before applying side effects', async () => {
+      const skill = makeSkill({
+        level: 'user',
+        allowedTools: ['Edit'],
+        hooks: {
+          PreToolUse: [
+            {
+              matcher: 'Shell',
+              hooks: [{ type: 'command', command: './gate.sh' }],
+            },
+          ],
+        } as unknown as SkillConfig['hooks'],
+      });
+      Object.defineProperty(skill, 'body', {
+        configurable: true,
+        enumerable: true,
+        get() {
+          throw new Error('damaged skill body');
+        },
+      });
+      mockSkillManager.listSkills.mockImplementation(
+        ({ level }: { level: string }) =>
+          level === 'user' ? Promise.resolve([skill]) : Promise.resolve([]),
+      );
+
+      const loader = new SkillCommandLoader(mockConfig);
+      const commands = await loader.loadCommands(signal);
+      const result = await commands[0].action?.({} as CommandContext, '');
+
+      expect(result).toEqual(
+        expect.objectContaining({
+          type: 'message',
+          messageType: 'error',
+          content: expect.stringContaining(
+            'Skill "my-skill" could not be loaded:',
+          ),
+        }),
+      );
+      expect(mockAddSessionAllowRule).not.toHaveBeenCalled();
+      expect(mockAddSessionHook).not.toHaveBeenCalled();
     });
   });
 });

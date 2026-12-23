@@ -97,6 +97,31 @@ export function matchesAnyServerPattern(
   return patterns.some((p) => matchesServerPattern(name, p));
 }
 
+// Keep in sync with packages/channels/base/src/ChannelLoopTools.ts.
+export const CHANNEL_LOOP_MCP_SERVER_NAME = 'channel_loop';
+const WILDCARD_EXEMPT_FIRST_PARTY_MCP_SERVERS = new Set([
+  CHANNEL_LOOP_MCP_SERVER_NAME,
+]);
+
+/** Return whether `name` is a built-in server exempt from wildcard exclusions. */
+export function isWildcardExemptFirstPartyMcpServer(name: string): boolean {
+  return WILDCARD_EXEMPT_FIRST_PARTY_MCP_SERVERS.has(name);
+}
+
+/**
+ * Test whether a server name is excluded by `excludedPatterns`, requiring an
+ * exact literal match for wildcard-exempt first-party servers.
+ */
+export function isMcpServerExcluded(
+  name: string,
+  excludedPatterns: string[] | undefined,
+): boolean {
+  if (!excludedPatterns || excludedPatterns.length === 0) return false;
+  return isWildcardExemptFirstPartyMcpServer(name)
+    ? excludedPatterns.includes(name)
+    : matchesAnyServerPattern(name, excludedPatterns);
+}
+
 export enum AuthProviderType {
   DYNAMIC_DISCOVERY = 'dynamic_discovery',
   GOOGLE_CREDENTIALS = 'google_credentials',
@@ -159,6 +184,8 @@ export class MCPServerConfig {
     readonly versionNegotiation?: 'auto' | 'legacy',
     readonly appResourceMaxBytes?: number,
     readonly appResourceTimeoutMs?: number,
+    /** Internal artifact identity of an extension-provided transport. */
+    readonly extensionArtifactRevision?: string,
   ) {}
 }
 
@@ -168,3 +195,5 @@ export class MCPServerConfig {
 export function isSdkMcpServerConfig(config: MCPServerConfig): boolean {
   return config.type === 'sdk';
 }
+
+export const RUNTIME_MCP_IF_ABSENT_CONFIG_FLAG = '__qwenRuntimeMcpIfAbsent';

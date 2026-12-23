@@ -5,11 +5,9 @@
  */
 
 import * as osActual from 'node:os';
-import {
-  atomicWriteFileSync,
-  FatalConfigError,
-  ideContextStore,
-} from '@qwen-code/qwen-code-core';
+import { ideContextStore } from '@qwen-code/qwen-code-core/ide/ideContext.js';
+import { atomicWriteFileSync } from '@qwen-code/qwen-code-core/utils/atomicFileWrite.js';
+import { FatalConfigError } from '@qwen-code/qwen-code-core/utils/errors.js';
 import {
   describe,
   it,
@@ -23,7 +21,7 @@ import {
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import lockfile from 'proper-lockfile';
-import * as jsoncEditor from '../utils/jsonc-editor.js';
+import * as jsoncEditor from '@qwen-code/settings/utils/jsonc-editor.js';
 import {
   loadTrustedFolders,
   getTrustedFoldersPath,
@@ -58,25 +56,19 @@ vi.mock('fs', async (importOriginal) => {
     mkdirSync: vi.fn(),
   };
 });
-vi.mock('../utils/jsonc-editor.js', async (importOriginal) => {
+vi.mock('@qwen-code/settings/utils/jsonc-editor.js', async (importOriginal) => {
   const actual =
-    await importOriginal<typeof import('../utils/jsonc-editor.js')>();
+    await importOriginal<
+      typeof import('@qwen-code/settings/utils/jsonc-editor.js')
+    >();
   return {
     ...actual,
     updateJsoncContent: vi.fn(actual.updateJsoncContent),
   };
 });
 
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import('@qwen-code/qwen-code-core')>();
-  return {
-    ...actual,
-    atomicWriteFileSync: vi.fn(),
-  };
-});
-vi.mock('../utils/stdioHelpers.js', () => ({
-  writeStderrLine: vi.fn(),
+vi.mock('@qwen-code/qwen-code-core/utils/atomicFileWrite.js', () => ({
+  atomicWriteFileSync: vi.fn(),
 }));
 
 describe('Trusted Folders Loading', () => {
@@ -665,6 +657,78 @@ describe('getWorkspaceTrustStatus', () => {
     ).toMatchObject({
       effective: { state: 'trusted', source: 'file' },
       explicitTrustLevel: TrustLevel.TRUST_PARENT,
+    });
+  });
+
+  describe('under an IDE workspace root', () => {
+    let root: string;
+    let nested: string;
+    beforeEach(() => {
+      root = fs.realpathSync(
+        fs.mkdtempSync(path.join(osActual.tmpdir(), 'ide-trust-root-')),
+      );
+      nested = fs.mkdtempSync(path.join(root, 'nested-'));
+    });
+    afterEach(() => {
+      ideContextStore.clear();
+      fs.rmSync(root, { recursive: true, force: true });
+    });
+
+    it.each([
+      [true, TrustLevel.DO_NOT_TRUST, 'untrusted'],
+      [false, TrustLevel.TRUST_FOLDER, 'trusted'],
+    ] as const)(
+      'lets a rule on a nested folder beat IDE trust %s',
+      (isTrusted, level, state) => {
+        ideContextStore.set({ workspaceState: { isTrusted } }, [root]);
+        mockRules[nested] = level;
+
+        expect(getWorkspaceTrustStatus(mockSettings, nested)).toMatchObject({
+          effective: { state, source: 'file' },
+          explicitTrustLevel: level,
+        });
+      },
+    );
+
+    it.each([
+      [true, TrustLevel.DO_NOT_TRUST, false],
+      [false, TrustLevel.TRUST_FOLDER, true],
+    ] as const)(
+      'lets a nested rule beat IDE trust %s for the process workspace',
+      (isTrusted, level, expected) => {
+        vi.spyOn(process, 'cwd').mockReturnValue(nested);
+        ideContextStore.set({ workspaceState: { isTrusted } }, [root]);
+        mockRules[nested] = level;
+
+        expect(isWorkspaceTrusted(mockSettings)).toEqual({
+          isTrusted: expected,
+          source: 'file',
+        });
+      },
+    );
+
+    it('keeps the IDE decision for the process workspace at the root', () => {
+      vi.spyOn(process, 'cwd').mockReturnValue(root);
+      ideContextStore.set({ workspaceState: { isTrusted: true } }, [root]);
+      mockRules[root] = TrustLevel.DO_NOT_TRUST;
+
+      expect(isWorkspaceTrusted(mockSettings)).toEqual({
+        isTrusted: true,
+        source: 'ide',
+      });
+    });
+
+    it('keeps the IDE decision over a rule on the root or above it', () => {
+      ideContextStore.set({ workspaceState: { isTrusted: true } }, [root]);
+      mockRules[root] = TrustLevel.DO_NOT_TRUST;
+      mockRules[path.dirname(root)] = TrustLevel.DO_NOT_TRUST;
+
+      for (const workspace of [root, nested]) {
+        expect(getWorkspaceTrustStatus(mockSettings, workspace)).toMatchObject({
+          effective: { state: 'trusted', source: 'ide' },
+          explicitTrustLevel: null,
+        });
+      }
     });
   });
 

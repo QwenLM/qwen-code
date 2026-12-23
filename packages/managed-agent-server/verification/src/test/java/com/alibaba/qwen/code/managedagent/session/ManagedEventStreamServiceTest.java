@@ -8,7 +8,7 @@ import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellEvent;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.EventRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.ReplayWindow;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
-import com.alibaba.qwen.code.managedagent.persistence.ManagedWorkspaceRegistry;
+import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -43,7 +43,7 @@ class ManagedEventStreamServiceTest {
     void rejectsNegativeReconciliationCursorBeforeReadingEvents() {
         AgentStateStore store = mock(AgentStateStore.class);
         ManagedAgentService agentService = new ManagedAgentService(store,
-                null, null, null, mock(ManagedWorkspaceRegistry.class), new com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules());
+                null, null, null, mock(JdbcManagedWorkspaceRegistry.class), new com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules());
         assertThatThrownBy(() -> agentService.streamEvents(SESSION, -1))
                 .isInstanceOfSatisfying(ManagedAgentException.class, error -> {
                     assertThat(error.getStatus()).isEqualTo(400);
@@ -58,7 +58,7 @@ class ManagedEventStreamServiceTest {
     void revocationStopsBeforeNextEvent(boolean webShell, boolean reconcile)
             throws Exception {
         AgentStateStore store = mock(AgentStateStore.class);
-        ManagedWorkspaceRegistry registry = mock(ManagedWorkspaceRegistry.class);
+        JdbcManagedWorkspaceRegistry registry = mock(JdbcManagedWorkspaceRegistry.class);
         ManagedAgentService agentService = new ManagedAgentService(store,
                 null, null, null, registry, new com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules());
         SessionRecord session = new SessionRecord("tenant", "session", "qwen-code",
@@ -129,7 +129,7 @@ class ManagedEventStreamServiceTest {
     void readGrantIsRecheckedOnAWindow(boolean webShell, boolean reconcile)
             throws Exception {
         AgentStateStore store = mock(AgentStateStore.class);
-        ManagedWorkspaceRegistry registry = mock(ManagedWorkspaceRegistry.class);
+        JdbcManagedWorkspaceRegistry registry = mock(JdbcManagedWorkspaceRegistry.class);
         ManagedAgentService agentService = new ManagedAgentService(store,
                 null, null, null, registry, new com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules());
         SessionRecord session = new SessionRecord("tenant", "session", "qwen-code",
@@ -207,7 +207,7 @@ class ManagedEventStreamServiceTest {
     void revocationTakesEffectWhenTheWindowExpires(boolean webShell)
             throws Exception {
         AgentStateStore store = mock(AgentStateStore.class);
-        ManagedWorkspaceRegistry registry = mock(ManagedWorkspaceRegistry.class);
+        JdbcManagedWorkspaceRegistry registry = mock(JdbcManagedWorkspaceRegistry.class);
         ManagedAgentService agentService = new ManagedAgentService(store,
                 null, null, null, registry, new com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules());
         SessionRecord session = new SessionRecord("tenant", "session", "qwen-code",
@@ -290,7 +290,7 @@ class ManagedEventStreamServiceTest {
     void idleStreamClosesAfterRevocationAtTheNextWake(boolean webShell)
             throws Exception {
         AgentStateStore store = mock(AgentStateStore.class);
-        ManagedWorkspaceRegistry registry = mock(ManagedWorkspaceRegistry.class);
+        JdbcManagedWorkspaceRegistry registry = mock(JdbcManagedWorkspaceRegistry.class);
         ManagedAgentService agentService = new ManagedAgentService(store,
                 null, null, null, registry, new com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules());
         SessionRecord session = new SessionRecord("tenant", "session", "qwen-code",
@@ -369,7 +369,7 @@ class ManagedEventStreamServiceTest {
     @Test
     void readGrantRecheckReanchorsAfterEachSuccess() throws Exception {
         AgentStateStore store = mock(AgentStateStore.class);
-        ManagedWorkspaceRegistry registry = mock(ManagedWorkspaceRegistry.class);
+        JdbcManagedWorkspaceRegistry registry = mock(JdbcManagedWorkspaceRegistry.class);
         ManagedAgentService agentService = new ManagedAgentService(store,
                 null, null, null, registry, new com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules());
         SessionRecord session = new SessionRecord("tenant", "session", "qwen-code",
@@ -444,7 +444,7 @@ class ManagedEventStreamServiceTest {
     @Test
     void readGrantRechecksOnTheDefaultWindow() throws Exception {
         AgentStateStore store = mock(AgentStateStore.class);
-        ManagedWorkspaceRegistry registry = mock(ManagedWorkspaceRegistry.class);
+        JdbcManagedWorkspaceRegistry registry = mock(JdbcManagedWorkspaceRegistry.class);
         ManagedAgentService agentService = new ManagedAgentService(store,
                 null, null, null, registry, new com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules());
         SessionRecord session = new SessionRecord("tenant", "session", "qwen-code",
@@ -512,7 +512,7 @@ class ManagedEventStreamServiceTest {
             boolean reconcile) throws Exception {
         AgentStateStore store = mock(AgentStateStore.class);
         ManagedAgentService agentService = new ManagedAgentService(store,
-                null, null, null, mock(ManagedWorkspaceRegistry.class), new com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules());
+                null, null, null, mock(JdbcManagedWorkspaceRegistry.class), new com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules());
         when(store.requireSession("tenant", "session")).thenReturn(SESSION);
         List<EventRecord> records = List.of(
                 new EventRecord("tenant", "session", 1, "event-1", null,
@@ -700,6 +700,77 @@ class ManagedEventStreamServiceTest {
         executor.shutdown();
         assertThat(executor.awaitTermination(5, TimeUnit.SECONDS)).isTrue();
         assertThat(emitter.completedWithError).isFalse();
+    }
+
+    @Test
+    void heartbeatsDoNotTriggerSpuriousReconciliationsBeforePollInterval() throws Exception {
+        ManagedAgentService agentService = mock(ManagedAgentService.class);
+        when(agentService.requireReadableSession("tenant", null, "session"))
+                .thenReturn(SESSION);
+        AtomicInteger streamReads = new AtomicInteger();
+        when(agentService.streamEvents(SESSION, 0)).thenAnswer(ignored -> {
+            streamReads.incrementAndGet();
+            return List.of();
+        });
+        ManagedAgentProperties properties = new ManagedAgentProperties();
+        properties.getEvents().setPollInterval(Duration.ofSeconds(10));
+        properties.getEvents().setHeartbeatInterval(Duration.ofMillis(50));
+        CountDownLatch heartbeats = new CountDownLatch(3);
+        SseEmitter emitter = new SseEmitter() {
+            @Override
+            public void send(SseEventBuilder builder) {
+                heartbeats.countDown();
+            }
+        };
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        ManagedEventStreamService service = new ManagedEventStreamService(
+                agentService, new SessionEventHub(), executor, properties) {
+            @Override
+            SseEmitter emitter() {
+                return emitter;
+            }
+        };
+        try {
+            service.webShellStream("tenant", null, "session", 0);
+            assertThat(heartbeats.await(2, TimeUnit.SECONDS)).isTrue();
+            // Only the initial catch-up read should have executed; none of the heartbeats
+            // should trigger a spurious DB reconciliation before pollInterval elapses.
+            assertThat(streamReads.get()).isEqualTo(1);
+        } finally {
+            executor.shutdownNow();
+            assertThat(executor.awaitTermination(2, TimeUnit.SECONDS)).isTrue();
+        }
+    }
+
+    @Test
+    void periodicReconciliationRunsOncePollIntervalElapses() throws Exception {
+        ManagedAgentService agentService = mock(ManagedAgentService.class);
+        when(agentService.requireReadableSession("tenant", null, "session"))
+                .thenReturn(SESSION);
+        CountDownLatch twoReads = new CountDownLatch(2);
+        when(agentService.streamEvents(SESSION, 0)).thenAnswer(ignored -> {
+            twoReads.countDown();
+            return List.of();
+        });
+        ManagedAgentProperties properties = new ManagedAgentProperties();
+        properties.getEvents().setPollInterval(Duration.ofMillis(100));
+        properties.getEvents().setHeartbeatInterval(Duration.ofSeconds(30));
+        SseEmitter emitter = new SseEmitter();
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        ManagedEventStreamService service = new ManagedEventStreamService(
+                agentService, new SessionEventHub(), executor, properties) {
+            @Override
+            SseEmitter emitter() {
+                return emitter;
+            }
+        };
+        try {
+            service.webShellStream("tenant", null, "session", 0);
+            assertThat(twoReads.await(2, TimeUnit.SECONDS)).isTrue();
+        } finally {
+            executor.shutdownNow();
+            assertThat(executor.awaitTermination(2, TimeUnit.SECONDS)).isTrue();
+        }
     }
 
     private static final class DisconnectingEmitter extends SseEmitter {

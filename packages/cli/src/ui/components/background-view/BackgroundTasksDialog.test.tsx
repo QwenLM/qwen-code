@@ -7,13 +7,13 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { useState } from 'react';
 import { act } from '@testing-library/react';
-import { render } from 'ink-testing-library';
+import { cleanup, render } from 'ink-testing-library';
 import type {
   Config,
   WorkflowApproval,
   WorkflowTask,
 } from '@qwen-code/qwen-code-core';
-import { ToolConfirmationOutcome } from '@qwen-code/qwen-code-core';
+import { ToolConfirmationOutcome } from '@qwen-code/qwen-code-core/tools/tools.js';
 import { BackgroundTasksDialog } from './BackgroundTasksDialog.js';
 import {
   BackgroundTaskViewProvider,
@@ -129,10 +129,17 @@ interface Harness {
   probe: { current: ProbeHandle | null };
 }
 
+// Ink renders stay mounted unless explicitly unmounted. An old tree's 1s
+// activity interval then re-renders it into the next test's mocked keypress
+// handlers, letting a stale dialog steal the key before the current one sees
+// it (#16432 auto-open tests flaked exactly this way).
+const mountedRenders: Array<() => void> = [];
+
 function setup(
   initial: readonly DialogEntry[],
   availableTerminalHeight = 30,
 ): Harness {
+  for (const unmount of mountedRenders.splice(0)) unmount();
   const handlers: Array<(key: { name?: string; sequence?: string }) => void> =
     [];
   mockedUseKeypress.mockImplementation((cb, opts) => {
@@ -228,13 +235,14 @@ function setup(
     return null;
   }
 
-  const { lastFrame } = render(
+  const { lastFrame, unmount } = render(
     <SettingsContext.Provider
       value={{ merged: { general: {} } } as LoadedSettings}
     >
       <Harness />
     </SettingsContext.Provider>,
   );
+  mountedRenders.push(unmount);
 
   return {
     cancel,
@@ -285,6 +293,13 @@ describe('BackgroundTasksDialog', () => {
   });
 
   afterEach(() => {
+    // ink-testing-library does not auto-register cleanup, so every setup()
+    // leaks a render root. A leaked root that re-renders during a later test
+    // calls that test's useKeypress mock and pushes its own closure onto its
+    // handlers, so pressKey drives a foreign provider and the state under
+    // assertion never settles at any budget (#16609). Unmount before the
+    // mocks are restored, while the root can still render safely.
+    cleanup();
     vi.restoreAllMocks();
   });
 
@@ -349,11 +364,9 @@ describe('BackgroundTasksDialog', () => {
     expect(h.cancel).not.toHaveBeenCalled();
   });
 
-  it('re-anchors detail selection when roster drift moves the viewed entry', () => {
-    // Selection is index-based and the roster re-sorts on every status
-    // change. When a DIFFERENT entry moves into the pinned index while
-    // the viewed entry is still alive, the dialog must follow the viewed
-    // entry to its new index instead of ejecting the user to the list.
+  it('keeps detail selection on the viewed entry when the roster reorders', () => {
+    // The provider follows the viewed entry by identity when the roster
+    // reorders, so the dialog stays in detail mode at its new index.
     const newerAgent = entry({ agentId: 'agent-new', startTime: 10 });
     const workflow = workflowEntry({
       runId: 'wf_viewed',
@@ -534,6 +547,22 @@ describe('BackgroundTasksDialog', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('labels an MCP event subscription apart from a shell monitor', () => {
+    const h = setup([
+      monitorEntry({ monitorId: 'mon-1', description: 'watch app logs' }),
+      monitorEntry({
+        monitorId: 'sub-1',
+        description: 'new issues',
+        source: { type: 'mcp_events', server: 'tracker', event: 'created' },
+      }),
+    ]);
+
+    h.call(() => h.probe.current!.actions.openDialog());
+
+    expect(h.lastFrame()).toContain('[monitor] watch app logs');
+    expect(h.lastFrame()).toContain('[mcp events] new issues');
   });
 
   it('routes monitor cancel via monitorRegistry.cancel(monitorId)', () => {
@@ -1327,6 +1356,14 @@ describe('BackgroundTasksDialog', () => {
       expect(f).toContain('tail -f app.log');
     });
 
+    it('titles an MCP event subscription by its source', () => {
+      const f = openMonitorDetail({
+        source: { type: 'mcp_events', server: 'tracker', event: 'created' },
+      } as Partial<DialogEntry>);
+      expect(f).toContain('MCP events › watch app logs');
+      expect(f).not.toContain('Monitor ›');
+    });
+
     it('renders pid when defined, omits when undefined', () => {
       expect(
         openMonitorDetail({ pid: 4242 } as Partial<DialogEntry>),
@@ -1411,6 +1448,31 @@ describe('BackgroundTasksDialog', () => {
       expect(f).toContain('memory consolidation');
       expect(f).toContain('reviewing 7 sessions');
     });
+
+    it.each([true, false])(
+      'only offers video download retry when allowed (%s)',
+      (canRetry) => {
+        const h = setup([
+          {
+            kind: 'video',
+            taskId: 'vid_1',
+            toolCallId: 'call',
+            sessionId: 's',
+            operation: 'text',
+            createdAt: 1,
+            startTime: 1,
+            status: 'failed',
+            phase: canRetry ? 'download_failed' : 'failed',
+            active: false,
+            canRetry,
+            outputs: [],
+          },
+        ]);
+        h.call(() => h.probe.current!.actions.openDialog());
+        h.call(() => h.probe.current!.actions.enterDetail());
+        expect(h.lastFrame()?.includes('/tasks retry vid_1')).toBe(canRetry);
+      },
+    );
 
     it('renders DreamDetailBody with sessions / progress / topics on detail view', () => {
       const h = setup([
@@ -1514,7 +1576,7 @@ describe('BackgroundTasksDialog', () => {
 
   // ── R2 #15: WorkflowDetailBody budget chip rendering ────────────────
 
-  function workflowEntry(overrides: Partial<WorkflowTask> = {}): DialogEntry {
+  function workflowEntry(overrides: Partial<WorkflowTask> = {}): WorkflowTask {
     const base = {
       id: 'wf_test1234',
       kind: 'workflow' as const,
@@ -1540,7 +1602,7 @@ describe('BackgroundTasksDialog', () => {
       script: '',
       isBackgrounded: true,
     };
-    return { ...base, ...overrides } as unknown as DialogEntry;
+    return { ...base, ...overrides } as unknown as WorkflowTask;
   }
 
   describe('WorkflowDetailBody budget chip (R2 #15)', () => {

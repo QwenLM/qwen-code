@@ -41,12 +41,16 @@ import {
 import { runWithInvocationContext } from '../utils/invocation-context.js';
 import type { PermissionMode, StopHookOutput } from '../hooks/types.js';
 import { approvalModeToPermissionMode } from '../hooks/permission-mode.js';
+import { applySubagentStartHook } from './subagent-start-hook.js';
 import {
   appendStopHookBlockingCapWarning,
   formatStopHookBlockingCapWarning,
 } from '../hooks/stopHookCap.js';
 import { toModelVisibleSubagentResult } from './subagent-result.js';
-import { runWithAgentContext } from './runtime/agent-context.js';
+import {
+  runWithAgentContext,
+  runWithAgentLaunchPromptId,
+} from './runtime/agent-context.js';
 import {
   createApprovalModeOverride,
   stampBackgroundPromptPolicy,
@@ -884,6 +888,8 @@ export class BackgroundAgentResumeService {
       registry.register({
         ...existing,
         status: 'running',
+        // The replacement runtime uses the session's current workspace.
+        workspacePinned: false,
         abortController: bgAbortController,
         endTime: undefined,
         result: undefined,
@@ -1170,6 +1176,7 @@ export class BackgroundAgentResumeService {
         subagentType: target.agentName,
         isBackgrounded: true,
         status: 'running',
+        workspacePinned: false,
         abortController: bgAbortController,
         endTime: undefined,
         result: undefined,
@@ -1231,11 +1238,12 @@ export class BackgroundAgentResumeService {
           : continuationPrompt,
       );
       const resolvedMode = approvalModeToPermissionMode(resolvedApprovalMode);
-      await this.applySubagentStartHook(contextState, {
+      await applySubagentStartHook(hookSystem, contextState, {
         agentId: meta.agentId,
         agentType: meta.agentType,
         resolvedMode,
         signal: bgAbortController.signal,
+        systemPrompt: target.subagentConfig?.systemPrompt,
       });
       const bgEmitter = subagent.getCore().getEventEmitter();
       let liveToolCallCount = 0;
@@ -1326,19 +1334,18 @@ export class BackgroundAgentResumeService {
         try {
           while (true) {
             if (shouldFireStartHook) {
-              await this.applySubagentStartHook(turnContextState, {
-                agentId: meta.agentId,
-                agentType: meta.agentType,
-                resolvedMode,
-                signal: turnAbortController.signal,
-              });
-              const additionalContext = turnContextState.get('hook_context');
-              if (additionalContext) {
-                turnContextState.set(
-                  'task_prompt',
-                  `${String(turnContextState.get('task_prompt'))}\n\n${String(additionalContext)}`,
-                );
-              }
+              // The resident chat's system instruction was rendered on its
+              // first turn, so new hook context goes into this turn's task.
+              await applySubagentStartHook(
+                this.config.getHookSystem(),
+                turnContextState,
+                {
+                  agentId: meta.agentId,
+                  agentType: meta.agentType,
+                  resolvedMode,
+                  signal: turnAbortController.signal,
+                },
+              );
             }
             shouldFireStartHook = false;
 
@@ -1487,10 +1494,15 @@ export class BackgroundAgentResumeService {
         const body = () =>
           runBody(turnContextState, turnAbortController, fireStartHook);
         const framedRunBody = () =>
-          runWithAgentContext(
-            meta.agentId,
-            body,
-            normalizeResumedAgentDepth(meta.depth),
+          runWithAgentLaunchPromptId(
+            meta.parentSessionId,
+            meta.rootPromptId,
+            () =>
+              runWithAgentContext(
+                meta.agentId,
+                body,
+                normalizeResumedAgentDepth(meta.depth),
+              ),
           );
         const invocationRunBody = () =>
           runWithInvocationContext(undefined, framedRunBody);
@@ -1931,39 +1943,6 @@ export class BackgroundAgentResumeService {
     );
   }
 
-  private async applySubagentStartHook(
-    contextState: ContextState,
-    opts: {
-      agentId: string;
-      agentType: string;
-      resolvedMode: PermissionMode;
-      signal?: AbortSignal;
-    },
-  ): Promise<void> {
-    const hookSystem = this.config.getHookSystem();
-    // Always set hook_context so ${hook_context} in systemPrompt does not
-    // throw when no hook is configured or the hook returns no additional context.
-    contextState.set('hook_context', '');
-    if (!hookSystem) return;
-
-    try {
-      const startHookOutput = await hookSystem.fireSubagentStartEvent(
-        opts.agentId,
-        opts.agentType,
-        opts.resolvedMode,
-        opts.signal,
-      );
-      const additionalContext = startHookOutput?.getAdditionalContext();
-      if (additionalContext) {
-        contextState.set('hook_context', additionalContext);
-      }
-    } catch (hookError) {
-      debugLogger.warn(
-        `[BackgroundAgentResume] SubagentStart hook failed, continuing execution: ${hookError}`,
-      );
-    }
-  }
-
   private async runSubagentStopHookLoop(
     subagent: SubagentExecutor,
     opts: {
@@ -1993,9 +1972,10 @@ export class BackgroundAgentResumeService {
         );
 
         const typedStopOutput = stopHookOutput as StopHookOutput | undefined;
+        const continuation = typedStopOutput?.getContinuationReason();
         if (
-          !typedStopOutput?.isBlockingDecision() &&
-          !typedStopOutput?.shouldStopExecution()
+          continuation === undefined ||
+          subagent.getTerminateMode() === AgentTerminateMode.HOOK_STOPPED
         ) {
           return undefined;
         }
@@ -2012,10 +1992,7 @@ export class BackgroundAgentResumeService {
         }
 
         const continueContext = new ContextState();
-        continueContext.set(
-          'task_prompt',
-          typedStopOutput.getEffectiveReason(),
-        );
+        continueContext.set('task_prompt', continuation);
         continueContext.set('hook_context', '');
         await subagent.execute(continueContext, signal, {
           resetStats: false,

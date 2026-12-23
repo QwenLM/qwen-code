@@ -3,6 +3,24 @@ import { GitlabChannel } from './GitlabAdapter.js';
 
 export { GitlabChannel };
 
+export {
+  ManagedGitlabAdapter,
+  gitlabSettings,
+} from './managed-gitlab-adapter.js';
+export type {
+  GitlabReplyContext,
+  GitlabSendFailure,
+  GitlabSettings,
+  ManagedGitlabAdapterDeps,
+  ManagedGitlabAdapterOptions,
+  ManagedGitlabClient,
+} from './managed-gitlab-adapter.js';
+export {
+  createManagedGitlabDeps,
+  type ManagedGitlabDepsOptions,
+  type ManagedGitlabFetchHandle,
+} from './managed-gitlab-deps.js';
+
 export const plugin: ChannelPlugin = {
   channelType: 'gitlab',
   displayName: 'GitLab',
@@ -34,7 +52,7 @@ export const plugin: ChannelPlugin = {
         required: true,
         description:
           'Must be "Open", "Allowlist", or "Pairing" for todos to be processed',
-        default: 'open',
+        default: 'disabled',
         options: [
           { value: 'open', label: 'Open' },
           { value: 'allowlist', label: 'Allowlist' },

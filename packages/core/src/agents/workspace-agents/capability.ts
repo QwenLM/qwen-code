@@ -48,15 +48,20 @@ export const AGENT_TOOL_CLASSIFICATION = {
   [ToolNames.WEB_FETCH]: 'deny',
   [ToolNames.WEB_SEARCH]: 'deny',
   [ToolNames.IMAGE_GEN]: 'deny',
+  [ToolNames.VIDEO_GEN]: 'deny',
   [ToolNames.LS]: 'allow',
   [ToolNames.LSP]: 'deny',
   [ToolNames.ASK_USER_QUESTION]: 'deny',
+  [ToolNames.ASK_USER_QUESTION_ASYNC]: 'deny',
+  [ToolNames.WAIT_FOR_USER_INPUT]: 'deny',
   [ToolNames.CRON_CREATE]: 'deny',
   [ToolNames.CRON_LIST]: 'deny',
   [ToolNames.CRON_DELETE]: 'deny',
   [ToolNames.AUTOFIX_PR]: 'deny',
   [ToolNames.LOOP_WAKEUP]: 'deny',
   [ToolNames.CREATE_SUB_SESSION]: 'deny',
+  [ToolNames.LIST_SUB_SESSIONS]: 'deny',
+  [ToolNames.WAIT_SUB_SESSIONS]: 'deny',
   [ToolNames.LIST_AGENTS]: 'deny',
   [ToolNames.TASK_STOP]: 'deny',
   [ToolNames.TASK_CREATE]: 'deny',
@@ -83,6 +88,7 @@ export const AGENT_TOOL_CLASSIFICATION = {
   [ToolNames.UPDATE_GOAL]: 'deny',
   [ToolNames.PROPOSE_GOAL]: 'deny',
   [ToolNames.DISPLAY_IMAGE]: 'allow',
+  [ToolNames.PRUNE_TOOL_RESULT]: 'allow',
   // The omni media family is absent from `SAFE_TOOL_ALLOWLIST`, which is where
   // the read-only file and search tools are declared, so an Agent keeps
   // reaching media through `read_file` / `zoom_image` / `display_image` and
@@ -106,6 +112,9 @@ export const AGENT_TOOL_CLASSIFICATION = {
   // The deferred-tool bridge can invoke any registered tool, so it is denied
   // for the same reason as exec.
   [ToolNames.TOOL_CALL]: 'deny',
+  // Event subscriptions belong to the interactive session's main agent.
+  [ToolNames.MCP_EVENTS]: 'deny',
+  [ToolNames.SUBSCRIBE_MCP_EVENT]: 'deny',
 } as const satisfies Record<CoreToolName, AgentToolClassification>;
 
 export function classifyAgentTool(name: string): AgentToolClassification {

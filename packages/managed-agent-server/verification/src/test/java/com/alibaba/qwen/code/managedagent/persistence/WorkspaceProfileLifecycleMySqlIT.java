@@ -3,38 +3,15 @@ package com.alibaba.qwen.code.managedagent.persistence;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles;
 import com.alibaba.qwen.code.managedagent.model.StoreModels;
-import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.BeforeEach;
-import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import com.alibaba.qwen.code.managedagent.repository.WorkspaceLifecycleStore;
+import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.api.parallel.Execution;
+import org.junit.jupiter.api.parallel.ExecutionMode;
 
-import java.util.UUID;
-
+@Execution(ExecutionMode.SAME_THREAD)
 class WorkspaceProfileLifecycleMySqlIT extends WorkspaceProfileLifecycleTest {
-    private JdbcTemplate admin;
-    private DriverManagerDataSource source;
-    private String schema;
-
-    @BeforeEach
-    void openSchema() {
-        String url = System.getProperty("mysql.url");
-        if (url == null || !url.matches("jdbc:mysql://[^/]+/[^?]+(?:\\?.*)?")) {
-            throw new IllegalArgumentException("A MySQL test database URL is required");
-        }
-        String user = System.getProperty("mysql.user", "root");
-        String password = System.getProperty("mysql.password", "");
-        admin = new JdbcTemplate(new DriverManagerDataSource(url, user, password));
-        schema = "l4_" + UUID.randomUUID().toString().replace("-", "");
-        admin.execute("CREATE DATABASE " + schema);
-        source = new DriverManagerDataSource(url.replaceFirst("/[^/?]+(?=\\?|$)", "/" + schema), user, password);
-    }
-
-    @AfterEach
-    void removeSchema() {
-        if (admin != null && schema != null) {
-            admin.execute("DROP DATABASE IF EXISTS " + schema);
-        }
-    }
+    @RegisterExtension
+    static final ManagedSchemaMySqlDatabase DATABASE = ManagedSchemaMySqlDatabase.serverDefaults();
 
     @org.junit.jupiter.api.Test
     void twoServersRaceForDrainingClaimAndOnlyOneCanRecover() throws Exception {
@@ -58,9 +35,9 @@ class WorkspaceProfileLifecycleMySqlIT extends WorkspaceProfileLifecycleTest {
             var winner = claims.getFirst();
             org.assertj.core.api.Assertions.assertThat(winner.claimGeneration()).isGreaterThan(first.claimGeneration());
             org.assertj.core.api.Assertions.assertThat(f.bindings.requireHarnessRecovery(f.scope(), f.session,
-                    com.alibaba.qwen.code.managedagent.repository.WorkspaceLifecycleStore.authority(winner))).isTrue();
+                    WorkspaceLifecycleStore.authority(winner))).isTrue();
             org.assertj.core.api.Assertions.assertThatThrownBy(() -> f.bindings.requireHarnessRecovery(f.scope(), f.session,
-                    com.alibaba.qwen.code.managedagent.repository.WorkspaceLifecycleStore.authority(first))).hasMessageContaining("closed");
+                    WorkspaceLifecycleStore.authority(first))).hasMessageContaining("closed");
             f.transactions.executeWithoutResult(ignored -> f.lifecycle.verifyResources(winner));
         }
     }
@@ -83,10 +60,10 @@ class WorkspaceProfileLifecycleMySqlIT extends WorkspaceProfileLifecycleTest {
                     return f.transactions.execute(ignored -> index == 0
                             ? journal.renewWriter("tenant", f.session, "w".repeat(32),
                                     new ManagedSessionStoreModels.RenewWriterRequest("workspace", "resident", writer.writerGeneration(), 60_000L),
-                                    com.alibaba.qwen.code.managedagent.repository.WorkspaceLifecycleStore.authority(operation))
+                                    WorkspaceLifecycleStore.authority(operation))
                             : journal.acquireWriter("tenant", f.session, "r".repeat(32),
                                     new ManagedSessionStoreModels.AcquireWriterRequest("workspace", "recovery", 60_000L),
-                                    com.alibaba.qwen.code.managedagent.repository.WorkspaceLifecycleStore.authority(operation)));
+                                    WorkspaceLifecycleStore.authority(operation)));
                 } catch (com.alibaba.qwen.code.managedagent.exception.ManagedAgentException conflict) {
                     org.assertj.core.api.Assertions.assertThat(conflict.getCode()).isEqualTo("managed_session_writer_conflict");
                     return null;
@@ -109,6 +86,6 @@ class WorkspaceProfileLifecycleMySqlIT extends WorkspaceProfileLifecycleTest {
 
     @Override
     WorkspaceLifecycleStoreTest.Fixture fixture() {
-        return new WorkspaceLifecycleStoreTest.Fixture(source);
+        return new WorkspaceLifecycleStoreTest.Fixture(new ManagedSchemaJdbcTemplate(DATABASE.initializedSource()));
     }
 }

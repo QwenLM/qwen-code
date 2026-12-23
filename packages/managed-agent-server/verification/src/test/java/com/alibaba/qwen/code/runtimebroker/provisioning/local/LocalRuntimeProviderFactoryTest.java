@@ -2,10 +2,13 @@ package com.alibaba.qwen.code.runtimebroker.provisioning.local;
 
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
 import com.alibaba.qwen.code.runtimebroker.spi.RuntimeProviderDependencies;
+import com.alibaba.qwen.code.runtimebroker.spi.RuntimeProviderFactory;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.io.IOException;
 import java.nio.file.Path;
+import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -20,7 +23,25 @@ class LocalRuntimeProviderFactoryTest {
         var factory = new LocalRuntimeProviderFactory();
         assertThat(settings.getRuntimeBroker().isDurableLocalProcess()).isTrue();
         assertThat(settings.getRuntimeBroker().isTrustedLocalRebootRecovery()).isTrue();
+        assertThat(settings.getRuntimeBroker().getLocalWarmPoolSize()).isZero();
         factory.validate(settings);
+        assertThat(temporary.resolve("not-created")).doesNotExist();
+    }
+
+    @Test
+    void validatesLocalWarmPoolSizeBounds() {
+        var factory = new LocalRuntimeProviderFactory();
+        for (int invalid : List.of(-1, LocalWarmWorkerPool.MAX_POOL_SIZE + 1)) {
+            var settings = settings();
+            settings.getRuntimeBroker().setLocalWarmPoolSize(invalid);
+            assertThatThrownBy(() -> factory.validate(settings))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("local-warm-pool-size");
+        }
+        var valid = settings();
+        valid.getRuntimeBroker().setDurableLocalProcess(false);
+        valid.getRuntimeBroker().setLocalWarmPoolSize(2);
+        factory.validate(valid);
         assertThat(temporary.resolve("not-created")).doesNotExist();
     }
 
@@ -41,6 +62,29 @@ class LocalRuntimeProviderFactoryTest {
         assertThatThrownBy(() -> new LocalRuntimeProviderFactory().validate(settings))
                 .isInstanceOf(IllegalArgumentException.class).hasMessage("Extension cache must be absolute");
         assertThat(temporary.resolve("not-created")).doesNotExist();
+    }
+
+    @Test
+    void preflightTreatsABlankWorkspaceCwdAsUnconfigured() throws IOException {
+        Path stateUnderCwd = Path.of("").toRealPath().resolve("qwen-preflight-absent-state");
+        for (String blank : List.of("", "   ")) {
+            var settings = settings();
+            settings.getRuntimeBroker().setWorkspaceCwd(blank);
+            // `Path.of("")` is this process's working directory and whitespace
+            // is not a configured path; neither may read as a Workspace root.
+            settings.getRuntimeBroker().setStateDirectory(stateUnderCwd.toString());
+            assertThat(new LocalRuntimeProviderFactory().preflight(settings))
+                    .filteredOn(check -> check.name().equals("broker-state"))
+                    .singleElement()
+                    .satisfies(check -> {
+                        assertThat(check.status())
+                                .isEqualTo(RuntimeProviderFactory.Status.WARN);
+                        assertThat(String.valueOf(check.remediation()))
+                                .doesNotContain("outside every configured Workspace");
+                        assertThat(String.valueOf(check.detail()))
+                                .doesNotContain("Workspace root");
+                    });
+        }
     }
 
     private ManagedAgentProperties settings() {

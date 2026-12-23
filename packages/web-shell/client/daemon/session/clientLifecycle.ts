@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { randomUUID } from '../../utils/random-uuid.js';
 import { createDaemonRestRequest } from '../rest-request.js';
 
 // Keep the persisted key stable across the WebUI-to-Web-Shell migration.
@@ -64,6 +65,8 @@ export async function detachDaemonClient(opts: {
   token?: string;
   sessionId: string;
   clientId?: string;
+  keepalive?: boolean;
+  fetch?: typeof globalThis.fetch;
 }): Promise<void> {
   if (!opts.clientId) return;
   const headers: Record<string, string> = {
@@ -71,21 +74,23 @@ export async function detachDaemonClient(opts: {
   };
   if (opts.token) headers['Authorization'] = `Bearer ${opts.token}`;
   const path = `/session/${encodeURIComponent(opts.sessionId)}/detach`;
-  const res = await createDaemonRestRequest(opts.baseUrl, opts.token)(path, {
+  const res = await createDaemonRestRequest(
+    opts.baseUrl,
+    opts.token,
+    undefined,
+    false,
+    opts.fetch,
+  )(path, {
     method: 'POST',
     headers,
-    keepalive: true,
+    keepalive: opts.keepalive,
   });
   if (res.status === 204 || res.status === 404) return;
   throw new Error(`Detach client failed (${res.status})`);
 }
 
 function createWebShellClientId(): string {
-  const random =
-    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-      ? crypto.randomUUID()
-      : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
-  return `webui_${random}`;
+  return `webui_${randomUUID()}`;
 }
 
 function sessionClientIdKey(sessionId: string): string {

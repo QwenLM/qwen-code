@@ -20,11 +20,14 @@ import {
 import type { Config } from '../../config/config.js';
 import {
   getEffectiveReasoning,
+  resolveReasoningDeclaration,
   resolveReasoningForModel,
 } from '../reasoning-overrides.js';
-import type {
-  ContentGenerator,
-  ContentGeneratorConfig,
+import {
+  AuthType,
+  type ContentGenerator,
+  type ContentGeneratorConfig,
+  type PromptCacheSharingParameters,
 } from '../contentGenerator.js';
 import {
   clampReasoningEffort,
@@ -43,6 +46,8 @@ import {
   redactProxyError,
 } from '../../utils/runtimeFetchOptions.js';
 import { resolveRequestTimeout } from '../openaiContentGenerator/constants.js';
+import { isDeepSeekOfficialBaseUrl } from '../deepseek-reasoning.js';
+import { isOpenRouterHostname } from '../openaiContentGenerator/provider/openrouter.js';
 import {
   resolveStreamIdleTimeoutMs,
   resolveStreamMaxLifetimeMs,
@@ -58,12 +63,18 @@ import {
   reconcileMaxTokens,
   parsePositiveIntegerEnvValue,
 } from '../tokenLimits.js';
+import { mergeDecodedText } from '../stream-text-merging.js';
 import { setToolCallPreparations } from '../tool-call-preparation.js';
 import { InvalidStreamError } from '../invalid-stream-error.js';
 import { parseToolCallArguments } from '../tool-call-arguments.js';
 import { classifyRetryError } from '../../utils/retryErrorClassification.js';
+import {
+  retryContext,
+  shouldDisableProviderRetries,
+} from '../../utils/retryContext.js';
 import { getErrorStatus } from '../../utils/errors.js';
 import { buildSessionAwareFetch } from '../outbound-session-id.js';
+import { markRequestDispatched } from '../loggingContentGenerator/request-dispatch.js';
 import {
   isRetryableStatuslessUpstreamError,
   isRetryableStreamTransportError,
@@ -117,16 +128,9 @@ function normalizeStreamError(error: unknown): unknown {
 function isDeepSeekAnthropicHostname(
   contentGeneratorConfig: ContentGeneratorConfig,
 ): boolean {
-  const baseUrl = contentGeneratorConfig.baseUrl ?? '';
-  if (!baseUrl) return false;
-  try {
-    const hostname = new URL(baseUrl).hostname.toLowerCase();
-    return (
-      hostname === 'api.deepseek.com' || hostname.endsWith('.api.deepseek.com')
-    );
-  } catch {
-    return false;
-  }
+  return isDeepSeekOfficialBaseUrl(
+    resolveEffectiveBaseUrl(contentGeneratorConfig),
+  );
 }
 
 /**
@@ -187,10 +191,10 @@ function isAnthropicNativeBaseUrl(
   try {
     const hostname = new URL(
       resolveEffectiveBaseUrl(contentGeneratorConfig),
-    ).hostname.toLowerCase();
-    return (
-      hostname === 'api.anthropic.com' || hostname.endsWith('.anthropic.com')
-    );
+    ).hostname
+      .toLowerCase()
+      .replace(/\.+$/, '');
+    return hostname === 'anthropic.com' || hostname.endsWith('.anthropic.com');
   } catch {
     return false;
   }
@@ -225,6 +229,9 @@ type AnthropicThinkingParam =
       type: 'adaptive';
       display?: AnthropicThinkingDisplay;
       block_binding?: { prefix_mismatch_behavior: 'drop_block' };
+    }
+  | {
+      type: 'disabled';
     };
 
 type MessageCreateParamsWithThinking = MessageCreateParamsNonStreaming & {
@@ -278,8 +285,10 @@ export class AnthropicContentGenerator implements ContentGenerator {
       this.contentGeneratorConfig.customHeaders,
     );
     // SDK 0.36 ignores fetchOptions, so bind the dispatcher at the fetch boundary.
-    const fetchWithDispatcher: typeof globalThis.fetch = (input, init) =>
-      sessionFetch(input, { ...init, ...runtimeOptions.fetchOptions });
+    const fetchWithDispatcher: typeof globalThis.fetch = (input, init) => {
+      markRequestDispatched();
+      return sessionFetch(input, { ...init, ...runtimeOptions.fetchOptions });
+    };
     // IdeaLab-style Anthropic proxies expect `Authorization: Bearer <token>`
     // instead of the SDK-default `x-api-key` header. Use the SDK's
     // `authToken` parameter (sends `Authorization: Bearer` natively) only
@@ -327,6 +336,7 @@ export class AnthropicContentGenerator implements ContentGenerator {
   async generateContent(
     request: GenerateContentParameters,
   ): Promise<GenerateContentResponse> {
+    const singleAttempt = retryContext.getStore()?.singleAttempt;
     let response: Message;
     let anthropicRequest: MessageCreateParamsWithThinking | undefined;
     // Wrap the caller's signal in a per-request child for the same reason as
@@ -345,10 +355,12 @@ export class AnthropicContentGenerator implements ContentGenerator {
       response = (await this.client.messages.create(anthropicRequest, {
         signal: perRequestAc?.signal,
         ...(headers ? { headers } : {}),
+        ...(shouldDisableProviderRetries() && { maxRetries: 0 }),
       })) as Message;
       reportAnthropicResponse(telemetryAttempt, response);
     } catch (error) {
       if (
+        !singleAttempt &&
         anthropicRequest &&
         this.disableUnsupportedBlockBinding(error, anthropicRequest)
       ) {
@@ -365,6 +377,7 @@ export class AnthropicContentGenerator implements ContentGenerator {
   async generateContentStream(
     request: GenerateContentParameters,
   ): Promise<AsyncGenerator<GenerateContentResponse>> {
+    const singleAttempt = retryContext.getStore()?.singleAttempt;
     const anthropicRequest = await this.buildRequest(request);
     const headers = this.buildPerRequestHeaders(anthropicRequest);
     const streamingRequest: MessageCreateParamsStreaming & {
@@ -387,16 +400,21 @@ export class AnthropicContentGenerator implements ContentGenerator {
 
     let stream: AsyncIterable<RawMessageStreamEvent>;
     try {
+      markRequestDispatched();
       stream = (await this.client.messages.create(
         streamingRequest as MessageCreateParamsStreaming,
         {
           signal: perRequestAc.signal,
           ...(headers ? { headers } : {}),
+          ...(shouldDisableProviderRetries() && { maxRetries: 0 }),
         },
       )) as AsyncIterable<RawMessageStreamEvent>;
     } catch (error) {
       perRequestAc.abort();
-      if (this.disableUnsupportedBlockBinding(error, anthropicRequest)) {
+      if (
+        !singleAttempt &&
+        this.disableUnsupportedBlockBinding(error, anthropicRequest)
+      ) {
         return this.generateContentStream(request);
       }
       throw redactProxyError(error);
@@ -423,18 +441,21 @@ export class AnthropicContentGenerator implements ContentGenerator {
           )
         : stream;
 
-    const inner = this.processStreamWithEmptyFallback(
-      this.redactStreamErrors(guardedStream),
-      anthropicRequest,
-      // The empty-stream fallback probe needs a signal that is still live
-      // after the source stream drains. The shared stream guard aborts
-      // `perRequestAc` in its `finally` the moment the source drains — which
-      // happens before the probe runs — so pass the caller's signal instead;
-      // the probe derives its own short-lived child from it.
-      request.config?.abortSignal,
-      headers,
-      telemetryAttempt,
-    );
+    const redactedStream = this.redactStreamErrors(guardedStream);
+    const inner = singleAttempt
+      ? this.processStream(redactedStream, telemetryAttempt)
+      : this.processStreamWithEmptyFallback(
+          redactedStream,
+          anthropicRequest,
+          // The empty-stream fallback probe needs a signal that is still live
+          // after the source stream drains. The shared stream guard aborts
+          // `perRequestAc` in its `finally` the moment the source drains — which
+          // happens before the probe runs — so pass the caller's signal instead;
+          // the probe derives its own short-lived child from it.
+          request.config?.abortSignal,
+          headers,
+          telemetryAttempt,
+        );
     // Abort the child once the stream is fully drained or abandoned; this
     // releases the SDK request and detaches the child's listener from the
     // caller's signal.
@@ -449,7 +470,11 @@ export class AnthropicContentGenerator implements ContentGenerator {
           yield chunk;
         }
       } catch (error) {
-        if (!yielded && disableUnsupportedBlockBinding(error)) {
+        if (
+          !singleAttempt &&
+          !yielded &&
+          disableUnsupportedBlockBinding(error)
+        ) {
           perRequestAc.abort();
           yield* await retryWithoutBlockBinding();
         } else {
@@ -459,7 +484,10 @@ export class AnthropicContentGenerator implements ContentGenerator {
         perRequestAc.abort();
       }
     }
-    return drainThenCleanup();
+    const output = drainThenCleanup();
+    return this.cliConfig.batchesStreamReads?.()
+      ? mergeDecodedText(output, () => perRequestAc.abort())
+      : output;
   }
 
   async embedContent(
@@ -525,7 +553,10 @@ export class AnthropicContentGenerator implements ContentGenerator {
       betas.push(flag);
     }
 
-    if (anthropicRequest.thinking) {
+    if (
+      anthropicRequest.thinking &&
+      anthropicRequest.thinking.type !== 'disabled'
+    ) {
       betas.push('interleaved-thinking-2025-05-14');
       if (
         anthropicRequest.thinking.type === 'adaptive' &&
@@ -745,7 +776,7 @@ export class AnthropicContentGenerator implements ContentGenerator {
   }
 
   private async buildRequest(
-    request: GenerateContentParameters,
+    request: PromptCacheSharingParameters,
   ): Promise<MessageCreateParamsWithThinking> {
     const sampling = this.buildSamplingParameters(request);
     // Normalize reasoning.effort once per request (clamps DeepSeek-only
@@ -754,24 +785,57 @@ export class AnthropicContentGenerator implements ContentGenerator {
     // consume the result so the wire shape stays internally consistent.
     const effectiveEffort = this.resolveEffectiveEffort(request);
     let thinking = this.buildThinkingConfig(request, effectiveEffort);
-    const outputConfig = this.buildOutputConfig(request, effectiveEffort);
+    let outputConfig = this.buildOutputConfig(request, effectiveEffort);
 
     // Compute per-request: `Config.setModel()` mutates contentGeneratorConfig
     // in place, so a constructor-time cache could go stale on a runtime
     // model switch. The detector is cheap (URL parse + string compare).
-    const profile = this.getReasoningCapabilities()?.profile;
+    const reasoningConfig = this.getReasoningConfig();
+    const reasoningCapabilities = resolveReasoningForModel(
+      this.cliConfig,
+      reasoningConfig,
+    );
+    const profile = reasoningCapabilities?.profile;
     if (profile === 'anthropic-manual' && thinking?.type === 'enabled') {
       const budget = Math.min(thinking.budget_tokens, sampling.max_tokens - 1);
-      thinking =
-        budget >= 1024 ? { ...thinking, budget_tokens: budget } : undefined;
-      if (thinking && sampling.temperature !== undefined)
-        sampling.temperature = 1;
+      if (budget >= 1024) {
+        thinking = { ...thinking, budget_tokens: budget };
+        if (sampling.temperature !== undefined) sampling.temperature = 1;
+      } else {
+        thinking = undefined;
+        outputConfig = undefined;
+      }
+    } else if (
+      profile === 'deepseek-anthropic' &&
+      !isDeepSeekAnthropicHostname(reasoningConfig) &&
+      resolveReasoningDeclaration(this.cliConfig, reasoningConfig) ===
+        undefined &&
+      thinking?.type === 'enabled'
+    ) {
+      // Strict Anthropic-compatible proxies enforce
+      // 1024 <= budget_tokens < max_tokens even when DeepSeek's effort tier
+      // maps to a larger nominal budget.
+      const budget = Math.min(thinking.budget_tokens, sampling.max_tokens - 1);
+      if (budget >= 1024) {
+        thinking = { ...thinking, budget_tokens: budget };
+      } else {
+        // Thinking must stay off so the wire matches the stripped history.
+        // Drop output_config too, which otherwise re-enables thinking on
+        // default-ON routes; known-disableable hosts get an explicit off.
+        thinking =
+          isOpenRouterHostname(reasoningConfig) &&
+          reasoningCapabilities?.canDisable !== false
+            ? { type: 'disabled' }
+            : undefined;
+        outputConfig = undefined;
+      }
     }
     const isDeepSeek =
-      isDeepSeekAnthropicHostname(this.contentGeneratorConfig) ||
+      isDeepSeekAnthropicHostname(reasoningConfig) ||
       (profile
         ? profile === 'deepseek-anthropic'
-        : isDeepSeekAnthropicProvider(this.contentGeneratorConfig));
+        : isDeepSeekAnthropicProvider(reasoningConfig));
+    const thinkingEnabled = !!thinking && thinking.type !== 'disabled';
 
     // On DeepSeek the converter must keep history aligned with the top-level
     // `thinking` parameter to avoid HTTP 400:
@@ -784,17 +848,21 @@ export class AnthropicContentGenerator implements ContentGenerator {
     //                    against a session whose history already contains
     //                    `thought: true` parts (suggestionGenerator /
     //                    ArenaManager / forkedAgent).
-    const deepseekThinkingOn = isDeepSeek && !!thinking;
-    const stripAssistantThinking = isDeepSeek && !thinking;
+    const deepseekThinkingOn = isDeepSeek && thinkingEnabled;
+    const stripAssistantThinking = isDeepSeek && !thinkingEnabled;
     // Proxy-hosted Claude: a non-DeepSeek backend on a non-native base URL.
     // Its wire shape is Anthropic's, while its history may carry thinking
     // blocks recorded by another provider without a signature.
-    const isProxyHostedClaude =
-      !isDeepSeek && !isAnthropicNativeBaseUrl(this.contentGeneratorConfig);
-    const dropUnsignedAssistantThinking =
+    const isNativeAnthropic = isAnthropicNativeBaseUrl(reasoningConfig);
+    const isProxyHostedClaude = !isDeepSeek && !isNativeAnthropic;
+    const demoteForeignThoughtToText =
       isProxyHostedClaude &&
-      !!thinking &&
+      thinkingEnabled &&
       this.modelSupportsAdaptiveThinking(true);
+    // Native signature requirements apply to replayed history even when the
+    // current request disables thinking or uses a non-adaptive model.
+    const dropUnsignedAssistantThinking =
+      (!isDeepSeek && isNativeAnthropic) || demoteForeignThoughtToText;
     // Strict Anthropic-compatible proxies (verified against SGLang v0.5.19,
     // #11772; llama.cpp/vLLM expected to behave the same but untested)
     // reject a `thinking` block with no `signature` field at all (HTTP 400,
@@ -808,8 +876,8 @@ export class AnthropicContentGenerator implements ContentGenerator {
     // the native API's opaque signature), and the two passes must stay
     // disjoint so the 4.6+ wire shape never changes. Unknown or unversioned
     // model ids parse as non-adaptive and keep the fill — that is exactly
-    // what a custom SGLang model id needs. The native API's history is left
-    // untouched.
+    // what a custom SGLang model id needs. Native requests use the separate
+    // unsigned-thinking cleanup.
     // https://github.com/QwenLM/qwen-code/issues/11772
     const fillUnsignedThinkingSignature =
       isProxyHostedClaude && !this.modelSupportsAdaptiveThinking(true);
@@ -857,6 +925,7 @@ export class AnthropicContentGenerator implements ContentGenerator {
         normalizeAssistantThinkingSignature: deepseekThinkingOn,
         injectThinkingOnToolUseTurns: deepseekThinkingOn,
         dropUnsignedAssistantThinking,
+        demoteForeignThoughtToText,
         fillUnsignedThinkingSignature,
         stripAssistantThinking,
         stripTrailingAssistantPrefill,
@@ -867,6 +936,7 @@ export class AnthropicContentGenerator implements ContentGenerator {
         // ensureLeadingAssistantThinking's doc in the converter.
         ensureLeadingAssistantThinking: thinking?.type === 'enabled',
         enableCacheControl,
+        promptCacheSystemOnly: request.promptCacheSystemOnly === true,
         useGlobalCacheScope,
         cacheRetention,
         cacheRetentionByBlock,
@@ -1046,10 +1116,9 @@ export class AnthropicContentGenerator implements ContentGenerator {
     if (request.config?.thinkingConfig?.includeThoughts === false) {
       return undefined;
     }
-    const reasoning = getEffectiveReasoning(
-      this.contentGeneratorConfig,
-      this.getReasoningCapabilities(),
-    );
+    const config = this.getReasoningConfig();
+    const resolved = resolveReasoningForModel(this.cliConfig, config);
+    const reasoning = getEffectiveReasoning(config, resolved);
     if (reasoning === false || reasoning === undefined) {
       return undefined;
     }
@@ -1057,8 +1126,8 @@ export class AnthropicContentGenerator implements ContentGenerator {
     if (effort === undefined) {
       return undefined;
     }
-    if (this.getReasoningCapabilities()?.profile) return effort;
-    if (isDeepSeekAnthropicHostname(this.contentGeneratorConfig)) {
+    if (resolved?.profile) return effort;
+    if (isDeepSeekAnthropicHostname(config)) {
       // DeepSeek's anthropic-compatible output_config.effort runs low, high
       // and max, folding medium and xhigh into high. Map on the client too so
       // the debug log names the tier that actually runs; warn once when the
@@ -1094,11 +1163,19 @@ export class AnthropicContentGenerator implements ContentGenerator {
     return clamped;
   }
 
+  private getReasoningConfig(): ContentGeneratorConfig {
+    const config = this.contentGeneratorConfig;
+    if (config.authType && config.baseUrl) return config;
+    // The SDK resolves ANTHROPIC_BASE_URL at construction, not per request.
+    return {
+      ...config,
+      authType: config.authType ?? AuthType.USE_ANTHROPIC,
+      baseUrl: config.baseUrl || this.client.baseURL,
+    };
+  }
+
   private getReasoningCapabilities() {
-    return resolveReasoningForModel(
-      this.cliConfig,
-      this.contentGeneratorConfig,
-    );
+    return resolveReasoningForModel(this.cliConfig, this.getReasoningConfig());
   }
 
   /**
@@ -1165,14 +1242,24 @@ export class AnthropicContentGenerator implements ContentGenerator {
     request: GenerateContentParameters,
     effectiveEffort: ReasoningEffort | undefined,
   ): AnthropicThinkingParam | undefined {
+    const config = this.getReasoningConfig();
+    const resolved = resolveReasoningForModel(this.cliConfig, config);
+    // Official DeepSeek Messages API and OpenRouter's Anthropic Messages route
+    // default DeepSeek thinking to ON when both `thinking` and `output_config`
+    // are omitted, so disabling requires an explicit `{ type: 'disabled' }`
+    // unless thinking is mandatory.
+    const disabledThinking: AnthropicThinkingParam | undefined =
+      (isDeepSeekAnthropicHostname(config) || isOpenRouterHostname(config)) &&
+      resolved?.profile === 'deepseek-anthropic' &&
+      resolved.canDisable !== false
+        ? { type: 'disabled' }
+        : undefined;
+
     if (request.config?.thinkingConfig?.includeThoughts === false) {
-      return undefined;
+      return disabledThinking;
     }
 
-    const reasoning = getEffectiveReasoning(
-      this.contentGeneratorConfig,
-      this.getReasoningCapabilities(),
-    );
+    const reasoning = getEffectiveReasoning(config, resolved);
     const requestBudgetCap = request.config?.thinkingConfig?.thinkingBudget;
     const applyRequestBudgetCap = (budgetTokens: number): number =>
       typeof requestBudgetCap === 'number' && requestBudgetCap > 0
@@ -1180,7 +1267,7 @@ export class AnthropicContentGenerator implements ContentGenerator {
         : budgetTokens;
 
     if (reasoning === false) {
-      return undefined;
+      return disabledThinking;
     }
 
     // Explicit budget_tokens is an escape hatch from the effort ladder: honor
@@ -1881,6 +1968,7 @@ export class AnthropicContentGenerator implements ContentGenerator {
       response = (await this.client.messages.create(fallbackRequest, {
         signal: probeAc.signal,
         ...(headers ? { headers } : {}),
+        ...(shouldDisableProviderRetries() && { maxRetries: 0 }),
       })) as Message;
       reportAnthropicResponse(fallbackAttempt, response);
       yield this.converter.convertAnthropicResponseToLlm(response);

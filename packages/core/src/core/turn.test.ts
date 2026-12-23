@@ -26,9 +26,11 @@ import type {
   PartListUnion,
   GenerateContentResponse,
 } from '@google/genai';
+import { StalledToolError } from './stalled-tool-guard.js';
+import { LoopType } from '../telemetry/types.js';
 import { reportError } from '../utils/errorReporting.js';
 import type { LlmChat } from './llm-chat.js';
-import { StreamEventType } from './llm-chat.js';
+import { StreamEventType, type LlmPreparedRequest } from './llm-chat.js';
 import { normalizeModelToolCallIds } from './toolCallIdUtils.js';
 import { markToolCallArgumentsIncomplete } from './incomplete-tool-call-args.js';
 import { setToolCallPreparations } from './tool-call-preparation.js';
@@ -75,6 +77,7 @@ describe('isCompressionFailureStatus', () => {
       CompressionStatus.COMPRESSION_FAILED_EMPTY_SUMMARY,
       CompressionStatus.COMPRESSION_FAILED_OUTPUT_TRUNCATED,
       CompressionStatus.COMPRESSION_FAILED_API_ERROR,
+      CompressionStatus.COMPRESSION_FAILED_INPUT_TOO_LARGE,
     ]) {
       expect(isCompressionFailureStatus(status)).toBe(true);
     }
@@ -225,6 +228,16 @@ describe('Turn', () => {
     mockMaybeIncludeSchemaDepthContext.mockResolvedValue(undefined);
     return collect(turn.run('test-model', req, new AbortController().signal));
   };
+
+  it('reports an exhausted tool loop separately from provider errors', async () => {
+    expect(await runFailing(new StalledToolError('No progress'))).toEqual([
+      {
+        type: LlmEventType.LoopDetected,
+        value: { loopType: LoopType.STALLED_TOOL_CALLS },
+      },
+    ]);
+    expect(reportError).not.toHaveBeenCalled();
+  });
   /** A part-list summary as reportError receives it (history tail entries also carry `role`). */
   const summary = (
     partCount: number,
@@ -278,6 +291,138 @@ describe('Turn', () => {
         onModelRequestDispatched: dispatched,
       });
     });
+    it('forwards isSessionTurn and ledgerTurnKey to the chat send options (R15)', async () => {
+      // Interior link of the ledger-key hop: Turn must forward the sender's
+      // membership flag and the Goal run's fresh turn key to LlmChat, or the
+      // headless runtime Goal boundary never reaches the ledger.
+      const onChannelSample = vi.fn();
+      const isolated = new Turn(
+        { sendMessageStream: mockSendMessageStream } as unknown as LlmChat,
+        'goal-prompt',
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        true,
+        'goal-prompt/goal/goal-runtime:t1',
+        undefined,
+        undefined,
+        onChannelSample,
+      );
+      for await (const event of isolated.run(
+        'test-model',
+        [{ text: 'hello' }],
+        new AbortController().signal,
+      )) {
+        expect(event).toBeDefined();
+      }
+      expect(mockSendMessageStream.mock.lastCall?.[4]).toEqual({
+        isSessionTurn: true,
+        ledgerTurnKey: 'goal-prompt/goal/goal-runtime:t1',
+        onChannelSample,
+      });
+    });
+    it('suppresses onChannelSample outside session turns', async () => {
+      const isolated = new Turn(
+        { sendMessageStream: mockSendMessageStream } as unknown as LlmChat,
+        'background-prompt',
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        false,
+        undefined,
+        undefined,
+        undefined,
+        vi.fn(),
+      );
+      for await (const event of isolated.run(
+        'test-model',
+        [{ text: 'hello' }],
+        new AbortController().signal,
+      )) {
+        expect(event).toBeDefined();
+      }
+      expect(mockSendMessageStream.mock.lastCall?.[4]).toEqual({});
+    });
+    it('forwards onChannelSample through prepared resume in session turns', async () => {
+      const onChannelSample = vi.fn();
+      const sendPreparedMessageStream = vi
+        .fn()
+        .mockResolvedValue((async function* () {})());
+      const isolated = new Turn(
+        {
+          sendMessageStream: mockSendMessageStream,
+          sendPreparedMessageStream,
+        } as unknown as LlmChat,
+        'prepared-prompt',
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        true,
+        undefined,
+        undefined,
+        undefined,
+        onChannelSample,
+      );
+      const prepared = {} as unknown as LlmPreparedRequest;
+      for await (const event of isolated.run(
+        'test-model',
+        [],
+        new AbortController().signal,
+        prepared,
+      )) {
+        expect(event).toBeDefined();
+      }
+      expect(sendPreparedMessageStream).toHaveBeenCalledWith(
+        prepared,
+        'prepared-prompt',
+        expect.any(AbortSignal),
+        undefined,
+        onChannelSample,
+      );
+    });
+    it('forwards deliveredNotificationTurn to the chat send options (#12042)', async () => {
+      const isolated = new Turn(
+        { sendMessageStream: mockSendMessageStream } as unknown as LlmChat,
+        'notif-prompt',
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        false,
+        undefined,
+        undefined,
+        true,
+      );
+      for await (const event of isolated.run(
+        'test-model',
+        [{ text: '<task-notification>done</task-notification>' }],
+        new AbortController().signal,
+      )) {
+        expect(event).toBeDefined();
+      }
+      expect(mockSendMessageStream.mock.lastCall?.[4]).toEqual({
+        deliveredNotificationTurn: true,
+      });
+    });
     it('should yield content events for text parts', async () => {
       const reqParts: Part[] = [{ text: 'Hi' }];
       const events = await run(
@@ -325,8 +470,105 @@ describe('Turn', () => {
         }),
         'prompt-id-1',
         undefined,
-        { promptId: 'stable-prompt-id', retractDeliveredOutputOnRetry: true },
+        {
+          promptId: 'stable-prompt-id',
+          retractDeliveredOutputOnRetry: true,
+        },
       );
+    });
+
+    it('forwards retractToolCallsOnRetry to the chat send options', async () => {
+      turn = new Turn(
+        {
+          sendMessageStream: mockSendMessageStream,
+          getHistory: mockGetHistory,
+          getHistoryLength: mockGetHistoryLength,
+          getHistoryTailShallow: mockGetHistoryTailShallow,
+          maybeIncludeSchemaDepthContext: mockMaybeIncludeSchemaDepthContext,
+        } as unknown as LlmChat,
+        'prompt-id-1',
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        true,
+      );
+      await run([textChunk('Hello')]);
+
+      expect(mockSendMessageStream).toHaveBeenCalledWith(
+        'test-model',
+        expect.objectContaining({
+          config: { abortSignal: expect.any(AbortSignal) },
+        }),
+        'prompt-id-1',
+        undefined,
+        {
+          retractToolCallsOnRetry: true,
+        },
+      );
+    });
+
+    it('forwards isExplicitRetry and isSessionTurn to the chat send options', async () => {
+      // client.ts passes the explicit-Retry flag as Turn's 10th positional
+      // argument and ledger membership as the 11th; pin both slots so a
+      // constructor reorder cannot misroute them.
+      turn = new Turn(
+        {
+          sendMessageStream: mockSendMessageStream,
+          getHistory: mockGetHistory,
+          getHistoryLength: mockGetHistoryLength,
+          getHistoryTailShallow: mockGetHistoryTailShallow,
+          maybeIncludeSchemaDepthContext: mockMaybeIncludeSchemaDepthContext,
+        } as unknown as LlmChat,
+        'prompt-id-1',
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        true,
+        false,
+      );
+      await run([textChunk('Hello')]);
+
+      // Distinct values pin the slot mapping: swapping the two adjacent
+      // boolean declarations would emit { isSessionTurn: true } instead.
+      expect(mockSendMessageStream.mock.lastCall?.[4]).toEqual({
+        isExplicitRetry: true,
+      });
+
+      turn = new Turn(
+        {
+          sendMessageStream: mockSendMessageStream,
+          getHistory: mockGetHistory,
+          getHistoryLength: mockGetHistoryLength,
+          getHistoryTailShallow: mockGetHistoryTailShallow,
+          maybeIncludeSchemaDepthContext: mockMaybeIncludeSchemaDepthContext,
+        } as unknown as LlmChat,
+        'prompt-id-1',
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        false,
+        true,
+      );
+      await run([textChunk('Hello')]);
+
+      expect(mockSendMessageStream.mock.lastCall?.[4]).toEqual({
+        isSessionTurn: true,
+      });
     });
 
     it('should preserve ordered image parts in content events', async () => {
@@ -1149,6 +1391,224 @@ describe('Turn', () => {
 
       expect(turn.pendingToolCalls).toHaveLength(1);
       expect(turn.pendingToolCalls[0].wasOutputTruncated).toBeUndefined();
+    });
+
+    // #16417: alongside the flag, the turn records the budget numbers — the
+    // used tokens from the response's own usageMetadata and the limit from
+    // the send layer — so the scheduler's rejection can name them.
+    // usageMetadata must be at the response root (not inside candidates[0])
+    // because that is where turn.ts reads it.
+    it('records the output budget alongside the truncation mark (#16417)', async () => {
+      // Wire a chat that returns a limit, so the budget actually lands.
+      const budgetTurn = new Turn(
+        {
+          sendMessageStream: mockSendMessageStream,
+          getHistory: mockGetHistory,
+          getHistoryLength: mockGetHistoryLength,
+          getHistoryTailShallow: mockGetHistoryTailShallow,
+          maybeIncludeSchemaDepthContext: mockMaybeIncludeSchemaDepthContext,
+          getLastRequestMaxOutputTokens: () => 8192,
+        } as unknown as LlmChat,
+        'prompt-budget',
+      );
+      mockSendMessageStream.mockResolvedValue(
+        streamOf(
+          chunk({
+            functionCalls: [
+              {
+                name: 'write_file',
+                args: { file_path: '/big.txt', content: 'x'.repeat(50_000) },
+              },
+            ],
+          }),
+          chunk({
+            candidates: [
+              { content: { parts: [] }, finishReason: 'MAX_TOKENS' },
+            ],
+            usageMetadata: { totalTokenCount: 9216, promptTokenCount: 1024 },
+          }),
+        ),
+      );
+      await collect(
+        budgetTurn.run(
+          'test-model',
+          [{ text: 'Test' }],
+          new AbortController().signal,
+        ),
+      );
+
+      const tc = budgetTurn.pendingToolCalls[0];
+      expect(tc.wasOutputTruncated).toBe(true);
+      // total − prompt = 9216 − 1024 = 8192 (see R1: includes reasoning)
+      expect(tc.outputBudgetAtTruncation).toEqual({
+        usedTokens: 8192,
+        limitTokens: 8192,
+      });
+    });
+
+    // M13: the total − prompt preference over candidatesTokenCount is
+    // unpinned — when a provider reports both (Gemini-style with separate
+    // reasoning tokens in thoughtsTokenCount), the subtraction includes
+    // reasoning that a bare candidates count omits. Pin that the
+    // subtraction wins when the two disagree.
+    it('prefers total − prompt over candidatesTokenCount when both are reported (#16417 M13)', async () => {
+      const budgetTurn = new Turn(
+        {
+          sendMessageStream: mockSendMessageStream,
+          getHistory: mockGetHistory,
+          getHistoryLength: mockGetHistoryLength,
+          getHistoryTailShallow: mockGetHistoryTailShallow,
+          maybeIncludeSchemaDepthContext: mockMaybeIncludeSchemaDepthContext,
+          getLastRequestMaxOutputTokens: () => 8_192,
+        } as unknown as LlmChat,
+        'prompt-budget-prefer-subtraction',
+      );
+      // total − prompt = 9200 − 1000 = 8200, but candidates = 1000 (the
+      // bare output count without reasoning). The subtraction must win.
+      mockSendMessageStream.mockResolvedValue(
+        streamOf(
+          chunk({
+            functionCalls: [
+              {
+                name: 'write_file',
+                args: { file_path: '/big.txt', content: 'x'.repeat(50_000) },
+              },
+            ],
+          }),
+          chunk({
+            candidates: [
+              { content: { parts: [] }, finishReason: 'MAX_TOKENS' },
+            ],
+            usageMetadata: {
+              totalTokenCount: 9_200,
+              promptTokenCount: 1_000,
+              candidatesTokenCount: 1_000,
+            },
+          }),
+        ),
+      );
+      await collect(
+        budgetTurn.run(
+          'test-model',
+          [{ text: 'Test' }],
+          new AbortController().signal,
+        ),
+      );
+
+      const tc = budgetTurn.pendingToolCalls[0];
+      expect(tc.wasOutputTruncated).toBe(true);
+      // 9200 − 1000 = 8200 (reasoning-inclusive), NOT 1000 (bare candidates).
+      expect(tc.outputBudgetAtTruncation).toEqual({
+        usedTokens: 8_200,
+        limitTokens: 8_192,
+      });
+    });
+
+    it('falls back to candidatesTokenCount when total or prompt is missing (#16417 R1)', async () => {
+      const budgetTurn = new Turn(
+        {
+          sendMessageStream: mockSendMessageStream,
+          getHistory: mockGetHistory,
+          getHistoryLength: mockGetHistoryLength,
+          getHistoryTailShallow: mockGetHistoryTailShallow,
+          maybeIncludeSchemaDepthContext: mockMaybeIncludeSchemaDepthContext,
+          getLastRequestMaxOutputTokens: () => 4096,
+        } as unknown as LlmChat,
+        'prompt-budget-fallback',
+      );
+      mockSendMessageStream.mockResolvedValue(
+        streamOf(
+          chunk({
+            functionCalls: [
+              {
+                name: 'write_file',
+                args: { file_path: '/x.txt', content: 'y' },
+              },
+            ],
+          }),
+          chunk({
+            candidates: [
+              { content: { parts: [] }, finishReason: 'MAX_TOKENS' },
+            ],
+            usageMetadata: { candidatesTokenCount: 3500 },
+          }),
+        ),
+      );
+      await collect(
+        budgetTurn.run(
+          'test-model',
+          [{ text: 'Test' }],
+          new AbortController().signal,
+        ),
+      );
+
+      expect(budgetTurn.pendingToolCalls[0].outputBudgetAtTruncation).toEqual({
+        usedTokens: 3500,
+        limitTokens: 4096,
+      });
+    });
+
+    // R4-1: a MAX_TOKENS cut always consumed output tokens, so a zero or
+    // non-finite candidatesTokenCount is a coerced/missing value — the
+    // fallback must refuse to certify "used 0 of the N-token limit".
+    it('leaves the budget unset when candidatesTokenCount is zero-coerced (#16417 R4-1)', async () => {
+      const budgetTurn = new Turn(
+        {
+          sendMessageStream: mockSendMessageStream,
+          getHistory: mockGetHistory,
+          getHistoryLength: mockGetHistoryLength,
+          getHistoryTailShallow: mockGetHistoryTailShallow,
+          maybeIncludeSchemaDepthContext: mockMaybeIncludeSchemaDepthContext,
+          getLastRequestMaxOutputTokens: () => 4096,
+        } as unknown as LlmChat,
+        'prompt-budget-zero-coerced',
+      );
+      mockSendMessageStream.mockResolvedValue(
+        streamOf(
+          chunk({
+            functionCalls: [
+              {
+                name: 'write_file',
+                args: { file_path: '/x.txt', content: 'y' },
+              },
+            ],
+          }),
+          chunk({
+            candidates: [
+              { content: { parts: [] }, finishReason: 'MAX_TOKENS' },
+            ],
+            // OpenAI converters stamp every count with `|| 0` when the
+            // usage payload is missing.
+            usageMetadata: {
+              totalTokenCount: 0,
+              promptTokenCount: 0,
+              candidatesTokenCount: 0,
+            },
+          }),
+        ),
+      );
+      await collect(
+        budgetTurn.run(
+          'test-model',
+          [{ text: 'Test' }],
+          new AbortController().signal,
+        ),
+      );
+
+      const tc = budgetTurn.pendingToolCalls[0];
+      expect(tc.wasOutputTruncated).toBe(true);
+      expect(tc.outputBudgetAtTruncation).toBeUndefined();
+    });
+
+    it('leaves the budget unset when the chat lacks the getter (#16417)', async () => {
+      await runCallsThenFinish('MAX_TOKENS', {
+        name: 'write_file',
+        args: { file_path: '/test.txt', content: 'hello' },
+      });
+
+      const tc = turn.pendingToolCalls[0];
+      expect(tc.wasOutputTruncated).toBe(true);
+      expect(tc.outputBudgetAtTruncation).toBeUndefined();
     });
 
     it('should handle multiple pending tool calls with MAX_TOKENS', async () => {

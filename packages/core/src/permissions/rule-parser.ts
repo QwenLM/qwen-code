@@ -32,6 +32,28 @@ const debugLogger = createDebugLogger('PERMISSIONS');
 function toPosixPath(p: string): string {
   return p.replace(/\\/g, '/');
 }
+
+/**
+ * A Windows absolute path in rule-specifier spelling: a drive letter
+ * (`D:/dir`, `D:\dir`) or a UNC root (`\\server\share`).
+ *
+ * Detected lexically rather than through `path.isAbsolute`, whose verdict
+ * follows the host platform: the same settings.json must resolve identically
+ * on Windows and POSIX.
+ */
+function isWindowsAbsolutePath(p: string): boolean {
+  return /^[A-Za-z]:[\\/]/.test(p) || /^\\\\[^\\]/.test(p);
+}
+
+/**
+ * No Windows file path starts with `/D:/` — drive paths begin at the drive
+ * letter — so the separator the `//` grammar prefix leaves in front of one has
+ * to go as well. POSIX roots (`/Users/alice`) are returned unchanged.
+ */
+function dropSlashBeforeDriveLetter(absolute: string): string {
+  const drive = absolute.match(/^\/+([A-Za-z]:\/.*)$/);
+  return drive ? drive[1] : absolute;
+}
 import type {
   PermissionCheckContext,
   PermissionRule,
@@ -61,6 +83,7 @@ export const TOOL_NAME_ALIASES: Readonly<Record<string, string>> = {
   // Edit tool — "Edit" is also a meta-category covering edit + write_file
   edit: 'edit',
   Edit: 'edit',
+  EditFile: 'edit',
   EditTool: 'edit',
 
   // Notebook Edit tool — also matched by "Edit" meta-category rules
@@ -125,6 +148,14 @@ export const TOOL_NAME_ALIASES: Readonly<Record<string, string>> = {
   read_mcp_resource: 'read_mcp_resource',
   ReadMcpResource: 'read_mcp_resource',
   ReadMcpResourceTool: 'read_mcp_resource',
+
+  // MCP Events tools
+  mcp_events: 'mcp_events',
+  McpEvents: 'mcp_events',
+  McpEventsTool: 'mcp_events',
+  subscribe_mcp_event: 'subscribe_mcp_event',
+  SubscribeMcpEvent: 'subscribe_mcp_event',
+  SubscribeMcpEventTool: 'subscribe_mcp_event',
 
   // Advisor tool
   advisor: 'advisor',
@@ -198,6 +229,12 @@ export const TOOL_NAME_ALIASES: Readonly<Record<string, string>> = {
   ask_user_question: 'ask_user_question',
   AskUserQuestion: 'ask_user_question',
   AskUserQuestionTool: 'ask_user_question',
+  ask_user_question_async: 'ask_user_question_async',
+  AskUserQuestionAsync: 'ask_user_question_async',
+  AskUserQuestionAsyncTool: 'ask_user_question_async',
+  wait_for_user_input: 'wait_for_user_input',
+  WaitForUserInput: 'wait_for_user_input',
+  WaitForUserInputTool: 'wait_for_user_input',
 
   // Cron tools
   cron_create: 'cron_create',
@@ -220,6 +257,12 @@ export const TOOL_NAME_ALIASES: Readonly<Record<string, string>> = {
   create_sub_session: 'create_sub_session',
   CreateSubSession: 'create_sub_session',
   CreateSubSessionTool: 'create_sub_session',
+  list_sub_sessions: 'list_sub_sessions',
+  ListSubSessions: 'list_sub_sessions',
+  ListSubSessionsTool: 'list_sub_sessions',
+  wait_sub_sessions: 'wait_sub_sessions',
+  WaitSubSessions: 'wait_sub_sessions',
+  WaitSubSessionsTool: 'wait_sub_sessions',
 
   // List Agents tool
   list_agents: 'list_agents',
@@ -248,6 +291,9 @@ export const TOOL_NAME_ALIASES: Readonly<Record<string, string>> = {
   image_gen: 'image_gen',
   ImageGen: 'image_gen',
   ImageGenTool: 'image_gen',
+  video_gen: 'video_gen',
+  VideoGen: 'video_gen',
+  VideoGenTool: 'video_gen',
 
   // Omni media tools
   omni_downsample_image: 'omni_downsample_image',
@@ -321,6 +367,10 @@ export const TOOL_NAME_ALIASES: Readonly<Record<string, string>> = {
   // Display image tool
   display_image: 'display_image',
   DisplayImage: 'display_image',
+
+  // Model-initiated tool-result pruning
+  prune_tool_result: 'prune_tool_result',
+  PruneToolResult: 'prune_tool_result',
 
   // Legacy edit tool name
   replace: 'edit',
@@ -700,7 +750,7 @@ const FILE_TARGETED_TOOLS = new Set([
  * (e.g. `Read`), which matches **all** invocations of that tool category.
  *
  * @param ctx - The permission check context (built in coreToolScheduler L4).
- * @returns Array of rule strings (usually a single element).
+ * @returns Rule strings, or an empty list for a one-time root approval.
  */
 export function buildPermissionRules(ctx: PermissionCheckContext): string[] {
   const canonicalName = resolveToolName(ctx.toolName);
@@ -720,16 +770,25 @@ export function buildPermissionRules(ctx: PermissionCheckContext): string[] {
       if (ctx.filePath) {
         // For file-targeted tools, scope to the containing directory;
         // for directory-targeted tools the path is already a directory.
+        const paths = isWindowsAbsolutePath(ctx.filePath) ? path.win32 : path;
         const dirPath = FILE_TARGETED_TOOLS.has(canonicalName)
-          ? path.dirname(ctx.filePath)
+          ? paths.dirname(ctx.filePath)
           : ctx.filePath;
+        const normalized = paths.normalize(dirPath);
+        if (normalized === paths.parse(normalized).root) return [];
         // Use the `//` prefix for absolute filesystem paths in rule grammar.
         // Append `/**` so the gitignore-style glob matches all files in the
         // directory recursively (picomatch uses `**` for recursive descent).
         // resolvePathPattern("//foo/**") → "/foo/**" — round-trips correctly.
-        const specifier = dirPath.startsWith('/')
-          ? `/${dirPath}/**`
-          : `${dirPath}/**`;
+        // A Windows dirPath carries no leading separator, so it needs both
+        // slashes: persisting the bare `D:\proj/**` form left every "Always
+        // Allow" rule unmatchable and re-prompted for the same directory
+        // forever (#17802).
+        const posixDir = toPosixPath(dirPath);
+        const specifier =
+          posixDir.startsWith('/') || isWindowsAbsolutePath(dirPath)
+            ? `//${posixDir.replace(/^\/+/, '')}/**`
+            : `${posixDir}/**`;
         return [`${displayName}(${specifier})`];
       }
       return [displayName];
@@ -987,7 +1046,10 @@ function isAsyncOperator(command: string, index: number): boolean {
  * shape and is still dropped as a line ending.
  */
 const CR_IS_WHOLE_REDIRECT_TARGET =
-  /(^|[ \t])(?:<<-?|1>>|1>|>>|>|2>>|2>|&>>|&>|<)\r$/;
+  // `>|` / `N>|` before the bare `>` alternatives: `cat >|\r\necho hi` names the
+  // file `\r` exactly as `>` does, and missing it dropped the target while
+  // leaving `>|` behind as a positional, which became a pseudo-operation.
+  /(^|[ \t])(?:<<-?|[12]?>\||1>>|1>|>>|>|2>>|2>|&>>|&>|<)\r$/;
 
 /**
  * One segment of a compound command, together with the operator that ended it.
@@ -1141,6 +1203,18 @@ function findOperatorBoundaries(
       if (op === '&' && (arithmeticDepth > 0 || !isAsyncOperator(command, i))) {
         continue;
       }
+      // `>|` is the clobber override, not a pipe: bash runs
+      // `echo '{}' >| .qwen/settings.json` as ONE command that writes the
+      // file. Splitting it here handed the permission path two segments and
+      // neither carried the write, so a protected-path write went unseen.
+      // An escaped `\>` is a literal argument, so the `|` after it still pipes.
+      if (
+        (op === '|' || op === '|&') &&
+        command[i - 1] === '>' &&
+        precedingBackslashCount(command, i - 1) % 2 === 0
+      ) {
+        continue;
+      }
       boundaries.push({ start: i, end: i + op.length, operator: op });
       i += op.length - 1; // -1 because the loop will i++
       break;
@@ -1215,56 +1289,58 @@ export function matchesCommandPattern(
     );
   }
 
-  // Build regex from glob pattern with word-boundary semantics.
-  //
-  // We walk through the pattern character by character, building a regex.
-  // When we encounter `*`:
-  //   - If preceded by a space: the space acts as a word boundary before `.*`
-  //   - If preceded by non-space (or at start): `.*` with no boundary constraint
-
-  let regex = '^';
+  // Each `*` matches anything; a `*` after a space matches nothing or a space
+  // followed by anything, so `ls *` matches `ls` and `ls -la` but not `lsof`.
+  // The command is walked once per pattern piece, keeping the set of
+  // positions the pattern so far can end at, so the time stays linear in the
+  // command length whatever the number of wildcards (#19641).
+  const n = normalizedCommand.length;
+  let reachable: Uint8Array = new Uint8Array(n + 1);
+  reachable[0] = 1;
   let pos = 0;
-
-  while (pos < pattern.length) {
+  for (;;) {
     const starIdx = pattern.indexOf('*', pos);
-    if (starIdx === -1) {
-      // No more wildcards; rest is literal, then allow trailing args
-      regex += escapeRegex(pattern.substring(pos));
-      break;
+    const literal = pattern.substring(
+      pos,
+      starIdx === -1 ? undefined : starIdx,
+    );
+    const wordBoundary = starIdx > 0 && pattern[starIdx - 1] === ' ';
+    reachable = advancePastLiteral(
+      reachable,
+      normalizedCommand,
+      wordBoundary ? literal.slice(0, -1) : literal,
+    );
+    if (starIdx === -1) return reachable[n] === 1;
+    let from = reachable.indexOf(1);
+    if (from === -1) return false;
+    if (wordBoundary) {
+      while (
+        from < n &&
+        !(reachable[from] === 1 && normalizedCommand[from] === ' ')
+      ) {
+        from++;
+      }
+      from++;
     }
-
-    // Add literal part before the `*`
-    const literalBefore = pattern.substring(pos, starIdx);
-
-    if (starIdx > 0 && pattern[starIdx - 1] === ' ') {
-      // Word-boundary wildcard: "ls *"
-      // The literal includes the trailing space. The `*` matches
-      // anything after that space (including empty = just "ls").
-      // But the key insight: "ls " was already committed, so
-      // `ls` alone without a trailing space should also match.
-      //
-      // Rewrite: literal without trailing space + (space + anything | end)
-      const literalWithoutTrailingSpace = literalBefore.slice(0, -1);
-      regex += escapeRegex(literalWithoutTrailingSpace);
-      regex += '( .*)?';
-    } else {
-      // No word boundary: "ls*" → `ls` followed by anything
-      regex += escapeRegex(literalBefore);
-      regex += '.*';
-    }
-
+    reachable.fill(1, from);
     pos = starIdx + 1;
   }
+}
 
-  // If the pattern does NOT end with `*`, the regex already matches exactly.
-  // If it does end with `*`, the trailing `.*` handles it.
-  regex += '$';
-
-  try {
-    return new RegExp(regex, 's').test(normalizedCommand);
-  } catch {
-    return normalizedCommand === pattern;
+/** Positions reachable after `literal`, given those reachable before it. */
+function advancePastLiteral(
+  reachable: Uint8Array,
+  command: string,
+  literal: string,
+): Uint8Array {
+  if (literal === '') return reachable;
+  const next = new Uint8Array(reachable.length);
+  for (let p = 0; p + literal.length <= command.length; p++) {
+    if (reachable[p] === 1 && command.startsWith(literal, p)) {
+      next[p + literal.length] = 1;
+    }
   }
+  return next;
 }
 
 /**
@@ -1363,13 +1439,6 @@ function evaluateParamMatchers(
   return true;
 }
 
-/**
- * Escape special regex characters.
- */
-function escapeRegex(s: string): string {
-  return s.replace(/[.+?^${}()|[\]\\]/g, '\\$&');
-}
-
 const ENV_ASSIGNMENT_REGEX = /^[A-Za-z_][A-Za-z0-9_]*=/;
 
 function stripLeadingVariableAssignments(command: string): string {
@@ -1428,6 +1497,9 @@ function stripLeadingVariableAssignments(command: string): string {
  *
  * WARNING: `/Users/alice/file` is NOT an absolute path — it's relative to
  * the project root. Use `//Users/alice/file` for absolute paths.
+ *
+ * On Windows an absolute path keeps its drive letter: `D:/dir/**`,
+ * `D:\dir/**` and `//D:/dir/**` all resolve to `D:/dir/**`.
  */
 export function resolvePathPattern(
   specifier: string,
@@ -1436,7 +1508,8 @@ export function resolvePathPattern(
 ): string {
   if (specifier.startsWith('//')) {
     // Absolute path from filesystem root: `//path` → `/path`
-    return specifier.substring(1);
+    // `//D:/dir/**` → `D:/dir/**`, not `/D:/dir/**` (#17802).
+    return dropSlashBeforeDriveLetter(toPosixPath(specifier.substring(1)));
   }
 
   if (specifier.startsWith('~/')) {
@@ -1453,6 +1526,12 @@ export function resolvePathPattern(
   if (specifier.startsWith('./')) {
     // Relative to current working directory
     return toPosixPath(path.join(cwd, specifier.substring(2)));
+  }
+
+  // Already rooted: joining it onto cwd would yield `<cwd>/D:/dir/**`, which
+  // matches no file (#17802).
+  if (isWindowsAbsolutePath(specifier)) {
+    return toPosixPath(specifier);
   }
 
   // No prefix: relative to current working directory
@@ -1512,6 +1591,14 @@ export function matchesPathPattern(
   matchMode: 'lexical' | 'canonical' = 'lexical',
 ): boolean {
   const resolvedPattern = resolvePathPattern(specifier, projectRoot, cwd);
+  // Old auto-generated root grants have a doubled separator before **.
+  // Ignore only these allow patterns. Deny and ask use canonical matching.
+  if (
+    matchMode === 'lexical' &&
+    (resolvedPattern === '//**' || /^[a-z]:\/\/\*\*$/i.test(resolvedPattern))
+  ) {
+    return false;
+  }
   const patterns =
     matchMode === 'canonical'
       ? getCanonicalPatternCandidates(resolvedPattern)
@@ -1616,6 +1703,15 @@ function realpathNearestExisting(filePath: string): string | undefined {
 // ─────────────────────────────────────────────────────────────────────────────
 
 /**
+ * Normalize a DNS hostname for permission matching by lowercasing and
+ * stripping a trailing DNS root dot (e.g. "Example.COM." → "example.com").
+ */
+export function normalizeDomainHostname(hostname: string): string {
+  const normalized = hostname.trim().toLowerCase();
+  return normalized.endsWith('.') ? normalized.slice(0, -1) : normalized;
+}
+
+/**
  * Match a domain against a WebFetch domain specifier.
  *
  * Specifier format: `domain:example.com`
@@ -1635,12 +1731,12 @@ export function matchesDomainPattern(
     ? specifier.substring(7).trim()
     : specifier.trim();
 
-  if (!pattern || !domain) {
+  const normalizedDomain = normalizeDomainHostname(domain);
+  const normalizedPattern = normalizeDomainHostname(pattern);
+
+  if (!normalizedPattern || !normalizedDomain) {
     return false;
   }
-
-  const normalizedDomain = domain.toLowerCase();
-  const normalizedPattern = pattern.toLowerCase();
 
   // Exact match
   if (normalizedDomain === normalizedPattern) {
@@ -2014,7 +2110,7 @@ export interface PathMatchContext {
  *    - `command`: Shell glob matching with word boundary & operator awareness
  *    - `path`: Gitignore-style file path matching (*, **)
  *    - `domain`: Domain matching for WebFetch
- *    - `literal`: Exact string match (for Agent subagent names, etc.)
+ *    - `literal`: Exact string match (case-insensitive for Agent subagent names)
  *
  * @param rule - The parsed permission rule
  * @param toolName - The canonical tool name being checked
@@ -2144,7 +2240,11 @@ export function matchesRule(
       case 'literal':
       default: {
         const value = command ?? specifier;
-        specifierMatched = value !== undefined && value === rule.specifier;
+        specifierMatched =
+          value !== undefined &&
+          (canonicalCtxToolName === 'agent'
+            ? value.toLowerCase() === rule.specifier.toLowerCase()
+            : value === rule.specifier);
         break;
       }
     }

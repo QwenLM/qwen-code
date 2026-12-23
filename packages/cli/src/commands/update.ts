@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { commandMetadata } from './command-metadata.js';
 import type { CommandModule } from 'yargs';
 import { initializeI18n, resolveLanguageSetting, t } from '../i18n/index.js';
 
@@ -22,9 +23,9 @@ const UPDATE_ERROR_ECHO_LIMIT = 500;
 const UPDATE_FAILURE_ECHO_LIMIT = 4096;
 
 export const updateCommand: CommandModule<object, UpdateArgs> = {
-  command: 'update',
+  ...commandMetadata.update,
   get describe() {
-    return t('Check for Qwen Code updates and install if available');
+    return t(commandMetadata.update.describe);
   },
   builder: (yargs) =>
     yargs.option('target-version', {
@@ -38,6 +39,7 @@ export const updateCommand: CommandModule<object, UpdateArgs> = {
       { checkForUpdatesDetailed, describeUpdateCheckFailure },
       installationInfoModule,
       standaloneUpdate,
+      { parseAotPreviewTag },
       stdioHelpers,
       { updateEventEmitter },
       { stripAnsiAndControl },
@@ -46,6 +48,7 @@ export const updateCommand: CommandModule<object, UpdateArgs> = {
       import('../ui/utils/updateCheck.js'),
       import('../utils/installationInfo.js'),
       import('../ui/standalone-update.js'),
+      import('@qwen-code/serve/support/utils/aot-preview-release.js'),
       import('../utils/stdioHelpers.js'),
       import('../utils/updateEventEmitter.js'),
       import('@qwen-code/qwen-code-core/utils/textUtils.js'),
@@ -75,17 +78,24 @@ export const updateCommand: CommandModule<object, UpdateArgs> = {
     );
 
     let targetVersion: string;
+    let releaseTag: string | undefined;
     if (argv.targetVersion !== undefined) {
-      try {
-        targetVersion = normalizeVersion(argv.targetVersion).slice(1);
-      } catch (err) {
-        const reason = sanitizeUpdateEcho(
-          err instanceof Error ? err.message : String(err),
-          UPDATE_ERROR_ECHO_LIMIT,
-        );
-        writeStderrLine(t('Update failed: {{error}}', { error: reason }));
-        process.exitCode = 1;
-        return;
+      const parsedAotTag = parseAotPreviewTag(argv.targetVersion);
+      if (parsedAotTag) {
+        targetVersion = parsedAotTag.version;
+        releaseTag = parsedAotTag.tag;
+      } else {
+        try {
+          targetVersion = normalizeVersion(argv.targetVersion).slice(1);
+        } catch (err) {
+          const reason = sanitizeUpdateEcho(
+            err instanceof Error ? err.message : String(err),
+            UPDATE_ERROR_ECHO_LIMIT,
+          );
+          writeStderrLine(t('Update failed: {{error}}', { error: reason }));
+          process.exitCode = 1;
+          return;
+        }
       }
     } else {
       const updateCheck = await checkForUpdatesDetailed();
@@ -121,6 +131,7 @@ export const updateCommand: CommandModule<object, UpdateArgs> = {
       }
 
       targetVersion = updateCheck.info.update.latest;
+      releaseTag = updateCheck.info.update.releaseTag;
       writeStdoutLine(updateCheck.info.message);
     }
 
@@ -133,10 +144,16 @@ export const updateCommand: CommandModule<object, UpdateArgs> = {
       updateEventEmitter.on('update-info', handleUpdateInfo);
       try {
         writeStdoutLine(t('Downloading update...'));
-        const result = await performStandaloneUpdate(
-          installationInfo.standaloneDir,
-          targetVersion,
-        );
+        const result = releaseTag
+          ? await performStandaloneUpdate(
+              installationInfo.standaloneDir,
+              targetVersion,
+              { releaseTag },
+            )
+          : await performStandaloneUpdate(
+              installationInfo.standaloneDir,
+              targetVersion,
+            );
         if (result === 'done') {
           writeStdoutLine(
             t(

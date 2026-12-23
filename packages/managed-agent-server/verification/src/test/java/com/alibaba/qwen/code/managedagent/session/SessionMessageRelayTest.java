@@ -1,27 +1,39 @@
 package com.alibaba.qwen.code.managedagent.session;
 
+import com.alibaba.qwen.code.managedagent.CallerThreadPool;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessHttpFailure;
-import com.alibaba.qwen.code.managedagent.persistence.ChildResultRelayStore;
-import com.alibaba.qwen.code.managedagent.persistence.SessionMessageRelayStore;
+import com.alibaba.qwen.code.managedagent.persistence.JdbcChildResultRelayStore;
+import com.alibaba.qwen.code.managedagent.persistence.JdbcSessionMessageRelayStore;
 import com.alibaba.qwen.code.managedagent.repository.SessionMessageRelayStore.Lineage;
 import com.alibaba.qwen.code.managedagent.repository.SessionMessageRelayStore.MessageRow;
 import com.alibaba.qwen.code.managedagent.repository.SessionMessageRelayStore.PendingMessage;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.Mockito;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static com.alibaba.qwen.code.managedagent.repository.SessionMessageRelayStore.MAX_ATTEMPTS;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -39,8 +51,8 @@ class SessionMessageRelayTest {
     private static final byte[] CONTENT = "also check the tests"
             .getBytes(StandardCharsets.UTF_8);
 
-    private SessionMessageRelayStore store;
-    private ChildResultRelayStore records;
+    private JdbcSessionMessageRelayStore store;
+    private JdbcChildResultRelayStore records;
     private RecordingHarness harness;
     private SessionMessageRelay relay;
     private AtomicReference<MessageRow> row;
@@ -77,13 +89,9 @@ class SessionMessageRelayTest {
         @Override
         public HarnessConnector.Admission submit(String tenantId,
                 String sessionId, String promptId,
-                List<Map<String, Object>> input, String payloadDigest) {
-            throw new UnsupportedOperationException();
-        }
-
-        @Override
-        public SourceStream stream(String tenantId, String sessionId,
-                long lastEventId, String eventEpoch) {
+                List<Map<String, Object>> input, String payloadDigest,
+                String ingestTurnId,
+                java.util.function.BooleanSupplier dispatchLeased) {
             throw new UnsupportedOperationException();
         }
 
@@ -119,18 +127,34 @@ class SessionMessageRelayTest {
         }
     }
 
+    private void relayOn(ThreadPoolExecutor pool) {
+        relayOn(pool, 10_000);
+    }
+
+    private void relayOn(ThreadPoolExecutor pool, long renewMillis) {
+        stopRenewals();
+        relay = new SessionMessageRelay(store, records, harness, mapper, pool,
+                () -> 1_000L, renewMillis);
+    }
+
+    @AfterEach
+    void stopRenewals() {
+        if (relay != null) {
+            relay.stopRenewals();
+        }
+    }
+
     @BeforeEach
     void setUp() {
-        store = mock(SessionMessageRelayStore.class);
-        records = mock(ChildResultRelayStore.class);
+        store = mock(JdbcSessionMessageRelayStore.class);
+        records = mock(JdbcChildResultRelayStore.class);
         harness = new RecordingHarness();
-        relay = new SessionMessageRelay(store, records, harness, mapper,
-                () -> 1_000L);
+        relayOn(new CallerThreadPool());
         row = new AtomicReference<>(new MessageRow(TENANT, PARENT, MESSAGE,
                 null, "relaying", "owner", 31_000L, 0, 0, null));
         pending = new AtomicReference<>(new PendingMessage(TENANT, PARENT,
-                MESSAGE, "session_message", "planned", "resource-message"));
-        when(store.findPendingMessages(anyString(), anyLong(),
+                PARENT, MESSAGE, "session_message", "planned", "resource-message"));
+        when(store.findPendingMessages(anyString(),
                 Mockito.anyInt())).thenAnswer(ignored -> List.of(pending.get()));
         when(store.claim(anyString(), anyString(), anyString(), anyString(),
                 anyLong(), anyLong())).thenAnswer(ignored -> row.get());
@@ -167,7 +191,7 @@ class SessionMessageRelayTest {
         }).when(store).defer(any(MessageRow.class), anyString(),
                         anyLong(), any(), anyLong(), anyLong());
         when(store.currentRecord(anyString(), anyString(), anyString(), anyString()))
-                .thenAnswer(ignored -> new SessionMessageRelayStore
+                .thenAnswer(ignored -> new JdbcSessionMessageRelayStore
                         .CurrentRecord(pending.get().deliveryState(),
                                 "resource-message"));
         when(records.sessionStatus(TENANT, PARENT)).thenReturn("ACTIVE");
@@ -188,7 +212,7 @@ class SessionMessageRelayTest {
     private void task(String status, boolean submissionAttempted,
             String epoch) {
         when(records.firstTurn(TENANT, CHILD)).thenReturn(
-                new ChildResultRelayStore.TurnLine("turn-1", status, null,
+                new JdbcChildResultRelayStore.TurnLine("turn-1", status, null,
                         null, submissionAttempted, epoch));
     }
 
@@ -256,7 +280,7 @@ class SessionMessageRelayTest {
         harness.available = false;
         relay.scan();
         assertThat(harness.calls).isEmpty();
-        verify(store, never()).findPendingMessages(anyString(), anyLong(),
+        verify(store, never()).findPendingMessages(anyString(),
                 Mockito.anyInt());
         verify(store, never()).claim(anyString(), anyString(), anyString(),
                 anyString(), anyLong(), anyLong());
@@ -359,7 +383,7 @@ class SessionMessageRelayTest {
         assertThat(harness.calls).isEmpty();
         assertThat(row.get().attempts()).isZero();
         verify(store).scheduleRetry(any(MessageRow.class), anyString(),
-                Mockito.eq(6_000L), anyLong(), anyLong());
+                Mockito.eq(5_000L), anyLong(), anyLong());
         when(store.olderOwedMessages(TENANT, PARENT, MESSAGE))
                 .thenReturn(List.of());
         relay.scan();
@@ -382,7 +406,7 @@ class SessionMessageRelayTest {
         assertThat(harness.calls).isEmpty();
         assertThat(row.get().attempts()).isZero();
         verify(store, Mockito.times(2)).scheduleRetry(any(MessageRow.class),
-                anyString(), Mockito.eq(6_000L), anyLong(), anyLong());
+                anyString(), Mockito.eq(5_000L), anyLong(), anyLong());
         verify(store, never()).defer(any(MessageRow.class), anyString(),
                 anyLong(), any(), anyLong(), anyLong());
     }
@@ -416,7 +440,7 @@ class SessionMessageRelayTest {
     void holdsAChildMessageBehindAnOlderOneToItsParent() {
         row.set(new MessageRow(TENANT, CHILD, MESSAGE, null, "relaying",
                 "owner", 31_000L, 0, 0, null));
-        pending.set(new PendingMessage(TENANT, CHILD, MESSAGE,
+        pending.set(new PendingMessage(TENANT, CHILD, PARENT, MESSAGE,
                 "session_message", "planned", "resource-message"));
         body("to_parent", CHILD, null);
         when(store.lineage(TENANT, CHILD))
@@ -440,7 +464,7 @@ class SessionMessageRelayTest {
     void routesAChildMessageToItsRecordedParent() {
         row.set(new MessageRow(TENANT, CHILD, MESSAGE, null, "relaying",
                 "owner", 31_000L, 0, 0, null));
-        pending.set(new PendingMessage(TENANT, CHILD, MESSAGE, "session_message", "planned",
+        pending.set(new PendingMessage(TENANT, CHILD, PARENT, MESSAGE, "session_message", "planned",
                 "resource-message"));
         body("to_parent", CHILD, null);
         when(store.lineage(TENANT, CHILD))
@@ -458,7 +482,7 @@ class SessionMessageRelayTest {
     private void childOwesMessageWork(int pendingInputs) {
         when(records.hasSessionMessages(TENANT, CHILD)).thenReturn(true);
         when(records.journalTurns(TENANT, CHILD)).thenReturn(
-                new ChildResultRelayStore.JournalTurns(pendingInputs,
+                new JdbcChildResultRelayStore.JournalTurns(pendingInputs,
                         java.util.Set.of("msg_in:message"), 0L, null));
     }
 
@@ -469,7 +493,7 @@ class SessionMessageRelayTest {
     void leavesAStoppedChildsOwnMessageToItsClose() {
         row.set(new MessageRow(TENANT, CHILD, MESSAGE, null, "relaying",
                 "owner", 31_000L, 0, 0, null));
-        pending.set(new PendingMessage(TENANT, CHILD, MESSAGE, "session_message", "planned",
+        pending.set(new PendingMessage(TENANT, CHILD, PARENT, MESSAGE, "session_message", "planned",
                 "resource-message"));
         body("to_parent", CHILD, null);
         when(store.lineage(TENANT, CHILD))
@@ -492,7 +516,7 @@ class SessionMessageRelayTest {
     void handsOverAStoppedChildsMessageOnceNoMessageWorkIsOwed() {
         row.set(new MessageRow(TENANT, CHILD, MESSAGE, null, "relaying",
                 "owner", 31_000L, 0, 0, null));
-        pending.set(new PendingMessage(TENANT, CHILD, MESSAGE, "session_message", "planned",
+        pending.set(new PendingMessage(TENANT, CHILD, PARENT, MESSAGE, "session_message", "planned",
                 "resource-message"));
         body("to_parent", CHILD, null);
         when(store.lineage(TENANT, CHILD))
@@ -508,7 +532,7 @@ class SessionMessageRelayTest {
     // start the message its stop is settling: it waits for the close.
     @Test
     void neverReloadsAStoppedRunsChildToConsume() {
-        pending.set(new PendingMessage(TENANT, PARENT, MESSAGE, "session_message", "accepted",
+        pending.set(new PendingMessage(TENANT, PARENT, PARENT, MESSAGE, "session_message", "accepted",
                 "resource-message"));
         body("to_child", PARENT, CHILD);
         when(store.deliveryState(TENANT, CHILD, "session_message", MESSAGE))
@@ -526,7 +550,7 @@ class SessionMessageRelayTest {
 
     @Test
     void holdsAChildMessageThatItsParentCannotTakeYet() {
-        pending.set(new PendingMessage(TENANT, PARENT, MESSAGE, "session_message", "accepting",
+        pending.set(new PendingMessage(TENANT, PARENT, PARENT, MESSAGE, "session_message", "accepting",
                 "resource-message"));
         body("to_child", PARENT, CHILD);
         harness.refuseKind = "receive";
@@ -540,7 +564,7 @@ class SessionMessageRelayTest {
 
     @Test
     void rejectsAMessageItsTargetRefusesForGood() {
-        pending.set(new PendingMessage(TENANT, PARENT, MESSAGE, "session_message", "accepting",
+        pending.set(new PendingMessage(TENANT, PARENT, PARENT, MESSAGE, "session_message", "accepting",
                 "resource-message"));
         body("to_child", PARENT, CHILD);
         harness.refuseKind = "receive";
@@ -552,7 +576,7 @@ class SessionMessageRelayTest {
 
     @Test
     void replaysACommittedReceiptWithoutAnotherInput() {
-        pending.set(new PendingMessage(TENANT, PARENT, MESSAGE, "session_message", "accepting",
+        pending.set(new PendingMessage(TENANT, PARENT, PARENT, MESSAGE, "session_message", "accepting",
                 "resource-message"));
         body("to_child", PARENT, CHILD);
         when(store.deliveryState(TENANT, CHILD, "session_message", MESSAGE))
@@ -567,7 +591,7 @@ class SessionMessageRelayTest {
     // sender's last step follows the receipt.
     @Test
     void advancesTheSenderOnlyOnceTheTargetConsumed() {
-        pending.set(new PendingMessage(TENANT, PARENT, MESSAGE, "session_message", "accepted",
+        pending.set(new PendingMessage(TENANT, PARENT, PARENT, MESSAGE, "session_message", "accepted",
                 "resource-message"));
         body("to_child", PARENT, CHILD);
         when(store.deliveryState(TENANT, CHILD, "session_message", MESSAGE))
@@ -586,7 +610,7 @@ class SessionMessageRelayTest {
 
     @Test
     void waitsForAMessageNotReadYetWithoutSpendingAnAttempt() {
-        pending.set(new PendingMessage(TENANT, PARENT, MESSAGE, "session_message", "accepted",
+        pending.set(new PendingMessage(TENANT, PARENT, PARENT, MESSAGE, "session_message", "accepted",
                 "resource-message"));
         body("to_child", PARENT, CHILD);
         when(store.deliveryState(TENANT, CHILD, "session_message", MESSAGE))
@@ -598,9 +622,50 @@ class SessionMessageRelayTest {
         assertThat(row.get().state()).isEqualTo("relaying");
     }
 
+    // A child the Harness suspended or Action-parked is reloaded by every
+    // step that reaches it: a closing or cold-open-busy answer is a wait on
+    // the receipt, the reconciliation and the sender's own step alike.
+    @ParameterizedTest
+    @CsvSource({
+        "accepting,to_child,receive,hosted_session_closing",
+        "accepting,to_child,receive,hosted_session_open_busy",
+        "accepted,to_child,consume,hosted_session_closing",
+        "accepted,to_child,consume,hosted_session_open_busy",
+        "planned,to_parent,handover,hosted_session_closing",
+        "planned,to_parent,handover,hosted_session_open_busy",
+    })
+    void waitsOnAReloadedSessionWithoutSpendingAnAttempt(String state,
+            String route, String kind, String code) {
+        if ("to_parent".equals(route)) {
+            row.set(new MessageRow(TENANT, CHILD, MESSAGE, null, "relaying",
+                    "owner", 31_000L, 0, 0, null));
+            pending.set(new PendingMessage(TENANT, CHILD, PARENT, MESSAGE,
+                    "session_message", state, "resource-message"));
+            body(route, CHILD, null);
+            when(store.lineage(TENANT, CHILD))
+                    .thenReturn(new Lineage(PARENT, "run-1"));
+        } else {
+            pending.set(new PendingMessage(TENANT, PARENT, PARENT, MESSAGE,
+                    "session_message", state, "resource-message"));
+            body(route, PARENT, CHILD);
+            when(store.deliveryState(TENANT, CHILD, "session_message",
+                    MESSAGE)).thenReturn("accepted".equals(state) ? state
+                            : null);
+        }
+        harness.refuseKind = kind;
+        harness.refuseCode = code;
+        relay.scan();
+        assertThat(harness.calls).isEmpty();
+        assertThat(row.get().attempts()).isZero();
+        verify(store).scheduleRetry(any(MessageRow.class), anyString(),
+                anyLong(), anyLong(), anyLong());
+        verify(store, never()).defer(any(MessageRow.class), anyString(),
+                anyLong(), any(), anyLong(), anyLong());
+    }
+
     @Test
     void finishesAMessageWhoseReadingTurnEndedIncomplete() {
-        pending.set(new PendingMessage(TENANT, PARENT, MESSAGE, "session_message", "accepted",
+        pending.set(new PendingMessage(TENANT, PARENT, PARENT, MESSAGE, "session_message", "accepted",
                 "resource-message"));
         body("to_child", PARENT, CHILD);
         when(store.deliveryState(TENANT, CHILD, "session_message", MESSAGE))
@@ -615,7 +680,7 @@ class SessionMessageRelayTest {
     // A target's store fault answers 503: retried, never a rejection.
     @Test
     void retriesATargetStoreFaultInsteadOfRejecting() {
-        pending.set(new PendingMessage(TENANT, PARENT, MESSAGE, "session_message", "accepting",
+        pending.set(new PendingMessage(TENANT, PARENT, PARENT, MESSAGE, "session_message", "accepting",
                 "resource-message"));
         body("to_child", PARENT, CHILD);
         harness.refuseKind = "receive";
@@ -630,7 +695,7 @@ class SessionMessageRelayTest {
     // anywhere: retried, never rejected over a session named "null".
     @Test
     void neverDeliversAHandedOverMessageWithoutItsTarget() {
-        pending.set(new PendingMessage(TENANT, PARENT, MESSAGE, "session_message", "accepting",
+        pending.set(new PendingMessage(TENANT, PARENT, PARENT, MESSAGE, "session_message", "accepting",
                 "resource-message"));
         body("to_child", PARENT, null);
         relay.scan();
@@ -650,7 +715,7 @@ class SessionMessageRelayTest {
     // child going away.
     @Test
     void rejectsAHandedOverMessageWhoseRunIsBeingStopped() {
-        pending.set(new PendingMessage(TENANT, PARENT, MESSAGE, "session_message", "accepting",
+        pending.set(new PendingMessage(TENANT, PARENT, PARENT, MESSAGE, "session_message", "accepting",
                 "resource-message"));
         body("to_child", PARENT, CHILD);
         childRun("running", CHILD, true);
@@ -662,7 +727,7 @@ class SessionMessageRelayTest {
     // The receipt landed before the sender closed: delivered, not orphaned.
     @Test
     void finishesAReceivedMessageWhoseSenderClosedBeforeItsAcceptance() {
-        pending.set(new PendingMessage(TENANT, PARENT, MESSAGE, "session_message", "accepting",
+        pending.set(new PendingMessage(TENANT, PARENT, PARENT, MESSAGE, "session_message", "accepting",
                 "resource-message"));
         body("to_child", PARENT, CHILD);
         when(store.deliveryState(TENANT, CHILD, "session_message", MESSAGE))
@@ -675,7 +740,7 @@ class SessionMessageRelayTest {
 
     @Test
     void neverWidensAnUnconsumedMessageOfAClosedTarget() {
-        pending.set(new PendingMessage(TENANT, PARENT, MESSAGE, "session_message", "accepted",
+        pending.set(new PendingMessage(TENANT, PARENT, PARENT, MESSAGE, "session_message", "accepted",
                 "resource-message"));
         body("to_child", PARENT, CHILD);
         when(store.deliveryState(TENANT, CHILD, "session_message", MESSAGE))
@@ -699,7 +764,7 @@ class SessionMessageRelayTest {
     // stays the consumption truth.
     @Test
     void finishesADeliveredMessageWhoseSenderClosed() {
-        pending.set(new PendingMessage(TENANT, PARENT, MESSAGE, "session_message", "accepted",
+        pending.set(new PendingMessage(TENANT, PARENT, PARENT, MESSAGE, "session_message", "accepted",
                 "resource-message"));
         when(records.sessionStatus(TENANT, PARENT)).thenReturn("CLOSED");
         relay.scan();
@@ -721,7 +786,7 @@ class SessionMessageRelayTest {
     }
 
     private PendingMessage commandPending(String state) {
-        return new PendingMessage(TENANT, PARENT, MESSAGE, "session_command",
+        return new PendingMessage(TENANT, PARENT, PARENT, MESSAGE, "session_command",
                 state, "resource-message");
     }
 
@@ -802,6 +867,38 @@ class SessionMessageRelayTest {
         assertThat(row.get().attempts()).isZero();
     }
 
+    // A lead out of cold-open admission slots is the same wait family as
+    // a closing one: the slot frees on its own, so no attempt is spent.
+    @Test
+    void defersAnOpenBusyLeaderWithoutSpendingAnAttempt() {
+        pending.set(commandPending("accepting"));
+        commandBody("board_read", CHILD);
+        when(records.readResourceBytes(TENANT, PARENT, "resource-args"))
+                .thenReturn(CONTENT);
+        harness.refuseKind = "execute";
+        harness.refuseCode = "hosted_session_open_busy";
+        relay.scan();
+        assertThat(harness.calls).isEmpty();
+        assertThat(row.get().attempts()).isZero();
+    }
+
+    // A wedged teardown is a real fault, not a wait: it spends the attempt
+    // budget, so a lead that never finishes its teardown ends the relay
+    // row through the give-up chain instead of waiting forever.
+    @Test
+    void aWedgedTeardownSpendsTheAttemptBudget() {
+        pending.set(commandPending("accepting"));
+        commandBody("board_read", CHILD);
+        when(records.readResourceBytes(TENANT, PARENT, "resource-args"))
+                .thenReturn(CONTENT);
+        harness.refuseKind = "execute";
+        harness.refuseCode = "hosted_session_teardown_blocked";
+        relay.scan();
+        assertThat(harness.calls).isEmpty();
+        assertThat(row.get().attempts()).isEqualTo(1);
+        assertThat(row.get().state()).isEqualTo("relaying");
+    }
+
     // The sender's run has not attached yet: the control plane's attach
     // commit may trail this execute — a wait, never a rejection.
     @Test
@@ -849,17 +946,34 @@ class SessionMessageRelayTest {
                 .isEqualTo("command is already unknown");
     }
 
-    @Test
-    void classifiesAnAlreadyCancelledCommandWithoutExecutingIt() {
-        pending.set(commandPending("cancelled"));
-        commandBody("board_write", CHILD);
-        when(records.readResourceBytes(TENANT, PARENT, "resource-args"))
-                .thenReturn(CONTENT);
+    @ParameterizedTest
+    @CsvSource({"accepted,CLOSED", "consumed,CLOSED", "cancelled,CLOSED", "rejected,CLOSED", "consumed,ACTIVE"})
+    void classifiesASettledCommandWithoutRetrying(String state, String senderStatus) {
+        pending.set(commandPending(state));
+        row.set(new MessageRow(TENANT, PARENT, MESSAGE, null, "relaying",
+                "owner", 31_000L, MAX_ATTEMPTS, 0, null));
+        when(records.sessionStatus(TENANT, PARENT)).thenReturn(senderStatus);
         relay.scan();
         assertThat(harness.calls).isEmpty();
+        verify(store, never()).defer(any(), anyString(), anyLong(), any(), anyLong(), anyLong());
         assertThat(row.get().state()).isEqualTo("done");
         assertThat(row.get().lastError())
-                .isEqualTo("command is already cancelled");
+                .isEqualTo("command is already " + state);
+    }
+
+    @Test
+    void classifiesACommandCancelledAfterDiscovery() {
+        pending.set(commandPending("planned"));
+        commandBody("board_write", null);
+        when(store.currentRecord(TENANT, PARENT, "session_command", MESSAGE))
+                .thenReturn(new JdbcSessionMessageRelayStore.CurrentRecord("cancelled", "resource-message"));
+
+        relay.scan();
+
+        assertThat(row.get().state()).isEqualTo("done");
+        assertThat(row.get().lastError()).isEqualTo("command is already cancelled");
+        assertThat(harness.calls).isEmpty();
+        verify(store, never()).defer(any(), anyString(), anyLong(), any(), anyLong(), anyLong());
     }
 
     @Test
@@ -888,9 +1002,9 @@ class SessionMessageRelayTest {
                 anyString()))
                 .thenAnswer(invocation -> PARENT
                         .equals(invocation.getArgument(1))
-                                ? new SessionMessageRelayStore.CurrentRecord(
+                                ? new JdbcSessionMessageRelayStore.CurrentRecord(
                                         "accepting", "resource-message")
-                                : new SessionMessageRelayStore.CurrentRecord(
+                                : new JdbcSessionMessageRelayStore.CurrentRecord(
                                         "consumed", "resource-receipt"));
         when(records.readResource(TENANT, CHILD, "resource-receipt")).thenReturn(
                 "{\"direction\":\"inbound\",\"replyRef\":{\"resourceId\":"
@@ -916,7 +1030,7 @@ class SessionMessageRelayTest {
                 anyString()))
                 .thenAnswer(invocation -> PARENT
                         .equals(invocation.getArgument(1))
-                                ? new SessionMessageRelayStore.CurrentRecord(
+                                ? new JdbcSessionMessageRelayStore.CurrentRecord(
                                         "accepting", "resource-message")
                                 : null);
         relay.scan();
@@ -935,7 +1049,7 @@ class SessionMessageRelayTest {
         harness.refuseCode = "session_command_failed";
         when(store.currentRecord(anyString(), anyString(), anyString(),
                 anyString()))
-                .thenAnswer(invocation -> new SessionMessageRelayStore
+                .thenAnswer(invocation -> new JdbcSessionMessageRelayStore
                         .CurrentRecord("planned", "resource-message"));
         row.set(new MessageRow(TENANT, PARENT, MESSAGE, null, "relaying",
                 "owner", 31_000L, 63, 0, null));
@@ -961,7 +1075,7 @@ class SessionMessageRelayTest {
 
     @Test
     void givesUpAHandedOverMessageAsUnknownOnItsSender() {
-        pending.set(new PendingMessage(TENANT, PARENT, MESSAGE, "session_message", "accepting",
+        pending.set(new PendingMessage(TENANT, PARENT, PARENT, MESSAGE, "session_message", "accepting",
                 "resource-message"));
         body("to_child", PARENT, CHILD);
         harness.refuseKind = "receive";
@@ -981,7 +1095,7 @@ class SessionMessageRelayTest {
     void givesUpFromTheEntryAsTheFailedStepLeftIt() {
         body("to_child", PARENT, CHILD);
         when(store.currentRecord(anyString(), anyString(), anyString(), anyString()))
-                .thenAnswer(ignored -> new SessionMessageRelayStore
+                .thenAnswer(ignored -> new JdbcSessionMessageRelayStore
                         .CurrentRecord(kinds().contains("handover")
                                 ? "accepting" : "planned",
                                 "resource-message"));
@@ -1017,6 +1131,111 @@ class SessionMessageRelayTest {
         relay.scan();
         assertThat(kinds()).containsExactly("cancelled");
         assertThat(row.get().state()).isEqualTo("unknown");
+    }
+
+    // A Session tree whose step hangs must not hold the others. Both ends of
+    // one parent-child edge are one tree, so its messages keep page order.
+    @Test
+    @Timeout(30)
+    void aBlockedSessionTreeDoesNotStopTheOthers() throws Exception {
+        var pool = (ThreadPoolExecutor) Executors.newFixedThreadPool(2);
+        var release = new CountDownLatch(1);
+        var steps = new CopyOnWriteArrayList<String>();
+        relayOn(pool);
+        when(store.findPendingMessages(anyString(), Mockito.anyInt())).thenReturn(List.of(
+                message("slow", "slow", "msg_1"), message("slow-child", "slow", "msg_2"),
+                message("other", "other", "msg_3")));
+        when(store.claim(anyString(), anyString(), anyString(), anyString(),
+                anyLong(), anyLong())).thenAnswer(args -> {
+                    if ("slow".equals(args.getArgument(1))) {
+                        release.await();
+                    }
+                    steps.add(args.getArgument(2));
+                    return null;
+                });
+        try {
+            await().until(() -> {
+                relay.scan();
+                return steps.size() >= 3;
+            });
+            assertThat(steps).containsOnly("msg_3");
+            release.countDown();
+            await().until(() -> steps.contains("msg_2"));
+            assertThat(steps.stream().filter(step -> !"msg_3".equals(step)))
+                    .startsWith("msg_1", "msg_2");
+        } finally {
+            release.countDown();
+            pool.shutdownNow();
+        }
+    }
+
+    // Trees still waiting for a thread mean the pool is full: another page
+    // would only pile up behind them.
+    @Test
+    @Timeout(30)
+    void aFullPoolTakesNoNewPage() {
+        var pool = (ThreadPoolExecutor) Executors.newFixedThreadPool(1);
+        var release = new CountDownLatch(1);
+        relayOn(pool);
+        when(store.findPendingMessages(anyString(), Mockito.anyInt())).thenReturn(List.of(
+                message("first", "first", "msg_1"), message("second", "second", "msg_2")));
+        when(store.claim(anyString(), anyString(), anyString(), anyString(),
+                anyLong(), anyLong())).thenAnswer(ignored -> {
+                    release.await();
+                    return null;
+                });
+        try {
+            relay.scan();
+            assertThat(pool.getQueue()).hasSize(1);
+            relay.scan();
+            verify(store).findPendingMessages(anyString(), Mockito.anyInt());
+            release.countDown();
+            await().until(() -> pool.getCompletedTaskCount() == 2);
+            relay.scan();
+            verify(store, Mockito.times(2)).findPendingMessages(anyString(), Mockito.anyInt());
+        } finally {
+            release.countDown();
+            pool.shutdownNow();
+        }
+    }
+
+    // A step longer than the claim must not let another instance start it
+    // again: the claim is renewed while the step runs, and no longer.
+    @Test
+    @Timeout(30)
+    void aRunningStepRenewsItsClaim() {
+        var pool = (ThreadPoolExecutor) Executors.newFixedThreadPool(1);
+        var release = new CountDownLatch(1);
+        var renewals = new AtomicInteger();
+        relayOn(pool, 10);
+        MessageRow claimed = row.get();
+        when(store.renew(Mockito.same(claimed), anyString(), Mockito.eq(30_000L))).thenAnswer(ignored -> {
+            // A failed renewal is retried on the next tick.
+            if (renewals.incrementAndGet() == 1) {
+                throw new IllegalStateException("database unavailable");
+            }
+            return true;
+        });
+        when(store.currentRecord(anyString(), anyString(), anyString(), anyString())).thenAnswer(ignored -> {
+            release.await();
+            return null;
+        });
+        try {
+            relay.scan();
+            await().until(() -> renewals.get() >= 3);
+            release.countDown();
+            await().until(() -> pool.getCompletedTaskCount() == 1);
+            var last = new AtomicInteger(-1);
+            await().during(Duration.ofMillis(200)).until(
+                    () -> last.getAndSet(renewals.get()) == renewals.get());
+        } finally {
+            release.countDown();
+            pool.shutdownNow();
+        }
+    }
+
+    private static PendingMessage message(String sender, String root, String id) {
+        return new PendingMessage(TENANT, sender, root, id, "session_message", "planned", "resource-message");
     }
 
     @Test
