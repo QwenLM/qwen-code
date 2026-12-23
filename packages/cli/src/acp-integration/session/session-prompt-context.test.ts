@@ -1424,6 +1424,9 @@ describe('Session', () => {
             },
           },
         });
+        await expect(session.cancelPendingPrompt()).rejects.toThrow(
+          'Not currently generating',
+        );
 
         expect(mockChatRecordingService.recordTurnResult).toHaveBeenCalledTimes(
           2,
