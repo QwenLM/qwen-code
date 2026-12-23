@@ -71,22 +71,12 @@
 
 .builtInBar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding-block: 4px 0;
-  padding-inline: 12px 6px;
+  gap: 4px 8px;
+  padding: 0 14px 10px;
   color: var(--muted-foreground);
   font-size: 12px;
-}
-
-.saveStatus {
-  margin-left: auto;
-}
-
-/* A copy or download outcome sits right after the save status. */
-.saveStatus + .saveStatus {
-  margin-left: 0;
 }
 
 .loading {

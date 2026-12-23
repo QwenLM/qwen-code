@@ -588,7 +588,11 @@ describe('createAcpSessionBridge — mid-turn message queue (media and settle pr
         { clientId: session.clientId },
         'webui-follow-up',
       ),
-    ).toEqual({ accepted: true, messageId: 'webui-follow-up' });
+    ).toEqual({
+      accepted: true,
+      messageId: 'webui-follow-up',
+      duplicate: true,
+    });
     await bridge.detachClient(session.sessionId, session.clientId);
 
     releases[0]!();

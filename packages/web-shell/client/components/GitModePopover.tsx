@@ -655,7 +655,11 @@ export function GitModePopover({
   );
 
   return (
-    <span className={styles.wrap}>
+    <span
+      className={styles.wrap}
+      data-web-shell-git-branch-wrap
+      data-web-shell-git-branch-builtin
+    >
       {mobileSheet ? (
         <Drawer
           modal={false}

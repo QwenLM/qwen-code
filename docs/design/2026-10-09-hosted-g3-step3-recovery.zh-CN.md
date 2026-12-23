@@ -224,8 +224,10 @@ budget baseline，还要恢复最新已提交 usage/model-metrics ledger，避�
 
 恢复沿用已经提交的绝对 `input.accepted.deadline`，准备替代请求不能开启新的
 `deadlineMs` 时段。如果 admission 已提交但 prepared-request 快照尚未提交，
-首个模型切片保持拒绝。覆盖这一更早窗口需要另一个持久初始 Turn preparation
-plan，请求快照本身不提供该能力。
+本步骤保持拒绝，因为请求快照不覆盖这一更早窗口。后续的
+[2026-12-22-hosted-first-model-start-recovery](2026-12-22-hosted-first-model-start-recovery.zh-CN.md)
+补上了它，且不需要另一个持久的 preparation plan：只要 journal 能证明除输入之外没有
+任何内容生效，就重新启动该 Turn。
 
 ### 5.2 只重发保存的未完成请求
 
@@ -468,6 +470,8 @@ pruning 都另行处理。
 ## 复审修正：请求意图与清理可用性（2026-10-12）
 
 prepared request 新增可选 boolean `allowPersistentRetry`，记录主模型或 fallback 的重试资格。重发还需当前 unattended-retry 显式开启；不持久化凭据，也不为 fallback 开启无限重试。TS 和 Java reader 接受旧六字段 prepared 及新七字段形状，校验 boolean 类型并拒绝未知字段。旧快照没有主模型资格证据，继续使用有限重试。这修改的是尚未合入的 G3 嵌套 codec，不证明与本 PR 早期修订兼容，也不放宽已发布 G2 的 reader-floor 门禁。
+
+一份 prepared request 中有两份对话：`history` 用于恢复会话状态，`request.contents` 是模型实际收到的内容。后者由前者加工而来，几乎总是重复前者的条目，因此在保存格式中，`contents` 里与 `history` 某一条相等的条目会换成该条目的序号，不同的条目仍完整保存。request digest 覆盖保存后的格式，reader 校验 digest 之后再还原完整内容。reader 也接受不含序号的已存请求。Java Store 只检查 `contents` 是数组。这次改动之前的 Harness 会把带序号的请求当作无效内容拒绝，因此在滚动更新期间，它无法恢复由新版 Harness 保存请求的 Turn。
 
 包含外部化图片引用的 history 依赖内存 payload 表，该表不在持久快照中。普通在线请求保留原有图片重新附加行为，但 capture callback 将该快照标记为不支持。冷 reader 和直接 prepared 重发也会在推理前拒绝旧的不安全图片引用快照。主模型已完成且最终回答已提交时仍可只补终态；这不代表恢复图片历史。
 

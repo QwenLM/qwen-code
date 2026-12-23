@@ -6,7 +6,7 @@
 
 import { commandMetadata } from './command-metadata.js';
 import type { CommandModule, Argv } from 'yargs';
-import { joinCommand } from './agents/join.js';
+import { joinCommand } from '@qwen-code/serve/support/commands/agents/join.js';
 import { sessionSendMcpCommand } from '@qwen-code/serve/support/commands/agents/session-send-mcp.js';
 
 export const agentsCommand: CommandModule = {

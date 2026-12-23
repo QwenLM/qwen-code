@@ -55,10 +55,18 @@ export function invalidateSettingsFileSources(filePath?: string): void {
 }
 
 /** Read a settings file exactly once; missing files are empty sources. */
-export function readSettingsFileText(filePath: string): string | undefined {
-  return fs.existsSync(filePath)
-    ? fs.readFileSync(filePath, 'utf-8')
-    : undefined;
+export function readSettingsFileText(
+  filePath: string,
+  strict = false,
+): string | undefined {
+  if (!strict && !fs.existsSync(filePath)) return undefined;
+  try {
+    return fs.readFileSync(filePath, 'utf-8');
+  } catch (error) {
+    if (strict && (error as NodeJS.ErrnoException).code === 'ENOENT')
+      return undefined;
+    throw error;
+  }
 }
 
 /** Raw file source; SettingsService and host sessions own interpretation/merging. */
@@ -75,10 +83,12 @@ export class SettingsFileSource implements SettingsWriteObserver {
     registerSettingsWriteObserver(this);
   }
 
-  read(): string | undefined {
+  /** Strict reads bypass cached absence and only treat ENOENT as missing. */
+  read(strict = false): string | undefined {
     const now = Date.now();
-    if (this.cached && now < this.cached.expiresAt) return this.cached.text;
-    const text = readSettingsFileText(this.path);
+    if (!strict && this.cached && now < this.cached.expiresAt)
+      return this.cached.text;
+    const text = readSettingsFileText(this.path, strict);
     this.cached = { text, expiresAt: now + 10_000 };
     return text;
   }
@@ -283,14 +293,6 @@ export class SettingsSourceStore implements SettingsWriteObserver {
       const watcher = (this.watcher ??= createFileWatcher());
       const listeners = new Set<SettingsSubscription>();
       let deletionTimer: ReturnType<typeof setTimeout> | undefined;
-      let creationPoll: ReturnType<typeof setInterval> | undefined;
-      let polledCreationText: string | undefined;
-      let hasPolledSnapshot = false;
-      const stopCreationPoll = () => {
-        if (!creationPoll) return;
-        clearInterval(creationPoll);
-        creationPoll = undefined;
-      };
       const deliver = (event: FileChangeEvent) => {
         this.invalidateFile(key);
         // Refresh the shared raw snapshot before notifying sessions.
@@ -341,62 +343,14 @@ export class SettingsSourceStore implements SettingsWriteObserver {
         }
         deliver(event);
       };
-      const handleFileEvent = (event: FileChangeEvent) => {
-        if (
-          creationPoll &&
-          event.operation !== 'unlink' &&
-          fs.existsSync(key)
-        ) {
-          stopCreationPoll();
-        }
-        if (hasPolledSnapshot) {
-          let currentText: string | undefined;
-          try {
-            currentText = readSettingsFileText(key);
-          } catch {
-            // Continue with the event so the session can report the read error.
-          }
-          const duplicateCreation = currentText === polledCreationText;
-          hasPolledSnapshot = false;
-          if (duplicateCreation) return;
-        }
-        dispatch(event);
-      };
       const unwatchFile = watcher.watch(
         { path: key, logicalRoot: dirname(dirname(key)) },
-        handleFileEvent,
+        dispatch,
       );
-      // Creating a missing config directory and its file back-to-back can race
-      // FileWatcher's fallback-anchor promotion. Poll only during that narrow
-      // initial state until a physical event confirms that the file watch has
-      // adopted the path. Stopping on the first polled read can lose an edit or
-      // deletion while fallback-anchor promotion is still in flight.
-      const configDirectory = dirname(key);
-      if (!fs.existsSync(configDirectory)) {
-        creationPoll = setInterval(() => {
-          let currentText: string | undefined;
-          try {
-            currentText = readSettingsFileText(key);
-          } catch {
-            // Wait for the next read or a physical event to report read errors.
-            return;
-          }
-          if (currentText === polledCreationText) return;
-          const existed = polledCreationText !== undefined;
-          polledCreationText = currentText;
-          hasPolledSnapshot = true;
-          dispatch({
-            path: key,
-            operation: currentText === undefined ? 'unlink' : existed ? 'change' : 'add',
-          });
-        }, 250);
-        creationPoll.unref?.();
-      }
       registration = {
         listeners,
         unwatch: () => {
           unwatchFile();
-          stopCreationPoll();
         },
         cancelDeletion: () => {
           if (deletionTimer) clearTimeout(deletionTimer);

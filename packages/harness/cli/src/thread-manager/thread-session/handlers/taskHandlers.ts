@@ -14,7 +14,9 @@
  */
 
 import {
+  createStoppedBackgroundTaskAttachment,
   ExecutionLifecycleService,
+  runLogger,
   TaskControlError,
   // 与导出的能力函数 stopTask 重名，按 core 侧语义取别名。
   stopTask as stopRegistryTask,
@@ -44,12 +46,32 @@ export async function stopTask(
 
   try {
     // 按 task.executionId + task.sessionId 精确停止单条执行，绝不调用 terminateAll()。
-    await stopRegistryTask({
+    const stopped = await stopRegistryTask({
       registry: session.taskRegistry,
       sessionId: session.requireConfig().getSessionId(),
       taskId,
       source: 'sdk',
     });
+    const stoppedTask =
+      session.taskRegistry.getByPublicId(stopped.taskId) ??
+      session.taskRegistry.get(stopped.taskId);
+    const stoppedAttachment = createStoppedBackgroundTaskAttachment(
+      stoppedTask,
+      'sdk',
+    );
+    if (stoppedAttachment) {
+      try {
+        await session
+          .peekQueryRunner()
+          ?.recordSilentBackgroundTaskStatus(stoppedAttachment);
+      } catch (recordErr) {
+        // 任务本身已停止；静默记录失败不应影响 stop_task 回包或 UI 事件 flush。
+        runLogger.warn('[task-handlers] failed to record stopped task status', {
+          taskId: stopped.taskId,
+          error: recordErr,
+        });
+      }
+    }
     return {
       payload: undefined,
       afterResponseSent: () => session.flushTaskControlEvents(),

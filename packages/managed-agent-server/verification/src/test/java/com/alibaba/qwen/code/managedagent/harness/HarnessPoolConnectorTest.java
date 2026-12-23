@@ -328,7 +328,7 @@ class HarnessPoolConnectorTest {
 
             held.set(new Holder(placement, true, true));
             pool.createOrLoad("tenant", "session", false);
-            pool.submit("tenant", "session", "prompt", List.of(), DIGEST);
+            pool.submit("tenant", "session", "prompt", List.of(), DIGEST, "turn", () -> true);
             pool.cancelOriginalTurn("tenant", "session", "prompt");
             pool.runAutomationOperation("tenant", "session", Map.of("kind", "fire_run"));
             pool.runMessageOperation("tenant", "session", Map.of("kind", "receive"));
@@ -337,7 +337,8 @@ class HarnessPoolConnectorTest {
             pool.readContextCompression("tenant", "session", "operation");
             assertThat(pool.attachedSessions()).containsExactly(attached);
             verify(channelLeaf).createOrLoad("tenant", "session", false);
-            verify(channelLeaf).submit("tenant", "session", "prompt", List.of(), DIGEST);
+            verify(channelLeaf).submit(eq("tenant"), eq("session"), eq("prompt"), eq(List.of()), eq(DIGEST),
+                    eq("turn"), any());
             verify(channelLeaf).cancelOriginalTurn("tenant", "session", "prompt");
             verify(channelLeaf).runAutomationOperation("tenant", "session", Map.of("kind", "fire_run"));
             verify(channelLeaf).runMessageOperation("tenant", "session", Map.of("kind", "receive"));
@@ -631,7 +632,6 @@ class HarnessPoolConnectorTest {
         doReturn(Map.of("passiveManagedRuntimeRecovery", true)).when(channelLeaf).passiveWakeLoad("tenant", "session");
         try (var pool = pool(placementStore(), channelLeaf)) {
             assertThat(pool.awaitsContract()).isTrue();
-            assertThat(pool.supportsEventIngest()).isFalse();
 
             // A document the SDK does not negotiate sets nothing and gets no claims.
             pool.recordHolderPoller("c", bootC, "{\"v\":1}".getBytes(StandardCharsets.UTF_8));
@@ -647,7 +647,6 @@ class HarnessPoolConnectorTest {
 
             pool.recordHolderPoller("a", bootA, capabilities("a", bootA, "event-ingest/1", "model-selection/1"));
             assertThat(pool.awaitsContract()).isFalse();
-            assertThat(pool.supportsEventIngest()).isTrue();
             assertThat(pool.supportsModelSelection()).isTrue();
             assertThat(pool.acceptsWorkPullClaims("a", bootA)).isTrue();
             assertThat(pool.acceptsWorkPullReoffers("a", bootA)).isTrue();
@@ -854,7 +853,6 @@ class HarnessPoolConnectorTest {
 
             verify(channelLeaf).recoverForWake("tenant", "session");
             assertThat(pool.awaitsContract()).isFalse();
-            assertThat(pool.supportsEventIngest()).isTrue();
         }
     }
 
@@ -1085,16 +1083,6 @@ class HarnessPoolConnectorTest {
     }
 
     @Test
-    void streamsAreUnsupported() {
-        try (var pool = pool(placementStore())) {
-            assertThatThrownBy(() -> pool.stream("tenant", "session", 0, "epoch"))
-                    .isInstanceOf(UnsupportedOperationException.class);
-            assertThatThrownBy(() -> pool.observeStream("tenant", "session", "boot", 0L, "epoch"))
-                    .isInstanceOf(UnsupportedOperationException.class);
-        }
-    }
-
-    @Test
     void peerReplicaBecomesReadyWithoutDirectPoll() {
         var h2 = h2PlacementStore();
         String bootA = UUID.randomUUID().toString();
@@ -1110,7 +1098,6 @@ class HarnessPoolConnectorTest {
             // Peer replica learns the shared contract on maintenance sync without receiving any direct poll.
             poolB.cleanup();
             assertThat(poolB.awaitsContract()).isFalse();
-            assertThat(poolB.supportsEventIngest()).isTrue();
             assertThat(poolB.supportsModelSelection()).isTrue();
 
             // A newly started replica loads the shared contract immediately at construction time.
