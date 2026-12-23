@@ -1202,6 +1202,13 @@ export interface ConfigParameters {
   toolInvocationGuard?: ToolInvocationGuard;
   /** Host policy: register no local tools, because the host supplies them all. */
   localToolsDisabled?: boolean;
+  /** Host policy: read model streams in batches; the host shows text in windows. */
+  streamReadBatching?: boolean;
+  /**
+   * Host policy: do not save the history of each finished turn for suggestions,
+   * speculation and memory extraction, because this host runs none of them.
+   */
+  cacheSafeParamsCaptureDisabled?: boolean;
   workflowAncestorTrustProvider?: WorkflowAncestorTrustProvider;
   /** Internal trusted-host integration; never loaded from workspace settings. */
   shellExecutionSandbox?: Readonly<ShellExecutionSandboxPolicy>;
@@ -2767,6 +2774,8 @@ export class Config {
   private permissionManager: PermissionManager | null = null;
   private readonly toolInvocationGuard: ToolInvocationGuard | undefined;
   private readonly localToolsDisabled: boolean;
+  private readonly streamReadBatching: boolean;
+  private readonly cacheSafeParamsCaptureDisabled: boolean;
   private readonly workflowAncestorTrustProvider:
     | WorkflowAncestorTrustProvider
     | undefined;
@@ -2887,6 +2896,7 @@ export class Config {
   private readonly cliAllowedMcpServerNames?: string[];
   private excludedMcpServers?: string[];
   private pendingMcpServers?: string[];
+  private readonly mcpServerConfigChangeListeners = new Set<() => void>();
   private projectHooksPendingApproval?: boolean;
   private projectHooksRejected: boolean;
   private projectHooksApproved: boolean;
@@ -3408,6 +3418,9 @@ export class Config {
     this.permissionsAutoMode = params.permissions?.autoMode ?? {};
     this.toolInvocationGuard = params.toolInvocationGuard;
     this.localToolsDisabled = params.localToolsDisabled === true;
+    this.streamReadBatching = params.streamReadBatching === true;
+    this.cacheSafeParamsCaptureDisabled =
+      params.cacheSafeParamsCaptureDisabled === true;
     this.workflowAncestorTrustProvider = params.workflowAncestorTrustProvider;
     this.toolDiscoveryCommand = params.toolDiscoveryCommand;
     this.toolCallCommand = params.toolCallCommand;
@@ -6036,6 +6049,10 @@ export class Config {
 
   getSessionId(): string {
     return this.sessionId;
+  }
+
+  batchesStreamReads(): boolean {
+    return this.streamReadBatching;
   }
 
   getSessionExecutionEngine(): SessionExecutionEngine | undefined {
@@ -9303,6 +9320,24 @@ export class Config {
 
   setExcludedMcpServers(excluded: string[]): void {
     this.excludedMcpServers = excluded;
+    this.notifyMcpServerConfigChange();
+  }
+
+  onMcpServerConfigChange(listener: () => void): void {
+    if (this.mcpServerConfigChangeListeners.size === 0) {
+      this.extensionManager.addMutationListener(({ operation, phase }) => {
+        if (operation === 'setMcpServerDisabled' && phase === 'end') {
+          this.notifyMcpServerConfigChange();
+        }
+      });
+    }
+    this.mcpServerConfigChangeListeners.add(listener);
+  }
+
+  private notifyMcpServerConfigChange(): void {
+    for (const listener of this.mcpServerConfigChangeListeners) {
+      listener();
+    }
   }
 
   getMcpToolIdleTimeoutMs(): number {
@@ -9444,6 +9479,7 @@ export class Config {
     if (this.shellExecutionSandbox && Object.keys(servers ?? {}).length)
       throw new Error('Tool execution sandbox does not support MCP servers.');
     this.mcpServers = servers;
+    this.notifyMcpServerConfigChange();
   }
 
   /**
@@ -9454,6 +9490,7 @@ export class Config {
    */
   setAllowedMcpServers(allowed: string[] | undefined): void {
     this.allowedMcpServers = allowed;
+    this.notifyMcpServerConfigChange();
   }
 
   getAllowedMcpServers(): string[] | undefined {
@@ -9575,6 +9612,7 @@ export class Config {
   }
 
   private async refreshMcpServers(): Promise<void> {
+    this.notifyMcpServerConfigChange();
     if (
       this.shellExecutionSandbox ||
       this.sessionExecutionEngine === 'managed'
@@ -9675,6 +9713,7 @@ export class Config {
       runtimeConfig,
       options,
     );
+    this.notifyMcpServerConfigChange();
   }
 
   /**
@@ -9701,7 +9740,9 @@ export class Config {
    */
   removeRuntimeMcpServer(name: string): boolean {
     this.firstPartyMcp.delete(name);
-    return this.runtimeMcpServers.delete(name);
+    const removed = this.runtimeMcpServers.delete(name);
+    if (removed) this.notifyMcpServerConfigChange();
+    return removed;
   }
 
   isLspEnabled(): boolean {
@@ -12294,6 +12335,10 @@ export class Config {
   }
   private isAutoMemoryOff(): boolean {
     return !!this.shellExecutionSandbox || this.automaticMemoryPolicy === 'off';
+  }
+
+  isCacheSafeParamsCaptureDisabled(): boolean {
+    return this.cacheSafeParamsCaptureDisabled;
   }
 
   getManagedAutoMemoryEnabled(): boolean {

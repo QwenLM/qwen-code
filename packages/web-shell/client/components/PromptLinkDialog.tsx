@@ -86,6 +86,18 @@ const COPY: Record<WebShellLanguage, PromptLinkCopy> = {
     close: 'إغلاق',
     invalid: 'طلب غير صالح أو أمر أو أكثر من ٨٠٠٠ حرف.',
   },
+  ja: {
+    title: 'リンクされたプロンプトを確認',
+    draftWarning:
+      'リンクからの信頼できないテキストです。下書きに追加する前に内容を確認してください。自動的に送信されることはありません。',
+    replaceWarning:
+      'リンクからの信頼できないテキストです。確定すると現在の下書きが置き換えられますが、送信はされません。',
+    hiddenWarning: '悪意のある可能性があります。隠し文字を削除しました:',
+    apply: '下書きとして使用',
+    cancel: 'キャンセル',
+    close: '閉じる',
+    invalid: 'プロンプトまたはコマンドが不正か、8,000 文字を超えています。',
+  },
 };
 
 export function PromptLinkDialog({

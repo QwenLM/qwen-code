@@ -162,10 +162,18 @@ export async function runManagedWebServe(
   app.get('/capabilities', (_req, res) => res.json({ mode: 'managed' }));
   // Same authenticated lazy route as the daemon: the Managed Web Shell runs
   // the interactive transcript, so remote markdown images relay here too.
+  let disposeImageProxy: (() => Promise<void>) | undefined;
+  let imageProxyClosed = false;
   mountLazyRoutes(app, {
     match: (req) => /^\/image-proxy\/?$/i.test(req.path),
-    register: async (r) =>
-      (await import('./routes/image-proxy.js')).registerImageProxyRoutes(r),
+    register: async (r) => {
+      disposeImageProxy = (
+        await import('./routes/image-proxy.js')
+      ).registerImageProxyRoutes(r);
+      if (imageProxyClosed) {
+        await disposeImageProxy();
+      }
+    },
   });
   mountManagedLocalWeb(app, {
     javaUrl: config.apiUrl,
@@ -217,20 +225,28 @@ export async function runManagedWebServe(
   });
   let closing: Promise<void> | undefined;
   const close = (): Promise<void> => {
-    closing ??= new Promise<void>((resolve, reject) => {
-      for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const)
-        process.removeListener(signal, stop);
-      server.close((error) => {
-        finish(error ? 1 : 0);
-        if (error) reject(error);
-        else resolve();
-      });
-      server.closeAllConnections();
-      // Upgraded terminal sockets are not covered by closeAllConnections();
-      // destroy them so a connected terminal cannot block shutdown.
-      for (const socket of upgradedSockets) socket.destroy();
-      upgradedSockets.clear();
-    });
+    closing ??= (async () => {
+      imageProxyClosed = true;
+      const disposeImageProxyDone = disposeImageProxy?.();
+      try {
+        await new Promise<void>((resolve, reject) => {
+          for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const)
+            process.removeListener(signal, stop);
+          server.close((error) => {
+            finish(error ? 1 : 0);
+            if (error) reject(error);
+            else resolve();
+          });
+          server.closeAllConnections();
+          // Upgraded terminal sockets are not covered by closeAllConnections();
+          // destroy them so a connected terminal cannot block shutdown.
+          for (const socket of upgradedSockets) socket.destroy();
+          upgradedSockets.clear();
+        });
+      } finally {
+        await disposeImageProxyDone;
+      }
+    })();
     return closing;
   };
   const stop = () => {

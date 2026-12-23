@@ -3317,12 +3317,24 @@ export function createServeApp(
         boundWorkspace: primaryBoundWorkspace,
       }),
   });
+  let disposeImageProxy: (() => Promise<void>) | undefined;
+  let imageProxyDrained = false;
+  serveAppLifecycle.addAppDrain(async () => {
+    imageProxyDrained = true;
+    await disposeImageProxy?.();
+  });
   mountLazyRoutes(app, {
     match: (req) => /^\/image-proxy\/?$/i.test(req.path),
-    register: async (r) =>
-      (await import('./routes/image-proxy.js')).registerImageProxyRoutes(r, {
+    register: async (r) => {
+      disposeImageProxy = (
+        await import('./routes/image-proxy.js')
+      ).registerImageProxyRoutes(r, {
         env: daemonEnv,
-      }),
+      });
+      if (imageProxyDrained) {
+        await disposeImageProxy();
+      }
+    },
   });
 
   if (liveVoiceSurfaceAvailable) {
@@ -3886,6 +3898,7 @@ export function createServeApp(
       mutate,
       safeBody,
       persistSetting,
+      persistSettings: deps.persistSettings,
       syncAuxModel: (scope, key, routeLabel) =>
         syncModelProvidersRuntime(`${routeLabel} ${key}`, scope),
       updateSessionWorkflow: (enabled) =>
