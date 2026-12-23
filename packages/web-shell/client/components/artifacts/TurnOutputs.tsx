@@ -517,7 +517,7 @@ interface ArtifactCardProps {
   onError?: (error: unknown, fallback: string) => void;
 }
 
-const ArtifactCard = memo(function ArtifactCard({
+const ArtifactCard = /* @__PURE__ */ memo(function ArtifactCard({
   artifact,
   turnId,
   sourceSessionId,
@@ -908,7 +908,7 @@ function ChevronIcon({ open }: { open: boolean }) {
   );
 }
 
-export const TurnOutputs = memo(TurnOutputsComponent);
+export const TurnOutputs = /* @__PURE__ */ memo(TurnOutputsComponent);
 
 export function getArtifactPreviewContent(
   artifact: DaemonSessionArtifact,
