@@ -946,11 +946,15 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // measure 2,193,796 injected JS bytes on Node 22.23.5 (2,027,662 separate
 // CSS bytes). Keep the existing 713 / 1,713 margins.
 // Merging main aad7c8694001 (25 commits, including #22018, #22011, #21520,
-// #21993 and #21786) onto the 8649b2b322cc row measures 2,197,587 injected JS
+// #21993 and #21786) onto the 8649b2b322cc row measured 2,197,587 injected JS
 // bytes on Node 22.23.5 (2,031,580 separate CSS bytes); third-party inputs are
 // unchanged and this PR's log dialog stays outside the document entry. Keep
 // the existing 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_197_587;
+// Merging main 20de5dd22840 (#21774/#22039/#22037 Japanese UI, #21958 inbox
+// workbench, #22028 desktop turn actions out of the HTML export) measures
+// 2,195,287 injected JS bytes on Node 22.23.5 (2,033,654 separate CSS bytes);
+// re-track lower with the same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_195_287;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
