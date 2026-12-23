@@ -133,7 +133,7 @@ import {
 import { OpenTuiVoiceIndicator } from './OpenTuiVoiceIndicator.js';
 import { Command, matchesCommand, toOriginalKey } from './key-map.js';
 import { loadInteractiveCommands } from './slash-dispatch.js';
-import { useSubscriptionCommandVisibility } from '../hooks/use-subscription-command-visibility.js';
+import { usePresentedCommands } from '../hooks/use-presented-commands.js';
 import {
   CompletionMode,
   EscapeClearModel,
@@ -569,10 +569,7 @@ export function OpenTuiInputPrompt(props: InputPromptProps) {
   const restoredQueueDraftRef = useRef<OpenTuiRestoredDraft | null>(null);
   const dismissedUntilChangeRef = useRef<string | null>(null);
   const [commands, setCommands] = useState<readonly SlashCommand[]>([]);
-  const presentedCommands = useSubscriptionCommandVisibility(
-    commands,
-    config ?? null,
-  );
+  const presentedCommands = usePresentedCommands(commands, config ?? null);
   const commandsRef = useRef(presentedCommands);
   useLayoutEffect(() => {
     commandsRef.current = presentedCommands;
@@ -945,7 +942,9 @@ export function OpenTuiInputPrompt(props: InputPromptProps) {
                   submittedPrompt:
                     restoredProvenanceRef.current?.text === current
                       ? restoredProvenanceRef.current.submittedPrompt
-                      : current,
+                      : unknownHistoryInputRef.current
+                        ? undefined
+                        : current,
                   humanInput: unknownHistoryInputRef.current
                     ? undefined
                     : { text: expandedCurrent },
@@ -1027,11 +1026,13 @@ export function OpenTuiInputPrompt(props: InputPromptProps) {
       if (!el || !raw.trim() || claimedDraftRef.current) return;
       const draft = draftRef.current;
       claimedDraftRef.current = draft;
+      const hasUnknownInput = unknownHistoryInputRef.current;
       const submittedPrompt =
         restoredProvenanceRef.current?.text === raw
           ? restoredProvenanceRef.current.submittedPrompt
-          : raw;
-      const hasUnknownInput = unknownHistoryInputRef.current;
+          : hasUnknownInput
+            ? undefined
+            : raw;
       const restoredDraft = restoredQueueDraftRef.current ?? undefined;
       draftRef.current = newDraft();
       replaceText('');
@@ -1068,9 +1069,12 @@ export function OpenTuiInputPrompt(props: InputPromptProps) {
         submission = {
           text: modelText,
           imagePaths: draft.attachments.map((attachment) => attachment.path),
-          submittedPrompt: [submittedPrompt, ...draft.fallback]
-            .filter(Boolean)
-            .join('\n\n'),
+          submittedPrompt:
+            submittedPrompt === undefined
+              ? undefined
+              : [submittedPrompt, ...draft.fallback]
+                  .filter(Boolean)
+                  .join('\n\n') || undefined,
           deferUntilIdle,
           displayText,
           humanInput: hasUnknownInput

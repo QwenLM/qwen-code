@@ -25,7 +25,7 @@ vi.mock('@qwen-code/qwen-code-core/utils/debugLogger.js', () => ({
     error: () => {},
   }),
 }));
-vi.mock('../config/settings.js', () => ({
+vi.mock('@qwen-code/settings/config/settings.js', () => ({
   loadSettings: vi.fn(() => ({ merged: {} })),
   reloadEnvironment: vi.fn(() => ({ updatedKeys: [], removedKeys: [] })),
 }));

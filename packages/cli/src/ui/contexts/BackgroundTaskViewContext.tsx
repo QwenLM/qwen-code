@@ -350,6 +350,8 @@ export function BackgroundTaskViewProvider({
       case 'monitor':
         config.getMonitorRegistry().cancel(target.monitorId);
         break;
+      case 'video':
+        return;
       case 'dream': {
         // Aborts the dream fork-agent via MemoryManager.cancelTask;
         // the manager flips status to 'cancelled' before aborting, and

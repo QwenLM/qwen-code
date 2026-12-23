@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -252,6 +253,107 @@ describe('memory-bootstrap-cache', () => {
     );
   });
 
+  it('shares repository context across linked worktrees while isolating repos, trust, and edits', async () => {
+    const { root, qwenHome } = createWorkspaceFixture();
+    fs.writeFileSync(path.join(qwenHome, 'QWEN.md'), 'Global shared\n', 'utf8');
+    const repoA = path.join(root, 'repo-a-real');
+    const repoB = path.join(root, 'repo-b-real');
+    const initRepo = (dir: string, instructions: string): void => {
+      fs.mkdirSync(path.join(dir, '.qwen', 'rules'), { recursive: true });
+      execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: dir });
+      execFileSync('git', ['config', 'user.email', 't@e.com'], { cwd: dir });
+      execFileSync('git', ['config', 'user.name', 't'], { cwd: dir });
+      execFileSync('git', ['config', 'commit.gpgsign', 'false'], { cwd: dir });
+      fs.writeFileSync(path.join(dir, 'QWEN.md'), instructions, 'utf8');
+      fs.writeFileSync(
+        path.join(dir, '.qwen', 'rules', 'conditional.md'),
+        '---\npaths: ["src/**/*.ts"]\n---\nConditional rule body\n',
+        'utf8',
+      );
+      execFileSync('git', ['add', '.'], { cwd: dir });
+      execFileSync('git', ['commit', '-q', '-m', 'init', '--no-verify'], {
+        cwd: dir,
+      });
+    };
+    fs.mkdirSync(repoA);
+    fs.mkdirSync(repoB);
+    initRepo(repoA, 'REPO_A_INSTRUCTIONS\n');
+    initRepo(repoB, 'REPO_B_INSTRUCTIONS\n');
+    const wt1 = path.join(root, 'wt-1');
+    const wt2 = path.join(root, 'wt-2');
+    execFileSync('git', ['worktree', 'add', '--detach', wt1, 'HEAD'], {
+      cwd: repoA,
+    });
+    execFileSync('git', ['worktree', 'add', '--detach', wt2, 'HEAD'], {
+      cwd: repoA,
+    });
+    await ageTreeBackAndSettle(root);
+
+    const load = (dir: string, trusted = true) =>
+      loadServerHierarchicalMemory(
+        dir,
+        [],
+        new FileDiscoveryService(dir),
+        [],
+        trusted,
+        'tree',
+      );
+
+    const mainResult = await load(repoA);
+    expect(mainResult.memoryContent).toContain('REPO_A_INSTRUCTIONS');
+    expect(mainResult.projectRoot).toBe(repoA);
+    expect(getMemoryBootstrapCacheStats().hierarchicalSnapshots).toBe(1);
+
+    const hitsBeforeWorktrees = getMemoryBootstrapCacheStats().hierarchicalHits;
+    const wt1Result = await load(wt1);
+    const wt2Result = await load(wt2);
+    expect(getMemoryBootstrapCacheStats().hierarchicalHits).toBe(
+      hitsBeforeWorktrees + 2,
+    );
+    expect(getMemoryBootstrapCacheStats().hierarchicalSnapshots).toBe(1);
+    expect(wt1Result.memoryContent).toContain('REPO_A_INSTRUCTIONS');
+    expect(wt1Result.projectRoot).toBe(wt1);
+    expect(wt2Result.projectRoot).toBe(wt2);
+    expect(wt1Result.conditionalRules[0]?.filePath.startsWith(wt1)).toBe(true);
+    expect(wt2Result.conditionalRules[0]?.filePath.startsWith(wt2)).toBe(true);
+
+    const repoBResult = await load(repoB);
+    expect(repoBResult.memoryContent).toContain('REPO_B_INSTRUCTIONS');
+    expect(repoBResult.memoryContent).not.toContain('REPO_A_INSTRUCTIONS');
+    expect(getMemoryBootstrapCacheStats().hierarchicalSnapshots).toBe(2);
+
+    const untrusted = await load(wt1, false);
+    expect(untrusted.memoryContent).not.toContain('REPO_A_INSTRUCTIONS');
+    expect(untrusted.memoryContent).toContain('Global shared');
+    expect(getMemoryBootstrapCacheStats().hierarchicalSnapshots).toBe(3);
+
+    // Editing a linked worktree's context file invalidates the shared snapshot
+    // and reloads the edited content.
+    fs.writeFileSync(
+      path.join(wt1, 'QWEN.md'),
+      'REPO_A_INSTRUCTIONS_EDITED\n',
+      'utf8',
+    );
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    const hitsBeforeEdit = getMemoryBootstrapCacheStats().hierarchicalHits;
+    const editedResult = await load(wt1);
+    expect(editedResult.memoryContent).toContain('REPO_A_INSTRUCTIONS_EDITED');
+    expect(editedResult.memoryContent).not.toContain('REPO_A_INSTRUCTIONS\n');
+    expect(getMemoryBootstrapCacheStats().hierarchicalHits).toBe(
+      hitsBeforeEdit,
+    );
+
+    // Adding a rules file in another worktree also invalidates the shared
+    // entry through the rules directory signature.
+    fs.writeFileSync(
+      path.join(wt1, '.qwen', 'rules', 'added.md'),
+      'ADDED_RULE_BODY\n',
+      'utf8',
+    );
+    const addedRuleResult = await load(wt1);
+    expect(addedRuleResult.memoryContent).toContain('ADDED_RULE_BODY');
+  }, 30000);
+
   it('protects against same-tick same-length racy edits (MIN_RACY_FILE_AGE_MS)', async () => {
     const { projectA } = createWorkspaceFixture();
     const projectFile = path.join(projectA, 'QWEN.md');
@@ -374,6 +476,21 @@ describe('memory-bootstrap-cache', () => {
     expect(rejected).toBe(false);
     expect(getMemoryBootstrapCacheStats().hierarchicalSnapshots).toBe(0);
 
+    // Clock lag adds to the 2 s quantization: 2.025 s after the timestamp is
+    // still inside the quantum plus racy window, not outside it.
+    const laggedCoarseStart = mtimeMs + 2_000 + MIN_RACY_FILE_AGE_MS - 25;
+    expect(laggedCoarseStart).toBeGreaterThan(ctimeMs + 50);
+    const laggedRejected = await storeHierarchicalMemorySnapshot(
+      'coarse-key',
+      new Set([projectFile]),
+      [],
+      payload,
+      laggedCoarseStart,
+      laggedCoarseStart + 100,
+    );
+    expect(laggedRejected).toBe(false);
+    expect(getMemoryBootstrapCacheStats().hierarchicalSnapshots).toBe(0);
+
     const acceptedStart = Math.max(ctimeMs, mtimeMs) + 2_100;
     const accepted = await storeHierarchicalMemorySnapshot(
       'coarse-key',
@@ -424,6 +541,21 @@ describe('memory-bootstrap-cache', () => {
       quantizedStart + 100,
     );
     expect(rejected).toBe(false);
+    expect(getMemoryBootstrapCacheStats().hierarchicalSnapshots).toBe(0);
+
+    // Quantization and clock lag add: 525 ms after a 500 ms-aligned timestamp
+    // is still inside the quantum plus racy window, not outside it.
+    const laggedQuantizedStart = mtimeMs + 500 + MIN_RACY_FILE_AGE_MS - 25;
+    expect(laggedQuantizedStart).toBeGreaterThan(ctimeMs + 50);
+    const laggedRejected = await storeHierarchicalMemorySnapshot(
+      'subsecond-key',
+      new Set([projectFile]),
+      [],
+      payload,
+      laggedQuantizedStart,
+      laggedQuantizedStart + 100,
+    );
+    expect(laggedRejected).toBe(false);
     expect(getMemoryBootstrapCacheStats().hierarchicalSnapshots).toBe(0);
 
     const acceptedStart = Math.max(ctimeMs, mtimeMs) + 2_100;
@@ -668,5 +800,146 @@ describe('memory-bootstrap-cache', () => {
     );
     expect(second.memoryContent).toContain('VERSION_TWO');
     expect(second.memoryContent).not.toContain('VERSION_ONE');
+  });
+
+  it('remaps external global context relative paths in memoryContent across checkouts at different depths', async () => {
+    const { root, qwenHome, projectA } = createWorkspaceFixture();
+    fs.writeFileSync(
+      path.join(qwenHome, 'QWEN.md'),
+      'GLOBAL_SHARED instructions\n',
+      'utf8',
+    );
+    fs.writeFileSync(
+      path.join(projectA, 'QWEN.md'),
+      'REPO_SHARED instructions\n',
+      'utf8',
+    );
+    execFileSync('git', ['init'], { cwd: projectA, stdio: 'ignore' });
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], {
+      cwd: projectA,
+      stdio: 'ignore',
+    });
+    execFileSync('git', ['config', 'user.name', 'Test'], {
+      cwd: projectA,
+      stdio: 'ignore',
+    });
+    execFileSync('git', ['add', 'QWEN.md'], { cwd: projectA, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-m', 'init'], {
+      cwd: projectA,
+      stdio: 'ignore',
+    });
+    const deepWorktree = path.join(projectA, '.qwen', 'worktrees', 'wt-deep');
+    fs.mkdirSync(path.dirname(deepWorktree), { recursive: true });
+    execFileSync('git', ['worktree', 'add', '--detach', deepWorktree], {
+      cwd: projectA,
+      stdio: 'ignore',
+    });
+    await ageTreeBackAndSettle(root);
+
+    const first = await loadServerHierarchicalMemory(
+      projectA,
+      [],
+      new FileDiscoveryService(projectA),
+      [],
+      true,
+    );
+    const second = await loadServerHierarchicalMemory(
+      deepWorktree,
+      [],
+      new FileDiscoveryService(deepWorktree),
+      [],
+      true,
+    );
+
+    const expectedMainRel = path.relative(
+      projectA,
+      path.join(qwenHome, 'QWEN.md'),
+    );
+    const expectedDeepRel = path.relative(
+      deepWorktree,
+      path.join(qwenHome, 'QWEN.md'),
+    );
+    expect(expectedDeepRel).not.toBe(expectedMainRel);
+    expect(first.memoryContent).toContain(
+      `--- Context from: ${expectedMainRel} ---`,
+    );
+    expect(second.memoryContent).toContain(
+      `--- Context from: ${expectedDeepRel} ---`,
+    );
+    expect(second.memoryContent).not.toContain(
+      `--- Context from: ${expectedMainRel} ---`,
+    );
+    expect(second.projectRoot).toBe(deepWorktree);
+    expect(getMemoryBootstrapCacheStats().hierarchicalHits).toBe(1);
+  });
+
+  it('remaps multiple external relative context headers in one pass without chained double-replacement', async () => {
+    const { root } = createWorkspaceFixture();
+    // Place repo 3 levels below root and deepWorktree 3 levels below repo so
+    // ext1's remapped path from deepWorktree (`../../../../COLLIDE.md`) is
+    // byte-for-byte identical to ext2's origin path from repo
+    // (`../../../../COLLIDE.md`). Sequential replaceAll would corrupt ext1 into
+    // ext2's remapped path (`../../../../../../../COLLIDE.md`).
+    const repoDir = path.join(root, 'a', 'b', 'c', 'repo');
+    fs.mkdirSync(repoDir, { recursive: true });
+    const ext1 = path.join(root, 'a', 'b', 'c', 'COLLIDE.md');
+    const ext2 = path.join(root, 'COLLIDE.md');
+    fs.writeFileSync(ext1, 'EXT_1_CONTENT\n', 'utf8');
+    fs.writeFileSync(ext2, 'EXT_2_CONTENT\n', 'utf8');
+    fs.writeFileSync(path.join(repoDir, 'QWEN.md'), 'REPO_ROOT\n', 'utf8');
+    execFileSync('git', ['init'], { cwd: repoDir, stdio: 'ignore' });
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], {
+      cwd: repoDir,
+      stdio: 'ignore',
+    });
+    execFileSync('git', ['config', 'user.name', 'Test'], {
+      cwd: repoDir,
+      stdio: 'ignore',
+    });
+    execFileSync('git', ['add', 'QWEN.md'], { cwd: repoDir, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-m', 'init'], {
+      cwd: repoDir,
+      stdio: 'ignore',
+    });
+    const deepWorktree = path.join(repoDir, '.qwen', 'worktrees', 'wt-multi');
+    fs.mkdirSync(path.dirname(deepWorktree), { recursive: true });
+    execFileSync('git', ['worktree', 'add', '--detach', deepWorktree], {
+      cwd: repoDir,
+      stdio: 'ignore',
+    });
+    await ageTreeBackAndSettle(root);
+
+    const ext1DeepRel = path.relative(deepWorktree, ext1);
+    const ext2RepoRel = path.relative(repoDir, ext2);
+    const ext2DeepRel = path.relative(deepWorktree, ext2);
+    expect(ext1DeepRel).toBe(ext2RepoRel);
+
+    await loadServerHierarchicalMemory(
+      repoDir,
+      [],
+      new FileDiscoveryService(repoDir),
+      [ext1, ext2],
+      true,
+    );
+    const second = await loadServerHierarchicalMemory(
+      deepWorktree,
+      [],
+      new FileDiscoveryService(deepWorktree),
+      [ext1, ext2],
+      true,
+    );
+    expect(second.memoryContent).toContain(
+      `--- Context from: ${ext1DeepRel} ---`,
+    );
+    expect(second.memoryContent).toContain(
+      `--- Context from: ${ext2DeepRel} ---`,
+    );
+    expect(second.memoryContent).toContain(
+      `--- End of Context from: ${ext1DeepRel} ---`,
+    );
+    expect(second.memoryContent).toContain(
+      `--- End of Context from: ${ext2DeepRel} ---`,
+    );
+    expect(getMemoryBootstrapCacheStats().hierarchicalHits).toBe(1);
   });
 });

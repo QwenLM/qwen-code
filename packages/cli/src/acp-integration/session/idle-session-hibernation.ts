@@ -257,8 +257,9 @@ export class SessionHibernationController {
       return 'pending_managed_binding';
     }
     if (this.host.hasPendingExternalAgentContext()) {
-      // The transcript already carries the record, so waking would splice the
-      // same agent message into the prompt a second time.
+      // Waking replays the transcript while the record is still pending (or
+      // still being written), splicing the same agent message into the prompt
+      // a second time.
       return 'pending_external_agent_context';
     }
     if (this.host.hasPendingRecovery()) {

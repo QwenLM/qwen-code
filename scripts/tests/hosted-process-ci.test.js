@@ -350,7 +350,7 @@ describe('Hosted real-process gates', () => {
       'integration-tests/cli/hosted-harness-process.test.ts',
       'integration-tests/helpers/hosted-harness-process.ts',
       'integration-tests/helpers/hosted-session-store.ts',
-      'packages/cli/src/serve/hosted-harness-model.ts',
+      'packages/serve/src/hosted-harness-model.ts',
       '.github/workflows/ci.yml',
     ]) {
       expect(existsSync(new URL(`../../${file}`, import.meta.url)), file).toBe(
@@ -427,6 +427,7 @@ describe('Hosted real-process gates', () => {
     const shards = Object.keys(hostedRoster);
     expect(shards).toHaveLength(4);
     expect(hostedRoster['public-workspace']).toEqual([
+      'com.alibaba.qwen.code.managedagent.HostedBootLeaseFaultGatesIT',
       'com.alibaba.qwen.code.managedagent.HostedPublicWorkspaceIT',
     ]);
     expect(job.strategy).toEqual({
@@ -441,7 +442,7 @@ describe('Hosted real-process gates', () => {
       (step) => step.name === 'Start MySQL without native AIO',
     );
     expect(mysql.run).toContain(
-      'mysql:8.4.6 --innodb-use-native-aio=0 --skip-log-bin',
+      'mysql:8.4.6 --innodb-use-native-aio=0 --skip-log-bin --transaction-isolation=READ-COMMITTED',
     );
     expect(mysql.run).toContain('type=tmpfs,destination=/var/lib/mysql');
     expect(mysql.run).toContain("--publish '127.0.0.1::3306'");
@@ -471,7 +472,9 @@ describe('Hosted real-process gates', () => {
       nonHostedLane.steps.find(
         (step) => step.name === 'Start the database without native AIO',
       ).run,
-    ).toContain('mysql:8.4.6 --innodb-use-native-aio=0 --skip-log-bin');
+    ).toContain(
+      'mysql:8.4.6 --innodb-use-native-aio=0 --skip-log-bin --transaction-isolation=READ-COMMITTED',
+    );
     // Keep daily coverage and run the same suite before Java publication.
     expect(Object.keys(java.on).sort()).toEqual([
       'schedule',
@@ -742,6 +745,13 @@ describe('Hosted real-process gates', () => {
     expect(read(hostedTestPath('HostedHookStreamGapIT'))).toContain(
       '"target/fg13-cases"',
     );
+    // The boot-lease fault gates copy each Harness log there.
+    expect(upload.with.path).toContain(
+      'packages/managed-agent-server/verification/target/boot-lease-cases/',
+    );
+    expect(read(hostedTestPath('HostedBootLeaseFaultGatesIT'))).toContain(
+      '"target", "boot-lease-cases"',
+    );
     // The runner writes the Step 3 gate evidence under .qwen/, a hidden
     // path that upload-artifact drops silently without the flag. The arms
     // that write it run in the failover job, so the upload lives there.
@@ -959,13 +969,13 @@ describe('Hosted real-process gates', () => {
   });
 
   it.each([
-    // Step ceilings today (216 + 20 + 50 + 20): Verify, the Broker fault
+    // Step ceilings today (226 + 20 + 50 + 20): Verify, the Broker fault
     // gates, admission and O4. The failover arms moved to their own job.
     // The MySQL job's ceiling carries 33 minutes of setup allowance, above
     // the 13-minute floor: a Verify that timed out used to skip admission,
     // and now that path too can fill all four ceilings, so a slow setup
     // must still leave the O4 gates time to run.
-    ['hosted-harness-mysql', 306, 339, 33],
+    ['hosted-harness-mysql', 316, 349, 33],
     // Thirty deterministic E2E arms at 10 each plus the capped
     // rewritten-command cgroup delegation at 10 plus the PR-watch
     // bound-session rig at 10 plus the managed-local serve smoke at 10;
@@ -1317,11 +1327,13 @@ describe('Hosted real-process gates', () => {
       // fork to 11862 and the step to 209 minutes. The Action parking slice
       // cases add a provisional 420 s, moving the fork to 12282 and the
       // step to 216 minutes until
-      // CI measures it: the relational check above tolerates anything up to
+      // CI measures it. The boot-lease fault gates add 592 s (2x their
+      // measured 295.6 s), moving the fork to 12874 and the step to 226
+      // minutes. The relational check above tolerates anything up to
       // step*60, so the value is pinned literally here — an unnoticed raise
       // has no other red to land on.
       if (profile === 'hosted-harness-mysql') {
-        expect(forkSeconds).toBe(12282);
+        expect(forkSeconds).toBe(12874);
       }
     },
   );
@@ -1754,12 +1766,16 @@ describe('Hosted real-process gates', () => {
   // HostedCleanupRetentionMySqlIT expanded to 21 cases in #19397 and measured
   // 146.5s on Linux CI (run 47820205631, runtime-relay shard); moving its
   // booking from 60s to 300s (~2x measured) adds 240s, bringing the healthy
-  // sum to 11168s. The largest ceiling (900s) plus that healthy sum still fits
-  // the fork. A larger ceiling lets failsafe kill the fork mid-run, and the
-  // classes left unrun never report, failing the gate undiagnosably (#13780).
+  // sum to 11168s. HostedBootLeaseFaultGatesIT adds 592s (2x its measured
+  // 295.6s on one macOS host), bringing it to 11760s.
+  // HostedReasoningEffortProcessIT adds 60s (~2x its measured ~25s runtime on
+  // one macOS host), bringing it to 11820s. The largest ceiling
+  // (900s) plus that healthy sum still fits the fork. A larger ceiling lets
+  // failsafe kill the fork mid-run, and the classes left unrun never report,
+  // failing the gate undiagnosably (#13780).
   // Keep the existing margin until CI measures the two remaining Hosted
   // cleanup cases and the move of the burst test to the ordinary MySQL job.
-  const hostedForkHealthySeconds = 11168;
+  const hostedForkHealthySeconds = 11820;
   const hostedForkSeconds = () =>
     Number(
       read('packages/managed-agent-server/verification/pom.xml')
@@ -1821,6 +1837,7 @@ describe('Hosted real-process gates', () => {
       'HostedAcpIT',
       'HostedAutomationFaultGatesIT',
       'HostedAutomationSpringCrashIT',
+      'HostedBootLeaseFaultGatesIT',
       'HostedChannelFaultGatesIT',
       'HostedChannelProcessCrashIT',
       'HostedCleanupRetentionMySqlIT',
@@ -1842,6 +1859,7 @@ describe('Hosted real-process gates', () => {
       'HostedMySqlIsolationIT',
       'HostedProcessCrashIT',
       'HostedPublicWorkspaceIT',
+      'HostedReasoningEffortProcessIT',
       'HostedSessionRelayFaultGatesIT',
       'HostedShellLifecycleRecoveryIT',
       'HostedSideQueryProcessIT',

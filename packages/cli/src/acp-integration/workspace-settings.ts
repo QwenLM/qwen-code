@@ -168,6 +168,7 @@ export function loadRequestSettings(settingsCwd: string): LoadedSettings {
   return loadSettings(settingsCwd, {
     consumeCorruptionEnvVars: true,
     skipLoadEnvironment: true,
+    preserveInvalidWorkspaceSettings: true,
   });
 }
 
@@ -177,7 +178,9 @@ export function loadFreshSettingsForWorkspace(
   loadDir: string,
 ): LoadedSettings {
   if (isDaemonOwnWorkspace(daemonRoot, loadDir)) {
-    return loadSettings(loadDir);
+    return loadSettings(loadDir, {
+      preserveInvalidWorkspaceSettings: true,
+    });
   }
   logSkippedEnv('load', daemonRoot, loadDir);
   return loadRequestSettings(loadDir);
@@ -192,12 +195,15 @@ export function reloadWorkspaceEnvironment(
   daemonRoot: string,
   targetDir: string,
   merged: Parameters<typeof reloadEnvironment>[0],
+  workspaceSettingsEnv?: Record<string, unknown>,
 ): { updatedKeys: string[]; removedKeys: string[] } {
   if (!isDaemonOwnWorkspace(daemonRoot, targetDir)) {
     logSkippedEnv('reload', daemonRoot, targetDir);
     return { updatedKeys: [], removedKeys: [] };
   }
-  return reloadEnvironment(merged, targetDir);
+  return reloadEnvironment(merged, targetDir, undefined, {
+    workspaceSettingsEnv,
+  });
 }
 
 /**

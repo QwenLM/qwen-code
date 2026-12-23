@@ -3,6 +3,8 @@ package com.alibaba.qwen.code.managedagent.persistence;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels;
 import com.alibaba.qwen.code.managedagent.contracts.sidequery.ManagedSideQueryModels.Prefix;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
+import com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses;
+import com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses.LockMode;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -12,6 +14,8 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 
@@ -32,8 +36,12 @@ final class SideQueryConversation {
     }
 
     static ObjectNode state(JdbcTemplate jdbc, String tenant, String session) {
+        return state(jdbc, tenant, session, true);
+    }
+
+    static ObjectNode state(JdbcTemplate jdbc, String tenant, String session, boolean lock) {
         var rows = jdbc.query("SELECT options_json FROM ma_session_record WHERE tenant_id=? AND session_id=?"
-                        + " AND domain=? AND record_id=? AND record_kind='CONVERSATION' FOR UPDATE",
+                        + " AND domain=? AND record_id=? AND record_kind='CONVERSATION'" + (lock ? " FOR UPDATE" : ""),
                 (row, index) -> row.getString(1), tenant, session, DOMAIN, DOMAIN);
         if (rows.isEmpty()) {
             return JSON.createObjectNode();
@@ -43,6 +51,57 @@ final class SideQueryConversation {
         } catch (IOException | ClassCastException error) {
             throw corrupt();
         }
+    }
+
+    static Prefix tryFastPrefix(JdbcTemplate jdbc, String tenant, String session) {
+        var heads = readHead(jdbc, tenant, session, LockMode.NONE);
+        if (heads.size() != 1) {
+            throw corrupt();
+        }
+        var head = heads.getFirst();
+        long revision = ((Number) head.get("journal_revision")).longValue();
+        long sequence = ((Number) head.get("committed_sequence")).longValue();
+        String digest = (String) head.get("last_commit_digest");
+        ObjectNode state = state(jdbc, tenant, session, false);
+        if (!state.has("mainInputBoundary") || state.path("journalRevision").asLong() != revision) {
+            return null;
+        }
+        if (revision > 0 && (!state.has("lastCommitDigest") || !state.path("acceptedTurns").isObject()
+                || !Objects.equals(state.path("lastCommitDigest").asText(null), digest))) {
+            return null;
+        }
+        return new Prefix(revision, sequence, digest, state.path("completedTurnSequence").asLong(),
+                state.path("contentVersion").asText(emptyVersion()),
+                state.path("completedUserTurnCount").asLong(), state.path("mainInputBoundary").asLong());
+    }
+
+    static Prefix captureHead(JdbcTemplate jdbc, String tenant, String session,
+            JdbcJournalPacks packs, LockMode headLock) {
+        var heads = readHead(jdbc, tenant, session, headLock);
+        if (heads.size() != 1) {
+            throw corrupt();
+        }
+        var head = heads.getFirst();
+        return capture(jdbc, tenant, session, ((Number) head.get("journal_revision")).longValue(),
+                ((Number) head.get("committed_sequence")).longValue(), (String) head.get("last_commit_digest"), packs);
+    }
+
+    static void verifyPrefix(JdbcTemplate jdbc, String tenant, String session, Prefix prefix) {
+        if (prefix.journalRevision() == 0) {
+            return;
+        }
+        var committed = jdbc.queryForList("SELECT last_sequence,commit_digest FROM ma_session_journal_tx"
+                + " WHERE tenant_id=? AND session_id=? AND journal_revision=?", tenant, session, prefix.journalRevision());
+        if (committed.size() != 1 || ((Number) committed.getFirst().get("last_sequence")).longValue() != prefix.committedSequence()
+                || !Objects.equals(committed.getFirst().get("commit_digest"), prefix.lastCommitDigest())) {
+            throw corrupt();
+        }
+    }
+
+    private static List<Map<String, Object>> readHead(JdbcTemplate jdbc, String tenant, String session, LockMode lock) {
+        return jdbc.queryForList("SELECT journal_revision,committed_sequence,last_commit_digest FROM ma_session_head"
+                + " WHERE tenant_id=? AND session_id=? AND head_kind='MANAGED_SESSION'"
+                + JdbcLockClauses.clause(jdbc, lock), tenant, session);
     }
 
     static Prefix capture(JdbcTemplate jdbc, String tenant, String session,

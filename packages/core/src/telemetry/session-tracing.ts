@@ -1529,6 +1529,8 @@ export type ToolBlockedDecision =
   | 'proceed_always'
   | 'cancel'
   | 'aborted'
+  // The wait ran out before anyone answered.
+  | 'expired'
   | 'auto_approved'
   // The wait left this process undecided; a later resume answers it.
   | 'parked'

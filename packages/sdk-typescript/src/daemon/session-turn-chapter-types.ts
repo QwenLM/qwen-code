@@ -20,12 +20,25 @@ export interface DaemonSessionTurnChapterTitleRequest {
   chapterTimeZone: string;
 }
 
+export interface DaemonSessionTurnBookmark {
+  turnId: string;
+  ordinal: number;
+  label: string;
+  timestamp?: string;
+  createdAt: string;
+}
+
+export interface DaemonSessionTurnBookmarksResult {
+  bookmarks: DaemonSessionTurnBookmark[];
+}
+
 export interface DaemonSessionTurnIndexPageOptions {
   snapshot?: string;
   start?: number;
   limit?: number;
   clientId?: string;
   chapterTimeZone?: string;
+  includeBookmarks?: boolean;
 }
 
 export interface DaemonSessionTurnIndexEntry {
@@ -48,6 +61,7 @@ export interface DaemonSessionTurnIndexPage {
   start: number;
   turns: DaemonSessionTurnIndexEntry[];
   chapters?: DaemonSessionTurnChapter[];
+  bookmarks?: DaemonSessionTurnBookmark[];
   startTime?: string;
   lastUpdated?: string;
 }

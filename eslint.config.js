@@ -606,7 +606,7 @@ export default tseslint.config(
       // Verification reproducer scripts under docs/ also run with `node`.
       'docs/**/*.mjs',
       // Plan C CDP-tunnel acceptance harness (issue #5626) runs with `node`.
-      'packages/cli/src/serve/cdp-tunnel/acceptance/**/*.mjs',
+      'packages/serve/src/cdp-tunnel/acceptance/**/*.mjs',
       // Desktop skill helper scripts also run with `node`.
       'packages/desktop/.agents/skills/**/scripts/**/*.mjs',
     ],
@@ -724,7 +724,7 @@ export default tseslint.config(
   {
     files: [
       'packages/cli/src/acp-integration/acpAgent.ts',      // console infrastructure for ACP mode
-      'packages/cli/src/utils/stdioHelpers.ts',            // wraps console.clear()
+      'packages/serve/src/support/utils/stdioHelpers.ts',  // wraps console.clear()
     ],
     rules: { 'no-console': 'off' },
   },

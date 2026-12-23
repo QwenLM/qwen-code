@@ -2,9 +2,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
+import type { DaemonModelPreferenceRow } from '@qwen-code/sdk/daemon';
 import type { DaemonWorkspaceProviderStatus } from '@qwen-code/web-shell/daemon-react-sdk';
 import { I18nProvider } from '../../i18n';
 import {
+  buildModelEntries,
   ModelManagementSection,
   type ModelManagementProps,
 } from './ModelManagementSection';
@@ -104,12 +106,21 @@ function enterText(field: HTMLInputElement, value: string) {
   });
 }
 
-/** Opens every collapsed row so its details render. */
-function expandAll(container: HTMLElement) {
-  for (const trigger of container.querySelectorAll<HTMLButtonElement>(
-    '[data-slot="collapsible-trigger"][data-state="closed"]',
-  ))
-    act(() => trigger.click());
+function providerDetails(container: HTMLElement, name: string) {
+  chooseAction(container, name, 'Provider configuration');
+  return document.querySelector<HTMLElement>('[role="dialog"]')!;
+}
+
+function closeDetails() {
+  act(() =>
+    buttonByText(document.querySelector('[role="dialog"]')!, 'Close').click(),
+  );
+}
+
+function radio(container: HTMLElement, name: string) {
+  return container.querySelector<HTMLInputElement>(
+    `input[aria-label^="${name} · Current"]`,
+  )!;
 }
 
 function actionsButton(container: HTMLElement, model: string) {
@@ -207,17 +218,17 @@ describe('ModelManagementSection', () => {
         ],
         onUpdateContextWindow,
       });
-      expandAll(container);
-      expect(container.textContent).toContain('Provider window limit 65,536');
+      const dialog = providerDetails(container, 'gpt-4o');
+      expect(dialog.textContent).toContain('Provider window limit 65,536');
       act(() =>
-        container
+        dialog
           .querySelector<HTMLButtonElement>(
             '[aria-label="Provider window limit gpt-4o"]',
           )!
           .click(),
       );
       await act(async () => {
-        container
+        dialog
           .querySelector('form')!
           .dispatchEvent(
             new Event('submit', { bubbles: true, cancelable: true }),
@@ -227,13 +238,11 @@ describe('ModelManagementSection', () => {
         'saved-model',
         65536,
       );
-      expect(container.querySelector('[role="status"]')?.textContent).toBe(
-        notice,
-      );
+      expect(dialog.querySelector('[role="status"]')?.textContent).toBe(notice);
     },
   );
 
-  it('keeps the provider window limit draft when the row is collapsed', () => {
+  it('keeps the provider window limit draft when reopening provider configuration', () => {
     const { container } = renderSection({
       providers: [],
       configurations: [
@@ -248,24 +257,22 @@ describe('ModelManagementSection', () => {
       ],
       onUpdateContextWindow: vi.fn(),
     });
-    const toggle = container.querySelector<HTMLButtonElement>(
-      '[data-slot="collapsible-trigger"]',
-    )!;
-    act(() => toggle.click());
+    const dialog = providerDetails(container, 'gpt-4o');
     act(() =>
-      container
+      dialog
         .querySelector<HTMLButtonElement>(
           '[aria-label="Provider window limit gpt-4o"]',
         )!
         .click(),
     );
-    const field = () => container.querySelector<HTMLInputElement>('form input');
-    enterText(field()!, '120000');
-    expect(field()?.value).toBe('120000');
-    act(() => toggle.click());
-    expect(toggle.getAttribute('aria-expanded')).toBe('false');
-    act(() => toggle.click());
-    expect(field()?.value).toBe('120000');
+    enterText(dialog.querySelector<HTMLInputElement>('form input')!, '120000');
+    closeDetails();
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(
+      providerDetails(container, 'gpt-4o').querySelector<HTMLInputElement>(
+        'form input',
+      )?.value,
+    ).toBe('120000');
   });
 
   it('labels an ambiguous saved row and keeps its exact delete action without an ineffective window editor', () => {
@@ -286,15 +293,14 @@ describe('ModelManagementSection', () => {
     });
     expect(menuItems(container, 'GPT-4o')).toContain('Delete');
     expect(container.textContent).toContain('Saved configuration');
-    expandAll(container);
-    expect(container.textContent).toContain(
+    const dialog = providerDetails(container, 'Saved alias');
+    expect(dialog.textContent).toContain(
       'Multiple configurations share this route',
     );
     expect(
-      container.querySelector(
-        '[aria-label="Provider window limit Saved alias"]',
-      ),
+      dialog.querySelector('[aria-label="Provider window limit Saved alias"]'),
     ).toBeNull();
+    closeDetails();
     chooseAction(container, 'Saved alias', 'Delete');
     expect(deleteDialog()?.textContent).toContain('Delete Saved alias?');
     confirmDelete();
@@ -323,9 +329,10 @@ describe('ModelManagementSection', () => {
         },
       ],
     });
-    expandAll(container);
     expect(
-      container.querySelectorAll('[aria-label="Provider window limit GPT-4o"]'),
+      providerDetails(container, 'GPT-4o').querySelectorAll(
+        '[aria-label="Provider window limit GPT-4o"]',
+      ),
     ).toHaveLength(1);
     expect(
       container.querySelectorAll('[aria-label="Model actions · GPT-4o"]'),
@@ -344,10 +351,20 @@ describe('ModelManagementSection', () => {
         purpose: 'image',
       })),
     });
-    expect(menuItems(container, 'first')).toEqual(['Delete']);
-    expect(menuItems(container, 'second')).toEqual(['Delete']);
-    expandAll(container);
-    expect(container.textContent).toContain('Image generation');
+    expect(menuItems(container, 'first')).toEqual([
+      'Provider configuration',
+      'Delete',
+    ]);
+    const secondRadio = container.querySelector<HTMLInputElement>(
+      'input[aria-label^="second · Current"]',
+    )!;
+    expect(secondRadio.disabled).toBe(true);
+    expect(secondRadio.title).toContain('Image');
+    expect(secondRadio.getAttribute('aria-label')).toContain('Image');
+    expect(providerDetails(container, 'first').textContent).toContain(
+      'Image generation',
+    );
+    closeDetails();
     chooseAction(container, 'second', 'Delete');
     confirmDelete();
     expect(props.onDeleteModel).toHaveBeenCalledWith({
@@ -376,9 +393,8 @@ describe('ModelManagementSection', () => {
       expect(
         container.querySelectorAll('[aria-label="Model actions · image"]'),
       ).toHaveLength(1);
-      expandAll(container);
       expect(
-        container.querySelectorAll(
+        providerDetails(container, 'image').querySelectorAll(
           '[aria-label="Provider window limit image"]',
         ),
       ).toHaveLength(count === 1 ? 1 : 0);
@@ -394,19 +410,18 @@ describe('ModelManagementSection', () => {
       envKey: 'CUSTOM_MODEL_KEY',
     });
     const { container } = renderSection({ providers: configured });
-    const row = container.querySelector('[data-slot="collapsible"]')!;
+    const row = providerDetails(container, 'GPT-4o');
     expect(row.textContent).toContain('gpt-4o · 131K context · Image · Audio');
     expect(row.textContent).not.toContain('Video');
-    expandAll(container);
-    expect(container.textContent).toContain('A configured model');
-    expect(container.textContent).toContain('https://api.openai.com');
-    expect(container.textContent).toContain('CUSTOM_MODEL_KEY');
+    expect(row.textContent).toContain('A configured model');
+    expect(row.textContent).toContain('https://api.openai.com');
+    expect(row.textContent).toContain('CUSTOM_MODEL_KEY');
   });
   it('isolates model IDs and URLs without pinning display names', () => {
     const { container } = renderSection();
-    expandAll(container);
+    const dialog = providerDetails(container, 'GPT-4o');
     for (const marker of ['modelId', 'modelBaseUrl']) {
-      const value = container.querySelector(`[class*="${marker}"]`);
+      const value = dialog.querySelector(`[class*="${marker}"]`);
       expect(value?.tagName).toBe('BDI');
       expect(value?.getAttribute('dir')).toBe('ltr');
     }
@@ -414,7 +429,7 @@ describe('ModelManagementSection', () => {
       container.querySelector('[class*="modelName"]')?.hasAttribute('dir'),
     ).toBe(false);
   });
-  it('groups models from an older daemon without URL.canParse', () => {
+  it('shows the host or auth type for an older daemon without URL.canParse', () => {
     const modelProviders = providers();
     modelProviders[0].models[1].baseUrl = 'not a URL';
     const canParse = Object.getOwnPropertyDescriptor(URL, 'canParse');
@@ -422,9 +437,9 @@ describe('ModelManagementSection', () => {
     try {
       const { container } = renderSection({ providers: modelProviders });
       const groups = Array.from(
-        container.querySelectorAll('[class*="groupName"]'),
+        container.querySelectorAll('[class*="host"]'),
       ).map((group) => group.textContent);
-      expect(groups).toEqual(['api.openai.com', 'openai']);
+      expect(groups).toEqual(['api.openai.com', 'openai', 'openai']);
       expect(container.textContent).toContain('GPT-4o');
       expect(container.textContent).toContain('DeepSeek V4');
     } finally {
@@ -437,21 +452,29 @@ describe('ModelManagementSection', () => {
     expect(container.textContent).toContain('3 models · Current: GPT-4o');
   });
 
-  it('marks the current model and offers "set current" only on other selectable rows', () => {
-    const { container } = renderSection();
-    expect(menuItems(container, 'GPT-4o')).toEqual(['Delete']);
+  it('keeps provider settings and permitted deletion in the menu and selects via radio', () => {
+    const { container, props } = renderSection();
     expect(menuItems(container, 'DeepSeek V4')).toEqual([
-      'Set current',
+      'Provider configuration',
       'Delete',
     ]);
-    // Runtime models are selectable but not deletable.
-    expect(menuItems(container, 'Runtime Model')).toEqual(['Set current']);
+    expect(menuItems(container, 'Runtime Model')).toEqual([
+      'Provider configuration',
+    ]);
+    expect(radio(container, 'GPT-4o').checked).toBe(true);
+    expect(radio(container, 'Runtime Model').disabled).toBe(false);
+    act(() => radio(container, 'DeepSeek V4').click());
+    expect(props.onSelectModel).toHaveBeenCalledExactlyOnceWith(
+      'deepseek-v4(openai)',
+    );
+    expect(radio(container, 'GPT-4o').checked).toBe(true);
   });
 
-  it('selects a model via "set current"', () => {
-    const { container, props } = renderSection();
-    chooseAction(container, 'DeepSeek V4', 'Set current');
-    expect(props.onSelectModel).toHaveBeenCalledWith('deepseek-v4(openai)');
+  it('blocks a second selection while a model switch is pending', () => {
+    const { container, props } = renderSection({ busy: true });
+    expect(radio(container, 'DeepSeek V4').disabled).toBe(true);
+    act(() => radio(container, 'DeepSeek V4').click());
+    expect(props.onSelectModel).not.toHaveBeenCalled();
   });
 
   it('deletes a model after confirmation, passing base id + baseUrl', () => {
@@ -554,8 +577,8 @@ describe('ModelManagementSection', () => {
 
   it('marks the current model by base id when currentModelId is the base form', () => {
     const { container } = renderSection({ currentModelId: 'deepseek-v4' });
-    expect(menuItems(container, 'DeepSeek V4')).toEqual(['Delete']);
-    expect(menuItems(container, 'GPT-4o')).toEqual(['Set current', 'Delete']);
+    expect(radio(container, 'DeepSeek V4').checked).toBe(true);
+    expect(radio(container, 'GPT-4o').checked).toBe(false);
     expect(container.textContent).toContain('Current: DeepSeek V4');
   });
 
@@ -600,13 +623,12 @@ describe('ModelManagementSection', () => {
       providers: dupProviders,
       currentModelId: 'gpt-4o(openai)',
     });
-    const currentBadges = Array.from(
-      container.querySelectorAll<HTMLSpanElement>('[data-slot="badge"]'),
-    ).filter((s) => s.textContent?.trim() === 'Current');
-    expect(currentBadges).toHaveLength(1);
-    // The Azure variant (same base id) stays selectable.
-    expect(menuItems(container, 'GPT-4o Azure')).toContain('Set current');
-    expect(menuItems(container, 'GPT-4o Primary')).not.toContain('Set current');
+    expect(
+      container.querySelectorAll('input[type=radio]:checked'),
+    ).toHaveLength(1);
+    expect(radio(container, 'GPT-4o Primary').checked).toBe(true);
+    expect(radio(container, 'GPT-4o Azure').checked).toBe(false);
+    expect(radio(container, 'GPT-4o Azure').disabled).toBe(false);
   });
 
   it('does not guess a current row for a bare id shared by variants', () => {
@@ -640,10 +662,9 @@ describe('ModelManagementSection', () => {
       providers: dupProviders,
       currentModelId: 'gpt-4o',
     });
-    const currentBadges = Array.from(
-      container.querySelectorAll<HTMLSpanElement>('[data-slot="badge"]'),
-    ).filter((s) => s.textContent?.trim() === 'Current');
-    expect(currentBadges).toHaveLength(0);
+    expect(
+      container.querySelectorAll('input[type=radio]:checked'),
+    ).toHaveLength(0);
   });
 
   it('labels each row menu with the model identity for screen readers', () => {
@@ -663,6 +684,18 @@ describe('ModelManagementSection', () => {
     const arg = (props.onDeleteModel as ReturnType<typeof vi.fn>).mock
       .calls[0][0];
     expect('baseUrl' in arg).toBe(false);
+  });
+  it.each([
+    ['workspace', '.qwen/settings.json'],
+    ['user', '~/.qwen/settings.json'],
+  ] as const)('pins the %s delete-impact path', (scope, path) => {
+    const { container } = renderSection({
+      configurations: [
+        { key: 's', authType: 'openai', modelId: 'm', purpose: 'chat', scope },
+      ],
+    });
+    chooseAction(container, 'm', 'Delete');
+    expect(deleteDialog()!.querySelector('code')?.textContent).toBe(path);
   });
 });
 
@@ -684,9 +717,10 @@ describe('host model management controls', () => {
       expect(menuItems(container, 'DeepSeek V4').includes('Delete')).toBe(
         allowDelete,
       );
-      // The current model has nothing left to offer without delete.
-      expect(actionsButton(container, 'GPT-4o') !== null).toBe(allowDelete);
-      chooseAction(container, 'DeepSeek V4', 'Set current');
+      expect(menuItems(container, 'GPT-4o').includes('Delete')).toBe(
+        allowDelete,
+      );
+      act(() => radio(container, 'DeepSeek V4').click());
       expect(props.onSelectModel).toHaveBeenCalledWith('deepseek-v4(openai)');
       expect(props.onDeleteModel).not.toHaveBeenCalled();
     },
@@ -786,10 +820,53 @@ describe('ModelManagementSection issue #13965 discontinued OAuth model', () => {
         },
       ],
     });
-    expandAll(container);
     expect(container.textContent).not.toContain('qwen-oauth');
     expect(container.textContent).not.toContain('DYNAMIC_QWEN_OAUTH_BASE_URL');
     expect(actionsButton(container, 'coder-model')).toBeNull();
+  });
+
+  it('renders the selected workspace notice and hides session-bound actions', () => {
+    const { container: flagged } = renderSection({
+      currentModelId: undefined,
+    });
+    expect(flagged.textContent).toContain('Current');
+
+    const { container } = renderSection({
+      allowAdd: false,
+      allowDelete: false,
+      allowSelect: false,
+      otherWorkspaceNotice: true,
+      suppressCurrent: true,
+      currentModelId: undefined,
+    });
+    expect(container.textContent).toContain(
+      'Showing the selected workspace’s models.',
+    );
+    expect(
+      container.querySelector(
+        '[data-testid="model-management-other-workspace"]',
+      ),
+    ).not.toBeNull();
+    // This PR renamed the column to "Current", so the word is present as a
+    // header; what must stay absent is any row flagged as the current model.
+    expect(container.querySelector('[data-current="true"]')).toBeNull();
+    expect(
+      Array.from(container.querySelectorAll('button')).some(
+        (button) => button.textContent?.trim() === '+ Add Model',
+      ),
+    ).toBe(false);
+    expect(menuItems(container, 'DeepSeek V4')).toEqual([
+      'Provider configuration',
+    ]);
+    expect(menuItems(container, 'Runtime Model')).toEqual([
+      'Provider configuration',
+    ]);
+    const radios = Array.from(
+      container.querySelectorAll<HTMLInputElement>('input[type="radio"]'),
+    );
+    expect(radios.length).toBeGreaterThan(0);
+    expect(radios.every((radio) => radio.disabled)).toBe(true);
+    expect(radios.some((radio) => radio.checked)).toBe(false);
   });
 
   it('keeps another provider’s model that is also called coder-model', () => {
@@ -806,10 +883,283 @@ describe('ModelManagementSection issue #13965 discontinued OAuth model', () => {
       providers: [...openaiCoder, oauthProvider()],
       currentModelId: 'gpt-4o(openai)',
     });
-    expandAll(container);
     // Dropping the hidden entry must not be a name-based filter.
     expect(container.textContent).toContain('coder-model');
-    expect(container.textContent).toContain('https://api.openai.com/v1');
+    expect(providerDetails(container, 'coder-model').textContent).toContain(
+      'https://api.openai.com/v1',
+    );
     expect(container.textContent).not.toContain('qwen-oauth');
   });
+  const OAUTH: DaemonModelPreferenceRow = {
+    key: 'pref-oauth',
+    modelId: 'coder-model',
+    authType: 'qwen-oauth',
+    name: 'coder-model',
+    isCurrent: false,
+    contextLimit: 0,
+    locked: [],
+    values: {
+      user: {},
+      workspace: {},
+      userEffective: {},
+      effective: {},
+      inherited: { user: {}, workspace: {} },
+    },
+    sources: { contextWindow: 'model', enabled: 'model', effort: 'model' },
+    inheritedSources: {
+      user: { contextWindow: 'model', enabled: 'model', effort: 'model' },
+      workspace: { contextWindow: 'model', enabled: 'model', effort: 'model' },
+    },
+  };
+  it.each([false, true])('OAuth preference row current=%s', (isCurrent) => {
+    const joinable = providers();
+    joinable[0].models[0].preferenceKey = 'pref-gpt';
+    const models = [{ ...OAUTH, isCurrent }];
+    const { container } = renderSection({
+      providers: joinable,
+      defaults: {
+        scope: 'user',
+        onSave: vi.fn(),
+        data: { workspaceWritable: true, models },
+      },
+    });
+    expect(container.textContent?.includes('qwen-oauth')).toBe(isCurrent);
+    // The section pre-filters the same rows, so only a direct call pins this one.
+    const entries = buildModelEntries(joinable, [], undefined, models);
+    expect(entries.some((entry) => entry.host === 'qwen-oauth')).toBe(
+      isCurrent,
+    );
+  });
+});
+
+describe('Current column semantics and disabled states', () => {
+  it('labels the radio column Current instead of Default', () => {
+    const { container } = renderSection();
+    const headers = Array.from(
+      container.querySelectorAll('[role="columnheader"]'),
+    ).map((el) => el.textContent?.trim());
+    expect(headers).toContain('Current');
+    expect(headers).not.toContain('Default');
+  });
+
+  it('disables radios with tooltip and status hint when selectionDisabled is true', () => {
+    const onSelectModel = vi.fn();
+    const hint =
+      'Model switching is temporarily unavailable while the session is loading or syncing.';
+    const { container } = renderSection({
+      selectionDisabled: true,
+      selectionHint: hint,
+      onSelectModel,
+    });
+    const gptRadio = radio(container, 'GPT-4o');
+    const dsRadio = radio(container, 'DeepSeek V4');
+    expect(gptRadio.disabled).toBe(true);
+    expect(dsRadio.disabled).toBe(true);
+    expect(dsRadio.title).toBe(hint);
+    expect(dsRadio.closest('label')?.title).toBe(hint);
+    expect(container.querySelector('[role="status"]')?.textContent).toBe(hint);
+    // Provider configuration and delete menu remain accessible while only switching is blocked.
+    expect(actionsButton(container, 'GPT-4o')?.disabled).toBe(false);
+    act(() => {
+      dsRadio.click();
+    });
+    expect(onSelectModel).not.toHaveBeenCalled();
+  });
+
+  it('renders selectionHint for welcome pre-selection while keeping radios enabled, and hides hint when empty', () => {
+    const hint =
+      'Pre-selects the model for your next new session; settings.json is not updated until a session starts.';
+    const { container } = renderSection({
+      selectionDisabled: false,
+      selectionHint: hint,
+    });
+    expect(radio(container, 'DeepSeek V4').disabled).toBe(false);
+    expect(container.querySelector('[role="status"]')?.textContent).toBe(hint);
+
+    const { container: emptyContainer } = renderSection({
+      providers: [],
+      selectionDisabled: true,
+      selectionHint: hint,
+    });
+    expect(emptyContainer.querySelector('[role="status"]')).toBeNull();
+  });
+  it('blocks selecting a provider-listed vision-only model', () => {
+    const configured = providers();
+    configured[0].models[1].configurationKey = 'vision';
+    const { container, props } = renderSection({
+      providers: configured,
+      configurations: [
+        { key: 'vision', authType: 'openai', modelId: 'ds', purpose: 'vision' },
+      ],
+    });
+    expect(container.textContent).toContain('Vision');
+    const visionRadio = radio(container, 'DeepSeek V4');
+    expect(visionRadio.disabled).toBe(true);
+    expect(visionRadio.title).toContain('Configured for Vision only');
+    act(() => visionRadio.click());
+    expect(props.onSelectModel).not.toHaveBeenCalled();
+  });
+
+  // A duplicated route makes the daemon omit `configurationKey`, and can also
+  // list the same key twice. The purpose must still reach the row, otherwise an
+  // ambiguous non-chat route becomes selectable as the chat model.
+  it.each([
+    ['omitted configurationKey', false],
+    ['duplicated configuration key', true],
+  ] as const)(
+    'keeps the purpose guard when the route is ambiguous (%s)',
+    (_label, keepKey) => {
+      const ambiguous = providers();
+      if (keepKey) ambiguous[0].models[1].configurationKey = 'dup';
+      else delete ambiguous[0].models[1].configurationKey;
+      const duplicate = {
+        key: 'dup',
+        authType: 'openai',
+        modelId: 'deepseek-v4',
+        purpose: 'vision' as const,
+      };
+      const { container, props } = renderSection({
+        providers: ambiguous,
+        configurations: [duplicate, { ...duplicate }],
+      });
+      expect(container.textContent).toContain('Vision');
+      const visionRadio = radio(container, 'DeepSeek V4');
+      expect(visionRadio.disabled).toBe(true);
+      act(() => visionRadio.click());
+      expect(props.onSelectModel).not.toHaveBeenCalled();
+    },
+  );
+
+  // `ModelRegistry` serves the FIRST registered config for a duplicated route,
+  // so conflicting purposes must resolve to the first entry in either order —
+  // not to whichever the dedup happens to keep.
+  it.each([
+    ['vision first', 'vision', 'chat', true],
+    ['chat first', 'chat', 'vision', false],
+  ] as const)(
+    'resolves a duplicated route to the first registered purpose (%s)',
+    (_label, first, second, expectDisabled) => {
+      const duplicated = providers();
+      duplicated[0].models[1].configurationKey = 'dup';
+      const base = { key: 'dup', authType: 'openai', modelId: 'deepseek-v4' };
+      const { container, props } = renderSection({
+        providers: duplicated,
+        configurations: [
+          { ...base, purpose: first },
+          { ...base, purpose: second },
+        ],
+      });
+      const rowRadio = radio(container, 'DeepSeek V4');
+      expect(rowRadio.disabled).toBe(expectDisabled);
+      expect(container.textContent.includes('Vision')).toBe(expectDisabled);
+      act(() => rowRadio.click());
+      expect(props.onSelectModel).toHaveBeenCalledTimes(expectDisabled ? 0 : 1);
+    },
+  );
+
+  // The two sides of the route fallback reach the client through different
+  // normalizers: the configuration endpoint gains a trailing slash on a bare
+  // origin while the provider row keeps it verbatim.
+  it('matches a duplicated bare-origin route despite endpoint normalization', () => {
+    const bare = providers();
+    delete bare[0].models[0].configurationKey;
+    const duplicate = {
+      key: 'dup',
+      authType: 'openai',
+      modelId: 'gpt-4o',
+      baseUrl: 'https://api.openai.com/',
+      purpose: 'vision' as const,
+      scope: 'user' as const,
+    };
+    const { container, props } = renderSection({
+      providers: bare,
+      configurations: [duplicate, { ...duplicate }],
+    });
+    const rowRadio = radio(container, 'GPT-4o');
+    expect(rowRadio.disabled).toBe(true);
+    act(() => rowRadio.click());
+    expect(props.onSelectModel).not.toHaveBeenCalled();
+  });
+
+  // Operator scopes (System/SystemDefaults) can shadow a writable route while
+  // staying out of `configurations`. The provider row carries the registry's
+  // effective purpose, which must win over the shadowed writable config.
+  it.each([
+    ['registry vision shadows writable chat', 'vision', 'chat', true],
+    ['registry chat shadows writable vision', 'chat', 'vision', false],
+  ] as const)(
+    'uses the registry-resolved purpose over the writable configuration list (%s)',
+    (_label, registryPurpose, writablePurpose, expectDisabled) => {
+      const shadowed = providers();
+      delete shadowed[0].models[1].configurationKey;
+      shadowed[0].models[1].purpose = registryPurpose;
+      const { container, props } = renderSection({
+        providers: shadowed,
+        configurations: [
+          {
+            key: 'writable-key',
+            authType: 'openai',
+            modelId: 'deepseek-v4',
+            purpose: writablePurpose,
+            scope: 'user',
+          },
+        ],
+      });
+      const rowRadio = radio(container, 'DeepSeek V4');
+      expect(rowRadio.disabled).toBe(expectDisabled);
+      // The synthesized row for the shadowed writable configuration carries its
+      // own badge, so scope the badge assertion to the provider-backed row.
+      expect(
+        rowRadio.closest('[role="row"]')?.textContent?.includes('Vision'),
+      ).toBe(expectDisabled);
+      act(() => rowRadio.click());
+      expect(props.onSelectModel).toHaveBeenCalledTimes(expectDisabled ? 0 : 1);
+    },
+  );
+
+  // Two scopes can describe one route under different keys. The registry serves
+  // the user-scope entry first, so that entry decides the purpose.
+  it.each([
+    ['user image, workspace chat', 'image', true],
+    ['user chat, workspace image', 'chat', false],
+  ] as const)(
+    'follows registry precedence for one route described by two scopes (%s)',
+    (_label, userPurpose, expectDisabled) => {
+      const split = providers();
+      delete split[0].models[0].configurationKey;
+      split[0].models[0].baseUrl = 'https://api.openai.com/v1';
+      // A checked radio does not fire onChange, so make this row non-current to
+      // observe the selectable arm actually reaching the handler.
+      split[0].models[0].isCurrent = false;
+      split[0].current = false;
+      const route = {
+        authType: 'openai',
+        modelId: 'gpt-4o',
+        baseUrl: 'https://api.openai.com/v1',
+      };
+      const workspacePurpose = userPurpose === 'image' ? 'chat' : 'image';
+      const { container, props } = renderSection({
+        providers: split,
+        currentModelId: undefined,
+        configurations: [
+          {
+            ...route,
+            key: 'ws-key',
+            scope: 'workspace' as const,
+            purpose: workspacePurpose,
+          },
+          {
+            ...route,
+            key: 'user-key',
+            scope: 'user' as const,
+            purpose: userPurpose,
+          },
+        ],
+      });
+      const rowRadio = radio(container, 'GPT-4o');
+      expect(rowRadio.disabled).toBe(expectDisabled);
+      act(() => rowRadio.click());
+      expect(props.onSelectModel).toHaveBeenCalledTimes(expectDisabled ? 0 : 1);
+    },
+  );
 });
