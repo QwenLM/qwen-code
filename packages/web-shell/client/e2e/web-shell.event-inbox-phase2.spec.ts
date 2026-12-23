@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { Page } from '@playwright/test';
 import { expect, test } from './utils/test';
 import {
   createWebShellDaemonScenario,
@@ -565,10 +566,7 @@ for (const vp of viewports) {
   });
 }
 
-test('Inbox Agent Phase 2 landscape (844x390): manage confirmation stays reachable without horizontal overflow', async ({
-  page,
-}, testInfo) => {
-  await page.setViewportSize({ width: 844, height: 390 });
+async function installManageScenario(page: Page, baseURL: string) {
   await installMockDaemon(
     page,
     createWebShellDaemonScenario({
@@ -581,7 +579,7 @@ test('Inbox Agent Phase 2 landscape (844x390): manage confirmation stays reachab
         ],
       },
     }),
-    { baseURL: String(testInfo.project.use.baseURL) },
+    { baseURL },
   );
   const applyBodies: unknown[] = [];
   const settingsView = (revision: number) => ({
@@ -642,6 +640,17 @@ test('Inbox Agent Phase 2 landscape (844x390): manage confirmation stays reachab
     }
     return route.fulfill({ status: 404, json: {} });
   });
+  return { applyBodies };
+}
+
+test('Inbox Agent Phase 2 landscape (844x390): manage confirmation stays reachable without horizontal overflow', async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 844, height: 390 });
+  const { applyBodies } = await installManageScenario(
+    page,
+    String(testInfo.project.use.baseURL),
+  );
 
   await page.goto('/event-inbox');
   const agent = page.getByRole('region', { name: 'Inbox Agent' });
@@ -682,3 +691,77 @@ test('Inbox Agent Phase 2 landscape (844x390): manage confirmation stays reachab
     { proposalId: 'mp-landscape', settingsRevision: 9 },
   ]);
 });
+
+for (const language of ['en', 'ru'] as const) {
+  test(`Inbox Agent Phase 2 short landscape (568x320, ${language}): proposal details scroll and actions stay clickable`, async ({
+    page,
+  }, testInfo) => {
+    await page.setViewportSize({ width: 568, height: 320 });
+    const { applyBodies } = await installManageScenario(
+      page,
+      String(testInfo.project.use.baseURL),
+    );
+
+    await page.goto(`/event-inbox?language=${language}`);
+    const manageBar = page.getByTestId('inbox-manage-bar');
+    await expect(manageBar).toBeVisible();
+    await manageBar.locator('input[aria-label]').fill('Tighten p1 to observe');
+    await manageBar.locator('button[type="submit"]').click();
+    const proposal = manageBar.getByTestId('inbox-manage-proposal');
+    await expect(proposal).toBeVisible();
+
+    const body = proposal.getByTestId('inbox-manage-proposal-body');
+    const bodyMetrics = await body.evaluate((el) => ({
+      clientHeight: el.clientHeight,
+      scrollHeight: el.scrollHeight,
+    }));
+    expect(bodyMetrics.clientHeight).toBeGreaterThanOrEqual(48);
+    expect(bodyMetrics.scrollHeight).toBeGreaterThan(bodyMetrics.clientHeight);
+
+    const warning = proposal.getByTestId('inbox-learning-fp-badge');
+    await warning.scrollIntoViewIfNeeded();
+    await expect(warning).toBeVisible();
+    const warningBox = await warning.boundingBox();
+    expect(warningBox).not.toBeNull();
+    expect(warningBox!.y).toBeGreaterThanOrEqual(0);
+    expect(warningBox!.y + warningBox!.height).toBeLessThanOrEqual(320);
+
+    const confirm = proposal.getByTestId('inbox-manage-confirm');
+    const cancel = proposal.getByTestId('inbox-manage-cancel');
+    for (const button of [confirm, cancel]) {
+      await button.scrollIntoViewIfNeeded();
+      const hit = await button.evaluate((el) => {
+        const rect = el.getBoundingClientRect();
+        const target = document.elementFromPoint(
+          rect.left + rect.width / 2,
+          rect.top + rect.height / 2,
+        );
+        return {
+          hitSelf: target === el || el.contains(target),
+          top: rect.top,
+          bottom: rect.bottom,
+          left: rect.left,
+          right: rect.right,
+        };
+      });
+      expect(hit.hitSelf).toBe(true);
+      expect(hit.top).toBeGreaterThanOrEqual(0);
+      expect(hit.bottom).toBeLessThanOrEqual(320);
+      expect(hit.left).toBeGreaterThanOrEqual(0);
+      expect(hit.right).toBeLessThanOrEqual(568);
+    }
+
+    const docOverflow = await page.evaluate(
+      () =>
+        document.documentElement.scrollWidth -
+        document.documentElement.clientWidth,
+    );
+    expect(docOverflow).toBeLessThanOrEqual(1);
+
+    await confirm.click();
+    await expect(manageBar.getByTestId('inbox-manage-notice')).toBeVisible();
+    expect(applyBodies).toEqual([
+      { proposalId: 'mp-landscape', settingsRevision: 9 },
+    ]);
+  });
+}

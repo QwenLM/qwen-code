@@ -73,6 +73,12 @@ function candidateReplayKey(
   return JSON.stringify({
     revision: settingsRevision,
     workspaceId: proposal.workspaceId,
+    summary: {
+      corpusDigest: proposal.replaySummary.corpusDigest,
+      computedAt: proposal.replaySummary.computedAt,
+      sampleCount: proposal.replaySummary.sampleCount,
+      falsePositiveCount: proposal.replaySummary.falsePositiveCount,
+    },
     policy,
   });
 }
@@ -1129,144 +1135,156 @@ export function InboxLearningPanel({
           <p className="text-muted-foreground">{label('emptyExperience')}</p>
         )}
 
-        {experiences.map((entry) => (
-          <article
-            key={entry.id}
-            className={card}
-            data-testid={`inbox-experience-card-${entry.id}`}
-          >
-            <div className={row}>
-              <strong>{entry.title}</strong>
-              <Badge
-                variant={entry.status === 'active' ? 'secondary' : 'outline'}
-              >
-                {label(`exp_${entry.status}`)}
-              </Badge>
-              <span className="font-mono text-muted-foreground">
-                {entry.workspaceId}
-              </span>
-            </div>
-            <p className="whitespace-pre-wrap">{entry.guidance}</p>
-            <p className="text-[11px] text-muted-foreground">
-              {entry.eventKinds.join(', ')}
-              {entry.prSignals?.length
-                ? ` · ${entry.prSignals.join(', ')}`
-                : ''}
-            </p>
-            {entry.evidenceEpisodeIds.length > 0 && (
-              <p className="break-all font-mono text-[11px] text-muted-foreground">
-                {label('evidenceEpisodes')}:{' '}
-                {entry.evidenceEpisodeIds.join(', ')}
+        {experiences.map((entry) => {
+          const editingEntry = experienceForm?.id === entry.id;
+          return (
+            <article
+              key={entry.id}
+              className={card}
+              data-testid={`inbox-experience-card-${entry.id}`}
+            >
+              <div className={row}>
+                <strong>{entry.title}</strong>
+                <Badge
+                  variant={entry.status === 'active' ? 'secondary' : 'outline'}
+                >
+                  {label(`exp_${entry.status}`)}
+                </Badge>
+                <span className="font-mono text-muted-foreground">
+                  {entry.workspaceId}
+                </span>
+              </div>
+              <p className="whitespace-pre-wrap">{entry.guidance}</p>
+              <p className="text-[11px] text-muted-foreground">
+                {entry.eventKinds.join(', ')}
+                {entry.prSignals?.length
+                  ? ` · ${entry.prSignals.join(', ')}`
+                  : ''}
               </p>
-            )}
-            <div className={row}>
-              <Button
-                type="button"
-                size="sm"
-                variant="ghost"
-                disabled={busy}
-                onClick={() => openEditExperience(entry)}
-              >
-                {label('editExperience')}
-              </Button>
-              {(['active', 'stale', 'disabled'] as const)
-                .filter((next) => next !== entry.status)
-                .map((next) => (
-                  <Button
-                    key={next}
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    disabled={busy}
-                    onClick={() =>
-                      void runAction(async (signal) => {
-                        await learning.upsertInboxExperience(
-                          {
-                            id: entry.id,
-                            workspaceId: entry.workspaceId,
-                            eventKinds: entry.eventKinds,
-                            ...(entry.prSignals
-                              ? { prSignals: entry.prSignals }
-                              : {}),
-                            title: entry.title,
-                            guidance: entry.guidance,
-                            evidenceEpisodeIds: entry.evidenceEpisodeIds,
-                            status: next,
-                          },
-                          signal,
-                        );
-                        if (signal.aborted) return;
-                        await loadAll(
-                          signal,
-                          workspaceFilter,
-                          proposalStatus,
-                          experienceStatus,
-                        );
-                      })
-                    }
-                  >
-                    {label(
-                      next === 'active'
-                        ? 'markActive'
-                        : next === 'stale'
-                          ? 'markStale'
-                          : 'markDisabled',
-                    )}
-                  </Button>
-                ))}
-              {confirmingDeleteId === entry.id ? (
-                <>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="destructive"
-                    disabled={busy}
-                    onClick={() =>
-                      void runAction(async (signal) => {
-                        await learning.deleteInboxExperience(entry.id, signal);
-                        if (signal.aborted) return;
-                        setConfirmingDeleteId(null);
-                        await loadAll(
-                          signal,
-                          workspaceFilter,
-                          proposalStatus,
-                          experienceStatus,
-                        );
-                        if (!signal.aborted) {
-                          setNotice({
-                            kind: 'status',
-                            text: label('experienceDeleted'),
-                          });
-                        }
-                      })
-                    }
-                  >
-                    {label('confirmDeleteExperience')}
-                  </Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="ghost"
-                    disabled={busy}
-                    onClick={() => setConfirmingDeleteId(null)}
-                  >
-                    {label('cancelEdit')}
-                  </Button>
-                </>
-              ) : (
+              {entry.evidenceEpisodeIds.length > 0 && (
+                <p className="break-all font-mono text-[11px] text-muted-foreground">
+                  {label('evidenceEpisodes')}:{' '}
+                  {entry.evidenceEpisodeIds.join(', ')}
+                </p>
+              )}
+              <div className={row}>
                 <Button
                   type="button"
                   size="sm"
-                  variant="outline"
-                  disabled={busy}
-                  onClick={() => setConfirmingDeleteId(entry.id)}
+                  variant="ghost"
+                  disabled={busy || confirmingDeleteId === entry.id}
+                  onClick={() => {
+                    setConfirmingDeleteId(null);
+                    openEditExperience(entry);
+                  }}
                 >
-                  {label('deleteExperience')}
+                  {label('editExperience')}
                 </Button>
-              )}
-            </div>
-          </article>
-        ))}
+                {(['active', 'stale', 'disabled'] as const)
+                  .filter((next) => next !== entry.status)
+                  .map((next) => (
+                    <Button
+                      key={next}
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={busy || editingEntry}
+                      onClick={() =>
+                        void runAction(async (signal) => {
+                          await learning.upsertInboxExperience(
+                            {
+                              id: entry.id,
+                              workspaceId: entry.workspaceId,
+                              eventKinds: entry.eventKinds,
+                              ...(entry.prSignals
+                                ? { prSignals: entry.prSignals }
+                                : {}),
+                              title: entry.title,
+                              guidance: entry.guidance,
+                              evidenceEpisodeIds: entry.evidenceEpisodeIds,
+                              status: next,
+                            },
+                            signal,
+                          );
+                          if (signal.aborted) return;
+                          await loadAll(
+                            signal,
+                            workspaceFilter,
+                            proposalStatus,
+                            experienceStatus,
+                          );
+                        })
+                      }
+                    >
+                      {label(
+                        next === 'active'
+                          ? 'markActive'
+                          : next === 'stale'
+                            ? 'markStale'
+                            : 'markDisabled',
+                      )}
+                    </Button>
+                  ))}
+                {confirmingDeleteId === entry.id ? (
+                  <>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="destructive"
+                      disabled={busy || editingEntry}
+                      onClick={() =>
+                        void runAction(async (signal) => {
+                          await learning.deleteInboxExperience(
+                            entry.id,
+                            signal,
+                          );
+                          if (signal.aborted) return;
+                          setConfirmingDeleteId(null);
+                          setExperienceForm((prev) =>
+                            prev?.id === entry.id ? null : prev,
+                          );
+                          await loadAll(
+                            signal,
+                            workspaceFilter,
+                            proposalStatus,
+                            experienceStatus,
+                          );
+                          if (!signal.aborted) {
+                            setNotice({
+                              kind: 'status',
+                              text: label('experienceDeleted'),
+                            });
+                          }
+                        })
+                      }
+                    >
+                      {label('confirmDeleteExperience')}
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      disabled={busy}
+                      onClick={() => setConfirmingDeleteId(null)}
+                    >
+                      {label('cancelEdit')}
+                    </Button>
+                  </>
+                ) : (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={busy || editingEntry}
+                    onClick={() => setConfirmingDeleteId(entry.id)}
+                  >
+                    {label('deleteExperience')}
+                  </Button>
+                )}
+              </div>
+            </article>
+          );
+        })}
       </section>
 
       {/* Backfill & Episodes section */}

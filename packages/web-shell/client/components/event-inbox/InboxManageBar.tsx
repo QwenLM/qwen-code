@@ -138,7 +138,7 @@ export function InboxManageBar({
 
   return (
     <div
-      className="flex min-h-0 min-w-0 max-w-full flex-col gap-2 border-t pt-2 text-xs [overflow-wrap:anywhere]"
+      className="flex min-h-0 min-w-0 max-w-full flex-col gap-2 overflow-y-auto overscroll-contain border-t pt-2 text-xs [overflow-wrap:anywhere]"
       data-testid="inbox-manage-bar"
     >
       {notice && (
@@ -146,8 +146,8 @@ export function InboxManageBar({
           role={notice.kind === 'alert' ? 'alert' : 'status'}
           className={
             notice.kind === 'alert'
-              ? 'rounded-md border border-destructive/40 bg-destructive/10 p-2 text-destructive'
-              : 'rounded-md bg-muted p-2'
+              ? 'shrink-0 rounded-md border border-destructive/40 bg-destructive/10 p-2 text-destructive'
+              : 'shrink-0 rounded-md bg-muted p-2'
           }
           data-testid="inbox-manage-notice"
         >
@@ -157,7 +157,7 @@ export function InboxManageBar({
 
       {reply && (
         <div
-          className="flex min-h-0 max-h-72 min-w-0 max-w-full flex-col gap-2 rounded-md border bg-background p-2.5"
+          className={`flex max-h-72 min-w-0 max-w-full flex-col gap-2 rounded-md border bg-background p-2.5 ${reply.kind === 'proposal' ? 'min-h-40' : ''}`}
           data-testid={
             reply.kind === 'answer'
               ? 'inbox-manage-answer'
@@ -190,7 +190,7 @@ export function InboxManageBar({
           </div>
 
           {reply.kind === 'answer' ? (
-            <div className="min-h-0 flex-1 space-y-2 overflow-y-auto">
+            <div className="min-h-16 flex-1 space-y-2 overflow-y-auto">
               <p className="whitespace-pre-wrap">{reply.answer}</p>
               <div className={row} data-testid="inbox-manage-citations">
                 <span className="text-muted-foreground">
@@ -215,7 +215,10 @@ export function InboxManageBar({
             </div>
           ) : (
             <>
-              <div className="min-h-0 flex-1 space-y-2 overflow-y-auto">
+              <div
+                className="min-h-16 flex-1 space-y-2 overflow-y-auto"
+                data-testid="inbox-manage-proposal-body"
+              >
                 <p className="whitespace-pre-wrap">{reply.proposal.summary}</p>
                 {reply.proposal.diffPreview && (
                   <pre className="max-w-full overflow-x-auto whitespace-pre-wrap break-words rounded bg-muted p-2 font-mono text-[11px]">
@@ -237,6 +240,7 @@ export function InboxManageBar({
                 <Button
                   type="button"
                   size="sm"
+                  data-testid="inbox-manage-confirm"
                   disabled={busy}
                   onClick={() =>
                     void applyProposal(
@@ -251,6 +255,7 @@ export function InboxManageBar({
                   type="button"
                   size="sm"
                   variant="outline"
+                  data-testid="inbox-manage-cancel"
                   disabled={busy}
                   onClick={() => setReply(null)}
                 >

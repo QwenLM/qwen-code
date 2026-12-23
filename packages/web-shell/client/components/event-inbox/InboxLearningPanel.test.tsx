@@ -977,4 +977,150 @@ describe('Phase 2 Inbox Learning & Management UI', () => {
       'Automatic within grants',
     );
   });
+
+  it('invalidates cached replay details when the proposal replay summary changes', async () => {
+    const originalProposal: DaemonInboxPolicyProposal = {
+      ...pendingProposal,
+      replaySummary: {
+        ...pendingProposal.replaySummary,
+        corpusDigest: 'a'.repeat(64),
+        computedAt: 1730000005000,
+        falsePositiveCount: 0,
+        sampleCount: 6,
+      },
+    };
+    const refreshedProposal: DaemonInboxPolicyProposal = {
+      ...pendingProposal,
+      supportCount: 9,
+      replaySummary: {
+        ...pendingProposal.replaySummary,
+        corpusDigest: 'b'.repeat(64),
+        computedAt: 1730000009000,
+        falsePositiveCount: 2,
+        sampleCount: 9,
+      },
+    };
+    const listInboxProposals = vi
+      .fn()
+      .mockResolvedValue({ items: [originalProposal] });
+    const { client, inboxLearning } = createMockClient({
+      listInboxProposals,
+    });
+    vi.mocked(inboxLearning.replayInboxPolicy).mockResolvedValueOnce({
+      ...sampleReplay,
+      id: 'rep-a',
+      corpusDigest: originalProposal.replaySummary.corpusDigest,
+      falsePositiveCount: 0,
+      sampleCount: 6,
+      computedAt: originalProposal.replaySummary.computedAt,
+      samples: [],
+    });
+    render(
+      <I18nProvider language="en">
+        <InboxScheduler
+          client={client}
+          open={true}
+          onOpen={vi.fn()}
+          onEvents={vi.fn()}
+        />
+      </I18nProvider>,
+    );
+
+    fireEvent.click(await screen.findByTestId('inbox-scheduler-tab-learning'));
+    const card = await screen.findByTestId('inbox-proposal-card-prop-1');
+    expect(within(card).queryByTestId('inbox-learning-fp-badge')).toBeNull();
+    fireEvent.click(
+      within(card).getByRole('button', { name: 'Run S11 replay' }),
+    );
+    await waitFor(() => {
+      expect(inboxLearning.replayInboxPolicy).toHaveBeenCalledTimes(1);
+    });
+    expect(within(card).queryByTestId('inbox-learning-fp-badge')).toBeNull();
+    expect(
+      within(card).queryByTestId('inbox-learning-replay-samples'),
+    ).toBeNull();
+
+    listInboxProposals.mockResolvedValue({ items: [refreshedProposal] });
+    fireEvent.change(screen.getByLabelText('Filter by project'), {
+      target: { value: 'alpha' },
+    });
+    await waitFor(() => {
+      expect(inboxLearning.listInboxProposals).toHaveBeenLastCalledWith(
+        expect.objectContaining({ workspaceId: 'alpha' }),
+        expect.any(AbortSignal),
+      );
+    });
+    await waitFor(() => {
+      expect(
+        within(card).getByTestId('inbox-learning-fp-badge').textContent,
+      ).toContain('2');
+    });
+    expect(
+      within(card).queryByTestId('inbox-learning-replay-samples'),
+    ).toBeNull();
+  });
+
+  it('locks status changes and deletion for the experience entry currently being edited', async () => {
+    const { client, inboxLearning } = createMockClient();
+    render(
+      <I18nProvider language="en">
+        <InboxScheduler
+          client={client}
+          open={true}
+          onOpen={vi.fn()}
+          onEvents={vi.fn()}
+        />
+      </I18nProvider>,
+    );
+
+    fireEvent.click(await screen.findByTestId('inbox-scheduler-tab-learning'));
+    const card = await screen.findByTestId('inbox-experience-card-exp-1');
+    fireEvent.click(within(card).getByRole('button', { name: 'Edit' }));
+    const form = await screen.findByTestId('inbox-experience-form');
+    const stale = within(card).getByRole('button', {
+      name: 'Stale',
+    }) as HTMLButtonElement;
+    const disable = within(card).getByRole('button', {
+      name: 'Disable',
+    }) as HTMLButtonElement;
+    const del = within(card).getByRole('button', {
+      name: 'Delete',
+    }) as HTMLButtonElement;
+    expect(stale.disabled).toBe(true);
+    expect(disable.disabled).toBe(true);
+    expect(del.disabled).toBe(true);
+    fireEvent.click(stale);
+    fireEvent.click(del);
+    expect(inboxLearning.upsertInboxExperience).not.toHaveBeenCalled();
+    expect(inboxLearning.deleteInboxExperience).not.toHaveBeenCalled();
+
+    fireEvent.change(within(form).getByLabelText('Title'), {
+      target: { value: 'Updated while active' },
+    });
+    fireEvent.click(
+      within(form).getByRole('button', { name: 'Save experience' }),
+    );
+    await waitFor(() => {
+      expect(inboxLearning.upsertInboxExperience).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: 'exp-1',
+          status: 'active',
+          title: 'Updated while active',
+        }),
+        expect.any(AbortSignal),
+      );
+    });
+    await waitFor(() => {
+      expect(screen.queryByTestId('inbox-experience-form')).toBeNull();
+    });
+
+    fireEvent.click(within(card).getByRole('button', { name: 'Delete' }));
+    expect(
+      (
+        within(card).getByRole('button', {
+          name: 'Edit',
+        }) as HTMLButtonElement
+      ).disabled,
+    ).toBe(true);
+  });
 });
