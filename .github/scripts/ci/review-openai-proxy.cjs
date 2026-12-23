@@ -120,6 +120,13 @@ const ALLOWED_ENDPOINTS = new Map([
   ['/responses', '/responses'],
   ['/v1/responses', '/responses'],
 ]);
+const SAFE_ID_RE = /^[A-Za-z0-9._-]{1,128}$/;
+function sanitizeRequestId(value) {
+  if (typeof value !== 'string') return '';
+  const trimmed = value.trim();
+  return SAFE_ID_RE.test(trimmed) ? trimmed : '';
+}
+let requestSeq = 0;
 const server = http.createServer(async (req, res) => {
   const incoming = URL.parse(req.url || '/', 'http://127.0.0.1');
   if (!incoming || incoming.origin !== 'http://127.0.0.1') {
@@ -146,6 +153,7 @@ const server = http.createServer(async (req, res) => {
     res.end();
     return;
   }
+  const reqSeq = ++requestSeq;
   target.pathname = `${basePath}${upstreamSuffix}`;
   const headers = new Headers();
   for (const name of ['accept', 'content-type']) {
@@ -170,6 +178,13 @@ const server = http.createServer(async (req, res) => {
       redirect: 'error',
       signal: controller.signal,
     });
+    const requestId =
+      sanitizeRequestId(upstream.headers.get('x-dashscope-request-id')) ||
+      sanitizeRequestId(upstream.headers.get('x-request-id')) ||
+      sanitizeRequestId(upstream.headers.get('request-id'));
+    console.error(
+      `[openai-proxy] req=${reqSeq} status=${upstream.status} request_id=${requestId || '-'}`,
+    );
     res.writeHead(
       upstream.status,
       Object.fromEntries(
@@ -193,16 +208,33 @@ const server = http.createServer(async (req, res) => {
     // before the first byte still trips the budget (R1-16).
     clearTimeout(timer);
     timer = setTimeout(() => controller.abort(), timeoutMs);
+    let loggedResponseId = Boolean(requestId);
+    let responseProbe = '';
     const body = Readable.fromWeb(upstream.body);
-    body.on('data', () => {
+    body.on('data', (chunk) => {
       clearTimeout(timer);
       timer = setTimeout(() => controller.abort(), timeoutMs);
+      if (!loggedResponseId && responseProbe.length < 2048) {
+        responseProbe += Buffer.from(chunk)
+          .subarray(0, 2048 - responseProbe.length)
+          .toString('utf8');
+        const match = responseProbe.match(
+          /"id"\s*:\s*"([A-Za-z0-9._-]{1,128})"/,
+        );
+        if (match) {
+          loggedResponseId = true;
+          console.error(`[openai-proxy] req=${reqSeq} response_id=${match[1]}`);
+        }
+      }
     });
     body.on('end', () => clearTimeout(timer));
     body.on('error', () => res.destroy());
     body.pipe(res);
   } catch {
     clearTimeout(timer);
+    console.error(
+      `[openai-proxy] req=${reqSeq} status=502 error=${controller.signal.aborted ? 'aborted' : 'upstream_failed'}`,
+    );
     if (!res.headersSent) res.writeHead(502);
     res.end();
   }

@@ -9,6 +9,70 @@
 // then extensively hand-corrected for Taiwan vocabulary conventions.
 // This file is the authoritative source — do not overwrite with auto-generated output.
 export default {
+  'Video service quota or balance exhausted. Check your credits and billing.':
+    '影片服務額度已用完或餘額不足，請檢查剩餘額度和帳單。',
+  'Reopen this session to resume tracking.':
+    '請重新開啟此工作階段以繼續追蹤任務。',
+  'Reopen this session to resume downloading.':
+    '請重新開啟此工作階段以繼續下載。',
+  'Invalid video status response. Check the Base URL and video protocol, then reopen this session to resume.':
+    '影片狀態回應無效。請檢查基底網址和影片協定，再重新開啟此工作階段以繼續。',
+  'Video task {{taskId}} completed.': '影片任務 {{taskId}} 已完成。',
+  'Video task {{taskId}} partially completed.':
+    '影片任務 {{taskId}} 已部分完成。',
+  'Video task {{taskId}} failed.': '影片任務 {{taskId}} 失敗。',
+  'Browse files with /artifacts.': '使用 /artifacts 查看檔案。',
+  'Video file': '影片檔案',
+  'Last frame': '尾幀',
+  'No failed video download to retry.': '沒有可重試的失敗影片下載任務。',
+  'Video download retry started.': '已開始重新下載影片。',
+  'Could not retry the video download.': '無法重新下載影片。',
+  'No background tasks.': '目前沒有背景任務。',
+  'Background tasks ({{count}} total)': '背景任務（共 {{count}} 個）',
+  'Tip: focus the Background tasks pill in the footer (use ↓ from an empty composer) and press Enter for the interactive dialog with detail view + live updates.':
+    '提示：在空白輸入框按 ↓ 選取底部的背景任務，再按 Enter 查看詳細資料和即時進度。',
+  videos: '影片',
+  'text to video': '文字生成影片',
+  'frames to video': '首尾幀生成影片',
+  'reference to video': '參考生成影片',
+  'video editing': '影片編輯',
+  'video extension': '影片延伸',
+  submitting: '正在提交',
+  submission_unknown: '提交結果未知',
+  queued: '排隊中',
+  running: '執行中',
+  downloading: '下載中',
+  download_failed: '下載失敗',
+  publishing: '正在發佈',
+  partial: '部分完成',
+  completed: '已完成',
+  failed: '失敗',
+  unavailable: '無法使用',
+  paused: '已暫停',
+  pending: '等待中',
+  saved: '已儲存',
+  registered: '已登錄',
+  '1 task done': '1 個任務已完成',
+  '{{count}} tasks done': '{{count}} 個任務已完成',
+  'Video generation failed or was canceled.': '影片生成失敗或已取消。',
+  'Remote video task is no longer available.': '遠端影片任務已無法使用。',
+  'Video saved. Last frame unavailable.': '影片已儲存，尾幀無法使用。',
+  'Last frame saved. Video unavailable.': '尾幀已儲存，影片無法使用。',
+  'Some generated files could not be downloaded.': '部分生成的檔案下載失敗。',
+  'Video task tracking paused. Reopen this session to retry.':
+    '影片任務追蹤已暫停，請重新開啟此工作階段以重試。',
+  'Restore the original video route and credentials to resume.':
+    '請還原原本的影片服務設定和憑證以繼續。',
+  'Restore video service authorization to resume.':
+    '請恢復影片服務授權以繼續。',
+  'Status temporarily unavailable. Retrying.': '暫時無法取得狀態，正在重試。',
+  'File saved. Reopen this session to retry artifact registration.':
+    '檔案已儲存，請重新開啟此工作階段以重新登錄產物。',
+  'Saved output is missing or has changed.': '已儲存的檔案遺失或已變更。',
+  'File saved. Retrying artifact registration.':
+    '檔案已儲存，正在重新登錄產物。',
+  'Submission unconfirmed. No provider task ID was received. Background tracking is inactive. Do not resubmit before checking the provider.':
+    '提交結果未知，未收到服務商的任務 ID。背景追蹤未啟動，請先向服務商確認，避免重複提交。',
   Usage: '用量',
   Account: '帳號',
   'Subscription plan': '訂閱方案',

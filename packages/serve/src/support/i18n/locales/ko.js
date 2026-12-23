@@ -7,6 +7,102 @@
 // Korean translations for Qwen Code CLI
 
 export default {
+  'Video service quota or balance exhausted. Check your credits and billing.':
+    '동영상 서비스의 할당량 또는 잔액이 부족합니다. 크레딧과 청구 내역을 확인하세요.',
+  'Reopen this session to resume tracking.':
+    '세션을 다시 열어 추적을 계속하세요.',
+  'Reopen this session to resume downloading.':
+    '세션을 다시 열어 다운로드를 계속하세요.',
+  'Invalid video status response. Check the Base URL and video protocol, then reopen this session to resume.':
+    '동영상 상태 응답이 올바르지 않습니다. 기본 URL과 동영상 프로토콜을 확인한 후 세션을 다시 여세요.',
+  'Video task {{taskId}} completed.': '동영상 작업 {{taskId}} 완료.',
+  'Video task {{taskId}} partially completed.':
+    '동영상 작업 {{taskId}} 일부 완료.',
+  'Video task {{taskId}} failed.': '동영상 작업 {{taskId}} 실패.',
+  'Browse files with /artifacts.': '/artifacts 명령으로 파일을 확인하세요.',
+  'Video file': '동영상 파일',
+  'Last frame': '마지막 프레임',
+  'No failed video download to retry.':
+    '다시 시도할 실패한 동영상 다운로드가 없습니다.',
+  'Video download retry started.': '동영상 다운로드를 다시 시작했습니다.',
+  'Could not retry the video download.':
+    '동영상 다운로드를 다시 시도할 수 없습니다.',
+  'No background tasks.': '백그라운드 작업이 없습니다.',
+  'Background tasks ({{count}} total)': '백그라운드 작업(총 {{count}}개)',
+  'Tip: focus the Background tasks pill in the footer (use ↓ from an empty composer) and press Enter for the interactive dialog with detail view + live updates.':
+    '팁: 빈 입력란에서 ↓ 키로 하단의 백그라운드 작업을 선택하고 Enter 키로 세부 정보와 실시간 진행 상황을 확인하세요.',
+  videos: '동영상',
+  'text to video': '텍스트로 동영상 생성',
+  'frames to video': '프레임으로 동영상 생성',
+  'reference to video': '참조 자료로 동영상 생성',
+  'video editing': '동영상 편집',
+  'video extension': '동영상 연장',
+  submitting: '제출 중',
+  submission_unknown: '제출 결과 불명',
+  queued: '대기열에 있음',
+  running: '실행 중',
+  downloading: '다운로드 중',
+  download_failed: '다운로드 실패',
+  publishing: '게시 중',
+  partial: '일부 완료',
+  completed: '완료',
+  failed: '실패',
+  unavailable: '사용 불가',
+  paused: '일시 중지됨',
+  pending: '대기 중',
+  saved: '저장됨',
+  registered: '등록됨',
+  '1 task done': '작업 1개 완료',
+  '{{count}} tasks done': '작업 {{count}}개 완료',
+  'Video generation failed or was canceled.':
+    '동영상 생성이 실패했거나 취소되었습니다.',
+  'Remote video task is no longer available.':
+    '원격 동영상 작업을 더 이상 사용할 수 없습니다.',
+  'Video saved. Last frame unavailable.':
+    '동영상을 저장했습니다. 마지막 프레임은 사용할 수 없습니다.',
+  'Last frame saved. Video unavailable.':
+    '마지막 프레임을 저장했습니다. 동영상은 사용할 수 없습니다.',
+  'Some generated files could not be downloaded.':
+    '일부 생성 파일을 다운로드하지 못했습니다.',
+  'Video task tracking paused. Reopen this session to retry.':
+    '동영상 작업 추적을 일시 중지했습니다. 세션을 다시 열어 재시도하세요.',
+  'Restore the original video route and credentials to resume.':
+    '계속하려면 기존 동영상 서비스 설정과 인증 정보를 복원하세요.',
+  'Restore video service authorization to resume.':
+    '계속하려면 동영상 서비스 인증을 복원하세요.',
+  'Status temporarily unavailable. Retrying.':
+    '일시적으로 상태를 확인할 수 없어 다시 시도합니다.',
+  'File saved. Reopen this session to retry artifact registration.':
+    '파일을 저장했습니다. 세션을 다시 열어 결과물 등록을 재시도하세요.',
+  'Saved output is missing or has changed.':
+    '저장된 파일이 없거나 변경되었습니다.',
+  'File saved. Retrying artifact registration.':
+    '파일을 저장했습니다. 결과물 등록을 다시 시도합니다.',
+  'Submission unconfirmed. No provider task ID was received. Background tracking is inactive. Do not resubmit before checking the provider.':
+    '제출이 확인되지 않았습니다. 공급자의 작업 ID를 받지 못해 백그라운드 추적이 비활성화되었습니다. 공급자에게 확인하기 전에는 다시 제출하지 마세요.',
+  Artifacts: '결과물',
+  'Browse files produced across workspace sessions':
+    '작업 공간의 여러 세션에서 생성된 파일 찾아보기',
+  'Current session': '현재 세션',
+  'Previous sessions': '이전 세션',
+  '↑↓ Select · Enter Open · Space Preview · Esc Close':
+    '↑↓ 선택 · Enter 열기 · Space 미리 보기 · Esc 닫기',
+  '↑↓ Select · Enter Open · Esc Back': '↑↓ 선택 · Enter 열기 · Esc 뒤로',
+  'Esc Back': 'Esc 뒤로',
+  'Loading artifacts…': '결과물 로드 중…',
+  'No matching artifacts': '일치하는 결과물이 없습니다',
+  'No artifacts in this workspace': '이 작업 공간에 결과물이 없습니다',
+  'Some sessions could not be read.': '일부 세션을 읽지 못했습니다.',
+  'Artifacts are unavailable in this workspace.':
+    '이 작업 공간에서는 결과물을 사용할 수 없습니다.',
+  'File changed or unavailable. Check the original path and file type.':
+    '파일이 변경되었거나 사용할 수 없습니다. 원래 경로와 파일 형식을 확인하세요.',
+  'Opening files requires a local desktop.':
+    '파일을 열려면 로컬 데스크톱이 필요합니다.',
+  'Could not open this file. Check the path and default application.':
+    '파일을 열 수 없습니다. 경로와 기본 앱을 확인하세요.',
+  'PNG preview unavailable. Press Esc, then Enter to open locally.':
+    'PNG를 미리 볼 수 없습니다. Esc를 누른 다음 Enter를 눌러 로컬에서 여세요.',
   user: '사용자',
   assistant: '어시스턴트',
   thinking: '생각',

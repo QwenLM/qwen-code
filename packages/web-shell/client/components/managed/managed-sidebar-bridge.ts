@@ -274,6 +274,27 @@ export function buildManagedWorkspaceLabelMap(
   return map;
 }
 
+export function foldManagedSearchCase(value: string): string {
+  let folded = '';
+  for (const character of value) {
+    // The server matches with simple Unicode case folding; JS full lowercase
+    // expands U+0130 and leaves final sigma, long s and symbol variants
+    // unpaired with their fold equivalents, which would drop server hits.
+    // Each mapping keeps one code point, so folded indexes stay aligned with
+    // the original snippet for highlighting.
+    const lower = character === '\u0130' ? 'i' : character.toLowerCase();
+    const upper = character.toUpperCase();
+    const upperLower = upper.toLowerCase();
+    folded +=
+      [...lower].length === 1 &&
+      [...upper].length === 1 &&
+      [...upperLower].length === 1
+        ? upperLower
+        : lower;
+  }
+  return folded;
+}
+
 export function matchesManagedSearchQuery(
   candidate: {
     sessionId: string;
@@ -284,19 +305,18 @@ export function matchesManagedSearchQuery(
   },
   query: string,
 ): boolean {
-  const normalized = query.trim().toLocaleLowerCase();
+  const normalized = foldManagedSearchCase(query.trim());
   if (!normalized) return true;
   if (
-    `${candidate.title} ${candidate.sessionId} ${candidate.workspaceLabel ?? ''} ${candidate.workspaceId ?? ''}`
-      .toLocaleLowerCase()
-      .includes(normalized)
+    foldManagedSearchCase(
+      `${candidate.title} ${candidate.sessionId} ${candidate.workspaceLabel ?? ''} ${candidate.workspaceId ?? ''}`,
+    ).includes(normalized)
   ) {
     return true;
   }
   if (!candidate.snippet) return false;
   const collapsed = normalized.replace(/\s+/g, ' ');
-  return candidate.snippet
-    .toLocaleLowerCase()
+  return foldManagedSearchCase(candidate.snippet)
     .replace(/\s+/g, ' ')
     .includes(collapsed);
 }
@@ -307,6 +327,7 @@ export function filterManagedArchivedSessions(
     searchQuery?: string;
     workspaceFilter?: string;
     workspaceNames?: ReadonlyMap<string, string>;
+    searchMatches?: ReadonlyMap<string, ManagedSessionSearchMatch>;
   },
 ): ManagedAgentSessionSummary[] {
   const filter = options.workspaceFilter ?? 'all';
@@ -325,6 +346,12 @@ export function filterManagedArchivedSessions(
       return false;
     }
     if (!query) return true;
+    // Server search results in `searchMatches` already matched the active
+    // query (including providers that omit `snippet`); only cached rows merged
+    // from the unfiltered archive list need local text matching.
+    if (options.searchMatches?.has(session.sessionId)) {
+      return true;
+    }
     const wsLabel = wsId
       ? (options.workspaceNames?.get(wsId) ?? wsId)
       : undefined;

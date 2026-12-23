@@ -517,6 +517,15 @@ class ManagedHostedRecoveryRecordsTest {
                 "tenant", "workspace", "session", resources::get)).isInstanceOf(RuntimeException.class);
     }
 
+    @Test
+    void acceptsRequestContentsSavedAsHistoryIndexes() {
+        ObjectNode body = modelRequest();
+        ObjectNode prepared = (ObjectNode) body.get("prepared");
+        prepared.putArray("history").addObject().put("role", "user").putArray("parts");
+        ((ObjectNode) prepared.get("request")).putArray("contents").add(0);
+        assertThatCode(() -> validateModel(body)).doesNotThrowAnyException();
+    }
+
     private ObjectNode modelRequest() {
         ObjectNode body = json.createObjectNode().put("v", 1).put("promptId", "prompt")
                 .put("sourceBootId", "boot").put("sourceEventEpoch", "epoch").put("messageId", "message")

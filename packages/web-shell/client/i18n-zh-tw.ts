@@ -1258,6 +1258,15 @@ export const ZH_TW: Record<string, MessageValue> = {
   'assistant.copyPlainText': '複製純文字',
   'assistant.copyMarkdown': '複製 Markdown',
   'assistant.copyMarkdownSource': '複製 Markdown 源文',
+  'artifact.selectionPromptPlaceholder': '針對選中內容向 Qwen 提問…',
+  'artifact.selectionPromptLabel': '對選中文字的指令',
+  'artifact.selectionAddToChat': '新增到對話',
+  'artifact.selectionActionRemove': '移除此段',
+  'artifact.selectionActionRemovePrefix': '移除這段內容：',
+  'artifact.selectionActionGoDeeper': '展開說明',
+  'artifact.selectionActionGoDeeperPrefix': '進一步展開說明：',
+  'artifact.selectionActionRephrase': '換種說法',
+  'artifact.selectionActionRephrasePrefix': '重新表述這段內容：',
   'assistant.dissatisfied': '不滿意',
   'assistant.satisfied': '滿意',
   'agentMessage.status.failed': '失敗',
@@ -7244,6 +7253,9 @@ export const ZH_TW: Record<string, MessageValue> = {
   'settings.label.experimental.sessionWorkflow': 'Session Workflow 計劃並審閱',
   'settings.description.experimental.sessionWorkflow':
     '顯示 Session Workflow DAG，並將 Plan 模式展示為計劃並審閱。',
+  'settings.label.experimental.goalStages': 'Goal 階段化工作流',
+  'settings.description.experimental.goalStages':
+    '為長週期 Goal 啟用持久化的會話級階段追蹤（task_create / task_update / task_list），並在 Web Shell 工作流面板展示階段進度、階段結論、交付物與繼續執行控制。預設關閉；可與 experimental.sessionWorkflow 共存。',
   'settings.label.experimental.emitToolUseSummaries': '工具使用摘要',
   'settings.description.experimental.emitToolUseSummaries':
     '每個工具批次完成後生成一個簡短的 LLM 標籤。已完成工具組的標籤會替代通用的 Tool × N 標題；強制展開的工具組下方顯示弱化的 ● <label> 行。需要配置快速模型。',
