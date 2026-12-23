@@ -26,7 +26,7 @@ V2-D 将 [V2-A](inbox-agent-phase1-v2-a.zh-CN.md)–[V2-C](inbox-agent-phase1-v2
 - 有效协议（以及设置了 `security.auth.enforcedType` 时的强制协议）必须为 `AuthType.USE_OPENAI`（仅 OpenAI Chat Completions；拒绝 `openai-responses`、`wireApi: 'responses'`、`anthropic`、`gemini`、`vertex-ai`、`qwen-oauth`、`qwen-subscription`）。
 - 模型 ID 非空、无控制字符，且非媒体/非对话/仅视觉/仅语音/仅生图/仅实时模型。存在同名多 provider 且缺少精确 `model.baseUrl` 消歧，或 `model.baseUrl` 与实际 provider 不匹配时直接拒绝，绝不静默回退到其他端点。
 - `baseUrl` 不含空白、控制字符、userinfo、query 或 hash，且仅允许 `https://` 或 `http://127.0.0.1`（与 `restricted-worker.ts` 的 `assertBaseUrl` 一致）。
-- `apiKey` 去首尾空白后非空、无控制字符且不是未展开的环境变量占位符（`$VAR`/`${VAR}`）。命中声明了 `envKey` 的 provider 时仅读取 `env[envKey]`，绝不回退 `OPENAI_API_KEY` 或 `security.auth.apiKey`。
+- `apiKey` 去首尾空白后非空、无控制字符且不含未展开的环境变量占位符（整串或嵌入形态 `$VAR`/`${VAR}`）。命中声明了 `envKey` 的 provider 时仅读取 `env[envKey]`，绝不回退 `OPENAI_API_KEY` 或 `security.auth.apiKey`。
 - `contextWindowSize` 必须为显式正安全整数（provider 模型取 `modelProvider.generationConfig.contextWindowSize`，非 provider 模型取 `settings.model.generationConfig.contextWindowSize`）；禁止 `knownTokenLimit` 猜测与任何 `/props` 或网络探测。
 
 ## Daemon 级私有受限线程运行时治理

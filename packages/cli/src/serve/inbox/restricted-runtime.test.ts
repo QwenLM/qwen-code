@@ -395,7 +395,14 @@ describe('resolveInboxRestrictedModel', () => {
         { INBOX_KEY: 'sk-1' },
       ),
     ).toBeUndefined();
-    for (const placeholder of ['$REVIEW_EXEC_KEY', '${REVIEW_EXEC_KEY}']) {
+    for (const placeholder of [
+      '$REVIEW_EXEC_KEY',
+      '${REVIEW_EXEC_KEY}',
+      'sk-${REVIEW_EXEC_KEY}',
+      'Bearer $REVIEW_EXEC_KEY',
+      '${REVIEW_EXEC-KEY}',
+      '$1',
+    ]) {
       const settings = validUserSettings({
         model: { name: 'qwen-test' },
         modelProviders: {

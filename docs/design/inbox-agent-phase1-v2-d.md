@@ -26,7 +26,7 @@ Resolution fails closed (`undefined`) unless every requirement is satisfied:
 - Effective auth type (and `security.auth.enforcedType` when set) is `AuthType.USE_OPENAI` (OpenAI Chat Completions only; `openai-responses`, `wireApi: 'responses'`, `anthropic`, `gemini`, `vertex-ai`, `qwen-oauth`, and `qwen-subscription` are rejected).
 - Model ID is non-empty, contains no control characters, and is not a non-chat/media/vision-only/voice-only/image-only/realtime-only model. Duplicate OpenAI-family provider IDs without an exact `model.baseUrl` disambiguator, or a mismatched `model.baseUrl`, are rejected without falling back to another endpoint.
 - `baseUrl` has no whitespace, control characters, userinfo, query, or hash, and uses `https://` or `http://127.0.0.1` (matching `restricted-worker.ts`'s `assertBaseUrl`).
-- `apiKey` is non-empty after trim, contains no control characters, and is not an unresolved environment placeholder (`$VAR`/`${VAR}`). When a matched provider declares `envKey`, only `env[envKey]` is accepted — never falling back to `OPENAI_API_KEY` or `security.auth.apiKey`.
+- `apiKey` is non-empty after trim, contains no control characters, and contains no unresolved environment placeholder (whole-string or embedded `$VAR`/`${VAR}` forms). When a matched provider declares `envKey`, only `env[envKey]` is accepted — never falling back to `OPENAI_API_KEY` or `security.auth.apiKey`.
 - `contextWindowSize` is an explicit positive safe integer (`modelProvider.generationConfig.contextWindowSize` for provider-backed models; `settings.model.generationConfig.contextWindowSize` for non-provider models). Auto-detected `knownTokenLimit` guesses and `/props` or network probes are never used.
 
 ## Daemon-level restricted runtime governance

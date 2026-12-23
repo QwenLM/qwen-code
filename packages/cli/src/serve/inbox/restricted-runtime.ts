@@ -40,8 +40,7 @@ const DEFAULT_MAX_CONCURRENT_THREADS = 4;
 const DEFAULT_IDLE_TIMEOUT_MS = 5 * 60_000;
 const JS_ENTRY_PATTERN = /\.(?:[cm]?js)$/i;
 const CONTROL_CHAR_PATTERN = /\p{Cc}/u;
-const UNRESOLVED_ENV_PLACEHOLDER_PATTERN =
-  /^\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[A-Za-z_][A-Za-z0-9_]*\})$/;
+const UNRESOLVED_ENV_PLACEHOLDER_PATTERN = /\$(?:\w+|\{[^}]+\})/;
 const NON_CHAT_MODEL_ID_PATTERN =
   /(?:^|[-_/.:])(?:dall-e|gpt-image|imagen|flux|sdxl|stable-diffusion|midjourney|cogview|cogvideo|seedream|seedance|kolors|sora|veo|kling|hailuo|pika|runway|image|video|audio|voice|realtime|tts|asr|ocr|speech|transcribe|embedding|embeddings|rerank|reranker|moderation|whisper|sambert|gummy|t2v|i2v|t2i|i2i)(?:$|[-_/.:])|(?:^|[-_/.:])(?:sensevoice|cosyvoice|paraformer)|realtime$/i;
 

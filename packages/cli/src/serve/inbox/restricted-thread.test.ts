@@ -214,28 +214,33 @@ async function fixture(
 }
 
 describe('openRestrictedThread fail-closed boundaries', () => {
-  it('treats bridge capacity rejection before spawn as not delivered and removes its claim', async () => {
-    const f = await fixture({
-      freshSessionAdmission: () => {
-        throw new TotalSessionLimitExceededError(1);
-      },
-    });
-    try {
-      const create = { create: 'a'.repeat(40) };
-      await expect(
-        openRestrictedThread(f.options, f.request, f.store, create),
-      ).rejects.toBeInstanceOf(RestrictedNotDeliveredError);
-      expect(f.store.get(f.request.caseId).case.state).toBe('awaiting_user');
-      expect(f.store.journal(f.request.caseId).intents).toEqual([]);
-      expect(f.store.journal(f.request.caseId).feedback.at(-1)).toMatchObject({
-        outcome: 'not_delivered',
+  it.skipIf(!existsSync(bundle))(
+    'treats bridge capacity rejection before spawn as not delivered and removes its claim',
+    async () => {
+      const f = await fixture({
+        freshSessionAdmission: () => {
+          throw new TotalSessionLimitExceededError(1);
+        },
       });
-      const claims = join(f.stateDir, 'restricted-admission');
-      expect(existsSync(claims) ? readdirSync(claims) : []).toEqual([]);
-    } finally {
-      await f.close();
-    }
-  });
+      try {
+        const create = { create: 'a'.repeat(40) };
+        await expect(
+          openRestrictedThread(f.options, f.request, f.store, create),
+        ).rejects.toBeInstanceOf(RestrictedNotDeliveredError);
+        expect(f.store.get(f.request.caseId).case.state).toBe('awaiting_user');
+        expect(f.store.journal(f.request.caseId).intents).toEqual([]);
+        expect(f.store.journal(f.request.caseId).feedback.at(-1)).toMatchObject(
+          {
+            outcome: 'not_delivered',
+          },
+        );
+        const claims = join(f.stateDir, 'restricted-admission');
+        expect(existsSync(claims) ? readdirSync(claims) : []).toEqual([]);
+      } finally {
+        await f.close();
+      }
+    },
+  );
 
   it('refuses unsupported isolation, model overrides, ssh, untrusted, internal and project-local state paths before spawning', async () => {
     const f = await fixture();
