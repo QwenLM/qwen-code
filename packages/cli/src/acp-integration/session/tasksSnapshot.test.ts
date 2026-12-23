@@ -628,6 +628,19 @@ describe('buildSessionTasksStatus monitor correlation', () => {
 });
 
 describe('buildSessionTasksStatus workflow graph', () => {
+  it('includes video jobs without requiring workflow support', () => {
+    const config = configWith([]);
+    const tasks = [
+      { taskId: 'vid_1', sessionId: 'session-1', phase: 'running' },
+    ];
+    Object.assign(config, {
+      getVideoTaskManager: () => ({ list: () => tasks }),
+    });
+    expect(
+      buildSessionTasksStatus('session-1', config, 2_000).videoTasks,
+    ).toEqual(tasks);
+  });
+
   it('preserves the owner of project history viewed from another chat', () => {
     const source = { ...workflowSnapshot(), parentSessionId: 'original-chat' };
     const result = buildSessionTasksStatus(
