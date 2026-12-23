@@ -17,6 +17,7 @@ import {
 } from '../../utils/transcript-records.js';
 import {
   ActiveEntryStore,
+  collectSubTurnWindow,
   CompactTurnTable,
   packRecordMeta,
   PARENT_MISSING,
@@ -39,6 +40,7 @@ import {
   buildSyntheticDanglingToolResultRecord,
   CARRIED_IMPORT_SYSTEM_SUBTYPES,
   DEFAULT_MAX_TURN_DISPLAY_BYTES,
+  detachString,
   deterministicPromptId,
   deterministicTurnId,
   estimateRecordPublicExtraBytes,
@@ -171,6 +173,7 @@ export interface ImportedPublicBatch {
   readonly truncatedDisplayItems: number;
   readonly truncatedDisplayTurns: number;
   readonly closedDanglingToolCalls: number;
+  readonly closedDanglingToolCallsByTurn: Readonly<Record<number, number>>;
 }
 
 export interface ImportedHotJournalRecord {
@@ -1107,10 +1110,10 @@ export async function planManagedSessionJsonlImport(
     let effectiveTitleSource: 'auto' | 'manual' | undefined;
     const trimmedOverrideTitle = options.overrideTitle?.trim();
     if (trimmedOverrideTitle && trimmedOverrideTitle.length > 0) {
-      effectiveTitle = truncateUtf8ByBytes(
-        trimmedOverrideTitle,
-        MAX_IMPORTED_TITLE_BYTES,
-      ).text;
+      effectiveTitle = detachString(
+        truncateUtf8ByBytes(trimmedOverrideTitle, MAX_IMPORTED_TITLE_BYTES)
+          .text,
+      );
       effectiveTitleSource = 'manual';
     } else if (lastCustomTitlePass1Idx >= 0) {
       const savedEntryCount = activeEntries.entryCount;
@@ -1341,6 +1344,7 @@ export async function planManagedSessionJsonlImport(
           let batchTruncatedDisplayItems = 0;
           let batchTruncatedDisplayTurns = 0;
           let batchClosedDanglingToolCalls = 0;
+          const batchClosedDanglingToolCallsByTurn: Record<number, number> = {};
 
           // Stream entries across [turnStart, turnEnd) in <= 2 MiB sub-windows
           // into an incremental per-turn projector so even a single oversized
@@ -1364,6 +1368,8 @@ export async function planManagedSessionJsonlImport(
             }
             if (projected.closedDanglingToolCalls > 0) {
               publicDanglingByTurn.set(t, projected.closedDanglingToolCalls);
+              batchClosedDanglingToolCallsByTurn[t] =
+                projected.closedDanglingToolCalls;
             } else {
               publicDanglingByTurn.delete(t);
             }
@@ -1383,6 +1389,7 @@ export async function planManagedSessionJsonlImport(
               curEntryOffset,
               turnEnd,
               false,
+              MAX_SUBTURN_READ_WINDOW_BYTES,
             );
 
             const loaded = await loadEntries(
@@ -1442,6 +1449,7 @@ export async function planManagedSessionJsonlImport(
             truncatedDisplayItems: batchTruncatedDisplayItems,
             truncatedDisplayTurns: batchTruncatedDisplayTurns,
             closedDanglingToolCalls: batchClosedDanglingToolCalls,
+            closedDanglingToolCallsByTurn: batchClosedDanglingToolCallsByTurn,
           };
         }
       },
@@ -1534,6 +1542,7 @@ export async function planManagedSessionJsonlImport(
             curEntryOffset,
             totalTurns,
             true,
+            MAX_SUBTURN_READ_WINDOW_BYTES,
           );
 
           const loaded = await loadEntries(
@@ -1570,9 +1579,11 @@ export async function planManagedSessionJsonlImport(
                       ? maxHotToolResultBytes
                       : Number.MAX_SAFE_INTEGER,
                 });
-                openCalls.track(normalized);
-                const item = emit(normalized);
-                if (item) yield item;
+                const filtered = openCalls.trackAndFilter(normalized);
+                if (filtered) {
+                  const item = emit(filtered);
+                  if (item) yield item;
+                }
               }
               curEntryOffset += 1;
               windowCursor += 1;
@@ -1665,7 +1676,7 @@ export async function planManagedSessionJsonlImport(
         for (const count of truncatedByTurn.values()) {
           truncatedDisplayItems += count;
         }
-        const closedDanglingToolCalls = mergeClosedDanglingToolCalls({
+        const mergedDangling = mergeClosedDanglingToolCalls({
           publicDanglingByTurn,
           hotDanglingByTurn,
           firstStreamedPublicTurn,
@@ -1673,6 +1684,13 @@ export async function planManagedSessionJsonlImport(
           priorClosedDanglingByTurn: priorCounts?.closedDanglingToolCallsByTurn,
           hasPriorCounts: priorCounts !== undefined,
         });
+        if (mergedDangling.ambiguousScalarOverlap) {
+          throw new ManagedSessionJsonlImportError(
+            'invalid_import_options',
+            'closedDanglingToolCallsByTurn is required in priorCounts when resuming past hot turns that also had prior closed dangling tool calls.',
+          );
+        }
+        const closedDanglingToolCalls = mergedDangling.count;
         const reportDiagnostics = [...diagnostics.values()];
         const totalTurnDisplayTruncated =
           Math.max(0, priorCounts?.truncatedDisplayTurns ?? 0) +
@@ -1689,7 +1707,7 @@ export async function planManagedSessionJsonlImport(
         }
         if (totalHotOverflowDangling > 0) {
           reportDiagnostics.push({
-            code: 'hot_dangling_tool_calls_truncated',
+            code: 'hot_tool_calls_truncated',
             count: totalHotOverflowDangling,
           });
         }
@@ -1732,75 +1750,6 @@ export async function planManagedSessionJsonlImport(
     await pass1Store.close();
     throw error;
   }
-}
-
-function getEntryRawLineBytes(
-  activeEntries: ActiveEntryStore,
-  entryIdx: number,
-): number {
-  const fStart = activeEntries.entryFragStarts[entryIdx]!;
-  const fCount = activeEntries.entryFragCounts[entryIdx]!;
-  let bytes = 0;
-  for (let f = 0; f < fCount; f += 1) {
-    bytes += activeEntries.fragLineLengths[fStart + f]!;
-  }
-  return bytes;
-}
-
-function collectSubTurnWindow(
-  activeEntries: ActiveEntryStore,
-  turns: CompactTurnTable,
-  startTurn: number,
-  startOffset: number,
-  endTurn: number,
-  includeTurnResult: boolean,
-): number[] {
-  const windowEntries: number[] = [];
-  let windowBytes = 0;
-  let lastSingleLineOffset = -1;
-  let scanTurn = startTurn;
-  let scanOffset = startOffset;
-  while (scanTurn < endTurn) {
-    const base = turns.entryStarts[scanTurn]!;
-    const count = turns.entryCounts[scanTurn]!;
-    while (scanOffset < count) {
-      const entryIdx = base + scanOffset;
-      const fStart = activeEntries.entryFragStarts[entryIdx]!;
-      const fCount = activeEntries.entryFragCounts[entryIdx]!;
-      const isSameLine =
-        fCount === 1 &&
-        activeEntries.fragLineOffsets[fStart] === lastSingleLineOffset;
-      const entryBytes = isSameLine
-        ? 0
-        : getEntryRawLineBytes(activeEntries, entryIdx);
-      if (
-        windowEntries.length > 0 &&
-        !isSameLine &&
-        windowBytes + entryBytes > MAX_SUBTURN_READ_WINDOW_BYTES
-      ) {
-        break;
-      }
-      windowEntries.push(entryIdx);
-      windowBytes += entryBytes;
-      lastSingleLineOffset =
-        fCount === 1 ? activeEntries.fragLineOffsets[fStart]! : -1;
-      scanOffset += 1;
-    }
-    if (scanOffset < count) {
-      break;
-    }
-    if (includeTurnResult) {
-      const resIdx = turns.resultEntryIdxs[scanTurn]!;
-      if (resIdx >= 0) {
-        windowEntries.push(resIdx);
-        windowBytes += getEntryRawLineBytes(activeEntries, resIdx);
-        lastSingleLineOffset = -1;
-      }
-    }
-    scanTurn += 1;
-    scanOffset = 0;
-  }
-  return windowEntries;
 }
 
 function selectBoundedTailStartTurn(

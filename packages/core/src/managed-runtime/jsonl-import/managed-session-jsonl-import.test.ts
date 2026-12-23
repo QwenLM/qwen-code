@@ -951,6 +951,7 @@ describe('managed-session-jsonl-import', () => {
 
       // Resume from batchIndex = 1 in a fresh plan and verify non-zero prior counts merge cleanly.
       expect(fileBatches[0]!.closedDanglingToolCalls).toBe(1);
+      expect(fileBatches[0]!.closedDanglingToolCallsByTurn).toEqual({ 0: 1 });
       const resumedPlan = await planManagedSessionJsonlImport(
         createFileJsonlSource(filePath, 128),
         {
@@ -969,6 +970,8 @@ describe('managed-session-jsonl-import', () => {
           resumedPlan.buildReport({
             truncatedDisplayItems: fileBatches[0]!.truncatedDisplayItems,
             closedDanglingToolCalls: fileBatches[0]!.closedDanglingToolCalls,
+            closedDanglingToolCallsByTurn:
+              fileBatches[0]!.closedDanglingToolCallsByTurn,
           }),
         ).toEqual(filePlan.buildReport());
       } finally {

@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { randomBytes } from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -131,6 +132,28 @@ export class UuidIndexTable {
   private buckets = new Int32Array(2048).fill(-1);
   private count = 0;
   private readonly scratch = new Uint32Array(4);
+  private readonly seed0: number;
+  private readonly seed1: number;
+
+  constructor() {
+    const seed = randomBytes(8);
+    this.seed0 = seed.readUInt32LE(0);
+    this.seed1 = seed.readUInt32LE(4);
+  }
+
+  private initialSlot(
+    k0: number,
+    k1: number,
+    k2: number,
+    k3: number,
+    mask: number,
+  ): number {
+    let h = fmix32(k0 ^ this.seed0);
+    h = fmix32((h + (k1 ^ this.seed1)) | 0);
+    h = fmix32((h + (k2 ^ this.seed0)) | 0);
+    h = fmix32((h + (k3 ^ this.seed1)) | 0);
+    return h & mask;
+  }
 
   lookupFirstIdx(uuid: string): number {
     encodeUuidKey128(uuid, this.scratch, 0);
@@ -144,7 +167,7 @@ export class UuidIndexTable {
 
   lookupFirstIdxByKey(k0: number, k1: number, k2: number, k3: number): number {
     const mask = this.buckets.length - 1;
-    let slot = (k0 ^ k1 ^ k2 ^ k3) & mask;
+    let slot = this.initialSlot(k0, k1, k2, k3, mask);
     while (true) {
       const u = this.buckets[slot]!;
       if (u === -1) return -1;
@@ -174,7 +197,7 @@ export class UuidIndexTable {
       this.rehash(this.buckets.length * 2);
     }
     const mask = this.buckets.length - 1;
-    let slot = (k0 ^ k1 ^ k2 ^ k3) & mask;
+    let slot = this.initialSlot(k0, k1, k2, k3, mask);
     while (true) {
       const u = this.buckets[slot]!;
       if (u === -1) {
@@ -234,12 +257,13 @@ export class UuidIndexTable {
     const mask = nextBucketCount - 1;
     for (let u = 0; u < this.count; u += 1) {
       const base = u * 4;
-      let slot =
-        (this.keys[base]! ^
-          this.keys[base + 1]! ^
-          this.keys[base + 2]! ^
-          this.keys[base + 3]!) &
-        mask;
+      let slot = this.initialSlot(
+        this.keys[base]!,
+        this.keys[base + 1]!,
+        this.keys[base + 2]!,
+        this.keys[base + 3]!,
+        mask,
+      );
       while (nextBuckets[slot] !== -1) {
         slot = (slot + 1) & mask;
       }
@@ -752,4 +776,74 @@ export function unpackHasCustomTitle(packed: number): boolean {
 
 export function unpackPublicExtraBytes(packed: number): number {
   return ((packed >>> 14) & 0x3ffff) * 64;
+}
+
+export function getEntryRawLineBytes(
+  activeEntries: ActiveEntryStore,
+  entryIdx: number,
+): number {
+  const fStart = activeEntries.entryFragStarts[entryIdx]!;
+  const fCount = activeEntries.entryFragCounts[entryIdx]!;
+  let bytes = 0;
+  for (let f = 0; f < fCount; f += 1) {
+    bytes += activeEntries.fragLineLengths[fStart + f]!;
+  }
+  return bytes;
+}
+
+export function collectSubTurnWindow(
+  activeEntries: ActiveEntryStore,
+  turns: CompactTurnTable,
+  startTurn: number,
+  startOffset: number,
+  endTurn: number,
+  includeTurnResult: boolean,
+  maxWindowBytes: number,
+): number[] {
+  const windowEntries: number[] = [];
+  let windowBytes = 0;
+  let lastSingleLineOffset = -1;
+  let scanTurn = startTurn;
+  let scanOffset = startOffset;
+  while (scanTurn < endTurn) {
+    const base = turns.entryStarts[scanTurn]!;
+    const count = turns.entryCounts[scanTurn]!;
+    while (scanOffset < count) {
+      const entryIdx = base + scanOffset;
+      const fStart = activeEntries.entryFragStarts[entryIdx]!;
+      const fCount = activeEntries.entryFragCounts[entryIdx]!;
+      const isSameLine =
+        fCount === 1 &&
+        activeEntries.fragLineOffsets[fStart] === lastSingleLineOffset;
+      const entryBytes = isSameLine
+        ? 0
+        : getEntryRawLineBytes(activeEntries, entryIdx);
+      if (
+        windowEntries.length > 0 &&
+        !isSameLine &&
+        windowBytes + entryBytes > maxWindowBytes
+      ) {
+        break;
+      }
+      windowEntries.push(entryIdx);
+      windowBytes += entryBytes;
+      lastSingleLineOffset =
+        fCount === 1 ? activeEntries.fragLineOffsets[fStart]! : -1;
+      scanOffset += 1;
+    }
+    if (scanOffset < count) {
+      break;
+    }
+    if (includeTurnResult) {
+      const resIdx = turns.resultEntryIdxs[scanTurn]!;
+      if (resIdx >= 0) {
+        windowEntries.push(resIdx);
+        windowBytes += getEntryRawLineBytes(activeEntries, resIdx);
+        lastSingleLineOffset = -1;
+      }
+    }
+    scanTurn += 1;
+    scanOffset = 0;
+  }
+  return windowEntries;
 }

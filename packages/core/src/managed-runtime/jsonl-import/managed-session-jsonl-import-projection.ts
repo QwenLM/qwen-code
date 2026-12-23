@@ -42,6 +42,10 @@ const PUBLIC_ASSISTANT_MSG_ENVELOPE_BYTES = 640;
 const PUBLIC_TOOL_CALL_OVERHEAD_BYTES = 768;
 const PUBLIC_ATTACHMENT_OVERHEAD_BYTES = 200;
 const PUBLIC_TOOL_RESULT_ENVELOPE_BYTES = 1024;
+const MAX_PACKED_PUBLIC_EXTRA_BYTES = 0x3ffff * 64;
+const MAX_ESTIMATED_PUBLIC_FUNCTION_CALLS = Math.ceil(
+  MAX_PACKED_PUBLIC_EXTRA_BYTES / PUBLIC_TOOL_CALL_OVERHEAD_BYTES,
+);
 
 export function estimateRecordPublicExtraBytes(
   record: {
@@ -90,6 +94,7 @@ export function estimateRecordPublicExtraBytes(
     for (const part of parts) {
       if (isPlainObject(part) && isPlainObject(part['functionCall'])) {
         functionCallCount += 1;
+        if (functionCallCount >= MAX_ESTIMATED_PUBLIC_FUNCTION_CALLS) break;
       }
     }
     return (
@@ -238,6 +243,14 @@ export function normalizeTimestamp(
 }
 
 /**
+ * Copies a sliced string through a fresh UTF-8 Buffer so V8 does not retain a
+ * `SlicedString` pinning a multi-megabyte parent string on the heap.
+ */
+export function detachString(text: string): string {
+  return text.length === 0 ? '' : Buffer.from(text, 'utf8').toString('utf8');
+}
+
+/**
  * Mirrors Java's `ManagedToolResultProjector.boundPreview`: slices on whole
  * Unicode codepoints so UTF-8 byte length stays within `byteLimit` and line
  * count stays within `lineLimit`.
@@ -266,9 +279,7 @@ export function boundPreview(
   if (end === text.length) {
     return text;
   }
-  // Copy truncated prefix through a Buffer so V8 does not keep a SlicedString
-  // pinning the full parent string in heap.
-  return Buffer.from(text.slice(0, end), 'utf8').toString('utf8');
+  return detachString(text.slice(0, end));
 }
 
 export function truncateUtf8ByBytes(
@@ -541,7 +552,13 @@ function extractUserContent(record: ChatRecord): {
       projected.displayText,
       record.systemPayload,
     );
-    if (stripped.length > 0) textPieces.push(stripped);
+    if (stripped.length > 0) {
+      textPieces.push(
+        stripped.length < projected.displayText.length
+          ? detachString(stripped)
+          : stripped,
+      );
+    }
   }
   const attachments: Array<Record<string, unknown>> = [];
   let omittedAttachmentCount = 0;
@@ -608,7 +625,7 @@ function buildBoundedTurnInput(
       (blocks.length > 0 ? 1 : 0) +
       Buffer.byteLength(JSON.stringify(attachment), 'utf8');
     if (currentBytes + itemBytes > MAX_TURN_INPUT_JSON_BYTES) {
-      break;
+      continue;
     }
     blocks.push(attachment);
     currentBytes += itemBytes;
@@ -639,7 +656,7 @@ function toolCallLookupKey(rawId: string): string {
     rawId.length <= MAX_TOOL_IDENTIFIER_BYTES &&
     Buffer.byteLength(rawId, 'utf8') <= MAX_TOOL_IDENTIFIER_BYTES
   ) {
-    return rawId;
+    return `raw:${rawId}`;
   }
   return `sha256:${createHash('sha256').update(rawId).digest('hex')}`;
 }
@@ -834,7 +851,7 @@ export class PublicTurnProjector {
             const id =
               typeof call['id'] === 'string' && call['id'].length > 0
                 ? call['id']
-                : `${this.turnId}_call_${this.toolCallsByItemId.size + recordCalls.length + 1}`;
+                : `imp_auto_call_${this.turnId}_${this.toolCallsByItemId.size + recordCalls.length + 1}`;
             recordCalls.push({ id, name, args: call['args'] });
           }
         }
@@ -1680,9 +1697,12 @@ interface TrackedOpenCall {
 }
 
 /**
- * Bounded per-turn tracker for unanswered `functionCall` records on the hot
- * journal path. Answered calls release their slots/bytes immediately; past the
- * cap, overflow calls are counted diagnostically instead of growing heap.
+ * Bounded per-turn tracker and filter for `functionCall` / `functionResponse`
+ * pairing on the hot journal path. Answered calls release their slots/bytes
+ * immediately; past the cap, overflow `functionCall` parts (and any matching
+ * responses for untracked calls once overflow occurs) are omitted from the hot
+ * journal so settled model history preserves strict call/response pairing
+ * while keeping per-turn heap strictly bounded.
  */
 export class HotOpenToolCallTracker {
   private readonly open = new Map<string, TrackedOpenCall>();
@@ -1702,17 +1722,26 @@ export class HotOpenToolCallTracker {
     return this.overflowCount;
   }
 
-  track(record: ChatRecord): void {
-    const parts = record.message?.parts ?? [];
+  trackAndFilter(record: ChatRecord): ChatRecord | undefined {
+    const parts = record.message?.parts;
+    if (!Array.isArray(parts) || parts.length === 0) {
+      return record;
+    }
     if (record.type === 'assistant') {
+      const keptParts: Part[] = [];
+      let dropped = false;
       for (const part of parts) {
         if (!isPlainObject(part) || !isPlainObject(part['functionCall'])) {
+          keptParts.push(part);
           continue;
         }
         const call = part['functionCall'];
         const id = typeof call['id'] === 'string' ? call['id'] : '';
         const name = typeof call['name'] === 'string' ? call['name'] : '';
-        if (id.length === 0 || name.length === 0) continue;
+        if (id.length === 0 || name.length === 0) {
+          keptParts.push(part);
+          continue;
+        }
         const existing = this.open.get(id);
         const callBytes =
           128 + Buffer.byteLength(id, 'utf8') + Buffer.byteLength(name, 'utf8');
@@ -1721,10 +1750,12 @@ export class HotOpenToolCallTracker {
           if (this.retainedBytes + delta <= this.maxBytes) {
             this.open.set(id, { id, name, bytes: callBytes });
             this.retainedBytes += delta;
+            keptParts.push(part);
           } else {
-            this.open.delete(id);
-            this.retainedBytes -= existing.bytes;
+            // Retain the already-admitted smaller call entry so it still closes
+            // cleanly, and omit the oversized duplicate call part.
             this.overflowCount += 1;
+            dropped = true;
           }
           continue;
         }
@@ -1733,28 +1764,76 @@ export class HotOpenToolCallTracker {
           this.retainedBytes + callBytes > this.maxBytes
         ) {
           this.overflowCount += 1;
+          dropped = true;
           continue;
         }
         this.open.set(id, { id, name, bytes: callBytes });
         this.retainedBytes += callBytes;
+        keptParts.push(part);
       }
-    } else if (record.type === 'tool_result') {
+      if (!dropped) return record;
+      if (keptParts.length === 0) return undefined;
+      return {
+        ...record,
+        message: { ...record.message!, parts: keptParts },
+      };
+    }
+
+    if (record.type === 'tool_result') {
+      const keptParts: Part[] = [];
+      let droppedResponse = false;
+      let keptResponseCount = 0;
       for (const part of parts) {
         if (!isPlainObject(part) || !isPlainObject(part['functionResponse'])) {
+          keptParts.push(part);
           continue;
         }
         const id =
           typeof part['functionResponse']['id'] === 'string'
             ? part['functionResponse']['id']
             : '';
-        if (id.length === 0) continue;
+        if (id.length === 0) {
+          keptParts.push(part);
+          keptResponseCount += 1;
+          continue;
+        }
         const existing = this.open.get(id);
         if (existing) {
           this.open.delete(id);
           this.retainedBytes -= existing.bytes;
+          keptParts.push(part);
+          keptResponseCount += 1;
+        } else if (this.overflowCount > 0) {
+          droppedResponse = true;
+        } else {
+          keptParts.push(part);
+          keptResponseCount += 1;
         }
       }
+      if (!droppedResponse) return record;
+      if (keptResponseCount === 0) return undefined;
+      let nextToolCallResult = record.toolCallResult;
+      if (nextToolCallResult) {
+        const metaCallId = nextToolCallResult.callId;
+        const metaKept = keptParts.some(
+          (p) =>
+            isPlainObject(p) &&
+            isPlainObject(p['functionResponse']) &&
+            p['functionResponse']['id'] === metaCallId,
+        );
+        if (!metaKept) {
+          nextToolCallResult = undefined;
+        }
+      }
+      const { toolCallResult: _ignored, ...rest } = record;
+      return {
+        ...rest,
+        ...(nextToolCallResult ? { toolCallResult: nextToolCallResult } : {}),
+        message: { ...record.message!, parts: keptParts },
+      };
     }
+
+    return record;
   }
 
   values(): DanglingToolCall[] {
@@ -1779,7 +1858,7 @@ export function mergeClosedDanglingToolCalls(input: {
   readonly priorClosedDanglingToolCalls?: number;
   readonly priorClosedDanglingByTurn?: Readonly<Record<number, number>>;
   readonly hasPriorCounts: boolean;
-}): number {
+}): { readonly count: number; readonly ambiguousScalarOverlap: boolean } {
   const {
     publicDanglingByTurn,
     hotDanglingByTurn,
@@ -1800,7 +1879,7 @@ export function mergeClosedDanglingToolCalls(input: {
         hotDanglingByTurn.get(turnIdx) ?? 0,
       );
     }
-    return total;
+    return { count: total, ambiguousScalarOverlap: false };
   }
 
   let total = 0;
@@ -1834,22 +1913,34 @@ export function mergeClosedDanglingToolCalls(input: {
       if (turnIdx < firstStreamedPublicTurn) priorKeys.add(turnIdx);
     }
     for (const turnIdx of priorKeys) {
-      const priorVal = Math.max(0, priorClosedDanglingByTurn[turnIdx] ?? 0);
+      const rawVal = priorClosedDanglingByTurn[turnIdx];
+      const priorVal =
+        typeof rawVal === 'number' && Number.isFinite(rawVal)
+          ? Math.max(0, rawVal)
+          : 0;
       total += Math.max(priorVal, hotDanglingByTurn.get(turnIdx) ?? 0);
     }
-  } else {
-    let hotPriorDangling = 0;
-    for (const [turnIdx, count] of hotDanglingByTurn.entries()) {
-      if (turnIdx < firstStreamedPublicTurn) {
-        hotPriorDangling += count;
-      }
-    }
-    total += Math.max(
-      Math.max(0, priorClosedDanglingToolCalls ?? 0),
-      hotPriorDangling,
-    );
+    return { count: total, ambiguousScalarOverlap: false };
   }
-  return total;
+
+  let hotPriorDangling = 0;
+  for (const [turnIdx, count] of hotDanglingByTurn.entries()) {
+    if (turnIdx < firstStreamedPublicTurn) {
+      hotPriorDangling += count;
+    }
+  }
+  const priorScalar =
+    typeof priorClosedDanglingToolCalls === 'number' &&
+    Number.isFinite(priorClosedDanglingToolCalls)
+      ? Math.max(0, priorClosedDanglingToolCalls)
+      : 0;
+  if (priorScalar > 0 && hotPriorDangling > 0) {
+    return { count: 0, ambiguousScalarOverlap: true };
+  }
+  return {
+    count: total + priorScalar + hotPriorDangling,
+    ambiguousScalarOverlap: false,
+  };
 }
 
 function ensureValidManagedRecord(
