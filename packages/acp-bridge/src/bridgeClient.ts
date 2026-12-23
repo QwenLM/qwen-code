@@ -1824,6 +1824,27 @@ export class BridgeClient implements Client {
     method: string,
     params: Record<string, unknown>,
   ): Promise<Record<string, unknown>> {
+    if (method === '_qwencode/publish_video_artifact') {
+      const sessionId = params['sessionId'];
+      const turnId = params['turnId'];
+      if (
+        typeof sessionId !== 'string' ||
+        typeof turnId !== 'string' ||
+        !this.ownsSession(sessionId)
+      )
+        return { accepted: false };
+      const entry = this.resolveEntry(sessionId);
+      if (!entry?.artifactWorkspaceReady) return { accepted: false };
+      await entry.prepareArtifactWorkspace?.();
+      if (
+        !this.ownsSession(sessionId) ||
+        this.resolveEntry(sessionId) !== entry
+      )
+        return { accepted: false };
+      const result = await entry.artifacts.publishVideoArtifact(params);
+      this.publishArtifactChanges(entry, result.changes, { promptId: turnId });
+      return { accepted: true, artifactId: result.artifactId };
+    }
     if (method === WORKFLOW_ANCESTOR_TRUST_METHOD) {
       return this.handleWorkflowAncestorTrust(params);
     }

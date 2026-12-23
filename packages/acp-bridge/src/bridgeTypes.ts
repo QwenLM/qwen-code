@@ -495,6 +495,7 @@ export function parseBackgroundNotificationTurn(
       kind !== 'monitor' &&
       kind !== 'shell' &&
       kind !== 'workflow' &&
+      kind !== 'video' &&
       kind !== 'peer') ||
     typeof startedAt !== 'number' ||
     !Number.isFinite(startedAt) ||
@@ -3314,6 +3315,12 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
     req: BridgeSessionTurnIndexPageRequest,
   ): Promise<BridgeSessionTurnIndexPage>;
 
+  retryVideoDownload?(
+    sessionId: string,
+    taskId: string,
+    context?: BridgeClientRequestContext,
+  ): Promise<{ retried: boolean }>;
+
   /** Cancel a background task or session-scoped cron/wakeup in a live session. */
   cancelSessionTask(
     sessionId: string,
@@ -3490,6 +3497,8 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
      * remembered `scope: 'workspace'` language for later Managed channels.
      */
     workspaceOverrideRemoved?: boolean;
+    /** Refresh project instructions without changing the UI locale. */
+    outputOnly?: boolean;
   }): Promise<{
     language: string;
     sessions: number;
