@@ -109,6 +109,23 @@ test('dismiss one suggestion or the entire group without sending @smoke', async 
   await expect(chips).toHaveText(['Review changes', 'Open diff']);
   await expect(all).toHaveCSS('opacity', '0');
   await expect(dismiss.first()).toHaveCSS('opacity', '0');
+  const assertAlignedWithBody = async () => {
+    const bodyBox = (await page
+      .locator('[data-assistant-body]')
+      .first()
+      .boundingBox())!;
+    const chipBox = (await chips.first().boundingBox())!;
+    const iconBox = (await chips.first().locator('svg').first().boundingBox())!;
+    expect(Math.abs(chipBox.x - bodyBox.x)).toBeLessThanOrEqual(1);
+    expect(Math.abs(iconBox.x - bodyBox.x)).toBeLessThanOrEqual(1);
+    const overflow = await page
+      .locator('[data-web-shell-message-list]')
+      .evaluate((el) => el.scrollWidth - el.clientWidth);
+    expect(overflow).toBeLessThanOrEqual(0);
+  };
+  await assertAlignedWithBody();
+  await chips.first().hover();
+  await assertAlignedWithBody();
   await chips.last().hover();
   await expect(all).toHaveCSS('opacity', '1');
   await expect(dismiss.last()).toHaveCSS('opacity', '1');

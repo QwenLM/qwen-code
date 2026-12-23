@@ -31,6 +31,29 @@ export default {
   'Credits exhausted': 'نفد الرصيد',
   'Estimated weekly reset': 'التجديد الأسبوعي المتوقع',
   'Weekly reset': 'التجديد الأسبوعي',
+  Artifacts: 'الملفات الناتجة',
+  'Browse files produced across workspace sessions':
+    'تصفّح الملفات الناتجة عن جلسات مساحة العمل',
+  'Current session': 'الجلسة الحالية',
+  'Previous sessions': 'الجلسات السابقة',
+  '↑↓ Select · Enter Open · Space Preview · Esc Close':
+    '↑↓ تحديد · Enter فتح · مسافة معاينة · Esc إغلاق',
+  '↑↓ Select · Enter Open · Esc Back': '↑↓ تحديد · Enter فتح · Esc رجوع',
+  'Esc Back': 'Esc رجوع',
+  'Loading artifacts…': 'جارٍ تحميل الملفات الناتجة…',
+  'No matching artifacts': 'لا توجد ملفات مطابقة',
+  'No artifacts in this workspace': 'لا توجد ملفات ناتجة في مساحة العمل هذه',
+  'Some sessions could not be read.': 'تعذّرت قراءة بعض الجلسات.',
+  'Artifacts are unavailable in this workspace.':
+    'الملفات الناتجة غير متاحة في مساحة العمل هذه.',
+  'File changed or unavailable. Check the original path and file type.':
+    'تغيّر الملف أو لم يعد متاحًا. تحقّق من المسار الأصلي ونوع الملف.',
+  'Opening files requires a local desktop.':
+    'يتطلب فتح الملفات بيئة سطح مكتب محلية.',
+  'Could not open this file. Check the path and default application.':
+    'تعذّر فتح الملف. تحقّق من المسار والتطبيق الافتراضي.',
+  'PNG preview unavailable. Press Esc, then Enter to open locally.':
+    'معاينة PNG غير متاحة. اضغط Esc ثم Enter للفتح محليًا.',
   user: 'مستخدم',
   assistant: 'مساعد',
   thinking: 'تفكير',
@@ -350,6 +373,7 @@ export default {
   'toolDisplayName.ReadMcpResource': 'قراءة مورد MCP',
   'toolDisplayName.McpEvents': 'عرض أحداث MCP',
   'toolDisplayName.SubscribeMcpEvent': 'الاشتراك في حدث MCP',
+  'toolDisplayName.VideoGen': 'توليد فيديو',
   'toolDisplayName.ImageGen': 'توليد صورة',
   'toolDisplayName.DownsampleImage': 'تقليل دقة الصورة',
   'toolDisplayName.DownscaleVideo': 'تقليل دقة الفيديو',

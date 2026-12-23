@@ -1054,6 +1054,7 @@ const EXPECTED_REGISTERED_FEATURES = [
   'workspace_runtime_stop',
   'workspace_directories',
   'workspace_local_open',
+  'workspace_local_file_open',
   'workspace_local_terminal',
   'workspace_qualified_rest_core',
   'workspace_qualified_voice',
