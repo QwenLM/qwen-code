@@ -817,6 +817,8 @@ describe('Gemini Client (client.ts)', () => {
   /** Stubs `client.chat` with addHistory/getHistory([]) plus overrides. */
   const installChat = <T extends object>(overrides: T = {} as T) => {
     const chat = {
+      getLastPromptTokenCount: vi.fn().mockReturnValue(0),
+      getLastOutputTokenCount: vi.fn().mockReturnValue(0),
       addHistory: vi.fn(),
       getHistory: vi.fn().mockReturnValue([]),
       peekLastHistoryEntry: vi.fn().mockReturnValue(undefined),
@@ -948,6 +950,7 @@ describe('Gemini Client (client.ts)', () => {
       authType: AuthType.USE_GEMINI,
     };
     mockConfig = {
+      getAutoCompactThreshold: vi.fn().mockReturnValue(undefined),
       refreshWorkflowMode: vi.fn(),
       resetWorkflowModeContext: vi.fn(),
       prepareWorkflowMode: vi.fn().mockReturnValue({}),
@@ -7475,11 +7478,9 @@ describe('Gemini Client (client.ts)', () => {
           yield { type: LlmEventType.Content, value: 'ok' };
         })(),
       );
-      client['chat'] = {
-        addHistory: vi.fn(),
-        getHistory: vi.fn().mockReturnValue([]),
+      installChat({
         setHistory: vi.fn(),
-      } as unknown as LlmChat;
+      });
       mockMemoryManager.markAllMemoryBodiesEvictedFromHistory.mockClear();
 
       await collect(
@@ -7826,10 +7827,7 @@ Other open files:
           yield { type: 'content', value: 'Hello' };
         })(),
       );
-      client['chat'] = {
-        addHistory: vi.fn(),
-        getHistory: vi.fn().mockReturnValue([]),
-      } as unknown as LlmChat;
+      installChat();
 
       for (const id of ['first', 'second']) {
         await collect(
@@ -8397,10 +8395,7 @@ Other open files:
           yield { type: 'content', value: 'Hello' };
         })(),
       );
-      client['chat'] = {
-        addHistory: vi.fn(),
-        getHistory: vi.fn().mockReturnValue([]),
-      } as unknown as LlmChat;
+      installChat();
 
       await collect(
         client.sendMessageStream(
@@ -8916,10 +8911,7 @@ Other open files:
           yield { type: 'content', value: 'Hello' };
         })(),
       );
-      client['chat'] = {
-        addHistory: vi.fn(),
-        getHistory: vi.fn().mockReturnValue([]),
-      } as unknown as LlmChat;
+      installChat();
 
       for await (const _ of client.sendMessageStream(
         [{ text: 'First question' }],
@@ -9057,10 +9049,7 @@ Other open files:
           })(),
         );
 
-        client['chat'] = {
-          addHistory: vi.fn(),
-          getHistory: vi.fn().mockReturnValue([]),
-        } as unknown as LlmChat;
+        installChat();
 
         const stream = client.sendMessageStream(
           [{ text: 'Quick question' }],
@@ -10610,6 +10599,7 @@ Other open files:
       expect(mockMemoryManager.scheduleExtract).toHaveBeenCalledWith({
         projectRoot: '/test/project/root',
         sessionId: 'test-session-id',
+        belowCompactionWarn: false,
         history: recordedHistory,
         config: mockConfig,
       });
@@ -10637,43 +10627,36 @@ Other open files:
       });
     });
 
-    it('passes the compaction-warning gate the cadence experiment arms on', async () => {
-      vi.stubEnv('QWEN_CODE_MEMORY_EXTRACT_NOOP_SKIP_TURNS', '2');
-      mockConfig.getAutoCompactThreshold = vi.fn().mockReturnValue(undefined);
-      try {
-        const { warn } = computeThresholds(200_000);
-        mockTurnRunFn.mockReturnValue(textTurn('Done'));
+    it('checks the compaction warning before batching by default', async () => {
+      const { warn } = computeThresholds(200_000);
+      mockTurnRunFn.mockReturnValue(textTurn('Done'));
 
-        const runTurn = async (
-          outputTokens: number,
-          belowCompactionWarn: boolean,
-          promptId: string,
-        ) => {
-          mockMemoryManager.scheduleExtract.mockClear();
-          installChat({
-            getHistory: vi
-              .fn()
-              .mockReturnValue([
-                userText('Please answer tersely'),
-                modelText('Done'),
-              ]),
-            getLastPromptTokenCount: vi.fn().mockReturnValue(warn - 1),
-            getLastOutputTokenCount: vi.fn().mockReturnValue(outputTokens),
-          });
-          await run([{ text: 'Please answer tersely' }], promptId);
-          expect(mockMemoryManager.scheduleExtract).toHaveBeenCalledWith(
-            expect.objectContaining({ belowCompactionWarn }),
-          );
-        };
+      const runTurn = async (
+        outputTokens: number,
+        belowCompactionWarn: boolean,
+        promptId: string,
+      ) => {
+        mockMemoryManager.scheduleExtract.mockClear();
+        installChat({
+          getHistory: vi
+            .fn()
+            .mockReturnValue([
+              userText('Please answer tersely'),
+              modelText('Done'),
+            ]),
+          getLastPromptTokenCount: vi.fn().mockReturnValue(warn - 1),
+          getLastOutputTokenCount: vi.fn().mockReturnValue(outputTokens),
+        });
+        await run([{ text: 'Please answer tersely' }], promptId);
+        expect(mockMemoryManager.scheduleExtract).toHaveBeenCalledWith(
+          expect.objectContaining({ belowCompactionWarn }),
+        );
+      };
 
-        // warn - 1 on the prompt alone is below the tier; adding the two
-        // retained output tokens puts the sum at the tier.
-        await runTurn(0, true, 'prompt-id-warn-below');
-        await runTurn(2, false, 'prompt-id-warn-at-tier');
-      } finally {
-        vi.unstubAllEnvs();
-        delete (mockConfig as Partial<Config>).getAutoCompactThreshold;
-      }
+      // warn - 1 on the prompt alone is below the tier; adding the two
+      // retained output tokens puts the sum at the tier.
+      await runTurn(0, true, 'prompt-id-warn-below');
+      await runTurn(2, false, 'prompt-id-warn-at-tier');
     });
 
     it('does not wait for metadata migration before completing the user turn', async () => {
@@ -10693,10 +10676,7 @@ Other open files:
           yield { type: LlmEventType.Content, value: 'Done' };
         })(),
       );
-      client['chat'] = {
-        addHistory: vi.fn(),
-        getHistory: vi.fn().mockReturnValue([]),
-      } as unknown as LlmChat;
+      installChat();
 
       await expect(
         collect(
@@ -10787,14 +10767,12 @@ Other open files:
         yield { type: LlmEventType.Content, value: 'Done' };
       })();
       mockTurnRunFn.mockReturnValue(mockStream);
-      client['chat'] = {
-        addHistory: vi.fn(),
-        getHistory: vi.fn().mockReturnValue([]),
+      installChat({
         getHistoryShallow: vi.fn().mockReturnValue([]),
         setHistory,
         setSystemInstruction: vi.fn(),
         setTools: vi.fn(),
-      } as unknown as LlmChat;
+      });
 
       await collect(
         client.sendMessageStream(
@@ -11140,12 +11118,10 @@ Other open files:
           yield { type: LlmEventType.Content, value: 'Done' };
         })(),
       );
-      client['chat'] = {
-        addHistory: vi.fn(),
-        getHistory: vi.fn().mockReturnValue([]),
+      installChat({
         getHistoryShallow: vi.fn().mockReturnValue([]),
         setSystemInstruction: vi.fn(),
-      } as unknown as LlmChat;
+      });
 
       await collect(
         client.sendMessageStream(
@@ -11187,13 +11163,11 @@ Other open files:
           yield { type: LlmEventType.Content, value: 'Done' };
         })(),
       );
-      client['chat'] = {
-        addHistory: vi.fn(),
-        getHistory: vi.fn().mockReturnValue([]),
+      installChat({
         getHistoryShallow: vi.fn().mockReturnValue([]),
         setSystemInstruction: vi.fn(),
         setTools: vi.fn(),
-      } as unknown as LlmChat;
+      });
 
       await collect(
         client.sendMessageStream(
@@ -17055,10 +17029,11 @@ Other open files:
           }),
         ),
       );
-      // Avoid needing a real chat — the method calls getHistoryShallow().
-      (
-        client as unknown as { getHistoryShallow: () => unknown[] }
-      ).getHistoryShallow = () => [];
+      client['chat'] = {
+        getHistory: () => [],
+        getLastPromptTokenCount: () => 0,
+        getLastOutputTokenCount: () => 0,
+      } as unknown as LlmChat;
 
       const runBgTasks = (
         client as unknown as {

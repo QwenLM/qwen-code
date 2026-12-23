@@ -13,7 +13,6 @@ import {
   ensureAutoMemoryScaffold,
   ensureUserAutoMemoryScaffold,
 } from './store.js';
-import { incrementalExtractionEnabled } from './extract-cadence.js';
 import {
   runAutoMemoryExtractionByAgent,
   uncoveredParkedPrefix,
@@ -49,9 +48,9 @@ export interface AutoMemoryExtractResult {
     | 'cadence';
   systemMessage?: string;
   cursor: AutoMemoryExtractCursor;
-  /** The extractor ran and used a tool (read or wrote memory files). */
+  /** 提取器已读取或写入记忆，纯本地跳过不计入。 */
   extractorEngaged?: boolean;
-  /** Tool activity or a saved topic, independent of the replay cursor floor. */
+  /** 已消费的增量、工具活动或成功写入，独立于重放时的游标下限。 */
   madeGenuineProgress?: boolean;
 }
 
@@ -263,22 +262,19 @@ export async function runAutoMemoryExtract(
   const lateMismatch = getSessionMismatchResult(params.sessionId, config, now);
   if (lateMismatch) return lateMismatch;
 
-  let incremental;
-  if (incrementalExtractionEnabled()) {
-    const { extractIncrementally } = await import('./incremental-extract.js');
-    const tail = params.history.slice(startOffset);
-    const prefix = params.skippedHistory
-      ? uncoveredParkedPrefix(params.skippedHistory, tail)
-      : [];
-    incremental = await extractIncrementally(
-      config,
-      params.projectRoot,
-      params.sessionId,
-      prefix.length ? [...prefix, ...tail] : tail,
-      owner,
-      params.abortSignal,
-    );
-  }
+  const { extractIncrementally } = await import('./incremental-extract.js');
+  const tail = params.history.slice(startOffset);
+  const prefix = params.skippedHistory
+    ? uncoveredParkedPrefix(params.skippedHistory, tail)
+    : [];
+  const incremental = await extractIncrementally(
+    config,
+    params.projectRoot,
+    params.sessionId,
+    prefix.length ? [...prefix, ...tail] : tail,
+    owner,
+    params.abortSignal,
+  );
   const agentResult =
     incremental ??
     (await runAutoMemoryExtractionByAgent(

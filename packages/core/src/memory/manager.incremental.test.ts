@@ -6,6 +6,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MemoryManager } from './manager.js';
 import { runAutoMemoryExtract } from './extract.js';
+import {
+  autoMemoryRecallPart,
+  getAutoMemorySnapshot,
+} from './request-context.js';
 
 vi.mock('./extract.js', () => ({ runAutoMemoryExtract: vi.fn() }));
 
@@ -20,7 +24,6 @@ describe('incremental extraction scheduling', () => {
     });
   beforeEach(() => {
     vi.useFakeTimers();
-    vi.stubEnv('QWEN_CODE_MEMORY_INCREMENTAL_EXTRACT', '1');
     vi.mocked(runAutoMemoryExtract)
       .mockReset()
       .mockImplementation(async ({ history }) => ({
@@ -36,7 +39,6 @@ describe('incremental extraction scheduling', () => {
   afterEach(() => {
     manager.resetExtractStateForTests();
     vi.useRealTimers();
-    vi.unstubAllEnvs();
   });
 
   it('coalesces the next two turns after a write and retires the timer', async () => {
@@ -49,6 +51,29 @@ describe('incremental extraction scheduling', () => {
       vi.mocked(runAutoMemoryExtract).mock.lastCall?.[0].history,
     ).toHaveLength(3);
     expect(manager.pendingExtractTurns('s')).toBe(0);
+  });
+
+  it('ignores urgent cues from recalled text and catalog snapshots', async () => {
+    await schedule(['first']);
+    const prior = 'Always check the release notes.';
+    const result = await manager.scheduleExtract({
+      projectRoot: process.cwd(),
+      sessionId: 's',
+      belowCompactionWarn: true,
+      history: [
+        { role: 'user', parts: [{ text: 'first' }] },
+        {
+          role: 'user',
+          parts: [
+            { text: 'Check the build' },
+            autoMemoryRecallPart(prior),
+            getAutoMemorySnapshot([], prior)!,
+          ],
+        },
+      ],
+    });
+    expect(result.skippedReason).toBe('cadence');
+    expect(runAutoMemoryExtract).toHaveBeenCalledTimes(1);
   });
 
   it('flushes an idle snapshot exactly once', async () => {

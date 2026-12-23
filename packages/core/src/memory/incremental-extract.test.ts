@@ -6,12 +6,13 @@
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Config } from '../config/config.js';
-import {
-  extractIncrementally,
-  extractionStatements,
-} from './incremental-extract.js';
+import { extractionStatements } from './extraction-statements.js';
+import { extractIncrementally } from './incremental-extract.js';
 import { getAutoMemoryRoot, getUserAutoMemoryRoot } from './paths.js';
-import { autoMemoryRecallPart } from './request-context.js';
+import {
+  autoMemoryRecallPart,
+  getAutoMemorySnapshot,
+} from './request-context.js';
 import { parseAutoMemoryTopicDocument } from './structured-scan.js';
 
 const mocks = vi.hoisted(() => ({
@@ -106,24 +107,30 @@ describe('incremental memory extraction', () => {
         { role: 'model', parts: [{ text: 'not a user fact' }] },
       ]),
     ).toEqual(['keep']);
-    await ask('继续');
+    expect((await ask('继续'))?.extractorEngaged).not.toBe(true);
     expect(mocks.predict).not.toHaveBeenCalled();
   });
 
-  it('excludes recall by provenance and keeps identical user-authored text', () => {
+  it('excludes recall and catalogs by provenance and keeps identical user-authored text', () => {
     const text = 'The default build target is now mobile.';
     const recalled = autoMemoryRecallPart(text);
     expect(
       extractionStatements([
         { role: 'user', parts: [recalled] },
-        { role: 'user', parts: [{ text }, recalled] },
+        {
+          role: 'user',
+          parts: [{ text }, recalled, getAutoMemorySnapshot([], text)!],
+        },
       ]),
     ).toEqual([text]);
   });
 
   it('does not call tools for valid no-ops or duplicate facts', async () => {
     mocks.predict.mockResolvedValueOnce({ changes: [] });
-    expect((await ask())?.touchedTopics).toEqual([]);
+    expect(await ask()).toMatchObject({
+      touchedTopics: [],
+      extractorEngaged: true,
+    });
     const body = change.fact;
     mocks.load.mockResolvedValue([
       {
@@ -291,6 +298,85 @@ describe('incremental memory extraction', () => {
       const { content } = mocks.run.mock.calls[0][1].args;
       expect(content.trim().endsWith(full)).toBe(true);
       expect(content).not.toContain('Ticket 42');
+    },
+  );
+
+  it.each([
+    [
+      'For this repository the default branch is trunk.',
+      'For Orion the default branch is trunk.',
+      'default branch is',
+    ],
+    [
+      '按团队长期约定，所有变更都要复核。',
+      'Orion 的长期约定：所有变更都要复核。',
+      '长期约定',
+    ],
+  ])(
+    'keeps the original sentence when a routing label was added to %s',
+    async (original, fact, evidence) => {
+      mocks.predict.mockResolvedValue({
+        changes: [{ ...change, fact, evidence }],
+      });
+      await ask('Workspace Orion. ' + original + ' Check the build.');
+      expect(mocks.predict).toHaveBeenCalledOnce();
+      expect(
+        mocks.run.mock.calls[0][1].args.content.trim().endsWith(original),
+      ).toBe(true);
+      expect(mocks.run.mock.calls[0][1].args.content).not.toContain('Orion');
+    },
+  );
+
+  it('requests at most one fresh quote before any file operation', async () => {
+    const original = 'For every release use the blue checklist, notify QA.';
+    const paraphrased = {
+      ...change,
+      fact: 'For every release use the blue checklist, and notify QA.',
+    };
+    mocks.predict
+      .mockResolvedValueOnce({ changes: [paraphrased] })
+      .mockImplementationOnce(async () => {
+        expect(mocks.run).not.toHaveBeenCalled();
+        return { changes: [{ ...change, fact: original }] };
+      });
+    await ask(original);
+    expect(mocks.predict).toHaveBeenCalledTimes(2);
+    const [first, second] = mocks.predict.mock.calls.map((call) => call[1]);
+    expect(second.abortSignal).toBe(first.abortSignal);
+    expect(second.contents).toEqual(first.contents);
+    expect(second.systemInstruction).toContain('Quote correction');
+    expect(mocks.run).toHaveBeenCalledOnce();
+    expect(
+      mocks.run.mock.calls[0][1].args.content.trim().endsWith(original),
+    ).toBe(true);
+  });
+
+  it('does not request a second opinion on an invented source', async () => {
+    await expect(ask('Check the build.')).rejects.toThrow('missing source');
+    expect(mocks.predict).toHaveBeenCalledOnce();
+    expect(mocks.run).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    'The default is 42.',
+    'The default is 21 unless overridden.',
+    'The default is 21. The default is 42.',
+    'The default is pending. It is 21.',
+  ])(
+    'rejects changed values, missing conditions and ambiguous evidence in %s',
+    async (original) => {
+      mocks.predict.mockResolvedValue({
+        changes: [
+          {
+            ...change,
+            fact: 'For Orion the default is 21.',
+            evidence: 'default is',
+          },
+        ],
+      });
+      await expect(ask(original)).rejects.toThrow('missing source');
+      expect(mocks.predict).toHaveBeenCalledTimes(2);
+      expect(mocks.run).not.toHaveBeenCalled();
     },
   );
 

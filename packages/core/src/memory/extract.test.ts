@@ -16,6 +16,7 @@ import {
   getAutoMemoryIndexPath,
   getAutoMemoryRoot,
 } from './paths.js';
+import { extractIncrementally } from './incremental-extract.js';
 import { runAutoMemoryExtract } from './extract.js';
 import { runAutoMemoryExtractionByAgent } from './extractionAgentPlanner.js';
 import { ensureAutoMemoryScaffold } from './store.js';
@@ -27,7 +28,12 @@ import {
 import { refreshMemoryInstruction } from './refresh.js';
 import { getCacheSafeParamsSessionId } from '../agents/forkedAgent.js';
 
-vi.mock('./extractionAgentPlanner.js', () => ({
+// 模拟增量提取器将旧主题交回原提取器，保留真实的暂存历史去重逻辑。
+vi.mock('./incremental-extract.js', () => ({
+  extractIncrementally: vi.fn(),
+}));
+vi.mock('./extractionAgentPlanner.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./extractionAgentPlanner.js')>()),
   runAutoMemoryExtractionByAgent: vi.fn(),
 }));
 
@@ -107,9 +113,7 @@ describe('auto-memory extraction', () => {
   });
 
   it('consumes a valid incremental no-op and retries an unconfirmed tail', async () => {
-    vi.stubEnv('QWEN_CODE_MEMORY_INCREMENTAL_EXTRACT', '1');
-    const module = await import('./incremental-extract.js');
-    const execute = vi.spyOn(module, 'extractIncrementally');
+    const execute = vi.mocked(extractIncrementally);
     const params = {
       projectRoot,
       sessionId: 'session-1',
@@ -122,29 +126,20 @@ describe('auto-memory extraction', () => {
       touchedUserScope: false,
       hasToolActivity: false,
     };
-    try {
-      execute.mockResolvedValueOnce(empty);
-      expect((await runAutoMemoryExtract(params)).cursor.processedOffset).toBe(
-        1,
-      );
-      await runAutoMemoryExtract(params);
-      expect(execute).toHaveBeenCalledTimes(1);
-      const update = { role: 'user', parts: [{ text: 'new rule' }] };
-      params.history.push(update);
-      execute.mockRejectedValueOnce(new Error('invalid proposal'));
-      await expect(runAutoMemoryExtract(params)).rejects.toThrow(
-        'invalid proposal',
-      );
-      execute.mockResolvedValueOnce(empty);
-      expect((await runAutoMemoryExtract(params)).cursor.processedOffset).toBe(
-        2,
-      );
-      expect(execute.mock.lastCall?.[3]).toEqual([update]);
-      expect(runAutoMemoryExtractionByAgent).not.toHaveBeenCalled();
-    } finally {
-      execute.mockRestore();
-      vi.unstubAllEnvs();
-    }
+    execute.mockResolvedValueOnce(empty);
+    expect((await runAutoMemoryExtract(params)).cursor.processedOffset).toBe(1);
+    await runAutoMemoryExtract(params);
+    expect(execute).toHaveBeenCalledTimes(1);
+    const update = { role: 'user', parts: [{ text: 'new rule' }] };
+    params.history.push(update);
+    execute.mockRejectedValueOnce(new Error('invalid proposal'));
+    await expect(runAutoMemoryExtract(params)).rejects.toThrow(
+      'invalid proposal',
+    );
+    execute.mockResolvedValueOnce(empty);
+    expect((await runAutoMemoryExtract(params)).cursor.processedOffset).toBe(2);
+    expect(execute.mock.lastCall?.[3]).toEqual([update]);
+    expect(runAutoMemoryExtractionByAgent).not.toHaveBeenCalled();
   });
 
   it('updates cursor and avoids duplicate writes for repeated extraction', async () => {

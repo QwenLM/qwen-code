@@ -65,6 +65,7 @@ import {
 import { getAutoMemoryConsolidationLockPath } from './paths.js';
 import { ensureAutoMemoryScaffold } from './store.js';
 import { runAutoMemoryExtract } from './extract.js';
+import { extractionStatements } from './extraction-statements.js';
 import {
   measureDreamCompaction,
   type DreamCompactionPlan,
@@ -77,8 +78,7 @@ import {
 import {
   EXTRACT_CADENCE_MAX_PENDING_ENTRIES,
   EXTRACT_TAIL_ENTRIES,
-  extractSkipBudget,
-  incrementalExtractionEnabled,
+  getExtractNoopSkipTurns,
 } from './extract-cadence.js';
 import {
   runManagedAutoMemoryDream,
@@ -1238,7 +1238,6 @@ export class MemoryManager {
     if (owner) params = { ...params, projectMemoryOwner: owner };
     const prior = this.extractCadence.get(params.sessionId);
     if (
-      incrementalExtractionEnabled() &&
       prior &&
       (prior.projectRoot !== params.projectRoot ||
         !isDeepStrictEqual(prior.projectMemoryOwner, owner))
@@ -1304,9 +1303,10 @@ export class MemoryManager {
       );
       this.storeWith(record, {
         status: 'skipped',
-        progressText: incrementalExtractionEnabled()
-          ? 'Pending: combining recent turns for memory extraction.'
-          : 'Skipped: the last extraction saved nothing and recent turns still fit its window.',
+        progressText:
+          getExtractNoopSkipTurns() === 0
+            ? 'Pending: combining recent turns for memory extraction.'
+            : 'Skipped: the last extraction saved nothing and recent turns still fit its window.',
         metadata: {
           skippedReason: 'cadence',
           historyLength: params.history.length,
@@ -1452,23 +1452,21 @@ export class MemoryManager {
   }
 
   /**
-   * #13004: skip this turn's extraction only when the previous run for the
-   * session engaged with memory and saved nothing, the skip budget is not
-   * spent, every unprocessed entry still fits the next run's history tail as
-   * measured at skip time, and the prompt is
-   * below the compaction warning. A skip records the turn as pending for
-   * {@link flushPendingExtract} and leaves the cursor untouched.
+   * 默认在完成提取后合并一个普通回合。已有的空操作调度实验只在此前
+   * 读取过记忆且未写入时，按指定回合数暂存。两者均受上下文和内存限制，
+   * 暂存不推进游标，关闭会话时由 {@link flushPendingExtract} 处理。
    * Arming requires a completed run, so a skip can overlap this session's own
    * extraction when that run is a trailing request with older history, and also
    * when it is a direct run whose own gate returned false (see
    * {@link recordCadenceOutcome}).
    */
   private shouldSkipForCadence(params: ScheduleExtractParams): boolean {
-    const budget = extractSkipBudget();
+    const noopTurns = getExtractNoopSkipTurns();
+    const budget = noopTurns || 1;
     const state = this.extractCadence.get(params.sessionId);
-    if (budget === 0 || !state?.armed || state.skips >= budget) return false;
+    if (!state?.armed || state.skips >= budget) return false;
     // The pressure gate lives in `runExtract`, so a pressured turn can never
-    // fork. Recording it as a cadence skip would spend the experiment's budget
+    // fork. Recording it as a cadence skip would spend the skip budget
     // and park a snapshot on a turn that was never eligible to extract; let the
     // request through so `runExtract` records `memory_pressure` instead.
     if (this.isUnderMemoryPressure(params.config)) return false;
@@ -1492,19 +1490,13 @@ export class MemoryManager {
     ) {
       return false;
     }
-    if (incrementalExtractionEnabled()) {
-      const pending = params.history.slice(pendingFrom);
+    if (noopTurns === 0) {
+      const pending = extractionStatements(params.history.slice(pendingFrom));
       if (
-        pending.some(
-          (message) =>
-            message.role === 'user' &&
-            message.parts?.some(
-              (part) =>
-                part.text &&
-                /\b(?:remember|forget|always|never|correction|actually|instead|from now on)\b|记住|记下|更正|纠正|以后|长期|今后|改为|改成|永久|固定|约定|忘掉/iu.test(
-                  part.text,
-                ),
-            ),
+        pending.some((text) =>
+          /\b(?:remember|forget|always|never|correction|actually|instead|from now on)\b|记住|记下|更正|纠正|以后|长期|今后|改为|改成|永久|固定|约定|忘掉/iu.test(
+            text,
+          ),
         )
       )
         return false;
@@ -1566,10 +1558,6 @@ export class MemoryManager {
       }
     }
     if (startEpoch !== this.cadenceDiscardEpoch) return;
-    if (extractSkipBudget() === 0) {
-      this.extractCadence.delete(params.sessionId);
-      return;
-    }
     // A run that never forked because the runtime was under memory pressure
     // says nothing about the cadence: keep the arm and its remaining budget for
     // the next unpressured turn instead of taking the failed/unconsumed branch
@@ -1628,7 +1616,7 @@ export class MemoryManager {
       projectRoot: params.projectRoot,
       projectMemoryOwner: params.projectMemoryOwner,
       armed:
-        incrementalExtractionEnabled() ||
+        getExtractNoopSkipTurns() === 0 ||
         (result.extractorEngaged === true && result.touchedTopics.length === 0),
       ...(carry && carried?.timer && { timer: carried.timer }),
       skips: carry ? (carried?.skips ?? 0) : 0,
@@ -1652,7 +1640,7 @@ export class MemoryManager {
   /**
    * Runs one extraction for turns the cadence skipped, before an ACP session
    * close discards them. Other boundaries (compaction, `/clear`, `/resume`,
-   * `/branch`, process exit) do not flush: the experiment accepts losing up to
+   * `/branch`, process exit) do not flush: these boundaries can lose up to
    * N skipped turns there. The extraction reads the session's cache-safe
    * params and checks the live session id, so the caller awaits it while the
    * session is still current.
