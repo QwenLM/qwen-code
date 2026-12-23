@@ -271,6 +271,263 @@ export const COLLAB_MESSAGES_EN: Record<string, CollabMessage> = {
     'This join link uses plain HTTP. Tick “Allow plain HTTP” if this network is trusted, or use an HTTPS link.',
   'collab.runtime.joinCli': 'Or from a terminal on this computer:',
 };
+export const COLLAB_MESSAGES_JA: Record<string, CollabMessage> = {
+  'agents.description':
+    'タスク、Agent Teams、チャットでの @メンションによる共同作業に使う、再利用可能なエージェント定義を管理します。',
+  'collab.elapsed.seconds': (v) => `${v?.count ?? 0}s`,
+  'collab.elapsed.minutes': (v) => `${v?.minutes ?? 0}m ${v?.seconds ?? 0}s`,
+  'collab.run.queued': (v) =>
+    `${v?.agent} はキューに追加されており、空き次第開始します`,
+  'collab.run.queuedBehind': (v) =>
+    `${v?.agent} はキューに追加済み、${v?.count} 先行`,
+  'collab.run.stopping': (v) => `停止中 ${v?.agent}…`,
+  'collab.run.stalled': (v) =>
+    `${v?.agent} 進捗なし: ${v?.elapsed}。処理が止まっている可能性があります。`,
+  'collab.run.stop': '停止',
+  'collab.remote.openSession': 'セッションを開く',
+  'collab.remote.recentMessages': 'エージェントホストからの最近のメッセージ',
+  'collab.remote.unavailable':
+    'この接続ではリモートセッションを利用できません。',
+  'collab.remote.empty': 'まだメッセージがありません。',
+  'collab.run.retry': '再試行',
+  'collab.run.retrying': '再試行中…',
+  'collab.run.dismiss': '閉じる',
+  'collab.run.pendingRecord':
+    'この返信は、現在の返信が完了するとチャットに表示されます。',
+  'collab.session.working': (v) => `${v?.agent} は作業中…`,
+  'collab.session.thinking': (v) => `${v?.agent} は思考中…`,
+  'collab.session.awaitingApproval': (v) =>
+    `${v?.agent} はあなたの承認を待っています`,
+  'collab.session.offline': (v) => `${v?.agent} のランタイムはオフラインです`,
+  'collab.session.cancelled': (v) => `${v?.agent} は停止されました`,
+  'collab.session.stopAll': 'すべてのエージェントを停止',
+  'collab.squad.new': '新しいスクワッド',
+  'collab.squad.empty': 'スクワッドはまだありません。',
+  'collab.squad.name': '名前',
+  'collab.squad.nameHint': 'チャットでは @name として呼び出します',
+  'collab.squad.calledAs': (v) => `呼び出し名 @${v?.name} チャット内`,
+  'collab.squad.description': '説明 (任意)',
+  'collab.squad.instructions': 'リーダーへの指示（任意）',
+  'collab.squad.leader': 'リーダー',
+  'collab.squad.leads': 'リード',
+  'collab.squad.leaderPick': 'リーダーを選択',
+  'collab.squad.members': 'メンバー',
+  'collab.squad.role': 'ロール（任意）',
+  'collab.squad.save': 'スカッドを保存',
+  'collab.squad.edit': '編集',
+  'collab.squad.retire': '廃止',
+  'collab.squad.retireConfirm': (v) =>
+    `スクワッドを退役: "${v?.name}"? 履歴は保持されますが、新しい作業は受け付けません。`,
+  'collab.squad.retired': '廃止済み',
+  'collab.squad.needsLeader': '新しいリーダーが必要',
+  'collab.squad.leaderPaused': 'リーダーは一時停止中です',
+  'collab.squad.summary': (v) =>
+    `リーダー ${v?.leader} · ${v?.count} 名のメンバー`,
+  'collab.squad.engagement': (v) => `スクワッド ${v?.squad}`,
+  'collab.squad.memberWorking': '作業中',
+  'collab.squad.memberReplied': '返信済み',
+  'collab.squad.leaderDeciding': '判断中',
+  'collab.mention.squad': 'スカッド',
+  'collab.mention.noSession':
+    'このメッセージのセッションを開始できませんでした。もう一度お試しください。',
+  'collab.runtime.addTitle': 'ランタイムを追加',
+  'collab.runtime.addDescription':
+    '別のコンピューターでこのワークスペースの Qwen Code エージェントを実行できるようにします。',
+  'collab.runtime.replaceTitle': (v) => `置換 ${v?.name}`,
+  'collab.runtime.replaceDescription': (v) =>
+    `置換 ${v?.name} ワンタイム参加コマンドを使った新しいホストで。`,
+  'collab.runtime.replaceEffects':
+    '新しいホストが登録されると、古い認証情報は失効し、エージェントのバインディングは新しいホストに移行します。古いホストでのタスクの実行やキャンセルは失敗しますが、すでに確定処理中の結果は保持されます。',
+  'collab.runtime.replaceRecovery': (v) =>
+    `置換を再開中: ${v?.name} (${v?.id}）。リンクの有効期限が切れても、保留中の置き換えはキャンセルされず、移行済みのバインディングも元に戻りません。コマンドの有効期限が切れた場合は、ここで新しいコマンドを作成し、置き換え先のマシンで実行してください。`,
+  'collab.runtime.refreshReplacement': '置換コマンドを更新',
+  'collab.runtime.methodCommand': 'そこでコマンドを1つ実行',
+  'collab.runtime.methodExisting': 'アドレスとトークンを取得しました',
+  'collab.runtime.address':
+    '相手のコンピュータから見た、このコンピュータのアドレス',
+  'collab.runtime.addressHint':
+    '相手のコンピューターがこのアドレスに接続するため、そのコンピューターから到達できれば十分です。',
+  'collab.runtime.loopbackHint':
+    'localhost はこのコンピューターでのみ有効です。他のコンピューターからアクセスできるように、ネットワークアドレス（例: http://192.168.1.8:4170）を使用してください。',
+  'collab.runtime.generate': '参加コマンドを作成',
+  'collab.runtime.runThis':
+    '別のコンピューターで、プロジェクトフォルダー内で次を実行してください:',
+  'collab.runtime.noQwen':
+    'そこに Qwen Code がインストールされていない場合でも、こちらの方法が使えます:',
+  'collab.runtime.copy': 'コピー',
+  'collab.runtime.copied': 'コピーしました',
+  'collab.runtime.expires': (v) =>
+    `このリンクは 1 回のみ使用でき、失効までの残り時間は ${v?.minutes ?? 0} 分。`,
+  'collab.runtime.httpHint':
+    '平文の HTTP を使用するため、信頼できるネットワークでのみ使用してください。',
+  'collab.runtime.waiting': '接続を待っています…',
+  'collab.runtime.waitingFor': (v) =>
+    `${v?.seconds ?? 0}秒経過しています。接続すると自動的に更新されます。`,
+  'collab.runtime.closeKeepLink': '閉じる (リンクは引き続き有効です)',
+  'collab.runtime.connected': (v) => `${v?.name} は接続されています`,
+  'collab.runtime.replaced': (v) =>
+    `${v?.oldName} は次に置き換えられました ${v?.name}`,
+  'collab.runtime.replaceCompleted':
+    '古い認証情報を失効させ、エージェントのバインドを移行しました。古い実行中の処理は終了処理されました。すでに確定処理に入っていた結果は保持されています。',
+  'collab.runtime.offers': (v) => `提供: ${v?.programs}`,
+  'collab.runtime.done': '完了',
+  'collab.runtime.createAgentOn': (v) =>
+    `次の場所にエージェントを作成: ${v?.name}`,
+  'collab.runtime.remoteUrl': 'その Qwen Code のアドレス',
+  'collab.runtime.remoteToken': 'そのアクセストークン',
+  'collab.runtime.remoteCwd': 'そのコンピューター上のプロジェクトフォルダー',
+  'collab.runtime.program': 'プログラム',
+  'collab.runtime.allowHttp':
+    '平文の HTTP を許可する（信頼できるネットワークのみ。トークンとタスクは暗号化されません）',
+  'collab.runtime.connect': '接続',
+  'collab.share.title': (v) => `共有 ${v?.name}`,
+  'collab.share.description':
+    'トークンを持っている人なら誰でも、A2A 経由でこのエージェントに作業を送信できます。エージェントは現在割り当てられている場所で、そのランタイムのワークスペース内、現在の指示とツールを使って実行されます。このコンピューターと参加済みランタイムの間の移動を含む後からの設定変更は、すでに発行した共有にも適用されます。',
+  'collab.share.copy': 'コピー',
+  'collab.share.copied': 'コピーしました',
+  'collab.share.done': '完了',
+  'collab.share.create': 'リンクを作成',
+  'collab.share.endpoint': 'A2A エンドポイント',
+  'collab.share.token': 'トークン',
+  'collab.share.try': '試してみる',
+  'collab.share.once':
+    'トークンは今だけ表示されます。いつでもここで取り消せます。',
+  'collab.share.onceUntil': (v) =>
+    `トークンは今だけ表示されます。有効期限は ${v?.date}; いつでもここで取り消せます。`,
+  'collab.share.loopback':
+    'このアドレスはこのコンピューターでのみ動作します。呼び出し元が到達できるアドレスでWeb Shellを開いてから、共有を作成してください。',
+  'collab.share.active': (v) => `アクティブな共有 (${v?.count ?? 0})`,
+  'collab.share.until': (v) => `まで ${v?.date}`,
+  'collab.share.revoke': '取り消し',
+  'collab.agent.share': '共有',
+  'collab.tabs.agents': 'エージェント',
+  'collab.tabs.squads': 'スカッド',
+  'collab.tabs.runtime': 'ランタイム',
+  'collab.tabs.agentsHint':
+    'エージェントはあなたが作成するチームメイトです。それぞれが 1 つのプログラムを使ってランタイム上で動作します。任意の会話でエージェントを @ メンションすると参加させることができ、そのエージェントが他のエージェントを呼ぶこともできます。',
+  'collab.tabs.runtimeHint':
+    'ランタイムとは、エージェントが実行されるコンピュータのことです。このコンピュータと、リンクで参加したすべてのコンピュータが該当します。',
+  'collab.tabs.squadsHint':
+    'スカッドは、リーダーと、リーダーが作業を渡すエージェントの集まりです。どのチャットでもスカッドを @ すると、リーダーが作業を分割して結果を報告します。',
+  'collab.agent.new': '新しいエージェント',
+  'collab.agent.roles': 'ロールテンプレート',
+  'collab.agent.mentionIt': 'チャットでメンション',
+  'collab.agent.more': (v) => `その他の操作 ${v?.name}`,
+  'collab.agent.configure': '設定',
+  'collab.agent.pause': '一時停止',
+  'collab.agent.resume': '再開',
+  'collab.agent.retire': '廃止',
+  'collab.agent.retireConfirm': (v) =>
+    `退役 ${v?.name}? 追加の作業は不要です。メッセージはそのまま残り、名前も予約されたままになるため、他の人がその名前で投稿することはできません。`,
+  'collab.agent.joins': (v) => `次のチームに参加します: ${v?.project}.`,
+  'collab.agent.nameHelp':
+    '会話に表示されます。@name でメンションすると呼び出せます。',
+  'collab.agent.role': 'ロールから開始',
+  'collab.agent.roleNone': 'ロールなし',
+  'collab.agent.roleHint':
+    '.qwen/agents のロールが基本の指示とツールを提供します。以下に記入した内容は、それに加えて適用されます。',
+  'collab.agent.instructions': '作業指示（任意）',
+  'collab.agent.instructionsHint': '担当する役割と、結果の返し方。',
+  'collab.agent.description':
+    '他のエージェントがこれを呼び出すタイミング（任意）',
+  'collab.agent.concurrency': '同時に処理する会話数',
+  'collab.agent.concurrencyInvalid':
+    '同時実行する会話数は1〜8の範囲で指定してください。',
+  'collab.agent.runsOn': '実行先',
+  'collab.agent.thisComputer': 'このコンピュータ',
+  'collab.agent.cwdUnknown': 'フォルダーはまだ報告されていません',
+  'collab.agent.hostPersona':
+    'リモートエージェントは、ランタイムのモデルとここで指定した指示を使用します。ローカルでのロールとモデルの上書きは利用できません。',
+  'collab.agent.runsOnHint':
+    '参加したランタイムは、その名前の下に表示される独自のフォルダーで作業します。ここのファイルはそこへコピーされません。',
+  'collab.agent.programLocal': '参加したランタイムでのみ実行',
+  'collab.agent.programMissing': 'このランタイムでは見つかりません',
+  'collab.error.dispatchAfterSave': (v) =>
+    `変更は保存されましたが、バックグラウンド処理に失敗しました: ${v?.error}`,
+  'collab.agent.afterCreate': '会話内でメンションすると動作を開始します。',
+  'collab.noWorkspace':
+    'エージェントを使用するにはワークスペースを開いてください。',
+  'collab.agent.empty':
+    'まだエージェントがありません。作成してから、任意の会話で @ でメンションしてください。',
+  'collab.runtime.localNote':
+    'このコンピュータ。そのエージェントは Qwen Code を使用してこのワークスペースで実行されます。',
+  'collab.runtime.remoteNote':
+    'このワークスペースに参加した別のコンピューターです。割り当てられたエージェントはそのコンピューターで実行されます。',
+  'collab.runtime.programs': 'プログラム',
+  'collab.runtime.empty': 'ランタイムはまだありません。',
+  'collab.runtime.emptyHint':
+    'ランタイムを追加して別のコンピューターでエージェントを実行できるようにし、その上でエージェントを作成します。',
+  'collab.runtime.badAddress':
+    'http://192.168.1.8:4170 のようなアドレスを入力してください。',
+  'collab.run.failed': (v) => `${v?.agent} エラーで停止しました`,
+  'collab.run.steps': (v) => `実行者別ステップ: ${v?.agent}`,
+  'collab.mention.provider': 'エージェント',
+  'collab.mention.newAgent': '新しいエージェント…',
+  'collab.mention.noAttachments':
+    '添付ファイルはまだエージェントに送信できません。テキストを送信して開始してください。',
+  'collab.agentStatus.idle': 'アイドル',
+  'collab.agentStatus.working': '作業中',
+  'collab.agentStatus.offline': 'ランタイム オフライン',
+  'collab.agentStatus.error': '対応が必要',
+  'collab.agentStatus.paused': '一時停止中',
+  'collab.agentStatus.retired': '廃止済み',
+  'collab.sharedThreads': 'エージェントの連携',
+  'collab.approval.title': (v) =>
+    `${v?.agent} がツールを実行しようとしています`,
+  'collab.agent.waiting': (v) => `${v?.count} 待機中`,
+  'collab.form.cancel': 'キャンセル',
+  'collab.config.description': 'ロール',
+  'collab.config.descriptionHint':
+    '例: コードをレビューし、問題をリードに報告する',
+  'collab.config.instructions': '指示',
+  'collab.config.instructionsHint':
+    '作業の進め方と成果物。指示によってツールのアクセス範囲を広げることはできません。',
+  'collab.config.agentType': 'ロールテンプレート',
+  'collab.config.workspaceDefault': 'ワークスペースのデフォルト',
+  'collab.config.model': 'モデル',
+  'collab.config.maxRuns': '同時に処理する会話数',
+  'collab.config.note':
+    'フィールドを空欄にすると、ロールテンプレートのデフォルト値を使用します。',
+  'collab.config.save': '保存',
+  'collab.agentStatus.online': 'オンライン',
+  'collab.config.runtimes': '実行先',
+  'collab.config.runtimesHint':
+    'マシンを選択しない場合、このコンピューターで実行します。',
+  'collab.runtime.folder': '作業フォルダ',
+  'collab.runtime.agents': 'エージェント',
+  'collab.runtime.running': '実行中',
+  'collab.runtime.queued': '待機中',
+  'collab.runtime.technical': '技術的な詳細',
+  'collab.runtime.id': (v) => `ランタイム ID: ${v?.id}`,
+  'collab.runtime.sessions': (v) => `セッション: ${v?.count}`,
+  'collab.runtime.lastSeen': (v) => `最終ハートビート: ${v?.time}`,
+  'collab.runtime.replace': 'ホストを置換',
+  'collab.runtime.remove': '削除',
+  'collab.runtime.removeConfirm': (v) =>
+    `削除 “${v?.name}”？ そのマシンのみに割り当てられたエージェントはこのコンピュータに移動し、実行中の処理は停止します。`,
+  'collab.runtime.methodJoin': 'コーディネーターに参加',
+  'collab.runtime.joinDescription':
+    'このコンピューターを別の Qwen Code のランタイムにします: そちらの [ランタイム › ランタイムを追加] に表示される参加リンクとトークンを貼り付けてください。',
+  'collab.runtime.joinLink': '参加リンク',
+  'collab.runtime.joinToken': '参加トークン',
+  'collab.runtime.joinBadLink':
+    'これは参加リンクではありません。https://host:4170/join/<workspace> のような形式です。',
+  'collab.runtime.joinConnected': (v) =>
+    `このコンピュータが参加しました: ${v?.server} をランタイムとして使用します。`,
+  'collab.runtime.notSavedHere': (v) =>
+    `このコンピュータは参加しましたが、接続を保存できなかったため、再起動やワークスペースの再読み込み後は再接続されません${v?.error ? `: ${v.error}` : ''}.${v?.recorded === 'true' ? ' 同じ参加コマンドをもう一度実行して保存してください。' : ''}`,
+  'collab.runtime.notSavedThere': (v) =>
+    `そのコンピュータは接続されましたが、接続を保存できなかったため、再起動やワークスペースの再読み込み後は再接続されません${v?.error ? `: ${v.error}` : '.'}`,
+  'collab.runtime.joinTimedOut': (v) =>
+    `このコンピューターのデーモンから応答がありません${v?.error ? ` (${v.error})` : ''}。まだ参加中の可能性があります: コーディネーターで確認してください。参加していなかった場合は、同じ参加をもう一度試してください: デーモンがこの参加のトークンを記録していれば、そのまま続行します。拒否されたトークンには新しいトークンが必要です。`,
+  'collab.runtime.joinFailed': (v) =>
+    `このコンピュータの参加: ${v?.error ?? ''}`,
+  'collab.runtime.connectingHint':
+    'ランタイムを接続中… このページを離れる操作は、接続が完了するまで待機します。',
+  'collab.runtime.joinNeedsHttp':
+    'この参加リンクは平文の HTTP を使用しています。このネットワークを信頼できる場合は「平文の HTTP を許可」にチェックを入れるか、HTTPS のリンクを使用してください。',
+  'collab.runtime.joinCli': 'またはこのコンピューターのターミナルから:',
+};
 
 export const COLLAB_MESSAGES_ZH: Record<string, CollabMessage> = {
   'agents.description':

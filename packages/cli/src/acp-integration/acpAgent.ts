@@ -2029,7 +2029,11 @@ function resolveExistingProviderApiKey(
   // so a reconnect reads the key of the conversation model being connected and
   // only falls back to service entries when no conversation model matched.
   const conversation = matched.filter(
-    (model) => !model.imageOnly && !model.voiceOnly && !model.realtimeOnly,
+    (model) =>
+      !model.videoOnly &&
+      !model.imageOnly &&
+      !model.voiceOnly &&
+      !model.realtimeOnly,
   );
   if (
     !conversation.length &&
@@ -14365,27 +14369,12 @@ class QwenAgent implements Agent {
                 err,
               );
             }
-            const writtenPath =
-              session.getConfig().getOutputLanguageFilePath() ??
-              getOutputLanguageFilePath();
             const allSessions = [...this.sessions.values()];
             const results = await Promise.allSettled(
               allSessions.map(async (s) => {
                 const cfg = s.getConfig();
-                let sessionPath: string | undefined;
-                try {
-                  sessionPath = cfg.getOutputLanguageFilePath();
-                  if (sessionPath && sessionPath !== writtenPath) {
-                    updateOutputLanguageFile(settingValue, sessionPath);
-                  }
-                  if (!sessionPath) {
-                    writeOutputLanguageAndRegisterPath(settingValue, cfg);
-                  }
-                } catch (err) {
-                  debugLogger.warn(
-                    `Failed to write output-language.md for session ${s.getId()} (path=${sessionPath ?? 'global-default'}):`,
-                    err,
-                  );
+                if (!cfg.getOutputLanguageFilePath()) {
+                  cfg.setOutputLanguageFilePath(getOutputLanguageFilePath());
                 }
                 await cfg.refreshHierarchicalMemory();
                 await cfg.getLlmClient()?.refreshSystemInstruction();
@@ -14431,8 +14420,10 @@ class QwenAgent implements Agent {
           );
         }
 
+        const outputOnly =
+          params['scope'] === 'workspace' && params['outputOnly'] === true;
         try {
-          await setLanguageAsync(language);
+          if (!outputOnly) await setLanguageAsync(language);
         } catch (err) {
           debugLogger.warn('setLanguageAsync failed:', err);
           throw new RequestError(
@@ -14459,6 +14450,18 @@ class QwenAgent implements Agent {
           const results = await Promise.allSettled(
             allSessions.map(async (s) => {
               const cfg = s.getConfig();
+              if (outputOnly) {
+                if (cfg.getBareMode() || cfg.isSafeMode()) return;
+                const projectFile = path.join(
+                  cfg.storage.getQwenDir(),
+                  'output-language.md',
+                );
+                cfg.setOutputLanguageFilePath(
+                  (await fs.stat(projectFile).catch(() => undefined))?.isFile()
+                    ? projectFile
+                    : getOutputLanguageFilePath(),
+                );
+              }
               await cfg.refreshHierarchicalMemory();
               await cfg.getLlmClient()?.refreshSystemInstruction();
             }),
@@ -14970,6 +14973,28 @@ class QwenAgent implements Agent {
             throw new Error(`Unhandled task kind: ${exhaustive}`);
           }
         }
+      }
+      case SERVE_CONTROL_EXT_METHODS.retryVideoDownload: {
+        const { sessionId, taskId } = params;
+        const validId = (id: unknown): id is string =>
+          typeof id === 'string' && id.length > 0;
+        if (!validId(sessionId) || !validId(taskId)) {
+          throw RequestError.invalidParams(
+            undefined,
+            'Expected sessionId and taskId',
+          );
+        }
+        const config = this.sessionOrThrow(sessionId).getConfig();
+        if (!config.isTrustedFolder()) return { retried: false };
+        const manager = config.getVideoTaskManager();
+        if (
+          !manager
+            .list()
+            .some((task) => task.taskId === taskId && task.canRetry)
+        )
+          return { retried: false };
+        await manager.retryDownload(taskId);
+        return { retried: true };
       }
       case SERVE_CONTROL_EXT_METHODS.sessionWorkflowTaskAction: {
         const sessionId = params['sessionId'];
@@ -16741,7 +16766,9 @@ class QwenAgent implements Agent {
             if (config !== this.config) updateSubscriptionCatalog(config);
             config.setFastModel?.(merged.fastModel);
             config.setCompactionModel?.(merged.compactionModel);
+            config.setVisionModel?.(merged.visionModel);
             await config.setImageModel(merged.imageModel);
+            await config.setVideoModel?.(merged.videoModel);
             configsRefreshed += 1;
           } catch {
             configsFailed += 1;
@@ -16968,13 +16995,15 @@ class QwenAgent implements Agent {
 
             try {
               await config.setImageModel(newMerged.imageModel);
+              await config.setVideoModel?.(newMerged.videoModel);
             } catch (err) {
               debugLogger.warn(
-                `reload: setImageModel failed for session ${id}: ${err}`,
+                `reload: generation model selection failed for session ${id}: ${err}`,
               );
             }
             config.setFastModel?.(newMerged.fastModel);
             config.setCompactionModel?.(newMerged.compactionModel);
+            config.setVisionModel?.(newMerged.visionModel);
 
             const reloadSwitch = resolveHotReloadModelSwitch(
               changed,
@@ -19080,7 +19109,9 @@ class QwenAgent implements Agent {
         baseUrlLayers.syncHostConfig(this, config, settings.merged);
         config.setFastModel?.(settings.merged.fastModel);
         config.setCompactionModel?.(settings.merged.compactionModel);
+        config.setVisionModel?.(settings.merged.visionModel);
         await config.setImageModel(settings.merged.imageModel);
+        await config.setVideoModel?.(settings.merged.videoModel);
         if (options.deferWorkspaceActivation !== true) {
           const envReload = reloadWorkspaceEnvironment(
             this.config.getTargetDir(),

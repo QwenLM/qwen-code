@@ -224,8 +224,10 @@ budget baseline，还要恢复最新已提交 usage/model-metrics ledger，避�
 
 恢复沿用已经提交的绝对 `input.accepted.deadline`，准备替代请求不能开启新的
 `deadlineMs` 时段。如果 admission 已提交但 prepared-request 快照尚未提交，
-首个模型切片保持拒绝。覆盖这一更早窗口需要另一个持久初始 Turn preparation
-plan，请求快照本身不提供该能力。
+本步骤保持拒绝，因为请求快照不覆盖这一更早窗口。后续的
+[2026-12-22-hosted-first-model-start-recovery](2026-12-22-hosted-first-model-start-recovery.zh-CN.md)
+补上了它，且不需要另一个持久的 preparation plan：只要 journal 能证明除输入之外没有
+任何内容生效，就重新启动该 Turn。
 
 ### 5.2 只重发保存的未完成请求
 
@@ -463,7 +465,7 @@ pruning 都另行处理。
 
 本机取消立即触发 abort。若持久化追加失败，接口返回 503：当前进程停止，但取消尚未持久化，需要重试后才能依赖替代进程恢复。清理按请求的 Turn 区分其它 Turn 的债务，只有确认原 owner 释放后才清除持有租约标记。wake 输入 ID 使用与普通 acquire 相同的路径安全 Runtime 映射。暂时清理故障继续阻止新工作，直到 attachment 重试成功后解除清理阻塞。
 
-准备请求时，防御性克隆限定为 64 KiB；超限的借用视图由 Hosted publisher 同步序列化并拒绝保存，不予保留。恢复的 generation 配置只在其请求期间生效，历史恢复执行常规 registry 对账。Hosted 引用闭包校验在每个事务中共享一次引用 memo 与已验证资源缓存；引用元数据冲突检查和完整事务 census 仍保持生效。
+准备请求时，交给 Hosted publisher 的是当前会话的借用视图。publisher 在请求发出前同步将其序列化，拒绝保存超限的结果，并且从不保留该视图。恢复的 generation 配置只在其请求期间生效，历史恢复执行常规 registry 对账。Hosted 引用闭包校验在每个事务中共享一次引用 memo 与已验证资源缓存；引用元数据冲突检查和完整事务 census 仍保持生效。
 
 ## 复审修正：请求意图与清理可用性（2026-10-12）
 

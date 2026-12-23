@@ -19,7 +19,10 @@ import {
 import { tmpdir } from 'node:os';
 import { delimiter, join, resolve } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { computeManagedRuntimeInputKey } from '../../.github/scripts/managed-runtime-manifest.mjs';
+import {
+  computeManagedRuntimeInputKey,
+  parseRuntimePinMarker,
+} from '../../.github/scripts/managed-runtime-manifest.mjs';
 
 const repoRoot = resolve('.');
 const releaseStepScriptPath = resolve('.github/scripts/run-release-step.sh');
@@ -122,14 +125,14 @@ function setupBuildWorkspace(manifestContent, jarBytes) {
   mkdirSync(bin);
   mkdirSync(join(dir, 'packages/managed-agent-server'), { recursive: true });
   mkdirSync(join(dir, 'packages/sdk-java/qwencode'), { recursive: true });
-  mkdirSync(join(dir, 'packages/cli/src/serve'), { recursive: true });
+  mkdirSync(join(dir, 'packages/serve/src'), { recursive: true });
   writeFileSync(
     join(dir, 'packages/managed-agent-server/pom.xml'),
     '<project/>',
   );
   writeFileSync(join(dir, 'packages/sdk-java/qwencode/pom.xml'), '<project/>');
   writeFileSync(
-    join(dir, 'packages/cli/src/serve/managed-runtime-manifest.json'),
+    join(dir, 'packages/serve/src/managed-runtime-manifest.json'),
     manifestContent,
   );
   mkdirSync(join(dir, '.release-workflow'), { recursive: true });
@@ -165,7 +168,7 @@ function setupBuildWorkspace(manifestContent, jarBytes) {
       'add',
       'packages/managed-agent-server/pom.xml',
       'packages/sdk-java/qwencode/pom.xml',
-      'packages/cli/src/serve/managed-runtime-manifest.json',
+      'packages/serve/src/managed-runtime-manifest.json',
     ],
     { cwd: dir },
   );
@@ -281,7 +284,7 @@ fi
 
       // Manually pinned manifest must fail fast before invoking mvn.
       writeFileSync(
-        join(dir, 'packages/cli/src/serve/managed-runtime-manifest.json'),
+        join(dir, 'packages/serve/src/managed-runtime-manifest.json'),
         pinned,
       );
       writeFileSync(mvnLog, '');
@@ -380,9 +383,9 @@ exit 1
       const inputKey = 'e'.repeat(64);
       const { runtimeDir, jarName, jarBytes, jarSha, shaText } =
         createRuntimeFixture(dir, '1.2.3');
-      mkdirSync(join(dir, 'packages/cli/src/serve'), { recursive: true });
+      mkdirSync(join(dir, 'packages/serve/src'), { recursive: true });
       writeFileSync(
-        join(dir, 'packages/cli/src/serve/managed-runtime-manifest.json'),
+        join(dir, 'packages/serve/src/managed-runtime-manifest.json'),
         `${JSON.stringify(
           {
             schemaVersion: 1,
@@ -494,7 +497,13 @@ exit 1
         { cwd: dir, encoding: 'utf8', env: baseEnv },
       );
       expect(stageRes.status, stageRes.stderr + stageRes.stdout).toBe(0);
-      expect(readFileSync(notesCapture, 'utf8')).toContain(runtimeMarker);
+      const capturedNotes = readFileSync(notesCapture, 'utf8');
+      expect(capturedNotes).toContain(runtimeMarker);
+      expect(parseRuntimePinMarker(capturedNotes, '1.2.3')).toEqual({
+        version: '1.2.3',
+        inputKey,
+        jarSha256: jarSha,
+      });
       const manifestSha = readFileSync(ghOutput, 'utf8').match(
         /^draft_manifest_sha256=([a-f0-9]{64})$/m,
       )?.[1];

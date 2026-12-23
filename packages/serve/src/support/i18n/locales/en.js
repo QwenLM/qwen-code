@@ -8,6 +8,13 @@
 // The key serves as both the translation key and the default English text
 
 export default {
+  Usage: 'Usage',
+  Account: 'Account',
+  'Subscription plan': 'Subscription plan',
+  'Remaining credits': 'Remaining credits',
+  'Credits exhausted': 'Credits exhausted',
+  'Estimated weekly reset': 'Estimated weekly reset',
+  'Weekly reset': 'Weekly reset',
   user: 'user',
   assistant: 'assistant',
   thinking: 'thinking',
@@ -313,6 +320,7 @@ export default {
   'toolDisplayName.ReadMcpResource': 'toolDisplayName.ReadMcpResource',
   'toolDisplayName.McpEvents': 'toolDisplayName.McpEvents',
   'toolDisplayName.SubscribeMcpEvent': 'toolDisplayName.SubscribeMcpEvent',
+  'toolDisplayName.VideoGen': 'toolDisplayName.VideoGen',
   'toolDisplayName.ImageGen': 'toolDisplayName.ImageGen',
   'toolDisplayName.DownsampleImage': 'toolDisplayName.DownsampleImage',
   'toolDisplayName.DownscaleVideo': 'toolDisplayName.DownscaleVideo',
@@ -2697,8 +2705,10 @@ export default {
     '(Use ↑ ↓ arrows to navigate, Enter to select, Ctrl+C to exit)\n',
   'Switch to plan mode or exit plan mode':
     'Switch to plan mode or exit plan mode',
-  'Set how hard reasoning-capable models think ({{tiers}}); mapped and clamped per provider.':
-    'Set how hard reasoning-capable models think ({{tiers}}); mapped and clamped per provider.',
+  'Set the reasoning effort for the current model.':
+    'Set the reasoning effort for the current model.',
+  'The current model does not expose reasoning effort tiers.':
+    'The current model does not expose reasoning effort tiers.',
   'Choose the output style that shapes how responses are written ({{styles}}, or a custom style name).':
     'Choose the output style that shapes how responses are written ({{styles}}, or a custom style name).',
   'It is saved but does not apply while this workspace is untrusted.':

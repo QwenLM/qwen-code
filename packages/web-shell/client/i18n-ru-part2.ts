@@ -385,6 +385,8 @@ export const RU_PART2: Record<
   'restartRecovery.inFlight': 'Процесс прерван',
   'restartRecovery.daemonShutdown': 'Перезапуск daemon',
   'restartRecovery.interrupted': 'Прервано',
+  'restartRecovery.circuitBroken':
+    'Автопродолжение остановлено после серии сбоев. Проверьте задачу перед продолжением или пропуском.',
   'restartRecovery.cancellationNeedsConversation':
     'Откройте разговор, чтобы подтвердить отмену.',
   'restartRecovery.notContinuable': 'Задача больше не ждёт восстановления.',

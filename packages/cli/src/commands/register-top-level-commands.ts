@@ -68,7 +68,9 @@ export async function registerTopLevelCommands(
     import('./hooks.js').then((module) => module.hooksCommand),
   );
   await register(commandMetadata.channel, () =>
-    import('./channel.js').then((module) => module.channelCommand),
+    import('@qwen-code/serve/support/commands/channel.js').then(
+      (module) => module.channelCommand,
+    ),
   );
   await register(commandMetadata.board, () =>
     import('./board.js').then((module) => module.boardCommand),

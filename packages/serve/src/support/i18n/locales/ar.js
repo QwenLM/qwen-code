@@ -24,6 +24,13 @@ function arPlural(count, zero, one, two, few, many, other) {
 }
 
 export default {
+  Usage: 'الاستخدام',
+  Account: 'الحساب',
+  'Subscription plan': 'خطة الاشتراك',
+  'Remaining credits': 'الرصيد المتبقي',
+  'Credits exhausted': 'نفد الرصيد',
+  'Estimated weekly reset': 'التجديد الأسبوعي المتوقع',
+  'Weekly reset': 'التجديد الأسبوعي',
   user: 'مستخدم',
   assistant: 'مساعد',
   thinking: 'تفكير',
@@ -343,6 +350,7 @@ export default {
   'toolDisplayName.ReadMcpResource': 'قراءة مورد MCP',
   'toolDisplayName.McpEvents': 'عرض أحداث MCP',
   'toolDisplayName.SubscribeMcpEvent': 'الاشتراك في حدث MCP',
+  'toolDisplayName.VideoGen': 'توليد فيديو',
   'toolDisplayName.ImageGen': 'توليد صورة',
   'toolDisplayName.DownsampleImage': 'تقليل دقة الصورة',
   'toolDisplayName.DownscaleVideo': 'تقليل دقة الفيديو',
@@ -2642,8 +2650,10 @@ export default {
     '(استخدم الأسهم ↑ ↓ للتنقل، وEnter للاختيار، وCtrl+C للخروج)\n',
   'Switch to plan mode or exit plan mode':
     'التبديل إلى وضع التخطيط أو الخروج منه',
-  'Set how hard reasoning-capable models think ({{tiers}}); mapped and clamped per provider.':
-    'ضبط عمق تفكير النماذج القادرة على الاستدلال ({{tiers}})؛ يتم تحويله وتقييده حسب كل مزوّد.',
+  'Set the reasoning effort for the current model.':
+    'اضبط مستوى الاستدلال للنموذج الحالي.',
+  'The current model does not expose reasoning effort tiers.':
+    'لا يدعم النموذج الحالي اختيار مستوى الاستدلال.',
   'Choose the output style that shapes how responses are written ({{styles}}, or a custom style name).':
     'اختر نمط الإخراج الذي يحدد أسلوب كتابة الردود ({{styles}}، أو اسم نمط مخصص).',
   'It is saved but does not apply while this workspace is untrusted.':

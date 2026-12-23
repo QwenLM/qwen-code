@@ -1595,6 +1595,10 @@ describe('built-in Generated UI admission', () => {
             ?.getAttribute('data-generated-ui-save'),
         ).toBe('saved'),
       );
+      // A working save stays out of sight.
+      expect(
+        container.querySelector('[data-generated-ui-save]')!.className,
+      ).toBe('sr-only');
       await expect(
         request({ method: 'qwen-code/other', params: {} }),
       ).rejects.toThrow();
@@ -1623,6 +1627,7 @@ describe('built-in Generated UI admission', () => {
       read.resolve({ cardId: CARD, revision: 3, value: [1] });
       await expect(loading).rejects.toThrow('Request timed out');
       expect(unavailable).not.toBeNull();
+      expect(unavailable!.closest('.sr-only')).toBeNull();
       await request({
         method: 'qwen-code/generated-ui-state/save',
         params: { value: [2] },
