@@ -286,7 +286,7 @@ describe('PrActionTemplatesEditor standalone behavior', () => {
       container.querySelector('[data-pr-action-template-add-form]'),
     ).toBeNull();
   });
-  it('ships complete 5-language copy with valid Traditional Chinese glyphs in zh-TW', () => {
+  it('ships complete copy for every Web Shell language with valid Traditional Chinese glyphs in zh-TW', () => {
     for (const language of WEB_SHELL_LANGUAGES) {
       const pack = prActionTemplatesMessages[language];
       for (const [key, value] of Object.entries(pack)) {

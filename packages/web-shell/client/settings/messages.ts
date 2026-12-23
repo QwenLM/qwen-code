@@ -1092,6 +1092,10 @@ export const SETTINGS_MESSAGES_JA: Record<string, SettingsMessage> = {
   'settings.option.tools.workflowSizeGuideline.small': '小（agent 5 未満）',
   'settings.option.tools.workflowSizeGuideline.unrestricted':
     '制限なし（指針を出さない）',
+  'settings.label.serve.sessionPrWatch.actions':
+    'PR アクション プロンプト テンプレート',
+  'settings.description.serve.sessionPrWatch.actions':
+    'PR イベントと任意のロールをキーとするカスタム プロンプト テンプレート。自動 PR 配信と入力欄の PR 提案バーで共有され、再起動なしで即時適用されます。ユーザー スコープのみ。',
 };
 
 export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {

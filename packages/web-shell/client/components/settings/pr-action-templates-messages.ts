@@ -131,4 +131,26 @@ export const prActionTemplatesMessages: Record<
       'تؤدي إضافة القالب الأول إلى تحويل تسليم مراقبة PR إلى وضع القوالب؛ لن تُسلَّم الأحداث التي لا تطابق قالباً إلى الجلسات المرتبطة بالأدوار.',
     modeSwitchConfirm: 'إضافة وتبديل',
   },
+  ja: {
+    empty:
+      'カスタムテンプレートはまだありません。組み込みのプロンプトが使用されています。',
+    addTemplate: 'テンプレートを追加',
+    keyLabel: 'イベント / ロールキー',
+    templateLabel: 'プロンプトテンプレート',
+    templatePlaceholder:
+      '例: %repo% #%pr% を確認し、プッシュ前に修正を検証する。',
+    variablesHint: '変数: %repo% %pr% %url% %event% %sender% %role% %%',
+    save: '保存',
+    saving: '保存中…',
+    cancel: 'キャンセル',
+    remove: '削除',
+    confirmRemove: '削除を確認',
+    emptyError: 'プロンプトテンプレートは空にできません。',
+    tooLongError: 'プロンプトテンプレートは 2000 文字を超えられません。',
+    invalidKeyError: '認識されない PR イベントまたはロールキーです。',
+    allKeysConfigured: 'サポートされるすべてのキーが設定済みです。',
+    modeSwitchWarning:
+      '最初のテンプレートを追加すると、PR ウォッチの配信がテンプレートマッピングモードに切り替わります。一致するテンプレートのないイベントは、ロールが紐付けられたセッションに配信されなくなります。',
+    modeSwitchConfirm: '追加して切り替え',
+  },
 };

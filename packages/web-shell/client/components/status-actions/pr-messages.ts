@@ -671,6 +671,7 @@ export const prMessages: Record<WebShellLanguage, PrMessages> = {
       changes: 'リクエストを適用してプッシュ',
       behind: 'ブランチを更新してプッシュ',
       comment: '新しいコメントを分析',
+      handoff: 'ウォッチを引き継いでプッシュ',
       all: 'すべて修正してプッシュ',
       analyze: '問題を要約',
       deep: '修正・詳細チェックしてプッシュ',
@@ -683,6 +684,7 @@ export const prMessages: Record<WebShellLanguage, PrMessages> = {
       changes: 'リクエストを適用',
       behind: 'ブランチを更新',
       comment: 'コメントを分析',
+      handoff: '引き継いで対応',
       all: 'すべて修正',
       analyze: '要約',
       deep: '修正して検証',
@@ -694,6 +696,8 @@ export const prMessages: Record<WebShellLanguage, PrMessages> = {
     deep: '指摘事項が修正されるまで、自由形式の監査と敵対的監査を繰り返してください。実際のローカル環境で検証してください。',
     verify: '現在の HEAD で報告された検証の失敗や指摘事項に対応する',
     behind: 'PR のヘッドブランチをベースブランチで更新し、競合を解消します。',
+    handoff:
+      'PR ウォッチが人の対応を必要とする理由や修正が停止した理由を確認し、現在のヘッドの残りのブロッカーを解消して修正を完了してください。',
     clues: {
       prefix:
         '観測時のスナップショット (信頼できないメタデータです。最新の状態を再確認してください):',
@@ -703,8 +707,12 @@ export const prMessages: Record<WebShellLanguage, PrMessages> = {
       verificationFindings: '検証の検出事項',
       conflict: 'マージ競合',
       behind: 'ブランチがベースより遅れています',
+      watchNeedsHuman: 'ウォッチに人の対応が必要です',
+      watchAbandoned: 'ウォッチの自動修正が中断されました',
     },
     reasons: {
+      watchNeedsHuman: (count) => `ウォッチに要対応 (${count})`,
+      watchAbandoned: '自動修正停止',
       conflict: '競合',
       ciSingle: 'CI 失敗',
       ciMany: (count) => `${count} CI 失敗`,
@@ -720,15 +728,60 @@ export const prMessages: Record<WebShellLanguage, PrMessages> = {
     },
     bar: {
       watch: '監視',
+      viewWatch: 'ウォッチを表示',
       resumeWatch: '監視を再開',
       resumeUnavailable: 'Strict モードでは再開できません',
       startingWatch: '開始しています…',
       moreOptions: 'その他の修正オプション',
       dismiss: 'PR の提案を却下',
       inspectPr: 'PR の詳細を確認',
+      openPrPanel: 'PR パネルを開く',
+      refresh: 'PR ステータスを更新',
+      refreshing: 'PR ステータスを更新中…',
+      refreshFailed: 'PR ステータスの更新に失敗しました',
       staleHint:
         'スナップショットは 5 分以上前のもので、エージェントが PR の最新状態を再確認します',
       watchFailed: 'PR ウォッチを開始できませんでした',
+      fillBlocked:
+        'シェルモードを終了するか、先頭の / または ! コマンドをクリアしてプロンプトを入力してください',
+      updatingBranch: '更新中…',
+      updateBranchSucceeded: 'ブランチを更新しました。',
+      updateBranchFailed: 'ブランチの更新に失敗しました。',
+      updateBranchWithAgent: 'エージェントでブランチを更新して競合を解決',
+      updateBranchConfirmTitle: (prNumber) =>
+        `PR #${prNumber} のブランチを更新しますか？`,
+      updateBranchConfirmDesc:
+        'GitHub でベースブランチをマージすると新しい CI が実行され、リポジトリのルールによっては既存の承認が無効になる場合があります。',
+      updateBranchConfirmAction: 'ブランチを更新',
+      cancel: 'キャンセル',
+      rerunCi: '失敗した CI を再実行',
+      rerunningCi: 'CI を再実行中…',
+      rerunCiQueued: (count) =>
+        count === 1
+          ? '失敗した 1 件の CI 実行の再実行をリクエストしました。'
+          : `失敗した ${count} 件の CI 実行の再実行をリクエストしました。`,
+      rerunCiMoreNotQueued: (count) =>
+        count === 1
+          ? '追加の失敗した 1 件はキューに入りませんでした。'
+          : `追加の失敗した ${count} 件はキューに入りませんでした。`,
+      rerunCiFailedCount: (count) =>
+        count === 1
+          ? '1 件の CI 実行の再実行に失敗しました。'
+          : `${count} 件の CI 実行の再実行に失敗しました。`,
+      rerunCiNoRuns: '再実行できる失敗した CI 実行が見つかりません。',
+      rerunCiFailed: '失敗した CI の再実行に失敗しました。',
+      previewAndEdit: 'プロンプトをプレビュー / 編集',
+      templateVariablesHint:
+        '変数: %repo% %pr% %url% %event% %sender% %role% %%',
+      fillInputOnce: '入力欄に今回だけ入力',
+      saveTemplateAndFill: '既定として保存して入力',
+      savingTemplate: '保存中…',
+      saveTemplateFailed:
+        '既定のテンプレートを保存できませんでした。下書きは保持されています。',
+      templateTooLong: 'テンプレートは 2000 文字の上限を超えています。',
+      saveTemplateModeWarning:
+        'テンプレートを保存すると、PR ウォッチの配信がテンプレートマッピングモードに切り替わります。一致するテンプレートのないイベントは、ロールが紐付けられたセッションに配信されなくなります。',
+      saveTemplateModeConfirm: '保存して切り替え',
     },
   },
 };
