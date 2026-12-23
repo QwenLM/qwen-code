@@ -569,6 +569,10 @@ import {
   resolveArtifactWorkspaceOwner,
   useArtifactWorkspaceTarget,
 } from './components/artifacts/useArtifactWorkspaceTarget';
+import {
+  filePreviewId,
+  resolveDaemonFileScope,
+} from './components/artifacts/daemon-workspace-files';
 import { retireStaleWorkspaceArtifacts } from './components/artifacts/workspace/stale-workspace-artifacts';
 import { statWorkspaceFile } from './utils/workspace-file-guard.js';
 import {
@@ -5007,9 +5011,8 @@ export function App({
   // re-runs (branch change, focus, poll) keep the live value to avoid flicker.
   const gitStatusWorkspaceCwdRef = useRef<string | undefined>(undefined);
   /** Worktree metadata for the current session (set after creation). */
-  const [sessionWorktree, setSessionWorktree] = useState<
-    { slug: string; path: string; branch: string } | undefined
-  >(undefined);
+  const [sessionWorktree, setSessionWorktree] =
+    useState<DaemonSessionSummary['worktree']>(undefined);
   /** Branch metadata for the current session (set after creation with branch mode). */
   const [sessionBranch, setSessionBranch] = useState<
     { name: string; baseBranch: string } | undefined
@@ -6120,12 +6123,31 @@ export function App({
     sideTaskRestoreAvailable &&
     connection.capabilities?.features.includes('session_archive_idle_guard') ===
       true;
+  const fileScope = resolveDaemonFileScope(
+    workspace.capabilities,
+    panelWorkspaceCwd,
+    connection.sessionId,
+    sessionWorktree?.path,
+    workspaceCapabilitiesReady &&
+      daemonAvailable &&
+      workspaceContextActive &&
+      activeWorkspaceCwd === panelWorkspaceCwd &&
+      effectiveSessionContext.cwd === panelWorkspaceCwd &&
+      (!connection.sessionId
+        ? gitModeIntent.mode !== 'worktree' &&
+          !sessionWorktree &&
+          !currentSessionSummary
+        : !pendingSessionContext &&
+          connection.status === 'connected' &&
+          worktreeResolvedSessionId === connection.sessionId &&
+          currentSessionSummary?.sessionId === connection.sessionId &&
+          currentSessionSummary.workspaceCwd === panelWorkspaceCwd &&
+          !currentSessionSummary.worktree?.worktreeRemoved &&
+          !sessionWorktree?.worktreeRemoved &&
+          currentSessionSummary.worktree?.path === sessionWorktree?.path),
+  );
   const filesAvailable =
-    workspaceContextActive &&
-    rightPanelItems.includes('files') &&
-    Boolean(
-      resolveArtifactWorkspaceOwner(workspace.capabilities, panelWorkspaceCwd),
-    );
+    rightPanelItems.includes('files') && Boolean(fileScope);
   const webPreviewAvailable =
     workspaceContextActive && rightPanelItems.includes('webPreview');
   const trajectoryAvailable = rightPanelItems.includes('trajectory');
@@ -8925,18 +8947,14 @@ export function App({
     [getDefaultReviewPanelWidth],
   );
   const openFilesPanel = useCallback(() => {
-    const owner = resolveArtifactWorkspaceOwner(
-      workspace.capabilities,
-      panelWorkspaceCwd,
-    );
-    if (!filesAvailable || !owner) return;
+    if (!filesAvailable || !fileScope) return;
     rememberArtifactPanelTrigger();
     const tab: ArtifactPanelTab = {
-      id: `files:${owner.id ?? owner.cwd}`,
+      id: fileScope.id,
       kind: 'files',
       title: t('files.title'),
-      workspaceCwd: owner.cwd,
-      workspaceId: owner.id,
+      workspaceCwd: fileScope.workspaceCwd,
+      workspaceId: fileScope.workspaceId,
     };
     setArtifactPanelTabs((tabs) =>
       tabs.some((item) => item.id === tab.id) ? tabs : [...tabs, tab],
@@ -8947,12 +8965,11 @@ export function App({
     );
     setArtifactPanelOpen(true);
   }, [
-    panelWorkspaceCwd,
+    fileScope,
     filesAvailable,
     getMaxArtifactPanelWidth,
     rememberArtifactPanelTrigger,
     t,
-    workspace.capabilities,
   ]);
   const openSubagentPanelForSession = useCallback(
     (tool: ACPToolCall, sessionId: string, workspaceCwd?: string) => {
@@ -9315,6 +9332,7 @@ export function App({
       change: TurnOutputFileChange | string,
       previewWorkspaceCwd?: string,
       previewWorkspaceId?: string,
+      filesTabId?: string,
     ) => {
       const path = typeof change === 'string' ? change : change.path;
       const previewContent =
@@ -9322,7 +9340,9 @@ export function App({
           ? undefined
           : getFileChangePreviewContent(change);
       const tab: ArtifactPanelTab = {
-        id: `file:${previewWorkspaceCwd ?? ''}:${path}`,
+        id: filesTabId
+          ? filePreviewId(filesTabId, path)
+          : `file:${previewWorkspaceCwd ?? ''}:${path}`,
         kind: 'file',
         title: displayPath(path, previewWorkspaceCwd),
         workspacePath: path,
@@ -27740,6 +27760,7 @@ export function App({
     reviewChanges,
     selectedReviewPath,
     workspaceCwd: panelWorkspaceCwd || '',
+    fileScope,
     currentSessionId: connection.sessionId ?? undefined,
     currentModel: currentModel || undefined,
     loading: artifactsLoading,

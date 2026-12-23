@@ -604,12 +604,39 @@ describe('workspace-qualified core REST', () => {
     }
   });
 
-  it('advertises the workspace-qualified core REST capability', async () => {
+  it('advertises and honors the selected workspace Files REST capability', async () => {
     const h = await makeHarness();
     try {
       const res = await request(h.app).get('/capabilities').set('Host', host());
       expect(res.status).toBe(200);
       expect(res.body.features).toContain('workspace_qualified_rest_core');
+      const secondary = res.body.workspaces.find(
+        (item: { id: string }) => item.id === h.secondaryId,
+      );
+      expect(secondary.scopedFiles).toBe(true);
+      const { workspaceGeneration, cwd } = secondary;
+      const scope = { workspaceGeneration, cwd, sessionId: 'draft' };
+      const files = `/workspaces/${h.secondaryId}/files/file`;
+      const bytes = await request(h.app)
+        .get(`${files}/bytes`)
+        .set('Host', host())
+        .query({ ...scope, path: 'target.txt' })
+        .expect(200);
+      await request(h.app)
+        .post(`${files}/write`)
+        .set('Host', host())
+        .query(scope)
+        .send({
+          mode: 'replace',
+          expectedHash: bytes.body.hash,
+          path: 'target.txt',
+          content: 'changed',
+        })
+        .expect(200);
+      const read = (cwd: string) =>
+        fsp.readFile(path.join(cwd, 'target.txt'), 'utf8');
+      expect(await read(h.secondaryCwd)).toBe('changed');
+      expect(await read(h.primaryCwd)).toBe('primary');
     } finally {
       await fsp.rm(h.scratch, { recursive: true, force: true });
     }

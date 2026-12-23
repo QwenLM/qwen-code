@@ -143,6 +143,15 @@ export function registerCapabilitiesRoutes(
         ssh: entry.current?.runtime.routeFileSystemFactory.sshWorkspace,
         trusted,
         workspaceGeneration: activeRuntime?.generationGuard?.id,
+        scopedFiles: Boolean(
+          trusted &&
+            !deps.hostedHarness &&
+            features.includes('workspace_file_write') &&
+            activeRuntime?.generationGuard?.id &&
+            activeRuntime.provenance !== 'live-conversation' &&
+            activeRuntime.routeFileSystemFactory.forFileScope &&
+            !activeRuntime.routeFileSystemFactory.sshWorkspace,
+        ),
         crossWorkspaceSessionReferences: canSearchSessionReferences(entry),
         agentCollaborationEnabled: agentCollaborationFeature
           ? trusted &&
@@ -195,6 +204,7 @@ export function registerCapabilitiesRoutes(
         snapshot.entry.primary,
         snapshot.trusted,
         snapshot.workspaceGeneration ?? null,
+        snapshot.scopedFiles,
         snapshot.crossWorkspaceSessionReferences,
         snapshot.agentCollaborationEnabled ?? null,
         snapshot.workflowsEnabled,
@@ -284,6 +294,7 @@ export function registerCapabilitiesRoutes(
           ...(snapshot.workspaceGeneration
             ? { workspaceGeneration: snapshot.workspaceGeneration }
             : {}),
+          ...(snapshot.scopedFiles ? { scopedFiles: true } : {}),
           ...(snapshot.crossWorkspaceSessionReferences
             ? { crossWorkspaceSessionReferences: true }
             : {}),

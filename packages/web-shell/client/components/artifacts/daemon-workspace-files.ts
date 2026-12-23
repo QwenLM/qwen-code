@@ -1,0 +1,269 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { useLayoutEffect, useMemo, useRef } from 'react';
+import type {
+  DaemonCapabilities,
+  DaemonClient,
+  DaemonWorkspaceFileBytes,
+  DaemonWorkspaceFileWriteResult,
+} from '@qwen-code/sdk/daemon';
+import {
+  resolveArtifactWorkspaceOwner,
+  type ArtifactWorkspaceActions,
+  type ArtifactWorkspaceTarget,
+} from './artifact-workspace-target.js';
+import {
+  WorkspaceFileConflict,
+  type WorkspaceFileEdit,
+} from './workspace-file-edit.js';
+
+const MAX_BYTES = 256 * 1024;
+const HASH = /^sha256:[0-9a-f]{64}$/;
+
+export function resolveDaemonFileScope(
+  capabilities: DaemonCapabilities | undefined,
+  workspaceCwd: string | undefined,
+  sessionId: string | undefined,
+  worktreePath: string | undefined,
+  ready: boolean,
+) {
+  const owner = resolveArtifactWorkspaceOwner(capabilities, workspaceCwd);
+  if (
+    !ready ||
+    !owner?.id ||
+    !capabilities ||
+    sessionId === 'draft' ||
+    sessionId === ''
+  )
+    return null;
+  const entry = capabilities.workspaces?.find((item) => item.id === owner.id);
+  if (!entry || entry.kind === 'live' || import.meta.env.MODE === 'transcript')
+    return null;
+  const scoped = entry.scopedFiles === true;
+  const generation = entry.workspaceGeneration;
+  if (
+    worktreePath !== undefined &&
+    (!sessionId || !worktreePath || worktreePath === owner.cwd || !scoped)
+  )
+    return null;
+  if (
+    scoped &&
+    (typeof generation !== 'string' ||
+      !generation ||
+      entry.ssh ||
+      !capabilities.features.includes('workspace_qualified_rest_core') ||
+      !capabilities.features.includes('workspace_file_bytes') ||
+      !capabilities.features.includes('workspace_file_read'))
+  )
+    return null;
+  const cwd = worktreePath ?? owner.cwd;
+  return {
+    id: worktreePath
+      ? `files:${JSON.stringify([owner.id, sessionId, cwd])}`
+      : `files:${owner.id}`,
+    workspaceId: owner.id,
+    workspaceCwd: owner.cwd,
+    cwd,
+    query:
+      scoped && generation
+        ? new URLSearchParams({
+            sessionId: sessionId ?? 'draft',
+            cwd,
+            workspaceGeneration: generation,
+          }).toString()
+        : undefined,
+    writable: scoped && capabilities.features.includes('workspace_file_write'),
+  };
+}
+
+export type DaemonFileScope = ReturnType<typeof resolveDaemonFileScope>;
+
+export function filePreviewId(scopeId: string, path: string) {
+  return `files-preview:${JSON.stringify([scopeId, path])}`;
+}
+
+function decodeSnapshot(path: string, bytes: DaemonWorkspaceFileBytes) {
+  if (
+    bytes.kind !== 'file_bytes' ||
+    bytes.path !== path ||
+    bytes.offset !== 0 ||
+    bytes.truncated !== false ||
+    bytes.sizeBytes !== bytes.returnedBytes ||
+    bytes.sizeBytes > MAX_BYTES ||
+    typeof bytes.hash !== 'string' ||
+    !HASH.test(bytes.hash) ||
+    typeof bytes.contentBase64 !== 'string' ||
+    bytes.contentBase64.length > Math.ceil(MAX_BYTES / 3) * 4
+  ) {
+    throw new Error('Expected a complete workspace file');
+  }
+  const raw = atob(bytes.contentBase64);
+  if (raw.length !== bytes.sizeBytes || raw.includes('\0'))
+    throw new Error('Invalid workspace text');
+  const text = new TextDecoder('utf-8', {
+    fatal: true,
+    ignoreBOM: true,
+  }).decode(Uint8Array.from(raw, (ch) => ch.charCodeAt(0)));
+  return { text, hash: bytes.hash };
+}
+
+export function createDaemonFileActions(
+  client: Pick<DaemonClient, 'workspaceJsonRequest'>,
+  workspaceId: string,
+  query: string,
+  assertCurrent: () => void,
+) {
+  const request = async <T>(
+    route: string,
+    path: string,
+    options?: { offset?: number; maxBytes?: number },
+    signal?: AbortSignal,
+    body?: unknown,
+  ) => {
+    assertCurrent();
+    signal?.throwIfAborted();
+    const params = new URLSearchParams(query);
+    if (!body) params.set('path', path);
+    if (options?.offset !== undefined)
+      params.set('offset', String(options.offset));
+    if (options?.maxBytes !== undefined)
+      params.set('maxBytes', String(options.maxBytes));
+    const method = body ? 'POST' : 'GET';
+    try {
+      return await client.workspaceJsonRequest<T>(
+        encodeURIComponent(workspaceId),
+        `/files/${route}?${params}`,
+        `${method} /workspaces/:workspace/files/${route}`,
+        { mode: 'rest', method, body, signal },
+      );
+    } finally {
+      assertCurrent();
+      signal?.throwIfAborted();
+    }
+  };
+  const reads: Pick<
+    ArtifactWorkspaceActions,
+    'listDirectory' | 'readWorkspaceFile' | 'readFileBytes' | 'stat'
+  > = {
+    listDirectory: (path) => request('list', path),
+    stat: (path) => request('stat', path),
+    readWorkspaceFile: (path, options) => request('file', path, options),
+    readFileBytes: (path, options) => request('file/bytes', path, options),
+  };
+  const edit: WorkspaceFileEdit = {
+    async read(path, signal) {
+      const bytes = await request<DaemonWorkspaceFileBytes>(
+        'file/bytes',
+        path,
+        { offset: 0, maxBytes: MAX_BYTES },
+        signal,
+      );
+      return decodeSnapshot(path, bytes);
+    },
+    async save(path, snapshot, text) {
+      const size = new TextEncoder().encode(text).length;
+      if (
+        !HASH.test(snapshot.hash) ||
+        size > MAX_BYTES ||
+        text.includes('\0') ||
+        /[\uD800-\uDFFF]/u.test(text)
+      )
+        throw new Error('Invalid workspace text');
+      let result: DaemonWorkspaceFileWriteResult;
+      try {
+        result = await request<DaemonWorkspaceFileWriteResult>(
+          'file/write',
+          path,
+          undefined,
+          undefined,
+          {
+            path,
+            mode: 'replace',
+            expectedHash: snapshot.hash,
+            content: text,
+          },
+        );
+      } catch (error) {
+        const failure = error as {
+          status?: number;
+          body?: { errorKind?: string };
+        };
+        if (
+          (failure?.status === 409 &&
+            failure.body?.errorKind === 'hash_mismatch') ||
+          (failure?.status === 404 &&
+            failure.body?.errorKind === 'path_not_found')
+        ) {
+          throw new WorkspaceFileConflict();
+        }
+        throw error;
+      }
+      if (
+        result.kind !== 'file_write' ||
+        result.mode !== 'replace' ||
+        result.created !== false ||
+        result.path !== path ||
+        result.sizeBytes !== size ||
+        !HASH.test(result.hash)
+      ) {
+        throw new Error('Workspace write was not confirmed');
+      }
+      return { hash: result.hash };
+    },
+  };
+  return { reads, edit };
+}
+
+export function useDaemonWorkspaceFiles(
+  target: ArtifactWorkspaceTarget | undefined,
+  scope: DaemonFileScope | undefined,
+  client: DaemonClient,
+) {
+  const { query, writable, workspaceId, cwd, workspaceCwd } = scope ?? {};
+  const actions =
+    target?.workspaceId === workspaceId && target?.workspaceCwd === workspaceCwd
+      ? target?.actions
+      : undefined;
+  const current = useRef<object | undefined>(undefined);
+  const binding = useMemo(() => {
+    if (!query || !actions || !workspaceId) return undefined;
+    const token = {};
+    const { reads, edit } = createDaemonFileActions(
+      client,
+      workspaceId,
+      query,
+      () => {
+        if (current.current !== token)
+          throw new Error('Workspace files are no longer available');
+      },
+    );
+    const { listScheduledTasks, updateScheduledTask, deleteScheduledTask } =
+      actions;
+    return {
+      token,
+      actions: {
+        ...(cwd === workspaceCwd
+          ? actions
+          : { listScheduledTasks, updateScheduledTask, deleteScheduledTask }),
+        ...reads,
+      },
+      edit: writable ? edit : undefined,
+    };
+  }, [actions, client, cwd, query, workspaceCwd, workspaceId, writable]);
+  useLayoutEffect(() => {
+    current.current = binding?.token;
+    return () => {
+      current.current = undefined;
+    };
+  }, [binding]);
+  if (scope === undefined) return target;
+  if (!scope || !target || !actions) return undefined;
+  if (!query) return target;
+  return binding
+    ? { ...target, actions: binding.actions, edit: binding.edit }
+    : undefined;
+}

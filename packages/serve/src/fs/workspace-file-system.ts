@@ -381,6 +381,7 @@ export interface WriteTextAtomicOptions extends WriteTextFileOptions {
   mode: AtomicWriteMode;
   expectedHash?: ContentHash;
   lineEnding?: 'crlf' | 'lf';
+  assertFileScope?: (resolved: string) => void;
 }
 
 export interface WriteTextAtomicOutcome {
@@ -517,6 +518,7 @@ export interface WorkspaceFileSystem {
 export interface WorkspaceFileSystemFactory {
   readonly sshWorkspace?: import('@qwen-code/qwen-code-core/services/ssh-workspace.js').SshWorkspace;
   forRequest(ctx: RequestContext): WorkspaceFileSystem;
+  forFileScope?(cwd: string): WorkspaceFileSystemFactory;
   assertCanWrite(): void;
   /** Optional so existing custom factories remain workspace-only by default. */
   writeSameHostToolText?(
@@ -606,10 +608,14 @@ export function createWorkspaceFileSystemFactory(
   const pathLocks = deps.pathLocks ?? new PathMutexRegistry();
   const newFileMode: NewFileModePolicy = deps.newFileMode ?? 'owner';
 
-  const forRequest = (ctx: RequestContext): WorkspaceFileSystem =>
+  const forRequest = (
+    ctx: RequestContext,
+    root?: WorkspaceRoot,
+  ): WorkspaceFileSystem =>
     new WorkspaceFileSystemImpl({
-      primaryWorkspace,
-      workspaces: getWorkspaces(),
+      primaryWorkspace: root?.path ?? primaryWorkspace,
+      workspaces: root ? [root] : getWorkspaces(),
+      scoped: Boolean(root),
       trusted: deps.trusted,
       audit,
       ctx,
@@ -625,6 +631,13 @@ export function createWorkspaceFileSystemFactory(
       assertTrustedForIntent(deps.trusted, 'write');
     },
     forRequest,
+    forFileScope(cwd) {
+      const root = { path: cwd, ignore: getWorkspaces()[0]!.ignore };
+      return {
+        assertCanWrite: this.assertCanWrite,
+        forRequest: (ctx) => forRequest(ctx, root),
+      };
+    },
     async writeSameHostToolText(ctx, request) {
       try {
         deps.generationGuard?.assertOpen();
@@ -810,6 +823,7 @@ interface WorkspaceRoot {
 
 interface ImplDeps {
   primaryWorkspace: string;
+  scoped: boolean;
   workspaces: readonly WorkspaceRoot[];
   trusted: boolean;
   audit: AuditPublisher;
@@ -872,6 +886,21 @@ class WorkspaceFileSystemImpl implements WorkspaceFileSystem {
         this.deps.workspaces.map((workspace) => workspace.path),
         intent,
       );
+      if (
+        this.deps.scoped &&
+        (path.isAbsolute(input) ||
+          input.split(/[\\/]/).includes('..') ||
+          resolved !== path.resolve(this.deps.primaryWorkspace, input) ||
+          path
+            .relative(this.deps.primaryWorkspace, resolved)
+            .split(path.sep)
+            .some((part) => /^(\.git|\.qwen-session)$/i.test(part)))
+      ) {
+        throw new FsError(
+          'path_outside_workspace',
+          'Expected a relative path without symlinks or checkout metadata',
+        );
+      }
       this.deps.generationGuard?.assertOpen();
       return resolved;
     } catch (err) {
@@ -1425,17 +1454,35 @@ class WorkspaceFileSystemImpl implements WorkspaceFileSystem {
           if (opts.mode === 'create') {
             await assertCreateTargetAbsent(p as string);
           }
-          this.deps.generationGuard?.assertOpen();
-          const meta = mergeWriteMeta(existingMeta, opts);
-          const result = await atomicWriteTextResolvedFile({
+          const assertGenerationOpen = () => {
+            this.deps.generationGuard?.assertOpen();
+            opts.assertFileScope?.(p);
+          };
+          assertGenerationOpen();
+          const meta: ReadMeta = this.deps.scoped
+            ? {
+                encoding: 'utf-8',
+                bom: content.startsWith('\uFEFF'),
+                lineEnding: detectLineEnding(content),
+              }
+            : mergeWriteMeta(existingMeta, opts);
+          const input = {
             target: p,
             content,
             mode: opts.mode,
             expectedHash: opts.expectedHash,
             meta,
             newFileModeBits: resolveNewFileModeBits(this.deps.newFileMode),
-            assertGenerationOpen: () => this.deps.generationGuard?.assertOpen(),
-          });
+            assertGenerationOpen,
+          };
+          // The editor supplies the entire UTF-8 document including BOM and
+          // mixed endings. Even an explicit LF hint normalizes .bat files.
+          const result = this.deps.scoped
+            ? await atomicPublishResolvedFile({
+                ...input,
+                buf: Buffer.from(content),
+              })
+            : await atomicWriteTextResolvedFile(input);
           const verdict = this.ignoreVerdict(p, 'file');
           if (verdict.ignored) meta.matchedIgnore = verdict.category;
           meta.sizeBytes = result.sizeBytes;
