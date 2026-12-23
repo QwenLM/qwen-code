@@ -4,7 +4,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { ArrowLeftIcon, ChevronDownIcon, ChevronRightIcon } from 'lucide-react';
 import {
   createDaemonTranscriptState,
@@ -31,7 +38,10 @@ import { Input } from '../ui/input';
 import { WebShellTranscript } from '../WebShellTranscript';
 import { InboxAutopilotControl } from './InboxAutopilotControl';
 import type { CaseWakeContext } from './inbox-case-wake';
-import type { InboxAskManualHandoff } from './inbox-ask-context';
+import type {
+  InboxAnalysisRequestGate,
+  InboxAskManualHandoff,
+} from './inbox-ask-context';
 import { InboxScheduler, type Bucket } from './InboxScheduler';
 import type { InboxDecisionSnapshot } from './use-inbox-decision-snapshot';
 
@@ -289,6 +299,7 @@ export function InboxAgent({
   manualHandoff,
   analysisSequence,
   advanceAnalysisSequence,
+  analysisRequestGate,
 }: {
   onEvents?: () => void;
   onExitInbox?: () => void;
@@ -304,6 +315,7 @@ export function InboxAgent({
   manualHandoff?: InboxAskManualHandoff & { seq: number };
   analysisSequence?: number;
   advanceAnalysisSequence?: () => number;
+  analysisRequestGate?: InboxAnalysisRequestGate;
   client: DaemonClient;
   initial: InboxAgentInitial;
   workspaces?: readonly DaemonWorkspaceCapability[];
@@ -371,11 +383,41 @@ export function InboxAgent({
   const latestSequenceRef = useRef(analysisSequence ?? 0);
   latestSequenceRef.current = analysisSequence ?? latestSequenceRef.current;
 
+  const selectedModel = initial.models.some((entry) => entry.id === model)
+    ? model
+    : '';
+  const resetModelResult = useCallback(() => {
+    pending.current?.abort();
+    pending.current = null;
+    setBusy(false);
+    if (result && result === manualHandoff?.result) {
+      advanceAnalysisSequence?.();
+    }
+    planGenRef.current += 1;
+    setResult(undefined);
+    setSource(undefined);
+    setFailed(false);
+    setSelectedActionIds(new Set());
+    setActionOutcomes({});
+    setExecuteError(false);
+  }, [advanceAnalysisSequence, manualHandoff?.result, result]);
+
   useEffect(() => {
-    if (userSelectedModel.current || model) return;
-    const next = resolveDefaultModelId(initial);
-    if (next) setModel(next);
-  }, [initial, model]);
+    const stillValid = Boolean(
+      model && initial.models.some((entry) => entry.id === model),
+    );
+    if (stillValid) return;
+    if (model) {
+      userSelectedModel.current = false;
+      resetModelResult();
+      setModel(resolveDefaultModelId(initial));
+      return;
+    }
+    if (!userSelectedModel.current) {
+      const next = resolveDefaultModelId(initial);
+      if (next) setModel(next);
+    }
+  }, [initial, model, resetModelResult]);
 
   useEffect(() => {
     if (!manualHandoff || manualHandoff.seq <= appliedHandoffRef.current) {
@@ -525,18 +567,25 @@ export function InboxAgent({
     selectedExecutableIds.length === runnableExecutableIds.length;
 
   async function submit() {
-    if (!model || pending.current || executingRef.current) return;
+    if (!selectedModel || pending.current || executingRef.current) return;
     const controller = new AbortController();
+    const requestToken = analysisRequestGate?.begin();
     pending.current = controller;
     setBusy(true);
     setFailed(false);
     const text = question.trim();
     try {
       const reply = await client.analyzeInbox(
-        { modelServiceId: model, ...(text ? { question: text } : {}) },
+        { modelServiceId: selectedModel, ...(text ? { question: text } : {}) },
         controller.signal,
       );
       if (controller.signal.aborted) return;
+      if (
+        requestToken !== undefined &&
+        !analysisRequestGate?.isCurrent(requestToken)
+      ) {
+        return;
+      }
       const committedSequence = advanceAnalysisSequence?.();
       if (committedSequence !== undefined) {
         resultSeqRef.current = committedSequence;
@@ -582,10 +631,18 @@ export function InboxAgent({
       );
       setExpandedGroupKeys(new Set());
     } catch {
-      if (!controller.signal.aborted) setFailed(true);
+      if (
+        !controller.signal.aborted &&
+        (requestToken === undefined ||
+          analysisRequestGate?.isCurrent(requestToken))
+      ) {
+        setFailed(true);
+      }
     } finally {
-      pending.current = null;
-      if (!controller.signal.aborted) setBusy(false);
+      if (pending.current === controller) {
+        pending.current = null;
+        if (!controller.signal.aborted) setBusy(false);
+      }
     }
   }
 
@@ -1455,20 +1512,11 @@ export function InboxAgent({
             <select
               className="h-9 w-full rounded-md border bg-background px-2 text-foreground"
               aria-label={t('eventInbox.agent.model')}
-              value={model}
+              value={selectedModel}
               disabled={busy || executing}
               onChange={(event) => {
                 userSelectedModel.current = true;
-                if (result && result === manualHandoff?.result) {
-                  advanceAnalysisSequence?.();
-                }
-                planGenRef.current += 1;
-                setResult(undefined);
-                setSource(undefined);
-                setFailed(false);
-                setSelectedActionIds(new Set());
-                setActionOutcomes({});
-                setExecuteError(false);
+                resetModelResult();
                 setModel(event.target.value);
               }}
             >
@@ -1496,7 +1544,10 @@ export function InboxAgent({
                 value={question}
                 onChange={(event) => setQuestion(event.target.value)}
               />
-              <Button type="submit" disabled={!model || busy || executing}>
+              <Button
+                type="submit"
+                disabled={!selectedModel || busy || executing}
+              >
                 {busy
                   ? t('common.loading')
                   : question.trim()
@@ -1562,7 +1613,10 @@ export function SourcePreview({
     };
   }, [client, source]);
   return (
-    <div className="flex min-h-0 min-w-0 flex-1 flex-col border-s">
+    <div
+      className="flex min-h-0 min-w-0 flex-1 flex-col border-s"
+      data-vaul-no-drag
+    >
       <header className="flex items-center gap-2 border-b p-3">
         <Button
           size="icon-sm"

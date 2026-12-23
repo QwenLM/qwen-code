@@ -14,6 +14,11 @@ export interface InboxAskManualHandoff {
   analysisSequence?: number;
 }
 
+export interface InboxAnalysisRequestGate {
+  begin(): number;
+  isCurrent(token: number): boolean;
+}
+
 export interface InboxAskSelectedTarget {
   kind?: 'case' | 'event';
   eventKind?: string;

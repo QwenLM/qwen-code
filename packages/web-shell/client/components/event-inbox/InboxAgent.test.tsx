@@ -252,6 +252,80 @@ describe('InboxAgent Copilot UI', () => {
     eq([sel2.value, btn('Analyze').disabled], ['', true]);
   });
 
+  it('resets an unavailable manual model after agent state refresh', async () => {
+    const client = mkClient();
+    client.analyzeInbox.mockResolvedValueOnce(mkAnalysis());
+    const { rerender } = render(
+      wrap(client, mkInit({ defaultModelId: 'model-a' })),
+    );
+    const sel = screen.getByRole('combobox') as HTMLSelectElement;
+    expect(sel.value).toBe('model-a');
+    rerender(
+      wrap(
+        client,
+        mkInit({
+          models: [{ id: 'model-b', label: 'Model B' }],
+          defaultModelId: 'model-b',
+        }),
+      ),
+    );
+    expect(sel.value).toBe('model-b');
+    fireEvent.change(screen.getByLabelText('Ask about these events…'), {
+      target: { value: 'Use refreshed model' },
+    });
+    click(btn('Ask'));
+    await screen.findByTestId('inbox-agent-action-plan');
+    expect(client.analyzeInbox).toHaveBeenCalledWith(
+      { modelServiceId: 'model-b', question: 'Use refreshed model' },
+      expect.any(AbortSignal),
+    );
+  });
+
+  it('does not let an aborted request clear the pending controller of a newer analysis', async () => {
+    const client = mkClient();
+    const first = Promise.withResolvers<Sdk.DaemonInboxAnalysis>();
+    const second = Promise.withResolvers<Sdk.DaemonInboxAnalysis>();
+    client.analyzeInbox
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise);
+    const init = mkInit({ defaultModelId: 'model-a' });
+    const onClose = vi.fn();
+    let seq = 0;
+    const view = () => (
+      <I18nProvider language="en">
+        <InboxAgent
+          client={client as unknown as Sdk.DaemonClient}
+          initial={init}
+          workspaces={WS}
+          narrow={false}
+          onClose={onClose}
+          analysisSequence={seq}
+        />
+      </I18nProvider>
+    );
+    const { rerender } = render(view());
+    click(btn('Analyze'));
+    const firstSignal = client.analyzeInbox.mock.calls[0]?.[1] as AbortSignal;
+    seq = 1;
+    rerender(view());
+    expect(firstSignal.aborted).toBe(true);
+    click(btn('Analyze'));
+    const secondSignal = client.analyzeInbox.mock.calls[1]?.[1] as AbortSignal;
+    expect(secondSignal.aborted).toBe(false);
+    await act(async () => {
+      first.resolve(mkAnalysis({ answer: 'Stale first answer' }));
+      await Promise.resolve();
+    });
+    seq = 2;
+    rerender(view());
+    expect(secondSignal.aborted).toBe(true);
+    await act(async () => {
+      second.resolve(mkAnalysis({ answer: 'Stale second answer' }));
+      await Promise.resolve();
+    });
+    expect(screen.queryByTestId('inbox-agent-action-plan')).toBeNull();
+  });
+
   it('renders stats, checklist, plain-text prompt preview, read-only escalations, execute double-submit guard, and undo', async () => {
     const client = mkClient();
     client.analyzeInbox.mockResolvedValueOnce(mkAnalysis());

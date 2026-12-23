@@ -496,6 +496,50 @@ describe('EventInboxPanel Ask AI integration', () => {
     expect(mockClient.executeInboxActions).not.toHaveBeenCalled();
   });
 
+  it('keeps the newest analysis when manual and drawer requests overlap', async () => {
+    mocks.scopedSessions = [makeSession()];
+    const manual = Promise.withResolvers<DaemonInboxAnalysis>();
+    const drawer = Promise.withResolvers<DaemonInboxAnalysis>();
+    mockClient.analyzeInbox
+      .mockReturnValueOnce(manual.promise)
+      .mockReturnValueOnce(drawer.promise);
+
+    await act(async () => {
+      renderPanel();
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Inbox Agent' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Analyze' }));
+    fireEvent.click(screen.getByTestId('event-inbox-ask-ai-button'));
+    fireEvent.change(screen.getByTestId('inbox-ask-input'), {
+      target: { value: 'Latest drawer question' },
+    });
+    fireEvent.click(screen.getByTestId('inbox-ask-submit'));
+    expect(mockClient.analyzeInbox).toHaveBeenCalledTimes(2);
+
+    await act(async () => {
+      drawer.resolve(
+        makeAnalysis({
+          answer: 'Drawer latest answer',
+          actions: [action('act-drawer-latest')],
+        }),
+      );
+      manual.resolve(
+        makeAnalysis({
+          answer: 'Manual older answer',
+          actions: [action('act-manual-older')],
+        }),
+      );
+      await Promise.resolve();
+    });
+
+    expect(screen.getByTestId('inbox-ask-answer').textContent).toContain(
+      'Drawer latest answer',
+    );
+    expect(screen.getByTestId('inbox-ask-open-manual')).toBeTruthy();
+    expect(screen.queryByText(/Manual older answer/)).toBeNull();
+    expect(mockClient.executeInboxActions).not.toHaveBeenCalled();
+  });
+
   it('sends registered workspace ids and event kinds for selected queue events without local paths', async () => {
     mocks.scopedSessions = [
       makeSession({

@@ -110,6 +110,7 @@ import type {
 import { InboxAgent, useInboxAgent } from './InboxAgent';
 import { InboxAskDrawer } from './InboxAskDrawer';
 import type {
+  InboxAnalysisRequestGate,
   InboxAskManualHandoff,
   InboxAskScope,
   InboxAskTarget,
@@ -221,6 +222,16 @@ export function EventInboxPanel({
     analysisSequenceRef.current += 1;
     setAnalysisSequence(analysisSequenceRef.current);
     return analysisSequenceRef.current;
+  }, []);
+  const analysisRequestGate = useMemo<InboxAnalysisRequestGate>(() => {
+    let latest = 0;
+    return {
+      begin: () => {
+        latest += 1;
+        return latest;
+      },
+      isCurrent: (token) => token === latest,
+    };
   }, []);
   const [selectedCase, setSelectedCase] = useState<DaemonInboxCase>();
   const [agentViewContext, setAgentViewContext] = useState<{
@@ -1235,6 +1246,7 @@ export function EventInboxPanel({
             manualHandoff={manualHandoff}
             analysisSequence={analysisSequence}
             advanceAnalysisSequence={advanceAnalysisSequence}
+            analysisRequestGate={analysisRequestGate}
             attention={
               alerts.length || prAlerts.length ? (
                 <details className="max-h-48 overflow-y-auto rounded-md border p-2">
@@ -1308,6 +1320,7 @@ export function EventInboxPanel({
           narrow={isNarrow}
           analysisSequence={analysisSequence}
           advanceAnalysisSequence={advanceAnalysisSequence}
+          analysisRequestGate={analysisRequestGate}
           onOpenManual={(handoff) => {
             setAskOpen(false);
             setAgentOpen('decisions');

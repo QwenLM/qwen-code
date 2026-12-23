@@ -459,7 +459,7 @@ describe('InboxAskDrawer', () => {
       analyzeInbox: vi.fn().mockResolvedValue(analysis),
     });
     const onOpenManual = vi.fn();
-    const { onClose } = renderDrawer({
+    const { onClose, rerenderDrawer } = renderDrawer({
       client: client as unknown as DaemonClient,
       workspaces: TRUSTED_WORKSPACES,
       onOpenManual,
@@ -499,6 +499,9 @@ describe('InboxAskDrawer', () => {
       'sess-7',
       expect.objectContaining({ direction: 'backward', limit: 250 }),
     );
+    expect(
+      screen.getByTestId('inbox-source-back').closest('[data-vaul-no-drag]'),
+    ).not.toBeNull();
     expect(onClose).not.toHaveBeenCalled();
     fireEvent.keyDown(screen.getByTestId('inbox-source-back'), {
       key: 'Escape',
@@ -507,12 +510,32 @@ describe('InboxAskDrawer', () => {
     expect(onClose).not.toHaveBeenCalled();
     expect(screen.queryByTestId('inbox-source-back')).toBeNull();
     expect(screen.getByTestId('inbox-ask-answer')).toBeTruthy();
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        screen.getByTestId('inbox-ask-input'),
+      ),
+    );
     fireEvent.click(screen.getByTestId('inbox-ask-event-evt-1'));
     await waitFor(() =>
       expect(screen.getByTestId('inbox-source-back')).toBeTruthy(),
     );
     fireEvent.click(screen.getByTestId('inbox-source-back'));
     expect(screen.getByTestId('inbox-ask-answer')).toBeTruthy();
+    expect(screen.queryByTestId('inbox-source-back')).toBeNull();
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        screen.getByTestId('inbox-ask-input'),
+      ),
+    );
+    fireEvent.click(screen.getByTestId('inbox-ask-event-evt-1'));
+    await waitFor(() =>
+      expect(screen.getByTestId('inbox-source-back')).toBeTruthy(),
+    );
+    rerenderDrawer({ workspaces: [] });
+    await waitFor(() =>
+      expect(screen.queryByTestId('inbox-source-back')).toBeNull(),
+    );
+    rerenderDrawer({ workspaces: TRUSTED_WORKSPACES });
     expect(screen.queryByTestId('inbox-source-back')).toBeNull();
 
     const actionsSection = screen.getByTestId('inbox-ask-actions');
