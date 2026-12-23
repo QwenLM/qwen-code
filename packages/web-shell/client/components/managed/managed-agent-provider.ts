@@ -77,6 +77,12 @@ export type ManagedWorkspaceFileReadRequest = ManagedWorkspaceFileLocator &
     'sessionId' | 'workspaceId' | 'cwdRelative'
   >;
 
+export type ManagedWorkspaceFileSaveRequest = ManagedWorkspaceFileLocator &
+  Omit<
+    components['schemas']['WebShellWorkspaceFileSaveRequest'],
+    'sessionId' | 'workspaceId' | 'cwdRelative'
+  >;
+
 export type ManagedWorkspaceFileUploadRequest = ManagedWorkspaceFileLocator & {
   path: string;
   expectedScopeRevision: string;
@@ -834,6 +840,10 @@ export interface ManagedAgentProvider {
       request: ManagedWorkspaceFileReadRequest,
       options: ManagedAgentRequestOptions,
     ): Promise<components['schemas']['WebShellWorkspaceFileSnapshot']>;
+    save?(
+      request: ManagedWorkspaceFileSaveRequest,
+      options: ManagedAgentRequestOptions,
+    ): Promise<components['schemas']['WebShellWorkspaceFileUploadResult']>;
     upload?(
       request: ManagedWorkspaceFileUploadRequest,
       data: Blob,

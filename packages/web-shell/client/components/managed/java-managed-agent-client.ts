@@ -18,6 +18,7 @@ import type { ManagedMcpManagementSnapshot } from './managed-mcp-management-type
 import type {
   ManagedWorkspaceFileQueryRequest,
   ManagedWorkspaceFileReadRequest,
+  ManagedWorkspaceFileSaveRequest,
   ManagedWorkspaceFileUploadRequest,
 } from './managed-agent-provider';
 import type {
@@ -312,6 +313,13 @@ export class JavaManagedAgentClient {
     signal?: AbortSignal,
   ): Promise<Schemas['WebShellWorkspaceFileSnapshot']> {
     return this.post('/workspaces/files/read', request, signal);
+  }
+
+  saveWorkspaceFile(
+    request: ManagedWorkspaceFileSaveRequest,
+    signal?: AbortSignal,
+  ): Promise<Schemas['WebShellWorkspaceFileUploadResult']> {
+    return this.post('/workspaces/files/save', request, signal);
   }
 
   async uploadWorkspaceFile(

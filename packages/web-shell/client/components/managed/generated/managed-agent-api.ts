@@ -841,9 +841,29 @@ export interface paths {
         put?: never;
         /**
          * Read-only Workspace file read
-         * @description Read one selection-time snapshot of a nonempty, NUL-free UTF-8 file, at most 24 KiB, using the scope revision returned by query. Requires a trusted actor with current OPERATOR or OWNER access to an ACTIVE Workspace, the deployment Workspace-files opt-in, and verified LOCAL or SSH_LOCAL storage. Authorization and binding are rechecked after I/O. Paths are relative to the working directory; host paths and Runtime credentials are never returned. Unsupported storage never falls back to the local daemon, and no Session, worker or model request is created.
+         * @description Read a complete, NUL-free UTF-8 snapshot using the scope revision returned by query. Default attachment reads require 1 byte to 24 KiB. With editor=true and a compatible peer, empty files and files up to 256 KiB are supported, preserving any BOM. Requires a trusted actor with current OPERATOR or OWNER access to an ACTIVE Workspace, the deployment Workspace-files opt-in, and verified LOCAL or SSH_LOCAL storage. Authorization and binding are rechecked after I/O. Paths are relative to the working directory; host paths and Runtime credentials are never returned. Unsupported storage never falls back to the local daemon, and no Session, worker or model request is created.
          */
         post: operations["webShellWorkspaceFilesRead"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agent/web-shell/v1/workspaces/files/save": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Conditionally replace an existing Workspace text file
+         * @description Requires the current operator or owner grant, enabled Workspace files and a verified target advertising maxEditBytes. Both the scope revision and original byte digest must match. Never creates a file. On workspace_upload_pending, reconcile the original uploadId through uploads/query instead of replaying the write.
+         */
+        post: operations["webShellWorkspaceFilesSave"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3262,17 +3282,34 @@ export interface components {
             cwdRelative?: string;
             directory: string;
             query?: string;
+            /** @description For directory browsing only. Reuse the original directory and expectedScopeRevision. */
+            cursor?: string;
             expectedScopeRevision?: string;
             /** Format: uuid */
             sessionId?: string;
         } & (unknown | unknown);
         WebShellWorkspaceFileReadRequest: {
+            /** @description Request an entire editor document rather than an attachment. */
+            editor?: boolean;
             workspaceId?: string;
             cwdRelative?: string;
             path: string;
             expectedScopeRevision: string;
             /** Format: uuid */
             sessionId?: string;
+        } & (unknown | unknown);
+        WebShellWorkspaceFileSaveRequest: {
+            /** Format: uuid */
+            sessionId?: string;
+            workspaceId?: string;
+            cwdRelative?: string;
+            path: string;
+            expectedScopeRevision: string;
+            expectedSha256: string;
+            /** Format: uuid */
+            uploadId: string;
+            /** @description Complete NUL-free UTF-8 text, at most 256 KiB including any BOM and line endings. */
+            text: string;
         } & (unknown | unknown);
         WebShellWorkspaceFileEntry: {
             path: string;
@@ -3285,6 +3322,9 @@ export interface components {
             directory: string;
             entries: components["schemas"]["WebShellWorkspaceFileEntry"][];
             truncated: boolean;
+            nextCursor?: string;
+            /** @description Present only when the selected target supports full editor snapshots and conditional saves. */
+            maxEditBytes?: number;
             /** @description Present only when the selected CLI supports durable Workspace uploads. */
             maxUploadBytes?: number;
         };
@@ -6539,6 +6579,36 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["WebShellWorkspaceFileSnapshot"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    webShellWorkspaceFilesSave: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WebShellWorkspaceFileSaveRequest"];
+            };
+        };
+        responses: {
+            /** @description Committed byte digest and original operation identity. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WebShellWorkspaceFileUploadResult"];
                 };
             };
             400: components["responses"]["BadRequest"];
