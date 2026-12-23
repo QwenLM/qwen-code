@@ -226,8 +226,12 @@ export function EventInboxPanel({
   const [briefingWatermark, setBriefingWatermark] =
     useState<InboxBriefingWatermark>();
   const watermarkScopeRef = useRef<string | undefined>(undefined);
+  const decisionsSnapshotRef = useRef(decisions);
+  decisionsSnapshotRef.current = decisions;
+  const mountSnapshotRef = useRef(decisions);
   const showingAgent = Boolean(agent && agentOpen);
   const hasAgent = Boolean(agent);
+  const snapshotFailure = Boolean(agent && decisions.failed && !showingAgent);
   useEffect(() => {
     setAgentOpen(undefined);
     setAskOpen(false);
@@ -236,6 +240,7 @@ export function EventInboxPanel({
     setSelectedCase(undefined);
     watermarkScopeRef.current = undefined;
     setBriefingWatermark(undefined);
+    mountSnapshotRef.current = decisionsSnapshotRef.current;
   }, [workspace.client, scope]);
   useEffect(() => {
     if (!hasAgent || !decisions.available || agentOpen !== undefined) return;
@@ -248,15 +253,17 @@ export function EventInboxPanel({
       return;
     }
     if (watermarkScopeRef.current === scope) return;
-    watermarkScopeRef.current = scope;
     const existing = readBriefingWatermark(scope);
     if (!existing) {
+      if (decisions === mountSnapshotRef.current) return;
+      watermarkScopeRef.current = scope;
       const baseline = writeBriefingWatermark(scope, decisions.cases);
       setBriefingWatermark(baseline);
       return;
     }
+    watermarkScopeRef.current = scope;
     setBriefingWatermark(existing);
-  }, [decisions.available, decisions.cases, scope]);
+  }, [decisions, scope]);
   const handleViewContextChange = useCallback(
     (bucket: Bucket, visibleCount: number) => {
       setAgentViewContext((prev) =>
@@ -1220,6 +1227,15 @@ export function EventInboxPanel({
     workspaceFilter,
   ]);
   const showSideOverlay = isNarrow && selectedItem !== undefined;
+  const markRawViewInteraction = (target: EventTarget | null) => {
+    if (
+      target instanceof Element &&
+      target.closest('[data-testid="event-inbox-snapshot-failure"]')
+    ) {
+      return;
+    }
+    if (agentOpen === undefined) setAgentOpen(false);
+  };
   const narrowOverlayRef = useRef<HTMLDivElement>(null);
   const restoreOverlayFocus = useRef<HTMLElement | null>(null);
   useEffect(() => {
@@ -1348,12 +1364,8 @@ export function EventInboxPanel({
         style={isNarrow ? undefined : { flexBasis: `${splitRatio * 100}%` }}
         aria-hidden={showSideOverlay || showingAgent || undefined}
         inert={showSideOverlay || showingAgent || undefined}
-        onPointerDownCapture={() => {
-          if (agentOpen === undefined) setAgentOpen(false);
-        }}
-        onKeyDownCapture={() => {
-          if (agentOpen === undefined) setAgentOpen(false);
-        }}
+        onPointerDownCapture={(event) => markRawViewInteraction(event.target)}
+        onKeyDownCapture={(event) => markRawViewInteraction(event.target)}
         data-testid="event-inbox-list-pane"
       >
         <header className={styles.inboxHeader}>
@@ -1560,6 +1572,23 @@ export function EventInboxPanel({
         ) : null}
 
         <div className={styles.list} data-testid="event-inbox-list">
+          {snapshotFailure && (
+            <div
+              className="flex flex-wrap items-center gap-2 rounded-md border p-2 text-xs"
+              role="status"
+              data-testid="event-inbox-snapshot-failure"
+            >
+              <span>{t('eventInbox.scheduler.failed')}</span>
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                onClick={() => refreshDecisions()}
+              >
+                {t('eventInbox.scheduler.retry')}
+              </Button>
+            </div>
+          )}
           {available && activeTab === 'inbox' && !searchQuery.trim() && (
             <InboxRecovery
               client={workspace.client}
@@ -1585,23 +1614,28 @@ export function EventInboxPanel({
               <Spinner />
             </div>
           ) : visibleItems.length === 0 ? (
-            <div className={styles.emptyState} data-testid="event-inbox-empty">
-              <InboxIcon size={28} aria-hidden="true" />
-              <h3 className={styles.emptyTitle}>
-                {filtered
-                  ? t('eventInbox.scheduler.empty')
-                  : t(`eventInbox.empty.${activeTab}Title`)}
-              </h3>
-              {filtered ? (
-                <Button variant="outline" size="sm" onClick={clearFilters}>
-                  {t('eventInbox.home.reset')}
-                </Button>
-              ) : (
-                <p className={styles.emptyDescription}>
-                  {t(`eventInbox.empty.${activeTab}Description`)}
-                </p>
-              )}
-            </div>
+            snapshotFailure && !filtered ? null : (
+              <div
+                className={styles.emptyState}
+                data-testid="event-inbox-empty"
+              >
+                <InboxIcon size={28} aria-hidden="true" />
+                <h3 className={styles.emptyTitle}>
+                  {filtered
+                    ? t('eventInbox.scheduler.empty')
+                    : t(`eventInbox.empty.${activeTab}Title`)}
+                </h3>
+                {filtered ? (
+                  <Button variant="outline" size="sm" onClick={clearFilters}>
+                    {t('eventInbox.home.reset')}
+                  </Button>
+                ) : (
+                  <p className={styles.emptyDescription}>
+                    {t(`eventInbox.empty.${activeTab}Description`)}
+                  </p>
+                )}
+              </div>
+            )
           ) : (
             visibleItems.map((item) => {
               const card = item.card;

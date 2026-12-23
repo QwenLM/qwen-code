@@ -21,6 +21,7 @@ import {
   screen,
   waitFor,
 } from '@testing-library/react';
+import { useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
 import { InboxScheduler } from './InboxScheduler';
@@ -169,6 +170,14 @@ function inboxSnapshotResponse(events: unknown[]) {
   } as Response;
 }
 
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((res) => {
+    resolve = res;
+  });
+  return { promise, resolve };
+}
+
 function renderScheduler({
   client,
   cases,
@@ -248,13 +257,15 @@ describe('InboxScheduler preference suggestions', () => {
       '/daemon/inbox',
       expect.objectContaining({ method: 'GET' }),
     );
-    expect(storedEvents()).toEqual([
-      expect.objectContaining({
-        workspaceId: 'alpha',
-        eventKind: 'turn_errored',
-        action: 'create_session',
-      }),
-    ]);
+    await waitFor(() =>
+      expect(storedEvents()).toEqual([
+        expect.objectContaining({
+          workspaceId: 'alpha',
+          eventKind: 'turn_errored',
+          action: 'create_session',
+        }),
+      ]),
+    );
   });
 
   it('prefers the live daemon inbox snapshot over a stale analysis snapshot', async () => {
@@ -283,9 +294,11 @@ describe('InboxScheduler preference suggestions', () => {
 
     await approveCase(client);
 
-    expect(storedEvents()).toEqual([
-      expect.objectContaining({ eventKind: 'turn_completed' }),
-    ]);
+    await waitFor(() =>
+      expect(storedEvents()).toEqual([
+        expect.objectContaining({ eventKind: 'turn_completed' }),
+      ]),
+    );
   });
 
   it('falls back to analysis events when the live inbox snapshot request rejects', async () => {
@@ -305,9 +318,11 @@ describe('InboxScheduler preference suggestions', () => {
 
     await approveCase(client);
 
-    expect(storedEvents()).toEqual([
-      expect.objectContaining({ eventKind: 'turn_errored' }),
-    ]);
+    await waitFor(() =>
+      expect(storedEvents()).toEqual([
+        expect.objectContaining({ eventKind: 'turn_errored' }),
+      ]),
+    );
   });
 
   it('ignores malformed or invalid daemon inbox snapshots instead of guessing', async () => {
@@ -373,13 +388,15 @@ describe('InboxScheduler preference suggestions', () => {
 
     await approveCase(client);
 
-    expect(storedEvents()).toEqual([
-      expect.objectContaining({
-        workspaceId: 'alpha',
-        eventKind: 'turn_errored',
-        action: 'create_session',
-      }),
-    ]);
+    await waitFor(() =>
+      expect(storedEvents()).toEqual([
+        expect.objectContaining({
+          workspaceId: 'alpha',
+          eventKind: 'turn_errored',
+          action: 'create_session',
+        }),
+      ]),
+    );
   });
 
   it('does not record when matched refs disagree on the event kind', async () => {
@@ -490,5 +507,229 @@ describe('InboxScheduler preference suggestions', () => {
         }) as HTMLButtonElement
       ).disabled,
     ).toBe(false);
+  });
+
+  it('keeps the review draft and edits across manual reanalysis after a stale preview', async () => {
+    seedApprovals();
+    const client = makeClient();
+    client.previewInboxAgent.mockRejectedValueOnce(
+      Object.assign(new Error('stale event'), { status: 409 }),
+    );
+    const v1: DaemonInboxEvent = {
+      id: 'ev-1',
+      version: 'v1',
+      kind: 'turn_errored',
+      workspaceId: 'alpha',
+      summary: 'Turn failed',
+      occurredAt: 1,
+    };
+    function Harness() {
+      const [open, setOpen] = useState(true);
+      const [events, setEvents] = useState<DaemonInboxEvent[]>([v1]);
+      const decisions: InboxDecisionSnapshot = {
+        available: true,
+        cases: [],
+        refresh: vi.fn(),
+      };
+      return (
+        <>
+          <I18nProvider language="en">
+            <InboxScheduler
+              client={client as unknown as DaemonClient}
+              open={open}
+              onOpen={setOpen}
+              onEvents={vi.fn()}
+              decisions={decisions}
+              events={events}
+            />
+          </I18nProvider>
+          <button
+            type="button"
+            onClick={() => setEvents([{ ...v1, version: 'v2' }])}
+          >
+            Update evidence
+          </button>
+        </>
+      );
+    }
+    render(<Harness />);
+
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Review draft' }),
+    );
+    expect((screen.getByLabelText('Policy ID') as HTMLInputElement).value).toBe(
+      'pref-alpha-turn-errored-create-session',
+    );
+    fireEvent.change(screen.getByLabelText('Policy name'), {
+      target: { value: 'My draft' },
+    });
+    fireEvent.change(screen.getByLabelText('Concurrent tasks'), {
+      target: { value: '7' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Preview matches' }));
+    await screen.findByText(/Switch to Manual and run analysis again/);
+    expect((screen.getByLabelText('Policy ID') as HTMLInputElement).value).toBe(
+      'pref-alpha-turn-errored-create-session',
+    );
+    expect(
+      (screen.getByLabelText('Policy name') as HTMLInputElement).value,
+    ).toBe('My draft');
+    expect(
+      (screen.getByLabelText('Concurrent tasks') as HTMLInputElement).value,
+    ).toBe('7');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Manual' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Update evidence' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
+    expect((screen.getByLabelText('Policy ID') as HTMLInputElement).value).toBe(
+      'pref-alpha-turn-errored-create-session',
+    );
+    expect(
+      (screen.getByLabelText('Policy name') as HTMLInputElement).value,
+    ).toBe('My draft');
+    expect(
+      (screen.getByLabelText('Concurrent tasks') as HTMLInputElement).value,
+    ).toBe('7');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Preview matches' }));
+    await waitFor(() =>
+      expect(client.previewInboxAgent).toHaveBeenLastCalledWith(
+        {
+          settings: expect.objectContaining({
+            limits: expect.objectContaining({ maxConcurrentTasks: 7 }),
+            policies: expect.arrayContaining([
+              expect.objectContaining({
+                id: 'pref-alpha-turn-errored-create-session',
+                name: 'My draft',
+              }),
+            ]),
+          }),
+          eventRefs: [{ id: 'ev-1', version: 'v2' }],
+        },
+        expect.any(AbortSignal),
+      ),
+    );
+  });
+
+  it('does not wait for the preference snapshot before submitting an approval', async () => {
+    const client = makeClient();
+    const pending = deferred<Response>();
+    client.requestRest.mockReturnValueOnce(pending.promise);
+    renderScheduler({ client, cases: [makeCase()] });
+
+    await approveCase(client);
+
+    expect(client.requestRest).toHaveBeenCalledTimes(1);
+    expect(storedEvents()).toEqual([]);
+    pending.resolve({
+      ok: false,
+      status: 504,
+      json: async () => ({}),
+    } as Response);
+    await waitFor(() => expect(storedEvents()).toEqual([]));
+  });
+
+  it('skips the preference snapshot for ineligible actions', async () => {
+    const client = makeClient();
+    const archiveCase = makeCase({
+      decision: {
+        id: 'dec-1',
+        caseRevision: 3,
+        settingsRevision: 1,
+        action: 'archive_session',
+        targetSessionId: 'session-1',
+        reason: 'Reason 1',
+        expectedOutcome: 'Outcome 1',
+      },
+    });
+    client.getInboxCase.mockResolvedValue({
+      case: archiveCase,
+      history: [],
+    });
+    renderScheduler({ client, cases: [archiveCase] });
+
+    await approveCase(client);
+
+    expect(client.decideInboxCase).toHaveBeenCalledTimes(1);
+    expect(client.requestRest).not.toHaveBeenCalled();
+    expect(storedEvents()).toEqual([]);
+  });
+
+  it('only suggests for currently available workspaces and recomputes when availability changes', async () => {
+    seedApprovals();
+    const client = makeClient();
+    const unavailable: DaemonInboxAgentSettingsView = {
+      ...makeView(),
+      workspaceIds: ['beta'],
+    };
+    client.getInboxAgentSettings
+      .mockResolvedValueOnce(unavailable)
+      .mockResolvedValueOnce(makeView());
+    renderScheduler({ client, cases: [] });
+
+    await waitFor(() =>
+      expect(
+        (screen.getByRole('button', { name: 'Settings' }) as HTMLButtonElement)
+          .disabled,
+      ).toBe(false),
+    );
+    expect(screen.queryByTestId('inbox-preference-suggestion-bar')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await waitFor(() =>
+      expect(
+        screen.getByTestId('inbox-preference-suggestion-bar'),
+      ).toBeTruthy(),
+    );
+    expect(client.getInboxAgentSettings).toHaveBeenCalledTimes(2);
+  });
+
+  it('disables suggestion actions while a refresh is in flight', async () => {
+    seedApprovals();
+    const client = makeClient();
+    renderScheduler({ client, cases: [] });
+
+    await waitFor(() =>
+      expect(
+        (
+          screen.getByRole('button', {
+            name: 'Review draft',
+          }) as HTMLButtonElement
+        ).disabled,
+      ).toBe(false),
+    );
+    const pending = deferred<DaemonInboxAgentSettingsView>();
+    client.getInboxAgentSettings.mockReturnValueOnce(pending.promise);
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await waitFor(() =>
+      expect(
+        (
+          screen.getByRole('button', {
+            name: 'Review draft',
+          }) as HTMLButtonElement
+        ).disabled,
+      ).toBe(true),
+    );
+    expect(
+      (screen.getByRole('button', { name: 'Not now' }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Review draft' }));
+    expect(screen.queryByLabelText('Policy ID')).toBeNull();
+
+    pending.resolve(makeView(2));
+    await waitFor(() =>
+      expect(
+        (
+          screen.getByRole('button', {
+            name: 'Review draft',
+          }) as HTMLButtonElement
+        ).disabled,
+      ).toBe(false),
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Review draft' }));
+    expect((screen.getByLabelText('Policy ID') as HTMLInputElement).value).toBe(
+      'pref-alpha-turn-errored-create-session',
+    );
   });
 });
