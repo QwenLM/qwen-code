@@ -1551,12 +1551,45 @@ describe('UserMessage', () => {
         <UserMessage content={scheduledTaskRunContent} source="cron" />
       </I18nProvider>,
     );
+    expect(container.textContent).toContain('Schedule timezone unknown');
     expect(
       container.querySelector('[data-web-shell-scheduled-task-run-message]'),
     ).not.toBeNull();
     expect(
       container.querySelector('[data-web-shell-automatic-trigger-message]'),
     ).toBeNull();
+  });
+
+  it.each([
+    ['Asia/Shanghai', '09', '2026/8/26 17:00:00'],
+    ['UTC', '09', '2026/8/26 09:00:00'],
+    ['America/Los_Angeles', '01', '2026/8/25 18:00:00'],
+  ])('shows UTC and %s', (timeZone, hour, expected) => {
+    const local = new Intl.DateTimeFormat('zh-CN', {
+      timeZone,
+      dateStyle: 'short',
+      timeStyle: 'medium',
+    });
+    vi.spyOn(Intl, 'DateTimeFormat').mockReturnValue(local);
+    vi.spyOn(Date.prototype, 'toLocaleString').mockImplementation(function (
+      this: Date,
+    ) {
+      return local.format(this);
+    });
+    const content = scheduledTaskRunContent
+      .replace('0 * * * *', `0 ${Number(hour)} * * * (timezone: UTC)`)
+      .replace('07:27', `${hour}:00`);
+    const card = render(
+      <I18nProvider language="zh-CN">
+        <UserMessage content={content} source="cron" />
+      </I18nProvider>,
+    );
+    expect(card.querySelector('code')?.textContent).toBe(
+      `每天 ${hour}:00 (调度时区 UTC)`,
+    );
+    expect(card.querySelector('time')?.textContent).toBe(
+      `${expected} (浏览器本地时间 ${timeZone})`,
+    );
   });
 
   it('renders scheduled-task context as a compact localized card', () => {

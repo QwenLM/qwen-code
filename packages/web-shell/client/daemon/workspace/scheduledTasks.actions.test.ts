@@ -56,6 +56,15 @@ describe('scheduled-tasks workspace actions', () => {
     expect(headersOf(init).get('Authorization')).toBe('Bearer tok');
   });
 
+  it('keeps the daemon timezone on an empty list', async () => {
+    fetchMock.mockResolvedValue(
+      ok({ v: 1, tasks: [], schedulerTimeZone: 'UTC' }),
+    );
+    const tasks = await makeActions().listScheduledTasks();
+    expect(tasks).toHaveLength(0);
+    expect(tasks.schedulerTimeZone).toBe('UTC');
+  });
+
   it('returns [] when the response omits tasks', async () => {
     fetchMock.mockResolvedValue(ok({ v: 1 }));
     expect(await makeActions().listScheduledTasks()).toEqual([]);

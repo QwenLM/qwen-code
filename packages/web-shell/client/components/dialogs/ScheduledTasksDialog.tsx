@@ -56,7 +56,10 @@ import { ScheduledTaskDeliveryFields } from './ScheduledTaskDeliveryFields';
 import {
   buildCron,
   describeCron,
+  describeCronWithZone,
   describeLastRun,
+  localTimeLabel,
+  scheduleZoneLabel,
   formatCountdown,
   parseCronToBuilder,
   DEFAULT_BUILDER,
@@ -78,9 +81,9 @@ import {
 } from '../../utils/autofixPrWatches';
 
 /** Localized absolute timestamp, resilient to a bad epoch value. */
-function safeLocaleString(ms: number): string {
+function safeLocaleString(ms: number, t: TranslateFn): string {
   try {
-    return new Date(ms).toLocaleString();
+    return localTimeLabel(new Date(ms), t);
   } catch {
     return String(ms);
   }
@@ -117,7 +120,7 @@ function describeRun(run: DaemonScheduledTaskRun, t: TranslateFn): string {
           : 'scheduledTasks.runKind.sessionDispatchFailed',
       )}`
     : '';
-  return `${safeLocaleString(run.at)}${kind}${withheld}${gate}${dispatchFailed}`;
+  return `${safeLocaleString(run.at, t)}${kind}${withheld}${gate}${dispatchFailed}`;
 }
 
 /** The card's gate line: "quiet ×41 · last delivered … · 0 failures",
@@ -132,7 +135,7 @@ function describeGateStatus(
     quiet: status.quietSinceDelivery,
     delivered:
       status.lastDeliveredAt !== undefined
-        ? safeLocaleString(status.lastDeliveredAt)
+        ? safeLocaleString(status.lastDeliveredAt, t)
         : t('scheduledTasks.gate.neverDelivered'),
     failures: status.consecutiveFailures,
   });
@@ -742,6 +745,7 @@ export function ScheduledTasksDialog({
     ? workspaceActionId(lockedWorkspace)
     : undefined;
 
+  const [schedulerTimeZone, setSchedulerTimeZone] = useState<string>();
   const [tasks, setTasks] = useState<DaemonScheduledTask[] | null>(null);
   const confirmedDeletionsRef = useRef(new Set<string>());
   // The watches of the workspaces whose tasks are listed, read only while a
@@ -972,15 +976,21 @@ export function ScheduledTasksDialog({
     const seq = ++reloadSeqRef.current;
     try {
       let list: DaemonScheduledTask[];
+      let zone: string | undefined;
+      const listTasks = async (
+        ...args: Parameters<typeof actions.listScheduledTasks>
+      ) => {
+        const result = await actions.listScheduledTasks(...args);
+        zone ??= result.schedulerTimeZone;
+        return result;
+      };
       let firstError: string | null = null;
       if (lockedWorkspace) {
-        list = (await actions.listScheduledTasks(lockedWorkspaceId)).map(
-          (task) => ({
-            ...task,
-            workspaceId: lockedWorkspaceId,
-            workspaceCwd: lockedWorkspace.cwd,
-          }),
-        );
+        list = (await listTasks(lockedWorkspaceId)).map((task) => ({
+          ...task,
+          workspaceId: lockedWorkspaceId,
+          workspaceCwd: lockedWorkspace.cwd,
+        }));
       } else if (isMultiWorkspace) {
         // Fan out over every OPERABLE workspace (trusted secondaries + the
         // primary, which is always reachable via its trust-free route) and tag
@@ -991,9 +1001,7 @@ export function ScheduledTasksDialog({
         const results = await Promise.all(
           operableWorkspaces.map(async (ws) => {
             try {
-              const tasks = await actions.listScheduledTasks(
-                workspaceActionId(ws),
-              );
+              const tasks = await listTasks(workspaceActionId(ws));
               return tasks.map((task) => ({
                 ...task,
                 workspaceId: workspaceActionId(ws),
@@ -1013,7 +1021,7 @@ export function ScheduledTasksDialog({
         // are restored there, not in a standalone or Live conversation's
         // context.
         const sole = workspaceList.find((ws) => ws.primary);
-        list = (await actions.listScheduledTasks()).map((task) =>
+        list = (await listTasks()).map((task) =>
           sole && workspaceList.length === 1
             ? { ...task, workspaceCwd: sole.cwd }
             : task,
@@ -1022,6 +1030,7 @@ export function ScheduledTasksDialog({
       if (!mountedRef.current || seq !== reloadSeqRef.current) return;
       // Newest first — matches the reference "sort by created, descending".
       const sorted = [...list].sort((a, b) => b.createdAt - a.createdAt);
+      setSchedulerTimeZone(zone);
       setTasks(sorted);
       setLoadError(firstError);
     } catch (err) {
@@ -2251,6 +2260,7 @@ export function ScheduledTasksDialog({
                 <>
                   <span className={styles.previewLabel}>{previewLabel}</span>
                   <code className={styles.previewCron}>{previewCron}</code>
+                  <span>{scheduleZoneLabel(t, schedulerTimeZone)}</span>
                 </>
               ) : (
                 <span className={styles.previewInvalid}>
@@ -2435,7 +2445,7 @@ export function ScheduledTasksDialog({
                   <span className={styles.clockIcon} aria-hidden="true">
                     <Clock3Icon />
                   </span>
-                  {describeCron(task.cron, t)}
+                  {describeCronWithZone(task.cron, t, schedulerTimeZone)}
                 </span>
                 <span className={styles.recurringTag}>
                   {t(
@@ -2472,7 +2482,7 @@ export function ScheduledTasksDialog({
                     className={styles.countdown}
                     data-testid="scheduled-task-next-run"
                     title={t('scheduledTasks.nextRunTooltip', {
-                      when: safeLocaleString(task.nextRunAt),
+                      when: safeLocaleString(task.nextRunAt, t),
                     })}
                   >
                     <span className={styles.hourglassIcon} aria-hidden="true">

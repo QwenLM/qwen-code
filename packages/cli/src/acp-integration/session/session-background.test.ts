@@ -2517,7 +2517,7 @@ describe('Session', () => {
         SERVE_CONTROL_EXT_METHODS.createSubSession,
         {
           prompt: expect.stringMatching(
-            /^Scheduled task: Review PRs\nTask ID: task-1\nSchedule: 0 \* \* \* \*\nTriggered at: 1970-01-01T00:00:00\.123Z\nTrigger: scheduled\nSession: new chat for this run\n\nThis is a scheduled task run\. Execute the instructions below now\. Do not create or modify a schedule unless the instructions explicitly ask you to\.\n\nreview the next PR$/,
+            /^Scheduled task: Review PRs\nTask ID: task-1\nSchedule: 0 \* \* \* \* \(timezone: [^\n)]+\)\nTriggered at: 1970-01-01T00:00:00\.123Z\nTrigger: scheduled\nSession: new chat for this run\n\nThis is a scheduled task run\. Execute the instructions below now\. Do not create or modify a schedule unless the instructions explicitly ask you to\.\n\nreview the next PR$/,
           ),
           completion: 'sent',
           name: expect.stringMatching(/^Review PRs · \d{2}-\d{2} \d{2}:\d{2}$/),

@@ -339,11 +339,34 @@ describe('ScheduledTasksDialog editing', () => {
     await flush();
   }
 
+  it('labels the first schedule even with no existing tasks', async () => {
+    await mount(Object.assign([], { schedulerTimeZone: 'UTC' }));
+    click(findButton('New scheduled task'));
+    expect(document.body.textContent).toContain('Schedule timezone UTC');
+  });
+
+  it('labels the list and edit preview with the daemon zone', async () => {
+    await mount(
+      Object.assign([baseTask({ lastFiredAt: 1_700_001_000_000 })], {
+        schedulerTimeZone: 'Europe/Paris',
+      }),
+    );
+    expect(document.body.textContent).toContain(
+      'Schedule timezone Europe/Paris',
+    );
+    expect(document.body.textContent).toContain('Browser local time');
+    click(document.querySelector('[aria-label="Edit"]'));
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
+      'Schedule timezone Europe/Paris',
+    );
+  });
+
   it('hides session binding without the daemon capability', async () => {
     await mount([], { currentSession });
 
     click(findButton('New scheduled task'));
 
+    expect(document.body.textContent).toContain('Schedule timezone unknown');
     expect(document.body.textContent).not.toContain('Current conversation');
   });
 
@@ -558,7 +581,7 @@ describe('ScheduledTasksDialog editing', () => {
     expect(text).toContain('Gate: ./probe.sh --gate');
     // A failing gate leads with its outcome and reason.
     expect(text).toContain(
-      `last run failed: exited with code 1 · quiet ×41 · last delivered ${new Date(delivered).toLocaleString()} · 2 failures`,
+      `last run failed: exited with code 1 · quiet ×41 · last delivered ${new Date(delivered).toLocaleString()} (Browser local time ${Intl.DateTimeFormat().resolvedOptions().timeZone}) · 2 failures`,
     );
     click(document.querySelector('button[aria-expanded]'));
     const items = Array.from(document.querySelectorAll('li')).map(

@@ -97,6 +97,8 @@ import {
 import {
   buildCron,
   describeCron,
+  describeCronWithZone,
+  scheduleZoneLabel,
   parseCronToBuilder,
   type BuilderState,
   type Frequency,
@@ -2147,6 +2149,7 @@ function ScheduledTaskDetail({
   onMutated?: () => void;
 }) {
   const { t } = useI18n();
+  const [schedulerTimeZone, setSchedulerTimeZone] = useState<string>();
   const [loadedTask, setLoadedTask] = useState<DaemonScheduledTask | null>(
     null,
   );
@@ -2295,6 +2298,7 @@ function ScheduledTaskDetail({
         !snapshot.liveDurableTask
           ? null
           : candidate;
+      setSchedulerTimeZone(tasks.schedulerTimeZone);
       setLoadedTask(match);
       if (showFormRef.current) return;
       if (match) {
@@ -2816,7 +2820,11 @@ function ScheduledTaskDetail({
           <span className={styles.fieldValue}>
             {detailCron === '@wakeup'
               ? t('environment.scheduledTasks.scopeWakeup')
-              : describeCron(detailCron, t)}
+              : describeCronWithZone(
+                  detailCron,
+                  t,
+                  loadedTask ? schedulerTimeZone : undefined,
+                )}
           </span>
           <span className={styles.fieldLabel}>Cron</span>
           <span className={styles.fieldValue}>{detailCron}</span>
@@ -3090,6 +3098,7 @@ function ScheduledTaskDetail({
                     {previewLabel}
                   </span>
                   <code className={taskStyles.previewCron}>{previewCron}</code>
+                  <span>{scheduleZoneLabel(t, schedulerTimeZone)}</span>
                 </>
               ) : (
                 <span className={taskStyles.previewInvalid}>
