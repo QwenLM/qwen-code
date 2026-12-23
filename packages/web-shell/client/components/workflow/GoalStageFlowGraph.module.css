@@ -260,7 +260,10 @@
 .nodeIndex {
   color: var(--muted-foreground);
   font-family: var(--font-mono, monospace);
-  font-size: calc(11px * var(--web-shell-font-scale, 1));
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   font-variant-numeric: tabular-nums;
   font-weight: 600;
   line-height: 1;
@@ -275,7 +278,10 @@
   border-radius: 999px;
   background: color-mix(in srgb, var(--background) 64%, transparent);
   color: var(--muted-foreground);
-  font-size: calc(11px * var(--web-shell-font-scale, 1));
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   font-variant-numeric: tabular-nums;
   font-weight: 600;
   line-height: 1.3;
@@ -304,7 +310,10 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--muted-foreground);
-  font-size: calc(11.5px * var(--web-shell-font-scale, 1));
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   line-height: 1.35;
 }
 

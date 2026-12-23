@@ -432,4 +432,133 @@ describe('useGoalStagesProjection & useGoalStagesWorkflow', () => {
       root.unmount();
     });
   });
+
+  it('keeps Goal Stages inert when disabled or settings are unresolved and rolls back when ack 200 leaves pendingAction uncleared', async () => {
+    const t = getTranslator('en');
+    const getGoalStagesDisabled = vi
+      .fn()
+      .mockResolvedValue({ stages: sampleStages });
+    let disabledState: GoalStagesState | undefined;
+
+    function DisabledHarness() {
+      disabledState = useGoalStages({
+        workspaceSettings: [
+          { key: 'experimental.goalStages', values: { effective: false } },
+        ],
+        workspaceSettingsState: { status: 'loaded' },
+        sessionWorkflowEnabled: false,
+        connection: { status: 'connected', sessionId: 'sess-off' },
+        logicalSessionKey: 'sess-off',
+        goalSnapshot: sampleGoal,
+        toolActivityMessages: [],
+        sessionActions: {
+          getGoalStages: getGoalStagesDisabled,
+          acknowledgeGoalStage: vi.fn(),
+          controlGoal: vi.fn(),
+        },
+        sessionOwnerGuard: { capture: () => ({ isCurrent: () => true }) },
+        streamingState: 'idle',
+        sessionHasActivePrompt: false,
+      });
+      return null;
+    }
+
+    const container = document.createElement('div');
+    const root = createRoot(container);
+    await act(async () => {
+      root.render(<DisabledHarness />);
+      await Promise.resolve();
+    });
+
+    expect(disabledState?.enabled).toBe(false);
+    expect(disabledState?.usingGoalStages).toBe(false);
+    expect(disabledState?.workflowSurfaceEnabled).toBe(false);
+    expect(getGoalStagesDisabled).not.toHaveBeenCalled();
+
+    // Now test 200 OK ack response that preserves pendingAction + failed prompt,
+    // and oversized (>2000 chars) pendingAction omitted from ack payload.
+    const oversizedAction = 'A'.repeat(2100);
+    const oversizedStages: DaemonSessionGoalStage[] = [
+      sampleStages[0]!,
+      { ...sampleStages[1]!, pendingAction: oversizedAction },
+    ];
+    const acknowledgeGoalStage = vi
+      .fn()
+      .mockResolvedValue({ stages: oversizedStages });
+    let activeState: GoalStagesState | undefined;
+    let activeWorkflow: ReturnType<typeof useGoalStagesWorkflow> | undefined;
+
+    function ActiveHarness() {
+      const state = useGoalStages({
+        workspaceSettings: [
+          { key: 'experimental.goalStages', values: { effective: true } },
+        ],
+        workspaceSettingsState: { status: 'loaded' },
+        sessionWorkflowEnabled: false,
+        connection: { status: 'connected', sessionId: 'sess-on' },
+        logicalSessionKey: 'sess-on',
+        goalSnapshot: sampleGoal,
+        toolActivityMessages: [],
+        sessionActions: {
+          getGoalStages: vi.fn().mockResolvedValue({ stages: oversizedStages }),
+          acknowledgeGoalStage,
+          controlGoal: vi.fn().mockResolvedValue({ snapshot: sampleGoal }),
+        },
+        sessionOwnerGuard: { capture: () => ({ isCurrent: () => true }) },
+        streamingState: 'idle',
+        sessionHasActivePrompt: false,
+      });
+      const projection = useGoalStagesProjection(state, [], [], []);
+      activeState = state;
+      activeWorkflow = useGoalStagesWorkflow({
+        state,
+        workflow: projection,
+        goalSnapshotRef: { current: sampleGoal },
+        goalControlBusy: false,
+        approvalOverlayActive: false,
+        artifacts: [],
+        selectedWorkflowTodoId: undefined,
+        setSelectedWorkflowTodoId: vi.fn(),
+        mainView: 'chat',
+        refreshGoal: vi.fn().mockResolvedValue(sampleGoal),
+        runGoalControl: vi.fn(),
+        sendPrompt: vi.fn().mockRejectedValue(new Error('network error')),
+        openWorkflowInspector: vi.fn(),
+        expandWorkflowGraph: vi.fn(),
+        openSubagentPanel: vi.fn(),
+        openArtifactPanel: vi.fn(),
+        t,
+      });
+      return null;
+    }
+
+    await act(async () => {
+      root.render(<ActiveHarness />);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    await act(async () => {
+      activeWorkflow?.inlineCardProps?.goalContext.onConfirmContinue?.(
+        '2',
+        oversizedAction,
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // Oversized pendingAction (>2000 chars) must not be sent in ack request.
+    expect(acknowledgeGoalStage).toHaveBeenCalledWith({ stageId: '2' });
+    // Because server response still carried the same pendingAction and prompt failed,
+    // the local dismissal rolls back so the retry affordance stays visible.
+    expect(activeState?.effectiveGoalStages[1]?.pendingAction).toBe(
+      oversizedAction,
+    );
+    expect(activeState?.showAttentionDot).toBe(true);
+
+    act(() => {
+      root.unmount();
+    });
+  });
 });

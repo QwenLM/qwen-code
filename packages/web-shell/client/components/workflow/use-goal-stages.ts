@@ -63,6 +63,20 @@ export interface LocalGoalStageAckToken {
   blockedGoalKey: string | null;
 }
 
+const MAX_ACK_PENDING_ACTION_CHARS = 2000;
+
+function isLocalAckClearedInStages(
+  token: LocalGoalStageAckToken,
+  stages: readonly DaemonSessionGoalStage[],
+): boolean {
+  const entries = Object.entries(token.pendingActions);
+  if (entries.length === 0) return true;
+  const currentById = new Map(
+    stages.map((stage) => [stage.id, stage.pendingAction?.trim()]),
+  );
+  return entries.every(([id, action]) => currentById.get(id) !== action);
+}
+
 export interface UseGoalStagesArgs {
   workspaceSettings: readonly SettingLike[];
   workspaceSettingsState: WorkspaceSettingsStateLike;
@@ -478,7 +492,10 @@ export function useGoalStagesWorkflow({
       let promptSettled = false;
       const ackRequest = {
         ...(stageId ? { stageId } : {}),
-        ...(trimmedAction ? { pendingAction: trimmedAction } : {}),
+        ...(trimmedAction &&
+        trimmedAction.length <= MAX_ACK_PENDING_ACTION_CHARS
+          ? { pendingAction: trimmedAction }
+          : {}),
       };
       const ackPromise = sessionActions
         .acknowledgeGoalStage(
@@ -488,7 +505,9 @@ export function useGoalStagesWorkflow({
           if (res && owner.isCurrent() && !promptSettled) {
             applyServerStages(res.stages);
           }
-          return Boolean(res);
+          return Boolean(
+            res && isLocalAckClearedInStages(localAckToken, res.stages),
+          );
         })
         .catch(() => false);
       if (

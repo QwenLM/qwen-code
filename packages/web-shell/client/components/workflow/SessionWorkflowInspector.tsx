@@ -1,4 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+} from 'react';
 import type {
   DaemonSessionArtifact,
   DaemonSessionGoalStage,
@@ -197,10 +204,44 @@ export function SessionWorkflowInspector({
   const [pinnedFrameIndex, setPinnedFrameIndex] = useState<number | null>(null);
   const [isPlayingTimeline, setIsPlayingTimeline] = useState(false);
   const logListRef = useRef<HTMLDivElement>(null);
+  const tabIdPrefix = useId();
+  const tabButtonRefs = useRef<
+    Partial<Record<GoalInspectorTab, HTMLButtonElement | null>>
+  >({});
 
   const hasMembersTab = projection.activity.length > 0;
   const effectiveTab: GoalInspectorTab =
     activeTab === 'members' && !hasMembersTab ? 'overview' : activeTab;
+  const visibleTabs: GoalInspectorTab[] = hasMembersTab
+    ? ['overview', 'log', 'graph', 'members']
+    : ['overview', 'log', 'graph'];
+
+  const handleTabListKeyDown = (event: KeyboardEvent<HTMLElement>) => {
+    const currentIndex = visibleTabs.indexOf(effectiveTab);
+    if (currentIndex === -1) return;
+    const isRtl =
+      typeof document !== 'undefined' &&
+      getComputedStyle(event.currentTarget).direction === 'rtl';
+    let nextIndex: number | undefined;
+    if (event.key === 'ArrowRight') {
+      nextIndex =
+        (currentIndex + (isRtl ? -1 : 1) + visibleTabs.length) %
+        visibleTabs.length;
+    } else if (event.key === 'ArrowLeft') {
+      nextIndex =
+        (currentIndex + (isRtl ? 1 : -1) + visibleTabs.length) %
+        visibleTabs.length;
+    } else if (event.key === 'Home') {
+      nextIndex = 0;
+    } else if (event.key === 'End') {
+      nextIndex = visibleTabs.length - 1;
+    }
+    if (nextIndex === undefined) return;
+    event.preventDefault();
+    const nextTab = visibleTabs[nextIndex]!;
+    setActiveTab(nextTab);
+    tabButtonRefs.current[nextTab]?.focus();
+  };
 
   const effectiveSelectedTodoId = projection.todosById.has(selectedTodoId ?? '')
     ? selectedTodoId
@@ -838,22 +879,35 @@ export function SessionWorkflowInspector({
           role="tablist"
           aria-label={t('workflow.title')}
           data-testid="workflow-goal-tabs"
+          onKeyDown={handleTabListKeyDown}
         >
           <button
+            ref={(el) => {
+              tabButtonRefs.current.overview = el;
+            }}
+            id={`${tabIdPrefix}-tab-overview`}
             type="button"
             role="tab"
             className={styles.tabButton}
             aria-selected={effectiveTab === 'overview'}
+            aria-controls={`${tabIdPrefix}-panel-overview`}
+            tabIndex={effectiveTab === 'overview' ? 0 : -1}
             data-testid="workflow-tab-overview"
             onClick={() => setActiveTab('overview')}
           >
             {t('workflow.goal.tabOverview')}
           </button>
           <button
+            ref={(el) => {
+              tabButtonRefs.current.log = el;
+            }}
+            id={`${tabIdPrefix}-tab-log`}
             type="button"
             role="tab"
             className={styles.tabButton}
             aria-selected={effectiveTab === 'log'}
+            aria-controls={`${tabIdPrefix}-panel-log`}
+            tabIndex={effectiveTab === 'log' ? 0 : -1}
             data-testid="workflow-tab-log"
             onClick={() => setActiveTab('log')}
           >
@@ -861,10 +915,16 @@ export function SessionWorkflowInspector({
             <span className={styles.tabCount}>{logEntries.length}</span>
           </button>
           <button
+            ref={(el) => {
+              tabButtonRefs.current.graph = el;
+            }}
+            id={`${tabIdPrefix}-tab-graph`}
             type="button"
             role="tab"
             className={styles.tabButton}
             aria-selected={effectiveTab === 'graph'}
+            aria-controls={`${tabIdPrefix}-panel-graph`}
+            tabIndex={effectiveTab === 'graph' ? 0 : -1}
             data-testid="workflow-tab-graph"
             onClick={() => setActiveTab('graph')}
           >
@@ -872,10 +932,16 @@ export function SessionWorkflowInspector({
           </button>
           {hasMembersTab && (
             <button
+              ref={(el) => {
+                tabButtonRefs.current.members = el;
+              }}
+              id={`${tabIdPrefix}-tab-members`}
               type="button"
               role="tab"
               className={styles.tabButton}
               aria-selected={effectiveTab === 'members'}
+              aria-controls={`${tabIdPrefix}-panel-members`}
+              tabIndex={effectiveTab === 'members' ? 0 : -1}
               data-testid="workflow-tab-members"
               onClick={() => setActiveTab('members')}
             >
@@ -889,8 +955,10 @@ export function SessionWorkflowInspector({
 
         {effectiveTab === 'overview' && (
           <div
+            id={`${tabIdPrefix}-panel-overview`}
             className={styles.tabPanel}
             role="tabpanel"
+            aria-labelledby={`${tabIdPrefix}-tab-overview`}
             data-testid="workflow-panel-overview"
           >
             {goal && (
@@ -1363,8 +1431,10 @@ export function SessionWorkflowInspector({
 
         {effectiveTab === 'log' && (
           <div
+            id={`${tabIdPrefix}-panel-log`}
             className={styles.tabPanel}
             role="tabpanel"
+            aria-labelledby={`${tabIdPrefix}-tab-log`}
             data-testid="workflow-panel-log"
           >
             <div className={styles.logSearchBar}>
@@ -1476,8 +1546,10 @@ export function SessionWorkflowInspector({
 
         {effectiveTab === 'graph' && activeGraphFrame && (
           <div
+            id={`${tabIdPrefix}-panel-graph`}
             className={styles.tabPanel}
             role="tabpanel"
+            aria-labelledby={`${tabIdPrefix}-tab-graph`}
             data-testid="workflow-panel-graph"
           >
             <div
@@ -1659,8 +1731,10 @@ export function SessionWorkflowInspector({
 
         {effectiveTab === 'members' && hasMembersTab && (
           <div
+            id={`${tabIdPrefix}-panel-members`}
             className={styles.tabPanel}
             role="tabpanel"
+            aria-labelledby={`${tabIdPrefix}-tab-members`}
             data-testid="workflow-panel-members"
           >
             {workingMembers.length > 0 && (
