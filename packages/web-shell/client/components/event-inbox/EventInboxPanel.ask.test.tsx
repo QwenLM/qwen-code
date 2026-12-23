@@ -578,4 +578,92 @@ describe('EventInboxPanel Ask AI integration', () => {
       binding: 'all',
     });
   });
+
+  it('keeps manual selection and execution outcomes when the same analysis is handed over again', async () => {
+    mocks.scopedSessions = [makeSession()];
+    const plan = makeAnalysis({
+      answer: 'Two action plan',
+      actions: [action('act-a'), action('act-b', { title: 'Archive B' })],
+    });
+    mockClient.analyzeInbox.mockResolvedValue(plan);
+    mockClient.executeInboxActions.mockResolvedValueOnce({
+      results: [
+        {
+          executionId: 'exec-a',
+          actionId: 'act-a',
+          kind: 'archive_session',
+          workspaceId: 'ws-a',
+          sessionId: 'sess-alpha',
+          eventId: 'evt-a',
+          eventVersion: 'v1',
+          title: 'Archive act-a',
+          status: 'succeeded',
+          executedAt: T0,
+          canUndo: true,
+        },
+      ],
+    });
+
+    await act(async () => {
+      renderPanel();
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Inbox Agent' }));
+    fireEvent.click(screen.getByTestId('event-inbox-ask-ai-button'));
+    fireEvent.change(screen.getByTestId('inbox-ask-input'), {
+      target: { value: 'Give me two actions' },
+    });
+    fireEvent.click(screen.getByTestId('inbox-ask-submit'));
+    await waitFor(() =>
+      expect(screen.getByTestId('inbox-ask-open-manual')).toBeTruthy(),
+    );
+    fireEvent.click(screen.getByTestId('inbox-ask-open-manual'));
+    await waitFor(() =>
+      expect(screen.getByTestId('inbox-action-item-act-a')).toBeTruthy(),
+    );
+    const checkboxA = screen.getByTestId('inbox-action-checkbox-act-a');
+    const checkboxB = screen.getByTestId('inbox-action-checkbox-act-b');
+    expect(checkboxA.getAttribute('data-state')).toBe('checked');
+    expect(checkboxB.getAttribute('data-state')).toBe('checked');
+
+    fireEvent.click(checkboxB);
+    expect(checkboxB.getAttribute('data-state')).toBe('unchecked');
+    expect(screen.getByTestId('inbox-agent-approve-run').textContent).toContain(
+      '(1)',
+    );
+
+    fireEvent.click(screen.getByTestId('inbox-agent-approve-run'));
+    await waitFor(() =>
+      expect(screen.getByTestId('inbox-action-outcome-act-a')).toBeTruthy(),
+    );
+    expect(mockClient.executeInboxActions).toHaveBeenCalledTimes(1);
+    expect(mockClient.executeInboxActions).toHaveBeenCalledWith(
+      { actionIds: ['act-a'], confirmed: true },
+      expect.any(AbortSignal),
+    );
+    expect(checkboxB.getAttribute('data-state')).toBe('unchecked');
+
+    fireEvent.click(screen.getByTestId('event-inbox-ask-ai-button'));
+    await waitFor(() =>
+      expect(screen.getByTestId('inbox-ask-drawer')).toBeTruthy(),
+    );
+    fireEvent.click(screen.getByTestId('inbox-ask-open-manual'));
+    await waitFor(() =>
+      expect(screen.queryByTestId('inbox-ask-drawer')).toBeNull(),
+    );
+
+    expect(screen.getByTestId('inbox-action-outcome-act-a')).toBeTruthy();
+    expect(checkboxA.getAttribute('data-state')).toBe('unchecked');
+    expect((checkboxA as HTMLButtonElement).disabled).toBe(true);
+    expect(checkboxB.getAttribute('data-state')).toBe('unchecked');
+    expect((checkboxB as HTMLButtonElement).disabled).toBe(false);
+    expect(screen.getByTestId('inbox-agent-approve-run').textContent).toContain(
+      '(0)',
+    );
+    expect(
+      (screen.getByTestId('inbox-agent-approve-run') as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
+    expect(mockClient.executeInboxActions).toHaveBeenCalledTimes(1);
+    expect(mockClient.analyzeInbox).toHaveBeenCalledTimes(1);
+  });
 });

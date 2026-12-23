@@ -367,7 +367,7 @@ export function InboxAgent({
   const list = useRef<HTMLDivElement>(null);
   const backButton = useRef<HTMLButtonElement>(null);
   const appliedHandoffRef = useRef(0);
-  const resultSeqRef = useRef(0);
+  const resultSeqRef = useRef(-1);
   const latestSequenceRef = useRef(analysisSequence ?? 0);
   latestSequenceRef.current = analysisSequence ?? latestSequenceRef.current;
 
@@ -388,6 +388,10 @@ export function InboxAgent({
       analysisSequence !== undefined &&
       handoffSequence !== latestSequenceRef.current
     ) {
+      return;
+    }
+    if (resultSeqRef.current === handoffSequence) {
+      setSchedulerOpen(false);
       return;
     }
     resultSeqRef.current = handoffSequence;
