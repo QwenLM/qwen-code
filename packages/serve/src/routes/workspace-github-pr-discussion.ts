@@ -372,7 +372,7 @@ function assertRuntimeOpenOrRespond(
  * against the workspace remote, so it is only safe when that remote is
  * github.com; otherwise the caller must qualify the host explicitly.
  */
-async function repoSelectorHostProblem(
+export async function repoSelectorHostProblem(
   repoSlug: string | undefined,
   cwd: string,
   env: Readonly<Record<string, string | undefined>> | undefined,
@@ -400,7 +400,7 @@ async function repoSelectorHostProblem(
     : undefined;
 }
 
-function envFingerprintForGh(
+export function envFingerprintForGh(
   env: Readonly<Record<string, string | undefined>>,
 ): string {
   return createHash('sha256')

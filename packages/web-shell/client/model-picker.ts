@@ -54,6 +54,10 @@ export type WebShellModelPickerMount<TContext> = (
   | undefined;
 
 export interface WebShellModelPickerOptions {
+  /** Show Manage models in the picker footer and let the host open its own UI. */
+  readonly onManageModels?: (
+    context: Omit<WebShellModelPickerContext, 'overlayContainer'>,
+  ) => void;
   readonly mountHeader?: WebShellModelPickerMount<WebShellModelPickerContext>;
   readonly displayContentByModelId?: Readonly<
     Partial<

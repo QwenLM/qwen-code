@@ -168,7 +168,7 @@ Maintainers apply the following criteria when considering a new Tier 1 preset or
 
 **Lifecycle & Removal**: listed providers whose endpoints become unreachable, whose domains expire or change ownership, or whose documentation drifts without maintenance may be removed without notice to protect users from dead links and domain-takeover risks.
 
-**If a Tier 1 preset is approved**, the PR should follow the existing `openrouter.ts` / `requesty.ts` pattern: use `customHeaders` for attribution, implement `ownsModel` with a dual-gate (env key + hostname), and add the env key to `SECRET_ENV_VARS` in `packages/serve/src/envSnapshot.ts` with corresponding test assertions in `auth.test.ts` and `provider-config.test.ts`.
+**If a Tier 1 preset is approved**, the PR should follow the existing `openrouter.ts` / `requesty.ts` pattern: use `customHeaders` for attribution, implement `ownsModel` with a dual-gate (env key + hostname), and add the env key to `SECRET_ENV_VARS` in `packages/serve/src/env-snapshot.ts` with corresponding test assertions in `auth.test.ts` and `provider-config.test.ts`.
 
 ## Development Setup and Workflow
 

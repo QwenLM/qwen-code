@@ -285,6 +285,7 @@ describe('ManagedAcpConversation (fresh-session probe, mode labels, i18n, and Cl
       'zh-TW',
       'ru',
       'ar',
+      'ja',
     ];
     const enT = getTranslator('en');
     for (const locale of locales) {

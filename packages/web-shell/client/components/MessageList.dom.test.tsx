@@ -1262,20 +1262,6 @@ describe('MessageList — compact mode', () => {
   );
 });
 
-function readDesktopTurnTooltip(c: HTMLElement): string {
-  const trigger = c.querySelector<HTMLElement>('[data-turn-summary-trigger]')!;
-  act(() => {
-    trigger.dispatchEvent(new MouseEvent('pointerover', { bubbles: true }));
-    trigger.dispatchEvent(new Event('pointermove', { bubbles: true }));
-  });
-  act(() => {
-    vi.advanceTimersByTime(250);
-  });
-  return (
-    document.querySelector('[data-turn-summary-tooltip]')?.textContent ?? ''
-  );
-}
-
 describe('MessageList — turn collapse (DOM)', () => {
   it('preserves an expanded turn and scroll container when the same session temporarily loses its Mod asker', () => {
     const container = document.createElement('div');
@@ -1643,7 +1629,12 @@ describe('MessageList — turn collapse (DOM)', () => {
     expect(has(c, 'u1')).toBe(false);
     expect(has(c, 'u2')).toBe(true);
     expect(c.textContent).toContain('9s');
-    expect(readDesktopTurnTooltip(c)).toContain('↑1.2k (800 cached, 67%) ↓45');
+    expect(c.querySelector('[data-turn-token-metric]')?.textContent).toBe(
+      '↑1.2k (67%) ↓45',
+    );
+    expect(
+      c.querySelector('[aria-description]')?.getAttribute('aria-description'),
+    ).toContain('↑1.2k (800 cached, 67%) ↓45');
   });
 
   it('collapses a completed turn: hides the step, keeps prompt + answer, shows the toggle', () => {
@@ -4775,16 +4766,15 @@ describe('MessageList — turn collapse (DOM)', () => {
     expect(text).not.toMatch(
       /Processed|1 tool call|2\.8k cached|1 thought|1 step/,
     );
-    const tooltipText = readDesktopTurnTooltip(c);
-    expect(tooltipText).toContain('1 file read');
-    expect(tooltipText).toContain('13s');
-    expect(tooltipText).toContain('↑3.1k (2.8k cached, 90%) ↓5.1k');
-    expect(tooltipText).toContain('1 tool call');
-    expect(tooltipText).toContain('1 thought');
+    const description = toggleRow(c, 'u1').getAttribute('aria-description');
+    expect(description).toContain('1 file read');
+    expect(description).toContain('13s');
+    expect(description).toContain('↑3.1k (2.8k cached, 90%) ↓5.1k');
+    expect(description).toContain('1 tool call');
+    expect(description).toContain('1 thought');
   });
 
   it('includes final subagent usage in the processing row', () => {
-    vi.useFakeTimers();
     const agent = agentMsg('summary-agent');
     agent.tools[0]!.rawOutput = {
       type: 'task_execution',
@@ -4801,11 +4791,12 @@ describe('MessageList — turn collapse (DOM)', () => {
       { isResponding: true },
     );
     expect(c.textContent).toContain('Processing');
-    expect(readDesktopTurnTooltip(c)).toContain('↑3.0k ↓500');
+    expect(c.querySelector('[data-turn-token-metric]')?.textContent).toBe(
+      '↑3.0k ↓500',
+    );
   });
 
   it('does not add tool summary usage when full transcript usage includes it', () => {
-    vi.useFakeTimers();
     const agent = agentMsg('nested');
     agent.tools[0]!.rawOutput = {
       executionSummary: { inputTokens: 100, outputTokens: 20 },
@@ -4819,13 +4810,13 @@ describe('MessageList — turn collapse (DOM)', () => {
       undefined,
       { includeSubagentToolUsageInMetrics: false },
     );
-    const tooltipText = readDesktopTurnTooltip(c);
-    expect(tooltipText).toContain('↑100 ↓20');
-    expect(tooltipText).not.toContain('↑200 ↓40');
+    const tokenText =
+      c.querySelector('[data-turn-token-metric]')?.textContent ?? '';
+    expect(tokenText).toBe('↑100 ↓20');
+    expect(tokenText).not.toContain('↑200 ↓40');
   });
 
   it('renders step-less metrics without a toggle', () => {
-    vi.useFakeTimers();
     const c = mount([
       { ...userMsg('u1'), timestamp: 1_000 },
       {
@@ -4842,7 +4833,9 @@ describe('MessageList — turn collapse (DOM)', () => {
     );
     expect(c.querySelector('[data-turn-duration]')?.textContent).toBe('1s');
     expect(text).not.toContain('step');
-    expect(readDesktopTurnTooltip(c)).toContain('↑1.2k ↓45');
+    expect(
+      c.querySelector('[aria-description]')?.getAttribute('aria-description'),
+    ).toContain('↑1.2k ↓45');
   });
 
   it('omits elapsed-only completed metrics when there is no toggle', () => {
@@ -6807,6 +6800,36 @@ describe('MessageList — turn collapse (DOM)', () => {
 
     expect(scrollTop).toBe(1200);
     expect(writeScrollTop).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a programmatic scroll away from the tail paused across a transcript resize', async () => {
+    resizeObserversFireOnObserve = false;
+    const container = mount([userMsg('u1'), asstMsg('a1')]);
+    const list = container.querySelector<HTMLElement>(
+      '[data-web-shell-message-list]',
+    )!;
+    let scrollTop = 600;
+    Object.defineProperties(list, {
+      scrollHeight: { configurable: true, value: 1500 },
+      clientHeight: { configurable: true, value: 600 },
+      scrollTop: {
+        configurable: true,
+        get: () => scrollTop,
+        set: (value: number) => {
+          scrollTop = Math.max(0, Math.min(value, 900));
+        },
+      },
+    });
+    await nextFrame();
+    await nextFrame();
+    expect(scrollTop).toBe(900);
+    act(() => {
+      list.scrollTop = 0;
+      list.dispatchEvent(new Event('scroll'));
+    });
+    act(triggerResizeObservers);
+    await nextFrame();
+    expect(scrollTop).toBe(0);
   });
 
   it.each([false, true])(

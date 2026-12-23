@@ -1059,7 +1059,7 @@ export function RecentSessions({
       aria-label={t('sidebar.recentSessions')}
       data-testid="recent-sessions"
     >
-      <div className={styles.projectsHeader}>
+      <div className={styles.projectsHeader} data-has-actions="true">
         <button
           className={styles.projectsHeaderToggle}
           type="button"

@@ -806,6 +806,8 @@ describe('model configuration manifest', () => {
       ['none', 'low', 'medium', 'xhigh'],
     ],
     ['qwen4-plus', 'xhigh', ['none', 'low', 'medium', 'xhigh']],
+    ['vendor/qwen3.8-max', 'xhigh', ['none', 'low', 'medium', 'xhigh']],
+    ['vendor/qwen4-max', 'high', ['none', 'low', 'high', 'xhigh']],
     ['qwen4-max', 'high', ['none', 'low', 'high', 'xhigh']],
     ['qwen4-35b-a3b', 'high', ['none', 'low', 'high', 'xhigh']],
   ] as const)(
@@ -1058,7 +1060,10 @@ describe('model configuration manifest', () => {
     'qwen3.8-max-preview',
     'qwen3.8-max-latest',
     'qwen3.8-max-2026-08-12',
-    'vendor/qwen3.8-max',
+    'vendor/qwen3.8-max-preview',
+    'a/b/qwen3.8-flash',
+    'qwen4-proxy/other-model',
+    '$runtime|vendor/qwen3.8-flash',
     'qwen3.7-plus-latest',
     'vendor/qwen3.7-plus',
     'QWEN3.7-PLUS',
@@ -1067,6 +1072,32 @@ describe('model configuration manifest', () => {
     'qwen3-coder-next',
   ])('does not broaden the manifest to %s', (modelId) => {
     expect(getModelConfiguration(modelId)).toBeUndefined();
+  });
+
+  it('uses the routed Flash tiers for /effort and honors explicit overrides', () => {
+    const model = 'qwen-token-plan/qwen3.8-flash';
+    const config = { getModel: () => model } as unknown as Config;
+    expect(getReasoningEffortsForConfig(config)).toEqual([
+      'low',
+      'medium',
+      'xhigh',
+    ]);
+    expect(isReasoningSelectionSupported(model, 'high')).toBe(false);
+    expect(isReasoningSelectionSupported(model, 'medium')).toBe(true);
+    expect(isReasoningSelectionSupported('qwen-proxy/other', 'default')).toBe(
+      true,
+    );
+    expect(isReasoningSelectionSupported('qwen/qwen3.7-plus', 'default')).toBe(
+      false,
+    );
+    const declared = resolveReasoningCapabilities(
+      { model, authType: AuthType.USE_OPENAI },
+      { profile: 'openai-effort', efforts: ['high'], defaultEffort: 'high' },
+    );
+    expect(buildModelReasoningConfigOption(model, {}, declared)).toMatchObject({
+      currentValue: 'high',
+      options: [{ value: 'none' }, { value: 'high' }],
+    });
   });
 
   it('preserves reasoning siblings when returning to the model default', () => {
@@ -1346,6 +1377,30 @@ describe('getReasoningEffortsForConfig', () => {
         ).toBe(reasoning === false ? 'none' : expected);
       }
       expect(generation.reasoning).toEqual(reasoning);
+    },
+  );
+
+  it.each([
+    ['low', 'low'],
+    ['medium', 'high'],
+    ['xhigh', 'high'],
+    ['max', 'max'],
+  ] as const)(
+    'normalizes %s to %s in getReasoningEffortForDisplay for DeepSeek Anthropic proxies',
+    (effort, expected) => {
+      const generation: ContentGeneratorConfig = {
+        model: 'DeepSeek/deepseek-v4.1-flash',
+        authType: AuthType.USE_ANTHROPIC,
+        baseUrl: 'https://idealab.alibaba-inc.com/api/anthropic',
+        reasoning: { effort },
+      };
+      const config = {
+        getModel: () => generation.model,
+        getAuthType: () => AuthType.USE_ANTHROPIC,
+        getContentGeneratorConfig: () => generation,
+        getReasoningEffort: () => effort,
+      } as unknown as Config;
+      expect(getReasoningEffortForDisplay(config)).toBe(expected);
     },
   );
   it('uses the account declaration and exposes budget descriptions in protocol previews', () => {

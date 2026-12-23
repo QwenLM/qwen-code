@@ -160,6 +160,7 @@ export interface DaemonInitialCapabilities {
 }
 
 export interface DaemonWorkspaceProviderProps {
+  clientType?: 'web' | 'desktop' | 'vscode';
   baseUrl: string;
   token?: string;
   workspaceCwd?: string;

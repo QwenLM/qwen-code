@@ -9,7 +9,6 @@ import com.alibaba.qwen.code.daemon.HarnessSessionRefusedException;
 import com.alibaba.qwen.code.daemon.HostedHarnessCapabilityMismatchException;
 import com.alibaba.qwen.code.daemon.HostedHarnessGenerationException;
 import com.alibaba.qwen.code.daemon.HostedHarnessSettleAnsweredException;
-import com.alibaba.qwen.code.daemon.HostedHarnessStreamIdleException;
 import com.alibaba.qwen.code.daemon.MutationOutcomeUnknownException;
 import com.alibaba.qwen.code.managedagent.harness.contracts.*;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -66,9 +65,6 @@ final class HarnessSdkValues {
         }
         if (error instanceof DaemonProtocolException value) {
             return new HarnessProtocolFailure(value.getMessage(), cause);
-        }
-        if (error instanceof HostedHarnessStreamIdleException value) {
-            return new HarnessStreamIdleFailure(value.getMessage(), cause, value.getIdleTimeout());
         }
         if (error instanceof DaemonTransportException value) {
             return new HarnessTransportFailure(value.getMessage(), cause);

@@ -27,6 +27,8 @@ const journal = z.object({
   missing: z.array(z.string()).optional(),
   baselineFingerprints: z.record(z.string(), z.string()).optional(),
   seen: z.array(z.string()),
+  seenFingerprints: z.record(z.string(), z.string()).optional(),
+  recovering: z.array(z.string()).optional(),
   pending: z.array(
     z.object({
       id: z.string(),
@@ -58,6 +60,8 @@ export interface InboxRunnerOptions {
   file: string;
   inbox: Pick<DaemonInbox, 'current' | 'subscribe'> & {
     fingerprint?: (id: string) => string | undefined;
+    refs?: () => ReadonlyArray<Pick<InboxEvent, 'id' | 'version'>>;
+    closedIds?: () => readonly string[];
     restored?: boolean;
     durable?: () => boolean;
   };
@@ -75,6 +79,10 @@ export interface InboxRunnerOptions {
     };
   };
   trusted(workspaceId: string): boolean;
+  recoverRef?(
+    from: { id: string; version: string },
+    to: { id: string; version: string },
+  ): void;
   /** Acknowledge only versions durably owned by S3, including duplicates. */
   accept(events: readonly InboxEvent[]): boolean | readonly InboxEvent[];
   available?(work: InboxAgentWork): boolean;
@@ -140,6 +148,7 @@ export function startInboxAgentRunner(options: InboxRunnerOptions) {
   const attempted = new Map<string, number>();
   const jobs = new Set<Promise<void>>();
   const baselineRecovered = new Set<string>();
+  const seenRecovered = new Set<string>();
 
   function save(next: Journal) {
     const tmp = `${file}.${randomUUID()}`;
@@ -195,7 +204,45 @@ export function startInboxAgentRunner(options: InboxRunnerOptions) {
       };
       needsFlush = true;
     }
+    const closed = new Set(inbox.closedIds?.() ?? []);
+    const recovering = new Set(state.recovering ?? []);
+    let recoveringChanged = false;
+    const unfiltered = inbox.refs?.() ?? events;
+    const liveRefs = new Set(unfiltered.map(ref));
+    const versionById = new Map(unfiltered.map((e) => [e.id, e.version]));
     const currentById = new Map(snapshot.map((e) => [e.id, e]));
+    for (const raw of state.baseline) {
+      const stored = parseRef(raw);
+      if (!stored || closed.has(stored.id)) continue;
+      const event = currentById.get(stored.id);
+      if (event?.version === stored.version) continue;
+      if (
+        !baselineRecovered.has(stored.id) &&
+        !recovering.has(stored.id) &&
+        inbox.restored !== true
+      ) {
+        recovering.add(stored.id);
+        recoveringChanged = true;
+      }
+    }
+    for (const raw of state.seen) {
+      const stored = parseRef(raw);
+      if (!stored || closed.has(stored.id) || liveRefs.has(raw)) continue;
+      if (
+        !seenRecovered.has(stored.id) &&
+        !recovering.has(stored.id) &&
+        inbox.restored !== true
+      ) {
+        recovering.add(stored.id);
+        recoveringChanged = true;
+      }
+    }
+    if (recoveringChanged) {
+      state = { ...state, recovering: [...recovering] };
+      needsFlush = true;
+      save(state);
+      needsFlush = false;
+    }
     const baseline = [...state.baseline];
     const baselineFingerprints = { ...state.baselineFingerprints };
     const detachedBaseline: string[] = [];
@@ -204,11 +251,21 @@ export function startInboxAgentRunner(options: InboxRunnerOptions) {
       const storedRef = baseline[i]!;
       const stored = parseRef(storedRef);
       if (!stored) continue;
+      if (closed.has(stored.id)) {
+        baseline.splice(i, 1);
+        i--;
+        delete baselineFingerprints[stored.id];
+        baselineRecovered.delete(stored.id);
+        if (recovering.delete(stored.id)) recoveringChanged = true;
+        baselineChanged = true;
+        continue;
+      }
       const event = currentById.get(stored.id);
       if (!event) continue;
       const fingerprint = inbox.fingerprint?.(event.id);
       if (event.version === stored.version) {
         baselineRecovered.add(stored.id);
+        if (recovering.delete(stored.id)) recoveringChanged = true;
         if (
           fingerprint !== undefined &&
           baselineFingerprints[stored.id] === undefined
@@ -219,15 +276,22 @@ export function startInboxAgentRunner(options: InboxRunnerOptions) {
         continue;
       }
       const storedFingerprint = baselineFingerprints[stored.id];
-      if (
-        inbox.restored !== true &&
+      const awaitingBaselineRecovery =
         !baselineRecovered.has(stored.id) &&
+        (recovering.has(stored.id) || inbox.restored !== true);
+      if (
+        awaitingBaselineRecovery &&
         fingerprint !== undefined &&
         storedFingerprint !== undefined &&
         storedFingerprint === fingerprint
       ) {
+        options.recoverRef?.(
+          { id: stored.id, version: stored.version },
+          { id: stored.id, version: event.version },
+        );
         baseline[i] = ref(event);
         baselineRecovered.add(stored.id);
+        if (recovering.delete(stored.id)) recoveringChanged = true;
         baselineChanged = true;
       } else if (
         fingerprint !== undefined &&
@@ -238,6 +302,7 @@ export function startInboxAgentRunner(options: InboxRunnerOptions) {
         i--;
         delete baselineFingerprints[stored.id];
         baselineRecovered.delete(stored.id);
+        if (recovering.delete(stored.id)) recoveringChanged = true;
         detachedBaseline.push(storedRef);
         baselineChanged = true;
       }
@@ -250,6 +315,117 @@ export function startInboxAgentRunner(options: InboxRunnerOptions) {
         ...(detachedBaseline.length
           ? { seen: [...new Set([...state.seen, ...detachedBaseline])] }
           : {}),
+      };
+      needsFlush = true;
+    }
+    const seenFingerprints = { ...state.seenFingerprints };
+    const seen = new Set<string>();
+    const staleSeen: Array<{
+      id: string;
+      ref: string;
+      fingerprint?: string;
+    }> = [];
+    let seenChanged = false;
+    for (const raw of state.seen) {
+      const stored = parseRef(raw);
+      if (!stored) {
+        seen.add(raw);
+        continue;
+      }
+      if (closed.has(stored.id)) {
+        delete seenFingerprints[stored.id];
+        seenRecovered.add(stored.id);
+        if (recovering.delete(stored.id)) recoveringChanged = true;
+        seenChanged = true;
+        continue;
+      }
+      if (liveRefs.has(raw)) {
+        seen.add(raw);
+        seenRecovered.add(stored.id);
+        if (recovering.delete(stored.id)) recoveringChanged = true;
+        const fingerprint = inbox.fingerprint?.(stored.id);
+        if (
+          fingerprint !== undefined &&
+          seenFingerprints[stored.id] === undefined
+        ) {
+          seenFingerprints[stored.id] = fingerprint;
+          seenChanged = true;
+        }
+        continue;
+      }
+      const liveVersion = versionById.get(stored.id);
+      const oldFingerprint = seenFingerprints[stored.id];
+      const fingerprint = inbox.fingerprint?.(stored.id);
+      const awaitingRecovery =
+        !seenRecovered.has(stored.id) &&
+        (recovering.has(stored.id) || inbox.restored !== true);
+      if (liveVersion === undefined) {
+        if (awaitingRecovery) {
+          seen.add(raw);
+          if (!recovering.has(stored.id)) {
+            recovering.add(stored.id);
+            recoveringChanged = true;
+          }
+          continue;
+        }
+        staleSeen.push({
+          id: stored.id,
+          ref: raw,
+          ...(oldFingerprint !== undefined
+            ? { fingerprint: oldFingerprint }
+            : {}),
+        });
+        delete seenFingerprints[stored.id];
+        if (recovering.delete(stored.id)) recoveringChanged = true;
+        seenRecovered.delete(stored.id);
+        seenChanged = true;
+        continue;
+      }
+      const storedFingerprint = seenFingerprints[stored.id];
+      if (
+        awaitingRecovery &&
+        fingerprint !== undefined &&
+        storedFingerprint !== undefined &&
+        storedFingerprint === fingerprint
+      ) {
+        options.recoverRef?.(
+          { id: stored.id, version: stored.version },
+          { id: stored.id, version: liveVersion },
+        );
+        seen.add(ref({ id: stored.id, version: liveVersion }));
+        if (recovering.delete(stored.id)) recoveringChanged = true;
+        seenRecovered.add(stored.id);
+      } else {
+        staleSeen.push({
+          id: stored.id,
+          ref: raw,
+          ...(oldFingerprint !== undefined
+            ? { fingerprint: oldFingerprint }
+            : {}),
+        });
+        delete seenFingerprints[stored.id];
+        if (recovering.delete(stored.id)) recoveringChanged = true;
+        seenRecovered.delete(stored.id);
+      }
+      seenChanged = true;
+    }
+    const retainedRecoveryIds = new Set<string>();
+    for (const raw of [...baseline, ...seen]) {
+      const parsed = parseRef(raw);
+      if (parsed) retainedRecoveryIds.add(parsed.id);
+    }
+    for (const id of [...recovering]) {
+      if (!retainedRecoveryIds.has(id)) {
+        recovering.delete(id);
+        recoveringChanged = true;
+      }
+    }
+    if (seenChanged || recoveringChanged) {
+      state = {
+        ...state,
+        seen: [...seen],
+        seenFingerprints,
+        recovering: [...recovering],
       };
       needsFlush = true;
     }
@@ -268,6 +444,28 @@ export function startInboxAgentRunner(options: InboxRunnerOptions) {
     }
     if (pending.length !== state.pending.length) {
       state = { ...state, pending };
+      needsFlush = true;
+    }
+    const pendingPrIds = new Set(
+      pending.filter((e) => e.kind.startsWith('pr_')).map((e) => e.id),
+    );
+    const retainedStale = staleSeen.filter((entry) =>
+      pendingPrIds.has(entry.id),
+    );
+    if (retainedStale.length) {
+      const retainedFingerprints: Record<string, string> = {};
+      for (const entry of retainedStale) {
+        if (entry.fingerprint !== undefined)
+          retainedFingerprints[entry.id] = entry.fingerprint;
+      }
+      state = {
+        ...state,
+        seen: [...new Set([...state.seen, ...retainedStale.map((e) => e.ref)])],
+        seenFingerprints: {
+          ...state.seenFingerprints,
+          ...retainedFingerprints,
+        },
+      };
       needsFlush = true;
     }
     if (needsFlush) {
@@ -309,30 +507,73 @@ export function startInboxAgentRunner(options: InboxRunnerOptions) {
         )
       )
         lastError = 'Inbox evidence no longer visible';
-      if (!accepted.size && !superseded.size) return current;
+      const acceptedEvents = result === true ? batch : result;
       const remaining = pending.filter(
         (e) => !accepted.has(ref(e)) && !superseded.has(ref(e)),
       );
       const retrying = new Set(
         remaining.filter((e) => e.kind.startsWith('pr_')).map((e) => e.id),
       );
-      save({
+      const nextSeenFingerprints = { ...state.seenFingerprints };
+      for (const event of acceptedEvents) {
+        const fingerprint = inbox.fingerprint?.(event.id);
+        if (fingerprint !== undefined)
+          nextSeenFingerprints[event.id] = fingerprint;
+      }
+      const acceptedIds = new Set(acceptedEvents.map((event) => event.id));
+      const nextSeen = new Set<string>();
+      const nextRecovering = new Set<string>();
+      for (const raw of state.baseline) {
+        const parsed = parseRef(raw);
+        if (
+          parsed &&
+          recovering.has(parsed.id) &&
+          !baselineRecovered.has(parsed.id) &&
+          !acceptedIds.has(parsed.id)
+        )
+          nextRecovering.add(parsed.id);
+      }
+      for (const entry of state.seen) {
+        if (liveRefs.has(entry)) {
+          nextSeen.add(entry);
+          continue;
+        }
+        const parsed = parseRef(entry);
+        if (parsed === undefined) continue;
+        const awaitingRecovery =
+          !seenRecovered.has(parsed.id) &&
+          (recovering.has(parsed.id) || inbox.restored !== true);
+        if (
+          retrying.has(parsed.id) ||
+          (!versionById.has(parsed.id) && awaitingRecovery)
+        ) {
+          nextSeen.add(entry);
+          if (
+            recovering.has(parsed.id) &&
+            !seenRecovered.has(parsed.id) &&
+            !versionById.has(parsed.id)
+          )
+            nextRecovering.add(parsed.id);
+        }
+      }
+      for (const entry of accepted) {
+        nextSeen.add(entry);
+        const parsed = parseRef(entry);
+        if (parsed) nextRecovering.delete(parsed.id);
+      }
+      state = {
         ...state,
         ...(superseded.size
           ? {
               missing: [...(state.missing ?? []), ...superseded].slice(-100),
             }
           : {}),
-        seen: [
-          ...state.seen.filter((value) => {
-            if (current.has(value)) return true;
-            const parsed = parseRef(value);
-            return parsed !== undefined && retrying.has(parsed.id);
-          }),
-          ...accepted,
-        ],
+        seen: [...nextSeen],
+        seenFingerprints: nextSeenFingerprints,
+        recovering: [...nextRecovering],
         pending: remaining,
-      });
+      };
+      needsFlush = true;
     }
     return current;
   }
@@ -456,6 +697,9 @@ export function startInboxAgentRunner(options: InboxRunnerOptions) {
       const now = Date.now();
       const calls = (state?.calls ?? []).filter((t) => t > now - hour);
       const created = (state?.created ?? []).filter((t) => t > now - day);
+      const launches: Array<{ row: InboxAgentWork; revision: number }> = [];
+      const launching = new Set<string>();
+      let budgetChanged = false;
       for (const row of rows) {
         if (dirty || stopped) break;
         const id = key(row);
@@ -466,7 +710,8 @@ export function startInboxAgentRunner(options: InboxRunnerOptions) {
         )
           continue;
         queued++;
-        if (!state || mode === 'off' || active.has(id)) continue;
+        if (!state || mode === 'off' || active.has(id) || launching.has(id))
+          continue;
         if (!covered(row)) {
           lastError = 'Inbox evidence no longer visible';
           continue;
@@ -483,7 +728,7 @@ export function startInboxAgentRunner(options: InboxRunnerOptions) {
             continue;
           }
           calls.push(now);
-          save({ ...state, calls: [...calls] });
+          budgetChanged = true;
           decisions++;
         } else {
           if (
@@ -500,13 +745,20 @@ export function startInboxAgentRunner(options: InboxRunnerOptions) {
               continue;
             }
             created.push(now);
-            save({ ...state, created: [...created] });
+            budgetChanged = true;
           }
           tasks.set(id, row.workspaceId);
         }
         queued--;
-        launch({ ...row }, revision);
+        launching.add(id);
+        launches.push({ row: { ...row }, revision });
       }
+      if (state && (needsFlush || budgetChanged)) {
+        save({ ...state, calls: [...calls], created: [...created] });
+        needsFlush = false;
+      }
+      for (const item of launches) launch(item.row, item.revision);
+      if (lastError === 'Inbox reconciliation failed') lastError = undefined;
       running = tasks.size + decisions;
     } catch {
       lastError = 'Inbox reconciliation failed';

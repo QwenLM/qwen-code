@@ -357,8 +357,10 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
       }
     },
     file: `${auditFilePath}.runner`,
-    inbox: { current: inbox.current, subscribe: () => inbox.subscribe(wake) },
+    inbox: { ...inbox, subscribe: () => inbox.subscribe(wake) },
     trusted: (id) => !closing() && trusted(id),
+    recoverRef: (from, to) =>
+      store.recoverRef(from.id, from.version, to.version),
     accept(events) {
       const live = new Map(
         inbox.current().map((e) => [e.id, e.version] as const),

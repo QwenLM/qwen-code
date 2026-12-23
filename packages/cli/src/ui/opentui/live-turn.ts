@@ -180,6 +180,7 @@ export interface OpenTuiSubmitOptions {
    * returns before adding a USER history item for it.
    */
   invocationEchoed?: boolean;
+  recordedVideoTaskId?: string;
   /**
    * What the Mods' `prompt.submit` hooks attached to a `?`-form command that
    * starts this turn; it rides the turn's first send.
@@ -577,7 +578,7 @@ export function useOpenTuiLiveTurn(
       // The Mods hear the turn from its admission to its end below.
       const mods = getInteractiveModSession(config);
       const modPrompt = retry ? undefined : turnOptions?.modPrompt;
-      if (!turnOptions?.modPrompt) {
+      if (!turnOptions?.modPrompt && !turnOptions?.recordedVideoTaskId) {
         modPromptHeldRef.current = false;
         // The person's own turn, a command's prompt too, lets the Mods'
         // prompts start turns again. As in ink's submitQuery, a queued prompt
@@ -776,6 +777,7 @@ export function useOpenTuiLiveTurn(
           humanInput: turnOptions?.humanInput,
           promptContext,
           modPrompt: turnOptions?.modPrompt,
+          recordedVideoTaskId: turnOptions?.recordedVideoTaskId,
           workflowModeEligible: editablePrompt !== undefined,
           refreshContextFilesOnWrite: turnOptions?.refreshContextFilesOnWrite,
           isCurrentTurn: () => seq === turnSeqRef.current,

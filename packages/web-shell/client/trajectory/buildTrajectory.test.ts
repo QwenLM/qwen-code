@@ -857,3 +857,78 @@ it('preserves execution identity without replacing the persistent row key', () =
   });
   expect(trajectory.rows).toHaveLength(1);
 });
+
+it('resolves subagent tool timing from explicit timing.subagentId even when promptId is absent', () => {
+  const trajectory = buildTrajectory([
+    block(textBlock('user')),
+    block(toolBlock('call#parent', { toolName: 'agent' })),
+    block(
+      toolBlock('child/call_1', {
+        toolName: 'read_file',
+        parentToolCallId: 'call#parent',
+      }),
+    ),
+    toolTiming('child/call_1', {
+      subagentId: 'Explore-call#parent',
+      toolName: 'read_file',
+      durationMs: 42,
+    }),
+  ]);
+  const parentTool = trajectory.rows.find(
+    (row) => row.kind === 'tool' && row.block.toolCallId === 'call#parent',
+  );
+  const childTool = trajectory.rows.find(
+    (row) => row.kind === 'tool' && row.block.toolCallId === 'child/call_1',
+  );
+  expect(parentTool?.kind === 'tool' && parentTool.subagentSummary).toEqual({
+    requests: 0,
+    tools: 1,
+    requestMs: 0,
+  });
+  expect(childTool?.kind === 'tool' && childTool.timing?.durationMs).toBe(42);
+});
+
+it('counts child tools without measured durations and counts each call once', () => {
+  const trajectory = buildTrajectory([
+    block(textBlock('user')),
+    block(toolBlock('call_parent', { toolName: 'agent' })),
+    block(
+      toolBlock('child/timed', {
+        toolName: 'read_file',
+        parentToolCallId: 'call_parent',
+      }),
+    ),
+    toolTiming('child/timed', {
+      subagentId: 'worker-call_parent',
+      toolName: 'read_file',
+      durationMs: 7,
+    }),
+    block(
+      toolBlock('child/untimed', {
+        toolName: 'read_file',
+        parentToolCallId: 'call_parent',
+      }),
+    ),
+  ]);
+  const parentTool = trajectory.rows.find(
+    (row) => row.kind === 'tool' && row.block.toolCallId === 'call_parent',
+  );
+  const childTools = trajectory.rows.filter(
+    (row): row is Extract<TrajectoryRow, { kind: 'tool' }> =>
+      row.kind === 'tool' && row.depth === 1,
+  );
+  expect(parentTool?.kind === 'tool' && parentTool.subagentSummary).toEqual({
+    requests: 0,
+    tools: 2,
+    requestMs: 0,
+  });
+  expect(
+    childTools.map((row) => ({
+      callId: row.block.toolCallId,
+      durationMs: row.timing?.durationMs,
+    })),
+  ).toEqual([
+    { callId: 'child/timed', durationMs: 7 },
+    { callId: 'child/untimed', durationMs: undefined },
+  ]);
+});

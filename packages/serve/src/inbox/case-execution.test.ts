@@ -189,12 +189,13 @@ async function fixture(singleEvent = false) {
       return { ok: true };
     },
   );
+  const idle = { value: true };
   const executor = createInboxActionExecutor({
     auditFilePath: join(base, 'audit.json'),
     maxAuditEntries: 1,
     getTrustedRuntime: () => rt,
     isEventVersionCurrent: () => true,
-    isSessionIdle: () => true,
+    isSessionIdle: () => idle.value,
     hasActivePrWatch: async () => false,
     archiveSession,
     unarchiveSession: async () => ({ ok: true }),
@@ -283,6 +284,7 @@ async function fixture(singleEvent = false) {
     proofs,
     archiveSession,
     executor,
+    idle,
     snapshot,
     facts,
     id,
@@ -1041,7 +1043,76 @@ it('does not complete a running case when live session evidence is not current',
   }
   f.pass();
   await f.hooks().reconcile(f.id);
-  expect(f.current().state).not.toBe('completed');
+  expect(f.current().state).toBe('awaiting_user');
+  expect(f.open().journal(f.id).feedback.at(-1)).toMatchObject({
+    feedback: 'result',
+    outcome: 'verification_failed',
+  });
+});
+
+it('refuses a non-current round-end result even when the latest snapshot is current', async () => {
+  const f = await fixture();
+  await f.decide();
+  await f.execute();
+  f.pass();
+  const stale = structuredClone({
+    ...f.snapshot,
+    coveredRefs: f.snapshot.coveredRefs.map((ref) => ({ ...ref })),
+    facts: f.facts.map((fact) => structuredClone(fact)),
+  });
+  for (const fact of stale.facts) {
+    if (fact.evidence) (fact.evidence as { state: string }).state = 'busy';
+  }
+  f.deps.result = () => stale;
+  await f.hooks().reconcile(f.id);
+  expect(f.current().state).toBe('awaiting_user');
+  expect(f.open().journal(f.id).feedback.at(-1)).toMatchObject({
+    feedback: 'result',
+    outcome: 'verification_failed',
+  });
+});
+
+it('rejects a head rewrite during close using the round-end head fallback', async () => {
+  const f = await fixture();
+  await archiveReady(f);
+  const target = f.current().sessionId!;
+  f.archiveSession.mockImplementationOnce(
+    async (_rt, _sid, assertAdmission) => {
+      assertAdmission!('before_close');
+      await f.write(
+        `${target}.pr.json`,
+        JSON.stringify({
+          prs: [
+            {
+              ...pr,
+              state: 'merged',
+              activity: {
+                observedAt: new Date().toISOString(),
+                headSha: 'b'.repeat(40),
+              },
+              createdAt: new Date().toISOString(),
+            },
+          ],
+        }),
+      );
+      await expect(assertAdmission!('verify_after_close')).rejects.toThrow();
+      return { ok: false, reason: 'ownership changed' };
+    },
+  );
+  expect((await f.execute()).state).toBe('awaiting_user');
+  expect(f.executor.listAudit()[0]?.status).toBe('failed');
+});
+
+it('releases without archiving when the target is no longer idle at lock time', async () => {
+  const f = await fixture();
+  await archiveReady(f);
+  f.idle.value = false;
+  expect((await f.execute()).state).toBe('awaiting_user');
+  expect(f.executor.listAudit()).toHaveLength(0);
+  expect(f.open().journal(f.id).feedback.at(-1)).toMatchObject({
+    feedback: 'result',
+    outcome: 'admission_blocked',
+  });
 });
 
 it.each(['busy', 'watching', 'empty-facts'] as const)(
