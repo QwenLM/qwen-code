@@ -228,6 +228,7 @@ describe('episode-backfill edge cases', () => {
             state: 'completed',
             title: 'PR #404 merged',
             updatedAt: nowMs - 3600_000,
+            decision: { id: 'dec-pr', action: 'archive_session' },
           },
           feedback: [
             {
@@ -382,12 +383,18 @@ describe('episode-backfill edge cases', () => {
             state: 'awaiting_user',
             title: 'PR #502 CI failure',
             updatedAt: nowMs - dayMs,
+            decision: {
+              id: 'dec-new',
+              action: 'dispatch_playbook',
+              playbookId: 'investigate_pr_ci',
+            },
           },
           history: [
             {
               at: nowMs - 30 * dayMs,
               state: 'awaiting_user',
               reason: 'readonly_diagnosis_ready',
+              decisionId: 'dec-new',
             },
           ],
           feedback: [
@@ -511,6 +518,11 @@ describe('episode-backfill edge cases', () => {
             state: 'awaiting_user',
             title: 'PR #601 CI failure',
             updatedAt: nowMs - dayMs,
+            decision: {
+              id: 'dec-perm',
+              action: 'dispatch_playbook',
+              playbookId: 'investigate_pr_ci',
+            },
           },
           feedback: [
             {
@@ -696,5 +708,210 @@ describe('episode-backfill edge cases', () => {
       ]),
     });
     expect(items.some((e) => e.caseId === turnCase.id)).toBe(false);
+  });
+
+  it('attributes shared-chatsDir sidecars by recorded cwd and skips ambiguous conflicts', async () => {
+    const dir = makeTempDir('backfill-owner-');
+    const nowMs = Date.now();
+    const runtimeBaseDir = join(dir, 'runtime');
+    const projectA = join(dir, 'project-a');
+    const projectB = join(dir, 'project_a');
+    mkdirSync(projectA, { recursive: true });
+    mkdirSync(projectB, { recursive: true });
+    const runtimeA: BackfillTrustedRuntime = {
+      workspaceId: 'ws-a',
+      workspaceCwd: projectA,
+      trusted: true,
+      sessionRuntimeBaseDir: runtimeBaseDir,
+    };
+    const runtimeB: BackfillTrustedRuntime = {
+      workspaceId: 'ws-b',
+      workspaceCwd: projectB,
+      trusted: true,
+      sessionRuntimeBaseDir: runtimeBaseDir,
+    };
+    const sessionId = '11111111-1111-4111-8111-111111111111';
+    const prPath = writePrSidecar(
+      runtimeB,
+      sessionId,
+      'active',
+      [
+        {
+          number: 201,
+          url: 'https://github.com/org/repo-a/pull/201',
+          createdAt: new Date(nowMs - 3600_000).toISOString(),
+          state: 'merged',
+          source: 'create',
+        },
+      ],
+      nowMs - 1000,
+    );
+    const cwdPath = join(dirname(prPath), `${sessionId}.cwd.json`);
+    writeFileSync(cwdPath, JSON.stringify({ version: 1, cwd: projectB }), {
+      mode: 0o600,
+    });
+    const learning: InboxAgentLearningSettings = {
+      ...DEFAULT_INBOX_AGENT_LEARNING,
+      enabled: true,
+    };
+    const createFixture = (storeFile: string) => {
+      const store = createInboxEpisodeStore({
+        file: storeFile,
+        visible: (ws) => ws === 'ws-a' || ws === 'ws-b',
+        learning: () => learning,
+        now: () => nowMs,
+      });
+      const backfill = createInboxEpisodeBackfill({
+        store,
+        learning: () => learning,
+        isWorkspaceAuthorized: (ws) => ws === 'ws-a' || ws === 'ws-b',
+        resolveTrustedRuntime: (ws) =>
+          ws === 'ws-a' ? runtimeA : ws === 'ws-b' ? runtimeB : undefined,
+        resolveWorkspaceRepoUrl: () => 'https://github.com/org/repo-a',
+        now: () => nowMs,
+      });
+      return { store, backfill };
+    };
+    const request = {
+      workspaceIds: ['ws-a', 'ws-b'],
+      sinceDays: 7,
+      maxSessions: 10,
+    };
+    const owned = createFixture(join(dir, 'episodes-owned.json'));
+    expect(await owned.backfill(request)).toEqual({
+      scannedSessions: 1,
+      addedEpisodes: 1,
+      skippedDuplicates: 0,
+    });
+    expect(owned.store.list().items).toHaveLength(1);
+    expect(owned.store.list().items[0]!.workspaceId).toBe('ws-b');
+
+    rmSync(cwdPath);
+    const ambiguous = createFixture(join(dir, 'episodes-ambiguous.json'));
+    expect(await ambiguous.backfill(request)).toEqual({
+      scannedSessions: 0,
+      addedEpisodes: 0,
+      skippedDuplicates: 0,
+    });
+    expect(ambiguous.store.list().items).toEqual([]);
+  });
+
+  it('skips case feedback that cannot be attributed to the current decision snapshot', async () => {
+    const dir = makeTempDir('backfill-case-attribute-');
+    const runtimeBaseDir = join(dir, 'runtime');
+    const projectA = join(dir, 'project-a');
+    mkdirSync(projectA, { recursive: true });
+    const runtimeA: BackfillTrustedRuntime = {
+      workspaceId: 'ws-a',
+      workspaceCwd: projectA,
+      trusted: true,
+      sessionRuntimeBaseDir: runtimeBaseDir,
+    };
+    const caseFilePath = join(dir, 'cases.json');
+    const caseStore = createInboxCaseStore({
+      file: caseFilePath,
+      settingsRevision: () => 1,
+      visible: () => true,
+      canRedirect: () => true,
+    });
+    let first = caseStore.ingest({
+      workspaceId: 'ws-a',
+      source: { repository: 'github.com/org/repo-a', pr: 502 },
+      title: 'First CI failure',
+      summary: 'CI failed',
+      event: { id: 'evt-1', version: 'v1' },
+    }).case;
+    first = caseStore.analyze(first.id, first.revision);
+    first = caseStore.propose(
+      first.id,
+      first.revision,
+      {
+        settingsRevision: 1,
+        action: 'dispatch_playbook',
+        reason: 'Fix CI',
+        expectedOutcome: 'CI passes',
+        playbookId: 'investigate_pr_ci',
+        targetSessionId: 'sess-dev',
+      },
+      ['p-ci'],
+      'assist',
+      { head: 'a'.repeat(40), threads: [], signals: ['failingCi'] },
+    );
+    first = caseStore.decide(first.id, {
+      revision: first.revision,
+      choice: 'reject',
+      decisionId: first.decision!.id,
+    });
+    let second = caseStore.ingest({
+      workspaceId: 'ws-a',
+      source: { repository: 'github.com/org/repo-a', pr: 502 },
+      title: 'Second conflict',
+      summary: 'Conflict detected',
+      event: { id: 'evt-2', version: 'v2' },
+    }).case;
+    second = caseStore.analyze(second.id, second.revision);
+    second = caseStore.propose(
+      second.id,
+      second.revision,
+      {
+        settingsRevision: 1,
+        action: 'dispatch_playbook',
+        reason: 'Resolve conflict',
+        expectedOutcome: 'Conflict resolved',
+        playbookId: 'resolve_pr_conflict',
+        targetSessionId: 'sess-dev',
+      },
+      ['p-conflict'],
+      'assist',
+      { head: 'b'.repeat(40), threads: [], signals: ['conflict'] },
+    );
+    const secondDecisionId = second.decision!.id;
+    const learning: InboxAgentLearningSettings = {
+      ...DEFAULT_INBOX_AGENT_LEARNING,
+      enabled: true,
+    };
+    const store = createInboxEpisodeStore({
+      file: join(dir, 'episodes.json'),
+      visible: () => true,
+      learning: () => learning,
+    });
+    const backfill = createInboxEpisodeBackfill({
+      store,
+      learning: () => learning,
+      isWorkspaceAuthorized: (ws) => ws === 'ws-a',
+      resolveTrustedRuntime: (ws) => (ws === 'ws-a' ? runtimeA : undefined),
+      caseFilePath,
+    });
+    const request = {
+      workspaceIds: ['ws-a'],
+      sinceDays: 1,
+      maxSessions: 10,
+    };
+    expect(await backfill(request)).toEqual({
+      scannedSessions: 0,
+      addedEpisodes: 0,
+      skippedDuplicates: 0,
+    });
+
+    second = caseStore.decide(second.id, {
+      revision: second.revision,
+      choice: 'reject',
+      decisionId: secondDecisionId,
+    });
+    expect(await backfill(request)).toEqual({
+      scannedSessions: 0,
+      addedEpisodes: 1,
+      skippedDuplicates: 0,
+    });
+    expect(store.list().items).toHaveLength(1);
+    expect(store.list().items[0]).toMatchObject({
+      decisionId: secondDecisionId,
+      policyIds: ['p-conflict'],
+      prSignals: ['conflict'],
+      summary: 'Second conflict',
+      proposedPlaybook: 'resolve_pr_conflict',
+      humanAction: 'reject',
+      outcome: 'escalated',
+    });
   });
 });

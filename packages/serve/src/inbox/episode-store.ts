@@ -393,12 +393,24 @@ export function createInboxEpisodeStore(deps: InboxEpisodeStoreDeps) {
       version: 1,
       episodes: nextRows.map((row) => row.episode),
     });
+    if (Buffer.byteLength(payload, 'utf8') > MAX_EPISODE_FILE_BYTES) {
+      throw new InboxEpisodeError(503, 'Inbox episode store is too large');
+    }
     mkdirSync(dirname(deps.file), { recursive: true, mode: 0o700 });
     atomicWriteFileSync(deps.file, payload, {
       mode: 0o600,
       forceMode: true,
       noFollow: true,
     });
+  }
+
+  function compareEvictionOrder(a: StoredRow, b: StoredRow): number {
+    const byTime = a.episode.recordedAt - b.episode.recordedAt;
+    if (byTime !== 0) return byTime;
+    if (a.episode.source === 'live' || b.episode.source === 'live') {
+      return a.seq - b.seq;
+    }
+    return a.dedupKey < b.dedupKey ? -1 : a.dedupKey > b.dedupKey ? 1 : 0;
   }
 
   function applyRetentionAndCap(
@@ -414,15 +426,52 @@ export function createInboxEpisodeStore(deps: InboxEpisodeStoreDeps) {
     if (withinWindow.length > maxEpisodes) {
       const dropCount = withinWindow.length - maxEpisodes;
       const oldest = [...withinWindow]
-        .sort(
-          (a, b) =>
-            a.episode.recordedAt - b.episode.recordedAt || a.seq - b.seq,
-        )
+        .sort(compareEvictionOrder)
         .slice(0, dropCount);
       const dropIds = new Set(oldest.map((row) => row.episode.id));
       kept = withinWindow.filter((row) => !dropIds.has(row.episode.id));
     }
     return { kept, evicted: candidate.length - kept.length };
+  }
+
+  function applyFileSizeCap(candidate: StoredRow[]): {
+    kept: StoredRow[];
+    evicted: number;
+  } {
+    if (candidate.length === 0) return { kept: candidate, evicted: 0 };
+    const payload = JSON.stringify({
+      version: 1,
+      episodes: candidate.map((row) => row.episode),
+    });
+    if (Buffer.byteLength(payload, 'utf8') <= MAX_EPISODE_FILE_BYTES) {
+      return { kept: candidate, evicted: 0 };
+    }
+    const ordered = [...candidate].sort(compareEvictionOrder);
+    const rowBytes = new Map<StoredRow, number>();
+    let totalBytes =
+      Buffer.byteLength('{"version":1,"episodes":[', 'utf8') +
+      Buffer.byteLength(']}', 'utf8') +
+      candidate.length -
+      1;
+    for (const row of candidate) {
+      const bytes = Buffer.byteLength(JSON.stringify(row.episode), 'utf8');
+      rowBytes.set(row, bytes);
+      totalBytes += bytes;
+    }
+    const evictedRows = new Set<StoredRow>();
+    let index = 0;
+    while (totalBytes > MAX_EPISODE_FILE_BYTES && ordered.length - index > 1) {
+      const victim = ordered[index++]!;
+      evictedRows.add(victim);
+      totalBytes -= (rowBytes.get(victim) ?? 0) + 1;
+    }
+    if (totalBytes > MAX_EPISODE_FILE_BYTES) {
+      throw new InboxEpisodeError(503, 'Inbox episode store is too large');
+    }
+    return {
+      kept: candidate.filter((row) => !evictedRows.has(row)),
+      evicted: evictedRows.size,
+    };
   }
 
   function appendBatch(
@@ -457,11 +506,18 @@ export function createInboxEpisodeStore(deps: InboxEpisodeStoreDeps) {
       });
     }
 
-    const { kept: finalRows } = applyRetentionAndCap(nextRows, nowMs);
+    const { kept: afterCapRows } = applyRetentionAndCap(nextRows, nowMs);
+    const { kept: finalRows, evicted: sizeEvicted } =
+      applyFileSizeCap(afterCapRows);
     const addedRows = finalRows.filter((row) =>
       stagedNewIds.has(row.episode.id),
     );
-    const changed = addedRows.length > 0 || baseEvicted > 0;
+    const finalIds = new Set(finalRows.map((row) => row.episode.id));
+    const existingEvicted =
+      baseEvicted > 0 ||
+      (sizeEvicted > 0 &&
+        baseRows.some((row) => !finalIds.has(row.episode.id)));
+    const changed = addedRows.length > 0 || existingEvicted;
     if (changed) {
       persist(finalRows);
       rows = finalRows;

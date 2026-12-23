@@ -5,9 +5,11 @@
  */
 
 import { closeSync, fstatSync, lstatSync, readSync } from 'node:fs';
+import { sep } from 'node:path';
 import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import { parsePullRequestViewUrlParts } from '@qwen-code/qwen-code-core/utils/github-prs.js';
 import { openSyncNoFollow } from '@qwen-code/qwen-code-core/utils/no-follow-open.js';
+import { getProjectHash } from '@qwen-code/qwen-code-core/utils/paths.js';
 import {
   inboxAgentActionSchema,
   inboxAgentPlaybookSchema,
@@ -386,11 +388,44 @@ interface SidecarCandidate {
   sessionId: string;
   prPath: string;
   mtimeMs: number;
+  owned: boolean | undefined;
 }
 
-function collectSidecarCandidates(
+function cwdBelongsToWorkspace(cwd: string, workspaceCwd: string): boolean {
+  const workspaceHash = getProjectHash(workspaceCwd);
+  if (getProjectHash(cwd) === workspaceHash) return true;
+  const marker = `${sep}.qwen${sep}worktrees${sep}`;
+  const index = cwd.lastIndexOf(marker);
+  return index > 0 && getProjectHash(cwd.slice(0, index)) === workspaceHash;
+}
+
+async function readSidecarOwnership(
+  service: SessionService,
+  sessionId: string,
+  archiveState: 'active' | 'archived',
+  workspaceCwd: string,
+): Promise<boolean | undefined> {
+  try {
+    const recordedCwd = await service.readSessionRecordedCwdIfReadable(
+      sessionId,
+      archiveState,
+    );
+    if (recordedCwd !== undefined) {
+      return cwdBelongsToWorkspace(recordedCwd, workspaceCwd);
+    }
+    const headOwnership = await service.readSessionHeadOwnership(
+      sessionId,
+      archiveState,
+    );
+    return headOwnership === false ? false : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+async function collectSidecarCandidates(
   runtime: BackfillTrustedRuntime,
-): SidecarCandidate[] {
+): Promise<SidecarCandidate[]> {
   if (!runtime.sessionRuntimeBaseDir) return [];
   const service = new SessionService(runtime.workspaceCwd, {
     runtimeBaseDir: runtime.sessionRuntimeBaseDir,
@@ -423,6 +458,13 @@ function collectSidecarCandidates(
       ) {
         continue;
       }
+      const owned = await readSidecarOwnership(
+        service,
+        sessionId,
+        archiveState,
+        runtime.workspaceCwd,
+      );
+      if (owned === false) continue;
       const mtimeMs = Math.floor(stat.mtimeMs);
       const existing = bySession.get(sessionId);
       if (!existing || mtimeMs > existing.mtimeMs) {
@@ -432,6 +474,7 @@ function collectSidecarCandidates(
           sessionId,
           prPath,
           mtimeMs,
+          owned,
         });
       }
     }
@@ -485,10 +528,10 @@ function scanAuditLog(
     const humanAction: InboxEpisodeHumanAction =
       entry.status === 'undone'
         ? 'undo'
-        : entry.kind === 'archive_session' &&
-            entry.status === 'succeeded' &&
-            entry.source !== 'autopilot'
-          ? 'manual_archive'
+        : entry.kind === 'archive_session' && entry.status === 'succeeded'
+          ? entry.source === 'autopilot'
+            ? 'none'
+            : 'manual_archive'
           : entry.status === 'succeeded'
             ? 'accept'
             : 'none';
@@ -617,6 +660,8 @@ function scanCaseJournal(
     if (!parsed.success) continue;
     const row = parsed.data;
     if (!authorizedWorkspaceIds.has(row.case.workspaceId)) continue;
+    const currentDecision = row.case.decision;
+    if (!currentDecision) continue;
     const prSignals = parsePrSignals(row.evidence?.signals);
     const eventKind = deriveCaseEventKind(row.case.correlationKey, prSignals);
     if (!eventKind) continue;
@@ -626,21 +671,15 @@ function scanCaseJournal(
     );
 
     for (const fb of row.feedback) {
-      if (fb.at < sinceMs) continue;
+      if (fb.at < sinceMs || fb.decisionId !== currentDecision.id) continue;
       const humanAction = mapFeedbackHumanAction(fb.feedback);
       if (!humanAction) continue;
       const intent = intentsByDecision.get(fb.decisionId);
       const proposedAction = parseOptionalAction(
-        intent?.action ??
-          (row.case.decision?.id === fb.decisionId
-            ? row.case.decision.action
-            : undefined),
+        intent?.action ?? currentDecision.action,
       );
       const proposedPlaybook = parseOptionalPlaybook(
-        intent?.playbookId ??
-          (row.case.decision?.id === fb.decisionId
-            ? row.case.decision.playbookId
-            : undefined),
+        intent?.playbookId ?? currentDecision.playbookId,
       );
       episodes.push({
         source: 'backfill',
@@ -663,17 +702,16 @@ function scanCaseJournal(
     }
 
     for (const hist of row.history ?? []) {
-      if (hist.at < sinceMs || hist.reason !== 'readonly_diagnosis_ready') {
+      if (
+        hist.at < sinceMs ||
+        hist.reason !== 'readonly_diagnosis_ready' ||
+        hist.decisionId !== currentDecision.id
+      ) {
         continue;
       }
-      const histIntent = hist.decisionId
-        ? intentsByDecision.get(hist.decisionId)
-        : undefined;
+      const histIntent = intentsByDecision.get(hist.decisionId);
       const histPlaybook = parseOptionalPlaybook(
-        histIntent?.playbookId ??
-          (hist.decisionId && row.case.decision?.id === hist.decisionId
-            ? row.case.decision.playbookId
-            : undefined),
+        histIntent?.playbookId ?? currentDecision.playbookId,
       );
       episodes.push({
         source: 'backfill',
@@ -689,7 +727,7 @@ function scanCaseJournal(
         humanAction: 'none',
         outcome: 'readonly_diagnosis_ready',
         caseId: row.case.id,
-        ...(hist.decisionId ? { decisionId: hist.decisionId } : {}),
+        decisionId: currentDecision.id,
         summary,
         recordedAt: Math.floor(hist.at),
       });
@@ -754,16 +792,28 @@ export function createInboxEpisodeBackfill(deps: InboxEpisodeBackfillDeps) {
       if (resolveAuthorizedRuntime(workspaceId) !== runtime) {
         throw new InboxEpisodeError(403, 'Workspace not authorized');
       }
-      allSidecars.push(...collectSidecarCandidates(runtime));
+      allSidecars.push(...(await collectSidecarCandidates(runtime)));
     }
-
-    allSidecars.sort(
+    const sidecarsByPath = new Map<string, number>();
+    for (const sidecar of allSidecars) {
+      sidecarsByPath.set(
+        sidecar.prPath,
+        (sidecarsByPath.get(sidecar.prPath) ?? 0) + 1,
+      );
+    }
+    const eligibleSidecars = allSidecars.filter(
+      (sidecar) =>
+        sidecar.owned === true ||
+        (sidecar.owned === undefined &&
+          sidecarsByPath.get(sidecar.prPath) === 1),
+    );
+    eligibleSidecars.sort(
       (a, b) =>
         b.mtimeMs - a.mtimeMs ||
         a.workspaceId.localeCompare(b.workspaceId) ||
         a.sessionId.localeCompare(b.sessionId),
     );
-    const selectedSidecars = allSidecars.slice(0, maxSessions);
+    const selectedSidecars = eligibleSidecars.slice(0, maxSessions);
     const candidates: InboxEpisodeInput[] = [];
 
     for (const sidecar of selectedSidecars) {

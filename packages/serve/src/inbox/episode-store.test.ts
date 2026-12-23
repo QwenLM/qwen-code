@@ -526,4 +526,54 @@ describe('episode-store', () => {
     ).not.toThrow();
     expect(onError).toHaveBeenCalledTimes(1);
   });
+
+  it('evicts oldest episodes to keep the serialized store within the UTF-8 byte limit and reloads', () => {
+    const dir = makeTempDir('episodes-size-cap-');
+    const file = join(dir, 'episodes.json');
+    const nowMs = 1_800_000_000_000;
+    const learning: InboxAgentLearningSettings = {
+      ...DEFAULT_INBOX_AGENT_LEARNING,
+      enabled: true,
+      maxEpisodes: 10000,
+      retentionDays: 365,
+    };
+    const store = createInboxEpisodeStore({
+      file,
+      visible: () => true,
+      learning: () => learning,
+      now: () => nowMs,
+    });
+    const policyIds = Array.from(
+      { length: 10 },
+      (_, i) => `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`,
+    );
+    const episode = (i: number) =>
+      baseEpisode({
+        correlationKey: JSON.stringify(['ws-a', 'pr', 'github.com/o/r', i + 1]),
+        summary: '汉'.repeat(256),
+        policyIds,
+        recordedAt: nowMs - 10_000 + i,
+      });
+    expect(
+      store.appendBatch(Array.from({ length: 9000 }, (_, i) => episode(i)))
+        .addedEpisodes,
+    ).toBe(9000);
+    expect(
+      store.appendBatch(
+        Array.from({ length: 1000 }, (_, i) => episode(9000 + i)),
+      ).addedEpisodes,
+    ).toBe(1000);
+    const bytes = lstatSync(file).size;
+    expect(bytes).toBeLessThanOrEqual(16 * 1024 * 1024);
+    expect(bytes).toBeGreaterThan(4 * 1024 * 1024);
+    expect(store.size()).toBeLessThan(10000);
+    const reloaded = createInboxEpisodeStore({
+      file,
+      visible: () => true,
+      learning: () => learning,
+      now: () => nowMs,
+    });
+    expect(reloaded.size()).toBe(store.size());
+    expect(reloaded.list({ limit: 1 }).items).toHaveLength(1);
+  });
 });

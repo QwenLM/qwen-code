@@ -27,7 +27,10 @@ import {
   type BackfillTrustedRuntime,
 } from './episode-backfill.js';
 import { createInboxEpisodeStore } from './episode-store.js';
-import { DEFAULT_INBOX_AUDIT_FILE_BYTES } from './executor.js';
+import {
+  createInboxActionExecutor,
+  DEFAULT_INBOX_AUDIT_FILE_BYTES,
+} from './executor.js';
 
 const tempDirs: string[] = [];
 
@@ -634,6 +637,166 @@ describe('episode-backfill', () => {
       skippedDuplicates: 0,
     });
     expect(fixture.store.list().items).toEqual([]);
+  });
+
+  it('maps autopilot archive successes to humanAction none while keeping manual archives and undos', async () => {
+    const dir = makeTempDir('backfill-autopilot-');
+    const auditFilePath = join(dir, 'inbox.audit.json');
+    const nowMs = Date.now();
+    const runtime = {
+      workspaceId: 'ws-a',
+      workspaceCwd: dir,
+      trusted: true,
+      sessionRuntimeBaseDir: join(dir, 'runtime'),
+    };
+    const executor = createInboxActionExecutor<{ workspaceId: string }>({
+      auditFilePath,
+      getTrustedRuntime: (id) => (id === 'ws-a' ? runtime : undefined),
+      isEventVersionCurrent: () => true,
+      isSessionIdle: async () => true,
+      hasActivePrWatch: async () => false,
+      archiveSession: async () => ({ ok: true }),
+      unarchiveSession: async () => ({ ok: true }),
+      dispatchPrompt: async () => ({ ok: true }),
+      now: () => nowMs,
+    });
+    const candidate = (
+      actionId: string,
+      sessionId: string,
+      source: 'manual' | 'autopilot',
+    ) => ({
+      actionId,
+      kind: 'archive_session' as const,
+      workspaceId: 'ws-a',
+      sessionId,
+      eventId: `evt-${actionId}`,
+      eventVersion: 'v1',
+      title: `${sessionId} archive`,
+      reason: 'Session completed',
+      issuedAt: nowMs,
+      source,
+    });
+    executor.registerCandidates([
+      candidate('manual-1', 'sess-manual', 'manual'),
+      candidate('auto-1', 'sess-auto', 'autopilot'),
+      candidate('auto-2', 'sess-undo', 'autopilot'),
+    ]);
+    const results = await executor.execute({
+      actionIds: ['manual-1', 'auto-1', 'auto-2'],
+      confirmed: true,
+    });
+    const undoId = results.find((r) => r.actionId === 'auto-2')!.executionId;
+    await executor.undo(undoId);
+
+    const learning: InboxAgentLearningSettings = {
+      ...DEFAULT_INBOX_AGENT_LEARNING,
+      enabled: true,
+    };
+    const store = createInboxEpisodeStore({
+      file: join(dir, 'episodes.json'),
+      visible: () => true,
+      learning: () => learning,
+      now: () => nowMs,
+    });
+    const backfill = createInboxEpisodeBackfill({
+      auditFilePath,
+      store,
+      learning: () => learning,
+      isWorkspaceAuthorized: (ws) => ws === 'ws-a',
+      resolveTrustedRuntime: (ws) => (ws === 'ws-a' ? runtime : undefined),
+      now: () => nowMs,
+    });
+    expect(
+      await backfill({ workspaceIds: ['ws-a'], sinceDays: 1, maxSessions: 1 }),
+    ).toEqual({
+      scannedSessions: 0,
+      addedEpisodes: 3,
+      skippedDuplicates: 0,
+    });
+    expect(
+      store
+        .list()
+        .items.map((item) => [item.summary, item.humanAction, item.outcome])
+        .sort(),
+    ).toEqual([
+      ['sess-auto archive', 'none', 'completed'],
+      ['sess-manual archive', 'manual_archive', 'completed'],
+      ['sess-undo archive', 'undo', 'reverted'],
+    ]);
+  });
+
+  it('keeps the same retained episode when repeating a capacity-boundary backfill', async () => {
+    const dir = makeTempDir('backfill-capacity-');
+    const nowMs = Date.now();
+    const runtimeBaseDir = join(dir, 'runtime');
+    const projectA = join(dir, 'project-a');
+    mkdirSync(projectA, { recursive: true });
+    const runtimeA: BackfillTrustedRuntime = {
+      workspaceId: 'ws-a',
+      workspaceCwd: projectA,
+      trusted: true,
+      sessionRuntimeBaseDir: runtimeBaseDir,
+    };
+    const createdAt = new Date(nowMs - 3600_000).toISOString();
+    writePrSidecar(
+      runtimeA,
+      '66666666-6666-4666-8666-666666666666',
+      'active',
+      [
+        {
+          number: 101,
+          url: 'https://github.com/org/repo-a/pull/101',
+          createdAt,
+          state: 'merged',
+          source: 'create',
+        },
+        {
+          number: 102,
+          url: 'https://github.com/org/repo-a/pull/102',
+          createdAt,
+          state: 'merged',
+          source: 'create',
+        },
+      ],
+      nowMs - 1000,
+    );
+    const learning: InboxAgentLearningSettings = {
+      ...DEFAULT_INBOX_AGENT_LEARNING,
+      enabled: true,
+      maxEpisodes: 1,
+    };
+    const store = createInboxEpisodeStore({
+      file: join(dir, 'episodes.json'),
+      visible: (ws) => ws === 'ws-a',
+      learning: () => learning,
+      now: () => nowMs,
+    });
+    const backfill = createInboxEpisodeBackfill({
+      store,
+      learning: () => learning,
+      isWorkspaceAuthorized: (ws) => ws === 'ws-a',
+      resolveTrustedRuntime: (ws) => (ws === 'ws-a' ? runtimeA : undefined),
+      resolveWorkspaceRepoUrl: () => 'https://github.com/org/repo-a',
+      now: () => nowMs,
+    });
+    const request = {
+      workspaceIds: ['ws-a'],
+      sinceDays: 7,
+      maxSessions: 1,
+    };
+    expect(await backfill(request)).toMatchObject({ addedEpisodes: 1 });
+    const retained = store.list().items[0]!;
+    expect(retained).toBeDefined();
+    for (let i = 0; i < 3; i++) {
+      expect(await backfill(request)).toMatchObject({
+        addedEpisodes: 0,
+        skippedDuplicates: 1,
+      });
+      const items = store.list().items;
+      expect(items).toHaveLength(1);
+      expect(items[0]!.id).toBe(retained.id);
+      expect(items[0]!.summary).toBe(retained.summary);
+    }
   });
 
   it('aborts without persisting if learning is disabled during async repo resolution', async () => {
