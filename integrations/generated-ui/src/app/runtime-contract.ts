@@ -7,8 +7,9 @@
 /** Serialized UTF-8 size of one card's saved state. */
 export const MAX_STATE_BYTES = 16 * 1024;
 
-/** UTF-8 size of the text one click can copy or download. */
+/** UTF-8 size of the text one click can copy, send or download. */
 export const MAX_COPY_BYTES = 16 * 1024;
+export const MAX_SEND_BYTES = 16 * 1024;
 export const MAX_DOWNLOAD_BYTES = 64 * 1024;
 export const MAX_FILENAME_LENGTH = 100;
 /** Text types a card can download, with the extension the host gives each. */
@@ -22,6 +23,7 @@ export const DOWNLOAD_TYPES: Readonly<Record<string, string>> = {
 /** What a click asks the host to do with the card's current values. */
 export type UiEffect =
   | { kind: 'copy'; text: string }
+  | { kind: 'send'; text: string }
   | { kind: 'download'; filename: string; mimeType: string; text: string };
 
 const utf8Bytes = (text: string) => new TextEncoder().encode(text).byteLength;
@@ -34,6 +36,12 @@ export function isUiEffect(value: unknown): value is UiEffect {
   if (effect['kind'] === 'copy')
     return (
       Object.keys(effect).length === 2 && utf8Bytes(text) <= MAX_COPY_BYTES
+    );
+  if (effect['kind'] === 'send')
+    return (
+      Object.keys(effect).length === 2 &&
+      !!text.trim() &&
+      utf8Bytes(text) <= MAX_SEND_BYTES
     );
   const { filename, mimeType } = effect;
   return (
@@ -55,6 +63,7 @@ export interface UiEvent {
   type: 'input' | 'change' | 'click';
   value: string;
   checked: boolean;
+  sendAllowed?: true;
 }
 
 export interface UiPatch {
@@ -81,7 +90,7 @@ export type UiWorkerResponse =
       execution: 'initialized' | 'handled' | 'unhandled';
       /** JSON text of the state the round set, when it called ui.state.set. */
       state?: string;
-      /** The copy or download the round's click handler asked for. */
+      /** The copy, message or download the round's click handler asked for. */
       effect?: UiEffect;
     }
   | { sequence: number; error: string };
