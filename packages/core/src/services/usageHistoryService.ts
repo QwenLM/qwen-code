@@ -78,6 +78,14 @@ import {
   appendUsageRecordsLockedSync,
   pruneZombieSummaryCacheEntries,
 } from './usage-record-incremental-cache.js';
+import {
+  hasAuthoritativeLegacyCoverage,
+  isUsageCoveredAsync,
+  isUsageCoveredSync,
+  readTranscriptHeaderIdentityForSalvage,
+  recordUsageCommittedInCoverageCache,
+  resetUsageCoverageIndexForTesting,
+} from './usage-coverage-index.js';
 
 const debugLogger = createDebugLogger('USAGE_HISTORY');
 
@@ -1078,27 +1086,29 @@ export async function prepareUsageBeforeTranscriptDeletion(
   transcriptPath: string,
 ): Promise<PreparedUsageBeforeTranscriptDeletion | null> {
   try {
+    const usagePath = getUsageHistoryPath();
+    const header = await readTranscriptHeaderIdentityForSalvage(
+      transcriptPath,
+      retainTranscriptRows,
+    );
+    if (header.kind === 'skip') return null;
+    if (
+      header.kind === 'header' &&
+      (await hasAuthoritativeLegacyCoverage(
+        usagePath,
+        header.sessionId,
+        header.project,
+      ))
+    ) {
+      return null;
+    }
+
     const summarized = await summarizeTranscriptFile(transcriptPath);
     const rebuilt = summarized?.record;
     if (!rebuilt) return null;
 
-    const usagePath = getUsageHistoryPath();
-    try {
-      if (fs.existsSync(usagePath)) {
-        const existing = await jsonl.read<UsageSummaryRecord>(usagePath);
-        if (
-          existing.some((record) => isTranscriptAlreadyCovered(record, rebuilt))
-        ) {
-          return null;
-        }
-      }
-    } catch (e) {
-      // Unreadable history: write anyway — the read side dedupes by
-      // sessionId (last-wins), so a duplicate is bounded and preferable to
-      // silently losing the session's usage.
-      debugLogger.debug(
-        `persistUsageBeforeTranscriptDeletion: cannot read history: ${e}`,
-      );
+    if (await isUsageCoveredAsync(usagePath, rebuilt)) {
+      return null;
     }
     return { usagePath, record: rebuilt };
   } catch (e) {
@@ -1111,27 +1121,11 @@ export function commitUsageBeforeTranscriptDeletion(
   prepared: PreparedUsageBeforeTranscriptDeletion,
 ): boolean {
   try {
-    if (fs.existsSync(prepared.usagePath)) {
-      const alreadyPersisted = fs
-        .readFileSync(prepared.usagePath, 'utf8')
-        .split(/\r?\n/)
-        .some((line) => {
-          const trimmed = line.trim();
-          return (
-            trimmed.length > 0 &&
-            jsonl
-              .parseLineTolerant<UsageSummaryRecord>(
-                trimmed,
-                prepared.usagePath,
-              )
-              .some((record) =>
-                isTranscriptAlreadyCovered(record, prepared.record),
-              )
-          );
-        });
-      if (alreadyPersisted) return false;
+    if (isUsageCoveredSync(prepared.usagePath, prepared.record)) {
+      return false;
     }
     appendUsageRecordsLockedSync(prepared.usagePath, [prepared.record]);
+    recordUsageCommittedInCoverageCache(prepared.usagePath);
     return true;
   } catch (e) {
     debugLogger.debug(`commitUsageBeforeTranscriptDeletion: ${e}`);
@@ -1769,6 +1763,7 @@ export function _resetReplayCacheForTest(): void {
   resetSidecarDirIndexCache();
   _resetWorktreeTranscriptIndexCacheForTest();
   resetPersistedUsageHistoryCacheForTesting();
+  resetUsageCoverageIndexForTesting();
 }
 
 /** Test-only: inspect retained replay and persisted-snapshot root counts. */

@@ -1,0 +1,683 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import readline from 'node:readline';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Storage } from '../config/storage.js';
+import { sanitizeCwd } from '../utils/paths.js';
+import { sessionTelemetrySidecarPathForTranscript } from './session-telemetry-sidecar.js';
+import {
+  _resetReplayCacheForTest,
+  commitUsageBeforeTranscriptDeletion,
+  persistUsageBeforeTranscriptDeletion,
+  prepareUsageBeforeTranscriptDeletion,
+  type UsageSummaryRecord,
+} from './usageHistoryService.js';
+import { isUsageCoveredSync } from './usage-coverage-index.js';
+
+function makeUsageRecord(
+  overrides: Partial<UsageSummaryRecord>,
+): UsageSummaryRecord {
+  return {
+    version: 1,
+    sessionId: 'sess-default',
+    project: '/salvage/project',
+    startTime: Date.parse('2026-07-01T00:00:00.000Z'),
+    timestamp: Date.parse('2026-07-01T00:01:00.000Z'),
+    durationMs: 60_000,
+    models: {
+      'qwen-max': {
+        requests: 1,
+        inputTokens: 500,
+        outputTokens: 500,
+        cachedTokens: 0,
+        thoughtsTokens: 0,
+        totalTokens: 1_000,
+      },
+    },
+    tools: { totalCalls: 0, totalSuccess: 0, totalFail: 0, byName: {} },
+    files: { linesAdded: 0, linesRemoved: 0 },
+    ...overrides,
+  };
+}
+
+function writeTranscript(
+  filePath: string,
+  options: {
+    sessionId: string;
+    cwd: string;
+    startIso?: string;
+    endIso?: string;
+    tokens?: number;
+    extraLines?: string[];
+    leadingLines?: string[];
+  },
+): void {
+  const startIso = options.startIso ?? '2026-07-01T00:00:00.000Z';
+  const endIso = options.endIso ?? '2026-07-01T00:00:10.000Z';
+  const tokens = options.tokens ?? 1_000;
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  const lines: string[] = [
+    ...(options.leadingLines ?? []),
+    JSON.stringify({
+      uuid: `u-hdr-${options.sessionId}`,
+      parentUuid: null,
+      sessionId: options.sessionId,
+      cwd: options.cwd,
+      timestamp: startIso,
+      type: 'user',
+      version: '1.0.0',
+      message: { role: 'user', parts: [{ text: 'hi' }] },
+    }),
+    ...(options.extraLines ?? []),
+    JSON.stringify({
+      uuid: `u-tel-${options.sessionId}`,
+      parentUuid: `u-hdr-${options.sessionId}`,
+      sessionId: options.sessionId,
+      cwd: options.cwd,
+      timestamp: endIso,
+      type: 'system',
+      subtype: 'ui_telemetry',
+      systemPayload: {
+        uiEvent: {
+          'event.name': 'qwen-code.api_response',
+          'event.timestamp': endIso,
+          model: 'qwen-max',
+          duration_ms: 100,
+          input_token_count: Math.floor(tokens / 2),
+          output_token_count: tokens - Math.floor(tokens / 2),
+          cached_content_token_count: 0,
+          thoughts_token_count: 0,
+          total_token_count: tokens,
+        },
+      },
+    }),
+  ];
+  fs.writeFileSync(filePath, lines.join('\n') + '\n');
+}
+
+describe('usageHistoryService deletion salvage (incremental coverage index)', () => {
+  let tmpHome: string;
+  let usagePath: string;
+
+  beforeEach(() => {
+    tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-salvage-s1-'));
+    usagePath = path.join(tmpHome, 'usage_record.jsonl');
+    vi.spyOn(Storage, 'getGlobalQwenDir').mockReturnValue(tmpHome);
+    _resetReplayCacheForTest();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    _resetReplayCacheForTest();
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  });
+
+  it('skips summarizeTranscriptFile completely when an authoritative legacy record exists', async () => {
+    const project = '/salvage/big-project';
+    const transcriptPath = path.join(
+      tmpHome,
+      'projects',
+      sanitizeCwd(project),
+      'chats',
+      'sess-legacy-fast.jsonl',
+    );
+    // Pad the transcript with >256 KiB of payload rows after the header.
+    const bigPayload = JSON.stringify({
+      uuid: 'u-big',
+      parentUuid: 'u-hdr-sess-legacy-fast',
+      sessionId: 'sess-legacy-fast',
+      cwd: project,
+      timestamp: '2026-07-01T00:00:05.000Z',
+      type: 'tool',
+      data: 'x'.repeat(128 * 1024),
+    });
+    writeTranscript(transcriptPath, {
+      sessionId: 'sess-legacy-fast',
+      cwd: project,
+      extraLines: [bigPayload, bigPayload],
+    });
+    fs.writeFileSync(
+      usagePath,
+      JSON.stringify(
+        makeUsageRecord({
+          sessionId: 'sess-legacy-fast',
+          project,
+          // No runScoped and no transcriptRebuild => authoritative legacy record.
+        }),
+      ) + '\n',
+    );
+
+    const readlineSpy = vi.spyOn(readline, 'createInterface');
+    const prepared = await prepareUsageBeforeTranscriptDeletion(transcriptPath);
+    expect(prepared).toBeNull();
+    expect(readlineSpy).not.toHaveBeenCalled();
+  });
+
+  it('ignores forkedFrom inherited lines so a parent legacy record never suppresses child salvage', async () => {
+    const project = '/salvage/fork-project';
+    const transcriptPath = path.join(
+      tmpHome,
+      'projects',
+      sanitizeCwd(project),
+      'chats',
+      'sess-child.jsonl',
+    );
+    const inheritedLine = JSON.stringify({
+      uuid: 'u-parent-1',
+      parentUuid: null,
+      sessionId: 'sess-parent-legacy',
+      cwd: project,
+      timestamp: '2026-07-01T00:00:00.000Z',
+      type: 'user',
+      forkedFrom: { sessionId: 'sess-parent-legacy', uuid: 'u-parent-1' },
+      message: { role: 'user', parts: [{ text: 'inherited' }] },
+    });
+    writeTranscript(transcriptPath, {
+      sessionId: 'sess-child',
+      cwd: project,
+      leadingLines: [inheritedLine],
+      tokens: 777,
+    });
+    // Parent has an authoritative legacy record, child does not.
+    fs.writeFileSync(
+      usagePath,
+      JSON.stringify(
+        makeUsageRecord({
+          sessionId: 'sess-parent-legacy',
+          project,
+        }),
+      ) + '\n',
+    );
+
+    const prepared = await prepareUsageBeforeTranscriptDeletion(transcriptPath);
+    expect(prepared).not.toBeNull();
+    expect(prepared!.record.sessionId).toBe('sess-child');
+    expect(prepared!.record.models['qwen-max']?.totalTokens).toBe(777);
+    expect(commitUsageBeforeTranscriptDeletion(prepared!)).toBe(true);
+  });
+
+  it('resolves worktree transcript cwd to its canonical ancestor project for legacy fast-skip', async () => {
+    const repo = path.join(tmpHome, 'workspace-repo');
+    const worktree = path.join(repo, '.qwen', 'worktrees', 'wt-alpha');
+    const transcriptPath = path.join(
+      tmpHome,
+      'projects',
+      sanitizeCwd(repo),
+      'chats',
+      'sess-wt-legacy.jsonl',
+    );
+    writeTranscript(transcriptPath, {
+      sessionId: 'sess-wt-legacy',
+      cwd: worktree,
+    });
+    fs.writeFileSync(
+      usagePath,
+      JSON.stringify(
+        makeUsageRecord({
+          sessionId: 'sess-wt-legacy',
+          project: repo,
+        }),
+      ) + '\n',
+    );
+
+    const readlineSpy = vi.spyOn(readline, 'createInterface');
+    const prepared = await prepareUsageBeforeTranscriptDeletion(transcriptPath);
+    expect(prepared).toBeNull();
+    expect(readlineSpy).not.toHaveBeenCalled();
+  });
+
+  it('falls back to summarizeTranscriptFile when header line exceeds 64KiB or transcript is empty with sidecar', async () => {
+    const project = '/salvage/fallback-project';
+    const wideHeaderPath = path.join(
+      tmpHome,
+      'projects',
+      sanitizeCwd(project),
+      'chats',
+      'sess-wide-hdr.jsonl',
+    );
+    fs.mkdirSync(path.dirname(wideHeaderPath), { recursive: true });
+    const wideFirstLine = JSON.stringify({
+      uuid: 'u-wide',
+      parentUuid: null,
+      sessionId: 'sess-wide-hdr',
+      cwd: project,
+      timestamp: '2026-07-01T00:00:00.000Z',
+      type: 'user',
+      padding: 'p'.repeat(70 * 1024),
+    });
+    const telemetryLine = JSON.stringify({
+      uuid: 'u-wide-tel',
+      parentUuid: 'u-wide',
+      sessionId: 'sess-wide-hdr',
+      cwd: project,
+      timestamp: '2026-07-01T00:00:05.000Z',
+      type: 'system',
+      subtype: 'ui_telemetry',
+      systemPayload: {
+        uiEvent: {
+          'event.name': 'qwen-code.api_response',
+          'event.timestamp': '2026-07-01T00:00:05.000Z',
+          model: 'qwen-max',
+          duration_ms: 50,
+          input_token_count: 100,
+          output_token_count: 50,
+          cached_content_token_count: 0,
+          thoughts_token_count: 0,
+          total_token_count: 150,
+        },
+      },
+    });
+    fs.writeFileSync(wideHeaderPath, `${wideFirstLine}\n${telemetryLine}\n`);
+
+    const widePrepared =
+      await prepareUsageBeforeTranscriptDeletion(wideHeaderPath);
+    expect(widePrepared?.record.sessionId).toBe('sess-wide-hdr');
+    expect(widePrepared?.record.models['qwen-max']?.totalTokens).toBe(150);
+
+    // Zero-byte main transcript with telemetry in sidecar must still salvage.
+    const emptyWithSidecar = path.join(
+      tmpHome,
+      'projects',
+      sanitizeCwd(project),
+      'chats',
+      'sess-sidecar-only.jsonl',
+    );
+    fs.writeFileSync(emptyWithSidecar, '');
+    const sidecarPath =
+      sessionTelemetrySidecarPathForTranscript(emptyWithSidecar);
+    writeTranscript(sidecarPath, {
+      sessionId: 'sess-sidecar-only',
+      cwd: project,
+      tokens: 321,
+    });
+    const sidecarPrepared =
+      await prepareUsageBeforeTranscriptDeletion(emptyWithSidecar);
+    expect(sidecarPrepared?.record.sessionId).toBe('sess-sidecar-only');
+    expect(sidecarPrepared?.record.models['qwen-max']?.totalTokens).toBe(321);
+  });
+
+  it('enforces exact runScoped and transcriptRebuild window coverage (partial vs full vs split)', async () => {
+    const project = '/salvage/windows';
+    const startIso = '2026-07-01T00:00:00.000Z';
+    const endIso = '2026-07-01T00:10:00.000Z';
+    const startMs = Date.parse(startIso);
+    const endMs = Date.parse(endIso);
+
+    const partialPath = path.join(
+      tmpHome,
+      'projects',
+      sanitizeCwd(project),
+      'chats',
+      'sess-partial.jsonl',
+    );
+    const splitPath = path.join(
+      tmpHome,
+      'projects',
+      sanitizeCwd(project),
+      'chats',
+      'sess-split.jsonl',
+    );
+    const fullPath = path.join(
+      tmpHome,
+      'projects',
+      sanitizeCwd(project),
+      'chats',
+      'sess-full.jsonl',
+    );
+
+    writeTranscript(partialPath, {
+      sessionId: 'sess-partial',
+      cwd: project,
+      startIso,
+      endIso,
+    });
+    writeTranscript(splitPath, {
+      sessionId: 'sess-split',
+      cwd: project,
+      startIso,
+      endIso,
+    });
+    writeTranscript(fullPath, {
+      sessionId: 'sess-full',
+      cwd: project,
+      startIso,
+      endIso,
+    });
+
+    fs.writeFileSync(
+      usagePath,
+      [
+        // Partial coverage: starts after transcript start.
+        JSON.stringify(
+          makeUsageRecord({
+            sessionId: 'sess-partial',
+            project,
+            runScoped: true,
+            startTime: startMs + 1_000,
+            timestamp: endMs,
+          }),
+        ),
+        // Two overlapping windows that together span [startMs, endMs] but
+        // neither single record covers the full transcript.
+        JSON.stringify(
+          makeUsageRecord({
+            sessionId: 'sess-split',
+            project,
+            runScoped: true,
+            startTime: startMs,
+            timestamp: startMs + 360_000,
+          }),
+        ),
+        JSON.stringify(
+          makeUsageRecord({
+            sessionId: 'sess-split',
+            project,
+            transcriptRebuild: true,
+            startTime: startMs + 240_000,
+            timestamp: endMs,
+          }),
+        ),
+        // Full single-record coverage.
+        JSON.stringify(
+          makeUsageRecord({
+            sessionId: 'sess-full',
+            project,
+            transcriptRebuild: true,
+            startTime: startMs - 1_000,
+            timestamp: endMs + 1_000,
+          }),
+        ),
+      ].join('\n') + '\n',
+    );
+
+    expect(
+      await prepareUsageBeforeTranscriptDeletion(partialPath),
+    ).not.toBeNull();
+    expect(
+      await prepareUsageBeforeTranscriptDeletion(splitPath),
+    ).not.toBeNull();
+    expect(await prepareUsageBeforeTranscriptDeletion(fullPath)).toBeNull();
+  });
+
+  it('dedupes concurrent external writes in commitUsageBeforeTranscriptDeletion incrementally without readFileSync', async () => {
+    const project = '/salvage/concurrent';
+    const seedIds = Array.from({ length: 1_000 }, (_, i) => `req-seed-${i}`);
+    const seedLines = Array.from({ length: 40 }, (_, i) =>
+      JSON.stringify(
+        makeUsageRecord({
+          sessionId: `other-${i}`,
+          project,
+          runScoped: true,
+          requestExecutionIds: seedIds,
+        }),
+      ),
+    );
+    fs.writeFileSync(usagePath, seedLines.join('\n') + '\n');
+    const ledgerSize = fs.statSync(usagePath).size;
+    expect(ledgerSize).toBeGreaterThan(500_000);
+
+    const dupPath = path.join(
+      tmpHome,
+      'projects',
+      sanitizeCwd(project),
+      'chats',
+      'sess-race-dup.jsonl',
+    );
+    const keepPath = path.join(
+      tmpHome,
+      'projects',
+      sanitizeCwd(project),
+      'chats',
+      'sess-race-keep.jsonl',
+    );
+    writeTranscript(dupPath, {
+      sessionId: 'sess-race-dup',
+      cwd: project,
+      startIso: '2026-07-01T00:00:00.000Z',
+      endIso: '2026-07-01T00:00:10.000Z',
+    });
+    writeTranscript(keepPath, {
+      sessionId: 'sess-race-keep',
+      cwd: project,
+      startIso: '2026-07-01T00:00:00.000Z',
+      endIso: '2026-07-01T00:00:10.000Z',
+    });
+
+    const preparedDup = await prepareUsageBeforeTranscriptDeletion(dupPath);
+    const preparedKeep = await prepareUsageBeforeTranscriptDeletion(keepPath);
+    expect(preparedDup).not.toBeNull();
+    expect(preparedKeep).not.toBeNull();
+
+    // External writer persists authoritative coverage for sess-race-dup and an
+    // unrelated session between prepare and commit.
+    fs.appendFileSync(
+      usagePath,
+      [
+        JSON.stringify(
+          makeUsageRecord({
+            sessionId: 'sess-race-dup',
+            project,
+            runScoped: true,
+            startTime: Date.parse('2026-07-01T00:00:00.000Z'),
+            timestamp: Date.parse('2026-07-01T00:01:00.000Z'),
+          }),
+        ),
+        JSON.stringify(
+          makeUsageRecord({
+            sessionId: 'sess-unrelated',
+            project,
+            runScoped: true,
+          }),
+        ),
+      ].join('\n') + '\n',
+    );
+
+    const readFileSyncSpy = vi.spyOn(fs, 'readFileSync');
+    let syncBytesRead = 0;
+    const origReadSync = fs.readSync;
+    vi.spyOn(fs, 'readSync').mockImplementation((...args) => {
+      const n = origReadSync.apply(fs, args);
+      syncBytesRead += n;
+      return n;
+    });
+
+    expect(commitUsageBeforeTranscriptDeletion(preparedDup!)).toBe(false);
+    expect(commitUsageBeforeTranscriptDeletion(preparedKeep!)).toBe(true);
+    expect(readFileSyncSpy).not.toHaveBeenCalled();
+    // Both commits combined read only small anchors + appended delta, never the full >500KiB ledger.
+    expect(syncBytesRead).toBeLessThan(16 * 1024);
+
+    // Repeating salvage for sess-race-keep now sees the committed record.
+    expect(await persistUsageBeforeTranscriptDeletion(keepPath)).toBe(false);
+  });
+
+  it('handles 100 concurrent prepares + 100 commits against a multi-MiB UUID-heavy ledger without full re-reads', async () => {
+    const project = '/salvage/scale';
+    // Build a ~12 MiB ledger dominated by requestExecutionIds / successfulRequestExecutionIds
+    // mirroring the real 76 MiB daemon production shape.
+    const uuidBatch = Array.from(
+      { length: 400 },
+      (_, i) => `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`,
+    );
+    const heavyLines = Array.from({ length: 400 }, (_, i) =>
+      JSON.stringify(
+        makeUsageRecord({
+          sessionId: `historical-${i}`,
+          project,
+          ...(i < 50 ? {} : { runScoped: true }),
+          requestExecutionIds: uuidBatch,
+          successfulRequestExecutionIds: uuidBatch,
+        }),
+      ),
+    );
+    fs.writeFileSync(usagePath, heavyLines.join('\n') + '\n');
+    const ledgerBytes = fs.statSync(usagePath).size;
+    expect(ledgerBytes).toBeGreaterThan(10 * 1024 * 1024);
+
+    // Prepare 100 transcripts: 50 already covered by legacy records, 50 new.
+    const transcriptPaths: string[] = [];
+    for (let i = 0; i < 100; i++) {
+      const sid = i < 50 ? `historical-${i}` : `batch-new-${i}`;
+      const p = path.join(
+        tmpHome,
+        'projects',
+        sanitizeCwd(project),
+        'chats',
+        `${sid}.jsonl`,
+      );
+      writeTranscript(p, { sessionId: sid, cwd: project, tokens: 100 + i });
+      transcriptPaths.push(p);
+    }
+
+    const readFileSyncSpy = vi.spyOn(fs, 'readFileSync');
+    // Skip per-line physical fsync in this 100-commit scale test so CI does not
+    // spend ~7s waiting on disk flushes while keeping all real file I/O intact.
+    const origAppendFileSync = fs.appendFileSync;
+    vi.spyOn(fs, 'appendFileSync').mockImplementation(((
+      file: fs.PathOrFileDescriptor,
+      data: string | Uint8Array,
+      options?: fs.WriteFileOptions,
+    ) => {
+      if (options && typeof options === 'object' && 'flush' in options) {
+        const rest = { ...options };
+        delete (rest as { flush?: boolean }).flush;
+        return origAppendFileSync(file, data, rest);
+      }
+      return origAppendFileSync(file, data, options);
+    }) as typeof fs.appendFileSync);
+
+    const origOpen = fs.promises.open;
+    let ledgerAsyncOpenCount = 0;
+    let ledgerAsyncBytesRead = 0;
+    vi.spyOn(fs.promises, 'open').mockImplementation((async (
+      p: fs.PathLike,
+      flags?: string | number,
+      mode?: fs.Mode,
+    ) => {
+      const handle = await origOpen(p, flags as number, mode);
+      if (path.resolve(String(p)) === path.resolve(usagePath)) {
+        ledgerAsyncOpenCount++;
+        const origHandleRead = handle.read.bind(handle);
+        handle.read = (async (...args: Parameters<typeof handle.read>) => {
+          const res = await origHandleRead(...args);
+          ledgerAsyncBytesRead += res.bytesRead;
+          return res;
+        }) as typeof handle.read;
+      }
+      return handle;
+    }) as typeof fs.promises.open);
+
+    let syncBytesRead = 0;
+    const origReadSync = fs.readSync;
+    vi.spyOn(fs, 'readSync').mockImplementation((...args) => {
+      const n = origReadSync.apply(fs, args);
+      syncBytesRead += n;
+      return n;
+    });
+
+    // Phase 1: 100 concurrent prepares — single-flight scans the ledger once
+    // on the cold wave, and legacy-covered sessions skip summarizeTranscriptFile.
+    const heapBefore = process.memoryUsage().heapUsed;
+    const preparedList = await Promise.all(
+      transcriptPaths.map((p) => prepareUsageBeforeTranscriptDeletion(p)),
+    );
+    expect(preparedList.slice(0, 50).every((p) => p === null)).toBe(true);
+    const toCommit = preparedList.slice(50);
+    expect(toCommit.every((p) => p !== null)).toBe(true);
+    // Cold wave coalesced to 1 open; second check for non-legacy sessions hits cache.
+    expect(ledgerAsyncOpenCount).toBeLessThanOrEqual(52);
+
+    // Phase 2: 50 sequential commits + 50 additional prepare+commit pairs (100 commits total).
+    for (const prepared of toCommit) {
+      expect(commitUsageBeforeTranscriptDeletion(prepared!)).toBe(true);
+    }
+    for (let i = 100; i < 150; i++) {
+      const sid = `batch-seq-${i}`;
+      const p = path.join(
+        tmpHome,
+        'projects',
+        sanitizeCwd(project),
+        'chats',
+        `${sid}.jsonl`,
+      );
+      writeTranscript(p, { sessionId: sid, cwd: project, tokens: 200 + i });
+      const prepared = await prepareUsageBeforeTranscriptDeletion(p);
+      expect(prepared).not.toBeNull();
+      expect(commitUsageBeforeTranscriptDeletion(prepared!)).toBe(true);
+    }
+    const heapAfter = process.memoryUsage().heapUsed;
+
+    expect(readFileSyncSpy).not.toHaveBeenCalled();
+    // 100 concurrent prepares + 50 sequential prepares must full-scan the >10 MiB
+    // ledger at most once asynchronously (plus tiny anchor/delta checks).
+    expect(ledgerAsyncBytesRead).toBeLessThan(ledgerBytes + 1024 * 1024);
+    // 100 commits against a >10 MiB ledger must read only incremental tails &
+    // anchors (well under 1 MiB total, vs >1,000 MiB before).
+    expect(syncBytesRead).toBeLessThan(1024 * 1024);
+    // Coverage index must not retain full records across 100 batch operations.
+    expect(heapAfter - heapBefore).toBeLessThan(128 * 1024 * 1024);
+
+    // Every one of the 100 newly salvaged sessions was written exactly once.
+    readFileSyncSpy.mockRestore();
+    const allLines = fs
+      .readFileSync(usagePath, 'utf8')
+      .trim()
+      .split('\n')
+      .map((l) => JSON.parse(l) as UsageSummaryRecord);
+    expect(allLines).toHaveLength(400 + 100);
+    const newIds = new Set(allLines.slice(400).map((r) => r.sessionId));
+    expect(newIds.size).toBe(100);
+  });
+
+  it('clears the coverage index when _resetReplayCacheForTest is called', () => {
+    const project = '/salvage/reset';
+    const padIds = Array.from({ length: 1_500 }, (_, i) => `reset-id-${i}`);
+    const seed = Array.from({ length: 10 }, (_, i) =>
+      JSON.stringify(
+        makeUsageRecord({
+          sessionId: `sess-reset-${i}`,
+          project,
+          requestExecutionIds: padIds,
+        }),
+      ),
+    );
+    fs.writeFileSync(usagePath, seed.join('\n') + '\n');
+    const oldTime = new Date(Date.now() - 10_000);
+    fs.utimesSync(usagePath, oldTime, oldTime);
+    const fileSize = fs.statSync(usagePath).size;
+    expect(fileSize).toBeGreaterThan(100_000);
+
+    const target = {
+      sessionId: 'sess-reset-0',
+      project,
+      startTime: 0,
+      timestamp: 1,
+    };
+    // Prime cache.
+    expect(isUsageCoveredSync(usagePath, target)).toBe(true);
+
+    let syncBytesRead = 0;
+    const origReadSync = fs.readSync;
+    vi.spyOn(fs, 'readSync').mockImplementation((...args) => {
+      const n = origReadSync.apply(fs, args);
+      syncBytesRead += n;
+      return n;
+    });
+
+    // Cached hit past racy mtime window performs 0 readSync bytes.
+    expect(isUsageCoveredSync(usagePath, target)).toBe(true);
+    expect(syncBytesRead).toBe(0);
+
+    // After _resetReplayCacheForTest(), the next query must rebuild from disk.
+    _resetReplayCacheForTest();
+    expect(isUsageCoveredSync(usagePath, target)).toBe(true);
+    expect(syncBytesRead).toBe(fileSize);
+  });
+});
