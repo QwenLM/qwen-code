@@ -11,7 +11,7 @@
  * status sidecar is what tells the model the process is still alive.
  */
 
-import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import fs, { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -239,6 +239,45 @@ describe('background shell status sidecar (integration, real spawn)', () => {
     expect(settled['status']).toBe('failed');
     expect(String(settled['error'])).toContain('3');
   });
+
+  it.each([0, 3])(
+    'preserves exit %i if shutdown overlaps output flush',
+    async (code) => {
+      const streams = vi.spyOn(fs, 'createWriteStream');
+      const notify = vi.fn();
+      registry.setNotificationCallback(notify);
+      try {
+        const result = await shellTool
+          .build({
+            command: `node -e "console.log('final'); process.exitCode = ${code}"`,
+            is_background: true,
+          })
+          .execute(new AbortController().signal);
+        const text = String(result.llmContent);
+        const statusPath = extractPath(text, 'status file');
+        const outputPath = extractPath(text, 'output file');
+        const output = streams.mock.results.find(
+          ({ value }) => value.path === outputPath,
+        )!.value;
+        let beforeShutdown: unknown;
+        output.once('prefinish', () => {
+          beforeShutdown = readStatus(statusPath)['status'];
+          registry.abortAll('daemon_shutdown');
+        });
+        await waitFor(() => output.closed);
+        expect(beforeShutdown).toBe('running');
+        expect(readStatus(statusPath)).toMatchObject({
+          status: code === 0 ? 'completed' : 'failed',
+          exitCode: code,
+        });
+        expect(readStatus(statusPath)).not.toHaveProperty('interruptedBy');
+        expect(readFileSync(outputPath, 'utf8')).toContain('final');
+        expect(notify).not.toHaveBeenCalled();
+      } finally {
+        streams.mockRestore();
+      }
+    },
+  );
 
   it('reports cancelled when the registry aborts the shell', async () => {
     const invocation = shellTool.build({

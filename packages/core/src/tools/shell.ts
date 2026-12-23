@@ -2297,17 +2297,18 @@ const OUTPUT_FLUSH_TIMEOUT_MS = 10_000;
 function endStreamThenSettle(
   stream: fs.WriteStream,
   origin: 'promote' | 'background',
-  shellId: string,
+  entry: ShellTaskRegistration,
   settle: () => void,
 ): void {
-  let settled = false;
+  const { shellId } = entry;
   let flushTimer: ReturnType<typeof setTimeout> | null = null;
   const runOnce = () => {
-    if (settled) return;
-    settled = true;
+    if (!entry.settlePendingExit) return;
+    delete entry.settlePendingExit;
     if (flushTimer !== null) clearTimeout(flushTimer);
     settle();
   };
+  entry.settlePendingExit = runOnce;
   // A destroyed or already-finished stream emits neither 'finish' nor
   // 'error' — `.end()` on it is a silent no-op (Node only delivers
   // ERR_STREAM_DESTROYED to an `end()` callback), so waiting would
@@ -5215,7 +5216,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
         transitionRegistry(info);
         return;
       }
-      endStreamThenSettle(stream, 'promote', shellId, () =>
+      endStreamThenSettle(stream, 'promote', entry, () =>
         transitionRegistry(info),
       );
     };
@@ -5475,7 +5476,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
     void resultPromise.then(
       (result) => {
         const endTime = Date.now();
-        endStreamThenSettle(outputStream, 'background', shellId, () => {
+        endStreamThenSettle(outputStream, 'background', registration, () => {
           if (entryAc.signal.aborted) {
             if (registry.get(shellId)?.status === 'running') {
               registry.cancel(shellId, endTime);
@@ -5505,7 +5506,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
       },
       (err) => {
         const endTime = Date.now();
-        endStreamThenSettle(outputStream, 'background', shellId, () =>
+        endStreamThenSettle(outputStream, 'background', registration, () =>
           registry.fail(shellId, getErrorMessage(err), endTime),
         );
       },

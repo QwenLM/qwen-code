@@ -210,6 +210,8 @@ export interface ShellTask extends TaskBase {
   pid?: number;
   status: BackgroundShellStatus;
   interruptedBy?: 'daemon_shutdown' | 'session_dispose';
+  /** The child exited, but its output stream has not finished flushing. */
+  settlePendingExit?: () => void;
   /** Process exit code when available, including non-zero exits. */
   exitCode?: number;
   signal?: string | number;
@@ -908,6 +910,11 @@ export class BackgroundShellRegistry {
     let lastCancelled: BackgroundShellEntry | undefined;
     for (const entry of Array.from(this.entries.values())) {
       if (entry.status !== 'running') continue;
+      if (entry.settlePendingExit) {
+        entry.notified = true;
+        entry.settlePendingExit();
+        continue;
+      }
       if (reason && !entry.abortController.signal.aborted) {
         entry.interruptedBy = reason;
       }
