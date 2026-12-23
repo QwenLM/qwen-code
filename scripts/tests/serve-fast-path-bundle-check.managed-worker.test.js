@@ -225,6 +225,30 @@ describe('Managed Runtime worker bundle closure check', () => {
     },
   );
 
+  it.each([
+    ['managed-tool-set-cache', 'managed-worker-tool-config'],
+    ['managed-worker-tool-config', 'managed-tool-set-cache'],
+  ])('checks the split toolset chunk after %s', (first, second) => {
+    const metafile = makeMetafile({
+      'dist/chunks/managed-runtime-toolset.js': output({
+        inputs: [`packages/serve/src/${first}.ts`],
+      }),
+      'dist/chunks/other.js': output({
+        inputs: [`packages/serve/dist/${second}.js`],
+        imports: [staticImport('dist/chunks/shell.js')],
+      }),
+      'dist/chunks/shell.js': output({
+        inputs: ['packages/core/src/tools/shell.ts'],
+      }),
+    });
+    expect(findManagedWorkerToolsetOffenders(metafile)).toEqual([
+      expect.objectContaining({
+        label: 'Core shell tool runtime',
+        importPath: ['dist/chunks/other.js', 'dist/chunks/shell.js'],
+      }),
+    ]);
+  });
+
   it('catches Core Config, eager tool classes, or heavy SDKs leaking into the lazy toolset or CSI composer closure', () => {
     const metafile = makeMetafile({
       'dist/chunks/managed-runtime-toolset.js': output({

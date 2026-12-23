@@ -405,4 +405,47 @@ describe('managed-runtime-http', () => {
       agent.destroy();
     }
   });
+
+  it('decodes a multibyte UTF-8 character split across chunks', async () => {
+    const app = createManagedRuntimeHttpApp();
+    app.post(
+      '/echo',
+      createManagedRuntimeJsonBodyMiddleware(1024),
+      (req: Request, res: Response) => {
+        res.status(200).json({ body: req.body });
+      },
+      handleManagedRuntimeJsonError,
+    );
+    const { port } = await startServer(app);
+    const payload = Buffer.from(JSON.stringify({ value: '你好世界' }));
+    const splitAt = payload.indexOf(Buffer.from('你')) + 1;
+    const result = await new Promise<{ status: number; body: string }>(
+      (resolve, reject) => {
+        const req = http.request(
+          {
+            host: '127.0.0.1',
+            port,
+            path: '/echo',
+            method: 'POST',
+            headers: {
+              'content-type': 'application/json; charset=utf-8',
+              'content-length': String(payload.byteLength),
+            },
+          },
+          (res) => {
+            let body = '';
+            res.on('data', (chunk: Buffer) => {
+              body += chunk.toString('utf8');
+            });
+            res.on('end', () => resolve({ status: res.statusCode ?? 0, body }));
+          },
+        );
+        req.on('error', reject);
+        req.write(payload.subarray(0, splitAt));
+        setTimeout(() => req.end(payload.subarray(splitAt)), 5);
+      },
+    );
+    expect(result.status).toBe(200);
+    expect(JSON.parse(result.body)).toEqual({ body: { value: '你好世界' } });
+  });
 });

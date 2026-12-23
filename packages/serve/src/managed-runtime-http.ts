@@ -384,6 +384,10 @@ export function createManagedRuntimeJsonBodyMiddleware(
     }
 
     const chunks: Buffer[] = [];
+    const textParts: string[] = [];
+    const textDecoder = options?.verify
+      ? undefined
+      : new TextDecoder('utf-8', { fatal: true });
     let totalBytes = 0;
     let settled = false;
 
@@ -413,7 +417,24 @@ export function createManagedRuntimeJsonBodyMiddleware(
         );
         return;
       }
-      chunks.push(bytes);
+      if (!textDecoder) {
+        chunks.push(bytes);
+        return;
+      }
+      try {
+        textParts.push(textDecoder.decode(bytes, { stream: true }));
+      } catch {
+        req.pause();
+        res.setHeader('Connection', 'close');
+        fail(
+          createBodyError(
+            400,
+            'entity.parse.failed',
+            'Invalid UTF-8 in JSON body',
+            true,
+          ),
+        );
+      }
     };
 
     const onAborted = () => {
@@ -438,35 +459,59 @@ export function createManagedRuntimeJsonBodyMiddleware(
         );
         return;
       }
-      const bytes =
-        chunks.length === 1 ? chunks[0]! : Buffer.concat(chunks, totalBytes);
-      if (options?.verify) {
+      let text: string;
+      if (textDecoder) {
         try {
-          options.verify(req, res, bytes, 'utf8');
-        } catch (error) {
-          next(error);
+          const tail = textDecoder.decode();
+          if (tail) textParts.push(tail);
+        } catch {
+          next(
+            createBodyError(
+              400,
+              'entity.parse.failed',
+              'Invalid UTF-8 in JSON body',
+              true,
+            ),
+          );
           return;
         }
-      }
-      if (bytes.byteLength === 0) {
-        req.body = {};
-        tagged._body = true;
-        next();
-        return;
-      }
-      let text: string;
-      try {
-        text = UTF8_DECODER.decode(bytes);
-      } catch {
-        next(
-          createBodyError(
-            400,
-            'entity.parse.failed',
-            'Invalid UTF-8 in JSON body',
-            true,
-          ),
-        );
-        return;
+        text = textParts.join('');
+        if (text.length === 0) {
+          req.body = {};
+          tagged._body = true;
+          next();
+          return;
+        }
+      } else {
+        const bytes =
+          chunks.length === 1 ? chunks[0]! : Buffer.concat(chunks, totalBytes);
+        if (options?.verify) {
+          try {
+            options.verify(req, res, bytes, 'utf8');
+          } catch (error) {
+            next(error);
+            return;
+          }
+        }
+        if (bytes.byteLength === 0) {
+          req.body = {};
+          tagged._body = true;
+          next();
+          return;
+        }
+        try {
+          text = UTF8_DECODER.decode(bytes);
+        } catch {
+          next(
+            createBodyError(
+              400,
+              'entity.parse.failed',
+              'Invalid UTF-8 in JSON body',
+              true,
+            ),
+          );
+          return;
+        }
       }
       const trimmed = text.trimStart();
       if (trimmed.length === 0 || (trimmed[0] !== '{' && trimmed[0] !== '[')) {

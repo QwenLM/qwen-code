@@ -36,6 +36,8 @@ import type { ManagedToolSet } from './managed-runtime-tool-executor.js';
 
 const MANAGED_AUTOMATION_GATE_TOOL_NAME = 'managed_automation_gate';
 
+export const MANAGED_WORKER_MODEL = 'managed-runtime-worker';
+
 export const ALL_MANAGED_TOOL_NAMES: readonly string[] = Object.freeze([
   ToolNames.READ_FILE,
   ToolNames.WRITE_FILE,
@@ -77,6 +79,13 @@ const DEFAULT_SHELL_EXECUTION_CONFIG = Object.freeze({
 
 const EMPTY_INPUT_MODALITIES = Object.freeze({});
 const EMPTY_MEMORY_MANAGER = Object.freeze({ usage: undefined });
+const DISABLED_FILE_HISTORY = Object.freeze({
+  isEnabled: () => false,
+  getSnapshots: () => [],
+  trackEdit: async (_filePath: string) => undefined,
+  restoreFromSnapshots: () => undefined,
+  clear: () => undefined,
+});
 const EMPTY_DISABLED_TOOLS: ReadonlySet<string> = new Set();
 const SESSION_FILE_PATTERN = /^[0-9a-fA-F-]{32,36}\.jsonl$/;
 
@@ -199,8 +208,8 @@ export class ManagedWorkerToolConfig {
     this.fileSystemService = new StandardFileSystemService();
     registerSessionModel(
       this.sessionId,
-      'managed-runtime-worker',
-      'managed-runtime-worker',
+      MANAGED_WORKER_MODEL,
+      MANAGED_WORKER_MODEL,
     );
   }
 
@@ -229,7 +238,7 @@ export class ManagedWorkerToolConfig {
   }
 
   getModel(): string {
-    return 'managed-runtime-worker';
+    return MANAGED_WORKER_MODEL;
   }
 
   getDebugMode(): boolean {
@@ -292,8 +301,8 @@ export class ManagedWorkerToolConfig {
     return this.fileReadCache;
   }
 
-  getFileHistoryService(): undefined {
-    return undefined;
+  getFileHistoryService() {
+    return DISABLED_FILE_HISTORY;
   }
 
   getExecutionEnvironment(): undefined {
@@ -681,6 +690,10 @@ export function createLazyManagedToolSet(
     directory,
     workspaceRoot,
     projectDir,
+    sessionModel: {
+      model: MANAGED_WORKER_MODEL,
+      identity: MANAGED_WORKER_MODEL,
+    },
     admitsDirectory: (candidate) =>
       config.getWorkspaceContext().isPathWithinWorkspace(candidate),
     tools,

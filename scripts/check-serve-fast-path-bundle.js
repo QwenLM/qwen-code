@@ -684,13 +684,15 @@ export function findEntryBootstrapOffenders(metafile) {
   );
 }
 
-function findSingleRootOutput(outputs, root) {
+function findRootOutputs(outputs, root) {
+  const matches = [];
   for (const [outputPath, output] of outputs) {
     const inputs = Object.keys(output.inputs ?? {});
     if (inputs.some((input) => inputMatchesAnySuffix(input, root.suffixes))) {
-      return outputPath;
+      matches.push(outputPath);
     }
   }
+  if (matches.length) return matches;
   throw new Error(
     `Could not find bundled output for ${root.label} ` +
       `(${root.suffixes.join(' or ')}).\n` +
@@ -700,13 +702,9 @@ function findSingleRootOutput(outputs, root) {
 
 export function findManagedRuntimeWorkerOffenders(metafile) {
   const outputs = normalizeOutputs(metafile);
-  const entryOutput = findSingleRootOutput(
-    outputs,
-    MANAGED_RUNTIME_WORKER_ROOT,
-  );
   return collectClosureOffenders(
     outputs,
-    [entryOutput],
+    findRootOutputs(outputs, MANAGED_RUNTIME_WORKER_ROOT),
     FORBIDDEN_MANAGED_WORKER_SOURCE_INPUTS,
     FORBIDDEN_MANAGED_WORKER_PACKAGES,
   );
@@ -714,13 +712,9 @@ export function findManagedRuntimeWorkerOffenders(metafile) {
 
 export function findManagedWorkerToolsetOffenders(metafile) {
   const outputs = normalizeOutputs(metafile);
-  const entryOutput = findSingleRootOutput(
-    outputs,
-    MANAGED_WORKER_TOOLSET_ROOT,
-  );
   return collectClosureOffenders(
     outputs,
-    [entryOutput],
+    findRootOutputs(outputs, MANAGED_WORKER_TOOLSET_ROOT),
     FORBIDDEN_MANAGED_TOOLSET_SOURCE_INPUTS,
     FORBIDDEN_MANAGED_TOOLSET_PACKAGES,
   );
@@ -728,13 +722,9 @@ export function findManagedWorkerToolsetOffenders(metafile) {
 
 export function findManagedCsiFileComposerOffenders(metafile) {
   const outputs = normalizeOutputs(metafile);
-  const entryOutput = findSingleRootOutput(
-    outputs,
-    MANAGED_CSI_FILE_COMPOSER_ROOT,
-  );
   return collectClosureOffenders(
     outputs,
-    [entryOutput],
+    findRootOutputs(outputs, MANAGED_CSI_FILE_COMPOSER_ROOT),
     FORBIDDEN_MANAGED_CSI_COMPOSER_SOURCE_INPUTS,
     FORBIDDEN_MANAGED_CSI_COMPOSER_PACKAGES,
   );

@@ -18,7 +18,10 @@ import { registerSessionProjectDir } from '@qwen-code/qwen-code-core/utils/sessi
 import type { WorkspaceContext } from '@qwen-code/qwen-code-core/utils/workspaceContext.js';
 import { ManagedAutomationGateTool } from './managed-automation-gate-tool.js';
 import type { ManagedToolSet } from './managed-runtime-tool-executor.js';
-import { ManagedWorkerToolConfig } from './managed-worker-tool-config.js';
+import {
+  MANAGED_WORKER_MODEL,
+  ManagedWorkerToolConfig,
+} from './managed-worker-tool-config.js';
 
 export { ManagedWorkerToolConfig } from './managed-worker-tool-config.js';
 
@@ -47,6 +50,10 @@ export function createManagedToolSet(
     directory,
     workspaceRoot,
     projectDir,
+    sessionModel: {
+      model: MANAGED_WORKER_MODEL,
+      identity: MANAGED_WORKER_MODEL,
+    },
     admitsDirectory: (candidate) =>
       config.getWorkspaceContext().isPathWithinWorkspace(candidate),
     tools: new Map(

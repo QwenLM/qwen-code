@@ -866,6 +866,14 @@ export function registerManagedContextRoutes(
       if (!cache || !isActive()) {
         return undefined;
       }
+      const revalidate = async () => {
+        const again = await resolveSessionDirectory(reference.sessionId);
+        return (
+          again !== undefined &&
+          again.directory === directory &&
+          again.isActive()
+        );
+      };
       const createBaseToolSet = async (): Promise<ManagedToolSet> => ({
         ...cache.getOrCreate({
           sessionId,
@@ -874,6 +882,7 @@ export function registerManagedContextRoutes(
           resident,
         }),
         isActive,
+        revalidate,
       });
       let toolSet: ManagedToolSet;
       if (invocation) {
@@ -896,6 +905,7 @@ export function registerManagedContextRoutes(
       return {
         ...toolSet,
         isActive: toolSet.isActive ?? isActive,
+        revalidate: toolSet.revalidate ?? revalidate,
       };
     },
     publisher,

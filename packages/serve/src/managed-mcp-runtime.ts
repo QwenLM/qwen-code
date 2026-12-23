@@ -88,6 +88,7 @@ interface Connection {
   lastUsedAt: number;
   retiring: boolean;
   closed: boolean;
+  releaseConfirmed?: boolean;
   catalog?: ManagedMcpCatalog;
   catalogWork?: Promise<void>;
   closing?: Promise<void>;
@@ -97,6 +98,7 @@ interface Operation {
   readonly fingerprint: string;
   readonly runtimeSessionId: string;
   readonly kind: ManagedMcpControl['kind'];
+  readonly rawOperation: boolean;
   readonly operationId: string;
   readonly sessionId: string;
   control?: ManagedMcpControl;
@@ -701,6 +703,8 @@ export class ManagedMcpRuntime {
       fingerprint: content,
       runtimeSessionId,
       kind: control.kind,
+      rawOperation:
+        control.kind === 'mcp-invoke' && control.request.kind !== 'tool_call',
       operationId: control.operationId,
       sessionId: control.sessionKey.sessionId,
       control,
@@ -1127,11 +1131,13 @@ export class ManagedMcpRuntime {
         await this.closeConnection(connection);
       } catch {
         this.unknown(operation, 'managed_mcp_drain_unknown');
-        void connection.closeDone.then(() =>
-          this.settled(operation, { response: { released: true } }),
-        );
+        void connection.closeDone.then(() => {
+          connection.releaseConfirmed = true;
+          this.settled(operation, { response: { released: true } });
+        });
         return;
       }
+      connection.releaseConfirmed = true;
       this.settled(operation, { response: { released: true } });
     }
   }
@@ -1409,7 +1415,16 @@ export class ManagedMcpRuntime {
         catalog.connectionGeneration,
       ),
     );
-    return connection !== undefined && !connection.closed;
+    if (!connection || connection.releaseConfirmed) return false;
+    // Keep only the newest generation for this session/server so superseded
+    // configurations do not retain their catalog receipts indefinitely.
+    return ![...this.connections.values()].some(
+      (other) =>
+        other !== connection &&
+        other.runtimeSessionId === connection.runtimeSessionId &&
+        other.definition.serverId === connection.definition.serverId &&
+        other.generation > connection.generation,
+    );
   }
 
   private pruneSettledOperations(): void {
@@ -1427,8 +1442,9 @@ export class ManagedMcpRuntime {
       // confirmed `mcp-release` successes retain their tiny replay view so a
       // delayed drain retry still observes `released: true`.
       const replayView =
-        entry.kind === 'mcp-release' &&
-        entry.view.response?.['released'] === true
+        (entry.kind === 'mcp-release' &&
+          entry.view.response?.['released'] === true) ||
+        entry.rawOperation
           ? entry.view
           : undefined;
       this.evictedOperations.set(opKey, {

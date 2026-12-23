@@ -11,15 +11,17 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { ToolNames } from '@qwen-code/qwen-code-core/tools/tool-names.js';
+import { managedToolDigest } from '@qwen-code/qwen-code-core/tools/managed-tool-protocol.js';
 import {
   unregisterSessionModel,
   unregisterSessionProjectDir,
 } from '@qwen-code/qwen-code-core/utils/sessionIdContext.js';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   ManagedToolConflictError,
   ManagedToolExecutor,
   ManagedToolInvalidError,
+  ManagedToolUnavailableError,
   type ManagedToolSet,
 } from './managed-runtime-tool-executor.js';
 import {
@@ -29,7 +31,6 @@ import {
 import {
   ALL_MANAGED_TOOL_NAMES,
   createLazyManagedToolSet,
-  LazyManagedToolMap,
   RESIDENT_MANAGED_TOOL_NAMES,
 } from './managed-worker-tool-config.js';
 
@@ -92,15 +93,13 @@ describe('managed-worker-tool-config', () => {
       releaseResolve = resolve;
     });
 
+    const baseSet = createLazyManagedToolSet(ws, 'race-session');
+    sessionIds.push('race-session');
     const toolSet: ManagedToolSet = {
-      sessionId: 'race-session',
-      directory: ws,
-      workspaceRoot: ws,
-      admitsDirectory: () => true,
-      tools: new LazyManagedToolMap([ToolNames.READ_FILE], () => undefined),
-      resolveTool: async () => {
+      ...baseSet,
+      resolveTool: async (name) => {
         await resolveGate;
-        return undefined;
+        return baseSet.resolveTool!(name);
       },
     };
     const executor = new ManagedToolExecutor(async () => toolSet);
@@ -187,6 +186,133 @@ describe('managed-worker-tool-config', () => {
     }
   });
 
+  it('settles an in-flight call as cancelled when its lazy tool load finishes after cancel', async () => {
+    const ws = createWorkspace();
+    const sid = 'cancel-load-session';
+    sessionIds.push(sid);
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const baseSet = createLazyManagedToolSet(ws, sid);
+    const delayedSet: ManagedToolSet = {
+      ...baseSet,
+      resolveTool: async (name) => {
+        await gate;
+        return baseSet.resolveTool!(name);
+      },
+    };
+    const executor = new ManagedToolExecutor(async () => delayedSet);
+    const reference = {
+      sessionId: sid,
+      promptId: 'prompt-cancel-load',
+      callId: 'call-cancel-load',
+      argsDigest: 'sha256:' + 'e'.repeat(64),
+    };
+    const pending = executor.execute(reference, ToolNames.READ_FILE, {
+      file_path: path.join(ws, 'missing.txt'),
+    });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(executor.cancel(reference)).toBeNull();
+    release();
+    await expect(pending).resolves.toMatchObject({
+      executionStatus: 'cancelled',
+    });
+    expect(executor.status(reference)).toMatchObject({
+      state: 'settled',
+      result: { executionStatus: 'cancelled' },
+    });
+  });
+
+  it('settles a V3 lazy tool load as not_started when cancelled before capture preparation', async () => {
+    const ws = createWorkspace();
+    const sid = 'cancel-v3-load-session';
+    sessionIds.push(sid);
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const baseSet = createLazyManagedToolSet(ws, sid);
+    const delayedSet: ManagedToolSet = {
+      ...baseSet,
+      resolveTool: async (name) => {
+        await gate;
+        return baseSet.resolveTool!(name);
+      },
+    };
+    const prepare = vi.fn(async () => {
+      throw new Error('capture preparation must not start after cancellation');
+    });
+    const executor = new ManagedToolExecutor(async () => delayedSet, {
+      prepare,
+    } as never);
+    const input = { command: 'echo hi' };
+    const reference = {
+      sessionId: sid,
+      promptId: 'prompt-v3-cancel',
+      callId: 'call-v3-cancel',
+      argsDigest: managedToolDigest(input),
+    };
+    const capture = {
+      tenantId: 'tenant',
+      sessionId: sid,
+      turnId: reference.promptId,
+      executionCallId: 'exec-v3-cancel',
+      bindingGeneration: '1',
+      capturePolicy: 'complete_required' as const,
+    };
+    const pending = executor.executeV3({
+      reference,
+      capture,
+      toolName: ToolNames.SHELL,
+      input,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(executor.cancelV3(reference)).toEqual({ state: 'unknown' });
+    release();
+    const result = await pending;
+    expect(result).toMatchObject({
+      state: 'settled',
+      result: { executionStatus: 'not_started' },
+    });
+    expect(prepare).not.toHaveBeenCalled();
+  });
+
+  it('rejects a call if its mount directory changes while the lazy tool loads', async () => {
+    const ws = createWorkspace();
+    const sid = 'revalidate-load-session';
+    sessionIds.push(sid);
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const baseSet = createLazyManagedToolSet(ws, sid);
+    const revalidate = vi.fn(async () => false);
+    const delayedSet: ManagedToolSet = {
+      ...baseSet,
+      revalidate,
+      resolveTool: async (name) => {
+        await gate;
+        return baseSet.resolveTool!(name);
+      },
+    };
+    const executor = new ManagedToolExecutor(async () => delayedSet);
+    const pending = executor.execute(
+      {
+        sessionId: sid,
+        promptId: 'prompt-revalidate',
+        callId: 'call-revalidate',
+        argsDigest: 'sha256:' + 'f'.repeat(64),
+      },
+      ToolNames.READ_FILE,
+      { file_path: path.join(ws, 'missing.txt') },
+    );
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    release();
+    await expect(pending).rejects.toBeInstanceOf(ManagedToolUnavailableError);
+    expect(revalidate).toHaveBeenCalled();
+  });
+
   it('keeps worker CLI --max-old-space-size=512 isolated from foreground Shell Node children', async () => {
     const ws = createWorkspace();
     const childProbeFile = path.join(ws, 'child-probe.cjs');
@@ -198,6 +324,8 @@ const v8 = require('node:v8');
 fs.writeFileSync(${JSON.stringify(resultFile)}, JSON.stringify({
   childLimitMB: Math.round(v8.getHeapStatistics().heap_size_limit / 1048576),
   childNodeOptions: process.env.NODE_OPTIONS ?? null,
+  childModel: process.env.QWEN_CODE_MODEL ?? null,
+  childModelIdentity: process.env.QWEN_CODE_MODEL_IDENTITY ?? null,
 }));
 `,
     );
@@ -235,11 +363,29 @@ fs.writeFileSync(${JSON.stringify(resultFile)}, JSON.stringify({
     const parsed = JSON.parse(stdout.trim()) as {
       workerLimitMB: number;
       status: string;
-      child: { childLimitMB: number; childNodeOptions: string | null };
+      child: {
+        childLimitMB: number;
+        childNodeOptions: string | null;
+        childModel: string | null;
+        childModelIdentity: string | null;
+      };
+    };
+    const { stdout: controlOut } = await execFileAsync(
+      process.execPath,
+      [
+        '-e',
+        'const v8=require("node:v8"); console.log(JSON.stringify({ limitMB: Math.round(v8.getHeapStatistics().heap_size_limit/1048576) }));',
+      ],
+      { cwd: ws, env },
+    );
+    const { limitMB: controlLimitMB } = JSON.parse(controlOut.trim()) as {
+      limitMB: number;
     };
     expect(parsed.status).toBe('success');
     expect(parsed.workerLimitMB).toBeLessThanOrEqual(700);
-    expect(parsed.child.childLimitMB).toBeGreaterThan(1024);
+    expect(parsed.child.childLimitMB).toBe(controlLimitMB);
     expect(parsed.child.childNodeOptions).toBeNull();
+    expect(parsed.child.childModel).toBe('managed-runtime-worker');
+    expect(parsed.child.childModelIdentity).toBe('managed-runtime-worker');
   }, 15_000);
 });

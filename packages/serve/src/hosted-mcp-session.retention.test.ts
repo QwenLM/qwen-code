@@ -15,7 +15,10 @@ import {
 } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-assembly.js';
 import { LocalManagedSessionResourceStore } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-resources.js';
 import type { OperationGrant } from '@qwen-code/qwen-code-core/managed-runtime/managed-extension-record.js';
-import { parseMcpConfiguration } from '@qwen-code/qwen-code-core/managed-runtime/managed-mcp-record.js';
+import {
+  parseMcpConfiguration,
+  parseMcpOperation,
+} from '@qwen-code/qwen-code-core/managed-runtime/managed-mcp-record.js';
 import type {
   ManagedMcpCatalog,
   ManagedMcpControl,
@@ -48,8 +51,10 @@ createInterface({input:process.stdin}).on('line', line => {
   if (req.id === undefined) return;
   if (req.method === 'initialize') send(req.id, {protocolVersion:'2024-11-05',capabilities:{tools:{}},serverInfo:{name:'ret',version:'1'}});
   else if (req.method === 'tools/list') send(req.id, {tools:[{name:'ping',inputSchema:{type:'object'}}]});
-  else if (req.method === 'resources/list') send(req.id, {resources:[]});
-  else if (req.method === 'prompts/list') send(req.id, {prompts:[]});
+  else if (req.method === 'resources/list') send(req.id, {resources:[{uri:'memory://value',name:'value'}]});
+  else if (req.method === 'prompts/list') send(req.id, {prompts:[{name:'hello'}]});
+  else if (req.method === 'resources/read') send(req.id, {contents:[{uri:req.params.uri,text:'original resource'}]});
+  else if (req.method === 'prompts/get') send(req.id, {messages:[{role:'user',content:{type:'text',text:'original prompt'}}]});
   else if (req.method === 'tools/call') send(req.id, {content:[{type:'text',text:'pong'}]});
 });
 `;
@@ -148,6 +153,26 @@ async function runtimeSettled(
     { timeout: 15_000 },
   );
   return view!;
+}
+
+async function fillReceiptWindow(): Promise<void> {
+  const { catalog } = await runtimeSettled({
+    kind: 'mcp-configure',
+    sessionKey: session.authority.sessionHeader.sessionKey,
+    operationId: 'bulk-config',
+    ...bulkPin,
+    configRevision: 1,
+    grant: grant('bulk-config'),
+  });
+  for (let i = 0; i < 1024; i += 1) {
+    const view = await runtime.invokeTool(
+      runtimeSessionId,
+      invoke(catalog!, `bulk-call-${i}`, 'bulk-config'),
+    );
+    expect(view.response?.['content']).toEqual([
+      { type: 'text', text: 'pong' },
+    ]);
+  }
 }
 
 beforeEach(async () => {
@@ -296,6 +321,90 @@ describe('HostedMcpSession MCP operation retention', () => {
     );
   }, 30_000);
 
+  it('revalidates and replaces a reclaimed parked connection after receipt pressure', async () => {
+    parkable = true;
+    const options = { baseUrl: 'http://127.0.0.1:1', token: 'test' };
+    const mcp = new HostedMcpSession(options, session, [pin]);
+    await mcp.refresh();
+    const original = mcp.getCatalogs()[0]!;
+    await mcp.suspend();
+    await runtime.drainSession(mcp.broker.runtimeSessionId);
+    expect(runtime.hasHolds(mcp.broker.runtimeSessionId)).toBe(false);
+    await fillReceiptWindow();
+
+    requests = [];
+    const reopened = new HostedMcpSession(options, session, [pin]);
+    await reopened.refresh();
+    expect(
+      requests.filter((r) => r.kind !== 'mcp-status').slice(0, 3),
+    ).toMatchObject([
+      {
+        kind: 'mcp-discover',
+        revalidate: true,
+        connectionGeneration: original.connectionGeneration,
+      },
+      { kind: 'mcp-configure', serverId: pin.serverId },
+      {
+        kind: 'mcp-release',
+        connectionGeneration: original.connectionGeneration,
+      },
+    ]);
+    const replacement = reopened.getCatalogs()[0]!;
+    expect(replacement.connectionGeneration).toBeGreaterThan(
+      original.connectionGeneration,
+    );
+    expect(reopened.recoveryBlocked).toBe(false);
+  }, 30_000);
+
+  it.each([
+    { kind: 'resource_read', uri: 'memory://value' },
+    { kind: 'prompt_get', name: 'hello', arguments: {} },
+  ] as const)(
+    'recovers $kind when its journal write fails before receipt pressure',
+    async (request) => {
+      const options = { baseUrl: 'http://127.0.0.1:1', token: 'test' };
+      const mcp = new HostedMcpSession(options, session, [pin]);
+      const operationId = randomUUID();
+      const commit = session.authority.commitExtensionRecord.bind(
+        session.authority,
+      );
+      const save = vi
+        .spyOn(session.authority, 'commitExtensionRecord')
+        .mockImplementation(async (...args) => {
+          if (
+            args[1].domain === 'mcp_operation' &&
+            parseMcpOperation(args[1].record).resultRef
+          ) {
+            throw new Error('result write failed');
+          }
+          return commit(...args);
+        });
+      await expect(
+        mcp.invoke(operationId, pin.serverId, request),
+      ).rejects.toThrow('result write failed');
+      save.mockRestore();
+      await fillReceiptWindow();
+      const reopened = new HostedMcpSession(options, session, [pin]);
+      await reopened.reconcileEffects();
+      const recovered = await reopened.status(operationId);
+      expect(recovered.state).toBe('settled');
+      expect(recovered.response).toEqual(
+        request.kind === 'resource_read'
+          ? { contents: [{ uri: request.uri, text: 'original resource' }] }
+          : {
+              messages: [
+                {
+                  role: 'user',
+                  content: { type: 'text', text: 'original prompt' },
+                },
+              ],
+            },
+      );
+      expect(requests.filter((r) => r.kind === 'mcp-invoke')).toHaveLength(1);
+    },
+    30_000,
+  );
+
   it('recovers a release drain after a drained-commit failure even after 1,024 newer operations evict the receipt', async () => {
     const mcp = new HostedMcpSession(
       { baseUrl: 'http://127.0.0.1:1', token: 'test' },
@@ -337,24 +446,7 @@ describe('HostedMcpSession MCP operation retention', () => {
       requests.filter((entry) => entry.kind === 'mcp-release'),
     ).toHaveLength(1);
 
-    const bulkConfigured = await runtimeSettled({
-      kind: 'mcp-configure',
-      sessionKey: session.authority.sessionHeader.sessionKey,
-      operationId: 'bulk-config',
-      serverId: bulkPin.serverId,
-      serverRevision: bulkPin.serverRevision,
-      configRevision: 1,
-      definitionDigest: bulkPin.definitionDigest,
-      grant: grant('bulk-config'),
-    });
-    const bulkCatalog = bulkConfigured.catalog!;
-    for (let i = 0; i < 1024; i += 1) {
-      const view = await runtime.invokeTool(
-        owner,
-        invoke(bulkCatalog, `bulk-call-${i}`, 'bulk-config'),
-      );
-      expect(view.state).toBe('settled');
-    }
+    await fillReceiptWindow();
 
     const releaseStatus = await runtime.control(owner, {
       kind: 'mcp-status',

@@ -22,6 +22,7 @@ import {
   ALL_MANAGED_TOOL_NAMES,
   LazyManagedToolMap,
   loadManagedToolFactory,
+  MANAGED_WORKER_MODEL,
   ManagedWorkerToolConfig,
   RESIDENT_MANAGED_TOOL_NAMES,
 } from './managed-worker-tool-config.js';
@@ -294,6 +295,10 @@ export class ManagedToolSetCache {
       directory,
       workspaceRoot,
       projectDir,
+      sessionModel: {
+        model: MANAGED_WORKER_MODEL,
+        identity: MANAGED_WORKER_MODEL,
+      },
       // Resolve live rather than via WorkspaceContext.isPathWithinWorkspace(),
       // whose resolvedPathCache would stay stale if a directory is replaced by
       // an out-of-workspace symlink between calls in the same cached session.

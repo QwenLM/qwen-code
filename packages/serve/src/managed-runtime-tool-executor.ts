@@ -42,6 +42,7 @@ import {
   registerSessionModel,
   registerSessionProjectDir,
   sessionIdContext,
+  sessionModelContext,
   sessionProjectDirContext,
 } from '@qwen-code/qwen-code-core/utils/sessionIdContext.js';
 import {
@@ -271,6 +272,11 @@ export interface ManagedToolSet {
   readonly workspaceRoot?: string;
   /** Session project dir carried per-call so LRU eviction never drops it mid-flight. */
   readonly projectDir?: string;
+  /** Session model binding carried per-call so LRU eviction never drops it mid-flight. */
+  readonly sessionModel?: {
+    readonly model: string;
+    readonly identity?: string;
+  };
   readonly tools: ReadonlyMap<string, AnyDeclarativeTool>;
   /**
    * Optional per-tool lazy loader so production workers dynamically import
@@ -285,6 +291,8 @@ export interface ManagedToolSet {
    */
   readonly admitsDirectory: (directory: string) => boolean;
   readonly isActive?: () => boolean;
+  /** Re-verify the directory after an async lazy tool load. */
+  readonly revalidate?: () => Promise<boolean>;
 }
 
 /**
@@ -447,6 +455,14 @@ export class ManagedToolExecutor {
       inputJson: string;
       refusal?: ManagedToolResultPayload;
     }
+  >();
+  private readonly pendingLoads = new Map<
+    string,
+    Array<{
+      readonly reference: ManagedToolReference;
+      readonly version: 2 | 3;
+      cancelled: boolean;
+    }>
   >();
   private readonly providerSessions = new Set<string>();
   private readonly closedSessions = new Set<string>();
@@ -1471,35 +1487,66 @@ export class ManagedToolExecutor {
         'Managed context directory is unavailable.',
       );
     }
-    const tool = tools.resolveTool
-      ? await tools.resolveTool(toolName)
-      : tools.tools.get(toolName);
-    if (tools.resolveTool) {
-      if (this.mcpCalls.has(reference.callId)) {
-        throw new ManagedToolConflictError(
-          'Managed Runtime protocol conflicts.',
-        );
-      }
-      this.assertLegacySession(reference.sessionId);
-      const raced = this.entries.get(reference.callId);
-      if (raced) {
-        if (raced.version !== 2 || raced.measure !== measure) {
+    let tool: AnyDeclarativeTool | undefined;
+    const pendingLoad = tools.resolveTool
+      ? this.beginPendingLoad(reference, 2)
+      : undefined;
+    try {
+      tool = tools.resolveTool
+        ? await tools.resolveTool(toolName)
+        : tools.tools.get(toolName);
+      if (tools.resolveTool) {
+        if (this.mcpCalls.has(reference.callId)) {
           throw new ManagedToolConflictError(
             'Managed Runtime protocol conflicts.',
           );
         }
-        return join(raced, reference, toolName, inputJson);
+        this.assertLegacySession(reference.sessionId);
+        const raced = this.entries.get(reference.callId);
+        if (raced) {
+          if (raced.version !== 2 || raced.measure !== measure) {
+            throw new ManagedToolConflictError(
+              'Managed Runtime protocol conflicts.',
+            );
+          }
+          return join(raced, reference, toolName, inputJson);
+        }
+        if (!this.isAdmissionOpen) {
+          throw new ManagedToolUnavailableError(
+            'Managed Runtime worker is closing.',
+          );
+        }
+        await this.assertToolSetActive(tools);
+        const racedAfterRevalidate = this.entries.get(reference.callId);
+        if (racedAfterRevalidate) {
+          if (
+            racedAfterRevalidate.version !== 2 ||
+            racedAfterRevalidate.measure !== measure
+          ) {
+            throw new ManagedToolConflictError(
+              'Managed Runtime protocol conflicts.',
+            );
+          }
+          return join(racedAfterRevalidate, reference, toolName, inputJson);
+        }
+        if (pendingLoad?.cancelled) {
+          return this.settleCancelledV2(
+            reference,
+            toolName,
+            input,
+            inputJson,
+            measure,
+          );
+        }
+        this.assertLegacySession(reference.sessionId);
+        if (!this.isAdmissionOpen) {
+          throw new ManagedToolUnavailableError(
+            'Managed Runtime worker is closing.',
+          );
+        }
       }
-      if (!this.isAdmissionOpen) {
-        throw new ManagedToolUnavailableError(
-          'Managed Runtime worker is closing.',
-        );
-      }
-      if (tools.isActive?.() === false) {
-        throw new ManagedToolUnavailableError(
-          'Managed context directory is unavailable.',
-        );
-      }
+    } finally {
+      if (pendingLoad) this.endPendingLoad(reference.callId, pendingLoad);
     }
     if (!tool && !this.isConfined) {
       throw new ManagedToolConflictError(
@@ -1666,6 +1713,7 @@ export class ManagedToolExecutor {
         reference.callId,
         () => this.executeV3Monitor(request, tools, structuredClone(input)),
         tools.projectDir,
+        tools.sessionModel,
       );
     }
     const normalized = structuredClone(input);
@@ -1689,6 +1737,7 @@ export class ManagedToolExecutor {
         reference.callId,
         () => this.executeV3Background(request, tools, normalized),
         tools.projectDir,
+        tools.sessionModel,
       );
     }
     if (normalized['is_monitor'] === true) {
@@ -1698,62 +1747,125 @@ export class ManagedToolExecutor {
         reference.callId,
         () => this.executeV3Monitor(request, tools, normalized),
         tools.projectDir,
+        tools.sessionModel,
       );
     }
-    const tool = tools.resolveTool
-      ? await tools.resolveTool(toolName)
-      : tools.tools.get(toolName);
-    if (tools.resolveTool) {
-      if (this.mcpCalls.has(reference.callId)) {
-        throw new ManagedToolConflictError(
-          'Managed Runtime protocol conflicts.',
+    let tool: AnyDeclarativeTool | undefined;
+    let prepared:
+      | Awaited<ReturnType<ManagedShellCapturePublisher['prepare']>>
+      | undefined;
+    const pendingLoad = tools.resolveTool
+      ? this.beginPendingLoad(reference, 3)
+      : undefined;
+    try {
+      tool = tools.resolveTool
+        ? await tools.resolveTool(toolName)
+        : tools.tools.get(toolName);
+      if (tools.resolveTool) {
+        if (this.mcpCalls.has(reference.callId)) {
+          throw new ManagedToolConflictError(
+            'Managed Runtime protocol conflicts.',
+          );
+        }
+        if (this.entries.has(reference.callId)) return this.executeV3(request);
+        this.assertLegacySession(reference.sessionId);
+        if (!this.isAdmissionOpen) {
+          throw new ManagedToolUnavailableError(
+            'Managed Runtime worker is no longer active.',
+          );
+        }
+        await this.assertToolSetActive(tools);
+        if (pendingLoad?.cancelled) {
+          if (this.entries.has(reference.callId))
+            return this.executeV3(request);
+          return this.settleCancelledV3(
+            reference,
+            toolName,
+            input,
+            inputJson,
+            capture,
+            request.measure,
+          );
+        }
+        this.assertLegacySession(reference.sessionId);
+        if (!this.isAdmissionOpen) {
+          throw new ManagedToolUnavailableError(
+            'Managed Runtime worker is no longer active.',
+          );
+        }
+      }
+      if (!tool)
+        throw new ManagedToolUnavailableError(
+          'Foreground Shell is unavailable.',
+        );
+      try {
+        this.capturePreparationStarted = true;
+        prepared = await this.capturePublisher.prepare({ reference, capture });
+      } catch (cause) {
+        throw new ManagedToolUnavailableError(
+          cause instanceof Error ? cause.message : String(cause),
         );
       }
-      if (this.entries.has(reference.callId)) return this.executeV3(request);
+      if (this.entries.has(reference.callId)) {
+        (prepared.publisher ?? this.capturePublisher)?.discardWorkerRun?.(
+          capture.executionCallId,
+        );
+        return this.executeV3(request);
+      }
       this.assertLegacySession(reference.sessionId);
-      if (!this.isAdmissionOpen || tools.isActive?.() === false) {
+      if (!this.isAdmissionOpen) {
+        (prepared.publisher ?? this.capturePublisher)?.discardWorkerRun?.(
+          capture.executionCallId,
+        );
         throw new ManagedToolUnavailableError(
           'Managed Runtime worker is no longer active.',
         );
       }
+      await this.assertToolSetActive(tools);
+      if (!this.isAdmissionOpen) {
+        (prepared.publisher ?? this.capturePublisher)?.discardWorkerRun?.(
+          capture.executionCallId,
+        );
+        throw new ManagedToolUnavailableError(
+          'Managed Runtime worker is no longer active.',
+        );
+      }
+      if (pendingLoad?.cancelled) {
+        (prepared.publisher ?? this.capturePublisher)?.discardWorkerRun?.(
+          capture.executionCallId,
+        );
+        if (this.entries.has(reference.callId)) return this.executeV3(request);
+        return this.settleCancelledV3(
+          reference,
+          toolName,
+          input,
+          inputJson,
+          capture,
+          request.measure,
+        );
+      }
+      const entry: JournalEntry = {
+        version: 3,
+        measure: request.measure,
+        reference,
+        toolName,
+        input,
+        inputJson,
+        v3Capture: capture,
+        captureSink: prepared.sink,
+        captureIdentity: prepared.sink.identity,
+        capturePublisher: prepared.publisher ?? this.capturePublisher,
+        state: 'prepared',
+        lastSequence: 0,
+        controller: new AbortController(),
+      };
+      this.registerEntry(reference.callId, entry);
+      entry.promise = this.run(entry, tool, tools);
+      if (!entry.capturePublisher?.finish) await entry.promise;
+      return v3View(entry);
+    } finally {
+      if (pendingLoad) this.endPendingLoad(reference.callId, pendingLoad);
     }
-    if (!tool)
-      throw new ManagedToolUnavailableError('Foreground Shell is unavailable.');
-    let prepared: Awaited<ReturnType<ManagedShellCapturePublisher['prepare']>>;
-    try {
-      this.capturePreparationStarted = true;
-      prepared = await this.capturePublisher.prepare({ reference, capture });
-    } catch (cause) {
-      throw new ManagedToolUnavailableError(
-        cause instanceof Error ? cause.message : String(cause),
-      );
-    }
-    if (this.entries.has(reference.callId)) return this.executeV3(request);
-    this.assertLegacySession(reference.sessionId);
-    if (!this.isAdmissionOpen || tools.isActive?.() === false) {
-      throw new ManagedToolUnavailableError(
-        'Managed Runtime worker is no longer active.',
-      );
-    }
-    const entry: JournalEntry = {
-      version: 3,
-      measure: request.measure,
-      reference,
-      toolName,
-      input,
-      inputJson,
-      v3Capture: capture,
-      captureSink: prepared.sink,
-      captureIdentity: prepared.sink.identity,
-      capturePublisher: prepared.publisher ?? this.capturePublisher,
-      state: 'prepared',
-      lastSequence: 0,
-      controller: new AbortController(),
-    };
-    this.registerEntry(reference.callId, entry);
-    entry.promise = this.run(entry, tool, tools);
-    if (!entry.capturePublisher?.finish) await entry.promise;
-    return v3View(entry);
   }
 
   /**
@@ -1882,7 +1994,11 @@ export class ManagedToolExecutor {
         },
       });
     }
-    if (this.closing || tools.isActive?.() === false) {
+    if (
+      this.closing ||
+      tools.isActive?.() === false ||
+      (tools.revalidate && !(await tools.revalidate()))
+    ) {
       (prepared.publisher ?? this.capturePublisher)?.discardWorkerRun?.(
         capture.executionCallId,
       );
@@ -1905,12 +2021,17 @@ export class ManagedToolExecutor {
         reference.promptId,
         reference.callId,
         tools.projectDir,
+        tools.sessionModel,
       ),
     ]);
     // Dynamic imports yield to the event loop; re-check liveness right before
     // spawning so a close() or session deactivation during module load cannot
     // orphan a background process after stopAll() has already run.
-    if (this.closing || tools.isActive?.() === false) {
+    if (
+      this.closing ||
+      tools.isActive?.() === false ||
+      (tools.revalidate && !(await tools.revalidate()))
+    ) {
       publisher.discardWorkerRun?.(capture.executionCallId);
       return settle({
         executionStatus: 'not_started',
@@ -2155,7 +2276,11 @@ export class ManagedToolExecutor {
         },
       });
     }
-    if (this.closing || tools.isActive?.() === false) {
+    if (
+      this.closing ||
+      tools.isActive?.() === false ||
+      (tools.revalidate && !(await tools.revalidate()))
+    ) {
       // The composite capturePublisher does not forward discardWorkerRun;
       // prepared.publisher is the registry that owns the prepared run.
       (prepared.publisher ?? this.capturePublisher)?.discardWorkerRun?.(
@@ -2180,7 +2305,11 @@ export class ManagedToolExecutor {
         this.backgroundSupervisor,
       );
     }
-    if (this.closing || tools.isActive?.() === false) {
+    if (
+      this.closing ||
+      tools.isActive?.() === false ||
+      (tools.revalidate && !(await tools.revalidate()))
+    ) {
       publisher?.discardWorkerRun?.(capture.executionCallId);
       return settle({
         executionStatus: 'not_started',
@@ -2357,7 +2486,10 @@ export class ManagedToolExecutor {
 
   cancelV3(reference: ManagedToolReference): ManagedToolV3View {
     const entry = this.entries.get(reference.callId);
-    if (!entry) return { state: 'unknown' };
+    if (!entry) {
+      this.cancelPendingLoad(reference, 3);
+      return { state: 'unknown' };
+    }
     if (entry.version !== 3 || !sameReference(entry.reference, reference)) {
       throw new ManagedToolConflictError('Managed Runtime protocol conflicts.');
     }
@@ -2614,6 +2746,7 @@ export class ManagedToolExecutor {
       throw new ManagedToolConflictError('Managed Runtime protocol conflicts.');
     }
     if (!entry || !sameReference(entry.reference, reference)) {
+      this.cancelPendingLoad(reference, 2);
       return null;
     }
     if (entry.state === 'prepared') {
@@ -2787,6 +2920,127 @@ export class ManagedToolExecutor {
     ]);
   }
 
+  private beginPendingLoad(
+    reference: ManagedToolReference,
+    version: 2 | 3,
+  ): {
+    readonly reference: ManagedToolReference;
+    readonly version: 2 | 3;
+    cancelled: boolean;
+  } {
+    const load = {
+      reference: { ...reference },
+      version,
+      cancelled: false,
+    };
+    const list = this.pendingLoads.get(reference.callId) ?? [];
+    list.push(load);
+    this.pendingLoads.set(reference.callId, list);
+    return load;
+  }
+
+  private endPendingLoad(
+    callId: string,
+    load: {
+      readonly reference: ManagedToolReference;
+      readonly version: 2 | 3;
+      cancelled: boolean;
+    },
+  ): void {
+    const list = this.pendingLoads.get(callId);
+    if (!list) return;
+    const index = list.indexOf(load);
+    if (index >= 0) list.splice(index, 1);
+    if (list.length === 0) this.pendingLoads.delete(callId);
+  }
+
+  private cancelPendingLoad(
+    reference: ManagedToolReference,
+    version: 2 | 3,
+  ): void {
+    const list = this.pendingLoads.get(reference.callId);
+    if (!list) return;
+    for (const load of list) {
+      if (
+        load.version === version &&
+        sameReference(load.reference, reference)
+      ) {
+        load.cancelled = true;
+      }
+    }
+  }
+
+  private async assertToolSetActive(tools: ManagedToolSet): Promise<void> {
+    if (tools.isActive?.() === false) {
+      throw new ManagedToolUnavailableError(
+        'Managed context directory is unavailable.',
+      );
+    }
+    if (tools.revalidate && !(await tools.revalidate())) {
+      throw new ManagedToolUnavailableError(
+        'Managed context directory is unavailable.',
+      );
+    }
+  }
+
+  private settleCancelledV2(
+    reference: ManagedToolReference,
+    toolName: string,
+    input: Record<string, unknown>,
+    inputJson: string,
+    measure?: true,
+  ): Promise<ManagedToolResultPayload> {
+    const entry: JournalEntry = {
+      version: 2,
+      measure,
+      reference,
+      toolName,
+      input,
+      inputJson,
+      state: 'prepared',
+      lastSequence: 0,
+      controller: new AbortController(),
+    };
+    this.registerEntry(reference.callId, entry);
+    entry.result = { executionStatus: 'cancelled', responseParts: [] };
+    entry.promise = Promise.resolve();
+    this.transitionEntryState(entry, 'settled');
+    entry.lastSequence += 1;
+    return join(entry, reference, toolName, inputJson);
+  }
+
+  private settleCancelledV3(
+    reference: ManagedToolReference,
+    toolName: string,
+    input: Record<string, unknown>,
+    inputJson: string,
+    capture: LocalShellCaptureRequest['capture'],
+    measure?: true,
+  ): ManagedToolV3View {
+    const entry: JournalEntry = {
+      version: 3,
+      measure,
+      reference,
+      toolName,
+      input,
+      inputJson,
+      v3Capture: capture,
+      state: 'prepared',
+      lastSequence: 0,
+      controller: new AbortController(),
+    };
+    this.registerEntry(reference.callId, entry);
+    entry.v3Result = {
+      executionStatus: 'not_started',
+      responseParts: [],
+      capture: null,
+    };
+    entry.promise = Promise.resolve();
+    this.transitionEntryState(entry, 'settled');
+    entry.lastSequence += 1;
+    return v3View(entry);
+  }
+
   private trackStart<T>(
     sessionId: string,
     action: () => Promise<T>,
@@ -2911,6 +3165,7 @@ export class ManagedToolExecutor {
             toolCallId,
             () => tool.build(params),
             tools.projectDir,
+            tools.sessionModel,
           );
         } catch (error) {
           buildError = error;
@@ -3010,6 +3265,7 @@ export class ManagedToolExecutor {
             toolCallId,
             () => tool.build(params),
             tools.projectDir,
+            tools.sessionModel,
           );
         } catch (error) {
           globBuildError = error;
@@ -3124,6 +3380,7 @@ export class ManagedToolExecutor {
               return invocation.execute(entry.controller.signal);
             },
             tools.projectDir,
+            tools.sessionModel,
           );
         } finally {
           if (executionStartedAt !== undefined)
@@ -3549,6 +3806,7 @@ function runWithManagedToolContext<T>(
   toolCallId: string,
   action: () => T,
   projectDir?: string,
+  sessionModel?: { readonly model: string; readonly identity?: string },
 ): T {
   // Keep `tools.sessionId` as `QWEN_CODE_SESSION_ID` so project-dir lookup
   // (`registerSessionProjectDir`) stays aligned with the Worker's tool set.
@@ -3565,7 +3823,12 @@ function runWithManagedToolContext<T>(
         toolCallIdContext.run(toolCallId, action),
       ),
     );
-  return projectDir ? sessionProjectDirContext.run(projectDir, run) : run();
+  const withModel = sessionModel
+    ? () => sessionModelContext.run(sessionModel, run)
+    : run;
+  return projectDir
+    ? sessionProjectDirContext.run(projectDir, withModel)
+    : withModel();
 }
 
 async function backgroundEnv(
@@ -3573,6 +3836,7 @@ async function backgroundEnv(
   promptId: string,
   toolCallId: string,
   projectDir?: string,
+  sessionModel?: { readonly model: string; readonly identity?: string },
 ): Promise<NodeJS.ProcessEnv> {
   const { getShellContextEnvVars } = await import(
     '@qwen-code/qwen-code-core/services/shellContextEnv.js'
@@ -3588,6 +3852,7 @@ async function backgroundEnv(
       toolCallId,
       getShellContextEnvVars,
       projectDir,
+      sessionModel,
     ),
   };
   for (const key of [
