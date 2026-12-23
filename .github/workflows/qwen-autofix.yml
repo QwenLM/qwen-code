@@ -602,6 +602,8 @@ jobs:
       cancel-in-progress: false
     permissions:
       contents: 'read'
+      issues: 'read'
+      pull-requests: 'read'
     env:
       REPO: '${{ github.repository }}'
       # Per-run private dir: this pool carries many registrations sharing one
@@ -742,9 +744,15 @@ jobs:
           cp .github/scripts/check-autofix-contracts.sh "${RUNNER_TEMP}/check-autofix-contracts.sh"
           cp .github/scripts/resolve-owning-packages.sh "${RUNNER_TEMP}/resolve-owning-packages.sh"
           cp .github/scripts/resanitize-git-config.sh "${RUNNER_TEMP}/resanitize-git-config.sh"
+          rm -rf "${RUNNER_TEMP}/autofix-openai-proxy"
+          mkdir -p "${RUNNER_TEMP}/autofix-openai-proxy"
+          cp .github/scripts/ci/review-openai-proxy.cjs "${RUNNER_TEMP}/autofix-openai-proxy/review-openai-proxy.cjs"
+          cp .github/scripts/ci/run-with-openai-proxy.sh "${RUNNER_TEMP}/autofix-openai-proxy/run-with-openai-proxy.sh"
           # Record staged-copy digests in output context before branch code can write.
           # Full rationale → qwen-autofix.md#af-086
           echo "resanitize_sha256=$(sha256sum "${RUNNER_TEMP}/resanitize-git-config.sh" | cut -d' ' -f1)" >> "${GITHUB_OUTPUT}"
+          echo "openai_proxy_script_sha256=$(sha256sum "${RUNNER_TEMP}/autofix-openai-proxy/review-openai-proxy.cjs" | cut -d' ' -f1)" >> "${GITHUB_OUTPUT}"
+          echo "openai_proxy_wrapper_sha256=$(sha256sum "${RUNNER_TEMP}/autofix-openai-proxy/run-with-openai-proxy.sh" | cut -d' ' -f1)" >> "${GITHUB_OUTPUT}"
           echo "trusted_path=${PATH}" >> "${GITHUB_OUTPUT}"
 
       - name: 'Check bot credentials'
@@ -870,7 +878,7 @@ jobs:
       - name: 'Find candidate issues'
         id: 'scan'
         env:
-          GITHUB_TOKEN: '${{ secrets.CI_DEV_BOT_PAT }}'
+          GITHUB_TOKEN: '${{ secrets.GITHUB_TOKEN }}'
           # Must resolve to the same issue as this job's concurrency group
           # expression; a test pins the two equal.
           FORCED_ISSUE: '${{ needs.route.outputs.issue_number || github.event.issue.number }}'
@@ -1040,11 +1048,14 @@ jobs:
           # appendable $GITHUB_ENV and the pool-shared currentContext.
           DOCKER_HOST: ''
           DOCKER_CONTEXT: 'default'
-          GITHUB_TOKEN: '${{ secrets.CI_DEV_BOT_PAT }}'
-          OPENAI_API_KEY: '${{ secrets.AUTOFIX_OPENAI_API_KEY }}'
-          OPENAI_BASE_URL: '${{ secrets.AUTOFIX_OPENAI_BASE_URL || secrets.OPENAI_BASE_URL }}'
+          UPSTREAM_OPENAI_API_KEY: '${{ secrets.AUTOFIX_OPENAI_API_KEY }}'
+          UPSTREAM_OPENAI_BASE_URL: '${{ secrets.AUTOFIX_OPENAI_BASE_URL || secrets.OPENAI_BASE_URL }}'
+          OPENAI_PROXY_MODE: 'docker-bridge'
+          OPENAI_PROXY_SCRIPT: '${{ runner.temp }}/autofix-openai-proxy/review-openai-proxy.cjs'
+          OPENAI_PROXY_SCRIPT_SHA256: '${{ steps.stage.outputs.openai_proxy_script_sha256 }}'
+          OPENAI_PROXY_WRAPPER_SHA256: '${{ steps.stage.outputs.openai_proxy_wrapper_sha256 }}'
           OPENAI_MODEL: '${{ vars.QWEN_AUTOFIX_MODEL || vars.QWEN_PR_REVIEW_MODEL }}'
-          NO_PROXY: '127.0.0.1,localhost,::1'
+          NO_PROXY: '127.0.0.1,localhost,::1,host.docker.internal'
           QWEN_HOME: '${{ runner.temp }}/qwen-autofix-home'
           # 50m, the runner's former default, pinned here on purpose: the
           # default moved to 90m for `Develop fix`, but assessment is triage
@@ -1077,13 +1088,20 @@ jobs:
         run: |-
           rm -rf "${QWEN_HOME}"
           mkdir -p .qwen "${QWEN_HOME}"
-          if [[ -z "${OPENAI_API_KEY:-}" ]]; then
+          if [[ -z "${UPSTREAM_OPENAI_API_KEY:-}" ]]; then
             echo '::error::AUTOFIX_OPENAI_API_KEY secret is required for Qwen Autofix.'
             exit 1
           fi
+          if [[ -z "${UPSTREAM_OPENAI_BASE_URL:-}" ]]; then
+            echo '::error::AUTOFIX_OPENAI_BASE_URL or OPENAI_BASE_URL secret is required for Qwen Autofix.'
+            exit 1
+          fi
+          /usr/bin/echo "${OPENAI_PROXY_SCRIPT_SHA256}  ${OPENAI_PROXY_SCRIPT}" | /usr/bin/sha256sum -c - > /dev/null
+          /usr/bin/echo "${OPENAI_PROXY_WRAPPER_SHA256}  ${RUNNER_TEMP}/autofix-openai-proxy/run-with-openai-proxy.sh" | /usr/bin/sha256sum -c - > /dev/null
           printf '%s\n' "${SETTINGS_JSON}" > .qwen/settings.json
           rm -f "${WORKDIR}/decision.json" "${WORKDIR}/failure.md" "${WORKDIR}/failure.zh.md"
-          node .qwen/skills/autofix/scripts/run-agent.mjs \
+          /bin/bash --norc "${RUNNER_TEMP}/autofix-openai-proxy/run-with-openai-proxy.sh" \
+            node .qwen/skills/autofix/scripts/run-agent.mjs \
             --mode assess-candidates \
             --workdir "${WORKDIR}"
 
@@ -1214,10 +1232,14 @@ jobs:
           DOCKER_HOST: ''
           DOCKER_CONTEXT: 'default'
           ISSUE: '${{ steps.decision.outputs.go_issue }}'
-          OPENAI_API_KEY: '${{ secrets.AUTOFIX_OPENAI_API_KEY }}'
-          OPENAI_BASE_URL: '${{ secrets.AUTOFIX_OPENAI_BASE_URL || secrets.OPENAI_BASE_URL }}'
+          UPSTREAM_OPENAI_API_KEY: '${{ secrets.AUTOFIX_OPENAI_API_KEY }}'
+          UPSTREAM_OPENAI_BASE_URL: '${{ secrets.AUTOFIX_OPENAI_BASE_URL || secrets.OPENAI_BASE_URL }}'
+          OPENAI_PROXY_MODE: 'docker-bridge'
+          OPENAI_PROXY_SCRIPT: '${{ runner.temp }}/autofix-openai-proxy/review-openai-proxy.cjs'
+          OPENAI_PROXY_SCRIPT_SHA256: '${{ steps.stage.outputs.openai_proxy_script_sha256 }}'
+          OPENAI_PROXY_WRAPPER_SHA256: '${{ steps.stage.outputs.openai_proxy_wrapper_sha256 }}'
           OPENAI_MODEL: '${{ vars.QWEN_AUTOFIX_MODEL || vars.QWEN_PR_REVIEW_MODEL }}'
-          NO_PROXY: '127.0.0.1,localhost,::1'
+          NO_PROXY: '127.0.0.1,localhost,::1,host.docker.internal'
           QWEN_HOME: '${{ runner.temp }}/qwen-autofix-home'
           SETTINGS_JSON: |-
             {
@@ -1252,13 +1274,20 @@ jobs:
         run: |-
           rm -rf "${QWEN_HOME}"
           mkdir -p .qwen "${QWEN_HOME}"
-          if [[ -z "${OPENAI_API_KEY:-}" ]]; then
+          if [[ -z "${UPSTREAM_OPENAI_API_KEY:-}" ]]; then
             echo '::error::AUTOFIX_OPENAI_API_KEY secret is required for Qwen Autofix.'
             exit 1
           fi
+          if [[ -z "${UPSTREAM_OPENAI_BASE_URL:-}" ]]; then
+            echo '::error::AUTOFIX_OPENAI_BASE_URL or OPENAI_BASE_URL secret is required for Qwen Autofix.'
+            exit 1
+          fi
+          /usr/bin/echo "${OPENAI_PROXY_SCRIPT_SHA256}  ${OPENAI_PROXY_SCRIPT}" | /usr/bin/sha256sum -c - > /dev/null
+          /usr/bin/echo "${OPENAI_PROXY_WRAPPER_SHA256}  ${RUNNER_TEMP}/autofix-openai-proxy/run-with-openai-proxy.sh" | /usr/bin/sha256sum -c - > /dev/null
           printf '%s\n' "${SETTINGS_JSON}" > .qwen/settings.json
           rm -f "${WORKDIR}/failure.md" "${WORKDIR}/failure.zh.md"
-          node .qwen/skills/autofix/scripts/run-agent.mjs \
+          /bin/bash --norc "${RUNNER_TEMP}/autofix-openai-proxy/run-with-openai-proxy.sh" \
+            node .qwen/skills/autofix/scripts/run-agent.mjs \
             --mode develop-issue \
             --issue "${ISSUE}" \
             --workdir "${WORKDIR}"
@@ -3823,6 +3852,10 @@ jobs:
           cp .github/scripts/resolve-owning-packages.sh "${RUNNER_TEMP}/resolve-owning-packages.sh"
           cp .github/scripts/run-autofix-review-verification.sh "${RUNNER_TEMP}/run-autofix-review-verification.sh"
           cp .github/scripts/resanitize-git-config.sh "${RUNNER_TEMP}/resanitize-git-config.sh"
+          rm -rf "${RUNNER_TEMP}/autofix-openai-proxy"
+          mkdir -p "${RUNNER_TEMP}/autofix-openai-proxy"
+          cp .github/scripts/ci/review-openai-proxy.cjs "${RUNNER_TEMP}/autofix-openai-proxy/review-openai-proxy.cjs"
+          cp .github/scripts/ci/run-with-openai-proxy.sh "${RUNNER_TEMP}/autofix-openai-proxy/run-with-openai-proxy.sh"
           # A missing trusted-base heartbeat copy must leave no plantable staged file.
           # Full rationale → qwen-autofix.md#af-158
           rm -rf "${RUNNER_TEMP}/autofix-status-heartbeat.sh"
@@ -3831,6 +3864,8 @@ jobs:
           # Full rationale → qwen-autofix.md#af-111
           echo "resanitize_sha256=$(sha256sum "${RUNNER_TEMP}/resanitize-git-config.sh" | cut -d' ' -f1)" >> "${GITHUB_OUTPUT}"
           echo "verify_runner_sha256=$(sha256sum "${RUNNER_TEMP}/run-autofix-review-verification.sh" | cut -d' ' -f1)" >> "${GITHUB_OUTPUT}"
+          echo "openai_proxy_script_sha256=$(sha256sum "${RUNNER_TEMP}/autofix-openai-proxy/review-openai-proxy.cjs" | cut -d' ' -f1)" >> "${GITHUB_OUTPUT}"
+          echo "openai_proxy_wrapper_sha256=$(sha256sum "${RUNNER_TEMP}/autofix-openai-proxy/run-with-openai-proxy.sh" | cut -d' ' -f1)" >> "${GITHUB_OUTPUT}"
           if [[ -f "${RUNNER_TEMP}/autofix-status-heartbeat.sh" ]]; then
             echo "heartbeat_sha256=$(sha256sum "${RUNNER_TEMP}/autofix-status-heartbeat.sh" | cut -d' ' -f1)" >> "${GITHUB_OUTPUT}"
           fi
@@ -5216,10 +5251,14 @@ jobs:
           DOCKER_CONTEXT: 'default'
           PR: '${{ env.PR }}'
           ISSUE: '${{ env.ISSUE }}'
-          OPENAI_API_KEY: '${{ secrets.AUTOFIX_OPENAI_API_KEY }}'
-          OPENAI_BASE_URL: '${{ secrets.AUTOFIX_OPENAI_BASE_URL || secrets.OPENAI_BASE_URL }}'
+          UPSTREAM_OPENAI_API_KEY: '${{ secrets.AUTOFIX_OPENAI_API_KEY }}'
+          UPSTREAM_OPENAI_BASE_URL: '${{ secrets.AUTOFIX_OPENAI_BASE_URL || secrets.OPENAI_BASE_URL }}'
+          OPENAI_PROXY_MODE: 'docker-bridge'
+          OPENAI_PROXY_SCRIPT: '${{ runner.temp }}/autofix-openai-proxy/review-openai-proxy.cjs'
+          OPENAI_PROXY_SCRIPT_SHA256: '${{ steps.stage.outputs.openai_proxy_script_sha256 }}'
+          OPENAI_PROXY_WRAPPER_SHA256: '${{ steps.stage.outputs.openai_proxy_wrapper_sha256 }}'
           OPENAI_MODEL: '${{ vars.QWEN_AUTOFIX_MODEL || vars.QWEN_PR_REVIEW_MODEL }}'
-          NO_PROXY: '127.0.0.1,localhost,::1'
+          NO_PROXY: '127.0.0.1,localhost,::1,host.docker.internal'
           QWEN_HOME: '${{ runner.temp }}/qwen-autofix-review-home'
           # Real budget; unset → runner-split default in the run body.
           # Full rationale → qwen-autofix.md#af-125
@@ -5259,10 +5298,16 @@ jobs:
         run: |-
           rm -rf "${QWEN_HOME}"
           mkdir -p .qwen "${QWEN_HOME}"
-          if [[ -z "${OPENAI_API_KEY:-}" ]]; then
+          if [[ -z "${UPSTREAM_OPENAI_API_KEY:-}" ]]; then
             echo '::error::AUTOFIX_OPENAI_API_KEY secret is required for Qwen Autofix.'
             exit 1
           fi
+          if [[ -z "${UPSTREAM_OPENAI_BASE_URL:-}" ]]; then
+            echo '::error::AUTOFIX_OPENAI_BASE_URL or OPENAI_BASE_URL secret is required for Qwen Autofix.'
+            exit 1
+          fi
+          /usr/bin/echo "${OPENAI_PROXY_SCRIPT_SHA256}  ${OPENAI_PROXY_SCRIPT}" | /usr/bin/sha256sum -c - > /dev/null
+          /usr/bin/echo "${OPENAI_PROXY_WRAPPER_SHA256}  ${RUNNER_TEMP}/autofix-openai-proxy/run-with-openai-proxy.sh" | /usr/bin/sha256sum -c - > /dev/null
           printf '%s\n' "${SETTINGS_JSON}" > .qwen/settings.json
           rm -f "${WORKDIR}/failure.md" "${WORKDIR}/failure.zh.md"
           # Prepare severed hooks for its PAT-bearing git ops; THIS step
@@ -5303,7 +5348,8 @@ jobs:
           # ../SKILL.md to the trusted staged SKILL, never the PR branch's.
           # Self-review CLI by absolute path: the host's qwen wrapper is
           # not on PATH inside the sandbox.
-          node "${RUNNER_TEMP}/autofix-skill/scripts/run-agent.mjs" \
+          /bin/bash --norc "${RUNNER_TEMP}/autofix-openai-proxy/run-with-openai-proxy.sh" \
+            node "${RUNNER_TEMP}/autofix-skill/scripts/run-agent.mjs" \
             --mode address-review \
             --pr "${PR}" \
             --issue "${ISSUE}" \
@@ -5445,15 +5491,26 @@ jobs:
         # path still writes `agent-timeout` before the step cap fires.
         timeout-minutes: 70
         env:
+          BASH_ENV: ''
+          SHELLOPTS: ''
+          LD_PRELOAD: ''
+          LD_AUDIT: ''
+          LD_LIBRARY_PATH: ''
+          RUNNER_TEMP: '${{ runner.temp }}'
+          TRUSTED_PATH: '${{ steps.stage.outputs.trusted_path }}'
           QWEN_SANDBOX_IMAGE: '${{ steps.sandbox_image.outputs.image }}'
           DOCKER_HOST: ''
           DOCKER_CONTEXT: 'default'
           PR: '${{ env.PR }}'
           ISSUE: '${{ env.ISSUE }}'
-          OPENAI_API_KEY: '${{ secrets.AUTOFIX_OPENAI_API_KEY }}'
-          OPENAI_BASE_URL: '${{ secrets.AUTOFIX_OPENAI_BASE_URL || secrets.OPENAI_BASE_URL }}'
+          UPSTREAM_OPENAI_API_KEY: '${{ secrets.AUTOFIX_OPENAI_API_KEY }}'
+          UPSTREAM_OPENAI_BASE_URL: '${{ secrets.AUTOFIX_OPENAI_BASE_URL || secrets.OPENAI_BASE_URL }}'
+          OPENAI_PROXY_MODE: 'docker-bridge'
+          OPENAI_PROXY_SCRIPT: '${{ runner.temp }}/autofix-openai-proxy/review-openai-proxy.cjs'
+          OPENAI_PROXY_SCRIPT_SHA256: '${{ steps.stage.outputs.openai_proxy_script_sha256 }}'
+          OPENAI_PROXY_WRAPPER_SHA256: '${{ steps.stage.outputs.openai_proxy_wrapper_sha256 }}'
           OPENAI_MODEL: '${{ vars.QWEN_AUTOFIX_MODEL || vars.QWEN_PR_REVIEW_MODEL }}'
-          NO_PROXY: '127.0.0.1,localhost,::1'
+          NO_PROXY: '127.0.0.1,localhost,::1,host.docker.internal'
           QWEN_HOME: '${{ runner.temp }}/qwen-autofix-review-home'
           # 60m. The repair attempt starts from a deterministic rejection —
           # an opaque check failure, not the structured review feedback the
@@ -5501,10 +5558,16 @@ jobs:
             }
         run: |-
           echo "attempted=true" >> "${GITHUB_OUTPUT}"
-          if [[ -z "${OPENAI_API_KEY:-}" ]]; then
+          if [[ -z "${UPSTREAM_OPENAI_API_KEY:-}" ]]; then
             echo '::error::AUTOFIX_OPENAI_API_KEY secret is required for Qwen Autofix.'
             exit 1
           fi
+          if [[ -z "${UPSTREAM_OPENAI_BASE_URL:-}" ]]; then
+            echo '::error::AUTOFIX_OPENAI_BASE_URL or OPENAI_BASE_URL secret is required for Qwen Autofix.'
+            exit 1
+          fi
+          /usr/bin/echo "${OPENAI_PROXY_SCRIPT_SHA256}  ${OPENAI_PROXY_SCRIPT}" | /usr/bin/sha256sum -c - > /dev/null
+          /usr/bin/echo "${OPENAI_PROXY_WRAPPER_SHA256}  ${RUNNER_TEMP}/autofix-openai-proxy/run-with-openai-proxy.sh" | /usr/bin/sha256sum -c - > /dev/null
           if [[ ! -s "${WORKDIR}/gate-rejection.md" ]]; then
             echo '::error::Retryable verification rejection has no gate-rejection.md.'
             exit 1
@@ -5591,7 +5654,9 @@ jobs:
           mkdir -p .qwen "${QWEN_HOME}"
           printf '%s\n' "${SETTINGS_JSON}" > .qwen/settings.json
           git config core.hooksPath .husky
-          node "${RUNNER_TEMP}/autofix-skill/scripts/run-agent.mjs" \
+          PATH="${RUNNER_TEMP}/qwen-bin:${TRUSTED_PATH}" \
+            /bin/bash --norc "${RUNNER_TEMP}/autofix-openai-proxy/run-with-openai-proxy.sh" \
+            node "${RUNNER_TEMP}/autofix-skill/scripts/run-agent.mjs" \
             --mode address-review \
             --pr "${PR}" \
             --issue "${ISSUE}" \

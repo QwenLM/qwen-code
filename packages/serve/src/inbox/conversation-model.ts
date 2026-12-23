@@ -12,6 +12,7 @@ import type {
   ProviderProtocolConfig,
 } from '@qwen-code/qwen-code-core/models/types.js';
 import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
+import { getServeHost } from '../host.js';
 import { buildAcpModelOptions } from '../support/utils/acpModelUtils.js';
 import { z } from 'zod';
 
@@ -323,10 +324,10 @@ function geminiReplySchema(options: CompletionOptions) {
   });
 }
 
-function anthropicHeaders(
+async function anthropicHeaders(
   route: InboxCompletionRoute,
   proxyIdentity: boolean | undefined,
-): Record<string, string> {
+): Promise<Record<string, string>> {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     'anthropic-version': ANTHROPIC_VERSION,
@@ -335,7 +336,7 @@ function anthropicHeaders(
     headers['x-api-key'] = route.apiKey;
     return headers;
   }
-  const version = process.env['CLI_VERSION'] || 'unknown';
+  const version = await getServeHost().getVersion();
   if (isAnthropicNativeEndpoint(route.endpoint)) {
     headers['x-api-key'] = route.apiKey;
     headers['User-Agent'] =
@@ -348,12 +349,12 @@ function anthropicHeaders(
   return headers;
 }
 
-function buildRequest(
+async function buildRequest(
   route: InboxCompletionRoute,
   protocol: InboxModelProtocol,
   messages: ReadonlyArray<{ role: string; content: string }>,
   options: CompletionOptions,
-): { headers: Record<string, string>; body: string } {
+): Promise<{ headers: Record<string, string>; body: string }> {
   const parsed = z
     .array(
       z.object({
@@ -395,7 +396,7 @@ function buildRequest(
       };
     case 'anthropic':
       return {
-        headers: anthropicHeaders(route, options.anthropicProxyIdentity),
+        headers: await anthropicHeaders(route, options.anthropicProxyIdentity),
         body: JSON.stringify({
           model: route.model,
           ...(system ? { system } : {}),
@@ -481,7 +482,12 @@ async function completeWithOptions(
 ): Promise<string> {
   signal.throwIfAborted();
   const protocol = route.protocol ?? 'openai';
-  const { headers, body } = buildRequest(route, protocol, messages, options);
+  const { headers, body } = await buildRequest(
+    route,
+    protocol,
+    messages,
+    options,
+  );
   let response: Response;
   try {
     response = await fetch(route.endpoint, {

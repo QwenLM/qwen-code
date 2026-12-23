@@ -43,7 +43,6 @@ const DEFAULT_HEATMAP_DAYS = 183;
 const MIN_HEATMAP_DAYS = 1;
 const MAX_HEATMAP_DAYS = 366;
 const DEFAULT_CACHE_TTL_MS = 60_000;
-const DEFAULT_STALE_WHILE_REVALIDATE_MS = 10 * 60_000;
 const MAX_CACHED_DASHBOARDS_PER_SNAPSHOT = 32;
 
 // The summary window the UI toggle exposes (Today / 7D / 30D). A subset of
@@ -113,13 +112,14 @@ export function registerUsageStatsRoutes(
   deps: RegisterUsageStatsRoutesDeps = {},
 ): void {
   const ttlMs = deps.cacheTtlMs ?? DEFAULT_CACHE_TTL_MS;
+  // Omitted `staleWhileRevalidateMs` reuses a settled snapshot for the rest
+  // of the local day (`rootsKey` invalidates at midnight and on trust changes);
+  // explicit values keep the duration-after-TTL semantics.
   const staleTtlMs =
     ttlMs > 0
-      ? Math.max(
-          0,
-          deps.staleWhileRevalidateMs ??
-            Math.max(ttlMs * 10, DEFAULT_STALE_WHILE_REVALIDATE_MS),
-        )
+      ? deps.staleWhileRevalidateMs !== undefined
+        ? Math.max(0, deps.staleWhileRevalidateMs)
+        : null
       : 0;
 
   // Closure-scoped, range-independent source cache (one daemon per process).
@@ -208,7 +208,7 @@ export function registerUsageStatsRoutes(
       if (age < ttlMs) {
         return Promise.resolve(settled);
       }
-      if (staleTtlMs > 0 && age < ttlMs + staleTtlMs) {
+      if (staleTtlMs === null || (staleTtlMs > 0 && age < ttlMs + staleTtlMs)) {
         void startRefresh(true, roots, rootsKey);
         return Promise.resolve(settled);
       }

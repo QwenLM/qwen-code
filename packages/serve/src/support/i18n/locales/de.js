@@ -8,6 +8,106 @@
 // Deutsche Übersetzungen für Qwen Code CLI
 
 export default {
+  'Video service quota or balance exhausted. Check your credits and billing.':
+    'Videokontingent oder Guthaben aufgebraucht. Guthaben und Abrechnung prüfen.',
+  'Reopen this session to resume tracking.':
+    'Zum Fortsetzen der Überwachung Sitzung erneut öffnen.',
+  'Reopen this session to resume downloading.':
+    'Zum Fortsetzen des Downloads Sitzung erneut öffnen.',
+  'Invalid video status response. Check the Base URL and video protocol, then reopen this session to resume.':
+    'Ungültige Antwort zum Videostatus. Basis-URL und Videoprotokoll prüfen, dann Sitzung erneut öffnen.',
+  'Video task {{taskId}} completed.': 'Videoaufgabe {{taskId}} abgeschlossen.',
+  'Video task {{taskId}} partially completed.':
+    'Videoaufgabe {{taskId}} teilweise abgeschlossen.',
+  'Video task {{taskId}} failed.': 'Videoaufgabe {{taskId}} fehlgeschlagen.',
+  'Browse files with /artifacts.': 'Dateien mit /artifacts anzeigen.',
+  'Video file': 'Videodatei',
+  'Last frame': 'Letztes Bild',
+  'No failed video download to retry.':
+    'Keine fehlgeschlagenen Videodownloads zum Wiederholen.',
+  'Video download retry started.': 'Videodownload erneut gestartet.',
+  'Could not retry the video download.':
+    'Videodownload konnte nicht wiederholt werden.',
+  'No background tasks.': 'Keine Hintergrundaufgaben.',
+  'Background tasks ({{count}} total)':
+    'Hintergrundaufgaben (insgesamt {{count}})',
+  'Tip: focus the Background tasks pill in the footer (use ↓ from an empty composer) and press Enter for the interactive dialog with detail view + live updates.':
+    'Tipp: Bei leerem Eingabefeld mit ↓ die Hintergrundaufgaben unten auswählen und mit Enter Details und Live-Updates anzeigen.',
+  videos: 'Videos',
+  'text to video': 'Text zu Video',
+  'frames to video': 'Einzelbilder zu Video',
+  'reference to video': 'Referenz zu Video',
+  'video editing': 'Videobearbeitung',
+  'video extension': 'Videoverlängerung',
+  submitting: 'wird gesendet',
+  submission_unknown: 'Sendestatus unbekannt',
+  queued: 'in Warteschlange',
+  running: 'läuft',
+  downloading: 'wird heruntergeladen',
+  download_failed: 'Download fehlgeschlagen',
+  publishing: 'wird veröffentlicht',
+  partial: 'teilweise abgeschlossen',
+  completed: 'abgeschlossen',
+  failed: 'fehlgeschlagen',
+  unavailable: 'nicht verfügbar',
+  paused: 'pausiert',
+  pending: 'ausstehend',
+  saved: 'gespeichert',
+  registered: 'registriert',
+  '1 task done': '1 Aufgabe erledigt',
+  '{{count}} tasks done': '{{count}} Aufgaben erledigt',
+  'Video generation failed or was canceled.':
+    'Videogenerierung fehlgeschlagen oder abgebrochen.',
+  'Remote video task is no longer available.':
+    'Die entfernte Videoaufgabe ist nicht mehr verfügbar.',
+  'Video saved. Last frame unavailable.':
+    'Video gespeichert. Letztes Bild nicht verfügbar.',
+  'Last frame saved. Video unavailable.':
+    'Letztes Bild gespeichert. Video nicht verfügbar.',
+  'Some generated files could not be downloaded.':
+    'Einige erzeugte Dateien konnten nicht heruntergeladen werden.',
+  'Video task tracking paused. Reopen this session to retry.':
+    'Videoüberwachung pausiert. Sitzung für einen neuen Versuch erneut öffnen.',
+  'Restore the original video route and credentials to resume.':
+    'Zum Fortfahren ursprüngliche Videoverbindung und Zugangsdaten wiederherstellen.',
+  'Restore video service authorization to resume.':
+    'Zum Fortfahren Videodienst erneut autorisieren.',
+  'Status temporarily unavailable. Retrying.':
+    'Status vorübergehend nicht verfügbar. Neuer Versuch läuft.',
+  'File saved. Reopen this session to retry artifact registration.':
+    'Datei gespeichert. Sitzung erneut öffnen, um das Artefakt erneut zu registrieren.',
+  'Saved output is missing or has changed.':
+    'Gespeicherte Datei fehlt oder wurde geändert.',
+  'File saved. Retrying artifact registration.':
+    'Datei gespeichert. Registrierung des Artefakts wird wiederholt.',
+  'Submission unconfirmed. No provider task ID was received. Background tracking is inactive. Do not resubmit before checking the provider.':
+    'Übermittlung unbestätigt. Keine Aufgaben-ID vom Anbieter erhalten. Hintergrundüberwachung inaktiv. Erst nach Prüfung beim Anbieter erneut senden.',
+  Artifacts: 'Artefakte',
+  'Browse files produced across workspace sessions':
+    'Erstellte Dateien aus allen Sitzungen des Arbeitsbereichs durchsuchen',
+  'Current session': 'Aktuelle Sitzung',
+  'Previous sessions': 'Frühere Sitzungen',
+  '↑↓ Select · Enter Open · Space Preview · Esc Close':
+    '↑↓ Auswählen · Enter Öffnen · Leertaste Vorschau · Esc Schließen',
+  '↑↓ Select · Enter Open · Esc Back':
+    '↑↓ Auswählen · Enter Öffnen · Esc Zurück',
+  'Esc Back': 'Esc Zurück',
+  'Loading artifacts…': 'Artefakte werden geladen…',
+  'No matching artifacts': 'Keine passenden Artefakte',
+  'No artifacts in this workspace': 'Keine Artefakte in diesem Arbeitsbereich',
+  'Some sessions could not be read.':
+    'Einige Sitzungen konnten nicht gelesen werden.',
+  'Artifacts are unavailable in this workspace.':
+    'Artefakte sind in diesem Arbeitsbereich nicht verfügbar.',
+  'File changed or unavailable. Check the original path and file type.':
+    'Datei geändert oder nicht verfügbar. Ursprünglichen Pfad und Dateityp prüfen.',
+  'Opening files requires a local desktop.':
+    'Zum Öffnen ist ein lokaler Desktop erforderlich.',
+  'Could not open this file. Check the path and default application.':
+    'Datei konnte nicht geöffnet werden. Pfad und Standardanwendung prüfen.',
+  'PNG preview unavailable. Press Esc, then Enter to open locally.':
+    'PNG-Vorschau nicht verfügbar. Zum lokalen Öffnen Esc und dann Enter drücken.',
+  'toolDisplayName.VideoGen': 'Videogenerierung',
   Usage: 'Verbrauch',
   Account: 'Konto',
   'Subscription plan': 'Abonnement',

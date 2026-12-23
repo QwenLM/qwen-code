@@ -10,6 +10,7 @@ import {
   McpAppSessionContext,
   McpAppToolsContext,
   McpAppModelContextContext,
+  GENERATED_UI_MESSAGE_META,
   generatedUiContextTagId,
   McpAppGeneratedUiOwnerContext,
   McpAppVisibilityContext,
@@ -123,6 +124,15 @@ function generatedUiSummary(
   return typeof title === 'string' && typeof summary === 'string'
     ? { title, summary }
     : undefined;
+}
+
+function generatedUiDocumentId(display: McpAppDisplay): string | undefined {
+  const structured = display.toolResult['structuredContent'];
+  const id =
+    structured && typeof structured === 'object'
+      ? (structured as Record<string, unknown>)['documentId']
+      : undefined;
+  return typeof id === 'string' && id ? id : undefined;
 }
 
 /** The saved title and summary of a Generated UI card, as readable text. */
@@ -330,6 +340,14 @@ export function McpAppRuntime({
           ) {
             return { isError: true };
           }
+          const shown = displayRef.current;
+          const documentId = generatedUiDocumentId(shown);
+          const card =
+            builtInGeneratedUi &&
+            documentId &&
+            content[0]._meta?.[GENERATED_UI_MESSAGE_META] === true
+              ? { title: generatedUiSummary(shown)?.title ?? '', documentId }
+              : undefined;
           messagePending = true;
           try {
             return await requestMessage({
@@ -339,6 +357,7 @@ export function McpAppRuntime({
                 ? { requiredFeature: 'generated-ui' as const }
                 : {}),
               text: content[0].text,
+              ...(card ? { card } : {}),
               signal,
             });
           } catch {
@@ -352,11 +371,7 @@ export function McpAppRuntime({
         bridge.onupdatemodelcontext = async (params) => {
           const host = modelContextRef.current;
           const shown = displayRef.current;
-          const structured = shown.toolResult['structuredContent'];
-          const id =
-            structured && typeof structured === 'object'
-              ? (structured as Record<string, unknown>)['documentId']
-              : undefined;
+          const id = generatedUiDocumentId(shown);
           const text = (params.content ?? [])
             .flatMap((block) => (block.type === 'text' ? [block.text] : []))
             .join('\n\n');
@@ -365,7 +380,7 @@ export function McpAppRuntime({
             host &&
             host.sessionId === sessionId &&
             (!retained || retained.isVisible()) &&
-            typeof id === 'string' &&
+            id &&
             text.trim() &&
             text.length <= 16 * 1024
           ) {
