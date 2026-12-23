@@ -5,12 +5,16 @@
  */
 
 import { arPlural, ruPlural } from '../../utils/plural.js';
+import { inboxSettingsMessages } from './inbox-settings-messages.js';
+import { schedulerMessages } from './inbox-scheduler-messages.js';
 
 type MessageEntry =
   | string
   | ((vars?: Record<string, string | number>) => string);
 
 export const EVENT_INBOX_MESSAGES_EN: Record<string, MessageEntry> = {
+  ...inboxSettingsMessages.en,
+  ...schedulerMessages(0),
   'eventInbox.watchOverdue': 'Watch check overdue',
   'eventInbox.watchReadOnly':
     'Read-only: refresh PR watches and check the owner session and workspace access.',
@@ -212,6 +216,8 @@ export const EVENT_INBOX_MESSAGES_EN: Record<string, MessageEntry> = {
     'This session’s worktree was removed on disk.',
 };
 export const EVENT_INBOX_MESSAGES_JA: Record<string, MessageEntry> = {
+  ...inboxSettingsMessages.ja,
+  ...schedulerMessages(5),
   'eventInbox.watchOverdue': '監視チェックが期限超過',
   'eventInbox.watchReadOnly':
     '読み取り専用: PR ウォッチを更新し、オーナーのセッションとワークスペースへのアクセスを確認します。',
@@ -222,6 +228,31 @@ export const EVENT_INBOX_MESSAGES_JA: Record<string, MessageEntry> = {
   'eventInbox.fix': 'PR を修正…',
   'eventInbox.fixPrompt': (v) =>
     `現在のヘッドを確認: ${v?.['pr']}。このシグナルに対処してください: ${v?.['name']}. 変更を検証して結果を報告してください。レビューをマージしたり却下したりしないでください。`,
+  'eventInbox.mergedGroup.title': (v) =>
+    `整理対象のマージ済み PR セッション (${v?.['count'] ?? 0})`,
+  'eventInbox.mergedGroup.expand': '展開',
+  'eventInbox.mergedGroup.collapse': '折りたたむ',
+  'eventInbox.mergedGroup.ackAll': 'すべて完了にする',
+  'eventInbox.mergedGroup.batchCleanup': (v) =>
+    `一括整理 (${v?.['count'] ?? 0})`,
+  'eventInbox.playbook.trigger': 'トリプル修正…',
+  'eventInbox.playbook.selectLabel': '修復プレイブック',
+  'eventInbox.playbook.modelLabel': '実行モデル',
+  'eventInbox.playbook.keepSessionModel': '現在のセッションモデルを維持',
+  'eventInbox.playbook.transientHint':
+    'デフォルトモデルを変更せず、このセッションのみモデルを切り替えます。',
+  'eventInbox.playbook.tripleFix': '3段階の完全修正',
+  'eventInbox.playbook.tripleFixPrompt': (v) =>
+    `${v?.['pr']} の現在のヘッドを確認してください。まずレビューコメント、CI の失敗、マージ競合を解決します（現在のシグナル: ${v?.['name']}）。次に、問題がなくなるまで自己監査と敵対的監査を複数回実行します。最後に、実際の利用に近いローカルのエンドツーエンド検証で確認し、結果を報告してください。PR のマージやレビューの却下はしないでください。`,
+  'eventInbox.playbook.fixConflicts': 'マージ競合を解決',
+  'eventInbox.playbook.fixConflictsPrompt': (v) =>
+    `${v?.['pr']} (${v?.['name']}) の現在のヘッドを確認してください。最新のベースブランチをマージして競合をすべて解決し、ビルドと影響を受けるテストを検証して結果を報告してください。PR はマージしないでください。`,
+  'eventInbox.playbook.fixCiAndVerify': 'CI を修正して検証',
+  'eventInbox.playbook.fixCiAndVerifyPrompt': (v) =>
+    `${v?.['pr']} (${v?.['name']}) の現在のヘッドを確認してください。失敗した CI チェックの原因を調べて修正し、対応するビルドとテストをローカルで実行して検証し、結果を報告してください。PR はマージしないでください。`,
+  'eventInbox.playbook.addressReview': 'レビューコメントに対応',
+  'eventInbox.playbook.addressReviewPrompt': (v) =>
+    `${v?.['pr']} (${v?.['name']}) の現在のヘッドを確認してください。未解決のレビューコメントをすべて確認して対応し、変更をローカルで検証して結果を報告してください。PR のマージやレビューの却下はしないでください。`,
   'eventInbox.title': 'イベント受信トレイ',
   'eventInbox.agent.title': '受信トレイエージェント',
   'eventInbox.agent.model': 'アシスタントモデルを選択',
@@ -395,6 +426,8 @@ export const EVENT_INBOX_MESSAGES_JA: Record<string, MessageEntry> = {
 };
 
 export const EVENT_INBOX_MESSAGES_ZH: Record<string, MessageEntry> = {
+  ...inboxSettingsMessages['zh-CN'],
+  ...schedulerMessages(1),
   'eventInbox.watchOverdue': '看守检查已逾期',
   'eventInbox.watchReadOnly':
     '只读：请刷新 PR 看守并检查所属会话和工作区权限。',
@@ -591,6 +624,8 @@ export const EVENT_INBOX_MESSAGES_ZH: Record<string, MessageEntry> = {
 };
 
 export const EVENT_INBOX_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
+  ...inboxSettingsMessages['zh-TW'],
+  ...schedulerMessages(2),
   'eventInbox.watchOverdue': '監看檢查已逾期',
   'eventInbox.watchReadOnly':
     '唯讀：請重新整理 PR 監看並檢查所屬工作階段和工作區權限。',
@@ -788,6 +823,8 @@ export const EVENT_INBOX_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
 };
 
 export const EVENT_INBOX_MESSAGES_RU: Record<string, MessageEntry> = {
+  ...inboxSettingsMessages.ru,
+  ...schedulerMessages(3),
   'eventInbox.watchOverdue': 'Проверка PR просрочена',
   'eventInbox.watchReadOnly':
     'Только чтение: обновите наблюдение за PR, проверьте сеанс владельца и доступ к рабочей области.',
@@ -997,6 +1034,8 @@ export const EVENT_INBOX_MESSAGES_RU: Record<string, MessageEntry> = {
 };
 
 export const EVENT_INBOX_MESSAGES_AR: Record<string, MessageEntry> = {
+  ...inboxSettingsMessages.ar,
+  ...schedulerMessages(4),
   'eventInbox.watchOverdue': 'تأخر فحص المراقبة',
   'eventInbox.watchReadOnly':
     'للقراءة فقط: حدّث مراقبة طلبات السحب وتحقق من جلسة المالك وصلاحيات مساحة العمل.',
