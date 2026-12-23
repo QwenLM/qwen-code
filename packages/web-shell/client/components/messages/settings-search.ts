@@ -112,7 +112,9 @@ export function isSettingVisibleInScope(
     return false;
   }
   if (setting.key === OUTPUT_LANGUAGE_SETTING_KEY && scope === 'workspace') {
-    return false;
+    return (
+      workspaceSettingsWritable && isSettingWritableInScope(setting, scope)
+    );
   }
   // Daemon-declared user-only settings (and the legacy fallback for older
   // daemons) must not render as editable workspace rows that answer 400.

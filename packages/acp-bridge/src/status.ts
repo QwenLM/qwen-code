@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { VideoTaskSnapshot } from '@qwen-code/qwen-code-core/services/video-task-manager.js';
 import type { AvailableCommand } from '@agentclientprotocol/sdk';
 import type { HookEventName } from '@qwen-code/qwen-code-core';
 import { SkillError } from '@qwen-code/qwen-code-core/skills/types.js';
@@ -292,6 +293,7 @@ export const SERVE_CONTROL_EXT_METHODS = {
    */
   userLanguage: 'qwen/control/user/language',
   // Runtime MCP server mutation ext-methods
+  retryVideoDownload: 'qwen/control/session/task/retry-download',
   sessionTaskCancel: 'qwen/control/session/task/cancel',
   /**
    * Control a workflow run, delete its history, or start a new run from a
@@ -419,10 +421,19 @@ export type ServeMcpTransport =
   | 'sdk'
   | 'unknown';
 
+export type ServeMcpTransportState = 'live' | 'standby';
+
 export interface ServeWorkspaceMcpServerStatus extends ServeStatusCell {
   kind: 'mcp_server';
   name: string;
   mcpStatus?: ServeMcpServerRuntimeStatus;
+  /**
+   * Whether a connected server currently holds a live backing transport
+   * (`'live'`) or is a lazily registered bundled declaration with no running
+   * subprocess (`'standby'`). Present on new daemons whenever `mcpStatus` is
+   * `'connected'`; absent on older daemons or when not connected.
+   */
+  transportState?: ServeMcpTransportState;
   transport: ServeMcpTransport;
   disabled: boolean;
   hasOAuthTokens?: boolean;
@@ -437,7 +448,8 @@ export interface ServeWorkspaceMcpServerStatus extends ServeStatusCell {
     | 'project_mcp_json'
     | 'system_settings'
     | 'extension'
-    | 'runtime';
+    | 'runtime'
+    | 'bundled';
   removable?: boolean;
   config?: {
     command?: string;
@@ -1302,6 +1314,7 @@ export interface ServeSessionTasksStatus {
   v: typeof STATUS_SCHEMA_VERSION;
   sessionId: string;
   now: number;
+  videoTasks?: VideoTaskSnapshot[];
   tasks: ServeSessionTaskStatus[];
   /** Active in-memory session-scoped cron jobs and pending loop wakeups. */
   scheduledTasks?: ServeSessionScheduledTaskStatus[];
@@ -2115,7 +2128,7 @@ export function createIdleWorkspaceProvidersStatus(
  * tests, embedded callers that don't need daemon-host cells). Single
  * construction site so future optional-field additions to
  * `ServeWorkspaceEnvStatus` only need updating in one place — the
- * production builder in `cli/src/serve/env-snapshot.ts buildEnvStatusFromProcess`
+ * production builder in `serve/src/env-snapshot.ts buildEnvStatusFromProcess`
  * and this helper would otherwise diverge silently (TS won't flag a
  * missing optional field).
  *

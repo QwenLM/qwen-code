@@ -14,6 +14,7 @@ import {
 import { getHeadCommit } from '@qwen-code/qwen-code-core/utils/gitUtils.js';
 import {
   clearLiveSessionPromptTime,
+  prefetchRestorePromptTime,
   preloadRestoredSessionTimeline,
 } from './live-session-timeline.js';
 import {
@@ -2124,6 +2125,7 @@ function appendPromptLedgerBestEffort(
 function promptLedgerTerminalRecord(
   pendingEntry: PendingPromptEntry,
   terminal: PromptTerminal,
+  awaitingUserInput?: boolean,
 ): PromptLedgerTerminalRecord {
   const at = Date.now();
   if (terminal.kind === 'complete') {
@@ -2154,6 +2156,7 @@ function promptLedgerTerminalRecord(
     promptId: pendingEntry.promptId,
     terminal: 'error',
     ...(normalized.code !== undefined ? { code: normalized.code } : {}),
+    ...(awaitingUserInput ? { awaitingUserInput: true } : {}),
     at,
   };
 }
@@ -2171,6 +2174,7 @@ function publishPromptTerminal(
   entry: SessionEntry,
   pendingEntry: PendingPromptEntry,
   terminal: PromptTerminal,
+  awaitingUserInput?: boolean,
 ): void {
   if (pendingEntry.terminalPublished) {
     // Dedup here is the designed steady state, not an anomaly: deadline
@@ -2186,7 +2190,7 @@ function publishPromptTerminal(
   clearSessionRetryStatus(entry);
   appendPromptLedgerBestEffort(
     entry,
-    promptLedgerTerminalRecord(pendingEntry, terminal),
+    promptLedgerTerminalRecord(pendingEntry, terminal, awaitingUserInput),
   );
   rememberTerminalTurnStatus(entry, pendingEntry, terminal);
   const originatorClientId = pendingEntry.originatorClientId;
@@ -2268,12 +2272,15 @@ function flushPromptTerminals(
   entry: SessionEntry,
   code: string,
   message: string,
+  awaitingUserInput?: boolean,
 ): void {
   for (const pending of [...entry.pendingPromptList]) {
-    publishPromptTerminal(entry, pending, {
-      kind: 'error',
-      err: { code, message },
-    });
+    publishPromptTerminal(
+      entry,
+      pending,
+      { kind: 'error', err: { code, message } },
+      awaitingUserInput,
+    );
     try {
       pending.abortController.abort(
         new DOMException('Prompt aborted', 'AbortError'),
@@ -4760,6 +4767,17 @@ export function createSessionControlPlane(
         if (!sessionEntry) return new Set<string>();
         return new Set(sessionEntry.clientIds.keys());
       },
+      onPromptAwaitingUserInput: (sessionId, promptId, pending) => {
+        const s = byId.get(sessionId);
+        if (!s || s.activePromptId !== promptId) return;
+        s.promptLedger?.appendEntrySync?.(sessionId, {
+          v: 1,
+          kind: 'awaiting_user_input',
+          promptId,
+          pending,
+          at: Date.now(),
+        });
+      },
     },
   );
   // Set by `shutdown()` so any in-flight `spawnOrAttach` that was
@@ -5393,13 +5411,13 @@ export function createSessionControlPlane(
     for (const sid of sessions) {
       const sessEntry = byId.get(sid);
       if (!sessEntry) continue;
+      const hadPendingPermission = sessEntry.pendingPermissionIds.size > 0;
       cancelPendingForSession(sid);
-      // DAEMON-002/005: every still-pending prompt owes its formal
-      // terminal before the bus closes below.
       flushPromptTerminals(
         sessEntry,
         'channel_closed',
         'agent channel exited before the prompt completed',
+        hadPendingPermission,
       );
       try {
         sessEntry.events.publish({
@@ -6823,7 +6841,11 @@ export function createSessionControlPlane(
     const serverNames = status.servers.flatMap((server) =>
       isRecord(server) &&
       typeof server['name'] === 'string' &&
-      server['mcpStatus'] === 'connected'
+      server['mcpStatus'] === 'connected' &&
+      // Bundled rows can be projected from the shared pool for diagnostics
+      // only; they are absent from the workspace Config, so prefetching
+      // tools/resources would just cache "not configured" errors.
+      server['configOrigin'] !== 'bundled'
         ? [server['name']]
         : [],
     );
@@ -7083,6 +7105,7 @@ export function createSessionControlPlane(
       language: string;
       syncOutputLanguage: boolean;
       scope?: 'workspace';
+      outputOnly?: boolean;
     },
   ): Promise<{ language: string; sessions: number; failed: number }> => {
     const response = statusCache.withChannelContextMutation(info, () =>
@@ -7092,6 +7115,7 @@ export function createSessionControlPlane(
             language: params.language,
             syncOutputLanguage: params.syncOutputLanguage,
             ...(params.scope ? { scope: params.scope } : {}),
+            ...(params.outputOnly ? { outputOnly: true } : {}),
           }),
           getChannelClosedReject(info),
         ),
@@ -7601,6 +7625,7 @@ export function createSessionControlPlane(
       artifacts: new SessionArtifactStore({
         sessionId,
         workspaceCwd,
+        videoOutputCwd: () => entry.effectiveCwd,
         runtimeBaseDir: opts.artifactSnapshotRuntimeBaseDir,
         persistence: createSessionArtifactPersistence(ci.connection, sessionId),
         ...(opts.resolveWorktreeRoot !== undefined
@@ -9389,6 +9414,20 @@ export function createSessionControlPlane(
             },
           }
         : undefined;
+      const prefetchController =
+        action === 'load' &&
+        opts.readLocalTranscriptPage &&
+        restoreChannel.harness.executionEngine !== 'managed'
+          ? new AbortController()
+          : undefined;
+      const promptTimePrefetch = prefetchController
+        ? prefetchRestorePromptTime(
+            workspaceKey,
+            req.sessionId,
+            opts.artifactSnapshotRuntimeBaseDir,
+            prefetchController.signal,
+          ).catch(() => undefined)
+        : undefined;
       try {
         const rawRestore = telemetry.withSpan(
           'session.restore',
@@ -9603,6 +9642,8 @@ export function createSessionControlPlane(
         restoreAskUserQuestionHint = restoreHint.hint;
         state = restoreHint.state;
       } catch (err) {
+        prefetchController?.abort();
+        void promptTimePrefetch?.then((batch) => batch?.dispose());
         if (restoreLifecycle.phase === 'abandoned') throw err;
         if (err instanceof SessionRestoreTimeoutError) throw err;
         restoreEvents.close();
@@ -9644,6 +9685,7 @@ export function createSessionControlPlane(
               workspaceKey,
               req.sessionId,
               opts.artifactSnapshotRuntimeBaseDir,
+              promptTimePrefetch,
             );
       if (shuttingDown) {
         restoreEvents.close();
@@ -15392,6 +15434,12 @@ export function createSessionControlPlane(
       return requestSessionTranscriptPage(req);
     },
 
+    async getCommittedSessionArtifacts(sessionId) {
+      const entry = byId.get(sessionId);
+      if (!entry) throw new SessionNotFoundError(sessionId);
+      return entry.artifacts.listRestored();
+    },
+
     async flushSessionTranscript(sessionId) {
       await requestSessionTranscriptPageViaChannel({
         sessionId,
@@ -15414,6 +15462,23 @@ export function createSessionControlPlane(
         SERVE_CONTROL_EXT_METHODS.sessionTaskCancel,
         { taskId, taskKind, ...(source ? { source } : {}) },
       );
+    },
+
+    async retryVideoDownload(sessionId, taskId, context) {
+      const entry = byId.get(sessionId);
+      if (!entry) throw new SessionNotFoundError(sessionId);
+      resolveTrustedClientId(entry, context?.clientId);
+      assertSessionResetNotPending(sessionId);
+      const release = beginSideRequest(entry);
+      try {
+        return await requestSessionStatus<{ retried: boolean }>(
+          sessionId,
+          SERVE_CONTROL_EXT_METHODS.retryVideoDownload,
+          { taskId },
+        );
+      } finally {
+        release();
+      }
     },
 
     async controlSessionWorkflowTask(
@@ -16096,7 +16161,7 @@ export function createSessionControlPlane(
     },
 
     async setUserLanguage(params) {
-      if (executionEngines) {
+      if (executionEngines && !params.outputOnly) {
         // A user write cannot clear a persisted workspace language override.
         const workspaceOverride =
           params.scope !== 'workspace' &&
@@ -16618,7 +16683,11 @@ export function createSessionControlPlane(
             sameMedia &&
             (existing.eventDetailMode ?? 'full') === eventDetailMode
           ) {
-            return { accepted: true, messageId: requestedMessageId };
+            return {
+              accepted: true,
+              messageId: requestedMessageId,
+              duplicate: true,
+            };
           }
           writeStderrLine(
             `[mid-turn] session=${JSON.stringify(entry.sessionId)} rejected id ${JSON.stringify(requestedMessageId)}: text, content or mode mismatch`,
@@ -16643,7 +16712,11 @@ export function createSessionControlPlane(
             sameMedia &&
             (promoted.eventDetailMode ?? 'full') === eventDetailMode
           ) {
-            return { accepted: true, messageId: requestedMessageId };
+            return {
+              accepted: true,
+              messageId: requestedMessageId,
+              duplicate: true,
+            };
           }
           writeStderrLine(
             `[mid-turn] session=${JSON.stringify(entry.sessionId)} rejected promoted id ${JSON.stringify(requestedMessageId)}: text, content or mode mismatch`,
@@ -16651,10 +16724,18 @@ export function createSessionControlPlane(
           return { accepted: false };
         }
         if (entry.settledMidTurnMessageIds.includes(requestedMessageId)) {
-          return { accepted: true, messageId: requestedMessageId };
+          return {
+            accepted: true,
+            messageId: requestedMessageId,
+            duplicate: true,
+          };
         }
         if (entry.promotedMidTurnMessageIds.includes(requestedMessageId)) {
-          return { accepted: true, messageId: requestedMessageId };
+          return {
+            accepted: true,
+            messageId: requestedMessageId,
+            duplicate: true,
+          };
         }
       }
       // Answer retries for daemon-owned ids before rejecting genuinely new
@@ -18654,7 +18735,10 @@ export function createSessionControlPlane(
         // `requestPermission` callers unwind. Each `forgetSession`
         // settles all matching pending as session_closed; the bridge's
         // per-entry index gets cleared alongside.
+        const awaitingInputIds = new Set<string>();
         for (const e of entries) {
+          if (e.pendingPermissionIds.size > 0)
+            awaitingInputIds.add(e.sessionId);
           permissionMediator.forgetSession(e.sessionId);
           e.pendingPermissionIds.clear();
           e.pendingInteractions.clear();
@@ -18678,7 +18762,12 @@ export function createSessionControlPlane(
           });
           // DAEMON-002/005: pending prompts owe their formal terminal
           // before the bus closes.
-          flushPromptTerminals(e, shutdownReason, promptMessage);
+          flushPromptTerminals(
+            e,
+            shutdownReason,
+            promptMessage,
+            awaitingInputIds.has(e.sessionId),
+          );
           try {
             e.events.publish({
               type: 'session_died',

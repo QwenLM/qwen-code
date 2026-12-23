@@ -9,6 +9,34 @@
 // then extensively hand-corrected for Taiwan vocabulary conventions.
 // This file is the authoritative source — do not overwrite with auto-generated output.
 export default {
+  Usage: '用量',
+  Account: '帳號',
+  'Subscription plan': '訂閱方案',
+  'Remaining credits': '剩餘額度',
+  'Credits exhausted': '額度已用完',
+  'Estimated weekly reset': '預計每週重設時間',
+  'Weekly reset': '每週重設時間',
+  Artifacts: '產物',
+  'Browse files produced across workspace sessions':
+    '瀏覽目前工作區各會話生成的檔案',
+  'Current session': '目前會話',
+  'Previous sessions': '歷史會話',
+  '↑↓ Select · Enter Open · Space Preview · Esc Close':
+    '↑↓ 選擇 · Enter 開啟 · 空白鍵 預覽 · Esc 關閉',
+  '↑↓ Select · Enter Open · Esc Back': '↑↓ 選擇 · Enter 開啟 · Esc 返回',
+  'Esc Back': 'Esc 返回',
+  'Loading artifacts…': '正在載入產物…',
+  'No matching artifacts': '找不到相符的產物',
+  'No artifacts in this workspace': '目前工作區尚無產物',
+  'Some sessions could not be read.': '無法讀取部分會話。',
+  'Artifacts are unavailable in this workspace.': '目前工作區無法使用產物庫。',
+  'File changed or unavailable. Check the original path and file type.':
+    '檔案已變更或無法使用，請檢查原始路徑和檔案類型。',
+  'Opening files requires a local desktop.': '需要本機圖形桌面才能開啟檔案。',
+  'Could not open this file. Check the path and default application.':
+    '無法開啟檔案，請檢查路徑與預設應用程式。',
+  'PNG preview unavailable. Press Esc, then Enter to open locally.':
+    '無法預覽 PNG。按 Esc 返回，再按 Enter 在本機開啟。',
   user: '使用者',
   assistant: '助手',
   thinking: '思考',
@@ -298,6 +326,7 @@ export default {
   'toolDisplayName.ReadMcpResource': '讀取 MCP 資源',
   'toolDisplayName.McpEvents': '查看 MCP 事件',
   'toolDisplayName.SubscribeMcpEvent': '訂閱 MCP 事件',
+  'toolDisplayName.VideoGen': '影片生成',
   'toolDisplayName.ImageGen': '圖像生成',
   'toolDisplayName.DownsampleImage': '降採樣圖像',
   'toolDisplayName.DownscaleVideo': '降採樣影片',
@@ -1540,8 +1569,8 @@ export default {
     '切換此會話的模型（--fast 可設置建議模型，--voice 可設置語音轉寫模型，[model-id] 可立即切換）',
   'Switch the model for this session (--fast for suggestion model, --voice for voice transcription model, --vision for the vision bridge model, --project to persist to project settings, --global to persist to user settings, [model-id] to switch immediately, or [model-id] [prompt] to run a one-off prompt on another model; the inline prompt is sent verbatim without @file expansion).':
     '切換此會話的模型（--fast 建議模型，--voice 語音轉寫模型，--vision 視覺橋接模型，--project 持久化到專案設定，--global 持久化到使用者設定，[model-id] 立即切換，或用 [model-id] [prompt] 在另一個模型上執行一次性提示；內聯提示按原文發送，不展開 @file）',
-  'Switch the model for this session (--fast for suggestion model, --voice for voice transcription model, --vision for the vision bridge model, --compaction for chat compression model, --image for the image generation model, --project to persist to project settings, --global to persist to user settings, [model-id] to switch immediately, or [model-id] [prompt] to run a one-off prompt on another model; the inline prompt is sent verbatim without @file expansion).':
-    '切換此會話的模型（--fast 建議模型，--voice 語音轉寫模型，--vision 視覺橋接模型，--compaction 聊天壓縮模型，--image 圖像生成模型，--project 持久化到專案設定，--global 持久化到使用者設定，[model-id] 立即切換，或用 [model-id] [prompt] 在另一個模型上執行一次性提示；內聯提示按原文發送，不展開 @file）',
+  'Switch the model for this session (--fast for suggestion model, --voice for voice transcription model, --vision for the vision bridge model, --compaction for chat compression model, --image for the image generation model, --video for the video generation model, --project to persist to project settings, --global to persist to user settings, [model-id] to switch immediately, or [model-id] [prompt] to run a one-off prompt on another model; the inline prompt is sent verbatim without @file expansion).':
+    '切換此會話的模型（--fast 建議模型，--voice 語音轉寫模型，--vision 視覺橋接模型，--compaction 聊天壓縮模型，--image 圖像生成模型，--video 影片生成模型，--project 持久化到專案設定，--global 持久化到使用者設定，[model-id] 立即切換，或用 [model-id] [prompt] 在另一個模型上執行一次性提示；內聯提示按原文發送，不展開 @file）',
   "Inline one-shot override isn't supported in this mode — run '/model {{model}}' first, then send your prompt.":
     "此模式不支援內聯一次性覆寫——請先執行 '/model {{model}}'，再發送你的提示。",
   "Inline one-shot override can't switch providers. '{{model}}' belongs to a different provider — run '/model {{model}}' first, then send your prompt.":
@@ -1563,6 +1592,13 @@ export default {
     '將模型選擇持久化到使用者設定（全域）',
   'Select Fast Model': '選擇快速模型',
   'Select Vision Model': '選擇視覺模型',
+  'Video API': '影片 API',
+  'Video Model': '影片生成模型',
+  'Select Video Model': '選擇影片生成模型',
+  'Selected video model is unavailable.': '所選影片生成模型無法使用。',
+  'Set the model used to generate videos': '設定用於生成影片的模型',
+  'Choose a unique video route with /model --video. Set videoOnly, videoProtocol, an HTTPS baseUrl and envKey in modelProviders.':
+    '請先在 modelProviders 中設定 videoOnly、videoProtocol、HTTPS baseUrl 和 envKey，再使用 /model --video 選擇唯一的影片模型。',
   'Select Image Model': '選擇圖像模型',
   'Select Compaction Model': '選擇壓縮模型',
   'Select Voice Model': '選擇語音模型',
@@ -2257,8 +2293,9 @@ export default {
   '(Use ↑ ↓ arrows to navigate, Enter to select, Ctrl+C to exit)\n':
     '(使用 ↑ ↓ 箭頭導航，Enter 選擇，Ctrl+C 退出)\n',
   'Switch to plan mode or exit plan mode': '切換到計劃模式或退出計劃模式',
-  'Set how hard reasoning-capable models think ({{tiers}}); mapped and clamped per provider.':
-    '設定具備推理能力的模型思考的強度（{{tiers}}）；依各供應商進行映射與鉗制。',
+  'Set the reasoning effort for the current model.': '設定目前模型的思考強度。',
+  'The current model does not expose reasoning effort tiers.':
+    '目前的模型不支援選擇思考強度。',
   'Choose the output style that shapes how responses are written ({{styles}}, or a custom style name).':
     '選擇用於塑造回答表達方式的輸出風格（{{styles}}，或自訂風格名稱）。',
   'It is saved but does not apply while this workspace is untrusted.':

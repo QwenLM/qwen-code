@@ -46,7 +46,7 @@ export function buildContinuationText(
   ];
   if (capture.rejectedEvents > 0)
     paragraphs.push(
-      `${capture.rejectedEvents} earlier interactions were not processed because the queue was full. This capture contains only applied parameters; rejected actions have not been replayed.`,
+      `${capture.rejectedEvents} earlier interactions were not processed because the queue was full. This capture contains the current parameters; rejected actions have not been replayed.`,
     );
   if (Object.keys(inputs).length === 0)
     paragraphs.push('This view has no parameter controls to submit.');

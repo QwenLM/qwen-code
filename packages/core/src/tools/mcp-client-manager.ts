@@ -760,12 +760,20 @@ export class McpClientManager {
     };
     let total = 0;
     const servers = this.cliConfig.getMcpServers() ?? {};
-    for (const [name, client] of this.clients) {
-      if (client.getStatus() !== MCPServerStatus.CONNECTED) continue;
+    const seen = new Set<string>();
+    const countIfConnected = (name: string, status: MCPServerStatus): void => {
+      if (seen.has(name) || status !== MCPServerStatus.CONNECTED) return;
+      seen.add(name);
       const cfg = servers[name];
       const transport: McpTransportKind = cfg ? mcpTransportOf(cfg) : 'unknown';
       byTransport[transport] += 1;
       total += 1;
+    };
+    for (const [name, conn] of this.pooledConnections) {
+      countIfConnected(name, conn.client.getStatus());
+    }
+    for (const [name, client] of this.clients) {
+      countIfConnected(name, client.getStatus());
     }
     return {
       total,
@@ -774,6 +782,29 @@ export class McpClientManager {
       reservedSlots: Array.from(this.reservedSlots),
       refusedServerNames: [...this.lastRefusedServerNames],
     };
+  }
+
+  /**
+   * Connected clients that bypass the pool (this manager's direct
+   * `clients` map, e.g. SDK MCP servers). Pooled connections are counted
+   * from the shared pool snapshot instead so workspace-level accounting
+   * does not double-count entries shared across sessions.
+   */
+  getMcpDirectClientCount(): number {
+    const pooledConnected = new Set<string>();
+    for (const [name, conn] of this.pooledConnections) {
+      if (conn.client.getStatus() === MCPServerStatus.CONNECTED) {
+        pooledConnected.add(name);
+      }
+    }
+    let total = 0;
+    for (const [name, client] of this.clients) {
+      if (pooledConnected.has(name)) continue;
+      if (client.getStatus() === MCPServerStatus.CONNECTED) {
+        total += 1;
+      }
+    }
+    return total;
   }
 
   /** Returns this manager's status for a server without consulting the
@@ -793,6 +824,28 @@ export class McpClientManager {
       return MCPServerStatus.CONNECTED;
     }
     return MCPServerStatus.DISCONNECTED;
+  }
+
+  /**
+   * Distinguish a live backing transport from a lazily registered bundled
+   * declaration that currently holds no subprocess. Returns `undefined` when
+   * the server is not logically connected.
+   */
+  getServerTransportState(serverName: string): 'live' | 'standby' | undefined {
+    const live =
+      this.pooledConnections.get(serverName)?.client.getStatus() ??
+      this.clients.get(serverName)?.getStatus();
+    if (live !== undefined) {
+      return live === MCPServerStatus.CONNECTED ? 'live' : undefined;
+    }
+    if (
+      serverName === BUNDLED_GENERATED_UI_SERVER &&
+      this.bundledLazyRegistered &&
+      !this.bundledLastSpawnFailed
+    ) {
+      return 'standby';
+    }
+    return undefined;
   }
 
   /** Resolved budget mode (env-var or constructor-supplied). */
@@ -4084,6 +4137,7 @@ export class McpClientManager {
             NOOP_POOL_TOOL_REGISTRY,
             NOOP_POOL_PROMPT_REGISTRY,
             NOOP_POOL_RESOURCE_REGISTRY,
+            { bundledGeneratedUi: true },
           );
           if (epoch !== this.bundledEpoch || this.stopTimedOut) {
             try {
