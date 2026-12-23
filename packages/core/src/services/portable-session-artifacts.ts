@@ -10,10 +10,12 @@ import { isTerminalImageDisplay, type ToolArtifact } from '../tools/tools.js';
 import type { ChatRecord } from './chatRecordingService.js';
 import {
   isRestorablePersistedArtifact,
+  normalizeEventPayload,
   rebuildSessionArtifactSnapshot,
   selectActiveSideArtifactRecordUuids,
   sessionArtifactIdentityKey,
   stableSessionArtifactId,
+  WORKSPACE_CONTENT_SHA256_METADATA_KEY,
   type PersistedSessionArtifact,
 } from './session-artifact-persistence.js';
 
@@ -21,6 +23,64 @@ export interface PortableSessionTarget {
   sessionId: string;
   cwd: string;
   skippedReasons?: ReadonlyMap<string, string>;
+}
+
+function sameWorkspaceRegistration(
+  first: PersistedSessionArtifact,
+  second: PersistedSessionArtifact,
+) {
+  return (
+    first.workspacePath === second.workspacePath &&
+    first.createdAt === second.createdAt
+  );
+}
+
+function verifyWorkspaceDigests(
+  journal: ChatRecord[],
+  artifacts: PersistedSessionArtifact[],
+) {
+  const registrations = new Map<string, PersistedSessionArtifact>();
+  for (const record of journal) {
+    if (record.subtype !== 'session_artifact_event') continue;
+    const event = normalizeEventPayload(record.systemPayload, []);
+    for (const {
+      action,
+      artifactId,
+      artifact,
+      workspaceContentRegisteredBy,
+    } of event?.changes ?? []) {
+      // Older tool events could come from replay, even updates marked
+      // verified. Replay never created client or hook registrations.
+      if (
+        action !== 'removed' &&
+        artifact?.storage === 'workspace' &&
+        artifact.metadata?.[WORKSPACE_CONTENT_SHA256_METADATA_KEY] &&
+        (workspaceContentRegisteredBy ||
+          (action === 'created' && artifact.source !== 'tool'))
+      ) {
+        registrations.set(artifactId, artifact);
+      } else {
+        registrations.delete(artifactId);
+      }
+    }
+  }
+  return artifacts.map((artifact) => {
+    const digest = artifact.metadata?.[WORKSPACE_CONTENT_SHA256_METADATA_KEY];
+    if (artifact.storage !== 'workspace' || digest === undefined)
+      return artifact;
+    const registered = registrations.get(artifact.id);
+    if (
+      registered &&
+      sameWorkspaceRegistration(registered, artifact) &&
+      registered.revision === artifact.revision &&
+      registered.metadata?.[WORKSPACE_CONTENT_SHA256_METADATA_KEY] === digest
+    ) {
+      return artifact;
+    }
+    const metadata = { ...artifact.metadata };
+    delete metadata[WORKSPACE_CONTENT_SHA256_METADATA_KEY];
+    return { ...artifact, metadata };
+  });
 }
 
 export function portableArtifactJournal(
@@ -48,7 +108,10 @@ export function portableArtifactJournal(
     incomplete: warnings.length > 0,
     artifacts: warnings.length
       ? []
-      : (snapshot?.artifacts.filter(isRestorablePersistedArtifact) ?? []),
+      : verifyWorkspaceDigests(
+          journal,
+          snapshot?.artifacts.filter(isRestorablePersistedArtifact) ?? [],
+        ),
   };
 }
 

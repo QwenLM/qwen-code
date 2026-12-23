@@ -10,6 +10,7 @@ import { SIMPLIFIED_ONLY_GLYPHS } from '../test/zh-tw-glyphs';
 import {
   BACKGROUND_STATUS_MESSAGES_AR,
   BACKGROUND_STATUS_MESSAGES_EN,
+  BACKGROUND_STATUS_MESSAGES_JA,
   BACKGROUND_STATUS_MESSAGES_RU,
   BACKGROUND_STATUS_MESSAGES_ZH,
   BACKGROUND_STATUS_MESSAGES_ZH_TW,
@@ -37,6 +38,7 @@ describe('background-status-messages', () => {
     );
     expect(Object.keys(BACKGROUND_STATUS_MESSAGES_RU).sort()).toEqual(enKeys);
     expect(Object.keys(BACKGROUND_STATUS_MESSAGES_AR).sort()).toEqual(enKeys);
+    expect(Object.keys(BACKGROUND_STATUS_MESSAGES_JA).sort()).toEqual(enKeys);
   });
 
   it('resolves every key in every language through getTranslator without falling back to raw keys', () => {
@@ -63,5 +65,6 @@ describe('background-status-messages', () => {
     expect(transcriptStub.BACKGROUND_STATUS_MESSAGES_ZH_TW).toEqual({});
     expect(transcriptStub.BACKGROUND_STATUS_MESSAGES_RU).toEqual({});
     expect(transcriptStub.BACKGROUND_STATUS_MESSAGES_AR).toEqual({});
+    expect(transcriptStub.BACKGROUND_STATUS_MESSAGES_JA).toEqual({});
   });
 });

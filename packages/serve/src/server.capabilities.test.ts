@@ -816,6 +816,7 @@ describe('createServeApp', () => {
             // GUI and headless hosts.
             nativeDirectoryPickerAvailable: isNativeDirectoryPickerAvailable(),
             localPathOpenAvailable: isLocalPathOpenAvailable(),
+            localFileOpenAvailable: isLocalPathOpenAvailable(),
             localTerminalOpenAvailable: isLocalTerminalAvailable(),
           }),
         );
@@ -863,6 +864,7 @@ describe('createServeApp', () => {
         .get('/capabilities')
         .set('Host', `127.0.0.1:${baseOpts.port}`);
       expect(enabled.body.features).toContain('workspace_local_open');
+      expect(enabled.body.features).toContain('workspace_local_file_open');
 
       const disabled = await request(
         createServeApp(baseOpts, undefined, {
@@ -872,6 +874,7 @@ describe('createServeApp', () => {
         .get('/capabilities')
         .set('Host', `127.0.0.1:${baseOpts.port}`);
       expect(disabled.body.features).not.toContain('workspace_local_open');
+      expect(disabled.body.features).not.toContain('workspace_local_file_open');
     });
 
     it('forwards the local terminal open probe result to capabilities', async () => {

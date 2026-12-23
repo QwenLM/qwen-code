@@ -40,6 +40,7 @@ export type SessionActionSheetItemId =
   | 'autofixStart'
   | 'group'
   | 'move'
+  | 'bundle'
   | 'details'
   | 'archive'
   | 'unarchive'

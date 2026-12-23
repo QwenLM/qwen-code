@@ -110,6 +110,17 @@ function computeOAuthConfigFingerprint(
             : {}),
         };
       }
+      if (provider.type === 'wechat') {
+        return {
+          id: provider.id,
+          type: provider.type,
+          clientId: provider.clientId,
+          authBaseUrl: provider.authBaseUrl,
+          apiBaseUrl: provider.apiBaseUrl,
+          scopes: [...provider.scopes].sort(),
+          allowedSubjects: [...provider.allowedSubjects].sort(),
+        };
+      }
       return {
         id: provider.id,
         type: provider.type,
@@ -455,7 +466,13 @@ export function registerRemoteOAuthPreAuthRoutes(
       const { code } = extracted;
 
       if (!code) {
-        redirectWithError(res, 'provider_error', tx.returnTo);
+        // WeChat Open Platform redirects with only `state` (no `error`, no `code`)
+        // when the user declines authorization on the QR page.
+        redirectWithError(
+          res,
+          provider.type === 'wechat' ? 'access_denied' : 'provider_error',
+          tx.returnTo,
+        );
         return;
       }
 

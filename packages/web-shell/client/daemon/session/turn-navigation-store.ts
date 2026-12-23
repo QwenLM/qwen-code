@@ -52,6 +52,15 @@ const REPLAY_PASSIVE_EVENT_TYPES = new Set([
   'heartbeat',
   'ping',
   'session_snapshot',
+  // Raw stream spellings: the provider forwards `event.type` straight from
+  // `activeSession.events()`; the `session.*` forms only exist after UI
+  // normalization and never reach this classifier.
+  'artifact_changed',
+  'source_changed',
+  'sub_session_task_changed',
+  'model_switched',
+  'permission_request',
+  'permission_resolved',
 ]);
 
 export {
@@ -193,7 +202,11 @@ export interface DaemonTurnNavigationStore {
   observeLiveBlocks(blocks: readonly DaemonTranscriptBlock[]): void;
   recordPromptAdmitted(admission: DaemonPromptAdmission): void;
   recordPromptRemoved(promptId: string): void;
-  handleSessionEvent(type: string, eventOwner?: object): void;
+  handleSessionEvent(
+    type: string,
+    eventOwner?: object,
+    options?: { replaying?: boolean },
+  ): void;
   loadOrdinal(ordinal: number): Promise<void>;
   locateOrdinal(ordinal: number): Promise<DaemonTurnLocation>;
   refreshHead(): Promise<void>;
@@ -832,8 +845,16 @@ export function createDaemonTurnNavigationStore(
     publish();
   }
 
-  function handleSessionEvent(type: string, eventOwner?: object): void {
+  function handleSessionEvent(
+    type: string,
+    eventOwner?: object,
+    options?: { replaying?: boolean },
+  ): void {
+    const isReplaying = options?.replaying === true;
     if (eventOwner !== undefined && (!client || eventOwner !== clientOwner)) {
+      if (isReplaying) {
+        return;
+      }
       if (
         type === 'replay_complete' ||
         type === 'session.replay_complete' ||
@@ -843,11 +864,40 @@ export function createDaemonTurnNavigationStore(
       }
       return;
     }
-    if (
+    const isDestructive =
       type === 'session_rewound' ||
       type === 'session.rewound' ||
-      type === 'session_messages_deleted'
-    ) {
+      type === 'session_messages_deleted';
+    if (isReplaying) {
+      if (isDestructive) {
+        // Always invalidate — even while the initial head read is still in
+        // flight with no cached pages yet — so a stale response cannot land
+        // after a replayed rewind/delete and replay_complete refreshes once.
+        initialHeadCoversReplay = false;
+        skippedInitialRefresh = false;
+        liveLocations = new Map();
+        livePromptAliases = new Map();
+        liveRecordIds = new Set();
+        liveBlockIdByPromptId = new Map();
+        lastLiveBlocks = undefined;
+        resetChain();
+        if (tooLarge) {
+          publish({ mode: 'legacy', fallbackReason: 'too_large' });
+        } else {
+          publish({ mode: client ? 'loading' : snapshot.mode });
+        }
+        return;
+      }
+      if (!REPLAY_PASSIVE_EVENT_TYPES.has(type)) {
+        // SSE replay starts after the snapshot's lastEventId, so index-mutating
+        // frames arriving after the initial head read began can be newer than
+        // that read; clear coverage so replay_complete runs one unified refresh.
+        initialHeadCoversReplay = false;
+        skippedInitialRefresh = false;
+      }
+      return;
+    }
+    if (isDestructive) {
       initialHeadCoversReplay = false;
       liveLocations = new Map();
       livePromptAliases = new Map();

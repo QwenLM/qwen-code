@@ -4,6 +4,22 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import {
+  mkdtemp,
+  realpath,
+  rm,
+  writeFile,
+  symlink,
+  mkdir,
+} from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createWorkspaceFileSystemFactory } from '../fs/index.js';
+import {
+  localFileApplications,
+  openWithApplication,
+  revealLocalFile,
+} from '../local-file-applications.js';
 import { describe, it, expect, vi } from 'vitest';
 import express, { type RequestHandler } from 'express';
 import request from 'supertest';
@@ -18,6 +34,12 @@ import { writeStderrLine } from '../support/utils/stdioHelpers.js';
 
 vi.mock('../support/utils/stdioHelpers.js', () => ({
   writeStderrLine: vi.fn(),
+}));
+
+vi.mock('../local-file-applications.js', () => ({
+  localFileApplications: vi.fn(),
+  openWithApplication: vi.fn(),
+  revealLocalFile: vi.fn(),
 }));
 
 const WS_CWD = '/workspace/primary';
@@ -56,6 +78,8 @@ function createMockRegistry(runtimes: WorkspaceRuntime[]): WorkspaceRegistry {
 function createApp(
   deps: {
     runtimes?: WorkspaceRuntime[];
+    localFileOpenAvailable?: boolean;
+    trustedLoopbackMode?: boolean;
     mutate?: (opts?: { strict?: boolean }) => RequestHandler;
     openPathLocally?: (path: string) => Promise<void>;
     openTerminalLocally?: (path: string) => Promise<void>;
@@ -64,6 +88,8 @@ function createApp(
   const app = express();
   app.use(express.json());
   registerWorkspaceLocalOpenRoutes(app, {
+    localFileOpenAvailable: deps.localFileOpenAvailable,
+    trustedLoopbackMode: deps.trustedLoopbackMode,
     workspaceRegistry: createMockRegistry(deps.runtimes ?? [makeRuntime()]),
     mutate:
       deps.mutate ??
@@ -252,5 +278,111 @@ describe('POST /workspaces/:workspace/open', () => {
 
     expect(res.status).toBe(500);
     expect(res.body.code).toBe('local_path_open_failed');
+  });
+});
+
+describe('POST /workspaces/:workspace/open-file', () => {
+  const route = '/workspaces/other/open-file';
+  const player = {
+    id: 'player',
+    name: 'Player',
+    path: '/Applications/Player.app',
+    isDefault: true,
+  };
+  async function setup() {
+    const cwd = await realpath(await mkdtemp(join(tmpdir(), 'local-open-')));
+    const file = join(cwd, 'dog clip.mp4');
+    await writeFile(file, 'video');
+    const runtime = makeRuntime({
+      primary: false,
+      workspaceId: 'other',
+      workspaceCwd: cwd,
+      routeFileSystemFactory: createWorkspaceFileSystemFactory({
+        boundWorkspaces: [cwd],
+        trusted: true,
+        emit: () => {},
+      }),
+    });
+    const openPathLocally = vi.fn();
+    const deps = {
+      runtimes: [makeRuntime(), runtime],
+      openPathLocally,
+      trustedLoopbackMode: true,
+      localFileOpenAvailable: true,
+    };
+    vi.mocked(localFileApplications).mockResolvedValue([player]);
+    return { cwd, file, openPathLocally, app: createApp(deps), deps };
+  }
+
+  it('uses the selected workspace and exposes only compatible application metadata', async ({
+    onTestFinished,
+  }) => {
+    const { cwd, file, openPathLocally, app } = await setup();
+    onTestFinished(() => rm(cwd, { recursive: true, force: true }));
+    const send = (action: string, applicationId?: string) =>
+      request(app)
+        .post(route)
+        .send({ action, path: 'dog clip.mp4', applicationId });
+    const list = await send('applications');
+    expect(list.status).toBe(200);
+    expect(list.body.applications).toEqual([
+      { id: 'player', name: 'Player', isDefault: true },
+    ]);
+    expect(openPathLocally).not.toHaveBeenCalled();
+    expect((await send('open')).status).toBe(200);
+    expect(openPathLocally).toHaveBeenCalledWith(file);
+    expect((await send('open', 'player')).status).toBe(200);
+    expect(openWithApplication).toHaveBeenCalledWith(file, player);
+    expect((await send('reveal')).status).toBe(200);
+    expect(revealLocalFile).toHaveBeenCalledWith(file);
+    expect((await send('open', '/bin/sh')).status).toBe(400);
+    expect(openWithApplication).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects disallowed origins, non-operators, unavailable hosts and unsafe paths', async ({
+    onTestFinished,
+  }) => {
+    const { cwd, file, openPathLocally, app, deps } = await setup();
+    onTestFinished(() => rm(cwd, { recursive: true, force: true }));
+    const body = { path: 'dog clip.mp4', action: 'open' };
+    await request(app)
+      .post(route)
+      .set('Origin', 'https://outside.example')
+      .send(body)
+      .expect(403);
+    for (const deny of [
+      { localFileOpenAvailable: false },
+      { trustedLoopbackMode: false },
+    ]) {
+      await request(createApp({ ...deps, ...deny }))
+        .post(route)
+        .send(body)
+        .expect(403);
+    }
+    await mkdir(join(cwd, 'folder.mp4'));
+    if (process.platform !== 'win32') {
+      await symlink(file, join(cwd, 'link.mp4'));
+      await request(app)
+        .post(route)
+        .send({ ...body, path: 'link.mp4' })
+        .expect(403);
+    }
+    for (const path of [
+      file,
+      '../movie.mp4',
+      'folder/../dog clip.mp4',
+      'run.command',
+      'movie.mp4.exe',
+    ]) {
+      await request(app)
+        .post(route)
+        .send({ ...body, path })
+        .expect(400);
+    }
+    await request(app)
+      .post(route)
+      .send({ ...body, path: 'folder.mp4' })
+      .expect(403);
+    expect(openPathLocally).not.toHaveBeenCalled();
   });
 });

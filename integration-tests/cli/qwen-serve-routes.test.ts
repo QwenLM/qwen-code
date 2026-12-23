@@ -542,6 +542,7 @@ describe('qwen serve — capabilities envelope', () => {
       'workspace_github_pr_decision',
       'workspace_github_pr_actions',
       'workspace_github_pr_discussion',
+      'workspace_github_pr_file_diff',
       'workspace_git_log_exclude_refs',
       'workspace_git_worktrees',
       'workspace_git_check_ignore',
@@ -589,7 +590,9 @@ describe('qwen serve — capabilities envelope', () => {
       ...(nativeDirectoryPickerAtBoot ? ['native_directory_picker'] : []),
       'workspace_runtime',
       'workspace_directories',
-      ...(localPathOpenAtBoot ? ['workspace_local_open'] : []),
+      ...(localPathOpenAtBoot
+        ? ['workspace_local_open', 'workspace_local_file_open']
+        : []),
       ...(localTerminalOpenAtBoot ? ['workspace_local_terminal'] : []),
       'workspace_qualified_rest_core',
       'extension_management_v2',
@@ -602,6 +605,7 @@ describe('qwen serve — capabilities envelope', () => {
       'workspace_persisted_transcript',
       'workspace_session_export',
       'workspace_session_bundle_export_v1',
+      'workspace_session_bundle_export_files_v1',
       'workspace_session_import_v1',
       'workspace_archived_session_export',
       'workspace_session_live_state',
