@@ -23,8 +23,34 @@ const COMMANDS_WITHOUT_FILES = new Set(
   'basename dirname echo printenv printf ps pwd where which whoami'.split(' '),
 );
 /** Their first operand is a pattern or program unless an option supplies it. */
-const PATTERN_COMMANDS = new Set(['awk', 'grep', 'rg', 'ripgrep', 'sed']);
-const PATTERN_OPTION = /^(?:-[^-]*[ef]|--(?:exp|fi|reg))/;
+const PATTERN_COMMANDS = new Set([
+  'awk',
+  'git grep',
+  'grep',
+  'rg',
+  'ripgrep',
+  'sed',
+]);
+/** Also options whose separate value would be taken for that operand. */
+const PATTERN_OPTION = /^(?:-[^-]*[ef]|--(?:exp|fi|reg|exclude-f|ignore-file))/;
+/**
+ * Short options that take a value, which is the rest of the word or else the
+ * next word. Only list a letter that takes a value in every version of the
+ * command: the next word may go unchecked.
+ */
+const VALUE_OPTIONS = new Map([
+  ['git diff', /[GOS]/],
+  ['git grep', /[ABCefm]/],
+  ['git log', /[GOS]/],
+  ['git show', /[GOS]/],
+  ['grep', /[ABCDdefm]/],
+  ['rg', /[ABCEMTdefgjmrt]/],
+  ['ripgrep', /[ABCEMTdefgjmrt]/],
+  ['sed', /[ef]/],
+]);
+/** Those whose value is a file; the others take text. */
+const FILE_VALUE = /[Of]/;
+const TEXT_OPTION = /^--(?:expression|grep|regexp)=/;
 /** These options read the names of the files to open from another file. */
 const FILE_LIST_OPTION = /^-?-files0|^--(?:fi?l?e?s?(?:=|$)|fromfile)/;
 /** Options whose value is a separator, so a `/` there is not a path. */
@@ -157,11 +183,12 @@ async function readsOnlyAllowedPaths(
       // A `cd` still decides where the commands after it read.
       if (hasPermission && name !== 'cd') continue;
       const argNodes = getArgumentNodes(node);
-      // The shell itself lists a directory to expand `echo /etc/*`.
-      const expandsGlob = argNodes.some(
+      // The shell itself lists a directory to expand `echo /etc/*`, and in
+      // `grep /etc/* x` only the first match is the pattern.
+      const globs = argNodes.map(
         (arg) => !isQuoted(arg) && UNQUOTED_GLOB.test(arg.text),
       );
-      if (COMMANDS_WITHOUT_FILES.has(name) && !expandsGlob) continue;
+      if (COMMANDS_WITHOUT_FILES.has(name) && !globs.includes(true)) continue;
       const args = argNodes.map(staticWord);
       if (args.includes(null)) return false;
       const words = args as string[];
@@ -192,34 +219,62 @@ async function readsOnlyAllowedPaths(
       // Commands such as `ls` read the directory they run in.
       if (!allowed('.')) return false;
 
+      const program = name === 'git' ? `git ${words[0]}` : name;
       let pattern =
-        (PATTERN_COMMANDS.has(name) ||
-          (name === 'git' && words[0] === 'grep')) &&
+        PATTERN_COMMANDS.has(program) &&
         !words.some((word) => PATTERN_OPTION.test(word));
       const separator = SEPARATOR_OPTIONS.get(name);
+      const valueOption = VALUE_OPTIONS.get(program);
       let optionsEnded = false;
+      let operandSeen = false;
       let previous = '';
-      for (const word of name === 'git' ? words.slice(1) : words) {
+      let awaitsValue = '';
+      // Whether the word may be the value of the option before it.
+      let maybeValue = false;
+      for (const [index, word] of words.entries()) {
+        if (name === 'git' && index === 0) continue;
+        const isGlob = globs[index]!;
+        if (awaitsValue) {
+          const isFile = FILE_VALUE.test(awaitsValue) && word !== '-';
+          awaitsValue = '';
+          operandSeen = isGlob;
+          if ((isFile || isGlob) && !allowed(word)) return false;
+          continue;
+        }
         const isSeparator =
           !optionsEnded &&
           separator !== undefined &&
           (previous === separator || word.startsWith(separator));
         previous = previous === separator ? '' : word;
-        if (isSeparator) continue;
+        if (isSeparator && !isGlob) continue;
         if (!optionsEnded && word === '--') {
-          optionsEnded = true;
+          // As the value of an option, it does not end them.
+          if (maybeValue) operandSeen = true;
+          else optionsEnded = true;
         } else if (!optionsEnded && word.startsWith('-') && word !== '-') {
-          if (FILE_LIST_OPTION.test(word) && name !== 'rg') return false;
-          // `--file=x` attaches a path to the option. In `-fx` and `-nfx` it
-          // can start after any letter.
-          const values = word.startsWith('--')
-            ? [word.slice(word.indexOf('=') + 1)]
-            : Array.from(word.slice(2), (_, start) => word.slice(start + 2));
-          if (!values.every(allowed)) return false;
-        } else if (pattern) {
+          if (TEXT_OPTION.test(word)) continue;
+          if (!valueOption && FILE_LIST_OPTION.test(word)) return false;
+          if (word.startsWith('--')) {
+            if (!allowed(word.slice(word.indexOf('=') + 1))) return false;
+            maybeValue = !word.includes('=');
+            continue;
+          }
+          // In `-fx` and `-nfx` the value can start after any letter, up to
+          // the first one that is known to take a value.
+          const last = valueOption ? word.search(valueOption) : -1;
+          const isText = last > 0 && !FILE_VALUE.test(word.charAt(last));
+          const starts = last < 0 ? word.length - 2 : last - Number(isText);
+          for (let start = 0; start < starts; start++) {
+            if (!allowed(word.slice(start + 2))) return false;
+          }
+          if (last !== word.length - 1) maybeValue = false;
+          else if (!maybeValue && !operandSeen) awaitsValue = word.charAt(last);
+        } else {
+          // Some commands take every word after the first operand as a file.
+          operandSeen = true;
+          const isText = pattern && !isGlob;
           pattern = false;
-        } else if (word !== '-' && !allowed(word)) {
-          return false;
+          if (!isText && word !== '-' && !allowed(word)) return false;
         }
       }
     }

@@ -19,7 +19,8 @@ This is a permission default, not a sandbox. Out of scope: commands that are not
 - **Allowed locations** are those of `read_file`: the workspace and the product's own temporary, skill, plan and similar directories. In the permission manager, a `Read(...)` allow rule also permits the path as written, as it does for `read_file`. Such a rule therefore sends a shell command through the full rule evaluation, because this check knows more commands than the rule prefilter does.
 - **The check only turns `allow` into `ask`.** It takes any word for a path, so a wrong guess may cost a prompt but must never refuse a command. `Read(...)` deny and ask rules therefore stay out of it. They act, as before, on the file operations that the rule engine extracts from a command. An operand the engine does not know, such as the files of `git diff --no-index`, is to be added there, not here.
 - **A matching Shell allow rule covers its command**, whatever it reads, also as one part of a compound command. The other parts are still checked.
-- **Every word is a path unless known otherwise.** Search patterns, `sed` and `awk` programs, field separators, `/dev/null`, and the arguments of commands that open no files, such as `echo`, are exempt. A value attached to a short option can start after any letter (`-fx`, `-nfx`), so every reading is checked.
+- **Every word is a path unless known otherwise.** Search patterns, `sed` and `awk` programs, field separators, `/dev/null`, and the arguments of commands that open no files, such as `echo`, are exempt, unless the word has an unquoted wildcard: the shell may turn `grep /etc/* x` into a pattern and several files. A value attached to a short option can start after any letter (`-fx`, `-nfx`), so every reading is checked.
+- **Search commands get a table of the short options that take a value** (`grep`, `rg`, `sed`, `git grep`, and the text and order-file options of `git log`, `diff` and `show`). It tells search text such as `-e '/api/'` from a file such as `-f x`, and where an attached value starts. A value is exempt only when the word before it is certainly an option: after a long option without `=`, or after the first operand, words are checked as usual. Leaving an option out of the table costs a prompt, so the table does not have to be complete.
 - **What cannot be resolved asks**: variables, brace lists, patterns that can match `..`, `cd` without a target, and options that read file names from a file.
 - **The current directory counts as a path**, since commands such as `ls` read it.
 - **`cd` is followed**, even when a rule allows it. After `cd x && ...`, paths are resolved from `x`. Where a later command could run although `cd` failed, paths must be allowed from both directories.
@@ -30,7 +31,8 @@ This is a permission default, not a sandbox. Out of scope: commands that are not
 - A pattern that reaches a link inside the workspace (`cat src/*/file`), and recursive commands that follow links, are not expanded.
 - Git commands can show history of the whole repository even when the workspace is a subdirectory.
 - `Read(...)` deny and ask rules do not see operands that the rule engine does not extract. This is unchanged.
-- Some harmless commands ask, for example `cd src; cat ../a.txt` from the workspace root, or `git log -L1,5:src/a.ts`.
+- Some harmless commands ask, for example `cd src; cat ../a.txt` from the workspace root, `git log -L1,5:src/a.ts`, or a search text that starts with `/` and follows a long option (`grep --regexp '/api/' src`).
+- If the shell parser fails, no path can be checked, so every command asks.
 
 ## Acceptance criteria
 

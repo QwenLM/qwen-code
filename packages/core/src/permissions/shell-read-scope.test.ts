@@ -68,6 +68,8 @@ describe('isUnpromptedShellRead', () => {
     "grep -rn '/api/v1' src",
     'grep -c "end$" src/a.ts',
     "rg '/api/' src",
+    "grep '/etc/pass*' package.json",
+    'grep foo.*bar src/a.ts',
     "rg -g '!*.test.ts' foo src",
     "sed -n '1,20p' src/a.ts",
     "awk '/start/ {print $1}' src/a.ts",
@@ -75,6 +77,7 @@ describe('isUnpromptedShellRead', () => {
     'git log --oneline -5',
     'git diff main..feature/x -- src',
     'git show HEAD@{1}:src/a.ts',
+    'git diff --no-index -- -draft.txt src/a.ts',
     "git grep -n '/api' -- src",
     'sort /dev/null package.json',
     'cd src && cat ../package.json 2>&1 | head -5',
@@ -155,6 +158,27 @@ describe('isUnpromptedShellRead', () => {
     `awk 'BEGIN{while((getline l < "/etc/passwd")>0) print l}'`,
     "sed 'r /etc/passwd' package.json",
     'tree --fromfile list',
+    'grep --exclude-from /etc/passwd foo package.json',
+    'rg --ignore-file /etc/passwd foo src',
+    // An option may itself be the value of the option before it.
+    'grep -f -e /etc/passwd',
+    'grep -fe /etc/passwd',
+    'grep -e -e /etc/passwd',
+    'grep -e foo --include -e /etc/passwd',
+    'git grep --no-index -e -ne -nf/etc/passwd',
+    'git grep --no-index -e -- -f/etc/passwd',
+    'rg -e foo -g -e /etc/passwd',
+    'rg -re foo /etc/passwd',
+    'rg -tr foo /etc/passwd',
+    'sed -n p package.json -e /etc/p',
+    'git blame -S/etc/passwd package.json',
+    'git diff -S foo -O /etc/passwd',
+    // The shell turns an unquoted wildcard into several words.
+    'grep /etc/pass* package.json',
+    'grep -e /etc/pass* package.json',
+    'grep -e p* -e /etc/passwd',
+    'cut -d /etc/pass* package.json',
+    'git --no-pager grep -Gf/etc/passwd foo',
     Array(40).fill('cd src').join('; '),
   ])('asks before %s', async (command) => {
     expect(await isUnpromptedShellRead(command, workspace, canRead)).toBe(
@@ -213,6 +237,11 @@ describe('isUnpromptedShellRead', () => {
       expect(await decide(command, ['Shell(cat ../secret.txt)'])).toBe('allow');
       expect(await decide(command, [`Read(/${file})`])).toBe('allow');
       expect(await decide(command, ['Read(//elsewhere/**)'])).toBe('ask');
+      for (const option of ['-f ', '-f', '-nf', '--file=']) {
+        const search = `grep ${option}'${file}' package.json`;
+        expect(await decide(search, [`Read(/${file})`])).toBe('allow');
+        expect(await decide(search, [])).toBe('ask');
+      }
     });
 
     it.skipIf(process.platform === 'win32')(
@@ -310,6 +339,15 @@ describe('isUnpromptedShellRead', () => {
         'rg -e -fnotes.txt src/notes.txt',
         'git grep -e -fnotes.txt src/notes.txt',
         'grep -f notes.txt src/notes.txt',
+        'grep -fsrc/notes.txt notes.txt',
+        'grep -nfsrc/notes.txt notes.txt',
+        'grep --file=notes.txt src/notes.txt',
+        "grep -c -e '/api/' notes.txt",
+        "grep -n -A 3 '/api/' notes.txt",
+        "rg -t ts -e '/api/' src",
+        "sed -n -e '/api/p' notes.txt",
+        "git log -S'src/api/index.ts'",
+        "git log -S '/api/' --grep=/api/",
         'git diff --no-index notes.txt src/notes.txt',
         'cd src && pwd',
         'cd src && cat notes.txt',
