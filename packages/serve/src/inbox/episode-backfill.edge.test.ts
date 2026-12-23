@@ -20,6 +20,7 @@ import {
   type InboxAgentLearningSettings,
 } from '@qwen-code/settings/config/serve-inbox-agent-schema.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createInboxCaseStore } from './case-store.js';
 import {
   createInboxEpisodeBackfill,
   type BackfillTrustedRuntime,
@@ -570,5 +571,130 @@ describe('episode-backfill edge cases', () => {
       addedEpisodes: 2,
       skippedDuplicates: 0,
     });
+  });
+
+  it('imports PR feedback from a journal written by the real Phase 1 case store', async () => {
+    const dir = makeTempDir('backfill-real-case-');
+    const nowMs = Date.now();
+    const runtimeBaseDir = join(dir, 'runtime');
+    const projectA = join(dir, 'project-a');
+    mkdirSync(projectA, { recursive: true });
+    const runtimeA: BackfillTrustedRuntime = {
+      workspaceId: 'ws-a',
+      workspaceCwd: projectA,
+      trusted: true,
+      sessionRuntimeBaseDir: runtimeBaseDir,
+    };
+    const caseFilePath = join(dir, 'cases.json');
+    const caseStore = createInboxCaseStore({
+      file: caseFilePath,
+      settingsRevision: () => 1,
+      visible: () => true,
+      canRedirect: () => true,
+    });
+    let prCase = caseStore.ingest({
+      workspaceId: 'ws-a',
+      source: { repository: 'github.com/org/repo-a', pr: 701 },
+      title: 'Pull request needs attention #701',
+      summary: 'CI is failing',
+      event: { id: 'evt-pr', version: 'v1' },
+    }).case;
+    prCase = caseStore.analyze(prCase.id, prCase.revision);
+    prCase = caseStore.propose(
+      prCase.id,
+      prCase.revision,
+      {
+        settingsRevision: 1,
+        action: 'dispatch_playbook',
+        reason: 'Fix CI',
+        expectedOutcome: 'CI passes',
+        playbookId: 'investigate_pr_ci',
+        targetSessionId: 'sess-dev',
+      },
+      ['pol-a'],
+      'assist',
+      { head: 'a'.repeat(40), threads: [], signals: ['failingCi'] },
+    );
+    prCase = caseStore.decide(prCase.id, {
+      revision: prCase.revision,
+      choice: 'reject',
+      decisionId: prCase.decision!.id,
+    });
+
+    let turnCase = caseStore.ingest({
+      workspaceId: 'ws-a',
+      source: { sessionId: 'sess-1', turnId: 'turn-1' },
+      title: 'Turn failed',
+      summary: 'Turn failed',
+      event: { id: 'evt-turn', version: 'v1' },
+    }).case;
+    turnCase = caseStore.analyze(turnCase.id, turnCase.revision);
+    turnCase = caseStore.propose(
+      turnCase.id,
+      turnCase.revision,
+      {
+        settingsRevision: 1,
+        action: 'escalate_human',
+        reason: 'Needs human',
+        expectedOutcome: 'User reviews',
+      },
+      [],
+      'assist',
+    );
+    caseStore.decide(turnCase.id, {
+      revision: turnCase.revision,
+      choice: 'cancel',
+      decisionId: turnCase.decision!.id,
+    });
+
+    const learning: InboxAgentLearningSettings = {
+      ...DEFAULT_INBOX_AGENT_LEARNING,
+      enabled: true,
+    };
+    const store = createInboxEpisodeStore({
+      file: join(dir, 'episodes.json'),
+      visible: (ws) => ws === 'ws-a',
+      learning: () => learning,
+      now: () => nowMs,
+    });
+    const backfill = createInboxEpisodeBackfill({
+      store,
+      learning: () => learning,
+      isWorkspaceAuthorized: (ws) => ws === 'ws-a',
+      resolveTrustedRuntime: (ws) => (ws === 'ws-a' ? runtimeA : undefined),
+      caseFilePath,
+      now: () => nowMs,
+    });
+
+    const result = await backfill({
+      workspaceIds: ['ws-a'],
+      sinceDays: 7,
+      maxSessions: 10,
+    });
+    expect(result).toEqual({
+      scannedSessions: 0,
+      addedEpisodes: 1,
+      skippedDuplicates: 0,
+    });
+    const items = store.list().items;
+    expect(items).toHaveLength(1);
+    expect(items[0]).toMatchObject({
+      caseId: prCase.id,
+      decisionId: prCase.decision!.id,
+      eventKind: 'pr_attention',
+      prSignals: ['failingCi'],
+      proposedAction: 'dispatch_playbook',
+      proposedPlaybook: 'investigate_pr_ci',
+      humanAction: 'reject',
+      outcome: 'escalated',
+      summary: 'Pull request needs attention #701',
+      correlationKey: JSON.stringify([
+        'ws-a',
+        'pr',
+        'github.com/org/repo-a',
+        701,
+      ]),
+    });
+    expect(items.some((e) => e.caseId === turnCase.id)).toBe(false);
   });
 });
