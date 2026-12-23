@@ -17,7 +17,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setServeHost } from './host.js';
 import express from 'express';
 import request from 'supertest';
-import { readDaemonDiscoveries } from './daemon-discovery.js';
+import {
+  readDaemonDiscoveries,
+  readDaemonToken,
+  writeDaemonToken,
+} from './daemon-discovery.js';
 import {
   DAEMON_UPDATE_PROCESS_STARTED_AT_ENV,
   formatExecveProcessStartedAt,
@@ -440,5 +444,31 @@ describe('managed-local pure gateway self-update routes', () => {
         () => Date.now(),
       ),
     ).toBe(false);
+  });
+
+  it('removes the persisted token sidecar on normal close and preserves it for update close', async () => {
+    const normal = await startManagedLocalGateway({
+      ...baseGatewayOptions(),
+      restartForUpdate: vi.fn(async () => {}),
+    });
+    writeDaemonToken(normal.port, process.pid, 'saved-token', discoveryDir);
+    await normal.close();
+    expect(
+      readDaemonToken(normal.port, process.pid, discoveryDir),
+    ).toBeUndefined();
+
+    const updating = await startManagedLocalGateway({
+      ...baseGatewayOptions(),
+      restartForUpdate: vi.fn(async () => {}),
+    });
+    try {
+      writeDaemonToken(updating.port, process.pid, 'saved-token', discoveryDir);
+      await updating.close({ preserveDaemonToken: true });
+      expect(readDaemonToken(updating.port, process.pid, discoveryDir)).toBe(
+        'saved-token',
+      );
+    } finally {
+      await rm(discoveryDir, { recursive: true, force: true });
+    }
   });
 });

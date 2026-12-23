@@ -34,6 +34,7 @@ import {
   buildDaemonDiscoveryManagedLocal,
   currentPidNamespace,
   removeDaemonDiscovery,
+  removeDaemonToken,
   writeDaemonDiscovery,
 } from './daemon-discovery.js';
 import { consumeExecveProcessStartedAt } from './daemon-identity.js';
@@ -93,7 +94,7 @@ export interface ManagedLocalGatewayHandle {
   url: string;
   port: number;
   server: HttpServer | HttpsServer;
-  close(): Promise<void>;
+  close(options?: { preserveDaemonToken?: boolean }): Promise<void>;
 }
 
 export function isAllowedLoopbackHost(
@@ -594,11 +595,14 @@ export async function startManagedLocalGateway(
     url,
     port: actualPort,
     server,
-    close() {
+    close(closeOptions) {
       closePromise ??= (async () => {
         imageProxyClosed = true;
         process.off('exit', cleanupDiscovery);
         cleanupDiscovery();
+        if (!closeOptions?.preserveDaemonToken) {
+          removeDaemonToken(actualPort, process.pid, options.discoveryDir);
+        }
         const disposeImageProxyDone = disposeImageProxy?.();
         try {
           const cleanupDaemonUpdate = app.locals['cleanupDaemonUpdate'] as
