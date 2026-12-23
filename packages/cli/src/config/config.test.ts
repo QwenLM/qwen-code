@@ -4416,7 +4416,7 @@ describe('loadCliConfig', () => {
     expect(nativeLspServiceMock).not.toHaveBeenCalled();
   });
 
-  it('passes a host refusal of local tools to Config', async () => {
+  it('passes host refusals of local tools and saved turns to Config', async () => {
     process.argv = ['node', 'script.js'];
     const argv = await parseArguments();
     const params = () => mockConfigConstructorParams.mock.lastCall?.[0];
@@ -4431,11 +4431,13 @@ describe('loadCliConfig', () => {
       undefined,
       undefined,
       false,
-      { localToolsDisabled: true },
+      { localToolsDisabled: true, cacheSafeParamsCaptureDisabled: true },
     );
     expect(params().localToolsDisabled).toBe(true);
+    expect(params().cacheSafeParamsCaptureDisabled).toBe(true);
     await loadCliConfig({}, argv);
     expect(params().localToolsDisabled).toBe(false);
+    expect(params().cacheSafeParamsCaptureDisabled).toBe(false);
   });
 
   it('should keep LSP off in safe mode even when the setting opts in', async () => {
