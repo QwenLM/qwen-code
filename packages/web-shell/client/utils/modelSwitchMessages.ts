@@ -77,6 +77,51 @@ export function isModelSwitchMessage(message: Message): boolean {
   );
 }
 
+export interface HiddenModelSwitchScan {
+  /** Visible messages from the scanned slice, or `target` when provided. */
+  readonly filtered: Message[] | undefined;
+  /** Number of hidden model-switch notices within the scanned slice. */
+  readonly hiddenCount: number;
+  /**
+   * Absolute index into the full `messages` array of the last hidden notice in
+   * the scanned slice, or `-1` when `hiddenCount === 0`.
+   */
+  readonly lastHiddenIndex: number;
+}
+
+/**
+ * Scans `messages[start..end)` and omits hidden model-switch notices.
+ *
+ * Without `target`, `filtered` stays `undefined` until the first hidden notice
+ * is seen (so a clean slice allocates nothing) and is a new visible array
+ * afterwards. With `target`, visible messages are appended directly into
+ * `target`, which is also returned as `filtered`.
+ *
+ * `hiddenCount` and `filtered` are scoped to `[start, end)`. `lastHiddenIndex`
+ * is an absolute index into `messages` (or `-1` when `hiddenCount === 0`).
+ */
+export function filterHiddenModelSwitchSlice(
+  messages: readonly Message[],
+  start = 0,
+  end = messages.length,
+  target?: Message[],
+): HiddenModelSwitchScan {
+  let hiddenCount = 0;
+  let lastHiddenIndex = -1;
+  let filtered = target;
+  for (let i = start; i < end; i += 1) {
+    const message = messages[i]!;
+    if (isModelSwitchMessage(message)) {
+      hiddenCount += 1;
+      lastHiddenIndex = i;
+      filtered ??= messages.slice(start, i);
+    } else if (filtered) {
+      filtered.push(message);
+    }
+  }
+  return { filtered, hiddenCount, lastHiddenIndex };
+}
+
 /**
  * Returns `messages` with model-switch notices omitted. May return the input
  * array directly when nothing is filtered; callers must treat it as read-only.
@@ -84,14 +129,7 @@ export function isModelSwitchMessage(message: Message): boolean {
 export function filterModelSwitchMessages(
   messages: readonly Message[],
 ): Message[] {
-  let filtered: Message[] | undefined;
-  for (let i = 0; i < messages.length; i += 1) {
-    const message = messages[i]!;
-    if (isModelSwitchMessage(message)) {
-      filtered ??= messages.slice(0, i);
-    } else if (filtered) {
-      filtered.push(message);
-    }
-  }
-  return filtered ?? (messages as Message[]);
+  return (
+    filterHiddenModelSwitchSlice(messages).filtered ?? (messages as Message[])
+  );
 }

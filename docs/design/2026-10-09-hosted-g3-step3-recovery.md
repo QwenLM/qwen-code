@@ -273,9 +273,11 @@ provider cost, and exact external billing limits are not a recovery guarantee.
 Recovery retains the absolute deadline already committed in
 `input.accepted.deadline`; preparing a replacement request does not start a new
 `deadlineMs` interval. If admission committed but no prepared-request snapshot
-did, the first model slice retains refusal. Covering that earlier window would
-require a separately durable initial-turn preparation plan and is not implied
-by request snapshots.
+did, this step retains refusal, because request snapshots do not cover that
+earlier window.
+[2026-12-22-hosted-first-model-start-recovery](2026-12-22-hosted-first-model-start-recovery.md)
+closes it later, without a separately durable preparation plan: it starts the
+Turn again when the journal proves that nothing beyond its input took effect.
 
 ### 5.2 Reissue only the saved unfinished request
 
