@@ -291,7 +291,10 @@ export function registerUsageStatsRoutes(
           dashboard.hourly = await hourly;
           if (today !== localDateKey(Date.now())) continue;
         }
-        res.status(200).json(dashboard);
+        res.status(200).json({
+          ...dashboard,
+          serverTime: new Date().toISOString(),
+        });
         return;
       }
       throw new Error('Usage day changed repeatedly during load');

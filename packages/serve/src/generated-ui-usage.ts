@@ -8,15 +8,29 @@ import { realpathSync } from 'node:fs';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { BUNDLED_GENERATED_UI_TOOL } from '@qwen-code/qwen-code-core/config/generated-ui.js';
+import { resolveModelConfig } from '@qwen-code/qwen-code-core/models/modelConfigResolver.js';
+import { getModelPreferenceKey } from '@qwen-code/qwen-code-core/models/model-preferences.js';
+import { ModelRegistry } from '@qwen-code/qwen-code-core/models/modelRegistry.js';
+import type { AvailableModel } from '@qwen-code/qwen-code-core/models/types.js';
+import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
 import { readSettingsSnapshot } from '@qwen-code/settings/config/settings.js';
 import { z } from 'zod';
 import {
+  buildInboxEndpoint,
   completeInboxDecision,
-  inboxRoutes,
+  isInboxChatModelId,
+  type InboxModelProtocol,
   type InboxModelRoute,
 } from './inbox/conversation-model.js';
-import { resolveInboxFastModelId } from './inbox/runtime-adapter.js';
 import { prepareBundledGeneratedUi } from './support/config/generated-ui-settings.js';
+
+const ALL_AUTH_TYPES: readonly AuthType[] = Object.values(AuthType);
+const AUTH_TYPE_SET = new Set<string>(ALL_AUTH_TYPES);
+const PROTOCOL_BY_AUTH_TYPE = new Map<AuthType, InboxModelProtocol>([
+  [AuthType.USE_OPENAI, 'openai'],
+  [AuthType.USE_ANTHROPIC, 'anthropic'],
+  [AuthType.USE_GEMINI, 'gemini'],
+]);
 
 const count = z.int().nonnegative();
 export const usageRequest = z.strictObject({
@@ -39,36 +53,146 @@ export const usageRequest = z.strictObject({
   }),
 });
 
+function isAllowedEndpointUrl(raw: string): URL | undefined {
+  if (!raw || /[\p{Cc}\s]/u.test(raw) || !URL.canParse(raw)) return undefined;
+  const url = new URL(raw);
+  if (url.username || url.password || url.search || url.hash) return undefined;
+  if (
+    url.protocol === 'https:' ||
+    (url.protocol === 'http:' && ['127.0.0.1', '[::1]'].includes(url.hostname))
+  ) {
+    return url;
+  }
+  return undefined;
+}
+
+function toUsageRoute(
+  model: AvailableModel,
+  env: Readonly<NodeJS.ProcessEnv>,
+  allowFastOnly: boolean,
+): InboxModelRoute | undefined {
+  const protocol = PROTOCOL_BY_AUTH_TYPE.get(model.authType);
+  const { id, envKey, registryBaseUrl: baseUrl } = model;
+  if (
+    !protocol ||
+    model.subscriptionChatModel === false ||
+    (!allowFastOnly && model.fastOnly === true) ||
+    model.visionOnly ||
+    model.voiceOnly ||
+    model.imageOnly ||
+    !isInboxChatModelId(id) ||
+    !baseUrl ||
+    !envKey ||
+    !Object.hasOwn(env, envKey)
+  ) {
+    return undefined;
+  }
+  const url = isAllowedEndpointUrl(baseUrl);
+  if (!url) return undefined;
+  const {
+    config: { apiKey },
+  } = resolveModelConfig({
+    authType: model.authType,
+    modelProvider: { id, envKey, baseUrl },
+    env: { [envKey]: env[envKey] },
+  });
+  if (!apiKey?.trim()) return undefined;
+  return {
+    id: `${id}(${model.authType})`,
+    label: model.label,
+    model: id,
+    protocol,
+    registryRouteKey: getModelPreferenceKey(model.authType, id, baseUrl),
+    endpoint: buildInboxEndpoint(url, protocol, id),
+    apiKey,
+  };
+}
+
+function selectConfiguredModel(
+  registry: ModelRegistry,
+  rawSelector: string,
+  explicitBaseUrl: string | undefined,
+  currentAuth: AuthType | undefined,
+): AvailableModel | undefined {
+  const trimmed = rawSelector.trim();
+  if (!trimmed) return undefined;
+  const nul = trimmed.indexOf('\0');
+  let selector = trimmed;
+  let baseUrl = explicitBaseUrl;
+  if (nul >= 0) {
+    if (explicitBaseUrl !== undefined) return undefined;
+    selector = trimmed.slice(0, nul).trim();
+    baseUrl = trimmed.slice(nul + 1);
+    if (!selector || !baseUrl || !isAllowedEndpointUrl(baseUrl))
+      return undefined;
+  } else if (baseUrl !== undefined && !isAllowedEndpointUrl(baseUrl)) {
+    return undefined;
+  }
+
+  let targetAuths: readonly AuthType[];
+  let modelId = selector;
+  const colon = selector.indexOf(':');
+  if (colon > 0) {
+    const maybeAuth = selector.slice(0, colon).trim();
+    if (AUTH_TYPE_SET.has(maybeAuth)) {
+      modelId = selector.slice(colon + 1).trim();
+      if (!modelId) return undefined;
+      targetAuths = [maybeAuth as AuthType];
+    } else {
+      targetAuths = currentAuth ? [currentAuth] : ALL_AUTH_TYPES;
+    }
+  } else {
+    targetAuths = currentAuth ? [currentAuth] : ALL_AUTH_TYPES;
+  }
+
+  // Resolve target provider and endpoint BEFORE checking credentials or transport
+  // support, so an unavailable or fastOnly model never redirects to another provider.
+  const candidates = targetAuths
+    .flatMap((authType) => registry.getModelsForAuthType(authType))
+    .filter((model) => model.id === modelId);
+  const matched =
+    baseUrl !== undefined
+      ? (() => {
+          const exact = candidates.filter(
+            (model) => model.registryBaseUrl === baseUrl,
+          );
+          return exact.length > 0
+            ? exact
+            : candidates.filter((model) => model.baseUrl === baseUrl);
+        })()
+      : candidates;
+  return matched.length === 1 ? matched[0] : undefined;
+}
+
 // The input spans all projects. No project can redirect it to its own endpoint
 // or select which operator credential to send there.
 export function usageModel(
   cwd: string,
   environment: Readonly<NodeJS.ProcessEnv>,
-) {
+): InboxModelRoute | undefined {
   const { merged } = readSettingsSnapshot(cwd, {
     workspaceTrusted: false,
     environment,
   });
-  const routes = inboxRoutes({
-    modelProviders: merged.modelProviders,
-    providerProtocol: merged.providerProtocol,
-    env: { ...merged.env, ...environment },
-  });
-  if (merged.fastModel) {
-    const id = resolveInboxFastModelId(routes, merged.fastModel);
-    return routes.find((route) => route.id === id);
+  const env = { ...merged.env, ...environment };
+  const registry = new ModelRegistry(
+    merged.modelProviders,
+    merged.providerProtocol,
+  );
+  const currentAuth = merged.security?.auth?.selectedType;
+  if (typeof merged.fastModel === 'string' && merged.fastModel.trim()) {
+    const chosen = selectConfiguredModel(
+      registry,
+      merged.fastModel,
+      undefined,
+      currentAuth,
+    );
+    return chosen ? toUsageRoute(chosen, env, true) : undefined;
   }
   const { name, baseUrl } = merged.model ?? {};
-  const auth = merged.security?.auth?.selectedType;
-  if (!name) return;
-  const candidates = routes.filter(
-    (route) => route.model === name && (!auth || route.protocol === auth),
-  );
-  if (baseUrl) {
-    const id = resolveInboxFastModelId(candidates, `${name}\0${baseUrl}`);
-    return candidates.find((route) => route.id === id);
-  }
-  return candidates.length === 1 ? candidates[0] : undefined;
+  if (!name?.trim()) return undefined;
+  const chosen = selectConfiguredModel(registry, name, baseUrl, currentAuth);
+  return chosen ? toUsageRoute(chosen, env, false) : undefined;
 }
 
 const view = z.strictObject({

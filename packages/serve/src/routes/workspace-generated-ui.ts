@@ -15,24 +15,27 @@ import {
   isMcpServerExcluded,
   matchesAnyServerPattern,
 } from '@qwen-code/qwen-code-core/config/mcp-server-config.js';
+import {
+  openNoFollowWithParentIdentity,
+  readRangeAsync,
+} from '@qwen-code/qwen-code-core/noFollowOpen';
 import { isTruthy } from '@qwen-code/qwen-code-core/utils/bareMode.js';
 import { normalizeMcpToolName } from '@qwen-code/qwen-code-core/utils/tool-name-utils.js';
 import { readSettingsSnapshot } from '@qwen-code/settings/config/settings.js';
 import { isFullyQualifiedPath } from '@qwen-code/settings/config/storage-paths-lite.js';
 import {
-  openNoFollowWithParentIdentity,
-  readRangeAsync,
-} from '@qwen-code/qwen-code-core/noFollowOpen';
-import {
   createPrimaryRuntimeCredentialGate,
   requestHasOperatorAuthority,
 } from '../auth.js';
-import { CompletionError } from '../inbox/conversation-model.js';
+import type { SseAdmissionCaps } from '../daemon-status.js';
 import {
   generateUsageView,
   usageModel,
   usageRequest,
 } from '../generated-ui-usage.js';
+import { CompletionError } from '../inbox/conversation-model.js';
+import type { ServeAppLifecycleController } from '../serve-app-lifecycle.js';
+import { checkSseAdmission, countSseStream } from '../sse-occupancy.js';
 import {
   isGeneratedUiSettingEnabled,
   resolveGeneratedUiAssets,
@@ -48,6 +51,8 @@ import {
   sendWorkspaceMismatch,
   sendWorkspaceRuntimeUnavailable,
 } from '../workspace-route-runtime.js';
+
+const POLICY_HEARTBEAT_MS = 25_000;
 
 function allowed(
   runtime: WorkspaceRuntime,
@@ -125,6 +130,9 @@ export function registerWorkspaceGeneratedUi(
     modelEnv,
     strictGate,
     runtimeToken,
+    subscribePolicyChange,
+    sseAdmissionCaps,
+    serveAppLifecycle,
   }: {
     workspaceRegistry: WorkspaceRegistry;
     trustedLoopbackMode: boolean;
@@ -132,10 +140,20 @@ export function registerWorkspaceGeneratedUi(
     modelEnv: Readonly<NodeJS.ProcessEnv>;
     strictGate: RequestHandler;
     runtimeToken?: string;
+    subscribePolicyChange?: (listener: () => void) => () => void;
+    sseAdmissionCaps?: SseAdmissionCaps;
+    serveAppLifecycle?: Pick<ServeAppLifecycleController, 'addAppDrain'>;
   },
 ) {
   const primary = createPrimaryRuntimeCredentialGate(runtimeToken);
   const busy = new Set<string>();
+  const activeStreams = new Set<() => void>();
+  serveAppLifecycle?.addAppDrain(async () => {
+    for (const closeStream of [...activeStreams]) {
+      closeStream();
+    }
+  });
+
   const handle: RequestHandler = async (req, res) => {
     res.set('Cache-Control', 'no-store');
     if (!requestHasOperatorAuthority(req, trustedLoopbackMode)) {
@@ -147,7 +165,8 @@ export function registerWorkspaceGeneratedUi(
     if (!entry) return sendWorkspaceMismatch(res, workspaceRegistry);
     const runtime = getActiveWorkspaceRuntime(entry);
     if (!runtime) return sendWorkspaceRuntimeUnavailable(res, entry);
-    const workspaceGeneration = entry.current?.guard.id;
+    const guard = entry.current?.guard;
+    const workspaceGeneration = guard?.id;
     if (
       !workspaceGeneration ||
       req.query['workspaceGeneration'] !== workspaceGeneration
@@ -164,12 +183,12 @@ export function registerWorkspaceGeneratedUi(
       res.status(403).json({ code: 'generated_ui_unavailable' });
       return;
     }
+    const isRuntimeCurrent = () =>
+      workspaceRegistry.getEntryByWorkspaceId(workspaceId) === entry &&
+      getActiveWorkspaceRuntime(entry) === runtime &&
+      entry.current?.guard.id === workspaceGeneration;
     const authorized = () => {
-      if (
-        workspaceRegistry.getEntryByWorkspaceId(workspaceId) !== entry ||
-        getActiveWorkspaceRuntime(entry) !== runtime ||
-        entry.current?.guard.id !== workspaceGeneration
-      ) {
+      if (!isRuntimeCurrent()) {
         sendWorkspaceRuntimeUnavailable(res, entry);
         return false;
       }
@@ -179,7 +198,131 @@ export function registerWorkspaceGeneratedUi(
       }
       return true;
     };
+    const isEvents =
+      req.path.endsWith('/events') || req.path.endsWith('/events/');
     try {
+      if (isEvents) {
+        if (req.method !== 'GET') {
+          res.status(405).end();
+          return;
+        }
+        if (!authorized()) return;
+        if (
+          !checkSseAdmission({
+            surface: 'restEvents',
+            req,
+            res,
+            caps: sseAdmissionCaps,
+            logContext: {
+              route: 'GET /workspaces/:workspace/generated-ui/events',
+            },
+          })
+        ) {
+          return;
+        }
+        res.status(200);
+        res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-store');
+        res.setHeader('Connection', 'keep-alive');
+        res.setHeader('X-Accel-Buffering', 'no');
+        const releaseSse = countSseStream('restEvents', req, res);
+        let closed = false;
+        const cleanups: Array<() => void> = [];
+        const cleanup = () => {
+          if (closed) return;
+          closed = true;
+          activeStreams.delete(closeStream);
+          for (const dispose of cleanups) {
+            dispose();
+          }
+          cleanups.length = 0;
+          releaseSse();
+        };
+        const closeStream = () => {
+          cleanup();
+          if (!res.writableEnded && !res.destroyed) {
+            try {
+              res.end();
+            } catch {
+              // Socket may already be torn down during drain.
+            }
+          }
+        };
+        const sendRevoked = () => {
+          if (closed) return;
+          cleanup();
+          if (!res.writableEnded && !res.destroyed) {
+            try {
+              res.write(
+                `event: revoked\ndata: ${JSON.stringify({ code: 'generated_ui_unavailable' })}\n\n`,
+              );
+              res.end();
+            } catch {
+              // Client already disconnected.
+            }
+          }
+        };
+        const recheck = () => {
+          if (closed) return;
+          try {
+            if (
+              !isRuntimeCurrent() ||
+              !runtime.trusted ||
+              !allowed(runtime, daemonEnv)
+            ) {
+              sendRevoked();
+            }
+          } catch {
+            sendRevoked();
+          }
+        };
+        activeStreams.add(closeStream);
+        res.once('close', cleanup);
+        res.once('finish', cleanup);
+        const unsubscribePolicy = subscribePolicyChange?.(recheck);
+        if (unsubscribePolicy) cleanups.push(unsubscribePolicy);
+        const unsubscribeGuard = guard?.onClose?.(recheck);
+        if (unsubscribeGuard) cleanups.push(unsubscribeGuard);
+        if (closed) return;
+        // Re-check once subscriptions are attached so a revocation in the gap
+        // between initial authorization and listener registration is not lost.
+        try {
+          if (
+            !isRuntimeCurrent() ||
+            !runtime.trusted ||
+            !allowed(runtime, daemonEnv)
+          ) {
+            sendRevoked();
+            return;
+          }
+        } catch {
+          sendRevoked();
+          return;
+        }
+        try {
+          res.flushHeaders();
+          res.write(
+            `event: ready\ndata: ${JSON.stringify({ workspaceGeneration })}\n\n`,
+          );
+        } catch {
+          cleanup();
+          return;
+        }
+        const heartbeat = setInterval(() => {
+          if (closed || res.writableEnded || res.destroyed) {
+            cleanup();
+            return;
+          }
+          try {
+            res.write(': keepalive\n\n');
+          } catch {
+            cleanup();
+          }
+        }, POLICY_HEARTBEAT_MS);
+        heartbeat.unref();
+        cleanups.push(() => clearInterval(heartbeat));
+        return;
+      }
       if (req.method !== 'POST') {
         const appHtml = req.method === 'HEAD' ? undefined : await readAppHtml();
         if (!authorized()) return;
@@ -247,5 +390,6 @@ export function registerWorkspaceGeneratedUi(
     }
   };
   app.get('/workspaces/:workspace/generated-ui/runtime', handle);
+  app.get('/workspaces/:workspace/generated-ui/events', handle);
   app.post('/workspaces/:workspace/generated-ui/usage', strictGate, handle);
 }

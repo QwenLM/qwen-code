@@ -5,11 +5,15 @@
  */
 
 // @vitest-environment jsdom
-import { act, cleanup, renderHook } from '@testing-library/react';
+import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { McpAppReadOnlyContext } from '../mcpAppHostContext';
 import { useGeneratedUiAnalysis } from './use-generated-ui-analysis';
-import { usageSnapshot, type UsageSelection } from './usage-snapshot';
+import {
+  inspectUsageSnapshot,
+  usageSnapshot,
+  type UsageSelection,
+} from './usage-snapshot';
 
 const workspace = { id: 'demo', workspaceGeneration: 'one', trusted: true };
 const runtime = {
@@ -24,11 +28,74 @@ const result = {
 };
 const success = async () => Response.json(result);
 const status = (code: number) => new Response(null, { status: code });
+const encoder = new TextEncoder();
+
+interface PolicyStreamHandle {
+  revoke(): void;
+  close(): void;
+  signal?: AbortSignal;
+}
+
+function createPolicyStream(
+  signal?: AbortSignal,
+  sendReady = true,
+): { response: Response; handle: PolicyStreamHandle } {
+  let controller!: ReadableStreamDefaultController<Uint8Array>;
+  let closed = false;
+  const finish = () => {
+    if (closed) return;
+    closed = true;
+    try {
+      controller.close();
+    } catch {
+      // Already closed.
+    }
+  };
+  const body = new ReadableStream<Uint8Array>({
+    start(ctrl) {
+      controller = ctrl;
+      if (sendReady) {
+        ctrl.enqueue(encoder.encode('event: ready\ndata: {}\n\n'));
+      }
+      signal?.addEventListener('abort', finish, { once: true });
+    },
+    cancel() {
+      closed = true;
+    },
+  });
+  return {
+    response: new Response(body, {
+      status: 200,
+      headers: { 'content-type': 'text/event-stream; charset=utf-8' },
+    }),
+    handle: {
+      signal,
+      revoke() {
+        if (closed) return;
+        controller.enqueue(
+          encoder.encode(
+            'event: revoked\ndata: {"code":"generated_ui_unavailable"}\n\n',
+          ),
+        );
+        finish();
+      },
+      close: finish,
+    },
+  };
+}
 
 function fixture() {
-  const request = vi.fn(async (_path: string, init?: RequestInit) =>
-    init?.method === 'HEAD' ? status(204) : Response.json(runtime),
-  );
+  const streams: PolicyStreamHandle[] = [];
+  const request = vi.fn(async (path: string, init?: RequestInit) => {
+    if (path.includes('/generated-ui/events')) {
+      const { response, handle } = createPolicyStream(
+        init?.signal ?? undefined,
+      );
+      streams.push(handle);
+      return response;
+    }
+    return init?.method === 'HEAD' ? status(204) : Response.json(runtime);
+  });
   const summary = {
     totalTokens: 100,
     inputTokens: 80,
@@ -50,7 +117,13 @@ function fixture() {
     models: ['ignored'],
   };
   const usage: UsageSelection = { range: 'week', dashboard };
-  return { baseUrl: 'http://localhost:4111', request, workspace, usage };
+  return {
+    baseUrl: 'http://localhost:4111',
+    request,
+    workspace,
+    usage,
+    streams,
+  };
 }
 
 afterEach(() => {
@@ -81,17 +154,24 @@ it('rejects wrong, missing, stale, future or unbounded values', () => {
   const { dashboard } = usage;
   expect(usageSnapshot({ ...usage, range: 'today' })).toBeUndefined();
   expect(usageSnapshot({ ...usage, date: '2026-12-23' })).toBeUndefined();
-  for (const offset of [-300_000, 10_000]) {
-    expect(
-      usageSnapshot({
-        ...usage,
-        dashboard: {
-          ...dashboard,
-          generatedAt: new Date(Date.now() + offset).toISOString(),
-        },
-      }),
-    ).toBeUndefined();
-  }
+  expect(
+    inspectUsageSnapshot({
+      ...usage,
+      dashboard: {
+        ...dashboard,
+        generatedAt: new Date(Date.now() - 300_000).toISOString(),
+      },
+    }),
+  ).toEqual({ ok: false, reason: 'expired' });
+  expect(
+    inspectUsageSnapshot({
+      ...usage,
+      dashboard: {
+        ...dashboard,
+        generatedAt: new Date(Date.now() + 10_000).toISOString(),
+      },
+    }),
+  ).toEqual({ ok: false, reason: 'clock-skew' });
   for (const invalid of [
     { sessions: -1 },
     { cachedTokens: NaN },
@@ -109,6 +189,49 @@ it('rejects wrong, missing, stale, future or unbounded values', () => {
       }),
     ).toBeUndefined();
   }
+});
+
+it('uses daemon serverTime across device clock skew while capping local lifetime without rerender drift', () => {
+  vi.useFakeTimers();
+  const baseNow = Date.parse('2026-12-23T10:00:00.000Z');
+  vi.setSystemTime(baseNow);
+  const { usage } = fixture();
+  const skewedDashboard = {
+    ...usage.dashboard,
+    // Daemon clock is 5s ahead of browser clock; snapshot is 20s old on daemon.
+    generatedAt: new Date(baseNow + 5_000 - 20_000).toISOString(),
+    serverTime: new Date(baseNow + 5_000).toISOString(),
+  };
+  const first = inspectUsageSnapshot({ ...usage, dashboard: skewedDashboard });
+  expect(first.ok).toBe(true);
+  if (first.ok) {
+    expect(first.snapshot.expiresAt).toBe(baseNow + 280_000);
+  }
+  vi.advanceTimersByTime(60_000);
+  const rerendered = inspectUsageSnapshot({
+    ...usage,
+    dashboard: skewedDashboard,
+  });
+  expect(rerendered.ok).toBe(true);
+  if (rerendered.ok) {
+    // Rerenders must not push the anchored local expiry forward.
+    expect(rerendered.snapshot.expiresAt).toBe(baseNow + 280_000);
+  }
+  vi.advanceTimersByTime(220_000);
+  expect(
+    inspectUsageSnapshot({ ...usage, dashboard: skewedDashboard }),
+  ).toEqual({ ok: false, reason: 'expired' });
+
+  expect(
+    inspectUsageSnapshot({
+      ...usage,
+      dashboard: {
+        ...usage.dashboard,
+        generatedAt: new Date(baseNow + 5_000).toISOString(),
+        serverTime: new Date(baseNow).toISOString(),
+      },
+    }),
+  ).toEqual({ ok: false, reason: 'clock-skew' });
 });
 
 it('never requests a runtime on mount or for a read-only or untrusted surface', async () => {
@@ -158,14 +281,16 @@ it('uses only the previous in-scope view for transient failures, never authoriza
   const page = fixture();
   const hook = renderHook(() => useGeneratedUiAnalysis(page));
   await act(() => hook.result.current.run(success));
-  expect(
-    page.request.mock.calls.map(([path, init]) => [path, init?.method]),
-  ).toEqual(
+  const runtimeCalls = page.request.mock.calls
+    .filter(([path]) => path.includes('/generated-ui/runtime'))
+    .map(([path, init]) => [path, init?.method]);
+  expect(runtimeCalls).toEqual(
     ['GET', 'HEAD'].map((method) => [
       '/workspaces/demo/generated-ui/runtime?workspaceGeneration=one',
       method,
     ]),
   );
+  expect(page.streams).toHaveLength(1);
   const view = hook.result.current.surface?.analysis.view;
   expect(view?.result).toEqual(result);
   for (const failure of [
@@ -188,13 +313,78 @@ it('uses only the previous in-scope view for transient failures, never authoriza
     });
   }
   expect(
-    page.request.mock.calls.filter(([, init]) => init?.method === 'GET'),
+    page.request.mock.calls.filter(
+      ([path, init]) =>
+        path.includes('/generated-ui/runtime') && init?.method === 'GET',
+    ),
   ).toHaveLength(1);
+  // One policy stream stays attached across transient refresh failures.
+  expect(page.streams).toHaveLength(1);
   page.request
     .mockResolvedValueOnce(status(204))
     .mockResolvedValueOnce(status(403));
   await act(() => hook.result.current.run(async () => status(503)));
   expect(hook.result.current.surface).toBeUndefined();
+  expect(page.streams[0]?.signal?.aborted).toBe(true);
+});
+
+it('immediately tears down an idle live view and aborts in-flight work on policy revocation without auto-reopening', async () => {
+  const page = fixture();
+  const hook = renderHook(() => useGeneratedUiAnalysis(page));
+  await act(() => hook.result.current.run(success));
+  expect(hook.result.current.surface?.analysis.status).toBe('ready');
+  await waitFor(() => expect(page.streams).toHaveLength(1));
+
+  const delayed = Promise.withResolvers<Response>();
+  const started = Promise.withResolvers<AbortSignal>();
+  let running!: Promise<void>;
+  act(() => {
+    running = hook.result.current.run(async (_data, signal) => {
+      started.resolve(signal);
+      return delayed.promise;
+    });
+  });
+  const modelSignal = await started.promise;
+
+  act(() => {
+    page.streams[0]!.revoke();
+  });
+  await waitFor(() => {
+    expect(hook.result.current.surface).toBeUndefined();
+    expect(hook.result.current.attempt).toBe('revoked');
+  });
+  expect(modelSignal.aborted).toBe(true);
+  delayed.resolve(await success());
+  await running;
+  expect(hook.result.current.surface).toBeUndefined();
+  // Does not auto-reopen a stream or card after revocation.
+  expect(page.streams).toHaveLength(1);
+});
+
+it('fails closed when the policy watch stream closes unexpectedly or rejects authorization', async () => {
+  const page = fixture();
+  const hook = renderHook(() => useGeneratedUiAnalysis(page));
+  await act(() => hook.result.current.run(success));
+  await waitFor(() => expect(page.streams).toHaveLength(1));
+  act(() => {
+    page.streams[0]!.close();
+  });
+  await waitFor(() => {
+    expect(hook.result.current.surface).toBeUndefined();
+    expect(hook.result.current.attempt).toBe('revoked');
+  });
+
+  // Next explicit attempt fails closed if policy events return 403.
+  const originalImpl = page.request.getMockImplementation()!;
+  page.request.mockImplementation(async (path: string, init?: RequestInit) => {
+    if (path.includes('/generated-ui/events')) return status(403);
+    return originalImpl(path, init);
+  });
+  await act(() => hook.result.current.run(success));
+  await waitFor(() => {
+    expect(hook.result.current.surface).toBeUndefined();
+    expect(hook.result.current.attempt).toBe('revoked');
+  });
 });
 
 it.each([401, 403, 400, 409])(
@@ -274,10 +464,11 @@ it('does not revive a closed view from a stale click handler', async () => {
   await act(() => hook.result.current.run(success));
   const { run, close, surface } = hook.result.current;
   expect(surface?.analysis.status).toBe('ready');
+  const callsAfterOpen = page.request.mock.calls.length;
   act(() => close());
   await act(() => run(async () => status(503)));
   expect(hook.result.current.surface).toBeUndefined();
-  expect(page.request).toHaveBeenCalledTimes(2);
+  expect(page.request).toHaveBeenCalledTimes(callsAfterOpen);
 });
 
 it('cannot let late denial or an old callback affect a new authorization lifetime', async () => {

@@ -16,7 +16,12 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
 import { UsageAnalysis } from './UsageAnalysis';
 
-function setup(generatedAt = new Date().toISOString()) {
+const encoder = new TextEncoder();
+
+function makePage(
+  generatedAt = new Date().toISOString(),
+  options: { serverTime?: string; usageStatus?: number } = {},
+) {
   const workspace = {
     id: 'local',
     workspaceGeneration: 'first',
@@ -28,15 +33,49 @@ function setup(generatedAt = new Date().toISOString()) {
     appHtml: 'App',
     version: 1,
   };
-  const request = vi.fn(async (_path: string, init?: RequestInit) => {
+  let revokeStream: (() => void) | undefined;
+  const request = vi.fn(async (path: string, init?: RequestInit) => {
+    if (path.includes('/generated-ui/events')) {
+      const body = new ReadableStream<Uint8Array>({
+        start(ctrl) {
+          ctrl.enqueue(encoder.encode('event: ready\ndata: {}\n\n'));
+          revokeStream = () => {
+            ctrl.enqueue(encoder.encode('event: revoked\ndata: {}\n\n'));
+            ctrl.close();
+          };
+          init?.signal?.addEventListener(
+            'abort',
+            () => {
+              try {
+                ctrl.close();
+              } catch {
+                // Already closed.
+              }
+            },
+            { once: true },
+          );
+        },
+      });
+      return new Response(body, {
+        status: 200,
+        headers: { 'content-type': 'text/event-stream; charset=utf-8' },
+      });
+    }
     if (init?.method === 'GET') return Response.json(runtime);
     if (init?.method === 'HEAD') return new Response(null, { status: 204 });
-    return new Response(null, { status: 403 });
+    if (options.usageStatus === 200) {
+      return Response.json({
+        content: [],
+        structuredContent: { title: '估算', summary: '仅示例' },
+      });
+    }
+    return new Response(null, { status: options.usageStatus ?? 403 });
   });
   const usage = {
     range: 'today' as const,
     dashboard: {
       generatedAt,
+      ...(options.serverTime ? { serverTime: options.serverTime } : {}),
       range: 'today' as const,
       summary: {
         totalTokens: 42,
@@ -53,21 +92,30 @@ function setup(generatedAt = new Date().toISOString()) {
       },
     },
   };
-  render(
+  return {
+    page: { workspace, baseUrl: 'http://localhost', request, usage },
+    request,
+    revoke: () => revokeStream?.(),
+  };
+}
+
+function setup(
+  generatedAt = new Date().toISOString(),
+  options: { serverTime?: string; usageStatus?: number } = {},
+) {
+  const state = makePage(generatedAt, options);
+  const view = render(
     <I18nProvider language="zh-CN">
-      <UsageAnalysis
-        id="usage"
-        page={{ workspace, baseUrl: 'http://localhost', request, usage }}
-      />
+      <UsageAnalysis id="usage" page={state.page} />
     </I18nProvider>,
   );
-  return request;
+  return { ...state, view };
 }
 
 afterEach(cleanup);
 
 it('only submits edited text explicitly and shows an error for non-transient failures', async () => {
-  const request = setup();
+  const { request } = setup();
   const field = screen.getByRole('textbox') as HTMLTextAreaElement;
   expect(screen.getByText(/所有项目/)).toBeDefined();
   expect((screen.getByText('生成分析') as HTMLButtonElement).disabled).toBe(
@@ -93,7 +141,7 @@ it('only submits edited text explicitly and shows an error for non-transient fai
 });
 
 it('can cancel generation without losing the question or rendering a late result', async () => {
-  const request = setup();
+  const { request } = setup();
   const pending = Promise.withResolvers<Response>();
   request
     .mockImplementationOnce(async () =>
@@ -119,10 +167,108 @@ it('can cancel generation without losing the question or rendering a late result
   expect(screen.queryByRole('status')).toBeNull();
 });
 
+it('preserves an unsubmitted draft across dashboard refreshes and after expiry refresh', async () => {
+  vi.useFakeTimers();
+  try {
+    const start = Date.parse('2026-12-23T10:00:00.000Z');
+    vi.setSystemTime(start);
+    const { page, request, view } = setup(new Date(start).toISOString(), {
+      usageStatus: 200,
+    });
+    const field = screen.getByRole('textbox') as HTMLTextAreaElement;
+    fireEvent.change(field, { target: { value: '保留未提交问题草稿' } });
+    view.rerender(
+      <I18nProvider language="zh-CN">
+        <UsageAnalysis id="usage" page={null} refreshing />
+      </I18nProvider>,
+    );
+    expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe(
+      '保留未提交问题草稿',
+    );
+    expect((screen.getByText('生成分析') as HTMLButtonElement).disabled).toBe(
+      true,
+    );
+    const refreshed = {
+      ...page,
+      usage: {
+        ...page.usage,
+        dashboard: {
+          ...page.usage.dashboard,
+          generatedAt: new Date(start + 10_000).toISOString(),
+          serverTime: new Date(start + 10_000).toISOString(),
+        },
+      },
+    };
+    view.rerender(
+      <I18nProvider language="zh-CN">
+        <UsageAnalysis id="usage" page={refreshed} refreshing={false} />
+      </I18nProvider>,
+    );
+    expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe(
+      '保留未提交问题草稿',
+    );
+    expect(request).not.toHaveBeenCalled();
+
+    act(() => {
+      vi.advanceTimersByTime(300_000);
+    });
+    expect(screen.getByRole('status').textContent).toContain('刷新用量');
+    const afterExpiry = {
+      ...page,
+      usage: {
+        ...page.usage,
+        dashboard: {
+          ...page.usage.dashboard,
+          generatedAt: new Date(start + 310_000).toISOString(),
+          serverTime: new Date(start + 310_000).toISOString(),
+        },
+      },
+    };
+    view.rerender(
+      <I18nProvider language="zh-CN">
+        <UsageAnalysis id="usage" page={afterExpiry} refreshing={false} />
+      </I18nProvider>,
+    );
+    expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe(
+      '保留未提交问题草稿',
+    );
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('clears the active view and question draft when policy revocation arrives', async () => {
+  const { request, revoke } = setup(new Date().toISOString(), {
+    usageStatus: 200,
+  });
+  const field = screen.getByRole('textbox') as HTMLTextAreaElement;
+  fireEvent.change(field, { target: { value: '撤权后应清空此草稿' } });
+  fireEvent.click(screen.getByText('生成分析'));
+  await waitFor(() =>
+    expect(
+      request.mock.calls.some(([path]) =>
+        path.includes('/generated-ui/events'),
+      ),
+    ).toBe(true),
+  );
+  act(() => revoke());
+  await waitFor(() =>
+    expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe(''),
+  );
+  expect(screen.getByRole('alert').textContent).toContain('无法生成分析');
+});
+
+it('shows a specific clock-skew notice when timestamp is ahead without server calibration', () => {
+  const { request } = setup(new Date(Date.now() + 10_000).toISOString());
+  expect(screen.getByRole('status').textContent).toContain('时钟');
+  expect(screen.queryByRole('textbox')).toBeNull();
+  expect(request).not.toHaveBeenCalled();
+});
+
 it('marks an untouched open form stale at expiry without a parent rerender', () => {
   vi.useFakeTimers();
   try {
-    const request = setup();
+    const { request } = setup();
     expect(screen.getByRole('textbox')).toBeDefined();
     act(() => {
       vi.advanceTimersByTime(300000);
@@ -135,7 +281,7 @@ it('marks an untouched open form stale at expiry without a parent rerender', () 
 });
 
 it('does not send an expired dashboard to a model', () => {
-  const request = setup(new Date(Date.now() - 301000).toISOString());
+  const { request } = setup(new Date(Date.now() - 301000).toISOString());
   expect(screen.getByRole('status').textContent).toContain('刷新用量');
   expect(screen.queryByRole('textbox')).toBeNull();
   expect(request).not.toHaveBeenCalled();

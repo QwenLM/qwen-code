@@ -9,29 +9,83 @@ import type {
   DaemonUsageRange,
 } from '@qwen-code/sdk/daemon';
 
+const MAX_SNAPSHOT_AGE_MS = 5 * 60_000;
+const observedAtByDashboard = new WeakMap<object, number>();
+
 export interface UsageSelection {
   range: DaemonUsageRange;
   date?: string;
   dashboard: Pick<
     DaemonUsageDashboard,
-    'range' | 'date' | 'generatedAt' | 'summary'
+    'range' | 'date' | 'generatedAt' | 'serverTime' | 'summary'
   >;
 }
 
-export function usageSnapshot({ range, date, dashboard }: UsageSelection) {
+export interface UsageSnapshot {
+  data: Readonly<{
+    scope: 'daemon';
+    range: 'today' | 'selected-day' | 'week' | 'month';
+    totalTokens: number;
+    inputTokens: number;
+    outputTokens: number;
+    cachedTokens: number;
+    thoughtsTokens: number;
+    requests: number;
+    sessions: number;
+    toolCalls: number;
+    linesAdded: number;
+    linesRemoved: number;
+    cacheReadRate: number;
+  }>;
+  expiresAt: number;
+  key: string;
+}
+
+export type UsageSnapshotInspection =
+  | { ok: true; snapshot: UsageSnapshot }
+  | { ok: false; reason: 'invalid' | 'expired' | 'clock-skew' };
+
+function observedAtFor(dashboard: object, now: number): number {
+  const existing = observedAtByDashboard.get(dashboard);
+  if (existing !== undefined) return existing;
+  observedAtByDashboard.set(dashboard, now);
+  return now;
+}
+
+export function inspectUsageSnapshot(
+  { range, date, dashboard }: UsageSelection,
+  now = Date.now(),
+): UsageSnapshotInspection {
   if (
     !['today', 'week', 'month'].includes(range) ||
     dashboard.range !== range ||
     dashboard.date !== date ||
     (date !== undefined && !/^\d{4}-\d\d-\d\d$/.test(date)) ||
     !dashboard.summary
-  )
-    return;
+  ) {
+    return { ok: false, reason: 'invalid' };
+  }
   const generated = Date.parse(dashboard.generatedAt);
-  const now = Date.now();
-  const expiresAt = generated + 5 * 60_000;
-  if (!Number.isFinite(generated) || generated > now || expiresAt <= now)
-    return;
+  if (!Number.isFinite(generated)) return { ok: false, reason: 'invalid' };
+
+  let expiresAt: number;
+  if (dashboard.serverTime !== undefined) {
+    const serverNow = Date.parse(dashboard.serverTime);
+    if (!Number.isFinite(serverNow)) return { ok: false, reason: 'invalid' };
+    if (generated > serverNow) return { ok: false, reason: 'clock-skew' };
+    const ageMs = serverNow - generated;
+    if (ageMs >= MAX_SNAPSHOT_AGE_MS) return { ok: false, reason: 'expired' };
+    const observedAt = observedAtFor(dashboard, now);
+    // Anchor lifetime at first local observation so rerenders cannot extend it,
+    // while server-side age avoids rejecting valid snapshots on skewed clocks.
+    expiresAt = observedAt + (MAX_SNAPSHOT_AGE_MS - ageMs);
+    if (expiresAt <= now) return { ok: false, reason: 'expired' };
+  } else {
+    if (generated > now) return { ok: false, reason: 'clock-skew' };
+    expiresAt = generated + MAX_SNAPSHOT_AGE_MS;
+    if (expiresAt <= now) return { ok: false, reason: 'expired' };
+  }
+
   const {
     totalTokens,
     inputTokens,
@@ -65,8 +119,9 @@ export function usageSnapshot({ range, date, dashboard }: UsageSelection) {
     !Number.isFinite(cacheReadRate) ||
     cacheReadRate < 0 ||
     cacheReadRate > 1
-  )
-    return;
+  ) {
+    return { ok: false, reason: 'invalid' };
+  }
   const data = Object.freeze({
     scope: 'daemon' as const,
     range: date ? ('selected-day' as const) : range,
@@ -74,8 +129,18 @@ export function usageSnapshot({ range, date, dashboard }: UsageSelection) {
     cacheReadRate,
   });
   return {
-    data,
-    expiresAt,
-    key: JSON.stringify([range, date, generated, data]),
+    ok: true,
+    snapshot: {
+      data,
+      expiresAt,
+      key: JSON.stringify([range, date, generated, data]),
+    },
   };
+}
+
+export function usageSnapshot(
+  selection: UsageSelection,
+): UsageSnapshot | undefined {
+  const inspected = inspectUsageSnapshot(selection);
+  return inspected.ok ? inspected.snapshot : undefined;
 }

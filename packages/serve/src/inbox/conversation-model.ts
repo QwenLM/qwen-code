@@ -111,7 +111,7 @@ function isInboxModelProtocol(value: string): value is InboxModelProtocol {
   return INBOX_PROTOCOLS.has(value);
 }
 
-function buildEndpoint(
+export function buildInboxEndpoint(
   url: URL,
   protocol: InboxModelProtocol,
   modelId: string,
@@ -146,6 +146,10 @@ function buildEndpoint(
 // exchanges text-only structured JSON.
 const NON_CHAT_MODEL_ID_PATTERN =
   /(?:^|[-_/.:])(?:dall-e|gpt-image|imagen|flux|sdxl|stable-diffusion|midjourney|cogview|cogvideo|seedream|seedance|kolors|sora|veo|kling|hailuo|pika|runway|image|video|audio|voice|realtime|tts|asr|ocr|speech|transcribe|embedding|embeddings|rerank|reranker|moderation|whisper|sambert|gummy|t2v|i2v|t2i|i2i)(?:$|[-_/.:])|(?:^|[-_/.:])(?:sensevoice|cosyvoice|paraformer)|realtime$/i;
+
+export function isInboxChatModelId(modelId: string): boolean {
+  return !NON_CHAT_MODEL_ID_PATTERN.test(modelId);
+}
 
 export function inboxRoutes({
   modelProviders,
@@ -197,7 +201,7 @@ export function inboxRoutes({
         model: id,
         protocol,
         registryRouteKey: getModelPreferenceKey(model.authType, id, baseUrl),
-        endpoint: buildEndpoint(url, protocol, id),
+        endpoint: buildInboxEndpoint(url, protocol, id),
         apiKey,
       },
     ];

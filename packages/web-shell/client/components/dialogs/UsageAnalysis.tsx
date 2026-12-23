@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { GeneratedUiSurface } from '../../generated-ui/GeneratedUiSurface';
 import {
   useGeneratedUiAnalysis,
@@ -18,16 +18,40 @@ import { usageAnalysisMessages } from './usage-analysis-messages';
 export function UsageAnalysis({
   id,
   page,
+  refreshing = false,
 }: {
   id: string;
-  page: GeneratedUiPage;
+  page: GeneratedUiPage | null;
+  refreshing?: boolean;
 }) {
   const { language, t } = useI18n();
   const labels = usageAnalysisMessages[language];
   const [question, setQuestion] = useState('');
-  const { surface, run, close, ready, attempt } = useGeneratedUiAnalysis(page);
+  const requestRef = useRef(page?.request);
+  const { surface, run, close, ready, attempt, snapshotIssue } =
+    useGeneratedUiAnalysis(refreshing ? null : page);
   const busy = attempt === 'running';
+
+  useEffect(() => {
+    const nextRequest = page?.request;
+    if (
+      nextRequest &&
+      requestRef.current &&
+      requestRef.current !== nextRequest
+    ) {
+      setQuestion('');
+    }
+    if (nextRequest) requestRef.current = nextRequest;
+  }, [page?.request]);
+
+  useEffect(() => {
+    if (attempt === 'revoked') {
+      setQuestion('');
+    }
+  }, [attempt]);
+
   function submit() {
+    if (!page || refreshing) return;
     const { id: workspaceId, workspaceGeneration } = page.workspace;
     if (!question.trim() || busy || !ready || !workspaceGeneration) return;
     void run((data, signal) =>
@@ -44,14 +68,17 @@ export function UsageAnalysis({
       ),
     );
   }
+  const disabledForm = busy || refreshing;
   return (
     <section
       id={id}
       aria-label={labels.title}
       className="min-w-0 space-y-3 rounded-xl border bg-background p-3 text-sm"
     >
-      {!ready ? (
-        <p role="status">{labels.stale}</p>
+      {!refreshing && !ready ? (
+        <p role="status">
+          {snapshotIssue === 'clock-skew' ? labels.clockSkew : labels.stale}
+        </p>
       ) : (
         <form
           className="flex flex-col gap-3"
@@ -68,7 +95,7 @@ export function UsageAnalysis({
                 size="sm"
                 variant="secondary"
                 className="pointer-coarse:min-h-11"
-                disabled={busy}
+                disabled={disabledForm}
                 onClick={(event) => {
                   setQuestion(labels[`${key}Prompt`]);
                   event.currentTarget.form?.querySelector('textarea')?.focus();
@@ -82,7 +109,7 @@ export function UsageAnalysis({
             value={question}
             rows={2}
             maxLength={1000}
-            readOnly={busy}
+            readOnly={disabledForm}
             aria-label={labels.question}
             placeholder={labels.question}
             aria-describedby={`${id}-notice`}
@@ -121,13 +148,15 @@ export function UsageAnalysis({
               <Button
                 type="submit"
                 className="pointer-coarse:min-h-11"
-                disabled={!question.trim()}
+                disabled={refreshing || !question.trim()}
               >
                 {labels.submit}
               </Button>
             )}
           </div>
-          {attempt === 'failed' && <p role="alert">{labels.failed}</p>}
+          {(attempt === 'failed' || attempt === 'revoked') && (
+            <p role="alert">{labels.failed}</p>
+          )}
         </form>
       )}
       {surface && <GeneratedUiSurface {...surface} />}

@@ -25,6 +25,8 @@ export const usageAnalysisMessages = {
     failed:
       'No analysis available. Check the configured model and Generated UI access.',
     stale: 'Refresh usage to analyze the latest totals.',
+    clockSkew:
+      'Usage timestamp is ahead of this device clock. Sync system time or update the daemon, then refresh.',
   },
   'zh-CN': {
     title: 'AI 分析',
@@ -42,6 +44,7 @@ export const usageAnalysisMessages = {
     busy: '正在分析…',
     failed: '无法生成分析，请检查模型配置和交互视图权限。',
     stale: '请先刷新用量，再分析最新数据。',
+    clockSkew: '用量时间戳超前于本机时钟，请校准设备或服务端时间后刷新。',
   },
   'zh-TW': {
     title: 'AI 分析',
@@ -59,6 +62,7 @@ export const usageAnalysisMessages = {
     busy: '正在分析…',
     failed: '無法產生分析，請檢查模型設定及互動檢視權限。',
     stale: '請先重新整理用量，再分析最新資料。',
+    clockSkew: '用量時間戳記超前本機時鐘，請校準裝置或伺服器時間後重新整理。',
   },
   ja: {
     title: 'AI 分析',
@@ -79,6 +83,8 @@ export const usageAnalysisMessages = {
     failed:
       '分析できません。モデル設定とインタラクティブビューの権限を確認してください。',
     stale: '最新の集計を分析するには、使用量を更新してください。',
+    clockSkew:
+      '使用量の時刻がこの端末の時計より進んでいます。時刻を合わせてから更新してください。',
   },
   ru: {
     title: 'ИИ-анализ',
@@ -99,6 +105,8 @@ export const usageAnalysisMessages = {
     failed:
       'Анализ недоступен. Проверьте модель и доступ к интерактивным представлениям.',
     stale: 'Обновите статистику перед анализом.',
+    clockSkew:
+      'Метка времени статистики опережает часы устройства. Синхронизируйте время и обновите.',
   },
   ar: {
     title: 'تحليل ذكي',
@@ -118,5 +126,7 @@ export const usageAnalysisMessages = {
     busy: 'جارٍ التحليل…',
     failed: 'تعذر التحليل. تحقّق من إعدادات النموذج وأذونات العرض التفاعلي.',
     stale: 'حدّث الاستخدام لتحليل أحدث الإجماليات.',
+    clockSkew:
+      'طابع وقت الاستخدام يسبق ساعة هذا الجهاز. زامن الوقت ثم حدّث البيانات.',
   },
 } satisfies Record<WebShellLanguage, Record<string, string>>;

@@ -19,6 +19,11 @@ import {
   createWorkspaceRegistry,
   type WorkspaceRuntime,
 } from '../workspace-registry.js';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { getModelPreferenceKey } from '@qwen-code/qwen-code-core/models/model-preferences.js';
+import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
+import { getSseOccupancy } from '../sse-occupancy.js';
 import * as usage from '../generated-ui-usage.js';
 import { CompletionError } from '../inbox/conversation-model.js';
 import * as assets from '../support/config/generated-ui-settings.js';
@@ -42,7 +47,7 @@ beforeEach(async () => {
   });
 });
 
-function setup(overrides: Partial<WorkspaceRuntime> = {}) {
+function setup(overrides: Partial<WorkspaceRuntime> = {}, port?: number) {
   const bridge = fakeBridge();
   const primary = makeWorkspaceRuntimeForTest({
     workspaceId: 'primary',
@@ -66,13 +71,22 @@ function setup(overrides: Partial<WorkspaceRuntime> = {}) {
   };
   const workspaceRegistry = createWorkspaceRegistry([primary, secondary]);
   const app = createServeApp(
-    { ...baseOpts, token: 'test-token', workspace: primary.workspaceCwd },
+    {
+      ...baseOpts,
+      ...(port !== undefined ? { port } : {}),
+      token: 'test-token',
+      workspace: primary.workspaceCwd,
+    },
     undefined,
     {
       bridge,
       workspaceRegistry,
       webShellDir: root,
-      modelSelectionBaseEnv: { QWEN_HOME: root, LOCAL_USAGE_TEST: 'test-only' },
+      modelSelectionBaseEnv: {
+        QWEN_HOME: root,
+        LOCAL_USAGE_TEST: 'test-only',
+        ANTHROPIC_USAGE_TEST: 'anthropic-only',
+      },
     },
   );
   const guard =
@@ -252,6 +266,201 @@ it('never guesses an endpoint when the configured provider is missing', async ()
     .send(analysis)
     .expect(409);
   expect(generate).not.toHaveBeenCalled();
+});
+
+it('resolves bare fastModel in the selected auth protocol without redirecting across providers', async () => {
+  const anthropic = {
+    id: 'small',
+    envKey: 'ANTHROPIC_USAGE_TEST',
+    baseUrl: 'http://127.0.0.1:22222/v1',
+  };
+  const openai = {
+    id: 'small',
+    envKey: 'LOCAL_USAGE_TEST',
+    baseUrl: 'http://127.0.0.1:11111/v1',
+  };
+  const openaiSlash = {
+    id: 'small',
+    envKey: 'LOCAL_USAGE_TEST',
+    baseUrl: 'http://127.0.0.1:11111/v1/',
+  };
+  const env = {
+    QWEN_HOME: root,
+    LOCAL_USAGE_TEST: 'test-only',
+    ANTHROPIC_USAGE_TEST: 'anthropic-only',
+  };
+  const resolveWith = async (config: Record<string, unknown>) => {
+    await writeFile(settings, JSON.stringify(config));
+    return usage.usageModel(join(root, 'secondary'), env);
+  };
+
+  expect(
+    await resolveWith({
+      fastModel: 'small',
+      security: { auth: { selectedType: 'openai' } },
+      modelProviders: { openai: [openai], anthropic: [anthropic] },
+    }),
+  ).toMatchObject({
+    protocol: 'openai',
+    endpoint: `${openai.baseUrl}/chat/completions`,
+  });
+
+  expect(
+    await resolveWith({
+      fastModel: 'small',
+      security: { auth: { selectedType: 'openai' } },
+      modelProviders: {
+        openai: [{ ...openai, fastOnly: true }],
+        anthropic: [anthropic],
+      },
+    }),
+  ).toMatchObject({
+    protocol: 'openai',
+    endpoint: `${openai.baseUrl}/chat/completions`,
+  });
+
+  expect(
+    await resolveWith({
+      fastModel: 'small',
+      security: { auth: { selectedType: 'openai' } },
+      modelProviders: {
+        openai: [{ ...openai, envKey: 'MISSING_KEY' }],
+        anthropic: [anthropic],
+      },
+    }),
+  ).toBeUndefined();
+
+  expect(
+    await resolveWith({
+      fastModel: 'small',
+      security: { auth: { selectedType: 'qwen-oauth' } },
+      modelProviders: { openai: [openai], anthropic: [anthropic] },
+    }),
+  ).toBeUndefined();
+
+  expect(
+    await resolveWith({
+      fastModel: 'openai:missing',
+      model: { name: 'small', baseUrl: openai.baseUrl },
+      security: { auth: { selectedType: 'openai' } },
+      modelProviders: { openai: [openai] },
+    }),
+  ).toBeUndefined();
+
+  expect(
+    await resolveWith({
+      fastModel: 'anthropic:small',
+      security: { auth: { selectedType: 'openai' } },
+      modelProviders: {
+        openai: [{ ...openai, fastOnly: true }],
+        anthropic: [anthropic],
+      },
+    }),
+  ).toMatchObject({
+    protocol: 'anthropic',
+    endpoint: `${anthropic.baseUrl}/messages`,
+  });
+
+  expect(
+    await resolveWith({
+      security: { auth: { selectedType: 'openai' } },
+      model: { name: 'small', baseUrl: openai.baseUrl },
+      modelProviders: { openai: [openai, openaiSlash] },
+    }),
+  ).toMatchObject({
+    protocol: 'openai',
+    registryRouteKey: getModelPreferenceKey(
+      AuthType.USE_OPENAI,
+      'small',
+      openai.baseUrl,
+    ),
+  });
+
+  expect(
+    await resolveWith({
+      security: { auth: { selectedType: 'openai' } },
+      model: { name: 'small', baseUrl: openai.baseUrl },
+      modelProviders: { openai: [{ ...openai, fastOnly: true }] },
+    }),
+  ).toBeUndefined();
+});
+
+it('pushes revoked over SSE on policy change or generation close and frees SSE occupancy', async () => {
+  await writeFile(settings, '{}');
+  const server = createServer();
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address() as AddressInfo;
+  const { app, guard, path } = setup({}, port);
+  server.on('request', app);
+  const eventsPath = path.replace('/runtime?', '/events?');
+  const base = `http://127.0.0.1:${port}`;
+  const beforeSse = getSseOccupancy().total;
+  try {
+    await request(app)
+      .get(eventsPath)
+      .set('Host', `127.0.0.1:${port}`)
+      .expect(401);
+    await request(app)
+      .head(eventsPath)
+      .set('Host', `127.0.0.1:${port}`)
+      .set('Authorization', 'Bearer test-token')
+      .expect(405);
+    await request(app)
+      .get(`${eventsPath}-stale`)
+      .set('Host', `127.0.0.1:${port}`)
+      .set('Authorization', 'Bearer test-token')
+      .expect(409);
+    const readFrames = async (trigger: () => Promise<void> | void) => {
+      const response = await fetch(`${base}${eventsPath}`, {
+        headers: {
+          Authorization: 'Bearer test-token',
+          Accept: 'text/event-stream',
+        },
+        signal: AbortSignal.timeout(8000),
+      });
+      expect(response.status).toBe(200);
+      expect(response.headers.get('content-type')).toContain(
+        'text/event-stream',
+      );
+      const reader = response.body!.getReader();
+      const decoder = new TextDecoder();
+      let text = '';
+      while (!text.includes('event: ready')) {
+        const chunk = await reader.read();
+        if (chunk.done) break;
+        text += decoder.decode(chunk.value, { stream: true });
+      }
+      expect(text).toContain('event: ready');
+      await trigger();
+      while (true) {
+        const chunk = await reader.read();
+        if (chunk.done) break;
+        text += decoder.decode(chunk.value, { stream: true });
+      }
+      return text;
+    };
+
+    const policyText = await readFrames(async () => {
+      await writeFile(
+        settings,
+        JSON.stringify({ experimental: { generatedUi: false } }),
+      );
+      (
+        app.locals as { invalidateServeFeaturesCache?: () => void }
+      ).invalidateServeFeaturesCache?.();
+    });
+    expect(policyText).toContain('event: revoked');
+
+    await writeFile(settings, '{}');
+    const guardText = await readFrames(() => {
+      guard.close();
+    });
+    expect(guardText).toContain('event: revoked');
+    await vi.waitFor(() => expect(getSseOccupancy().total).toBe(beforeSse));
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
 });
 
 it('rejects simultaneous analysis and drops the in-flight result if policy is revoked', async () => {

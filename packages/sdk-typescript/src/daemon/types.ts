@@ -4354,6 +4354,8 @@ export interface DaemonUsageHeatmapDay {
  */
 export interface DaemonUsageDashboard {
   generatedAt: string;
+  /** Daemon clock at response time, used to compute age without client clock skew. */
+  serverTime?: string;
   /** The window `summary` covers unless a specific date is selected. */
   range: DaemonUsageRange;
   /** Explicitly selected daemon-local day (YYYY-MM-DD), if requested. */

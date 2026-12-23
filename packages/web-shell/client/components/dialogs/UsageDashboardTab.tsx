@@ -485,28 +485,33 @@ export function UsageDashboardTab({
           </button>
         </div>
       </header>
-      {showAnalysis && analyze && analysisHost && !loading && (
+      {showAnalysis && analyze && analysisHost && (
         <ErrorBoundary
           label="usage-analysis"
           fallback={<p role="status">{analysisLabels.failed}</p>}
         >
           <UsageAnalysis
             key={JSON.stringify([
+              analysisHost.baseUrl,
               analysisHost.workspace.id,
               analysisHost.workspace.workspaceGeneration,
               range,
-              date,
-              dashboard.generatedAt,
+              date ?? '',
             ])}
             id={analysisId}
-            page={{
-              ...analysisHost,
-              usage: {
-                dashboard,
-                range,
-                date: date === 'yesterday' ? yesterday : date,
-              },
-            }}
+            refreshing={loading}
+            page={
+              loading
+                ? null
+                : {
+                    ...analysisHost,
+                    usage: {
+                      dashboard,
+                      range,
+                      date: date === 'yesterday' ? yesterday : date,
+                    },
+                  }
+            }
           />
         </ErrorBoundary>
       )}

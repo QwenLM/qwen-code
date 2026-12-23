@@ -46,16 +46,73 @@ test('Usage generates only on submit and keeps the native dashboard usable durin
         ],
       },
     });
+    await page.addInitScript(() => {
+      const originalFetch = window.fetch.bind(window);
+      const encoder = new TextEncoder();
+      const controllers = new Set<
+        ReadableStreamDefaultController<Uint8Array>
+      >();
+      (
+        window as Window & { __revokeGeneratedUiPolicy?: () => void }
+      ).__revokeGeneratedUiPolicy = () => {
+        for (const ctrl of controllers) {
+          try {
+            ctrl.enqueue(encoder.encode('event: revoked\ndata: {}\n\n'));
+            ctrl.close();
+          } catch {
+            // Stream already closed.
+          }
+        }
+        controllers.clear();
+      };
+      window.fetch = (input, init) => {
+        const url =
+          typeof input === 'string'
+            ? input
+            : input instanceof URL
+              ? input.href
+              : input.url;
+        if (url.includes('/generated-ui/events')) {
+          const body = new ReadableStream<Uint8Array>({
+            start(ctrl) {
+              controllers.add(ctrl);
+              ctrl.enqueue(encoder.encode('event: ready\ndata: {}\n\n'));
+              init?.signal?.addEventListener(
+                'abort',
+                () => {
+                  controllers.delete(ctrl);
+                  try {
+                    ctrl.close();
+                  } catch {
+                    // Stream already closed.
+                  }
+                },
+                { once: true },
+              );
+            },
+          });
+          return Promise.resolve(
+            new Response(body, {
+              status: 200,
+              headers: { 'content-type': 'text/event-stream; charset=utf-8' },
+            }),
+          );
+        }
+        return originalFetch(input, init);
+      };
+    });
     await installMockDaemon(page, scenario, {
       baseURL: String(testInfo.project.use.baseURL),
     });
     await page.route('**/usage/dashboard*', (route) => {
       const range =
         new URL(route.request().url()).searchParams.get('range') ?? 'today';
+      const nowIso = new Date().toISOString();
       return route.fulfill({
         json: {
           range,
-          generatedAt: new Date().toISOString(),
+          generatedAt: nowIso,
+          serverTime: nowIso,
           summary,
           models: [],
           skills: [{ name: 'private-skill', count: 2 }],
@@ -166,8 +223,16 @@ test('Usage generates only on submit and keeps the native dashboard usable durin
       .poll(() => tab.evaluate((node) => node.scrollWidth - node.clientWidth))
       .toBeLessThanOrEqual(1);
     await page.screenshot({ path: testInfo.outputPath('usage-mobile.png') });
+    await field.fill('Keep my draft across refresh');
+    await tab
+      .locator('header')
+      .getByRole('button', { name: 'Refresh' })
+      .click();
+    await expect(tab.locator('iframe')).toHaveCount(0);
+    await expect(field).toHaveValue('Keep my draft across refresh');
     await tab.getByRole('button', { name: '7D' }).click();
     await expect(tab.locator('iframe')).toHaveCount(0);
+    await expect(field).toHaveValue('');
     await expect(tab.getByText('tokens consumed')).toBeVisible();
     expect(requests).toHaveLength(2);
   } finally {

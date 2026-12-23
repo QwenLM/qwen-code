@@ -904,6 +904,7 @@ describe('daemonTelemetryMiddleware — recordRequest seam', () => {
   it.each([
     ['GET', 'runtime'],
     ['HEAD', 'runtime'],
+    ['GET', 'events'],
     ['POST', 'usage'],
   ])(
     'attributes %s of the local view to the selected workspace',

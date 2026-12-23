@@ -6,6 +6,7 @@
 
 import {
   useContext,
+  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -17,10 +18,13 @@ import type { createDaemonRestRequest } from '../daemon/rest-request';
 import { McpAppReadOnlyContext } from '../mcpAppHostContext';
 import type { FrameResource } from '../mcp-app/McpAppFrame';
 import type { GeneratedUiSurface } from './GeneratedUiSurface';
-import { usageSnapshot, type UsageSelection } from './usage-snapshot';
+import {
+  inspectUsageSnapshot,
+  type UsageSelection,
+  type UsageSnapshot,
+} from './usage-snapshot';
 
 type Surface = ComponentProps<typeof GeneratedUiSurface>;
-type Snapshot = NonNullable<ReturnType<typeof usageSnapshot>>;
 export interface GeneratedUiPage {
   baseUrl: string;
   /** Use a stable REST binding for one daemon and credential lifetime. */
@@ -33,7 +37,7 @@ export interface GeneratedUiPage {
 }
 
 type Analyze = (
-  data: Snapshot['data'],
+  data: UsageSnapshot['data'],
   signal: AbortSignal,
 ) => Promise<Response>;
 
@@ -49,9 +53,79 @@ function untilAborted<T>(signal: AbortSignal, operation: Promise<T>) {
   });
 }
 
+async function watchPolicy(
+  request: GeneratedUiPage['request'],
+  path: string,
+  signal: AbortSignal,
+  onRevoked: () => void,
+) {
+  const streamController = new AbortController();
+  const stopStream = () => streamController.abort();
+  signal.addEventListener('abort', stopStream, { once: true });
+  const handshake = AbortSignal.timeout(10_000);
+  const openSignal = AbortSignal.any([signal, handshake]);
+  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+  try {
+    const response = await untilAborted(
+      openSignal,
+      request(path, {
+        method: 'GET',
+        headers: { Accept: 'text/event-stream' },
+        cache: 'no-store',
+        redirect: 'error',
+        signal: streamController.signal,
+      }),
+    );
+    if (
+      signal.aborted ||
+      response.redirected ||
+      response.status !== 200 ||
+      !response.headers
+        .get('content-type')
+        ?.toLowerCase()
+        .includes('text/event-stream') ||
+      !response.body
+    ) {
+      if (!signal.aborted) onRevoked();
+      return;
+    }
+    reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    let ready = false;
+    while (!signal.aborted) {
+      const readSignal = ready ? signal : openSignal;
+      const { done, value } = await untilAborted(readSignal, reader.read());
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const frames = buffer.split(/\r?\n\r?\n/);
+      buffer = frames.pop() ?? '';
+      for (const frame of frames) {
+        const event = frame
+          .split(/\r?\n/)
+          .find((line) => line.startsWith('event:'))
+          ?.slice('event:'.length)
+          .trim();
+        if (event === 'ready') ready = true;
+        if (event === 'revoked') {
+          if (!signal.aborted) onRevoked();
+          return;
+        }
+      }
+    }
+    if (!signal.aborted) onRevoked();
+  } catch {
+    if (!signal.aborted) onRevoked();
+  } finally {
+    signal.removeEventListener('abort', stopStream);
+    streamController.abort();
+    void reader?.cancel().catch(() => {});
+  }
+}
+
 async function generate(
   analyze: Analyze,
-  data: Snapshot['data'],
+  data: UsageSnapshot['data'],
   signal: AbortSignal,
 ): Promise<FrameResource['toolResult'] | 'unavailable' | undefined> {
   const deadline = AbortSignal.timeout(60_000);
@@ -93,7 +167,8 @@ async function generate(
   }
 }
 
-type Attempt = 'idle' | 'running' | 'failed' | 'expired';
+type Attempt = 'idle' | 'running' | 'failed' | 'revoked' | 'expired';
+type SnapshotIssue = 'expired' | 'clock-skew';
 
 export function useGeneratedUiAnalysis(page: GeneratedUiPage | null): {
   surface: Surface | undefined;
@@ -101,20 +176,22 @@ export function useGeneratedUiAnalysis(page: GeneratedUiPage | null): {
   close: () => void;
   ready: boolean;
   attempt: Attempt;
+  snapshotIssue?: SnapshotIssue;
 } {
   const readOnly = useContext(McpAppReadOnlyContext);
   const workspace = page?.workspace;
-  const snapshot =
+  const eligible = Boolean(
     page &&
-    !readOnly &&
-    import.meta.env.MODE !== 'transcript' &&
-    workspace?.trusted &&
-    !workspace.kind &&
-    !workspace.ssh &&
-    workspace.workspaceGeneration &&
-    /^[a-zA-Z0-9_-]+$/.test(workspace.id)
-      ? usageSnapshot(page.usage)
-      : undefined;
+      !readOnly &&
+      import.meta.env.MODE !== 'transcript' &&
+      workspace?.trusted &&
+      !workspace.kind &&
+      !workspace.ssh &&
+      workspace.workspaceGeneration &&
+      /^[a-zA-Z0-9_-]+$/.test(workspace.id),
+  );
+  const inspected = eligible && page ? inspectUsageSnapshot(page.usage) : null;
+  const snapshot = inspected?.ok ? inspected.snapshot : undefined;
   const scopeId =
     snapshot &&
     JSON.stringify([
@@ -136,14 +213,21 @@ export function useGeneratedUiAnalysis(page: GeneratedUiPage | null): {
     surface: Surface;
   }>();
   const surface = current?.owner === owner ? current.surface : undefined;
+  const hasView = Boolean(surface?.analysis.view);
+  const workspaceId = workspace?.id;
+  const workspaceGeneration = workspace?.workspaceGeneration;
 
-  function close() {
+  function teardown(next: Attempt) {
     if (active.current?.owner !== owner) return;
     active.current.surface = undefined;
     pending.current?.abort();
     pending.current = null;
     setCurrent(undefined);
-    setAttempt('idle');
+    setAttempt(next);
+  }
+
+  function close() {
+    teardown('idle');
   }
 
   useLayoutEffect(() => {
@@ -166,6 +250,23 @@ export function useGeneratedUiAnalysis(page: GeneratedUiPage | null): {
     };
   }, [owner, expiresAt]);
 
+  useEffect(() => {
+    if (!hasView || !request || !workspaceId || !workspaceGeneration) return;
+    const controller = new AbortController();
+    const eventsPath = `/workspaces/${encodeURIComponent(workspaceId)}/generated-ui/events?workspaceGeneration=${encodeURIComponent(workspaceGeneration)}`;
+    void watchPolicy(request, eventsPath, controller.signal, () => {
+      if (active.current?.owner !== owner) return;
+      active.current.surface = undefined;
+      pending.current?.abort();
+      pending.current = null;
+      setCurrent(undefined);
+      setAttempt('revoked');
+    });
+    return () => {
+      controller.abort();
+    };
+  }, [owner, hasView, request, workspaceId, workspaceGeneration]);
+
   async function run(analyze: Analyze) {
     if (
       !page ||
@@ -187,8 +288,9 @@ export function useGeneratedUiAnalysis(page: GeneratedUiPage | null): {
     pending.current = controller;
     setAttempt('running');
     const { signal } = controller;
-    const { id, workspaceGeneration } = workspace;
-    const path = `/workspaces/${encodeURIComponent(id)}/generated-ui/runtime?workspaceGeneration=${encodeURIComponent(workspaceGeneration)}`;
+    const { id, workspaceGeneration: generation } = workspace;
+    const path = `/workspaces/${encodeURIComponent(id)}/generated-ui/runtime?workspaceGeneration=${encodeURIComponent(generation)}`;
+    class AuthorizationError extends Error {}
     const access = async (method: 'GET' | 'HEAD') => {
       const accessSignal = AbortSignal.any([
         signal,
@@ -207,7 +309,7 @@ export function useGeneratedUiAnalysis(page: GeneratedUiPage | null): {
         response.redirected ||
         response.status !== (method === 'GET' ? 200 : 204)
       )
-        throw new Error('Page authorization failed');
+        throw new AuthorizationError('Page authorization failed');
       if (method === 'GET') return untilAborted(accessSignal, response.json());
       return undefined;
     };
@@ -221,7 +323,7 @@ export function useGeneratedUiAnalysis(page: GeneratedUiPage | null): {
         if (
           runtime?.version !== 1 ||
           runtime.workspaceId !== id ||
-          runtime.workspaceGeneration !== workspaceGeneration ||
+          runtime.workspaceGeneration !== generation ||
           typeof runtime.appHtml !== 'string' ||
           !runtime.appHtml.trim() ||
           new TextEncoder().encode(runtime.appHtml).length > 1024 * 1024
@@ -242,20 +344,26 @@ export function useGeneratedUiAnalysis(page: GeneratedUiPage | null): {
       binding.surface = { host, analysis };
       setCurrent({ owner, surface: binding.surface });
       setAttempt('idle');
-    } catch {
+    } catch (error) {
       if (!signal.aborted) {
-        close();
-        setAttempt('failed');
+        teardown(error instanceof AuthorizationError ? 'revoked' : 'failed');
       }
     } finally {
       if (pending.current === controller) pending.current = null;
     }
   }
+  const snapshotIssue: SnapshotIssue | undefined =
+    attempt === 'expired'
+      ? 'expired'
+      : inspected && !inspected.ok && inspected.reason !== 'invalid'
+        ? inspected.reason
+        : undefined;
   return {
     surface,
     run,
     close,
     ready: Boolean(snapshot) && attempt !== 'expired',
     attempt,
+    ...(snapshotIssue ? { snapshotIssue } : {}),
   };
 }

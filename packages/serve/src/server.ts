@@ -1493,9 +1493,23 @@ export function createServeApp(
           : {}),
     });
   let serveSettingsVersion = 0;
+  const generatedUiPolicyListeners = new Set<() => void>();
+  const subscribeGeneratedUiPolicyChange = (listener: () => void) => {
+    generatedUiPolicyListeners.add(listener);
+    return () => {
+      generatedUiPolicyListeners.delete(listener);
+    };
+  };
   const invalidateServeFeaturesCache = () => {
     serveSettingsVersion += 1;
     serveFeatures.invalidateServeFeaturesCache();
+    for (const listener of generatedUiPolicyListeners) {
+      try {
+        listener();
+      } catch {
+        // Policy subscribers must not break cache invalidation.
+      }
+    }
   };
   const getVoiceCacheVersion = () =>
     serveSettingsVersion + (deps.getVoiceCacheVersion?.() ?? 0);
@@ -3475,7 +3489,7 @@ export function createServeApp(
   if (webShellDir && !sandboxed && !hostedHarness && !deps.managedLocalWeb) {
     mountLazyRoutes(app, {
       match: (req) =>
-        /^\/workspaces\/[^/]+\/generated-ui\/(?:runtime|usage)\/?$/i.test(
+        /^\/workspaces\/[^/]+\/generated-ui\/(?:runtime|usage|events)\/?$/i.test(
           req.path,
         ),
       register: async (r) =>
@@ -3488,6 +3502,9 @@ export function createServeApp(
           modelEnv: deps.modelSelectionBaseEnv ?? daemonEnvAtBoot,
           runtimeToken: opts.token,
           strictGate: mutate({ strict: true }),
+          subscribePolicyChange: subscribeGeneratedUiPolicyChange,
+          sseAdmissionCaps,
+          serveAppLifecycle,
         }),
     });
   }
@@ -4462,12 +4479,14 @@ export function createServeApp(
     sendBridgeError,
     parseAndValidateClientId: (req, res) =>
       parseAndValidateWorkspaceClientId(req, res, primaryBridge),
+    invalidateServeFeaturesCache,
   });
   registerWorkspaceQualifiedToolsRoutes(app, {
     workspaceRegistry,
     mutate,
     safeBody,
     sendBridgeError,
+    invalidateServeFeaturesCache,
   });
   mountLazyRoutes(app, {
     match: (req) =>

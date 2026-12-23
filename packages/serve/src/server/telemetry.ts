@@ -1347,6 +1347,9 @@ function computeDaemonTelemetryRoute(
     ) {
       return { route: `${method} /workspaces/:workspace/generated-ui/runtime` };
     }
+    if (method === 'GET' && suffix === '/workspace/generated-ui/events') {
+      return { route: 'GET /workspaces/:workspace/generated-ui/events' };
+    }
     if (method === 'POST' && suffix === '/workspace/generated-ui/usage') {
       return { route: 'POST /workspaces/:workspace/generated-ui/usage' };
     }
