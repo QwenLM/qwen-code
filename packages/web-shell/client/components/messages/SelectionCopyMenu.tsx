@@ -23,14 +23,22 @@ export interface SelectionCopyValue {
   markdown: string;
 }
 
+export interface SelectionCopyContext {
+  range: Range;
+  root: HTMLDivElement | null;
+}
+
 export interface SelectionCopyMenuProps {
   children: ReactNode;
   className: string;
   content: string;
   enabled: boolean;
+  ariaLabel?: string;
+  onContainerElement?: (node: HTMLDivElement | null) => void;
   renderExtra?: (
     selection: SelectionCopyValue,
     dismiss: () => void,
+    context: SelectionCopyContext,
   ) => ReactNode;
 }
 
@@ -39,10 +47,19 @@ export function SelectionCopyMenu({
   className,
   content,
   enabled,
+  ariaLabel,
+  onContainerElement,
   renderExtra,
 }: SelectionCopyMenuProps) {
   const { t } = useI18n();
-  const bodyRef = useRef<HTMLDivElement>(null);
+  const bodyRef = useRef<HTMLDivElement | null>(null);
+  const setBodyRef = useCallback(
+    (node: HTMLDivElement | null) => {
+      bodyRef.current = node;
+      onContainerElement?.(node);
+    },
+    [onContainerElement],
+  );
   const [selected, setSelected] = useState<{
     text: string;
     markdown: string;
@@ -193,7 +210,7 @@ export function SelectionCopyMenu({
   };
 
   return (
-    <div ref={bodyRef} className={className}>
+    <div ref={setBodyRef} className={className}>
       {children}
       <Popover
         open={!!selected}
@@ -207,7 +224,7 @@ export function SelectionCopyMenu({
             ref={menuRef}
             className="w-auto gap-0.5 p-1"
             side="top"
-            aria-label={t('assistant.selectionCopy')}
+            aria-label={ariaLabel ?? t('assistant.selectionCopy')}
             onOpenAutoFocus={(event) => event.preventDefault()}
             onCloseAutoFocus={(event) => event.preventDefault()}
             onPointerDown={(event) => {
@@ -245,6 +262,7 @@ export function SelectionCopyMenu({
             {renderExtra?.(
               { text: selected.text, markdown: selected.markdown },
               dismiss,
+              { range: selected.range, root: bodyRef.current },
             )}
           </PopoverContent>
         )}
