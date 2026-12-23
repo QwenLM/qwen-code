@@ -223,6 +223,27 @@
   overflow-wrap: anywhere;
 }
 
+.copyError {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  color: var(--destructive);
+  overflow-wrap: anywhere;
+}
+
+.copyFallbackValue {
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--muted);
+  color: var(--foreground);
+  font-family: var(--font-mono, monospace);
+  font-size: var(--web-shell-text-2xs, 11px);
+  user-select: all;
+  overflow-wrap: anywhere;
+}
+
 /* Six columns do not fit a phone-width panel: let the target and reason wrap
    onto their own lines instead of clipping them. */
 @media (max-width: 720px) {

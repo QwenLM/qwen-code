@@ -27,6 +27,7 @@ export function isPortableWorkspace(
 interface PendingImport {
   operationId: string;
   regenerate: boolean;
+  includeArtifacts?: boolean;
 }
 
 export type PortableAction =
@@ -66,7 +67,9 @@ export function pendingImports(
         (item: PendingImport) =>
           typeof item?.operationId === 'string' &&
           item.operationId &&
-          typeof item.regenerate === 'boolean',
+          typeof item.regenerate === 'boolean' &&
+          (item.includeArtifacts === undefined ||
+            typeof item.includeArtifacts === 'boolean'),
       );
   } catch {
     // The host may restrict browser storage.
@@ -89,6 +92,7 @@ export function updateImports(
     remaining.push({
       operationId: change.operationId,
       regenerate: change.regenerate,
+      includeArtifacts: change.includeArtifacts,
     });
   try {
     if (remaining.length)

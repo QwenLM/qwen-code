@@ -4,7 +4,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { managedExtensionEnvironment } from './managed-extension-environment.js';
+import {
+  managedExtensionEnvironment,
+  type ManagedExtensionEnvironmentOptions,
+} from './managed-extension-environment.js';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -313,6 +316,7 @@ export class ManagedMcpRuntime {
     ) => Promise<string | undefined>,
     manifest: ManagedMcpManifest,
     private readonly extensionProcesses?: ManagedExtensionProcessOwners,
+    private readonly extensionEnvironmentOptions?: ManagedExtensionEnvironmentOptions,
   ) {
     this.definitions = parseManifest(manifest);
   }
@@ -889,6 +893,7 @@ export class ManagedMcpRuntime {
                   process.env,
                   directory!,
                   definition.env,
+                  this.extensionEnvironmentOptions,
                 ),
                 cwd: directory!,
               })
