@@ -160,6 +160,7 @@ export const LiveVoiceButton = forwardRef<
   const restartPending = useRef(false);
   const restartCallId = useRef<string | undefined>(undefined);
   const manualConnectPending = useRef(false);
+  const takeoverActiveCall = useRef(false);
   const requestedStart = useRef(false);
   const openCheckPending = useRef(false);
   const openCheckToken = useRef(0);
@@ -392,6 +393,17 @@ export const LiveVoiceButton = forwardRef<
     restartPending.current = false;
     restartCallId.current = undefined;
   }, [dialogOpen, status, statusActive, browserHost.phase, restartCallMatches]);
+  useEffect(() => {
+    if (!takeoverActiveCall.current) return;
+    if (!dialogOpen || phase === 'error' || closeReason) {
+      takeoverActiveCall.current = false;
+      return;
+    }
+    if ((phase === 'connecting' || phase === 'connected') && !statusActive) {
+      takeoverActiveCall.current = false;
+      disconnect();
+    }
+  }, [dialogOpen, phase, statusActive, closeReason, disconnect]);
   useEffect(() => {
     if (
       !dialogOpen ||
@@ -820,8 +832,9 @@ export const LiveVoiceButton = forwardRef<
                     disabled={connecting}
                     data-live-browser-connect
                     onClick={() => {
-                      autoStartPending.current = true;
-                      manualConnectPending.current = true;
+                      takeoverActiveCall.current = statusActive;
+                      autoStartPending.current = !statusActive;
+                      manualConnectPending.current = !statusActive;
                       browserHost.connect({
                         takeover:
                           mode === 'other-tab' ||
