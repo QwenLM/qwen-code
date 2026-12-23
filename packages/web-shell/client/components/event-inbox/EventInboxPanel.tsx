@@ -220,6 +220,9 @@ export function EventInboxPanel({
   const [briefingWatermark, setBriefingWatermark] =
     useState<InboxBriefingWatermark>();
   const watermarkScopeRef = useRef<string | undefined>(undefined);
+  const decisionsRef = useRef(decisions);
+  decisionsRef.current = decisions;
+  const reusedDecisionSnapshotRef = useRef(false);
   const showingAgent = Boolean(agent && agentOpen);
   const hasAgent = Boolean(agent);
   useEffect(() => {
@@ -228,6 +231,7 @@ export function EventInboxPanel({
     setSelectedCase(undefined);
     watermarkScopeRef.current = undefined;
     setBriefingWatermark(undefined);
+    reusedDecisionSnapshotRef.current = decisionsRef.current.available;
   }, [workspace.client, scope]);
   useEffect(() => {
     if (!hasAgent || !decisions.available || agentOpen !== undefined) return;
@@ -243,12 +247,17 @@ export function EventInboxPanel({
     watermarkScopeRef.current = scope;
     const existing = readBriefingWatermark(scope);
     if (!existing) {
+      reusedDecisionSnapshotRef.current = false;
       const baseline = writeBriefingWatermark(scope, decisions.cases);
       setBriefingWatermark(baseline);
       return;
     }
     setBriefingWatermark(existing);
-  }, [decisions.available, decisions.cases, scope]);
+    if (reusedDecisionSnapshotRef.current) {
+      reusedDecisionSnapshotRef.current = false;
+      refreshDecisions({ reuseInFlight: true });
+    }
+  }, [decisions.available, decisions.cases, refreshDecisions, scope]);
   const handleViewContextChange = useCallback(
     (bucket: Bucket, visibleCount: number) => {
       setAgentViewContext((prev) =>

@@ -770,6 +770,7 @@ export function InboxScheduler({
                   briefing={briefing}
                   onSelectCase={openCase}
                   onDismiss={onDismissBriefing}
+                  busy={busy}
                 />
               )}
               {bucket === 'decisions' &&

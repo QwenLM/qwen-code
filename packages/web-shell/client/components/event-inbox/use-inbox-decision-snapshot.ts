@@ -10,7 +10,7 @@ import type { DaemonClient, DaemonInboxCase } from '@qwen-code/sdk/daemon';
 export interface InboxDecisionSnapshot {
   cases: readonly DaemonInboxCase[];
   available: boolean;
-  refresh: () => void;
+  refresh: (options?: { reuseInFlight?: boolean }) => void;
 }
 
 const unavailable = { cases: [], available: false } as const;
@@ -50,14 +50,17 @@ class DecisionStore {
 
   constructor(private readonly client: DaemonClient) {}
 
-  private refresh = () => {
+  private refresh = (options?: { reuseInFlight?: boolean }) => {
     if (!this.listeners.size) return;
+    if (options?.reuseInFlight && this.request) return;
     this.request?.abort();
-    this.request = new AbortController();
-    const { signal } = this.request;
+    const request = new AbortController();
+    this.request = request;
+    const { signal } = request;
     void readCases(this.client, signal)
       .catch(() => unavailable)
       .then((result) => {
+        if (this.request === request) this.request = undefined;
         if (signal.aborted) return;
         this.snapshot = { ...result, refresh: this.refresh };
         for (const notify of this.listeners) notify();
@@ -73,6 +76,7 @@ class DecisionStore {
       this.listeners.delete(notify);
       if (!this.listeners.size) {
         this.request?.abort();
+        this.request = undefined;
         this.snapshot = { ...unavailable, refresh: this.refresh };
         release();
       }
