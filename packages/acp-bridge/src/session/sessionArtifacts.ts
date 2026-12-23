@@ -12,11 +12,19 @@ import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import {
   isPrototypeMetadataKey,
   isAdoptableContentFingerprintKey,
+  isPublishedSourceLinkMetadataEntry,
+  isPublishedSourceLinkMetadataKey,
+  isPublisherSuppliedSourceMetadataKey,
   isReservedWorkspaceMetadataKey,
+  isStoreOwnedPublishedSourceMetadataKey,
   getWebPreviewSnapshotId,
   isNonSnapshotPublishedFileUrl,
   MAX_PERSISTED_TURN_ATTRIBUTIONS,
   PUBLISHED_CONTENT_SHA256_METADATA_KEY,
+  PUBLISHED_SOURCE_ARTIFACT_ID_METADATA_KEY,
+  PUBLISHED_SOURCE_REVISION_METADATA_KEY,
+  PUBLISHED_SOURCE_SHA256_METADATA_KEY,
+  PUBLISHED_SOURCE_WORKSPACE_PATH_METADATA_KEY,
   metadataBudgetBytes,
   SESSION_ARTIFACT_PERSISTENCE_VERSION,
   sessionArtifactIdentityKey,
@@ -575,7 +583,15 @@ export class SessionArtifactStore {
         await this.reclaimSnapshotFiles(rollbackArtifacts);
       };
       try {
-        for (const normalized of coalesceByIdentity(normalizedResults)) {
+        const coalescedResults = coalesceByIdentity(normalizedResults);
+        const snapshotLinkedWorkspacePaths = new Set<string>();
+        for (const item of coalescedResults) {
+          const linkedPath = getTrustedSnapshotSourceWorkspacePath(item);
+          if (linkedPath) {
+            snapshotLinkedWorkspacePaths.add(linkedPath);
+          }
+        }
+        for (const normalized of coalescedResults) {
           const artifact = this.applyStickyEphemeralOverride(normalized);
           if (this.shouldSuppressTombstonedUpsert(artifact)) {
             writeStderrLine(
@@ -585,7 +601,10 @@ export class SessionArtifactStore {
           }
           const existing =
             this.artifacts.get(artifact.id) ??
-            this.findPublishedUpgradeTarget(artifact) ??
+            this.findPublishedUpgradeTarget(
+              artifact,
+              snapshotLinkedWorkspacePaths,
+            ) ??
             this.findPublishedWorkspaceTarget(artifact);
           if (!existing) {
             for (const prior of this.findSameTurnSupersededSnapshots(
@@ -619,7 +638,10 @@ export class SessionArtifactStore {
             }
             const stored: StoredArtifact = {
               ...artifact,
-              metadata: stripDerivedFromTitleMarker(artifact.metadata),
+              metadata: await this.withLinkedWorkspaceSourceMetadata(
+                artifact,
+                stripDerivedFromTitleMarker(artifact.metadata),
+              ),
               insertSeq: ++this.insertSeq,
             };
             this.artifacts.set(stored.id, stored);
@@ -836,6 +858,7 @@ export class SessionArtifactStore {
 
   private findPublishedUpgradeTarget(
     artifact: NormalizedArtifact,
+    snapshotLinkedWorkspacePaths?: ReadonlySet<string>,
   ): StoredArtifact | undefined {
     if (
       artifact.storage !== 'published' ||
@@ -859,6 +882,7 @@ export class SessionArtifactStore {
       if (
         (existing.storage === 'workspace' &&
           existing.workspacePath &&
+          !snapshotLinkedWorkspacePaths?.has(existing.workspacePath) &&
           artifact.managedId ===
             managedIdForWorkspacePath(
               this.workspaceCwd,
@@ -872,6 +896,87 @@ export class SessionArtifactStore {
     }
 
     return undefined;
+  }
+
+  private async withLinkedWorkspaceSourceMetadata(
+    artifact: NormalizedArtifact,
+    metadata: NormalizedArtifact['metadata'],
+  ): Promise<NormalizedArtifact['metadata']> {
+    if (
+      !metadata ||
+      (metadata[PUBLISHED_SOURCE_WORKSPACE_PATH_METADATA_KEY] === undefined &&
+        metadata[PUBLISHED_SOURCE_SHA256_METADATA_KEY] === undefined)
+    ) {
+      return metadata;
+    }
+    const sourceWorkspacePath = getTrustedSnapshotSourceWorkspacePath(artifact);
+    const stripSourceLink = () => {
+      const next = Object.fromEntries(
+        Object.entries(metadata).filter(
+          ([key]) => !isPublishedSourceLinkMetadataKey(key),
+        ),
+      );
+      return Object.keys(next).length > 0 ? next : undefined;
+    };
+    const sourceSha256 = metadata[PUBLISHED_SOURCE_SHA256_METADATA_KEY];
+    if (
+      !sourceWorkspacePath ||
+      !artifact.turnId ||
+      typeof sourceSha256 !== 'string'
+    ) {
+      return stripSourceLink();
+    }
+    const sourceId = stableSessionArtifactId(
+      this.sessionId,
+      buildIdentityKey({ workspacePath: sourceWorkspacePath }),
+    );
+    const source = this.artifacts.get(sourceId);
+    if (
+      !source ||
+      source.storage !== 'workspace' ||
+      source.kind !== 'html' ||
+      source.workspacePath !== sourceWorkspacePath ||
+      source.status !== 'available' ||
+      source.metadata?.[WORKSPACE_CONTENT_SHA256_METADATA_KEY] !== sourceSha256
+    ) {
+      return stripSourceLink();
+    }
+    const revision = source.revision ?? 1;
+    const attributed = source.turnAttributions?.length
+      ? source.turnAttributions.some(
+          (entry) =>
+            entry.turnId === artifact.turnId &&
+            entry.action !== 'removed' &&
+            entry.revision === revision,
+        )
+      : source.turnId === artifact.turnId;
+    if (!attributed) return stripSourceLink();
+
+    // The source may have changed since the tool read it. Skip the stat
+    // shortcut and keep the saved preview even if the file is now unreadable.
+    const current = await getWorkspaceStatus(
+      sourceWorkspacePath,
+      this.getRealWorkspaceCwd(),
+    ).catch(() => undefined);
+    if (current?.sha256 !== sourceSha256) return stripSourceLink();
+    return {
+      ...metadata,
+      [PUBLISHED_SOURCE_ARTIFACT_ID_METADATA_KEY]: source.id,
+      [PUBLISHED_SOURCE_REVISION_METADATA_KEY]: revision,
+    };
+  }
+
+  private hasSavedLocalPreview(url: string | undefined): boolean {
+    if (!isFileArtifactUrl(url)) return false;
+    for (const existing of this.artifacts.values()) {
+      if (
+        getNonEmptyPublishedUrl(existing) === url &&
+        getWebPreviewSnapshotId(existing) !== undefined
+      ) {
+        return true;
+      }
+    }
+    return false;
   }
 
   private findSameTurnSupersededSnapshots(
@@ -951,6 +1056,13 @@ export class SessionArtifactStore {
         existing.storage === 'published' &&
         existing.managedId === managedId
       ) {
+        // An earlier publication may have had no registered source yet.
+        if (
+          /\.html?$/i.test(artifact.workspacePath) &&
+          this.hasSavedLocalPreview(existing.url)
+        ) {
+          return undefined;
+        }
         return existing;
       }
     }
@@ -3784,6 +3896,34 @@ function getNonEmptyPublishedUrl(
     : undefined;
 }
 
+function getTrustedSnapshotSourceWorkspacePath(
+  artifact: Pick<
+    NormalizedArtifact,
+    | 'trustedPublisher'
+    | 'kind'
+    | 'storage'
+    | 'managedId'
+    | 'url'
+    | 'source'
+    | 'toolName'
+    | 'metadata'
+  >,
+): string | undefined {
+  if (
+    !artifact.trustedPublisher ||
+    !isFileArtifactUrl(getNonEmptyPublishedUrl(artifact)) ||
+    getWebPreviewSnapshotId(artifact) === undefined
+  ) {
+    return undefined;
+  }
+  const sourceWorkspacePath =
+    artifact.metadata?.[PUBLISHED_SOURCE_WORKSPACE_PATH_METADATA_KEY];
+  return typeof sourceWorkspacePath === 'string' &&
+    /\.html?$/i.test(sourceWorkspacePath)
+    ? sourceWorkspacePath
+    : undefined;
+}
+
 function isExpectedExpiredLocalPublishedArtifact(
   sessionId: string,
   artifact: Partial<PersistedSessionArtifact>,
@@ -4332,9 +4472,12 @@ function normalizeMetadata(
       continue;
     }
     if (options.budget !== 'persisted') {
-      // Content fingerprints are stamped by the store or by the artifact tool,
-      // never by whoever supplied the input.
-      if (isReservedWorkspaceMetadataKey(key)) {
+      // Content fingerprints and source links are stamped by the store or by
+      // the artifact tool, never by untrusted callers.
+      if (
+        isReservedWorkspaceMetadataKey(key) ||
+        isStoreOwnedPublishedSourceMetadataKey(key)
+      ) {
         continue;
       }
       if (
@@ -4343,6 +4486,24 @@ function normalizeMetadata(
       ) {
         continue;
       }
+      if (
+        isPublisherSuppliedSourceMetadataKey(key) &&
+        (options.trustedPublisher !== true ||
+          !isPublishedSourceLinkMetadataEntry(
+            key,
+            value as string | number | boolean | null,
+          ))
+      ) {
+        continue;
+      }
+    } else if (
+      isPublishedSourceLinkMetadataKey(key) &&
+      !isPublishedSourceLinkMetadataEntry(
+        key,
+        value as string | number | boolean | null,
+      )
+    ) {
+      continue;
     }
     if (!key) {
       throw new SessionArtifactValidationError(
