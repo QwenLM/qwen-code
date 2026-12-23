@@ -88,6 +88,8 @@ import type {
   HeartbeatResult,
   GoalControlRequest,
   GoalStateResponse,
+  DaemonSessionGoalStageAckRequest,
+  DaemonSessionGoalStagesResponse,
   PermissionResponse,
   PromptContentBlock,
   PromptResult,
@@ -1723,6 +1725,20 @@ export class DaemonSessionClient {
 
   goal(): Promise<GoalStateResponse> {
     return this.client.sessionGoal(this.sessionId, this.clientId);
+  }
+
+  goalStages(): Promise<DaemonSessionGoalStagesResponse> {
+    return this.client.sessionGoalStages(this.sessionId, this.clientId);
+  }
+
+  acknowledgeGoalStage(
+    request?: DaemonSessionGoalStageAckRequest,
+  ): Promise<DaemonSessionGoalStagesResponse> {
+    return this.client.acknowledgeSessionGoalStage(
+      this.sessionId,
+      request,
+      this.clientId,
+    );
   }
 
   controlGoal(request: GoalControlRequest): Promise<GoalStateResponse> {

@@ -41,6 +41,10 @@ import { SESSION_TITLE_MAX_LENGTH } from '@qwen-code/qwen-code-core/services/ses
 import { APPROVAL_MODES } from '@qwen-code/qwen-code-core/config/approval-mode.js';
 import { parseGoalControlRequest } from '@qwen-code/qwen-code-core/goals/goal-reducer.js';
 import {
+  handleAckSessionGoalStage,
+  handleGetSessionGoalStages,
+} from './session-goal-stages.js';
+import {
   isValidCronTaskRoutingId,
   MAX_CRON_TASK_ROUTING_ID_LENGTH,
 } from '@qwen-code/qwen-code-core/services/cronTasksFile.js';
@@ -6660,6 +6664,23 @@ export function registerSessionRoutes(
         const goal = await runtime.bridge.getSessionGoal(sessionId);
         res.status(200).json({ snapshot: goal.snapshot });
       },
+    ),
+  );
+
+  app.get(
+    '/session/:id/goal-stages',
+    withOwnerReadSession(
+      'GET /session/:id/goal-stages',
+      handleGetSessionGoalStages,
+    ),
+  );
+
+  app.post(
+    '/session/:id/goal-stages/ack',
+    mutate({ strict: true }),
+    withOwnerMutableSession(
+      'POST /session/:id/goal-stages/ack',
+      handleAckSessionGoalStage,
     ),
   );
 

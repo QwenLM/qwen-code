@@ -36,6 +36,7 @@ import type {
   GoalControlRequest,
   GoalSnapshotV2,
   GoalStateResponse,
+  DaemonSessionGoalStagesResponse,
   DaemonSessionContextStatus,
   DaemonSessionLspStatus,
   DaemonSessionResourcesStatus,
@@ -844,6 +845,34 @@ describe('DaemonClient', () => {
         'client-1',
       ]);
       expect(JSON.parse(calls[1]!.body!)).toEqual(request);
+    });
+
+    it('reads and acknowledges Goal stages with client identity', async () => {
+      const response: DaemonSessionGoalStagesResponse = { stages: [] };
+      const { fetch, calls } = recordingFetch(() =>
+        jsonResponse(200, response),
+      );
+      const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
+      const ack = { stageId: '1', pendingAction: 'Confirm' };
+      expect(await client.sessionGoalStages('session/1', 'client-1')).toEqual(
+        response,
+      );
+      expect(
+        await client.acknowledgeSessionGoalStage('session/1', ack, 'client-1'),
+      ).toEqual(response);
+      expect(calls).toMatchObject([
+        {
+          url: 'http://daemon/session/session%2F1/goal-stages',
+          method: 'GET',
+          headers: { 'x-qwen-client-id': 'client-1' },
+        },
+        {
+          url: 'http://daemon/session/session%2F1/goal-stages/ack',
+          method: 'POST',
+          headers: { 'x-qwen-client-id': 'client-1' },
+          body: JSON.stringify(ack),
+        },
+      ]);
     });
 
     it('preserves a Goal conflict body through DaemonHttpError', async () => {
