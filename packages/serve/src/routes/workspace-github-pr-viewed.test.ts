@@ -1,0 +1,797 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import express from 'express';
+import request from 'supertest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  fetchGitHubPullRequestFiles,
+  type FetchGitHubPullRequestFilesResult,
+} from '@qwen-code/qwen-code-core/utils/github-prs.js';
+import type { AcpSessionBridge } from '../acp-session-bridge.js';
+import { sendBridgeError } from '../server/error-response.js';
+import {
+  createWorkspaceGenerationGuard,
+  createWorkspaceRegistry,
+  type WorkspaceRegistry,
+  type WorkspaceRuntime,
+} from '../workspace-registry.js';
+import {
+  WORKSPACE_GITHUB_PR_VIEWED_FILES_CAPABILITY,
+  createPrNodeIdCache,
+  registerWorkspaceGitHubPrViewedRoutes,
+  type WorkspaceGitHubPrViewedRouteDeps,
+} from './workspace-github-pr-viewed.js';
+import { registerWorkspaceQualifiedGitHubPrsRoutes } from './workspace-github-prs.js';
+
+vi.mock(
+  '@qwen-code/qwen-code-core/utils/github-prs.js',
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import('@qwen-code/qwen-code-core/utils/github-prs.js')
+    >()),
+    fetchGitHubPullRequestFiles: vi.fn(),
+  }),
+);
+
+const fetchGitHubPullRequestFilesMock = vi.mocked(fetchGitHubPullRequestFiles);
+const HEAD_SHA = 'a'.repeat(40);
+const OTHER_SHA = 'b'.repeat(40);
+
+function makeRuntime(
+  workspaceId: string,
+  workspaceCwd: string,
+  trusted: boolean,
+  options?: {
+    env?: Record<string, string | undefined>;
+    generationGuard?: ReturnType<typeof createWorkspaceGenerationGuard>;
+  },
+): WorkspaceRuntime {
+  return {
+    workspaceId,
+    workspaceCwd,
+    primary: workspaceId === 'primary',
+    trusted,
+    env: {
+      mode: 'parent-process',
+      overlayKeys: [],
+      effectiveEnv: options?.env ?? {},
+    },
+    generationGuard: options?.generationGuard,
+    bridge: { publishWorkspaceEvent: vi.fn() } as unknown as AcpSessionBridge,
+  } as unknown as WorkspaceRuntime;
+}
+
+function makeRegistry(runtimes: WorkspaceRuntime[]): WorkspaceRegistry {
+  return createWorkspaceRegistry(runtimes);
+}
+
+function makeApp(overrides?: {
+  runtimes?: WorkspaceRuntime[];
+  deps?: Partial<WorkspaceGitHubPrViewedRouteDeps>;
+  fetchViewedFiles?: NonNullable<
+    Parameters<
+      typeof registerWorkspaceQualifiedGitHubPrsRoutes
+    >[1]['fetchViewedFiles']
+  >;
+  viewedFilesEnrichmentBudgetMs?: number;
+}) {
+  const app = express();
+  app.use(express.json());
+  const runtimes = overrides?.runtimes ?? [
+    makeRuntime('primary', '/work/main', true),
+    makeRuntime('untrusted', '/work/untrusted', false),
+  ];
+  const workspaceRegistry = makeRegistry(runtimes);
+  const prNodeIdCache = overrides?.deps?.prNodeIdCache ?? createPrNodeIdCache();
+  const mutateCalls: Array<{ strict?: boolean } | undefined> = [];
+  const mutate = (opts?: { strict?: boolean }) => {
+    mutateCalls.push(opts);
+    return (
+      _req: express.Request,
+      _res: express.Response,
+      next: express.NextFunction,
+    ) => next();
+  };
+
+  const { invalidatePrFiles } = registerWorkspaceQualifiedGitHubPrsRoutes(app, {
+    workspaceRegistry,
+    sendBridgeError,
+    mutate,
+    fetchViewedFiles: overrides?.fetchViewedFiles,
+    viewedFilesEnrichmentBudgetMs: overrides?.viewedFilesEnrichmentBudgetMs,
+    isAllowedHost: overrides?.deps?.isAllowedHost,
+    onViewedFilesResolved: (entry) => {
+      prNodeIdCache.set(
+        entry.rootKey,
+        entry.envFingerprint,
+        entry.repo,
+        entry.prNumber,
+        {
+          url: entry.url,
+          host: entry.host,
+          prNodeId: entry.prNodeId,
+        },
+      );
+    },
+  });
+
+  registerWorkspaceGitHubPrViewedRoutes(app, {
+    workspaceRegistry,
+    sendBridgeError,
+    mutate,
+    prNodeIdCache,
+    onPrViewedMutated: (cwd, prNumber) => invalidatePrFiles(cwd, prNumber),
+    resolvePrNodeId: vi.fn().mockResolvedValue({
+      kind: 'ok',
+      prNodeId: 'PR_kwDO42',
+    }),
+    ...overrides?.deps,
+  });
+
+  return { app, prNodeIdCache, mutateCalls };
+}
+
+describe('workspace GitHub PR viewed files routes', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('exports the expected capability constant', () => {
+    expect(WORKSPACE_GITHUB_PR_VIEWED_FILES_CAPABILITY).toBe(
+      'workspace_github_pr_viewed_files',
+    );
+  });
+
+  it('enriches GET /files with viewedState & prNodeId, strips internal prUrl, and warms prNodeIdCache', async () => {
+    fetchGitHubPullRequestFilesMock.mockResolvedValue({
+      kind: 'ok',
+      files: {
+        files: [
+          { path: 'src/a.ts', additions: 10, deletions: 2 },
+          { path: 'src/b.ts', additions: 4, deletions: 1 },
+        ],
+        hiddenCount: 0,
+        additions: 14,
+        deletions: 3,
+        headSha: HEAD_SHA,
+        prUrl: 'https://github.com/org/repo/pull/42',
+      },
+    } satisfies FetchGitHubPullRequestFilesResult);
+
+    const fetchViewedFiles = vi.fn().mockResolvedValue({
+      kind: 'ok',
+      snapshot: {
+        prNodeId: 'PR_kwDO42',
+        url: 'https://github.com/org/repo/pull/42',
+        headSha: HEAD_SHA,
+        files: [
+          { path: 'src/a.ts', viewedState: 'VIEWED' },
+          { path: 'src/b.ts', viewedState: 'DISMISSED' },
+        ],
+        truncated: false,
+      },
+    });
+    const resolvePullRequestUrl = vi.fn();
+    const setFileViewedState = vi.fn().mockResolvedValue({
+      kind: 'ok',
+      path: 'src/b.ts',
+      viewed: true,
+      viewedState: 'VIEWED',
+      prNodeId: 'PR_kwDO42',
+    });
+    const isAllowedHost = vi.fn().mockResolvedValue(true);
+
+    const { app, mutateCalls } = makeApp({
+      fetchViewedFiles,
+      deps: {
+        resolvePullRequestUrl,
+        setFileViewedState,
+        isAllowedHost,
+      },
+    });
+
+    const filesRes = await request(app).get(
+      '/workspaces/primary/github/prs/42/files',
+    );
+    expect(filesRes.status).toBe(200);
+    expect(filesRes.body).toEqual({
+      v: 1,
+      workspaceCwd: '/work/main',
+      available: true,
+      files: [
+        {
+          path: 'src/a.ts',
+          additions: 10,
+          deletions: 2,
+          viewedState: 'VIEWED',
+        },
+        {
+          path: 'src/b.ts',
+          additions: 4,
+          deletions: 1,
+          viewedState: 'DISMISSED',
+        },
+      ],
+      hiddenCount: 0,
+      additions: 14,
+      deletions: 3,
+      headSha: HEAD_SHA,
+      prNodeId: 'PR_kwDO42',
+      viewedStateStatus: 'available',
+    });
+    expect(filesRes.body).not.toHaveProperty('prUrl');
+
+    // Subsequent POST /files/viewed reuses cached PR node ID without re-resolving URL.
+    const postRes = await request(app)
+      .post('/workspaces/primary/github/prs/42/files/viewed')
+      .send({ path: 'src/b.ts', viewed: true });
+    expect(postRes.status).toBe(200);
+    expect(postRes.body).toEqual({
+      v: 1,
+      workspaceCwd: '/work/main',
+      prNumber: 42,
+      prNodeId: 'PR_kwDO42',
+      path: 'src/b.ts',
+      viewed: true,
+      viewedState: 'VIEWED',
+    });
+    expect(resolvePullRequestUrl).not.toHaveBeenCalled();
+    expect(setFileViewedState).toHaveBeenCalledWith(
+      'https://github.com/org/repo/pull/42',
+      '/work/main',
+      {
+        path: 'src/b.ts',
+        viewed: true,
+        prNodeId: 'PR_kwDO42',
+        env: {},
+      },
+    );
+    expect(mutateCalls).toContainEqual({ strict: true });
+  });
+
+  it('degrades GET /files gracefully to viewedStateStatus=unavailable on viewed-state failure or headSha mismatch', async () => {
+    fetchGitHubPullRequestFilesMock.mockResolvedValue({
+      kind: 'ok',
+      files: {
+        files: [{ path: 'src/a.ts', additions: 2, deletions: 0 }],
+        hiddenCount: 0,
+        additions: 2,
+        deletions: 0,
+        headSha: HEAD_SHA,
+      },
+    });
+
+    const fetchViewedFiles = vi
+      .fn()
+      .mockResolvedValueOnce({
+        kind: 'error',
+        reason: 'rate_limited',
+        message: 'rate limited',
+      })
+      .mockResolvedValueOnce({
+        kind: 'ok',
+        snapshot: {
+          prNodeId: 'PR_kwDO42',
+          url: 'https://github.com/org/repo/pull/42',
+          headSha: OTHER_SHA,
+          files: [{ path: 'src/a.ts', viewedState: 'DISMISSED' }],
+          truncated: false,
+        },
+      });
+
+    const { app } = makeApp({ fetchViewedFiles });
+
+    const r1 = await request(app).get(
+      '/workspaces/primary/github/prs/42/files',
+    );
+    expect(r1.status).toBe(200);
+    expect(r1.body.viewedStateStatus).toBe('unavailable');
+    expect(r1.body.files[0]).toEqual({
+      path: 'src/a.ts',
+      additions: 2,
+      deletions: 0,
+    });
+
+    const r2 = await request(app).get(
+      '/workspaces/primary/github/prs/42/files',
+    );
+    expect(r2.status).toBe(200);
+    expect(r2.body.viewedStateStatus).toBe('unavailable');
+    expect(r2.body.files[0].viewedState).toBeUndefined();
+  });
+
+  it('enforces workspace trust, unknown-workspace isolation, and closed generationGuard on POST /files/viewed', async () => {
+    const guard = createWorkspaceGenerationGuard();
+    guard.close();
+    const setFileViewedState = vi.fn();
+    const { app } = makeApp({
+      runtimes: [
+        makeRuntime('primary', '/work/main', true),
+        makeRuntime('untrusted', '/work/untrusted', false),
+        makeRuntime('closed', '/work/closed', true, { generationGuard: guard }),
+      ],
+      deps: { setFileViewedState },
+    });
+
+    const untrustedRes = await request(app)
+      .post('/workspaces/untrusted/github/prs/42/files/viewed')
+      .send({ path: 'src/a.ts', viewed: true });
+    expect(untrustedRes.status).toBe(403);
+    expect(untrustedRes.body.code).toBe('untrusted_workspace');
+
+    const unknownRes = await request(app)
+      .post('/workspaces/does-not-exist/github/prs/42/files/viewed')
+      .send({ path: 'src/a.ts', viewed: true });
+    expect(unknownRes.status).toBe(400);
+    expect(unknownRes.body.code).toBe('workspace_mismatch');
+
+    const closedRes = await request(app)
+      .post('/workspaces/closed/github/prs/42/files/viewed')
+      .send({ path: 'src/a.ts', viewed: true });
+    expect(closedRes.status).toBe(503);
+
+    expect(setFileViewedState).not.toHaveBeenCalled();
+  });
+
+  it('validates body keys strictly (rejecting client prNodeId/cwd/sessionId) and enforces host trust', async () => {
+    const setFileViewedState = vi.fn().mockResolvedValue({
+      kind: 'ok',
+      path: 'src/a.ts',
+      viewed: false,
+      viewedState: 'UNVIEWED',
+      prNodeId: 'PR_GHE_42',
+    });
+    const isAllowedHost = vi.fn(
+      async (host: string) => host === 'ghe.corp.example',
+    );
+    const getRemoteWebUrl = vi
+      .fn()
+      .mockResolvedValue('https://ghe.corp.example/org/repo');
+
+    const { app } = makeApp({
+      deps: { setFileViewedState, isAllowedHost, getRemoteWebUrl },
+    });
+
+    // Unknown keys (including prNodeId, cwd, sessionId) must be rejected.
+    for (const badBody of [
+      { path: 'src/a.ts', viewed: true, prNodeId: 'PR_FORGED' },
+      { path: 'src/a.ts', viewed: true, cwd: '/offline/worktree' },
+      { path: 'src/a.ts', viewed: true, sessionId: 'sess-1' },
+      { path: '', viewed: true },
+      { path: 'src/a.ts', viewed: 'yes' },
+    ]) {
+      const r = await request(app)
+        .post('/workspaces/primary/github/prs/42/files/viewed')
+        .send(badBody);
+      expect(r.status).toBe(400);
+      expect(r.body.code).toBe('invalid_pr_action');
+    }
+
+    const badNum = await request(app)
+      .post('/workspaces/primary/github/prs/0/files/viewed')
+      .send({ path: 'src/a.ts', viewed: true });
+    expect(badNum.status).toBe(400);
+    expect(badNum.body.code).toBe('invalid_pr_number');
+
+    // Untrusted cross-host repo rejected.
+    const untrustedHost = await request(app)
+      .post('/workspaces/primary/github/prs/42/files/viewed')
+      .send({ path: 'src/a.ts', viewed: true, repo: 'evil.example/org/repo' });
+    expect(untrustedHost.status).toBe(400);
+    expect(untrustedHost.body.code).toBe('invalid_pr_reference');
+
+    // Hostless repo rejected when workspace remote is non-github.com.
+    const hostlessOnGhe = await request(app)
+      .post('/workspaces/primary/github/prs/42/files/viewed')
+      .send({ path: 'src/a.ts', viewed: true, repo: 'org/repo' });
+    expect(hostlessOnGhe.status).toBe(400);
+    expect(hostlessOnGhe.body.code).toBe('invalid_pr_reference');
+
+    // Explicit allowed GHE host succeeds directly without dropping host.
+    const okGhe = await request(app)
+      .post('/workspaces/primary/github/prs/42/files/viewed')
+      .send({
+        path: 'src/a.ts',
+        viewed: false,
+        repo: 'ghe.corp.example/org/repo',
+      });
+    expect(okGhe.status).toBe(200);
+    expect(setFileViewedState).toHaveBeenCalledWith(
+      'https://ghe.corp.example/org/repo/pull/42',
+      '/work/main',
+      { path: 'src/a.ts', viewed: false, prNodeId: 'PR_kwDO42', env: {} },
+    );
+  });
+
+  it('evicts stale cached prNodeId on not_found and retries once with fresh resolution', async () => {
+    const prNodeIdCache = createPrNodeIdCache();
+    const resolvePullRequestUrl = vi.fn().mockResolvedValue({
+      kind: 'ok',
+      url: 'https://github.com/org/repo/pull/42',
+      host: 'github.com',
+      number: 42,
+    });
+    const setFileViewedState = vi
+      .fn()
+      .mockResolvedValueOnce({
+        kind: 'error',
+        reason: 'not_found',
+        message: 'Could not resolve to a node',
+      })
+      .mockResolvedValueOnce({
+        kind: 'ok',
+        path: 'src/a.ts',
+        viewed: true,
+        viewedState: 'VIEWED',
+        prNodeId: 'PR_FRESH_42',
+      });
+    const isAllowedHost = vi.fn().mockResolvedValue(true);
+
+    const { app } = makeApp({
+      deps: {
+        prNodeIdCache,
+        resolvePullRequestUrl,
+        setFileViewedState,
+        isAllowedHost,
+      },
+    });
+
+    // Seed stale node ID via GET /files.
+    fetchGitHubPullRequestFilesMock.mockResolvedValueOnce({
+      kind: 'ok',
+      files: {
+        files: [{ path: 'src/a.ts', additions: 1, deletions: 0 }],
+        hiddenCount: 0,
+        additions: 1,
+        deletions: 0,
+        headSha: HEAD_SHA,
+      },
+    });
+    const appWithWarmCache = makeApp({
+      fetchViewedFiles: vi.fn().mockResolvedValue({
+        kind: 'ok',
+        snapshot: {
+          prNodeId: 'PR_STALE_42',
+          url: 'https://github.com/org/repo/pull/42',
+          headSha: HEAD_SHA,
+          files: [{ path: 'src/a.ts', viewedState: 'UNVIEWED' }],
+          truncated: false,
+        },
+      }),
+      deps: {
+        prNodeIdCache,
+        resolvePullRequestUrl,
+        setFileViewedState,
+        isAllowedHost,
+      },
+    }).app;
+    await request(appWithWarmCache).get(
+      '/workspaces/primary/github/prs/42/files',
+    );
+
+    const res = await request(app)
+      .post('/workspaces/primary/github/prs/42/files/viewed')
+      .send({ path: 'src/a.ts', viewed: true });
+    expect(res.status).toBe(200);
+    expect(res.body.prNodeId).toBe('PR_FRESH_42');
+    expect(setFileViewedState).toHaveBeenCalledTimes(2);
+    expect(resolvePullRequestUrl).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects repo conflicts and disallowed cached or freshly resolved hosts without mutating', async () => {
+    const prNodeIdCache = createPrNodeIdCache();
+    const setFileViewedState = vi.fn().mockResolvedValue({
+      kind: 'ok',
+      path: 'src/a.ts',
+      viewed: true,
+      viewedState: 'VIEWED',
+      prNodeId: 'PR_EVIL_42',
+    });
+    const resolvePullRequestUrl = vi.fn().mockResolvedValue({
+      kind: 'ok',
+      url: 'https://evil.example/org/repo/pull/42',
+      host: 'evil.example',
+      number: 42,
+    });
+    const isAllowedHost = vi.fn(async (host: string) => host === 'github.com');
+
+    fetchGitHubPullRequestFilesMock.mockResolvedValueOnce({
+      kind: 'ok',
+      files: {
+        files: [{ path: 'src/a.ts', additions: 1, deletions: 0 }],
+        hiddenCount: 0,
+        additions: 1,
+        deletions: 0,
+        headSha: HEAD_SHA,
+      },
+    });
+    const warmApp = makeApp({
+      fetchViewedFiles: vi.fn().mockResolvedValue({
+        kind: 'ok',
+        snapshot: {
+          prNodeId: 'PR_EVIL_42',
+          url: 'https://evil.example/org/repo/pull/42',
+          headSha: HEAD_SHA,
+          files: [{ path: 'src/a.ts', viewedState: 'UNVIEWED' }],
+          truncated: false,
+        },
+      }),
+      deps: {
+        prNodeIdCache,
+        resolvePullRequestUrl,
+        setFileViewedState,
+        isAllowedHost,
+      },
+    }).app;
+    await request(warmApp).get('/workspaces/primary/github/prs/42/files');
+
+    const { app } = makeApp({
+      deps: {
+        prNodeIdCache,
+        resolvePullRequestUrl,
+        setFileViewedState,
+        isAllowedHost,
+      },
+    });
+
+    const conflict = await request(app)
+      .post(
+        '/workspaces/primary/github/prs/42/files/viewed?repo=QwenLM/qwen-code',
+      )
+      .send({
+        path: 'src/a.ts',
+        viewed: true,
+        repo: 'other/repo',
+      });
+    expect(conflict.status).toBe(400);
+    expect(conflict.body.code).toBe('invalid_pr_reference');
+
+    // Cached host is no longer allowed: entry is evicted and refused.
+    const cachedDenied = await request(app)
+      .post('/workspaces/primary/github/prs/42/files/viewed')
+      .send({ path: 'src/a.ts', viewed: true });
+    expect(cachedDenied.status).toBe(400);
+    expect(cachedDenied.body.code).toBe('invalid_pr_reference');
+    expect(resolvePullRequestUrl).not.toHaveBeenCalled();
+
+    // Cache is now empty: fresh resolution yields a disallowed host and is
+    // refused before any mutation call.
+    const freshDenied = await request(app)
+      .post('/workspaces/primary/github/prs/42/files/viewed')
+      .send({ path: 'src/a.ts', viewed: true });
+    expect(freshDenied.status).toBe(400);
+    expect(freshDenied.body.code).toBe('invalid_pr_reference');
+    expect(resolvePullRequestUrl).toHaveBeenCalledTimes(1);
+    expect(setFileViewedState).not.toHaveBeenCalled();
+  });
+
+  it('maps forbidden, unprocessable, rate_limited, timed_out, and network errors accurately', async () => {
+    const cases = [
+      { reason: 'forbidden', status: 403, code: 'pr_action_forbidden' },
+      { reason: 'unprocessable', status: 422, code: 'pr_action_unprocessable' },
+      {
+        reason: 'rate_limited',
+        status: 503,
+        code: 'github_rate_limited',
+        retryable: true,
+      },
+      {
+        reason: 'timed_out',
+        status: 503,
+        code: 'github_timeout',
+        retryable: false,
+      },
+      {
+        reason: 'cli_unavailable',
+        status: 502,
+        code: 'github_cli_unavailable',
+      },
+      { reason: 'failed', status: 502, code: 'github_action_failed' },
+    ] as const;
+
+    for (const c of cases) {
+      const { app } = makeApp({
+        deps: {
+          isAllowedHost: vi.fn().mockResolvedValue(true),
+          setFileViewedState: vi.fn().mockResolvedValue({
+            kind: 'error',
+            reason: c.reason,
+            message: `simulated ${c.reason}`,
+          }),
+        },
+      });
+      const res = await request(app)
+        .post('/workspaces/primary/github/prs/42/files/viewed')
+        .send({
+          path: 'src/a.ts',
+          viewed: true,
+          repo: 'github.com/org/repo',
+        });
+      expect(res.status).toBe(c.status);
+      expect(res.body.code).toBe(c.code);
+      if ('retryable' in c) {
+        expect(res.body.retryable).toBe(c.retryable);
+      }
+    }
+  });
+
+  it('keys warmed node IDs by the resolved read root so a nested repo cannot poison workspace-root writes', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pr-viewed-root-'));
+    const nestedPath = path.join(root, 'nested');
+    fs.mkdirSync(nestedPath);
+    const nested = fs.realpathSync(nestedPath);
+    try {
+      fetchGitHubPullRequestFilesMock.mockReset();
+      fetchGitHubPullRequestFilesMock.mockResolvedValue({
+        kind: 'ok',
+        files: {
+          files: [{ path: 'README.md', additions: 1, deletions: 0 }],
+          hiddenCount: 0,
+          additions: 1,
+          deletions: 0,
+          headSha: HEAD_SHA,
+        },
+      });
+      const fetchViewedFiles = vi.fn(async (readCwd: string) => ({
+        kind: 'ok' as const,
+        snapshot: {
+          prNodeId: readCwd === nested ? 'PR_NESTED' : 'PR_PARENT',
+          url: 'https://github.com/org/repo/pull/42',
+          headSha: HEAD_SHA,
+          files: [{ path: 'README.md', viewedState: 'UNVIEWED' as const }],
+          truncated: false,
+        },
+      }));
+      const setFileViewedState = vi.fn().mockResolvedValue({
+        kind: 'ok',
+        path: 'README.md',
+        viewed: true,
+        viewedState: 'VIEWED',
+        prNodeId: 'PR_PARENT',
+      });
+      const { app } = makeApp({
+        runtimes: [
+          makeRuntime('primary', root, true),
+          makeRuntime('untrusted', '/work/untrusted', false),
+        ],
+        fetchViewedFiles,
+        deps: {
+          setFileViewedState,
+          isAllowedHost: vi.fn().mockResolvedValue(true),
+        },
+      });
+
+      const parentRes = await request(app).get(
+        '/workspaces/primary/github/prs/42/files',
+      );
+      expect(parentRes.status).toBe(200);
+      const nestedRes = await request(app).get(
+        `/workspaces/primary/github/prs/42/files?cwd=${encodeURIComponent(nested)}`,
+      );
+      expect(nestedRes.status).toBe(200);
+      expect(fetchViewedFiles).toHaveBeenCalledTimes(2);
+
+      const postRes = await request(app)
+        .post('/workspaces/primary/github/prs/42/files/viewed')
+        .send({ path: 'README.md', viewed: true });
+      expect(postRes.status).toBe(200);
+      expect(setFileViewedState).toHaveBeenCalledWith(
+        'https://github.com/org/repo/pull/42',
+        root,
+        expect.objectContaining({
+          path: 'README.md',
+          viewed: true,
+          prNodeId: 'PR_PARENT',
+        }),
+      );
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('does not start the GitHub mutation when the workspace closes during node ID resolution', async () => {
+    const guard = createWorkspaceGenerationGuard();
+    const resolvePrNodeId = vi.fn(async () => {
+      guard.close();
+      return { kind: 'ok' as const, prNodeId: 'PR_LATE' };
+    });
+    const setFileViewedState = vi.fn();
+    const { app } = makeApp({
+      runtimes: [
+        makeRuntime('primary', '/work/main', true, {
+          generationGuard: guard,
+        }),
+        makeRuntime('untrusted', '/work/untrusted', false),
+      ],
+      deps: {
+        resolvePrNodeId,
+        setFileViewedState,
+        isAllowedHost: vi.fn().mockResolvedValue(true),
+      },
+    });
+
+    const res = await request(app)
+      .post('/workspaces/primary/github/prs/42/files/viewed')
+      .send({
+        path: 'src/a.ts',
+        viewed: true,
+        repo: 'github.com/org/repo',
+      });
+    expect(res.status).toBe(503);
+    expect(resolvePrNodeId).toHaveBeenCalledTimes(1);
+    expect(setFileViewedState).not.toHaveBeenCalled();
+  });
+
+  it('aborts optional viewed-state enrichment at its deadline and returns the base file list', async () => {
+    fetchGitHubPullRequestFilesMock.mockReset();
+    fetchGitHubPullRequestFilesMock.mockResolvedValue({
+      kind: 'ok',
+      files: {
+        files: [{ path: 'src/a.ts', additions: 10, deletions: 2 }],
+        hiddenCount: 0,
+        additions: 10,
+        deletions: 2,
+        headSha: HEAD_SHA,
+      },
+    });
+    let seenSignal: AbortSignal | undefined;
+    const fetchViewedFiles = vi.fn(
+      (_cwd: string, _number: number, options?: { signal?: AbortSignal }) => {
+        seenSignal = options?.signal;
+        return new Promise<never>(() => undefined);
+      },
+    );
+    const { app } = makeApp({
+      fetchViewedFiles,
+      viewedFilesEnrichmentBudgetMs: 60,
+    });
+
+    const startedAt = Date.now();
+    const res = await request(app).get(
+      '/workspaces/primary/github/prs/42/files',
+    );
+    expect(res.status).toBe(200);
+    expect(res.body.viewedStateStatus).toBe('unavailable');
+    expect(res.body.files).toEqual([
+      { path: 'src/a.ts', additions: 10, deletions: 2 },
+    ]);
+    expect(seenSignal?.aborted).toBe(true);
+    expect(Date.now() - startedAt).toBeLessThan(1500);
+  });
+
+  it('skips optional viewed-state enrichment when the base file read already used the budget', async () => {
+    fetchGitHubPullRequestFilesMock.mockReset();
+    fetchGitHubPullRequestFilesMock.mockImplementation(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 120));
+      return {
+        kind: 'ok',
+        files: {
+          files: [{ path: 'src/a.ts', additions: 10, deletions: 2 }],
+          hiddenCount: 0,
+          additions: 10,
+          deletions: 2,
+          headSha: HEAD_SHA,
+        },
+      };
+    });
+    const fetchViewedFiles = vi.fn();
+    const { app } = makeApp({
+      fetchViewedFiles,
+      viewedFilesEnrichmentBudgetMs: 40,
+    });
+
+    const res = await request(app).get(
+      '/workspaces/primary/github/prs/42/files',
+    );
+    expect(res.status).toBe(200);
+    expect(res.body.viewedStateStatus).toBe('unavailable');
+    expect(fetchViewedFiles).not.toHaveBeenCalled();
+  });
+});
