@@ -17,6 +17,7 @@ import {
   formatModelHealthCompact,
   formatModelHealthMetric,
   formatModelHealthTooltip,
+  isBaselineOnlyModelHealth,
   sortModelsByHealthFlat,
   type ModelPickerSortMode,
   type WebShellModelRouteHealth,
@@ -194,15 +195,23 @@ export function ModelHealthMetaRow({
 }) {
   const summary = formatModelHealthMetric(health, language);
   if (!summary) return null;
+  const baselineOnly = isBaselineOnlyModelHealth(health);
   return (
     <span
-      className={styles.modelHealthMeta}
+      className={`${styles.modelHealthMeta} ${
+        baselineOnly ? styles.modelHealthMetaBaseline : ''
+      }`}
       data-web-shell-model-health-meta=""
       data-web-shell-model-health-status={health.status}
       data-web-shell-model-health-source={health.source}
+      data-web-shell-model-health-baseline={baselineOnly ? 'true' : undefined}
     >
       <span
-        className={`${styles.modelHealthDot} ${healthDotToneClass(health.status)}`}
+        className={`${styles.modelHealthDot} ${
+          baselineOnly
+            ? styles.modelHealthDotBaseline
+            : healthDotToneClass(health.status)
+        }`}
         aria-hidden="true"
       />
       <span className={styles.modelHealthMetaText}>{summary}</span>
