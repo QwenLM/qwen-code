@@ -15,6 +15,7 @@ import {
   isCompletedAskUserQuestion,
   toolContainsCallId,
 } from '../components/messages/toolFormatting';
+import { getMcpAppDisplay } from '../components/messages/McpApp';
 import type { DisplayItem } from '../components/MessageList';
 import type { ChatNoiseMode } from './chat-noise-mode';
 
@@ -42,6 +43,10 @@ export type ParallelAgentsDisplayItem = Extract<
 export type ToolGroupMessageItem = MessageDisplayItem & {
   message: Extract<Message, { role: 'tool_group' }>;
 };
+type ToolGroupThought = NonNullable<
+  Extract<Message, { role: 'tool_group' }>['thoughts']
+>[number];
+type ThinkingMessage = Extract<Message, { role: 'thinking' }>;
 
 export function toolHasAskUserQuestion(tool: ACPToolCall): boolean {
   if (
@@ -63,6 +68,11 @@ export function toolIsRunning(tool: ACPToolCall): boolean {
   return tool.subTools?.some((sub) => toolIsRunning(sub)) ?? false;
 }
 
+function toolHasMcpAppResult(tool: ACPToolCall): boolean {
+  if (getMcpAppDisplay(tool.rawOutput) !== undefined) return true;
+  return tool.subTools?.some((sub) => toolHasMcpAppResult(sub)) ?? false;
+}
+
 export function isToolExemptFromNoise(
   tool: ACPToolCall,
   pendingApprovalCallId?: string | null,
@@ -73,7 +83,11 @@ export function isToolExemptFromNoise(
   ) {
     return true;
   }
-  return toolHasAskUserQuestion(tool) || toolHasFailure(tool);
+  return (
+    toolHasAskUserQuestion(tool) ||
+    toolHasFailure(tool) ||
+    toolHasMcpAppResult(tool)
+  );
 }
 
 export function isErrorSystemMessage(message: Message): boolean {
@@ -131,6 +145,28 @@ function recordsOverlap(
   return itemRecords.some((id) => targetRecords.includes(id));
 }
 
+// Records live on the node that owns the call: a parent agent's records
+// exclude its sub-agent blocks, so a nested call id must be checked against
+// the sub-node's own records (id-only when the node carries none).
+function toolOwningNodeMatchesCallId(
+  tool: ACPToolCall,
+  callId: string,
+  records?: readonly string[],
+): boolean {
+  if (tool.callId === callId) {
+    return (
+      !records?.length ||
+      !tool.sourceRecordIds?.length ||
+      tool.sourceRecordIds.some((id) => records.includes(id))
+    );
+  }
+  return (
+    tool.subTools?.some((sub) =>
+      toolOwningNodeMatchesCallId(sub, callId, records),
+    ) ?? false
+  );
+}
+
 function toolMatchesRevealTarget(
   tool: ACPToolCall,
   parentMessageId: string | undefined,
@@ -138,18 +174,21 @@ function toolMatchesRevealTarget(
   target: NoiseRevealTarget,
 ): boolean {
   if (target.callId) {
-    if (!toolContainsCallId(tool, target.callId)) return false;
-    return (
-      !target.records?.length ||
-      recordsOverlap(tool.sourceRecordIds, target.records) ||
-      recordsOverlap(parentRecords, target.records)
-    );
+    return toolOwningNodeMatchesCallId(tool, target.callId, target.records);
   }
   if (parentMessageId && target.messageId === parentMessageId) return true;
   if (target.records?.length) {
+    if (tool.sourceRecordIds?.length) {
+      if (tool.sourceRecordIds.some((id) => target.records!.includes(id))) {
+        return true;
+      }
+    } else if (parentRecords?.some((id) => target.records!.includes(id))) {
+      return true;
+    }
     return (
-      recordsOverlap(tool.sourceRecordIds, target.records) ||
-      recordsOverlap(parentRecords, target.records)
+      tool.subTools?.some((sub) =>
+        toolMatchesRevealTarget(sub, undefined, undefined, target),
+      ) ?? false
     );
   }
   return false;
@@ -164,6 +203,31 @@ function isToolRevealed(
   if (!revealedTargets?.length) return false;
   return revealedTargets.some((target) =>
     toolMatchesRevealTarget(tool, parentMessageId, parentRecords, target),
+  );
+}
+
+function thoughtMatchesRevealTarget(
+  thought: ToolGroupThought,
+  target: NoiseRevealTarget,
+): boolean {
+  if (target.callId) return false;
+  if (target.messageId && thought.id === target.messageId) return true;
+  if (target.records?.length) {
+    return (
+      !!thought.sourceRecordIds?.length &&
+      thought.sourceRecordIds.some((id) => target.records!.includes(id))
+    );
+  }
+  return false;
+}
+
+function isThoughtRevealed(
+  thought: ToolGroupThought,
+  revealedTargets: readonly NoiseRevealTarget[] | undefined,
+): boolean {
+  if (!revealedTargets?.length) return false;
+  return revealedTargets.some((target) =>
+    thoughtMatchesRevealTarget(thought, target),
   );
 }
 
@@ -183,7 +247,17 @@ export function isDisplayItemRevealed(
           toolMatchesRevealTarget(tool, message.id, messageRecords, target),
         );
       }
-      if (target.messageId && message.id === target.messageId) return true;
+      if (target.messageId) {
+        if (message.id === target.messageId) return true;
+        if (
+          message.role === 'tool_group' &&
+          message.thoughts?.some((thought) =>
+            thoughtMatchesRevealTarget(thought, target),
+          )
+        ) {
+          return true;
+        }
+      }
       if (target.records?.length && messageRecords?.length) {
         return recordsOverlap(messageRecords, target.records);
       }
@@ -203,46 +277,73 @@ export function isDisplayItemRevealed(
 export function isTargetFullyVisible(
   visibleItems: readonly DisplayItem[],
   target: NoiseRevealTarget,
+  sourceItems?: readonly DisplayItem[],
 ): boolean {
   if (target.callId) {
     return visibleItems.some((item) => {
       if (item.type === 'message' && item.message.role === 'tool_group') {
-        const messageRecords = item.message.sourceRecordIds;
-        return item.message.tools.some(
-          (tool) =>
-            toolContainsCallId(tool, target.callId!) &&
-            (!target.records?.length ||
-              recordsOverlap(tool.sourceRecordIds, target.records) ||
-              recordsOverlap(messageRecords, target.records)),
+        return item.message.tools.some((tool) =>
+          toolOwningNodeMatchesCallId(tool, target.callId!, target.records),
         );
       }
       if (item.type === 'parallel_agents') {
-        return item.agents.some(
-          (agent) =>
-            toolContainsCallId(agent, target.callId!) &&
-            (!target.records?.length ||
-              recordsOverlap(agent.sourceRecordIds, target.records)),
+        return item.agents.some((agent) =>
+          toolOwningNodeMatchesCallId(agent, target.callId!, target.records),
         );
       }
       return false;
     });
   }
-  return visibleItems.some((item) => {
-    if (item.type === 'message' && target.messageId) {
+  if (target.messageId) {
+    const exactVisible = visibleItems.some((item) => {
+      if (item.type !== 'message') return false;
       if (item.message.id === target.messageId) return true;
-    }
-    if (target.records?.length) {
-      if (item.type === 'message' && 'sourceRecordIds' in item.message) {
-        return recordsOverlap(item.message.sourceRecordIds, target.records);
+      return (
+        item.message.role === 'tool_group' &&
+        item.message.thoughts?.some(
+          (thought) => thought.id === target.messageId,
+        ) === true
+      );
+    });
+    if (exactVisible) return true;
+    if (!sourceItems) return false;
+    const targetInSource = sourceItems.some((item) => {
+      if (item.type !== 'message') return false;
+      if (item.message.id === target.messageId) return true;
+      return (
+        item.message.role === 'tool_group' &&
+        item.message.thoughts?.some(
+          (thought) => thought.id === target.messageId,
+        ) === true
+      );
+    });
+    if (targetInSource) return false;
+  }
+  if (target.records?.length) {
+    return visibleItems.some((item) => {
+      if (item.type === 'message') {
+        if (
+          'sourceRecordIds' in item.message &&
+          recordsOverlap(item.message.sourceRecordIds, target.records)
+        ) {
+          return true;
+        }
+        return (
+          item.message.role === 'tool_group' &&
+          item.message.thoughts?.some((thought) =>
+            recordsOverlap(thought.sourceRecordIds, target.records),
+          ) === true
+        );
       }
       if (item.type === 'parallel_agents') {
         return item.agents.some((agent) =>
           recordsOverlap(agent.sourceRecordIds, target.records),
         );
       }
-    }
-    return false;
-  });
+      return false;
+    });
+  }
+  return false;
 }
 
 function shouldKeepTool(
@@ -263,7 +364,32 @@ function shouldKeepTool(
   return false;
 }
 
-export function filterToolGroupItem(
+function thoughtToDisplayItem(
+  item: ToolGroupMessageItem,
+  thought: ToolGroupThought,
+  index: number,
+): DisplayItem {
+  const id = thought.id ?? `${item.message.id}:thought:${index}`;
+  const message: ThinkingMessage = {
+    id,
+    role: 'thinking',
+    content: thought.content,
+    ...(thought.isStreaming ? { isStreaming: true } : {}),
+    ...(thought.parentToolCallId
+      ? { parentToolCallId: thought.parentToolCallId }
+      : {}),
+    ...(thought.sourceRecordIds?.length
+      ? { sourceRecordIds: thought.sourceRecordIds }
+      : {}),
+    ...(thought.segmentId ? { segmentId: thought.segmentId } : {}),
+    ...(item.message.timestamp !== undefined
+      ? { timestamp: item.message.timestamp }
+      : {}),
+  };
+  return { type: 'message', key: `thought:${id}`, message };
+}
+
+export function filterToolGroupItems(
   item: ToolGroupMessageItem,
   {
     mode,
@@ -278,9 +404,9 @@ export function filterToolGroupItem(
     stripNonStreamingThoughts: boolean;
     exemptOnly?: boolean;
   },
-): ToolGroupMessageItem | null {
+): DisplayItem[] {
   const { message } = item;
-  const kept = message.tools.filter((tool) =>
+  const keptTools = message.tools.filter((tool) =>
     shouldKeepTool(
       tool,
       mode,
@@ -291,33 +417,74 @@ export function filterToolGroupItem(
       exemptOnly,
     ),
   );
-  if (kept.length === 0) return null;
-
-  const nextThoughts =
-    stripNonStreamingThoughts && message.thoughts
-      ? message.thoughts.filter((thought) => thought.isStreaming)
-      : message.thoughts;
-  const thoughtsChanged =
-    stripNonStreamingThoughts &&
-    message.thoughts !== undefined &&
-    (nextThoughts?.length ?? 0) !== message.thoughts.length;
-
-  if (kept.length === message.tools.length && !thoughtsChanged) {
-    return item;
+  const originalThoughts = message.thoughts ?? [];
+  const keptToolIds = new Set(keptTools.map((tool) => tool.callId));
+  const keptThoughts: ToolGroupThought[] = [];
+  for (const thought of originalThoughts) {
+    const keepThought = stripNonStreamingThoughts
+      ? Boolean(thought.isStreaming) ||
+        isThoughtRevealed(thought, revealedTargets)
+      : true;
+    if (!keepThought) continue;
+    if (
+      thought.beforeToolCallId === undefined ||
+      keptToolIds.has(thought.beforeToolCallId)
+    ) {
+      keptThoughts.push(thought);
+      continue;
+    }
+    const originalIdx = message.tools.findIndex(
+      (tool) => tool.callId === thought.beforeToolCallId,
+    );
+    const nextKept =
+      originalIdx >= 0
+        ? message.tools
+            .slice(originalIdx + 1)
+            .find((tool) => keptToolIds.has(tool.callId))
+        : undefined;
+    if (nextKept) {
+      keptThoughts.push({ ...thought, beforeToolCallId: nextKept.callId });
+    } else {
+      const { beforeToolCallId: _removed, ...rest } = thought;
+      void _removed;
+      keptThoughts.push(rest);
+    }
   }
 
-  return {
-    ...item,
-    message: {
-      ...message,
-      tools: kept,
-      ...(thoughtsChanged
-        ? nextThoughts && nextThoughts.length > 0
-          ? { thoughts: nextThoughts }
-          : { thoughts: undefined }
-        : {}),
-    },
-  };
+  if (keptTools.length > 0) {
+    const toolsChanged = keptTools.length !== message.tools.length;
+    const thoughtsChanged =
+      message.thoughts !== undefined &&
+      (keptThoughts.length !== originalThoughts.length ||
+        keptThoughts.some(
+          (thought, index) => thought !== originalThoughts[index],
+        ));
+    if (!toolsChanged && !thoughtsChanged) return [item];
+    return [
+      {
+        ...item,
+        message: {
+          ...message,
+          tools: keptTools,
+          ...(keptThoughts.length > 0
+            ? { thoughts: keptThoughts }
+            : message.thoughts !== undefined
+              ? { thoughts: undefined }
+              : {}),
+        },
+      },
+    ];
+  }
+
+  if (exemptOnly) return [];
+  const standaloneThoughts = stripNonStreamingThoughts
+    ? keptThoughts.filter((thought) =>
+        isThoughtRevealed(thought, revealedTargets),
+      )
+    : keptThoughts;
+  return standaloneThoughts.map((thought, index) =>
+    thoughtToDisplayItem(item, thought, index),
+  );
 }
 
 export function filterParallelAgentsItem(

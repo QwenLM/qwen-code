@@ -80,6 +80,52 @@ describe('chat-noise-mode persistence', () => {
     expect(readChatNoiseMode()).toBe('zen');
   });
 
+  it('keeps same-page readers on the memory override when setItem fails but getItem still returns the stale value', () => {
+    localStorage.setItem(CHAT_NOISE_MODE_STORAGE_KEY, 'show-all');
+    const seen: string[] = [];
+    const unsubscribe = subscribeChatNoiseMode(() => {
+      seen.push(readChatNoiseMode());
+    });
+    const setItemSpy = vi
+      .spyOn(Storage.prototype, 'setItem')
+      .mockImplementation(() => {
+        throw new DOMException('quota exceeded', 'QuotaExceededError');
+      });
+    try {
+      expect(writeChatNoiseMode('zen')).toBe('zen');
+      expect(readChatNoiseMode()).toBe('zen');
+      expect(seen).toEqual(['zen']);
+      expect(localStorage.getItem(CHAT_NOISE_MODE_STORAGE_KEY)).toBe(
+        'show-all',
+      );
+
+      setItemSpy.mockRestore();
+      localStorage.setItem(CHAT_NOISE_MODE_STORAGE_KEY, 'hide-all');
+      window.dispatchEvent(
+        new StorageEvent('storage', {
+          key: CHAT_NOISE_MODE_STORAGE_KEY,
+          newValue: 'hide-all',
+        }),
+      );
+      expect(readChatNoiseMode()).toBe('hide-all');
+
+      const setItemAudit = vi
+        .spyOn(Storage.prototype, 'setItem')
+        .mockImplementation(() => {
+          throw new DOMException('quota exceeded', 'QuotaExceededError');
+        });
+      writeChatNoiseMode('hide-successful');
+      expect(readChatNoiseMode()).toBe('hide-successful');
+      setItemAudit.mockRestore();
+      writeChatNoiseMode('zen');
+      expect(localStorage.getItem(CHAT_NOISE_MODE_STORAGE_KEY)).toBe('zen');
+      expect(readChatNoiseMode()).toBe('zen');
+    } finally {
+      setItemSpy.mockRestore();
+      unsubscribe();
+    }
+  });
+
   it('syncs cross-tab updates via window storage events', () => {
     const listener = vi.fn();
     const unsubscribe = subscribeChatNoiseMode(listener);

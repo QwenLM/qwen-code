@@ -11,7 +11,7 @@ import type { ChatNoiseMode } from './chat-noise-mode';
 import { applyZenMode } from './chat-noise-zen';
 import {
   filterParallelAgentsItem,
-  filterToolGroupItem,
+  filterToolGroupItems,
   findTurnAnswerRange,
   hasPendingApprovalOrQuestion,
   isAgentDirectReply,
@@ -66,15 +66,15 @@ function isFoldableStepCandidate(item: DisplayItem): boolean {
   }
 }
 
-function filterToolLikeItem(
+function filterToolLikeItems(
   item: DisplayItem,
   mode: ChatNoiseMode,
   pendingApprovalCallId: string | null | undefined,
   revealedTargets: readonly NoiseRevealTarget[] | undefined,
   exemptOnly = false,
-): DisplayItem | null {
+): DisplayItem[] {
   if (item.type === 'message' && item.message.role === 'tool_group') {
-    return filterToolGroupItem(item as ToolGroupMessageItem, {
+    return filterToolGroupItems(item as ToolGroupMessageItem, {
       mode,
       pendingApprovalCallId,
       revealedTargets,
@@ -83,37 +83,42 @@ function filterToolLikeItem(
     });
   }
   if (item.type === 'parallel_agents') {
-    return filterParallelAgentsItem(item, {
+    const filtered = filterParallelAgentsItem(item, {
       mode,
       pendingApprovalCallId,
       revealedTargets,
       exemptOnly,
     });
+    return filtered ? [filtered] : [];
   }
-  return item;
+  return [item];
 }
 
-function toolItemCount(item: DisplayItem): number {
-  if (item.type === 'message' && item.message.role === 'tool_group') {
-    return item.message.tools.length;
+function countDisplayItems(items: readonly DisplayItem[]): number {
+  let count = 0;
+  for (const item of items) {
+    if (item.type === 'message' && item.message.role === 'tool_group') {
+      count += item.message.tools.length;
+    } else if (item.type === 'parallel_agents') {
+      count += item.agents.length;
+    } else {
+      count += 1;
+    }
   }
-  if (item.type === 'parallel_agents') {
-    return item.agents.length;
-  }
-  return 1;
+  return count;
 }
 
-function resolveExemptSurface(
+function resolveExemptSurfaces(
   src: DisplayItem,
   mode: ChatNoiseMode,
   pendingApprovalCallId: string | null | undefined,
   revealedTargets: readonly NoiseRevealTarget[] | undefined,
-): DisplayItem | null {
+): DisplayItem[] {
   const isToolOrAgent =
     src.type === 'parallel_agents' ||
     (src.type === 'message' && src.message.role === 'tool_group');
   if (isToolOrAgent) {
-    return filterToolLikeItem(
+    return filterToolLikeItems(
       src,
       mode,
       pendingApprovalCallId,
@@ -121,7 +126,7 @@ function resolveExemptSurface(
       true,
     );
   }
-  return isDisplayItemRevealed(src, revealedTargets) ? src : null;
+  return isDisplayItemRevealed(src, revealedTargets) ? [src] : [];
 }
 
 function surfaceHiddenGroupItems(
@@ -138,28 +143,30 @@ function surfaceHiddenGroupItems(
   for (const hiddenId of hiddenIds) {
     const src = sourceByMessageId.get(hiddenId);
     if (!src) continue;
-    const filtered = filterToolLikeItem(
+    const filtered = filterToolLikeItems(
       src,
       mode,
       pendingApprovalCallId,
       revealedTargets,
     );
-    if (!filtered) continue;
+    if (filtered.length === 0) continue;
     const srcKey = itemIdentityKey(src);
     const alreadyVisible =
       srcKey !== null &&
       (existingKeys.has(srcKey) || emittedSurfacedKeys.has(srcKey));
     if (alreadyVisible) continue;
-    const exemptSurface = resolveExemptSurface(
+    const exemptSurfaces = resolveExemptSurfaces(
       src,
       mode,
       pendingApprovalCallId,
       revealedTargets,
     );
-    if (exemptSurface) {
-      surfaced.push(exemptSurface);
+    if (exemptSurfaces.length > 0) {
+      for (const surface of exemptSurfaces) {
+        surfaced.push(surface);
+      }
       if (srcKey) emittedSurfacedKeys.add(srcKey);
-      if (toolItemCount(filtered) > toolItemCount(exemptSurface)) {
+      if (countDisplayItems(filtered) > countDisplayItems(exemptSurfaces)) {
         remainingAny = true;
       }
     } else {
@@ -235,13 +242,13 @@ function applyToolFilterMode(
       for (let i = 0; i < turnBody.length; i++) {
         const src = turnBody[i]!;
         if (!isFoldableStepCandidate(src) || isFinalAt(i)) continue;
-        const filtered = filterToolLikeItem(
+        const filtered = filterToolLikeItems(
           src,
           mode,
           pendingApprovalCallId,
           revealedTargets,
         );
-        if (!filtered) continue;
+        if (filtered.length === 0) continue;
 
         if (item.turnCollapse.collapsed) {
           const srcKey = itemIdentityKey(src);
@@ -249,16 +256,20 @@ function applyToolFilterMode(
             srcKey !== null &&
             (existingKeys.has(srcKey) || emittedSurfacedKeys.has(srcKey));
           if (!alreadyVisible) {
-            const exemptSurface = resolveExemptSurface(
+            const exemptSurfaces = resolveExemptSurfaces(
               src,
               mode,
               pendingApprovalCallId,
               revealedTargets,
             );
-            if (exemptSurface) {
-              surfaced.push(exemptSurface);
+            if (exemptSurfaces.length > 0) {
+              for (const surface of exemptSurfaces) {
+                surfaced.push(surface);
+              }
               if (srcKey) emittedSurfacedKeys.add(srcKey);
-              if (toolItemCount(filtered) <= toolItemCount(exemptSurface)) {
+              if (
+                countDisplayItems(filtered) <= countDisplayItems(exemptSurfaces)
+              ) {
                 continue;
               }
             }
@@ -319,13 +330,14 @@ function applyToolFilterMode(
       item.type === 'parallel_agents' ||
       (item.type === 'message' && item.message.role === 'tool_group')
     ) {
-      const filtered = filterToolLikeItem(
-        item,
-        mode,
-        pendingApprovalCallId,
-        revealedTargets,
+      result.push(
+        ...filterToolLikeItems(
+          item,
+          mode,
+          pendingApprovalCallId,
+          revealedTargets,
+        ),
       );
-      if (filtered) result.push(filtered);
       continue;
     }
 

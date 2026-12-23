@@ -33,6 +33,15 @@ vi.mock('../components/MessageItem', async () => {
             message.role === 'tool_group'
               ? message.tools.map((t) => `${t.callId}:${t.status}`).join(',')
               : undefined,
+          'data-thoughts':
+            message.role === 'tool_group'
+              ? (message.thoughts ?? [])
+                  .map(
+                    (t) =>
+                      `${t.id ?? ''}:${t.content}:${t.beforeToolCallId ?? ''}`,
+                  )
+                  .join('|')
+              : undefined,
         },
         message.role === 'tool_group'
           ? message.tools.map((t) => t.callId).join(',')
@@ -96,6 +105,7 @@ function mountList(options: {
   sessionKey?: string;
   disableChatNoiseFilter?: boolean;
   renderMode?: 'interactive' | 'document';
+  compactMode?: boolean;
 }) {
   const container = document.createElement('div');
   document.body.appendChild(container);
@@ -103,7 +113,7 @@ function mountList(options: {
   const renderTree = (props: typeof options) => (
     <I18nProvider language="en">
       <WebShellCustomizationProvider value={{}}>
-        <CompactModeContext.Provider value={false}>
+        <CompactModeContext.Provider value={Boolean(props.compactMode)}>
           <TranscriptRenderModeProvider
             value={props.renderMode ?? 'interactive'}
           >
@@ -318,6 +328,92 @@ describe('MessageList chat noise modes integration', () => {
     expect(hasMsg(container, 'narration')).toBe(false);
     expect(hasMsg(container, 'tg1')).toBe(false);
     expect(container.textContent).toContain('Processing');
+  });
+
+  it.each(['hide-successful', 'hide-all', 'zen'] as const)(
+    'keeps compact merged tool_group tail filtered while streaming thought deltas arrive (%s)',
+    (mode) => {
+      writeChatNoiseMode(mode);
+      const thinking = (content: string): Message => ({
+        id: 'th-1',
+        role: 'thinking',
+        content,
+        isStreaming: true,
+        timestamp: 1_200,
+      });
+      const baseMessages: Message[] = [
+        { id: 'u1', role: 'user', content: 'Run checks', timestamp: 1_000 },
+        {
+          id: 'tg-1',
+          role: 'tool_group',
+          tools: [
+            makeTool('ok-1', 'completed'),
+            makeTool('err-1', 'failed', 'shell'),
+          ],
+          timestamp: 1_100,
+        },
+        thinking('first thought delta'),
+      ];
+      const { container, rerender } = mountList({
+        messages: baseMessages,
+        isResponding: true,
+        compactMode: true,
+      });
+      const tail = () => container.querySelector('[data-tools]');
+      expect(tail()?.getAttribute('data-tools')).toBe('err-1:failed');
+      expect(tail()?.getAttribute('data-thoughts')).toContain(
+        'first thought delta',
+      );
+
+      rerender({
+        messages: [
+          ...baseMessages.slice(0, 2),
+          thinking('second thought delta'),
+        ],
+        isResponding: true,
+        compactMode: true,
+      });
+      expect(tail()?.getAttribute('data-tools')).toBe('err-1:failed');
+      expect(tail()?.getAttribute('data-thoughts')).toContain(
+        'second thought delta',
+      );
+    },
+  );
+
+  it('locates a hidden narration that shares a record with a visible failed tool group', () => {
+    writeChatNoiseMode('zen');
+    const messages: Message[] = [
+      { id: 'u1', role: 'user', content: 'Check', timestamp: 1_000 },
+      {
+        id: 'narration',
+        role: 'assistant',
+        content: 'HIDDEN_NARRATION',
+        sourceRecordIds: ['shared-rec'],
+        timestamp: 1_100,
+      },
+      {
+        id: 'tg-fail',
+        role: 'tool_group',
+        tools: [makeTool('fail-1', 'failed', 'shell')],
+        sourceRecordIds: ['shared-rec'],
+        timestamp: 1_200,
+      },
+      { id: 'final', role: 'assistant', content: 'Final', timestamp: 1_300 },
+    ];
+    const ref = createRef<MessageListHandle | null>();
+    const { container } = mountList({ messages, ref, sessionKey: 'session-c' });
+    expect(hasMsg(container, 'narration')).toBe(false);
+    expect(hasMsg(container, 'tg-fail')).toBe(true);
+
+    let located = false;
+    act(() => {
+      located =
+        ref.current?.scrollToMessage('narration', undefined, undefined, [
+          'shared-rec',
+        ]) ?? false;
+    });
+    expect(located).toBe(true);
+    expect(hasMsg(container, 'narration')).toBe(true);
   });
 
   it('ignores local noise mode when disableChatNoiseFilter or document render mode is set', () => {

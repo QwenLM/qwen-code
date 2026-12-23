@@ -8,7 +8,7 @@ import { isTurnStartMessage } from '../components/artifacts/attach-turn-outputs'
 import type { DisplayItem } from '../components/MessageList';
 import {
   filterParallelAgentsItem,
-  filterToolGroupItem,
+  filterToolGroupItems,
   findTurnAnswerRange,
   hasNonEmptyText,
   hasPendingApprovalOrQuestion,
@@ -180,21 +180,22 @@ function filterZenItem(
     pendingApprovalCallId?: string | null;
     revealedTargets?: readonly NoiseRevealTarget[];
   },
-): DisplayItem | null {
+): DisplayItem[] {
   if (item.type === 'parallel_agents') {
-    return filterParallelAgentsItem(item, {
+    const filtered = filterParallelAgentsItem(item, {
       mode: 'zen',
       pendingApprovalCallId,
       revealedTargets,
     });
+    return filtered ? [filtered] : [];
   }
-  if (item.type === 'turn_outputs') return item;
-  if (item.type !== 'message') return null;
+  if (item.type === 'turn_outputs') return [item];
+  if (item.type !== 'message') return [];
 
   const { message } = item;
   switch (message.role) {
     case 'tool_group':
-      return filterToolGroupItem(item as ToolGroupMessageItem, {
+      return filterToolGroupItems(item as ToolGroupMessageItem, {
         mode: 'zen',
         pendingApprovalCallId,
         revealedTargets,
@@ -205,20 +206,20 @@ function filterZenItem(
     case 'btw':
     case 'insight_ready':
     case 'insight_error':
-      return item;
+      return [item];
     case 'insight_progress':
     case 'thinking':
     case 'plan':
-      return isDisplayItemRevealed(item, revealedTargets) ? item : null;
+      return isDisplayItemRevealed(item, revealedTargets) ? [item] : [];
     case 'assistant':
       if (
         retainAssistant ||
         isAgentDirectReply(item) ||
         isDisplayItemRevealed(item, revealedTargets)
       ) {
-        return item;
+        return [item];
       }
-      return null;
+      return [];
     case 'system':
       if (
         isDisplayItemRevealed(item, revealedTargets) ||
@@ -227,13 +228,13 @@ function filterZenItem(
         message.source === 'prompt_cancelled' ||
         isCrossSessionReplyStart(item)
       ) {
-        return item;
+        return [item];
       }
-      return isZenNoiseSystemSource(message.source) ? null : item;
+      return isZenNoiseSystemSource(message.source) ? [] : [item];
     default: {
       const _exhaustive: never = message;
       void _exhaustive;
-      return item;
+      return [item];
     }
   }
 }
@@ -261,12 +262,13 @@ export function applyZenMode(
   const result: DisplayItem[] = [];
   const prefixEnd = userIdxs.length > 0 ? userIdxs[0]! : sourceItems.length;
   for (let i = 0; i < prefixEnd; i++) {
-    const filtered = filterZenItem(sourceItems[i]!, {
-      retainAssistant: true,
-      pendingApprovalCallId,
-      revealedTargets,
-    });
-    if (filtered) result.push(filtered);
+    result.push(
+      ...filterZenItem(sourceItems[i]!, {
+        retainAssistant: true,
+        pendingApprovalCallId,
+        revealedTargets,
+      }),
+    );
   }
 
   for (let k = 0; k < userIdxs.length; k++) {
@@ -293,12 +295,13 @@ export function applyZenMode(
 
     const turnOut: DisplayItem[] = [head];
     for (let i = start + 1; i <= end; i++) {
-      const filtered = filterZenItem(sourceItems[i]!, {
-        retainAssistant: retained.has(i),
-        pendingApprovalCallId,
-        revealedTargets,
-      });
-      if (filtered) turnOut.push(filtered);
+      turnOut.push(
+        ...filterZenItem(sourceItems[i]!, {
+          retainAssistant: retained.has(i),
+          pendingApprovalCallId,
+          revealedTargets,
+        }),
+      );
     }
 
     if (
@@ -314,7 +317,7 @@ export function applyZenMode(
       turnOut.push(makeLiveIndicatorItem(turnId, startedAt));
     }
 
-    for (const item of turnOut) result.push(item);
+    result.push(...turnOut);
   }
 
   return result;

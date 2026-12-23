@@ -126,6 +126,43 @@ describe('ChatNoiseModeSettingsRow', () => {
     expect(trigger?.textContent).toContain('Zen');
   });
 
+  it('keeps the settings select and other live subscribers in sync when localStorage.setItem throws', async () => {
+    renderRow('en');
+    const setItemSpy = vi
+      .spyOn(Storage.prototype, 'setItem')
+      .mockImplementation(() => {
+        throw new DOMException('quota exceeded', 'QuotaExceededError');
+      });
+    try {
+      const trigger = host.querySelector<HTMLButtonElement>(
+        'button[aria-label="Tool calls in chat"]',
+      );
+      expect(trigger).not.toBeNull();
+      await act(async () => {
+        trigger!.click();
+      });
+      const zenOption = Array.from(
+        document.querySelectorAll<HTMLElement>('[role="option"]'),
+      ).find((option) => option.textContent === 'Zen');
+      expect(zenOption).toBeDefined();
+      await act(async () => {
+        zenOption!.click();
+      });
+      expect(host.querySelector('[data-testid="live-mode"]')?.textContent).toBe(
+        'zen',
+      );
+      expect(localStorage.getItem(CHAT_NOISE_MODE_STORAGE_KEY)).toBeNull();
+      expect(readChatNoiseMode()).toBe('zen');
+      expect(
+        host.querySelector<HTMLButtonElement>(
+          'button[aria-label="Tool calls in chat"]',
+        )?.textContent,
+      ).toContain('Zen');
+    } finally {
+      setItemSpy.mockRestore();
+    }
+  });
+
   it('renders inside SettingsMessage UI category and is discoverable via settings search', () => {
     const panel = renderPanel(makeState([], vi.fn()), {
       initialCategory: 'UI',

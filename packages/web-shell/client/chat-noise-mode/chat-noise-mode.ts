@@ -22,6 +22,7 @@ export const CHAT_NOISE_MODE_EVENT = 'qwen-code:chat-noise-mode-change';
 
 const listeners = new Set<() => void>();
 let fallbackMode: ChatNoiseMode = DEFAULT_CHAT_NOISE_MODE;
+let pendingMemoryMode: ChatNoiseMode | null = null;
 
 export function isChatNoiseMode(value: unknown): value is ChatNoiseMode {
   return (
@@ -38,6 +39,7 @@ export function normalizeChatNoiseMode(value: unknown): ChatNoiseMode {
 
 export function readChatNoiseMode(): ChatNoiseMode {
   if (typeof window === 'undefined') return fallbackMode;
+  if (pendingMemoryMode !== null) return pendingMemoryMode;
   try {
     const raw = window.localStorage.getItem(CHAT_NOISE_MODE_STORAGE_KEY);
     return normalizeChatNoiseMode(raw);
@@ -52,8 +54,12 @@ export function writeChatNoiseMode(next: ChatNoiseMode): ChatNoiseMode {
   if (typeof window !== 'undefined') {
     try {
       window.localStorage.setItem(CHAT_NOISE_MODE_STORAGE_KEY, normalized);
+      pendingMemoryMode = null;
     } catch {
-      // Keep the in-memory fallback when localStorage is unavailable or full.
+      // Keep the in-memory override when localStorage is unavailable or full
+      // so every same-page reader agrees until persistence recovers or
+      // another tab pushes a valid value.
+      pendingMemoryMode = normalized;
     }
     try {
       window.dispatchEvent(
@@ -80,6 +86,16 @@ export function subscribeChatNoiseMode(listener: () => void): () => void {
   }
   const onStorage = (event: StorageEvent) => {
     if (event.key === null || event.key === CHAT_NOISE_MODE_STORAGE_KEY) {
+      if (
+        event.key === null ||
+        event.newValue === null ||
+        isChatNoiseMode(event.newValue)
+      ) {
+        pendingMemoryMode = null;
+        fallbackMode = isChatNoiseMode(event.newValue)
+          ? event.newValue
+          : DEFAULT_CHAT_NOISE_MODE;
+      }
       listener();
     }
   };
@@ -92,4 +108,5 @@ export function subscribeChatNoiseMode(listener: () => void): () => void {
 
 export function resetChatNoiseModeFallbackForTests(): void {
   fallbackMode = DEFAULT_CHAT_NOISE_MODE;
+  pendingMemoryMode = null;
 }

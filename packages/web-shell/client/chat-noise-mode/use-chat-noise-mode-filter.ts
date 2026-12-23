@@ -34,6 +34,7 @@ export interface ChatNoiseModeFilterHandle {
   isTargetVisible: (
     visibleItems: readonly DisplayItem[],
     target: NoiseRevealTarget,
+    sourceItems?: readonly DisplayItem[],
   ) => boolean;
   revealTarget: (
     target: NoiseRevealTarget,
@@ -109,8 +110,13 @@ export function useChatNoiseModeFilter({
   );
 
   const isTargetVisible = useCallback(
-    (visibleItems: readonly DisplayItem[], target: NoiseRevealTarget) =>
-      mode === 'show-all' || isTargetFullyVisible(visibleItems, target),
+    (
+      visibleItems: readonly DisplayItem[],
+      target: NoiseRevealTarget,
+      sourceItems?: readonly DisplayItem[],
+    ) =>
+      mode === 'show-all' ||
+      isTargetFullyVisible(visibleItems, target, sourceItems),
     [mode],
   );
 
@@ -120,7 +126,9 @@ export function useChatNoiseModeFilter({
       displayItems: readonly DisplayItem[],
     ): boolean => {
       if (mode === 'show-all') return false;
-      if (!isTargetFullyVisible(displayItems, target)) return false;
+      if (!isTargetFullyVisible(displayItems, target, displayItems)) {
+        return false;
+      }
       setRevealState((prev) => {
         const base = prev.key === contextKey ? prev.targets : EMPTY_REVEALS;
         const duplicate = base.some(

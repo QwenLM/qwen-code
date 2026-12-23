@@ -2814,7 +2814,12 @@ export function findDisplayItemIndex(
   // and a records-only scan would retarget the jump onto that card.
   for (let i = 0; i < items.length; i++) {
     const item = items[i];
-    if (item.type === 'message' && item.message.id === messageId) {
+    if (
+      item.type === 'message' &&
+      (item.message.id === messageId ||
+        (item.message.role === 'tool_group' &&
+          item.message.thoughts?.some((t) => t.id === messageId)))
+    ) {
       return i;
     }
   }
@@ -4529,6 +4534,10 @@ export const MessageList = memo(
       activeTurnStartedAt,
       pendingApprovalCallId: pendingApproval?.toolCallId ?? null,
     });
+    const chatNoiseRef = useRef(chatNoise);
+    useLayoutEffect(() => {
+      chatNoiseRef.current = chatNoise;
+    }, [chatNoise]);
     // Turns kept expanded despite being complete. Two sources: pagination
     // split-turn detection (tail was on screen before the user prompt
     // arrived), and the anchor fallback (a turn collapsed while a history
@@ -4764,7 +4773,11 @@ export const MessageList = memo(
         }
         const previousTail = index >= 0 ? cached.value[index] : undefined;
         let value: DisplayItem[] | null = null;
-        if (previousTail?.type === 'message') {
+        if (
+          previousTail?.type === 'message' &&
+          (chatNoise.mode === 'show-all' ||
+            currentTail.message.role !== 'tool_group')
+        ) {
           value = cached.value.slice();
           value[index] = { ...previousTail, message: currentTail.message };
         } else if (index < 0 && chatNoise.isHiddenStreamingTail(currentTail)) {
@@ -5864,6 +5877,7 @@ export const MessageList = memo(
         const { visibleItems, displayItems, headerOffset, performScrollToRow } =
           scrollToMessageState.current;
         const target = { messageId, callId, searchMatch, records };
+        const { isTargetVisible, revealTarget } = chatNoiseRef.current;
         const visibleIndex = findDisplayItemIndex(
           visibleItems,
           messageId,
@@ -5872,7 +5886,7 @@ export const MessageList = memo(
         );
         if (
           visibleIndex >= 0 &&
-          chatNoise.isTargetVisible(visibleItems, target)
+          isTargetVisible(visibleItems, target, displayItems)
         ) {
           pendingScrollRef.current = null;
           performScrollToRow(visibleIndex + headerOffset, target);
@@ -5887,7 +5901,7 @@ export const MessageList = memo(
           pendingScrollRef.current = target;
           return true;
         };
-        const noiseRevealed = chatNoise.revealTarget(target, displayItems);
+        const noiseRevealed = revealTarget(target, displayItems);
         // Not on screen — it may sit inside a collapsed background-round group
         // or a collapsed turn. Expand whichever container hides it and defer
         // the scroll until the row materializes.
@@ -5944,12 +5958,7 @@ export const MessageList = memo(
         });
         return deferLocate();
       },
-      [
-        cancelTranscriptBottomScrollFrames,
-        setShouldFollow,
-        expandContainer,
-        chatNoise,
-      ],
+      [cancelTranscriptBottomScrollFrames, setShouldFollow, expandContainer],
     );
 
     useImperativeHandle(
@@ -5968,8 +5977,9 @@ export const MessageList = memo(
         pending.callId,
         pending.records,
       );
-      if (idx < 0 || !chatNoise.isTargetVisible(visibleItems, pending)) {
-        const displayItems = scrollToMessageState.current.displayItems;
+      const displayItems = scrollToMessageState.current.displayItems;
+      const { isTargetVisible } = chatNoiseRef.current;
+      if (idx < 0 || !isTargetVisible(visibleItems, pending, displayItems)) {
         expandContainer(
           visibleItems,
           pending,
@@ -5988,13 +5998,7 @@ export const MessageList = memo(
       }
       pendingScrollRef.current = null;
       performScrollToRow(idx + headerOffset, pending);
-    }, [
-      visibleItems,
-      headerOffset,
-      performScrollToRow,
-      expandContainer,
-      chatNoise,
-    ]);
+    }, [visibleItems, headerOffset, performScrollToRow, expandContainer]);
 
     const loadOlderHistory = useCallback(
       async (allowRetry = false, force = false) => {
