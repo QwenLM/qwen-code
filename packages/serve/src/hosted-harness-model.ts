@@ -567,6 +567,8 @@ export async function runHostedHarnessTextTurn(input: {
       lspDisabled: true,
       // Workspace tools come from the Turn; local ones were built only to be dropped.
       localToolsDisabled: true,
+      // Text is published in windows, so it need not be read chunk by chunk.
+      streamReadBatching: true,
       ...(sessionModelConfig ? { modelConfiguration: sessionModelConfig } : {}),
     },
   );

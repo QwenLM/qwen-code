@@ -1343,6 +1343,8 @@ export async function loadCliConfig(
     lspDisabled?: true;
     /** A host that supplies every tool the model sees; see `ConfigParameters`. */
     localToolsDisabled?: true;
+    /** A host that publishes text in windows; see `ConfigParameters`. */
+    streamReadBatching?: true;
     sessionRestore?: {
       projectionSource: (
         sessionId: string,
@@ -2314,6 +2316,7 @@ export async function loadCliConfig(
     sessionRestoreProjectionSource: boundSessionRestoreProjectionSource,
     sessionExecutionEngine: hostPolicy?.executionEngine,
     localToolsDisabled: hostPolicy?.localToolsDisabled === true,
+    streamReadBatching: hostPolicy?.streamReadBatching === true,
     managedRuntimeEnvironment: hostPolicy?.managedRuntimeEnvironment,
     onManagedEngineQuarantine: hostPolicy?.onManagedEngineQuarantine,
     embeddingModel: DEFAULT_QWEN_EMBEDDING_MODEL,
