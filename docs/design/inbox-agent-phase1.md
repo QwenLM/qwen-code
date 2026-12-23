@@ -47,7 +47,7 @@ Wire notation: `?` means optional, `[]` an array, `id` an opaque string, timesta
 
 ## Events and case ownership (S2, S3)
 
-Extend `packages/cli/src/serve/inbox/collector.ts` to notify the runner on changes. Coalesce for 5 seconds per key; use `events.ts` snapshots for restart reconciliation, not as a durable queue. Do not call a model on unchanged scans. On first enable baseline existing events without dispatch; offer preview for backlog. Persist admitted versions before acknowledging them. Report missing coverage; eviction is not success.
+Extend `packages/serve/src/inbox/collector.ts` to notify the runner on changes. Coalesce for 5 seconds per key; use `events.ts` snapshots for restart reconciliation, not as a durable queue. Do not call a model on unchanged scans. On first enable baseline existing events without dispatch; offer preview for backlog. Persist admitted versions before acknowledging them. Report missing coverage; eviction is not success.
 
 `InboxCase` = `{id, correlationKey, workspaceId, eventRefs, sessionId?, policyIds, state, title, summary, revision, attempts, createdAt, updatedAt, decision?}`. `eventRefs` is a nonempty array of unique `{id, version}` string pairs. `policyIds` is an id array. One open case per workspace, canonical repository identity and PR number; head changes invalidate evidence, not ownership. For non-PR work use session and turn identity. Ambiguous ownership or daemon-only issues remain human decisions; never guess a project. New evidence during execution marks the case for recheck, not another concurrent send.
 
@@ -72,7 +72,7 @@ Add under `/daemon/inbox/agent` in `serve/routes/inbox-agent.ts` with `strictGat
 - `GET /status` → `getInboxAgentStatus()` → `{mode, queued, running, callsLastHour, createdLastDay, lastError?}`. Set `off` to pause this coordinator.
 - `GET /cases` → `listInboxCases({state?, cursor?, limit?})` → `{items: InboxCase[], nextCursor?}`; opaque cursor, default 25, maximum 100.
 - `GET /cases/:id` → `getInboxCase(id)` → `{case: InboxCase, history}`; ordered history entries `{at, state, reason, decisionId?}`.
-- `POST /cases/:id/decision` → `decideInboxCase(id, {revision, decisionId, choice, sessionId?})` → updated `InboxCase`. `choice` is `accept`, `reject`, `redirect`, `defer` or `cancel`; only `redirect` takes a session id and requires replanning. Reject returns to human review without execution.
+- `POST /cases/:id/decision` → `decideInboxCase(id, {revision, decisionId?, choice, sessionId?})` → updated `InboxCase`. `choice` is `accept`, `reject`, `redirect`, `defer`, `cancel` or `retry`; `cancel` and `retry` do not require a decision id, and only `redirect` takes a session id and requires replanning. Approval requires the current settings revision; cancellation and explicit retry remain available after checking visibility and the case revision, but retry is blocked while delivery is unconfirmed. Reject returns to human review without execution.
 - `POST /preview` → `previewInboxAgent({settings, eventRefs})` → `{matches: {eventId, policyIds, mode}[]}`. Local matching only, within current authorization; no model, persistence or dispatch.
 
 Return 400 for invalid input, 403 for denied scope, 404 for unknown or invisible cases, 409 for stale revisions or decisions, 503 for unavailable dependencies. Web Shell refreshes on conflicts and never automatically replays approval. Extend `InboxAgent.tsx` in place: decisions first, active and completed cases, raw events, history, settings and pause. Show reasons and allow correction without a separate survey.

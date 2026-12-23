@@ -25,6 +25,7 @@ import {
 } from './__tests__/session-test-fixture.js';
 import * as core from '@qwen-code/qwen-code-core';
 import { FinishReason } from '@qwen-code/qwen-code-core/core/genai-compat.js';
+import { OpenAIContentConverter } from '@qwen-code/qwen-code-core/core/openaiContentGenerator/converter.js';
 import { runRestrictedTurn, validateToolCeiling } from './tool-ceiling.js';
 
 const plain = {
@@ -44,6 +45,26 @@ const answer = {
   ],
 };
 const call = { name: 'read_file', args: {}, id: 'one' };
+const rawOpenAI = (
+  choice: Record<string, unknown> | Array<Record<string, unknown>>,
+) =>
+  OpenAIContentConverter.convertOpenAIResponseToLlm(
+    {
+      id: 'chatcmpl',
+      object: 'chat.completion',
+      created: 1,
+      model: 'fake-model',
+      choices: (Array.isArray(choice) ? choice : [choice]).map((item, i) => ({
+        index: i,
+        ...item,
+      })),
+    } as never,
+    {
+      model: 'fake-model',
+      modalities: { image: false, pdf: false, audio: false, video: false },
+      startTime: 0,
+    },
+  );
 
 describe('native ACP per-prompt tool ceiling', () => {
   setupSessionTests();
@@ -114,6 +135,190 @@ describe('native ACP per-prompt tool ceiling', () => {
       expect(agentMessageChunks().join('')).toBe('');
       await session.prompt(plain);
       expect(mockChat.sendMessageStream).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.each([
+    [
+      'missing finish_reason',
+      { message: { role: 'assistant', content: 'raw-missing' } },
+    ],
+    [
+      'null finish_reason',
+      {
+        message: { role: 'assistant', content: 'raw-null' },
+        finish_reason: null,
+      },
+    ],
+    [
+      'legacy function_call',
+      {
+        message: {
+          role: 'assistant',
+          content: 'raw-legacy',
+          function_call: { name: 'read_file', arguments: '{}' },
+        },
+        finish_reason: 'function_call',
+      },
+    ],
+    [
+      'multi-candidate second tool_calls',
+      [
+        {
+          message: { role: 'assistant', content: 'first-text' },
+          finish_reason: 'stop',
+        },
+        {
+          message: {
+            role: 'assistant',
+            content: 'second-tool',
+            tool_calls: [
+              {
+                id: 'call_second',
+                type: 'function',
+                function: { name: 'read_file', arguments: '{}' },
+              },
+            ],
+          },
+          finish_reason: 'tool_calls',
+        },
+      ],
+    ],
+    [
+      'multi-candidate first tool_calls',
+      [
+        {
+          message: {
+            role: 'assistant',
+            content: 'first-tool',
+            tool_calls: [
+              {
+                id: 'call_first',
+                type: 'function',
+                function: { name: 'read_file', arguments: '{}' },
+              },
+            ],
+          },
+          finish_reason: 'tool_calls',
+        },
+        {
+          message: { role: 'assistant', content: 'second-text' },
+          finish_reason: 'stop',
+        },
+      ],
+    ],
+    [
+      'multi-candidate second legacy function_call',
+      [
+        {
+          message: { role: 'assistant', content: 'first-text' },
+          finish_reason: 'stop',
+        },
+        {
+          message: {
+            role: 'assistant',
+            content: 'second-legacy',
+            function_call: { name: 'read_file', arguments: '{}' },
+          },
+          finish_reason: 'function_call',
+        },
+      ],
+    ],
+  ])(
+    'rejects raw OpenAI response with %s before committing or emitting',
+    async (_label, choice) => {
+      generateContent.mockResolvedValueOnce(rawOpenAI(choice));
+      await expect(session.prompt(restricted)).rejects.toMatchObject({
+        code: -32000,
+      });
+      expect(mockChat.addHistory).not.toHaveBeenCalled();
+      expect(mockChatRecordingService.recordUserMessage).not.toHaveBeenCalled();
+      expect(recordAssistantTurn).not.toHaveBeenCalled();
+      expect(agentMessageChunks().join('')).toBe('');
+      await session.prompt(plain);
+      expect(mockChat.sendMessageStream).toHaveBeenCalledOnce();
+    },
+  );
+
+  it('accepts a raw OpenAI explicit stop response as the control', async () => {
+    generateContent.mockResolvedValueOnce(
+      rawOpenAI({
+        message: { role: 'assistant', content: 'raw-stop' },
+        finish_reason: 'stop',
+      }),
+    );
+    await expect(session.prompt(restricted)).resolves.toMatchObject({
+      stopReason: 'end_turn',
+    });
+    expect(agentMessageChunks().join('')).toBe('raw-stop');
+    expect(mockChat.addHistory).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    [
+      'null finish reason',
+      {
+        message: { role: 'assistant', content: 'raw-private' },
+        finish_reason: null,
+      },
+    ],
+    [
+      'multi-candidate second tool_calls',
+      [
+        {
+          message: { role: 'assistant', content: 'raw-private-first' },
+          finish_reason: 'stop',
+        },
+        {
+          message: {
+            role: 'assistant',
+            content: 'raw-private-tool',
+            tool_calls: [
+              {
+                id: 'call_private',
+                type: 'function',
+                function: { name: 'read_file', arguments: '{}' },
+              },
+            ],
+          },
+          finish_reason: 'tool_calls',
+        },
+      ],
+    ],
+  ])(
+    'keeps a private restricted turn incomplete for raw %s responses',
+    async (_label, choice) => {
+      generateContent.mockResolvedValueOnce(rawOpenAI(choice));
+      const flush = vi.fn();
+      Object.assign(mockChatRecordingService, { flush });
+      const result = await runRestrictedTurn(
+        {
+          sessionId: 'test-session-id',
+          promptId: randomUUID(),
+          cwd: process.cwd(),
+          runtimeBaseDir: Storage.getRuntimeBaseDir(),
+          text: 'raw private',
+        },
+        {
+          getSessionId: () => 'test-session-id',
+          getTargetDir: () => process.cwd(),
+          getChatRecordingService: () => mockChatRecordingService,
+        } as never,
+        () => true,
+        (request, capture) =>
+          session.prompt(
+            request,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            capture,
+          ),
+      );
+      expect(result.terminal).toBe('error');
+      expect(mockChatRecordingService.recordUserMessage).not.toHaveBeenCalled();
+      expect(recordAssistantTurn).not.toHaveBeenCalled();
+      expect(flush).not.toHaveBeenCalled();
     },
   );
 

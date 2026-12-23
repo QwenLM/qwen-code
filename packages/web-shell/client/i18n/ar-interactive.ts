@@ -430,7 +430,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'managed.permissionRules.description':
     'تنتمي القواعد إلى هذه المحادثة. عدّلها أثناء الخمول. للرفض الأولوية، ويتطلب السؤال الصريح موافقتك دائمًا، حتى في وضع YOLO.',
   'managed.permissionRules.syntax':
-    'قاعدة واحدة في كل سطر: Read أو Bash(git status*) أو WebFetch(domain:example.com) أو mcp__server__tool. قواعد المسارات غير مدعومة. حتى 32 لكل قائمة و64 إجمالًا.',
+    'قاعدة واحدة في كل سطر: Read أو Bash(git status*) أو WebFetch(domain:example.com) أو mcp__server__tool. قواعد المسارات غير مدعومة. حتى 64 في السماح و32 في كل من السؤال والرفض و64 إجمالًا.',
   'managed.permissionRules.allow': 'سماح',
   'managed.permissionRules.ask': 'السؤال كل مرة',
   'managed.permissionRules.deny': 'رفض',
@@ -3804,6 +3804,15 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'auth.purpose.chat': 'المحادثة',
   'auth.purpose.chatHint':
     'استخدم هذا المزود للمحادثة. يُحتفظ بالنموذج الحالي عندما يكون مضمّنًا في التكوين.',
+  'auth.purpose.video': 'توليد الفيديو',
+  'auth.purpose.videoHint':
+    'اختر بروتوكول الفيديو المتوافق مع عنوان HTTPS هذا.',
+  'auth.videoProtocol': 'بروتوكول الفيديو',
+  'auth.videoBaseUrl.dashscope-video':
+    'أدخل عنوان API الأساسي مثل https://example.com/api/v1. يُضاف مسار video-synthesis تلقائيًا.',
+  'auth.videoBaseUrl.openai-videos':
+    'أدخل عنوان API الأساسي مثل https://example.com/v1 من دون ‎/videos.',
+  'model.setVideo': 'تعيين نموذج الفيديو',
   'auth.purpose.image': 'توليد الصور',
   'auth.purpose.voice': 'نسخ الصوت',
   'auth.purpose.realtime': 'الصوت المباشر',
@@ -4150,39 +4159,6 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'stream.retryStatusTitle': (v) =>
     `إعادة المحاولة ${v?.['attempt'] ?? 0} من ${v?.['maxRetries'] ?? 0} خلال ${v?.['remaining'] ?? '0s'}`,
   'stream.tokens': (v) => `${v?.['count'] ?? 0} رمز`,
-  'waitingGame.title': 'استرخِ قليلًا',
-  'waitingGame.activityTitle': 'نشاط الأسئلة والأجوبة',
-  'waitingGame.usageTitle': 'استخدام الرموز',
-  'waitingGame.openActivity': 'فتح نشاط المهمة',
-  'waitingGame.startGame': 'بدء لعبة عشوائية',
-  'waitingGame.backToHeatmap': 'العودة إلى النشاط',
-  'waitingGame.heatmap': 'النشاط',
-  'waitingGame.tokens': 'الاستخدام',
-  'waitingGame.heatmapTooltip': (v) =>
-    `${v?.['time'] ?? ''} · ${v?.['count'] ?? 0} س/ج`,
-  'waitingGame.jumpToMessage': 'انقر لتحديد الموقع',
-  'waitingGame.tokenTotal': 'إجمالي الرموز',
-  'waitingGame.tokenInput': 'الإدخال',
-  'waitingGame.tokenOutput': 'الإخراج',
-  'waitingGame.tokenCached': 'المخزّن مؤقتًا',
-  'waitingGame.tokenContext': 'السياق',
-  'waitingGame.tokenEmpty': 'لا توجد بيانات رموز بعد',
-  'waitingGame.snakeControls':
-    'الأسهم / WASD للالتفاف · Space للإيقاف المؤقت · Esc للإغلاق',
-  'waitingGame.collapse': 'طي',
-  'waitingGame.region': 'لعبة الانتظار المصغرة',
-  'waitingGame.score': (v) => `النتيجة ${v?.['score'] ?? 0}`,
-  'waitingGame.best': (v) => `الأفضل ${v?.['score'] ?? 0}`,
-  'waitingGame.controls':
-    '↑↓ للتحرك · → للتسريع · ← للتدوير · Space إيقاف/استئناف · إكمال عمود +50',
-  'waitingGame.paused': 'متوقفة مؤقتًا',
-  'waitingGame.pausedHint': 'اضغط Space للاستئناف',
-  'waitingGame.gameOver': 'انتهت اللعبة',
-  'waitingGame.restart': 'اللعب مرة أخرى',
-  'waitingGame.cleared': (v) =>
-    `تم مسح ${v?.['count'] ?? 0} · +${v?.['score'] ?? 0}`,
-  'waitingGame.mute': 'كتم صوت اللعبة',
-  'waitingGame.unmute': 'إلغاء كتم صوت اللعبة',
   'theme.current': (v) => `الحالي: ${v?.['theme'] ?? ''}`,
   'theme.auto': 'تلقائي',
   'theme.dark': 'داكن',

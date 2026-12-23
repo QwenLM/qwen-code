@@ -803,17 +803,10 @@ export class ContentGenerationPipeline {
             },
           );
 
-          const llmResponse =
-            request.preserveMissingFinishReason === true
-              ? OpenAIContentConverter.convertOpenAIResponseToLlm(
-                  openaiResponse,
-                  context,
-                  { preserveMissingFinishReason: true },
-                )
-              : OpenAIContentConverter.convertOpenAIResponseToLlm(
-                  openaiResponse,
-                  context,
-                );
+          const llmResponse = OpenAIContentConverter.convertOpenAIResponseToLlm(
+            openaiResponse,
+            context,
+          );
 
           return llmResponse;
         } finally {

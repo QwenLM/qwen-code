@@ -4,7 +4,7 @@
 
 ## Gap and scope
 
-[S6](inbox-agent-phase1-s6.md) needs synchronous evidence, not a summary or a receipt. V1-C supplies a local daemon adapter, not routes, scheduling or admission. Correlate GitHub.com developer PRs including ready and merged notifications. Only `pr_attention` on an open, non-draft PR can supply execution evidence. Missing, ambiguous or evicted evidence means wait, never success.
+[S6](inbox-agent-phase1-s6.md) needs synchronous evidence, not a summary or a receipt. V1-C supplies a local daemon adapter, not routes, scheduling or admission. Correlate GitHub.com developer PRs including ready and merged notifications. Only `pr_attention` on an open, non-draft PR can supply execution evidence. Ready-to-merge and merged notifications attach as human review only; they never schedule planning or mark completion. Missing, ambiguous or evicted evidence means wait, never success.
 
 ## Wiring and validity
 

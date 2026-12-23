@@ -8,6 +8,7 @@ import {
   mockMcpApprovals,
   mockGetPendingGatedMcpServers,
   mockConnectionState,
+  mockMcpPoolGetSnapshot,
 } from './__tests__/acp-agent-mocks.js';
 import {
   describe,
@@ -1141,5 +1142,77 @@ describe('QwenAgent extMethod runtime MCP add/remove (T2.8)', () => {
 
     mockConnectionState.resolve();
     await agentPromise;
+  });
+
+  it('counts shared workspace pool entries in clientCount and drops to zero after drain', async () => {
+    const { agent, agentPromise } = await getAgent();
+    const internals = agent as unknown as {
+      buildWorkspaceMcpStatus(
+        config: Config,
+        scope: 'workspace',
+        settings: LoadedSettings,
+      ): Promise<{
+        clientCount?: number;
+        servers: Array<Record<string, unknown>>;
+      }>;
+    };
+    Object.assign(mockConfig, {
+      isMcpServerDisabled: vi.fn().mockReturnValue(false),
+    });
+    Object.assign(mockManager, {
+      getMcpClientAccounting: vi.fn().mockReturnValue({
+        total: 0,
+        refusedServerNames: [],
+      }),
+      getMcpDirectClientCount: vi.fn().mockReturnValue(0),
+      getMcpClientBudget: vi.fn().mockReturnValue(undefined),
+      getMcpBudgetMode: vi.fn().mockReturnValue(undefined),
+    });
+    const settings = {} as unknown as LoadedSettings;
+    const defaultSnapshot = { total: 0, subprocessCount: 0, byName: {} };
+    try {
+      mockMcpPoolGetSnapshot.mockReturnValue({
+        total: 1,
+        subprocessCount: 0,
+        byName: {
+          'generated-ui': {
+            entryCount: 1,
+            transport: 'stdio',
+            bundledGeneratedUi: true,
+            entrySummary: [
+              { entryIndex: 0, refs: 2, status: MCPServerStatus.CONNECTED },
+            ],
+          },
+        },
+      });
+      const live = await internals.buildWorkspaceMcpStatus(
+        mockConfig,
+        'workspace',
+        settings,
+      );
+      expect(live.clientCount).toBe(1);
+      expect(live.servers).toHaveLength(1);
+      expect(live.servers[0]).toMatchObject({
+        name: 'generated-ui',
+        configOrigin: 'bundled',
+        removable: false,
+        transportState: 'live',
+        entryCount: 1,
+        transport: 'stdio',
+      });
+
+      mockMcpPoolGetSnapshot.mockReturnValue(defaultSnapshot);
+      const drained = await internals.buildWorkspaceMcpStatus(
+        mockConfig,
+        'workspace',
+        settings,
+      );
+      expect(drained.clientCount).toBe(0);
+      expect(drained.servers).toEqual([]);
+    } finally {
+      mockMcpPoolGetSnapshot.mockReturnValue(defaultSnapshot);
+      mockConnectionState.resolve();
+      await agentPromise;
+    }
   });
 });

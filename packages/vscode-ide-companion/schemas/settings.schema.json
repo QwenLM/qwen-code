@@ -1455,6 +1455,11 @@
       "type": "string",
       "default": ""
     },
+    "videoModel": {
+      "description": "Model for video_gen. Configure videoOnly, videoProtocol, baseUrl and envKey in modelProviders, then select with /model --video.",
+      "type": "string",
+      "default": ""
+    },
     "visionBridgeTimeoutMs": {
       "description": "Per-attempt timeout in milliseconds for the vision bridge image transcription call (a positive integer up to 2147483647). Unset uses the built-in 30s. Raise for slow or proxied vision endpoints. Set with /model --vision --timeout <seconds>.",
       "type": "integer",
