@@ -12,8 +12,9 @@ DataWorks and other product-specific integrations outside this module. Preserve
 the ownership boundary between control-plane lifecycle state, Runtime Broker
 execution bindings, and Hosted Harness execution:
 
-- The reactor builds twelve production modules plus unpublished `verification`;
-  preserve the dependency and package-ownership matrix in the
+- The reactor builds thirteen production modules, the `server-local` slim
+  packaging module, plus unpublished `verification`; preserve the dependency and
+  package-ownership matrix in the
   [README module table](README.md#maven-modules-and-java-packages) and
   `ModuleArchitectureTest` (each production Java package belongs to one module;
   `contracts` and `runtime-*` stay free of Spring and SQL; `control-plane` stays
@@ -105,8 +106,8 @@ changes.
 
 Use JDK 21 and Maven 3.8.9+ from this directory (reactor parent). Checkstyle and
 SpotBugs apply to every production module. Test and aggregate coverage reports
-live under `verification/target`; executable artifacts live under
-`server/target`. Never install or publish `verification`.
+live under `verification/target`; executable artifacts live under `server/target`
+and `server-local/target`. Never install or publish `verification`.
 
 Install a matching build of the sibling Java SDK once into a task-isolated
 `-Dmaven.repo.local` (shared across install and subsequent Maven commands, e.g.
@@ -163,7 +164,9 @@ rather than substituting H2 or claiming acceptance.
 
 Before MySQL tests, verify MySQL 8.4, task-owned credentials/permissions, and
 required server settings (`max_allowed_packet >= 134217728` for large-object
-cases; Linux CI uses `--innodb-use-native-aio=0` and `--skip-log-bin`;
+cases; `--transaction-isolation=READ-COMMITTED` so raw test connections satisfy
+the session isolation contract; Linux CI uses `--innodb-use-native-aio=0` and
+`--skip-log-bin`;
 multi-fork runs require one MySQL instance per fork to isolate server-wide
 deadlock counters). Hand-started instances must follow the
 [disposable MySQL safety procedure](README.md#disposable-mysql-safety): capped
@@ -195,14 +198,36 @@ adding modules.
   single-node in-memory authority); preserve retryable HTTP 503
   `tenant_guard_contended` semantics under contention.
 - Server and Broker share the
-  [V1 schema baseline](persistence/src/main/resources/db/managed-schema/V1__managed_schema.sql).
-  Until the first formal Managed Agent release, edit V1 in place (no V2+
-  migrations or schema version bumps) and recreate development catalogs. Keep
-  DDL conventions (no foreign keys, `is_*` unsigned boolean columns, unsigned
-  nonnegative counters/versions, `pk_`/`uk_`/`idx_` naming, strict MySQL
-  `sql_mode`) and `ManagedSchemaContract` validation synchronized across Server
-  and Broker. Preserve refusal of legacy, partial, and foreign catalogs without
-  Flyway repair/history workarounds.
+  [V1 schema baseline](persistence/src/main/resources/db/managed-schema/V1__managed_schema.sql),
+  pinned by `ManagedSchema.FROZEN_V1_SHA256` (enforced at migration discovery
+  before fresh initialization or Flyway baseline); the loader folds ordered
+  `V2+` Flyway SQL migrations on top of it. Do not edit `V1__managed_schema.sql`
+  or any already-committed `V2+` migration in place — modifying a shipped
+  migration breaks Flyway checksum validation for existing `qwen serve --managed`
+  local H2 and MySQL catalogs, and PR CI enforces immutability
+  (`scripts/check-immutable-managed-schema.js`). Add a new incremental
+  `V<next>__<description>.sql` migration whose Flyway version sorts strictly
+  after the highest shipped migration instead (an intentional pre-GA breaking
+  reset requires a maintainer to apply the `breaking-managed-schema-reset` PR
+  label — adding or removing that label automatically re-evaluates the PR's
+  `Lint & Static` gate on the same SHA — re-pin `FROZEN_V1_SHA256` if V1
+  changes, and document the reset in release notes). Keep DDL conventions (no foreign
+  keys, `is_*` unsigned boolean columns, unsigned nonnegative counters/versions,
+  `pk_`/`uk_`/`idx_` naming, strict MySQL `sql_mode`) and `ManagedSchemaContract`
+  validation synchronized across Server and Broker. Preserve fail-closed refusal
+  of legacy, partial, foreign, history-only, tampered-V1, and unsupported future
+  catalogs; do not revive archived migrations or use Flyway repair/history edits
+  to bypass that refusal.
+- Older builds start without migrating on a database whose newer migrations
+  are all named `V<n>__compat_<description>.sql`; any unmarked one keeps the
+  future-catalog refusal. Mark a migration only when every build that ran before
+  it still runs after it: it only adds tables, nullable or defaulted columns, or
+  non-unique indexes; it adds no `UNIQUE` key or CHECK on existing columns; older
+  builds can safely ignore what the newer build writes (fence columns, for
+  example, disqualify it); and the newer build accepts rows older builds write
+  with the new columns at NULL or their defaults. Never rename an applied
+  migration to add or remove the marker. See the
+  [compatible migrations design](../../docs/design/2026-12-21-managed-schema-compatible-migrations.md).
 - Public, WebShell, and ACP API changes must keep the
   [OpenAPI contract](contracts/src/main/resources/openapi/managed-agent-public-api.openapi.json),
   mapped HTTP/WebSocket routes, `SurfaceRegistry`, `capability-parity` fixtures
@@ -221,9 +246,9 @@ adding modules.
 - Cross-language protocol edits must update shared fixtures and conformance
   tests together using independently computed expected digests:
   - Workspace directory or `ContextBinding` encoding changes:
-    `packages/cli/src/serve/managed-workspace-binding.ts`,
-    `packages/cli/src/serve/contracts/managed-workspace-binding-v1.fixtures.json`,
-    `packages/cli/src/serve/contracts/managed-context-v1.fixtures.json`, and
+    `packages/serve/src/managed-workspace-binding.ts`,
+    `packages/serve/src/contracts/managed-workspace-binding-v1.fixtures.json`,
+    `packages/serve/src/contracts/managed-context-v1.fixtures.json`, and
     `ManagedContextEnvelopeConformanceTest` (keep unpaired-surrogate `\uXXXX`
     escapes intact; do not rewrite those fixture files with `jq` or Go
     `encoding/json`).

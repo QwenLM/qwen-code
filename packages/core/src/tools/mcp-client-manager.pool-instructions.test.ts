@@ -85,6 +85,7 @@ function createSessionConfig(opts: {
   pool?: McpTransportPool;
   promptRegistry?: PromptRegistry;
   resourceRegistry?: ResourceRegistry;
+  mcpEvents?: boolean;
 }): Config {
   const promptRegistry = opts.promptRegistry ?? new PromptRegistry();
   const resourceRegistry = opts.resourceRegistry ?? new ResourceRegistry();
@@ -92,6 +93,10 @@ function createSessionConfig(opts: {
   let toolRegistryRef: ToolRegistry | undefined;
 
   const config = {
+    ...(opts.mcpEvents && {
+      mcpEvents: true,
+      getExperimentalZedIntegration: () => true,
+    }),
     getSessionId: () => opts.sessionId,
     getMcpTransportPool: () => opts.pool,
     isTrustedFolder: () => true,
@@ -277,6 +282,42 @@ describe('McpClientManager pool mode getServerInstructions()', () => {
       'Always check pooled-alpha before editing files.',
     );
     expect(reminder).not.toContain('pooled-silent');
+  });
+
+  it('hands a session the MCP Events clients of its pooled connections', async () => {
+    const workspaceContext = makeWorkspace();
+    const alpha = await createRealMcpServer({ name: 'pooled-events' });
+    serversToClose.push(alpha.server);
+    statusNamesToClean.push('pooled-events');
+    vi.mocked(StdioClientTransport).mockImplementation(
+      () => alpha.clientTransport as unknown as StdioClientTransport,
+    );
+    const servers = { 'pooled-events': { command: 'cmd-events' } };
+    const pool = new McpTransportPool(
+      createSessionConfig({
+        sessionId: 'bootstrap',
+        servers: () => servers,
+        workspaceContext,
+        mcpEvents: true,
+      }),
+      { workspaceContext, debugMode: false, drainDelayMs: 50 },
+    );
+    poolsToDrain.push(pool);
+    const sessionConfig = createSessionConfig({
+      sessionId: 'session-1',
+      servers: () => servers,
+      workspaceContext,
+      pool,
+      mcpEvents: true,
+    });
+    const manager = new ToolRegistry(sessionConfig).getMcpClientManager();
+    managersToStop.push(manager);
+
+    await manager.discoverAllMcpTools(sessionConfig);
+
+    expect([...manager.getEventsClients()]).toEqual([
+      ['pooled-events', expect.objectContaining({ connected: true })],
+    ]);
   });
 
   it('isolates pooled instructions per session when Session A enables and Session B disables/excludes', async () => {

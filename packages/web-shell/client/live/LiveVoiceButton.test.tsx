@@ -1176,4 +1176,21 @@ describe('mobile Live voice entry', () => {
     expect(mocks.result.browserHost.connect).toHaveBeenCalledOnce();
     mocks.result.browserHost.phase = 'idle';
   });
+
+  it('marks the inline toolbar trigger with data-web-shell-live-inline-trigger for composer width budgeting', () => {
+    mocks.result.browserSupported = true;
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    mounted.push({ root, container });
+
+    act(() => {
+      root.render(<LiveVoiceButton />);
+    });
+    const trigger = container.querySelector<HTMLButtonElement>(
+      '[data-web-shell-live-inline-trigger]',
+    );
+    expect(trigger).not.toBeNull();
+    expect(trigger?.getAttribute('data-active')).toBe('false');
+  });
 });

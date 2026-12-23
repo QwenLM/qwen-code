@@ -1,6 +1,7 @@
 package com.alibaba.qwen.code.managedagent;
 
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
+import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionCreationCommand;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles;
@@ -15,10 +16,13 @@ import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedUserMessageStor
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedAgentStore;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedSchemaJdbcTemplate;
+import com.alibaba.qwen.code.managedagent.persistence.StoreLockTrace;
 import com.alibaba.qwen.code.managedagent.repository.ManagedUserMessageStore.Command;
 import com.alibaba.qwen.code.managedagent.repository.ManagedUserMessageStore.Message;
+import com.alibaba.qwen.code.managedagent.repository.ManagedUserMessageStore.Receipt;
 import com.alibaba.qwen.code.managedagent.repository.ManagedUserMessageStore.Snapshot;
 import com.alibaba.qwen.code.managedagent.session.ManagedAgentService;
+import com.alibaba.qwen.code.managedagent.session.UserMessageDispatcher;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
@@ -32,6 +36,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.annotation.AnnotationTransactionAttributeSource;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -39,15 +44,17 @@ import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 @SpringBootTest(properties = {
@@ -74,16 +81,21 @@ class ManagedUserMessageStoreTest {
     private RequestDigests digests;
     @Autowired
     private ManagedAgentStore store;
+    @Autowired
+    private UserMessageDispatcher dispatcher;
 
     private JdbcManagedUserMessageStore messages;
     private String session;
 
     @BeforeEach
     void setUp() {
-        session = agents.createSession(TENANT, "create-" + UUID.randomUUID(),
+        session = agents.createSession(TENANT, ACTOR, "create-" + UUID.randomUUID(),
                 "qwen-code", null, "queue", Map.of(), List.of()).sessionId();
         ManagedAgentService queueAgents = mock(ManagedAgentService.class);
         when(queueAgents.supportsUserMessageQueue()).thenReturn(true);
+        when(queueAgents.authorizeUserMessageRead(any(), any(), any()))
+                .thenAnswer(call -> agents.authorizeUserMessageRead(
+                        call.getArgument(0), call.getArgument(1), call.getArgument(2)));
         when(queueAgents.userMessageInput(anyList()))
                 .thenAnswer(call -> agents.userMessageInput(call.getArgument(0)));
         messages = com.alibaba.qwen.code.managedagent.VerificationFixtures.configure(new JdbcManagedUserMessageStore(jdbc, json, digests, queueAgents));
@@ -125,23 +137,58 @@ class ManagedUserMessageStoreTest {
 
     @Test
     void queueCommandsLockTheirSessionBeforeReconcilingTurns() {
+        var trace = traceSession();
+        var transaction = new TransactionTemplate(new DataSourceTransactionManager(trace));
+        trace.clear();
+        transaction.executeWithoutResult(status -> tracedStore(trace).command(TENANT, ACTOR, session, "trace", submit("trace")));
+        trace.assertSessionBeforeTurn(TENANT, session);
+        // The submit reads the Session's context revision and tool profile with its lock.
+        assertThat(trace.successful(TENANT, session)).filteredOn(event -> event.sql().startsWith("select ")
+                        && event.sql().contains(" from ma_session where "))
+                .singleElement().satisfies(event -> assertThat(event.sql()).contains("for update"));
+    }
+
+    @Test
+    void queueQueriesOpenATransactionOnlyToReconcile() throws Exception {
+        // The store under test is not proxied, so pin that the bean's query method starts no transaction either.
+        assertThat(new AnnotationTransactionAttributeSource().getTransactionAttribute(JdbcManagedUserMessageStore.class
+                .getMethod("queryMessages", String.class, String.class, String.class), JdbcManagedUserMessageStore.class))
+                .isNull();
+        var trace = traceSession();
+        var traced = tracedStore(trace);
+        traced.command(TENANT, ACTOR, session, "trace", submit("trace"));
+        trace.clear();
+        assertThat(traced.queryMessages(TENANT, ACTOR, session).messages()).singleElement();
+        assertThat(trace.events()).noneMatch(event -> event.phase() == StoreLockTrace.Phase.BEGIN);
+
+        new ManagedSchemaJdbcTemplate(trace).update(
+                "UPDATE ma_user_message SET state = 'claimed' WHERE tenant_id = ? AND session_id = ?", TENANT, session);
+        trace.clear();
+        assertThat(traced.queryMessages(TENANT, ACTOR, session).messages()).singleElement()
+                .satisfies(message -> assertThat(message.state()).isEqualTo("claimed"));
+        assertThat(trace.events()).filteredOn(event -> event.phase() == StoreLockTrace.Phase.BEGIN)
+                .hasSize(1);
+        assertThat(trace.successful(TENANT, session)).filteredOn(event -> event.sql().contains("for update"))
+                .singleElement().satisfies(event -> assertThat(event.autoCommit()).isFalse());
+    }
+
+    private StoreLockTrace traceSession() {
         var source = new org.springframework.jdbc.datasource.DriverManagerDataSource(
                 "jdbc:h2:mem:queue-lock-" + UUID.randomUUID() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1", "sa", "");
         com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema.initialize(source);
-        var trace = new com.alibaba.qwen.code.managedagent.persistence.StoreLockTrace(source);
-        var tracedJdbc = new com.alibaba.qwen.code.managedagent.persistence.ManagedSchemaJdbcTemplate(trace);
-        tracedJdbc.update("INSERT INTO ma_session (tenant_id, session_id, agent_id, status, gmt_create, gmt_modified)"
+        var trace = new StoreLockTrace(source);
+        new ManagedSchemaJdbcTemplate(trace).update(
+                "INSERT INTO ma_session (tenant_id, session_id, agent_id, status, gmt_create, gmt_modified)"
                 + " VALUES (?, ?, 'agent', 'ACTIVE', 0, 0)", TENANT, session);
+        return trace;
+    }
+
+    private JdbcManagedUserMessageStore tracedStore(StoreLockTrace trace) {
         var queueAgents = mock(ManagedAgentService.class);
         when(queueAgents.supportsUserMessageQueue()).thenReturn(true);
         when(queueAgents.userMessageInput(anyList())).thenAnswer(call -> agents.userMessageInput(call.getArgument(0)));
-        var traced = com.alibaba.qwen.code.managedagent.VerificationFixtures.configure(
-                new JdbcManagedUserMessageStore(tracedJdbc, json, digests, queueAgents));
-        var transaction = new org.springframework.transaction.support.TransactionTemplate(
-                new org.springframework.jdbc.datasource.DataSourceTransactionManager(trace));
-        trace.clear();
-        transaction.executeWithoutResult(status -> traced.command(TENANT, ACTOR, session, "trace", submit("trace")));
-        trace.assertSessionBeforeTurn(TENANT, session);
+        return com.alibaba.qwen.code.managedagent.VerificationFixtures.configure(new JdbcManagedUserMessageStore(
+                new ManagedSchemaJdbcTemplate(trace), json, digests, queueAgents));
     }
 
     @Test
@@ -203,9 +250,9 @@ class ManagedUserMessageStoreTest {
             holder.setAutoCommit(false);
             com.alibaba.qwen.code.runtimebroker.persistence.JdbcRuntimeBindingRepository.lockPlacementDomain(holder, TENANT);
             try {
-                messages.startNext(TENANT, session, (tenant, actor, key, target, input) -> {
-                    var admission = store.insertTurnCommand(tenant, "queue-test", key, "digest", target,
-                            first.input(), "sha256:" + "0".repeat(64), actor);
+                messages.startNext(TENANT, session, (actorTenant, actorId, key, target, input) -> {
+                    var admission = store.insertTurnCommand(actorTenant, "queue-test", key, "digest", target,
+                            first.input(), "sha256:" + "0".repeat(64), actorId);
                     return new com.alibaba.qwen.code.managedagent.model.ApiModels.CommandAdmission(
                             target, admission.turnId(), "ACCEPTED", false);
                 });
@@ -217,6 +264,27 @@ class ManagedUserMessageStoreTest {
             assertThat(message.state()).isEqualTo("claimed");
             assertThat(message.turnId()).isNotBlank();
         });
+    }
+
+    @Test
+    void dispatchesQueuedMessagesOfALegacySessionWithoutAnOwnershipRow() {
+        String legacy = agents.createSession(TENANT, null,
+                "legacy-" + UUID.randomUUID(), "qwen-code", null, "legacy",
+                Map.of(), List.of()).sessionId();
+        Message first = messages.command(TENANT, ACTOR, legacy, "legacy-first",
+                submit("legacy")).messages().getFirst();
+        messages.startNext(TENANT, legacy, (actorTenant, actorId, key, target, input) -> {
+            var admission = store.insertTurnCommand(actorTenant,
+                    "queue-test", key, "digest", target, first.input(),
+                    "sha256:" + "0".repeat(64), actorId);
+            return new com.alibaba.qwen.code.managedagent.model.ApiModels.CommandAdmission(
+                    target, admission.turnId(), "ACCEPTED", false);
+        });
+        assertThat(messages.queryMessages(TENANT, ACTOR, legacy).messages())
+                .singleElement().satisfies(message -> {
+                    assertThat(message.state()).isEqualTo("claimed");
+                    assertThat(message.turnId()).isNotBlank();
+                });
     }
 
     @Test
@@ -473,7 +541,7 @@ class ManagedUserMessageStoreTest {
         store.beginOperation(TENANT, session, OperationKind.ARCHIVE, ACTOR, "archive", "digest");
         jdbc.update("UPDATE ma_user_message SET state = 'queued' WHERE tenant_id = ? AND session_id = ?", TENANT, session);
         long beforeUnarchive = queueRevision(session);
-        store.beginSessionMutation(TENANT, "UNARCHIVE_SESSION", "unarchive", "digest", session, SessionMutationKind.UNARCHIVE);
+        store.beginSessionMutation(TENANT, "UNARCHIVE_SESSION", "unarchive", "digest", session, SessionMutationKind.UNARCHIVE, ACTOR);
         store.completeSessionMutation(TENANT, "UNARCHIVE_SESSION", "unarchive", session, SessionMutationKind.UNARCHIVE, null, null);
         assertThat(store.requireSession(TENANT, session).status()).isEqualTo("CLOSED");
         assertThat(state(queued)).isEqualTo("withdrawn");
@@ -530,15 +598,14 @@ class ManagedUserMessageStoreTest {
 
     @Test
     void readySessionsAreUniqueFairAndExcludeEveryDispatchBarrier() {
-        record Ready(String tenant, String session, long dispatched) { }
-        List<Ready> expected = new ArrayList<>();
+        List<Map<String, String>> expected = new ArrayList<>();
         for (int index = 35; index >= 0; index--) {
             String tenant = index % 2 == 0 ? "queue-a" : "queue-b";
             String target = "ready-" + String.format("%02d", index / 2) + "-" + tenant;
             seedQueue(tenant, target, "ACTIVE", 3);
             jdbc.update("UPDATE ma_user_message_queue SET last_dispatch_at = ? WHERE tenant_id = ? AND session_id = ?",
                     index % 3, tenant, target);
-            expected.add(new Ready(tenant, target, index % 3));
+            expected.add(Map.of("tenant", tenant, "session", target));
         }
         seedQueue(TENANT, "paused", "ACTIVE", 1);
         jdbc.update("UPDATE ma_user_message_queue SET is_paused = TRUE WHERE tenant_id = ? AND session_id = ?", TENANT, "paused");
@@ -555,23 +622,86 @@ class ManagedUserMessageStoreTest {
             seedQueue(TENANT, status, status, 1);
         }
         seedQueue(TENANT, "empty", "ACTIVE", 0);
-        expected.sort(Comparator.comparingLong(Ready::dispatched).thenComparing(Ready::tenant).thenComparing(Ready::session));
-        List<Map<String, String>> ordered = expected.stream().map(row -> Map.of("tenant", row.tenant(), "session", row.session())).toList();
         var observed = new ManagedSchemaJdbcTemplate(jdbc.getDataSource()) {
             @Override
             public <T> List<T> query(String sql, RowMapper<T> mapper) {
-                assertThat(sql).startsWith("SELECT q.tenant_id, q.session_id, q.last_dispatch_at FROM ma_user_message_queue q JOIN ma_session s")
-                        .contains("EXISTS (SELECT 1 FROM ma_user_message m", "ORDER BY q.last_dispatch_at, q.tenant_id, q.session_id LIMIT 32")
-                        .doesNotContain("DISTINCT");
+                assertThat(sql).contains("EXISTS (SELECT 1 FROM ma_user_message m", "LIMIT 32").doesNotContain("DISTINCT");
                 return super.query(sql, mapper);
             }
         };
         var ready = new JdbcManagedUserMessageStore(observed, json, digests, mock(ManagedAgentService.class));
-        assertThat(ready.readySessions()).containsExactlyElementsOf(ordered.subList(0, 32));
-        ordered.subList(0, 32).forEach(row -> messages.attempted(row.get("tenant"), row.get("session")));
+        var first = ready.readySessions();
+        assertThat(first).hasSize(32).doesNotHaveDuplicates().isSubsetOf(expected);
+        first.forEach(row -> messages.attempted(row.get("tenant"), row.get("session")));
+        // Whatever the first page left out comes ahead of what it already tried.
+        expected.removeAll(first);
         var next = messages.readySessions();
-        assertThat(next).hasSize(32);
-        assertThat(next.subList(0, 4)).containsExactlyElementsOf(ordered.subList(32, 36));
+        assertThat(next).hasSize(32).doesNotHaveDuplicates().containsAll(expected);
+    }
+
+    @Test
+    void aBacklogCannotKeepAnotherTenantOutOfTheDispatchPage() {
+        for (int index = 0; index < 40; index++) {
+            seedQueue("queue-busy", "busy-" + index, "ACTIVE", 1);
+        }
+        seedQueue("queue-small", "small", "ACTIVE", 1);
+        // Its Session was dispatched before, so every new Session of the busy tenant was tried less recently.
+        jdbc.update("UPDATE ma_user_message_queue SET last_dispatch_at = 1 WHERE tenant_id = 'queue-small'");
+
+        assertThat(messages.readySessions()).hasSize(32).contains(Map.of("tenant", "queue-small", "session", "small"));
+    }
+
+    @Test
+    void sessionsWhoseDispatchKeepsFailingLeaveHalfThePageToABacklog() {
+        for (int index = 0; index < 40; index++) {
+            seedQueue("queue-stuck-" + index, "stuck", "ACTIVE", 1);
+            messages.attempted("queue-stuck-" + index, "stuck");
+            seedQueue("queue-busy", "busy-" + index, "ACTIVE", 1);
+        }
+
+        assertThat(messages.readySessions().stream().filter(row -> "queue-busy".equals(row.get("tenant"))))
+                .hasSizeGreaterThanOrEqualTo(16);
+    }
+
+    @Test
+    void disabledDispatcherLeavesQueueForAnotherReplicaToRepair() {
+        Message queued = command("queued", submit("queued")).messages().getFirst();
+        dispatcher.dispatch();
+        assertThat(jdbc.queryForObject("SELECT last_dispatch_at FROM ma_user_message_queue"
+                + " WHERE tenant_id = ? AND session_id = ?", Long.class, TENANT, session)).isZero();
+
+        // A legacy close left a queued message in a session with no further lifecycle command.
+        jdbc.update("UPDATE ma_session SET status = 'CLOSED' WHERE tenant_id = ? AND session_id = ?", TENANT, session);
+        dispatcher.dispatch();
+        assertThat(state(queued)).isEqualTo("queued");
+
+        HarnessConnector harness = mock(HarnessConnector.class);
+        when(harness.isAvailable()).thenReturn(true);
+        UserMessageDispatcher repairing = new UserMessageDispatcher(messages, agents, harness);
+        repairing.dispatch();
+        assertThat(state(queued)).isEqualTo("withdrawn");
+
+        // retireClosed() alone produces the withdrawn row above; also pin the dispatch loop the
+        // repair replica exists to run: an ACTIVE session's queued message must reach
+        // submitTurn, not just collect the attempted() stamp from the dispatcher's finally.
+        session = agents.createSession(TENANT, ACTOR, "repair-dispatch-" + UUID.randomUUID(),
+                "qwen-code", null, "queue", Map.of(), List.of()).sessionId();
+        Message dispatchable = command("dispatchable", submit("dispatchable")).messages().getFirst();
+        ManagedAgentService dispatchAgents = mock(ManagedAgentService.class);
+        when(dispatchAgents.submitTurn(any(), any(), any(), any(), anyList())).thenAnswer(call -> {
+            String target = call.getArgument(3);
+            var admission = store.insertTurnCommand(TENANT, "queue-test", call.getArgument(2), "digest",
+                    target, dispatchable.input(), "sha256:" + "0".repeat(64), ACTOR);
+            return new com.alibaba.qwen.code.managedagent.model.ApiModels.CommandAdmission(
+                    target, admission.turnId(), "ACCEPTED", false);
+        });
+        new UserMessageDispatcher(messages, dispatchAgents, harness).dispatch();
+        assertThat(state(dispatchable)).isEqualTo("claimed");
+        verify(dispatchAgents).submitTurn(any(), any(), any(), eq(session), anyList());
+        // Pin attempted()'s fairness stamp too: readySessions() orders by last_dispatch_at, so
+        // dropping it would re-serve the first 32 queues every tick and starve the rest.
+        assertThat(jdbc.queryForObject("SELECT last_dispatch_at FROM ma_user_message_queue"
+                + " WHERE tenant_id = ? AND session_id = ?", Long.class, TENANT, session)).isNotZero();
     }
 
     @Test
@@ -619,25 +749,28 @@ class ManagedUserMessageStoreTest {
         };
         var sweep = new JdbcManagedUserMessageStore(observed, json, digests, mock(ManagedAgentService.class));
         sweep.retireClosed();
-        assertThat(stateReads).hasSize(32);
+        // Only the one Session in page 1 that actually has queued input locks ma_session; empty queues stay lock-free.
+        assertThat(stateReads).containsExactly(session);
         assertThat(queueRevision("legacy-closed")).isZero();
         jdbc.update("UPDATE ma_session SET status = 'CLOSED' WHERE tenant_id = ? AND session_id = ?", TENANT, session);
         sweep.retireClosed();
-        assertThat(stateReads).hasSize(64);
+        assertThat(stateReads).containsExactly(session);
         assertThat(queueRevision("legacy-closed")).isZero();
         sweep.retireClosed();
-        assertThat(stateReads).hasSize(66);
+        assertThat(stateReads).containsExactly(session, "legacy-closed");
         assertThat(queueRevision("legacy-closed")).isEqualTo(1);
         assertThat(jdbc.queryForList("SELECT state FROM ma_user_message WHERE tenant_id = ? AND session_id = ?",
                 String.class, TENANT, "legacy-closed")).containsExactly("withdrawn", "withdrawn");
         assertThat(state(active)).isEqualTo("queued");
         sweep.retireClosed();
+        assertThat(stateReads).containsExactly(session, "legacy-closed", session);
         assertThat(state(active)).isEqualTo("withdrawn");
         assertThat(cursors).containsExactly(0L, ids.get(31), ids.get(63), 0L);
         assertThat(jdbc.queryForList("SELECT queue_revision FROM ma_user_message_queue WHERE tenant_id = ?"
                 + " AND session_id NOT IN (?, ?)", Long.class, TENANT, session, "legacy-closed")).hasSize(64).containsOnly(0L);
         sweep.retireClosed();
         sweep.retireClosed();
+        assertThat(stateReads).containsExactly(session, "legacy-closed", session);
         assertThat(queueRevision("legacy-closed")).isEqualTo(1);
         assertThat(queueRevision(session)).isEqualTo(2);
         assertThat(maxima).containsExactly(ids.getLast(), ids.getLast());
@@ -721,6 +854,168 @@ class ManagedUserMessageStoreTest {
                 Long.class, TENANT, "repair-0")).isEqualTo(1);
     }
 
+    @Test
+    void compatibilitySweepSkipsPageReadWhenQueueTableIsEmpty() {
+        List<String> scalarQueries = new ArrayList<>();
+        List<String> queries = new ArrayList<>();
+        var observed = new ManagedSchemaJdbcTemplate(jdbc.getDataSource()) {
+            @Override
+            public <T> T queryForObject(String sql, Class<T> type) {
+                scalarQueries.add(sql);
+                return super.queryForObject(sql, type);
+            }
+
+            @Override
+            public <T> List<T> query(String sql, RowMapper<T> mapper, Object... arguments) {
+                queries.add(sql);
+                return super.query(sql, mapper, arguments);
+            }
+
+            @Override
+            public void query(String sql, org.springframework.jdbc.core.RowCallbackHandler rch, Object... arguments) {
+                queries.add(sql);
+                super.query(sql, rch, arguments);
+            }
+        };
+        var sweep = new JdbcManagedUserMessageStore(observed, json, digests, mock(ManagedAgentService.class));
+        sweep.retireClosed();
+        assertThat(scalarQueries).containsExactly("SELECT MAX(id) FROM ma_user_message_queue");
+        assertThat(queries).isEmpty();
+    }
+
+    @Test
+    void receiptTracksLifecycleEditClaimRecoveryBlockLateCommitAndFollowUpTurn() throws Exception {
+        Message edited = command("edit-seed", submit("first")).messages().getFirst();
+        assertThat(receipt(edited.id())).isEqualTo(new Receipt(edited.id(), 1L, 1L, "queued", null, null));
+        command("edit-apply", new Command("edit", edited.id(), 1L, text("edited")));
+        assertThat(receipt(edited.id())).isEqualTo(new Receipt(edited.id(), 1L, 2L, "queued", null, null));
+
+        String firstPrompt = turn("RUNNING");
+        String firstTurn = turnIdOf(firstPrompt);
+        messages.claim(TENANT, session, firstPrompt, false);
+        assertThat(receipt(edited.id())).isEqualTo(new Receipt(edited.id(), 1L, 2L, "claimed", firstTurn, null));
+        capture(edited.id() + ":1", 10);
+        assertThat(receipt(edited.id())).isEqualTo(new Receipt(edited.id(), 1L, 2L, "claimed", firstTurn, null));
+        capture(edited.id() + ":2", 11);
+        capture(edited.id() + ":2", 12);
+        assertThat(query().messages()).isEmpty();
+        assertThat(receipt(edited.id())).isEqualTo(new Receipt(edited.id(), 1L, 2L, "consumed", firstTurn, 11L));
+
+        Message withdrawn = command("withdraw-seed", submit("cancel me")).messages().getFirst();
+        command("withdraw-apply", new Command("withdraw", withdrawn.id(), 1L, null));
+        assertThat(query().messages()).isEmpty();
+        assertThat(receipt(withdrawn.id())).isEqualTo(new Receipt(withdrawn.id(), 2L, 2L, "withdrawn", null, null));
+        capture(withdrawn.id() + ":2", 13);
+        assertThat(receipt(withdrawn.id())).isEqualTo(new Receipt(withdrawn.id(), 2L, 2L, "withdrawn", null, null));
+
+        Message blocked = command("blocked-seed", submit("uncertain")).messages().getFirst();
+        String secondPrompt = turn("RUNNING");
+        String secondTurn = turnIdOf(secondPrompt);
+        messages.claim(TENANT, session, secondPrompt, false);
+        for (String nonTerminal : List.of("CANCELLING", "RECOVERY_BLOCKED")) {
+            jdbc.update("UPDATE ma_turn SET status = ? WHERE tenant_id = ? AND session_id = ? AND turn_id = ?",
+                    nonTerminal, TENANT, session, secondTurn);
+            assertThat(receipt(blocked.id())).isEqualTo(new Receipt(blocked.id(), 3L, 1L, "claimed", secondTurn, null));
+        }
+        jdbc.update("UPDATE ma_turn SET status = 'CANCELLED' WHERE tenant_id = ? AND session_id = ? AND turn_id = ?",
+                TENANT, session, secondTurn);
+        assertThat(receipt(blocked.id())).isEqualTo(new Receipt(blocked.id(), 3L, 1L, "recovery_blocked", secondTurn, null));
+        jdbc.update("UPDATE ma_turn SET status = 'FAILED' WHERE tenant_id = ? AND session_id = ? AND turn_id = ?",
+                TENANT, session, secondTurn);
+        // Reflects recovery_blocked immediately without reconciling/mutating the stored row.
+        assertThat(receipt(blocked.id())).isEqualTo(new Receipt(blocked.id(), 3L, 1L, "recovery_blocked", secondTurn, null));
+        assertThat(state(blocked)).isEqualTo("claimed");
+        assertThat(query().messages().getFirst().state()).isEqualTo("recovery_blocked");
+        assertThat(receipt(blocked.id())).isEqualTo(new Receipt(blocked.id(), 3L, 1L, "recovery_blocked", secondTurn, null));
+
+        command("discard-blocked", new Command("withdraw", blocked.id(), 1L, null));
+        assertThat(query().messages()).isEmpty();
+        assertThat(receipt(blocked.id())).isEqualTo(new Receipt(blocked.id(), 3L, 1L, "withdrawn", secondTurn, null));
+        capture(blocked.id() + ":2", 18);
+        assertThat(receipt(blocked.id())).isEqualTo(new Receipt(blocked.id(), 3L, 1L, "withdrawn", secondTurn, null));
+        capture(blocked.id() + ":1", 19);
+        assertThat(receipt(blocked.id())).isEqualTo(new Receipt(blocked.id(), 3L, 1L, "consumed", secondTurn, 19L));
+
+        command("resume-after-discard", new Command("resume", null, null, null));
+        Message mismatched = command("mismatch-seed", submit("context drift")).messages().getFirst();
+        jdbc.update("UPDATE ma_user_message SET context_revision = 99 WHERE tenant_id = ? AND session_id = ? AND message_id = ?",
+                TENANT, session, mismatched.id());
+        assertThat(messages.claim(TENANT, session, turn("RUNNING"), false)).isEmpty();
+        assertThat(receipt(mismatched.id())).isEqualTo(new Receipt(mismatched.id(), 4L, 1L, "recovery_blocked", null, null));
+
+        String followUpSession = agents.createSession(TENANT, ACTOR, "follow-up-" + UUID.randomUUID(),
+                "qwen-code", null, "follow-up", Map.of(), List.of()).sessionId();
+        Message followUp = messages.command(TENANT, ACTOR, followUpSession, "follow-up-msg", submit("next turn"))
+                .messages().getFirst();
+        messages.startNext(TENANT, followUpSession, (actorTenant, actorId, key, target, input) -> {
+            var admission = store.insertTurnCommand(actorTenant, "queue-test", key, "digest", target,
+                    followUp.input(), "sha256:" + "0".repeat(64), actorId);
+            return new com.alibaba.qwen.code.managedagent.model.ApiModels.CommandAdmission(
+                    target, admission.turnId(), "ACCEPTED", false);
+        });
+        Receipt claimedFollowUp = messages.getMessageReceipt(TENANT, ACTOR, followUpSession, followUp.id());
+        assertThat(claimedFollowUp.state()).isEqualTo("claimed");
+        assertThat(claimedFollowUp.turnId()).isNotBlank();
+        assertThat(claimedFollowUp.consumedSequence()).isNull();
+        capture(followUpSession, followUp.id() + ":1", 25);
+        assertThat(messages.getMessageReceipt(TENANT, ACTOR, followUpSession, followUp.id()))
+                .isEqualTo(new Receipt(followUp.id(), 1L, 1L, "consumed", claimedFollowUp.turnId(), 25L));
+    }
+
+    @Test
+    void receiptReadsAreSideEffectFreeAndScopeChecksRejectForeignOrInvalidIds() throws Exception {
+        assertThat(new AnnotationTransactionAttributeSource().getTransactionAttribute(JdbcManagedUserMessageStore.class
+                .getMethod("getMessageReceipt", String.class, String.class, String.class, String.class),
+                JdbcManagedUserMessageStore.class)).isNull();
+        var trace = traceSession();
+        var traced = tracedStore(trace);
+        var traceJdbc = new ManagedSchemaJdbcTemplate(trace);
+        traceJdbc.update("INSERT INTO ma_turn (tenant_id, session_id, turn_id, prompt_id, input_json, payload_digest,"
+                        + " status, gmt_create, gmt_modified) VALUES (?, ?, 'turn-ended', 'prompt-ended', '[]', ?, 'COMPLETED', 1, 1)",
+                TENANT, session, "sha256:" + "0".repeat(64));
+        traceJdbc.update("INSERT INTO ma_user_message (tenant_id, session_id, message_id, sequence_number, revision,"
+                        + " actor_id, input_json, state, turn_id, prompt_id)"
+                        + " VALUES (?, ?, 'umsg_unreconciled', 1, 1, ?, '[]', 'claimed', 'turn-ended', 'prompt-ended')",
+                TENANT, session, ACTOR);
+        trace.clear();
+
+        Receipt observed = traced.getMessageReceipt(TENANT, ACTOR, session, "umsg_unreconciled");
+        assertThat(observed).isEqualTo(new Receipt("umsg_unreconciled", 1L, 1L, "recovery_blocked", "turn-ended", null));
+        assertThat(trace.events()).noneMatch(event -> event.phase() == StoreLockTrace.Phase.BEGIN);
+        assertThat(trace.events()).noneMatch(event -> event.sql().contains("for update")
+                || event.sql().startsWith("insert ") || event.sql().startsWith("update "));
+        assertThat(traceJdbc.queryForObject("SELECT COUNT(*) FROM ma_user_message_queue WHERE tenant_id = ? AND session_id = ?",
+                Integer.class, TENANT, session)).isZero();
+        assertThat(traceJdbc.queryForObject("SELECT state FROM ma_user_message WHERE tenant_id = ? AND session_id = ? AND message_id = ?",
+                String.class, TENANT, session, "umsg_unreconciled")).isEqualTo("claimed");
+
+        Message owned = command("owned", submit("owned")).messages().getFirst();
+        String otherSession = agents.createSession(TENANT, ACTOR, "other-session-" + UUID.randomUUID(),
+                "qwen-code", null, "other", Map.of(), List.of()).sessionId();
+        String otherTenant = UUID.randomUUID().toString();
+        String otherTenantSession = agents.createSession(otherTenant, ACTOR, "other-tenant-" + UUID.randomUUID(),
+                "qwen-code", null, "foreign", Map.of(), List.of()).sessionId();
+
+        assertCode("user_message_not_found", () -> receipt("umsg_missing"));
+        assertCode("user_message_not_found", () -> messages.getMessageReceipt(TENANT, ACTOR, otherSession, owned.id()));
+        assertCode("user_message_not_found", () -> messages.getMessageReceipt(otherTenant, ACTOR, otherTenantSession, owned.id()));
+        assertCode("session_not_found", () -> messages.getMessageReceipt(otherTenant, ACTOR, session, owned.id()));
+        assertCode("actor_required", () -> messages.getMessageReceipt(TENANT, " ", session, owned.id()));
+        assertCode("invalid_request", () -> receipt(" "));
+        assertCode("invalid_request", () -> receipt("m".repeat(65)));
+
+        // Close retires queued messages to withdrawn; receipt remains readable through CLOSING, CLOSED, and ARCHIVED,
+        // while DELETED tombstones hide the Session.
+        store.beginOperation(TENANT, session, OperationKind.CLOSE, ACTOR, "close-receipt", "digest");
+        assertThat(receipt(owned.id())).isEqualTo(new Receipt(owned.id(), 1L, 1L, "withdrawn", null, null));
+        jdbc.update("UPDATE ma_session SET status = 'CLOSED' WHERE tenant_id = ? AND session_id = ?", TENANT, session);
+        assertThat(receipt(owned.id())).isEqualTo(new Receipt(owned.id(), 1L, 1L, "withdrawn", null, null));
+        jdbc.update("UPDATE ma_session SET status = 'ARCHIVED' WHERE tenant_id = ? AND session_id = ?", TENANT, session);
+        assertThat(receipt(owned.id())).isEqualTo(new Receipt(owned.id(), 1L, 1L, "withdrawn", null, null));
+        jdbc.update("UPDATE ma_session SET status = 'DELETED' WHERE tenant_id = ? AND session_id = ?", TENANT, session);
+        assertCode("session_not_found", () -> receipt(owned.id()));
+    }
+
     private long queueRevision(String target) {
         return jdbc.queryForObject("SELECT queue_revision FROM ma_user_message_queue WHERE tenant_id = ? AND session_id = ?",
                 Long.class, TENANT, target);
@@ -764,6 +1059,15 @@ class ManagedUserMessageStoreTest {
         return messages.queryMessages(TENANT, ACTOR, session);
     }
 
+    private Receipt receipt(String messageId) {
+        return messages.getMessageReceipt(TENANT, ACTOR, session, messageId);
+    }
+
+    private String turnIdOf(String prompt) {
+        return jdbc.queryForObject("SELECT turn_id FROM ma_turn WHERE tenant_id = ? AND session_id = ? AND prompt_id = ?",
+                String.class, TENANT, session, prompt);
+    }
+
     private String turn(String status) {
         String id = "turn-" + UUID.randomUUID();
         String prompt = "prompt-" + UUID.randomUUID();
@@ -781,10 +1085,14 @@ class ManagedUserMessageStoreTest {
     }
 
     private void capture(String identity, long sequence) throws Exception {
+        capture(session, identity, sequence);
+    }
+
+    private void capture(String targetSession, String identity, long sequence) throws Exception {
         var record = json.valueToTree(Map.of("managedSession", Map.of(
                 "kind", "message.committed", "sequence", sequence,
                 "payload", Map.of("role", "user", "messageId", identity))));
-        JdbcManagedUserMessageStore.capture(jdbc, TENANT, session, List.of(record));
+        JdbcManagedUserMessageStore.capture(jdbc, TENANT, targetSession, List.of(record));
     }
 
     private void assertCode(String code, org.assertj.core.api.ThrowableAssert.ThrowingCallable action) {

@@ -41,6 +41,7 @@ describe('watch-fleet i18n catalog parity & transcript stub', () => {
       ['ZH_TW', watchFleetReal.WATCH_FLEET_MESSAGES_ZH_TW],
       ['RU', watchFleetReal.WATCH_FLEET_MESSAGES_RU],
       ['AR', watchFleetReal.WATCH_FLEET_MESSAGES_AR],
+      ['JA', watchFleetReal.WATCH_FLEET_MESSAGES_JA],
     ] as const) {
       expect(`${name}:${Object.keys(pack).sort().join(',')}`).toBe(
         `${name}:${enKeys.join(',')}`,
@@ -66,18 +67,25 @@ describe('watch-fleet i18n catalog parity & transcript stub', () => {
       max: 4,
       queued: 5,
       completed: 1,
+      required: 2,
       total: 4,
       position: 2,
       started: 3,
+      merged: 2,
+      autoMerged: 1,
       failed: 1,
+      files: 3,
+      prs: 2,
       pr: 42,
       number: 42,
       error: 'timeout',
+      current: 1,
+      verdict: 'clean',
     };
     for (const key of Object.keys(watchFleetReal.WATCH_FLEET_MESSAGES_EN)) {
       const en = getTranslator('en')(key, vars);
       expect(en).not.toBe(key);
-      for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
+      for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar', 'ja'] as const) {
         const translated = getTranslator(language)(key, vars);
         expect(translated).not.toBe(key);
         expect(translated).not.toBe(en);
@@ -87,6 +95,30 @@ describe('watch-fleet i18n catalog parity & transcript stub', () => {
       }
     }
   });
+
+  it.each(['en', 'zh-CN', 'zh-TW', 'ru', 'ar', 'ja'] as const)(
+    'renders PR selection labels and counts in %s',
+    (language) => {
+      const t = getTranslator(language);
+      for (const key of ['actionsLabel', 'clear']) {
+        const label = `watchFleet.selection.${key}`;
+        expect(t(label)).not.toBe(label);
+      }
+      expect(t('watchFleet.selection.selectPr', { pr: 42 })).toContain('#42');
+      expect(
+        t('watchFleet.selection.selectPr', {
+          pr: 42,
+          repo: 'github.com/acme/widgets',
+        }),
+      ).toContain('github.com/acme/widgets');
+      expect(
+        t('watchFleet.selection.selectedCount', { selected: 2, total: 7 }),
+      ).toContain('2/7');
+      for (const key of ['selectAll', 'startSelected', 'retryFailed']) {
+        expect(t(`watchFleet.selection.${key}`, { count: 3 })).toContain('3');
+      }
+    },
+  );
 
   it('uses CLDR Arabic and Russian plural forms for batch started notice', () => {
     const ar = getTranslator('ar');

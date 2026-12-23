@@ -70,7 +70,16 @@ function makeStore(options: { readonly images: boolean }) {
   let activationEpoch = 0;
   let latestCheckpointResourceId: string | null = null;
   let imageReadFailure: { status: number; code: string } | undefined;
+  let publishStall: 'before-commit' | 'after-commit' | undefined;
+  const arrivals: Array<{ route: string; at: number }> = [];
 
+  // Answers only by failing once the client gives up on the request.
+  const withheld = (signal: AbortSignal) =>
+    new Promise<Response>((_, reject) =>
+      signal.addEventListener('abort', () => reject(signal.reason), {
+        once: true,
+      }),
+    );
   const json = (status: number, body: unknown) =>
     new Response(JSON.stringify(body), {
       status,
@@ -95,6 +104,7 @@ function makeStore(options: { readonly images: boolean }) {
         ? (JSON.parse(init.body) as Record<string, unknown>)
         : {};
     const route = url.pathname.split(`/sessions/${SESSION_KEY.sessionId}`)[1]!;
+    arrivals.push({ route, at: performance.now() });
     if (route === '/writers:acquire' || route === '/writers:renew') {
       if (route === '/writers:acquire') writerGeneration++;
       return json(200, {
@@ -198,6 +208,7 @@ function makeStore(options: { readonly images: boolean }) {
       });
     }
     if (route === '/recovery-images:publish') {
+      if (publishStall === 'before-commit') return withheld(init!.signal!);
       published.push(body);
       const bytes = Buffer.from(String(body['bytesBase64']), 'base64');
       if (
@@ -230,6 +241,7 @@ function makeStore(options: { readonly images: boolean }) {
           sha256: body['sha256'],
         },
       });
+      if (publishStall === 'after-commit') return withheld(init!.signal!);
       return json(200, { ...images.at(-1)!.descriptor, replayed: false });
     }
     if (route.startsWith('/recovery-images/')) {
@@ -281,6 +293,16 @@ function makeStore(options: { readonly images: boolean }) {
     failImageRead(failure?: { status: number; code: string }) {
       imageReadFailure = failure;
     },
+    /** Leaves publication unanswered, before or after it commits. */
+    stallPublish(when?: 'before-commit' | 'after-commit') {
+      publishStall = when;
+    },
+    /** Milliseconds from the last publication's arrival to the last seal's. */
+    sealDelayAfterPublish(): number {
+      const last = (route: string) =>
+        arrivals.filter((arrival) => arrival.route === route).at(-1)!.at;
+      return last('/writers:seal') - last('/recovery-images:publish');
+    },
   };
 }
 
@@ -290,6 +312,7 @@ async function openSession(
   store: Store,
   recoveryImages: HttpManagedSessionStoreOptions['recoveryImages'],
   create = false,
+  requestTimeoutMs?: number,
 ) {
   const stores = createHttpManagedSessionStores({
     baseUrl: 'http://127.0.0.1:4199',
@@ -298,6 +321,7 @@ async function openSession(
     writerToken: WRITER_TOKEN,
     fetchFn: store.fetchFn,
     ...(recoveryImages === undefined ? {} : { recoveryImages }),
+    ...(requestTimeoutMs === undefined ? {} : { requestTimeoutMs }),
   });
   const journal = await stores.journalStore.open({ sessionKey: SESSION_KEY });
   const publish = (kind: string, body: unknown) =>
@@ -553,6 +577,57 @@ describe('HTTP Managed Session store recovery images', () => {
       expect.stringContaining('recovery_image_rejected'),
     ]);
     warnings.length = 0;
+  });
+
+  it('seals without waiting out a publication the Store never answers', async () => {
+    const store = makeStore({ images: true });
+    await writeTurns(await openSession(store, 'read', true), 'a', 30);
+    const older = store.images[0]!.descriptor;
+
+    store.stallPublish('before-commit');
+    warnings.length = 0;
+    const session = await openSession(store, 'read', false, 10_000);
+    await writeTurns(session, 'b', 30);
+    expect(session.authority.writerSealed).toBe(true);
+    expect(store.sealDelayAfterPublish()).toBeLessThan(5_000);
+    expect(store.images).toHaveLength(1);
+    expect(warnings).toEqual([
+      expect.stringContaining('recovery_image_publish_failed'),
+    ]);
+    warnings.length = 0;
+
+    // The older image and the whole tail since it restore the sealed head.
+    store.stallPublish();
+    const expected = await fullReplayFingerprint(store);
+    store.transactionReads.length = 0;
+    const restored = await openSession(store, 'read');
+    expect(store.transactionReads[0]).toBe(older['coveredJournalRevision']);
+    expect(authorityFingerprint(restored.authority)).toEqual(expected);
+  });
+
+  it('seals without waiting out a publication whose reply is lost after it commits', async () => {
+    const store = makeStore({ images: true });
+    store.stallPublish('after-commit');
+    warnings.length = 0;
+    const session = await openSession(store, 'read', true, 10_000);
+    await writeTurns(session, 'a', 30);
+    expect(session.authority.writerSealed).toBe(true);
+    expect(store.sealDelayAfterPublish()).toBeLessThan(5_000);
+    expect(warnings).toEqual([
+      expect.stringContaining('recovery_image_publish_failed'),
+    ]);
+    warnings.length = 0;
+
+    // The image committed, so it alone restores the sealed head.
+    store.stallPublish();
+    expect(store.images[0]!.descriptor['coveredJournalRevision']).toBe(
+      store.txs.length,
+    );
+    const expected = await fullReplayFingerprint(store);
+    store.transactionReads.length = 0;
+    const restored = await openSession(store, 'read');
+    expect(store.transactionReads).toEqual([]);
+    expect(authorityFingerprint(restored.authority)).toEqual(expected);
   });
 
   it('publishes nothing to a Store that does not offer recovery images', async () => {

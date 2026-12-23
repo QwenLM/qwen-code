@@ -6,6 +6,8 @@ Every Qwen Code session starts with a fresh context window. Three mechanisms car
 - **Auto-memory** — notes Qwen writes itself based on what it learns from you
 - **External memory (`context_search`)** — an optional MCP tool Qwen calls on demand to search Mem0 or a local session index
 
+> **Memory is advisory context, not an enforcement gate.** `QWEN.md` and auto-memory guide the model through prompt context, but they do not block or intercept tool calls. If the model ignores a stored rule, actions still follow the normal approval flow. For standing restrictions that must hold deterministically (such as blocking shell commands or requiring explicit confirmation before certain tool calls), use [`permissions.deny` / `permissions.ask`](../configuration/settings.md#permissions) (or `/permissions`). A [`PreToolUse` hook](./hooks.md) can also block a call, but it is weaker than a permission rule: a hook that fails or times out lets the call through unless it sets [`"onFailure": "block"`](./hooks.md#block-the-action-when-a-hook-fails), and a hook that is disabled in settings or auto-muted after repeated failures never runs at all.
+
 ---
 
 ## QWEN.md: your instructions to Qwen
@@ -193,6 +195,14 @@ You can also set them in `~/.qwen/settings.json` (applies to all projects) or `.
 }
 ```
 
+### Slow prompt processing with llama.cpp or Ollama
+
+Some llama.cpp and Ollama setups running hybrid or recurrent models can only resume prompt processing from saved checkpoints. If the first changed token is earlier than every usable checkpoint, the server may reprocess the entire prompt instead of just the new tokens.
+
+In Qwen Code 0.25.1, the flat `MEMORY.md` catalog moved to the end of each main chat request, even between tool calls in the same turn. A large catalog could put the first changed token before the saved checkpoints, as seen in [#14203](https://github.com/QwenLM/qwen-code/issues/14203). Newer versions keep an unchanged catalog in place during normal tool continuations, so it no longer moves on every step. Other changes to the prompt, such as context compaction, can still limit cache reuse.
+
+If your server logs repeatedly report `forcing full prompt re-processing`, upgrade Qwen Code first. To check whether the catalog is contributing, set `memory.enableManagedAutoMemory` to `false` in `settings.json`, restart Qwen Code (or the `qwen serve` daemon), and compare the server logs for the same model and multi-step prompt in a fresh session. This disables automatic saving and omits the catalog from new requests without deleting saved notes or affecting `QWEN.md`. It does not guarantee cache reuse.
+
 ### Structured recall (opt-in)
 
 By default Qwen reads memory as a flat `MEMORY.md` index. The structured protocol replaces that with a hierarchical memory tree, injects only the subtree relevant to your current request, and gives Qwen a `search_memory` tool to pull full entries on demand — which costs fewer tokens once a memory collection grows past a handful of files.
@@ -298,6 +308,8 @@ Immediately saves something to auto-memory without waiting for Qwen to pick it u
 /remember the staging environment is at staging.example.com
 ```
 
+Entries saved with `/remember` are advisory context, not enforced rules. For restrictions that must be enforced before a tool runs, use `/permissions` ([`permissions.deny`](../configuration/settings.md#permissions)); a [`PreToolUse` hook](./hooks.md) also blocks, but only while it actually runs — see the note at the top of this page.
+
 ### `/forget <text>`
 
 Removes auto-memory entries that match your description:
@@ -396,4 +408,4 @@ Run `/memory` and select **Open auto-memory folder**. All saved memories are rea
 
 If auto-memory is on but Qwen doesn't seem to remember things across sessions, try running `/dream` to force a cleanup pass. Also check `/memory` to confirm both toggles are enabled.
 
-For things you always want Qwen to remember, add them to QWEN.md instead — auto-memory is best-effort, QWEN.md is guaranteed.
+For guidance you always want loaded into context, add it to QWEN.md instead — auto-memory recall is best-effort, whereas QWEN.md is always loaded. Both remain advisory context rather than enforced rules; for restrictions that must hold even if the model ignores instructions, configure [permissions](../configuration/settings.md#permissions) — [hooks](./hooks.md) can also block, but only while they actually run.

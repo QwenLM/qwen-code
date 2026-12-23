@@ -320,7 +320,7 @@ export const AgentComposer: React.FC<AgentComposerProps> = ({
       const trimmed = text.trim();
       if (!trimmed || !interactiveAgent) return;
       if (streamingState === StreamingState.Idle) {
-        interactiveAgent.enqueueMessage(trimmed);
+        interactiveAgent.enqueueMessage(trimmed, 'user');
       } else {
         appendToAgentMessageQueue(agentId, trimmed);
       }

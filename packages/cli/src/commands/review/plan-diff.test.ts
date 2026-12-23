@@ -7,9 +7,11 @@
 import { createHash } from 'node:crypto';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 const settingsMock = vi.hoisted(() => vi.fn(() => ({ merged: {} })));
-vi.mock('../../config/settings.js', async (importOriginal) => {
+vi.mock('@qwen-code/settings/config/settings.js', async (importOriginal) => {
   const actual =
-    await importOriginal<typeof import('../../config/settings.js')>();
+    await importOriginal<
+      typeof import('@qwen-code/settings/config/settings.js')
+    >();
   return { ...actual, loadSettings: settingsMock };
 });
 import {

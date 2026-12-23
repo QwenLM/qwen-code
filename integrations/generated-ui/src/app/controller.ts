@@ -15,17 +15,12 @@ import type {
   UiWorkerResponse,
 } from './runtime-contract.js';
 
-type Phase =
-  | 'waiting'
-  | 'starting'
-  | 'ready'
-  | 'running'
-  | 'dirty'
-  | 'stopped'
-  | 'error';
+type Phase = 'waiting' | 'starting' | 'ready' | 'running' | 'stopped' | 'error';
 export interface ViewState {
   phase: Phase;
   viewAvailable: boolean;
+  /** A control's value or checked state changed since initialization. */
+  edited: boolean;
   lastUpdate?: 'applied' | 'superseded' | 'outdated';
   rejectedEvents: number;
   /** The last click's copy or download was dropped: values had changed. */
@@ -38,12 +33,10 @@ export type EventAdmission =
   | 'rejected-full'
   | 'ignored-not-ready'
   | 'ignored-terminal';
-export type AppliedParametersV1 = Readonly<{
+export type ParametersV1 = Readonly<{
   schemaVersion: 1;
   documentId: string;
   activationId: string;
-  appliedSequence: number;
-  baseInputRevision: number;
   inputRevision: number;
   inputs: Readonly<
     Record<string, Readonly<{ value: string; checked: boolean }>>
@@ -52,12 +45,12 @@ export type AppliedParametersV1 = Readonly<{
 export type CaptureResult =
   | Readonly<{
       ok: true;
-      snapshot: AppliedParametersV1;
+      snapshot: ParametersV1;
       rejectedEvents: number;
     }>
   | Readonly<{
       ok: false;
-      reason: 'not-ready' | 'busy' | 'dirty' | 'stopped' | 'error';
+      reason: 'not-ready' | 'busy' | 'stopped' | 'error';
     }>;
 /** Where a card's saved state comes from and where each change goes. */
 export interface ViewStateHost {
@@ -106,7 +99,7 @@ export class ViewController {
   };
   private inputs?: InputValues;
   private inputRevision = 0;
-  private applied?: AppliedParametersV1;
+  private initialInputRevision = 0;
   private lastUpdate?: ViewState['lastUpdate'];
   private rejectedEvents = 0;
   private effectDropped = false;
@@ -193,17 +186,6 @@ export class ViewController {
           } else if (response.execution !== 'unhandled') {
             if (baseInputRevision === preApplyInputRevision) {
               current = true;
-              const inputs = copyInputs(outcome.inputs);
-              for (const input of Object.values(inputs)) Object.freeze(input);
-              this.applied = Object.freeze({
-                schemaVersion: 1,
-                documentId: this.documentId!,
-                activationId: this.activationId,
-                appliedSequence: response.sequence,
-                baseInputRevision,
-                inputRevision: this.inputRevision,
-                inputs: Object.freeze(inputs),
-              });
               this.lastUpdate = 'applied';
             } else {
               this.lastUpdate = 'outdated';
@@ -219,7 +201,10 @@ export class ViewController {
             this.effectDropped = !current;
             if (current) this.onEffect(response.effect);
           }
-          if (request.type === 'init') this.initialized = true;
+          if (request.type === 'init') {
+            this.initialized = true;
+            this.initialInputRevision = this.inputRevision;
+          }
           clearTimeout(this.timer);
           this.inflight = undefined;
           this.next();
@@ -334,11 +319,17 @@ export class ViewController {
     this.publish();
     if (this.inflight || this.queue.length)
       return Object.freeze({ ok: false, reason: 'busy' });
-    if (!this.applied || this.applied.inputRevision !== this.inputRevision)
-      return Object.freeze({ ok: false, reason: 'dirty' });
+    const inputs = copyInputs(this.inputs!);
+    for (const input of Object.values(inputs)) Object.freeze(input);
     return Object.freeze({
       ok: true,
-      snapshot: this.applied,
+      snapshot: Object.freeze({
+        schemaVersion: 1,
+        documentId: this.documentId!,
+        activationId: this.activationId,
+        inputRevision: this.inputRevision,
+        inputs: Object.freeze(inputs),
+      }),
       rejectedEvents: this.rejectedEvents,
     });
   }
@@ -357,12 +348,12 @@ export class ViewController {
           ? 'starting'
           : this.inflight || this.queue.length
             ? 'running'
-            : this.applied?.inputRevision === this.inputRevision
-              ? 'ready'
-              : 'dirty';
+            : 'ready';
     this.onStatus({
       phase,
       viewAvailable: this.initialized,
+      edited:
+        this.initialized && this.inputRevision !== this.initialInputRevision,
       lastUpdate: this.lastUpdate,
       rejectedEvents: this.rejectedEvents,
       ...(this.effectDropped ? { effectDropped: true } : {}),

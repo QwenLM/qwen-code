@@ -2116,11 +2116,13 @@ describe('App session callbacks', () => {
     },
   );
 
-  it('commits the first prompt after creating its session', async () => {
+  it('commits the first prompt before creating its session', async () => {
     mockConnection.sessionId = undefined;
-    mockSessionActions.createSession.mockImplementation(async () => {
-      mockConnection.sessionId = 'session-created';
-      return { sessionId: 'session-created' };
+    const creation = deferred<{ sessionId: string }>();
+    mockSessionActions.createSession.mockImplementationOnce(async () => {
+      const result = await creation.promise;
+      mockConnection.sessionId = result.sessionId;
+      return result;
     });
     const commitAccepted = vi.fn();
     renderApp();
@@ -2137,6 +2139,12 @@ describe('App session callbacks', () => {
     });
 
     expect(accepted).toBe(false);
+    expect(commitAccepted).toHaveBeenCalledOnce();
+    expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
+    await act(async () => {
+      creation.resolve({ sessionId: 'session-created' });
+      await creation.promise;
+    });
     await vi.waitFor(() => {
       expect(mockSessionActions.sendPrompt).toHaveBeenCalledExactlyOnceWith(
         'first prompt',
@@ -2148,6 +2156,7 @@ describe('App session callbacks', () => {
     expect(sessionCatalogController.sessionCreated).toHaveBeenCalledWith(
       '/workspace',
       'session-created',
+      { displayName: 'first prompt' },
     );
   });
 
@@ -3167,11 +3176,16 @@ describe('App session callbacks', () => {
     expect(container.querySelector('[data-testid="retry"]')).not.toBeNull();
   });
 
-  it('does not rearm a retry when the retried turn is loop-stopped', async () => {
-    // When the retried turn itself is stopped by loop protection, the
-    // catch path must not arm retry state on the loop error: Ctrl+Y
-    // calls handleRetry() directly even while the retry button is
-    // hidden, and resubmitting the stopped prompt tends to re-loop.
+  it('does not rearm a retry when the retried turn is loop-stopped', () =>
+    checkRetryBlocked('loop_detected'));
+
+  it('does not rearm an ordinary retry on a later Goal quota error', () =>
+    checkRetryBlocked('goal_subscription_quota'));
+
+  async function checkRetryBlocked(
+    error: 'loop_detected' | 'goal_subscription_quota',
+  ) {
+    // Ctrl+Y calls handleRetry directly, even while the button is hidden.
     const retrySend = deferred<void>();
     mockSessionActions.sendPrompt
       .mockResolvedValueOnce(undefined)
@@ -3204,7 +3218,7 @@ describe('App session callbacks', () => {
     });
     const retryOptions = mockSessionActions.sendPrompt.mock.calls[1]?.[1];
 
-    // The loop turn_error lands before the rejection settles, so the
+    // The non-retryable turn_error lands before the rejection settles, so the
     // catch walk already sees it when the re-arm runs.
     act(() => {
       testState.blocks = [
@@ -3217,9 +3231,11 @@ describe('App session callbacks', () => {
         {
           kind: 'error',
           source: 'turn_error',
-          id: 'turn-error-loop',
+          id: 'turn-error-blocked',
           promptId: 'prompt-2',
-          errorKind: 'loop_detected',
+          ...(error === 'loop_detected'
+            ? { errorKind: error }
+            : { code: error }),
           text: 'internal fallback',
         },
       ];
@@ -3232,9 +3248,9 @@ describe('App session callbacks', () => {
 
     await act(async () => {
       retrySend.reject(
-        Object.assign(new Error('loop protection stopped the turn'), {
+        Object.assign(new Error('retry failed'), {
           _daemonTurnError: true,
-          body: 'LOOP_DETECTED',
+          body: error === 'loop_detected' ? 'LOOP_DETECTED' : 'turn_error',
         }),
       );
       await Promise.resolve();
@@ -3249,7 +3265,7 @@ describe('App session callbacks', () => {
       await Promise.resolve();
     });
     expect(mockSessionActions.sendPrompt).toHaveBeenCalledTimes(2);
-  });
+  }
 
   it('does not reoffer a loop-stopped retry to a later unrelated turn error', async () => {
     // The rejection settles before the loop turn_error block commits
@@ -3861,6 +3877,7 @@ describe('App session callbacks', () => {
       undefined,
       undefined,
       'queued',
+      undefined,
     );
     expect(onSessionChange).toHaveBeenCalledWith({
       type: 'submit',
@@ -3915,6 +3932,7 @@ describe('App session callbacks', () => {
       inputAnnotations,
       undefined,
       'queued',
+      undefined,
     );
     expect(onSessionChange).toHaveBeenCalledWith({
       type: 'submit',
@@ -4706,7 +4724,7 @@ describe('App session callbacks', () => {
     consoleError.mockRestore();
   });
 
-  it('refreshes side-task archive eligibility when the menu opens', async () => {
+  it('refreshes active side-task archive eligibility without reloading the archive on menu open', async () => {
     mockConnection.capabilities.features = [
       'session_side_task',
       'session_archive',
@@ -4773,10 +4791,8 @@ describe('App session callbacks', () => {
     });
     await flush();
     expect(activeRequests.length).toBeGreaterThan(activeRequestCount);
-    expect(archivedRequests.length).toBeGreaterThan(archivedRequestCount);
+    expect(archivedRequests.length).toBe(archivedRequestCount);
     const refreshedActiveRequests = activeRequests.slice(activeRequestCount);
-    const refreshedArchivedRequests =
-      archivedRequests.slice(archivedRequestCount);
     await act(async () => {
       for (const request of refreshedActiveRequests) {
         request.resolve([
@@ -4789,11 +4805,9 @@ describe('App session callbacks', () => {
           },
         ]);
       }
-      for (const request of refreshedArchivedRequests) request.resolve([]);
-      await Promise.all([
-        ...refreshedActiveRequests.map((request) => request.promise),
-        ...refreshedArchivedRequests.map((request) => request.promise),
-      ]);
+      await Promise.all(
+        refreshedActiveRequests.map((request) => request.promise),
+      );
     });
     await flush();
     expect(testState.latestArtifactPanelProps?.sideTasks).toEqual([

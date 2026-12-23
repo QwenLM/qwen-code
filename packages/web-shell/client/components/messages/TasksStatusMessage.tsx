@@ -17,6 +17,7 @@ import type {
   DaemonSessionTaskWithWorkflowStatus,
   DaemonSessionWorkflowTasksStatus,
 } from '@qwen-code/sdk/daemon';
+import { VideoTaskRow } from './VideoTaskRow';
 import { isSessionDisconnectedError } from '../../utils/sessionErrors';
 import {
   computeAgentTreeInfo,
@@ -36,6 +37,10 @@ import { formatContextTokens } from '../../utils/formatTokenCount';
 import { createSentinelSerializer } from '../../utils/sentinelMessage';
 import type { ACPToolCall, TodoItem } from '../../adapters/types';
 import { useTranscriptRenderMode } from '../../transcriptRenderMode';
+import {
+  resolveWebShellBackendCapabilities,
+  useWebShellCustomization,
+} from '../../customization';
 import { PlanExecutionView } from './PlanExecutionView';
 import type { OpenSubagentDetails } from '../../subagentDetailsContext';
 import { WorkflowExecutionView } from './WorkflowExecutionView';
@@ -281,7 +286,7 @@ function rowLabel(
       );
     }
     case 'monitor':
-      return `[monitor] ${task.description}`;
+      return `[${task.source ? 'mcp events' : 'monitor'}] ${task.description}`;
     case 'workflow':
       return workflowOnly ? task.label : `[workflow] ${task.label}`;
   }
@@ -428,6 +433,9 @@ export function TasksStatusMessage({
   const available = useDaemonAvailability() === 'available';
   const availability = useDaemonAvailabilityController();
   const documentMode = useTranscriptRenderMode() === 'document';
+  const { backendCapabilities } = useWebShellCustomization();
+  const supportsTasks =
+    resolveWebShellBackendCapabilities(backendCapabilities).tasks;
   const actions = useActions();
   const shouldIncludeWorkflows =
     taskView !== 'all' ||
@@ -438,6 +446,13 @@ export function TasksStatusMessage({
       shouldIncludeWorkflows ? actions.getWorkflowTasks() : actions.getTasks(),
     [actions, shouldIncludeWorkflows],
   );
+  const [videoTasks, setVideoTasks] = useState(message.snapshot.videoTasks);
+  const videos =
+    taskView === 'all'
+      ? (videoTasks ?? []).filter(
+          (v) => v.sessionId === message.snapshot.sessionId,
+        )
+      : [];
   const [allTasks, setAllTasks] = useState(message.snapshot.tasks);
   const tasks = useMemo(
     () => tasksForView(allTasks, taskView),
@@ -463,7 +478,10 @@ export function TasksStatusMessage({
   } | null>(null);
 
   useEffect(() => {
-    if (syncSnapshot) setAllTasks(message.snapshot.tasks);
+    if (syncSnapshot) {
+      setAllTasks(message.snapshot.tasks);
+      setVideoTasks(message.snapshot.videoTasks);
+    }
   }, [message.snapshot, syncSnapshot]);
 
   useEffect(() => {
@@ -490,7 +508,7 @@ export function TasksStatusMessage({
       pausedRef.current = true;
       return;
     }
-    if (documentMode || !isOpen) return;
+    if (documentMode || !isOpen || !supportsTasks) return;
     const refresh = () => {
       if (
         (availability && availability.getSnapshot() !== 'available') ||
@@ -507,6 +525,7 @@ export function TasksStatusMessage({
           ) {
             return;
           }
+          setVideoTasks(snapshot.videoTasks);
           setAllTasks(snapshot.tasks);
           onTasksChange?.(snapshot);
           setRefreshError(false);
@@ -535,7 +554,15 @@ export function TasksStatusMessage({
     }
     const id = setInterval(refresh, REFRESH_INTERVAL_MS);
     return () => clearInterval(id);
-  }, [availability, available, documentMode, isOpen, loadTasks, onTasksChange]);
+  }, [
+    availability,
+    available,
+    documentMode,
+    isOpen,
+    loadTasks,
+    onTasksChange,
+    supportsTasks,
+  ]);
 
   useEffect(() => {
     if (selectedIndex >= 0) return;
@@ -900,7 +927,7 @@ export function TasksStatusMessage({
     }
   }
 
-  if (tasks.length === 0) {
+  if (tasks.length === 0 && videos.length === 0) {
     return (
       <div
         className={
@@ -981,7 +1008,9 @@ export function TasksStatusMessage({
           {!embedded && (
             <div className={styles.sectionTitle}>
               {t('tasks.title')}{' '}
-              <span className={styles.secondary}>({tasks.length})</span>
+              <span className={styles.secondary}>
+                ({tasks.length + videos.length})
+              </span>
             </div>
           )}
           {!documentMode && !embedded && hiddenAbove > 0 && (
@@ -989,6 +1018,15 @@ export function TasksStatusMessage({
               {t('tasks.moreAbove', { count: hiddenAbove })}
             </div>
           )}
+          {videos.map((task) => (
+            <VideoTaskRow
+              key={task.taskId}
+              task={task}
+              retryDownload={
+                documentMode ? undefined : actions.retryVideoDownload
+              }
+            />
+          ))}
           {listTasks.map((task, visibleIndex) => {
             const index = listOffset + visibleIndex;
             const selected = !documentMode && index === clampedSelectedIndex;
@@ -1231,7 +1269,7 @@ function detailTitle(
       );
     }
     case 'monitor':
-      return `${t('tasks.kind.monitor')} › ${task.description}`;
+      return `${t(task.source ? 'tasks.kind.mcpEvents' : 'tasks.kind.monitor')} › ${task.description}`;
     case 'workflow':
       return `${t('tasks.kind.workflow')} › ${task.label}`;
   }

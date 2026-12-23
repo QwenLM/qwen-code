@@ -169,6 +169,79 @@ async function historyScenario(
   };
 }
 
+test('fills a short replay across metadata-only history pages without scrolling @smoke', async ({
+  page,
+  baseURL,
+}) => {
+  const sessionId = 'sparse-history';
+  const events = [recordEvent(66, 'Latest question')];
+  const scenario = createWebShellDaemonScenario({ sessionId, events });
+  scenario.capabilities.features.push('session_transcript_pagination');
+  const daemon = await installMockDaemon(page, scenario, { baseURL });
+  const boundaries: number[] = [];
+  const pageStarts = new Map([
+    [66, 26],
+    [26, 12],
+    [12, 7],
+  ]);
+  await page.route(`${baseURL}/**`, async (route) => {
+    const url = new URL(route.request().url());
+    if (url.pathname.endsWith(`/session/${sessionId}/load`)) {
+      await route.fulfill({
+        json: {
+          sessionId,
+          workspaceCwd: scenario.workspaceCwd,
+          attached: true,
+          clientId: scenario.clientId,
+          createdAt: new Date().toISOString(),
+          state: scenario.state,
+          compactedReplay: events,
+          liveJournal: [],
+          lastEventId: events[0]!.id,
+          historyHasMore: true,
+        },
+      });
+      return;
+    }
+    const before = url.searchParams.get('beforeRecordId');
+    if (!url.pathname.endsWith('/transcript') || !before) {
+      await route.fallback();
+      return;
+    }
+    const end = Number(before.slice('record-'.length));
+    boundaries.push(end);
+    const start = pageStarts.get(end);
+    const older =
+      start === undefined
+        ? [recordEvent(4, 'Earlier question'), recordEvent(5, 'Earlier answer')]
+        : Array.from({ length: end - start }, (_, i) => {
+            const event = recordEvent(start + i, '');
+            event.data.update.sessionUpdate = 'agent_message_chunk';
+            Object.assign(event.data.update._meta, {
+              timing: { kind: 'request', durationMs: 100 },
+            });
+            return event;
+          });
+    await route.fulfill({
+      json: { v: 1, sessionId, events: older, hasMore: start !== undefined },
+    });
+  });
+  await page.goto(`/session/${sessionId}`);
+  await daemon.sse.waitForConnection(sessionId, { timeout: 30_000 });
+  await daemon.sendEvent(replayCompleteEvent({ sessionId, replayedCount: 1 }));
+  const list = page.locator('[data-web-shell-message-list]');
+  await expect(
+    list.getByText('Earlier question', { exact: true }),
+  ).toBeInViewport();
+  await expect(
+    list.getByText('Latest question', { exact: true }),
+  ).toBeInViewport();
+  await expect(list).toContainText(
+    /Earlier question.*Earlier answer.*Latest question/s,
+  );
+  expect(boundaries).toEqual([66, 26, 12, 7]);
+});
+
 test('transcript keeps native arrow scrolling and text selection when the host focuses its root @smoke', async ({
   page,
   baseURL,
@@ -192,6 +265,9 @@ test('transcript keeps native arrow scrolling and text selection when the host f
   const start = await scrollTop();
   await page.keyboard.press('ArrowUp');
   await expect.poll(scrollTop).toBeLessThan(start);
+  expect(await list.evaluate((el) => getComputedStyle(el).outlineStyle)).toBe(
+    'none',
+  );
   const above = await scrollTop();
   await page.keyboard.press('ArrowDown');
   await expect.poll(scrollTop).toBeGreaterThan(above);
@@ -215,7 +291,7 @@ test('continuous history prefetches one page at a time without displaying it @sm
       /Historical snapshot|历史快照|Open earlier history|打开更早历史/,
     ),
   ).toHaveCount(0);
-  await expect.poll(() => requests).toEqual([{ anchored: false, limit: 40 }]);
+  await expect.poll(() => requests).toEqual([{ anchored: false, limit: 100 }]);
   await expect(scroll).not.toContainText('HISTORY');
   await scroll.hover();
   await page.mouse.wheel(0, -100000);

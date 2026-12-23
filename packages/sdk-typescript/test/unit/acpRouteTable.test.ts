@@ -465,6 +465,16 @@ describe('acpRouteTable – matchRoute', () => {
     const result = matchRoute('/session/s9/recap', 'POST');
     expect(result).not.toBeNull();
     expect(result!.mapping.method).toBe('_qwen/session/recap');
+    expect(
+      result!.mapping.extractParams(
+        result!.segments,
+        { trigger: 'automatic', sessionId: 'wrong' },
+        'POST',
+      ),
+    ).toEqual({ sessionId: 's9', trigger: 'automatic' });
+    expect(result!.mapping.extractParams(result!.segments, {}, 'POST')).toEqual(
+      { sessionId: 's9' },
+    );
   });
 
   it('POST /session/:id/btw maps to _qwen/session/btw', () => {
@@ -544,6 +554,24 @@ describe('acpRouteTable – matchRoute', () => {
       sessionId: 's17',
       taskId: 'task/1',
       kind: 'workflow',
+    });
+  });
+
+  it('routes a video download retry using only the session and task from the path', () => {
+    const result = matchRoute(
+      '/session/s17/tasks/vid_1/retry-download',
+      'POST',
+    )!;
+    expect(result.mapping.method).toBe('_qwen/session/tasks/retry_download');
+    expect(
+      result.mapping.extractParams(
+        result.segments,
+        { taskId: 'vid_2', url: 'bogus' },
+        'POST',
+      ),
+    ).toEqual({
+      sessionId: 's17',
+      taskId: 'vid_1',
     });
   });
 

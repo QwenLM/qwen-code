@@ -5,6 +5,10 @@ import {
   installMockDaemon,
   replayCompleteEvent,
 } from './utils/mockDaemon';
+import {
+  closePrDetailsByMovingAway,
+  openPrDetailsByHover,
+} from './utils/prDetailsHover';
 
 const workspaceCwd = '/tmp/session-pr-header-desktop';
 
@@ -134,6 +138,9 @@ test('hides desktop header PR summary while sidebar is open and reveals it when 
   const statusRequestsBefore = statusRequestCount;
   const legacyCatalogBefore = legacyCatalogRequestCount;
   await collapseToggle.click();
+  // The pill lands under the cursor; move off it so no hover-open (and its
+  // refresh) is spent before the assertions below drive their own open.
+  await closePrDetailsByMovingAway(page);
 
   await expect(summary).toBeVisible();
   await expect(summary).toContainText('#200 +1');
@@ -149,13 +156,15 @@ test('hides desktop header PR summary while sidebar is open and reveals it when 
   expect(await summary.evaluate((element) => element.tagName)).toBe('BUTTON');
   expect(legacyCatalogRequestCount).toBe(legacyCatalogBefore);
 
+  // Move off the pill first so the next hover is a fresh open that refreshes.
+  await closePrDetailsByMovingAway(page);
   failStatusRequests = true;
   const failedRefresh = page.waitForResponse(
     (response) =>
       response.url().includes(`/session/${sessionId}/status`) &&
       response.status() === 503,
   );
-  await summary.click();
+  await openPrDetailsByHover(page, summary);
   await failedRefresh;
   await page.evaluate(
     () =>
@@ -194,8 +203,7 @@ test('hides desktop header PR summary while sidebar is open and reveals it when 
     contentType: 'image/png',
   });
 
-  await summary.click();
-  await expect(details).toHaveCount(0);
+  await closePrDetailsByMovingAway(page);
   const laterObservedAt = new Date(Date.now() + 60_000).toISOString();
   updatedStatusPrs = [
     prs[0]!,
@@ -213,8 +221,7 @@ test('hides desktop header PR summary while sidebar is open and reveals it when 
       },
     },
   ];
-  await summary.click();
-  await expect(details).toBeVisible();
+  await openPrDetailsByHover(page, summary);
   await expect.poll(() => statusRequestCount).toBe(statusRequestsBefore + 2);
   await expect(summary).toContainText('Ready to merge');
   await expect(details).toContainText('Ready to merge');
@@ -309,9 +316,7 @@ test('keeps each conversation on its own bindings when switching sessions @smoke
   await collapseToggle.click();
   await expect(summary).toContainText('#300');
   await expect(summary).not.toContainText('#200');
-  await summary.click();
-  const details = page.locator('[data-web-shell-session-details-content]');
-  await expect(details).toBeVisible();
+  const details = await openPrDetailsByHover(page, summary);
   await expect(details).toContainText('#300');
   await expect(details).not.toContainText('#200');
 });
@@ -485,9 +490,7 @@ test('offers on-demand PR refresh from the conversation header details @smoke', 
   await page.locator('[data-web-shell-sidebar-collapse]').click();
   const summary = page.locator('[data-web-shell-session-pr-summary]');
   await expect(summary).toBeVisible();
-  await summary.click();
-  const details = page.locator('[data-web-shell-session-details-content]');
-  await expect(details).toBeVisible();
+  const details = await openPrDetailsByHover(page, summary);
   await expect(details).toContainText('Merge conflict');
 
   const refreshButton = details.locator(

@@ -1,0 +1,122 @@
+import { expect, test } from './utils/test';
+import {
+  createWebShellDaemonScenario,
+  installMockDaemon,
+  replayCompleteEvent,
+} from './utils/mockDaemon';
+
+// The collapsed live row renders only derived facts. Terminal output is
+// untrusted text whose credential shapes cannot be enumerated, and the
+// transport's totalLines counts viewport rows rather than cumulative output,
+// so neither output text nor a line count may reach the header.
+const sessionUpdateEvent = (update: Record<string, unknown>, id: number) => ({
+  v: 1 as const,
+  type: 'session_update' as const,
+  id,
+  data: { update },
+});
+
+const frame = (line: string) => ({
+  ansiOutput: [[{ text: 'ok' }], [{ text: line }]],
+  totalLines: 24,
+  totalBytes: line.length + 3,
+});
+
+const call = (
+  callId: string,
+  description: string,
+  command: string,
+  line: string,
+  ago: number,
+  id: number,
+) =>
+  sessionUpdateEvent(
+    {
+      sessionUpdate: 'tool_call',
+      toolCallId: callId,
+      toolName: 'run_shell_command',
+      title: description,
+      kind: 'execute',
+      status: 'in_progress',
+      startTime: Date.now() - ago,
+      rawInput: { command, description },
+      rawOutput: frame(line),
+    },
+    id,
+  );
+
+test('collapsed live command rows never render terminal output or a line count @smoke', async ({
+  page,
+}) => {
+  const scenario = createWebShellDaemonScenario({
+    events: [
+      call(
+        'c1',
+        'Build project',
+        'npm run build',
+        'Authorization: Bearer supersecret token=abcd',
+        9000,
+        1,
+      ),
+      call(
+        'c2',
+        'Wait briefly',
+        'sleep 30',
+        'DB_PASS=supersecretvalue',
+        2000,
+        2,
+      ),
+      { ...replayCompleteEvent({ sessionId: 'test-session' }), id: 3 },
+    ],
+  });
+
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const daemon = await installMockDaemon(page, scenario);
+  await page.goto('/session/test-session?language=en&theme=light');
+  await daemon.sse.waitForConnection('test-session');
+  const summary = page.locator('button[class*="chatSummary"]').first();
+  await expect(summary).toBeVisible({ timeout: 30000 });
+
+  const html = await summary.evaluate((el) => el.outerHTML);
+  const text = await summary.innerText();
+  const lineCountPattern =
+    /\b\d+\s*(?:output\s+)?lines?\b|\blines?\s*[:=]\s*["']?\d+/i;
+  expect(text).not.toContain('supersecret');
+  expect(html).not.toMatch(/supersecret|token=abcd|DB_PASS/);
+  expect(text).not.toMatch(lineCountPattern);
+  expect(html).not.toMatch(lineCountPattern);
+  // Positive controls: the derived facts are still rendered.
+  expect(text).toContain('Build project');
+  expect(text).toContain('npm run build');
+  expect(text).toContain('sleep 30');
+  expect(await summary.locator('time').count()).toBeGreaterThan(0);
+  // The running-shell chevron carries the live hint and non-zero geometry
+  // while collapsed (Playwright visibility requires a non-empty box, catching
+  // a dropped base chatChevronRight token).
+  const liveChevron = summary.locator('[class*="chatChevronRightLive"]');
+  await expect(liveChevron).toHaveCount(1);
+  await expect(liveChevron).toBeVisible();
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () => document.documentElement.scrollWidth - window.innerWidth,
+      ),
+    )
+    .toBeLessThanOrEqual(0);
+
+  // Negative control: the same payload does reach the expanded card, so the
+  // collapsed assertions above are not passing on a fixture that never
+  // delivered any output.
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await summary.click();
+  await expect(summary).toHaveAttribute('aria-expanded', 'true');
+  // Expanding the group reveals the per-tool rows; the card body lives one
+  // level deeper.
+  const firstTool = page.locator('[class*="lineExpandable"]').first();
+  await firstTool.click();
+  await expect(
+    page.locator('[class*="shellDetails"] > pre').first(),
+  ).toContainText('supersecret');
+});

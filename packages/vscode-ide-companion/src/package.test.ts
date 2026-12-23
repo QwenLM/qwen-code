@@ -158,7 +158,7 @@ describe('package.json command metadata', () => {
       locale: 'zh' | 'zh-TW',
     ): Promise<Set<string>> {
       const url = new URL(
-        `../../cli/src/i18n/locales/${locale}.js`,
+        `../../serve/src/support/i18n/locales/${locale}.js`,
         import.meta.url,
       ).href;
       const { default: pack } = (await import(url)) as {

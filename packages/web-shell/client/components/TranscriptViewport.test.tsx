@@ -210,6 +210,7 @@ async function setup(supported = true, cursorOnly = false, turnCount = 4) {
     ],
     sourceSessionId: 'session',
     onSourceOpen: vi.fn(),
+    userShellActions: { onRerunCommand: vi.fn() },
     sessionViewportComponent: DaemonTranscriptViewport,
   };
   act(() => root!.render(<TranscriptViewport {...props} ref={ref} />));
@@ -330,7 +331,7 @@ describe('TranscriptViewport', () => {
       );
     await renderSearch();
     const trigger = container!.querySelector<HTMLButtonElement>(
-      'button[aria-label="chat.searchConversation"]',
+      'button[data-turn-outline-trigger]',
     )!;
     expect(trigger).not.toBeNull();
     await act(async () => trigger.click());
@@ -358,6 +359,9 @@ describe('TranscriptViewport', () => {
     expect(
       container!.querySelector('button[aria-label="chat.searchConversation"]'),
     ).toBeNull();
+    expect(
+      container!.querySelector('button[aria-label="chat.searchAndOutline"]'),
+    ).toBeNull();
     expect(document.querySelector('[role="dialog"]')).not.toBeNull();
     expect(
       document.querySelector<HTMLInputElement>('input[type="search"]')?.value,
@@ -367,25 +371,79 @@ describe('TranscriptViewport', () => {
     expect(document.querySelector('[role="dialog"]')).toBeNull();
   });
 
-  it('mounts the narrow outline in the header without reserving a row', async () => {
-    const { props } = await setup();
+  it('mounts the single narrow search-and-outline button in the header without reserving a row or duplicating search', async () => {
+    const { props, ref } = await setup();
     const slot = document.createElement('div');
-    act(() =>
-      root!.render(
-        <TurnOutlineSlot.Provider value={slot}>
-          <TranscriptViewport {...props} />
-        </TurnOutlineSlot.Provider>,
-      ),
+    const renderWithSlot = (headerSlot: HTMLElement | null) =>
+      act(async () =>
+        root!.render(
+          <TurnOutlineSlot.Provider value={headerSlot}>
+            <ConversationSearch threshold={0} messageListRef={ref}>
+              {(trigger) => (
+                <TranscriptViewport
+                  {...props}
+                  ref={ref}
+                  timelineAction={trigger}
+                />
+              )}
+            </ConversationSearch>
+          </TurnOutlineSlot.Provider>,
+        ),
+      );
+    await renderWithSlot(slot);
+    expect(slot.querySelectorAll('[data-turn-outline-trigger]')).toHaveLength(
+      1,
     );
-    expect(slot.querySelector('[data-turn-outline-trigger]')).not.toBeNull();
+    expect(
+      container!.querySelectorAll('[data-turn-outline-trigger]'),
+    ).toHaveLength(0);
     expect(
       container!.querySelector('[data-history-viewport]')!.classList,
     ).not.toContain('pt-9');
-    act(() => root!.render(<TranscriptViewport {...props} />));
+    await renderWithSlot(null);
     expect(slot.childElementCount).toBe(0);
     expect(
-      container!.querySelector('[data-turn-outline-trigger]'),
-    ).not.toBeNull();
+      container!.querySelectorAll('[data-turn-outline-trigger]'),
+    ).toHaveLength(1);
+    expect(
+      container!.querySelector('[data-history-viewport]')!.classList,
+    ).toContain('pt-9');
+  });
+
+  it('reads the centered turn before the rail updates and jumps through the viewport ref', async () => {
+    const { store, ref, props, getTranscriptPage } = await setup();
+    act(() => {
+      store.observeLiveBlocks([
+        {
+          id: 'live',
+          kind: 'user',
+          text: 'live',
+          sourceRecordIds: ['turn-2'],
+          createdAt: 1,
+          updatedAt: 1,
+          clientReceivedAt: 1,
+        },
+      ]);
+      root!.render(
+        <TranscriptViewport
+          {...props}
+          messages={[{ ...live[0], sourceBlockIds: ['live'] }]}
+          ref={ref}
+        />,
+      );
+    });
+    const list = container!.querySelector('[data-web-shell-message-list]')!;
+    const row = list.querySelector('[data-source-block-ids="live"]')!;
+    vi.spyOn(list, 'getBoundingClientRect').mockReturnValue(
+      new DOMRect(0, 0, 300, 200),
+    );
+    vi.spyOn(row, 'getBoundingClientRect').mockReturnValue(
+      new DOMRect(0, 80, 300, 40),
+    );
+    expect(ref.current?.getCurrentTurnOrdinal?.()).toBe(2);
+    await act(async () => ref.current?.scrollToTurnOrdinal?.(0));
+    expect(getTranscriptPage).toHaveBeenCalledOnce();
+    expect(store.getSnapshot().selected?.ordinal).toBe(0);
   });
 
   it.each([0, 3, 4])(
@@ -516,6 +574,7 @@ describe('TranscriptViewport', () => {
     expect(observed.props?.sourceSessionId).toBeUndefined();
     expect(observed.props?.hookStatisticsSessionId).toBe('session');
     expect(observed.props?.onSourceOpen).toBeUndefined();
+    expect(observed.props?.userShellActions).toBeUndefined();
     const historical = observed.props?.messages;
     const nextLive: Message[] = [
       ...live,
@@ -533,6 +592,7 @@ describe('TranscriptViewport', () => {
     expect(observed.props?.sourceEntries).toBe(props.sourceEntries);
     expect(observed.props?.sourceSessionId).toBe('session');
     expect(observed.props?.onSourceOpen).toBe(props.onSourceOpen);
+    expect(observed.props?.userShellActions).toBe(props.userShellActions);
   });
 
   it('preserves the original loader with turn navigation enabled', async () => {
