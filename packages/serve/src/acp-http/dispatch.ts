@@ -1364,6 +1364,7 @@ export class AcpDispatcher {
     ) => boolean = () => false,
     private readonly workspaceRegistry?: WorkspaceRegistry,
     private readonly executionSandbox?: ExecutionSandboxSettings,
+    private readonly isLiveSessionActive = liveSessionIsolation?.isSessionActive,
   ) {
     this.loadWorkspaceAgents = createWorkspaceAgentsLoader(boundWorkspace);
   }
@@ -1564,7 +1565,9 @@ export class AcpDispatcher {
         '`sessionIds` must be non-empty string array (max 100)',
       );
     }
-    return [...new Set(sessionIds as string[])];
+    return [
+      ...new Set((sessionIds as string[]).map(normalizeSessionIdForLookup)),
+    ];
   }
 
   private parseResolveConflicts(params: Record<string, unknown>): boolean {
@@ -1609,7 +1612,7 @@ export class AcpDispatcher {
     sessionIds: readonly string[],
   ): boolean {
     const activeSessionId = sessionIds.find((sessionId) =>
-      this.liveSessionIsolation?.isSessionActive?.(sessionId),
+      this.isLiveSessionActive?.(sessionId),
     );
     if (!activeSessionId) return false;
     if (id !== undefined) {
@@ -5729,10 +5732,7 @@ export class AcpDispatcher {
                 coordinator: this.archiveCoordinator,
                 requireIdle,
                 includeChildren,
-                isProtectedLiveSession: (sessionId) =>
-                  Boolean(
-                    this.liveSessionIsolation?.isSessionActive?.(sessionId),
-                  ),
+                isProtectedLiveSession: this.isLiveSessionActive,
                 assertCanMutate: assertGenerationOpen,
                 runtimeWorkspaceCwd: this.boundWorkspace,
                 isClaimWorkspaceActive: this.isClaimWorkspaceActive,

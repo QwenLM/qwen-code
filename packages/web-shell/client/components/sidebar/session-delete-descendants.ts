@@ -13,6 +13,7 @@ import type {
 } from '@qwen-code/sdk/daemon';
 import { markSessionCatalogDeleted } from '../../session-catalog/session-catalog-store';
 import { hasLiveWork } from '../../session-catalog/session-live-work';
+import { withActionTimeout } from '../../utils/action-timeout';
 import { hasLiveManagedWorktree } from './session-delete-worktree-hint';
 
 export interface DeleteChildrenImpact {
@@ -21,7 +22,6 @@ export interface DeleteChildrenImpact {
   protected: DaemonSessionSummary[];
   hasLiveWorktreeInDeletable: boolean;
   includesCurrentInDeletable: boolean;
-  hasArchivedInDeletable: boolean;
   truncated: boolean;
 }
 
@@ -31,7 +31,6 @@ export const EMPTY_DELETE_CHILDREN_IMPACT: DeleteChildrenImpact = {
   protected: [],
   hasLiveWorktreeInDeletable: false,
   includesCurrentInDeletable: false,
-  hasArchivedInDeletable: false,
   truncated: false,
 };
 
@@ -127,7 +126,6 @@ export function collectKnownDeleteDescendants(options: {
   const protectedDescendants: DaemonSessionSummary[] = [];
   let hasLiveWorktreeInDeletable = false;
   let includesCurrentInDeletable = false;
-  let hasArchivedInDeletable = false;
 
   for (const child of descendants) {
     const isProtected =
@@ -141,7 +139,6 @@ export function collectKnownDeleteDescendants(options: {
       deletable.push(child);
       if (hasLiveManagedWorktree(child)) hasLiveWorktreeInDeletable = true;
       if (isCurrentSession(child)) includesCurrentInDeletable = true;
-      if (child.isArchived) hasArchivedInDeletable = true;
     } else {
       protectedDescendants.push(child);
     }
@@ -153,7 +150,6 @@ export function collectKnownDeleteDescendants(options: {
     protected: protectedDescendants,
     hasLiveWorktreeInDeletable,
     includesCurrentInDeletable,
-    hasArchivedInDeletable,
     truncated,
   };
 }
@@ -209,7 +205,7 @@ export async function fetchWorkspaceDeleteDescendants(options: {
     const fetchPage = resolveListPage(session);
     if (!fetchPage) continue;
 
-    calls += 1;
+    calls += 2;
     const [activeRes, archivedRes] = await Promise.allSettled([
       fetchPage(
         {
@@ -230,31 +226,24 @@ export async function fetchWorkspaceDeleteDescendants(options: {
     ]);
     if (signal.aborted) break;
 
-    if (activeRes.status === 'rejected' || archivedRes.status === 'rejected') {
-      truncated = true;
-    }
     const listed: DaemonSessionSummary[] = [];
-    if (
-      activeRes.status === 'fulfilled' &&
-      Array.isArray(activeRes.value?.sessions)
-    ) {
-      if (activeRes.value.nextCursor || activeRes.value.truncated === true) {
-        truncated = true;
-      }
-      listed.push(...activeRes.value.sessions);
-    }
-    if (
-      archivedRes.status === 'fulfilled' &&
-      Array.isArray(archivedRes.value?.sessions)
-    ) {
+    for (const result of [activeRes, archivedRes]) {
       if (
-        archivedRes.value.nextCursor ||
-        archivedRes.value.truncated === true
+        result.status === 'rejected' ||
+        !Array.isArray(result.value?.sessions)
       ) {
         truncated = true;
+        continue;
       }
-      for (const item of archivedRes.value.sessions) {
-        listed.push(item.isArchived ? item : { ...item, isArchived: true });
+      const page = result.value;
+      if (page.nextCursor || page.truncated || page.liveMergeFailed)
+        truncated = true;
+      for (const item of page.sessions) {
+        listed.push(
+          result === archivedRes && !item.isArchived
+            ? { ...item, isArchived: true }
+            : item,
+        );
       }
     }
 
@@ -262,7 +251,13 @@ export async function fetchWorkspaceDeleteDescendants(options: {
     for (const item of listed) {
       // Strictly verify parentSessionId so broad mocks or older daemons that
       // ignore the filter cannot pollute the descendant set.
-      if (item.parentSessionId !== session.sessionId) continue;
+      if (
+        item.parentSessionId !== session.sessionId ||
+        (ownerWorkspaceCwd &&
+          item.workspaceCwd &&
+          item.workspaceCwd !== ownerWorkspaceCwd)
+      )
+        continue;
       const normalized =
         item.workspaceCwd || !ownerWorkspaceCwd
           ? item
@@ -302,44 +297,11 @@ export function useDeleteChildrenImpact(options: {
     probeEnabled,
   } = options;
 
-  const rootsKey = useMemo(
-    () =>
-      roots
-        .map((root) => sessionLookupKey(root, primaryWorkspaceCwd))
-        .sort()
-        .join('\n'),
-    [primaryWorkspaceCwd, roots],
-  );
-
-  // Keyed state guarantees the checkbox is synchronously `false` (unchecked by
-  // default) on the first render of every new delete confirmation dialog.
-  const [checkedState, setCheckedState] = useState<{
-    key: string;
-    value: boolean;
-  }>({ key: '', value: false });
-  useEffect(() => {
-    if (roots.length === 0 && checkedState.key !== '') {
-      setCheckedState({ key: '', value: false });
-    }
-  }, [checkedState.key, roots.length]);
-
-  const includeChildren =
-    rootsKey.length > 0 && checkedState.key === rootsKey
-      ? checkedState.value
-      : false;
-  const setIncludeChildren = useCallback(
-    (value: boolean) => {
-      setCheckedState({ key: rootsKey, value });
-    },
-    [rootsKey],
-  );
-
-  const [fetchedState, setFetchedState] = useState<{
-    key: string;
-    sessions: DaemonSessionSummary[];
-    truncated: boolean;
-  }>({ key: '', sessions: [], truncated: false });
-
+  // Each dialog owns a stable target snapshot. Reopening the same ids must
+  // neither reuse the previous preview nor carry over consent.
+  const [preview, setPreview] = useState<
+    DeleteDescendantsFetchResult & { roots: typeof roots }
+  >();
   useEffect(() => {
     if (!probeEnabled || roots.length === 0) return;
     const controller = new AbortController();
@@ -349,43 +311,47 @@ export function useDeleteChildrenImpact(options: {
       resolveListPage,
       signal: controller.signal,
     }).then((fetched) => {
-      if (controller.signal.aborted) return;
-      setFetchedState({
-        key: rootsKey,
-        sessions: fetched.sessions,
-        truncated: fetched.truncated,
-      });
+      if (!controller.signal.aborted) setPreview({ roots, ...fetched });
     });
-    return () => {
-      controller.abort();
-    };
-  }, [primaryWorkspaceCwd, probeEnabled, resolveListPage, roots, rootsKey]);
+    return () => controller.abort();
+  }, [primaryWorkspaceCwd, probeEnabled, resolveListPage, roots]);
 
   const impact = useMemo(() => {
-    if (roots.length === 0) return EMPTY_DELETE_CHILDREN_IMPACT;
-    const freshFetched = fetchedState.key === rootsKey;
-    const fetched = freshFetched ? fetchedState.sessions : [];
-    const combined =
-      fetched.length > 0 ? [...knownSessions, ...fetched] : knownSessions;
-    return collectKnownDeleteDescendants({
+    const fetched =
+      probeEnabled && preview?.roots === roots ? preview : undefined;
+    const known = collectKnownDeleteDescendants({
       roots,
-      knownSessions: combined,
+      knownSessions: fetched?.sessions.length
+        ? [...knownSessions, ...fetched.sessions]
+        : knownSessions,
       primaryWorkspaceCwd,
       isCurrentSession,
       canDeleteDescendant,
-      truncated: freshFetched && fetchedState.truncated,
+      truncated: fetched?.truncated,
     });
+    return probeEnabled && !fetched && known.deletable.length > 0
+      ? { ...known, truncated: true }
+      : known;
   }, [
     canDeleteDescendant,
-    fetchedState,
+    preview,
+    probeEnabled,
     isCurrentSession,
     knownSessions,
     primaryWorkspaceCwd,
     roots,
-    rootsKey,
   ]);
 
-  return { impact, includeChildren, setIncludeChildren };
+  const [checkedRoots, setCheckedRoots] = useState<typeof roots>();
+  const offered = impact.deletable.length > 0 || impact.truncated;
+  useEffect(() => {
+    if (!offered) setCheckedRoots(undefined);
+  }, [offered]);
+  return {
+    impact,
+    includeChildren: offered && checkedRoots === roots,
+    setIncludeChildren: (value) => setCheckedRoots(value ? roots : undefined),
+  };
 }
 
 export function resolveDeletedAttachedSessionId(options: {
@@ -481,47 +447,37 @@ export function resolveWorkspaceDeleteListPage(options: {
 
 export function appendLegacyBulkDeleteChildren(options: {
   groups: Map<string, BulkDeleteGroup>;
-  selectedSessions: readonly DaemonSessionSummary[];
-  deletableDescendants: readonly DaemonSessionSummary[];
+  descendants: readonly DaemonSessionSummary[];
   getIdentityForSession: (session: DaemonSessionSummary) => string;
   canBulkDeleteSession: (session: DaemonSessionSummary) => boolean;
-  resolveSessionWorkspaceScope: (
-    session: DaemonSessionSummary,
-  ) => DeleteScopeDescriptor;
+  primaryWorkspaceCwd: string | undefined;
 }): void {
   const {
     groups,
-    selectedSessions,
-    deletableDescendants,
+    descendants,
     getIdentityForSession,
     canBulkDeleteSession,
-    resolveSessionWorkspaceScope,
+    primaryWorkspaceCwd,
   } = options;
-  const seenIdentities = new Set(
-    selectedSessions.map((session) => getIdentityForSession(session)),
+  // Re-root the preview after the confirm-time checks removed any busy seeds.
+  const admitted = [...groups.values()].flatMap(({ entries }) =>
+    entries.map(({ session }) => session),
   );
-  for (const child of deletableDescendants) {
-    const identity = getIdentityForSession(child);
-    if (seenIdentities.has(identity) || !canBulkDeleteSession(child)) continue;
-    seenIdentities.add(identity);
-    const scope = resolveSessionWorkspaceScope(child);
-    if (
-      (scope.kind !== 'primary' &&
-        scope.kind !== 'locked' &&
-        scope.kind !== 'restricted') ||
-      !scope.cwd
-    ) {
-      continue;
-    }
-    const typedScope = { kind: scope.kind, cwd: scope.cwd } as const;
-    const key = typedScope.kind === 'primary' ? 'primary' : typedScope.cwd;
-    const existing = groups.get(key);
-    if (existing) existing.entries.push({ identity, session: child });
-    else
-      groups.set(key, {
-        scope: typedScope,
-        entries: [{ identity, session: child }],
-      });
+  const { deletable } = collectKnownDeleteDescendants({
+    roots: admitted,
+    knownSessions: descendants,
+    primaryWorkspaceCwd,
+    isCurrentSession: () => false,
+    canDeleteDescendant: canBulkDeleteSession,
+  });
+  const byCwd = new Map(
+    [...groups.values()].map((group) => [group.scope.cwd, group]),
+  );
+  for (const session of deletable) {
+    byCwd.get(sessionWorkspaceOf(session, primaryWorkspaceCwd))?.entries.push({
+      identity: getIdentityForSession(session),
+      session,
+    });
   }
 }
 
@@ -624,71 +580,89 @@ export interface DeleteSessionsBatchResult {
   errors: Array<{ sessionId: string; error: string }>;
 }
 
-export async function runCascadeSingleSessionDelete(options: {
+function deleteErrorMessage(
+  result: DeleteSessionsBatchResult,
+  seeds: string[],
+  childrenSkippedNotice: (count: number) => string,
+): string | undefined {
+  if (!result.errors.length) return undefined;
+  // Auto-expanded backlog failures carry no removed ids; keep their cause.
+  const failure = result.errors.find(
+    ({ sessionId, error }) =>
+      seeds.includes(sessionId) ||
+      result.removed.includes(sessionId) ||
+      result.notFound.includes(sessionId) ||
+      !/\bis busy\b|active Live Voice session|is being archived or unarchived/i.test(
+        error,
+      ),
+  );
+  if (failure) return failure.error;
+  return childrenSkippedNotice(
+    new Set(result.errors.map(({ sessionId }) => sessionId)).size,
+  );
+}
+
+function deleteBatch(
+  client: Pick<DaemonClient, 'deleteSessionsData'>,
+  ids: string[],
+  options?: { requireIdle?: boolean; includeChildren?: boolean },
+): Promise<DeleteSessionsBatchResult> {
+  return withActionTimeout(
+    options
+      ? client.deleteSessionsData(ids, options)
+      : client.deleteSessionsData(ids),
+    'Delete sessions timed out',
+  );
+}
+
+async function runCascadeSingleSessionDelete(options: {
   sessionId: string;
-  scopeCwd: string | undefined;
   targetClient: Pick<DaemonClient, 'deleteSessionsData'>;
-  rootClient: DaemonClient | undefined;
   hasDeleteIncludeChildren: boolean;
   hasDeleteIdleGuard: boolean;
   deletableDescendants: readonly DaemonSessionSummary[];
   batchSize: number;
-  invalidateDeleted?: (sessionIds: readonly string[]) => void;
+  onBatchError: (error: unknown) => void;
 }): Promise<DeleteSessionsBatchResult> {
   const {
     sessionId,
-    scopeCwd,
     targetClient,
-    rootClient,
     hasDeleteIncludeChildren,
     hasDeleteIdleGuard,
     deletableDescendants,
     batchSize,
-    invalidateDeleted,
+    onBatchError,
   } = options;
-
-  let merged: DeleteSessionsBatchResult;
   if (hasDeleteIncludeChildren) {
-    merged = await targetClient.deleteSessionsData([sessionId], {
-      includeChildren: true,
-    });
-  } else {
-    const parentResult = await targetClient.deleteSessionsData([sessionId]);
-    merged = {
-      removed: [...parentResult.removed],
-      notFound: [...parentResult.notFound],
-      errors: [...parentResult.errors],
-    };
-    const parentFailed = parentResult.errors.some(
-      (entry) => entry.sessionId === sessionId,
-    );
-    if (!parentFailed) {
-      const childIds = deletableDescendants
-        .map((child) => child.sessionId)
-        .filter((id) => id !== sessionId);
-      for (let offset = 0; offset < childIds.length; offset += batchSize) {
-        const slice = childIds.slice(offset, offset + batchSize);
-        const childResult = hasDeleteIdleGuard
-          ? await targetClient.deleteSessionsData(slice, { requireIdle: true })
-          : await targetClient.deleteSessionsData(slice);
-        merged.removed.push(...childResult.removed);
-        merged.notFound.push(...childResult.notFound);
-        merged.errors.push(...childResult.errors);
-      }
-    }
+    return deleteBatch(targetClient, [sessionId], { includeChildren: true });
   }
+  const parent = await deleteBatch(targetClient, [sessionId]);
+  if (!hasDeleteIdleGuard || parent.errors.length > 0) return parent;
 
-  const cleared = [...new Set([...merged.removed, ...merged.notFound])];
-  if (cleared.length > 0) {
-    invalidateDeleted?.(cleared);
-    if (rootClient) markSessionCatalogDeleted(rootClient, cleared, scopeCwd);
+  const merged = {
+    removed: [...parent.removed],
+    notFound: [...parent.notFound],
+    errors: [...parent.errors],
+  };
+  const childIds = deletableDescendants.map((child) => child.sessionId);
+  for (let offset = 0; offset < childIds.length; offset += batchSize) {
+    const slice = childIds.slice(offset, offset + batchSize);
+    try {
+      const result = await deleteBatch(targetClient, slice, {
+        requireIdle: true,
+      });
+      merged.removed.push(...result.removed);
+      merged.notFound.push(...result.notFound);
+      merged.errors.push(...result.errors);
+    } catch (error) {
+      onBatchError(error);
+    }
   }
   return merged;
 }
 
 export function executeSidebarSingleDelete(options: {
   candidate: DaemonSessionSummary;
-  sessionIdentity: string;
   scope:
     | { kind: 'primary'; cwd: string }
     | { kind: 'locked' | 'restricted'; cwd: string };
@@ -709,8 +683,7 @@ export function executeSidebarSingleDelete(options: {
       cwd: string | undefined,
     ) => ((ids: readonly string[]) => void) | undefined;
   };
-  removeArchivedExtraSession: (identity: string) => void;
-  getIdentityForSession: (session: DaemonSessionSummary) => string;
+  removeArchivedExtraSessions: (cwd: string, ids: readonly string[]) => void;
   onSessionsDeleted?: (
     sessionIds: string[],
     meta?: { attachedSessionId?: string },
@@ -729,7 +702,6 @@ export function executeSidebarSingleDelete(options: {
 }): void {
   const {
     candidate,
-    sessionIdentity,
     scope,
     primaryWorkspaceCwd,
     client,
@@ -744,8 +716,7 @@ export function executeSidebarSingleDelete(options: {
     currentSessionId,
     currentWorkspaceCwd,
     generatedUiOwner,
-    removeArchivedExtraSession,
-    getIdentityForSession,
+    removeArchivedExtraSessions,
     onSessionsDeleted,
     bumpWorkspaceReload,
     refreshWorkspace,
@@ -782,7 +753,7 @@ export function executeSidebarSingleDelete(options: {
     void removeSession(sessionId)
       .then(() => {
         markSessionCatalogDeleted(client, [sessionId], scopeCwd);
-        if (isArchived) removeArchivedExtraSession(sessionIdentity);
+        if (isArchived) removeArchivedExtraSessions(scopeCwd, [sessionId]);
         onSessionsDeleted?.([sessionId], { attachedSessionId });
         bumpWorkspaceReload();
       })
@@ -803,26 +774,19 @@ export function executeSidebarSingleDelete(options: {
   const invalidateDeleted = generatedUiOwner?.captureSessionDeletion(scopeCwd);
   void runCascadeSingleSessionDelete({
     sessionId,
-    scopeCwd,
     targetClient,
-    rootClient: client,
     hasDeleteIncludeChildren,
     hasDeleteIdleGuard,
     deletableDescendants,
     batchSize,
-    invalidateDeleted,
+    onBatchError: (error) => onError(error, deleteFailedLabel),
   })
     .then((result) => {
       const clearedIds = [...new Set([...result.removed, ...result.notFound])];
       if (clearedIds.length > 0) {
-        if (isArchived && clearedIds.includes(sessionId)) {
-          removeArchivedExtraSession(sessionIdentity);
-        }
-        for (const child of deletableDescendants) {
-          if (child.isArchived && clearedIds.includes(child.sessionId)) {
-            removeArchivedExtraSession(getIdentityForSession(child));
-          }
-        }
+        invalidateDeleted?.(clearedIds);
+        markSessionCatalogDeleted(client, clearedIds, scopeCwd);
+        removeArchivedExtraSessions(scopeCwd, clearedIds);
         const effectiveAttachedId = resolveDeletedAttachedSessionId({
           attachedCandidateId: attachedSessionId,
           currentSessionId,
@@ -830,31 +794,22 @@ export function executeSidebarSingleDelete(options: {
           deletedWorkspaceCwd: scopeCwd,
           removedIds: clearedIds,
         });
-        onSessionsDeleted?.(
-          result.removed.length > 0 ? result.removed : clearedIds,
-          { attachedSessionId: effectiveAttachedId },
-        );
+        onSessionsDeleted?.(clearedIds, {
+          attachedSessionId: effectiveAttachedId,
+        });
         bumpWorkspaceReload();
-        if (scope.kind === 'primary' && (isArchived || includeChildren)) {
+        if (scope.kind === 'primary') {
           void Promise.resolve()
             .then(() => reloadArchived())
             .catch(() => undefined);
         }
       }
-      const parentError = result.errors.find(
-        (entry) => entry.sessionId === sessionId,
+      const message = deleteErrorMessage(
+        result,
+        [sessionId],
+        childrenSkippedNotice,
       );
-      const childErrors = result.errors.filter(
-        (entry) => entry.sessionId !== sessionId,
-      );
-      if (parentError) {
-        onError(new Error(parentError.error), deleteFailedLabel);
-      } else if (childErrors.length > 0) {
-        onError(
-          new Error(childrenSkippedNotice(childErrors.length)),
-          deleteFailedLabel,
-        );
-      }
+      if (message) onError(new Error(message), deleteFailedLabel);
     })
     .catch((err: unknown) => onError(err, deleteFailedLabel))
     .finally(() => {
@@ -885,6 +840,7 @@ export async function executeSidebarBulkDeleteBatches(options: {
       cwd: string | undefined,
     ) => ((ids: readonly string[]) => void) | undefined;
   };
+  removeArchivedExtraSessions: (cwd: string, ids: readonly string[]) => void;
   onSessionsDeleted?: (
     sessionIds: string[],
     meta?: { attachedSessionId?: string },
@@ -911,6 +867,7 @@ export async function executeSidebarBulkDeleteBatches(options: {
     isCurrentSession,
     getCurrentAttachment,
     generatedUiOwner,
+    removeArchivedExtraSessions,
     onSessionsDeleted,
     bumpWorkspaceReload,
     refreshWorkspace,
@@ -952,30 +909,21 @@ export async function executeSidebarBulkDeleteBatches(options: {
         const invalidateDeleted = generatedUiOwner?.captureSessionDeletion(
           scope.cwd,
         );
-        const result = await client.deleteSessionsData(batchIds, deleteOptions);
+        const result = await deleteBatch(client, batchIds, deleteOptions);
         const completedList = [
           ...new Set([...result.removed, ...result.notFound]),
         ];
         invalidateDeleted?.(completedList);
         if (completedList.length > 0) {
           markSessionCatalogDeleted(rootClient, completedList, scope.cwd);
+          removeArchivedExtraSessions(scope.cwd, completedList);
         }
-        if (result.errors.length > 0) {
-          const seedError = result.errors.find((entry) =>
-            batchIdSet.has(entry.sessionId),
-          );
-          if (!includeChildren || seedError) {
-            onError(
-              new Error((seedError ?? result.errors[0]!).error),
-              deleteFailedLabel,
-            );
-          } else {
-            onError(
-              new Error(childrenSkippedNotice(result.errors.length)),
-              deleteFailedLabel,
-            );
-          }
-        }
+        const message = deleteErrorMessage(
+          result,
+          batchIds,
+          childrenSkippedNotice,
+        );
+        if (message) onError(new Error(message), deleteFailedLabel);
         const completedIds = new Set(completedList);
         const deletedIds: string[] = [];
         for (const entry of batch) {

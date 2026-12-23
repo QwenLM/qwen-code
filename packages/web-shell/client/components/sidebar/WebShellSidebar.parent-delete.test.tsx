@@ -358,6 +358,67 @@ describe('WebShellSidebar parent-child session deletion', () => {
     ).toBe(true);
   });
 
+  it('withdraws consent when the checkbox disappears because a child started work', async () => {
+    const parent = makeSession('parent', { displayName: 'Changing parent' });
+    const child = makeSession('child', {
+      parentSessionId: 'parent',
+      activeWorkState: 'idle',
+    });
+    active.sessions = [parent, child];
+    renderSidebar();
+    await flushSidebar();
+    openSessionDeleteDialog('Changing parent');
+    await flushSidebar();
+    click(getIncludeChildrenCheckbox()!);
+    await flushSidebar();
+    expect(getIncludeChildrenCheckbox()?.checked).toBe(true);
+    active.sessions = [parent, { ...child, hasActivePrompt: true }];
+    renderSidebar();
+    await flushSidebar();
+    expect(getIncludeChildrenCheckbox()).toBeNull();
+    clickConfirmDelete();
+    await flushSidebar();
+    expect(active.deleteSession).toHaveBeenCalledWith('parent');
+    expect(deleteSessionsDataMock).not.toHaveBeenCalled();
+  });
+
+  it('uses a lower bound while discovery is pending and reports post-delete maintenance errors as such', async () => {
+    active.sessions = [
+      makeSession('p', { displayName: 'Preview pending' }),
+      makeSession('c', { parentSessionId: 'p' }),
+    ];
+    const page = Promise.withResolvers<DaemonSessionListPage>();
+    listWorkspaceSessionsPageMock.mockReturnValue(page.promise);
+    renderSidebar();
+    await flushSidebar();
+    openSessionDeleteDialog('Preview pending');
+    await flushSidebar();
+    const pendingText = getConfirmDialog().textContent;
+    page.resolve({ sessions: [] });
+    await flushSidebar();
+    expect(pendingText).toContain('Also delete 1+ sub-sessions');
+    expect(getConfirmDialog().textContent).toContain(
+      'Also delete 1 sub-session',
+    );
+    const message = 'Scheduled task lifecycle update failed.';
+    deleteSessionsDataMock.mockResolvedValue({
+      removed: ['p'],
+      notFound: [],
+      errors: [{ sessionId: 'c', error: message }],
+    });
+    click(getIncludeChildrenCheckbox()!);
+    await flushSidebar();
+    clickConfirmDelete();
+    await flushSidebar();
+    expect(onSessionsDeleted).toHaveBeenCalledWith(['p'], {
+      attachedSessionId: undefined,
+    });
+    expect(onError).toHaveBeenCalledWith(
+      expect.objectContaining({ message }),
+      'Failed to delete session',
+    );
+  });
+
   it('discovers off-page archived descendants asynchronously via listWorkspaceSessionsPage', async () => {
     active.sessions = [
       makeSession('parent-arch', { displayName: 'Parent Offpage' }),
@@ -423,6 +484,31 @@ describe('WebShellSidebar parent-child session deletion', () => {
     );
   });
 
+  it('never offers an unguarded child batch on daemons without either deletion capability', async () => {
+    const caps = {
+      qwenCodeVersion: '1.1.0',
+      features: ['session_organization'],
+    };
+    connection.capabilities = caps;
+    workspace.capabilities = caps;
+    active.sessions = [
+      makeSession('parent', { displayName: 'Legacy parent' }),
+      makeSession('child', {
+        parentSessionId: 'parent',
+        activeWorkState: 'idle',
+      }),
+    ];
+    renderSidebar();
+    await flushSidebar();
+    openSessionDeleteDialog('Legacy parent');
+    await flushSidebar();
+    expect(getIncludeChildrenCheckbox()).toBeNull();
+    clickConfirmDelete();
+    await flushSidebar();
+    expect(active.deleteSession).toHaveBeenCalledWith('parent');
+    expect(deleteSessionsDataMock).not.toHaveBeenCalled();
+  });
+
   it('falls back to explicit child batch deletion on older daemons without session_delete_include_children', async () => {
     const legacyCaps = {
       qwenCodeVersion: '1.2.0',
@@ -457,6 +543,47 @@ describe('WebShellSidebar parent-child session deletion', () => {
       ['child-legacy'],
       { requireIdle: true },
     );
+  });
+
+  it('clears the attached legacy parent even if the child request rejects', async () => {
+    const capabilities = {
+      qwenCodeVersion: '1.2.0',
+      features: ['session_delete_idle_guard'],
+    };
+    connection.capabilities = capabilities;
+    workspace.capabilities = capabilities;
+    connection.sessionId = 'parent';
+    active.sessions = [
+      makeSession('parent', {
+        displayName: 'Attached parent',
+        activeWorkState: 'idle',
+      }),
+      makeSession('child', { parentSessionId: 'parent' }),
+    ];
+    const failure = new Error('Child request disconnected');
+    deleteSessionsDataMock
+      .mockResolvedValueOnce({ removed: ['parent'], notFound: [], errors: [] })
+      .mockRejectedValueOnce(failure);
+    renderSidebar();
+    await flushSidebar();
+    openSessionDeleteDialog('Attached parent');
+    await flushSidebar();
+    click(getIncludeChildrenCheckbox()!);
+    await flushSidebar();
+    clickConfirmDelete();
+    await flushSidebar();
+
+    expect(onSessionsDeleted).toHaveBeenCalledWith(['parent'], {
+      attachedSessionId: 'parent',
+    });
+    expect(
+      isSessionCatalogDeleted(workspace.client, 'parent', '/tmp/project'),
+    ).toBe(true);
+    expect(
+      isSessionCatalogDeleted(workspace.client, 'child', '/tmp/project'),
+    ).toBe(false);
+    expect(onError).toHaveBeenCalledWith(failure, 'Failed to delete session');
+    expect(refreshWorkspaceMock).toHaveBeenCalledWith('/tmp/project');
   });
 
   it('does not delete children on a legacy daemon when deleting the parent fails', async () => {
@@ -596,68 +723,85 @@ describe('WebShellSidebar parent-child session deletion', () => {
     );
   });
 
-  it('legacy daemon bulk cascade falls back to batching selected parent and unselected children', async () => {
-    const legacyCaps = {
-      qwenCodeVersion: '1.2.0',
-      features: ['session_organization', 'session_delete_idle_guard'],
-    };
-    connection.capabilities = legacyCaps;
-    workspace.capabilities = legacyCaps;
-    active.sessions = [
-      makeSession('parent-ms-legacy', {
-        displayName: 'Parent MS Legacy',
-        activeWorkState: 'idle',
-      }),
-      makeSession('child-ms-legacy', {
-        displayName: 'Child MS Legacy',
-        parentSessionId: 'parent-ms-legacy',
-        activeWorkState: 'idle',
-      }),
-    ];
+  it.each([true, false])(
+    'legacy daemon bulk cascade only expands parents still admitted at confirmation (parent became busy: %s)',
+    async (becameBusy) => {
+      const legacyCaps = {
+        qwenCodeVersion: '1.2.0',
+        features: ['session_organization', 'session_delete_idle_guard'],
+      };
+      connection.capabilities = legacyCaps;
+      workspace.capabilities = legacyCaps;
+      active.sessions = [
+        makeSession('parent-ms-legacy', {
+          displayName: 'Parent MS Legacy',
+          activeWorkState: 'idle',
+        }),
+        makeSession('child-ms-legacy', {
+          displayName: 'Child MS Legacy',
+          parentSessionId: 'parent-ms-legacy',
+          activeWorkState: 'idle',
+        }),
+      ];
 
-    renderSidebar();
-    await flushSidebar();
+      renderSidebar();
+      await flushSidebar();
 
-    const selectBtn = [
-      ...container.querySelectorAll<HTMLButtonElement>('button'),
-    ].find((btn) => btn.getAttribute('aria-label') === 'Select sessions');
-    if (!selectBtn) throw new Error('Select sessions button not found');
-    click(selectBtn);
-    await flushSidebar();
+      const selectBtn = [
+        ...container.querySelectorAll<HTMLButtonElement>('button'),
+      ].find((btn) => btn.getAttribute('aria-label') === 'Select sessions');
+      if (!selectBtn) throw new Error('Select sessions button not found');
+      click(selectBtn);
+      await flushSidebar();
 
-    const parentCheckbox = container.querySelector<HTMLButtonElement>(
-      '[role="checkbox"][aria-label="Select Parent MS Legacy"]',
-    );
-    if (!parentCheckbox) throw new Error('Parent checkbox not found');
-    click(parentCheckbox);
-    await flushSidebar();
+      const parentCheckbox = container.querySelector<HTMLButtonElement>(
+        '[role="checkbox"][aria-label="Select Parent MS Legacy"]',
+      );
+      if (!parentCheckbox) throw new Error('Parent checkbox not found');
+      click(parentCheckbox);
+      await flushSidebar();
 
-    const bulkDeleteBtn = [
-      ...container.querySelectorAll<HTMLButtonElement>('button'),
-    ].find((btn) => btn.textContent?.trim() === 'Delete');
-    if (!bulkDeleteBtn) throw new Error('Bulk Delete button not found');
-    click(bulkDeleteBtn);
-    await flushSidebar();
+      const bulkDeleteBtn = [
+        ...container.querySelectorAll<HTMLButtonElement>('button'),
+      ].find((btn) => btn.textContent?.trim() === 'Delete');
+      if (!bulkDeleteBtn) throw new Error('Bulk Delete button not found');
+      click(bulkDeleteBtn);
+      await flushSidebar();
 
-    const checkbox = getIncludeChildrenCheckbox();
-    expect(checkbox).not.toBeNull();
-    expect(checkbox!.checked).toBe(false);
-    expect(getConfirmDialog().textContent).toContain(
-      'Also delete 1 unselected sub-session',
-    );
+      const checkbox = getIncludeChildrenCheckbox();
+      expect(checkbox).not.toBeNull();
+      expect(checkbox!.checked).toBe(false);
+      expect(getConfirmDialog().textContent).toContain(
+        'Also delete 1 unselected sub-session',
+      );
 
-    click(checkbox!);
-    await flushSidebar();
-    clickConfirmDelete();
-    await flushSidebar();
+      click(checkbox!);
+      await flushSidebar();
+      if (becameBusy) {
+        active.sessions = active.sessions.map((session) =>
+          session.sessionId === 'parent-ms-legacy'
+            ? { ...session, hasActivePrompt: true }
+            : session,
+        );
+        renderSidebar();
+        await flushSidebar();
+      }
+      clickConfirmDelete();
+      await flushSidebar();
+      if (becameBusy) {
+        expect(deleteSessionsDataMock).not.toHaveBeenCalled();
+        expect(onSessionsDeleted).not.toHaveBeenCalled();
+        return;
+      }
 
-    expect(deleteSessionsDataMock).toHaveBeenCalledWith(
-      ['parent-ms-legacy', 'child-ms-legacy'],
-      { requireIdle: true },
-    );
-    expect(onSessionsDeleted).toHaveBeenCalledWith(
-      ['parent-ms-legacy', 'child-ms-legacy'],
-      { attachedSessionId: undefined },
-    );
-  });
+      expect(deleteSessionsDataMock).toHaveBeenCalledWith(
+        ['parent-ms-legacy', 'child-ms-legacy'],
+        { requireIdle: true },
+      );
+      expect(onSessionsDeleted).toHaveBeenCalledWith(
+        ['parent-ms-legacy', 'child-ms-legacy'],
+        { attachedSessionId: undefined },
+      );
+    },
+  );
 });

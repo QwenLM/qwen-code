@@ -76,13 +76,8 @@ export function useDaemonSessions(options: DaemonSessionsOptions = {}) {
     [workspace.actions, reload],
   );
   const deleteSessions = useCallback(
-    async (
-      sessionIds: string[],
-      options?: { requireIdle?: boolean; includeChildren?: boolean },
-    ) => {
-      const res = options
-        ? await workspace.actions.deleteSessions(sessionIds, options)
-        : await workspace.actions.deleteSessions(sessionIds);
+    async (sessionIds: string[]) => {
+      const res = await workspace.actions.deleteSessions(sessionIds);
       if (res.removed.length > 0 || res.notFound.length > 0) reload();
       return res;
     },

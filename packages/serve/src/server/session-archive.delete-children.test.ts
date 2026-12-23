@@ -18,6 +18,7 @@ import {
 import {
   deleteDaemonSessions,
   SessionArchiveCoordinator,
+  sessionMoveIds,
 } from './session-archive.js';
 
 function sessionPath(
@@ -281,10 +282,8 @@ describe('deleteDaemonSessions includeChildren', () => {
         error: expect.stringContaining('Live Voice'),
       },
     ]);
-    expect(closeSession).not.toHaveBeenCalledWith(
+    expect(closeSession.mock.calls.map(([id]) => id)).not.toContain(
       liveChildId,
-      expect.anything(),
-      expect.anything(),
     );
     expect(fs.existsSync(sessionPath(workspaceDir, liveChildId))).toBe(true);
   });
@@ -387,6 +386,135 @@ describe('deleteDaemonSessions includeChildren', () => {
     }
   });
 
+  it('locks only automatic descendants when the caller already locked explicit parent and child seeds', async () => {
+    const parent = '550e8400-e29b-41d4-a716-446655440080';
+    const child = '550e8400-e29b-41d4-a716-446655440081';
+    const locked = '550e8400-e29b-41d4-a716-446655440082';
+    writeSessionFile(workspaceDir, parent);
+    writeSessionFile(workspaceDir, child, { parentSessionId: parent });
+    const lockedFile = writeSessionFile(workspaceDir, locked, {
+      parentSessionId: child,
+    });
+    const coordinator = new SessionArchiveCoordinator();
+    const closeSession = vi.fn().mockResolvedValue(undefined);
+    const sessionIds = [parent, child];
+    const result = await coordinator.runExclusiveMany([locked], () =>
+      coordinator.runExclusiveMany(sessionIds, () =>
+        deleteDaemonSessions({
+          service: new SessionService(workspaceDir),
+          bridge: { closeSession, deleteSessionAttachments: vi.fn() },
+          coordinator,
+          sessionIds,
+          coordinatorLockHeld: true,
+          includeChildren: true,
+        }),
+      ),
+    );
+    expect(result.removed).toEqual([parent, child]);
+    expect(result.notFound).toEqual([]);
+    expect(result.errors).toEqual([
+      { sessionId: locked, error: expect.stringContaining(locked) },
+    ]);
+    expect(closeSession).toHaveBeenCalledTimes(2);
+    expect(closeSession).toHaveBeenCalledWith(child, undefined, {
+      forDeletion: true,
+    });
+    expect(fs.existsSync(lockedFile)).toBe(true);
+  });
+
+  it('distinguishes missing storage from an unreadable project or chats directory during move', async () => {
+    const id = '550e8400-e29b-41d4-a716-446655440090';
+    const service = new SessionService(workspaceDir);
+    const move = () =>
+      sessionMoveIds(id, service, { listWorkspaceSessions: () => [] });
+    const dir = service.getChatsDirForArchiveState('active');
+    const project = path.dirname(dir);
+    await expect(move()).resolves.toEqual([id]);
+    fs.mkdirSync(project, { recursive: true });
+    fs.symlinkSync(dir, dir, 'dir');
+    await expect(move()).rejects.toMatchObject({
+      sessionId: id,
+      reason: 'unreadable_session',
+    });
+    fs.unlinkSync(dir);
+    fs.rmSync(project, { recursive: true });
+    fs.symlinkSync(project, project, 'dir');
+    await expect(move()).rejects.toMatchObject({
+      sessionId: id,
+      reason: 'unreadable_session',
+    });
+  });
+
+  it('skips a linked transcript without reading it or closing a session for it', async () => {
+    const parent = '550e8400-e29b-41d4-a716-446655440091';
+    const child = '550e8400-e29b-41d4-a716-446655440092';
+    writeSessionFile(workspaceDir, parent);
+    const external = writeTranscriptFile(
+      path.join(workspaceDir, `${child}.jsonl`),
+      workspaceDir,
+      child,
+      { parentSessionId: parent },
+    );
+    const link = sessionPath(workspaceDir, child);
+    fs.symlinkSync(external, link, 'file');
+    const service = new SessionService(workspaceDir);
+    const read = vi.spyOn(service, 'readCatalogSessionItem');
+    const closeSession = vi.fn().mockResolvedValue(undefined);
+    const result = await deleteDaemonSessions({
+      sessionIds: [parent],
+      service,
+      bridge: { closeSession, deleteSessionAttachments: vi.fn() },
+      coordinator: new SessionArchiveCoordinator(),
+      includeChildren: true,
+    });
+    expect(result).toEqual({ removed: [parent], errors: [], notFound: [] });
+    expect(read.mock.calls.map(([id]) => id)).not.toContain(child);
+    expect(closeSession).toHaveBeenCalledTimes(1);
+    expect(fs.lstatSync(link).isSymbolicLink()).toBe(true);
+    expect(fs.existsSync(external)).toBe(true);
+  });
+
+  it('bounds concurrent transcript reads with independent buffers and reuses the archive ledger', async () => {
+    const parent = '550e8400-e29b-41d4-a716-446655440100';
+    writeSessionFile(workspaceDir, parent);
+    for (let n = 101; n <= 120; n++) {
+      writeSessionFile(workspaceDir, `550e8400-e29b-41d4-a716-446655440${n}`, {
+        state: 'archived',
+      });
+    }
+    const service = new SessionService(workspaceDir);
+    const read = service.readCatalogSessionItem.bind(service);
+    const buffers = new Set<Buffer>();
+    const ledgers = new Set<unknown>();
+    let peak = 0;
+    vi.spyOn(service, 'readCatalogSessionItem').mockImplementation(
+      async (id, state, opts) => {
+        if (state !== 'archived') return read(id, state, opts);
+        const buffer = opts!.scratchBuffer!;
+        expect(buffer).toBeInstanceOf(Buffer);
+        expect(buffers.has(buffer)).toBe(false);
+        buffers.add(buffer);
+        peak = Math.max(peak, buffers.size);
+        ledgers.add(opts?.archiveMetadata);
+        try {
+          return await read(id, state, opts);
+        } finally {
+          buffers.delete(buffer);
+        }
+      },
+    );
+    await deleteDaemonSessions({
+      sessionIds: [parent],
+      service,
+      bridge: { closeSession: vi.fn(), deleteSessionAttachments: vi.fn() },
+      coordinator: new SessionArchiveCoordinator(),
+      includeChildren: true,
+    });
+    expect(peak).toBeGreaterThan(1);
+    expect(peak).toBeLessThanOrEqual(8);
+    expect([...ledgers]).toEqual([expect.any(Map)]);
+  });
+
   it('does not follow a symlinked archived chats directory outside the project when scanning descendants', async () => {
     const parentId = '550e8400-e29b-41d4-a716-446655440060';
     const foreignChildId = '550e8400-e29b-41d4-a716-446655440061';
@@ -411,6 +539,13 @@ describe('deleteDaemonSessions includeChildren', () => {
       fs.rmSync(primaryArchiveDir, { recursive: true, force: true });
       const foreignChatsDir = path.dirname(foreignChildPath);
       fs.symlinkSync(foreignChatsDir, primaryArchiveDir, 'dir');
+      const localChildPath = writeSessionFile(
+        workspaceDir,
+        '550e8400-e29b-41d4-a716-446655440062',
+        {
+          parentSessionId: parentId,
+        },
+      );
 
       const result = await deleteDaemonSessions({
         sessionIds: [parentId],
@@ -425,6 +560,7 @@ describe('deleteDaemonSessions includeChildren', () => {
 
       expect(result.removed).toEqual([parentId]);
       expect(result.errors).toEqual([]);
+      expect(fs.existsSync(localChildPath)).toBe(true);
       expect(fs.existsSync(foreignChildPath)).toBe(true);
       expect(fs.existsSync(sessionPath(workspaceDir, parentId))).toBe(false);
     } finally {

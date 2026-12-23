@@ -350,8 +350,10 @@ active Live Voice or transitioning descendants into `errors` instead of aborting
 the parent delete. Unreadable descendant transcripts fall back to creation
 metadata to recover `parentSessionId` and log a warning when unattributable,
 rather than failing an unrelated parent delete; scanned `chats` / `archive`
-directories must resolve within the owning project directory, and symlinked
-directories escaping it are skipped with a warning. Two whole-request refusals can fail a batch
+directories must resolve within the owning project directory. Missing directories
+are empty; other directory errors or escapes disable automatic expansion with a
+warning because deletion by id can affect both locations. Two whole-request
+refusals can fail a batch
 before per-session deletion begins: an active Live Voice session fails with
 `409 live_session_active` on all three routes (exclude before batching), and a
 batch whose ids are already in an archive transition at admission fails without

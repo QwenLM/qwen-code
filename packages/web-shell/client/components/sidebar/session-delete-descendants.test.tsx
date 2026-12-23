@@ -29,6 +29,7 @@ import {
 } from './SessionTreeControls';
 import {
   collectKnownDeleteDescendants,
+  executeSidebarBulkDeleteBatches,
   fetchWorkspaceDeleteDescendants,
   resolveDeletedAttachedSessionId,
 } from './session-delete-descendants';
@@ -113,7 +114,7 @@ describe('collectKnownDeleteDescendants', () => {
     ]);
     expect(impact.hasLiveWorktreeInDeletable).toBe(true);
     expect(impact.includesCurrentInDeletable).toBe(true);
-    expect(impact.hasArchivedInDeletable).toBe(true);
+    expect(impact.deletable).toContain(archivedChild);
     expect(impact.truncated).toBe(false);
   });
 
@@ -257,6 +258,42 @@ describe('fetchWorkspaceDeleteDescendants', () => {
     expect(result.sessions.map((s) => s.sessionId)).toEqual(['child-active']);
   });
 
+  it('never probes a different workspace and limits the combined active/archive request budget', async () => {
+    const roots = Array.from({ length: 12 }, (_, i) =>
+      makeSession(`root-${i}`),
+    );
+    const fetchPage = vi.fn(async () => ({
+      sessions: [
+        makeSession('foreign', {
+          workspaceCwd: '/foreign',
+          parentSessionId: 'root-0',
+        }),
+      ],
+    }));
+    const result = await fetchWorkspaceDeleteDescendants({
+      roots,
+      primaryWorkspaceCwd: '/tmp/repo',
+      resolveListPage: () => fetchPage,
+      signal: new AbortController().signal,
+    });
+    expect(result.sessions).toEqual([]);
+    expect(fetchPage).toHaveBeenCalledTimes(20);
+    expect(result.truncated).toBe(true);
+  });
+
+  it('treats a failed live merge as incomplete even with no next page', async () => {
+    const result = await fetchWorkspaceDeleteDescendants({
+      roots: [makeSession('p')],
+      primaryWorkspaceCwd: '/tmp/repo',
+      resolveListPage: () => async () => ({
+        sessions: [],
+        liveMergeFailed: true,
+      }),
+      signal: new AbortController().signal,
+    });
+    expect(result.truncated).toBe(true);
+  });
+
   it('respects an already-aborted signal without issuing requests', async () => {
     const fetchPage = vi.fn();
     const controller = new AbortController();
@@ -270,6 +307,56 @@ describe('fetchWorkspaceDeleteDescendants', () => {
     expect(discovered).toEqual({ sessions: [], truncated: false });
     expect(fetchPage).not.toHaveBeenCalled();
   });
+});
+
+it('clears archived extra rows for confirmed bulk ids and does not label cleanup failures as skipped', async () => {
+  const removeArchivedExtraSessions = vi.fn();
+  const onError = vi.fn();
+  const message = 'Scheduled task lifecycle update failed.';
+  const client = {
+    deleteSessionsData: vi.fn().mockResolvedValue({
+      removed: ['p', 'c'],
+      notFound: ['gone'],
+      errors: [
+        { sessionId: 'c', error: message },
+        { sessionId: 'busy', error: 'Session is busy' },
+      ],
+    }),
+  } as unknown as DaemonClient;
+  await executeSidebarBulkDeleteBatches({
+    groups: [
+      {
+        scope: { kind: 'primary', cwd: '/tmp/repo' },
+        entries: [{ identity: 'p', session: makeSession('p') }],
+      },
+    ],
+    rootClient: client,
+    includeChildren: true,
+    hasDeleteIncludeChildren: true,
+    batchSize: 100,
+    isStale: () => false,
+    isCurrentSession: () => false,
+    getCurrentAttachment: () => ({
+      sessionId: undefined,
+      workspaceCwd: undefined,
+    }),
+    bumpWorkspaceReload: vi.fn(),
+    refreshWorkspace: vi.fn(),
+    removeArchivedExtraSessions,
+    onError,
+    deleteFailedLabel: 'delete failed',
+    childrenSkippedNotice: () => 'skipped',
+    setSessionBusy: vi.fn(),
+  });
+  expect(removeArchivedExtraSessions).toHaveBeenCalledWith('/tmp/repo', [
+    'p',
+    'c',
+    'gone',
+  ]);
+  expect(onError).toHaveBeenCalledWith(
+    expect.objectContaining({ message }),
+    'delete failed',
+  );
 });
 
 describe('orphan parent link clearance on deletion', () => {

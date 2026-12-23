@@ -2243,7 +2243,9 @@ export function registerSessionRoutes(
       });
       return undefined;
     }
-    return [...new Set(sessionIds as string[])];
+    return [
+      ...new Set((sessionIds as string[]).map(normalizeSessionIdForLookup)),
+    ];
   };
 
   const parseResolveConflicts = (

@@ -22,6 +22,7 @@ import {
   SessionTranscriptChangedError,
   SessionWriterUnavailableError,
 } from '@qwen-code/qwen-code-core/services/session-writer-lease.js';
+import { readArchiveMetadataMap } from '@qwen-code/qwen-code-core/services/session-archive-metadata.js';
 import { CATALOG_HEAD_WINDOW_BUF_SIZE } from '@qwen-code/qwen-code-core/services/session-scanner.js';
 import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import type {
@@ -856,17 +857,18 @@ export async function deleteDaemonSessions(params: {
     const isAutoDescendant = descendantIdSet.has(sessionId);
     const sessionRequireIdle = requireIdle || isAutoDescendant;
     try {
-      if (isAutoDescendant && isProtectedLiveSession?.(sessionId)) {
-        return {
-          kind: 'error' as const,
-          error: new Error(
-            'An active Live Voice session cannot be closed, deleted, or archived. Stop or replace the Live call first.',
-          ),
-          mutationApplied: false,
-        };
-      }
       const mutateSession = async () => {
         assertCanMutate?.();
+        // A Live call can start during discovery or worktree preflight.
+        if (isProtectedLiveSession?.(sessionId)) {
+          return {
+            kind: 'error' as const,
+            error: new Error(
+              'An active Live Voice session cannot be closed, deleted, or archived. Stop or replace the Live call first.',
+            ),
+            mutationApplied: false,
+          };
+        }
         const removePersistedSession = async () => {
           const result = await deletePersistedSessionWithLease(
             service,
@@ -1494,74 +1496,85 @@ async function collectDescendantSessionIds(params: {
   const states: Array<'active' | 'archived'> = includeArchived
     ? ['active', 'archived']
     : ['active'];
-  const resolveRealPath = async (
-    targetPath: string,
-  ): Promise<string | undefined> => {
-    try {
-      return await realpath(targetPath);
-    } catch {
-      return undefined;
-    }
-  };
-  const isWithinProjectDir = (
-    projectDirReal: string,
-    chatsDirReal: string,
-  ): boolean => {
-    const rel = path.relative(projectDirReal, chatsDirReal);
-    return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
-  };
   const projectDir = path.dirname(service.getChatsDirForArchiveState('active'));
-  const projectDirReal = await resolveRealPath(projectDir);
-  const scratchBuffer = Buffer.alloc(CATALOG_HEAD_WINDOW_BUF_SIZE);
   for (const state of states) {
     const chatsDir = service.getChatsDirForArchiveState(state);
-    const chatsDirReal = await resolveRealPath(chatsDir);
-    if (
-      projectDirReal &&
-      (!chatsDirReal || !isWithinProjectDir(projectDirReal, chatsDirReal))
-    ) {
-      if (chatsDirReal) {
-        logSessionArchiveWarning(
-          `delete descendant scan skipped ${state} chats directory outside project root`,
+    let ids: string[];
+    try {
+      const project = await realpath(projectDir);
+      const dir = await realpath(chatsDir);
+      const relative = path.relative(project, dir);
+      if (
+        relative === '..' ||
+        relative.startsWith(`..${path.sep}`) ||
+        path.isAbsolute(relative)
+      ) {
+        throw new Error('chats directory outside project root');
+      }
+      const entries = await readdir(dir, { withFileTypes: true });
+      ids = entries
+        .filter((entry) => entry.isFile() && entry.name.endsWith('.jsonl'))
+        .map((entry) => entry.name.slice(0, -'.jsonl'.length));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
+      if (failOnUnreadableForRoot !== undefined) {
+        throw new SessionMoveError(
+          failOnUnreadableForRoot,
+          'unreadable_session',
         );
       }
-      continue;
+      // Removing an id touches both states, even for a live-only match.
+      logSessionArchiveWarning(
+        `delete descendant scan skipped: unsafe ${state} directory (${errorMessage(error)})`,
+      );
+      return [];
     }
-    const names = await readdir(chatsDir).catch(
-      (error: NodeJS.ErrnoException) => {
-        if (error.code === 'ENOENT') return [];
-        throw error;
-      },
-    );
-    for (const name of names) {
-      if (!name.endsWith('.jsonl')) continue;
-      const id = name.slice(0, -'.jsonl'.length);
-      const item = await service.readCatalogSessionItem(id, state, {
-        scratchBuffer,
-      });
-      if (item === undefined) {
-        if (failOnUnreadableForRoot !== undefined)
-          throw new SessionMoveError(
-            failOnUnreadableForRoot,
-            'unreadable_session',
-          );
-        const meta = await service.readCreationMetadataIfReadable(id, state);
-        if (meta?.parentSessionId) {
-          add({ sessionId: id, parentSessionId: meta.parentSessionId });
-        } else if (meta === undefined) {
-          logSessionArchiveWarning(
-            `delete descendant scan skipped unreadable ${state} transcript "${id}"`,
-          );
+    if (!ids.length) continue;
+    const archiveMetadata =
+      state === 'archived' ? await readArchiveMetadataMap(chatsDir) : undefined;
+    const parents: Array<string | undefined> = [];
+    let next = 0;
+    const workers = Math.min(includeArchived ? 8 : 1, ids.length);
+    await Promise.all(
+      Array.from({ length: workers }, async () => {
+        const scratchBuffer = Buffer.alloc(CATALOG_HEAD_WINDOW_BUF_SIZE);
+        while (next < ids.length) {
+          const index = next++;
+          const id = ids[index]!;
+          const item = await service.readCatalogSessionItem(id, state, {
+            scratchBuffer,
+            archiveMetadata,
+          });
+          if (item === undefined) {
+            if (failOnUnreadableForRoot !== undefined) {
+              throw new SessionMoveError(
+                failOnUnreadableForRoot,
+                'unreadable_session',
+              );
+            }
+            const meta = await service.readCreationMetadataIfReadable(
+              id,
+              state,
+            );
+            if (!meta) {
+              logSessionArchiveWarning(
+                `delete descendant scan skipped unreadable ${state} transcript "${id}"`,
+              );
+            }
+            parents[index] = meta?.parentSessionId;
+          } else if (
+            item &&
+            normalizeSessionIdForLookup(item.sessionId) ===
+              normalizeSessionIdForLookup(id)
+          ) {
+            parents[index] = item.parentSessionId;
+          }
         }
-        continue;
-      }
-      if (
-        item &&
-        normalizeSessionIdForLookup(item.sessionId) ===
-          normalizeSessionIdForLookup(id)
-      )
-        add(item);
-    }
+      }),
+    );
+    parents.forEach((parentSessionId, index) =>
+      add({ sessionId: ids[index]!, parentSessionId }),
+    );
   }
   if (typeof bridge.listWorkspaceSessions === 'function') {
     for (const item of bridge.listWorkspaceSessions(service.getProjectRoot()))

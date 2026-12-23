@@ -3690,26 +3690,21 @@ export function WebShellSidebar({
     [canMutateSessionArchive, sessionActionItems],
   );
 
-  const removeArchivedExtraSession = useCallback(
-    (targetIdentity: string) => {
+  const removeArchivedExtraSessions = useCallback(
+    (cwd: string, ids: readonly string[]) => {
       setArchivedExtraPagesByCwd((current) => {
-        let changed = false;
-        const next: Record<string, ArchivedExtraPageState> = {};
-        for (const [cwd, entry] of Object.entries(current)) {
-          const filtered = entry.sessions.filter(
-            (candidate) => getIdentityForSession(candidate) !== targetIdentity,
-          );
-          if (filtered.length !== entry.sessions.length) {
-            changed = true;
-            next[cwd] = { ...entry, sessions: filtered };
-          } else {
-            next[cwd] = entry;
-          }
-        }
-        return changed ? next : current;
+        const page = current[cwd];
+        if (!page) return current;
+        const removed = new Set(ids);
+        const sessions = page.sessions.filter(
+          (session) => !removed.has(session.sessionId),
+        );
+        return sessions.length === page.sessions.length
+          ? current
+          : { ...current, [cwd]: { ...page, sessions } };
       });
     },
-    [getIdentityForSession],
+    [],
   );
   const renameArchivedExtraSession = useCallback(
     (targetIdentity: string, nextDisplayName: string) => {
@@ -3770,7 +3765,9 @@ export function WebShellSidebar({
     client: workspace.client,
     resolveSessionWorkspaceScope,
     isCurrentSession,
-    canDeleteDescendant: canDeleteSession,
+    canDeleteDescendant: hasDeleteIncludeChildren
+      ? canDeleteSession
+      : canBulkDeleteSession,
     canDeleteBulkDescendant: canBulkDeleteSession,
     probeEnabled: hasDeleteIncludeChildren,
   });
@@ -5253,7 +5250,6 @@ export function WebShellSidebar({
     if (busySessionIdsRef.current.has(sessionIdentity)) return;
     executeSidebarSingleDelete({
       candidate: deleteCandidate,
-      sessionIdentity,
       scope,
       primaryWorkspaceCwd,
       client: workspace.client,
@@ -5268,8 +5264,7 @@ export function WebShellSidebar({
       currentSessionId,
       currentWorkspaceCwd,
       generatedUiOwner,
-      removeArchivedExtraSession,
-      getIdentityForSession,
+      removeArchivedExtraSessions,
       onSessionsDeleted,
       bumpWorkspaceReload,
       refreshWorkspace: sessionCatalogController.refreshWorkspace,
@@ -5300,7 +5295,7 @@ export function WebShellSidebar({
     onSessionsDeleted,
     primaryWorkspaceCwd,
     reloadArchived,
-    removeArchivedExtraSession,
+    removeArchivedExtraSessions,
     resolveSessionWorkspaceScope,
     sessionCatalogController,
     setSessionBusy,
@@ -6005,11 +6000,10 @@ export function WebShellSidebar({
     if (includeChildren && !hasDeleteIncludeChildren) {
       appendLegacyBulkDeleteChildren({
         groups,
-        selectedSessions: candidate.sessions,
-        deletableDescendants: deleteChildren.bulk.impact.deletable,
+        descendants: deleteChildren.bulk.impact.descendants,
         getIdentityForSession,
         canBulkDeleteSession,
-        resolveSessionWorkspaceScope,
+        primaryWorkspaceCwd,
       });
     }
 
@@ -6035,6 +6029,7 @@ export function WebShellSidebar({
         workspaceCwd: connection.workspaceCwd,
       }),
       generatedUiOwner,
+      removeArchivedExtraSessions,
       onSessionsDeleted,
       bumpWorkspaceReload,
       refreshWorkspace: sessionCatalogController.refreshWorkspace,
@@ -6063,8 +6058,9 @@ export function WebShellSidebar({
     canBulkDeleteSession,
     connection.sessionId,
     connection.workspaceCwd,
-    deleteChildren.bulk.impact.deletable,
+    deleteChildren.bulk.impact.descendants,
     deleteChildren.bulk.includeChildren,
+    primaryWorkspaceCwd,
     exitSelection,
     generatedUiOwner,
     hasDeleteIncludeChildren,
@@ -6074,6 +6070,7 @@ export function WebShellSidebar({
     onSessionsDeleted,
     pinnedSessions,
     reloadArchived,
+    removeArchivedExtraSessions,
     resolveSessionWorkspaceScope,
     sessionCatalogController,
     sessions,
@@ -6112,7 +6109,7 @@ export function WebShellSidebar({
             return;
           }
           if (succeeded) {
-            removeArchivedExtraSession(sessionIdentity);
+            removeArchivedExtraSessions(scope.cwd, [sessionId]);
           }
         } catch (err) {
           onError(err, t('sidebar.unarchiveFailed'));
@@ -6132,7 +6129,7 @@ export function WebShellSidebar({
       getIdentityForSession,
       onError,
       primaryWorkspaceCwd,
-      removeArchivedExtraSession,
+      removeArchivedExtraSessions,
       sessionCatalogController,
       setSessionBusy,
       t,

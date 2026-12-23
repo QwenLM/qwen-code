@@ -677,10 +677,7 @@ export interface DaemonWorkspaceActions
     update: DaemonSessionOrganizationUpdate,
   ): Promise<DaemonSessionOrganizationResult>;
   deleteSession(sessionId: string): Promise<boolean>;
-  deleteSessions(
-    sessionIds: string[],
-    options?: { requireIdle?: boolean; includeChildren?: boolean },
-  ): Promise<{
+  deleteSessions(sessionIds: string[]): Promise<{
     removed: string[];
     notFound: string[];
     errors: Array<{ sessionId: string; error: string }>;
