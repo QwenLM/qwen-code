@@ -2,7 +2,7 @@
 
 [English](inbox-agent-phase2-s8.md) | [简体中文](inbox-agent-phase2-s8.zh-CN.md)
 
-Status: implemented on branch `pr/inbox-p2-1-episodes` based on `origin/main` (`868f245d2e72`), bundled with the Phase 2 S0 shared contract. Daemon route/event wiring is intentionally deferred to V2-P2 to preserve disjoint slice write boundaries.
+Status: implemented on branch `pr/inbox-p2-1-episodes` based on `origin/main` (`47b0a92e0c1d`), bundled with the Phase 2 S0 shared contract. Daemon route/event wiring is intentionally deferred to V2-P2 to preserve disjoint slice write boundaries.
 
 ## Scope
 

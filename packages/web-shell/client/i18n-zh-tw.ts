@@ -49,6 +49,7 @@ import { MONITOR_MESSAGES_ZH_TW } from './components/monitor/monitor-messages.js
 import { WORKTREE_LOCK_MESSAGES_ZH_TW } from './components/dialogs/worktree-lock-messages.js';
 import { LIVE_COMMAND_MESSAGES } from './components/messages/live-command-messages.js';
 import { TASK_OBSERVABILITY_MESSAGES_ZH_TW } from './components/tasks/task-observability-messages.js';
+import { NEW_SESSION_POLICY_MESSAGES_ZH_TW } from './components/new-session-policy-messages.js';
 import { PORTABLE_SESSION_MESSAGES_ZH_TW } from './components/dialogs/portable-session-messages.js';
 
 type MessageValue =
@@ -1258,6 +1259,15 @@ export const ZH_TW: Record<string, MessageValue> = {
   'assistant.copyPlainText': '複製純文字',
   'assistant.copyMarkdown': '複製 Markdown',
   'assistant.copyMarkdownSource': '複製 Markdown 源文',
+  'artifact.selectionPromptPlaceholder': '針對選中內容向 Qwen 提問…',
+  'artifact.selectionPromptLabel': '對選中文字的指令',
+  'artifact.selectionAddToChat': '新增到對話',
+  'artifact.selectionActionRemove': '移除此段',
+  'artifact.selectionActionRemovePrefix': '移除這段內容：',
+  'artifact.selectionActionGoDeeper': '展開說明',
+  'artifact.selectionActionGoDeeperPrefix': '進一步展開說明：',
+  'artifact.selectionActionRephrase': '換種說法',
+  'artifact.selectionActionRephrasePrefix': '重新表述這段內容：',
   'assistant.dissatisfied': '不滿意',
   'assistant.satisfied': '滿意',
   'agentMessage.status.failed': '失敗',
@@ -3068,6 +3078,19 @@ export const ZH_TW: Record<string, MessageValue> = {
     `確定刪除“${v?.name ?? ''}”嗎？刪除後不可恢復。`,
   'sidebar.deleteConfirmWorktreeHint':
     '乾淨的託管 worktree 會自動刪除；有未提交改動的 worktree 會保留在磁碟上。',
+  'sidebar.deleteConfirmIncludeChildren': (v) =>
+    `同時刪除 ${v?.count ?? 0}${v?.atLeast ? '+' : ''} 個子會話`,
+  'sidebar.bulkDeleteConfirmIncludeChildren': (v) =>
+    `同時刪除 ${v?.count ?? 0}${v?.atLeast ? '+' : ''} 個未選取的子會話`,
+  'sidebar.deleteConfirmIncludeChildrenUnknown': '同時刪除子會話（探索未完成）',
+  'sidebar.deleteConfirmActiveChildrenWarning': (v) =>
+    `有 ${v?.count ?? 0}${v?.atLeast ? '+' : ''} 個子會話仍在執行或等待輸入；刪除此會話後它們會繼續執行，但結果將無法回傳。`,
+  'sidebar.deleteConfirmProtectedChildrenSkipped': (v) =>
+    `有 ${v?.count ?? 0}${v?.atLeast ? '+' : ''} 個活躍或受保護的子會話將被略過，不會被刪除。`,
+  'sidebar.deleteConfirmIncludesCurrentChildHint':
+    '包含目前正在檢視的子會話，刪除後將關閉該會話。',
+  'sidebar.deleteChildrenSkippedNotice': (v) =>
+    `已刪除父會話，略過 ${v?.count ?? 0} 個活躍或受保護的子會話。`,
   'sidebar.clients': (v) => `${v?.count ?? 0} 個客戶端`,
   'sidebar.running': '執行中',
   'retryStatus.compact': (v) => {
@@ -7822,6 +7845,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   ...WORKTREE_LOCK_MESSAGES_ZH_TW,
   ...LIVE_COMMAND_MESSAGES['zh-TW'],
   ...TASK_OBSERVABILITY_MESSAGES_ZH_TW,
+  ...NEW_SESSION_POLICY_MESSAGES_ZH_TW,
   ...PORTABLE_SESSION_MESSAGES_ZH_TW,
   'runningCommands.history.succeeded': (v) => `成功 ${v?.count}`,
   'runningCommands.history.failed': (v) => `失敗 ${v?.count}`,
