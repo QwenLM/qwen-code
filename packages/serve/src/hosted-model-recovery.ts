@@ -18,6 +18,11 @@ import {
   assertManagedSessionStableId,
   type ManagedSessionDurableRef,
 } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js';
+import { parseHostedInput, readHostedInputBlocks } from './hosted-input.js';
+import { parseHostedWorkflowLaunchBlock } from './hosted-workflow-turn.js';
+
+/** Replacement hosts that may start one Turn before it is refused. */
+const MAX_FIRST_START_HOSTS = 3;
 
 export interface HostedModelRequest {
   v: 1;
@@ -249,6 +254,58 @@ export async function findHostedModelRequest(
   promptId: string,
 ): Promise<HostedModelRequest | undefined> {
   return readHostedModelRequest(session, promptId, false);
+}
+
+/**
+ * The prompt text of a Turn that the journal proves got no further than its
+ * own input record, so that a replacement host can start it again. This holds
+ * only while every step before the first model attempt commits an event before
+ * it takes effect or can be repeated: keep the step table in
+ * docs/design/2026-12-22-hosted-first-model-start-recovery.md true.
+ */
+export async function findHostedUnstartedPrompt(
+  session: ManagedSession,
+  promptId: string,
+): Promise<string | undefined> {
+  const events = session.authority.eventsInSequenceRange(
+    1,
+    session.authority.committedSequence,
+  );
+  const accepted = events.findLastIndex(
+    (event) =>
+      event.kind === 'input.accepted' &&
+      event.payload['inputId'] === promptId &&
+      event.payload['source'] === 'hosted-harness',
+  );
+  if (accepted < 0) return;
+  const hosts = new Set<unknown>();
+  let inputRecords = 0;
+  for (const { kind, payload } of events.slice(accepted + 1)) {
+    if (kind === 'activation.changed') {
+      // One host may activate twice: a claim's passive load, then the drive.
+      hosts.add(payload['workerId']);
+    } else if (kind === 'message.committed' && payload['role'] === 'user') {
+      inputRecords += 1;
+    } else if (kind !== 'wake.requested' && kind !== 'checkpoint.committed') {
+      return;
+    }
+  }
+  // A second user record is a queued message the lost host already took in.
+  if (inputRecords > 1 || hosts.size > MAX_FIRST_START_HOSTS) return;
+  const authorization = await session.authority.harnessRunAuthorization();
+  if (
+    authorization.status !== 'initial' &&
+    (authorization.status !== 'runnable' ||
+      authorization.checkpoint.identity.turnId === promptId)
+  )
+    return;
+  const blocks = await readHostedInputBlocks(
+    session,
+    events[accepted].payload['contentRef'],
+  );
+  if (Array.isArray(blocks) && parseHostedWorkflowLaunchBlock(blocks[0]))
+    return;
+  return parseHostedInput(blocks).text;
 }
 
 export async function findHostedCommittedModelOutput(

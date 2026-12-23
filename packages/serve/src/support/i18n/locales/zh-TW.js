@@ -16,6 +16,27 @@ export default {
   'Credits exhausted': '額度已用完',
   'Estimated weekly reset': '預計每週重設時間',
   'Weekly reset': '每週重設時間',
+  Artifacts: '產物',
+  'Browse files produced across workspace sessions':
+    '瀏覽目前工作區各會話生成的檔案',
+  'Current session': '目前會話',
+  'Previous sessions': '歷史會話',
+  '↑↓ Select · Enter Open · Space Preview · Esc Close':
+    '↑↓ 選擇 · Enter 開啟 · 空白鍵 預覽 · Esc 關閉',
+  '↑↓ Select · Enter Open · Esc Back': '↑↓ 選擇 · Enter 開啟 · Esc 返回',
+  'Esc Back': 'Esc 返回',
+  'Loading artifacts…': '正在載入產物…',
+  'No matching artifacts': '找不到相符的產物',
+  'No artifacts in this workspace': '目前工作區尚無產物',
+  'Some sessions could not be read.': '無法讀取部分會話。',
+  'Artifacts are unavailable in this workspace.': '目前工作區無法使用產物庫。',
+  'File changed or unavailable. Check the original path and file type.':
+    '檔案已變更或無法使用，請檢查原始路徑和檔案類型。',
+  'Opening files requires a local desktop.': '需要本機圖形桌面才能開啟檔案。',
+  'Could not open this file. Check the path and default application.':
+    '無法開啟檔案，請檢查路徑與預設應用程式。',
+  'PNG preview unavailable. Press Esc, then Enter to open locally.':
+    '無法預覽 PNG。按 Esc 返回，再按 Enter 在本機開啟。',
   user: '使用者',
   assistant: '助手',
   thinking: '思考',
@@ -305,6 +326,7 @@ export default {
   'toolDisplayName.ReadMcpResource': '讀取 MCP 資源',
   'toolDisplayName.McpEvents': '查看 MCP 事件',
   'toolDisplayName.SubscribeMcpEvent': '訂閱 MCP 事件',
+  'toolDisplayName.VideoGen': '影片生成',
   'toolDisplayName.ImageGen': '圖像生成',
   'toolDisplayName.DownsampleImage': '降採樣圖像',
   'toolDisplayName.DownscaleVideo': '降採樣影片',

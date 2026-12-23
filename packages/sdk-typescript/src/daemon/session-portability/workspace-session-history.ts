@@ -81,9 +81,13 @@ export class WorkspaceSessionHistory {
   private async requireCapability(
     capability: string,
     options: DaemonSessionBundleOptions,
+    filesCapability?: string,
   ) {
     options.signal?.throwIfAborted();
-    if (options.includeArtifacts !== false) {
+    if (
+      typeof options.includeArtifacts !== 'boolean' ||
+      (options.includeArtifacts && !filesCapability)
+    ) {
       throw new Error(
         'Only session history is supported. Set includeArtifacts to false.',
       );
@@ -91,6 +95,16 @@ export class WorkspaceSessionHistory {
     const { features, workspaces } =
       await this.client.sessionHistoryCapabilities(options.signal);
     options.signal?.throwIfAborted();
+    if (
+      options.includeArtifacts &&
+      filesCapability &&
+      !features.includes(filesCapability)
+    ) {
+      throw new DaemonCapabilityMissingError(
+        filesCapability,
+        'unsupported session file transfer',
+      );
+    }
     if (!features.includes(capability)) {
       throw new DaemonCapabilityMissingError(
         capability,
@@ -115,17 +129,22 @@ export class WorkspaceSessionHistory {
     if (!sessionId || sessionId === '.' || sessionId === '..') {
       throw new Error('Expected a session ID');
     }
-    await this.requireCapability('workspace_session_bundle_export_v1', options);
+    await this.requireCapability(
+      'workspace_session_bundle_export_v1',
+      options,
+      'workspace_session_bundle_export_files_v1',
+    );
     const { workspaceGeneration, signal } = options;
     const query = new URLSearchParams({
       workspaceGeneration,
-      includeArtifacts: 'false',
+      includeArtifacts: String(options.includeArtifacts),
     });
     return this.client.workspaceSessionRequest(
       this.workspaceSelector,
       `/session/${encodeURIComponent(sessionId)}/bundle?${query}`,
       { headers: { Accept: 'application/zip' }, signal },
-      (response) => readSessionBundle(response, sessionId),
+      (response) =>
+        readSessionBundle(response, sessionId, options.includeArtifacts),
     );
   }
 

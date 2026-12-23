@@ -177,6 +177,19 @@
   background: color-mix(in srgb, var(--foreground) 8%, transparent);
 }
 
+.filters > summary {
+  cursor: pointer;
+  color: var(--muted-foreground);
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+}
+
+.filters > div {
+  margin-block-start: 0.5rem;
+}
+
 .searchRow {
   display: flex;
   align-items: center;
