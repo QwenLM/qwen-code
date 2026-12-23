@@ -148,12 +148,12 @@ function isStandaloneAppendableUserBlock(
   );
 }
 
-interface TailProjectionResult {
+export interface TailProjectionResult {
   readonly messages: Message[];
   readonly delta?: MessageProjectionDelta;
 }
 
-function projectAppendedTailResult(
+export function projectAppendedTailResult(
   previous: MessageProjection | undefined,
   blocks: readonly DaemonTranscriptBlock[],
   t: Translator,
@@ -193,14 +193,6 @@ function projectAppendedTailResult(
       appendedStartIndex: previous.messages.length,
     },
   };
-}
-
-export function projectAppendedTailMessages(
-  previous: MessageProjection | undefined,
-  blocks: readonly DaemonTranscriptBlock[],
-  t: Translator,
-): Message[] | undefined {
-  return projectAppendedTailResult(previous, blocks, t)?.messages;
 }
 
 export function reuseUnchangedProjectedPrefix(
@@ -253,7 +245,7 @@ export function reuseUnchangedProjectedPrefix(
   return stabilized;
 }
 
-function projectStreamingTailResult(
+export function projectStreamingTailResult(
   previous: MessageProjection | undefined,
   blocks: readonly DaemonTranscriptBlock[],
   t: Translator,
@@ -377,16 +369,6 @@ function projectStreamingTailResult(
       index: messageIndex,
     },
   };
-}
-
-export function projectStreamingTailMessages(
-  previous: MessageProjection | undefined,
-  blocks: readonly DaemonTranscriptBlock[],
-  t: Translator,
-  blockChangeSummary?: DaemonTranscriptBlockChangeSummary,
-): Message[] | undefined {
-  return projectStreamingTailResult(previous, blocks, t, blockChangeSummary)
-    ?.messages;
 }
 
 function getRecord(value: unknown): Record<string, unknown> | undefined {

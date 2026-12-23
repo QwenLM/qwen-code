@@ -430,14 +430,24 @@ export async function reconcileHostedTurnCleanup(
   for (const event of events)
     if (event.kind === 'hosted.cleanup')
       latest.set(event.payload['cleanupId'] as string, event);
+  const own = promptId
+    ? cleanupIdentity(promptId, hostedRuntimeSessionId(promptId))
+    : undefined;
   for (const [cleanupId, event] of latest) {
+    const state = event.payload['state'] as 'owed' | 'confirmed';
+    // Every tool Turn leaves a descriptor behind, so choose before reading.
+    if (
+      own
+        ? cleanupId !== own.cleanupId && cleanupId !== own.originalId
+        : state !== 'owed'
+    )
+      continue;
     const descriptor = await readDescriptor(
       session,
       event.payload['descriptorRef'],
     );
     if (promptId && descriptor.promptId !== promptId) continue;
     if (descriptor.promptId === excludedPromptId) continue;
-    const state = event.payload['state'] as 'owed' | 'confirmed';
     states.set(descriptor.promptId, state);
     if (state !== 'owed') continue;
     if (

@@ -6346,7 +6346,7 @@ The connection then closes.
 
 | Path                                                 | Purpose                                                                                                    |
 | ---------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| `packages/cli/src/commands/serve.ts`                 | yargs command + flag schema                                                                                |
+| `packages/serve/src/support/commands/serve.ts`       | yargs command + flag schema                                                                                |
 | `packages/serve/src/run-qwen-serve.ts`               | listener lifecycle + signal handling                                                                       |
 | `packages/serve/src/server.ts`                       | Express app assembly, middleware ordering, and remaining direct routes                                     |
 | `packages/serve/src/routes/*.ts`                     | Focused Express route groups, including session, SSE, workspace auth, workspace status, and file routes    |
