@@ -270,6 +270,9 @@ export function McpAppRuntime({
     cardId && sessionId && tools?.sessionId === sessionId
       ? tools.viewState
       : undefined;
+  const viewStateAvailable = Boolean(
+    import.meta.env.MODE !== 'transcript' && viewStateHost,
+  );
   const viewStateRef = useRef<ViewStateCoordinator | undefined>(undefined);
   const [viewStateStatus, setViewStateStatus] = useState<ViewStateStatus>();
   // A click's copy or download, performed here rather than by the card. The
@@ -532,10 +535,10 @@ export function McpAppRuntime({
           ? { updateModelContext: { text: {} } }
           : {}),
         ...(effectsAllowed ? { downloadFile: {} } : {}),
-        ...(viewStateHost || effectsAllowed
+        ...(viewStateAvailable || effectsAllowed
           ? {
               experimental: {
-                ...(viewStateHost ? { [VIEW_STATE_CAPABILITY]: {} } : {}),
+                ...(viewStateAvailable ? { [VIEW_STATE_CAPABILITY]: {} } : {}),
                 ...(effectsAllowed ? { [COPY_CAPABILITY]: {} } : {}),
               },
             }
@@ -552,6 +555,7 @@ export function McpAppRuntime({
     retained,
     cardId,
     viewStateHost,
+    viewStateAvailable,
     effectsAllowed,
   ]);
 
