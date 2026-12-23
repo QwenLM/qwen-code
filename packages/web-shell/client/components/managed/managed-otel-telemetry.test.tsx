@@ -977,4 +977,203 @@ describe('managed local OTel per-request telemetry integration', () => {
     );
     expect(incomplete.usageHistory?.turns[0]?.tools).toBeUndefined();
   });
+
+  it('does not double-count overlapping failures when the winning snapshot recent window is truncated', () => {
+    const base = 1_700_000_040_000;
+    const stats = makeStats('sess-long-fail');
+    stats.statistics!.totals.failures = {
+      http: 0,
+      transport: 0,
+      timeout: 60,
+      other: 0,
+    };
+    stats.statistics!.models[0]!.metrics.failures = {
+      http: 0,
+      transport: 0,
+      timeout: 60,
+      other: 0,
+    };
+    stats.statistics!.recent = Array.from({ length: 20 }, (_, i) => ({
+      executionId: `exec-${41 + i}`,
+      source: 'main',
+      modelKey: MODEL_KEY,
+      at: base + (41 + i) * 1_000,
+      outcome: 'error',
+      durationMs: 100,
+      ttftMs: null,
+      generationMs: null,
+      outputTokens: null,
+      failureKind: 'timeout',
+      statusCode: null,
+      backoffRetryOrdinal: 0,
+    }));
+    const telemetry = {
+      ...makeTelemetry('sess-long-fail', 1),
+      recordCount: 50,
+      timingSamplesByModel: {},
+      failuresByModel: {
+        [MODEL_KEY]: {
+          byKind: { timeout: 50 },
+          recent: Array.from({ length: 50 }, (_, i) => ({
+            executionId: `exec-${11 + i}`,
+            at: base + (11 + i) * 1_000,
+            kind: 'timeout',
+          })),
+        },
+      },
+    };
+    const sameKind = managedDiagnosticStatsToPanelSnapshot(stats, undefined, {
+      modelTelemetry: telemetry,
+    });
+    expect(sameKind.models[MODEL_KEY]?.failures?.byKind).toEqual({
+      timeout: 60,
+    });
+    expect(sameKind.models[MODEL_KEY]?.failures?.recent).toHaveLength(50);
+
+    stats.statistics!.models[0]!.metrics.failures = {
+      http: 60,
+      transport: 0,
+      timeout: 0,
+      other: 0,
+    };
+    stats.statistics!.totals.failures = {
+      http: 60,
+      transport: 0,
+      timeout: 0,
+      other: 0,
+    };
+    const crossBucket = managedDiagnosticStatsToPanelSnapshot(
+      stats,
+      undefined,
+      {
+        modelTelemetry: {
+          ...telemetry,
+          failuresByModel: {
+            [MODEL_KEY]: {
+              byKind: { '429': 50 },
+              recent: Array.from({ length: 50 }, (_, i) => ({
+                executionId: `exec-${11 + i}`,
+                at: base + (11 + i) * 1_000,
+                kind: '429',
+              })),
+            },
+          },
+        },
+      },
+    );
+    expect(crossBucket.models[MODEL_KEY]?.failures?.byKind).toEqual({
+      http: 60,
+    });
+  });
+
+  it('excludes internal side-query and forked_query attempts from Trajectory P4 insertions', () => {
+    const base = 1_700_000_040_000;
+    const stats = makeStats('sess-internal-traj');
+    stats.statistics!.recent = [
+      {
+        executionId: 'exec-main-1',
+        source: 'main',
+        modelKey: MODEL_KEY,
+        at: base + 2_000,
+        outcome: 'success',
+        durationMs: 1_000,
+        ttftMs: 100,
+        generationMs: 900,
+        outputTokens: 50,
+        failureKind: null,
+        statusCode: null,
+        backoffRetryOrdinal: 0,
+      },
+      {
+        executionId: 'exec-side-1',
+        source: 'main',
+        modelKey: MODEL_KEY,
+        at: base + 3_000,
+        outcome: 'success',
+        durationMs: 200,
+        ttftMs: 50,
+        generationMs: 150,
+        outputTokens: 10,
+        failureKind: null,
+        statusCode: null,
+        backoffRetryOrdinal: 0,
+      },
+    ];
+    const telemetry = {
+      ...makeTelemetry('sess-internal-traj', 1),
+      attempts: [
+        {
+          v: 1 as const,
+          executionId: 'exec-main-1',
+          sessionId: 'sess-internal-traj',
+          promptId: 'prompt-1',
+          source: 'main' as const,
+          model: MODEL,
+          startedAt: base + 1_000,
+          at: base + 2_000,
+          durationMs: 1_000,
+          ttftMs: 100,
+          outcome: 'success' as const,
+          attempt: 1,
+          inputTokens: 1000,
+          outputTokens: 50,
+        },
+        {
+          v: 1 as const,
+          executionId: 'exec-side-1',
+          sessionId: 'sess-internal-traj',
+          promptId: 'side-query:permission_classifier_stage1',
+          source: 'main' as const,
+          model: MODEL,
+          startedAt: base + 2_800,
+          at: base + 3_000,
+          durationMs: 200,
+          ttftMs: 50,
+          outcome: 'success' as const,
+          attempt: 1,
+          inputTokens: 2500,
+          outputTokens: 10,
+        },
+        {
+          v: 1 as const,
+          executionId: 'exec-fork-1',
+          sessionId: 'sess-internal-traj',
+          promptId: 'forked_query',
+          source: 'main' as const,
+          model: MODEL,
+          startedAt: base + 3_100,
+          at: base + 3_300,
+          durationMs: 200,
+          ttftMs: 50,
+          outcome: 'success' as const,
+          attempt: 1,
+          inputTokens: 1800,
+          outputTokens: 15,
+        },
+      ],
+    };
+    const insertions = planManagedRequestTimingInsertions(
+      'sess-internal-traj',
+      stats,
+      [
+        {
+          sequence: 1,
+          eventId: 'e1',
+          type: 'accepted',
+          turnId: 'turn_1',
+          at: base + 500,
+          text: 'hi',
+        },
+      ],
+      new Map([[0, 0]]),
+      { isLatestPage: true, hasMore: false, modelTelemetry: telemetry },
+    );
+    expect(insertions).toHaveLength(1);
+    const meta = (
+      insertions[0]!.frames[0]!.data as {
+        update?: { _meta?: { timing?: { executionId?: string } } };
+      }
+    ).update?._meta;
+    expect(meta?.timing?.executionId).toBe('exec-main-1');
+  });
 });

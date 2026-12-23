@@ -614,7 +614,14 @@ describe('local-session-llm-exporter', () => {
       dir,
       'sess-orphan.jsonl.tmp.12345.1700000000000.1',
     );
+    const dottedOrphan = path.join(
+      dir,
+      'sess.dotted.jsonl.tmp.12345.1700000000000.2',
+    );
+    const unsafeName = path.join(dir, '..jsonl.tmp.12345.1700000000000.3');
     await writeFile(orphan, 'partial', 'utf8');
+    await writeFile(dottedOrphan, 'partial', 'utf8');
+    await writeFile(unsafeName, 'keep', 'utf8');
     const processor = new LocalSessionLlmSpanProcessor(dir);
     processor.onEnd(
       fakeReadableSpan({
@@ -632,6 +639,8 @@ describe('local-session-llm-exporter', () => {
     );
     await processor.forceFlush();
     await expect(readFile(orphan, 'utf8')).rejects.toThrow();
+    await expect(readFile(dottedOrphan, 'utf8')).rejects.toThrow();
+    expect(await readFile(unsafeName, 'utf8')).toBe('keep');
     expect(
       (await readLocalSessionLlmRecords(dir, 'sess-orphan')).records,
     ).toHaveLength(1);
@@ -974,9 +983,28 @@ describe('local-session-llm-exporter', () => {
       attempt: 2,
     });
 
+    const { span: auxSpan } = startLLMRequestSpanWithContext(
+      'qwen3-coder-plus',
+      'prompt-live-aux',
+      {
+        sessionId: 'sess-live-1',
+        executionId: 'exec-live-aux',
+        source: 'main',
+      },
+    );
+    endLLMRequestSpan(auxSpan, {
+      success: true,
+      inputTokens: 120,
+      outputTokens: 20,
+      ttftMs: 40,
+      generationMs: 30,
+      durationMs: 70,
+      timingExcluded: true,
+    });
+
     await forceFlushTraces();
     const { records } = await readLocalSessionLlmRecords(dir, 'sess-live-1');
-    expect(records).toHaveLength(1);
+    expect(records).toHaveLength(2);
     expect(records[0]).toMatchObject({
       executionId: 'exec-live-1',
       sessionId: 'sess-live-1',
@@ -994,6 +1022,20 @@ describe('local-session-llm-exporter', () => {
       attempt: 2,
       outcome: 'success',
     });
+    expect(records[0]?.timingExcluded).toBeUndefined();
+    expect(records[1]).toMatchObject({
+      executionId: 'exec-live-aux',
+      timingExcluded: true,
+      outcome: 'success',
+    });
+    const liveAgg = aggregatePerRequestTelemetry(records, {
+      sessionId: 'sess-live-1',
+    });
+    expect(
+      liveAgg.timingSamplesByModel[
+        managedModelTelemetryKey('qwen3-coder-plus')
+      ],
+    ).toHaveLength(1);
   });
 
   it('captures 100% of LLM spans locally even when external OTel sets OTEL_TRACES_SAMPLER=always_off', async () => {

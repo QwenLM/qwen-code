@@ -41,8 +41,28 @@ const COMPACTION_TRIGGER_BYTES_RATIO = 1.25;
 const MAX_SESSION_FILE_BYTES = 2 * 1024 * 1024;
 const MAX_PERSISTED_STRING_LENGTH = 512;
 const MAX_PERSISTED_MODEL_LENGTH = 1024;
-const ORPHAN_TEMP_FILE_PATTERN =
-  /^[A-Za-z0-9._-]{1,128}\.jsonl\.tmp\.\d+\.\d+\.\d+$/;
+const COMPACTION_TEMP_MARKER = '.jsonl.tmp.';
+const COMPACTION_TEMP_SUFFIX_PATTERN = /^\d+\.\d+\.\d+$/;
+
+function buildCompactionTempFileName(
+  sessionId: string,
+  pid: number,
+  timestampMs: number,
+  seq: number,
+): string {
+  return `${sessionId}${COMPACTION_TEMP_MARKER}${pid}.${timestampMs}.${seq}`;
+}
+
+function isOrphanCompactionTempFile(entryName: string): boolean {
+  const markerIndex = entryName.lastIndexOf(COMPACTION_TEMP_MARKER);
+  if (markerIndex <= 0) return false;
+  const sessionId = entryName.slice(0, markerIndex);
+  const suffix = entryName.slice(markerIndex + COMPACTION_TEMP_MARKER.length);
+  return (
+    isSafeSessionTelemetryId(sessionId) &&
+    COMPACTION_TEMP_SUFFIX_PATTERN.test(suffix)
+  );
+}
 
 function hrTimeToMs(hrTime: [number, number]): number {
   return Math.round(hrTime[0] * 1_000 + hrTime[1] / 1_000_000);
@@ -417,7 +437,7 @@ export class LocalSessionLlmSpanProcessor implements SpanProcessor {
     }
     await Promise.all(
       entries.map(async (entry) => {
-        if (!entry.isFile() || !ORPHAN_TEMP_FILE_PATTERN.test(entry.name)) {
+        if (!entry.isFile() || !isOrphanCompactionTempFile(entry.name)) {
           return;
         }
         await unlink(path.join(this.dir, entry.name)).catch(() => undefined);
@@ -489,7 +509,15 @@ export class LocalSessionLlmSpanProcessor implements SpanProcessor {
     }
     lines.reverse();
     const content = lines.join('');
-    const tempPath = `${filePath}.tmp.${process.pid}.${Date.now()}.${++this.compactSeq}`;
+    const tempPath = path.join(
+      this.dir,
+      buildCompactionTempFileName(
+        sessionId,
+        process.pid,
+        Date.now(),
+        ++this.compactSeq,
+      ),
+    );
     const noFollow = fsConstants.O_NOFOLLOW ?? 0;
     const flags =
       fsConstants.O_WRONLY |

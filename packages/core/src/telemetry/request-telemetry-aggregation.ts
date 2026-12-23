@@ -253,6 +253,19 @@ export function aggregatePerRequestTelemetry(
 
   let timingSamplesTruncated = Boolean(options.truncated);
   let lastMainModel: string | undefined;
+  const resolvePublicTurnId = (promptId: string): string =>
+    options.turnIdByPromptId?.get(promptId) ?? promptId;
+  const mainTurnIds = new Set<string>();
+  for (const record of sorted) {
+    if (
+      record.outcome !== 'cancelled' &&
+      record.source === 'main' &&
+      record.promptId &&
+      !isInternalPromptId(record.promptId)
+    ) {
+      mainTurnIds.add(resolvePublicTurnId(record.promptId));
+    }
+  }
   const seenTurns = new Set<string>();
   const seenCompressions = new Set<string>();
 
@@ -262,11 +275,14 @@ export function aggregatePerRequestTelemetry(
     const isAuxiliaryTimingPrompt = isAuxiliaryTimingPromptId(record.promptId);
 
     if (record.outcome !== 'cancelled') {
-      const publicTurnId =
-        record.source === 'main' && !isInternalPrompt && record.promptId
-          ? (options.turnIdByPromptId?.get(record.promptId) ?? record.promptId)
-          : undefined;
       if (!isInternalPrompt) {
+        const candidateTurnId = record.promptId
+          ? resolvePublicTurnId(record.promptId)
+          : undefined;
+        const publicTurnId =
+          candidateTurnId && mainTurnIds.has(candidateTurnId)
+            ? candidateTurnId
+            : undefined;
         if (publicTurnId && !seenTurns.has(publicTurnId)) {
           seenTurns.add(publicTurnId);
           history.beginTurn(publicTurnId, publicTurnId, record.startedAt);

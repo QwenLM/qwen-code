@@ -70,6 +70,20 @@ export async function readManagedTrajectoryModelTelemetry(
   }
 }
 
+const INTERNAL_TELEMETRY_PROMPT_IDS: ReadonlySet<string> = new Set([
+  'prompt_suggestion',
+  'forked_query',
+  'speculation',
+]);
+
+function isInternalTelemetryPromptId(promptId: string | undefined): boolean {
+  if (!promptId) return false;
+  return (
+    INTERNAL_TELEMETRY_PROMPT_IDS.has(promptId) ||
+    promptId.startsWith('side-query:')
+  );
+}
+
 function nonNegativeSafeInt(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
     ? value
@@ -391,13 +405,24 @@ export function planManagedRequestTimingInsertions(
   };
 
   const telemetry = options.modelTelemetry;
-  const telemetryMainAttempts =
+  const usableTelemetryAttempts =
     telemetry &&
     telemetry.schemaVersion === 1 &&
     telemetry.sessionId === sessionId &&
     Array.isArray(telemetry.attempts)
-      ? telemetry.attempts.filter((attempt) => attempt.source === 'main')
+      ? telemetry.attempts
       : [];
+  const suppressedExecutionIds = new Set<string>();
+  const telemetryMainAttempts: ManagedModelTelemetryAttempt[] = [];
+  for (const attempt of usableTelemetryAttempts) {
+    if (isInternalTelemetryPromptId(attempt.promptId)) {
+      suppressedExecutionIds.add(attempt.executionId);
+      continue;
+    }
+    if (attempt.source === 'main') {
+      telemetryMainAttempts.push(attempt);
+    }
+  }
 
   if (telemetryMainAttempts.length > 0) {
     const insertions: PositionedRequestFrame[] = [];
@@ -422,7 +447,8 @@ export function planManagedRequestTimingInsertions(
       for (const sample of statistics.recent) {
         if (
           sample.source !== 'main' ||
-          emittedExecutionIds.has(sample.executionId)
+          emittedExecutionIds.has(sample.executionId) ||
+          suppressedExecutionIds.has(sample.executionId)
         ) {
           continue;
         }
@@ -442,7 +468,9 @@ export function planManagedRequestTimingInsertions(
   if (!isUsableStats(stats)) return [];
   const { statistics } = stats;
   const mainSamples = statistics.recent.filter(
-    (sample) => sample.source === 'main',
+    (sample) =>
+      sample.source === 'main' &&
+      !suppressedExecutionIds.has(sample.executionId),
   );
   if (mainSamples.length === 0) return [];
 

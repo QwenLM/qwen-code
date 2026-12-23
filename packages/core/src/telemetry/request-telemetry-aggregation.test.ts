@@ -14,6 +14,7 @@ import {
   type OtelLlmRequestRecord,
 } from './request-telemetry-aggregation.js';
 import { UiTelemetryService, type UiEvent } from './uiTelemetry.js';
+import { UsageHistory } from './usage-history.js';
 import { ApiErrorEvent, ApiResponseEvent } from './types.js';
 import { EVENT_API_ERROR, EVENT_API_RESPONSE } from './constants.js';
 
@@ -531,5 +532,57 @@ describe('request-telemetry-aggregation', () => {
       totalOutputSpeedDurationMs: uiGeneration!.totalOutputSpeedDurationMs,
     });
     expect(aggregate.timingSamplesByModel[key]?.[0]?.outputTokens).toBe(150);
+  });
+
+  it('attributes in-turn auto-compression requests sharing the turn promptId to the turn like UsageHistory', () => {
+    const promptId = 'sess-in-turn########1';
+    const base = 1_700_000_000_000;
+    const history = new UsageHistory(undefined, 'sess-in-turn');
+    history.beginTurn(promptId, promptId, base);
+    history.mark('compression', base + 100);
+    history.request(base, 100, promptId, false, { promptTokenCount: 5000 });
+    history.request(base + 150, 120, promptId, false, {
+      promptTokenCount: 1000,
+    });
+    const daemonTurns = history
+      .snapshot()
+      .usageHistory.turns.map(({ tools: _t, ...turn }) => turn);
+
+    const aggregate = aggregatePerRequestTelemetry(
+      [
+        makeRecord({
+          executionId: 'exec-auto-comp',
+          sessionId: 'sess-in-turn',
+          promptId,
+          source: 'compression',
+          timingExcluded: true,
+          startedAt: base,
+          at: base + 100,
+          durationMs: 100,
+          inputTokens: 5000,
+          outputTokens: 40,
+        }),
+        makeRecord({
+          executionId: 'exec-turn-main',
+          sessionId: 'sess-in-turn',
+          promptId,
+          source: 'main',
+          startedAt: base + 150,
+          at: base + 270,
+          durationMs: 120,
+          inputTokens: 1000,
+          outputTokens: 60,
+        }),
+      ],
+      { sessionId: 'sess-in-turn' },
+    );
+    const key = managedModelTelemetryKey('qwen3-coder-plus');
+    expect(aggregate.usageHistory.turns).toEqual(daemonTurns);
+    expect(aggregate.usageHistory.minutes[0]).toMatchObject({
+      requests: 2,
+      compression: 1,
+      contextTokens: 1000,
+    });
+    expect(aggregate.timingSamplesByModel[key]).toHaveLength(1);
   });
 });

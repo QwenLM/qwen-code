@@ -979,6 +979,7 @@ export function managedDiagnosticStatsToPanelSnapshot(
     const byKind: Record<string, number> = baseIsWinner
       ? { ...(base?.byKind ?? {}) }
       : { ...incomingByKind };
+    const winnerTotal = baseIsWinner ? baseTotal : incomingTotal;
     const winnerRecent = baseIsWinner ? (base?.recent ?? []) : incomingRecent;
     const loserRecent = baseIsWinner ? incomingRecent : (base?.recent ?? []);
     const winnerExecutionIds = new Set(
@@ -986,17 +987,23 @@ export function managedDiagnosticStatsToPanelSnapshot(
         .map((item) => item.executionId)
         .filter((id): id is string => Boolean(id)),
     );
-    const unmatchedLoserIds = new Set<string>();
-    for (const item of loserRecent) {
-      if (
-        !item.executionId ||
-        winnerExecutionIds.has(item.executionId) ||
-        unmatchedLoserIds.has(item.executionId)
-      ) {
-        continue;
+    // Only supplement from the losing side's recent samples when the winning
+    // side's recent window covers its entire cumulative total; otherwise a
+    // truncated winner window (e.g. snapshot recent capped at 20 vs cumulative
+    // byKind) cannot prove an older loser failure was not already counted.
+    if (winnerTotal === 0 || winnerExecutionIds.size >= winnerTotal) {
+      const unmatchedLoserIds = new Set<string>();
+      for (const item of loserRecent) {
+        if (
+          !item.executionId ||
+          winnerExecutionIds.has(item.executionId) ||
+          unmatchedLoserIds.has(item.executionId)
+        ) {
+          continue;
+        }
+        unmatchedLoserIds.add(item.executionId);
+        byKind[item.kind] = (byKind[item.kind] ?? 0) + 1;
       }
-      unmatchedLoserIds.add(item.executionId);
-      byKind[item.kind] = (byKind[item.kind] ?? 0) + 1;
     }
     const recentByKey = new Map<
       string,
