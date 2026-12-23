@@ -43,6 +43,7 @@ export type {
 export type {
   DaemonModelHealthResponse,
   DaemonModelRouteHealth,
+  DaemonModelRouteHealthBaseline,
   DaemonModelRouteHealthError,
   DaemonModelRouteHealthMetrics,
   DaemonModelRouteHealthSource,
@@ -749,6 +750,7 @@ export type {
   DaemonMcpDiscoveryState,
   DaemonMcpServerRuntimeStatus,
   DaemonMcpTransport,
+  DaemonMcpTransportState,
   DaemonMode,
   DaemonProtocolVersions,
   BranchSessionRequest,

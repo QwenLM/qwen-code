@@ -2070,6 +2070,7 @@ export function WebShellSidebar({
   const primaryPagedSessions = useWorkspaceSessionPages({
     client: workspace.client,
     query: catalogQuery,
+    capabilities: workspace.capabilities,
     workspaceCwd: primaryWorkspaceCwd,
     firstPageSessions: primaryFirstPageSessions,
     firstPageNextCursor: primaryFirstPageNextCursor,
@@ -9245,8 +9246,7 @@ export function WebShellSidebar({
     }
     openNavigation(onOpenSettings);
   };
-  const railHealthStripContext =
-    (homeHidden || sectionView) && !homePreviewOpen;
+  const railHealthStripContext = homeHidden || sectionView;
   const overloadInRail = overloadPaused && railHealthStripContext;
   const diskInRail = sidebarResources.hasRailAlert && railHealthStripContext;
   const railHealthStripCount = railHealthStripContext
@@ -10175,7 +10175,18 @@ export function WebShellSidebar({
                 }
               },
             }}
-            healthStrips={renderHealthStrips(true)}
+            healthStrips={
+              // Keep Home under the pointer while the warning moves into its preview.
+              homePreviewOpen
+                ? Array.from({ length: railHealthStripCount }, (_, index) => (
+                    <span
+                      key={index}
+                      className={cx(styles.overloadStrip, 'invisible')}
+                      aria-hidden="true"
+                    />
+                  ))
+                : renderHealthStrips(true)
+            }
             overloadInRail={overloadInRail}
             diskInRail={diskInRail}
             healthStripCount={railHealthStripCount}

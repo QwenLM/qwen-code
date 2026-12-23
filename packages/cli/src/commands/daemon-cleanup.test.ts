@@ -12,7 +12,7 @@ import * as path from 'node:path';
 import * as loadUndiciModule from '@qwen-code/serve/support/utils/load-undici.js';
 import { describe, expect, it, vi } from 'vitest';
 import yargs from 'yargs';
-import type { DaemonDiscoveryEntry } from '../serve/daemon-discovery.js';
+import type { DaemonDiscoveryEntry } from '@qwen-code/serve/daemon-discovery.js';
 import {
   CLEANUP_DISPATCHER_TIMEOUT_MS,
   CLEANUP_REQUEST_TIMEOUT_MS,

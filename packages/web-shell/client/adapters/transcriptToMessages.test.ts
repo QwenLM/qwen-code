@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { getRetryableTurnError } from '../utils/promptAdmission.js';
 import {
   createDaemonToolPreview,
   createDaemonTranscriptState,
@@ -110,28 +111,37 @@ it('does not replace a canonical title with permission display metadata', () => 
   }
 });
 
-it('preserves marked quota data when projecting a terminal error', () => {
-  const subscriptionQuota = { type: 'subscription_quota', memberType: 'pro' };
-  const state = reduceDaemonTranscriptEvents(
-    createDaemonTranscriptState(),
-    normalizeDaemonEvent({
-      v: 1,
-      type: 'turn_error',
-      data: {
-        sessionId: 'session',
-        message: 'quota fallback',
-        subscriptionQuota,
-      },
-    }),
-  );
-  expect(transcriptBlocksToDaemonMessages(state.blocks)).toContainEqual(
-    expect.objectContaining({
-      role: 'system',
-      variant: 'error',
-      data: { subscriptionQuota },
-    }),
-  );
-});
+it.each([undefined, 'goal_subscription_quota'])(
+  'preserves quota and selects retries for code %s',
+  (code) => {
+    const subscriptionQuota = { type: 'subscription_quota', memberType: 'pro' };
+    const state = reduceDaemonTranscriptEvents(
+      createDaemonTranscriptState(),
+      normalizeDaemonEvent({
+        v: 1,
+        type: 'turn_error',
+        data: {
+          sessionId: 'session',
+          message: 'quota fallback',
+          code,
+          subscriptionQuota,
+        },
+      }),
+    );
+    expect(getRetryableTurnError(state.blocks)).toMatchObject({
+      kind: 'error',
+      source: 'turn_error',
+    });
+    expect(transcriptBlocksToDaemonMessages(state.blocks)).toContainEqual(
+      expect.objectContaining({
+        role: 'system',
+        variant: 'error',
+        retryable: !code,
+        data: { subscriptionQuota },
+      }),
+    );
+  },
+);
 
 function textBlock(
   id: string,
