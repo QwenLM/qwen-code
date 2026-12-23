@@ -403,6 +403,175 @@ describe('DaemonStatusDialog managed-local Step 1 integration', () => {
     expect(scrollSpy).toHaveBeenCalled();
   });
 
+  it('renders remote compute nodes through a same-origin trusted proxy and copies a worker-reachable command from the ops dialog', async () => {
+    const proxyCalls: Array<{
+      url: string;
+      authorization: string | null;
+      tenant: string | null;
+      actor: string | null;
+      managementToken: string | null;
+    }> = [];
+    const proxyFetch = vi.fn(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const headers = new Headers(init?.headers);
+        const json = (body: unknown) =>
+          new Response(JSON.stringify(body), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          });
+        if (url.endsWith('/managed/local/ops/status')) {
+          return json(makeDegradedOps());
+        }
+        if (url.endsWith('/v1/personal-workers/nodes')) {
+          proxyCalls.push({
+            url,
+            authorization: headers.get('Authorization'),
+            tenant: headers.get('X-Qwen-Tenant-Id'),
+            actor: headers.get('X-Qwen-Actor-Id'),
+            managementToken: headers.get('X-Qwen-Management-Token'),
+          });
+          return json({
+            nodes: [
+              {
+                nodeId: 'node-proxy-1',
+                displayName: 'Proxy Host',
+                status: 'ACTIVE',
+                onlineState: 'ONLINE',
+                online: true,
+                tokenGeneration: 1,
+                protocolVersion: 1,
+                clientVersion: '0.31.0',
+                platform: 'linux',
+                capabilities: [],
+                allowedRoots: ['/srv/ops'],
+                lastHeartbeatAt: 1_700_000_000_000,
+                revokedAt: null,
+                createdAt: 1_700_000_000_000,
+                updatedAt: 1_700_000_000_000,
+                capacity: {
+                  cpuCores: 8,
+                  memoryFreeBytes: 16 * 1024 * 1024 * 1024,
+                  activeSessions: 1,
+                  maxSessions: 4,
+                },
+              },
+            ],
+          });
+        }
+        if (url.endsWith('/v1/personal-workers/workspaces')) {
+          return json({
+            workspaces: [
+              {
+                workspaceId: 'ws-proxy-1',
+                nodeId: 'node-proxy-1',
+                canonicalRoot: '/srv/ops/app',
+                virtualMountRoot: '/personal/ws-proxy-1',
+                aliasPath: '/personal/ws-proxy-1',
+                displayName: 'ops-app',
+                isolationClass: 'workspace',
+              },
+            ],
+          });
+        }
+        if (url.endsWith('/v1/personal-workers/enrollment-tokens')) {
+          return json({
+            pairingId: 'pair-proxy',
+            enrollmentToken: 'proxy-token-123',
+            displayName: 'Proxy Host',
+            expiresAt: Date.now() + 900_000,
+          });
+        }
+        return json({ ok: true });
+      },
+    );
+    vi.stubGlobal('fetch', proxyFetch);
+
+    await act(async () => {
+      root.render(
+        <DaemonAvailabilityContext.Provider
+          value={offlineDaemon().availability}
+        >
+          <StandaloneContext.Provider value={true}>
+            <I18nProvider language="en">
+              <DaemonStatusDialog
+                onChangeTarget={() => {}}
+                managedLocalOpsEnabled={true}
+              />
+            </I18nProvider>
+          </StandaloneContext.Provider>
+        </DaemonAvailabilityContext.Provider>,
+      );
+    });
+
+    await vi.waitFor(() => {
+      expect(
+        container.querySelector(
+          '[data-testid="compute-node-row-node-proxy-1"]',
+        ),
+      ).not.toBeNull();
+    });
+    expect(
+      container.querySelector('[data-testid="compute-node-row-node-proxy-1"]')
+        ?.textContent,
+    ).toContain('8c');
+    expect(
+      container.querySelector('[data-testid="bound-external-workspaces"]')
+        ?.textContent,
+    ).toContain('/srv/ops/app');
+
+    // Browser sends daemon auth to the same-origin trusted proxy only; identity
+    // headers and the gateway management token stay server-side.
+    expect(proxyCalls.length).toBeGreaterThanOrEqual(1);
+    expect(proxyCalls[0]?.url).toBe(
+      'http://localhost:4170/v1/personal-workers/nodes',
+    );
+    expect(proxyCalls[0]?.authorization).toBe('Bearer integration-test-token');
+    expect(proxyCalls[0]?.tenant).toBeNull();
+    expect(proxyCalls[0]?.actor).toBeNull();
+    expect(proxyCalls[0]?.managementToken).toBeNull();
+
+    const pairBtn = Array.from(container.querySelectorAll('button')).find(
+      (btn) => btn.textContent?.trim() === 'Pair device',
+    );
+    expect(pairBtn).toBeDefined();
+    await act(async () => {
+      pairBtn!.click();
+    });
+    const dialog =
+      document.querySelector('[data-testid="worker-pairing-dialog"]') ??
+      container.querySelector('[data-testid="worker-pairing-dialog"]');
+    expect(dialog).not.toBeNull();
+    const enrollTab = Array.from(
+      dialog!.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
+    ).find((tab) => tab.textContent?.trim() === 'Enrollment token')!;
+    await act(async () => {
+      enrollTab.dispatchEvent(
+        new MouseEvent('mousedown', { bubbles: true, button: 0 }),
+      );
+      enrollTab.click();
+    });
+    await vi.waitFor(() => {
+      expect(
+        Array.from(dialog!.querySelectorAll('button')).some(
+          (btn) => btn.textContent?.trim() === 'Generate enrollment token',
+        ),
+      ).toBe(true);
+    });
+    const generateBtn = Array.from(dialog!.querySelectorAll('button')).find(
+      (btn) => btn.textContent?.trim() === 'Generate enrollment token',
+    )!;
+    await act(async () => {
+      generateBtn.click();
+    });
+    expect(
+      dialog!.querySelector('[data-testid="enrollment-command-value"]')
+        ?.textContent,
+    ).toBe(
+      'qwen worker connect --server http://localhost:4170 --token proxy-token-123 --root <path> --start',
+    );
+  });
+
   it('refetches managed ops during 5s auto-refresh ticks and pauses when auto-refresh is paused', async () => {
     vi.useFakeTimers();
     const opsCalls = () =>

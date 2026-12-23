@@ -33,6 +33,12 @@ export { normalizePendingPromptLimit } from './pending-prompt-limit.js';
 import { postDaemonJsonNoTimeout } from './restJson.js';
 import { turnBookmarkRequest } from './session-turn-bookmarks.js';
 import { WorkspaceSessionHistory } from './session-portability/workspace-session-history.js';
+import {
+  requestWorkspaceGitHubPrFileViewed,
+  type DaemonWorkspacePrFileViewedOptions,
+  type DaemonWorkspacePrFileViewedRequest,
+  type DaemonWorkspacePrFileViewedResult,
+} from './workspace-pr-viewed-files.js';
 import { parseSessionGenerationEvent } from './sessionGenerationEvent.js';
 import * as modelConfigRequests from './model-configuration-requests.js';
 import type * as Cleanup from './cleanup-types.js';
@@ -305,6 +311,8 @@ import type {
   HeartbeatResult,
   GoalControlRequest,
   GoalStateResponse,
+  DaemonSessionGoalStageAckRequest,
+  DaemonSessionGoalStagesResponse,
   PermissionResponse,
   PromptContentBlock,
   PromptResult,
@@ -425,7 +433,9 @@ import type {
   DaemonWorkspaceSettingWriteOptions,
   DaemonWorkspacePermissionsStatus,
   DaemonSettingUpdateResult,
-  DaemonModelConfiguration,
+  DaemonModelCatalog,
+  LocalFileActionRequest,
+  LocalFileActionResult,
   DaemonModelConfigurationPatch,
   DaemonModelPreferences,
   DaemonModelPreferencesPatch,
@@ -507,6 +517,8 @@ const WORKSPACE_MEMORY_DREAM_PATH = '/workspace/memory/dream';
  * `query()` flow that subprocess-mode users rely on.
  */
 export interface DaemonClientOptions {
+  /** Defaults to sdk. Explicit qwen.clientType prompt metadata takes precedence. */
+  clientType?: 'cli' | 'vscode' | 'desktop' | 'web' | 'sdk' | 'unknown';
   /** Daemon base URL (e.g. `http://127.0.0.1:4170`). Trailing slash is stripped. */
   baseUrl: string;
   /** Bearer token; required for non-loopback daemon binds. */
@@ -976,6 +988,7 @@ function buildWorkspaceVoiceQuery(options?: {
 }
 
 export class DaemonClient {
+  private readonly clientType: NonNullable<DaemonClientOptions['clientType']>;
   private readonly baseUrl: string;
   private readonly token: string | undefined;
   private readonly _fetch: typeof globalThis.fetch;
@@ -1023,6 +1036,7 @@ export class DaemonClient {
   }
 
   constructor(opts: DaemonClientOptions) {
+    this.clientType = opts.clientType ?? 'sdk';
     this.baseUrl = stripTrailingSlashes(opts.baseUrl);
     this.subscriptionPaywallQuery = opts.subscriptionPaywallScene
       ? `?paywallScene=${encodeURIComponent(opts.subscriptionPaywallScene)}`
@@ -5245,6 +5259,29 @@ export class DaemonClient {
     );
   }
 
+  sessionGoalStages(
+    sessionId: string,
+    clientId?: string,
+  ): Promise<DaemonSessionGoalStagesResponse> {
+    return this.jsonRequest<DaemonSessionGoalStagesResponse>(
+      `/session/${urlEncode(sessionId)}/goal-stages`,
+      'GET /session/:id/goal-stages',
+      { clientId },
+    );
+  }
+
+  acknowledgeSessionGoalStage(
+    sessionId: string,
+    request: DaemonSessionGoalStageAckRequest = {},
+    clientId?: string,
+  ): Promise<DaemonSessionGoalStagesResponse> {
+    return this.jsonRequest<DaemonSessionGoalStagesResponse>(
+      `/session/${urlEncode(sessionId)}/goal-stages/ack`,
+      'POST /session/:id/goal-stages/ack',
+      { method: 'POST', body: request, clientId },
+    );
+  }
+
   sessionGoalControl(
     sessionId: string,
     request: GoalControlRequest,
@@ -6855,10 +6892,7 @@ export class DaemonClient {
     );
   }
 
-  async imageModelConfigurations(): Promise<{
-    models: DaemonModelConfiguration[];
-    modelCatalogWarning?: string;
-  }> {
+  async imageModelConfigurations(): Promise<DaemonModelCatalog> {
     return this.jsonRequest(
       '/workspace/image-models',
       'GET /workspace/image-models',
@@ -6877,10 +6911,7 @@ export class DaemonClient {
     return modelConfigRequests.updatePrimaryModelPrefs(this, patch);
   }
 
-  async modelConfigurations(scene?: 'video'): Promise<{
-    models: DaemonModelConfiguration[];
-    modelCatalogWarning?: string;
-  }> {
+  async modelConfigurations(scene?: 'video'): Promise<DaemonModelCatalog> {
     return this.jsonRequest(
       scene === 'video' ? '/workspace/models?scene=video' : '/workspace/models',
       'GET /workspace/models',
@@ -7973,7 +8004,7 @@ export class DaemonClient {
             { 'Content-Type': 'application/json' },
             clientId,
           ),
-          body: JSON.stringify(req),
+          body: this.promptBody(req),
           signal,
         },
       );
@@ -8043,7 +8074,7 @@ export class DaemonClient {
       {
         method: 'POST',
         headers: this.headers({ 'Content-Type': 'application/json' }, clientId),
-        body: JSON.stringify(req),
+        body: this.promptBody(req),
         signal,
       },
     );
@@ -8060,6 +8091,16 @@ export class DaemonClient {
       throw new Error('Expected a skill snapshot admission receipt');
     }
     return (await res.json()) as PromptResult;
+  }
+
+  private promptBody(req: PromptRequest): string {
+    if (req._meta?.['qwen.clientType'] !== undefined) {
+      return JSON.stringify(req);
+    }
+    return JSON.stringify({
+      ...req,
+      _meta: { ...req._meta, 'qwen.clientType': this.clientType },
+    });
   }
 
   private requirePinnedPromptCapability(
@@ -8441,7 +8482,9 @@ export class DaemonClient {
 
   async deleteSessionsData(
     sessionIds: string[],
-    clientIdOrOptions?: string | { requireIdle?: boolean },
+    clientIdOrOptions?:
+      | string
+      | { requireIdle?: boolean; includeChildren?: boolean },
     clientId?: string,
   ): Promise<{
     removed: string[];
@@ -8462,6 +8505,9 @@ export class DaemonClient {
           sessionIds,
           ...(options?.requireIdle !== undefined
             ? { requireIdle: options.requireIdle }
+            : {}),
+          ...(options?.includeChildren !== undefined
+            ? { includeChildren: options.includeChildren }
             : {}),
         }),
       },
@@ -9419,6 +9465,17 @@ export class WorkspaceDaemonClient extends WorkspaceSessionHistory {
     );
   }
 
+  localFileAction(
+    request: LocalFileActionRequest,
+  ): Promise<LocalFileActionResult> {
+    return this.client.workspaceJsonRequest(
+      this.workspaceSelector,
+      '/open-file',
+      'POST /workspaces/:workspace/open-file',
+      { method: 'POST', body: request, mode: 'rest' },
+    );
+  }
+
   /**
    * Ask the daemon host to open a terminal window in this workspace's
    * directory (Terminal.app/wt.exe/a Linux terminal emulator). Only
@@ -9688,17 +9745,11 @@ export class WorkspaceDaemonClient extends WorkspaceSessionHistory {
     );
   }
 
-  imageModelConfigurations(): Promise<{
-    models: DaemonModelConfiguration[];
-    modelCatalogWarning?: string;
-  }> {
+  imageModelConfigurations(): Promise<DaemonModelCatalog> {
     return this.get('/image-models', 'GET /workspaces/:workspace/image-models');
   }
 
-  modelConfigurations(scene?: 'video'): Promise<{
-    models: DaemonModelConfiguration[];
-    modelCatalogWarning?: string;
-  }> {
+  modelConfigurations(scene?: 'video'): Promise<DaemonModelCatalog> {
     return this.get(
       scene === 'video' ? '/models?scene=video' : '/models',
       'GET /workspaces/:workspace/models',
@@ -10234,6 +10285,20 @@ export class WorkspaceDaemonClient extends WorkspaceSessionHistory {
       suffix,
       'GET /workspaces/:workspace/github/prs/:number/files',
       { mode: 'rest' },
+    );
+  }
+
+  workspaceGitHubSetPullRequestFileViewed(
+    number: number,
+    request: DaemonWorkspacePrFileViewedRequest,
+    options?: DaemonWorkspacePrFileViewedOptions,
+  ): Promise<DaemonWorkspacePrFileViewedResult> {
+    return requestWorkspaceGitHubPrFileViewed(
+      this.client,
+      this.workspaceSelector,
+      number,
+      request,
+      options,
     );
   }
 
@@ -10890,7 +10955,9 @@ export class WorkspaceDaemonClient extends WorkspaceSessionHistory {
 
   deleteSessionsData(
     sessionIds: string[],
-    clientIdOrOptions?: string | { requireIdle?: boolean },
+    clientIdOrOptions?:
+      | string
+      | { requireIdle?: boolean; includeChildren?: boolean },
     clientId?: string,
   ): Promise<{
     removed: string[];
@@ -10906,6 +10973,9 @@ export class WorkspaceDaemonClient extends WorkspaceSessionHistory {
         sessionIds,
         ...(options?.requireIdle !== undefined
           ? { requireIdle: options.requireIdle }
+          : {}),
+        ...(options?.includeChildren !== undefined
+          ? { includeChildren: options.includeChildren }
           : {}),
       },
       typeof clientIdOrOptions === 'string' ? clientIdOrOptions : clientId,

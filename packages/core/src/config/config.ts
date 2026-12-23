@@ -1355,6 +1355,8 @@ export interface ConfigParameters {
   /** Opt-in flag for the built-in `todo_write` tool. */
   todoWriteEnabled?: boolean;
   agentTeamEnabled?: boolean;
+  /** Experimental: enable persistent session-scoped goal stage tracking. */
+  goalStagesEnabled?: boolean;
   /** Experimental: dispatch eligible read-only tools before the model stream ends. */
   streamingToolDispatch?: boolean;
   /** Experimental: track model health across requests for the fallback chain. */
@@ -3071,6 +3073,7 @@ export class Config {
   private readonly lsToolEnabled: boolean = false;
   private readonly todoWriteEnabled: boolean = false;
   private readonly agentTeamEnabled: boolean = false;
+  private readonly goalStagesEnabled: boolean = false;
   private readonly streamingToolDispatch: boolean | undefined;
   private readonly modelAvailabilityTracking: boolean;
   private modelAvailabilityService: ModelAvailabilityService | undefined;
@@ -3588,6 +3591,7 @@ export class Config {
     this.lsToolEnabled = params.lsToolEnabled ?? false;
     this.todoWriteEnabled = params.todoWriteEnabled ?? false;
     this.agentTeamEnabled = params.agentTeamEnabled ?? false;
+    this.goalStagesEnabled = params.goalStagesEnabled ?? false;
     this.streamingToolDispatch = params.streamingToolDispatch;
     this.modelAvailabilityTracking = params.modelAvailabilityTracking ?? false;
     this.agentCollaborationEnabled = params.agentCollaborationEnabled ?? false;
@@ -11062,6 +11066,11 @@ export class Config {
     return this.agentTeamEnabled;
   }
 
+  isGoalStagesEnabled(): boolean {
+    if (this.shellExecutionSandbox) return false;
+    return this.goalStagesEnabled;
+  }
+
   isStreamingToolDispatchEnabled(): boolean {
     return resolveStreamingToolDispatch(this.streamingToolDispatch);
   }
@@ -14593,6 +14602,12 @@ export class Config {
           return new RequestShutdownTool(this);
         });
       }
+    }
+
+    if (
+      this.isAgentTeamEnabled() ||
+      (this.isGoalStagesEnabled() && !options?.forSubAgent)
+    ) {
       await registerLazy(ToolNames.TASK_CREATE, async () => {
         const { TaskCreateTool } = await import('../tools/task-create.js');
         return new TaskCreateTool(this);

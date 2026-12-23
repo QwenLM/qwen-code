@@ -311,6 +311,7 @@ describe('qwen attach client startup', () => {
 
     expect(createClient).toHaveBeenCalledWith({
       baseUrl: 'http://127.0.0.1:4170',
+      clientType: 'cli',
       token: '',
     });
     expect(load).toHaveBeenCalledWith(expect.anything(), 'session-id', {

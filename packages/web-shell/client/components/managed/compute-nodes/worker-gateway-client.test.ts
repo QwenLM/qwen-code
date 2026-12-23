@@ -1,0 +1,447 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { describe, expect, it, vi } from 'vitest';
+import {
+  COMPUTE_NODES_MESSAGES_EN,
+  COMPUTE_NODES_MESSAGES_ZH,
+  formatWorkerGatewayError,
+} from './compute-nodes-messages';
+import {
+  WorkerGatewayClientError,
+  buildWorkerEnrollCommand,
+  createWorkerGatewayClient,
+  formatCapacityBytes,
+  formatCountdownMmSs,
+  isCandidateEligible,
+  type WorkerGatewayNode,
+} from './worker-gateway-client';
+
+function makeNode(
+  overrides: Partial<WorkerGatewayNode> = {},
+): WorkerGatewayNode {
+  return {
+    nodeId: 'node-1',
+    displayName: 'Build Box 01',
+    status: 'ACTIVE',
+    onlineState: 'ONLINE',
+    online: true,
+    tokenGeneration: 1,
+    protocolVersion: 1,
+    clientVersion: '0.31.0',
+    platform: 'linux',
+    capabilities: ['git', 'node'],
+    allowedRoots: ['/srv/work'],
+    lastHeartbeatAt: 1_700_000_000_000,
+    revokedAt: null,
+    createdAt: 1_700_000_000_000,
+    updatedAt: 1_700_000_000_000,
+    ...overrides,
+  };
+}
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'content-type': 'application/json' },
+  });
+}
+
+describe('worker-gateway-client', () => {
+  it('calls device-code approve/deny and enrollment token endpoints with expected payloads and headers without exposing browser device-code start or poll', async () => {
+    const fetchMock = vi.fn(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const headers = new Headers(init?.headers);
+        expect(headers.get('X-Qwen-Tenant-Id')).toBe('tenant-a');
+        expect(headers.get('X-Qwen-Actor-Id')).toBe('actor-1');
+        expect(headers.get('X-Qwen-Management-Token')).toBe('mgmt-secret');
+
+        if (
+          url ===
+          'https://gw.example.com/v1/personal-workers/device-codes/approve'
+        ) {
+          return jsonResponse({
+            pairingId: 'pair-1',
+            displayName: 'Laptop',
+            status: 'approved',
+          });
+        }
+        if (
+          url === 'https://gw.example.com/v1/personal-workers/device-codes/deny'
+        ) {
+          return jsonResponse({ status: 'denied' });
+        }
+        if (
+          url === 'https://gw.example.com/v1/personal-workers/enrollment-tokens'
+        ) {
+          return jsonResponse({
+            pairingId: 'pair-2',
+            enrollmentToken: 'qw_enr_once',
+            displayName: 'GPU Host',
+            expiresAt: 1_700_000_900_000,
+          });
+        }
+        return jsonResponse(
+          { error: { code: 'not_found', message: 'nope' } },
+          404,
+        );
+      },
+    );
+
+    const client = createWorkerGatewayClient({
+      baseUrl: 'https://gw.example.com/',
+      fetch: fetchMock,
+      tenantId: 'tenant-a',
+      actorId: 'actor-1',
+      managementToken: 'mgmt-secret',
+    });
+
+    expect('startDeviceCode' in client).toBe(false);
+    expect('pollDeviceCode' in client).toBe(false);
+
+    const approved = await client.approveDeviceCode({
+      userCode: 'ABCD-EFGH',
+      displayName: 'Laptop',
+    });
+    expect(approved.status).toBe('approved');
+
+    const denied = await client.denyDeviceCode('WXYZ-1234');
+    expect(denied.status).toBe('denied');
+
+    const enrolled = await client.createEnrollmentToken('GPU Host');
+    expect(enrolled.enrollmentToken).toBe('qw_enr_once');
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it('calls node lifecycle, Step 2b probe/drain/enable, directory probe, workspace creation, and placement preview routes', async () => {
+    const calls: Array<{ url: string; method: string; body: unknown }> = [];
+    const fetchMock = vi.fn(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = init?.method ?? 'GET';
+        const body =
+          typeof init?.body === 'string' ? JSON.parse(init.body) : undefined;
+        calls.push({ url, method, body });
+
+        if (url.endsWith('/v1/personal-workers/nodes?includeRevoked=true')) {
+          return jsonResponse({ nodes: [makeNode()] });
+        }
+        if (url.endsWith('/v1/personal-workers/nodes/node%2F1/probe')) {
+          return jsonResponse({
+            node: makeNode({ nodeId: 'node/1', cpuCores: 16 }),
+          });
+        }
+        if (url.endsWith('/v1/personal-workers/nodes/node%2F1/drain')) {
+          return jsonResponse(makeNode({ nodeId: 'node/1', draining: true }));
+        }
+        if (url.endsWith('/v1/personal-workers/nodes/node%2F1/enable')) {
+          return jsonResponse(makeNode({ nodeId: 'node/1', draining: false }));
+        }
+        if (
+          url.endsWith('/v1/personal-workers/nodes/node%2F1') &&
+          method === 'DELETE'
+        ) {
+          return jsonResponse(
+            makeNode({ nodeId: 'node/1', status: 'REVOKED', online: false }),
+          );
+        }
+        if (url.endsWith('/v1/personal-workers/probe-directory')) {
+          return jsonResponse({
+            exists: true,
+            isDirectory: true,
+            allowed: true,
+            canonicalPath: '/srv/work/repo',
+          });
+        }
+        if (
+          url.endsWith('/v1/personal-workers/workspaces') &&
+          method === 'POST'
+        ) {
+          return jsonResponse({
+            workspaceId: 'ws-ext-1',
+            nodeId: 'node/1',
+            canonicalRoot: '/srv/work/repo',
+            virtualMountRoot: '/mnt/ws-ext-1',
+            aliasPath: '/mnt/ws-ext-1',
+            displayName: 'repo',
+            isolationClass: 'workspace',
+          });
+        }
+        if (url.endsWith('/v1/personal-workers/placement:preview')) {
+          return jsonResponse({
+            selectedNodeId: 'node/1',
+            candidates: [
+              { nodeId: 'node/1', score: 0.92, eligible: true },
+              {
+                nodeId: 'node-2',
+                eligible: false,
+                ineligibleReason: 'draining',
+              },
+            ],
+          });
+        }
+        return jsonResponse({}, 404);
+      },
+    );
+
+    const client = createWorkerGatewayClient({ fetch: fetchMock });
+
+    const listed = await client.listNodes({ includeRevoked: true });
+    expect(listed.supported).toBe(true);
+    expect(listed.nodes).toHaveLength(1);
+
+    const probed = await client.probeNode('node/1');
+    expect(probed.cpuCores).toBe(16);
+
+    const drained = await client.drainNode('node/1');
+    expect(drained.draining).toBe(true);
+
+    const enabled = await client.enableNode('node/1');
+    expect(enabled.draining).toBe(false);
+
+    const dirProbe = await client.probeDirectory('node/1', '/srv/work/repo');
+    expect(dirProbe.allowed).toBe(true);
+    expect(dirProbe.canonicalPath).toBe('/srv/work/repo');
+
+    const createdWs = await client.createWorkspace({
+      nodeId: 'node/1',
+      path: '/srv/work/repo',
+      displayName: 'repo',
+      isolationClass: 'workspace',
+    });
+    expect(createdWs.workspaceId).toBe('ws-ext-1');
+
+    const preview = await client.previewPlacement({
+      workspaceId: 'ws-ext-1',
+      requiredCapabilities: ['git'],
+    });
+    expect(preview.selectedNodeId).toBe('node/1');
+    expect(preview.candidates).toHaveLength(2);
+
+    const removed = await client.removeNode('node/1');
+    expect(removed.status).toBe('REVOKED');
+
+    expect(calls.map((c) => `${c.method} ${c.url}`)).toEqual([
+      'GET /v1/personal-workers/nodes?includeRevoked=true',
+      'POST /v1/personal-workers/nodes/node%2F1/probe',
+      'POST /v1/personal-workers/nodes/node%2F1/drain',
+      'POST /v1/personal-workers/nodes/node%2F1/enable',
+      'POST /v1/personal-workers/probe-directory',
+      'POST /v1/personal-workers/workspaces',
+      'POST /v1/personal-workers/placement:preview',
+      'DELETE /v1/personal-workers/nodes/node%2F1',
+    ]);
+  });
+
+  it('gracefully degrades listNodes and listWorkspaces on 404 or non-gateway JSON', async () => {
+    const fetch404 = vi.fn(
+      async () => new Response('Not Found', { status: 404 }),
+    );
+    const client404 = createWorkerGatewayClient({ fetch: fetch404 });
+    expect(await client404.listNodes()).toEqual({
+      supported: false,
+      nodes: [],
+    });
+    expect(await client404.listWorkspaces()).toEqual({
+      supported: false,
+      workspaces: [],
+    });
+
+    const fetchNonGateway = vi.fn(async () => jsonResponse({ ok: true }));
+    const clientNonGateway = createWorkerGatewayClient({
+      fetch: fetchNonGateway,
+    });
+    expect(await clientNonGateway.listNodes()).toEqual({
+      supported: false,
+      nodes: [],
+    });
+    expect(await clientNonGateway.listWorkspaces()).toEqual({
+      supported: false,
+      workspaces: [],
+    });
+  });
+
+  it('parses gateway error envelopes and maps known codes in EN and ZH', async () => {
+    const fetchErr = vi.fn(async () =>
+      jsonResponse(
+        {
+          error: {
+            code: 'personal_worker_offline',
+            message: 'Personal worker device is currently offline.',
+          },
+        },
+        503,
+      ),
+    );
+    const client = createWorkerGatewayClient({ fetch: fetchErr });
+    await expect(client.probeDirectory('node-1', '/tmp')).rejects.toMatchObject(
+      {
+        name: 'WorkerGatewayClientError',
+        status: 503,
+        code: 'personal_worker_offline',
+      },
+    );
+
+    const err = new WorkerGatewayClientError(
+      403,
+      'personal_worker_device_pairing_disabled',
+      'disabled',
+    );
+    expect(formatWorkerGatewayError(err, COMPUTE_NODES_MESSAGES_EN)).toContain(
+      'enrollment token',
+    );
+    expect(formatWorkerGatewayError(err, COMPUTE_NODES_MESSAGES_ZH)).toContain(
+      '一次性注册令牌',
+    );
+  });
+
+  it('keeps EN and ZH message catalogs symmetric and formats helper outputs', () => {
+    expect(Object.keys(COMPUTE_NODES_MESSAGES_ZH).sort()).toEqual(
+      Object.keys(COMPUTE_NODES_MESSAGES_EN).sort(),
+    );
+    expect(formatCapacityBytes(16 * 1024 * 1024 * 1024)).toBe('16.0 GiB');
+    expect(formatCapacityBytes(512 * 1024 * 1024)).toBe('512 MiB');
+    expect(formatCapacityBytes(null)).toBeNull();
+    expect(formatCountdownMmSs(125_000, 0)).toBe('02:05');
+    expect(formatCountdownMmSs(0, 10_000)).toBe('00:00');
+    expect(buildWorkerEnrollCommand('tok_123', 'https://gw.example.com/')).toBe(
+      'qwen worker connect --server https://gw.example.com --token tok_123 --root <path> --start',
+    );
+    expect(buildWorkerEnrollCommand('tok_123')).toBe(
+      'qwen worker connect --token tok_123 --root <path> --start',
+    );
+    expect(isCandidateEligible({ nodeId: 'a', score: 0.8 })).toBe(true);
+    expect(
+      isCandidateEligible({ nodeId: 'b', ineligibleReason: 'draining' }),
+    ).toBe(false);
+  });
+
+  it('normalizes minimal node payloads without required display fields', async () => {
+    const request = vi.fn(async () =>
+      jsonResponse({ nodeId: 'node-minimal', onlineState: 'ONLINE' }),
+    );
+    const client = createWorkerGatewayClient({ request });
+    const node = await client.getNode('node-minimal');
+    expect(node).toMatchObject({
+      nodeId: 'node-minimal',
+      displayName: 'node-minimal',
+      status: 'ACTIVE',
+      onlineState: 'ONLINE',
+      online: true,
+      clientVersion: '',
+      platform: '',
+      capabilities: [],
+      allowedRoots: [],
+    });
+  });
+
+  it('normalizes nested Step 2b node.capacity payloads and sends nodeIds for placement:preview', async () => {
+    const calls: Array<{ url: string; body?: Record<string, unknown> }> = [];
+    const fetchMock = vi.fn(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        const body =
+          typeof init?.body === 'string'
+            ? (JSON.parse(init.body) as Record<string, unknown>)
+            : undefined;
+        calls.push({ url, body });
+        if (url.endsWith('/v1/personal-workers/nodes')) {
+          return jsonResponse({
+            nodes: [
+              {
+                nodeId: 'pwn_nested_1',
+                displayName: 'Nested Cap Node',
+                status: 'ACTIVE',
+                onlineState: 'ONLINE',
+                online: true,
+                draining: false,
+                tokenGeneration: 1,
+                protocolVersion: 1,
+                clientVersion: '0.31.0',
+                platform: 'linux',
+                capabilities: ['files/1'],
+                allowedRoots: ['/work'],
+                lastHeartbeatAt: 1700000000000,
+                lastProbeAt: 1700000001000,
+                revokedAt: null,
+                createdAt: 1700000000000,
+                updatedAt: 1700000001000,
+                capacity: {
+                  cpuCores: 16,
+                  memoryFreeBytes: 17_179_869_184,
+                  memoryTotalBytes: 34_359_738_368,
+                  diskFreeBytes: 214_748_364_800,
+                  activeSessions: 2,
+                  maxSessions: 8,
+                  activeTurns: 1,
+                  maxTurns: 4,
+                  weight: 250,
+                  reportedAt: 1700000001000,
+                },
+              },
+            ],
+          });
+        }
+        if (url.endsWith('/v1/personal-workers/placement:preview')) {
+          return jsonResponse({
+            selectedNodeId: 'pwn_nested_1',
+            candidates: [
+              {
+                nodeId: 'pwn_nested_1',
+                eligible: true,
+                score: 0.91,
+                capacity: {
+                  cpuCores: 16,
+                  memoryFreeBytes: 17_179_869_184,
+                  diskFreeBytes: 214_748_364_800,
+                  activeSessions: 2,
+                  maxSessions: 8,
+                  weight: 250,
+                },
+              },
+            ],
+          });
+        }
+        return jsonResponse({}, 404);
+      },
+    );
+
+    const client = createWorkerGatewayClient({
+      baseUrl: 'https://gw.example.com',
+      fetch: fetchMock,
+    });
+    const list = await client.listNodes();
+    expect(list.supported).toBe(true);
+    expect(list.nodes[0]).toMatchObject({
+      nodeId: 'pwn_nested_1',
+      cpuCores: 16,
+      memoryFreeBytes: 17_179_869_184,
+      diskFreeBytes: 214_748_364_800,
+      activeSessions: 2,
+      maxSessions: 8,
+      activeTurns: 1,
+      maxTurns: 4,
+      weight: 250,
+    });
+
+    const preview = await client.previewPlacement({
+      preferredNodeIds: ['pwn_nested_1'],
+      requiredCapabilities: ['files/1'],
+    });
+    expect(calls.at(-1)?.body).toEqual({
+      nodeIds: ['pwn_nested_1'],
+      requiredCapabilities: ['files/1'],
+    });
+    expect(preview.candidates[0]).toMatchObject({
+      nodeId: 'pwn_nested_1',
+      cpuCores: 16,
+      memoryFreeBytes: 17_179_869_184,
+      maxSessions: 8,
+      weight: 250,
+    });
+  });
+});
