@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { promises as fs } from 'node:fs';
+import fsSync, { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -967,6 +967,51 @@ describe('managed-workspace-github', () => {
         expect.anything(),
         expect.objectContaining({ repo: 'github.com/org/wt-repo' }),
       );
+    });
+
+    it('rejects a workspace whose root identity changes while listing', async () => {
+      const movedRoot = `${rootDir}-replaced`;
+      mocks.fetchGitHubPullRequests.mockImplementation(async () => {
+        await fs.rename(rootDir, movedRoot);
+        await fs.mkdir(rootDir);
+        return { kind: 'ok', pullRequests: [] };
+      });
+      try {
+        await expect(
+          runManagedWorkspaceGitHub(
+            rootDir,
+            '.',
+            {
+              protocolVersion: 1,
+              operation: 'list',
+              auth: { mode: 'token', token: 'ghp_test_token' },
+            },
+            rootIdentity,
+          ),
+        ).rejects.toMatchObject({ code: 'ssh_runtime_file_changed' });
+      } finally {
+        await fs.rm(movedRoot, { recursive: true, force: true });
+      }
+    });
+
+    it('skips a GH_CONFIG_DIR candidate that already exists', () => {
+      const lstat = vi.spyOn(fsSync, 'lstatSync');
+      lstat.mockImplementationOnce(
+        () => ({}) as ReturnType<typeof fsSync.lstatSync>,
+      );
+      lstat.mockImplementationOnce(() => {
+        throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+      });
+      try {
+        const env = buildManagedGitHubEnv({
+          mode: 'token',
+          token: 'ghp_secret_one',
+        });
+        expect(lstat).toHaveBeenCalledTimes(2);
+        expect(env?.['GH_CONFIG_DIR']).toMatch(/qwen-managed-gh-[0-9a-f]{32}$/);
+      } finally {
+        lstat.mockRestore();
+      }
     });
   });
 });

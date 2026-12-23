@@ -388,6 +388,34 @@ describe('Managed workspace navigation', () => {
     ).toBeNull();
   });
 
+  it('passes the workspace defaultCwdRelative to the PR handler', async () => {
+    const openGitHubPrs = vi.fn();
+    list.mockResolvedValue({
+      data: [{ ...workspace, defaultCwdRelative: 'packages/subapp' }],
+      supported: true,
+    });
+    await render({
+      provider: {
+        ...provider,
+        githubPrs: {} as NonNullable<ManagedAgentProvider['githubPrs']>,
+      },
+      onOpenGitHubPrs: openGitHubPrs,
+    });
+    await act(async () =>
+      group('a')
+        .querySelector<HTMLButtonElement>(
+          'button[aria-label="Pull requests: Project"]',
+        )!
+        .click(),
+    );
+    expect(openGitHubPrs).toHaveBeenCalledWith(
+      'a',
+      'Project',
+      'packages/subapp',
+    );
+    expect(selectWorkspace).not.toHaveBeenCalled();
+  });
+
   it.each([
     ['the page omits the capability', false, true, true],
     ['the provider lacks the workspace reader', true, false, true],
