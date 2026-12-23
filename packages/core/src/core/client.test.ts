@@ -818,7 +818,7 @@ describe('Gemini Client (client.ts)', () => {
   const installChat = <T extends object>(overrides: T = {} as T) => {
     const chat = {
       getLastPromptTokenCount: vi.fn().mockReturnValue(0),
-      getLastOutputTokenCount: vi.fn().mockReturnValue(0),
+      peekNextPromptTokenCount: vi.fn().mockReturnValue(0),
       addHistory: vi.fn(),
       getHistory: vi.fn().mockReturnValue([]),
       peekLastHistoryEntry: vi.fn().mockReturnValue(undefined),
@@ -10632,7 +10632,7 @@ Other open files:
       mockTurnRunFn.mockReturnValue(textTurn('Done'));
 
       const runTurn = async (
-        outputTokens: number,
+        nextPromptTokens: number,
         belowCompactionWarn: boolean,
         promptId: string,
       ) => {
@@ -10644,8 +10644,7 @@ Other open files:
               userText('Please answer tersely'),
               modelText('Done'),
             ]),
-          getLastPromptTokenCount: vi.fn().mockReturnValue(warn - 1),
-          getLastOutputTokenCount: vi.fn().mockReturnValue(outputTokens),
+          peekNextPromptTokenCount: vi.fn().mockReturnValue(nextPromptTokens),
         });
         await run([{ text: 'Please answer tersely' }], promptId);
         expect(mockMemoryManager.scheduleExtract).toHaveBeenCalledWith(
@@ -10653,10 +10652,9 @@ Other open files:
         );
       };
 
-      // warn - 1 on the prompt alone is below the tier; adding the two
-      // retained output tokens puts the sum at the tier.
-      await runTurn(0, true, 'prompt-id-warn-below');
-      await runTurn(2, false, 'prompt-id-warn-at-tier');
+      await runTurn(0, false, 'prompt-id-warn-unknown');
+      await runTurn(warn - 1, true, 'prompt-id-warn-below');
+      await runTurn(warn, false, 'prompt-id-warn-at-tier');
     });
 
     it('does not wait for metadata migration before completing the user turn', async () => {
@@ -17031,8 +17029,7 @@ Other open files:
       );
       client['chat'] = {
         getHistory: () => [],
-        getLastPromptTokenCount: () => 0,
-        getLastOutputTokenCount: () => 0,
+        peekNextPromptTokenCount: () => 0,
       } as unknown as LlmChat;
 
       const runBgTasks = (

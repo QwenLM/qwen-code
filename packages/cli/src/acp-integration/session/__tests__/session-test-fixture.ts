@@ -1047,6 +1047,7 @@ export function setupSessionTests() {
       ),
       getGenerationConfig: vi.fn(),
       getLastPromptTokenCount: vi.fn(),
+      peekNextPromptTokenCount: vi.fn().mockReturnValue(0),
       getLastRequestMaxOutputTokens: vi.fn(),
       getUserContentPushCount: vi.fn(),
       maybeIncludeSchemaDepthContext: vi.fn(),

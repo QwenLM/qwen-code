@@ -3733,8 +3733,7 @@ export class LlmClient {
         // 合并普通回合前，将上次答复的输出也计入下一次请求的上下文预算。
         belowCompactionWarn: isBelowCompactionWarn(
           this.config,
-          this.getChat().getLastPromptTokenCount() +
-            this.getChat().getLastOutputTokenCount(),
+          this.getChat().peekNextPromptTokenCount(),
         ),
       })
       .then((result) => result.touchedTopics.length)
