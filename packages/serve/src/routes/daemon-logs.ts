@@ -954,6 +954,7 @@ function redactAuthorizationQuotedValues(line: string): string {
         }
       }
       let j = i + 1;
+      let closedOpposite = false;
       while (j < line.length) {
         if (line[j] === '\\') {
           j += 2;
@@ -961,9 +962,28 @@ function redactAuthorizationQuotedValues(line: string): string {
         }
         if (line[j] === ch) {
           j += 1;
+          closedOpposite = true;
           break;
         }
         j += 1;
+      }
+      if (!closedOpposite && pendingClose !== null) {
+        // An unpaired opposite-kind quote inside the enclosing field (e.g. an
+        // apostrophe in prose) redacts only to that field's closing quote so
+        // trailing log fields survive; with no closing quote it fails closed
+        // through end of line.
+        let k = i + 1;
+        while (k < line.length) {
+          if (line[k] === '\\') {
+            k += 2;
+            continue;
+          }
+          if (line[k] === pendingClose) {
+            j = k;
+            break;
+          }
+          k += 1;
+        }
       }
       chunks.push('"[REDACTED]"');
       i = j;

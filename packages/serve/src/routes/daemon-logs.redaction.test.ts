@@ -321,6 +321,24 @@ describe('daemon log redaction escape boundaries', () => {
     expect(cookieDigitDollarPairs).not.toContain('cookieDigitSecret');
     expect(cookieDigitDollarPairs).not.toContain('cookieDollarSecret');
     expect(cookieDigitDollarPairs).toContain('status=200');
+    const apostropheTrailingFields = redactDaemonLogText(
+      [
+        String.raw`message="upstream authorization: failed; can't retry" status=502 marker=aposMarkOne`,
+        String.raw`note="authorization: (denied) can't retry" status=502`,
+        String.raw`note="authorization: x'aposSecret" status=200`,
+        String.raw`note="authorization: x'aposUnclosedSecret status=200`,
+        String.raw`note='authorization: x'gluedSingleSecret'' status=200`,
+        String.raw`note='authorization: Bearer \'s\' and 'gluedSingleSecret2'' status=200`,
+        String.raw`note="authorization: x"gluedTrailingSecret" status=200`,
+      ].join('\n'),
+    );
+    expect(apostropheTrailingFields).toContain('status=502 marker=aposMarkOne');
+    expect(apostropheTrailingFields).not.toContain('aposSecret');
+    expect(apostropheTrailingFields).not.toContain('aposUnclosedSecret');
+    expect(apostropheTrailingFields).not.toContain('gluedSingleSecret');
+    expect(apostropheTrailingFields).not.toContain('gluedSingleSecret2');
+    expect(apostropheTrailingFields).not.toContain('gluedTrailingSecret');
+    expect(apostropheTrailingFields).toContain('status=200');
     const manyEscapedAuth =
       'authorization: Bearer ' + String.raw`\"perfAuthSecret\" `.repeat(20000);
     const perfStart = performance.now();
