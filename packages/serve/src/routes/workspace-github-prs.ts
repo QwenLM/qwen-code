@@ -276,26 +276,71 @@ export function isRuntimeCommitAllowed(
   return true;
 }
 
-const fallbackRuntimeScopeIds = new WeakMap<WorkspaceRuntime, number>();
-let nextFallbackRuntimeScopeId = 0;
+const runtimeScopeIds = new WeakMap<WorkspaceRuntime, number>();
+let nextRuntimeScopeId = 0;
 
 export function runtimeScopeKey(
-  workspaceRegistry: WorkspaceRegistry,
+  _workspaceRegistry: WorkspaceRegistry,
   runtime: WorkspaceRuntime,
 ): string {
-  const entry =
-    typeof workspaceRegistry.getEntryByWorkspaceId === 'function'
-      ? workspaceRegistry.getEntryByWorkspaceId(runtime.workspaceId)
-      : undefined;
-  if (entry?.current?.runtime === runtime) {
-    return `${runtime.workspaceId}:g${entry.current.generationId}`;
+  let id = runtimeScopeIds.get(runtime);
+  if (id === undefined) {
+    id = ++nextRuntimeScopeId;
+    runtimeScopeIds.set(runtime, id);
   }
-  let fallbackId = fallbackRuntimeScopeIds.get(runtime);
-  if (fallbackId === undefined) {
-    fallbackId = ++nextFallbackRuntimeScopeId;
-    fallbackRuntimeScopeIds.set(runtime, fallbackId);
+  return `${runtime.workspaceId}:r${id}`;
+}
+
+const REPORT_HEAD_SHA_PATTERN = /^[0-9a-f]{7,40}$/i;
+
+function normalizeReportHeadSha(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  return REPORT_HEAD_SHA_PATTERN.test(trimmed)
+    ? trimmed.toLowerCase()
+    : undefined;
+}
+
+function collectReportHeadShas(value: unknown, heads: string[]): void {
+  if (Array.isArray(value)) {
+    for (const item of value) collectReportHeadShas(item, heads);
+    return;
   }
-  return `${runtime.workspaceId}:r${fallbackId}`;
+  if (value === null || typeof value !== 'object') return;
+  const record = value as Record<string, unknown>;
+  const head = normalizeReportHeadSha(record['currentHeadSha']);
+  if (head !== undefined) heads.push(head);
+  if (Array.isArray(record['reports'])) {
+    for (const report of record['reports']) {
+      if (
+        report === null ||
+        typeof report !== 'object' ||
+        Array.isArray(report)
+      ) {
+        continue;
+      }
+      const reportHead = normalizeReportHeadSha(
+        (report as Record<string, unknown>)['currentHeadSha'],
+      );
+      if (reportHead !== undefined) heads.push(reportHead);
+    }
+  }
+}
+
+export function automationReportsMatchDecisionHead(
+  decisionHeadSha: string | undefined,
+  reportResult: unknown,
+): boolean {
+  const expected = normalizeReportHeadSha(decisionHeadSha);
+  if (expected === undefined) return true;
+  const heads: string[] = [];
+  collectReportHeadShas(reportResult, heads);
+  if (heads.length === 0) return true;
+  return heads.every((head) => {
+    const shorter = head.length <= expected.length ? head : expected;
+    const longer = head.length <= expected.length ? expected : head;
+    return longer.startsWith(shorter);
+  });
 }
 
 /**

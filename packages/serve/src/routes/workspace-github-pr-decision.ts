@@ -37,6 +37,7 @@ import {
 } from './session-pr-actions-route.js';
 import { applyReadHeaders } from './workspace-file-read.js';
 import {
+  automationReportsMatchDecisionHead,
   envFingerprintForGh,
   isRuntimeCommitAllowed,
   runtimeScopeKey,
@@ -460,6 +461,24 @@ export function registerWorkspaceGitHubPrDecisionRoutes(
     error?: string;
   }
   const automationMemo = new Map<string, AutomationMemoEntry>();
+  const decisionLoadTokens = new WeakMap<
+    FetchGitHubPullRequestDecisionResult,
+    number
+  >();
+  let nextDecisionLoadToken = 0;
+  const beginDecisionLoad = (
+    target: FetchGitHubPullRequestDecisionResult,
+  ): number => {
+    const token = ++nextDecisionLoadToken;
+    decisionLoadTokens.set(target, token);
+    return token;
+  };
+  const resolveDecisionLoadToken = (
+    target: FetchGitHubPullRequestDecisionResult,
+  ): number => {
+    const existing = decisionLoadTokens.get(target);
+    return existing ?? beginDecisionLoad(target);
+  };
   const rememberAutomation = (
     key: string,
     entry: AutomationMemoEntry,
@@ -562,20 +581,33 @@ export function registerWorkspaceGitHubPrDecisionRoutes(
         const runtimeScope = runtimeScopeKey(deps.workspaceRegistry, runtime);
         const canCommit = (): boolean =>
           isRuntimeCommitAllowed(deps.workspaceRegistry, runtime);
-        const automationMemoKey = (target: GitHubPullRequestDecision): string =>
-          `${scopeKey}\u0000${runtime.workspaceCwd}\u0000${runtimeScope}\u0000${repo ?? ''}\u0000${prNumber}\u0000${target.url}\u0000${target.headSha ?? ''}`;
+        const automationMemoKey = (
+          target: GitHubPullRequestDecision,
+          loadToken: number,
+        ): string =>
+          `${scopeKey}\u0000${runtime.workspaceCwd}\u0000${runtimeScope}\u0000${loadToken}\u0000${repo ?? ''}\u0000${prNumber}\u0000${target.url}\u0000${target.headSha ?? ''}`;
         const prepareAutomation = async (
           target: GitHubPullRequestDecision,
+          loadToken: number,
           signal: AbortSignal,
           forceRefresh: boolean,
         ): Promise<AutomationMemoEntry> => {
-          const memoKey = automationMemoKey(target);
+          const memoKey = automationMemoKey(target, loadToken);
           const fetchReports = deps.fetchAutomationReports;
           if (!fetchReports) return {};
+          if (signal.aborted || !canCommit()) return {};
           try {
             const reportResult = forceRefresh
               ? await fetchReports(target, runtime, signal, { refresh: true })
               : await fetchReports(target, runtime, signal);
+            if (
+              !automationReportsMatchDecisionHead(target.headSha, reportResult)
+            ) {
+              if (!signal.aborted && canCommit()) {
+                rememberAutomation(memoKey, {});
+              }
+              return {};
+            }
             const entry: AutomationMemoEntry = {};
             if (Array.isArray(reportResult)) {
               entry.reports = reportResult;
@@ -607,16 +639,26 @@ export function registerWorkspaceGitHubPrDecisionRoutes(
           repo,
           prNumber,
           async (signal) => {
-            const result = await fetchWorkspaceDecision(cwd, prNumber, {
+            const fetched = await fetchWorkspaceDecision(cwd, prNumber, {
               ...(repo !== undefined ? { repo } : {}),
               isResolvedHostAllowed: (host) =>
                 isAllowedHost(host, cwd, runtime.env.effectiveEnv),
               env,
               signal,
             });
-            if (result.kind === 'ok' && deps.fetchAutomationReports) {
-              await prepareAutomation(result.decision, signal, refresh);
+            if (fetched.kind !== 'ok' || !deps.fetchAutomationReports) {
+              return fetched;
             }
+            const result: FetchGitHubPullRequestDecisionResult = {
+              ...fetched,
+            };
+            const loadToken = beginDecisionLoad(result);
+            await prepareAutomation(
+              result.decision,
+              loadToken,
+              signal,
+              refresh,
+            );
             return result;
           },
           { refresh, signal: abortScope.signal, scopeKey, canCommit, runtime },
@@ -674,12 +716,14 @@ export function registerWorkspaceGitHubPrDecisionRoutes(
         let automationReportWarnings: string[] | undefined;
         let automationReportsError: string | undefined;
         if (deps.fetchAutomationReports) {
-          const memoKey = automationMemoKey(decision);
+          const loadToken = resolveDecisionLoadToken(outcome.result);
+          const memoKey = automationMemoKey(decision, loadToken);
           let memo = automationMemo.get(memoKey);
           const servingStale = outcome.stale === true && !refresh;
           if (!memo && !servingStale) {
             memo = await prepareAutomation(
               decision,
+              loadToken,
               abortScope.signal,
               refresh,
             );

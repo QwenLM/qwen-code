@@ -23,6 +23,7 @@ import {
   registerWorkspaceGitHubPrDiscussionRoutes,
 } from './workspace-github-pr-discussion.js';
 import {
+  automationReportsMatchDecisionHead,
   isRuntimeCommitAllowed,
   registerWorkspaceQualifiedGitHubPrsRoutes,
   runtimeScopeKey,
@@ -164,7 +165,10 @@ export function registerWorkspaceGitHubPrRoutesBundle(
           cached &&
           cached.runtime === runtime &&
           isRuntimeActive(cached.runtime) &&
-          now - cached.storedAt < REPORT_CACHE_TTL_MS
+          now - cached.storedAt < REPORT_CACHE_TTL_MS &&
+          automationReportsMatchDecisionHead(decision.headSha, {
+            reports: cached.reports,
+          })
         ) {
           return { reports: cached.reports, warnings: cached.warnings };
         }
@@ -205,6 +209,9 @@ export function registerWorkspaceGitHubPrRoutesBundle(
         .then((outcome) => {
           if (outcome.kind === 'error') {
             throw new Error(outcome.message);
+          }
+          if (!automationReportsMatchDecisionHead(decision.headSha, outcome)) {
+            return { reports: [], warnings: [] };
           }
           if (
             reportInflight.get(cacheKey) === entry &&

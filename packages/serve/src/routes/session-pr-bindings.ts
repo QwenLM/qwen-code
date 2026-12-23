@@ -705,12 +705,10 @@ export async function scanWorkspaceBindings(
       } = await prepareSessionCacheEntry(sessionId, prPath);
       // The sidecar enumeration also sees sessions of other projects whose
       // sanitized cwds collide onto this chats dir.
-      const transcriptCacheCurrent =
+      const belongsCacheCurrent = (): boolean =>
         !transcriptProbe.racy &&
         cacheEntry.transcriptSeq === transcriptSeq &&
-        cacheEntry.transcriptStamp === transcriptProbe.stamp;
-      const belongsCacheCurrent = (): boolean =>
-        transcriptCacheCurrent &&
+        cacheEntry.transcriptStamp === transcriptProbe.stamp &&
         !runtimeProbe.racy &&
         cacheEntry.runtimeSeq === runtimeSeq &&
         cacheEntry.runtimeStamp === runtimeProbe.stamp;

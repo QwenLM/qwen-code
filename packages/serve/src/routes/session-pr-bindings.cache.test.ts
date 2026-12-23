@@ -634,4 +634,65 @@ describe('scanWorkspaceBindings fingerprint cache, negative cache, and log throt
     expect(out3[0]?.prs.map((p) => p.number)).toEqual([101]);
     expect(belongsSpy).toHaveBeenCalledTimes(2);
   });
+
+  it('prevents a slow earlier scan from overwriting ownership after transcript moves into workspace', async () => {
+    const { transcriptPath } = await seedSession(SESSION_A, [101]);
+    const record = JSON.parse(
+      (await fsp.readFile(transcriptPath, 'utf8')).trim(),
+    );
+    record.cwd = path.join(tmpRoot, 'other-repo');
+    await fsp.writeFile(transcriptPath, `${JSON.stringify(record)}\n`, 'utf8');
+    const runtime = makeRuntime(workspaceCwd);
+    let fakeNow = Date.now() + 10_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => fakeNow);
+
+    const originalBelongs =
+      SessionService.prototype.sessionPrSidecarBelongsToCurrentProject;
+    let enteredA!: () => void;
+    let resumeA!: () => void;
+    const atGate = new Promise<void>((resolve) => {
+      enteredA = resolve;
+    });
+    const gate = new Promise<void>((resolve) => {
+      resumeA = resolve;
+    });
+    vi.spyOn(
+      SessionService.prototype,
+      'sessionPrSidecarBelongsToCurrentProject',
+    ).mockImplementationOnce(async function (
+      this: SessionService,
+      ...args: Parameters<typeof originalBelongs>
+    ) {
+      const result = await originalBelongs.apply(this, args);
+      enteredA();
+      await gate;
+      return result;
+    });
+
+    const outA: SessionPrBindingSummary[] = [];
+    const scanA = scanWorkspaceBindings(runtime, outA);
+    await atGate;
+    await fsp.writeFile(
+      transcriptPath,
+      `${JSON.stringify({ ...record, cwd: workspaceCwd })}\n`,
+      'utf8',
+    );
+    fakeNow += 10_000;
+
+    const outB: SessionPrBindingSummary[] = [];
+    expect(await scanWorkspaceBindings(runtime, outB)).toBe(false);
+    expect(outB[0]?.prs.map((p) => p.number)).toEqual([101]);
+
+    resumeA();
+    expect(await scanA).toBe(false);
+    expect(outA).toHaveLength(0);
+
+    for (const view of ['delivery', 'links'] as const) {
+      const outC: SessionPrBindingSummary[] = [];
+      expect(await scanWorkspaceBindings(runtime, outC, undefined, view)).toBe(
+        false,
+      );
+      expect(outC[0]?.prs.map((p) => p.number)).toEqual([101]);
+    }
+  });
 });

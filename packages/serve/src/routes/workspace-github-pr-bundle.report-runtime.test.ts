@@ -172,4 +172,52 @@ describe('workspace GitHub PR bundle report cache runtime isolation', () => {
     expect(stale.body.automationReports).toEqual([{ tag: 'reports-gen3' }]);
     await new Promise((r) => setTimeout(r, 15));
   });
+
+  it('discards reports fetched for a different head and does not cache them', async () => {
+    const repo = path.join(tmpDir, 'repo');
+    fs.mkdirSync(path.join(repo, '.git'), { recursive: true });
+    let now = 10_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    mocks.fetchDecision.mockResolvedValue({
+      kind: 'ok',
+      decision: DECISION,
+    });
+    mocks.fetchReports
+      .mockResolvedValueOnce({
+        kind: 'ok',
+        reports: [{ tag: 'reports-c', currentHeadSha: 'c'.repeat(40) }],
+        warnings: [],
+      })
+      .mockResolvedValue({
+        kind: 'ok',
+        reports: [{ tag: 'reports-a', currentHeadSha: 'a'.repeat(40) }],
+        warnings: [],
+      });
+
+    const registry = createWorkspaceRegistry([makeRuntime(repo, true)]);
+    const app = express();
+    registerWorkspaceGitHubPrRoutesBundle(app, {
+      workspaceRegistry: registry,
+      sendBridgeError,
+      mutate: passthroughMutate,
+    });
+
+    const first = await request(app).get(
+      '/workspaces/primary/github/prs/42/decision',
+    );
+    expect(first.status).toBe(200);
+    expect(first.body.automationReports ?? []).toEqual([]);
+    expect(mocks.fetchReports).toHaveBeenCalledTimes(1);
+
+    now += 400_000;
+    const second = await request(app).get(
+      '/workspaces/primary/github/prs/42/decision',
+    );
+    expect(second.status).toBe(200);
+    expect(second.body.automationReports).toEqual([
+      { tag: 'reports-a', currentHeadSha: 'a'.repeat(40) },
+    ]);
+    expect(mocks.fetchReports).toHaveBeenCalledTimes(2);
+    await new Promise((r) => setTimeout(r, 15));
+  });
 });
