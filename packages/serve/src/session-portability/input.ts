@@ -16,6 +16,7 @@ import type { Request } from 'express';
 import busboy from 'busboy';
 import yauzl from 'yauzl';
 import { z } from 'zod';
+import { isPortableArtifactPath } from './artifact-path.js';
 import { MAX_UPLOAD_BYTES } from '../fs/policy.js';
 import {
   bundleLimits,
@@ -83,20 +84,8 @@ export async function withStaging<T>(
 }
 
 function safePath(name: string) {
-  const parts = name.split('/');
   check(
-    name.length <= 4096 &&
-      parts.length <= 64 &&
-      parts.every(
-        (part) =>
-          part &&
-          !/^(?:\.{1,2}|\.git|\.qwen|\.ssh|\.env(?:\..*)?|\.npmrc|\.netrc|\.aws|\.gnupg|\.config|\.vscode|\.idea|\.github|con|prn|aux|nul|(?:com|lpt)\d)(?:\..*)?$/i.test(
-            part,
-          ) &&
-          !/[\\:]/.test(part) &&
-          !/[. ]$/.test(part) &&
-          ![...part].some((c) => c.charCodeAt(0) < 32),
-      ),
+    isPortableArtifactPath(name),
     'invalid_artifact_path',
     'Invalid or private artifact path.',
   );

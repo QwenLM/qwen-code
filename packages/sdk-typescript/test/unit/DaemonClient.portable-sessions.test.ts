@@ -185,6 +185,47 @@ describe('session bundles', () => {
     }
   });
 
+  it('requests registered files explicitly and exposes display paths from the preview only', async () => {
+    const entry = {
+      artifactId: '1',
+      title: '报告',
+      status: 'included',
+      file: { relativePath: '报告.md' },
+      relativePath: 'ignore',
+    };
+    const data = manifestPrefix({
+      artifactMode: 'partial',
+      artifacts: [entry, { ...summary.artifacts[2], status: 'missing' }],
+    });
+    const { workspace, requests } = setup(
+      () =>
+        new Response(data, { headers: { 'content-type': 'application/zip' } }),
+      [...features, 'workspace_session_bundle_export_files_v1'],
+    );
+    const download = await workspace.exportSessionBundle(sessionId, {
+      ...options,
+      includeArtifacts: true,
+    });
+    expect(requests.mock.calls[0]?.[0]).toContain('includeArtifacts=true');
+    expect(download.summary.artifacts).toEqual([
+      {
+        artifactId: '1',
+        title: '报告',
+        status: 'included',
+        relativePath: '报告.md',
+      },
+      { ...summary.artifacts[2], status: 'missing' },
+    ]);
+    await download.body.cancel();
+    await expect(
+      workspace.exportSessionBundle(sessionId, options),
+    ).rejects.toThrow('file selection');
+    const empty = manifestPrefix({ artifactMode: 'complete', artifacts: [] });
+    expect((await previewSessionBundle(new Blob([empty]))).artifactMode).toBe(
+      'complete',
+    );
+  });
+
   it('rejects a download from another session', async () => {
     const { workspace } = setup(
       () =>
@@ -212,7 +253,9 @@ describe('session bundles', () => {
         ...options,
         includeArtifacts: true,
       }),
-    ).rejects.toThrow('includeArtifacts');
+    ).rejects.toMatchObject({
+      capability: 'workspace_session_bundle_export_files_v1',
+    });
     await expect(
       workspace.exportSessionBundle(sessionId, {
         ...options,

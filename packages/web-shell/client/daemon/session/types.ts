@@ -554,6 +554,9 @@ export interface SendPromptOptions {
   onAdmissionStarted?: () => void;
   /** Caller-generated key used to deduplicate retried prompt admissions. */
   idempotencyKey?: string;
+  /** Tracked prompt link id & edit flag attributed to this prompt send. */
+  promptLinkId?: string;
+  promptLinkEdited?: boolean;
   /** Client-only revalidation, awaited before every HTTP attempt including recovery. */
   beforeDispatch?: (clientId: string | undefined) => void | Promise<void>;
   /**
@@ -688,6 +691,8 @@ export interface DaemonSessionActions {
       | 'inputAnnotations'
       | 'retry'
       | 'idempotencyKey'
+      | 'promptLinkId'
+      | 'promptLinkEdited'
       | 'onAdmissionStarted'
       | 'onAdmitted'
     > & {
@@ -931,6 +936,8 @@ export interface DaemonSessionActions {
       signal?: AbortSignal;
       messageId?: string;
       content?: PromptContentBlock[];
+      promptLinkId?: string;
+      promptLinkEdited?: boolean;
       onAdmissionStarted?: () => void;
     },
   ): Promise<DaemonMidTurnMessageResult>;

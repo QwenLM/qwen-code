@@ -185,6 +185,8 @@ export type SessionArtifactPersistedRemovalReason =
 export interface SessionArtifactPersistedChange {
   action: SessionArtifactPersistedChangeAction;
   artifactId: string;
+  // The producer of a live registration can differ from the card's owner.
+  workspaceContentRegisteredBy?: PersistedSessionArtifactSource;
   artifact?: PersistedSessionArtifact;
   reason?: SessionArtifactPersistedRemovalReason;
 }
@@ -986,9 +988,16 @@ function normalizePersistedChange(
     return undefined;
   }
   const reason = value['reason'];
+  const registeredBy = normalizeLiteral<PersistedSessionArtifactSource>(
+    value['workspaceContentRegisteredBy'],
+    ['tool', 'hook', 'client'],
+  );
   return {
     action,
     artifactId,
+    ...(action !== 'removed' && registeredBy
+      ? { workspaceContentRegisteredBy: registeredBy }
+      : {}),
     ...(artifact ? { artifact } : {}),
     ...(reason === 'explicit' ||
     reason === 'eviction' ||

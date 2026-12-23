@@ -243,6 +243,33 @@ export interface GoalStateResponse {
   snapshot: GoalSnapshotV2;
 }
 
+export type DaemonSessionGoalStageStatus =
+  | 'pending'
+  | 'in_progress'
+  | 'completed';
+
+export interface DaemonSessionGoalStage {
+  id: string;
+  subject: string;
+  description: string;
+  activeForm?: string;
+  status: DaemonSessionGoalStageStatus;
+  blocks: string[];
+  blockedBy: string[];
+  summary?: string;
+  artifactIds?: string[];
+  pendingAction?: string;
+}
+
+export interface DaemonSessionGoalStageAckRequest {
+  stageId?: string;
+  pendingAction?: string;
+}
+
+export interface DaemonSessionGoalStagesResponse {
+  stages: DaemonSessionGoalStage[];
+}
+
 export interface DaemonWorkspaceSessionGoal extends GoalStateResponse {
   source: 'live' | 'persisted';
 }
@@ -4673,6 +4700,7 @@ export type {
 } from './settings-types.js';
 
 export type {
+  DaemonModelCatalog,
   DaemonModelConfiguration,
   DaemonModelConfigurationPatch,
   DaemonModelConfigurationPurpose,
@@ -5245,6 +5273,7 @@ export interface DaemonMidTurnMessageResult {
   accepted: boolean;
   messageId?: string;
   reason?: 'session_idle';
+  duplicate?: boolean;
 }
 
 export interface DaemonRemoveMidTurnMessageResult {
@@ -6639,3 +6668,18 @@ export type {
   AutofixFleetCollisionGroupSummary,
   PrWatchAuditPhase,
 } from './autofix-fleet-types.js';
+
+export type LocalFileActionRequest = {
+  path: string;
+  action: 'applications' | 'open' | 'reveal';
+  applicationId?: string;
+};
+export type LocalFileActionResult = {
+  opened?: boolean;
+  applications?: Array<{
+    id: string;
+    name: string;
+    icon?: string;
+    isDefault: boolean;
+  }>;
+};

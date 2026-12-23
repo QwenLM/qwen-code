@@ -626,6 +626,31 @@
           ],
           "additionalProperties": false,
           "description": "User-only Inbox Agent configuration. Off by default; independent of Inbox Autopilot."
+        },
+        "restartRecovery": {
+          "description": "Controlled opt-in automatic continuation of interrupted sessions after a qwen serve daemon restart. Disabled by default and fails closed when any settings file cannot be read or decoded. Honored from user, system, and system-defaults settings only — workspace settings cannot enable automatic continuation.",
+          "type": "object",
+          "properties": {
+            "autoContinue": {
+              "description": "Opt-in switch to automatically continue eligible interrupted sessions after a daemon restart. Defaults to false.",
+              "type": "boolean",
+              "default": false
+            },
+            "maxConcurrency": {
+              "description": "Maximum number of interrupted sessions automatically continued concurrently per workspace.",
+              "type": "number",
+              "default": 3,
+              "minimum": 1,
+              "maximum": 4
+            },
+            "cooldownMs": {
+              "description": "Delay in milliseconds after workspace activation before automatic continuation begins, and backoff interval when deferred by host load pressure.",
+              "type": "number",
+              "default": 5000,
+              "minimum": 0,
+              "maximum": 300000
+            }
+          }
         }
       }
     },
@@ -5969,6 +5994,11 @@
         },
         "streamingToolDispatch": {
           "description": "Start eligible local read-only tools (read_file, grep_search, glob, list_directory) on the event-bus kernel as soon as OpenAI Responses marks each call complete (response.output_item.done), instead of waiting for the full model stream to end. Stays off when tool lifecycle hooks, Mod tool hooks, managed remote execution, or finite headless tool budgets are active. Can be overridden via QWEN_CODE_ENABLE_STREAMING_TOOL_DISPATCH=1 or =0. A project `.env` or `settings.env` cannot set it.",
+          "type": "boolean",
+          "default": false
+        },
+        "goalStages": {
+          "description": "Enable persistent session-scoped stage tracking (task_create/task_update/task_list) for long-running Goals and surface stage progress, summaries, deliverables, and continuation controls in the Web Shell Workflow panel. Disabled by default; coexists with experimental.sessionWorkflow.",
           "type": "boolean",
           "default": false
         },

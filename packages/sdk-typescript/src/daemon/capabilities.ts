@@ -640,6 +640,7 @@ export const SERVE_CAPABILITY_REGISTRY = {
   // the tag so clients hide the Open-locally affordance instead of
   // surfacing a guaranteed launch failure.
   workspace_local_open: { since: 'v1' },
+  workspace_local_file_open: { since: 'v1' },
   // The daemon host can open a terminal window in a workspace directory
   // (`open -a Terminal` on macOS, wt.exe/cmd.exe on Windows, a common
   // terminal emulator on a Linux host with a display). Headless hosts omit
@@ -688,6 +689,7 @@ export const SERVE_CAPABILITY_REGISTRY = {
   // route from the legacy primary-workspace export capability.
   workspace_session_export: { since: 'v1' },
   workspace_session_bundle_export_v1: { since: 'v1' },
+  workspace_session_bundle_export_files_v1: { since: 'v1' },
   workspace_session_import_v1: { since: 'v1' },
   // Workspace-qualified full session export from archived persisted storage.
   // This remains independent from active export so older daemons cannot ignore
