@@ -370,6 +370,7 @@ export const EVENT_INBOX_MESSAGES_JA: Record<string, MessageEntry> = {
   'eventInbox.kind.sub_session_failed': 'サブセッションが失敗しました',
   'eventInbox.kind.turn_errored': 'ターンが失敗しました',
   'eventInbox.kind.daemon_issue': 'デーモンアラート',
+  'eventInbox.kind.main_ci_guard': 'ブランチ CI ガード',
   'eventInbox.kind.pr_attention': (v) =>
     `PR #${v?.['pr'] ?? ''} には対応が必要です`,
   'eventInbox.kind.sub_session_completed': 'サブセッションが完了しました',
@@ -404,6 +405,8 @@ export const EVENT_INBOX_MESSAGES_JA: Record<string, MessageEntry> = {
   'eventInbox.side.doneAndNext': '完了して次へ',
   'eventInbox.side.doneAndNextHint':
     'このイベントを完了にして次の項目に進む (Alt+E)',
+  'eventInbox.side.draftPr': (v) => `ドラフト PR #${v?.['pr'] ?? ''}`,
+  'eventInbox.side.ciRun': 'CI 実行',
   'eventInbox.side.ack': '完了',
   'eventInbox.side.ackHint': 'このイベントを完了にする',
   'eventInbox.side.stop': '停止',

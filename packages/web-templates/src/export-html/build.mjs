@@ -945,7 +945,15 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // Compact MCP summaries and EN/ZH-CN copy (#21771) merged with 3e38189d6985
 // measure 2,193,796 injected JS bytes on Node 22.23.5 (2,027,662 separate
 // CSS bytes). Keep the existing 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_193_796;
+// Merging main 20de5dd22840 (Japanese UI strings #21774/#22037/#22039,
+// desktop turn actions out of HTML export #22028, inbox scheduler #21958,
+// per-file diff panel #21660, model performance monitoring #21520,
+// auxiliary model settings #21619 and the rest of the batch) with this
+// branch's CI-guard catalog keys and interactive components outside the
+// document entry measures 2,207,371 injected JS bytes on Node 22.23.5 x64
+// (component CSS 2,034,231). FORBIDDEN_DOCUMENT_INPUTS passes. Re-track with
+// the same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_207_371;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
