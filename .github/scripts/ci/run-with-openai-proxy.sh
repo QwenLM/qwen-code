@@ -70,7 +70,8 @@ unset UPSTREAM_OPENAI_BASE_URL
 
 proxy_token="$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')"
 
-proxy_no_proxy="${NO_PROXY:+${NO_PROXY},}127.0.0.1,localhost,::1,${bind_host}"
+existing_no_proxy="${NO_PROXY:-${no_proxy:-}}"
+proxy_no_proxy="${existing_no_proxy:+${existing_no_proxy},}127.0.0.1,localhost,::1,${bind_host}"
 
 NODE_USE_ENV_PROXY=1 \
   PROXY_TOKEN="${proxy_token}" \
@@ -109,7 +110,7 @@ fi
 
 rm -f -- "${proxy_key}"
 
-base_no_proxy="${NO_PROXY:-127.0.0.1,localhost,::1}"
+base_no_proxy="${NO_PROXY:-${no_proxy:-127.0.0.1,localhost,::1}}"
 case ",${base_no_proxy}," in
   *",${client_host},"*) ;;
   *) base_no_proxy="${base_no_proxy},${client_host}" ;;

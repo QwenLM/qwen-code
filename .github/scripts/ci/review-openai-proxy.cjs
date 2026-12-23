@@ -88,19 +88,26 @@ function loadBundledUndici() {
   throw lastError;
 }
 
-if (process.env.HTTPS_PROXY || process.env.HTTP_PROXY) {
+const hasEgressProxy = Boolean(
+  process.env.HTTPS_PROXY ||
+    process.env.HTTP_PROXY ||
+    process.env.https_proxy ||
+    process.env.http_proxy,
+);
+const nativeEnvProxy =
+  (process.env.NODE_USE_ENV_PROXY === '1' ||
+    process.execArgv.includes('--use-env-proxy')) &&
+  process.allowedNodeEnvironmentFlags.has('--use-env-proxy');
+if (hasEgressProxy && (process.env.UNDICI_MODULE || !nativeEnvProxy)) {
   try {
     // npm is bundled with Node; its pinned Undici supplies Node fetch's proxy
-    // dispatcher when native env proxy is not enabled.
+    // dispatcher when native env proxy is not enabled (or when explicitly
+    // overridden via UNDICI_MODULE).
     const { EnvHttpProxyAgent, setGlobalDispatcher } = loadBundledUndici();
     setGlobalDispatcher(new EnvHttpProxyAgent());
   } catch (error) {
     // Node >=22.21 supports native env proxy via NODE_USE_ENV_PROXY=1 when
     // npm's bundled undici path is absent (e.g. disposable or ECS runners).
-    const nativeEnvProxy =
-      (process.env.NODE_USE_ENV_PROXY === '1' ||
-        process.execArgv.includes('--use-env-proxy')) &&
-      process.allowedNodeEnvironmentFlags.has('--use-env-proxy');
     if (!nativeEnvProxy) {
       console.error('Cannot configure proxy egress:', error.message);
       process.exit(1);

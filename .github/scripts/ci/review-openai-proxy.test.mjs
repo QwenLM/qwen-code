@@ -745,6 +745,8 @@ test('run-with-openai-proxy.sh enables NODE_USE_ENV_PROXY for egress when bundle
     status: res.status,
     body: await res.text(),
     nodeUseEnvProxy: process.env.NODE_USE_ENV_PROXY ?? null,
+    noProxy: process.env.NO_PROXY ?? null,
+    lowerNoProxy: process.env.no_proxy ?? null,
   }));
 })().catch((e) => { console.error(e); process.exit(1); });
 `,
@@ -753,15 +755,16 @@ test('run-with-openai-proxy.sh enables NODE_USE_ENV_PROXY for egress when bundle
     const env = {
       ...process.env,
       TMPDIR: dir,
-      HTTP_PROXY: `http://127.0.0.1:${forwardPort}`,
-      NO_PROXY: 'internal.invalid',
+      http_proxy: `http://127.0.0.1:${forwardPort}`,
+      no_proxy: 'internal.invalid',
       UNDICI_MODULE: join(dir, 'missing-undici'),
       UPSTREAM_OPENAI_API_KEY: 'real-upstream-secret',
       UPSTREAM_OPENAI_BASE_URL: 'http://upstream.invalid/v1',
     };
+    delete env.HTTP_PROXY;
     delete env.HTTPS_PROXY;
     delete env.https_proxy;
-    delete env.http_proxy;
+    delete env.NO_PROXY;
     delete env.ALL_PROXY;
     delete env.all_proxy;
     delete env.NODE_USE_ENV_PROXY;
@@ -784,6 +787,8 @@ test('run-with-openai-proxy.sh enables NODE_USE_ENV_PROXY for egress when bundle
     assert.equal(out.status, 200);
     assert.equal(out.body, '{"via":"env-proxy"}');
     assert.equal(out.nodeUseEnvProxy, null);
+    assert.match(out.noProxy, /internal\.invalid/);
+    assert.match(out.lowerNoProxy, /internal\.invalid/);
     assert.equal(proxyHits.length, 1);
     assert.match(proxyHits[0], /upstream\.invalid/);
     assert.deepEqual(upstreamHits, [
