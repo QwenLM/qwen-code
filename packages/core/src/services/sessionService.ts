@@ -5198,17 +5198,6 @@ export class SessionService {
     }
   }
 
-  private collectSessionArtifactSnapshots(
-    filePath: string,
-    sessionId: string,
-  ): Promise<PersistedSessionArtifact[]> {
-    return collectSessionArtifactSnapshotsForDeletion(
-      filePath,
-      sessionId,
-      this.storage.getRuntimeBaseDir(),
-    );
-  }
-
   private async removeSessionTranscripts(
     sessionId: string,
     options: RemoveSessionOptions = {},
@@ -5311,9 +5300,10 @@ export class SessionService {
       const artifactSnapshots: PersistedSessionArtifact[] = [];
       for (const identity of physicalSnapshot.identities) {
         artifactSnapshots.push(
-          ...(await this.collectSessionArtifactSnapshots(
+          ...(await collectSessionArtifactSnapshotsForDeletion(
             identity.filePath,
             sessionId,
+            this.storage.getRuntimeBaseDir(),
           )),
         );
         const prepared = await this.prepareUsageSalvageBestEffort(

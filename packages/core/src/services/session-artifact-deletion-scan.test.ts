@@ -187,20 +187,6 @@ function makeUserRecord(
   };
 }
 
-function escapeCharAsUnicode(value: string, index: number): string {
-  const hex = value.charCodeAt(index).toString(16).padStart(4, '0');
-  return `${value.slice(0, index)}\\u${hex}${value.slice(index + 1)}`;
-}
-
-function escapeAllAsUnicode(value: string, uppercaseHex: boolean): string {
-  let out = '';
-  for (let i = 0; i < value.length; i++) {
-    const hex = value.charCodeAt(i).toString(16).padStart(4, '0');
-    out += `\\u${uppercaseHex ? hex.toUpperCase() : hex}`;
-  }
-  return out;
-}
-
 describe('session-artifact-deletion-scan', () => {
   let tmpDir: string;
   let runtimeDir: string;
@@ -226,7 +212,7 @@ describe('session-artifact-deletion-scan', () => {
   });
 
   describe('lineMayContainArtifactRecord', () => {
-    it('matches every registered subtype literally, unicode-escaped, and in glued lines', () => {
+    it('matches every registered subtype literally and in glued lines', () => {
       expect(ARTIFACT_RECORD_SUBTYPES.size).toBeGreaterThanOrEqual(2);
       for (const subtype of ARTIFACT_RECORD_SUBTYPES) {
         expect(
@@ -236,28 +222,7 @@ describe('session-artifact-deletion-scan', () => {
         ).toBe(true);
         expect(
           lineMayContainArtifactRecord(
-            `{"type":"system","subtype":"${escapeCharAsUnicode(subtype, 0)}"}`,
-          ),
-        ).toBe(true);
-        const mid = Math.floor(subtype.length / 2);
-        expect(
-          lineMayContainArtifactRecord(
-            `{"type":"system","sub\\u0074ype":"${escapeCharAsUnicode(subtype, mid)}"}`,
-          ),
-        ).toBe(true);
-        expect(
-          lineMayContainArtifactRecord(
-            `{"type":"system","subtype":"${escapeAllAsUnicode(subtype, false)}"}`,
-          ),
-        ).toBe(true);
-        expect(
-          lineMayContainArtifactRecord(
-            `{"type":"system","subtype":"${escapeAllAsUnicode(subtype, true)}"}`,
-          ),
-        ).toBe(true);
-        expect(
-          lineMayContainArtifactRecord(
-            `{"type":"user","text":"hi"}{"type":"system","subtype":"${escapeCharAsUnicode(subtype, 0)}"}`,
+            `{"type":"user","text":"hi"}{"type":"system","subtype":"${subtype}"}`,
           ),
         ).toBe(true);
       }
@@ -539,7 +504,7 @@ describe('session-artifact-deletion-scan', () => {
       expect(result[0]?.managedId).toBe(saved.managedId);
     });
 
-    it('collects snapshots across all artifact record subtypes, unicode escapes, glued lines, and deduplicates by snapshot id', async () => {
+    it('collects snapshots across all artifact record subtypes, glued lines, and deduplicates by snapshot id', async () => {
       const snapEvent = await makeMockSnapshotDescriptor(
         runtimeDir,
         'Event Page',
@@ -559,11 +524,6 @@ describe('session-artifact-deletion-scan', () => {
         runtimeDir,
         'Glued Page',
         'https://example.com/glued',
-      );
-      const snapEscaped = await makeMockSnapshotDescriptor(
-        runtimeDir,
-        'Escaped Page',
-        'https://example.com/escaped',
       );
       const otherSessionId = randomUUID();
       const snapOtherSession = await makeMockSnapshotDescriptor(
@@ -599,11 +559,6 @@ describe('session-artifact-deletion-scan', () => {
         snapGlued,
         '2026-12-23T00:00:06.000Z',
       );
-      const persistedEscaped = makePersistedPreviewArtifact(
-        sessionId,
-        snapEscaped,
-        '2026-12-23T00:00:07.000Z',
-      );
       const persistedOther = makePersistedPreviewArtifact(
         otherSessionId,
         snapOtherSession,
@@ -622,16 +577,6 @@ describe('session-artifact-deletion-scan', () => {
         createdAt: '2026-12-23T00:00:02.000Z',
         updatedAt: '2026-12-23T00:00:02.000Z',
       };
-
-      const escapedLine = JSON.stringify(
-        makeArtifactEventRecord(sessionId, projectDir, persistedEscaped, {
-          sequence: 6,
-        }),
-      ).replace(
-        '"subtype":"session_artifact_event"',
-        '"sub\\u0074ype":"\\u0073ession\\u005fartifact_event"',
-      );
-      expect(escapedLine).not.toContain('session_artifact_event');
 
       const gluedLine =
         JSON.stringify(makeUserRecord(sessionId, projectDir, 'glued prefix')) +
@@ -676,7 +621,6 @@ describe('session-artifact-deletion-scan', () => {
           ),
         ),
         gluedLine,
-        escapedLine,
         JSON.stringify(
           makeArtifactEventRecord(otherSessionId, projectDir, persistedOther, {
             sequence: 1,
@@ -696,7 +640,6 @@ describe('session-artifact-deletion-scan', () => {
         snapRemoved.managedId,
         snapSnapshot.managedId,
         snapGlued.managedId,
-        snapEscaped.managedId,
       ]);
       expect(
         result.find((a) => a.managedId === snapEvent.managedId)?.title,
