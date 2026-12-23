@@ -7,7 +7,7 @@
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   AUTO_SKILL_ARCHIVE_AFTER_MS,
   AUTO_SKILL_CURATOR_PROCESS_COOLDOWN_MS,
@@ -739,9 +739,13 @@ describe('auto-skill curator', () => {
   it('skips lock creation when empty and cools down repeat runs per projectRoot', async () => {
     resetAutoSkillCuratorCooldownForTesting();
     await fs.mkdir(qwenPath('skills'), { recursive: true });
+    const { default: lockfile } = await import('proper-lockfile');
+    const lockSpy = vi.spyOn(lockfile, 'lock');
 
     const first = await maybeRunAutoSkillCurator(projectRoot, now);
     expect(first).toEqual({ status: 'seeded', checked: 0 });
+    expect(lockSpy).not.toHaveBeenCalled();
+    lockSpy.mockRestore();
     await expect(fs.lstat(qwenPath('skill-curator.lock'))).rejects.toThrow();
 
     // Plant a corrupt state file that would throw if readState touched disk.

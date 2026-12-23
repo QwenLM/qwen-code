@@ -19,6 +19,8 @@ import {
   resetHomeEnvBootstrapForTesting,
 } from '@qwen-code/settings/config/environment.js';
 import { LoadedSettings, loadSettings } from '../../config/settings.js';
+import { clearSettingsCacheForTesting } from '../../config/settings-cache.js';
+import { loadSessionSettings } from '../workspace-settings.js';
 import {
   AcpWorkspaceSessionCache,
   reconcileSessionHooksBeforePublish,
@@ -439,9 +441,10 @@ describe('workspace session cache review regressions', () => {
       getDisableAllHooks: () => false,
       // Direct file save while the hook reload is awaited; no revision bump.
       setDisableAllHooks: vi.fn(async () => {
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 15);
         fs.writeFileSync(
           path.join(workspace, '.qwen', 'settings.json'),
-          JSON.stringify(prefs(256000)),
+          JSON.stringify(prefs(2560000)),
         );
       }),
       usesWorkspaceModelPreferences: () => true,
@@ -462,7 +465,7 @@ describe('workspace session cache review regressions', () => {
         model?.preferences?.['qwen-oauth/qwen3-coder-plus']?.contextWindow ?? 0,
       );
     });
-    expect(applied).toEqual([256000]);
+    expect(applied).toEqual([2560000]);
   });
 });
 
@@ -805,5 +808,112 @@ describe('env re-expansion parity against workspace .env under settings reuse', 
     expect(
       cache.isSettingsFilesUnchanged(hookOnlySettings, hookOnlySnapshot),
     ).toBe(true);
+  });
+
+  it('does not trust a cached session settings snapshot when the file changed after load', () => {
+    clearSettingsCacheForTesting();
+    const workspaceSettingsPath = path.join(wsDir, '.qwen', 'settings.json');
+    const writeContextWindow = (contextWindow: number) =>
+      fs.writeFileSync(
+        workspaceSettingsPath,
+        JSON.stringify({
+          $version: 4,
+          model: {
+            preferences: { 'qwen-oauth/qwen3-coder-plus': { contextWindow } },
+          },
+        }),
+      );
+    writeContextWindow(128000);
+    const settings = loadSessionSettings(wsDir, wsDir);
+    expect(
+      settings.merged.model?.preferences?.['qwen-oauth/qwen3-coder-plus']
+        ?.contextWindow,
+    ).toBe(128000);
+    // Save lands after loadSettingsCached read the old value, before capture.
+    writeContextWindow(2560000);
+    const cache = new AcpWorkspaceSessionCache();
+    const revisions = {
+      providerReloadRevision: 0,
+      generatedUiReloadRevision: 0,
+      hooksReloadRevision: 0,
+      modelPreferencesReloadRevision: 0,
+    };
+    const snapshot = cache.captureSettingsSnapshot(settings, wsDir, revisions);
+    expect(snapshot.settingsFilesStamp).toBeUndefined();
+    expect(cache.isSettingsFilesUnchanged(settings, snapshot)).toBe(false);
+
+    const fresh = loadSessionSettings(wsDir, wsDir);
+    expect(
+      fresh.merged.model?.preferences?.['qwen-oauth/qwen3-coder-plus']
+        ?.contextWindow,
+    ).toBe(2560000);
+    const freshSnapshot = cache.captureSettingsSnapshot(
+      fresh,
+      wsDir,
+      revisions,
+    );
+    expect(freshSnapshot.settingsFilesStamp).toBeDefined();
+    expect(cache.isSettingsFilesUnchanged(fresh, freshSnapshot)).toBe(true);
+  });
+
+  it('re-reads when a fallback load save lands after stampAfter before the loaded stamp', async () => {
+    const cache = new AcpWorkspaceSessionCache();
+    const prefs = (contextWindow: number) => ({
+      model: {
+        preferences: { 'qwen-oauth/qwen3-coder-plus': { contextWindow } },
+      },
+    });
+    fs.writeFileSync(
+      path.join(wsDir, '.qwen', 'settings.json'),
+      JSON.stringify(prefs(128000)),
+    );
+    const settings = loadSettings(wsDir, {
+      preserveInvalidWorkspaceSettings: true,
+    });
+    const originalStampForLoad = cache.getSettingsFilesStampForLoad.bind(cache);
+    let stampCalls = 0;
+    vi.spyOn(cache, 'getSettingsFilesStampForLoad').mockImplementation(
+      (loaded, loadDir) => {
+        const stamp = originalStampForLoad(loaded, loadDir);
+        stampCalls += 1;
+        if (stampCalls === 2) {
+          fs.writeFileSync(
+            path.join(wsDir, '.qwen', 'settings.json'),
+            JSON.stringify(prefs(2560000)),
+          );
+        }
+        return stamp;
+      },
+    );
+    const config = {
+      getTargetDir: () => wsDir,
+      storage: { getProjectRoot: () => wsDir },
+      getHookSystem: () => undefined,
+      isHookSystemInitializing: () => false,
+      getBareMode: () => false,
+      isSafeMode: () => false,
+      getTopTierMcpServers: () => ({}),
+      setHooksFromSettings: vi.fn(),
+      setProjectHooksApproval: vi.fn(),
+      getDisableAllHooks: () => false,
+      setDisableAllHooks: vi.fn().mockResolvedValue(undefined),
+      usesWorkspaceModelPreferences: () => true,
+    } as unknown as Config;
+
+    const handle = await reconcileSessionHooksBeforePublish({
+      config,
+      settings,
+      workspaceSessionCache: cache,
+      settingsSnapshot: undefined,
+      currentHooksReloadRevision: 0,
+      getModelPreferencesReloadRevision: () => 0,
+    });
+    const applied: number[] = [];
+    handle.applyModelPreferences((model) => {
+      applied.push(
+        model?.preferences?.['qwen-oauth/qwen3-coder-plus']?.contextWindow ?? 0,
+      );
+    });
+    expect(applied).toEqual([2560000]);
   });
 });

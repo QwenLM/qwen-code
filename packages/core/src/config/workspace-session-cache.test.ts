@@ -214,4 +214,55 @@ describe('workspace auto-memory index cache', () => {
     await read();
     expect(publish).toHaveBeenCalledTimes(1);
   });
+
+  it('does not cache when a valid-JSON invalid cursor needs repair and repair fails', async () => {
+    const owner = { cwd: workspace, memoryBaseDir: getMemoryBaseDir() };
+    const memoryRoot = getAutoMemoryRoot(workspace, owner);
+    const stateDir = path.dirname(memoryRoot);
+    fs.mkdirSync(memoryRoot, { recursive: true });
+    fs.writeFileSync(getAutoMemoryIndexPath(workspace, owner), 'stale\n');
+    const updatedAt = new Date().toISOString();
+    fs.writeFileSync(
+      path.join(stateDir, 'meta.json'),
+      JSON.stringify({
+        version: 1,
+        createdAt: updatedAt,
+        updatedAt,
+        legacyMemoryImport: 'empty',
+      }),
+    );
+    const cursor = path.join(stateDir, 'extract-cursor.json');
+    for (const raw of [
+      JSON.stringify({}),
+      JSON.stringify({ updatedAt: 123 }),
+    ]) {
+      fs.writeFileSync(cursor, raw);
+      const publish = vi.fn();
+      const repair = vi
+        .spyOn(indexer, 'recoverProjectMemoryIndex')
+        .mockRejectedValueOnce(new Error('busy'));
+      try {
+        const result = await readAutoMemoryIndicesWithWorkspaceCache({
+          projectRoot: workspace,
+          owner,
+          runtimeBaseDir: qwenHome,
+          loadReason: 'session_start',
+          legacyNotice: createLegacyProjectMemoryNoticeSlot(),
+          workspaceSessionCache: {
+            getExtensionSnapshot: () => undefined,
+            setExtensionSnapshot: vi.fn(),
+            setAutoMemoryIndexSnapshot: publish,
+          },
+          onProjectReadError: (error) => {
+            throw error;
+          },
+        });
+        expect(result.managedAutoMemoryIndexRead?.content).toBe('stale\n');
+        expect(repair).toHaveBeenCalled();
+        expect(publish).not.toHaveBeenCalled();
+      } finally {
+        repair.mockRestore();
+      }
+    }
+  });
 });

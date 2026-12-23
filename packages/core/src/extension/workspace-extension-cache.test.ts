@@ -914,7 +914,7 @@ describe('workspace extension cache review regressions (round 3)', () => {
         )(file, ...rest);
         // Rewrite immediately after the read returned the v1 bytes.
         if (path.basename(String(file)) === 'mcp.json') {
-          writeMcp('mcp-v2');
+          writeMcp('mcp-v2-longer');
         }
         return result;
       })()) as unknown as typeof fs.promises.readFile);

@@ -17,6 +17,7 @@ import {
   getUserAutoMemoryIndexPath,
   type ProjectMemoryOwner,
 } from '../memory/paths.js';
+import { readProjectMemoryCursor } from '../memory/project-commit.js';
 import {
   readAutoMemoryIndexWithStats,
   readUserAutoMemoryIndexWithStats,
@@ -110,14 +111,15 @@ function sameAutoMemoryStamps(
   );
 }
 
-function isProjectIndexRebuildPending(cursorPath: string): boolean {
+async function isProjectIndexRebuildPending(
+  memoryRoot: string,
+  owner: ProjectMemoryOwner,
+): Promise<boolean> {
   try {
-    const raw = JSON.parse(fs.readFileSync(cursorPath, 'utf-8')) as {
-      projectIndexRebuildPending?: unknown;
-    };
-    return raw?.projectIndexRebuildPending === true;
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code !== 'ENOENT';
+    const cursor = await readProjectMemoryCursor(memoryRoot, owner);
+    return cursor?.projectIndexRebuildPending === true;
+  } catch {
+    return true;
   }
 }
 
@@ -264,7 +266,7 @@ export async function readAutoMemoryIndicesWithWorkspaceCache(params: {
       projectStamps &&
       sameAutoMemoryStamps(projectStampsBefore, projectStamps) &&
       !legacyRootExists &&
-      !isProjectIndexRebuildPending(cursorPath) &&
+      !(await isProjectIndexRebuildPending(projectMemoryRoot, owner)) &&
       (process.env['QWEN_CODE_MEMORY_LOCAL'] === '1' ||
         (metaStamp !== undefined && metaStamp !== 'missing'))
     ) {

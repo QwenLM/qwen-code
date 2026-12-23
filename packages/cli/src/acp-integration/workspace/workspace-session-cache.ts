@@ -4,7 +4,6 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
@@ -27,6 +26,11 @@ import {
   findEnvFiles,
   getProcessEnvWriteGeneration,
 } from '../../config/environment.js';
+import {
+  computeSettingsPathsStamp,
+  getLoadedSettingsFilesStamp,
+  statPathStamp,
+} from '../../config/settings-files-stamp.js';
 import { isGeneratedUiSettingEnabled } from '../../config/generated-ui-settings.js';
 import { applyHooksReload } from '../../config/hot-reload.js';
 import { LoadedSettings, SettingScope } from '../../config/settings.js';
@@ -54,22 +58,6 @@ export interface SessionSettingsSnapshotState
   extends SessionSettingsReloadRevisions {
   readonly settingsLoadDir: string;
   readonly settingsFilesStamp: string | undefined;
-}
-
-function statPathStamp(targetPath: string): string | undefined {
-  try {
-    const st = fs.statSync(targetPath, { bigint: true });
-    if (typeof st.ctimeNs !== 'bigint') {
-      return undefined;
-    }
-    return `${st.isDirectory() ? 'd' : 'f'}:${st.dev}:${st.ino}:${st.size}:${st.mtimeNs}:${st.ctimeNs}`;
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException)?.code;
-    if (code === 'ENOENT' || code === 'ENOTDIR') {
-      return 'missing';
-    }
-    return undefined;
-  }
 }
 
 function isRealLoadedSettings(settings: LoadedSettings): boolean {
@@ -119,20 +107,6 @@ function hookSettingsHaveEnvReferences(settings: LoadedSettings): boolean {
   return settingsObjectsForEnvScan(settings).some((obj) =>
     containsEnvReference(obj['hooks']),
   );
-}
-
-function computeSettingsPathsStamp(
-  paths: readonly string[],
-): string | undefined {
-  const parts: string[] = [];
-  for (const filePath of paths) {
-    const stamp = statPathStamp(filePath);
-    if (stamp === undefined) {
-      return undefined;
-    }
-    parts.push(`${path.resolve(filePath)}=${stamp}`);
-  }
-  return parts.join('|');
 }
 
 function settingsFilePathsForLoad(
@@ -312,10 +286,26 @@ export class AcpWorkspaceSessionCache implements WorkspaceSessionCache {
     settingsLoadDir: string,
     revisions: SessionSettingsReloadRevisions,
   ): SessionSettingsSnapshotState {
+    let settingsFilesStamp = computeSettingsFilesStamp(settings);
+    const recorded = getLoadedSettingsFilesStamp(settings);
+    if (recorded.recorded) {
+      const currentPaths = settingsFilePathsForLoad(settings, settingsLoadDir);
+      const currentStamp =
+        currentPaths === undefined
+          ? undefined
+          : computeSettingsPathsStamp(currentPaths);
+      if (
+        recorded.stamp === undefined ||
+        currentStamp === undefined ||
+        currentStamp !== recorded.stamp
+      ) {
+        settingsFilesStamp = undefined;
+      }
+    }
     return {
       ...revisions,
       settingsLoadDir: path.resolve(settingsLoadDir),
-      settingsFilesStamp: computeSettingsFilesStamp(settings),
+      settingsFilesStamp,
     };
   }
 
@@ -733,11 +723,11 @@ export async function reconcileSessionHooksBeforePublish(params: {
         workspaceRoot,
       );
       const loaded = loadRequestSettings(workspaceRoot);
+      const loadedStamp = workspaceSessionCache.getSettingsFilesStamp(loaded);
       const stampAfter = workspaceSessionCache.getSettingsFilesStampForLoad(
         settings,
         workspaceRoot,
       );
-      const loadedStamp = workspaceSessionCache.getSettingsFilesStamp(loaded);
       postConfigRequestSettings = {
         settings: loaded,
         modelPreferencesRevision: revision,
