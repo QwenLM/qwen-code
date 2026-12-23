@@ -852,6 +852,16 @@ export function McpAppRuntime({
         import.meta.env.MODE !== 'transcript' &&
         retained && (
           <GeneratedUiCardMenu
+            // Saved frames may still have Stop in this corner. Host loading
+            // and fallback text also need the space above the frame.
+            overlay={
+              appReady &&
+              !error &&
+              display.html.includes(
+                '<meta name="qwen-generated-ui-menu-corner" content="reserved"',
+              )
+            }
+            getSignal={retained.getSignal}
             resetNotice={t(
               viewStateHost
                 ? 'mcpApp.generatedUi.resetNotice'

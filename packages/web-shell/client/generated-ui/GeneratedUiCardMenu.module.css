@@ -1,3 +1,9 @@
+.menuRow {
+  display: flex;
+  justify-content: flex-end;
+  padding: 6px 8px 0;
+}
+
 /* Physical side: the card frame below always lays its title out left to
    right, whatever the page direction, and keeps this corner clear. */
 .menu {

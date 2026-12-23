@@ -247,6 +247,7 @@ async function openCards(
     dataMode = false,
     holdInit = false,
     history = false,
+    savedAppHtml = appHtml,
   } = {},
 ) {
   await page.setViewportSize({ width: history ? 1600 : 1280, height: 900 });
@@ -308,7 +309,7 @@ async function openCards(
               requiredFeature: 'generated-ui',
               serverName: 'generated-ui',
               resourceUri,
-              html: appHtml,
+              html: savedAppHtml,
               toolResult,
               toolArguments: input,
               fallbackText: input.summary,
@@ -1373,6 +1374,33 @@ test('identical content from different tool calls has separate activations and s
   expect(daemon.promptRequests()).toHaveLength(0);
 });
 
+test('the reset menu leaves room for Stop in a saved frame', async ({
+  page,
+}, testInfo) => {
+  // The recorded frame had its own right-aligned Stop and no reserved corner.
+  const savedAppHtml = appHtml
+    .replace(/<meta name="qwen-generated-ui-menu-corner"[^>]*>/, '')
+    .replace(
+      '</header>',
+      '<button style="position:absolute;top:12px;right:14px">Stop</button></header>',
+    );
+  const { app, cards, probe } = await openCards(page, testInfo, {
+    savedAppHtml,
+  });
+  const before = await probe.snapshot(app());
+  const stop = app().getByRole('button', { name: 'Stop', exact: true });
+  await cards.first().hover();
+  const bounds = (await stop.boundingBox())!;
+  await stop.click({ position: { x: bounds.width - 6, y: bounds.height / 2 } });
+  await page
+    .getByTestId('mcp-app')
+    .getByRole('button', { name: 'More actions', exact: true })
+    .click();
+  await page.getByRole('menuitem', { name: 'Reset view', exact: true }).click();
+  await expect(app().locator('#status')).toHaveAttribute('data-state', 'ready');
+  expect((await probe.snapshot(app())).realm.id).not.toBe(before.realm.id);
+});
+
 test('a failed card stays failed across parking until an explicit host reset @smoke', async ({
   page,
 }, testInfo) => {
@@ -1510,29 +1538,41 @@ test('a main card hidden by Settings loses host authority and keeps its runtime 
   page,
 }, testInfo) => {
   const { app, cards, probe, daemon } = await openCards(page, testInfo);
+  const home = page
+    .locator('[data-web-shell-navigation-rail]')
+    .getByRole('button', { name: 'Home', exact: true });
+  await openNavigationPage(page, 'Settings');
+  await home.click();
   await cards.first().scrollIntoViewIfNeeded();
   await app().frameLocator('#view').locator('#rate').fill('29');
   const before = await probe.snapshot(app());
-  await openNavigationPage(page, 'Settings');
-  await expect(page.getByTestId('inline-panel')).toHaveAttribute(
-    'aria-label',
-    'Settings',
-  );
+  const more = page
+    .getByTestId('mcp-app')
+    .getByRole('button', { name: 'More actions', exact: true });
+  await more.focus();
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('menu')).toBeVisible();
+  await page.goBack();
+  const settings = page.getByTestId('inline-panel');
+  await expect(settings).toHaveAttribute('aria-label', 'Settings');
   await expect(cards).toHaveCount(1);
   await expect(cards).toBeHidden();
+  await expect(page.getByRole('menu', { includeHidden: true })).toHaveCount(0);
+  const modifiedOnly = settings.getByRole('button', { name: /^Modified only/ });
+  await modifiedOnly.click();
+  await expect(modifiedOnly).toHaveAttribute('aria-pressed', 'true');
   const response = await appRpc(app(), 'ui/message', hiddenMessage);
   await testInfo.attach('hidden-main-card-rpc', {
     body: JSON.stringify({ destination: 'Settings', response }),
     contentType: 'application/json',
   });
   expect(response.result?.isError).toBe(true);
-  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(
+    page.getByRole('dialog', { name: 'Review App message' }),
+  ).toHaveCount(0);
   expect(daemon.promptRequests()).toHaveLength(0);
   expect(await probe.snapshot(app())).toEqual(before);
-  await page
-    .locator('[data-web-shell-navigation-rail]')
-    .getByRole('button', { name: 'Home', exact: true })
-    .click();
+  await home.click();
   await cards.first().scrollIntoViewIfNeeded();
   expect(await probe.snapshot(app())).toEqual(before);
   await expect(app().frameLocator('#view').locator('#rate')).toHaveValue('29');

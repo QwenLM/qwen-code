@@ -58,7 +58,12 @@ test.afterAll(async () => {
   await sandbox?.close();
 });
 
-async function openCards(page: Page, testInfo: TestInfo, count = 1) {
+async function openCards(
+  page: Page,
+  testInfo: TestInfo,
+  count = 1,
+  cardInput = input,
+) {
   const scenario = createWebShellDaemonScenario({
     state: { _meta: { generatedUi: { version: 1, enabled: true } } },
     events: [
@@ -67,7 +72,7 @@ async function openCards(page: Page, testInfo: TestInfo, count = 1) {
         toolCallEvent(
           `generated-${index}`,
           'mcp__generated-ui__generated_ui_show',
-          input,
+          cardInput,
           {
             id: index + 2,
             rawOutput: {
@@ -76,9 +81,12 @@ async function openCards(page: Page, testInfo: TestInfo, count = 1) {
               serverName: 'generated-ui',
               resourceUri,
               html: appHtml,
-              toolResult,
-              toolArguments: input,
-              fallbackText: input.summary,
+              toolResult:
+                cardInput === input
+                  ? toolResult
+                  : sandbox.createShowResult(cardInput),
+              toolArguments: cardInput,
+              fallbackText: cardInput.summary,
             },
           },
         ),
@@ -149,6 +157,52 @@ function parameters(text: string): SnapshotMessage {
 }
 
 const contextTag = 'Interactive view values: Parameter continuation fixture';
+
+test('the stale-update notice cannot swallow the first Continue click', async ({
+  page,
+}, testInfo) => {
+  const { app, daemon } = await openCards(page, testInfo, 1, {
+    ...input,
+    html: '<input id="first"><input id="second"><output id="result"></output>',
+    css: 'input { display: block; }',
+    javascript:
+      'ui.on("first", "input", () => ui.text("result", "updated"));' +
+      'ui.on("second", "change", () => ui.text("result", "settled"));',
+  });
+  const view = app().frameLocator('#view');
+  // Change both fields within one task so the first Worker round goes stale.
+  await view.locator('#first').evaluate((first) => {
+    const doc = first.ownerDocument;
+    (first as HTMLInputElement).focus();
+    doc.execCommand('insertText', false, '7');
+    doc.querySelector<HTMLInputElement>('#second')!.focus();
+    doc.execCommand('insertText', false, '8');
+  });
+  await expect(app().locator('#notice')).toContainText('earlier parameters');
+  await expect(view.locator('#second')).toBeFocused();
+  const button = app().locator('#continue-analysis');
+  await button.scrollIntoViewIfNeeded();
+  const bounds = (await button.boundingBox())!;
+  // Use fixed pointer coordinates so a moving button cannot be retargeted.
+  await page.mouse.click(
+    bounds.x + bounds.width / 2,
+    bounds.y + bounds.height / 2,
+  );
+  await expect(app().locator('#continuation-status')).toHaveAttribute(
+    'data-state',
+    'accepted',
+  );
+  expect(daemon.promptRequests()).toHaveLength(1);
+  const request = daemon.promptRequests()[0];
+  const text = (request.body as { prompt: Array<{ text: string }> }).prompt[0]
+    .text;
+  expect(parameters(text).snapshot.inputs).toEqual({
+    first: { value: '7', checked: false },
+    second: { value: '8', checked: false },
+  });
+  await expect(view.locator('#result')).toHaveText('settled');
+  await expect(app().locator('#notice')).toBeHidden();
+});
 
 test('sends current parameters directly and offers them to the next message @smoke', async ({
   page,
