@@ -34,6 +34,26 @@ export const OAUTH_SESSION_MESSAGES_EN: Record<string, MessageEntry> = {
     'Your sign-in session expired or was revoked. Sign in again to continue.',
   'daemon.connection.relogin': 'Sign in again',
 };
+export const OAUTH_SESSION_MESSAGES_JA: Record<string, MessageEntry> = {
+  'oauthSession.title': 'OAuth ログインセッション',
+  'oauthSession.description':
+    'サードパーティの OAuth を通じて発行された、サインイン済みのブラウザセッション。',
+  'oauthSession.signedInAs': 'サインイン中のアカウント',
+  'oauthSession.viaBearer':
+    'このタブはベアラートークンで認証されています。アクティブな OAuth ブラウザセッションを以下に示します。',
+  'oauthSession.currentDevice': '現在のセッション',
+  'oauthSession.signOut': 'サインアウト',
+  'oauthSession.signOutOthers': '他のセッションからサインアウト',
+  'oauthSession.revoke': '取り消し',
+  'oauthSession.noSessions':
+    'アクティブな OAuth ブラウザセッションはありません。',
+  'oauthSession.actionFailed': 'OAuth セッションを更新できませんでした。',
+  'oauthSession.provider': 'プロバイダー',
+  'oauthSession.expiresAt': '有効期限',
+  'daemon.connection.oauthSessionExpired':
+    'サインインセッションの有効期限が切れたか、取り消されました。続行するには再度サインインしてください。',
+  'daemon.connection.relogin': '再度サインイン',
+};
 
 export const OAUTH_SESSION_MESSAGES_ZH: Record<string, MessageEntry> = {
   'oauthSession.title': 'OAuth 登录会话',

@@ -3894,6 +3894,7 @@ export function createServeApp(
       mutate,
       safeBody,
       persistSetting,
+      persistSettings: deps.persistSettings,
       syncAuxModel: (scope, key, routeLabel) =>
         syncModelProvidersRuntime(`${routeLabel} ${key}`, scope),
       updateSessionWorkflow: (enabled) =>

@@ -15,6 +15,13 @@ export const WORKSPACE_PRS_S1_MESSAGES_EN: Record<string, MessageEntry> = {
   'githubPrs.updatedAt': (v) => `Updated ${v?.['time'] ?? ''}`,
   'githubPrs.refreshFailed': 'Failed to refresh pull requests',
 };
+export const WORKSPACE_PRS_S1_MESSAGES_JA: Record<string, MessageEntry> = {
+  'githubPrs.refresh': '更新',
+  'githubPrs.refreshing': '更新中…',
+  'githubPrs.retry': '再試行',
+  'githubPrs.updatedAt': (v) => `更新: ${v?.['time'] ?? ''}`,
+  'githubPrs.refreshFailed': 'プルリクエストを更新できませんでした',
+};
 
 export const WORKSPACE_PRS_S1_MESSAGES_ZH: Record<string, MessageEntry> = {
   'githubPrs.refresh': '刷新',
