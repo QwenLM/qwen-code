@@ -10562,13 +10562,13 @@ async function runQwenServeImpl(
       ): Promise<void> => {
         const error = err instanceof Error ? err : new Error(String(err));
         markServeAppStartupFailed(error);
+        sessionPrRefreshGeneration += 1; // Cancel pending refresh before await.
         // Terminal startup failure: stop the standby pool and its pending
         // warmup timer so a daemon that will never serve parks no child.
         managedStandbyPool?.killAllSync();
         if (runtimeStartupSettled) {
           await disposeRuntimeAppResources(runtimeApp ?? runtimeAppForCleanup);
-          await historyOwners.afterFailedStartup(bridgeForCleanup);
-          return;
+          return historyOwners.afterFailedStartup(bridgeForCleanup);
         }
         runtimeStartupSettled = true;
         workerStopped = undefined;
