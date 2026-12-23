@@ -15,6 +15,7 @@ import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { GitWorktreeService } from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
 import { stableSessionArtifactId } from '@qwen-code/qwen-code-core/services/session-artifact-persistence.js';
 import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
+import { SessionTranscriptReader } from '@qwen-code/qwen-code-core/services/session-transcript-reader.js';
 import { SessionOrganizationService } from '@qwen-code/qwen-code-core/services/session-organization-service.js';
 import * as historyReplay from './support/acp-integration/session/history-replay-page.js';
 import * as trust from './support/config/daemon-trust-policy.js';
@@ -56,6 +57,7 @@ let trusted: boolean;
 const first = randomUUID();
 const second = randomUUID();
 const third = randomUUID();
+const getHistory = (route: string) => request(app).get(prefix + route);
 
 function write(id: string, archived = false, owner = cwd) {
   const dir = archived ? path.join(chats, 'archive') : chats;
@@ -302,23 +304,87 @@ it('excludes conflicts before applying page or search limits', async () => {
       .replaceAll(path.basename(wrongFile, '.jsonl'), first)
       .replace('hello', 'misattributed'),
   );
-  expect(
-    (
-      await request(app)
-        .get(list + '/search?q=misattributed')
-        .expect(200)
-    ).body.results,
-  ).toEqual([]);
-  expect(
-    (
-      await request(app)
-        .get(list + '?archiveState=archived')
-        .expect(200)
-    ).body.sessions,
-  ).toEqual([]);
-  await request(app)
-    .get(prefix + '/session/' + third + '/transcript')
-    .expect(409);
+  const mis = await getHistory('/sessions/search?q=misattributed').expect(200);
+  expect(mis.body.results).toEqual([]);
+  const arch = await getHistory('/sessions?archiveState=archived').expect(200);
+  expect(arch.body.sessions).toEqual([]);
+  await getHistory(`/session/${third}/transcript`).expect(409);
+});
+
+function enforceCaseSensitiveChatLstat() {
+  const realLstat = fs.lstatSync;
+  vi.spyOn(fs, 'lstatSync').mockImplementation(((
+    target: fs.PathLike,
+    options?: fs.StatSyncOptions,
+  ) => {
+    const file = String(target);
+    const dir = path.dirname(file);
+    if (
+      file.endsWith('.jsonl') &&
+      file.startsWith(chats + path.sep) &&
+      fs.existsSync(dir) &&
+      !fs.readdirSync(dir).includes(path.basename(file))
+    ) {
+      if (options?.throwIfNoEntry === false) return undefined;
+      throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+    }
+    return realLstat(target, options as never);
+  }) as typeof fs.lstatSync);
+}
+
+it('excludes case-differing active and archived duplicates across catalog and direct reads', async () => {
+  enforceCaseSensitiveChatLstat();
+  fs.utimesSync(write(first), 1, 1);
+  fs.utimesSync(write(second), 2, 2);
+  write(second.toUpperCase(), true);
+  const active = await getHistory('/sessions?size=1').expect(200);
+  expect(active.body.sessions).toMatchObject([{ sessionId: first }]);
+  expect(active.body.nextCursor).toBeUndefined();
+  const archived = await getHistory('/sessions?archiveState=archived').expect(
+    200,
+  );
+  expect(archived.body.sessions).toEqual([]);
+  const search = await getHistory(
+    '/sessions/search?q=hello&maxResults=1',
+  ).expect(200);
+  expect(search.body.results).toMatchObject([
+    { session: { sessionId: first } },
+  ]);
+  for (const id of [second, second.toUpperCase()]) {
+    for (const resource of ['transcript', 'turn-index', 'context', 'goal']) {
+      const res = await getHistory(`/session/${id}/${resource}`).expect(409);
+      expect(res.body.code).toBe('session_conflict');
+    }
+  }
+});
+
+it('reads a hyphenated uppercase v4 UUID across catalog, transcript continuation and turn-index', async () => {
+  enforceCaseSensitiveChatLstat();
+  const upper = randomUUID().toUpperCase();
+  const file = write(upper);
+  const list = await getHistory('/sessions').expect(200);
+  expect(list.body.sessions).toMatchObject([{ sessionId: upper }]);
+  const base = '/session/' + upper;
+  const index = await getHistory(base + '/turn-index').expect(200);
+  expect(index.body.totalTurns).toBe(2);
+  const page = await getHistory(base + '/transcript?limit=1').expect(200);
+  expect(JSON.stringify(page.body.events)).toContain('hello ' + upper);
+  expect(page.body.nextCursor).toBeTruthy();
+  const next = await getHistory(base + '/transcript')
+    .query({ cursor: page.body.nextCursor })
+    .expect(200);
+  expect(JSON.stringify(next.body.events)).toContain('second prompt');
+  const anchor = await getHistory(base + '/transcript')
+    .query({
+      atRecordId: index.body.turns[1].turnId,
+      snapshot: index.body.snapshot,
+    })
+    .expect(200);
+  expect(JSON.stringify(anchor.body.events)).toContain('second prompt');
+  fs.mkdirSync(path.join(chats, 'archive'), { recursive: true });
+  fs.renameSync(file, path.join(chats, 'archive', path.basename(file)));
+  const moved = await getHistory(base + '/transcript').expect(409);
+  expect(moved.body.code).toBe('session_archived');
 });
 
 it('accepts the saved ID and exact canonical cwd on both catalog routes', async () => {
@@ -534,95 +600,55 @@ it.skipIf(process.platform === 'win32')(
 it('maps post-read history revalidation failures to 403 and 400 on catalog and transcript routes', async () => {
   write(first);
   write(second, true);
-  const originalList = SessionService.prototype.listSessions;
-  const originalSearch = SessionService.prototype.searchSessionContent;
-  const originalReplay = historyReplay.replayTranscriptRecordPage;
-  const expectCode = async (route: string, status: number, code: string) => {
-    expect((await request(app).get(route).expect(status)).body.code).toBe(code);
+  const svc = SessionService.prototype;
+  const rdr = SessionTranscriptReader.prototype;
+  const check = async (
+    target: object,
+    key: string,
+    route: string,
+    mutate = () => (trusted = false),
+    status = 403,
+    code = 'untrusted_workspace',
+  ) => {
+    trusted = true;
+    busy = false;
+    const orig = (target as Record<string, (...a: unknown[]) => unknown>)[key]!;
+    vi.spyOn(target as never, key as never).mockImplementationOnce(
+      async function (this: unknown, ...args: unknown[]) {
+        const result = await orig.apply(this, args);
+        mutate();
+        return result;
+      } as never,
+    );
+    const res = await request(app).get(prefix + route);
+    expect(res.status).toBe(status);
+    expect(res.body.code).toBe(code);
   };
-
-  vi.spyOn(SessionService.prototype, 'listSessions').mockImplementationOnce(
-    async function (this: SessionService, ...args) {
-      const result = await originalList.apply(this, args);
-      trusted = false;
-      return result;
-    },
-  );
-  await expectCode(prefix + '/sessions', 403, 'untrusted_workspace');
-
-  trusted = true;
-  vi.spyOn(SessionService.prototype, 'listSessions').mockImplementationOnce(
-    async function (this: SessionService, ...args) {
-      const result = await originalList.apply(this, args);
-      busy = true;
-      return result;
-    },
-  );
-  await expectCode(
-    prefix + '/sessions?archiveState=archived',
+  await check(svc, 'listSessions', '/sessions');
+  const markBusy = () => (busy = true);
+  await check(
+    svc,
+    'listSessions',
+    '/sessions?archiveState=archived',
+    markBusy,
     400,
     'workspace_mismatch',
   );
-  busy = false;
-
-  vi.spyOn(
-    SessionService.prototype,
-    'searchSessionContent',
-  ).mockImplementationOnce(async function (this: SessionService, ...args) {
-    const result = await originalSearch.apply(this, args);
-    trusted = false;
-    return result;
-  });
-  await expectCode(
-    prefix + '/sessions/search?q=hello',
-    403,
-    'untrusted_workspace',
+  await check(svc, 'searchSessionContent', '/sessions/search?q=hello');
+  await check(
+    historyReplay,
+    'replayTranscriptRecordPage',
+    `/session/${first}/transcript`,
   );
-
-  trusted = true;
-  vi.spyOn(historyReplay, 'replayTranscriptRecordPage').mockImplementationOnce(
-    async (...args) => {
-      const result = await originalReplay(...args);
-      trusted = false;
-      return result;
-    },
-  );
-  await expectCode(
-    prefix + '/session/' + first + '/transcript',
-    403,
-    'untrusted_workspace',
-  );
-
-  trusted = true;
-  const policy = (folderTrustEnabled: boolean) => ({
-    revision: 'test',
-    folderTrustEnabled,
-    ideTrust: undefined,
-    trustedFolders: {},
-  });
-  vi.spyOn(trust, 'readDaemonTrustPolicySnapshot')
-    .mockResolvedValueOnce(policy(false))
-    .mockResolvedValueOnce(policy(true));
-  await expectCode(
-    prefix + '/session/' + first + '/turn-index',
-    403,
-    'untrusted_workspace',
-  );
+  await check(rdr, 'readTurnIndexPage', `/session/${first}/turn-index`);
 });
 
 it('rejects a foreign head even when its storage folder collides', async () => {
   const other = cwd.replace('repo-one', 'repo_one');
   write(first, false, other);
-  await request(app)
-    .get(prefix + '/session/' + first + '/transcript')
-    .expect(404);
-  expect(
-    (
-      await request(app)
-        .get(prefix + '/sessions/search?q=hello')
-        .expect(200)
-    ).body.results,
-  ).toEqual([]);
+  await getHistory(`/session/${first}/transcript`).expect(404);
+  const search = await getHistory('/sessions/search?q=hello').expect(200);
+  expect(search.body.results).toEqual([]);
 });
 
 it('matches Windows workspace paths regardless of case without blocking siblings', () => {
