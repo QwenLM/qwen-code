@@ -2466,7 +2466,7 @@ export interface ListPagesOptions {
    * always requested.
    */
   deadline?: number;
-  /** Called when the listing fails; it still returns an empty list. */
+  /** Called when the listing fails or stops before the last page. */
   onFailure?: () => void;
 }
 
@@ -2504,16 +2504,18 @@ async function collectPages<T>(
     signal?: AbortSignal,
   ) => Promise<{ items: T[]; nextCursor?: string }>,
   keyOf: (item: T) => string,
-  deadline?: number,
+  { deadline, onFailure }: ListPagesOptions = {},
 ): Promise<T[]> {
   const items: T[] = [];
   const seenKeys = new Set<string>();
   const seenCursors = new Set<string>();
-  const stop = (reason: string) =>
+  const stop = (reason: string) => {
+    onFailure?.();
     debugLogger.warn(
       `MCP server '${mcpServerName}' ${reason} in ${method}; ` +
         `stopping after ${items.length} entries.`,
     );
+  };
   let cursor: string | undefined;
   let barrenPages = 0;
   for (let pages = 0; ; pages++) {
@@ -2567,6 +2569,8 @@ async function collectPages<T>(
       seenKeys.add(key);
       items.push(item);
     }
+    // `''` is a valid opaque cursor. Only a missing cursor ends the list.
+    if (next === undefined) break;
     // A server that ignores the cursor answers with the page it already
     // sent (duplicates are dropped above).
     if (cursor !== undefined && next === cursor) {
@@ -2581,10 +2585,6 @@ async function collectPages<T>(
       stop('returned no new entries on 2 pages in a row');
       break;
     }
-    // `''` is a valid opaque cursor: the MCP client SDK's own page walk,
-    // used for modern sessions, follows it too. tools/list treats it as
-    // terminal only because of the @google/genai pager.
-    if (next === undefined) break;
     // A server that cycles through cursors would otherwise loop forever.
     if (seenCursors.has(next)) {
       stop(`repeated cursor '${next}'`);
@@ -2642,7 +2642,7 @@ export async function listMcpPrompts(
                 return { items: page.prompts, nextCursor: page.nextCursor };
               },
               (prompt) => prompt.name,
-              options?.deadline,
+              options,
             ).then((prompts) => ({ prompts })),
       `${mcpServerName}/prompts/list`,
       {
@@ -2782,7 +2782,7 @@ export async function listMcpResources(
                 return { items: page.resources, nextCursor: page.nextCursor };
               },
               (resource) => resource.uri,
-              options?.deadline,
+              options,
             ).then((resources) => ({ resources })),
       `${mcpServerName}/resources/list`,
       {

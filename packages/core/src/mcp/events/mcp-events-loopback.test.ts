@@ -48,11 +48,13 @@ interface Received {
 /**
  * A 2026-07-28 Streamable HTTP server with one poll-only event type. Every
  * poll returns the events after the cursor it was sent. It has no other methods,
- * except that `failing` answers with an internal error.
+ * except that `failing` answers with an internal error, after an optional
+ * first page.
  */
 async function startServer(
   extensions: object = { [EVENTS]: {} },
   failing?: string,
+  firstPage?: object,
 ) {
   const received: Received[] = [];
   let emitted = 0;
@@ -117,6 +119,21 @@ async function startServer(
         });
       }
       default:
+        if (
+          message.method === failing &&
+          firstPage &&
+          message.params?.cursor === undefined
+        ) {
+          return reply({
+            result: {
+              ...firstPage,
+              nextCursor: 'page-2',
+              ttlMs: 0,
+              cacheScope: 'private',
+              ...complete,
+            },
+          });
+        }
         return reply({
           error:
             message.method === failing
@@ -213,6 +230,27 @@ describe('MCP Events with the SDK client', () => {
       await expect(client.discoverAndReturn({} as Config)).rejects.toThrow(
         'No prompts, tools, or resources found on the server.',
       );
+      expect(client.getStatus()).toBe(MCPServerStatus.DISCONNECTED);
+    },
+  );
+
+  it.each(['prompts', 'resources'])(
+    'fails an empty Events server when a later %s page fails',
+    async (list) => {
+      const method = `${list}/list`;
+      const server = await startServer(undefined, method, { [list]: [] });
+      const { client } = newClient(server.url, { mcpEvents: true });
+      await client.connect();
+
+      await expect(client.discoverAndReturn({} as Config)).rejects.toThrow(
+        'No prompts, tools, or resources found on the server.',
+      );
+      expect(
+        server.received.some(
+          (request) =>
+            request.method === method && request.params?.cursor === 'page-2',
+        ),
+      ).toBe(true);
       expect(client.getStatus()).toBe(MCPServerStatus.DISCONNECTED);
     },
   );
