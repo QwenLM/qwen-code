@@ -844,7 +844,7 @@ export class ChatCompressionService {
         // only (countToolResponseImages), not user-pasted top-level images.
         const screenshotOverflow =
           tuning.enableScreenshotTrigger &&
-          countToolResponseImages(chat.getHistoryShallow(true)) >=
+          countToolResponseImages(chat.peekHistory()) >=
             tuning.screenshotTriggerThreshold;
         if (!screenshotOverflow) {
           debugLogger.debug(
