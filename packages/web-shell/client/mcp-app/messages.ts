@@ -7,7 +7,7 @@
 type Message = string | ((vars?: Record<string, string | number>) => string);
 
 export const MCP_APP_MESSAGES_EN: Record<string, Message> = {
-  'mcpApp.generatedUi.reset': 'Reopen and reset',
+  'mcpApp.generatedUi.reset': 'Reset view',
   'mcpApp.generatedUi.reopen': 'Reopen interactive view',
   'mcpApp.generatedUi.openElsewhere': 'Already open elsewhere.',
   'mcpApp.generatedUi.reopenNotice':
@@ -38,6 +38,7 @@ export const MCP_APP_MESSAGES_EN: Record<string, Message> = {
   'mcpApp.generatedUi.title': 'Interactive view',
   'mcpApp.generatedUi.contextTag': ({ title } = {}) =>
     `Interactive view values: ${title}`,
+  'mcpApp.generatedUi.sentFrom': ({ title } = {}) => `Sent from: ${title}`,
   'mcpApp.generatedUi.loading': 'Loading the interactive view…',
   'mcpApp.loading': 'Loading the MCP App…',
   'toolName.mcp__generated-ui__generated_ui_show': 'Interactive view',
@@ -67,7 +68,7 @@ export const MCP_APP_MESSAGES_EN: Record<string, Message> = {
     'Acceptance could not be confirmed. Check the original session before sending again. This request will not be retried automatically.',
 };
 export const MCP_APP_MESSAGES_JA: Record<string, Message> = {
-  'mcpApp.generatedUi.reset': '再オープンしてリセット',
+  'mcpApp.generatedUi.reset': 'ビューをリセット',
   'mcpApp.generatedUi.reopen': 'インタラクティブビューを再オープン',
   'mcpApp.generatedUi.openElsewhere': '別の場所で既に開いています。',
   'mcpApp.generatedUi.reopenNotice':
@@ -100,6 +101,7 @@ export const MCP_APP_MESSAGES_JA: Record<string, Message> = {
   'mcpApp.generatedUi.title': 'インタラクティブビュー',
   'mcpApp.generatedUi.contextTag': ({ title } = {}) =>
     `インタラクティブビューの値: ${title}`,
+  'mcpApp.generatedUi.sentFrom': ({ title } = {}) => `送信元: ${title}`,
   'mcpApp.generatedUi.loading': 'インタラクティブビューを読み込み中…',
   'mcpApp.loading': 'MCP アプリを読み込み中…',
   'toolName.mcp__generated-ui__generated_ui_show': 'インタラクティブビュー',
@@ -132,7 +134,7 @@ export const MCP_APP_MESSAGES_JA: Record<string, Message> = {
 };
 
 export const MCP_APP_MESSAGES_ZH: Record<string, Message> = {
-  'mcpApp.generatedUi.reset': '重新打开并重置',
+  'mcpApp.generatedUi.reset': '重置视图',
   'mcpApp.generatedUi.reopen': '重新打开交互视图',
   'mcpApp.generatedUi.openElsewhere': '已在另一处打开。',
   'mcpApp.generatedUi.reopenNotice':
@@ -159,6 +161,7 @@ export const MCP_APP_MESSAGES_ZH: Record<string, Message> = {
   'mcpApp.generatedUi.goToNewer': '前往新版本',
   'mcpApp.generatedUi.title': '交互视图',
   'mcpApp.generatedUi.contextTag': ({ title } = {}) => `交互视图参数：${title}`,
+  'mcpApp.generatedUi.sentFrom': ({ title } = {}) => `来自卡片：${title}`,
   'mcpApp.generatedUi.loading': '正在加载交互视图…',
   'mcpApp.loading': '正在加载 MCP App…',
   'toolName.mcp__generated-ui__generated_ui_show': '交互视图',
@@ -184,7 +187,7 @@ export const MCP_APP_MESSAGES_ZH: Record<string, Message> = {
 };
 
 export const MCP_APP_MESSAGES_RU: Record<string, Message> = {
-  'mcpApp.generatedUi.reset': 'Открыть заново и сбросить',
+  'mcpApp.generatedUi.reset': 'Сбросить вид',
   'mcpApp.generatedUi.reopen': 'Снова открыть интерактивный вид',
   'mcpApp.generatedUi.openElsewhere': 'Уже открыто в другом месте.',
   'mcpApp.generatedUi.reopenNotice':
@@ -215,6 +218,7 @@ export const MCP_APP_MESSAGES_RU: Record<string, Message> = {
   'mcpApp.generatedUi.title': 'Интерактивный вид',
   'mcpApp.generatedUi.contextTag': ({ title } = {}) =>
     `Значения интерактивного вида: ${title}`,
+  'mcpApp.generatedUi.sentFrom': ({ title } = {}) => `Отправлено из: ${title}`,
   'mcpApp.generatedUi.loading': 'Загрузка интерактивного вида…',
   'mcpApp.loading': 'Загрузка MCP App…',
   'toolName.mcp__generated-ui__generated_ui_show': 'Интерактивный вид',
@@ -244,7 +248,7 @@ export const MCP_APP_MESSAGES_RU: Record<string, Message> = {
 };
 
 export const MCP_APP_MESSAGES_AR: Record<string, Message> = {
-  'mcpApp.generatedUi.reset': 'إعادة الفتح وإعادة الضبط',
+  'mcpApp.generatedUi.reset': 'إعادة ضبط العرض',
   'mcpApp.generatedUi.reopen': 'إعادة فتح العرض التفاعلي',
   'mcpApp.generatedUi.openElsewhere': 'مفتوح بالفعل في مكان آخر.',
   'mcpApp.generatedUi.reopenNotice':
@@ -254,6 +258,7 @@ export const MCP_APP_MESSAGES_AR: Record<string, Message> = {
   'mcpApp.generatedUi.title': 'عرض تفاعلي',
   'mcpApp.generatedUi.contextTag': ({ title } = {}) =>
     `قيم العرض التفاعلي: ${title}`,
+  'mcpApp.generatedUi.sentFrom': ({ title } = {}) => `أُرسلت من: ${title}`,
   'mcpApp.generatedUi.loading': 'جارٍ تحميل العرض التفاعلي…',
   'mcpApp.loading': 'جارٍ تحميل MCP App…',
   'toolName.mcp__generated-ui__generated_ui_show': 'عرض تفاعلي',

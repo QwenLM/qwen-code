@@ -46,80 +46,55 @@ jobs:
           [ "$candidate_version" = "$expected_version" ]
           PATH=/usr/bin:/bin "$(command -v node)" "$GITHUB_WORKSPACE/scripts/startup-benchmark/installed-acp.mjs" --bin "$cli" --turns 20 --single-process | tee replay.jsonl
       - name: 'Verify installed Linux sandbox (Landlock + Bubblewrap)'
-        run: |
-          set -euo pipefail
-          if ! command -v bwrap >/dev/null 2>&1; then
-            sudo apt-get update -qq
-            sudo apt-get install -y --no-install-recommends bubblewrap
-          fi
-          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
-            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-          fi
-
-          cli="$RUNNER_TEMP/clean prefix/qwen-code/bin/qwen"
-          sandbox_root=$(mktemp -d /tmp/qwen-bun-aot-sandbox.XXXXXX)
-          trap 'rm -rf "$sandbox_root"' EXIT
-
-          run_sandbox_smoke() {
-            local backend="$1"
-            local network="$2"
-            echo "=== Sandbox smoke: ${backend} (network=${network}) ==="
-            local case_dir="$sandbox_root/$backend"
-            local workspace="$case_dir/workspace"
-            local home_dir="$case_dir/home"
-            local qwen_home="$home_dir/.qwen"
-            local runtime_dir="$case_dir/runtime"
-            local scratch_dir="$case_dir/scratch"
-            mkdir -p "$workspace" "$qwen_home" "$runtime_dir" "$scratch_dir"
-            printf '{"$version":4,"tools":{"executionSandbox":{"backend":"%s","filesystem":"workspace-write","network":"%s"}},"telemetry":{"enabled":false},"privacy":{"usageStatisticsEnabled":false}}\n' \
-              "$backend" "$network" > "$qwen_home/settings.json"
-            printf '{"$version":4}\n' > "$home_dir/system.json"
-            printf '{"$version":4}\n' > "$home_dir/defaults.json"
-
-            local verify_out
-            verify_out=$(
-              cd "$workspace" && env -i \
-                PATH=/usr/bin:/bin \
-                HOME="$home_dir" \
-                QWEN_HOME="$qwen_home" \
-                QWEN_RUNTIME_DIR="$runtime_dir" \
-                QWEN_CODE_SYSTEM_SETTINGS_PATH="$home_dir/system.json" \
-                QWEN_CODE_SYSTEM_DEFAULTS_PATH="$home_dir/defaults.json" \
-                TMPDIR="$scratch_dir" \
-                LANG=C.UTF-8 \
-                TERM=dumb \
-                CI=true \
-                "$cli" sandbox --verify </dev/null
-            )
-            printf '%s\n' "$verify_out"
-            grep -Fq "backend: ${backend} → ${backend}" <<< "$verify_out"
-            grep -Fq "Confinement verified (4 checks)." <<< "$verify_out"
-            if grep -q '^FAIL ' <<< "$verify_out"; then exit 1; fi
-
-            local cmd_out
-            cmd_out=$(
-              cd "$workspace" && env -i \
-                PATH=/usr/bin:/bin \
-                HOME="$home_dir" \
-                QWEN_HOME="$qwen_home" \
-                QWEN_RUNTIME_DIR="$runtime_dir" \
-                QWEN_CODE_SYSTEM_SETTINGS_PATH="$home_dir/system.json" \
-                QWEN_CODE_SYSTEM_DEFAULTS_PATH="$home_dir/defaults.json" \
-                TMPDIR="$scratch_dir" \
-                LANG=C.UTF-8 \
-                TERM=dumb \
-                CI=true \
-                "$cli" sandbox -- /bin/sh -c 'printf "%s" "$1"' sh "sandbox-${backend}-ok" </dev/null
-            )
-            echo "sandbox -- (${backend}) output: '$cmd_out'"
-            [ "$cmd_out" = "sandbox-${backend}-ok" ]
-          }
-
-          run_sandbox_smoke landlock open
-          run_sandbox_smoke bwrap closed
+        run: 'bash .github/scripts/verify-bun-aot-sandbox.sh "$RUNNER_TEMP/clean prefix/qwen-code/bin/qwen"'
       - uses: 'actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a'
         with:
           name: 'qwen-code-linux-x64-bun-aot-candidate'
+          if-no-files-found: 'error'
+          retention-days: 7
+          overwrite: true
+          path: '${{ runner.temp }}/candidate/'
+  candidate_arm64:
+    if: "github.ref == 'refs/heads/main' && (github.event_name != 'schedule' || github.repository == 'QwenLM/qwen-code')"
+    runs-on: 'ubuntu-24.04-arm'
+    timeout-minutes: 40
+    steps:
+      - uses: 'actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10'
+        with:
+          persist-credentials: false
+      - uses: 'actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e'
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - name: 'Build the release bundle'
+        run: |
+          corepack enable
+          QWEN_SKIP_PREPARE=1 corepack pnpm install --frozen-lockfile
+          npm run build
+          npm run bundle
+          npm run prepare:package
+      - name: 'Package and exercise a clean installation'
+        env:
+          QWEN_STANDALONE_REQUIRE_NODE_PTY_PREBUILD: '1'
+        run: |
+          set -euo pipefail
+          archive=$(npm pack --silent --ignore-scripts --pack-destination "$RUNNER_TEMP" @oven/bun-linux-aarch64@1.5.0)
+          node scripts/create-standalone-package.js --runtime bun --bun-aot --target linux-arm64 --node-archive "$RUNNER_TEMP/$archive" --out-dir "$RUNNER_TEMP/candidate"
+          cd "$RUNNER_TEMP/candidate"
+          sha256sum -c SHA256SUMS
+          mkdir -p "$RUNNER_TEMP/clean prefix" "$RUNNER_TEMP/clean home"
+          tar xzf qwen-code-linux-arm64-bun-aot-preview.tar.gz -C "$RUNNER_TEMP/clean prefix"
+          cli="$RUNNER_TEMP/clean prefix/qwen-code/bin/qwen"
+          expected_version=$(node -p "require('$GITHUB_WORKSPACE/package.json').version")
+          candidate_version=$(env -i HOME="$RUNNER_TEMP/clean home" PATH=/usr/bin:/bin "$cli" --version)
+          echo "candidate --version: '$candidate_version', expected: '$expected_version'"
+          [ "$candidate_version" = "$expected_version" ]
+          PATH=/usr/bin:/bin "$(command -v node)" "$GITHUB_WORKSPACE/scripts/startup-benchmark/installed-acp.mjs" --bin "$cli" --turns 20 --single-process | tee replay.jsonl
+      - name: 'Verify installed Linux sandbox (Landlock + Bubblewrap)'
+        run: 'bash .github/scripts/verify-bun-aot-sandbox.sh "$RUNNER_TEMP/clean prefix/qwen-code/bin/qwen"'
+      - uses: 'actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a'
+        with:
+          name: 'qwen-code-linux-arm64-bun-aot-candidate'
           if-no-files-found: 'error'
           retention-days: 7
           overwrite: true

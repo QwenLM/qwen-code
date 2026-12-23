@@ -6,6 +6,10 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { syncBuiltinESMExports } from 'node:module';
 import type { PathPermissionContext } from '../tool-checkers/checker-reasons.js';
 import type { ToolPermissionResult } from '../tool-checkers/rule-precedence.js';
 import type { ShellPermissionInput } from './shellPermissions.js';
@@ -37,6 +41,7 @@ vi.mock('./shellCommandAnalysis.js', async (importOriginal) => {
 // Must import AFTER vi.mock (vitest hoists the mock)
 const {
   checkShellPermission,
+  checkShellPermissionAsync,
   isCompoundCommand,
   splitCommandSync,
   buildDenyAskCandidates,
@@ -76,6 +81,188 @@ function makeInputWithCwds(
 }
 
 const TOOL_NAME = 'Bash';
+
+describe('async shell path checks', () => {
+  let cwd: string;
+  let file: string;
+
+  beforeEach(async () => {
+    cwd = fs.realpathSync(
+      fs.mkdtempSync(path.join(os.tmpdir(), 'shell-perm-')),
+    );
+    file = path.join(cwd, 'data.txt');
+    fs.writeFileSync(file, 'hello');
+    const { initializeShellParsers } = await import(
+      '../../utils/shell-utils.js'
+    );
+    await initializeShellParsers();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    syncBuiltinESMExports();
+    fs.rmSync(cwd, { recursive: true, force: true });
+  });
+
+  it('only grants the read-only exemption to a validated inline sed script', async () => {
+    fs.writeFileSync(path.join(cwd, 'filter.sed'), '1p\n');
+    const check = (command: string) =>
+      checkShellPermissionAsync(
+        makeInputWithCwds(command, cwd, cwd),
+        makeContext(),
+        TOOL_NAME,
+      );
+
+    await expect(check("sed -n '1p;2p' data.txt")).resolves.toMatchObject({
+      kind: 'allow',
+      extra: { decisionPoint: 'shell.readonly.allow' },
+    });
+    await expect(check('sed -f filter.sed data.txt')).resolves.toMatchObject({
+      kind: 'ask',
+    });
+    await expect(check("sed '1{p;}' data.txt")).resolves.toMatchObject({
+      kind: 'allow',
+      extra: { decisionPoint: 'shell.readonly.allow' },
+    });
+    await expect(check("sed -n '/hello/{p;}' data.txt")).resolves.toMatchObject({
+      kind: 'allow',
+      extra: { decisionPoint: 'shell.readonly.allow' },
+    });
+    await expect(check("sed -n '/hello/{s/hello/HELLO/;}' data.txt")).resolves.toMatchObject({
+      kind: 'ask',
+    });
+    await expect(check("sed -n '/hello/{p;w out.txt;}' data.txt")).resolves.toMatchObject({
+      kind: 'ask',
+    });
+  });
+
+  it('keeps rule precedence and path checks for read-only sed blocks', async () => {
+    const command = "sed -n '/hello/{p;}' data.txt";
+    for (const kind of ['deny', 'ask'] as const) {
+      await expect(
+        checkShellPermissionAsync(
+          makeInputWithCwds(command, cwd, cwd),
+          makeContext({ [kind]: { userSettings: ['Bash(sed:*)'] } }),
+          TOOL_NAME,
+        ),
+      ).resolves.toMatchObject({ kind });
+    }
+    await expect(
+      checkShellPermissionAsync(
+        makeInputWithCwds("sed -n '/hello/{p;}' ../outside.txt", cwd, cwd),
+        makeContext(),
+        TOOL_NAME,
+      ),
+    ).resolves.toMatchObject({ kind: 'ask' });
+  });
+
+  it.each([
+    "sed -n '/hello/{p}'",
+    String.raw`sed -n $'/hello/{\np\n}'`,
+    String.raw`sed -n $'/hello/{\n/one/{\np\n}\n}'`,
+    "sed -n '5,$p'",
+  ])('only allows the read-only sed form for an in-workspace file: %s', async (command) => {
+    const check = (file: string) =>
+      checkShellPermissionAsync(
+        makeInputWithCwds(`${command} ${file}`, cwd, cwd),
+        makeContext(),
+        TOOL_NAME,
+      );
+
+    await expect(check('data.txt')).resolves.toMatchObject({
+      kind: 'allow',
+      extra: { decisionPoint: 'shell.readonly.allow' },
+    });
+    await expect(check('../outside.txt')).resolves.toMatchObject({ kind: 'ask' });
+  });
+
+  it.each(['|', '&&'])(
+    'checks %s segments without synchronous path I/O',
+    async (operator) => {
+      const command = `cat ${file} ${operator} head -n 1 ${file}`;
+      const input = makeInputWithCwds(command, cwd, cwd);
+      const expected = checkShellPermission(input, makeContext(), TOOL_NAME);
+      const realpath = vi.spyOn(fs, 'realpathSync');
+      const asyncRealpath = vi.spyOn(fs.promises, 'realpath');
+      syncBuiltinESMExports();
+
+      const result = await checkShellPermissionAsync(
+        input,
+        makeContext(),
+        TOOL_NAME,
+      );
+
+      expect(result).toEqual(expected);
+      expect(result.kind).toBe('allow');
+      expect(realpath.mock.calls.filter(([p]) => p === file)).toHaveLength(0);
+      expect(
+        asyncRealpath.mock.calls.filter(([p]) => p === file),
+      ).toHaveLength(1);
+
+      await checkShellPermissionAsync(input, makeContext(), TOOL_NAME);
+      expect(
+        asyncRealpath.mock.calls.filter(([p]) => p === file),
+      ).toHaveLength(2);
+    },
+  );
+
+  it.each(['echo', 'grep'])(
+    'does not probe %s text as a path',
+    async (command) => {
+      const text = path.join(cwd, 'pattern.txt');
+      const input = makeInputWithCwds(
+        `${command} ${text}${command === 'grep' ? ` ${file}` : ''}`,
+        cwd,
+        cwd,
+      );
+      const realpath = vi.spyOn(fs.promises, 'realpath');
+
+      const result = await checkShellPermissionAsync(
+        input,
+        makeContext(),
+        TOOL_NAME,
+      );
+
+      expect(result.kind).toBe('allow');
+      expect(realpath.mock.calls.filter(([p]) => p === text)).toHaveLength(0);
+      if (command === 'grep') expect(realpath).toHaveBeenCalledWith(file);
+    },
+  );
+
+  it('returns an exact deny without probing file arguments', async () => {
+    const command = `cat ${file}`;
+    const realpath = vi.spyOn(fs.promises, 'realpath');
+    const result = await checkShellPermissionAsync(
+      makeInputWithCwds(command, cwd, cwd),
+      makeContext({ deny: { userSettings: [`Bash(${command})`] } }),
+      TOOL_NAME,
+    );
+
+    expect(result.kind).toBe('deny');
+    expect(realpath).not.toHaveBeenCalled();
+  });
+
+  it('reuses repeated write targets only within one permission check', async () => {
+    const input = makeInputWithCwds(
+      `printf x > ${file} && printf y >> ${file}`,
+      cwd,
+      cwd,
+    );
+    const realpath = vi.spyOn(fs.promises, 'realpath');
+    const first = await checkShellPermissionAsync(
+      input,
+      makeContext(),
+      TOOL_NAME,
+    );
+    expect(realpath.mock.calls.filter(([p]) => p === file)).toHaveLength(1);
+
+    const denied = makeContext({ deny: { userSettings: [`Edit(/${file})`] } });
+    const second = await checkShellPermissionAsync(input, denied, TOOL_NAME);
+    expect(second.kind).toBe('deny');
+    expect(first.kind).not.toBe('deny');
+    expect(realpath.mock.calls.filter(([p]) => p === file)).toHaveLength(2);
+  });
+});
 
 // ============================================================================
 // checkShellPermission

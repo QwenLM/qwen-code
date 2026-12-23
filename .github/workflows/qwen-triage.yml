@@ -1344,6 +1344,13 @@ jobs:
 
           const base = new URL(baseUrl);
           const basePath = base.pathname.replace(/\/+$/, '');
+          const SAFE_ID_RE = /^[A-Za-z0-9._-]{1,128}$/;
+          const sanitizeRequestId = (value) => {
+            if (typeof value !== 'string') return '';
+            const trimmed = value.trim();
+            return SAFE_ID_RE.test(trimmed) ? trimmed : '';
+          };
+          let requestSeq = 0;
 
           const server = http.createServer(async (req, res) => {
             if (req.url === '/__health') {
@@ -1353,6 +1360,7 @@ jobs:
             }
 
             let timer;
+            let reqSeq = 0;
             try {
               const incoming = new URL(req.url || '/', 'http://127.0.0.1');
               const target = new URL(base.origin);
@@ -1380,6 +1388,7 @@ jobs:
                 return;
               }
 
+              reqSeq = ++requestSeq;
               const headers = new Headers(req.headers);
               headers.delete('host');
               headers.delete('content-length');
@@ -1398,12 +1407,20 @@ jobs:
                 upstream = await fetch(target, { ...init, signal: controller.signal });
               } catch (error) {
                 if (error instanceof Error && error.name === 'AbortError') {
+                  console.error(`[openai-proxy] req=${reqSeq} status=504 request_id=-`);
                   res.writeHead(504, { 'content-type': 'text/plain' });
                   res.end('proxy error: upstream request timed out\n');
                   return;
                 }
                 throw error;
               }
+              const requestId =
+                sanitizeRequestId(upstream.headers.get('x-dashscope-request-id')) ||
+                sanitizeRequestId(upstream.headers.get('x-request-id')) ||
+                sanitizeRequestId(upstream.headers.get('request-id'));
+              console.error(
+                `[openai-proxy] req=${reqSeq} status=${upstream.status} request_id=${requestId || '-'}`,
+              );
               // The timer deliberately stays armed after fetch() resolves on
               // headers: it doubles as the first idle window for the body,
               // refreshed per chunk below (tmux lane rule).
@@ -1416,6 +1433,8 @@ jobs:
               });
               res.writeHead(upstream.status, responseHeaders);
               if (upstream.body) {
+                let loggedResponseId = Boolean(requestId);
+                let responseProbe = '';
                 const body = Readable.fromWeb(upstream.body);
                 const done = () => clearTimeout(timer);
                 body.on('end', done);
@@ -1428,9 +1447,21 @@ jobs:
                   controller.abort();
                 });
                 body.pipe(res);
-                body.on('data', () => {
+                body.on('data', (chunk) => {
                   clearTimeout(timer);
                   timer = setTimeout(() => controller.abort(), 120_000);
+                  if (!loggedResponseId && responseProbe.length < 2048) {
+                    responseProbe += Buffer.from(chunk)
+                      .subarray(0, 2048 - responseProbe.length)
+                      .toString('utf8');
+                    const match = responseProbe.match(
+                      /"id"\s*:\s*"([A-Za-z0-9._-]{1,128})"/,
+                    );
+                    if (match) {
+                      loggedResponseId = true;
+                      console.error(`[openai-proxy] req=${reqSeq} response_id=${match[1]}`);
+                    }
+                  }
                 });
               } else {
                 clearTimeout(timer);
@@ -1438,6 +1469,9 @@ jobs:
               }
             } catch (error) {
               clearTimeout(timer);
+              if (reqSeq > 0) {
+                console.error(`[openai-proxy] req=${reqSeq} status=502 error=upstream_failed`);
+              }
               console.error('proxy upstream failure:', error);
               res.writeHead(502, { 'content-type': 'text/plain' });
               res.end('proxy error: upstream request failed\n');
@@ -2618,6 +2652,13 @@ jobs:
 
           const base = new URL(baseUrl);
           const basePath = base.pathname.replace(/\/+$/, '');
+          const SAFE_ID_RE = /^[A-Za-z0-9._-]{1,128}$/;
+          const sanitizeRequestId = (value) => {
+            if (typeof value !== 'string') return '';
+            const trimmed = value.trim();
+            return SAFE_ID_RE.test(trimmed) ? trimmed : '';
+          };
+          let requestSeq = 0;
 
           const server = http.createServer(async (req, res) => {
             if (req.url === '/__health') {
@@ -2628,6 +2669,7 @@ jobs:
             }
 
             let timer;
+            let reqSeq = 0;
             try {
               const incoming = new URL(req.url || '/', 'http://127.0.0.1');
               const target = new URL(base.origin);
@@ -2657,6 +2699,7 @@ jobs:
                 return;
               }
 
+              reqSeq = ++requestSeq;
               const headers = new Headers(req.headers);
               headers.delete('host');
               headers.delete('content-length');
@@ -2678,12 +2721,20 @@ jobs:
                 upstream = await fetch(target, { ...init, signal: controller.signal });
               } catch (error) {
                 if (error instanceof Error && error.name === 'AbortError') {
+                  console.error(`[openai-proxy] req=${reqSeq} status=504 request_id=-`);
                   res.writeHead(504, { 'content-type': 'text/plain' });
                   res.end('proxy error: upstream request timed out\n');
                   return;
                 }
                 throw error;
               }
+              const requestId =
+                sanitizeRequestId(upstream.headers.get('x-dashscope-request-id')) ||
+                sanitizeRequestId(upstream.headers.get('x-request-id')) ||
+                sanitizeRequestId(upstream.headers.get('request-id'));
+              console.error(
+                `[openai-proxy] req=${reqSeq} status=${upstream.status} request_id=${requestId || '-'}`,
+              );
               // NOTE: the timer is deliberately NOT cleared here. fetch()
               // resolves on HEADERS, and the armed timer doubles as the
               // first idle window for the body; the per-chunk handler below
@@ -2698,6 +2749,8 @@ jobs:
               });
               res.writeHead(upstream.status, responseHeaders);
               if (upstream.body) {
+                let loggedResponseId = Boolean(requestId);
+                let responseProbe = '';
                 const body = Readable.fromWeb(upstream.body);
                 const done = () => clearTimeout(timer);
                 body.on('end', done);
@@ -2721,9 +2774,21 @@ jobs:
                 // cap would cut healthy long completions. Refresh per chunk;
                 // attached after pipe() because a 'data' listener flips the
                 // stream to flowing mode.
-                body.on('data', () => {
+                body.on('data', (chunk) => {
                   clearTimeout(timer);
                   timer = setTimeout(() => controller.abort(), 120_000);
+                  if (!loggedResponseId && responseProbe.length < 2048) {
+                    responseProbe += Buffer.from(chunk)
+                      .subarray(0, 2048 - responseProbe.length)
+                      .toString('utf8');
+                    const match = responseProbe.match(
+                      /"id"\s*:\s*"([A-Za-z0-9._-]{1,128})"/,
+                    );
+                    if (match) {
+                      loggedResponseId = true;
+                      console.error(`[openai-proxy] req=${reqSeq} response_id=${match[1]}`);
+                    }
+                  }
                 });
               } else {
                 clearTimeout(timer);
@@ -2731,6 +2796,9 @@ jobs:
               }
             } catch (error) {
               clearTimeout(timer);
+              if (reqSeq > 0) {
+                console.error(`[openai-proxy] req=${reqSeq} status=502 error=upstream_failed`);
+              }
               // The message can carry resolved hosts, IPs and TLS detail.
               // The agent needs to know the call failed, not the topology.
               console.error('proxy upstream failure:', error);
@@ -5537,6 +5605,13 @@ jobs:
 
           const base = new URL(baseUrl);
           const basePath = base.pathname.replace(/\/+$/, '');
+          const SAFE_ID_RE = /^[A-Za-z0-9._-]{1,128}$/;
+          const sanitizeRequestId = (value) => {
+            if (typeof value !== 'string') return '';
+            const trimmed = value.trim();
+            return SAFE_ID_RE.test(trimmed) ? trimmed : '';
+          };
+          let requestSeq = 0;
 
           const server = http.createServer(async (req, res) => {
             if (req.url === '/__health') {
@@ -5547,6 +5622,7 @@ jobs:
             }
 
             let timer;
+            let reqSeq = 0;
             try {
               const incoming = new URL(req.url || '/', 'http://127.0.0.1');
               const target = new URL(base.origin);
@@ -5576,6 +5652,7 @@ jobs:
                 return;
               }
 
+              reqSeq = ++requestSeq;
               const headers = new Headers(req.headers);
               headers.delete('host');
               headers.delete('content-length');
@@ -5597,12 +5674,20 @@ jobs:
                 upstream = await fetch(target, { ...init, signal: controller.signal });
               } catch (error) {
                 if (error instanceof Error && error.name === 'AbortError') {
+                  console.error(`[openai-proxy] req=${reqSeq} status=504 request_id=-`);
                   res.writeHead(504, { 'content-type': 'text/plain' });
                   res.end('proxy error: upstream request timed out\n');
                   return;
                 }
                 throw error;
               }
+              const requestId =
+                sanitizeRequestId(upstream.headers.get('x-dashscope-request-id')) ||
+                sanitizeRequestId(upstream.headers.get('x-request-id')) ||
+                sanitizeRequestId(upstream.headers.get('request-id'));
+              console.error(
+                `[openai-proxy] req=${reqSeq} status=${upstream.status} request_id=${requestId || '-'}`,
+              );
               // NOTE: the timer is deliberately NOT cleared here. fetch()
               // resolves on HEADERS, and the armed timer doubles as the
               // first idle window for the body; the per-chunk handler below
@@ -5617,6 +5702,8 @@ jobs:
               });
               res.writeHead(upstream.status, responseHeaders);
               if (upstream.body) {
+                let loggedResponseId = Boolean(requestId);
+                let responseProbe = '';
                 const body = Readable.fromWeb(upstream.body);
                 const done = () => clearTimeout(timer);
                 body.on('end', done);
@@ -5640,9 +5727,21 @@ jobs:
                 // cap would cut healthy long completions. Refresh per chunk;
                 // attached after pipe() because a 'data' listener flips the
                 // stream to flowing mode.
-                body.on('data', () => {
+                body.on('data', (chunk) => {
                   clearTimeout(timer);
                   timer = setTimeout(() => controller.abort(), 120_000);
+                  if (!loggedResponseId && responseProbe.length < 2048) {
+                    responseProbe += Buffer.from(chunk)
+                      .subarray(0, 2048 - responseProbe.length)
+                      .toString('utf8');
+                    const match = responseProbe.match(
+                      /"id"\s*:\s*"([A-Za-z0-9._-]{1,128})"/,
+                    );
+                    if (match) {
+                      loggedResponseId = true;
+                      console.error(`[openai-proxy] req=${reqSeq} response_id=${match[1]}`);
+                    }
+                  }
                 });
               } else {
                 clearTimeout(timer);
@@ -5650,6 +5749,9 @@ jobs:
               }
             } catch (error) {
               clearTimeout(timer);
+              if (reqSeq > 0) {
+                console.error(`[openai-proxy] req=${reqSeq} status=502 error=upstream_failed`);
+              }
               // The message can carry resolved hosts, IPs and TLS detail.
               // The agent needs to know the call failed, not the topology.
               console.error('proxy upstream failure:', error);

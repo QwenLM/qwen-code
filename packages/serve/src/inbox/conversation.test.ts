@@ -17,6 +17,7 @@ import { createServer, type ServerResponse } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
+import { resetServeHost, setServeHost } from '../host.js';
 import { createInboxConversation } from './conversation.js';
 import {
   complete,
@@ -26,6 +27,7 @@ import {
 } from './conversation-model.js';
 
 afterEach(() => {
+  resetServeHost();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -341,6 +343,8 @@ it('uses Anthropic native x-api-key vs proxy Bearer/x-app/claude-cli headers and
   });
   vi.stubGlobal('fetch', fetchMock);
 
+  setServeHost({ getVersion: async () => '1.2.3-host' });
+
   const nativeRoute = routes.find((r) => r.model === 'claude-native')!;
   const proxyRoute = routes.find((r) => r.model === 'claude-proxy')!;
   await expect(
@@ -370,7 +374,7 @@ it('uses Anthropic native x-api-key vs proxy Bearer/x-app/claude-cli headers and
   expect(nativeHeaders['anthropic-version']).toBe('2023-06-01');
   expect(nativeHeaders['Authorization']).toBeUndefined();
   expect(nativeHeaders['x-app']).toBeUndefined();
-  expect(nativeHeaders['User-Agent']).toMatch(/^QwenCode\//);
+  expect(nativeHeaders['User-Agent']).toMatch(/^QwenCode\/1\.2\.3-host /);
   expect(nativeHeaders['User-Agent']).not.toContain('claude-cli');
 
   const proxyHeaders = calls[1].init.headers as Record<string, string>;
@@ -378,8 +382,8 @@ it('uses Anthropic native x-api-key vs proxy Bearer/x-app/claude-cli headers and
   expect(proxyHeaders['anthropic-version']).toBe('2023-06-01');
   expect(proxyHeaders['x-app']).toBe('cli');
   expect(proxyHeaders['x-api-key']).toBeUndefined();
-  expect(proxyHeaders['User-Agent']).toMatch(
-    /^claude-cli\/.* \(external, cli\)$/,
+  expect(proxyHeaders['User-Agent']).toBe(
+    'claude-cli/1.2.3-host (external, cli)',
   );
 
   const subdomainRoute = routes.find((r) => r.model === 'claude-subdomain')!;

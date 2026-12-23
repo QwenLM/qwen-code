@@ -5,6 +5,8 @@
  */
 
 import { createHash } from 'node:crypto';
+import fs from 'node:fs';
+import type { Readable } from 'node:stream';
 import { lstat, readFile } from 'node:fs/promises';
 import { z } from 'zod';
 import yazl from 'yazl';
@@ -12,6 +14,7 @@ import { preparePortableSession } from '@qwen-code/qwen-code-core/services/porta
 import { SessionMoveError } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import { createWorkspaceRuntimeSessionService } from '../workspace-runtime-storage.js';
 import type { WorkspaceRuntime } from '../workspace-registry.js';
+import { stageArtifacts } from './export-files.js';
 import { sessionLiveOnBridge } from '../server/session-archive.js';
 
 const MiB = 1024 * 1024;
@@ -50,6 +53,13 @@ export const sha = (input: Buffer | string) =>
   createHash('sha256').update(input).digest('hex');
 
 export interface SessionPortabilityPolicy {
+  /** A host that only supports history redaction cannot opt into file access. */
+  canExportArtifact?(input: {
+    workspaceId: string;
+    sessionId: string;
+    artifactId: string;
+    relativePath: string;
+  }): Promise<boolean>;
   redactHistory(input: {
     workspaceId: string;
     sessionId: string;
@@ -63,7 +73,11 @@ export interface PortableContext {
   policy?: SessionPortabilityPolicy;
 }
 
-export async function exportHistory(ctx: PortableContext, sessionId: string) {
+export async function exportHistory(
+  ctx: PortableContext,
+  sessionId: string,
+  stage?: string,
+) {
   const { runtime, assertCurrent, policy } = ctx;
   const service = createWorkspaceRuntimeSessionService(runtime);
   assertCurrent();
@@ -85,20 +99,21 @@ export async function exportHistory(ctx: PortableContext, sessionId: string) {
     throw error;
   }
   const { bridge } = runtime;
-  if (sessionLiveOnBridge(bridge, sessionId)) {
-    const assertIdle = () => {
-      const summary = bridge.getSessionSummary(sessionId);
-      check(
-        summary.activeWorkState !== 'active' &&
-          !summary.hasActivePrompt &&
-          !summary.pendingPromptCount &&
-          !summary.hasRunningBackgroundTasks &&
-          !summary.parentSessionId,
-        'session_busy',
-        'Wait until the session is idle.',
-        409,
-      );
-    };
+  const assertIdle = () => {
+    const summary = bridge.getSessionSummary(sessionId);
+    check(
+      summary.activeWorkState !== 'active' &&
+        !summary.hasActivePrompt &&
+        !summary.pendingPromptCount &&
+        !summary.hasRunningBackgroundTasks &&
+        !summary.parentSessionId,
+      'session_busy',
+      'Wait until the session is idle.',
+      409,
+    );
+  };
+  const live = sessionLiveOnBridge(bridge, sessionId);
+  if (live) {
     assertIdle();
     if (bridge.flushSessionTranscript) {
       await bridge.flushSessionTranscript(sessionId);
@@ -117,7 +132,8 @@ export async function exportHistory(ctx: PortableContext, sessionId: string) {
   const text = new TextDecoder('utf-8', { fatal: true }).decode(
     await readFile(path),
   );
-  let history = preparePortableSession(text, sessionId);
+  const source = preparePortableSession(text, sessionId);
+  let history = source;
   if (policy) {
     try {
       const redacted = await policy.redactHistory({
@@ -127,6 +143,8 @@ export async function exportHistory(ctx: PortableContext, sessionId: string) {
       });
       // Derive every visible field, including the title, from the redacted history.
       history = preparePortableSession(redacted, sessionId);
+      // A damaged journal was intentionally omitted from the sanitized JSONL.
+      if (source.artifactsIncomplete) history.artifactsIncomplete = true;
     } catch {
       throw new PortabilityError(
         403,
@@ -136,6 +154,22 @@ export async function exportHistory(ctx: PortableContext, sessionId: string) {
     }
   }
   const bytes = Buffer.from(history.jsonl);
+  check(
+    bytes.length <= bundleLimits.maxSessionHistoryBytes &&
+      history.artifacts.length <= bundleLimits.maxSessionBundleArtifacts,
+    'session_bundle_too_large',
+    'Session bundle limit exceeded.',
+    413,
+  );
+  const { artifacts, files, artifactMode } = await stageArtifacts(
+    ctx,
+    sessionId,
+    source.registeredArtifacts,
+    history,
+    live,
+    stage,
+    bundleLimits.maxSessionBundleBytes - bytes.length,
+  );
   const manifest = Buffer.from(
     JSON.stringify({
       format: 'qwen-session',
@@ -144,23 +178,28 @@ export async function exportHistory(ctx: PortableContext, sessionId: string) {
       title: history.title,
       exportedAt: new Date().toISOString(),
       transcript: { sizeBytes: bytes.length, digest: sha(bytes) },
-      artifactMode: 'excluded',
-      artifacts: history.artifacts.map(({ id, ...data }) => ({
-        artifactId: id,
-        ...data,
-        status: 'excluded',
-      })),
+      artifactMode,
+      artifacts,
       ...(history.artifactsIncomplete && { artifactsIncomplete: true }),
     }),
   );
   check(
-    bytes.length <= bundleLimits.maxSessionHistoryBytes &&
-      manifest.length <= bundleLimits.maxSessionBundleManifestBytes &&
-      history.artifacts.length <= bundleLimits.maxSessionBundleArtifacts,
+    manifest.length <= bundleLimits.maxSessionBundleManifestBytes &&
+      // Stored entries have one local header, one central header and two copies of the name.
+      bytes.length +
+        manifest.length +
+        512 +
+        files.reduce(
+          (size, f) =>
+            size + f.sizeBytes + 128 + 2 * Buffer.byteLength(f.entry),
+          0,
+        ) <=
+        bundleLimits.maxSessionBundleBytes,
     'session_bundle_too_large',
     'Session bundle limit exceeded.',
     413,
   );
+  if (stage && sessionLiveOnBridge(bridge, sessionId)) assertIdle();
   const after = await lstat(path);
   check(
     before.dev === after.dev &&
@@ -177,6 +216,24 @@ export async function exportHistory(ctx: PortableContext, sessionId: string) {
   const zip = new yazl.ZipFile();
   zip.addBuffer(manifest, 'manifest.json', { compress: false, mode: 0o100600 });
   zip.addBuffer(bytes, 'session.jsonl', { compress: false, mode: 0o100600 });
+  const output = zip.outputStream as Readable;
+  // yazl pipes one entry at a time. Closing the ZIP alone leaves the
+  // current reader paused with the staged file still open.
+  let reader: fs.ReadStream | undefined;
+  output.once('close', () => reader?.destroy());
+  zip.on('error', (error: Error) => output.destroy(error));
+  for (const file of files) {
+    zip.addReadStreamLazy(
+      file.entry,
+      { compress: false, mode: 0o100600, size: file.sizeBytes },
+      (start) => {
+        if (output.destroyed) return;
+        reader = fs.createReadStream(file.path);
+        reader.on('error', (error) => output.destroy(error));
+        start(null, reader);
+      },
+    );
+  }
   zip.end();
-  return zip.outputStream;
+  return output;
 }

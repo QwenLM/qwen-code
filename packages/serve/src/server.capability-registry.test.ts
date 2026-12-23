@@ -702,6 +702,20 @@ describe('createServeApp', () => {
           );
           continue;
         }
+        if (feature === 'workspace_local_file_open') {
+          expect(predicate({ localFileOpenAvailable: true })).toBe(true);
+          expect(predicate({ localFileOpenAvailable: false })).toBe(false);
+          expect(predicate({})).toBe(false);
+          expect(
+            getAdvertisedServeFeatures(undefined, {
+              localFileOpenAvailable: true,
+            }),
+          ).toContain(feature);
+          expect(getAdvertisedServeFeatures(undefined, {})).not.toContain(
+            feature,
+          );
+          continue;
+        }
         if (feature === 'workspace_local_terminal') {
           expect(predicate({ localTerminalOpenAvailable: true })).toBe(true);
           expect(predicate({ localTerminalOpenAvailable: false })).toBe(false);

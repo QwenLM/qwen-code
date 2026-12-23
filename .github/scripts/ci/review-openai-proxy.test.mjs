@@ -680,3 +680,246 @@ test('falls back to native NODE_USE_ENV_PROXY when bundled undici is absent', as
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('run-with-openai-proxy.sh enables NODE_USE_ENV_PROXY for egress when bundled undici is absent', async (t) => {
+  if (!process.allowedNodeEnvironmentFlags.has('--use-env-proxy')) {
+    t.skip('Node version does not support --use-env-proxy');
+    return;
+  }
+  const dir = mkdtempSync(join(tmpdir(), 'proxy-wrapper-env-proxy-'));
+  const proxyHits = [];
+  const upstreamHits = [];
+  const upstream = createServer((req, res) => {
+    upstreamHits.push({
+      method: req.method,
+      url: req.url,
+      authorization: req.headers.authorization,
+    });
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end('{"via":"env-proxy"}');
+  });
+  const forwardProxy = createServer((req, res) => {
+    proxyHits.push(`HTTP ${req.method} ${req.url}`);
+    upstreamHits.push({
+      method: req.method,
+      url: new URL(req.url).pathname,
+      authorization: req.headers.authorization,
+    });
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end('{"via":"env-proxy"}');
+  });
+  try {
+    upstream.listen(0, '127.0.0.1');
+    await once(upstream, 'listening');
+    const upstreamPort = upstream.address().port;
+    forwardProxy.on('connect', (req, clientSocket, head) => {
+      proxyHits.push(`CONNECT ${req.url}`);
+      const target = connect(upstreamPort, '127.0.0.1', () => {
+        clientSocket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+        if (head.length > 0) target.write(head);
+        target.pipe(clientSocket);
+        clientSocket.pipe(target);
+      });
+      target.on('error', () => clientSocket.destroy());
+      clientSocket.on('error', () => target.destroy());
+    });
+    forwardProxy.listen(0, '127.0.0.1');
+    await once(forwardProxy, 'listening');
+    const forwardPort = forwardProxy.address().port;
+
+    const childScript = join(dir, 'child.cjs');
+    const outFile = join(dir, 'out.json');
+    writeFileSync(
+      childScript,
+      `const fs = require("node:fs");
+(async () => {
+  const res = await fetch(process.env.OPENAI_BASE_URL + "/chat/completions", {
+    method: "POST",
+    headers: {
+      authorization: "Bearer " + process.env.OPENAI_API_KEY,
+      "content-type": "application/json",
+    },
+    body: "{}",
+  });
+  fs.writeFileSync(${JSON.stringify(outFile)}, JSON.stringify({
+    status: res.status,
+    body: await res.text(),
+    nodeUseEnvProxy: process.env.NODE_USE_ENV_PROXY ?? null,
+    noProxy: process.env.NO_PROXY ?? null,
+    lowerNoProxy: process.env.no_proxy ?? null,
+  }));
+})().catch((e) => { console.error(e); process.exit(1); });
+`,
+    );
+
+    const env = {
+      ...process.env,
+      TMPDIR: dir,
+      http_proxy: `http://127.0.0.1:${forwardPort}`,
+      no_proxy: 'internal.invalid',
+      UNDICI_MODULE: join(dir, 'missing-undici'),
+      UPSTREAM_OPENAI_API_KEY: 'real-upstream-secret',
+      UPSTREAM_OPENAI_BASE_URL: 'http://upstream.invalid/v1',
+    };
+    delete env.HTTP_PROXY;
+    delete env.HTTPS_PROXY;
+    delete env.https_proxy;
+    delete env.NO_PROXY;
+    delete env.ALL_PROXY;
+    delete env.all_proxy;
+    delete env.NODE_USE_ENV_PROXY;
+
+    const child = spawn('bash', [proxyWrapper, process.execPath, childScript], {
+      env,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (chunk) => {
+      stdout += chunk.toString('utf8');
+    });
+    child.stderr.on('data', (chunk) => {
+      stderr += chunk.toString('utf8');
+    });
+    const [code] = await once(child, 'close');
+    assert.equal(code, 0, stderr || stdout);
+    const out = JSON.parse(readFileSync(outFile, 'utf8'));
+    assert.equal(out.status, 200);
+    assert.equal(out.body, '{"via":"env-proxy"}');
+    assert.equal(out.nodeUseEnvProxy, null);
+    assert.match(out.noProxy, /internal\.invalid/);
+    assert.match(out.lowerNoProxy, /internal\.invalid/);
+    assert.equal(proxyHits.length, 1);
+    assert.match(proxyHits[0], /upstream\.invalid/);
+    assert.deepEqual(upstreamHits, [
+      {
+        method: 'POST',
+        url: '/v1/chat/completions',
+        authorization: 'Bearer real-upstream-secret',
+      },
+    ]);
+  } finally {
+    forwardProxy.close();
+    upstream.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('logs sanitized upstream request_id and SSE response_id fallback to stderr', async () => {
+  let proxied;
+  let upstream;
+  let callIndex = 0;
+  try {
+    upstream = createServer(async (req, res) => {
+      for await (const _chunk of req) {
+        // drain request body
+      }
+      callIndex += 1;
+      if (callIndex === 1) {
+        res.writeHead(200, {
+          'content-type': 'text/event-stream',
+          'x-dashscope-request-id': 'ds-req-9f8e7d6c-1234',
+          'x-request-id': 'fallback-id-ignored',
+        });
+        res.end('data: {"id":"chatcmpl-1"}\n\ndata: [DONE]\n\n');
+        return;
+      }
+      if (callIndex === 2) {
+        res.writeHead(500, {
+          'content-type': 'application/json',
+          'x-request-id': 'req_abc.123-xyz',
+        });
+        res.end('{"error":"upstream"}');
+        return;
+      }
+      if (callIndex === 3) {
+        res.writeHead(200, {
+          'content-type': 'text/event-stream',
+          'x-request-id': 'bad::error::inject',
+        });
+        res.end('data: {"id":"chatcmpl-fallback-42","choices":[]}\n\n');
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.end(
+        ': keep-alive\n\ndata: {"id":"chatcmpl-sse-99","choices":[]}\n\n',
+      );
+    });
+    upstream.listen(0, '127.0.0.1');
+    await once(upstream, 'listening');
+
+    const dir = mkdtempSync(join(tmpdir(), 'review-openai-proxy-reqid-'));
+    const portFile = join(dir, 'port');
+    const keyFile = join(dir, 'key');
+    writeFileSync(keyFile, 'file-upstream-key');
+    const child = spawn(process.execPath, [proxy], {
+      env: {
+        ...process.env,
+        NO_PROXY: '127.0.0.1,localhost',
+        no_proxy: '127.0.0.1,localhost',
+        HTTPS_PROXY: '',
+        HTTP_PROXY: '',
+        https_proxy: '',
+        http_proxy: '',
+        PROXY_TOKEN: 'short-run-token',
+        UPSTREAM_API_KEY_FILE: keyFile,
+        UPSTREAM_BASE_URL: `http://127.0.0.1:${upstream.address().port}/v1`,
+        OPENAI_PROXY_PORT: '0',
+        OPENAI_PROXY_PORT_FILE: portFile,
+        OPENAI_PROXY_TIMEOUT_MS: '5000',
+      },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let stderr = '';
+    child.stderr.on('data', (chunk) => {
+      stderr += chunk.toString('utf8');
+    });
+    for (
+      let attempt = 0;
+      attempt < 100 && !statSync(portFile, { throwIfNoEntry: false });
+      attempt++
+    ) {
+      await sleep(20);
+    }
+    const port = Number(readFileSync(portFile, 'utf8'));
+    proxied = {
+      stop: async () => {
+        child.kill();
+        if (child.exitCode === null) await once(child, 'exit');
+        rmSync(dir, { recursive: true, force: true });
+      },
+    };
+
+    for (let i = 0; i < 4; i++) {
+      const response = await fetch(
+        `http://127.0.0.1:${port}/v1/chat/completions`,
+        {
+          method: 'POST',
+          headers: { authorization: 'Bearer short-run-token' },
+          body: '{}',
+        },
+      );
+      await response.text();
+    }
+
+    assert.match(
+      stderr,
+      /\[openai-proxy\] req=1 status=200 request_id=ds-req-9f8e7d6c-1234/,
+    );
+    assert.match(
+      stderr,
+      /\[openai-proxy\] req=2 status=500 request_id=req_abc\.123-xyz/,
+    );
+    assert.match(stderr, /\[openai-proxy\] req=3 status=200 request_id=-/);
+    assert.doesNotMatch(stderr, /bad::error::inject/);
+    assert.match(
+      stderr,
+      /\[openai-proxy\] req=3 response_id=chatcmpl-fallback-42/,
+    );
+    assert.match(stderr, /\[openai-proxy\] req=4 status=200 request_id=-/);
+    assert.match(stderr, /\[openai-proxy\] req=4 response_id=chatcmpl-sse-99/);
+  } finally {
+    if (proxied) await proxied.stop();
+    if (upstream) upstream.close();
+  }
+});

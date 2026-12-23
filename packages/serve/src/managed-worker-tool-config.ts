@@ -50,6 +50,11 @@ export const ALL_MANAGED_TOOL_NAMES: readonly string[] = Object.freeze([
   MANAGED_AUTOMATION_GATE_TOOL_NAME,
 ]);
 
+export const SHELL_CAPABLE_MANAGED_TOOL_NAMES: ReadonlySet<string> = new Set([
+  ToolNames.SHELL,
+  MANAGED_AUTOMATION_GATE_TOOL_NAME,
+]);
+
 export const RESIDENT_MANAGED_TOOL_NAMES: readonly string[] = Object.freeze([
   ToolNames.READ_FILE,
   ToolNames.WRITE_FILE,
