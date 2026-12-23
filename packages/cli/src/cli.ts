@@ -745,11 +745,17 @@ export async function runCliEntry(
     if (options.standby) {
       await runManagedRuntimeAttestationWorker(undefined, undefined, {
         standby: true,
+        ...(options.passthroughEnv
+          ? { passthroughEnv: options.passthroughEnv }
+          : {}),
       });
     } else {
       await runManagedRuntimeAttestationWorker(
         options.bootPath,
         options.containerPort,
+        options.passthroughEnv
+          ? { passthroughEnv: options.passthroughEnv }
+          : undefined,
       );
     }
     return;
