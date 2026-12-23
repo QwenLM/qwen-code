@@ -153,7 +153,7 @@ qwen --version        # 必须 ≥ 0.24.2；0.24.1 及之前不含 #10410，会�
 
 > **2026-09-20 更正**：原文写的地板是 2,163（含 `task_stop` 102、`tool_search` 375、且没有 `tool_call`）。三处都变了——`tool_call` 是 #10410 新增的桥接另一半、豁免且常驻（实测 148）；`tool_search` 已从 375 漂到 394；`task_stop` 自身 `shouldDefer=true`，本来就不常驻、不该计入。**但"本来就不常驻"是 `≥ 0.24.2` 的说法，不适用于它所更正的那份 `v0.24.1` 读数**：旧读数里那 102 是 `v0.24.1` 的 threshold-10 预加载把 `task_stop` 每次请求都声明了出来（同理还有按族放行的按需工具，见 §2.5）。上面这几个数字来自评审在本仓已构建产物上用快照自带的估算器实测（不是我测的），**按你自己的 `/context detail` 读数为准**。
 >
-> 注意 `task_stop` 虽然不占地板，**它仍然是豁免的**（`permission-manager.ts` 的 `isExemptFromEagerAllowList` 里有 `ToolNames.TASK_STOP`），所以别把它当成"可以靠 `tools.eager` 收掉"的工具：`run_shell_command` 的描述明确要求用 `task_stop`（而不是按进程名 kill）来停后台命令，deny 掉它会直接砍掉这条被推荐的停止流程。
+> **当前版本变化**：上面的分类和数字是历史快照。`task_stop` 现在豁免且常驻，首轮请求的实际开销应加上它的 schema。即使 `tools.eager` 为空也可以直接用它停止后台命令；整工具 `permissions.deny` 仍会禁用它。
 
 ### 2.2 要写的配置
 

@@ -1406,11 +1406,8 @@ export class PermissionManager {
    *   `run_shell_command`'s schema says to use `task_stop` to stop a
    *   background command (and not to use broad process-name kills), and
    *   the background-promotion result instructs `task_stop({ task_id })`
-   *   verbatim. It is `shouldDefer=true` (task-stop.ts), the exact
-   *   property the computer_use__* exemption below cites: deferred
-   *   schemas never enter the eager model request, so gating it buys
-   *   nothing for the schema-shrink goal and only strips the sanctioned
-   *   stop flow while the tool that advertises it stays listed (#9827).
+   *   verbatim. Keep that direct call available from the first turn,
+   *   even with an empty eager list, unless explicitly denied.
    * - Computer Use tools (`computer_use__*`): the generated cua-driver
    *   surface (35 tools, `computerUseEnabled` defaults to true) has no
    *   alias entry, meta-category, or wildcard rule form — the wire names

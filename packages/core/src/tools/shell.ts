@@ -152,6 +152,8 @@ function getShellOutputThreshold(config: Config): number {
  * Model-facing liveness guidance shared verbatim by both background
  * launch paths (`executeBackground` and the foreground→background
  * promote), so the two copies cannot drift (#7626).
+ * Web Shell strips these lines and runningShellGuidance from task output.
+ * Keep GUIDANCE_PATTERNS in backgroundShellMeta.ts in sync when rewording.
  */
 function statusFileGuidance(config: Config, statusPath: string): string {
   return [
