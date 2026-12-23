@@ -15,7 +15,9 @@ import {
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import semver from 'semver';
 import type { ArgumentsCamelCase, Argv, Options } from 'yargs';
+import { isCompiledBun } from '@qwen-code/qwen-code-core/utils/runtime-info.js';
 import { FatalError } from '@qwen-code/qwen-code-core/utils/errors.js';
+import { resolveWorkerRole } from '@qwen-code/serve/worker-roles.js';
 import {
   DEFAULT_COMMAND,
   DEFAULT_COMMAND_DESC,
@@ -24,12 +26,17 @@ import {
   TOP_LEVEL_HELP_OPTIONS,
   TOP_LEVEL_USAGE,
 } from './config/top-level-options.js';
+import { configureAotServePool } from './startup/aot-serve-pool.js';
 import { clearInheritedPeerMessagingEnv } from './peerMessaging/env.js';
-import { normalizeServeFastPathArgv } from './utils/serve-fast-path-argv.js';
+import {
+  isServeFastPathArgv,
+  normalizeServeFastPathArgv,
+} from './utils/serve-fast-path-argv.js';
 import { initStartupProfiler } from './utils/startupProfiler.js';
 import { installBundledChunkResolver } from './utils/bundled-chunk-resolver.js';
 import { initCpuProfiler } from './utils/cpuProfiler.js';
 import { CHECKED_NODE_VERSION_ENV } from './utils/env-provenance.js';
+import { installCliServeHost } from './serve-host.js';
 import {
   handleUncaughtException,
   isExpectedPtyRaceError,
@@ -44,8 +51,7 @@ type BootstrapRoute =
   | 'serve'
   | 'mcp'
   | 'memory'
-  | 'managed-runtime-worker'
-  | 'session-send-mcp'
+  | 'worker'
   | 'help'
   | 'version'
   | 'default';
@@ -409,13 +415,10 @@ export function resolveBootstrapRoute(
   if (firstArg === 'mcp') {
     return 'mcp';
   }
-  if (firstArg === 'managed-runtime-worker') {
-    return 'managed-runtime-worker';
-  }
-  // The daemon spawns `agents session-send-mcp --url <endpoint>` per agent
-  // run; its stdout is an MCP stream, so it skips normal startup entirely.
-  if (firstArg === 'agents' && argv[1] === 'session-send-mcp') {
-    return 'session-send-mcp';
+  // Checked after the version intercept above, which owns every exact version
+  // token before `--`.
+  if (resolveWorkerRole(argv)) {
+    return 'worker';
   }
 
   return 'default';
@@ -592,42 +595,19 @@ export async function runCliEntry(
   rawArgv: readonly string[] = process.argv.slice(2),
 ): Promise<void> {
   if (
-    rawArgv[0] === 'managed-runtime-bootstrap' &&
-    (rawArgv.length === 1 ||
-      (rawArgv.length === 2 &&
-        ['--help', '--workspace-file-upload'].includes(rawArgv[1]!)))
+    rawArgv.length === 1 &&
+    rawArgv[0] === '--internal-icu-probe' &&
+    isCompiledBun()
   ) {
-    const [{ installCliServeHost }, { runManagedRuntimeBootstrap }] =
-      await Promise.all([
-        import('./serve-host.js'),
-        import('./serve/managed-runtime-bootstrap.js'),
-      ]);
-    installCliServeHost();
-    await runManagedRuntimeBootstrap(
-      rawArgv[1] === '--help',
-      rawArgv[1] === '--workspace-file-upload',
-    );
+    const segmenter = new Intl.Segmenter('en', { granularity: 'grapheme' });
+    if ([...segmenter.segment('q')].length !== 1) {
+      throw new Error('Intl.Segmenter failed to segment text.');
+    }
     return;
   }
-  if (
-    rawArgv.length === 2 &&
-    rawArgv[0] === 'managed-runtime-bootstrap-worker'
-  ) {
-    const [{ installCliServeHost }, { runManagedRuntimeBootstrapWorker }] =
-      await Promise.all([
-        import('./serve-host.js'),
-        import('./serve/managed-runtime-ssh-worker.js'),
-      ]);
-    installCliServeHost();
-    await runManagedRuntimeBootstrapWorker(rawArgv[1]!);
-    return;
-  }
-  // Bundles enter here directly; the npm wrapper dispatches before loading CLI.
-  if (rawArgv.length === 1 && rawArgv[0] === '--workspace-recovery-worker') {
-    const { runWorkspaceRecoveryWorker } = await import(
-      './serve/workspace-recovery-worker.js'
-    );
-    await runWorkspaceRecoveryWorker();
+  const workerRole = resolveWorkerRole(rawArgv);
+  if (workerRole?.skipsStartup) {
+    await workerRole.run();
     return;
   }
 
@@ -706,12 +686,9 @@ export async function runCliEntry(
 
   if (route === 'serve') {
     installBundledChunkResolver(import.meta.url);
-    const [{ installCliServeHost }, { tryRunServeFastPath }] =
-      await Promise.all([
-        import('./serve-host.js'),
-        import('./serve/fast-path.js'),
-      ]);
-    installCliServeHost();
+    const { tryRunServeFastPath } = await import(
+      '@qwen-code/serve/fast-path.js'
+    );
     if (await tryRunServeFastPath(argv)) {
       return;
     }
@@ -721,35 +698,10 @@ export async function runCliEntry(
   } else if (route === 'mcp') {
     await runMcpFastPath(argv);
     return;
-  } else if (route === 'managed-runtime-worker') {
-    const containerBoot =
-      argv.length === 3 && argv[1] === '--container-boot' ? argv[2] : undefined;
-    if (argv.length !== 1 && !containerBoot) {
-      writeStderrLine('Managed Runtime worker arguments are invalid.');
-      process.exitCode = 1;
-      return;
-    }
-    const { runManagedRuntimeAttestationWorker } = await import(
-      './serve/managed-runtime-attestation-worker.js'
-    );
-    await runManagedRuntimeAttestationWorker(containerBoot);
-    return;
-  } else if (route === 'session-send-mcp') {
-    // Nothing on this path may write to stdout (the MCP stream) or read
-    // settings: Codex starts MCP servers with a minimal environment.
-    const { readSessionSendMcpUrl } = await import(
-      './commands/agents/session-send-mcp.js'
-    );
-    const url = readSessionSendMcpUrl(argv.slice(2));
-    if (!url) {
-      writeStderrLine('Usage: qwen agents session-send-mcp --url <endpoint>');
-      process.exitCode = 1;
-      return;
-    }
-    const { runSessionSendMcp } = await import(
-      './commands/agents/session-send-mcp-server.js'
-    );
-    await runSessionSendMcp(url);
+  } else if (route === 'worker') {
+    // Normalized again, as resolveBootstrapRoute does, so that this matches the
+    // role it matched.
+    await resolveWorkerRole(normalizeServeFastPathArgv(argv))!.run();
     return;
   } else if (route === 'help') {
     await printTopLevelHelp();
@@ -892,6 +844,7 @@ export async function runCliEntryPoint(
   handleError: (error: unknown) => Promise<void> = handleCriticalError,
 ): Promise<void> {
   stampCliEntryEnv();
+  installCliServeHost();
 
   // Consume the relaunch marker so later tool subprocesses get their own check.
   const checkedNodeVersion = process.env[CHECKED_NODE_VERSION_ENV];
@@ -950,5 +903,13 @@ if (process.argv[1] !== undefined) {
 }
 
 if (isMain) {
+  const args = process.argv.slice(2);
+  if (
+    isServeFastPathArgv(args) &&
+    !hasVersionToken(args) &&
+    !hasFlag(args, '--help', '-h')
+  ) {
+    configureAotServePool();
+  }
   void runCliEntryPoint();
 }

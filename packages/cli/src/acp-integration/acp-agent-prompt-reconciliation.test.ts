@@ -13,12 +13,10 @@ import type {
   LoadSessionRequest,
   LoadSessionResponse,
 } from '@agentclientprotocol/sdk';
-import {
-  ApprovalMode,
-  Config,
-  SessionService,
-  type SessionRestoreProjection,
-} from '@qwen-code/qwen-code-core';
+import type { SessionRestoreProjection } from '@qwen-code/qwen-code-core';
+import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
+import { Config } from '@qwen-code/qwen-code-core/config/config.js';
+import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import {
   SESSION_PROMPT_RECONCILIATION_META_KEY,
   type SessionPromptReconciliationResult,
@@ -97,10 +95,15 @@ vi.mock('../config/settings-cache.js', async () => {
   };
 });
 
-vi.mock('../config/config.js', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../config/config.js')>()),
-  loadCliConfig: vi.fn(),
-}));
+vi.mock(
+  '@qwen-code/serve/support/config/config.js',
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import('@qwen-code/serve/support/config/config.js')
+    >()),
+    loadCliConfig: vi.fn(),
+  }),
+);
 
 vi.mock('./session/Session.js', () => ({
   Session: vi.fn(),

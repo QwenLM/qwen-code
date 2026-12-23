@@ -27,7 +27,7 @@ runs:
         args: '.github/scripts/verify-desktop-rpm.sh rpm fedora44 true'
     - name: 'Install on CentOS Stream 10'
       if: "inputs.target == 'linux-x64-rpm-rhel10'"
-      uses: 'docker://quay.io/centos/centos@sha256:fa5985a9820c44fa81a329a8c0d5fbe2dcc38b82ae9baeb38e7eeaaee68b14fe'
+      uses: 'docker://quay.io/centos/centos@sha256:cd6f26541b81c79888f35ef10f0df31add383717774d84f3b73cec3d742f1a01'
       with:
         entrypoint: '/bin/bash'
         args: '.github/scripts/verify-desktop-rpm.sh rpm rhel10 true'

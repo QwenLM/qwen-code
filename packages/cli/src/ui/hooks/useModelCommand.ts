@@ -16,6 +16,7 @@ interface UseModelCommandReturn {
   isVisionModelMode: boolean;
   isCompactionModelMode: boolean;
   isImageModelMode: boolean;
+  isVideoModelMode: boolean;
   modelDialogPersistScope: ModelDialogPersistScope | undefined;
   openModelDialog: (options?: {
     fastModelMode?: boolean;
@@ -24,6 +25,7 @@ interface UseModelCommandReturn {
     visionModelMode?: boolean;
     compactionModelMode?: boolean;
     imageModelMode?: boolean;
+    videoModelMode?: boolean;
     persistScope?: ModelDialogPersistScope;
   }) => void;
   closeModelDialog: () => void;
@@ -36,6 +38,7 @@ export const useModelCommand = (): UseModelCommandReturn => {
   const [isVoiceModelMode, setIsVoiceModelMode] = useState(false);
   const [isVisionModelMode, setIsVisionModelMode] = useState(false);
   const [isCompactionModelMode, setIsCompactionModelMode] = useState(false);
+  const [isVideoModelMode, setIsVideoModelMode] = useState(false);
   const [isImageModelMode, setIsImageModelMode] = useState(false);
   const [modelDialogPersistScope, setModelDialogPersistScope] = useState<
     ModelDialogPersistScope | undefined
@@ -49,19 +52,21 @@ export const useModelCommand = (): UseModelCommandReturn => {
       visionModelMode?: boolean;
       compactionModelMode?: boolean;
       imageModelMode?: boolean;
+      videoModelMode?: boolean;
       persistScope?: ModelDialogPersistScope;
     }) => {
       const advisorModelMode = options?.advisorModelMode ?? false;
       const voiceModelMode = options?.voiceModelMode ?? false;
       const visionModelMode = options?.visionModelMode ?? false;
       const compactionModelMode = options?.compactionModelMode ?? false;
-      const imageModelMode = options?.imageModelMode ?? false;
+      const generationMode =
+        options?.imageModelMode || options?.videoModelMode || false;
       // Modes are mutually exclusive; a specialized mode suppresses fast mode.
       setIsFastModelMode(
         voiceModelMode ||
           visionModelMode ||
           compactionModelMode ||
-          imageModelMode ||
+          generationMode ||
           advisorModelMode
           ? false
           : (options?.fastModelMode ?? false),
@@ -70,7 +75,7 @@ export const useModelCommand = (): UseModelCommandReturn => {
         voiceModelMode ||
           visionModelMode ||
           compactionModelMode ||
-          imageModelMode
+          generationMode
           ? false
           : advisorModelMode,
       );
@@ -78,19 +83,20 @@ export const useModelCommand = (): UseModelCommandReturn => {
         advisorModelMode ||
           visionModelMode ||
           compactionModelMode ||
-          imageModelMode
+          generationMode
           ? false
           : voiceModelMode,
       );
       setIsVisionModelMode(
-        advisorModelMode || compactionModelMode || imageModelMode
+        advisorModelMode || compactionModelMode || generationMode
           ? false
           : visionModelMode,
       );
       setIsCompactionModelMode(
-        advisorModelMode || imageModelMode ? false : compactionModelMode,
+        advisorModelMode || generationMode ? false : compactionModelMode,
       );
-      setIsImageModelMode(imageModelMode);
+      setIsVideoModelMode(Boolean(options?.videoModelMode));
+      setIsImageModelMode(Boolean(options?.imageModelMode));
       setModelDialogPersistScope(options?.persistScope);
       setIsModelDialogOpen(true);
     },
@@ -104,6 +110,7 @@ export const useModelCommand = (): UseModelCommandReturn => {
     setIsVoiceModelMode(false);
     setIsVisionModelMode(false);
     setIsCompactionModelMode(false);
+    setIsVideoModelMode(false);
     setIsImageModelMode(false);
     setModelDialogPersistScope(undefined);
   }, []);
@@ -116,6 +123,7 @@ export const useModelCommand = (): UseModelCommandReturn => {
     isVisionModelMode,
     isCompactionModelMode,
     isImageModelMode,
+    isVideoModelMode,
     modelDialogPersistScope,
     openModelDialog,
     closeModelDialog,

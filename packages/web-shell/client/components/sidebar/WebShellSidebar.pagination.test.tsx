@@ -15,6 +15,8 @@ const mocks = createSidebarMocks({
   connectionCapabilities: { qwenCodeVersion: '0.30.0', features: [] },
 });
 
+const pinnedHookCalls: Array<{ enabled?: boolean; autoLoad?: boolean }> = [];
+
 vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
   DAEMON_APPROVAL_MODES,
   useConnection: () => mocks.connection,
@@ -32,14 +34,22 @@ vi.mock('../../session-catalog/session-catalog-hooks', () => ({
     autoLoad?: boolean;
     archiveState?: string;
     group?: string;
-  }) => ({
-    ...sidebarSessionPage(mocks, options),
-    catalogQuery: {
-      routeKind: 'legacy' as const,
-      workspaceCwd: '/project',
-      options: { pageSize: 1000, archiveState: 'active' as const },
-    },
-  }),
+  }) => {
+    if (options?.group === 'pinned') {
+      pinnedHookCalls.push({
+        enabled: options.enabled,
+        autoLoad: options.autoLoad,
+      });
+    }
+    return {
+      ...sidebarSessionPage(mocks, options),
+      catalogQuery: {
+        routeKind: 'legacy' as const,
+        workspaceCwd: '/project',
+        options: { pageSize: 1000, archiveState: 'active' as const },
+      },
+    };
+  },
   useSessionCatalogController: () => ({
     refreshQueries: mocks.refreshSessionCatalogQueries,
     invalidateWorkspace: vi.fn(),
@@ -49,6 +59,10 @@ vi.mock('../../session-catalog/session-catalog-hooks', () => ({
   useSessionCatalogPolling: () => undefined,
   useSessionCatalogQuery: () => staticSidebarSessionCatalogQuery(),
   useSessionCatalogQueries: mocks.useSessionCatalogQueries,
+}));
+
+vi.mock('./use-closed-activity-attention', () => ({
+  useClosedActivityAttention: () => [],
 }));
 
 const { I18nProvider } = await import('../../i18n');
@@ -63,6 +77,40 @@ const organizationCapabilities = {
   qwenCodeVersion: '0.30.0',
   features: ['session_organization'],
 };
+const liveStateCapabilities = {
+  qwenCodeVersion: '0.30.0',
+  features: [
+    'session_organization',
+    'workspace_qualified_rest_core',
+    'workspace_session_live_state',
+  ],
+  workspaces: [
+    { id: 'ws-primary', cwd: '/project', primary: true, trusted: true },
+  ],
+};
+
+function enableLiveStatePrimary() {
+  mocks.connection.capabilities = liveStateCapabilities;
+  mocks.workspace.capabilities = {
+    ...liveStateCapabilities,
+    workspaceCwd: '/project',
+  };
+  const client = mocks.workspace.client as unknown as {
+    getWorkspaceSessionLiveState?: ReturnType<typeof vi.fn>;
+  };
+  client.getWorkspaceSessionLiveState = vi.fn(
+    () => new Promise<never>(() => {}),
+  );
+  client.workspaceByCwd.mockImplementation(() => ({
+    listWorkspaceSessionsPage: client.listWorkspaceSessionsPage,
+    listWorkspaceSessions: vi.fn().mockResolvedValue([]),
+    listSessionGroups: mocks.workspaceActions.listSessionGroups,
+    gitStatus: vi.fn().mockResolvedValue({ branch: 'main' }),
+  }));
+  mocks.active.sessions = [makeSession('p1-1'), makeSession('p1-2')];
+  mocks.active.data = mocks.active.sessions;
+  mocks.active.nextCursor = 'primary-cursor-2';
+}
 
 function makeSession(
   id: string,
@@ -86,6 +134,7 @@ let root: Root;
 
 beforeEach(() => {
   localStorage.clear();
+  pinnedHookCalls.length = 0;
   mocks.connection.capabilities = flatCapabilities;
   mocks.workspace.capabilities = flatCapabilities;
   mocks.workspaceActions.listSessionGroups
@@ -305,5 +354,47 @@ describe('WebShellSidebar primary workspace cursor pagination', () => {
     expect(updatedGroup?.textContent).toContain('Primary g1-6');
     expect(findButtonByText('Show 1 more')).toBeUndefined();
     expect(findButtonByText('Load more')).toBeUndefined();
+  });
+
+  async function openSecondPrimaryPage(
+    session: DaemonSessionSummary,
+  ): Promise<void> {
+    enableLiveStatePrimary();
+    mocks.workspace.client.listWorkspaceSessionsPage.mockResolvedValueOnce({
+      sessions: [session],
+      nextCursor: undefined,
+    });
+    renderSidebar();
+    expect(pinnedHookCalls.at(-1)?.enabled).toBe(true);
+    expect(container.querySelector('[data-activity-attention]')).toBeNull();
+    const loadMoreBtn = findButtonByText('Load more');
+    expect(loadMoreBtn).toBeTruthy();
+    await act(async () => {
+      loadMoreBtn!.click();
+      await Promise.resolve();
+    });
+  }
+
+  it('keeps the primary pinned fallback subscribed after loading the final cursor page', async () => {
+    await openSecondPrimaryPage(makeSession('p2-1'));
+    expect(container.textContent).toContain('Primary p2-1');
+    // Page 2 returned no cursor, so the paged chain is exhausted; the pinned
+    // fallback still stays enabled because it follows the committed first
+    // page's cursor, not the local pagination cursor.
+    expect(pinnedHookCalls.at(-1)?.enabled).toBe(true);
+
+    // Exhausting the first-page cursor itself does flip the fallback off: a
+    // non-truncated first page carries every pin.
+    mocks.active.nextCursor = undefined;
+    renderSidebar();
+    expect(pinnedHookCalls.at(-1)?.enabled).toBe(false);
+  });
+
+  it('does not light the closed Activity bell from unpatched extra-page session state', async () => {
+    await openSecondPrimaryPage(
+      makeSession('p2-stale-wait', { isWaitingForPermission: true }),
+    );
+    expect(container.textContent).toContain('Primary p2-stale-wait');
+    expect(container.querySelector('[data-activity-attention]')).toBeNull();
   });
 });

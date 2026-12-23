@@ -5,7 +5,7 @@
  */
 
 import type { BridgeOptions } from './bridgeOptions.js';
-import type { PermissionMediator } from './permission.js';
+import type { PermissionMediator } from './permission/permission.js';
 
 // Human permissions wait indefinitely by default and still resolve through
 // voter cancellation, session cancellation, and shutdown. Operators can set

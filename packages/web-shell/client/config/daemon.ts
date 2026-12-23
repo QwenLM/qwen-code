@@ -54,7 +54,7 @@ export function syncFanoutParams(origins: readonly string[]): void {
   window.history.replaceState(window.history.state, '', url);
 }
 
-function isLoopbackHostname(hostname: string): boolean {
+export function isLoopbackHostname(hostname: string): boolean {
   const ipv4 = hostname.split('.');
   return (
     hostname === 'localhost' ||

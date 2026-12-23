@@ -39,6 +39,8 @@ const SETTING_KEYS = {
   'setting:sidebar-goals': 'ui.sidebar.showGoals',
   'setting:sidebar-artifacts': 'ui.sidebar.showArtifacts',
   'setting:sidebar-resource-strip': 'ui.sidebar.showResourceStrip',
+  'setting:model-health': 'ui.showModelHealth',
+  'setting:model-channels': 'ui.showModelChannels',
   'setting:usage-statistics': 'privacy.usageStatisticsEnabled',
   'setting:new-session-model': 'serve.newSessionModel',
   'setting:sub-session-model': 'serve.subSessionModel',
@@ -74,6 +76,7 @@ const SETTING_KEYS = {
   'setting:arena-artifacts': 'agents.arena.preserveArtifacts',
   'setting:worktree-root': 'worktree.root',
   'setting:worktree-retention': 'worktree.maxRetained',
+  'setting:worktree-clean-archived': 'worktree.cleanArchived',
   'setting:session-workflow': 'experimental.sessionWorkflow',
   'setting:generated-ui': 'experimental.generatedUi',
   'setting:scheduled-tasks': 'experimental.cron',
@@ -84,13 +87,12 @@ const SETTING_KEYS = {
   'setting:artifacts': 'experimental.artifact',
   'setting:tool-use-summaries': 'experimental.emitToolUseSummaries',
   'setting:mods': 'experimental.mods',
-  'setting:unified-agent-loop': 'experimental.unifiedAgentLoop',
-  'setting:event-bus-agent-loop': 'experimental.eventBusAgentLoop',
   'setting:streaming-tool-dispatch': 'experimental.streamingToolDispatch',
   'setting:model-availability-tracking':
     'experimental.modelAvailabilityTracking',
   'setting:voice-model': 'voiceModel',
   'setting:image-model': 'imageModel',
+  'setting:video-model': 'videoModel',
 } as const;
 
 export const SESSION_RECAP_SETTING_KEY = SETTING_KEYS['setting:session-recap'];

@@ -16,7 +16,6 @@ import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.ArtifactResponse;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.InputBlock;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicEvent;
-import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicItemList;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicSession;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicTask;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicTurn;
@@ -30,6 +29,7 @@ import com.alibaba.qwen.code.managedagent.model.TenantContext;
 import com.alibaba.qwen.code.managedagent.persistence.WorkspaceFileStore;
 import com.alibaba.qwen.code.managedagent.session.ManagedActionService;
 import com.alibaba.qwen.code.managedagent.session.ManagedAgentService;
+import com.alibaba.qwen.code.managedagent.session.ManagedAgentService.PublicItemHandoffPage;
 import com.alibaba.qwen.code.managedagent.session.ManagedSessionDiagnosticsService;
 import com.alibaba.qwen.code.managedagent.session.ManagedSideQueryService;
 import com.alibaba.qwen.code.managedagent.session.ManagedTaskCancelService;
@@ -127,6 +127,8 @@ public class ManagedAcpController {
     private static final long ASYNC_POLL_MILLIS = 250L;
     private static final Set<String> STOP_REASONS = Set.of("end_turn", "max_tokens", "max_turn_requests", "refusal");
     private static final Set<String> ACTIVE_TURN_STATUSES = Set.of("accepted", "running", "cancelling");
+    private static final Set<String> ACP_BLOCKING_TAIL_EVENTS = Set.of(
+            "turn.accepted", "item.input.added", "user_shell.completed", "stream.reconciled");
     private static final Set<String> APPROVAL_MODES = Set.of("plan", "default", "auto", "auto-edit", "yolo");
     private static final Set<String> TASK_CANCEL_KINDS = Set.of("agent", "shell", "monitor", "workflow", "cron");
     private static final Set<String> TASK_CANCEL_CRON_SOURCES = Set.of("cron", "wakeup");
@@ -1645,13 +1647,15 @@ public class ManagedAcpController {
             }
             String pageCursor = null;
             long snapshotSequence = 0L;
+            String snapshotActiveTurnId = null;
             boolean firstPage = true;
             Set<String> tools = new HashSet<>();
             long frameOffset = 0L;
             do {
-                PublicItemList page = loadItemsPage(tenant, sessionId, connection.hash(), gen, pageCursor);
+                PublicItemHandoffPage page = loadItemsPage(tenant, sessionId, connection.hash(), gen, pageCursor);
                 if (firstPage) {
-                    snapshotSequence = page.snapshotThroughSequence();
+                    snapshotSequence = page.throughSequence();
+                    snapshotActiveTurnId = page.activeTurnId();
                     firstPage = false;
                 }
                 for (var item : page.data()) {
@@ -1674,7 +1678,8 @@ public class ManagedAcpController {
             } while (pageCursor != null);
             JsonNode resultNode;
             if ("PENDING".equals(row.state())) {
-                String activeTurnId = findActiveTurnId(tenant, sessionId);
+                String activeTurnId = snapshotActiveTurnId != null
+                        ? snapshotActiveTurnId : findActiveTurnId(tenant, sessionId);
                 boolean bound = store.bindSession(connection.hash(), sessionId, snapshotSequence,
                         activeTurnId, snapshotSequence);
                 ArrayNode configOptions = loadConfigOptions(tenant, sessionId);
@@ -2501,7 +2506,7 @@ public class ManagedAcpController {
             actions.respond(tenant.tenantId(), tenant.actorId(), sessionId, actionId,
                     "acp-" + DigestUtils.sha256Hex(binding.promptKey() + ":" + actionId),
                     "permission", action.get("inputRevision"),
-                    action.path("policyRevision").asText(), option);
+                    action.path("policyRevision").asText(), option, null, false);
             return true;
         } catch (RuntimeException refused) {
             store.removeAnsweredAction(connection.hash(), sessionId, binding.promptKey(), actionId);
@@ -2523,12 +2528,18 @@ public class ManagedAcpController {
         }
     }
 
-    private PublicItemList loadItemsPage(TenantContext tenant, String sessionId, String connHash,
+    private PublicItemHandoffPage loadItemsPage(TenantContext tenant, String sessionId, String connHash,
             long gen, String cursor) throws InterruptedException {
         long deadline = System.nanoTime() + Duration.ofSeconds(3).toNanos();
         while (true) {
             try {
-                return sessions.listPublicItems(tenant.tenantId(), tenant.actorId(), sessionId, cursor, 0, 50);
+                PublicItemHandoffPage page = sessions.listPublicItemsForHandoff(
+                        tenant.tenantId(), tenant.actorId(), sessionId, cursor, 50);
+                if (StringUtils.isBlank(cursor) && !isAcpSuffixComposable(page)) {
+                    throw new ManagedAgentException(503, "message_projection_pending",
+                            "Retry after pending messages have been projected.");
+                }
+                return page;
             } catch (ManagedAgentException pending) {
                 if (!"message_projection_pending".equals(pending.getCode())
                         || !store.isControlWriterActive(connHash, gen)
@@ -2538,6 +2549,26 @@ public class ManagedAcpController {
                 Thread.sleep(50L);
             }
         }
+    }
+
+    static boolean isAcpSuffixComposable(PublicItemHandoffPage page) {
+        if (page.coveredSequence() >= page.lastSequence()) {
+            return true;
+        }
+        if (page.activeTurnId() == null || page.unprojectedTail().truncated()) {
+            return false;
+        }
+        for (String type : page.unprojectedTail().eventTypes()) {
+            if (ACP_BLOCKING_TAIL_EVENTS.contains(type)) {
+                return false;
+            }
+        }
+        for (String turnId : page.unprojectedTail().turnIds()) {
+            if (!page.activeTurnId().equals(turnId)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private String findActiveTurnId(TenantContext tenant, String sessionId) {
@@ -2791,6 +2822,7 @@ public class ManagedAcpController {
                 : store.listSessionRequests(connHash, sessionId, lastSentId);
         long current = lastSentId;
         boolean waitingPending = false;
+        boolean checkedUnseenEvents = false;
         for (ControlRequest row : rows) {
             if ("PENDING".equals(row.state())) {
                 if (store.databaseNowMillis() - row.gmtModified() > admittingStaleMillis) {
@@ -2811,6 +2843,14 @@ public class ManagedAcpController {
             }
             // Replay any settled prompt error before allocating a new synthetic SSE ID so it is never overshadowed.
             current = maybeReplayCompletedPromptError(tenant, sessionId, binding, current, Long.MAX_VALUE, sink);
+            if (!checkedUnseenEvents) {
+                // A request can settle after this pass captured publicEvents; deliver those earlier events first.
+                if (!sessions.publicEvents(tenant.tenantId(), tenant.actorId(), sessionId, eventCursor, 100)
+                        .data().isEmpty()) {
+                    return new SessionRequestDrain(current, waitingPending, false);
+                }
+                checkedUnseenEvents = true;
+            }
             requireReadable(tenant, sessionId);
             long strideBase = Math.max(current / SESSION_STRIDE,
                     Math.max(eventCursor, binding.streamFloorSeq())) * SESSION_STRIDE;

@@ -965,3 +965,48 @@ describe('useHeaderParentSession memo stability, invalidation, and error handlin
     expect(onError).toHaveBeenCalledWith(boom);
   });
 });
+
+describe('SessionTreeToggleButton collapsed status indicator', () => {
+  it('renders the dual-track running ring svg for collapsed running children and a plain dot for other statuses', () => {
+    mount(
+      <>
+        <SessionTreeToggleButton
+          tree={{
+            depth: 0,
+            isLastChild: false,
+            childCount: 2,
+            expanded: false,
+            childStatus: 'running',
+            onToggle: () => {},
+          }}
+          className="toggle"
+          dotClassName="dot"
+        />
+        <SessionTreeToggleButton
+          tree={{
+            depth: 0,
+            isLastChild: false,
+            childCount: 1,
+            expanded: false,
+            childStatus: 'error',
+            onToggle: () => {},
+          }}
+          className="toggle"
+          dotClassName="dot"
+        />
+      </>,
+    );
+
+    const runningDot = container!.querySelector(
+      '[data-child-status="running"] .dot',
+    );
+    expect(runningDot?.querySelector('svg circle')).not.toBeNull();
+    expect(runningDot?.querySelector('svg path')).not.toBeNull();
+
+    const errorDot = container!.querySelector(
+      '[data-child-status="error"] .dot',
+    );
+    expect(errorDot).not.toBeNull();
+    expect(errorDot?.querySelector('svg')).toBeNull();
+  });
+});

@@ -17,13 +17,14 @@ import {
   DialogTitle,
   DialogTrigger,
 } from '../ui/dialog';
-import { getSessionIdentity } from './overview-model';
+import { getSessionIdentity, type SessionCard } from './overview-model';
 import {
   previewStatus,
   runSwitch,
   type ModelRoute,
   type ModelRow,
 } from './overview-model-switch';
+import { OverviewPrBatchDispatchDialog } from './OverviewPrBatchDispatchDialog';
 
 interface Props {
   rows: ModelRow[];
@@ -37,6 +38,11 @@ interface Props {
   onChannel: (v: string) => void;
   onResult: (row: ModelRow) => void;
   onRefresh: () => void;
+  switchOnly?: boolean;
+  modelsEnabled?: boolean;
+  prBatchDisabled?: boolean;
+  isManagedOnly?: boolean;
+  isRestrictedCard?: (card: SessionCard) => boolean;
 }
 
 function label(route: ModelRoute) {
@@ -58,6 +64,11 @@ export function OverviewModelControls({
   onChannel,
   onResult,
   onRefresh,
+  switchOnly = false,
+  modelsEnabled = true,
+  prBatchDisabled,
+  isManagedOnly = false,
+  isRestrictedCard,
 }: Props) {
   const { t } = useI18n();
   const [snapshot, setSnapshot] = useState<ModelRow[]>([]);
@@ -120,126 +131,151 @@ export function OverviewModelControls({
     );
   }
 
+  if (
+    switchOnly &&
+    (!modelsEnabled || (selected.length === 0 && snapshot.length === 0))
+  ) {
+    return null;
+  }
+
   return (
     <div className="flex flex-wrap items-center gap-2 text-sm">
-      {filter('model', model, onModel, t('sessionsOverview.model.all'))}
-      {filter(
-        'channel',
-        channel,
-        onChannel,
-        t('sessionsOverview.model.channels'),
-      )}
-      <Button
-        type="button"
-        variant="outline"
-        className="min-h-11 sm:min-h-9"
-        disabled={blocked}
-        onClick={onRefresh}
-      >
-        {t(
-          loading
-            ? 'sessionsOverview.model.loading'
-            : 'sessionsOverview.model.refresh',
-        )}
-      </Button>
-      <Dialog
-        open={snapshot.length > 0}
-        onOpenChange={(open) => {
-          if (running) return;
-          setSnapshot(open ? selected : []);
-          setResults(null);
-          setTargetKey('');
-        }}
-      >
-        {selected.length > 0 && (
-          <DialogTrigger asChild>
-            <Button
-              type="button"
-              className="min-h-11 sm:min-h-9"
-              disabled={blocked}
-            >
-              {t('sessionsOverview.model.switch')}
-            </Button>
-          </DialogTrigger>
-        )}
-        <DialogContent
-          className="flex flex-col sm:max-w-xl"
-          showCloseButton={!running}
-        >
-          <DialogHeader className="pe-8">
-            <DialogTitle>{t('sessionsOverview.model.switch')}</DialogTitle>
-            <DialogDescription>
-              {t('sessionsOverview.model.hint')}
-            </DialogDescription>
-          </DialogHeader>
-          <label className="flex shrink-0 flex-col gap-1">
-            {t('sessionsOverview.model.target')}
-            <select
-              className={selectClass}
-              disabled={!!results || !targets.size || blocked}
-              value={targetKey}
-              onChange={(event) => setTargetKey(event.target.value)}
-            >
-              <option value="">{t('sessionsOverview.model.choose')}</option>
-              {[...targets.values()].map((route) => (
-                <option key={route.key} value={route.key}>
-                  {label(route)}
-                </option>
-              ))}
-            </select>
-          </label>
-          <ul
-            className="min-h-16 divide-y overflow-y-auto [overflow-wrap:anywhere]"
-            aria-live="polite"
+      {modelsEnabled && !switchOnly && (
+        <>
+          {filter('model', model, onModel, t('sessionsOverview.model.all'))}
+          {filter(
+            'channel',
+            channel,
+            onChannel,
+            t('sessionsOverview.model.channels'),
+          )}
+          <Button
+            type="button"
+            variant="outline"
+            className="min-h-11 sm:min-h-9"
+            disabled={blocked}
+            onClick={onRefresh}
           >
-            {preview.map(({ card, current, status }) => {
-              const id = getSessionIdentity(card);
-              const outcome =
-                results?.get(id)?.status ??
-                (results && status === 'ready' ? 'running' : status);
-              return (
-                <li key={id} className="py-2">
-                  <strong>{card.label}</strong> · {card.sessionId}
-                  <div className="text-muted-foreground">
-                    {card.workspaceCwd}
-                  </div>
-                  <div>
-                    {current
-                      ? label(current)
-                      : t('sessionsOverview.model.unknown')}
-                    {target && ` → ${label(target)}`}
-                  </div>
-                  <span
-                    className={
-                      outcome === 'failed' ? 'text-destructive' : 'font-medium'
-                    }
-                  >
-                    {t(`sessionsOverview.model.${outcome}`)}
-                  </span>
-                </li>
-              );
-            })}
-          </ul>
-          {(!results || running || candidates.length > 0) && (
-            <DialogFooter className="shrink-0">
+            {t(
+              loading
+                ? 'sessionsOverview.model.loading'
+                : 'sessionsOverview.model.refresh',
+            )}
+          </Button>
+        </>
+      )}
+      {modelsEnabled && (
+        <Dialog
+          open={snapshot.length > 0}
+          onOpenChange={(open) => {
+            if (running) return;
+            setSnapshot(open ? selected : []);
+            setResults(null);
+            setTargetKey('');
+          }}
+        >
+          {selected.length > 0 && (
+            <DialogTrigger asChild>
               <Button
                 type="button"
-                className="h-auto min-h-11 whitespace-normal sm:min-h-9"
-                disabled={blocked || !target || !candidates.length}
-                onClick={() => void apply()}
+                className="min-h-11 sm:min-h-9"
+                disabled={blocked}
               >
-                {t(
-                  running
-                    ? 'sessionsOverview.model.running'
-                    : results
-                      ? 'sessionsOverview.model.retry'
-                      : 'sessionsOverview.model.apply',
-                )}
+                {t('sessionsOverview.model.switch')}
               </Button>
-            </DialogFooter>
+            </DialogTrigger>
           )}
-        </DialogContent>
-      </Dialog>
+          <DialogContent
+            className="flex flex-col sm:max-w-xl"
+            showCloseButton={!running}
+          >
+            <DialogHeader className="pe-8">
+              <DialogTitle>{t('sessionsOverview.model.switch')}</DialogTitle>
+              <DialogDescription>
+                {t('sessionsOverview.model.hint')}
+              </DialogDescription>
+            </DialogHeader>
+            <label className="flex shrink-0 flex-col gap-1">
+              {t('sessionsOverview.model.target')}
+              <select
+                className={selectClass}
+                disabled={!!results || !targets.size || blocked}
+                value={targetKey}
+                onChange={(event) => setTargetKey(event.target.value)}
+              >
+                <option value="">{t('sessionsOverview.model.choose')}</option>
+                {[...targets.values()].map((route) => (
+                  <option key={route.key} value={route.key}>
+                    {label(route)}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <ul
+              className="min-h-16 divide-y overflow-y-auto [overflow-wrap:anywhere]"
+              aria-live="polite"
+            >
+              {preview.map(({ card, current, status }) => {
+                const id = getSessionIdentity(card);
+                const outcome =
+                  results?.get(id)?.status ??
+                  (results && status === 'ready' ? 'running' : status);
+                return (
+                  <li key={id} className="py-2">
+                    <strong>{card.label}</strong> · {card.sessionId}
+                    <div className="text-muted-foreground">
+                      {card.workspaceCwd}
+                    </div>
+                    <div>
+                      {current
+                        ? label(current)
+                        : t('sessionsOverview.model.unknown')}
+                      {target && ` → ${label(target)}`}
+                    </div>
+                    <span
+                      className={
+                        outcome === 'failed'
+                          ? 'text-destructive'
+                          : 'font-medium'
+                      }
+                    >
+                      {t(`sessionsOverview.model.${outcome}`)}
+                    </span>
+                  </li>
+                );
+              })}
+            </ul>
+            {(!results || running || candidates.length > 0) && (
+              <DialogFooter className="shrink-0">
+                <Button
+                  type="button"
+                  className="h-auto min-h-11 whitespace-normal sm:min-h-9"
+                  disabled={blocked || !target || !candidates.length}
+                  onClick={() => void apply()}
+                >
+                  {t(
+                    running
+                      ? 'sessionsOverview.model.running'
+                      : results
+                        ? 'sessionsOverview.model.retry'
+                        : 'sessionsOverview.model.apply',
+                  )}
+                </Button>
+              </DialogFooter>
+            )}
+          </DialogContent>
+        </Dialog>
+      )}
+      {!switchOnly && (
+        <OverviewPrBatchDispatchDialog
+          selectedRows={selected}
+          client={client}
+          disabled={prBatchDisabled ?? blocked}
+          isManagedOnly={isManagedOnly}
+          isRestrictedCard={isRestrictedCard}
+          onModelRowResult={onResult}
+        />
+      )}
     </div>
   );
 }

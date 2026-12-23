@@ -18,11 +18,30 @@ const MAX_LINE_HEAD_CHARS = 128;
 
 // ponytail: only match 0-3 leading spaces so 4-space CommonMark indented code
 // blocks and blockquote (`>`) examples are preserved without a Markdown parser.
-const FULL_OPEN_RE = /^ {0,3}<task-notification(?:\s[^>]*)?>/i;
-const ORPHAN_START_RE =
-  /^ {0,3}<(\/?)(task-id|tool-use-id|kind|status|event-count|summary|command|cwd|pid|exit-code|remaining|all-terminal|result|result-truncated|output-tail|output-file|usage|total_tokens|subagent_tokens|tool_uses|duration_ms|follow-up|failures|reported-failures|recovery|diagnostics|session-link|daemon|message|teammate|workspace|plan-approval-request|agent-id|event|untrusted_objective)(?:\s[^>]*)?>/i;
+const FULL_OPEN_RE = /^ {0,3}(?:user)?<task-notification(?:\s[^<>]*)?>/i;
+const NOTIFICATION_FIELDS =
+  'task-id|tool-use-id|kind|status|event-count|summary|command|cwd|pid|exit-code|remaining|all-terminal|result|result-truncated|output-tail|output-file|usage|total_tokens|subagent_tokens|tool_uses|duration_ms|follow-up|failures|reported-failures|recovery|diagnostics|session-link|daemon|message|teammate|workspace|plan-approval-request|agent-id|event|untrusted_objective';
+const ORPHAN_START_RE = new RegExp(
+  `^ {0,3}<(\\/?)(${NOTIFICATION_FIELDS})(?:\\s[^>]*)?>`,
+  'i',
+);
 const CLOSE_TAG_RE = /<\/task-notification>[ \t]*(?:\r?\n|$)/i;
 const FENCE_OPEN_RE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
+// A `user`-prefixed opening tag also matches prose that merely mentions it,
+// unlike a bare `<task-notification>`.
+const USER_ROLE_OPEN_RE = /^ {0,3}user</i;
+// Every in-tree producer writes a notification field right after the opening
+// tag or on the first non-blank body line. Anchor field detection to those
+// positions only so glued `><field>` blockquotes and `A-><event>` prose stay
+// prose (#20807, #21274).
+const LINE_FIELD_RE = new RegExp(
+  `^ {0,3}<(?!\\/)(${NOTIFICATION_FIELDS})[\\s>/]`,
+  'i',
+);
+const OPENER_FIELD_RE = new RegExp(
+  `^ {0,3}(?:user)?<task-notification(?:\\s[^<>]*)?>[ \\t]*<(?!\\/)(${NOTIFICATION_FIELDS})[\\s>/]`,
+  'i',
+);
 
 function applyTickRun(openTicks: number, run: number): number {
   if (run === 0) return openTicks;
@@ -87,6 +106,17 @@ function findUnclosedOrphanTag(line: string): string | null {
   return new RegExp(`</${tag}>`, 'i').test(line) ? null : tag;
 }
 
+// Prose about the tag carries text after it and no notification field.
+function isRoleMention(line: string): boolean {
+  if (!USER_ROLE_OPEN_RE.test(line)) return false;
+  const open = FULL_OPEN_RE.exec(line);
+  return (
+    open !== null &&
+    line.slice(open[0].length).trim() !== '' &&
+    !OPENER_FIELD_RE.test(line)
+  );
+}
+
 /**
  * Streaming filter that strips leaked `<task-notification>...</task-notification>`
  * envelopes and orphaned notification tails (`</status>...</task-notification>`)
@@ -113,6 +143,7 @@ export class TaskNotificationLeakFilter {
   private holding: 'full' | 'orphan' | null = null;
   private holdBuf = '';
   private holdLineStart = 0;
+  private holdHasField = false;
   private openOrphanTag: string | null = null;
   private strippedAny = false;
 
@@ -206,6 +237,7 @@ export class TaskNotificationLeakFilter {
     this.pendingGap = tailNl;
     this.holdBuf = '';
     this.holdLineStart = 0;
+    this.holdHasField = false;
     this.openOrphanTag = null;
     this.holding = null;
     if (held) {
@@ -244,8 +276,32 @@ export class TaskNotificationLeakFilter {
         this.holding = 'full';
         this.holdBuf = this.holdBuf.slice(this.holdLineStart);
         this.holdLineStart = 0;
+        this.holdHasField = false;
         this.openOrphanTag = null;
         continue;
+      }
+
+      // On a role-prefixed hold, release as prose unless the opening tag or
+      // first non-blank line begins with a notification field (#20807, #21274).
+      if (this.holding === 'full' && USER_ROLE_OPEN_RE.test(this.holdBuf)) {
+        if (this.holdLineStart === 0) {
+          if (isRoleMention(line)) {
+            const remainder = this.holdBuf.slice(lineEnd);
+            this.holdBuf = this.holdBuf.slice(0, lineEnd);
+            return { out: out + this.failOpenHold(true), remainder };
+          }
+          if (OPENER_FIELD_RE.test(line)) {
+            this.holdHasField = true;
+          }
+        } else if (!this.holdHasField && !/^[ \t]*\r?\n?$/.test(line)) {
+          if (LINE_FIELD_RE.test(line)) {
+            this.holdHasField = true;
+          } else {
+            const remainder = this.holdBuf.slice(this.holdLineStart);
+            this.holdBuf = this.holdBuf.slice(0, this.holdLineStart);
+            return { out: out + this.failOpenHold(true), remainder };
+          }
+        }
       }
 
       const closeMatch = CLOSE_TAG_RE.exec(line);
@@ -257,6 +313,7 @@ export class TaskNotificationLeakFilter {
         this.pendingGap = '';
         this.holdBuf = '';
         this.holdLineStart = 0;
+        this.holdHasField = false;
         this.openOrphanTag = null;
         this.holding = null;
         this.lineHead = '';
@@ -390,7 +447,7 @@ export class TaskNotificationLeakFilter {
       }
 
       if (/^ {0,3}(?:`+|~+)/.test(combined)) {
-        if (nl === -1 && combined.length < MAX_LINE_HEAD_CHARS) {
+        if (!isFinal && nl === -1 && combined.length < MAX_LINE_HEAD_CHARS) {
           this.lineHead = combined;
           queue = '';
           break;
@@ -405,14 +462,16 @@ export class TaskNotificationLeakFilter {
       }
 
       if (!this.fenceChar && this.openTicks === 0) {
-        if (/^ {0,3}$/.test(combined)) {
+        // The echoed user role can arrive one character at a time.
+        if (!isFinal && /^ {0,3}(?:u|us|use|user)?$/i.test(combined)) {
           this.lineHead = combined;
           queue = rest;
           continue;
         }
         if (
+          !isFinal &&
           nl === -1 &&
-          /^ {0,3}<[^\n>]*$/.test(combined) &&
+          /^ {0,3}(?:user)?<[^\n>]*$/i.test(combined) &&
           combined.length < MAX_LINE_HEAD_CHARS
         ) {
           this.lineHead = combined;
@@ -423,6 +482,7 @@ export class TaskNotificationLeakFilter {
           this.holding = FULL_OPEN_RE.test(combined) ? 'full' : 'orphan';
           this.holdBuf = combined;
           this.holdLineStart = 0;
+          this.holdHasField = false;
           this.openOrphanTag = null;
           this.lineHead = null;
           queue = rest;

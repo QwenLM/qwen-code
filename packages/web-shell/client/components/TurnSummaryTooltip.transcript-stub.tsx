@@ -18,8 +18,7 @@ export function TurnSummaryTooltip({
   children,
 }: {
   children: ReactNode;
-  executionDetailText: string;
-  metricsDetailText: string;
+  text: string;
   forceOpen?: boolean;
 }) {
   return children;

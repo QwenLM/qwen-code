@@ -7,6 +7,13 @@
 // Japanese translations for Qwen Code CLI
 
 export default {
+  Usage: '使用量',
+  Account: 'アカウント',
+  'Subscription plan': '契約プラン',
+  'Remaining credits': '残りのクレジット',
+  'Credits exhausted': 'クレジットを使い切りました',
+  'Estimated weekly reset': '週間リセット予定',
+  'Weekly reset': '週間リセット',
   user: 'ユーザー',
   assistant: 'アシスタント',
   thinking: '思考',
@@ -114,7 +121,6 @@ export default {
   'submit a bug report': 'バグレポートを送信',
   Model: 'モデル',
   'Fast Model': '高速モデル',
-  'Agent Loop': 'エージェントループ',
   Sandbox: 'サンドボックス',
   'Session ID': 'セッションID',
   'Base URL': 'Base URL',
@@ -202,6 +208,8 @@ export default {
     '圧縮されたターンへは巻き戻せません。より最近のターンをお試しください。',
   'Cannot rewind the conversation to this turn: it no longer matches the model history (for example, after a retry). Try a more recent turn.':
     'このターンまで会話を巻き戻せません。モデル履歴と対応しなくなっています（再試行後など）。より最近のターンをお試しください。',
+  'Cannot safely restore {{files}}. The files changed or their history is incomplete.':
+    '{{files}} を安全に復元できません。ファイルが変更されたか、履歴が不完全です。',
   'File restore is unavailable for this turn (no captured file changes, or this turn predates the current session).':
     'このターンではファイル復元できません（捕捉されたファイル変更がないか、現在のセッションより前のターンです）。',
   '(+{{insertions}} -{{deletions}} in {{count}} file)':
@@ -800,12 +808,13 @@ export default {
     '一致するマネージド自動メモリエントリなし: {{query}}',
   'Bind a GitHub pull request to this session':
     'GitHub プルリクエストをこのセッションにバインド',
-  'Usage: /pr <number | url>': '使用法: /pr <番号 | url>',
+  'Usage: /pr [number | url | ~number | unbind <number | url>]':
+    '使用法: /pr [番号 | url | ~番号 | unbind <番号 | url>]',
   'No PRs bound to this session.':
     'このセッションにバインドされた PR はありません。',
   'Bound PRs: {{list}}': 'バインド済み PR: {{list}}',
-  'Invalid PR reference. Usage: /pr <number | url>':
-    '無効な PR 参照です。使用法: /pr <番号 | url>',
+  'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url>]':
+    '無効な PR 参照です。使用法: /pr [番号 | url | ~番号 | unbind <番号 | url>]',
   'Could not resolve PR #{{number}} via gh. Pass the full PR URL instead.':
     'gh で PR #{{number}} を解決できませんでした。完全な PR URL を指定してください。',
   'Bound PR #{{number}} to this session: {{url}}':
@@ -815,6 +824,14 @@ export default {
   'Failed to bind PR #{{number}}.': 'PR #{{number}} のバインドに失敗しました。',
   'Failed to bind PR #{{number}}: {{message}}':
     'PR #{{number}} のバインドに失敗しました: {{message}}',
+  'Unbound PR #{{number}} from this session: {{url}}':
+    'このセッションから PR #{{number}} のバインドを解除しました：{{url}}',
+  'PR #{{number}} is not bound to this session.':
+    'PR #{{number}} はこのセッションにバインドされていません。',
+  'PR #{{number}} is bound to a different URL on this session: {{url}}':
+    'PR #{{number}} はこのセッションで別の URL にバインドされています：{{url}}',
+  'Failed to unbind PR #{{number}}: {{message}}':
+    'PR #{{number}} のバインド解除に失敗しました: {{message}}',
   'Could not read the PR bindings for this session.':
     'このセッションの PR バインドを読み取れませんでした。',
   'GitHub CLI (gh) is unavailable or timed out. Pass the full PR URL to bind without it.':
@@ -1543,8 +1560,10 @@ export default {
   'to expand details': '詳細を展開',
   'Switch to plan mode or exit plan mode':
     'プランモードに切り替えるか、プランモードを終了する',
-  'Set how hard reasoning-capable models think ({{tiers}}); mapped and clamped per provider.':
-    '推論対応モデルの思考の強さを設定します（{{tiers}}）。プロバイダーごとにマッピング・制限されます。',
+  'Set the reasoning effort for the current model.':
+    '現在のモデルの推論強度を設定します。',
+  'The current model does not expose reasoning effort tiers.':
+    '現在のモデルでは推論強度を選択できません。',
   'Exited plan mode. Previous approval mode restored.':
     'プランモードを終了しました。以前の承認モードに戻りました。',
   'Enabled plan mode. The agent will analyze and plan without executing tools.':

@@ -37,7 +37,7 @@ test('without Add, a Shell click keeps history search focused without changing t
         state.draftFocusins += 1;
       });
   });
-  await page.getByRole('button', { name: 'Shell mode', exact: true }).click();
+  await page.getByRole('button', { name: 'Run command', exact: true }).click();
   await expect(search).toBeFocused();
   await page.keyboard.type('xyz');
   await expect(search).toHaveValue('abcxyz');
@@ -253,15 +253,11 @@ test('without Add, repeat history activation retains history focus and retained 
   await history.tap();
   await expect(search).toBeFocused();
   await search.fill('abc');
-  // This fixture pins the composer to the top of the viewport, so the panel
-  // has no room above and overlaps the editing row (measured shift 74px).
-  // The entry is behind it while open; the panel's own close button is the
-  // way out, and the second activation goes through it.
-  await page
-    .locator('[data-web-shell-composer-surface]')
-    .getByRole('button', { name: 'close', exact: true })
-    .tap();
+  // The top-pinned composer leaves no room above the editing row.
+  await expect(history).toHaveAttribute('aria-expanded', 'true');
+  await history.tap();
   await expect(search).toHaveCount(0);
+  await expect(textarea).toHaveValue('retained draft');
   await page.evaluate(() => {
     const state = window as unknown as { draftFocusins: number };
     state.draftFocusins = 0;

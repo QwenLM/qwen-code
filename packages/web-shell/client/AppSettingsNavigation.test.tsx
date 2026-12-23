@@ -1,29 +1,52 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from 'vitest';
-import { act } from 'react';
+import { act, type ReactElement } from 'react';
 import {
   clickSubmit,
   flush,
+  mockWorkspace,
   renderApp,
   testState,
-  mockConnection,
-  mockWorkspace,
 } from './test/app-fixture';
 
 describe('App settings navigation and Daemon cross-links', () => {
-  it('omits the compaction shortcut when Settings is unavailable', async () => {
-    mockConnection.capabilities.features = [];
+  it('opens Model settings for the workspace that owns the picker', async () => {
+    const workspaceCwd = '/work/secondary';
     mockWorkspace.capabilities = {
-      ...mockWorkspace.capabilities,
-      workspaces: [],
-      features: [],
+      workspaceCwd: '/tmp/project',
+      workspaces: [
+        { id: 'primary', cwd: '/tmp/project', primary: true, trusted: true },
+        { id: 'secondary', cwd: workspaceCwd, primary: false, trusted: true },
+      ],
     };
-    renderApp();
-    await flush();
-    expect(testState.latestChatEditorProps).toBeTruthy();
-    expect(
-      testState.latestChatEditorProps?.onOpenCompactionSettings,
-    ).toBeUndefined();
+    const { container } = renderApp({}, undefined, true, true);
+    try {
+      await flush();
+      const manage = testState.latestModelPicker?.onManageModels;
+      expect(manage).toBeDefined();
+      await act(async () =>
+        manage!({
+          composerId: 'main',
+          language: 'en',
+          theme: 'light',
+          workspaceCwd,
+        }),
+      );
+      await flush();
+      expect(
+        container.querySelector('[data-testid="settings-message"]'),
+      ).toBeTruthy();
+      const workspaceSelect =
+        testState.latestSettingsWorkspaceControl as ReactElement<{
+          value: string;
+        }>;
+      expect(workspaceSelect.props.value).toBe(workspaceCwd);
+      expect(testState.latestSettingsInitialCategory).toBe('Model');
+      expect(window.location.pathname).toBe('/settings');
+      expect(window.location.search).toBe('?category=Model');
+    } finally {
+      window.history.replaceState(null, '', '/');
+    }
   });
 
   it('hydrates /settings?category=Daemon&scope=user, syncs switches via replaceState, and cross-links Daemon Status and Settings', async () => {
