@@ -388,8 +388,12 @@ describe.skipIf(!['linux', 'darwin'].includes(process.platform))(
         `#!/bin/sh
 for a in "$@"; do
   if [ "$a" = "config" ]; then
-    echo entered > ${JSON.stringify(enteredFile)}
-    while [ ! -f ${JSON.stringify(releaseFile)} ]; do sleep 0.05; done
+    echo "$$" > ${JSON.stringify(enteredFile)}
+    i=0
+    while [ ! -f ${JSON.stringify(releaseFile)} ] && [ "$i" -lt 200 ]; do
+      sleep 0.05
+      i=$((i + 1))
+    done
     break
   fi
 done
@@ -412,7 +416,9 @@ exec ${JSON.stringify(realGit)} "$@"
         }),
       );
 
-      await waitForFile(enteredFile);
+      const wrapperPid = Number((await waitForFile(enteredFile)).trim());
+      expect(wrapperPid).toBeGreaterThan(0);
+      cleanupPids.add(wrapperPid);
 
       // While prepare is delayed inside `git config`, stop-proof must NOT
       // report no-lease / stopped: the step record was claimed first.
@@ -425,11 +431,16 @@ exec ${JSON.stringify(realGit)} "$@"
       expect(duringDelay['stopped']).toBe(false);
       expect(duringDelay['reason']).toBe('running');
 
-      // Kill the delayed bootstrap and release the gate; stop-proof now fences
-      // the step and a late duplicate of the same step is refused.
+      // Kill both the delayed bootstrap and its orphaned config wrapper before
+      // temp cleanup so no spinning shell process leaks after the test exits.
       child.kill('SIGKILL');
       await new Promise<void>((resolve) => child.once('exit', () => resolve()));
-      await fs.writeFile(releaseFile, 'go\n');
+      try {
+        process.kill(wrapperPid, 'SIGKILL');
+      } catch {
+        // Already exited.
+      }
+      await waitForProcessDead(wrapperPid, false);
 
       const afterKill = await executeSshBootstrap({
         ...baseRequest,
@@ -446,6 +457,13 @@ exec ${JSON.stringify(realGit)} "$@"
           operation: 'worktree-prepare',
           plan,
           step,
+        }),
+      ).rejects.toMatchObject({ code: 'worktree_step_fenced' });
+      await expect(
+        executeSshBootstrap({
+          ...baseRequest,
+          operation: 'worktree-prepare',
+          plan,
         }),
       ).rejects.toMatchObject({ code: 'worktree_step_fenced' });
       await expect(

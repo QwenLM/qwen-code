@@ -606,7 +606,23 @@ function toPosixRelative(from: string, to: string): string {
 }
 
 function isInsideManagedWorktrees(cwdRelative: string): boolean {
-  return cwdRelative.split('/')[0] === WORKTREE_CONTAINER;
+  const normalized = path.posix.normalize(cwdRelative.replace(/\\/g, '/'));
+  return (
+    normalized === WORKTREE_CONTAINER ||
+    normalized.startsWith(`${WORKTREE_CONTAINER}/`)
+  );
+}
+
+function requireNotInsideManagedWorktrees(
+  canonicalRoot: string,
+  targetPath: string,
+): void {
+  if (isInsideManagedWorktrees(toPosixRelative(canonicalRoot, targetPath))) {
+    throw new SshWorktreeError(
+      'worktree_source_private',
+      'Select the original project directory.',
+    );
+  }
 }
 
 function resolveContainedPath(canonicalRoot: string, relative: string): string {
@@ -940,6 +956,17 @@ async function neverCreated(
   if (await existsNoFollow(completionPath(canonicalRoot, plan))) {
     return false;
   }
+  const marker = markerPath(canonicalRoot, plan);
+  if (await existsNoFollow(marker)) {
+    try {
+      const stored = await readSmallRegularFile(marker);
+      if (JSON.stringify(JSON.parse(stored)) !== JSON.stringify(plan)) {
+        return false;
+      }
+    } catch {
+      return false;
+    }
+  }
   return !(await worktreeRegistered(canonicalRoot, plan));
 }
 
@@ -1083,9 +1110,26 @@ export async function executeSshWorktreeOperation(
       );
     }
     const cwd = resolveContainedPath(canonicalRoot, cwdRelative);
+    requireNotInsideManagedWorktrees(canonicalRoot, cwd);
+    let realCwd: string;
+    try {
+      realCwd = await fs.realpath(cwd);
+    } catch {
+      throw new SshWorktreeError(
+        'worktree_not_git',
+        'Select a Git project directory.',
+      );
+    }
+    if (!isWithin(canonicalRoot, realCwd)) {
+      throw new SshWorktreeError(
+        'worktree_layout_unsupported',
+        'Working directory escapes registered storage root.',
+      );
+    }
+    requireNotInsideManagedWorktrees(canonicalRoot, realCwd);
     let topRaw: string;
     try {
-      topRaw = await runGit(cwd, ['rev-parse', '--show-toplevel']);
+      topRaw = await runGit(realCwd, ['rev-parse', '--show-toplevel']);
     } catch {
       throw new SshWorktreeError(
         'worktree_not_git',
@@ -1099,6 +1143,7 @@ export async function executeSshWorktreeOperation(
         'Git repository root escapes registered storage root.',
       );
     }
+    requireNotInsideManagedWorktrees(canonicalRoot, repoTop);
     const commonRaw = await runGit(repoTop, ['rev-parse', '--git-common-dir']);
     const commonDir = await fs.realpath(path.resolve(repoTop, commonRaw));
     await requireSafeConfig(repoTop, commonDir);
@@ -1120,9 +1165,26 @@ export async function executeSshWorktreeOperation(
       validateBaseRef(baseRef);
     }
     const cwd = resolveContainedPath(canonicalRoot, cwdRelative);
+    requireNotInsideManagedWorktrees(canonicalRoot, cwd);
+    let realCwd: string;
+    try {
+      realCwd = await fs.realpath(cwd);
+    } catch {
+      throw new SshWorktreeError(
+        'worktree_not_git',
+        'Select a Git project directory.',
+      );
+    }
+    if (!isWithin(canonicalRoot, realCwd)) {
+      throw new SshWorktreeError(
+        'worktree_layout_unsupported',
+        'Working directory escapes registered storage root.',
+      );
+    }
+    requireNotInsideManagedWorktrees(canonicalRoot, realCwd);
     let topRaw: string;
     try {
-      topRaw = await runGit(cwd, ['rev-parse', '--show-toplevel']);
+      topRaw = await runGit(realCwd, ['rev-parse', '--show-toplevel']);
     } catch {
       throw new SshWorktreeError(
         'worktree_not_git',
@@ -1136,6 +1198,7 @@ export async function executeSshWorktreeOperation(
         'Git repository root escapes registered storage root.',
       );
     }
+    requireNotInsideManagedWorktrees(canonicalRoot, repoTop);
     requireSeparateRepository(canonicalRoot, repoTop);
     const commonRaw = await runGit(repoTop, ['rev-parse', '--git-common-dir']);
     const commonDir = await fs.realpath(path.resolve(repoTop, commonRaw));
@@ -1169,7 +1232,7 @@ export async function executeSshWorktreeOperation(
         'The selected ref is not a commit.',
       );
     }
-    const offset = toPosixRelative(repoTop, cwd);
+    const offset = toPosixRelative(repoTop, realCwd);
     if (offset !== '.') {
       let entryType: string;
       try {
@@ -1273,7 +1336,15 @@ export async function executeSshWorktreeOperation(
           canonicalRoot,
           plan.repositoryRelative,
         );
+        requireNotInsideManagedWorktrees(canonicalRoot, repoDir);
         const repoTopReal = await fs.realpath(repoDir);
+        if (!isWithin(canonicalRoot, repoTopReal)) {
+          throw new SshWorktreeError(
+            'worktree_layout_unsupported',
+            'Git repository root escapes registered storage root.',
+          );
+        }
+        requireNotInsideManagedWorktrees(canonicalRoot, repoTopReal);
         requireSeparateRepository(canonicalRoot, repoTopReal);
         await requireSafeConfig(repoTopReal, planCommonDir);
         const marker = markerPath(canonicalRoot, plan);

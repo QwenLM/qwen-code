@@ -691,6 +691,27 @@ export async function runTrackedGit(options: {
   });
 }
 
+async function hasFencedStepRecord(
+  containerDir: string,
+  worktreeId: string,
+): Promise<boolean> {
+  const prefix = `${worktreeId}.step.`;
+  let entries: string[];
+  try {
+    entries = await fs.readdir(containerDir);
+  } catch {
+    return false;
+  }
+  for (const name of entries) {
+    if (!name.startsWith(prefix)) continue;
+    const record = await readStepRecord(path.join(containerDir, name));
+    if (record === null || record.state === 'fenced') {
+      return true;
+    }
+  }
+  return false;
+}
+
 export async function withWorktreeStepLease<T>(
   containerDir: string,
   worktreeId: string,
@@ -719,7 +740,8 @@ export async function withWorktreeStepLease<T>(
 
   // Atomically claim this execution BEFORE any Git call. If stop-proof already
   // fenced this step, `linkSync` fails with EEXIST and a delayed request exits
-  // without reading config or mutating anything.
+  // without reading config or mutating anything. A stepless request cannot
+  // bypass an existing fence either.
   if (recordFile !== null) {
     try {
       writeFileAtomicExclusiveSync(recordFile, JSON.stringify(record));
@@ -737,6 +759,11 @@ export async function withWorktreeStepLease<T>(
         'This worktree step was already fenced or completed.',
       );
     }
+  } else if (await hasFencedStepRecord(containerDir, worktreeId)) {
+    throw makeError(
+      'worktree_step_fenced',
+      'A step for this worktree was fenced; supply a new step identity.',
+    );
   }
 
   let ownsLeaseFile = false;
