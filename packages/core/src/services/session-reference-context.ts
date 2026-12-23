@@ -20,11 +20,15 @@ const EXPIRED_REFERENCE =
 
 const referenceInstruction = (tool: string) =>
   `Use ${tool} with the session_id to read a referenced session before relying on its history.`;
+const directBridgeHint = `If ${READ_SESSION_TOOL_NAME} is not declared for this turn, use tool_search with query "select:${READ_SESSION_TOOL_NAME}", then tool_call with name "${READ_SESSION_TOOL_NAME}" and arguments containing session_id.`;
 const referenceInstructions = new Set(
   READ_SESSION_TOOL_NAMES.flatMap((tool) => [
     referenceInstruction(tool),
     `These references are session identifiers. Use ${tool} with the session_id when you need the history.`,
   ]),
+);
+referenceInstructions.add(
+  `${referenceInstruction(READ_SESSION_TOOL_NAME)} ${directBridgeHint}`,
 );
 
 type ReadSessionAuthorization = (id: string, promptId?: string) => boolean;
@@ -40,11 +44,16 @@ export function registerReadSessionAuthorization(
 export function renderSessionReferences(
   references: ReadonlyArray<{ session_id: string }>,
   codeModeOnly: boolean,
+  directBridge = false,
 ): string {
   const tool = READ_SESSION_TOOL_NAMES[codeModeOnly ? 1 : 0];
+  const instruction =
+    directBridge && !codeModeOnly
+      ? `${referenceInstruction(tool)} ${directBridgeHint}`
+      : referenceInstruction(tool);
   return [
     REFERENCE_OPEN,
-    referenceInstruction(tool),
+    instruction,
     escapeJsonTagCharacters(
       JSON.stringify(references.map(({ session_id }) => ({ session_id }))),
     ),

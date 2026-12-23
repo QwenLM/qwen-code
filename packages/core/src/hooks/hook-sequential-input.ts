@@ -4,10 +4,15 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { createHookOutput, HookEventName } from './types.js';
+import {
+  createHookOutput,
+  HookEventName,
+  toUpdatedToolOutput,
+} from './types.js';
 import type {
   HookInput,
   HookOutput,
+  PostToolUseInput,
   PreToolUseHookOutput,
   PreToolUseInput,
   UserPromptExpansionInput,
@@ -77,6 +82,21 @@ export function applyHookOutputToInput(
               ...newToolInput,
             };
           }
+        }
+        break;
+      }
+
+      case HookEventName.PostToolUse: {
+        // An invalid replacement leaves the response unchanged (the
+        // aggregated result still withholds the output).
+        const llmContent = toUpdatedToolOutput(
+          hookOutput.hookSpecificOutput['updatedToolOutput'],
+        );
+        if (llmContent != null && 'tool_response' in modifiedInput) {
+          (modifiedInput as PostToolUseInput).tool_response = {
+            ...(modifiedInput as PostToolUseInput).tool_response,
+            llmContent,
+          };
         }
         break;
       }

@@ -12,6 +12,10 @@ import type {
   ConfigInitializeOptions,
 } from '@qwen-code/qwen-code-core';
 import type { SessionExecutionEngine } from '@qwen-code/qwen-code-core/services/session-execution-engine.js';
+import {
+  SESSION_AUTOMATIC_MEMORY_META_KEY,
+  SESSION_AUTOMATIC_MEMORY_OPT_OUT_META_KEY,
+} from '@qwen-code/qwen-code-core/memory/automatic-memory-policy.js';
 import { isReservedStandaloneSessionSourceType } from '@qwen-code/acp-bridge/sessionSource';
 import {
   SESSION_INITIAL_CWD_META_KEY,
@@ -179,15 +183,13 @@ export async function resolveNewSessionCwdOptions(
   initialWorkingDir?: string;
   initializeOptions?: ConfigInitializeOptions;
 }> {
-  const initialWorkingDir = await resolveInitialSessionWorkingDir({
-    meta: params._meta,
-    workspaceCwd: params.cwd,
+  const initialWorkingDir = await resolveRestoreCwd(
+    params,
     settings,
     trustedManagedParent,
     executionEngine,
-    provisionalStandalone: isReservedStandaloneSessionSourceType(sourceType),
-    agentHostReadOnly: sourceType === AGENT_HOST_SESSION_SOURCE_TYPE,
-  });
+    sourceType,
+  );
   const deferMcpDiscovery =
     initialWorkingDir === undefined &&
     isPlainRecord(params._meta) &&
@@ -202,6 +204,24 @@ export async function resolveNewSessionCwdOptions(
   return { initialWorkingDir, initializeOptions };
 }
 
+export function resolveRestoreCwd(
+  params: { cwd: string; _meta?: unknown },
+  settings: LoadedSettings,
+  trustedManagedParent: boolean,
+  executionEngine: SessionExecutionEngine | undefined,
+  sourceType: string | undefined,
+): Promise<string | undefined> {
+  return resolveInitialSessionWorkingDir({
+    meta: params._meta,
+    workspaceCwd: params.cwd,
+    settings,
+    trustedManagedParent,
+    executionEngine,
+    provisionalStandalone: isReservedStandaloneSessionSourceType(sourceType),
+    agentHostReadOnly: sourceType === AGENT_HOST_SESSION_SOURCE_TYPE,
+  });
+}
+
 export function assertConfigAllowed(
   config: Config,
   initialWorkingDir: string | undefined,
@@ -211,6 +231,12 @@ export function assertConfigAllowed(
     throw new RequestError(-32003, 'Restrictive sandbox mode active', {
       errorKind: 'restrictive_sandbox',
     });
+  }
+  if (config.getShellExecutionSandbox?.()) {
+    throw RequestError.invalidParams(
+      { errorKind: 'unsupported_operation' },
+      `\`_meta["${SESSION_INITIAL_CWD_META_KEY}"]\` is unavailable with tools.executionSandbox`,
+    );
   }
   if (config.getExecutionEnvironment?.()) {
     throw RequestError.invalidParams(
@@ -225,15 +251,47 @@ export function responseMeta(
   initialWorkingDir: string | undefined,
 ): { _meta?: Record<string, unknown> } {
   const generatedUi = config.getBundledGeneratedUiStatus?.();
-  if (!generatedUi && initialWorkingDir === undefined) {
+  const automaticMemory = config.getEffectiveAutomaticMemory?.();
+  const automaticMemoryOptOut = config.getAutomaticMemoryPolicy?.() === 'off';
+  if (
+    !generatedUi &&
+    automaticMemory === undefined &&
+    !automaticMemoryOptOut &&
+    initialWorkingDir === undefined
+  ) {
     return {};
   }
   return {
     _meta: {
       ...(generatedUi ? { generatedUi } : {}),
+      ...(automaticMemory !== undefined
+        ? { [SESSION_AUTOMATIC_MEMORY_META_KEY]: automaticMemory }
+        : {}),
+      ...(automaticMemoryOptOut
+        ? { [SESSION_AUTOMATIC_MEMORY_OPT_OUT_META_KEY]: true }
+        : {}),
       ...(initialWorkingDir !== undefined
         ? { [SESSION_INITIAL_CWD_META_KEY]: initialWorkingDir }
         : {}),
+    },
+  };
+}
+
+export function withMeta<T extends { _meta?: Record<string, unknown> | null }>(
+  response: T,
+  config: Config,
+  initialWorkingDir: string | undefined,
+): T {
+  if (initialWorkingDir === undefined) return response;
+  const extra = responseMeta(config, initialWorkingDir)._meta;
+  if (!extra) return response;
+  return {
+    ...response,
+    _meta: {
+      ...(response._meta && typeof response._meta === 'object'
+        ? response._meta
+        : {}),
+      ...extra,
     },
   };
 }

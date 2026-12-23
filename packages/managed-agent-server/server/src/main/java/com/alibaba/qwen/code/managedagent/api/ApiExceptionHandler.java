@@ -267,6 +267,10 @@ public class ApiExceptionHandler {
         error.put("code", code);
         error.put("message", message);
         error.put("request_id", RequestIdFilter.current(request));
+        String traceId = TraceIdResponseFilter.current(request);
+        if (traceId != null) {
+            error.put("trace_id", traceId);
+        }
         error.putAll(details);
         return Map.of("error", error);
     }

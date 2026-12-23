@@ -132,11 +132,11 @@ function autofixPrInactiveHint(config: Config): string {
 }
 
 /**
- * Decides whether a requested name belongs to an author-hidden skill, so the
- * disabled-by-user hint can be withheld for it. Suppression follows the skill
- * the name resolves to, never a flat set of spellings: an extension's authored
- * alias (`pdf` for a hidden `rust:pdf`) must not swallow the hint of a visible
- * skill that owns `pdf`, and a hidden `Deploy` must not swallow `deploy`.
+ * Decides whether to withhold the disabled-by-user hint. Suppression follows
+ * the skill the name resolves to, never a flat set of spellings: an extension's
+ * authored alias (`pdf` for a hidden `rust:pdf`) must not swallow the hint
+ * of a visible skill that owns `pdf`, and a hidden `Deploy` must not swallow
+ * `deploy`.
  *
  * The live discovery cache is consulted because the collected spellings miss
  * two states that must still answer "not found": a pinned turn snapshot admits
@@ -146,7 +146,7 @@ function autofixPrInactiveHint(config: Config): string {
  * last refresh, and carries the authored alias too — the cache can no longer
  * supply it in that state. Matching only — never display.
  */
-function authorHiddenResolver(
+function disabledHintSuppressionResolver(
   skillManager: SkillManager,
   hiddenSkillSpellings: ReadonlySet<string>,
 ): (name: string) => boolean {
@@ -172,7 +172,9 @@ function authorHiddenResolver(
     if (claimants.length > 0) {
       return claimants.every((skill) => skill.disableModelInvocation === true);
     }
-    return collected.has(lower);
+    // A read failure may have hidden the owner; settings alone cannot tell
+    // whether it was safe to disclose that the skill is disabled.
+    return collected.has(lower) || skillManager.hasDiscoveryReadErrors();
   };
 }
 
@@ -330,17 +332,29 @@ export class SkillTool extends BaseDeclarativeTool<SkillParams, ToolResult> {
         ) {
           continue;
         }
-        if (
-          !skill ||
-          !this.config.isSkillEnabled(skill) ||
-          loaded?.content !==
-            buildSkillLlmContent(
-              path.dirname(skill.filePath),
-              skill.body,
-              skill,
-              this.config,
-            )
-        ) {
+        if (!skill || !this.config.isSkillEnabled(skill)) {
+          this.loadedSkillNames.delete(name);
+          this.loadedSkillContentByName.delete(name);
+          continue;
+        }
+        let currentContent: string;
+        try {
+          currentContent = buildSkillLlmContent(
+            path.dirname(skill.filePath),
+            skill.body,
+            skill,
+            this.config,
+          );
+        } catch (error) {
+          debugLogger.warn(
+            `Skipping loaded skill "${name}" after refresh failure:`,
+            error,
+          );
+          this.loadedSkillNames.delete(name);
+          this.loadedSkillContentByName.delete(name);
+          continue;
+        }
+        if (loaded?.content !== currentContent) {
           this.loadedSkillNames.delete(name);
           this.loadedSkillContentByName.delete(name);
         }
@@ -474,12 +488,12 @@ export class SkillTool extends BaseDeclarativeTool<SkillParams, ToolResult> {
     // `fileBasedSkillNames` exclusion in `refreshSkills`, a disabled skill
     // no longer shadows a same-named non-skill command, and we don't want
     // this branch to block the legitimate command path.
-    const isAuthorHidden = authorHiddenResolver(
+    const suppressDisabledHint = disabledHintSuppressionResolver(
       this.skillManager,
       this.hiddenSkillSpellings,
     )(params.skill);
     if (
-      !isAuthorHidden &&
+      !suppressDisabledHint &&
       (this.config.getDisabledSkillNames().has(params.skill.toLowerCase()) ||
         (knownSkill && !this.config.isSkillEnabled(knownSkill)))
     ) {
@@ -734,16 +748,10 @@ export class SkillTool extends BaseDeclarativeTool<SkillParams, ToolResult> {
     // bind `deploy` and `Deploy` to one entry.
     const skillByName = new Map<
       string,
-      { name: string; output: string; config: SkillConfig }
+      { name: string; config: SkillConfig; output?: string }
     >();
     for (const skill of cachedSkills ?? []) {
-      const output = buildSkillLlmContent(
-        path.dirname(skill.filePath),
-        skill.body,
-        skill,
-        this.config,
-      );
-      skillByName.set(skill.name, { name: skill.name, output, config: skill });
+      skillByName.set(skill.name, { name: skill.name, config: skill });
     }
     // Pre-rename transcripts request the authored spelling; fall back to it
     // only where no skill owns that name outright, or a resumed session
@@ -767,17 +775,38 @@ export class SkillTool extends BaseDeclarativeTool<SkillParams, ToolResult> {
       }
       const skill = skillByName.get(requestedName);
       if (!skill) return;
-      if (output !== skill.output && !output.startsWith(`${skill.output}\n`)) {
+      let expectedOutput = skill.output;
+      if (expectedOutput === undefined) {
+        try {
+          expectedOutput = buildSkillLlmContent(
+            path.dirname(skill.config.filePath),
+            skill.config.body,
+            skill.config,
+            this.config,
+          );
+        } catch (error) {
+          debugLogger.warn(
+            `Skipping skill "${skill.name}" while restoring resumed history:`,
+            error,
+          );
+          return;
+        }
+        skill.output = expectedOutput;
+      }
+      if (
+        output !== expectedOutput &&
+        !output.startsWith(`${expectedOutput}\n`)
+      ) {
         // Refusals, truncated or persisted bodies and bodies of an edited
         // SKILL.md all land here. None can be checked against the file on
         // disk, so none may grant what its current frontmatter declares.
         if (rearm) unmatched.set(skill.name, skill.config);
         return;
       }
-      this.loadedSkillContents.set(skill.output, skill.name);
+      this.loadedSkillContents.set(expectedOutput, skill.name);
       this.loadedSkillNames.add(skill.name);
       this.loadedSkillContentByName.set(skill.name, {
-        content: skill.output,
+        content: expectedOutput,
         restrictionNames: skillRestrictionNames(skill.config),
       });
       if (rearm) restored.set(skill.name, skill.config);
@@ -989,7 +1018,7 @@ class SkillQueryInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
     if (notFound.length > 0) {
       const cachedSkills = this.skillManager.getCachedSkills?.();
       const disabledNames = this.config.getDisabledSkillNames?.();
-      const isAuthorHidden = authorHiddenResolver(
+      const suppressDisabledHint = disabledHintSuppressionResolver(
         this.skillManager,
         hiddenSkillSpellings ?? new Set<string>(),
       );
@@ -997,7 +1026,7 @@ class SkillQueryInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
         if (pendingConditionalSkillNames.has(name)) {
           gated.push(name);
         } else if (
-          !isAuthorHidden(name) &&
+          !suppressDisabledHint(name) &&
           (disabledNames?.has(name.toLowerCase()) ||
             cachedSkills?.some(
               (s) =>

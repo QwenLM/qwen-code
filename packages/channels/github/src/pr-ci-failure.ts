@@ -1,3 +1,9 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 import { createHash } from 'node:crypto';
 import type { Envelope, PrBindingRole } from '@qwen-code/channel-base';
 

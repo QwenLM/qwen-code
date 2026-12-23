@@ -1,0 +1,54 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { describe, expect, it } from 'vitest';
+
+const repoRoot = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  '../..',
+);
+const buildSource = readFileSync(
+  path.join(repoRoot, 'packages/web-shell/static-compression-build.ts'),
+  'utf8',
+);
+const serveSource = readFileSync(
+  path.join(repoRoot, 'packages/serve/src/web-shell-static.ts'),
+  'utf8',
+);
+
+function extensionSet(source, name) {
+  const match = source.match(
+    new RegExp(`${name} = new Set\\(\\[([\\s\\S]*?)\\]\\)`),
+  );
+  expect(match).not.toBeNull();
+  return [...match[1].matchAll(/'([^']+)'/g)].map((entry) => entry[1]);
+}
+
+function numberConstant(source, name) {
+  const match = source.match(new RegExp(`${name} = (\\d+)`));
+  expect(match).not.toBeNull();
+  return Number(match[1]);
+}
+
+describe('Web Shell build/serve compression contract parity', () => {
+  it('keeps compressible extensions identical in the build plugin and serve negotiation', () => {
+    expect(extensionSet(buildSource, 'COMPRESSIBLE_EXTENSIONS')).toEqual(
+      extensionSet(serveSource, 'NEGOTIABLE_STATIC_EXTENSIONS'),
+    );
+  });
+
+  it('keeps the minimum compression size and managed HTML Brotli quality in sync', () => {
+    expect(
+      numberConstant(serveSource, 'MANAGED_INDEX_COMPRESS_MIN_BYTES'),
+    ).toBe(numberConstant(buildSource, 'MIN_COMPRESS_BYTES'));
+    expect(numberConstant(serveSource, 'MANAGED_INDEX_BROTLI_QUALITY')).toBe(
+      numberConstant(buildSource, 'DEFAULT_BROTLI_QUALITY'),
+    );
+  });
+});

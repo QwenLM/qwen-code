@@ -81,10 +81,14 @@ public class HarnessRequestStoreTest {
         assertThat(deliver(requests, "boot-b")).hasSize(1);
         assertThat(reply(requests, "answered", "boot-b", new Reply(200, Map.of(), null))).isTrue();
 
+        tx.execute(status -> requests.enqueueUnaddressed("other-tenant", "unaddressed", exchange(PREPARE), 60_000));
+
         assertThat(requests.findOpen(List.of(new Key(TENANT, "delivered"), new Key(TENANT, "pending"),
                 new Key(TENANT, "closed"), new Key(TENANT, "answered"), new Key(TENANT, "missing"),
-                new Key("other-tenant", "pending"))))
-                .containsExactlyInAnyOrder(new Key(TENANT, "delivered"), new Key(TENANT, "pending"));
+                new Key(TENANT, "unaddressed"), new Key("other-tenant", "pending"),
+                new Key("other-tenant", "unaddressed"))))
+                .containsExactlyInAnyOrder(new Key(TENANT, "delivered"), new Key(TENANT, "pending"),
+                        new Key("other-tenant", "unaddressed"));
         assertThat(requests.findOpen(List.of())).isEmpty();
         assertThat(requests.findPendingBoots(List.of("boot-a", "boot-b", "boot-c"), List.of())).containsExactly("boot-a");
         assertThat(requests.findPendingBoots(List.of(), List.of())).isEmpty();
@@ -97,14 +101,17 @@ public class HarnessRequestStoreTest {
     }
 
     @Test
-    void workPollTickReadsRunWithoutATransaction() {
+    void polledReadsRunWithoutATransaction() {
         var trace = new StoreLockTrace(source);
         var proxied = AgentLockContractTest.transactional(
                 new JdbcHarnessRequestStore(new ManagedSchemaJdbcTemplate(trace)), trace);
         assertThat(proxied.findPendingBoots(List.of("boot-a"), List.of())).isEmpty();
         assertThat(proxied.hasPendingUnaddressed()).isFalse();
+        assertThat(proxied.find(TENANT, "missing")).isNull();
+        assertThat(proxied.remainingMillis(TENANT, "missing")).isZero();
+        assertThat(proxied.findOpen(List.of(new Key(TENANT, "missing")))).isEmpty();
         assertThat(trace.events()).noneMatch(event -> event.phase() == StoreLockTrace.Phase.BEGIN)
-                .filteredOn(event -> event.phase() == StoreLockTrace.Phase.SUCCEEDED).hasSize(2)
+                .filteredOn(event -> event.phase() == StoreLockTrace.Phase.SUCCEEDED).hasSize(5)
                 .allMatch(StoreLockTrace.Event::autoCommit);
     }
 

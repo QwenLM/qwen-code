@@ -20,6 +20,9 @@ import { uploadWithRetry } from './upload-aliyun-oss-assets.js';
 const DEFAULT_MANIFEST_PATH =
   'packages/web-templates/src/export-html/dist/export-transcript-renderer-manifest.json';
 const IMMUTABLE_CACHE_CONTROL = 'public,max-age=31536000,immutable';
+// The v0.30.2 release exhausted three 60s attempts, so an attempt has to
+// outlast a slow egress path rather than win a race against it.
+const UPLOAD_ATTEMPT_TIMEOUT_MS = 180_000;
 const OSS_ORIGIN = 'https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com';
 const ASSET_TYPES = {
   'export-transcript-document.js': 'application/javascript; charset=utf-8',
@@ -222,7 +225,7 @@ function uploadAssetToOss(
   uploadWithRetry(asset.localPath, bucket, asset.objectKey, config, {
     ossutilCommand,
     ossutilCommandArgs,
-    attemptTimeoutMs: 60_000,
+    attemptTimeoutMs: UPLOAD_ATTEMPT_TIMEOUT_MS,
     metadata: `Cache-Control:${IMMUTABLE_CACHE_CONTROL}#Content-Type:${asset.contentType}`,
     sleep,
   });
@@ -323,6 +326,7 @@ async function publishOrVerifyExportRenderer(
 export {
   DEFAULT_MANIFEST_PATH,
   IMMUTABLE_CACHE_CONTROL,
+  UPLOAD_ATTEMPT_TIMEOUT_MS,
   parseArgs,
   probeRemoteAsset,
   publishOrVerifyExportRenderer,

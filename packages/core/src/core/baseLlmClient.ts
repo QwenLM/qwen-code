@@ -73,6 +73,49 @@ function splitModelBaseUrl(model: string): { model: string; baseUrl?: string } {
 }
 
 /**
+ * Whether a model/compaction selector routes to the main content generator:
+ * the resolved model is the main one, a spelled authType is the main one, and
+ * the `\0` endpoint pin matches the main base URL. That normalization is the
+ * only thing that makes `openai:test-model` and `test-model` one route;
+ * comparing route keys never would. Shared by `resolveForModel`'s early
+ * return and the compression service's route gate; a caller that resolves
+ * the selector itself keeps its own unresolvable-selector fallback
+ * (`resolveForModel` falls back to the main generator, the compression side
+ * to the cold path). The selector is split with `splitModelBaseUrl`, which
+ * changes three selector shapes versus the raw gate this replaces — a
+ * trailing empty pin segment (`"model\0"`) counts as unpinned, an empty
+ * model part drops the pin entirely, and only the first NUL splits the
+ * pin — all three pinned in `baseLlmClient.main-route-selector.test.ts`.
+ */
+export function isMainRouteSelector(selector: string, config: Config): boolean {
+  const { model, baseUrl: pin } = splitModelBaseUrl(selector);
+  return isMainRoute(
+    model,
+    pin,
+    resolveModelId(model, buildModelIdContext(config)),
+    config,
+  );
+}
+
+/**
+ * The route test on a selector the caller has already split and resolved, so
+ * `resolveForModel` does not resolve the same selector twice.
+ */
+export function isMainRoute(
+  model: string,
+  pin: string | undefined,
+  resolved: ResolvedModelId | undefined,
+  config: Config,
+): boolean {
+  const main = config.getContentGeneratorConfig();
+  return (
+    (resolved?.modelId ?? model) === config.getModel() &&
+    (!resolved?.authType || resolved.authType === main?.authType) &&
+    (pin === undefined || pin === main?.baseUrl)
+  );
+}
+
+/**
  * Estimate the tokens a `systemInstruction` occupies on the wire. It travels
  * with the request but is not part of `contents`, so a room term that measures
  * only `contents` over-budgets by exactly this much (#13208). Callers pass a
@@ -249,7 +292,10 @@ function budgetOutputTokensForWindow(
     contentGeneratorConfig?.contextWindowSize,
   ].find((v): v is number => typeof v === 'number' && v > 0);
   const room =
-    (declaredWindow ?? tokenLimit(model, 'input')) -
+    (declaredWindow ??
+      tokenLimit(model, 'input', {
+        baseUrl: contentGeneratorConfig?.baseUrl,
+      })) -
     // The operator's resolved estimate, not `DEFAULT_IMAGE_TOKEN_ESTIMATE`:
     // every other estimator on the send path uses it, and pricing a kept image
     // low here over-states the room, which is the 400 this budget exists to
@@ -276,7 +322,7 @@ function budgetOutputTokensForWindow(
   // it applied before side queries were budgeted. Two wires apply none at all —
   // Gemini/Vertex (`llm-content-generator.ts`) and OpenAI Responses
   // (`responses-pipeline.ts`) — so always emitting one would cap them at
-  // `defaultOutputCeiling` (8 192 for `gemini-2.5-pro`, via the
+  // `defaultOutputCeiling` (8 192 for `gemini-2.0-flash`, via the
   // `[/^gemini-/, LIMITS['8k']]` row) and silently truncate side-query output
   // that used to be uncapped.
   //
@@ -367,6 +413,11 @@ export interface GenerateTextOptions {
    */
   maxAttempts?: number;
   /**
+   * Caller-owned bounded retry budget. Disables unattended persistent retries
+   * and provider SDK retries for this request.
+   */
+  boundedRetries?: boolean;
+  /**
    * Stream the response instead of awaiting the whole non-streaming body.
    * Defaults to `false` (unchanged non-streaming behavior). Opt in to keep the
    * HTTP connection alive against BFF gateways whose `proxy_read_timeout` would
@@ -380,6 +431,11 @@ export interface GenerateTextOptions {
    * the adapter deliberately excludes the final message from cache marking.
    */
   promptCacheSharing?: boolean;
+  /**
+   * Mark only the system prompt for prompt caching, for a request whose
+   * conversation no later request resends.
+   */
+  promptCacheSystemOnly?: boolean;
   /**
    * When true, throw instead of silently falling back to the main generator if
    * a distinct generator for `model` can't be created (model not registered, or
@@ -506,6 +562,10 @@ export interface GenerateJsonOptions {
    * The maximum number of attempts for the request.
    */
   maxAttempts?: number;
+  /**
+   * Caller-owned bounded retry budget. Disables unattended persistent retries
+   * and provider SDK retries for this request.
+   */
   boundedRetries?: boolean;
 }
 
@@ -615,6 +675,7 @@ export class BaseLlmClient {
         authType: retryAuthType,
         extraRetryErrorCodes: retryErrorCodes,
         persistentMode: options.boundedRetries ? false : isUnattendedMode(),
+        ...(options.boundedRetries && { boundedRetries: true }),
         signal: abortSignal,
         heartbeatFn: (info) => {
           process.stderr.write(
@@ -746,6 +807,7 @@ export class BaseLlmClient {
         config: budgetedConfig,
         contents: requestContents,
         ...(options.promptCacheSharing && { promptCacheSharing: true }),
+        ...(options.promptCacheSystemOnly && { promptCacheSystemOnly: true }),
       };
 
       // Both branches resolve to the same `{ text, usage }` shape so a single
@@ -791,7 +853,8 @@ export class BaseLlmClient {
         ...(isolatedRequest && { singleAttempt: true }),
         authType: retryAuthType,
         extraRetryErrorCodes: retryErrorCodes,
-        persistentMode: isUnattendedMode(),
+        persistentMode: options.boundedRetries ? false : isUnattendedMode(),
+        ...(options.boundedRetries && { boundedRetries: true }),
         signal: abortSignal,
         heartbeatFn: (info) => {
           process.stderr.write(
@@ -901,13 +964,15 @@ export class BaseLlmClient {
     const mainAuthType = mainGeneratorConfig?.authType;
     const mainBaseUrl = mainGeneratorConfig?.baseUrl;
     const mainRetryErrorCodes = mainGeneratorConfig?.retryErrorCodes;
-    const matchesMainBaseUrl =
-      requested.baseUrl === undefined || requested.baseUrl === mainBaseUrl;
-
+    // An unresolvable selector falls back to the main generator only when
+    // its endpoint pin does not point elsewhere; otherwise the shared
+    // predicate decides whether the request rides the main route, on the
+    // selector resolved above.
     if (
-      requestModel === mainModel &&
-      (!selector?.authType || selector.authType === mainAuthType) &&
-      matchesMainBaseUrl
+      (selector === undefined &&
+        (requested.baseUrl === undefined ||
+          requested.baseUrl === mainBaseUrl)) ||
+      isMainRoute(requested.model, requested.baseUrl, selector, this.config)
     ) {
       // The default URL can be shared by an implicit row and an explicit one.
       const pinnedModel =
@@ -981,7 +1046,9 @@ export class BaseLlmClient {
       contextWindowSize: fellBackToSessionGenerator
         ? undefined
         : (contentGeneratorConfig?.contextWindowSize ??
-          knownTokenLimit(effectiveModel, 'input')),
+          knownTokenLimit(effectiveModel, 'input', {
+            baseUrl: contentGeneratorConfig?.baseUrl,
+          })),
     };
   }
 

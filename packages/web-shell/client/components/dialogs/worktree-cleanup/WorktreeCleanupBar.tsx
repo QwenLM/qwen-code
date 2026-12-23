@@ -18,12 +18,14 @@ interface WorktreeCleanupBarProps {
   counts: WorktreeGovernanceCounts;
   selectedSafeCount: number;
   visibleSafeCount: number;
+  forceEligibleCount: number;
   allVisibleSafeSelected: boolean;
   busy: boolean;
   onFilterChange: (filter: WorktreeGovernanceFilter) => void;
   onSelectAllSafe: () => void;
   onClearSelection: () => void;
   onOpenWizard: () => void;
+  onOpenForceWizard: () => void;
 }
 
 export function WorktreeCleanupBar({
@@ -31,12 +33,14 @@ export function WorktreeCleanupBar({
   counts,
   selectedSafeCount,
   visibleSafeCount,
+  forceEligibleCount,
   allVisibleSafeSelected,
   busy,
   onFilterChange,
   onSelectAllSafe,
   onClearSelection,
   onOpenWizard,
+  onOpenForceWizard,
 }: WorktreeCleanupBarProps) {
   const { t } = useI18n();
   const cleanupTargetCount =
@@ -118,6 +122,20 @@ export function WorktreeCleanupBar({
                   })}
             </span>
           </button>
+          {forceEligibleCount > 0 && (
+            <button
+              type="button"
+              className={styles.forceCleanupButton}
+              data-testid="worktree-force-cleanup-trigger"
+              disabled={busy}
+              title={t('worktreeOps.action.forceRemoveHint')}
+              onClick={onOpenForceWizard}
+            >
+              {t('worktreeOps.action.forceRemove', {
+                count: forceEligibleCount,
+              })}
+            </button>
+          )}
         </div>
       </div>
     </div>
