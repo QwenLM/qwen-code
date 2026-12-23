@@ -165,15 +165,8 @@ import {
   registerDaemonModelHealthRoutes,
 } from './routes/daemon-model-health.js';
 import type { DaemonInbox } from './inbox/collector.js';
-import {
-  startDaemonInboxAgent,
-  type InboxAgentAdapters,
-} from './inbox/daemon-agent.js';
-import { inboxRoutes } from './inbox/conversation-model.js';
-import {
-  DEFAULT_INBOX_AGENT_SETTINGS,
-  inboxAgentSettingsSchema,
-} from '@qwen-code/settings/config/serve-inbox-agent-schema.js';
+import type { InboxAgentAdapters } from './inbox/daemon-agent.js';
+import { mountDaemonInboxAgent } from './server/daemon-inbox-agent.js';
 import {
   createInboxRuntimeExecutorDeps,
   resolveInboxAuditFilePath,
@@ -3301,43 +3294,18 @@ export function createServeApp(
       },
     });
     if (manageScheduledTaskSessions && opts.profile !== 'hosted-harness') {
-      const inboxAgentBoot = (() => {
-        if (!liveSettingsAtBoot) return undefined;
-        try {
-          return {
-            settings: inboxAgentSettingsSchema.parse(
-              liveSettingsAtBoot.serve?.inboxAgent ??
-                DEFAULT_INBOX_AGENT_SETTINGS,
-            ),
-            routes: inboxRoutes({
-              modelProviders: liveSettingsAtBoot.modelProviders,
-              providerProtocol: liveSettingsAtBoot.providerProtocol,
-              ...(typeof liveSettingsAtBoot.fastModel === 'string'
-                ? { fastModel: liveSettingsAtBoot.fastModel }
-                : {}),
-              env: deps.modelSelectionBaseEnv ?? daemonEnvAtBoot,
-            }),
-          };
-        } catch {
-          return undefined;
-        }
-      })();
-      const routes = express.Router();
-      app.use(routes);
-      const agent = serveAppLifecycle.whenAdmitted().then(
-        () =>
-          startDaemonInboxAgent(routes, {
-            ...shared,
-            inbox,
-            auditFilePath,
-            executor: inboxAgentHandle.executor,
-            adapters: deps.inboxAgentAdapters,
-            boot: inboxAgentBoot,
-            isClosing: () => runtimeStopsClosing,
-          }),
-        () => undefined,
-      );
-      serveAppLifecycle.addAppDrain(async () => (await agent)?.stop());
+      mountDaemonInboxAgent({
+        app,
+        lifecycle: serveAppLifecycle,
+        shared,
+        inbox,
+        auditFilePath,
+        executor: inboxAgentHandle.executor,
+        adapters: deps.inboxAgentAdapters,
+        isClosing: () => runtimeStopsClosing,
+        liveSettingsAtBoot,
+        env: deps.modelSelectionBaseEnv ?? daemonEnvAtBoot,
+      });
     }
     serveAppLifecycle.addAppDrain(inboxAgentHandle.stop);
   }
