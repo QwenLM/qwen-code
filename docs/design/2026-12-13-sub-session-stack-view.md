@@ -165,6 +165,15 @@ page's own order. The result maps session id to `upstreamSessionIds`,
 
 `useSessionTree` derives the map once per session page and passes it to every
 group section, so a chain never breaks because a surface renders a subset.
+`WorkspaceSection` therefore hands it a superset of the rendered rows as
+`stackPageSessions` while still rendering only the searched rows: the page
+before search filtering (still excluding sessions the section hides) unioned
+with any content-search ghost rows the section renders. An edge whose
+counterpart is filtered out is refused, so deriving from the visible rows
+would renumber a member and truncate its chain while the chat header still
+reads the whole page; deriving from only the page would drop a ghost that
+cross-links a catalog row. A pinned row outside the tree gets its stack from
+the same derivation over the page unioned with the pinned rows.
 
 ### Client: restrained presentation
 
@@ -185,13 +194,16 @@ group section, so a chain never breaks because a surface renders a subset.
   workspace; the only navigation gate is the parent breadcrumb's trust rule.
   An untrusted workspace, and the bottom of a stack (no upstream), render a
   read-only pill.
-- **Details card and mobile sheet.** `SessionDetailsContent` renders the whole
-  chain (`#101 ← #102 (current) ← #103`) with a clickable member for every
-  session the workspace gate allows, and marks the current one. Navigation
-  dismisses the card, as the parent row already does.
+- **Details card, desktop dialog and mobile sheet.** `SessionDetailsContent`
+  renders the whole chain (`#101 ← #102 (current) ← #103`) with a clickable
+  member for every session the workspace gate allows, and marks the current
+  one. All three mounts carry it. Navigation dismisses the card, as the parent
+  row already does. Each member's accessible name says it opens a stacked
+  session; the visible text stays the short label.
 
 New copy: `sidebar.sessionStackPosition`, `sidebar.sessionStackCurrent`,
-`chatHeader.openStackUpstream`, in EN, zh-CN, zh-TW, RU and AR.
+`sidebar.sessionStackMember`, `chatHeader.openStackUpstream`, in EN, zh-CN,
+zh-TW, RU and AR.
 
 ## Design decisions
 
@@ -329,8 +341,8 @@ measured document-runtime size.
 3. A phone row with no other secondary meta stays single-line.
 4. The chat header shows the position and opens the upstream; an untrusted
    workspace or a stack bottom shows a read-only pill.
-5. The details card and the mobile sheet show the whole chain and jump to any
-   permitted member.
+5. The details card, the desktop dialog and the mobile sheet show the whole
+   chain and jump to any permitted member.
 6. A cyclic dependency input neither hangs nor drops rows.
 7. Build, typecheck, ratchet, lint and the focused suites pass.
 

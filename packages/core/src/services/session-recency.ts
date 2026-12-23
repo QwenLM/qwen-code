@@ -8,6 +8,7 @@ import * as fs from 'node:fs';
 import type { FileHandle } from 'node:fs/promises';
 import * as path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { withSessionArchiveWriteLockSync } from './session-archive-write-fence.js';
 import { atomicWriteFileSync } from '../utils/atomicFileWrite.js';
 import { openNoFollow, openSyncNoFollow } from '../utils/no-follow-open.js';
 
@@ -39,13 +40,15 @@ export type SessionRecencyReadOutcome =
   | { kind: 'unreadable' }
   | { kind: 'error' };
 
-export function finalizeSessionRecencyFallback(
+export async function finalizeSessionRecencyFallback(
   lookup: Exclude<SessionRecencyReadOutcome, { kind: 'valid' }>,
   startTime: string | undefined,
   lastPromptAt: string | undefined,
   options: SessionRecencyReadOptions,
-  initialize: (fallback: string) => string | undefined,
-): string | undefined {
+  initialize: (
+    fallback: string,
+  ) => string | undefined | Promise<string | undefined>,
+): Promise<string | undefined> {
   const time = Math.max(
     Date.parse(startTime ?? '') || 0,
     Date.parse(lastPromptAt ?? '') || 0,
@@ -60,7 +63,7 @@ export function finalizeSessionRecencyFallback(
     if (lookup.kind === 'error') options.onTransientReadError?.();
     return fallback;
   }
-  const init = initialize(fallback);
+  const init = await initialize(fallback);
   if (init !== undefined) {
     options.onSidecarWrite?.();
     return init;
@@ -218,6 +221,88 @@ export async function readSessionRecencyAsync(
   return outcome.kind === 'valid' ? outcome.value : undefined;
 }
 
+function publishRecency(
+  temporary: string,
+  filePath: string,
+): string | undefined {
+  try {
+    fs.linkSync(temporary, filePath);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+  }
+  return readSessionRecency(filePath);
+}
+
+/**
+ * Identity of a transcript that a fallback timestamp will be derived from.
+ * Capture it before that read: {@link stageTranscriptRecency} fences on it.
+ */
+export async function captureTranscriptIdentity(
+  transcript: string,
+): Promise<fs.Stats | undefined> {
+  const stats = await fs.promises.lstat(transcript).catch(() => undefined);
+  return stats?.isFile() && stats.size ? stats : undefined;
+}
+
+export async function stageTranscriptRecency(
+  filePath: string,
+  timestamp: string,
+  transcript: string,
+  activeTranscript: string,
+  observed: fs.Stats | undefined,
+  signal?: AbortSignal,
+): Promise<string | undefined> {
+  signal?.throwIfAborted();
+  if (!observed) return undefined;
+  return stageSessionRecency(
+    filePath,
+    timestamp,
+    (commit) =>
+      withSessionArchiveWriteLockSync(activeTranscript, () => {
+        const current = fs.lstatSync(transcript, { throwIfNoEntry: false });
+        if (
+          !current?.isFile() ||
+          !current.size ||
+          current.ino !== observed.ino ||
+          current.dev !== observed.dev
+        ) {
+          return undefined;
+        }
+        return commit();
+      }),
+    signal,
+  );
+}
+
+/** Flush a private file before entering the synchronous archive fence. */
+export async function stageSessionRecency(
+  filePath: string,
+  timestamp: string,
+  publish: (commit: () => string | undefined) => string | undefined,
+  signal?: AbortSignal,
+): Promise<string | undefined> {
+  if (!isRecencyTimestamp(timestamp)) return undefined;
+  const temporary = `${filePath}.${randomUUID()}.tmp`;
+  let handle: FileHandle | undefined;
+  try {
+    handle = await fs.promises.open(temporary, 'wx', 0o600);
+    await handle.writeFile(
+      JSON.stringify({ version: 1, recencyAt: timestamp }),
+    );
+    await handle.sync();
+    signal?.throwIfAborted();
+    return publish(() => publishRecency(temporary, filePath));
+  } catch {
+    signal?.throwIfAborted();
+    return undefined;
+  } finally {
+    if (handle) {
+      await handle.close().catch(() => {});
+      await fs.promises.unlink(temporary).catch(() => {});
+    }
+  }
+}
+
 /** A legacy read must never overwrite a concurrent writer's new-turn stamp. */
 export function initializeSessionRecency(
   filePath: string,
@@ -234,12 +319,7 @@ export function initializeSessionRecency(
       JSON.stringify({ version: 1, recencyAt: timestamp }),
       { mode: 0o600, noFollow: true },
     );
-    try {
-      fs.linkSync(temporary, filePath);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-    }
-    return readSessionRecency(filePath);
+    return publishRecency(temporary, filePath);
   } catch {
     return undefined;
   } finally {

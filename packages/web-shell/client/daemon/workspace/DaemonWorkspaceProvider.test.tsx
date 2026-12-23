@@ -71,6 +71,8 @@ const sdkMocks = vi.hoisted(() => {
     // it was issued against; delegates to the shared mock so the existing
     // queue/count assertions are unaffected.
     brand = vi.fn(() => brand());
+    setWorkspaceSetting = vi.fn();
+    unsetWorkspaceSetting = vi.fn();
 
     workspaceByCwd = vi.fn(() => ({
       runtimeMcpTools: workspaceMcpTools,
@@ -587,6 +589,33 @@ describe('DaemonWorkspaceProvider', () => {
     expect(sdkMocks.brand).toHaveBeenCalledTimes(1);
     expect(context?.brand).toEqual({ name: 'QiuQiu Code' });
     expect(context?.brandSettled).toBe(true);
+  });
+
+  it('refreshes branding after saves and resets, ignoring superseded responses', async () => {
+    const save = Promise.withResolvers<unknown>();
+    sdkMocks.brand
+      .mockResolvedValueOnce({ name: 'Original' })
+      .mockReturnValueOnce(save.promise)
+      .mockResolvedValueOnce({});
+    let context!: DaemonWorkspaceContextValue;
+    function Harness() {
+      context = useOptionalDaemonWorkspace()!;
+      return null;
+    }
+    await renderWithProvider(<Harness />);
+    await act(async () => {
+      const { setWorkspaceSetting } = context.actions;
+      await setWorkspaceSetting('user', 'ui.hideTips', true);
+      await setWorkspaceSetting('user', 'ui.brand.name', 'Next');
+    });
+    expect(sdkMocks.brand).toHaveBeenCalledTimes(2);
+    expect(context.brand).toEqual({ name: 'Original' });
+    await act(async () => {
+      await context.actions.unsetWorkspaceSetting('user', 'ui.brand.name');
+      save.resolve({ name: 'Next' });
+    });
+    expect(sdkMocks.brand).toHaveBeenCalledTimes(3);
+    expect(context.brand).toEqual({});
   });
 
   it('retries a retryable failure once on its own, without a refreshBrand call', async () => {

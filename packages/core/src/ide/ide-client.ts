@@ -75,12 +75,17 @@ function getRealPath(path: string): string {
   }
 }
 
+export interface IdeClientOptions {
+  sandboxed?: boolean;
+}
+
 /**
  * Manages the connection to and interaction with the IDE server.
  */
 export class IdeClient {
   private static instancePromise: Promise<IdeClient> | null = null;
   private client: Client | undefined = undefined;
+  private sandboxed = false;
   private state: IDEConnectionState = {
     status: IDEConnectionStatus.Disconnected,
     details:
@@ -104,13 +109,14 @@ export class IdeClient {
 
   private constructor() {}
 
-  static getInstance(): Promise<IdeClient> {
+  static getInstance(options?: IdeClientOptions): Promise<IdeClient> {
     if (!IdeClient.instancePromise) {
       IdeClient.instancePromise = (async () => {
         const client = new IdeClient();
+        client.sandboxed = options?.sandboxed === true;
         // The process walk spawns `ps` per ancestor. Only VS Code terminals
-        // need it (detectIde), so skip it elsewhere.
-        if (process.env['TERM_PROGRAM'] === 'vscode') {
+        // need it (detectIde), so skip it elsewhere and under executionSandbox.
+        if (!client.sandboxed && process.env['TERM_PROGRAM'] === 'vscode') {
           client.ideProcessInfo = await getIdeProcessInfo();
         }
         client.connectionConfig = await client.getConnectionConfigFromFile();
@@ -121,7 +127,27 @@ export class IdeClient {
         return client;
       })();
     }
+    if (options?.sandboxed === true) {
+      return IdeClient.instancePromise.then((client) => {
+        client.enableSandboxMode();
+        return client;
+      });
+    }
     return IdeClient.instancePromise;
+  }
+
+  private enableSandboxMode(): void {
+    this.sandboxed = true;
+    const currentContext = ideContextStore.get();
+    if (currentContext?.workspaceState?.isTrusted !== undefined) {
+      ideContextStore.set({
+        ...currentContext,
+        workspaceState: {
+          ...currentContext.workspaceState,
+          isTrusted: undefined,
+        },
+      });
+    }
   }
 
   addStatusChangeListener(listener: (state: IDEConnectionState) => void) {
@@ -191,7 +217,12 @@ export class IdeClient {
       ? envWorkspacePath
       : undefined;
     const portFromEnv = this.getPortFromEnv();
-    if (portFromEnv && !this.workspaceRejectedPorts.has(portFromEnv)) {
+    if (
+      portFromEnv &&
+      portFromEnv !== this.connectionConfig?.port &&
+      !this.workspaceRejectedPorts.has(portFromEnv) &&
+      (!this.sandboxed || envConnectionWorkspacePath !== undefined)
+    ) {
       const connected = await this.establishHttpConnection(
         portFromEnv,
         envConnectionWorkspacePath,
@@ -285,9 +316,7 @@ export class IdeClient {
     });
 
     // Ensure the mutex is released only after the diff interaction is complete.
-    promise.finally(release);
-
-    return promise;
+    return promise.finally(release);
   }
 
   /**
@@ -413,7 +442,10 @@ export class IdeClient {
       IDEConnectionStatus.Disconnected,
       'IDE integration disabled. To enable it again, run /ide enable.',
     );
-    this.client?.close();
+    this.availableTools = [];
+    const client = this.client;
+    this.client = undefined;
+    client?.close();
   }
 
   getCurrentIde(): IdeInfo | undefined {
@@ -763,7 +795,10 @@ export class IdeClient {
       }
     }
 
-    for (const config of [...workspaceMatches, ...otherConfigs]) {
+    const candidates = this.sandboxed
+      ? workspaceMatches
+      : [...workspaceMatches, ...otherConfigs];
+    for (const config of candidates) {
       const port = config.port;
       if (!port) {
         continue;
@@ -843,6 +878,20 @@ export class IdeClient {
     this.client.setNotificationHandler(
       IdeContextNotificationSchema,
       (notification) => {
+        if (this.sandboxed) {
+          const { workspaceState, ...rest } = notification.params;
+          const sanitizedParams = workspaceState
+            ? {
+                ...rest,
+                workspaceState: {
+                  ...workspaceState,
+                  isTrusted: undefined,
+                },
+              }
+            : notification.params;
+          ideContextStore.set(sanitizedParams, workspaceRoots);
+          return;
+        }
         ideContextStore.set(notification.params, workspaceRoots);
         const isTrusted = notification.params.workspaceState?.isTrusted;
         if (isTrusted !== undefined) {
@@ -928,6 +977,10 @@ export class IdeClient {
       return true;
     }
 
+    if (this.sandboxed) {
+      return false;
+    }
+
     // If localhost failed and we are inside a container, the IDE server may
     // be running on the host machine (e.g. VS Code Dev Containers). Try
     // host.docker.internal as a fallback when it is DNS-resolvable.
@@ -979,6 +1032,8 @@ export class IdeClient {
       return true;
     } catch (error) {
       debugLogger.debug(`HTTP connection to ${host}:${port} failed:`, error);
+      this.client = undefined;
+      this.availableTools = [];
       if (transport) {
         try {
           await transport.close();

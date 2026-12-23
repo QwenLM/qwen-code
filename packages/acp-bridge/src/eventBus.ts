@@ -20,14 +20,14 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { summarizeReplayEvent } from './replay-summary.js';
+import { summarizeReplayEvent } from './replay/replay-summary.js';
 import {
   hasAvailableSkillDetailBodies,
   isAvailableCommandsEvent,
   omitAvailableSkillDetails,
-} from './available-commands-retention.js';
+} from './session/available-commands-retention.js';
 
-export { omitAvailableSkillDetails } from './available-commands-retention.js';
+export { omitAvailableSkillDetails } from './session/available-commands-retention.js';
 
 export interface SessionReplaySnapshot {
   compactedTurns: BridgeEvent[];

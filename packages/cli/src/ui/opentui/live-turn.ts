@@ -180,6 +180,7 @@ export interface OpenTuiSubmitOptions {
    * returns before adding a USER history item for it.
    */
   invocationEchoed?: boolean;
+  recordedVideoTaskId?: string;
   /**
    * What the Mods' `prompt.submit` hooks attached to a `?`-form command that
    * starts this turn; it rides the turn's first send.
@@ -577,7 +578,7 @@ export function useOpenTuiLiveTurn(
       // The Mods hear the turn from its admission to its end below.
       const mods = getInteractiveModSession(config);
       const modPrompt = retry ? undefined : turnOptions?.modPrompt;
-      if (!turnOptions?.modPrompt) {
+      if (!turnOptions?.modPrompt && !turnOptions?.recordedVideoTaskId) {
         modPromptHeldRef.current = false;
         // The person's own turn, a command's prompt too, lets the Mods'
         // prompts start turns again. As in ink's submitQuery, a queued prompt
@@ -707,7 +708,10 @@ export function useOpenTuiLiveTurn(
                   ];
             const rewrite = {
               displayText: collapsed.text,
-              submittedPrompt: collapsed.text,
+              submittedPrompt:
+                typed.submittedPrompt !== undefined
+                  ? collapsed.text
+                  : undefined,
               humanInput: typed.humanInput && { text: rewritten },
               pasteExpansions,
             };
@@ -773,6 +777,7 @@ export function useOpenTuiLiveTurn(
           humanInput: turnOptions?.humanInput,
           promptContext,
           modPrompt: turnOptions?.modPrompt,
+          recordedVideoTaskId: turnOptions?.recordedVideoTaskId,
           workflowModeEligible: editablePrompt !== undefined,
           refreshContextFilesOnWrite: turnOptions?.refreshContextFilesOnWrite,
           isCurrentTurn: () => seq === turnSeqRef.current,
@@ -794,13 +799,21 @@ export function useOpenTuiLiveTurn(
                   type: 'info',
                   text: modPromptRow(modPrompt.plugin, modPrompt.text),
                 });
-              // A retry, like ink's, has no typed prompt.
+              // A retry, like ink's, has no typed prompt. A prompt whose
+              // composer provenance was lost is still heard as it is sent,
+              // pastes expanded, matching `prompt.submit` above and ink.
+              const sentText = editablePrompt
+                ? expandPendingPastePlaceholders(
+                    editablePrompt.displayText ?? editablePrompt.text,
+                    editablePrompt.pasteExpansions ?? new Map<string, string>(),
+                  )
+                : '';
               modTurn = mods.startTurn(
                 retry
                   ? ''
                   : (turnOptions?.humanInput?.text ??
                       turnOptions?.submittedPrompt ??
-                      ''),
+                      sentText),
                 abort.signal,
                 () => {
                   if (abort.signal.aborted) return false;
@@ -1057,7 +1070,7 @@ export function useOpenTuiLiveTurn(
                       displayText: entry.displayText,
                       hasUnknownInput: entry.hasUnknownInput,
                       pasteExpansions: entry.pasteExpansions,
-                      submittedPrompt: entry.submittedPrompt ?? entry.text,
+                      submittedPrompt: entry.submittedPrompt,
                       promptHook: entry.promptHook,
                     },
                 entry.generated ? undefined : entry,
@@ -1124,6 +1137,7 @@ export function useOpenTuiLiveTurn(
           if (popped.hasUnknownInput) {
             options.humanInput = undefined;
             options.hasUnknownInput = true;
+            options.submittedPrompt = undefined;
           }
         }
       }
@@ -1144,6 +1158,12 @@ export function useOpenTuiLiveTurn(
         options?.refreshContextFilesOnWrite !== undefined ||
         options?.onComplete !== undefined ||
         (typeof content !== 'string' && options?.submittedPrompt === undefined);
+      const resolvedSubmittedPrompt = generated
+        ? options?.submittedPrompt
+        : options !== undefined &&
+            ('submittedPrompt' in options || options.hasUnknownInput === true)
+          ? options.submittedPrompt
+          : text;
       const inputMetadata = {
         displayText: options?.displayText,
         humanInput: options?.humanInput,
@@ -1156,13 +1176,11 @@ export function useOpenTuiLiveTurn(
           text,
           content: prompt,
           imagePaths: imagePaths ? [...imagePaths] : undefined,
-          submittedPrompt: generated
-            ? options?.submittedPrompt
-            : (options?.submittedPrompt ?? text),
+          submittedPrompt: resolvedSubmittedPrompt,
           deferUntilIdle: generated || options?.deferUntilIdle,
           turnOptions: generated
             ? options
-            : { ...options, submittedPrompt: options?.submittedPrompt ?? text },
+            : { ...options, submittedPrompt: resolvedSubmittedPrompt },
           generated,
         });
         return true;
@@ -1193,7 +1211,9 @@ export function useOpenTuiLiveTurn(
               ...inputMetadata,
               text,
               imagePaths: imagePaths ? [...imagePaths] : undefined,
-              submittedPrompt: options?.submittedPrompt ?? text,
+              ...(resolvedSubmittedPrompt !== undefined
+                ? { submittedPrompt: resolvedSubmittedPrompt }
+                : {}),
             },
         undefined,
         held,

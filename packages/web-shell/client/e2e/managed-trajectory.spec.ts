@@ -21,16 +21,19 @@ for (const width of [1280, 390]) {
     // Executor-measured tool duration joined from the activity projection.
     await expect(panel).toContainText('3.0s');
 
-    // The waterfall is the same component; Managed history records durations
-    // without start times, so the overview names that boundary instead of
-    // plotting fabricated bars, and the cells show the missing marker.
+    // Recorded activity start times and model statistics feed the shared
+    // overview and waterfall, so Managed rows plot real spans and request rows.
     await expect(panel.getByTestId('trajectory-overview')).toBeVisible();
-    await expect(panel).toContainText(
-      'Recorded durations have no start time, so no bars can be plotted.',
+    await expect(panel.getByTestId('trajectory-overview')).not.toContainText(
+      'Recorded durations have no start time',
     );
     const cells = panel.getByTestId('trajectory-waterfall-cell');
     expect(await cells.count()).toBeGreaterThanOrEqual(1);
-    await expect(cells.first()).toContainText('—');
+    if (width >= 760) {
+      await expect(
+        panel.getByTestId('trajectory-waterfall-span').first(),
+      ).toBeVisible();
+    }
 
     // Live tool execution from the event stream.
     const executions = panel.getByTestId('trajectory-executions');
@@ -87,9 +90,10 @@ for (const width of [1280, 390]) {
       panel.getByRole('button', { name: 'Filter · 1 active' }),
     ).toBeVisible();
     const rows = panel.getByTestId('trajectory-rows').getByRole('row');
-    // Turn header + the matching tool row + the user row kept as context;
-    // the executions strip's own grid is outside this container.
-    await expect(rows).toHaveCount(3);
+    // Turn header + the matching tool row + its request parent + the user row
+    // kept as context; the executions strip's own grid is outside this
+    // container.
+    await expect(rows).toHaveCount(4);
     await expect(panel).not.toContainText("I'll read the note.");
     expect(unexpected).toEqual([]);
     await page.screenshot({
