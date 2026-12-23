@@ -63,6 +63,7 @@ export interface UiEvent {
   type: 'input' | 'change' | 'click';
   value: string;
   checked: boolean;
+  sendAllowed?: true;
 }
 
 export interface UiPatch {

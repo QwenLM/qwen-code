@@ -37,6 +37,7 @@ const frame = element<HTMLIFrameElement>('view');
 const stoppedOverlay = element('stopped');
 const stoppedTitle = element('stopped-title');
 const stoppedBody = element('stopped-body');
+const continueView = element<HTMLButtonElement>('continue-analysis');
 const fixView = element<HTMLButtonElement>('fix-view');
 const messageStatus = element('message-status');
 const footer = fixView.closest('footer')!;
@@ -86,6 +87,7 @@ let messageNote: MessageKey | undefined;
 // Host-provided reason a message was not sent, shown after the note.
 let messageDetail = '';
 let pendingMessage: AbortController | undefined;
+let waitingForParameters = false;
 // The latest failure caused by the generated document, offered back to the
 // session for correction. Host or browser unavailability is not offered.
 let failure: string | undefined;
@@ -97,6 +99,16 @@ function setText(target: HTMLElement, text: string): void {
 }
 
 function renderMessage(): void {
+  continueView.hidden =
+    !canMessage ||
+    canSyncContext ||
+    !state.edited ||
+    (state.phase !== 'ready' && state.phase !== 'running');
+  continueView.disabled = messageState === 'pending' || waitingForParameters;
+  setText(
+    continueView,
+    t(messageState === 'unconfirmed' ? 'continue.again' : 'continue.label'),
+  );
   fixView.hidden =
     !canMessage || state.phase !== 'error' || failure === undefined;
   fixView.disabled = messageState === 'pending' || messageState === 'accepted';
@@ -112,7 +124,7 @@ function renderMessage(): void {
   );
   messageStatus.hidden = !messageNote;
   messageStatus.dataset['state'] = messageState;
-  footer.hidden = fixView.hidden && messageStatus.hidden;
+  footer.hidden = continueView.hidden && fixView.hidden && messageStatus.hidden;
 }
 
 function renderState(): void {
@@ -184,7 +196,7 @@ function fixText(error: string): string {
 
 /**
  * Sends one message for the user's click: text the view composed, which the
- * host sends at once, or a request to fix the view, which it reviews first.
+ * host sends at once, or a request to continue or repair, which it reviews first.
  */
 async function sendMessage(text: string, byView: boolean): Promise<void> {
   if (pendingMessage) return;
@@ -264,6 +276,26 @@ async function sendMessage(text: string, byView: boolean): Promise<void> {
   renderMessage();
 }
 
+function continueWithParameters(): void {
+  if (continueView.hidden || pendingMessage) return;
+  const capture = controller.captureSnapshot();
+  if (!capture.ok) {
+    if (capture.reason === 'busy') {
+      waitingForParameters = true;
+      renderMessage();
+    }
+    return;
+  }
+  const text = buildContextText(documentTitle, capture, 'continue');
+  if (text === undefined) {
+    messageNote = 'continue.tooLarge';
+    messageDetail = '';
+    renderMessage();
+    return;
+  }
+  void sendMessage(text, false);
+}
+
 async function createWorker(): Promise<Worker> {
   if (
     typeof Worker === 'undefined' ||
@@ -340,7 +372,10 @@ function onState(next: ViewState): void {
   }
   if (terminal) clearTimeout(contextTimer);
   else scheduleContextSync();
+  const resume = waitingForParameters && next.phase === 'ready';
+  if (resume || terminal) waitingForParameters = false;
   renderState();
+  if (resume) continueWithParameters();
 }
 
 // ext-apps types only its own methods; the host registers these two.
@@ -469,6 +504,9 @@ app.onteardown = async () => {
 fixView.addEventListener('click', () => {
   if (!fixView.disabled && failure !== undefined)
     void sendMessage(fixText(failure), false);
+});
+continueView.addEventListener('click', () => {
+  if (!continueView.disabled) continueWithParameters();
 });
 globalThis.addEventListener('pagehide', () => controller.stop(), {
   once: true,

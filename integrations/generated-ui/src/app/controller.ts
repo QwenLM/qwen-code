@@ -196,7 +196,8 @@ export class ViewController {
           if (
             response.effect &&
             request.type === 'event' &&
-            request.event.type === 'click'
+            request.event.type === 'click' &&
+            (response.effect.kind !== 'send' || request.event.sendAllowed)
           ) {
             this.effectDropped = !current;
             if (current) this.onEffect(response.effect);

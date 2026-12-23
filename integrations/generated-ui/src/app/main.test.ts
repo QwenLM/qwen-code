@@ -128,6 +128,8 @@ beforeEach(async () => {
 });
 
 const fixView = () => document.getElementById('fix-view') as HTMLButtonElement;
+const continueView = () =>
+  document.getElementById('continue-analysis') as HTMLButtonElement;
 const messageState = () =>
   document.getElementById('message-status')!.dataset['state'];
 const send = (text = 'My RGB values are R=1, G=2, B=3.') =>
@@ -172,22 +174,19 @@ async function reconnect(context: Record<string, unknown>) {
   await Promise.resolve();
 }
 
-describe('keep chatting with the current values', () => {
-  async function withContextHost() {
-    await bridge.onteardown!();
-    vi.resetModules();
-    bridge.getHostCapabilities.mockReturnValue({
-      message: { text: {} },
-      updateModelContext: { text: {} },
-    });
-    await import('./main.js');
-    await vi.waitFor(() => expect(bridge.connect).toHaveBeenCalled());
-    await Promise.resolve();
-  }
+async function withContextHost() {
+  bridge.getHostCapabilities.mockReturnValue({
+    message: { text: {} },
+    updateModelContext: { text: {} },
+  });
+  await reconnect({});
+}
 
+describe('keep chatting with the current values', () => {
   it('offers the current values as model context after they change', async () => {
     await withContextHost();
     ready();
+    expect(continueView().hidden).toBe(true);
     await vi.waitFor(
       () => expect(bridge.updateModelContext).toHaveBeenCalledTimes(1),
       { timeout: 3000 },
@@ -258,6 +257,32 @@ describe('keep chatting with the current values', () => {
     await new Promise((resolve) => setTimeout(resolve, 1200));
     expect(bridge.updateModelContext).not.toHaveBeenCalled();
   });
+
+  it('offers edited values for review on a message-only host', async () => {
+    expect(continueView().hidden).toBe(true);
+    ready();
+    expect(continueView().hidden).toBe(false);
+
+    presentation.capture.mockReturnValueOnce({ ok: false, reason: 'busy' });
+    continueView().click();
+    expect(bridge.sendMessage).not.toHaveBeenCalled();
+    presentation.capture.mockReturnValueOnce(capture('9'));
+    present({ edited: true });
+
+    await vi.waitFor(() => expect(bridge.sendMessage).toHaveBeenCalledOnce());
+    const [request] = bridge.sendMessage.mock.calls[0];
+    expect(request.role).toBe('user');
+    expect(request.content).toEqual([
+      {
+        type: 'text',
+        text: expect.stringContaining(
+          'Continue the analysis using the captured view parameters',
+        ),
+      },
+    ]);
+    expect(request.content[0].text).toContain('"value": "9"');
+    expect(bridge.updateModelContext).not.toHaveBeenCalled();
+  });
 });
 
 describe('card frame', () => {
@@ -280,7 +305,8 @@ describe('card frame', () => {
     expect(text('status')).toBe('正在启动交互视图…');
   });
 
-  it('shows only the title and the view at rest', () => {
+  it('shows only the title and the view at rest on the bundled host', async () => {
+    await withContextHost();
     presentation.onDocument!(parseToolResult(createShowResult(input)));
     present({ phase: 'starting', viewAvailable: false });
     expect(hidden('status')).toBe(false);
@@ -347,6 +373,7 @@ describe('card frame', () => {
 
 describe('messages from the view', () => {
   it('sends the text as written, marked as the view’s own', async () => {
+    await withContextHost();
     const pending = deferred();
     bridge.sendMessage.mockReturnValue(pending.promise);
     ready();

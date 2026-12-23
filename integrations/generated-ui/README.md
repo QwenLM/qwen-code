@@ -96,17 +96,17 @@ Parameter revisions advance when the control ID set, value or checked state chan
 
 ### Messages from the view
 
-A click handler can send a message to the conversation with `ui.send(text)`, once per click and instead of a copy or download. The model decides whether a view has such a button, what it is called and what it sends; the App adds no button of its own, so a view that is only read has none. Editing controls alone never sends anything. As with a copy, the App acts only when the click's round applied to the values the user sees.
+A native button with an ID can send a message to the conversation with `ui.send(text)` when the user activates it, once per click and instead of a copy or download. The model decides whether a view has such a button, what it is called and what it sends. Editing controls alone never sends anything. As with a copy, the App acts only when the click's round applied to the values the user sees.
 
 For the bundled card, Web Shell sends the text at once as an ordinary request of the original session, without a review dialog: the user already clicked for it, and the conversation shows the full text with a **Sent from** label that names the card. The request begins with one line that tells the model which view wrote the text and that it approves nothing else; the same line keeps text that starts with `/` from running a command. The host's normal preparation, session ownership, busy-state and permission checks still apply. A manually installed extension's message goes through the review dialog. Hosts other than Web Shell do not send; the App then shows an unavailable notice after the click.
 
 The card itself stays quiet when the message is accepted. When the host reports that nothing was sent (the session was busy or the request was refused), the card says so with the host's reason, and the user can click again. When the outcome is unknown, the card says that too; check the conversation first, because sending again could duplicate the message. A click while an earlier message is still waiting for the host is ignored. No automatic retries occur. A runtime failure or closing the card stops waiting; it cannot withdraw a dispatched request. Sending state is local to this activation and is not restored on reload.
 
-Cards recorded with an earlier App keep that App and its **Continue analysis with current parameters** button; Web Shell still accepts the message it sends.
+Manually installed cards retain **Continue analysis with current parameters** after an edit. It opens the review dialog so users can send values even when the view has no send button. Cards recorded with an earlier App keep their existing button, and Web Shell still accepts the message it sends.
 
 ### Keep chatting about the view
 
-When the host accepts model context (Web Shell does), the App sends the current values after each change, once they have settled for 800 ms, using the MCP Apps `ui/update-model-context` request. Web Shell places them above the composer as one removable **Interactive view values** tag per card, replaced as the values change, so whatever the user types next carries the card's current state. Removing the tag leaves it out of that message; a message the view sends itself clears it, because that message already speaks for the current values. Values are only offered after one of them changed, and never from a hidden or parked card.
+When the host accepts model context, as Web Shell does for bundled cards, the App sends the current values after each change, once they have settled for 800 ms, using the MCP Apps `ui/update-model-context` request. Web Shell places them above the composer as one removable **Interactive view values** tag per card, replaced as the values change, so whatever the user types next carries the card's current state. Removing the tag leaves it out of that message; a message the view sends itself clears it, because that message already speaks for the current values. Values are only offered after one of them changed, and never from a hidden or parked card.
 
 ## Complete examples
 

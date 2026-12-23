@@ -43,8 +43,9 @@ ui.send(text);
 returns `undefined`. Like `ui.copy` and `ui.download`, it is an effect of a
 click: it throws an `Error` outside a round that handles a `click` event or when
 the click already asked for an effect, a `TypeError` for blank text and a
-`RangeError` above the limit. The App performs it only when the round applied to
-the values the user sees; the rules are those of the
+`RangeError` above the limit. The App sends only after a browser-trusted click
+on a native button with an ID and only if the round applied to the visible
+values. The freshness rules follow the
 [copy and download design](generated-ui-copy-download.md).
 
 ## Sending
@@ -94,10 +95,10 @@ is ignored, so a double click sends once. Nothing is retried automatically.
 
 ## Removing the host's button
 
-**Continue analysis** is removed from the App. The frame's footer remains for
-the request to fix a failed view and for outcomes. A view without a sending
-button is not a dead end: the user can keep chatting, and the changed values are
-attached.
+The bundled card drops **Continue analysis**. Its footer remains for repair
+requests and outcomes, and edited values still attach to the next typed
+message. A manually installed card on Web Shell keeps the action after an edit
+because that host does not attach its values. It opens the usual review dialog.
 
 Cards already recorded carry the App they were saved with, including its button.
 Web Shell keeps accepting the message that button sends.
@@ -146,7 +147,8 @@ with its unit, no JSON and no instructions. The handler checks the fields first.
   for an unmarked message and for any other App, a title with quotes and line
   breaks, and the message of cards recorded earlier.
 - Browser tests with the real frame, Worker and sandbox: a click that also
-  commits the focused field, a busy session, slow admission, a timeout, and
+  commits the focused field, keyboard activation, reviewed submission from a
+  manually installed card, a busy session, slow admission, a timeout, and
   parking a card after sending.
 - Acceptance: the activity form is submitted through its own button, and the
   answer uses all five values.
@@ -156,5 +158,6 @@ with its unit, no JSON and no instructions. The handler checks the fields first.
 - One click on the view's button sends one message, and the conversation shows
   its full text.
 - No message leaves the card without a click, and none is sent twice.
-- A card whose view has no sending button shows no host button while it works.
+- A bundled card whose view has no sending button shows no host button while
+  it works. A manually installed card can offer its edited values for review.
 - When a message is not sent, the card says so and the user can try again.

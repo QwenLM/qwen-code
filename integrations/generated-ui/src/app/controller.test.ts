@@ -695,6 +695,23 @@ describe('current parameter snapshots', () => {
       expect(h.state().effectDropped).toBeUndefined();
     });
 
+    it('forwards a send only for a trusted button activation', async () => {
+      const onEffect = vi.fn();
+      const h = harness(undefined, onEffect);
+      const send: UiEffect = { kind: 'send', text: 'My current rate is 3.' };
+      await h.controller.receive(createShowResult(document));
+      h.complete();
+
+      h.controller.event(click);
+      h.reply({ sequence: 2, patches: [], execution: 'handled', effect: send });
+      expect(onEffect).not.toHaveBeenCalled();
+      expect(h.state().phase).toBe('ready');
+
+      h.controller.event({ ...click, id: 'send', sendAllowed: true });
+      h.reply({ sequence: 3, patches: [], execution: 'handled', effect: send });
+      expect(onEffect).toHaveBeenCalledExactlyOnceWith(send);
+    });
+
     it.each(['applied', 'superseded'] as const)(
       'drops the effect of a click whose %s round used earlier values',
       async (kind) => {

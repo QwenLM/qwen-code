@@ -52,6 +52,7 @@ async function openCards(
   testInfo: TestInfo,
   count = 1,
   cardInput = input,
+  bundled = true,
 ) {
   const scenario = createWebShellDaemonScenario({
     state: { _meta: { generatedUi: { version: 1, enabled: true } } },
@@ -66,9 +67,11 @@ async function openCards(
             id: index + 2,
             rawOutput: {
               type: 'mcp_app',
-              requiredFeature: 'generated-ui',
+              ...(bundled ? { requiredFeature: 'generated-ui' } : {}),
               serverName: 'generated-ui',
-              resourceUri,
+              resourceUri: bundled
+                ? resourceUri
+                : 'ui://generated-ui/view-v1.html',
               html: appHtml,
               toolResult:
                 cardInput === input
@@ -120,7 +123,11 @@ async function openCards(
   const workers: string[] = [];
   page.on('worker', (worker) => workers.push(worker.url()));
   await page.goto(`/session/${scenario.sessionId}?language=en`);
-  const cards = page.locator('iframe[title="Interactive view"]');
+  const cards = page.locator(
+    bundled
+      ? 'iframe[title="Interactive view"]'
+      : 'iframe[title="generated-ui MCP App"]',
+  );
   await expect(cards).toHaveCount(count);
   const app = (index = 0) =>
     cards.nth(index).contentFrame().frameLocator('iframe');
@@ -231,6 +238,43 @@ test('sends what the view wrote as an ordinary message @smoke', async ({
     path: screenshot,
     contentType: 'image/png',
   });
+});
+
+test('sends from a native button activated with the keyboard', async ({
+  page,
+}, testInfo) => {
+  const { app, daemon } = await openCards(page, testInfo);
+  const view = app().frameLocator('#view');
+  await view.getByRole('spinbutton', { name: 'Rate' }).click();
+  expect(daemon.promptRequests()).toHaveLength(0);
+  await view.getByRole('button', { name: 'Send rate' }).press('Enter');
+  await expect.poll(() => daemon.promptRequests().length).toBe(1);
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+});
+
+test('reviews the current values from a manually installed card with no send button', async ({
+  page,
+}, testInfo) => {
+  const { app, daemon } = await openCards(
+    page,
+    testInfo,
+    1,
+    {
+      ...input,
+      html: '<label for="rate">Rate</label><input id="rate" type="number" value="2">',
+      javascript: '',
+    },
+    false,
+  );
+  await app().frameLocator('#view').getByRole('spinbutton').fill('8');
+  await app()
+    .getByRole('button', { name: 'Continue analysis with current parameters' })
+    .click();
+  const review = page.getByRole('dialog', { name: 'Review App message' });
+  await expect(review).toContainText('"value": "8"');
+  expect(daemon.promptRequests()).toHaveLength(0);
+  await review.getByRole('button', { name: 'Send to session' }).click();
+  await expect.poll(() => daemon.promptRequests().length).toBe(1);
 });
 
 test('keeps identical cards independent and explains a busy session @smoke', async ({
