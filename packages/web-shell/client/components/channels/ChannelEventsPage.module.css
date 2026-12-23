@@ -239,7 +239,7 @@
   background: var(--muted);
   color: var(--foreground);
   font-family: var(--font-mono, monospace);
-  font-size: 11px;
+  font-size: var(--web-shell-text-2xs, 11px);
   user-select: all;
   overflow-wrap: anywhere;
 }
