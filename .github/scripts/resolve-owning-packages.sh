@@ -19,9 +19,8 @@
 # honouring `!` negations, keeping dirs that contain a package.json) matches
 # what `npm run --workspace` accepts downstream and reflects the branch.
 #
-# With --tests it also emits packages/cli for a file under packages/serve/src:
-# the serve package took the daemon over from the CLI, which keeps many of the
-# tests that depend on it.
+# With --tests it also emits packages/cli for files under packages/serve/src:
+# CLI command tests still exercise daemon modules after the package move.
 #
 # Invoked with the repository as the working directory. Staged to RUNNER_TEMP
 # from the trusted base checkout (never the PR branch) alongside
