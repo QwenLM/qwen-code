@@ -470,6 +470,14 @@ const labels: Record<string, [string, string, string, string, string, string]> =
       'تم حذف إدخال الخبرة.',
       '経験エントリを削除しました。',
     ],
+    experienceChanged: [
+      'This entry changed on the server. Cancel and reopen the form to edit the latest version.',
+      '该条目已在服务端更新，请取消并重新打开表单后再编辑。',
+      '該條目已在伺服器更新，請取消並重新開啟表單後再編輯。',
+      'Запись изменилась на сервере. Отмените и заново откройте форму, чтобы редактировать последнюю версию.',
+      'تم تحديث هذا الإدخال على الخادم. ألغِ ثم أعد فتح النموذج لتحرير أحدث نسخة.',
+      'このエントリはサーバー側で更新されました。キャンセルしてフォームを開き直してから編集してください。',
+    ],
     // Backfill & Episodes
     backfillTitle: [
       'History backfill & samples',

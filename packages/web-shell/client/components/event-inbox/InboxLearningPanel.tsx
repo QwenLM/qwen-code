@@ -105,15 +105,31 @@ function splitLines(value: string): string[] {
     .filter(Boolean);
 }
 
-interface ExperienceFormState {
-  id?: string;
+interface ExperienceEditableSnapshot {
   workspaceId: string;
   title: string;
   guidance: string;
   eventKindsText: string;
   prSignalsText: string;
+}
+
+interface ExperienceFormState extends ExperienceEditableSnapshot {
+  id?: string;
   evidenceEpisodeIds: string[];
   status: DaemonInboxExperienceStatus;
+  baseline?: ExperienceEditableSnapshot;
+}
+
+function experienceEditableSnapshot(
+  entry: DaemonInboxExperienceEntry,
+): ExperienceEditableSnapshot {
+  return {
+    workspaceId: entry.workspaceId,
+    title: entry.title,
+    guidance: entry.guidance,
+    eventKindsText: entry.eventKinds.join('\n'),
+    prSignalsText: (entry.prSignals ?? []).join('\n'),
+  };
 }
 
 export function InboxLearningPanel({
@@ -184,6 +200,7 @@ export function InboxLearningPanel({
     kind: 'status' | 'alert';
     text: string;
   } | null>(null);
+  const [experiencesStale, setExperiencesStale] = useState(true);
   const [busy, setBusy] = useState(false);
   const controllerRef = useRef<AbortController | null>(null);
 
@@ -230,7 +247,8 @@ export function InboxLearningPanel({
       pStatus: DaemonInboxProposalStatus | '',
       eStatus: DaemonInboxExperienceStatus | '',
     ) => {
-      const [propRes, expRes, epRes] = await Promise.all([
+      setExperiencesStale(true);
+      const [propRes, expRes, epRes] = await Promise.allSettled([
         learning.listInboxProposals(
           {
             ...(ws ? { workspaceId: ws } : {}),
@@ -251,12 +269,27 @@ export function InboxLearningPanel({
         ),
       ]);
       if (signal.aborted) return;
-      setProposals(propRes.items);
-      if (pStatus === 'pending' && !ws) {
-        onPendingCountChange?.(propRes.items.length);
+      let failure: unknown;
+      if (propRes.status === 'fulfilled') {
+        setProposals(propRes.value.items);
+        if (pStatus === 'pending' && !ws) {
+          onPendingCountChange?.(propRes.value.items.length);
+        }
+      } else {
+        failure = propRes.reason;
       }
-      setExperiences(expRes.items);
-      setEpisodePage(epRes);
+      if (expRes.status === 'fulfilled') {
+        setExperiences(expRes.value.items);
+        setExperiencesStale(false);
+      } else if (failure === undefined) {
+        failure = expRes.reason;
+      }
+      if (epRes.status === 'fulfilled') {
+        setEpisodePage(epRes.value);
+      } else if (failure === undefined) {
+        failure = epRes.reason;
+      }
+      if (failure !== undefined) throw failure;
     },
     [learning, onPendingCountChange],
   );
@@ -366,15 +399,13 @@ export function InboxLearningPanel({
   }
 
   function openEditExperience(entry: DaemonInboxExperienceEntry) {
+    const baseline = experienceEditableSnapshot(entry);
     setExperienceForm({
       id: entry.id,
-      workspaceId: entry.workspaceId,
-      title: entry.title,
-      guidance: entry.guidance,
-      eventKindsText: entry.eventKinds.join('\n'),
-      prSignalsText: (entry.prSignals ?? []).join('\n'),
+      ...baseline,
       evidenceEpisodeIds: [...entry.evidenceEpisodeIds],
       status: entry.status,
+      baseline,
     });
   }
 
@@ -392,9 +423,23 @@ export function InboxLearningPanel({
     ? experiences.find((entry) => entry.id === experienceForm.id)
     : undefined;
 
+  const experienceFormConflict = Boolean(
+    experienceForm?.id &&
+      experienceForm.baseline &&
+      editedExperience &&
+      (editedExperience.workspaceId !== experienceForm.baseline.workspaceId ||
+        editedExperience.title !== experienceForm.baseline.title ||
+        editedExperience.guidance !== experienceForm.baseline.guidance ||
+        editedExperience.eventKinds.join('\n') !==
+          experienceForm.baseline.eventKindsText ||
+        (editedExperience.prSignals ?? []).join('\n') !==
+          experienceForm.baseline.prSignalsText),
+  );
+
   const experienceFormValid = Boolean(
     experienceForm &&
-      (!experienceForm.id || editedExperience) &&
+      (!experienceForm.id ||
+        (editedExperience && !experiencesStale && !experienceFormConflict)) &&
       experienceForm.workspaceId &&
       authorizedWorkspaces.includes(experienceForm.workspaceId) &&
       experienceForm.title.trim() &&
@@ -1025,6 +1070,15 @@ export function InboxLearningPanel({
 
         {experienceForm && (
           <div className={card} data-testid="inbox-experience-form">
+            {experienceFormConflict && (
+              <p
+                role="alert"
+                className="rounded-md border border-destructive/40 bg-destructive/10 p-2 text-destructive"
+                data-testid="inbox-experience-conflict"
+              >
+                {label('experienceChanged')}
+              </p>
+            )}
             <label className="grid min-w-0 gap-1">
               {t('eventInbox.schedulerSettings.workspaceId')}
               <select

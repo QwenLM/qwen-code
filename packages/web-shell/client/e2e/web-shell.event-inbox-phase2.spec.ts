@@ -571,6 +571,7 @@ interface ManageScenarioOptions {
   experienceUpsertBodies?: unknown[];
   proposal?: Record<string, unknown>;
   onApply?: (body: unknown) => void;
+  failEpisodesOnCall?: number;
 }
 
 async function installManageScenario(
@@ -593,6 +594,7 @@ async function installManageScenario(
     { baseURL },
   );
   const applyBodies: unknown[] = [];
+  let episodesCalls = 0;
   const settingsView = (revision: number) => ({
     revision,
     settings: baseSettings,
@@ -648,6 +650,10 @@ async function installManageScenario(
       });
     }
     if (sub === '/learning/episodes' && method === 'GET') {
+      episodesCalls += 1;
+      if (episodesCalls === options.failEpisodesOnCall) {
+        return reply({ error: 'boom' }, 500);
+      }
       return reply({ items: [] });
     }
     if (sub === '/manage' && method === 'POST') {
@@ -863,6 +869,155 @@ test('Inbox Agent Phase 2: manage-bar disable is not reverted by an open experie
     id: 'exp-1',
     title: 'New title',
     status: 'disabled',
+  });
+  await expect(expCard).toContainText('Disabled');
+});
+
+test('Inbox Agent Phase 2: episode-list failure after manage apply keeps fresh experience fields', async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 1360, height: 900 });
+  let experienceStatus: 'active' | 'disabled' = 'active';
+  let evidenceEpisodeIds = ['ep-1'];
+  const experienceUpsertBodies: unknown[] = [];
+  await installManageScenario(page, String(testInfo.project.use.baseURL), {
+    experienceItems: () => [
+      {
+        id: 'exp-1',
+        workspaceId: 'project',
+        eventKinds: ['pr_attention'],
+        prSignals: ['failingCi'],
+        title: 'Ignore transient mirror errors',
+        guidance: 'Wait for retry before escalating.',
+        evidenceEpisodeIds,
+        status: experienceStatus,
+        createdAt: 1730000001000,
+        updatedAt: 1730000002000,
+      },
+    ],
+    experienceUpsertBodies,
+    proposal: {
+      id: 'mp-ep-fail',
+      settingsRevision: 9,
+      operation: 'update_experience',
+      summary: 'Disable exp-1',
+      diffPreview: '- status: active\n+ status: disabled',
+      expiresAt: Date.now() + 600_000,
+    },
+    onApply: () => {
+      experienceStatus = 'disabled';
+      evidenceEpisodeIds = ['ep-2'];
+    },
+    failEpisodesOnCall: 2,
+  });
+
+  await page.goto('/event-inbox?language=en');
+  const agent = page.getByRole('region', { name: 'Inbox Agent' });
+  await expect(agent).toBeVisible();
+  await agent.getByTestId('inbox-scheduler-tab-learning').click();
+  const expCard = agent.getByTestId('inbox-experience-card-exp-1');
+  await expCard.getByRole('button', { name: 'Edit', exact: true }).click();
+  const form = agent.getByTestId('inbox-experience-form');
+  await form.getByLabel('Title').fill('New title');
+  const manageBar = agent.getByTestId('inbox-manage-bar');
+  await manageBar
+    .getByLabel('Manage policies and learning')
+    .fill('Disable exp-1');
+  await manageBar.getByRole('button', { name: 'Send', exact: true }).click();
+  const proposal = manageBar.getByTestId('inbox-manage-proposal');
+  await proposal.getByTestId('inbox-manage-confirm').click();
+  await expect(expCard).toContainText('Disabled');
+  await expect(agent.getByTestId('inbox-learning-notice')).toBeVisible();
+  await form
+    .getByRole('button', { name: 'Save experience', exact: true })
+    .click();
+  await expect.poll(() => experienceUpsertBodies.length).toBe(1);
+  expect(experienceUpsertBodies[0]).toMatchObject({
+    id: 'exp-1',
+    title: 'New title',
+    status: 'disabled',
+    evidenceEpisodeIds: ['ep-2'],
+  });
+});
+
+test('Inbox Agent Phase 2: server-side guidance updates block stale experience saves until reopened', async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 1360, height: 900 });
+  let experienceStatus: 'active' | 'disabled' = 'active';
+  let guidance = 'Wait for retry before escalating.';
+  let evidenceEpisodeIds = ['ep-1'];
+  const experienceUpsertBodies: unknown[] = [];
+  await installManageScenario(page, String(testInfo.project.use.baseURL), {
+    experienceItems: () => [
+      {
+        id: 'exp-1',
+        workspaceId: 'project',
+        eventKinds: ['pr_attention'],
+        prSignals: ['failingCi'],
+        title: 'Ignore transient mirror errors',
+        guidance,
+        evidenceEpisodeIds,
+        status: experienceStatus,
+        createdAt: 1730000001000,
+        updatedAt: 1730000002000,
+      },
+    ],
+    experienceUpsertBodies,
+    proposal: {
+      id: 'mp-guidance',
+      settingsRevision: 9,
+      operation: 'update_experience',
+      summary: 'Disable exp-1 and update guidance',
+      diffPreview: '- guidance: old\n+ guidance: new',
+      expiresAt: Date.now() + 600_000,
+    },
+    onApply: () => {
+      experienceStatus = 'disabled';
+      guidance = 'Escalate immediately for this project.';
+      evidenceEpisodeIds = ['ep-2'];
+    },
+  });
+
+  await page.goto('/event-inbox?language=en');
+  const agent = page.getByRole('region', { name: 'Inbox Agent' });
+  await expect(agent).toBeVisible();
+  await agent.getByTestId('inbox-scheduler-tab-learning').click();
+  const expCard = agent.getByTestId('inbox-experience-card-exp-1');
+  await expCard.getByRole('button', { name: 'Edit', exact: true }).click();
+  let form = agent.getByTestId('inbox-experience-form');
+  await form.getByLabel('Title').fill('Draft title');
+  const manageBar = agent.getByTestId('inbox-manage-bar');
+  await manageBar
+    .getByLabel('Manage policies and learning')
+    .fill('Update exp-1');
+  await manageBar.getByRole('button', { name: 'Send', exact: true }).click();
+  const proposal = manageBar.getByTestId('inbox-manage-proposal');
+  await proposal.getByTestId('inbox-manage-confirm').click();
+  await expect(expCard).toContainText('Escalate immediately for this project.');
+  await expect(form.getByTestId('inbox-experience-conflict')).toBeVisible();
+  await expect(
+    form.getByRole('button', { name: 'Save experience', exact: true }),
+  ).toBeDisabled();
+  expect(experienceUpsertBodies).toHaveLength(0);
+
+  await form.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expCard.getByRole('button', { name: 'Edit', exact: true }).click();
+  form = agent.getByTestId('inbox-experience-form');
+  await expect(form.getByLabel('Guidance')).toHaveValue(
+    'Escalate immediately for this project.',
+  );
+  await form.getByLabel('Title').fill('Re-edited title');
+  await form
+    .getByRole('button', { name: 'Save experience', exact: true })
+    .click();
+  await expect.poll(() => experienceUpsertBodies.length).toBe(1);
+  expect(experienceUpsertBodies[0]).toMatchObject({
+    id: 'exp-1',
+    title: 'Re-edited title',
+    guidance: 'Escalate immediately for this project.',
+    status: 'disabled',
+    evidenceEpisodeIds: ['ep-2'],
   });
   await expect(expCard).toContainText('Disabled');
 });

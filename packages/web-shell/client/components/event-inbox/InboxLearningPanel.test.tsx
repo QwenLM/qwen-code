@@ -1192,4 +1192,201 @@ describe('Phase 2 Inbox Learning & Management UI', () => {
       );
     });
   });
+
+  it('keeps fresh experience fields when the episode request fails during refresh', async () => {
+    const listInboxExperience = vi
+      .fn()
+      .mockResolvedValueOnce({ items: [sampleExperience] })
+      .mockResolvedValue({
+        items: [
+          {
+            ...sampleExperience,
+            status: 'disabled',
+            evidenceEpisodeIds: ['ep-2'],
+          },
+        ],
+      });
+    const listInboxEpisodes = vi
+      .fn()
+      .mockResolvedValueOnce({ items: [sampleEpisode] })
+      .mockRejectedValueOnce(Object.assign(new Error('boom'), { status: 500 }))
+      .mockResolvedValue({ items: [sampleEpisode] });
+    const { client, inboxLearning } = createMockClient({
+      listInboxExperience,
+      listInboxEpisodes,
+    });
+    vi.mocked(inboxLearning.askInboxAgentManager).mockResolvedValueOnce({
+      kind: 'proposal',
+      proposal: {
+        id: 'mp-ep-fail',
+        settingsRevision: 3,
+        operation: 'update_experience',
+        summary: 'Disable exp-1',
+        diffPreview: '- status: active\n+ status: disabled',
+        expiresAt: Date.now() + 600_000,
+      },
+    });
+    render(
+      <I18nProvider language="en">
+        <InboxScheduler
+          client={client}
+          open={true}
+          onOpen={vi.fn()}
+          onEvents={vi.fn()}
+        />
+      </I18nProvider>,
+    );
+
+    fireEvent.click(await screen.findByTestId('inbox-scheduler-tab-learning'));
+    const card = await screen.findByTestId('inbox-experience-card-exp-1');
+    fireEvent.click(within(card).getByRole('button', { name: 'Edit' }));
+    const form = await screen.findByTestId('inbox-experience-form');
+    fireEvent.change(within(form).getByLabelText('Title'), {
+      target: { value: 'New title' },
+    });
+
+    const manageBar = screen.getByTestId('inbox-manage-bar');
+    fireEvent.change(
+      within(manageBar).getByLabelText('Manage policies and learning'),
+      { target: { value: 'Disable exp-1' } },
+    );
+    fireEvent.click(within(manageBar).getByRole('button', { name: 'Send' }));
+    const proposalBox = await screen.findByTestId('inbox-manage-proposal');
+    fireEvent.click(
+      within(proposalBox).getByRole('button', { name: 'Confirm & apply' }),
+    );
+    await waitFor(() => {
+      expect(card.textContent).toContain('Disabled');
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('inbox-learning-notice')).toBeTruthy();
+    });
+
+    fireEvent.click(
+      within(form).getByRole('button', { name: 'Save experience' }),
+    );
+    await waitFor(() => {
+      expect(inboxLearning.upsertInboxExperience).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: 'exp-1',
+          title: 'New title',
+          status: 'disabled',
+          evidenceEpisodeIds: ['ep-2'],
+        }),
+        expect.any(AbortSignal),
+      );
+    });
+  });
+
+  it('blocks stale saves after failed refresh and server-side guidance changes until reopened', async () => {
+    const latestExperience = {
+      ...sampleExperience,
+      status: 'disabled' as const,
+      evidenceEpisodeIds: ['ep-2'],
+      guidance: 'Escalate immediately for this project.',
+    };
+    const listInboxExperience = vi
+      .fn()
+      .mockResolvedValueOnce({ items: [sampleExperience] })
+      .mockRejectedValueOnce(Object.assign(new Error('boom'), { status: 500 }))
+      .mockResolvedValue({ items: [latestExperience] });
+    const { client, inboxLearning } = createMockClient({
+      listInboxExperience,
+    });
+    vi.mocked(inboxLearning.askInboxAgentManager).mockResolvedValueOnce({
+      kind: 'proposal',
+      proposal: {
+        id: 'mp-guidance',
+        settingsRevision: 3,
+        operation: 'update_experience',
+        summary: 'Update exp-1',
+        diffPreview: '- guidance: old\n+ guidance: new',
+        expiresAt: Date.now() + 600_000,
+      },
+    });
+    render(
+      <I18nProvider language="en">
+        <InboxScheduler
+          client={client}
+          open={true}
+          onOpen={vi.fn()}
+          onEvents={vi.fn()}
+        />
+      </I18nProvider>,
+    );
+
+    fireEvent.click(await screen.findByTestId('inbox-scheduler-tab-learning'));
+    const card = await screen.findByTestId('inbox-experience-card-exp-1');
+    fireEvent.click(within(card).getByRole('button', { name: 'Edit' }));
+    const form = await screen.findByTestId('inbox-experience-form');
+    fireEvent.change(within(form).getByLabelText('Title'), {
+      target: { value: 'Draft title' },
+    });
+
+    const manageBar = screen.getByTestId('inbox-manage-bar');
+    fireEvent.change(
+      within(manageBar).getByLabelText('Manage policies and learning'),
+      { target: { value: 'Update exp-1' } },
+    );
+    fireEvent.click(within(manageBar).getByRole('button', { name: 'Send' }));
+    const proposalBox = await screen.findByTestId('inbox-manage-proposal');
+    fireEvent.click(
+      within(proposalBox).getByRole('button', { name: 'Confirm & apply' }),
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId('inbox-learning-notice')).toBeTruthy();
+    });
+    expect(
+      (within(form).getByLabelText('Title') as HTMLInputElement).value,
+    ).toBe('Draft title');
+    expect(
+      (
+        within(form).getByRole('button', {
+          name: 'Save experience',
+        }) as HTMLButtonElement
+      ).disabled,
+    ).toBe(true);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await waitFor(() => {
+      expect(card.textContent).toContain(
+        'Escalate immediately for this project.',
+      );
+    });
+    expect(screen.getByTestId('inbox-experience-conflict')).toBeTruthy();
+    expect(
+      (
+        within(form).getByRole('button', {
+          name: 'Save experience',
+        }) as HTMLButtonElement
+      ).disabled,
+    ).toBe(true);
+    expect(inboxLearning.upsertInboxExperience).not.toHaveBeenCalled();
+
+    fireEvent.click(within(form).getByRole('button', { name: 'Cancel' }));
+    fireEvent.click(within(card).getByRole('button', { name: 'Edit' }));
+    const reopened = await screen.findByTestId('inbox-experience-form');
+    expect(
+      (within(reopened).getByLabelText('Guidance') as HTMLTextAreaElement)
+        .value,
+    ).toBe('Escalate immediately for this project.');
+    fireEvent.change(within(reopened).getByLabelText('Title'), {
+      target: { value: 'Re-edited title' },
+    });
+    fireEvent.click(
+      within(reopened).getByRole('button', { name: 'Save experience' }),
+    );
+    await waitFor(() => {
+      expect(inboxLearning.upsertInboxExperience).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: 'exp-1',
+          title: 'Re-edited title',
+          guidance: 'Escalate immediately for this project.',
+          status: 'disabled',
+          evidenceEpisodeIds: ['ep-2'],
+        }),
+        expect.any(AbortSignal),
+      );
+    });
+  });
 });
