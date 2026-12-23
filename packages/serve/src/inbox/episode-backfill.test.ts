@@ -27,6 +27,7 @@ import {
   type BackfillTrustedRuntime,
 } from './episode-backfill.js';
 import { createInboxEpisodeStore } from './episode-store.js';
+import { DEFAULT_INBOX_AUDIT_FILE_BYTES } from './executor.js';
 
 const tempDirs: string[] = [];
 
@@ -63,6 +64,23 @@ function writePrSidecar(
     utimesSync(prPath, sec, sec);
   }
   return prPath;
+}
+
+function makeAuditEntry(overrides: Record<string, unknown> = {}) {
+  return {
+    executionId: 'execution',
+    actionId: 'action',
+    kind: 'archive_session',
+    workspaceId: 'a',
+    sessionId: 'session',
+    eventId: 'event',
+    eventVersion: 'v1',
+    title: 'Audit entry',
+    status: 'succeeded',
+    executedAt: Date.now() - 1000,
+    canUndo: false,
+    ...overrides,
+  };
 }
 
 describe('episode-backfill', () => {
@@ -449,6 +467,374 @@ describe('episode-backfill', () => {
     expect(persistedRaw).not.toContain('DECOY_RAW_PR_COMMENT_BODY');
     expect(persistedRaw).not.toContain('other-repo');
     expect(persistedRaw).not.toContain('ws-other');
+  });
+
+  it('recovers confirmed undos from real-bound audit snapshots once, ignoring pending entries', async () => {
+    const dir = makeTempDir('backfill-audit-');
+    const auditFilePath = join(dir, 'inbox.audit.json');
+    const learning: InboxAgentLearningSettings = {
+      ...DEFAULT_INBOX_AGENT_LEARNING,
+      enabled: true,
+    };
+    const runtime: BackfillTrustedRuntime = {
+      workspaceId: 'a',
+      trusted: true,
+      workspaceCwd: dir,
+      sessionRuntimeBaseDir: dir,
+    };
+    const store = createInboxEpisodeStore({
+      file: join(dir, 'episodes.json'),
+      visible: (id) => id === 'a',
+      learning: () => learning,
+    });
+    expect(DEFAULT_INBOX_AUDIT_FILE_BYTES).toBe(6_553_600);
+    const entry = makeAuditEntry({
+      executionId: 'first',
+      eventId: 'event-first',
+      title: 'Undo first',
+      status: 'undone',
+      undoneAt: Date.now(),
+    });
+    const snapshot = JSON.stringify({
+      version: 1,
+      entries: [{ ...entry, status: 'succeeded', undoneAt: undefined }, entry],
+      suppressions: [
+        entry,
+        {
+          ...entry,
+          executionId: 'second',
+          eventId: 'event-second',
+          title: 'Undo second',
+        },
+      ],
+      pending: [
+        {
+          ...entry,
+          executionId: 'third',
+          eventId: 'event-third',
+          title: 'Pending undo',
+          status: 'succeeded',
+        },
+      ],
+    });
+    expect(snapshot.length).toBeLessThan(DEFAULT_INBOX_AUDIT_FILE_BYTES);
+    writeFileSync(
+      auditFilePath,
+      snapshot.padEnd(DEFAULT_INBOX_AUDIT_FILE_BYTES),
+      { mode: 0o600 },
+    );
+    const backfill = createInboxEpisodeBackfill({
+      auditFilePath,
+      store,
+      learning: () => learning,
+      isWorkspaceAuthorized: (id) => id === 'a',
+      resolveTrustedRuntime: () => runtime,
+    });
+    expect(
+      await backfill({ workspaceIds: ['a'], sinceDays: 1, maxSessions: 1 }),
+    ).toMatchObject({ addedEpisodes: 2, skippedDuplicates: 0 });
+    const items = store.list().items;
+    expect(items.map((item) => item.summary).sort()).toEqual([
+      'Undo first',
+      'Undo second',
+    ]);
+    for (const item of items) {
+      expect(item.humanAction).toBe('undo');
+      expect(item.outcome).toBe('reverted');
+      expect(item.eventKind).toBe('turn_completed');
+      expect(item.prSignals).toEqual([]);
+    }
+  });
+
+  it('handles legacy snapshots, cross-workspace dedupe, malformed entries, and unconfirmed undos', async () => {
+    const dir = makeTempDir('backfill-audit-edge-');
+    const nowMs = Date.parse('2026-12-23T12:00:00.000Z');
+    const learning: InboxAgentLearningSettings = {
+      ...DEFAULT_INBOX_AGENT_LEARNING,
+      enabled: true,
+    };
+    const runtimeA: BackfillTrustedRuntime = {
+      workspaceId: 'a',
+      trusted: true,
+      workspaceCwd: dir,
+      sessionRuntimeBaseDir: dir,
+    };
+    const runtimeB: BackfillTrustedRuntime = {
+      workspaceId: 'b',
+      trusted: true,
+      workspaceCwd: dir,
+      sessionRuntimeBaseDir: dir,
+    };
+    const resolveRuntime = (workspaceId: string) =>
+      workspaceId === 'a'
+        ? runtimeA
+        : workspaceId === 'b'
+          ? runtimeB
+          : undefined;
+    const base = makeAuditEntry({ executedAt: nowMs - 1000 });
+
+    const legacyFile = join(dir, 'legacy.audit.json');
+    writeFileSync(
+      legacyFile,
+      JSON.stringify({
+        version: 1,
+        entries: [
+          {
+            ...base,
+            executionId: 'legacy-undo',
+            eventId: 'evt-legacy-undo',
+            title: 'Legacy undone',
+            status: 'undone',
+            undoneAt: nowMs - 500,
+          },
+          {
+            ...base,
+            executionId: 'legacy-archive',
+            eventId: 'evt-legacy-archive',
+            title: 'Legacy archived',
+            status: 'succeeded',
+          },
+          {
+            ...base,
+            kind: 'dispatch_playbook',
+            executionId: 'legacy-dispatch',
+            eventId: 'evt-legacy-dispatch',
+            title: 'Legacy dispatched',
+            status: 'succeeded',
+          },
+        ],
+      }),
+      { mode: 0o600 },
+    );
+    const legacyStore = createInboxEpisodeStore({
+      file: join(dir, 'legacy-episodes.json'),
+      visible: (id) => id === 'a',
+      learning: () => learning,
+      now: () => nowMs,
+    });
+    const legacyBackfill = createInboxEpisodeBackfill({
+      auditFilePath: legacyFile,
+      store: legacyStore,
+      learning: () => learning,
+      isWorkspaceAuthorized: (id) => id === 'a',
+      resolveTrustedRuntime: resolveRuntime,
+      now: () => nowMs,
+    });
+    expect(
+      await legacyBackfill({
+        workspaceIds: ['a'],
+        sinceDays: 1,
+        maxSessions: 1,
+      }),
+    ).toMatchObject({ addedEpisodes: 3, skippedDuplicates: 0 });
+    const legacyItems = legacyStore.list().items;
+    expect(legacyItems).toHaveLength(3);
+    for (const item of legacyItems) {
+      expect(item.eventKind).toBe(
+        item.proposedAction === 'archive_session'
+          ? 'turn_completed'
+          : 'pr_attention',
+      );
+      expect(item.prSignals).toEqual([]);
+    }
+    expect(
+      legacyItems.find((item) => item.summary === 'Legacy undone'),
+    ).toMatchObject({ humanAction: 'undo', outcome: 'reverted' });
+    expect(
+      legacyItems.find((item) => item.summary === 'Legacy archived'),
+    ).toMatchObject({ humanAction: 'manual_archive', outcome: 'completed' });
+    expect(
+      legacyItems.find((item) => item.summary === 'Legacy dispatched'),
+    ).toMatchObject({ humanAction: 'accept', outcome: 'completed' });
+
+    const edgeFile = join(dir, 'edge.audit.json');
+    writeFileSync(
+      edgeFile,
+      JSON.stringify({
+        version: 1,
+        entries: [
+          null,
+          'malformed',
+          {},
+          {
+            ...base,
+            executionId: 'shared',
+            workspaceId: 'a',
+            eventId: 'evt-a-shared',
+            title: 'A shared',
+          },
+          {
+            ...base,
+            executionId: 'shared',
+            workspaceId: 'b',
+            eventId: 'evt-b-shared',
+            title: 'B shared',
+          },
+          {
+            ...base,
+            executionId: 'c-only',
+            workspaceId: 'c',
+            eventId: 'evt-c-only',
+            title: 'C unauthorized',
+          },
+          {
+            ...base,
+            executionId: 'overridden',
+            workspaceId: 'a',
+            eventId: 'evt-a-overridden',
+            title: 'Stale A overridden',
+          },
+          {
+            ...base,
+            executionId: 'overridden',
+            workspaceId: 'b',
+            eventId: 'evt-b-overridden',
+            title: 'B overridden',
+          },
+          {
+            ...base,
+            executionId: 'pending-copy',
+            workspaceId: 'a',
+            eventId: 'evt-pending-copy',
+            title: 'Pending copy',
+          },
+        ],
+        suppressions: [
+          null,
+          {
+            ...base,
+            executionId: 'overridden',
+            workspaceId: 'a',
+            eventId: 'evt-a-overridden',
+            title: 'Confirmed undo a',
+            status: 'undone',
+            undoneAt: nowMs - 500,
+          },
+          {
+            ...base,
+            executionId: 'bogus-suppression',
+            workspaceId: 'a',
+            eventId: 'evt-bogus',
+            title: 'Bogus suppression',
+            status: 'succeeded',
+          },
+        ],
+        pending: [
+          null,
+          {},
+          { workspaceId: 'a', executionId: 'pending-copy' },
+          {
+            ...base,
+            workspaceId: 'a',
+            executionId: 'pending-only',
+            eventId: 'evt-pending-only',
+            title: 'Pending only',
+            status: 'succeeded',
+          },
+        ],
+      }),
+      { mode: 0o600 },
+    );
+    const edgeStore = createInboxEpisodeStore({
+      file: join(dir, 'edge-episodes.json'),
+      visible: (id) => id === 'a' || id === 'b',
+      learning: () => learning,
+      now: () => nowMs,
+    });
+    const edgeBackfill = createInboxEpisodeBackfill({
+      auditFilePath: edgeFile,
+      store: edgeStore,
+      learning: () => learning,
+      isWorkspaceAuthorized: (id) => id === 'a' || id === 'b',
+      resolveTrustedRuntime: resolveRuntime,
+      now: () => nowMs,
+    });
+    expect(
+      await edgeBackfill({
+        workspaceIds: ['a', 'b'],
+        sinceDays: 1,
+        maxSessions: 1,
+      }),
+    ).toMatchObject({ addedEpisodes: 4, skippedDuplicates: 0 });
+    const edgeItems = edgeStore.list().items;
+    expect(edgeItems.map((item) => item.summary).sort()).toEqual([
+      'A shared',
+      'B overridden',
+      'B shared',
+      'Confirmed undo a',
+    ]);
+    for (const item of edgeItems) {
+      expect(item.eventKind).toBe('turn_completed');
+      expect(item.prSignals).toEqual([]);
+    }
+    expect(
+      edgeItems.find((item) => item.summary === 'Confirmed undo a'),
+    ).toMatchObject({
+      workspaceId: 'a',
+      humanAction: 'undo',
+      outcome: 'reverted',
+      recordedAt: nowMs - 500,
+    });
+    expect(
+      edgeItems.find((item) => item.summary === 'A shared')?.workspaceId,
+    ).toBe('a');
+    expect(
+      edgeItems.find((item) => item.summary === 'B shared')?.workspaceId,
+    ).toBe('b');
+    expect(
+      edgeItems.find((item) => item.summary === 'B overridden')?.humanAction,
+    ).toBe('manual_archive');
+  });
+
+  it('ignores audit snapshots above the real executor bound', async () => {
+    const dir = makeTempDir('backfill-audit-bound-');
+    const auditFilePath = join(dir, 'inbox.audit.json');
+    const learning: InboxAgentLearningSettings = {
+      ...DEFAULT_INBOX_AGENT_LEARNING,
+      enabled: true,
+    };
+    const runtime: BackfillTrustedRuntime = {
+      workspaceId: 'a',
+      trusted: true,
+      workspaceCwd: dir,
+      sessionRuntimeBaseDir: dir,
+    };
+    const snapshot = JSON.stringify({
+      version: 1,
+      entries: [
+        makeAuditEntry({
+          executionId: 'too-large',
+          eventId: 'evt-too-large',
+          title: 'Must stay unread',
+        }),
+      ],
+    });
+    expect(snapshot.length).toBeLessThan(DEFAULT_INBOX_AUDIT_FILE_BYTES);
+    writeFileSync(
+      auditFilePath,
+      snapshot.padEnd(DEFAULT_INBOX_AUDIT_FILE_BYTES + 1),
+      { mode: 0o600 },
+    );
+    const store = createInboxEpisodeStore({
+      file: join(dir, 'episodes.json'),
+      visible: (id) => id === 'a',
+      learning: () => learning,
+    });
+    const backfill = createInboxEpisodeBackfill({
+      auditFilePath,
+      store,
+      learning: () => learning,
+      isWorkspaceAuthorized: (id) => id === 'a',
+      resolveTrustedRuntime: () => runtime,
+    });
+    expect(
+      await backfill({ workspaceIds: ['a'], sinceDays: 1, maxSessions: 1 }),
+    ).toEqual({
+      scannedSessions: 0,
+      addedEpisodes: 0,
+      skippedDuplicates: 0,
+    });
+    expect(store.list().items).toEqual([]);
   });
 
   it('aborts without persisting if learning is disabled during async repo resolution', async () => {

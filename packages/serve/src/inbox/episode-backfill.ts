@@ -31,6 +31,7 @@ import {
   type InboxEpisodeSessionOwnership,
   type InboxEpisodeStore,
 } from './episode-store.js';
+import { DEFAULT_INBOX_AUDIT_FILE_BYTES } from './executor.js';
 
 export const MIN_BACKFILL_SINCE_DAYS = 1;
 export const MAX_BACKFILL_SINCE_DAYS = 90;
@@ -40,7 +41,6 @@ export const MAX_BACKFILL_MAX_SESSIONS = 200;
 const DAY_MS = 86_400_000;
 const MAX_WORKSPACES_PER_REQUEST = 64;
 const MAX_SIDECAR_FILE_BYTES = 1024 * 1024;
-const MAX_AUDIT_FILE_BYTES = 4 * 1024 * 1024;
 // Matches SESSION_PR_URL_MAX_LENGTH in core's session-pr-service.
 const MAX_SIDECAR_PR_URL_LENGTH = 2048;
 const MAX_CASE_FILE_BYTES = 16 * 1024 * 1024;
@@ -155,9 +155,16 @@ const auditEntrySchema = z.object({
   source: z.enum(['manual', 'autopilot']).optional(),
 });
 
+const auditIdentitySchema = z.object({
+  workspaceId: opaqueId,
+  executionId: opaqueId,
+});
+
 const auditSnapshotSchema = z.object({
   version: z.literal(1),
   entries: z.array(z.unknown()),
+  suppressions: z.array(z.unknown()).optional(),
+  pending: z.array(z.unknown()).optional(),
 });
 
 const correlationKeySchema = z
@@ -438,7 +445,11 @@ function scanAuditLog(
   sinceMs: number,
 ): InboxEpisodeInput[] {
   if (!auditFilePath) return [];
-  const raw = readBoundedRegularFile(auditFilePath, MAX_AUDIT_FILE_BYTES, true);
+  const raw = readBoundedRegularFile(
+    auditFilePath,
+    DEFAULT_INBOX_AUDIT_FILE_BYTES,
+    true,
+  );
   if (!raw) return [];
   let parsedJson: unknown;
   try {
@@ -449,11 +460,26 @@ function scanAuditLog(
   const snapshot = auditSnapshotSchema.safeParse(parsedJson);
   if (!snapshot.success) return [];
   const episodes: InboxEpisodeInput[] = [];
-  for (const rawEntry of snapshot.data.entries) {
+  const pendingKeys = new Set<string>();
+  for (const rawPending of snapshot.data.pending ?? []) {
+    const pending = auditIdentitySchema.safeParse(rawPending);
+    if (!pending.success) continue;
+    pendingKeys.add(
+      JSON.stringify([pending.data.workspaceId, pending.data.executionId]),
+    );
+  }
+  const seen = new Set<string>();
+  const { entries, suppressions = [] } = snapshot.data;
+  for (const [i, rawEntry] of [...suppressions, ...entries].entries()) {
     const parsedEntry = auditEntrySchema.safeParse(rawEntry);
     if (!parsedEntry.success) continue;
     const entry = parsedEntry.data;
+    if (i < suppressions.length && entry.status !== 'undone') continue;
+    const key = JSON.stringify([entry.workspaceId, entry.executionId]);
+    if (i >= suppressions.length && pendingKeys.has(key)) continue;
     if (!authorizedWorkspaceIds.has(entry.workspaceId)) continue;
+    if (seen.has(key)) continue;
+    seen.add(key);
     const recordedAt = Math.floor(entry.undoneAt ?? entry.executedAt);
     if (recordedAt < sinceMs) continue;
     const humanAction: InboxEpisodeHumanAction =
@@ -483,9 +509,10 @@ function scanAuditLog(
         entry.sessionId,
         entry.eventId,
       ]),
+      // Archive receipts do not prove that a PR was merged.
       eventKind:
-        entry.kind === 'archive_session' ? 'pr_merged_cleanup' : 'pr_attention',
-      prSignals: entry.kind === 'archive_session' ? ['merged'] : [],
+        entry.kind === 'archive_session' ? 'turn_completed' : 'pr_attention',
+      prSignals: [],
       sessionOwnership: 'developer',
       hadActiveWatch: entry.status === 'skipped_watching',
       proposedAction: entry.kind,
