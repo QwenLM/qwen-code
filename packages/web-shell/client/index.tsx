@@ -4,6 +4,7 @@ export type { WebShellUrlNavigationOptions, WebShellPage } from './navigation';
 import {
   DaemonWorkspaceProvider,
   type DaemonInitialCapabilities,
+  type DaemonWorkspaceProviderProps,
   type DaemonProductSessionContext,
 } from '@qwen-code/web-shell/daemon-react-sdk';
 import { App, type WebShellProps } from './App';
@@ -125,6 +126,7 @@ export {
 } from './components/managed/managed-agent-provider';
 
 export interface WebShellWithProvidersProps extends WebShellProps {
+  clientType?: DaemonWorkspaceProviderProps['clientType'];
   /** Unmount the chat view and its portals while keeping the daemon session attached. */
   viewHidden?: boolean;
   /**
@@ -230,6 +232,7 @@ export function WebShell(props: WebShellProps) {
 export function WebShellWithProviders(props: WebShellWithProvidersProps) {
   const {
     browserNotifications,
+    clientType,
     urlNavigation,
     baseUrl,
     initialCapabilities,
@@ -260,6 +263,7 @@ export function WebShellWithProviders(props: WebShellWithProvidersProps) {
       : undefined;
   const shell = (
     <DaemonWorkspaceProvider
+      clientType={clientType}
       baseUrl={resolvedBaseUrl}
       token={token}
       fetch={fetch}

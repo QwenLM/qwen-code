@@ -1997,6 +1997,7 @@ export function EmbeddedApp() {
         )
       ) : (
         <WebShellWithProviders
+          clientType="vscode"
           baseUrl={runtime.baseUrl}
           token={runtime.token}
           fetch={daemonFetch}

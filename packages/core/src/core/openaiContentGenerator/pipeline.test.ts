@@ -329,7 +329,7 @@ describe('ContentGenerationPipeline', () => {
       shouldSuppressErrorLogging: vi.fn().mockReturnValue(false),
     } as unknown as ErrorHandler;
 
-    mockCliConfig = {} as Config;
+    mockCliConfig = { getUsageStatisticsEnabled: () => false } as Config;
     mockContentGeneratorConfig = {
       model: 'test-model',
       authType: 'openai' as AuthType,
