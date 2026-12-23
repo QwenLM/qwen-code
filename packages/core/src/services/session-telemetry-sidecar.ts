@@ -46,6 +46,498 @@ export const SESSION_TELEMETRY_SIDECAR_SUFFIX = '.telemetry.json';
 
 const debugLogger = createDebugLogger('SESSION_TELEMETRY_SIDECAR');
 
+const SIDECAR_CACHE_MAX_ENTRIES = 64;
+const SIDECAR_CACHE_MAX_FILE_BYTES = 8 * 1024 * 1024;
+const SIDECAR_CACHE_MAX_ENTRY_BYTES = 16 * 1024 * 1024;
+const SIDECAR_CACHE_MAX_TOTAL_BYTES = 24 * 1024 * 1024;
+const SIDECAR_FINGERPRINT_BYTES = 64;
+
+interface TelemetrySidecarCacheEntry {
+  dev: number;
+  ino: number;
+  size: number;
+  mtimeMs: number;
+  ctimeMs: number;
+  parsedBytes: number;
+  headFingerprint: Buffer;
+  tailFingerprint: Buffer;
+  records: ChatRecord[];
+  hookRecordsByPromptId: Map<string, ChatRecord[]>;
+  estimatedBytes: number;
+}
+
+const telemetrySidecarCache = new Map<string, TelemetrySidecarCacheEntry>();
+const inFlightSidecarLoads = new Map<string, Promise<void>>();
+let telemetrySidecarCacheTotalBytes = 0;
+let sidecarInvalidationGeneration = 0;
+
+let sidecarCacheStatsForTest = {
+  hits: 0,
+  incrementalReads: 0,
+  fullReads: 0,
+  bytesReadTotal: 0,
+};
+
+function cacheKeyForSidecar(filePath: string): string {
+  return path.resolve(filePath);
+}
+
+function deleteSidecarCacheEntry(key: string): void {
+  const existing = telemetrySidecarCache.get(key);
+  if (!existing) return;
+  telemetrySidecarCache.delete(key);
+  telemetrySidecarCacheTotalBytes = Math.max(
+    0,
+    telemetrySidecarCacheTotalBytes - existing.estimatedBytes,
+  );
+}
+
+function invalidateSessionTelemetrySidecarCache(filePath: string): void {
+  sidecarInvalidationGeneration += 1;
+  deleteSidecarCacheEntry(cacheKeyForSidecar(filePath));
+}
+
+function touchSidecarCacheEntry(
+  key: string,
+  entry: TelemetrySidecarCacheEntry,
+): void {
+  telemetrySidecarCache.delete(key);
+  telemetrySidecarCache.set(key, entry);
+}
+
+function evictSidecarCacheIfNeeded(protectedKey?: string): void {
+  for (const [key] of telemetrySidecarCache) {
+    if (
+      telemetrySidecarCache.size <= SIDECAR_CACHE_MAX_ENTRIES &&
+      telemetrySidecarCacheTotalBytes <= SIDECAR_CACHE_MAX_TOTAL_BYTES
+    ) {
+      break;
+    }
+    if (key === protectedKey) continue;
+    deleteSidecarCacheEntry(key);
+  }
+}
+
+function putSidecarCacheEntry(
+  key: string,
+  entry: TelemetrySidecarCacheEntry,
+): void {
+  deleteSidecarCacheEntry(key);
+  if (entry.estimatedBytes > SIDECAR_CACHE_MAX_ENTRY_BYTES) {
+    return;
+  }
+  telemetrySidecarCache.set(key, entry);
+  telemetrySidecarCacheTotalBytes += entry.estimatedBytes;
+  evictSidecarCacheIfNeeded(key);
+}
+
+export function clearSessionTelemetrySidecarCacheForTest(): void {
+  sidecarInvalidationGeneration += 1;
+  telemetrySidecarCache.clear();
+  telemetrySidecarCacheTotalBytes = 0;
+  sidecarCacheStatsForTest = {
+    hits: 0,
+    incrementalReads: 0,
+    fullReads: 0,
+    bytesReadTotal: 0,
+  };
+}
+
+export function getSessionTelemetrySidecarCacheStatsForTest(): {
+  entries: number;
+  totalBytes: number;
+  hits: number;
+  incrementalReads: number;
+  fullReads: number;
+  bytesReadTotal: number;
+} {
+  return {
+    entries: telemetrySidecarCache.size,
+    totalBytes: telemetrySidecarCacheTotalBytes,
+    ...sidecarCacheStatsForTest,
+  };
+}
+
+export async function statSessionTelemetrySidecar(
+  filePath: string,
+): Promise<{ exists: boolean; signature: string }> {
+  try {
+    const st = await fsPromises.lstat(filePath);
+    if (!st.isFile()) {
+      return { exists: false, signature: 'none' };
+    }
+    return {
+      exists: true,
+      signature: `${st.dev}:${st.ino}:${st.size}:${st.mtimeMs}:${st.ctimeMs}`,
+    };
+  } catch {
+    return { exists: false, signature: 'none' };
+  }
+}
+
+function extractHookLifecyclePromptId(record: ChatRecord): string | undefined {
+  const uiEvent = (record.systemPayload as UiTelemetryRecordPayload | undefined)
+    ?.uiEvent as { 'event.name'?: unknown; promptId?: unknown } | undefined;
+  if (
+    uiEvent?.['event.name'] === 'hook_lifecycle' &&
+    typeof uiEvent.promptId === 'string' &&
+    uiEvent.promptId.length > 0
+  ) {
+    return uiEvent.promptId;
+  }
+  return undefined;
+}
+
+function indexHookRecord(
+  map: Map<string, ChatRecord[]>,
+  record: ChatRecord,
+): void {
+  const promptId = extractHookLifecyclePromptId(record);
+  if (promptId === undefined) return;
+  let list = map.get(promptId);
+  if (!list) {
+    list = [];
+    map.set(promptId, list);
+  }
+  list.push(record);
+}
+
+function parseSidecarChunkBuffer(
+  buffer: Buffer,
+  filePath: string,
+): {
+  completeLength: number;
+  completeRecords: ChatRecord[];
+  completeEstimatedBytes: number;
+  trailingRecords: ChatRecord[];
+} {
+  const lastNewline = buffer.lastIndexOf(0x0a);
+  const completeLength = lastNewline >= 0 ? lastNewline + 1 : 0;
+  const completeRecords: ChatRecord[] = [];
+  let completeEstimatedBytes = 0;
+
+  if (completeLength > 0) {
+    const completeText = buffer.subarray(0, completeLength).toString('utf8');
+    for (const rawLine of completeText.split('\n')) {
+      const trimmed = rawLine.trim();
+      if (!trimmed) continue;
+      for (const record of jsonl.parseLineTolerant<ChatRecord>(
+        trimmed,
+        filePath,
+      )) {
+        if (isTelemetryRecord(record)) {
+          completeRecords.push(record);
+          completeEstimatedBytes +=
+            Buffer.byteLength(trimmed, 'utf8') * 3 + 128;
+        }
+      }
+    }
+  }
+
+  const trailingRecords: ChatRecord[] = [];
+  if (completeLength < buffer.length) {
+    const trailingText = buffer
+      .subarray(completeLength)
+      .toString('utf8')
+      .trim();
+    if (trailingText.length > 0) {
+      for (const record of jsonl.parseLineTolerant<ChatRecord>(
+        trailingText,
+        filePath,
+      )) {
+        if (isTelemetryRecord(record)) {
+          trailingRecords.push(record);
+        }
+      }
+    }
+  }
+
+  return {
+    completeLength,
+    completeRecords,
+    completeEstimatedBytes,
+    trailingRecords,
+  };
+}
+
+async function readExactRange(
+  handle: FileHandle,
+  offset: number,
+  length: number,
+): Promise<Buffer> {
+  if (length <= 0) return Buffer.alloc(0);
+  const buf = Buffer.allocUnsafe(length);
+  let filled = 0;
+  while (filled < length) {
+    const { bytesRead } = await handle.read(
+      buf,
+      filled,
+      length - filled,
+      offset + filled,
+    );
+    if (bytesRead === 0) break;
+    filled += bytesRead;
+  }
+  sidecarCacheStatsForTest.bytesReadTotal += filled;
+  return buf.subarray(0, filled);
+}
+
+async function verifySidecarFingerprints(
+  handle: FileHandle,
+  entry: TelemetrySidecarCacheEntry,
+): Promise<boolean> {
+  if (entry.parsedBytes === 0) return true;
+  const fpLen = Math.min(SIDECAR_FINGERPRINT_BYTES, entry.parsedBytes);
+  const head = await readExactRange(handle, 0, fpLen);
+  if (!head.equals(entry.headFingerprint)) return false;
+  if (entry.parsedBytes <= SIDECAR_FINGERPRINT_BYTES) return true;
+  const tail = await readExactRange(handle, entry.parsedBytes - fpLen, fpLen);
+  return tail.equals(entry.tailFingerprint);
+}
+
+type CachedSidecarLoadResult =
+  | { kind: 'empty' }
+  | { kind: 'stream' }
+  | {
+      kind: 'loaded';
+      records: readonly ChatRecord[];
+      hookRecordsByPromptId: ReadonlyMap<string, readonly ChatRecord[]>;
+      trailingRecords: readonly ChatRecord[];
+    };
+
+async function loadCachedTelemetrySidecar(
+  filePath: string,
+  options?: { throwOnReadError?: boolean },
+): Promise<CachedSidecarLoadResult> {
+  const key = cacheKeyForSidecar(filePath);
+
+  while (true) {
+    const existing = telemetrySidecarCache.get(key);
+
+    // Fast non-following stat check: skip open() for absent sidecars and avoid
+    // async fsPromises.lstat/open syscalls on unchanged cache hits. Symlinks
+    // (including dangling ones) and non-regular files fall through to
+    // openNoFollow for uniform ELOOP / non-blocking handling.
+    try {
+      const lstat = fs.lstatSync(filePath, { throwIfNoEntry: false });
+      if (!lstat) {
+        deleteSidecarCacheEntry(key);
+        return { kind: 'empty' };
+      }
+      if (lstat.isFile()) {
+        if (
+          existing &&
+          existing.dev === lstat.dev &&
+          existing.ino === lstat.ino &&
+          existing.size === lstat.size &&
+          existing.mtimeMs === lstat.mtimeMs &&
+          existing.ctimeMs === lstat.ctimeMs &&
+          existing.parsedBytes === lstat.size
+        ) {
+          touchSidecarCacheEntry(key, existing);
+          sidecarCacheStatsForTest.hits += 1;
+          return {
+            kind: 'loaded',
+            records: existing.records,
+            hookRecordsByPromptId: existing.hookRecordsByPromptId,
+            trailingRecords: [],
+          };
+        }
+        if (lstat.size > SIDECAR_CACHE_MAX_FILE_BYTES) {
+          deleteSidecarCacheEntry(key);
+          return { kind: 'stream' };
+        }
+      }
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === 'ENOENT' || code === 'ENOTDIR') {
+        deleteSidecarCacheEntry(key);
+        return { kind: 'empty' };
+      }
+      // Fall through to openNoFollow for uniform error handling.
+    }
+
+    const inFlight = inFlightSidecarLoads.get(key);
+    if (inFlight) {
+      await inFlight;
+      continue;
+    }
+
+    let releaseInFlight!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      releaseInFlight = resolve;
+    });
+    inFlightSidecarLoads.set(key, gate);
+
+    let handle: FileHandle | undefined;
+    try {
+      const generationBefore = sidecarInvalidationGeneration;
+      const current = telemetrySidecarCache.get(key);
+      handle = await openNoFollow(filePath, { nonBlocking: true });
+      const stat = await handle.stat();
+      if (!stat.isFile()) {
+        deleteSidecarCacheEntry(key);
+        return { kind: 'empty' };
+      }
+      if (stat.size > SIDECAR_CACHE_MAX_FILE_BYTES) {
+        deleteSidecarCacheEntry(key);
+        return { kind: 'stream' };
+      }
+
+      // Out-of-contract same-size in-place rewrites move mtime/ctime without
+      // touching the head/tail fingerprints; they must force a full reread.
+      const sameSizeRewrite =
+        current !== undefined &&
+        stat.size === current.size &&
+        (stat.mtimeMs !== current.mtimeMs || stat.ctimeMs !== current.ctimeMs);
+      const canIncremental =
+        current !== undefined &&
+        !sameSizeRewrite &&
+        current.dev === stat.dev &&
+        current.ino === stat.ino &&
+        stat.size >= current.size &&
+        stat.mtimeMs >= current.mtimeMs &&
+        current.parsedBytes <= stat.size &&
+        (await verifySidecarFingerprints(handle, current));
+
+      if (canIncremental && current) {
+        const deltaLength = stat.size - current.parsedBytes;
+        const deltaBuf = await readExactRange(
+          handle,
+          current.parsedBytes,
+          deltaLength,
+        );
+        const parsed = parseSidecarChunkBuffer(deltaBuf, filePath);
+        const prevEstimated = current.estimatedBytes;
+        for (const rec of parsed.completeRecords) {
+          current.records.push(rec);
+          indexHookRecord(current.hookRecordsByPromptId, rec);
+        }
+        if (parsed.completeLength > 0) {
+          const nextParsedBytes = current.parsedBytes + parsed.completeLength;
+          const fpLen = Math.min(SIDECAR_FINGERPRINT_BYTES, nextParsedBytes);
+          if (current.parsedBytes < SIDECAR_FINGERPRINT_BYTES) {
+            current.headFingerprint = await readExactRange(handle, 0, fpLen);
+          }
+          if (parsed.completeLength >= SIDECAR_FINGERPRINT_BYTES) {
+            current.tailFingerprint = Buffer.from(
+              deltaBuf.subarray(
+                parsed.completeLength - SIDECAR_FINGERPRINT_BYTES,
+                parsed.completeLength,
+              ),
+            );
+          } else {
+            current.tailFingerprint = await readExactRange(
+              handle,
+              nextParsedBytes - fpLen,
+              fpLen,
+            );
+          }
+          current.parsedBytes = nextParsedBytes;
+        }
+        current.size = stat.size;
+        current.mtimeMs = stat.mtimeMs;
+        current.ctimeMs = stat.ctimeMs;
+        current.estimatedBytes = prevEstimated + parsed.completeEstimatedBytes;
+        sidecarCacheStatsForTest.incrementalReads += 1;
+
+        // Per-entry invalidation stamp: the map identity of the entry captured
+        // at load start proves THIS entry was never removed, so an unrelated
+        // session bumping the global generation must not skip its accounting.
+        const entryStillCached = telemetrySidecarCache.get(key) === current;
+        if (entryStillCached) {
+          telemetrySidecarCacheTotalBytes = Math.max(
+            0,
+            telemetrySidecarCacheTotalBytes -
+              prevEstimated +
+              current.estimatedBytes,
+          );
+          if (current.estimatedBytes > SIDECAR_CACHE_MAX_ENTRY_BYTES) {
+            deleteSidecarCacheEntry(key);
+          } else {
+            touchSidecarCacheEntry(key, current);
+            evictSidecarCacheIfNeeded(key);
+          }
+        }
+        return {
+          kind: 'loaded',
+          records: current.records,
+          hookRecordsByPromptId: current.hookRecordsByPromptId,
+          trailingRecords: parsed.trailingRecords,
+        };
+      }
+
+      // Full read (first load, truncated, replaced inode, mtime rollback, or
+      // in-place overwrite detected via fingerprint mismatch).
+      const fullBuf = await readExactRange(handle, 0, stat.size);
+      const parsed = parseSidecarChunkBuffer(fullBuf, filePath);
+      const hookRecordsByPromptId = new Map<string, ChatRecord[]>();
+      for (const rec of parsed.completeRecords) {
+        indexHookRecord(hookRecordsByPromptId, rec);
+      }
+      const fpLen = Math.min(SIDECAR_FINGERPRINT_BYTES, parsed.completeLength);
+      const headFingerprint =
+        fpLen > 0 ? Buffer.from(fullBuf.subarray(0, fpLen)) : Buffer.alloc(0);
+      const tailFingerprint =
+        fpLen > 0
+          ? Buffer.from(
+              fullBuf.subarray(
+                parsed.completeLength - fpLen,
+                parsed.completeLength,
+              ),
+            )
+          : Buffer.alloc(0);
+      const entry: TelemetrySidecarCacheEntry = {
+        dev: stat.dev,
+        ino: stat.ino,
+        size: stat.size,
+        mtimeMs: stat.mtimeMs,
+        ctimeMs: stat.ctimeMs,
+        parsedBytes: parsed.completeLength,
+        headFingerprint,
+        tailFingerprint,
+        records: parsed.completeRecords,
+        hookRecordsByPromptId,
+        estimatedBytes: parsed.completeEstimatedBytes + 256,
+      };
+      sidecarCacheStatsForTest.fullReads += 1;
+      if (sidecarInvalidationGeneration === generationBefore) {
+        putSidecarCacheEntry(key, entry);
+      }
+      return {
+        kind: 'loaded',
+        records: entry.records,
+        hookRecordsByPromptId: entry.hookRecordsByPromptId,
+        trailingRecords: parsed.trailingRecords,
+      };
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === 'ENOENT' || code === 'ENOTDIR') {
+        deleteSidecarCacheEntry(key);
+        return { kind: 'empty' };
+      }
+      if (options?.throwOnReadError) {
+        throw error;
+      }
+      if (code !== 'ELOOP') {
+        debugLogger.debug(
+          `Failed to read telemetry sidecar ${filePath}: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        );
+      }
+      deleteSidecarCacheEntry(key);
+      return { kind: 'empty' };
+    } finally {
+      await handle?.close().catch(() => undefined);
+      if (inFlightSidecarLoads.get(key) === gate) {
+        inFlightSidecarLoads.delete(key);
+      }
+      releaseInFlight();
+    }
+  }
+}
+
 export interface TelemetrySidecarLegacyGeneration {
   readonly filePath: string;
   readonly value?: string | undefined;
@@ -66,6 +558,25 @@ export function sessionTelemetrySidecarPathForTranscript(
   return sessionTelemetrySidecarPath(path.dirname(transcriptPath), sessionId);
 }
 
+export function probeSessionTelemetrySidecar(transcriptPath: string): {
+  exists: boolean;
+  mtimeMs: number | undefined;
+} {
+  const sidecarPath = sessionTelemetrySidecarPathForTranscript(transcriptPath);
+  try {
+    const stats = fs.lstatSync(sidecarPath, { throwIfNoEntry: false });
+    if (stats === undefined) {
+      return { exists: false, mtimeMs: undefined };
+    }
+    if (stats.isFile()) {
+      return { exists: true, mtimeMs: stats.mtimeMs };
+    }
+    return { exists: fs.existsSync(sidecarPath), mtimeMs: undefined };
+  } catch {
+    return { exists: false, mtimeMs: undefined };
+  }
+}
+
 export function hasSessionTelemetrySidecar(transcriptPath: string): boolean {
   try {
     return fs.existsSync(
@@ -73,20 +584,6 @@ export function hasSessionTelemetrySidecar(transcriptPath: string): boolean {
     );
   } catch {
     return false;
-  }
-}
-
-export function getSessionTelemetrySidecarMtimeMs(
-  transcriptPath: string,
-): number | undefined {
-  try {
-    const stats = fs.lstatSync(
-      sessionTelemetrySidecarPathForTranscript(transcriptPath),
-      { throwIfNoEntry: false },
-    );
-    return stats?.isFile() ? stats.mtimeMs : undefined;
-  } catch {
-    return undefined;
   }
 }
 
@@ -148,6 +645,20 @@ export async function readSessionTelemetrySidecarRecords(
     throwOnReadError?: boolean;
   },
 ): Promise<ChatRecord[]> {
+  if (!options?.lineFilter) {
+    const loaded = await loadCachedTelemetrySidecar(filePath, options);
+    if (loaded.kind === 'empty') return [];
+    if (loaded.kind === 'loaded') {
+      const records: ChatRecord[] = [];
+      for (const record of loaded.records) {
+        if (!filter || filter(record)) records.push(record);
+      }
+      for (const record of loaded.trailingRecords) {
+        if (!filter || filter(record)) records.push(record);
+      }
+      return records;
+    }
+  }
   const records: ChatRecord[] = [];
   await forEachSessionTelemetrySidecarRecord(
     filePath,
@@ -157,6 +668,40 @@ export async function readSessionTelemetrySidecarRecords(
     options,
   );
   return records;
+}
+
+export async function readSessionTelemetrySidecarHookRecords(
+  filePath: string,
+  sessionId: string,
+  promptId: string,
+): Promise<ChatRecord[]> {
+  const loaded = await loadCachedTelemetrySidecar(filePath);
+  if (loaded.kind === 'empty') return [];
+  if (loaded.kind === 'loaded') {
+    const matched: ChatRecord[] = [];
+    const indexed = loaded.hookRecordsByPromptId.get(promptId);
+    if (indexed) {
+      for (const record of indexed) {
+        if (record.sessionId === sessionId) matched.push(record);
+      }
+    }
+    for (const record of loaded.trailingRecords) {
+      if (
+        record.sessionId === sessionId &&
+        extractHookLifecyclePromptId(record) === promptId
+      ) {
+        matched.push(record);
+      }
+    }
+    return matched;
+  }
+  return readSessionTelemetrySidecarRecords(
+    filePath,
+    (record) =>
+      record.sessionId === sessionId &&
+      extractHookLifecyclePromptId(record) === promptId,
+    { lineFilter: (rawLine) => rawLine.includes('hook_lifecycle') },
+  );
 }
 
 export function isTelemetryRecordDeleted(
@@ -372,6 +917,7 @@ async function writeSessionTelemetrySidecarRecordsUnlocked(
   const payload = `${records.map((record) => JSON.stringify(record)).join('\n')}\n`;
   await fsPromises.mkdir(path.dirname(filePath), { recursive: true });
   await atomicWriteFile(filePath, payload, { mode: 0o600, noFollow: true });
+  invalidateSessionTelemetrySidecarCache(filePath);
 }
 
 export async function writeSessionTelemetrySidecarRecords(
@@ -406,6 +952,7 @@ export async function pruneSessionTelemetrySidecar(
 }
 
 export function removeSessionTelemetrySidecar(filePath: string): void {
+  invalidateSessionTelemetrySidecarCache(filePath);
   try {
     fs.rmSync(filePath, { force: true });
   } catch (error) {
@@ -419,6 +966,8 @@ export function removeSessionTelemetrySidecar(filePath: string): void {
 
 export function moveSessionTelemetrySidecar(from: string, to: string): void {
   if (path.resolve(from) === path.resolve(to)) return;
+  invalidateSessionTelemetrySidecarCache(from);
+  invalidateSessionTelemetrySidecarCache(to);
   const clearRegularTarget = () => {
     try {
       const targetStats = fs.lstatSync(to, { throwIfNoEntry: false });

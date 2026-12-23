@@ -9,6 +9,7 @@ import {
   mockBackgroundShellRegistry,
   mockBackgroundTaskRegistry,
   mockChat,
+  mockChatRecordingService,
   mockClient,
   mockMonitorRegistry,
   mockWorkflowRunRegistry,
@@ -127,5 +128,160 @@ describe('background results that arrive during a prompt', () => {
         (text) => expect.arrayContaining([{ text }]),
       ),
     );
+  });
+});
+
+// MCP Events notices come from a task that is still running; plain monitor
+// pulses stay dropped in ACP.
+describe('MCP Events notices', () => {
+  setupSessionTests();
+
+  it('delivers one turn per subscription with its newest notice and holds the next one', async () => {
+    mockMonitorRegistry.getAll.mockReturnValue([
+      {
+        id: 'sub',
+        description: 'new issues',
+        droppedLines: 0,
+        source: { type: 'mcp_events', server: 'tracker', event: 'created' },
+      },
+      { id: 'tail', description: 'tail logs', droppedLines: 0 },
+    ]);
+    const notify = (monitorId: string, text: string) =>
+      (mockMonitorRegistry.setNotificationCallback.mock.calls[0][0] as Notify)(
+        text,
+        text,
+        { monitorId, status: 'running', eventCount: 1 },
+      );
+    mockChat.sendMessageStream = vi
+      .fn()
+      .mockImplementationOnce(async () => {
+        notify('sub', 'EVENTS_1');
+        notify('tail', 'PULSE');
+        notify('sub', 'EVENTS_2');
+        return completedText('Initial response');
+      })
+      .mockImplementation(async () => completedText('Read them'));
+
+    await expect(start()).resolves.toEqual({ stopReason: 'end_turn' });
+    await vi.waitFor(() =>
+      expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(2),
+    );
+    const messages = () =>
+      vi
+        .mocked(mockChat.sendMessageStream)
+        .mock.calls.slice(1)
+        .map(([, request]) => JSON.stringify(request.message));
+    expect(messages()).toEqual([expect.stringContaining('EVENTS_2')]);
+
+    notify('sub', 'EVENTS_3');
+    // Without the interval gate the next turn would start at once.
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(2);
+    expect(
+      (session as unknown as { notificationQueue: unknown[] })
+        .notificationQueue,
+    ).toHaveLength(1);
+  });
+});
+
+// A notice the client fails to show loses only the notice: what its turn took
+// still reaches the model and the session record.
+describe('a notification turn whose notice fails to display', () => {
+  setupSessionTests();
+
+  const notify = () =>
+    mockBackgroundTaskRegistry.setNotificationCallback.mock
+      .calls[0][0] as Notify;
+  const failNotice = (fails: (task: Record<string, unknown>) => boolean) => {
+    let failed = 0;
+    vi.mocked(mockClient.sessionUpdate).mockImplementation(
+      async ({ update }) => {
+        if (update._meta?.source !== 'background_notification') return;
+        if (!fails(update._meta.backgroundTask ?? {})) return;
+        failed++;
+        throw new Error('display failed');
+      },
+    );
+    return () => failed;
+  };
+  const errorNotices = () =>
+    vi
+      .mocked(mockClient.sessionUpdate)
+      .mock.calls.filter(
+        ([{ update }]) =>
+          update.sessionUpdate === 'agent_message_chunk' &&
+          update.content.type === 'text' &&
+          update.content.text.includes('[notification error]'),
+      );
+  const sends = () =>
+    vi
+      .mocked(mockChat.sendMessageStream)
+      .mock.calls.map(([, request]) => request.message);
+  const recorded = () =>
+    mockChatRecordingService.recordNotification.mock.calls.map(
+      ([message]) => message,
+    );
+
+  it('still sends and records a result that arrives while the session is idle', async () => {
+    const failed = failNotice((task) => task['taskId'] === 'idle-worker');
+    mockChat.sendMessageStream = vi
+      .fn()
+      .mockImplementation(async () => completedText('Result incorporated'));
+
+    notify()('worker complete', '<idle-result />', {
+      agentId: 'idle-worker',
+      status: 'completed',
+    });
+    await vi.waitFor(() =>
+      expect(mockClient.extNotification).toHaveBeenCalledWith(
+        '_qwencode/end_turn',
+        expect.objectContaining({ source: 'background_notification' }),
+      ),
+    );
+    await session.waitForActiveTurnsToSettle();
+
+    expect(failed()).toBe(1);
+    expect(errorNotices()).toEqual([]);
+    expect(sends()).toEqual([
+      expect.arrayContaining([{ text: '<idle-result />' }]),
+    ]);
+    expect(recorded()).toEqual([[{ text: '<idle-result />' }]]);
+  });
+
+  it('still sends and records the overflow summary with the first result that arrived during a prompt', async () => {
+    const failed = failNotice((task) => task['kind'] === 'queue');
+    mockChat.sendMessageStream = vi
+      .fn()
+      .mockImplementationOnce(async () => {
+        for (let index = 0; index < 21; index++) {
+          notify()('worker complete', `<result-${index} />`, {
+            agentId: `worker-${index}`,
+            status: 'completed',
+            sourceTurnId: core.promptIdContext.getStore(),
+          });
+        }
+        return completedText('Initial response');
+      })
+      .mockImplementation(async () => completedText('Result incorporated'));
+
+    await expect(start()).resolves.toEqual({ stopReason: 'end_turn' });
+    await vi.waitFor(
+      () =>
+        expect(
+          (session as unknown as { notificationQueue: unknown[] })
+            .notificationQueue,
+        ).toHaveLength(0),
+      { timeout: 5_000 },
+    );
+    await session.waitForActiveTurnsToSettle();
+
+    expect(failed()).toBe(1);
+    expect(errorNotices()).toEqual([]);
+    expect(sends()).toHaveLength(21);
+    const [summary, result] = sends()[1] as Array<{ text: string }>;
+    expect(summary.text).toContain('<kind>queue</kind>');
+    expect(summary.text).toContain('worker-0');
+    expect(result).toEqual({ text: '<result-1 />' });
+    expect(recorded().slice(0, 2)).toEqual([[summary], [result]]);
   });
 });

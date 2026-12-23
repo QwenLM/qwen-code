@@ -90,6 +90,7 @@ import {
   registerCleanup,
   runExitCleanup,
 } from './utils/cleanup.js';
+import { acquireSessionScannerWorkerLifecycle } from '@qwen-code/qwen-code-core/services/session-scanner-worker-lifecycle.js';
 import { persistRunUsageOnExit } from './utils/usage-persistence.js';
 import { AppEvent, appEvents } from './utils/events.js';
 import { readStdin } from './utils/readStdin.js';
@@ -111,7 +112,7 @@ import {
   relaunchAppInChildProcess,
   relaunchOnExitCode,
 } from './utils/relaunch.js';
-import { start_sandbox } from './serve/sandbox.js';
+import { start_sandbox } from '@qwen-code/serve/sandbox.js';
 import { getStartupWarnings } from './utils/startupWarnings.js';
 import { getUserStartupWarnings } from './utils/userStartupWarnings.js';
 import { getInterruptedWorkflowRunsNotice } from './utils/interrupted-workflow-runs.js';
@@ -609,15 +610,13 @@ export async function main() {
   );
   if (
     executionSandboxSettings &&
-    (argv.acp ||
-      argv.experimentalAcp ||
-      argv.worktree !== undefined ||
+    (argv.worktree !== undefined ||
       argv.experimentalLsp ||
       argv.mcpConfig ||
       argv.extensions?.length)
   ) {
     throw new Error(
-      'tools.executionSandbox does not yet support ACP, worktree management, LSP, MCP or extensions.',
+      'tools.executionSandbox does not yet support worktree management, LSP, MCP or extensions.',
     );
   }
   // A user-level .env or settings reload may have reintroduced the marker;
@@ -1016,9 +1015,9 @@ export async function main() {
     }
     // `--json-schema` accepts either an inline schema or `@<path>`. The
     // `@`-prefixed form is read from disk inside `resolveJsonSchemaArg`
-    // (`packages/cli/src/config/config.ts`), AFTER chdir, so a relative
-    // value would resolve against the worktree — fix the prefix path
-    // here.
+    // (`packages/serve/src/support/config/config.ts`), AFTER chdir, so a
+    // relative value would resolve against the worktree — fix the prefix
+    // path here.
     if (typeof argv.jsonSchema === 'string') {
       const trimmedSchema = argv.jsonSchema.trim();
       if (trimmedSchema.startsWith('@')) {
@@ -1346,6 +1345,10 @@ export async function main() {
     // This ensures MCP server subprocesses are properly terminated on exit
     registerCleanup(() => config.shutdown());
 
+    if (config.isInteractive() && !config.getExperimentalZedIntegration()) {
+      registerCleanup(acquireSessionScannerWorkerLifecycle());
+    }
+
     // Install the uncaughtException handler once the session ID is known.
     // Before this point VP mode is not active, so Node's default stderr
     // output is visible and sufficient.
@@ -1355,7 +1358,7 @@ export async function main() {
 
     const wasRaw = process.stdin.isRaw;
     let kittyProtocolDetectionComplete: Promise<boolean> | undefined;
-    let themeAutoDetectionComplete: Promise<void> | undefined;
+    let terminalThemeReady: Promise<void> | undefined;
     if (config.isInteractive()) {
       registerCleanup(installInteractiveSignalHandlers(wasRaw));
     }
@@ -1378,21 +1381,13 @@ export async function main() {
       // Detect and enable Kitty keyboard protocol once at startup.
       kittyProtocolDetectionComplete = detectAndEnableKittyProtocol();
 
-      // Auto-detect theme (OSC 11 + COLORFGBG + macOS) when the user has
-      // opted into 'auto' or has not configured a theme at all. Kicked off
-      // here without awaiting so the OSC 11 timeout overlaps with the
-      // heavier startup work below (initializeApp, warnings) instead of
-      // blocking the critical path. The synchronous baseline picked above
-      // keeps the active theme valid in the meantime; this probe only
-      // refines it. Running inside the early-capture window is deliberate:
-      // the filter in startEarlyInputCapture absorbs the OSC 11 response
-      // bytes so they cannot leak into the TUI input, even though our
-      // probe attaches its own listener to parse the RGB value.
-      if (!configuredTheme || configuredTheme === AUTO_THEME_NAME) {
-        themeAutoDetectionComplete = themeManager
-          .resolveAutoThemeAsync()
+      // Probe while early input capture can consume OSC 11 replies. A fixed
+      // palette still needs the terminal background for dialog contrast.
+      if (process.stdout.isTTY && !process.env['NO_COLOR']) {
+        terminalThemeReady = themeManager
+          .initializeTerminalTheme(configuredTheme)
           .catch((err) => {
-            debugLogger.warn('Async theme auto-detection failed:', err);
+            debugLogger.warn('Terminal background detection failed:', err);
           });
       }
     }
@@ -1443,7 +1438,7 @@ export async function main() {
       // A Managed host runs its sessions' tools in Runtime workers.
       const managedRuntimeEnvironment =
         argv.acpExecutionEngine === 'managed'
-          ? (await import('./serve/managed-runtime-session-worker.js'))
+          ? (await import('@qwen-code/serve/managed-runtime-session-worker.js'))
               .createManagedRuntimeEnvironment
           : undefined;
       try {
@@ -1547,11 +1542,11 @@ export async function main() {
       setInteractiveMode(true);
       // Need kitty detection to be complete before we can start the interactive UI.
       await kittyProtocolDetectionComplete;
-      // Drain the auto-theme probe before render so the OSC 11 response is
+      // Drain the terminal background probe before render so the OSC 11 response is
       // absorbed by the early-capture filter (which is closed inside
       // startInteractiveUI) and so the first paint uses the refined theme
       // when the probe finishes in time.
-      await themeAutoDetectionComplete;
+      await terminalThemeReady;
       if (modsWanted(settings)) {
         const { createInteractiveModSession } = await import(
           './services/interactive-mod-session.js'
@@ -1569,9 +1564,6 @@ export async function main() {
         './ui/opentui/renderer-selection.js'
       );
       const selection = selectTuiRenderer(undefined, undefined, process.env);
-      const { setTuiRendererOfRecord } = await import(
-        './ui/tui-renderer-of-record.js'
-      );
       if (selection.renderer === 'opentui') {
         try {
           const { startOpenTuiUI } = await import(
@@ -1589,7 +1581,6 @@ export async function main() {
             },
           );
           if (started) {
-            setTuiRendererOfRecord('opentui');
             clearCorruptionEnvVars();
             return;
           }
@@ -1613,9 +1604,6 @@ export async function main() {
       } else {
         debugLogger.debug(`TUI renderer: ${selection.reason}`);
       }
-      // Reached for the default ink renderer and for every non-strict OpenTUI
-      // boot fallback, so the diagnostic records the renderer actually serving.
-      setTuiRendererOfRecord('ink');
       const { startInteractiveUI } = await import('./ui/startInteractiveUI.js');
       await startInteractiveUI(
         config,

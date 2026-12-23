@@ -15,6 +15,246 @@ import {
   type ManagedSidebarWorkspaceOption,
 } from './managed-sidebar-bridge';
 
+const ARCHIVED_SEARCH_DEBOUNCE_MS = 300;
+const EMPTY_SESSIONS: ManagedAgentSessionSummary[] = [];
+
+interface PageScope {
+  provider: ManagedAgentProvider;
+  clientId: string;
+  query: string;
+  enabled: boolean;
+}
+
+interface ArchivePageState extends PageScope {
+  sessions: ManagedAgentSessionSummary[];
+  nextCursor?: string;
+  loading: boolean;
+  error?: string;
+}
+
+interface ArchivePaginationState extends PageScope {
+  cursor?: string;
+  attempt: number;
+}
+
+function isSamePageScope(
+  state: PageScope,
+  provider: ManagedAgentProvider,
+  clientId: string,
+  query: string,
+  enabled: boolean,
+): boolean {
+  return (
+    state.provider === provider &&
+    state.clientId === clientId &&
+    state.query === query &&
+    state.enabled === enabled
+  );
+}
+
+function appendArchiveSessions(
+  current: readonly ManagedAgentSessionSummary[],
+  incoming: readonly ManagedAgentSessionSummary[],
+): ManagedAgentSessionSummary[] {
+  if (current.length === 0 && incoming.length === 0) {
+    return EMPTY_SESSIONS;
+  }
+  return [
+    ...new Map(
+      [...current, ...incoming].map((session) => [session.sessionId, session]),
+    ).values(),
+  ];
+}
+
+function useArchivedSessionPage({
+  provider,
+  clientId,
+  titleQuery,
+  enabled,
+  debounceMs,
+}: {
+  provider: ManagedAgentProvider;
+  clientId: string;
+  titleQuery?: string;
+  enabled: boolean;
+  debounceMs: number;
+}) {
+  const queryKey = enabled ? (titleQuery ?? '') : '';
+  const [pagination, setPagination] = useState<ArchivePaginationState>({
+    provider,
+    clientId,
+    query: queryKey,
+    enabled,
+    attempt: 0,
+  });
+  const [page, setPage] = useState<ArchivePageState>({
+    provider,
+    clientId,
+    query: queryKey,
+    enabled,
+    sessions: EMPTY_SESSIONS,
+    loading: enabled,
+  });
+
+  // Reset pagination and settled results synchronously on scope change so a
+  // previous query's cursor, error, or rows never leak into the debounce
+  // window and returning to an earlier query starts fresh from page 1.
+  if (!isSamePageScope(pagination, provider, clientId, queryKey, enabled)) {
+    setPagination({
+      provider,
+      clientId,
+      query: queryKey,
+      enabled,
+      attempt: 0,
+    });
+  }
+  if (!isSamePageScope(page, provider, clientId, queryKey, enabled)) {
+    setPage({
+      provider,
+      clientId,
+      query: queryKey,
+      enabled,
+      sessions: EMPTY_SESSIONS,
+      loading: enabled,
+    });
+  }
+
+  const paginationMatches = isSamePageScope(
+    pagination,
+    provider,
+    clientId,
+    queryKey,
+    enabled,
+  );
+  const activeCursor = paginationMatches ? pagination.cursor : undefined;
+  const activeAttempt = paginationMatches ? pagination.attempt : 0;
+
+  useEffect(() => {
+    if (!enabled) return;
+    const abort = new AbortController();
+    const runFetch = () => {
+      setPage((current) => {
+        if (
+          !isSamePageScope(current, provider, clientId, queryKey, enabled) ||
+          (current.loading && current.error === undefined)
+        ) {
+          return current;
+        }
+        return {
+          ...current,
+          loading: true,
+          error: undefined,
+        };
+      });
+      void provider
+        .listSessions({
+          clientId,
+          archiveState: 'archived',
+          ...(queryKey ? { titleQuery: queryKey } : {}),
+          limit: 50,
+          cursor: activeCursor,
+          signal: abort.signal,
+        })
+        .then((result) => {
+          if (abort.signal.aborted) return;
+          setPage((current) => {
+            if (
+              !isSamePageScope(current, provider, clientId, queryKey, enabled)
+            ) {
+              return current;
+            }
+            const base =
+              activeCursor !== undefined ? current.sessions : EMPTY_SESSIONS;
+            return {
+              provider,
+              clientId,
+              query: queryKey,
+              enabled,
+              sessions: appendArchiveSessions(base, result.sessions),
+              nextCursor: result.nextCursor,
+              loading: false,
+            };
+          });
+        })
+        .catch((error: unknown) => {
+          if (abort.signal.aborted) return;
+          setPage((current) => {
+            if (
+              !isSamePageScope(current, provider, clientId, queryKey, enabled)
+            ) {
+              return current;
+            }
+            return {
+              ...current,
+              loading: false,
+              error: error instanceof Error ? error.message : String(error),
+            };
+          });
+        });
+    };
+
+    if (debounceMs > 0 && activeCursor === undefined && activeAttempt === 0) {
+      const timer = setTimeout(runFetch, debounceMs);
+      return () => {
+        clearTimeout(timer);
+        abort.abort();
+      };
+    }
+
+    runFetch();
+    return () => abort.abort();
+  }, [
+    provider,
+    clientId,
+    queryKey,
+    enabled,
+    debounceMs,
+    activeCursor,
+    activeAttempt,
+  ]);
+
+  const pageMatches =
+    enabled && isSamePageScope(page, provider, clientId, queryKey, enabled);
+  const sessions = pageMatches ? page.sessions : EMPTY_SESSIONS;
+  const nextCursor = pageMatches ? page.nextCursor : undefined;
+  const loading = enabled ? !pageMatches || page.loading : false;
+  const error = pageMatches ? page.error : undefined;
+
+  const loadMore = () => {
+    if (!nextCursor) return;
+    setPagination({
+      provider,
+      clientId,
+      query: queryKey,
+      enabled,
+      cursor: nextCursor,
+      attempt: 0,
+    });
+  };
+
+  const retry = () => {
+    setPagination((current) => {
+      const sameScope = isSamePageScope(
+        current,
+        provider,
+        clientId,
+        queryKey,
+        enabled,
+      );
+      return {
+        provider,
+        clientId,
+        query: queryKey,
+        enabled,
+        cursor: sameScope ? current.cursor : undefined,
+        attempt: (sameScope ? current.attempt : 0) + 1,
+      };
+    });
+  };
+
+  return { sessions, nextCursor, loading, error, loadMore, retry };
+}
+
 export interface ManagedArchivedSessionsStatus {
   count: number;
   matchedCount?: number;
@@ -49,69 +289,76 @@ export function ManagedArchivedSessions({
   onStatusChange?: (status: ManagedArchivedSessionsStatus) => void;
 }) {
   const { t } = useI18n();
-  const [cursor, setCursor] = useState<string>();
-  const [attempt, setAttempt] = useState(0);
-  const [page, setPage] = useState<{
-    sessions: ManagedAgentSessionSummary[];
-    nextCursor?: string;
-    loading: boolean;
-    error?: string;
-  }>({ sessions: [], loading: true });
+  const trimmedQuery = (searchQuery ?? '').trim();
+  const serverSearchActive =
+    Boolean(provider.titleSearch) && trimmedQuery.length > 0;
 
-  useEffect(() => {
-    const abort = new AbortController();
-    setPage((current) => ({ ...current, loading: true, error: undefined }));
-    void provider
-      .listSessions({
-        clientId,
-        archiveState: 'archived',
-        limit: 50,
-        cursor,
-        signal: abort.signal,
-      })
-      .then((result) => {
-        if (abort.signal.aborted) return;
-        setPage((current) => ({
-          sessions: [
-            ...new Map(
-              [...current.sessions, ...result.sessions].map((session) => [
-                session.sessionId,
-                session,
-              ]),
-            ).values(),
-          ],
-          nextCursor: result.nextCursor,
-          loading: false,
-        }));
-      })
-      .catch((error: unknown) => {
-        if (!abort.signal.aborted)
-          setPage((current) => ({
-            ...current,
-            loading: false,
-            error: error instanceof Error ? error.message : String(error),
-          }));
-      });
-    return () => abort.abort();
-  }, [provider, clientId, cursor, attempt]);
+  const unfiltered = useArchivedSessionPage({
+    provider,
+    clientId,
+    enabled: true,
+    debounceMs: 0,
+  });
+  const search = useArchivedSessionPage({
+    provider,
+    clientId,
+    titleQuery: trimmedQuery,
+    enabled: serverSearchActive,
+    debounceMs: ARCHIVED_SEARCH_DEBOUNCE_MS,
+  });
+
+  const combinedSessions = useMemo(() => {
+    if (!serverSearchActive || search.sessions.length === 0) {
+      return unfiltered.sessions;
+    }
+    const merged = new Map<string, ManagedAgentSessionSummary>();
+    for (const session of search.sessions) {
+      merged.set(session.sessionId, session);
+    }
+    for (const session of unfiltered.sessions) {
+      if (!merged.has(session.sessionId)) {
+        merged.set(session.sessionId, session);
+      }
+    }
+    return [...merged.values()];
+  }, [serverSearchActive, search.sessions, unfiltered.sessions]);
+
+  const workspaceSourceSessions = useMemo(() => {
+    if (!serverSearchActive || search.sessions.length === 0) {
+      return unfiltered.sessions;
+    }
+    return appendArchiveSessions(unfiltered.sessions, search.sessions);
+  }, [serverSearchActive, search.sessions, unfiltered.sessions]);
 
   const filteredSessions = useMemo(
     () =>
-      filterManagedArchivedSessions(page.sessions, {
+      filterManagedArchivedSessions(combinedSessions, {
         searchQuery,
         workspaceFilter,
         workspaceNames,
       }),
-    [page.sessions, searchQuery, workspaceFilter, workspaceNames],
+    [combinedSessions, searchQuery, workspaceFilter, workspaceNames],
   );
   const archivedWorkspaces = useMemo(
-    () => collectManagedArchivedWorkspaceOptions(page.sessions, workspaceNames),
-    [page.sessions, workspaceNames],
+    () =>
+      collectManagedArchivedWorkspaceOptions(
+        workspaceSourceSessions,
+        workspaceNames,
+      ),
+    [workspaceSourceSessions, workspaceNames],
   );
 
+  const activeLoading = serverSearchActive
+    ? search.loading || unfiltered.loading
+    : unfiltered.loading;
+  const activeError = serverSearchActive ? search.error : unfiltered.error;
+  const activeNextCursor = serverSearchActive
+    ? search.nextCursor
+    : unfiltered.nextCursor;
+
   useEffect(
-    () => onSessionsChange(page.sessions),
-    [onSessionsChange, page.sessions],
+    () => onSessionsChange(combinedSessions),
+    [onSessionsChange, combinedSessions],
   );
   // Hold the host callback in a ref: it is commonly an inline arrow whose
   // identity changes on every host render, and re-running on that identity
@@ -120,10 +367,10 @@ export function ManagedArchivedSessions({
   useEffect(() => {
     statusChange.current = onStatusChange;
   }, [onStatusChange]);
-  const statusCount = page.sessions.length;
+  const statusCount = combinedSessions.length;
   const statusMatchedCount = filteredSessions.length;
-  const statusLoading = page.loading;
-  const statusError = Boolean(page.error);
+  const statusLoading = activeLoading;
+  const statusError = Boolean(activeError);
   // Presence, not identity: a host may supply the callback only after the
   // list has settled (a props update or `shell.update`), and the ref alone
   // would never deliver the current status to it.
@@ -175,21 +422,21 @@ export function ManagedArchivedSessions({
           {renderSessionActions(session)}
         </div>
       ))}
-      {page.loading && <p role="status">{t('managed.loading')}</p>}
-      {page.error && (
+      {activeLoading && <p role="status">{t('managed.loading')}</p>}
+      {activeError && (
         <ListErrorRetry
-          error={page.error}
+          error={activeError}
           retryLabel={t('managed.retry')}
-          onRetry={() => setAttempt((value) => value + 1)}
+          onRetry={serverSearchActive ? search.retry : unfiltered.retry}
         />
       )}
-      {page.nextCursor && !page.error && (
+      {activeNextCursor && !activeError && (
         <ListLoadMore
           ghost
           label={t('managed.more')}
           ariaLabel={`${t('managed.more')} ${t('sidebar.archivedTitle')}`}
-          loading={page.loading}
-          onClick={() => setCursor(page.nextCursor)}
+          loading={activeLoading}
+          onClick={serverSearchActive ? search.loadMore : unfiltered.loadMore}
         />
       )}
     </div>

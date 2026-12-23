@@ -18,14 +18,29 @@ import type {
 } from '@qwen-code/acp-bridge/bridgeTypes';
 import type {
   ServeHookEntry,
+  ServeWorkspaceMcpServerStatus,
   ServeWorkspaceSkillsStatus,
 } from '@qwen-code/acp-bridge/status';
+import type { TranscriptTimingMeta as BridgeTranscriptTimingMeta } from '@qwen-code/acp-bridge/transcriptReplay';
+import type {
+  DaemonTranscriptTimingMeta as ProtocolDaemonTranscriptTimingMeta,
+  DaemonTranscriptToolPhaseBreakdown as ProtocolDaemonTranscriptToolPhaseBreakdown,
+} from '@qwen-code/sdk-protocol';
+import type {
+  DaemonTranscriptTimingMeta as DaemonEntryTranscriptTimingMeta,
+  DaemonTranscriptToolPhaseBreakdown as DaemonEntryTranscriptToolPhaseBreakdown,
+} from './index.js';
+import type {
+  DaemonTranscriptTimingMeta as DaemonUiTranscriptTimingMeta,
+  DaemonTranscriptToolPhaseBreakdown as DaemonUiTranscriptToolPhaseBreakdown,
+} from './ui/index.js';
 import type {
   DaemonHookEntry,
   DaemonPendingInteractionOption,
   DaemonPendingPermissionInteraction,
   DaemonPendingUserQuestion,
   DaemonPendingUserQuestionInteraction,
+  DaemonWorkspaceMcpServerStatus,
   DaemonWorkspaceSkillsStatus,
 } from './types.js';
 
@@ -114,3 +129,70 @@ export const skillsSnapshotWireTypesInSync: [
   SkillsSnapshotKeysInSync,
   SkillsSnapshotOptionalityInSync,
 ] = [true, true, true];
+
+type Mutable<T> = { -readonly [K in keyof T]: T[K] };
+type TimingMetaDaemonUiInSync = Assert<
+  Equal<ProtocolDaemonTranscriptTimingMeta, DaemonUiTranscriptTimingMeta>
+>;
+type TimingMetaDaemonEntryInSync = Assert<
+  Equal<ProtocolDaemonTranscriptTimingMeta, DaemonEntryTranscriptTimingMeta>
+>;
+type ToolPhaseBreakdownDaemonUiInSync = Assert<
+  Equal<
+    ProtocolDaemonTranscriptToolPhaseBreakdown,
+    DaemonUiTranscriptToolPhaseBreakdown
+  >
+>;
+type ToolPhaseBreakdownDaemonEntryInSync = Assert<
+  Equal<
+    ProtocolDaemonTranscriptToolPhaseBreakdown,
+    DaemonEntryTranscriptToolPhaseBreakdown
+  >
+>;
+type BridgeTimingMetaAssignableToProtocol = Assert<
+  BridgeTranscriptTimingMeta extends ProtocolDaemonTranscriptTimingMeta
+    ? true
+    : false
+>;
+type TimingMetaLegacyFieldsMatchBridge = Assert<
+  Equal<
+    Omit<ProtocolDaemonTranscriptTimingMeta, 'traceId' | 'phaseBreakdown'>,
+    Mutable<BridgeTranscriptTimingMeta>
+  >
+>;
+
+export const transcriptTimingWireTypesInSync: [
+  TimingMetaDaemonUiInSync,
+  TimingMetaDaemonEntryInSync,
+  ToolPhaseBreakdownDaemonUiInSync,
+  ToolPhaseBreakdownDaemonEntryInSync,
+  BridgeTimingMetaAssignableToProtocol,
+  TimingMetaLegacyFieldsMatchBridge,
+] = [true, true, true, true, true, true];
+
+type McpServerStatusObservabilityInSync = Assert<
+  Equal<
+    Pick<
+      ServeWorkspaceMcpServerStatus,
+      | 'configOrigin'
+      | 'source'
+      | 'removable'
+      | 'transportState'
+      | 'entryCount'
+      | 'entrySummary'
+    >,
+    Pick<
+      DaemonWorkspaceMcpServerStatus,
+      | 'configOrigin'
+      | 'source'
+      | 'removable'
+      | 'transportState'
+      | 'entryCount'
+      | 'entrySummary'
+    >
+  >
+>;
+
+export const mcpServerStatusWireTypesInSync: [
+  McpServerStatusObservabilityInSync,
+] = [true];

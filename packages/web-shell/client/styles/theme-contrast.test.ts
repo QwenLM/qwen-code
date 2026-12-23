@@ -499,6 +499,31 @@ describe('App.module.css theme contrast (WCAG 2.1 AA >= 4.5:1)', () => {
   });
 });
 
+describe('timeline bookmark filter pill contrast', () => {
+  it('keeps pill and pressed text readable in light and dark themes', () => {
+    for (const tokens of [
+      buildThemeTokens('light', APP_CSS),
+      buildThemeTokens('dark', APP_CSS),
+      buildThemeTokens('dark', APP_CSS, true),
+    ]) {
+      expect(
+        pairContrast(
+          tokens,
+          '--timeline-bookmark-text',
+          '--timeline-bookmark-pill-bg',
+        ),
+      ).toBeGreaterThanOrEqual(4.5);
+      expect(
+        pairContrast(
+          tokens,
+          '--timeline-bookmark-pressed-text',
+          '--timeline-bookmark',
+        ),
+      ).toBeGreaterThanOrEqual(4.5);
+    }
+  });
+});
+
 describe('generated Web Shell presets', () => {
   it('keeps the pre-#20883 light surfaces in Classic White', () => {
     const classic = extractCustomProps(presetCss(), (selector) =>

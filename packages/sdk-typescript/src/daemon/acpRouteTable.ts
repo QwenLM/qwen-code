@@ -514,6 +514,14 @@ function buildRouteTable(): readonly RouteEntry[] {
         }),
       },
     },
+    {
+      httpMethod: 'POST',
+      pattern: /^\/session\/([^/]+)\/tasks\/([^/]+)\/retry-download$/,
+      mapping: {
+        method: '_qwen/session/tasks/retry_download',
+        extractParams: (segs) => ({ sessionId: segs[0], taskId: segs[1] }),
+      },
+    },
     // POST /session/:id/tasks/:taskId/cancel → _qwen/session/tasks/cancel
     {
       httpMethod: 'POST',

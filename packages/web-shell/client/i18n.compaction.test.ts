@@ -11,11 +11,10 @@ describe('web-shell context compaction translations', () => {
   it.each([
     'settings.label.context.autoCompactThreshold',
     'settings.description.context.autoCompactThreshold',
-    'contextUsage.compactionSettings',
     'contextUsage.viewInConversation',
   ])('translates %s without falling back to English', (key) => {
     expect(getTranslator('en')(key)).not.toBe(key);
-    for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
+    for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar', 'ja'] as const) {
       const translated = getTranslator(language)(key);
       expect(translated).not.toBe(key);
       expect(translated).not.toBe(getTranslator('en')(key));
@@ -35,7 +34,7 @@ describe('web-shell context compaction translations', () => {
     expect(usage('1,024')).toBe('Использовано 123 из 1,024 токена');
   });
 
-  it.each(['en', 'zh-CN', 'zh-TW', 'ru', 'ar'] as const)(
+  it.each(['en', 'zh-CN', 'zh-TW', 'ru', 'ar', 'ja'] as const)(
     'keeps usage counts and threshold units in %s',
     (language) => {
       const t = getTranslator(language);

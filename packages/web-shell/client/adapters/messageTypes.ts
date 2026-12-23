@@ -82,6 +82,8 @@ export interface DaemonMessageToolCall {
   kind?: DaemonMessageToolKind;
   startTime?: number;
   endTime?: number;
+  /** 回答气泡的显示时间，与用于统计耗时的客户端时间分开。 */
+  answerTimestamp?: number;
   wasCancelled?: boolean;
   subContent?: string;
   /**
@@ -120,7 +122,14 @@ export interface DaemonMessageAuthor {
  * cross-cutting field is declared once rather than on each role.
  */
 export interface DaemonMessageMeta {
+  omittedArtifacts?: Array<{
+    artifactId: string;
+    title: string;
+    reason: 'excluded' | 'changed';
+  }>;
   sourceRecordIds?: string[];
+  /** Content-part segment id when multiple bubbles share one item record id. */
+  segmentId?: string;
   localCommandId?: string;
   backgroundTurn?: DaemonBackgroundTurn;
   /**
@@ -223,6 +232,7 @@ export interface DaemonToolGroupMessage extends DaemonMessageMeta {
     beforeToolCallId?: string;
     parentToolCallId?: string;
     sourceRecordIds?: string[];
+    segmentId?: string;
   }>;
 }
 

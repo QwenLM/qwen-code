@@ -557,6 +557,24 @@ describe('acpRouteTable – matchRoute', () => {
     });
   });
 
+  it('routes a video download retry using only the session and task from the path', () => {
+    const result = matchRoute(
+      '/session/s17/tasks/vid_1/retry-download',
+      'POST',
+    )!;
+    expect(result.mapping.method).toBe('_qwen/session/tasks/retry_download');
+    expect(
+      result.mapping.extractParams(
+        result.segments,
+        { taskId: 'vid_2', url: 'bogus' },
+        'POST',
+      ),
+    ).toEqual({
+      sessionId: 's17',
+      taskId: 'vid_1',
+    });
+  });
+
   it('POST /session/:id/tasks/:taskId/workflow-action maps to _qwen/session/tasks/workflow_action', () => {
     const result = matchRoute(
       '/session/s17/tasks/workflow%201/workflow-action',

@@ -36,7 +36,6 @@ import {
 } from '../../utils/subagentNameContext.js';
 import { runWithInvocationContext } from '../../utils/invocation-context.js';
 import type { Config } from '../../config/config.js';
-import { logAgentLoopEntry } from '../../config/agent-loop-rollout.js';
 import {
   getAgentLaunchPromptId,
   getCurrentAgentDepth,
@@ -100,6 +99,7 @@ import type {
   GenerateContentResponseUsageMetadata,
 } from '@google/genai';
 import { LlmChat } from '../../core/llm-chat.js';
+import { StalledToolError } from '../../core/stalled-tool-guard.js';
 import { toolCallArgumentsWereIncomplete } from '../../core/incomplete-tool-call-args.js';
 import { isFunctionCallStreamingReady } from '../../core/streaming-tool-call-boundary.js';
 import { assembleSystemPrompt } from '../../core/prompts.js';
@@ -1195,8 +1195,6 @@ export class AgentCore {
 
     // Each model round is the shared agent loop's round on a `Turn` over this
     // agent's chat.
-    logAgentLoopEntry(this.runtimeContext, 'agent-core');
-
     while (true) {
       // Check abort before starting a new round — prevents unnecessary API
       // calls after a tool batch was unblocked by an abort signal.
@@ -1217,6 +1215,7 @@ export class AgentCore {
         break;
       }
 
+      const promptId = `${this.runtimeContext.getSessionId()}#${this.subagentId}#${this.promptOrdinal++}`;
       // Per-round child controller so model-SDK retry layers don't accumulate
       // listeners on the long-lived parent. createChildAbortController handles
       // parent propagation; the try/finally below guarantees reverse-cleanup
@@ -1225,7 +1224,6 @@ export class AgentCore {
       let retryWaitScope: RetryWaitScope | undefined;
 
       try {
-        const promptId = `${this.runtimeContext.getSessionId()}#${this.subagentId}#${this.promptOrdinal++}`;
         turnCounter += 1;
         retryWaitScope = this.createRetryWaitScope(
           turnCounter,
@@ -1505,6 +1503,19 @@ export class AgentCore {
           terminateMode = AgentTerminateMode.TIMEOUT;
           break;
         }
+        // Background turns propagate errors directly instead of yielding events.
+        if (
+          error instanceof StalledToolError &&
+          !roundAbortController.signal.aborted
+        ) {
+          detectedLoopType = LoopType.STALLED_TOOL_CALLS;
+          logLoopDetected(
+            this.runtimeContext,
+            new LoopDetectedEvent(detectedLoopType, promptId),
+          );
+          terminateMode = AgentTerminateMode.LOOP_DETECTED;
+          break;
+        }
         throw error;
       } finally {
         retryWaitScope?.close();
@@ -1617,9 +1628,8 @@ export class AgentCore {
 
   /**
    * One round on the shared agent loop: the model round and its tool batch
-   * run in one `runAgentLoop` call, on the event-bus kernel under
-   * `experimental.eventBusAgentLoop`. The round is a `Turn` over this agent's
-   * chat; the batch runs on this agent's scheduler.
+   * run in one `runAgentLoop` call on the event-bus kernel. The round is a
+   * `Turn` over this agent's chat; the batch runs on this agent's scheduler.
    */
   private async runSharedRound(params: {
     chat: LlmChat;
@@ -1718,10 +1728,8 @@ export class AgentCore {
         );
       },
     };
-    const useEventBus =
-      this.runtimeContext.isEventBusAgentLoopEnabled?.('agent-core') === true;
     debugLogger.debug(
-      `[AgentCore] subagent ${this.subagentId} round ${round} on the shared agent loop${useEventBus ? ' on the event bus' : ''} (prompt ${promptId})`,
+      `[AgentCore] subagent ${this.subagentId} round ${round} on the shared agent loop (prompt ${promptId})`,
     );
 
     const resetAttempt = () => {
@@ -1746,7 +1754,6 @@ export class AgentCore {
       },
       maxRounds: 1,
       ...step.options,
-      useEventBus,
       host: {
         ...step.host,
         onModelEvent: (event): AgentLoopStopReason | void => {

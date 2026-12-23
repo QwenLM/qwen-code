@@ -26,6 +26,24 @@ export const WORKTREE_LOCK_MESSAGES_EN: Record<string, MessageEntry> = {
   'daemon.worktree.restoreInvalid':
     "This session's worktree state is invalid. Archive or delete the session, or recreate the worktree and try again.",
 };
+export const WORKTREE_LOCK_MESSAGES_JA: Record<string, MessageEntry> = {
+  'daemon.worktree.gitLockPathInDaemonLog': (v) =>
+    `${v?.['lockPath'] ?? 'index.lock'} (フルパスは daemon ログに記載)`,
+  'daemon.worktree.gitLockedLive': (v) =>
+    `別の git 操作が現在ロックしています ${v?.['lockPath'] ?? '.git/index.lock'}. 完了を待ってから再試行してください。`,
+  'daemon.worktree.gitLockedStale': (v) =>
+    `git ロック (${v?.['lockPath'] ?? '.git/index.lock'}）は古くなったようで、ワークツリーの作成をブロックしています。git プロセスや他のツールが使用していないことを確認してから、ロックファイルを削除して再試行してください。`,
+  'daemon.worktree.gitLockedStaleWithAge': (v) =>
+    `git ロック (${v?.['lockPath'] ?? '.git/index.lock'}, ${v?.['age'] ?? ''} 経過) は古いもので、ワークツリーの作成をブロックしているようです。git プロセスや他のツールが使用していないことを確認してから、ロックファイルを削除して再試行してください。`,
+  'daemon.worktree.restoreCheckoutMissing':
+    'このセッションのワークツリーが存在しません。セッションをアーカイブまたは削除するか、ワークツリーを再作成して再試行してください。',
+  'daemon.worktree.restoreSidecarMissing':
+    'このセッションのワークツリーのメタデータが、すでに存在しないワークスペースを参照しています。セッションをアーカイブまたは削除するか、元のワークスペースから開いてください。',
+  'daemon.worktree.restoreSidecarForeignWorkspace':
+    'このセッションのワークツリーは別のワークスペースに属しています。セッションをアーカイブまたは削除するか、元のワークスペースから開いてください。',
+  'daemon.worktree.restoreInvalid':
+    'このセッションのワークツリーの状態が無効です。セッションをアーカイブまたは削除するか、ワークツリーを再作成して再試行してください。',
+};
 
 export const WORKTREE_LOCK_MESSAGES_ZH: Record<string, MessageEntry> = {
   'daemon.worktree.gitLockPathInDaemonLog': (v) =>

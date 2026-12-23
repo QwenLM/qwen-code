@@ -33,7 +33,10 @@
 .title {
   min-width: 0;
   color: var(--foreground);
-  font-size: 14px;
+  font-size: var(
+    --web-shell-text-base,
+    calc(14px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 600;
   line-height: 1.35;
   outline: none;

@@ -71,6 +71,18 @@ export type {
   ManagedToolResultResponse,
   ManagedWorkspaceArtifactReader,
 } from './components/managed/managed-tool-result-types';
+export type {
+  ManagedDeliverableArtifact,
+  ManagedDeliverableArtifactPage,
+  ManagedDeliverableContentOptions,
+  ManagedDeliverableQueryOptions,
+  ManagedDeliverableQueryRequest,
+  ManagedDeliverablesProvider,
+} from './components/managed/managed-deliverables-types';
+export {
+  createManagedDeliverablesArtifactsProvider,
+  toWebShellDeliverableArtifact,
+} from './components/managed/managed-deliverables-adapter';
 export {
   WEB_SHELL_CAPABILITIES,
   WEB_SHELL_SESSION_ARTIFACTS_CAPABILITY,
@@ -136,6 +148,8 @@ export interface WebShellWithProvidersProps extends WebShellProps {
   sessionAdapter?: SessionAdapter;
   /** Bearer token passed to daemon requests. */
   token?: string;
+  /** Custom `fetch` implementation used for daemon HTTP and SSE requests. */
+  fetch?: typeof globalThis.fetch;
   /** Session id to load. Undefined starts on an empty page. */
   sessionId?: string;
   /** Registered daemon workspace id for the session. Undefined uses primary. */
@@ -221,6 +235,7 @@ export function WebShellWithProviders(props: WebShellWithProvidersProps) {
     initialCapabilities,
     sessionAdapter,
     token,
+    fetch,
     sessionId,
     workspaceId,
     workspaceCwd,
@@ -247,6 +262,7 @@ export function WebShellWithProviders(props: WebShellWithProvidersProps) {
     <DaemonWorkspaceProvider
       baseUrl={resolvedBaseUrl}
       token={token}
+      fetch={fetch}
       initialCapabilities={initialCapabilities}
       sessionAdapter={activeAdapter}
     >

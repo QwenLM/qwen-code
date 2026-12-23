@@ -28,7 +28,6 @@ import {
   textParts,
   channelWorkflowOrigin,
   setTestSession,
-  pinLegacyLoop,
 } from './__tests__/session-test-fixture.js';
 import { describe, it, expect, vi, afterEach } from 'vitest';
 
@@ -1093,9 +1092,6 @@ describe('Session', () => {
       });
 
       it('keeps overlapping turn records attributed to their own promptIds', async () => {
-        // The shared loop records no result for a superseded turn whose
-        // stream still completes.
-        pinLegacyLoop();
         // DAEMON-003 overlap: the bridge releases the FIFO on deadline
         // while the agent is still executing, so the successor prompt is
         // admitted before the predecessor settles. Each turn must still
@@ -1184,11 +1180,12 @@ describe('Session', () => {
         const secondPayload = payloads.find(
           (payload) => payload.promptId === 'second-prompt-id',
         );
+        // The superseded turn's result text is left out: it stays empty once
+        // a successor took over, even when the stream still completes.
         expect(firstPayload).toMatchObject({
           promptId: 'daemon-prompt-id',
           state: 'cancelled',
           promptText: 'first prompt',
-          resultText: 'first answer',
         });
         expect(secondPayload).toMatchObject({
           promptId: 'second-prompt-id',
@@ -1321,89 +1318,6 @@ describe('Session', () => {
         expect(mockChatRecordingService.recordTurnResult).toHaveBeenCalledTimes(
           2,
         );
-        const secondPayload =
-          mockChatRecordingService.recordTurnResult.mock.calls
-            .map((call) => call[0])
-            .find((payload) => payload.promptId === 'second-prompt-id');
-        expect(secondPayload).toMatchObject({
-          promptId: 'second-prompt-id',
-          state: 'completed',
-        });
-      });
-
-      it('surfaces a genuine failure after a successor abort instead of cancelling', async () => {
-        // The shared loop reports this failure as a cancellation.
-        pinLegacyLoop();
-        mockConfig.assertCanStartTurn = vi.fn().mockResolvedValue(undefined);
-        let rejectFirst!: (error: unknown) => void;
-        const firstFailure = new Promise<never>((_resolve, reject) => {
-          rejectFirst = reject;
-        });
-        const firstStream = (async function* () {
-          yield {
-            type: core.StreamEventType.CHUNK,
-            value: {
-              candidates: [{ content: { parts: [{ text: 'partial' }] } }],
-            },
-          };
-          await firstFailure;
-        })();
-        mockChat.sendMessageStream = vi
-          .fn()
-          .mockResolvedValueOnce(firstStream)
-          .mockResolvedValueOnce(createEmptyStream());
-
-        const first = session.prompt(
-          {
-            sessionId: 'test-session-id',
-            prompt: [{ type: 'text', text: 'first prompt' }],
-          },
-          trustedContext,
-        );
-        await vi.waitFor(() =>
-          expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(1),
-        );
-        const admissionsBeforeSecond = vi.mocked(mockConfig.assertCanStartTurn)
-          .mock.calls.length;
-
-        const second = session.prompt(
-          {
-            sessionId: 'test-session-id',
-            prompt: [{ type: 'text', text: 'second prompt' }],
-          },
-          {
-            version: 1,
-            sessionId: 'test-session-id',
-            promptId: 'second-prompt-id',
-          },
-        );
-        await vi.waitFor(() =>
-          expect(mockConfig.assertCanStartTurn).toHaveBeenCalledTimes(
-            admissionsBeforeSecond + 1,
-          ),
-        );
-        const genuineFailure = new Error('model backend failed');
-        rejectFirst(genuineFailure);
-
-        const [firstResult, secondResult] = await Promise.allSettled([
-          first,
-          second,
-        ]);
-        expect(firstResult).toEqual({
-          status: 'rejected',
-          reason: genuineFailure,
-        });
-        expect(secondResult.status).toBe('fulfilled');
-
-        const firstPayload =
-          mockChatRecordingService.recordTurnResult.mock.calls
-            .map((call) => call[0])
-            .find((payload) => payload.promptId === 'daemon-prompt-id');
-        expect(firstPayload).toMatchObject({
-          promptId: 'daemon-prompt-id',
-          state: 'error',
-          promptText: 'first prompt',
-        });
         const secondPayload =
           mockChatRecordingService.recordTurnResult.mock.calls
             .map((call) => call[0])

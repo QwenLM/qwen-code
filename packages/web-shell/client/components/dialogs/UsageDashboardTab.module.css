@@ -167,7 +167,11 @@ button.dayRow {
 
 .heroNumber {
   font-family: var(--font-mono, monospace);
-  font-size: clamp(28px, calc(32px * var(--web-shell-font-scale, 1)), 44px);
+  font-size: clamp(
+    28px,
+    calc(min(8vw, 44px) * var(--web-shell-font-scale, 1)),
+    calc(44px * var(--web-shell-font-scale, 1))
+  );
   overflow-wrap: anywhere;
   font-weight: 700;
   line-height: 1.1;

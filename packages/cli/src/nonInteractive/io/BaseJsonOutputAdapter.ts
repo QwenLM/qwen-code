@@ -17,14 +17,16 @@ import type {
   ShellProgressData,
 } from '@qwen-code/qwen-code-core';
 import {
-  formatVisionBridgeNoticeDisplay,
   createNotStartedToolErrorResponse,
   LlmEventType,
+} from '@qwen-code/qwen-code-core/core/turn.js';
+import {
+  formatVisionBridgeNoticeDisplay,
   isVisionBridgeNoticeDisplay,
-  ToolErrorType,
-  parseAndFormatApiError,
-  toolResultBoundaryArtifact,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/services/visionBridge/vision-bridge-service.js';
+import { toolResultBoundaryArtifact } from '@qwen-code/qwen-code-core/tools/tool-result-boundary-diagnostics.js';
+import { parseAndFormatApiError } from '@qwen-code/qwen-code-core/utils/errorParsing.js';
+import { ToolErrorType } from '@qwen-code/qwen-code-core/utils/tool-error-type.js';
 import type { Part, GenerateContentResponseUsageMetadata } from '@google/genai';
 import type {
   CLIAssistantMessage,
@@ -711,7 +713,10 @@ export abstract class BaseJsonOutputAdapter {
         break;
       }
       case LlmEventType.ChatCompressed:
-        if (event.value?.triggerReason === 'repetitive_tool_calls') {
+        if (
+          event.value?.triggerReason === 'repetitive_tool_calls' ||
+          event.value?.triggerReason === 'stalled_tool_calls'
+        ) {
           this.emitSystemMessage('chat_compressed', {
             triggerReason: event.value.triggerReason,
             originalTokenCount: event.value.originalTokenCount,

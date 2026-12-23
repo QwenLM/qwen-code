@@ -22,7 +22,20 @@ import {
 } from '@qwen-code/channel-base';
 import { z } from 'zod';
 import { AoneCommandError, aoneWhoamiAccount, runA1Json } from './a1-client.js';
+import {
+  AONE_DISPATCH_BUDGET,
+  AONE_EVENTS_WINDOW_DAYS,
+  AONE_MAX_PAGES,
+  AONE_PAGE_SIZE,
+  DEFAULT_AONE_PROMPT_TEMPLATE,
+  localAoneDate,
+  normalizeRepos,
+  renderAonePromptMetadata,
+} from './aone-protocol.js';
+import type { AoneCommentEvent } from './aone-protocol.js';
 import { matchTrigger, normalizeTriggerPrefixes } from './trigger.js';
+
+export { normalizeRepos, validateAoneConfig } from './aone-protocol.js';
 
 interface AoneConfig extends ChannelConfig {
   repos?: unknown;
@@ -59,110 +72,10 @@ const cursorSchema = z.object({
   lastPoll: z.record(z.string(), z.string()).optional(),
 });
 
-/** One `a1 events repo --type comments` entry (the fields we read). */
-interface AoneCommentEvent {
-  id: number;
-  createdAt?: string;
-  author?: string;
-  user?: { name?: string; username?: string };
-  note?: { id?: number; note?: string; noteable_type?: string };
-  mergeRequest?: { id?: number; iid?: number };
-  projectDetail?: { path_with_namespace?: string };
-}
-
-const PAGE_SIZE = 100;
-/**
- * a1 caps --page at 100; a full page 100 is beyond the addressable window.
- * The walk pages to the tail (or the cursor) so the oldest slice never
- * crosses an unfetched gap; only this hard stop throws.
- */
-const PLATFORM_MAX_PAGES = 100;
-/**
- * Each repo's slice in a poll dispatches at most this many (oldest) events;
- * the remainder drains on later polls. A poll's worst case is therefore
- * repos.length × DISPATCH_BUDGET dispatches (and up to repos.length ×
- * PLATFORM_MAX_PAGES fetches while backlogs drain). Universal, not
- * overflow-only: a 101–999 event backlog must not dispatch unbounded agent
- * turns in one poll while a 1001 backlog caps at 100 (monotonic protection).
- */
-const DISPATCH_BUDGET = PAGE_SIZE;
-
-const DEFAULT_PROMPT_TEMPLATE =
-  'Aone CR %repo% !%mr_id% (iid %mr_iid%) | author: %author% | comment: %comment_id%';
-
-/**
- * The events window the adapter passes explicitly: today − 3 days → today,
- * matching the documented default. a1 0.2.51 REJECTS omitted dates
- * ("--since and --until are required and must be used together") even
- * though the FAQ describes auto-completion — probed 2026-11-16. Dates are
- * local-calendar (the platform's examples use local `date +%Y-%m-%d`), not
- * UTC slices, which shift a day near midnight in non-UTC timezones.
- */
-const EVENTS_WINDOW_DAYS = 3;
-
-function localDate(date: Date): string {
-  const y = date.getFullYear();
-  const m = String(date.getMonth() + 1).padStart(2, '0');
-  const d = String(date.getDate()).padStart(2, '0');
-  return `${y}-${m}-${d}`;
-}
-
-/** Aone repo paths may carry nested groups (group/subgroup/project). */
-const REPO_PATH_RE = /^[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)+$/;
-
-export function normalizeRepos(raw: unknown, channelName: string): string[] {
-  if (!Array.isArray(raw) || raw.length === 0) {
-    throw new Error(
-      `repos for channel ${channelName} must be a non-empty array of Aone repository paths (e.g. ["middleware/tddl5"]).`,
-    );
-  }
-  const repos = raw.map((entry) => {
-    if (typeof entry !== 'string') {
-      throw new Error(
-        `repos entries for channel ${channelName} must be strings.`,
-      );
-    }
-    const repo = entry.trim().toLowerCase();
-    if (!REPO_PATH_RE.test(repo)) {
-      throw new Error(
-        `repos entries for channel ${channelName} must be group/project repository paths: ${entry}`,
-      );
-    }
-    return repo;
-  });
-  return [...new Set(repos)];
-}
-
-/**
- * Shared validation for the management descriptor and connect(): one
- * source of truth so the UI and the runtime cannot drift (GitHub
- * validateRepoFilterConfig pattern).
- */
-export function validateAoneConfig(
-  config: Readonly<Record<string, unknown>>,
-  channelName: string,
-): string | undefined {
-  try {
-    normalizeRepos(config['repos'], channelName);
-    normalizeTriggerPrefixes(config['triggerPrefixes'], channelName);
-    if (
-      config['promptTemplate'] !== undefined &&
-      typeof config['promptTemplate'] !== 'string'
-    ) {
-      throw new Error(
-        `promptTemplate for channel ${channelName} must be a string.`,
-      );
-    }
-  } catch (err) {
-    return err instanceof Error ? err.message : String(err);
-  }
-  return undefined;
-}
-
 export class AoneChannel extends PollingChannelBase<AoneCursor> {
   private repos: string[] = [];
   private prefixes: string[] = [];
-  private promptTemplate = DEFAULT_PROMPT_TEMPLATE;
+  private promptTemplate = DEFAULT_AONE_PROMPT_TEMPLATE;
   private botAccount = '';
   private baselineMs = NaN;
   private viewCache = new Map<string, { title: string; url: string }>();
@@ -222,7 +135,7 @@ export class AoneChannel extends PollingChannelBase<AoneCursor> {
       // an empty string must not silently strip the CR context header.
       this.promptTemplate = cfg.promptTemplate.trim()
         ? cfg.promptTemplate
-        : DEFAULT_PROMPT_TEMPLATE;
+        : DEFAULT_AONE_PROMPT_TEMPLATE;
     }
 
     if (
@@ -451,10 +364,10 @@ export class AoneChannel extends PollingChannelBase<AoneCursor> {
     const since = new Date(
       until.getFullYear(),
       until.getMonth(),
-      until.getDate() - EVENTS_WINDOW_DAYS,
+      until.getDate() - AONE_EVENTS_WINDOW_DAYS,
     );
-    const sinceStr = localDate(since);
-    const untilStr = localDate(until);
+    const sinceStr = localAoneDate(since);
+    const untilStr = localAoneDate(until);
 
     // Capture the PREVIOUS successful poll instant: it discriminates genuine
     // aging (the repo was not successfully polled within the window, so
@@ -494,13 +407,13 @@ export class AoneChannel extends PollingChannelBase<AoneCursor> {
           fresh.push(event);
         }
       }
-      if (reachedCursor || events.length < PAGE_SIZE) break;
-      if (page === PLATFORM_MAX_PAGES) {
+      if (reachedCursor || events.length < AONE_PAGE_SIZE) break;
+      if (page === AONE_MAX_PAGES) {
         // Beyond the platform's addressable window (100 pages); the cursor
         // stays put and the error is visible. Defensive: the window cannot
         // legitimately hold more than this.
         throw new AoneCommandError(
-          `comment events backlog for ${repo} exceeds the platform window (${PLATFORM_MAX_PAGES * PAGE_SIZE} events); cursor unchanged`,
+          `comment events backlog for ${repo} exceeds the platform window (${AONE_MAX_PAGES * AONE_PAGE_SIZE} events); cursor unchanged`,
         );
       }
     }
@@ -551,7 +464,7 @@ export class AoneChannel extends PollingChannelBase<AoneCursor> {
     // the window. When the cursor aged out (diagnosed above), older events
     // are already lost to the window, not to this slice. The budget is
     // per repo and monotonic; the remainder drains on later polls.
-    const slice = fresh.slice(0, DISPATCH_BUDGET);
+    const slice = fresh.slice(0, AONE_DISPATCH_BUDGET);
     if (fresh.length > slice.length) {
       process.stderr.write(
         `[Channel:${this.name}] backlog for ${repo}: dispatching oldest ${slice.length} of ${fresh.length} events; remainder next poll\n`,
@@ -620,7 +533,7 @@ export class AoneChannel extends PollingChannelBase<AoneCursor> {
       '--until',
       until,
       '--per-page',
-      String(PAGE_SIZE),
+      String(AONE_PAGE_SIZE),
       '--page',
       String(page),
     ]);
@@ -704,32 +617,20 @@ export class AoneChannel extends PollingChannelBase<AoneCursor> {
     event: AoneCommentEvent,
     author: string,
   ): Promise<string> {
-    const vars: Record<string, string> = {
+    return renderAonePromptMetadata({
+      template: this.promptTemplate,
       repo,
-      mr_id: String(mrId),
-      mr_iid: String(event.mergeRequest?.iid ?? ''),
+      mrId,
+      mrIid: event.mergeRequest?.iid,
       author,
-      comment_id: String(event.note?.id ?? event.id),
-    };
-    if (
-      this.promptTemplate.includes('%title%') ||
-      this.promptTemplate.includes('%url%')
-    ) {
-      try {
-        const view = await this.fetchView(repo, mrId);
-        vars['title'] = view.title;
-        vars['url'] = view.url;
-      } catch (err) {
+      commentId: String(event.note?.id ?? event.id),
+      readView: (targetRepo, targetMrId) =>
+        this.fetchView(targetRepo, targetMrId),
+      onViewError: (err) => {
         process.stderr.write(
           `[Channel:${this.name}] fetchView failed (metadata only): ${sanitizeLogText(err instanceof Error ? err.message : String(err), 200)}\n`,
         );
-        vars['title'] = '';
-        vars['url'] = '';
-      }
-    }
-    return this.promptTemplate.replace(/%%|%(\w+)%/g, (match, key: string) => {
-      if (match === '%%') return '%';
-      return vars[key] ?? match;
+      },
     });
   }
 
