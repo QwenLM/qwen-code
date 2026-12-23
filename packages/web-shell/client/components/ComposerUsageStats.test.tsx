@@ -171,6 +171,9 @@ describe('ComposerUsageStats', () => {
     expect(button.getAttribute('aria-label')).toContain(
       '2 turns · 4.36M tok total · 92% cached · 26 tok/s',
     );
+    expect(button.getAttribute('aria-label')?.match(/26 tok\/s/g)).toHaveLength(
+      1,
+    );
     expect(button.getAttribute('title')).toBe(
       '2 turns · 92% cached\nTotal 4.36M · Input 4.2M (cache 3.86M) · Output 160K\nSession avg 26 tok/s',
     );

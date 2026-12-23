@@ -62,7 +62,7 @@
   }
 }
 
-@container (width < 16.5em) {
+@container (width < 18em) {
   .primary {
     display: none;
   }
@@ -84,7 +84,7 @@
   }
 }
 
-@container (width < 19em) {
+@container (width < 21em) {
   .reading {
     padding-inline: 0;
     letter-spacing: -0.03em;

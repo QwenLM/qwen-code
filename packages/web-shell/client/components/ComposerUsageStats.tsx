@@ -249,11 +249,7 @@ export function ComposerUsageStats({
         className={styles.reading}
         onClick={onOpen}
         disabled={!onOpen}
-        aria-label={
-          speedTooltip
-            ? `${reading}. ${speedTooltip}. ${t('tokenUsage.open')}`
-            : `${reading}. ${t('tokenUsage.open')}`
-        }
+        aria-label={`${reading}. ${t('tokenUsage.open')}`}
         title={title}
       >
         <span className={styles.primary}>

@@ -213,6 +213,22 @@ describe('StreamingStatus response speed', () => {
     expect(metaText(container)).toContain('40 tok/s');
   });
 
+  it('rounds the 9.96 tok/s boundary through the shared speed formatter', () => {
+    vi.useFakeTimers();
+    const now = 100_000;
+    vi.setSystemTime(now);
+    stream('x'.repeat(200)); // 50 tokens
+    const container = render({
+      showResponseTokensPerSecond: true,
+      startedAt: now - 4520,
+    });
+    act(() => {
+      vi.advanceTimersByTime(500);
+    });
+    expect(metaText(container)).toContain('10 tok/s');
+    expect(metaText(container)).not.toContain('10.0 tok/s');
+  });
+
   it('omits the rate when no assistant tokens have arrived', () => {
     vi.useFakeTimers();
     stream('');

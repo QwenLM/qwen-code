@@ -149,8 +149,8 @@ for (const { width, language, theme } of [
     await expect.poll(() => reads).toBeGreaterThan(before);
     await expect(bar).toContainText('987.65M tok');
     for (const [size, font] of [
-      [200, 12],
-      [320, 18],
+      [220, 12],
+      [330, 18],
     ]) {
       await bar.evaluate(
         (el, [w, f]) => {
@@ -165,6 +165,24 @@ for (const { width, language, theme } of [
           : '123456 turns · 987.65M tok total',
         { useInnerText: true },
       );
+      expect(
+        await button.evaluate((el) => el.scrollWidth <= el.clientWidth),
+      ).toBe(true);
+    }
+    for (const [size, font] of [
+      [200, 12],
+      [320, 18],
+    ]) {
+      await bar.evaluate(
+        (el, [w, f]) => {
+          el.style.width = `${w}px`;
+          el.style.fontSize = `${f}px`;
+        },
+        [size, font],
+      );
+      await expect(button).toHaveText('#123456 · 987.65M tok', {
+        useInnerText: true,
+      });
       expect(
         await button.evaluate((el) => el.scrollWidth <= el.clientWidth),
       ).toBe(true);
@@ -203,6 +221,66 @@ for (const { width, language, theme } of [
     const panel = page.getByTestId('token-usage-panel');
     await expect(panel).toBeVisible();
     await expect(panel).toContainText(zh ? '123456 轮' : '123456 turns');
+  });
+}
+
+for (const language of ['ru', 'ar']) {
+  test(`composer usage locale boundary fits ${language} @smoke`, async ({
+    page,
+  }, testInfo) => {
+    await page.setViewportSize({ width: 1200, height: 800 });
+    await page.addInitScript((language) => {
+      localStorage.setItem('qwen-code-web-shell-language', language);
+      localStorage.setItem('qwen-code-web-shell-theme', 'light');
+    }, language);
+    const scenario = createWebShellDaemonScenario({
+      events: [
+        userTextEvent('Summarize the repository layout.', { id: 1 }),
+        assistantTextEvent('The repository has core, cli and web-shell.', {
+          id: 2,
+        }),
+        turnCompleteEvent('usage-locale', { id: 3 }),
+      ],
+    });
+    const daemon = await installMockDaemon(page, scenario, {
+      baseURL: String(testInfo.project.use.baseURL),
+    });
+    const stats = {
+      ...statsFor(scenario.sessionId, scenario.workspaceCwd, 987_530_000),
+      promptCount: 123456,
+    };
+    await page.route('**/session/*/stats', (route) =>
+      route.fulfill({ json: stats }),
+    );
+    await page.goto(`/session/${encodeURIComponent(scenario.sessionId)}`);
+    const connection = await daemon.sse.waitForConnection(scenario.sessionId);
+    await daemon.sendEvent(
+      replayCompleteEvent({
+        sessionId: connection.sessionId,
+        replayedCount: 3,
+      }),
+    );
+    const bar = page.locator('[data-web-shell-composer-usage]');
+    await expect(bar).toBeVisible();
+    const button = bar.getByRole('button');
+    for (const [width, font, compact] of [
+      [330, 18, false],
+      [310, 18, true],
+      [230, 12, false],
+      [200, 12, true],
+    ] as const) {
+      await bar.evaluate(
+        (el, [w, f]) => {
+          el.style.width = `${w}px`;
+          el.style.fontSize = `${f}px`;
+        },
+        [width, font],
+      );
+      expect((await button.innerText()).startsWith('#')).toBe(compact);
+      expect(
+        await button.evaluate((el) => el.scrollWidth <= el.clientWidth),
+      ).toBe(true);
+    }
   });
 }
 
