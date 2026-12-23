@@ -201,13 +201,14 @@ bash .github/scripts/ecs-runner/install-qwen-maven.sh --check
 ```
 
 `Set up Maven (self-hosted)` prefers `/opt/maven/${MAVEN_VERSION}` when the
-directory, binary, and `.sha512` marker are non-symlinks matching the workflow's
-`MAVEN_SHA512` and not writable by a non-root runner user. On unprovisioned hosts
-or after a future Maven version bump, the step falls back to the existing
-per-host cache and checksum-verified mirror download (probing the VPC intranet
-mirror first). Containerized workflows (`verify-maven-repo.yml` and
-`qwen-triage.yml`) run inside `node:22-bookworm`, where `/opt` is container-local,
-so they are not covered by a host `/opt/maven` prefix.
+directory, binary, `lib/` directory, `maven-core` jar, and `.sha512` marker are
+non-symlinks matching the workflow's `MAVEN_SHA512` and not writable by a
+non-root runner user. On unprovisioned hosts, partial trees, or after a future
+Maven version bump, the step falls back to the existing per-host cache and
+checksum-verified mirror download (probing the VPC intranet mirror first).
+Containerized workflows (`verify-maven-repo.yml` and `qwen-triage.yml`) run
+inside `node:22-bookworm`, where `/opt` is container-local, so they are not
+covered by a host `/opt/maven` prefix.
 
 ## Regression check
 

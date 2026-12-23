@@ -72,7 +72,7 @@ verify_install() {
     [ "${verbose}" = 1 ] && echo "Maven checksum marker mismatch at ${dest}/.sha512 (expected ${MAVEN_SHA512})" >&2
     return 1
   fi
-  for path in "${dest}" "${dest}/bin" "${dest}/bin/mvn" "${dest}/lib" "${dest}/.sha512"; do
+  for path in "${dest}" "${dest}/bin" "${dest}/bin/mvn" "${dest}/lib" "${dest}/lib/maven-core-${MAVEN_VERSION}.jar" "${dest}/.sha512"; do
     mode="$(ls -ld -- "${path}" | awk '{print $1}')"
     case "${mode}" in
       ?????w* | ????????w*)

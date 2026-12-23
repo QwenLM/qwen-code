@@ -6,6 +6,7 @@ import {
   mkdtempSync,
   mkdirSync,
   readFileSync,
+  readdirSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -118,6 +119,17 @@ case "$TEST_CURL_BEHAVIOR" in
     fi
     exit 22
     ;;
+  central-corrupt-aliyun-ok)
+    if [[ "$url" == https://repo.maven.apache.org/* ]]; then
+      cp -- "$TEST_BAD_ARCHIVE" "$out"
+      exit 0
+    fi
+    if [[ "$url" == https://maven.aliyun.com/* ]]; then
+      cp -- "$TEST_GOOD_ARCHIVE" "$out"
+      exit 0
+    fi
+    exit 22
+    ;;
   central-only-ok)
     if [[ "$url" == https://repo.maven.apache.org/* ]]; then
       cp -- "$TEST_GOOD_ARCHIVE" "$out"
@@ -198,7 +210,14 @@ exec /usr/bin/id "$@"
     },
     cleanup() {
       const dest = join(prefixRoot, TEST_VERSION);
-      for (const rel of ['', 'bin', 'bin/mvn', '.sha512', 'lib']) {
+      for (const rel of [
+        '',
+        'bin',
+        'bin/mvn',
+        '.sha512',
+        'lib',
+        `lib/maven-core-${TEST_VERSION}.jar`,
+      ]) {
         const p = rel ? join(dest, rel) : dest;
         try {
           chmodSync(p, 0o755);
@@ -247,6 +266,8 @@ function runWorkflowMavenStep(harness, extraEnv = {}) {
 
 function lockDownPreinstalledForNonRoot(dest) {
   chmodSync(join(dest, 'bin', 'mvn'), 0o555);
+  chmodSync(join(dest, 'lib', `maven-core-${TEST_VERSION}.jar`), 0o444);
+  chmodSync(join(dest, 'lib'), 0o555);
   chmodSync(join(dest, '.sha512'), 0o444);
   chmodSync(join(dest, 'bin'), 0o555);
   chmodSync(dest, 0o555);
@@ -405,6 +426,75 @@ test('installer replaces stale checksum installation and --check rejects tampere
   }
 });
 
+test('installer --check rejects writable lib or core jar, a missing core jar, and unexpected mvn output', () => {
+  const h = makeHarness({ curlBehavior: 'intranet-ok', withJava: true });
+  try {
+    const install = runBashFile(installScript, [], h.env);
+    assert.equal(install.status, 0, install.stderr);
+    const dest = join(h.prefixRoot, TEST_VERSION);
+    const jarPath = join(dest, 'lib', `maven-core-${TEST_VERSION}.jar`);
+
+    // Group-writable lib lets the jar be swapped even when the jar itself
+    // stays locked.
+    chmodSync(join(dest, 'lib'), 0o775);
+    const checkWritableLib = runBashFile(installScript, ['--check'], h.env);
+    assert.equal(checkWritableLib.status, 1);
+    assert.match(
+      checkWritableLib.stderr,
+      /Refusing group\/world-writable Maven path/,
+    );
+    assert.match(checkWritableLib.stderr, /\/lib \(/);
+    chmodSync(join(dest, 'lib'), 0o755);
+
+    // Group-writable jar bytes are tamperable even when every directory
+    // and the launcher stay locked.
+    chmodSync(jarPath, 0o664);
+    const checkWritableJar = runBashFile(installScript, ['--check'], h.env);
+    assert.equal(checkWritableJar.status, 1);
+    assert.match(
+      checkWritableJar.stderr,
+      /Refusing group\/world-writable Maven path/,
+    );
+    assert.match(checkWritableJar.stderr, /maven-core-3\.9\.11\.jar/);
+    chmodSync(jarPath, 0o444);
+
+    rmSync(jarPath);
+    const checkMissingJar = runBashFile(installScript, ['--check'], h.env);
+    assert.equal(checkMissingJar.status, 1);
+    assert.match(checkMissingJar.stderr, /core jar missing or symlinked/);
+    writeFileSync(jarPath, 'fixture-jar-bytes', { mode: 0o444 });
+
+    const mvnPath = join(dest, 'bin', 'mvn');
+    writeFileSync(mvnPath, '#!/usr/bin/env bash\necho "Apache Maven 0.0.0"\n', {
+      mode: 0o555,
+    });
+    const checkWrongVersion = runBashFile(installScript, ['--check'], h.env);
+    assert.equal(checkWrongVersion.status, 1);
+    assert.match(checkWrongVersion.stderr, /Unexpected mvn -version output/);
+  } finally {
+    h.cleanup();
+  }
+});
+
+test('installer fresh install refuses a symlinked MAVEN_PREFIX_ROOT', () => {
+  const h = makeHarness({ curlBehavior: 'intranet-ok' });
+  try {
+    const realRoot = join(h.dir, 'real-root');
+    mkdirSync(realRoot);
+    const linkRoot = join(h.dir, 'linked-root');
+    symlinkSync(realRoot, linkRoot);
+    const res = runBashFile(installScript, [], {
+      ...h.env,
+      MAVEN_PREFIX_ROOT: linkRoot,
+    });
+    assert.equal(res.status, 1);
+    assert.match(res.stderr, /Refusing symlinked MAVEN_PREFIX_ROOT/);
+    assert.equal(existsSync(join(realRoot, TEST_VERSION)), false);
+  } finally {
+    h.cleanup();
+  }
+});
+
 test('workflow Set up Maven step uses preinstalled prefix with zero network and zero extraction under 1s', () => {
   const h = makeHarness({ curlBehavior: 'all-fail' });
   try {
@@ -463,7 +553,10 @@ test('workflow Set up Maven step falls back when preinstalled marker mismatches,
     mismatch.cleanup();
   }
 
-  // 2) Symlinked preinstalled directory is rejected and falls back to warm host cache.
+  // 2) Symlinked preinstalled directory is rejected and falls back to warm
+  // host cache. The target tree stays runner-writable so the writability
+  // gate rejects it under any uid (a root-run suite bypasses -w); the
+  // locked-down symlink rejection is pinned by the per-path matrix below.
   const symlinked = makeHarness({ curlBehavior: 'all-fail' });
   try {
     const install = runBashFile(installScript, [], {
@@ -538,6 +631,140 @@ test('workflow Set up Maven step fails closed and writes no cache when all sourc
         ),
       ),
       false,
+    );
+  } finally {
+    h.cleanup();
+  }
+});
+
+test('workflow Set up Maven step falls back when exactly one preinstalled path is writable or the core jar is missing', () => {
+  const jarRel = `lib/maven-core-${TEST_VERSION}.jar`;
+  // Each case locks down the whole installed tree, then violates exactly one
+  // gate condition so a removed guard cannot hide behind another one. The
+  // violating mode restores owner write, the same vector as the author's
+  // runner-writable case: under a non-root runner -w sees the owner bit,
+  // and under a root-run suite the step drops to uid 1000, which sees the
+  // group/world bits the fixture keeps for that purpose.
+  const cases = [
+    { rel: '', lockedMode: 0o555, violatingMode: 0o755 },
+    { rel: 'bin', lockedMode: 0o555, violatingMode: 0o755 },
+    { rel: 'bin/mvn', lockedMode: 0o555, violatingMode: 0o755 },
+    { rel: '.sha512', lockedMode: 0o444, violatingMode: 0o644 },
+    { rel: 'lib', lockedMode: 0o555, violatingMode: 0o755 },
+    { rel: jarRel, lockedMode: 0o444, violatingMode: 0o644 },
+    { rel: jarRel, remove: true },
+    // A locked tree reached through a symlink can only be rejected by the
+    // leaf symlink guard.
+    { rel: '', symlink: true },
+  ];
+  const isRoot = typeof process.getuid === 'function' && process.getuid() === 0;
+  for (const { rel, lockedMode, violatingMode, remove, symlink } of cases) {
+    const h = makeHarness({
+      curlBehavior: 'central-only-ok',
+      stubUid: '1000',
+    });
+    try {
+      const install = runBashFile(installScript, [], h.env);
+      assert.equal(install.status, 0, install.stderr);
+      const dest = join(h.prefixRoot, TEST_VERSION);
+      lockDownPreinstalledForNonRoot(dest);
+      const target = rel ? join(dest, rel) : dest;
+      if (remove) {
+        // A real non-root uid needs parent write access to unlink the jar.
+        chmodSync(join(dest, 'lib'), 0o755);
+        rmSync(target);
+      } else if (!symlink) {
+        // Owner write for a real non-root runner, group/world write for the
+        // dropped uid 1000 under a root-run suite.
+        chmodSync(target, violatingMode | 0o022);
+      }
+      writeFileSync(h.callsFile, '');
+
+      let preinstallDir;
+      if (symlink) {
+        preinstallDir = join(h.dir, 'linked-maven');
+        symlinkSync(dest, preinstallDir);
+      }
+      const extraEnv = preinstallDir
+        ? { MAVEN_PREINSTALL_DIR: preinstallDir }
+        : {};
+      // bash test -w consults the real euid and root can write anything, so
+      // an id stub alone would make every -w cell pass vacuously under a
+      // root-run suite; drop to a real non-root uid for the step there.
+      let step;
+      if (isRoot) {
+        chmodSync(h.dir, 0o755);
+        chmodSync(join(h.dir, 'bin'), 0o755);
+        for (const name of readdirSync(join(h.dir, 'bin'))) {
+          chmodSync(join(h.dir, 'bin', name), 0o755);
+        }
+        chmodSync(join(h.dir, 'fixture'), 0o755);
+        chmodSync(h.archive, 0o644);
+        chmodSync(h.runnerTemp, 0o777);
+        chmodSync(h.home, 0o777);
+        chmodSync(h.githubPath, 0o666);
+        chmodSync(h.callsFile, 0o666);
+        const stepScript = join(h.dir, 'workflow-maven-step.sh');
+        writeFileSync(stepScript, extractWorkflowMavenStep());
+        chmodSync(stepScript, 0o755);
+        step = spawnSync(
+          'setpriv',
+          [
+            '--reuid=1000',
+            '--regid=1000',
+            '--clear-groups',
+            'bash',
+            '--noprofile',
+            '--norc',
+            '-eo',
+            'pipefail',
+            stepScript,
+          ],
+          { env: { ...h.env, ...extraEnv }, encoding: 'utf8' },
+        );
+      } else {
+        step = runWorkflowMavenStep(h, extraEnv);
+      }
+      const label = symlink
+        ? 'symlinked locked prefix'
+        : remove
+          ? `removed ${rel}`
+          : `writable ${rel || 'prefix'}`;
+      assert.equal(step.status, 0, `${label}: ${step.stderr}`);
+      assert.doesNotMatch(step.stdout, /Using preinstalled Maven/, label);
+      assert.match(h.readCalls(), /repo\.maven\.apache\.org/, label);
+      assert.equal(
+        readFileSync(h.githubPath, 'utf8').trim(),
+        join(h.runnerTemp, `apache-maven-${TEST_VERSION}`, 'bin'),
+        label,
+      );
+
+      if (!symlink && !remove) {
+        chmodSync(target, lockedMode);
+      }
+    } finally {
+      h.cleanup();
+    }
+  }
+});
+
+test('workflow Set up Maven step falls through a corrupt HTTP 200 mirror to the next checksum-verified mirror', () => {
+  const h = makeHarness({ curlBehavior: 'central-corrupt-aliyun-ok' });
+  try {
+    const step = runWorkflowMavenStep(h);
+    assert.equal(step.status, 0, step.stderr);
+    const calls = h.readCalls();
+    assert.match(calls, /repo\.maven\.apache\.org/);
+    assert.match(calls, /maven\.aliyun\.com/);
+    assert.equal(
+      readFileSync(h.githubPath, 'utf8').trim(),
+      join(h.runnerTemp, `apache-maven-${TEST_VERSION}`, 'bin'),
+    );
+    assert.equal(
+      existsSync(
+        join(h.runnerTemp, `apache-maven-${TEST_VERSION}`, 'bin', 'mvn'),
+      ),
+      true,
     );
   } finally {
     h.cleanup();
