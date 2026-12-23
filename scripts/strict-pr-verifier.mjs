@@ -297,7 +297,7 @@ export function classifyChangedFiles(checkout, changedFiles) {
       (relPath.startsWith('packages/serve/src/') &&
         !relPath.startsWith('packages/serve/src/support/')) ||
       relPath.startsWith('packages/serve/src/support/serve/stat-cache-utils') ||
-      relPath === 'packages/cli/src/commands/serve.ts'
+      relPath === 'packages/serve/src/support/commands/serve.ts'
     ) {
       touchesServeRuntime = true;
     }

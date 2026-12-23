@@ -646,6 +646,8 @@ export function preparePortableSession(
     jsonl: messages.map((record) => JSON.stringify(record)).join('\n') + '\n',
     title,
     artifacts,
+    // Local registrations only. The manifest and exported JSONL stay pathless.
+    registeredArtifacts: journal.artifacts,
     ...(journal.incomplete && { artifactsIncomplete: true }),
   };
 }

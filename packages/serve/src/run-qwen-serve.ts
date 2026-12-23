@@ -2245,6 +2245,8 @@ export function currentServeFeaturesForRunQwenServe(
     // path (serve-features.ts) so the bootstrap `/capabilities` window doesn't
     // briefly under-report them.
     ...hostCapabilities,
+    localFileOpenAvailable:
+      hostCapabilities.localPathOpenAvailable && isLoopbackBind(opts.hostname),
     workspaceRuntimeAvailable,
     // The production wiring below always registers these, so the bootstrap
     // envelope must not under-report them either — the runtime envelope

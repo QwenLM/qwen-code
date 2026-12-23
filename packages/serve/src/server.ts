@@ -1323,6 +1323,10 @@ export function createServeApp(
     !sandboxed &&
     deps.createWorkspaceRuntime !== undefined &&
     (deps.gitWorkspaceCloneAvailable ?? isGitAvailable());
+  const localPathOpenAvailable =
+    deps.localPathOpenAvailable ?? isLocalPathOpenAvailable();
+  const localFileOpenAvailable =
+    !sandboxed && localPathOpenAvailable && isLoopbackBind(opts.hostname);
   const { languageCodes, currentServeFeatures, ...serveFeatures } =
     createServeFeatures({
       opts,
@@ -1481,8 +1485,8 @@ export function createServeApp(
           )
         );
       },
-      localPathOpenAvailable:
-        deps.localPathOpenAvailable ?? isLocalPathOpenAvailable(),
+      localPathOpenAvailable,
+      localFileOpenAvailable,
       localTerminalOpenAvailable:
         deps.localTerminalOpenAvailable ?? isLocalTerminalAvailable(),
       workspaceTrustHotReloadAvailable:
@@ -3499,6 +3503,8 @@ export function createServeApp(
     daemonEnv: daemonEnvAtBoot,
   });
   registerWorkspaceLocalOpenRoutes(app, {
+    localFileOpenAvailable,
+    trustedLoopbackMode,
     workspaceRegistry,
     mutate,
   });
