@@ -122,6 +122,7 @@ describe('Worker Gateway guard & regression pins', () => {
     let observeReply: Record<string, unknown> = { state: 'alive' };
     let observeStatus: unknown = 200;
     let provisionStatus: unknown = 200;
+    let probeStatus: unknown = 200;
     const seenProxyPaths: string[] = [];
 
     const worker = await connectSimulatedWorker({
@@ -166,6 +167,17 @@ describe('Worker Gateway guard & regression pins', () => {
             ...(observeStatus !== undefined ? { status: observeStatus } : {}),
             headers: { 'content-type': 'application/json' },
             body: JSON.stringify(observeReply),
+          };
+        }
+        if (req['kind'] === 'PROBE_DIR') {
+          return {
+            ...(probeStatus !== undefined ? { status: probeStatus } : {}),
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              allowed: true,
+              exists: true,
+              canonicalPath: '/home/alice/repo',
+            }),
           };
         }
         seenProxyPaths.push(String(req['path']));
@@ -213,8 +225,8 @@ describe('Worker Gateway guard & regression pins', () => {
 
     // Use a valid canonical root so these assertions fail purely on the worker status code.
     registerCanonicalRoot = '/home/alice/repo';
-    // Missing, non-integer, or out-of-range worker reply statuses fail closed to 502 instead of 200 or writeHead crash.
-    for (const badStatus of [undefined, 'bad', 999, 600, 400.5]) {
+    // Missing, non-integer, 3xx, or out-of-range worker reply statuses fail closed to 502 instead of 200 or writeHead crash.
+    for (const badStatus of [undefined, 'bad', 302, 999, 600, 400.5]) {
       registerStatus = badStatus;
       const clampedRes = await postJson(
         `${gateway.publicUrl}/v1/personal-workers/workspaces`,
@@ -239,6 +251,19 @@ describe('Worker Gateway guard & regression pins', () => {
       ).toBe('personal_worker_register_failed');
     }
     registerStatus = 200;
+
+    // Non-2xx PROBE_DIR replies fail closed with 502 personal_worker_probe_failed.
+    probeStatus = 502;
+    const badProbe = await postJson(
+      `${gateway.publicUrl}/v1/personal-workers/nodes/${nodeId}/probe-directory`,
+      { path: '/home/alice/repo' },
+      actorHeaders('tenant-g', 'alice', 'mgmt-secret'),
+    );
+    expect(badProbe.status).toBe(502);
+    expect((badProbe.json['error'] as Record<string, unknown>)['code']).toBe(
+      'personal_worker_probe_failed',
+    );
+    probeStatus = 200;
 
     // Hostile canonical roots returned by worker are rejected with 502.
     for (const badRoot of [
@@ -270,8 +295,13 @@ describe('Worker Gateway guard & regression pins', () => {
 
     // Provision handle A and verify __proto__ handle does not collide with it.
     const handleA = { requestId: 'proto-probe' };
-    // Missing or non-2xx worker provision statuses fail closed to 502.
-    for (const badProvisionStatus of [undefined, 502]) {
+    // Missing, non-2xx, or out-of-range worker provision statuses fail closed;
+    // 999 exercises the provision-specific 503 fallback rather than the 502 fallback.
+    for (const [badProvisionStatus, expectedStatus] of [
+      [undefined, 502],
+      [502, 502],
+      [999, 503],
+    ] as const) {
       provisionStatus = badProvisionStatus;
       const provFailed = await postJson(
         `${gateway.providerUrl}/provision`,
@@ -293,7 +323,7 @@ describe('Worker Gateway guard & regression pins', () => {
         },
         { Authorization: 'Bearer java-provider-secret' },
       );
-      expect(provFailed.status).toBe(502);
+      expect(provFailed.status).toBe(expectedStatus);
       expect(
         (provFailed.json['error'] as Record<string, unknown>)['code'],
       ).toBe('personal_worker_provision_failed');

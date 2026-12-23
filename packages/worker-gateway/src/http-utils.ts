@@ -85,6 +85,24 @@ const MAX_OUTGOING_HEADERS = 64;
 const MAX_OUTGOING_HEADER_VALUE_BYTES = 8 * 1024;
 const BLOCKED_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
+function isValidHeaderValue(value: string): boolean {
+  if (Buffer.byteLength(value, 'utf8') > MAX_OUTGOING_HEADER_VALUE_BYTES) {
+    return false;
+  }
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (
+      code === 0x09 ||
+      (code >= 0x20 && code <= 0x7e) ||
+      (code >= 0x80 && code <= 0xff)
+    ) {
+      continue;
+    }
+    return false;
+  }
+  return true;
+}
+
 export function filterOutgoingHeaders(
   headers: Readonly<Record<string, string>>,
 ): Record<string, string> {
@@ -102,12 +120,7 @@ export function filterOutgoingHeaders(
     ) {
       continue;
     }
-    if (
-      value.includes('\r') ||
-      value.includes('\n') ||
-      value.includes('\0') ||
-      Buffer.byteLength(value, 'utf8') > MAX_OUTGOING_HEADER_VALUE_BYTES
-    ) {
+    if (!isValidHeaderValue(value)) {
       continue;
     }
     out[lower] = value;
@@ -281,19 +294,7 @@ export function isValidConnectionId(value: string): boolean {
   if (value.length === 0 || value.length > 64) {
     return false;
   }
-  for (let i = 0; i < value.length; i++) {
-    const code = value.charCodeAt(i);
-    if (
-      code <= 0x1f ||
-      code === 0x7f ||
-      (code >= 0x80 && code <= 0x9f) ||
-      code === 0x2028 ||
-      code === 0x2029
-    ) {
-      return false;
-    }
-  }
-  return !/\p{C}/u.test(value);
+  return !/[\p{C}\u2028\u2029]/u.test(value);
 }
 
 export function isValidWorkerSuccessStatus(status: number): boolean {

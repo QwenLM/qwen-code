@@ -6,6 +6,7 @@
 
 import fs from 'node:fs';
 import http from 'node:http';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -106,6 +107,20 @@ describe('Worker Gateway audit pins (HTTP utils, WSS guards, long-poll status, C
     expect(Object.hasOwn(sanitized, 'x-crlf')).toBe(false);
     expect(sanitized['x-constructor']).toBe('allowed-x-constructor');
     expect(sanitized['x-ok']).toBe('ok');
+
+    // Header values Node rejects outside tab / 0x20-0x7E / 0x80-0xFF are dropped instead of crashing writeHead.
+    const specialValues = filterOutgoingHeaders({
+      'x-soh': 'bad\x01value',
+      'x-del': 'bad\x7fvalue',
+      'x-above-latin1': 'bad\u0100value',
+      'x-tab-ok': 'left\tright',
+      'x-latin1-ok': 'café',
+    });
+    expect(Object.hasOwn(specialValues, 'x-soh')).toBe(false);
+    expect(Object.hasOwn(specialValues, 'x-del')).toBe(false);
+    expect(Object.hasOwn(specialValues, 'x-above-latin1')).toBe(false);
+    expect(specialValues['x-tab-ok']).toBe('left\tright');
+    expect(specialValues['x-latin1-ok']).toBe('café');
   });
 
   it('rejects all Unicode control/format/separator characters in connectionId and parses reply statuses strictly', () => {
@@ -290,6 +305,70 @@ describe('Worker Gateway audit pins (HTTP utils, WSS guards, long-poll status, C
       req.end();
     });
     expect(payload.code).toBe('payload_too_large');
+    for (const ev of events) {
+      expect(payload.after[ev]).toBe(payload.before[ev]);
+    }
+  });
+
+  it('rejects chunked uploads destroyed mid-stream with request_aborted and cleans listeners', async () => {
+    const events = ['data', 'end', 'error', 'aborted', 'close'] as const;
+    let markObserved: (value: {
+      before: Record<string, number>;
+      after: Record<string, number>;
+      code?: unknown;
+    }) => void = () => {};
+    const observedPromise = new Promise<{
+      before: Record<string, number>;
+      after: Record<string, number>;
+      code?: unknown;
+    }>((resolve) => {
+      markObserved = resolve;
+    });
+    const server = await startHttpServer((req) => {
+      const before = Object.fromEntries(
+        events.map((ev) => [ev, req.listenerCount(ev)]),
+      );
+      void readBoundedBody(req, 1024).then(
+        () => {
+          markObserved({ before, after: before, code: 'unexpected_resolve' });
+        },
+        (error: unknown) => {
+          const after = Object.fromEntries(
+            events.map((ev) => [ev, req.listenerCount(ev)]),
+          );
+          markObserved({
+            before,
+            after,
+            code:
+              error && typeof error === 'object' && 'code' in error
+                ? (error as { code?: unknown }).code
+                : undefined,
+          });
+        },
+      );
+    });
+    cleanups.push(() => server.close());
+
+    const socket = net.connect(server.port, '127.0.0.1', () => {
+      socket.write(
+        'POST / HTTP/1.1\r\nHost: 127.0.0.1\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhe',
+      );
+      setTimeout(() => socket.destroy(), 20);
+    });
+    socket.on('error', () => {
+      // Client-side destroy produces expected socket errors.
+    });
+
+    const payload = await Promise.race([
+      observedPromise,
+      new Promise<never>((_resolve, reject) =>
+        setTimeout(
+          () => reject(new Error('readBoundedBody did not settle on abort')),
+          3000,
+        ),
+      ),
+    ]);
+    expect(payload.code).toBe('request_aborted');
     for (const ev of events) {
       expect(payload.after[ev]).toBe(payload.before[ev]);
     }
