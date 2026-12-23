@@ -42,8 +42,8 @@ function suffixMap(source, name) {
   );
   expect(match).not.toBeNull();
   const withoutComments = match[1]
-    .replace(/\/\/[^\n]*/g, '')
-    .replace(/\/\*[\s\S]*?\*\//g, '');
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/\/\/[^\n]*/g, '');
   const entries = [
     ...withoutComments.matchAll(
       /(?:^|,)\s*(?:'([^']+)'|"([^"]+)"|([A-Za-z_]\w*))\s*:\s*'([^']+)'/g,
@@ -71,6 +71,28 @@ describe('Web Shell build/serve compression contract parity', () => {
     );
     expect(buildSource).toContain('${filePath}${COMPANION_SUFFIXES.br}');
     expect(buildSource).toContain('${filePath}${COMPANION_SUFFIXES.gzip}');
+  });
+
+  it('extracts suffix maps past comments containing URLs or comment markers', () => {
+    const blockCommentUrl = `export const COMPANION_SUFFIXES = {
+  /* see https://example.com/suffixes for naming */
+  br: '.br',
+  gzip: '.gz',
+} as const;`;
+    expect(suffixMap(blockCommentUrl, 'COMPANION_SUFFIXES')).toEqual({
+      br: '.br',
+      gzip: '.gz',
+    });
+
+    const lineCommentMarkers = `const ENCODING_FILE_SUFFIX: Record<string, string> = {
+  // see https://example.com/suffixes /* note */
+  br: '.br',
+  gzip: '.gz',
+};`;
+    expect(suffixMap(lineCommentMarkers, 'ENCODING_FILE_SUFFIX')).toEqual({
+      br: '.br',
+      gzip: '.gz',
+    });
   });
 
   it('keeps the minimum compression size and managed HTML Brotli quality in sync', () => {
