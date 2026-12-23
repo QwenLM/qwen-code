@@ -92,9 +92,11 @@ export async function verifiedArtifactFile(
     return;
   const root = await realpath(config.storage.getProjectRoot());
   const file = path.resolve(root, relative);
+  const resolvedRelative = path.relative(root, file);
   if (
-    path.relative(root, file).startsWith('..') ||
-    path.isAbsolute(path.relative(root, file)) ||
+    resolvedRelative === '..' ||
+    resolvedRelative.startsWith(`..${path.sep}`) ||
+    path.isAbsolute(resolvedRelative) ||
     (await realpath(file)) !== file
   )
     return;
