@@ -9,7 +9,17 @@ import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
-import { execFileSync } from 'node:child_process';
+import { PassThrough } from 'node:stream';
+import {
+  exec,
+  execFile,
+  execFileSync,
+  execSync,
+  spawn,
+  spawnSync,
+} from 'node:child_process';
+import { promisify } from 'node:util';
+import archiver from 'archiver';
 import * as tar from 'tar';
 import {
   acquireLock,
@@ -59,6 +69,52 @@ vi.mock('node:fs', async (importOriginal) => {
       }
       return actual.rmSync(...args);
     },
+  };
+});
+
+// Records the command line of every process launch, whichever entry point
+// launches it, promisified exec and execFile included; each call still
+// delegates to the real function.
+const spawnedCommands = vi.hoisted(() => [] as string[]);
+vi.mock('node:child_process', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:child_process')>();
+  const { promisify } = await import('node:util');
+  const note = (args: readonly unknown[]) => {
+    const argv = Array.isArray(args[1]) ? args[1] : [];
+    spawnedCommands.push([args[0], ...argv].map(String).join(' '));
+  };
+  const record = <F extends (...args: never[]) => unknown>(launch: F): F => {
+    const recorded = (...args: Parameters<F>) => {
+      note(args);
+      return launch(...args);
+    };
+    const descriptors: Record<PropertyKey, PropertyDescriptor> =
+      Object.getOwnPropertyDescriptors(launch);
+    // exec and execFile define util.promisify.custom over the unwrapped
+    // function, so a copy of it would launch without being recorded.
+    const custom = descriptors[promisify.custom]?.value as
+      | ((...args: unknown[]) => unknown)
+      | undefined;
+    delete descriptors[promisify.custom];
+    Object.defineProperties(recorded, descriptors);
+    if (custom) {
+      Object.defineProperty(recorded, promisify.custom, {
+        value: (...args: unknown[]) => {
+          note(args);
+          return custom(...args);
+        },
+      });
+    }
+    return recorded as unknown as F;
+  };
+  return {
+    ...actual,
+    spawn: record(actual.spawn),
+    spawnSync: record(actual.spawnSync),
+    exec: record(actual.exec),
+    execSync: record(actual.execSync),
+    execFile: record(actual.execFile),
+    execFileSync: record(actual.execFileSync),
   };
 });
 
@@ -2100,6 +2156,153 @@ describe('standalone-update', () => {
         expect(fs.existsSync(parent)).toBe(false);
       },
     );
+  });
+
+  describe('Windows zip extraction', () => {
+    const filename = 'qwen-code-win-x64.zip';
+    const releaseManifest = JSON.stringify({
+      name: '@qwen-code/qwen-code',
+      target: 'win-x64',
+      version: '1.2.3',
+    });
+    let standaloneDir: string;
+
+    beforeEach(() => {
+      spawnedCommands.length = 0;
+      vi.stubEnv(
+        'QWEN_UPDATE_BASE_URL',
+        'https://downloads.example.com/qwen-code',
+      );
+      standaloneDir = path.join(tempDir, 'installed');
+      fs.mkdirSync(standaloneDir);
+      fs.writeFileSync(
+        path.join(standaloneDir, 'manifest.json'),
+        JSON.stringify({
+          name: '@qwen-code/qwen-code',
+          target: 'win-x64',
+          version: '0.1.0',
+        }),
+      );
+    });
+
+    async function zip(files: Record<string, string>): Promise<Buffer> {
+      const output = new PassThrough();
+      const chunks: Buffer[] = [];
+      output.on('data', (chunk: Buffer) => chunks.push(chunk));
+      const archive = archiver('zip');
+      archive.pipe(output);
+      for (const [name, content] of Object.entries(files)) {
+        // Release zips carry exec bits on the runtime. The extractor keeps
+        // the entry mode, and the Unix layout check needs 0o111 set.
+        archive.append(content, { name, mode: 0o755 });
+      }
+      const complete = new Promise<void>((resolve, reject) => {
+        output.on('end', resolve);
+        output.on('error', reject);
+        archive.on('error', reject);
+      });
+      await archive.finalize();
+      await complete;
+      return Buffer.concat(chunks);
+    }
+
+    function serveZip(archive: Buffer) {
+      const checksum = createHash('sha256').update(archive).digest('hex');
+      mockFetch.mockImplementation(async (url: string) => {
+        if (url.endsWith(`/${filename}`)) {
+          return new Response(new Uint8Array(archive));
+        }
+        if (url.endsWith('/SHA256SUMS')) {
+          return new Response(`${checksum}  ${filename}\n`);
+        }
+        return new Response('', { status: 404 });
+      });
+    }
+
+    function powerShellCommands() {
+      // pwsh is the PowerShell 7 executable; `cmd /c powershell ...` wraps it.
+      return spawnedCommands.filter((command) =>
+        /\b(?:powershell|pwsh)\b/i.test(command),
+      );
+    }
+
+    it('records launches through every child_process entry point', async () => {
+      // No such program exists, so nothing runs on any platform.
+      const command = 'qwen-test-missing-powershell';
+      const settled = (launch: (done: () => void) => void) =>
+        new Promise<void>((resolve) => launch(resolve));
+      await settled((done) => spawn(command).on('error', () => done()));
+      spawnSync(command);
+      await settled((done) => exec(command, () => done()));
+      expect(() => execSync(command, { stdio: 'ignore' })).toThrow();
+      await settled((done) => execFile(command, () => done()));
+      expect(() => execFileSync(command, { stdio: 'ignore' })).toThrow();
+      await expect(promisify(exec)(command)).rejects.toThrow();
+      await expect(promisify(execFile)(command)).rejects.toThrow();
+      expect(powerShellCommands()).toEqual(Array(8).fill(command));
+    });
+
+    it('counts pwsh and cmd-wrapped PowerShell launches', async () => {
+      await expect(
+        promisify(execFile)('qwen-test-missing-pwsh'),
+      ).rejects.toThrow();
+      await expect(
+        promisify(execFile)('qwen-test-missing-cmd', [
+          '/c',
+          'powershell -Command Expand-Archive',
+        ]),
+      ).rejects.toThrow();
+      expect(powerShellCommands()).toEqual([
+        'qwen-test-missing-pwsh',
+        'qwen-test-missing-cmd /c powershell -Command Expand-Archive',
+      ]);
+    });
+
+    it('extracts the release zip without spawning PowerShell', async () => {
+      serveZip(
+        await zip({
+          // Release zips (`zip -qr`) carry explicit directory entries; archiver
+          // writes a name ending in '/' as one, at mode 0o40755.
+          'qwen-code/': '',
+          'qwen-code/manifest.json': releaseManifest,
+          'qwen-code/node/node.exe': '',
+          'qwen-code/lib/cli-entry.js': '',
+        }),
+      );
+
+      // Reaching the cli.js check proves manifest.json and node/node.exe were
+      // extracted; the archive has no lib/cli.js, so nothing is executed.
+      await expect(
+        performStandaloneUpdate(standaloneDir, '1.2.3'),
+      ).rejects.toThrow(
+        /Smoke test failed: (?:CLI entry not found at|cli\.js not found)/,
+      );
+      expect(powerShellCommands()).toEqual([]);
+    });
+
+    it('rejects a zip entry that escapes the extraction directory', async () => {
+      const archive = await zip({
+        'qwen-code/manifest.json': releaseManifest,
+        'xx/evil': 'escaped',
+      });
+      // archiver strips a leading "../" from entry names, so write the
+      // traversal name over a placeholder of the same length.
+      serveZip(
+        Buffer.from(
+          archive.toString('latin1').replaceAll('xx/evil', '../evil'),
+          'latin1',
+        ),
+      );
+
+      // yauzl rejects the '../evil' name before extractZipArchive's own bound
+      // check runs, so the message does not show which layer caught it. The
+      // existsSync check is the end-to-end witness that nothing escaped.
+      await expect(
+        performStandaloneUpdate(standaloneDir, '1.2.3'),
+      ).rejects.toThrow('../evil');
+      expect(fs.existsSync(path.join(tempDir, 'evil'))).toBe(false);
+      expect(powerShellCommands()).toEqual([]);
+    });
   });
 
   describe('isSafeTarEntryPath', () => {
