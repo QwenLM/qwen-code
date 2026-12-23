@@ -55,6 +55,19 @@ describe('McpTransportPool reconnects', () => {
     expect(at).toHaveLength(8 + 120);
   });
 
+  it.each([401, 403])('retries a timeout for unpooled-%i', async (index) => {
+    const timeout = new Error(
+      `Timed out after 5000ms: unpooled spawn for srv::unpooled-${index}`,
+    );
+    const restore = vi
+      .fn()
+      .mockRejectedValueOnce(timeout)
+      .mockResolvedValue(true);
+    pool.reconnectLater('srv', HTTP, {}, restore);
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(restore).toHaveBeenCalledTimes(2);
+  });
+
   it('tries a stdio server three times', async () => {
     const { at, restore } = session(down);
     pool.reconnectLater('srv', STDIO, {}, restore);
@@ -164,6 +177,7 @@ describe('McpTransportPool reconnects', () => {
     ['a 401', new Error('Error POSTing to endpoint (HTTP 401)')],
     ['a 403', new Error('Error POSTing to endpoint (HTTP 403)')],
     ['a status without a message', Object.assign(new Error(), { status: 403 })],
+    ['an SDK HTTP error', Object.assign(new Error(), { code: 401 })],
     ['a budget refusal', new BudgetExhaustedError('srv', 1, 1)],
   ])('stops at %s', async (_, error) => {
     const first = session(() => Promise.reject(error));

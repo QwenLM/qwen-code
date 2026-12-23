@@ -46,10 +46,11 @@ const AUTH_STATUS_PATTERN = /(^|\D)40[13](\D|$)/;
 /** A 401 or 403, which stays until someone signs in or grants access. */
 export function isAuthError(error: unknown): boolean {
   const status = getErrorStatus(error);
-  return (
-    status === 401 ||
-    status === 403 ||
-    AUTH_STATUS_PATTERN.test(getErrorMessage(error))
+  if (status !== undefined) return status === 401 || status === 403;
+  const code = (error as { code?: unknown } | null)?.code;
+  if (code === 401 || code === 403) return true;
+  return /\b(?:HTTP(?:\/\S+)?\s+|status(?: code)?[:=]?\s*)40[13]\b|\b(?:401 Unauthorized|403 Forbidden)\b/i.test(
+    getErrorMessage(error),
   );
 }
 
