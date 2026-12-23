@@ -281,7 +281,7 @@ describe('one generated view activation', () => {
   });
 });
 
-describe('current applied parameter snapshots', () => {
+describe('current parameter snapshots', () => {
   it('returns not-ready before initialization without reading an unavailable surface', async () => {
     const h = harness();
     expect(h.controller.event(event)).toBe('ignored-not-ready');
@@ -314,8 +314,6 @@ describe('current applied parameter snapshots', () => {
     if (!result.ok) throw new Error('Expected a current snapshot.');
     expect(result.snapshot).toMatchObject({
       schemaVersion: 1,
-      appliedSequence: 1,
-      baseInputRevision: 0,
       inputRevision: 0,
       inputs,
     });
@@ -326,15 +324,15 @@ describe('current applied parameter snapshots', () => {
       Reflect.set(result.snapshot.inputs['rate'], 'value', 'altered'),
     ).toBe(false);
     h.surface.inputs.mockReturnValue({ rate: { value: '8', checked: false } });
-    expect(h.controller.captureSnapshot()).toEqual({
-      ok: false,
-      reason: 'dirty',
+    expect(h.controller.captureSnapshot()).toMatchObject({
+      ok: true,
+      snapshot: { inputRevision: 1, inputs: { rate: { value: '8' } } },
     });
-    expect(h.state().phase).toBe('dirty');
+    expect(h.state()).toMatchObject({ phase: 'ready', edited: true });
     expect(result.snapshot.inputs['rate'].value).toBe('7');
   });
 
-  it('keeps button-only edits dirty until a current handler completes', async () => {
+  it('captures an edit that no handler reacts to', async () => {
     const h = harness();
     await h.controller.receive(createShowResult(document));
     h.complete();
@@ -345,21 +343,34 @@ describe('current applied parameter snapshots', () => {
       reason: 'busy',
     });
     h.complete(2, 'unhandled');
-    expect(h.state().phase).toBe('dirty');
-    expect(h.controller.captureSnapshot()).toEqual({
-      ok: false,
-      reason: 'dirty',
+    expect(h.state()).toMatchObject({ phase: 'ready', edited: true });
+    expect(h.controller.captureSnapshot()).toMatchObject({
+      ok: true,
+      snapshot: { inputRevision: 1, inputs: { rate: { value: '8' } } },
+    });
+  });
+
+  it('does not count values set during initialization or clicks as edits', async () => {
+    const h = harness();
+    await h.controller.receive(createShowResult(document));
+    const restored = { rate: { value: '9', checked: false } };
+    h.surface.apply.mockImplementationOnce(() => {
+      h.surface.inputs.mockReturnValue(restored);
+      return { kind: 'applied', inputs: restored };
+    });
+    h.complete();
+    expect(h.state()).toMatchObject({ phase: 'ready', edited: false });
+    h.controller.event({ ...event, type: 'click' });
+    h.complete();
+    expect(h.state().edited).toBe(false);
+    const stepped = { rate: { value: '10', checked: false } };
+    h.surface.apply.mockImplementationOnce(() => {
+      h.surface.inputs.mockReturnValue(stepped);
+      return { kind: 'applied', inputs: stepped };
     });
     h.controller.event({ ...event, type: 'click' });
     h.complete();
-    expect(h.controller.captureSnapshot()).toMatchObject({
-      ok: true,
-      snapshot: {
-        appliedSequence: 3,
-        inputRevision: 1,
-        inputs: { rate: { value: '8' } },
-      },
-    });
+    expect(h.state().edited).toBe(true);
   });
 
   it('retains a valid candidate across same-value unhandled change notifications', async () => {
@@ -374,7 +385,7 @@ describe('current applied parameter snapshots', () => {
   });
 
   it.each(['applied', 'superseded'] as const)(
-    'does not promote a stale %s round or clear its notice on an unhandled reply',
+    'keeps the notice of a stale %s round on an unhandled reply',
     async (kind) => {
       const h = harness();
       await h.controller.receive(createShowResult(document));
@@ -392,10 +403,10 @@ describe('current applied parameter snapshots', () => {
       const lastUpdate = kind === 'applied' ? 'outdated' : 'superseded';
       expect(h.state()).toMatchObject({ lastUpdate, viewAvailable: true });
       h.complete(3, 'unhandled');
-      expect(h.state()).toMatchObject({ phase: 'dirty', lastUpdate });
-      expect(h.controller.captureSnapshot()).toEqual({
-        ok: false,
-        reason: 'dirty',
+      expect(h.state()).toMatchObject({ phase: 'ready', lastUpdate });
+      expect(h.controller.captureSnapshot()).toMatchObject({
+        ok: true,
+        snapshot: { inputs: newer },
       });
       h.controller.event({ ...event, type: 'click' });
       h.complete();
@@ -406,7 +417,7 @@ describe('current applied parameter snapshots', () => {
     },
   );
 
-  it('distinguishes ABA edits from a same-value trailing notification', async () => {
+  it('counts an edit that returns to the original value', async () => {
     const h = harness();
     await h.controller.receive(createShowResult(document));
     h.complete();
@@ -417,15 +428,9 @@ describe('current applied parameter snapshots', () => {
     expect(h.controller.event(event)).toBe('coalesced');
     h.complete(2);
     h.complete(3, 'unhandled');
-    expect(h.controller.captureSnapshot()).toEqual({
-      ok: false,
-      reason: 'dirty',
-    });
-    h.controller.event({ ...event, type: 'click' });
-    h.complete();
     expect(h.controller.captureSnapshot()).toMatchObject({
       ok: true,
-      snapshot: { baseInputRevision: 2, inputRevision: 2, inputs },
+      snapshot: { inputRevision: 2, inputs },
     });
   });
 
@@ -442,7 +447,7 @@ describe('current applied parameter snapshots', () => {
     h.complete();
     expect(h.controller.captureSnapshot()).toMatchObject({
       ok: true,
-      snapshot: { baseInputRevision: 0, inputRevision: 1, inputs: normalized },
+      snapshot: { inputRevision: 1, inputs: normalized },
     });
     expect(h.worker.postMessage.mock.lastCall![0].inputs).toEqual(inputs);
   });
@@ -476,9 +481,9 @@ describe('current applied parameter snapshots', () => {
       snapshot: { inputRevision: 1 },
     });
     h.surface.inputs.mockReturnValue(inputs);
-    expect(h.controller.captureSnapshot()).toEqual({
-      ok: false,
-      reason: 'dirty',
+    expect(h.controller.captureSnapshot()).toMatchObject({
+      ok: true,
+      snapshot: { inputRevision: 2, inputs },
     });
   });
 
@@ -501,20 +506,15 @@ describe('current applied parameter snapshots', () => {
     for (let sequence = 3; sequence <= 18; sequence++)
       h.complete(sequence, 'unhandled');
     expect(h.worker.postMessage).toHaveBeenCalledTimes(18);
-    expect(h.controller.captureSnapshot()).toEqual({
-      ok: false,
-      reason: 'dirty',
-    });
-    h.controller.event({ ...event, type: 'click' });
-    h.complete();
     expect(h.controller.captureSnapshot()).toMatchObject({
       ok: true,
+      snapshot: { inputs: { rate: { value: '9' } } },
       rejectedEvents: 1,
     });
     expect(h.state()).toMatchObject({ phase: 'ready', rejectedEvents: 1 });
   });
 
-  it('makes a validated but superseded initialization visible without a current candidate', async () => {
+  it('makes a validated but superseded initialization visible', async () => {
     const h = harness();
     await h.controller.receive(createShowResult(document));
     const newer = { rate: { value: '8', checked: false } };
@@ -522,13 +522,13 @@ describe('current applied parameter snapshots', () => {
     h.surface.apply.mockReturnValueOnce({ kind: 'superseded', inputs: newer });
     h.complete();
     expect(h.state()).toMatchObject({
-      phase: 'dirty',
+      phase: 'ready',
       viewAvailable: true,
       lastUpdate: 'superseded',
     });
-    expect(h.controller.captureSnapshot()).toEqual({
-      ok: false,
-      reason: 'dirty',
+    expect(h.controller.captureSnapshot()).toMatchObject({
+      ok: true,
+      snapshot: { inputs: newer },
     });
   });
 
