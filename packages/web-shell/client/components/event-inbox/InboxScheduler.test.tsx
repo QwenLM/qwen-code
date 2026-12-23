@@ -8,6 +8,7 @@
 import type * as Sdk from '@qwen-code/sdk/daemon';
 import { useState } from 'react';
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -952,6 +953,6 @@ describe('InboxScheduler', () => {
     });
     expect(partitioned.active).toEqual([]);
     expect(partitioned.snoozed).toHaveLength(1);
-    clearCaseWake('alpha', 'wake-stale');
+    act(() => clearCaseWake('alpha', 'wake-stale'));
   });
 });

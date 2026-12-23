@@ -253,12 +253,20 @@ export function InboxScheduler({
         latest = candidate;
       }
     };
-    for (const candidate of decisions?.cases ?? []) consider(candidate);
+    if (decisions?.available) {
+      for (const candidate of decisions.cases) consider(candidate);
+    }
     if (!useSnapshotDecisions) {
       for (const candidate of page?.items ?? []) consider(candidate);
     }
     return latest;
-  }, [decisions?.cases, item, page?.items, useSnapshotDecisions]);
+  }, [
+    decisions?.available,
+    decisions?.cases,
+    item,
+    page?.items,
+    useSnapshotDecisions,
+  ]);
   const { groups, allGroups, snoozed, resolvedWakes } = useMemo(() => {
     const raw = useSnapshotDecisions
       ? (decisions?.cases ?? [])
