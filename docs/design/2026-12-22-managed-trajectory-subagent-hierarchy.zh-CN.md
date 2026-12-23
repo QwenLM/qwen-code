@@ -43,7 +43,7 @@
 - 并行读取 `provider.getTranscript(childSessionId, { limit: 100 })` 与（开启 `modelStats` 时的）`readManagedTrajectoryStats(provider, childSessionId)`；若子转录含工具调用且开启 `toolTiming`，再读取 `readToolTimings(provider, childSessionId, ..., pageBudget = 2)`。
 - `listAgentTrace`、`tasks.get` 或任一子会话读取失败时优雅降级，绝不拖垮父会话轨迹页。
 - 仅在具体父发起调用的工具帧（`tool_call` / `tool_call_update`）上标记 `_meta.subagentType = label`，使另一回合复用同一原始 `callId` 的工具不会获得该标签；子工具行本身不标记 `subagentType`，从而保留 `read_file`、`edit`、`run_shell_command` 各自的图标。
-- 标签清洗会折叠空白、去除 `#`（防止破坏 `promptId` 分隔）、截断至 48 字符，缺省回退为 `'workflow'` 或 `'subagent'`；若 `${label}-${parentCallId}` 的任意连字符后缀与同页其他 `parentCallId` 冲突，则将标签中的 `-` 替换为空格，保证 `resolveParentTool` 数学上无歧义。
+- 标签清洗会折叠空白、去除 `#`（防止破坏 `promptId` 分隔）、截断至 48 字符，缺省回退为 `'workflow'` 或 `'subagent'`；若 `${label}-${parentCallId}` 的任意连字符后缀与同页其他 `parentCallId` 冲突，则将标签中的 `-` 替换为空格，保证 `resolveParentTool` 的同页后缀无歧义。只存在于其他已加载页的调用 ID 在投影时不可知，由 `resolveParentTool` 以「当前回合优先、候选有歧义即跳过」兜底（见第 3 节）。
 - 为子会话转录事件统一标记 `_meta.parentToolCallId = parentCallId`：
   - **跳过** `'accepted'` 与 `'user_shell'`，避免子提示词在父轨迹中打开虚假的顶层回合（`sdk-protocol` 对 `user` 块忽略 `parentToolCallId`）。
   - **保留** `assistant_delta`、`assistant_thought`、`context_compacted` 以及 `tool_requested` / `tool_started` / `tool_completed`。
@@ -57,7 +57,7 @@
 
 ### 3. 共享轨迹与工具详情调整
 
-- **`buildTrajectory.ts`**：当前回合工具查找按用户回合重置，使不同回合复用同一原始 `callId` 时各自解析到自己的具体工具行（标签、计时、子引用与汇总），同时保留同回合重复调用 ID 的首写语义。若当前回合找不到子代理父调用 ID（例如后台代理的遥测在新用户回合之后才到达），会回退到整个窗口中唯一的匹配工具行；若该调用 ID 在窗口内复用产生歧义，则跳过关联。延迟到达的 depth=1 子工具计数也使用同一回退。`addToolTiming` 改为读取 `timing.subagentId ?? subagentIdFromPromptId(timing.promptId)`（与 `addRequest` 对齐），即使 `parentCallId` 含 `#` 也能正确归属子代理工具计时。子代理工具数按「depth=1 子工具块 ∪ 子工具计时帧」并按父行 + 子调用 ID 去重累加，因此缺失实测耗时的子工具仍计数一次且保持未知耗时，不会显示 `0 tools`。
+- **`buildTrajectory.ts`**：当前回合工具查找按用户回合重置，使不同回合复用同一原始 `callId` 时各自解析到自己的具体工具行（标签、计时、子引用与汇总），同时保留同回合重复调用 ID 的首写语义。若当前回合找不到子代理父调用 ID（例如后台代理的遥测在新用户回合之后才到达），会回退到整个窗口中唯一的匹配工具行；若该调用 ID 在窗口内复用产生歧义，则跳过关联。延迟到达的 depth=1 子工具计数、以及比工具块晚一个或多个回合才到达的工具计时帧 / 工具阶段帧，都使用同一「窗口感知」查找，使迟到帧仍能量到自己那一行而不是被丢弃。由 `<label>-<parentCallId>` 反解父调用时，**所有**连字符后缀先整体对当前回合匹配，任一后缀都不得在此之前抢占更早页的行；若多个后缀候选命中（任一范围内），则跳过归属，因此恰好拼成另一页调用 ID 的标签后缀不会抢走子代理。`addToolTiming` 改为读取 `timing.subagentId ?? subagentIdFromPromptId(timing.promptId)`（与 `addRequest` 对齐），即使 `parentCallId` 含 `#` 也能正确归属子代理工具计时。子代理工具数按「depth=1 子工具块 ∪ 子工具计时帧」并按父行 + 子调用 ID 去重累加，因此缺失实测耗时的子工具仍计数一次且保持未知耗时，不会显示 `0 tools`。
 - **`buildTrajectoryLayout.ts`**：仅当行 `depth > 0` 且无父引用，或父引用缺失、歧义、成环时才标记未解析。子行的父工具已唯一解析时，不因该回合没有可折叠的主请求行而误报“找不到父调用”。
 - **`summarizeTrajectory.ts`**：仅在存在 `depth > 0` 行时记录可选字段 `subagentRequestCount` 与 `subagentRequestFailures`，使 `applyTrajectorySummarySupplement` 用权威主会话请求数与主会话行数比较（而非主 + 子之和），并在合并时保留投影出的子代理请求数与失败数。
 - **`managed-tool-details.ts` 与 `ManagedTrajectoryView.tsx`**：`managedToolDetailsLoader` 直接从行上持久化的作用域段标识（`managed-child:item:<session>:<item>`）解码子会话与原始 `itemId`，不再依赖受窗口大小限制的目标映射。点击任意 `depth = 1` 子工具行即可按需加载其持久化入参、输出、Diff 与 Shell 结果；畸形或无法解析的合成 `managed-child:` ID 直接返回空，绝不向父会话发请求。
@@ -79,4 +79,4 @@
 6. 当主会话 `recent[]` 被截断且同时存在投影子代理请求时，`applyTrajectorySummarySupplement` 同时保留权威主会话请求数/时长与子代理请求数/失败数。
 7. `listAgentTrace`、`tasks.get` 或任一子会话读取失败/缺失时优雅降级，不影响父会话轨迹正常渲染。
 8. 子行的父工具已唯一解析时，即使该回合没有主请求行（例如父会话统计读取失败），也不会误报“找不到父调用”；真正缺失、歧义、成环或无父引用的 `depth > 0` 行仍显示提示。
-9. 后台子代理在后续用户回合之后才到达的请求/工具遥测，仍能归属到更早回合中唯一的启动工具（requests、tools、requestMs 与子行父引用），而窗口内复用产生歧义的调用 ID 会跳过关联。
+9. 后台子代理在后续用户回合之后才到达的请求/工具遥测，仍能归属到更早回合中唯一的启动工具（requests、tools、requestMs 与子行父引用），而窗口内复用产生歧义的调用 ID 会跳过关联。比工具块晚更多回合到达的工具计时帧 / 工具阶段帧仍能量到该行；恰好拼成另一页调用 ID 的标签后缀不会抢走子代理——当前回合的父调用优先，多个后缀候选命中时跳过归属。

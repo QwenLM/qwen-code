@@ -162,23 +162,34 @@ export function buildTrajectory(
   const resolveParentTool = (
     subagentId: string,
   ): { callId: string; rowIndex: number } | undefined => {
+    const candidates: string[] = [];
     for (
       let i = subagentId.indexOf('-');
       i >= 0;
       i = subagentId.indexOf('-', i + 1)
     ) {
-      const candidate = subagentId.slice(i + 1);
-      const inTurn = toolRowsInCurrentTurnByCallId.get(candidate);
-      if (inTurn !== undefined) return { callId: candidate, rowIndex: inTurn };
-      const acrossWindow = toolRowsAcrossWindowByCallId.get(candidate);
-      if (acrossWindow !== undefined && acrossWindow.length > 0) {
-        if (acrossWindow.length === 1) {
-          return { callId: candidate, rowIndex: acrossWindow[0]! };
-        }
-        return undefined;
-      }
+      candidates.push(subagentId.slice(i + 1));
     }
-    return undefined;
+    // A label's hyphen suffix can spell a call id that only exists on another
+    // page, so every suffix is tried against the current turn before any of
+    // them may claim an older row.
+    const inTurn = candidates.filter((callId) =>
+      toolRowsInCurrentTurnByCallId.has(callId),
+    );
+    if (inTurn.length > 1) return undefined;
+    if (inTurn.length === 1) {
+      const callId = inTurn[0]!;
+      return { callId, rowIndex: toolRowsInCurrentTurnByCallId.get(callId)! };
+    }
+    const acrossWindow = candidates.filter(
+      (callId) => (toolRowsAcrossWindowByCallId.get(callId)?.length ?? 0) > 0,
+    );
+    if (acrossWindow.length !== 1) return undefined;
+    const callId = acrossWindow[0]!;
+    const rowsForCall = toolRowsAcrossWindowByCallId.get(callId)!;
+    return rowsForCall.length === 1
+      ? { callId, rowIndex: rowsForCall[0]! }
+      : undefined;
   };
 
   const countSubagentTool = (
@@ -275,7 +286,7 @@ export function buildTrajectory(
         countSubagentTool(parent.rowIndex, timing.callId);
       }
     }
-    const row = rows[toolRowsInCurrentTurnByCallId.get(timing.callId) ?? -1];
+    const row = rows[resolveToolRowByCallId(timing.callId) ?? -1];
     if (row?.kind !== 'tool' || row.timing !== undefined) return;
     // A subagent's call id can repeat a main-session one, and the frame cannot
     // say which it is beyond its prompt id — so both the tool name and the side
@@ -312,7 +323,7 @@ export function buildTrajectory(
   const addToolPhase = (
     entry: Extract<TrajectoryEntry, { kind: 'toolPhase' }>,
   ) => {
-    const row = rows[toolRowsInCurrentTurnByCallId.get(entry.callId) ?? -1];
+    const row = rows[resolveToolRowByCallId(entry.callId) ?? -1];
     if (row?.kind !== 'tool' || row.depth > 0) return;
     if (
       entry.toolName !== undefined &&

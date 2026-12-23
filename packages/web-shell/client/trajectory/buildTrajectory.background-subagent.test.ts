@@ -233,4 +233,129 @@ describe('buildTrajectory background subagents across turns', () => {
     expect(childRequest?.turnIndex).toBe(2);
     expect(childRequest?.parentToolCallId).toBe('call_shared');
   });
+
+  it('attaches a background child tool timing frame that arrives a turn after the child block', () => {
+    const promptId = backgroundPromptId('worker-call_parent');
+    const trajectory = buildTrajectory([
+      block(textBlock('user')),
+      block(toolBlock('call_parent', { toolName: 'agent' })),
+      block(textBlock('user', { text: 'second turn' })),
+      block(
+        toolBlock('call_child', {
+          parentToolCallId: 'call_parent',
+          toolName: 'read_file',
+        }),
+      ),
+      block(textBlock('user', { text: 'third turn' })),
+      requestTiming({ promptId, durationMs: 100 }),
+      toolTiming('call_child', { promptId, durationMs: 20 }),
+    ]);
+
+    const childTool = toolRow(trajectory.rows, 'call_child');
+    expect(childTool.turnIndex).toBe(2);
+    expect(childTool.timing?.durationMs).toBe(20);
+    expect(toolRow(trajectory.rows, 'call_parent').subagentSummary).toEqual({
+      requests: 1,
+      tools: 1,
+      requestMs: 100,
+    });
+  });
+
+  it('attaches a main-session tool phase frame that arrives after a later user turn', () => {
+    const traceId = 'a'.repeat(32);
+    const trajectory = buildTrajectory([
+      block(textBlock('user')),
+      block(toolBlock('call_main')),
+      block(textBlock('user', { text: 'next turn' })),
+      {
+        kind: 'toolPhase',
+        callId: 'call_main',
+        toolName: 'read_file',
+        phaseBreakdown: { approvalWaitMs: 5 },
+        traceId,
+      },
+    ]);
+
+    const row = toolRow(trajectory.rows, 'call_main');
+    expect(row.turnIndex).toBe(1);
+    expect(row.phaseBreakdown).toEqual({ approvalWaitMs: 5 });
+    expect(row.traceId).toBe(traceId);
+  });
+
+  it('prefers the current-turn parent over a longer suffix that only exists on an older page', () => {
+    const promptId = backgroundPromptId('my-worker-call_1');
+    const trajectory = buildTrajectory([
+      block(textBlock('user')),
+      block(toolBlock('worker-call_1', { toolName: 'read_file' })),
+      block(textBlock('user', { text: 'next turn' })),
+      block(toolBlock('call_1', { toolName: 'agent' })),
+      requestTiming({ promptId, durationMs: 200 }),
+      block(
+        toolBlock('call_child', {
+          parentToolCallId: 'call_1',
+          toolName: 'read_file',
+        }),
+      ),
+    ]);
+
+    expect(
+      toolRow(trajectory.rows, 'worker-call_1').subagentSummary,
+    ).toBeUndefined();
+    expect(toolRow(trajectory.rows, 'call_1').subagentSummary).toEqual({
+      requests: 1,
+      tools: 1,
+      requestMs: 200,
+    });
+    const childRequest = trajectory.rows.find(
+      (row): row is TrajectoryRequestRow =>
+        row.kind === 'request' && row.depth === 1,
+    );
+    expect(childRequest?.parentToolCallId).toBe('call_1');
+  });
+
+  it('resolves the current-turn parent when a longer suffix is ambiguous across the window', () => {
+    const promptId = backgroundPromptId('my-worker-call_1');
+    const trajectory = buildTrajectory([
+      block(textBlock('user')),
+      block(toolBlock('worker-call_1', { toolName: 'read_file' })),
+      block(textBlock('user')),
+      block(toolBlock('worker-call_1', { toolName: 'read_file' })),
+      block(textBlock('user')),
+      block(toolBlock('call_1', { toolName: 'agent' })),
+      requestTiming({ promptId, durationMs: 200 }),
+    ]);
+
+    const older = trajectory.rows.filter(
+      (row): row is TrajectoryToolRow =>
+        row.kind === 'tool' && row.block.toolCallId === 'worker-call_1',
+    );
+    expect(older).toHaveLength(2);
+    expect(older.every((row) => row.subagentSummary === undefined)).toBe(true);
+    expect(toolRow(trajectory.rows, 'call_1').subagentSummary).toEqual({
+      requests: 1,
+      tools: 0,
+      requestMs: 200,
+    });
+  });
+
+  it('skips attribution when two suffix candidates each match a different older-page call', () => {
+    const promptId = backgroundPromptId('my-worker-call_1');
+    const trajectory = buildTrajectory([
+      block(textBlock('user')),
+      block(toolBlock('worker-call_1', { toolName: 'read_file' })),
+      block(toolBlock('call_1', { toolName: 'agent' })),
+      block(textBlock('user', { text: 'next turn' })),
+      requestTiming({ promptId, durationMs: 200 }),
+    ]);
+
+    expect(
+      toolRow(trajectory.rows, 'worker-call_1').subagentSummary,
+    ).toBeUndefined();
+    expect(toolRow(trajectory.rows, 'call_1').subagentSummary).toBeUndefined();
+    const childRequest = trajectory.rows.find(
+      (row): row is TrajectoryRequestRow =>
+        row.kind === 'request' && row.depth === 1,
+    );
+    expect(childRequest?.parentToolCallId).toBeUndefined();
+  });
 });
