@@ -42,16 +42,16 @@ import {
   deterministicPromptId,
   deterministicTurnId,
   estimateRecordPublicExtraBytes,
+  HotOpenToolCallTracker,
   MAX_HOT_TOOL_RESULT_BYTES,
   MAX_IMPORTED_TITLE_BYTES,
   MAX_TURN_INPUT_JSON_BYTES,
+  mergeClosedDanglingToolCalls,
   normalizeHotMessageRecord,
   normalizeSourceCompactionRecord,
   normalizeTimestamp,
   PublicTurnProjector,
-  trackOpenFunctionCalls,
   truncateUtf8ByBytes,
-  type DanglingToolCall,
   type ImportedPublicMessage,
   type ImportedPublicTurn,
   type ImportedWebShellToolDetails,
@@ -63,10 +63,13 @@ export {
   deterministicPromptId,
   deterministicTurnId,
   MAX_ATTACHMENT_MIME_TYPE_BYTES,
+  MAX_HOT_OPEN_TOOL_CALLS_BYTES,
+  MAX_HOT_OPEN_TOOL_CALLS_PER_TURN,
   MAX_HOT_TOOL_RESULT_BYTES,
   MAX_IMPORTED_ATTACHMENTS_PER_MESSAGE,
   MAX_IMPORTED_MESSAGE_BYTES,
   MAX_IMPORTED_TITLE_BYTES,
+  MAX_TOOL_IDENTIFIER_BYTES,
   MAX_TOOL_INPUT_BYTES,
   MAX_TOOL_PREVIEW_BYTES,
   MAX_TOOL_PREVIEW_LINES,
@@ -154,7 +157,9 @@ export interface SessionImportReport {
 
 export interface SessionImportPriorCounts {
   readonly truncatedDisplayItems?: number;
+  readonly truncatedDisplayTurns?: number;
   readonly closedDanglingToolCalls?: number;
+  readonly closedDanglingToolCallsByTurn?: Readonly<Record<number, number>>;
 }
 
 export interface ImportedPublicBatch {
@@ -164,6 +169,7 @@ export interface ImportedPublicBatch {
   readonly messages: readonly ImportedPublicMessage[];
   readonly toolDetails: Readonly<Record<string, ImportedWebShellToolDetails>>;
   readonly truncatedDisplayItems: number;
+  readonly truncatedDisplayTurns: number;
   readonly closedDanglingToolCalls: number;
 }
 
@@ -1286,6 +1292,8 @@ export async function planManagedSessionJsonlImport(
     const turnDisplayTruncatedTurns = new Set<number>();
     const publicDanglingByTurn = new Map<number, number>();
     const hotDanglingByTurn = new Map<number, number>();
+    const hotOverflowDanglingByTurn = new Map<number, number>();
+    let firstStreamedPublicTurn = totalTurns;
 
     const loadEntries = (
       entryIndices: readonly number[],
@@ -1321,6 +1329,9 @@ export async function planManagedSessionJsonlImport(
             batchIndex + 1 < publicBatchCount
               ? batchTurnStarts[batchIndex + 1]!
               : totalTurns;
+          if (turnStart < firstStreamedPublicTurn) {
+            firstStreamedPublicTurn = turnStart;
+          }
           const projectedTurns: ImportedPublicTurn[] = [];
           const projectedMessages: ImportedPublicMessage[] = [];
           const projectedToolDetails: Record<
@@ -1328,6 +1339,7 @@ export async function planManagedSessionJsonlImport(
             ImportedWebShellToolDetails
           > = {};
           let batchTruncatedDisplayItems = 0;
+          let batchTruncatedDisplayTurns = 0;
           let batchClosedDanglingToolCalls = 0;
 
           // Stream entries across [turnStart, turnEnd) in <= 2 MiB sub-windows
@@ -1346,6 +1358,7 @@ export async function planManagedSessionJsonlImport(
             }
             if (projected.turnDisplayTruncated) {
               turnDisplayTruncatedTurns.add(t);
+              batchTruncatedDisplayTurns += 1;
             } else {
               turnDisplayTruncatedTurns.delete(t);
             }
@@ -1427,6 +1440,7 @@ export async function planManagedSessionJsonlImport(
             messages: projectedMessages,
             toolDetails: projectedToolDetails,
             truncatedDisplayItems: batchTruncatedDisplayItems,
+            truncatedDisplayTurns: batchTruncatedDisplayTurns,
             closedDanglingToolCalls: batchClosedDanglingToolCalls,
           };
         }
@@ -1509,7 +1523,7 @@ export async function planManagedSessionJsonlImport(
         // raw or normalized records in memory.
         let curTurn = hotStartTurnIndex;
         let curEntryOffset = curTurn < totalTurns ? firstHotTurnEntryOffset : 0;
-        let openCalls = new Map<string, DanglingToolCall>();
+        const openCalls = new HotOpenToolCallTracker();
 
         while (curTurn < totalTurns) {
           streamOptions?.signal?.throwIfAborted();
@@ -1556,7 +1570,7 @@ export async function planManagedSessionJsonlImport(
                       ? maxHotToolResultBytes
                       : Number.MAX_SAFE_INTEGER,
                 });
-                trackOpenFunctionCalls(normalized, openCalls);
+                openCalls.track(normalized);
                 const item = emit(normalized);
                 if (item) yield item;
               }
@@ -1575,10 +1589,16 @@ export async function planManagedSessionJsonlImport(
               windowCursor += 1;
             }
 
-            // Close any dangling functionCall in this hot turn so LLM API
-            // history invariants hold on subsequent turns.
+            // Close tracked dangling functionCalls in this hot turn so LLM API
+            // history invariants hold on subsequent turns while keeping closure
+            // size bounded.
+            if (openCalls.overflowCalls > 0) {
+              hotOverflowDanglingByTurn.set(curTurn, openCalls.overflowCalls);
+            } else {
+              hotOverflowDanglingByTurn.delete(curTurn);
+            }
             if (openCalls.size > 0) {
-              const danglingCalls = [...openCalls.values()];
+              const danglingCalls = openCalls.values();
               hotDanglingByTurn.set(curTurn, danglingCalls.length);
               const syntheticClose = buildSyntheticDanglingToolResultRecord({
                 targetSessionId: options.targetSessionId,
@@ -1612,7 +1632,7 @@ export async function planManagedSessionJsonlImport(
             const settledItem = emit(normalizedResult);
             if (settledItem) yield settledItem;
 
-            openCalls = new Map<string, DanglingToolCall>();
+            openCalls.reset();
             curTurn += 1;
             curEntryOffset = 0;
             if (windowCursor >= windowEntries.length) {
@@ -1645,31 +1665,32 @@ export async function planManagedSessionJsonlImport(
         for (const count of truncatedByTurn.values()) {
           truncatedDisplayItems += count;
         }
-        let closedDanglingToolCalls = Math.max(
-          0,
-          priorCounts?.closedDanglingToolCalls ?? 0,
-        );
-        if (priorCounts !== undefined) {
-          for (const count of publicDanglingByTurn.values()) {
-            closedDanglingToolCalls += count;
-          }
-        } else {
-          const allTurnKeys = new Set<number>([
-            ...publicDanglingByTurn.keys(),
-            ...hotDanglingByTurn.keys(),
-          ]);
-          for (const turnIdx of allTurnKeys) {
-            closedDanglingToolCalls += Math.max(
-              publicDanglingByTurn.get(turnIdx) ?? 0,
-              hotDanglingByTurn.get(turnIdx) ?? 0,
-            );
-          }
-        }
+        const closedDanglingToolCalls = mergeClosedDanglingToolCalls({
+          publicDanglingByTurn,
+          hotDanglingByTurn,
+          firstStreamedPublicTurn,
+          priorClosedDanglingToolCalls: priorCounts?.closedDanglingToolCalls,
+          priorClosedDanglingByTurn: priorCounts?.closedDanglingToolCallsByTurn,
+          hasPriorCounts: priorCounts !== undefined,
+        });
         const reportDiagnostics = [...diagnostics.values()];
-        if (turnDisplayTruncatedTurns.size > 0) {
+        const totalTurnDisplayTruncated =
+          Math.max(0, priorCounts?.truncatedDisplayTurns ?? 0) +
+          turnDisplayTruncatedTurns.size;
+        if (totalTurnDisplayTruncated > 0) {
           reportDiagnostics.push({
             code: 'turn_display_truncated',
-            count: turnDisplayTruncatedTurns.size,
+            count: totalTurnDisplayTruncated,
+          });
+        }
+        let totalHotOverflowDangling = 0;
+        for (const count of hotOverflowDanglingByTurn.values()) {
+          totalHotOverflowDangling += count;
+        }
+        if (totalHotOverflowDangling > 0) {
+          reportDiagnostics.push({
+            code: 'hot_dangling_tool_calls_truncated',
+            count: totalHotOverflowDangling,
           });
         }
         return {
@@ -1704,6 +1725,7 @@ export async function planManagedSessionJsonlImport(
         turnDisplayTruncatedTurns.clear();
         publicDanglingByTurn.clear();
         hotDanglingByTurn.clear();
+        hotOverflowDanglingByTurn.clear();
       },
     };
   } catch (error) {

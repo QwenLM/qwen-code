@@ -28,6 +28,9 @@ export const MAX_TURN_INPUT_JSON_BYTES = 64 * 1024;
 export const MAX_IMPORTED_TITLE_BYTES = 4 * 1024;
 export const MAX_IMPORTED_ATTACHMENTS_PER_MESSAGE = 64;
 export const MAX_ATTACHMENT_MIME_TYPE_BYTES = 128;
+export const MAX_TOOL_IDENTIFIER_BYTES = 256;
+export const MAX_HOT_OPEN_TOOL_CALLS_PER_TURN = 1024;
+export const MAX_HOT_OPEN_TOOL_CALLS_BYTES = 1 * 1024 * 1024;
 export const DEFAULT_MAX_TURN_DISPLAY_BYTES = 8 * 1024 * 1024;
 
 const MAX_SHELL_PATH_BYTES = 8 * 1024;
@@ -260,7 +263,12 @@ export function boundPreview(
     }
     end += point > 0xffff ? 2 : 1;
   }
-  return text.slice(0, end);
+  if (end === text.length) {
+    return text;
+  }
+  // Copy truncated prefix through a Buffer so V8 does not keep a SlicedString
+  // pinning the full parent string in heap.
+  return Buffer.from(text.slice(0, end), 'utf8').toString('utf8');
 }
 
 export function truncateUtf8ByBytes(
@@ -626,13 +634,23 @@ interface PendingToolCall {
   shellResult: ImportedWebShellShellResult | undefined;
 }
 
+function toolCallLookupKey(rawId: string): string {
+  if (
+    rawId.length <= MAX_TOOL_IDENTIFIER_BYTES &&
+    Buffer.byteLength(rawId, 'utf8') <= MAX_TOOL_IDENTIFIER_BYTES
+  ) {
+    return rawId;
+  }
+  return `sha256:${createHash('sha256').update(rawId).digest('hex')}`;
+}
+
 function estimateMessageBytes(
   parts: readonly ImportedPublicPart[],
   attributesBytes: number,
 ): number {
   let bytes = 256 + attributesBytes;
   for (const part of parts) {
-    bytes += 160 + Buffer.byteLength(part.text, 'utf8');
+    bytes += 160 + Buffer.byteLength(JSON.stringify(part.text), 'utf8');
   }
   return bytes;
 }
@@ -773,6 +791,10 @@ export class PublicTurnProjector {
         bounded.parts,
         attributesBytes,
       );
+      if (this.userMessageCount === 1 && record.subtype === undefined) {
+        this.projectedBytes +=
+          256 + Buffer.byteLength(JSON.stringify(this.turnInputBlocks), 'utf8');
+      }
       this.messages.push({
         itemId,
         turnId: this.turnId,
@@ -882,18 +904,41 @@ export class PublicTurnProjector {
       }
 
       for (const call of recordCalls) {
-        if (this.projectedBytes >= this.maxTurnDisplayBytes) {
+        const boundedName = truncateUtf8ByBytes(
+          call.name,
+          MAX_TOOL_IDENTIFIER_BYTES,
+        );
+        const boundedId = truncateUtf8ByBytes(
+          call.id,
+          MAX_TOOL_IDENTIFIER_BYTES,
+        );
+        const filtered = filterToolInput(boundedName.text, call.args);
+        const callCost =
+          640 +
+          Buffer.byteLength(JSON.stringify(boundedName.text), 'utf8') +
+          Buffer.byteLength(JSON.stringify(boundedId.text), 'utf8') +
+          filtered.inputBytes;
+        if (
+          this.messages.length > 0 &&
+          this.projectedBytes + callCost > this.maxTurnDisplayBytes
+        ) {
+          this.projectedBytes = Math.max(
+            this.projectedBytes,
+            this.maxTurnDisplayBytes,
+          );
           this.turnDisplayTruncated = true;
           this.truncatedDisplayItems += 1;
           continue;
         }
+        if (boundedName.truncated || boundedId.truncated) {
+          this.truncatedDisplayItems += 1;
+        }
         const idx = this.toolCallsByItemId.size;
         const itemId = `item_${this.turnId}_tool_${idx}`;
-        const filtered = filterToolInput(call.name, call.args);
         const pending: PendingToolCall = {
           itemId,
-          toolCallId: call.id,
-          name: call.name,
+          toolCallId: boundedId.text,
+          name: boundedName.text,
           input: filtered.input,
           inputStatus: filtered.inputStatus,
           createdAt: ts,
@@ -907,9 +952,9 @@ export class PublicTurnProjector {
           mediaOmitted: false,
           shellResult: undefined,
         };
-        this.toolCallsById.set(call.id, pending);
+        this.toolCallsById.set(toolCallLookupKey(call.id), pending);
         this.toolCallsByItemId.set(itemId, pending);
-        this.projectedBytes += 512 + filtered.inputBytes;
+        this.projectedBytes += callCost;
         this.messages.push({
           itemId,
           turnId: this.turnId,
@@ -936,7 +981,9 @@ export class PublicTurnProjector {
         }
         const resp = part['functionResponse'];
         const callId = typeof resp['id'] === 'string' ? resp['id'] : '';
-        const pending = callId ? this.toolCallsById.get(callId) : undefined;
+        const pending = callId
+          ? this.toolCallsById.get(toolCallLookupKey(callId))
+          : undefined;
         if (!pending) continue;
 
         pending.answered = true;
@@ -948,61 +995,7 @@ export class PublicTurnProjector {
           toolResultMeta && toolResultMeta['callId'] === callId
             ? toolResultMeta
             : undefined;
-        if (pending.name === 'run_shell_command' && matchingMeta) {
-          pending.shellResult = extractShellResult(
-            matchingMeta['resultDisplay'],
-          );
-          if (pending.shellResult) {
-            this.projectedBytes +=
-              512 +
-              Buffer.byteLength(pending.shellResult.text, 'utf8') +
-              Buffer.byteLength(pending.shellResult.output, 'utf8');
-          }
-        }
-        let rawText = extractResponseText(responseObj);
-        if (
-          rawText === null &&
-          pending.shellResult &&
-          isPlainObject(matchingMeta?.['resultDisplay'])
-        ) {
-          const display = matchingMeta['resultDisplay'];
-          if (typeof display['text'] === 'string') {
-            rawText = display['text'];
-          }
-          if (display['truncated'] === true) {
-            pending.truncated = true;
-          }
-        }
-        if (rawText !== null) {
-          const boundedOut = boundPreview(rawText);
-          pending.output = boundedOut;
-          pending.truncated = pending.truncated || boundedOut !== rawText;
-          this.projectedBytes += Buffer.byteLength(boundedOut, 'utf8');
-        }
         const recordedError = responseObj['error'];
-        if (typeof recordedError === 'string') {
-          const boundedErr = boundPreview(recordedError);
-          pending.error = boundedErr;
-          pending.truncated = pending.truncated || boundedErr !== recordedError;
-          this.projectedBytes += Buffer.byteLength(boundedErr, 'utf8');
-        }
-        pending.truncated =
-          pending.truncated ||
-          responseObj['previewTruncated'] === true ||
-          (isPlainObject(responseObj['capture']) &&
-            responseObj['capture']['previewTruncated'] === true) ||
-          responseObj['outputTruncated'] === true;
-        pending.omitted = responseObj['outputOmitted'] === true;
-        if (Array.isArray(resp['parts'])) {
-          for (const inner of resp['parts']) {
-            if (
-              isPlainObject(inner) &&
-              ('inlineData' in inner || 'fileData' in inner)
-            ) {
-              pending.mediaOmitted = true;
-            }
-          }
-        }
         const metaStatus = matchingMeta?.['status'];
         if (metaStatus === 'cancelled') {
           pending.status = 'cancelled';
@@ -1013,6 +1006,123 @@ export class PublicTurnProjector {
           pending.status = 'failed';
         } else {
           pending.status = 'completed';
+        }
+
+        pending.truncated =
+          pending.truncated ||
+          responseObj['previewTruncated'] === true ||
+          (isPlainObject(responseObj['capture']) &&
+            responseObj['capture']['previewTruncated'] === true) ||
+          responseObj['outputTruncated'] === true;
+        pending.omitted =
+          pending.omitted || responseObj['outputOmitted'] === true;
+        if (Array.isArray(resp['parts'])) {
+          for (const inner of resp['parts']) {
+            if (
+              isPlainObject(inner) &&
+              ('inlineData' in inner || 'fileData' in inner)
+            ) {
+              pending.mediaOmitted = true;
+            }
+          }
+        }
+
+        let remainingBudget = Math.max(
+          0,
+          this.maxTurnDisplayBytes - this.projectedBytes,
+        );
+        let resultBudgetExhausted = false;
+
+        if (pending.name === 'run_shell_command' && matchingMeta) {
+          const extractedShell = extractShellResult(
+            matchingMeta['resultDisplay'],
+          );
+          if (extractedShell) {
+            const shellBytes =
+              32 + Buffer.byteLength(JSON.stringify(extractedShell), 'utf8');
+            if (shellBytes <= remainingBudget) {
+              pending.shellResult = extractedShell;
+              this.projectedBytes += shellBytes;
+              remainingBudget -= shellBytes;
+            } else {
+              resultBudgetExhausted = true;
+            }
+          }
+        }
+
+        let rawText = extractResponseText(responseObj);
+        if (
+          rawText === null &&
+          pending.name === 'run_shell_command' &&
+          isPlainObject(matchingMeta?.['resultDisplay'])
+        ) {
+          const display = matchingMeta['resultDisplay'];
+          if (typeof display['text'] === 'string') {
+            rawText = display['text'];
+          }
+          if (display['truncated'] === true) {
+            pending.truncated = true;
+          }
+        }
+
+        const retainBoundedResultField = (
+          raw: string,
+          apply: (value: string) => void,
+        ): void => {
+          const bounded = boundPreview(raw);
+          const jsonBytes = Buffer.byteLength(JSON.stringify(bounded), 'utf8');
+          if (jsonBytes <= remainingBudget) {
+            apply(bounded);
+            pending.truncated = pending.truncated || bounded !== raw;
+            this.projectedBytes += jsonBytes;
+            remainingBudget -= jsonBytes;
+          } else if (remainingBudget >= 128) {
+            const fitted = truncateStringForJsonShare(
+              bounded,
+              remainingBudget - 2,
+              DISPLAY_TRUNCATION_SUFFIX,
+            );
+            const fittedBytes = Buffer.byteLength(
+              JSON.stringify(fitted.text),
+              'utf8',
+            );
+            apply(fitted.text);
+            pending.truncated = true;
+            this.projectedBytes += fittedBytes;
+            remainingBudget = Math.max(0, remainingBudget - fittedBytes);
+            resultBudgetExhausted = true;
+          } else {
+            pending.omitted = true;
+            pending.truncated = true;
+            resultBudgetExhausted = true;
+          }
+        };
+
+        if (rawText !== null) {
+          if (rawText.length === 0) {
+            pending.output = '';
+          } else {
+            retainBoundedResultField(rawText, (value) => {
+              pending.output = value;
+            });
+          }
+        }
+        if (typeof recordedError === 'string') {
+          if (recordedError.length === 0) {
+            pending.error = '';
+          } else {
+            retainBoundedResultField(recordedError, (value) => {
+              pending.error = value;
+            });
+          }
+        }
+        if (resultBudgetExhausted) {
+          this.projectedBytes = Math.max(
+            this.projectedBytes,
+            this.maxTurnDisplayBytes,
+          );
+          this.turnDisplayTruncated = true;
+          this.truncatedDisplayItems += 1;
         }
       }
     }
@@ -1077,22 +1187,6 @@ export class PublicTurnProjector {
       turnDisplayTruncated: this.turnDisplayTruncated,
     };
   }
-}
-
-export function buildPublicTurnProjection(input: {
-  readonly turnIndex: number;
-  readonly turnId: string;
-  readonly promptId: string;
-  readonly records: readonly ChatRecord[];
-  readonly turnStatus: 'COMPLETED' | 'CANCELLED' | 'FAILED';
-  readonly fallbackTimestampMs: number;
-  readonly maxTurnDisplayBytes?: number;
-}): PublicTurnProjectionResult {
-  const projector = new PublicTurnProjector(input);
-  for (const record of input.records) {
-    projector.push(record);
-  }
-  return projector.finish();
 }
 
 function stripOversizedToolResultForHotJournal(
@@ -1579,47 +1673,183 @@ export function buildNormalizedCustomTitleRecord(input: {
   );
 }
 
-export function trackOpenFunctionCalls(
-  record: ChatRecord,
-  open: Map<string, DanglingToolCall>,
-): void {
-  const parts = record.message?.parts ?? [];
-  if (record.type === 'assistant') {
-    for (const part of parts) {
-      if (!isPlainObject(part) || !isPlainObject(part['functionCall'])) {
-        continue;
+interface TrackedOpenCall {
+  readonly id: string;
+  readonly name: string;
+  readonly bytes: number;
+}
+
+/**
+ * Bounded per-turn tracker for unanswered `functionCall` records on the hot
+ * journal path. Answered calls release their slots/bytes immediately; past the
+ * cap, overflow calls are counted diagnostically instead of growing heap.
+ */
+export class HotOpenToolCallTracker {
+  private readonly open = new Map<string, TrackedOpenCall>();
+  private retainedBytes = 0;
+  private overflowCount = 0;
+
+  constructor(
+    private readonly maxCalls = MAX_HOT_OPEN_TOOL_CALLS_PER_TURN,
+    private readonly maxBytes = MAX_HOT_OPEN_TOOL_CALLS_BYTES,
+  ) {}
+
+  get size(): number {
+    return this.open.size;
+  }
+
+  get overflowCalls(): number {
+    return this.overflowCount;
+  }
+
+  track(record: ChatRecord): void {
+    const parts = record.message?.parts ?? [];
+    if (record.type === 'assistant') {
+      for (const part of parts) {
+        if (!isPlainObject(part) || !isPlainObject(part['functionCall'])) {
+          continue;
+        }
+        const call = part['functionCall'];
+        const id = typeof call['id'] === 'string' ? call['id'] : '';
+        const name = typeof call['name'] === 'string' ? call['name'] : '';
+        if (id.length === 0 || name.length === 0) continue;
+        const existing = this.open.get(id);
+        const callBytes =
+          128 + Buffer.byteLength(id, 'utf8') + Buffer.byteLength(name, 'utf8');
+        if (existing) {
+          const delta = callBytes - existing.bytes;
+          if (this.retainedBytes + delta <= this.maxBytes) {
+            this.open.set(id, { id, name, bytes: callBytes });
+            this.retainedBytes += delta;
+          } else {
+            this.open.delete(id);
+            this.retainedBytes -= existing.bytes;
+            this.overflowCount += 1;
+          }
+          continue;
+        }
+        if (
+          this.open.size >= this.maxCalls ||
+          this.retainedBytes + callBytes > this.maxBytes
+        ) {
+          this.overflowCount += 1;
+          continue;
+        }
+        this.open.set(id, { id, name, bytes: callBytes });
+        this.retainedBytes += callBytes;
       }
-      const call = part['functionCall'];
-      const id = typeof call['id'] === 'string' ? call['id'] : '';
-      const name = typeof call['name'] === 'string' ? call['name'] : '';
-      if (id.length > 0 && name.length > 0) {
-        open.set(id, { id, name });
+    } else if (record.type === 'tool_result') {
+      for (const part of parts) {
+        if (!isPlainObject(part) || !isPlainObject(part['functionResponse'])) {
+          continue;
+        }
+        const id =
+          typeof part['functionResponse']['id'] === 'string'
+            ? part['functionResponse']['id']
+            : '';
+        if (id.length === 0) continue;
+        const existing = this.open.get(id);
+        if (existing) {
+          this.open.delete(id);
+          this.retainedBytes -= existing.bytes;
+        }
       }
     }
-  } else if (record.type === 'tool_result') {
-    for (const part of parts) {
-      if (!isPlainObject(part) || !isPlainObject(part['functionResponse'])) {
-        continue;
-      }
-      const id =
-        typeof part['functionResponse']['id'] === 'string'
-          ? part['functionResponse']['id']
-          : '';
-      if (id.length > 0) {
-        open.delete(id);
-      }
+  }
+
+  values(): DanglingToolCall[] {
+    const out: DanglingToolCall[] = [];
+    for (const entry of this.open.values()) {
+      out.push({ id: entry.id, name: entry.name });
     }
+    return out;
+  }
+
+  reset(): void {
+    this.open.clear();
+    this.retainedBytes = 0;
+    this.overflowCount = 0;
   }
 }
 
-export function collectOpenFunctionCalls(
-  records: readonly ChatRecord[],
-): DanglingToolCall[] {
-  const open = new Map<string, DanglingToolCall>();
-  for (const record of records) {
-    trackOpenFunctionCalls(record, open);
+export function mergeClosedDanglingToolCalls(input: {
+  readonly publicDanglingByTurn: ReadonlyMap<number, number>;
+  readonly hotDanglingByTurn: ReadonlyMap<number, number>;
+  readonly firstStreamedPublicTurn: number;
+  readonly priorClosedDanglingToolCalls?: number;
+  readonly priorClosedDanglingByTurn?: Readonly<Record<number, number>>;
+  readonly hasPriorCounts: boolean;
+}): number {
+  const {
+    publicDanglingByTurn,
+    hotDanglingByTurn,
+    firstStreamedPublicTurn,
+    priorClosedDanglingToolCalls,
+    priorClosedDanglingByTurn,
+    hasPriorCounts,
+  } = input;
+  if (!hasPriorCounts) {
+    const allTurnKeys = new Set<number>([
+      ...publicDanglingByTurn.keys(),
+      ...hotDanglingByTurn.keys(),
+    ]);
+    let total = 0;
+    for (const turnIdx of allTurnKeys) {
+      total += Math.max(
+        publicDanglingByTurn.get(turnIdx) ?? 0,
+        hotDanglingByTurn.get(turnIdx) ?? 0,
+      );
+    }
+    return total;
   }
-  return [...open.values()];
+
+  let total = 0;
+  const rerunTurnKeys = new Set<number>();
+  for (const turnIdx of publicDanglingByTurn.keys()) {
+    if (turnIdx >= firstStreamedPublicTurn) rerunTurnKeys.add(turnIdx);
+  }
+  for (const turnIdx of hotDanglingByTurn.keys()) {
+    if (turnIdx >= firstStreamedPublicTurn) rerunTurnKeys.add(turnIdx);
+  }
+  for (const turnIdx of rerunTurnKeys) {
+    total += Math.max(
+      publicDanglingByTurn.get(turnIdx) ?? 0,
+      hotDanglingByTurn.get(turnIdx) ?? 0,
+    );
+  }
+
+  if (priorClosedDanglingByTurn) {
+    const priorKeys = new Set<number>();
+    for (const key of Object.keys(priorClosedDanglingByTurn)) {
+      const turnIdx = Number(key);
+      if (
+        Number.isInteger(turnIdx) &&
+        turnIdx >= 0 &&
+        turnIdx < firstStreamedPublicTurn
+      ) {
+        priorKeys.add(turnIdx);
+      }
+    }
+    for (const turnIdx of hotDanglingByTurn.keys()) {
+      if (turnIdx < firstStreamedPublicTurn) priorKeys.add(turnIdx);
+    }
+    for (const turnIdx of priorKeys) {
+      const priorVal = Math.max(0, priorClosedDanglingByTurn[turnIdx] ?? 0);
+      total += Math.max(priorVal, hotDanglingByTurn.get(turnIdx) ?? 0);
+    }
+  } else {
+    let hotPriorDangling = 0;
+    for (const [turnIdx, count] of hotDanglingByTurn.entries()) {
+      if (turnIdx < firstStreamedPublicTurn) {
+        hotPriorDangling += count;
+      }
+    }
+    total += Math.max(
+      Math.max(0, priorClosedDanglingToolCalls ?? 0),
+      hotPriorDangling,
+    );
+  }
+  return total;
 }
 
 function ensureValidManagedRecord(
