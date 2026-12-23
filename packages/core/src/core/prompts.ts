@@ -10,6 +10,7 @@ import os from 'node:os';
 import { ToolNames } from '../tools/tool-names.js';
 import process from 'node:process';
 import { isGitRepository } from '../utils/gitUtils.js';
+import { getAllMemoryFilenames } from '../utils/memory-constants.js';
 import { QWEN_DIR } from '../config/storage.js';
 import type { GenerateContentConfig } from '@google/genai';
 import { InputFormat } from '../output/types.js';
@@ -851,15 +852,19 @@ function buildSystemPromptSuffix(text?: string): string {
  * example the Explore subagent guidance under `## Using Your Tools`) could
  * therefore win over an explicit user rule forbidding it.
  */
-const CONTEXT_FILES_PRECEDENCE_NOTICE =
-  "The following instructions come from the user's context files (QWEN.md / " +
-  'AGENTS.md). Where they conflict with the default guidance above, they take ' +
-  'precedence. Check them before choosing a tool or spawning a subagent.';
+function contextFilesPrecedenceNotice(): string {
+  const filenames = getAllMemoryFilenames().filter(Boolean).join(' / ');
+  return (
+    `The following instructions come from the user's context files (${filenames}). ` +
+    'Where they conflict with the default guidance above, they take precedence. ' +
+    'Check them before choosing a tool.'
+  );
+}
 
 function buildContextFilesSuffix(text?: string): string {
   const trimmed = text?.trim();
   return trimmed
-    ? `\n\n---\n\n${CONTEXT_FILES_PRECEDENCE_NOTICE}\n\n${trimmed}`
+    ? `\n\n---\n\n${contextFilesPrecedenceNotice()}\n\n${trimmed}`
     : '';
 }
 

@@ -282,7 +282,7 @@ Interaction mode reminder: Use 'ask_user_question' when you need clarification o
 
 ---
 
-The following instructions come from the user's context files (QWEN.md / AGENTS.md). Where they conflict with the default guidance above, they take precedence. Check them before choosing a tool or spawning a subagent.
+The following instructions come from the user's context files (QWEN.md / AGENTS.md). Where they conflict with the default guidance above, they take precedence. Check them before choosing a tool.
 
 This is custom user memory.
 Be extra polite."
@@ -1823,7 +1823,7 @@ Interaction mode reminder: Use 'ask_user_question' when you need clarification o
 
 ---
 
-The following instructions come from the user's context files (QWEN.md / AGENTS.md). Where they conflict with the default guidance above, they take precedence. Check them before choosing a tool or spawning a subagent.
+The following instructions come from the user's context files (QWEN.md / AGENTS.md). Where they conflict with the default guidance above, they take precedence. Check them before choosing a tool.
 
 User prefers concise responses."
 `;

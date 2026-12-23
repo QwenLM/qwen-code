@@ -33,6 +33,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { QWEN_DIR } from '../config/storage.js';
+import {
+  getAllMemoryFilenames,
+  setMemoryFilename,
+} from '../utils/memory-constants.js';
 
 // Mock tool names if they are dynamically generated or complex
 vi.mock('../tools/ls', () => ({ LSTool: { Name: 'list_directory' } }));
@@ -2016,12 +2020,12 @@ describe('resolveInteractionMode', () => {
   });
 });
 
-// Mirrors CONTEXT_FILES_PRECEDENCE_NOTICE in prompts.ts. Kept unexported there
+// Mirrors the default output of contextFilesPrecedenceNotice in prompts.ts. Kept unexported there
 // so it does not become part of the package's public API via the index re-export.
 const CONTEXT_NOTICE =
   "The following instructions come from the user's context files (QWEN.md / " +
   'AGENTS.md). Where they conflict with the default guidance above, they take ' +
-  'precedence. Check them before choosing a tool or spawning a subagent.';
+  'precedence. Check them before choosing a tool.';
 
 describe('assembleSystemPrompt', () => {
   it('joins all layers in stable -> context -> volatile order', () => {
@@ -2035,6 +2039,21 @@ describe('assembleSystemPrompt', () => {
     expect(result).toBe(
       `BASE\n\n---\n\n${CONTEXT_NOTICE}\n\nCONTEXT_FILES\n\n---\n\nAPPEND\n\n---\n\nAUTO_MEMORY`,
     );
+  });
+
+  it('names the configured context files in the notice', () => {
+    const original = getAllMemoryFilenames();
+    try {
+      setMemoryFilename(['CONVENTIONS.md', '']);
+      const result = assembleSystemPrompt({
+        base: 'BASE',
+        contextFiles: 'CONTEXT_FILES',
+      });
+      expect(result).toContain("the user's context files (CONVENTIONS.md).");
+      expect(result).not.toContain('QWEN.md');
+    } finally {
+      setMemoryFilename(original);
+    }
   });
 
   it('frames the context-files layer as taking precedence over the base prompt', () => {
