@@ -53,6 +53,39 @@ afterEach(async () => {
   await fs.rm(directory, { recursive: true, force: true });
 });
 
+describe.each(['read', 'attachment'] as const)('%s PDF session telemetry', (source) => {
+  it.each(['native', 'wasm', 'none'] as const)(
+    'reports the owning session for the %s backend',
+    async (backend) => {
+      const config = new Config({
+        ...DEFAULT_CONFIG_PARAMETERS,
+        sessionId: `${source}-session`,
+      });
+      vi.mocked(nativePDFToolsAvailable).mockResolvedValue(backend === 'native');
+      vi.mocked(getConfigValue).mockReturnValue({ enabled: backend === 'wasm' });
+      const reader = backend === 'native' ? readNativePDF : readWasmPDF;
+      vi.mocked(reader).mockResolvedValue({
+        type: 'text',
+        content: 'PDF text',
+        pageCount: 1,
+        firstPage: 1,
+        lastPage: 1,
+        lastCompletePage: 1,
+        truncated: false,
+        nextPage: null,
+      });
+
+      const result = readPDF({ filePath, mode: 'text' }, undefined, { source, config });
+      if (backend === 'none') {
+        await expect(result).rejects.toMatchObject({ reason: 'unavailable' });
+      } else {
+        await expect(result).resolves.toMatchObject({ backend });
+      }
+
+    },
+  );
+});
+
 describe('PDF backend selection', () => {
   it('keeps session settings isolated and reads adopted changes on the next PDF', async () => {
     const firstSettings = createEmptyLoadedSettings();

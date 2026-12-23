@@ -270,6 +270,22 @@ describe('createUserMessage', () => {
       createUserMessage('prompt', { requestSetId: 'task-1' }).requestSetId,
     ).toBe('task-1');
   });
+
+  it('persists invokedSkill when provided and omits it by default', () => {
+    const tagged = createUserMessage('skill instructions', {
+      isMeta: true,
+      invokedSkill: { name: 'review', path: '/project/.qoder/skills/review/SKILL.md' },
+    });
+    expect(tagged.invokedSkill).toEqual({
+      name: 'review',
+      path: '/project/.qoder/skills/review/SKILL.md',
+    });
+    expect(JSON.parse(JSON.stringify(tagged)).invokedSkill).toEqual({
+      name: 'review',
+      path: '/project/.qoder/skills/review/SKILL.md',
+    });
+    expect(createUserMessage('plain prompt')).not.toHaveProperty('invokedSkill');
+  });
 });
 
 // ---------------------------------------------------------------------------
