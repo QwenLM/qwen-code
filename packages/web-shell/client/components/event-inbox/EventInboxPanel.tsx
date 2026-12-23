@@ -200,16 +200,26 @@ export function EventInboxPanel({
   const agent = useInboxAgent(workspace.client, scope);
   const decisions = useInboxDecisionSnapshot(workspace.client, scope);
   const refreshDecisions = decisions.refresh;
+  const revalidateDecisions = decisions.revalidate;
   const [agentOpen, setAgentOpen] = useState<Bucket | false>();
+  const [autoOpened, setAutoOpened] = useState(false);
   const showingAgent = Boolean(agent && agentOpen);
   const hasAgent = Boolean(agent);
   useEffect(() => {
     setAgentOpen(undefined);
+    setAutoOpened(false);
   }, [workspace.client, scope]);
   useEffect(() => {
     if (!hasAgent || !decisions.available || agentOpen !== undefined) return;
+    setAutoOpened(true);
     setAgentOpen('decisions');
   }, [hasAgent, decisions.available, agentOpen]);
+  useEffect(() => {
+    if (!autoOpened || agentOpen !== 'decisions' || decisions.reason !== 'off')
+      return;
+    setAutoOpened(false);
+    setAgentOpen(false);
+  }, [agentOpen, autoOpened, decisions.reason]);
   const sessionCatalogController = useSessionCatalogController(
     workspace.client,
   );
@@ -1078,64 +1088,79 @@ export function EventInboxPanel({
       data-testid="event-inbox-workbench"
     >
       {agent && agentOpen && (
-        <InboxAgent
-          client={workspace.client}
-          initial={agent}
-          workspaces={registeredWorkspaces}
-          narrow={isNarrow}
-          decisions={decisions}
-          start={agentOpen}
-          onExitInbox={onClose}
-          attention={
-            alerts.length || prAlerts.length ? (
-              <details className="max-h-48 overflow-y-auto rounded-md border p-2">
-                <summary>
-                  {t('eventInbox.home.attention')} ·{' '}
-                  {alerts.length +
-                    prAlerts.reduce(
-                      (total, entry) => total + entry.needsHumanCount,
-                      0,
-                    )}
-                </summary>
-                {alerts.map((item) => (
-                  <button
-                    type="button"
-                    className="block w-full min-w-0 p-2 text-start [overflow-wrap:anywhere] hover:bg-muted"
-                    key={item.id}
-                    onClick={() => {
-                      setAgentOpen(false);
-                      selectEventById(item.id);
-                    }}
-                  >
-                    {formatEventHeadline(item, t)} ·{' '}
-                    {item.card?.label ?? item.daemonIssue?.message}
-                  </button>
-                ))}
-                {prAlerts.map((entry) => (
-                  <button
-                    type="button"
-                    className="block w-full min-w-0 p-2 text-start [overflow-wrap:anywhere] hover:bg-muted"
-                    key={entry.watch.url}
-                    onClick={() => {
-                      if (watches?.openPrLinks)
-                        watches.openPrLinks(entry.watch.url);
-                      else void watches?.openWatch(entry);
-                    }}
-                  >
-                    {t('eventInbox.home.watches')} · {entry.needsHumanCount} ·{' '}
-                    {entry.watch.url}
-                  </button>
-                ))}
-              </details>
-            ) : null
-          }
-          onEvents={() => {
-            setAgentOpen(false);
-            selectEventById(undefined);
-            setActiveTab('all');
+        <div
+          className="contents"
+          onPointerDownCapture={() => {
+            if (autoOpened) setAutoOpened(false);
           }}
-          onClose={() => setAgentOpen(false)}
-        />
+          onKeyDownCapture={() => {
+            if (autoOpened) setAutoOpened(false);
+          }}
+        >
+          <InboxAgent
+            client={workspace.client}
+            initial={agent}
+            workspaces={registeredWorkspaces}
+            narrow={isNarrow}
+            decisions={decisions}
+            start={agentOpen}
+            onExitInbox={onClose}
+            attention={
+              alerts.length || prAlerts.length ? (
+                <details className="max-h-48 overflow-y-auto rounded-md border p-2">
+                  <summary>
+                    {t('eventInbox.home.attention')} ·{' '}
+                    {alerts.length +
+                      prAlerts.reduce(
+                        (total, entry) => total + entry.needsHumanCount,
+                        0,
+                      )}
+                  </summary>
+                  {alerts.map((item) => (
+                    <button
+                      type="button"
+                      className="block w-full min-w-0 p-2 text-start [overflow-wrap:anywhere] hover:bg-muted"
+                      key={item.id}
+                      onClick={() => {
+                        setAutoOpened(false);
+                        setAgentOpen(false);
+                        selectEventById(item.id);
+                      }}
+                    >
+                      {formatEventHeadline(item, t)} ·{' '}
+                      {item.card?.label ?? item.daemonIssue?.message}
+                    </button>
+                  ))}
+                  {prAlerts.map((entry) => (
+                    <button
+                      type="button"
+                      className="block w-full min-w-0 p-2 text-start [overflow-wrap:anywhere] hover:bg-muted"
+                      key={entry.watch.url}
+                      onClick={() => {
+                        if (watches?.openPrLinks)
+                          watches.openPrLinks(entry.watch.url);
+                        else void watches?.openWatch(entry);
+                      }}
+                    >
+                      {t('eventInbox.home.watches')} · {entry.needsHumanCount} ·{' '}
+                      {entry.watch.url}
+                    </button>
+                  ))}
+                </details>
+              ) : null
+            }
+            onEvents={() => {
+              setAutoOpened(false);
+              setAgentOpen(false);
+              selectEventById(undefined);
+              setActiveTab('all');
+            }}
+            onClose={() => {
+              setAutoOpened(false);
+              setAgentOpen(false);
+            }}
+          />
+        </div>
       )}
       <div
         className={`${styles.leftColumn} ${isNarrow ? styles.leftColumnFull : ''}`}
@@ -1189,8 +1214,9 @@ export function EventInboxPanel({
                 aria-label={t('eventInbox.agent.title')}
                 title={t('eventInbox.agent.title')}
                 onClick={() => {
+                  setAutoOpened(false);
                   void agent.refresh();
-                  refreshDecisions();
+                  revalidateDecisions();
                   setAgentOpen('decisions');
                 }}
               >
@@ -1234,7 +1260,11 @@ export function EventInboxPanel({
             <InboxViews
               active="events"
               onEvents={() => setActiveTab('all')}
-              onSelect={setAgentOpen}
+              onSelect={(key) => {
+                setAutoOpened(false);
+                revalidateDecisions();
+                setAgentOpen(key);
+              }}
             />
           )}
           <div className={styles.tabRow} role="tablist">

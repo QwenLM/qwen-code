@@ -166,10 +166,17 @@ export function InboxScheduler({
   const [busy, setBusy] = useState(false);
   const controller = useRef<AbortController | null>(null);
   const settingsPanel = useRef<HTMLDivElement>(null);
+  const selectionRef = useRef(0);
+  const activeSelectionRef = useRef<number | null>(null);
   const decisionsRef = useRef(decisions);
   decisionsRef.current = decisions;
   const openRef = useRef(open);
   openRef.current = open;
+  const closeDetail = useCallback(() => {
+    activeSelectionRef.current = null;
+    setDetail(undefined);
+    setStaleDetail(false);
+  }, []);
   const item = detail?.case;
   const proposal = item?.decision;
   const refs = item
@@ -219,6 +226,18 @@ export function InboxScheduler({
   const useSnapshotDecisions = Boolean(
     decisions?.available && bucket === 'decisions' && filter === 'decisions',
   );
+  const snapshotUnavailable =
+    bucket === 'decisions' &&
+    filter === 'decisions' &&
+    decisions !== undefined &&
+    !decisions.available &&
+    page === undefined;
+  const snapshotFailed = snapshotUnavailable && decisions?.reason === 'failed';
+  const snapshotBlocked =
+    snapshotUnavailable &&
+    decisions?.reason !== undefined &&
+    decisions.reason !== 'failed';
+  const hasListResult = useSnapshotDecisions || page !== undefined;
   const groups = useMemo(
     () =>
       groupInboxCases(
@@ -249,9 +268,9 @@ export function InboxScheduler({
     const isOpen = open && !editing && Boolean(detail);
     onDetailOpenChange?.(isOpen);
     if (closeDetailRef) {
-      closeDetailRef.current = isOpen ? () => setDetail(undefined) : null;
+      closeDetailRef.current = isOpen ? closeDetail : null;
     }
-  }, [open, editing, detail, onDetailOpenChange, closeDetailRef]);
+  }, [open, editing, detail, onDetailOpenChange, closeDetailRef, closeDetail]);
 
   useLayoutEffect(
     () => () => {
@@ -278,11 +297,11 @@ export function InboxScheduler({
       discover = false,
       initial?: DaemonInboxAgentSettingsView,
     ) => {
+      const selection = selected ? activeSelectionRef.current : null;
       if (selected) {
-        setStaleDetail(true);
+        if (selection !== null) setStaleDetail(true);
       } else {
-        setDetail(undefined);
-        setStaleDetail(false);
+        closeDetail();
       }
       setPreview(undefined);
       const useSnapshot =
@@ -303,20 +322,21 @@ export function InboxScheduler({
       if (discover && stats.mode !== 'off') onOpen(true);
       setStatus(stats);
       if (cases) setPage(cases);
-      if (selected) {
+      if (selected && selection !== null) {
         if (snapshot.settings.workspaceIds.includes(selected.workspaceId)) {
           const next = await client.getInboxCase(selected.id, signal);
-          if (!signal.aborted) {
+          if (!signal.aborted && activeSelectionRef.current === selection) {
             setStaleDetail(false);
             setDetail(next);
           }
-        } else {
+        } else if (activeSelectionRef.current === selection) {
+          activeSelectionRef.current = null;
           setDetail(undefined);
           setStaleDetail(false);
         }
       }
     },
-    [client, onOpen],
+    [client, onOpen, closeDetail],
   );
 
   useEffect(() => {
@@ -325,8 +345,7 @@ export function InboxScheduler({
     setView(undefined);
     setPage(undefined);
     setStatus(undefined);
-    setDetail(undefined);
-    setStaleDetail(false);
+    closeDetail();
     setNotice('');
     setBucket(start);
     setFilter(start);
@@ -344,7 +363,7 @@ export function InboxScheduler({
         if (!signal.aborted) setBusy(false);
       });
     return () => controller.current?.abort();
-  }, [client, load, onOpen, start]);
+  }, [client, load, onOpen, start, closeDetail]);
 
   async function run(
     operation: (signal: AbortSignal) => Promise<void>,
@@ -450,9 +469,12 @@ export function InboxScheduler({
   }
 
   function openCase(id: string) {
+    const generation = ++selectionRef.current;
+    activeSelectionRef.current = generation;
+    setStaleDetail(true);
     void run(async (signal) => {
       const selected = await client.getInboxCase(id, signal);
-      if (!signal.aborted) {
+      if (!signal.aborted && activeSelectionRef.current === generation) {
         setStaleDetail(false);
         setDetail(selected);
       }
@@ -463,8 +485,24 @@ export function InboxScheduler({
 
   const caseList = (
     <div className="space-y-2">
-      {groups.length === 0 && (
+      {groups.length === 0 && hasListResult && (
         <p>{filter === bucket ? t('eventInbox.home.empty') : label('empty')}</p>
+      )}
+      {groups.length === 0 && snapshotFailed && (
+        <div className="space-y-1" role="alert">
+          <p>{t('eventInbox.home.loadFailed')}</p>
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={busy}
+            onClick={() => decisions?.revalidate()}
+          >
+            {label('retry')}
+          </Button>
+        </div>
+      )}
+      {groups.length === 0 && snapshotBlocked && (
+        <p role="status">{t('eventInbox.home.unavailable')}</p>
       )}
       {groups.map((group) => {
         const entry = group.items[0]!;
@@ -620,10 +658,10 @@ export function InboxScheduler({
             if (key !== bucket || (!useSnapshotDecisions && !page)) {
               setBucket(key);
               setFilter(key);
-              setDetail(undefined);
+              closeDetail();
               setPage(undefined);
               if (key === 'decisions' && decisions?.available) {
-                decisions.refresh();
+                decisions.revalidate();
               } else {
                 void run((signal) => load(signal, key));
               }
@@ -784,10 +822,7 @@ export function InboxScheduler({
               <InboxCaseLayout
                 list={caseList}
                 detail={caseDetail}
-                onBack={() => {
-                  setDetail(undefined);
-                  setStaleDetail(false);
-                }}
+                onBack={closeDetail}
               />
             </>
           )}

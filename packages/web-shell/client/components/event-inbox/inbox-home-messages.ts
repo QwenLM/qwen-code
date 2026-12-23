@@ -70,6 +70,22 @@ const labels: Record<string, [string, string, string, string, string, string]> =
       'قرارات مراقبة طلبات السحب',
       'PR ウォッチの判断',
     ],
+    loadFailed: [
+      "Couldn't load decisions.",
+      '无法加载待决策列表。',
+      '無法載入待決策清單。',
+      'Не удалось загрузить решения.',
+      'تعذّر تحميل القرارات.',
+      '判断を読み込めませんでした。',
+    ],
+    unavailable: [
+      'Decisions are unavailable.',
+      '待决策列表暂不可用。',
+      '待決策清單暫不可用。',
+      'Решения сейчас недоступны.',
+      'القرارات غير متاحة.',
+      '判断は現在利用できません。',
+    ],
   };
 
 export function homeMessages(index: number) {
