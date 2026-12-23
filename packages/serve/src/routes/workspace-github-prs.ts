@@ -227,6 +227,8 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
     cacheTtlMs?: number;
     /** Maximum cached `(workspace, query)` entries before oldest-entry eviction. */
     maxCacheEntries?: number;
+    /** Optional companion hook invoked whenever PR caches are invalidated. */
+    onInvalidatePrsCache?: (cwd: string, prNumber?: number) => void;
     /** Optional override for the PR watch state directory used to enrich open PR rows. */
     prWatchDir?: string;
     /** Observation-only UI watch dir options (managed-local scopes use baseDir + scopeKey). */
@@ -294,6 +296,7 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
         prFilesInFlight.delete(key);
       }
     }
+    deps.onInvalidatePrsCache?.(cwd, prNumber);
   };
 
   const evictIfFull = (now: number): void => {
