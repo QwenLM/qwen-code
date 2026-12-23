@@ -819,19 +819,25 @@ export async function fetchWorkspaceGitHubPullRequestViewedFiles(
   });
 }
 
-async function fetchPullRequestNodeId(
-  prUrl: string,
-  cwd: string,
-  options?: FetchGitHubPullRequestViewedFilesOptions,
-): Promise<
+export type FetchGitHubPullRequestNodeIdResult =
   | { kind: 'ok'; prNodeId: string }
   | {
       kind: 'error';
       reason: GitHubPrActionFailureReason;
       message: string;
       binary?: string;
-    }
-> {
+    };
+
+/**
+ * Resolve a GitHub pull request URL to its GraphQL node ID without performing
+ * any mutation, so callers can re-check runtime state between resolution and
+ * a subsequent `setGitHubPullRequestFileViewedState` call.
+ */
+export async function fetchGitHubPullRequestNodeId(
+  prUrl: string,
+  cwd: string,
+  options?: FetchGitHubPullRequestViewedFilesOptions,
+): Promise<FetchGitHubPullRequestNodeIdResult> {
   const target = parseGitHubPullRequestTarget(prUrl);
   if (!target) {
     return {
@@ -978,7 +984,7 @@ export async function setGitHubPullRequestFileViewedState(
       };
     }
   } else {
-    const resolvedId = await fetchPullRequestNodeId(prUrl, cwd, {
+    const resolvedId = await fetchGitHubPullRequestNodeId(prUrl, cwd, {
       ...(options.env !== undefined ? { env: options.env } : {}),
       ...(options.signal !== undefined ? { signal: options.signal } : {}),
     });

@@ -4,6 +4,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
 import express from 'express';
 import request from 'supertest';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -77,6 +80,7 @@ function makeApp(overrides?: {
       typeof registerWorkspaceQualifiedGitHubPrsRoutes
     >[1]['fetchViewedFiles']
   >;
+  viewedFilesEnrichmentBudgetMs?: number;
 }) {
   const app = express();
   app.use(express.json());
@@ -101,6 +105,7 @@ function makeApp(overrides?: {
     sendBridgeError,
     mutate,
     fetchViewedFiles: overrides?.fetchViewedFiles,
+    viewedFilesEnrichmentBudgetMs: overrides?.viewedFilesEnrichmentBudgetMs,
     isAllowedHost: overrides?.deps?.isAllowedHost,
     onViewedFilesResolved: (entry) => {
       prNodeIdCache.set(
@@ -123,6 +128,10 @@ function makeApp(overrides?: {
     mutate,
     prNodeIdCache,
     onPrViewedMutated: (cwd, prNumber) => invalidatePrFiles(cwd, prNumber),
+    resolvePrNodeId: vi.fn().mockResolvedValue({
+      kind: 'ok',
+      prNodeId: 'PR_kwDO42',
+    }),
     ...overrides?.deps,
   });
 
@@ -397,7 +406,7 @@ describe('workspace GitHub PR viewed files routes', () => {
     expect(setFileViewedState).toHaveBeenCalledWith(
       'https://ghe.corp.example/org/repo/pull/42',
       '/work/main',
-      { path: 'src/a.ts', viewed: false, env: {} },
+      { path: 'src/a.ts', viewed: false, prNodeId: 'PR_kwDO42', env: {} },
     );
   });
 
@@ -611,5 +620,178 @@ describe('workspace GitHub PR viewed files routes', () => {
         expect(res.body.retryable).toBe(c.retryable);
       }
     }
+  });
+
+  it('keys warmed node IDs by the resolved read root so a nested repo cannot poison workspace-root writes', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pr-viewed-root-'));
+    const nestedPath = path.join(root, 'nested');
+    fs.mkdirSync(nestedPath);
+    const nested = fs.realpathSync(nestedPath);
+    try {
+      fetchGitHubPullRequestFilesMock.mockReset();
+      fetchGitHubPullRequestFilesMock.mockResolvedValue({
+        kind: 'ok',
+        files: {
+          files: [{ path: 'README.md', additions: 1, deletions: 0 }],
+          hiddenCount: 0,
+          additions: 1,
+          deletions: 0,
+          headSha: HEAD_SHA,
+        },
+      });
+      const fetchViewedFiles = vi.fn(async (readCwd: string) => ({
+        kind: 'ok' as const,
+        snapshot: {
+          prNodeId: readCwd === nested ? 'PR_NESTED' : 'PR_PARENT',
+          url: 'https://github.com/org/repo/pull/42',
+          headSha: HEAD_SHA,
+          files: [{ path: 'README.md', viewedState: 'UNVIEWED' as const }],
+          truncated: false,
+        },
+      }));
+      const setFileViewedState = vi.fn().mockResolvedValue({
+        kind: 'ok',
+        path: 'README.md',
+        viewed: true,
+        viewedState: 'VIEWED',
+        prNodeId: 'PR_PARENT',
+      });
+      const { app } = makeApp({
+        runtimes: [
+          makeRuntime('primary', root, true),
+          makeRuntime('untrusted', '/work/untrusted', false),
+        ],
+        fetchViewedFiles,
+        deps: {
+          setFileViewedState,
+          isAllowedHost: vi.fn().mockResolvedValue(true),
+        },
+      });
+
+      const parentRes = await request(app).get(
+        '/workspaces/primary/github/prs/42/files',
+      );
+      expect(parentRes.status).toBe(200);
+      const nestedRes = await request(app).get(
+        `/workspaces/primary/github/prs/42/files?cwd=${encodeURIComponent(nested)}`,
+      );
+      expect(nestedRes.status).toBe(200);
+      expect(fetchViewedFiles).toHaveBeenCalledTimes(2);
+
+      const postRes = await request(app)
+        .post('/workspaces/primary/github/prs/42/files/viewed')
+        .send({ path: 'README.md', viewed: true });
+      expect(postRes.status).toBe(200);
+      expect(setFileViewedState).toHaveBeenCalledWith(
+        'https://github.com/org/repo/pull/42',
+        root,
+        expect.objectContaining({
+          path: 'README.md',
+          viewed: true,
+          prNodeId: 'PR_PARENT',
+        }),
+      );
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('does not start the GitHub mutation when the workspace closes during node ID resolution', async () => {
+    const guard = createWorkspaceGenerationGuard();
+    const resolvePrNodeId = vi.fn(async () => {
+      guard.close();
+      return { kind: 'ok' as const, prNodeId: 'PR_LATE' };
+    });
+    const setFileViewedState = vi.fn();
+    const { app } = makeApp({
+      runtimes: [
+        makeRuntime('primary', '/work/main', true, {
+          generationGuard: guard,
+        }),
+        makeRuntime('untrusted', '/work/untrusted', false),
+      ],
+      deps: {
+        resolvePrNodeId,
+        setFileViewedState,
+        isAllowedHost: vi.fn().mockResolvedValue(true),
+      },
+    });
+
+    const res = await request(app)
+      .post('/workspaces/primary/github/prs/42/files/viewed')
+      .send({
+        path: 'src/a.ts',
+        viewed: true,
+        repo: 'github.com/org/repo',
+      });
+    expect(res.status).toBe(503);
+    expect(resolvePrNodeId).toHaveBeenCalledTimes(1);
+    expect(setFileViewedState).not.toHaveBeenCalled();
+  });
+
+  it('aborts optional viewed-state enrichment at its deadline and returns the base file list', async () => {
+    fetchGitHubPullRequestFilesMock.mockReset();
+    fetchGitHubPullRequestFilesMock.mockResolvedValue({
+      kind: 'ok',
+      files: {
+        files: [{ path: 'src/a.ts', additions: 10, deletions: 2 }],
+        hiddenCount: 0,
+        additions: 10,
+        deletions: 2,
+        headSha: HEAD_SHA,
+      },
+    });
+    let seenSignal: AbortSignal | undefined;
+    const fetchViewedFiles = vi.fn(
+      (_cwd: string, _number: number, options?: { signal?: AbortSignal }) => {
+        seenSignal = options?.signal;
+        return new Promise<never>(() => undefined);
+      },
+    );
+    const { app } = makeApp({
+      fetchViewedFiles,
+      viewedFilesEnrichmentBudgetMs: 60,
+    });
+
+    const startedAt = Date.now();
+    const res = await request(app).get(
+      '/workspaces/primary/github/prs/42/files',
+    );
+    expect(res.status).toBe(200);
+    expect(res.body.viewedStateStatus).toBe('unavailable');
+    expect(res.body.files).toEqual([
+      { path: 'src/a.ts', additions: 10, deletions: 2 },
+    ]);
+    expect(seenSignal?.aborted).toBe(true);
+    expect(Date.now() - startedAt).toBeLessThan(1500);
+  });
+
+  it('skips optional viewed-state enrichment when the base file read already used the budget', async () => {
+    fetchGitHubPullRequestFilesMock.mockReset();
+    fetchGitHubPullRequestFilesMock.mockImplementation(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 120));
+      return {
+        kind: 'ok',
+        files: {
+          files: [{ path: 'src/a.ts', additions: 10, deletions: 2 }],
+          hiddenCount: 0,
+          additions: 10,
+          deletions: 2,
+          headSha: HEAD_SHA,
+        },
+      };
+    });
+    const fetchViewedFiles = vi.fn();
+    const { app } = makeApp({
+      fetchViewedFiles,
+      viewedFilesEnrichmentBudgetMs: 40,
+    });
+
+    const res = await request(app).get(
+      '/workspaces/primary/github/prs/42/files',
+    );
+    expect(res.status).toBe(200);
+    expect(res.body.viewedStateStatus).toBe('unavailable');
+    expect(fetchViewedFiles).not.toHaveBeenCalled();
   });
 });

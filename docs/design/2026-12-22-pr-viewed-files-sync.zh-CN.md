@@ -35,12 +35,15 @@ Web Shell PR 右侧栏的「变更（Changes）」视图可以展示 PR 改动�
 1. **`GET /workspaces/:workspace/github/prs/:number/files`**（扩展既有路由）：
    - 保持按 `(cwd, number, repo)` 的并发请求合并，响应中为文件附加可选 `viewedState`，并附带 `prNodeId` 与 `viewedStateStatus`（`'available' | 'partial' | 'unavailable'`）。
    - 在向解析出的主机发起 GraphQL 查询前强制校验 `isAllowedPrSelectorHost`。
-   - 当已阅状态查询失败时，文件清单仍正常返回 `200`，标记 `viewedStateStatus: 'unavailable'` 且省略 `viewedState`，绝不因读失败把文件误判为 `DISMISSED`。
+   - 为基础文件读取后的可选已阅查询设置 20 秒总时限（从基础读取开始计时），通过 `AbortSignal` 中止剩余分页，确保在 SDK 默认 30 秒超时前及时返回基础文件清单；预算已耗尽时直接跳过已阅查询。
+   - 服务端 PR 节点 ID 缓存按实际读取的 Git 根目录（`cwd`）落入，而非工作区根目录，避免通过 `?cwd=` 读取嵌套仓库时污染同号 PR 的工作区根写入目标。
+   - 当已阅状态查询失败或超时时，文件清单仍正常返回 `200`，标记 `viewedStateStatus: 'unavailable'` 且省略 `viewedState`，绝不因读失败把文件误判为 `DISMISSED`。
 2. **`POST /workspaces/:workspace/github/prs/:number/files/viewed`**（新增路由 `workspace-github-pr-viewed.ts`，经 `workspace-github-pr-bundle.ts` 注册）：
    - 通过基线 capability tag `workspace_github_pr_viewed_files` 宣告。
    - 经 `deps.mutate({ strict: true })`、受信任工作区校验与 `generationGuard` 保护。
    - 始终在 `runtime.workspaceCwd` 作用域执行（严格白名单校验请求体键，不接收也不落入已离线 worktree `cwd`）。
    - 绝不信任客户端透传的 `prNodeId`；由服务端按 `(rootKey, envFingerprint, repo, prNumber)` 维护有界缓存（由 `GET /files` 填充，缺失时服务端解析，遇 `not_found` 自动淘汰缓存并单次重查），执行前始终校验主机信任（`repoSelectorHostProblem` + `isAllowedHost`）。
+   - 将节点 ID 解析与 mutation 写入拆开，在异步解析返回后、启动写入前再次校验工作区 `generationGuard`。
    - 写成功后仅失效 PR 文件在途请求（`invalidatePrFiles`），不误伤 PR 列表、决策与讨论缓存以节约配额。
    - 复用 `mapActionFailureToHttp` 统一映射错误语义（400 / 403 / 404 / 422 / 502 / 503，其中超时写操作 `retryable: false`）。
 
@@ -60,8 +63,9 @@ Web Shell PR 右侧栏的「变更（Changes）」视图可以展示 PR 改动�
 - **乐观更新与失败回滚**：
   - 勾选时立即乐观更新行状态并仅禁用当前行的勾选控件（`pendingViewedPaths`），不阻塞其他文件并行勾选。
   - 写请求严格停留在 `workspaceCwd` 作用域（仅传 `{ repo }`，不透传 worktree `gitCwd`/`gitSessionId`）。
+  - 乐观状态绝不写入已确认已阅态缓存；同一 `headSha` 刷新期间保留待处理锁与在途写入，完成时再应用确认结果或回滚（即使刷新返回 `unavailable` 或旧原始状态）；切换 PR 或 `headSha` 时丢弃旧响应并只释放当前活跃尝试的锁。
   - 写失败时精准回滚至切换前的原始状态（保留 `'DISMISSED'` 或 `undefined`，不强改为 `'UNVIEWED'`），并通过既有反馈条展示清晰错误信息。
-  - 刷新返回 `viewedStateStatus === 'unavailable'` 且 `headSha` 未变时，保留已有已知已阅状态，绝不清空或误标为 `DISMISSED`。
+  - 刷新返回 `viewedStateStatus === 'unavailable'` 且 `headSha` 未变时，保留已有已知的已确认已阅状态，绝不清空或误标为 `DISMISSED`。
 
 ## 验收标准
 

@@ -9,6 +9,7 @@ import type { Application, Request, RequestHandler, Response } from 'express';
 import { parseGitHubPullRequestTarget } from '@qwen-code/qwen-code-core/utils/github-pr-actions.js';
 import { resolveWorkspacePullRequestUrl } from '@qwen-code/qwen-code-core/utils/github-pr-maintainer-actions.js';
 import {
+  fetchGitHubPullRequestNodeId,
   setGitHubPullRequestFileViewedState,
   validateGitHubPullRequestViewedFilePath,
 } from '@qwen-code/qwen-code-core/utils/github-pr-viewed-files.js';
@@ -173,6 +174,7 @@ export interface WorkspaceGitHubPrViewedRouteDeps {
   prNodeIdCache?: PrNodeIdCache;
   onPrViewedMutated?: (workspaceCwd: string, prNumber: number) => void;
   resolvePullRequestUrl?: typeof resolveWorkspacePullRequestUrl;
+  resolvePrNodeId?: typeof fetchGitHubPullRequestNodeId;
   setFileViewedState?: typeof setGitHubPullRequestFileViewedState;
   isAllowedHost?: typeof isAllowedPrSelectorHost;
   getRemoteWebUrl?: typeof fetchRemoteWebUrl;
@@ -276,6 +278,7 @@ export function registerWorkspaceGitHubPrViewedRoutes(
 ): void {
   const resolvePullRequestUrl =
     deps.resolvePullRequestUrl ?? resolveWorkspacePullRequestUrl;
+  const resolvePrNodeId = deps.resolvePrNodeId ?? fetchGitHubPullRequestNodeId;
   const setFileViewedState =
     deps.setFileViewedState ?? setGitHubPullRequestFileViewedState;
   const isAllowedHost = deps.isAllowedHost ?? isAllowedPrSelectorHost;
@@ -534,9 +537,29 @@ export function registerWorkspaceGitHubPrViewedRoutes(
           if (!assertRuntimeOpenOrRespond(deps, runtime, res, route)) return;
           targetUrl = fresh.url;
           targetHost = fresh.host;
+          // Resolve the PR node ID separately so the generation guard is
+          // re-checked after that await and before any mutation can start.
+          const resolvedNode = await resolvePrNodeId(fresh.url, cwd, { env });
+          if (!assertRuntimeOpenOrRespond(deps, runtime, res, route)) return;
+          if (resolvedNode.kind === 'error') {
+            sendActionError(
+              res,
+              mapActionFailureToHttp(
+                resolvedNode.reason,
+                resolvedNode.message,
+                cwd,
+                {
+                  binary: resolvedNode.binary,
+                  isMutation: false,
+                },
+              ),
+            );
+            return;
+          }
           result = await setFileViewedState(fresh.url, cwd, {
             path: pathCheck.path,
             viewed,
+            prNodeId: resolvedNode.prNodeId,
             env,
           });
           if (!assertRuntimeOpenOrRespond(deps, runtime, res, route)) return;

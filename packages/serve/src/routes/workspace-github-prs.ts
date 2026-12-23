@@ -12,6 +12,7 @@ import { parseGitHubPullRequestTarget } from '@qwen-code/qwen-code-core/utils/gi
 import {
   fetchWorkspaceGitHubPullRequestViewedFiles,
   mergeGitHubPullRequestViewedFiles,
+  type FetchGitHubPullRequestViewedFilesResult,
 } from '@qwen-code/qwen-code-core/utils/github-pr-viewed-files.js';
 import {
   GITHUB_PR_ERROR_MESSAGE_MAX,
@@ -58,6 +59,9 @@ const MAX_PR_LIST_CACHE_ENTRIES = 64;
 const BARE_PR_NUMBER_PATTERN = /^[1-9]\d{0,8}$/;
 const HASH_PR_NUMBER_PATTERN = /^#([1-9]\d*)$/;
 const PR_LIST_LIMIT_PATTERN = /^[1-9]\d{0,2}$/;
+// Keep optional viewed-state enrichment well below the SDK's 30s default
+// request timeout so base file lists still arrive on slow GitHub responses.
+const VIEWED_FILES_ENRICHMENT_BUDGET_MS = 20_000;
 const debugLogger = createDebugLogger('GITHUB_PRS');
 
 function envFingerprintForGh(
@@ -262,6 +266,8 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
     prWatchUiDirOptions?: PrWatchUiDirOptions;
     /** Optional override for viewed-file GraphQL enrichment in tests. */
     fetchViewedFiles?: typeof fetchWorkspaceGitHubPullRequestViewedFiles;
+    /** Optional override for the total viewed-state enrichment deadline in tests. */
+    viewedFilesEnrichmentBudgetMs?: number;
     /** Optional override for PR selector host allowlist checks in tests. */
     isAllowedHost?: typeof isAllowedPrSelectorHost;
     /** Callback invoked when viewed-file enrichment resolves a verified PR node ID. */
@@ -286,6 +292,10 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
   );
   const fetchViewedFiles =
     deps.fetchViewedFiles ?? fetchWorkspaceGitHubPullRequestViewedFiles;
+  const viewedEnrichmentBudgetMs = Math.max(
+    0,
+    deps.viewedFilesEnrichmentBudgetMs ?? VIEWED_FILES_ENRICHMENT_BUDGET_MS,
+  );
   const isAllowedHost = deps.isAllowedHost ?? isAllowedPrSelectorHost;
 
   // Closure-scoped, git-root-normalized, per-query PR cache (one daemon per
@@ -446,21 +456,56 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
     const key = `${cwd}\u0000${envFp}\u0000${number}\u0000${repo ?? ''}`;
     const existing = prFilesInFlight.get(key);
     if (existing) return existing.promise;
-    const workspaceRootKey = resolvePrCacheKey(workspaceCwd);
+    // Key the node-id cache by the git root actually read: a `?cwd=` nested
+    // repository must not overwrite the workspace-root entry used by writes.
+    const readRootKey = resolvePrCacheKey(cwd);
     const promise: Promise<FetchGitHubPullRequestFilesResult> = (async () => {
+      const startedAt = Date.now();
       const base = await fetchGitHubPullRequestFiles(cwd, number, env, repo);
       if (base.kind !== 'ok') return base;
       const { prUrl: rawPrUrl, ...publicFiles } = base.files;
       if (publicFiles.viewedStateStatus !== undefined) {
         return { kind: 'ok', files: publicFiles };
       }
-      try {
-        const viewed = await fetchViewedFiles(cwd, number, {
-          ...(repo !== undefined ? { repo } : {}),
-          ...(rawPrUrl !== undefined ? { prUrl: rawPrUrl } : {}),
-          ...(env !== undefined ? { env } : {}),
-          isResolvedHostAllowed: (host) => isAllowedHost(host, cwd, env),
+      const remainingMs = viewedEnrichmentBudgetMs - (Date.now() - startedAt);
+      if (remainingMs <= 0) {
+        debugLogger.debug('PR viewed-files lookup skipped: deadline exceeded', {
+          prNumber: number,
         });
+        return {
+          kind: 'ok',
+          files: { ...publicFiles, viewedStateStatus: 'unavailable' },
+        };
+      }
+      const controller = new AbortController();
+      let resolveTimeout!: (
+        result: FetchGitHubPullRequestViewedFilesResult,
+      ) => void;
+      const timeoutPromise =
+        new Promise<FetchGitHubPullRequestViewedFilesResult>((resolve) => {
+          resolveTimeout = resolve;
+        });
+      const timer = setTimeout(() => {
+        controller.abort();
+        resolveTimeout({
+          kind: 'error',
+          reason: 'failed',
+          message: 'The viewed-state lookup exceeded its deadline.',
+        });
+      }, remainingMs);
+      timer.unref?.();
+      try {
+        const viewedPromise = Promise.resolve().then(() =>
+          fetchViewedFiles(cwd, number, {
+            ...(repo !== undefined ? { repo } : {}),
+            ...(rawPrUrl !== undefined ? { prUrl: rawPrUrl } : {}),
+            ...(env !== undefined ? { env } : {}),
+            signal: controller.signal,
+            isResolvedHostAllowed: (host) => isAllowedHost(host, cwd, env),
+          }),
+        );
+        void viewedPromise.catch(() => undefined);
+        const viewed = await Promise.race([viewedPromise, timeoutPromise]);
         if (viewed.kind === 'ok') {
           const merged = mergeGitHubPullRequestViewedFiles(
             publicFiles,
@@ -469,7 +514,7 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
           const target = parseGitHubPullRequestTarget(viewed.snapshot.url);
           if (target) {
             deps.onViewedFilesResolved?.({
-              rootKey: workspaceRootKey,
+              rootKey: readRootKey,
               envFingerprint: envFp,
               repo,
               prNumber: number,
@@ -489,6 +534,8 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
           prNumber: number,
           error: err instanceof Error ? err.message : String(err),
         });
+      } finally {
+        clearTimeout(timer);
       }
       return {
         kind: 'ok',

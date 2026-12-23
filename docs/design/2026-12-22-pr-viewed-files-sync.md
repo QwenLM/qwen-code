@@ -35,12 +35,15 @@ Both endpoints belong to **`selected-runtime`** ownership (resolved strictly via
 1. **`GET /workspaces/:workspace/github/prs/:number/files`** (existing route, extended):
    - Continues coalescing in-flight file reads per `(cwd, number, repo)` and returns optional `viewedState` on each file, `prNodeId`, and `viewedStateStatus` (`'available' | 'partial' | 'unavailable'`).
    - Enforces `isAllowedPrSelectorHost` before any GraphQL call on a resolved host.
-   - If the viewed-state enrichment fails, the file list still succeeds with `viewedStateStatus: 'unavailable'` and omitted `viewedState` (never misclassifying files as `DISMISSED`).
+   - Bounds the optional viewed-state enrichment with an overall 20s deadline measured from the start of the base file read, passing an `AbortSignal` and aborting remaining pagination so the base file list returns promptly under the SDK's 30s default timeout; when the budget is already exhausted, enrichment is skipped.
+   - Warms the server-side PR node-ID cache under the git root actually read (`cwd`), not the workspace root, so a nested repository read via `?cwd=` cannot poison workspace-root writes for the same PR number.
+   - If the viewed-state enrichment fails or times out, the file list still succeeds with `viewedStateStatus: 'unavailable'` and omitted `viewedState` (never misclassifying files as `DISMISSED`).
 2. **`POST /workspaces/:workspace/github/prs/:number/files/viewed`** (new route in `workspace-github-pr-viewed.ts`, mounted via `workspace-github-pr-bundle.ts`):
    - Advertised by baseline capability tag `workspace_github_pr_viewed_files`.
    - Protected by `deps.mutate({ strict: true })`, trusted workspace runtime, and open `generationGuard`.
    - Executes strictly in `runtime.workspaceCwd` (rejecting unknown keys and never accepting or routing into an offline worktree `cwd`).
    - Never trusts a client-supplied `prNodeId`; resolves `prNodeId` server-side (reusing a bounded, env-fingerprinted server-side cache populated by `GET /files` and evicting on `not_found` for a single fresh retry) and enforces host trust (`repoSelectorHostProblem` + `isAllowedHost`) before any mutation.
+   - Splits node-ID resolution from the mutation so the workspace `generationGuard` is re-checked after that async resolution and before any write starts.
    - Invalidates only in-flight PR file reads (`invalidatePrFiles`) on success so toggling checkboxes does not needlessly clear PR list, decision, or discussion caches.
    - Maps errors via `mapActionFailureToHttp` (400 / 403 / 404 / 422 / 502 / 503 with `retryable: false` on timed-out mutations).
 
@@ -60,8 +63,9 @@ Both endpoints belong to **`selected-runtime`** ownership (resolved strictly via
 - **Optimistic update & rollback**:
   - Toggling a file optimistically updates its row while disabling only that row's toggle (`pendingViewedPaths`).
   - Calling the mutation stays in `workspaceCwd` scope (`{ repo }`, omitting worktree `gitCwd`/`gitSessionId`).
+  - Optimistic state is never written into the confirmed viewed-state cache; pending locks and in-flight writes survive a same-head refresh, applying their confirmed result or rollback when they settle (even if the refresh returned `unavailable` or the stale original state). Switching PR or `headSha` discards stale responses and unlocks only the active attempt.
   - On failure, rolls back to the exact prior state (preserving `'DISMISSED'` or `undefined` rather than coercing to `'UNVIEWED'`) and surfaces a concise error banner.
-  - On refresh with `viewedStateStatus === 'unavailable'` and an unchanged `headSha`, preserves already-known viewed states rather than wiping them or marking files as `DISMISSED`.
+  - On refresh with `viewedStateStatus === 'unavailable'` and an unchanged `headSha`, preserves already-known confirmed viewed states rather than wiping them or marking files as `DISMISSED`.
 
 ## Acceptance Criteria
 

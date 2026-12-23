@@ -138,6 +138,20 @@ export interface PrPanelViewProps {
   createComment?: (body: string) => Promise<PrCreateCommentResult>;
 }
 
+interface PendingViewedMutation {
+  token: number;
+  previousState: DaemonGitHubPullRequestFileViewedState | undefined;
+  prKey: string;
+  headSha: string;
+}
+
+interface DeferredViewedOutcome {
+  prKey: string;
+  headSha: string;
+  state: DaemonGitHubPullRequestFileViewedState | undefined;
+  prNodeId?: string;
+}
+
 const WRITE_PERMS = new Set<DaemonGitHubRepoPermission>([
   'admin',
   'maintain',
@@ -459,7 +473,14 @@ export function PrPanelView({
     Array<{ comment: PrDiscussionComment; postedAtSeq: number }>
   >([]);
   const decisionHeadShaRef = useRef<string | null>(null);
-  const pendingViewedPathsRef = useRef<Set<string>>(new Set());
+  const pendingViewedMutationsRef = useRef<Map<string, PendingViewedMutation>>(
+    new Map(),
+  );
+  const nextViewedMutationTokenRef = useRef(0);
+  const deferredViewedOutcomesRef = useRef<Map<string, DeferredViewedOutcome>>(
+    new Map(),
+  );
+  const activeFilesHeadShaRef = useRef('');
   const lastKnownViewedByHeadRef = useRef<{
     headSha: string;
     byPath: Map<string, DaemonGitHubPullRequestFileViewedState>;
@@ -469,13 +490,48 @@ export function PrPanelView({
   const headMismatchLatchedRef = useRef(false);
   const mismatchDecisionHeadRef = useRef<string | null | undefined>(undefined);
   const filesGenRef = useRef(0);
+  const filesFetchInFlightRef = useRef(0);
   const aliveRef = useRef(true);
+  const filesStateRef = useRef<FilesLoadState>(filesState);
+  filesStateRef.current = filesState;
+  const viewedPrKeyRef = useRef(`${workspaceCwd}\u0000${prNumber}`);
+  viewedPrKeyRef.current = `${workspaceCwd}\u0000${prNumber}`;
   const clientRef = useRef(client);
   clientRef.current = client;
   const onMetadataLoadedRef = useRef(onMetadataLoaded);
   onMetadataLoadedRef.current = onMetadataLoaded;
   const fetchDiscussionRef = useRef(fetchDiscussion);
   fetchDiscussionRef.current = fetchDiscussion;
+
+  const clearPendingViewedMutations = useCallback(() => {
+    pendingViewedMutationsRef.current.clear();
+    deferredViewedOutcomesRef.current.clear();
+    if (aliveRef.current) setPendingViewedPaths(new Set());
+  }, []);
+
+  const rememberConfirmedViewedState = useCallback(
+    (
+      headSha: string,
+      filePath: string,
+      state: DaemonGitHubPullRequestFileViewedState | undefined,
+      prNodeId?: string,
+    ) => {
+      if (!headSha) return;
+      const existing = lastKnownViewedByHeadRef.current;
+      const byPath =
+        existing && existing.headSha === headSha
+          ? new Map(existing.byPath)
+          : new Map<string, DaemonGitHubPullRequestFileViewedState>();
+      if (state === undefined) byPath.delete(filePath);
+      else byPath.set(filePath, state);
+      lastKnownViewedByHeadRef.current = {
+        headSha,
+        byPath,
+        prNodeId: prNodeId ?? existing?.prNodeId,
+      };
+    },
+    [],
+  );
 
   useEffect(() => {
     aliveRef.current = true;
@@ -521,6 +577,8 @@ export function PrPanelView({
         ) {
           filesGenRef.current += 1;
           filesHeadShaRef.current = null;
+          activeFilesHeadShaRef.current = '';
+          clearPendingViewedMutations();
           setFilesState({ kind: 'idle' });
         }
         setDecisionResponse(data);
@@ -540,7 +598,13 @@ export function PrPanelView({
         }
       }
     },
-    [decisionSupported, workspaceCwd, prNumber, selector],
+    [
+      decisionSupported,
+      workspaceCwd,
+      prNumber,
+      selector,
+      clearPendingViewedMutations,
+    ],
   );
 
   const hasDiscussionFetcher = Boolean(fetchDiscussion);
@@ -609,9 +673,12 @@ export function PrPanelView({
   const loadFiles = useCallback(async () => {
     const gen = ++filesGenRef.current;
     filesHeadShaRef.current = null;
-    pendingViewedPathsRef.current.clear();
-    setPendingViewedPaths(new Set());
-    setFilesState({ kind: 'loading' });
+    filesFetchInFlightRef.current += 1;
+    const commitFilesState = (next: FilesLoadState) => {
+      filesStateRef.current = next;
+      setFilesState(next);
+    };
+    commitFilesState({ kind: 'loading' });
     try {
       for (let attempt = 0; attempt <= 1; attempt += 1) {
         const res = await clientRef.current
@@ -625,7 +692,9 @@ export function PrPanelView({
         if (filesGenRef.current !== gen || !aliveRef.current) return;
         if (!res.available) {
           filesHeadShaRef.current = null;
-          setFilesState({ kind: 'unavailable' });
+          activeFilesHeadShaRef.current = '';
+          clearPendingViewedMutations();
+          commitFilesState({ kind: 'unavailable' });
           return;
         }
         const expectedHeadSha = decisionHeadShaRef.current;
@@ -641,7 +710,9 @@ export function PrPanelView({
             continue;
           }
           filesHeadShaRef.current = null;
-          setFilesState({
+          activeFilesHeadShaRef.current = '';
+          clearPendingViewedMutations();
+          commitFilesState({
             kind: 'error',
             cliUnavailable: false,
             headMismatch: true,
@@ -649,6 +720,16 @@ export function PrPanelView({
           });
           return;
         }
+        const responseHead = res.headSha || '';
+        const previousActiveHead = activeFilesHeadShaRef.current;
+        if (
+          previousActiveHead !== '' &&
+          responseHead !== '' &&
+          previousActiveHead !== responseHead
+        ) {
+          clearPendingViewedMutations();
+        }
+        activeFilesHeadShaRef.current = responseHead;
         filesHeadShaRef.current = res.headSha || null;
         let nextData = res;
         if (res.viewedStateStatus === 'unavailable') {
@@ -696,7 +777,53 @@ export function PrPanelView({
             };
           }
         }
-        setFilesState({ kind: 'ready', data: nextData });
+        const deferred = deferredViewedOutcomesRef.current;
+        if (deferred.size > 0) {
+          const prKey = viewedPrKeyRef.current;
+          const applied: Array<{
+            path: string;
+            outcome: DeferredViewedOutcome;
+          }> = [];
+          let nextPrNodeId = nextData.prNodeId;
+          const files = nextData.files.map((file) => {
+            const outcome = deferred.get(file.path);
+            if (
+              !outcome ||
+              outcome.prKey !== prKey ||
+              outcome.headSha !== responseHead
+            ) {
+              return file;
+            }
+            applied.push({ path: file.path, outcome });
+            if (outcome.prNodeId !== undefined) {
+              nextPrNodeId = outcome.prNodeId;
+            }
+            if (outcome.state === undefined) {
+              const { viewedState: _removed, ...rest } = file;
+              return rest;
+            }
+            return { ...file, viewedState: outcome.state };
+          });
+          for (const [path, outcome] of Array.from(deferred.entries())) {
+            if (outcome.prKey === prKey && outcome.headSha === responseHead) {
+              deferred.delete(path);
+            }
+          }
+          for (const entry of applied) {
+            rememberConfirmedViewedState(
+              responseHead,
+              entry.path,
+              entry.outcome.state,
+              entry.outcome.prNodeId,
+            );
+          }
+          nextData = {
+            ...nextData,
+            files,
+            ...(nextPrNodeId !== undefined ? { prNodeId: nextPrNodeId } : {}),
+          };
+        }
+        commitFilesState({ kind: 'ready', data: nextData });
         return;
       }
     } catch (err) {
@@ -704,13 +831,24 @@ export function PrPanelView({
       filesHeadShaRef.current = null;
       const cliUnavailable =
         getDaemonErrorCode(err) === 'github_cli_unavailable';
-      setFilesState({
+      commitFilesState({
         kind: 'error',
         cliUnavailable,
         detail: cliUnavailable ? null : daemonErrorMessage(err),
       });
+    } finally {
+      filesFetchInFlightRef.current = Math.max(
+        0,
+        filesFetchInFlightRef.current - 1,
+      );
     }
-  }, [workspaceCwd, prNumber, repo]);
+  }, [
+    workspaceCwd,
+    prNumber,
+    repo,
+    clearPendingViewedMutations,
+    rememberConfirmedViewedState,
+  ]);
 
   useEffect(() => {
     setActiveSection(initialSection);
@@ -736,8 +874,8 @@ export function PrPanelView({
     setDiscussion(null);
     setDiscussionError(null);
     setFilesState({ kind: 'idle' });
-    pendingViewedPathsRef.current.clear();
-    setPendingViewedPaths(new Set());
+    activeFilesHeadShaRef.current = '';
+    clearPendingViewedMutations();
     lastKnownViewedByHeadRef.current = null;
     setFileFilterQuery('');
     setFeedback(null);
@@ -753,20 +891,24 @@ export function PrPanelView({
       discussionAbortRef.current?.abort();
       olderAbortRef.current?.abort();
     };
-  }, [loadDecision, loadDiscussion]);
+  }, [loadDecision, loadDiscussion, clearPendingViewedMutations]);
 
   const handleToggleFileViewed = useCallback(
     async (file: DaemonGitHubPullRequestFile) => {
       if (!viewedFilesSupported) return;
-      if (pendingViewedPathsRef.current.has(file.path)) return;
-      const filesGen = filesGenRef.current;
+      if (pendingViewedMutationsRef.current.has(file.path)) return;
+      const prKey = viewedPrKeyRef.current;
+      const currentState = filesStateRef.current;
+      const headSha =
+        currentState.kind === 'ready' ? currentState.data.headSha : '';
       const previousState = file.viewedState;
       const nextViewed = previousState !== 'VIEWED';
       const optimisticState: DaemonGitHubPullRequestFileViewedState = nextViewed
         ? 'VIEWED'
         : 'UNVIEWED';
+      const token = ++nextViewedMutationTokenRef.current;
 
-      const applyFileState = (
+      const applyFileStateOnly = (
         state: DaemonGitHubPullRequestFileViewedState | undefined,
         prNodeId?: string,
       ) => {
@@ -780,24 +922,7 @@ export function PrPanelView({
             }
             return { ...item, viewedState: state };
           });
-          if (prev.data.headSha !== '') {
-            const existing = lastKnownViewedByHeadRef.current;
-            const byPath =
-              existing && existing.headSha === prev.data.headSha
-                ? new Map(existing.byPath)
-                : new Map<string, DaemonGitHubPullRequestFileViewedState>();
-            if (state === undefined) {
-              byPath.delete(file.path);
-            } else {
-              byPath.set(file.path, state);
-            }
-            lastKnownViewedByHeadRef.current = {
-              headSha: prev.data.headSha,
-              byPath,
-              prNodeId: prNodeId ?? prev.data.prNodeId ?? existing?.prNodeId,
-            };
-          }
-          return {
+          const next: FilesLoadState = {
             kind: 'ready',
             data: {
               ...prev.data,
@@ -805,12 +930,27 @@ export function PrPanelView({
               files: updatedFiles,
             },
           };
+          filesStateRef.current = next;
+          return next;
         });
       };
 
-      pendingViewedPathsRef.current.add(file.path);
-      setPendingViewedPaths(new Set(pendingViewedPathsRef.current));
-      applyFileState(optimisticState);
+      const isActiveMutation = (): boolean => {
+        if (!aliveRef.current) return false;
+        if (viewedPrKeyRef.current !== prKey) return false;
+        return (
+          pendingViewedMutationsRef.current.get(file.path)?.token === token
+        );
+      };
+
+      pendingViewedMutationsRef.current.set(file.path, {
+        token,
+        previousState,
+        prKey,
+        headSha,
+      });
+      setPendingViewedPaths(new Set(pendingViewedMutationsRef.current.keys()));
+      applyFileStateOnly(optimisticState);
 
       try {
         const result = await setWorkspaceGitHubPrFileViewed(
@@ -823,11 +963,50 @@ export function PrPanelView({
             ...(repo ? { repo } : {}),
           },
         );
-        if (!aliveRef.current || filesGenRef.current !== filesGen) return;
-        applyFileState(result.viewedState, result.prNodeId);
+        if (!isActiveMutation()) return;
+        rememberConfirmedViewedState(
+          headSha,
+          file.path,
+          result.viewedState,
+          result.prNodeId,
+        );
+        const latest = filesStateRef.current;
+        if (
+          latest.kind === 'ready' &&
+          filesFetchInFlightRef.current === 0 &&
+          (headSha === '' || latest.data.headSha === headSha)
+        ) {
+          applyFileStateOnly(result.viewedState, result.prNodeId);
+        } else if (
+          filesFetchInFlightRef.current > 0 ||
+          latest.kind !== 'ready'
+        ) {
+          deferredViewedOutcomesRef.current.set(file.path, {
+            prKey,
+            headSha,
+            state: result.viewedState,
+            prNodeId: result.prNodeId,
+          });
+        }
       } catch (err) {
-        if (!aliveRef.current || filesGenRef.current !== filesGen) return;
-        applyFileState(previousState);
+        if (!isActiveMutation()) return;
+        const latest = filesStateRef.current;
+        if (
+          latest.kind === 'ready' &&
+          filesFetchInFlightRef.current === 0 &&
+          (headSha === '' || latest.data.headSha === headSha)
+        ) {
+          applyFileStateOnly(previousState);
+        } else if (
+          filesFetchInFlightRef.current > 0 ||
+          latest.kind !== 'ready'
+        ) {
+          deferredViewedOutcomesRef.current.set(file.path, {
+            prKey,
+            headSha,
+            state: previousState,
+          });
+        }
         const code = getDaemonErrorCode(err);
         const status =
           typeof err === 'object' && err !== null && 'status' in err
@@ -842,15 +1021,25 @@ export function PrPanelView({
               : detail || t('prPanel.files.viewedSyncFailed'),
         });
       } finally {
-        if (filesGenRef.current === filesGen) {
-          pendingViewedPathsRef.current.delete(file.path);
+        const pending = pendingViewedMutationsRef.current.get(file.path);
+        if (pending?.token === token) {
+          pendingViewedMutationsRef.current.delete(file.path);
           if (aliveRef.current) {
-            setPendingViewedPaths(new Set(pendingViewedPathsRef.current));
+            setPendingViewedPaths(
+              new Set(pendingViewedMutationsRef.current.keys()),
+            );
           }
         }
       }
     },
-    [viewedFilesSupported, workspaceCwd, prNumber, repo, t],
+    [
+      viewedFilesSupported,
+      workspaceCwd,
+      prNumber,
+      repo,
+      t,
+      rememberConfirmedViewedState,
+    ],
   );
 
   useEffect(() => {

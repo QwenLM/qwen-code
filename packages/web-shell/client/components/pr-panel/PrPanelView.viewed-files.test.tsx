@@ -53,6 +53,16 @@ async function flush() {
   });
 }
 
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
 async function renderPanel(props?: Partial<Parameters<typeof PrPanelView>[0]>) {
   container = document.createElement('div');
   document.body.appendChild(container);
@@ -483,10 +493,235 @@ describe('PrPanelView viewed files bidirectional sync', () => {
     ).toHaveLength(0);
   });
 
-  it('does not let a stale pre-refresh viewed mutation unlock or clobber a post-refresh toggle for the same path', async () => {
-    workspaceGitHubPullRequestFiles.mockResolvedValue({
+  it('keeps a same-head refresh pending lock and rolls back to DISMISSED with feedback on failure', async () => {
+    const initialPayload = {
       ...makeSampleFilesPayload(),
-      hiddenCount: 2,
+      headSha: SAMPLE_HEAD_SHA,
+      viewedStateStatus: 'available' as const,
+      files: [
+        {
+          path: 'src/dismissed.ts',
+          additions: 10,
+          deletions: 2,
+          viewedState: 'DISMISSED' as const,
+        },
+      ],
+    };
+    const refreshDeferred = deferred<unknown>();
+    const postDeferred = deferred<unknown>();
+    let filesCalls = 0;
+    workspaceGitHubPullRequestFiles.mockImplementation(() => {
+      filesCalls += 1;
+      return filesCalls === 1
+        ? Promise.resolve(initialPayload)
+        : refreshDeferred.promise;
+    });
+    workspaceJsonRequest.mockImplementation(
+      (_selector: string, path: string) => {
+        if (path.includes('/decision')) {
+          return Promise.resolve(makeSampleDecisionResponse());
+        }
+        if (path === '/github/prs/108/files/viewed') {
+          return postDeferred.promise;
+        }
+        return Promise.resolve({});
+      },
+    );
+
+    await renderPanel();
+    const getRow = () =>
+      container.querySelector('[data-testid="pr-panel-file-row"]');
+    const getToggle = () =>
+      container.querySelector<HTMLButtonElement>(
+        '[data-testid="pr-panel-file-viewed-toggle"]',
+      );
+    expect(getRow()?.getAttribute('data-viewed-state')).toBe('DISMISSED');
+    expect(
+      container.querySelectorAll(
+        '[data-testid="pr-panel-file-dismissed-badge"]',
+      ),
+    ).toHaveLength(1);
+
+    await act(async () => {
+      getToggle()?.click();
+    });
+    expect(getToggle()?.getAttribute('aria-checked')).toBe('true');
+    expect(getToggle()?.disabled).toBe(true);
+    expect(
+      container.querySelector('[data-testid="pr-panel-files-viewed-count"]')
+        ?.textContent,
+    ).toBe('1/1 viewed');
+
+    const refreshBtn = container.querySelector<HTMLButtonElement>(
+      '[data-testid="pr-panel-refresh"]',
+    );
+    await act(async () => {
+      refreshBtn?.click();
+    });
+    await flush();
+    await act(async () => {
+      refreshDeferred.resolve({
+        ...makeSampleFilesPayload(),
+        headSha: SAMPLE_HEAD_SHA,
+        viewedStateStatus: 'unavailable',
+        files: [{ path: 'src/dismissed.ts', additions: 10, deletions: 2 }],
+      });
+      await Promise.resolve();
+    });
+    await flush();
+
+    // Optimistic VIEWED was never confirmed, so the unavailable refresh must
+    // merge the confirmed DISMISSED state and keep the pending lock.
+    expect(getRow()?.getAttribute('data-viewed-state')).toBe('DISMISSED');
+    expect(
+      container.querySelectorAll(
+        '[data-testid="pr-panel-file-dismissed-badge"]',
+      ),
+    ).toHaveLength(1);
+    expect(getToggle()?.disabled).toBe(true);
+    expect(
+      container.querySelector('[data-testid="pr-panel-files-viewed-count"]'),
+    ).toBeNull();
+
+    await act(async () => {
+      postDeferred.reject(
+        Object.assign(new Error('Forbidden'), {
+          status: 403,
+          body: { code: 'pr_action_forbidden', error: 'Forbidden' },
+        }),
+      );
+      await Promise.resolve();
+    });
+    await flush();
+
+    expect(getRow()?.getAttribute('data-viewed-state')).toBe('DISMISSED');
+    expect(getToggle()?.getAttribute('aria-checked')).toBe('false');
+    expect(getToggle()?.disabled).toBe(false);
+    expect(
+      container.querySelectorAll(
+        '[data-testid="pr-panel-file-dismissed-badge"]',
+      ),
+    ).toHaveLength(1);
+    expect(
+      container.querySelector('[data-testid="pr-panel-feedback"]')?.textContent,
+    ).toContain('Permission denied');
+    expect(
+      container.querySelector('[data-testid="pr-panel-files-viewed-count"]'),
+    ).toBeNull();
+  });
+
+  it('applies a late confirmed VIEWED result after a same-head refresh returned the stale DISMISSED state', async () => {
+    const initialPayload = {
+      ...makeSampleFilesPayload(),
+      headSha: SAMPLE_HEAD_SHA,
+      viewedStateStatus: 'available' as const,
+      files: [
+        {
+          path: 'src/dismissed.ts',
+          additions: 10,
+          deletions: 2,
+          viewedState: 'DISMISSED' as const,
+        },
+      ],
+    };
+    const refreshDeferred = deferred<unknown>();
+    const postDeferred = deferred<unknown>();
+    let filesCalls = 0;
+    workspaceGitHubPullRequestFiles.mockImplementation(() => {
+      filesCalls += 1;
+      return filesCalls === 1
+        ? Promise.resolve(initialPayload)
+        : refreshDeferred.promise;
+    });
+    workspaceJsonRequest.mockImplementation(
+      (_selector: string, path: string) => {
+        if (path.includes('/decision')) {
+          return Promise.resolve(makeSampleDecisionResponse());
+        }
+        if (path === '/github/prs/108/files/viewed') {
+          return postDeferred.promise;
+        }
+        return Promise.resolve({});
+      },
+    );
+
+    await renderPanel();
+    const getRow = () =>
+      container.querySelector('[data-testid="pr-panel-file-row"]');
+    const getToggle = () =>
+      container.querySelector<HTMLButtonElement>(
+        '[data-testid="pr-panel-file-viewed-toggle"]',
+      );
+
+    await act(async () => {
+      getToggle()?.click();
+    });
+    const refreshBtn = container.querySelector<HTMLButtonElement>(
+      '[data-testid="pr-panel-refresh"]',
+    );
+    await act(async () => {
+      refreshBtn?.click();
+    });
+    await flush();
+    await act(async () => {
+      refreshDeferred.resolve({
+        ...makeSampleFilesPayload(),
+        headSha: SAMPLE_HEAD_SHA,
+        viewedStateStatus: 'available',
+        files: [
+          {
+            path: 'src/dismissed.ts',
+            additions: 10,
+            deletions: 2,
+            viewedState: 'DISMISSED',
+          },
+        ],
+      });
+      await Promise.resolve();
+    });
+    await flush();
+
+    expect(getRow()?.getAttribute('data-viewed-state')).toBe('DISMISSED');
+    expect(getToggle()?.disabled).toBe(true);
+    expect(
+      container.querySelectorAll(
+        '[data-testid="pr-panel-file-dismissed-badge"]',
+      ),
+    ).toHaveLength(1);
+
+    await act(async () => {
+      postDeferred.resolve({
+        v: 1,
+        workspaceCwd: '/repo',
+        prNumber: 108,
+        prNodeId: 'PR_kwDO108',
+        path: 'src/dismissed.ts',
+        viewed: true,
+        viewedState: 'VIEWED',
+      });
+      await Promise.resolve();
+    });
+    await flush();
+
+    expect(getRow()?.getAttribute('data-viewed-state')).toBe('VIEWED');
+    expect(getToggle()?.getAttribute('aria-checked')).toBe('true');
+    expect(getToggle()?.disabled).toBe(false);
+    expect(
+      container.querySelectorAll(
+        '[data-testid="pr-panel-file-dismissed-badge"]',
+      ),
+    ).toHaveLength(0);
+    expect(
+      container.querySelector('[data-testid="pr-panel-files-viewed-count"]')
+        ?.textContent,
+    ).toBe('1/1 viewed');
+  });
+
+  it('discards stale mutation responses and unlocks only the active attempt after a head change', async () => {
+    let decisionHead = SAMPLE_HEAD_SHA;
+    let currentFiles: Record<string, unknown> = {
+      ...makeSampleFilesPayload(),
+      headSha: SAMPLE_HEAD_SHA,
       viewedStateStatus: 'available',
       files: [
         {
@@ -496,41 +731,56 @@ describe('PrPanelView viewed files bidirectional sync', () => {
           viewedState: 'UNVIEWED',
         },
       ],
-    });
-
-    const resolvers: Array<(v: unknown) => void> = [];
+    };
+    workspaceGitHubPullRequestFiles.mockImplementation(() =>
+      Promise.resolve(currentFiles),
+    );
+    const postDeferreds = [deferred<unknown>(), deferred<unknown>()];
+    let postCalls = 0;
     workspaceJsonRequest.mockImplementation(
       (_selector: string, path: string) => {
         if (path.includes('/decision')) {
-          return Promise.resolve(makeSampleDecisionResponse());
+          return Promise.resolve(
+            makeSampleDecisionResponse({}, { headSha: decisionHead }),
+          );
         }
         if (path === '/github/prs/108/files/viewed') {
-          return new Promise((resolve) => {
-            resolvers.push(resolve);
-          });
+          const next = postDeferreds[postCalls];
+          postCalls += 1;
+          return next?.promise ?? Promise.resolve({});
         }
         return Promise.resolve({});
       },
     );
 
     await renderPanel();
-
+    const getRow = () =>
+      container.querySelector('[data-testid="pr-panel-file-row"]');
     const getToggle = () =>
       container.querySelector<HTMLButtonElement>(
         '[data-testid="pr-panel-file-viewed-toggle"]',
       );
 
-    // Start mutation #1, then trigger manual refresh while mutation #1 is still in-flight.
     await act(async () => {
       getToggle()?.click();
     });
     expect(getToggle()?.disabled).toBe(true);
-    // Hidden rows have unknown viewed state, so the ratio denominator is omitted.
-    expect(
-      container.querySelector('[data-testid="pr-panel-files-viewed-count"]')
-        ?.textContent,
-    ).toBe('1 viewed');
+    expect(postCalls).toBe(1);
 
+    decisionHead = HEAD_B;
+    currentFiles = {
+      ...makeSampleFilesPayload(),
+      headSha: HEAD_B,
+      viewedStateStatus: 'available',
+      files: [
+        {
+          path: 'src/a.ts',
+          additions: 10,
+          deletions: 2,
+          viewedState: 'UNVIEWED',
+        },
+      ],
+    };
     const refreshBtn = container.querySelector<HTMLButtonElement>(
       '[data-testid="pr-panel-refresh"]',
     );
@@ -538,18 +788,30 @@ describe('PrPanelView viewed files bidirectional sync', () => {
       refreshBtn?.click();
     });
     await flush();
+    const retryBtn = container.querySelector<HTMLButtonElement>(
+      '[data-testid="pr-panel-files-retry"]',
+    );
+    if (retryBtn) {
+      await act(async () => {
+        retryBtn.click();
+      });
+      await flush();
+    }
 
-    // After refresh, lock is cleared and user starts mutation #2 on the same path.
+    // Head change discarded mutation #1's pending lock and result.
     expect(getToggle()?.disabled).toBe(false);
+    expect(getRow()?.getAttribute('data-viewed-state')).toBe('UNVIEWED');
+
     await act(async () => {
       getToggle()?.click();
     });
     expect(getToggle()?.disabled).toBe(true);
-    expect(resolvers).toHaveLength(2);
+    expect(postCalls).toBe(2);
 
-    // Stale mutation #1 settles now — MUST NOT unlock mutation #2!
+    // Stale mutation #1 (old head) settles: must neither change state nor
+    // release mutation #2's lock.
     await act(async () => {
-      resolvers[0]?.({
+      postDeferreds[0]?.resolve({
         v: 1,
         workspaceCwd: '/repo',
         prNumber: 108,
@@ -558,13 +820,14 @@ describe('PrPanelView viewed files bidirectional sync', () => {
         viewed: true,
         viewedState: 'VIEWED',
       });
+      await Promise.resolve();
     });
     await flush();
     expect(getToggle()?.disabled).toBe(true);
+    expect(getToggle()?.getAttribute('aria-checked')).toBe('true');
 
-    // Live mutation #2 settles -> now unlocks cleanly.
     await act(async () => {
-      resolvers[1]?.({
+      postDeferreds[1]?.resolve({
         v: 1,
         workspaceCwd: '/repo',
         prNumber: 108,
@@ -573,6 +836,7 @@ describe('PrPanelView viewed files bidirectional sync', () => {
         viewed: true,
         viewedState: 'VIEWED',
       });
+      await Promise.resolve();
     });
     await flush();
     expect(getToggle()?.disabled).toBe(false);
