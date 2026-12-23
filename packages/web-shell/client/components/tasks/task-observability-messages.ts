@@ -70,6 +70,8 @@ export const TASK_OBSERVABILITY_MESSAGES_EN: Record<string, MessageEntry> = {
   'tasks.obs.monitorEventsEmpty': 'No events emitted yet.',
   'tasks.obs.monitorEventsUnsupported':
     'This daemon version does not expose the event buffer. Upgrade the daemon to inspect recent monitor events.',
+  'tasks.obs.monitorEventsMcp':
+    'Event contents are not shown here. The agent reads them with the mcp_events tool.',
   'tasks.obs.monitorEventsLoadFailed': 'Could not load recent monitor events.',
   'tasks.obs.monitorCopyEvents': 'Copy events',
   'tasks.obs.monitorEventsCopied': 'Copied',
@@ -122,6 +124,8 @@ export const TASK_OBSERVABILITY_MESSAGES_JA: Record<string, MessageEntry> = {
   'tasks.obs.monitorEventsEmpty': 'イベントはまだ発行されていません。',
   'tasks.obs.monitorEventsUnsupported':
     'このデーモンのバージョンはイベントバッファを公開していません。最近のモニターイベントを確認するには、デーモンをアップグレードしてください。',
+  'tasks.obs.monitorEventsMcp':
+    'イベントの内容はここには表示されません。エージェントが mcp_events ツールで読み取ります。',
   'tasks.obs.monitorEventsLoadFailed':
     '最近のモニターイベントを読み込めませんでした。',
   'tasks.obs.monitorCopyEvents': 'イベントをコピー',
@@ -176,6 +180,8 @@ export const TASK_OBSERVABILITY_MESSAGES_ZH: Record<string, MessageEntry> = {
   'tasks.obs.monitorEventsEmpty': '暂无事件。',
   'tasks.obs.monitorEventsUnsupported':
     '当前 Daemon 版本未提供事件缓冲，升级后可查看最近事件流。',
+  'tasks.obs.monitorEventsMcp':
+    '此处不显示事件内容，由 Agent 通过 mcp_events 工具读取。',
   'tasks.obs.monitorEventsLoadFailed': '无法加载最近事件流。',
   'tasks.obs.monitorCopyEvents': '复制事件',
   'tasks.obs.monitorEventsCopied': '已复制',
@@ -228,6 +234,8 @@ export const TASK_OBSERVABILITY_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'tasks.obs.monitorEventsEmpty': '暫無事件。',
   'tasks.obs.monitorEventsUnsupported':
     '目前 Daemon 版本未提供事件緩衝，升級後可檢視最近事件流。',
+  'tasks.obs.monitorEventsMcp':
+    '此處不顯示事件內容，由 Agent 透過 mcp_events 工具讀取。',
   'tasks.obs.monitorEventsLoadFailed': '無法載入最近事件流。',
   'tasks.obs.monitorCopyEvents': '複製事件',
   'tasks.obs.monitorEventsCopied': '已複製',
@@ -281,6 +289,8 @@ export const TASK_OBSERVABILITY_MESSAGES_RU: Record<string, MessageEntry> = {
   'tasks.obs.monitorEventsEmpty': 'Событий пока нет.',
   'tasks.obs.monitorEventsUnsupported':
     'Эта версия демона не передаёт буфер событий. Обновите демон для просмотра последних событий.',
+  'tasks.obs.monitorEventsMcp':
+    'Содержимое событий здесь не отображается. Агент читает его с помощью инструмента mcp_events.',
   'tasks.obs.monitorEventsLoadFailed':
     'Не удалось загрузить последние события.',
   'tasks.obs.monitorCopyEvents': 'Копировать события',
@@ -343,6 +353,8 @@ export const TASK_OBSERVABILITY_MESSAGES_AR: Record<string, MessageEntry> = {
   'tasks.obs.monitorEventsEmpty': 'لم تصدر أي أحداث بعد.',
   'tasks.obs.monitorEventsUnsupported':
     'لا يوفر إصدار الخدمة الحالي ذاكرة مؤقتة للأحداث. قم بالترقية لعرض الأحداث الأخيرة.',
+  'tasks.obs.monitorEventsMcp':
+    'لا يُعرض محتوى الأحداث هنا. يقرؤه الوكيل باستخدام أداة mcp_events.',
   'tasks.obs.monitorEventsLoadFailed': 'تعذر تحميل الأحداث الأخيرة.',
   'tasks.obs.monitorCopyEvents': 'نسخ الأحداث',
   'tasks.obs.monitorEventsCopied': 'تم النسخ',

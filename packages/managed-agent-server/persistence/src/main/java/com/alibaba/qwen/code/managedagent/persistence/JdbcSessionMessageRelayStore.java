@@ -2,6 +2,7 @@ package com.alibaba.qwen.code.managedagent.persistence;
 
 import com.alibaba.qwen.code.managedagent.repository.SessionMessageRelayStore;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaProjection;
+import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -65,8 +66,8 @@ public class JdbcSessionMessageRelayStore
                     + " 'unknown')"
                     + " AND (l.transport_state IS NULL OR l.transport_state NOT IN ('done',"
                     + " 'orphaned', 'unknown'))"
-                    + " AND (l.available_at IS NULL OR l.available_at <= ?)"
-                    + " AND (l.claim_until IS NULL OR l.claim_until <= ?"
+                    + " AND (l.available_at IS NULL OR l.available_at <= " + ManagedSchemaTime.SQL_NOW + ")"
+                    + " AND (l.claim_until IS NULL OR l.claim_until <= " + ManagedSchemaTime.SQL_NOW
                     + " OR l.claim_owner = ?)"
                     + " ORDER BY r.gmt_create, r.session_id, r.first_sequence,"
                     + " r.record_id LIMIT ?";
@@ -85,8 +86,8 @@ public class JdbcSessionMessageRelayStore
                     + " AND r.domain = d.domain"
                     + " AND r.record_id = l.delivery_id"
                     + " WHERE l.delivery_kind = 'SESSION_MESSAGE' AND l.transport_state IN ('relaying', 'delivered')"
-                    + " AND l.available_at <= ?"
-                    + " AND (l.claim_until IS NULL OR l.claim_until <= ?"
+                    + " AND l.available_at <= " + ManagedSchemaTime.SQL_NOW
+                    + " AND (l.claim_until IS NULL OR l.claim_until <= " + ManagedSchemaTime.SQL_NOW
                     + " OR l.claim_owner = ?)"
                     + " AND ((r.domain = 'session_message' AND r.delivery_state = 'accepted')"
                     + " OR (r.domain = 'session_command' AND r.delivery_state IN"
@@ -102,15 +103,14 @@ public class JdbcSessionMessageRelayStore
 
     /** Due handovers, messages awaiting consumption, and settled commands
      * whose ledger row still needs classification. */
-    public List<PendingMessage> findPendingMessages(String workerId, long now,
-            int limit) {
+    public List<PendingMessage> findPendingMessages(String workerId, int limit) {
         List<PendingMessage> page = new ArrayList<>(jdbc.query(
-                HANDOVER_SQL, this::pending, "session_message", now, now,
+                HANDOVER_SQL, this::pending, "session_message",
                 workerId, limit));
-        page.addAll(jdbc.query(OPEN_LEDGER_SQL, this::pending, now, now,
+        page.addAll(jdbc.query(OPEN_LEDGER_SQL, this::pending,
                 workerId, limit));
         page.addAll(jdbc.query(HANDOVER_SQL, this::pending,
-                "session_command", now, now, workerId, limit));
+                "session_command", workerId, limit));
         return page;
     }
 
@@ -225,20 +225,20 @@ public class JdbcSessionMessageRelayStore
     }
 
     /** Insert-or-claim: returns the row this worker now owns, or null when
-     * another live claim holds it. */
+     * another live claim holds it or its retry is not due yet. */
     public MessageRow claim(String tenantId, String senderSessionId,
-            String messageId, String owner, long leaseUntil, long now) {
+            String messageId, String owner, long leaseMillis, long now) {
         jdbc.update("INSERT IGNORE INTO ma_delivery (delivery_kind, tenant_id, source_scope_id,"
                         + " source_session_id, delivery_id, payload_json, transport_state, reception_state,"
                         + " consumption_state, claim_owner, claim_until, available_at, gmt_create, gmt_modified)"
                         + " VALUES ('SESSION_MESSAGE', ?, ?, ?, ?, '{\"version\":1}', 'relaying', 'pending',"
-                        + " 'pending', ?, ?, ?, ?, ?)",
-                tenantId, ManagedSchemaKeys.identity(senderSessionId), senderSessionId, messageId, owner, leaseUntil, now, now, now);
-        int claimed = jdbc.update("UPDATE ma_delivery SET claim_owner = ?, claim_until = ?,"
+                        + " 'pending', ?, " + ManagedSchemaTime.SQL_NOW + " + ?, " + ManagedSchemaTime.SQL_NOW + ", ?, ?)",
+                tenantId, ManagedSchemaKeys.identity(senderSessionId), senderSessionId, messageId, owner, leaseMillis, now, now);
+        int claimed = jdbc.update("UPDATE ma_delivery SET claim_owner = ?, claim_until = " + ManagedSchemaTime.SQL_NOW + " + ?,"
                         + " claim_generation = claim_generation + 1, gmt_modified = ? WHERE delivery_kind = 'SESSION_MESSAGE'"
                         + " AND tenant_id = ? AND source_scope_id = ? AND delivery_id = ?"
-                        + " AND (claim_owner = ? OR claim_until < ?)",
-                owner, leaseUntil, now, tenantId, ManagedSchemaKeys.identity(senderSessionId), messageId, owner, now);
+                        + " AND available_at <= " + ManagedSchemaTime.SQL_NOW + " AND (claim_owner = ? OR claim_until < " + ManagedSchemaTime.SQL_NOW + ")",
+                owner, leaseMillis, now, tenantId, ManagedSchemaKeys.identity(senderSessionId), messageId, owner);
         return claimed == 1 ? find(tenantId, senderSessionId, messageId) : null;
     }
 
@@ -256,34 +256,34 @@ public class JdbcSessionMessageRelayStore
     }
 
     public void advance(MessageRow row, String owner, String state, String targetSessionId,
-            long nextRetryAt, long leaseUntil, long now) {
+            long retryDelayMillis, long leaseMillis, long now) {
         if (!List.of("relaying", "delivered").contains(state)) {
             throw new IllegalArgumentException("Unknown message delivery state " + state);
         }
         jdbc.update("UPDATE ma_delivery SET transport_state = ?, target_session_id = ?, attempt_count = ?,"
                         + " reception_state = CASE WHEN ? = 'delivered' THEN 'accepted' ELSE reception_state END,"
-                        + " available_at = ?, claim_until = ?, gmt_modified = ? WHERE delivery_kind = 'SESSION_MESSAGE'"
+                        + " available_at = " + ManagedSchemaTime.SQL_NOW + " + ?, claim_until = " + ManagedSchemaTime.SQL_NOW + " + ?, gmt_modified = ? WHERE delivery_kind = 'SESSION_MESSAGE'"
                         + " AND tenant_id = ? AND source_scope_id = ? AND delivery_id = ?"
-                        + " AND claim_owner = ? AND claim_generation = ? AND claim_until > ?",
-                state, targetSessionId, Math.max(row.attempts(), 0), state, nextRetryAt, leaseUntil, now,
-                row.tenantId(), ManagedSchemaKeys.identity(row.senderSessionId()), row.messageId(), owner, row.claimGeneration(), now);
+                        + " AND claim_owner = ? AND claim_generation = ?",
+                state, targetSessionId, Math.max(row.attempts(), 0), state, retryDelayMillis, leaseMillis, now,
+                row.tenantId(), ManagedSchemaKeys.identity(row.senderSessionId()), row.messageId(), owner, row.claimGeneration());
     }
 
-    public void scheduleRetry(MessageRow row, String owner, long nextRetryAt, long leaseUntil, long now) {
-        jdbc.update("UPDATE ma_delivery SET available_at = ?, claim_until = ?, gmt_modified = ?"
+    public void scheduleRetry(MessageRow row, String owner, long retryDelayMillis, long leaseMillis, long now) {
+        jdbc.update("UPDATE ma_delivery SET available_at = " + ManagedSchemaTime.SQL_NOW + " + ?, claim_until = " + ManagedSchemaTime.SQL_NOW + " + ?, gmt_modified = ?"
                         + " WHERE delivery_kind = 'SESSION_MESSAGE' AND tenant_id = ? AND source_scope_id = ?"
-                        + " AND delivery_id = ? AND claim_owner = ? AND claim_generation = ? AND claim_until > ?",
-                nextRetryAt, leaseUntil, now, row.tenantId(), ManagedSchemaKeys.identity(row.senderSessionId()),
-                row.messageId(), owner, row.claimGeneration(), now);
+                        + " AND delivery_id = ? AND claim_owner = ? AND claim_generation = ?",
+                retryDelayMillis, leaseMillis, now, row.tenantId(), ManagedSchemaKeys.identity(row.senderSessionId()),
+                row.messageId(), owner, row.claimGeneration());
     }
 
-    public void defer(MessageRow row, String owner, long nextRetryAt, String lastError, long leaseUntil, long now) {
-        jdbc.update("UPDATE ma_delivery SET attempt_count = ?, available_at = ?, last_error = ?,"
-                        + " claim_until = ?, gmt_modified = ? WHERE delivery_kind = 'SESSION_MESSAGE'"
+    public void defer(MessageRow row, String owner, long retryDelayMillis, String lastError, long leaseMillis, long now) {
+        jdbc.update("UPDATE ma_delivery SET attempt_count = ?, available_at = " + ManagedSchemaTime.SQL_NOW + " + ?, last_error = ?,"
+                        + " claim_until = " + ManagedSchemaTime.SQL_NOW + " + ?, gmt_modified = ? WHERE delivery_kind = 'SESSION_MESSAGE'"
                         + " AND tenant_id = ? AND source_scope_id = ? AND delivery_id = ?"
-                        + " AND claim_owner = ? AND claim_generation = ? AND claim_until > ?",
-                row.attempts() + 1, nextRetryAt, StringUtils.truncate(lastError, 1024), leaseUntil, now,
-                row.tenantId(), ManagedSchemaKeys.identity(row.senderSessionId()), row.messageId(), owner, row.claimGeneration(), now);
+                        + " AND claim_owner = ? AND claim_generation = ?",
+                row.attempts() + 1, retryDelayMillis, StringUtils.truncate(lastError, 1024), leaseMillis, now,
+                row.tenantId(), ManagedSchemaKeys.identity(row.senderSessionId()), row.messageId(), owner, row.claimGeneration());
     }
 
     public void classify(MessageRow row, String owner, String state, String lastError, long now) {
@@ -294,8 +294,8 @@ public class JdbcSessionMessageRelayStore
                         + " consumption_state = CASE WHEN ? = 'done' THEN 'consumed' ELSE consumption_state END,"
                         + " last_error = ?, gmt_modified = ? WHERE delivery_kind = 'SESSION_MESSAGE'"
                         + " AND tenant_id = ? AND source_scope_id = ? AND delivery_id = ?"
-                        + " AND claim_owner = ? AND claim_generation = ? AND claim_until > ?",
+                        + " AND claim_owner = ? AND claim_generation = ?",
                 state, state, StringUtils.truncate(lastError, 1024), now, row.tenantId(),
-                ManagedSchemaKeys.identity(row.senderSessionId()), row.messageId(), owner, row.claimGeneration(), now);
+                ManagedSchemaKeys.identity(row.senderSessionId()), row.messageId(), owner, row.claimGeneration());
     }
 }
