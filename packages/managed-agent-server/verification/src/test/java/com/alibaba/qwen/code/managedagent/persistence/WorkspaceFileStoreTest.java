@@ -199,19 +199,79 @@ class WorkspaceFileStoreTest extends WorkspaceFileStoreFixture {
     }
 
     @Test
-    void readsRootInstructionFilesWithoutAnActorOrTheFileBrowserFlag() {
+    void readsInstructionFilesRecursivelyWithPagingLegacyFallbackAndBounds() {
         properties.getHarness().setWorkspaceFilesEnabled(false);
         try (var process = mockStatic(WorkspaceFileProcess.class)) {
+            // Legacy worker ignores recursive and answers without next or truncated.
             process.when(() -> WorkspaceFileProcess.read(anyString(), anyString(), any())).thenAnswer(call -> {
                 assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
                 Map<?, ?> request = call.getArgument(2);
                 assertThat(request.get("cwdRelative")).isEqualTo(".");
-                assertThat(request.get("files")).isEqualTo(Map.of("protocolVersion", 1, "operation", "instructions"));
+                assertThat(request.get("files")).isEqualTo(
+                        Map.of("protocolVersion", 1, "operation", "instructions", "recursive", true));
                 return Map.of("files", Map.of("protocolVersion", 1, "files",
-                        java.util.List.of(Map.of("name", "QWEN.md", "text", "q"))));
+                        List.of(Map.of("name", "QWEN.md", "text", "q"))));
             });
             assertThat(files.instructionFiles("tenant", workspace))
-                    .containsExactly(new InstructionTexts.InstructionFile("QWEN.md", "q"));
+                    .isEqualTo(new InstructionTexts.InstructionSet(
+                            List.of(new InstructionTexts.InstructionFile("QWEN.md", "q")), false));
+
+            // Paged worker reply collects across pages until next is absent.
+            process.when(() -> WorkspaceFileProcess.read(anyString(), anyString(), any())).thenAnswer(call -> {
+                Map<?, ?> fileReq = (Map<?, ?>) ((Map<?, ?>) call.getArgument(2)).get("files");
+                if (!fileReq.containsKey("after")) {
+                    return Map.of("files", Map.of("protocolVersion", 1,
+                            "files", List.of(Map.of("name", "QWEN.md", "text", "root")),
+                            "next", "QWEN.md", "truncated", false));
+                }
+                assertThat(fileReq.get("after")).isEqualTo("QWEN.md");
+                return Map.of("files", Map.of("protocolVersion", 1,
+                        "files", List.of(Map.of("name", "packages/a/QWEN.md", "text", "sub")),
+                        "truncated", false));
+            });
+            assertThat(files.instructionFiles("tenant", workspace))
+                    .isEqualTo(new InstructionTexts.InstructionSet(List.of(
+                            new InstructionTexts.InstructionFile("QWEN.md", "root"),
+                            new InstructionTexts.InstructionFile("packages/a/QWEN.md", "sub")), false));
+
+            // Stops and marks truncated after 12 calls.
+            var callIndex = new java.util.concurrent.atomic.AtomicInteger();
+            process.when(() -> WorkspaceFileProcess.read(anyString(), anyString(), any())).thenAnswer(call -> {
+                int i = callIndex.incrementAndGet();
+                String name = String.format("d%02d/QWEN.md", i);
+                return Map.of("files", Map.of("protocolVersion", 1,
+                        "files", List.of(Map.of("name", name, "text", "r" + i)),
+                        "next", name, "truncated", false));
+            });
+            var cappedByCalls = files.instructionFiles("tenant", workspace);
+            assertThat(cappedByCalls.truncated()).isTrue();
+            assertThat(cappedByCalls.files()).hasSize(12);
+            assertThat(callIndex.get()).isEqualTo(12);
+
+            // Stops and marks truncated at the 30 s deadline.
+            var tick = new java.util.concurrent.atomic.AtomicLong(0L);
+            process.when(() -> WorkspaceFileProcess.read(anyString(), anyString(), any())).thenReturn(
+                    Map.of("files", Map.of("protocolVersion", 1,
+                            "files", List.of(Map.of("name", "a/QWEN.md", "text", "a")),
+                            "next", "a/QWEN.md", "truncated", false)));
+            var cappedByTime = files.instructionFiles("tenant", workspace, () -> tick.getAndAdd(31_000_000_000L));
+            assertThat(cappedByTime.truncated()).isTrue();
+            assertThat(cappedByTime.files()).hasSize(1);
+
+            // Stops and marks truncated at the 512 KiB total-byte bound.
+            var bytePage = new java.util.concurrent.atomic.AtomicInteger();
+            String bigChunk = "x".repeat(60 * 1024);
+            process.when(() -> WorkspaceFileProcess.read(anyString(), anyString(), any())).thenAnswer(call -> {
+                int i = bytePage.incrementAndGet();
+                String name = String.format("b%02d/QWEN.md", i);
+                return Map.of("files", Map.of("protocolVersion", 1,
+                        "files", List.of(Map.of("name", name, "text", bigChunk)),
+                        "next", name, "truncated", false));
+            });
+            var cappedByBytes = files.instructionFiles("tenant", workspace);
+            assertThat(cappedByBytes.truncated()).isTrue();
+            assertThat(cappedByBytes.files()).hasSize(8);
+
             process.clearInvocations();
             jdbc.update("UPDATE ma_storage SET storage_kind = 'CSI'");
             assertThat(files.instructionFiles("tenant", workspace)).isNull();

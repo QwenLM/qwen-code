@@ -46,6 +46,7 @@ import com.alibaba.qwen.code.runtimebroker.adapter.security.AesGcmSecretProtecto
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
 import com.alibaba.qwen.code.runtimebroker.persistence.JdbcRuntimeBindingRepository;
+import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
 import com.alibaba.qwen.code.runtimebroker.security.SecretProtector;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.commons.codec.digest.DigestUtils;
@@ -1284,7 +1285,7 @@ class ExternalWorkspaceMaterializationTest {
             mvc.perform(operator().content(invalid)).andExpect(status().isBadRequest())
                     .andExpect(header().string("Cache-Control", "no-store"));
         }
-        mvc.perform(operator().content(" ".repeat(160 * 1024 + 1))).andExpect(status().isPayloadTooLarge());
+        mvc.perform(operator().content(" ".repeat(640 * 1024 + 1))).andExpect(status().isPayloadTooLarge());
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_workspace", Integer.class)).isZero();
     }
 
@@ -1398,25 +1399,77 @@ class ExternalWorkspaceMaterializationTest {
     @Test
     void materializesTheOperatorsInstructionFilesAsTheImportedRecord() throws Exception {
         mvc.perform(operator().content("{\"registeredAliasId\":\"workspace\",\"displayName\":\"Name\","
-                + "\"ownerActorId\":\"owner\",\"idempotencyKey\":\"order\",\"instructionFiles\":["
-                + "{\"name\":\"AGENTS.md\",\"text\":\"a\"},{\"name\":\"QWEN.md\",\"text\":\"q\"}]}"))
+                + "\"ownerActorId\":\"owner\",\"idempotencyKey\":\"bad-path\",\"instructionFiles\":["
+                + "{\"name\":\"node_modules/pkg/QWEN.md\",\"text\":\"bad\"}]}"))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.error.code").value("invalid_request"));
+        mvc.perform(operator().content("{\"registeredAliasId\":\"workspace\",\"displayName\":\"Name\","
+                + "\"ownerActorId\":\"owner\",\"idempotencyKey\":\"dup\",\"instructionFiles\":["
+                + "{\"name\":\"QWEN.md\",\"text\":\"a\"},{\"name\":\"QWEN.md\",\"text\":\"b\"}]}"))
                 .andExpect(status().isBadRequest()).andExpect(jsonPath("$.error.code").value("invalid_request"));
         mvc.perform(operator().content("{\"registeredAliasId\":\"workspace\",\"displayName\":\"Name\","
                 + "\"ownerActorId\":\"owner\",\"idempotencyKey\":\"key\",\"instructionFiles\":["
-                + "{\"name\":\"QWEN.md\",\"text\":\" Use tabs. \"},{\"name\":\"AGENTS.md\",\"text\":\"Run lint.\"}]}"))
+                + "{\"name\":\"packages/payments/QWEN.md\",\"text\":\"Pay rules.\"},"
+                + "{\"name\":\"AGENTS.md\",\"text\":\"Run lint.\"},"
+                + "{\"name\":\"QWEN.md\",\"text\":\" Use tabs. \"}]}"))
                 .andExpect(status().isOk());
-        assertThat(jdbc.queryForMap("SELECT instructions_revision, instructions_source, instructions_text FROM ma_workspace"))
+        assertThat(jdbc.queryForMap(
+                "SELECT instructions_revision, instructions_source, instructions_text, instructions_files FROM ma_workspace"))
                 .containsEntry("instructions_revision", 1L).containsEntry("instructions_source", "IMPORTED")
                 .containsEntry("instructions_text", "--- Context from: QWEN.md ---\nUse tabs.\n"
                         + "--- End of Context from: QWEN.md ---\n\n--- Context from: AGENTS.md ---\nRun lint.\n"
-                        + "--- End of Context from: AGENTS.md ---");
-        var files = List.of(new InstructionTexts.InstructionFile("QWEN.md", " Use tabs. "),
-                new InstructionTexts.InstructionFile("AGENTS.md", "Run lint."));
-        assertThat(store.materialize("tenant", "workspace", "Name", "owner", "key", files).workspaceId())
+                        + "--- End of Context from: AGENTS.md ---")
+                .containsEntry("instructions_files",
+                        "{\"revision\":1,\"files\":[{\"name\":\"AGENTS.md\",\"text\":\"Run lint.\"},"
+                                + "{\"name\":\"QWEN.md\",\"text\":\"Use tabs.\"},"
+                                + "{\"name\":\"packages/payments/QWEN.md\",\"text\":\"Pay rules.\"}],\"truncated\":false}");
+        // Retry with the same files in a different order replays the original receipt.
+        var reordered = List.of(
+                new InstructionTexts.InstructionFile("QWEN.md", " Use tabs. "),
+                new InstructionTexts.InstructionFile("AGENTS.md", "Run lint."),
+                new InstructionTexts.InstructionFile("packages/payments/QWEN.md", "Pay rules."));
+        assertThat(store.materialize("tenant", "workspace", "Name", "owner", "key", reordered).workspaceId())
                 .isEqualTo("workspace");
-        conflict(() -> store.materialize("tenant", "workspace", "Name", "owner", "key",
-                List.of(new InstructionTexts.InstructionFile("QWEN.md", "Changed."))), "idempotency_conflict");
+        // Changing even a nested file conflicts on idempotency.
+        conflict(() -> store.materialize("tenant", "workspace", "Name", "owner", "key", List.of(
+                new InstructionTexts.InstructionFile("QWEN.md", "Use tabs."),
+                new InstructionTexts.InstructionFile("AGENTS.md", "Run lint."),
+                new InstructionTexts.InstructionFile("packages/payments/QWEN.md", "Changed."))), "idempotency_conflict");
         conflict(() -> store.materialize("tenant", "workspace", "Name", "owner", "key", null), "idempotency_conflict");
+    }
+
+    @Test
+    void replaysPreUpgradeRootOnlyMaterializationReceiptWhileRejectingNestedDrift() {
+        var rootFiles = List.of(
+                new InstructionTexts.InstructionFile("QWEN.md", "Use tabs."),
+                new InstructionTexts.InstructionFile("AGENTS.md", "Run lint."));
+        var receipt = store.materialize("tenant", "workspace", "Name", "owner", "legacy-key", rootFiles);
+        String legacyDigest = ManagedSchemaKeys.key("workspace", "Name", "owner",
+                InstructionTexts.assemble(rootFiles));
+        jdbc.update("UPDATE ma_request_receipt SET request_digest = ? WHERE receipt_key = ?",
+                legacyDigest, receipt.materializationId());
+
+        // Identical root-only replay (in either order) succeeds against the durable pre-V11 receipt.
+        assertThat(store.materialize("tenant", "workspace", "Name", "owner", "legacy-key", rootFiles))
+                .isEqualTo(receipt);
+        assertThat(store.materialize("tenant", "workspace", "Name", "owner", "legacy-key", List.of(
+                new InstructionTexts.InstructionFile("AGENTS.md", "Run lint."),
+                new InstructionTexts.InstructionFile("QWEN.md", "Use tabs."))))
+                .isEqualTo(receipt);
+
+        // Adding a nested file or altering root content still fails with idempotency_conflict.
+        conflict(() -> store.materialize("tenant", "workspace", "Name", "owner", "legacy-key", List.of(
+                new InstructionTexts.InstructionFile("QWEN.md", "Use tabs."),
+                new InstructionTexts.InstructionFile("AGENTS.md", "Run lint."),
+                new InstructionTexts.InstructionFile("packages/payments/QWEN.md", "Pay rules."))),
+                "idempotency_conflict");
+        conflict(() -> store.materialize("tenant", "workspace", "Name", "owner", "legacy-key", List.of(
+                new InstructionTexts.InstructionFile("QWEN.md", "Use spaces."),
+                new InstructionTexts.InstructionFile("AGENTS.md", "Run lint."))),
+                "idempotency_conflict");
+        conflict(() -> store.materialize("tenant", "workspace", "Name", "owner", "legacy-key", List.of()),
+                "idempotency_conflict");
+        conflict(() -> store.materialize("tenant", "workspace", "Name", "owner", "legacy-key", null),
+                "idempotency_conflict");
     }
 
     private void register(String tenant, String workspace) {

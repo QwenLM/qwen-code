@@ -18,7 +18,7 @@ import { createReadStream, createWriteStream, readFileSync } from 'node:fs';
 import { release as osRelease } from 'node:os';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { BRAND_FIXED_CLI_BIN, runLogger } from '@qwen-code/core';
+import { BRAND_FIXED_CLI_BIN, proxiedFetch, runLogger } from '@qwen-code/core';
 import { valid as isValidSemver } from 'semver';
 
 import type { ManifestJSON, ManifestFile } from './updateTypes.js';
@@ -370,7 +370,7 @@ async function fetchManifestFromURL(url: string): Promise<ManifestJSON> {
   );
 
   try {
-    const response = await fetch(url, {
+    const response = await proxiedFetch(url, {
       headers: { 'User-Agent': USER_AGENT },
       signal: controller.signal,
     });
@@ -415,7 +415,7 @@ export async function fetchLatestVersion(
       MANIFEST_FETCH_TIMEOUT_MS,
     );
     try {
-      const response = await fetch(url, {
+      const response = await proxiedFetch(url, {
         headers: { 'User-Agent': USER_AGENT },
         signal: controller.signal,
       });
@@ -670,7 +670,7 @@ async function downloadFileOnce(
   };
 
   try {
-    const response = await fetch(url, {
+    const response = await proxiedFetch(url, {
       headers: { 'User-Agent': USER_AGENT },
       redirect: privateUrl ? 'error' : 'follow',
       signal: controller.signal,
