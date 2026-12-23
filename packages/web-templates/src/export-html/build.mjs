@@ -950,8 +950,8 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // measures 2,197,587 injected JS bytes on Node 26.12.1 (component CSS
 // 2,031,580). Re-track with the same 713 / 1,713 margins.
 // Chat noise modes (MessageList noise projection with transcript-stubbed filter
-// hooks) merged with main 9b1173cf910d measure 2,181,410 injected JS bytes on
-// Node 26.12.1 (component CSS 2,038,099). Re-track with the same 713 / 1,713
+// hooks) merged with main 1f87935639ed measure 2,181,410 injected JS bytes on
+// Node 26.12.1 (component CSS 2,038,380). Re-track with the same 713 / 1,713
 // margins.
 const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_181_410;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
