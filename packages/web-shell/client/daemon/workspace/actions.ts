@@ -806,6 +806,14 @@ export function createDaemonWorkspaceActions({
       return pending;
     },
 
+    async loadUsageDashboardProgress(opts) {
+      const client = requireClient(
+        getClient,
+        'Load usage dashboard progress failed',
+      );
+      return client.usageDashboardProgress(opts);
+    },
+
     async loadSkillsStatus() {
       const client = requireClient(getClient, 'Load skills failed');
       return withActionTimeout(

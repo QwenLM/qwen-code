@@ -230,6 +230,7 @@ export const LOCAL_SETTING_IDS = {
   arrowKeyHistory: 'builtin:arrow-key-history',
   browserNotifications: 'builtin:browser-notifications',
   readAloud: 'builtin:read-aloud',
+  markdownSelectionActions: 'builtin:markdown-selection-actions',
 } as const;
 
 export type LocalSettingItem = {

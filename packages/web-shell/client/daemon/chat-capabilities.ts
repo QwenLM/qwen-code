@@ -258,6 +258,7 @@ export const DAEMON_CHAT_CAPABILITY_MAP: Record<
   workspace_session_bundle_export_v1: [],
   workspace_session_bundle_export_files_v1: [],
   workspace_session_import_v1: [],
+  workspace_session_import_files_v1: [],
   workspace_qualified_acp: [],
   client_mcp_over_ws: [],
   cdp_tunnel_over_ws: [],

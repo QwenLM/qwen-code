@@ -33,7 +33,6 @@ const meta = (
 
 function queueOf(...notices: Array<[MonitorTask, MonitorNotificationMeta]>) {
   const queue: BackgroundNotificationQueueItem[] = [];
-  const continues = vi.fn(() => true);
   for (const [entry, m] of notices) {
     queueMonitorNotice(
       queue,
@@ -43,11 +42,10 @@ function queueOf(...notices: Array<[MonitorTask, MonitorNotificationMeta]>) {
         modelText: `model ${m.eventCount}`,
       },
       m,
-      continues,
       (item) => queue.push(item),
     );
   }
-  return { queue, continues };
+  return { queue };
 }
 
 describe('queueMonitorNotice', () => {
@@ -67,19 +65,17 @@ describe('queueMonitorNotice', () => {
       displayText: 'shown 2',
       modelText: 'model 2',
       label: 'new issues',
-      continuesTodoStopGuardWorkChain: true,
       structured: { description: 'new issues', eventCount: 2 },
     });
   });
 
   it('drops the pulses of a running monitor and queues its end', () => {
-    const { queue, continues } = queueOf(
+    const { queue } = queueOf(
       [monitor, meta('mon_tail', 'running')],
       [monitor, meta('mon_tail', 'completed')],
     );
 
     expect(queue.map((item) => item.status)).toEqual(['completed']);
-    expect(continues).toHaveBeenCalledTimes(1);
   });
 
   it('queues the end of a subscription after its pending notice', () => {

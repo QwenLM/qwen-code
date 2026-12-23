@@ -398,6 +398,10 @@ import {
 } from './local-path-open.js';
 import type { WorkspaceRegistrationStore } from './workspace-registration-store.js';
 import {
+  createHistoryResolver,
+  type HistoryScope,
+} from './persisted-workspace-history.js';
+import {
   registerWorkspaceGitRoutes,
   registerWorkspaceQualifiedGitRoutes,
 } from './routes/workspace-git.js';
@@ -893,6 +897,7 @@ export interface ServeAppDeps extends ServeHealthMonitorDeps {
   ) => Promise<WorkspaceRuntime>;
   runWorkspaceTrustOperation?: <T>(operation: () => Promise<T>) => Promise<T>;
   workspaceRegistrationStore?: WorkspaceRegistrationStore;
+  persistedHistory?: HistoryScope;
   workspaceRuntimeRemoval?: WorkspaceRuntimeRemovalController;
   primaryWorkspaceTrusted?: boolean;
   primaryRuntimeEnv?: WorkspaceRuntimeEnvMetadata;
@@ -3860,7 +3865,12 @@ export function createServeApp(
   const workspaceGitCloner = gitWorkspaceCloneAvailable
     ? createWorkspaceGitCloner()
     : undefined;
+  const historyScope =
+    !sandboxed && !hostedHarness && (authConfigured || trustedLoopbackMode)
+      ? deps.persistedHistory
+      : undefined;
   const workspaceManagementHandle = registerWorkspaceManagementRoutes(app, {
+    historyRoot: historyScope?.runtimeBaseDir,
     maxRegisteredWorkspaces,
     workspaceRegistry,
     mutate,
@@ -4263,6 +4273,15 @@ export function createServeApp(
     );
   }
   const { resolveSubagentSessionRuntime } = registerSessionRoutes(app, {
+    resolveHistory:
+      historyScope && deps.workspaceRegistrationStore
+        ? createHistoryResolver(
+            historyScope,
+            deps.workspaceRegistrationStore,
+            workspaceRegistry,
+            workspaceManagementHandle.historyUnavailable,
+          )
+        : undefined,
     sessionArtifactsPersistenceAvailable:
       deps.sessionArtifactsPersistenceAvailable !== false,
     boundWorkspace: primaryBoundWorkspace,
@@ -4726,7 +4745,7 @@ export function createServeApp(
   });
 
   mountLazyRoutes(app, {
-    match: (req) => /^\/usage\/dashboard\/?$/i.test(req.path),
+    match: (req) => /^\/usage\/dashboard(?:\/progress)?\/?$/i.test(req.path),
     register: async (r) =>
       (await import('./routes/usage-stats.js')).registerUsageStatsRoutes(r, {
         getLedgerRuntimeBaseDirs: () => [

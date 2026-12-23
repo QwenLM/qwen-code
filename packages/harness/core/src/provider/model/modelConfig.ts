@@ -6,6 +6,29 @@
  */
 
 import type { Model, ModelConfig } from './model.js';
+import { DEFAULT_MAX_OUTPUT_TOKENS } from '../../qoder/models/output-tokens.js';
+
+let outputTokenFallback: ((model: Model) => number) | undefined;
+
+/** 产品层提供 QCS 兜底，公共 Provider 不依赖产品配置服务。 */
+export function setModelOutputTokenFallback(
+  resolve: ((model: Model) => number) | undefined,
+): void {
+  outputTokenFallback = resolve;
+}
+
+export function resolveModelOutputTokens(
+  model: Model,
+  requested: number | undefined,
+): number {
+  return (
+    requested ??
+    model.defaultModelConfig?.context?.maxOutputTokens ??
+    model.limits.maxOutputTokens ??
+    outputTokenFallback?.(model) ??
+    DEFAULT_MAX_OUTPUT_TOKENS
+  );
+}
 
 export type { ModelConfig } from './model.js';
 
@@ -68,10 +91,14 @@ export function resolveSelectedModelConfig(
         : value <= model.limits.maxContextTokens),
   );
   const outputLimit = model.limits.maxOutputTokens;
+  const requestedOutputTokens = resolveModelOutputTokens(
+    model,
+    preferences.context?.maxOutputTokens,
+  );
   const maxOutputTokens =
-    preferences.context?.maxOutputTokens !== undefined && outputLimit !== undefined
-      ? Math.min(preferences.context.maxOutputTokens, outputLimit)
-      : preferences.context?.maxOutputTokens;
+    outputLimit === undefined
+      ? requestedOutputTokens
+      : Math.min(requestedOutputTokens, outputLimit);
   const thinking = reasoning.supported
     ? preferences.reasoning?.thinking
     : undefined;
@@ -88,7 +115,7 @@ export function resolveSelectedModelConfig(
         (windows.length > 0
           ? Math.max(...windows)
           : model.limits.maxContextTokens),
-      ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
+      maxOutputTokens,
     },
     ...(preferences.sampling ? { sampling: preferences.sampling } : {}),
   };

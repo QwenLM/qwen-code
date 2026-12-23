@@ -32,6 +32,8 @@ export interface ModelImageBlock {
         readonly type: 'base64';
         readonly mediaType: string;
         readonly data: string;
+        /** Internal path relative to the current session's image directory. */
+        readonly sourcePath?: string;
       }
     | {
         readonly type: 'url';

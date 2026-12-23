@@ -18,7 +18,11 @@ import {
   type HumanPromptInput,
   type WorkflowIntentTrigger,
 } from './workflow-intent.js';
-import { isTopLevelSession } from '../agents/runtime/agent-context.js';
+import {
+  isTopLevelSession,
+  runOutsideAgentContext,
+} from '../agents/runtime/agent-context.js';
+import { runOutsideTeammateIdentity } from '../agents/team/identity.js';
 import { logLoopDetected, logWorkflowKeyword } from '../telemetry/loggers.js';
 import {
   LoopDetectedEvent,
@@ -1733,6 +1737,16 @@ export class LlmClient {
       return;
     }
 
+    // Derived configs share this client. Even lazy tool constructors must see
+    // the session's model and identity, regardless of who triggered a refresh.
+    return runOutsideAgentContext(() =>
+      runOutsideTeammateIdentity(() =>
+        this.refreshSessionTools(options.skipHistoryReveal),
+      ),
+    );
+  }
+
+  private async refreshSessionTools(skipHistoryReveal = false): Promise<void> {
     const toolRegistry = this.config.getToolRegistry();
     await toolRegistry.warmAll();
     const codeModeOnly = this.config.getToolMode?.() === ToolMode.CodeModeOnly;
@@ -1741,7 +1755,7 @@ export class LlmClient {
     // already been constructed. Re-scan the live history here so historical
     // MCP calls reveal their newly registered schemas before declarations are
     // refreshed. setTools() is shared by interactive and headless refreshes.
-    if (!codeModeOnly && !options.skipHistoryReveal) {
+    if (!codeModeOnly && !skipHistoryReveal) {
       this.revealDeferredToolsReferencedInHistory(deferredSummary, () =>
         this.getHistoryShallow(),
       );

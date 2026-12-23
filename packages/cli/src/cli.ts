@@ -96,6 +96,7 @@ export const TOP_LEVEL_COMMANDS = [
   ['daemon <command>', 'Inspect and control local qwen serve daemons'],
   ['sessions <command>', 'Manage Qwen Code sessions'],
   ['update', 'Check for Qwen Code updates and install if available'],
+  ['worker <command>', 'Connect this machine as a Personal NAT Worker'],
 ] as const;
 
 export const MCP_COMMANDS = [

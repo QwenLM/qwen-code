@@ -20,7 +20,7 @@ import type { AddDirTrustChoice } from '../../commands/AddDirTrustSelector.js';
 // ── Types ────────────────────────────────────────────────────────────────────
 
 interface AddWorkspaceDirectoryProps {
-  /** Resolved (real) path + trust choice are reported on success. */
+  /** Validated path + trust choice are reported on success. */
   onSubmit: (resolvedPath: string, choice: AddDirTrustChoice) => void;
   /** Cancel and return to the workspace list. */
   onCancel: () => void;

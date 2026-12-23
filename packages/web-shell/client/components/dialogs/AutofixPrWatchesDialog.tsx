@@ -1440,6 +1440,14 @@ export function AutofixPrWatchesDialog({
       setTasksReloadTick((n) => n + 1);
     },
   });
+  const cascadeWatchTargets =
+    batchMerge.dialogTargets &&
+    !batchMerge.disabled &&
+    !fleet.snapshot?.paused &&
+    (!fleet.preferences.strict ||
+      (fleet.directStartAvailable && fleet.snapshot?.strictSupported))
+      ? new Map(batchTargets.map((item) => [item.prKey, item]))
+      : null;
   const renderCard = (card: VisibleCard) => {
     const { classified, key } = card;
     const first = firstCard.get(key) === card;
@@ -1939,6 +1947,17 @@ export function AutofixPrWatchesDialog({
         targets={batchMerge.dialogTargets}
         client={client}
         liveClassifiedByKey={batchMerge.liveClassifiedByKey}
+        onRefresh={batchMerge.refreshAfterMerge}
+        isWatchableSibling={(item) =>
+          cascadeWatchTargets?.has(item.prKey) ?? false
+        }
+        onWatchAffectedPrs={(siblings) => {
+          const items = siblings
+            .map((sibling) => cascadeWatchTargets?.get(sibling.prKey))
+            .filter((item): item is ClassifiedFleetPr => Boolean(item));
+          if (!items.length) return undefined;
+          return startBatch(items).then((sum) => recordStarted(sum, items));
+        }}
         onClose={batchMerge.closeDialog}
       />
     </div>
