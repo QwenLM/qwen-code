@@ -14,7 +14,7 @@
 - B（S2）：`inbox-case-groups.ts` 导出 `groupInboxCases(items: readonly Case[])` 返回 `{ key: string; items: Case[] }[]`。同一页签内按工作区和精确非空关联键分组，否则按工作区和任务 ID。每个身份保留最新修订。不从标题推断身份，不合并授权。
 - C（S3）：`InboxDecisionCard` 参数 `{ detail: DaemonInboxCaseDetail; busy: boolean; onDecide: (choice: DaemonInboxCaseChoice['choice'], sessionId?: string) => void; settingsRevision?: number; unconfirmed?: boolean }`。展示理由、目标、预期结果与证据。仅当前有提案的待决策任务可操作；批准还要求设置修订已知且匹配、投递结果已确认。保留改派、拒绝、延后和取消。父组件保留修订与决策 ID 校验。
 - D（S4）：`InboxCaseProgress` 参数 `{ item: Case; history?: DaemonInboxCaseDetail['history'] }`。区分提案、派发、运行、验证、完成。只展示有证据的处理者和时间；投递不确定时不提供重发。
-- E（S6）：`use-inbox-decision-snapshot.ts` 导出 `useInboxDecisionSnapshot(client: DaemonClient, scope: string | undefined)` 返回待决策快照 `{ cases: readonly Case[]; available: boolean; reason?: 'off' | 'failed' | 'unsupported'; refresh: () => void; revalidate: () => void }`。按客户端和可信范围共享；undefined 禁用。`revalidate` 重校验已完成的空闲快照并复用进行中的游标翻页；打开工作台时重新校验。按游标翻页，部分页不能充当总数。集成时使用 B 统计展示数量。保留既有关注信号且只计一次；无法可靠关联的信号单列为可操作的人工关注区。不猜测身份扣减。范围变化时失效，写入后刷新。区分成功读取到的空列表与读取失败或调度关闭：失败时提供重试，确认调度关闭时自动打开的工作台回到原始事件。
+- E（S6）：`use-inbox-decision-snapshot.ts` 导出 `useInboxDecisionSnapshot(client: DaemonClient, scope: string | undefined)` 返回待决策快照 `{ cases: readonly Case[]; available: boolean; reason?: 'off' | 'failed' | 'unsupported'; refresh: () => void; revalidate: () => void }`。按客户端和可信范围共享；undefined 禁用。`revalidate` 重校验已完成的空闲快照并复用进行中的游标翻页；打开工作台时重新校验。按游标翻页，部分页不能充当总数。集成时使用 B 统计展示数量。保留既有关注信号且只计一次；无法可靠关联的信号单列为可操作的人工关注区。不猜测身份扣减。范围变化时失效，写入后刷新。区分成功读取到的空列表与读取失败或调度关闭：失败时提供重试，切回待决策页签时重新校验失败快照，确认调度关闭时自动打开的工作台回到原始事件。
 - F（S9）：`InboxCaseLayout` 参数 `{ list: ReactNode; detail?: ReactNode; onBack: () => void }`。按容器宽度分栏，窄屏详情视觉上替代列表，返回恢复滚动和焦点。无仅悬停可用操作。
 
 ## 验收与风险

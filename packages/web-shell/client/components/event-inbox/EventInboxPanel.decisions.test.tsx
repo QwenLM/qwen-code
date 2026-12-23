@@ -487,6 +487,75 @@ describe('EventInboxPanel integrated decisions workbench', () => {
     expect(screen.queryByText('No cases in this view')).toBeNull();
   });
 
+  it('recovers the shared snapshot when a tab switch revalidates a failed decision load', async () => {
+    const active = makeCase('active', { title: 'Recovered decision' });
+    const done = makeCase('done', {
+      title: 'Finished work',
+      state: 'completed',
+      decision: undefined,
+    });
+    let awaitingCalls = 0;
+    mockClient.listInboxCases.mockImplementation(
+      async (query: { state?: string }) => {
+        if (query.state === 'awaiting_user') {
+          awaitingCalls += 1;
+          if (awaitingCalls === 2) {
+            throw Object.assign(new Error('unavailable'), { status: 503 });
+          }
+          return { items: [active] };
+        }
+        return { items: [done] };
+      },
+    );
+    const scope = resolveInboxDecisionScope(
+      mocks.outerConnection.capabilities.workspaces,
+    );
+    function SnapshotProbe() {
+      const snapshot = useInboxDecisionSnapshot(
+        mockClient as unknown as DaemonClient,
+        scope,
+      );
+      return (
+        <output data-testid="snapshot-count">
+          {snapshot.available ? snapshot.cases.length : 'unavailable'}
+        </output>
+      );
+    }
+    await act(async () => {
+      render(
+        <>
+          <SnapshotProbe />
+          <I18nProvider language="en">
+            <EventInboxPanel includeOtherWorkspaces onOpenSession={vi.fn()} />
+          </I18nProvider>
+        </>,
+      );
+    });
+    expect(
+      await screen.findByRole('button', { name: /Recovered decision/ }),
+    ).toBeTruthy();
+    expect(screen.getByTestId('snapshot-count').textContent).toBe('1');
+    fireEvent.click(screen.getByRole('button', { name: 'Completed' }));
+    expect(
+      await screen.findByRole('button', { name: /Finished work/ }),
+    ).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Needs my decision' }));
+    expect(await screen.findByText("Couldn't load decisions.")).toBeTruthy();
+    expect(screen.getByTestId('snapshot-count').textContent).toBe(
+      'unavailable',
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Needs my decision' }));
+    expect(
+      await screen.findByRole('button', { name: /Recovered decision/ }),
+    ).toBeTruthy();
+    expect(screen.queryByText("Couldn't load decisions.")).toBeNull();
+    expect(screen.getByTestId('snapshot-count').textContent).toBe('1');
+    fireEvent.click(screen.getByRole('button', { name: 'All events' }));
+    expect(
+      await screen.findByRole('button', { name: 'Needs my decision' }),
+    ).toBeTruthy();
+  });
+
   it('returns an auto-opened workbench to raw events when the scheduler is confirmed off', async () => {
     mockClient.listInboxCases.mockResolvedValue({ items: [] });
     const scope = resolveInboxDecisionScope(

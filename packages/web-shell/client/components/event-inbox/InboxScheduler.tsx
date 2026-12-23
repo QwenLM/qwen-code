@@ -660,7 +660,10 @@ export function InboxScheduler({
               setFilter(key);
               closeDetail();
               setPage(undefined);
-              if (key === 'decisions' && decisions?.available) {
+              if (
+                key === 'decisions' &&
+                (decisions?.available || decisions?.reason === 'failed')
+              ) {
                 decisions.revalidate();
               } else {
                 void run((signal) => load(signal, key));
