@@ -153,14 +153,6 @@ export function validateReasoningCapabilities(
   declaration: unknown,
 ): ResolvedReasoning | undefined {
   if (declaration === undefined) {
-    if (route.authType === 'qwen-subscription') {
-      return {
-        thinking: true,
-        efforts: ['low', 'medium', 'xhigh'],
-        defaultEffort: 'medium',
-        disableField: 'enable_thinking',
-      };
-    }
     return (
       getBuiltinDeepSeekReasoning(route) ??
       getBuiltinGeminiReasoning(route) ??
@@ -289,10 +281,7 @@ export function validateReasoningCapabilities(
       : (gpt?.defaultEffort ?? tieredGemini?.defaultEffort);
   const requestedDefault = input.defaultEffort ?? inheritedDefault;
   const shouldClampDefault =
-    input.defaultEffort === undefined ||
-    (known === undefined &&
-      builtinKimi !== undefined &&
-      input.profile === undefined);
+    input.defaultEffort === undefined || builtinKimi !== undefined;
   const defaultEffort =
     requestedDefault && efforts && shouldClampDefault
       ? clampReasoningEffort(requestedDefault, efforts)
@@ -489,7 +478,9 @@ export function getEffectiveReasoning(
     ? {
         ...selected,
         effort:
-          (resolved.profile || knownDeepSeek) &&
+          (resolved.profile ||
+            knownDeepSeek ||
+            generation.authType === 'qwen-subscription') &&
           REASONING_EFFORT_TIERS.includes(effort)
             ? clampReasoningEffort(effort, resolved.efforts)
             : effort,

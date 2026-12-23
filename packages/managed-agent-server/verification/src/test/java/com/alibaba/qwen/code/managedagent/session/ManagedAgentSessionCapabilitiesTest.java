@@ -15,6 +15,7 @@ import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedWorkspaceRegist
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -29,6 +30,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyCollection;
 import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
@@ -65,12 +67,13 @@ class ManagedAgentSessionCapabilitiesTest {
         when(store.sessionsWithExecutionRegistryFacts(eq("tenant"), any())).thenReturn(Set.of("session"));
         when(store.findApprovalOwners("tenant", "actor", List.of("session")))
                 .thenReturn(owner ? Set.of("session") : Set.of());
-        when(store.supportsPlanMode(session)).thenReturn(true);
+        when(store.planModeSupportedSessions(eq("tenant"), eq(List.of(session)), anyMap()))
+                .thenReturn(Set.of("session"));
         when(store.requireSession("tenant", "session")).thenReturn(session);
         when(store.listSessions("tenant", "actor", null, null, 10, "all"))
                 .thenReturn(new SessionPage(List.of(session), false));
-        when(store.findChildLineage("tenant", "session"))
-                .thenReturn(child ? new SessionLineage("parent", "parent", "run", 1) : null);
+        when(store.findChildLineages("tenant", List.of("session")))
+                .thenReturn(child ? Map.of("session", new SessionLineage("parent", "parent", "run", 1)) : Map.of());
 
         var views = List.of(service.getWebShellSession("tenant", "actor", "session"),
                 service.listWebShellSessions("tenant", "actor", null, 10).data().getFirst());
@@ -183,8 +186,15 @@ class ManagedAgentSessionCapabilitiesTest {
                 .thenReturn(Set.of("supported", "excluded"));
         when(store.findApprovalOwners(eq("tenant"), eq("actor"), anyList()))
                 .thenAnswer(call -> new HashSet<String>(call.getArgument(2)));
-        when(store.supportsPlanMode(any()))
-                .thenAnswer(call -> WorkspaceToolProfiles.supportsApprovalSelection(call.getArgument(0)));
+        when(store.findChildLineages(eq("tenant"), anyList())).thenReturn(Map.of());
+        when(store.planModeSupportedSessions(eq("tenant"), anyList(), anyMap()))
+                .thenAnswer(call -> {
+                    List<SessionRecord> candidates = call.getArgument(1);
+                    return candidates.stream()
+                            .filter(WorkspaceToolProfiles::supportsApprovalSelection)
+                            .map(SessionRecord::sessionId)
+                            .collect(java.util.stream.Collectors.toSet());
+                });
         when(store.requireSession("tenant", "excluded")).thenReturn(excluded);
         when(store.listSessions("tenant", "actor", null, null, 10, "all"))
                 .thenReturn(new SessionPage(List.of(supported, excluded), false));
@@ -251,8 +261,9 @@ class ManagedAgentSessionCapabilitiesTest {
         });
     }
 
-    @Test
-    void terminalCapabilityComposesOptInGrantShellAndPlacement() {
+    @ParameterizedTest
+    @CsvSource({"false", "true"})
+    void userShellAndTerminalCapabilitiesUseTheirOwnOptInsAndPlacements(boolean external) {
         var store = mock(AgentStateStore.class);
         var workspaces = mock(JdbcManagedWorkspaceRegistry.class);
         var harness = mock(HarnessConnector.class);
@@ -265,7 +276,7 @@ class ManagedAgentSessionCapabilitiesTest {
                 "storage", ".", WorkspaceExecutionProfile.CONTEXT_CONFIG_REF, 1);
         var session = new SessionRecord("tenant", "session", "qwen-code", "1", "title",
                 "ACTIVE", null, null, 0, 0, 0, 1, 1, null, 1, workspace, "default",
-                WorkspaceToolProfiles.SHELL, null, 1);
+                external ? WorkspaceToolProfiles.EXTERNAL_SHELL : WorkspaceToolProfiles.SHELL, null, 1);
         when(store.workspaceFilesEnabled()).thenReturn(true);
         when(store.workspaceShellEnabled()).thenReturn(true);
         when(harness.isWorkspaceFilesAvailable()).thenReturn(true);
@@ -273,6 +284,8 @@ class ManagedAgentSessionCapabilitiesTest {
         when(harness.supportsApprovalSelection()).thenReturn(true);
         when(harness.supportsPlanMode()).thenReturn(true);
         when(harness.supportsLifecycle(anyString())).thenReturn(true);
+        when(harness.supportsSavedLifecycle(WorkspaceToolProfiles.EXTERNAL_SHELL)).thenReturn(true);
+        when(workspaces.externalShellAllowed(workspace)).thenReturn(true);
         when(workspaces.canRead("tenant", "actor", "workspace")).thenReturn(true);
         when(workspaces.findReadable(eq("tenant"), eq("actor"), anyCollection()))
                 .thenReturn(Map.of("workspace",
@@ -288,27 +301,34 @@ class ManagedAgentSessionCapabilitiesTest {
         var properties = mock(com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings.class);
         var brokerSettings = mock(com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings.RuntimeBroker.class);
         when(properties.getRuntimeBroker()).thenReturn(brokerSettings);
-        when(brokerSettings.isWebTerminal()).thenReturn(true);
         service.configureTerminal(properties);
         var resolver = mock(com.alibaba.qwen.code.managedagent.workspace.runtime.WorkspaceRuntimeResolver.class);
-        when(resolver.terminalCapable(session)).thenReturn(true);
+        when(resolver.terminalCapable(session)).thenReturn(!external);
+        when(resolver.externalUserShellCapable(session)).thenReturn(external);
         var factory = new StaticListableBeanFactory(Map.of("resolver", resolver));
         service.configureTerminalPlacement(factory.getBeanProvider(
                 com.alibaba.qwen.code.managedagent.workspace.runtime.WorkspaceRuntimeResolver.class));
 
-        // Opt-in + OPERATOR grant + foreground Shell + attachable placement.
-        assertThat(service.getWebShellSession("tenant", "actor", "session")
-                .capabilities().terminal()).isTrue();
+        var disabled = service.getWebShellSession("tenant", "actor", "session").capabilities();
+        assertThat(disabled.terminal()).isNull();
+        assertThat(disabled.userShell()).isNull();
 
-        // A placement that can never attach must not advertise the terminal.
+        when(brokerSettings.isWebTerminal()).thenReturn(!external);
+        when(brokerSettings.isExternalUserShell()).thenReturn(external);
+        var enabled = service.getWebShellSession("tenant", "actor", "session").capabilities();
+        if (external) {
+            var json = new ObjectMapper().valueToTree(enabled);
+            assertThat(json.has("terminal")).isFalse();
+            assertThat(json.path("userShell").booleanValue()).isTrue();
+        } else {
+            assertThat(enabled.terminal()).isTrue();
+        }
+        assertThat(enabled.userShell()).isTrue();
+
         when(resolver.terminalCapable(session)).thenReturn(false);
+        when(resolver.externalUserShellCapable(session)).thenReturn(false);
         assertThat(service.getWebShellSession("tenant", "actor", "session")
-                .capabilities().terminal()).isFalse();
-
-        // With the opt-in off the capability is omitted entirely (null).
-        when(brokerSettings.isWebTerminal()).thenReturn(false);
-        assertThat(service.getWebShellSession("tenant", "actor", "session")
-                .capabilities().terminal()).isNull();
+                .capabilities().userShell()).isFalse();
     }
 
     @ParameterizedTest
@@ -364,5 +384,39 @@ class ManagedAgentSessionCapabilitiesTest {
 
         assertThat(service.getWebShellSession("tenant", "actor", "session")
                 .capabilities().clientFiles()).isEqualTo(expected);
+    }
+
+    @Test
+    void componentTimingsCapabilityIsExposedOnlyWhenEnabledAndSessionVisible() throws Exception {
+        var store = mock(AgentStateStore.class);
+        var harness = mock(HarnessConnector.class);
+        var workspaces = mock(JdbcManagedWorkspaceRegistry.class);
+        var service = new ManagedAgentService(store, new RequestDigests(),
+                mock(HarnessCoordinator.class), harness, workspaces,
+                new com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules());
+        var active = new SessionRecord("tenant", "session", "qwen-code", "title", "ACTIVE",
+                null, null, 0, 0, 1, 1, null, 1);
+        when(store.requireSession("tenant", "session")).thenReturn(active);
+
+        ObjectMapper mapper = new ObjectMapper();
+        var disabledCaps = service.getWebShellSession("tenant", "actor", "session").capabilities();
+        assertThat(disabledCaps.componentTimings()).isNull();
+        assertThat(mapper.readTree(mapper.writeValueAsString(disabledCaps)).has("componentTimings")).isFalse();
+
+        var settings = mock(ManagedAgentSettings.class);
+        when(settings.isSessionComponentTimingsEnabled()).thenReturn(true);
+        service.configureComponentTimings(settings);
+
+        var enabledCaps = service.getWebShellSession("tenant", "actor", "session").capabilities();
+        assertThat(enabledCaps.componentTimings()).isTrue();
+        assertThat(mapper.readTree(mapper.writeValueAsString(enabledCaps)).path("componentTimings").asBoolean())
+                .isTrue();
+
+        var deleted = new SessionRecord("tenant", "deleted", "qwen-code", "title", "CLOSED",
+                null, null, 0, 0, 1, 1, 100L, 1);
+        when(store.requireSession("tenant", "deleted")).thenReturn(deleted);
+        var deletedCaps = service.getWebShellSession("tenant", "actor", "deleted").capabilities();
+        assertThat(deletedCaps.componentTimings()).isNull();
+        assertThat(mapper.readTree(mapper.writeValueAsString(deletedCaps)).has("componentTimings")).isFalse();
     }
 }

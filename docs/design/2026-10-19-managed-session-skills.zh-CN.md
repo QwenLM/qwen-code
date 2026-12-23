@@ -31,6 +31,15 @@ Workspace 读取授权，再访问固定定义。复用 `pinnedContent` 和现�
 同步 OpenAPI、生成的 Web Shell 类型、接口注册表和准入契约测试。不迁移数据库，
 不增加持久状态。
 
+### Public Session 目录
+
+外部接入方需要和 Web Shell 一致的 `/` Skill 候选，包含首次安装完成前初始选择中的
+独立 Skill。`GET /v1/agents/sessions/{sessionId}/skills` 与 Web Shell 查询共用目录
+服务和 `READER_ACTOR` 权限规则。两者成功时返回 `Cache-Control: no-store` 和相同
+顺序的 `skills` 数组，每项包含名称和描述。安装后使用已生效的配置。两个接口均
+要求可信 actor，读取 Skill 元数据前检查当前 Session 访问权限。查询读取持久状态，
+无需启动 Runtime 或 Harness。
+
 ### 输入框
 
 Java provider 提供可选目录读取能力。Session 作用域 Hook 在打开 Skills 菜单时
@@ -72,6 +81,8 @@ provider、Session 输入框和目录 Hook；Hosted Skill 目录、模型循环�
 5. Plan 模式允许静态指令加载，继续拒绝写入和 Shell。恢复不会重放已完成激活。
 6. 切换 Session、变更 provider、请求失败及迟到响应都不能显示上个 Session 的
    Skills。
+7. 相同的授权 reader 查询同一个 Session 时，两个接口返回相同的目录和成功响应的
+   缓存头，覆盖首次安装前的状态。缺少 actor 或访问权限不足时，两者均拒绝请求。
 
 可执行计划和结果存放于 `.qwen/e2e-tests/managed-session-skills.md`。执行定向
 Java 和 TypeScript 测试、API 生成、Java 验证、根目录 build/typecheck/bundle、

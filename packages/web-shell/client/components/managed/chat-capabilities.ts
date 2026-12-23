@@ -25,6 +25,7 @@ export const MANAGED_CHAT_CAPABILITY_MAP: Record<
   childAgents: ['tasks'],
   tasks: ['tasks'],
   diagnostics: ['diagnostics'],
+  componentTimings: [],
   artifacts: ['artifacts'],
   workspaceTurns: [],
   modelChange: ['modelSelection'],
@@ -34,6 +35,7 @@ export const MANAGED_CHAT_CAPABILITY_MAP: Record<
   btw: [],
   recap: [],
   terminal: ['terminal'],
+  userShell: [],
   clientFiles: [],
 };
 

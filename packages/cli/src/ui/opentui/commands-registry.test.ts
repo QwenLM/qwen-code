@@ -74,6 +74,7 @@ const ALL_DIALOG_KINDS: readonly InkDialogKind[] = [
   'vision-model',
   'compaction-model',
   'image-model',
+  'video-model',
   'subagent_create',
   'subagent_list',
   'skills_manage',
@@ -167,6 +168,7 @@ describe('routeDialogToOpenTui (ink dialog-switch parity)', () => {
       ['vision-model', 'vision'],
       ['compaction-model', 'compaction'],
       ['image-model', 'image'],
+      ['video-model', 'video'],
     ];
     for (const [dialog, mode] of cases) {
       const request = routeDialogToOpenTui({
@@ -343,7 +345,7 @@ describe('OPEN_TUI_COMMAND_ROUTES (built-in registry parity)', () => {
       ['permissions', ['dialog']],
       ['compress', ['message', 'stream_messages']],
       ['context', ['message']],
-      ['memory', ['dialog']],
+      ['memory', ['dialog', 'message']],
       ['resume', ['dialog', 'message']],
       ['rewind', ['dialog']],
       ['fork', ['message']],

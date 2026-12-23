@@ -9,7 +9,7 @@ import {
   CHANNEL_PROMPT_META_KEY,
 } from '@qwen-code/channel-base';
 import type { ChannelBoundSessions } from '@qwen-code/channel-base';
-import { CHANNEL_BOUND_RELAY_META_KEY } from '../../serve/channel-worker-prompt-authorization.js';
+import { CHANNEL_BOUND_RELAY_META_KEY } from '@qwen-code/serve/channel-worker-prompt-authorization.js';
 
 const mockCanonicalizeWorkspace = vi.hoisted(() => vi.fn((p: string) => p));
 const mockLoadChannelsConfig = vi.hoisted(() => vi.fn());
@@ -242,34 +242,51 @@ vi.mock('@qwen-code/acp-bridge/workspacePaths', () => ({
   canonicalizeWorkspace: mockCanonicalizeWorkspace,
 }));
 
-vi.mock('@qwen-code/qwen-code-core', () => ({
+vi.mock('@qwen-code/qwen-code-core/memory/channel-memory.js', () => ({
   addChannelMemoryEntries: mockAddChannelMemoryEntries,
   clearChannelMemory: mockClearChannelMemory,
   getChannelMemoryRevision: mockGetChannelMemoryRevision,
   listChannelMemoryEntries: mockListChannelMemoryEntries,
-  nextFireTime: mockNextFireTime,
-  parseCron: mockParseCron,
   readChannelMemory: mockReadChannelMemory,
-  recordChannelMemoryRecallMetrics: mockRecordChannelMemoryRecallMetrics,
   removeChannelMemoryEntries: mockRemoveChannelMemoryEntries,
   updateChannelMemoryEntry: mockUpdateChannelMemoryEntry,
 }));
 
-vi.mock('../../utils/stdioHelpers.js', () => ({
+vi.mock('@qwen-code/qwen-code-core/telemetry/metrics.js', () => ({
+  recordChannelMemoryRecallMetrics: mockRecordChannelMemoryRecallMetrics,
+}));
+
+vi.mock(
+  '@qwen-code/qwen-code-core/utils/cronParser.js',
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import('@qwen-code/qwen-code-core/utils/cronParser.js')
+    >()),
+    nextFireTime: mockNextFireTime,
+    parseCron: mockParseCron,
+  }),
+);
+
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   writeStderrLine: mockWriteStderrLine,
   writeStderrLineSafe: mockWriteStderrLineSafe,
   writeStdoutLine: mockWriteStdoutLine,
 }));
 
-vi.mock('../../config/settings.js', () => ({
+vi.mock('@qwen-code/settings/utils/stderr-line.js', () => ({
+  writeStderrLine: mockWriteStderrLine,
+  writeStderrLineSafe: mockWriteStderrLineSafe,
+}));
+
+vi.mock('@qwen-code/settings/config/settings.js', () => ({
   loadSettings: mockLoadSettings,
 }));
 
-vi.mock('./proxy.js', () => ({
+vi.mock('@qwen-code/serve/support/commands/channel/proxy.js', () => ({
   resolveProxyUrl: mockResolveProxyUrl,
 }));
 
-vi.mock('./runtime.js', () => ({
+vi.mock('@qwen-code/serve/support/commands/channel/runtime.js', () => ({
   createChannel: mockCreateChannel,
   daemonChannelLoopPath: mockDaemonChannelLoopPath,
   daemonChannelStateDir: mockDaemonChannelStateDir,
@@ -287,10 +304,13 @@ vi.mock('./runtime.js', () => ({
   sessionsPath: mockSessionsPath,
 }));
 
-vi.mock('./observed-contact-store.js', () => ({
-  OBSERVED_CONTACT_MAX_FRESH_WITHIN_SECONDS: 365 * 24 * 60 * 60,
-  ObservedChannelContactStore: mockObservedContactStore,
-}));
+vi.mock(
+  '@qwen-code/serve/support/commands/channel/observed-contact-store.js',
+  () => ({
+    OBSERVED_CONTACT_MAX_FRESH_WITHIN_SECONDS: 365 * 24 * 60 * 60,
+    ObservedChannelContactStore: mockObservedContactStore,
+  }),
+);
 
 vi.mock('@qwen-code/channel-base', async (importOriginal) => {
   const actual =
@@ -318,7 +338,7 @@ import {
   daemonWorkerCommand,
   runChannelDaemonWorker,
 } from './daemon-worker.js';
-import { isOwnInterfaceAddress } from '../../serve/local-bind-addresses.js';
+import { isOwnInterfaceAddress } from '@qwen-code/serve/local-bind-addresses.js';
 
 const parsedTelegram = {
   name: 'telegram',
@@ -1234,7 +1254,7 @@ describe('runChannelDaemonWorker', () => {
         createForTarget: unknown;
         listForTarget: unknown;
         disable: unknown;
-        validateCron: unknown;
+        validateCron: (cron: string) => void;
         nextFireTime: unknown;
       };
     };
@@ -1247,6 +1267,13 @@ describe('runChannelDaemonWorker', () => {
       validateCron: expect.any(Function),
       nextFireTime: expect.any(Function),
     });
+    const cronExpression = '0 0 * * *';
+    channelOptions.loopController?.validateCron(cronExpression);
+    expect(mockParseCron).toHaveBeenCalledWith(cronExpression);
+    expect(mockNextFireTime).toHaveBeenCalledWith(
+      cronExpression,
+      expect.any(Date),
+    );
     const schedulerOptions = mockChannelLoopScheduler.mock.calls[0]![0] as {
       store: unknown;
       channels: Map<string, unknown>;
@@ -2388,13 +2415,14 @@ describe('runChannelDaemonWorker', () => {
     }
   });
 
-  it('waits for each startup failure report before connecting the next channel', async () => {
+  it('waits for startup failure report acknowledgements before becoming ready while connecting concurrently', async () => {
     const sdk = createSdk();
     let acknowledge!: () => void;
     const reportPending = new Promise<void>((resolve) => {
       acknowledge = resolve;
     });
     const reportStartup = vi.fn(() => reportPending);
+    const sendReady = vi.fn();
     const secondConnect = vi.fn().mockResolvedValue(undefined);
     mockParseConfiguredChannels.mockResolvedValueOnce([
       parsedTelegram,
@@ -2416,15 +2444,21 @@ describe('runChannelDaemonWorker', () => {
         name: 'feishu',
       });
 
+    let settled = false;
     const started = runChannelDaemonWorker({
       daemonUrl: 'http://127.0.0.1:4170',
       workspace: '/workspace',
       selection: { mode: 'names', names: ['telegram', 'feishu'] },
       loadDaemonSdk: async () => sdk,
       reportStartup,
+      sendReady,
+    }).finally(() => {
+      settled = true;
     });
     await vi.waitFor(() => expect(reportStartup).toHaveBeenCalledOnce());
-    expect(secondConnect).not.toHaveBeenCalled();
+    expect(secondConnect).toHaveBeenCalledOnce();
+    expect(sendReady).not.toHaveBeenCalled();
+    expect(settled).toBe(false);
     expect(reportStartup).toHaveBeenCalledWith({
       type: 'channel_startup_failure',
       failure: {
@@ -2437,7 +2471,12 @@ describe('runChannelDaemonWorker', () => {
 
     acknowledge();
     const handle = await started;
-    expect(secondConnect).toHaveBeenCalledOnce();
+    expect(sendReady).toHaveBeenCalledWith(
+      expect.objectContaining({
+        channels: ['feishu'],
+        requestedChannels: ['telegram', 'feishu'],
+      }),
+    );
     await handle.close();
   });
 
@@ -2509,15 +2548,16 @@ describe('runChannelDaemonWorker', () => {
       reportStartup,
       startupSignal: controller.signal,
     });
-    await vi.waitFor(() => expect(secondConnect).toHaveBeenCalledOnce());
-
-    expect(reportStartup).toHaveBeenCalledWith({
-      type: 'channel_startup_failure',
-      failure: {
-        channel: 'telegram',
-        phase: 'connect',
-        message: 'telegram failed',
-      },
+    await vi.waitFor(() => {
+      expect(secondConnect).toHaveBeenCalledOnce();
+      expect(reportStartup).toHaveBeenCalledWith({
+        type: 'channel_startup_failure',
+        failure: {
+          channel: 'telegram',
+          phase: 'connect',
+          message: 'telegram failed',
+        },
+      });
     });
 
     controller.abort();
@@ -2569,39 +2609,6 @@ describe('runChannelDaemonWorker', () => {
         message: 'Channel connection failed.',
       },
     });
-  });
-
-  it('stops startup when a failure report cannot be acknowledged', async () => {
-    const sdk = createSdk();
-    const secondConnect = vi.fn().mockResolvedValue(undefined);
-    mockParseConfiguredChannels.mockResolvedValueOnce([
-      parsedTelegram,
-      parsedFeishu,
-    ]);
-    mockCreateChannel
-      .mockResolvedValueOnce({
-        connect: vi.fn().mockRejectedValue(new Error('first failed')),
-        disconnect: vi.fn(),
-        name: 'telegram',
-      })
-      .mockResolvedValueOnce({
-        connect: secondConnect,
-        disconnect: vi.fn(),
-        name: 'feishu',
-      });
-
-    await expect(
-      runChannelDaemonWorker({
-        daemonUrl: 'http://127.0.0.1:4170',
-        workspace: '/workspace',
-        selection: { mode: 'names', names: ['telegram', 'feishu'] },
-        loadDaemonSdk: async () => sdk,
-        reportStartup: vi
-          .fn()
-          .mockRejectedValue(new Error('startup report failed')),
-      }),
-    ).rejects.toThrow('startup report failed');
-    expect(secondConnect).not.toHaveBeenCalled();
   });
 
   it('reports at most 64 failures and acknowledges one truncation marker', async () => {
@@ -3086,6 +3093,35 @@ describe('runChannelDaemonWorker', () => {
 
       const { handle, boundSessions } = await startBoundWorker(sdk);
 
+      await expect(
+        boundSessions.deliverPrompt('bound-1', 'x'),
+      ).rejects.toBeInstanceOf(BoundSessionGoneError);
+      expect(sdk.client.requestRest).toHaveBeenCalledTimes(2);
+      await handle.close();
+    });
+
+    it.each([
+      'worktree_checkout_missing',
+      'worktree_sidecar_missing',
+      'worktree_sidecar_foreign_workspace',
+      'worktree_sidecar_invalid',
+      'worktree_sidecar_path_invalid',
+      'worktree_marker_invalid',
+    ])('maps a %s wake conflict to BoundSessionGoneError', async (code) => {
+      const sdk = createSdk();
+      sdk.DaemonSessionClient.resume.mockRejectedValue({
+        status: 409,
+        body: { code },
+      });
+      sdk.client.requestRest
+        .mockResolvedValueOnce(jsonResponse(404, { code: 'session_not_found' }))
+        .mockResolvedValueOnce(boundSessionResponse());
+
+      const { handle, boundSessions } = await startBoundWorker(sdk);
+
+      // A broken worktree state is not repairable by retrying resume;
+      // treating it as gone lets the worker fall back instead of
+      // dead-lettering the event at the horizon.
       await expect(
         boundSessions.deliverPrompt('bound-1', 'x'),
       ).rejects.toBeInstanceOf(BoundSessionGoneError);

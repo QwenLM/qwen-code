@@ -213,7 +213,11 @@ describe('unmodeled execution entrances', () => {
         toolName: 'run_shell_command',
         command,
       }),
-    ).toEqual({ finalPermission: 'allow', pmForcedAsk: false });
+    ).toEqual({
+      finalPermission: 'allow',
+      pmForcedAsk: false,
+      pmExplicitAllow: true,
+    });
   });
 });
 

@@ -144,6 +144,7 @@ describe.each(['run_shell_command', 'monitor'])(
             expect(await evaluatePermissionRules(manager, 'ask', ctx)).toEqual({
               finalPermission: 'allow',
               pmForcedAsk: false,
+              pmExplicitAllow: true,
             });
             expect(manager.hasMatchingAskRule(ctx)).toBe(false);
             expect(manager.findMatchingDenyRule(ctx)).toBeUndefined();
@@ -173,7 +174,11 @@ describe.each(['run_shell_command', 'monitor'])(
           toolName,
           command: 'cd /tmp && git >protected push origin main',
         }),
-      ).toEqual({ finalPermission: 'allow', pmForcedAsk: false });
+      ).toEqual({
+        finalPermission: 'allow',
+        pmForcedAsk: false,
+        pmExplicitAllow: true,
+      });
     });
 
     it('keeps an unresolved restriction relevant without an allow rule', async () => {
@@ -223,6 +228,7 @@ describe.each(['run_shell_command', 'monitor'])(
       expect(await evaluatePermissionRules(manager, 'ask', ctx)).toEqual({
         finalPermission: 'allow',
         pmForcedAsk: false,
+        pmExplicitAllow: true,
       });
       expect(manager.findMatchingDenyRule(ctx)).toBeUndefined();
     });

@@ -54,6 +54,8 @@ public class SessionMessageRelay {
     private static final long MAX_BACKOFF_MS = 300_000;
     private static final Set<String> TERMINAL_TURNS =
             Set.of("COMPLETED", "FAILED", "CANCELLED");
+    private static final Set<String> PENDING_COMMAND_STATES =
+            Set.of("planned", "accepting", "unknown");
 
     private final SessionMessageRelayStore store;
     private final ChildResultRelayStore records;
@@ -89,7 +91,7 @@ public class SessionMessageRelay {
             return;
         }
         for (PendingMessage pending : store.findPendingMessages(owner,
-                clock.get(), SCAN_LIMIT)) {
+                SCAN_LIMIT)) {
             try {
                 work(pending);
             } catch (RuntimeException error) {
@@ -105,8 +107,8 @@ public class SessionMessageRelay {
         long now = clock.get();
         MessageRow row = store.claim(pending.tenantId(),
                 pending.senderSessionId(), pending.messageId(), owner,
-                now + LEASE_MS, now);
-        if (row == null || row.nextRetryAt() > now) {
+                LEASE_MS, now);
+        if (row == null) {
             return;
         }
         // The page is a snapshot: another worker can have advanced the
@@ -116,6 +118,14 @@ public class SessionMessageRelay {
                 row.tenantId(), row.senderSessionId(), pending.domain(),
                 row.messageId());
         if (current == null) {
+            return;
+        }
+        boolean command = "session_command".equals(pending.domain());
+        if (command && !PENDING_COMMAND_STATES.contains(current.deliveryState())) {
+            // The sender may have closed since recovery committed its answer.
+            // Only the ledger update is owed, even if the retry budget expired.
+            store.classify(row, owner, "done",
+                    "command is already " + current.deliveryState(), now);
             return;
         }
         try {
@@ -150,8 +160,7 @@ public class SessionMessageRelay {
                 // that work to be settled; after it a load starts nothing,
                 // and the entry proceeds, so the run's settlement, which
                 // waits on this entry, is never left waiting on it.
-                store.scheduleRetry(row, owner, now + HEARTBEAT_MS,
-                        now + LEASE_MS, now);
+                store.scheduleRetry(row, owner, HEARTBEAT_MS, LEASE_MS, now);
                 return;
             }
             if (row.attempts() >= MAX_ATTEMPTS) {
@@ -162,7 +171,7 @@ public class SessionMessageRelay {
                         "past the attempt bound: " + row.lastError()), now);
                 return;
             }
-            if ("session_command".equals(pending.domain())) {
+            if (command) {
                 workCommand(row, body, current, now);
             } else {
                 switch (current.deliveryState()) {
@@ -182,8 +191,7 @@ public class SessionMessageRelay {
                 // cold-open slots: a wait on either side, as for a command,
                 // never an attempt. A suspended or Action-parked child meets
                 // it on every step that reloads it.
-                store.scheduleRetry(row, owner, now + HEARTBEAT_MS,
-                        now + LEASE_MS, now);
+                store.scheduleRetry(row, owner, HEARTBEAT_MS, LEASE_MS, now);
                 return;
             }
             defer(row, pending.domain(), error, now);
@@ -282,8 +290,7 @@ public class SessionMessageRelay {
             if (!child.isTextual()) {
                 // A message to a child not yet attached is held (H4d-a
                 // decision 4): the attach is the child's own progress.
-                store.scheduleRetry(row, owner, now + HEARTBEAT_MS,
-                        now + LEASE_MS, now);
+                store.scheduleRetry(row, owner, HEARTBEAT_MS, LEASE_MS, now);
                 return;
             }
             target = child.textValue();
@@ -306,8 +313,7 @@ public class SessionMessageRelay {
                             "child task ended before its admission", now);
                     return;
                 }
-                store.scheduleRetry(row, owner, now + HEARTBEAT_MS,
-                        now + LEASE_MS, now);
+                store.scheduleRetry(row, owner, HEARTBEAT_MS, LEASE_MS, now);
                 return;
             }
         } else {
@@ -331,13 +337,11 @@ public class SessionMessageRelay {
             // One run's messages pass in send order: a younger one handed
             // over first would wake its turn ahead of the older. The hold
             // costs no attempt; the older one's give-up bounds it.
-            store.scheduleRetry(row, owner, now + HEARTBEAT_MS,
-                    now + LEASE_MS, now);
+            store.scheduleRetry(row, owner, HEARTBEAT_MS, LEASE_MS, now);
             return;
         }
         senderOperation(row, "handover", Map.of("targetSessionId", target));
-        store.advance(row, owner, "relaying", target, now, now + LEASE_MS,
-                now);
+        store.advance(row, owner, "relaying", target, 0, LEASE_MS, now);
         deliver(row, body, target, now);
     }
 
@@ -394,8 +398,8 @@ public class SessionMessageRelay {
                 if ("session_message_not_ready".equals(error.getErrorCode())) {
                     // A parent takes its child's message only once that
                     // child's run attached: held, never a failure.
-                    store.scheduleRetry(row, owner, now + HEARTBEAT_MS,
-                            now + LEASE_MS, now);
+                    store.scheduleRetry(row, owner, HEARTBEAT_MS,
+                            LEASE_MS, now);
                     return;
                 }
                 if ("session_message_record".equals(error.getErrorCode())
@@ -414,8 +418,7 @@ public class SessionMessageRelay {
             }
         }
         senderOperation(row, "accepted", Map.of("inputId", inputId));
-        store.advance(row, owner, "delivered", target, now + AWAIT_MS,
-                now + LEASE_MS, now);
+        store.advance(row, owner, "delivered", target, AWAIT_MS, LEASE_MS, now);
     }
 
     /**
@@ -446,8 +449,7 @@ public class SessionMessageRelay {
             // H4f: the consume would reload a child the Harness dropped and
             // start the message its stop is settling: it waits until that
             // work is settled, after which the reconciliation is harmless.
-            store.scheduleRetry(row, owner, now + AWAIT_MS, now + LEASE_MS,
-                    now);
+            store.scheduleRetry(row, owner, AWAIT_MS, LEASE_MS, now);
             return;
         }
         Map<String, Object> consume = new LinkedHashMap<>();
@@ -458,8 +460,7 @@ public class SessionMessageRelay {
             harness.runMessageOperation(row.tenantId(), target, consume);
         } catch (HarnessHttpFailure error) {
             if ("session_message_not_ready".equals(error.getErrorCode())) {
-                store.scheduleRetry(row, owner, now + AWAIT_MS,
-                        now + LEASE_MS, now);
+                store.scheduleRetry(row, owner, AWAIT_MS, LEASE_MS, now);
                 return;
             }
             if ("session_message_record".equals(error.getErrorCode())) {
@@ -470,7 +471,7 @@ public class SessionMessageRelay {
             }
             throw error;
         }
-        store.scheduleRetry(row, owner, now, now + LEASE_MS, now);
+        store.scheduleRetry(row, owner, 0, LEASE_MS, now);
     }
 
     private void senderOperation(MessageRow row, String kind,
@@ -497,7 +498,7 @@ public class SessionMessageRelay {
 
     /**
      * H4e-b3: the command pass. `planned` fixes the parent of the member's
-     * lineage; `accepting` and `unknown` drive the leader's `execute`,
+     * lineage and `accepting` drives the leader's `execute`,
      * whose settled reply is then copied back with `answered`. A command
      * never walks `consume` — the parked tool call reads its own reply.
      * The leader's own `session_command_refused` is terminal and rejects
@@ -512,8 +513,7 @@ public class SessionMessageRelay {
             SessionMessageRelayStore.CurrentRecord current, long now) {
         if (store.olderOpenCommand(row.tenantId(), row.senderSessionId(),
                 row.messageId())) {
-            store.scheduleRetry(row, owner, now + HEARTBEAT_MS,
-                    now + LEASE_MS, now);
+            store.scheduleRetry(row, owner, HEARTBEAT_MS, LEASE_MS, now);
             return;
         }
         String state = current.deliveryState();
@@ -526,8 +526,7 @@ public class SessionMessageRelay {
             if (lineage == null) {
                 // A command came only from a lineage Session, so a missing
                 // one cannot be proven undeliverable: wait, never reject.
-                store.scheduleRetry(row, owner, now + HEARTBEAT_MS,
-                        now + LEASE_MS, now);
+                store.scheduleRetry(row, owner, HEARTBEAT_MS, LEASE_MS, now);
                 return;
             }
             if (!body.required("childRunId").asText().equals(
@@ -546,18 +545,11 @@ public class SessionMessageRelay {
             }
             senderCommandOperation(row, "handover",
                     Map.of("targetSessionId", target));
-            store.advance(row, owner, "relaying", target, now,
-                    now + LEASE_MS, now);
+            store.advance(row, owner, "relaying", target, 0, LEASE_MS, now);
         }
-        if (!"planned".equals(state) && !"accepting".equals(state)) {
-            // Decision 2: the sender already holds this command's
-            // terminal answer — its own timeout moved accepting to
-            // cancelled or unknown while the entry was in flight. The
-            // pass owes the ledger row only its classification now,
-            // never a second execute, whatever the row's state.
-            store.classify(row, owner,
-                    "unknown".equals(state) ? "unknown" : "done",
-                    "command is already " + state, now);
+        if ("unknown".equals(state)) {
+            // The sender timed out after handover. Never execute it again.
+            store.classify(row, owner, "unknown", "command is already unknown", now);
             return;
         }
         if (target == null) {
@@ -613,8 +605,7 @@ public class SessionMessageRelay {
                 // is bounded by the Harness itself: a teardown that cannot
                 // finish escalates to hosted_session_teardown_blocked,
                 // which is a real fault here and spends the attempt budget.
-                store.scheduleRetry(row, owner, now + HEARTBEAT_MS,
-                        now + LEASE_MS, now);
+                store.scheduleRetry(row, owner, HEARTBEAT_MS, LEASE_MS, now);
                 return;
             }
             throw error;
@@ -701,8 +692,8 @@ public class SessionMessageRelay {
                     }
                 }
             } catch (RuntimeException settlement) {
-                store.defer(row, owner, now + MAX_BACKOFF_MS,
-                        settlement.getMessage(), now + LEASE_MS, now);
+                store.defer(row, owner, MAX_BACKOFF_MS,
+                        settlement.getMessage(), LEASE_MS, now);
                 return;
             }
             store.classify(row, owner, "unknown", error.getMessage(), now);
@@ -714,8 +705,7 @@ public class SessionMessageRelay {
         }
         long delay = Math.min(MAX_BACKOFF_MS,
                 1_000L * (1L << Math.min(row.attempts(), 8)));
-        store.defer(row, owner, now + delay, error.getMessage(),
-                now + LEASE_MS, now);
+        store.defer(row, owner, delay, error.getMessage(), LEASE_MS, now);
     }
 
     private JsonNode readJson(String content, String label) {

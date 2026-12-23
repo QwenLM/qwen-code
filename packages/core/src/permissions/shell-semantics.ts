@@ -47,7 +47,10 @@ import {
 import { tokenizeShellWords as tokenize } from '../utils/shell-word-tokenizer.js';
 import { ShellCommentContext } from '../utils/shell-comment-context.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
-import { splitCompoundCommandSegments } from './rule-parser.js';
+import {
+  normalizeDomainHostname,
+  splitCompoundCommandSegments,
+} from './rule-parser.js';
 import {
   removeShellLineContinuations,
   shellCommandMayChangeCwd,
@@ -620,7 +623,7 @@ function listOps(
 function webOp(url: string): ShellOperation | null {
   try {
     const normalized = url.includes('://') ? url : `https://${url}`;
-    const domain = new URL(normalized).hostname;
+    const domain = normalizeDomainHostname(new URL(normalized).hostname);
     return domain ? { virtualTool: 'web_fetch', domain } : null;
   } catch {
     return null;
@@ -1964,8 +1967,429 @@ const COMMANDS: Readonly<Record<string, CommandHandler>> = {
 };
 
 // ─────────────────────────────────────────────────────────────────────────────
+// Transparent prefix commands
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * Flags that consume the next argument as their value, for specific prefix
+ * commands.  Used by the prefix-stripping logic to correctly skip flag values
+ * (e.g. `-u root` in `sudo -u root cat /etc/shadow`).
+ */
+const PREFIX_COMMAND_FLAGS_WITH_VALUE = new Map<string, ReadonlySet<string>>([
+  [
+    'sudo',
+    new Set([
+      '-u',
+      '--user',
+      '-g',
+      '--group',
+      '-C',
+      '--close-from',
+      '-c',
+      '--login-class',
+      '-D',
+      '--chdir',
+      '-p',
+      '--prompt',
+      '-r',
+      '--role',
+      '-t',
+      '--type',
+      '-T',
+      '--command-timeout',
+      '-U',
+      '--other-user',
+    ]),
+  ],
+  ['timeout', new Set(['-s', '--signal', '-k', '--kill-after'])],
+  ['exec', new Set(['-a'])],
+  ['env', new Set(['-u', '--unset', '-C', '--chdir'])],
+  ['nice', new Set(['-n', '--adjustment'])],
+  ['stdbuf', new Set(['-i', '-o', '-e', '--input', '--output', '--error'])],
+  ['ionice', new Set(['-c', '-n', '--class', '--classdata'])],
+  ['doas', new Set(['-a', '-C', '-g', '-t', '-u'])],
+]);
+
+/**
+ * Wrapper flags that relocate the effective cwd of the wrapped command, in
+ * their separate-operand and attached-operand forms. Mirrors
+ * `ENV_FLAGS_SHIFT_CWD` / `SUDO_FLAGS_SHIFT_CWD` in `tools/shell.ts`.
+ * `sudo -C` is `--close-from` (a file descriptor), never a chdir, so it is
+ * absent here.
+ */
+const WRAPPER_CHDIR_FLAGS = new Map<
+  string,
+  { separate: ReadonlySet<string>; attached: RegExp }
+>([
+  ['env', { separate: new Set(['-C', '--chdir']), attached: /^-[i0v]*C(.+)$/ }],
+  ['sudo', { separate: new Set(['-D', '--chdir']), attached: /^-D(.+)$/ }],
+]);
+
+/**
+ * Commands that act as transparent wrappers around the actual command.
+ * When encountered, the prefix is stripped and the analysis recurses on
+ * the remaining command string.
+ *
+ * Examples:
+ *   `sudo cat /etc/shadow`     → analyse `cat /etc/shadow`
+ *   `timeout 10 wget http://…` → analyse `wget http://…`
+ */
+const PREFIX_COMMANDS = new Set([
+  'sudo',
+  'doas', // OpenBSD sudo alternative
+  'env',
+  'time',
+  'nice',
+  'ionice',
+  'nohup',
+  'timeout',
+  'unbuffer',
+  'stdbuf',
+  'command',
+  'exec',
+]);
+
+/**
+ * Normalize a command executable token to its bare command name so
+ * path-qualified invocations such as `/usr/bin/cat`, `/bin/curl`, or
+ * `C:\Windows\System32\curl.exe` match the command table identically.
+ */
+function normalizeCommandName(rawName: string): string {
+  const slashIdx = Math.max(
+    rawName.lastIndexOf('/'),
+    rawName.lastIndexOf('\\'),
+  );
+  const base = slashIdx >= 0 ? rawName.slice(slashIdx + 1) : rawName;
+  return base.toLowerCase().endsWith('.exe')
+    ? base.slice(0, -4).toLowerCase()
+    : base;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
 // Main entry point
 // ─────────────────────────────────────────────────────────────────────────────
+
+const POSIX_SHELL_INTERPRETERS = new Set([
+  'sh',
+  'bash',
+  'zsh',
+  'dash',
+  'ksh',
+  'ash',
+]);
+
+/**
+ * Extract the inline script string from a tokenized shell-interpreter
+ * invocation (e.g. `bash -lc 'cat secret'`, `/bin/sh -o pipefail -c -- '...'`,
+ * `cmd.exe /c ...`, `pwsh -Command ...`). Returns null when the invocation does
+ * not execute a statically provided script string.
+ */
+function extractShellInterpreterScript(
+  cmdName: string,
+  args: readonly string[],
+): string | null {
+  const lowerName = cmdName.toLowerCase();
+  if (POSIX_SHELL_INTERPRETERS.has(lowerName)) {
+    let i = 0;
+    let inline = false;
+    while (i < args.length) {
+      const token = args[i]!;
+      if (token === '--') {
+        i++;
+        break;
+      }
+      if (token === '-o' || token === '+o') {
+        i += 2;
+        continue;
+      }
+      if (/^-[a-zA-Z]*c[a-zA-Z]*$/.test(token)) {
+        inline = true;
+      }
+      if (!token.startsWith('-') && !token.startsWith('+')) {
+        break;
+      }
+      i++;
+    }
+    const script = args[i];
+    return inline && script?.trim() ? script : null;
+  }
+
+  if (lowerName === 'cmd') {
+    let i = 0;
+    while (i < args.length) {
+      const lower = args[i]!.toLowerCase();
+      if (lower === '/c' || lower === '/k') {
+        const script = args.slice(i + 1).join(' ');
+        return script.trim() ? script : null;
+      }
+      if (lower.startsWith('/')) {
+        i++;
+        continue;
+      }
+      return null;
+    }
+    return null;
+  }
+
+  if (lowerName === 'powershell' || lowerName === 'pwsh') {
+    let i = 0;
+    while (i < args.length) {
+      const lower = args[i]!.toLowerCase();
+      if (lower === '-command' || lower === '-c') {
+        const script = args.slice(i + 1).join(' ');
+        return script.trim() ? script : null;
+      }
+      if (
+        lower === '-executionpolicy' ||
+        lower === '-ep' ||
+        lower === '-file' ||
+        lower === '-encodedcommand'
+      ) {
+        i += 2;
+        continue;
+      }
+      if (lower.startsWith('-')) {
+        i++;
+        continue;
+      }
+      return null;
+    }
+    return null;
+  }
+
+  return null;
+}
+
+function extractOperationsFromTokens(
+  rawTokens: readonly string[],
+  cwd: string,
+  depth: number,
+  cwdUnknown: boolean,
+): { ops: ShellOperation[]; unwrapped: boolean; opsCwdUnknown: boolean } {
+  let idx = 0;
+  while (idx < rawTokens.length && isEnvAssignmentToken(rawTokens[idx]!)) {
+    idx++;
+  }
+
+  const rawCmdName = rawTokens[idx];
+  if (!rawCmdName)
+    return { ops: [], unwrapped: false, opsCwdUnknown: cwdUnknown };
+
+  const cmdName = normalizeCommandName(rawCmdName);
+
+  // ── Transparent prefix commands ───────────────────────────────────────────
+  if (PREFIX_COMMANDS.has(cmdName)) {
+    const flagsWithVal = PREFIX_COMMAND_FLAGS_WITH_VALUE.get(cmdName);
+    const chdirSpec = WRAPPER_CHDIR_FLAGS.get(cmdName);
+    // Find where the actual command starts (after flags, flag-values, and env
+    // variable assignments).  For example:
+    //   sudo -u root cat /file  →  startIdx skips '-u' AND 'root'
+    let startIdx = idx + 1;
+    let isLookupOnly = false;
+    let nextCwd = cwd;
+    let nextCwdUnknown = cwdUnknown;
+    const applyWrapperChdir = (dir: string | undefined): void => {
+      if (!dir || isDynamicShellPath(dir)) {
+        nextCwdUnknown = true;
+        return;
+      }
+      nextCwd = resolvePath(dir, nextCwd);
+      if (isShellAbsolutePath(dir)) {
+        nextCwdUnknown = false;
+      }
+    };
+    while (startIdx < rawTokens.length) {
+      const t = rawTokens[startIdx]!;
+      if (t === '--') {
+        startIdx++;
+        break;
+      }
+      if (t.startsWith('-')) {
+        if (cmdName === 'command' && /[vV]/.test(t.slice(1))) {
+          isLookupOnly = true;
+        }
+        if (cmdName === 'env') {
+          const attachedSplit = /^-[i0v]*S(.+)$/.exec(t)?.[1];
+          const isSeparateSplit =
+            t === '-S' || t === '--split-string' || /^-[i0v]+S$/.test(t);
+          const splitArg = isSeparateSplit
+            ? rawTokens[startIdx + 1]
+            : t.startsWith('--split-string=')
+              ? t.slice('--split-string='.length)
+              : attachedSplit;
+          if (splitArg !== undefined) {
+            if (!splitArg || depth >= MAX_SHELL_UNWRAP_DEPTH) {
+              return {
+                ops: [],
+                unwrapped: false,
+                opsCwdUnknown: nextCwdUnknown,
+              };
+            }
+            const restIdx = isSeparateSplit ? startIdx + 2 : startIdx + 1;
+            const splitTokens = tokenize(
+              preserveWindowsExecutablePaths(splitArg),
+            );
+            // GNU env re-parses the split result as its own argv, so options
+            // and assignments inside it (`-u FOO`, `-i`, `-C DIR`, `NAME=VAL`)
+            // must go through this env loop again instead of being read as a
+            // command name.
+            return extractOperationsFromTokens(
+              ['env', ...splitTokens, ...rawTokens.slice(restIdx)],
+              nextCwd,
+              depth + 1,
+              nextCwdUnknown,
+            );
+          }
+        }
+        const attachedChdir = chdirSpec
+          ? t.startsWith('--chdir=')
+            ? t.slice('--chdir='.length)
+            : chdirSpec.attached.exec(t)?.[1]
+          : undefined;
+        if (attachedChdir !== undefined) {
+          applyWrapperChdir(attachedChdir);
+          startIdx++;
+          continue;
+        }
+        // Skip the flag itself
+        startIdx++;
+        // Only operand-free `env` short flags (`-i`, `-0`, `-v`) may precede
+        // `-u`/`-C` in a cluster; attached operands like `-uCC` already carry
+        // their value inside `t` and must not consume the following command.
+        const takesEnvShortOperand =
+          cmdName === 'env' && /^-[i0v]+[uC]$/.test(t);
+        const takesValue = flagsWithVal?.has(t) || takesEnvShortOperand;
+        // If this flag takes a separate value argument, skip that too
+        if (
+          takesValue &&
+          startIdx < rawTokens.length &&
+          (cmdName === 'env' || !rawTokens[startIdx]!.startsWith('-'))
+        ) {
+          if (
+            chdirSpec?.separate.has(t) ||
+            (cmdName === 'env' && /^-[i0v]+C$/.test(t))
+          ) {
+            applyWrapperChdir(rawTokens[startIdx]);
+          }
+          startIdx++;
+        }
+      } else if (isEnvAssignmentToken(t)) {
+        // Environment variable assignment: skip
+        startIdx++;
+      } else {
+        break;
+      }
+    }
+    // `timeout DURATION command` — the duration is a numeric positional that
+    // precedes the actual command.  Skip it.
+    if (
+      cmdName === 'timeout' &&
+      startIdx < rawTokens.length &&
+      /^\d/.test(rawTokens[startIdx]!)
+    ) {
+      startIdx++;
+    }
+    if (!isLookupOnly && startIdx < rawTokens.length) {
+      // Preserve exact token boundaries when unwrapping prefix commands
+      // (avoid joining with spaces and re-tokenizing stripped quotes).
+      return extractOperationsFromTokens(
+        rawTokens.slice(startIdx),
+        nextCwd,
+        depth,
+        nextCwdUnknown,
+      );
+    }
+    return { ops: [], unwrapped: false, opsCwdUnknown: nextCwdUnknown };
+  }
+
+  const args = rawTokens.slice(idx + 1);
+  const interpreterScript = extractShellInterpreterScript(cmdName, args);
+  if (interpreterScript !== null) {
+    if (depth < MAX_SHELL_UNWRAP_DEPTH) {
+      return {
+        ops: walkCompoundCommand(
+          interpreterScript,
+          { cwds: [cwd], unknown: cwdUnknown },
+          depth + 1,
+        ),
+        unwrapped: true,
+        opsCwdUnknown: cwdUnknown,
+      };
+    }
+    shellSemanticsDebugLogger.warn(
+      `Shell wrapper unwrap depth limit reached (${MAX_SHELL_UNWRAP_DEPTH}); analysing remaining command as-is.`,
+    );
+    return { ops: [], unwrapped: false, opsCwdUnknown: cwdUnknown };
+  }
+
+  return {
+    ops: extractShellArgumentOperations(cmdName, args, cwd),
+    unwrapped: false,
+    opsCwdUnknown: cwdUnknown,
+  };
+}
+
+/**
+ * Preserve backslash separators inside Windows drive-qualified `.exe` paths
+ * (both unquoted and double-quoted, at command start or after wrappers/env
+ * assignments) before POSIX escape decoding strips them during tokenization.
+ */
+function preserveWindowsExecutablePaths(simpleCommand: string): string {
+  return simpleCommand.replace(
+    /(^|\s)("(?:[a-z]:\\[^"<>|&;]+\.exe)"|[a-z]:\\[^\s"'<>|&;]+\.exe)(?=\s|[<>]|$)/gi,
+    (_match, lead: string, token: string) =>
+      `${lead}${token.replaceAll('\\', '/')}`,
+  );
+}
+
+function extractShellOperationsWithDepth(
+  simpleCommand: string,
+  cwd: string,
+  depth: number,
+  cwdUnknown: boolean,
+): ShellOperation[] {
+  if (!simpleCommand.trim()) return [];
+
+  const fdRedirects = new Set<number>();
+  const fdCloses = new Set<number>();
+  const bares: string[] = [];
+  // Preserve drive-path separators before shell escape decoding consumes them.
+  const command = preserveWindowsExecutablePaths(simpleCommand);
+  const tokens = tokenize(command, fdRedirects, fdCloses, bares);
+  if (tokens.length === 0) return [];
+
+  // Extract I/O redirections before dispatching to the command handler.
+  // This mutates `tokens` in-place by removing redirect tokens.
+  const { readFiles: redirectReads, writeFiles: redirectWrites } =
+    extractRedirects(tokens, cwd, fdRedirects, fdCloses, bares);
+
+  const { ops, unwrapped, opsCwdUnknown } = extractOperationsFromTokens(
+    tokens,
+    cwd,
+    depth,
+    cwdUnknown,
+  );
+  const redirectOps = toRedirectOperations({
+    readFiles: redirectReads,
+    writeFiles: redirectWrites,
+  });
+
+  if (!cwdUnknown) {
+    // A wrapper chdir with a dynamic target (`env -C "$DIR"`, `sudo -D "$DIR"`)
+    // leaves the wrapped command's cwd unknown even though the caller's is
+    // known. The caller's shell sets up outer redirects in its own cwd, so only
+    // the command's own operations carry the escalation.
+    return opsCwdUnknown && !unwrapped
+      ? [...markCwdUnknownOps(ops, simpleCommand, cwd), ...redirectOps]
+      : [...ops, ...redirectOps];
+  }
+  if (unwrapped) {
+    // Inner interpreter operations already carry accurate cwdUnknown metadata
+    // from walkCompoundCommand; only outer redirects need outer-segment marking.
+    return [...ops, ...markCwdUnknownOps(redirectOps, simpleCommand, cwd)];
+  }
+  return markCwdUnknownOps([...ops, ...redirectOps], simpleCommand, cwd);
+}
 
 /**
  * Extract virtual file/network operations from a single simple shell command.
@@ -2000,11 +2424,15 @@ function extractShellOperationsAtCwds(
   depth: number,
 ): ShellOperation[] {
   if (!simpleCommand.trim()) return [];
-
   const fdRedirects = new Set<number>();
   const fdCloses = new Set<number>();
   const bares: string[] = [];
-  const tokens = tokenize(simpleCommand, fdRedirects, fdCloses, bares);
+  const tokens = tokenize(
+    preserveWindowsExecutablePaths(simpleCommand),
+    fdRedirects,
+    fdCloses,
+    bares,
+  );
   if (tokens.length === 0) return [];
 
   // Extract I/O redirections before dispatching to the command handler.
@@ -2050,7 +2478,7 @@ function extractShellOperationsAtCwds(
           tokens.slice(prefix.commandIndex),
         );
         if (payload !== undefined) {
-          const innerState = { ...state, unknown: true };
+          const innerState = state;
           ops.push(
             ...(depth < MAX_SHELL_UNWRAP_DEPTH
               ? walkCompoundCommand(payload, innerState, depth + 1)
@@ -2064,7 +2492,7 @@ function extractShellOperationsAtCwds(
     commandIndex = prefix.commandIndex;
   }
 
-  const cmdName = tokens[commandIndex];
+  const cmdName = normalizeCommandName(tokens[commandIndex] ?? '');
   if (!cmdName) {
     // Only assignments and/or redirections were present.
     return [...ops, ...redirectOps];
@@ -2078,7 +2506,36 @@ function extractShellOperationsAtCwds(
       ...walkCompoundCommand(callback, { ...state, unknown: true }, depth + 1),
     );
   }
-  const handler = COMMANDS[cmdName];
+  const args = tokens.slice(commandIndex + 1);
+  const firstName = normalizeCommandName(tokens[0] ?? '');
+  const prefixArgs = tokens.slice(0, commandIndex);
+  const changesCwd =
+    prefixArgs.some((t) => WRAPPER_CHDIR_FLAGS.has(t)) &&
+    prefixArgs.some((t) => /^(-[CD]|--chdir)/.test(t));
+  if (
+    changesCwd ||
+    (firstName === 'env' && tokens.some((t) => /^-[i0v]+[uC]/.test(t))) ||
+    (commandIndex === 0 && PREFIX_COMMANDS.has(firstName)) ||
+    (firstName === 'command' && ['-v', '-V'].includes(tokens[1] ?? ''))
+  ) {
+    return state.cwds.flatMap((cwd) =>
+      extractShellOperationsWithDepth(simpleCommand, cwd, depth, state.unknown),
+    );
+  }
+  const script = extractShellInterpreterScript(cmdName, args);
+  if (script !== null && depth < MAX_SHELL_UNWRAP_DEPTH) {
+    // Consult the raw wrapper only for brace-expanded option terminators.
+    // Quoted braces in an ordinary argument must remain literal.
+    const wrapper = stripShellCommandPrefixes(simpleCommand) ?? simpleCommand;
+    const expanded = script.startsWith('{--,')
+      ? stripShellWrapper(wrapper)
+      : wrapper;
+    const payload = expanded === wrapper ? script : expanded;
+    return [...walkCompoundCommand(payload, state, depth + 1), ...redirectOps];
+  }
+  const handler = Object.hasOwn(COMMANDS, cmdName)
+    ? COMMANDS[cmdName]
+    : undefined;
   if (handler) {
     ops.push(
       ...operationsAtCwds(state, simpleCommand, (cwd) =>
@@ -2097,6 +2554,17 @@ function extractShellOperationsAtCwds(
   ops.push(...redirectOps);
 
   return ops;
+}
+
+export function extractShellArgumentOperations(
+  name: string,
+  args: string[],
+  cwd: string,
+): ShellOperation[] {
+  const normalizedName = normalizeCommandName(name);
+  return Object.hasOwn(COMMANDS, normalizedName)
+    ? COMMANDS[normalizedName]!(args, cwd)
+    : [];
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -2253,7 +2721,17 @@ export function extractShellOperationsAcrossCommand(
   command: string,
   cwd: string,
 ): ShellOperation[] {
-  return walkCompoundCommand(command, { cwds: [cwd], unknown: false }, 0);
+  const ops = walkCompoundCommand(command, { cwds: [cwd], unknown: false }, 0);
+  // CR is an ordinary Bash filename. A CRLF delimiter may leave an
+  // ambiguous body, so retain redirects targeting a lone CR on that path.
+  if (command.includes('<<') && command.includes('\r\n')) {
+    for (const segment of splitCompoundCommandSegments(command)) {
+      if (segment.command.endsWith('\r')) {
+        ops.push(...extractShellOperations(segment.command, cwd));
+      }
+    }
+  }
+  return ops;
 }
 
 function extractFindExecOps(
@@ -2547,22 +3025,11 @@ function walkCompoundCommand(
         }
       } else {
         // Unwrap after the outer split so sibling segments remain visible.
-        const strictPrefix = stripShellCommandPrefixes(sub);
-        const unprefixed =
-          strictPrefix ?? stripShellCommandPrefixes(sub, true) ?? sub;
-        const subCwdUnknown = input.unknown || strictPrefix === undefined;
-        const subState = { ...input, unknown: subCwdUnknown };
-        ops.push(...extractShellOperationsAtCwds(sub, subState, depth));
+        const unprefixed = stripShellCommandPrefixes(sub) ?? sub;
         const unwrapped = stripShellWrapper(unprefixed);
+        ops.push(...extractShellOperationsAtCwds(sub, input, depth));
         if (unwrapped !== unprefixed) {
-          if (depth < MAX_SHELL_UNWRAP_DEPTH) {
-            ops.push(...walkCompoundCommand(unwrapped, subState, depth + 1));
-          } else {
-            shellSemanticsDebugLogger.warn(
-              `Shell wrapper unwrap depth limit reached (${MAX_SHELL_UNWRAP_DEPTH}); analysing remaining command as-is.`,
-            );
-          }
-          // An explicit child shell cannot change the parent's cwd.
+          // A child shell cannot change the parent directory.
           nextSuccess = nextFailure = input;
         } else {
           nextSuccess = nextFailure = shellCommandMayChangeCwd(sub)

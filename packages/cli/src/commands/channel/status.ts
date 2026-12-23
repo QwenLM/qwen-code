@@ -1,6 +1,6 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import * as path from 'node:path';
-import { Storage } from '@qwen-code/qwen-code-core';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import type { CommandModule } from 'yargs';
 import { writeStderrLine, writeStdoutLine } from '../../utils/stdioHelpers.js';
 import { readServiceInfo, type ServiceInfo } from './pidfile.js';
@@ -8,7 +8,7 @@ import type { SessionTarget } from '@qwen-code/channel-base';
 import {
   QWEN_DAEMON_TOKEN_ENV,
   QWEN_SERVER_TOKEN_ENV,
-} from '../../serve/channel-worker-env.js';
+} from '@qwen-code/serve/channel-worker-env.js';
 import {
   formatChannelStartupFailures,
   safeChannelCommandErrorMessage,

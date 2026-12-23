@@ -23,6 +23,7 @@ import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static com.alibaba.qwen.code.managedagent.repository.SessionMessageRelayStore.MAX_ATTEMPTS;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
@@ -132,7 +133,7 @@ class SessionMessageRelayTest {
                 null, "relaying", "owner", 31_000L, 0, 0, null));
         pending = new AtomicReference<>(new PendingMessage(TENANT, PARENT,
                 MESSAGE, "session_message", "planned", "resource-message"));
-        when(store.findPendingMessages(anyString(), anyLong(),
+        when(store.findPendingMessages(anyString(),
                 Mockito.anyInt())).thenAnswer(ignored -> List.of(pending.get()));
         when(store.claim(anyString(), anyString(), anyString(), anyString(),
                 anyLong(), anyLong())).thenAnswer(ignored -> row.get());
@@ -258,7 +259,7 @@ class SessionMessageRelayTest {
         harness.available = false;
         relay.scan();
         assertThat(harness.calls).isEmpty();
-        verify(store, never()).findPendingMessages(anyString(), anyLong(),
+        verify(store, never()).findPendingMessages(anyString(),
                 Mockito.anyInt());
         verify(store, never()).claim(anyString(), anyString(), anyString(),
                 anyString(), anyLong(), anyLong());
@@ -361,7 +362,7 @@ class SessionMessageRelayTest {
         assertThat(harness.calls).isEmpty();
         assertThat(row.get().attempts()).isZero();
         verify(store).scheduleRetry(any(MessageRow.class), anyString(),
-                Mockito.eq(6_000L), anyLong(), anyLong());
+                Mockito.eq(5_000L), anyLong(), anyLong());
         when(store.olderOwedMessages(TENANT, PARENT, MESSAGE))
                 .thenReturn(List.of());
         relay.scan();
@@ -384,7 +385,7 @@ class SessionMessageRelayTest {
         assertThat(harness.calls).isEmpty();
         assertThat(row.get().attempts()).isZero();
         verify(store, Mockito.times(2)).scheduleRetry(any(MessageRow.class),
-                anyString(), Mockito.eq(6_000L), anyLong(), anyLong());
+                anyString(), Mockito.eq(5_000L), anyLong(), anyLong());
         verify(store, never()).defer(any(MessageRow.class), anyString(),
                 anyLong(), any(), anyLong(), anyLong());
     }
@@ -924,17 +925,34 @@ class SessionMessageRelayTest {
                 .isEqualTo("command is already unknown");
     }
 
-    @Test
-    void classifiesAnAlreadyCancelledCommandWithoutExecutingIt() {
-        pending.set(commandPending("cancelled"));
-        commandBody("board_write", CHILD);
-        when(records.readResourceBytes(TENANT, PARENT, "resource-args"))
-                .thenReturn(CONTENT);
+    @ParameterizedTest
+    @CsvSource({"accepted,CLOSED", "consumed,CLOSED", "cancelled,CLOSED", "rejected,CLOSED", "consumed,ACTIVE"})
+    void classifiesASettledCommandWithoutRetrying(String state, String senderStatus) {
+        pending.set(commandPending(state));
+        row.set(new MessageRow(TENANT, PARENT, MESSAGE, null, "relaying",
+                "owner", 31_000L, MAX_ATTEMPTS, 0, null));
+        when(records.sessionStatus(TENANT, PARENT)).thenReturn(senderStatus);
         relay.scan();
         assertThat(harness.calls).isEmpty();
+        verify(store, never()).defer(any(), anyString(), anyLong(), any(), anyLong(), anyLong());
         assertThat(row.get().state()).isEqualTo("done");
         assertThat(row.get().lastError())
-                .isEqualTo("command is already cancelled");
+                .isEqualTo("command is already " + state);
+    }
+
+    @Test
+    void classifiesACommandCancelledAfterDiscovery() {
+        pending.set(commandPending("planned"));
+        commandBody("board_write", null);
+        when(store.currentRecord(TENANT, PARENT, "session_command", MESSAGE))
+                .thenReturn(new JdbcSessionMessageRelayStore.CurrentRecord("cancelled", "resource-message"));
+
+        relay.scan();
+
+        assertThat(row.get().state()).isEqualTo("done");
+        assertThat(row.get().lastError()).isEqualTo("command is already cancelled");
+        assertThat(harness.calls).isEmpty();
+        verify(store, never()).defer(any(), anyString(), anyLong(), any(), anyLong(), anyLong());
     }
 
     @Test

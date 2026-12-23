@@ -2,7 +2,7 @@
 
 ## Overview
 
-Daemon HTTP file routes and ordinary delegated ACP `readTextFile` / `writeTextFile` calls go through the `WorkspaceFileSystem` boundary (`packages/cli/src/serve/fs/`), which provides:
+Daemon HTTP file routes and ordinary delegated ACP `readTextFile` / `writeTextFile` calls go through the `WorkspaceFileSystem` boundary (`packages/serve/src/fs/`), which provides:
 
 - **Path resolution** — canonicalize paths and reject anything escaping the bound workspace, including via symlinks.
 - **Trust gating** — refuse writes, edits, and deletes when the workspace is not trusted (`untrusted_workspace`).
@@ -75,7 +75,7 @@ interface BridgeFileSystem {
 }
 ```
 
-This is the injection point for ACP `readTextFile` / `writeTextFile`. Bridge tests and Mode A embedded callers can omit it on `BridgeOptions`; `BridgeClient` falls back to its inline `fs.readFile` / `fs.writeFile` proxy (preserves pre-F1 behavior). Production `qwen serve` wires `BridgeFileSystem` through `createBridgeFileSystemAdapter(fsFactory)` (`packages/cli/src/serve/bridge-file-system-adapter.ts`) and sets `delegateReadTextFileToClient: false`. Capability-compliant children therefore read text locally and delegate final ACP text writes. The adapter retains its read implementation so unexpected or capability-violating delegated reads still encounter WFS's workspace boundary. Its external host-writer path is disabled by default and selected only by exact versioned provenance on daemon-owned same-host adapters; injected bridges, workspace registries and factories, generic ACP, and HTTP retain the ordinary boundary.
+This is the injection point for ACP `readTextFile` / `writeTextFile`. Bridge tests and Mode A embedded callers can omit it on `BridgeOptions`; `BridgeClient` falls back to its inline `fs.readFile` / `fs.writeFile` proxy (preserves pre-F1 behavior). Production `qwen serve` wires `BridgeFileSystem` through `createBridgeFileSystemAdapter(fsFactory)` (`packages/serve/src/bridge-file-system-adapter.ts`) and sets `delegateReadTextFileToClient: false`. Capability-compliant children therefore read text locally and delegate final ACP text writes. The adapter retains its read implementation so unexpected or capability-violating delegated reads still encounter WFS's workspace boundary. Its external host-writer path is disabled by default and selected only by exact versioned provenance on daemon-owned same-host adapters; injected bridges, workspace registries and factories, generic ACP, and HTTP retain the ordinary boundary.
 
 Two defensive properties the adapter MUST preserve (because the inline proxy is fully bypassed when the adapter is injected):
 
@@ -115,7 +115,7 @@ The agent's RPC client now receives `data.errorKind` (the closed `FsErrorKind` v
 
 Two design notes:
 
-- **Duck typing over import** — `FsError` lives in `packages/cli/src/serve/fs/errors.ts` while `BridgeClient` lives in `packages/acp-bridge`. A direct `import { FsError }` would invert the dependency. The duck check (`name === 'FsError'` + `kind: string`) mirrors what `mapDomainErrorToErrorKind` (`status.ts`) already does for `TrustGateError` / `SkillError` for the same cross-package bundling reason.
+- **Duck typing over import** — `FsError` lives in `packages/serve/src/fs/errors.ts` while `BridgeClient` lives in `packages/acp-bridge`. A direct `import { FsError }` would invert the dependency. The duck check (`name === 'FsError'` + `kind: string`) mirrors what `mapDomainErrorToErrorKind` (`status.ts`) already does for `TrustGateError` / `SkillError` for the same cross-package bundling reason.
 - **JSON-RPC code stays at -32603** — the bridge cannot reliably map `FsError.kind` to a JSON-RPC error code shape, so the structured `data` field carries the semantic information for SDK consumers. The wire status code (`-32603` "internal error") is unchanged; clients route on `data.errorKind`.
 
 ### Trust gate
@@ -258,7 +258,7 @@ workspace-qualified REST.
 - `@qwen-code/qwen-code-core` — `Ignore`, `isBinaryFile`, `Config.isTrustedFolder()`.
 - `node:fs`, `node:path`, `node:crypto`.
 - `@qwen-code/acp-bridge` — `BridgeFileSystem` contract on the ACP side.
-- HTTP routes: `packages/cli/src/serve/routes/workspace-file-read.ts`, `workspace-file-write.ts`.
+- HTTP routes: `packages/serve/src/routes/workspace-file-read.ts`, `workspace-file-write.ts`.
 
 ## Configuration
 
@@ -288,12 +288,12 @@ workspace-qualified REST.
 
 ## References
 
-- `packages/cli/src/serve/fs/index.ts` (barrel)
-- `packages/cli/src/serve/fs/paths.ts`
-- `packages/cli/src/serve/fs/policy.ts`
-- `packages/cli/src/serve/fs/errors.ts`
-- `packages/cli/src/serve/fs/audit.ts`
-- `packages/cli/src/serve/fs/workspace-file-system.ts`
-- `packages/cli/src/serve/bridge-file-system-adapter.ts`
+- `packages/serve/src/fs/index.ts` (barrel)
+- `packages/serve/src/fs/paths.ts`
+- `packages/serve/src/fs/policy.ts`
+- `packages/serve/src/fs/errors.ts`
+- `packages/serve/src/fs/audit.ts`
+- `packages/serve/src/fs/workspace-file-system.ts`
+- `packages/serve/src/bridge-file-system-adapter.ts`
 - `packages/acp-bridge/src/bridgeFileSystem.ts`
 - HTTP route reference: [`../qwen-serve-protocol.md`](../qwen-serve-protocol.md).

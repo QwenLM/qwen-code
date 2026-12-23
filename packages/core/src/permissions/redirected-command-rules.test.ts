@@ -139,6 +139,7 @@ describe.each(['run_shell_command', 'monitor'])(
         expect(await evaluatePermissionRules(current, 'ask', ctx)).toEqual({
           finalPermission: 'allow',
           pmForcedAsk: false,
+          pmExplicitAllow: true,
         });
         for (const other of ['reset --hard', 'clean -fdx']) {
           expect(
@@ -381,12 +382,14 @@ describe.each(['run_shell_command', 'monitor'])(
         expect(await evaluatePermissionRules(denied, 'ask', ctx)).toEqual({
           finalPermission: 'allow',
           pmForcedAsk: false,
+          pmExplicitAllow: true,
         });
         expect(denied.findMatchingDenyRule(ctx)).toBeUndefined();
         const asked = makeManager(['Bash(*)'], [rule]);
         expect(await evaluatePermissionRules(asked, 'ask', ctx)).toEqual({
           finalPermission: 'allow',
           pmForcedAsk: false,
+          pmExplicitAllow: true,
         });
         expect(asked.hasMatchingAskRule(ctx)).toBe(false);
       },
@@ -598,6 +601,7 @@ describe.each(['run_shell_command', 'monitor'])(
         ).toEqual({
           finalPermission: shell === 'bash' ? 'ask' : 'allow',
           pmForcedAsk: false,
+          ...(shell === 'bash' ? {} : { pmExplicitAllow: true }),
         });
         const denied = makeManager(['Bash(git *)'], [], [pushRule]);
         const redirected = {
@@ -609,6 +613,7 @@ describe.each(['run_shell_command', 'monitor'])(
         ).toEqual({
           finalPermission: shell === 'bash' ? 'deny' : 'allow',
           pmForcedAsk: false,
+          ...(shell === 'bash' ? {} : { pmExplicitAllow: true }),
         });
         expect(denied.findMatchingDenyRule(redirected)).toBe(
           shell === 'bash' ? pushRule : undefined,

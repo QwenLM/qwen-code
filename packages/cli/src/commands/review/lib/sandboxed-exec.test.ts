@@ -33,6 +33,7 @@ import {
   CONTAINER_PIDS_LIMIT,
   containerCommand,
   containerCommandEnv,
+  type ReviewTrustInput,
   describeExecutionBoundary,
   firstAnsweringRuntime,
   killContainer,
@@ -54,6 +55,7 @@ import {
   sandboxPolicy,
   sandboxVerdict,
 } from './sandboxed-exec.js';
+import { trustInputFromPlan, classifyReviewTrust } from './sandbox-trust.js';
 
 describe('sandboxPolicy', () => {
   it('lets the environment outrank the setting, and defaults to off', () => {
@@ -793,6 +795,47 @@ describe('containerCommand', () => {
     expect(containerCommandEnv(opts)).toContain(
       'NODE_OPTIONS=--max-old-space-size=6144',
     );
+    // COREPACK_HOME MUST NOT resolve inside the sandbox-writable `tmpDir`
+    // (R1-1: prevents reviewed code from poisoning an unhashed corepack cache).
+    const corepackEntry = containerCommandEnv(opts).find((e) =>
+      e.startsWith('COREPACK_HOME='),
+    );
+    expect(corepackEntry).toBe(
+      `COREPACK_HOME=${CONTAINER_HOME}/.corepack-cache`,
+    );
+    expect(corepackEntry).not.toContain(tmpDir);
+
+    // When a host-owned per-run `corepackDir` is provided, Phase 1 (`install`)
+    // mounts it RW and Phase 2+ (`build`/`test`) mounts it RO at `/qwen-review-corepack`.
+    const hostCorepack = '/tmp/host-corepack-run-1';
+    const installArgs = containerCommand('npm ci', {
+      ...opts,
+      kind: 'install',
+      corepackDir: hostCorepack,
+    }).args;
+    expect(installArgs).toContain(`${hostCorepack}:/qwen-review-corepack:rw`);
+    expect(installArgs).toContain('COREPACK_HOME=/qwen-review-corepack');
+
+    const buildWithCorepack = containerCommand('npm rebuild', {
+      ...opts,
+      kind: 'build',
+      corepackDir: hostCorepack,
+    }).args;
+    expect(buildWithCorepack).toContain(
+      `${hostCorepack}:/qwen-review-corepack:ro`,
+    );
+    expect(buildWithCorepack).toContain('COREPACK_HOME=/qwen-review-corepack');
+
+    // Per-run pnpmStageDir mounts at `/qwen-review-pnpm:rw` and sets XDG_CACHE_HOME.
+    const hostPnpmStage = '/tmp/host-pnpm-stage-1';
+    const pnpmFetchArgs = containerCommand('corepack pnpm fetch', {
+      ...opts,
+      kind: 'install',
+      corepackDir: hostCorepack,
+      pnpmStageDir: hostPnpmStage,
+    }).args;
+    expect(pnpmFetchArgs).toContain(`${hostPnpmStage}:/qwen-review-pnpm:rw`);
+    expect(pnpmFetchArgs).toContain('XDG_CACHE_HOME=/qwen-review-pnpm/cache');
     expect(
       containerCommandEnv({ ...opts, kind: 'test' }).some((e) =>
         e.startsWith('NODE_OPTIONS='),
@@ -1132,12 +1175,17 @@ describe('tiered sandbox, container hardening, and verifiable reap', () => {
       'QWEN_REVIEW_SANDBOX',
       'QWEN_REVIEW_SANDBOX_IMAGE',
       'QWEN_REVIEW_SANDBOX_BACKEND',
+      'QWEN_REVIEW_BWRAP_RO_PATHS',
       'QWEN_REVIEW_FORCE_HARDWARE',
       'QWEN_REVIEW_VM_KERNEL',
       'QWEN_REVIEW_VM_ROOTFS',
+      'QWEN_REVIEW_VM_BRIDGE_SOCKET',
+      'QWEN_REVIEW_VM_PID_FILE',
       'QWEN_REVIEW_PROVIDER_VM_DRIVER',
       'QWEN_REVIEW_PROVIDER_VM_ENDPOINT',
       'QWEN_REVIEW_FCSANDBOX_TEMPLATE',
+      'QWEN_REVIEW_ALLOW_EXTERNAL_CONTENT_CONTAINER',
+      'QWEN_REVIEW_FORCE_HARDWARE_CAUSE',
     ]) {
       expect(PROJECT_ENV_HARDCODED_EXCLUSIONS).toContain(key);
     }
@@ -1346,6 +1394,207 @@ describe('tiered sandbox, container hardening, and verifiable reap', () => {
     });
   });
 
+  it('discloses the external content-allowlist downgrade in the boundary only when opted in', () => {
+    const trustContext = {
+      isLocal: false,
+      isCrossRepository: true,
+      authorAssociation: 'NONE',
+      changedFiles: [{ path: 'docs/guide.md' }],
+    };
+    const optedIn = describeExecutionBoundary({
+      policy: 'tiered',
+      backend: 'container',
+      trustContext,
+      env: { QWEN_REVIEW_ALLOW_EXTERNAL_CONTENT_CONTAINER: '1' },
+      fileSourced: () => false,
+    });
+    expect(optedIn).toEqual({
+      policy: 'tiered',
+      prTrust: 'external',
+      executionClass: 'trusted-shared-kernel',
+      backend: 'container',
+      escalationReasons: [],
+      downgradeReasons: ['external-content-allowlist'],
+    });
+    const optedOut = describeExecutionBoundary({
+      policy: 'tiered',
+      verdict: { kind: 'refused', reason: 'no hardware backend' },
+      trustContext,
+      env: {},
+      fileSourced: () => false,
+    });
+    expect(optedOut.executionClass).toBe('hardware-isolated');
+    expect(optedOut.downgradeReasons).toBeUndefined();
+    const repoSourced = describeExecutionBoundary({
+      policy: 'tiered',
+      verdict: { kind: 'refused', reason: 'no hardware backend' },
+      trustContext,
+      env: { QWEN_REVIEW_ALLOW_EXTERNAL_CONTENT_CONTAINER: '1' },
+      fileSourced: (k) => k === 'QWEN_REVIEW_ALLOW_EXTERNAL_CONTENT_CONTAINER',
+    });
+    expect(repoSourced.executionClass).toBe('hardware-isolated');
+    expect(repoSourced.downgradeReasons).toBeUndefined();
+  });
+
+  it('the capability-gate fixture plan reads through the real plan reader and its CONTENT drives the class (R4-1 / N1)', () => {
+    // F1: read the gate script's OWN plan literal instead of copying its shape,
+    // so an edit to the script's fixture (drop diffStat / authorAssociation)
+    // reds this test through the real reader.
+    const script = readFileSync(
+      fileURLToPath(
+        new URL(
+          '../../../../../../.github/scripts/ensure-tiered-review-cli.sh',
+          import.meta.url,
+        ),
+      ),
+      'utf8',
+    );
+    const literal = script.match(/printf '(\{"pr":0.*\})\\n' "\$wt"/)?.[1];
+    expect(literal).toBeDefined();
+    const dir = mkdtempSync(join(tmpdir(), 'qwen-gate-fixture-plan-'));
+    const planPath = join(dir, 'plan.json');
+    // Parse first, then assign the worktree through JSON.stringify so win32
+    // backslash paths cannot break the literal's JSON escapes (round-8 #6).
+    const planObj = JSON.parse(
+      (literal as string).replace('%s', 'WT_PLACEHOLDER'),
+    ) as { worktree?: string };
+    planObj.worktree = join(dir, 'wt');
+    writeFileSync(planPath, JSON.stringify(planObj));
+    const plan = JSON.parse(readFileSync(planPath, 'utf8'));
+    // Pin the script literal's own completeness advertising: the reader only
+    // consults diffStat when diffPath is null, so assert the literal directly.
+    expect(plan.diffStat).toBeDefined();
+    expect(plan.diffStat.files).toBe(plan.files.length);
+    try {
+      const trustContext = trustInputFromPlan(planPath);
+      expect(trustContext).toBeDefined();
+      // Pin the parsed shape, not just "defined".
+      expect(trustContext?.isCrossRepository).toBe(false);
+      expect(trustContext?.authorAssociation).toBe('MEMBER');
+      expect(trustContext?.changedFiles?.map((f) => f.path)).toEqual([
+        'src/a.ts',
+      ]);
+      expect(trustContext?.partialFileList).not.toBe(true);
+      // Without the force switch the plan CONTENT must classify as a trusted
+      // collaborator; a drifted plan (unknown association) would not.
+      const unforced = classifyReviewTrust(trustContext, {}, () => false);
+      expect(unforced.prTrust).toBe('collaborator');
+      expect(unforced.executionClass).toBe('trusted-shared-kernel');
+      const boundary = describeExecutionBoundary({
+        policy: 'tiered',
+        verdict: { kind: 'refused', reason: 'no hardware backend' },
+        trustContext,
+        env: { QWEN_REVIEW_SANDBOX: 'tiered', QWEN_REVIEW_FORCE_HARDWARE: '1' },
+        fileSourced: () => false,
+      });
+      expect(boundary.policy).toBe('tiered');
+      expect(boundary.executionClass).toBe('hardware-isolated');
+      expect(boundary.backend).toBe('refused');
+      expect(boundary.escalationReasons).toContain('operator-force-hardware');
+      // Negative cells: an unreadable plan or one missing authorAssociation
+      // must NOT classify as a trusted collaborator even without force.
+      const missing = trustInputFromPlan(join(dir, 'does-not-exist.json'));
+      expect(classifyReviewTrust(missing, {}, () => false).executionClass).toBe(
+        'hardware-isolated',
+      );
+      const { authorAssociation: _drop, ...noAssoc } = plan;
+      const noAssocPath = join(dir, 'plan-no-assoc.json');
+      writeFileSync(noAssocPath, JSON.stringify(noAssoc));
+      const noAssocCtx = trustInputFromPlan(noAssocPath);
+      expect(noAssocCtx?.authorAssociation).toBeUndefined();
+      expect(
+        classifyReviewTrust(noAssocCtx, {}, () => false).executionClass,
+      ).toBe('hardware-isolated');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('a real external docs-only plan file plus the opt-in downgrades end to end (R2-5)', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'qwen-downgrade-plan-'));
+    const planPath = join(dir, 'plan.json');
+    writeFileSync(
+      planPath,
+      JSON.stringify({
+        pr: 7,
+        head: 'h',
+        base: 'b',
+        mergeBase: 'b',
+        isCrossRepository: true,
+        authorAssociation: 'NONE',
+        diffStat: { files: 1, added: 1, deleted: 0 },
+        files: [
+          { path: 'docs/guide.md', added: 1, deleted: 0, mode: '100644' },
+        ],
+        worktree: join(dir, '.qwen', 'tmp', 'review-pr-7'),
+      }),
+    );
+    try {
+      const trustContext = trustInputFromPlan(planPath);
+      const boundary = describeExecutionBoundary({
+        policy: 'tiered',
+        backend: 'container',
+        trustContext,
+        env: { QWEN_REVIEW_ALLOW_EXTERNAL_CONTENT_CONTAINER: '1' },
+        fileSourced: () => false,
+      });
+      expect(boundary.prTrust).toBe('external');
+      expect(boundary.executionClass).toBe('trusted-shared-kernel');
+      expect(boundary.downgradeReasons).toEqual(['external-content-allowlist']);
+      const off = describeExecutionBoundary({
+        policy: 'tiered',
+        verdict: { kind: 'refused', reason: 'no hardware backend' },
+        trustContext,
+        env: {},
+        fileSourced: () => false,
+      });
+      expect(off.executionClass).toBe('hardware-isolated');
+      expect(off.downgradeReasons).toBeUndefined();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('a downgraded refusal names the downgrade cause in its suffix (R2-6)', () => {
+    const trustContext = {
+      isLocal: false,
+      isCrossRepository: true,
+      authorAssociation: 'NONE',
+      changedFiles: [{ path: 'docs/guide.md' }],
+    };
+    const verdict = sandboxVerdict(
+      'tiered',
+      { QWEN_REVIEW_ALLOW_EXTERNAL_CONTENT_CONTAINER: '1' },
+      () => null,
+      trustContext,
+      undefined,
+      () => false,
+    );
+    // With the opt-in the class is trusted-shared-kernel; without a container
+    // runtime the verdict refuses and the suffix must name the downgrade.
+    expect(verdict.kind).toBe('refused');
+    if (verdict.kind === 'refused') {
+      expect(verdict.reason).toContain('external-content-allowlist');
+      expect(verdict.reason).toContain('trusted-shared-kernel');
+    }
+  });
+
+  it('the host-phase refusal suffix also names the downgrade cause (round-8 #3)', () => {
+    const reason = refuseHostExecutionPhase({
+      policy: 'tiered',
+      env: { QWEN_REVIEW_ALLOW_EXTERNAL_CONTENT_CONTAINER: '1' },
+      trustContext: {
+        isLocal: false,
+        isCrossRepository: true,
+        authorAssociation: 'NONE',
+        changedFiles: [{ path: 'docs/guide.md' }],
+      },
+      fileSourced: () => false,
+    });
+    expect(reason).toContain('external-content-allowlist');
+    expect(reason).toContain('trusted-shared-kernel');
+  });
+
   it('handOffRefused also rejects unsupported hand-offs under tiered and forceHardware', () => {
     expect(handOffRefused('unsupported', 'tiered', {}, () => false)).toBe(true);
     expect(
@@ -1357,5 +1606,220 @@ describe('tiered sandbox, container hardening, and verifiable reap', () => {
       ),
     ).toBe(true);
     expect(handOffRefused('unsupported', 'auto', {}, () => false)).toBe(false);
+  });
+
+  it('sandboxVerdict prefers container over bwrap, falls back to bwrap when no container answers, honours explicit bwrap override without probing container daemon, and refuses bwrap on hardware-isolated', () => {
+    const bwrapHostProbe = {
+      platform: 'linux' as const,
+      arch: 'x64',
+      hasKvm: false,
+      hasFirecracker: false,
+      hasJailer: false,
+      hasVfkit: false,
+      hasSandboxExec: false,
+      bwrapPath: '/usr/bin/bwrap',
+    };
+    const emptyHostProbe = {
+      ...bwrapHostProbe,
+      bwrapPath: undefined,
+    };
+    const trustedCtx = {
+      isLocal: false,
+      isCrossRepository: false,
+      authorAssociation: 'MEMBER',
+      changedFiles: [{ path: 'packages/cli/src/foo.ts' }],
+    };
+
+    // Container preferred over bwrap under auto, required, and tiered.
+    for (const policy of ['auto', 'required', 'tiered'] as const) {
+      expect(
+        sandboxVerdict(
+          policy,
+          {},
+          () => 'docker',
+          trustedCtx,
+          bwrapHostProbe,
+          () => false,
+        ),
+      ).toEqual({ kind: 'container', runtime: 'docker' });
+
+      // When no container answers, bwrap acts as fallback.
+      expect(
+        sandboxVerdict(
+          policy,
+          {},
+          () => null,
+          trustedCtx,
+          bwrapHostProbe,
+          () => false,
+        ),
+      ).toEqual({ kind: 'bwrap', bwrapPath: '/usr/bin/bwrap' });
+    }
+
+    // Explicit `QWEN_REVIEW_SANDBOX_BACKEND=bwrap` skips the container daemon probe.
+    const containerProbeSpy = vi.fn(() => 'docker' as const);
+    expect(
+      sandboxVerdict(
+        'tiered',
+        { QWEN_REVIEW_SANDBOX_BACKEND: 'bwrap' },
+        containerProbeSpy,
+        trustedCtx,
+        bwrapHostProbe,
+        () => false,
+      ),
+    ).toEqual({ kind: 'bwrap', bwrapPath: '/usr/bin/bwrap' });
+    expect(containerProbeSpy).not.toHaveBeenCalled();
+
+    expect(
+      sandboxVerdict(
+        'required',
+        { QWEN_REVIEW_SANDBOX_BACKEND: 'bwrap' },
+        containerProbeSpy,
+        trustedCtx,
+        bwrapHostProbe,
+        () => false,
+      ),
+    ).toEqual({ kind: 'bwrap', bwrapPath: '/usr/bin/bwrap' });
+    expect(containerProbeSpy).not.toHaveBeenCalled();
+
+    // Explicit `QWEN_REVIEW_SANDBOX_BACKEND=container` does not fall back to bwrap.
+    expect(
+      sandboxVerdict(
+        'required',
+        { QWEN_REVIEW_SANDBOX_BACKEND: 'container' },
+        () => null,
+        trustedCtx,
+        bwrapHostProbe,
+        () => false,
+      ).kind,
+    ).toBe('refused');
+
+    // Explicit `bwrap` refuses when bwrap is unavailable under required/tiered.
+    expect(
+      sandboxVerdict(
+        'required',
+        { QWEN_REVIEW_SANDBOX_BACKEND: 'bwrap' },
+        () => 'docker',
+        trustedCtx,
+        emptyHostProbe,
+        () => false,
+      ).kind,
+    ).toBe('refused');
+
+    // Hardware-isolated refuses bwrap even when explicitly requested, and
+    // skips container daemon probing even under `auto`.
+    const externalCtx = {
+      isLocal: false,
+      isCrossRepository: true,
+      authorAssociation: 'NONE',
+      changedFiles: [{ path: 'packages/cli/src/foo.ts' }],
+    };
+    const hardwareContainerProbeSpy = vi.fn(() => 'docker' as const);
+    const refusedExternal = sandboxVerdict(
+      'tiered',
+      { QWEN_REVIEW_SANDBOX_BACKEND: 'bwrap' },
+      hardwareContainerProbeSpy,
+      externalCtx,
+      bwrapHostProbe,
+      () => false,
+    );
+    expect(refusedExternal.kind).toBe('refused');
+    expect(
+      sandboxVerdict(
+        'tiered',
+        {},
+        hardwareContainerProbeSpy,
+        externalCtx,
+        bwrapHostProbe,
+        () => false,
+      ).kind,
+    ).toBe('refused');
+    expect(hardwareContainerProbeSpy).not.toHaveBeenCalled();
+
+    // Phase gate refuses unmountable tree for bwrap under required/tiered and
+    // maps bwrap verdict into executionBoundary.
+    const bwrapVerdict = {
+      kind: 'bwrap' as const,
+      bwrapPath: '/usr/bin/bwrap',
+    };
+    expect(
+      refuseUnsandboxedPhase('/local/repo', bwrapVerdict, () => null, 'tiered'),
+    ).toContain('bwrap boundary');
+    expect(
+      refuseUnsandboxedPhase(
+        '/repo/.qwen/tmp/review-pr-1',
+        bwrapVerdict,
+        () => '/repo/.qwen/tmp',
+        'tiered',
+      ),
+    ).toBeNull();
+    expect(
+      describeExecutionBoundary({
+        policy: 'tiered',
+        verdict: bwrapVerdict,
+        trustContext: trustedCtx,
+        env: {},
+        fileSourced: () => false,
+      }),
+    ).toEqual({
+      policy: 'tiered',
+      prTrust: 'collaborator',
+      executionClass: 'trusted-shared-kernel',
+      backend: 'bwrap',
+      escalationReasons: [],
+    });
+
+    // External content-allowlist downgrade authorizes hardened containers ONLY,
+    // never bwrap (R1-4).
+    const externalDocsCtx: ReviewTrustInput = {
+      isLocal: false,
+      isCrossRepository: true,
+      authorAssociation: 'NONE',
+      changedFiles: [{ path: 'docs/guide.md', mode: '100644' }],
+    };
+    const extDocsNoDocker = sandboxVerdict(
+      'tiered',
+      { QWEN_REVIEW_ALLOW_EXTERNAL_CONTENT_CONTAINER: '1' },
+      () => null,
+      externalDocsCtx,
+      bwrapHostProbe,
+      () => false,
+    );
+    expect(extDocsNoDocker.kind).toBe('refused');
+    const extDocsForcedBwrap = sandboxVerdict(
+      'tiered',
+      {
+        QWEN_REVIEW_ALLOW_EXTERNAL_CONTENT_CONTAINER: '1',
+        QWEN_REVIEW_SANDBOX_BACKEND: 'bwrap',
+      },
+      () => 'docker',
+      externalDocsCtx,
+      bwrapHostProbe,
+      () => false,
+    );
+    expect(extDocsForcedBwrap.kind).toBe('refused');
+
+    // R1-11: under `auto`, when explicit `QWEN_REVIEW_SANDBOX_BACKEND=bwrap`
+    // is unavailable, `verdict.disclose` surfaces in `executionBoundary.note`.
+    const autoBwrapUnavailable = sandboxVerdict(
+      'auto',
+      { QWEN_REVIEW_SANDBOX_BACKEND: 'bwrap' },
+      () => null,
+      trustedCtx,
+      emptyHostProbe,
+      () => false,
+    );
+    expect(autoBwrapUnavailable.kind).toBe('direct');
+    const disclosedBoundary = describeExecutionBoundary({
+      policy: 'auto',
+      verdict: autoBwrapUnavailable,
+      trustContext: trustedCtx,
+      env: { QWEN_REVIEW_SANDBOX_BACKEND: 'bwrap' },
+      fileSourced: () => false,
+    });
+    expect(disclosedBoundary.backend).toBe('direct');
+    expect(disclosedBoundary.note).toContain(
+      'QWEN_REVIEW_SANDBOX_BACKEND=bwrap',
+    );
   });
 });

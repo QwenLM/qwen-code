@@ -1,3 +1,5 @@
+import type { DaemonSessionSummary } from '@qwen-code/sdk/daemon';
+import type { SessionReferenceResult } from './session-reference-search';
 import type {
   WebShellAtItem,
   WebShellAtProvider,
@@ -73,6 +75,7 @@ type McpResources = Awaited<ReturnType<LoadMcpResourcesFn>>;
 export interface BuiltinProviderCache {
   directories: Map<string, Promise<DirectoryListing>>;
   globResults: Map<string, Promise<GlobWorkspaceResult>>;
+  sessionReferences?: Promise<DaemonSessionSummary[]>;
   extensionsStatus?: Promise<ExtensionsStatus>;
   mcpStatus?: Promise<McpStatus>;
   mcpResources: Map<string, Promise<McpResources>>;
@@ -127,6 +130,12 @@ export interface AtMentionWorkspaceActions {
   onFileReferenceDiscarded?: () => void;
   scopeKey?: string;
   filesOnly?: boolean;
+  listSessionReferences?: () => Promise<DaemonSessionSummary[]>;
+  searchSessionReferences?: (
+    query: string,
+    signal: AbortSignal,
+  ) => Promise<SessionReferenceResult[]>;
+  currentSessionId?: string;
   loadExtensionsStatus?: LoadExtensionsStatusFn;
   listDirectory?: ListDirectoryFn;
   loadMcpStatus?: LoadMcpStatusFn;
@@ -145,6 +154,8 @@ export const ITEM_LIMIT = 50;
 // when upload is available, the upload item ahead of the file entries.
 export const FILE_ROOT_ITEM_LIMIT = ITEM_LIMIT + 2;
 export const FILE_PROVIDER_ID = 'files';
+export const SESSION_PROVIDER_ID = 'sessions';
+export const SESSION_REFERENCE_PREFIX = 'session:';
 export const EXTENSIONS_PROVIDER_ID = 'extensions';
 export const MCP_RESOURCES_PROVIDER_ID = 'mcp-resources';
 export const BUILTIN_PROVIDER_IDS: readonly WebShellBuiltinAtProviderId[] = [
@@ -512,6 +523,93 @@ export function createFileProvider(
         }
         throw error;
       }
+    },
+  };
+}
+
+export function isSessionReferenceSource(session: DaemonSessionSummary) {
+  return (
+    !session.isArchived &&
+    session.lastUserPromptAt !== undefined &&
+    session.sourceType !== 'standalone' &&
+    !(
+      session.sourceType === 'default' &&
+      session.sourceId?.startsWith('realtime_voice:')
+    )
+  );
+}
+
+export function createSessionReferenceTag(
+  sessionId: string,
+  displayName?: string | null,
+) {
+  const serialized = `@${SESSION_REFERENCE_PREFIX}${sessionId}`;
+  return {
+    id: serialized,
+    kind: 'session',
+    value: sanitizeDisplayText(displayName ?? '') ?? sessionId,
+    serialized,
+  } satisfies WebShellComposerTag;
+}
+
+export function createSessionProvider(
+  getActions: () => AtMentionWorkspaceActions | undefined,
+  getCache: () => BuiltinProviderCache,
+  label: string,
+  description: string,
+): WebShellAtProvider {
+  return {
+    id: SESSION_PROVIDER_ID,
+    label,
+    description,
+    order: 1.5,
+    async search({ query, signal }) {
+      const {
+        listSessionReferences,
+        searchSessionReferences,
+        currentSessionId,
+      } = getActions() ?? {};
+      if (!listSessionReferences) return [];
+      const needle = unescapeAtReferenceText(query);
+      let sessions: SessionReferenceResult[] | undefined;
+      if (searchSessionReferences) {
+        try {
+          sessions = await searchSessionReferences(needle, signal);
+        } catch {
+          if (signal.aborted) return [];
+          // A failed search stream should leave the local picker usable.
+        }
+      }
+      if (!sessions) {
+        const cache = getCache();
+        cache.sessionReferences ??= listSessionReferences().catch((error) => {
+          cache.sessionReferences = undefined;
+          throw error;
+        });
+        sessions = await cache.sessionReferences;
+      }
+      if (signal.aborted) return [];
+      return sessions
+        .filter(
+          (session) =>
+            session.sessionId !== currentSessionId &&
+            isSessionReferenceSource(session),
+        )
+        .map(({ sessionId, displayName, workspaceLabel }) => {
+          const composerTag = createSessionReferenceTag(sessionId, displayName);
+          return {
+            id: sessionId,
+            label: composerTag.value,
+            description: workspaceLabel
+              ? `${safeDisplayText(workspaceLabel)} · ${sessionId.slice(0, 8)}`
+              : undefined,
+            detail: sessionId,
+            insertText: `${composerTag.serialized} `,
+            composerTag,
+          };
+        })
+        .filter((item) => matchesQuery(needle, item.label, item.id))
+        .slice(0, ITEM_LIMIT);
     },
   };
 }

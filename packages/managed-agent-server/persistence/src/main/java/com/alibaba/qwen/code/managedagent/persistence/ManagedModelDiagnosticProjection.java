@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
+import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedActivityDiagnostics;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedExtensionRecords;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedExtensionRecords.InvalidRecordException;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedMcpRecords;
@@ -20,6 +21,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Set;
 import java.util.function.Function;
+import java.util.stream.StreamSupport;
 
 import static com.alibaba.qwen.code.managedagent.persistence.JdbcManagedExtensionRecordStore.readBody;
 import static com.alibaba.qwen.code.managedagent.persistence.JdbcManagedExtensionRecordStore.require;
@@ -38,14 +40,12 @@ final class ManagedModelDiagnosticProjection {
         this.store = store;
     }
 
-    static boolean hasActivityDiagnostics(byte[] records,
+    static boolean hasActivityDiagnostics(List<JsonNode> records,
             List<JournalResourceWrites.ValidatedResource> validated) {
         boolean activity = validated.stream().anyMatch(resource ->
-                com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedActivityDiagnostics.KIND.equals(resource.resource().kind()));
-        boolean measured = new String(records, StandardCharsets.UTF_8).lines().anyMatch(line -> {
-            JsonNode envelope = com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore.parse(line);
-            return envelope != null && "tool.measured".equals(envelope.path("managedSession").path("kind").asText());
-        });
+                ManagedActivityDiagnostics.KIND.equals(resource.resource().kind()));
+        boolean measured = records.stream().anyMatch(envelope ->
+                envelope != null && "tool.measured".equals(envelope.path("managedSession").path("kind").asText()));
         return activity || measured;
     }
 
@@ -191,11 +191,13 @@ final class ManagedModelDiagnosticProjection {
                 }
                 return;
             }
+            require(statistics.get("version").intValue() >= previous.get("version").intValue(),
+                    "Statistics version cannot decrease.");
             for (String field : List.of("totals", "sources", "overflow", "rawOutputTokensTotal")) {
                 requireMonotonicStatistics(previous.get(field), statistics.get(field));
             }
             for (JsonNode gap : previous.path("coverage").path("gaps")) {
-                require(java.util.stream.StreamSupport.stream(statistics.path("coverage").path("gaps").spliterator(), false)
+                require(StreamSupport.stream(statistics.path("coverage").path("gaps").spliterator(), false)
                         .anyMatch(gap::equals), "Statistics coverage gaps cannot be forgotten.");
             }
         }
@@ -214,6 +216,13 @@ final class ManagedModelDiagnosticProjection {
                 + " AND owner_ref = ?", tenantId, sessionId, ManagedSchemaKeys.identity(ownerRef));
         JdbcManagedExtensionRecordStore.referenceProjectionResource(jdbc, ownerRef, sequence, tenantId, workspaceId,
                 sessionId, resource.resourceId());
+    }
+
+    long countSessionTurns(String tenantId, String sessionId) {
+        Long count = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM ma_turn WHERE tenant_id = ? AND session_id = ?",
+                Long.class, tenantId, sessionId);
+        return count == null ? 0L : count;
     }
 
     private static void requireMonotonicStatistics(JsonNode before, JsonNode after) {

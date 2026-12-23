@@ -6,7 +6,7 @@
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-vi.mock('./runtime.js', () => ({
+vi.mock('@qwen-code/serve/support/commands/channel/runtime.js', () => ({
   loadChannelsConfig: vi.fn(() => ({})),
   parseConfiguredChannels: vi.fn(
     async (
@@ -24,12 +24,12 @@ vi.mock('./runtime.js', () => ({
 vi.mock('./managed-channel-client.js', () => ({
   HttpManagedChannelControlPlane: vi.fn(),
 }));
-vi.mock('../../config/settings.js', () => ({
+vi.mock('@qwen-code/settings/config/settings.js', () => ({
   loadSettings: vi.fn(() => ({
     merged: { proxy: 'http://proxy.internal:8080' },
   })),
 }));
-vi.mock('./proxy.js', () => ({
+vi.mock('@qwen-code/serve/support/commands/channel/proxy.js', () => ({
   resolveProxyUrl: vi.fn(() => 'http://proxy.internal:8080'),
 }));
 
@@ -49,7 +49,7 @@ vi.mock('@qwen-code/channel-github', () => ({
 }));
 
 import { createManagedGithubDeps } from '@qwen-code/channel-github';
-import { loadSettings } from '../../config/settings.js';
+import { loadSettings } from '@qwen-code/settings/config/settings.js';
 import { resolveProxyUrl } from './proxy.js';
 import { loadChannelsConfig, parseConfiguredChannels } from './runtime.js';
 import { managedGithubCommand } from './managed-github.js';

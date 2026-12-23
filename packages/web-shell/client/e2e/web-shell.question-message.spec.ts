@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test } from './utils/test';
 import {
   createTranscriptToolCallResultUpdate,
   createTranscriptToolCallStartUpdate,
@@ -203,9 +203,26 @@ test('completed questions stay visible outside Processed after reload', async ({
     await expect(list).not.toContainText(
       'User has provided the following answers:',
     );
+    const execution = list
+      .getByRole('button', { name: 'Expand steps', exact: true })
+      .locator('[data-turn-execution]');
+    await expect(execution).toHaveAttribute(
+      'data-turn-execution-mode',
+      'labeled',
+    );
+    await expect(
+      execution.locator('[data-turn-stat="searched"]'),
+    ).toHaveAttribute('aria-label', '2 searches');
+    await expect(execution.locator('[data-turn-stat="searched"]')).toHaveText(
+      '2 searches',
+    );
+    await execution.hover();
+    await page.waitForTimeout(300);
+    await expect(page.locator('[data-turn-summary-tooltip]')).toHaveCount(0);
     await expect(
       list.getByRole('button', { name: 'Expand steps', exact: true }),
-    ).toContainText('2 tool calls');
+    ).toHaveAttribute('aria-description', /2 searches.*2 tool calls/);
+    await page.mouse.move(0, 0);
     const partialRow = list.locator(
       '[data-transcript-tool-call-id="partial-ask"]',
     );
@@ -214,7 +231,7 @@ test('completed questions stay visible outside Processed after reload', async ({
     await expect(partialRow).not.toContainText('Question B?');
     const legacySummary = list
       .getByRole('button')
-      .filter({ hasText: 'Asked 1 question' });
+      .filter({ hasText: '1 question' });
     await expect(legacySummary).toHaveAttribute('aria-expanded', 'false');
     const legacyBox = await legacySummary.boundingBox();
     expect(legacyBox!.x).toBeLessThan(answerBubble!.x);

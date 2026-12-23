@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test } from './utils/test';
 import {
   createWebShellDaemonScenario,
   installMockDaemon,
@@ -110,7 +110,7 @@ test('shows Qwen models after authentication in an existing conversation @smoke'
   await page.screenshot({ path: testInfo.outputPath('qwen-auth-models.png') });
 });
 
-test('reloads on open and shows a newly configured Gemini model @smoke', async ({
+test('keeps models usable during a background reload and replaces them on success @smoke', async ({
   page,
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario();
@@ -125,8 +125,10 @@ test('reloads on open and shows a newly configured Gemini model @smoke', async (
     }),
   );
   let reloads = 0;
+  const release = Promise.withResolvers<void>();
   await page.route('**/workspaces/*/models/reload', async (route) => {
     reloads += 1;
+    await release.promise;
     scenario.state.models = {
       currentModelId: scenario.currentModel,
       availableModels: [
@@ -145,11 +147,29 @@ test('reloads on open and shows a newly configured Gemini model @smoke', async (
     replayCompleteEvent({ sessionId: scenario.sessionId }),
   );
   const selector = page.locator('[data-web-shell-model-button]');
-  await selector.click();
-
+  const picker = page.locator('[data-web-shell-model-picker]');
+  const previous = picker.getByRole('button', {
+    name: 'Qwen Test Alt',
+    exact: true,
+  });
+  try {
+    await selector.click();
+    await expect.poll(() => reloads).toBe(1);
+    await expect(previous).toBeVisible();
+    await previous.click({ trial: true });
+    await expect(
+      picker.locator('[aria-busy="true"], [role="progressbar"], .animate-spin'),
+    ).toHaveCount(0);
+    await expect(
+      picker.getByRole('button', { name: /Refreshing models/ }),
+    ).toHaveCount(0);
+  } finally {
+    release.resolve();
+  }
   await expect(
     page.getByRole('button', { name: 'gemini-4-neon', exact: true }),
   ).toBeVisible();
+  await expect(previous).toHaveCount(0);
   await expect(selector).toContainText('Qwen Test');
   expect(scenario.currentModel).toBe('qwen-test');
   expect(reloads).toBe(1);
@@ -202,13 +222,7 @@ test('refreshes the model picker without selecting or replaying a session @smoke
   await selector.click();
   await expect(
     page.getByRole('button', { name: 'Refresh models', exact: true }),
-  ).toBeVisible();
-  await page.screenshot({
-    path: testInfo.outputPath('model-refresh-before.png'),
-  });
-  await page
-    .getByRole('button', { name: 'Refresh models', exact: true })
-    .click();
+  ).toHaveCount(0);
   await expect(
     page.getByRole('alert').filter({ hasText: 'Unable to refresh models' }),
   ).toBeVisible();
@@ -216,10 +230,9 @@ test('refreshes the model picker without selecting or replaying a session @smoke
     page.getByRole('button', { name: 'Qwen Test Alt', exact: true }),
   ).toBeVisible();
   expect(scenario.currentModel).toBe('qwen-test');
+  expect(reloads).toBe(1);
   fail = false;
-  await page
-    .getByRole('button', { name: 'Refresh models', exact: true })
-    .click();
+  await page.getByRole('button', { name: 'Try again' }).click();
   await expect(
     page.getByRole('button', { name: 'New Platform Model', exact: true }),
   ).toBeVisible();
@@ -228,7 +241,8 @@ test('refreshes the model picker without selecting or replaying a session @smoke
   ).toHaveCount(0);
   await expect(selector).toContainText('Qwen Test');
   expect(scenario.currentModel).toBe('qwen-test');
-  expect(reloads).toBe(3);
+  expect(reloads).toBe(2);
+  await expect(page.getByRole('button', { name: 'Try again' })).toHaveCount(0);
   await page.screenshot({
     path: testInfo.outputPath('model-refresh-after.png'),
   });
@@ -251,13 +265,23 @@ test('does not offer model refresh for an older daemon', async ({
       body: JSON.stringify({ models: [] }),
     }),
   );
+  let reloads = 0;
+  await page.route('**/workspaces/*/models/reload', (route) => {
+    reloads += 1;
+    return route.fulfill({ status: 404 });
+  });
   await page.goto(`/session/${encodeURIComponent(scenario.sessionId)}`);
   await daemon.sse.waitForConnection(scenario.sessionId);
   await daemon.sendEvent(
     replayCompleteEvent({ sessionId: scenario.sessionId }),
   );
   await page.locator('[data-web-shell-model-button]').click();
+  await page
+    .getByRole('button', { name: 'Qwen Test Alt', exact: true })
+    .click({ trial: true });
+  expect(reloads).toBe(0);
   await expect(
-    page.getByRole('button', { name: 'Refresh models', exact: true }),
+    page.getByRole('alert').filter({ hasText: 'Unable to refresh models' }),
   ).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Try again' })).toHaveCount(0);
 });

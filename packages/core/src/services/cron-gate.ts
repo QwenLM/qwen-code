@@ -22,7 +22,7 @@ import type {
   ShellExecutionResult,
   ShellOutputEvent,
 } from './shellExecutionService.js';
-import { sanitizeMonitorLine } from '../tools/monitor.js';
+import { sanitizeMonitorLine } from '../tools/monitor-sanitize.js';
 import { ToolNames } from '../tools/tool-names.js';
 import { humanReadableCron } from '../utils/cronDisplay.js';
 import { getErrorMessage } from '../utils/errors.js';

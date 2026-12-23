@@ -160,11 +160,11 @@ add(
 );
 add(
   'R7-1 prefixes',
-  'sudo -D unknown cwd control',
+  'sudo -D resolves the explicit working directory',
   "sudo -D /tmp sh -c 'echo hi > protected'",
   {
     deny: protectedEdit,
-    decision: 'ask',
+    decision: 'deny',
     prefixUnsupported: true,
   },
 );
@@ -341,7 +341,7 @@ for (const shell of [
     {
       deny: protectedEdit,
       unsupported: true,
-      decision: 'ask',
+      decision: shell === 'ksh' ? 'deny' : 'ask',
     },
   );
 }
@@ -354,7 +354,7 @@ for (const command of [
   add('R4-1 execution entries', command, command, {
     deny: protectedEdit,
     unsupported: true,
-    decision: 'ask',
+    decision: command.startsWith('dash +x') ? 'deny' : 'ask',
   });
 }
 for (const prefix of ['!', 'time', 'time !']) {

@@ -30,11 +30,53 @@ export const FILES_MESSAGES_EN = {
   'files.emptyDirectory': 'Empty folder',
   'files.truncated': 'Only the first 2,000 entries are shown',
   'files.loadFailed': 'File browser could not load',
+  'files.previewFailed': 'Failed to preview file',
+  'files.previewAttachmentFailed': 'Failed to preview attachment',
   'files.reloadUnavailable':
     'Reloading could lose your connection or host-page state. Close Files and reopen it after the application is refreshed.',
   'files.close': 'Close Files',
   'files.sourceTooLarge':
     'This file exceeds the 4 MiB source preview limit. Use Download in the file menu to read it locally.',
+};
+export const FILES_MESSAGES_JA = {
+  'files.delete': 'ファイルを削除',
+  'files.deleteTitle': 'ファイルを削除しますか?',
+  'files.deleteWarning':
+    'ファイルを完全に削除します。この操作は元に戻せません。',
+  'files.copyRelativePath': '相対パスをコピー',
+  'files.copyAbsolutePath': '絶対パスをコピー',
+  'files.reference': '参照',
+  'files.title': 'ファイル',
+  'files.newFile': '新しいファイル',
+  'files.newFolder': '新しいフォルダー',
+  'files.deleteMenu': '削除',
+  'files.deleteFolderTitle': 'フォルダーを削除しますか?',
+  'files.deleteFolderWarning':
+    'このフォルダーとその中のすべての内容が完全に削除されます。この操作は元に戻せません。',
+  'files.deleting': '削除中…',
+  'files.name': '名前',
+  'files.create': '作成',
+  'files.creating': '作成中…',
+  'files.destination': '作成先',
+  'files.invalidName':
+    'スラッシュや制御文字を含まない単一の名前を入力してください。“.” と “..” は使用できません。',
+  'files.uploadTo': 'ファイルをドロップしてアップロード',
+  'files.description': 'ワークスペースのファイルを参照',
+  'files.filter': 'ファイルをフィルター…',
+  'files.noMatches': '読み込まれたパスに一致なし',
+  'files.resizeTree': 'ファイルプレビューとツリーのサイズ変更',
+  'files.toggleTree': 'ファイルツリーを表示/非表示',
+  'files.closePreview': 'ファイルプレビューを閉じる',
+  'files.emptyDirectory': '空のフォルダー',
+  'files.truncated': '最初の 2,000 件のみ表示されます',
+  'files.loadFailed': 'ファイルブラウザーを読み込めませんでした',
+  'files.previewFailed': 'ファイルをプレビューできませんでした',
+  'files.previewAttachmentFailed': '添付ファイルをプレビューできませんでした',
+  'files.reloadUnavailable':
+    '再読み込みすると、接続やホストページの状態が失われる可能性があります。ファイルを閉じ、アプリケーションの更新後に再度開いてください。',
+  'files.close': 'ファイルを閉じる',
+  'files.sourceTooLarge':
+    'このファイルはソースプレビューの上限 4 MiB を超えています。ファイルメニューの「ダウンロード」を使ってローカルで確認してください。',
 };
 
 export const FILES_MESSAGES_ZH = {
@@ -68,6 +110,8 @@ export const FILES_MESSAGES_ZH = {
   'files.emptyDirectory': '空目录',
   'files.truncated': '仅显示前 2,000 个条目',
   'files.loadFailed': '无法加载文件浏览器',
+  'files.previewFailed': '预览文件失败',
+  'files.previewAttachmentFailed': '预览附件失败',
   'files.reloadUnavailable':
     '重新加载可能丢失连接或宿主页面状态。请关闭文件，待应用刷新后重新打开。',
   'files.close': '关闭文件',
@@ -111,4 +155,43 @@ export const FILES_MESSAGES_RU = {
   'files.close': 'Закрыть «Файлы»',
   'files.sourceTooLarge':
     'Файл превышает лимит предпросмотра исходника 4 MiB. Используйте «Скачать» в меню файла, чтобы прочитать его локально.',
+};
+
+export const FILES_MESSAGES_AR = {
+  'files.delete': 'حذف الملف',
+  'files.deleteTitle': 'حذف الملف؟',
+  'files.deleteWarning':
+    'سيتم حذف هذا الملف نهائياً. لا يمكن التراجع عن هذا الإجراء.',
+  'files.copyRelativePath': 'نسخ المسار النسبي',
+  'files.copyAbsolutePath': 'نسخ المسار المطلق',
+  'files.reference': 'إشارة',
+  'files.title': 'الملفات',
+  'files.newFile': 'ملف جديد',
+  'files.newFolder': 'مجلد جديد',
+  'files.deleteMenu': 'حذف',
+  'files.deleteFolderTitle': 'حذف المجلد؟',
+  'files.deleteFolderWarning':
+    'سيتم حذف هذا المجلد وجميع محتوياته نهائياً. لا يمكن التراجع عن هذا الإجراء.',
+  'files.deleting': 'جارٍ الحذف…',
+  'files.name': 'الاسم',
+  'files.create': 'إنشاء',
+  'files.creating': 'جارٍ الإنشاء…',
+  'files.destination': 'إنشاء في',
+  'files.invalidName':
+    'أدخل اسماً واحداً دون شرطات مائلة أو محارف تحكم. لا يُسمح بـ “.” أو “..”.',
+  'files.uploadTo': 'أسقط الملفات للرفع إلى',
+  'files.description': 'تصفح ملفات مساحة العمل',
+  'files.filter': 'تصفية الملفات…',
+  'files.noMatches': 'لا توجد تطابقات في المسارات المحمّلة',
+  'files.resizeTree': 'تغيير حجم معاينة الملف وشجرة الملفات',
+  'files.toggleTree': 'تبديل شجرة الملفات',
+  'files.closePreview': 'إغلاق معاينة الملف',
+  'files.emptyDirectory': 'مجلد فارغ',
+  'files.truncated': 'يتم عرض أول 2,000 عنصر فقط',
+  'files.loadFailed': 'تعذر تحميل متصفح الملفات',
+  'files.reloadUnavailable':
+    'قد يؤدي إعادة التحميل إلى فقدان اتصالك أو حالة الصفحة المضيفة. أغلق الملفات وأعد فتحها بعد تحديث التطبيق.',
+  'files.close': 'إغلاق الملفات',
+  'files.sourceTooLarge':
+    'يتجاوز هذا الملف حد معاينة المصدر البالغ 4 MiB. استخدم التنزيل من قائمة الملف لقراءته محلياً.',
 };

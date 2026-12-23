@@ -153,7 +153,11 @@ describe('restrictive rules inside preserved monitor wrappers', () => {
         toolName: 'monitor',
         command: "bash -c 'git status'",
       }),
-    ).toEqual({ finalPermission: 'allow', pmForcedAsk: false });
+    ).toEqual({
+      finalPermission: 'allow',
+      pmForcedAsk: false,
+      pmExplicitAllow: true,
+    });
   });
 
   it('keeps an explicit ordinary outer shell grant', async () => {

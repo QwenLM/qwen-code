@@ -1,7 +1,7 @@
 {
   "name": "@qwen-code/acp-bridge",
   "private": true,
-  "version": "0.28.3",
+  "version": "0.31.0",
   "description": "Shared ACP bridge core (createHttpAcpBridge factory, BridgeClient, defaultSpawnChannelFactory, BridgeFileSystem injection seam) + primitives (EventBus, AcpChannel, in-memory channel, PermissionMediator interface) used by qwen serve, channels, IDE, TUI, and remote-control adapters.",
   "repository": {
     "type": "git",
@@ -21,28 +21,28 @@
       "import": "./dist/eventBus.js"
     },
     "./inMemoryChannel": {
-      "types": "./dist/inMemoryChannel.d.ts",
-      "import": "./dist/inMemoryChannel.js"
+      "types": "./dist/channel/inMemoryChannel.d.ts",
+      "import": "./dist/channel/inMemoryChannel.js"
     },
     "./channel": {
-      "types": "./dist/channel.d.ts",
-      "import": "./dist/channel.js"
+      "types": "./dist/channel/channel.d.ts",
+      "import": "./dist/channel/channel.js"
     },
     "./permission": {
-      "types": "./dist/permission.d.ts",
-      "import": "./dist/permission.js"
+      "types": "./dist/permission/permission.d.ts",
+      "import": "./dist/permission/permission.js"
     },
     "./status": {
       "types": "./dist/status.d.ts",
       "import": "./dist/status.js"
     },
     "./externalToolGuard": {
-      "types": "./dist/externalToolGuard.d.ts",
-      "import": "./dist/externalToolGuard.js"
+      "types": "./dist/permission/externalToolGuard.d.ts",
+      "import": "./dist/permission/externalToolGuard.js"
     },
     "./workspacePaths": {
-      "types": "./dist/workspacePaths.d.ts",
-      "import": "./dist/workspacePaths.js"
+      "types": "./dist/utils/workspacePaths.d.ts",
+      "import": "./dist/utils/workspacePaths.js"
     },
     "./bridgeErrors": {
       "types": "./dist/bridgeErrors.d.ts",
@@ -53,20 +53,20 @@
       "import": "./dist/bridgeTypes.js"
     },
     "./sessionArtifacts": {
-      "types": "./dist/sessionArtifacts.d.ts",
-      "import": "./dist/sessionArtifacts.js"
+      "types": "./dist/session/sessionArtifacts.d.ts",
+      "import": "./dist/session/sessionArtifacts.js"
     },
     "./sessionAttachments": {
-      "types": "./dist/sessionAttachments.d.ts",
-      "import": "./dist/sessionAttachments.js"
+      "types": "./dist/session/sessionAttachments.d.ts",
+      "import": "./dist/session/sessionAttachments.js"
     },
     "./sessionStartupConfig": {
-      "types": "./dist/session-startup-config.d.ts",
-      "import": "./dist/session-startup-config.js"
+      "types": "./dist/session/session-startup-config.d.ts",
+      "import": "./dist/session/session-startup-config.js"
     },
     "./sessionSource": {
-      "types": "./dist/session-source.d.ts",
-      "import": "./dist/session-source.js"
+      "types": "./dist/session/session-source.d.ts",
+      "import": "./dist/session/session-source.js"
     },
     "./daemonEventTypes": {
       "types": "./dist/daemonEventTypes.d.ts",
@@ -76,37 +76,45 @@
       "types": "./dist/bridgeOptions.d.ts",
       "import": "./dist/bridgeOptions.js"
     },
+    "./channelSharding": {
+      "types": "./dist/channel/channel-sharding.d.ts",
+      "import": "./dist/channel/channel-sharding.js"
+    },
     "./workflowAncestorTrust": {
-      "types": "./dist/workflow-ancestor-trust.d.ts",
-      "import": "./dist/workflow-ancestor-trust.js"
+      "types": "./dist/session/workflow-ancestor-trust.d.ts",
+      "import": "./dist/session/workflow-ancestor-trust.js"
     },
     "./promptLedger": {
-      "types": "./dist/prompt-ledger.d.ts",
-      "import": "./dist/prompt-ledger.js"
+      "types": "./dist/replay/prompt-ledger.d.ts",
+      "import": "./dist/replay/prompt-ledger.js"
     },
     "./sessionRestoreTimeout": {
-      "types": "./dist/session-restore-timeout.d.ts",
-      "import": "./dist/session-restore-timeout.js"
+      "types": "./dist/session/session-restore-timeout.d.ts",
+      "import": "./dist/session/session-restore-timeout.js"
     },
     "./replayWindowLimits": {
-      "types": "./dist/replayWindowLimits.d.ts",
-      "import": "./dist/replayWindowLimits.js"
+      "types": "./dist/replay/replayWindowLimits.d.ts",
+      "import": "./dist/replay/replayWindowLimits.js"
     },
     "./spawnChannel": {
-      "types": "./dist/spawnChannel.d.ts",
-      "import": "./dist/spawnChannel.js"
+      "types": "./dist/channel/spawnChannel.d.ts",
+      "import": "./dist/channel/spawnChannel.js"
+    },
+    "./standbyChannelPool": {
+      "types": "./dist/channel/standby-channel-pool.d.ts",
+      "import": "./dist/channel/standby-channel-pool.js"
     },
     "./processRegistry": {
-      "types": "./dist/process-registry.d.ts",
-      "import": "./dist/process-registry.js"
+      "types": "./dist/channel/process-registry.d.ts",
+      "import": "./dist/channel/process-registry.js"
     },
     "./ndJsonStream": {
-      "types": "./dist/ndJsonStream.d.ts",
-      "import": "./dist/ndJsonStream.js"
+      "types": "./dist/channel/ndJsonStream.d.ts",
+      "import": "./dist/channel/ndJsonStream.js"
     },
     "./logRedaction": {
-      "types": "./dist/logRedaction.d.ts",
-      "import": "./dist/logRedaction.js"
+      "types": "./dist/utils/logRedaction.d.ts",
+      "import": "./dist/utils/logRedaction.js"
     },
     "./bridgeClient": {
       "types": "./dist/bridgeClient.d.ts",
@@ -121,38 +129,54 @@
       "import": "./dist/bridgeFileSystem.js"
     },
     "./mcpTimeouts": {
-      "types": "./dist/mcpTimeouts.d.ts",
-      "import": "./dist/mcpTimeouts.js"
+      "types": "./dist/utils/mcpTimeouts.d.ts",
+      "import": "./dist/utils/mcpTimeouts.js"
     },
     "./daemonMemoryBudget": {
-      "types": "./dist/daemon-memory-budget.d.ts",
-      "import": "./dist/daemon-memory-budget.js"
+      "types": "./dist/channel/daemon-memory-budget.d.ts",
+      "import": "./dist/channel/daemon-memory-budget.js"
     },
     "./childHeapPolicy": {
-      "types": "./dist/child-heap-policy.d.ts",
-      "import": "./dist/child-heap-policy.js"
+      "types": "./dist/channel/child-heap-policy.d.ts",
+      "import": "./dist/channel/child-heap-policy.js"
     },
     "./channelControlTimeouts": {
-      "types": "./dist/channel-control-timeouts.d.ts",
-      "import": "./dist/channel-control-timeouts.js"
+      "types": "./dist/channel/channel-control-timeouts.d.ts",
+      "import": "./dist/channel/channel-control-timeouts.js"
     },
     "./internal/testUtils": {
       "types": "./dist/internal/testUtils.d.ts",
       "import": "./dist/internal/testUtils.js"
     },
     "./compactionEngine": {
-      "types": "./dist/compactionEngine.d.ts",
-      "import": "./dist/compactionEngine.js"
+      "types": "./dist/replay/compactionEngine.d.ts",
+      "import": "./dist/replay/compactionEngine.js"
     },
     "./transcriptReplay": {
-      "types": "./dist/transcript-replay.d.ts",
-      "import": "./dist/transcript-replay.js"
+      "types": "./dist/replay/transcript-replay.d.ts",
+      "import": "./dist/replay/transcript-replay.js"
+    },
+    "./sameHostStaging": {
+      "types": "./dist/utils/same-host-staging.d.ts",
+      "import": "./dist/utils/same-host-staging.js"
+    },
+    "./workflowHistory": {
+      "types": "./dist/session/workflow-history.d.ts",
+      "import": "./dist/session/workflow-history.js"
+    },
+    "./sharedSessionReaper": {
+      "types": "./dist/session/shared-session-reaper.d.ts",
+      "import": "./dist/session/shared-session-reaper.js"
+    },
+    "./sessionAttachTuning": {
+      "types": "./dist/session/session-attach-tuning.d.ts",
+      "import": "./dist/session/session-attach-tuning.js"
     },
     "./package.json": "./package.json"
   },
   "scripts": {
     "build": "node ../../scripts/build_package.js",
-    "lint": "eslint . --ext .ts",
+    "lint": "oxlint && eslint . --ext .ts",
     "format": "prettier --write .",
     "test": "vitest run",
     "test:ci": "vitest run",
@@ -164,7 +188,7 @@
     "!dist/**/*.test.*"
   ],
   "dependencies": {
-    "@agentclientprotocol/sdk": "^0.14.1",
+    "@agentclientprotocol/sdk": "^0.22.1",
     "@qwen-code/qwen-code-core": "file:../core"
   },
   "devDependencies": {

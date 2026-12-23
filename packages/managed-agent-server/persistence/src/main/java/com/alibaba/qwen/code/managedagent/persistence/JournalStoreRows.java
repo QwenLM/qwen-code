@@ -8,16 +8,23 @@ import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionSt
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.StoredTransaction;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ToolPublicationContract;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
+import com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses;
+import com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses.LockMode;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaProjection;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaRows;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRefs;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
+import com.fasterxml.jackson.core.JsonParser;
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.MapperFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.commons.codec.digest.DigestUtils;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
+
+import javax.sql.DataSource;
 
 import java.nio.ByteBuffer;
 import java.nio.charset.CharacterCodingException;
@@ -28,17 +35,16 @@ import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.util.Base64;
 import java.util.List;
-import java.util.Objects;
 import java.util.Set;
 import java.util.regex.Pattern;
 
 final class JournalStoreRows {
     private final JdbcTemplate jdbc;
-    private final ToolPublicationObjectStore objects;
+    private final ActivationLeaseRows activationLeaseRows;
 
     JournalStoreRows(JdbcTemplate jdbc, ToolPublicationObjectStore objects) {
         this.jdbc = jdbc;
-        this.objects = objects;
+        this.activationLeaseRows = new ActivationLeaseRows(jdbc, objects);
         this.headMapper = (result, row) ->
                 new HeadRow(result.getString("tenant_id"),
                         result.getString("workspace_id"),
@@ -62,15 +68,19 @@ final class JournalStoreRows {
                         result.getString("activation_phase"),
                         result.getObject("activation_event_epoch", Long.class),
                         result.getObject("activation_expires_at", Long.class),
-                        result.getObject("activation_head_revision", Long.class));
+                        result.getObject("activation_head_revision", Long.class),
+                        result.getObject("wake_seal_revision", Long.class),
+                        result.getString("operation_id"), result.getString("head_kind"), result.getString("phase"),
+                        result.getObject("writer_boot_epoch", Long.class),
+                        result.getObject(HeadLiveness.BOOT_LEASE_UNTIL, Long.class));
         this.transactionMapper = (result, row) -> transactionRow(result);
         this.resourceMapper = (result, row) -> resourceRow(result);
     }
 
     /** The RESOURCE projection's row, shared by every reader of ma_resource so
      * the committed-state predicate sees the same columns everywhere. */
-    static ResourceRow resourceRow(java.sql.ResultSet result)
-            throws java.sql.SQLException {
+    static ResourceRow resourceRow(ResultSet result)
+            throws SQLException {
         return new ResourceRow(
                 result.getString("tenant_id"),
                 result.getString("workspace_id"),
@@ -94,12 +104,12 @@ final class JournalStoreRows {
 
     static final ObjectMapper JSON = new ObjectMapper();
 
-    static final ObjectMapper TERMINAL_JSON = JSON.copy().enable(com.fasterxml.jackson.core.JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
-            .enable(com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
-            .enable(com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
-            .enable(com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_MISSING_CREATOR_PROPERTIES)
-            .disable(com.fasterxml.jackson.databind.MapperFeature.ALLOW_COERCION_OF_SCALARS)
-            .disable(com.fasterxml.jackson.databind.DeserializationFeature.ACCEPT_FLOAT_AS_INT);
+    static final ObjectMapper TERMINAL_JSON = JSON.copy().enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
+            .enable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
+            .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+            .enable(DeserializationFeature.FAIL_ON_MISSING_CREATOR_PROPERTIES)
+            .disable(MapperFeature.ALLOW_COERCION_OF_SCALARS)
+            .disable(DeserializationFeature.ACCEPT_FLOAT_AS_INT);
 
     static final int MAX_ID_BYTES = 512;
 
@@ -120,7 +130,7 @@ final class JournalStoreRows {
 
     final RowMapper<ResourceRow> resourceMapper;
 
-    boolean usesDataSource(javax.sql.DataSource source) {
+    boolean usesDataSource(DataSource source) {
         return source != null && jdbc.getDataSource() == source;
     }
 
@@ -135,11 +145,7 @@ final class JournalStoreRows {
     }
 
     RestoreHead restoreHead(HeadRow head) {
-        boolean renewed = "active".equals(head.activationPhase()) && !jdbc.queryForList(
-                "SELECT 1 FROM ma_session_journal_tx WHERE tenant_id = ? AND session_id = ?"
-                        + " AND activation_epoch = ? AND activation_lease_until IS NOT NULL LIMIT 1",
-                head.tenantId(), head.sessionId(), head.activationEpoch()).isEmpty();
-        var lease = renewed ? activationLeaseRow(head).lease() : null;
+        var lease = activationLeaseRows.restoreActivationLease(head);
         return new RestoreHead(head.state(), head.activityDiagnostics(),
                 head.writerGeneration(), head.journalRevision(),
                 head.committedSequence(), head.lastCommitDigest(),
@@ -152,63 +158,7 @@ final class JournalStoreRows {
     }
 
     ActivationLeaseRow activationLeaseRow(HeadRow head) {
-        // Every activation renewal reads this row, three times a minute per
-        // resident Session. Renewals update the activation row in place, so
-        // without idx_ma_session_journal_tx_activation the lookup walked back
-        // over every transaction the activation had committed.
-        var rows = jdbc.query("SELECT journal_revision, record_bytes, record_digest, byte_length, activation_lease_until,"
-                        + " activation_renewal_seq FROM ma_session_journal_tx WHERE tenant_id = ? AND session_id = ?"
-                        + " AND activation_epoch = ? AND is_activation_record = TRUE"
-                        + " ORDER BY journal_revision DESC LIMIT 1", (result, index) -> {
-                            try {
-                                byte[] raw = result.getBytes("record_bytes");
-                                if (raw == null) {
-                                    if (objects == null) {
-                                        throw journalCorrupt();
-                                    }
-                                    raw = new JdbcJournalPacks(jdbc, objects, null).resolveBytes(head.tenantId(),
-                                            head.sessionId(), result.getLong("journal_revision"),
-                                            result.getString("record_digest"), result.getLong("byte_length"));
-                                }
-                                if (raw == null || raw.length != result.getLong("byte_length")
-                                        || !sha256(raw).equals(result.getString("record_digest"))) {
-                                    throw journalCorrupt();
-                                }
-                                String first = new String(raw, StandardCharsets.UTF_8).split("\n", 2)[0];
-                                JsonNode event = TERMINAL_JSON.readTree(first).path("managedSession");
-                                JsonNode payload = event.path("payload");
-                                if (!"activation.changed".equals(event.path("kind").asText())
-                                        || !"active".equals(payload.path("phase").asText())) {
-                                    throw journalCorrupt();
-                                }
-                                long renewal = payload.path("renewalSeq").asLong(0);
-                                long until = payload.path("expiresAt").asLong(-1);
-                                Long savedUntil = result.getObject("activation_lease_until", Long.class);
-                                Long savedRenewal = result.getObject("activation_renewal_seq", Long.class);
-                                if ((savedUntil == null) != (savedRenewal == null)
-                                        || savedUntil != null && (savedUntil < until || savedRenewal <= renewal
-                                                || savedRenewal > ManagedSessionStoreModels.MAX_SAFE_COUNTER)) {
-                                    throw journalCorrupt();
-                                }
-                                var lease = new ManagedSessionStoreModels.ActivationLease(
-                                        payload.path("activationId").textValue(), payload.path("epoch").asLong(),
-                                        savedRenewal == null ? renewal : savedRenewal,
-                                        savedUntil == null ? until : savedUntil);
-                                if (!Objects.equals(head.activationId(), lease.activationId())
-                                        || !Objects.equals(head.activationEventEpoch(), lease.epoch())
-                                        || !Objects.equals(head.activationExpiresAt(), lease.expiresAt())) {
-                                    throw journalCorrupt();
-                                }
-                                return new ActivationLeaseRow(result.getLong("journal_revision"),
-                                        payload.path("workerId").textValue(), lease);
-                            } catch (java.io.IOException error) {
-                                throw journalCorrupt();
-                            }
-                        }, head.tenantId(), head.sessionId(), head.activationEpoch());
-        if (rows.size() != 1) {
-            throw journalCorrupt();
-        }
-        return rows.getFirst();
+        return activationLeaseRows.activationLeaseRow(head);
     }
 
     static int toolResultLimit(String kind) {
@@ -223,10 +173,10 @@ final class JournalStoreRows {
         };
     }
 
-    /** A committed resource of this transaction's Session, verified. */
-    StoredResource storedResource(String tenantId,
-            String workspaceId, String sessionId, String resourceId) {
-        ResourceRow resource = findResource(tenantId, sessionId, resourceId);
+    /** A committed resource of this transaction's Session, verified: {@code held} (locked or inserted by it), else read. */
+    StoredResource storedResource(String tenantId, String workspaceId,
+            String sessionId, String resourceId, ResourceRow held) {
+        ResourceRow resource = held != null ? held : findResource(tenantId, sessionId, resourceId, LockMode.NONE);
         if (resource == null) {
             // The identity hash used to find a row whose tenant column was later
             // moved, and requireResourceScope refused it as a foreign Session.
@@ -303,12 +253,20 @@ final class JournalStoreRows {
     }
 
     private HeadRow findHeadWithRootLocked(String tenantId, String sessionId) {
-        var heads = jdbc.query(
-                "SELECT " + ManagedSchemaProjection.SESSION_HEAD.columns() + " FROM ma_session_head WHERE tenant_id = ? AND"
-                        + " harness_session_id = ? AND head_kind = 'MANAGED_SESSION' FOR UPDATE",
-                headMapper,
-                tenantId, sessionId);
+        HeadRow head = lockHead(tenantId, sessionId);
         ToolPublicationRetentionStore.requireLive(jdbc, tenantId, sessionId);
+        return head;
+    }
+
+    HeadRow lockHead(String tenantId, String sessionId) {
+        return lockHead(tenantId, sessionId, true);
+    }
+
+    HeadRow lockHead(String tenantId, String sessionId, boolean managedOnly) {
+        var heads = jdbc.query("SELECT " + ManagedSchemaProjection.SESSION_HEAD.columns()
+                + ", " + HeadLiveness.bootLeaseColumn("ma_session_head") + " FROM ma_session_head WHERE tenant_id = ? AND harness_session_id = ?"
+                + (managedOnly ? " AND head_kind = 'MANAGED_SESSION'" : "") + " FOR UPDATE",
+                headMapper, tenantId, sessionId);
         return heads.isEmpty() ? null : heads.getFirst();
     }
 
@@ -318,11 +276,6 @@ final class JournalStoreRows {
             throw sessionNotFound();
         }
         return head;
-    }
-
-    HeadRow requireHeartbeatHead(String tenantId, String sessionId) {
-        // Preserve the standalone ordinary heartbeat's head-only locking contract.
-        return requireHeadWithRootLocked(tenantId, sessionId);
     }
 
     HeadRow requireHeadForUpdate(String tenantId, String sessionId) {
@@ -336,7 +289,8 @@ final class JournalStoreRows {
     HeadRow requireHead(String tenantId, String sessionId) {
         List<HeadRow> rows =
                 jdbc.query(
-                        "SELECT " + ManagedSchemaProjection.SESSION_HEAD.columns() + " FROM ma_session_head WHERE tenant_id = ? AND"
+                        "SELECT " + ManagedSchemaProjection.SESSION_HEAD.columns() + ", "
+                            + HeadLiveness.bootLeaseColumn("ma_session_head") + " FROM ma_session_head WHERE tenant_id = ? AND"
                             + " harness_session_id = ? AND head_kind = 'MANAGED_SESSION'",
                         headMapper,
                         tenantId,
@@ -358,18 +312,14 @@ final class JournalStoreRows {
     }
 
     ResourceRow findResource(String tenantId, String sessionId, String resourceId) {
-        return findResource(tenantId, sessionId, resourceId, true);
+        return findResource(tenantId, sessionId, resourceId, LockMode.UPDATE);
     }
 
-    ResourceRow findResource(String tenantId, String sessionId, String resourceId, boolean lock) {
-        List<ResourceRow> rows =
-                jdbc.query(
-                        "SELECT " + ManagedSchemaProjection.RESOURCE.columns() + " FROM ma_resource WHERE tenant_id = ?"
-                        + " AND session_id = ? AND resource_id = ?" + (lock ? " FOR UPDATE" : ""),
-                        resourceMapper,
-                        tenantId,
-                        sessionId,
-                        resourceId);
+    ResourceRow findResource(String tenantId, String sessionId, String resourceId, LockMode lock) {
+        List<ResourceRow> rows = jdbc.query(
+                "SELECT " + ManagedSchemaProjection.RESOURCE.columns() + " FROM ma_resource WHERE tenant_id = ?"
+                        + " AND session_id = ? AND resource_id = ?" + JdbcLockClauses.clause(jdbc, lock),
+                resourceMapper, tenantId, sessionId, resourceId);
         return rows.isEmpty() ? null : rows.get(0);
     }
 
@@ -497,7 +447,7 @@ final class JournalStoreRows {
             return false;
         }
         try {
-            return com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys.identity(value).length <= maxBytes;
+            return ManagedSchemaKeys.identity(value).length <= maxBytes;
         } catch (IllegalArgumentException invalidUnicode) {
             return false;
         }
@@ -776,17 +726,13 @@ final class JournalStoreRows {
         return new ManagedAgentException(409, code, message);
     }
 
-    record HeadRow(String tenantId, String workspaceId,
-            String sessionId, String state, boolean activityDiagnostics,
-            long writerGeneration, String writerId,
-            Timestamp writerLeaseUntil, String leaseTokenHash,
-            long journalRevision, long committedSequence,
-            String lastCommitDigest, long activationEpoch,
-            String latestCheckpointResourceId,
-            long compactedThroughRevision, long packedThroughRevision, String recoveryStatus,
-            String recoveryDetailCode, String activationId,
-            String activationPhase, Long activationEventEpoch,
-            Long activationExpiresAt, Long activationHeadRevision) {
+    record HeadRow(String tenantId, String workspaceId, String sessionId, String state, boolean activityDiagnostics, long writerGeneration,
+            String writerId, Timestamp writerLeaseUntil, String leaseTokenHash, long journalRevision, long committedSequence,
+            String lastCommitDigest, long activationEpoch, String latestCheckpointResourceId, long compactedThroughRevision,
+            long packedThroughRevision, String recoveryStatus, String recoveryDetailCode, String activationId, String activationPhase,
+            Long activationEventEpoch, Long activationExpiresAt, Long activationHeadRevision, Long wakeSealRevision,
+            String operationId, String headKind, String phase, Long writerBootEpoch,
+            Long writerBootLeaseUntil) {
     }
 
     record TransactionRow(String workspaceId, long journalRevision,

@@ -130,7 +130,7 @@ describe.each(['run_shell_command', 'monitor'])(
       ">/tmp/log bash -c 'echo hi > /tmp/protected'",
       "exec bash >/tmp/log -c 'echo hi > /tmp/protected'",
     ])(
-      'asks when redirection hides the shell payload from the tracker: %s',
+      'denies protected writes inside redirected shell payloads: %s',
       async (command) => {
         expect(hasUnsupportedShellSyntax(command)).toBe(true);
         expect(
@@ -138,7 +138,7 @@ describe.each(['run_shell_command', 'monitor'])(
             toolName,
             command,
           }),
-        ).toBe('ask');
+        ).toBe('deny');
       },
     );
 
@@ -157,7 +157,7 @@ describe.each(['run_shell_command', 'monitor'])(
     );
 
     it.each(['-D /tmp', '-D/tmp', '--chdir /tmp', '--chdir=/tmp'])(
-      'does not resolve a sudo %s payload against the original cwd',
+      'resolves a sudo %s payload against the specified cwd',
       async (option) => {
         const command = `sudo ${option} bash -c 'echo hi > protected'`;
         expect(hasUnsupportedShellSyntax(command)).toBe(true);
@@ -166,7 +166,7 @@ describe.each(['run_shell_command', 'monitor'])(
             toolName,
             command,
           }),
-        ).toBe('ask');
+        ).toBe('deny');
       },
     );
 

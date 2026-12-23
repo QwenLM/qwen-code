@@ -138,6 +138,14 @@ export function tokenizeShellWords(
       wordStarted = true;
     }
     if (escaped) {
+      // Inside double quotes, POSIX only interprets `\` before `$`, `` ` ``,
+      // `"`, `\`, or newline (handled above). Keep `\` literal for all other
+      // characters (e.g. `\ ` in a wrapped inline script) so re-parsing matches
+      // shell-utils' quote-removal semantics.
+      if (inDouble && ch !== '$' && ch !== '`' && ch !== '"' && ch !== '\\') {
+        current += '\\';
+        bare += '0';
+      }
       current += ch;
       bare += '0';
       escaped = false;

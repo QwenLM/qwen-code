@@ -303,14 +303,13 @@ describe('find execution shares the analysis bounds', () => {
         command,
       }),
     ).toEqual({ finalPermission: 'deny', pmForcedAsk: false });
-    // Monitor's existing reconstruction of this deeply quoted command stays
-    // conservative; the shared bound must not turn its confirmation into allow.
+    // Monitor removes the first wrapper before permission evaluation.
     expect(
       await evaluatePermissionRules(manager, 'allow', {
         toolName: 'monitor',
         command,
       }),
-    ).toEqual({ finalPermission: 'ask', pmForcedAsk: true });
+    ).toEqual({ finalPermission: 'deny', pmForcedAsk: false });
   });
 
   it('does not reset the depth limit or silently grant the unexpanded payload', async () => {
@@ -322,7 +321,11 @@ describe('find execution shares the analysis bounds', () => {
     for (const toolName of ['run_shell_command', 'monitor']) {
       expect(
         await evaluatePermissionRules(manager, 'allow', { toolName, command }),
-      ).toEqual({ finalPermission: 'ask', pmForcedAsk: true });
+      ).toEqual(
+        toolName === 'monitor'
+          ? { finalPermission: 'deny', pmForcedAsk: false }
+          : { finalPermission: 'ask', pmForcedAsk: true },
+      );
     }
   });
 
@@ -337,6 +340,10 @@ describe('find execution shares the analysis bounds', () => {
         toolName: 'run_shell_command',
         command,
       }),
-    ).toEqual({ finalPermission: 'allow', pmForcedAsk: false });
+    ).toEqual({
+      finalPermission: 'allow',
+      pmForcedAsk: false,
+      pmExplicitAllow: true,
+    });
   });
 });

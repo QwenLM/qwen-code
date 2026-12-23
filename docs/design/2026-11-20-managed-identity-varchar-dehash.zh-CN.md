@@ -486,6 +486,21 @@ pending CI）、完整 H2 套件（本地 10 分钟预算内未跑完）、SQL �
 - 「等值精确含尾随空格」不再由 collation 保证，而由准入保证；大小写敏感仍由
   `utf8mb4_bin` 保持。早期「尾随空格区分」测试改为「尾随空格拒绝」测试，大小写区分保留。
 
+### Workspace ID 排序规则
+
+冻结的 V1 为 `ma_workspace.workspace_id` 指定了 `utf8mb4_0900_as_cs`。
+`V2__workspace_id_table_collation.sql` 让该列继承表默认的 `utf8mb4_bin`。
+唯一键仍区分大小写和租户。同一租户直接写入 `abc` 和 `abc ` 会发生唯一键冲突。
+准入层继续拒绝尾随空格。
+
+升级前检查尾随空格，按目标排序规则排查并处理 `(tenant_id, workspace_id)`
+冲突。有版本历史的 V1 库由 Flyway 升级。对于无 Flyway 历史、由外部管理的 MySQL 库，
+应先执行 V2，再启动新版 Server 或 Broker。启动校验会拒绝仍使用旧排序规则的列，
+避免记录错误的基线版本。
+
+在 MySQL 8.4 验证新建与升级，覆盖原 ID 保留、大小写区分、跨租户复用和尾随空格冲突。
+另验证文件型 H2 从 V1 升级后仍保留原有会话数据。
+
 ### actor 列
 
 - raw actor（≤36 个 UTF-16 单元）授权/幂等键列统一 `VARCHAR(36)`：ma_user_message、
@@ -502,6 +517,8 @@ pending CI）、完整 H2 套件（本地 10 分钟预算内未跑完）、SQL �
   action/run/channel/route/artifact/publication/capture/task/stream/instance/creation/worker-owner
   `VARCHAR(128)`；`memory_id` `VARCHAR(256)`；`slot_key`/`occurrence_key` `VARCHAR(144)`；
   workspace/storage/extension 按 registry 128 / runtime 512 / storage 256。
+- `ma_tool_execution.idempotency_key` 为 `VARCHAR(257)`。Hosted Harness 用冒号连接
+  Runtime Session ID 和工具调用 ID（各最多 128 个字符），重试时用完整的键找到原执行记录。
 - canonical ref、摘要、密文、对象键、`source_key` 等保留 `VARBINARY`。
 
 ### 跨引擎注意

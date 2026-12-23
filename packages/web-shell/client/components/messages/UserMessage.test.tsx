@@ -122,6 +122,14 @@ const scheduledTaskRunContent = [
 ].join('\n');
 
 describe('UserMessage', () => {
+  it('renders content with dir="auto" for bidi isolation', () => {
+    const container = render(<UserMessage content="مرحبا world" />);
+    expect(container.textContent).toContain('مرحبا world');
+    expect(container.querySelector('[dir="auto"]')?.textContent).toContain(
+      'مرحبا world',
+    );
+  });
+
   it('names the session a message came from', () => {
     const container = render(
       <I18nProvider language="en">
@@ -154,7 +162,7 @@ describe('UserMessage', () => {
     );
     expect(
       container.querySelector('[data-web-shell-user-sent-to]')?.textContent,
-    ).toBe('To projB · Untitled session');
+    ).toBe('To projB · kid');
     expect(
       container.querySelector('[data-web-shell-user-sent-from]'),
     ).toBeNull();
@@ -865,6 +873,7 @@ describe('UserMessage', () => {
   );
 
   it('resets expanded details when automatic source arrives', () => {
+    vi.stubGlobal('ResizeObserver', undefined);
     vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockReturnValue(500);
     const container = document.createElement('div');
     document.body.appendChild(container);
@@ -1273,7 +1282,10 @@ describe('UserMessage', () => {
     const height = vi
       .spyOn(HTMLElement.prototype, 'scrollHeight', 'get')
       .mockReturnValue(500);
-    const observer = vi.fn(() => ({ observe: vi.fn(), disconnect: vi.fn() }));
+    const observer = vi.fn((_callback: ResizeObserverCallback) => ({
+      observe: vi.fn(),
+      disconnect: vi.fn(),
+    }));
     vi.stubGlobal('ResizeObserver', observer);
     const container = document.createElement('div');
     document.body.appendChild(container);
@@ -1289,8 +1301,19 @@ describe('UserMessage', () => {
     expect(observer).not.toHaveBeenCalled();
 
     act(() => root.render(view(undefined)));
-    expect(height).toHaveBeenCalled();
+    expect(height).not.toHaveBeenCalled();
     expect(observer).toHaveBeenCalled();
+    const resize = (pixels: number) =>
+      act(() =>
+        observer.mock.calls[0]![0](
+          [{ contentRect: { height: pixels } } as ResizeObserverEntry],
+          observer.mock.results[0]!.value as ResizeObserver,
+        ),
+      );
+    resize(32);
+    expect(height).not.toHaveBeenCalled();
+    resize(500);
+    expect(height).toHaveBeenCalledTimes(1);
     const toggle = [
       ...container.querySelectorAll<HTMLButtonElement>('button'),
     ].find((button) => button.textContent === 'Show more');
@@ -1670,6 +1693,34 @@ describe('UserMessage', () => {
     expect(chip).not.toBeNull();
     expect(chip?.textContent).toBe('.qwen/');
     expect(container.textContent).toContain('list .qwen/ files');
+  });
+
+  it('keeps a file reference LTR and lets a host tag inherit text direction', () => {
+    const content = 'راجع @.qwen/ @context';
+    const container = render(
+      <UserMessage
+        content={content}
+        inputAnnotations={[
+          referenceAnnotation(content, '@.qwen/', {
+            id: 'file:@.qwen/',
+            kind: 'file',
+            value: '.qwen/',
+          }),
+          referenceAnnotation(content, '@context', {
+            id: 'host:context',
+            kind: 'host',
+            value: 'سياق المشروع',
+          }),
+        ]}
+      />,
+    );
+    const [file, host] = Array.from(
+      container.querySelectorAll('[class*="messageTagValue"]'),
+    );
+    expect(file?.textContent).toBe('.qwen/');
+    expect(file?.getAttribute('dir')).toBe('ltr');
+    expect(host?.textContent).toBe('سياق المشروع');
+    expect(host?.getAttribute('dir')).toBeNull();
   });
 
   it('uses configured composer tag icons for annotation chips', () => {

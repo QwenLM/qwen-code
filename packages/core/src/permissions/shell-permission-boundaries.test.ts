@@ -168,7 +168,7 @@ describe('shell permission model boundaries', () => {
     "fish --init-command 'echo hi > /tmp/protected'",
     'git(){ cd /; git push >protected; }; git push',
   ])(
-    'requires confirmation for unmodeled shell execution: %s',
+    'denies known writes and asks for unmodeled execution: %s',
     async (command) => {
       expect(hasUnsupportedShellSyntax(command)).toBe(true);
       expect(
@@ -176,7 +176,11 @@ describe('shell permission model boundaries', () => {
           ['Bash(*)'],
           ['Edit(//tmp/protected)', 'Edit(//protected)'],
         ).evaluate({ toolName: 'run_shell_command', command }),
-      ).toBe('ask');
+      ).toBe(
+        /^(?:\/bin\/|\/usr\/bin\/)?(?:dash|ksh) /.test(command)
+          ? 'deny'
+          : 'ask',
+      );
       expect(await suggestCommandRules(command, 'Bash')).toEqual({
         permissionRules: [],
       });

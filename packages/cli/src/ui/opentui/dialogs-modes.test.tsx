@@ -8,11 +8,8 @@
 
 import { act, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import {
-  BUILT_IN_OUTPUT_STYLES,
-  type Config,
-  type OutputStyleDefinition,
-} from '@qwen-code/qwen-code-core';
+import type { Config, OutputStyleDefinition } from '@qwen-code/qwen-code-core';
+import { BUILT_IN_OUTPUT_STYLES } from '@qwen-code/qwen-code-core/core/output-styles.js';
 import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
 import { SettingScope, type LoadedSettings } from '../../config/settings.js';
 import { getCachedStringWidth } from '../utils/textUtils.js';
@@ -1633,6 +1630,8 @@ describe('OpenTuiEffortDialog', () => {
   function renderEffortDialog(
     reasoningEffort: string | undefined,
     availableTerminalHeight?: number,
+    subscription = false,
+    defaultEffort: 'high' | 'max' = capability.defaultEffort,
   ) {
     const setValue = vi.fn();
     const notify = vi.fn();
@@ -1642,11 +1641,20 @@ describe('OpenTuiEffortDialog', () => {
     });
     const config = {
       getModel: () => 'deepseek-v4-pro',
-      getAuthType: () => 'openai',
+      getAuthType: () => (subscription ? 'qwen-subscription' : 'openai'),
+      getModelPreferenceKey: () => undefined,
       getReasoningEffort: () => applied,
       setReasoningEffort,
       getResolvedModelConfig: () => ({
-        capabilities: { reasoning: capability },
+        capabilities: { reasoning: { ...capability, defaultEffort } },
+        ...(subscription
+          ? {
+              thinkingStrength: [
+                { level: 'high', budget_tokens: 16384 },
+                { level: 'max', budget_tokens: 32768 },
+              ],
+            }
+          : {}),
       }),
     } as unknown as Config;
     const settings = {
@@ -1675,7 +1683,7 @@ describe('OpenTuiEffortDialog', () => {
     expect(queryRow('medium — ')).toBeNull();
     expect(queryRow('xhigh — ')).toBeNull();
     expect(rowText('high — ')).toBe(
-      '›1.high — Default — strong reasoning for hard tasks.',
+      '›1.high — Default — Strong reasoning for hard tasks.',
     );
     // No tier is configured, so the picker says so rather than implying that
     // the highlighted row is live.
@@ -1686,15 +1694,28 @@ describe('OpenTuiEffortDialog', () => {
     ).not.toBeNull();
   });
 
+  it('focuses the model default without applying it until Enter', () => {
+    const harness = renderEffortDialog(undefined, undefined, false, 'max');
+    expect(isSelected('max — ')).toBe(true);
+    expect(harness.setValue).not.toHaveBeenCalled();
+    press('return');
+    expect(harness.setReasoningEffort).toHaveBeenCalledWith('max');
+  });
+
+  it('displays account budgets without applying them as request configuration', () => {
+    const harness = renderEffortDialog(undefined, undefined, true);
+    expect(queryRow('high — ')).toContain('16,384 tokens');
+    expect(queryRow('max — ')).toContain('32,768 tokens');
+    expect(harness.setReasoningEffort).not.toHaveBeenCalled();
+    expect(harness.setValue).not.toHaveBeenCalled();
+  });
+
   it('reports a configured tier the resolved model does not expose', () => {
-    // A global `model.reasoningEffort` carried over from another model reaches
-    // the picker; the `-1 -> 0` clamp must not pass it off as the selection.
     renderEffortDialog('xhigh');
 
     expect(
       screen.getByText(/xhigh is not available for this model/),
     ).not.toBeNull();
-    // ink clamps to the first row and lets that dim line carry the truth.
     expect(isSelected('high — ')).toBe(true);
   });
 
@@ -1702,6 +1723,8 @@ describe('OpenTuiEffortDialog', () => {
     const harness = renderEffortDialog('max');
 
     expect(isSelected('max — ')).toBe(true);
+    expect(rowText('high — ')).toContain('high — Default —');
+    expect(rowText('max — ')).not.toContain('Default —');
     press('down');
     expect(isSelected('high — ')).toBe(true);
     press('return');
@@ -1734,7 +1757,7 @@ describe('OpenTuiEffortDialog', () => {
     renderEffortDialog(undefined);
 
     expect(
-      screen.getByText('(applied across all providers; clamped per model)'),
+      screen.getByText('(for the current model, within provider limits)'),
     ).not.toBeNull();
   });
 
@@ -1890,14 +1913,14 @@ describe('OpenTuiSettingsDialog region budget', () => {
       />,
     );
     press('tab'); // → back to the settings list
-    press('down'); // tools.codeModeOnly — a boolean
+    press('down'); // tools.mode
     press('return');
 
     expect(setValue).toHaveBeenCalledTimes(1);
     expect(setValue).toHaveBeenCalledWith(
       SettingScope.User,
-      'tools.codeModeOnly',
-      true,
+      'tools.mode',
+      'code_mode',
     );
   });
 
@@ -1935,14 +1958,14 @@ describe('OpenTuiSettingsDialog region budget', () => {
       />,
     );
     press('tab'); // → back to the settings list
-    press('down'); // tools.codeModeOnly — a boolean
+    press('down'); // tools.mode
     press('return');
 
     expect(setValue).toHaveBeenCalledTimes(1);
     expect(setValue).toHaveBeenCalledWith(
       SettingScope.User,
-      'tools.codeModeOnly',
-      true,
+      'tools.mode',
+      'code_mode',
     );
   });
 
@@ -1990,7 +2013,7 @@ describe('OpenTuiSettingsDialog region budget', () => {
     );
     expect(screen.getByText(items[2]!.label)).not.toBeNull();
 
-    press('down'); // tools.codeModeOnly — a boolean that requires restart
+    press('down'); // tools.mode requires restart
     press('return');
 
     expect(
@@ -2025,7 +2048,7 @@ describe('OpenTuiSettingsDialog region budget', () => {
     // 19 - 16 chrome rows: three list rows paint before the toggle.
     expect(screen.getByText(items[2]!.label)).not.toBeNull();
 
-    press('down'); // tools.codeModeOnly — a boolean that requires restart
+    press('down'); // tools.mode requires restart
     press('return');
 
     expect(
@@ -2114,12 +2137,12 @@ describe('OpenTuiSettingsDialog region budget', () => {
       />,
     );
 
-    press('down'); // tools.codeModeOnly — a boolean that requires restart
+    press('down'); // tools.mode requires restart
     press('return');
     expect(setValue).toHaveBeenCalledWith(
       SettingScope.User,
-      'tools.codeModeOnly',
-      true,
+      'tools.mode',
+      'code_mode',
     );
     expect(
       screen.getByText(/To see changes, Qwen Code must be restarted/),
@@ -2137,7 +2160,7 @@ describe('OpenTuiSettingsDialog region budget', () => {
     // would be invisible, and the description painted under the list is the
     // tell that it must not happen.
     const items = buildSettingsListItems();
-    expect(items[1]!.key).toBe('tools.codeModeOnly');
+    expect(items[1]!.key).toBe('tools.mode');
     expect(items[1]!.description).toBeTruthy();
     // The description line paints clipped to the frame's content width (ink's
     // wrap="truncate-end" parity), so the tell matches on a prefix.
@@ -2158,7 +2181,7 @@ describe('OpenTuiSettingsDialog region budget', () => {
         availableTerminalHeight={15}
       />,
     );
-    press('down'); // tools.codeModeOnly
+    press('down'); // tools.mode
     press('return'); // the restart prompt takes the last row — window is zero
     expect(descriptionPaints(1)).toBe(true);
 
@@ -2211,7 +2234,7 @@ describe('OpenTuiSettingsDialog region budget', () => {
     const settings = {
       isTrusted: true,
       merged: {},
-      forScope: () => ({ settings: { tools: { codeModeOnly: false } } }),
+      forScope: () => ({ settings: { tools: { mode: 'direct' } } }),
       setValue,
     } as unknown as LoadedSettings;
     render(
@@ -2222,13 +2245,13 @@ describe('OpenTuiSettingsDialog region budget', () => {
       />,
     );
 
-    press('down'); // tools.codeModeOnly — a boolean that requires restart
+    press('down'); // tools.mode requires restart
     press('return');
     expect(setValue).toHaveBeenCalledTimes(1);
     expect(setValue).toHaveBeenCalledWith(
       SettingScope.User,
-      'tools.codeModeOnly',
-      true,
+      'tools.mode',
+      'code_mode',
     );
     // The restart prompt takes the last list row — the window is now zero.
     expect(
