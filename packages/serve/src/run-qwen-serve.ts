@@ -355,7 +355,10 @@ import {
   DaemonMetricsRing,
   dedupeManagedRuntimesByBridge,
 } from './daemon-metrics-ring.js';
-import { ModelRouteHealthTracker } from './model-route-health.js';
+import {
+  defaultModelRouteHealthBaselinePath,
+  ModelRouteHealthTracker,
+} from './model-route-health.js';
 import { DaemonInFlightTracker } from './server/in-flight-tracker.js';
 import { computeCpuPercent } from './support/runtime/cpu-percent.js';
 import { createLargePipeFrameObserver } from './large-pipe-frame-observer.js';
@@ -4538,6 +4541,7 @@ async function runQwenServeImpl(
     | (typeof import('./workspace-runtime-coordinator.js'))['getWorkspaceRuntimeCoordinatorIfSupported']
     | undefined;
   let flushTranscriptIndexWrites: (() => Promise<void>) | undefined;
+  let activeModelRouteHealthTracker: ModelRouteHealthTracker | undefined;
   let bridgeRef: AcpSessionBridge | undefined = deps.bridge;
   let managedProcessRegistry: ProcessRegistry | undefined;
   let managedStandbyPool:
@@ -5466,7 +5470,18 @@ async function runQwenServeImpl(
     const metricsRing = new DaemonMetricsRing({
       capacity: DAEMON_METRICS_CAPACITY,
     });
-    const modelRouteHealthTracker = new ModelRouteHealthTracker();
+    if (activeModelRouteHealthTracker) {
+      await activeModelRouteHealthTracker
+        .flushBaseline()
+        .catch(() => undefined);
+      activeModelRouteHealthTracker.dispose();
+    }
+    const modelRouteHealthTracker = new ModelRouteHealthTracker({
+      baselineStorePath: defaultModelRouteHealthBaselinePath(
+        core.Storage.getGlobalQwenDir(),
+      ),
+    });
+    activeModelRouteHealthTracker = modelRouteHealthTracker;
     const { pipeStats, promptQueueWaitStats } = createDaemonPerfCounters();
     const recordPipeMessage = (
       direction: keyof DaemonPerfSnapshot['pipe'],
@@ -6250,7 +6265,20 @@ async function runQwenServeImpl(
         assertGenerationOpen?.();
         const fresh = loadSettingsForPersistence(workspace);
         assertGenerationOpen?.();
-        if (generationModelConfiguration && generationKey) {
+        if (
+          scope === WORKSPACE_SETTING_SCOPE &&
+          key === 'general.outputLanguage'
+        ) {
+          const { persistWorkspaceOutputLanguage } = await import(
+            './support/i18n/languageUtils.js'
+          );
+          assertGenerationOpen?.();
+          persistWorkspaceOutputLanguage(workspace, value, () =>
+            fresh.setValue(scope, key, value, assertGenerationOpen, {
+              throwOnWriteFailure: true,
+            }),
+          );
+        } else if (generationModelConfiguration && generationKey) {
           fresh.setValues(
             generationModelConfiguration.buildGenerationModelSettingsWrites(
               fresh,
@@ -9063,6 +9091,9 @@ async function runQwenServeImpl(
         runtime.DISABLED_LOAD_ADMISSION_SNAPSHOT,
       getDiskSpaceSnapshot: diskSpace.getSnapshot,
       getHostMemorySnapshot: hostMemory.getSnapshot,
+      ...(buildRuntimeGlobalLayersSnapshot !== undefined
+        ? { globalLayersSnapshot: buildRuntimeGlobalLayersSnapshot }
+        : {}),
       getHostResourceLimitsSnapshot: hostResources.getSnapshot,
       getChildHeapPolicySnapshot: () => managedChildHeapPolicy?.snapshot(),
       ...(childHeapPolicy
@@ -11269,6 +11300,11 @@ async function runQwenServeImpl(
               );
               void Promise.all([
                 flushTranscriptIndexWrites?.().catch(() => undefined) ??
+                  Promise.resolve(),
+                activeModelRouteHealthTracker
+                  ?.flushBaseline()
+                  .catch(() => undefined)
+                  .finally(() => activeModelRouteHealthTracker?.dispose()) ??
                   Promise.resolve(),
                 coreRuntimePromise
                   ? coreRuntimePromise.then((core) => core.shutdownTelemetry())

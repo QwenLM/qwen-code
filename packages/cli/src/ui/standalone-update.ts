@@ -47,7 +47,7 @@ const VALID_TARGETS = new Set([
   'win-x64',
 ]);
 
-const SEMVER_RE = /^v?\d+\.\d+\.\d+(-[\w.]+)?$/;
+const SEMVER_RE = /^v?\d+\.\d+\.\d+(-[\w.-]+)?$/;
 
 // True for a concrete version this updater can route: no dist-tags, no build
 // metadata, no leading zeros. normalizeVersion throws on anything else, so
@@ -114,7 +114,9 @@ function isAotArchive(
   if (
     flavor !== 'bun-aot-preview' ||
     runtime !== 'bun' ||
-    (target !== 'linux-x64' && target !== 'darwin-arm64')
+    (target !== 'linux-x64' &&
+      target !== 'linux-arm64' &&
+      target !== 'darwin-arm64')
   ) {
     throw new Error('Unsupported standalone archive flavor');
   }
@@ -139,9 +141,9 @@ function escapePS(s: string): string {
   return s.replace(/'/g, "''");
 }
 
-function resolveUpdateBaseUrl(): string | undefined {
+function resolveUpdateBaseUrl(aot: boolean): string | undefined {
   const value = process.env['QWEN_UPDATE_BASE_URL']?.trim();
-  if (!value) return undefined;
+  if (!value) return aot ? GITHUB_BASE : undefined;
 
   const invalidUrl = () =>
     new Error(
@@ -202,7 +204,7 @@ async function downloadWithFallback(
     );
     if (result.response) return result.response;
     throw new Error(
-      `Failed to download ${filename} from QWEN_UPDATE_BASE_URL: ${result.error.message}`,
+      `Failed to download ${filename} from ${baseUrl === GITHUB_BASE ? 'GitHub' : 'QWEN_UPDATE_BASE_URL'}: ${result.error.message}`,
     );
   }
 
@@ -1443,16 +1445,12 @@ export async function prepareStandaloneUpdate(
   cleanup(): void;
 }> {
   normalizeVersion(newVersion);
-  const baseUrl = resolveUpdateBaseUrl();
   const { target, runtime, version, aot } =
     standaloneUpdateTarget(standaloneDir);
-  const versionPath = resolveStandaloneReleaseTag(
-    newVersion,
-    aot,
-    options?.releaseTag,
-  );
+  const baseUrl = resolveUpdateBaseUrl(aot);
   const identity = standaloneDirectoryIdentity(standaloneDir);
   const filename = archiveFilename(target, runtime, aot);
+  const tag = resolveStandaloneReleaseTag(newVersion, aot, options?.releaseTag);
   const downloadOptions = aot ? { skipOss: true } : undefined;
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-code-update-'));
   const cleanup = () => {
@@ -1466,19 +1464,13 @@ export async function prepareStandaloneUpdate(
   process.on('exit', cleanup);
   try {
     const archiveHash = await downloadToFile(
-      versionPath,
+      tag,
       filename,
       path.join(directory, filename),
       baseUrl,
       downloadOptions,
     );
-    await verifyChecksum(
-      archiveHash,
-      filename,
-      versionPath,
-      baseUrl,
-      downloadOptions,
-    );
+    await verifyChecksum(archiveHash, filename, tag, baseUrl, downloadOptions);
     return {
       async activate() {
         try {
@@ -1526,16 +1518,20 @@ async function applyStandaloneUpdate(
   options?: StandaloneUpdateOptions,
 ): Promise<'done' | 'deferred'> {
   normalizeVersion(newVersion);
-  const baseUrl = preparedArchive ? undefined : resolveUpdateBaseUrl();
   const { target, runtime, aot, isFirstTimeMigration } =
     standaloneUpdateTarget(standaloneDir);
-  const versionPath = resolveStandaloneReleaseTag(
+  const baseUrl = preparedArchive ? undefined : resolveUpdateBaseUrl(aot);
+  const filename = archiveFilename(target, runtime, aot);
+  const tag = resolveStandaloneReleaseTag(
     newVersion,
     aot,
     preparedArchive?.releaseTag ?? options?.releaseTag,
   );
-  const filename = archiveFilename(target, runtime, aot);
   const downloadOptions = aot ? { skipOss: true } : undefined;
+  // AOT revisions identify release tags, not the manifest or binary version.
+  const packageVersion = aot
+    ? newVersion.replace(/-r[1-9]\d*$/, '')
+    : newVersion;
   const parentDir = path.dirname(standaloneDir);
 
   // Ensure the parent directory exists so the lock file can be created.
@@ -1582,7 +1578,9 @@ async function applyStandaloneUpdate(
       if (
         installed.version &&
         semver.valid(installed.version) &&
-        semver.gte(installed.version, newVersion)
+        (packageVersion === newVersion
+          ? semver.gte(installed.version, packageVersion)
+          : semver.gt(installed.version, packageVersion))
       ) {
         return 'done';
       }
@@ -1601,12 +1599,12 @@ async function applyStandaloneUpdate(
     }
     const archivePath = path.join(tempDir, filename);
     if (!preparedArchive) {
-      debugLogger.info(`Downloading ${filename} (${versionPath})...`);
+      debugLogger.info(`Downloading ${filename} (${tag})...`);
       updateEventEmitter.emit('update-info', {
         message: t('Downloading update...'),
       });
       const archiveHash = await downloadToFile(
-        versionPath,
+        tag,
         filename,
         archivePath,
         baseUrl,
@@ -1617,7 +1615,7 @@ async function applyStandaloneUpdate(
       await verifyChecksum(
         archiveHash,
         filename,
-        versionPath,
+        tag,
         baseUrl,
         downloadOptions,
       );
@@ -1638,7 +1636,7 @@ async function applyStandaloneUpdate(
       extracted.target !== target ||
       extracted.runtime !== runtime ||
       extracted.aot !== aot ||
-      !semver.eq(extracted.version, newVersion)
+      !semver.eq(extracted.version, packageVersion)
     ) {
       throw new Error(
         'Downloaded archive does not match the expected target, runtime and version',
@@ -1650,7 +1648,7 @@ async function applyStandaloneUpdate(
       );
     }
     debugLogger.info('Running smoke test...');
-    await smokeTest(newInstallDir, target, runtime, newVersion, aot);
+    await smokeTest(newInstallDir, target, runtime, packageVersion, aot);
 
     debugLogger.info('Replacing installation...');
     updateResult = atomicReplace(standaloneDir, newInstallDir, lockPath);
@@ -1674,7 +1672,7 @@ async function applyStandaloneUpdate(
           }
           const rollbackInfo = {
             preservedVersion: oldVersion,
-            updatedTo: versionPath,
+            updatedTo: normalizeVersion(packageVersion),
             timestamp: new Date().toISOString(),
             reason: 'auto-update',
           };

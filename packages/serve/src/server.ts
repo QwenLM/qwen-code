@@ -470,6 +470,7 @@ import {
 import {
   loadSettings,
   SettingScope,
+  type GlobalSettingsLayersSnapshot,
 } from '@qwen-code/settings/config/settings.js';
 import { runWithoutDebugLogSession } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import { getModelProvidersOwnerScope } from '@qwen-code/settings/config/modelProvidersScope.js';
@@ -637,6 +638,11 @@ export interface ServeAppDeps extends ServeHealthMonitorDeps {
   bridge?: AcpSessionBridge;
   /** Optional worktree standby pool manager (tests/embeds may inject). */
   worktreeStandbyPools?: WorktreeStandbyPoolManager;
+  /**
+   * Pre-read global settings layers reused by restart-recovery config checks
+   * so multi-workspace startup does not re-read user settings per workspace.
+   */
+  globalLayersSnapshot?: GlobalSettingsLayersSnapshot;
   executionSandbox?: ExecutionSandboxSettings;
   /**
    * Enables resident management of scheduled-task-owned sessions: a periodic
@@ -3317,12 +3323,24 @@ export function createServeApp(
         boundWorkspace: primaryBoundWorkspace,
       }),
   });
+  let disposeImageProxy: (() => Promise<void>) | undefined;
+  let imageProxyDrained = false;
+  serveAppLifecycle.addAppDrain(async () => {
+    imageProxyDrained = true;
+    await disposeImageProxy?.();
+  });
   mountLazyRoutes(app, {
     match: (req) => /^\/image-proxy\/?$/i.test(req.path),
-    register: async (r) =>
-      (await import('./routes/image-proxy.js')).registerImageProxyRoutes(r, {
+    register: async (r) => {
+      disposeImageProxy = (
+        await import('./routes/image-proxy.js')
+      ).registerImageProxyRoutes(r, {
         env: daemonEnv,
-      }),
+      });
+      if (imageProxyDrained) {
+        await disposeImageProxy();
+      }
+    },
   });
 
   if (liveVoiceSurfaceAvailable) {
@@ -3886,6 +3904,7 @@ export function createServeApp(
       mutate,
       safeBody,
       persistSetting,
+      persistSettings: deps.persistSettings,
       syncAuxModel: (scope, key, routeLabel) =>
         syncModelProvidersRuntime(`${routeLabel} ${key}`, scope),
       updateSessionWorkflow: (enabled) =>
@@ -4245,7 +4264,12 @@ export function createServeApp(
     mutate,
     sendBridgeError,
     getLoadAdmissionSnapshot: healthMonitors.getLoadAdmissionSnapshot,
+    getHostMemorySnapshot: healthMonitors.getHostMemorySnapshot,
     worktreeStandbyPools,
+    ...(deps.globalLayersSnapshot !== undefined
+      ? { globalLayersSnapshot: deps.globalLayersSnapshot }
+      : {}),
+    daemonEnv: daemonEnvAtBoot,
     daemonLog,
     sseAdmissionCaps,
     channelDeliveryAuthorizations: deps.channelDeliveryAuthorizations,

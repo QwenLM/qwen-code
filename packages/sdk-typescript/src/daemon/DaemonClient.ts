@@ -36,7 +36,8 @@ import { WorkspaceSessionHistory } from './session-portability/workspace-session
 import { parseSessionGenerationEvent } from './sessionGenerationEvent.js';
 import * as modelConfigRequests from './model-configuration-requests.js';
 import type * as Cleanup from './cleanup-types.js';
-import * as InboxAgent from './inbox-agent.js';
+import * as Inbox from './inbox-agent.js';
+import * as Scheduler from './inbox-scheduler-requests.js';
 import * as Supervisor from './session-supervisor.js';
 import type {
   DaemonSessionTitleSuggestionOptions,
@@ -112,6 +113,7 @@ import {
   applyCapabilitiesCacheUpdate,
   bindTransportMultiplexCapability,
   createCapabilitiesCacheState,
+  normalizeWorkspaceCwd,
   parseAttachmentChunkCapability,
   resetCapabilitiesCache,
   seedCapabilitiesCache,
@@ -1788,44 +1790,70 @@ export class DaemonClient {
     return Supervisor.followUpSession(send, is409, workspaceId, req, signal);
   }
 
-  getInboxAgent(
+  getInboxAgentSettings(signal?: AbortSignal) {
+    return Scheduler.getSettings(this.jsonRequest.bind(this), signal);
+  }
+
+  updateInboxAgentSettings(
+    request: Scheduler.DaemonInboxSettingsUpdate,
     signal?: AbortSignal,
-  ): Promise<InboxAgent.DaemonInboxAgentState> {
-    return this.jsonRequest(...InboxAgent.getInboxAgentRequest(signal));
+  ) {
+    return Scheduler.saveSettings(this.jsonRequest.bind(this), request, signal);
+  }
+
+  getInboxAgentStatus(signal?: AbortSignal) {
+    return Scheduler.getStatus(this.jsonRequest.bind(this), signal);
+  }
+
+  listInboxCases(query?: Scheduler.DaemonInboxCaseQuery, signal?: AbortSignal) {
+    return Scheduler.listCases(this.jsonRequest.bind(this), query, signal);
+  }
+
+  getInboxCase(id: string, signal?: AbortSignal) {
+    return Scheduler.getCase(this.jsonRequest.bind(this), id, signal);
+  }
+
+  decideInboxCase(
+    id: string,
+    request: Scheduler.DaemonInboxCaseChoice,
+    signal?: AbortSignal,
+  ) {
+    return Scheduler.decide(this.jsonRequest.bind(this), id, request, signal);
+  }
+
+  previewInboxAgent(
+    request: Scheduler.DaemonInboxPreviewRequest,
+    signal?: AbortSignal,
+  ) {
+    return Scheduler.previewAgent(this.jsonRequest.bind(this), request, signal);
+  }
+
+  getInboxAgent(signal?: AbortSignal) {
+    return this.jsonRequest(...Inbox.getInboxAgentRequest(signal));
   }
 
   analyzeInbox(
     request: { modelServiceId: string; question?: string },
     signal?: AbortSignal,
-  ): Promise<InboxAgent.DaemonInboxAnalysis> {
-    return this.jsonRequest(...InboxAgent.analyzeInboxRequest(request, signal));
+  ) {
+    return this.jsonRequest(...Inbox.analyzeInboxRequest(request, signal));
   }
 
   executeInboxActions(
     request: { actionIds: string[]; confirmed: true; modelServiceId?: string },
     signal?: AbortSignal,
-  ): Promise<InboxAgent.DaemonInboxExecuteResult> {
+  ) {
     return this.jsonRequest(
-      ...InboxAgent.executeInboxActionsRequest(request, signal),
+      ...Inbox.executeInboxActionsRequest(request, signal),
     );
   }
 
-  undoInboxAction(
-    request: { executionId: string },
-    signal?: AbortSignal,
-  ): Promise<InboxAgent.DaemonInboxUndoResult> {
-    return this.jsonRequest(
-      ...InboxAgent.undoInboxActionRequest(request, signal),
-    );
+  undoInboxAction(request: { executionId: string }, signal?: AbortSignal) {
+    return this.jsonRequest(...Inbox.undoInboxActionRequest(request, signal));
   }
 
-  setInboxAutopilot(
-    request: { enabled: boolean },
-    signal?: AbortSignal,
-  ): Promise<InboxAgent.DaemonInboxAutopilotResult> {
-    return this.jsonRequest(
-      ...InboxAgent.setInboxAutopilotRequest(request, signal),
-    );
+  setInboxAutopilot(request: { enabled: boolean }, signal?: AbortSignal) {
+    return this.jsonRequest(...Inbox.setInboxAutopilotRequest(request, signal));
   }
 
   /** Read the daemon cleanup controller status and supported categories. */
@@ -4042,10 +4070,24 @@ export class DaemonClient {
       options,
       DEFAULT_SESSION_LIST_PAGE_SIZE,
     );
+    const useQualifiedRoute =
+      this.transport.type === 'rest' &&
+      this.capabilitiesCache.capabilityFeatures?.features.has(
+        'workspace_qualified_rest_core',
+      ) === true &&
+      // The plural route enforces workspace trust; untrusted (or unlisted)
+      // workspaces keep the singular route's historical read semantics.
+      this.capabilitiesCache.trustedWorkspaceCwds?.has(
+        normalizeWorkspaceCwd(workspaceCwd),
+      ) === true;
     // ACP session/list cannot express live-only or custom ordering.
     return await this.jsonRequest<DaemonSessionListPage>(
-      `/workspace/${urlEncode(workspaceCwd)}/sessions${suffix}`,
-      'GET /workspace/sessions',
+      useQualifiedRoute
+        ? `/workspaces/${urlEncode(workspaceCwd)}/sessions${suffix}`
+        : `/workspace/${urlEncode(workspaceCwd)}/sessions${suffix}`,
+      useQualifiedRoute
+        ? 'GET /workspaces/:workspace/sessions'
+        : 'GET /workspace/sessions',
       {
         ...(options?.liveOnly ||
         options?.groupByParent ||
@@ -5056,6 +5098,20 @@ export class DaemonClient {
     );
   }
 
+  async retryVideoDownload(
+    sessionId: string,
+    taskId: string,
+    clientId?: string,
+  ): Promise<{ retried: boolean }> {
+    return this.sessionTaskMutation(
+      sessionId,
+      taskId,
+      'retry-download',
+      {},
+      clientId,
+    );
+  }
+
   async sessionTaskCancel(
     sessionId: string,
     taskId: string,
@@ -5121,7 +5177,7 @@ export class DaemonClient {
   private async sessionTaskMutation<T>(
     sessionId: string,
     taskId: string,
-    route: 'cancel' | 'workflow-action',
+    route: 'cancel' | 'workflow-action' | 'retry-download',
     body: object,
     clientId?: string,
   ): Promise<T> {

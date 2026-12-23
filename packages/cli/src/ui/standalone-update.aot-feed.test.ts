@@ -58,7 +58,9 @@ describe('standalone-update Bun AOT preview feed isolation', () => {
       performStandaloneUpdate(standaloneDir, '0.30.9', {
         releaseTag: 'bun-aot-preview-v0.30.9-r2',
       }),
-    ).rejects.toThrow(`Failed to download ${aotFilename}: GitHub (HTTP 404`);
+    ).rejects.toThrow(
+      `Failed to download ${aotFilename} from GitHub: HTTP 404`,
+    );
     expect(mockFetch.mock.calls.map(([url]) => url)).toEqual([
       `https://github.com/QwenLM/qwen-code/releases/download/bun-aot-preview-v0.30.9-r2/${aotFilename}`,
     ]);
@@ -75,7 +77,9 @@ describe('standalone-update Bun AOT preview feed isolation', () => {
       prepareStandaloneUpdate(standaloneDir, '0.30.9', {
         releaseTag: 'bun-aot-preview-v0.30.9-r2',
       }),
-    ).rejects.toThrow(`Failed to download ${aotFilename}: GitHub (HTTP 404`);
+    ).rejects.toThrow(
+      `Failed to download ${aotFilename} from GitHub: HTTP 404`,
+    );
     expect(mockFetch.mock.calls.map(([url]) => url)).toEqual([
       `https://github.com/QwenLM/qwen-code/releases/download/bun-aot-preview-v0.30.9-r2/${aotFilename}`,
     ]);
