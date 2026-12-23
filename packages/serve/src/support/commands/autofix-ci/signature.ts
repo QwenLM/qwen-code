@@ -1457,7 +1457,7 @@ const JS_TEST_CALL_AT_POS_RE =
   /^(?:it|test|describe)\s*(?:\??\.\s*(?:concurrent|sequential))*\s*(?:(\??\.\s*(?:each|for)(?:\s*<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>)?\s*(?:\?\.)?\s*(?:\(|`[^`]*`\s*(?:\s*<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>)?\s*(?:\?\.)?\s*\(|`))|(?:\s*<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>)?\s*(?:\?\.)?\s*\()/;
 
 const JS_SKIP_OPTION_RE =
-  /(?:^|[,\s{])(?:\[\s*)?['"`]?(?:(?:skip|todo)['"`]?\s*\]?\s*:\s*(?!(?:(?:false|null|undefined)\b|0(?![.\w])|\(\s*(?:false|null|undefined)\s*\))(?:\s*!|\s+(?:as|satisfies)\s+(?:\([^()\n]*(?:\([^()\n]*\)[^()\n]*)*\)|(?:(?:readonly|keyof|typeof)\s+)?[A-Za-z_$][\w$]*(?:\s*\[\])?(?:\s*<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>)?)(?:\s*[|&]\s*(?:\([^()\n]*(?:\([^()\n]*\)[^()\n]*)*\)|(?:(?:readonly|keyof|typeof)\s+)?[A-Za-z_$][\w$]*(?:\s*\[\])?(?:\s*<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>)?))*|\s*&&\s*(?:\((?:[^;{}()]|\([^;{}()]*\))*\)|[^|,;()}\]])+)*\s*(?:[,;}\])]|$))\S|(?:skipIf|runIf)['"`]?\s*\]?\s*:\s*\S)/;
+  /(?:^|[,\s{])(?:\[\s*)?['"`]?(?:(?:skip|todo)['"`]?\s*\]?\s*:\s*(?!(?:(?:false|null|undefined)\b|0(?:[xX]0+|[bB]0+|[oO]0+)?(?![.\w])|\(\s*(?:false|null|undefined)\s*\))(?:\s*!|\s+(?:as|satisfies)\s+(?:\([^()\n]*(?:\([^()\n]*\)[^()\n]*)*\)|(?:(?:readonly|keyof|typeof)\s+)?[A-Za-z_$][\w$]*(?:\s*\[\])?(?:\s*<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>)?)(?:\s*[|&]\s*(?:\([^()\n]*(?:\([^()\n]*\)[^()\n]*)*\)|(?:(?:readonly|keyof|typeof)\s+)?[A-Za-z_$][\w$]*(?:\s*\[\])?(?:\s*<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>)?))*|\s*&&\s*(?:[^|,;()}\]]+|\((?:[^;{}()]|\((?:[^;{}()]|\([^;{}()]*\))*\))*\))+)*\s*(?:[,;}\])]|$))\S|(?:skipIf|runIf)['"`]?\s*\]?\s*:\s*\S)/;
 
 const JS_SKIP_OPTION_SHORTHAND_RE =
   /(?:^|,)\s*(?:\[\s*)?['"`]?(?:skip|todo|skipIf|runIf)['"`]?\s*\]?\s*(?=\s*(?:[,}]|$))/;
@@ -1466,13 +1466,13 @@ const JS_SKIP_SHORTHAND_LINE_RE =
   /=\s*\{\s*(?:[^{},]*,\s*)*(?:skip|todo|skipIf|runIf)\s*(?=\s*[,}])/;
 
 const JS_SKIP_ALIAS_RE =
-  /(?:^|[;\s{(=!:,])(?:(?:const|let|var)\s*\{\s*(?:[^{}]*,\s*)?(?:skip|todo|skipIf|runIf)\b[^{}]*\}\s*(?::\s*[A-Za-z_$][\w$]*)?\s*=\s*\(?\s*(?:it|test|describe|t|ctx|context|this)\b|(?:it|test|describe|t|ctx|context|this)(?:\s+as\s+(?:\((?:[^()\n]|\([^()\n]*\))*\)|[^;()\n])+)?\s*\)?\s*!?\s*(?:\??\.\s*(?:skip|todo|skipIf|runIf)\b|(?:\?\.)?\s*\[\s*['"`](?:skip|todo|skipIf|runIf)['"`]\s*\]))/;
+  /(?:^|[;\s{(=!:,])(?:(?:const|let|var)\s*\{\s*(?:[^{}]*,\s*)?(?:skip|todo|skipIf|runIf)\b[^{}]*\}\s*(?::\s*[A-Za-z_$][\w$]*)?\s*=\s*\(?\s*(?:it|test|describe|t|ctx|context|this)\b|(?:<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>\s*)?(?:it|test|describe|t|ctx|context|this)(?:\s+as\s+(?:\((?:[^()\n]|\([^()\n]*\))*\)|[^;()\n])+)?\s*\)*\s*!*\s*(?:\??\.\s*(?:skip|todo|skipIf|runIf)\b|(?:\?\.)?\s*\[\s*['"`](?:skip|todo|skipIf|runIf)['"`]\s*\]))/;
 
 const JS_SKIP_COMPUTED_OPTION_RE =
-  /(?:^|[,\s{])\[\s*[^\]]+\s*\]\s*:\s*(?!(?:(?:false|null|undefined)\b|0(?![.\w])|\(\s*(?:false|null|undefined)\s*\))(?:\s*!|\s+(?:as|satisfies)\s+(?:\([^()\n]*(?:\([^()\n]*\)[^()\n]*)*\)|(?:(?:readonly|keyof|typeof)\s+)?[A-Za-z_$][\w$]*(?:\s*\[\])?(?:\s*<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>)?)(?:\s*[|&]\s*(?:\([^()\n]*(?:\([^()\n]*\)[^()\n]*)*\)|(?:(?:readonly|keyof|typeof)\s+)?[A-Za-z_$][\w$]*(?:\s*\[\])?(?:\s*<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>)?))*|\s*&&\s*(?:\((?:[^;{}()]|\([^;{}()]*\))*\)|[^|,;()}\]])+)*\s*(?:[,;}\])]|$))\S/;
+  /(?:^|[,\s{])\[\s*[^\]]+\s*\]\s*:\s*(?!(?:(?:false|null|undefined)\b|0(?:[xX]0+|[bB]0+|[oO]0+)?(?![.\w])|\(\s*(?:false|null|undefined)\s*\))(?:\s*!|\s+(?:as|satisfies)\s+(?:\([^()\n]*(?:\([^()\n]*\)[^()\n]*)*\)|(?:(?:readonly|keyof|typeof)\s+)?[A-Za-z_$][\w$]*(?:\s*\[\])?(?:\s*<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>)?)(?:\s*[|&]\s*(?:\([^()\n]*(?:\([^()\n]*\)[^()\n]*)*\)|(?:(?:readonly|keyof|typeof)\s+)?[A-Za-z_$][\w$]*(?:\s*\[\])?(?:\s*<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>)?))*|\s*&&\s*(?:[^|,;()}\]]+|\((?:[^;{}()]|\((?:[^;{}()]|\([^;{}()]*\))*\))*\))+)*\s*(?:[,;}\])]|$))\S/;
 
 const JS_SKIP_ASSIGN_RE =
-  /(?:^|[;\s{])(?:(?:(?:const|let|var)\s+)?(?:skip|todo|skipIf|runIf)\b|(?:[A-Za-z_$][\w$]*|this)(?:\s*(?:(?:\?\.|\.)\s*[A-Za-z_$][\w$]*|\[\s*['"`][^'"`]*['"`]\s*\]))*\s*(?:(?:\?\.|\.)\s*['"`]?|\[\s*['"`]?)(?:skip|todo|skipIf|runIf)['"`]?)\s*\]?\s*(?:\|\||&&|\?\?)?\s*=(?!=)\s*(?!(?:(?:false|null|undefined)\b|0(?![.\w])|\(\s*(?:false|null|undefined)\s*\))(?:\s*!|\s+(?:as|satisfies)\s+(?:\([^()\n]*(?:\([^()\n]*\)[^()\n]*)*\)|(?:(?:readonly|keyof|typeof)\s+)?[A-Za-z_$][\w$]*(?:\s*\[\])?(?:\s*<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>)?)(?:\s*[|&]\s*(?:\([^()\n]*(?:\([^()\n]*\)[^()\n]*)*\)|(?:(?:readonly|keyof|typeof)\s+)?[A-Za-z_$][\w$]*(?:\s*\[\])?(?:\s*<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>)?))*|\s*&&\s*(?:\((?:[^;{}()]|\([^;{}()]*\))*\)|[^|,;()}\]])+)*\s*(?:[,;}\])]|$))\S/;
+  /(?:^|[;\s{])(?:(?:(?:const|let|var)\s+)?(?:skip|todo|skipIf|runIf)\b|(?:[A-Za-z_$][\w$]*|this)(?:\s*(?:(?:\?\.|\.)\s*[A-Za-z_$][\w$]*|\[\s*['"`][^'"`]*['"`]\s*\]))*\s*(?:(?:\?\.|\.)\s*['"`]?|\[\s*['"`]?)(?:skip|todo|skipIf|runIf)['"`]?)\s*\]?\s*(?:\|\||&&|\?\?)?\s*=(?!=)\s*(?!(?:(?:false|null|undefined)\b|0(?:[xX]0+|[bB]0+|[oO]0+)?(?![.\w])|\(\s*(?:false|null|undefined)\s*\))(?:\s*!|\s+(?:as|satisfies)\s+(?:\([^()\n]*(?:\([^()\n]*\)[^()\n]*)*\)|(?:(?:readonly|keyof|typeof)\s+)?[A-Za-z_$][\w$]*(?:\s*\[\])?(?:\s*<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>)?)(?:\s*[|&]\s*(?:\([^()\n]*(?:\([^()\n]*\)[^()\n]*)*\)|(?:(?:readonly|keyof|typeof)\s+)?[A-Za-z_$][\w$]*(?:\s*\[\])?(?:\s*<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>)?))*|\s*&&\s*(?:[^|,;()}\]]+|\((?:[^;{}()]|\((?:[^;{}()]|\([^;{}()]*\))*\))*\))+)*\s*(?:[,;}\])]|$))\S/;
 
 const PENDING_TEST_ROOT_RE =
   /(?:^|[;\s{(=!:,])(?:it|test|describe)(?:\s*\??\.\s*(?:concurrent|sequential))*\s*\??\.?\s*$/;
@@ -1499,9 +1499,163 @@ const JS_SKIP_SHORTHAND_MEMBER_RE =
   /^\s*(?:\[\s*)?['"`]?(?:skip|todo|skipIf|runIf)['"`]?\s*\]?\s*(?=[,}]|$)/;
 const JS_OBJECT_LITERAL_OPEN_RE =
   /(?:=\s*\{|\breturn\s*\{|\?\s*\{|(?:&&|\|\|)\s*\{)/;
-const JS_PAREN_OBJECT_OPEN_RE = /=\s*\(\s*\{/;
+const JS_PAREN_OBJECT_OPEN_RE = /(?:,\s*\{|\(+\s*\{)/;
 const JS_SKIP_BRACKET_KEY_LINE_RE =
   /^\s*['"`](?:skip|todo|skipIf|runIf)['"`]\s*,?\s*$/;
+
+const SHORTHAND_OBJECT_BLOCK_RE = /\{([^{}]*)\}/g;
+
+function hasShorthandObjectExpression(line: string): boolean {
+  const re = new RegExp(SHORTHAND_OBJECT_BLOCK_RE.source, 'g');
+  for (const match of line.matchAll(re)) {
+    const content = match[1]!;
+    if (!JS_SKIP_OPTION_SHORTHAND_RE.test(content)) continue;
+    const before = line.slice(0, match.index).trimEnd();
+    const after = line.slice(match.index + match[0].length);
+    if (/\b(?:import|export)\s*$/.test(before)) continue;
+    if (/(?:^|[;\s{])(?:const|let|var)\s*$/.test(before)) continue;
+    if (/\bfunction\b[^(]*\([^()]*$/.test(before)) continue;
+    const prev = before.slice(-1);
+    const isReturn = /(?:^|[^\w$])return$/.test(before);
+    if (!isReturn && !'=,(:[?&|'.includes(prev)) continue;
+    if (/^(?:\s*(?:[=:][^)]*)?\)+\s*(?::[^;\n]*)?(?:=>|\{))/.test(after)) {
+      continue;
+    }
+    return true;
+  }
+  return false;
+}
+
+type DestructureAliasState = {
+  depth: number;
+  hasSkip: boolean;
+  hasAdded: boolean;
+  awaitRoot: boolean;
+};
+
+const DESTRUCTURE_DECL_OPEN_RE = /\b(?:const|let|var)\s*\{/;
+const DESTRUCTURE_SKIP_KEY_RE =
+  /(?:^|[{,\s])(?:\[\s*)?['"`]?(?:skip|todo|skipIf|runIf)['"`]?\s*\]?\s*(?=[,}=:]|$)/;
+const AWAIT_ALIAS_ROOT_RE =
+  /^\s*(?:=\s*)?\(*\s*(?:it|test|describe|t|ctx|context|this)\b/;
+const ALIAS_ASSIGN_TAIL_RE = /^\s*(?::[^=]*)?\s*=\s*(.*)$/;
+
+function createDestructureAliasState(): DestructureAliasState {
+  return { depth: 0, hasSkip: false, hasAdded: false, awaitRoot: false };
+}
+
+function resetDestructureAliasState(state: DestructureAliasState): void {
+  state.depth = 0;
+  state.hasSkip = false;
+  state.hasAdded = false;
+  state.awaitRoot = false;
+}
+
+function trackDestructureAlias(
+  state: DestructureAliasState,
+  sanitized: string,
+  isAdded: boolean,
+): boolean {
+  if (state.awaitRoot) {
+    if (!sanitized.trim()) return false;
+    const hit =
+      AWAIT_ALIAS_ROOT_RE.test(sanitized) &&
+      state.hasSkip &&
+      (state.hasAdded || isAdded);
+    resetDestructureAliasState(state);
+    return hit;
+  }
+  let startIdx = -1;
+  if (state.depth === 0) {
+    const m = DESTRUCTURE_DECL_OPEN_RE.exec(sanitized);
+    if (!m) return false;
+    startIdx = sanitized.indexOf('{', m.index);
+    state.hasSkip = false;
+    state.hasAdded = isAdded;
+  } else if (isAdded) {
+    state.hasAdded = true;
+  }
+  const from = startIdx >= 0 ? startIdx : 0;
+  const contentStart = startIdx >= 0 ? startIdx + 1 : 0;
+  let closeIdx = -1;
+  for (let k = from; k < sanitized.length; k++) {
+    const ch = sanitized[k];
+    if (ch === '{') state.depth++;
+    else if (ch === '}') {
+      state.depth--;
+      if (state.depth <= 0) {
+        state.depth = 0;
+        closeIdx = k;
+        break;
+      }
+    }
+  }
+  const contentEnd = closeIdx >= 0 ? closeIdx : sanitized.length;
+  if (DESTRUCTURE_SKIP_KEY_RE.test(sanitized.slice(contentStart, contentEnd))) {
+    state.hasSkip = true;
+  }
+  if (closeIdx >= 0) {
+    const eqMatch = ALIAS_ASSIGN_TAIL_RE.exec(sanitized.slice(closeIdx + 1));
+    if (eqMatch) {
+      const rest = eqMatch[1]!;
+      if (rest.trim()) {
+        const hit =
+          AWAIT_ALIAS_ROOT_RE.test(rest) && state.hasSkip && state.hasAdded;
+        resetDestructureAliasState(state);
+        return hit;
+      }
+      state.depth = 0;
+      state.awaitRoot = true;
+      return false;
+    }
+    resetDestructureAliasState(state);
+  }
+  return false;
+}
+
+type CastAliasState = {
+  active: boolean;
+  hasAdded: boolean;
+};
+
+const CAST_ALIAS_START_RE =
+  /=(?!=)\s*\(*\s*(?:it|test|describe|t|ctx|context|this)\s*$/;
+const CAST_ALIAS_ACCESS_RE =
+  /(?:\??\.\s*(?:skip|todo|skipIf|runIf)\b|(?:\?\.)?\s*\[\s*['"`](?:skip|todo|skipIf|runIf)['"`]\s*\])/;
+
+function createCastAliasState(): CastAliasState {
+  return { active: false, hasAdded: false };
+}
+
+function resetCastAliasState(state: CastAliasState): void {
+  state.active = false;
+  state.hasAdded = false;
+}
+
+function trackCastAlias(
+  state: CastAliasState,
+  sanitized: string,
+  isAdded: boolean,
+): boolean {
+  if (state.active) {
+    if (isAdded) state.hasAdded = true;
+    const hit = CAST_ALIAS_ACCESS_RE.test(sanitized) && state.hasAdded;
+    if (
+      hit ||
+      sanitized.includes(';') ||
+      /(?:^|[;\s])(?:const|let|var)\s/.test(sanitized)
+    ) {
+      resetCastAliasState(state);
+      return hit;
+    }
+    return false;
+  }
+  if (CAST_ALIAS_START_RE.test(sanitized)) {
+    state.active = true;
+    state.hasAdded = isAdded;
+  }
+  return false;
+}
 
 const ADDED_SKIP_PATTERNS: ReadonlyArray<{
   label: string;
@@ -1803,17 +1957,25 @@ function detectJsTestSkipsInSource(
   let pendingObjectOpen = false;
   let pendingParenObject = false;
   let pendingParenShorthandHit = false;
+  let pendingParenAwaitArrow = false;
+  let pendingParenAwaitHit = false;
   let pendingBracketKey = false;
   let inTemplate = false;
   let templateBraceDepths: number[] = [];
   let inBlockComment = false;
+  const destructureAliasState = createDestructureAliasState();
+  const castAliasState = createCastAliasState();
   const lines = source.split('\n');
   for (
     let idx = 0;
     idx < lines.length &&
     (idx + 1 <= maxAdded ||
       jsCallState.callStack.length > 0 ||
-      pendingParenObject);
+      pendingParenObject ||
+      pendingParenAwaitArrow ||
+      destructureAliasState.depth > 0 ||
+      destructureAliasState.awaitRoot ||
+      castAliasState.active);
     idx++
   ) {
     const lineNo = idx + 1;
@@ -1834,6 +1996,23 @@ function detectJsTestSkipsInSource(
     templateBraceDepths = sanitizedState.templateBraceDepths;
     inBlockComment = sanitizedState.inBlockComment;
     if (!sanitized.trim()) continue;
+    if (pendingParenAwaitArrow) {
+      const isArrowContinuation = /^\s*(?::[^;\n]*)?=>/.test(sanitized);
+      if (pendingParenAwaitHit && !isArrowContinuation) {
+        hits.add('js_ts_test_skip');
+      }
+      pendingParenAwaitArrow = false;
+      pendingParenAwaitHit = false;
+    }
+    const destructureAliasHit = trackDestructureAlias(
+      destructureAliasState,
+      sanitized,
+      isAdded,
+    );
+    const castAliasHit = trackCastAlias(castAliasState, sanitized, isAdded);
+    if (destructureAliasHit || castAliasHit) {
+      hits.add('js_ts_test_skip');
+    }
     const prevTestRoot: boolean = pendingTestRoot;
     const prevTestContext: boolean = pendingTestContext;
     const prevContextDot: boolean = pendingContextDot;
@@ -1845,6 +2024,8 @@ function detectJsTestSkipsInSource(
       PENDING_BARE_SKIP_LINE_RE.test(sanitized);
     const bracketKeyLine: boolean =
       pendingBracketKey && JS_SKIP_BRACKET_KEY_LINE_RE.test(lines[idx]!);
+    const shorthandExprLine =
+      isAdded && hasShorthandObjectExpression(sanitized);
     const inShorthandObject = pendingObjectBraceDepth > 0;
     const shorthandMemberLine =
       inShorthandObject && JS_SKIP_SHORTHAND_MEMBER_RE.test(sanitized);
@@ -1855,6 +2036,7 @@ function detectJsTestSkipsInSource(
       isAdded &&
       (bracketKeyLine ||
         bareSkipLine ||
+        shorthandExprLine ||
         (shorthandMemberLine && !pendingParenObject) ||
         (prevTestRoot && PENDING_ROOT_SKIP_RE.test(sanitized)) ||
         (prevTestContext && PENDING_CONTEXT_SKIP_RE.test(sanitized)) ||
@@ -1921,11 +2103,15 @@ function detectJsTestSkipsInSource(
       }
     }
     if (pendingParenObject && pendingObjectBraceDepth === 0) {
-      if (
-        pendingParenShorthandHit &&
-        !/\}\s*(?:[=:][^)]*)?\)\s*(?::[^;\n]*)?=>/.test(sanitized)
-      ) {
-        hits.add('js_ts_test_skip');
+      if (pendingParenShorthandHit) {
+        if (/\}\s*(?:[=:][^)]*)?\)+\s*(?::[^;\n]*)?(?:=>|\{)/.test(sanitized)) {
+          // Destructuring parameter or method signature; not an options object.
+        } else if (/^\s*\}\s*\)*\s*$/.test(sanitized)) {
+          pendingParenAwaitArrow = true;
+          pendingParenAwaitHit = true;
+        } else {
+          hits.add('js_ts_test_skip');
+        }
       }
       pendingParenObject = false;
       pendingParenShorthandHit = false;
@@ -1994,12 +2180,16 @@ export function detectAddedTestSkips(
   let pendingObjectOpen = false;
   let pendingParenObject = false;
   let pendingParenShorthandHit = false;
+  let pendingParenAwaitArrow = false;
+  let pendingParenAwaitHit = false;
   let pendingBracketKey = false;
   let inJsTemplate = false;
   let jsTemplateBraceDepths: number[] = [];
   let inGoRawString = false;
   let inBlockComment = false;
   let inPyTripleQuote: '"""' | "'''" | null = null;
+  const destructureAliasState = createDestructureAliasState();
+  const castAliasState = createCastAliasState();
   const resetLineState = () => {
     jsCallState.callStack.length = 0;
     jsCallState.awaitingEachCall = false;
@@ -2012,6 +2202,10 @@ export function detectAddedTestSkips(
     pendingObjectOpen = false;
     pendingParenObject = false;
     pendingParenShorthandHit = false;
+    pendingParenAwaitArrow = false;
+    pendingParenAwaitHit = false;
+    resetDestructureAliasState(destructureAliasState);
+    resetCastAliasState(castAliasState);
     pendingBracketKey = false;
     inJsTemplate = false;
     jsTemplateBraceDepths = [];
@@ -2115,6 +2309,23 @@ export function detectAddedTestSkips(
     inPyTripleQuote = isPython ? sanitizedState.inPyTripleQuote : null;
     if (!sanitized.trim()) continue;
     if (isJsTs) {
+      if (pendingParenAwaitArrow) {
+        const isArrowContinuation = /^\s*(?::[^;\n]*)?=>/.test(sanitized);
+        if (pendingParenAwaitHit && !isArrowContinuation) {
+          hits.add('js_ts_test_skip');
+        }
+        pendingParenAwaitArrow = false;
+        pendingParenAwaitHit = false;
+      }
+      const destructureAliasHit = trackDestructureAlias(
+        destructureAliasState,
+        sanitized,
+        isAdded,
+      );
+      const castAliasHit = trackCastAlias(castAliasState, sanitized, isAdded);
+      if (destructureAliasHit || castAliasHit) {
+        hits.add('js_ts_test_skip');
+      }
       const prevTestRoot: boolean = pendingTestRoot;
       const prevTestContext: boolean = pendingTestContext;
       const prevContextDot: boolean = pendingContextDot;
@@ -2126,6 +2337,8 @@ export function detectAddedTestSkips(
         PENDING_BARE_SKIP_LINE_RE.test(sanitized);
       const bracketKeyLine: boolean =
         pendingBracketKey && JS_SKIP_BRACKET_KEY_LINE_RE.test(rawContent);
+      const shorthandExprLine =
+        isAdded && hasShorthandObjectExpression(sanitized);
       const inShorthandObject = pendingObjectBraceDepth > 0;
       const shorthandMemberLine =
         inShorthandObject && JS_SKIP_SHORTHAND_MEMBER_RE.test(sanitized);
@@ -2136,6 +2349,7 @@ export function detectAddedTestSkips(
         isAdded &&
         (bracketKeyLine ||
           bareSkipLine ||
+          shorthandExprLine ||
           (shorthandMemberLine && !pendingParenObject) ||
           (prevTestRoot && PENDING_ROOT_SKIP_RE.test(sanitized)) ||
           (prevTestContext && PENDING_CONTEXT_SKIP_RE.test(sanitized)) ||
@@ -2202,11 +2416,17 @@ export function detectAddedTestSkips(
         }
       }
       if (pendingParenObject && pendingObjectBraceDepth === 0) {
-        if (
-          pendingParenShorthandHit &&
-          !/\}\s*(?:[=:][^)]*)?\)\s*(?::[^;\n]*)?=>/.test(sanitized)
-        ) {
-          hits.add('js_ts_test_skip');
+        if (pendingParenShorthandHit) {
+          if (
+            /\}\s*(?:[=:][^)]*)?\)+\s*(?::[^;\n]*)?(?:=>|\{)/.test(sanitized)
+          ) {
+            // Destructuring parameter or method signature; not an options object.
+          } else if (/^\s*\}\s*\)*\s*$/.test(sanitized)) {
+            pendingParenAwaitArrow = true;
+            pendingParenAwaitHit = true;
+          } else {
+            hits.add('js_ts_test_skip');
+          }
         }
         pendingParenObject = false;
         pendingParenShorthandHit = false;
