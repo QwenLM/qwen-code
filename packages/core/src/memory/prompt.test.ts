@@ -93,16 +93,13 @@ describe('managed auto-memory prompt helpers', () => {
     expect(prompt).toContain('One-off execution or run outcomes');
     expect(prompt).toContain('project/*_YYYYMMDD.md');
     expect(prompt).toContain(
-      'update the existing topic file in place instead of creating a dated sibling file',
+      'update an existing topic file in place when an initiative or decision advances instead of creating a dated or versioned sibling file',
     );
     expect(prompt).toContain(
-      'never spawn dated or revision-suffixed sibling files',
+      'never save workspace-bound facts in user memory.',
     );
     expect(prompt).toContain(
-      'Never save workspace-bound operational facts in user memory.',
-    );
-    expect(prompt).toContain(
-      'workspace-bound operational rule (e.g., project-specific node IDs, workspace IDs, or workspace-only workflows)',
+      'workspace-bound operational rules (e.g., project-specific node IDs, workspace IDs, or workspace-only workflows)',
     );
   });
 
@@ -1332,7 +1329,7 @@ describe("the main session's resident auto-memory policy", () => {
     ],
     [
       'workspace-bound operational rules stay in PROJECT',
-      'workspace-bound operational rules (node/workspace IDs, workspace-only workflows)',
+      'or workspace-bound operational rules.',
     ],
     ['absolute dates', 'Convert relative dates to absolute ones'],
     ['the reference scope', 'PROJECT, or USER for personal resources'],
