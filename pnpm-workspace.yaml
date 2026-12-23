@@ -169,4 +169,4 @@ minimumReleaseAgeExclude:
 
 patchedDependencies:
   # Use .diff so patch-package does not also try to apply this pnpm patch.
-  mailparser@3.9.28: patches/mailparser@3.9.28.diff
+  mailparser@3.9.28: 'patches/mailparser@3.9.28.diff'
