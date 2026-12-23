@@ -14,19 +14,20 @@ The supplied figures give four interaction cues. Figure 1 shows a compact input 
 
 ```mermaid
 flowchart TD
-  Click["Click Open Skydive"] --> Check{"Vision model available?"}
-  Check -->|"No"| Setup["Open model settings"]
+  Click["Click Open Skydive"] --> Check{"Realtime WebRTC video model available?"}
+  Check -->|"No"| Setup["Open model settings or explicitly choose image mode"]
+  Setup -->|"Model available and mode selected"| Explain
   Check -->|"Yes"| Explain["Native consent explains screen and microphone access"]
   Explain --> Screen{"User allows capture and selects displays?"}
   Screen -->|"No"| Block["Stay in setup with retry and close"]
   Screen -->|"Yes"| Mic{"Microphone allowed?"}
-  Mic -->|"Yes"| Scope["Confirm sharing, actions, and data destination"]
+  Mic -->|"Yes"| Scope["Confirm sharing, actions, media type, and recipients"]
   Mic -->|"No or skipped"| ScopeText["Confirm the same scope in text mode"]
   Scope --> Start["Open floating bar with microphone off"]
   ScopeText --> Start
 ```
 
-First-run setup lists **Screen Recording** and **Microphone** and guides the user through them in sequence. Screen capture is required for visible desktop collaboration. If denied, offer retry while capture and input remain off. If microphone access is denied, the user can continue by typing. Check previously granted permissions without repeatedly opening dialogs. The microphone starts off. A user press starts listening, and a second press stops it. If the selected route lacks enabled voice support, explain why and offer typing. Pause observation during native consent and OS prompts. Start the session only after the user confirms the scope and destination. Revoking screen capture pauses the session. Revoking microphone access stops listening and keeps typing available.
+First-run setup lists **Screen Recording** and **Microphone** and guides the user through them in sequence. Screen capture is required for visible desktop collaboration. If denied, offer retry while capture and input remain off. Default to a validated realtime WebRTC video model. Native consent lists the model and service that receive realtime video separately. Image mode requires an explicit choice and confirmation. If microphone access is denied, the user can continue by typing. Check previously granted permissions without repeatedly opening dialogs. The microphone starts off. A user press starts listening, and a second press stops it. If the selected route lacks enabled voice support, explain why and offer typing. Pause observation during native consent and OS prompts. Start the session only after the user confirms the scope and destination. Revoking screen capture pauses the session. Revoking microphone access stops listening and keeps typing available.
 
 | Platform | Native permission flow                                                                                                                                                                                                           |
 | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
