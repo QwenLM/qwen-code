@@ -38,6 +38,10 @@ import {
   type HeadPullRequestsSnapshot,
   type PullRequestHeadMatch,
 } from './github-prs-head.js';
+import {
+  extractOpinionatedReviewLogins,
+  summarizeUnresolvedReviewThreads,
+} from './github-prs-review-attribution.js';
 
 export {
   matchesPrHeadSpec,
@@ -4242,58 +4246,9 @@ function parseGhPrCommentActivityRecord(
   ) {
     const rawThreads = (threadsContainer as Record<string, unknown>)['nodes'];
     if (Array.isArray(rawThreads)) {
-      let count = 0;
-      const authorCounts = new Map<
-        string,
-        SessionPrUnresolvedReviewThreadAuthor
-      >();
-      for (const thread of rawThreads) {
-        if (thread === null || typeof thread !== 'object') continue;
-        const threadRecord = thread as Record<string, unknown>;
-        if (threadRecord['isResolved'] !== false) continue;
-        const firstComment = commentNodes(threadRecord['comments'])[0];
-        if (firstComment !== null && typeof firstComment === 'object') {
-          const commentRecord = firstComment as Record<string, unknown>;
-          const reviewNode = commentRecord['pullRequestReview'];
-          if (
-            reviewNode !== null &&
-            typeof reviewNode === 'object' &&
-            (reviewNode as Record<string, unknown>)['state'] === 'PENDING'
-          ) {
-            continue;
-          }
-          const authorNode = commentRecord['author'];
-          const rawLogin =
-            authorNode !== null && typeof authorNode === 'object'
-              ? (authorNode as Record<string, unknown>)['login']
-              : undefined;
-          if (typeof rawLogin === 'string' && !hasControlChar(rawLogin)) {
-            const login = sanitizeBoundedText(rawLogin, 100);
-            if (login.length > 0) {
-              const loginKey = login.toLowerCase();
-              const existing = authorCounts.get(loginKey);
-              if (existing) {
-                existing.author = login;
-                existing.count += 1;
-              } else {
-                authorCounts.set(loginKey, { author: login, count: 1 });
-              }
-            }
-          }
-        }
-        count += 1;
-      }
-      unresolvedReviewThreads = count;
-      if (count > 0 && authorCounts.size > 0) {
-        unresolvedReviewThreadAuthors = [...authorCounts.entries()]
-          .sort(([leftKey, left], [rightKey, right]) => {
-            if (left.count !== right.count) {
-              return right.count - left.count;
-            }
-            return leftKey.localeCompare(rightKey);
-          })
-          .map(([, entry]) => entry);
-      }
+      const summary = summarizeUnresolvedReviewThreads(rawThreads);
+      unresolvedReviewThreads = summary.unresolvedReviewThreads;
+      unresolvedReviewThreadAuthors = summary.unresolvedReviewThreadAuthors;
       const pageInfo = (threadsContainer as Record<string, unknown>)[
         'pageInfo'
       ];
@@ -4320,54 +4275,11 @@ function parseGhPrCommentActivityRecord(
       latestOpinionatedContainer as Record<string, unknown>
     )['nodes'];
     if (Array.isArray(rawOpinionated)) {
-      const extractOpinionatedLogins = (
-        targetState: 'APPROVED' | 'CHANGES_REQUESTED',
-      ): string[] => {
-        const byLoginKey = new Map<
-          string,
-          { login: string; submittedAtMs: number }
-        >();
-        for (const review of rawOpinionated) {
-          if (review === null || typeof review !== 'object') continue;
-          const reviewRecord = review as Record<string, unknown>;
-          if (reviewRecord['state'] !== targetState) continue;
-          const authorNode = reviewRecord['author'];
-          const rawLogin =
-            authorNode !== null && typeof authorNode === 'object'
-              ? (authorNode as Record<string, unknown>)['login']
-              : undefined;
-          if (typeof rawLogin !== 'string' || hasControlChar(rawLogin)) {
-            continue;
-          }
-          const login = sanitizeBoundedText(rawLogin, 100);
-          if (login.length === 0) {
-            continue;
-          }
-          const loginKey = login.toLowerCase();
-          const rawSubmittedAt = reviewRecord['submittedAt'];
-          const parsedMs =
-            typeof rawSubmittedAt === 'string' && rawSubmittedAt.length <= 64
-              ? Date.parse(rawSubmittedAt)
-              : Number.NaN;
-          const submittedAtMs = Number.isFinite(parsedMs)
-            ? parsedMs
-            : Number.NEGATIVE_INFINITY;
-          const existing = byLoginKey.get(loginKey);
-          if (!existing || submittedAtMs >= existing.submittedAtMs) {
-            byLoginKey.set(loginKey, { login, submittedAtMs });
-          }
-        }
-        return [...byLoginKey.entries()]
-          .sort(([leftKey, left], [rightKey, right]) => {
-            if (left.submittedAtMs !== right.submittedAtMs) {
-              return right.submittedAtMs > left.submittedAtMs ? 1 : -1;
-            }
-            return leftKey.localeCompare(rightKey);
-          })
-          .map(([, entry]) => entry.login);
-      };
-      approvedBy = extractOpinionatedLogins('APPROVED');
-      changesRequestedBy = extractOpinionatedLogins('CHANGES_REQUESTED');
+      approvedBy = extractOpinionatedReviewLogins(rawOpinionated, 'APPROVED');
+      changesRequestedBy = extractOpinionatedReviewLogins(
+        rawOpinionated,
+        'CHANGES_REQUESTED',
+      );
     }
   }
 
