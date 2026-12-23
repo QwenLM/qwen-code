@@ -85,6 +85,54 @@ describe('live-monitor-model', () => {
     expect(deriveLiveMonitorStatus({})).toBe('idle');
   });
 
+  it('counts and filters live tasks independently of the turn status', () => {
+    const cards = deriveLiveMonitorCards(
+      [
+        makeSession('mixed', {
+          hasActivePrompt: true,
+          hasRunningBackgroundTasks: true,
+        }),
+        makeSession('waiting', {
+          isWaitingForPermission: true,
+          hasRunningBackgroundTasks: true,
+        }),
+        makeSession('only', {
+          hasRunningBackgroundTasks: true,
+          hasActivePrompt: false,
+          pendingPromptCount: 0,
+          activeWorkState: 'active',
+        }),
+        makeSession('turn', {
+          backgroundTurn: {
+            kind: 'peer',
+            taskId: 'message',
+            turnId: 't',
+            startedAt: 1,
+          },
+        }),
+      ],
+      { standaloneLabel: 'Standalone' },
+    );
+    expect(summarizeLiveMonitorCounts(cards)).toMatchObject({
+      background: 3,
+      running: 1,
+    });
+    expect(cards.find((card) => card.sessionId === 'only')).toMatchObject({
+      status: 'background',
+      canCancel: false,
+    });
+    const filtered = filterLiveMonitorCards(cards, {
+      viewMode: 'background',
+      includeIdle: true,
+      searchQuery: '',
+    });
+    expect(filtered.map((card) => card.sessionId)).toEqual([
+      'waiting',
+      'mixed',
+      'only',
+    ]);
+  });
+
   it('computes queued prompt count without double-counting the active turn', () => {
     expect(
       deriveQueuedPromptCount({ hasActivePrompt: true, pendingPromptCount: 3 }),

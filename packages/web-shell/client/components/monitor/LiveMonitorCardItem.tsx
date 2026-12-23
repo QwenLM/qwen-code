@@ -4,7 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { memo } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
+import type { DaemonSessionTaskWithWorkflowStatus as Task } from '@qwen-code/sdk/daemon';
 import {
   AlertTriangleIcon,
   ArrowUpRightIcon,
@@ -21,6 +22,13 @@ import {
 import { useI18n } from '../../i18n';
 import { useSharedNow } from '../../hooks/useSharedNow';
 import { formatRelativeTime } from '../../utils/formatRelativeTime';
+import { useOptionalWorkspaceRuntime } from '../../utils/workspace-context';
+import {
+  cancelComposerTask,
+  formatComposerTaskDuration,
+  getComposerTaskTitle,
+  isBackgroundChipTask,
+} from '../composer/composerTaskHelpers';
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
 import { Checkbox } from '../ui/checkbox';
@@ -122,6 +130,189 @@ function StatusBadge({ status }: { status: LiveMonitorStatus }) {
         </span>
       );
   }
+}
+
+function CardTasks({ sessionId, now }: { sessionId: string; now: number }) {
+  const { t } = useI18n();
+  const client = useOptionalWorkspaceRuntime()?.client;
+  const [tasks, setTasks] = useState<
+    Task[] | 'loading' | 'stopping' | 'failed' | null
+  >(null);
+  const [confirming, setConfirming] = useState<Task>();
+  const [stopError, setStopError] = useState<string>();
+  const sequence = useRef(0);
+  useEffect(() => {
+    setTasks(null);
+    return () => {
+      sequence.current += 1;
+    };
+  }, [client, sessionId]);
+
+  if (!client) return null;
+  const expanded = tasks !== null;
+  const refresh = async (stop?: Task) => {
+    const request = ++sequence.current;
+    setConfirming(undefined);
+    setStopError(undefined);
+    setTasks(stop ? 'stopping' : 'loading');
+    if (stop) {
+      try {
+        await cancelComposerTask(
+          {
+            cancelTask: (id, kind) =>
+              client.sessionTaskCancel(sessionId, id, kind),
+          },
+          stop,
+        );
+      } catch (error) {
+        if (request !== sequence.current) return;
+        const code =
+          error instanceof Error && 'code' in error ? error.code : undefined;
+        setStopError(
+          code === 'not_running' || code === 'not_found'
+            ? 'tasks.alreadyStopped'
+            : 'tasks.cancelFailed',
+        );
+      }
+      if (request !== sequence.current) return;
+      setTasks('loading');
+    }
+    try {
+      const snapshot = await client.sessionWorkflowTasks(sessionId);
+      if (request !== sequence.current) return;
+      setTasks(
+        snapshot.sessionId !== sessionId
+          ? 'failed'
+          : snapshot.tasks.filter(
+              (task) =>
+                isBackgroundChipTask(task) &&
+                (task.status === 'running' || task.status === 'pausing') &&
+                !(task.kind === 'workflow' && task.isHistorical),
+            ),
+      );
+    } catch {
+      if (request === sequence.current) setTasks('failed');
+    }
+  };
+
+  return (
+    <>
+      <Button
+        type="button"
+        size="xs"
+        variant="outline"
+        className="min-h-11 sm:min-h-7"
+        aria-expanded={expanded}
+        disabled={tasks === 'stopping'}
+        data-testid="live-monitor-card-tasks-toggle"
+        onClick={() => {
+          if (!expanded) return void refresh();
+          sequence.current += 1;
+          setTasks(null);
+        }}
+      >
+        {t('tasks.title')}
+      </Button>
+      {expanded && (
+        <div
+          className="min-w-0 basis-full text-xs"
+          data-testid="live-monitor-card-tasks-panel"
+        >
+          {stopError && (
+            <p role="alert" data-testid="live-monitor-card-tasks-error">
+              {t(stopError)}
+            </p>
+          )}
+          {tasks === 'loading' || tasks === 'stopping' ? (
+            <p role="status" data-testid="live-monitor-card-tasks-loading">
+              {t(
+                tasks === 'stopping'
+                  ? 'monitor.card.stopping'
+                  : 'common.loading',
+              )}
+            </p>
+          ) : tasks === 'failed' ? (
+            <p role="alert" data-testid="live-monitor-card-tasks-load-error">
+              {t('common.failedToLoad')}
+            </p>
+          ) : tasks.length === 0 ? (
+            <p role="status" data-testid="live-monitor-card-tasks-empty">
+              {t('tasks.empty')}
+            </p>
+          ) : (
+            <ul data-testid="live-monitor-card-tasks-list">
+              {tasks.map((task) => {
+                const confirm = confirming === task;
+                const title = getComposerTaskTitle(task);
+                const duration = formatComposerTaskDuration(task, now);
+                return (
+                  <li
+                    key={`${task.kind}:${task.id}`}
+                    className="flex flex-wrap items-center gap-1"
+                    data-testid={`live-monitor-task-${task.id}`}
+                  >
+                    <span className="min-w-0 flex-1 wrap-anywhere">
+                      {t(
+                        task.kind === 'agent'
+                          ? 'common.agent'
+                          : `tasks.kind.${task.kind}`,
+                      )}
+                      : <bdi>{title}</bdi>
+                      {duration && (
+                        <span className="ms-1 whitespace-nowrap text-muted-foreground tabular-nums">
+                          · {duration}
+                        </span>
+                      )}
+                    </span>
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant={confirm ? 'destructive' : 'outline'}
+                      className="min-h-11 sm:min-h-7"
+                      data-testid={`live-monitor-task-${confirm ? 'confirm-stop' : 'stop'}-${task.id}`}
+                      onClick={() =>
+                        confirm ? void refresh(task) : setConfirming(task)
+                      }
+                    >
+                      {t(
+                        confirm
+                          ? 'tasks.action.confirmStop'
+                          : 'tasks.action.stop',
+                      )}
+                      <span className="sr-only">{title}</span>
+                    </Button>
+                    {confirm && (
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="ghost"
+                        className="min-h-11 sm:min-h-7"
+                        data-testid={`live-monitor-task-cancel-stop-${task.id}`}
+                        onClick={() => setConfirming(undefined)}
+                      >
+                        {t('common.cancel')}
+                      </Button>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+          <Button
+            type="button"
+            size="xs"
+            variant="ghost"
+            className="min-h-11 sm:min-h-7"
+            data-testid="live-monitor-card-tasks-refresh"
+            disabled={tasks === 'loading' || tasks === 'stopping'}
+            onClick={() => void refresh()}
+          >
+            {t('common.refresh')}
+          </Button>
+        </div>
+      )}
+    </>
+  );
 }
 
 export const LiveMonitorCardItem = memo(function LiveMonitorCardItem({
@@ -288,7 +479,11 @@ export const LiveMonitorCardItem = memo(function LiveMonitorCardItem({
               <SquareStopIcon className="size-3.5" aria-hidden="true" />
             )}
             <span>
-              {cancelling ? t('monitor.card.stopping') : t('monitor.card.stop')}
+              {cancelling
+                ? t('monitor.card.stopping')
+                : card.hasBackgroundTasks
+                  ? t('sessionsOverview.stopTurn')
+                  : t('monitor.card.stop')}
             </span>
           </Button>
         )}
@@ -305,6 +500,9 @@ export const LiveMonitorCardItem = memo(function LiveMonitorCardItem({
             <GitForkIcon className="size-3.5" aria-hidden="true" />
             <span>{t('monitor.card.lineage')}</span>
           </Button>
+        )}
+        {card.hasBackgroundTasks && (
+          <CardTasks sessionId={card.sessionId} now={now} />
         )}
       </div>
     </article>

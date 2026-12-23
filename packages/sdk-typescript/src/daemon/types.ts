@@ -983,6 +983,7 @@ export interface DaemonStatusReportSession {
   pendingPromptCount: number;
   pendingPermissionCount: number;
   hasActivePrompt: boolean;
+  hasRunningBackgroundTasks?: boolean;
   lastEventId: number;
   eventRingCount?: number;
   eventRingBytes?: number;
@@ -1506,6 +1507,9 @@ export interface DaemonStatusReport {
       activePrompts: number;
       pendingPrompts?: number;
       queuedPrompts?: number;
+      runningBackgroundTaskSessions?: number;
+      /** Subset of sessions with running background tasks and no active prompt. */
+      backgroundOnlySessions?: number;
       lastActivityAt: string | null;
       idleSinceMs: number | null;
     };

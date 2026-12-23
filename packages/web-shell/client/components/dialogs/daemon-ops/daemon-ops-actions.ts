@@ -74,13 +74,21 @@ export async function releaseDiagnosticsSession(
   client: DaemonOpsClient,
   session: Pick<
     DaemonStatusReportSession,
-    'sessionId' | 'workspaceCwd' | 'hasActivePrompt' | 'pendingPromptCount'
+    | 'sessionId'
+    | 'workspaceCwd'
+    | 'hasActivePrompt'
+    | 'pendingPromptCount'
+    | 'hasRunningBackgroundTasks'
   >,
   options: {
     invalidateWorkspace?: (workspaceCwd: string) => void;
   } = {},
 ): Promise<void> {
-  if (session.hasActivePrompt || session.pendingPromptCount > 0) {
+  if (
+    session.hasActivePrompt ||
+    session.pendingPromptCount > 0 ||
+    session.hasRunningBackgroundTasks
+  ) {
     throw new ReleaseRunningSessionError();
   }
   if (typeof client.closeSession !== 'function') {
