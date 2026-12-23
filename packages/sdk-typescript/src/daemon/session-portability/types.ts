@@ -28,3 +28,37 @@ export interface DaemonSessionBundleDownload {
   body: ReadableStream<Uint8Array>;
   summary: DaemonSessionBundleSummary;
 }
+
+export interface DaemonSessionImportItem {
+  /** Persist before sending and reuse after connection loss. */
+  operationId: string;
+  file: File;
+}
+
+export interface DaemonSessionImportOptions extends DaemonSessionBundleOptions {
+  idPolicy: 'preserve' | 'regenerate';
+}
+
+export interface DaemonSessionOperationArtifact {
+  artifactId: string;
+  title: string;
+  status: string;
+  relativePath?: string;
+  reason?: string;
+}
+
+export interface DaemonSessionOperationError {
+  code: string;
+  message: string;
+  retryable?: boolean;
+}
+
+export interface DaemonSessionImportResult {
+  operationId: string;
+  status: 'pending' | 'succeeded' | 'failed';
+  workspaceId?: string;
+  workspaceCwd?: string;
+  sessionId?: string;
+  artifacts?: DaemonSessionOperationArtifact[];
+  error?: DaemonSessionOperationError;
+}

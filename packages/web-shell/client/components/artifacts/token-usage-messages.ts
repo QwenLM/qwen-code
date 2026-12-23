@@ -226,6 +226,192 @@ export const TOKEN_USAGE_MESSAGES_EN: Record<string, TokenUsageMessage> = {
   'tokenUsage.history.modelChange': 'Model switch',
   'tokenUsage.history.jump': 'Go to turn',
 };
+export const TOKEN_USAGE_MESSAGES_JA: Record<string, TokenUsageMessage> = {
+  'contextUsage.accessibleUsage': (v) =>
+    `${v?.used} / ${v?.total} トークン使用`,
+  'contextUsage.viewInConversation':
+    'クリックすると会話内で内訳を表示できます。',
+  'tokenUsage.total': '合計トークン数',
+  'tokenUsage.avgLatency': '平均レイテンシ',
+  'tokenUsage.firstToken': '最初のトークン',
+  'tokenUsage.generation': '生成',
+  'tokenUsage.outputSpeed': '出力速度',
+  'tokenUsage.tokensPerSecond': (v) => `${v?.rate ?? ''}tok/s`,
+  'tokenUsage.cachedDetail': (v) =>
+    `キャッシュ: ${v?.count ?? 0} (${v?.percent ?? '0.0'}%)`,
+  'tokenUsage.input': '入力',
+  'tokenUsage.inputWithCacheRate': (v) =>
+    `${v?.count ?? 0} (キャッシュ率: ${v?.percent ?? '0.0'}%)`,
+  'tokenUsage.loadError': '使用量の読み込みに失敗しました。',
+  'tokenUsage.models': 'モデル別',
+  'tokenUsage.noData': 'このセッションにはまだ API 呼び出しがありません。',
+  'tokenUsage.open': 'セッションの使用量と時間',
+  'tokenUsage.output': '合計出力',
+  'tokenUsage.refresh': '更新',
+  'tokenUsage.retry': '再試行',
+  'tokenUsage.agents': 'エージェント別',
+  'tokenUsage.mainAgent': 'メインエージェント',
+  'timeline.title': '実行タイムライン',
+  'timeline.start': '開始',
+  'timeline.end': '終了',
+  'timeline.pin': '比較用にピン留め',
+  'timeline.zoom': '選択範囲にズーム',
+  'timeline.reset': 'リセット',
+  'timeline.selection': '選択',
+  'timeline.reference': '参照',
+  'timeline.elapsed': '経過時間',
+  'timeline.work': '累計作業',
+  'timeline.wait': '待機',
+  'timeline.model': 'モデル',
+  'timeline.tool': 'ツール',
+  'timeline.agent': 'エージェント',
+  'timeline.gap': '記録されたアクティビティはありません',
+  'timeline.summary': (v) => `${v?.spans ?? 0} スパン · ${v?.duration ?? ''}`,
+  'timeline.backgroundMemory': (v) =>
+    `バックグラウンドメモリ · ${v?.runs ?? 0} 回の実行 · ${v?.spans ?? 0} スパン`,
+  'timeline.truncated': 'タイムラインには最近の実行区間のみが表示されます。',
+  'timeline.note':
+    '作業時間はモデルとツールの時間を合算したもので、並列呼び出しや承認にかかる時間も含みます。明示的な待機は 1 回だけ計上され、作業時間と重なる場合があります。空白期間は不明です。',
+  'tokenUsage.thoughts': '推論',
+  'tokenUsage.title': '使用量と時間',
+  'tokenUsage.updatedAt': (v) => `更新: ${v?.time ?? ''}`,
+  'tokenUsage.successDetail': (v) =>
+    String(v?.failed ?? '0') === '0'
+      ? `すべて ${v?.requests ?? 0} 件のリクエストが成功`
+      : `${v?.failed} / ${v?.requests ?? 0} 件のリクエストが失敗`,
+  'tokenUsage.totalTime': '合計時間',
+  'tokenUsage.attributedTime': '割り当て時間',
+  'tokenUsage.tokens': 'トークン',
+  'tokenUsage.inputTotal': (v) => `入力: ${v?.count ?? 0}`,
+  'tokenUsage.time': '時間',
+  'tokenUsage.performance': 'モデル',
+  'tokenUsage.timeTotal': (v) => `${v?.duration ?? ''} 合計`,
+  'tokenUsage.attributedTimeTotal': (v) => `${v?.duration ?? ''} 割り当て済み`,
+  'tokenUsage.tokenComposition': (v) =>
+    `入力 ${v?.input ?? 0} (キャッシュ率: ${v?.percent ?? '0.0'}%) · 出力 ${v?.output ?? 0}`,
+  'tokenUsage.uncachedDetail': (v) =>
+    `キャッシュされていない入力: ${v?.count ?? 0}`,
+  'tokenUsage.unknownCacheInput': (v) =>
+    `入力（キャッシュ利用不可）: ${v?.count ?? 0}`,
+  'tokenUsage.outputDetail': (v) =>
+    `出力: ${v?.count ?? 0} (推論 ${v?.thoughts ?? 0})`,
+  'tokenUsage.rowCacheRate': (v) => `キャッシュ ${v?.percent ?? '0.0'}%`,
+  'tokenUsage.timeComposition': (v) =>
+    `API ${v?.api ?? '0.0'}% · ツール ${v?.tools ?? '0.0'}%`,
+  'tokenUsage.apiTime': (v) =>
+    `API ${v?.duration ?? ''} · ${v?.percent ?? '0.0'}%`,
+  'tokenUsage.toolTime': (v) =>
+    `ツール ${v?.duration ?? ''} · ${v?.percent ?? '0.0'}%`,
+  'tokenUsage.apiRequests': (v) => `API · ${v?.count ?? 0} 件のリクエスト`,
+  'tokenUsage.calls': (v) => `${v?.count ?? 0} 件の呼び出し`,
+  'tokenUsage.unsuccessfulCount': (v) => `${v?.count ?? 0}失敗`,
+  'tokenUsage.toolDetail': (v) =>
+    `${v?.name ?? ''} · 平均 ${v?.duration ?? ''} · ${v?.success ?? 0}/${v?.count ?? 0} 成功`,
+  'tokenUsage.fullToolDetail': (v) =>
+    `${v?.name ?? ''} · ${v?.duration ?? ''} 呼び出し 1 回あたりの平均 · ${v?.success ?? 0}/${v?.count ?? 0} 成功`,
+  'tokenUsage.showMore': (v) =>
+    `表示 ${v?.count ?? 0} 件 · ${v?.duration ?? ''}`,
+  'tokenUsage.showFewer': '表示件数を減らす',
+  'tokenUsage.approvalTimeNote':
+    'ツールの所要時間には承認待ちの時間が含まれます。',
+  'tokenUsage.executionOnlyTimeNote':
+    'ツールの所要時間は実行時間のみを計測し、承認待ちは含みません。',
+  'tokenUsage.toolTimingPartialNote':
+    'ツールの計測は、記録されたツール実行の一部のみを対象としています。',
+  'tokenUsage.excludedTime': '除外されたツール時間',
+  'tokenUsage.overlapTime': (v) => `重複: ${v?.duration ?? ''}`,
+  'tokenUsage.unallocatedTime': (v) => `未割り当て: ${v?.duration ?? ''}`,
+  'tokenUsage.overlapTimeNote':
+    '重複した時間は、ネストされたツール呼び出しや API 呼び出しにも表示されます。',
+  'tokenUsage.unallocatedTimeNote':
+    '未割り当ての時間には、他の項目で既にカウントされた作業や、合計に含まれていない作業が含まれる場合があります。',
+  'tokenUsage.cached': 'キャッシュ',
+  'tokenUsage.speedDetails': '速度のトレンド',
+  'tokenUsage.cacheHit': 'キャッシュヒット',
+  'tokenUsage.modelCount': (v) => `${v?.count ?? 0} 件のモデル`,
+  'tokenUsage.tools': 'ツール',
+  'tokenUsage.toolAverage': (v) => `平均 ${v?.duration ?? ''}`,
+  'tokenUsage.timedRequests': (v) =>
+    `${v?.count ?? 0} 件のタイムアウトリクエスト`,
+  'tokenUsage.trendWindow': (v) =>
+    `表示中: 直近 ${Number(v?.count ?? 0).toLocaleString('en-US')} 件の観測`,
+  'tokenUsage.trendTitle': '速度の推移',
+  'tokenUsage.trendMode': '速度メトリクス',
+  'tokenUsage.trendSeconds': '秒',
+  'tokenUsage.trendRange': '最新のイベントで終わる時間範囲',
+  'tokenUsage.trendAll': 'すべて',
+  'tokenUsage.effective': '実効速度',
+  'tokenUsage.generationSpeed': '生成速度',
+  'tokenUsage.previous': '前の期間との比較',
+  'tokenUsage.legacyTrend': 'レガシー: 生成のみ（≥100 ms）。',
+  'tokenUsage.timingLimit': (v) =>
+    `計測履歴が不完全な可能性があります (${v?.count ?? 0}/model). 比較は行われません。`,
+  'tokenUsage.failureLimit': (v) =>
+    `失敗履歴が不完全な可能性があります (${v?.count ?? 0}/model).`,
+  'tokenUsage.trendNote': (v) =>
+    `${v?.count ?? 0} ビンから最新まで · サンプルウィンドウ · × 失敗 · — データなし`,
+  'tokenUsage.trendTooltipHint':
+    'グラフをホバーまたはスクラブすると、バケットの詳細を確認できます。',
+  'tokenUsage.trendNoSamplesInBin': 'この区間にはサンプルがありません。',
+  'tokenUsage.trendFailure': (v) => `失敗 · ${v?.kind ?? ''}`,
+  'tokenUsage.trendTtftOnly': (v) => `最初のトークン ${v?.ttft ?? ''}`,
+  'tokenUsage.trendOutput': (v) =>
+    `${v?.count ?? 0} 出力トークン、所要 ${v?.duration ?? ''}`,
+  'tokenUsage.speedSpread': (v) =>
+    `p50 ${v?.p50 ?? ''} · p10–p90 ${v?.p10 ?? ''}–${v?.p90 ?? ''}tok/s`,
+  'tokenUsage.failuresByKind': (v) => `失敗: ${v?.kinds ?? ''}`,
+  'tokenUsage.unknown': '利用不可',
+  'tokenUsage.apiTimeOnly': 'API 時間',
+  'tokenUsage.toolTimeUnavailable':
+    'このバックエンドではツール時間を取得できません。',
+  'tokenUsage.allModels': 'すべてのモデル',
+  'tokenUsage.otherModels': 'その他のモデル',
+  'tokenUsage.otherTools': 'その他のツール',
+  'tokenUsage.timelineSetupQueue': 'セットアップとキュー',
+  'tokenUsage.timelineApprovalWait': '承認待ち',
+  'tokenUsage.timelineModelHook': 'フック呼び出し',
+  'tokenUsage.timelineModelCompression': 'コンテキスト圧縮',
+  'tokenUsage.timelineChildAgent': 'サブエージェント',
+  'tokenUsage.timelineWorkflow': 'ワークフロー',
+  'tokenUsage.cachedDetailMeasured': (v) =>
+    `キャッシュ: ${v?.count ?? 0} (${v?.percent ?? '0.0'}% / ${v?.measured ?? 0})`,
+  'tokenUsage.tokenCompositionPartialCache': (v) =>
+    `入力 ${v?.input ?? 0} (${v?.cached ?? 0} キャッシュ済み / ${v?.measured ?? 0} 計測済み、${v?.percent ?? '0.0'}%; ${v?.unknown ?? 0} キャッシュ利用不可) · 出力 ${v?.output ?? 0}`,
+  'tokenUsage.tokenCompositionNoCache': (v) =>
+    `入力 ${v?.input ?? 0} · 出力 ${v?.output ?? 0}`,
+  'tokenUsage.unavailable': 'このセッションでは使用量を取得できません。',
+  'tokenUsage.bar.turns': (v) =>
+    `${v?.count ?? 0} ${Number(v?.count) === 1 ? 'ターン' : 'ターン'}`,
+  'tokenUsage.bar.tokens': (v) => `${v?.count ?? 0}tok`,
+  'tokenUsage.bar.cacheHit': (v) => `${v?.percent ?? 0}% キャッシュヒット`,
+  'tokenUsage.bar.detailTokens': (v) =>
+    `合計 ${v?.total ?? 0} · 入力 ${v?.input ?? 0} (キャッシュ ${v?.cached ?? 0}） · 出力 ${v?.output ?? 0}`,
+  'tokenUsage.bar.speedRecentEffective': (v) =>
+    `${v?.model ? `${v.model} · ` : ''}最近 ${v?.count ?? 0} ${Number(v?.count) === 1 ? 'メインリクエスト' : 'メインリクエスト'} (TTFT を含む): ${v?.speed ?? ''}`,
+  'tokenUsage.bar.speedRecentGeneration': (v) =>
+    `${v?.model ? `${v.model} · ` : ''}最近 ${v?.count ?? 0} ${Number(v?.count) === 1 ? 'メインリクエスト' : 'メインリクエスト'} (生成のみ): ${v?.speed ?? ''}`,
+  'tokenUsage.bar.speedModelEffective': (v) =>
+    `${v?.model ? `${v.model} · ` : ''}モデル累計 (TTFT を含む): ${v?.speed ?? ''}`,
+  'tokenUsage.bar.speedModelGeneration': (v) =>
+    `${v?.model ? `${v.model} · ` : ''}モデル累計 (生成のみ): ${v?.speed ?? ''}`,
+  'tokenUsage.bar.speedGenDetail': (v) => `生成 ${v?.speed ?? ''}`,
+  'tokenUsage.bar.speedSessionAvg': (v) => `セッション平均 ${v?.speed ?? ''}`,
+  'tokenUsage.history.title': 'ライブ履歴 · 1 分',
+  'tokenUsage.history.minutesSection': '分別',
+  'tokenUsage.history.cache': 'キャッシュヒット',
+  'tokenUsage.history.context': '最終入力',
+  'tokenUsage.history.avg': '平均',
+  'tokenUsage.history.requests': '呼び出し',
+  'tokenUsage.history.errors': 'エラー',
+  'tokenUsage.history.tools': 'ツール',
+  'tokenUsage.history.turns': 'ユーザーターン数',
+  'tokenUsage.history.slow': '最も遅い',
+  'tokenUsage.history.truncated': '古いデータは省略されています',
+  'tokenUsage.history.retry': '再試行',
+  'tokenUsage.history.compression': '圧縮',
+  'tokenUsage.history.modelChange': 'モデル切り替え',
+  'tokenUsage.history.jump': 'ターンへ移動',
+};
 
 export const TOKEN_USAGE_MESSAGES_ZH: Record<string, TokenUsageMessage> = {
   'contextUsage.accessibleUsage': (v) => `已用 ${v?.used} / ${v?.total} tokens`,

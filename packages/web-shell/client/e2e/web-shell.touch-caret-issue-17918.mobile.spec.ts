@@ -510,7 +510,13 @@ const nativeTrackTest = test.extend({
     });
     const context = await browser.newContext();
     try {
-      await providePage(await context.newPage());
+      const page = await context.newPage();
+      await page.addInitScript(() => {
+        if (typeof performance.setResourceTimingBufferSize === 'function') {
+          performance.setResourceTimingBufferSize(2000);
+        }
+      });
+      await providePage(page);
     } finally {
       await browser.close();
     }

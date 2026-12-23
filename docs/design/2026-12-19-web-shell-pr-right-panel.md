@@ -1,8 +1,8 @@
-# Web Shell PR Right Panel & Discussion Timeline (S1–S2)
+# Web Shell PR Right Panel, Discussion Timeline & Per-File Diff (S1–S3)
 
 [中文版本](./2026-12-19-web-shell-pr-right-panel.zh-CN.md)
 
-Status: Implemented locally on `feat/web-shell-pr-right-panel` (S1 + S2; S3 diff viewing deferred as follow-up).
+Status: S1–S2 merged on `main` (PR #21477); S3 per-file unified diff viewing implemented locally on `feat/web-shell-pr-right-panel-s3-diff`.
 
 ## Background & Motivation
 
@@ -11,7 +11,7 @@ Web Shell already ships a multi-tab right-panel shell (`RightPanelShell` / `Arti
 1. **Modal-only PR inspection**: `GitHubPrDetailView` / `PrDecisionConsole` lived exclusively inside `GitHubPrsDialog`, covering the chat and making side-by-side discussion impossible.
 2. **Truncated discussion & no chat back-link**: `github-pr-decision.ts` returned at most 10 plain-text comment excerpts (`<=400` chars) with no Markdown rendering, no inline `reviewThreads`, no in-place comment posting, and no one-click way to quote a PR comment or automation report back into the chat composer.
 
-## Goals (S1 + S2)
+## Goals (S1–S3)
 
 - **S1 (Right-panel `pr` tab & entry points)**:
   - Add a deduplicated, persisted `kind: 'pr'` tab to `ArtifactPanel` backed by `RightPanelShell` (desktop split dock + mobile drawer).
@@ -24,24 +24,28 @@ Web Shell already ships a multi-tab right-panel shell (`RightPanelShell` / `Arti
     - `POST /workspaces/:workspace/github/prs/:number/comments` — strict JSON-key allowlisted issue comment creation via `gh api --method POST ... -f body=...`, invalidating discussion, decision, report, and PR list caches on success.
   - Render Markdown comments in `PrDiscussionTimeline` with automatic clamping (`>10` lines or `>650` chars) + `Expand`/`Collapse`, filter pills (`All` / `Unresolved threads` / `Comments & reviews`), `#fragment` auto-expand/highlight, `Load older comments`, inline comment composer (`Cmd/Ctrl+Enter`), and graceful fallback to `decision` excerpts on older daemons.
   - Provide **`Add to chat`** actions on PR description, comments, review threads, automation reports, and changed files that insert a bounded Markdown quote into the chat composer and focus it (closing the floating drawer on mobile or exiting fullscreen on desktop).
+- **S3 (On-demand per-file unified diff viewing in `Changes`)**:
+  - Introduce daemon capability `workspace_github_pr_file_diff` with a workspace-scoped route `GET /workspaces/:workspace/github/prs/:number/files/diff?path=<repo-relative-path>[&headSha=...][&refresh=1][&repo=...][&cwd=...][&sessionId=...]` that loads one changed file's bounded unified diff patch (up to 128 KiB per file, truncated on newline boundaries) on demand via paginated GitHub REST `/repos/{owner}/{repo}/pulls/{number}/files` (capped at 10 pages / 1,000 files).
+  - Keep `Changes` initial file listing lightweight without bundling patches upfront; cache paginated REST file diffs per PR in a bounded LRU + byte-budget cache (60s TTL, max 16 PRs, 4 MiB total, 1.5 MiB per PR) with in-flight coalescing, disconnect abort, and synchronized invalidation on `invalidatePrsCache`, PR mutations, `refresh=1`, or `headSha` changes.
+  - Render expandable per-file unified diffs in `PrPanelFileDiff` reusing `parseUnifiedDiff`, preserving existing status badges, paths, `+N −M`, search filtering, and sibling `Add to chat` actions without accidental toggles; keep horizontal diff scrolling strictly contained inside the diff viewport (`0px` page overflow on desktop and 390px mobile); surface binary/empty, pure rename, GitHub-omitted/truncated large diff notices with safe GitHub links, errors/retries, and `headSha` mismatch guards.
+  - Gracefully degrade to the existing plain changed-file list on older daemons lacking `workspace_github_pr_file_diff` without issuing 404 requests.
 
 ## Architecture & Key Decisions
 
 1. **Zero-daemon boundary for shared chat surfaces**:
-   - `pr-link.ts`, `pr-tab-persistence.ts`, and `pr-add-to-chat.ts` have zero imports from `@qwen-code/sdk/daemon` or `daemon-react-sdk`, preserving `managed-host` and read-only transcript bundle isolation.
+   - `pr-link.ts`, `pr-tab-persistence.ts`, `pr-add-to-chat.ts`, `pr-file-diff-types.ts`, and `PrPanelFileDiff.tsx` have zero imports from `@qwen-code/sdk/daemon` or `daemon-react-sdk`, preserving `managed-host` and read-only transcript bundle isolation.
    - `pr-panel-messages.ts` provides 5 locales (`en`, `zh-CN`, `zh-TW`, `ru`, `ar`) paired with `pr-panel-messages.transcript-stub.ts` aliased in `vite.lib.config.ts`.
 2. **File-size ratchet discipline**:
-   - `App.tsx` and `ArtifactPanel.tsx` are above the 5,000-line hard ratchet threshold (`<= +30` net lines). All tab host logic, SDK wiring, and context providers live in sibling modules under `packages/web-shell/client/components/pr-panel/` (`PrPanelTabHost.tsx`, `use-pr-panel-integration.tsx`, `PrPanelSections.tsx`), keeping both host edits well under budget and every new file below 2,000 lines.
+   - `App.tsx` and `ArtifactPanel.tsx` are above the 5,000-line hard ratchet threshold (`<= +30` net lines), and `packages/core/src/utils/github-prs.ts` approaches 5,000 lines. All tab host logic, SDK wiring, context providers, and S3 diff loading/rendering live in dedicated sibling modules (`packages/core/src/utils/github-pr-file-diff.ts`, `packages/serve/src/routes/workspace-github-pr-file-diff.ts`, `packages/sdk-typescript/src/daemon/workspace-pr-file-diff*.ts`, and `packages/web-shell/client/components/pr-panel/PrPanelFileDiff.tsx`), keeping every host edit minimal and every new file well below 2,000 lines.
 3. **GitHub API quota discipline**:
-   - Zero prefetching of PR links in chat messages; discussion loads only when a PR tab opens, and `Changes` files load lazily only when switching to the `Changes` section.
-   - Cross-repo PR links propagate their parsed `[host/]owner/repo` slug through `decision`, `discussion`, `comments`, `files`, and all maintainer mutation selectors, guarded by the workspace host allowlist (`isAllowedPrSelectorHost`).
+   - Zero prefetching of PR links in chat messages; discussion loads only when a PR tab opens, `Changes` files load lazily only when switching to `Changes`, and per-file unified diffs load only when the user expands a file row (subsequent files whose REST page is already cached hit the daemon's bounded PR page cache with zero extra GitHub API calls; files on later pages resume pagination from the cached page frontier, still capped at 10 pages).
+   - Cross-repo PR links propagate their parsed `[host/]owner/repo` slug through `decision`, `discussion`, `comments`, `files`, `files/diff`, and all maintainer mutation selectors, guarded by the workspace host allowlist (`isAllowedPrSelectorHost`).
 4. **Route ownership & trust boundaries**:
-   - Both new daemon routes are `selected-runtime` scoped (`resolveWorkspaceRuntimeFromParam` + `requireTrustedWorkspaceRuntime` + `generationGuard?.assertOpen()`), never falling back to the primary runtime.
-   - `workspace_github_pr_discussion` is classified `NO_MANAGED_EQUIVALENT` in `capability-parity.ts`.
+   - All PR discussion and file-diff daemon routes are `selected-runtime` scoped (`resolveWorkspaceRuntimeFromParam` + `requireTrustedWorkspaceRuntime` + `generationGuard?.assertOpen()`), never falling back to the primary runtime.
+   - `workspace_github_pr_discussion` and `workspace_github_pr_file_diff` are classified `NO_MANAGED_EQUIVALENT` in `capability-parity.ts`.
 
 ## Non-Goals (Deferred)
 
-- **S3**: Per-file unified diff patch loading & rendering in the `Changes` tab (current S1+S2 `Changes` tab shows the lazy-loaded changed-file list with search and `Add to chat`).
 - **S4**: Emoji reactions, inline review-thread replies/resolve mutations.
 
 ## Acceptance Criteria
@@ -49,6 +53,6 @@ Web Shell already ships a multi-tab right-panel shell (`RightPanelShell` / `Arti
 - Clicking a GitHub PR link in chat opens the PR in the right panel without leaving the session; `Cmd/Ctrl+Click`, read-only transcript mode, and Managed mode remain standard external links.
 - Opening the same PR again deduplicates by `(repo, number)` and updates section/fragment in place; live PR title and state sync to the right-panel tab strip.
 - `Summary` displays full Markdown comments (long items collapsed with `Expand`), unresolved review threads, automation reports, and a working bottom comment box; older daemons gracefully fall back to `decision` excerpts.
-- `Add to chat` inserts a bounded Markdown quote into the composer and focuses it across desktop docked and mobile drawer layouts.
-- `Changes` does not fetch PR files until selected and forwards `repo` on cross-repo PRs.
+- `Add to chat` inserts a bounded Markdown quote into the composer and focuses it across desktop docked and mobile drawer layouts; clicking `Add to chat` on a file row never toggles diff expansion.
+- `Changes` does not fetch PR files until selected, does not fetch per-file patches until a file row is expanded, forwards `repo` and `headSha` on cross-repo PRs, invalidates stale diffs on refresh/`headSha` changes/mutations, keeps horizontal diff scrolling strictly inside the diff viewport (`0px` page overflow on desktop and 390px mobile), and degrades cleanly on older daemons without `workspace_github_pr_file_diff`.
 - All packages build, typecheck, lint, pass `ts-file-size-ratchet.mjs`, preserve managed-host/transcript zero-leakage invariants, and pass unit + real Chromium E2E tests.
