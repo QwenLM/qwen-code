@@ -4961,6 +4961,7 @@ jobs:
           proxy_port_file="${PROXY_STATE_DIR}/port"
           proxy_pid=''
           decoy_dir=''
+          acl_ancestors=()
           agent_log_dir="$(mktemp -d "${RUNNER_TEMP}/qwen-resolve-logs.XXXXXX")"
           QWEN_HOME="${RUNNER_TEMP:?}/qwen-resolve-home"
           cleanup() {
@@ -4975,6 +4976,9 @@ jobs:
             fi
             sudo -n chown -R "${runner_uid}:${runner_gid}" "$GITHUB_WORKSPACE" "${WORKDIR}" 2>/dev/null || true
             sudo -n chmod -R u+rwX "$GITHUB_WORKSPACE" "${WORKDIR}" 2>/dev/null || true
+            for ancestor in ${acl_ancestors[@]+"${acl_ancestors[@]}"}; do
+              sudo -n setfacl -x u:resolve-agent -- "$ancestor" 2>/dev/null || true
+            done
             if [ -d "${agent_log_dir}" ] && [ -d "${WORKDIR}" ]; then
               rm -rf -- "${WORKDIR}/agent.stream-json.log" "${WORKDIR}/agent.stderr.log" 2>/dev/null || true
               cp -f "${agent_log_dir}/agent.stream-json.log" "${WORKDIR}/agent.stream-json.log" 2>/dev/null || true
@@ -5054,8 +5058,13 @@ jobs:
           # parsing early. Nothing credentialed follows in this job; the
           # publish job starts from a clean runner (see the settings block).
           decoy_dir="$(mktemp -d "${RUNNER_TEMP}/qwen-resolve-decoy.XXXXXX")"
+          # Traversal for resolve-agent alone: a per-UID ACL entry that cleanup
+          # removes again. Opening the mode bits to "other" would hand every
+          # local UID a path into the runner's home, work tree and temp dir.
           for ancestor in "$HOME" "$(dirname "$GITHUB_WORKSPACE")" "$(dirname "$(dirname "$GITHUB_WORKSPACE")")" "$RUNNER_TEMP"; do
-            [ -d "$ancestor" ] && sudo -n chmod o+x "$ancestor"
+            [ -d "$ancestor" ] || continue
+            sudo -n setfacl -m u:resolve-agent:x -- "$ancestor"
+            acl_ancestors+=("$ancestor")
           done
           sudo -n chown -R resolve-agent:resolve-agent "$GITHUB_WORKSPACE" "${WORKDIR}" "$QWEN_HOME" "$decoy_dir"
           if ! sudo -n /usr/sbin/runuser -u resolve-agent -- env -i HOME=/home/resolve-agent PATH="$PATH" git rev-parse --is-inside-work-tree > /dev/null; then

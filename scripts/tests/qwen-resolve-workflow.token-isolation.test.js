@@ -188,4 +188,25 @@ describe('qwen-code-pr-review.yml resolve-pr credential isolation', () => {
     expect(discardStep.run).toContain('qwen-resolve-proxy.');
     expect(discardStep.run).toContain('qwen-resolve-proxy-script.');
   });
+
+  it('scopes resolve-agent ancestor traversal to its UID and revokes it in cleanup', () => {
+    const agentStep = resolveJob.steps.find(
+      (s) => s.id === 'resolve_conflicts',
+    );
+    const run = agentStep.run;
+    const cleanupStart = run.indexOf('cleanup() {');
+    const trapIdx = run.indexOf('trap cleanup EXIT');
+    expect(cleanupStart).toBeGreaterThan(-1);
+    expect(trapIdx).toBeGreaterThan(cleanupStart);
+    const cleanup = run.slice(cleanupStart, trapIdx);
+
+    expect(run).toContain('setfacl -m u:resolve-agent:x');
+    expect(run).toContain('acl_ancestors+=("$ancestor")');
+    expect(cleanup).toContain('setfacl -x u:resolve-agent');
+    expect(cleanup).toContain('"${acl_ancestors[@]}"');
+    expect(
+      run,
+      'ancestor traversal must stay UID-scoped (ACL), not a world mode bit',
+    ).not.toContain('chmod o+x');
+  });
 });
