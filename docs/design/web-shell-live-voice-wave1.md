@@ -14,7 +14,8 @@ every second.
 Keep the existing single host, routes, permission checks, and call history.
 The change is limited to Live and its translations in
 `packages/web-shell/client/`. It does not bind project chats, change server
-ownership, automatically reconnect, or change dictation.
+ownership, automatically reconnect, or change dictation. Two-way captions are
+a separate follow-up and are not part of this change.
 
 ## Decisions
 
