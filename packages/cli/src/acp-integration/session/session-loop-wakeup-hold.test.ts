@@ -199,4 +199,33 @@ describe('Session LoopWakeup active-work holds', () => {
     expect(session.isIdle()).toBe(false);
     scheduler.stop();
   });
+
+  it('reports active work when a wakeup queues behind a running prompt', async () => {
+    const { getChanges } = createReportingSession();
+    const scheduler = new CronScheduler();
+    mockConfig.isCronEnabled = vi.fn().mockReturnValue(true);
+    mockConfig.getCronScheduler = vi.fn().mockReturnValue(scheduler);
+    const wakeup = scheduler.scheduleWakeup(60, 'queued wakeup');
+    const startSpy = vi.spyOn(scheduler, 'start');
+    session.startCronScheduler();
+    await vi.waitFor(() => {
+      expect(startSpy).toHaveBeenCalledOnce();
+    });
+    const internal = session as unknown as {
+      pendingPrompt: AbortController | null;
+      cronQueue: unknown[];
+    };
+    internal.pendingPrompt = new AbortController();
+
+    const changesBeforeFire = getChanges();
+    scheduler.tick(new Date(wakeup.scheduledFor));
+    await vi.waitFor(() => {
+      expect(internal.cronQueue).toHaveLength(1);
+    });
+
+    expect(scheduler.hasPendingWakeups).toBe(false);
+    expect(session.collectActiveWorkHolds()).toContainEqual(loopHold);
+    expect(getChanges()).toBeGreaterThan(changesBeforeFire);
+    scheduler.stop();
+  });
 });

@@ -1371,19 +1371,20 @@ describePOSIX('qwen serve — unattended prompt replay', () => {
     expect(accepted).toBeDefined();
     if (!accepted) return;
 
+    // The request that carries the tool call back: the turn went on by itself.
     await expect
       .poll(
         () =>
           fakeServer.requests
             .slice(requestStart)
-            .filter((request) =>
+            .some((request) =>
               JSON.stringify(request.body['messages'] ?? []).includes(
-                todoMarker,
+                `${todoMarker}-item`,
               ),
-            ).length,
+            ),
         { timeout: 30_000 },
       )
-      .toBe(2);
+      .toBe(true);
 
     const events: DaemonEvent[] = [];
     const ac = new AbortController();
@@ -1397,7 +1398,7 @@ describePOSIX('qwen serve — unattended prompt replay', () => {
     ac.abort();
 
     const replayed = JSON.stringify(events);
-    expect(replayed).toContain('todo_write');
+    expect(replayed).toContain('Keep this item unfinished');
     expect(replayed).toContain('The test Todo remains unfinished.');
     expect(events.at(-1)?.type).toBe('turn_complete');
   }, 60_000);
