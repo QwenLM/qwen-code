@@ -37,6 +37,10 @@ import {
   buildReplyQuoteSearchMatch,
   type ReplyQuote,
 } from '../utils/reply-quote.js';
+import {
+  ReplyQuoteBridgeContext,
+  type ReplyQuoteScrollHandle,
+} from '../components/reply-quote-bridge.js';
 import type { QuestionAnswer, SessionChatController } from './contract.js';
 import styles from './ChatSurface.module.css';
 
@@ -258,6 +262,7 @@ export function ChatSurface({
 }: ChatSurfaceProps) {
   const { t } = useI18n();
   const internalTranscriptRef = useRef<MessageListHandle | null>(null);
+  const registeredScrollHandleRef = useRef<ReplyQuoteScrollHandle | null>(null);
   const internalComposerRef = useRef<EditorHandle | null>(null);
   const boundTranscriptRef = useCallback(
     (handle: MessageListHandle | null) => {
@@ -265,6 +270,12 @@ export function ChatSurface({
       assignRef(transcriptRef, handle);
     },
     [transcriptRef],
+  );
+  const registerScrollHandle = useCallback(
+    (handle: ReplyQuoteScrollHandle | null) => {
+      registeredScrollHandleRef.current = handle;
+    },
+    [],
   );
   const boundComposerRef = useCallback(
     (handle: EditorHandle | null) => {
@@ -282,8 +293,10 @@ export function ChatSurface({
   }, []);
   const handleLocateReplyQuote = useCallback(
     (quote: ReplyQuote) => {
+      const target =
+        internalTranscriptRef.current ?? registeredScrollHandleRef.current;
       const located =
-        internalTranscriptRef.current?.scrollToMessage(
+        target?.scrollToMessage(
           quote.messageId,
           undefined,
           buildReplyQuoteSearchMatch(quote),
@@ -310,6 +323,19 @@ export function ChatSurface({
   );
   const canQuoteIntoComposer =
     composerVisible && composerEditorVisible && !composerProps?.disabled;
+  const replyQuoteBridge = useMemo(
+    () => ({
+      onQuoteReply: canQuoteIntoComposer ? handleQuoteReply : undefined,
+      onLocateReplyQuote: handleLocateReplyQuote,
+      registerScrollHandle,
+    }),
+    [
+      canQuoteIntoComposer,
+      handleLocateReplyQuote,
+      handleQuoteReply,
+      registerScrollHandle,
+    ],
+  );
   const activeApproval = controller.pendingApprovals.find(
     (approval) => approval.status === 'pending',
   );
@@ -735,63 +761,65 @@ export function ChatSurface({
     footerStyle !== undefined;
 
   return (
-    <div
-      className={className ? `${styles.root} ${className}` : styles.root}
-      data-testid="chat-surface"
-    >
-      {header}
-      {transcriptContent !== undefined ? (
-        transcriptContent
-      ) : (
-        <div
-          className={
-            transcriptClassName
-              ? `${styles.transcript} ${transcriptClassName}`
-              : styles.transcript
-          }
-        >
-          {controller.transcriptState === 'error' ? (
-            transcriptError
-          ) : (
-            <TranscriptViewport
-              {...transcriptProps}
-              ref={boundTranscriptRef}
-              messages={[...controller.messages]}
-              onQuoteReply={
-                transcriptProps?.onQuoteReply ??
-                (canQuoteIntoComposer ? handleQuoteReply : undefined)
-              }
-              onLocateReplyQuote={
-                transcriptProps?.onLocateReplyQuote ?? handleLocateReplyQuote
-              }
-              pendingApproval={activeApproval?.request ?? null}
-              approvalOverlayActive={cardActive}
-              sessionViewportEnabled={sessionViewportEnabled}
-              loadingTranscript={controller.transcriptState === 'loading'}
-              isResponding={isRunning}
-              sessionKey={controller.sessionId}
-              hasOlderHistory={hasOlderHistory ?? controller.hasOlderHistory}
-              onLoadOlderHistory={loadOlder}
-              historyPaginationError={
-                historyPaginationError ?? controller.historyPaginationError
-              }
-              loadingOlderHistory={
-                loadingOlderHistory ?? controller.loadingOlderHistory
-              }
-              historyCapacityReached={
-                historyCapacityReached ?? controller.historyCapacityReached
-              }
-            />
-          )}
-        </div>
-      )}
-      {hasFooterWrapper ? (
-        <div ref={footerRef} style={footerStyle} className={footerClassName}>
-          {bottomContent}
-        </div>
-      ) : (
-        bottomContent
-      )}
-    </div>
+    <ReplyQuoteBridgeContext.Provider value={replyQuoteBridge}>
+      <div
+        className={className ? `${styles.root} ${className}` : styles.root}
+        data-testid="chat-surface"
+      >
+        {header}
+        {transcriptContent !== undefined ? (
+          transcriptContent
+        ) : (
+          <div
+            className={
+              transcriptClassName
+                ? `${styles.transcript} ${transcriptClassName}`
+                : styles.transcript
+            }
+          >
+            {controller.transcriptState === 'error' ? (
+              transcriptError
+            ) : (
+              <TranscriptViewport
+                {...transcriptProps}
+                ref={boundTranscriptRef}
+                messages={[...controller.messages]}
+                onQuoteReply={
+                  transcriptProps?.onQuoteReply ??
+                  (canQuoteIntoComposer ? handleQuoteReply : undefined)
+                }
+                onLocateReplyQuote={
+                  transcriptProps?.onLocateReplyQuote ?? handleLocateReplyQuote
+                }
+                pendingApproval={activeApproval?.request ?? null}
+                approvalOverlayActive={cardActive}
+                sessionViewportEnabled={sessionViewportEnabled}
+                loadingTranscript={controller.transcriptState === 'loading'}
+                isResponding={isRunning}
+                sessionKey={controller.sessionId}
+                hasOlderHistory={hasOlderHistory ?? controller.hasOlderHistory}
+                onLoadOlderHistory={loadOlder}
+                historyPaginationError={
+                  historyPaginationError ?? controller.historyPaginationError
+                }
+                loadingOlderHistory={
+                  loadingOlderHistory ?? controller.loadingOlderHistory
+                }
+                historyCapacityReached={
+                  historyCapacityReached ?? controller.historyCapacityReached
+                }
+              />
+            )}
+          </div>
+        )}
+        {hasFooterWrapper ? (
+          <div ref={footerRef} style={footerStyle} className={footerClassName}>
+            {bottomContent}
+          </div>
+        ) : (
+          bottomContent
+        )}
+      </div>
+    </ReplyQuoteBridgeContext.Provider>
   );
 }

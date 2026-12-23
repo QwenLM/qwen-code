@@ -7,6 +7,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createRef, forwardRef, useImperativeHandle } from 'react';
+import { useReplyQuoteMessageListBridge } from '../components/reply-quote-bridge.js';
 import type { MessageListHandle } from '../components/MessageList.js';
 import type { EditorHandle } from '../hooks/useComposerCore.js';
 import {
@@ -176,5 +177,47 @@ describe('ChatSurface reply-quote wiring', () => {
     expect(noticeHandler).toBeTypeOf('function');
     noticeHandler!('error', 'Too long');
     expect(onError).toHaveBeenCalledWith(expect.any(Error), 'Too long');
+  });
+
+  it('bridges selection quoting and locate across custom transcriptContent (App.tsx shape)', () => {
+    const customScroll = vi.fn(() => true);
+    let bridgedQuoteFn: ((q: ReplyQuote) => void) | undefined;
+    const quote = createReplyQuote({
+      messageId: 'assistant-custom',
+      text: 'Bridged excerpt',
+    })!;
+
+    function CustomMessageListConsumer() {
+      const { effectiveOnQuoteReply } = useReplyQuoteMessageListBridge(
+        undefined,
+        undefined,
+        customScroll,
+      );
+      bridgedQuoteFn = effectiveOnQuoteReply;
+      return <div data-testid="custom-transcript" />;
+    }
+
+    mountReact(
+      <ChatSurface
+        controller={fakeController()}
+        transcriptContent={<CustomMessageListConsumer />}
+      />,
+    );
+
+    expect(bridgedQuoteFn).toBeTypeOf('function');
+    bridgedQuoteFn!(quote);
+    expect(captured.addReplyQuote).toHaveBeenCalledWith(quote);
+
+    const onLocateFromEditor = captured.editor?.onLocateReplyQuote as
+      | ((q: ReplyQuote) => void)
+      | undefined;
+    expect(onLocateFromEditor).toBeTypeOf('function');
+    onLocateFromEditor!(quote);
+    expect(customScroll).toHaveBeenCalledWith(
+      'assistant-custom',
+      undefined,
+      buildReplyQuoteSearchMatch(quote),
+      undefined,
+    );
   });
 });

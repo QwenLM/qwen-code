@@ -83,10 +83,8 @@ import {
   splitStandaloneToolGroups,
 } from './messages/compactToolGroups';
 import { OpenTrajectoryScope } from '../trajectory/TrajectoryLink';
-import {
-  buildReplyQuoteSearchMatch,
-  type ReplyQuote,
-} from '../utils/reply-quote';
+import type { ReplyQuote } from '../utils/reply-quote';
+import { useReplyQuoteMessageListBridge } from './reply-quote-bridge';
 import type { ChatTarget } from '../trajectory/trajectory-links';
 import type { SessionContentGenerator } from './messages/AssistantMessage';
 import type { HookStatisticsTurn } from './messages/hook-statistics-context';
@@ -5972,18 +5970,12 @@ export const MessageList = memo(
       [cancelTranscriptBottomScrollFrames, setShouldFollow, expandContainer],
     );
 
-    const handleLocateReplyQuote = useCallback(
-      (q: ReplyQuote) => {
-        if (onLocateReplyQuote) return onLocateReplyQuote(q);
-        scrollToMessage(
-          q.messageId,
-          undefined,
-          buildReplyQuoteSearchMatch(q),
-          q.recordId ? [q.recordId] : undefined,
-        );
-      },
-      [onLocateReplyQuote, scrollToMessage],
-    );
+    const { effectiveOnQuoteReply, handleLocateReplyQuote } =
+      useReplyQuoteMessageListBridge(
+        onQuoteReply,
+        onLocateReplyQuote,
+        scrollToMessage,
+      );
 
     useImperativeHandle(
       ref,
@@ -7004,7 +6996,7 @@ export const MessageList = memo(
               }
               onSourceOpen={onSourceOpen}
               generateContent={generateContent}
-              onQuoteReply={onQuoteReply}
+              onQuoteReply={effectiveOnQuoteReply}
               onLocateReplyQuote={handleLocateReplyQuote}
             />
           );
@@ -7086,7 +7078,7 @@ export const MessageList = memo(
         sourcesByTurn,
         onSourceOpen,
         onError,
-        onQuoteReply,
+        effectiveOnQuoteReply,
         handleLocateReplyQuote,
       ],
     );
