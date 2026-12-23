@@ -503,6 +503,10 @@ import {
   type ServeAppLifecycleController,
 } from './serve-app-lifecycle.js';
 import {
+  createGeneratedUiPolicyNotifier,
+  mountGeneratedUiRoutes,
+} from './server/lazy-generated-ui.js';
+import {
   LiveProviderConfigError,
   readLiveVoiceConfiguration,
   resolveLiveProviderCredential,
@@ -1505,23 +1509,11 @@ export function createServeApp(
           : {}),
     });
   let serveSettingsVersion = 0;
-  const generatedUiPolicyListeners = new Set<() => void>();
-  const subscribeGeneratedUiPolicyChange = (listener: () => void) => {
-    generatedUiPolicyListeners.add(listener);
-    return () => {
-      generatedUiPolicyListeners.delete(listener);
-    };
-  };
+  const generatedUiPolicy = createGeneratedUiPolicyNotifier();
   const invalidateServeFeaturesCache = () => {
     serveSettingsVersion += 1;
     serveFeatures.invalidateServeFeaturesCache();
-    for (const listener of generatedUiPolicyListeners) {
-      try {
-        listener();
-      } catch {
-        // Policy subscribers must not break cache invalidation.
-      }
-    }
+    generatedUiPolicy.notify();
   };
   const getVoiceCacheVersion = () =>
     serveSettingsVersion + (deps.getVoiceCacheVersion?.() ?? 0);
@@ -3499,25 +3491,16 @@ export function createServeApp(
     sendBridgeError,
   });
   if (webShellDir && !sandboxed && !hostedHarness && !deps.managedLocalWeb) {
-    mountLazyRoutes(app, {
-      match: (req) =>
-        /^\/workspaces\/[^/]+\/generated-ui\/(?:runtime|usage|events)\/?$/i.test(
-          req.path,
-        ),
-      register: async (r) =>
-        (
-          await import('./routes/workspace-generated-ui.js')
-        ).registerWorkspaceGeneratedUi(r, {
-          workspaceRegistry,
-          trustedLoopbackMode,
-          daemonEnv: daemonEnvAtBoot,
-          modelEnv: deps.modelSelectionBaseEnv ?? daemonEnvAtBoot,
-          runtimeToken: opts.token,
-          strictGate: mutate({ strict: true }),
-          subscribePolicyChange: subscribeGeneratedUiPolicyChange,
-          sseAdmissionCaps,
-          serveAppLifecycle,
-        }),
+    mountGeneratedUiRoutes(app, {
+      workspaceRegistry,
+      trustedLoopbackMode,
+      daemonEnv: daemonEnvAtBoot,
+      modelEnv: deps.modelSelectionBaseEnv ?? daemonEnvAtBoot,
+      runtimeToken: opts.token,
+      strictGate: mutate({ strict: true }),
+      subscribePolicyChange: generatedUiPolicy.subscribe,
+      sseAdmissionCaps,
+      serveAppLifecycle,
     });
   }
   registerWorkspaceGitRoutes(app, {
