@@ -521,3 +521,110 @@ it('caches archiveProof across unchanged file stats and invalidates on write or 
     parseSpy.mockRestore();
   }
 });
+
+function nearCapacitySnapshotEntries() {
+  const make = (index: number, refLength: number) => {
+    const pad = (value: string) =>
+      (value + 'x'.repeat(refLength)).slice(0, refLength);
+    return {
+      executionId: randomUUID(),
+      actionId: randomUUID(),
+      kind: 'archive_session',
+      workspaceId: `w-${index}`,
+      sessionId: randomUUID(),
+      eventId: pad(`ee-${index}`),
+      eventVersion: pad(`vv-${index}`),
+      mergedEvents: Array.from({ length: 16 }, (_, j) => ({
+        eventId: pad(`e-${index}-${j}`),
+        eventVersion: pad(`v-${index}-${j}`),
+      })),
+      title: 'Archive',
+      status: 'succeeded',
+      executedAt: 1000,
+      canUndo: true,
+      source: 'autopilot',
+    };
+  };
+  return [
+    ...Array.from({ length: 111 }, (_, index) => make(index, 256)),
+    make(111, 225),
+  ];
+}
+
+it('pins the worst-case detail probe width at a compact candidate boundary', async () => {
+  const dir = fs.mkdtempSync(join(tmpdir(), 'inbox-capacity-probe-width-'));
+  dirs.push(dir);
+  const auditFilePath = join(dir, 'audit.json');
+  const runtime = { workspaceId: 'w-compact' };
+  fs.writeFileSync(
+    auditFilePath,
+    JSON.stringify({ version: 1, entries: nearCapacitySnapshotEntries() }),
+    { mode: 0o600 },
+  );
+  const archiveSession = vi.fn(async () => ({
+    ok: true as const,
+    maintenanceError: '\ud800'.repeat(200),
+  }));
+  const deps = bigDeps(auditFilePath, runtime, archiveSession);
+  const ex = createInboxActionExecutor(deps);
+  expect(ex.listAudit()).toHaveLength(112);
+  const candidate: InboxActionCandidate = {
+    actionId: 'a',
+    kind: 'archive_session',
+    workspaceId: runtime.workspaceId,
+    sessionId: 's',
+    eventId: 'e',
+    eventVersion: 'v',
+    source: 'autopilot',
+    title: 'Archive',
+    reason: 'Verified',
+    issuedAt: 10_000,
+  };
+  const reserve = vi.fn(() => true);
+  let error: unknown;
+  await ex.withTargetLock(
+    runtime.workspaceId,
+    candidate.sessionId,
+    candidate.actionId,
+    async (doArchive) => {
+      try {
+        await doArchive(candidate, reserve, () => {});
+      } catch (e) {
+        error = e;
+      }
+    },
+  );
+  expect(String(error)).toContain('Audit snapshot exceeds capacity');
+  expect(reserve).not.toHaveBeenCalled();
+  expect(archiveSession).not.toHaveBeenCalled();
+  expect(ex.listAudit()).toHaveLength(112);
+  expect(createInboxActionExecutor(deps).listAudit()).toHaveLength(112);
+});
+
+it('leaves in-memory history unchanged when a strict capacity write fails', async () => {
+  const dir = fs.mkdtempSync(join(tmpdir(), 'inbox-capacity-write-fail-'));
+  dirs.push(dir);
+  const auditFilePath = join(dir, 'audit.json');
+  const runtime = { workspaceId: 'w-compact' };
+  fs.writeFileSync(
+    auditFilePath,
+    JSON.stringify({ version: 1, entries: nearCapacitySnapshotEntries() }),
+    { mode: 0o600 },
+  );
+  const deps = bigDeps(auditFilePath, runtime, async () => ({
+    ok: true as const,
+  }));
+  const ex = createInboxActionExecutor(deps);
+  const before = ex.listAudit();
+  expect(before).toHaveLength(112);
+  fs.chmodSync(dir, 0o500);
+  try {
+    await expect(ex.undo(before[0]!.executionId)).rejects.toThrow();
+  } finally {
+    fs.chmodSync(dir, 0o700);
+  }
+  expect(ex.listAudit()).toHaveLength(112);
+  expect(
+    JSON.parse(fs.readFileSync(auditFilePath, 'utf8')).entries,
+  ).toHaveLength(112);
+});
