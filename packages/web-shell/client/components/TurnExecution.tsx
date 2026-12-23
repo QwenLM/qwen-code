@@ -644,7 +644,6 @@ export function TurnCollapseLabel({
       t,
       language,
     );
-  const isHtmlExport = typeof __QWEN_HTML_EXPORT__ !== 'undefined';
 
   const desktopTokenMetric = tokenMetricText(turnCollapse, t, true);
   const hasDesktopMetrics = Boolean(desktopTokenMetric || displayDuration);
@@ -666,8 +665,10 @@ export function TurnCollapseLabel({
           )}
         </span>
       )}
+      {/* Tested inline: through a variable, the export bundle keeps the
+          desktop branch and outgrows its size limit. */}
       {executionSummary &&
-        (isHtmlExport ? (
+        (typeof __QWEN_HTML_EXPORT__ !== 'undefined' ? (
           renderTurnExecutionSummary(executionSummary, true, false)
         ) : (
           <DesktopActions
@@ -706,7 +707,9 @@ export function TurnCollapseLabel({
   return (
     <span
       className={turnCollapseStyles.processedLabel}
-      title={isHtmlExport ? fallbackTitle : undefined}
+      title={
+        typeof __QWEN_HTML_EXPORT__ !== 'undefined' ? fallbackTitle : undefined
+      }
     >
       <span className={turnCollapseStyles.desktopPrimaryRow}>
         {desktopSummary}
