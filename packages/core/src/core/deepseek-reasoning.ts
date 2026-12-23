@@ -7,6 +7,7 @@
 import type { ContentGeneratorConfig } from './contentGenerator.js';
 import {
   clampReasoningEffort,
+  reasoningModelName,
   type ReasoningEffort,
 } from './reasoning-effort.js';
 import type { ResolvedReasoning } from './reasoning-overrides.js';
@@ -25,25 +26,21 @@ const LEGACY_MODELS = new Set([
   'deepseek-v4-flash-0731',
 ]);
 
-function stripModelNamespace(model: string | undefined): string {
-  return (model ?? '').toLowerCase().replace(/^.*\//, '').trim();
-}
-
 // The one case-insensitive choke point for the DeepSeek-V4 family: every id
 // under the prefix (dated snapshots and gateway aliases included) speaks the
 // same effort contract.
 function isDeepSeekV4Model(model: string | undefined): boolean {
-  return /^deepseek-v4/i.test(stripModelNamespace(model));
+  return /^deepseek-v4/i.test(model ?? '');
 }
 
 // Newer Flash aliases — the stable ids and any suffixed gateway alias under
 // the v4.1-flash prefix — share the official xhigh→high mapping. The legacy
 // deepseek-v4-flash id and the pro family keep the MaaS xhigh→max rule.
 function isNewerFlashAlias(model: string | undefined): boolean {
-  const normalized = stripModelNamespace(model);
+  const normalized = model?.toLowerCase() ?? '';
   return (
     (FLASH_MODELS.has(normalized) && normalized !== 'deepseek-v4-flash') ||
-    normalized.startsWith('deepseek-v4.1-flash')
+    reasoningModelName(normalized).startsWith('deepseek-v4.1-flash')
   );
 }
 
@@ -140,13 +137,14 @@ function getDeepSeekEndpoint(
 export function getBuiltinDeepSeekReasoning(
   config: Partial<ContentGeneratorConfig>,
 ): ResolvedReasoning | undefined {
-  const model = stripModelNamespace(config.model);
+  const raw = config.model?.toLowerCase() ?? '';
+  const model = reasoningModelName(raw);
   if (config.authType === AuthType.USE_ANTHROPIC) {
     // Never classify native api.anthropic.com (or unset/invalid baseUrl) as
     // DeepSeek: sending DeepSeek-only tiers like `max` to real Anthropic 400s.
     if (!isAnthropicNonNativeBaseUrl(config.baseUrl)) return undefined;
     const isOfficial = isDeepSeekOfficialBaseUrl(config.baseUrl);
-    if (!isDeepSeekV4Model(model) && !(isOfficial && FLASH_MODELS.has(model))) {
+    if (!isDeepSeekV4Model(model) && !(isOfficial && FLASH_MODELS.has(raw))) {
       return undefined;
     }
     return {
@@ -171,7 +169,7 @@ export function getBuiltinDeepSeekReasoning(
   if (
     config.authType !== AuthType.USE_OPENAI ||
     !endpoint ||
-    (!isDeepSeekV4Model(model) && !FLASH_MODELS.has(model))
+    (!isDeepSeekV4Model(model) && !FLASH_MODELS.has(raw))
   )
     return undefined;
   return {

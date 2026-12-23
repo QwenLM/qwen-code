@@ -27,6 +27,38 @@ const config: ContentGeneratorConfig = {
 
 describe('built-in DeepSeek reasoning', () => {
   it.each([
+    ['x/deepseek-v4-pro', 'max'],
+    ['deepseek-ai/DeepSeek-V4-Flash', 'max'],
+    ['vendor/deepseek-v4.1-flash-1017', 'high'],
+  ])('keeps the gateway contract and routing ID for %s', (model, expected) => {
+    const baseUrl = 'https://gateway.example/v1';
+    const route = { ...config, baseUrl, model };
+    expect(getBuiltinDeepSeekReasoning(route)).toEqual(
+      getBuiltinDeepSeekReasoning({ ...route, model: model.split('/')[1] }),
+    );
+    expect(
+      applyDeepSeekReasoningEffort(
+        { model, reasoning: { effort: 'xhigh' } },
+        baseUrl,
+      ),
+    ).toEqual({ model, reasoning_effort: expected });
+    expect(isDeepSeekEstablishedHost(maas, model)).toBe(false);
+  });
+
+  it('keeps the legacy Flash alias exact', () => {
+    const model = 'vendor/deepseek-flash';
+    expect(getBuiltinDeepSeekReasoning({ ...config, model })).toBeUndefined();
+    expect(normalizeDeepSeekReasoningEffort('xhigh', model, maas)).toBe('max');
+  });
+
+  it.each(['a/b/deepseek-v4-pro', 'deepseek-v4-proxy/other'])(
+    'does not infer DeepSeek for %s',
+    (model) => {
+      expect(getBuiltinDeepSeekReasoning({ ...config, model })).toBeUndefined();
+    },
+  );
+
+  it.each([
     [official, 'thinking'],
     ['https://us.api.deepseek.com/v1', 'thinking'],
     [maas, 'enable_thinking'],
@@ -121,8 +153,9 @@ describe('built-in DeepSeek reasoning', () => {
     ['deepseek-v4-flash-0731', true],
     ['deepseek-v4.1-flash-custom', true],
     ['DeepSeek/deepseek-v4.1-flash', true],
+    ['openrouter/deepseek-v4.1-flash', true],
     ['deepseek-ai/DeepSeek-V4-Flash', true],
-    ['openrouter/deepseek/deepseek-v4.1-flash', true],
+    ['openrouter/deepseek/deepseek-v4.1-flash', false],
     ['deepseek-flash', false],
     ['deepseek-r1', false],
     ['DeepSeek/deepseek-r1', false],
