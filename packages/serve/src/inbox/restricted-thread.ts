@@ -10,6 +10,10 @@ import { isAbsolute, join, sep } from 'node:path';
 import { Readable, Writable } from 'node:stream';
 import { ClientSideConnection, ndJsonStream } from '@agentclientprotocol/sdk';
 import { z } from 'zod';
+import {
+  isPromptLedgerTerminalRecord,
+  readPromptLedgerRecordsAsync,
+} from '@qwen-code/acp-bridge/promptLedger';
 import { readWorktreeSessionStrict } from '@qwen-code/qwen-code-core/services/worktreeSessionService.js';
 import type { RequestedSessionIdAdmission } from '../session-id-admission.js';
 import type {
@@ -473,6 +477,28 @@ export async function openRestrictedThread(
       sessionId = z.uuidv4().parse(binding.sessionId);
       const sourceId = boundSource();
       check((await select(sessionId)).kind === 'resume_candidate');
+      const service = createWorkspaceRuntimeSessionService(runtime);
+      const ledger = await readPromptLedgerRecordsAsync(
+        service.getPromptLedgerPath(sessionId),
+        { maxBytes: 1024 * 1024, strict: true },
+      );
+      const ledgerTurnIds = new Set(
+        ledger
+          .filter(isPromptLedgerTerminalRecord)
+          .filter((entry) => entry.terminal === 'completed')
+          .map((entry) => entry.turnId)
+          .filter(
+            (turnId): turnId is string =>
+              typeof turnId === 'string' && turnId.length > 0,
+          ),
+      );
+      turns.assertLedgerTurnIds(sessionId, ledgerTurnIds);
+      for (const intent of store.journal(caseId).intents) {
+        const receipt = intent.receipt;
+        if (receipt?.sessionId === sessionId && receipt.turnId) {
+          check(ledgerTurnIds.has(receipt.turnId));
+        }
+      }
       worker = await connectRestrictedThread(
         options,
         runtime,
