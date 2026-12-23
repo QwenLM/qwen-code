@@ -409,7 +409,7 @@ export class PersonalWorkerAgent {
           this.#onLog(
             `Personal worker stream disconnected (${outcome.reason}); reconnecting in ${delayMs}ms.`,
           );
-          await delay(delayMs, controller.signal);
+          await sleepResolvingOnAbort(delayMs, controller.signal);
           reconnectDelayMs = Math.min(
             reconnectDelayMs * 2,
             this.#maxReconnectDelayMs,
@@ -434,7 +434,7 @@ export class PersonalWorkerAgent {
           this.#onLog(
             `Long-poll error (${error instanceof Error ? error.message : 'unknown'}); retrying in ${delayMs}ms.`,
           );
-          await delay(delayMs, controller.signal);
+          await sleepResolvingOnAbort(delayMs, controller.signal);
           reconnectDelayMs = Math.min(
             reconnectDelayMs * 2,
             this.#maxReconnectDelayMs,
@@ -1168,6 +1168,7 @@ export class PersonalWorkerAgent {
       1,
       this.#drainedRuntimeRetireMs,
       outcome.outcome === 'unsupported',
+      formatRemoteRetireOutcome(outcome),
     );
   }
 
@@ -1176,12 +1177,15 @@ export class PersonalWorkerAgent {
     attempt: number,
     delayMs: number,
     legacyPeer: boolean,
+    lastOutcome: string,
   ): void {
-    if (
-      this.#stopped ||
-      this.#remoteRetireTimers.has(runtimeInstanceId) ||
-      attempt > MAX_REMOTE_RETIRE_ATTEMPTS
-    ) {
+    if (this.#stopped || this.#remoteRetireTimers.has(runtimeInstanceId)) {
+      return;
+    }
+    if (attempt > MAX_REMOTE_RETIRE_ATTEMPTS) {
+      this.#onLog(
+        `Personal worker gave up retiring drained runtime ${runtimeInstanceId} after ${MAX_REMOTE_RETIRE_ATTEMPTS} attempts (last outcome: ${lastOutcome}).`,
+      );
       return;
     }
     const timer = setTimeout(() => {
@@ -1189,40 +1193,56 @@ export class PersonalWorkerAgent {
       if (this.#stopped) {
         return;
       }
-      void (async () => {
-        if (!legacyPeer) {
-          const retireOutcome =
-            await retireDrainedRuntimePresence(runtimeInstanceId);
-          if (
-            retireOutcome.outcome === 'scheduled' ||
-            retireOutcome.outcome === 'absent'
-          ) {
-            return;
-          }
-          if (retireOutcome.outcome === 'unsupported') {
-            const stopOutcome = await stopRuntimePresence(runtimeInstanceId);
-            if (
-              stopOutcome.outcome === 'stopped' ||
-              stopOutcome.outcome === 'absent'
-            ) {
-              return;
-            }
-            this.#armRemoteRetireRetry(
-              runtimeInstanceId,
-              attempt + 1,
-              Math.min(delayMs * 2, MAX_REMOTE_RETIRE_BACKOFF_MS),
-              true,
-            );
-            return;
-          }
-          this.#armRemoteRetireRetry(
-            runtimeInstanceId,
-            attempt + 1,
-            Math.min(delayMs * 2, MAX_REMOTE_RETIRE_BACKOFF_MS),
-            false,
-          );
-          return;
-        }
+      void this.#attemptRemoteRetire(
+        runtimeInstanceId,
+        attempt,
+        delayMs,
+        legacyPeer,
+      ).catch((error) => {
+        const message =
+          error instanceof Error ? error.message : 'unknown error';
+        this.#onLog(
+          `Personal worker remote retirement attempt ${attempt} for ${runtimeInstanceId} failed unexpectedly: ${message}`,
+        );
+        this.#armRemoteRetireRetry(
+          runtimeInstanceId,
+          attempt + 1,
+          Math.min(delayMs * 2, MAX_REMOTE_RETIRE_BACKOFF_MS),
+          legacyPeer,
+          `error:${message}`,
+        );
+      });
+    }, delayMs);
+    timer.unref?.();
+    this.#remoteRetireTimers.set(runtimeInstanceId, timer);
+  }
+
+  async #attemptRemoteRetire(
+    runtimeInstanceId: string,
+    attempt: number,
+    delayMs: number,
+    legacyPeer: boolean,
+  ): Promise<void> {
+    const rearm = (lastOutcome: string, nextLegacy = legacyPeer): void => {
+      this.#armRemoteRetireRetry(
+        runtimeInstanceId,
+        attempt + 1,
+        Math.min(delayMs * 2, MAX_REMOTE_RETIRE_BACKOFF_MS),
+        nextLegacy,
+        lastOutcome,
+      );
+    };
+    if (!legacyPeer) {
+      const retireOutcome =
+        await retireDrainedRuntimePresence(runtimeInstanceId);
+      if (
+        retireOutcome.outcome === 'scheduled' ||
+        retireOutcome.outcome === 'absent'
+      ) {
+        return;
+      }
+      const retireLabel = formatRemoteRetireOutcome(retireOutcome);
+      if (retireOutcome.outcome === 'unsupported') {
         const stopOutcome = await stopRuntimePresence(runtimeInstanceId);
         if (
           stopOutcome.outcome === 'stopped' ||
@@ -1230,16 +1250,20 @@ export class PersonalWorkerAgent {
         ) {
           return;
         }
-        this.#armRemoteRetireRetry(
-          runtimeInstanceId,
-          attempt + 1,
-          Math.min(delayMs * 2, MAX_REMOTE_RETIRE_BACKOFF_MS),
+        rearm(
+          `${retireLabel}, stop=${formatRemoteRetireOutcome(stopOutcome)}`,
           true,
         );
-      })().catch(() => {});
-    }, delayMs);
-    timer.unref?.();
-    this.#remoteRetireTimers.set(runtimeInstanceId, timer);
+        return;
+      }
+      rearm(retireLabel, false);
+      return;
+    }
+    const stopOutcome = await stopRuntimePresence(runtimeInstanceId);
+    if (stopOutcome.outcome === 'stopped' || stopOutcome.outcome === 'absent') {
+      return;
+    }
+    rearm(formatRemoteRetireOutcome(stopOutcome), true);
   }
 
   #scheduleDrainedRuntimeRetirement(runtimeInstanceId: string): void {
@@ -1650,4 +1674,33 @@ function withJitter(baseMs: number): number {
     return baseMs;
   }
   return baseMs + Math.floor(Math.random() * spread);
+}
+
+function formatRemoteRetireOutcome(
+  outcome:
+    | {
+        readonly outcome: 'scheduled' | 'absent' | 'unsupported';
+      }
+    | { readonly outcome: 'failed' | 'unverified'; readonly reason: string }
+    | { readonly outcome: 'stopped'; readonly reason?: string },
+): string {
+  return 'reason' in outcome && outcome.reason
+    ? `${outcome.outcome}:${outcome.reason}`
+    : outcome.outcome;
+}
+
+async function sleepResolvingOnAbort(
+  ms: number,
+  signal?: AbortSignal,
+): Promise<void> {
+  if (signal?.aborted || ms <= 0) {
+    return;
+  }
+  try {
+    await delay(ms, signal);
+  } catch {
+    // Core `delay` rejects on abort; resolve cleanly so the reconnect loop
+    // exits through `finally { await this.stop() }` and signal exit codes stay
+    // 130/143 instead of surfacing a retry error.
+  }
 }

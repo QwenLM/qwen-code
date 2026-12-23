@@ -243,6 +243,7 @@ export const workerCommand: CommandModule = {
             }),
         async (argv) => {
           const sig = createSignalAbortController();
+          let paired = false;
           try {
             const roots = Array.isArray(argv.root)
               ? argv.root.map((entry) => String(entry))
@@ -258,7 +259,12 @@ export const workerCommand: CommandModule = {
               configPath: argv.config,
               signal: sig.signal,
             });
-            if (argv.start && !sig.signal.aborted) {
+            paired = true;
+            if (sig.signal.aborted) {
+              process.exitCode = sig.exitCode();
+              return;
+            }
+            if (argv.start) {
               await runWorkerAgent(config, sig.signal);
               if (sig.signal.aborted) {
                 process.exitCode = sig.exitCode();
@@ -266,7 +272,9 @@ export const workerCommand: CommandModule = {
             }
           } catch (error) {
             if (sig.signal.aborted) {
-              process.stderr.write('Personal worker pairing cancelled.\n');
+              if (!paired) {
+                process.stderr.write('Personal worker pairing cancelled.\n');
+              }
               process.exitCode = sig.exitCode();
               return;
             }
@@ -327,6 +335,12 @@ export const workerCommand: CommandModule = {
             if (sig.signal.aborted) {
               process.exitCode = sig.exitCode();
             }
+          } catch (error) {
+            if (sig.signal.aborted) {
+              process.exitCode = sig.exitCode();
+              return;
+            }
+            throw error;
           } finally {
             sig.dispose();
           }

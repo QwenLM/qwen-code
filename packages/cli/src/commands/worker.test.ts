@@ -11,14 +11,23 @@ import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { WebSocketServer } from 'ws';
 import { parseArguments } from '../config/parse-arguments.js';
+import { PersonalWorkerAgent } from '../worker/personal-worker-agent.js';
 import { connectPersonalWorker } from './worker.js';
 
 const tempDirs: string[] = [];
 const servers: http.Server[] = [];
+const wsServers: WebSocketServer[] = [];
 
 afterEach(async () => {
   process.exitCode = undefined;
+  for (const wss of wsServers.splice(0)) {
+    for (const client of wss.clients) {
+      client.terminate();
+    }
+    await new Promise<void>((r) => wss.close(() => r()));
+  }
   for (const srv of servers.splice(0)) {
     await new Promise<void>((r) => {
       srv.close(() => r());
@@ -226,5 +235,59 @@ describe('worker CLI command lifecycle and cancellation', () => {
     if (process.platform !== 'win32') {
       expect((await fs.stat(cfgPath)).mode & 0o777).toBe(0o600);
     }
+  });
+
+  it('resolves agent.start cleanly when aborted during reconnect backoff', async () => {
+    const wss = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+    wsServers.push(wss);
+    await new Promise<void>((r) => wss.once('listening', r));
+    let markDropped!: () => void;
+    const dropped = new Promise<void>((r) => {
+      markDropped = r;
+    });
+    wss.on('connection', (ws) => {
+      ws.on('message', (data) => {
+        const frame = JSON.parse(data.toString()) as {
+          type?: string;
+          connectionId?: string;
+        };
+        if (frame.type === 'hello') {
+          ws.send(
+            JSON.stringify({
+              type: 'welcome',
+              nodeId: 'pw_node_abort',
+              connectionId: frame.connectionId,
+              tokenGeneration: 1,
+            }),
+          );
+          setTimeout(() => {
+            ws.close(1011, 'simulated_drop');
+            markDropped();
+          }, 10);
+        }
+      });
+    });
+    const port = (wss.address() as AddressInfo).port;
+    const workspace = await makeTempDir('qwen-pw-abort-backoff-');
+    const agent = new PersonalWorkerAgent({
+      config: {
+        version: 1,
+        serverUrl: `http://127.0.0.1:${port}`,
+        nodeId: 'pw_node_abort',
+        deviceToken: 'tok_abort',
+        displayName: 'Abort Test',
+        allowedRoots: [workspace],
+        allowShell: false,
+      },
+      clientVersion: '0.31.0',
+      initialReconnectDelayMs: 60_000,
+      maxReconnectDelayMs: 60_000,
+    });
+    const abort = new AbortController();
+    const run = agent.start(abort.signal);
+    await dropped;
+    await new Promise((r) => setTimeout(r, 100));
+    abort.abort();
+    await expect(run).resolves.toBeUndefined();
   });
 });

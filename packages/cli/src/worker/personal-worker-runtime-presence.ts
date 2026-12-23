@@ -10,7 +10,12 @@ import {
   randomUUID,
   timingSafeEqual,
 } from 'node:crypto';
-import { existsSync, promises as fs, statSync } from 'node:fs';
+import {
+  accessSync,
+  constants as fsConstants,
+  promises as fs,
+  statSync,
+} from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -82,30 +87,60 @@ function windowsPresenceRoot(): string {
   return path.join(base, 'qwen-personal-worker', 'presence');
 }
 
-function isUsableOwnedDirectory(dirPath: string, uid: number): boolean {
+function isSafePresenceBaseDirectory(dirPath: string, uid: number): boolean {
+  if (!dirPath || !path.isAbsolute(dirPath)) {
+    return false;
+  }
   try {
-    if (!existsSync(dirPath)) {
+    const stat = statSync(dirPath);
+    if (!stat.isDirectory()) {
       return false;
     }
-    const stat = statSync(dirPath);
-    return stat.isDirectory() && stat.uid === uid;
+    if (stat.uid !== uid && stat.uid !== 0) {
+      return false;
+    }
+    const sticky = (stat.mode & 0o1000) !== 0;
+    const groupOrOtherWritable = (stat.mode & 0o022) !== 0;
+    if (groupOrOtherWritable && !sticky) {
+      return false;
+    }
+    accessSync(dirPath, fsConstants.W_OK | fsConstants.X_OK);
+    return true;
   } catch {
     return false;
   }
 }
 
-function isUsableDirectory(dirPath: string): boolean {
-  try {
-    return statSync(dirPath).isDirectory();
-  } catch {
-    return false;
+function presenceCandidateLeafDirs(uidNum: number): string[] {
+  const uid = String(uidNum);
+  const dirs: string[] = [];
+  const seen = new Set<string>();
+  const add = (base: string | undefined, leaf: string): void => {
+    if (!base || !isSafePresenceBaseDirectory(base, uidNum)) {
+      return;
+    }
+    const dir = path.join(base, leaf);
+    if (!seen.has(dir)) {
+      seen.add(dir);
+      dirs.push(dir);
+    }
+  };
+  if (process.platform === 'linux') {
+    add(path.join('/run/user', uid), 'qwen-pw');
   }
+  add(process.env['XDG_RUNTIME_DIR']?.trim(), 'qwen-pw');
+  const tmpDir = os.tmpdir();
+  if (tmpDir && tmpDir !== FALLBACK_PRESENCE_DIRECTORY_ROOT) {
+    add(tmpDir, `qwen-pw-${uid}`);
+  }
+  add(FALLBACK_PRESENCE_DIRECTORY_ROOT, `qwen-pw-${uid}`);
+  return dirs;
 }
 
-export function runtimePresenceEndpoint(runtimeInstanceId: string): string {
+function presenceCandidateEndpoints(runtimeInstanceId: string): string[] {
   const name = `qwen-pw-${presenceDigest(runtimeInstanceId)}`;
   if (process.platform === 'win32') {
-    return path.join(windowsPresenceRoot(), `${name}.json`);
+    return [path.join(windowsPresenceRoot(), `${name}.json`)];
   }
   const uidNum = typeof process.getuid === 'function' ? process.getuid() : null;
   if (uidNum === null) {
@@ -113,41 +148,24 @@ export function runtimePresenceEndpoint(runtimeInstanceId: string): string {
       'Unable to determine the current user for personal worker runtime presence.',
     );
   }
-  const uid = String(uidNum);
-
-  // Prefer per-user directories (XDG_RUNTIME_DIR on Linux, per-user os.tmpdir()
-  // on macOS) over world-writable /tmp to mitigate shared-host pre-creation DoS,
-  // while respecting the 103-byte Unix domain socket sun_path limit.
-  const xdg = process.env['XDG_RUNTIME_DIR']?.trim();
-  if (xdg && path.isAbsolute(xdg) && isUsableOwnedDirectory(xdg, uidNum)) {
-    const candidate = path.join(xdg, 'qwen-pw', `${name}.sock`);
+  const endpoints: string[] = [];
+  for (const dir of presenceCandidateLeafDirs(uidNum)) {
+    const candidate = path.join(dir, `${name}.sock`);
     if (Buffer.byteLength(candidate, 'utf8') <= MAX_UNIX_PRESENCE_PATH_BYTES) {
-      return candidate;
+      endpoints.push(candidate);
     }
   }
+  return endpoints;
+}
 
-  const tmpDir = os.tmpdir();
-  if (
-    tmpDir &&
-    path.isAbsolute(tmpDir) &&
-    tmpDir !== FALLBACK_PRESENCE_DIRECTORY_ROOT &&
-    isUsableDirectory(tmpDir)
-  ) {
-    const candidate = path.join(tmpDir, `qwen-pw-${uid}`, `${name}.sock`);
-    if (Buffer.byteLength(candidate, 'utf8') <= MAX_UNIX_PRESENCE_PATH_BYTES) {
-      return candidate;
-    }
+export function runtimePresenceEndpoint(runtimeInstanceId: string): string {
+  const endpoints = presenceCandidateEndpoints(runtimeInstanceId);
+  if (endpoints.length === 0) {
+    throw new Error(
+      'Personal worker runtime socket path is too long or no safe presence directory is available.',
+    );
   }
-
-  const endpoint = path.join(
-    FALLBACK_PRESENCE_DIRECTORY_ROOT,
-    `qwen-pw-${uid}`,
-    `${name}.sock`,
-  );
-  if (Buffer.byteLength(endpoint, 'utf8') > MAX_UNIX_PRESENCE_PATH_BYTES) {
-    throw new Error('Personal worker runtime socket path is too long.');
-  }
-  return endpoint;
+  return endpoints[0]!;
 }
 
 async function presenceDirectoryState(
@@ -163,43 +181,48 @@ async function presenceDirectoryState(
         : 'invalid';
     }
   }
+  const uid = typeof process.getuid === 'function' ? process.getuid() : null;
+  if (uid === null) {
+    return 'invalid';
+  }
+  if (!isSafePresenceBaseDirectory(path.dirname(directory), uid)) {
+    return 'invalid';
+  }
   try {
     const stat = await fs.lstat(directory);
-    if (
-      !stat.isDirectory() ||
-      (typeof process.getuid === 'function' && stat.uid !== process.getuid()) ||
-      (stat.mode & 0o077) !== 0
-    ) {
+    if (!stat.isDirectory() || stat.uid !== uid || (stat.mode & 0o077) !== 0) {
       return 'invalid';
     }
     return 'ok';
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
-      return 'invalid';
-    }
-    try {
-      if (!(await fs.stat(path.dirname(directory))).isDirectory()) {
-        return 'invalid';
-      }
-    } catch {
-      return 'invalid';
-    }
-    return 'missing';
+    return (error as NodeJS.ErrnoException).code === 'ENOENT'
+      ? 'missing'
+      : 'invalid';
   }
 }
 
 async function ensurePresenceDirectory(directory: string): Promise<void> {
-  await fs.mkdir(directory, { recursive: true, mode: 0o700 });
   if (process.platform === 'win32') {
+    await fs.mkdir(directory, { recursive: true });
     return;
   }
-  const stat = await fs.lstat(directory);
-  if (
-    !stat.isDirectory() ||
-    (typeof process.getuid === 'function' && stat.uid !== process.getuid())
-  ) {
+  const uid = typeof process.getuid === 'function' ? process.getuid() : null;
+  const parent = path.dirname(directory);
+  if (uid === null || !isSafePresenceBaseDirectory(parent, uid)) {
     throw new Error(
-      `Personal worker runtime directory "${directory}" is not a directory owned by the current user (uid=${process.getuid?.() ?? 'unknown'}); set XDG_RUNTIME_DIR or remove the foreign directory.`,
+      `Personal worker runtime parent directory "${parent}" is not safe; it must be owned by the current user or root and not group/world-writable unless sticky.`,
+    );
+  }
+  await fs.mkdir(directory, { recursive: true, mode: 0o700 });
+  if (!isSafePresenceBaseDirectory(parent, uid)) {
+    throw new Error(
+      `Personal worker runtime parent directory "${parent}" changed during setup and is no longer safe.`,
+    );
+  }
+  const stat = await fs.lstat(directory);
+  if (!stat.isDirectory() || stat.uid !== uid) {
+    throw new Error(
+      `Personal worker runtime directory "${directory}" is not a directory owned by the current user (uid=${uid}); set XDG_RUNTIME_DIR or remove the foreign directory.`,
     );
   }
   await fs.chmod(directory, 0o700);
@@ -253,15 +276,10 @@ function connectPresence(
   return net.connect(endpoint);
 }
 
-export async function probeRuntimePresence(
+async function probeRuntimePresenceAtEndpoint(
   runtimeInstanceId: string,
+  endpoint: string,
 ): Promise<RuntimePresenceProbeResult> {
-  let endpoint: string;
-  try {
-    endpoint = runtimePresenceEndpoint(runtimeInstanceId);
-  } catch {
-    return { state: 'unknown', reason: 'presence_endpoint_unavailable' };
-  }
   const directoryState = await presenceDirectoryState(path.dirname(endpoint));
   if (directoryState === 'missing') {
     return { state: 'absent' };
@@ -386,15 +404,10 @@ export async function probeRuntimePresence(
   });
 }
 
-export async function stopRuntimePresence(
+async function stopRuntimePresenceAtEndpoint(
   runtimeInstanceId: string,
+  endpoint: string,
 ): Promise<RuntimePresenceStopResult> {
-  let endpoint: string;
-  try {
-    endpoint = runtimePresenceEndpoint(runtimeInstanceId);
-  } catch {
-    return { outcome: 'unverified', reason: 'presence_endpoint_unavailable' };
-  }
   const directoryState = await presenceDirectoryState(path.dirname(endpoint));
   if (directoryState === 'missing') {
     return { outcome: 'absent' };
@@ -580,15 +593,10 @@ async function acquirePresenceLock(
   }
 }
 
-export async function retireDrainedRuntimePresence(
+async function retireDrainedRuntimePresenceAtEndpoint(
   runtimeInstanceId: string,
+  endpoint: string,
 ): Promise<RuntimePresenceRetireResult> {
-  let endpoint: string;
-  try {
-    endpoint = runtimePresenceEndpoint(runtimeInstanceId);
-  } catch {
-    return { outcome: 'unverified', reason: 'presence_endpoint_unavailable' };
-  }
   const directoryState = await presenceDirectoryState(path.dirname(endpoint));
   if (directoryState === 'missing') {
     return { outcome: 'absent' };
@@ -716,6 +724,141 @@ export async function retireDrainedRuntimePresence(
   });
 }
 
+async function probeRuntimePresenceOnEndpoints(
+  runtimeInstanceId: string,
+  endpoints: readonly string[],
+  skipAllUnverifiedDirs = false,
+): Promise<RuntimePresenceProbeResult> {
+  let firstUnknown: RuntimePresenceProbeResult | undefined;
+  for (const [index, endpoint] of endpoints.entries()) {
+    const result = await probeRuntimePresenceAtEndpoint(
+      runtimeInstanceId,
+      endpoint,
+    );
+    if (result.state === 'alive') {
+      return result;
+    }
+    if (result.state === 'unknown') {
+      const skipUnverifiedDir =
+        result.reason === 'presence_directory_unverified' &&
+        (skipAllUnverifiedDirs || index > 0);
+      if (!skipUnverifiedDir && !firstUnknown) {
+        firstUnknown = result;
+      }
+    }
+  }
+  return firstUnknown ?? { state: 'absent' };
+}
+
+export async function probeRuntimePresence(
+  runtimeInstanceId: string,
+): Promise<RuntimePresenceProbeResult> {
+  let endpoints: string[];
+  try {
+    endpoints = presenceCandidateEndpoints(runtimeInstanceId);
+  } catch {
+    return { state: 'unknown', reason: 'presence_endpoint_unavailable' };
+  }
+  if (endpoints.length === 0) {
+    return { state: 'unknown', reason: 'presence_endpoint_unavailable' };
+  }
+  return probeRuntimePresenceOnEndpoints(runtimeInstanceId, endpoints);
+}
+
+export async function stopRuntimePresence(
+  runtimeInstanceId: string,
+): Promise<RuntimePresenceStopResult> {
+  let endpoints: string[];
+  try {
+    endpoints = presenceCandidateEndpoints(runtimeInstanceId);
+  } catch {
+    return { outcome: 'unverified', reason: 'presence_endpoint_unavailable' };
+  }
+  if (endpoints.length === 0) {
+    return { outcome: 'unverified', reason: 'presence_endpoint_unavailable' };
+  }
+  let stopped = false;
+  let failure: RuntimePresenceStopResult | undefined;
+  let unverified: RuntimePresenceStopResult | undefined;
+  for (const [index, endpoint] of endpoints.entries()) {
+    const result = await stopRuntimePresenceAtEndpoint(
+      runtimeInstanceId,
+      endpoint,
+    );
+    if (result.outcome === 'stopped') {
+      stopped = true;
+    } else if (result.outcome === 'failed' && !failure) {
+      failure = result;
+    } else if (
+      result.outcome === 'unverified' &&
+      !(index > 0 && result.reason === 'presence_directory_unverified') &&
+      !unverified
+    ) {
+      unverified = result;
+    }
+  }
+  if (stopped) {
+    return { outcome: 'stopped' };
+  }
+  if (failure) {
+    return failure;
+  }
+  if (unverified) {
+    return unverified;
+  }
+  return { outcome: 'absent' };
+}
+
+export async function retireDrainedRuntimePresence(
+  runtimeInstanceId: string,
+): Promise<RuntimePresenceRetireResult> {
+  let endpoints: string[];
+  try {
+    endpoints = presenceCandidateEndpoints(runtimeInstanceId);
+  } catch {
+    return { outcome: 'unverified', reason: 'presence_endpoint_unavailable' };
+  }
+  if (endpoints.length === 0) {
+    return { outcome: 'unverified', reason: 'presence_endpoint_unavailable' };
+  }
+  let scheduled = false;
+  let failure: RuntimePresenceRetireResult | undefined;
+  let unsupported = false;
+  let unverified: RuntimePresenceRetireResult | undefined;
+  for (const [index, endpoint] of endpoints.entries()) {
+    const result = await retireDrainedRuntimePresenceAtEndpoint(
+      runtimeInstanceId,
+      endpoint,
+    );
+    if (result.outcome === 'scheduled') {
+      scheduled = true;
+    } else if (result.outcome === 'failed' && !failure) {
+      failure = result;
+    } else if (result.outcome === 'unsupported') {
+      unsupported = true;
+    } else if (
+      result.outcome === 'unverified' &&
+      !(index > 0 && result.reason === 'presence_directory_unverified') &&
+      !unverified
+    ) {
+      unverified = result;
+    }
+  }
+  if (scheduled) {
+    return { outcome: 'scheduled' };
+  }
+  if (failure) {
+    return failure;
+  }
+  if (unsupported) {
+    return { outcome: 'unsupported' };
+  }
+  if (unverified) {
+    return unverified;
+  }
+  return { outcome: 'absent' };
+}
+
 function secretsEqual(expected: string, actual: unknown): boolean {
   if (typeof actual !== 'string') {
     return false;
@@ -752,7 +895,14 @@ export class RuntimePresenceLease {
   static async acquire(
     owner: RuntimePresenceOwner,
   ): Promise<RuntimePresenceLease> {
-    const endpoint = runtimePresenceEndpoint(owner.runtimeInstanceId);
+    const endpoints = presenceCandidateEndpoints(owner.runtimeInstanceId);
+    if (endpoints.length === 0) {
+      throw new Error(
+        'Personal worker runtime socket path is too long or no safe presence directory is available.',
+      );
+    }
+    const endpoint = endpoints[0]!;
+    const otherEndpoints = endpoints.slice(1);
     const isWindows = process.platform === 'win32';
     await ensurePresenceDirectory(path.dirname(endpoint));
     const releaseLock = await acquirePresenceLock(
@@ -767,6 +917,11 @@ export class RuntimePresenceLease {
         throw new Error('Runtime is already active on this device.');
       }
       if (existing.state === 'unknown') {
+        if (existing.reason === 'presence_directory_unverified') {
+          throw new Error(
+            `Unable to verify runtime ownership on this device: presence directory "${path.dirname(endpoint)}" is not a safe directory owned by the current user (uid=${typeof process.getuid === 'function' ? process.getuid() : 'unknown'}). Remove the foreign directory or set XDG_RUNTIME_DIR.`,
+          );
+        }
         throw new Error('Unable to verify runtime ownership on this device.');
       }
       await fs.rm(endpoint, { force: true });
@@ -819,6 +974,19 @@ export class RuntimePresenceLease {
       } else {
         await fs.chmod(endpoint, 0o600);
       }
+      if (otherEndpoints.length > 0) {
+        const conflict = await probeRuntimePresenceOnEndpoints(
+          owner.runtimeInstanceId,
+          otherEndpoints,
+          true,
+        );
+        if (conflict.state === 'alive') {
+          throw new Error('Runtime is already active on this device.');
+        }
+        if (conflict.state === 'unknown') {
+          throw new Error('Unable to verify runtime ownership on this device.');
+        }
+      }
       lease = new RuntimePresenceLease(
         server,
         owner,
@@ -828,11 +996,16 @@ export class RuntimePresenceLease {
       startedServer = undefined;
       return lease;
     } catch (error) {
-      if (startedServer?.listening) {
+      if (startedServer) {
         const server = startedServer;
-        await new Promise<void>((resolve) => {
-          server.close(() => resolve());
-        });
+        if (server.listening) {
+          await new Promise<void>((resolve) => {
+            server.close(() => resolve());
+          });
+        }
+        if (!isWindows) {
+          await fs.rm(endpoint, { force: true }).catch(() => {});
+        }
       }
       throw error;
     } finally {

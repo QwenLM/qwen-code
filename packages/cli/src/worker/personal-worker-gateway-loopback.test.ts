@@ -34,6 +34,7 @@ type MockGatewayHarness = Awaited<ReturnType<typeof startMockWorkerGateway>>;
 const harnesses: Array<{ close(): Promise<void> }> = [];
 const agents: PersonalWorkerAgent[] = [];
 const tempDirs: string[] = [];
+const originalTmpdir = process.env['TMPDIR'];
 
 afterEach(async () => {
   for (const agent of agents.splice(0)) {
@@ -41,6 +42,11 @@ afterEach(async () => {
   }
   for (const harness of harnesses.splice(0)) {
     await harness.close().catch(() => {});
+  }
+  if (originalTmpdir === undefined) {
+    delete process.env['TMPDIR'];
+  } else {
+    process.env['TMPDIR'] = originalTmpdir;
   }
   for (const dir of tempDirs.splice(0)) {
     await fs.rm(dir, { recursive: true, force: true }).catch(() => {});
@@ -562,9 +568,11 @@ describe('PersonalWorkerAgent real loopback worker-gateway integration', () => {
       canonicalRoot: workspace,
     });
 
-    // 2. PROVISION with externalStorage (snapshot spool dirs before/after)
+    // 2. PROVISION with externalStorage (scoped per-test TMPDIR for hermetic spool assertion)
+    const spoolRoot = await makeTempDir('qwen-pw-spool-');
+    process.env['TMPDIR'] = spoolRoot;
     const spoolsBefore = new Set(
-      (await fs.readdir(os.tmpdir())).filter((n) =>
+      (await fs.readdir(spoolRoot)).filter((n) =>
         n.startsWith('qwen-managed-external-pub-'),
       ),
     );
@@ -582,7 +590,7 @@ describe('PersonalWorkerAgent real loopback worker-gateway integration', () => {
       externalStorage,
     });
     expect(prov.status).toBe(200);
-    const createdSpools = (await fs.readdir(os.tmpdir())).filter(
+    const createdSpools = (await fs.readdir(spoolRoot)).filter(
       (n) => n.startsWith('qwen-managed-external-pub-') && !spoolsBefore.has(n),
     );
     expect(createdSpools).toHaveLength(1);
@@ -749,7 +757,7 @@ describe('PersonalWorkerAgent real loopback worker-gateway integration', () => {
     });
     expect(JSON.parse(obsAfter.body!)).toMatchObject({ state: 'absent' });
     await expect(
-      fs.stat(path.join(os.tmpdir(), createdSpools[0]!)),
+      fs.stat(path.join(spoolRoot, createdSpools[0]!)),
     ).rejects.toThrow();
     await expect(fetch(ready.publication!.url)).rejects.toThrow();
 
