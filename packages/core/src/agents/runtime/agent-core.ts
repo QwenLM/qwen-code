@@ -1262,8 +1262,10 @@ export class AgentCore {
         };
 
         const roundStreamStart = Date.now();
-        // After the round's stream: its text, the round count, the time limit
-        // (true once it has passed) and the token usage, in that order.
+        // After the round's stream: its text, the round count and the token
+        // usage, then the time limit (true once it has passed), in that order.
+        // The usage comes first because the round's request was answered: it
+        // is counted even when its answer ends the run.
         const finishModelRound = (
           text: string,
           thoughtText: string,
@@ -1283,12 +1285,12 @@ export class AgentCore {
           const cumulativeRounds = (options?.roundOffset ?? 0) + turnCounter;
           this.executionStats.rounds = cumulativeRounds;
           this.stats.setRounds(cumulativeRounds);
+          if (usage) {
+            this.recordTokenUsage(usage, cumulativeRounds, roundStreamStart);
+          }
           const minutes = (Date.now() - startTime) / (1000 * 60);
           if (options?.maxTimeMinutes && minutes >= options.maxTimeMinutes) {
             return true;
-          }
-          if (usage) {
-            this.recordTokenUsage(usage, cumulativeRounds, roundStreamStart);
           }
           return false;
         };
