@@ -303,6 +303,8 @@ import type {
   HeartbeatResult,
   GoalControlRequest,
   GoalStateResponse,
+  DaemonSessionGoalStageAckRequest,
+  DaemonSessionGoalStagesResponse,
   PermissionResponse,
   PromptContentBlock,
   PromptResult,
@@ -5234,6 +5236,29 @@ export class DaemonClient {
       `/session/${urlEncode(sessionId)}/goal`,
       'GET /session/:id/goal',
       { clientId },
+    );
+  }
+
+  sessionGoalStages(
+    sessionId: string,
+    clientId?: string,
+  ): Promise<DaemonSessionGoalStagesResponse> {
+    return this.jsonRequest<DaemonSessionGoalStagesResponse>(
+      `/session/${urlEncode(sessionId)}/goal-stages`,
+      'GET /session/:id/goal-stages',
+      { clientId },
+    );
+  }
+
+  acknowledgeSessionGoalStage(
+    sessionId: string,
+    request: DaemonSessionGoalStageAckRequest = {},
+    clientId?: string,
+  ): Promise<DaemonSessionGoalStagesResponse> {
+    return this.jsonRequest<DaemonSessionGoalStagesResponse>(
+      `/session/${urlEncode(sessionId)}/goal-stages/ack`,
+      'POST /session/:id/goal-stages/ack',
+      { method: 'POST', body: request, clientId },
     );
   }
 

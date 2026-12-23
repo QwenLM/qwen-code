@@ -728,6 +728,7 @@ type MainSessionPromptConfig = Pick<
     Pick<
       Config,
       | 'isTrustedFolder'
+      | 'isGoalStagesEnabled'
       | 'getCodeModeSession'
       | 'getPromptToolSnapshot'
       | 'getPromptAgentReachable'
@@ -764,6 +765,9 @@ export function getMainSessionBaseSystemPrompt(
           executionSandboxBackend:
             config.getShellExecutionSandbox?.()?.effectiveBackend,
           executionSandboxNetwork: config.getShellExecutionSandbox?.()?.network,
+          ...(config.isGoalStagesEnabled?.()
+            ? { goalStagesEnabled: true }
+            : {}),
           ...(source && { source }),
         },
       );
