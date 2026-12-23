@@ -115,6 +115,8 @@ async function readCases(
 class DecisionStore {
   private readonly listeners = new Set<() => void>();
   private readonly detailRemovals = new Map<string, DaemonInboxCase>();
+  private readonly listRemovals = new Map<string, DaemonInboxCase>();
+  private readonly pendingListConfirmations = new Set<string>();
   private request?: AbortController;
   private syncChanges?: Map<string, DaemonInboxCase>;
   private pollTimer?: number;
@@ -210,6 +212,17 @@ class DecisionStore {
         this.detailRemovals.delete(identity);
       }
     }
+    for (const identity of incomingByIdentity.keys()) {
+      this.listRemovals.delete(identity);
+    }
+    for (const [identity, existing] of currentByIdentity) {
+      if (resolved.has(identity) || incomingByIdentity.has(identity)) continue;
+      const previous = this.listRemovals.get(identity);
+      if (!previous || isCaseAtLeastAsNew(existing, previous)) {
+        this.listRemovals.set(identity, existing);
+      }
+    }
+    this.pendingListConfirmations.clear();
     const merged: DaemonInboxCase[] = [];
     for (const identity of incomingOrder) {
       const chosen = resolved.get(identity);
@@ -306,13 +319,31 @@ class DecisionStore {
     }
     if (latest && !isCaseAtLeastAsNew(item, latest)) return;
     const identity = caseIdentity(item);
-    const removal = this.detailRemovals.get(identity);
-    if (!latest && removal && !isCaseAtLeastAsNew(item, removal)) return;
+    const detailRemoval = this.detailRemovals.get(identity);
+    const listRemoval = this.listRemovals.get(identity);
+    const removal =
+      detailRemoval &&
+      (!listRemoval || isCaseAtLeastAsNew(detailRemoval, listRemoval))
+        ? detailRemoval
+        : listRemoval;
+    if (!latest && removal) {
+      if (!isCaseStrictlyNewer(item, removal)) {
+        if (listRemoval && this.listeners.size) {
+          if (!this.pendingListConfirmations.has(identity)) {
+            this.pendingListConfirmations.add(identity);
+            this.refresh();
+          }
+        }
+        return;
+      }
+      this.detailRemovals.delete(identity);
+      this.listRemovals.delete(identity);
+    }
     if (item.state !== 'awaiting_user') {
-      if (!removal || isCaseAtLeastAsNew(item, removal)) {
+      if (!detailRemoval || isCaseAtLeastAsNew(item, detailRemoval)) {
         this.detailRemovals.set(identity, item);
       }
-    } else if (removal && isCaseAtLeastAsNew(item, removal)) {
+    } else if (detailRemoval && isCaseStrictlyNewer(item, detailRemoval)) {
       this.detailRemovals.delete(identity);
     }
     if (this.request && this.syncChanges) {
@@ -373,6 +404,8 @@ class DecisionStore {
         this.request = undefined;
         this.syncChanges = undefined;
         this.detailRemovals.clear();
+        this.listRemovals.clear();
+        this.pendingListConfirmations.clear();
         this.sourceUnavailable = false;
         this.snapshot = {
           ...unavailable,

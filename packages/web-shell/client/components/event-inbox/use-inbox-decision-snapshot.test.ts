@@ -655,6 +655,65 @@ describe('useInboxDecisionSnapshot', () => {
     expect(listInboxCases).toHaveBeenCalledTimes(2);
   });
 
+  it('confirms instead of re-adding a stale awaiting detail removed by the list', async () => {
+    const { client, getInboxAgentStatus, listInboxCases } = setup();
+    const stale = item('a', 1);
+    const sibling = item('b', 1);
+    const confirmation = Promise.withResolvers<DaemonInboxCasePage>();
+    listInboxCases
+      .mockResolvedValueOnce({ items: [stale, sibling] })
+      .mockResolvedValueOnce({ items: [sibling] })
+      .mockReturnValueOnce(confirmation.promise);
+    const { result } = renderHook(() =>
+      useInboxDecisionSnapshot(client, 'scope'),
+    );
+    await act(async () => {});
+    await act(async () => result.current.refresh());
+    expect(result.current.cases).toEqual([sibling]);
+    expect(listInboxCases).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      syncInboxDecisionCase(client, stale);
+    });
+    expect(result.current.cases).toEqual([sibling]);
+    expect(listInboxCases).toHaveBeenCalledTimes(3);
+    expect(getInboxAgentStatus).toHaveBeenCalledTimes(3);
+    await act(async () => {
+      syncInboxDecisionCase(client, stale);
+    });
+    expect(listInboxCases).toHaveBeenCalledTimes(3);
+    await act(async () => {
+      confirmation.resolve({ items: [sibling] });
+    });
+    expect(result.current.cases).toEqual([sibling]);
+    expect(listInboxCases).toHaveBeenCalledTimes(3);
+  });
+
+  it('accepts the case when the confirmation list includes it again', async () => {
+    const { client, listInboxCases } = setup();
+    const stale = item('a', 1);
+    const sibling = item('b', 1);
+    const confirmation = Promise.withResolvers<DaemonInboxCasePage>();
+    listInboxCases
+      .mockResolvedValueOnce({ items: [stale, sibling] })
+      .mockResolvedValueOnce({ items: [sibling] })
+      .mockReturnValueOnce(confirmation.promise);
+    const { result } = renderHook(() =>
+      useInboxDecisionSnapshot(client, 'scope'),
+    );
+    await act(async () => {});
+    await act(async () => result.current.refresh());
+    await act(async () => {
+      syncInboxDecisionCase(client, stale);
+    });
+    expect(result.current.cases).toEqual([sibling]);
+    expect(listInboxCases).toHaveBeenCalledTimes(3);
+    await act(async () => {
+      confirmation.resolve({ items: [stale, sibling] });
+    });
+    expect(result.current.cases).toEqual([stale, sibling]);
+    expect(listInboxCases).toHaveBeenCalledTimes(3);
+  });
+
   it('adds an awaiting detail case that arrives after the list omitted it', async () => {
     const { client, listInboxCases } = setup();
     const stale = item('a', 1);
