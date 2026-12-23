@@ -306,6 +306,7 @@ export default {
   'toolDisplayName.ReadMcpResource': '讀取 MCP 資源',
   'toolDisplayName.McpEvents': '查看 MCP 事件',
   'toolDisplayName.SubscribeMcpEvent': '訂閱 MCP 事件',
+  'toolDisplayName.VideoGen': '影片生成',
   'toolDisplayName.ImageGen': '圖像生成',
   'toolDisplayName.DownsampleImage': '降採樣圖像',
   'toolDisplayName.DownscaleVideo': '降採樣影片',
