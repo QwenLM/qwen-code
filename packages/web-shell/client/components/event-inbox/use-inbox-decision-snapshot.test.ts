@@ -561,6 +561,100 @@ describe('useInboxDecisionSnapshot', () => {
     expect(result.current.cases).toEqual([reentered, sibling]);
   });
 
+  it('carries a detail sync across an overlapping refresh before confirming', async () => {
+    const { client, listInboxCases } = setup();
+    const initial = item('a', 1);
+    const sibling = item('b', 1);
+    const detail = item('a', 2);
+    const first = Promise.withResolvers<DaemonInboxCasePage>();
+    const second = Promise.withResolvers<DaemonInboxCasePage>();
+    const confirmation = Promise.withResolvers<DaemonInboxCasePage>();
+    listInboxCases
+      .mockResolvedValueOnce({ items: [initial, sibling] })
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise)
+      .mockReturnValueOnce(confirmation.promise);
+    const { result } = renderHook(() =>
+      useInboxDecisionSnapshot(client, 'scope'),
+    );
+    await act(async () => {});
+    await act(async () => {
+      result.current.refresh();
+    });
+    await act(async () => {
+      syncInboxDecisionCase(client, detail);
+    });
+    expect(result.current.cases).toEqual([detail, sibling]);
+    await act(async () => {
+      result.current.refresh();
+    });
+    expect(listInboxCases.mock.calls[1][1]?.aborted).toBe(true);
+    expect(listInboxCases).toHaveBeenCalledTimes(3);
+    await act(async () => {
+      first.resolve({ items: [sibling] });
+    });
+    expect(result.current.cases).toEqual([detail, sibling]);
+    await act(async () => {
+      second.resolve({ items: [sibling] });
+    });
+    expect(result.current.cases).toEqual([sibling, detail]);
+    expect(listInboxCases).toHaveBeenCalledTimes(4);
+    await act(async () => {
+      confirmation.resolve({ items: [detail, sibling] });
+    });
+    expect(result.current.cases).toEqual([detail, sibling]);
+    expect(listInboxCases).toHaveBeenCalledTimes(4);
+  });
+
+  it('keeps detail-removed cases tombstoned against later stale list rows', async () => {
+    const { client, listInboxCases } = setup();
+    const waiting = item('a', 1);
+    const sibling = item('b', 1);
+    const deferred = { ...waiting, state: 'deferred' as const, revision: 2 };
+    const reentered = item('a', 3);
+    listInboxCases
+      .mockResolvedValueOnce({ items: [waiting, sibling] })
+      .mockResolvedValueOnce({ items: [waiting, sibling] })
+      .mockResolvedValueOnce({ items: [reentered, sibling] });
+    const { result } = renderHook(() =>
+      useInboxDecisionSnapshot(client, 'scope'),
+    );
+    await act(async () => {});
+    await act(async () => {
+      syncInboxDecisionCase(client, deferred);
+    });
+    expect(result.current.cases).toEqual([sibling]);
+    await act(async () => result.current.refresh());
+    expect(result.current.cases).toEqual([sibling]);
+    expect(listInboxCases).toHaveBeenCalledTimes(2);
+    await act(async () => result.current.refresh());
+    expect(result.current.cases).toEqual([reentered, sibling]);
+    expect(listInboxCases).toHaveBeenCalledTimes(3);
+  });
+
+  it('clears a removal tombstone when an awaiting detail reappears', async () => {
+    const { client, listInboxCases } = setup();
+    const waiting = item('a', 1);
+    const sibling = item('b', 1);
+    const deferred = { ...waiting, state: 'deferred' as const, revision: 2 };
+    const reentered = item('a', 3);
+    listInboxCases
+      .mockResolvedValueOnce({ items: [waiting, sibling] })
+      .mockResolvedValueOnce({ items: [waiting, sibling] });
+    const { result } = renderHook(() =>
+      useInboxDecisionSnapshot(client, 'scope'),
+    );
+    await act(async () => {});
+    await act(async () => {
+      syncInboxDecisionCase(client, deferred);
+      syncInboxDecisionCase(client, reentered);
+    });
+    expect(result.current.cases).toEqual([sibling, reentered]);
+    await act(async () => result.current.refresh());
+    expect(result.current.cases).toEqual([reentered, sibling]);
+    expect(listInboxCases).toHaveBeenCalledTimes(2);
+  });
+
   it('adds an awaiting detail case that arrives after the list omitted it', async () => {
     const { client, listInboxCases } = setup();
     const stale = item('a', 1);
