@@ -42,6 +42,7 @@ describe('pathRulesFor — the UI usability and accessibility rule', () => {
     // Real feature directories whose names merely contain excluded substrings
     // must remain governed (segment boundaries matter).
     ['src/components/build/BuildStatus.tsx', true],
+    ['packages/web/src/components/build/BuildStatus.tsx', true],
     ['src/components/test-panel/Panel.tsx', true],
     ['src/components/latest/Banner.css', true],
     ['src/components/contest/Card.tsx', true],
@@ -59,6 +60,7 @@ describe('pathRulesFor — the UI usability and accessibility rule', () => {
     // Test, story, snapshot, mock, and E2E files stay silent.
     ['src/components/Button.test.tsx', false],
     ['src/components/Button.spec.jsx', false],
+    ['src/components/Button.test-utils.tsx', false],
     ['src/components/Button.mobile.spec.tsx', false],
     ['src/components/Button.stories.tsx', false],
     ['src/components/Button.story.svelte', false],
@@ -69,6 +71,7 @@ describe('pathRulesFor — the UI usability and accessibility rule', () => {
     ['src/__tests__/App.tsx', false],
     ['src/__mocks__/Icon.tsx', false],
     ['src/__stories__/Button.tsx', false],
+    ['src/stories/Button.tsx', false],
     ['src/__snapshots__/Card.tsx', false],
     ['.storybook/preview.tsx', false],
     ['packages/web/test/render.tsx', false],
@@ -81,11 +84,18 @@ describe('pathRulesFor — the UI usability and accessibility rule', () => {
     ['public/bootstrap.min.css', false],
     ['build/assets/index.css', false],
     ['out/assets/index.css', false],
+    ['packages/web/build/assets/index.css', false],
+    ['apps/web/out/index.css', false],
+    ['android/app/build/intermediates/ui.css', false],
     ['storybook-static/index.css', false],
+    ['packages/ui/storybook-static/index.css', false],
     ['.next/static/css/app.css', false],
+    ['apps/web/.next/static/css/app.css', false],
     ['.nuxt/app.css', false],
+    ['packages/docs/.nuxt/app.css', false],
     ['.output/public/app.css', false],
     ['dist/assets/index.css', false],
+    ['packages/web/dist/assets/index.css', false],
     ['coverage/lcov-report/base.css', false],
     ['src/generated/theme.css', false],
     ['vendor/ui/modal.css', false],
@@ -151,10 +161,14 @@ describe('pathRulesFor — the UI usability and accessibility rule', () => {
     const nearMissDir = `${'testx/'.repeat(40_000)}App.tsx`;
     const nearMissFile = `${'a.test.'.repeat(20_000)}App.tsx`;
     const nearMissVendor = `${'vendorx/'.repeat(40_000)}theme.css`;
+    const nearMissNestedOut = `packages/${'a'.repeat(100_000)}/buildx/App.tsx`;
 
     expect(msOf(() => pathRulesFor([nearMissDir]))).toBeLessThan(BOUND_MS);
     expect(msOf(() => pathRulesFor([nearMissFile]))).toBeLessThan(BOUND_MS);
     expect(msOf(() => pathRulesFor([nearMissVendor]))).toBeLessThan(BOUND_MS);
+    expect(msOf(() => pathRulesFor([nearMissNestedOut]))).toBeLessThan(
+      BOUND_MS,
+    );
   }, 60_000);
 
   it('caps the heading path list at 10 files and stacks cleanly with other path rules', () => {

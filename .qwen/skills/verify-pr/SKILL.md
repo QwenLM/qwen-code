@@ -3152,14 +3152,20 @@ or contract version too.
     depends on that unrun renderer) — never infer rendered layout from unit
     tests or CSS source alone.
   - **L1 — Objective usability, accessibility, and geometry assertions
-    (scripted; may block).** Assert concrete, falsifiable properties on the
-    live rendered UI: unexpected horizontal overflow, clipped or overlapping
-    controls, unreadable text or contrast breakage in a supported theme,
-    reachability without hover (click, tap, or keyboard focus for primary
-    actions and decision-critical states), keyboard navigation and overlay
-    dismissal (`Escape`, focus recovery), touch-target usability on
-    mobile/narrow viewports where applicable, and non-happy states (empty,
-    loading, error, disabled, and extreme-length content). Any L1 defect
+    (scripted; may block).** Scope L1 assertions to UI, interactions, and
+    styles **this diff adds or changes (and safeguards it removes)**. Assert
+    concrete, falsifiable properties on the live rendered UI: unexpected
+    horizontal overflow, clipped or overlapping controls, unreadable text or
+    contrast breakage in a supported theme, reachability without hover
+    (click, tap, or keyboard focus for primary actions and decision-critical
+    states), keyboard navigation and overlay dismissal (`Escape`, focus
+    recovery), touch-target usability on mobile/narrow viewports where
+    applicable, and non-happy states (empty, loading, error, disabled, and
+    extreme-length content). A failure observed on an untouched control or
+    surrounding chrome requires a base arm proving base passes before
+    assigning `attribution: "pr"`; pre-existing failures that reproduce
+    identically on base belong in expected-red pass / _Not covered_, never
+    `attribution: "pr"` and never `blocked`. Any PR-caused L1 defect
     reproduced at head is a **failed scripted assertion** in `assertions.json`
     with `attribution: "pr"` — verdict `blocked` when it breaks the primary
     workflow or central claim, or `findings` (with `fail > 0` and

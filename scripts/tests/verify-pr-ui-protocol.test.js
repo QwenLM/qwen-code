@@ -61,10 +61,22 @@ describe('verify-pr SKILL.md generic UI usability and visual craft protocol', ()
     );
     expect(uiSection).toContain('multimodal vision');
     // L1 / L2 / L3 verdict & assertions.json contract.
-    expect(uiSection).toContain(
+    const l1Start = uiSection.indexOf(
       'L1 — Objective usability, accessibility, and geometry assertions',
     );
-    expect(uiSection).toContain('attribution: "pr"');
+    const l1End = uiSection.indexOf(
+      'Inspect every captured screenshot visually before concluding',
+      l1Start,
+    );
+    expect(l1Start).toBeGreaterThan(-1);
+    expect(l1End).toBeGreaterThan(l1Start);
+    const l1Section = uiSection.slice(l1Start, l1End);
+    expect(l1Section).toContain(
+      'this diff adds or changes (and safeguards it removes)',
+    );
+    expect(l1Section).toContain('base arm proving base passes');
+    expect(l1Section).toContain('expected-red pass / _Not covered_');
+    expect(l1Section).toContain('attribution: "pr"');
     expect(uiSection).toContain(
       'L2 — Anchored visual craft and information-design observations',
     );

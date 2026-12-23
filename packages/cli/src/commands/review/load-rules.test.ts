@@ -11,7 +11,6 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
-  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -101,6 +100,29 @@ describe('extractCodeReviewSection', () => {
     expect(got).toContain('- real');
     expect(got).toContain('## Fake boundary');
     expect(got).toContain('- after fence');
+    expect(got).not.toContain('## End');
+  });
+
+  it('handles tilde fences and direct CRLF input in extractCodeReviewSection', () => {
+    const md = [
+      '## Example',
+      '~~~md',
+      '## Code Review',
+      '- sample inside tilde fence',
+      '~~~',
+      '## Code Review',
+      '- real crlf rule',
+      '~~~md',
+      '## Fake tilde boundary',
+      '~~~',
+      '- after tilde fence',
+      '## End',
+    ].join('\r\n');
+    const got = extractCodeReviewSection(md)!;
+    expect(got).toContain('- real crlf rule');
+    expect(got).toContain('## Fake tilde boundary');
+    expect(got).toContain('- after tilde fence');
+    expect(got).not.toContain('- sample inside tilde fence');
     expect(got).not.toContain('## End');
   });
 
@@ -208,6 +230,33 @@ describe('scopeRulesForPaths', () => {
     ].join('\n\n---\n\n');
     const scoped = scopeRulesForPaths(withInlineTicks, ['packages/cli/a.ts']);
     expect(scoped).toContain('```foo``` inline code at line start');
+    expect(scoped).not.toContain('- web-shell rule');
+  });
+
+  it('preserves tilde-fenced --- markers and handles direct CRLF input', () => {
+    const withTildeAndCrlf = [
+      '### From AGENTS.md',
+      '',
+      '## Code Review',
+      '- root rule',
+      '',
+      '~~~md',
+      '',
+      '---',
+      '',
+      '### From fake/AGENTS.md (applies to `fake/**`)',
+      '~~~',
+      '- after tilde fence',
+      '',
+      '---',
+      '',
+      '### From packages/web-shell/AGENTS.md (applies to `packages/web-shell/**`)',
+      '',
+      '## Code Review',
+      '- web-shell rule',
+    ].join('\r\n');
+    const scoped = scopeRulesForPaths(withTildeAndCrlf, ['packages/cli/a.ts']);
+    expect(scoped).toContain('- after tilde fence');
     expect(scoped).not.toContain('- web-shell rule');
   });
 });
@@ -319,14 +368,48 @@ describe('loadCombined and load-rules CLI with nested AGENTS.md / QWEN.md', () =
         'export default function Page() { return null; }\n',
       'packages/dirtrap/AGENTS.md/file.txt': 'directory named AGENTS.md\n',
       'packages/dirtrap/index.ts': 'export const x = 1;\n',
+      'packages/sym/index.ts': 'export const y = 1;\n',
     });
     dirsToClean.push(repo);
 
-    mkdirSync(join(repo, 'packages/sym'), { recursive: true });
-    symlinkSync('../../secret.md', join(repo, 'packages/sym/AGENTS.md'));
-    writeRel(repo, 'packages/sym/index.ts', 'export const y = 1;\n');
-    gitIn(repo, 'add', '.');
-    gitIn(repo, 'commit', '-m', 'add symlink');
+    // Commit both a 120000 symlink whose raw target string itself contains a
+    // `## Code Review` heading (pinning the `mode !== '120000'` guard) and a
+    // pathspec-magic-shaped dir `:(top)keep/AGENTS.md` (pinning
+    // `--literal-pathspecs`) directly via git plumbing so the test is portable
+    // to Windows (no OS symlink privilege and no illegal `:` filename on disk).
+    const symBlob = execFileSync(
+      'git',
+      ['-C', repo, 'hash-object', '-w', '--stdin'],
+      {
+        input: '## Code Review\n- injected via symlink target\n',
+        encoding: 'utf8',
+        stdio: ['pipe', 'pipe', 'pipe'],
+      },
+    ).trim();
+    const magicBlob = execFileSync(
+      'git',
+      ['-C', repo, 'hash-object', '-w', '--stdin'],
+      {
+        input: '## Code Review\n- literal pathspec magic dir rule\n',
+        encoding: 'utf8',
+        stdio: ['pipe', 'pipe', 'pipe'],
+      },
+    ).trim();
+    gitIn(
+      repo,
+      'update-index',
+      '--add',
+      '--cacheinfo',
+      `120000,${symBlob},packages/sym/AGENTS.md`,
+    );
+    gitIn(
+      repo,
+      'update-index',
+      '--add',
+      '--cacheinfo',
+      `100644,${magicBlob},:(top)keep/AGENTS.md`,
+    );
+    gitIn(repo, 'commit', '-m', 'add symlink and literal pathspec entries');
 
     // Run from a subdirectory to also prove `--full-tree` works outside repo root.
     process.chdir(join(repo, 'packages/sym'));
@@ -335,12 +418,17 @@ describe('loadCombined and load-rules CLI with nested AGENTS.md / QWEN.md', () =
         'packages/sym/index.ts',
         'packages/dirtrap/index.ts',
         'src/app/[id]/page.tsx',
+        ':(top)keep/file.ts',
       ],
     });
 
-    expect(res.loaded).toEqual(['src/app/[id]/AGENTS.md']);
+    expect(res.loaded).toEqual([
+      ':(top)keep/AGENTS.md',
+      'src/app/[id]/AGENTS.md',
+    ]);
     expect(res.combined).toContain('- literal bracket rule');
-    expect(res.combined).not.toContain('secret via symlink');
+    expect(res.combined).toContain('- literal pathspec magic dir rule');
+    expect(res.combined).not.toContain('injected via symlink target');
     expect(res.combined).not.toContain('glob trap rule');
   });
 
@@ -392,9 +480,35 @@ describe('loadCombined and load-rules CLI with nested AGENTS.md / QWEN.md', () =
       handler({
         base_ref: 'main',
         out: outPath,
+        plan: '',
+      }),
+    ).rejects.toThrow(/cannot read plan/);
+
+    await expect(
+      handler({
+        base_ref: 'main',
+        out: outPath,
         plan: join(repo, 'missing-plan.json'),
       }),
     ).rejects.toThrow(/cannot read plan/);
+
+    const malformedCases: Array<[string, string, RegExp]> = [
+      ['invalid.json', '{invalid', /cannot read plan/],
+      ['array.json', '[]', /is not a JSON object/],
+      ['missing-files.json', '{}', /has no `files` field/],
+      [
+        'non-array-files.json',
+        '{"files":"x"}',
+        /has a non-array `files` field/,
+      ],
+    ];
+    for (const [name, raw, pattern] of malformedCases) {
+      const badPlan = join(repo, name);
+      writeFileSync(badPlan, raw, 'utf8');
+      await expect(
+        handler({ base_ref: 'main', out: outPath, plan: badPlan }),
+      ).rejects.toThrow(pattern);
+    }
   });
 
   it('caps deep ancestor scans while preserving shallowest directories', () => {
@@ -417,19 +531,23 @@ describe('loadCombined and load-rules CLI with nested AGENTS.md / QWEN.md', () =
   });
 
   it('probes nested candidate paths in batches and finds rules in a later batch', () => {
-    const dir = Array.from(
-      { length: 101 },
-      (_, i) => `l${String(i).padStart(3, '0')}`,
-    ).join('/');
-    const repo = initRepo({
-      [`${dir}/AGENTS.md`]: '## Code Review\n- later batch rule\n',
-      [`${dir}/file.ts`]: 'export const x = 1;\n',
-    });
+    // 101 short shallow sibling dirs yield 202 candidates (> LS_TREE_BATCH_SIZE=200)
+    // while keeping every path and argv well within Windows MAX_PATH and command limits.
+    const files: Record<string, string> = {
+      'd100/AGENTS.md': '## Code Review\n- later batch rule\n',
+    };
+    const paths: string[] = [];
+    for (let i = 0; i <= 100; i++) {
+      const p = `d${String(i).padStart(3, '0')}/file.ts`;
+      files[p] = `export const v${i} = ${i};\n`;
+      paths.push(p);
+    }
+    const repo = initRepo(files);
     dirsToClean.push(repo);
     process.chdir(repo);
 
-    const res = loadCombined('main', { paths: [`${dir}/file.ts`] });
-    expect(res.loaded).toEqual([`${dir}/AGENTS.md`]);
+    const res = loadCombined('main', { paths });
+    expect(res.loaded).toEqual(['d100/AGENTS.md']);
     expect(res.combined).toContain('- later batch rule');
   });
 
@@ -439,9 +557,24 @@ describe('loadCombined and load-rules CLI with nested AGENTS.md / QWEN.md', () =
       'packages/web/App.tsx': 'export const a = 1;\n',
     });
     dirsToClean.push(repo);
+    // Commit with a message containing `## Code Review` so removing
+    // `--end-of-options` from `git show` would let `--pretty=format:%B`
+    // inject the commit message as review rules.
+    writeRel(repo, 'packages/web/note.txt', 'note\n');
+    gitIn(repo, 'add', '.');
+    gitIn(
+      repo,
+      'commit',
+      '-m',
+      'chore: note\n\n## Code Review\n- injected via commit message\n',
+    );
     process.chdir(repo);
 
-    for (const badRef of ['nonexistent-ref-xyz', '--help']) {
+    for (const badRef of [
+      'nonexistent-ref-xyz',
+      '--help',
+      '--pretty=format:%B',
+    ]) {
       const res = loadCombined(badRef, { paths: ['packages/web/App.tsx'] });
       expect(res.loaded).toEqual([]);
       expect(res.unread).toEqual([]);

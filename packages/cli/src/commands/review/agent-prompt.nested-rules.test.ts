@@ -197,6 +197,15 @@ describe('agent-prompt nested project rule scoping', () => {
     expect(invWeb).toContain('- web-shell ux rule');
     expect(invWeb).not.toContain('- managed-agent java rule');
 
+    // File-scoped invariant brief retains the moved-from module's rules via renameFrom.
+    const invMoved = buildRoleBrief(plan, 'invariant-a', {
+      file: 'packages/cli/src/moved.ts',
+      rules: COMBINED_RULES,
+    });
+    expect(invMoved).toContain('- root project rule');
+    expect(invMoved).toContain('- managed-agent java rule');
+    expect(invMoved).not.toContain('- web-shell ux rule');
+
     const revChunk3 = buildRoleBrief(plan, 'reverse-audit', {
       chunk: 3,
       rules: COMBINED_RULES,
@@ -204,6 +213,22 @@ describe('agent-prompt nested project rule scoping', () => {
     expect(revChunk3).toContain('- root project rule');
     expect(revChunk3).not.toContain('- web-shell ux rule');
     expect(revChunk3).not.toContain('- managed-agent java rule');
+
+    // Whole-diff finders keep moved-from module rules via renameFrom even when
+    // only the renamed file remains in report.files.
+    const renamedOnlyPlan: PlanReport = {
+      ...plan,
+      files: [plan.files[1]],
+    };
+    const role1aMoved = buildRoleBrief(renamedOnlyPlan, '1a', {
+      rules: COMBINED_RULES,
+    });
+    expect(role1aMoved).toContain('- managed-agent java rule');
+    expect(role1aMoved).not.toContain('- web-shell ux rule');
+
+    const wholeDiffMoved = buildWholeDiffBlock(renamedOnlyPlan, COMBINED_RULES);
+    expect(wholeDiffMoved).toContain('- managed-agent java rule');
+    expect(wholeDiffMoved).not.toContain('- web-shell ux rule');
 
     // Whole-diff finders drop nested rules whose module is no longer in report.files
     // (e.g. after incremental narrowing).

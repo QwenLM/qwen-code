@@ -48,12 +48,16 @@ export interface LoadCombinedResult {
   combined: string;
   loaded: string[];
   unread: string[];
+  /** True when at least one git probe was refused because of the launch dir. */
+  launchDirRefused: boolean;
   /** Count of deep ancestor dirs skipped past the nested-scan cap, if any. */
   truncatedDirs: number;
 }
 
 export const MAX_NESTED_RULE_DIRS = 500;
 const LS_TREE_BATCH_SIZE = 200;
+// Keep each `git ls-tree` command line well below Windows' 32,767-char ceiling.
+const LS_TREE_MAX_BATCH_CHARS = 16_000;
 const NESTED_RULE_HEADER_RE = /^### From .+ \(applies to `(.+)\/\*\*`\)$/;
 // CommonMark §4.5: a backtick fence info string cannot contain backticks, so
 // an inline code span like ```` ```foo``` ```` at line start is not a fence.
@@ -263,19 +267,44 @@ export function scopeRulesForPlan(
   return scopeRulesForPaths(rules, paths);
 }
 
+function batchCandidates(candidates: readonly string[]): string[][] {
+  const batches: string[][] = [];
+  let current: string[] = [];
+  let chars = 0;
+  for (const candidate of candidates) {
+    const added = candidate.length + 1;
+    if (
+      current.length > 0 &&
+      (current.length >= LS_TREE_BATCH_SIZE ||
+        chars + added > LS_TREE_MAX_BATCH_CHARS)
+    ) {
+      batches.push(current);
+      current = [];
+      chars = 0;
+    }
+    current.push(candidate);
+    chars += added;
+  }
+  if (current.length > 0) batches.push(current);
+  return batches;
+}
+
 function probeExistingBlobs(
   baseRef: string,
   candidates: readonly string[],
   unread: string[],
-): Set<string> {
+  baseRefProven: boolean,
+): { existing: Set<string>; launchDirRefused: boolean } {
   const existing = new Set<string>();
+  let launchDirRefused = false;
   let completedBatches = 0;
-  for (let i = 0; i < candidates.length; i += LS_TREE_BATCH_SIZE) {
-    const batch = candidates.slice(i, i + LS_TREE_BATCH_SIZE);
+  let batchIndex = 0;
+  for (const batch of batchCandidates(candidates)) {
+    batchIndex += 1;
     // `--literal-pathspecs` disables globbing and `:(magic)` so PR paths like
     // `src/app/[id]/page.tsx` stay literal; `--full-tree` keeps lookup relative
     // to the repo root even when invoked from a subdirectory.
-    const { out, status } = gitProbe(
+    const { out, status, refusal } = gitProbe(
       '--literal-pathspecs',
       'ls-tree',
       '-z',
@@ -286,16 +315,24 @@ function probeExistingBlobs(
       ...batch,
     );
     if (status === null) {
-      unread.push('nested AGENTS.md/QWEN.md');
+      if (refusal !== null) {
+        launchDirRefused = true;
+        unread.push('nested AGENTS.md/QWEN.md');
+      } else {
+        unread.push(
+          `nested AGENTS.md/QWEN.md (batch ${batchIndex} ls-tree failed to run)`,
+        );
+      }
       break;
     }
     if (status !== 0) {
-      // A bad/absent base ref fails batch 1 and is reported as "no rules
-      // found"; a later failed batch would otherwise leave a non-empty
-      // combined file with silently missing nested rules.
-      if (completedBatches > 0) {
+      // A bad/absent base ref fails batch 1 with no prior root hits and is
+      // reported as "no rules found"; once baseRef is proven valid (either by
+      // an earlier batch or by loaded root rules), a failed batch would
+      // otherwise leave a non-empty rules file with silently missing nested rules.
+      if (completedBatches > 0 || baseRefProven) {
         unread.push(
-          `nested AGENTS.md/QWEN.md (partial scan; ls-tree exited ${status})`,
+          `nested AGENTS.md/QWEN.md (partial scan: batch ${batchIndex} ls-tree exited ${status})`,
         );
       }
       break;
@@ -313,7 +350,7 @@ function probeExistingBlobs(
       }
     }
   }
-  return existing;
+  return { existing, launchDirRefused };
 }
 
 export function loadCombined(
@@ -332,13 +369,17 @@ export function loadCombined(
   // run said why. `comment-status` gives its own untrusted-worktree degradation
   // a distinct warning for exactly this reason.
   const unread: string[] = [];
+  let launchDirRefused = false;
   const showFile = (path: string): string | null => {
-    const { out, status } = gitProbe(
+    const { out, status, refusal } = gitProbe(
       'show',
       '--end-of-options',
       `${baseRef}:${path}`,
     );
-    if (status === null) unread.push(path);
+    if (status === null) {
+      unread.push(path);
+      if (refusal !== null) launchDirRefused = true;
+    }
     return out;
   };
 
@@ -401,11 +442,13 @@ export function loadCombined(
         candidates.push({ dir, path: `${dir}/AGENTS.md` });
         candidates.push({ dir, path: `${dir}/QWEN.md` });
       }
-      const existing = probeExistingBlobs(
+      const { existing, launchDirRefused: probeRefused } = probeExistingBlobs(
         baseRef,
         candidates.map((c) => c.path),
         unread,
+        loaded.length > 0,
       );
+      if (probeRefused) launchDirRefused = true;
       for (const { dir, path } of candidates) {
         if (!existing.has(path)) continue;
         const content = showFile(path);
@@ -425,6 +468,7 @@ export function loadCombined(
     combined: sections.join('\n\n---\n\n'),
     loaded,
     unread,
+    launchDirRefused,
     truncatedDirs,
   };
 }
@@ -442,7 +486,9 @@ function readPlanPaths(planPath: string): string[] {
     throw new Error(`load-rules: plan ${planPath} is not a JSON object.`);
   }
   const files = (parsed as { files?: unknown }).files;
-  if (files === undefined) return [];
+  if (files === undefined) {
+    throw new Error(`load-rules: plan ${planPath} has no \`files\` field.`);
+  }
   if (!Array.isArray(files)) {
     throw new Error(
       `load-rules: plan ${planPath} has a non-array \`files\` field.`,
@@ -461,7 +507,7 @@ function readPlanPaths(planPath: string): string[] {
 async function runLoadRules(args: LoadRulesArgs): Promise<void> {
   const { base_ref: baseRef, out } = args;
   const targetPaths: string[] = [];
-  if (args.plan) {
+  if (args.plan !== undefined) {
     targetPaths.push(...readPlanPaths(args.plan));
   }
   if (args.path !== undefined) {
@@ -472,9 +518,10 @@ async function runLoadRules(args: LoadRulesArgs): Promise<void> {
       }
     }
   }
-  const { combined, loaded, unread, truncatedDirs } = loadCombined(baseRef, {
-    paths: targetPaths,
-  });
+  const { combined, loaded, unread, launchDirRefused, truncatedDirs } =
+    loadCombined(baseRef, {
+      paths: targetPaths,
+    });
 
   mkdirSync(dirname(out), { recursive: true });
   writeFileSync(out, combined, 'utf8');
@@ -486,11 +533,13 @@ async function runLoadRules(args: LoadRulesArgs): Promise<void> {
     );
   }
   if (unread.length > 0) {
+    const remedy = launchDirRefused
+      ? ' Run the review from a checkout outside the review temp dir.'
+      : '';
     writeStdoutLine(
       `warning: could not read ${unread.length} rule source(s) from ${baseRef} — ` +
         `${unread.join(', ')}. ${out} is INCOMPLETE rather than empty by ` +
-        `choice, so every agent brief built from it is missing them. Run the ` +
-        `review from a checkout outside the review temp dir.`,
+        `choice, so every agent brief built from it is missing them.${remedy}`,
     );
   }
   if (loaded.length === 0) {
