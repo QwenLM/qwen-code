@@ -43,6 +43,7 @@ import {
   STAGED_WRITE_MAX_BYTES,
   STAGED_WRITE_META_KEY,
 } from './utils/same-host-staging.js';
+import { GOAL_QUOTA_ERROR_CODE, publishGoalQuotaError } from './goal-quota.js';
 import type { BridgeEvent, EventBus } from './eventBus.js';
 // Wire constants shared with the child-side caller (`Session.ts`) and, for the
 // SSE event type, the SDK validator + browser consumer — single sources of truth
@@ -55,7 +56,7 @@ import {
   ACTIVE_WORK_MAX_SESSION_HOLDS,
   ACTIVE_WORK_MAX_SNAPSHOT_SESSIONS,
   ACTIVE_WORK_NOTIFICATION_METHOD,
-  DAEMON_PERMISSION_CANCEL_REASON_META_KEY,
+  CREATE_PROJECT_TOOL_NAME,
   MID_TURN_GOAL_HANDOFF_METHOD,
   MID_TURN_RECONCILIATION_RING_SIZE,
   MID_TURN_QUEUE_DRAIN_METHOD,
@@ -66,6 +67,7 @@ import {
 import type {
   BackgroundNotificationTurn,
   BridgeSessionState,
+  BridgeSessionSummary,
   BridgeWorkspaceGenerationNotificationEvent,
   BridgeGenerationNotificationEvent,
   BridgePendingInteraction,
@@ -94,6 +96,11 @@ import {
   type WorkflowAncestorTrustHandler,
 } from './session/workflow-ancestor-trust.js';
 import { isValidExternalToolGuardDenialReason } from './permission/externalToolGuard.js';
+import { WORKSPACE_REGISTRATION_CHANGED_EVENT } from './daemonEventTypes.js';
+import {
+  isActiveDesktopProjectPrompt,
+  prepareDesktopProjectPermission,
+} from './desktop-project-permission.js';
 import type {
   BridgeOptions,
   ChannelDeliveryErrorCode,
@@ -133,10 +140,10 @@ import {
   parseSessionSource,
   SCHEDULED_TASK_RUN_SOURCE_TYPE,
 } from './session/session-source.js';
-import type { PermissionMediator } from './permission/permission.js';
-import type {
-  PermissionRequestRecord,
-  PermissionResolution,
+import {
+  resolutionToAcpResponse,
+  type PermissionMediator,
+  type PermissionRequestRecord,
 } from './permission/permission.js';
 import { CancelSentinelCollisionError } from './bridgeErrors.js';
 import { writeStderrLine } from './internal/stderrLine.js';
@@ -248,7 +255,7 @@ const MAX_CHANNEL_DELIVERY_FIELD_CHARS = 2048;
 const MAX_CHANNEL_DELIVERY_ERROR_CHARS = 500;
 
 /**
- * Duck-type check for `FsError` from `cli/src/serve/fs/errors.ts`.
+ * Duck-type check for `FsError` from `serve/src/fs/errors.ts`.
  * FsError lives in `cli`, but this class lives in `acp-bridge` — a
  * direct import would invert the dependency. Uses `.name`-based duck
  * typing (same pattern as `mapDomainErrorToErrorKind` in status.ts).
@@ -677,33 +684,6 @@ function preserveScheduledTaskCreateErrorOverAcp(err: unknown): never {
 }
 
 /**
- * Translate the mediator's internal `PermissionResolution` to the
- * ACP-shaped `RequestPermissionResponse` the agent expects.
- * Voter-cancel, timeout, and session-closed all project to the same
- * `{outcome: 'cancelled'}` shape — the ACP wire frame doesn't
- * distinguish them. The audit log carries `decisionReason.type`
- * for forensic discrimination. The cancel reason also rides in
- * response `_meta` so the child can tell an unattended timeout
- * apart from a deliberate user cancel.
- */
-function resolutionToAcpResponse(
-  resolution: PermissionResolution,
-): RequestPermissionResponse & Record<string, unknown> {
-  if (resolution.kind === 'option') {
-    return {
-      outcome: { outcome: 'selected', optionId: resolution.optionId },
-      ...(resolution.metadata ?? {}),
-    };
-  }
-  return {
-    outcome: { outcome: 'cancelled' },
-    _meta: {
-      [DAEMON_PERMISSION_CANCEL_REASON_META_KEY]: resolution.reason,
-    },
-  };
-}
-
-/**
  * Bounded buffering for ACP `extNotification` frames that arrive on
  * `BridgeClient` before the matching session has been registered in
  * `byId`. The bridge populates `byId` only AFTER `connection.newSession`
@@ -857,6 +837,9 @@ export interface BridgeClientSessionEntry {
   goalTurnId?: string;
   /** Goal preempted by an RPC prompt, still owed its terminal event. */
   retiringGoalTurnId?: string;
+  turnError?: BridgeSessionSummary['turnError'];
+  turnErrorEvent?: BridgeEvent;
+  retryAllowed?: boolean;
   backgroundTurn?: BackgroundNotificationTurn;
   /** Live model-retry backoff state; cleared on terminal/clear frames. */
   retryStatus?: SessionRetryStatus;
@@ -867,6 +850,7 @@ export interface BridgeClientSessionEntry {
   /** Admitted id for the prompt currently executing on this session. */
   activePromptId?: string;
   activePromptOriginatorClientId?: string;
+  activeDesktopProjectPrompt?: true;
   mcpAppCalls?: Map<string, { clientId: string; cancel: () => void }>;
   /**
    * True while the bridge drives a model roundtrip; the
@@ -877,6 +861,7 @@ export interface BridgeClientSessionEntry {
   modelRoundtripInFlight?: boolean;
   /** A2: mirrors `modelRoundtripInFlight` for approval-mode roundtrips. */
   approvalModeRoundtripInFlight?: boolean;
+  currentApprovalMode?: string;
   /**
    * Set while the session's channel is quarantined for a missing workspace
    * change that tightened permissions: permission requests are refused.
@@ -1193,6 +1178,7 @@ export class BridgeClient implements Client {
     ) => void,
     private readonly onUpdateAutofixWatch?: BridgeOptions['onUpdateAutofixWatch'],
     private readonly onSessionReference?: BridgeOptions['onSessionReference'],
+    private readonly previewDesktopProject?: BridgeOptions['previewDesktopProject'],
   ) {}
 
   private readonly subSessionQueries = new Map<string, AbortController>();
@@ -1302,6 +1288,29 @@ export class BridgeClient implements Client {
     // this prompt. The mediator validates the voter's `optionId`
     // against this set so a malicious client can't forge an option
     // (e.g. `ProceedAlways*`) the agent intentionally hid.
+    let desktopProject:
+      | ReturnType<typeof prepareDesktopProjectPermission>
+      | undefined;
+    if (params.toolCall?._meta?.['toolName'] === CREATE_PROJECT_TOOL_NAME) {
+      const isActive = () =>
+        this.resolveEntry(params.sessionId) === entry &&
+        !appClientId &&
+        !goalTurnId &&
+        isActiveDesktopProjectPrompt(
+          entry,
+          permissionPromptId,
+          permissionOriginator,
+        );
+      if (!this.previewDesktopProject || !isActive()) {
+        return { outcome: { outcome: 'cancelled' } };
+      }
+      desktopProject = prepareDesktopProjectPermission(
+        this.previewDesktopProject,
+        params,
+        isActive,
+      );
+      params = desktopProject.params;
+    }
     const options = Array.isArray(params.options) ? params.options : [];
     const allowedOptionIds = new Set(
       options.map((o: { optionId?: unknown }) => String(o.optionId ?? '')),
@@ -1368,6 +1377,7 @@ export class BridgeClient implements Client {
           ? { workflowApprovalToolCallId: params.toolCall.toolCallId }
           : {}),
         originatorClientId: permissionOriginator,
+        ...(desktopProject ? { desktopProject: true as const } : {}),
         allowedOptionIds,
         issuedAtMs: Date.now(),
       };
@@ -1375,6 +1385,22 @@ export class BridgeClient implements Client {
         record,
         this.permissionTimeoutMs,
       );
+      if (
+        desktopProject &&
+        resolution.kind === 'option' &&
+        resolution.optionId === 'proceed_once'
+      ) {
+        const response = await desktopProject.approve();
+        if (permissionPromptId && permissionOriginator) {
+          entry.events.publish({
+            type: WORKSPACE_REGISTRATION_CHANGED_EVENT,
+            promptId: permissionPromptId,
+            originatorClientId: permissionOriginator,
+            data: { sessionId: entry.sessionId },
+          });
+        }
+        return response;
+      }
       return resolutionToAcpResponse(resolution);
     } finally {
       entry.pendingPermissionIds.delete(requestId);
@@ -3386,6 +3412,11 @@ export class BridgeClient implements Client {
           : undefined;
       if (entry.goalTurnId !== goalTurnId) clearGoalTurn(entry, this.mediator);
       clearSessionRetryStatus(entry);
+      // A resumed Goal supersedes its own failure, not an unrelated prompt's.
+      if (entry.turnError?.code === GOAL_QUOTA_ERROR_CODE) {
+        delete entry.turnError;
+        delete entry.turnErrorEvent;
+      }
       entry.goalTurnActive = true;
       entry.goalTurnId = goalTurnId;
       this.onGoalTurnStart?.(sessionId);
@@ -3404,7 +3435,7 @@ export class BridgeClient implements Client {
       // A malformed Goal terminal must not pin future loads to live replay
       // or strand the queue when its turn_complete cannot be published.
       if (source === 'goal' && !retiringGoal) {
-        if (turnId !== entry.goalTurnId) return;
+        if (!entry.goalTurnActive || turnId !== entry.goalTurnId) return;
         clearGoalTurn(entry, this.mediator);
         this.onAutomaticTurnEnded?.(sessionId);
       }
@@ -3426,7 +3457,19 @@ export class BridgeClient implements Client {
           return;
         }
         if (retiringGoal) delete entry.retiringGoalTurnId;
-        clearSessionRetryStatus(entry);
+        else clearSessionRetryStatus(entry);
+        if (
+          publishGoalQuotaError(
+            entry,
+            promptId,
+            params['subscriptionQuota'],
+            retiringGoal,
+          )
+        )
+          return;
+        // The terminal folds the journal. Never append an older prompt error
+        // after this Goal's successful output on a bounded reload.
+        if (!retiringGoal && reason === 'end_turn') delete entry.turnErrorEvent;
         entry.events.publish({
           type: 'turn_complete',
           promptId,

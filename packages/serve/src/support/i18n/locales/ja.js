@@ -7,6 +7,13 @@
 // Japanese translations for Qwen Code CLI
 
 export default {
+  Usage: '使用量',
+  Account: 'アカウント',
+  'Subscription plan': '契約プラン',
+  'Remaining credits': '残りのクレジット',
+  'Credits exhausted': 'クレジットを使い切りました',
+  'Estimated weekly reset': '週間リセット予定',
+  'Weekly reset': '週間リセット',
   user: 'ユーザー',
   assistant: 'アシスタント',
   thinking: '思考',
@@ -1553,8 +1560,10 @@ export default {
   'to expand details': '詳細を展開',
   'Switch to plan mode or exit plan mode':
     'プランモードに切り替えるか、プランモードを終了する',
-  'Set how hard reasoning-capable models think ({{tiers}}); mapped and clamped per provider.':
-    '推論対応モデルの思考の強さを設定します（{{tiers}}）。プロバイダーごとにマッピング・制限されます。',
+  'Set the reasoning effort for the current model.':
+    '現在のモデルの推論強度を設定します。',
+  'The current model does not expose reasoning effort tiers.':
+    '現在のモデルでは推論強度を選択できません。',
   'Exited plan mode. Previous approval mode restored.':
     'プランモードを終了しました。以前の承認モードに戻りました。',
   'Enabled plan mode. The agent will analyze and plan without executing tools.':

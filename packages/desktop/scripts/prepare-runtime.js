@@ -32,13 +32,16 @@ if (refreshChecksums !== -1) {
 // ripgrep only there). Let the selected checkout's own matrix decide which
 // tools it must ship; isolated fixtures without that module fall back to the
 // table above.
-const sourceReleaseModule = fs.existsSync(
-  path.join(sourceRoot, 'scripts', 'release-packages.mjs'),
-)
-  ? await import(
-      pathToFileURL(path.join(sourceRoot, 'scripts', 'release-packages.mjs'))
-        .href
-    ).catch(() => null)
+const releaseMatrixPath = path.join(
+  sourceRoot,
+  'scripts',
+  'release-packages.mjs',
+);
+// Presence is tracked separately from a successful import: a matrix that exists
+// but cannot be loaded is broken data, not an absent one.
+const releaseMatrixPresent = fs.existsSync(releaseMatrixPath);
+const sourceReleaseModule = releaseMatrixPresent
+  ? await import(pathToFileURL(releaseMatrixPath).href).catch(() => null)
   : null;
 fs.mkdirSync(runtimeDir, { recursive: true });
 recoverInterruptedRuntime();
@@ -589,16 +592,30 @@ function stageTargetVendorBinaries(root, runtimeLibDir, runtimeTarget) {
   );
   const declaredTools = declaresPlatforms
     ? sourceReleaseModule.NATIVE_PLATFORM_SPECS.find(
-        (entry) => entry.id === runtimeTarget,
+        (entry) => entry?.id === runtimeTarget,
       )?.requiredTools
     : undefined;
-  const hasExplicitDeclaration = Array.isArray(declaredTools);
+  // Every desktop target ships at least one tool this script stages, so an
+  // empty list — or one naming only tools it does not know — is contradictory
+  // data rather than a usable declaration.
+  const hasExplicitDeclaration =
+    Array.isArray(declaredTools) &&
+    VENDOR_TOOLS.some(({ tool }) => declaredTools.includes(tool));
   // Early releases (e.g. v0.29.4) load release-packages.mjs without exporting
   // NATIVE_PLATFORM_SPECS at all; their tool set is the pre-S3 table pinned
-  // here. A present but malformed export is a broken matrix, not an early one.
+  // here. Every such release still exports other symbols, so a module with no
+  // exports at all is truncated data, and a malformed export is a broken
+  // matrix — neither is an early release.
   const earlyRelease =
     sourceReleaseModule !== null &&
+    Object.keys(sourceReleaseModule).length > 0 &&
     !Object.hasOwn(sourceReleaseModule, 'NATIVE_PLATFORM_SPECS');
+  // A matrix that is present but yields no usable declaration for this target —
+  // an unloadable module, a non-array export, or an entry without a usable
+  // requiredTools — is broken data and must fail closed even when no directory
+  // trace of the tool exists to trip the heuristic below.
+  const brokenMatrix =
+    releaseMatrixPresent && !earlyRelease && !hasExplicitDeclaration;
   const requiredTools = hasExplicitDeclaration
     ? declaredTools
     : earlyRelease && LATE_SESSION_SCAN_TARGETS.has(runtimeTarget)
@@ -637,7 +654,7 @@ function stageTargetVendorBinaries(root, runtimeLibDir, runtimeTarget) {
         }
       } else if (
         requiredTools.includes(tool) &&
-        (hasExplicitDeclaration || toolExpectedInRoot)
+        (hasExplicitDeclaration || brokenMatrix || toolExpectedInRoot)
       ) {
         throw new Error(
           `Required vendored binary missing for desktop target ${runtimeTarget}: vendor/${tool}/${spec.vendorDir}/${leaf}`,

@@ -7,6 +7,13 @@
 // Traductions françaises pour Qwen Code CLI
 
 export default {
+  Usage: 'Utilisation',
+  Account: 'Compte',
+  'Subscription plan': 'Abonnement',
+  'Remaining credits': 'Crédits restants',
+  'Credits exhausted': 'Crédits épuisés',
+  'Estimated weekly reset': 'Réinitialisation prévue',
+  'Weekly reset': 'Réinitialisation hebdo.',
   user: 'utilisateur',
   assistant: 'assistant',
   thinking: 'réflexion',
@@ -1979,8 +1986,10 @@ export default {
     '(Utilisez les flèches ↑ ↓ pour naviguer, Enter pour sélectionner, Ctrl+C pour quitter)\n',
   'Switch to plan mode or exit plan mode':
     'Passer en mode plan ou quitter le mode plan',
-  'Set how hard reasoning-capable models think ({{tiers}}); mapped and clamped per provider.':
-    "Définit l'intensité de réflexion des modèles compatibles avec le raisonnement ({{tiers}}) ; mappée et limitée selon le fournisseur.",
+  'Set the reasoning effort for the current model.':
+    'Définir le niveau de raisonnement du modèle actuel.',
+  'The current model does not expose reasoning effort tiers.':
+    'Le modèle actuel ne permet pas de choisir le niveau de raisonnement.',
   'Exited plan mode. Previous approval mode restored.':
     "Mode plan quitté. Mode d'approbation précédent restauré.",
   'Enabled plan mode. The agent will analyze and plan without executing tools.':
