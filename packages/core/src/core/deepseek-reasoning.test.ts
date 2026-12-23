@@ -159,6 +159,21 @@ describe('built-in DeepSeek reasoning', () => {
     },
   );
 
+  it('does not infer deepseek-openai for slash-prefixed OpenRouter slugs', () => {
+    for (const model of [
+      'deepseek/deepseek-v4-pro',
+      'deepseek/deepseek-v4.1-flash',
+    ]) {
+      expect(
+        getBuiltinDeepSeekReasoning({
+          authType: AuthType.USE_OPENAI,
+          model,
+          baseUrl: 'https://openrouter.ai/api/v1',
+        }),
+      ).toBeUndefined();
+    }
+  });
+
   it('recognizes DeepSeek on non-native Anthropic endpoints and rejects native Anthropic or other protocols', () => {
     const idealab = 'https://idealab.alibaba-inc.com/api/anthropic';
     const expectedAnthropic = {
@@ -185,6 +200,13 @@ describe('built-in DeepSeek reasoning', () => {
     expect(
       getBuiltinDeepSeekReasoning({
         authType: AuthType.USE_ANTHROPIC,
+        model: 'deepseek-flash',
+        baseUrl: 'https://api.deepseek.com./anthropic',
+      }),
+    ).toEqual(expectedAnthropic);
+    expect(
+      getBuiltinDeepSeekReasoning({
+        authType: AuthType.USE_ANTHROPIC,
         model: 'DeepSeek/deepseek-v4.1-flash',
         baseUrl: idealab,
         thinkingMandatory: true,
@@ -194,8 +216,9 @@ describe('built-in DeepSeek reasoning', () => {
       getBuiltinDeepSeekReasoning({ ...config, thinkingMandatory: true }),
     ).toMatchObject({ canDisable: false });
 
-    // Never classify native api.anthropic.com, unset/invalid URLs, non-V4
-    // third-party aliases, or unrelated auth types as DeepSeek.
+    // Never classify native api.anthropic.com (including trailing root dots
+    // and apex anthropic.com), unset/invalid URLs, non-V4 third-party aliases,
+    // or unrelated auth types as DeepSeek.
     for (const rejected of [
       {
         authType: AuthType.USE_ANTHROPIC,
@@ -205,7 +228,27 @@ describe('built-in DeepSeek reasoning', () => {
       {
         authType: AuthType.USE_ANTHROPIC,
         model: 'DeepSeek/deepseek-v4.1-flash',
+        baseUrl: 'https://api.anthropic.com.',
+      },
+      {
+        authType: AuthType.USE_ANTHROPIC,
+        model: 'DeepSeek/deepseek-v4.1-flash',
+        baseUrl: 'https://anthropic.com',
+      },
+      {
+        authType: AuthType.USE_ANTHROPIC,
+        model: 'DeepSeek/deepseek-v4.1-flash',
+        baseUrl: 'https://anthropic.com.',
+      },
+      {
+        authType: AuthType.USE_ANTHROPIC,
+        model: 'DeepSeek/deepseek-v4.1-flash',
         baseUrl: 'https://staging.anthropic.com/v1',
+      },
+      {
+        authType: AuthType.USE_ANTHROPIC,
+        model: 'DeepSeek/deepseek-v4.1-flash',
+        baseUrl: 'https://staging.anthropic.com./v1',
       },
       {
         authType: AuthType.USE_ANTHROPIC,

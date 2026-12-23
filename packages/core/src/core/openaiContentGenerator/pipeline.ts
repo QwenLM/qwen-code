@@ -1753,6 +1753,18 @@ export class ContentGenerationPipeline {
           delete typed['reasoning_effort'];
           typed['enable_thinking'] = false;
         }
+        if (
+          isOpenRouterHostname(this.contentGeneratorConfig) &&
+          resolveReasoningDeclaration(
+            this.config.cliConfig,
+            this.contentGeneratorConfig,
+            context.model,
+          ) === undefined
+        ) {
+          delete typed['enable_thinking'];
+          delete typed['reasoning_effort'];
+          typed['reasoning'] = { enabled: false };
+        }
       }
     } else if (reasoningDisabled) {
       const typed = providerRequest as unknown as Record<string, unknown>;

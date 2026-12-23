@@ -26,7 +26,7 @@ const LEGACY_MODELS = new Set([
 ]);
 
 function stripModelNamespace(model: string | undefined): string {
-  return (model ?? '').trim().toLowerCase().replace(/^.*\//, '');
+  return (model ?? '').toLowerCase().replace(/^.*\//, '').trim();
 }
 
 // The one case-insensitive choke point for the DeepSeek-V4 family: every id
@@ -49,7 +49,10 @@ function isNewerFlashAlias(model: string | undefined): boolean {
 
 function hostnameOf(baseUrl: string | undefined): string | undefined {
   try {
-    return new URL(baseUrl ?? '').hostname.toLowerCase();
+    const hostname = new URL(baseUrl ?? '').hostname
+      .toLowerCase()
+      .replace(/\.+$/, '');
+    return hostname || undefined;
   } catch {
     return undefined;
   }
@@ -59,8 +62,16 @@ function isAnthropicNonNativeBaseUrl(baseUrl: string | undefined): boolean {
   const hostname = hostnameOf(baseUrl);
   return (
     hostname !== undefined &&
-    hostname !== 'api.anthropic.com' &&
+    hostname !== 'anthropic.com' &&
     !hostname.endsWith('.anthropic.com')
+  );
+}
+
+function isOpenRouterBaseUrl(baseUrl: string | undefined): boolean {
+  const hostname = hostnameOf(baseUrl);
+  return (
+    hostname === 'openrouter.ai' ||
+    (hostname !== undefined && hostname.endsWith('.openrouter.ai'))
   );
 }
 
@@ -146,6 +157,15 @@ export function getBuiltinDeepSeekReasoning(
       disableField: 'thinking',
       ...(config.thinkingMandatory ? { canDisable: false } : {}),
     };
+  }
+  // OpenRouter's canonical `deepseek/deepseek-v4-*` slugs use OpenRouter's own
+  // `reasoning: { effort / enabled }` schema rather than DeepSeek's
+  // `enable_thinking` + `reasoning_effort` fields.
+  if (
+    isOpenRouterBaseUrl(config.baseUrl) &&
+    (config.model ?? '').includes('/')
+  ) {
+    return undefined;
   }
   const endpoint = getDeepSeekEndpoint(config.baseUrl, model);
   if (

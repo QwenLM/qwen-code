@@ -39,6 +39,7 @@ vi.mock('@anthropic-ai/sdk', () => {
 });
 
 const IDEALAB = 'https://idealab.alibaba-inc.com/api/anthropic';
+const OFFICIAL_DEEPSEEK = 'https://api.deepseek.com/anthropic';
 const NATIVE = 'https://api.anthropic.com';
 
 describe('AnthropicContentGenerator DeepSeek proxy effort routing', () => {
@@ -64,9 +65,13 @@ describe('AnthropicContentGenerator DeepSeek proxy effort routing', () => {
     vi.restoreAllMocks();
   });
 
-  async function sendRequest(
+  async function sendRequestWithMeta(
     overrides: Partial<ContentGeneratorConfig>,
-  ): Promise<Record<string, unknown>> {
+    requestOverrides: Partial<GenerateContentParameters> = {},
+  ): Promise<{
+    req: Record<string, unknown>;
+    options: Record<string, unknown> | undefined;
+  }> {
     const { AnthropicContentGenerator } = await import(
       './anthropicContentGenerator.js'
     );
@@ -94,8 +99,20 @@ describe('AnthropicContentGenerator DeepSeek proxy effort routing', () => {
     await generator.generateContent({
       model: config.model,
       contents: [{ role: 'user', parts: [{ text: 'hi' }] }],
+      ...requestOverrides,
     } as GenerateContentParameters);
-    return createImpl.mock.calls.at(-1)?.[0] as Record<string, unknown>;
+    const lastCall = createImpl.mock.calls.at(-1);
+    return {
+      req: lastCall?.[0] as Record<string, unknown>,
+      options: lastCall?.[1] as Record<string, unknown> | undefined,
+    };
+  }
+
+  async function sendRequest(
+    overrides: Partial<ContentGeneratorConfig>,
+    requestOverrides: Partial<GenerateContentParameters> = {},
+  ): Promise<Record<string, unknown>> {
+    return (await sendRequestWithMeta(overrides, requestOverrides)).req;
   }
 
   it.each([
@@ -115,6 +132,38 @@ describe('AnthropicContentGenerator DeepSeek proxy effort routing', () => {
     },
   );
 
+  it('caps thinking.budget_tokens below max_tokens on inferred proxies while preserving output_config.effort', async () => {
+    const defaultHigh = await sendRequest({
+      samplingParams: undefined,
+      reasoning: undefined,
+    });
+    expect(defaultHigh['max_tokens']).toBe(64_000);
+    expect(defaultHigh).toMatchObject({
+      output_config: { effort: 'high' },
+      thinking: { type: 'enabled', budget_tokens: 63_999 },
+    });
+
+    const defaultMax = await sendRequest({
+      samplingParams: undefined,
+      reasoning: { effort: 'max' },
+    });
+    expect(defaultMax['max_tokens']).toBe(64_000);
+    expect(defaultMax).toMatchObject({
+      output_config: { effort: 'max' },
+      thinking: { type: 'enabled', budget_tokens: 63_999 },
+    });
+
+    const smallCap = await sendRequest({
+      samplingParams: { max_tokens: 8_192 },
+      reasoning: { effort: 'max' },
+    });
+    expect(smallCap['max_tokens']).toBe(8_192);
+    expect(smallCap).toMatchObject({
+      output_config: { effort: 'max' },
+      thinking: { type: 'enabled', budget_tokens: 8_191 },
+    });
+  });
+
   it('defaults to high and omits thinking/output_config when disabled on proxy DeepSeek', async () => {
     const defaultReq = await sendRequest({ reasoning: undefined });
     expect(defaultReq).toMatchObject({
@@ -127,7 +176,94 @@ describe('AnthropicContentGenerator DeepSeek proxy effort routing', () => {
     expect(disabledReq['thinking']).toBeUndefined();
   });
 
-  it.each([NATIVE, undefined])(
+  it.each(['deepseek-flash', 'deepseek-v4-pro'] as const)(
+    'explicitly sends thinking={type:disabled} without beta headers when %s disables thinking on official DeepSeek Anthropic',
+    async (model) => {
+      const thoughtHistory = [
+        { role: 'user', parts: [{ text: 'hi' }] },
+        {
+          role: 'model',
+          parts: [
+            { text: 'internal reasoning', thought: true },
+            { text: 'answer' },
+          ],
+        },
+        { role: 'user', parts: [{ text: 'next' }] },
+      ];
+      const configOff = await sendRequestWithMeta(
+        {
+          model,
+          baseUrl: OFFICIAL_DEEPSEEK,
+          reasoning: false,
+        },
+        { contents: thoughtHistory },
+      );
+      expect(configOff.req).toMatchObject({
+        thinking: { type: 'disabled' },
+      });
+      expect(configOff.req['output_config']).toBeUndefined();
+      expect(
+        (
+          configOff.options?.['headers'] as Record<string, string> | undefined
+        )?.['anthropic-beta'],
+      ).toBeUndefined();
+      expect(
+        (configOff.req['messages'] as Array<Record<string, unknown>>)[1],
+      ).toEqual({
+        role: 'assistant',
+        content: [{ type: 'text', text: 'answer' }],
+      });
+
+      const perRequestOff = await sendRequestWithMeta(
+        {
+          model,
+          baseUrl: OFFICIAL_DEEPSEEK,
+          reasoning: { effort: 'max' },
+        },
+        {
+          contents: thoughtHistory,
+          config: { thinkingConfig: { includeThoughts: false } },
+        },
+      );
+      expect(perRequestOff.req).toMatchObject({
+        thinking: { type: 'disabled' },
+      });
+      expect(perRequestOff.req['output_config']).toBeUndefined();
+    },
+  );
+
+  it('does not send thinking={type:disabled} when thinkingMandatory is true on official DeepSeek Anthropic', async () => {
+    const configOff = await sendRequest({
+      model: 'deepseek-v4-pro',
+      baseUrl: OFFICIAL_DEEPSEEK,
+      thinkingMandatory: true,
+      reasoning: false,
+    });
+    expect(configOff).toMatchObject({
+      thinking: { type: 'enabled' },
+      output_config: { effort: 'high' },
+    });
+
+    const perRequestOff = await sendRequest(
+      {
+        model: 'deepseek-v4-pro',
+        baseUrl: OFFICIAL_DEEPSEEK,
+        thinkingMandatory: true,
+        reasoning: { effort: 'max' },
+      },
+      { config: { thinkingConfig: { includeThoughts: false } } },
+    );
+    expect(perRequestOff['thinking']).toBeUndefined();
+    expect(perRequestOff['output_config']).toBeUndefined();
+  });
+
+  it.each([
+    NATIVE,
+    'https://api.anthropic.com.',
+    'https://anthropic.com',
+    'https://anthropic.com.',
+    undefined,
+  ])(
     'still clamps max to high on native Anthropic (%s) even for DeepSeek/deepseek-v4.1-flash',
     async (baseUrl) => {
       const req = await sendRequest({
