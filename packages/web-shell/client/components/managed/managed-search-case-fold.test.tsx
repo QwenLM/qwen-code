@@ -121,6 +121,70 @@ describe('managed search simple case folding', () => {
     ).toEqual(['arch-long']);
   });
 
+  it('folds astral case pairs (Deseret 𐐀 U+10400 <-> 𐐨 U+10428) across matching, archived filtering, and offsetless highlights', async () => {
+    vi.useFakeTimers();
+    expect(
+      matchesManagedSearchQuery({ sessionId: 'x', title: '𐐀 rollout' }, '𐐨'),
+    ).toBe(true);
+    expect(
+      matchesManagedSearchQuery({ sessionId: 'x', title: '𐐨 rollout' }, '𐐀'),
+    ).toBe(true);
+    expect(
+      matchesManagedSearchQuery(
+        { sessionId: 'x', title: 'Notes', snippet: 'prefix 𐐀 rollout note' },
+        '𐐨',
+      ),
+    ).toBe(true);
+
+    const astralCached = makeSession('arch-astral', '𐐀 rollout', 'mt-alpha');
+    expect(
+      filterManagedArchivedSessions([astralCached], {
+        searchQuery: '𐐨',
+        workspaceFilter: 'all',
+      }).map((s) => s.sessionId),
+    ).toEqual(['arch-astral']);
+
+    const provider = {
+      listSessions: vi
+        .fn()
+        .mockResolvedValue({ sessions: [], nextCursor: undefined }),
+      searchSessions: vi.fn().mockResolvedValue({
+        hits: [
+          {
+            session: makeSession('arch-astral-body', 'Opaque', 'mt-alpha'),
+            match: { field: 'content', snippet: 'prefix 𐐀\u00A0note' },
+          },
+        ],
+        truncated: false,
+      }),
+    } as unknown as ManagedAgentProvider;
+
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <ManagedArchivedSessions
+            provider={provider}
+            clientId="client-astral"
+            active={false}
+            searchQuery="𐐨  note"
+            workspaceFilter="all"
+            onSelectSession={() => {}}
+            renderSessionActions={() => null}
+            onSessionsChange={() => {}}
+          />
+        </I18nProvider>,
+      );
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(300);
+    });
+
+    expect(
+      container.querySelector('[data-managed-search-snippet] mark')
+        ?.textContent,
+    ).toBe('𐐀\u00A0note');
+  });
+
   it('highlights a server content hit returned without offsets using the same fold', async () => {
     vi.useFakeTimers();
     const session = makeSession('arch-fold', 'Note A', 'mt-alpha');
