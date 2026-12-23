@@ -9,12 +9,14 @@ import { FinishReason } from '@google/genai';
 import type OpenAI from 'openai';
 import { convertOpenAIChunkToLlm } from './converter.js';
 import { StreamingToolCallParser } from './streamingToolCallParser.js';
-import type { RequestContext } from './requestCaptureContext.js';
+import type { RequestContext } from './types.js';
 import { InvalidStreamError } from '../invalid-stream-error.js';
 
 function createContext(): RequestContext {
   return {
     model: 'qwen3.8-max',
+    modalities: { image: true, pdf: true, audio: true, video: true },
+    startTime: 0,
     toolCallParser: new StreamingToolCallParser(),
   };
 }
