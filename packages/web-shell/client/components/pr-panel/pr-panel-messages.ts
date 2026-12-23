@@ -80,6 +80,19 @@ export const PR_PANEL_MESSAGES_EN: Record<string, MessageEntry> = {
   'prPanel.discussion.composer.submitting': 'Commenting…',
   'prPanel.discussion.composer.hint': 'Cmd/Ctrl+Enter to submit',
   'prPanel.discussion.composer.failed': 'Failed to post comment.',
+  'prPanel.files.viewedCount': (v) =>
+    `${v?.['viewed'] ?? 0}/${v?.['total'] ?? 0} viewed`,
+  'prPanel.files.viewedCountPartial': (v) => `${v?.['viewed'] ?? 0} viewed`,
+  'prPanel.files.markViewedAria': (v) => `Mark ${v?.['path'] ?? ''} as viewed`,
+  'prPanel.files.unmarkViewedAria': (v) =>
+    `Mark ${v?.['path'] ?? ''} as unviewed`,
+  'prPanel.files.viewedTooltip': 'Viewed on GitHub',
+  'prPanel.files.markViewedTooltip': 'Mark as viewed',
+  'prPanel.files.dismissedBadge': 'Changed',
+  'prPanel.files.dismissedTooltip': 'Changed since you last viewed this file',
+  'prPanel.files.viewedSyncFailed': 'Could not update viewed state on GitHub.',
+  'prPanel.files.viewedForbidden':
+    'Permission denied: unable to update viewed state on GitHub.',
   'prPanel.changes.expandDiffAria': (v) =>
     `Expand diff for ${v?.['path'] ?? ''}`,
   'prPanel.changes.collapseDiffAria': (v) =>
@@ -200,6 +213,20 @@ export const PR_PANEL_MESSAGES_JA: Record<string, MessageEntry> = {
   'prPanel.changes.viewOnGitHub': 'GitHub で表示',
   'prPanel.changes.diffRegionAria': (v) =>
     `${v?.['path'] ?? ''} のユニファイド差分`,
+  'prPanel.files.viewedCount': (v) =>
+    `${v?.['viewed'] ?? 0}/${v?.['total'] ?? 0} 閲覧済み`,
+  'prPanel.files.viewedCountPartial': (v) => `${v?.['viewed'] ?? 0} 閲覧済み`,
+  'prPanel.files.markViewedAria': (v) =>
+    `${v?.['path'] ?? ''} を閲覧済みにする`,
+  'prPanel.files.unmarkViewedAria': (v) =>
+    `${v?.['path'] ?? ''} の閲覧済みを解除`,
+  'prPanel.files.viewedTooltip': 'GitHub で閲覧済み',
+  'prPanel.files.markViewedTooltip': '閲覧済みにする',
+  'prPanel.files.dismissedBadge': '変更あり',
+  'prPanel.files.dismissedTooltip': '前回の閲覧後に変更されたファイルです',
+  'prPanel.files.viewedSyncFailed': 'GitHub で閲覧状態を更新できませんでした。',
+  'prPanel.files.viewedForbidden':
+    '権限がありません: GitHub で閲覧状態を更新できません。',
 };
 
 export const PR_PANEL_MESSAGES_ZH: Record<string, MessageEntry> = {
@@ -272,6 +299,19 @@ export const PR_PANEL_MESSAGES_ZH: Record<string, MessageEntry> = {
   'prPanel.discussion.composer.submitting': '发表中…',
   'prPanel.discussion.composer.hint': '按 Cmd/Ctrl+Enter 提交',
   'prPanel.discussion.composer.failed': '发表评论失败。',
+  'prPanel.files.viewedCount': (v) =>
+    `已阅 ${v?.['viewed'] ?? 0}/${v?.['total'] ?? 0}`,
+  'prPanel.files.viewedCountPartial': (v) => `已阅 ${v?.['viewed'] ?? 0}`,
+  'prPanel.files.markViewedAria': (v) => `将 ${v?.['path'] ?? ''} 标记为已阅`,
+  'prPanel.files.unmarkViewedAria': (v) =>
+    `取消 ${v?.['path'] ?? ''} 的已阅标记`,
+  'prPanel.files.viewedTooltip': '已在 GitHub 标为已阅',
+  'prPanel.files.markViewedTooltip': '标为已阅',
+  'prPanel.files.dismissedBadge': '已变更',
+  'prPanel.files.dismissedTooltip': '上次已阅后文件有更新，建议重看',
+  'prPanel.files.viewedSyncFailed': '无法将文件已阅状态同步到 GitHub。',
+  'prPanel.files.viewedForbidden':
+    '无权限更新 GitHub 上的文件已阅状态（当前凭证可能为只读）。',
   'prPanel.changes.expandDiffAria': (v) => `展开 ${v?.['path'] ?? ''} 的差异`,
   'prPanel.changes.collapseDiffAria': (v) => `收起 ${v?.['path'] ?? ''} 的差异`,
   'prPanel.changes.loadingDiff': '正在加载差异…',
@@ -360,6 +400,19 @@ export const PR_PANEL_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'prPanel.discussion.composer.submitting': '發表中…',
   'prPanel.discussion.composer.hint': '按 Cmd/Ctrl+Enter 提交',
   'prPanel.discussion.composer.failed': '發表評論失敗。',
+  'prPanel.files.viewedCount': (v) =>
+    `已閱 ${v?.['viewed'] ?? 0}/${v?.['total'] ?? 0}`,
+  'prPanel.files.viewedCountPartial': (v) => `已閱 ${v?.['viewed'] ?? 0}`,
+  'prPanel.files.markViewedAria': (v) => `將 ${v?.['path'] ?? ''} 標記為已閱`,
+  'prPanel.files.unmarkViewedAria': (v) =>
+    `取消 ${v?.['path'] ?? ''} 的已閱標記`,
+  'prPanel.files.viewedTooltip': '已在 GitHub 標為已閱',
+  'prPanel.files.markViewedTooltip': '標為已閱',
+  'prPanel.files.dismissedBadge': '已變更',
+  'prPanel.files.dismissedTooltip': '上次已閱後檔案有更新，建議重看',
+  'prPanel.files.viewedSyncFailed': '無法將檔案已閱狀態同步至 GitHub。',
+  'prPanel.files.viewedForbidden':
+    '無權限更新 GitHub 上的檔案已閱狀態（目前憑證可能為唯讀）。',
   'prPanel.changes.expandDiffAria': (v) => `展開 ${v?.['path'] ?? ''} 的差異`,
   'prPanel.changes.collapseDiffAria': (v) => `收起 ${v?.['path'] ?? ''} 的差異`,
   'prPanel.changes.loadingDiff': '正在載入差異…',
@@ -452,6 +505,22 @@ export const PR_PANEL_MESSAGES_RU: Record<string, MessageEntry> = {
   'prPanel.discussion.composer.submitting': 'Отправка…',
   'prPanel.discussion.composer.hint': 'Cmd/Ctrl+Enter для отправки',
   'prPanel.discussion.composer.failed': 'Не удалось отправить комментарий.',
+  'prPanel.files.viewedCount': (v) =>
+    `Просмотрено ${v?.['viewed'] ?? 0}/${v?.['total'] ?? 0}`,
+  'prPanel.files.viewedCountPartial': (v) =>
+    `Просмотрено ${v?.['viewed'] ?? 0}`,
+  'prPanel.files.markViewedAria': (v) =>
+    `Отметить ${v?.['path'] ?? ''} как просмотренный`,
+  'prPanel.files.unmarkViewedAria': (v) =>
+    `Снять отметку просмотра с ${v?.['path'] ?? ''}`,
+  'prPanel.files.viewedTooltip': 'Просмотрено на GitHub',
+  'prPanel.files.markViewedTooltip': 'Отметить просмотренным',
+  'prPanel.files.dismissedBadge': 'Изменён',
+  'prPanel.files.dismissedTooltip': 'Файл изменился с последнего просмотра',
+  'prPanel.files.viewedSyncFailed':
+    'Не удалось синхронизировать статус просмотра с GitHub.',
+  'prPanel.files.viewedForbidden':
+    'Недостаточно прав для обновления статуса просмотра на GitHub.',
   'prPanel.changes.expandDiffAria': (v) =>
     `Развернуть diff для ${v?.['path'] ?? ''}`,
   'prPanel.changes.collapseDiffAria': (v) =>
@@ -549,6 +618,19 @@ export const PR_PANEL_MESSAGES_AR: Record<string, MessageEntry> = {
   'prPanel.discussion.composer.submitting': 'جارٍ النشر…',
   'prPanel.discussion.composer.hint': 'اضغط Cmd/Ctrl+Enter للإرسال',
   'prPanel.discussion.composer.failed': 'فشل نشر التعليق.',
+  'prPanel.files.viewedCount': (v) =>
+    `تمت معاينة ${v?.['viewed'] ?? 0}/${v?.['total'] ?? 0}`,
+  'prPanel.files.viewedCountPartial': (v) => `تمت معاينة ${v?.['viewed'] ?? 0}`,
+  'prPanel.files.markViewedAria': (v) => `تحديد ${v?.['path'] ?? ''} كمُعايَن`,
+  'prPanel.files.unmarkViewedAria': (v) =>
+    `إلغاء تحديد ${v?.['path'] ?? ''} كمُعايَن`,
+  'prPanel.files.viewedTooltip': 'تمت المعاينة على GitHub',
+  'prPanel.files.markViewedTooltip': 'تحديد كمُعايَن',
+  'prPanel.files.dismissedBadge': 'تغيّر',
+  'prPanel.files.dismissedTooltip': 'تغيّر هذا الملف منذ آخر معاينة لك',
+  'prPanel.files.viewedSyncFailed': 'تعذّر تحديث حالة المعاينة على GitHub.',
+  'prPanel.files.viewedForbidden':
+    'تم رفض الإذن: تعذّر تحديث حالة المعاينة على GitHub.',
   'prPanel.changes.expandDiffAria': (v) =>
     `توسيع الفروقات للملف ${v?.['path'] ?? ''}`,
   'prPanel.changes.collapseDiffAria': (v) =>

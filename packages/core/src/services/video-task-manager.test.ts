@@ -686,7 +686,7 @@ describe('VideoTaskManager', () => {
     expect(job.error).not.toContain('private');
     resume();
     await ready('submission_unknown');
-    await expect(manager.retryDownload(job.taskId)).rejects.toThrow();
+    await expect(manager.retryDownload(job.taskId)).resolves.toBe(false);
     expect(getVideoTask).not.toHaveBeenCalled();
     expect(create).toHaveBeenCalledTimes(1);
   });
@@ -705,7 +705,7 @@ describe('VideoTaskManager', () => {
     expect(changed).toHaveReturnedWith([]);
     manager.resume();
     expect(changed).toHaveBeenCalledTimes(1);
-    await expect(manager.retryDownload(job.taskId)).rejects.toThrow();
+    await expect(manager.retryDownload(job.taskId)).resolves.toBe(false);
     expect(manager.list()).toEqual([]);
     expect(getVideoTask).not.toHaveBeenCalled();
   });
@@ -776,7 +776,11 @@ describe('VideoTaskManager', () => {
       expect(JSON.parse(await readFile(file, 'utf8')).notified).toBe('partial'),
     );
     expect(manager.list()[0]?.canRetry).toBe(true);
-    await manager.retryDownload(job.taskId);
+    const results = await Promise.all([
+      manager.retryDownload(job.taskId),
+      manager.retryDownload(job.taskId),
+    ]);
+    expect(results.sort()).toEqual([false, true]);
     await ready('completed');
     await vi.waitFor(async () =>
       expect(JSON.parse(await readFile(file, 'utf8')).notified).toBe(

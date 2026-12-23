@@ -824,6 +824,7 @@ describe('workspace GitHub PR routes', () => {
       additions: 10,
       deletions: 2,
       headSha: 'abc1234',
+      viewedStateStatus: 'unavailable',
     });
     expect(fetchGitHubPullRequestFilesMock).toHaveBeenCalledWith(
       '/work/main',

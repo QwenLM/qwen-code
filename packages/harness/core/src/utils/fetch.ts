@@ -98,6 +98,7 @@ let directAgent: Agent | undefined;
 const directAgentsByTimeout: Map<string, Agent> = new Map();
 const proxyAgentsByTimeout: Map<string, ProxyAgent> = new Map();
 const resolvedIpAgents: Map<string, Agent> = new Map();
+const ipLiteralAgents: Map<string, Agent> = new Map();
 let nativeFetchBeforeProxyPatch: typeof fetch | undefined;
 
 type HttpDispatcher = Agent | Pool | ProxyAgent;
@@ -463,6 +464,10 @@ function closeCustomTimeoutAgents(): void {
     closeAgent(agent);
   }
   proxyAgentsByTimeout.clear();
+  for (const agent of ipLiteralAgents.values()) {
+    closeAgent(agent);
+  }
+  ipLiteralAgents.clear();
 }
 
 function getRequestTimeoutMs(init?: RequestInit): number | undefined {
@@ -564,11 +569,72 @@ function getResolvedIpAgent(
   return agent;
 }
 
+/** Resolve the WebSocket destination before upgrading, using the configured proxy and TLS settings. */
+export async function getMonitorSocketDispatcher(
+  url: URL,
+): Promise<Dispatcher> {
+  const target = new URL(url);
+  target.protocol = url.protocol === 'wss:' ? 'https:' : 'http:';
+  const host = sanitizeHostname(target.hostname);
+  const addresses = net.isIP(host)
+    ? [{ address: host }]
+    : await lookup(host, { all: true });
+  if (
+    !addresses.length ||
+    addresses.some(
+      ({ address }) =>
+        isAddressPrivate(address) &&
+        !(isLoopbackHost(host) && isLoopbackHost(address)),
+    )
+  ) {
+    throw new PrivateIpError();
+  }
+  // Monitor owns the deadline for the HTTP upgrade after TCP connects.
+  if (currentProxy && isProxyActiveForUrl(currentProxy, target)) {
+    return getProxyAgentForTimeout(currentProxy, 0, 0, 30_000);
+  }
+  return net.isIP(host)
+    ? getIpLiteralAgent(0, 0, 30_000)
+    : getResolvedIpAgent(host, addresses[0].address, 0, 0, 30_000);
+}
+
 export function closeResolvedIpAgents(): void {
   for (const agent of resolvedIpAgents.values()) {
     closeAgent(agent);
   }
   resolvedIpAgents.clear();
+}
+
+function getIpLiteralAgent(
+  headersTimeoutMs = defaultTimeout,
+  bodyTimeoutMs = headersTimeoutMs,
+  connectTimeoutMs?: number,
+): Agent {
+  const key = agentTimeoutKey(
+    headersTimeoutMs,
+    bodyTimeoutMs,
+    connectTimeoutMs,
+  );
+  const cached = ipLiteralAgents.get(key);
+  if (cached) return cached;
+
+  const agent = new Agent({
+    headersTimeout: headersTimeoutMs,
+    bodyTimeout: bodyTimeoutMs,
+    ...agentPoolOptions(),
+    connect: observeNetworkConnector(
+      buildConnector({
+        ...connectorOptionsWithTimeout(connectTimeoutMs),
+        rejectUnauthorized: false,
+      }),
+    ),
+  });
+  ipLiteralAgents.set(key, agent);
+  runLogger.log(
+    '[fetch] IP literal Agent created, ' +
+      `headersTimeout=${headersTimeoutMs}ms, bodyTimeout=${bodyTimeoutMs}ms`,
+  );
+  return agent;
 }
 
 // Configure default global dispatcher with higher timeouts.
@@ -1903,6 +1969,32 @@ export function fetchWithResolvedIp(
       requestTimeoutMs,
       bodyTimeoutMs,
       connectTimeoutMs,
+    ),
+  } as RequestInit);
+}
+
+/** 完全跳过证书校验；代理保持默认校验。 */
+export function fetchWithoutCertVerification(
+  input: RequestInfo | URL,
+  init?: RequestInit,
+): Promise<Response> {
+  if (isGlobalProxyActiveForUrl(normalizeFetchInput(input, init).url)) {
+    return proxiedFetch(input, init);
+  }
+
+  if (isBunRuntime()) {
+    return proxiedFetch(input, {
+      ...init,
+      tls: { rejectUnauthorized: false },
+    } as BunProxyFetchInit);
+  }
+
+  return proxiedFetch(input, {
+    ...init,
+    dispatcher: getIpLiteralAgent(
+      getEffectiveRequestTimeoutMs(init),
+      getEffectiveBodyTimeoutMs(init),
+      getConnectTimeoutMs(init),
     ),
   } as RequestInit);
 }

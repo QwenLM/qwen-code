@@ -9143,7 +9143,7 @@ describe('qwen-triage verify hardening round 2', () => {
     );
 
     const serveCommand = readFileSync(
-      'packages/cli/src/commands/serve.ts',
+      'packages/serve/src/support/commands/serve.ts',
       'utf8',
     );
     for (const flag of [

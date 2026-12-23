@@ -3820,15 +3820,27 @@ export async function fetchGitHubPullRequestWatchFingerprintsBatch(
 
 // ── PR changed files ───────────────────────────────────────
 
-const GH_PR_FILES_FIELDS = 'files,additions,deletions,headRefOid,changedFiles';
+const GH_PR_FILES_FIELDS =
+  'files,additions,deletions,headRefOid,changedFiles,id,url';
 
 /** Upper bound on the per-file rows a PR files result reports. */
 export const GITHUB_PR_FILES_MAX = 300;
+
+export type GitHubPullRequestFileViewedState =
+  | 'VIEWED'
+  | 'UNVIEWED'
+  | 'DISMISSED';
+
+export type GitHubPullRequestViewedStateStatus =
+  | 'available'
+  | 'partial'
+  | 'unavailable';
 
 export interface GitHubPullRequestFile {
   path: string;
   additions: number;
   deletions: number;
+  viewedState?: GitHubPullRequestFileViewedState;
 }
 
 export interface GitHubPullRequestFiles {
@@ -3845,6 +3857,12 @@ export interface GitHubPullRequestFiles {
   deletions: number;
   /** `headRefOid`: the PR head commit, used to scope commit fallback. */
   headSha: string;
+  /** GraphQL PR node ID (e.g. `PR_kwDO...`) when returned by GitHub. */
+  prNodeId?: string;
+  /** Canonical PR web URL when returned by `gh pr view`; internal helper for viewed-state lookup. */
+  prUrl?: string;
+  /** Authoritative read status for per-file `viewedState`. */
+  viewedStateStatus?: GitHubPullRequestViewedStateStatus;
 }
 
 export type FetchGitHubPullRequestFilesResult =
@@ -3889,6 +3907,8 @@ export function parseGhPrFiles(stdout: string): GitHubPullRequestFiles {
     deletions?: unknown;
     headRefOid?: unknown;
     changedFiles?: unknown;
+    id?: unknown;
+    url?: unknown;
   };
   if (!Array.isArray(entry.files)) {
     throw new Error('unexpected gh output: expected a files array');
@@ -3920,12 +3940,26 @@ export function parseGhPrFiles(stdout: string): GitHubPullRequestFiles {
     typeof entry.changedFiles === 'number'
       ? nonNegativeNumber(entry.changedFiles)
       : all.length;
+  const rawId = typeof entry.id === 'string' ? entry.id.trim() : '';
+  let hasUnsafeIdChar = false;
+  for (let i = 0; i < rawId.length; i += 1) {
+    const code = rawId.charCodeAt(i);
+    if (code <= 32 || code === 127) {
+      hasUnsafeIdChar = true;
+      break;
+    }
+  }
+  const prNodeId = rawId.length > 0 && !hasUnsafeIdChar ? rawId : undefined;
+  const prUrl =
+    typeof entry.url === 'string' ? pullRequestViewUrl(entry.url) : undefined;
   return {
     files,
     hiddenCount: Math.max(0, totalCount - files.length),
     additions,
     deletions,
     headSha: typeof entry.headRefOid === 'string' ? entry.headRefOid : '',
+    ...(prNodeId !== undefined ? { prNodeId } : {}),
+    ...(prUrl !== undefined ? { prUrl } : {}),
   };
 }
 

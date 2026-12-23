@@ -16420,6 +16420,7 @@ describe('runQwenServe runtime startup failures', () => {
         expect.arrayContaining([
           'native_directory_picker',
           'workspace_local_open',
+          'workspace_local_file_open',
           'workspace_local_terminal',
           'git_workspace_clone',
         ]),
@@ -16436,6 +16437,7 @@ describe('runQwenServe runtime startup failures', () => {
         expect.arrayContaining([
           'native_directory_picker',
           'workspace_local_open',
+          'workspace_local_file_open',
           'workspace_local_terminal',
           'git_workspace_clone',
         ]),

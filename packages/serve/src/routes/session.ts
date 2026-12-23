@@ -41,6 +41,10 @@ import { SESSION_TITLE_MAX_LENGTH } from '@qwen-code/qwen-code-core/services/ses
 import { APPROVAL_MODES } from '@qwen-code/qwen-code-core/config/approval-mode.js';
 import { parseGoalControlRequest } from '@qwen-code/qwen-code-core/goals/goal-reducer.js';
 import {
+  handleAckSessionGoalStage,
+  handleGetSessionGoalStages,
+} from './session-goal-stages.js';
+import {
   isValidCronTaskRoutingId,
   MAX_CRON_TASK_ROUTING_ID_LENGTH,
 } from '@qwen-code/qwen-code-core/services/cronTasksFile.js';
@@ -283,6 +287,8 @@ import {
   classifyPromptRequest,
   type SessionPromptAdmission,
 } from './session-prompt-admission.js';
+import type { PromptLinkStore } from '../prompt-link-store.js';
+import { preparePromptLinkSentRecorder } from './prompt-links.js';
 import {
   prefetchBridgeTranscriptTailUuid,
   withPrimedTranscriptTailUuid,
@@ -466,6 +472,7 @@ interface RegisterSessionRoutesDeps {
   daemonLog?: DaemonLogger;
   sseAdmissionCaps?: SseAdmissionCaps;
   channelDeliveryAuthorizations?: ChannelDeliveryAuthorizationStore;
+  promptLinkStore?: PromptLinkStore;
   promptDeadlineMs?: number;
   sessionShellCommandEnabled: boolean;
   sessionArtifactsPersistenceAvailable?: boolean;
@@ -2252,7 +2259,9 @@ export function registerSessionRoutes(
       });
       return undefined;
     }
-    return [...new Set(sessionIds as string[])];
+    return [
+      ...new Set((sessionIds as string[]).map(normalizeSessionIdForLookup)),
+    ];
   };
 
   const parseResolveConflicts = (
@@ -2269,19 +2278,29 @@ export function registerSessionRoutes(
     return undefined;
   };
 
-  const parseRequireIdle = (
+  const parseOptionalBooleanBody = (
     req: Request,
     res: Response,
+    field: 'requireIdle' | 'includeChildren',
   ): boolean | undefined => {
-    const value: unknown = safeBody(req)['requireIdle'];
+    const value: unknown = safeBody(req)[field];
     if (value === undefined) return false;
     if (typeof value === 'boolean') return value;
     res.status(400).json({
-      error: '`requireIdle` must be a boolean',
+      error: `\`${field}\` must be a boolean`,
       code: 'invalid_request',
     });
     return undefined;
   };
+
+  const parseRequireIdle = (req: Request, res: Response): boolean | undefined =>
+    parseOptionalBooleanBody(req, res, 'requireIdle');
+
+  const parseIncludeChildren = (
+    req: Request,
+    res: Response,
+  ): boolean | undefined =>
+    parseOptionalBooleanBody(req, res, 'includeChildren');
 
   const serializeSessionErrors = (
     errors: Array<{ sessionId: string; error: unknown }>,
@@ -2343,6 +2362,7 @@ export function registerSessionRoutes(
     route: string,
     sessionIds: string[],
     requireIdle = false,
+    includeChildren = false,
   ) => {
     const run = async (
       runtime: WorkspaceRuntime,
@@ -2365,6 +2385,8 @@ export function registerSessionRoutes(
               coordinator: archiveCoordinator,
               coordinatorLockHeld,
               requireIdle,
+              includeChildren,
+              isProtectedLiveSession: deps.isLiveSessionActive,
               assertCanMutate,
               runtimeWorkspaceCwd: runtime.workspaceCwd,
               isClaimWorkspaceActive: (cwd) =>
@@ -2707,13 +2729,14 @@ export function registerSessionRoutes(
         !explicitModelServiceId &&
         createsThreadSession(sessionScope, body, requestedSessionId) &&
         isWebShellSessionSource(source.sourceType) &&
-        runtime.trusted &&
         !runtime.routeFileSystemFactory.sshWorkspace &&
         modelPolicyEnv
       ) {
         startupConfig = await resolveSessionModelPolicy(
           workspaceCwd,
           modelPolicyEnv,
+          undefined,
+          { workspaceTrusted: runtime.trusted },
         );
         if (startupConfig) modelServiceId = undefined;
         assertRuntimeGenerationOpen?.();
@@ -6663,6 +6686,23 @@ export function registerSessionRoutes(
     ),
   );
 
+  app.get(
+    '/session/:id/goal-stages',
+    withOwnerReadSession(
+      'GET /session/:id/goal-stages',
+      handleGetSessionGoalStages,
+    ),
+  );
+
+  app.post(
+    '/session/:id/goal-stages/ack',
+    mutate({ strict: true }),
+    withOwnerMutableSession(
+      'POST /session/:id/goal-stages/ack',
+      handleAckSessionGoalStage,
+    ),
+  );
+
   app.post(
     '/session/:id/goal/clear',
     mutate({ strict: true }),
@@ -7121,6 +7161,16 @@ export function registerSessionRoutes(
           body,
           runtime,
         );
+        const recordPromptLinkSent = preparePromptLinkSentRecorder(
+          deps.promptLinkStore,
+          req,
+          res,
+          body,
+          sessionId,
+          runtime,
+          (msg, detail) => daemonLog?.warn(msg, detail),
+        );
+        if (recordPromptLinkSent === null) return;
 
         const abort = new AbortController();
         let responseFinished = false;
@@ -7416,9 +7466,10 @@ export function registerSessionRoutes(
                   signal: abort.signal,
                   onPromptId: (promptId) =>
                     addDaemonRequestAttribute('qwen-code.prompt_id', promptId),
-                  onPromptAdmitted: () => {
+                  onPromptAdmitted: (promptId) => {
                     onPromptAdmitted?.();
                     recordInputHistory();
+                    recordPromptLinkSent(promptId);
                   },
                 },
               ),
@@ -7454,6 +7505,7 @@ export function registerSessionRoutes(
           return;
         }
         recordInputHistory();
+        recordPromptLinkSent(admission.promptId);
         res.status(202).json({
           skillDigest: admission.skillDigest,
           sessionSkillEffectsChecked: admission.sessionSkillEffectsChecked,
@@ -7793,6 +7845,8 @@ export function registerSessionRoutes(
     if (uniqueIds === undefined) return;
     const requireIdle = parseRequireIdle(req, res);
     if (requireIdle === undefined) return;
+    const includeChildren = parseIncludeChildren(req, res);
+    if (includeChildren === undefined) return;
     if (rejectActiveLiveSessionMutation(res, uniqueIds)) return;
     try {
       const operation = await deleteSessions(
@@ -7801,6 +7855,7 @@ export function registerSessionRoutes(
         'POST /sessions/delete',
         uniqueIds,
         requireIdle,
+        includeChildren,
       );
       if (!operation) return;
       const result = operation.internal
@@ -7889,6 +7944,8 @@ export function registerSessionRoutes(
       if (uniqueIds === undefined) return;
       const requireIdle = parseRequireIdle(req, res);
       if (requireIdle === undefined) return;
+      const includeChildren = parseIncludeChildren(req, res);
+      if (includeChildren === undefined) return;
       if (rejectActiveLiveSessionMutation(res, uniqueIds)) return;
       try {
         const operation = await deleteSessions(
@@ -7897,6 +7954,7 @@ export function registerSessionRoutes(
           route,
           uniqueIds,
           requireIdle,
+          includeChildren,
         );
         if (!operation) return;
         const result = operation.internal
@@ -10564,6 +10622,16 @@ export function registerSessionRoutes(
         // originator for SSE echo routing. `null` = malformed id (already answered).
         const clientId = parseClientIdHeader(req, res);
         if (clientId === null) return;
+        const recordPromptLinkSent = preparePromptLinkSentRecorder(
+          deps.promptLinkStore,
+          req,
+          res,
+          body,
+          sessionId,
+          runtime,
+          (msg, detail) => daemonLog?.warn(msg, detail),
+        );
+        if (recordPromptLinkSent === null) return;
         let alreadyRecordedMidTurn = false;
         if (typeof messageId === 'string') {
           const previous = runtime.bridge.getMidTurnMessages(
@@ -10588,6 +10656,11 @@ export function registerSessionRoutes(
             ...(mediaBlocks ? { content: mediaBlocks } : {}),
           },
         );
+        if (result.accepted && !alreadyRecordedMidTurn && !result.duplicate)
+          recordPromptLinkSent(
+            result.messageId,
+            result.messageId ? `${sessionId}:${result.messageId}` : undefined,
+          );
         if (trimmed.length > 0 && result.accepted && !alreadyRecordedMidTurn) {
           await runWithWorkspaceRuntimeStorage(runtime, () =>
             appendWorkspaceInputHistory(
