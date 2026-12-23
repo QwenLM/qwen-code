@@ -6,7 +6,7 @@
 
 import { EventEmitter } from 'node:events';
 import { existsSync } from 'node:fs';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import http from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
@@ -25,6 +25,8 @@ import {
   validateManagedLocalWorkerGatewayUrl,
   type ManagedLocalWorkerGatewayHandle,
 } from './managed-local-worker-gateway.js';
+
+const VALID_PROVIDER_TOKEN = 'provider-token-valid-1234567890';
 
 async function allocateFreePort(): Promise<number> {
   const server = net.createServer();
@@ -92,7 +94,8 @@ describe('managed-local-worker-gateway', () => {
           'https://gateway.example.com///',
         [MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.providerUrl]:
           'http://127.0.0.1:9781/',
-        [MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.providerToken]: 'tok_ext_1',
+        [MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.providerToken]:
+          VALID_PROVIDER_TOKEN,
       },
     );
     expect(fromEnv).toEqual({
@@ -100,7 +103,7 @@ describe('managed-local-worker-gateway', () => {
       enabled: true,
       publicUrl: 'https://gateway.example.com',
       providerUrl: 'http://127.0.0.1:9781',
-      providerToken: 'tok_ext_1',
+      providerToken: VALID_PROVIDER_TOKEN,
       providerId: 'worker-gateway',
       healthPath: '/healthz',
     });
@@ -138,7 +141,7 @@ describe('managed-local-worker-gateway', () => {
 
     const config = resolveManagedLocalWorkerGatewayConfig({
       url: `http://127.0.0.1:${port}`,
-      providerToken: 'tok_ext_2',
+      providerToken: VALID_PROVIDER_TOKEN,
     });
     const handle = await startManagedLocalWorkerGateway(config, {
       readyTimeoutMs: 3_000,
@@ -152,14 +155,14 @@ describe('managed-local-worker-gateway', () => {
     });
     expect(buildManagedLocalWorkerGatewayJavaEnv(handle)).toEqual({
       QWEN_MANAGED_WORKER_GATEWAY_PUBLIC_URL: `http://127.0.0.1:${port}`,
-      QWEN_MANAGED_WORKER_GATEWAY_PROVIDER_TOKEN: 'tok_ext_2',
+      QWEN_MANAGED_WORKER_GATEWAY_PROVIDER_TOKEN: VALID_PROVIDER_TOKEN,
       QWEN_MANAGED_WORKER_GATEWAY_PROVIDER_ID: 'worker-gateway',
     });
 
     const withProvider = resolveManagedLocalWorkerGatewayConfig({
       url: `http://127.0.0.1:${port}`,
       providerUrl: `http://127.0.0.1:${port}`,
-      providerToken: 'tok_ext_2',
+      providerToken: VALID_PROVIDER_TOKEN,
     });
     const withProviderHandle = await startManagedLocalWorkerGateway(
       withProvider,
@@ -169,8 +172,8 @@ describe('managed-local-worker-gateway', () => {
       QWEN_MANAGED_WORKER_GATEWAY_PUBLIC_URL: `http://127.0.0.1:${port}`,
       QWEN_MANAGED_WORKER_GATEWAY_PROVIDER_URL: `http://127.0.0.1:${port}`,
       QWEN_MANAGED_AGENT_EXTERNAL_RUNTIME_PROVIDER_URL: `http://127.0.0.1:${port}`,
-      QWEN_MANAGED_WORKER_GATEWAY_PROVIDER_TOKEN: 'tok_ext_2',
-      QWEN_MANAGED_AGENT_EXTERNAL_RUNTIME_PROVIDER_TOKEN: 'tok_ext_2',
+      QWEN_MANAGED_WORKER_GATEWAY_PROVIDER_TOKEN: VALID_PROVIDER_TOKEN,
+      QWEN_MANAGED_AGENT_EXTERNAL_RUNTIME_PROVIDER_TOKEN: VALID_PROVIDER_TOKEN,
       QWEN_MANAGED_WORKER_GATEWAY_PROVIDER_ID: 'worker-gateway',
       QWEN_MANAGED_AGENT_EXTERNAL_RUNTIME_PROVIDER_ID: 'worker-gateway',
       QWEN_MANAGED_AGENT_EXTERNAL_WORKSPACE_COMPANION_ENABLED: 'true',
@@ -189,11 +192,11 @@ describe('managed-local-worker-gateway', () => {
       {
         enabled: true,
         dataDirectory: '/tmp/managed-local-test',
-        entryPath: '/opt/worker-gateway/dist/cli.js',
+        entryPath: process.execPath,
         publicPort: 18780,
         providerPort: 18781,
         proxyPort: 18782,
-        providerToken: 'prov_secret_123',
+        providerToken: VALID_PROVIDER_TOKEN,
         managementToken: 'mgmt_secret_456',
       },
       {},
@@ -214,7 +217,7 @@ describe('managed-local-worker-gateway', () => {
     });
     expect(childEnv).toMatchObject({
       PATH: '/usr/bin',
-      WORKER_GATEWAY_PROVIDER_TOKEN: 'prov_secret_123',
+      WORKER_GATEWAY_PROVIDER_TOKEN: VALID_PROVIDER_TOKEN,
       WORKER_GATEWAY_MANAGEMENT_TOKEN: 'mgmt_secret_456',
       WORKER_GATEWAY_PUBLIC_PORT: '18780',
       WORKER_GATEWAY_PROVIDER_PORT: '18781',
@@ -278,7 +281,7 @@ describe('managed-local-worker-gateway', () => {
       publicPort,
       providerPort,
       proxyPort,
-      providerToken: 'spawn_tok_1',
+      providerToken: VALID_PROVIDER_TOKEN,
     });
 
     const handle: ManagedLocalWorkerGatewayHandle =
@@ -306,7 +309,7 @@ describe('managed-local-worker-gateway', () => {
     expect(outputs.join('')).toContain('gateway-ready');
     expect(buildManagedLocalWorkerGatewayJavaEnv(handle)).toMatchObject({
       QWEN_MANAGED_AGENT_EXTERNAL_RUNTIME_PROVIDER_URL: `http://127.0.0.1:${providerPort}`,
-      QWEN_MANAGED_AGENT_EXTERNAL_RUNTIME_PROVIDER_TOKEN: 'spawn_tok_1',
+      QWEN_MANAGED_AGENT_EXTERNAL_RUNTIME_PROVIDER_TOKEN: VALID_PROVIDER_TOKEN,
       QWEN_MANAGED_AGENT_EXTERNAL_RUNTIME_PROVIDER_ID: 'worker-gateway',
       QWEN_MANAGED_AGENT_EXTERNAL_WORKSPACE_COMPANION_ENABLED: 'true',
     });
@@ -338,7 +341,7 @@ describe('managed-local-worker-gateway', () => {
       publicPort,
       providerPort,
       proxyPort,
-      providerToken: 'spawn_tok_fail',
+      providerToken: VALID_PROVIDER_TOKEN,
     });
 
     await expect(
@@ -390,7 +393,7 @@ describe('managed-local-worker-gateway', () => {
       publicPort,
       providerPort,
       proxyPort,
-      providerToken: 'spawn_tok_stubborn',
+      providerToken: VALID_PROVIDER_TOKEN,
     });
 
     const handle = await startManagedLocalWorkerGateway(config, {
@@ -410,7 +413,7 @@ describe('managed-local-worker-gateway', () => {
     expect(() =>
       resolveManagedLocalWorkerGatewayConfig({
         enabled: true,
-        entryPath: '/opt/worker-gateway/dist/cli.js',
+        entryPath: process.execPath,
         publicHost: '127.0.0.1:9999',
       }),
     ).toThrow(/expected a hostname, IPv4, or IPv6 literal without a port/);
@@ -418,7 +421,7 @@ describe('managed-local-worker-gateway', () => {
     expect(() =>
       resolveManagedLocalWorkerGatewayConfig({
         enabled: true,
-        entryPath: '/opt/worker-gateway/dist/cli.js',
+        entryPath: process.execPath,
         publicHost: 'user@127.0.0.1',
       }),
     ).toThrow(/Invalid worker gateway publicHost/);
@@ -426,7 +429,7 @@ describe('managed-local-worker-gateway', () => {
     expect(() =>
       resolveManagedLocalWorkerGatewayConfig({
         enabled: true,
-        entryPath: '/opt/worker-gateway/dist/cli.js',
+        entryPath: process.execPath,
         publicPort: 18880,
         providerPort: 18880,
         proxyPort: 18882,
@@ -436,8 +439,9 @@ describe('managed-local-worker-gateway', () => {
     expect(() =>
       resolveManagedLocalWorkerGatewayConfig({
         enabled: true,
-        entryPath: '/opt/worker-gateway/dist/cli.js',
+        entryPath: process.execPath,
         publicHost: '0.0.0.0',
+        managementToken: VALID_PROVIDER_TOKEN,
         publicPort: 18881,
         providerHost: '127.0.0.1',
         providerPort: 18881,
@@ -447,7 +451,7 @@ describe('managed-local-worker-gateway', () => {
 
     const ipv6 = resolveManagedLocalWorkerGatewayConfig({
       enabled: true,
-      entryPath: '/opt/worker-gateway/dist/cli.js',
+      entryPath: process.execPath,
       publicHost: '[::1]',
       publicPort: 18890,
       providerHost: '::1',
@@ -463,6 +467,109 @@ describe('managed-local-worker-gateway', () => {
     }
   });
 
+  it('rejects missing management token for wildcard hosts, path-bearing proxy origins, weak tokens, and missing entry files', async () => {
+    const base = {
+      enabled: true,
+      entryPath: process.execPath,
+      providerToken: VALID_PROVIDER_TOKEN,
+    };
+    expect(() =>
+      resolveManagedLocalWorkerGatewayConfig({
+        ...base,
+        publicHost: '0.0.0.0',
+      }),
+    ).toThrow(/managementToken/);
+    expect(() =>
+      resolveManagedLocalWorkerGatewayConfig({
+        ...base,
+        publicHost: '0.0.0.0',
+        managementToken: VALID_PROVIDER_TOKEN,
+      }),
+    ).not.toThrow();
+    expect(() =>
+      resolveManagedLocalWorkerGatewayConfig({
+        ...base,
+        proxyOrigin: 'https://proxy.example.test/prefix',
+      }),
+    ).toThrow(/must not contain path/);
+    expect(() =>
+      resolveManagedLocalWorkerGatewayConfig({
+        ...base,
+        proxyOrigin: 'https://proxy.example.test/',
+      }),
+    ).toThrow(/trailing slash/);
+    expect(() =>
+      resolveManagedLocalWorkerGatewayConfig({
+        ...base,
+        providerToken: 'spawn_tok_1',
+      }),
+    ).toThrow(/16-4096 safe characters/);
+    expect(() =>
+      resolveManagedLocalWorkerGatewayConfig({
+        ...base,
+        providerToken: 'replace-with-a-random-token',
+      }),
+    ).toThrow(/replace-/);
+    expect(() =>
+      resolveManagedLocalWorkerGatewayConfig({
+        ...base,
+        entryPath: '/definitely/missing/worker-gateway-cli.js',
+      }),
+    ).toThrow(/entry file does not exist/);
+    expect(() =>
+      resolveManagedLocalWorkerGatewayConfig(
+        {
+          enabled: true,
+          entryPath: 'worker-gateway-cli.js',
+          publicHost: '127.0.0.1',
+        },
+        {},
+        '/definitely/missing/cwd',
+      ),
+    ).toThrow(/entry file does not exist/);
+
+    const tempDir = await mkdtemp(path.join(os.tmpdir(), 'wg-relative-entry-'));
+    cleanups.push(() => rm(tempDir, { recursive: true, force: true }));
+    const relativeEntry = 'worker-gateway-cli.js';
+    await writeFile(path.join(tempDir, relativeEntry), '// fixture\n', 'utf8');
+    const relativeConfig = resolveManagedLocalWorkerGatewayConfig(
+      {
+        enabled: true,
+        entryPath: relativeEntry,
+        publicHost: '127.0.0.1',
+        providerToken: VALID_PROVIDER_TOKEN,
+      },
+      {},
+      tempDir,
+    );
+    expect(relativeConfig.mode).toBe('spawn');
+    if (relativeConfig.mode === 'spawn') {
+      expect(relativeConfig.args).toEqual([relativeEntry]);
+    }
+    expect(() =>
+      resolveManagedLocalWorkerGatewayConfig({
+        enabled: true,
+        url: 'https://gateway.example.test',
+        proxyOrigin: 'https://proxy.example.test/prefix',
+      }),
+    ).toThrow(/must not contain path/);
+    expect(() =>
+      resolveManagedLocalWorkerGatewayConfig({
+        enabled: true,
+        url: 'https://gateway.example.test',
+        providerToken: 'tiny',
+      }),
+    ).not.toThrow();
+    expect(() =>
+      resolveManagedLocalWorkerGatewayConfig({
+        enabled: true,
+        url: 'https://gateway.example.test',
+        providerUrl: 'http://127.0.0.1:8781',
+        providerToken: 'tiny',
+      }),
+    ).toThrow(/16-4096 safe characters/);
+  });
+
   it('creates missing dbPath parent directory before spawning, enforces bounded /healthz body, respects pre-aborted signal, and reports unexpected exit', async () => {
     const tempDir = await mkdtemp(path.join(os.tmpdir(), 'wg-spawn-dir-'));
     cleanups.push(() => rm(tempDir, { recursive: true, force: true }));
@@ -474,7 +581,7 @@ describe('managed-local-worker-gateway', () => {
     const abortedConfig = resolveManagedLocalWorkerGatewayConfig({
       enabled: true,
       dataDirectory: path.join(tempDir, 'aborted-run'),
-      entryPath: '/opt/worker-gateway/dist/cli.js',
+      entryPath: process.execPath,
       publicPort: 18910,
       providerPort: 18911,
       proxyPort: 18912,
@@ -601,7 +708,7 @@ describe('managed-local-worker-gateway', () => {
       publicPort,
       providerPort,
       proxyPort,
-      providerToken: 'spawn_tok_dir',
+      providerToken: VALID_PROVIDER_TOKEN,
     });
     const handle = await startManagedLocalWorkerGateway(cfg, {
       readyTimeoutMs: 8_000,
@@ -701,7 +808,7 @@ describe('managed-local-worker-gateway', () => {
         publicPort: occupiedPort,
         providerPort,
         proxyPort,
-        providerToken: 'spawn_tok_occupied',
+        providerToken: VALID_PROVIDER_TOKEN,
       });
 
       await expect(
@@ -728,8 +835,9 @@ describe('managed-local-worker-gateway', () => {
       providerPort,
       proxyHost: '::',
       proxyPort,
-      entryPath: '/opt/gw.js',
-      providerToken: 'spawn_tok_wildcard',
+      entryPath: process.execPath,
+      managementToken: VALID_PROVIDER_TOKEN,
+      providerToken: VALID_PROVIDER_TOKEN,
     });
     const child =
       new EventEmitter() as unknown as import('node:child_process').ChildProcess;
@@ -814,7 +922,7 @@ describe('managed-local-worker-gateway', () => {
       publicPort,
       providerPort,
       proxyPort,
-      providerToken: 'spawn_tok_announce_exit',
+      providerToken: VALID_PROVIDER_TOKEN,
     });
 
     await expect(

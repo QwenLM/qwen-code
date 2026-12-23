@@ -6,7 +6,7 @@
 
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, statSync } from 'node:fs';
 import path from 'node:path';
 
 export const DEFAULT_WORKER_GATEWAY_HOST = '127.0.0.1';
@@ -311,14 +311,92 @@ function normalizeHealthPath(raw: string | undefined): string {
   return value;
 }
 
+const PROVIDER_TOKEN_PATTERN = /^[A-Za-z0-9._~+/=-]{16,4096}$/;
+
+function validateProviderToken(raw: string): string {
+  if (!PROVIDER_TOKEN_PATTERN.test(raw)) {
+    throw new Error(
+      'Worker gateway provider token must be 16-4096 safe characters ([A-Za-z0-9._~+/=-]).',
+    );
+  }
+  if (raw.startsWith('replace-')) {
+    throw new Error(
+      'Worker gateway provider token must not use a replace- template placeholder.',
+    );
+  }
+  return raw;
+}
+
+function isLoopbackGatewayHost(host: string): boolean {
+  const normalized = host.trim().toLowerCase();
+  if (
+    normalized === 'localhost' ||
+    normalized === '::1' ||
+    normalized === '[::1]'
+  ) {
+    return true;
+  }
+  return /^127\.(?:25[0-5]|2[0-4]\d|1?\d?\d)\.(?:25[0-5]|2[0-4]\d|1?\d?\d)\.(?:25[0-5]|2[0-4]\d|1?\d?\d)$/.test(
+    normalized,
+  );
+}
+
+function validateStrictOriginUrl(raw: string, label: string): string {
+  const trimmed = raw.trim();
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new Error(`Invalid ${label}: "${raw}".`);
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error(`${label} must use http:// or https://: "${raw}".`);
+  }
+  if (
+    parsed.username ||
+    parsed.password ||
+    parsed.search ||
+    parsed.hash ||
+    (parsed.pathname !== '/' && parsed.pathname !== '')
+  ) {
+    throw new Error(
+      `${label} must not contain path, query, fragment, or credentials: "${raw}".`,
+    );
+  }
+  if (trimmed.endsWith('/')) {
+    throw new Error(`${label} must not end with a trailing slash: "${raw}".`);
+  }
+  return parsed.origin;
+}
+
+function validateEntryFile(entryPath: string, cwd: string): void {
+  const resolved = path.resolve(cwd, entryPath);
+  let stat;
+  try {
+    stat = statSync(resolved);
+  } catch {
+    throw new Error(
+      `Worker gateway entry file does not exist: "${entryPath}" (resolved to "${resolved}").`,
+    );
+  }
+  if (!stat.isFile()) {
+    throw new Error(
+      `Worker gateway entry path is not a file: "${entryPath}" (resolved to "${resolved}").`,
+    );
+  }
+}
+
 /**
  * Pure, side-effect-free option resolver for the optional Managed Local
  * `worker-gateway` integration. Returns `{ mode: 'disabled', enabled: false }`
- * unless explicitly opted in via `input` or the provided `env` map.
+ * unless explicitly opted in via `input` or the provided `env` map. Performs a
+ * read-only entry-file existence check for spawn mode against `cwd`, matching
+ * the child process working directory.
  */
 export function resolveManagedLocalWorkerGatewayConfig(
   input: ManagedLocalWorkerGatewayInput = {},
   env: NodeJS.ProcessEnv = {},
+  cwd: string = process.cwd(),
 ): ManagedLocalWorkerGatewayConfig {
   const envUrl = readTrimmed(env[MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.url]);
   const explicitUrl = readTrimmed(input.url);
@@ -368,13 +446,19 @@ export function resolveManagedLocalWorkerGatewayConfig(
         : {}),
       ...(rawProxyOrigin
         ? {
-            proxyOrigin: validateManagedLocalWorkerGatewayUrl(
+            proxyOrigin: validateStrictOriginUrl(
               rawProxyOrigin,
               'worker gateway proxy origin',
             ),
           }
         : {}),
-      ...(providerToken ? { providerToken } : {}),
+      ...(providerToken
+        ? {
+            providerToken: rawProviderUrl
+              ? validateProviderToken(providerToken)
+              : providerToken,
+          }
+        : {}),
       providerId,
       healthPath,
     };
@@ -446,10 +530,13 @@ export function resolveManagedLocalWorkerGatewayConfig(
     providerPort,
     'worker gateway provider URL',
   );
-  const proxyOrigin =
+  const rawProxyOrigin =
     readTrimmed(input.proxyOrigin) ??
-    readTrimmed(env[MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.proxyOrigin]) ??
-    formatOrigin(proxyHost, proxyPort, 'worker gateway proxy origin');
+    readTrimmed(env[MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.proxyOrigin]);
+  const proxyOrigin =
+    rawProxyOrigin !== undefined
+      ? validateStrictOriginUrl(rawProxyOrigin, 'worker gateway proxy origin')
+      : formatOrigin(proxyHost, proxyPort, 'worker gateway proxy origin');
 
   const entryPath =
     readTrimmed(input.entryPath) ??
@@ -466,6 +553,9 @@ export function resolveManagedLocalWorkerGatewayConfig(
       `Spawn mode requires entryPath, command/args, or ${MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.entry} pointing to worker-gateway CLI.`,
     );
   }
+  if (input.args === undefined && entryPath !== undefined) {
+    validateEntryFile(entryPath, cwd);
+  }
 
   const dbPath =
     readTrimmed(input.dbPath) ??
@@ -474,13 +564,19 @@ export function resolveManagedLocalWorkerGatewayConfig(
       ? path.join(input.dataDirectory, 'worker-gateway', 'worker-gateway.db')
       : path.resolve('worker-gateway.db'));
 
-  const providerToken =
+  const providerToken = validateProviderToken(
     readTrimmed(input.providerToken) ??
-    readTrimmed(env[MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.providerToken]) ??
-    `wg_prov_${randomBytes(24).toString('hex')}`;
+      readTrimmed(env[MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.providerToken]) ??
+      `wg_prov_${randomBytes(24).toString('hex')}`,
+  );
   const managementToken =
     readTrimmed(input.managementToken) ??
     readTrimmed(env[MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.managementToken]);
+  if (!isLoopbackGatewayHost(publicHost) && !managementToken) {
+    throw new Error(
+      `Worker gateway managementToken (${MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.managementToken}) is required when publicHost "${publicHost}" is not a loopback address.`,
+    );
+  }
 
   return {
     mode: 'spawn',
@@ -495,10 +591,7 @@ export function resolveManagedLocalWorkerGatewayConfig(
     proxyPort,
     publicUrl,
     providerUrl,
-    proxyOrigin: validateManagedLocalWorkerGatewayUrl(
-      proxyOrigin,
-      'worker gateway proxy origin',
-    ),
+    proxyOrigin,
     providerToken,
     ...(managementToken ? { managementToken } : {}),
     providerId,

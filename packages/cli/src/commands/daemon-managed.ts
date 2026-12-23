@@ -442,7 +442,7 @@ export async function prepareManagedStartChildEnv(
     delete env['QWEN_SERVER_TOKEN'];
   }
   applyManagedDatabaseChildEnv(env, managedConfig);
-  Object.assign(env, buildManagedLocalWorkerGatewayChildEnv({}, env));
+  Object.assign(env, buildManagedLocalWorkerGatewayChildEnv(env, childCwd));
   await resolveManagedLocalDatabaseConfig(managedConfig, {
     ...deps,
     env,
@@ -905,9 +905,19 @@ export function buildManagedLocalRestartPlan(
     delete env['QWEN_SERVER_TOKEN'];
   }
   applyManagedDatabaseChildEnv(env, dbCli, cwd);
+  // The replacement `qwen daemon start` runs in this CLI cwd and spawns
+  // `qwen serve --managed` inside the first workspace unless --managed-only.
+  const workerGatewayCwd = managedOnly ? cwd : (workspaces?.[0] ?? cwd);
   try {
-    Object.assign(env, buildManagedLocalWorkerGatewayChildEnv({}, env));
-    const workerGatewayConfig = resolveManagedLocalWorkerGatewayConfig({}, env);
+    Object.assign(
+      env,
+      buildManagedLocalWorkerGatewayChildEnv(env, workerGatewayCwd),
+    );
+    const workerGatewayConfig = resolveManagedLocalWorkerGatewayConfig(
+      {},
+      env,
+      workerGatewayCwd,
+    );
     if (workerGatewayConfig.mode === 'spawn') {
       for (const [label, port] of [
         ['publicPort', workerGatewayConfig.publicPort],
@@ -1534,29 +1544,18 @@ export function formatManagedLocalOpsDetail(
   return `qwen daemon: port ${record.port}: ${parts.join(' ')}`;
 }
 
-export interface ManagedLocalWorkerGatewayDaemonOptionInput {
-  readonly workerGateway?: boolean;
-  readonly workerGatewayUrl?: string;
-}
-
 /**
  * Builds minimal opt-in environment overrides to pass optional worker-gateway
  * settings to a managed-local `qwen serve --managed` child process. Returns an
- * empty object by default when neither explicit options nor env opt in.
+ * empty object by default when env does not opt in.
  */
 export function buildManagedLocalWorkerGatewayChildEnv(
-  input: ManagedLocalWorkerGatewayDaemonOptionInput = {},
   env: NodeJS.ProcessEnv = {},
+  cwd: string = process.cwd(),
 ): Record<string, string> {
-  if (input.workerGateway === false) {
-    return { [MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.enabled]: 'false' };
-  }
-  const explicitUrl = input.workerGatewayUrl?.trim();
   const rawEnvEnabled =
     env[MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.enabled]?.trim();
   if (
-    input.workerGateway !== true &&
-    !explicitUrl &&
     rawEnvEnabled &&
     ['0', 'false', 'no', 'off'].includes(rawEnvEnabled.toLowerCase())
   ) {
@@ -1568,24 +1567,18 @@ export function buildManagedLocalWorkerGatewayChildEnv(
     if (!val) continue;
     if (
       key === MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.url ||
-      key === MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.providerUrl ||
-      key === MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.proxyOrigin
+      key === MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.providerUrl
     ) {
       result[key] = validateManagedLocalWorkerGatewayUrl(val, key);
     } else {
       result[key] = val;
     }
   }
-  if (explicitUrl) {
-    result[MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.url] =
-      validateManagedLocalWorkerGatewayUrl(explicitUrl, '--worker-gateway-url');
-  } else if (input.workerGateway === true) {
-    result[MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.enabled] = 'true';
-  }
-  // Validate the complete config (boolean flags, host/port range and
-  // collisions, required spawn entry) before a caller ever stops a running
-  // daemon or spawns a replacement child process.
-  resolveManagedLocalWorkerGatewayConfig({}, result);
+  // Validate the complete config (boolean flags, host/port range, collisions,
+  // entry file against the actual child cwd, token constraints and gateway
+  // management/origin rules) before a caller ever stops a running daemon or
+  // spawns a replacement child process.
+  resolveManagedLocalWorkerGatewayConfig({}, result, cwd);
   return result;
 }
 
