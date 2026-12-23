@@ -987,6 +987,10 @@ export interface DaemonSessionActions {
     kind: DaemonSessionCancelableTaskKind,
     source?: 'cron' | 'wakeup',
   ): Promise<{ cancelled: boolean }>;
+  retryVideoDownload?(
+    sessionId: string,
+    taskId: string,
+  ): Promise<{ retried: boolean }>;
   controlWorkflowTask(
     taskId: string,
     action: 'pause' | 'resume' | 'retry' | 'rerun' | 'delete-history',

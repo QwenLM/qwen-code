@@ -202,4 +202,25 @@ describe('outbound session ID', () => {
     const headers = new Headers(fetchStub.mock.calls[0][1]?.headers);
     expect(headers.get(SESSION_ID_HEADER)).toBe('session-1');
   });
+
+  it('batches event-stream reads only for a host that asks for it', async () => {
+    const response = new Response('data: 1\n\n', {
+      headers: { 'content-type': 'text/event-stream' },
+    });
+    const baseFetch = async () => response;
+    const batching = {
+      ...config(),
+      batchesStreamReads: () => true,
+    } as unknown as Config;
+
+    expect(
+      await buildSessionAwareFetch(baseFetch, config())('https://example.com'),
+    ).toBe(response);
+    const batched = await buildSessionAwareFetch(
+      baseFetch,
+      batching,
+    )('https://example.com');
+    expect(batched).not.toBe(response);
+    await expect(batched.text()).resolves.toBe('data: 1\n\n');
+  });
 });
