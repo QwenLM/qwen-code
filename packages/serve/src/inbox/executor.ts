@@ -1223,7 +1223,14 @@ export function createInboxActionExecutor<TRuntime = unknown>(
             candidate.workspaceId !== workspaceId ||
             candidate.sessionId !== sessionId ||
             candidate.source !== 'autopilot' ||
-            isAutopilotSuppressed(candidate) ||
+            [candidate, ...(candidate.mergedEvents ?? [])].some((r) =>
+              isAutopilotSuppressed({
+                workspaceId,
+                sessionId,
+                eventId: r.eventId,
+                eventVersion: r.eventVersion,
+              }),
+            ) ||
             pendingUndos.some(
               (p) => p.workspaceId === workspaceId && p.sessionId === sessionId,
             )

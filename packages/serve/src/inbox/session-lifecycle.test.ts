@@ -356,6 +356,105 @@ it('requires Agent provenance, verified cooldown and no undo suppression on any 
   });
 });
 
+it('blocks a verify-role session bound as the selected target', async () => {
+  const { request, run, row, rows, writeRec } = await setup();
+  const review = randomUUID();
+  const dev = randomUUID();
+  await writeRec(review);
+  await writeRec(dev);
+  rows.push(row(review, { prs: [{ ...pr, role: 'verify' }] }), row(dev));
+  request.binding = { sessionId: review, createdByAgent: true };
+  expect(await run()).toEqual(blocked);
+});
+
+it('blocks an agent target without its own PR binding even with a valid developer', async () => {
+  const { request, run, row, rows, writeRec } = await setup();
+  const dev = randomUUID();
+  const target = randomUUID();
+  await writeRec(dev);
+  await writeRec(target);
+  rows.push(
+    row(dev, { prs: [{ ...pr, state: 'merged' }] }),
+    row(target, { prs: [] }),
+  );
+  const now = Date.now();
+  vi.spyOn(Date, 'now').mockReturnValue(now);
+  onTestFinished(() => {
+    vi.restoreAllMocks();
+  });
+  request.binding = { sessionId: target, createdByAgent: true };
+  expect(
+    await run({
+      action: 'archive_session',
+      targetSessionId: target,
+      verifiedAt: now - 1800000,
+      eventRefs: [{ id: 'e1', version: '1' }],
+      executor: { isAutopilotSuppressed: () => false },
+    }),
+  ).toEqual(blocked);
+});
+
+it('blocks archive when the tracked PR is rebound to another developer during close', async () => {
+  const { request, run, row, rows, writeRec, write, chatsDir } = await setup();
+  const dev = randomUUID();
+  const target = randomUUID();
+  const other = randomUUID();
+  const head = 'a'.repeat(40);
+  const devBinding = {
+    ...pr,
+    state: 'open' as const,
+    activity: { observedAt: new Date().toISOString(), headSha: head },
+  };
+  const targetBinding = {
+    url: gh(8),
+    number: 8,
+    source: 'create' as const,
+    state: 'merged' as const,
+  };
+  const sidecar = (binding: object) =>
+    JSON.stringify({
+      prs: [{ ...binding, createdAt: new Date().toISOString() }],
+    });
+  await writeRec(dev);
+  await writeRec(target);
+  await writeRec(other);
+  rows.push(
+    row(dev, { prs: [devBinding] }),
+    row(target, { prs: [targetBinding] }),
+  );
+  await write(`${dev}.pr.json`, sidecar(devBinding));
+  await write(`${target}.pr.json`, sidecar(targetBinding));
+  const now = Date.now();
+  vi.spyOn(Date, 'now').mockReturnValue(now);
+  onTestFinished(() => {
+    vi.restoreAllMocks();
+  });
+  const archive = {
+    action: 'archive_session' as const,
+    targetSessionId: target,
+    verifiedAt: now - 1800000,
+    eventRefs: [{ id: 'e1', version: '1' }],
+    executor: { isAutopilotSuppressed: () => false },
+  };
+  request.binding = { sessionId: target, createdByAgent: true };
+  const eligible = await run(archive);
+  expect(eligible).toEqual({
+    kind: 'archive_eligible',
+    sessionId: target,
+    ownership: { developer: dev, head },
+  });
+  rows.length = 0;
+  const post = {
+    ...archive,
+    allowTargetOffline: true,
+    ownership: { developer: dev, head },
+  };
+  expect(await run(post)).toEqual(eligible);
+  await rm(join(chatsDir, `${dev}.pr.json`));
+  await write(`${other}.pr.json`, sidecar(devBinding));
+  expect(await run(post)).toEqual(blocked);
+});
+
 it('verifies the pre-close developer PR binding and head before allowing an offline target', async () => {
   const { request, run, row, rows, writeRec, write, chatsDir } = await setup();
   const dev = randomUUID();

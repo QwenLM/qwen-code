@@ -194,6 +194,65 @@ it('allows cancelling a held case that has no decision', () => {
     store.decide(c.id, { revision: held.revision, choice: 'cancel' }).state,
   ).toBe('cancelled');
 });
+it('rejects cancel and retry with a foreign decision id including when no decision exists', () => {
+  const p = propose();
+  expect(() =>
+    store.decide(p.id, {
+      revision: p.revision,
+      decisionId: 'foreign',
+      choice: 'cancel',
+    }),
+  ).toThrow('409');
+  const c = store.ingest({
+    ...signal,
+    event: { id: 'held', version: '1' },
+    source: { ...signal.source, pr: 8 },
+  }).case;
+  const analysis = store.analyze(c.id, c.revision);
+  const held = store.hold(c.id, analysis.revision, 'planning_unavailable');
+  for (const choice of ['cancel', 'retry'] as const) {
+    expect(() =>
+      store.decide(c.id, {
+        revision: held.revision,
+        decisionId: 'foreign',
+        choice,
+      }),
+    ).toThrow('409');
+  }
+});
+it('allows cancelling pending and analyzing cases and blocks stale proposals', () => {
+  const pending = store.ingest(signal).case;
+  expect(
+    store.decide(pending.id, { revision: pending.revision, choice: 'cancel' })
+      .state,
+  ).toBe('cancelled');
+  expect([...store.scheduling()]).toEqual([]);
+
+  const c = store.ingest({
+    ...signal,
+    event: { id: 'an', version: '1' },
+    source: { ...signal.source, pr: 9 },
+  }).case;
+  const analyzing = store.analyze(c.id, c.revision);
+  expect(
+    store.decide(c.id, { revision: analyzing.revision, choice: 'cancel' })
+      .state,
+  ).toBe('cancelled');
+  expect(() =>
+    store.propose(
+      c.id,
+      analyzing.revision,
+      {
+        action: 'complete_case',
+        settingsRevision: 1,
+        reason: 'done',
+        expectedOutcome: 'done',
+      },
+      ['p'],
+      'automatic',
+    ),
+  ).toThrow('409');
+});
 it('keeps retry blocked while delivery is unconfirmed', () => {
   const p = dispatch();
   store = open();

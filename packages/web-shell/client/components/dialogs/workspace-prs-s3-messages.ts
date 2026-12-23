@@ -54,6 +54,50 @@ export const WORKSPACE_PRS_S3_MESSAGES_EN: Record<string, MessageEntry> = {
     `Draft Pull Request #${v?.['number'] ?? ''} created`,
   'gitPrCreate.templateLoaded': 'Repository PR template loaded',
 };
+export const WORKSPACE_PRS_S3_MESSAGES_JA: Record<string, MessageEntry> = {
+  'githubPrDetail.back': '一覧に戻る',
+  'githubPrDetail.openOnGitHub': 'GitHub で開く',
+  'githubPrDetail.state.open': '開く',
+  'githubPrDetail.state.draft': '下書き',
+  'githubPrDetail.state.merged': 'マージ済み',
+  'githubPrDetail.state.closed': 'クローズ済み',
+  'githubPrDetail.checks.none': 'チェックなし',
+  'githubPrDetail.files.heading': '変更されたファイル',
+  'githubPrDetail.files.count': (v) => `${v?.['count'] ?? 0} ファイル`,
+  'githubPrDetail.files.loading': '変更されたファイルを読み込み中…',
+  'githubPrDetail.files.empty':
+    'このプルリクエストで報告された変更ファイルはありません。',
+  'githubPrDetail.files.unavailable':
+    'このワークスペースでは変更されたファイルを利用できません。',
+  'githubPrDetail.files.error': '変更されたファイルの読み込みに失敗しました。',
+  'githubPrDetail.files.retry': '再試行',
+  'githubPrDetail.files.filterPlaceholder': 'ファイルをパスでフィルター…',
+  'githubPrDetail.files.filterAria': '変更されたファイルをパスでフィルター',
+  'githubPrDetail.files.filterClear': 'ファイルフィルターをクリア',
+  'githubPrDetail.files.filterMatches': (v) =>
+    `${v?.['shown'] ?? 0} / ${v?.['total'] ?? 0} 表示中`,
+  'githubPrDetail.files.filterMatchesLoaded': (v) =>
+    `${v?.['shown'] ?? 0} / ${v?.['total'] ?? 0} 件読み込み済みを表示中`,
+  'githubPrDetail.files.filterNoMatches':
+    'そのパスフィルターに一致する変更ファイルはありません。',
+  'githubPrDetail.files.filterNoMatchesLoaded':
+    '読み込まれた変更ファイルの中で、そのパスフィルターに一致するものはありません。',
+  'githubPrDetail.files.truncated': (v) => {
+    const n = Number(v?.['count'] ?? 0);
+    return `さらに ${n} 件のファイルは非表示 — GitHub で開いてすべて表示`;
+  },
+  'githubPrDetail.files.statusAdded': '追加のみ',
+  'githubPrDetail.files.statusDeleted': '削除のみ',
+  'githubPrDetail.files.statusModified': '変更済み',
+  'githubPrDetail.files.statusNeutral': '行差分なし',
+  'githubPrDetail.headSha': (v) => `コミット ${v?.['sha'] ?? ''}`,
+  'gitPrCreate.newPrButton': '新しいPR',
+  'gitPrCreate.draftCheckbox': '下書きとして作成',
+  'gitPrCreate.submitDraft': '下書きを作成',
+  'gitPrCreate.draftCreated': (v) =>
+    `ドラフトプルリクエスト #${v?.['number'] ?? ''} を作成しました`,
+  'gitPrCreate.templateLoaded': 'リポジトリの PR テンプレートを読み込みました',
+};
 
 export const WORKSPACE_PRS_S3_MESSAGES_ZH: Record<string, MessageEntry> = {
   'githubPrDetail.back': '返回列表',
