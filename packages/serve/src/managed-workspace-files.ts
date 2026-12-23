@@ -219,6 +219,19 @@ function isInsidePublicBase(base: string, real: string): boolean {
     .some(isPrivateWorkspaceSegment);
 }
 
+function instructionDir(rel: string): string {
+  const slash = rel.lastIndexOf('/');
+  return slash < 0 ? '.' : rel.slice(0, slash);
+}
+
+function instructionDirDepth(dir: string): number {
+  return dir === '.' ? 0 : dir.split('/').length;
+}
+
+function isSameOrAncestorDir(ancestor: string, dir: string): boolean {
+  return ancestor === '.' || ancestor === dir || dir.startsWith(`${ancestor}/`);
+}
+
 async function readInstructionContent(
   real: string,
 ): Promise<string | undefined> {
@@ -403,28 +416,45 @@ async function readRecursiveInstructions(
   }
   candidates.sort(compareLex);
   const resolved = new Map<string, string>();
-  const canonicalCandidates = new Set<string>();
   for (const rel of candidates) {
     try {
       const real = await fs.realpath(path.join(base, rel));
       if (!isInsidePublicBase(base, real)) continue;
       resolved.set(rel, real);
-      if (real === path.resolve(base, rel)) canonicalCandidates.add(real);
     } catch {
       // Missing or broken symlink: skip.
     }
   }
-  const seenReal = new Set<string>();
+  // Deduplicate along the ancestor chain (shallowest directory first,
+  // canonical file before symlink within the same directory) so a root or
+  // ancestor symlink alias never loses its broader scope to a deeper target,
+  // while independent sibling directories keep their own symlinks.
+  const ordered = Array.from(resolved.keys()).sort((a, b) => {
+    const depthDiff =
+      instructionDirDepth(instructionDir(a)) -
+      instructionDirDepth(instructionDir(b));
+    if (depthDiff !== 0) return depthDiff;
+    const aCanonical = resolved.get(a) === path.resolve(base, a);
+    const bCanonical = resolved.get(b) === path.resolve(base, b);
+    if (aCanonical !== bCanonical) return aCanonical ? -1 : 1;
+    return compareLex(a, b);
+  });
+  const emittedDirsByReal = new Map<string, string[]>();
   const effective: Array<{ name: string; real: string }> = [];
-  for (const rel of candidates) {
-    const real = resolved.get(rel);
-    if (!real) continue;
-    const ownPath = path.resolve(base, rel);
-    if (real !== ownPath && canonicalCandidates.has(real)) continue;
-    if (seenReal.has(real)) continue;
-    seenReal.add(real);
+  for (const rel of ordered) {
+    const real = resolved.get(rel)!;
+    const dir = instructionDir(rel);
+    const emittedDirs = emittedDirsByReal.get(real);
+    if (
+      emittedDirs?.some((emittedDir) => isSameOrAncestorDir(emittedDir, dir))
+    ) {
+      continue;
+    }
+    if (emittedDirs) emittedDirs.push(dir);
+    else emittedDirsByReal.set(real, [dir]);
     effective.push({ name: rel, real });
   }
+  effective.sort((a, b) => compareLex(a.name, b.name));
   const pageFiles: Array<{ name: string; text: string }> = [];
   let nextCursor: string | undefined;
   for (const entry of effective) {

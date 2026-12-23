@@ -162,10 +162,13 @@ worker:
 2. **Reads** each candidate with the current `readInstructionFile` rules: the
    real path stays inside the root and does not pass through private segments
    (`.git`, `.qwen-child-workspaces`, `.qwen-managed-*`), only regular files,
-   non-blocking open, at most 64 KiB with the current truncation note. One
-   physical file is stored once: a candidate whose real path is another
-   candidate's path, or the same as an earlier candidate's real path in path
-   order, is skipped.
+   non-blocking open, at most 64 KiB with the current truncation note. Physical
+   deduplication is ancestor-scoped (shallowest directory first, canonical file
+   before symlink within the same directory): a candidate is skipped only if
+   the same physical file was already emitted in the same directory or an
+   ancestor directory. That preserves broader root/ancestor symlink scopes (for
+   example `QWEN.md -> pkg/QWEN.md`) and independent sibling symlinks while
+   avoiding duplicate injection along any Session's ancestor chain.
 3. **Pages** the reply. It returns candidates after `after`, in path order,
    until the reply would exceed the current 56 KiB budget, and sets `next` to
    the last returned path when more remain. A file that alone does not fit an
@@ -203,10 +206,11 @@ whole import.
 - No segment may be `.git`, `node_modules`, `.qwen-child-workspaces`, or
   start with `.qwen-managed-`.
 - Paths are unique, in any order. The server sorts them before it stores or
-  digests them, so the materialization idempotency digest ignores order (note
-  that hashing the canonical file catalog JSON changes the digest format for
-  non-empty `instructionFiles` relative to pre-V11 receipts, so cross-version
-  replays of a pre-V11 receipt fail closed with `idempotency_conflict`).
+  digests them, so the materialization idempotency digest ignores order. New
+  receipts hash the canonical file catalog JSON; on replay, a root-only request
+  also accepts the pre-V11 assembled-text digest so durable pre-upgrade
+  root-only receipts keep replaying while any nested or content drift still
+  fails with `idempotency_conflict`.
 - The §3.2 count and size limits apply, and a request over them is refused
   with `instructions_too_large`. The closed body limit grows from 160 KiB to
   640 KiB on `workspace:materialize-external` and operator workspace sync
@@ -308,9 +312,12 @@ instructions` entry.
 - **Staleness.** Editing a nested file has no effect until re-import or sync,
   as for root files today. A Session that changes its working directory keeps
   its pinned text.
-- **Symlinks.** A link to a file inside the Workspace that is itself a
-  candidate is stored once, under the candidate's path. A Session reaching it
-  only through a link from a non-ancestor directory does not receive it.
+- **Symlinks.** Physical deduplication runs along the ancestor chain from
+  shallowest directory down (preferring the canonical file within the same
+  directory). A root or ancestor symlink (`QWEN.md -> pkg/QWEN.md`) keeps its
+  broader scope and skips the deeper duplicate, independent sibling symlinks
+  keep their respective scopes, and no Session receives the same physical file
+  twice along its ancestor chain.
 - **Size.** Storage per Workspace is bounded at 512 KiB of text. The pinned
   layer remains at most 64 KiB.
 

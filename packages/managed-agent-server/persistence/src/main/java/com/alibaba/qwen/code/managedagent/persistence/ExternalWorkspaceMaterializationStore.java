@@ -71,17 +71,24 @@ public final class ExternalWorkspaceMaterializationStore {
                 ? null : InstructionTexts.assembleForDirectory(normalized, WorkspaceRelativePath.ROOT);
         String instructionsFiles = normalized == null
                 ? null : InstructionTexts.toStorageJson(1L, new InstructionSet(normalized, false));
+        boolean rootOnly = normalized != null
+                && normalized.stream().noneMatch(file -> file.name().contains("/"));
         WorkspaceStorageKindGuard.requireFreshTransaction();
         String digest = normalized == null
                 ? ManagedSchemaKeys.key(registeredAliasId, displayName, ownerActorId)
                 : ManagedSchemaKeys.key(registeredAliasId, displayName, ownerActorId,
                         instructionsFiles == null ? instructions : instructionsFiles);
+        // Pre-V11 receipts hashed rendered root instructions; accept that legacy
+        // digest on replay only when the retried payload is still root-only.
+        String legacyRootDigest = rootOnly && instructionsFiles != null
+                ? ManagedSchemaKeys.key(registeredAliasId, displayName, ownerActorId, instructions) : null;
         return transaction.execute(status -> {
             WorkspaceStorageKindGuard.lockDomain(jdbc, tenant, 10);
             var prior = ManagedReceipts.find(jdbc, NAMESPACE, tenant, ReceiptScope.TENANT,
                     tenant, idempotencyKey, false);
             if (prior != null) {
-                if (!digest.equals(prior.requestDigest())) {
+                if (!digest.equals(prior.requestDigest())
+                        && (legacyRootDigest == null || !legacyRootDigest.equals(prior.requestDigest()))) {
                     throw conflict("idempotency_conflict");
                 }
                 return decode(prior.resultJson(), Receipt.class);

@@ -46,6 +46,7 @@ import com.alibaba.qwen.code.runtimebroker.adapter.security.AesGcmSecretProtecto
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
 import com.alibaba.qwen.code.runtimebroker.persistence.JdbcRuntimeBindingRepository;
+import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
 import com.alibaba.qwen.code.runtimebroker.security.SecretProtector;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.commons.codec.digest.DigestUtils;
@@ -1434,6 +1435,41 @@ class ExternalWorkspaceMaterializationTest {
                 new InstructionTexts.InstructionFile("AGENTS.md", "Run lint."),
                 new InstructionTexts.InstructionFile("packages/payments/QWEN.md", "Changed."))), "idempotency_conflict");
         conflict(() -> store.materialize("tenant", "workspace", "Name", "owner", "key", null), "idempotency_conflict");
+    }
+
+    @Test
+    void replaysPreUpgradeRootOnlyMaterializationReceiptWhileRejectingNestedDrift() {
+        var rootFiles = List.of(
+                new InstructionTexts.InstructionFile("QWEN.md", "Use tabs."),
+                new InstructionTexts.InstructionFile("AGENTS.md", "Run lint."));
+        var receipt = store.materialize("tenant", "workspace", "Name", "owner", "legacy-key", rootFiles);
+        String legacyDigest = ManagedSchemaKeys.key("workspace", "Name", "owner",
+                InstructionTexts.assemble(rootFiles));
+        jdbc.update("UPDATE ma_request_receipt SET request_digest = ? WHERE receipt_key = ?",
+                legacyDigest, receipt.materializationId());
+
+        // Identical root-only replay (in either order) succeeds against the durable pre-V11 receipt.
+        assertThat(store.materialize("tenant", "workspace", "Name", "owner", "legacy-key", rootFiles))
+                .isEqualTo(receipt);
+        assertThat(store.materialize("tenant", "workspace", "Name", "owner", "legacy-key", List.of(
+                new InstructionTexts.InstructionFile("AGENTS.md", "Run lint."),
+                new InstructionTexts.InstructionFile("QWEN.md", "Use tabs."))))
+                .isEqualTo(receipt);
+
+        // Adding a nested file or altering root content still fails with idempotency_conflict.
+        conflict(() -> store.materialize("tenant", "workspace", "Name", "owner", "legacy-key", List.of(
+                new InstructionTexts.InstructionFile("QWEN.md", "Use tabs."),
+                new InstructionTexts.InstructionFile("AGENTS.md", "Run lint."),
+                new InstructionTexts.InstructionFile("packages/payments/QWEN.md", "Pay rules."))),
+                "idempotency_conflict");
+        conflict(() -> store.materialize("tenant", "workspace", "Name", "owner", "legacy-key", List.of(
+                new InstructionTexts.InstructionFile("QWEN.md", "Use spaces."),
+                new InstructionTexts.InstructionFile("AGENTS.md", "Run lint."))),
+                "idempotency_conflict");
+        conflict(() -> store.materialize("tenant", "workspace", "Name", "owner", "legacy-key", List.of()),
+                "idempotency_conflict");
+        conflict(() -> store.materialize("tenant", "workspace", "Name", "owner", "legacy-key", null),
+                "idempotency_conflict");
     }
 
     private void register(String tenant, String workspace) {

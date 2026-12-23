@@ -312,6 +312,42 @@ describe('Managed Workspace file snapshots', () => {
     ).rejects.toMatchObject({ code: 'ssh_runtime_file_invalid_request' });
   });
 
+  it('preserves root and sibling symlink scopes while deduplicating along ancestor chains', async () => {
+    await fs.mkdir(path.join(root, 'pkg'), { recursive: true });
+    await fs.writeFile(
+      path.join(root, 'pkg/QWEN.md'),
+      'shared repository policy',
+    );
+    await fs.symlink(
+      path.join(root, 'pkg/QWEN.md'),
+      path.join(root, 'QWEN.md'),
+    );
+    await fs.mkdir(path.join(root, 'packages/a'), { recursive: true });
+    await fs.mkdir(path.join(root, 'packages/b'), { recursive: true });
+    await fs.writeFile(path.join(root, 'packages/a/QWEN.md'), 'shared module');
+    await fs.symlink(
+      path.join(root, 'packages/a/QWEN.md'),
+      path.join(root, 'packages/b/QWEN.md'),
+    );
+
+    const legacyRoot = await request('instructions');
+    expect(legacyRoot).toEqual({
+      protocolVersion: 1,
+      files: [{ name: 'QWEN.md', text: 'shared repository policy' }],
+    });
+
+    const recursive = await request('instructions', { recursive: true });
+    expect(recursive).toEqual({
+      protocolVersion: 1,
+      files: [
+        { name: 'QWEN.md', text: 'shared repository policy' },
+        { name: 'packages/a/QWEN.md', text: 'shared module' },
+        { name: 'packages/b/QWEN.md', text: 'shared module' },
+      ],
+      truncated: false,
+    });
+  });
+
   it('pages large recursive instruction sets within 56 KiB and reports candidate truncation', async () => {
     for (const dir of ['a', 'b', 'c']) {
       await fs.mkdir(path.join(root, dir), { recursive: true });

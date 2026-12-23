@@ -21,9 +21,10 @@ protocol, and `workspaceInstructionsRef` contract unchanged.
       entries, 8 s deadline, 64 candidates), skipping `.git`, `node_modules`,
       `.qwen-child-workspaces`, and `.qwen-managed-*`, without following
       symlinked directories.
-    - Global canonical realpath deduplication across candidates (a symlink
-      pointing to another canonical candidate yields to that candidate; two
-      symlinks to the same non-candidate keep the first in sorted path order).
+    - Ancestor-scoped realpath deduplication (shallowest directory first,
+      canonical file before symlink within the same directory) so root/ancestor
+      symlink aliases preserve their broader scope and sibling symlinks stay
+      independent without duplicating along any ancestor chain.
     - Page candidates after `after` within the 56 KiB reply budget, returning
       `{ protocolVersion: 1, files, next?, truncated }`.
 - Expand `packages/serve/src/managed-workspace-files.test.ts` to cover
