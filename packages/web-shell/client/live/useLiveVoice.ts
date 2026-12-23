@@ -24,7 +24,8 @@ import { getLivePresence, setLivePresence } from './live-presence';
 const LIVE_NATIVE_FEATURE = 'realtime_voice';
 // This page may itself be the audio endpoint (`/live/web`), on any platform.
 const LIVE_BROWSER_FEATURE = 'realtime_voice_web';
-const POLL_INTERVAL_MS = 1_000;
+const FAST_POLL_INTERVAL_MS = 1_000;
+const FALLBACK_POLL_INTERVAL_MS = 15_000;
 
 type LiveAction = 'start' | 'mute' | 'stop';
 
@@ -175,17 +176,13 @@ export function useLiveVoice(): UseLiveVoiceResult {
       return;
     }
     if (!supported) return undefined;
-    void refresh();
-    const timer = window.setInterval(() => {
-      if (document.visibilityState === 'visible') void refresh();
-    }, POLL_INTERVAL_MS);
     const onVisible = () => {
       if (document.visibilityState === 'visible') void refresh();
     };
+    onVisible();
     document.addEventListener('visibilitychange', onVisible);
     window.addEventListener('focus', onVisible);
     return () => {
-      window.clearInterval(timer);
       document.removeEventListener('visibilitychange', onVisible);
       window.removeEventListener('focus', onVisible);
     };
@@ -323,7 +320,6 @@ export function useLiveVoice(): UseLiveVoiceResult {
     setStatus(next);
   }, []);
 
-  // The daemon pushes status over the Host socket; it beats the 1 s poll.
   const browserHost = useLiveBrowserHost({
     baseUrl: workspace.baseUrl,
     token: workspace.token,
@@ -339,6 +335,34 @@ export function useLiveVoice(): UseLiveVoiceResult {
       }),
     [mutate, muteLocally, workspace.client],
   );
+
+  const localHost =
+    browserHost.phase === 'connected' && status?.host?.kind === 'browser';
+  const remoteCall =
+    !localHost &&
+    (status?.state === 'listening' ||
+      status?.state === 'thinking' ||
+      status?.state === 'speaking');
+  const transitioning =
+    browserHost.phase === 'connecting' ||
+    status?.state === 'starting' ||
+    status?.state === 'stopping' ||
+    (status?.blocker === 'appshot' &&
+      status.requirements?.appshot === 'checking') ||
+    (!status?.blocker && status?.requirements?.provider === 'checking');
+  // Key the timer by cadence, not status: frequent Host pushes must not
+  // postpone the fallback indefinitely or trigger another initial read.
+  const pollInterval =
+    remoteCall || transitioning
+      ? FAST_POLL_INTERVAL_MS
+      : FALLBACK_POLL_INTERVAL_MS;
+  useEffect(() => {
+    if (!supported || availability !== 'available') return;
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') void refresh();
+    }, pollInterval);
+    return () => window.clearInterval(timer);
+  }, [availability, pollInterval, refresh, supported]);
 
   useEffect(() => {
     if (
