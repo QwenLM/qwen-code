@@ -23,6 +23,7 @@ import {
   buildDingTalkAuthorizationUrl,
   exchangeDingTalkCode,
 } from './dingtalk.js';
+import { buildWeChatAuthorizationUrl, exchangeWeChatCode } from './wechat.js';
 import {
   RemoteOAuthFlowError,
   type ResolvedGitHubOAuthProvider,
@@ -313,6 +314,13 @@ export class RemoteOAuthProviderClient {
         state,
       });
     }
+    if (provider.type === 'wechat') {
+      return buildWeChatAuthorizationUrl({
+        provider,
+        redirectUri,
+        state,
+      });
+    }
 
     const discovery = await this.#getOidcDiscovery(provider);
     const url = new URL(discovery.authorization_endpoint);
@@ -344,6 +352,13 @@ export class RemoteOAuthProviderClient {
     }
     if (params.provider.type === 'dingtalk') {
       return exchangeDingTalkCode({
+        provider: params.provider,
+        code: params.code,
+        fetchJson: (url, init, label) => this.#fetchJson(url, init, label),
+      });
+    }
+    if (params.provider.type === 'wechat') {
+      return exchangeWeChatCode({
         provider: params.provider,
         code: params.code,
         fetchJson: (url, init, label) => this.#fetchJson(url, init, label),

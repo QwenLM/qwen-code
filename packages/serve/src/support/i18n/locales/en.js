@@ -320,6 +320,7 @@ export default {
   'toolDisplayName.ReadMcpResource': 'toolDisplayName.ReadMcpResource',
   'toolDisplayName.McpEvents': 'toolDisplayName.McpEvents',
   'toolDisplayName.SubscribeMcpEvent': 'toolDisplayName.SubscribeMcpEvent',
+  'toolDisplayName.VideoGen': 'toolDisplayName.VideoGen',
   'toolDisplayName.ImageGen': 'toolDisplayName.ImageGen',
   'toolDisplayName.DownsampleImage': 'toolDisplayName.DownsampleImage',
   'toolDisplayName.DownscaleVideo': 'toolDisplayName.DownscaleVideo',

@@ -17,6 +17,7 @@ import {
   INBOX_ACKS_CHANGED_EVENT,
   daemonIssueInboxKey,
   isEventAcked,
+  makeEventInboxId,
   readInboxAckMap,
   sessionErrorInboxKey,
   type EventInboxAckMap,
@@ -37,6 +38,17 @@ export function selectEventInboxWorkspaceCwds(
     .map((entry) => entry.cwd);
 }
 
+export function resolveInboxDecisionScope(
+  workspaces: readonly { id: string; trusted: boolean }[] | undefined,
+): string | undefined {
+  return JSON.stringify(
+    workspaces
+      ?.filter((entry) => entry.trusted)
+      .map((entry) => entry.id)
+      .sort(),
+  );
+}
+
 export interface EventInboxAttentionSession {
   sessionId: string;
   workspaceCwd: string;
@@ -53,7 +65,13 @@ export interface EventInboxAttentionSession {
  * daemon issues, and PR watches needing human decisions. Completed turns,
  * merge-ready PRs, and ambient running activity stay out of the badge.
  */
-export function deriveEventInboxAttentionCount({
+export function deriveEventInboxAttentionCount(
+  input: Parameters<typeof deriveEventInboxAttention>[0],
+): number {
+  return deriveEventInboxAttention(input).count;
+}
+
+export function deriveEventInboxAttention({
   sessions,
   daemonIssues = [],
   prWatchNeedsHumanCount = 0,
@@ -63,15 +81,22 @@ export function deriveEventInboxAttentionCount({
   daemonIssues?: readonly DaemonStatusReportIssue[];
   prWatchNeedsHumanCount?: number;
   ackMap: EventInboxAckMap;
-}): number {
-  let count = 0;
+}) {
+  const eventIds = new Set<string>();
   const counted = new Set<string>();
   for (const session of sessions) {
     const identity = getSessionIdentity(session);
     if (counted.has(identity)) continue;
     if (session.isWaitingForPermission || session.isWaitingForUserQuestion) {
       counted.add(identity);
-      count += 1;
+      eventIds.add(
+        makeEventInboxId(
+          identity,
+          session.isWaitingForPermission
+            ? 'permission_requested'
+            : 'question_asked',
+        ),
+      );
       continue;
     }
     if (!session.hasTurnError) continue;
@@ -81,16 +106,19 @@ export function deriveEventInboxAttentionCount({
       session.parentSessionId,
       session.updatedAt,
     );
-    if (!isEventAcked({ id, ackable: true, fingerprint }, ackMap)) count += 1;
+    if (!isEventAcked({ id, ackable: true, fingerprint }, ackMap))
+      eventIds.add(id);
   }
   const countedIssues = new Set<string>();
   for (const issue of daemonIssues) {
     const { id, fingerprint } = daemonIssueInboxKey(issue);
     if (countedIssues.has(id)) continue;
     countedIssues.add(id);
-    if (!isEventAcked({ id, ackable: true, fingerprint }, ackMap)) count += 1;
+    if (!isEventAcked({ id, ackable: true, fingerprint }, ackMap))
+      eventIds.add(id);
   }
-  return count + Math.max(0, Math.trunc(prWatchNeedsHumanCount));
+  const prWatchCount = Math.max(0, Math.trunc(prWatchNeedsHumanCount));
+  return { eventIds, prWatchCount, count: eventIds.size + prWatchCount };
 }
 
 function attentionSession(
@@ -110,7 +138,13 @@ function attentionSession(
   };
 }
 
-export function useEventInboxAttentionCount({
+export function useEventInboxAttentionCount(
+  input: Parameters<typeof useEventInboxAttention>[0],
+): number {
+  return useEventInboxAttention(input).count;
+}
+
+export function useEventInboxAttention({
   client,
   enabled,
   workspaceCwds,
@@ -128,7 +162,7 @@ export function useEventInboxAttentionCount({
   standaloneSessions?: readonly DaemonSessionSummary[];
   daemonIssues: readonly DaemonStatusReportIssue[];
   prWatchNeedsHumanCount: number;
-}): number {
+}) {
   const store = useMemo(() => getSessionCatalogStore(client), [client]);
   const workspaceKey = useMemo(
     () => JSON.stringify(workspaceCwds),
@@ -164,7 +198,11 @@ export function useEventInboxAttentionCount({
   }, [enabled, store, cwds]);
 
   const derived = useMemo(() => {
-    if (!enabled) return { version, count: 0 };
+    if (!enabled)
+      return {
+        version,
+        attention: deriveEventInboxAttention({ sessions: [], ackMap: {} }),
+      };
     const byIdentity = new Map<string, EventInboxAttentionSession>();
     for (const cwd of cwds) {
       for (const summary of store.peekWorkspaceSessions(cwd)) {
@@ -203,7 +241,7 @@ export function useEventInboxAttentionCount({
     }
     return {
       version,
-      count: deriveEventInboxAttentionCount({
+      attention: deriveEventInboxAttention({
         sessions: [...byIdentity.values()],
         daemonIssues: stableDaemonIssues,
         prWatchNeedsHumanCount,
@@ -220,5 +258,5 @@ export function useEventInboxAttentionCount({
     stableDaemonIssues,
     prWatchNeedsHumanCount,
   ]);
-  return derived.count;
+  return derived.attention;
 }
