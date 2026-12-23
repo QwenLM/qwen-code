@@ -13,12 +13,12 @@
  */
 
 import type { CommandModule } from 'yargs';
-import { parseJoinLink } from '../../serve/agent-host-join.js';
+import { parseJoinLink } from '@qwen-code/serve/agent-host-join.js';
 import {
   QWEN_DAEMON_TOKEN_ENV,
   QWEN_DAEMON_URL_ENV,
   QWEN_SERVER_TOKEN_ENV,
-} from '../../serve/channel-worker-env.js';
+} from '@qwen-code/serve/channel-worker-env.js';
 import { writeStderrLine, writeStdoutLine } from '../../utils/stdioHelpers.js';
 
 export const DEFAULT_DAEMON_URL = 'http://127.0.0.1:4170';

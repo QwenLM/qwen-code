@@ -58,6 +58,7 @@ export interface ExtensionPolicy {
   preserveActivationOnNextInstall?: true;
   defaultActivation: ExtensionActivation;
   workspaceOverrides: Record<string, WorkspaceActivation>;
+  workspaceSourceDigests?: Record<string, string>;
   skillWorkspaceOverrides?: Record<string, Record<string, boolean>>;
   legacyPathRules?: string[];
 }
@@ -159,7 +160,13 @@ export interface PrunedExtensionVersion {
 export interface PruneUnusedVersionsOptions {
   dryRun?: boolean;
   pruneMissingWorkspaces?: boolean;
+  pruneDisabled?: boolean;
   uninstall?: { identity: ExtensionIdentity; workspacePath: string };
+}
+
+export interface ClearWorkspaceActivationOptions {
+  suppressGlobalFallback?: boolean;
+  preserveSourceDigest?: boolean;
 }
 
 export interface PruneUnusedVersionsResult {
@@ -207,6 +214,7 @@ export interface CommitExtensionArtifactInput {
    */
   idempotent?: boolean;
   initialActivation?: InitialExtensionActivation;
+  sourceDigest?: string;
   expectedArtifactGeneration?: number;
 }
 
@@ -517,6 +525,59 @@ function clearSkillWorkspaceOverrides(
   }
 }
 
+function setWorkspaceSourceDigest(
+  policy: ExtensionPolicy,
+  workspacePath: string,
+  sourceDigest?: string,
+): void {
+  if (sourceDigest === undefined) {
+    if (!policy.workspaceSourceDigests) return;
+    delete policy.workspaceSourceDigests[workspacePath];
+    if (Object.keys(policy.workspaceSourceDigests).length === 0) {
+      delete policy.workspaceSourceDigests;
+    }
+    return;
+  }
+  policy.workspaceSourceDigests = {
+    ...policy.workspaceSourceDigests,
+    [workspacePath]: sourceDigest,
+  };
+}
+
+function disableSameNamePrimaryForWorkspace(
+  snapshot: ExtensionStoreSnapshot,
+  policy: ExtensionPolicy,
+  canonicalWorkspace: string,
+): void {
+  if (!policy.versionSlot) return;
+  const lowerName = policy.name.toLowerCase();
+  for (const candidate of Object.values(snapshot.extensions)) {
+    if (
+      candidate !== policy &&
+      !candidate.versionSlot &&
+      candidate.name.toLowerCase() === lowerName
+    ) {
+      setWorkspaceOverride(candidate, canonicalWorkspace, 'disabled');
+    }
+  }
+}
+
+function hasUnsuppressedSameNamePrimary(
+  snapshot: ExtensionStoreSnapshot,
+  policy: ExtensionPolicy,
+  canonicalWorkspace: string,
+): boolean {
+  if (!policy.versionSlot) return false;
+  const lowerName = policy.name.toLowerCase();
+  return Object.values(snapshot.extensions).some(
+    (candidate) =>
+      candidate !== policy &&
+      !candidate.versionSlot &&
+      candidate.name.toLowerCase() === lowerName &&
+      candidate.workspaceOverrides[canonicalWorkspace] !== 'disabled',
+  );
+}
+
 function assertPrimaryActivation(policy: ExtensionPolicy): void {
   if (policy.versionSlot) {
     throw new ExtensionConflictError(
@@ -594,6 +655,7 @@ function clearWorkspaceActivation(
   policy: ExtensionPolicy,
   workspacePath: string,
   canonicalWorkspace = canonicalizeWorkspacePath(workspacePath),
+  preserveSourceDigest = false,
 ): void {
   const legacyMatches = hasLegacyPathMatch(
     policy,
@@ -611,6 +673,9 @@ function clearWorkspaceActivation(
   );
   if (policy.versionSlot && hadWorkspaceBinding && !legacyMatches) {
     clearSkillWorkspaceOverrides(policy, canonicalWorkspace);
+  }
+  if (!legacyMatches && !preserveSourceDigest) {
+    setWorkspaceSourceDigest(policy, canonicalWorkspace);
   }
 }
 
@@ -721,6 +786,13 @@ function parseState(
           activation === 'disabled' ||
           activation === 'inherit',
       ) &&
+      (parsed.workspaceSourceDigests === undefined ||
+        (parsed.workspaceSourceDigests !== null &&
+          typeof parsed.workspaceSourceDigests === 'object' &&
+          !Array.isArray(parsed.workspaceSourceDigests) &&
+          Object.values(parsed.workspaceSourceDigests).every(
+            (digest) => typeof digest === 'string' && digest.length > 0,
+          ))) &&
       (parsed.skillWorkspaceOverrides === undefined ||
         (parsed.skillWorkspaceOverrides !== null &&
           typeof parsed.skillWorkspaceOverrides === 'object' &&
@@ -1552,6 +1624,7 @@ export class ExtensionStore {
             canonicalWs,
             'enabled',
           );
+          setWorkspaceSourceDigest(policy, canonicalWs, input.sourceDigest);
         } else {
           assertPrimaryActivation(policy);
           policy.defaultActivation = 'enabled';
@@ -1669,15 +1742,25 @@ export class ExtensionStore {
             policy.versionSlot = versionSlot;
             const initial = input.initialActivation!;
             if (initial.scope === 'workspace') {
+              const canonicalWs = canonicalizeWorkspacePath(
+                initial.workspacePath,
+              );
               this.setWorkspacePolicyActivation(
                 targetSnapshot,
                 policy,
-                canonicalizeWorkspacePath(initial.workspacePath),
+                canonicalWs,
                 'enabled',
               );
+              setWorkspaceSourceDigest(policy, canonicalWs, input.sourceDigest);
             } else {
               assertPrimaryActivation(policy);
             }
+          } else if (input.initialActivation?.scope === 'workspace') {
+            setWorkspaceSourceDigest(
+              policy,
+              canonicalizeWorkspacePath(input.initialActivation.workspacePath),
+              input.sourceDigest,
+            );
           }
           targetSnapshot.extensions[input.identity.id] = policy;
         } else {
@@ -1698,11 +1781,19 @@ export class ExtensionStore {
             ...(rules.length > 0 ? { legacyPathRules: [...rules] } : {}),
           };
           if (initial.scope === 'workspace') {
+            const canonicalWs = canonicalizeWorkspacePath(
+              initial.workspacePath,
+            );
             this.setWorkspacePolicyActivation(
               targetSnapshot,
               targetSnapshot.extensions[input.identity.id]!,
-              canonicalizeWorkspacePath(initial.workspacePath),
+              canonicalWs,
               'enabled',
+            );
+            setWorkspaceSourceDigest(
+              targetSnapshot.extensions[input.identity.id]!,
+              canonicalWs,
+              input.sourceDigest,
             );
           } else {
             assertPrimaryActivation(
@@ -1943,6 +2034,7 @@ export class ExtensionStore {
         ) {
           setWorkspaceOverride(sibling, workspace);
           clearSkillWorkspaceOverrides(sibling, workspace);
+          setWorkspaceSourceDigest(sibling, workspace);
         }
       }
     }
@@ -2106,33 +2198,73 @@ export class ExtensionStore {
           }
           if (hasWorkspaceRef || hasSkillRef) {
             delete policy.workspaceOverrides[workspace];
-            delete policy.skillWorkspaceOverrides?.[workspace];
+            clearSkillWorkspaceOverrides(policy, workspace);
+            setWorkspaceSourceDigest(policy, workspace);
             removedWorkspaceRefs = 1;
             detachedWorkspaceEnvs.push(
               this.workspaceEnvFilePath(id, workspace),
             );
           }
         }
-      } else if (options.pruneMissingWorkspaces) {
+      } else if (options.pruneMissingWorkspaces || options.pruneDisabled) {
         for (const [id, policy] of Object.entries(targetSnapshot.extensions)) {
           if (!policy.versionSlot || policy.declarationOnly) continue;
-          const workspaces = new Set([
-            ...Object.keys(policy.workspaceOverrides),
-            ...Object.keys(policy.skillWorkspaceOverrides ?? {}),
-          ]);
-          for (const workspace of workspaces) {
-            if (!(await this.pathExists(workspace))) {
-              delete policy.workspaceOverrides[workspace];
-              clearSkillWorkspaceOverrides(policy, workspace);
-              removedWorkspaceRefs += 1;
-              removedWorkspaces.push({
-                id,
-                name: policy.name,
-                workspacePath: workspace,
-              });
-              detachedWorkspaceEnvs.push(
-                this.workspaceEnvFilePath(id, workspace),
-              );
+          if (options.pruneMissingWorkspaces) {
+            const workspaces = new Set([
+              ...Object.keys(policy.workspaceOverrides),
+              ...Object.keys(policy.skillWorkspaceOverrides ?? {}),
+              ...Object.keys(policy.workspaceSourceDigests ?? {}),
+            ]);
+            for (const workspace of workspaces) {
+              if (!(await this.pathExists(workspace))) {
+                delete policy.workspaceOverrides[workspace];
+                clearSkillWorkspaceOverrides(policy, workspace);
+                setWorkspaceSourceDigest(policy, workspace);
+                removedWorkspaceRefs += 1;
+                removedWorkspaces.push({
+                  id,
+                  name: policy.name,
+                  workspacePath: workspace,
+                });
+                detachedWorkspaceEnvs.push(
+                  this.workspaceEnvFilePath(id, workspace),
+                );
+              }
+            }
+          }
+          if (
+            options.pruneDisabled &&
+            !policy.declarationOwned &&
+            !protectedIds?.has(id) &&
+            policy.defaultActivation === 'disabled' &&
+            (policy.legacyPathRules?.length ?? 0) === 0
+          ) {
+            const overrides = Object.entries(policy.workspaceOverrides);
+            const hasEnabledRef = overrides.some(
+              ([, activation]) => activation === 'enabled',
+            );
+            if (!hasEnabledRef && overrides.length > 0) {
+              for (const [workspace, activation] of overrides) {
+                if (activation === 'disabled') {
+                  disableSameNamePrimaryForWorkspace(
+                    targetSnapshot,
+                    policy,
+                    workspace,
+                  );
+                }
+                delete policy.workspaceOverrides[workspace];
+                clearSkillWorkspaceOverrides(policy, workspace);
+                setWorkspaceSourceDigest(policy, workspace);
+                removedWorkspaceRefs += 1;
+                removedWorkspaces.push({
+                  id,
+                  name: policy.name,
+                  workspacePath: workspace,
+                });
+                detachedWorkspaceEnvs.push(
+                  this.workspaceEnvFilePath(id, workspace),
+                );
+              }
             }
           }
         }
@@ -2299,23 +2431,31 @@ export class ExtensionStore {
     activation: ExtensionActivation,
   ): Promise<ExtensionStoreSnapshot> {
     const workspace = canonicalizeWorkspacePath(workspacePath);
-    const outcome = await this.mutateMany(identities, (policy, snapshot) => {
-      this.setWorkspacePolicyActivation(
-        snapshot,
-        policy,
-        workspace,
-        activation,
-      );
-    });
+    const outcome = await this.mutateMany(
+      identities,
+      (policy, snapshot) => {
+        this.setWorkspacePolicyActivation(
+          snapshot,
+          policy,
+          workspace,
+          activation,
+        );
+      },
+      true,
+      workspace,
+    );
     return outcome.snapshot;
   }
 
   async clearWorkspaceActivation(
     identity: ExtensionIdentity,
     workspacePath: string,
+    options?: ClearWorkspaceActivationOptions,
   ): Promise<ExtensionStoreSnapshot> {
     assertIdentity(identity);
     const workspace = canonicalizeWorkspacePath(workspacePath);
+    const suppressGlobalFallback = options?.suppressGlobalFallback === true;
+    const preserveSourceDigest = options?.preserveSourceDigest === true;
     const existing = await this.readSnapshot();
     const policy = existing.extensions[identity.id];
     if (policy && !policy.declarationOnly && policy.name === identity.name) {
@@ -2327,14 +2467,29 @@ export class ExtensionStore {
       const alreadyCleared = legacyMatches
         ? policy.workspaceOverrides[workspace] === 'inherit'
         : !Object.hasOwn(policy.workspaceOverrides, workspace);
-      if (alreadyCleared) {
+      const needsDigestClear =
+        !legacyMatches &&
+        !preserveSourceDigest &&
+        Object.hasOwn(policy.workspaceSourceDigests ?? {}, workspace);
+      const needsPrimarySuppress =
+        suppressGlobalFallback &&
+        hasUnsuppressedSameNamePrimary(existing, policy, workspace);
+      if (alreadyCleared && !needsDigestClear && !needsPrimarySuppress) {
         return existing;
       }
     }
     return await this.mutate(
       identity,
-      (policy) => {
-        clearWorkspaceActivation(policy, workspacePath, workspace);
+      (policy, snapshot) => {
+        clearWorkspaceActivation(
+          policy,
+          workspacePath,
+          workspace,
+          preserveSourceDigest,
+        );
+        if (suppressGlobalFallback) {
+          disableSameNamePrimaryForWorkspace(snapshot, policy, workspace);
+        }
       },
       workspace,
     );
@@ -2343,12 +2498,26 @@ export class ExtensionStore {
   async clearWorkspaceActivations(
     identities: readonly ExtensionIdentity[],
     workspacePath: string,
+    options?: ClearWorkspaceActivationOptions,
   ): Promise<ExtensionStoreBatchMutationOutcome> {
     const workspace = canonicalizeWorkspacePath(workspacePath);
+    const suppressGlobalFallback = options?.suppressGlobalFallback === true;
+    const preserveSourceDigest = options?.preserveSourceDigest === true;
     return await this.mutateMany(
       identities,
-      (policy) => clearWorkspaceActivation(policy, workspacePath, workspace),
+      (policy, snapshot) => {
+        clearWorkspaceActivation(
+          policy,
+          workspacePath,
+          workspace,
+          preserveSourceDigest,
+        );
+        if (suppressGlobalFallback) {
+          disableSameNamePrimaryForWorkspace(snapshot, policy, workspace);
+        }
+      },
       false,
+      workspace,
     );
   }
 
@@ -2356,46 +2525,101 @@ export class ExtensionStore {
     id: string,
     name: string,
     workspacePath: string,
+    options?: ClearWorkspaceActivationOptions,
   ): Promise<ExtensionStoreSnapshot> {
-    const snapshot = await this.readSnapshot();
     const workspace = canonicalizeWorkspacePath(workspacePath);
-    const declared = snapshot.extensions[id];
-    // The declared artifact can already be absent (a declaration whose source
-    // was removed); still detach a sibling slot's stale binding using the
-    // declaration name so an older host-local version cannot resurrect.
-    const declaredName = (declared?.name ?? name).toLowerCase();
-    // Detach the declaration's own host-local activation binding, plus any
-    // sibling slot's host-local 'enabled' binding (which would otherwise
-    // resurrect an older version). A sibling's deliberate 'disabled' override
-    // is preserved.
-    const staleBindings = Object.entries(snapshot.extensions)
-      .filter(([pid, policy]) => {
-        if (pid === id)
-          return Object.hasOwn(policy.workspaceOverrides, workspace);
-        if (policy.name.toLowerCase() !== declaredName) return false;
-        return policy.workspaceOverrides[workspace] === 'enabled';
-      })
-      .map(([pid, policy]) => ({ id: pid, name: policy.name }));
-    // Skill overrides are only detached for the declaration's own slot; a
-    // sibling slot's skill state is not a resurrection risk.
-    const staleSkillBindings =
-      declared &&
-      Object.hasOwn(declared.skillWorkspaceOverrides ?? {}, workspace)
-        ? [{ id, name: declared.name }]
-        : [];
-    if (staleBindings.length > 0) {
-      await this.clearWorkspaceActivations(staleBindings, workspacePath);
-    }
-    if (staleSkillBindings.length > 0) {
-      await this.mutateMany(
-        staleSkillBindings,
-        (policy) => clearSkillWorkspaceOverrides(policy, workspace),
-        false,
+    const suppressGlobalFallback = options?.suppressGlobalFallback === true;
+    const preserveSourceDigest = options?.preserveSourceDigest === true;
+    const collectMutations = (snapshot: ExtensionStoreSnapshot) => {
+      const declared = snapshot.extensions[id];
+      // The declared artifact can already be absent (a declaration whose source
+      // was removed); still detach a sibling slot's stale binding using the
+      // declaration name so an older host-local version cannot resurrect.
+      const declaredName = (declared?.name ?? name).toLowerCase();
+      // Detach the declaration's own host-local activation binding, plus any
+      // sibling slot's host-local 'enabled' binding (which would otherwise
+      // resurrect an older version). A sibling's deliberate 'disabled' override
+      // is preserved.
+      const staleBindings = Object.entries(snapshot.extensions).filter(
+        ([pid, policy]) => {
+          if (pid === id) {
+            return Object.hasOwn(policy.workspaceOverrides, workspace);
+          }
+          if (policy.name.toLowerCase() !== declaredName) return false;
+          return policy.workspaceOverrides[workspace] === 'enabled';
+        },
       );
+      // Skill overrides and source digests are only detached for the
+      // declaration's own slot; a sibling slot's skill state is not a
+      // resurrection risk.
+      const hasStaleDeclaredMetadata =
+        !!declared &&
+        (Object.hasOwn(declared.skillWorkspaceOverrides ?? {}, workspace) ||
+          (!preserveSourceDigest &&
+            Object.hasOwn(declared.workspaceSourceDigests ?? {}, workspace)));
+      const primariesToSuppress = suppressGlobalFallback
+        ? Object.values(snapshot.extensions).filter(
+            (policy) =>
+              !policy.versionSlot &&
+              policy.name.toLowerCase() === declaredName &&
+              policy.workspaceOverrides[workspace] !== 'disabled',
+          )
+        : [];
+      return {
+        declared,
+        staleBindings,
+        hasStaleDeclaredMetadata,
+        primariesToSuppress,
+      };
+    };
+
+    const existing = await this.readSnapshot();
+    const preview = collectMutations(existing);
+    if (
+      preview.staleBindings.length === 0 &&
+      !preview.hasStaleDeclaredMetadata &&
+      preview.primariesToSuppress.length === 0
+    ) {
+      return existing;
     }
-    return staleBindings.length > 0 || staleSkillBindings.length > 0
-      ? await this.readSnapshot()
-      : snapshot;
+
+    return await this.withWritableLock(async () => {
+      const snapshot =
+        (await this.readSnapshotUnlocked()) ?? this.emptySnapshot();
+      const {
+        declared,
+        staleBindings,
+        hasStaleDeclaredMetadata,
+        primariesToSuppress,
+      } = collectMutations(snapshot);
+      if (
+        staleBindings.length === 0 &&
+        !hasStaleDeclaredMetadata &&
+        primariesToSuppress.length === 0
+      ) {
+        return snapshot;
+      }
+      for (const [, policy] of staleBindings) {
+        clearWorkspaceActivation(
+          policy,
+          workspacePath,
+          workspace,
+          preserveSourceDigest,
+        );
+      }
+      if (declared && hasStaleDeclaredMetadata) {
+        clearSkillWorkspaceOverrides(declared, workspace);
+        if (!preserveSourceDigest) {
+          setWorkspaceSourceDigest(declared, workspace);
+        }
+      }
+      for (const primary of primariesToSuppress) {
+        setWorkspaceOverride(primary, workspace, 'disabled');
+      }
+      snapshot.generation += 1;
+      await this.writeSnapshotUnlocked(snapshot, workspace);
+      return snapshot;
+    }, workspace);
   }
 
   async setLegacyPathActivation(
@@ -2451,6 +2675,8 @@ export class ExtensionStore {
       id: string,
     ) => void,
     declareUnknown = true,
+    // Only callbacks that touch an exact workspace override may scope readers.
+    workspace?: string,
   ): Promise<ExtensionStoreBatchMutationOutcome> {
     identities.forEach(assertIdentity);
     if (identities.length === 0) {
@@ -2462,11 +2688,13 @@ export class ExtensionStore {
       const legacy = await this.readLegacyProjection();
       let legacyForImport = legacy;
       let legacyForRemainder = legacy;
+      let importedLegacyProjection = false;
       if (
         existing &&
         existing.legacyProjectionHash !== projectionHash(legacy)
       ) {
         if (await this.legacyProjectionIsNewerThanState()) {
+          importedLegacyProjection = true;
           for (const policy of Object.values(snapshot.extensions)) {
             const { rules } = policy.versionSlot
               ? { rules: [] }
@@ -2536,9 +2764,12 @@ export class ExtensionStore {
       for (const [id, policy] of policies) update(policy, snapshot, id);
       this.updateLegacyProjectionRemainder(snapshot, legacyForRemainder);
       snapshot.generation += 1;
-      await this.writeSnapshotUnlocked(snapshot);
+      await this.writeSnapshotUnlocked(
+        snapshot,
+        importedLegacyProjection ? undefined : workspace,
+      );
       return { snapshot, updated: true };
-    });
+    }, workspace);
   }
 
   private async extensionArtifactExists(

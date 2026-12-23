@@ -58,6 +58,23 @@ export const DIST_PREREQUISITES = {
     'packages/channels/wecom',
     'packages/channels/weixin',
   ],
+  'packages/serve': [
+    'packages/acp-bridge',
+    'packages/web-templates',
+    'packages/channels/base',
+    'packages/channels/dingtalk',
+    'packages/channels/dws',
+    'packages/channels/email',
+    'packages/channels/feishu',
+    'packages/channels/generic-webhook',
+    'packages/network-policy',
+    'packages/channels/github',
+    'packages/channels/gitlab',
+    'packages/channels/qqbot',
+    'packages/channels/telegram',
+    'packages/channels/wecom',
+    'packages/channels/weixin',
+  ],
 };
 
 // Generated files that unit tests import but that a fresh checkout does

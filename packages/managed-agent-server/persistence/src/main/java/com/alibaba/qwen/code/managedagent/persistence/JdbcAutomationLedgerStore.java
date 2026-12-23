@@ -16,7 +16,9 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Repository;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -44,20 +46,6 @@ import java.util.Set;
 @Repository
 public class JdbcAutomationLedgerStore
         implements AutomationLedgerStore {
-    /** A claim whose Harness answer stayed unobtainable past the bound. */
-
-    /** How a gate probe decided a fire, as the Harness answers it. */
-
-    /**
-     * One definition as the scanner reads it. The gate columns mirror the
-     * definition's gate and its recent outcomes
-     * (docs/design/2026-10-22-managed-automation-gate.md).
-     */
-
-    /** One occurrence decision. */
-
-    /** An occurrence with the task state of its run, when one committed. */
-
     /** The mirror's terminal task states, as the projection maps them. */
     private static final Set<String> TERMINAL_MIRROR_STATES = Set.of(
             "completed", "failed", "cancelled");
@@ -71,15 +59,19 @@ public class JdbcAutomationLedgerStore
 
     @Autowired(required = false)
     public void configureTracer(ManagedTracer value) {
-        this.tracer = value;
+        this.tracer = value == null ? ManagedTracer.NOOP : value;
     }
 
-    public JdbcAutomationLedgerStore(@Qualifier("managedJdbcTemplate") JdbcTemplate jdbc) {
+    public JdbcAutomationLedgerStore(JdbcTemplate jdbc) {
+        this(jdbc, new DataSourceTransactionManager(Objects.requireNonNull(jdbc.getDataSource())));
+    }
+
+    @Autowired
+    public JdbcAutomationLedgerStore(@Qualifier("managedJdbcTemplate") JdbcTemplate jdbc,
+            @Qualifier("managedAgentTransactionManager") @Nullable PlatformTransactionManager manager) {
         this.jdbc = jdbc;
-        this.commands =
-                new TransactionTemplate(
-                        new DataSourceTransactionManager(
-                                Objects.requireNonNull(jdbc.getDataSource())));
+        this.commands = new TransactionTemplate(manager != null
+                ? manager : new DataSourceTransactionManager(Objects.requireNonNull(jdbc.getDataSource())));
         this.commands.setTimeout(10);
     }
 
@@ -309,8 +301,8 @@ public class JdbcAutomationLedgerStore
     // --- lease, fence, watermark ---
 
     /** Live, enabled, unblocked definitions whose lease is free or expired. */
-    public List<ScheduleRow> findArmed(long now, int limit) {
-        return AutomationScheduleQueries.findArmed(jdbc, AutomationLedgerRows.SCHEDULE, STATE_LIVE, now, limit);
+    public List<ScheduleRow> findArmed(int limit) {
+        return AutomationScheduleQueries.findArmed(jdbc, AutomationLedgerRows.SCHEDULE, STATE_LIVE, limit);
     }
 
     /**
@@ -319,14 +311,14 @@ public class JdbcAutomationLedgerStore
      */
     public List<ScheduleRow> findFiringSchedules(long now, int limit) {
         return jdbc.query("SELECT " + ManagedSchemaProjection.SCHEDULE.columns("s") + " FROM ma_schedule s"
-                        + " WHERE (s.lease_until IS NULL OR s.lease_until < ?)"
+                        + " WHERE (s.lease_until IS NULL OR s.lease_until < " + ManagedSchemaTime.SQL_NOW + ")"
                         + " AND EXISTS (SELECT 1 FROM"
                         + " ma_schedule_occurrence o"
                         + " WHERE o.tenant_id = s.tenant_id"
                         + " AND o.schedule_id = s.schedule_id"
                         + " AND o.outcome = ? AND o.next_retry_at <= ?)"
                         + " ORDER BY s.gmt_modified, s.schedule_id LIMIT ?",
-                AutomationLedgerRows.SCHEDULE, now, OUTCOME_FIRING, now, limit);
+                AutomationLedgerRows.SCHEDULE, OUTCOME_FIRING, now, limit);
     }
 
     /**
@@ -335,13 +327,14 @@ public class JdbcAutomationLedgerStore
      * held, or -1.
      */
     public long claim(String tenantId, String scheduleId, String owner,
-            long leaseUntil, long now) {
+            long leaseMillis, long now) {
         int claimed = jdbc.update("UPDATE ma_schedule"
-                        + " SET lease_owner = ?, lease_until = ?,"
+                        + " SET lease_owner = ?, lease_until = LEAST(" + ManagedSchemaTime.SQL_NOW
+                        + " + ?, " + Long.MAX_VALUE + "),"
                         + " fence = fence + 1, gmt_modified = ?"
                         + " WHERE tenant_id = ? AND schedule_id = ?"
-                        + " AND (lease_until IS NULL OR lease_until < ?)",
-                owner, leaseUntil, now, tenantId, scheduleId, now);
+                        + " AND (lease_until IS NULL OR lease_until < " + ManagedSchemaTime.SQL_NOW + ")",
+                owner, leaseMillis, now, tenantId, scheduleId);
         if (claimed != 1) {
             return -1;
         }

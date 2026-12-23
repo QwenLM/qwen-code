@@ -618,6 +618,12 @@ describe('ModelsConfig', () => {
       "Realtime-only model 'omni-realtime' cannot be used as the primary model",
     ));
 
+  it('rejects a video-only model as the primary model', () =>
+    expectRefusedAsPrimary(
+      { id: 'clip', videoOnly: true },
+      "Video-only model 'clip' cannot be used as the primary model",
+    ));
+
   it('rejects image-only models as the primary model', async () => {
     const modelsConfig = openaiConfig([
       { id: 'chat-model' },
@@ -1137,6 +1143,7 @@ describe('ModelsConfig', () => {
     expect(gc.model).toBe('coder-model');
     expect(gc.apiKey).toBe('QWEN_OAUTH_DYNAMIC_TOKEN');
     expect(gc.baseUrl).toBe('DYNAMIC_QWEN_OAUTH_BASE_URL');
+    expect(gc.contextWindowSize).toBe(1_000_000);
     expect(gc.apiKeyEnvKey).toBeUndefined();
   });
 

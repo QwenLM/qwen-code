@@ -17,18 +17,14 @@ import {
   currentModel,
   mockChatRecordingService,
   mockLlmClient,
-  mockBackgroundTaskRegistry,
   mockToolRegistry,
   mockGoalRuntime,
   boundGoalHost,
   setTestSession,
-  pinLegacyLoop,
 } from './__tests__/session-test-fixture.js';
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 import { Session } from './Session.js';
-
-import { runAgentLoop } from '@qwen-code/qwen-code-core/core/agent-loop.js';
 
 import { ManagedRuntimeOutcomeUnknownError } from '@qwen-code/qwen-code-core/services/execution-environment.js';
 
@@ -1044,6 +1040,8 @@ describe('Session', () => {
       });
 
       it('runs a host-scheduled Goal turn with the canonical permit', async () => {
+        vi.mocked(core.logPromptSuggestion).mockClear();
+        vi.mocked(core.generatePromptSuggestion).mockClear();
         const recordOrder: string[] = [];
         mockChatRecordingService.recordSessionApprovalMode.mockImplementationOnce(
           async () => {
@@ -1095,7 +1093,11 @@ describe('Session', () => {
 
         await vi.waitFor(() => {
           expect(mockGoalRuntime.finishTurn).toHaveBeenCalledWith(permit);
+          expect(
+            vi.mocked(core.logPromptSuggestion).mock.lastCall?.[1].reason,
+          ).toBe('automatic');
         });
+        expect(core.generatePromptSuggestion).not.toHaveBeenCalled();
         expect(mockChat.sendMessageStream).toHaveBeenCalledWith(
           currentModel,
           expect.objectContaining({
@@ -1139,7 +1141,29 @@ describe('Session', () => {
           }),
           expect.any(String),
           permit,
-          { isSessionTurn: true, retractToolCallsOnRetry: true },
+          {
+            isSessionTurn: true,
+            retractToolCallsOnRetry: true,
+            onChannelSample: expect.any(Function),
+          },
+        );
+        const goalOptions = vi.mocked(mockChat.sendMessageStream).mock
+          .lastCall?.[4] as { onChannelSample?: (sample: unknown) => void };
+        const channelSample = {
+          channelKey: 'a'.repeat(64),
+          executionId: '00000000-0000-0000-0000-000000000000',
+          at: 1,
+          success: true,
+        };
+        goalOptions.onChannelSample?.(channelSample);
+        await vi.waitFor(() =>
+          expect(mockClient.sessionUpdate).toHaveBeenCalledWith({
+            sessionId: 'test-session-id',
+            update: {
+              sessionUpdate: 'session_info_update',
+              _meta: { modelChannel: channelSample },
+            },
+          }),
         );
         expect(mockGoalRuntime.markTurnDelivered).toHaveBeenCalledWith(
           'goal-runtime:turn-1',
@@ -1324,21 +1348,7 @@ describe('Session', () => {
         expect(mockGoalRuntime.finishTurn).not.toHaveBeenCalled();
       });
 
-      describe.each([false, true])('shared round (kernel=%s)', (kernel) => {
-        beforeEach(() => {
-          mockConfig.isEventBusAgentLoopEnabled = vi
-            .fn()
-            .mockReturnValue(kernel);
-          vi.mocked(runAgentLoop).mockClear();
-        });
-
-        afterEach(() => {
-          // Each round ran on the kernel when it is on.
-          for (const [options] of vi.mocked(runAgentLoop).mock.calls) {
-            expect(options).toMatchObject({ useEventBus: kernel });
-          }
-        });
-
+      describe('shared round', () => {
         const activeGoalSnapshot = (activity: 'idle' | 'running') => ({
           v: 2,
           activity,
@@ -1367,7 +1377,6 @@ describe('Session', () => {
             [Part[], AbortSignal, string, Record<string, unknown>]
           > = [];
           let pushCount = 0;
-          mockConfig.isUnifiedAgentLoopEnabled = vi.fn().mockReturnValue(true);
           Object.assign(mockChat, {
             getUserContentPushCount: vi.fn(() => pushCount),
           });
@@ -2590,121 +2599,6 @@ describe('Session', () => {
           },
         );
 
-        it.each([
-          ['before the Stop hook', false],
-          ['after the Stop hook', true],
-        ])(
-          'ends a Goal turn from mid-turn input drained %s',
-          async (_route, armAfterStopHook) => {
-            pinLegacyLoop();
-            session.dispose();
-            (
-              mockSettings as unknown as {
-                merged: Record<string, unknown>;
-              }
-            ).merged = {
-              experimental: { todoStopGuard: true },
-              tools: { todoWrite: { enabled: true } },
-            };
-            mockConfig.getBareMode = vi.fn().mockReturnValue(false);
-            mockConfig.isSafeMode = vi.fn().mockReturnValue(false);
-            setTestSession(
-              new Session(
-                'test-session-id',
-                mockConfig,
-                mockClient,
-                mockSettings,
-              ),
-            );
-
-            const permit: core.GoalTurnPermit = {
-              goalId: 'goal-1',
-              revision: 1,
-              turnId: `turn-mid-turn-drain-${armAfterStopHook ? 'after' : 'before'}`,
-            };
-            const turnKey = `goal-runtime:${permit.turnId}`;
-            mockGoalRuntime.getSnapshot.mockReturnValue(activeGoalSnapshot);
-            mockGoalRuntime.permitForTurn.mockImplementation((key: string) =>
-              key === turnKey ? permit : undefined,
-            );
-            mockToolsWithTerminatingUpdateGoal();
-
-            const internals = session as unknown as {
-              todoStopGuard: {
-                observeTodoWrite(
-                  resultDisplay: unknown,
-                  allowArm: boolean,
-                ): boolean;
-              };
-            };
-            const armGuard = () =>
-              internals.todoStopGuard.observeTodoWrite(
-                {
-                  type: 'todo_list',
-                  todos: [
-                    {
-                      id: 'task-1',
-                      content: 'finish task',
-                      status: 'pending',
-                    },
-                  ],
-                },
-                true,
-              );
-
-            if (armAfterStopHook) {
-              mockConfig.getMessageBus = vi.fn().mockReturnValue({
-                request: vi.fn().mockImplementation(async (request) => {
-                  if (request.eventName === 'Stop') armGuard();
-                  return { success: true, output: {} };
-                }),
-              });
-              mockConfig.getDisableAllHooks = vi.fn().mockReturnValue(false);
-              mockConfig.hasHooksForEvent = vi
-                .fn()
-                .mockImplementation((name: string) => name === 'Stop');
-            } else {
-              mockConfig.getDisableAllHooks = vi.fn().mockReturnValue(true);
-            }
-
-            mockClient.extMethod = vi.fn().mockImplementation(async () => ({
-              messages: ['finish the goal'],
-              hasQueuedPrompt: false,
-            }));
-            const firstStream = armAfterStopHook
-              ? async () => createEmptyStream()
-              : async () => {
-                  armGuard();
-                  return createEmptyStream();
-                };
-            mockChat.sendMessageStream = vi
-              .fn()
-              .mockImplementationOnce(firstStream)
-              .mockResolvedValueOnce(
-                streamCalling({ id: 'call-update', name: 'update_goal' }),
-              )
-              .mockRejectedValue(new Error('unexpected extra model request'));
-
-            expect(boundGoalHost).toBeDefined();
-            await boundGoalHost!.startGoalTurn({
-              permit,
-              continuationContext: 'write a poem',
-            });
-
-            await vi.waitFor(() => {
-              expect(mockGoalRuntime.finishTurn).toHaveBeenCalledWith(permit);
-            });
-            expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(2);
-            expect(mockClient.extMethod).toHaveBeenCalledWith(
-              'craft/drainMidTurnQueue',
-              {
-                sessionId: 'test-session-id',
-                todoStopGuardWatchQueuedPrompt: true,
-              },
-            );
-          },
-        );
-
         it('honours the flag outside a Goal turn too', async () => {
           // It was Goal-only when only `update_goal` set it. The workspace-Agent
           // closing tools set it as well now, and a hand-off makes later work in
@@ -2850,7 +2744,10 @@ describe('Session', () => {
         cancelClose?.();
       });
 
-      it('does not restart a failed Goal when recording its pause fails', async () => {
+      it.each([
+        undefined,
+        { type: 'subscription_quota', memberType: 'plus', resetAt: 1800000000 },
+      ])('no retry on failed pause (%j)', async (subscriptionQuota) => {
         const permit: core.GoalTurnPermit = {
           goalId: 'goal-1',
           revision: 1,
@@ -2879,7 +2776,9 @@ describe('Session', () => {
         mockChat.sendMessageStream = vi.fn().mockResolvedValue(
           (async function* () {
             yield* [];
-            throw new Error('provider stream failed');
+            throw Object.assign(new Error('provider stream failed'), {
+              subscriptionQuota,
+            });
           })(),
         );
         // A failed record write latches the writer, so the turn's finish
@@ -2899,6 +2798,16 @@ describe('Session', () => {
             expectedRevision: permit.revision,
             reason: goalPauseReasonForFailure('provider stream failed'),
           });
+        });
+        await vi.waitFor(() => {
+          expect(mockClient.extNotification).toHaveBeenCalledWith(
+            '_qwencode/end_turn',
+            expect.objectContaining({
+              source: 'goal',
+              turnId: permit.turnId,
+              ...(subscriptionQuota ? { subscriptionQuota } : {}),
+            }),
+          );
         });
         expect(mockGoalRuntime.releaseTurn).toHaveBeenCalledWith(turnKey, {
           requeue: false,
@@ -3377,153 +3286,6 @@ describe('Session', () => {
         expect(mockChat.sendMessageStream).not.toHaveBeenCalled();
       });
 
-      it('drains a queued Goal turn after a background notification settles', async () => {
-        pinLegacyLoop();
-        const permit: core.GoalTurnPermit = {
-          goalId: 'goal-1',
-          revision: 1,
-          turnId: 'turn-after-notification',
-        };
-        mockGoalRuntime.getSnapshot.mockReturnValue({
-          v: 2,
-          activity: 'running',
-          goal: {
-            goalId: 'goal-1',
-            revision: 1,
-            objective: 'check weather',
-            status: 'active',
-            evidenceCursor: { recordId: 'cursor-1' },
-            turnCount: 0,
-            activeTimeMs: 0,
-            tokensUsed: 0,
-            createdAt: 1234,
-            updatedAt: 1234,
-          },
-        });
-        mockGoalRuntime.permitForTurn.mockReturnValue(permit);
-        let releaseNotification!: () => void;
-        const notificationGate = new Promise<void>((resolve) => {
-          releaseNotification = resolve;
-        });
-        mockChat.sendMessageStream = vi
-          .fn()
-          .mockResolvedValueOnce(
-            (async function* () {
-              await notificationGate;
-              yield* [];
-            })(),
-          )
-          .mockResolvedValueOnce(createEmptyStream());
-        const notificationCallback = mockBackgroundTaskRegistry
-          .setNotificationCallback.mock.calls[0]?.[0] as (
-          displayText: string,
-          modelText: string,
-          meta: { agentId: string; status: string },
-        ) => void;
-
-        notificationCallback(
-          'Background task completed.',
-          'background result',
-          { agentId: 'agent-1', status: 'completed' },
-        );
-        await vi.waitFor(() => {
-          expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(1);
-        });
-        await boundGoalHost!.startGoalTurn({
-          permit,
-          continuationContext: 'check weather',
-        });
-        await Promise.resolve();
-        expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(1);
-
-        releaseNotification();
-        await vi.waitFor(() => {
-          expect(mockGoalRuntime.finishTurn).toHaveBeenCalledWith(permit);
-        });
-        expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(2);
-        expect(mockChat.sendMessageStream).toHaveBeenNthCalledWith(
-          2,
-          currentModel,
-          expect.any(Object),
-          expect.any(String),
-          permit,
-          { isSessionTurn: true, retractToolCallsOnRetry: true },
-        );
-      });
-
-      it('pauses a Goal turn queued behind a cancelled notification', async () => {
-        pinLegacyLoop();
-        const permit: core.GoalTurnPermit = {
-          goalId: 'goal-1',
-          revision: 1,
-          turnId: 'turn-cancelled-behind-notification',
-        };
-        mockGoalRuntime.getSnapshot.mockReturnValue({
-          v: 2,
-          activity: 'running',
-          goal: {
-            goalId: 'goal-1',
-            revision: 1,
-            objective: 'check weather',
-            status: 'active',
-            evidenceCursor: { recordId: 'cursor-1' },
-            turnCount: 0,
-            activeTimeMs: 0,
-            tokensUsed: 0,
-            createdAt: 1234,
-            updatedAt: 1234,
-          },
-        });
-        mockGoalRuntime.permitForTurn.mockReturnValue(permit);
-        let releaseNotification!: () => void;
-        const notificationGate = new Promise<void>((resolve) => {
-          releaseNotification = resolve;
-        });
-        mockChat.sendMessageStream = vi
-          .fn()
-          .mockResolvedValueOnce(
-            (async function* () {
-              await notificationGate;
-              yield* [];
-            })(),
-          )
-          .mockResolvedValueOnce(createEmptyStream());
-        const notificationCallback = mockBackgroundTaskRegistry
-          .setNotificationCallback.mock.calls[0]?.[0] as (
-          displayText: string,
-          modelText: string,
-          meta: { agentId: string; status: string },
-        ) => void;
-
-        notificationCallback(
-          'Background task completed.',
-          'background result',
-          { agentId: 'agent-1', status: 'completed' },
-        );
-        await vi.waitFor(() => {
-          expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(1);
-        });
-        await boundGoalHost!.startGoalTurn({
-          permit,
-          continuationContext: 'check weather',
-        });
-        await Promise.resolve();
-
-        await session.cancelPendingPrompt();
-        releaseNotification();
-        await new Promise<void>((resolve) => setImmediate(resolve));
-        await new Promise<void>((resolve) => setImmediate(resolve));
-
-        expect(mockGoalRuntime.dispatch).toHaveBeenCalledWith({
-          action: 'pause',
-          expectedGoalId: permit.goalId,
-          expectedRevision: permit.revision,
-          reason: GOAL_PAUSE_REASON_USER_INTERRUPT,
-        });
-        expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(1);
-        expect(mockGoalRuntime.finishTurn).not.toHaveBeenCalled();
-      });
-
       it('admits an ordinary ACP prompt into the active Goal turn', async () => {
         const permit: core.GoalTurnPermit = {
           goalId: 'goal-1',
@@ -3568,6 +3330,7 @@ describe('Session', () => {
           {
             isSessionTurn: true,
             retractToolCallsOnRetry: true,
+            onChannelSample: expect.any(Function),
             promptId: 'test-session-id########1',
           },
         );
@@ -3684,6 +3447,7 @@ describe('Session', () => {
           {
             isSessionTurn: true,
             retractToolCallsOnRetry: true,
+            onChannelSample: expect.any(Function),
             promptId: 'test-session-id########2',
           },
         );
@@ -3934,6 +3698,7 @@ describe('Session', () => {
           {
             isSessionTurn: true,
             retractToolCallsOnRetry: true,
+            onChannelSample: expect.any(Function),
             promptId: 'test-session-id########2',
           },
         );

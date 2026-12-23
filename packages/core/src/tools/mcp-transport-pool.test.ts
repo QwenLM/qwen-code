@@ -24,6 +24,10 @@ import { ResourceRegistry } from '../resources/resource-registry.js';
 import type { WorkspaceContext } from '../utils/workspaceContext.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { MCPServerStatus, updateMCPServerStatus } from './mcp-client.js';
+import {
+  removeMCPServerStatus,
+  setMCPServerExpandedSecrets,
+} from './mcp-status.js';
 import { WorkspaceMcpBudget } from './mcp-workspace-budget.js';
 import { listDescendantPids, sigtermPids } from './pid-descendants.js';
 import {
@@ -279,6 +283,33 @@ describe('McpTransportPool', () => {
   afterEach(() => {
     vi.useRealTimers();
     vi.restoreAllMocks();
+  });
+
+  it('declares MCP Events on a shared connection only while they are active', async () => {
+    mockMcpSuccess();
+    const cfg = new MCPServerConfig('node');
+    const active = {
+      ...cliConfig,
+      mcpEvents: true,
+      getExperimentalZedIntegration: () => true,
+    } as unknown as Config;
+    const on = await acquire(
+      new McpTransportPool(active, mkPoolOptions()),
+      'srv',
+      cfg,
+      's1',
+      mkSessionRegistries(),
+    );
+    const off = await acquire(
+      mkPool(),
+      'srv',
+      cfg,
+      's2',
+      mkSessionRegistries(),
+    );
+
+    expect(on.client.getEvents()?.connectionId).toBeDefined();
+    expect(off.client.getEvents()).toBeUndefined();
   });
 
   it('repairs only the calling App session pooled fingerprint without replay', async () => {
@@ -912,6 +943,29 @@ describe('McpTransportPool', () => {
       expect(c).toBeDefined();
     });
 
+    it('redacts expanded secrets from pool spawn failure debug logs', async () => {
+      const secret = 'pool-spawn-failure-secret';
+      const stub = createDebugLogger('test') as unknown as { error: Mock };
+      stub.error.mockClear();
+      setMCPServerExpandedSecrets('srv', [secret]);
+      try {
+        const mocked = mockMcpSuccess();
+        mocked.connect.mockRejectedValueOnce(
+          new Error(`boom argv=--key=${secret}`),
+        );
+        const pool = mkPool();
+        const cfg = new MCPServerConfig('node');
+        await expect(acquire(pool, 'srv', cfg, 's1')).rejects.toThrow(/boom/);
+        const logs = stub.error.mock.calls
+          .map((args) => args.map(String).join(' '))
+          .join('\n');
+        expect(logs).not.toContain(secret);
+        expect(logs).toContain('[redacted]');
+      } finally {
+        removeMCPServerStatus('srv');
+      }
+    });
+
     // F2 (#4175 follow-up — W133-a / W134 PR B): self-heal observability.
     // W133-a threads the upstream `McpClient.onerror` cause into the
     // silent-drop 'failed' event's `lastError`; W134 surfaces orphan-process
@@ -960,6 +1014,21 @@ describe('McpTransportPool', () => {
       expect(failed.event?.lastError).toBe(
         'transport disconnected (silent transport drop)',
       );
+    });
+
+    it('redacts expanded secrets from the silent-drop failed event lastError', async () => {
+      const secret = 'pool-failed-event-secret';
+      setMCPServerExpandedSecrets('srv', [secret]);
+      try {
+        const { mocked, conn } = await acquireOne();
+        const failed = captureFailed(conn);
+        sdkOnError(mocked, new Error(`EPIPE argv=--key=${secret}`));
+        expect(failed.event).toBeDefined();
+        expect(failed.event?.lastError).not.toContain(secret);
+        expect(failed.event?.lastError).toContain('[redacted]');
+      } finally {
+        removeMCPServerStatus('srv');
+      }
     });
 
     const OBSERVABILITY = 'silent-drop sweep observability';
@@ -1092,6 +1161,35 @@ describe('McpTransportPool', () => {
       expect(results[0].entryIndex).toBe(0);
     });
 
+    it('redacts expanded secrets from restart failure logs and results', async () => {
+      const secret = 'pool-restart-failure-secret';
+      const stub = createDebugLogger('test') as unknown as { error: Mock };
+      stub.error.mockClear();
+      setMCPServerExpandedSecrets('srv', [secret]);
+      try {
+        const { mocked, pool, conn } = await acquireOne();
+        const failed = captureFailed(conn);
+        mocked.connect.mockRejectedValueOnce(
+          new Error(`restart argv=--key=${secret}`),
+        );
+        const results = await pool.restartByName('srv');
+        expect(results).toHaveLength(1);
+        expect(results[0].restarted).toBe(false);
+        expect(results[0].reason).not.toContain(secret);
+        expect(results[0].reason).toContain('[redacted]');
+        expect(failed.event).toBeDefined();
+        expect(failed.event?.lastError).not.toContain(secret);
+        expect(failed.event?.lastError).toContain('[redacted]');
+        const logs = stub.error.mock.calls
+          .map((args) => args.map(String).join(' '))
+          .join('\n');
+        expect(logs).not.toContain(secret);
+        expect(logs).toContain('[redacted]');
+      } finally {
+        removeMCPServerStatus('srv');
+      }
+    });
+
     it('re-arms drain timer when restarting an idle entry (W85/W106)', async () => {
       // Pre-W85/W106: doRestart cancels both drainTimer and maxIdleTimer at
       // the top and never re-armed them on success. Restarting
@@ -1195,6 +1293,99 @@ describe('McpTransportPool', () => {
       const snap = pool.getSnapshot();
       expect(snap.subprocessCount).toBe(1);
       expect(snap.total).toBe(1);
+    });
+
+    it('aggregates transport across live entries independently of insertion order', () => {
+      const pool = mkPool();
+      const entries = entriesOf(pool) as unknown as Map<string, PoolEntry>;
+      const fakeEntry = (
+        entryIndex: number,
+        transportKind: McpTransportKind,
+        status: MCPServerStatus,
+      ) =>
+        ({
+          serverName: 'srv',
+          entryIndex,
+          transportKind,
+          bundledGeneratedUi: false,
+          refs: new Set<string>(),
+          getLocalStatus: () => status,
+        }) as unknown as PoolEntry;
+
+      entries.set(
+        'srv::stdio',
+        fakeEntry(0, 'stdio', MCPServerStatus.DISCONNECTED),
+      );
+      entries.set('srv::http', fakeEntry(1, 'http', MCPServerStatus.CONNECTED));
+      expect(pool.getSnapshot().byName['srv']?.transport).toBe('http');
+
+      entries.clear();
+      entries.set('srv::http', fakeEntry(1, 'http', MCPServerStatus.CONNECTED));
+      entries.set(
+        'srv::stdio',
+        fakeEntry(0, 'stdio', MCPServerStatus.DISCONNECTED),
+      );
+      expect(pool.getSnapshot().byName['srv']?.transport).toBe('http');
+
+      entries.clear();
+      entries.set(
+        'srv::stdio',
+        fakeEntry(0, 'stdio', MCPServerStatus.CONNECTED),
+      );
+      entries.set('srv::http', fakeEntry(1, 'http', MCPServerStatus.CONNECTED));
+      expect(pool.getSnapshot().byName['srv']?.transport).toBe('unknown');
+    });
+
+    it('counts a shared entry once across sessions and reports zero after drain', async () => {
+      const { pool, cfg, conn } = await acquireOne({
+        pool: { drainDelayMs: 25 },
+      });
+      const second = await acquire(pool, 'srv', cfg, 's2');
+      expect(second.id).toBe(conn.id);
+      expect(pool.getSnapshot().total).toBe(1);
+
+      conn.release();
+      second.release();
+      await vi.advanceTimersByTimeAsync(50);
+      expect(pool.getSnapshot().total).toBe(0);
+    });
+
+    it('records bundledGeneratedUi provenance only when confirmed bundled', async () => {
+      mockMcpSuccess();
+      const pool = mkPool();
+      const r1 = mkSessionRegistries();
+      const r2 = mkSessionRegistries();
+      try {
+        await pool.acquire(
+          'generated-ui',
+          new MCPServerConfig('node'),
+          's1',
+          r1.tools,
+          r1.prompts,
+          r1.resources,
+          { bundledGeneratedUi: true },
+        );
+        expect(pool.getSnapshot().byName['generated-ui']).toMatchObject({
+          bundledGeneratedUi: true,
+          transport: 'stdio',
+        });
+
+        // Same-name ordinary stdio server injected by a session must
+        // invalidate the bundled classification for the shared row.
+        await pool.acquire(
+          'generated-ui',
+          argCfg('-injected'),
+          's2',
+          r2.tools,
+          r2.prompts,
+          r2.resources,
+        );
+        expect(
+          pool.getSnapshot().byName['generated-ui']?.bundledGeneratedUi,
+        ).toBeUndefined();
+      } finally {
+        await pool.drainAll({ force: true });
+      }
     });
   });
 

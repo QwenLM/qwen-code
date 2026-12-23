@@ -22,6 +22,7 @@ import java.util.concurrent.atomic.AtomicLong;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.tuple;
 
 /** H4d-b: the message relay's ledger and the journal reads behind the
  * child relay's completion rule, over H2 in MySQL mode. */
@@ -46,6 +47,14 @@ class SessionMessageRelayStoreTest {
     @Autowired
     @Qualifier("managedJdbcTemplate")
     private JdbcTemplate jdbc;
+
+    /** Ages a sender's deadlines as if that much database time had passed. */
+    private void elapse(String sender, long millis) {
+        jdbc.update("UPDATE ma_delivery SET claim_until = claim_until - ?,"
+                        + " available_at = GREATEST(available_at, ?) - ?"
+                        + " WHERE tenant_id = ? AND source_session_id = ?",
+                millis, millis, millis, TENANT, sender);
+    }
 
     private void message(String sessionId, String messageId, String state,
             String body) {
@@ -148,13 +157,13 @@ class SessionMessageRelayStoreTest {
         message(sender, "msg_given_up", "planned", outbound("to_child", "r"));
         message(target, "msg_receipt", "accepted", "{}");
         MessageRow waiting = store.claim(TENANT, sender, "msg_waiting",
-                "owner-a", 31_000, 1_000);
-        store.advance(waiting, "owner-a", "delivered", target, 0, 31_000,
+                "owner-a", 30_000, 1_000);
+        store.advance(waiting, "owner-a", "delivered", target, 0, 30_000,
                 1_000);
         MessageRow givenUp = store.claim(TENANT, sender, "msg_given_up",
-                "owner-a", 31_000, 1_000);
+                "owner-a", 30_000, 1_000);
         store.classify(givenUp, "owner-a", "unknown", "gave up", 1_000);
-        List<String> page = store.findPendingMessages("owner-a", 1_000, 50)
+        List<String> page = store.findPendingMessages("owner-a", 50)
                 .stream().filter(entry -> entry.tenantId().equals(TENANT)
                         && (entry.senderSessionId().equals(sender)
                                 || entry.senderSessionId().equals(target)))
@@ -162,7 +171,7 @@ class SessionMessageRelayStoreTest {
         assertThat(page).containsExactlyInAnyOrder("msg_planned",
                 "msg_waiting");
         // Another worker's live lease hides the rows from it.
-        assertThat(store.findPendingMessages("owner-b", 1_000, 50).stream()
+        assertThat(store.findPendingMessages("owner-b", 50).stream()
                 .map(PendingMessage::messageId))
                 .doesNotContain("msg_waiting");
         assertThat(
@@ -184,11 +193,11 @@ class SessionMessageRelayStoreTest {
                 "{\"route\":\"to_parent\"}");
         for (String state : List.of("accepted", "consumed", "cancelled", "rejected")) {
             command(sender, "cmd_" + state, state, outbound("to_parent", "r"));
-            store.claim(TENANT, sender, "cmd_" + state, "owner-a", 31_000, 1_000);
+            store.claim(TENANT, sender, "cmd_" + state, "owner-a", 30_000, 1_000);
         }
         Map<String, String> page = new java.util.HashMap<>();
         for (PendingMessage entry : store.findPendingMessages("owner-a",
-                1_000, 50)) {
+                50)) {
             if (entry.tenantId().equals(TENANT)
                     && entry.senderSessionId().equals(sender)) {
                 page.put(entry.messageId(), entry.domain());
@@ -214,11 +223,11 @@ class SessionMessageRelayStoreTest {
         command(sender, "cmd_2_open", "accepting",
                 "{\"route\":\"to_parent\"}");
         command(sender, "cmd_3_new", "planned", "{\"route\":\"to_parent\"}");
-        store.claim(TENANT, sender, "cmd_1_cancelled", "owner-a", 31_000,
+        store.claim(TENANT, sender, "cmd_1_cancelled", "owner-a", 30_000,
                 1_000);
         assertThat(store.olderOpenCommand(TENANT, sender, "cmd_2_open"))
                 .isFalse();
-        store.claim(TENANT, sender, "cmd_2_open", "owner-a", 31_000, 1_000);
+        store.claim(TENANT, sender, "cmd_2_open", "owner-a", 30_000, 1_000);
         assertThat(store.olderOpenCommand(TENANT, sender, "cmd_3_new"))
                 .isTrue();
         store.classify(store.find(TENANT, sender, "cmd_2_open"), "owner-a",
@@ -241,7 +250,7 @@ class SessionMessageRelayStoreTest {
                 .isTrue();
         assertThat(store.olderOpenCommand(TENANT, sender, "cmd_z_first"))
                 .isFalse();
-        store.claim(TENANT, sender, "cmd_z_first", "owner-a", 31_000, 1_000);
+        store.claim(TENANT, sender, "cmd_z_first", "owner-a", 30_000, 1_000);
         assertThat(store.olderOpenCommand(TENANT, sender, "cmd_a_second"))
                 .isTrue();
         store.classify(store.find(TENANT, sender, "cmd_z_first"), "owner-a",
@@ -283,15 +292,15 @@ class SessionMessageRelayStoreTest {
         command(sender, "cmd_open", "planned", "{\"route\":\"to_parent\"}");
         message(sender, "msg_b_planned", "planned", owed("msg_b_planned"));
         message(sender, "msg_a_new", "planned", owed("msg_a_new"));
-        store.claim(TENANT, sender, "msg_y_accepting", "owner-a", 31_000,
+        store.claim(TENANT, sender, "msg_y_accepting", "owner-a", 30_000,
                 1_000);
         store.classify(store.claim(TENANT, sender, "msg_x_given_up",
-                "owner-a", 31_000, 1_000), "owner-a", "unknown", "gave up",
+                "owner-a", 30_000, 1_000), "owner-a", "unknown", "gave up",
                 1_000);
         store.classify(store.claim(TENANT, sender, "msg_v_done", "owner-a",
-                31_000, 1_000), "owner-a", "done", "target closed", 1_000);
+                30_000, 1_000), "owner-a", "done", "target closed", 1_000);
         store.classify(store.claim(TENANT, sender, "msg_u_orphaned",
-                "owner-a", 31_000, 1_000), "owner-a", "orphaned",
+                "owner-a", 30_000, 1_000), "owner-a", "orphaned",
                 "sender closed", 1_000);
         assertThat(olderOwed(sender, "msg_a_new")).containsExactlyInAnyOrder(
                 "msg_y_accepting", "msg_w_unknown", "msg_b_planned");
@@ -324,7 +333,7 @@ class SessionMessageRelayStoreTest {
         jdbc.update("UPDATE ma_session_record SET gmt_create = 5"
                 + " WHERE tenant_id = ? AND session_id = ?",
                 TENANT, sender);
-        assertThat(store.findPendingMessages("owner-a", 1_000, 50).stream()
+        assertThat(store.findPendingMessages("owner-a", 50).stream()
                 .filter(entry -> entry.senderSessionId().equals(sender))
                 .map(PendingMessage::messageId))
                 .containsExactly("msg_z_first", "msg_a_second");
@@ -334,25 +343,30 @@ class SessionMessageRelayStoreTest {
     void leasesAdvancesDefersAndClassifiesOnlyForTheClaimant() {
         String sender = UUID.randomUUID().toString();
         MessageRow claimed = store.claim(TENANT, sender, "msg_1", "owner-a",
-                31_000, 1_000);
+                30_000, 1_000);
         assertThat(claimed.state()).isEqualTo("relaying");
-        assertThat(store.claim(TENANT, sender, "msg_1", "owner-b", 31_000,
+        assertThat(store.claim(TENANT, sender, "msg_1", "owner-b", 30_000,
                 1_000)).isNull();
-        store.defer(claimed, "owner-a", 5_000, "flap", 31_000, 1_000);
+        store.defer(claimed, "owner-a", 5_000, "flap", 30_000, 1_000);
         assertThat(store.find(TENANT, sender, "msg_1").attempts())
                 .isEqualTo(1);
         store.classify(claimed, "owner-b", "orphaned", "fake", 1_000);
         assertThat(store.find(TENANT, sender, "msg_1").state())
                 .isEqualTo("relaying");
         store.advance(store.find(TENANT, sender, "msg_1"), "owner-a",
-                "delivered", "target-1", 2_000, 31_000, 1_000);
+                "delivered", "target-1", 2_000, 30_000, 1_000);
         MessageRow advanced = store.find(TENANT, sender, "msg_1");
         assertThat(advanced.state()).isEqualTo("delivered");
         assertThat(advanced.targetSessionId()).isEqualTo("target-1");
         // A forward step keeps the failures it was preceded by counted.
         assertThat(advanced.attempts()).isEqualTo(1);
-        // An expired lease yields the row to the next worker.
-        assertThat(store.claim(TENANT, sender, "msg_1", "owner-b", 64_000,
+        // A due row under a live lease still waits; an expired lease yields
+        // it to the next worker.
+        elapse(sender, 2_000);
+        assertThat(store.claim(TENANT, sender, "msg_1", "owner-b", 30_000,
+                3_000)).isNull();
+        elapse(sender, 29_000);
+        assertThat(store.claim(TENANT, sender, "msg_1", "owner-b", 30_000,
                 40_000)).isNotNull();
     }
 
@@ -362,10 +376,11 @@ class SessionMessageRelayStoreTest {
     @Test
     void anExpiredLeaseIsWonByOneOfTwoWorkersThatReadIt() {
         String sender = UUID.randomUUID().toString();
-        store.claim(TENANT, sender, "msg_race", "owner-a", 31_000, 1_000);
+        store.claim(TENANT, sender, "msg_race", "owner-a", 30_000, 1_000);
+        elapse(sender, 31_000);
         MessageRow stale = store.find(TENANT, sender, "msg_race");
         assertThat(store.claim(TENANT, sender, "msg_race", "owner-a",
-                70_000, 40_000)).isNotNull();
+                30_000, 40_000)).isNotNull();
         JdbcSessionMessageRelayStore staleReader = new JdbcSessionMessageRelayStore(
                 jdbc) {
             @Override
@@ -375,9 +390,36 @@ class SessionMessageRelayStoreTest {
             }
         };
         assertThat(staleReader.claim(TENANT, sender, "msg_race", "owner-b",
-                70_000, 40_000)).isNull();
+                30_000, 40_000)).isNull();
         assertThat(store.find(TENANT, sender, "msg_race").claimedBy())
                 .isEqualTo("owner-a");
+    }
+
+    // Both ends of an edge name one tree at any depth, so the relay works
+    // them in one task.
+    @Test
+    void namesTheRootOfEachSendersTree() {
+        String root = UUID.randomUUID().toString();
+        String parent = UUID.randomUUID().toString();
+        String child = UUID.randomUUID().toString();
+        session(root, "ACTIVE");
+        session(parent, "ACTIVE");
+        session(child, "ACTIVE");
+        jdbc.update("UPDATE ma_session SET parent_session_id = ?, root_session_id = ?,"
+                + " parent_child_run_id = 'run-1', child_depth = 1 WHERE session_id = ?", root, root, parent);
+        jdbc.update("UPDATE ma_session SET parent_session_id = ?, root_session_id = ?,"
+                + " parent_child_run_id = 'run-2', child_depth = 2 WHERE session_id = ?", parent, root, child);
+        message(root, "msg_root", "planned", outbound("to_child", "run-1"));
+        message(parent, "msg_parent", "planned", outbound("to_child", "run-2"));
+        command(child, "cmd_child", "planned", outbound("to_parent", "run-2"));
+        // An open ledger row past its handover comes from the other query.
+        message(child, "msg_open", "accepted", outbound("to_parent", "run-2"));
+        store.claim(TENANT, child, "msg_open", "owner-a", 30_000, 1_000);
+        assertThat(store.findPendingMessages("owner-a", 1_000)).filteredOn(
+                        entry -> List.of(root, parent, child).contains(entry.senderSessionId()))
+                .extracting(PendingMessage::messageId, PendingMessage::rootSessionId)
+                .containsExactlyInAnyOrder(tuple("msg_root", root), tuple("msg_parent", root),
+                        tuple("cmd_child", root), tuple("msg_open", root));
     }
 
     @Test
@@ -425,7 +467,7 @@ class SessionMessageRelayStoreTest {
         // An entry the message relay gave up on holds nothing, even when
         // the give-up's own sender step never landed (a child that takes no
         // further revision): past the bound, then classified.
-        store.claim(TENANT, child, "msg_e", "owner-a", 31_000, 1_000);
+        store.claim(TENANT, child, "msg_e", "owner-a", 30_000, 1_000);
         jdbc.update("UPDATE ma_delivery SET attempt_count"
                 + " = ? WHERE source_session_id = ? AND delivery_id = 'msg_e'",
                 JdbcSessionMessageRelayStore.MAX_ATTEMPTS - 1, child);
@@ -478,8 +520,8 @@ class SessionMessageRelayStoreTest {
     void pagesAnAcceptedEntryWhoseLedgerAdvanceWasLost() {
         String sender = UUID.randomUUID().toString();
         message(sender, "msg_lost", "accepted", outbound("to_child", "r"));
-        store.claim(TENANT, sender, "msg_lost", "owner-a", 31_000, 1_000);
-        assertThat(store.findPendingMessages("owner-a", 1_000, 50).stream()
+        store.claim(TENANT, sender, "msg_lost", "owner-a", 30_000, 1_000);
+        assertThat(store.findPendingMessages("owner-a", 50).stream()
                 .map(PendingMessage::messageId)).contains("msg_lost");
     }
 

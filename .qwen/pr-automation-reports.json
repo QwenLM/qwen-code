@@ -1,0 +1,21 @@
+{
+  "rules": [
+    {
+      "id": "qwen-triage-verify",
+      "name": "Qwen Triage Verify",
+      "source": "bot_comment",
+      "sandboxedVerification": true,
+      "authorLogins": ["qwen-code-review-bot", "github-actions"],
+      "markerPattern": "<!-- qwen-triage:verify -->",
+      "verdictPattern": "<!-- qwen-triage:verify-verdict=([a-z_]+):",
+      "headShaPattern": "<!-- qwen-triage:verify-head=([0-9a-fA-F]{40})",
+      "statusMap": {
+        "passed": "passed",
+        "passed-with-findings": "warning",
+        "failed": "blocked",
+        "inconclusive": "inconclusive",
+        "incomplete": "inconclusive"
+      }
+    }
+  ]
+}

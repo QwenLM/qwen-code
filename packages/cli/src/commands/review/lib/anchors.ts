@@ -27,7 +27,7 @@
 // anchor is a valid GitHub anchor by construction. The 422 class this module
 // replaces cannot be reached from a `resolved` result.
 
-import { parseDiff, type DiffFile } from './diff-plan.js';
+import { parseDiff, type DiffFile, type DiffHunk } from './diff-plan.js';
 
 /** One line of the post-change side of a file, as the diff renders it. */
 export interface NewSideLine {
@@ -738,6 +738,157 @@ export function validateNewSideAnchors(
                 `single new-side hunk of this file`
               : `line ${check.line} sits in no new-side hunk of this file`,
         };
+  });
+}
+
+export interface GitHubAnchorCounts {
+  changed_files: number;
+  additions: number;
+  deletions: number;
+}
+
+export type GitHubAnchorStatus = 'valid' | 'invalid' | 'unknown';
+
+const OLD_HUNK_RANGE = /^@@ -(\d+)(?:,(\d+))? /;
+
+function isCompleteGitHubHunk(
+  lines: readonly string[],
+  hunk: DiffHunk,
+): boolean {
+  const header = OLD_HUNK_RANGE.exec(lines[hunk.diffStart - 1] ?? '');
+  if (!header) return false;
+
+  let oldCount = 0;
+  let newCount = 0;
+  for (const line of lines.slice(hunk.diffStart, hunk.diffEnd)) {
+    if (line.startsWith('-')) oldCount++;
+    else if (line.startsWith('+')) newCount++;
+    else if (line === '' || line === '\r' || line.startsWith(' ')) {
+      oldCount++;
+      newCount++;
+    } else if (!line.startsWith('\\ No newline at end of file')) {
+      return false;
+    }
+  }
+  const expectedOld = header[2] !== undefined ? Number(header[2]) : 1;
+  return oldCount === expectedOld && newCount === hunk.newCount;
+}
+
+function lineInGitHubHunk(
+  lines: readonly string[],
+  hunk: DiffHunk,
+  line: number,
+  side: 'LEFT' | 'RIGHT',
+): boolean {
+  if (side === 'RIGHT') {
+    return hunk.newCount > 0 && hunk.newStart <= line && line <= hunk.newEnd;
+  }
+  const header = OLD_HUNK_RANGE.exec(lines[hunk.diffStart - 1] ?? '');
+  if (!header) return false;
+  const oldStart = Number(header[1]);
+  const oldCount = header[2] !== undefined ? Number(header[2]) : 1;
+  return oldCount > 0 && oldStart <= line && line < oldStart + oldCount;
+}
+
+/**
+ * Classify GitHub inline review anchors against a fetched diff.
+ *
+ * Uses per-file completeness so a comment on a file present in the diff with
+ * complete hunks is classified definitively even when other files were
+ * truncated (e.g. >300 files) or when the PR head has moved (salvage mode).
+ * A line no parsed hunk covers is `invalid` only when nothing proves it was
+ * cut out of the fetched text: an absent file needs `counts` to prove the
+ * whole PR diff arrived, and supplied `counts` that do not reconcile prove the
+ * opposite for every file. Otherwise the verdict stays `unknown`, so recovery
+ * fails closed instead of dropping a valid comment.
+ */
+export function validateGitHubAnchors(
+  diffText: string,
+  checks: NewSideAnchorCheck[],
+  counts?: GitHubAnchorCounts,
+): GitHubAnchorStatus[] {
+  const { files } = parseDiff(diffText);
+  const byPath = new Map<string, DiffFile>(files.map((f) => [f.path, f]));
+  const lines = diffText.split('\n');
+
+  if (
+    files.length === 0 ||
+    files.length !== byPath.size ||
+    byPath.has('(unknown)')
+  ) {
+    return checks.map(() => 'unknown');
+  }
+
+  const fileCompleteCache = new Map<string, boolean>();
+  const isFileComplete = (file: DiffFile): boolean => {
+    let complete = fileCompleteCache.get(file.path);
+    if (complete === undefined) {
+      complete = file.hunks.every((hunk) => isCompleteGitHubHunk(lines, hunk));
+      fileCompleteCache.set(file.path, complete);
+    }
+    return complete;
+  };
+
+  const diffComplete =
+    counts !== undefined &&
+    files.length === counts.changed_files &&
+    files.reduce((sum, file) => sum + file.addedLines, 0) ===
+      counts.additions &&
+    files.reduce((sum, file) => sum + file.removedLines, 0) ===
+      counts.deletions &&
+    files.every((file) => isFileComplete(file));
+
+  // A cut lands on a hunk or header boundary as easily as mid-line, so a file
+  // whose parsed hunks all check out can still be missing later ones.
+  const diffProvenIncomplete = counts !== undefined && !diffComplete;
+
+  return checks.map((check) => {
+    const rawSide = check.side;
+    if (
+      rawSide !== undefined &&
+      rawSide !== null &&
+      rawSide !== 'LEFT' &&
+      rawSide !== 'RIGHT'
+    ) {
+      return 'unknown';
+    }
+    const rawStartSide = check.startSide;
+    if (
+      rawStartSide !== undefined &&
+      rawStartSide !== null &&
+      rawStartSide !== 'LEFT' &&
+      rawStartSide !== 'RIGHT'
+    ) {
+      return 'unknown';
+    }
+    const side: 'LEFT' | 'RIGHT' = rawSide ?? 'RIGHT';
+    const startSide: 'LEFT' | 'RIGHT' = rawStartSide ?? side;
+
+    if (
+      !isWholeLine(check.line) ||
+      (check.startLine !== undefined && !isWholeLine(check.startLine)) ||
+      (check.startLine !== undefined &&
+        startSide === side &&
+        check.startLine > check.line)
+    ) {
+      return 'invalid';
+    }
+
+    const file = byPath.get(check.path);
+    if (!file) {
+      return diffComplete ? 'invalid' : 'unknown';
+    }
+    if (!isFileComplete(file)) {
+      return 'unknown';
+    }
+
+    const inside = file.hunks.some((hunk) => {
+      if (!lineInGitHubHunk(lines, hunk, check.line, side)) return false;
+      if (check.startLine === undefined) return true;
+      return lineInGitHubHunk(lines, hunk, check.startLine, startSide);
+    });
+    if (inside) return 'valid';
+    return diffProvenIncomplete ? 'unknown' : 'invalid';
   });
 }
 

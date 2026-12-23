@@ -957,8 +957,16 @@ describe('prettier lane', () => {
       "PRETTIER_CACHE_LOCATION =\n  'node_modules/.cache/prettier-cli-cache.json'",
     );
     expect(lintSource).toContain(
-      'prettier --experimental-cli --check . --cache-location ${PRETTIER_CACHE_LOCATION}',
+      'prettier --experimental-cli --check . --cache-location ${PRETTIER_CACHE_LOCATION} --parallel-workers ${PRETTIER_WORKERS}',
     );
+  });
+
+  it('bounds Prettier workers to avoid host-CPU OOMs inside cgroup containers', async () => {
+    const { prettierWorkers } = await import('../lint.js');
+    expect(prettierWorkers(64)).toBe(8);
+    expect(prettierWorkers(4)).toBe(4);
+    expect(prettierWorkers(1)).toBe(1);
+    expect(prettierWorkers(0)).toBe(1);
   });
 });
 

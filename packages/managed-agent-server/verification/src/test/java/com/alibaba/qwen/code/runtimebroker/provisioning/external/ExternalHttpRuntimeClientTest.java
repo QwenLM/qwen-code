@@ -1,8 +1,11 @@
 package com.alibaba.qwen.code.runtimebroker.provisioning.external;
 
+import com.alibaba.qwen.code.managedagent.config.SpanRecorder;
 import com.alibaba.qwen.code.runtimebroker.JsonCodec;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.sun.net.httpserver.HttpServer;
+import io.opentelemetry.api.trace.SpanKind;
+import io.opentelemetry.api.trace.StatusCode;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -264,6 +267,53 @@ class ExternalHttpRuntimeClientTest {
                 URI.create("http://provider.invalid"), TOKEN,
                 HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER).build(), Duration.ZERO));
         assertTrue(timeoutError.getMessage().contains("positive timeout"), timeoutError.getMessage());
+    }
+
+    @Test
+    void spansEachExchangeWithoutSendingTraceContextToTheProvider() throws Exception {
+        var traceHeaders = new AtomicReference<String>("unread");
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/runtime/observe", exchange -> {
+            try (exchange) {
+                traceHeaders.set(exchange.getRequestHeaders().getFirst("traceparent") + "|"
+                        + exchange.getRequestHeaders().getFirst("tracestate"));
+                byte[] body = JsonCodec.encode(Map.of("protocolVersion", 1, "state", "RUNNING"));
+                exchange.sendResponseHeaders(200, body.length);
+                exchange.getResponseBody().write(body);
+            }
+        });
+        server.createContext("/runtime/provision", exchange -> {
+            try (exchange) {
+                exchange.sendResponseHeaders(503, -1);
+            }
+        });
+        server.start();
+        try {
+            var spans = new SpanRecorder();
+            var client = client(server).withTracer(spans.tracer);
+            String callerSpanId = spans.tracer.spanBuilder("acquisition-caller").call(span -> {
+                client.observe(Map.of("protocolVersion", 1)).toCompletableFuture().join();
+                return span.traceContext().orElseThrow().spanId();
+            });
+            assertThrows(CompletionException.class,
+                    () -> client.provision(Map.of("protocolVersion", 1)).toCompletableFuture().join());
+
+            assertEquals("null|null", traceHeaders.get());
+            var calls = spans.spans("managed_agent.runtime.provider_call");
+            assertEquals(2, calls.size());
+            var observe = calls.stream()
+                    .filter(span -> "observe".equals(SpanRecorder.attribute(span, "http.route"))).findFirst().orElseThrow();
+            assertEquals(callerSpanId, observe.getParentSpanId());
+            assertEquals(SpanKind.CLIENT, observe.getKind());
+            assertEquals(200L, SpanRecorder.longAttribute(observe, "http.response.status_code"));
+            assertEquals(StatusCode.UNSET, observe.getStatus().getStatusCode());
+            var provision = calls.stream()
+                    .filter(span -> "provision".equals(SpanRecorder.attribute(span, "http.route"))).findFirst().orElseThrow();
+            assertEquals(503L, SpanRecorder.longAttribute(provision, "http.response.status_code"));
+            assertEquals(StatusCode.ERROR, provision.getStatus().getStatusCode());
+        } finally {
+            server.stop(0);
+        }
     }
 
     private static ExternalHttpRuntimeClient client(HttpServer server) {
