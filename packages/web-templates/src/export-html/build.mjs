@@ -954,7 +954,11 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // workbench, #22028 desktop turn actions out of the HTML export) measures
 // 2,195,287 injected JS bytes on Node 22.23.5 (2,033,654 separate CSS bytes);
 // re-track lower with the same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_195_287;
+// Merging main a91ce0dbb0c8 (58 commits, including #22111 serve command move,
+// #21715 session export/import, #21403 prompt links and #21979 inbox UI)
+// measures 2,180,233 injected JS bytes on Node 22.23.5 (2,036,120 separate
+// CSS bytes); re-track lower with the same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_180_233;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
