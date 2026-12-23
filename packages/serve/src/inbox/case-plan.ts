@@ -5,6 +5,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
+import { INBOX_AGENT_NON_DISPATCH_ACTION_IDS } from '@qwen-code/settings/config/serve-inbox-agent-schema.js';
 import { z } from 'zod';
 import { effectiveWatching, isHardBlockerEvent } from './cluster.js';
 import {
@@ -23,19 +24,11 @@ import {
 
 const choice = z.discriminatedUnion('action', [
   z.strictObject({
-    action: z.enum([
-      'defer',
-      'escalate_human',
-      'dismiss_event',
-      'complete_case',
-      'create_session',
-      'archive_session',
-      'resume_session',
-    ]),
+    action: z.enum(INBOX_AGENT_NON_DISPATCH_ACTION_IDS),
   }),
   z.strictObject({
     action: z.literal('dispatch_playbook'),
-    playbookId: playbookIdSchema.or(z.literal('maintain_pr')),
+    playbookId: playbookIdSchema,
   }),
 ]);
 const reply = z.strictObject({

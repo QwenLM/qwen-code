@@ -9,6 +9,7 @@ import type { GenerateContentParameters } from '@google/genai';
 import type { ReasoningEffort } from '../core/reasoning-effort.js';
 import { makeFakeConfig } from '../test-utils/config.js';
 import { AuthType } from '../utils/auth-type.js';
+import { runWithInvocationContext } from '../utils/invocation-context.js';
 import { preloadRuntimeFetchModule } from '../utils/runtimeFetchOptions.js';
 import { createSubscriptionContentGenerator } from './subscription-content-generator.js';
 import { SubscriptionOAuthError } from './subscription-oauth-client.js';
@@ -53,7 +54,7 @@ const request: GenerateContentParameters = {
   model: QWEN_SUBSCRIPTION_MODEL,
   contents: [{ role: 'user', parts: [{ text: 'Reply OK' }] }],
 };
-function generator(overrides = {}) {
+function generator(overrides = {}, cliConfig = makeFakeConfig()) {
   const config = {
     authType: AuthType.QWEN_SUBSCRIPTION,
     model: QWEN_SUBSCRIPTION_MODEL,
@@ -61,7 +62,7 @@ function generator(overrides = {}) {
     maxRetries: 0,
     ...overrides,
   };
-  return createSubscriptionContentGenerator(config, makeFakeConfig());
+  return createSubscriptionContentGenerator(config, cliConfig);
 }
 function completion(text = 'OK') {
   return Response.json({
@@ -167,6 +168,60 @@ it.each([
   },
 );
 
+function correlationHeaders(index: number) {
+  const headers = new Headers(fetchMock.mock.calls[index][1]?.headers);
+  return Object.fromEntries(
+    [...headers].filter(([key]) => key.startsWith('x-qwen-sub-')),
+  );
+}
+
+it('isolates concurrent daemon prompts and ignores the daemon launcher channel', async () => {
+  fetchMock.mockImplementation(async () => completion());
+  const client = generator(
+    {},
+    makeFakeConfig({ sessionId: 'shared', channel: 'desktop' }),
+  );
+  await Promise.all(
+    (['web', 'vscode', undefined] as const).map((clientType, n) =>
+      runWithInvocationContext(
+        { version: 1, sessionId: 'shared', promptId: 'daemon-' + n },
+        () => client.generateContent(request, 'shared########' + n),
+        undefined,
+        false,
+        clientType,
+      ),
+    ),
+  );
+  expect(fetchMock).toHaveBeenCalledTimes(3);
+  expect([0, 1, 2].map(correlationHeaders)).toEqual(
+    expect.arrayContaining(
+      ['web', 'vscode', 'unknown'].map((clientType, n) => ({
+        'x-qwen-sub-session-id': 'shared',
+        'x-qwen-sub-turn-id': 'shared########' + n,
+        'x-qwen-sub-client-type': clientType,
+      })),
+    ),
+  );
+});
+
+it('omits correlation headers when usage statistics are disabled', async () => {
+  fetchMock.mockResolvedValue(completion());
+  await generator(
+    {},
+    makeFakeConfig({ usageStatisticsEnabled: false }),
+  ).generateContent(request, 'prompt');
+  expect(correlationHeaders(0)).toEqual({});
+});
+
+it('omits invalid IDs without breaking inference', async () => {
+  fetchMock.mockResolvedValue(completion());
+  await generator({}, makeFakeConfig({ sessionId: 'a\rb' })).generateContent(
+    request,
+    'bad\nid',
+  );
+  expect(correlationHeaders(0)).toEqual({ 'x-qwen-sub-client-type': 'cli' });
+});
+
 it('consumes a multi-chunk SSE stream through the real Chat pipeline', async () => {
   const chunks: Array<Record<string, unknown>> = ['O', 'K'].map((content) => ({
     id: 'stream',
@@ -202,6 +257,11 @@ it('consumes a multi-chunk SSE stream through the real Chat pipeline', async () 
       text += part.text ?? '';
   }
   expect(text).toBe('OK');
+  expect(correlationHeaders(0)).toEqual({
+    'x-qwen-sub-session-id': expect.any(String),
+    'x-qwen-sub-turn-id': 'prompt',
+    'x-qwen-sub-client-type': 'cli',
+  });
   expect(gatewayLog).toHaveBeenCalledWith('Gateway response', {
     status: 200,
     requestId: 'stream-request',
@@ -373,6 +433,8 @@ it('refreshes the rejected token once on 401, preserving the request body', asyn
   expect(
     new Headers(fetchMock.mock.calls[1][1]?.headers).get('Authorization'),
   ).toBe('Bearer synthetic-new');
+  expect(correlationHeaders(0)['x-qwen-sub-turn-id']).toBe('prompt');
+  expect(correlationHeaders(1)).toEqual(correlationHeaders(0));
   expect(fetchMock.mock.calls[1][1]?.body).toBe(
     fetchMock.mock.calls[0][1]?.body,
   );

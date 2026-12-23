@@ -448,6 +448,16 @@ export const AR_TRANSCRIPT_MESSAGES: Record<string, ArMessageValue> = {
     v?.path
       ? `الملف غير موجود في مساحة العمل · ${v.path}`
       : 'الملف غير موجود في مساحة العمل',
+  'turnOutputs.sourceChanged': 'تم تعديل الملف المصدر بعد النشر',
+  'turnOutputs.sourceMissing': 'الملف المصدر غير موجود',
+  'turnOutputs.sourceUnavailable': 'الملف المصدر غير متاح',
+  'turnOutputs.downloadCurrentSource': 'تنزيل المصدر الحالي',
+  'turnOutputs.downloadSourceChanged': (v) =>
+    `تنزيل ${v?.name ?? ''} (تم تعديل الملف المصدر بعد النشر)`,
+  'turnOutputs.downloadSourceMissing': (v) =>
+    v?.path
+      ? `لم يتم العثور على الملف المصدر في مساحة العمل: ${v.path}`
+      : 'لم يتم العثور على الملف المصدر في مساحة العمل',
   'retry.hint': 'اضغط Ctrl+Y أو انقر لإعادة المحاولة',
   'system.taskNotification': 'إشعار مهمة',
   'background.result': 'نتيجة الخلفية',

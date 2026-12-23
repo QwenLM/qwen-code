@@ -18,7 +18,11 @@ import {
   type HumanPromptInput,
   type WorkflowIntentTrigger,
 } from './workflow-intent.js';
-import { isTopLevelSession } from '../agents/runtime/agent-context.js';
+import {
+  isTopLevelSession,
+  runOutsideAgentContext,
+} from '../agents/runtime/agent-context.js';
+import { runOutsideTeammateIdentity } from '../agents/team/identity.js';
 import { logLoopDetected, logWorkflowKeyword } from '../telemetry/loggers.js';
 import {
   LoopDetectedEvent,
@@ -728,6 +732,7 @@ type MainSessionPromptConfig = Pick<
     Pick<
       Config,
       | 'isTrustedFolder'
+      | 'isGoalStagesEnabled'
       | 'getCodeModeSession'
       | 'getPromptToolSnapshot'
       | 'getPromptAgentReachable'
@@ -764,6 +769,9 @@ export function getMainSessionBaseSystemPrompt(
           executionSandboxBackend:
             config.getShellExecutionSandbox?.()?.effectiveBackend,
           executionSandboxNetwork: config.getShellExecutionSandbox?.()?.network,
+          ...(config.isGoalStagesEnabled?.()
+            ? { goalStagesEnabled: true }
+            : {}),
           ...(source && { source }),
         },
       );
@@ -876,6 +884,9 @@ export class LlmClient {
   private pendingAddedMcpTools = new Map<string, DeferredToolSummary>();
   private pendingRemovedMcpToolNames = new Set<string>();
   private readonly imageReminder = new ImageGenerationReminder();
+  private readonly videoReminder = new ImageGenerationReminder(
+    ToolNames.VIDEO_GEN,
+  );
   private announcedMcpServerInstructions = new Map<string, string>();
   private pendingMcpServerInstructions = new Map<string, string>();
   private warnedAboutUnreachableEagerTools = false;
@@ -1331,6 +1342,11 @@ export class LlmClient {
     return chat.getHistoryShallow?.(curated) ?? chat.getHistory(curated);
   }
 
+  /** The live history, for synchronous read-only scans; see `LlmChat`. */
+  private peekHistory(): readonly Content[] {
+    return this.getChat().peekHistory?.() ?? this.getHistoryShallow();
+  }
+
   getHistoryForForkWindow(): Content[] {
     return this.getChat().getHistoryForForkWindow();
   }
@@ -1721,6 +1737,16 @@ export class LlmClient {
       return;
     }
 
+    // Derived configs share this client. Even lazy tool constructors must see
+    // the session's model and identity, regardless of who triggered a refresh.
+    return runOutsideAgentContext(() =>
+      runOutsideTeammateIdentity(() =>
+        this.refreshSessionTools(options.skipHistoryReveal),
+      ),
+    );
+  }
+
+  private async refreshSessionTools(skipHistoryReveal = false): Promise<void> {
     const toolRegistry = this.config.getToolRegistry();
     await toolRegistry.warmAll();
     const codeModeOnly = this.config.getToolMode?.() === ToolMode.CodeModeOnly;
@@ -1729,7 +1755,7 @@ export class LlmClient {
     // already been constructed. Re-scan the live history here so historical
     // MCP calls reveal their newly registered schemas before declarations are
     // refreshed. setTools() is shared by interactive and headless refreshes.
-    if (!codeModeOnly && !options.skipHistoryReveal) {
+    if (!codeModeOnly && !skipHistoryReveal) {
       this.revealDeferredToolsReferencedInHistory(deferredSummary, () =>
         this.getHistoryShallow(),
       );
@@ -1926,6 +1952,7 @@ export class LlmClient {
 
   /** @internal */
   captureCacheSafeParams(): void {
+    if (this.config.isCacheSafeParamsCaptureDisabled?.()) return;
     try {
       const chat = this.getChat();
       const cachedHistory = slimCompactionInput(
@@ -3376,6 +3403,7 @@ export class LlmClient {
       // Compaction retains the session, including any not-yet-announced change.
       if (sessionStartSource !== SessionStartSource.Compact) {
         this.imageReminder.reset(this.config);
+        this.videoReminder.reset(this.config);
       }
       this.startupGitStatus.applyIfSettled(chat);
 
@@ -3612,7 +3640,6 @@ export class LlmClient {
     ) {
       const projectRoot = this.config.getProjectRoot();
       const sessionId = this.config.getSessionId();
-      const history = this.getHistoryShallow();
       const mgr = this.config.getMemoryManager();
       const autoSkillEnabled = this.config.getAutoSkillEnabled();
 
@@ -3620,7 +3647,7 @@ export class LlmClient {
         const skillReviewResult = mgr.scheduleSkillReview({
           projectRoot,
           sessionId,
-          history,
+          history: this.getHistoryShallow(),
           config: this.config,
           toolCallCount: this.toolCallCount,
           skillsModified: this.skillsModifiedInSession,
@@ -3886,7 +3913,8 @@ export class LlmClient {
       const projectRoot = this.config.getProjectRoot();
       const targetDir = this.config.getTargetDir?.() ?? projectRoot;
       const owner = this.config.getProjectMemoryOwner?.();
-      const history = this.getHistoryShallow();
+      // Microcompaction replaces the entries it clears and keeps the rest.
+      const history = [...this.peekHistory()];
       const mcResult = microcompactHistory(
         history,
         lastCompletionTimestamp,
@@ -5360,6 +5388,7 @@ export class LlmClient {
           debugLogger.warn('drainPendingAddedMcpToolsReminder failed', error);
         }
         this.imageReminder.drain(this.config, this.getChat());
+        this.videoReminder.drain(this.config, this.getChat());
         try {
           await this.drainSkillAndCommandReminders();
         } catch (error) {
@@ -5480,7 +5509,7 @@ export class LlmClient {
         // compaction rebuilds the startup context in front of earlier turns.
         // The reminder part carries its date as part metadata, which the next
         // turn reads back.
-        const dateReminder = buildDateReminder(this.getHistoryShallow());
+        const dateReminder = buildDateReminder(this.peekHistory());
         if (dateReminder) systemReminders.push(dateReminder);
 
         // add plan mode system reminder if approval mode is plan
@@ -5947,7 +5976,7 @@ export class LlmClient {
               this.config
                 .getMemoryManager()
                 .reconcileMemoryBodiesPresentInHistory(
-                  collectResidentMemoryBodies(this.getHistoryShallow()),
+                  collectResidentMemoryBodies(this.peekHistory()),
                 );
             }
           }

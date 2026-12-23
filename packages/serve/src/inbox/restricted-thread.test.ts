@@ -8,6 +8,7 @@ import { randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import {
   appendFileSync,
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -15,6 +16,8 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  symlinkSync,
+  unlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { createServer } from 'node:http';
@@ -492,7 +495,8 @@ describe('openRestrictedThread fail-closed boundaries', () => {
         expect(turned.terminal).toBe('completed');
         await first.close();
         const receiptsDir = join(f.stateDir, 'restricted-turns');
-        const receipts = readdirSync(receiptsDir).map(
+        const receiptNames = readdirSync(receiptsDir);
+        const receipts = receiptNames.map(
           (name) =>
             JSON.parse(readFileSync(join(receiptsDir, name), 'utf8')) as Record<
               string,
@@ -508,9 +512,11 @@ describe('openRestrictedThread fail-closed boundaries', () => {
             }),
           ]),
         );
+        const receiptPath = join(receiptsDir, receiptNames[0]!);
+        const originalReceipt = readFileSync(receiptPath, 'utf8');
         writeFileSync(transcript, initial);
         writeFileSync(ledgerPath, '');
-        await expect(
+        const restore = () =>
           openRestrictedThread(
             f.options,
             {
@@ -519,12 +525,31 @@ describe('openRestrictedThread fail-closed boundaries', () => {
             },
             f.store,
             { restore: key },
-          ),
-        ).rejects.toThrow();
-        expect(f.registry.resolveLiveSessionOwner(sessionId).kind).toBe(
-          'not_found',
-        );
-        expect(f.bridge.hasSessionOrPendingRegistration(sessionId)).toBe(false);
+          );
+        const assertRejected = async () => {
+          await expect(restore()).rejects.toThrow();
+          expect(f.registry.resolveLiveSessionOwner(sessionId).kind).toBe(
+            'not_found',
+          );
+          expect(f.bridge.hasSessionOrPendingRegistration(sessionId)).toBe(
+            false,
+          );
+        };
+        await assertRejected();
+        writeFileSync(receiptPath, '{');
+        await assertRejected();
+        writeFileSync(receiptPath, originalReceipt);
+        chmodSync(receiptPath, 0o644);
+        await assertRejected();
+        chmodSync(receiptPath, 0o600);
+        const outside = join(f.root, 'outside-receipt');
+        writeFileSync(outside, originalReceipt);
+        unlinkSync(receiptPath);
+        symlinkSync(outside, receiptPath);
+        await assertRejected();
+        unlinkSync(receiptPath);
+        writeFileSync(receiptPath, originalReceipt);
+        chmodSync(receiptPath, 0o600);
       } finally {
         await f.close();
       }

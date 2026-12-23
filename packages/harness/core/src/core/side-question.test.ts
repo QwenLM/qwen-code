@@ -19,6 +19,7 @@ import {
   SIDE_QUESTION_SYSTEM_REMINDER,
 } from './side-question.js';
 import { wrapWithParentToolSchemas } from '../agents/fork-subagent.js';
+import { cloneUsage } from '../protocol/provider/empty-usage.js';
 
 vi.mock('./agent-loop.js', () => ({
   query: vi.fn(() =>
@@ -197,10 +198,11 @@ describe('runSideQuestion', () => {
       querySource: 'side_question',
       systemPrompt,
       maxTurns: 1,
-      toolChoice: 'none',
+      executionDisabled: true,
       skipCacheWrite: true,
       parentSelection: modelResolution,
     });
+    expect(options).not.toHaveProperty('toolChoice');
     expect(options?.messages).toBeUndefined();
     expect(options?.preProjectedMessages).toEqual([
       ...forkContextMessages,
@@ -368,15 +370,233 @@ describe('runSideQuestion', () => {
       synthetic: true,
     });
   });
+
+  it('retries once with toolChoice=none when the primary attempt emits tool_use without text', async () => {
+    vi.mocked(query)
+      .mockImplementationOnce(
+        () =>
+          queryYielding(
+            [
+              assistant([
+                { type: 'tool_use', id: 'tu-1', name: 'Read', input: {} },
+              ]),
+            ],
+            {
+              usage: {
+                input_tokens: 100,
+                output_tokens: 20,
+                cache_read_input_tokens: 80,
+                cache_creation_input_tokens: 0,
+              },
+            },
+          ) as never,
+      )
+      .mockImplementationOnce(
+        () =>
+          queryYielding(
+            [assistant([{ type: 'text', text: 'Direct context answer.' }])],
+            {
+              usage: {
+                input_tokens: 110,
+                output_tokens: 30,
+                cache_read_input_tokens: 80,
+                cache_creation_input_tokens: 0,
+              },
+            },
+          ) as never,
+      );
+
+    const result = await runSideQuestion({
+      sessionId: 'side-question-test',
+      config: sideQuestionConfig(),
+      question: 'What changed?',
+    });
+
+    expect(vi.mocked(query)).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(query).mock.calls[0]?.[0]).not.toHaveProperty('toolChoice');
+    expect(vi.mocked(query).mock.calls[1]?.[0].toolChoice).toBe('none');
+    expect(result).toMatchObject({
+      textContent: 'Direct context answer.',
+      synthetic: false,
+      totalUsage: {
+        input_tokens: 210,
+        output_tokens: 50,
+        cache_read_input_tokens: 160,
+        cache_creation_input_tokens: 0,
+      },
+    });
+  });
+
+  it('returns the friendly fallback after one retry when toolChoice=none still produces no answer', async () => {
+    vi.mocked(query)
+      .mockImplementationOnce(
+        () =>
+          queryYielding([
+            assistant([
+              { type: 'tool_use', id: 'tu-1', name: 'Read', input: {} },
+            ]),
+          ]) as never,
+      )
+      .mockImplementationOnce(
+        () =>
+          queryYielding([
+            assistant([
+              { type: 'tool_use', id: 'tu-2', name: 'Read', input: {} },
+            ]),
+          ]) as never,
+      );
+
+    const result = await runSideQuestion({
+      sessionId: 'side-question-test',
+      config: sideQuestionConfig(),
+      question: 'What changed?',
+    });
+
+    expect(vi.mocked(query)).toHaveBeenCalledTimes(2);
+    expect(result).toMatchObject({
+      textContent:
+        '(The model tried to call Read instead of answering directly. Try rephrasing or ask in the main conversation.)',
+      synthetic: true,
+    });
+  });
+
+  it('surfaces the retry service error and keeps combined usage when the toolChoice=none retry fails', async () => {
+    vi.mocked(query)
+      .mockImplementationOnce(
+        () =>
+          queryYielding(
+            [
+              assistant([
+                { type: 'tool_use', id: 'tu-1', name: 'Read', input: {} },
+              ]),
+            ],
+            {
+              usage: {
+                input_tokens: 100,
+                output_tokens: 20,
+                cache_read_input_tokens: 50,
+                cache_creation_input_tokens: 0,
+              },
+            },
+          ) as never,
+      )
+      .mockImplementationOnce(
+        () =>
+          queryYielding(
+            [
+              {
+                ...assistant([
+                  { type: 'text', text: 'Rate limited by provider' },
+                ]),
+                isApiErrorMessage: true,
+              },
+            ],
+            {
+              reason: 'error',
+              usage: {
+                input_tokens: 110,
+                output_tokens: 0,
+                cache_read_input_tokens: 50,
+                cache_creation_input_tokens: 0,
+              },
+            },
+          ) as never,
+      );
+
+    const result = await runSideQuestion({
+      sessionId: 'side-question-test',
+      config: sideQuestionConfig(),
+      question: 'What changed?',
+    });
+
+    expect(vi.mocked(query)).toHaveBeenCalledTimes(2);
+    expect(result).toMatchObject({
+      textContent: '(API error: Rate limited by provider)',
+      synthetic: true,
+      totalUsage: {
+        input_tokens: 210,
+        output_tokens: 20,
+        cache_read_input_tokens: 100,
+        cache_creation_input_tokens: 0,
+      },
+    });
+  });
+
+  it('surfaces the retry terminal error when the toolChoice=none retry errors without an assistant message', async () => {
+    vi.mocked(query)
+      .mockImplementationOnce(
+        () =>
+          queryYielding(
+            [
+              assistant([
+                { type: 'tool_use', id: 'tu-1', name: 'Read', input: {} },
+              ]),
+            ],
+            {
+              usage: {
+                input_tokens: 80,
+                output_tokens: 10,
+                cache_read_input_tokens: 0,
+                cache_creation_input_tokens: 0,
+              },
+            },
+          ) as never,
+      )
+      .mockImplementationOnce(
+        () =>
+          queryYielding([], {
+            reason: 'error',
+            error: new Error('429 rate limited'),
+            usage: {
+              input_tokens: 85,
+              output_tokens: 0,
+              cache_read_input_tokens: 0,
+              cache_creation_input_tokens: 0,
+            },
+          }) as never,
+      );
+
+    const result = await runSideQuestion({
+      sessionId: 'side-question-test',
+      config: sideQuestionConfig(),
+      question: 'What changed?',
+    });
+
+    expect(vi.mocked(query)).toHaveBeenCalledTimes(2);
+    expect(result).toMatchObject({
+      textContent: '(API error: 429 rate limited)',
+      synthetic: true,
+      totalUsage: {
+        input_tokens: 165,
+        output_tokens: 10,
+        cache_read_input_tokens: 0,
+        cache_creation_input_tokens: 0,
+      },
+    });
+  });
 });
 
-function assistant(content: Array<{ type: 'text'; text: string }>) {
+function assistant(
+  content: Array<
+    | { type: 'text'; text: string }
+    | { type: 'tool_use'; id: string; name: string; input: Record<string, unknown> }
+  >,
+) {
   return { type: 'assistant' as const, message: { content } };
 }
 
 function queryYielding(
   events: unknown[],
-  terminal: { reason?: string; error?: Error } = {},
+  terminal: {
+    reason?: string;
+    error?: Error;
+    usage?: {
+      input_tokens: number;
+      output_tokens: number;
+      cache_read_input_tokens: number;
+      cache_creation_input_tokens: number;
+    };
+  } = {},
 ) {
   return (async function* () {
     for (const event of events) {
@@ -385,14 +605,9 @@ function queryYielding(
     return {
       reason: 'end_turn',
       numTurns: 1,
-      usage: {
-        input_tokens: 0,
-        output_tokens: 0,
-        cache_read_input_tokens: 0,
-        cache_creation_input_tokens: 0,
-      },
       durationMs: 1,
       ...terminal,
+      usage: { ...cloneUsage(), ...terminal.usage },
     };
   })();
 }

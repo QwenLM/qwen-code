@@ -516,7 +516,22 @@ describe('AddMenu', () => {
     );
   });
 
-  it('lists all five items when capabilities are available', async () => {
+  it('shows Sessions when it is the only available add action', async () => {
+    renderWith(
+      baseProps({
+        addFileAvailable: false,
+        getWorkspaceActions: () => ({ listSessionReferences: async () => [] }),
+      }),
+    );
+    await openMenu();
+    expect(menuItem('composer-add-menu-empty')).toBeNull();
+    await openSubmenu('composer-add-menu-sessions');
+    const search = menuItem('composer-add-menu-sessions-search');
+    expect(search?.getAttribute('aria-label')).toBe('Search sessions');
+    expect(document.activeElement).toBe(search);
+  });
+
+  it('omits Sessions when other add actions are available without it', async () => {
     renderWith(
       baseProps({
         getWorkspaceActions: () => ({
@@ -530,6 +545,7 @@ describe('AddMenu', () => {
     await openMenu();
     expect(menuItem('composer-add-menu-file')).not.toBeNull();
     expect(menuItem('composer-add-menu-reference-file')).not.toBeNull();
+    expect(menuItem('composer-add-menu-sessions')).toBeNull();
     expect(menuItem('composer-add-menu-extensions')).not.toBeNull();
     expect(menuItem('composer-add-menu-mcp')).not.toBeNull();
     expect(menuItem('composer-add-menu-skills')).not.toBeNull();

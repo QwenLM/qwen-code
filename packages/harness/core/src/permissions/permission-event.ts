@@ -6,26 +6,15 @@
  */
 
 import type { AutoModeClassifierTelemetry } from './permission-modes/auto/classifier.js';
+import type {
+  ClassifierObservation,
+  ClassifierOutcome,
+  ClassifierStageObservation,
+  HybridSelectionReason,
+} from './permission-modes/auto/classifier-observation.js';
+import type { JevContextMetrics } from './permission-modes/auto/jev-context-budget.js';
 
 import { withActiveTaskId } from '../utils/active-task-id.js';
-
-export interface PermissionModeChangedReportParams
-  extends Record<string, unknown> {
-  from_mode: string;
-  to_mode: string;
-  trigger: string;
-  persisted: boolean;
-  setting_scope?: string;
-  task_id?: string;
-  config_snapshot_id?: string;
-  /**
-   * Circumstance of the change as one JSON object, built by buildModeChangeContext.
-   *
-   * A string rather than an object: the field is registered JSON_STRING, and passing an object
-   * here would be stringified by the attribute normaliser with no guarantee about key order.
-   */
-  mode_change_context?: string;
-}
 
 export type PermissionVerdict = 'allow' | 'deny' | 'ask' | 'pass';
 
@@ -36,6 +25,26 @@ export type PermissionDecisionParty = 'hook' | 'prompt' | 'recheck' | 'none';
 export type PermissionDecisionOption = 'allow' | 'deny' | 'abort' | 'pass';
 
 export type PermissionHookPhase = 'serial' | 'race';
+
+/** Whitelisted tool-check projection, not a serialization of raw extras. */
+export interface PermissionStageReport {
+  stage: string;
+  verdict: PermissionVerdict;
+  classifier_stages?: Array<
+    Pick<
+      ClassifierStageObservation,
+      'stage' | 'duration_ms' | 'request_ids' | 'outcome'
+    > & { selection_reason?: HybridSelectionReason } & Partial<
+        Pick<JevContextMetrics, 'budget_status' | 'omitted_events'>
+      >
+  >;
+  auto_classifier_route?: AutoModeClassifierTelemetry['route'];
+  auto_classifier_fallback_reason?: AutoModeClassifierTelemetry['fallbackReason'];
+  auto_review_policy_version?: string;
+  auto_review_risk?: 'true' | 'false' | 'missing';
+  auto_review_gate_reason?: string;
+  auto_review_rule_id?: string;
+}
 
 export interface PermissionDecisionReportParams {
   /**
@@ -86,8 +95,8 @@ export interface PermissionDecisionReportParams {
   /** The stage trace. Registered as JSON_STRING, so an array is serialized here. */
   permission_stages_json: unknown;
 
-  /** The auto-mode classifier's conclusion, when the mode stage consulted it. */
-  auto_classifier_outcome?: string;
+  /** The latest tool check's classifier conclusion; absent on bypass. */
+  auto_classifier_outcome?: ClassifierOutcome;
   auto_review_policy_version?: string;
   auto_review_risk?: 'true' | 'false' | 'missing';
   auto_review_gate_reason?: string;
@@ -123,6 +132,68 @@ export interface PermissionDecisionReportParams {
   ask_selected_option?: string;
   /** AskUserQuestion: whether the picked option was the recommended one. */
   ask_selected_is_recommended?: boolean;
+}
+
+/** Local session diagnostics additionally retain gate, budget and request-count details. */
+export function projectClassifierObservation(
+  observation: ClassifierObservation,
+) {
+  const context = observation.context;
+  return {
+    v: observation.v,
+    arm: observation.arm,
+    selection_reason: observation.selection_reason,
+    outcome: observation.outcome,
+    duration_ms: observation.duration_ms,
+    ...(context
+      ? {
+          context: {
+            policy: context.policy,
+            native_bytes: context.native_bytes,
+            flat_bytes: context.flat_bytes,
+            ...(context.sent_bytes !== undefined
+              ? { sent_bytes: context.sent_bytes }
+              : {}),
+            omitted_events: context.omitted_events,
+            budget_status: context.budget_status,
+          },
+        }
+      : {}),
+    stages: observation.stages.map(projectLocalStage),
+  };
+}
+
+function projectLocalStage(stage: ClassifierStageObservation) {
+  return {
+    stage: stage.stage,
+    request_count: stage.request_count,
+    outcome: stage.outcome,
+    duration_ms: stage.duration_ms,
+    usage_state: stage.usage_state,
+    usage_by_model: stage.usage_by_model.map((model) => ({
+      selected_model: model.selected_model,
+      ...(model.reported_model !== undefined
+        ? { reported_model: model.reported_model }
+        : {}),
+      usage: {
+        ...(model.usage.inputTokens !== undefined
+          ? { inputTokens: model.usage.inputTokens }
+          : {}),
+        ...(model.usage.outputTokens !== undefined
+          ? { outputTokens: model.usage.outputTokens }
+          : {}),
+        ...(model.usage.cacheReadInputTokens !== undefined
+          ? { cacheReadInputTokens: model.usage.cacheReadInputTokens }
+          : {}),
+        ...(model.usage.cacheCreationInputTokens !== undefined
+          ? { cacheCreationInputTokens: model.usage.cacheCreationInputTokens }
+          : {}),
+        ...(model.usage.reasoningTokens !== undefined
+          ? { reasoningTokens: model.usage.reasoningTokens }
+          : {}),
+      },
+    })),
+  };
 }
 
 export function buildPermissionDecisionAttributes(

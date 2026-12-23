@@ -13,6 +13,10 @@ import { join } from 'node:path';
 import { CommandKind, type CommandContext } from '../ui/commands/types.js';
 import type { Config, SkillConfig } from '@qwen-code/qwen-code-core';
 import { buildSkillLlmContent } from '@qwen-code/qwen-code-core/tools/skill-utils.js';
+import {
+  materializeBundledSkillFromManifest,
+  type BundledSkillManifestEntry,
+} from '@qwen-code/qwen-code-core/skills/bundled-skills-manifest.js';
 
 function makeSkill(overrides: Partial<SkillConfig> = {}): SkillConfig {
   return {
@@ -739,6 +743,51 @@ describe('BundledSkillLoader', () => {
           content: `Skill "${skill.name}" is disabled.`,
         }),
       );
+    });
+
+    it('reports a damaged lazy bundled skill before applying any side effects', async () => {
+      const tempDir = mkdtempSync(join(tmpdir(), 'damaged-bundled-skill-'));
+      try {
+        const skill = materializeBundledSkillFromManifest(
+          {
+            dirName: 'damaged-review',
+            relativeFilePath: 'damaged-review/SKILL.md',
+            name: 'damaged-review',
+            description: 'Damaged review',
+            allowedTools: ['Edit'],
+            hooks: {
+              PreToolUse: [
+                {
+                  matcher: 'Shell',
+                  hooks: [{ type: 'command', command: './gate.sh' }],
+                },
+              ],
+            } as unknown as BundledSkillManifestEntry['hooks'],
+          },
+          tempDir,
+        );
+        mockSkillManager.listSkills.mockResolvedValue([skill]);
+        const loader = new BundledSkillLoader(mockConfig);
+        const commands = await loader.loadCommands(signal);
+
+        const result = await commands[0].action?.({} as CommandContext, '');
+
+        expect(result).toEqual(
+          expect.objectContaining({
+            type: 'message',
+            messageType: 'error',
+            content: expect.stringContaining(
+              'Skill "damaged-review" could not be loaded:',
+            ),
+          }),
+        );
+        expect(mockAddSessionAllowRule).not.toHaveBeenCalled();
+        expect(mockAddSessionHook).not.toHaveBeenCalled();
+        expect(mockConfig.enableReviewWorkflow).not.toHaveBeenCalled();
+        expect(mockConfig.enableAutofixPrTool).not.toHaveBeenCalled();
+      } finally {
+        rmSync(tempDir, { recursive: true, force: true });
+      }
     });
   });
 });

@@ -4,11 +4,12 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { INBOX_AGENT_MODES } from '@qwen-code/settings/config/serve-inbox-agent-schema.js';
 import { matchEventPrEvidence, type InboxSessionEvidence } from './cluster.js';
 import type { InboxEvent } from './events.js';
 import type { InboxKnowledge } from './knowledge.js';
 
-const modes = ['off', 'observe', 'assist', 'automatic'] as const;
+const modes = INBOX_AGENT_MODES;
 type Mode = (typeof modes)[number];
 
 export interface InboxPolicySettings {

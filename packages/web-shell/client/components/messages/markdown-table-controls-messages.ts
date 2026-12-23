@@ -78,3 +78,14 @@ export const MARKDOWN_TABLE_CONTROLS_MESSAGES_AR: Record<string, MessageEntry> =
     'markdownTable.controls.clearSearch': 'مسح البحث في الجدول',
     'markdownTable.controls.emptySearch': 'لا توجد صفوف تطابق البحث.',
   };
+
+export const MARKDOWN_TABLE_CONTROLS_MESSAGES_JA: Record<string, MessageEntry> =
+  {
+    'markdownTable.controls.clearAllFilters': 'すべてのフィルターをクリア',
+    'markdownTable.controls.clearAllFiltersAria': (v) =>
+      `アクティブなフィルターを ${v?.['count'] ?? 0} 件クリア`,
+    'markdownTable.controls.searchPlaceholder': 'テーブルを検索…',
+    'markdownTable.controls.searchLabel': 'テーブルを検索',
+    'markdownTable.controls.clearSearch': 'テーブル検索をクリア',
+    'markdownTable.controls.emptySearch': '検索に一致する行はありません。',
+  };

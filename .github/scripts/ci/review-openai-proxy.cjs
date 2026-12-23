@@ -3,6 +3,7 @@ const { Readable } = require('node:stream');
 const { timingSafeEqual } = require('node:crypto');
 const fs = require('node:fs');
 const net = require('node:net');
+const path = require('node:path');
 
 // IPv4 only: run-with-openai-proxy.sh interpolates the bind host unbracketed
 // into http:// URLs, where an IPv6 literal is not a valid host.
@@ -52,22 +53,61 @@ function bearerMatches(header) {
     timingSafeEqual(presented, tokenBuf)
   );
 }
-if (process.env.HTTPS_PROXY || process.env.HTTP_PROXY) {
+function loadBundledUndici() {
+  if (process.env.UNDICI_MODULE) {
+    return require(process.env.UNDICI_MODULE);
+  }
+  const candidates = [];
   try {
-    // npm is bundled in the proxy image; its pinned Undici supplies Node
-    // fetch's proxy dispatcher. Runner egress settings arrive explicitly.
-    const { EnvHttpProxyAgent, setGlobalDispatcher } = require(
-      process.env.UNDICI_MODULE ||
-        '/usr/local/lib/node_modules/npm/node_modules/undici',
+    candidates.push(
+      path.resolve(
+        path.dirname(fs.realpathSync(process.execPath)),
+        '..',
+        'lib',
+        'node_modules',
+        'npm',
+        'node_modules',
+        'undici',
+      ),
     );
+  } catch {
+    // Fall back to standard system npm paths below.
+  }
+  candidates.push(
+    '/usr/local/lib/node_modules/npm/node_modules/undici',
+    '/usr/lib/node_modules/npm/node_modules/undici',
+  );
+  let lastError;
+  for (const candidate of candidates) {
+    try {
+      return require(candidate);
+    } catch (error) {
+      lastError = error;
+    }
+  }
+  throw lastError;
+}
+
+const hasEgressProxy = Boolean(
+  process.env.HTTPS_PROXY ||
+    process.env.HTTP_PROXY ||
+    process.env.https_proxy ||
+    process.env.http_proxy,
+);
+const nativeEnvProxy =
+  (process.env.NODE_USE_ENV_PROXY === '1' ||
+    process.execArgv.includes('--use-env-proxy')) &&
+  process.allowedNodeEnvironmentFlags.has('--use-env-proxy');
+if (hasEgressProxy && (process.env.UNDICI_MODULE || !nativeEnvProxy)) {
+  try {
+    // npm is bundled with Node; its pinned Undici supplies Node fetch's proxy
+    // dispatcher when native env proxy is not enabled (or when explicitly
+    // overridden via UNDICI_MODULE).
+    const { EnvHttpProxyAgent, setGlobalDispatcher } = loadBundledUndici();
     setGlobalDispatcher(new EnvHttpProxyAgent());
   } catch (error) {
     // Node >=22.21 supports native env proxy via NODE_USE_ENV_PROXY=1 when
-    // npm's bundled undici path is absent (e.g. disposable runner images).
-    const nativeEnvProxy =
-      (process.env.NODE_USE_ENV_PROXY === '1' ||
-        process.execArgv.includes('--use-env-proxy')) &&
-      process.allowedNodeEnvironmentFlags.has('--use-env-proxy');
+    // npm's bundled undici path is absent (e.g. disposable or ECS runners).
     if (!nativeEnvProxy) {
       console.error('Cannot configure proxy egress:', error.message);
       process.exit(1);
@@ -80,6 +120,13 @@ const ALLOWED_ENDPOINTS = new Map([
   ['/responses', '/responses'],
   ['/v1/responses', '/responses'],
 ]);
+const SAFE_ID_RE = /^[A-Za-z0-9._-]{1,128}$/;
+function sanitizeRequestId(value) {
+  if (typeof value !== 'string') return '';
+  const trimmed = value.trim();
+  return SAFE_ID_RE.test(trimmed) ? trimmed : '';
+}
+let requestSeq = 0;
 const server = http.createServer(async (req, res) => {
   const incoming = URL.parse(req.url || '/', 'http://127.0.0.1');
   if (!incoming || incoming.origin !== 'http://127.0.0.1') {
@@ -106,6 +153,7 @@ const server = http.createServer(async (req, res) => {
     res.end();
     return;
   }
+  const reqSeq = ++requestSeq;
   target.pathname = `${basePath}${upstreamSuffix}`;
   const headers = new Headers();
   for (const name of ['accept', 'content-type']) {
@@ -130,6 +178,13 @@ const server = http.createServer(async (req, res) => {
       redirect: 'error',
       signal: controller.signal,
     });
+    const requestId =
+      sanitizeRequestId(upstream.headers.get('x-dashscope-request-id')) ||
+      sanitizeRequestId(upstream.headers.get('x-request-id')) ||
+      sanitizeRequestId(upstream.headers.get('request-id'));
+    console.error(
+      `[openai-proxy] req=${reqSeq} status=${upstream.status} request_id=${requestId || '-'}`,
+    );
     res.writeHead(
       upstream.status,
       Object.fromEntries(
@@ -153,16 +208,33 @@ const server = http.createServer(async (req, res) => {
     // before the first byte still trips the budget (R1-16).
     clearTimeout(timer);
     timer = setTimeout(() => controller.abort(), timeoutMs);
+    let loggedResponseId = Boolean(requestId);
+    let responseProbe = '';
     const body = Readable.fromWeb(upstream.body);
-    body.on('data', () => {
+    body.on('data', (chunk) => {
       clearTimeout(timer);
       timer = setTimeout(() => controller.abort(), timeoutMs);
+      if (!loggedResponseId && responseProbe.length < 2048) {
+        responseProbe += Buffer.from(chunk)
+          .subarray(0, 2048 - responseProbe.length)
+          .toString('utf8');
+        const match = responseProbe.match(
+          /"id"\s*:\s*"([A-Za-z0-9._-]{1,128})"/,
+        );
+        if (match) {
+          loggedResponseId = true;
+          console.error(`[openai-proxy] req=${reqSeq} response_id=${match[1]}`);
+        }
+      }
     });
     body.on('end', () => clearTimeout(timer));
     body.on('error', () => res.destroy());
     body.pipe(res);
   } catch {
     clearTimeout(timer);
+    console.error(
+      `[openai-proxy] req=${reqSeq} status=502 error=${controller.signal.aborted ? 'aborted' : 'upstream_failed'}`,
+    );
     if (!res.headersSent) res.writeHead(502);
     res.end();
   }

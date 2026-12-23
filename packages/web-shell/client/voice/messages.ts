@@ -60,6 +60,63 @@ export const VOICE_MESSAGES_EN: Record<string, VoiceMessage> = {
   'voice.closeReason.voiceError': 'voice transcription failed',
   'voice.closeReason.unknown': 'unknown reason',
 };
+export const VOICE_MESSAGES_JA: Record<string, VoiceMessage> = {
+  'voice.error.noVoiceDetected':
+    '音声が検出されませんでした。話し始めてください',
+  'voice.noSpeech': '音声が検出されませんでした。',
+  'voice.stopDictation': '音声入力を停止',
+  'voice.transcribing': '文字起こし中…',
+  'voice.starting': '開始しています…',
+  'voice.errorRetry': (v) =>
+    `音声エラー — クリックして再試行${v?.message ? `: ${v.message}` : ''}`,
+  'voice.noSpeechRetry': '音声が検出されませんでした — クリックして再試行',
+  'voice.startDictation': '音声入力を開始',
+  'voice.error': '音声エラー',
+  'voice.dismissFeedback': '音声メッセージを閉じる',
+  'voice.error.noModel':
+    'このワークスペースには音声モデルが設定されていません。',
+  'voice.error.transcription':
+    '音声の文字起こしに失敗しました。もう一度お試しください。',
+  'voice.error.tooManySessions':
+    '進行中の音声セッションが多すぎます。しばらくしてからもう一度お試しください。',
+  'voice.error.microphoneBlocked':
+    'マイクがブロックされています。アドレスバーのカメラ/鍵アイコンをクリックしてこのサイトのマイクを許可し、システム設定 → プライバシー → マイクでブラウザを有効にしてから、再試行してください。',
+  'voice.error.noMicrophone':
+    'マイクが見つかりません。接続してから再試行してください。',
+  'voice.error.microphoneInUse':
+    'マイクは他のアプリが使用中です。そのアプリを終了して再試行してください。',
+  'voice.error.unsupportedBrowser':
+    'このブラウザはマイクの取得に対応していません。',
+  'voice.error.insecureContext':
+    'マイクにはセキュアコンテキストが必要です。localhost/127.0.0.1 または https で Web Shell を開いてください。',
+  'voice.error.sampleRate': (v) =>
+    `ブラウザ音声レート ${v?.actual} Hz は必須の値ではありません: ${v?.required} Hz。`,
+  'voice.error.startTimeout': '起動中に音声キャプチャがタイムアウトしました。',
+  'voice.error.bufferLimit':
+    '起動中に音声キャプチャのバッファ上限に達しました。',
+  'voice.error.noResponse':
+    'サーバーから応答がありません。音声モデルが実行中か確認してください。',
+  'voice.error.capacityUnavailable':
+    '音声機能の容量が一時的に利用できません。しばらくしてから再試行してください。',
+  'voice.error.connectionClosed': (v) =>
+    `音声接続が切断されました (code=${v?.code}、理由=${v?.reason}).`,
+  'voice.error.transcriptionTimeout': '文字起こしがタイムアウトしました。',
+  'voice.error.finalize': '音声文字起こしの確定に失敗しました。',
+  'voice.error.sessionTimeLimit': '音声セッションが時間制限を超えました。',
+  'voice.error.recordingTooLong':
+    '録音が長すぎて文字起こしできません (最大約5分)。',
+  'voice.error.queueLimit': 'キュー内の音声データがメモリ上限を超えました。',
+  'voice.closeReason.none': '理由の記載なし',
+  'voice.closeReason.busy': '音声サービスが混み合っています',
+  'voice.closeReason.connectionLimit': '接続数の上限に達しました',
+  'voice.closeReason.serverShutdown': 'サーバーがシャットダウン中',
+  'voice.closeReason.workspaceRemoved': 'ワークスペースを削除しました',
+  'voice.closeReason.trustChanged': 'ワークスペースの信頼設定を変更しました',
+  'voice.closeReason.runtimeChanged':
+    'ワークスペースのランタイムを再構成しました',
+  'voice.closeReason.voiceError': '音声の文字起こしに失敗しました',
+  'voice.closeReason.unknown': '不明な理由',
+};
 
 export const VOICE_MESSAGES_ZH: Record<string, VoiceMessage> = {
   'voice.error.noVoiceDetected': '暂未检测到声音，请开始说话。',

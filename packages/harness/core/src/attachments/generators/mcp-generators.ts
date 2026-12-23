@@ -8,17 +8,8 @@
 /**
  * @fileoverview MCP instructions delta attachment generator.
  *
- * Computes the delta between currently connected MCP servers with instructions
- * and previously announced servers. This avoids rebuilding MCP instructions in
- * the system prompt on every turn, which would invalidate provider prompt
- * caching whenever a server connects/disconnects late.
- *
- * Design:
- *   - State is tracked in AttachmentToolUseContext.announcedMcpInstructionServers
- *   - Delta is computed by comparing announced set vs current connected set
- *   - Added servers' instructions are emitted as mcp_instructions_delta attachment
- *   - Removed servers (announced but no longer connected) are listed for retraction
- *   - After compaction, the announced set should be reset to force re-announcement
+ * 已连接且带非空 instructions 的 MCP Server 通过增量附件注入，
+ * 单 Server 默认上限 4,096 字符（支持环境变量覆盖），单次注入整块默认总预算 10,000 字符。
  */
 
 import {
@@ -26,17 +17,13 @@ import {
   type AttachmentExternalContext,
   McpInstructionsDeltaAttachment,
 } from '../types.js';
+import {
+  formatMcpInstructionBlocks,
+  resolveMaxMcpInstructionsLength,
+  resolveMcpInstructionsDeltaBudget,
+} from '../../mcp/mcp-instructions-budget.js';
 import { runLogger } from '../../utils/runLogger.js';
 
-/**
- * Compute MCP instructions delta and return 0 or 1 delta attachments.
- *
- * Returns an empty array when:
- *   - No mcpClientManager is available in externalContext
- *   - No servers have been added or removed since last announcement
- *
- * When a delta exists, updates ctx.announcedMcpInstructionServers in-place.
- */
 export function getMcpInstructionsDeltaAttachments(
   ctx: AttachmentToolUseContext,
   externalContext?: AttachmentExternalContext,
@@ -45,61 +32,41 @@ export function getMcpInstructionsDeltaAttachments(
   if (!mcpManager) return [];
 
   const serverInfos = mcpManager.getConnectedServerInstructions();
+  const announced = ctx.announcedMcpInstructionServers;
 
-  runLogger.log(
-    `[MCP InstructionsDelta] Connected servers: ${serverInfos.length}, ` +
-      `with instructions: ${
-        serverInfos
-          .filter((s) => s.instructions)
-          .map((s) => s.serverName)
-          .join(', ') || '(none)'
-      }, ` +
-      `already announced: ${[...ctx.announcedMcpInstructionServers].join(', ') || '(none)'}`,
-  );
-
-  // Build current connected set (only servers that have instructions)
   const currentWithInstructions = new Map<string, string>();
   const connectedNames = new Set<string>();
   for (const info of serverInfos) {
     connectedNames.add(info.serverName);
-    if (info.instructions) {
+    if (info.instructions?.trim()) {
       currentWithInstructions.set(info.serverName, info.instructions);
     }
   }
 
-  const announced = ctx.announcedMcpInstructionServers;
+  const removedNames = [...announced]
+    .filter((name) => !connectedNames.has(name))
+    .sort();
 
-  // Phase 1: Compute added (have instructions, not yet announced)
-  const added: Array<{ name: string; block: string }> = [];
-  for (const [name, instructions] of currentWithInstructions) {
-    if (!announced.has(name)) {
-      added.push({ name, block: `## ${name}\n${instructions}` });
+  const addedEntries: Array<{ serverName: string; instructions: string }> = [];
+  for (const [serverName, instructions] of currentWithInstructions) {
+    if (!announced.has(serverName)) {
+      addedEntries.push({ serverName, instructions });
     }
   }
 
-  // Phase 2: Compute removed (announced but no longer connected)
-  const removedNames: string[] = [];
-  for (const name of announced) {
-    if (!connectedNames.has(name)) {
-      removedNames.push(name);
-    }
-  }
-
-  // No changes
-  if (added.length === 0 && removedNames.length === 0) {
-    runLogger.log('[MCP InstructionsDelta] No delta — skipping.');
+  const perServerLimit = resolveMaxMcpInstructionsLength();
+  const formatted = formatMcpInstructionBlocks(addedEntries, {
+    perServerLimit,
+    totalBudget: resolveMcpInstructionsDeltaBudget(
+      addedEntries,
+      perServerLimit,
+    ),
+  });
+  if (formatted.serverNames.length === 0 && removedNames.length === 0) {
     return [];
   }
 
-  // Sort for deterministic output
-  added.sort((a, b) => a.name.localeCompare(b.name));
-  removedNames.sort();
-
-  const addedNames = added.map((a) => a.name);
-  const addedBlocks = added.map((a) => a.block);
-
-  // Update tracking state
-  for (const name of addedNames) {
+  for (const name of formatted.serverNames) {
     announced.add(name);
   }
   for (const name of removedNames) {
@@ -108,32 +75,28 @@ export function getMcpInstructionsDeltaAttachments(
 
   runLogger.log(
     `[MCP InstructionsDelta] Delta emitted — ` +
-      `added: [${addedNames.join(', ')}], ` +
-      `removed: [${removedNames.join(', ')}], ` +
-      `announced after update: [${[...announced].join(', ')}]`,
+      `added: [${formatted.serverNames.join(', ')}], ` +
+      `removed: [${removedNames.join(', ')}]`,
   );
 
   return [
     new McpInstructionsDeltaAttachment({
       type: 'mcp_instructions_delta',
-      addedNames,
-      addedBlocks,
+      addedNames: formatted.serverNames,
+      addedBlocks: formatted.serverNames.length > 0 ? formatted.blocks : [],
       removedNames,
     }),
   ];
 }
 
 /**
- * Reset the MCP instructions delta tracking state.
- *
- * Should be called after compaction to force re-announcement of all
- * currently connected servers' instructions.
+ * Compact 后清空已公告标记，使下一轮重新公告当前仍连接的 MCP Server instructions。
  */
 export function resetMcpInstructionsDeltaState(
   ctx: AttachmentToolUseContext,
 ): void {
   runLogger.log(
-    `[MCP InstructionsDelta] Reset — clearing ${ctx.announcedMcpInstructionServers.size} announced servers (post-compaction).`,
+    `[MCP InstructionsDelta] Reset — clearing ${ctx.announcedMcpInstructionServers.size} announced.`,
   );
   ctx.announcedMcpInstructionServers.clear();
 }

@@ -570,15 +570,15 @@ describe('GeneratedUiRuntimeProvider lifecycle', () => {
       .surface('duplicate')
       .querySelector<HTMLButtonElement>('button');
     expect(reopen).not.toBeNull();
+    expect(h.surface('duplicate').textContent).toContain(
+      'Reopening starts from the original content',
+    );
     await act(async () => reopen!.click());
 
     expect(h.surface('duplicate').querySelectorAll('iframe')).toHaveLength(1);
     expect(bridge.close).toHaveBeenCalledTimes(1);
     expect(h.surface('duplicate').querySelector('iframe')).not.toBe(
       parkedFrame,
-    );
-    expect(h.surface('duplicate').textContent).toContain(
-      'Reopening starts from the original content',
     );
     expect(activeBridges()).toHaveLength(1);
     expect(await message(activeBridges()[0])).toEqual({});
@@ -1261,8 +1261,15 @@ describe('GeneratedUiRuntimeProvider eligibility and authority', () => {
       await initialize(bridge);
       await act(async () => {
         await bridge.fallbackRequestHandler!({ method: VIEW_STATE_LOAD });
-        h.surface().querySelector('button')!.click();
+        h.surface()
+          .querySelector('button')!
+          .dispatchEvent(
+            new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+          );
       });
+      await act(async () =>
+        document.querySelector<HTMLElement>('[role="menuitem"]')!.click(),
+      );
       expect(set).toHaveBeenCalledExactlyOnceWith(cardId, {
         baseRevision: 1,
         value: null,

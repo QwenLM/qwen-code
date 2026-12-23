@@ -1706,7 +1706,9 @@ describe('SessionOverviewPanel', () => {
     act(() => click(confirm));
     await flushAsync();
     expect(workspaceClient.workspaceByCwd).toHaveBeenCalledWith('/wsB');
-    const qualified = workspaceClient.workspaceByCwd.mock.results.at(-1)!.value;
+    const qualified = workspaceClient.workspaceByCwd.mock.results.find(
+      (result) => result.value.archiveSessionsData.mock.calls.length > 0,
+    )!.value;
     expect(qualified.archiveSessionsData).toHaveBeenCalledWith(['same']);
     expect(workspaceActions.archiveSession).not.toHaveBeenCalled();
     expect(onCurrentSessionRemoved).not.toHaveBeenCalled();
@@ -2832,9 +2834,11 @@ describe('SessionOverviewPanel', () => {
     act(() => click(confirm));
     await flushAsync();
     expect(workspaceClient.workspaceByCwd).toHaveBeenCalledWith('/wsB');
-    // The mutation used the client returned by workspaceByCwd; grab that same
-    // instance from the mock results (each call builds a fresh object).
-    const qualified = workspaceClient.workspaceByCwd.mock.results.at(-1)!.value;
+    // The mutation and the following catalog reload each build a fresh client
+    // from workspaceByCwd; pick the one that actually received the mutation.
+    const qualified = workspaceClient.workspaceByCwd.mock.results.find(
+      (result) => result.value.archiveSessionsData.mock.calls.length > 0,
+    )!.value;
     expect(qualified.archiveSessionsData).toHaveBeenCalledWith(['b1']);
     expect(sessionCatalogController.refreshWorkspace).toHaveBeenCalledWith(
       '/wsB',
@@ -3789,7 +3793,9 @@ describe('SessionOverviewPanel', () => {
       ),
     );
     await flushAsync();
-    const qualified = workspaceClient.workspaceByCwd.mock.results.at(-1)!.value;
+    const qualified = workspaceClient.workspaceByCwd.mock.results.find(
+      (result) => result.value.updateSessionMetadata.mock.calls.length > 0,
+    )!.value;
     expect(qualified.updateSessionMetadata).toHaveBeenCalledWith('b1', {
       displayName: 'Renamed Beta',
     });
@@ -3908,7 +3914,9 @@ describe('SessionOverviewPanel', () => {
     // Pin the cwd the qualified client was opened for, not just "the last
     // object": routing through the primary workspace must be caught.
     expect(workspaceClient.workspaceByCwd).toHaveBeenCalledWith('/wsB');
-    const qualified = workspaceClient.workspaceByCwd.mock.results.at(-1)!.value;
+    const qualified = workspaceClient.workspaceByCwd.mock.results.find(
+      (result) => result.value.updateSessionMetadata.mock.calls.length > 0,
+    )!.value;
     expect(qualified.updateSessionMetadata).toHaveBeenCalledWith('b1', {
       pr: { number: 42, url },
     });
