@@ -11,6 +11,8 @@ import {
   readFileSync,
   readdirSync,
   rmSync,
+  symlinkSync,
+  unlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -296,4 +298,37 @@ it('requires durable terminal receipts to be present in the restored ledger', as
   expect(() =>
     open().assertLedgerTurnIds(input.sessionId, new Set([row.turnId!])),
   ).toThrow();
+});
+
+it('fails closed on malformed, over-permissioned, or symlinked receipts', async () => {
+  const { input, run, open, path } = await fixture();
+  const row = await run();
+  const file = path();
+  const valid = readFileSync(file, 'utf8');
+  const turns = open();
+  const set = new Set([row.turnId!]);
+  writeFileSync(file, '{');
+  expect(() => turns.assertLedgerTurnIds(input.sessionId, set)).toThrow(
+    'Restricted turn unavailable',
+  );
+  writeFileSync(file, valid);
+  chmodSync(file, 0o644);
+  expect(() => turns.assertLedgerTurnIds(input.sessionId, set)).toThrow(
+    'Restricted turn unavailable',
+  );
+  chmodSync(file, 0o600);
+  const outside = join(dirname(dirname(file)), 'outside-receipt');
+  writeFileSync(outside, valid);
+  unlinkSync(file);
+  symlinkSync(outside, file);
+  expect(() => turns.assertLedgerTurnIds(input.sessionId, set)).toThrow(
+    'Restricted turn unavailable',
+  );
+  unlinkSync(file);
+  const claim = JSON.parse(valid) as Record<string, unknown>;
+  delete claim['terminal'];
+  delete claim['turnId'];
+  writeFileSync(file, JSON.stringify(claim));
+  chmodSync(file, 0o600);
+  expect(() => turns.assertLedgerTurnIds(input.sessionId, set)).not.toThrow();
 });

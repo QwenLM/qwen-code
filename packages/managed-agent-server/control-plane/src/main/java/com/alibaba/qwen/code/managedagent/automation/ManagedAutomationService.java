@@ -652,9 +652,8 @@ public class ManagedAutomationService {
      */
     private long claimForManualRun(String tenantId, String automationId) {
         for (int attempt = 0; attempt < 40; attempt++) {
-            long now = clock.get();
             long fence = ledger.claim(tenantId, automationId, owner,
-                    now + settings.getLease().toMillis(), now);
+                    settings.getLease().toMillis(), clock.get());
             if (fence >= 0) {
                 return fence;
             }

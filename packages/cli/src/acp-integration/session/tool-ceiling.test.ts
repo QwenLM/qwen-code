@@ -24,7 +24,13 @@ import {
   setupSessionTests,
 } from './__tests__/session-test-fixture.js';
 import * as core from '@qwen-code/qwen-code-core';
+import { AnthropicContentConverter } from '@qwen-code/qwen-code-core/core/anthropicContentGenerator/converter.js';
 import { FinishReason } from '@qwen-code/qwen-code-core/core/genai-compat.js';
+import {
+  ResponsesStreamState,
+  convertResponsesEventToGemini,
+} from '@qwen-code/qwen-code-core/core/openaiResponsesContentGenerator/responses-converter.js';
+import { mergeStreamResponses } from '@qwen-code/qwen-code-core/core/openaiResponsesContentGenerator/responses-pipeline.js';
 import { OpenAIContentConverter } from '@qwen-code/qwen-code-core/core/openaiContentGenerator/converter.js';
 import { runRestrictedTurn, validateToolCeiling } from './tool-ceiling.js';
 
@@ -45,6 +51,159 @@ const answer = {
   ],
 };
 const call = { name: 'read_file', args: {}, id: 'one' };
+const rawResponsesWithFunctionCallMissingDone = () => {
+  const state = new ResponsesStreamState();
+  const delta = convertResponsesEventToGemini(
+    {
+      event: 'response.output_text.delta',
+      data: { delta: 'resp-text' },
+    },
+    'fake-model',
+    state,
+  );
+  const final = convertResponsesEventToGemini(
+    {
+      event: 'response.completed',
+      data: {
+        response: {
+          id: 'resp_1',
+          output: [
+            {
+              type: 'message',
+              id: 'msg_1',
+              role: 'assistant',
+              content: [{ type: 'output_text', text: 'resp-text' }],
+            },
+            {
+              type: 'function_call',
+              id: 'fc_1',
+              call_id: 'call_1',
+              name: 'read_file',
+              arguments: '{}',
+            },
+          ],
+        },
+      },
+    },
+    'fake-model',
+    state,
+  );
+  return mergeStreamResponses([delta!, final!]);
+};
+const rawResponsesIncompleteTimeout = () => {
+  const state = new ResponsesStreamState();
+  const delta = convertResponsesEventToGemini(
+    {
+      event: 'response.output_text.delta',
+      data: { delta: 'resp-partial' },
+    },
+    'fake-model',
+    state,
+  );
+  const final = convertResponsesEventToGemini(
+    {
+      event: 'response.incomplete',
+      data: {
+        response: {
+          id: 'resp_1',
+          incomplete_details: { reason: 'timeout' },
+        },
+      },
+    },
+    'fake-model',
+    state,
+  );
+  return mergeStreamResponses([delta!, final!]);
+};
+const rawAnthropicToolUseTextOnly = () =>
+  new AnthropicContentConverter('claude-test').convertAnthropicResponseToLlm({
+    id: 'msg_1',
+    type: 'message',
+    role: 'assistant',
+    model: 'claude-test',
+    content: [{ type: 'text', text: 'anthropic-partial' }],
+    stop_reason: 'tool_use',
+    stop_sequence: null,
+    usage: { input_tokens: 1, output_tokens: 1 },
+  } as never);
+const rawResponsesToolEventOnly =
+  (
+    event:
+      | 'response.function_call_arguments.delta'
+      | 'response.function_call_arguments.done'
+      | 'response.custom_tool_call_input.delta'
+      | 'response.custom_tool_call_input.done',
+  ) =>
+  () => {
+    const state = new ResponsesStreamState();
+    const delta = convertResponsesEventToGemini(
+      {
+        event: 'response.output_text.delta',
+        data: { delta: 'resp-event-text' },
+      },
+      'fake-model',
+      state,
+    );
+    convertResponsesEventToGemini(
+      {
+        event,
+        data: {
+          output_index: 0,
+          item_id: 'fc_1',
+          delta: '{}',
+          arguments: '{}',
+          input: 'ls',
+        },
+      },
+      'fake-model',
+      state,
+    );
+    const final = convertResponsesEventToGemini(
+      {
+        event: 'response.completed',
+        data: {
+          response: {
+            id: 'resp_1',
+            output: [
+              {
+                type: 'message',
+                id: 'msg_1',
+                role: 'assistant',
+                content: [{ type: 'output_text', text: 'resp-event-text' }],
+              },
+            ],
+          },
+        },
+      },
+      'fake-model',
+      state,
+    );
+    return mergeStreamResponses([delta!, final!]);
+  };
+const protocolRawResponses = [
+  [
+    'Responses completed function_call without done',
+    rawResponsesWithFunctionCallMissingDone,
+  ],
+  ['Responses incomplete unknown reason', rawResponsesIncompleteTimeout],
+  ['Anthropic tool_use with text only', rawAnthropicToolUseTextOnly],
+  [
+    'Responses function_call_arguments.delta only',
+    rawResponsesToolEventOnly('response.function_call_arguments.delta'),
+  ],
+  [
+    'Responses function_call_arguments.done only',
+    rawResponsesToolEventOnly('response.function_call_arguments.done'),
+  ],
+  [
+    'Responses custom_tool_call_input.delta only',
+    rawResponsesToolEventOnly('response.custom_tool_call_input.delta'),
+  ],
+  [
+    'Responses custom_tool_call_input.done only',
+    rawResponsesToolEventOnly('response.custom_tool_call_input.done'),
+  ],
+] as const;
 const rawOpenAI = (
   choice: Record<string, unknown> | Array<Record<string, unknown>>,
 ) =>
@@ -224,10 +383,39 @@ describe('native ACP per-prompt tool ceiling', () => {
         },
       ],
     ],
+    [
+      'multi-candidate second length',
+      [
+        {
+          message: { role: 'assistant', content: 'first-text' },
+          finish_reason: 'stop',
+        },
+        {
+          message: { role: 'assistant', content: 'second-length' },
+          finish_reason: 'length',
+        },
+      ],
+    ],
   ])(
     'rejects raw OpenAI response with %s before committing or emitting',
     async (_label, choice) => {
       generateContent.mockResolvedValueOnce(rawOpenAI(choice));
+      await expect(session.prompt(restricted)).rejects.toMatchObject({
+        code: -32000,
+      });
+      expect(mockChat.addHistory).not.toHaveBeenCalled();
+      expect(mockChatRecordingService.recordUserMessage).not.toHaveBeenCalled();
+      expect(recordAssistantTurn).not.toHaveBeenCalled();
+      expect(agentMessageChunks().join('')).toBe('');
+      await session.prompt(plain);
+      expect(mockChat.sendMessageStream).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.each(protocolRawResponses)(
+    'rejects raw %s response before committing or emitting',
+    async (_label, buildResponse) => {
+      generateContent.mockResolvedValueOnce(buildResponse());
       await expect(session.prompt(restricted)).rejects.toMatchObject({
         code: -32000,
       });
@@ -298,6 +486,43 @@ describe('native ACP per-prompt tool ceiling', () => {
           cwd: process.cwd(),
           runtimeBaseDir: Storage.getRuntimeBaseDir(),
           text: 'raw private',
+        },
+        {
+          getSessionId: () => 'test-session-id',
+          getTargetDir: () => process.cwd(),
+          getChatRecordingService: () => mockChatRecordingService,
+        } as never,
+        () => true,
+        (request, capture) =>
+          session.prompt(
+            request,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            capture,
+          ),
+      );
+      expect(result.terminal).toBe('error');
+      expect(mockChatRecordingService.recordUserMessage).not.toHaveBeenCalled();
+      expect(recordAssistantTurn).not.toHaveBeenCalled();
+      expect(flush).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(protocolRawResponses)(
+    'keeps a private restricted turn incomplete for raw %s response',
+    async (_label, buildResponse) => {
+      generateContent.mockResolvedValueOnce(buildResponse());
+      const flush = vi.fn();
+      Object.assign(mockChatRecordingService, { flush });
+      const result = await runRestrictedTurn(
+        {
+          sessionId: 'test-session-id',
+          promptId: randomUUID(),
+          cwd: process.cwd(),
+          runtimeBaseDir: Storage.getRuntimeBaseDir(),
+          text: 'protocol private',
         },
         {
           getSessionId: () => 'test-session-id',

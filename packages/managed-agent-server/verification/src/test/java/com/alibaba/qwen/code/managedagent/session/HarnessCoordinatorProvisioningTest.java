@@ -4,8 +4,6 @@ import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector.Admission;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector.Attachment;
-import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector.SourceEvent;
-import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector.SourceStream;
 import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.RuntimeWarmer;
 import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessHttpFailure;
@@ -36,6 +34,7 @@ import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.dao.TransientDataAccessResourceException;
 
 import java.net.URI;
 import java.time.Clock;
@@ -67,7 +66,6 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeast;
 import static org.mockito.Mockito.doAnswer;
@@ -94,10 +92,10 @@ class HarnessCoordinatorProvisioningTest {
             var order = inOrder(fixture.warmer, fixture.harness);
             order.verify(fixture.warmer).warm("session");
             order.verify(fixture.harness).createOrLoad("tenant", "session", false);
-            order.verify(fixture.harness).submit(eq("tenant"), eq("session"), eq("prompt"), any(), anyString());
-            verify(fixture.store).recordHarnessEvents(eq("tenant"), eq("session"), eq("turn"), anyString(),
-                    eq("epoch"), argThat(events -> events.stream().anyMatch(event -> event.projection().terminal()
-                            && "COMPLETED".equals(event.projection().terminalStatus()))));
+            order.verify(fixture.harness).submit(eq("tenant"), eq("session"), eq("prompt"), any(), anyString(), eq("turn"), any());
+            verify(fixture.store).recordAdmissionHandOff(eq("tenant"), eq("session"), eq("turn"), anyString(),
+                    eq("epoch"), eq(0L), eq(AgentStateStore.HARNESS_DISPATCH_OWNER_PREFIX + "boot"),
+                    any(Duration.class));
             assertThat(fixture.failureCode).isNull();
         }
     }
@@ -125,7 +123,7 @@ class HarnessCoordinatorProvisioningTest {
                 completion.get(3, TimeUnit.SECONDS);
                 fixture.join();
 
-                verify(fixture.harness).submit(eq("tenant"), eq("session"), eq("prompt"), any(), anyString());
+                verify(fixture.harness).submit(eq("tenant"), eq("session"), eq("prompt"), any(), anyString(), eq("turn"), any());
                 assertThat(fixture.failureCode).isNull();
             } finally {
                 release.countDown();
@@ -213,8 +211,31 @@ class HarnessCoordinatorProvisioningTest {
             fixture.join();
 
             verify(fixture.harness, never()).createOrLoad(anyString(), anyString(), anyBoolean());
-            verify(fixture.harness, never()).submit(anyString(), anyString(), anyString(), any(), anyString());
+            verify(fixture.harness, never()).submit(anyString(), anyString(), anyString(), any(), anyString(), anyString(), any());
             assertThat(fixture.warming.isDone()).isFalse();
+            assertThat(fixture.failureCode).isNull();
+        }
+    }
+
+    @Test
+    void aFailedRenewalOfALiveDispatchLeaseDoesNotEndTheDrive() throws Exception {
+        try (Fixture fixture = new Fixture(Duration.ofSeconds(5), true)) {
+            CountDownLatch renewedAgain = new CountDownLatch(1);
+            when(fixture.store.renewTurn(eq("tenant"), eq("session"), eq("turn"), anyString(), any(Duration.class)))
+                    .thenThrow(new TransientDataAccessResourceException("database unavailable"))
+                    .thenAnswer(invocation -> {
+                        renewedAgain.countDown();
+                        return true;
+                    });
+            fixture.start();
+            fixture.awaitPreparation();
+            assertTrue(renewedAgain.await(2, TimeUnit.SECONDS));
+            fixture.warming.complete(null);
+            fixture.join();
+
+            verify(fixture.harness).submit(eq("tenant"), eq("session"), eq("prompt"), any(), anyString(), eq("turn"), any());
+            verify(fixture.store, never()).scheduleTurnRetry(anyString(), anyString(), anyString(),
+                    anyString(), anyLong(), anyBoolean());
             assertThat(fixture.failureCode).isNull();
         }
     }
@@ -269,7 +290,7 @@ class HarnessCoordinatorProvisioningTest {
             fixture.warming.complete(null);
             fixture.join();
 
-            verify(fixture.harness).submit(eq("tenant"), eq("session"), eq("prompt"), any(), anyString());
+            verify(fixture.harness).submit(eq("tenant"), eq("session"), eq("prompt"), any(), anyString(), eq("turn"), any());
             assertThat(fixture.current.retryCount()).isZero();
             assertThat(fixture.failureCode).isNull();
         }
@@ -297,7 +318,7 @@ class HarnessCoordinatorProvisioningTest {
             fixture.join();
 
             verify(fixture.warmer, never()).warm(anyString());
-            verify(fixture.harness).submit(eq("tenant"), eq("session"), eq("prompt"), any(), anyString());
+            verify(fixture.harness).submit(eq("tenant"), eq("session"), eq("prompt"), any(), anyString(), eq("turn"), any());
             assertThat(fixture.warming.isDone()).isFalse();
             assertThat(fixture.failureCode).isNull();
         }
@@ -318,7 +339,7 @@ class HarnessCoordinatorProvisioningTest {
                     eq("environment.provisioning"), any(), anyBoolean(), anyString());
             verify(fixture.store, never()).appendPublicEventIfAbsent(anyString(), anyString(), anyString(),
                     eq("environment.ready"), any(), anyBoolean(), anyString());
-            verify(fixture.harness).submit(eq("tenant"), eq("session"), eq("prompt"), any(), anyString());
+            verify(fixture.harness).submit(eq("tenant"), eq("session"), eq("prompt"), any(), anyString(), eq("turn"), any());
             assertThat(fixture.warming.isDone()).isFalse();
             assertThat(fixture.failureCode).isNull();
         }
@@ -337,7 +358,7 @@ class HarnessCoordinatorProvisioningTest {
             verify(fixture.store, never()).appendPublicEventIfAbsent(anyString(), anyString(), anyString(),
                     eq("environment.provisioning"), any(), anyBoolean(), anyString());
             verify(fixture.harness).recoverManagedRuntime("tenant", "session", false);
-            verify(fixture.harness, never()).submit(anyString(), anyString(), anyString(), any(), anyString());
+            verify(fixture.harness, never()).submit(anyString(), anyString(), anyString(), any(), anyString(), anyString(), any());
             assertThat(fixture.warming.isDone()).isFalse();
             assertThat(fixture.failureCode).isNull();
         }
@@ -353,7 +374,7 @@ class HarnessCoordinatorProvisioningTest {
 
             verify(fixture.warmer).warm("session");
             verify(fixture.harness).recoverManagedRuntime("tenant", "session", false);
-            verify(fixture.harness, never()).submit(anyString(), anyString(), anyString(), any(), anyString());
+            verify(fixture.harness, never()).submit(anyString(), anyString(), anyString(), any(), anyString(), anyString(), any());
             assertThat(fixture.warming.isDone()).isFalse();
             assertThat(fixture.failureCode).isNull();
         }
@@ -375,7 +396,7 @@ class HarnessCoordinatorProvisioningTest {
             assertThat(fixture.current.budgetExemptFailures()).isZero();
             verify(fixture.store, times(2)).scheduleTurnRetry(eq("tenant"), eq("session"), eq("turn"),
                     anyString(), anyLong(), eq(false));
-            verify(fixture.harness, never()).submit(anyString(), anyString(), anyString(), any(), anyString());
+            verify(fixture.harness, never()).submit(anyString(), anyString(), anyString(), any(), anyString(), anyString(), any());
         }
     }
 
@@ -412,7 +433,7 @@ class HarnessCoordinatorProvisioningTest {
             assertThat(loads.get()).isEqualTo(7);
             verify(fixture.store, times(5)).scheduleTurnRetry(eq("tenant"), eq("session"), eq("turn"),
                     anyString(), anyLong(), eq(false));
-            verify(fixture.harness).submit(eq("tenant"), eq("session"), eq("prompt"), any(), anyString());
+            verify(fixture.harness).submit(eq("tenant"), eq("session"), eq("prompt"), any(), anyString(), eq("turn"), any());
         }
     }
 
@@ -446,7 +467,7 @@ class HarnessCoordinatorProvisioningTest {
             fixture.start();
             fixture.join();
             verify(fixture.harness).createOrLoad("tenant", "session", false);
-            verify(fixture.harness, never()).submit(anyString(), anyString(), anyString(), any(), anyString());
+            verify(fixture.harness, never()).submit(anyString(), anyString(), anyString(), any(), anyString(), anyString(), any());
             verify(fixture.store, times(cancel ? 1 : 0)).cancelBeforeAdmission(eq("tenant"), eq("session"),
                     eq("turn"), anyString());
             assertThat(fixture.failureCode).isNull();
@@ -479,7 +500,7 @@ class HarnessCoordinatorProvisioningTest {
             verify(fixture.harness).recoverManagedRuntime("tenant", "session", false);
             verify(fixture.store).scheduleTurnRetry(eq("tenant"), eq("session"), eq("turn"),
                     anyString(), anyLong(), eq(false));
-            verify(fixture.harness, never()).submit(anyString(), anyString(), anyString(), any(), anyString());
+            verify(fixture.harness, never()).submit(anyString(), anyString(), anyString(), any(), anyString(), anyString(), any());
             assertThat(fixture.failureCode).isNull();
         }
     }
@@ -525,7 +546,7 @@ class HarnessCoordinatorProvisioningTest {
             fixture.warming.complete(null);
             fixture.join();
 
-            verify(fixture.harness).submit(eq("tenant"), eq("session"), eq("prompt"), any(), anyString());
+            verify(fixture.harness).submit(eq("tenant"), eq("session"), eq("prompt"), any(), anyString(), eq("turn"), any());
             assertThat(fixture.failureCode).isNull();
         }
     }
@@ -568,7 +589,7 @@ class HarnessCoordinatorProvisioningTest {
             fixture.warming.complete(null);
             fixture.join();
 
-            verify(fixture.harness).submit(eq("tenant"), eq("session"), eq("prompt"), any(), anyString());
+            verify(fixture.harness).submit(eq("tenant"), eq("session"), eq("prompt"), any(), anyString(), eq("turn"), any());
             assertThat(fixture.failureCode).isNull();
         }
     }
@@ -753,7 +774,7 @@ class HarnessCoordinatorProvisioningTest {
             verify(fixture.store).appendPublicEventIfAbsent(eq("tenant"), eq("session"), eq("turn"),
                     eq("environment.ready"), any(), eq(false), eq("runtime:ready:turn"));
             verify(fixture.harness).createOrLoad("tenant", "session", false);
-            verify(fixture.harness).submit(eq("tenant"), eq("session"), eq("prompt"), any(), anyString());
+            verify(fixture.harness).submit(eq("tenant"), eq("session"), eq("prompt"), any(), anyString(), eq("turn"), any());
             assertThat(broker.bindings.findById(closing.getBindingId()).getState())
                     .isEqualTo(RuntimeBindingRecord.State.RELEASED);
             assertThat(broker.bindings.findById(sibling.getBindingId()).getState())
@@ -824,7 +845,7 @@ class HarnessCoordinatorProvisioningTest {
                     eq("environment.failed"), any(), anyBoolean(), anyString());
             verify(fixture.store).appendPublicEventIfAbsent(eq("tenant"), eq("session"), eq("turn"),
                     eq("environment.ready"), any(), eq(false), eq("runtime:ready:turn"));
-            verify(fixture.harness).submit(eq("tenant"), eq("session"), eq("prompt"), any(), anyString());
+            verify(fixture.harness).submit(eq("tenant"), eq("session"), eq("prompt"), any(), anyString(), eq("turn"), any());
             assertThat(broker.bindings.findById(closing.getBindingId()).getState())
                     .isEqualTo(RuntimeBindingRecord.State.RELEASED);
             assertThat(broker.bindings.findByHarnessSession("tenant", "session", null, 10))
@@ -1138,22 +1159,22 @@ class HarnessCoordinatorProvisioningTest {
                 current = turn(current.retryCount(), true, current.status(), current.harnessEventEpoch());
                 return null;
             }).when(store).markSubmissionAttempted(eq("tenant"), eq("session"), eq("turn"), anyString());
-            when(harness.submit(eq("tenant"), eq("session"), eq("prompt"), any(), anyString()))
+            when(harness.submit(eq("tenant"), eq("session"), eq("prompt"), any(), anyString(), eq("turn"), any()))
                     .thenReturn(new Admission(0, "epoch"));
             doAnswer(invocation -> {
                 current = turn(0, true, current.status(), "epoch");
-                return null;
-            }).when(store).recordAdmission(eq("tenant"), eq("session"), eq("turn"), anyString(), eq("epoch"), eq(0L));
-            when(harness.stream("tenant", "session", 0, "epoch")).thenAnswer(invocation -> terminalStream());
+                return true;
+            }).when(store).recordAdmissionHandOff(eq("tenant"), eq("session"), eq("turn"), anyString(),
+                    eq("epoch"), eq(0L), eq("harness:boot"), any(Duration.class));
             ManagedAgentProperties properties = new ManagedAgentProperties();
             properties.getHarness().setLoadTimeout(timeout);
             properties.getDispatch().setMaxPreAdmissionRetries(maxPreAdmissionRetries);
             properties.getDispatch().setRetryInitialDelay(retryDelay);
             if (shortLease) {
-                properties.getDispatch().setLeaseDuration(Duration.ofMillis(100));
+                properties.getDispatch().setLeaseDuration(Duration.ofSeconds(5));
                 properties.getDispatch().setLeaseRenewInterval(Duration.ofMillis(20));
             }
-            coordinator = new HarnessCoordinator(store, harness, new HarnessEventProjector(), warmer,
+            coordinator = new HarnessCoordinator(store, harness, warmer,
                     executor, Clock.systemUTC(), properties);
         }
 
@@ -1188,7 +1209,7 @@ class HarnessCoordinatorProvisioningTest {
 
         private void verifyNoLoadOrRetry() {
             verify(harness, never()).createOrLoad(anyString(), anyString(), anyBoolean());
-            verify(harness, never()).submit(anyString(), anyString(), anyString(), any(), anyString());
+            verify(harness, never()).submit(anyString(), anyString(), anyString(), any(), anyString(), anyString(), any());
             verify(store, never()).scheduleTurnRetry(anyString(), anyString(), anyString(),
                     anyString(), anyLong(), anyBoolean());
         }
@@ -1222,29 +1243,5 @@ class HarnessCoordinatorProvisioningTest {
             awaited.countDown();
             return super.get(timeout, unit);
         }
-    }
-
-    private static SourceStream terminalStream() {
-        return new SourceStream() {
-            private boolean emitted;
-
-            @Override
-            public String eventEpoch() {
-                return "epoch";
-            }
-
-            @Override
-            public SourceEvent next() {
-                if (emitted) {
-                    return null;
-                }
-                emitted = true;
-                return new SourceEvent(1L, "turn_complete", Map.of("stopReason", "end_turn"), "prompt", Map.of());
-            }
-
-            @Override
-            public void close() {
-            }
-        };
     }
 }

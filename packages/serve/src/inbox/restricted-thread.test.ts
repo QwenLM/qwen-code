@@ -8,6 +8,7 @@ import { randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import {
   appendFileSync,
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -15,6 +16,8 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  symlinkSync,
+  unlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { createServer } from 'node:http';
@@ -235,6 +238,47 @@ describe('openRestrictedThread fail-closed boundaries', () => {
             outcome: 'not_delivered',
           },
         );
+        const claims = join(f.stateDir, 'restricted-admission');
+        expect(existsSync(claims) ? readdirSync(claims) : []).toEqual([]);
+      } finally {
+        await f.close();
+      }
+    },
+  );
+
+  it.skipIf(!existsSync(bundle))(
+    'releases an undelivered creation intent after workspace visibility is revoked',
+    async () => {
+      let visible = true;
+      let hide = () => {};
+      const f = await fixture({
+        freshSessionAdmission: () => {
+          hide();
+          throw new TotalSessionLimitExceededError(1);
+        },
+      });
+      try {
+        const store = createInboxCaseStore({
+          file: join(f.stateDir, 'cases.json'),
+          visible: () => visible,
+          settingsRevision: () => 1,
+          canRedirect: () => false,
+        });
+        hide = () => {
+          visible = false;
+        };
+        await expect(
+          openRestrictedThread(f.options, f.request, store, {
+            create: 'a'.repeat(40),
+          }),
+        ).rejects.toBeInstanceOf(RestrictedNotDeliveredError);
+        expect(() => store.get(f.request.caseId)).toThrow();
+        visible = true;
+        expect(store.get(f.request.caseId).case.state).toBe('awaiting_user');
+        expect(store.journal(f.request.caseId).intents).toEqual([]);
+        expect(store.journal(f.request.caseId).feedback.at(-1)).toMatchObject({
+          outcome: 'not_delivered',
+        });
         const claims = join(f.stateDir, 'restricted-admission');
         expect(existsSync(claims) ? readdirSync(claims) : []).toEqual([]);
       } finally {
@@ -492,7 +536,8 @@ describe('openRestrictedThread fail-closed boundaries', () => {
         expect(turned.terminal).toBe('completed');
         await first.close();
         const receiptsDir = join(f.stateDir, 'restricted-turns');
-        const receipts = readdirSync(receiptsDir).map(
+        const receiptNames = readdirSync(receiptsDir);
+        const receipts = receiptNames.map(
           (name) =>
             JSON.parse(readFileSync(join(receiptsDir, name), 'utf8')) as Record<
               string,
@@ -508,9 +553,11 @@ describe('openRestrictedThread fail-closed boundaries', () => {
             }),
           ]),
         );
+        const receiptPath = join(receiptsDir, receiptNames[0]!);
+        const originalReceipt = readFileSync(receiptPath, 'utf8');
         writeFileSync(transcript, initial);
         writeFileSync(ledgerPath, '');
-        await expect(
+        const restore = () =>
           openRestrictedThread(
             f.options,
             {
@@ -519,12 +566,31 @@ describe('openRestrictedThread fail-closed boundaries', () => {
             },
             f.store,
             { restore: key },
-          ),
-        ).rejects.toThrow();
-        expect(f.registry.resolveLiveSessionOwner(sessionId).kind).toBe(
-          'not_found',
-        );
-        expect(f.bridge.hasSessionOrPendingRegistration(sessionId)).toBe(false);
+          );
+        const assertRejected = async () => {
+          await expect(restore()).rejects.toThrow();
+          expect(f.registry.resolveLiveSessionOwner(sessionId).kind).toBe(
+            'not_found',
+          );
+          expect(f.bridge.hasSessionOrPendingRegistration(sessionId)).toBe(
+            false,
+          );
+        };
+        await assertRejected();
+        writeFileSync(receiptPath, '{');
+        await assertRejected();
+        writeFileSync(receiptPath, originalReceipt);
+        chmodSync(receiptPath, 0o644);
+        await assertRejected();
+        chmodSync(receiptPath, 0o600);
+        const outside = join(f.root, 'outside-receipt');
+        writeFileSync(outside, originalReceipt);
+        unlinkSync(receiptPath);
+        symlinkSync(outside, receiptPath);
+        await assertRejected();
+        unlinkSync(receiptPath);
+        writeFileSync(receiptPath, originalReceipt);
+        chmodSync(receiptPath, 0o600);
       } finally {
         await f.close();
       }

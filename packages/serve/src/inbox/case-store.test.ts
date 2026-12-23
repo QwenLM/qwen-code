@@ -15,7 +15,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, expect, it } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import {
   createInboxCaseStore,
   type InboxCaseStore,
@@ -85,6 +85,17 @@ function dispatch(action: InboxDecision['action'] = 'resume_session') {
   expect(fresh).toBe(true);
   return { ...p, key };
 }
+it('rekeys open case refs and seen versions without bumping the case revision', () => {
+  const c = store.ingest(signal).case;
+  expect(c.eventRefs).toEqual([signal.event]);
+  store.recoverRef('ci', '1', '2');
+  const updated = store.get(c.id).case;
+  expect(updated.eventRefs).toEqual([{ id: 'ci', version: '2' }]);
+  expect(updated.revision).toBe(c.revision);
+  const duplicate = store.ingest(changed);
+  expect(duplicate).toMatchObject({ accepted: false, case: { id: c.id } });
+});
+
 it('coalesces signals, not repositories or workspaces, retaining only live versions', () => {
   const c = store.ingest(signal).case;
   const review = { id: 'review', version: '1' };
@@ -193,6 +204,65 @@ it('allows cancelling a held case that has no decision', () => {
   expect(
     store.decide(c.id, { revision: held.revision, choice: 'cancel' }).state,
   ).toBe('cancelled');
+});
+it('rejects cancel and retry with a foreign decision id including when no decision exists', () => {
+  const p = propose();
+  expect(() =>
+    store.decide(p.id, {
+      revision: p.revision,
+      decisionId: 'foreign',
+      choice: 'cancel',
+    }),
+  ).toThrow('409');
+  const c = store.ingest({
+    ...signal,
+    event: { id: 'held', version: '1' },
+    source: { ...signal.source, pr: 8 },
+  }).case;
+  const analysis = store.analyze(c.id, c.revision);
+  const held = store.hold(c.id, analysis.revision, 'planning_unavailable');
+  for (const choice of ['cancel', 'retry'] as const) {
+    expect(() =>
+      store.decide(c.id, {
+        revision: held.revision,
+        decisionId: 'foreign',
+        choice,
+      }),
+    ).toThrow('409');
+  }
+});
+it('allows cancelling pending and analyzing cases and blocks stale proposals', () => {
+  const pending = store.ingest(signal).case;
+  expect(
+    store.decide(pending.id, { revision: pending.revision, choice: 'cancel' })
+      .state,
+  ).toBe('cancelled');
+  expect([...store.scheduling()]).toEqual([]);
+
+  const c = store.ingest({
+    ...signal,
+    event: { id: 'an', version: '1' },
+    source: { ...signal.source, pr: 9 },
+  }).case;
+  const analyzing = store.analyze(c.id, c.revision);
+  expect(
+    store.decide(c.id, { revision: analyzing.revision, choice: 'cancel' })
+      .state,
+  ).toBe('cancelled');
+  expect(() =>
+    store.propose(
+      c.id,
+      analyzing.revision,
+      {
+        action: 'complete_case',
+        settingsRevision: 1,
+        reason: 'done',
+        expectedOutcome: 'done',
+      },
+      ['p'],
+      'automatic',
+    ),
+  ).toThrow('409');
 });
 it('keeps retry blocked while delivery is unconfirmed', () => {
   const p = dispatch();
@@ -519,4 +589,80 @@ it('holds ambiguous turns until the interrupted dispatch is reconciled', () => {
   store.acknowledge(p.id, p.key, receipt);
   expect(store.ingest(turn).case.id).toBe(p.id);
   expect(store.list().items).toHaveLength(1);
+});
+it('batches startup recovery for multiple interrupted cases into one write', () => {
+  const p1 = dispatch();
+  const c2 = store.ingest({
+    ...signal,
+    source: { ...signal.source, pr: 8 },
+    event: { id: 'ci-8', version: '1' },
+  }).case;
+  store.analyze(c2.id, c2.revision);
+  const c3 = store.ingest({
+    ...signal,
+    source: { ...signal.source, pr: 9 },
+    event: { id: 'ci-9', version: '1' },
+  }).case;
+  store.analyze(c3.id, c3.revision);
+
+  const stringifySpy = vi.spyOn(JSON, 'stringify');
+  try {
+    store = open();
+    expect(stringifySpy).toHaveBeenCalledTimes(1);
+  } finally {
+    stringifySpy.mockRestore();
+  }
+  expect(store.get(p1.id).case.state).toBe('awaiting_user');
+  expect(store.get(c2.id).case.state).toBe('pending');
+  expect(store.get(c3.id).case.state).toBe('pending');
+  const reopened = open();
+  expect(reopened.get(p1.id).case.state).toBe('awaiting_user');
+  expect(reopened.get(c2.id).case.state).toBe('pending');
+  expect(reopened.get(c3.id).case.state).toBe('pending');
+});
+it('names the blocked session and case on reserve -> cancel -> turn ingest and unblocks on notDelivered', () => {
+  const c = store.ingest(signal).case;
+  const a = store.analyze(c.id, c.revision);
+  const proposed = store.propose(
+    c.id,
+    a.revision,
+    {
+      action: 'resume_session',
+      settingsRevision: 1,
+      reason: 'fix',
+      expectedOutcome: 'green',
+      targetSessionId: 'sess-blocked-42',
+    },
+    ['p'],
+    'automatic',
+  );
+  const { key, fresh } = store.reserve(
+    c.id,
+    proposed.revision,
+    proposed.decision!.id,
+  );
+  expect(fresh).toBe(true);
+  const cancelled = store.decide(c.id, {
+    revision: store.get(c.id).case.revision,
+    choice: 'cancel',
+  });
+  expect(cancelled.state).toBe('cancelled');
+  store = open();
+  const turn = {
+    ...signal,
+    event: { id: 'turn', version: 'v' },
+    source: { sessionId: 'sess-blocked-42', turnId: 't' },
+  };
+  let err: unknown;
+  try {
+    store.ingest(turn);
+  } catch (e) {
+    err = e;
+  }
+  expect(err).toBeInstanceOf(Error);
+  expect(String(err)).toContain('409');
+  expect(String(err)).toContain('sess-blocked-42');
+  expect(String(err)).toContain(c.id);
+  expect(store.notDelivered(c.id, key).state).toBe('cancelled');
+  expect(store.ingest(turn).accepted).toBe(true);
 });

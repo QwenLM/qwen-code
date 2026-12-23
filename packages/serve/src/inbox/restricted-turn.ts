@@ -134,14 +134,14 @@ export function createInboxRestrictedTurns(
         throw error;
       }
       for (const name of names) {
+        const path = join(dir, name);
+        const file = lstatSync(path);
+        check(file.isFile() && !(file.mode & 0o077) && file.size <= 8192);
         let row: z.infer<typeof record>;
         try {
-          const path = join(dir, name);
-          const file = lstatSync(path);
-          check(file.isFile() && !(file.mode & 0o077) && file.size <= 8192);
           row = record.parse(JSON.parse(readFileSync(path, 'utf8')));
         } catch {
-          continue;
+          throw new Error('Restricted turn unavailable');
         }
         if (row.sessionId !== sessionId) continue;
         if (row.terminal === undefined && row.turnId === undefined) continue;

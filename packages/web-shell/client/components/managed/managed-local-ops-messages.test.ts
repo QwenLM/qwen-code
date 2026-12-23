@@ -12,6 +12,7 @@ import { ZH } from '../../i18n-zh-cn';
 import { ZH_TW } from '../../i18n-zh-tw';
 import { RU } from '../../i18n-ru';
 import { AR } from '../../i18n-ar';
+import { JA } from '../../i18n-ja';
 import { SIMPLIFIED_ONLY_GLYPHS } from '../../test/zh-tw-glyphs';
 import * as realCatalog from './managed-local-ops-messages';
 import * as stubCatalog from './managed-local-ops-messages.transcript-stub';
@@ -34,6 +35,7 @@ describe('managed-local-ops i18n catalog parity & transcript stub', () => {
       ['ZH_TW', realCatalog.MANAGED_LOCAL_OPS_MESSAGES_ZH_TW],
       ['RU', realCatalog.MANAGED_LOCAL_OPS_MESSAGES_RU],
       ['AR', realCatalog.MANAGED_LOCAL_OPS_MESSAGES_AR],
+      ['JA', realCatalog.MANAGED_LOCAL_OPS_MESSAGES_JA],
     ] as const) {
       expect(`${name}:${Object.keys(pack).sort().join(',')}`).toBe(
         `${name}:${EN_KEYS.join(',')}`,
@@ -45,6 +47,7 @@ describe('managed-local-ops i18n catalog parity & transcript stub', () => {
       ['ZH_TW', ZH_TW],
       ['RU', RU],
       ['AR', AR],
+      ['JA', JA],
     ] as const) {
       for (const key of EN_KEYS) {
         expect(`${name}:${key}:${Object.hasOwn(catalog, key)}`).toBe(
@@ -126,7 +129,7 @@ describe('managed-local-ops i18n catalog parity & transcript stub', () => {
         interpolatedKeyCount += 1;
       }
 
-      for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
+      for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar', 'ja'] as const) {
         const translatedA = getTranslator(language)(key, varsA);
         const translatedB = getTranslator(language)(key, varsB);
         expect(translatedA, `${language}:${key}`).not.toBe(key);

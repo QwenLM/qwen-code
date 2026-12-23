@@ -219,6 +219,18 @@ describe('convertOpenAIResponseToLlm provider completion facts', () => {
       convertMany([textChoice, legacyChoice]).providerCompletion
         ?.hiddenToolCallOutput,
     ).toBe(true);
+
+    const truncatedSecond = convertMany([
+      textChoice,
+      {
+        message: { role: 'assistant', content: 'partial' },
+        finish_reason: 'length',
+      },
+    ]);
+    expect(truncatedSecond.providerCompletion).toEqual({
+      explicitFinishReason: false,
+      toolCallOutput: false,
+    });
   });
 
   it('flags unparseable tool-call arguments while preserving the empty-object fallback', () => {

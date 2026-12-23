@@ -88,6 +88,8 @@ import type {
   HeartbeatResult,
   GoalControlRequest,
   GoalStateResponse,
+  DaemonSessionGoalStageAckRequest,
+  DaemonSessionGoalStagesResponse,
   PermissionResponse,
   PromptContentBlock,
   PromptResult,
@@ -1371,6 +1373,8 @@ export class DaemonSessionClient {
       eventDetailMode?: 'full' | 'summary';
       messageId?: string;
       content?: PromptContentBlock[];
+      promptLinkId?: string;
+      promptLinkEdited?: boolean;
     },
   ): Promise<DaemonMidTurnMessageResult> {
     return this.client.enqueueMidTurnMessage(this.sessionId, message, {
@@ -1381,6 +1385,10 @@ export class DaemonSessionClient {
       ...(opts?.messageId ? { messageId: opts.messageId } : {}),
       ...(opts?.content && opts.content.length > 0
         ? { content: opts.content }
+        : {}),
+      ...(opts?.promptLinkId ? { promptLinkId: opts.promptLinkId } : {}),
+      ...(opts?.promptLinkEdited !== undefined
+        ? { promptLinkEdited: opts.promptLinkEdited }
         : {}),
       ...(this.clientId ? { clientId: this.clientId } : {}),
     });
@@ -1709,12 +1717,34 @@ export class DaemonSessionClient {
     );
   }
 
+  retryVideoDownload(taskId: string): Promise<{ retried: boolean }> {
+    return this.client.retryVideoDownload(
+      this.sessionId,
+      taskId,
+      this.clientId,
+    );
+  }
+
   clearGoal(): Promise<{ cleared: boolean; condition?: string }> {
     return this.client.sessionGoalClear(this.sessionId, this.clientId);
   }
 
   goal(): Promise<GoalStateResponse> {
     return this.client.sessionGoal(this.sessionId, this.clientId);
+  }
+
+  goalStages(): Promise<DaemonSessionGoalStagesResponse> {
+    return this.client.sessionGoalStages(this.sessionId, this.clientId);
+  }
+
+  acknowledgeGoalStage(
+    request?: DaemonSessionGoalStageAckRequest,
+  ): Promise<DaemonSessionGoalStagesResponse> {
+    return this.client.acknowledgeSessionGoalStage(
+      this.sessionId,
+      request,
+      this.clientId,
+    );
   }
 
   controlGoal(request: GoalControlRequest): Promise<GoalStateResponse> {

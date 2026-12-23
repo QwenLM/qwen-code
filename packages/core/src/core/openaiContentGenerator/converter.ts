@@ -1670,6 +1670,16 @@ export function convertOpenAIResponseToLlm(
     );
   };
   const toolCallOutput = rawChoices.some(hasRawToolCallOutput);
+  const explicitFinishReason =
+    rawChoices.length > 0 &&
+    rawChoices.every((rawChoice) => {
+      const reason = rawChoice.finish_reason;
+      return (
+        typeof reason === 'string' &&
+        reason.trim().length > 0 &&
+        mapOpenAIFinishReasonToLlm(reason) === FinishReason.STOP
+      );
+    });
   const choice = rawChoices[0];
   const message = choice?.message as ExtendedCompletionMessage | undefined;
   const reasoningText = message?.reasoning_content ?? message?.reasoning;
@@ -1744,9 +1754,7 @@ export function convertOpenAIResponseToLlm(
       (convertedToolCalls === 0 && firstChoiceToolFinishReason) ||
       rawChoices.slice(1).some(hasRawToolCallOutput);
     response.providerCompletion = {
-      explicitFinishReason:
-        typeof rawFinishReason === 'string' &&
-        rawFinishReason.trim().length > 0,
+      explicitFinishReason,
       toolCallOutput,
       ...(hiddenToolCallOutput ? { hiddenToolCallOutput: true } : {}),
       ...(unparsedToolCallArguments ? { unparsedToolCallArguments: true } : {}),

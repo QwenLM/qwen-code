@@ -581,15 +581,15 @@ export async function openRestrictedThread(
     };
   } catch (error) {
     await worker?.close();
-    if (
-      'create' in action &&
-      key &&
-      store.get(caseId).case.state === 'dispatching' &&
-      store.journal(caseId).intents.some((i) => i.key === key && !i.receipt)
-    ) {
-      if (isRestrictedNotDeliveredError(error))
+    if ('create' in action && key) {
+      if (isRestrictedNotDeliveredError(error)) {
         store.notDeliveredInternal(caseId, key);
-      else store.uncertain(caseId, key);
+      } else if (
+        store.get(caseId).case.state === 'dispatching' &&
+        store.journal(caseId).intents.some((i) => i.key === key && !i.receipt)
+      ) {
+        store.uncertain(caseId, key);
+      }
     }
     throw error;
   }

@@ -998,5 +998,25 @@ describe('createInboxActionExecutor', () => {
         eventVersion: 'v1',
       }),
     ).toBe(true);
+
+    // Locked archive path also rejects when any merged event version is suppressed
+    const reserve = vi.fn(() => true);
+    const archive = vi.fn(async () => ({ ok: true as const }));
+    const ex3 = mk({ ...deps, archiveSession: archive });
+    await ex3.withTargetLock('ws-1', 's1', 'dec-merged', async (doArchive) => {
+      const result = await doArchive(
+        c('dec-merged', 's1', {
+          eventId: 'evt-3',
+          eventVersion: 'v3',
+          mergedEvents: [{ eventId: 'evt-1', eventVersion: 'v1' }],
+          source: 'autopilot',
+        }),
+        reserve,
+        () => {},
+      );
+      expect(result).toBeUndefined();
+    });
+    expect(reserve).not.toHaveBeenCalled();
+    expect(archive).not.toHaveBeenCalled();
   });
 });

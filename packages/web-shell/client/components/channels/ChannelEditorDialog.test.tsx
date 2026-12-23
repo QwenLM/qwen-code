@@ -4940,7 +4940,7 @@ describe('ChannelEditorDialog WeChat login', () => {
  * `fieldDescription` fall back to the descriptor, so a fixture carrying the
  * finished English text would pass with the whole i18n layer deleted. The real
  * plugin's own labels are pinned at the producer, by
- * `packages/cli/src/commands/channel/email-baseline.test.ts`.
+ * `packages/serve/src/support/commands/channel/email-baseline.test.ts`.
  */
 const EMAIL: DaemonChannelTypeDescriptor = {
   type: 'email',

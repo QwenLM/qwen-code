@@ -7,11 +7,9 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import type { Config } from '../config/config.js';
 import {
-  ENV_BUSINESS_PRODUCT,
   ENV_CLIENT_TYPE,
   ENV_CLIENT_VERSION,
-} from '../config/brand.js';
-import { captureExtensionCommonFeatures } from './extension-feature-common.js';
+} from '../config/clientIdentity.js';
 vi.mock(
   '../utils/version.js',
   () => ({
@@ -20,17 +18,29 @@ vi.mock(
   })
 );
 
+/** Fresh client identity singleton per case; business product is configured once per process. */
+async function loadModules() {
+  vi.resetModules();
+  return {
+    identity: await import('../config/clientIdentity.js'),
+    common: await import('./extension-feature-common.js'),
+  };
+}
+
 describe(
   'extension common features',
   () => {
     afterEach(() => vi.unstubAllEnvs());
-    it.each(['ide', 'cli', 'jb', 'qoder_work', 'qoder_wake', 'app'])(
+    it.each([
+      ['cli', undefined],
+      ['ide', 'ide'],
+      ['jb_plugin', 'jb_plugin'],
+      ['qoder_work', 'qoder_work'],
+      ['qoder_wake', 'qoder_wake'],
+      ['app', 'app'],
+    ])(
       'uses business product %s without product version fallback',
-      async (product) => {
-        vi.stubEnv(
-          ENV_BUSINESS_PRODUCT,
-          product
-        );
+      async (product, configured) => {
         vi.stubEnv(
           ENV_CLIENT_TYPE,
           'different-client-type'
@@ -39,8 +49,10 @@ describe(
           ENV_CLIENT_VERSION,
           undefined
         );
+        const { identity, common } = await loadModules();
+        if (configured) identity.configureBusinessProduct(configured);
         const config = { getSessionId: () => 's' } as unknown as Config;
-        const result = await captureExtensionCommonFeatures(
+        const result = await common.captureExtensionCommonFeatures(
           config,
           'id',
           'ts'
@@ -67,9 +79,10 @@ describe(
           ENV_CLIENT_VERSION,
           'host-version'
         );
+        const { common } = await loadModules();
         const config = { getSessionId: () => 's' } as unknown as Config;
         expect(
-          await captureExtensionCommonFeatures(
+          await common.captureExtensionCommonFeatures(
             config,
             'e',
             't'

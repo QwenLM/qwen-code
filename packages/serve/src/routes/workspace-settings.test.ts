@@ -47,6 +47,23 @@ beforeEach(() => {
   } as never);
 });
 
+function makeLoadedSnapshot(userSettings: Record<string, unknown>) {
+  const workspaceSettings: Record<string, unknown> = {};
+  return {
+    merged: userSettings,
+    isTrusted: true,
+    user: { settings: userSettings, originalSettings: userSettings },
+    workspace: {
+      settings: workspaceSettings,
+      originalSettings: workspaceSettings,
+    },
+    forScope: (scope: SettingScope) =>
+      scope === SettingScope.User
+        ? { settings: userSettings, originalSettings: userSettings }
+        : { settings: workspaceSettings, originalSettings: workspaceSettings },
+  } as never;
+}
+
 describe('fast-model ACP settings writes', () => {
   const privateUrl = 'https://user:secret@second.example/v1?token=value';
   const modelProviders = {
@@ -1023,7 +1040,33 @@ describe('POST /workspace/settings', () => {
     },
   );
 
-  it('serves general.outputLanguage read-only for host display', async () => {
+  it('accepts a workspace output language and rejects multiline instructions', async () => {
+    const { app, persistSetting, setUserLanguage } = makeApp();
+    const write = (value: string) =>
+      request(app).post('/workspace/settings').send({
+        scope: 'workspace',
+        key: 'general.outputLanguage',
+        value,
+      });
+    expect((await write('French\nextra')).status).toBe(400);
+    expect(persistSetting).not.toHaveBeenCalled();
+    expect((await write('zh')).status).toBe(200);
+    expect(persistSetting).toHaveBeenCalledWith(
+      expect.any(String),
+      SettingScope.Workspace,
+      'general.outputLanguage',
+      'Chinese',
+    );
+    expect(setUserLanguage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        scope: 'workspace',
+        syncOutputLanguage: true,
+        outputOnly: true,
+      }),
+    );
+  });
+
+  it('keeps user output language writes on the language command', async () => {
     const { app, persistSetting } = makeApp({
       userSettings: { general: { outputLanguage: '中文' } },
     });
@@ -1047,8 +1090,7 @@ describe('POST /workspace/settings', () => {
       ),
     ).not.toContain('zh');
 
-    // Persisting this key alone would leave output-language.md and running
-    // sessions stale, so the language command stays the only write path.
+    // The generic route only manages the project rule.
     const write = await request(app).post('/workspace/settings').send({
       scope: 'user',
       key: 'general.outputLanguage',
@@ -1615,6 +1657,345 @@ it.each(['failed', 'deferred', 'rejected', 'closed'] as const)(
     else expect(response.body.requiresRestart).toBe(status !== 'deferred');
   },
 );
+
+describe('live-reload auxiliary models (fastModel, compactionModel, visionModel)', () => {
+  const auxModelProviders = {
+    openai: [
+      { id: 'qwen-turbo', name: 'Qwen Turbo' },
+      { id: 'qwen-plus', name: 'Qwen Plus' },
+      { id: 'qwen-vl', name: 'Qwen VL' },
+    ],
+  };
+
+  it.each([
+    ['fastModel', 'user', 'openai:qwen-turbo'],
+    ['fastModel', 'workspace', 'openai:qwen-turbo'],
+    ['compactionModel', 'user', 'openai:qwen-plus'],
+    ['compactionModel', 'workspace', 'openai:qwen-plus'],
+    ['visionModel', 'user', 'openai:qwen-vl'],
+    ['visionModel', 'workspace', 'openai:qwen-vl'],
+  ] as const)(
+    'syncs %s (%s scope) on POST /workspace/settings after persistence',
+    async (key, scope, value) => {
+      const { app, persistSetting, syncAuxModel } = makeApp({
+        userSettings: { modelProviders: auxModelProviders },
+      });
+      const response = await request(app)
+        .post('/workspace/settings')
+        .send({ scope, key, value });
+      expect(response.status).toBe(200);
+      expect(response.body).toMatchObject({ value, requiresRestart: false });
+      expect(syncAuxModel).toHaveBeenCalledWith(
+        scope === 'user' ? SettingScope.User : SettingScope.Workspace,
+        key,
+        'POST /workspace/settings',
+      );
+      expect(persistSetting.mock.invocationCallOrder[0]).toBeLessThan(
+        syncAuxModel.mock.invocationCallOrder[0]!,
+      );
+    },
+  );
+
+  it.each(['fastModel', 'compactionModel', 'visionModel'] as const)(
+    'marks requiresRestart=true when primary sync fails for %s',
+    async (key) => {
+      const { app } = makeApp({
+        imageSyncStatus: 'failed',
+        userSettings: { modelProviders: auxModelProviders },
+      });
+      const response = await request(app)
+        .post('/workspace/settings')
+        .send({ scope: 'workspace', key, value: 'openai:qwen-turbo' });
+      expect(response.status).toBe(200);
+      expect(response.body).toMatchObject({ requiresRestart: true });
+    },
+  );
+
+  it.each(['fastModel', 'compactionModel', 'visionModel'] as const)(
+    'reloads only the resolved runtime for qualified %s writes',
+    async (key) => {
+      const { app, reloadModelProviders } = makeQualifiedApp({
+        workspaceCwd: '/selected-workspace',
+      });
+      vi.mocked(loadSettings).mockReturnValue(
+        makeLoadedSnapshot({ modelProviders: auxModelProviders }),
+      );
+      const response = await request(app)
+        .post('/workspaces/primary/settings')
+        .send({ scope: 'workspace', key, value: 'openai:qwen-turbo' });
+      expect(response.status).toBe(200);
+      expect(response.body.requiresRestart).toBe(false);
+      expect(reloadModelProviders).toHaveBeenCalledExactlyOnceWith({
+        route: `POST /workspaces/:workspace/settings ${key}`,
+        workspaceCwd: '/selected-workspace',
+      });
+    },
+  );
+
+  it('reloads the resolved runtime when POST /workspaces/:workspace/settings/vision-bridge writes visionModel', async () => {
+    const { app, reloadModelProviders } = makeQualifiedApp({
+      workspaceCwd: '/selected-workspace',
+    });
+    const response = await request(app)
+      .post('/workspaces/primary/settings/vision-bridge')
+      .send({ model: 'openai:qwen-vl', timeoutMs: 45_000 });
+    expect(response.status).toBe(200);
+    expect(reloadModelProviders).toHaveBeenCalledExactlyOnceWith({
+      route: 'POST /workspaces/:workspace/settings/vision-bridge visionModel',
+      workspaceCwd: '/selected-workspace',
+    });
+  });
+
+  it('atomically persists companion modelProviders.qwen-subscription when selecting a subscription fastModel', async () => {
+    const subModel = {
+      id: 'qwen-sub-fast',
+      name: 'Sub Fast',
+      subscriptionScenes: ['fast'],
+    };
+    const userSettings = {
+      modelProviders: {
+        'qwen-subscription': [subModel],
+      },
+    };
+    const { app, persistSetting, persistSettings, syncAuxModel } = makeApp();
+    vi.mocked(loadSettings).mockReturnValue(makeLoadedSnapshot(userSettings));
+    const response = await request(app).post('/workspace/settings').send({
+      scope: 'user',
+      key: 'fastModel',
+      value: 'qwen-sub-fast(qwen-subscription)',
+    });
+    expect(response.status).toBe(200);
+    expect(response.body).toMatchObject({
+      key: 'fastModel',
+      scope: 'user',
+      value: expect.stringMatching(/^qwen-subscription:qwen-sub-fast\0/),
+      requiresRestart: false,
+    });
+    expect(persistSetting).not.toHaveBeenCalled();
+    expect(persistSettings).toHaveBeenCalledOnce();
+    const [workspace, requestedWrites, assertGenerationOpen] =
+      persistSettings.mock.calls[0]!;
+    expect(workspace).toBe('/workspace');
+    expect(assertGenerationOpen).toBeUndefined();
+    expect(typeof requestedWrites).toBe('function');
+    const writes =
+      typeof requestedWrites === 'function'
+        ? requestedWrites(makeLoadedSnapshot(userSettings))
+        : requestedWrites;
+    expect(writes).toEqual([
+      expect.objectContaining({
+        scope: SettingScope.User,
+        key: 'modelProviders.qwen-subscription',
+      }),
+      {
+        scope: SettingScope.User,
+        key: 'fastModel',
+        value: expect.stringMatching(/^qwen-subscription:qwen-sub-fast\0/),
+      },
+    ]);
+    expect(writes[0]?.value).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: 'qwen-sub-fast' }),
+      ]),
+    );
+    expect(syncAuxModel).toHaveBeenCalledWith(
+      SettingScope.User,
+      'fastModel',
+      'POST /workspace/settings',
+    );
+  });
+
+  it('recomputes subscription companion writes inside the lock so concurrent provider updates survive', async () => {
+    const fastEntry = {
+      id: 'qwen-sub-fast',
+      name: 'Sub Fast',
+      subscriptionScenes: ['fast'],
+    };
+    const compactEntry = {
+      id: 'qwen-sub-compact',
+      name: 'Sub Compact',
+      subscriptionScenes: ['compaction'],
+    };
+    const concurrentEntry = {
+      id: 'qwen-sub-concurrent',
+      name: 'Sub Concurrent',
+      subscriptionScenes: ['fast', 'compaction'],
+    };
+    const initial = {
+      modelProviders: {
+        'qwen-subscription': [fastEntry, compactEntry],
+      },
+    };
+    const { app, persistSettings } = makeApp();
+    // Pre-lock snapshots from both requests lack the entry a concurrent
+    // writer committed; the lock-side fresh snapshot already has it.
+    vi.mocked(loadSettings).mockReturnValue(makeLoadedSnapshot(initial));
+    const disk = structuredClone(initial) as {
+      modelProviders: Record<string, unknown>;
+    };
+    disk.modelProviders['qwen-subscription'] = [
+      fastEntry,
+      compactEntry,
+      concurrentEntry,
+    ];
+    persistSettings.mockImplementation(async (_workspace, requestedWrites) => {
+      const fresh = makeLoadedSnapshot(disk);
+      const writes =
+        typeof requestedWrites === 'function'
+          ? requestedWrites(fresh)
+          : requestedWrites;
+      for (const write of writes) {
+        if (write.key === 'modelProviders.qwen-subscription') {
+          (disk as { modelProviders: Record<string, unknown> }).modelProviders[
+            'qwen-subscription'
+          ] = write.value;
+        }
+      }
+    });
+
+    const fastResponse = await request(app).post('/workspace/settings').send({
+      scope: 'user',
+      key: 'fastModel',
+      value: 'qwen-sub-fast(qwen-subscription)',
+    });
+    const compactionResponse = await request(app)
+      .post('/workspace/settings')
+      .send({
+        scope: 'user',
+        key: 'compactionModel',
+        value: 'qwen-sub-compact(qwen-subscription)',
+      });
+    expect(fastResponse.status).toBe(200);
+    expect(compactionResponse.status).toBe(200);
+
+    const persistedIds = (
+      disk.modelProviders['qwen-subscription'] as Array<{ id: string }>
+    ).map((model) => model.id);
+    expect(persistedIds).toEqual(
+      expect.arrayContaining([
+        'qwen-sub-fast',
+        'qwen-sub-compact',
+        'qwen-sub-concurrent',
+      ]),
+    );
+  });
+
+  it('refuses subscription companion writes when persistSettings is unavailable', async () => {
+    const app = express();
+    app.use(express.json());
+    const persistSetting = vi.fn().mockResolvedValue(undefined);
+    const broadcastSettingsChanged = vi.fn();
+    const syncAuxModel = vi.fn().mockResolvedValue({ status: 'applied' });
+    registerWorkspaceSettingsRoutes(app, {
+      boundWorkspace: '/workspace',
+      env: {},
+      workspaceRegistry: { primary: {}, list: () => [] } as never,
+      mutate: () => (_req, _res, next) => next(),
+      safeBody: (req) =>
+        req.body && typeof req.body === 'object' ? req.body : {},
+      persistSetting,
+      syncAuxModel,
+      updateSessionWorkflow: vi.fn(),
+      broadcastSettingsChanged,
+      parseAndValidateClientId: () => undefined,
+    });
+    const subModel = {
+      id: 'qwen-sub-fast',
+      name: 'Sub Fast',
+      subscriptionScenes: ['fast'],
+    };
+    const userSettings = {
+      modelProviders: {
+        'qwen-subscription': [subModel],
+      },
+    };
+    vi.mocked(loadSettings).mockReturnValue(makeLoadedSnapshot(userSettings));
+    const response = await request(app).post('/workspace/settings').send({
+      scope: 'user',
+      key: 'fastModel',
+      value: 'qwen-sub-fast(qwen-subscription)',
+    });
+    expect(response.status).toBe(500);
+    expect(response.body).toMatchObject({ code: 'persist_error' });
+    expect(persistSetting).not.toHaveBeenCalled();
+    expect(broadcastSettingsChanged).not.toHaveBeenCalled();
+    expect(syncAuxModel).not.toHaveBeenCalled();
+  });
+
+  it('returns 503 without broadcasting when a companion write hits a generation-closed partial persist', async () => {
+    const subModel = {
+      id: 'qwen-sub-fast',
+      name: 'Sub Fast',
+      subscriptionScenes: ['fast'],
+    };
+    const userSettings = {
+      modelProviders: {
+        'qwen-subscription': [subModel],
+      },
+    };
+    const { app, persistSettings, broadcastSettingsChanged, syncAuxModel } =
+      makeApp();
+    vi.mocked(loadSettings).mockReturnValue(makeLoadedSnapshot(userSettings));
+    persistSettings.mockRejectedValueOnce(
+      new WorkspaceSettingsPartialPersistError(
+        'commit refused',
+        [],
+        new WorkspaceGenerationClosedError(),
+      ),
+    );
+    const response = await request(app).post('/workspace/settings').send({
+      scope: 'user',
+      key: 'fastModel',
+      value: 'qwen-sub-fast(qwen-subscription)',
+    });
+    expect(response.status).toBe(503);
+    expect(response.body).toMatchObject({
+      code: 'workspace_runtime_unavailable',
+    });
+    expect(broadcastSettingsChanged).not.toHaveBeenCalled();
+    expect(syncAuxModel).not.toHaveBeenCalled();
+  });
+
+  it('returns 503 without publishing when a qualified companion write hits a generation-closed partial persist', async () => {
+    const subModel = {
+      id: 'qwen-sub-fast',
+      name: 'Sub Fast',
+      subscriptionScenes: ['fast'],
+    };
+    const userSettings = {
+      modelProviders: {
+        'qwen-subscription': [subModel],
+      },
+    };
+    const {
+      app,
+      persistSettings,
+      publishWorkspaceEvent,
+      reloadModelProviders,
+    } = makeQualifiedApp();
+    vi.mocked(loadSettings).mockReturnValue(makeLoadedSnapshot(userSettings));
+    persistSettings.mockRejectedValueOnce(
+      new WorkspaceSettingsPartialPersistError(
+        'commit refused',
+        [],
+        new WorkspaceGenerationClosedError(),
+      ),
+    );
+    const response = await request(app)
+      .post('/workspaces/primary/settings')
+      .send({
+        scope: 'workspace',
+        key: 'fastModel',
+        value: 'qwen-sub-fast(qwen-subscription)',
+      });
+    expect(response.status).toBe(503);
+    expect(response.body).toMatchObject({
+      code: 'workspace_runtime_unavailable',
+    });
+    expect(publishWorkspaceEvent).not.toHaveBeenCalled();
+    expect(reloadModelProviders).not.toHaveBeenCalled();
+  });
+});
 
 // The web shell settings panel (`packages/web-shell/client`) hides rows behind
 // the stable public aliases in client/settings.ts, while the served key set
