@@ -707,7 +707,10 @@ export interface WebShellComposerApi {
   focus?(): void;
   getText(): string;
   insertText(text: string, options?: WebShellComposerTextOptions): void;
-  setText(text: string): void;
+  setText(
+    text: string,
+    options?: { isolateHistory?: boolean; fillToken?: string },
+  ): void;
   /** Saves the current nonblank prompt text to Input history without sending it. */
   saveCurrentDraftToHistory(): void;
   addTags(
@@ -973,6 +976,7 @@ export interface WebShellCustomization {
   renderComposerTagTooltip?: ComposerTagRenderer;
   onComposerTagClick?: ComposerTagClickHandler;
   renderAssistantTurnFooter?: AssistantTurnFooterRenderer;
+  showHookStatisticsManageButton?: boolean;
   /**
    * Main-composer copy by semantic state, mirrored for the managed composer
    * when `alignManagedChatWithHost` is on. Omitted or blank entries retain the

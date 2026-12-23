@@ -1408,6 +1408,10 @@ const EN: Messages = {
   ...(import.meta.env.MODE === 'transcript'
     ? {}
     : ({
+        'artifact.openWith': 'Open with',
+        'artifact.openFolder': 'Open containing folder',
+        'artifact.saveAs': 'Save as…',
+        'artifact.videoDecodeFailed': 'This browser could not play the video.',
         'composerMobile.expand': 'Expand editor',
         'composerMobile.tapOrHold': 'Type or hold to talk',
         'composerMobile.advancedMode': 'Switch to advanced mode',
@@ -1536,6 +1540,8 @@ const EN: Messages = {
   'restartRecovery.inFlight': 'Process interrupted',
   'restartRecovery.daemonShutdown': 'Daemon restarted',
   'restartRecovery.interrupted': 'Interrupted',
+  'restartRecovery.circuitBroken':
+    'Auto-continue paused after repeated crashes. Review before continuing or dismissing.',
   'restartRecovery.cancellationNeedsConversation':
     'Open the conversation to confirm this cancellation.',
   'restartRecovery.notContinuable':
@@ -4426,6 +4432,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     'Models are unavailable; the daemon default will be used.',
   'model.none': 'No models available',
   'model.select': 'Select Model',
+  'model.manage': 'Manage models',
   'model.favorites': 'Favorites',
   'model.recent': 'Recently used',
   'model.pin': 'Add to favorites',
@@ -5119,6 +5126,25 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     `Timed out waiting for your answer; request stopped after ${v?.duration ?? '0s'}`,
   'message.renderError': 'This message could not be displayed.',
   'tasks.title': 'Background tasks',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'tasks.video': 'Video',
+        'tasks.lastFrame': 'Last frame',
+        'tasks.submitting': 'Submitting',
+        'tasks.submission_unknown': 'Tracking inactive · Check the provider',
+        'tasks.queued': 'Queued',
+        'tasks.downloading': 'Downloading',
+        'tasks.partial': 'Partial',
+        'tasks.download_failed': 'Download failed',
+        'tasks.publishing': 'Registering files',
+        'tasks.unavailable': 'Unavailable',
+        'tasks.pending': 'Pending',
+        'tasks.saved': 'Saved',
+        'tasks.registered': 'Registered',
+        'tasks.retryDownloadFailed': 'Could not retry the download.',
+        'tasks.retryDownload': 'Retry download',
+      }),
   'tasks.empty': 'No tasks currently running',
   'tasks.refreshStale': 'Task status may be stale; reconnecting...',
   'tasks.cancelFailed': 'Failed to cancel task',

@@ -25,6 +25,29 @@ export default {
   'Credits exhausted': 'Кредиты исчерпаны',
   'Estimated weekly reset': 'Ожидаемое обновление',
   'Weekly reset': 'Еженедельное обновление',
+  Artifacts: 'Артефакты',
+  'Browse files produced across workspace sessions':
+    'Просмотреть файлы, созданные в сеансах рабочей области',
+  'Current session': 'Текущий сеанс',
+  'Previous sessions': 'Предыдущие сеансы',
+  '↑↓ Select · Enter Open · Space Preview · Esc Close':
+    '↑↓ Выбрать · Enter Открыть · Пробел Просмотр · Esc Закрыть',
+  '↑↓ Select · Enter Open · Esc Back': '↑↓ Выбрать · Enter Открыть · Esc Назад',
+  'Esc Back': 'Esc Назад',
+  'Loading artifacts…': 'Загрузка артефактов…',
+  'No matching artifacts': 'Подходящих артефактов нет',
+  'No artifacts in this workspace': 'В этой рабочей области нет артефактов',
+  'Some sessions could not be read.': 'Не удалось прочитать некоторые сеансы.',
+  'Artifacts are unavailable in this workspace.':
+    'Артефакты недоступны в этой рабочей области.',
+  'File changed or unavailable. Check the original path and file type.':
+    'Файл изменён или недоступен. Проверьте исходный путь и тип файла.',
+  'Opening files requires a local desktop.':
+    'Для открытия файлов нужен локальный рабочий стол.',
+  'Could not open this file. Check the path and default application.':
+    'Не удалось открыть файл. Проверьте путь и приложение по умолчанию.',
+  'PNG preview unavailable. Press Esc, then Enter to open locally.':
+    'Предпросмотр PNG недоступен. Нажмите Esc, затем Enter, чтобы открыть файл локально.',
   user: 'пользователь',
   assistant: 'ассистент',
   thinking: 'размышление',
@@ -2635,6 +2658,7 @@ export default {
   'toolDisplayName.ReadMcpResource': 'Чтение ресурса MCP',
   'toolDisplayName.McpEvents': 'Просмотр событий MCP',
   'toolDisplayName.SubscribeMcpEvent': 'Подписка на событие MCP',
+  'toolDisplayName.VideoGen': 'Генерация видео',
   'toolDisplayName.ImageGen': 'Генерация изображения',
   'toolDisplayName.DownsampleImage': 'Понизить разрешение изображения',
   'toolDisplayName.DownscaleVideo': 'Понизить разрешение видео',

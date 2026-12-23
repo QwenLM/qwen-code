@@ -2160,7 +2160,7 @@ describe('qwen-autofix workflow', () => {
     expect(workflow).not.toContain('pnpm-store-cache');
   });
 
-  it('passes model credentials directly to qwen subprocesses', () => {
+  it('routes model credentials through the host-side docker-bridge proxy for all qwen subprocesses', () => {
     const qwenSteps = [
       assessCandidatesStep,
       developFixStep,
@@ -2170,15 +2170,20 @@ describe('qwen-autofix workflow', () => {
     for (const step of qwenSteps) {
       expect(step.length).toBeGreaterThan(0);
       expect(step).toContain(
-        "OPENAI_API_KEY: '${{ secrets.AUTOFIX_OPENAI_API_KEY }}'",
+        "UPSTREAM_OPENAI_API_KEY: '${{ secrets.AUTOFIX_OPENAI_API_KEY }}'",
       );
+      expect(step).not.toMatch(/^\s*OPENAI_API_KEY:/m);
       expect(step).toContain(
         'AUTOFIX_OPENAI_API_KEY secret is required for Qwen Autofix.',
       );
       expect(step).toContain(
-        "OPENAI_BASE_URL: '${{ secrets.AUTOFIX_OPENAI_BASE_URL || secrets.OPENAI_BASE_URL }}'",
+        "UPSTREAM_OPENAI_BASE_URL: '${{ secrets.AUTOFIX_OPENAI_BASE_URL || secrets.OPENAI_BASE_URL }}'",
       );
-      expect(step).toContain("NO_PROXY: '127.0.0.1,localhost,::1'");
+      expect(step).toContain("OPENAI_PROXY_MODE: 'docker-bridge'");
+      expect(step).toContain(
+        "NO_PROXY: '127.0.0.1,localhost,::1,host.docker.internal'",
+      );
+      expect(step).toContain('run-with-openai-proxy.sh');
       expect(step).not.toContain('QWEN_UPSTREAM_OPENAI_API_KEY');
       expect(step).not.toContain('QWEN_UPSTREAM_OPENAI_BASE_URL');
       expect(step).not.toContain('start_openai_proxy');
@@ -2189,6 +2194,7 @@ describe('qwen-autofix workflow', () => {
       'run_shell_command(gh issue view)',
     );
     expect(assessCandidatesStep).not.toContain('run_shell_command(gh search)');
+    expect(assessCandidatesStep).not.toContain('CI_DEV_BOT_PAT');
     expect(workflow).not.toContain(
       "OPENAI_API_KEY: '${{ secrets.AUTOFIX_OPENAI_API_KEY || secrets.OPENAI_API_KEY }}'",
     );

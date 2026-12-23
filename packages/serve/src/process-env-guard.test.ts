@@ -154,9 +154,10 @@ const allowedProcessEnvAccesses = normalizeAllowances([
     'packages/serve/src/hosted-harness-session/turn.ts',
     {
       reason:
-        'The packaged finished-before-commit fault arm sets QWEN_E2E_CRASH_BEFORE_ASSISTANT_COMMIT=<sessionId> on the Harness generation that must crash, so the turn holds after its stream Finished marker is durable but before the assistant output commits. Test-only, read once and fires once.',
+        'The packaged finished-before-commit fault arm sets QWEN_E2E_CRASH_BEFORE_ASSISTANT_COMMIT=<sessionId> on the Harness generation that must crash, so the turn holds after its stream Finished marker is durable but before the assistant output commits. The before-first-attempt arm sets QWEN_E2E_CRASH_BEFORE_MODEL_ATTEMPT=<sessionId> the same way, so the turn holds before its first model attempt. Test-only, read once.',
       accesses: {
         'key:QWEN_E2E_CRASH_BEFORE_ASSISTANT_COMMIT': 1,
+        'key:QWEN_E2E_CRASH_BEFORE_MODEL_ATTEMPT': 1,
       },
     },
   ],
@@ -468,8 +469,12 @@ const allowedProcessEnvAccesses = normalizeAllowances([
     'packages/serve/src/managed-runtime-attestation-worker.ts',
     {
       reason:
-        'The Runtime worker scrubs the loader variables that only started its own process, so the commands it runs do not inherit them, and passes its environment to the terminal host that spawns PTY sessions. It also reads the QWEN_MANAGED_RUNTIME_OBSERVATION gate that decides whether the worker owns background observation.',
-      accesses: { 'key:QWEN_MANAGED_RUNTIME_OBSERVATION': 1, whole: 2 },
+        'The Runtime worker scrubs the loader variables that only started its own process, so the commands it runs do not inherit them, and passes its environment to the terminal host that spawns PTY sessions. It also reads the QWEN_MANAGED_RUNTIME_OBSERVATION gate that decides whether the worker owns background observation, and the operator opt-in QWEN_MANAGED_RUNTIME_PASSTHROUGH_ENV allowlist validated before forwarding non-secret variables to managed extension children.',
+      accesses: {
+        'key:QWEN_MANAGED_RUNTIME_OBSERVATION': 1,
+        'key:QWEN_MANAGED_RUNTIME_PASSTHROUGH_ENV': 1,
+        whole: 2,
+      },
     },
   ],
   [
@@ -849,6 +854,34 @@ const allowedProcessEnvAccesses = normalizeAllowances([
     },
   ],
   [
+    'packages/serve/src/support/commands/agents/join.ts',
+    {
+      reason:
+        '`qwen agents join` runs as its own process on the machine that joins: it reads its tokens and the daemon URL from the environment of the terminal that starts it.',
+      accesses: {
+        whole: 1,
+      },
+    },
+  ],
+  [
+    'packages/serve/src/support/commands/agents/session-send-mcp-server.ts',
+    {
+      reason:
+        'The session_send MCP server is a process of its own: the daemon starts it for one agent run and passes the per-run bearer token (QWEN_SESSION_SEND_TOKEN) in its environment. Both functions default their env argument to it.',
+      accesses: { whole: 2 },
+    },
+  ],
+  [
+    'packages/serve/src/support/commands/attach.ts',
+    {
+      reason:
+        '`qwen attach` is a client command the user runs in a terminal, not daemon code: without --token it takes the daemon token from the environment of that terminal.',
+      accesses: {
+        'key:QWEN_SERVER_TOKEN': 1,
+      },
+    },
+  ],
+  [
     'packages/serve/src/support/commands/autofix-pr/schedule.ts',
     {
       reason:
@@ -932,6 +965,96 @@ const allowedProcessEnvAccesses = normalizeAllowances([
     },
   ],
   [
+    'packages/serve/src/support/commands/channel/reload.ts',
+    {
+      reason:
+        '`qwen channel reload` is a client command the user runs in a terminal, not daemon code: without the flags it takes the daemon URL and token from the environment of that terminal.',
+      accesses: {
+        'computed:QWEN_DAEMON_TOKEN_ENV': 1,
+        'computed:QWEN_DAEMON_URL_ENV': 1,
+        'computed:QWEN_SERVER_TOKEN_ENV': 1,
+      },
+    },
+  ],
+  [
+    'packages/serve/src/support/commands/channel/set.ts',
+    {
+      reason:
+        '`qwen channel set` is a client command the user runs in a terminal, not daemon code: without the flags it takes the daemon URL and token from the environment of that terminal.',
+      accesses: {
+        'computed:QWEN_DAEMON_TOKEN_ENV': 1,
+        'computed:QWEN_DAEMON_URL_ENV': 1,
+        'computed:QWEN_SERVER_TOKEN_ENV': 1,
+      },
+    },
+  ],
+  [
+    'packages/serve/src/support/commands/channel/status.ts',
+    {
+      reason:
+        '`qwen channel status --daemon-url` is a client command the user runs in a terminal, not daemon code: without --token it takes the daemon token from the environment of that terminal.',
+      accesses: {
+        'computed:QWEN_DAEMON_TOKEN_ENV': 1,
+        'computed:QWEN_SERVER_TOKEN_ENV': 1,
+      },
+    },
+  ],
+  [
+    'packages/serve/src/support/commands/channel/stop.ts',
+    {
+      reason:
+        '`qwen channel stop --daemon-url` is a client command the user runs in a terminal, not daemon code: without --token it takes the daemon token from the environment of that terminal.',
+      accesses: {
+        'computed:QWEN_DAEMON_TOKEN_ENV': 1,
+        'computed:QWEN_SERVER_TOKEN_ENV': 1,
+      },
+    },
+  ],
+  [
+    'packages/serve/src/support/commands/daemon.ts',
+    {
+      reason:
+        '`qwen daemon` is a client command the user runs in a terminal, not daemon code: without --token it takes the daemon token from the environment of that terminal, and the daemon and the process tools it starts inherit that environment. QWEN_CLI_ENTRY and SystemRoot locate the CLI and taskkill.',
+      accesses: {
+        'key:QWEN_CLI_ENTRY': 1,
+        'key:QWEN_SERVER_TOKEN': 3,
+        'key:SystemRoot': 1,
+        whole: 4,
+      },
+    },
+  ],
+  [
+    'packages/serve/src/support/commands/daemon-cleanup.ts',
+    {
+      reason:
+        '`qwen daemon` is a client command the user runs in a terminal, not daemon code: without --token `cleanup` takes the daemon token from the environment of that terminal.',
+      accesses: {
+        whole: 1,
+      },
+    },
+  ],
+  [
+    'packages/serve/src/support/commands/daemon-managed.ts',
+    {
+      reason:
+        '`qwen daemon` is a client command the user runs in a terminal, not daemon code: the managed options and data directory default to the environment of that terminal, as does the daemon token without --token.',
+      accesses: {
+        'key:QWEN_SERVER_TOKEN': 1,
+        whole: 3,
+      },
+    },
+  ],
+  [
+    'packages/serve/src/support/commands/daemon-workspace.ts',
+    {
+      reason:
+        '`qwen daemon` is a client command the user runs in a terminal, not daemon code: without --token the workspace commands take the daemon token from the environment of that terminal.',
+      accesses: {
+        whole: 2,
+      },
+    },
+  ],
+  [
     'packages/serve/src/support/commands/review/lib/paths.ts',
     {
       reason:
@@ -945,6 +1068,23 @@ const allowedProcessEnvAccesses = normalizeAllowances([
       reason:
         "Review's git children inherit the process environment with the GIT_* redirect variables removed, so git resolves the tree it is given.",
       accesses: { whole: 1 },
+    },
+  ],
+  [
+    'packages/serve/src/support/commands/serve.ts',
+    {
+      reason:
+        'The `qwen serve` command reads the settings of the process it is about to turn into the daemon. It takes the broker, enrollment and tool guard credentials out of the environment before the daemon starts, so no process the daemon starts inherits them.',
+      accesses: {
+        'computed:EXTERNAL_TOOL_GUARD_TOKEN_ENV': 2,
+        'computed:HOSTED_HARNESS_WORK_URL_ENV': 1,
+        'key:QWEN_AGENT_HOST_ENROLLMENT_TOKEN': 2,
+        'key:QWEN_CODE_SUPPRESS_YOLO_WARNING': 1,
+        'key:QWEN_MANAGED_RUNTIME_BROKER_TOKEN': 2,
+        'key:QWEN_MANAGED_RUNTIME_BROKER_URL': 2,
+        'key:SANDBOX': 1,
+        whole: 2,
+      },
     },
   ],
   [

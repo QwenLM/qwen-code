@@ -4431,6 +4431,7 @@ ${v.url}`
     'モデルを利用できないため、デーモンのデフォルトが使用されます。',
   'model.none': '利用可能なモデルがありません',
   'model.select': 'モデルを選択',
+  'model.manage': 'モデルを管理',
   'model.favorites': 'お気に入り',
   'model.recent': '最近使用',
   'model.pin': 'お気に入りに追加',

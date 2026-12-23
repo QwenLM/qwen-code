@@ -557,6 +557,11 @@ describe('createWorkspaceProvidersStatusProvider', () => {
             name: 'Anthropic',
             baseUrl: 'https://api.deepseek.com/anthropic',
           },
+          {
+            id: 'deepseek-v4-pro',
+            name: 'NativeAnthropic',
+            baseUrl: 'https://api.anthropic.com',
+          },
         ],
       },
     });
@@ -594,7 +599,79 @@ describe('createWorkspaceProvidersStatusProvider', () => {
     ]);
     expect(
       models.find((model) => model.name === 'Anthropic')?.configOptions,
+    ).toMatchObject([
+      {
+        currentValue: 'low',
+        options: [
+          { value: 'none' },
+          { value: 'low' },
+          { value: 'high' },
+          { value: 'max' },
+        ],
+      },
+    ]);
+    expect(
+      models.find((model) => model.name === 'NativeAnthropic')?.configOptions,
     ).toBeUndefined();
+  });
+
+  it('projects DeepSeek controls for vendor-prefixed Anthropic proxies without leaking xhigh', async () => {
+    const provider = createWorkspaceProvidersStatusProvider({ env: {} });
+    const idealab = 'https://idealab.alibaba-inc.com/api/anthropic';
+    const prefKey = getModelPreferenceKey(
+      'anthropic',
+      'DeepSeek/deepseek-v4.1-flash',
+      idealab,
+    );
+    const writeRoute = (preferences?: Record<string, unknown>) =>
+      writeUserSettings({
+        security: { auth: { selectedType: 'anthropic' } },
+        model: {
+          name: 'DeepSeek/deepseek-v4.1-flash',
+          baseUrl: idealab,
+          reasoningEffort: 'xhigh',
+          ...(preferences ? { preferences } : {}),
+        },
+        modelProviders: {
+          anthropic: [
+            {
+              id: 'DeepSeek/deepseek-v4.1-flash',
+              name: '[IdeaLab] DeepSeek/deepseek-v4.1-flash',
+              baseUrl: idealab,
+            },
+          ],
+        },
+      });
+    const findOption = async () =>
+      (await provider(workspace, false)).providers
+        .flatMap((entry) => entry.models)
+        .find(
+          (entry) => entry.name === '[IdeaLab] DeepSeek/deepseek-v4.1-flash',
+        )?.configOptions;
+
+    await writeRoute();
+    expect(await findOption()).toMatchObject([
+      {
+        id: 'reasoning_effort',
+        currentValue: 'high',
+        options: [
+          { value: 'none' },
+          { value: 'low' },
+          { value: 'high' },
+          { value: 'max' },
+        ],
+      },
+    ]);
+
+    await writeRoute({ [prefKey]: { reasoning: { effort: 'max' } } });
+    expect(await findOption()).toMatchObject([
+      { id: 'reasoning_effort', currentValue: 'max' },
+    ]);
+
+    await writeRoute({ [prefKey]: { reasoning: { enabled: false } } });
+    expect(await findOption()).toMatchObject([
+      { id: 'reasoning_effort', currentValue: 'none' },
+    ]);
   });
 
   it('projects tiered Qwen controls for duplicate model routes', async () => {

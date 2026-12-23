@@ -15,6 +15,29 @@ export default {
   'Credits exhausted': 'Credits exhausted',
   'Estimated weekly reset': 'Estimated weekly reset',
   'Weekly reset': 'Weekly reset',
+  Artifacts: 'Artifacts',
+  'Browse files produced across workspace sessions':
+    'Browse files produced across workspace sessions',
+  'Current session': 'Current session',
+  'Previous sessions': 'Previous sessions',
+  '↑↓ Select · Enter Open · Space Preview · Esc Close':
+    '↑↓ Select · Enter Open · Space Preview · Esc Close',
+  '↑↓ Select · Enter Open · Esc Back': '↑↓ Select · Enter Open · Esc Back',
+  'Esc Back': 'Esc Back',
+  'Loading artifacts…': 'Loading artifacts…',
+  'No matching artifacts': 'No matching artifacts',
+  'No artifacts in this workspace': 'No artifacts in this workspace',
+  'Some sessions could not be read.': 'Some sessions could not be read.',
+  'Artifacts are unavailable in this workspace.':
+    'Artifacts are unavailable in this workspace.',
+  'File changed or unavailable. Check the original path and file type.':
+    'File changed or unavailable. Check the original path and file type.',
+  'Opening files requires a local desktop.':
+    'Opening files requires a local desktop.',
+  'Could not open this file. Check the path and default application.':
+    'Could not open this file. Check the path and default application.',
+  'PNG preview unavailable. Press Esc, then Enter to open locally.':
+    'PNG preview unavailable. Press Esc, then Enter to open locally.',
   user: 'user',
   assistant: 'assistant',
   thinking: 'thinking',
@@ -320,6 +343,7 @@ export default {
   'toolDisplayName.ReadMcpResource': 'toolDisplayName.ReadMcpResource',
   'toolDisplayName.McpEvents': 'toolDisplayName.McpEvents',
   'toolDisplayName.SubscribeMcpEvent': 'toolDisplayName.SubscribeMcpEvent',
+  'toolDisplayName.VideoGen': 'toolDisplayName.VideoGen',
   'toolDisplayName.ImageGen': 'toolDisplayName.ImageGen',
   'toolDisplayName.DownsampleImage': 'toolDisplayName.DownsampleImage',
   'toolDisplayName.DownscaleVideo': 'toolDisplayName.DownscaleVideo',
