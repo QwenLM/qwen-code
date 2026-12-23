@@ -301,7 +301,7 @@ function SettingControl({
         size="sm"
         disabled={disabled}
         title={title}
-        className="max-w-[260px] min-w-0"
+        className="max-w-[min(260px,100%)] min-w-0 @2xl/field-group:w-[260px]"
         onClick={() => onSubDialog(setting.key, scope)}
       >
         <span className="truncate">
@@ -814,7 +814,7 @@ export function SettingsPageRowItem({
         control={
           // Keep the control mounted while saving: unmounting it would drop
           // the draft and defeat the rollback on a rejected write.
-          <div className="flex flex-wrap items-center justify-end gap-2 max-md:justify-start">
+          <div className="flex max-w-full flex-wrap items-center justify-start gap-2 @xl/field-group:justify-end">
             {isBusy && <Spinner />}
             <SettingControl
               setting={setting}
