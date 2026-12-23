@@ -8,7 +8,7 @@
 import { act, createRef } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { I18nProvider, type WebShellLanguage } from '../i18n';
+import { getTranslator, I18nProvider, type WebShellLanguage } from '../i18n';
 import { SIMPLIFIED_ONLY_GLYPHS } from '../test/zh-tw-glyphs';
 import {
   cleanupMounted,
@@ -211,6 +211,14 @@ describe('chat-noise-mode i18n parity & transcript stubs', () => {
       if (typeof value !== 'string') continue;
       expect(value).not.toMatch(SIMPLIFIED_ONLY_GLYPHS);
     }
+  });
+
+  it('wires the Japanese chat noise labels into the translator', () => {
+    const t = getTranslator('ja');
+    expect(t('settings.label.ui.chatNoiseMode')).toBe(
+      'チャット内のツール呼び出し',
+    );
+    expect(t('settings.option.ui.chatNoiseMode.zen')).toBe('Zen');
   });
 
   it('exports empty message catalogs and passthrough filter in transcript stubs', () => {
