@@ -5,7 +5,14 @@
  */
 
 import { createHash } from 'node:crypto';
-import { mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import {
+  mkdir,
+  mkdtemp,
+  realpath,
+  rm,
+  symlink,
+  writeFile,
+} from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { expect, it, vi } from 'vitest';
@@ -105,6 +112,11 @@ it('refuses untrusted files, symlinks, traversal, executables and same-size repl
         new AbortController().signal,
       );
     expect(await check(item.workspacePath)).toBe(file);
+    await mkdir(path.join(root, '..reports'));
+    const report = path.join(root, '..reports', 'out.mp4');
+    await writeFile(report, 'test');
+    expect(await check('..reports/out.mp4')).toBe(report);
+    expect(await check('../out.mp4')).toBeUndefined();
     expect(await check(item.workspacePath, false)).toBeUndefined();
     if (process.platform !== 'win32') {
       await symlink(file, path.join(root, 'link.mp4'));

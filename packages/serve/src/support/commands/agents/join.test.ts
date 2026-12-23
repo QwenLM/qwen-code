@@ -372,6 +372,30 @@ it('reports the daemon’s refusal and a malformed link', async () => {
   expect(await runAgentsJoin({ link: 'not a link' }, value)).toBe(1);
 });
 
+it('advises a token only when the daemon asks for one', async () => {
+  const refusedWith = async (status: number, body: object) => {
+    const { value, err } = deps({
+      fetch: vi.fn(async () =>
+        Response.json(body, { status }),
+      ) as unknown as typeof fetch,
+    });
+    expect(
+      await runAgentsJoin({ link: 'https://hub.example/join/ws_1' }, value),
+    ).toBe(1);
+    return err.join('\n');
+  };
+
+  expect(await refusedWith(401, { error: 'Unauthorized' })).toContain(
+    'pass --token',
+  );
+  const untrusted = await refusedWith(403, {
+    error: 'Workspace is not trusted.',
+    code: 'untrusted_workspace',
+  });
+  expect(untrusted).toContain('Join failed (403): Workspace is not trusted.');
+  expect(untrusted).not.toContain('--token');
+});
+
 function fakeTty(isTTY = true) {
   const emitter = new EventEmitter();
   const modes: boolean[] = [];

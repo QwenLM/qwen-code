@@ -78,6 +78,7 @@ const SETTING_KEYS = {
   'setting:worktree-retention': 'worktree.maxRetained',
   'setting:worktree-clean-archived': 'worktree.cleanArchived',
   'setting:session-workflow': 'experimental.sessionWorkflow',
+  'setting:goal-stages': 'experimental.goalStages',
   'setting:generated-ui': 'experimental.generatedUi',
   'setting:scheduled-tasks': 'experimental.cron',
   'setting:session-writer-lease': 'experimental.sessionWriterLease',

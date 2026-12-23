@@ -332,6 +332,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
     standing: 'managed',
     evidence: 'surface:SESSION_DELETE',
   },
+  session_delete_include_children: NO_MANAGED_EQUIVALENT(
+    'Managed lifecycle deletion coordinates hosted child runs automatically rather than via a client includeChildren switch',
+  ),
   session_storage_conflict_repair: NO_MANAGED_EQUIVALENT(
     'durable store owns storage conflicts',
   ),

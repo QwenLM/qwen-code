@@ -607,6 +607,7 @@ const DaemonSessionTranscriptViewport = forwardRef<
               store={viewport.store}
               follow={navigationVisible ? follow : undefined}
               onSelect={selectTurn}
+              visible={navigationVisible}
             />
           </div>
         </>

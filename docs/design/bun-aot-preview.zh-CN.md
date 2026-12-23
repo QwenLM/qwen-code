@@ -12,7 +12,7 @@
 
 ## 安装与更新
 
-解压到独立目录，直接调用其 `bin/qwen`。替换前检查平台、发行包类型、摘要、版本、解释器和可执行文件。保留上一版目录供回滚，保持默认入口、Shell 配置和 npm 安装不变。退出试用时调用原有 Node 版命令。
+解压到独立目录，直接调用其 `bin/qwen`。自动更新检查与 `bin/qwen update` 仅查询隔离的 GitHub Releases 源，只筛选非草稿且同时包含对应 `qwen-code-<target>-bun-aot-preview.tar.gz` 与 `SHA256SUMS` 资产的 `bun-aot-preview-v<version>[-r<revision>]` 发布，不读取 npm dist-tag，也不访问阿里云 OSS（`sync-release-to-oss.yml` 继续与稳定版 `v*` 隔离）。若最高语义版本存在多个修订标签，发现逻辑选择最高的 `-r<revision>` 标签，并将其透传至 `qwen update`、`/update`、重启更新、后台自动更新及 `qwen serve` 守护进程自更新；在 AOT 安装上，显式 `--target-version` 同时支持具体版本号或完整的 `bun-aot-preview-v<version>[-r<revision>]` 标签。替换前检查平台、发行包类型、摘要、版本、解释器和可执行文件。保留上一版目录供回滚，保持默认入口、Shell 配置和 npm 安装不变。退出试用时调用原有 Node 版命令。
 
 ## 验收与待办
 
