@@ -408,8 +408,6 @@ const allowOnce = () => ({
             } catch (error) {
               send({ id, error: { code: -32000, message: String(error) } });
             }
-          } else if (method === 'craft/claimTodoStopGuardContinuation') {
-            send({ id, result: { claimed: true, hasQueuedPrompt: false } });
           } else if (method === 'craft/drainMidTurnQueue') {
             send({ id, result: { messages: [], hasQueuedPrompt: false } });
           } else if (method === 'fs/write_text_file') {
@@ -843,36 +841,6 @@ const allowOnce = () => ({
             ].join('\n'),
           ),
         reply: (messages) => ({ content: `Reply ${userTurns(messages)}.` }),
-      },
-      {
-        name: 'the Todo Stop Guard continuing past unfinished todos',
-        prompts: ['Plan it, then stop.'],
-        requests: 4,
-        rounds: 2,
-        settings: {
-          experimental: { todoStopGuard: true },
-          tools: { todoWrite: { enabled: true } },
-        },
-        reply: (messages) =>
-          toolResults(messages) === 0
-            ? {
-                toolCalls: [
-                  fakeToolCall(
-                    'todo_write',
-                    {
-                      todos: [
-                        {
-                          id: '1',
-                          content: 'finish the task',
-                          status: 'pending',
-                        },
-                      ],
-                    },
-                    'call_todo',
-                  ),
-                ],
-              }
-            : { content: `Reply ${userTurns(messages)}.` },
       },
       {
         name: 'a Stop hook that blocks up to the cap',
