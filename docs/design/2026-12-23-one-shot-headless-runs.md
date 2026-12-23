@@ -190,7 +190,9 @@ Cost: a run that starts a server in the background and leaves it running ends up
 
 ### Which replies are printed
 
-With text output, the run prints every reply of the model when that turn ends. Today it prints only the last one, after all waiting. If the model answers and then remarks on a background task that finished, the answer itself is lost, and longer waiting makes this common. A run without background work has one reply, so nothing changes for it. With background work, a script that captures the output gets several replies, one per turn.
+With text output and no `--json-schema`, the run prints each reply as soon as its turn ends. Today it prints only the last one, after all waiting. If the model answers and then remarks on a background task that finished, the answer itself is lost, and longer waiting makes this common. A run without background work has one reply, so nothing changes for it. With background work, a script that captures the output gets several replies, one per turn.
+
+With `--json-schema`, text output reserves stdout for a single validated JSON value and a trailing newline. Intermediate replies stay off stdout, even while the run waits for a background task. On failure stdout stays empty.
 
 In JSON and stream-JSON output, `result` stays the last reply; the earlier ones are in the messages, as today.
 
@@ -251,7 +253,7 @@ Each item is one pull request.
 1. Check 1: stop treating `git remote show`, `printenv`, `ps e` and `awk` with `ENVIRON` as read-only, ask when words follow a redirection, and accept `/dev/null`. This fixes #14359 and #16856. The open pull requests #14360 and #16870 already cover `git remote show` and the words behind a redirection, so this item adds the rest after them. `/dev/null` must not be accepted earlier, or `git 2>/dev/null push` would run without approval.
 2. Checks 2 and 3.
 3. Endings: a result for every ending, 143 for SIGTERM, 42 for a missing prompt, and the line for a run without text. #15358, #16525 and #16655 already work on the turn limit (#15325); this item builds on the one that lands.
-4. Print every reply in text output.
+4. Print every reply in text output unless `--json-schema` is set.
 5. Wait for background Shell commands.
 6. Ask the `PermissionRequest` hook in one-shot runs.
 7. In one-shot runs, let in-process subagents inherit the run's mode and start without approval. Keep launch approval for external executors, allow text-only skills and limit Auto-Edit to file edits.
@@ -296,7 +298,8 @@ The release notes must mention all items except 1: 3, 4, 7, 8 and 11 can break e
 - A Monitor that prints for 30 seconds is followed to the end, and the last reply is the result. A silent one ends at its silence timeout, and one that never stops ends after 10 minutes.
 - A background command that writes a file after the model's answer finishes, and the model gets its notice.
 - When a task is stopped at the limit, stderr names it. A background agent that needs longer than 10 minutes is not stopped.
-- With text output, a run whose model answers, waits for a background agent and answers again prints both replies, the first one before the wait ends. With JSON output `result` is the second reply, and both are among the messages.
+- With text output and no `--json-schema`, a run whose model answers, waits for a background agent and answers again prints both replies, the first one before the wait ends. With JSON output `result` is the second reply, and both are among the messages.
+- With `--json-schema` and text output, the model first says `Monitor launched.` and calls `structured_output` after a notification. On success stdout contains exactly the validated JSON value and a newline. If the run fails to produce a valid result, stdout is empty in spite of the first reply.
 - `qwen -p "/loop 1m ..."` without rules repeats until it is stopped. A `cron_create` call of the model without `/loop` is declined in Ask Permissions.
 - Ctrl-C and `--max-wall-time` end the wait at once and leave no process behind.
 - With JSON and stream-JSON output, a run that reaches the turn limit or `--max-wall-time`, or receives SIGINT or SIGTERM, ends with exactly one `result` with `is_error: true`, and exits with 53, 55, 130 and 143. This holds while the model answers, while a tool runs and while the run waits for a task.
