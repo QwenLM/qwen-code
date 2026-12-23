@@ -390,7 +390,7 @@ export async function hasBlockingHostedCleanupDebt(
   const sequence = session.authority.committedSequence;
   const latest = new Map(
     session.authority
-      .eventsInSequenceRange(1, sequence)
+      .turnEvents(sequence)
       .filter((event) => event.kind === 'hosted.cleanup')
       .map((event) => [event.payload['cleanupId'], event]),
   );

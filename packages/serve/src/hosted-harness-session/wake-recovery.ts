@@ -120,10 +120,7 @@ export function acceptedInputSequence(
 ): number | undefined {
   const authority = session.managed.authority;
   let sequence: number | undefined;
-  for (const event of authority.eventsInSequenceRange(
-    1,
-    authority.committedSequence,
-  )) {
+  for (const event of authority.turnEvents(authority.committedSequence)) {
     if (
       event.kind === 'input.accepted' &&
       event.payload['inputId'] === promptId
@@ -139,7 +136,7 @@ export function unansweredPrompts(
 ): Set<string> {
   const authority = session.managed.authority;
   return excludedHostedPrompts(
-    authority.eventsInSequenceRange(1, authority.committedSequence),
+    authority.turnEvents(authority.committedSequence),
     records,
   );
 }
@@ -683,7 +680,7 @@ export function unsettledInputsThrough(
 ): Set<string> {
   const accepted = new Set<string>();
   const authority = session.managed.authority;
-  for (const event of authority.eventsInSequenceRange(1, throughSequence)) {
+  for (const event of authority.turnEvents(throughSequence)) {
     if (event.kind === 'input.accepted' && !isWakeOwnedInput(event))
       accepted.add(event.payload['turnId'] as string);
     if (event.kind === 'turn.settled')

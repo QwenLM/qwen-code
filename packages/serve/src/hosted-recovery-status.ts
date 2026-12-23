@@ -50,7 +50,7 @@ export async function inspectHostedRecovery(
 ): Promise<HostedRecoveryStatus> {
   const authority = session.managed.authority;
   const sequence = authority.committedSequence;
-  const events = authority.eventsInSequenceRange(1, sequence);
+  const events = authority.turnEvents(sequence);
   const pending = new Set<string>();
   const accepted = new Set<string>();
   const settled = new Map<string, number>();

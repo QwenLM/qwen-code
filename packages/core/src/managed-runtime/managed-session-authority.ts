@@ -96,6 +96,7 @@ import {
   type ManagedSessionSubject,
 } from './managed-session-records.js';
 import { readManagedBranchCheckpoint } from './managed-session-resources.js';
+import { ManagedSessionEventLog } from './managed-session-event-log.js';
 import {
   MANAGED_SESSION_DEFAULT_MAX_ORDINARY_TRANSACTIONS,
   evictManagedSessionJournal,
@@ -609,7 +610,7 @@ export class LocalManagedSessionAuthority {
     private readonly version: string,
     private readonly now: () => number,
     private readonly header: ManagedSessionHeader,
-    private readonly events: ManagedSessionEvent[],
+    initialEvents: readonly ManagedSessionEvent[],
     private readonly transactions: Map<
       string,
       ManagedSessionCommittedTransaction
@@ -629,6 +630,17 @@ export class LocalManagedSessionAuthority {
     this.canEvictOrdinaryTransactions = journal.lookupTransaction !== undefined;
     this.maxOrdinaryTransactions = Math.max(0, maxOrdinaryTransactions);
     this.recentDeltas = recentDeltaCache;
+    const intern = this.eventInterner;
+    this.log = new ManagedSessionEventLog((event) => {
+      const restored = event as {
+        -readonly [K in keyof ManagedSessionEvent]: ManagedSessionEvent[K];
+      };
+      restored.sessionKey = intern.sessionKey(event.sessionKey);
+      if (event.subject !== undefined)
+        restored.subject = intern.subject(event.subject);
+      return restored;
+    }, this.canEvictDeltas);
+    for (const event of initialEvents) this.log.push(event);
   }
 
   private writeFailure: Error | undefined;
@@ -660,7 +672,7 @@ export class LocalManagedSessionAuthority {
   private recoveryBlocked = false;
   private queue: Promise<unknown> = Promise.resolve();
   private retirementPreparation?: Promise<readonly unknown[]>;
-  private readonly eventIds = new Map<string, ManagedSessionEvent>();
+  private readonly log: ManagedSessionEventLog;
   private readonly latestByKind = new Map<
     ManagedSessionEventKind,
     ManagedSessionEvent
@@ -794,7 +806,7 @@ export class LocalManagedSessionAuthority {
     return (
       this.compactedThrough > 0 ||
       this.hasEvictedDeltas ||
-      this.events.some((event) => event.kind !== 'activation.changed')
+      this.log.all().some((event) => event.kind !== 'activation.changed')
     );
   }
 
@@ -1002,7 +1014,6 @@ export class LocalManagedSessionAuthority {
     }
     const branches = await authority.validateRecoveryFacts(initialEvents);
     for (const event of initialEvents) {
-      authority.eventIds.set(event.eventId, event);
       if (event.kind === 'domain.committed') {
         authority.recordDomainEvent(event);
       }
@@ -1010,6 +1021,7 @@ export class LocalManagedSessionAuthority {
       authority.indexCommittedEvent(event);
     }
     await authority.rebuildExtensionRecords();
+    authority.sealSettledEvents();
     if (options.retainVerifiedResources !== true)
       authority.verifiedResources.clear();
     return authority;
@@ -1096,11 +1108,11 @@ export class LocalManagedSessionAuthority {
   }
 
   hasCommittedEvent(eventId: string): boolean {
-    return this.eventIds.has(eventId);
+    return this.log.byId(eventId) !== undefined;
   }
 
   committedEvent(eventId: string): ManagedSessionEvent | undefined {
-    return this.eventIds.get(eventId);
+    return this.log.byId(eventId);
   }
 
   /**
@@ -1156,28 +1168,9 @@ export class LocalManagedSessionAuthority {
     return ids;
   }
 
-  private lowerBoundSequence(targetSequence: number): number {
-    let lo = 0;
-    let hi = this.events.length;
-    while (lo < hi) {
-      const mid = (lo + hi) >> 1;
-      if (this.events[mid]!.sequence < targetSequence) {
-        lo = mid + 1;
-      } else {
-        hi = mid;
-      }
-    }
-    return lo;
-  }
-
   private eventAtSequence(sequence: number): ManagedSessionEvent | undefined {
     if (sequence < 1 || sequence > this.committed) return undefined;
-    if (!this.hasEvictedDeltas) {
-      return this.events[sequence - 1];
-    }
-    const index = this.lowerBoundSequence(sequence);
-    const event = this.events[index];
-    return event?.sequence === sequence ? event : undefined;
+    return this.log.range(sequence, sequence)[0];
   }
 
   /**
@@ -1197,12 +1190,15 @@ export class LocalManagedSessionAuthority {
     const startSeq = Math.max(1, Math.ceil(fromSequence));
     const endSeq = Math.floor(toSequence);
     if (startSeq > endSeq) return [];
-    if (!this.hasEvictedDeltas) {
-      return this.events.slice(startSeq - 1, endSeq);
-    }
-    const lo = this.lowerBoundSequence(startSeq);
-    const hi = this.lowerBoundSequence(endSeq + 1);
-    return this.events.slice(lo, hi);
+    return this.log.range(startSeq, endSeq);
+  }
+
+  /**
+   * PROTOTYPE: the committed prefix as a Turn reads it. Old events carry only
+   * the payload fields those readers use, and other kinds may be missing.
+   */
+  turnEvents(throughSequence: number): readonly ManagedSessionEvent[] {
+    return this.log.turnView(throughSequence);
   }
 
   /**
@@ -1221,15 +1217,8 @@ export class LocalManagedSessionAuthority {
       throw new ManagedSessionRecordError('readEvents limit must be positive.');
     }
     const startSeq = Math.max(1, (Math.floor(after) || 0) + 1);
-    const start = !this.hasEvictedDeltas
-      ? startSeq - 1
-      : this.lowerBoundSequence(startSeq);
-    const out: ManagedSessionEvent[] = [];
-    for (let index = start; index < this.events.length; index++) {
-      out.push(this.events[index]!);
-      if (out.length === limit) break;
-    }
-    return out;
+    const events = this.log.range(startSeq, Number.MAX_SAFE_INTEGER);
+    return Number.isInteger(limit) ? events.slice(0, limit) : events;
   }
 
   /**
@@ -1251,13 +1240,8 @@ export class LocalManagedSessionAuthority {
     const startSeq = Math.max(1, (Math.floor(after) || 0) + 1);
     const endSeq = Math.min(this.committed, startSeq + limit - 1);
     if (startSeq > endSeq) return [];
-    if (!this.hasEvictedDeltas) {
-      return this.events.slice(startSeq - 1, endSeq);
-    }
     const expectedCount = endSeq - startSeq + 1;
-    const lo = this.lowerBoundSequence(startSeq);
-    const hi = this.lowerBoundSequence(endSeq + 1);
-    const inMemory = this.events.slice(lo, hi);
+    const inMemory = this.log.range(startSeq, endSeq);
     if (inMemory.length === expectedCount) return inMemory;
     const merged: ManagedSessionEvent[] = [];
     let memIdx = 0;
@@ -2282,7 +2266,7 @@ export class LocalManagedSessionAuthority {
         preflight.forEach((event, index) => {
           const parsed = parseManagedSessionEvent(event);
           assertManagedSessionEventActor(parsed, INPUT_ACTORS[index]!.class);
-          if (this.eventIds.has(parsed.eventId)) {
+          if (this.log.byId(parsed.eventId) !== undefined) {
             throw new ManagedSessionConflictError(
               `event id ${parsed.eventId} is already committed.`,
             );
@@ -2315,14 +2299,15 @@ export class LocalManagedSessionAuthority {
           );
         if (maintenance.phase === 'admitted') {
           const settled = new Set(
-            this.events
+            this.log
+              .all()
               .filter((event) => event.kind === 'turn.settled')
               .map((event) => event.payload['turnId']),
           );
           const now = this.now();
           if (
             maintenance.historyCutSequence > this.committed ||
-            this.events.some(
+            this.log.all().some(
               (event) =>
                 (event.kind === 'message.committed' &&
                   event.sequence > maintenance.historyCutSequence) ||
@@ -3545,13 +3530,15 @@ export class LocalManagedSessionAuthority {
    * the log or its resources are corrupt, and opening fails.
    */
   private async rebuildExtensionRecords(): Promise<void> {
-    const events = this.events.filter(
-      (event) =>
-        event.kind === 'domain.committed' &&
-        MANAGED_EXTENSION_RECORD_BODIES[
-          event.payload['domain'] as ManagedSessionDomain
-        ] !== undefined,
-    );
+    const events = this.log
+      .all()
+      .filter(
+        (event) =>
+          event.kind === 'domain.committed' &&
+          MANAGED_EXTENSION_RECORD_BODIES[
+            event.payload['domain'] as ManagedSessionDomain
+          ] !== undefined,
+      );
     if (events.length > 0 && this.resources === undefined) {
       throw new ManagedSessionRecordError(
         'a resource store is required to read Stage H records.',
@@ -3900,7 +3887,7 @@ export class LocalManagedSessionAuthority {
     if (
       this.hasEvictedTransactions &&
       this.journal.lookupTransaction !== undefined &&
-      parsedEvents.some((event) => this.eventIds.has(event.eventId))
+      parsedEvents.some((event) => this.log.byId(event.eventId) !== undefined)
     ) {
       const lookedUp = await this.journal.lookupTransaction(
         command.operation,
@@ -3981,7 +3968,7 @@ export class LocalManagedSessionAuthority {
           `event id ${event.eventId} is reserved for Stage H records.`,
         );
       }
-      if (this.eventIds.has(event.eventId)) {
+      if (this.log.byId(event.eventId) !== undefined) {
         throw new ManagedSessionConflictError(
           `event id ${event.eventId} is already committed.`,
         );
@@ -4098,8 +4085,7 @@ export class LocalManagedSessionAuthority {
   ): ManagedSessionCommitReceipt {
     this.lastRecordUuid = lastRecordUuid;
     for (const event of events) {
-      this.events.push(event);
-      this.eventIds.set(event.eventId, event);
+      this.log.push(event);
       this.indexCommittedEvent(event);
       if (event.kind === 'activation.changed') {
         this.activation = managedSessionActivationStateFrom(event);
@@ -4199,19 +4185,25 @@ export class LocalManagedSessionAuthority {
       }
     }
     extension?.apply();
+    this.sealSettledEvents();
     return receipt;
+  }
+
+  private sealSettledEvents(): void {
+    let before = Number.MAX_SAFE_INTEGER;
+    for (const list of this.unsettledDeltasByTurn.values()) {
+      if (list.length > 0) before = Math.min(before, list[0]!.event.sequence);
+    }
+    this.log.seal(before);
   }
 
   private evictSettledTurnDeltas(turnId: string): void {
     const settled = this.unsettledDeltasByTurn.get(turnId);
     if (settled === undefined || settled.length === 0) return;
     this.unsettledDeltasByTurn.delete(turnId);
-    const evictedSequences = new Set<number>();
     const evictedEvents: ManagedSessionEvent[] = [];
     for (const entry of settled) {
-      evictedSequences.add(entry.event.sequence);
       evictedEvents.push(entry.event);
-      this.eventIds.delete(entry.event.eventId);
       if (entry.commandKey !== undefined) {
         if (this.transactions.delete(entry.commandKey)) {
           this.hasEvictedTransactions = true;
@@ -4219,14 +4211,7 @@ export class LocalManagedSessionAuthority {
       }
     }
     this.recentDeltas.put(this, evictedEvents);
-    let write = this.lowerBoundSequence(evictedEvents[0]!.sequence);
-    for (let read = write; read < this.events.length; read++) {
-      const candidate = this.events[read]!;
-      if (!evictedSequences.has(candidate.sequence)) {
-        this.events[write++] = candidate;
-      }
-    }
-    this.events.length = write;
+    this.log.remove(evictedEvents);
     this.hasEvictedDeltas = true;
   }
 

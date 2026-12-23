@@ -827,10 +827,7 @@ export async function executeHostedTurn(
     async (modelScope) =>
       harness.run(async () => {
         const committedSequence = authority.committedSequence;
-        const turnEvents = authority.eventsInSequenceRange(
-          1,
-          committedSequence,
-        );
+        const turnEvents = authority.turnEvents(committedSequence);
         const { records: projected, modelRecords: rawModelRecords } =
           await session.managed.sink.projectTurnRecords(
             committedSequence,
