@@ -176,6 +176,47 @@ it('neutralizes native clipboard selections and drops rich HTML', () => {
   selection.removeAllRanges();
 });
 
+it.each(['root', 'composed'])(
+  'protects a native copy inside a shadow host (%s selection)',
+  (mode) => {
+    const shadow = document.createElement('div').attachShadow({ mode: 'open' });
+    shadow.append(host);
+    render(replay(wire));
+    const cell = host.querySelectorAll('td')[2]!;
+    const text = cell.querySelector('bdi')!.firstChild!;
+    const selection = document.getSelection()!;
+    expect(selection.isCollapsed).toBe(true);
+    if (mode === 'root') {
+      Object.defineProperty(shadow, 'getSelection', {
+        value: () => ({
+          anchorNode: text,
+          focusNode: text,
+          isCollapsed: false,
+          toString: () => text.textContent,
+        }),
+      });
+    } else {
+      const range = document.createRange();
+      range.selectNodeContents(text);
+      vi.spyOn(document, 'getSelection').mockReturnValue({
+        isCollapsed: true,
+        getComposedRanges: () => [range],
+        toString: () => text.textContent,
+      } as unknown as Selection);
+    }
+    try {
+      const setData = vi.fn();
+      const event = new Event('copy', { bubbles: true, cancelable: true });
+      Object.defineProperty(event, 'clipboardData', { value: { setData } });
+      cell.dispatchEvent(event);
+      expect(event.defaultPrevented).toBe(true);
+      expect(setData).toHaveBeenCalledExactlyOnceWith('text/plain', "'=1+1");
+    } finally {
+      vi.restoreAllMocks();
+    }
+  },
+);
+
 it('keeps an existing MCP App in control even with a marked text block', () => {
   render({
     ...replay(wire),

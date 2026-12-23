@@ -140,12 +140,28 @@ export function DataResultCard({
         aria-label={labels[view]}
         onCopy={(event) => {
           if (view !== 'rows' && !fields) return;
-          const selection = event.currentTarget.ownerDocument.getSelection();
+          const region = event.currentTarget;
+          // A shadow host can retarget both document selection ends to BODY.
+          const root = region.getRootNode() as Node & {
+            getSelection?(): Selection | null;
+          };
+          const selection =
+            root.getSelection?.() ?? region.ownerDocument.getSelection();
+          if (!selection) return;
+          const range =
+            root instanceof ShadowRoot
+              ? (
+                  selection as Selection & {
+                    getComposedRanges?(options: {
+                      shadowRoots: ShadowRoot[];
+                    }): StaticRange[];
+                  }
+                ).getComposedRanges?.({ shadowRoots: [root] })[0]
+              : undefined;
           if (
-            !selection ||
-            selection.isCollapsed ||
-            !event.currentTarget.contains(selection.anchorNode) ||
-            !event.currentTarget.contains(selection.focusNode)
+            (range?.collapsed ?? selection.isCollapsed) ||
+            !region.contains(range?.startContainer ?? selection.anchorNode) ||
+            !region.contains(range?.endContainer ?? selection.focusNode)
           )
             return;
           event.preventDefault();
