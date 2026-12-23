@@ -73,7 +73,7 @@ describe('Managed Agent gate scope', () => {
   it.each([
     'packages/acp-bridge/src/session/session-control-plane.ts',
     'packages/serve/src/support/runtime/workspace-remember-errors.ts',
-    'packages/cli/src/serve/server.ts',
+    'packages/serve/src/server.ts',
     'packages/cli/src/commands/serve.ts',
     'packages/core/src/managed-runtime/runtime.ts',
     'scripts/run-java-daemon-sdk-e2e.ts',
@@ -127,7 +127,7 @@ describe('Managed Agent gate scope', () => {
         encoding: 'utf8',
       }).stdout;
     expect(run('docs/a.md\0packages/sdk-java/x\0')).toBe('java\n');
-    expect(run('packages/sdk-java/x\0packages/cli/src/serve/server.ts\0')).toBe(
+    expect(run('packages/sdk-java/x\0packages/serve/src/server.ts\0')).toBe(
       'both\n',
     );
     expect(run('docs/a.md\0')).toBe('none\n');
