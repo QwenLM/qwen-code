@@ -131,4 +131,4 @@ Qwen Live 在所有平台上都通过 Web Shell 运行：浏览器标签页充�
 | [守护进程下的渠道](./qwen-serve-channels.zh-CN.md)           | 将消息渠道作为守护进程托管的工作进程运行                                     |
 | [配置参考](./qwen-serve-config.zh-CN.md)                     | 所有 `qwen serve` 参数、容量和负载限制、截止时间、防护措施、存储位置         |
 
-要构建客户端，请参阅 [DaemonClient TypeScript 快速入门](../developers/examples/daemon-client-quickstart.md)和 [HTTP 协议参考](../developers/qwen-serve-protocol.md)。桥接代码位于 `packages/cli/src/serve/`；SDK 客户端位于 `packages/sdk-typescript/src/daemon/`。
+要构建客户端，请参阅 [DaemonClient TypeScript 快速入门](../developers/examples/daemon-client-quickstart.md)和 [HTTP 协议参考](../developers/qwen-serve-protocol.md)。桥接代码位于 `packages/serve/src/`；SDK 客户端位于 `packages/sdk-typescript/src/daemon/`。

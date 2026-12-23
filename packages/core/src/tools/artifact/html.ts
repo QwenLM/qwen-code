@@ -7,17 +7,32 @@
 /**
  * Pure helpers for the Artifact tool: validate a self-contained HTML document
  * or body-only fragment has no external dependencies, normalize/wrap it with
- * our security CSP, and sanitize the title. No I/O — kept side-effect free so
- * it is trivially unit-testable and reused by every publisher backend.
+ * a meta-enforceable security CSP, and sanitize the title. No I/O — kept
+ * side-effect free so it is trivially unit-testable and reused by every
+ * publisher backend.
  */
 
 /** Upload/byte ceiling for a published artifact (mirrors CC's MAX_ARTIFACT_BYTES). */
 export const MAX_ARTIFACT_BYTES = 16 * 1024 * 1024; // 16 MB
 
-/** Strict browser CSP injected into every published artifact as a second no-egress guard. */
-const ARTIFACT_CSP =
-  "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; media-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'; sandbox allow-scripts;";
-const ARTIFACT_CSP_META = `<meta http-equiv="Content-Security-Policy" content="${ARTIFACT_CSP}">`;
+/**
+ * Meta-enforceable browser CSP injected into every published HTML artifact as
+ * a second no-egress guard. Per CSP3, `<meta http-equiv="Content-Security-Policy">`
+ * ignores `frame-ancestors` and `sandbox`, so standalone HTML files cannot
+ * enforce framing or origin isolation on their own.
+ */
+export const ARTIFACT_META_CSP =
+  "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; media-src data:; connect-src 'none'; form-action 'none'; base-uri 'none';";
+
+/**
+ * Hosting-level CSP header value for HTTP hosts serving published artifacts.
+ * Adds `frame-ancestors 'none'` and `sandbox allow-scripts`, which only take
+ * effect in an HTTP `Content-Security-Policy` response header. Web Shell's
+ * saved preview enforces its own sandboxed iframe boundary instead.
+ */
+export const ARTIFACT_HOST_CSP_HEADER = `${ARTIFACT_META_CSP} frame-ancestors 'none'; sandbox allow-scripts;`;
+
+const ARTIFACT_CSP_META = `<meta http-equiv="Content-Security-Policy" content="${ARTIFACT_META_CSP}">`;
 
 /** Minimal CSS reset injected into bare body-only fragments so they look sane. */
 const CSS_RESET = `*,*::before,*::after{box-sizing:border-box}
@@ -319,13 +334,17 @@ const MAX_PREAMBLE_BYTES = 900;
  * Prepares a self-contained HTML document or body-only fragment for publishing.
  *
  * - Body-only fragments are wrapped in a complete, responsive HTML document
- *   with the given title, strict CSP, and a baseline CSS reset.
+ *   with the given title, {@link ARTIFACT_META_CSP}, and a baseline CSS reset.
  * - Complete HTML documents keep their own markup and styling (no CSS reset),
- *   while always receiving `<meta charset="utf-8">` and the strict CSP meta
- *   tag at the start of `<head>` within the 1024-byte HTML5 charset prescan
- *   window (synthesizing `<!doctype html>`, `<head>`, or `<title>` only when
- *   absent, and failing closed to the fragment wrapper if the preamble carries
- *   an ESC byte or exceeds {@link MAX_PREAMBLE_BYTES}).
+ *   while always receiving `<meta charset="utf-8">` and the
+ *   {@link ARTIFACT_META_CSP} meta tag at the start of `<head>` within the
+ *   1024-byte HTML5 charset prescan window (synthesizing `<!doctype html>`,
+ *   `<head>`, or `<title>` only when absent, and failing closed to the
+ *   fragment wrapper if the preamble carries an ESC byte or exceeds
+ *   {@link MAX_PREAMBLE_BYTES}).
+ * - Framing (`frame-ancestors`) and origin sandboxing (`sandbox`) are ignored
+ *   in `<meta>` per CSP3 and must be provided by an HTTP host
+ *   ({@link ARTIFACT_HOST_CSP_HEADER}) or by Web Shell's preview iframe.
  */
 export function wrapArtifactHtml(
   content: string,
