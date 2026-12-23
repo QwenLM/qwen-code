@@ -314,7 +314,7 @@ printf '%s\\n' 'Setup (optional) source ./Dockerfile before continuing'
       [
         'indented case-arm source',
         'entry.sh',
-        '#!/bin/sh\ncase "$1" in\n  prod|stage) . ./helper ;;\nesac\n',
+        '#!/bin/sh\ncase "$1" in\n  prod | stage) . ./helper ;;\nesac\n',
       ],
     ])(
       'escalates when an extensionless helper is referenced via %s',
