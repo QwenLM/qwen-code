@@ -922,8 +922,8 @@ jobs:
           path: '.qwen-build-cache'
           key: '${{ steps.build_key.outputs.key }}'
 
-      # Vitest reads the CLI and core tests from source. Keep their compiled
-      # copies and incremental compiler state in the build cache only.
+      # Vitest reads the CLI, core and serve tests from source. Keep their
+      # compiled copies and incremental compiler state in the build cache only.
       - name: 'Archive the built tree'
         if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && steps.ci_profile.outputs.ci_profile == 'full' }}"
         timeout-minutes: 8
@@ -931,7 +931,7 @@ jobs:
           artifact="${RUNNER_TEMP}/unit-test-tree.tar.xz"
           node scripts/ci-build-cache.mjs paths |
             XZ_OPT='-3 -T2' tar --exclude='*.tsbuildinfo' \
-              --exclude=packages/{cli,core}/dist/src/'*.test.'{js,js.map,d.ts,d.ts.map} \
+              --exclude=packages/{cli/dist/src,core/dist/src,serve/dist}/'*.test.'{js,js.map,d.ts,d.ts.map} \
               --null -T - -cJf "$artifact"
           du -h "$artifact"
 

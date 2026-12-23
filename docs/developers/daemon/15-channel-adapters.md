@@ -187,7 +187,7 @@ Stored startup names must be non-empty, have no leading or trailing whitespace, 
 
 An invalid startup field or a validation or lease error before workers start skips the automatic restore and logs its `serve.channels` source without discarding unrelated settings. After a worker startup fails, the daemon continues only if cleanup succeeds. A settings-driven restore is enqueued on the control lane and settles in the background, so runtime readiness is published before adapters connect and the global runtime startup timeout does not bound it; the supervisor's own `startupTimeoutMs` still does. Unconfirmed worker stops follow the existing startup-failure path, and the service lease stays held while worker termination is unconfirmed. An explicit `--channel` boot keeps the synchronous path and the global runtime startup timeout. Inspect the daemon log for skipped or failed restore attempts.
 
-The daemon reads channel settings from `settings.json` when each worker starts (`packages/cli/src/commands/channel/daemon-worker.ts` → `loadSettings` → `loadChannelsConfig`). `POST /workspace/channel/reload` re-reads those settings and force-reconciles the committed selection. All lifecycle mutations share one FIFO lane. Unchanged workspace groups survive ordinary selection replacement; changed groups stop and start sequentially while the serve-owned PID lease remains held.
+The daemon reads channel settings from `settings.json` when each worker starts (`packages/serve/src/support/commands/channel/daemon-worker.ts` → `loadSettings` → `loadChannelsConfig`). `POST /workspace/channel/reload` re-reads those settings and force-reconciles the committed selection. All lifecycle mutations share one FIFO lane. Unchanged workspace groups survive ordinary selection replacement; changed groups stop and start sequentially while the serve-owned PID lease remains held.
 
 If a replacement fails, newly started workers are stopped and old workers are restored before the request returns. A supervisor that cannot observe exit after SIGTERM and SIGKILL retains its child reference and fails stop; the manager keeps the PID lease and never starts a second worker. Webhook configuration and routing change only when selection commit succeeds. Runtime selections are process-local and disappear on daemon restart.
 
@@ -229,10 +229,10 @@ Channel-specific keys layer on top (DingTalk: `streamCredentials`; WeChat: `ilin
 - `packages/channels/base/src/DaemonChannelBridge.ts`
 - `packages/channels/base/src/ChannelBase.ts`
 - `packages/channels/base/src/types.ts`
-- `packages/cli/src/serve/channel-worker-manager.ts` (selection lifecycle + serialization)
-- `packages/cli/src/serve/channel-worker-group.ts` (workspace-differential reconcile)
-- `packages/cli/src/serve/channel-worker-supervisor.ts` (child supervision)
-- `packages/cli/src/serve/routes/workspace-channel-control.ts` (GET/PUT/DELETE/reload resource)
+- `packages/serve/src/channel-worker-manager.ts` (selection lifecycle + serialization)
+- `packages/serve/src/channel-worker-group.ts` (workspace-differential reconcile)
+- `packages/serve/src/channel-worker-supervisor.ts` (child supervision)
+- `packages/serve/src/routes/workspace-channel-control.ts` (GET/PUT/DELETE/reload resource)
 - `packages/channels/dingtalk/src/DingtalkAdapter.ts`
 - `packages/channels/weixin/src/WeixinAdapter.ts`
 - `packages/channels/telegram/src/TelegramAdapter.ts`

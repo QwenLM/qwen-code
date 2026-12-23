@@ -39,6 +39,7 @@ import { GlobTool } from './glob.js';
 import { GetContextRemainingTool } from './get-context-remaining.js';
 import { GrepTool } from './grep.js';
 import { ImageGenTool } from './image-gen.js';
+import { VideoGenTool } from './video-gen.js';
 import { ListAgentsTool } from './list-agents.js';
 import { LoopWakeupTool } from './loop-wakeup.js';
 import { LSTool } from './ls.js';
@@ -191,6 +192,7 @@ const RESIDENT: ReadonlyArray<[name: string, build: Build, budget: number]> = [
 const DEFERRED: ReadonlyArray<[name: string, build: Build]> = [
   ['get_goal', (c) => new GetGoalTool(c)],
   ['image_gen', (c) => new ImageGenTool(c)],
+  ['video_gen', (c) => new VideoGenTool(c)],
   ['get_context_remaining', (c) => new GetContextRemainingTool(c)],
   ['list_agents', (c) => new ListAgentsTool(c)],
   ['propose_goal', (c) => new ProposeGoalTool(c)],

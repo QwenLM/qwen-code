@@ -16,6 +16,7 @@ import { TRAJECTORY_FILTER_MESSAGES_RU } from './trajectory/filter-messages.js';
 import { TRAJECTORY_WINDOW_MESSAGES_RU } from './trajectory/window-messages.js';
 import { VOICE_MESSAGES_RU } from './voice/messages.js';
 import { LIVE_MESSAGES_RU } from './live/messages.js';
+import { SHELL_MODE_MESSAGES_RU } from './components/composer/shell-mode-messages.js';
 import { MCP_APP_MESSAGES_RU } from './mcp-app/messages.js';
 import { COLLAB_MESSAGES_RU } from './components/workspace-agents/messages.js';
 import { SETTINGS_MESSAGES_RU } from './settings/messages.js';
@@ -54,6 +55,7 @@ import { MONITOR_MESSAGES_RU } from './components/monitor/monitor-messages.js';
 import { WORKTREE_LOCK_MESSAGES_RU } from './components/dialogs/worktree-lock-messages.js';
 import { LIVE_COMMAND_MESSAGES } from './components/messages/live-command-messages.js';
 import { TASK_OBSERVABILITY_MESSAGES_RU } from './components/tasks/task-observability-messages.js';
+import { PORTABLE_SESSION_MESSAGES_RU } from './components/dialogs/portable-session-messages.js';
 import { EVENT_INBOX_MESSAGES_RU } from './components/event-inbox/event-inbox-messages.js';
 import { CHANNELS_HUB_MESSAGES_RU } from './components/channels/channels-hub-messages.js';
 import { WORKSPACE_REMOVAL_MESSAGES_RU } from './components/workspaces/workspace-removal-messages.js';
@@ -88,6 +90,7 @@ export const RU: Messages = {
   ...READ_ALOUD_MESSAGES_RU,
   ...MCP_APP_MESSAGES_RU,
   ...VOICE_MESSAGES_RU,
+  ...SHELL_MODE_MESSAGES_RU,
   ...LIVE_MESSAGES_RU,
   ...COLLAB_MESSAGES_RU,
   ...SETTINGS_MESSAGES_RU,
@@ -131,6 +134,7 @@ export const RU: Messages = {
   ...WORKTREE_LOCK_MESSAGES_RU,
   ...LIVE_COMMAND_MESSAGES.ru,
   ...TASK_OBSERVABILITY_MESSAGES_RU,
+  ...PORTABLE_SESSION_MESSAGES_RU,
   ...EVENT_INBOX_MESSAGES_RU,
   ...CHANNELS_HUB_MESSAGES_RU,
   ...WORKSPACE_REMOVAL_MESSAGES_RU,

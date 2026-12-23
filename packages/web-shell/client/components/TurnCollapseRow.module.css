@@ -42,34 +42,87 @@
   line-height: 1.35;
 }
 
-.desktopSummaryTrigger {
-  display: inline-flex;
-  flex-wrap: wrap;
+.desktopPrimaryRow {
+  display: flex;
+  flex-wrap: nowrap;
   align-items: center;
-  row-gap: 3px;
+  column-gap: 12px;
+  width: 100%;
   min-width: 0;
-  max-width: 100%;
   min-height: 19px;
 }
 
-.desktopSummaryTrigger:has(> .desktopActions) {
+.desktopSummary {
+  display: inline-flex;
   flex-wrap: nowrap;
+  align-items: center;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 19px;
+  overflow: hidden;
+}
+
+.desktopSummary > .statusSegment {
+  flex-shrink: 0;
+  align-items: center;
 }
 
 .desktopActions {
-  color: color-mix(in srgb, currentColor 75%, var(--muted-foreground));
+  display: inline-flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  column-gap: 12px;
+  min-width: 0;
   overflow: hidden;
-  text-overflow: ellipsis;
+}
+
+.desktopActionsCompact {
+  column-gap: 10px;
+}
+
+.desktopStat {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
   white-space: nowrap;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12.5px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.35;
   font-variant-numeric: tabular-nums;
+  color: color-mix(in srgb, var(--muted-foreground) 32%, var(--foreground));
 }
 
-.desktopSummaryTrigger:focus-visible {
-  outline: 2px solid var(--ring);
-  outline-offset: 2px;
-  border-radius: 4px;
+.desktopSingleEdit {
+  flex-shrink: 1;
+  min-width: 0;
+  max-width: 100%;
 }
 
+.desktopMoreKinds {
+  flex-shrink: 0;
+  white-space: nowrap;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.35;
+  font-variant-numeric: tabular-nums;
+  color: color-mix(in srgb, var(--muted-foreground) 72%, var(--foreground));
+}
+
+.desktopMetrics {
+  margin-inline-start: auto;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  white-space: nowrap;
+}
+
+.desktopTokenMetric,
 .desktopDuration {
   flex-shrink: 0;
   white-space: nowrap;
@@ -158,16 +211,10 @@
 }
 
 .processedLabel:has(> .executionGroup[data-turn-stat='editedFiles']),
-.desktopSummaryTrigger:has(> .iconStat[data-turn-execution]),
 .narrowPrimaryMain:has(> .iconStat[data-turn-execution]):not(
     :has(> .narrowTokenMetric)
   ) {
   flex-wrap: nowrap;
-}
-
-.desktopSummaryTrigger:has(> .iconStat[data-turn-execution]) > .statusSegment,
-.desktopSummaryTrigger:has(> .iconStat[data-turn-execution]) > .itemSep {
-  flex-shrink: 0;
 }
 
 .executionGroup[data-turn-stat='editedFiles'] + .summaryMetrics {
@@ -190,6 +237,10 @@
   height: 12px;
   flex-shrink: 0;
   opacity: 0.7;
+}
+
+.desktopStat .iconStatSvg {
+  opacity: 0.65;
 }
 
 .iconStatCount {

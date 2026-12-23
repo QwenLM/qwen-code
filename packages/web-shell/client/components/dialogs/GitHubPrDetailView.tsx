@@ -99,8 +99,6 @@ type FilesLoadState =
 export interface GitHubPrDetailViewProps {
   pr: DaemonGitHubPullRequest;
   workspaceCwd: string;
-  gitCwd?: string;
-  gitSessionId?: string;
   repo?: string;
   now: number;
   onBack: () => void;
@@ -115,8 +113,6 @@ export interface GitHubPrDetailViewProps {
 export function GitHubPrDetailView({
   pr,
   workspaceCwd,
-  gitCwd,
-  gitSessionId,
   repo,
   now,
   onBack,
@@ -158,8 +154,8 @@ export function GitHubPrDetailView({
       .workspaceByCwd(workspaceCwd)
       .workspaceGitHubPullRequestFiles(
         pr.number,
-        gitCwd,
-        gitSessionId,
+        undefined,
+        undefined,
         ...(repo ? [repo] : []),
       )
       .then((res) => {
@@ -183,15 +179,7 @@ export function GitHubPrDetailView({
     return () => {
       cancelled = true;
     };
-  }, [
-    client,
-    workspaceCwd,
-    pr.number,
-    gitCwd,
-    gitSessionId,
-    repo,
-    reloadNonce,
-  ]);
+  }, [client, workspaceCwd, pr.number, repo, reloadNonce]);
 
   const hiddenCount =
     filesState.kind === 'ready' ? filesState.data.hiddenCount : 0;
@@ -325,8 +313,6 @@ export function GitHubPrDetailView({
                   title: liveDecision?.title ?? pr.title,
                   prState: liveDecision?.isDraft ? 'draft' : effectiveState,
                   workspaceCwd,
-                  gitCwd,
-                  gitSessionId,
                 });
                 if (opened) onActionTriggered?.();
               }}
@@ -409,8 +395,6 @@ export function GitHubPrDetailView({
         <PrDecisionConsole
           pr={pr}
           workspaceCwd={workspaceCwd}
-          gitCwd={gitCwd}
-          gitSessionId={gitSessionId}
           repo={repo}
           now={now}
           onDecisionMutated={onDecisionMutated}

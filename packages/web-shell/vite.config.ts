@@ -1,6 +1,7 @@
 import { pierreResources } from './pierre-build';
 import { webShellThemes } from './theme-build';
 import { exceljsBrowser } from './exceljs-build';
+import { staticCompression } from './static-compression-build';
 import { createConnection } from 'node:net';
 import { resolve } from 'node:path';
 import { defineConfig } from 'vite';
@@ -252,6 +253,11 @@ export default defineConfig(({ command }) => ({
       configureServer: configureDevelopmentMiddleware,
       configurePreviewServer: configureDevelopmentMiddleware,
     },
+    // CI unit-test trees transfer via tar.xz; precompressed .br/.gz companions
+    // are incompressible and unused by test shards, inflating the artifact by ~33 MiB.
+    ...(command === 'build' && process.env['QWEN_CI_TEST_TREE'] !== '1'
+      ? [staticCompression()]
+      : []),
   ],
   worker: {
     plugins: () => [exceljsBrowser()],

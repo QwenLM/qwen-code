@@ -3607,6 +3607,7 @@ describe('GitHub PR comment activity', () => {
     });
     expect(parseGhPrCommentActivity(withThreads(resolved, true))).toEqual({
       unresolvedReviewThreads: 0,
+      unresolvedReviewThreadsTruncated: true,
       reviewThreadsHasPreviousPage: true,
     });
     expect(
