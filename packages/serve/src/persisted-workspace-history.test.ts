@@ -57,71 +57,54 @@ it('reads only persisted history, preserving pins, cursors and turn anchors', as
   });
   const git = vi.spyOn(GitWorktreeService.prototype, 'getRepoTopLevel');
   const before = fs.readdirSync(chats, { recursive: true });
-  const list = prefix + '/sessions';
-  const page = await request(app)
-    .get(list)
+  const page = await getHistory('/sessions')
     .query({ view: 'organized', size: 1 })
     .expect(200);
   expect(page.body.sessions).toMatchObject([
     { sessionId: first, isPinned: true, workspaceCwd: cwd },
   ]);
   expect(page.body.nextCursor).toBeTruthy();
-  const next = await request(app)
-    .get(list)
+  const next = await getHistory('/sessions')
     .query({ view: 'organized', size: 1, cursor: page.body.nextCursor })
     .expect(200);
   expect(next.body.sessions).toMatchObject([{ sessionId: second }]);
-  await request(app)
-    .get(list)
+  await getHistory('/sessions')
     .query({ view: 'organized', size: 1 })
     .set('If-None-Match', page.headers['etag'])
     .expect(304);
-  const archive = await request(app)
-    .get(list)
-    .query({ archiveState: 'archived' })
-    .expect(200);
+  const archive = await getHistory('/sessions?archiveState=archived').expect(
+    200,
+  );
   expect(archive.body.sessions).toMatchObject([
     { sessionId: third, isArchived: true },
   ]);
-  const search = await request(app)
-    .get(list + '/search?q=hello')
-    .expect(200);
+  const search = await getHistory('/sessions/search?q=hello').expect(200);
   expect(search.body.results).toHaveLength(2);
   expect(JSON.stringify(search.body)).not.toContain(third);
-  const session = prefix + '/session/' + first;
-  const index = await request(app)
-    .get(session + '/turn-index')
-    .expect(200);
+  const session = `/session/${first}`;
+  const index = await getHistory(session + '/turn-index').expect(200);
   expect(index.body.totalTurns).toBe(2);
-  const anchor = await request(app)
-    .get(session + '/transcript')
+  const anchor = await getHistory(session + '/transcript')
     .query({
       atRecordId: index.body.turns[1].turnId,
       snapshot: index.body.snapshot,
     })
     .expect(200);
   expect(JSON.stringify(anchor.body.events)).toContain('second prompt');
-  const one = await request(app)
-    .get(session + '/transcript?limit=1')
-    .expect(200);
+  const one = await getHistory(session + '/transcript?limit=1').expect(200);
   expect(one.body.nextCursor).toBeTruthy();
   const readNext = () =>
-    request(app)
-      .get(session + '/transcript')
-      .query({ cursor: one.body.nextCursor });
+    getHistory(session + '/transcript').query({ cursor: one.body.nextCursor });
   expect(JSON.stringify((await readNext().expect(200)).body.events)).toContain(
     'second prompt',
   );
   expect(fs.readdirSync(chats, { recursive: true })).toEqual(before);
   fs.renameSync(file, path.join(chats, 'archive', path.basename(file)));
   expect((await readNext()).status).toBeGreaterThanOrEqual(400);
-  expect(
-    (
-      await request(app)
-        .get(session + '/turn-index')
-        .query({ snapshot: index.body.snapshot })
-    ).status,
-  ).toBeGreaterThanOrEqual(400);
+  const stale = await getHistory(session + '/turn-index').query({
+    snapshot: index.body.snapshot,
+  });
+  expect(stale.status).toBeGreaterThanOrEqual(400);
   expect(git).not.toHaveBeenCalled();
   expect(fs.existsSync(cwd)).toBe(false);
 });
@@ -253,6 +236,50 @@ it('excludes case-differing active and archived duplicates across catalog and di
   }
 });
 
+it('keeps directory scans constant as the catalog grows and refreshes before returning', async () => {
+  enforceCaseSensitiveChatLstat();
+  const project = path.dirname(chats);
+  const readdir = vi.spyOn(fs.promises, 'readdir');
+  const count = async (route: string) => {
+    readdir.mockClear();
+    const res = await getHistory(route).expect(200);
+    const scans = readdir.mock.calls.filter(([dir]) =>
+      String(dir).startsWith(project),
+    ).length;
+    return { body: res.body, scans };
+  };
+  fs.utimesSync(write(first), 1, 1);
+  fs.utimesSync(write(second), 100, 100);
+  write(second.toUpperCase(), true);
+  const small = await count('/sessions?size=1');
+  const smallOrg = await count('/sessions?view=organized&size=1');
+  expect(small.body.sessions).toMatchObject([{ sessionId: first }]);
+  expect(smallOrg.body.sessions).toMatchObject([{ sessionId: first }]);
+  for (let i = 0; i < 10; i++)
+    fs.utimesSync(write(randomUUID()), 10 + i, 10 + i);
+  const large = await count('/sessions?size=1');
+  const largeOrg = await count('/sessions?view=organized&size=1');
+  expect(large.scans).toBeLessThanOrEqual(small.scans);
+  expect(largeOrg.scans).toBeLessThanOrEqual(smallOrg.scans);
+  expect(large.body.sessions).toHaveLength(1);
+  expect(large.body.sessions[0].sessionId).not.toBe(second);
+  expect(largeOrg.body.sessions[0].sessionId).not.toBe(second);
+  write(third.toUpperCase(), true);
+  const origList = SessionService.prototype.listSessions;
+  const spy = vi
+    .spyOn(SessionService.prototype, 'listSessions')
+    .mockImplementationOnce(async function (this: SessionService, ...args) {
+      const result = await origList.apply(this, args);
+      write(third);
+      return result;
+    });
+  const refreshed = await getHistory('/sessions?archiveState=archived').expect(
+    200,
+  );
+  expect(spy).toHaveBeenCalledOnce();
+  expect(refreshed.body.sessions).toEqual([]);
+});
+
 it('reads a hyphenated uppercase v4 UUID across catalog, transcript continuation and turn-index', async () => {
   enforceCaseSensitiveChatLstat();
   const upper = randomUUID().toUpperCase();
@@ -298,12 +325,8 @@ it('accepts the saved ID and exact canonical cwd on both catalog routes', async 
     }
   }
   const target = '/workspaces/' + encodeURIComponent(cwd);
-  await request(app)
-    .get(target + '/session/' + first + '/transcript')
-    .expect(200);
-  await request(app)
-    .get(target + '/session/' + first + '/turn-index')
-    .expect(200);
+  await request(app).get(`${target}/session/${first}/transcript`).expect(200);
+  await request(app).get(`${target}/session/${first}/turn-index`).expect(200);
   access.trusted = false;
   await request(app)
     .get(target + '/sessions')
@@ -347,9 +370,7 @@ it('backfills legacy registration evidence only on a verified live persist', asy
   fs.rmdirSync(cwd);
   write(first);
   install();
-  await request(app)
-    .get(prefix + '/sessions')
-    .expect(200);
+  await getHistory('/sessions').expect(200);
 });
 
 it('keeps workflow metadata only for trusted history and always strips skill bodies', async () => {
@@ -367,22 +388,19 @@ it('keeps workflow metadata only for trusted history and always strips skill bod
     startTime: '2026-12-01T00:00:00.000Z',
     lastUpdated: '2026-12-01T00:00:01.000Z',
   });
-  const route = prefix + '/session/' + first + '/transcript';
-  const page = await request(app).get(route).expect(200);
+  const route = `/session/${first}/transcript`;
+  const page = await getHistory(route).expect(200);
   expect(page.body.events[0].data.availableCommands).toEqual(commands);
   expect(page.text).not.toContain('availableSkillDetails');
   expect(page.text).not.toContain('private');
   access.trusted = false;
-  await request(app)
-    .get(route)
+  await getHistory(route)
     .set('If-None-Match', page.headers['etag'])
     .expect(403);
 });
 
 it('rejects live-only history requests without exposing workspace paths', async () => {
-  const result = await request(app)
-    .get(prefix + '/sessions?liveOnly=1')
-    .expect(400);
+  const result = await getHistory('/sessions?liveOnly=1').expect(400);
   expect(result.body.code).toBe('workspace_mismatch');
   expect(result.body).not.toHaveProperty('boundWorkspace');
   expect(result.body).not.toHaveProperty('requestedWorkspace');
@@ -462,7 +480,7 @@ it('refuses a different runtime root, recreated root inode, nested workspaces an
   fs.rmdirSync(cwd);
   install(runtimeDir);
   await list().expect(200);
-  fs.rmSync(runtimeDir, { recursive: true, force: true });
+  fs.renameSync(runtimeDir, runtimeDir + '-old');
   fs.mkdirSync(runtimeDir);
   await list().expect(400);
 });
@@ -479,9 +497,7 @@ it.skipIf(process.platform === 'win32')(
     fs.rmSync(parent, { recursive: true, force: true });
     fs.symlinkSync(sibling, parent);
     install(root, undefined, leaf);
-    const result = await request(app)
-      .get(prefix + '/sessions')
-      .expect(400);
+    const result = await getHistory('/sessions').expect(400);
     expect(result.body.code).toBe('workspace_mismatch');
   },
 );
@@ -686,9 +702,7 @@ it('discards archived details when the active archive generation changes', async
       fs.writeFileSync(file + '.archive-generation', randomUUID());
       return { modelId: 'stale-model' };
     });
-  const result = await request(app)
-    .get(prefix + '/session/' + first + '/context')
-    .expect(409);
+  const result = await getHistory(`/session/${first}/context`).expect(409);
   expect(read).toHaveBeenCalledOnce();
   expect(result.text).not.toContain('stale-model');
 });
@@ -713,13 +727,9 @@ it('returns aliases to the online resolver when a skipped workspace is restored'
 it('accepts the original case of a legacy compact ID from the catalog', async () => {
   const id = 'ABCDEF0123456789ABCDEF0123456789';
   write(id);
-  const list = await request(app)
-    .get(prefix + '/sessions')
-    .expect(200);
+  const list = await getHistory('/sessions').expect(200);
   expect(list.body.sessions[0].sessionId).toBe(id);
-  await request(app)
-    .get(prefix + '/session/' + id + '/context')
-    .expect(200);
+  await getHistory(`/session/${id}/context`).expect(200);
 });
 
 it('rechecks trust after reading persisted context', async () => {
@@ -731,16 +741,14 @@ it('rechecks trust after reading persisted context', async () => {
     access.trusted = false;
     return { modelId: 'stale-model' };
   });
-  const result = await request(app)
-    .get(prefix + '/session/' + first + '/context')
-    .expect(403);
+  const result = await getHistory(`/session/${first}/context`).expect(403);
   expect(result.text).not.toContain('stale-model');
 });
 
 it('does not authorize artifact removal or workspace-wide collection access', async () => {
   write(first);
   await request(app)
-    .delete(prefix + '/session/' + first + '/artifact-library/note')
+    .delete(`${prefix}/session/${first}/artifact-library/note`)
     .expect(400);
   const collection = prefix + '/artifact-library';
   await request(app).get(collection).expect(400);
@@ -814,12 +822,10 @@ it('does not create missing attachment roots for lists or downloads', async () =
   const configured = path.join(root, 'uploads');
   vi.stubEnv(SESSION_ATTACHMENTS_ROOT_ENV, configured);
   const fallback = defaultSessionAttachmentsRoot(cwd, root);
-  const route = prefix + '/session/' + first + '/attachments';
-  const list = await request(app).get(route).expect(200);
+  const route = `/session/${first}/attachments`;
+  const list = await getHistory(route).expect(200);
   expect(list.body).toEqual({ source: 'persisted', attachments: [] });
-  await request(app)
-    .get(route + '/missing.txt')
-    .expect(404);
+  await getHistory(route + '/missing.txt').expect(404);
   expect(fs.existsSync(configured)).toBe(false);
   expect(fs.existsSync(fallback)).toBe(false);
 });
@@ -835,11 +841,9 @@ it('rejects a redirected attachment root without revealing paths or fallback dat
     'note.txt',
   );
   fs.symlinkSync(store.primaryWorkspace, configured, 'junction');
-  const route = prefix + '/session/' + first + '/attachments';
+  const route = `/session/${first}/attachments`;
   for (const suffix of ['', '/note.txt']) {
-    const result = await request(app)
-      .get(route + suffix)
-      .expect(409);
+    const result = await getHistory(route + suffix).expect(409);
     expect(result.body.code).toBe('session_storage_conflict');
     expect(result.text).not.toContain(root);
     expect(result.text).not.toContain('private note');
@@ -855,11 +859,9 @@ it('checks transcript ownership and rechecks live owners before sending attachme
     'text/plain',
     'note.txt',
   );
-  const route = prefix + '/session/' + first + '/attachments';
-  await request(app).get(route).expect(404);
-  await request(app)
-    .get(route + '/note.txt')
-    .expect(404);
+  const route = `/session/${first}/attachments`;
+  await getHistory(route).expect(404);
+  await getHistory(route + '/note.txt').expect(404);
 
   fs.unlinkSync(foreign);
   write(first);
@@ -867,9 +869,7 @@ it('checks transcript ownership and rechecks live owners before sending attachme
   vi.spyOn(registry, 'resolveLiveSessionOwner')
     .mockReturnValueOnce({ kind: 'not_found' })
     .mockReturnValue({ kind: 'found', runtime: registry.primary });
-  const result = await request(app)
-    .get(route + '/note.txt')
-    .expect(409);
+  const result = await getHistory(route + '/note.txt').expect(409);
   expect(result.body.code).toBe('session_workspace_conflict');
   expect(result.text).not.toContain('private note');
   expect(result.text).not.toContain(root);

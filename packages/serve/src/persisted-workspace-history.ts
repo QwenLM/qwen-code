@@ -123,10 +123,16 @@ interface HistorySessionFile {
   state: 'active' | 'archived';
 }
 
-async function checkLayout(chats: string, sessionId?: string) {
+type HistorySessionIndex = Map<string, HistorySessionFile | 'conflict'>;
+
+const historyLayoutIndexes = new WeakMap<
+  PersistedWorkspaceHistory,
+  HistorySessionIndex
+>();
+
+async function scanLayout(chats: string): Promise<HistorySessionIndex> {
   const project = path.dirname(chats);
-  const fileName = sessionId && sessionId.toLowerCase() + '.jsonl';
-  let match: HistorySessionFile | undefined;
+  const index: HistorySessionIndex = new Map();
   for (const dir of [
     path.dirname(project),
     project,
@@ -152,21 +158,28 @@ async function checkLayout(chats: string, sessionId?: string) {
       ) {
         throw new HistoryUnavailableError('Invalid history entry');
       }
-      if (
-        sessionId &&
-        dir !== project &&
-        SESSION_FILE_PATTERN.test(entry.name) &&
-        entry.name.toLowerCase() === fileName
-      ) {
-        if (match) throw new SessionConflictError(sessionId);
-        match = {
-          storedId: entry.name.slice(0, -'.jsonl'.length),
-          state: dir === chats ? 'active' : 'archived',
-        };
+      if (dir !== project && SESSION_FILE_PATTERN.test(entry.name)) {
+        const storedId = entry.name.slice(0, -'.jsonl'.length);
+        const key = storedId.toLowerCase();
+        index.set(
+          key,
+          index.has(key)
+            ? 'conflict'
+            : { storedId, state: dir === chats ? 'active' : 'archived' },
+        );
       }
     }
   }
-  return match;
+  return index;
+}
+
+function lookupHistorySession(
+  index: HistorySessionIndex,
+  sessionId: string,
+): HistorySessionFile | undefined {
+  const entry = index.get(sessionId.toLowerCase());
+  if (entry === 'conflict') throw new SessionConflictError(sessionId);
+  return entry;
 }
 
 export function createHistoryResolver(
@@ -232,10 +245,12 @@ export function createHistoryResolver(
         if (!evaluateDaemonWorkspaceTrust(policy, cwd).targetTrusted)
           throw new UntrustedHistoryError();
         assertAvailable();
-        const match = await checkLayout(chats, sessionId);
+        const index = await scanLayout(chats);
         assertAvailable();
-        return match;
+        historyLayoutIndexes.set(history, index);
+        return sessionId ? lookupHistorySession(index, sessionId) : undefined;
       } catch (err) {
+        historyLayoutIndexes.delete(history);
         if (
           err instanceof SessionConflictError ||
           err instanceof UntrustedHistoryError ||
@@ -247,15 +262,7 @@ export function createHistoryResolver(
         throw new HistoryUnavailableError();
       }
     };
-    try {
-      await assertCurrent();
-    } catch (err) {
-      if (!sendHistoryAccessError(res, err, registry)) {
-        sendWorkspaceMismatch(res, registry);
-      }
-      return null;
-    }
-    return {
+    const history: PersistedWorkspaceHistory = {
       trusted: true,
       workspaceId,
       workspaceCwd: cwd,
@@ -265,21 +272,34 @@ export function createHistoryResolver(
       assertAvailable,
       assertCurrent,
     };
+    try {
+      await assertCurrent();
+    } catch (err) {
+      if (!sendHistoryAccessError(res, err, registry)) {
+        sendWorkspaceMismatch(res, registry);
+      }
+      return null;
+    }
+    return history;
   };
 }
 
-export async function verifyHistorySession(
+async function verifyHistorySessionWithIndex(
   history: PersistedWorkspaceHistory,
   id: string,
   state: 'active' | 'archived',
+  index: HistorySessionIndex,
 ) {
-  if (!SESSION_FILE_PATTERN.test(id + '.jsonl'))
-    throw new SessionNotFoundError(id);
-  const match = await checkLayout(history.chats, id);
+  const match = lookupHistorySession(index, id);
   if (!match) throw new SessionNotFoundError(id);
   if (match.state !== state) {
     if (state === 'active') {
-      await verifyHistorySession(history, match.storedId, 'archived');
+      await verifyHistorySessionWithIndex(
+        history,
+        match.storedId,
+        'archived',
+        index,
+      );
       throw new SessionArchivedError(id);
     }
     throw new SessionNotFoundError(id);
@@ -324,13 +344,31 @@ export async function verifyHistorySession(
   return { file, identity, worktree };
 }
 
+export async function verifyHistorySession(
+  history: PersistedWorkspaceHistory,
+  id: string,
+  state: 'active' | 'archived',
+) {
+  if (!SESSION_FILE_PATTERN.test(id + '.jsonl'))
+    throw new SessionNotFoundError(id);
+  return verifyHistorySessionWithIndex(
+    history,
+    id,
+    state,
+    await scanLayout(history.chats),
+  );
+}
+
 export async function canReadHistorySession(
   history: PersistedWorkspaceHistory,
   id: string,
   state: 'active' | 'archived',
 ): Promise<boolean> {
+  if (!SESSION_FILE_PATTERN.test(id + '.jsonl')) return false;
   try {
-    await verifyHistorySession(history, id, state);
+    const index =
+      historyLayoutIndexes.get(history) ?? (await scanLayout(history.chats));
+    await verifyHistorySessionWithIndex(history, id, state, index);
     return true;
   } catch {
     // A missing, ambiguous or unreadable row cannot authorize any result.
@@ -344,10 +382,11 @@ export async function recheckHistoryRows<T>(
   id: (row: T) => string,
   state: 'active' | 'archived',
 ) {
+  await history.assertCurrent();
   const visible: T[] = [];
   for (const row of rows) {
     if (await canReadHistorySession(history, id(row), state)) visible.push(row);
   }
-  await history.assertCurrent();
+  history.assertAvailable();
   return visible;
 }
