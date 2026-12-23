@@ -786,6 +786,16 @@ export const RU_PART3: Record<
     v?.path
       ? `Файл не найден в рабочей области · ${v.path}`
       : 'Файл не найден в рабочей области',
+  'turnOutputs.sourceChanged': 'Исходный файл изменён после публикации',
+  'turnOutputs.sourceMissing': 'Исходный файл отсутствует',
+  'turnOutputs.sourceUnavailable': 'Исходный файл недоступен',
+  'turnOutputs.downloadCurrentSource': 'Скачать текущий исходник',
+  'turnOutputs.downloadSourceChanged': (v) =>
+    `Скачать ${v?.name ?? ''} (файл в рабочей области изменён после публикации)`,
+  'turnOutputs.downloadSourceMissing': (v) =>
+    v?.path
+      ? `Исходный файл не найден в рабочей области: ${v.path}`
+      : 'Исходный файл не найден в рабочей области',
   'sidebar.label': 'Боковая панель рабочих областей',
   'sidebar.home': 'Главная',
   'sidebar.channelSettings': 'Настройки',

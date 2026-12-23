@@ -16740,6 +16740,7 @@ class QwenAgent implements Agent {
             if (config !== this.config) updateSubscriptionCatalog(config);
             config.setFastModel?.(merged.fastModel);
             config.setCompactionModel?.(merged.compactionModel);
+            config.setVisionModel?.(merged.visionModel);
             await config.setImageModel(merged.imageModel);
             configsRefreshed += 1;
           } catch {
@@ -16974,6 +16975,7 @@ class QwenAgent implements Agent {
             }
             config.setFastModel?.(newMerged.fastModel);
             config.setCompactionModel?.(newMerged.compactionModel);
+            config.setVisionModel?.(newMerged.visionModel);
 
             const reloadSwitch = resolveHotReloadModelSwitch(
               changed,
@@ -19079,6 +19081,7 @@ class QwenAgent implements Agent {
         baseUrlLayers.syncHostConfig(this, config, settings.merged);
         config.setFastModel?.(settings.merged.fastModel);
         config.setCompactionModel?.(settings.merged.compactionModel);
+        config.setVisionModel?.(settings.merged.visionModel);
         await config.setImageModel(settings.merged.imageModel);
         if (options.deferWorkspaceActivation !== true) {
           const envReload = reloadWorkspaceEnvironment(
