@@ -160,6 +160,155 @@ export const MANAGED_LOCAL_OPS_MESSAGES_EN: Record<string, MessageEntry> = {
   'managedLocalOps.issues.severity.error': 'Error',
   'managedLocalOps.issues.severity.warning': 'Warning',
 };
+export const MANAGED_LOCAL_OPS_MESSAGES_JA: Record<string, MessageEntry> = {
+  'managedLocalOps.title': 'ローカル Managed ランタイム',
+  'managedLocalOps.subtitle':
+    'Java コントロールプレーン、Hosted Harness、H2 ストレージ、再起動時のリース引き継ぎ',
+  'managedLocalOps.subtitleMysql':
+    'Java コントロールプレーン、Hosted Harness、MySQL ストレージ、再起動時のリース引き継ぎ',
+  'managedLocalOps.openDialogButton': 'ローカルサービスの状態',
+  'managedLocalOps.dialogDescription':
+    'この Managed Local インスタンスの読み取り専用のステータス、ストレージ、永続ワーカー、およびマスキング済みログです。',
+  'managedLocalOps.refresh': '更新',
+  'managedLocalOps.refreshing': '更新中…',
+  'managedLocalOps.loading': 'ローカルの Managed 診断情報を読み込み中…',
+  'managedLocalOps.loadFailed':
+    'ローカルの Managed 診断情報の読み込みに失敗しました',
+  'managedLocalOps.status.ok': '正常',
+  'managedLocalOps.status.degraded': '機能低下',
+  'managedLocalOps.status.error': '異常',
+  'managedLocalOps.java.title': 'Java コントロールプレーン',
+  'managedLocalOps.java.readiness': '準備状況',
+  'managedLocalOps.java.status.up': '準備完了 (UP)',
+  'managedLocalOps.java.status.down': '準備未完了 (DOWN)',
+  'managedLocalOps.java.status.degraded': '機能低下',
+  'managedLocalOps.java.status.unreachable': '到達不可',
+  'managedLocalOps.java.components': 'アクチュエーターチェック',
+  'managedLocalOps.java.latency': 'プローブのレイテンシ',
+  'managedLocalOps.java.latencyValue': (v) => `${v?.['ms'] ?? 0} ミリ秒`,
+  'managedLocalOps.java.process': 'プロセス',
+  'managedLocalOps.harness.title': 'Hosted Harness ホスト',
+  'managedLocalOps.harness.status.ok': '作業を受け付け中',
+  'managedLocalOps.harness.status.draining': 'ドレイン中',
+  'managedLocalOps.harness.status.degraded': '機能低下',
+  'managedLocalOps.harness.status.unavailable': '利用不可',
+  'managedLocalOps.harness.state': '状態',
+  'managedLocalOps.harness.pollStatus': 'ポーリングステータス',
+  'managedLocalOps.harness.lastPoll': '最終ポーリング',
+  'managedLocalOps.harness.stale': 'ヘルスファイルが古くなっています',
+  'managedLocalOps.processAlive': (v) => `PID ${v?.['pid'] ?? ''} (稼働中)`,
+  'managedLocalOps.processExited': (v) => `PID ${v?.['pid'] ?? ''} (終了済み)`,
+  'managedLocalOps.processUnknown': (v) => `プロセス ${v?.['pid'] ?? ''}`,
+  'managedLocalOps.storage.title': 'マネージドストレージ',
+  'managedLocalOps.storage.dataDir': 'データディレクトリ',
+  'managedLocalOps.storage.totalSize': '合計データサイズ',
+  'managedLocalOps.storage.databaseBackend': 'データベース',
+  'managedLocalOps.storage.databaseSize': 'H2 データベース',
+  'managedLocalOps.storage.logsSize': 'ログファイル',
+  'managedLocalOps.storage.diskFree': 'ディスク空き容量',
+  'managedLocalOps.storage.diskUsage': (v) =>
+    `${v?.['free'] ?? ''} 空き / 全 ${v?.['total'] ?? ''} (${v?.['percent'] ?? 0}% 使用)`,
+  'managedLocalOps.storage.partial': '部分的 (範囲限定スキャン)',
+  'managedLocalOps.workers.title': '永続ワーカーとリースの引き継ぎ',
+  'managedLocalOps.workers.summary': '永続化されたワーカー',
+  'managedLocalOps.workers.summaryCounts': (v) =>
+    `${v?.['alive'] ?? 0} 稼働中 / ${v?.['total'] ?? 0} 合計(${v?.['ready'] ?? 0} 件準備完了、${v?.['stale'] ?? 0} 古い, ${v?.['retired'] ?? 0} 終了)`,
+  'managedLocalOps.workers.none':
+    '永続化されたデュアラブルワーカーはまだ記録されていません。',
+  'managedLocalOps.workers.truncated':
+    'スキャンは最新の 256 件のワーカーレコードに限定されています',
+  'managedLocalOps.workers.itemsTruncated':
+    '要約されたワーカーの先頭 50 件を表示中',
+  'managedLocalOps.workers.aliveTag': '稼働中',
+  'managedLocalOps.workers.staleTag': '古い',
+  'managedLocalOps.takeover.phase': 'SQL ライターリース',
+  'managedLocalOps.takeover.steady': (v) =>
+    `安定 (${v?.['seconds'] ?? 60}秒のリース期間)`,
+  'managedLocalOps.takeover.settling': (v) =>
+    `引き継ぎを処理中 — ${v?.['remaining'] ?? 0}秒残り`,
+  'managedLocalOps.takeover.banner': (v) =>
+    `再起動後の SQL ライターリース引き継ぎ中: ~${v?.['remaining'] ?? 0}秒残り (${v?.['workers'] ?? 0} 存続中の永続ワーカーを引き継ぎ可能)。`,
+  'managedLocalOps.logs.title': 'サニタイズされた末尾ログ',
+  'managedLocalOps.logs.source.server': 'Java サーバーログ',
+  'managedLocalOps.logs.source.harness': 'Hosted Harness ログ',
+  'managedLocalOps.logs.load': 'ログを読み込む',
+  'managedLocalOps.logs.reload': 'ログを更新',
+  'managedLocalOps.logs.hide': 'ログを非表示',
+  'managedLocalOps.logs.copy': 'ログをコピー',
+  'managedLocalOps.logs.copied': 'コピーしました',
+  'managedLocalOps.logs.loading': 'サニタイズ済みの末尾ログを読み込み中…',
+  'managedLocalOps.logs.empty': 'ログファイルは現在空です。',
+  'managedLocalOps.logs.unavailable': '利用不可',
+  'managedLocalOps.logs.loadFailed': 'ログの読み込みに失敗しました',
+  'managedLocalOps.logs.meta': (v) =>
+    `${v?.['lines'] ?? 0} 行 · ${v?.['size'] ?? ''}`,
+  'managedLocalOps.logs.truncated': '末尾の上限サイズに切り詰めました',
+  'managedLocalOps.logs.redacted': (v) =>
+    `${v?.['count'] ?? 0} 行をマスキング済み`,
+  'managedLocalOps.none': 'なし',
+  'managedLocalOps.issue.inspect': 'マネージドランタイムを検査',
+  'managedLocalOps.runtime.title': 'ランタイムと設定',
+  'managedLocalOps.runtime.totalRss': 'マネージドスタック RSS',
+  'managedLocalOps.runtime.approvalMode': '承認モード',
+  'managedLocalOps.runtime.models': 'モデル',
+  'managedLocalOps.runtime.modelsValue': (v) => `${v?.['count'] ?? 0} 設定済み`,
+  'managedLocalOps.runtime.modelsWithDefault': (v) =>
+    `${v?.['count'] ?? 0} · デフォルト ${v?.['defaultModel'] ?? ''}`,
+  'managedLocalOps.runtime.javaRuntime': 'Java ランタイム',
+  'managedLocalOps.runtime.javaSource.bundled': '同梱',
+  'managedLocalOps.runtime.javaSource.system': 'システム',
+  'managedLocalOps.runtime.serverBuild': 'サーバー JAR',
+  'managedLocalOps.runtime.bridges': 'ローカルブリッジ',
+  'managedLocalOps.runtime.bridgeOn': 'オン',
+  'managedLocalOps.runtime.bridgeOff': 'オフ',
+  'managedLocalOps.harness.suspension': '中断 / コールドオープン',
+  'managedLocalOps.harness.suspensionSummary': (v) =>
+    `${v?.['clean'] ?? 0} 一時停止 · ${v?.['coldOpens'] ?? 0} コールドオープン`,
+  'managedLocalOps.harness.suspensionSummaryWithAvg': (v) =>
+    `${v?.['clean'] ?? 0} 一時停止 · ${v?.['coldOpens'] ?? 0} コールドオープン (平均 ${v?.['avgMs'] ?? 0} ms)`,
+  'managedLocalOps.harness.suspensionAlerts': '中断アラート',
+  'managedLocalOps.storage.workspacesSize': 'ワークスペース',
+  'managedLocalOps.storage.backupsSize': 'H2 バックアップ',
+  'managedLocalOps.storage.runtimeSize': 'ランタイムの状態',
+  'managedLocalOps.storage.lastBackup': '前回の H2 バックアップ',
+  'managedLocalOps.storage.backupSummary': (v) =>
+    `${v?.['count'] ?? 0} 保存済み`,
+  'managedLocalOps.workers.rss': 'ワーカー RSS',
+  'managedLocalOps.workers.rssValue': (v) =>
+    `${v?.['rss'] ?? ''} (${v?.['sampled'] ?? 0} サンプリング済み)`,
+  'managedLocalOps.java.jvmHeap': 'JVM ヒープ',
+  'managedLocalOps.java.jvmMeta': (v) =>
+    `${v?.['threads'] ?? 0} スレッド · GC ${v?.['gcCount'] ?? 0} (${v?.['gcTimeMs'] ?? 0} ms)`,
+  'managedLocalOps.java.dbPool': 'DB プール',
+  'managedLocalOps.java.dbPoolValue': (v) =>
+    `${v?.['active'] ?? 0} アクティブ · ${v?.['idle'] ?? 0} アイドル / ${v?.['max'] ?? 0} 最大`,
+  'managedLocalOps.java.dbPoolAlerts': 'DB プールの負荷',
+  'managedLocalOps.workload.title': 'コントロールプレーンのワークロード',
+  'managedLocalOps.workload.sessions': 'アクティブなセッション',
+  'managedLocalOps.workload.sessionsValue': (v) =>
+    `${v?.['active'] ?? 0} アクティブ · ${v?.['placed'] ?? 0} 件 (Harness)`,
+  'managedLocalOps.workload.turns': 'アクティブなターン',
+  'managedLocalOps.workload.turnsValue': (v) =>
+    `${v?.['active'] ?? 0} アクティブ · ${v?.['parked'] ?? 0} 休止中`,
+  'managedLocalOps.workload.pendingActions': '保留中のアクション',
+  'managedLocalOps.workload.claimQueue': 'キューを引き受ける',
+  'managedLocalOps.workload.claimQueueEmpty': '0 件待機中',
+  'managedLocalOps.workload.claimQueueWaiting': (v) =>
+    `${v?.['count'] ?? 0} 待機中 (最古 ${v?.['seconds'] ?? 0}s)`,
+  'managedLocalOps.workload.recoveryBlocked': (v) =>
+    `復旧がブロックされました: ${v?.['turns'] ?? 0} ターン、 ${v?.['heads'] ?? 0} セッションヘッド`,
+  'managedLocalOps.workload.claimBacklogAlert': (v) =>
+    `ハーネスの取得キューが遅延: ${v?.['count'] ?? 0} 待機中 (最古 ${v?.['seconds'] ?? 0}s)`,
+  'managedLocalOps.workload.unavailable':
+    'コントロールプレーンのワークロードの SQL クエリに失敗しました（JVM と DB プールのメトリクスは引き続き取得中）',
+  'managedLocalOps.pauseRefresh': '更新を一時停止',
+  'managedLocalOps.resumeRefresh': '更新を再開',
+  'managedLocalOps.copyDiagnostics': '診断情報をコピー',
+  'managedLocalOps.copiedDiagnostics': 'コピーしました',
+  'managedLocalOps.issues.title': '問題',
+  'managedLocalOps.issues.severity.error': 'エラー',
+  'managedLocalOps.issues.severity.warning': '警告',
+};
 
 export const MANAGED_LOCAL_OPS_MESSAGES_ZH: Record<string, MessageEntry> = {
   'managedLocalOps.title': '本地 Managed 运行态运维',

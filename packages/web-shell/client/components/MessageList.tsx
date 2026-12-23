@@ -148,6 +148,7 @@ import type {
 export { shouldAdjustVirtualScrollPosition } from './useMessageLocate';
 
 const noopTurnOutputAction = () => undefined;
+declare const __QWEN_HTML_EXPORT__: true | undefined;
 const RELOAD_TRANSCRIPT_DELAY_MS = 15_000;
 const AGENT_SUMMARY_COLLAPSE_DELAY_MS = 400;
 // A reconciled-terminal sibling whose completion notification is delayed (not
@@ -347,6 +348,7 @@ export type DisplayItem =
   | watchFixUi.WatchFixDisplayItem
   | {
       type: 'turn_outputs';
+      omittedArtifacts?: Message['omittedArtifacts'];
       key: string;
       turnId: string;
       changes: readonly TurnOutputFileChange[];
@@ -6277,6 +6279,8 @@ export const MessageList = memo(
       if (curr < prev - 1) {
         // Container resizes can clamp scrollTop downward while the viewport is
         // still at the tail. Treat that as follow mode, not a manual scroll-up.
+        // Any other upward scroll away from the tail pauses follow, including
+        // programmatic scrolls, so layout observers cannot pull it back.
         const isNearBottom = distanceFromBottom < FOLLOW_BOTTOM_THRESHOLD_PX;
         if (hasUserScrollIntent) {
           cancelTranscriptReload();
@@ -6287,6 +6291,7 @@ export const MessageList = memo(
           setShouldFollow(true);
         } else if (!followPausedByUserRef.current) {
           cancelTranscriptReload();
+          followPausedByUserRef.current = true;
           setShouldFollow(false);
         }
         return;
@@ -6611,11 +6616,8 @@ export const MessageList = memo(
       if (catchingUp) return;
       if (followPausedByUserRef.current) return;
       setShouldFollow(true);
-      requestAnimationFrame(() => {
-        if (!catchingUpRef.current && !followPausedByUserRef.current) {
-          scrollToBottom('auto');
-        }
-      });
+      // Follow before the resize-clamped scrollTop can be mistaken for a scroll up.
+      scrollToBottom('auto');
     }, [bottomOverlayInset, catchingUp, scrollToBottom, setShouldFollow]);
 
     const runningExecutionKey = useMemo(
@@ -6724,11 +6726,14 @@ export const MessageList = memo(
           }
 
           if (displayItem.type === 'turn_outputs') {
+            // attachTurnOutputs never emits these rows in static HTML.
+            if (typeof __QWEN_HTML_EXPORT__ !== 'undefined') return null;
             return (
               <TurnOutputs
                 changes={displayItem.changes}
                 turnId={displayItem.turnId}
                 artifacts={displayItem.artifacts}
+                omittedArtifacts={displayItem.omittedArtifacts}
                 sourceSessionId={sourceSessionId}
                 scheduledTasks={displayItem.scheduledTasks}
                 workspaceCwd={workspaceCwd}
