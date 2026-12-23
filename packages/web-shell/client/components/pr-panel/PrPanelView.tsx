@@ -455,6 +455,7 @@ export function PrPanelView({
   const [pendingViewedPaths, setPendingViewedPaths] = useState<Set<string>>(
     () => new Set(),
   );
+  const [diffHeadMismatch, setDiffHeadMismatch] = useState(false);
   const [filesEpoch, setFilesEpoch] = useState(0);
   const [manualRefreshEpoch, setManualRefreshEpoch] = useState(0);
   const [pendingServerDiffRefresh, setPendingServerDiffRefresh] =
@@ -506,6 +507,7 @@ export function PrPanelView({
   const mismatchDecisionHeadRef = useRef<string | null | undefined>(undefined);
   const filesGenRef = useRef(0);
   const activeFilesFetchGenRef = useRef<number | null>(null);
+  const readyFilesGenRef = useRef(0);
   const aliveRef = useRef(true);
   const filesStateRef = useRef<FilesLoadState>(filesState);
   filesStateRef.current = filesState;
@@ -596,6 +598,8 @@ export function PrPanelView({
           activeFilesFetchGenRef.current = null;
           clearPendingViewedMutations();
           filesStateRef.current = { kind: 'idle' };
+          readyFilesGenRef.current = 0;
+          setDiffHeadMismatch(false);
           setFilesState({ kind: 'idle' });
         }
         setDecisionResponse(data);
@@ -695,6 +699,8 @@ export function PrPanelView({
       filesStateRef.current = next;
       setFilesState(next);
     };
+    readyFilesGenRef.current = 0;
+    setDiffHeadMismatch(false);
     commitFilesState({ kind: 'loading' });
     try {
       for (let attempt = 0; attempt <= 1; attempt += 1) {
@@ -840,6 +846,7 @@ export function PrPanelView({
             ...(nextPrNodeId !== undefined ? { prNodeId: nextPrNodeId } : {}),
           };
         }
+        readyFilesGenRef.current = gen;
         setFilesEpoch((n) => n + 1);
         commitFilesState({ kind: 'ready', data: nextData });
         return;
@@ -886,6 +893,7 @@ export function PrPanelView({
     setLoadingOlder(false);
     decisionHeadShaRef.current = null;
     filesHeadShaRef.current = null;
+    readyFilesGenRef.current = 0;
     headMismatchLatchedRef.current = false;
     mismatchDecisionHeadRef.current = undefined;
     postedCommentsRef.current = [];
@@ -894,6 +902,7 @@ export function PrPanelView({
     discussionRef.current = null;
     setDiscussion(null);
     setDiscussionError(null);
+    setDiffHeadMismatch(false);
     setFilesState({ kind: 'idle' });
     activeFilesHeadShaRef.current = '';
     activeFilesFetchGenRef.current = null;
@@ -1180,9 +1189,29 @@ export function PrPanelView({
       filesHeadShaRef.current = null;
       activeFilesFetchGenRef.current = null;
       filesStateRef.current = { kind: 'idle' };
+      readyFilesGenRef.current = 0;
+      setDiffHeadMismatch(false);
       setFilesState({ kind: 'idle' });
     }
   }, [activeSection, filesState.kind, loadDecision, loadDiscussion, loadFiles]);
+
+  const handleDiffHeadMismatch = useCallback(() => {
+    if (
+      readyFilesGenRef.current === 0 ||
+      filesGenRef.current !== readyFilesGenRef.current
+    ) {
+      return;
+    }
+    headMismatchLatchedRef.current = true;
+    if (
+      mismatchDecisionHeadRef.current === undefined ||
+      (mismatchDecisionHeadRef.current === null &&
+        decisionHeadShaRef.current !== null)
+    ) {
+      mismatchDecisionHeadRef.current = decisionHeadShaRef.current;
+    }
+    setDiffHeadMismatch(true);
+  }, []);
 
   const decision = decisionResponse?.decision;
   const effectivePrUrl = decision?.url || prUrl;
@@ -1415,6 +1444,7 @@ export function PrPanelView({
 
   const decisionHeadSha = decision?.headSha;
   const knownFilesHeadMismatch =
+    diffHeadMismatch ||
     (filesState.kind === 'error' && filesState.headMismatch === true) ||
     (filesState.kind === 'ready' &&
       decisionHeadSha !== undefined &&
@@ -1428,19 +1458,25 @@ export function PrPanelView({
   // A pending or failed reload leaves the decision head unchanged, so the block
   // holds. Files stay lazily unloaded on Summary, so agreement is not required.
   const filesAgreeWithDecision =
+    !refreshing &&
+    decisionError === null &&
     filesState.kind === 'ready' &&
     decisionHeadSha !== undefined &&
     Boolean(filesState.data.headSha) &&
     filesState.data.headSha === decisionHeadSha;
   if (knownFilesHeadMismatch) {
     headMismatchLatchedRef.current = true;
-    if (mismatchDecisionHeadRef.current === undefined) {
+    if (
+      mismatchDecisionHeadRef.current === undefined ||
+      (mismatchDecisionHeadRef.current === null &&
+        decisionHeadSha !== undefined)
+    ) {
       mismatchDecisionHeadRef.current = decisionHeadSha ?? null;
     }
   } else if (
     filesAgreeWithDecision ||
     (decisionHeadSha !== undefined &&
-      mismatchDecisionHeadRef.current !== undefined &&
+      mismatchDecisionHeadRef.current != null &&
       decisionHeadSha !== mismatchDecisionHeadRef.current)
   ) {
     headMismatchLatchedRef.current = false;
@@ -2187,6 +2223,7 @@ export function PrPanelView({
               }
             }}
             onRefreshPr={handleRefreshAll}
+            onDiffHeadMismatch={handleDiffHeadMismatch}
             fetchFileDiff={activeFileDiffFetcher}
             onAddToChatText={onAddToChatText}
             formatFileAddToChat={formatFileAddToChat}
