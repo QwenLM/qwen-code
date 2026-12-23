@@ -5778,6 +5778,26 @@
           "409": {
             "$ref": "#/components/responses/Conflict"
           },
+          "413": {
+            "description": "Text exceeds 256 KiB or the encoded request exceeds 2 MiB.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Saves require unencoded application/json.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
           "503": {
             "$ref": "#/components/responses/Unavailable"
           }
