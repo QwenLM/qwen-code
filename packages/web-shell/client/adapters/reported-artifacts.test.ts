@@ -21,6 +21,7 @@ describe('readReportedArtifacts', () => {
   // accepted vocabulary comes from the producer: `exportCommand` emits
   // kind 'file' | 'html' with storage 'workspace'.
   it.each([
+    { ...exportedArtifact, metadata: { portableStatus: 'excluded' } },
     { ...exportedArtifact, storage: 'published' },
     { ...exportedArtifact, kind: 'image' },
     { ...exportedArtifact, managedId: 'existing' },

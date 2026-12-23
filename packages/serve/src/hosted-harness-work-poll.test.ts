@@ -615,6 +615,71 @@ describe('Hosted Harness work poll', () => {
     loadDone = true;
   });
 
+  it.each([
+    ['create', '/session'],
+    ['load', `/session/${SESSION_ID}/load`],
+  ])(
+    'polls briefly while a delivered %s takes the last cold-open slot, and reports the slot once it is free',
+    async (_open, path) => {
+      const open = {
+        requestId: 'open-1',
+        tenantId: 'tenant-a',
+        sessionId: SESSION_ID,
+        placementEpoch: 2,
+        method: 'POST',
+        path,
+        headers: {},
+        body: null,
+        deadline: Date.now() + 30_000,
+      };
+      let free = 1;
+      let finish!: () => void;
+      const finished = new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+      const java = await controlPlane((poll) => {
+        if (poll === 1) {
+          return {
+            status: 200,
+            body: { claims: [{ ...claim, load: null }], requests: [] },
+          };
+        }
+        if (poll === 2) {
+          free = 0;
+          return { status: 200, body: { claims: [], requests: [open] } };
+        }
+        // Holds only a long poll, as the control plane does without work.
+        return java.polls.at(-1)!.body['waitMillis'] === 250
+          ? { status: 200, body: { claims: [], requests: [] } }
+          : undefined;
+      });
+      const app = express();
+      app.get('/capabilities', (_req, res) => {
+        res.json(DEFAULT_CAPABILITIES);
+      });
+      app.post(path, async (_req, res) => {
+        await finished;
+        free = 1;
+        // No prompt follows a failed open to end the poll.
+        res.status(500).json({});
+      });
+      start(java.url, localDispatch(app), () => free);
+
+      await vi.waitFor(() => expect(java.polls.length).toBeGreaterThan(3));
+      expect(java.polls[2]!.body).toMatchObject({
+        freeSlots: 0,
+        waitMillis: 250,
+      });
+      finish();
+      await vi.waitFor(() =>
+        expect(java.polls.at(-1)!.body).toMatchObject({
+          freeSlots: 1,
+          waitMillis: 20_000,
+        }),
+      );
+    },
+  );
+
   it('counts only delivered prompts against its Turn slots, and frees a refused prompt once its refusal is posted', async () => {
     const other = '33333333-3333-4333-8333-333333333333';
     const item = (requestId: string, sessionId: string, path: string) => ({

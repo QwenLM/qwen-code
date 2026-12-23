@@ -148,6 +148,7 @@ import type {
 export { shouldAdjustVirtualScrollPosition } from './useMessageLocate';
 
 const noopTurnOutputAction = () => undefined;
+declare const __QWEN_HTML_EXPORT__: true | undefined;
 const RELOAD_TRANSCRIPT_DELAY_MS = 15_000;
 const AGENT_SUMMARY_COLLAPSE_DELAY_MS = 400;
 // A reconciled-terminal sibling whose completion notification is delayed (not
@@ -347,6 +348,7 @@ export type DisplayItem =
   | watchFixUi.WatchFixDisplayItem
   | {
       type: 'turn_outputs';
+      omittedArtifacts?: Message['omittedArtifacts'];
       key: string;
       turnId: string;
       changes: readonly TurnOutputFileChange[];
@@ -6724,11 +6726,14 @@ export const MessageList = memo(
           }
 
           if (displayItem.type === 'turn_outputs') {
+            // attachTurnOutputs never emits these rows in static HTML.
+            if (typeof __QWEN_HTML_EXPORT__ !== 'undefined') return null;
             return (
               <TurnOutputs
                 changes={displayItem.changes}
                 turnId={displayItem.turnId}
                 artifacts={displayItem.artifacts}
+                omittedArtifacts={displayItem.omittedArtifacts}
                 sourceSessionId={sourceSessionId}
                 scheduledTasks={displayItem.scheduledTasks}
                 workspaceCwd={workspaceCwd}
