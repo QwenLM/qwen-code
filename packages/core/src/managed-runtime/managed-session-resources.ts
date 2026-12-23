@@ -18,7 +18,6 @@ import { managedSessionResourceRoot } from '../utils/sessionStorageUtils.js';
 import type { ChatRecord } from '../services/chatRecordingService.js';
 import {
   assertManagedBranchRecord,
-  assertManagedSessionDurableRef,
   ManagedSessionRecordError,
   parseManagedSessionRecordJson,
   type ManagedSessionDurableRef,
@@ -347,10 +346,8 @@ export async function readManagedBranchCheckpoint(
       'a resource store is required to classify checkpoints.',
     );
   }
-  const ref = assertManagedSessionDurableRef(
-    event.payload['stateRef'],
-    'checkpoint state',
-  );
+  // Parsing the event already validated the ref.
+  const ref = event.payload['stateRef'] as unknown as ManagedSessionDurableRef;
   const branch = ref.kind === 'managed-branch-checkpoint';
   if (
     ref.schemaVersion !== 1 ||

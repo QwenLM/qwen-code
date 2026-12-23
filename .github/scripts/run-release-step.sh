@@ -957,16 +957,48 @@ case "${step}" in
       echo "::error::Found existing draft GitHub Release(s) for ${RELEASE_TAG} not owned by this release run (${RELEASE_BRANCH} @ ${RELEASE_SHA}); preserving them instead of deleting. Confirm or remove manually before retrying: ${unowned_summary}"
       exit 1
     fi
-    if [[ -n "${RELEASE_VERSION:-}" && "${HAS_MANAGED_RUNTIME:-false}" != "true" ]]; then
-      current_runtime_jar="qwen-managed-agent-server-${RELEASE_VERSION}.jar"
-      protected_drafts="$(
-        jq -c --arg jar "${current_runtime_jar}" --arg sha "${current_runtime_jar}.sha256" \
-          '[.[] | select((.assets // []) | any(.name == $jar or .name == $sha))]' <<< "${existing_drafts}"
-      )"
-      if [[ "$(jq -r 'length' <<< "${protected_drafts}")" != "0" ]]; then
-        echo "::error::Existing workflow-owned draft for ${RELEASE_TAG} already carries ${current_runtime_jar} or its checksum, while this run uses a reused runtime (HAS_MANAGED_RUNTIME=${HAS_MANAGED_RUNTIME:-false}); preserving the draft instead of deleting. Retry with force_rebuild_managed_runtime=true to publish a fresh runtime."
+    gh_scripts_dir="$(dirname "$0")"
+    expected_runtime_version=""
+    expected_runtime_sha256=""
+    if [[ "${HAS_MANAGED_RUNTIME:-false}" == "true" ]]; then
+      expected_runtime_version="${RELEASE_VERSION:?}"
+      runtime_sha_file="${MANAGED_RUNTIME_DIR:?}/qwen-managed-agent-server-${RELEASE_VERSION}.jar.sha256"
+      if [[ ! -s "${runtime_sha_file}" ]]; then
+        echo "::error::Missing Managed runtime checksum file for pin check: ${runtime_sha_file}"
         exit 1
       fi
+      expected_runtime_sha256="$(awk '{print $1}' "${runtime_sha_file}")"
+      if [[ ! "${expected_runtime_sha256}" =~ ^[a-f0-9]{64}$ ]]; then
+        echo "::error::Invalid Managed runtime checksum file for pin check: ${runtime_sha_file}"
+        exit 1
+      fi
+      if [[ -n "${MANAGED_RUNTIME_SHA256:-}" && "${MANAGED_RUNTIME_SHA256}" != "${expected_runtime_sha256}" ]]; then
+        echo "::error::MANAGED_RUNTIME_SHA256 (${MANAGED_RUNTIME_SHA256}) does not match staged checksum file (${expected_runtime_sha256})."
+        exit 1
+      fi
+    elif [[ -n "${REUSE_RUNTIME_VERSION:-}" ]]; then
+      expected_runtime_version="${REUSE_RUNTIME_VERSION}"
+      expected_runtime_sha256="${MANAGED_RUNTIME_SHA256:-${REUSE_RUNTIME_SHA256:-}}"
+      if [[ ! "${expected_runtime_sha256}" =~ ^[a-f0-9]{64}$ ]]; then
+        echo "::error::MANAGED_RUNTIME_SHA256 is required (64 lowercase hex characters) when staging a reused Managed runtime release."
+        exit 1
+      fi
+    fi
+
+    if [[ -n "${RELEASE_VERSION:-}" ]]; then
+      check_draft_pin_args=(
+        check-draft-pin
+        --release-tag "${RELEASE_TAG}"
+        --release-version "${RELEASE_VERSION}"
+      )
+      if [[ -n "${expected_runtime_version}" ]]; then
+        check_draft_pin_args+=(
+          --expected-runtime-version "${expected_runtime_version}"
+          --expected-server-sha256 "${expected_runtime_sha256}"
+        )
+      fi
+      node "${gh_scripts_dir}/managed-runtime-manifest.mjs" \
+        "${check_draft_pin_args[@]}" <<< "${existing_drafts}"
     fi
     stale_draft_ids="$(jq -r '.[].id' <<< "${existing_drafts}")"
     while IFS= read -r stale_id; do
@@ -1004,23 +1036,18 @@ case "${step}" in
       --server-url "${GITHUB_SERVER_URL}"
     printf '\n%s\n' "${ownership_marker}" >> "${notes_file}"
     runtime_pin_marker=""
-    if [[ "${HAS_MANAGED_RUNTIME:-false}" == "true" && -f packages/serve/src/managed-runtime-manifest.json ]]; then
+    if [[ -n "${expected_runtime_version}" && -f packages/serve/src/managed-runtime-manifest.json ]]; then
       input_key="${MANAGED_RUNTIME_INPUT_KEY:-}"
       if [[ ! "${input_key}" =~ ^[a-f0-9]{64}$ ]]; then
         echo "::error::MANAGED_RUNTIME_INPUT_KEY is required (64 lowercase hex characters) when pinning a Managed runtime manifest."
         exit 1
       fi
-      runtime_sha_file="${MANAGED_RUNTIME_DIR:?}/qwen-managed-agent-server-${RELEASE_VERSION:?}.jar.sha256"
-      if [[ ! -s "${runtime_sha_file}" ]]; then
-        echo "::error::Missing Managed runtime checksum file for pin marker: ${runtime_sha_file}"
-        exit 1
-      fi
-      runtime_jar_sha256="$(awk '{print $1}' "${runtime_sha_file}")"
-      if [[ ! "${runtime_jar_sha256}" =~ ^[a-f0-9]{64}$ ]]; then
-        echo "::error::Invalid Managed runtime checksum file for pin marker: ${runtime_sha_file}"
-        exit 1
-      fi
-      runtime_pin_marker="<!-- qwen-managed-runtime-pin: version=${RELEASE_VERSION} input-key=${input_key} jar-sha256=${runtime_jar_sha256} -->"
+      runtime_pin_marker="$(
+        node "${gh_scripts_dir}/managed-runtime-manifest.mjs" pin-marker \
+          --version "${expected_runtime_version}" \
+          --input-key "${input_key}" \
+          --jar-sha256 "${expected_runtime_sha256}"
+      )"
       printf '%s\n' "${runtime_pin_marker}" >> "${notes_file}"
     fi
 
@@ -1121,16 +1148,28 @@ case "${step}" in
       echo "::error::Release ${DRAFT_RELEASE_ID} is not a matching workflow-owned draft for ${RELEASE_TAG} (${RELEASE_BRANCH} @ ${RELEASE_SHA}); refusing to publish."
       exit 1
     fi
-    if [[ "${HAS_MANAGED_RUNTIME:-false}" == "true" && -f packages/serve/src/managed-runtime-manifest.json ]]; then
+    gh_scripts_dir="$(dirname "$0")"
+    expected_publish_runtime_version=""
+    if [[ "${HAS_MANAGED_RUNTIME:-false}" == "true" ]]; then
+      expected_publish_runtime_version="${RELEASE_VERSION:?}"
+    elif [[ -n "${REUSE_RUNTIME_VERSION:-}" ]]; then
+      expected_publish_runtime_version="${REUSE_RUNTIME_VERSION}"
+    fi
+    if [[ -n "${expected_publish_runtime_version}" && -f packages/serve/src/managed-runtime-manifest.json ]]; then
       input_key="${MANAGED_RUNTIME_INPUT_KEY:-}"
-      runtime_sha256="${MANAGED_RUNTIME_SHA256:-}"
+      runtime_sha256="${MANAGED_RUNTIME_SHA256:-${REUSE_RUNTIME_SHA256:-}}"
       if [[ ! "${input_key}" =~ ^[a-f0-9]{64}$ || ! "${runtime_sha256}" =~ ^[a-f0-9]{64}$ ]]; then
         echo "::error::MANAGED_RUNTIME_INPUT_KEY and MANAGED_RUNTIME_SHA256 are required to verify the Managed runtime pin marker before publishing."
         exit 1
       fi
-      runtime_marker="<!-- qwen-managed-runtime-pin: version=${RELEASE_VERSION} input-key=${input_key} jar-sha256=${runtime_sha256} -->"
+      runtime_marker="$(
+        node "${gh_scripts_dir}/managed-runtime-manifest.mjs" pin-marker \
+          --version "${expected_publish_runtime_version}" \
+          --input-key "${input_key}" \
+          --jar-sha256 "${runtime_sha256}"
+      )"
       if ! jq -e --arg marker "${runtime_marker}" '((.body // "") | contains($marker))' <<< "${draft_json}" >/dev/null; then
-        echo "::error::Draft release ${DRAFT_RELEASE_ID} is missing the Managed runtime pin marker matching ${RELEASE_VERSION} / ${runtime_sha256}; refusing to publish."
+        echo "::error::Draft release ${DRAFT_RELEASE_ID} is missing the Managed runtime pin marker matching ${expected_publish_runtime_version} / ${runtime_sha256}; refusing to publish."
         exit 1
       fi
     fi
@@ -1525,13 +1564,48 @@ BODY
       run_event="$(jq -r '.event // ""' <<< "${selected_run}")"
       run_branch="$(jq -r '.head_branch // ""' <<< "${selected_run}")"
       run_status="$(jq -r '.status // "unknown"' <<< "${selected_run}")"
-      run_conclusion="$(jq -r '.conclusion // "null"' <<< "${selected_run}")"
       run_url="$(jq -r '.html_url // ""' <<< "${selected_run}")"
+      gate_attempt=""
+      if [[ "${GITHUB_EVENT_NAME:-}" == "schedule" && "${is_main_ref}" == "true" && ( "${run_status}" == "queued" || "${run_status}" == "in_progress" ) ]]; then
+        gate_attempt="$(jq -r '.run_attempt // empty' <<< "${selected_run}")"
+        if [[ ! "${run_id}" =~ ^[1-9][0-9]*$ || ! "${gate_attempt}" =~ ^[1-9][0-9]*$ ]]; then
+          echo "::error::Cannot identify the pending Managed Agent gate run and attempt for ${release_sha}."
+          exit 1
+        fi
+        echo "::notice::Waiting for Managed Agent gate ${run_id} (attempt ${gate_attempt}) for ${release_sha}: ${run_url}"
+        for ((poll = 0; poll < 20; poll++)); do
+          sleep 30
+          selected_run="$(query_github_api_json "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}" 'type == "object" and (.status | type == "string")')"
+          if ! jq -e --arg id "${run_id}" --arg attempt "${gate_attempt}" --arg sha "${release_sha}" '
+            (.id | tostring) == $id and (.run_attempt | tostring) == $attempt
+            and .head_sha == $sha and .event == "push" and .head_branch == "main"
+          ' <<< "${selected_run}" >/dev/null; then
+            echo "::error::Managed Agent gate ${run_id} changed identity while waiting for ${release_sha}; refusing to release."
+            exit 1
+          fi
+          run_status="$(jq -r '.status' <<< "${selected_run}")"
+          if [[ "${run_status}" != "queued" && "${run_status}" != "in_progress" ]]; then
+            break
+          fi
+        done
+      fi
+      run_conclusion="$(jq -r '.conclusion // "null"' <<< "${selected_run}")"
       if [[ "${run_status}" != "completed" || "${run_conclusion}" != "success" ]]; then
         echo "::error::Managed Agent gate is not green for ${release_sha} (run ${run_id}: status=${run_status}, conclusion=${run_conclusion}, url=${run_url}). Wait for it to pass or fix main before cutting a release (or pass force_skip_tests=true for an emergency override)."
         exit 1
       fi
       run_java_state="$(classify_managed_agent_gate_run "${run_id}")"
+      if [[ -n "${gate_attempt}" ]]; then
+        # The run-level jobs endpoint includes successes retained by a partial
+        # rerun. Make sure it didn't switch to a newer attempt during that read.
+        current_run="$(query_github_api_json "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}" 'type == "object" and (.status | type == "string")')"
+        if ! jq -e --arg attempt "${gate_attempt}" '
+          (.run_attempt | tostring) == $attempt and .status == "completed" and .conclusion == "success"
+        ' <<< "${current_run}" >/dev/null; then
+          echo "::error::Managed Agent gate ${run_id} changed while verifying Java jobs; refusing to release."
+          exit 1
+        fi
+      fi
       case "${run_java_state}" in
         executed)
           echo "Managed Agent Java gate passed for ${release_sha} (run ${run_id}: ${run_url})."
@@ -1677,13 +1751,18 @@ BODY
       exit 1
     fi
 
+    max_jar_bytes="$(node "${gh_scripts_dir}/managed-runtime-manifest.mjs" max-jar-bytes)"
+    if [[ ! "${max_jar_bytes}" =~ ^[1-9][0-9]*$ ]]; then
+      echo "::error::Could not determine Managed runtime JAR size limit."
+      exit 1
+    fi
     asset_size="$(wc -c < "${staged_jar}" | tr -d '[:space:]')"
     if [[ ! "${asset_size}" =~ ^[1-9][0-9]*$ ]]; then
       echo "::error::Could not determine staged Managed runtime JAR size."
       exit 1
     fi
-    if (( asset_size > 268435456 )); then
-      echo "::error::Staged Managed runtime JAR (${asset_size} bytes) exceeds the CLI download limit of 268435456 bytes (256 MiB)."
+    if (( asset_size > max_jar_bytes )); then
+      echo "::error::Staged Managed runtime JAR (${asset_size} bytes) exceeds the CLI download limit of ${max_jar_bytes} bytes (256 MiB)."
       exit 1
     fi
 
@@ -1706,6 +1785,7 @@ BODY
     ;;
 
   verify-managed-runtime-artifact)
+    gh_scripts_dir="$(dirname "$0")"
     asset_name="qwen-managed-agent-server-${RELEASE_VERSION:?}.jar"
     jar_path="${MANAGED_RUNTIME_DIR:?}/${asset_name}"
     sha_path="${jar_path}.sha256"
@@ -1719,9 +1799,14 @@ BODY
       echo "::error::Downloaded Managed runtime artifact missing in ${MANAGED_RUNTIME_DIR}."
       exit 1
     fi
+    max_jar_bytes="$(node "${gh_scripts_dir}/managed-runtime-manifest.mjs" max-jar-bytes)"
+    if [[ ! "${max_jar_bytes}" =~ ^[1-9][0-9]*$ ]]; then
+      echo "::error::Could not determine Managed runtime JAR size limit."
+      exit 1
+    fi
     actual_size="$(wc -c < "${jar_path}" | tr -d '[:space:]')"
-    if (( actual_size > 268435456 )); then
-      echo "::error::Downloaded Managed runtime JAR (${actual_size} bytes) exceeds the CLI download limit of 268435456 bytes (256 MiB)."
+    if (( actual_size > max_jar_bytes )); then
+      echo "::error::Downloaded Managed runtime JAR (${actual_size} bytes) exceeds the CLI download limit of ${max_jar_bytes} bytes (256 MiB)."
       exit 1
     fi
     actual_sha="$(compute_sha256_file "${jar_path}")"
@@ -1817,26 +1902,26 @@ BODY
   pin-managed-runtime-manifest)
     gh_scripts_dir="$(dirname "$0")"
     manifest_path="${MANAGED_RUNTIME_MANIFEST_PATH:-packages/serve/src/managed-runtime-manifest.json}"
-    if [[ -n "${REUSE_RUNTIME_VERSION:-}" ]]; then
-      node "${gh_scripts_dir}/managed-runtime-manifest.mjs" \
-        pin-manifest \
-        --manifest "${manifest_path}" \
-        --runtime-version "${RUNTIME_VERSION:?}" \
-        --server-sha256 "${RUNTIME_SHA256:?}" \
-        --asset-size "${RUNTIME_SIZE:?}" \
-        --reuse-runtime-version "${REUSE_RUNTIME_VERSION}" \
-        --release-tag "${RELEASE_TAG:?}" \
-        --release-version "${RELEASE_VERSION:?}" \
-        --repo "${GITHUB_REPOSITORY:?}" \
+    pin_args=(
+      pin-manifest
+      --manifest "${manifest_path}"
+      --runtime-version "${RUNTIME_VERSION:?}"
+      --server-sha256 "${RUNTIME_SHA256:?}"
+      --asset-size "${RUNTIME_SIZE:?}"
+    )
+    if [[ -n "${REUSE_RUNTIME_VERSION:-}" || -n "${RELEASE_TAG:-}" ]]; then
+      pin_args+=(
+        --check-draft-pin
+        --release-tag "${RELEASE_TAG:?}"
+        --release-version "${RELEASE_VERSION:?}"
+        --repo "${GITHUB_REPOSITORY:?}"
         --github-api-url "${GITHUB_API_URL:-https://api.github.com}"
-    else
-      node "${gh_scripts_dir}/managed-runtime-manifest.mjs" \
-        pin-manifest \
-        --manifest "${manifest_path}" \
-        --runtime-version "${RUNTIME_VERSION:?}" \
-        --server-sha256 "${RUNTIME_SHA256:?}" \
-        --asset-size "${RUNTIME_SIZE:?}"
+      )
+      if [[ -n "${REUSE_RUNTIME_VERSION:-}" ]]; then
+        pin_args+=(--reuse-runtime-version "${REUSE_RUNTIME_VERSION}")
+      fi
     fi
+    node "${gh_scripts_dir}/managed-runtime-manifest.mjs" "${pin_args[@]}"
     ;;
 
   verify-pinned-managed-runtime-manifest)

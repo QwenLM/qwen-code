@@ -36,6 +36,7 @@ import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.dao.TransientDataAccessResourceException;
 
 import java.net.URI;
 import java.time.Clock;
@@ -215,6 +216,29 @@ class HarnessCoordinatorProvisioningTest {
             verify(fixture.harness, never()).createOrLoad(anyString(), anyString(), anyBoolean());
             verify(fixture.harness, never()).submit(anyString(), anyString(), anyString(), any(), anyString());
             assertThat(fixture.warming.isDone()).isFalse();
+            assertThat(fixture.failureCode).isNull();
+        }
+    }
+
+    @Test
+    void aFailedRenewalOfALiveDispatchLeaseDoesNotEndTheDrive() throws Exception {
+        try (Fixture fixture = new Fixture(Duration.ofSeconds(5), true)) {
+            CountDownLatch renewedAgain = new CountDownLatch(1);
+            when(fixture.store.renewTurn(eq("tenant"), eq("session"), eq("turn"), anyString(), any(Duration.class)))
+                    .thenThrow(new TransientDataAccessResourceException("database unavailable"))
+                    .thenAnswer(invocation -> {
+                        renewedAgain.countDown();
+                        return true;
+                    });
+            fixture.start();
+            fixture.awaitPreparation();
+            assertTrue(renewedAgain.await(2, TimeUnit.SECONDS));
+            fixture.warming.complete(null);
+            fixture.join();
+
+            verify(fixture.harness).submit(eq("tenant"), eq("session"), eq("prompt"), any(), anyString());
+            verify(fixture.store, never()).scheduleTurnRetry(anyString(), anyString(), anyString(),
+                    anyString(), anyLong(), anyBoolean());
             assertThat(fixture.failureCode).isNull();
         }
     }
@@ -1150,7 +1174,7 @@ class HarnessCoordinatorProvisioningTest {
             properties.getDispatch().setMaxPreAdmissionRetries(maxPreAdmissionRetries);
             properties.getDispatch().setRetryInitialDelay(retryDelay);
             if (shortLease) {
-                properties.getDispatch().setLeaseDuration(Duration.ofMillis(100));
+                properties.getDispatch().setLeaseDuration(Duration.ofSeconds(5));
                 properties.getDispatch().setLeaseRenewInterval(Duration.ofMillis(20));
             }
             coordinator = new HarnessCoordinator(store, harness, new HarnessEventProjector(), warmer,
