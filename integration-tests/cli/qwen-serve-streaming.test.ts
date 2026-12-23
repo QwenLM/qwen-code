@@ -157,6 +157,7 @@ function asAccepted(
 }
 
 let daemon: ChildProcess;
+let daemonStderr = '';
 let port = 0;
 let base = '';
 let client: DaemonClient;
@@ -336,6 +337,11 @@ beforeAll(async () => {
     path.join(workspaceDir, 'turn-final-answer-boundary.txt'),
     '42',
   );
+  mkdirSync(path.join(workspaceDir, '.qwen'));
+  writeFileSync(
+    path.join(workspaceDir, '.qwen', 'settings.json'),
+    JSON.stringify({ $version: 4, experimental: { todoStopGuard: true } }),
+  );
   daemon = spawn(
     process.execPath,
     [
@@ -387,6 +393,9 @@ beforeAll(async () => {
       },
     },
   );
+  daemon.stderr!.on('data', (chunk: Buffer) => {
+    daemonStderr += chunk.toString();
+  });
   port = await new Promise<number>((resolve, reject) => {
     let buf = '';
     // Capture the timeout handle so we can clear it on success — an
@@ -469,6 +478,15 @@ async function turnStatus(
   if (!response.ok) return { status: response.status };
   return (await response.json()) as Record<string, unknown>;
 }
+
+describePOSIX('qwen serve — removed settings', () => {
+  it('warns about a removed setting that only the workspace still sets', async () => {
+    await client.createOrAttachSession({ workspaceCwd: workspaceDir });
+    await expect
+      .poll(() => daemonStderr, { timeout: 10_000 })
+      .toContain("Setting 'experimental.todoStopGuard' was removed");
+  }, 30_000);
+});
 
 describePOSIX('qwen serve — context usage estimates', () => {
   it('preserves message and overhead estimates above provider usage', async () => {
@@ -1371,20 +1389,15 @@ describePOSIX('qwen serve — unattended prompt replay', () => {
     expect(accepted).toBeDefined();
     if (!accepted) return;
 
-    // The request that carries the tool call back: the turn went on by itself.
+    // The turn ends before any SSE client connects.
     await expect
-      .poll(
-        () =>
-          fakeServer.requests
-            .slice(requestStart)
-            .some((request) =>
-              JSON.stringify(request.body['messages'] ?? []).includes(
-                `${todoMarker}-item`,
-              ),
-            ),
-        { timeout: 30_000 },
-      )
-      .toBe(true);
+      .poll(() => turnStatus(session.sessionId, accepted.promptId), {
+        timeout: 30_000,
+      })
+      .toMatchObject({
+        state: 'completed',
+        resultText: 'The test Todo remains unfinished.',
+      });
 
     const events: DaemonEvent[] = [];
     const ac = new AbortController();

@@ -200,7 +200,7 @@ stop 点是 loop 的一步：先运行 Stop hook；只有部分入口才有的�
 - 策略返回用于继续的请求时，链条按发送 Stop hook 续发的方式发送它（`Hook` 类型，沿用这一轮的 prompt id，并有自己的工具预算）；策略什么都不返回时，询问下一个策略；
 - Stop hook 的拦截上限结束这一轮时，链条通知各策略（`onStopHookCap`），不再询问它们。
 
-ACP 只传入一个策略：Todo Stop Guard。当前轮次的后台结果和中途排队的输入不再在 stop 点让这一轮继续：ACP 仍在工具边界吸收它们，否则它们开启下一轮，即后台通知轮次或宿主的下一个 prompt。其他入口不传策略，行为不变。
+ACP 只传入一个策略：Todo Stop Guard。当前轮次的后台结果和中途排队的输入不再在 stop 点让这一轮继续：ACP 仍在工具边界吸收它们，否则它们开启下一轮，即后台通知轮次或宿主的下一个 prompt。其他入口不传策略，行为不变。Todo Stop Guard 后来已移除；ACP 仍传入的策略不会让这一轮继续。
 
 ### 设置
 
@@ -297,7 +297,7 @@ ACP 这边只负责翻译 scheduler 的状态变化：
 
 ### ACP 的 stop 点迁到 client 的链上（PR 2c-1）
 
-PR 2c-1 把 PR 2a 所迁轮次的 stop 点迁到 client 的链上。只有尚未迁移的轮次还保留 ACP 的 Stop 循环。
+PR 2c-1 把 PR 2a 所迁轮次的 stop 点迁到 client 的链上。只有尚未迁移的轮次还保留 ACP 的 Stop 循环。本节描述的 Todo Stop Guard 后来已移除。
 
 | ACP 现在的 Stop 循环                                                                  | 设置开启后                                                                                                                                              |
 | ------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -349,7 +349,7 @@ PR 2c-3 让 ACP 的 Goal 轮次使用共享模型轮、共享工具批和 client
 
 模型轮的请求进入历史后，就算模型已经开始，这由 chat 的推送计数判断；runtime 续写也在这时标记为已送达，早于 client 可能结束这一轮的时刻。
 
-模型轮在响应结束时取到的输入，和现在一样在这个轮次内答复。因此 Todo Stop Guard 为这样的输入让位时，ACP 结束这个模型轮的 signal，而不是让 client 结束这个 Goal 轮次，下一个模型轮在同一个 permit 下答复这条输入。Stop hook 达到上限、Goal 已经暂停之后，仍要答复已取到输入的模型轮在 Goal 之外运行。
+模型轮在响应结束时取到的输入，和现在一样在这个轮次内答复。因此 Todo Stop Guard 为这样的输入让位时，ACP 结束这个模型轮的 signal，而不是让 client 结束这个 Goal 轮次，下一个模型轮在同一个 permit 下答复这条输入。Stop hook 达到上限、Goal 已经暂停之后，仍要答复已取到输入的模型轮在 Goal 之外运行。Todo Stop Guard 后来已移除，改由 ACP 仍传入的策略为这样的输入让位。
 
 这一步对 core 的改动：`userTurnRecordedByHost` 也覆盖 `Goal` 模型轮，表示宿主已经记录了它的消息；stop policy 的续发请求保留原请求的 Goal 字段，因此在同一个 permit 下运行。
 
@@ -364,7 +364,7 @@ prompt 循环里的共享模型轮改为三个循环共用的方法。prompt 循
 | cron     | `Cron` 模型轮；和其他界面一样，由 client 重置这一轮的记忆状态、加上它的系统提醒和 todo 提醒并召回记忆；ACP 和现在一样在请求进入历史后记录 prompt |
 | 后台通知 | `Notification` 模型轮；ACP 和现在一样记录通知、加上它的系统提醒和 todo 提醒，并在每个响应结束后把它作为一条后台消息显示                          |
 
-两类轮次都在 Stop hook 之后运行 Todo Stop Guard 作为 stop 策略。排队的输入和现在一样不会打断它们的响应，在工具边界取入；在 stop 点它不再让通知轮次继续，而是启动下一轮，和 PR 2c-1 以来的 prompt 一样。cron 轮次保留 ACP 的交互 span；通知轮次在 ACP 一侧没有 span，改用 client 的。
+两类轮次都在 Stop hook 之后运行 Todo Stop Guard 作为 stop 策略。排队的输入和现在一样不会打断它们的响应，在工具边界取入；在 stop 点它不再让通知轮次继续，而是启动下一轮，和 PR 2c-1 以来的 prompt 一样。cron 轮次保留 ACP 的交互 span；通知轮次在 ACP 一侧没有 span，改用 client 的。Todo Stop Guard 后来已移除；两类轮次仍带一个 stop 策略，但它不会让轮次继续。
 
 这一步对 core 的改动：`userTurnRecordedByHost` 也覆盖 `Cron` 和 `Notification` 发送，表示由宿主记录 prompt 或通知。
 
@@ -683,7 +683,7 @@ PR 6b 是 speculation 的工具步决策（保留自有工具步）；PR 6c 是�
 - 模型报错；
 - 拦截 prompt 的 UserPromptSubmit hook；
 - 拦截一次的 Stop hook，以及一直拦截到上限的 Stop hook；
-- Todo Stop Guard 在还有未完成 todo 时继续，直到用完尝试次数；
+- Todo Stop Guard 在还有未完成 todo 时继续，直到用完尝试次数（已随该 Guard 移除）；
 - 一个 Goal：第一次续写自行停下，第二次续写提出 Goal 已完成，verifier 接受；
 - 一个后台 shell：它的结果在 prompt 结束后到达，启动一个通知轮次。
 
