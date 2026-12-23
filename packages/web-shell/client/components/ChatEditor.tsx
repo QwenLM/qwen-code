@@ -127,6 +127,7 @@ import { getWorkflowModeControlState } from './workflow-mode-control-state';
 import { planSlashSectionRows } from '../utils/slashSectionPlan';
 import { getModelDisplayName } from '../utils/modelDisplay';
 import type { ComposerModelHint } from '../utils/composerModels';
+import type { PromptLinkFillMarker } from '../utils/prompt-link-fill';
 import { pastedTextTitle } from '../utils/largePaste';
 import type { ContextCompressionControls } from '../hooks/useContextUsageControls';
 import { ContextUsagePopover } from './ContextUsagePopover';
@@ -181,6 +182,7 @@ import {
   ChevronRightIcon,
   GitBranchIcon,
   PanelBottomCloseIcon,
+  SettingsIcon,
   Settings2Icon,
   FolderClosedIcon,
   HistoryIcon,
@@ -303,6 +305,8 @@ interface ChatEditorProps {
     metadata?: ComposerSubmitMetadata,
   ) => boolean | void;
   onInputTextChange?: (text: string) => void;
+  onPromptLinkFillMarkers?: (markers: readonly PromptLinkFillMarker[]) => void;
+  onDraftReplaced?: () => void;
   onAttachmentsChange?: (hasAttachments: boolean) => void;
   btwEnabled?: boolean;
   onCycleMode?: () => void;
@@ -927,7 +931,13 @@ function ToolbarPopover({
     pickerContext?.workspaceCwd,
     pickerContext?.daemonBaseUrl,
   ]);
-  const overlayRoot = useModelPickerOverlays(Boolean(modelPicker) && open);
+  const hasPickerContent = Boolean(
+    modelPicker?.mountHeader ||
+      modelPicker?.displayContentByModelId ||
+      modelPicker?.mountItemDetails,
+  );
+  const overlayRoot = useModelPickerOverlays(hasPickerContent && open);
+  const manageModels = modelPicker?.onManageModels;
   const isHostOverlayEvent = (event: Event) =>
     isModelPickerOverlayEvent(overlayRoot, event);
   const hasRichItems =
@@ -1129,6 +1139,24 @@ function ToolbarPopover({
         onToggleSort={toggleSortMode}
       />
       {dropdownItems}
+      {pickerContext && manageModels && (
+        <div className="-mx-2 mt-1 shrink-0 border-t px-2 pt-1">
+          <Button
+            type="button"
+            variant="ghost"
+            className="w-full justify-start gap-2 px-2 text-xs font-normal text-muted-foreground pointer-coarse:min-h-11"
+            onClick={() => {
+              handoffRef.current = true;
+              hoverCard.dismissHoverCard();
+              onOpenChange(false);
+              manageModels(pickerContext);
+            }}
+          >
+            <SettingsIcon className="size-3.5" aria-hidden="true" />
+            {t('model.manage')}
+          </Button>
+        </div>
+      )}
     </>
   );
 
@@ -1137,7 +1165,7 @@ function ToolbarPopover({
       <Drawer
         open={open}
         onOpenChange={(nextOpen) => {
-          if (nextOpen) selectionRef.current = false;
+          if (nextOpen) selectionRef.current = handoffRef.current = false;
           onOpenChange(nextOpen);
         }}
         shouldScaleBackground={false}
@@ -1157,6 +1185,10 @@ function ToolbarPopover({
           onOpenAutoFocus={(event) => event.preventDefault()}
           onCloseAutoFocus={(event) => {
             event.preventDefault();
+            if (handoffRef.current) {
+              handoffRef.current = false;
+              return;
+            }
             if (modePopover && selectionRef.current) {
               selectionRef.current = false;
               onSelectCloseAutoFocus?.();
@@ -1898,6 +1930,8 @@ export const ChatEditor = memo(
     const {
       onSubmit,
       onInputTextChange,
+      onPromptLinkFillMarkers,
+      onDraftReplaced,
       onAttachmentsChange,
       btwEnabled = false,
       onCycleMode,
@@ -2196,6 +2230,8 @@ export const ChatEditor = memo(
         ? () => prepareVoiceSubmitRef.current()
         : undefined,
       onInputTextChange,
+      onPromptLinkFillMarkers,
+      onDraftReplaced,
       onCycleMode,
       cycleModeOnTab,
       onToggleShortcuts,
