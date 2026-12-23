@@ -3,8 +3,6 @@ package com.alibaba.qwen.code.managedagent.session;
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector.Attachment;
-import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector.SourceEvent;
-import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector.SourceStream;
 import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.RuntimeWarmer;
 import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessGenerationFailure;
@@ -162,7 +160,7 @@ class AdmittedTurnRetryTerminalStateTest {
                 anyString(), eq("boot-1"))).thenReturn(true);
 
         HarnessCoordinator coordinator = new HarnessCoordinator(store,
-                harness, new HarnessEventProjector(),
+                harness,
                 mock(RuntimeWarmer.class),
                 CoordinatorTestSupport.directExecutor(),
                 Clock.systemUTC(), new ManagedAgentProperties());
@@ -392,33 +390,14 @@ class AdmittedTurnRetryTerminalStateTest {
                 anyString(), eq("boot-1"))).thenReturn(true);
         when(store.findTurn("tenant", "session", "turn"))
                 .thenReturn(Optional.of(claimed), Optional.of(progressed));
-        // One journaled event, then the stream drops before a terminal one.
-        when(harness.stream("tenant", "session", 5L, "epoch-1"))
-                .thenReturn(new SourceStream() {
-                    private boolean emitted;
-
-                    @Override
-                    public String eventEpoch() {
-                        return "epoch-1";
-                    }
-
-                    @Override
-                    public SourceEvent next() {
-                        if (emitted) {
-                            return null;
-                        }
-                        emitted = true;
-                        return new SourceEvent(6L, "debug", Map.of(),
-                                promptId, Map.of());
-                    }
-
-                    @Override
-                    public void close() {
-                    }
-                });
+        // The holder hand-off loses its lease after the Turn already recorded progress.
+        when(harness.pullHolderBoot("tenant", "session")).thenReturn("boot-1");
+        when(store.recordStreamHandOff(eq("tenant"), eq("session"), eq("turn"),
+                anyString(), eq("epoch-1"), eq("harness:boot-1"), any(Duration.class)))
+                .thenReturn(false);
 
         HarnessCoordinator coordinator = new HarnessCoordinator(store,
-                harness, new HarnessEventProjector(),
+                harness,
                 mock(RuntimeWarmer.class),
                 CoordinatorTestSupport.directExecutor(),
                 Clock.systemUTC(), new ManagedAgentProperties());
@@ -428,8 +407,6 @@ class AdmittedTurnRetryTerminalStateTest {
             coordinator.close();
         }
 
-        verify(store).recordHarnessEvents(eq("tenant"), eq("session"),
-                eq("turn"), anyString(), eq("epoch-1"), any());
         verify(store).scheduleTurnRetry(eq("tenant"), eq("session"),
                 eq("turn"), anyString(), anyLong(), eq(false));
         verify(store, never()).failTurn(anyString(), anyString(),
@@ -479,14 +456,14 @@ class AdmittedTurnRetryTerminalStateTest {
                 claimed.input(), claimed.payloadDigest(), "RUNNING", true, null, null,
                 "previous-owner", Long.MAX_VALUE, 0, 0, 0, null, null, null, 1, 1, null, 1);
         when(harness.submit(eq("tenant"), eq("session"), eq(promptId),
-                any(), anyString())).thenAnswer(invocation -> {
+                any(), anyString(), eq("turn"), any())).thenAnswer(invocation -> {
                     when(store.findTurn("tenant", "session", "turn"))
                             .thenReturn(Optional.of(attempted));
                     throw protocolError;
                 });
 
         HarnessCoordinator coordinator = new HarnessCoordinator(store,
-                harness, new HarnessEventProjector(),
+                harness,
                 mock(RuntimeWarmer.class),
                 CoordinatorTestSupport.directExecutor(),
                 Clock.systemUTC(), new ManagedAgentProperties());
@@ -588,7 +565,7 @@ class AdmittedTurnRetryTerminalStateTest {
                 anyString(), eq("boot-1"))).thenReturn(true);
 
         HarnessCoordinator coordinator = new HarnessCoordinator(store,
-                harness, new HarnessEventProjector(),
+                harness,
                 mock(RuntimeWarmer.class),
                 CoordinatorTestSupport.directExecutor(),
                 Clock.systemUTC(), properties);
