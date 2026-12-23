@@ -51,6 +51,12 @@ import {
 } from './managed-local-frontdoor-options.js';
 import { startManagedLocalGateway } from './managed-local-gateway.js';
 import {
+  buildManagedLocalWorkerGatewayJavaEnv,
+  resolveManagedLocalWorkerGatewayConfig,
+  startManagedLocalWorkerGateway,
+  type ManagedLocalWorkerGatewayHandle,
+} from './managed-local-worker-gateway.js';
+import {
   readManagedLocalRuntimeMetadata,
   resolveManagedLocalRuntime,
   type ManagedLocalRuntime,
@@ -490,6 +496,7 @@ export async function runManagedLocalServe(
   let pendingChannelStartup: Promise<unknown> | undefined;
   let cdsTraining: ManagedLocalCdsTrainingHandle | undefined;
   let managedChannels: ManagedLocalChannelSupervisorHandle | undefined;
+  let workerGateway: ManagedLocalWorkerGatewayHandle | undefined;
   let frontDoor: Pick<RunHandle, 'url' | 'server' | 'close'> | undefined;
   let ready = false;
   let failure: Error | undefined;
@@ -522,6 +529,7 @@ export async function runManagedLocalServe(
       // adapter cleanly deregisters its channel row on SIGTERM.
       await cleanup(async () => pendingChannelStartup);
       await cleanup(async () => managedChannels?.stopAll());
+      await cleanup(async () => workerGateway?.stop());
       // Wait for any in-flight extraction, cache-fallback cleanup, startup
       // metadata write, or background CDS training to finish before releasing
       // the data-directory lock.
@@ -831,6 +839,13 @@ export async function runManagedLocalServe(
     const harnessChild = startHarness(false);
     const serverLogPath = path.join(directory, 'logs', 'server.log');
     const startedAt = new Date().toISOString();
+    workerGateway = await startManagedLocalWorkerGateway(
+      resolveManagedLocalWorkerGatewayConfig(
+        { dataDirectory: directory },
+        launcherBaseEnv,
+      ),
+      { baseEnv: launcherBaseEnv, signal: shutdownAbort.signal },
+    );
     const javaEnv = managedLocalJavaEnvironment(
       state,
       directory,
@@ -842,6 +857,10 @@ export async function runManagedLocalServe(
       channelInternalPort !== undefined
         ? { internalPort: channelInternalPort }
         : undefined,
+    );
+    Object.assign(
+      javaEnv,
+      buildManagedLocalWorkerGatewayJavaEnv(workerGateway),
     );
     const aotEnabled = shouldEnableManagedLocalAot(
       runtime.serverJar,

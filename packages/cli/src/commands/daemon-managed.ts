@@ -35,6 +35,11 @@ import {
   type ManagedLocalStorageState,
 } from '@qwen-code/serve/managed-local-storage-doctor.js';
 import {
+  MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS,
+  validateManagedLocalWorkerGatewayUrl,
+  type ManagedLocalWorkerGatewayStatus,
+} from '@qwen-code/serve/managed-local-worker-gateway.js';
+import {
   MANAGED_LOCAL_DB_PASSWORD_ENV,
   MANAGED_LOCAL_DB_PASSWORD_FILE_ENV,
   MANAGED_LOCAL_DB_URL_ENV,
@@ -1468,5 +1473,76 @@ export function formatManagedLocalOpsDetail(
     parts.push(`takeover=${remainingSec}s`);
   }
 
+  const workerGateway = extractOptionalWorkerGatewayStatus(ops);
+  if (workerGateway?.enabled) {
+    const healthLabel = workerGateway.healthy ? 'healthy' : 'unhealthy';
+    const target = workerGateway.publicUrl
+      ? sanitize(workerGateway.publicUrl).trim()
+      : '';
+    parts.push(
+      target
+        ? `workerGateway=${healthLabel}(${target})`
+        : `workerGateway=${healthLabel}`,
+    );
+  }
+
   return `qwen daemon: port ${record.port}: ${parts.join(' ')}`;
+}
+
+export interface ManagedLocalWorkerGatewayDaemonOptionInput {
+  readonly workerGateway?: boolean;
+  readonly workerGatewayUrl?: string;
+}
+
+/**
+ * Builds minimal opt-in environment overrides to pass optional worker-gateway
+ * settings to a managed-local `qwen serve --managed` child process. Returns an
+ * empty object by default when neither explicit options nor env opt in.
+ */
+export function buildManagedLocalWorkerGatewayChildEnv(
+  input: ManagedLocalWorkerGatewayDaemonOptionInput = {},
+  env: NodeJS.ProcessEnv = {},
+): Record<string, string> {
+  if (input.workerGateway === false) {
+    return { [MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.enabled]: 'false' };
+  }
+  const result: Record<string, string> = {};
+  for (const key of Object.values(MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS)) {
+    const val = env[key]?.trim();
+    if (val) {
+      result[key] = val;
+    }
+  }
+  const explicitUrl = input.workerGatewayUrl?.trim();
+  if (explicitUrl) {
+    result[MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.url] =
+      validateManagedLocalWorkerGatewayUrl(explicitUrl, '--worker-gateway-url');
+    return result;
+  }
+  if (input.workerGateway === true) {
+    result[MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.enabled] = 'true';
+  }
+  return result;
+}
+
+function extractOptionalWorkerGatewayStatus(
+  ops: ManagedLocalOpsStatusResponse,
+): Partial<ManagedLocalWorkerGatewayStatus> | undefined {
+  const candidate = (ops as unknown as Record<string, unknown>)[
+    'workerGateway'
+  ];
+  if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) {
+    return undefined;
+  }
+  const record = candidate as Record<string, unknown>;
+  if (record['enabled'] !== true) {
+    return undefined;
+  }
+  return {
+    enabled: true,
+    healthy: record['healthy'] === true,
+    ...(typeof record['publicUrl'] === 'string'
+      ? { publicUrl: record['publicUrl'] }
+      : {}),
+  };
 }

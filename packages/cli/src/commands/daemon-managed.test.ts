@@ -14,6 +14,7 @@ import {
   DAEMON_DETAIL_INVALID_TOKEN,
   MANAGED_STOP_TIMEOUT_MS,
   buildManagedLocalRestartPlan,
+  buildManagedLocalWorkerGatewayChildEnv,
   canonicalizeManagedDataDirForMatch,
   fetchManagedLocalOpsDetail,
   findConflictingManagedDaemon,
@@ -924,6 +925,51 @@ describe('daemon-managed helpers', () => {
         ),
       ).toBe(
         `qwen daemon: port 4170: managed detail unavailable: ${DAEMON_DETAIL_AUTH_REQUIRED}`,
+      );
+    });
+
+    it('supports opt-in worker-gateway child env forwarding and ops detail formatting while defaulting to off', () => {
+      expect(buildManagedLocalWorkerGatewayChildEnv({}, {})).toEqual({});
+      expect(
+        buildManagedLocalWorkerGatewayChildEnv(
+          { workerGateway: false },
+          { QWEN_MANAGED_LOCAL_WORKER_GATEWAY: 'true' },
+        ),
+      ).toEqual({ QWEN_MANAGED_LOCAL_WORKER_GATEWAY: 'false' });
+      expect(
+        buildManagedLocalWorkerGatewayChildEnv({
+          workerGatewayUrl: 'https://gw.example.com/',
+        }),
+      ).toEqual({
+        QWEN_MANAGED_LOCAL_WORKER_GATEWAY_URL: 'https://gw.example.com',
+      });
+      expect(
+        buildManagedLocalWorkerGatewayChildEnv({ workerGateway: true }),
+      ).toEqual({
+        QWEN_MANAGED_LOCAL_WORKER_GATEWAY: 'true',
+      });
+      expect(() =>
+        buildManagedLocalWorkerGatewayChildEnv({
+          workerGatewayUrl: 'ftp://gw.example.com',
+        }),
+      ).toThrow(/must use http:\/\/ or https:\/\//);
+
+      const record = makeManagedRecord();
+      const withGateway = formatManagedLocalOpsDetail(
+        record,
+        {
+          ...makeOpsPayload(),
+          workerGateway: {
+            enabled: true,
+            mode: 'external',
+            healthy: true,
+            publicUrl: 'http://127.0.0.1:8780',
+          },
+        } as unknown as ManagedLocalOpsStatusResponse,
+        (v) => v,
+      );
+      expect(withGateway).toContain(
+        'workerGateway=healthy(http://127.0.0.1:8780)',
       );
     });
   });

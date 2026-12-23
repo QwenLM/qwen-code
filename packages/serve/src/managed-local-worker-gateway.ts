@@ -1,0 +1,920 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { spawn, type ChildProcess } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import path from 'node:path';
+
+export const DEFAULT_WORKER_GATEWAY_HOST = '127.0.0.1';
+export const DEFAULT_WORKER_GATEWAY_PUBLIC_PORT = 8780;
+export const DEFAULT_WORKER_GATEWAY_PROVIDER_PORT = 8781;
+export const DEFAULT_WORKER_GATEWAY_PROXY_PORT = 8782;
+export const DEFAULT_WORKER_GATEWAY_HEALTH_PATH = '/healthz';
+export const DEFAULT_WORKER_GATEWAY_READY_TIMEOUT_MS = 15_000;
+export const DEFAULT_WORKER_GATEWAY_HEALTH_TIMEOUT_MS = 2_000;
+export const DEFAULT_WORKER_GATEWAY_POLL_INTERVAL_MS = 150;
+export const DEFAULT_WORKER_GATEWAY_STOP_GRACE_MS = 5_000;
+const MAX_DIAGNOSTIC_TAIL_CHARS = 4_000;
+
+export const MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS = Object.freeze({
+  enabled: 'QWEN_MANAGED_LOCAL_WORKER_GATEWAY',
+  url: 'QWEN_MANAGED_LOCAL_WORKER_GATEWAY_URL',
+  providerUrl: 'QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PROVIDER_URL',
+  proxyOrigin: 'QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PROXY_ORIGIN',
+  providerToken: 'QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PROVIDER_TOKEN',
+  managementToken: 'QWEN_MANAGED_LOCAL_WORKER_GATEWAY_MANAGEMENT_TOKEN',
+  providerId: 'QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PROVIDER_ID',
+  entry: 'QWEN_MANAGED_LOCAL_WORKER_GATEWAY_ENTRY',
+  publicHost: 'QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PUBLIC_HOST',
+  publicPort: 'QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PUBLIC_PORT',
+  providerHost: 'QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PROVIDER_HOST',
+  providerPort: 'QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PROVIDER_PORT',
+  proxyHost: 'QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PROXY_HOST',
+  proxyPort: 'QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PROXY_PORT',
+  dbPath: 'QWEN_MANAGED_LOCAL_WORKER_GATEWAY_DB_PATH',
+} as const);
+
+export interface ManagedLocalWorkerGatewayInput {
+  readonly enabled?: boolean;
+  readonly url?: string;
+  readonly providerUrl?: string;
+  readonly proxyOrigin?: string;
+  readonly providerToken?: string;
+  readonly managementToken?: string;
+  readonly providerId?: string;
+  readonly dataDirectory?: string;
+  readonly dbPath?: string;
+  readonly entryPath?: string;
+  readonly command?: string;
+  readonly args?: readonly string[];
+  readonly publicHost?: string;
+  readonly publicPort?: number;
+  readonly providerHost?: string;
+  readonly providerPort?: number;
+  readonly proxyHost?: string;
+  readonly proxyPort?: number;
+  readonly healthPath?: string;
+  readonly javaApiUrl?: string;
+  readonly javaOperatorToken?: string;
+  readonly javaOperatorHeader?: string;
+}
+
+export interface ManagedLocalWorkerGatewayDisabledConfig {
+  readonly mode: 'disabled';
+  readonly enabled: false;
+}
+
+export interface ManagedLocalWorkerGatewayExternalConfig {
+  readonly mode: 'external';
+  readonly enabled: true;
+  readonly publicUrl: string;
+  readonly providerUrl?: string;
+  readonly proxyOrigin?: string;
+  readonly providerToken?: string;
+  readonly providerId: string;
+  readonly healthPath: string;
+}
+
+export interface ManagedLocalWorkerGatewaySpawnConfig {
+  readonly mode: 'spawn';
+  readonly enabled: true;
+  readonly command: string;
+  readonly args: readonly string[];
+  readonly publicHost: string;
+  readonly publicPort: number;
+  readonly providerHost: string;
+  readonly providerPort: number;
+  readonly proxyHost: string;
+  readonly proxyPort: number;
+  readonly publicUrl: string;
+  readonly providerUrl: string;
+  readonly proxyOrigin: string;
+  readonly providerToken: string;
+  readonly managementToken?: string;
+  readonly providerId: string;
+  readonly dbPath: string;
+  readonly healthPath: string;
+  readonly javaApiUrl?: string;
+  readonly javaOperatorToken?: string;
+  readonly javaOperatorHeader?: string;
+}
+
+export type ManagedLocalWorkerGatewayConfig =
+  | ManagedLocalWorkerGatewayDisabledConfig
+  | ManagedLocalWorkerGatewayExternalConfig
+  | ManagedLocalWorkerGatewaySpawnConfig;
+
+export interface WorkerGatewayHealthResult {
+  readonly ok: boolean;
+  readonly url: string;
+  readonly status?: number;
+  readonly latencyMs: number;
+  readonly body?: Record<string, unknown>;
+  readonly error?: string;
+}
+
+export interface ManagedLocalWorkerGatewayStatus {
+  readonly enabled: boolean;
+  readonly mode: 'disabled' | 'external' | 'spawn';
+  readonly healthy: boolean;
+  readonly publicUrl?: string;
+  readonly providerUrl?: string;
+  readonly proxyOrigin?: string;
+  readonly pid?: number;
+}
+
+export interface ManagedLocalWorkerGatewayHandle {
+  readonly enabled: boolean;
+  readonly mode: 'disabled' | 'external' | 'spawn';
+  readonly config: ManagedLocalWorkerGatewayConfig;
+  readonly publicUrl?: string;
+  readonly providerUrl?: string;
+  readonly proxyOrigin?: string;
+  readonly pid?: number;
+  probeHealth: () => Promise<WorkerGatewayHealthResult>;
+  getStatus: () => ManagedLocalWorkerGatewayStatus;
+  stop: () => Promise<void>;
+}
+
+export interface StartManagedLocalWorkerGatewayOptions {
+  readonly baseEnv?: NodeJS.ProcessEnv;
+  readonly cwd?: string;
+  readonly waitForReady?: boolean;
+  readonly readyTimeoutMs?: number;
+  readonly healthTimeoutMs?: number;
+  readonly pollIntervalMs?: number;
+  readonly stopGraceMs?: number;
+  readonly signal?: AbortSignal;
+  readonly fetchImpl?: typeof fetch;
+  readonly spawnImpl?: typeof spawn;
+  readonly onOutput?: (stream: 'stdout' | 'stderr', chunk: string) => void;
+  readonly onUnexpectedExit?: (
+    code: number | null,
+    signal: NodeJS.Signals | null,
+  ) => void;
+}
+
+function readTrimmed(value: string | undefined): string | undefined {
+  if (typeof value !== 'string') {
+    return undefined;
+  }
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
+function parseBooleanFlag(
+  raw: string | undefined,
+  envKey: string,
+): boolean | undefined {
+  const value = readTrimmed(raw)?.toLowerCase();
+  if (value === undefined) {
+    return undefined;
+  }
+  if (value === '1' || value === 'true' || value === 'yes' || value === 'on') {
+    return true;
+  }
+  if (value === '0' || value === 'false' || value === 'no' || value === 'off') {
+    return false;
+  }
+  throw new Error(
+    `Invalid boolean value "${raw}" for ${envKey}: expected true/false or 1/0.`,
+  );
+}
+
+function parsePort(
+  explicit: number | undefined,
+  envValue: string | undefined,
+  fallback: number,
+  label: string,
+): number {
+  if (explicit !== undefined) {
+    if (!Number.isInteger(explicit) || explicit < 1 || explicit > 65535) {
+      throw new Error(
+        `Invalid ${label} "${explicit}": expected an integer port between 1 and 65535.`,
+      );
+    }
+    return explicit;
+  }
+  const raw = readTrimmed(envValue);
+  if (raw === undefined) {
+    return fallback;
+  }
+  const parsed = Number(raw);
+  if (!Number.isInteger(parsed) || parsed < 1 || parsed > 65535) {
+    throw new Error(
+      `Invalid ${label} "${raw}": expected an integer port between 1 and 65535.`,
+    );
+  }
+  return parsed;
+}
+
+function normalizeHost(
+  explicit: string | undefined,
+  envValue: string | undefined,
+  label: string,
+): string {
+  const value =
+    readTrimmed(explicit) ??
+    readTrimmed(envValue) ??
+    DEFAULT_WORKER_GATEWAY_HOST;
+  if (/[\s/?#]/.test(value)) {
+    throw new Error(`Invalid ${label} "${value}".`);
+  }
+  return value;
+}
+
+function formatOrigin(host: string, port: number): string {
+  const formattedHost =
+    host.includes(':') && !host.startsWith('[') ? `[${host}]` : host;
+  return `http://${formattedHost}:${port}`;
+}
+
+export function validateManagedLocalWorkerGatewayUrl(
+  raw: string,
+  label = 'worker gateway URL',
+): string {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    throw new Error(`${label} must not be empty.`);
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new Error(`Invalid ${label}: "${raw}".`);
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error(`${label} must use http:// or https://: "${raw}".`);
+  }
+  if (parsed.username || parsed.password || parsed.search || parsed.hash) {
+    throw new Error(
+      `${label} must not contain credentials, query parameters, or fragments.`,
+    );
+  }
+  return parsed.toString().replace(/\/+$/, '');
+}
+
+function normalizeHealthPath(raw: string | undefined): string {
+  const value = readTrimmed(raw) ?? DEFAULT_WORKER_GATEWAY_HEALTH_PATH;
+  if (!value.startsWith('/') || value.includes('..') || /\s/.test(value)) {
+    throw new Error(`Invalid worker gateway healthPath "${value}".`);
+  }
+  return value;
+}
+
+/**
+ * Pure, side-effect-free option resolver for the optional Managed Local
+ * `worker-gateway` integration. Returns `{ mode: 'disabled', enabled: false }`
+ * unless explicitly opted in via `input` or the provided `env` map.
+ */
+export function resolveManagedLocalWorkerGatewayConfig(
+  input: ManagedLocalWorkerGatewayInput = {},
+  env: NodeJS.ProcessEnv = {},
+): ManagedLocalWorkerGatewayConfig {
+  const envUrl = readTrimmed(env[MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.url]);
+  const explicitUrl = readTrimmed(input.url);
+  const resolvedUrl = explicitUrl ?? envUrl;
+
+  const envEnabled = parseBooleanFlag(
+    env[MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.enabled],
+    MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.enabled,
+  );
+  const enabled = input.enabled ?? envEnabled;
+
+  if (enabled === false) {
+    return { mode: 'disabled', enabled: false };
+  }
+
+  const providerId =
+    readTrimmed(input.providerId) ??
+    readTrimmed(env[MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.providerId]) ??
+    'worker-gateway';
+  const healthPath = normalizeHealthPath(input.healthPath);
+
+  if (resolvedUrl !== undefined) {
+    const publicUrl = validateManagedLocalWorkerGatewayUrl(
+      resolvedUrl,
+      'worker gateway URL',
+    );
+    const rawProviderUrl =
+      readTrimmed(input.providerUrl) ??
+      readTrimmed(env[MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.providerUrl]);
+    const rawProxyOrigin =
+      readTrimmed(input.proxyOrigin) ??
+      readTrimmed(env[MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.proxyOrigin]);
+    const providerToken =
+      readTrimmed(input.providerToken) ??
+      readTrimmed(env[MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.providerToken]);
+    return {
+      mode: 'external',
+      enabled: true,
+      publicUrl,
+      ...(rawProviderUrl
+        ? {
+            providerUrl: validateManagedLocalWorkerGatewayUrl(
+              rawProviderUrl,
+              'worker gateway provider URL',
+            ),
+          }
+        : {}),
+      ...(rawProxyOrigin
+        ? {
+            proxyOrigin: validateManagedLocalWorkerGatewayUrl(
+              rawProxyOrigin,
+              'worker gateway proxy origin',
+            ),
+          }
+        : {}),
+      ...(providerToken ? { providerToken } : {}),
+      providerId,
+      healthPath,
+    };
+  }
+
+  if (enabled !== true) {
+    return { mode: 'disabled', enabled: false };
+  }
+
+  const publicHost = normalizeHost(
+    input.publicHost,
+    env[MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.publicHost],
+    'worker gateway publicHost',
+  );
+  const publicPort = parsePort(
+    input.publicPort,
+    env[MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.publicPort],
+    DEFAULT_WORKER_GATEWAY_PUBLIC_PORT,
+    'worker gateway publicPort',
+  );
+  const providerHost = normalizeHost(
+    input.providerHost,
+    env[MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.providerHost],
+    'worker gateway providerHost',
+  );
+  const providerPort = parsePort(
+    input.providerPort,
+    env[MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.providerPort],
+    DEFAULT_WORKER_GATEWAY_PROVIDER_PORT,
+    'worker gateway providerPort',
+  );
+  const proxyHost = normalizeHost(
+    input.proxyHost,
+    env[MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.proxyHost],
+    'worker gateway proxyHost',
+  );
+  const proxyPort = parsePort(
+    input.proxyPort,
+    env[MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.proxyPort],
+    DEFAULT_WORKER_GATEWAY_PROXY_PORT,
+    'worker gateway proxyPort',
+  );
+
+  const publicUrl = formatOrigin(publicHost, publicPort);
+  const providerUrl = formatOrigin(providerHost, providerPort);
+  const proxyOrigin =
+    readTrimmed(input.proxyOrigin) ??
+    readTrimmed(env[MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.proxyOrigin]) ??
+    formatOrigin(proxyHost, proxyPort);
+
+  const entryPath =
+    readTrimmed(input.entryPath) ??
+    readTrimmed(env[MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.entry]);
+  const command = readTrimmed(input.command) ?? process.execPath;
+  const args =
+    input.args !== undefined
+      ? [...input.args]
+      : entryPath !== undefined
+        ? [entryPath]
+        : [];
+  if (input.command === undefined && args.length === 0) {
+    throw new Error(
+      `Spawn mode requires entryPath, command/args, or ${MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.entry} pointing to worker-gateway CLI.`,
+    );
+  }
+
+  const dbPath =
+    readTrimmed(input.dbPath) ??
+    readTrimmed(env[MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.dbPath]) ??
+    (input.dataDirectory
+      ? path.join(input.dataDirectory, 'worker-gateway', 'worker-gateway.db')
+      : path.resolve('worker-gateway.db'));
+
+  const providerToken =
+    readTrimmed(input.providerToken) ??
+    readTrimmed(env[MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.providerToken]) ??
+    `wg_prov_${randomBytes(24).toString('hex')}`;
+  const managementToken =
+    readTrimmed(input.managementToken) ??
+    readTrimmed(env[MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.managementToken]);
+
+  return {
+    mode: 'spawn',
+    enabled: true,
+    command,
+    args,
+    publicHost,
+    publicPort,
+    providerHost,
+    providerPort,
+    proxyHost,
+    proxyPort,
+    publicUrl,
+    providerUrl,
+    proxyOrigin: validateManagedLocalWorkerGatewayUrl(
+      proxyOrigin,
+      'worker gateway proxy origin',
+    ),
+    providerToken,
+    ...(managementToken ? { managementToken } : {}),
+    providerId,
+    dbPath,
+    healthPath,
+    ...(readTrimmed(input.javaApiUrl)
+      ? { javaApiUrl: validateManagedLocalWorkerGatewayUrl(input.javaApiUrl!) }
+      : {}),
+    ...(readTrimmed(input.javaOperatorToken)
+      ? { javaOperatorToken: readTrimmed(input.javaOperatorToken) }
+      : {}),
+    ...(readTrimmed(input.javaOperatorHeader)
+      ? { javaOperatorHeader: readTrimmed(input.javaOperatorHeader) }
+      : {}),
+  };
+}
+
+export function buildManagedLocalWorkerGatewaySpawnEnv(
+  config: ManagedLocalWorkerGatewaySpawnConfig,
+  baseEnv: NodeJS.ProcessEnv = {},
+): NodeJS.ProcessEnv {
+  return {
+    ...baseEnv,
+    WORKER_GATEWAY_PROVIDER_TOKEN: config.providerToken,
+    WORKER_GATEWAY_PROVIDER_ID: config.providerId,
+    WORKER_GATEWAY_DB_PATH: config.dbPath,
+    WORKER_GATEWAY_PUBLIC_HOST: config.publicHost,
+    WORKER_GATEWAY_PUBLIC_PORT: String(config.publicPort),
+    WORKER_GATEWAY_PROVIDER_HOST: config.providerHost,
+    WORKER_GATEWAY_PROVIDER_PORT: String(config.providerPort),
+    WORKER_GATEWAY_PROXY_HOST: config.proxyHost,
+    WORKER_GATEWAY_PROXY_PORT: String(config.proxyPort),
+    WORKER_GATEWAY_PROXY_PUBLIC_ORIGIN: config.proxyOrigin,
+    ...(config.managementToken
+      ? { WORKER_GATEWAY_MANAGEMENT_TOKEN: config.managementToken }
+      : {}),
+    ...(config.javaApiUrl
+      ? { WORKER_GATEWAY_JAVA_API_URL: config.javaApiUrl }
+      : {}),
+    ...(config.javaOperatorToken
+      ? { WORKER_GATEWAY_JAVA_OPERATOR_TOKEN: config.javaOperatorToken }
+      : {}),
+    ...(config.javaOperatorHeader
+      ? { WORKER_GATEWAY_JAVA_OPERATOR_HEADER: config.javaOperatorHeader }
+      : {}),
+  };
+}
+
+export function buildManagedLocalWorkerGatewayJavaEnv(
+  handle: Pick<
+    ManagedLocalWorkerGatewayHandle,
+    'enabled' | 'publicUrl' | 'providerUrl' | 'proxyOrigin' | 'config'
+  >,
+): Record<string, string> {
+  if (!handle.enabled || handle.config.mode === 'disabled') {
+    return {};
+  }
+  return {
+    ...(handle.publicUrl
+      ? { QWEN_MANAGED_WORKER_GATEWAY_PUBLIC_URL: handle.publicUrl }
+      : {}),
+    ...(handle.providerUrl
+      ? {
+          QWEN_MANAGED_WORKER_GATEWAY_PROVIDER_URL: handle.providerUrl,
+          QWEN_MANAGED_AGENT_EXTERNAL_RUNTIME_PROVIDER_URL: handle.providerUrl,
+        }
+      : {}),
+    ...(handle.proxyOrigin
+      ? { QWEN_MANAGED_WORKER_GATEWAY_PROXY_ORIGIN: handle.proxyOrigin }
+      : {}),
+    ...(handle.config.providerToken
+      ? {
+          QWEN_MANAGED_WORKER_GATEWAY_PROVIDER_TOKEN:
+            handle.config.providerToken,
+          QWEN_MANAGED_AGENT_EXTERNAL_RUNTIME_PROVIDER_TOKEN:
+            handle.config.providerToken,
+        }
+      : {}),
+    QWEN_MANAGED_WORKER_GATEWAY_PROVIDER_ID: handle.config.providerId,
+    QWEN_MANAGED_AGENT_EXTERNAL_RUNTIME_PROVIDER_ID: handle.config.providerId,
+  };
+}
+
+export async function probeWorkerGatewayHealth(
+  baseUrl: string,
+  options: {
+    readonly healthPath?: string;
+    readonly timeoutMs?: number;
+    readonly fetchImpl?: typeof fetch;
+    readonly signal?: AbortSignal;
+  } = {},
+): Promise<WorkerGatewayHealthResult> {
+  const healthPath = normalizeHealthPath(options.healthPath);
+  const url = `${baseUrl.replace(/\/+$/, '')}${healthPath}`;
+  const timeoutMs =
+    options.timeoutMs ?? DEFAULT_WORKER_GATEWAY_HEALTH_TIMEOUT_MS;
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const startedAt = Date.now();
+  const timeoutSignal = AbortSignal.timeout(timeoutMs);
+  const signal = options.signal
+    ? AbortSignal.any([options.signal, timeoutSignal])
+    : timeoutSignal;
+
+  try {
+    const response = await fetchImpl(url, {
+      method: 'GET',
+      headers: {
+        Accept: 'application/json',
+        'Cache-Control': 'no-store',
+      },
+      signal,
+    });
+    const text = await response.text();
+    let body: Record<string, unknown> | undefined;
+    if (text.trim().length > 0) {
+      try {
+        const parsed = JSON.parse(text) as unknown;
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          body = parsed as Record<string, unknown>;
+        }
+      } catch {
+        // Non-JSON 2xx healthz responses are still accepted.
+      }
+    }
+    const latencyMs = Date.now() - startedAt;
+    if (!response.ok) {
+      return {
+        ok: false,
+        url,
+        status: response.status,
+        latencyMs,
+        ...(body ? { body } : {}),
+        error: `Health check failed with HTTP ${response.status}.`,
+      };
+    }
+    if (body && body['ok'] === false) {
+      return {
+        ok: false,
+        url,
+        status: response.status,
+        latencyMs,
+        body,
+        error: 'Worker gateway reported ok=false.',
+      };
+    }
+    return {
+      ok: true,
+      url,
+      status: response.status,
+      latencyMs,
+      ...(body ? { body } : {}),
+    };
+  } catch (error) {
+    return {
+      ok: false,
+      url,
+      latencyMs: Date.now() - startedAt,
+      error: error instanceof Error ? error.message : String(error),
+    };
+  }
+}
+
+export async function startManagedLocalWorkerGateway(
+  config: ManagedLocalWorkerGatewayConfig,
+  options: StartManagedLocalWorkerGatewayOptions = {},
+): Promise<ManagedLocalWorkerGatewayHandle> {
+  if (config.mode === 'disabled') {
+    return {
+      enabled: false,
+      mode: 'disabled',
+      config,
+      probeHealth: async () => ({
+        ok: false,
+        url: '',
+        latencyMs: 0,
+        error: 'Worker gateway is disabled.',
+      }),
+      getStatus: () => ({
+        enabled: false,
+        mode: 'disabled',
+        healthy: false,
+      }),
+      stop: async () => {},
+    };
+  }
+
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const waitForReady = options.waitForReady ?? true;
+  const readyTimeoutMs =
+    options.readyTimeoutMs ?? DEFAULT_WORKER_GATEWAY_READY_TIMEOUT_MS;
+  const healthTimeoutMs =
+    options.healthTimeoutMs ?? DEFAULT_WORKER_GATEWAY_HEALTH_TIMEOUT_MS;
+  const pollIntervalMs =
+    options.pollIntervalMs ?? DEFAULT_WORKER_GATEWAY_POLL_INTERVAL_MS;
+
+  if (config.mode === 'external') {
+    let healthy = false;
+    const probeHealth = async (): Promise<WorkerGatewayHealthResult> => {
+      const result = await probeWorkerGatewayHealth(config.publicUrl, {
+        healthPath: config.healthPath,
+        timeoutMs: healthTimeoutMs,
+        fetchImpl,
+      });
+      healthy = result.ok;
+      return result;
+    };
+    if (waitForReady) {
+      await waitForHealthReady({
+        label: `External worker gateway (${config.publicUrl})`,
+        probe: () =>
+          probeWorkerGatewayHealth(config.publicUrl, {
+            healthPath: config.healthPath,
+            timeoutMs: healthTimeoutMs,
+            fetchImpl,
+            signal: options.signal,
+          }),
+        readyTimeoutMs,
+        pollIntervalMs,
+        signal: options.signal,
+      });
+      healthy = true;
+    }
+    return {
+      enabled: true,
+      mode: 'external',
+      config,
+      publicUrl: config.publicUrl,
+      providerUrl: config.providerUrl,
+      proxyOrigin: config.proxyOrigin,
+      probeHealth,
+      getStatus: () => ({
+        enabled: true,
+        mode: 'external',
+        healthy,
+        publicUrl: config.publicUrl,
+        ...(config.providerUrl ? { providerUrl: config.providerUrl } : {}),
+        ...(config.proxyOrigin ? { proxyOrigin: config.proxyOrigin } : {}),
+      }),
+      stop: async () => {},
+    };
+  }
+
+  const spawnImpl = options.spawnImpl ?? spawn;
+  const stopGraceMs =
+    options.stopGraceMs ?? DEFAULT_WORKER_GATEWAY_STOP_GRACE_MS;
+  const childEnv = buildManagedLocalWorkerGatewaySpawnEnv(
+    config,
+    options.baseEnv,
+  );
+  const child = spawnImpl(config.command, [...config.args], {
+    cwd: options.cwd,
+    env: childEnv,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+
+  let stderrTail = '';
+  let exited = false;
+  let exitCode: number | null = null;
+  let exitSignal: NodeJS.Signals | null = null;
+  let spawnError: Error | undefined;
+  let stopping = false;
+  let healthy = false;
+  let stopPromise: Promise<void> | undefined;
+
+  const appendTail = (chunk: string): void => {
+    stderrTail += chunk;
+    if (stderrTail.length > MAX_DIAGNOSTIC_TAIL_CHARS) {
+      stderrTail = stderrTail.slice(-MAX_DIAGNOSTIC_TAIL_CHARS);
+    }
+  };
+
+  child.stdout?.on('data', (buf: Buffer | string) => {
+    const text = typeof buf === 'string' ? buf : buf.toString('utf8');
+    options.onOutput?.('stdout', text);
+  });
+  child.stderr?.on('data', (buf: Buffer | string) => {
+    const text = typeof buf === 'string' ? buf : buf.toString('utf8');
+    appendTail(text);
+    options.onOutput?.('stderr', text);
+  });
+
+  const exitPromise = new Promise<void>((resolve) => {
+    child.once('error', (error: Error) => {
+      spawnError = error;
+      exited = true;
+      healthy = false;
+      resolve();
+    });
+    child.once('exit', (code, signal) => {
+      exited = true;
+      exitCode = code;
+      exitSignal = signal;
+      healthy = false;
+      if (!stopping) {
+        options.onUnexpectedExit?.(code, signal);
+      }
+      resolve();
+    });
+  });
+
+  const stop = async (): Promise<void> => {
+    if (stopPromise) {
+      return stopPromise;
+    }
+    stopping = true;
+    healthy = false;
+    stopPromise = stopChildProcess(
+      child,
+      exitPromise,
+      () => exited,
+      stopGraceMs,
+    );
+    return stopPromise;
+  };
+
+  const probeHealth = async (): Promise<WorkerGatewayHealthResult> => {
+    if (exited) {
+      healthy = false;
+      return {
+        ok: false,
+        url: `${config.publicUrl}${config.healthPath}`,
+        latencyMs: 0,
+        error: 'Worker gateway process has exited.',
+      };
+    }
+    const result = await probeWorkerGatewayHealth(config.publicUrl, {
+      healthPath: config.healthPath,
+      timeoutMs: healthTimeoutMs,
+      fetchImpl,
+    });
+    healthy = result.ok;
+    return result;
+  };
+
+  if (waitForReady) {
+    try {
+      await waitForHealthReady({
+        label: `Worker gateway (${config.publicUrl})`,
+        probe: () =>
+          probeWorkerGatewayHealth(config.publicUrl, {
+            healthPath: config.healthPath,
+            timeoutMs: healthTimeoutMs,
+            fetchImpl,
+            signal: options.signal,
+          }),
+        readyTimeoutMs,
+        pollIntervalMs,
+        signal: options.signal,
+        checkAbortEarly: () => {
+          if (spawnError) {
+            return `Worker gateway failed to spawn: ${spawnError.message}`;
+          }
+          if (exited) {
+            const reason =
+              exitSignal !== null
+                ? `signal ${exitSignal}`
+                : `exit code ${exitCode ?? 'unknown'}`;
+            const tail = stderrTail.trim();
+            return tail
+              ? `Worker gateway exited prematurely (${reason}): ${tail}`
+              : `Worker gateway exited prematurely (${reason}).`;
+          }
+          return undefined;
+        },
+      });
+      healthy = true;
+    } catch (error) {
+      await stop();
+      throw error;
+    }
+  }
+
+  return {
+    enabled: true,
+    mode: 'spawn',
+    config,
+    publicUrl: config.publicUrl,
+    providerUrl: config.providerUrl,
+    proxyOrigin: config.proxyOrigin,
+    pid: child.pid,
+    probeHealth,
+    getStatus: () => ({
+      enabled: true,
+      mode: 'spawn',
+      healthy: !exited && healthy,
+      publicUrl: config.publicUrl,
+      providerUrl: config.providerUrl,
+      proxyOrigin: config.proxyOrigin,
+      ...(child.pid !== undefined ? { pid: child.pid } : {}),
+    }),
+    stop,
+  };
+}
+
+async function waitForHealthReady(params: {
+  readonly label: string;
+  readonly probe: () => Promise<WorkerGatewayHealthResult>;
+  readonly readyTimeoutMs: number;
+  readonly pollIntervalMs: number;
+  readonly signal?: AbortSignal;
+  readonly checkAbortEarly?: () => string | undefined;
+}): Promise<void> {
+  const deadline = Date.now() + params.readyTimeoutMs;
+  let lastError = 'not ready';
+
+  while (true) {
+    const earlyFailure = params.checkAbortEarly?.();
+    if (earlyFailure) {
+      throw new Error(earlyFailure);
+    }
+    if (params.signal?.aborted) {
+      throw new Error(`${params.label} startup aborted.`);
+    }
+    const result = await params.probe();
+    if (result.ok) {
+      return;
+    }
+    lastError = result.error ?? `HTTP ${result.status ?? 'unknown'}`;
+
+    const postProbeFailure = params.checkAbortEarly?.();
+    if (postProbeFailure) {
+      throw new Error(postProbeFailure);
+    }
+    if (Date.now() >= deadline) {
+      throw new Error(
+        `${params.label} did not become healthy within ${params.readyTimeoutMs}ms: ${lastError}`,
+      );
+    }
+    const remaining = Math.max(0, deadline - Date.now());
+    await sleep(Math.min(params.pollIntervalMs, remaining), params.signal);
+  }
+}
+
+async function stopChildProcess(
+  child: ChildProcess,
+  exitPromise: Promise<void>,
+  hasExited: () => boolean,
+  stopGraceMs: number,
+): Promise<void> {
+  if (hasExited()) {
+    await exitPromise;
+    return;
+  }
+  try {
+    child.kill('SIGTERM');
+  } catch {
+    await exitPromise;
+    return;
+  }
+  let killTimer: NodeJS.Timeout | undefined;
+  try {
+    await Promise.race([
+      exitPromise,
+      new Promise<void>((resolve) => {
+        killTimer = setTimeout(() => {
+          if (!hasExited()) {
+            try {
+              child.kill('SIGKILL');
+            } catch {
+              // Ignore if already exited.
+            }
+          }
+          resolve();
+        }, stopGraceMs);
+        killTimer.unref();
+      }),
+    ]);
+    await exitPromise;
+  } finally {
+    if (killTimer) {
+      clearTimeout(killTimer);
+    }
+  }
+}
+
+async function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  if (ms <= 0 || signal?.aborted) {
+    return;
+  }
+  await new Promise<void>((resolve) => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
