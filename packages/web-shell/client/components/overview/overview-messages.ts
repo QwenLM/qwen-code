@@ -8,6 +8,7 @@ import { arPlural, plural, ruPlural } from '../../utils/plural.js';
 import {
   OVERVIEW_PR_BATCH_MESSAGES_AR,
   OVERVIEW_PR_BATCH_MESSAGES_EN,
+  OVERVIEW_PR_BATCH_MESSAGES_JA,
   OVERVIEW_PR_BATCH_MESSAGES_RU,
   OVERVIEW_PR_BATCH_MESSAGES_ZH,
   OVERVIEW_PR_BATCH_MESSAGES_ZH_TW,
@@ -446,6 +447,7 @@ export const OVERVIEW_MESSAGES_EN: Record<string, MessageEntry> = {
     `Showing ${v?.['count'] ?? 0} of ${v?.['total'] ?? 0}`,
 };
 export const OVERVIEW_MESSAGES_JA: Record<string, MessageEntry> = {
+  ...OVERVIEW_PR_BATCH_MESSAGES_JA,
   'sessionsOverview.modelColumn': 'モデル',
   'sessionsOverview.selectGroup': 'グループを選択',
   'sessionsOverview.model.all': 'すべてのモデル',

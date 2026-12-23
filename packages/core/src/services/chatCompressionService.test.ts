@@ -123,7 +123,11 @@ function expectCompressed(result: CompressResult) {
 /** Chat whose getHistory and getHistoryShallow share one mock. */
 function fakeChat(history: Content[]): LlmChat {
   const getHistory = vi.fn().mockReturnValue(history);
-  return { getHistory, getHistoryShallow: getHistory } as unknown as LlmChat;
+  return {
+    getHistory,
+    getHistoryShallow: getHistory,
+    peekHistory: getHistory,
+  } as unknown as LlmChat;
 }
 
 /**
@@ -233,6 +237,7 @@ describe('ChatCompressionService', () => {
       getHistoryShallow: vi.fn((curated?: boolean) =>
         mockChat.getHistory(curated),
       ),
+      peekHistory: vi.fn(() => mockChat.getHistory()),
       appendSystemInstruction: vi.fn(),
     } as unknown as LlmChat;
     mockGetHookSystem = vi.fn().mockReturnValue({ isManaged: () => false });
@@ -1513,6 +1518,7 @@ describe('ChatCompressionService.compress cache sharing', () => {
     const chat = {
       getHistory,
       getHistoryShallow: getHistory,
+      peekHistory: getHistory,
       getGenerationConfig: vi.fn().mockReturnValue({
         systemInstruction: mainSystemInstruction,
         tools,
@@ -3671,6 +3677,7 @@ describe('issue #7960: compression side-query output budget vs small windows', (
       getHistoryShallow: vi.fn((curated?: boolean) =>
         mockChat.getHistory(curated),
       ),
+      peekHistory: vi.fn(() => mockChat.getHistory()),
     } as unknown as LlmChat;
     mockConfig = {
       getChatCompression: vi.fn(),
