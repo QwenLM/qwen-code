@@ -51,11 +51,15 @@ async function historyScenario(
   baseURL: string | undefined,
   pageRecords: number,
   splitTools?: 'plain' | 'virtual',
+  longPromptAt?: number,
 ) {
   await page.setViewportSize({ width: 1600, height: 900 });
   const count = pageRecords * 12;
   const sessionId = `history-navigation-${pageRecords}`;
   const event = (id: number) => {
+    if (id === longPromptAt) {
+      return recordEvent(id, 'Compare weekly totals.\n'.repeat(32));
+    }
     const record = recordEvent(id, id >= count ? `LIVE ${id}` : undefined);
     if (!splitTools || id < count - 1 || id > count + 1) return record;
     return sessionUpdateEvent(
@@ -320,6 +324,31 @@ test('continuous history prefetches one page at a time without displaying it @sm
   await expect(page.locator('[data-history-viewport="live"]')).toBeVisible();
 });
 
+function observeRowPosition(message: Locator) {
+  return message.evaluateHandle((el) => {
+    const row = el.closest<HTMLElement>('[data-message-row-key]')!;
+    const root = row.closest('[data-web-shell-message-list]')!;
+    const key = row.dataset.messageRowKey;
+    const top = row.getBoundingClientRect().top;
+    let peak = 0;
+    let frame = 0;
+    function sample() {
+      const anchor = Array.from(
+        root.querySelectorAll<HTMLElement>('[data-message-row-key]'),
+      ).find((item) => item.dataset.messageRowKey === key);
+      peak = anchor
+        ? Math.max(peak, Math.abs(anchor.getBoundingClientRect().top - top))
+        : Infinity;
+      frame = requestAnimationFrame(sample);
+    }
+    sample();
+    return () => {
+      cancelAnimationFrame(frame);
+      return peak;
+    };
+  });
+}
+
 for (const layout of ['plain', 'virtual'] as const) {
   test(`keeps the reading position when a page extends the first tool group in a ${layout} list @smoke`, async ({
     page,
@@ -348,28 +377,7 @@ for (const layout of ['plain', 'virtual'] as const) {
     await page.mouse.wheel(0, -100000);
     await expect.poll(() => list.evaluate((el) => el.scrollTop)).toBe(0);
     await expect(prompt).toBeInViewport();
-    const measure = await prompt.evaluateHandle((el) => {
-      const row = el.closest<HTMLElement>('[data-message-row-key]')!;
-      const root = row.closest('[data-web-shell-message-list]')!;
-      const key = row.dataset.messageRowKey;
-      const top = row.getBoundingClientRect().top;
-      let peak = 0;
-      let frame = 0;
-      function sample() {
-        const anchor = Array.from(
-          root.querySelectorAll<HTMLElement>('[data-message-row-key]'),
-        ).find((item) => item.dataset.messageRowKey === key);
-        peak = anchor
-          ? Math.max(peak, Math.abs(anchor.getBoundingClientRect().top - top))
-          : Infinity;
-        frame = requestAnimationFrame(sample);
-      }
-      sample();
-      return () => {
-        cancelAnimationFrame(frame);
-        return peak;
-      };
-    });
+    const measure = await observeRowPosition(prompt);
     release();
     await expect.poll(() => requests.length).toBe(2);
     await expect(list).toContainText(`HISTORY ${count - 2}`);
@@ -385,6 +393,50 @@ for (const layout of ['plain', 'virtual'] as const) {
     await expect.poll(() => requests.length).toBe(3);
   });
 }
+
+test('keeps the answer below a long prompt still when scrolling down from the first timeline turn @smoke', async ({
+  page,
+  baseURL,
+}) => {
+  const fixture = await historyScenario(page, baseURL, 200, undefined, 198);
+  const rail = page.locator('[data-global-turn-navigation]');
+  await rail
+    .locator('div')
+    .first()
+    .evaluate((el) => {
+      el.scrollTop = 0;
+    });
+  await rail.locator('[data-turn-ordinal="0"]').click();
+  const history = page.locator('[data-history-viewport="historical"]');
+  const list = history.locator('[data-web-shell-message-list]');
+  await expect(list).toContainText('HISTORY 0');
+  await expect(list.getByRole('button', { name: 'Show more' })).toBeVisible();
+  fixture.hold();
+  await list.hover();
+  await list.evaluate((el) => {
+    el.scrollTop = el.scrollHeight - el.clientHeight * 1.75;
+  });
+  await page.mouse.wheel(0, 60);
+  await expect(history.locator('[role="status"]')).toBeVisible();
+  expect(
+    await list.evaluate(
+      (el) => el.scrollHeight - el.clientHeight - el.scrollTop,
+    ),
+  ).toBeGreaterThan(200);
+  await page.mouse.wheel(0, 100000);
+  const answer = list.getByText('HISTORY 199', { exact: true });
+  await expect(answer).toBeInViewport();
+  const measure = await observeRowPosition(answer);
+  fixture.release();
+  await expect(history.locator('[role="status"]')).toHaveCount(0);
+  await expect(list).toContainText('HISTORY 200');
+  const peak = await measure.evaluate(async (stop) => {
+    await new Promise(requestAnimationFrame);
+    await new Promise(requestAnimationFrame);
+    return stop();
+  });
+  expect(peak).toBeLessThanOrEqual(2);
+});
 
 for (const pageRecords of [16, 200]) {
   test(`global turn navigation preserves the reading row across bounded ${pageRecords}-record pages @smoke`, async ({

@@ -50,6 +50,14 @@ interface ReadingAnchor {
   callId?: string;
 }
 
+const HISTORY_EDGE_PX = 200;
+
+function distanceToEdge(scroll: HTMLElement, direction: 'older' | 'newer') {
+  return direction === 'older'
+    ? scroll.scrollTop
+    : scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop;
+}
+
 export const DaemonTranscriptViewport = forwardRef<
   MessageListHandle,
   TranscriptViewportProps
@@ -419,6 +427,7 @@ const DaemonSessionTranscriptViewport = forwardRef<
     let frame = 0;
     let remaining = 8;
     let searchJumpStarted = false;
+    let restoredTop: number | undefined;
     const intent = scrollIntent.current;
     const restore = () => {
       if (intent !== scrollIntent.current) return;
@@ -441,6 +450,15 @@ const DaemonSessionTranscriptViewport = forwardRef<
           searchJumpStarted = Boolean(located && target.searchMatch);
         }
       } else if (saved) {
+        // A wheel event can precede the page commit while its scroll lands
+        // after it. Never replay the old offset over that later movement.
+        if (restoredTop !== undefined && scroll.scrollTop !== restoredTop) {
+          anchor.current = undefined;
+          restoring.current = false;
+          capture();
+          updateFollowRef.current();
+          return;
+        }
         const child = saved.callId
           ? [
               ...(root.current?.querySelectorAll<HTMLElement>(
@@ -460,12 +478,13 @@ const DaemonSessionTranscriptViewport = forwardRef<
           rows().find((row) =>
             row.dataset.sourceBlockIds?.split(',').includes(saved.source),
           );
-        if (row)
+        if (row) {
           scroll.scrollTop +=
             row.getBoundingClientRect().top -
             scroll.getBoundingClientRect().top -
             saved.offset;
-        else {
+          restoredTop = scroll.scrollTop;
+        } else {
           const message = messages.find((message) =>
             message.sourceBlockIds?.includes(saved.source),
           );
@@ -490,7 +509,7 @@ const DaemonSessionTranscriptViewport = forwardRef<
     };
   }, [messages, viewKey, historical, viewport.target, capture, rows, scroller]);
 
-  const load = (direction: 'older' | 'newer') => {
+  const load = (direction: 'older' | 'newer', threshold = HISTORY_EDGE_PX) => {
     if (loadFrame.current !== undefined) return;
     const intent = scrollIntent.current;
     let remaining = 8;
@@ -498,13 +517,7 @@ const DaemonSessionTranscriptViewport = forwardRef<
       loadFrame.current = undefined;
       if (intent !== scrollIntent.current) return;
       const scroll = scroller();
-      if (
-        !scroll ||
-        (direction === 'older'
-          ? scroll.scrollTop >= 200
-          : scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop >= 200)
-      )
-        return;
+      if (!scroll || distanceToEdge(scroll, direction) >= threshold) return;
       const saved = capture();
       // A scroll event can arrive before the virtualized rows mount. Loading
       // without an anchor would leave no reading position to restore.
@@ -539,14 +552,18 @@ const DaemonSessionTranscriptViewport = forwardRef<
       restoring.current
     )
       return;
-    const edge = direction ?? (scroll.scrollTop < 200 ? 'older' : 'newer');
-    if (
-      edge === 'older'
-        ? scroll.scrollTop >= 200
-        : scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop >= 200
-    )
-      return;
+    const edge =
+      direction ?? (scroll.scrollTop < HISTORY_EDGE_PX ? 'older' : 'newer');
     const boundary = viewport.range?.[edge];
+    // Resolve a split turn before its last rows enter view. Only read ahead
+    // on downward input within this range, never across a gap or back to live.
+    const threshold =
+      direction === 'newer' &&
+      boundary?.kind === 'loadable' &&
+      boundary.request.kind === 'cursor'
+        ? Math.max(HISTORY_EDGE_PX, scroll.clientHeight)
+        : HISTORY_EDGE_PX;
+    if (distanceToEdge(scroll, edge) >= threshold) return;
     if (boundary?.kind === 'live' && !viewport.canContinueLive) {
       load('newer');
     } else if (boundary?.kind === 'live') {
@@ -560,7 +577,7 @@ const DaemonSessionTranscriptViewport = forwardRef<
         overlap ? source : props.messages[0]?.sourceBlockIds?.[0],
       );
     } else if (boundary?.kind === 'loadable' || boundary?.kind === 'cached')
-      load(edge);
+      load(edge, threshold);
   };
 
   const outlineSlot = useContext(TurnOutlineSlot);
@@ -615,7 +632,7 @@ const DaemonSessionTranscriptViewport = forwardRef<
         className="flex min-h-0 min-w-0 flex-1 flex-col"
         onWheelCapture={(event) => {
           handleScrollIntent();
-          loadAtEdge(event.deltaY < 0 ? 'older' : 'newer');
+          if (event.deltaY) loadAtEdge(event.deltaY < 0 ? 'older' : 'newer');
         }}
         onPointerDownCapture={handleScrollIntent}
         onKeyDownCapture={(event) => {

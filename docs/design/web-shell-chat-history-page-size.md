@@ -89,7 +89,8 @@ page. A live retention trim invalidates it without fetching on every trim.
 The SDK cannot cancel a request already on the
 wire, so switching chats can waste bandwidth. Verify the extra transfer on
 visits without scrolling, the delay at the top of the list, and that the
-last page stops prefetching. Other page sizes and timeline reads are unchanged.
+last page stops prefetching. Other page sizes and timeline reads do not use
+this speculative cache.
 
 ## Reading across page boundaries
 
@@ -112,3 +113,22 @@ Check each frame after the scroll stops. The same unchanged messages should
 stay within two CSS pixels of their previous positions.
 Stop with a long prompt just outside the window. Check that the scrollbar
 settles and that widening the view can still remove the collapse control.
+
+## Scrolling down after a timeline jump
+
+The historical view reads 200 records at a time. On downward wheel input,
+it can load the next cursor within one viewport of the end, with a minimum
+distance of 200 CSS pixels. This lets a split turn finish before the reader
+reaches it. Keep the 200-pixel threshold for gaps, switching ranges and
+returning to live messages. Keep the existing five-page and byte limits.
+
+As the window moves, retain the default expansion state and prompt measurement
+key for each remaining turn. Explicit toggles still take precedence. Recompute
+which edge turns may have incomplete totals. The historical view restores the
+source row itself, with browser scroll anchoring disabled. Stop restoring if
+the scroll position changes after the initial correction.
+
+Jump from the latest turn to the first one. Scroll down across five or more
+pages. Check the answer below a long prompt on every frame as the list starts
+virtualizing. Verify that eviction neither expands an interior turn nor folds
+steps the reader can see. Continue to the live messages.

@@ -7,6 +7,7 @@ import {
   restoreHistoryPosition,
   waitForHistoryRow,
 } from './HistoryScrollSnapshot';
+import { useHistoricalTurns } from './useHistoricalTurns';
 import {
   forwardRef,
   memo,
@@ -3753,13 +3754,9 @@ export const MessageList = memo(
       }
       return { lastId, turnIndexById };
     }, [messages]);
-    const historicalEdgeTurns = useMemo(() => {
-      if (!frozenViewport) return undefined;
-      const ids = [...editableUserTurn.turnIndexById.keys()];
-      return new Set(
-        ids.filter((_, index) => index === 0 || index === ids.length - 1),
-      );
-    }, [editableUserTurn, frozenViewport]);
+    const historicalTurns = useHistoricalTurns(
+      frozenViewport ? editableUserTurn.turnIndexById : undefined,
+    );
     // Render-phase caches below are reusable only against this post-commit
     // identity. An abandoned render cannot advance it, so its cache writes are
     // rejected by the next committed render.
@@ -4747,7 +4744,7 @@ export const MessageList = memo(
     const visibleItems = useMemo(() => {
       reusedVisibleStreamingTailRef.current = false;
       const dependencies = [
-        historicalEdgeTurns,
+        historicalTurns,
         collapseOverrides,
         backgroundRoundOverrides,
         foldWatch,
@@ -4822,17 +4819,17 @@ export const MessageList = memo(
         automaticallyExpandedAgentKeys,
         pendingApprovalCallId: pendingApproval?.toolCallId ?? null,
         includeSubagentToolUsageInMetrics,
-        paginatedExpanded: historicalEdgeTurns
-          ? new Set([...paginatedExpandedTurns, ...historicalEdgeTurns])
+        paginatedExpanded: historicalTurns
+          ? historicalTurns.expanded
           : paginatedExpandedTurns,
         enabled: collapseEnabled,
       });
-      const collapsedItems = historicalEdgeTurns
+      const collapsedItems = historicalTurns
         ? turnItems.map((item) => {
             if (
               !('turnCollapse' in item) ||
               !item.turnCollapse ||
-              !historicalEdgeTurns.has(item.turnCollapse.turnId)
+              !historicalTurns.edges.has(item.turnCollapse.turnId)
             )
               return item;
             const { turnId, collapsed, hiddenCount } = item.turnCollapse;
@@ -4903,7 +4900,7 @@ export const MessageList = memo(
         enabled: watchEnabled,
         isResponding,
         pendingApprovalCallId: pendingApproval?.toolCallId ?? null,
-        historicalEdgeTurns,
+        historicalEdgeTurns: historicalTurns?.expanded,
         paginatedExpandedTurns,
         firstUserId,
       });
@@ -4935,7 +4932,7 @@ export const MessageList = memo(
       unmatchedCompletionGraceExpired,
       orderedSummaryGraceExpired,
       collapseEnabled,
-      historicalEdgeTurns,
+      historicalTurns,
       hideFirstUserMessage,
       firstTurnMetrics,
       includeSubagentToolUsageInMetrics,
@@ -6844,6 +6841,9 @@ export const MessageList = memo(
           return (
             <MessageItem
               message={displayItem.message}
+              overflowKey={historicalTurns?.promptKeys.get(
+                displayItem.message.id,
+              )}
               sessionKey={readAloudSessionKey}
               hookTurn={hookTurns.get(displayItem.message.id)}
               onLocateBackgroundSource={
@@ -7023,6 +7023,7 @@ export const MessageList = memo(
         assistantFeedbackEnabled,
         assistantFeedbackHeadById,
         hookTurns,
+        historicalTurns,
         assistantFeedbackRatings,
         handleAssistantFeedbackRate,
         frozenViewport,

@@ -489,6 +489,7 @@ function rerenderMessages(
   container: HTMLElement,
   messages: Message[],
   opts: {
+    frozenViewport?: boolean;
     loadingTranscript?: boolean;
     catchingUp?: boolean;
     isResponding?: boolean;
@@ -510,6 +511,7 @@ function rerenderMessages(
             <TranscriptRenderModeProvider value={entry.transcriptRenderMode}>
               <MessageList
                 messages={messages}
+                frozenViewport={opts.frozenViewport}
                 pendingApproval={null}
                 loadingTranscript={opts.loadingTranscript}
                 catchingUp={opts.catchingUp}
@@ -1414,6 +1416,26 @@ describe('MessageList — turn collapse (DOM)', () => {
     expect(isCollapsed(c, 'g1')).toBe(false);
     expect(isCollapsed(c, 'g2')).toBe(true);
     expect(isCollapsed(c, 'g3')).toBe(false);
+  });
+
+  it('keeps retained turns stable when newer history evicts the first page', () => {
+    const turns = (...ids: string[]) =>
+      ids.flatMap((id) => [
+        userMsg(id),
+        toolMsg('tool-' + id),
+        asstMsg('a-' + id),
+      ]);
+    const opts = { frozenViewport: true };
+    const c = mount(turns('a', 'b', 'c'), undefined, opts);
+    expect(isCollapsed(c, 'tool-b')).toBe(true);
+    expect(isCollapsed(c, 'tool-c')).toBe(false);
+    rerenderMessages(c, turns('b', 'c', 'd'), opts);
+    expect(isCollapsed(c, 'tool-b')).toBe(true);
+    expect(isCollapsed(c, 'tool-c')).toBe(false);
+    expect(isCollapsed(c, 'tool-d')).toBe(false);
+    click(toggleRow(c, 'c'));
+    rerenderMessages(c, turns('c', 'd', 'e'), opts);
+    expect(isCollapsed(c, 'tool-c')).toBe(true);
   });
 
   it('never reloads or follows the bottom in a frozen viewport', async () => {
