@@ -699,7 +699,9 @@ export async function runCliEntry(
     await runMcpFastPath(argv);
     return;
   } else if (route === 'worker') {
-    await resolveWorkerRole(argv)?.run();
+    // Normalized again, as resolveBootstrapRoute does, so that this matches the
+    // role it matched.
+    await resolveWorkerRole(normalizeServeFastPathArgv(argv))!.run();
     return;
   } else if (route === 'help') {
     await printTopLevelHelp();

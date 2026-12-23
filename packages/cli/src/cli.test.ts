@@ -933,6 +933,17 @@ describe('runCliEntry', () => {
     expect(mocks.main).not.toHaveBeenCalled();
   });
 
+  it('runs the worker role it routed to when the script path is repeated', async () => {
+    await runCliEntry([
+      '/repo/dist/cli.js',
+      '/repo/dist/cli.js',
+      'managed-runtime-worker',
+      '--standby',
+    ]);
+    expect(mocks.runManagedRuntimeAttestationWorker).toHaveBeenCalledOnce();
+    expect(mocks.main).not.toHaveBeenCalled();
+  });
+
   it('passes the boot file to the container worker without starting the CLI', async () => {
     await runCliEntry([
       'managed-runtime-worker',
