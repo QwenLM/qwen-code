@@ -26,7 +26,7 @@ import {
   makeManagedRecord,
   runDaemonCli,
 } from './daemon.managed-mysql.test-helpers.js';
-import type { DaemonDiscoveryRecord } from '../serve/daemon-discovery.js';
+import type { DaemonDiscoveryRecord } from '@qwen-code/serve/daemon-discovery.js';
 
 vi.mock('node:child_process', async (importOriginal) => ({
   ...(await importOriginal<typeof import('node:child_process')>()),
@@ -239,6 +239,34 @@ describe('managed-local MySQL restart safety guards', () => {
       expect(stderr.text()).toContain('is password-protected');
     } finally {
       stderr.restore();
+    }
+
+    const explicitEmptyProtectedPlan = buildDaemonRestartPlan(
+      protectedRecord,
+      {
+        'managed-db-url': MYSQL_URL,
+        'managed-db-username': 'qwen_managed',
+        'managed-db-password': '',
+      },
+      ENTRY,
+      [],
+      {},
+    );
+    expect(explicitEmptyProtectedPlan.error).toBeUndefined();
+    const emptyProtectedRun = vi.fn(() => ({ status: 0 }));
+    const emptyProtectedStderr = captureStderr();
+    try {
+      await expect(
+        runDaemonRestart(
+          protectedRecord,
+          explicitEmptyProtectedPlan,
+          restartDeps(protectedRecord, emptyProtectedRun),
+        ),
+      ).resolves.toBe(1);
+      expect(emptyProtectedRun).not.toHaveBeenCalled();
+      expect(emptyProtectedStderr.text()).toContain('is password-protected');
+    } finally {
+      emptyProtectedStderr.restore();
     }
 
     const passwordlessRecord = makeManagedRecord({
@@ -546,5 +574,246 @@ describe('managed-local MySQL restart safety guards', () => {
     expect(startRes.stderr).toContain('must not contain NUL bytes');
     expect(startRes.stderr).not.toContain('utf16-secret');
     expect(spawn).not.toHaveBeenCalled();
+  });
+
+  it('refuses restart before stop when live discovery disagrees with on-disk storage metadata', async () => {
+    const otherTarget = 'mysql://127.0.0.1:3306/other_managed_db';
+    const cases: Array<{
+      recordManaged: NonNullable<DaemonDiscoveryRecord['managedLocal']>;
+      planArgv: Record<string, string>;
+      setupDisk: (dir: string) => Promise<void>;
+      expectedError: string;
+    }> = [
+      {
+        recordManaged: {
+          enabled: true,
+          approvalMode: 'default',
+          databaseEngine: 'mysql',
+          databaseTarget: MYSQL_TARGET,
+        },
+        planArgv: {
+          'managed-db-url': MYSQL_URL,
+          'managed-db-username': 'qwen_managed',
+          'managed-db-password': 'pw',
+        },
+        setupDisk: async (dir) => {
+          await fsp.writeFile(
+            path.join(dir, 'storage-meta.json'),
+            JSON.stringify({ schemaVersion: 1, databaseEngine: 'h2' }),
+          );
+        },
+        expectedError: 'records mysql storage but data directory',
+      },
+      {
+        recordManaged: {
+          enabled: true,
+          approvalMode: 'default',
+          databaseEngine: 'h2',
+        },
+        planArgv: {},
+        setupDisk: async (dir) => {
+          await fsp.writeFile(
+            path.join(dir, 'storage-meta.json'),
+            JSON.stringify({
+              schemaVersion: 1,
+              databaseEngine: 'mysql',
+              databaseTarget: MYSQL_TARGET,
+            }),
+          );
+        },
+        expectedError: 'records h2 storage but data directory',
+      },
+      {
+        recordManaged: {
+          enabled: true,
+          approvalMode: 'default',
+          databaseEngine: 'mysql',
+          databaseTarget: MYSQL_TARGET,
+        },
+        planArgv: {
+          'managed-db-url': MYSQL_URL,
+          'managed-db-username': 'qwen_managed',
+          'managed-db-password': 'pw',
+        },
+        setupDisk: async (dir) => {
+          await fsp.writeFile(
+            path.join(dir, 'storage-meta.json'),
+            JSON.stringify({
+              schemaVersion: 1,
+              databaseEngine: 'mysql',
+              databaseTarget: otherTarget,
+            }),
+          );
+        },
+        expectedError: `is bound to MySQL database ${otherTarget}, not ${MYSQL_TARGET}`,
+      },
+      {
+        recordManaged: {
+          enabled: true,
+          approvalMode: 'default',
+          databaseEngine: 'mysql',
+          databaseTarget: MYSQL_TARGET,
+        },
+        planArgv: {
+          'managed-db-url': MYSQL_URL,
+          'managed-db-username': 'qwen_managed',
+          'managed-db-password': 'pw',
+        },
+        setupDisk: async (dir) => {
+          await fsp.writeFile(
+            path.join(dir, 'storage-meta.json'),
+            JSON.stringify({ schemaVersion: 1, databaseEngine: 'mysql' }),
+          );
+        },
+        expectedError:
+          'records databaseEngine "mysql" without a databaseTarget',
+      },
+      {
+        recordManaged: {
+          enabled: true,
+          approvalMode: 'default',
+          databaseEngine: 'mysql',
+          databaseTarget: MYSQL_TARGET,
+        },
+        planArgv: {
+          'managed-db-url': MYSQL_URL,
+          'managed-db-username': 'qwen_managed',
+          'managed-db-password': 'pw',
+        },
+        setupDisk: async (dir) => {
+          await fsp.mkdir(path.join(dir, 'database'), { recursive: true });
+          await fsp.writeFile(
+            path.join(dir, 'database', 'managed.trace.db'),
+            'h2',
+          );
+        },
+        expectedError: 'records mysql storage but data directory',
+      },
+    ];
+
+    for (const testCase of cases) {
+      const dataDir = await makeTempDir('qwen-restart-disagree-');
+      await testCase.setupDisk(dataDir);
+      const record = makeManagedRecord({
+        port: 4199,
+        managedLocal: {
+          ...testCase.recordManaged,
+          dataDirectory: dataDir,
+        },
+      });
+      const plan = buildDaemonRestartPlan(
+        record,
+        testCase.planArgv,
+        ENTRY,
+        [],
+        {},
+      );
+      expect(plan.error).toBeUndefined();
+      const run = vi.fn(() => ({ status: 0 }));
+      const stderr = captureStderr();
+      try {
+        await expect(
+          runDaemonRestart(record, plan, restartDeps(record, run)),
+        ).resolves.toBe(1);
+        expect(run).not.toHaveBeenCalled();
+        expect(stderr.text()).toContain(testCase.expectedError);
+      } finally {
+        stderr.restore();
+      }
+    }
+  });
+
+  it('refuses restart before stop when storage-meta.json is a symlink, directory, or oversized', async () => {
+    const root = await makeTempDir('qwen-restart-meta-edge-');
+    const externalMeta = path.join(root, 'external-meta.json');
+    await fsp.writeFile(
+      externalMeta,
+      JSON.stringify({
+        schemaVersion: 1,
+        databaseEngine: 'mysql',
+        databaseTarget: MYSQL_TARGET,
+      }),
+    );
+
+    const scenarios: Array<{
+      setup: (dir: string) => Promise<boolean>;
+      expectedError: string;
+    }> = [
+      {
+        setup: async (dir) => {
+          try {
+            await fsp.symlink(
+              externalMeta,
+              path.join(dir, 'storage-meta.json'),
+            );
+            return true;
+          } catch {
+            return false;
+          }
+        },
+        expectedError: 'symbolic links',
+      },
+      {
+        setup: async (dir) => {
+          await fsp.mkdir(path.join(dir, 'storage-meta.json'));
+          return true;
+        },
+        expectedError: 'regular file',
+      },
+      {
+        setup: async (dir) => {
+          await fsp.writeFile(
+            path.join(dir, 'storage-meta.json'),
+            JSON.stringify({
+              schemaVersion: 1,
+              databaseEngine: 'mysql',
+              databaseTarget: MYSQL_TARGET,
+            }) + ' '.repeat(70 * 1024),
+          );
+          return true;
+        },
+        expectedError: 'is corrupt',
+      },
+    ];
+
+    for (const scenario of scenarios) {
+      const dataDir = await makeTempDir('qwen-restart-meta-case-');
+      if (!(await scenario.setup(dataDir))) {
+        continue;
+      }
+      const record = makeManagedRecord({
+        port: 4200,
+        managedLocal: {
+          enabled: true,
+          dataDirectory: dataDir,
+          approvalMode: 'default',
+          databaseEngine: 'mysql',
+          databaseTarget: MYSQL_TARGET,
+        },
+      });
+      const plan = buildDaemonRestartPlan(
+        record,
+        {
+          'managed-db-url': MYSQL_URL,
+          'managed-db-username': 'qwen_managed',
+          'managed-db-password': 'pw',
+        },
+        ENTRY,
+        [],
+        {},
+      );
+      expect(plan.error).toBeUndefined();
+      const run = vi.fn(() => ({ status: 0 }));
+      const stderr = captureStderr();
+      try {
+        await expect(
+          runDaemonRestart(record, plan, restartDeps(record, run)),
+        ).resolves.toBe(1);
+        expect(run).not.toHaveBeenCalled();
+        expect(stderr.text()).toContain(scenario.expectedError);
+      } finally {
+        stderr.restore();
+      }
+    }
   });
 });

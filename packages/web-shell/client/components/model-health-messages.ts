@@ -10,6 +10,8 @@ export interface ModelHealthMessages {
   sortButtonAriaLabel: string;
   sourceProviderDetail: string;
   sourceLocalDetail: string;
+  baselineOnlyDetail: string;
+  baselineShort: string;
   localFaultOverrideDetail: string;
   statusHealthy: string;
   statusDegraded: string;
@@ -18,9 +20,14 @@ export interface ModelHealthMessages {
   tokPerSec: (value: number) => string;
   secondsShort: (sec: number) => string;
   ttftLabel: (sec: number) => string;
+  ttftP50P95Label: (p50Sec: number, p95Sec: number) => string;
+  ttftP95OnlyLabel: (p95Sec: number) => string;
   genSpeedLabel: (tps: number) => string;
   errorRateLabel: (errors: number, requests: number, pct: number) => string;
   errorRatePctOnly: (pct: number) => string;
+  retryRateLabel: (retries: number, requests: number, pct: number) => string;
+  retryRatePctOnly: (pct: number) => string;
+  cacheReadRateLabel: (pct: number) => string;
   errorCountShort: (count: number) => string;
   errorPctShort: (pct: number) => string;
   activeSessionsShort: (count: number) => string;
@@ -41,6 +48,8 @@ const EN_MESSAGES: ModelHealthMessages = {
     'Toggle model sort order between default and health/speed',
   sourceProviderDetail: 'Source: Model Provider',
   sourceLocalDetail: 'Source: Local 15m observation',
+  baselineOnlyDetail: 'Historical baseline (24h) · No live traffic in last 15m',
+  baselineShort: '24h',
   localFaultOverrideDetail: 'Local fault detected on this daemon',
   statusHealthy: 'Healthy',
   statusDegraded: 'Degraded',
@@ -49,10 +58,16 @@ const EN_MESSAGES: ModelHealthMessages = {
   tokPerSec: (v) => `${v} tok/s`,
   secondsShort: (s) => `${s}s`,
   ttftLabel: (s) => `TTFT P50: ${s}s`,
+  ttftP50P95Label: (p50, p95) => `TTFT P50: ${p50}s / P95: ${p95}s`,
+  ttftP95OnlyLabel: (p95) => `TTFT P95: ${p95}s`,
   genSpeedLabel: (tps) => `Generation: ${tps} tok/s`,
   errorRateLabel: (errors, requests, pct) =>
     `Errors: ${errors}/${requests} (${pct}%)`,
   errorRatePctOnly: (pct) => `Error rate: ${pct}%`,
+  retryRateLabel: (retries, requests, pct) =>
+    `Retries: ${retries}/${requests} (${pct}%)`,
+  retryRatePctOnly: (pct) => `Retry rate: ${pct}%`,
+  cacheReadRateLabel: (pct) => `Cache read: ${pct}%`,
   errorCountShort: (count) => `err×${count}`,
   errorPctShort: (pct) => `err ${pct}%`,
   activeSessionsShort: (count) => `${count} active`,
@@ -90,6 +105,8 @@ const ZH_CN_MESSAGES: ModelHealthMessages = {
   sortButtonAriaLabel: '切换模型列表排序（默认顺序 / 按状态与速度）',
   sourceProviderDetail: '来源：Model Provider 提供',
   sourceLocalDetail: '来源：本机近 15 分钟观测',
+  baselineOnlyDetail: '历史基线 (24h)，暂无近 15 分钟实时流量',
+  baselineShort: '24h',
   localFaultOverrideDetail: '本机近期检测到故障（已覆盖状态）',
   statusHealthy: '正常',
   statusDegraded: '较慢/波动',
@@ -98,10 +115,16 @@ const ZH_CN_MESSAGES: ModelHealthMessages = {
   tokPerSec: (v) => `${v} tok/s`,
   secondsShort: (s) => `${s}s`,
   ttftLabel: (s) => `首字 TTFT P50：${s}s`,
+  ttftP50P95Label: (p50, p95) => `首字 TTFT P50：${p50}s / P95：${p95}s`,
+  ttftP95OnlyLabel: (p95) => `首字 TTFT P95：${p95}s`,
   genSpeedLabel: (tps) => `纯生成速度：${tps} tok/s`,
   errorRateLabel: (errors, requests, pct) =>
     `错误：${errors}/${requests} (${pct}%)`,
   errorRatePctOnly: (pct) => `错误率：${pct}%`,
+  retryRateLabel: (retries, requests, pct) =>
+    `重试：${retries}/${requests} (${pct}%)`,
+  retryRatePctOnly: (pct) => `重试率：${pct}%`,
+  cacheReadRateLabel: (pct) => `缓存命中率：${pct}%`,
   errorCountShort: (count) => `错×${count}`,
   errorPctShort: (pct) => `错 ${pct}%`,
   activeSessionsShort: (count) => `${count}活跃`,
@@ -139,6 +162,8 @@ const ZH_TW_MESSAGES: ModelHealthMessages = {
   sortButtonAriaLabel: '切換模型清單排序（預設順序 / 依狀態與速度）',
   sourceProviderDetail: '來源：Model Provider 提供',
   sourceLocalDetail: '來源：本機近 15 分鐘觀測',
+  baselineOnlyDetail: '歷史基線 (24h)，暫無近 15 分鐘即時流量',
+  baselineShort: '24h',
   localFaultOverrideDetail: '本機近期偵測到故障（已覆寫狀態）',
   statusHealthy: '正常',
   statusDegraded: '較慢/波動',
@@ -147,10 +172,16 @@ const ZH_TW_MESSAGES: ModelHealthMessages = {
   tokPerSec: (v) => `${v} tok/s`,
   secondsShort: (s) => `${s}s`,
   ttftLabel: (s) => `首字 TTFT P50：${s}s`,
+  ttftP50P95Label: (p50, p95) => `首字 TTFT P50：${p50}s / P95：${p95}s`,
+  ttftP95OnlyLabel: (p95) => `首字 TTFT P95：${p95}s`,
   genSpeedLabel: (tps) => `純生成速度：${tps} tok/s`,
   errorRateLabel: (errors, requests, pct) =>
     `錯誤：${errors}/${requests} (${pct}%)`,
   errorRatePctOnly: (pct) => `錯誤率：${pct}%`,
+  retryRateLabel: (retries, requests, pct) =>
+    `重試：${retries}/${requests} (${pct}%)`,
+  retryRatePctOnly: (pct) => `重試率：${pct}%`,
+  cacheReadRateLabel: (pct) => `快取命中率：${pct}%`,
   errorCountShort: (count) => `錯×${count}`,
   errorPctShort: (pct) => `錯 ${pct}%`,
   activeSessionsShort: (count) => `${count}活躍`,

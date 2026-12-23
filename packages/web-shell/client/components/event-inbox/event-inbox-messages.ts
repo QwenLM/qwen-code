@@ -21,6 +21,31 @@ export const EVENT_INBOX_MESSAGES_EN: Record<string, MessageEntry> = {
   'eventInbox.fix': 'Fix PR…',
   'eventInbox.fixPrompt': (v) =>
     `Check the current head of ${v?.['pr']}. Address this signal: ${v?.['name']}. Verify the changes and report results. Do not merge or dismiss reviews.`,
+  'eventInbox.mergedGroup.title': (v) =>
+    `Merged PR sessions to clean up (${v?.['count'] ?? 0})`,
+  'eventInbox.mergedGroup.expand': 'Expand',
+  'eventInbox.mergedGroup.collapse': 'Collapse',
+  'eventInbox.mergedGroup.ackAll': 'Mark all done',
+  'eventInbox.mergedGroup.batchCleanup': (v) =>
+    `Batch clean up (${v?.['count'] ?? 0})`,
+  'eventInbox.playbook.trigger': 'Triple fix…',
+  'eventInbox.playbook.selectLabel': 'Repair playbook',
+  'eventInbox.playbook.modelLabel': 'Execution model',
+  'eventInbox.playbook.keepSessionModel': 'Keep current session model',
+  'eventInbox.playbook.transientHint':
+    'Switches model for this session only without changing your default model.',
+  'eventInbox.playbook.tripleFix': 'Full triple-stage fix',
+  'eventInbox.playbook.tripleFixPrompt': (v) =>
+    `Check the current head of ${v?.['pr']}. First resolve review comments, CI failures, and merge conflicts (current signal: ${v?.['name']}). Next run multiple self-audit and adversarial audit passes until clean. Finally verify with realistic local end-to-end checks and report results. Do not merge or dismiss reviews.`,
+  'eventInbox.playbook.fixConflicts': 'Resolve merge conflicts',
+  'eventInbox.playbook.fixConflictsPrompt': (v) =>
+    `Check the current head of ${v?.['pr']} (${v?.['name']}). Merge the latest base branch, resolve all merge conflicts cleanly, verify build and affected tests, and report results. Do not merge.`,
+  'eventInbox.playbook.fixCiAndVerify': 'Fix CI & verify',
+  'eventInbox.playbook.fixCiAndVerifyPrompt': (v) =>
+    `Check the current head of ${v?.['pr']} (${v?.['name']}). Diagnose and fix failing CI checks, verify locally with matching build and tests, and report results. Do not merge.`,
+  'eventInbox.playbook.addressReview': 'Address review comments',
+  'eventInbox.playbook.addressReviewPrompt': (v) =>
+    `Check the current head of ${v?.['pr']} (${v?.['name']}). Review and address all unresolved review comments, verify the changes locally, and report results. Do not merge or dismiss reviews.`,
   'eventInbox.title': 'Event Inbox',
   'eventInbox.agent.title': 'Inbox Agent',
   'eventInbox.agent.model': 'Select assistant model',
@@ -198,6 +223,30 @@ export const EVENT_INBOX_MESSAGES_ZH: Record<string, MessageEntry> = {
   'eventInbox.fix': '修复 PR…',
   'eventInbox.fixPrompt': (v) =>
     `核对 ${v?.['pr']} 的最新提交，处理以下问题：${v?.['name']}。验证改动并报告结果。不要合并或撤销评审。`,
+  'eventInbox.mergedGroup.title': (v) =>
+    `已合入待清理会话 (${v?.['count'] ?? 0})`,
+  'eventInbox.mergedGroup.expand': '展开',
+  'eventInbox.mergedGroup.collapse': '收起',
+  'eventInbox.mergedGroup.ackAll': '全部已读',
+  'eventInbox.mergedGroup.batchCleanup': (v) =>
+    `批量清理 (${v?.['count'] ?? 0})`,
+  'eventInbox.playbook.trigger': '三段式修复…',
+  'eventInbox.playbook.selectLabel': '修复剧本',
+  'eventInbox.playbook.modelLabel': '执行模型',
+  'eventInbox.playbook.keepSessionModel': '保持会话当前模型',
+  'eventInbox.playbook.transientHint': '仅在本次会话瞬态切换，不修改默认模型。',
+  'eventInbox.playbook.tripleFix': '三段式全套修复',
+  'eventInbox.playbook.tripleFixPrompt': (v) =>
+    `核对 ${v?.['pr']} 的最新提交，先处理评论、CI 报错与冲突（当前信号：${v?.['name']}），然后做多轮无方向审计与对抗审计直至没有问题，最后在本地构造真实场景验证并汇报结果。不要合并或撤销评审。`,
+  'eventInbox.playbook.fixConflicts': '解决合并冲突',
+  'eventInbox.playbook.fixConflictsPrompt': (v) =>
+    `核对 ${v?.['pr']} 的最新提交（${v?.['name']}），合入最新基线并解决全部合并冲突，验证构建与受影响测试后汇报结果。不要合并。`,
+  'eventInbox.playbook.fixCiAndVerify': '修复 CI 并验证',
+  'eventInbox.playbook.fixCiAndVerifyPrompt': (v) =>
+    `核对 ${v?.['pr']} 的最新提交（${v?.['name']}），定位并修复失败的 CI 检查，在本地运行对应构建与测试验证后汇报结果。不要合并。`,
+  'eventInbox.playbook.addressReview': '处理评审意见',
+  'eventInbox.playbook.addressReviewPrompt': (v) =>
+    `核对 ${v?.['pr']} 的最新提交（${v?.['name']}），逐条核实并修复未解决的评审意见，在本地验证改动后汇报结果。不要合并或撤销评审。`,
   'eventInbox.title': '事件收件箱',
   'eventInbox.agent.title': '收件箱助手',
   'eventInbox.agent.model': '选择助手模型',
@@ -370,6 +419,31 @@ export const EVENT_INBOX_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'eventInbox.fix': '修復 PR…',
   'eventInbox.fixPrompt': (v) =>
     `核對 ${v?.['pr']} 的最新提交，處理以下問題：${v?.['name']}。驗證變更並報告結果。不要合併或撤銷審查。`,
+  'eventInbox.mergedGroup.title': (v) =>
+    `已合併待清理工作階段 (${v?.['count'] ?? 0})`,
+  'eventInbox.mergedGroup.expand': '展開',
+  'eventInbox.mergedGroup.collapse': '收合',
+  'eventInbox.mergedGroup.ackAll': '全部已讀',
+  'eventInbox.mergedGroup.batchCleanup': (v) =>
+    `批次清理 (${v?.['count'] ?? 0})`,
+  'eventInbox.playbook.trigger': '三段式修復…',
+  'eventInbox.playbook.selectLabel': '修復劇本',
+  'eventInbox.playbook.modelLabel': '執行模型',
+  'eventInbox.playbook.keepSessionModel': '保持工作階段目前模型',
+  'eventInbox.playbook.transientHint':
+    '僅於本次工作階段暫時切換，不變更預設模型。',
+  'eventInbox.playbook.tripleFix': '三段式全套修復',
+  'eventInbox.playbook.tripleFixPrompt': (v) =>
+    `核對 ${v?.['pr']} 的最新提交，先處理評論、CI 錯誤與衝突（目前訊號：${v?.['name']}），接著進行多輪全面審計與對抗審計直至沒有問題，最後於本機構建真實情境驗證並回報結果。不要合併或撤銷審查。`,
+  'eventInbox.playbook.fixConflicts': '解決合併衝突',
+  'eventInbox.playbook.fixConflictsPrompt': (v) =>
+    `核對 ${v?.['pr']} 的最新提交（${v?.['name']}），合併最新基準分支並解決全部合併衝突，驗證建置與受影響測試後回報結果。不要合併。`,
+  'eventInbox.playbook.fixCiAndVerify': '修復 CI 並驗證',
+  'eventInbox.playbook.fixCiAndVerifyPrompt': (v) =>
+    `核對 ${v?.['pr']} 的最新提交（${v?.['name']}），定位並修復失敗的 CI 檢查，於本機執行對應建置與測試驗證後回報結果。不要合併。`,
+  'eventInbox.playbook.addressReview': '處理審查意見',
+  'eventInbox.playbook.addressReviewPrompt': (v) =>
+    `核對 ${v?.['pr']} 的最新提交（${v?.['name']}），逐條核實並修復未解決的審查意見，於本機驗證變更後回報結果。不要合併或撤銷審查。`,
   'eventInbox.title': '事件收件匣',
   'eventInbox.agent.title': '收件匣助手',
   'eventInbox.agent.model': '選擇助手模型',
@@ -542,6 +616,31 @@ export const EVENT_INBOX_MESSAGES_RU: Record<string, MessageEntry> = {
   'eventInbox.fix': 'Исправить PR…',
   'eventInbox.fixPrompt': (v) =>
     `Проверь последний коммит ${v?.['pr']}. Устрани проблему: ${v?.['name']}. Проверь изменения и сообщи результат. Не выполняй слияние и не отменяй отзывы.`,
+  'eventInbox.mergedGroup.title': (v) =>
+    `Слитые сеансы PR к очистке (${v?.['count'] ?? 0})`,
+  'eventInbox.mergedGroup.expand': 'Развернуть',
+  'eventInbox.mergedGroup.collapse': 'Свернуть',
+  'eventInbox.mergedGroup.ackAll': 'Отметить все',
+  'eventInbox.mergedGroup.batchCleanup': (v) =>
+    `Очистить все (${v?.['count'] ?? 0})`,
+  'eventInbox.playbook.trigger': 'Полный цикл…',
+  'eventInbox.playbook.selectLabel': 'Сценарий исправления',
+  'eventInbox.playbook.modelLabel': 'Модель выполнения',
+  'eventInbox.playbook.keepSessionModel': 'Текущая модель сеанса',
+  'eventInbox.playbook.transientHint':
+    'Переключает модель только для этого сеанса без изменения модели по умолчанию.',
+  'eventInbox.playbook.tripleFix': 'Полное 3-этапное исправление',
+  'eventInbox.playbook.tripleFixPrompt': (v) =>
+    `Проверь последний коммит ${v?.['pr']}. Сначала устрани замечания ревью, ошибки CI и конфликты (сигнал: ${v?.['name']}). Затем проведи несколько проходов самоаудита и состязательного аудита до чистого результата. В конце проверь локально на реальном сценарии и сообщи итоги. Не выполняй слияние и не отменяй отзывы.`,
+  'eventInbox.playbook.fixConflicts': 'Устранить конфликты слияния',
+  'eventInbox.playbook.fixConflictsPrompt': (v) =>
+    `Проверь последний коммит ${v?.['pr']} (${v?.['name']}). Подтяни базовую ветку, устрани все конфликты слияния, проверь сборку и затронутые тесты и сообщи результат. Не выполняй слияние.`,
+  'eventInbox.playbook.fixCiAndVerify': 'Исправить CI и проверить',
+  'eventInbox.playbook.fixCiAndVerifyPrompt': (v) =>
+    `Проверь последний коммит ${v?.['pr']} (${v?.['name']}). Найди и исправь упавшие проверки CI, проверь сборку и тесты локально и сообщи результат. Не выполняй слияние.`,
+  'eventInbox.playbook.addressReview': 'Обработать замечания ревью',
+  'eventInbox.playbook.addressReviewPrompt': (v) =>
+    `Проверь последний коммит ${v?.['pr']} (${v?.['name']}). Разбери и исправь все нерешённые замечания ревью, проверь изменения локально и сообщи результат. Не выполняй слияние и не отменяй отзывы.`,
   'eventInbox.title': 'Входящие события',
   'eventInbox.agent.title': 'Помощник по событиям',
   'eventInbox.agent.model': 'Выберите модель помощника',
@@ -736,6 +835,31 @@ export const EVENT_INBOX_MESSAGES_AR: Record<string, MessageEntry> = {
   'eventInbox.fix': 'إصلاح طلب السحب…',
   'eventInbox.fixPrompt': (v) =>
     `تحقق من أحدث تغيير في ${v?.['pr']} وعالج المشكلة: ${v?.['name']}. اختبر التغييرات وأبلغ بالنتيجة. لا تدمج ولا ترفض المراجعات.`,
+  'eventInbox.mergedGroup.title': (v) =>
+    `جلسات طلبات السحب المدمجة للتنظيف (${v?.['count'] ?? 0})`,
+  'eventInbox.mergedGroup.expand': 'توسيع',
+  'eventInbox.mergedGroup.collapse': 'طي',
+  'eventInbox.mergedGroup.ackAll': 'تحديد الكل كمُنجَز',
+  'eventInbox.mergedGroup.batchCleanup': (v) =>
+    `تنظيف مجمّع (${v?.['count'] ?? 0})`,
+  'eventInbox.playbook.trigger': 'إصلاح شامل…',
+  'eventInbox.playbook.selectLabel': 'خطة الإصلاح',
+  'eventInbox.playbook.modelLabel': 'نموذج التنفيذ',
+  'eventInbox.playbook.keepSessionModel': 'الإبقاء على نموذج الجلسة الحالي',
+  'eventInbox.playbook.transientHint':
+    'يبدّل النموذج لهذه الجلسة فقط دون تغيير النموذج الافتراضي.',
+  'eventInbox.playbook.tripleFix': 'إصلاح شامل بثلاث مراحل',
+  'eventInbox.playbook.tripleFixPrompt': (v) =>
+    `تحقق من أحدث تغيير في ${v?.['pr']}. عالج أولاً ملاحظات المراجعة وأخطاء CI والتعارضات (الإشارة: ${v?.['name']}). ثم نفّذ عدة جولات تدقيق ذاتي وتدقيق نقدي حتى يصفو الكود. أخيراً تحقّق محلياً بسيناريو واقعي وأبلغ بالنتائج. لا تدمج ولا ترفض المراجعات.`,
+  'eventInbox.playbook.fixConflicts': 'حل تعارضات الدمج',
+  'eventInbox.playbook.fixConflictsPrompt': (v) =>
+    `تحقق من أحدث تغيير في ${v?.['pr']} (${v?.['name']}). ادمج أحدث فرع أساسي وحل جميع التعارضات، وتحقق من البناء والاختبارات المتأثرة ثم أبلغ بالنتيجة. لا تدمج.`,
+  'eventInbox.playbook.fixCiAndVerify': 'إصلاح CI والتحقق',
+  'eventInbox.playbook.fixCiAndVerifyPrompt': (v) =>
+    `تحقق من أحدث تغيير في ${v?.['pr']} (${v?.['name']}). شخّص وأصلح فحوصات CI الفاشلة، وتحقق محلياً بالبناء والاختبارات المطابقة ثم أبلغ بالنتيجة. لا تدمج.`,
+  'eventInbox.playbook.addressReview': 'معالجة ملاحظات المراجعة',
+  'eventInbox.playbook.addressReviewPrompt': (v) =>
+    `تحقق من أحدث تغيير في ${v?.['pr']} (${v?.['name']}). راجع وعالج جميع ملاحظات المراجعة غير المحلولة، وتحقق من التغييرات محلياً ثم أبلغ بالنتيجة. لا تدمج ولا ترفض المراجعات.`,
   'eventInbox.title': 'صندوق الأحداث',
   'eventInbox.agent.title': 'مساعد الأحداث',
   'eventInbox.agent.model': 'اختر نموذج المساعد',
