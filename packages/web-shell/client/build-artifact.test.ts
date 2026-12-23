@@ -115,6 +115,55 @@ function hasDescendantWildcardAfterHas(selector: string): boolean {
   return false;
 }
 
+function findLastTopLevelCombinator(selector: string): number {
+  let parenDepth = 0;
+  let bracketDepth = 0;
+  let last = -1;
+  for (let i = 0; i < selector.length; i += 1) {
+    const ch = selector[i];
+    if (ch === '(') parenDepth += 1;
+    else if (ch === ')') parenDepth = Math.max(0, parenDepth - 1);
+    else if (ch === '[') bracketDepth += 1;
+    else if (ch === ']') bracketDepth = Math.max(0, bracketDepth - 1);
+    else if (
+      parenDepth === 0 &&
+      bracketDepth === 0 &&
+      (ch === ' ' || ch === '>' || ch === '+' || ch === '~')
+    ) {
+      last = i;
+    }
+  }
+  return last;
+}
+
+function hasBroadHasInvalidation(selector: string): string | null {
+  if (!selector.includes(':has(')) return null;
+  if (/:not\(\s*:has\(/.test(selector)) return 'negated :has()';
+  if (/:has\(\s*\+\s*\*/.test(selector)) return 'universal sibling :has(+ *)';
+  if (/(?:^|[\s>+~])(?:\*|:where\(:scope\))?:has\(/.test(selector)) {
+    return 'universal subject :has()';
+  }
+  if (/(?:^|[\s>+~])(?:div|button)(?::where\(:scope\))?:has\(/.test(selector)) {
+    return 'bare tag subject :has()';
+  }
+  const lastCombinator = findLastTopLevelCombinator(selector);
+  if (
+    lastCombinator !== -1 &&
+    selector.lastIndexOf(':has(', lastCombinator) !== -1
+  ) {
+    const subject = selector.slice(lastCombinator + 1).trim();
+    if (
+      /^(?:(?:svg|span|button|div|a)\b|:where\([^)]*\b(?:svg|span|button|div|a)\b[^)]*\)|:is\([^)]*\b(?:svg|span|button|div|a)\b[^)]*\)|\[data-slot=[^\]]+\]|\[role=[^\]]+\])(?:$|:|\[)/.test(
+        subject,
+      ) &&
+      !subject.replace(/:not\([^)]*\)/g, '').includes('.')
+    ) {
+      return 'non-subject :has() ending in broad tag/attr';
+    }
+  }
+  return null;
+}
+
 const EXPECTED_SCOPE_ROOTS = [
   '[data-web-shell-root][data-web-shell-shadcn]',
   '[data-web-shell-portal-root][data-web-shell-shadcn]',
@@ -346,6 +395,7 @@ describe('build artifact — package boundary', () => {
       const unscoped: string[] = [];
       const legacyWhereScoped: string[] = [];
       const descendantHasWildcards: string[] = [];
+      const broadHasInvalidations: string[] = [];
       const nestedGlobals: string[] = [];
 
       root.walkRules((rule) => {
@@ -372,6 +422,12 @@ describe('build artifact — package boundary', () => {
         if (hasDescendantWildcardAfterHas(rule.selector)) {
           descendantHasWildcards.push(rule.selector);
         }
+        for (const sel of rule.selectors) {
+          const broadHasReason = hasBroadHasInvalidation(sel);
+          if (broadHasReason) {
+            broadHasInvalidations.push(`${broadHasReason}: ${sel}`);
+          }
+        }
       });
 
       root.walkAtRules((atRule) => {
@@ -389,6 +445,7 @@ describe('build artifact — package boundary', () => {
       expect(unscoped).toEqual([]);
       expect(legacyWhereScoped).toEqual([]);
       expect(descendantHasWildcards).toEqual([]);
+      expect(broadHasInvalidations).toEqual([]);
       expect(nestedGlobals).toEqual([]);
     }
   });

@@ -140,17 +140,23 @@ describe('Qwen release policy', () => {
       vi.mocked(detectMusl).mockReturnValue(musl);
       const linux = ['x64-baseline', 'x64', 'x64-musl', 'arm64', 'arm64-musl']
         .map((arch) => ({ ...file, os: 'linux', arch }));
-      vi.mocked(fetchManifest).mockResolvedValue({
+      const linuxManifest = {
         ...manifest,
         files: [file, ...linux],
-      });
-      const selected = await createQwenReleasePolicy({
+      };
+      vi.mocked(fetchManifest).mockResolvedValue(linuxManifest);
+      vi.mocked(fetchVersionManifest).mockResolvedValue(linuxManifest);
+      const policy = createQwenReleasePolicy({
         baseURL: 'https://example.test',
-      }).resolve('update');
-      await expect(selected.getArtifact()).resolves.toMatchObject({
-        os: 'linux',
-        arch: expected,
+        version: manifest.latest,
       });
+      for (const operation of ['install', 'update', 'rollback'] as const) {
+        const selected = await policy.resolve(operation);
+        await expect(selected.getArtifact()).resolves.toMatchObject({
+          os: 'linux',
+          arch: expected,
+        });
+      }
       expect(pickFile).not.toHaveBeenCalled();
     },
   );

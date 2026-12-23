@@ -82,6 +82,7 @@ export interface ManagedExtensionSetupParams {
   };
   readonly requiresActivation: boolean;
   readonly transport: 'ssh' | 'external' | undefined;
+  readonly passthroughEnv?: readonly string[];
   readonly admissionOpen: () => boolean;
   readonly runtimeSessionKey: (
     runtimeInstanceId: string,
@@ -125,6 +126,7 @@ export function setupManagedExtensionContext(
     activations,
     requiresActivation,
     transport,
+    passthroughEnv,
     admissionOpen,
     runtimeSessionKey,
     getHostEnv,
@@ -354,7 +356,10 @@ export function setupManagedExtensionContext(
             getHostEnv(),
             workspaceDirectory,
             environment,
-            { preserveHome: transport === 'external' },
+            {
+              preserveHome: transport === 'external',
+              ...(passthroughEnv ? { passthroughEnv } : {}),
+            },
           ),
         );
         hydrated.set(directory, {
@@ -571,7 +576,10 @@ export function setupManagedExtensionContext(
             getHostEnv(),
             original.directory!,
             selected.environment,
-            { preserveHome: transport === 'external' },
+            {
+              preserveHome: transport === 'external',
+              ...(passthroughEnv ? { passthroughEnv } : {}),
+            },
           ),
           signal,
           capture,

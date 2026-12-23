@@ -61,6 +61,7 @@ it('ignores repository grants even in a trusted project', () => {
 it('accepts a scoped policy and both knowledge forms', () => {
   const settings = {
     ...valid,
+    policies: [{ ...policy, allowedPlaybooks: ['maintain_pr'] }],
     knowledge: [
       { workspaceId: 'a', text: 'notes' },
       { workspaceId: 'a', path: 'docs/info.md' },
@@ -85,7 +86,7 @@ it.each([
     { eventKinds: [] },
     { eventKinds: ['issue'] },
     { prSignals: ['clear'] },
-    { allowedPlaybooks: ['maintain_pr'] },
+    { allowedPlaybooks: ['unregistered'] },
     { allowedActions: ['merge'] },
     { extra: true },
   ].map((change) => ({ policies: [{ ...policy, ...change }] })),

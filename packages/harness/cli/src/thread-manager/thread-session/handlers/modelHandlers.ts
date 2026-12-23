@@ -8,11 +8,12 @@
 /**
  * 模型能力组：`setModel` / `setContextWindow` / `setMaxThinkingTokens`。
  *
- * 入参是宿主解析好的产品语义值，返回产品语义结果，失败抛 `ThreadCapabilityError`，均不带 code。
+ * 入参是宿主解析好的产品语义值，返回产品语义结果。切换模型时的准入拒绝和权限不可确认携带稳定错误码。
  * context window 的两种 wire 拼写归一由宿主完成，本组只做值级校验。
  */
 
 import {
+  CustomProviderAccessError,
   parseReasoningEffortLevel,
   switchModel,
   modelSwitchSaved,
@@ -29,6 +30,13 @@ import {
   ThreadCapabilityError,
   type ThreadSessionInternals,
 } from '../contract/handlerContract.js';
+
+const customProviderAccessCodes: Partial<
+  Record<CustomProviderAccessError['reason'], string>
+> = {
+  denied: 'CUSTOM_PROVIDER_ACCESS_DENIED',
+  unavailable: 'CUSTOM_PROVIDER_ACCESS_UNAVAILABLE',
+};
 
 /**
  * 切换模型，可同时携带 reasoning effort 与 context window；成功无回包 payload。
@@ -137,6 +145,12 @@ export async function setModel(
     }
     // 成功无回包 payload，宿主装空 success。
   } catch (err) {
+    if (err instanceof CustomProviderAccessError) {
+      throw new ThreadCapabilityError(
+        err.message,
+        customProviderAccessCodes[err.reason],
+      );
+    }
     throw new ThreadCapabilityError(
       err instanceof Error ? err.message : 'set_model failed',
     );

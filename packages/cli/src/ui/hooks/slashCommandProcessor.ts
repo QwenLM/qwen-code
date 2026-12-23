@@ -125,6 +125,7 @@ function serializeHistoryItemForRecording(
 
 const SLASH_COMMAND_ROOTS_HIDE_INVOCATION = new Set([
   'auth',
+  'artifacts',
   'diff',
   'editor',
   'help',
@@ -220,6 +221,7 @@ export interface SlashCommandProcessorActions {
   openHooksDialog: () => void;
   openStatsDialog: () => void;
   openRewindSelector: (origin?: 'slash-command') => void;
+  openArtifactsDialog: () => void;
   openDiffDialog: () => void;
   openHelpDialog: () => void;
   clearPendingState: () => void;
@@ -1490,6 +1492,9 @@ export const useSlashCommandProcessor = (
                           ? 'slash-command'
                           : undefined,
                       );
+                      return { type: 'handled' };
+                    case 'artifacts':
+                      actions.openArtifactsDialog();
                       return { type: 'handled' };
                     case 'diff':
                       actions.openDiffDialog();

@@ -23,8 +23,8 @@ import {
 // packages/web-shell/client/components/channels/channel-editor-state.ts.
 //
 // The client module is loaded through a runtime path rather than a static
-// import so cli's composite TypeScript program does not have to list a
-// browser file that lives outside this package.
+// import so the composite TypeScript program of the serve package does not
+// have to list a browser file that lives outside it.
 const clientModulePath = fileURLToPath(
   new URL(
     '../../../../../web-shell/client/components/channels/channel-editor-state.ts',

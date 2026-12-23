@@ -614,6 +614,10 @@ export const TRANSCRIPT_STUBS = new Map(
       './client/components/tasks/task-observability-messages.transcript-stub.ts',
     ],
     [
+      './client/components/new-session-policy-messages.ts',
+      './client/components/new-session-policy-messages.transcript-stub.ts',
+    ],
+    [
       './client/components/tasks/ShellTaskDetail.tsx',
       './client/components/tasks/ShellTaskDetail.transcript-stub.tsx',
     ],
