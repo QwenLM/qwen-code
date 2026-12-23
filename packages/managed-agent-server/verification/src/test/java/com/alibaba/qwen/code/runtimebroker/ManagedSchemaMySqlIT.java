@@ -159,7 +159,7 @@ class ManagedSchemaMySqlIT {
             var flyway = Flyway.configure().dataSource(source).locations(ManagedSchema.FLYWAY_LOCATION).load();
             new ManagedSchemaConfiguration().freshManagedSchema(source).migrate(flyway);
 
-            assertEquals(7, ManagedSchema.schemaVersion(source));
+            assertEquals(10, ManagedSchema.schemaVersion(source));
             assertEquals(List.of("id", "gmt_create", "gmt_modified"), jdbc.queryForList(
                     "SELECT COLUMN_NAME FROM information_schema.columns WHERE TABLE_SCHEMA = DATABASE()"
                             + " AND TABLE_NAME = 'ma_output_capture' ORDER BY ORDINAL_POSITION LIMIT 3",
@@ -194,11 +194,11 @@ class ManagedSchemaMySqlIT {
             strategy.migrate(flyway);
             ManagedSchema.initialize(flywayFirst.source());
             ManagedSchema.validate(flywayFirst.source());
-            assertEquals(7, ManagedSchema.schemaVersion(flywayFirst.source()));
+            assertEquals(10, ManagedSchema.schemaVersion(flywayFirst.source()));
             assertEquals(history, jdbc.queryForList(
                     "SELECT installed_rank, version, type, success FROM flyway_schema_history"
                             + " ORDER BY installed_rank"));
-            assertEquals(List.of("1", "2", "3", "4", "5", "6", "7"), jdbc.queryForList(
+            assertEquals(List.of("1", "2", "3", "4", "5", "6", "7", "8", "9", "10"), jdbc.queryForList(
                     "SELECT version FROM flyway_schema_history WHERE version IS NOT NULL ORDER BY installed_rank", String.class));
             assertWitnessPreserved(flywayFirst.source(), witness);
             flywayShape = describeSchema(flywayFirst.source());
@@ -215,10 +215,10 @@ class ManagedSchemaMySqlIT {
             ManagedSchema.initialize(brokerFirst.source());
             ManagedSchema.validate(brokerFirst.source());
             var jdbc = new ManagedSchemaJdbcTemplate(brokerFirst.source());
-            assertEquals(7, ManagedSchema.schemaVersion(brokerFirst.source()));
-            assertEquals(List.of("7"), jdbc.queryForList(
+            assertEquals(10, ManagedSchema.schemaVersion(brokerFirst.source()));
+            assertEquals(List.of("10"), jdbc.queryForList(
                     "SELECT version FROM flyway_schema_history WHERE version IS NOT NULL ORDER BY installed_rank", String.class));
-            assertEquals(List.of("7"), jdbc.queryForList(
+            assertEquals(List.of("10"), jdbc.queryForList(
                     "SELECT version FROM flyway_schema_history WHERE type = 'BASELINE'", String.class));
             assertEquals(flywayShape, describeSchema(brokerFirst.source()));
             assertWitnessPreserved(brokerFirst.source(), witness);
@@ -414,7 +414,7 @@ class ManagedSchemaMySqlIT {
             assertEquals(ManagedSchemaContract.TABLES, tables);
             verifyMaximumStorageScopeKeys(connection, prefix);
             verifyCaptureTimestampDefaults(connection, prefix);
-            statement.execute("DROP INDEX idx_ma_storage_owner_binding ON ma_storage_owner");
+            statement.execute("DROP INDEX idx_ma_head_workspace ON ma_session_head");
             try {
                 assertThrows(IllegalStateException.class, () -> ManagedSchema.initialize(source));
             } finally {
@@ -424,7 +424,7 @@ class ManagedSchemaMySqlIT {
                                 .filter(
                                         line ->
                                                 line.startsWith(
-                                                        "CREATE INDEX idx_ma_storage_owner_binding "))
+                                                        "CREATE INDEX idx_ma_head_workspace "))
                                 .findFirst()
                                 .orElseThrow());
             }
@@ -809,8 +809,7 @@ class ManagedSchemaMySqlIT {
             }
             try (var read =
                     connection.prepareStatement(
-                            "SELECT physical_id FROM ma_storage_owner FORCE"
-                                    + " INDEX(idx_ma_storage_owner_binding) WHERE binding_id=? AND"
+                            "SELECT physical_id FROM ma_storage_owner WHERE binding_id=? AND"
                                     + " runtime_generation=1")) {
                 read.setBytes(1, binding);
                 try (var row = read.executeQuery()) {

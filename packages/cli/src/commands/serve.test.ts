@@ -15,12 +15,12 @@ import {
   MAX_RING_MAX_BYTES,
 } from '@qwen-code/acp-bridge/eventBus';
 import {
-  maybeOpenWebShellBrowser,
   serveCommand,
   validateHostedHarnessPullFlags,
   validateManagedLocalFlags,
   validateManagedWebFlags,
 } from './serve.js';
+import { maybeOpenWebShellBrowser } from '@qwen-code/serve/web-shell-browser.js';
 
 const mockOpenBrowserSecurely = vi.hoisted(() => vi.fn());
 const mockShouldLaunchBrowser = vi.hoisted(() => vi.fn(() => true));
@@ -47,13 +47,13 @@ vi.mock('@qwen-code/qwen-code-core/utils/secure-browser-launcher.js', () => ({
   shouldLaunchBrowser: mockShouldLaunchBrowser,
 }));
 vi.mock('qrcode-terminal', () => ({ default: mockQr }));
-vi.mock('../serve/run-qwen-serve.js', () => ({
+vi.mock('@qwen-code/serve/run-qwen-serve.js', () => ({
   runQwenServe: mockRunQwenServe,
 }));
-vi.mock('../serve/managed-web-serve.js', () => ({
+vi.mock('@qwen-code/serve/managed-web-serve.js', () => ({
   runManagedWebServe: mockRunManagedWebServe,
 }));
-vi.mock('../serve/managed-local-serve.js', () => ({
+vi.mock('@qwen-code/serve/managed-local-serve.js', () => ({
   runManagedLocalServe: mockRunManagedLocalServe,
 }));
 const mockListLanCandidates = vi.hoisted(() =>
@@ -62,18 +62,21 @@ const mockListLanCandidates = vi.hoisted(() =>
 const mockListExplicitCandidates = vi.hoisted(() =>
   vi.fn((): Array<{ interfaceName: string; address: string }> => []),
 );
-vi.mock('../serve/local-control/lan-interfaces.js', async (importOriginal) => {
-  const actual =
-    await importOriginal<
-      typeof import('../serve/local-control/lan-interfaces.js')
-    >();
-  return {
-    ...actual,
-    listLanCandidates: mockListLanCandidates,
-    listExplicitCandidates: mockListExplicitCandidates,
-  };
-});
-vi.mock('../serve/open-with-auth.js', () => ({
+vi.mock(
+  '@qwen-code/serve/local-control/lan-interfaces.js',
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import('@qwen-code/serve/local-control/lan-interfaces.js')
+      >();
+    return {
+      ...actual,
+      listLanCandidates: mockListLanCandidates,
+      listExplicitCandidates: mockListExplicitCandidates,
+    };
+  },
+);
+vi.mock('@qwen-code/serve/open-with-auth.js', () => ({
   applyOpenWithAuth: mockApplyOpenWithAuth,
 }));
 
