@@ -69,6 +69,11 @@ import {
   triggerWorktreeRetentionSweep,
   triggerWorktreeRetentionSweepForCoordinator,
 } from './worktree-retention-scheduler.js';
+import {
+  DEFAULT_SESSION_BATCH_CONCURRENCY,
+  mapBounded,
+  mapSettledBounded,
+} from './bounded-batch.js';
 
 export interface DaemonArchiveSessionOutcome {
   applied: boolean;
@@ -859,7 +864,9 @@ export async function deleteDaemonSessions(params: {
       if (!deferCleanupLock) releaseCleanupLock();
     }
   };
-  const deletionTasks = targetSessionIds.map(async (sessionId) => {
+  const deleteOneSession = async (
+    sessionId: string,
+  ): Promise<DeleteOneResult> => {
     const isAutoDescendant = descendantIdSet.has(sessionId);
     const sessionRequireIdle = requireIdle || isAutoDescendant;
     try {
@@ -964,11 +971,16 @@ export async function deleteDaemonSessions(params: {
         mutationApplied: false,
       };
     }
-  });
+  };
   const results: DeleteOneResult[] = [];
   const releaseErrors = new Map<string, unknown>();
   try {
-    const sessionResults = await Promise.allSettled(deletionTasks);
+    const sessionResults = await mapSettledBounded(
+      targetSessionIds,
+      DEFAULT_SESSION_BATCH_CONCURRENCY,
+      deleteOneSession,
+      (error) => error instanceof DaemonDrainingError,
+    );
     const releaseGroups = [...anchorReleasesByRepo.values()];
     const releaseResults = await Promise.allSettled(
       releaseGroups.map((group) =>
@@ -1304,8 +1316,10 @@ export async function archiveDaemonSessions(params: {
       coordinator.assertNotTransitioning(sessionId);
     }
   }
-  const results = await Promise.all(
-    uniqueSessionIds.map(async (sessionId) => {
+  const results = await mapBounded(
+    uniqueSessionIds,
+    DEFAULT_SESSION_BATCH_CONCURRENCY,
+    async (sessionId) => {
       try {
         const mutateSession = async () => {
           assertCanMutate?.();
@@ -1431,7 +1445,7 @@ export async function archiveDaemonSessions(params: {
           maintenanceError: undefined,
         };
       }
-    }),
+    },
   );
 
   const archived: string[] = [];
@@ -1787,8 +1801,10 @@ export async function unarchiveDaemonSessions(params: {
       coordinator.assertNotTransitioning(sessionId);
     }
   }
-  const results = await Promise.all(
-    uniqueSessionIds.map(async (sessionId) => {
+  const results = await mapBounded(
+    uniqueSessionIds,
+    DEFAULT_SESSION_BATCH_CONCURRENCY,
+    async (sessionId) => {
       try {
         const mutateSession = async () => {
           assertCanMutate?.();
@@ -1889,7 +1905,7 @@ export async function unarchiveDaemonSessions(params: {
           maintenanceError: undefined,
         };
       }
-    }),
+    },
   );
 
   const unarchived: string[] = [];
