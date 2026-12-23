@@ -8,6 +8,12 @@ import { createHash } from 'node:crypto';
 import type { Application, Request, RequestHandler, Response } from 'express';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import { isValidSessionPrUrl } from '@qwen-code/qwen-code-core/services/session-pr-service.js';
+import { parseGitHubPullRequestTarget } from '@qwen-code/qwen-code-core/utils/github-pr-actions.js';
+import {
+  fetchWorkspaceGitHubPullRequestViewedFiles,
+  mergeGitHubPullRequestViewedFiles,
+  type FetchGitHubPullRequestViewedFilesResult,
+} from '@qwen-code/qwen-code-core/utils/github-pr-viewed-files.js';
 import {
   GITHUB_PR_ERROR_MESSAGE_MAX,
   GITHUB_PR_LIST_LIMIT,
@@ -59,6 +65,9 @@ const MAX_PR_LIST_CACHE_ENTRIES = 64;
 const BARE_PR_NUMBER_PATTERN = /^[1-9]\d{0,8}$/;
 const HASH_PR_NUMBER_PATTERN = /^#([1-9]\d*)$/;
 const PR_LIST_LIMIT_PATTERN = /^[1-9]\d{0,2}$/;
+// Keep optional viewed-state enrichment well below the SDK's 30s default
+// request timeout so base file lists still arrive on slow GitHub responses.
+const VIEWED_FILES_ENRICHMENT_BUDGET_MS = 20_000;
 const debugLogger = createDebugLogger('GITHUB_PRS');
 
 interface ParsedPrListQuery {
@@ -231,24 +240,24 @@ export function sanitizeGitHubPrErrorMessage(
 export function envFingerprintForGh(
   env: Readonly<Record<string, string | undefined>> | undefined,
 ): string {
-  if (env === undefined) return 'inherit-process-env';
-  const source = env;
+  const effective = env ?? {};
   return createHash('sha256')
     .update(
       JSON.stringify([
-        source['GH_HOST'] ?? '',
-        source['GH_REPO'] ?? '',
-        source['GH_TOKEN'] ?? '',
-        source['GITHUB_TOKEN'] ?? '',
-        source['GH_ENTERPRISE_TOKEN'] ?? '',
-        source['GITHUB_ENTERPRISE_TOKEN'] ?? '',
-        source['GH_CONFIG_DIR'] ?? '',
-        source['XDG_CONFIG_HOME'] ?? '',
-        source['HOME'] ?? '',
-        source['PATH'] ?? '',
+        effective['GH_HOST'] ?? '',
+        effective['GH_REPO'] ?? '',
+        effective['GH_TOKEN'] ?? '',
+        effective['GITHUB_TOKEN'] ?? '',
+        effective['GH_ENTERPRISE_TOKEN'] ?? '',
+        effective['GITHUB_ENTERPRISE_TOKEN'] ?? '',
+        effective['GH_CONFIG_DIR'] ?? '',
+        effective['XDG_CONFIG_HOME'] ?? '',
+        effective['HOME'] ?? '',
+        effective['PATH'] ?? '',
       ]),
     )
-    .digest('hex');
+    .digest('hex')
+    .slice(0, 16);
 }
 
 /**
@@ -396,8 +405,27 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
     prWatchDir?: string;
     /** Observation-only UI watch dir options (managed-local scopes use baseDir + scopeKey). */
     prWatchUiDirOptions?: PrWatchUiDirOptions;
+    /** Optional override for viewed-file GraphQL enrichment in tests. */
+    fetchViewedFiles?: typeof fetchWorkspaceGitHubPullRequestViewedFiles;
+    /** Optional override for the total viewed-state enrichment deadline in tests. */
+    viewedFilesEnrichmentBudgetMs?: number;
+    /** Optional override for PR selector host allowlist checks in tests. */
+    isAllowedHost?: typeof isAllowedPrSelectorHost;
+    /** Callback invoked when viewed-file enrichment resolves a verified PR node ID. */
+    onViewedFilesResolved?: (entry: {
+      rootKey: string;
+      envFingerprint: string;
+      repo: string | undefined;
+      prNumber: number;
+      url: string;
+      host: string;
+      prNodeId: string;
+    }) => void;
   },
-): { invalidatePrsCache: (cwd: string, prNumber?: number) => void } {
+): {
+  invalidatePrsCache: (cwd: string, prNumber?: number) => void;
+  invalidatePrFiles: (cwd: string, prNumber?: number) => void;
+} {
   const ttlMs = Math.max(0, deps.cacheTtlMs ?? DEFAULT_CACHE_TTL_MS);
   const staleTtlMs = Math.max(
     0,
@@ -416,6 +444,13 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
     deps.maxCacheEntries ?? MAX_PR_LIST_CACHE_ENTRIES,
   );
   const now = deps.now ?? (() => Date.now());
+  const fetchViewedFiles =
+    deps.fetchViewedFiles ?? fetchWorkspaceGitHubPullRequestViewedFiles;
+  const viewedEnrichmentBudgetMs = Math.max(
+    0,
+    deps.viewedFilesEnrichmentBudgetMs ?? VIEWED_FILES_ENRICHMENT_BUDGET_MS,
+  );
+  const isAllowedHost = deps.isAllowedHost ?? isAllowedPrSelectorHost;
 
   // Closure-scoped, git-root-normalized, per-query PR cache with fresh TTL +
   // stale-while-revalidate (SWR). Normalizing the workspace key via
@@ -476,21 +511,8 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
   const prFilesCached = new Map<string, CachedPrFilesEntry>();
   const prFilesInflight = new Map<string, PrFilesInflightEntry>();
 
-  const invalidatePrsCache = (cwd: string, prNumber?: number): void => {
+  const invalidatePrFiles = (cwd: string, prNumber?: number): void => {
     const rootKey = resolvePrCacheKey(cwd);
-    for (const [key, entry] of Array.from(prsCached.entries())) {
-      if (entry.rootKey === rootKey) {
-        prsCached.delete(key);
-      }
-    }
-    for (const [key, entry] of Array.from(prsInflight.entries())) {
-      if (entry.rootKey === rootKey) {
-        prsInflight.delete(key);
-        if (entry.background) {
-          entry.abortController.abort();
-        }
-      }
-    }
     for (const [key, entry] of Array.from(prFilesCached.entries())) {
       if (
         (entry.rootKey === rootKey || entry.workspaceCwd === cwd) &&
@@ -539,6 +561,24 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
       if (oldestKey === undefined) break;
       prsCached.delete(oldestKey);
     }
+  };
+
+  const invalidatePrsCache = (cwd: string, prNumber?: number): void => {
+    const rootKey = resolvePrCacheKey(cwd);
+    for (const [key, entry] of Array.from(prsCached.entries())) {
+      if (entry.rootKey === rootKey) {
+        prsCached.delete(key);
+      }
+    }
+    for (const [key, entry] of Array.from(prsInflight.entries())) {
+      if (entry.rootKey === rootKey) {
+        prsInflight.delete(key);
+        if (entry.background) {
+          entry.abortController.abort();
+        }
+      }
+    }
+    invalidatePrFiles(cwd, prNumber);
   };
 
   const readPrsCached = (
@@ -775,7 +815,98 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
     prFilesInflight.set(key, entry);
     let rawPromise: Promise<FetchGitHubPullRequestFilesResult>;
     try {
-      rawPromise = fetchGitHubPullRequestFiles(cwd, number, env, repo);
+      rawPromise = (async () => {
+        const startedAt = Date.now();
+        const base = await fetchGitHubPullRequestFiles(cwd, number, env, repo);
+        if (base.kind !== 'ok') return base;
+        const { prUrl: rawPrUrl, ...publicFiles } = base.files;
+        if (publicFiles.viewedStateStatus !== undefined) {
+          return { kind: 'ok' as const, files: publicFiles };
+        }
+        const remainingMs = viewedEnrichmentBudgetMs - (Date.now() - startedAt);
+        if (remainingMs <= 0) {
+          debugLogger.debug(
+            'PR viewed-files lookup skipped: deadline exceeded',
+            {
+              prNumber: number,
+            },
+          );
+          return {
+            kind: 'ok' as const,
+            files: {
+              ...publicFiles,
+              viewedStateStatus: 'unavailable' as const,
+            },
+          };
+        }
+        const controller = new AbortController();
+        let resolveTimeout!: (
+          result: FetchGitHubPullRequestViewedFilesResult,
+        ) => void;
+        const timeoutPromise =
+          new Promise<FetchGitHubPullRequestViewedFilesResult>((resolve) => {
+            resolveTimeout = resolve;
+          });
+        const timer = setTimeout(() => {
+          controller.abort();
+          resolveTimeout({
+            kind: 'error',
+            reason: 'failed',
+            message: 'The viewed-state lookup exceeded its deadline.',
+          });
+        }, remainingMs);
+        timer.unref?.();
+        try {
+          const viewedPromise = Promise.resolve().then(() =>
+            fetchViewedFiles(cwd, number, {
+              ...(repo !== undefined ? { repo } : {}),
+              ...(rawPrUrl !== undefined ? { prUrl: rawPrUrl } : {}),
+              ...(env !== undefined ? { env } : {}),
+              signal: controller.signal,
+              isResolvedHostAllowed: (host) => isAllowedHost(host, cwd, env),
+            }),
+          );
+          void viewedPromise.catch(() => undefined);
+          const viewed = await Promise.race([viewedPromise, timeoutPromise]);
+          if (viewed.kind === 'ok') {
+            const merged = mergeGitHubPullRequestViewedFiles(
+              publicFiles,
+              viewed.snapshot,
+            );
+            const target = parseGitHubPullRequestTarget(viewed.snapshot.url);
+            if (target) {
+              deps.onViewedFilesResolved?.({
+                rootKey,
+                envFingerprint: envFingerprintForGh(env),
+                repo,
+                prNumber: number,
+                url: viewed.snapshot.url,
+                host: target.host,
+                prNodeId: viewed.snapshot.prNodeId,
+              });
+            }
+            return { kind: 'ok' as const, files: merged };
+          }
+          debugLogger.debug('PR viewed-files lookup unavailable', {
+            prNumber: number,
+            reason: viewed.reason,
+          });
+        } catch (err) {
+          debugLogger.debug('PR viewed-files lookup threw', {
+            prNumber: number,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        } finally {
+          clearTimeout(timer);
+        }
+        return {
+          kind: 'ok' as const,
+          files: {
+            ...publicFiles,
+            viewedStateStatus: 'unavailable' as const,
+          },
+        };
+      })();
     } catch (err) {
       rawPromise = Promise.reject(err);
     }
@@ -1244,7 +1375,13 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
           repo === undefined ? undefined : (canonicalGhRepoArg(repo) ?? repo),
           refresh,
         );
-        runtime.generationGuard?.assertOpen();
+        try {
+          runtime.generationGuard?.assertOpen();
+        } catch (err) {
+          if (sendGenerationClosedError(res, err)) return;
+          deps.sendBridgeError(res, err, { route });
+          return;
+        }
         if (res.writableEnded || res.destroyed) return;
         switch (result.kind) {
           case 'ok':
@@ -1495,5 +1632,5 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
     }
   });
 
-  return { invalidatePrsCache };
+  return { invalidatePrsCache, invalidatePrFiles };
 }

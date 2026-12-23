@@ -1,6 +1,7 @@
 // Load resets before any component can import CSS modules.
 import './styles/globals.css';
 import React from 'react';
+import { isDesktopShell } from './utils/externalOpen';
 import { scheduleServiceWorkerRegistration } from './pwa-registration.js';
 import { PromptLinkContext, StandaloneContext } from './config/standalone';
 import {
@@ -235,6 +236,7 @@ function FocusedDaemonWorkspaceProvider({
   return (
     <ImageProxyContext.Provider value={pageImageProxy}>
       <DaemonWorkspaceProvider
+        clientType={isDesktopShell() ? 'desktop' : 'web'}
         key={activeOrigin}
         baseUrl={activeOrigin}
         token={

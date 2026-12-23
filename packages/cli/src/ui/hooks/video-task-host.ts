@@ -9,6 +9,7 @@ import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.j
 import type { Config } from '@qwen-code/qwen-code-core/config/config.js';
 import type { VideoTaskHost } from '@qwen-code/qwen-code-core/services/video-task-manager.js';
 import { getSessionTurnRecordHint } from '@qwen-code/qwen-code-core/services/session-turn-state.js';
+import { videoTaskNotice } from '../utils/video-task-labels.js';
 
 const debug = createDebugLogger('CLI_ARTIFACTS');
 const sessions = new WeakMap<
@@ -133,11 +134,7 @@ export function createCliVideoHost(
       const { notified } = await session(task.sessionId);
       if (notified.has(taskId)) return;
       const recorder = recorderFor(task.sessionId);
-      if (
-        task.outputs.some((o) => o.role === 'video' && o.state === 'registered')
-      ) {
-        message += '\nBrowse files with /artifacts.';
-      }
+      message = videoTaskNotice(task, event, message);
       await recorder.recordNotificationStrict([{ text: message }], message, {
         kind: 'video',
         status: event,
