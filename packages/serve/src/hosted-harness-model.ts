@@ -567,6 +567,8 @@ export async function runHostedHarnessTextTurn(input: {
       lspDisabled: true,
       // Workspace tools come from the Turn; local ones were built only to be dropped.
       localToolsDisabled: true,
+      // No suggestion, speculation or memory extraction reads the saved copy.
+      cacheSafeParamsCaptureDisabled: true,
       ...(sessionModelConfig ? { modelConfiguration: sessionModelConfig } : {}),
     },
   );
