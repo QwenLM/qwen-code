@@ -31,7 +31,7 @@ Web Shell 左侧边栏已经将 `create_sub_session` 创建的子会话以可折
 
 ### 1. Daemon 协议与子树展开（`session_delete_include_children`）
 
-- **能力声明**：在 `DAEMON_CAPABILITY_MANIFEST`、`capability-parity.ts` 与 `chat-capabilities.ts` 中新增 `session_delete_include_children`。
+- **能力声明**：在 `SERVE_CAPABILITY_REGISTRY`、`capability-parity.ts` 与 `chat-capabilities.ts` 中新增 `session_delete_include_children`。
 - **协议契约**：`POST /sessions/delete`、`POST /workspaces/:workspace/sessions/delete` 与 `_qwen/sessions/delete` 新增可选布尔字段 `includeChildren`（默认 `false`；非布尔值返回 `400 invalid_request` / JSON-RPC 参数错误）。
 - **子树发现**：在 `session-archive.ts` 中抽出共享的 `collectDescendantSessionIds`，由 `sessionMoveIds`（`includeArchived: false`，对不可读文件 fail-closed）与 `deleteDaemonSessions`（`includeArchived: true`，同时扫描 `active`、`archived` 目录与 `bridge.listWorkspaceSessions(service.getProjectRoot())`）共同复用。每个被扫描的 `chats` / `archive` 目录都会经 `realpath` 解析并校验必须位于所属项目目录内；指向项目目录之外的符号链接目录会被跳过并记录告警，避免级联删除越界到其他项目。删除路径若某个转录的目录头读取失败，先通过 `readCreationMetadataIfReadable` 抢救 `parentSessionId`；无法归属的不可读转录记录归档告警日志，而不误伤无关的父会话删除。若某个显式目标失败（忙碌 / Live Voice），其余符合条件的显式目标或后代仍独立删除且不回滚，调用方只需重试 `errors` 中的 id。
 - **自动展开后代的安全护栏**：
