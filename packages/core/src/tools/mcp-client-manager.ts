@@ -613,10 +613,6 @@ export class McpClientManager {
    * session, where a newer server may already use the same name.
    */
   private readonly poolAttempts = new Map<string, AbortController>();
-  private readonly runtimeAddRollbackConfigs = new Map<
-    string,
-    MCPServerConfig
-  >();
   /** Set by `stop()`; the next discovery pass clears it. */
   private poolStopped = false;
   private bundledLazyRegistered = false;
@@ -1491,13 +1487,6 @@ export class McpClientManager {
       return;
     }
     if (this.pool && !isSdkMcpServerConfig(serverConfig)) {
-      if (
-        this.runtimeAddRollbackConfigs.has(serverName) &&
-        !cliConfig.isMcpServerDisabled(serverName) &&
-        !cliConfig.isMcpServerPendingApproval?.(serverName)
-      ) {
-        this.retainRuntimeMcpServerConfig(serverName);
-      }
       const previous = this.pooledConnections.get(serverName);
       // A running pass does not return to a server whose attempt was cancelled.
       const missed =
@@ -2081,8 +2070,6 @@ export class McpClientManager {
     if (this.poolStopped) return AbortSignal.abort();
     let attempts = this.poolAttempts.get(name);
     if (!attempts) {
-      // A newer attempt can reuse the cancelled add's runtime config.
-      this.retainRuntimeMcpServerConfig(name);
       attempts = new AbortController();
       this.poolAttempts.set(name, attempts);
     }
@@ -2280,11 +2267,6 @@ export class McpClientManager {
     this.lastRefusedTransports.clear();
     this.pendingRefusalNames.clear();
     this.warnArmed = true;
-  }
-
-  /** Keeps a pending runtime add's configuration if its connection is cancelled. */
-  retainRuntimeMcpServerConfig(serverName: string): void {
-    this.runtimeAddRollbackConfigs.delete(serverName);
   }
 
   /**
@@ -3566,8 +3548,6 @@ export class McpClientManager {
 
     // Reuse a matching pooled connection or connected first-party SDK binding.
     const pool = isSdkMcpServerConfig(config) ? undefined : this.pool;
-    // Give each pooled add its own overlay even if callers reuse a config.
-    const runtimeOverlay = pool ? { ...config } : config;
     const newConnId = connectionIdOf(name, config);
     const ifAbsent =
       (config as MCPServerConfig & Record<string, unknown>)[
@@ -3605,7 +3585,7 @@ export class McpClientManager {
       // Config overlay. Refreshing first leaves the overlay untouched when
       // the refresh throws, mirroring the spawn-failure rollback below.
       existingConn?.updateConfig(config);
-      this.cliConfig.addRuntimeMcpServer(name, runtimeOverlay, { firstParty });
+      this.cliConfig.addRuntimeMcpServer(name, config, { firstParty });
       // Session-visible count, matching the standalone branch below: the
       // refresh above re-filtered the session, so the unfiltered snapshot
       // size would misreport what clients can actually invoke.
@@ -3703,11 +3683,7 @@ export class McpClientManager {
     // Write the Config runtime overlay BEFORE spawning so
     // `getMcpServers()` reflects the new entry immediately (the pool
     // acquire + discover may read config for trust/filters).
-    this.cliConfig.addRuntimeMcpServer(name, runtimeOverlay, { firstParty });
-    const runtimeConfig = pool
-      ? this.cliConfig.getRuntimeMcpServers?.()[name]
-      : undefined;
-    if (runtimeConfig) this.runtimeAddRollbackConfigs.set(name, runtimeConfig);
+    this.cliConfig.addRuntimeMcpServer(name, config, { firstParty });
 
     // Acquire the transport
     let toolCount = 0;
@@ -3746,21 +3722,12 @@ export class McpClientManager {
       }
     } catch (err) {
       if (pool && signal.aborted) {
-        if (
-          runtimeConfig &&
-          this.cliConfig.getRuntimeMcpServers?.()[name] === runtimeConfig
-        ) {
-          const removeConfig =
-            this.runtimeAddRollbackConfigs.get(name) === runtimeConfig;
-          if (removeConfig) {
-            this.cliConfig.removeRuntimeMcpServer(name);
-            if (!budget) this.releaseSlotName(name);
-          }
-          pool.cleanupCancelledAcquire(
-            name,
-            removeConfig || this.cliConfig.isMcpServerDisabled(name),
-          );
-        }
+        // Keep the runtime config, as for a connected server: enable needs it.
+        pool.cleanupCancelledAcquire(
+          name,
+          !this.cliConfig.getRuntimeMcpServers?.()[name] ||
+            this.cliConfig.isMcpServerDisabled(name),
+        );
         throw new McpServerSpawnFailedError(name, {
           stderr: getErrorMessage(err),
         });
@@ -3811,13 +3778,6 @@ export class McpClientManager {
         stderr: message,
         timeout: isTimeout,
       });
-    } finally {
-      if (
-        runtimeConfig &&
-        this.runtimeAddRollbackConfigs.get(name) === runtimeConfig
-      ) {
-        this.runtimeAddRollbackConfigs.delete(name);
-      }
     }
 
     return { ...result, replaced, toolCount };

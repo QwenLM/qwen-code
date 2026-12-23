@@ -227,12 +227,6 @@ export async function applyWorkspaceRuntimeChange(
         config.setExcludedMcpServers(
           excluded.filter((pattern) => pattern !== serverName),
         );
-        if (!config.isMcpServerDisabled(serverName)) {
-          config
-            .getToolRegistry()
-            ?.getMcpClientManager()
-            .retainRuntimeMcpServerConfig(serverName);
-        }
       } else if (action === 'disable') {
         if (!excluded.includes(serverName)) {
           config.setExcludedMcpServers([...excluded, serverName]);

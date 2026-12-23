@@ -79,22 +79,17 @@ function ownerWithMcp(options: { excluded?: string[]; configured?: boolean }) {
     disable: vi.fn(async () => undefined),
     disconnect: vi.fn(async () => undefined),
     approve: vi.fn(() => undefined),
-    retainRuntimeConfig: vi.fn(),
     setTools: vi.fn(async () => undefined),
   };
   const config = {
     getMcpServers: () =>
       options.configured === false ? {} : { serverA: { command: 'server-a' } },
     getExcludedMcpServers: () => excluded,
-    isMcpServerDisabled: (name: string) => excluded.includes(name),
     setExcludedMcpServers: (next: string[]) => {
       excluded = [...next];
     },
     approveMcpServerForSession: calls.approve,
     getToolRegistry: () => ({
-      getMcpClientManager: () => ({
-        retainRuntimeMcpServerConfig: calls.retainRuntimeConfig,
-      }),
       discoverToolsForServer: calls.discover,
       disableMcpServer: calls.disable,
       disconnectServer: calls.disconnect,
@@ -253,29 +248,6 @@ describe('workspace runtime changes on sibling ACP shards', () => {
       expect(first.calls[operation]).toHaveBeenCalledWith('serverA');
     },
   );
-
-  it('retains runtime config for all sessions before waiting for discovery', async () => {
-    const first = ownerWithMcp({ excluded: ['serverA'] });
-    const second = ownerWithMcp({ excluded: ['serverA'] });
-    let finishDiscovery!: () => void;
-    first.calls.discover.mockImplementationOnce(
-      () =>
-        new Promise<undefined>((resolve) => {
-          finishDiscovery = () => resolve(undefined);
-        }),
-    );
-    const enable = applyWorkspaceRuntimeChange(
-      { kind: 'mcpManage', serverName: 'serverA', action: 'enable' },
-      [first.owner, second.owner],
-    );
-    await vi.waitFor(() => expect(first.calls.discover).toHaveBeenCalled());
-    const retained = [...second.calls.retainRuntimeConfig.mock.calls];
-    finishDiscovery();
-    await enable;
-
-    expect(retained).toEqual([['serverA']]);
-    expect(second.calls.discover).toHaveBeenCalledWith('serverA');
-  });
 
   it('approves an MCP server only in memory and refreshes its tools', async () => {
     const fixture = ownerWithMcp({});

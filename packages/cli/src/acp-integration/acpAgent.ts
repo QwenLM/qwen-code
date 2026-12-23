@@ -12687,13 +12687,6 @@ class QwenAgent implements Agent {
               liveConfig.setExcludedMcpServers(runtimeFiltered);
               runtimeChanged = true;
             }
-            // Discovery visits configs one at a time and may wait on another server.
-            if (!liveConfig.isMcpServerDisabled(serverName)) {
-              liveConfig
-                .getToolRegistry()
-                ?.getMcpClientManager()
-                .retainRuntimeMcpServerConfig(serverName);
-            }
           }
           await this.reconcileMcpServerAcrossLiveConfigs(
             serverName,

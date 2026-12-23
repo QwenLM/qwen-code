@@ -173,7 +173,7 @@ describe('a pooled MCP connection attempt that is no longer wanted', () => {
     );
 
     it.each(['disconnect', 'stop'] as const)(
-      'leaves nothing of a pending add behind after %s',
+      'keeps only the config of a pending add after %s',
       async (action) => {
         const session = openSession();
         const finish = holdNextConnect();
@@ -187,7 +187,7 @@ describe('a pooled MCP connection attempt that is no longer wanted', () => {
         await settle();
 
         expect(session.hasTool()).toBe(false);
-        expect(session.server()).toBeUndefined();
+        expect(session.server()).toEqual(target('old'));
         expect(openConnections()).toBe(0);
         expect(budget.getReservedSlots()).toEqual([]);
       },
@@ -210,21 +210,28 @@ describe('a pooled MCP connection attempt that is no longer wanted', () => {
       expect(openConnections()).toBe(1);
     });
 
-    it('keeps the runtime config when a pending add is disabled', async () => {
-      const session = openSession();
-      const server = target('target');
-      const finish = holdNextConnect();
-      const add = session.add(server);
-      add.catch(() => undefined);
+    it.each(['disconnected', 'disabled'])(
+      'can be enabled after its pending add was %s and has ended',
+      async (action) => {
+        const session = openSession();
+        const server = target('target');
+        const finish = holdNextConnect();
+        const add = session.add(server);
+        add.catch(() => undefined);
 
-      await session.registry.disableMcpServer('srv');
-      finish();
-      await expect(add).rejects.toThrow(/cancelled/);
+        if (action === 'disabled')
+          await session.registry.disableMcpServer('srv');
+        else await session.registry.disconnectServer('srv');
+        finish();
+        await expect(add).rejects.toThrow(/cancelled/);
+        expect(session.server()).toEqual(server);
+        expect(session.hasTool()).toBe(false);
 
-      expect(session.server()).toEqual(server);
-      expect(session.config.isMcpServerDisabled('srv')).toBe(true);
-      expect(session.hasTool()).toBe(false);
-    });
+        session.config.setExcludedMcpServers([]);
+        await session.registry.discoverToolsForServer('srv');
+        expect(session.hasTool()).toBe(true);
+      },
+    );
 
     it('keeps runtime config when a pending add is disabled and re-enabled', async () => {
       const session = openSession();
@@ -319,7 +326,6 @@ describe('a pooled MCP connection attempt that is no longer wanted', () => {
     finish();
     await Promise.all([expect(first).rejects.toThrow(/cancelled/), surviving]);
 
-    expect(a.server()).toBeUndefined();
     expect([a.hasTool(), b.hasTool()]).toEqual([false, true]);
     expect(openConnections()).toBe(1);
     expect(budget.getReservedSlots()).toEqual(['srv']);
@@ -412,13 +418,13 @@ describe('a pooled MCP connection attempt that is no longer wanted', () => {
     expect(budget.getReservedSlots()).toEqual([]);
   });
 
-  it('clears status when the only HTTP add is cancelled', async () => {
+  it('clears status when the only HTTP add is disabled', async () => {
     const session = openSession();
     const finish = holdNextConnect();
     const add = session.add(http('target'));
     add.catch(() => undefined);
 
-    await session.registry.disconnectServer('srv');
+    await session.registry.disableMcpServer('srv');
     finish();
     await expect(add).rejects.toThrow(/cancelled/);
 
